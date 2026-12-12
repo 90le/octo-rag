@@ -10,7 +10,7 @@
 
 上游 WeKnora 的功能说明见 [website-docs/](website-docs/README.md) 与 [上游仓库](https://github.com/Tencent/WeKnora)。
 
-当前版本号在根目录的 `VERSION`。哪些版本已经上线，以 [发布记录](docs/ops/releases.md) 为准。
+当前版本见 [VERSION](VERSION)。[1.0.1 更新说明](CHANGELOG.md#101---2026-12-12) 包含业问助手、协作审批、自动化任务和 Wiki 续跑。升级涉及数据库结构与存量数据变更，请先读[上线流程](docs/ops/release-procedure.md)。运行版本和验收进度见[发布记录](docs/ops/releases.md)与[验收台账](docs/ops/acceptance.md)。
 
 ## 文档
 

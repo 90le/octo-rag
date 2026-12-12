@@ -51,7 +51,7 @@
 
 ## 上游 WeKnora 的文档
 
-`website-docs/` 是上游 WeKnora v0.8.3 的官网与文档，除版本号、依赖锁和被 Octo 改动的事实（例如解析器的 Python 版本）外原样继承，不含 Octo 的功能内容。查上游功能、API 和部署方式时用它：
+`website-docs/` 包含从 WeKnora 移植的功能和 API 说明。Octo 的升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。文档站入口如下。
 
 - [常见问题与升级排障](../website-docs/01-getting-started/05-troubleshooting.md)
 - [API 参考](../website-docs/04-api/01-api-overview.md)
