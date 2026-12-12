@@ -144,3 +144,25 @@
   - 清理：`removed builders=0 containers=3 image_tags=8 volumes=0 work_dirs=3 temp_entries=0`，Linux 内部使用量 261 → 257 GB。回滚镜像 `rel-f856a0bbb` 保留。
   - 虚拟盘压缩（同日 19:09–19:22 CST，停机约 13 分钟，维护者同意）。`fstrim` 后暂停宿主上的保活计划任务、停止生产所在的 Linux 发行版，用 `diskpart` 压缩：第一次因文件被 WSL 服务占用失败，结束服务进程后卡在“正在压缩”，终止并重启虚拟磁盘服务后完成。虚拟盘 471.6 → 304.8 GB，E 盘可用 39.7 → 182.8 GB。
   - 压缩后回查：11 个生产容器全部运行；解析器 `rel-68503f7be`（uid 10001），app `rel-874232196-anydoc`；入口 `/health` 200；`142|false`；11 个知识库、1250 份文档；0 条 panic；3 个启用渠道；保活计划任务已恢复，停机时一并停下的另一个文件共享发行版也已恢复运行。
+
+## 2026-12-12
+
+### v1.0.1 版本发布
+
+- [#497](https://github.com/90le/octo-weknora/pull/497) 合入 [`66fc065c3`](https://github.com/90le/octo-weknora/commit/66fc065c3a085387c51d2cf58feea76750ea2d76)。已发布 [GitHub Release v1.0.1](https://github.com/90le/octo-weknora/releases/tag/v1.0.1)，附注标签对象 `dd8968557` 指向该合并提交。
+- 本次包含 12 月 9 日记录的首批移植和后续适配。上游核对截止 `ff44a4e2e`，原有 228 笔代码差距已逐项处理。范围与取舍见[移植进度](../workflow/upstream.md#7-进度在哪里查)和[更新说明](../../CHANGELOG.md#101---2026-12-12)。
+- 发布 PR 的 5 项检查通过。主线的文档、身份、Helm 与[前端工作流](https://github.com/90le/octo-weknora/actions/runs/48983648394)通过，另在标签上运行的 [Octo 范围隔离测试](https://github.com/90le/octo-weknora/actions/runs/48984567359)通过。上游镜像推送工作流按仓库条件跳过。
+
+## 2026-12-13
+
+### v1.0.1 生产上线
+
+- **范围**　部署 [#497](https://github.com/90le/octo-weknora/pull/497) 的合并提交 [`66fc065c3`](https://github.com/90le/octo-weknora/commit/66fc065c3a085387c51d2cf58feea76750ea2d76)。从标签核对了 Git 树和 7,271 个文件的摘要，在部署环境完整构建三个镜像。BrowserSkill 首次下载中断，重试时按清单抓取 `b8f2d4f`，核对源码树后通过只读构建上下文提供给原构建脚本。
+- **镜像**　app `local/octo-weknora-app:rel-66fc065c3-anydoc`（`sha256:16d8a5ca67e5e7fd97f277dd0195c0ae777686215447876a3d742db6a70aca12`），ui `local/octo-weknora-ui:rel-66fc065c3`（`sha256:293a454a6573b53a92adbe5069d726ac78b00d3389560ecffd7c79eb234cf4bd`），docreader `local/octo-weknora-docreader:rel-66fc065c3`（`sha256:f2ac122af0941b096900da3041764b14924a01e07a059e972be4158193902eaa`）。
+- **隔离演练**　在两份独立于生产的恢复副本上执行迁移，均从 `142|f` 到 `166|f`。旧版升级前、旧版连接新库、新版连接新库都通过合成账号的登录、知识库列表、会话读写、直接与继承查询、仅维护授权及在用知识库删除返回 409 的测试。WebKit 验证登录、知识库、菜单进入自动化、刷新和直达 Octo 渠道页，无页面错误和 HTTP 5xx。
+- **解析器对照**　断网容器两轮对照 45 份匿名副本。两版均成功 41 份，同样 4 份失败，提取图片均为 1,014 张。去除随机图片名后仍有 11 份文字输出不同。两份 PDF 的字符减少量与过滤重复页边文字的数量相符。旧版与新版首轮分别用时 98.9 秒与 152.9 秒，交换顺序后分别为 75.0 秒与 119.5 秒。换序复测中耗时最长的一份 PDF 从 8.6 秒增至 33.6 秒。样本副本已清理。
+- **备份和迁移**　四项排空查询在停写前后和备份后均通过。已校验配置、文件快照和 PostgreSQL 全量备份，保留旧镜像。独立 `migrate` 工具在单个事务内执行 PostgreSQL 143–166 的 24 份升级脚本，回读 `166|f`。抽查表、索引、字段和 Wiki 触发器通过，知识库、文档、模型、范围绑定、维护授权、渠道、会话和消息总数均未变。仅升级 PostgreSQL，未操作生产 SQLite。
+- **切换**　北京时间 00:09:57 停止旧应用，00:12:04 新应用健康检查通过，00:12:10 完成独立入口切换。保留 app 全部 8 个挂载和原网络。独立入口继承原网络、端口和应用环境变量，两个 Nginx 均已重载。运行中二进制摘要和三个镜像 ID 与构建结果一致，解析器使用 UID 10001。
+- **生产回查**　直接访问后端健康接口返回 200。宿主机访问首页和新主脚本均为 200，注册 403，匿名访问知识库 401。WebKit 打开和刷新登录页正常，合成 Markdown 解析成功。公开注册、自动迁移、自动恢复 dirty 和保留删除中记录均关闭。有效知识库 11 个，文档 1,262 份，与切换前一致。启动日志无 panic 或 fatal，3 个渠道均初始化，企业微信 WebSocket 连接成功，未见异常断连事件。
+- **清理**　完成清单预览与逐项核对后执行，`removed builders=0 containers=1 image_tags=5 volumes=0 work_dirs=14 temp_entries=0 db_dumps=0`。Linux 环境使用量从 199 GB 降到 183 GB。清理后再次检查应用、入口和解析器，结果正常，上一版三个回滚镜像均保留。
+- **遗留**　产品与运维维护者在[验收台账](acceptance.md)继续跟踪 PDF 性能、两条 Octo 渠道的实时在线状态、真实账号问答和业务流程。本次未向真实群发送消息。
