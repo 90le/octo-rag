@@ -4,11 +4,13 @@
 
 自 `1.0.0` 起，本文件只记录 Octo fork 的变化；上游 Tencent/WeKnora 的发布历史已归档到 [docs/history/CHANGELOG-upstream.md](docs/history/CHANGELOG-upstream.md)。
 
-## [未发布]
+## [1.0.1] - 2026-12-12
 
-把上游 `v0.8.3 → v0.9.1` 之间能干净落地的提交整批吸收：后端 467 笔（[#333](https://github.com/90le/octo-weknora/pull/333)，`81409983e`）与前端 100 笔（[#334](https://github.com/90le/octo-weknora/pull/334)，`751d0d351`）。合入 `main` 不等于已经上线，各环境实际运行的构建见[发布记录](docs/ops/releases.md)。
+本版整合了业问助手、协作审批、定时任务、Wiki 续跑、语音输入和嵌入页改进。Octo 工作区路由、渠道规则、报告任务、数据源和人工回复已有独立接入位置。权限判断、草稿过滤和 IM 单轮授权仍由服务端执行。
 
-这批的全部改动来自上游，本文件只记其中会改变使用方式或已修掉本仓自己问题的部分；每笔的提交号可在 PR 里追溯。
+**升级前必读**　从 1.0.0 升级时，PostgreSQL 从 142 升至 166，SQLite 从 60 升至 82。包含结构和数据改写。先建立一致性恢复点并在副本演练，再按[上线流程](docs/ops/release-procedure.md)操作。本版需从同一提交重建 app、前端和解析器。实际运行版本见[发布记录](docs/ops/releases.md)。
+
+**上游范围**　包含早期 72 笔移植、[#333](https://github.com/90le/octo-weknora/pull/333) 和 [#334](https://github.com/90le/octo-weknora/pull/334) 的批量改动，以及截至 [上游 #6936](https://github.com/Tencent/WeKnora/pull/6936) 的后续适配。保留 Octo 版本与发布流程。沙箱按会话隔离，不跨会话复用登录状态。站点账号登记默认关闭，仅支持别名，不保存密码或自动登录。
 
 ### 新增
 
@@ -387,9 +389,9 @@
 - Agent 与助手那条产品线（多 agent 协作、人工确认、定时任务，六个提交约 6.4 万行）尚未跟进，判断与触发条件见同一节。
 - 真实环境验收均未进行。
 
-## [1.0.1] - 2026-12-09
+### 早期移植批次（2026-12-09）
 
-从 Tencent/WeKnora `v0.9.1` 移植 72 笔提交，零数据库迁移。合入 `main` 不等于已经上线，各环境实际运行的构建见 [发布记录](docs/ops/releases.md)。
+以下 72 笔改动来自 Tencent/WeKnora `v0.9.1`，最初分六组并入主线，随本版一起发布。
 
 ### 修复
 

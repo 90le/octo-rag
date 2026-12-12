@@ -86,13 +86,15 @@ python3 scripts/check_docs.py            # 断链、版本号、文档引用的�
 
 ## 7. 进度在哪里查
 
-进度不靠记，靠算。任何时候运行：
+Octo 1.0.1 核对到上游 `ff44a4e2e`。以该提交为截止点，#384 时有 228 笔代码改动未匹配，#386 后剩 226 笔。随后通过 108 个 PR 核对这 226 笔，209 笔合入对应改动，10 笔已有实现，3 笔保留 Octo 发布与投稿策略，4 笔只适配会话隔离、站点账号别名及其校验。功能取舍见[更新说明](../../CHANGELOG.md)。
+
+以 `9b9a58a7d9` 为本地对比点，脚本仍显示 9 笔代码未匹配。它们已逐项复核，分别为解析器及 CI 注释和环境、已移除的调试预览、已升级的 zip 依赖和已有 Go 格式修复。未匹配数不能代替功能验收。复查本批次或查找新的上游改动可运行下列命令。
 
 ```bash
 python3 scripts/upstream_gap.py                     # 还差多少
 python3 scripts/upstream_gap.py --list              # 具体是哪些
 python3 scripts/upstream_gap.py --since v0.9.1      # 只看某个标签之后
-python3 scripts/upstream_gap.py --through ff44a4e2e --local origin/main --list
+python3 scripts/upstream_gap.py --through ff44a4e2e --local 9b9a58a7d9 --list
 ```
 
 默认拉取上游并比较当前 HEAD。使用 `--through` 时，工具直接读取本地已有的上游提交。用同一个截止提交复查本批次，可避免把期间上游新增的改动算入剩余范围。比较前先同步需要查看的本地远端跟踪分支。
