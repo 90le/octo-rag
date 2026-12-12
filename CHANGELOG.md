@@ -6,6 +6,8 @@
 
 ## [1.0.1] - 2026-12-12
 
+[正式发布 v1.0.1](https://github.com/90le/octo-weknora/releases/tag/v1.0.1) 的代码基线为 [`66fc065c3`](https://github.com/90le/octo-weknora/commit/66fc065c3a085387c51d2cf58feea76750ea2d76)，由 [#497](https://github.com/90le/octo-weknora/pull/497) 合入。
+
 本版整合了业问助手、协作审批、定时任务、Wiki 续跑、语音输入和嵌入页改进。Octo 工作区路由、渠道规则、报告任务、数据源和人工回复已有独立接入位置。权限判断、草稿过滤和 IM 单轮授权仍由服务端执行。
 
 **升级前必读**　从 1.0.0 升级时，PostgreSQL 从 142 升至 166，SQLite 从 60 升至 82。包含结构和数据改写。先建立一致性恢复点并在副本演练，再按[上线流程](docs/ops/release-procedure.md)操作。本版需从同一提交重建 app、前端和解析器。实际运行版本见[发布记录](docs/ops/releases.md)。
