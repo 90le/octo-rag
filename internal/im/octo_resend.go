@@ -1,0 +1,261 @@
+package im
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mime"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type outputBindingKey struct{}
+
+const outputPointersKey = "octo_output_pointers_v1"
+
+// The mapping stores only version references, never file contents or storage URLs.
+type outputPointer struct {
+	Owner     string
+	Input     string
+	Message   string
+	Hashes    []string
+	Expires   int64
+	Uncertain bool
+}
+
+type originalArtifactReader interface {
+	OriginalArtifactInput(context.Context, *IncomingMessage, string) (string, error)
+}
+
+func outputPointers(mapping ChannelSession, scope string) (map[string]string, []outputPointer, error) {
+	var metadata map[string]string
+	if scope == "" || json.Unmarshal(mapping.Metadata, &metadata) != nil || metadata["execution_scope"] != scope {
+		return nil, nil, ErrScopeDenied
+	}
+	var list []outputPointer
+	if raw := metadata[outputPointersKey]; raw != "" && json.Unmarshal([]byte(raw), &list) != nil {
+		return nil, nil, ErrScopeDenied
+	}
+	return metadata, list, nil
+}
+
+func (b *octoExecutionBinding) outputMapping(db *gorm.DB) *gorm.DB {
+	return db.Where("id = ? AND tenant_id = ? AND im_channel_id = ? AND session_id = ? AND status = ?", b.mappingID, b.tenantID, b.channelID, b.sessionID, "active")
+}
+
+func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain bool) error {
+	if !b.teamOrigin() || msg == nil || msg.SessionID != b.sessionID || msg.ID == "" || len(files) == 0 || len(files) > 50 {
+		return ErrScopeDenied
+	}
+	if _, err := b.recheck(ctx); err != nil {
+		return err
+	}
+	now := time.Now()
+	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(30 * 24 * time.Hour).Unix(), Uncertain: uncertain}
+	for _, f := range files {
+		if f.Deleted() || f.ContentHash == "" {
+			return ErrScopeDenied
+		}
+		record.Hashes = append(record.Hashes, f.ContentHash)
+	}
+	return b.service.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var mapping ChannelSession
+		if err := b.outputMapping(tx.Clauses(clause.Locking{Strength: "UPDATE"})).First(&mapping).Error; err != nil {
+			return err
+		}
+		metadata, old, err := outputPointers(mapping, b.scopeDigest)
+		if err != nil {
+			return err
+		}
+		list := []outputPointer{record}
+		for _, o := range old {
+			if o.Input == record.Input {
+				if o.Message != record.Message {
+					return ErrScopeDenied
+				}
+				record.Expires = o.Expires
+				list[0] = record
+			} else if o.Expires > now.Unix() && len(list) < 12 {
+				list = append(list, o)
+			}
+		}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			return err
+		}
+		metadata[outputPointersKey] = string(raw)
+		encoded, err := json.Marshal(metadata)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&mapping).UpdateColumn("metadata", types.JSON(encoded)).Error
+	})
+}
+
+func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (outputPointer, error) {
+	var mapping ChannelSession
+	if err := b.outputMapping(b.service.db.WithContext(ctx)).First(&mapping).Error; err != nil {
+		return outputPointer{}, err
+	}
+	_, list, err := outputPointers(mapping, b.scopeDigest)
+	if err != nil {
+		return outputPointer{}, err
+	}
+	if source == "" && len(list) != 1 {
+		return outputPointer{}, ErrScopeDenied
+	}
+	for _, item := range list {
+		if source != "" && source != item.Input {
+			continue
+		}
+		if item.Owner != b.ownerDigest() || item.Expires <= time.Now().Unix() || item.Message == "" {
+			return outputPointer{}, ErrScopeDenied
+		}
+		return item, nil
+	}
+	return outputPointer{}, ErrScopeDenied
+}
+
+func resendCommand(msg *IncomingMessage) string {
+	if msg == nil || msg.Platform != platformOcto || msg.FileKey != "" || msg.MessageType != MessageTypeText {
+		return ""
+	}
+	text := strings.Trim(strings.TrimSpace(imQuestionText(msg)), "。！!?？")
+	switch text {
+	case "重发文件", "再发一次文件", "重新发送文件", "文件没收到", "刚才的报告没收到", "确认重发文件":
+		return text
+	case "再发一下", "再发一次", "重发一下", "重发", "再发":
+		if msg.Quote != nil {
+			return text
+		}
+	}
+	return ""
+}
+
+func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
+	text := resendCommand(req.msg)
+	if text == "" || req.teamFollowup != nil {
+		return false
+	}
+	confirm := text == "确认重发文件"
+	b := req.octoBinding
+	if !b.teamOrigin() || req.session == nil || req.session.ID != b.sessionID || req.channelID != b.channelID ||
+		b.msg.MessageID != req.msg.MessageID || b.msg.UserID != req.msg.UserID ||
+		b.msg.ChatID != req.msg.ChatID || b.msg.ThreadID != req.msg.ThreadID ||
+		req.scope == nil || scopeFingerprint(req.scope) != b.scopeDigest {
+		return true
+	}
+	if _, err := b.recheck(ctx); err != nil {
+		return true
+	}
+	reply := func(content string) {
+		if _, err := b.recheck(ctx); err == nil {
+			_ = req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: content, IsFinal: true})
+		}
+	}
+	unavailable := "未找到可安全重发的原件，请引用原提问重试。没有重新生成文件。"
+	sender, ok := req.adapter.(generatedFileSender)
+	if !ok || !req.scope.AllowFileDelivery || s.messageService == nil {
+		reply(unavailable)
+		return true
+	}
+	source := ""
+	if quote := req.msg.Quote; quote != nil {
+		reader, ok := req.adapter.(originalArtifactReader)
+		if !ok || quote.MessageID == "" {
+			reply(unavailable)
+			return true
+		}
+		id, err := reader.OriginalArtifactInput(ctx, req.msg, quote.MessageID)
+		if err != nil || id == "" {
+			reply(unavailable)
+			return true
+		}
+		source = id
+	}
+	item, err := b.findOutput(ctx, source)
+	if err != nil {
+		reply(unavailable)
+		return true
+	}
+	if len(item.Hashes) != 1 {
+		reply("原任务包含多个文件，无法确定要重发的版本，未发送或重新生成。")
+		return true
+	}
+	if strings.Contains(text, "没收到") || (item.Uncertain && !confirm) || (confirm && source == "") {
+		reply("请先检查会话，重复发送可能产生多份附件。如需原件，请引用原提问并回复「确认重发文件」。")
+		return true
+	}
+	check := func(checkCtx context.Context) error {
+		if _, err := b.recheck(checkCtx); err != nil {
+			return err
+		}
+		return nil
+	}
+	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
+	if err != nil {
+		reply(unavailable)
+		return true
+	}
+	msg, err := s.messageService.GetMessage(callCtx, b.sessionID, item.Message)
+	if err != nil || msg == nil || msg.ID != item.Message || msg.SessionID != b.sessionID || msg.Role != "assistant" ||
+		msg.DeletedAt.Valid || !msg.IsCompleted || msg.IsFallback || len(msg.Artifacts) != 1 ||
+		msg.Artifacts[0].Deleted() || msg.Artifacts[0].ContentHash != item.Hashes[0] {
+		reply(unavailable)
+		return true
+	}
+	file := msg.Artifacts[0]
+	data, err := s.readIMArtifact(callCtx, file)
+	if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+		reply(unavailable)
+		return true
+	}
+	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	if err = sender.SendGeneratedFile(callCtx, req.msg, file.FileName, data, contentType); err != nil {
+		var outcome interface{ DeliveryOutcome() string }
+		if errors.As(err, &outcome) && outcome.DeliveryOutcome() == "failed" {
+			reply("原件重发失败，未重新生成。")
+		} else {
+			reply("原件发送结果待核实，请先检查会话，未自动重试。")
+		}
+	} else {
+		reply("已重新发送原件，未重新生成。")
+	}
+	return true
+}
+
+// Index only outputs actually collected by this turn, after the assistant
+// message was saved. A previous session artifact in model text is never a grant.
+func recordOctoOutputs(ctx context.Context, msg *types.Message, textFiles []types.MessageArtifact) {
+	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	if msg == nil || msg.IsFallback || !msg.IsCompleted {
+		return
+	}
+	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	if binding == nil {
+		return
+	}
+	var outputs types.MessageArtifacts
+	uncertain := false
+	if turn != nil {
+		outputs = append(outputs, turn.outputs...)
+		uncertain = turn.uncertain
+	}
+	outputs = append(outputs, textFiles...)
+	if len(outputs) == 0 {
+		return
+	}
+	if err := binding.rememberOutputs(ctx, msg, outputs, uncertain); err != nil {
+		logger.Warnf(ctx, "[IM] Output pointer was not saved")
+	}
+}
