@@ -99,6 +99,8 @@ func TestValidateUserEnvNameReservedLayer(t *testing.T) {
 	require.Error(t, validateEnvNameNotReserved("PATH"))
 	require.Error(t, validateEnvNameNotReserved("LD_PRELOAD"))
 	require.Error(t, validateEnvNameNotReserved("WEKNORA_SKILL_DIR"))
+	require.Error(t, validateEnvNameNotReserved("YEWEN_SKILL_DIR"))
+	require.Error(t, validateEnvNameNotReserved("OCTO_SKILL_DIR"))
 	require.Error(t, validateEnvNameNotReserved("WEKNORA_SKILL_OUTPUT_DIR"))
 	require.Error(t, validateEnvNameNotReserved("WEKNORA_SKILL_HISTORY_ROOT"))
 	require.Error(t, validateEnvNameNotReserved("WEKNORA_SESSION_INPUT_DIR"))

@@ -20,7 +20,7 @@ func browserDescription(instructions []string) string {
 
 // The local_browser operating contract is maintained here, not in editable agent
 // templates or the upstream CLI skill. Uses the paired CLI/extension 0.4.1
-// source baseline, remote ownership contract and WeKnora task controls.
+// source baseline, remote ownership contract and Octo task controls.
 const browserToolDescription = `Control the user's connected Chrome through local_browser; no shell, installation or CLI
 session commands are needed. Sessions are server-managed. Pass fields beside method, and only
 the fields of that method, for example {"method":"navigate","url":"https://example.com"}.
@@ -89,7 +89,7 @@ Workflow:
   and reconsider current evidence. If the person is operating/holding the page, call
   cooperate action:wait, then sync only after ready:true; never replay an uncertain
   action. Failed expect checks require reconsidering the changed fact, not waiting.
-  An explicit stop, user_aborted or WeKnora pause still requires user intervention.
+  An explicit stop, user_aborted or Octo pause still requires user intervention.
   If the BrowserSkill overlay was stopped/held, the user must first return control
   with Resume in the browser, then Continue operation in the conversation preview.
   Optional control_policy:strict on the first sync uses one action per context;

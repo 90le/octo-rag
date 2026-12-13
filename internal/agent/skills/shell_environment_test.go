@@ -55,11 +55,17 @@ func TestPrepareShellEnvironmentOnHostUsesLocalSkillsAndWorkspace(t *testing.T) 
 		WithSkillsRoot(root).
 		WithTenantSource(NewTenantSkillSourceAt(root, rows, nil))
 
-	cmd, env, err := m.PrepareShellEnvironment(context.Background(), "s1", "pdf", "python3 run.py", nil)
+	extra := map[string]string{"OCTO_SKILL_DIR": "custom", "YEWEN_SKILL_DIR": "custom", "WEKNORA_SKILL_DIR": "custom"}
+	cmd, env, err := m.PrepareShellEnvironment(context.Background(), "s1", "pdf", "python3 run.py", extra)
 	require.NoError(t, err)
 	require.Contains(t, cmd, root+"/pdf/.venv/bin")
 	require.Equal(t, root+"/pdf", env[sandbox.LegacySkillDirEnv])
 	require.Equal(t, root+"/pdf", env[sandbox.SkillDirEnv])
+	require.Equal(t, root+"/pdf", env[sandbox.YewenSkillDirEnv])
+	for _, name := range sandbox.SkillDirEnvNames() {
+		require.Equal(t, "custom", extra[name], "incoming values must not be mutated")
+		require.Contains(t, InjectedSandboxEnvVars(), name)
+	}
 	require.Equal(t, "/Users/dev/My Project", env["WEKNORA_SKILL_OUTPUT_DIR"])
 	require.Equal(t, "/Users/dev/My Project", env["WEKNORA_SKILL_HISTORY_ROOT"])
 	_, hasInput := env["WEKNORA_SESSION_INPUT_DIR"]

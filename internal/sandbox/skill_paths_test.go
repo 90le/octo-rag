@@ -9,6 +9,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSkillDirEnvAliasesStayBoundTogether(t *testing.T) {
+	want := []string{"OCTO_SKILL_DIR", "YEWEN_SKILL_DIR", "WEKNORA_SKILL_DIR"}
+	names := SkillDirEnvNames()
+	require.Equal(t, want, names)
+	names[0] = "IGNORED" // A caller cannot alter subsequent injections.
+	env := map[string]string{"UNRELATED": "unchanged"}
+	for _, name := range want {
+		env[name] = "overridden"
+	}
+	const dir = "/workspace/skills/monthly report"
+	SetSkillDirEnv(env, dir)
+	require.Len(t, env, len(want)+1)
+	for _, name := range want {
+		require.Equal(t, dir, env[name], name)
+	}
+	require.Equal(t, "unchanged", env["UNRELATED"])
+}
+
 func TestSkillDirFor(t *testing.T) {
 	dir, err := SkillDirFor("sk-1")
 	require.NoError(t, err)

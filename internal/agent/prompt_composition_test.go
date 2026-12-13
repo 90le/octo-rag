@@ -172,6 +172,13 @@ func TestDefaultTemplatesComposeWithBrowserCitationsAndOutputPolicy(t *testing.T
 	}
 	require.NoError(t, yaml.Unmarshal(data, &file))
 	for _, template := range file.Templates {
+		require.Contains(t, template.Content, "业问 Octo", template.ID)
+		require.Contains(t, template.Content, "秒针", template.ID)
+		if template.ID == "weknora_assistant" {
+			require.Contains(t, template.Content, "octo-rag")
+			require.Contains(t, template.Content, "search_weknora_docs")
+			require.Contains(t, template.Content, "read_weknora_doc")
+		}
 		if template.ID == "skill_installer" {
 			continue
 		} // server-owned install mode has its own regression case

@@ -168,3 +168,13 @@ func TestFillPageRejectsBadChangesBeforeTheBrowser(t *testing.T) {
 	assert.Contains(t, result.Error, "occurs 2 times")
 	assert.Contains(t, result.Error, "Nothing on the page was changed")
 }
+
+func TestPageToolsReferToOctoAndPreserveExternalProviderNames(t *testing.T) {
+	for _, description := range []string{
+		openPageDescription, viewPageDescription, readPageDescription, selectTabDescription, browserToolDescription,
+	} {
+		require.Contains(t, description, "Octo")
+		require.NotContains(t, description, "WeKnora")
+	}
+	require.Contains(t, openPageSchema, "weknoracloud")
+}

@@ -70,6 +70,10 @@ func TestRunInstallHappyPathSwitchesPointerLast(t *testing.T) {
 			"taking the install-mode escape would test a shell a session never gets")
 	require.False(t, fx.loadCheckOpts.AllowSkillsRoot,
 		"verification must not be able to write outside the session workspace")
+	for _, key := range sandbox.SkillDirEnvNames() {
+		require.Equal(t, installSkillDir, fx.loadCheckOpts.Env[key], key)
+	}
+	require.Equal(t, sandbox.SessionOutputRoot, fx.loadCheckOpts.Env["WEKNORA_SKILL_OUTPUT_DIR"])
 	require.Equal(t, []string{"Skill install"}, fx.sessionTitles)
 
 	skill, err := fx.skillRepo.GetSkill(context.Background(), 7, "cfg-1", "sk-1")

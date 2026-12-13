@@ -3,6 +3,8 @@ package tools
 import (
 	"strconv"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/sandbox"
 )
 
 // A skill's dependencies are supposed to be complete when the install
@@ -27,12 +29,13 @@ import (
 // These commands run with skill_name so the shell environment supplies the
 // actual image or staged directory. Keep work_dir at its /workspace default.
 const (
-	skillPythonPackageInstallCommand = `uv pip install --python ` +
-		`"${YEWEN_SKILL_DIR:?}/.venv/bin/python" <package>`
-	skillPythonPackageFallbackCommand = `"${YEWEN_SKILL_DIR:?}/.venv/bin/python" -m ensurepip --upgrade && ` +
-		`"${YEWEN_SKILL_DIR:?}/.venv/bin/python" -m pip install <package>`
-	skillPythonVenvCreateCommand   = `python3 -m venv --without-pip "${YEWEN_SKILL_DIR:?}/.venv"`
-	skillNodePackageInstallCommand = `npm --prefix "${YEWEN_SKILL_DIR:?}" install <package>`
+	skillDirRequired                  = "${" + sandbox.SkillDirEnv + ":?}"
+	skillVenvPython                   = `"` + skillDirRequired + `/.venv/bin/python"`
+	skillPythonPackageInstallCommand  = "uv pip install --python " + skillVenvPython + " <package>"
+	skillPythonPackageFallbackCommand = skillVenvPython + " -m ensurepip --upgrade && " +
+		skillVenvPython + " -m pip install <package>"
+	skillPythonVenvCreateCommand   = `python3 -m venv --without-pip "` + skillDirRequired + `/.venv"`
+	skillNodePackageInstallCommand = `npm --prefix "` + skillDirRequired + `" install <package>`
 )
 
 func missingSkillPackageGuidance(skillName string) string {
@@ -41,13 +44,23 @@ func missingSkillPackageGuidance(skillName string) string {
 		skillArg = "skill_name=" + strconv.Quote(skillName)
 	}
 	return "Install missing packages with shell_exec(" + skillArg + ", command=...), leaving work_dir at /workspace. " +
-		"That named call supplies $YEWEN_SKILL_DIR, the actual installed or staged skill directory. " +
+		"That named call supplies $" + sandbox.SkillDirEnv + ", the actual installed or staged skill directory. " +
 		"For Python, use `" + skillPythonPackageInstallCommand + "`; uv does not need pip in the virtualenv. " +
 		"If .venv is absent (as with staged host resources), first run `" + skillPythonVenvCreateCommand + "`. " +
 		"If uv is unavailable in a custom image, use `" + skillPythonPackageFallbackCommand + "`. " +
 		"For Node, use `" + skillNodePackageInstallCommand + "`. " +
 		"Then rerun the original command with the same skill_name. " +
 		"These changes live and die with this session; reinstall the skill if every session needs the package."
+}
+
+func isMissingInterpreterModule(stderr string) bool {
+	if isSkillVenvInstallFailure(stderr) {
+		return false
+	}
+	return strings.Contains(stderr, "ModuleNotFoundError") ||
+		strings.Contains(stderr, "No module named") ||
+		strings.Contains(stderr, "Cannot find module") ||
+		strings.Contains(stderr, "MODULE_NOT_FOUND")
 }
 
 func isSkillVenvInstallFailure(stderr string) bool {

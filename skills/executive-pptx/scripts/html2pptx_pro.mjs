@@ -907,8 +907,8 @@ async function main() {
     // Compile into native editable PPTX via pptxgenjs
     const pptx = new PptxGenJS();
     pptx.layout = 'LAYOUT_16x9';
-    pptx.author = 'WeKnora Executive PPTX';
-    pptx.company = 'Yewen';
+    pptx.author = '业问 Octo';
+    pptx.company = '秒针';
 
     for (const slideData of extracted) {
       const slide = pptx.addSlide();

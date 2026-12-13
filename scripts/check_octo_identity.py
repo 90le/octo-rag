@@ -131,8 +131,6 @@ def rules():
     )
     yield Rule("identity", "业问内置助手", "config/builtin_agents.yaml", "contains",
                ['name: "业问助手"', 'name: "Octo Assistant"', 'name: "業問助手"'])
-    yield Rule("identity", "工作区助手身份", "config/prompt_templates/agent_system_prompt.yaml", "contains",
-               ["You are the 业问 (Octo) assistant from Miaozhen."])
     yield Rule("identity", "助手引导标志", "frontend/src/config/contextualGuides.ts", "contains",
                ["octo:assistant-entry-guide-done:v1"])
     yield Rule("identity", "助手引导中文标题", "frontend/src/i18n/locales/zh-CN.ts", "contains",
@@ -240,6 +238,7 @@ def rules():
     yield Rule("identity", "Lite 本机审核入口", "internal/handler/session/host_approval_mode.go", "contains", [
         "only available in Octo Lite", "types.CanManageHostApprovals(ctx)",
     ])
+    yield from builtin_skill_rules()
     for directory in OCTO_DIRECTORIES:
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
     yield from native_client_rules()
@@ -365,6 +364,25 @@ def directory_has_file(path: Path):
 
 
 LOCALE_DOMAINS = ("common", "auth", "chat", "agent", "knowledge", "datasource", "model", "settings", "system", "octo")
+
+
+def builtin_skill_rules():
+    """Pin user-facing templates separately from stable runtime identifiers."""
+    agent_prompt = "config/prompt_templates/agent_system_prompt.yaml"
+    yield Rule("identity", "工作区助手身份与命令", agent_prompt, "contains", [
+        "You are the 业问 Octo assistant from 秒针 (Miaozhen).",
+        "For new Octo CLI examples, use octo.", "octo-rag",
+        "notifies them in Octo", "Results arrive as Octo notifications",
+    ])
+    for name in ("agent_system_prompt", "system_prompt", "intent_prompts", "fallback"):
+        yield Rule("identity", f"内置提示词 {name}", f"config/prompt_templates/{name}.yaml",
+                   "contains", ["业问 Octo (an enterprise Q&A product by 秒针)"])
+    yield Rule("identity", "内置演示技能入口", "skills/executive-pptx/SKILL.md", "contains",
+               ['os.environ["OCTO_SKILL_DIR"]', "$OCTO_SKILL_DIR/scripts/html2pptx_pro.mjs"])
+    yield Rule("identity", "演示文稿署名", "skills/executive-pptx/scripts/html2pptx_pro.mjs", "contains",
+               ["pptx.author = '业问 Octo'", "pptx.company = '秒针'"])
+    yield Rule("identity", "沙箱技能目录和兼容入口", "internal/sandbox/skill_paths.go", "contains",
+               ['"OCTO_SKILL_DIR"', '"YEWEN_SKILL_DIR"', '"WEKNORA_SKILL_DIR"'])
 
 
 def locale_modules(entry):

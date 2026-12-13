@@ -128,15 +128,14 @@ func (m *InstallManager) ExecShellCommandWithOptions(
 // under the home directory are not writable to the install policy.
 func installEnv(dir string, extra map[string]string) map[string]string {
 	cache := filepath.Join(dir, ".weknora", "cache")
-	env := make(map[string]string, len(extra)+4)
+	env := make(map[string]string, len(extra)+6)
 	for k, v := range extra {
 		env[k] = v
 	}
 	env["UV_CACHE_DIR"] = filepath.Join(cache, "uv")
 	env["PIP_CACHE_DIR"] = filepath.Join(cache, "pip")
 	env["npm_config_cache"] = filepath.Join(cache, "npm")
-	env[sandbox.LegacySkillDirEnv] = dir
-	env[sandbox.SkillDirEnv] = dir
+	sandbox.SetSkillDirEnv(env, dir)
 	return env
 }
 

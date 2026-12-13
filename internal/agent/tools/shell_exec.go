@@ -9,7 +9,7 @@
 //
 //   - Session-sandbox capability: registration is feature-gated on the
 //     sandbox backend exposing SandboxCommandExecutor (Cube, E2B, Docker).
-//     Remote sessions never run on the WeKnora host. Host layouts clamp
+//     Remote sessions never run on the Octo host. Host layouts clamp
 //     work_dir to the layout's writable roots; the OS sandbox is the
 //     process perimeter.
 //   - Session-scoped: the sandbox is resolved from ToolExecContext.SessionID
@@ -132,6 +132,17 @@ var shellExecTool = BaseTool{
 	schema:      utils.GenerateSchema[ShellExecInput](),
 }
 
+const skillShellUsage = `- skill_name selects a listed skill for this call. Installed skills use their Python virtualenv and Node modules;
+  host resources are staged automatically and use the system runtime until a local .venv is created.
+  Scoped credentials apply to both. Example: skill_name="pdf", command="python3 report.py".
+  Run bundled scripts via "$` + sandbox.SkillDirEnv + `/scripts/...". Omit skill_name for system commands.`
+
+const skillInstallGuidance = `- Install extras with skill_name set and the default work_dir:
+  ` + "`" + skillPythonPackageInstallCommand + "`" + ` (no pip needed), or
+  ` + "`" + skillNodePackageInstallCommand + "`" + `.
+  If .venv is absent, create it with ` + skillPythonVenvCreateCommand + `.
+  Without uv, run the venv Python with -m ensurepip --upgrade before -m pip install.`
+
 // legacyShellExecDescription is the remote /workspace prompt text. Host
 // layouts rewrite the same copy through shellExecDescription.
 const legacyShellExecDescription = `Execute a command in the current session's isolated sandbox as root.
@@ -140,18 +151,11 @@ The sandbox belongs to this session alone; nothing here runs on the host.
   work_dir selects any directory inside the session sandbox; missing directories are created as the same user.
 - Use ls/find to discover files, grep/awk to search, and cat/head/tail/sed to inspect text. Read known paths directly; no mandatory discovery call.
 - Use write_sandbox_file for scripts or large text; edit_sandbox_file for precise changes. Commands are limited to 8192 bytes. Execution is synchronous (no nohup or trailing &).
-- skill_name selects a listed skill for this call. Installed skills use their Python virtualenv and Node modules;
-  host-staged resources use the system runtime until a local .venv exists.
-  Scoped credentials apply to both. Example: skill_name="pdf", command="python3 report.py".
-  Run bundled scripts via "$YEWEN_SKILL_DIR/scripts/...". Omit skill_name for system commands.
+` + skillShellUsage + `
 - /workspace/input contains user attachments: preserve originals. /workspace/output is the only directory collected
   for download, so it takes finished deliverables only; keep scratch and intermediate files elsewhere under /workspace.
   apt-get works when the network policy allows it; permanent dependencies belong in the skill installer.
-- Install extras with skill_name set and the default work_dir:
-  ` + "`" + skillPythonPackageInstallCommand + "`" + ` (no pip needed), or
-  ` + "`" + skillNodePackageInstallCommand + "`" + `.
-  If .venv is absent, create it with python3 -m venv --without-pip "${YEWEN_SKILL_DIR:?}/.venv".
-  Without uv, run the venv Python with -m ensurepip --upgrade before -m pip install.
+` + skillInstallGuidance + `
   Changes live and die with this session.
 - Non-zero exit_code is a command result: inspect stderr before deciding whether a corrected call is useful. Transport failures/timeouts are tool failures. Changing tools does not change permissions; do not repeat a denied operation through another tool.
 - stdout/stderr have independent byte limits, preserving head and tail when truncated. Full output is not automatically saved; redirect verbose commands to a workspace log when it must be retained. Binary bytes are suppressed.
@@ -194,18 +198,11 @@ This machine is shared with the owner's other sessions; this session's files are
   Read known paths directly; no mandatory discovery call.
 - Use write_sandbox_file for scripts or large text; edit_sandbox_file for precise changes.
   Commands are limited to 8192 bytes. Execution is synchronous (no nohup or trailing &).
-- skill_name selects a listed skill for this call. Installed skills use their Python virtualenv and Node modules;
-  host resources are staged automatically and use the system runtime until a local .venv is created.
-  Scoped credentials apply to both. Example: skill_name="pdf", command="python3 report.py".
-  Run bundled scripts via "$WEKNORA_SKILL_DIR/scripts/...". Omit skill_name for system commands.
+` + skillShellUsage + `
 - %s contains user attachments: preserve originals. %s is the only directory collected
   for download, so it takes finished deliverables only; keep scratch and intermediate files elsewhere under %s.
   apt-get is available when the sandbox network policy allows it; permanent dependencies belong in the skill installer.
-- Install extras with skill_name set and the default work_dir:
-  ` + "`" + skillPythonPackageInstallCommand + "`" + ` (no pip needed), or
-  ` + "`" + skillNodePackageInstallCommand + "`" + `.
-  If .venv is absent, create it with python3 -m venv --without-pip "${WEKNORA_SKILL_DIR:?}/.venv".
-  Without uv, run the venv Python with -m ensurepip --upgrade before -m pip install.
+` + skillInstallGuidance + `
   Deleting this session removes its directory, not the machine.
 - Non-zero exit_code is a command result: inspect stderr before deciding whether a corrected call is useful.
   Transport failures/timeouts are tool failures. Changing tools does not change permissions;
@@ -1052,16 +1049,6 @@ func shellMissingModuleHint(command, stderr string) string {
 		"Do not pip install them into this session, and do not paste the same program into " +
 		"`.venv/bin/python -c`. Write it with write_sandbox_file, then " +
 		"shell_exec(" + skillArg + ", command=python3 /workspace/output/inspect.py)."
-}
-
-func isMissingInterpreterModule(stderr string) bool {
-	if isSkillVenvInstallFailure(stderr) {
-		return false
-	}
-	return strings.Contains(stderr, "ModuleNotFoundError") ||
-		strings.Contains(stderr, "No module named") ||
-		strings.Contains(stderr, "Cannot find module") ||
-		strings.Contains(stderr, "MODULE_NOT_FOUND")
 }
 
 func shellInlineEvalHint(command string) string {

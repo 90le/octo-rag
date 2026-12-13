@@ -41,7 +41,7 @@ description: 资深行业分析师与顶级咨询（McKinsey/Bain/艾瑞级）�
 在 `gen_deck.py` 顶部直接导入：
 ```python
 import os, sys
-sys.path.insert(0, os.path.join(os.environ["YEWEN_SKILL_DIR"], "scripts"))
+sys.path.insert(0, os.path.join(os.environ["OCTO_SKILL_DIR"], "scripts"))
 import consulting_charts as cc
 ```
 
@@ -77,7 +77,7 @@ THEME = {
 
 1. **一键编译 + 硬质检 + 紧凑拼图**：
    ```bash
-   node "$YEWEN_SKILL_DIR/scripts/html2pptx_pro.mjs" /workspace/deck.html /workspace/output/<简洁清晰文件名>.pptx --qa /workspace/tmp/qa
+   node "$OCTO_SKILL_DIR/scripts/html2pptx_pro.mjs" /workspace/deck.html /workspace/output/<简洁清晰文件名>.pptx --qa /workspace/tmp/qa
    ```
 2. **自适应核验（最多 1 轮定点修补）**：
    - **所有模型必做**：读取 `/workspace/tmp/qa/qa_report.json`，核对 `overall_pass == true`、`table_slide_count <= 3` 及各页 `warnings`。
