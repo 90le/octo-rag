@@ -186,6 +186,18 @@ def rules():
             "WEKNORA_SANDBOX_USER_ALLOCATION=${WEKNORA_SANDBOX_USER_ALLOCATION:-disabled}",
         ],
     )
+    for guide in (
+        "cmd/milvus-migrate/README.md",
+        "deploy/octo/SANDBOX-ARTIFACTS.md",
+        "internal/datasource/CONNECTOR_IMPLEMENTATION_GUIDE.md",
+        "internal/datasource/README.md",
+        "internal/event/SUMMARY.md",
+        "internal/event/usage_example.md",
+        "internal/im/octo/CAPABILITIES.md",
+        "internal/im/octo/README.md",
+        "scripts/browserskill.md",
+    ):
+        yield Rule("identity", "模块文档入口", guide, "line", r"^# 业问 Octo ")
     yield from developer_brand_rules()
     quota = ".github/workflows/pr-rate-limit.yml"
     yield Rule("fork", "贡献频率规则只做本地模拟测试", quota, "contains", [

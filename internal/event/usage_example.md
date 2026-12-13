@@ -1,419 +1,97 @@
-# 事件系统使用示例
+# 业问 Octo 的事件订阅与监控示例
 
-## 在 Chat Pipeline 中集成事件系统
+接入前先确认发布事件的总线、事件类型与载荷。只有订阅了同一条总线的处理器才能收到消息。[分发方式与错误处理](SUMMARY.md)说明了同步、异步和等待全部处理器完成的区别。
 
-### 1. 在服务初始化时设置事件总线
+## 找到实际发布点
 
-```go
-// internal/container/container.go 或 main.go
+- [会话问答](../handler/session/qa.go)为当前请求创建 `event.NewEventBus()`。在会话初始化阶段注册订阅，确保处理器在第一个目标事件发出前就绪。直接订阅全局总线不会收到该请求独立总线上的消息。
+- [Agent 引擎](../agent/engine.go)在需要展示阶段进度时发布 `EventAgentProgress`，载荷为 `AgentProgressData`。[工具执行](../agent/act.go)通过 `EventAgentToolResult` 发布 `AgentToolResultData`。[会话流处理器](../handler/session/agent_stream_handler.go)分别订阅这两种事件。
+- 进度事件中的 `Content` 是完整快照。处理重放时按事件 ID 更新同一条进度。展示环节继续使用各渠道的权限和过滤逻辑，不把原始工具结果、隐藏推理或完整事件载荷直接转发给用户。
 
-import (
-    "github.com/Tencent/WeKnora/internal/event"
-)
+## 注册耗时统计并测试
 
-func InitializeEventSystem() {
-    // 获取全局事件总线
-    bus := event.GetGlobalEventBus()
-    
-    // 注册监控处理器
-    event.NewMonitoringHandler(bus)
-    
-    // 注册分析处理器
-    event.NewAnalyticsHandler(bus)
-    
-    // 或者注册自定义处理器
-    bus.On(event.EventQueryReceived, func(ctx context.Context, e event.Event) error {
-        // 自定义处理逻辑
-        return nil
-    })
-}
-```
-
-### 2. 在查询处理服务中发送事件
-
-#### 示例：在 search.go 中添加事件
+下面的示例可作为 `internal/event` 目录下的外部包测试。它用独立总线模拟工具执行结果，只统计成功次数与耗时。`observeTool` 是示例自定义的订阅函数。生产接入时，把已有总线和线程安全的统计回调传给它，避免在每次工具调用时重复注册。
 
 ```go
-// internal/application/service/chat_pipline/search.go
-
-import (
-    "github.com/Tencent/WeKnora/internal/event"
-    "time"
-)
-
-func (p *PluginSearch) OnEvent(
-    ctx context.Context,
-    eventType types.EventType,
-    chatManage *types.ChatManage,
-    next func() *PluginError,
-) *PluginError {
-    // 发送检索开始事件
-    startTime := time.Now()
-    event.Emit(ctx, event.NewEvent(event.EventRetrievalStart, event.RetrievalData{
-        Query:           chatManage.ProcessedQuery,
-        KnowledgeBaseID: chatManage.KnowledgeBaseID,
-        TopK:            chatManage.EmbeddingTopK,
-        RetrievalType:   "vector",
-    }).WithSessionID(chatManage.SessionID))
-    
-    // 执行检索逻辑
-    results, err := p.performSearch(ctx, chatManage)
-    if err != nil {
-        // 发送错误事件
-        event.Emit(ctx, event.NewEvent(event.EventError, event.ErrorData{
-            Error:     err.Error(),
-            Stage:     "retrieval",
-            SessionID: chatManage.SessionID,
-            Query:     chatManage.ProcessedQuery,
-        }).WithSessionID(chatManage.SessionID))
-        return ErrSearch.WithError(err)
-    }
-    
-    // 发送检索完成事件
-    event.Emit(ctx, event.NewEvent(event.EventRetrievalComplete, event.RetrievalData{
-        Query:           chatManage.ProcessedQuery,
-        KnowledgeBaseID: chatManage.KnowledgeBaseID,
-        TopK:            chatManage.EmbeddingTopK,
-        RetrievalType:   "vector",
-        ResultCount:     len(results),
-        Duration:        time.Since(startTime).Milliseconds(),
-        Results:         results,
-    }).WithSessionID(chatManage.SessionID))
-    
-    chatManage.SearchResult = results
-    return next()
-}
-```
-
-#### 示例：在 rewrite.go 中添加事件
-
-```go
-// internal/application/service/chat_pipline/rewrite.go
-
-func (p *PluginRewriteQuery) OnEvent(
-    ctx context.Context,
-    eventType types.EventType,
-    chatManage *types.ChatManage,
-    next func() *PluginError,
-) *PluginError {
-    // 发送改写开始事件
-    event.Emit(ctx, event.NewEvent(event.EventQueryRewrite, event.QueryData{
-        OriginalQuery: chatManage.Query,
-        SessionID:     chatManage.SessionID,
-    }).WithSessionID(chatManage.SessionID))
-    
-    // 执行查询改写
-    rewrittenQuery, err := p.rewriteQuery(ctx, chatManage)
-    if err != nil {
-        return ErrRewrite.WithError(err)
-    }
-    
-    // 发送改写完成事件
-    event.Emit(ctx, event.NewEvent(event.EventQueryRewritten, event.QueryData{
-        OriginalQuery:  chatManage.Query,
-        RewrittenQuery: rewrittenQuery,
-        SessionID:      chatManage.SessionID,
-    }).WithSessionID(chatManage.SessionID))
-    
-    chatManage.RewriteQuery = rewrittenQuery
-    return next()
-}
-```
-
-#### 示例：在 rerank.go 中添加事件
-
-```go
-// internal/application/service/chat_pipline/rerank.go
-
-func (p *PluginRerank) OnEvent(
-    ctx context.Context,
-    eventType types.EventType,
-    chatManage *types.ChatManage,
-    next func() *PluginError,
-) *PluginError {
-    // 发送排序开始事件
-    startTime := time.Now()
-    inputCount := len(chatManage.SearchResult)
-    
-    event.Emit(ctx, event.NewEvent(event.EventRerankStart, event.RerankData{
-        Query:      chatManage.ProcessedQuery,
-        InputCount: inputCount,
-        ModelID:    chatManage.RerankModelID,
-    }).WithSessionID(chatManage.SessionID))
-    
-    // 执行排序
-    rerankResults, err := p.performRerank(ctx, chatManage)
-    if err != nil {
-        return ErrRerank.WithError(err)
-    }
-    
-    // 发送排序完成事件
-    event.Emit(ctx, event.NewEvent(event.EventRerankComplete, event.RerankData{
-        Query:       chatManage.ProcessedQuery,
-        InputCount:  inputCount,
-        OutputCount: len(rerankResults),
-        ModelID:     chatManage.RerankModelID,
-        Duration:    time.Since(startTime).Milliseconds(),
-        Results:     rerankResults,
-    }).WithSessionID(chatManage.SessionID))
-    
-    chatManage.RerankResult = rerankResults
-    return next()
-}
-```
-
-#### 示例：在 chat_completion.go 中添加事件
-
-```go
-// internal/application/service/chat_pipline/chat_completion.go
-
-func (p *PluginChatCompletion) OnEvent(
-    ctx context.Context,
-    eventType types.EventType,
-    chatManage *types.ChatManage,
-    next func() *PluginError,
-) *PluginError {
-    // 发送聊天开始事件
-    startTime := time.Now()
-    event.Emit(ctx, event.NewEvent(event.EventChatStart, event.ChatData{
-        Query:    chatManage.Query,
-        ModelID:  chatManage.ChatModelID,
-        IsStream: false,
-    }).WithSessionID(chatManage.SessionID))
-    
-    // 准备模型和消息
-    chatModel, opt, err := prepareChatModel(ctx, p.modelService, chatManage)
-    if err != nil {
-        return ErrGetChatModel.WithError(err)
-    }
-    
-    chatMessages := prepareMessagesWithHistory(chatManage)
-    
-    // 调用模型
-    chatResponse, err := chatModel.Chat(ctx, chatMessages, opt)
-    if err != nil {
-        event.Emit(ctx, event.NewEvent(event.EventError, event.ErrorData{
-            Error:     err.Error(),
-            Stage:     "chat_completion",
-            SessionID: chatManage.SessionID,
-            Query:     chatManage.Query,
-        }).WithSessionID(chatManage.SessionID))
-        return ErrModelCall.WithError(err)
-    }
-    
-    // 发送聊天完成事件
-    event.Emit(ctx, event.NewEvent(event.EventChatComplete, event.ChatData{
-        Query:      chatManage.Query,
-        ModelID:    chatManage.ChatModelID,
-        Response:   chatResponse.Content,
-        TokenCount: chatResponse.TokenCount,
-        Duration:   time.Since(startTime).Milliseconds(),
-        IsStream:   false,
-    }).WithSessionID(chatManage.SessionID))
-    
-    chatManage.ChatResponse = chatResponse
-    return next()
-}
-```
-
-### 3. 在 Handler 层发送请求接收事件
-
-```go
-// internal/handler/message.go
-
-func (h *MessageHandler) SendMessage(c *gin.Context) {
-    ctx := c.Request.Context()
-    
-    // 解析请求
-    var req types.SendMessageRequest
-    if err := c.ShouldBindJSON(&req); err != nil {
-        c.JSON(400, gin.H{"error": err.Error()})
-        return
-    }
-    
-    // 发送查询接收事件
-    event.Emit(ctx, event.NewEvent(event.EventQueryReceived, event.QueryData{
-        OriginalQuery: req.Content,
-        SessionID:     req.SessionID,
-        UserID:        c.GetString("user_id"),
-    }).WithSessionID(req.SessionID).WithRequestID(c.GetString("request_id")))
-    
-    // 处理消息...
-}
-```
-
-### 4. 自定义监控处理器
-
-```go
-// internal/monitoring/event_monitor.go
-
-package monitoring
+package event_test
 
 import (
     "context"
+    "fmt"
+    "sync/atomic"
+    "testing"
+
     "github.com/Tencent/WeKnora/internal/event"
-    "github.com/prometheus/client_golang/prometheus"
 )
 
-var (
-    retrievalDuration = prometheus.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name: "retrieval_duration_milliseconds",
-            Help: "Duration of retrieval operations",
-        },
-        []string{"knowledge_base_id", "retrieval_type"},
-    )
-    
-    rerankDuration = prometheus.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name: "rerank_duration_milliseconds",
-            Help: "Duration of rerank operations",
-        },
-        []string{"model_id"},
-    )
-)
-
-func init() {
-    prometheus.MustRegister(retrievalDuration)
-    prometheus.MustRegister(rerankDuration)
-}
-
-func SetupEventMonitoring() {
-    bus := event.GetGlobalEventBus()
-    
-    // 监控检索性能
-    bus.On(event.EventRetrievalComplete, func(ctx context.Context, e event.Event) error {
-        data := e.Data.(event.RetrievalData)
-        retrievalDuration.WithLabelValues(
-            data.KnowledgeBaseID,
-            data.RetrievalType,
-        ).Observe(float64(data.Duration))
+func observeTool(bus *event.EventBus, record func(bool, int64)) {
+    handler := func(ctx context.Context, e event.Event) error {
+        if err := ctx.Err(); err != nil {
+            return err
+        }
+        result, ok := e.Data.(event.AgentToolResultData)
+        if !ok {
+            return fmt.Errorf("unexpected tool result type %T", e.Data)
+        }
+        record(result.Success, result.Duration)
         return nil
-    })
-    
-    // 监控排序性能
-    bus.On(event.EventRerankComplete, func(ctx context.Context, e event.Event) error {
-        data := e.Data.(event.RerankData)
-        rerankDuration.WithLabelValues(data.ModelID).Observe(float64(data.Duration))
-        return nil
-    })
+    }
+    bus.On(event.EventAgentToolResult,
+        event.ApplyMiddleware(handler, event.WithRecovery()))
 }
-```
 
-### 5. 日志记录处理器
-
-```go
-// internal/logging/event_logger.go
-
-package logging
-
-import (
-    "context"
-    "encoding/json"
-    "github.com/Tencent/WeKnora/internal/event"
-    "github.com/Tencent/WeKnora/internal/logger"
-)
-
-func SetupEventLogging() {
-    bus := event.GetGlobalEventBus()
-    
-    // 对所有事件进行结构化日志记录
-    logHandler := event.ApplyMiddleware(
-        func(ctx context.Context, e event.Event) error {
-            data, _ := json.Marshal(e.Data)
-            logger.Infof(ctx, "Event: type=%s, session=%s, request=%s, data=%s",
-                e.Type, e.SessionID, e.RequestID, string(data))
-            return nil
-        },
-        event.WithTiming(),
-    )
-    
-    // 注册到所有关键事件
-    bus.On(event.EventQueryReceived, logHandler)
-    bus.On(event.EventQueryRewritten, logHandler)
-    bus.On(event.EventRetrievalComplete, logHandler)
-    bus.On(event.EventRerankComplete, logHandler)
-    bus.On(event.EventChatComplete, logHandler)
-    bus.On(event.EventError, logHandler)
-}
-```
-
-### 6. 完整的初始化流程
-
-```go
-// cmd/server/main.go 或 internal/container/container.go
-
-func Initialize() {
-    // 1. 初始化事件系统
-    eventBus := event.GetGlobalEventBus()
-    
-    // 2. 设置监控
-    event.NewMonitoringHandler(eventBus)
-    
-    // 3. 设置分析
-    event.NewAnalyticsHandler(eventBus)
-    
-    // 4. 设置 Prometheus 监控（如果需要）
-    // monitoring.SetupEventMonitoring()
-    
-    // 5. 设置结构化日志（如果需要）
-    // logging.SetupEventLogging()
-    
-    // 6. 其他初始化...
-}
-```
-
-## 测试事件系统
-
-```go
-// 在测试中使用独立的事件总线
-func TestMyService(t *testing.T) {
+func TestObserveTool(t *testing.T) {
     ctx := context.Background()
-    
-    // 创建测试专用的事件总线
-    testBus := event.NewEventBus()
-    
-    // 注册测试监听器
-    var receivedEvents []event.Event
-    testBus.On(event.EventQueryReceived, func(ctx context.Context, e event.Event) error {
-        receivedEvents = append(receivedEvents, e)
-        return nil
-    })
-    
-    // 执行测试...
-    testBus.Emit(ctx, event.NewEvent(event.EventQueryReceived, event.QueryData{
-        OriginalQuery: "test",
-    }))
-    
-    // 验证事件
-    if len(receivedEvents) != 1 {
-        t.Errorf("Expected 1 event, got %d", len(receivedEvents))
+    for _, bus := range []*event.EventBus{event.NewEventBus(), event.NewAsyncEventBus()} {
+        var successes, elapsedMS atomic.Int64
+        observeTool(bus, func(ok bool, duration int64) {
+            if ok {
+                successes.Add(1)
+            }
+            elapsedMS.Add(duration)
+        })
+
+        result := event.NewEvent(event.EventAgentToolResult, event.AgentToolResultData{
+            Success: true, Duration: 35,
+        }).WithSessionID("example-session").WithRequestID("example-request")
+        if err := bus.EmitAndWait(ctx, result); err != nil {
+            t.Fatal(err)
+        }
+        if successes.Load() != 1 || elapsedMS.Load() != 35 {
+            t.Fatalf("successes=%d elapsed_ms=%d", successes.Load(), elapsedMS.Load())
+        }
+
+        invalid := event.NewEvent(event.EventAgentToolResult, nil)
+        if err := bus.EmitAndWait(ctx, invalid); err == nil {
+            t.Fatal("expected invalid payload to be rejected")
+        }
     }
 }
 ```
 
-## 异步处理示例
+这里使用 `EmitAndWait`，让两种总线都在断言前完成处理，并将载荷类型错误返回给测试。异步总线的 `Emit` 不等待回调，测试中不要通过固定时长的休眠来推断完成状态。多个处理器可并发读取同一份载荷，嵌套数据也应视为只读。
 
-```go
-// 对于不影响主流程的事件，可以使用异步模式
-func SetupAsyncAnalytics() {
-    asyncBus := event.NewAsyncEventBus()
-    
-    asyncBus.On(event.EventQueryReceived, func(ctx context.Context, e event.Event) error {
-        // 异步发送到分析平台，不阻塞主流程
-        // sendToAnalyticsPlatform(e)
-        return nil
-    })
-    
-    // 使用异步总线发送事件
-    // asyncBus.Emit(ctx, event)
-}
+## 将同一模式用于问答阶段
+
+[查询流水线示例](example_test.go)演示了请求接收、改写、检索开始和重排开始这四个发布点。[事件定义](event.go)和[载荷结构](event_data.go)可用于扩展自己的处理阶段。表中列出了可选的发布点，实际覆盖范围要在目标业务路径上逐项核对。
+
+| 发布阶段 | 事件 | 建议用于统计的字段 |
+| --- | --- | --- |
+| 请求接收与改写 | `EventQueryReceived`、`EventQueryRewrite`、`EventQueryRewritten` | 按事件类型计数，避免记录 `QueryData` 中的原文 |
+| 检索 | `EventRetrievalStart`、`EventRetrievalComplete` | `RetrievalData.RetrievalType`、`ResultCount`、`Duration` |
+| 重排 | `EventRerankStart`、`EventRerankComplete` | `RerankData.InputCount`、`OutputCount`、`Duration` |
+| 生成 | `EventChatStart`、`EventChatComplete` | `ChatData.IsStream`、`TokenCount`、`Duration` |
+| 失败 | `EventError` | 使用 `ErrorData` 的发布方可提供固定的阶段与错误码，避免直接输出原始错误 |
+
+在业务操作开始前记录时间，结束后把 `time.Since(start).Milliseconds()` 填入完成事件的 `Duration`。`WithTiming` 单独统计订阅函数的执行耗时。若接入 Prometheus，可让统计回调更新已注册的计数器和耗时直方图，按固定阶段、成功与否等有限维度分组。日志只记录必要的事件类型、状态和耗时，会话 ID、用户问题、工具参数以及完整响应不应成为指标标签。
+
+监控失败是否影响主流程由发布方决定。同步 `Emit` 在首个错误时停止后续分发。若监控允许降级，在统计回调内处理写入失败，避免阻塞正常问答。异步处理仍需限制工作量并自行记录失败，不能用它替代业务授权、操作确认或持久化。
+
+## 运行已有测试
+
+在仓库根目录执行以下命令，覆盖同步、异步与等待分发。如已加入上面的 `TestObserveTool`，可单独以 `-run '^TestObserveTool$'` 运行。执行竞态检测需启用 CGO 并使用支持 `-race` 的环境。
+
+```bash
+go test ./internal/event -run 'TestEventBus_MultipleHandlers|TestEventBus_Async|TestEventBus_EmitAndWait' -count=1
+go test -race ./internal/event -run 'TestAsyncEmitIsolates|TestEmitAndWaitIsolates' -count=1
 ```
-
-## 性能优化建议
-
-1. **避免在关键路径上使用同步事件总线**：对于不影响业务逻辑的监控、日志等，使用异步模式
-2. **合理使用中间件**：只在需要的地方使用中间件，避免不必要的开销
-3. **控制事件数据大小**：避免在事件中传递大量数据，特别是在异步模式下
-4. **使用专用的监听器**：不要在一个监听器中做太多事情，保持单一职责
-

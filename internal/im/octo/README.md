@@ -1,33 +1,53 @@
-# Octo 原生 IM 渠道
+# 业问 Octo 的原生 IM 渠道
 
-本模块直接接入 Octo，不依赖其他 Agent 运行时。上线与验收记录见 [发布记录](../../../docs/ops/releases.md)，尚未完成的验收见 [验收台账](../../../docs/ops/acceptance.md)。配置步骤见 [配置指南](../../../docs/product/configuration.md)。
+秒针的业问 Octo 通过本模块接入 Octo 即时通信平台。消息由平台传入，问答由业问内置 Agent 和知识服务处理，无需运行 OpenClaw。参考[配置指南](../../../docs/product/configuration.md)、[能力清单](CAPABILITIES.md)和 [IM 沙箱](../../../docs/product/im-sandbox.md)。
 
-## 能力与配置
+## 配置与身份
 
-在原生 IM 页面选择 Agent、创建加密 Bot 连接并核验真实身份；默认保存为停用。群／子区必须有官方核验的区域与有效查询绑定；私聊使用独立 UID 和知识库许可。一个 Bot 只能有一个有效接收端。
+1. 在原生 IM 页面选择 Agent，创建 Bot 连接并核验平台身份。新连接默认停用。启用或轮换凭据后要等待 WebSocket 建立，同一个 Bot 只保留一个有效接收端。
+2. 为私聊配置允许的 UID 和知识库。群和子区必须先核验区域，再分别配置查询绑定与维护授权。未授权的查询不会回退到全部知识库。会话按渠道、区域和用户隔离。
+3. 按实际用途选择工具。`GROUP.md`、`THREAD.md` 和[渠道内置技能](plugin-skills/)只提供上下文和使用说明。消息、引用、模型参数和文件内容均不能扩大权限或指定其他接收者。
 
-群与子区按用户隔离会话，回复使用原生 UID @ 和完整引用。GROUP.md／THREAD.md 每轮只作为当前区域资料读取，不作为权限配置。内置 skills 仅提供渠道使用说明，不安装 shell 或任意执行工具。
+## 处理流程
 
-“Octo 知识业务”配置项启用七项专用模型能力：当前配置、联系人、问题、资料列表与详情（`octo_knowledge_documents`）、知识预览、本人确认、报告。它们复用同一业务服务与授权；权限来自可信入口与实时平台角色，不能由文本自报。维护许可独立于查询绑定；接口参数遗漏不能冒充权限拒绝。
+| 环节 | 代码与约束 |
+| --- | --- |
+| 收件 | [适配器](adapter.go)使用 Wukong v4 WebSocket。消息先记入[收件账本](inbox.go)，再入队。未由平台投递的离线消息不在本地账本覆盖范围内 |
+| 复核 | [渠道策略](../octo_channel_policy.go)保留收件时的 Bot 身份快照。[执行范围](../execution_scope.go)限制本轮知识库与工具。入队后、调用业务工具和发送前都需再次核验相应权限 |
+| 检索 | 复用知识库、文档、Wiki 与授权来源的只读工具。资料目录不能用作执行工作区。只有区域和 Agent 都允许时才启用公开网页搜索和读取 |
+| 回复 | 最终答案按原会话投递，使用平台 UID 和引用。授权撤销后停止后续发送。回复重试复用已保存结果，不重跑模型或业务写入。投递结果不确定时禁止自动重发 |
+| 进度 | [进度卡](progress.go)要求平台启用并声明支持 `ai.reasoning-process@0.4.1`。仅发送固定阶段摘要，不向群内披露隐藏推理、工具参数或检索原文。卡片不可用时保留普通文本回答 |
+| 变更确认 | [确认卡](card_confirm.go)只处理服务端已保存且可完整展示的知识变更预览。无法显示交互卡时使用原始文本确认指令。确认与取消必须由原发起人在原会话执行，重新校验操作编号、当前权限、版本和有效期 |
 
-报告支持文本与 HTML／Markdown／CSV 文件。文件通过官方预签名地址直接上传，按返回的内容类型、处置头和精确长度上传；Bot Token 不发给存储站点。生成前、上传前后及发送前检查范围。联系人原生实体不加入通知 UID 列表，不主动通知负责人。
+## 工具与沙箱
 
-## 接收和授权
+[七个专用工具](../../octobusiness/focused_tools.go)共用服务端鉴权、幂等与确认逻辑。`octo_knowledge_operations` 保留为设置分组及兼容入口。
 
-Wukong v4 WebSocket 提供认证的消息入口；禁止不签名的 HTTP 入站后门。官方用户／群／子区和绑定在准入、排队执行与业务工具调用时复核。普通 Bot 默认忽略；管理员 Bot 必须有可验证平台身份，测试维护许可由管理员显式配置且仅限获准资产。
+| 用途 | 工具 |
+| --- | --- |
+| 当前配置、联系人和问题 | `octo_configuration`、`octo_contacts`、`octo_issues` |
+| 资料列表、详情、变更预览和本人确认 | `octo_knowledge_documents`、`octo_knowledge_preview`、`octo_knowledge_confirm` |
+| 知识业务报告 | `octo_report` |
 
-收件表记录已受理消息及最终待发送回复，重启或发送重试不重新执行业务；业务登记、预览及确认另有幂等保护。权限撤销阻止旧内容继续发送。配置保存的“启用”表示运行配置，不代表第一条平台消息已经投递；启用或轮换后需等待连接建立。平台尚未投递的离线消息不在本地账本保证范围内。
+报告有独立业务授权，支持文本、HTML、Markdown 和 CSV。上传使用平台签发的预签名地址，校验内容类型、处置头和长度。Bot 凭据只发给平台。联系人展示不会主动通知负责人。
 
-默认完整回复，不把模型的隐藏推理、工具参数或检索原文发进群。已授权私聊以及明确 @ 或回复 Bot 的授权群／子区消息，可在服务端启用并广告兼容模板时显示进度卡；阶段仅使用固定摘要，最终答案仍使用可靠消息账本。卡片失败不阻止正常回答；没有明确触发的群消息不发送进度卡。未发布资料、其他用户私聊和跨区域反馈不能通过猜 ID 读取。模型工具不提供浏览器、任意 MCP、宿主 shell 或跨会话记忆。
+终端、授权 Skill 和通用文件投递分别由 `allow_sandbox_shell`、`allow_sandbox_skills` 和 `allow_file_delivery` 控制，默认关闭。任一开关启用时，本轮处理需持有会话锁。原生渠道不向模型开放宿主机命令、本机浏览器、任意 MCP 或跨会话记忆。文件收集和发送的不同限额见[能力清单](CAPABILITIES.md)。
 
-## 存储与验收
+## 验证与兼容
 
-原生会话表按渠道、区域及用户隔离；Octo 专属表与字段自 PostgreSQL `000119`、SQLite `000037` 起按序扩展（`octo_scopes`、`local_source_roots`、`octo_knowledge_grants`、知识业务、消息账本、运营工作台与运行事件等，完整清单见 `migrations/versioned/` 与 `migrations/sqlite/`）。删除回退可能丢失新业务记录，正式升级保留恢复材料，不直接执行有损 down。
+从仓库根目录运行以下聚焦测试。竞态检测需要具备 CGO 和兼容编译器的环境。
 
-运行渠道、权限、身份、业务、模型 ID 映射、迁移和前端测试；真实验收覆盖群问答、维护确认、问题、报告与投递。机器人私聊若受好友关系限制，不冒充真人 UID。
+```bash
+go test -race ./internal/im/octo/... -count=1
+go test -race ./internal/im -run 'TestOctoExecution|TestScopedAgent|TestIMMoreThanFiveFiles' -count=1
+go test ./internal/octointegration ./internal/octobusiness -count=1
+go test ./internal/router -run 'TestOcto' -count=1
+```
 
-进度卡只消费无服务端提交按钮的 `ai.reasoning-process@0.4.1`，不提供模型自选的展示卡、表单或交互回调；当前不是逐字流式答案。源码读取、检索和文件解析复用 WeKnora 原生服务，来源目录不是执行工作区。当前官方域名策略不自动接受任意自托管地址。功能对照和待验收项见 [能力清单](CAPABILITIES.md)。
+真实验收需单独获得授权，分别核对私聊、群和子区的身份、检索引用、维护确认、报告与投递。启用状态或模拟测试不能证明平台已交付。记录见[发布记录](../../../docs/ops/releases.md)和[验收台账](../../../docs/ops/acceptance.md)。
+
+Octo 专属表与字段从 [PostgreSQL 000119](../../../migrations/versioned/000119_octo_scopes.up.sql) 和 [SQLite 000037](../../../migrations/sqlite/000037_octo_scopes.up.sql) 起扩展。升级前核对两套迁移与恢复材料，按[回滚流程](../../../docs/ops/rollback.md)处理。
 
 ## 协议参考
 
-[官方渠道源码](https://github.com/Mininglamp-OSS/openclaw-channel-octo/tree/6b5b3f14457df72ab95d2159ad50214faed793e4) 的 socket、types、api-fetch、group-md（Apache-2.0）用于协议参考；没有运行时依赖。以官方当前接口响应与 CLI schema 核对版本变化，不提交 Token、私有配置或真实对话内容。
+[官方渠道源码](https://github.com/Mininglamp-OSS/openclaw-channel-octo/tree/6b5b3f14457df72ab95d2159ad50214faed793e4) 的 socket、types、api-fetch、group-md（Apache-2.0）用于核对协议。对接时以平台的实际响应和接口定义为准，保留官方域名限制。禁止提交凭据、私有配置或真实对话内容。
