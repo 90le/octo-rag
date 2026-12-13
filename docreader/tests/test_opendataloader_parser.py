@@ -30,6 +30,18 @@ class OpenDataLoaderHelpersTest(unittest.TestCase):
         self.assertIn("SSRF", msg)
         build_opener.assert_not_called()
 
+    def test_hybrid_health_hint_uses_dev_service_name(self):
+        with mock.patch(
+            "docreader.parser.opendataloader_parser.is_ssrf_safe_url",
+            return_value=(True, ""),
+        ), mock.patch("urllib.request.build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = TimeoutError("fixture")
+            ok, msg = _ping_hybrid("https://hybrid.example.com", retries=1)
+
+        self.assertFalse(ok)
+        self.assertIn("docker compose -f docker-compose.dev.yml", msg)
+        self.assertIn("logs --tail=100 odl-hybrid", msg)
+
     def test_convert_blocks_private_hybrid_url_at_final_sink(self):
         fake_module = mock.Mock()
         with mock.patch.dict(sys.modules, {"opendataloader_pdf": fake_module}):

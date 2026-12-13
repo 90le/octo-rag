@@ -1,6 +1,6 @@
-# WeKnora 本地 MCP Demo
+# 业问 Octo 本地 MCP 演示
 
-最小外部 MCP 服务，用来测试 WeKnora **作为 MCP 客户端**接入第三方工具。
+本例运行一个独立的工具服务，供业问 Octo **作为 MCP 客户端**接入。要让外部客户端调用 Octo 知识库，请参阅[内置 MCP Server 与外部工具的区别](../../website-docs/03-features/08-mcp.md)。
 
 提供 6 个演示工具：
 
@@ -13,54 +13,58 @@
 | `list_team_contacts` | 列出演示项目团队成员 |
 | `send_demo_alert` | 模拟外发通知（适合测工具人工审批） |
 
-## 1. 启动
+## 本地启动与自检
+
+使用 Python 3.10 或更高版本。在密码管理器里生成一个仅用于本次演示的随机令牌，使用可打印的 ASCII 字符。不要复用 Octo API Key 或正式服务令牌。两个终端均从仓库根目录开始。在提示处粘贴同一个令牌，输入不会回显。
+
+### Bash
+
+两个终端分别运行下列命令。
 
 ```bash
 cd examples/mcp-demo
-chmod +x start.sh
-./start.sh
+read -rs -p "Demo token: " MCP_SERVER_AUTH_TOKEN
+echo
+export MCP_SERVER_AUTH_TOKEN
 ```
 
-`start.sh` 会自动创建 `.venv` 并安装依赖。默认监听 `http://127.0.0.1:8010/mcp`，鉴权令牌 `weknora-demo-token`。
+在第一个终端运行 `./start.sh`。首次启动会创建 `.venv` 并安装 [Python 依赖](requirements.txt)。默认启用 Streamable HTTP，仅监听 `http://127.0.0.1:8010/mcp`。
 
-自定义：
+在第二个终端运行 `.venv/bin/python test_tools.py`。自检会核对六个工具的名称，不调用任何业务工具。若缺少令牌或工具不一致，自检以非零状态退出。
 
-```bash
-export MCP_SERVER_AUTH_TOKEN=my-secret
-export MCP_PORT=9000
-./start.sh
+| 连接方式 | 第一个终端 | 第二个终端 |
+| --- | --- | --- |
+| Streamable HTTP | `./start.sh` | `.venv/bin/python test_tools.py` |
+| SSE | `MCP_TRANSPORT=sse MCP_PORT=8011 ./start.sh` | `MCP_TRANSPORT=sse MCP_PORT=8011 .venv/bin/python test_tools.py` |
+
+使用自定义端口时同步设置两端的 `MCP_PORT`。演示结束后按 Ctrl+C 停止服务，在两个终端中执行 `unset MCP_SERVER_AUTH_TOKEN`。
+
+### PowerShell 7.1+ 与 uv
+
+在两个终端分别设置演示令牌。
+
+```powershell
+Set-Location examples/mcp-demo
+$env:MCP_SERVER_AUTH_TOKEN = Read-Host 'Demo token' -MaskInput
 ```
 
-## 2. 自检
+在第一个终端运行 `uv run --with-requirements requirements.txt python server.py`，第二个终端运行 `uv run --with-requirements requirements.txt python test_tools.py`。自检默认连接本机 Streamable HTTP。结束后按 Ctrl+C 停止服务并关闭两个演示终端。
 
-另开终端：
+## 接入业问 Octo
 
-```bash
-cd examples/mcp-demo
-source .venv/bin/activate
-python test_tools.py
-```
-
-应列出 6 个工具。
-
-## 3. 接入 WeKnora
-
-1. 打开 **设置 → MCP 服务 → 新建**
-2. 填写：
+由空间管理员在隔离的测试空间打开 **工具箱 → MCP 服务 → 新建**。连接由 Octo 后端发起。示例地址仅适用于后端与演示服务共享网络命名空间且访问策略允许的环境。如果后端在容器内，`127.0.0.1` 指向容器自身。请先确认网络和访问策略，不要关闭地址校验或将演示端口暴露到公网。
 
 | 字段 | 值 |
 | --- | --- |
-| 名称 | `本地 MCP Demo` |
-| 传输 | **HTTP Streamable** |
-| URL | `http://127.0.0.1:8010/mcp` |
-| 认证 | **Bearer** |
-| 令牌 | `weknora-demo-token`（与 `MCP_SERVER_AUTH_TOKEN` 一致） |
+| 名称 | `本地 MCP 演示` |
+| 传输与 URL | Streamable HTTP 选 `http://127.0.0.1:8010/mcp`，SSE 选 `http://127.0.0.1:8011/sse` |
+| 认证方式 | `API Key / Token` |
+| 请求头名称 | `Authorization` |
+| 密钥值 | `Bearer <token>`，将 `<token>` 替换成刚才设置的演示令牌，保留前缀和空格 |
 
-3. 保存后点 **测试连接**，应发现 6 个工具。
-4. 在 **智能体** 配置里勾选该 MCP 服务（或选全部工具）。
-5. （可选）对 `send_demo_alert` 开启**人工审批**，对话时 Agent 调用前会弹出确认。
+保存后测试连接并同步工具，检查工具清单。只为测试智能体选择所需工具。可以为 `send_demo_alert` 开启「调用需审批」以验证审批流程。此工具只返回模拟结果。测试完成后移除演示服务。
 
-## 4. 建议试的问题
+## 对话示例
 
 在 Agent 对话里问：
 
@@ -69,17 +73,3 @@ python test_tools.py
 - 「现在 MCP Demo 服务器几点」→ `server_time`
 
 若同时导入了 `website-docs/sample-data/` 里的文档，可以对比 **知识库检索答案** 与 **MCP 工具返回** 是否一致。
-
-## 5. 注意事项
-
-- WeKnora UI **不支持 stdio** 传输；必须用 **HTTP Streamable** 或 **SSE**。
-- Demo 只绑定 `127.0.0.1`，不要暴露到公网。
-- `send_demo_alert` 不会真正发送消息，仅返回模拟结果。
-
-## 6. SSE 模式（可选）
-
-```bash
-MCP_TRANSPORT=sse MCP_PORT=8011 ./start.sh
-```
-
-WeKnora 里传输选 **SSE**，URL 填 `http://127.0.0.1:8011/sse`。

@@ -2,7 +2,7 @@
 Copyright 2025 Tencent
 SPDX-License-Identifier: MIT
 
-WeKnora Helm Chart Template Helpers
+Octo Helm chart helpers. Keep the weknora template namespace for compatibility.
 
 Best Practices References:
 - https://helm.sh/docs/chart_best_practices/templates/

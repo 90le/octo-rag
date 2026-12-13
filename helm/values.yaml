@@ -1,7 +1,9 @@
 # Copyright 2025 Tencent
 # SPDX-License-Identifier: MIT
 #
-# WeKnora Helm Chart Values
+# 业问 Octo Helm reference
+# The default app, frontend and docreader repositories point to upstream images.
+# Override all three repositories and tags with verified Octo builds. See README.md.
 #
 # Best Practices References:
 # - https://helm.sh/docs/chart_best_practices/values/
@@ -438,15 +440,8 @@ ingress:
 # -----------------------------------------------------------------------------
 # Secrets Configuration
 # -----------------------------------------------------------------------------
-# IMPORTANT: Do NOT use default values in production!
-# Use --set or external secret management (External Secrets Operator, Vault, etc.)
-#
-# Example installation:
-#   helm install weknora ./helm \
-#     --set secrets.dbPassword=<secure-password> \
-#     --set secrets.redisPassword=<secure-password> \
-#     --set secrets.jwtSecret=<secure-random-string>
-#
+# Use a managed Secret in the release namespace. The README lists its keys.
+# Pass secrets.existingSecret by name and keep values files free of credentials.
 secrets:
   # -- Shared DocReader RPC token. Generated and retained on upgrade by default.
   docreaderToken: ""
@@ -479,6 +474,7 @@ secrets:
 
   # -- Use existing secret instead of creating one
   # The secret must contain keys: DB_USER, DB_PASSWORD, DB_NAME, REDIS_USERNAME, REDIS_PASSWORD, JWT_SECRET, SYSTEM_AES_KEY
+  # Include GRPC_AUTH_TOKEN when docreader.enabled, and NEO4J_USERNAME and NEO4J_PASSWORD when neo4j.enabled.
   existingSecret: ""
 
 # -----------------------------------------------------------------------------

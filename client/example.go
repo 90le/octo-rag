@@ -8,31 +8,16 @@ import (
 	"time"
 )
 
-// ExampleUsage demonstrates the complete usage flow of the WeKnora client, including:
-// - Creating a client instance
-// - Creating a knowledge base
-// - Uploading knowledge files
-// - Creating a session
-// - Performing question-answering
-// - Using streaming question-answering
-// - Managing models
-// - Managing knowledge chunks
-// - Getting session messages
-// - Cleaning up resources
+// ExampleUsage demonstrates the complete usage flow of the Octo client.
+//
+// This example creates, modifies, and deletes data. Replace the placeholders
+// using a disposable test workspace. For a read-only start, see README.md.
 func ExampleUsage() {
-	// Create a client instance
-	tenantID := uint64(10000) // default tenant for all requests from this client
 	apiClient := NewClient(
-		"http://localhost:8080",
-		WithToken("your-auth-token"),
-		WithTimeout(30*time.Second),
-		WithTenantID(tenantID), // default tenant for all requests from this client
+		"https://octo.example.com",
+		WithAPIKey("replace-with-test-workspace-api-key"),
+		WithTimeout(3*time.Minute),
 	)
-
-	// Per-request tenant override example:
-	// You can override the tenant for a single request by setting the "TenantID" value in the context.
-	// e.g. ctx := context.WithValue(context.Background(), "TenantID", &tenantID)
-	// then pass `ctx` to any client method to use tenant 2 for that request only.
 
 	// 1. Create a knowledge base
 	fmt.Println("1. Creating knowledge base...")
@@ -56,11 +41,16 @@ func ExampleUsage() {
 		fmt.Printf("Failed to create knowledge base: %v\n", err)
 		return
 	}
+	if createdKB == nil || createdKB.ID == "" {
+		fmt.Println("Missing knowledge base ID; stopping example")
+		return
+	}
 	fmt.Printf("Knowledge base created successfully: ID=%s, Name=%s\n", createdKB.ID, createdKB.Name)
 
 	// 2. Upload knowledge file
 	fmt.Println("\n2. Uploading knowledge file...")
-	filePath := "path/to/sample.pdf" // Sample file path
+	filePath := "path/to/sample.pdf"
+	var knowledgeID string
 
 	// Check if file exists before uploading
 	if _, err := os.Stat(filePath); os.IsNotExist(err) {
@@ -75,16 +65,12 @@ func ExampleUsage() {
 		if err != nil {
 			fmt.Printf("Failed to upload knowledge file: %v\n", err)
 		} else {
+			knowledgeID = knowledge.ID
 			fmt.Printf("File uploaded successfully: Knowledge ID=%s, Title=%s\n", knowledge.ID, knowledge.Title)
 		}
 	}
 
-	// Create text knowledge (alternative to file upload)
-	// Note: This is just an example, the client package may not support creating text knowledge directly
-	// In actual use, refer to the methods provided in client.knowledge.go
-	fmt.Println("\nCreating text knowledge (example)")
-	fmt.Println("Title: Test Text Knowledge")
-	fmt.Println("Description: Test knowledge created from text")
+	// For Markdown input without a file, see CreateManualKnowledge.
 
 	// 3. Create a model
 	fmt.Println("\n3. Creating model...")
@@ -97,7 +83,7 @@ func ExampleUsage() {
 			"temperature": 0.7,
 			"top_p":       0.9,
 		},
-		IsDefault: true,
+		IsDefault: false,
 	}
 
 	model, err := apiClient.CreateModel(context.Background(), modelRequest)
@@ -127,6 +113,10 @@ func ExampleUsage() {
 		fmt.Printf("Failed to create session: %v\n", err)
 		return
 	}
+	if session == nil || session.ID == "" {
+		fmt.Println("Missing session ID; stopping example")
+		return
+	}
 	fmt.Printf("Session created successfully: ID=%s\n", session.ID)
 
 	// 5. Perform knowledge Q&A (using streaming API)
@@ -134,13 +124,13 @@ func ExampleUsage() {
 	question := "What is artificial intelligence?"
 	fmt.Printf("Question: %s\nAnswer: ", question)
 
-	// Use streaming API for Q&A (Note: Client may only provide streaming Q&A API)
+	// Collect answer fragments when the caller needs the full answer.
 	var answer strings.Builder
 	var references []*SearchResult
 
 	err = apiClient.KnowledgeQAStream(context.Background(),
 		session.ID,
-		&KnowledgeQARequest{Query: question},
+		&KnowledgeQARequest{Query: question, KnowledgeBaseIDs: []string{createdKB.ID}},
 		func(response *StreamResponse) error {
 			if response.ResponseType == ResponseTypeAnswer {
 				answer.WriteString(response.Content)
@@ -159,7 +149,9 @@ func ExampleUsage() {
 		if len(references) > 0 {
 			fmt.Println("References:")
 			for i, ref := range references {
-				fmt.Printf("%d. %s\n", i+1, ref.Content[:min(50, len(ref.Content))]+"...")
+				if ref != nil {
+					fmt.Printf("%d. %.50s\n", i+1, ref.Content)
+				}
 			}
 		}
 	}
@@ -171,7 +163,7 @@ func ExampleUsage() {
 
 	err = apiClient.KnowledgeQAStream(context.Background(),
 		session.ID,
-		&KnowledgeQARequest{Query: streamQuestion},
+		&KnowledgeQARequest{Query: streamQuestion, KnowledgeBaseIDs: []string{createdKB.ID}},
 		func(response *StreamResponse) error {
 			fmt.Print(response.Content)
 			return nil
@@ -190,50 +182,48 @@ func ExampleUsage() {
 	} else {
 		fmt.Printf("Retrieved %d recent messages:\n", len(messages))
 		for i, msg := range messages {
-			fmt.Printf("%d. Role: %s, Content: %s\n", i+1, msg.Role, msg.Content[:min(30, len(msg.Content))]+"...")
+			fmt.Printf("%d. Role: %s, Content: %.30s\n", i+1, msg.Role, msg.Content)
 		}
 	}
 
-	// 8. Manage knowledge chunks
-	// Assume we have uploaded knowledge and have a knowledge ID
-	knowledgeID := "knowledge_id_example" // In actual use, use a real knowledge ID
+	// 8. Edit only a chunk from the document uploaded by this example.
+	// Newly uploaded documents may still be waiting for parsing.
+	if knowledgeID != "" {
+		fmt.Println("\n8. Managing knowledge chunks...")
+		chunks, total, err := apiClient.ListKnowledgeChunks(context.Background(), knowledgeID, 1, 10)
+		if err != nil {
+			fmt.Printf("Failed to get knowledge chunks: %v\n", err)
+		} else {
+			fmt.Printf("Knowledge has %d chunks, retrieved %d chunks\n", total, len(chunks))
 
-	fmt.Println("\n8. Managing knowledge chunks...")
-	chunks, total, err := apiClient.ListKnowledgeChunks(context.Background(), knowledgeID, 1, 10)
-	if err != nil {
-		fmt.Printf("Failed to get knowledge chunks: %v\n", err)
-	} else {
-		fmt.Printf("Knowledge has %d chunks, retrieved %d chunks\n", total, len(chunks))
+			if len(chunks) > 0 {
+				// Update the first chunk
+				chunkID := chunks[0].ID
+				updateRequest := &UpdateChunkRequest{
+					ExpectedRevision: &chunks[0].ContentRevision,
+					Content:          "Updated chunk content - " + chunks[0].Content,
+					IsEnabled:        chunks[0].IsEnabled,
+				}
 
-		if len(chunks) > 0 {
-			// Update the first chunk
-			chunkID := chunks[0].ID
-			updateRequest := &UpdateChunkRequest{
-				ExpectedRevision: &chunks[0].ContentRevision,
-				Content:          "Updated chunk content - " + chunks[0].Content,
-				IsEnabled:        true,
-			}
-
-			updatedChunk, err := apiClient.UpdateChunk(context.Background(), knowledgeID, chunkID, updateRequest)
-			if err != nil {
-				fmt.Printf("Failed to update chunk: %v\n", err)
-			} else {
-				fmt.Printf("Chunk updated successfully: ID=%s\n", updatedChunk.ID)
+				updatedChunk, err := apiClient.UpdateChunk(context.Background(), knowledgeID, chunkID, updateRequest)
+				if err != nil {
+					fmt.Printf("Failed to update chunk: %v\n", err)
+				} else {
+					fmt.Printf("Chunk updated successfully: ID=%s\n", updatedChunk.ID)
+				}
 			}
 		}
 	}
 
 	// 9. Clean up resources (optional, in actual use, keep or delete as needed)
 	fmt.Println("\n9. Cleaning up resources...")
-	if session != nil {
-		if err := apiClient.DeleteSession(context.Background(), session.ID); err != nil {
-			fmt.Printf("Failed to delete session: %v\n", err)
-		} else {
-			fmt.Println("Session deleted")
-		}
+	if err := apiClient.DeleteSession(context.Background(), session.ID); err != nil {
+		fmt.Printf("Failed to delete session: %v\n", err)
+	} else {
+		fmt.Println("Session deleted")
 	}
 
-	// Delete knowledge (assuming we have a valid knowledge ID)
+	// Remove only the document created here.
 	if knowledgeID != "" {
 		if err := apiClient.DeleteKnowledge(context.Background(), knowledgeID); err != nil {
 			fmt.Printf("Failed to delete knowledge: %v\n", err)
@@ -242,21 +232,11 @@ func ExampleUsage() {
 		}
 	}
 
-	if createdKB != nil {
-		if err := apiClient.DeleteKnowledgeBase(context.Background(), createdKB.ID); err != nil {
-			fmt.Printf("Failed to delete knowledge base: %v\n", err)
-		} else {
-			fmt.Println("Knowledge base deleted")
-		}
+	if err := apiClient.DeleteKnowledgeBase(context.Background(), createdKB.ID); err != nil {
+		fmt.Printf("Failed to delete knowledge base: %v\n", err)
+	} else {
+		fmt.Println("Knowledge base deleted")
 	}
 
 	fmt.Println("\nExample completed")
-}
-
-// min returns the smaller of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

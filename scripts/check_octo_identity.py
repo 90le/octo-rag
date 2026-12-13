@@ -229,6 +229,7 @@ def rules():
     for workflow, jobs in GUARDED_JOBS.items():
         for job in jobs:
             yield Rule("fork", f"{Path(workflow).name} 的 {job} 作业只在上游仓库运行", workflow, "job-if", job)
+    yield from client_doc_rules()
     for workflow in FORK_WORKFLOWS:
         yield Rule("fork", f"fork 自己的工作流 {Path(workflow).name}", workflow, "exists", None)
     yield Rule(
@@ -303,6 +304,35 @@ def native_client_rules():
 def read_text(path: Path):
     with open(path, "r", encoding="utf-8", newline="") as handle:
         return handle.read().replace("\r\n", "\n")
+
+
+def client_doc_rules():
+    """Guard product entry points without renaming the SDK or chart namespace."""
+    for path, title in (
+        ("client/README.md", "# 业问 Octo Go HTTP 客户端"),
+        ("client/README_EN.md", "# Octo Go HTTP Client"),
+        ("examples/mcp-demo/README.md", "# 业问 Octo 本地 MCP 演示"),
+        ("docreader/README.md", "# 业问 Octo 文档解析服务（DocReader）"),
+        ("helm/README.md", "# 业问 Octo Helm deployment reference"),
+    ):
+        yield Rule("identity", f"{path} 产品标题", path, "first-line", title)
+
+    yield Rule("fork", "Go 客户端兼容模块路径", "client/go.mod", "line",
+               r"^module github\.com/Tencent/WeKnora/client$")
+    for path in ("client/README.md", "client/README_EN.md"):
+        yield Rule("fork", f"{path} 使用本地客户端源码", path, "contains",
+                   ["90le/octo-weknora", "-replace=github.com/Tencent/WeKnora/client=../octo-weknora/client"])
+    yield Rule("identity", "MCP 演示服务名称", "examples/mcp-demo/server.py", "contains",
+               ['MCPServer("octo-mcp-demo"'])
+    yield Rule("identity", "MCP 演示入口", "examples/mcp-demo/start.sh", "contains",
+               ["业问 Octo", "工具箱 → MCP 服务"])
+    yield Rule("fork", "文档解析服务构建入口", "docreader/README.md", "contains",
+               ["OCTO_DOCREADER_IMAGE", "deploy/octo/compose.yaml"])
+    yield Rule("identity", "Helm 首页与维护者", "helm/Chart.yaml", "contains",
+               ["业问 Octo", "home: https://github.com/90le/octo-weknora", "name: 秒针"])
+    yield Rule("fork", "Helm 兼容名称", "helm/Chart.yaml", "line", r"^name: weknora$")
+    yield Rule("identity", "Helm 安装提示", "helm/templates/NOTES.txt", "contains",
+               ["业问 Octo", "90le/octo-weknora/blob/main/helm/README.md"])
 
 
 def job_if(path: Path, job):

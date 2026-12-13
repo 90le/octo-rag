@@ -1,5 +1,3 @@
-// Package client provides the implementation for interacting with the WeKnora API
-// The Agent management interfaces are used to manage custom agents (CRUD operations)
 package client
 
 import (

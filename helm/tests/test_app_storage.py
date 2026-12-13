@@ -106,6 +106,23 @@ class AppStorageTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("app.strategy.type must be RollingUpdate or Recreate", result.stderr)
 
+    def test_octo_example_overrides_all_product_images(self):
+        values = self.readme_values("values-octo.yaml")
+        self.assertEqual(set(values["secrets"]), {"existingSecret"})
+        self.assertTrue(values["secrets"]["existingSecret"])
+        documents = self.documents(values)
+        images = {
+            container["name"]: container["image"]
+            for doc in documents if doc["kind"] == "Deployment"
+            for container in doc["spec"]["template"]["spec"]["containers"]
+        }
+        for component in ("app", "frontend", "docreader"):
+            with self.subTest(component=component):
+                image = values[component]["image"]
+                self.assertTrue(image["tag"])
+                self.assertFalse(image["repository"].startswith("wechatopenai/"))
+                self.assertEqual(images[component], f"{image['repository']}:{image['tag']}")
+
     def test_production_example_uses_single_replica_rwo_and_recreate(self):
         documents = self.documents(self.readme_values("values-production.yaml"))
         app = self.app(documents)

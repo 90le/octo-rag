@@ -2,7 +2,7 @@
 Copyright 2025 Tencent
 SPDX-License-Identifier: MIT
 
-Ingress resource for WeKnora.
+Ingress resource for the API and frontend.
 Routes /api to backend, / to frontend.
 */}}
 {{- if .Values.ingress.enabled }}

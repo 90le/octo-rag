@@ -1,6 +1,3 @@
-// Package client provides the implementation for interacting with the WeKnora API
-// The Message related interfaces are used to manage messages in a session
-// Messages can be created, retrieved, deleted, and queried
 package client
 
 import (

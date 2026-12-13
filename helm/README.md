@@ -1,36 +1,41 @@
-# WeKnora Helm Chart
+# 业问 Octo Helm deployment reference
 
-[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/weknora)](https://artifacthub.io/packages/helm/weknora/weknora)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[Octo source](https://github.com/90le/octo-weknora) · [Build guide](../docs/ops/deploy.md) · [Upstream project](https://github.com/Tencent/WeKnora)
 
-Helm chart for deploying [WeKnora](https://github.com/Tencent/WeKnora) - an AI-powered Knowledge RAG Platform.
+**This chart still defaults to upstream `wechatopenai/weknora-*` image repositories.** A chart version or tag alone cannot select Octo code or guarantee an upstream tag exists. To deploy Octo, build the app, frontend and DocReader from the same checkout, then set all three image repositories and tags explicitly.
 
-## Overview
+Use the [Octo Compose configuration](../deploy/octo/compose.yaml) and build guide as the reference for the fork's services. The chart covers a subset of that stack. Validate database migrations, model access, storage and any extra services separately before using it in a cluster.
 
-WeKnora is an intelligent knowledge base platform that combines:
-- Document parsing and understanding
-- Vector search with BM25 hybrid retrieval
-- LLM integration for conversational AI
-- Multi-tenant support with encryption
+## Render a preview
 
-## Prerequisites
+Use Helm 3.10+ and Kubernetes 1.25+ for this chart. Local rendering needs Helm only. Save the following file outside the repository as `values-octo.yaml`. The registry, tags and Secret name are placeholders. Replace them with images your nodes can pull and a [managed Secret](#secret-management) in your namespace.
 
-- Kubernetes 1.25+
-- Helm 3.10+
-- PV provisioner support in the underlying infrastructure
-- Ingress controller (nginx-ingress recommended) for external access
+```yaml
+# values-octo.yaml
+app:
+  image:
+    repository: registry.example.com/octo-weknora-app
+    tag: "replace-with-build-tag-anydoc"
+frontend:
+  image:
+    repository: registry.example.com/octo-weknora-ui
+    tag: "replace-with-build-tag"
+docreader:
+  image:
+    repository: registry.example.com/octo-weknora-docreader
+    tag: "replace-with-build-tag"
+secrets:
+  existingSecret: octo-credentials
+```
 
-## Quick Start
+Run from the repository root with `OCTO_VALUES` set to the file path. Inspect the images, service names and storage in the rendered manifests. These commands make no cluster changes.
 
 ```bash
-# Add required secrets
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  --set secrets.dbPassword=<your-db-password> \
-  --set secrets.redisPassword=<your-redis-password> \
-  --set secrets.jwtSecret=<your-jwt-secret>
+helm lint ./helm -f "${OCTO_VALUES:?Set OCTO_VALUES to your values-octo.yaml path}"
+helm template octo ./helm --namespace octo -f "$OCTO_VALUES"
 ```
+
+The chart name, template helpers, labels and some storage defaults retain the `weknora` identifier for compatibility. New examples use the release name and namespace `octo`. For an existing installation, keep its release name, namespace, claims, Secret and service names.
 
 ## Architecture
 
@@ -58,52 +63,30 @@ helm install weknora ./helm \
 
 ## Installation
 
-### Basic Installation
+After reviewing the preview, create an isolated namespace, provision its Secret and storage, and verify access to the image registry. For a new test installation:
 
 ```bash
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  --set secrets.dbPassword=secure-password \
-  --set secrets.redisPassword=secure-password \
-  --set secrets.jwtSecret=$(openssl rand -base64 32)
+helm install octo ./helm --namespace octo -f "${OCTO_VALUES:?Set OCTO_VALUES first}"
 ```
 
-### With Ingress
+For external access, configure an Ingress controller and set a hostname and TLS Secret. For a local model backend, supply its reachable address through `app.extraEnv`. For example, merge these settings into your private override file:
 
-```bash
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  --set ingress.enabled=true \
-  --set ingress.host=weknora.example.com \
-  --set ingress.tls.enabled=true \
-  --set ingress.tls.secretName=weknora-tls \
-  --set secrets.dbPassword=secure-password \
-  --set secrets.redisPassword=secure-password \
-  --set secrets.jwtSecret=$(openssl rand -base64 32)
+```yaml
+ingress:
+  enabled: true
+  host: octo.example.com
+  tls:
+    enabled: true
+    secretName: octo-tls
+app:
+  extraEnv:
+    - name: OLLAMA_BASE_URL
+      value: http://ollama.ollama:11434
 ```
 
-### With External LLM (Ollama)
+### Storage and rollout
 
-```bash
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  --set app.extraEnv[0].name=OLLAMA_BASE_URL \
-  --set app.extraEnv[0].value=http://ollama.ollama:11434 \
-  --set app.extraEnv[1].name=INIT_LLM_MODEL_NAME \
-  --set app.extraEnv[1].value=qwen2.5:7b \
-  --set secrets.dbPassword=secure-password \
-  --set secrets.redisPassword=secure-password \
-  --set secrets.jwtSecret=$(openssl rand -base64 32)
-```
-
-### Production Installation
-
-For production with the default local file storage, use a single App replica and
-an update strategy that releases the old Pod's volume before starting its
-replacement:
+For the default local file storage, use one App replica and an update strategy that releases the old Pod's volume before starting its replacement. Save this as a separate override. Adapt the storage class, hostname and TLS Secret to your environment.
 
 ```yaml
 # values-production.yaml
@@ -128,27 +111,22 @@ postgresql:
 
 ingress:
   enabled: true
-  host: weknora.company.com
+  host: octo.example.com
   tls:
     enabled: true
-    secretName: weknora-tls
-
-secrets:
-  existingSecret: weknora-secrets  # Use pre-created secret
+    secretName: octo-tls
 ```
 
 ```bash
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  -f values-production.yaml
+helm template octo ./helm --namespace octo \
+  -f "${OCTO_VALUES:?Set OCTO_VALUES first}" -f values-production.yaml
 ```
 
 The chart-created data-files PVC uses `ReadWriteOnce` (RWO). RWO allows several
-Pods to mount the volume on the same node; it does not provide shared writable
+Pods to mount the volume on the same node. It does not provide shared writable
 access across nodes. When `app.strategy.type` is omitted, the chart detects this
 single-writer storage and defaults to `Recreate`, which terminates the old Pods
-before starting replacements. **App upgrades have downtime**; volume
+before starting replacements. **App upgrades have downtime**. Volume
 detach/attach can still take time. This strategy does not make RWO storage
 suitable for multiple App replicas across nodes. See Kubernetes documentation on
 [access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes)
@@ -172,16 +150,14 @@ dataFiles:
 ```
 
 ```bash
-helm install weknora ./helm \
-  --namespace weknora \
-  --create-namespace \
-  -f values-production.yaml \
+helm template octo ./helm --namespace octo \
+  -f "${OCTO_VALUES:?Set OCTO_VALUES first}" -f values-production.yaml \
   -f values-shared-storage.yaml
 ```
 
 The existing claim must be in the release namespace and allow the App containers
 to read and write `/data/files`. The chart references it without creating or
-validating its access mode. All App replicas must see the same files; disabling
+validating its access mode. All App replicas must see the same files. Disabling
 persistence or assigning independent local volumes does not provide shared
 storage. This override addresses App file storage only, not high availability
 for the chart's database or other components. Object storage is another option
@@ -225,7 +201,7 @@ Both lists are rendered verbatim, so any field Kubernetes accepts in
 - `dataFiles.persistence.enabled` still governs only the built-in `data-files`
   volume. Extra volumes are unaffected by it.
 - Verify the rendering before applying:
-  `helm template weknora ./helm -f values-production.yaml | grep -A5 extraVolume`
+  `helm template octo ./helm -f "$OCTO_VALUES" -f values-production.yaml`
 
 ## Configuration
 
@@ -242,7 +218,7 @@ Optional Service name overrides preserve the following defaults:
 | `docreader.service.name` | `docreader` |
 | `neo4j.service.name` | `neo4j` (when enabled) |
 
-For example, save this as `service-names.yaml`:
+For example, use `service-names.yaml` to target these existing service names:
 
 ```yaml
 app:        {service: {name: weknora-app}}
@@ -263,7 +239,7 @@ Service (for example, `alpha-app` and `beta-app`). Defaults are not release-pref
 and still collide. Configure separate Ingress hosts when needed.
 
 Omitted or empty overrides preserve Service names on upgrade. Changing a name on
-an existing installation requires a DNS/consumer cutover plan; matching a
+an existing installation requires a DNS/consumer cutover plan. Matching a
 pre-existing Service name does not automatically transfer its ownership to Helm.
 
 ### Global Parameters
@@ -368,97 +344,88 @@ pre-existing Service name does not automatically transfer its ownership to Helm.
 | `secrets.redisPassword` | Redis password | `""` (required) |
 | `secrets.jwtSecret` | JWT signing secret | `""` (required) |
 | `secrets.existingSecret` | Use existing secret | `""` |
+| `secrets.docreaderToken` | Shared gRPC token for the bundled reader | Generated for a chart-managed Secret |
+| `secrets.systemAesKey` | Stable encryption key, exactly 32 bytes | Generated for a chart-managed Secret |
 
 ### Optional Components
 
-These map to docker-compose profiles:
+Only Neo4j has workload templates in this chart. Provision other optional services separately.
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `minio.enabled` | Enable MinIO storage | `false` |
+| `minio.enabled` | Reserved for MinIO storage | `false` |
 | `neo4j.enabled` | Enable Neo4j (GraphRAG) | `false` |
-| `qdrant.enabled` | Enable Qdrant vector DB | `false` |
+| `qdrant.enabled` | Reserved for Qdrant | `false` |
 
 ## Security Best Practices
 
 ### Secret Management
 
-**Never commit secrets to Git!** Use one of these approaches:
+Create a Secret in the release namespace and supply its name through `secrets.existingSecret`. Keep secret values out of Git, shell history and rendered manifests.
 
-1. **Helm --set flags** (for testing)
-   ```bash
-   helm install weknora ./helm --set secrets.dbPassword=xxx
-   ```
+| When | Required keys |
+| --- | --- |
+| Application | `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `JWT_SECRET`, `SYSTEM_AES_KEY` |
+| Bundled DocReader | `GRPC_AUTH_TOKEN` |
+| Neo4j enabled | `NEO4J_USERNAME`, `NEO4J_PASSWORD` |
 
-2. **External Secrets Operator** (recommended for production)
-   ```yaml
-   secrets:
-     existingSecret: weknora-external-secret
-   ```
+Keep `SYSTEM_AES_KEY` stable and exactly 32 bytes long. Losing this key prevents recovery of existing encrypted settings. If the chart manages the Secret, store a protected backup before upgrades.
 
-3. **Sealed Secrets** (for GitOps)
-   ```bash
-   kubeseal < secret.yaml > sealed-secret.yaml
-   ```
+### Pod security
 
-### Pod Security
-
-The chart follows CNCF security best practices:
-- Runs as non-root user
-- Read-only root filesystem where possible
-- Drops all capabilities
-- Uses seccomp profiles
+Check each rendered workload's security context against its image. The defaults allow writable filesystems and some images may require root. Test non-root execution, writable paths and security profiles for your own images before applying stricter settings.
 
 ## Upgrading
 
-```bash
-helm upgrade weknora ./helm \
-  --namespace weknora \
-  --reuse-values
-```
+Keep the original release and namespace. Review all image overrides, service names, storage and migration requirements against the previous version. Back up data and keys, rehearse the upgrade on an isolated copy and inspect `helm template` output with the same values files before applying changes.
 
-## Uninstalling
+### DocReader authentication on upgrade
 
-```bash
-helm uninstall weknora --namespace weknora
+Upgrade the App and DocReader images together with the chart. With the bundled
+reader enabled, both workloads consume `GRPC_AUTH_TOKEN` from the same Secret.
+Add this key before upgrading when using `secrets.existingSecret`. Otherwise
+the chart generates a random value and reuses it on upgrades with cluster
+lookup. For offline GitOps rendering, supply a stable value through a managed
+Secret. Restart both workloads after manual rotation. Restrict network access
+to trusted clients and use encrypted transport across trust boundaries.
 
-# Optional: Remove PVCs
-kubectl delete pvc -n weknora -l app.kubernetes.io/instance=weknora
-```
+## Removing a test installation
+
+Confirm the release and namespace with `helm list -n octo` and inspect its persistent claims before uninstalling. Back up any data you need to keep. Check retention policies and handle shared claims independently. Do not delete claims by a broad label selector.
 
 ## Troubleshooting
 
 ### Check Pod Status
 ```bash
-kubectl get pods -n weknora
+kubectl get pods -n octo -l app.kubernetes.io/instance=octo
 ```
 
 ### View Logs
 ```bash
 # Backend logs
-kubectl logs -n weknora -l app.kubernetes.io/component=app -f
+kubectl logs -n octo -l app.kubernetes.io/instance=octo,app.kubernetes.io/component=app -f
 
 # Frontend logs
-kubectl logs -n weknora -l app.kubernetes.io/component=frontend -f
+kubectl logs -n octo -l app.kubernetes.io/instance=octo,app.kubernetes.io/component=frontend -f
 ```
 
 ### Common Issues
 
 **Pod stuck in Pending**
-- Check if PVCs are bound: `kubectl get pvc -n weknora`
+- Check if PVCs are bound: `kubectl get pvc -n octo`
 - Verify storage class exists: `kubectl get sc`
 
 **Connection refused errors**
 - Wait for all pods to be Ready
-- Check service endpoints: `kubectl get endpoints -n weknora`
+- Check service endpoints: `kubectl get endpoints -n octo`
 
 **Database connection errors**
 - Verify secrets are correct
-- Check PostgreSQL logs: `kubectl logs -n weknora -l app.kubernetes.io/component=database`
+- Check PostgreSQL logs: `kubectl logs -n octo -l app.kubernetes.io/instance=octo,app.kubernetes.io/component=database`
 
 ## Contributing
 
-See the [Contributing section](https://github.com/Tencent/WeKnora/blob/main/README.md#contributing) of the main README.
+See the [Octo development workflow](../docs/workflow/development.md). Run `helm lint ./helm` and `python -m unittest discover -s helm/tests -v` from the repository root with Helm and PyYAML installed.
 
 ## References
 
@@ -470,15 +437,4 @@ This Helm chart follows best practices from:
 
 ## License
 
-This chart is licensed under the MIT License - see the [LICENSE](https://github.com/Tencent/WeKnora/blob/main/LICENSE) file for details.
-
-
-### DocReader authentication on upgrade
-
-Upgrade the App and DocReader images together with the chart. With the bundled
-reader enabled, both workloads consume `GRPC_AUTH_TOKEN` from the same Secret.
-Add this key before upgrading when using `secrets.existingSecret`. Otherwise
-the chart generates a random value and reuses it on upgrades with cluster
-lookup. For offline GitOps rendering, supply a stable value through a managed
-Secret. Restart both workloads after manual rotation. Restrict network access
-to trusted clients and use encrypted transport across trust boundaries.
+This chart is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.

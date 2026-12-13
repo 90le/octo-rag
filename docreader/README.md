@@ -1,85 +1,37 @@
-# DocReader Service
+# 业问 Octo 文档解析服务（DocReader）
 
-DocReader 是 WeKnora 项目中负责文档解析和处理的 gRPC 服务。它支持多种文档格式的读取、OCR 识别、多模态处理等功能。
+DocReader 是独立的 Python gRPC 服务，负责解析文档、提取图片和渲染扫描页。Go 应用负责选择解析引擎、调用 OCR / VLM 和保存文件。详见[文档解析](../website-docs/03-features/03-document-parsing.md)。
+
+## 本地解析一份文件
+
+在仓库根目录运行。使用 Python 3.13 和 [uv 锁定的依赖](uv.lock)。第一条命令安装解析器依赖，第二条直接读取仓库内的 Markdown 样例，无需启动数据库、应用或 gRPC 服务。
+
+```bash
+uv sync --project docreader --locked --no-dev --python 3.13
+uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.scripts.parse_local docreader/testdata/test.md
+```
+
+此检查仅覆盖本地解析。验证 gRPC 和完整导入流程时还需检查服务连通性与实际的文档处理结果。
 
 ## 文档归档限制
 
 - ZIP 文件最多 8192 项，中央目录最多 4 MiB。仅支持存储和 Deflate，拒绝分卷和 ZIP64 目录。单项解压、总计解压和旧版 Office 格式的转换结果各有一个上限：取上游默认值（分别为 64、256、128 MiB）和单文件上限 2 倍中的较大者，单文件上限读 `DOCREADER_GRPC_MAX_FILE_SIZE_MB`，没设时读 `MAX_FILE_SIZE_MB`。超出上限的文件解析失败，大文件可拆分后重试。
 
-## Docker Compose 环境变量配置
+## Octo Compose 配置
 
-在 `docker-compose.yml` 文件中，docreader 服务配置了以下环境变量：
+从同一份 Octo 源码构建镜像，按[构建与部署](../docs/ops/deploy.md)准备私有环境文件。将 `OCTO_DOCREADER_IMAGE` 指向实际构建的镜像，配合 [Octo Compose 模板](../deploy/octo/compose.yaml)使用。根目录 `docker-compose.yml` 默认引用上游 `wechatopenai/weknora-docreader` 镜像。
 
-```yaml
-docreader:
-  image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
-  environment:
-    - MINIO_ENDPOINT=minio:9000
-    - MINIO_PUBLIC_ENDPOINT=http://localhost:${MINIO_PORT:-9000}
-    - MINERU_ENDPOINT=${MINERU_ENDPOINT:-}
-    - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-}
-```
+| 配置项 | Octo 模板中的行为 |
+| --- | --- |
+| `DOCREADER_ADDR` | 应用通过内部服务地址 `docreader:50051` 访问解析器，gRPC 端口不发布到宿主机 |
+| `GRPC_AUTH_TOKEN` | 应用与解析器共享一个令牌，在私有环境文件内指定。跨主机连接还需配置 TLS |
+| `DOCREADER_GRPC_MAX_WORKERS` | 默认 4 个工作线程 |
+| `DOCREADER_GRPC_MAX_FILE_SIZE_MB` | 单文件接收上限，未设置时沿用 `MAX_FILE_SIZE_MB`，默认 50 MiB。与上传入口和应用限制保持一致 |
+| `DOCREADER_IMAGE_OUTPUT_DIR` | 容器内暂存路径为 `/tmp/docreader` |
 
-### 环境变量说明
+## 解析器参数
 
-#### 1. MINIO_ENDPOINT
-
-- **说明**: MinIO 服务的内部访问地址（容器间通信）
-- **默认值**: `minio:9000`
-- **用途**: DocReader 服务使用此地址连接到 MinIO 对象存储服务，用于读取和存储文档处理过程中的文件
-- **配置示例**:
-  ```yaml
-  - MINIO_ENDPOINT=minio:9000  # Docker 网络内部地址
-  ```
-
-#### 2. MINIO_PUBLIC_ENDPOINT
-
-- **说明**: MinIO 服务的公开访问地址（外部访问）
-- **默认值**: `http://localhost:9000`
-- **用途**: 用于生成可从外部访问的文件 URL，例如在文档解析后返回图片链接时使用
-- **重要提示**: 
-  - 如果需要从其他设备或容器访问，需要将 `localhost` 替换为实际的 IP 地址
-  - 可以在 `.env` 文件中配置 `MINIO_PORT` 来自定义端口
-- **配置示例**:
-  ```bash
-  # .env 文件
-  MINIO_PORT=9000
-  ```
-  或直接在 docker-compose.yml 中修改：
-  ```yaml
-  - MINIO_PUBLIC_ENDPOINT=http://192.168.1.100:9000  # 使用实际 IP
-  ```
-
-#### 3. MINERU_ENDPOINT
-
-- **说明**: MinerU 服务的访问地址（可选）
-- **默认值**: 空（不使用 MinerU）
-- **用途**: MinerU 是一个高级文档解析服务，支持更复杂的文档结构识别和处理。配置此变量后，DocReader 可以调用 MinerU 进行文档解析
-- **配置示例**:
-  ```bash
-  # .env 文件
-  MINERU_ENDPOINT=http://mineru-service:8080
-  ```
-
-#### 4. MAX_FILE_SIZE_MB
-
-- **说明**: 允许上传的最大文件大小（单位：MB）
-- **默认值**: `50` MB
-- **用途**: 限制 gRPC 服务接收的文件大小，防止过大的文件导致服务崩溃或性能问题
-- **配置示例**:
-  ```bash
-  # .env 文件
-  MAX_FILE_SIZE_MB=100  # 允许最大 100MB 的文件
-  ```
-
-## 其他可配置的环境变量
-
-除了 docker-compose.yml 中已配置的变量外，DocReader 还支持以下环境变量（可根据需要添加）：
-
-### gRPC 配置
-
-- `DOCREADER_GRPC_MAX_WORKERS`: gRPC 服务的最大工作线程数（默认：4）
-- `DOCREADER_GRPC_PORT`: gRPC 服务监听端口（默认：50051）
+下列参数由 [config.py](config.py) 读取。Octo 模板只透传其中一部分。使用额外参数时，需确认它们出现在 `docreader` 服务的 `environment` 中。只写入环境文件不会自动传给容器。
 
 ### 解析器资源控制
 
@@ -108,7 +60,7 @@ DocReader 自身不含 OCR 与 VLM 后端。扫描 PDF 会被渲染为 JPEG 图�
 
 DocReader 另提供 `PreprocessImage` RPC，用 RapidOCR 为拍摄的文档照片做几何预处理：检出文字行、求主导文字方向、由外侧支撑线拟合内容四边形、透视校正，最后按识别分数决定是否旋转 180°，返回 JPEG 编码的摆正结果。文字识别本身仍由 Go App 的 VLM 完成。
 
-这不是 `Read` 内部的流水线步骤，而是独立的可选 RPC：调用方自己决定是否先调它，再拿返回的图片去做 OCR。
+调用方可在 OCR 前单独调用此 RPC。`Read` 不会自动触发它。
 
 每次处理在独立子进程里执行，不占用 `Read` / `ReadStream` 的工作线程。没有可用子进程时立即返回 `fallback_needed`，调用方沿用原图。一个子进程串行复用一套模型，空闲 60 秒后退出，释放模型内存。服务关闭、请求取消或超过本地与 RPC 中较短的截止时间时，终止并回收对应子进程，后续请求创建替代进程。内存监测读 `/proc`，因此只在 Linux 上可用；其他平台启动子进程时会直接失败，不会退回无监督执行。
 
@@ -128,155 +80,35 @@ DocReader 另提供 `PreprocessImage` RPC，用 RapidOCR 为拍摄的文档照�
 
 `PreprocessImageResponse.status` 区分 `busy`、`timeout`、`cancelled`、`memory_limit`、`image_too_large`、`worker_failed` 等回退原因。几何阈值由 `WEKNORA_PREPROCESS_*` 环境变量设定，子进程启动时记录到日志。
 
-### 存储配置
+### 存储与外部引擎
 
-DocReader 支持多种存储后端：
-
-#### MinIO/S3 存储（推荐）
-
-- `STORAGE_TYPE`: 设置为 `minio`
-- `MINIO_ACCESS_KEY_ID`: MinIO 访问密钥 ID（默认：minioadmin）
-- `MINIO_SECRET_ACCESS_KEY`: MinIO 访问密钥（默认：minioadmin）
-- `MINIO_BUCKET_NAME`: MinIO 存储桶名称（默认：WeKnora）
-- `MINIO_PATH_PREFIX`: 文件路径前缀
-- `MINIO_USE_SSL`: 是否使用 SSL（默认：false）
-
-#### 腾讯云 COS 存储
-
-- `STORAGE_TYPE`: 设置为 `cos`
-- `COS_SECRET_ID`: COS 访问密钥 ID
-- `COS_SECRET_KEY`: COS 访问密钥
-- `COS_REGION`: COS 区域
-- `COS_BUCKET_NAME`: COS 存储桶名称
-- `COS_APP_ID`: COS 应用 ID
-- `COS_PATH_PREFIX`: 文件路径前缀
-- `COS_ENABLE_OLD_DOMAIN`: 是否使用旧域名（默认：true）
-
-#### 阿里云 OSS 存储
-
-- `STORAGE_TYPE`: 设置为 `oss`
-- `OSS_ACCESS_KEY_ID`: OSS 访问密钥 ID
-- `OSS_ACCESS_KEY_SECRET`: OSS 访问密钥
-- `OSS_ENDPOINT`: OSS 端点（如 `oss-cn-hangzhou.aliyuncs.com`）
-- `OSS_BUCKET_NAME`: OSS 存储桶名称
-- `OSS_REGION`: OSS 区域（如 `cn-hangzhou`）
-- `OSS_PATH_PREFIX`: 文件路径前缀
-
-### 代理配置
-
-如果需要通过代理访问外部服务：
-
-- `EXTERNAL_HTTP_PROXY`: HTTP 代理地址
-- `EXTERNAL_HTTPS_PROXY`: HTTPS 代理地址
-
-### 图像处理配置
-
-扫描 PDF 会被渲染为 JPEG 图片后交给 Go App 侧 OCR 处理。如果在导入多个大 PDF 时出现资源占用过高，
-可以优先调低 `DOCREADER_PDF_RENDER_MAX_WORKERS` 或 `DOCREADER_MARKITDOWN_MAX_WORKERS`。
-
-## 配置示例
-
-### 基础配置（使用 MinIO）
-
-```yaml
-docreader:
-  environment:
-    - MINIO_ENDPOINT=minio:9000
-    - MINIO_PUBLIC_ENDPOINT=http://localhost:9000
-    - MAX_FILE_SIZE_MB=50
-```
-
-### 高级配置（启用 MinerU）
-
-```yaml
-docreader:
-  environment:
-    - MINIO_ENDPOINT=minio:9000
-    - MINIO_PUBLIC_ENDPOINT=http://192.168.1.100:9000
-    - MINERU_ENDPOINT=http://mineru:8080
-    - MAX_FILE_SIZE_MB=100
-```
-
-### 使用腾讯云 COS
-
-```yaml
-docreader:
-  environment:
-    - STORAGE_TYPE=cos
-    - COS_SECRET_ID=your_secret_id
-    - COS_SECRET_KEY=your_secret_key
-    - COS_REGION=ap-guangzhou
-    - COS_BUCKET_NAME=your-bucket
-    - COS_APP_ID=your_app_id
-    - MAX_FILE_SIZE_MB=50
-```
-
-### 使用阿里云 OSS
-
-```yaml
-docreader:
-  environment:
-    - STORAGE_TYPE=oss
-    - OSS_ACCESS_KEY_ID=your_access_key_id
-    - OSS_ACCESS_KEY_SECRET=your_access_key_secret
-    - OSS_ENDPOINT=oss-cn-hangzhou.aliyuncs.com
-    - OSS_BUCKET_NAME=your-bucket
-    - OSS_REGION=cn-hangzhou
-    - MAX_FILE_SIZE_MB=50
-```
+- 在 Octo 应用中配置[存储后端](../website-docs/03-features/19-storage-backends.md)，包括 MinIO、腾讯云 COS、阿里云 OSS 等。解析器无需这些存储服务的密钥。
+- 在应用侧配置 MinerU 等远程解析引擎。自建 MinerU 由 Go 应用直连，给解析器设置 `MINERU_ENDPOINT` 不会改变调用地址。
+- 解析器需要 HTTP 代理时使用 `DOCREADER_EXTERNAL_HTTP_PROXY` 和 `DOCREADER_EXTERNAL_HTTPS_PROXY`。仍兼容 `EXTERNAL_HTTP_PROXY` 和 `EXTERNAL_HTTPS_PROXY`。
 
 ## 原生格式转换
 
 - Linux 上的原生 Office 转换依赖 libseccomp，禁止进程及子进程创建互联网套接字。隔离失败时不会退回无保护的原生转换。旧版 Office 转换要求识别到对应容器，改扩展名的 HTML、纯文本等文件请按实际格式上传。macOS 使用 sandbox-exec，其他平台请使用 Linux 容器。PPT 内嵌位图使用 Pillow，SVG 使用 librsvg，WMF 使用受限 ImageMagick。未知格式和 EMF 预览可能被跳过。
 
-## 常见问题
+## 部署与认证
 
-### 1. DocReader 服务无法启动？
+- **Octo Compose** 使用显式配置的 `GRPC_AUTH_TOKEN`，建议配置独立的强随机值。该模板没有自动生成令牌的初始化容器。根目录的上游 Compose 使用共享令牌卷，显式令牌优先。
+- **服务端认证** 使用令牌或双向 TLS。配置 `DOCREADER_REQUIRE_AUTH=true` 可在两者均缺失时拒绝启动。为兼容历史隔离环境，解析器未设置此选项时仍可能无认证启动。单向 TLS 只校验服务端身份。跨主机通信需核对证书和网络访问范围。
+- **容器权限** 使用镜像指定的 UID 10001。证书、字体和模型需对该用户可读，临时目录需可写。根据并发量核对内存和临时空间，保留现有卷挂载。多租户共享一个进程和临时目录时，敏感工作区应单独部署实例。
+- **[Helm](../helm/README.md)** 中的应用和解析器使用同一个 Secret。同步升级两个镜像并核对 `GRPC_AUTH_TOKEN`。
 
-检查容器日志中是否存在依赖缺失或权限相关错误，必要时确认 `MINIO_ENDPOINT` / 存储相关环境变量是否正确配置。
+## 排查问题
 
-### 2. 图片无法显示？
-
-检查 `MINIO_PUBLIC_ENDPOINT` 配置：
-- 确保使用的是可从浏览器访问的地址
-- 如果从其他设备访问，不要使用 `localhost`，应使用实际 IP 地址
-
-### 3. 文件上传失败？
-
-检查 `MAX_FILE_SIZE_MB` 配置，确保限制足够大。同时需要确保前端和后端服务的文件大小限制保持一致。
-
-## 服务健康检查
-
-DocReader 服务配置了健康检查：
-
-```yaml
-healthcheck:
-  test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
-  interval: 30s
-  timeout: 10s
-  retries: 3
-  start_period: 60s
-```
-
-可以通过以下命令检查服务状态：
+在仓库根目录执行下列只读检查。将 `OCTO_ENV_FILE` 设为实际的私有环境文件路径，沿用启动时使用的 Compose 项目名。共享日志前请先脱敏。
 
 ```bash
-docker ps | grep docreader
-docker logs WeKnora-docreader
+docker compose -f deploy/octo/compose.yaml --env-file "$OCTO_ENV_FILE" ps docreader
+docker compose -f deploy/octo/compose.yaml --env-file "$OCTO_ENV_FILE" logs --tail=100 docreader
 ```
 
-## 更多信息
-
-- 服务端口：50051（gRPC）
-- 容器名称：WeKnora-docreader
-- 网络：WeKnora-network
-- 重启策略：unless-stopped
-
-
-## 认证与部署
-
-- 主 Compose 需要同步更新 app、DocReader 和 Compose 文件。初始化容器在独立卷中生成随机令牌。两个服务只读挂载该卷，客户端只向默认的 `docreader:50051` 发送自动生成的令牌。显式设置的 `GRPC_AUTH_TOKEN` 优先。迁移时可先为新旧两端配置相同的随机令牌。
-- 自定义地址和开发环境请在两端设置相同的强随机令牌，或配置双向 TLS。开发端口默认仅绑定本机。不设 `DOCREADER_REQUIRE_AUTH` 时与本 fork 的历史行为一致：没有令牌也能启动，只适合端口不对外暴露的隔离环境。普通 TLS 只验证服务器身份。跨主机使用 TLS，并限制可访问 gRPC 的客户端。健康检查免令牌，启用 TLS 后需同步配置探针证书。
-- 生产容器使用 UID 10001、只读根目录和 1 GiB 临时文件系统。挂载的证书、模型和字体需允许该用户读取。按并发量核对临时空间和内存。图片通过 RPC 返回，原共享临时卷可在确认无旧客户端使用后另行清理。
-- 多租户部署仍应限制解析服务的网络出口、附件来源和同步权限。共用解析进程和临时目录不能提供租户级隔离。高敏感工作区应使用独立实例。
-- 生产 Compose 将解析器放在独立网络中，只有 app、DocReader 和可选的混合解析服务接入。此前通过主网络访问其他服务的自定义解析配置需检查连通性。网络分离不限制公网出口或宿主机映射端口。Helm 使用共享 Secret，升级步骤见 Helm 文档。
+| 问题 | 优先检查 |
+| --- | --- |
+| 无法连接 | 确认容器启动、应用与解析器使用同一令牌、服务地址和证书配置匹配。默认探针 `grpc_health_probe -addr=localhost:50051` 只检查健康状态，启用 TLS 后需同步调整探针 |
+| 上传失败 | 对照入口代理、前端、应用和 gRPC 单文件上限，检查归档解压限制 |
+| 图片缺失 | 检查应用侧的存储后端、访问地址和文件权限，再查看解析日志中是否有渲染失败记录 |
+| 批量扫描 PDF 占用过高 | 分别核对 `DOCREADER_PDF_RENDER_MAX_WORKERS` 和 `DOCREADER_PDF_RENDER_PARALLELISM`。前者限制同时渲染的任务，后者限制单份 PDF 内的并行进程。调整前后用同一批文档对比耗时、峰值内存和解析结果 |
