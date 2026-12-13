@@ -3,11 +3,8 @@ package service
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"sort"
@@ -15,26 +12,19 @@ import (
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 )
 
 // ErrSkillBundleInvalid marks every rejection of an uploaded archive, so the
 // handler can map the whole class to 400 without matching on message text.
 var ErrSkillBundleInvalid = errors.New("skill bundle is invalid")
 
-// The skill bundle limits bound decompression so a zip bomb cannot exhaust
-// memory before we ever reach the sandbox.
+// Uploads, the file browser and agent-side resource reads share limits.
 const (
-	// maxSkillBundleFiles is the cap on files kept as the skill itself
-	// (after dropping GitHub zipball extras and directory entries).
-	// Real skills vendor assets: hugohe3/ppt-master's skills/ppt-master
-	// tree is ~13k files, almost all under templates/.
-	maxSkillBundleFiles = 20_000
-	// maxSkillBundleZipEntries bounds central-directory iteration on the
-	// raw archive. GitHub zipballs include the whole repository, so this
-	// is higher than maxSkillBundleFiles.
-	maxSkillBundleZipEntries = 100_000
-	maxSkillBundleFileBytes  = 32 << 20  // 32 MiB per entry
-	maxSkillBundleTotalBytes = 512 << 20 // 512 MiB across the kept skill files
+	maxSkillBundleFiles      = skillarchive.MaxFiles
+	maxSkillBundleZipEntries = skillarchive.MaxZipEntries
+	maxSkillBundleFileBytes  = skillarchive.MaxFileBytes
+	maxSkillBundleTotalBytes = skillarchive.MaxBytes
 )
 
 // SkillBundle is a validated, in-memory skill archive.
@@ -80,11 +70,7 @@ func ParseSkillBundle(archive []byte) (*SkillBundle, error) {
 // ParseSkillBundleWithOptions is ParseSkillBundle with the extra knobs remote
 // installs need. SHA256 is still over the input bytes, not the re-rooted view.
 func ParseSkillBundleWithOptions(archive []byte, opts SkillBundleParseOptions) (*SkillBundle, error) {
-	raw, err := unzipSkillArchive(archive, opts)
-	if err != nil {
-		return nil, err
-	}
-	files, err := stripSkillRootPrefix(raw, opts)
+	files, err := unzipSkillArchive(archive, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +78,11 @@ func ParseSkillBundleWithOptions(archive []byte, opts SkillBundleParseOptions) (
 }
 
 func unzipSkillArchive(archive []byte, opts SkillBundleParseOptions) (map[string][]byte, error) {
-	entries, err := skillZipEntries(archive, opts)
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: not a readable zip archive: %v", ErrSkillBundleInvalid, err)
+	}
+	entries, err := skillZipEntries(reader, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -105,9 +95,9 @@ func unzipSkillArchive(archive []byte, opts SkillBundleParseOptions) (map[string
 			return nil, fmt.Errorf("%w: archive is too large", ErrSkillBundleInvalid)
 		}
 		totalBytes += entryBytes
-		content, err := readLimitedZipEntry(item.file)
+		content, err := skillarchive.ReadFile(item.file)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrSkillBundleInvalid, err)
 		}
 		if int64(len(content)) > entryBytes {
 			actualExcess := int64(len(content)) - entryBytes
@@ -124,7 +114,7 @@ func unzipSkillArchive(archive []byte, opts SkillBundleParseOptions) (map[string
 // errSkillFileMissing means the zip is a valid skill archive but the requested
 // path is not in it. The browser maps this to 404; every other zip problem is
 // still ErrSkillBundleInvalid.
-var errSkillFileMissing = errors.New("skill file not found")
+var errSkillFileMissing = skillarchive.ErrMissing
 
 type skillZipEntry struct {
 	file *zip.File
@@ -132,18 +122,16 @@ type skillZipEntry struct {
 	size int64
 }
 
-func skillZipEntries(archive []byte, opts SkillBundleParseOptions) ([]skillZipEntry, error) {
-	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
-	if err != nil {
-		return nil, fmt.Errorf("%w: not a readable zip archive: %v", ErrSkillBundleInvalid, err)
-	}
+// skillZipEntries validates the same root-relative paths for installation and
+// browsing. A remote archive may include files outside the selected skill.
+func skillZipEntries(reader *zip.Reader, opts SkillBundleParseOptions) ([]skillZipEntry, error) {
 	if len(reader.File) > maxSkillBundleZipEntries {
 		return nil, fmt.Errorf("%w: archive has more than %d zip entries",
 			ErrSkillBundleInvalid, maxSkillBundleZipEntries)
 	}
 
 	pending := make([]skillZipEntry, 0, len(reader.File))
-	names := make(map[string][]byte, len(reader.File))
+	names := make(map[string]struct{}, len(reader.File))
 	for _, entry := range reader.File {
 		name, skip, err := inspectSkillZipPath(entry)
 		if err != nil {
@@ -157,7 +145,7 @@ func skillZipEntries(archive []byte, opts SkillBundleParseOptions) ([]skillZipEn
 			name: name,
 			size: entry.FileInfo().Size(),
 		})
-		names[name] = nil
+		names[name] = struct{}{}
 	}
 
 	prefix, err := skillRootPrefix(names, opts)
@@ -182,6 +170,9 @@ func skillZipEntries(archive []byte, opts SkillBundleParseOptions) ([]skillZipEn
 			return nil, fmt.Errorf("%w: archive is too large", ErrSkillBundleInvalid)
 		}
 		totalBytes += item.size
+		if prefix != "" {
+			item.name = strings.TrimPrefix(item.name, prefix+"/")
+		}
 		out = append(out, item)
 		if len(out) > maxSkillBundleFiles {
 			return nil, fmt.Errorf("%w: skill directory holds more than %d files",
@@ -217,86 +208,62 @@ func inspectKeptSkillZipEntry(item skillZipEntry) error {
 	return nil
 }
 
-func readLimitedZipEntry(entry *zip.File) ([]byte, error) {
-	rc, err := entry.Open()
-	if err != nil {
-		return nil, fmt.Errorf("%w: cannot read %q: %v", ErrSkillBundleInvalid, entry.Name, err)
-	}
-	content, err := io.ReadAll(io.LimitReader(rc, maxSkillBundleFileBytes+1))
-	_ = rc.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%w: cannot read %q: %v", ErrSkillBundleInvalid, entry.Name, err)
-	}
-	if len(content) > maxSkillBundleFileBytes {
-		return nil, fmt.Errorf("%w: entry %q is too large", ErrSkillBundleInvalid, entry.Name)
-	}
-	return content, nil
+// SkillFileEntry is one path in an installed skill's stored archive.
+type SkillFileEntry struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
 }
 
-// listSkillZipFiles returns skill-root-relative paths and declared uncompressed
-// sizes from the zip central directory. It does not inflate file bodies.
-func listSkillZipFiles(archive []byte) ([]SkillFileEntry, error) {
-	index, err := skillZipFileIndex(archive)
+// The file drawer lists a tree, then opens SKILL.md and its resources.
+const skillBundleArchiveCacheSlots = 8
+
+func newSkillBundleArchiveCache() *skillarchive.Cache {
+	return skillarchive.NewCache(skillBundleArchiveCacheSlots, skillarchive.CacheBytes, skillZipFileIndex)
+}
+
+// listSkillZipFiles reads only the central directory. The index and
+// compressed bytes are evicted together; each caller gets a fresh list.
+func listSkillZipFiles(archive *skillarchive.Archive) ([]SkillFileEntry, error) {
+	index, err := adminSkillZipIndex(archive)
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(index))
-	for name := range index {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := index.Names()
 	out := make([]SkillFileEntry, 0, len(names))
 	for _, name := range names {
-		out = append(out, SkillFileEntry{Path: name, Size: index[name].size})
+		out = append(out, SkillFileEntry{Path: name, Size: index.Size(name)})
 	}
 	return out, nil
 }
 
-// readSkillZipFile inflates one skill-root-relative path and leaves the rest
-// of the archive compressed.
-func readSkillZipFile(archive []byte, rel string) ([]byte, error) {
-	index, err := skillZipFileIndex(archive)
+func readSkillZipFile(archive *skillarchive.Archive, rel string) ([]byte, error) {
+	index, err := adminSkillZipIndex(archive)
 	if err != nil {
 		return nil, err
 	}
-	item, ok := index[rel]
-	if !ok {
-		return nil, errSkillFileMissing
+	body, err := index.Read(rel)
+	if err != nil && !errors.Is(err, errSkillFileMissing) {
+		return nil, fmt.Errorf("%w: %v", ErrSkillBundleInvalid, err)
 	}
-	return readLimitedZipEntry(item.file)
+	return body, err
 }
 
-func skillZipFileIndex(archive []byte) (map[string]skillZipEntry, error) {
-	entries, err := skillZipEntries(archive, SkillBundleParseOptions{})
+func adminSkillZipIndex(archive *skillarchive.Archive) (*skillarchive.Index, error) {
+	index, err := archive.Index()
+	if err != nil && !errors.Is(err, ErrSkillBundleInvalid) {
+		return nil, fmt.Errorf("%w: %v", ErrSkillBundleInvalid, err)
+	}
+	return index, err
+}
+
+func skillZipFileIndex(reader *zip.Reader) (map[string]*zip.File, error) {
+	entries, err := skillZipEntries(reader, SkillBundleParseOptions{})
 	if err != nil {
 		return nil, err
 	}
-	raw := make(map[string][]byte, len(entries))
-	byArchiveName := make(map[string]skillZipEntry, len(entries))
+	out := make(map[string]*zip.File, len(entries))
 	for _, item := range entries {
-		raw[item.name] = nil
-		byArchiveName[item.name] = item
-	}
-	opts := SkillBundleParseOptions{}
-	stripped, err := stripSkillRootPrefix(raw, opts)
-	if err != nil {
-		return nil, err
-	}
-	prefix, err := skillRootPrefix(raw, opts)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]skillZipEntry, len(stripped))
-	for rel := range stripped {
-		archiveName := rel
-		if prefix != "" {
-			archiveName = prefix + "/" + rel
-		}
-		item, ok := byArchiveName[archiveName]
-		if !ok {
-			return nil, fmt.Errorf("%w: SKILL.md is missing", ErrSkillBundleInvalid)
-		}
-		out[rel] = item
+		out[item.name] = item.file
 	}
 	return out, nil
 }
@@ -327,8 +294,7 @@ func skillBundleFromFiles(archive []byte, files map[string][]byte) (*SkillBundle
 }
 
 func skillArchiveSHA256(archive []byte) string {
-	sum := sha256.Sum256(archive)
-	return hex.EncodeToString(sum[:])
+	return skillarchive.SHA256(archive)
 }
 
 // archiveMatchesSHA reports whether archive is the digest the row claims.
@@ -428,33 +394,7 @@ func parseSkillBundleVersion(manifest string) (string, error) {
 	return metadata.Version, nil
 }
 
-// stripSkillRootPrefix re-roots the archive at the directory holding SKILL.md.
-func stripSkillRootPrefix(raw map[string][]byte, opts SkillBundleParseOptions) (map[string][]byte, error) {
-	prefix, err := skillRootPrefix(raw, opts)
-	if err != nil {
-		return nil, err
-	}
-	if prefix == "" {
-		return raw, nil
-	}
-	out := make(map[string][]byte, len(raw))
-	for name, content := range raw {
-		if !strings.HasPrefix(name, prefix+"/") {
-			if opts.AllowExtraFiles {
-				continue
-			}
-			return nil, fmt.Errorf("%w: archive holds files outside the skill directory %q",
-				ErrSkillBundleInvalid, prefix)
-		}
-		out[strings.TrimPrefix(name, prefix+"/")] = content
-	}
-	if _, ok := out["SKILL.md"]; !ok {
-		return nil, fmt.Errorf("%w: SKILL.md is missing", ErrSkillBundleInvalid)
-	}
-	return out, nil
-}
-
-func skillRootPrefix(raw map[string][]byte, opts SkillBundleParseOptions) (string, error) {
+func skillRootPrefix(raw map[string]struct{}, opts SkillBundleParseOptions) (string, error) {
 	subdir := path.Clean(strings.Trim(opts.Subdir, "/"))
 	if subdir == "." {
 		subdir = ""

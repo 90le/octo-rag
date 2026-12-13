@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 )
 
 func zipBundle(t *testing.T, files map[string]string) []byte {
@@ -501,17 +503,78 @@ func TestListSkillZipFilesDoesNotInflateBodies(t *testing.T) {
 		"pdf-tools/scripts/extract.py": "print('hi')\n",
 	})
 
-	files, err := listSkillZipFiles(data)
+	cache := newSkillBundleArchiveCache()
+	archive, err := cache.Load("demo", func() ([]byte, error) { return data, nil })
+	require.NoError(t, err)
+	files, err := listSkillZipFiles(archive)
 	require.NoError(t, err)
 	require.Equal(t, []SkillFileEntry{
 		{Path: "SKILL.md", Size: int64(len(validSkillMD))},
 		{Path: "scripts/extract.py", Size: int64(len("print('hi')\n"))},
 	}, files)
 
-	body, err := readSkillZipFile(data, "scripts/extract.py")
+	body, err := readSkillZipFile(archive, "scripts/extract.py")
 	require.NoError(t, err)
 	require.Equal(t, []byte("print('hi')\n"), body)
 
-	_, err = readSkillZipFile(data, "missing.txt")
+	_, err = readSkillZipFile(archive, "missing.txt")
 	require.ErrorIs(t, err, errSkillFileMissing)
+}
+
+func TestSkillBundleArchivePreservesBrowserErrors(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"bad zip":          []byte("invalid"),
+		"missing manifest": zipBundle(t, map[string]string{"notes.txt": "notes"}),
+		"symlink":          zipBundleWithSymlink(t),
+		"extra files":      zipBundle(t, map[string]string{"demo/SKILL.md": validSkillMD, "other.txt": "notes"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := newSkillBundleArchiveCache()
+			archive, err := cache.Load("demo", func() ([]byte, error) { return data, nil })
+			require.NoError(t, err)
+			_, err = listSkillZipFiles(archive)
+			require.ErrorIs(t, err, ErrSkillBundleInvalid)
+			_, err = readSkillZipFile(archive, "missing.txt")
+			require.ErrorIs(t, err, ErrSkillBundleInvalid)
+			require.NotErrorIs(t, err, errSkillFileMissing)
+		})
+	}
+}
+
+func loadCachedSkillArchive(t *testing.T, cache *skillarchive.Cache, key string, data []byte) {
+	t.Helper()
+	_, err := cache.Load(key, func() ([]byte, error) { return data[:len(data):len(data)], nil })
+	require.NoError(t, err)
+}
+
+func TestSkillBundleArchiveCacheKeepsOversizeAsSoleOccupant(t *testing.T) {
+	c := skillarchive.NewCache(4, 8, skillZipFileIndex)
+	loadCachedSkillArchive(t, c, "small", []byte("abcd"))
+	loadCachedSkillArchive(t, c, "big", []byte("0123456789"))
+
+	require.Equal(t, []byte("0123456789"), c.Get("big").Bytes())
+	require.Nil(t, c.Get("small"),
+		"a zip over the keep-around budget must not sit next to other entries")
+}
+
+func TestSkillBundleArchiveCacheEvictsToStayUnderBudget(t *testing.T) {
+	c := skillarchive.NewCache(4, 8, skillZipFileIndex)
+	loadCachedSkillArchive(t, c, "a", []byte("aaaa"))
+	loadCachedSkillArchive(t, c, "b", []byte("bbbb"))
+	loadCachedSkillArchive(t, c, "c", []byte("cccc"))
+
+	require.Equal(t, []byte("cccc"), c.Get("c").Bytes())
+	require.Equal(t, []byte("bbbb"), c.Get("b").Bytes())
+	require.Nil(t, c.Get("a"))
+}
+
+func TestSkillBundleArchiveCacheRespectsSlotCount(t *testing.T) {
+	c := skillarchive.NewCache(2, 100, skillZipFileIndex)
+	loadCachedSkillArchive(t, c, "a", []byte("a"))
+	loadCachedSkillArchive(t, c, "b", []byte("b"))
+	loadCachedSkillArchive(t, c, "c", []byte("c"))
+
+	require.Nil(t, c.Get("a"))
+	require.Equal(t, []byte("c"), c.Get("c").Bytes())
+	require.Equal(t, []byte("b"), c.Get("b").Bytes())
 }

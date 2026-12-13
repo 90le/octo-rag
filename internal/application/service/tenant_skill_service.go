@@ -9,11 +9,11 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -103,10 +103,9 @@ type TenantSkillService struct {
 	// process; multi-replica deployments require Redis for cross-process safety.
 	localLocks *keyedMutex
 
-	// bundleCache keeps recently downloaded skill zips so the admin file
-	// browser (list + N reads) does not hit object storage on every click.
-	bundleCache *skillBundleArchiveCache
-	bundleLoad  singleflight.Group
+	// The browser shares compressed archives and their read-only indexes
+	// across clicks. Each request still resolves the current installation.
+	bundleCache *skillarchive.Cache
 
 	cron    *cron.Cron
 	cronMu  sync.Mutex

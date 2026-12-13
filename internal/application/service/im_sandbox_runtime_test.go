@@ -329,6 +329,37 @@ func TestIMEnabledSkillCapabilityWithNoInstalledSkills(t *testing.T) {
 	require.NoError(t, ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)(ctx))
 }
 
+func TestIMSkillArchiveRechecksAccessAfterIndexing(t *testing.T) {
+	archive := zipBundle(t, map[string]string{"SKILL.md": validSkillMD, "notes.txt": "notes"})
+	rows := []*types.TenantSkillEntity{{
+		ID: "sk-1", Name: "pdf-tools", TenantID: 7, Enabled: true, Status: types.SkillStatusReady,
+		BundleSHA256: skillArchiveSHA256(archive),
+	}}
+	var accessErr error
+	downloads := 0
+	source := imStagedSkillSource{
+		SkillSource: skills.NewTenantSkillSource(rows, func(*types.TenantSkillEntity) ([]byte, error) {
+			downloads++
+			return archive, nil
+		}),
+		authorize: func() error { return accessErr },
+	}
+	_, err := source.ListSkillFiles("pdf-tools")
+	require.NoError(t, err)
+	file, err := source.LoadSkillFile("pdf-tools", "notes.txt")
+	require.NoError(t, err)
+	require.Equal(t, "notes", file.Content)
+	require.Empty(t, file.Path)
+
+	accessErr = types.ErrIMSandboxDenied
+	_, err = source.ListSkillFiles("pdf-tools")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	file, err = source.LoadSkillFile("pdf-tools", "notes.txt")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	require.Nil(t, file)
+	require.Equal(t, 1, downloads)
+}
+
 func TestIMApprovedSkillToolStagesAndExecutesOnlySelected(t *testing.T) {
 	db := newPinTestDB(t)
 	require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}))

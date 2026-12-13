@@ -2,46 +2,20 @@ package skills
 
 import (
 	"archive/zip"
-	"bytes"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
-	"sort"
 	"strings"
-	"sync"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// Bundle limits bound decompression. They mirror the install-time limits: the
-// archive read here is the same one that was accepted then, and a corrupted or
-// hostile object in storage must not be able to exhaust this process.
-const (
-	// maxBundleZipEntries bounds central-directory iteration on the raw
-	// archive, mirroring maxSkillBundleZipEntries. A GitHub zipball carries
-	// the whole repository, so it sits well above the count of files kept as
-	// the skill.
-	maxBundleZipEntries = 100_000
-	// maxBundleEntries caps the files kept as the skill, mirroring
-	// maxSkillBundleFiles. It is counted after directory entries and the
-	// zipball's extra trees are dropped, exactly as the install counts them:
-	// applying it to the raw entry count instead would reject archives the
-	// install accepted, taking read_file down for a working install.
-	maxBundleEntries    = 20_000
-	maxBundleEntryBytes = 32 << 20  // 32 MiB per entry
-	maxBundleBytes      = 512 << 20 // 512 MiB across one archive (install cap)
-)
-
-// A source lives for a single agent run. read_file is typically called
-// several times against the same skill, so a handful of compressed zips
-// removes the repeated download. 64 MiB is the keep-around budget; a zip
-// larger than that can stay as the sole occupant so a large skill does not
-// re-download on every file, without pinning several 100+ MiB archives.
 const (
 	cachedBundleCount = 4
-	cachedBundleBytes = 64 << 20
+	maxBundleEntries  = skillarchive.MaxFiles
 )
 
 // TenantSkillSource exposes the skills an administrator installed into one
@@ -68,17 +42,9 @@ type TenantSkillSource struct {
 	// the catalog object here.
 	loadBundle func(row *types.TenantSkillEntity) ([]byte, error)
 
-	mu sync.Mutex
-	// cache holds downloaded archives, most recently used first, keyed by
-	// bundle_sha256 (or the storage ref). The zip stays compressed: list and
-	// read_file inflate one entry at a time so a 13k-file skill cannot pin
-	// hundreds of megabytes unpacked for the rest of the turn.
-	cache []cachedBundle
-}
-
-type cachedBundle struct {
-	key     string
-	archive []byte
+	// Indexed compressed archives live for this run only. A cache hit does
+	// not replace the IM source's per-file authorization check.
+	cache *skillarchive.Cache
 }
 
 // NewTenantSkillSource builds a source over the rows of one sandbox config.
@@ -98,6 +64,7 @@ func NewTenantSkillSourceAt(
 		root:       root,
 		byName:     make(map[string]*types.TenantSkillEntity, len(rows)),
 		loadBundle: loadBundle,
+		cache:      skillarchive.NewCache(cachedBundleCount, skillarchive.CacheBytes, skillBundleFileIndex),
 	}
 	for _, row := range rows {
 		if !usableSkillRow(row) {
@@ -187,19 +154,14 @@ func (s *TenantSkillSource) LoadSkillFile(name, relativePath string) (*SkillFile
 	if err != nil {
 		return nil, err
 	}
-	archive, err := s.bundleArchive(row)
+	index, err := s.bundleIndex(row)
 	if err != nil {
 		return nil, err
 	}
-	index, err := skillBundleFileIndex(archive)
-	if err != nil {
-		return nil, err
-	}
-	item, ok := index[clean]
-	if !ok {
+	content, err := index.Read(clean)
+	if errors.Is(err, skillarchive.ErrMissing) {
 		return nil, fmt.Errorf("file not found in skill %s: %s", name, relativePath)
 	}
-	content, err := readLimitedSkillZipFile(item)
 	if err != nil {
 		return nil, err
 	}
@@ -224,20 +186,11 @@ func (s *TenantSkillSource) ListSkillFiles(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	archive, err := s.bundleArchive(row)
+	index, err := s.bundleIndex(row)
 	if err != nil {
 		return nil, err
 	}
-	index, err := skillBundleFileIndex(archive)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(index))
-	for rel := range index {
-		names = append(names, rel)
-	}
-	sort.Strings(names)
-	return names, nil
+	return index.Names(), nil
 }
 
 // GetSkillBasePath returns the skill's directory inside the image.
@@ -295,92 +248,32 @@ func safeSkillRelPath(relativePath string) (string, error) {
 	return clean, nil
 }
 
-// bundleArchive returns the compressed zip of one skill, downloading it at
-// most once per cache lifetime.
-func (s *TenantSkillSource) bundleArchive(
-	row *types.TenantSkillEntity,
-) ([]byte, error) {
+func (s *TenantSkillSource) bundleIndex(row *types.TenantSkillEntity) (*skillarchive.Index, error) {
 	if s.loadBundle == nil {
 		return nil, fmt.Errorf("skill bundles are not available in this deployment")
 	}
-
-	key := strings.TrimSpace(row.BundleSHA256)
-	if key == "" {
-		key = strings.TrimSpace(row.BundleRef)
-	}
-	if key == "" {
-		key = strings.TrimSpace(row.CatalogID)
-	}
-	if key == "" {
-		key = strings.TrimSpace(row.ID)
-	}
-	if archive := s.cached(key); archive != nil {
-		return archive, nil
-	}
-
-	archive, err := s.loadBundle(row)
-	if err != nil {
-		return nil, fmt.Errorf("download bundle of skill %s: %w", row.Name, err)
-	}
-	if len(archive) == 0 {
-		return nil, fmt.Errorf(
-			"skill %s has no stored bundle; its files cannot be read", row.Name)
-	}
-	s.store(key, archive)
-	return archive, nil
-}
-
-func (s *TenantSkillSource) cached(key string) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, entry := range s.cache {
-		if entry.key != key {
-			continue
+	key := skillarchive.Key(row.TenantID, row.BundleSHA256, row.BundleRef, row.CatalogID, row.ID)
+	archive, err := s.cache.Load(key, func() ([]byte, error) {
+		raw, err := s.loadBundle(row)
+		if err != nil {
+			return nil, fmt.Errorf("download bundle of skill %s: %w", row.Name, err)
 		}
-		s.cache = append(s.cache[:i], s.cache[i+1:]...)
-		s.cache = append([]cachedBundle{entry}, s.cache...)
-		return entry.archive
-	}
-	return nil
-}
-
-func (s *TenantSkillSource) store(key string, archive []byte) {
-	if key == "" || len(archive) == 0 || len(archive) > maxBundleBytes {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, entry := range s.cache {
-		if entry.key != key {
-			continue
+		if len(raw) == 0 {
+			return nil, fmt.Errorf("skill %s has no stored bundle; its files cannot be read", row.Name)
 		}
-		s.cache = append(s.cache[:i], s.cache[i+1:]...)
-		break
-	}
-	s.cache = append([]cachedBundle{{key: key, archive: archive}}, s.cache...)
-	for len(s.cache) > 1 &&
-		(len(s.cache) > cachedBundleCount || s.cachedBytes() > cachedBundleBytes) {
-		s.cache = s.cache[:len(s.cache)-1]
-	}
-}
-
-func (s *TenantSkillSource) cachedBytes() int {
-	total := 0
-	for _, entry := range s.cache {
-		total += len(entry.archive)
-	}
-	return total
-}
-
-// skillBundleFileIndex maps skill-root-relative paths to zip entries without
-// inflating file bodies.
-func skillBundleFileIndex(archive []byte) (map[string]*zip.File, error) {
-	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		return raw, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("not a readable zip archive: %w", err)
+		return nil, err
 	}
-	if len(reader.File) > maxBundleZipEntries {
-		return nil, fmt.Errorf("archive holds more than %d entries", maxBundleZipEntries)
+	return archive.Index()
+}
+
+// skillBundleFileIndex counts only files under the selected skill root.
+// Legacy repository archives can also have unrelated directories and files.
+func skillBundleFileIndex(reader *zip.Reader) (map[string]*zip.File, error) {
+	if len(reader.File) > skillarchive.MaxZipEntries {
+		return nil, fmt.Errorf("archive holds more than %d entries", skillarchive.MaxZipEntries)
 	}
 
 	raw := make(map[string]*zip.File, len(reader.File))
@@ -441,20 +334,4 @@ func skillZipRootPrefix(raw map[string]*zip.File) (string, error) {
 		return "", fmt.Errorf("%s is missing from the archive", SkillFileName)
 	}
 	return prefix, nil
-}
-
-func readLimitedSkillZipFile(entry *zip.File) ([]byte, error) {
-	rc, err := entry.Open()
-	if err != nil {
-		return nil, fmt.Errorf("cannot read %q: %w", entry.Name, err)
-	}
-	content, err := io.ReadAll(io.LimitReader(rc, maxBundleEntryBytes+1))
-	_ = rc.Close()
-	if err != nil {
-		return nil, fmt.Errorf("cannot read %q: %w", entry.Name, err)
-	}
-	if len(content) > maxBundleEntryBytes {
-		return nil, fmt.Errorf("entry %q is too large", entry.Name)
-	}
-	return content, nil
 }

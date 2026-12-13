@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -158,6 +159,31 @@ func TestTenantSkillSourceDownloadsEachBundleOnce(t *testing.T) {
 		"one read_skill call per file would re-download the whole archive every time")
 }
 
+func TestTenantSkillSourceKeepsIndexesLocalToARun(t *testing.T) {
+	rows := []*types.TenantSkillEntity{{
+		ID: "sk-1", TenantID: 7, Name: "demo", Status: types.SkillStatusReady, Enabled: true,
+		BundleRef: "local://demo.zip",
+	}}
+	first := zipArchive(t, map[string]string{"SKILL.md": "first"})
+	second := zipArchive(t, map[string]string{"SKILL.md": "second"})
+	source := NewTenantSkillSource(rows, func(*types.TenantSkillEntity) ([]byte, error) { return first, nil })
+	files, err := source.ListSkillFiles("demo")
+	require.NoError(t, err)
+	files[0] = "modified"
+	again, err := source.ListSkillFiles("demo")
+	require.NoError(t, err)
+	require.Equal(t, []string{"SKILL.md"}, again)
+
+	// Older installations may keep the same storage reference across runs.
+	next := NewTenantSkillSource(rows, func(*types.TenantSkillEntity) ([]byte, error) { return second, nil })
+	file, err := next.LoadSkillFile("demo", "SKILL.md")
+	require.NoError(t, err)
+	require.Equal(t, "second", file.Content)
+	file, err = source.LoadSkillFile("demo", "SKILL.md")
+	require.NoError(t, err)
+	require.Equal(t, "first", file.Content)
+}
+
 func TestTenantSkillSourceRefusesPathsOutsideTheSkill(t *testing.T) {
 	src := NewTenantSkillSource([]*types.TenantSkillEntity{{
 		ID: "sk-1", Name: "pdf", Status: types.SkillStatusReady, Enabled: true,
@@ -279,11 +305,14 @@ func hostSkillDir(t *testing.T, name, description string) string {
 
 func TestTenantSkillSourceCacheKeepsOneOversizeArchive(t *testing.T) {
 	src := NewTenantSkillSource(nil, nil)
-	src.store("small", bytes.Repeat([]byte("s"), 32))
-	src.store("big", bytes.Repeat([]byte("b"), cachedBundleBytes+1))
+	_, err := src.cache.Load("small", func() ([]byte, error) { return bytes.Repeat([]byte("s"), 32), nil })
+	require.NoError(t, err)
+	large := bytes.Repeat([]byte("b"), skillarchive.CacheBytes+1)
+	_, err = src.cache.Load("big", func() ([]byte, error) { return large, nil })
+	require.NoError(t, err)
 
-	require.Equal(t, bytes.Repeat([]byte("b"), cachedBundleBytes+1), src.cached("big"))
-	require.Nil(t, src.cached("small"),
+	require.Equal(t, large, src.cache.Get("big").Bytes())
+	require.Nil(t, src.cache.Get("small"),
 		"a zip over the keep-around budget must not sit next to other entries")
 }
 
@@ -305,7 +334,7 @@ func TestSkillBundleFileIndexCountsFilesTheWayTheInstallDid(t *testing.T) {
 		dirs = append(dirs, fmt.Sprintf("repo-main/templates/dir-%d/", i))
 	}
 
-	index, err := skillBundleFileIndex(zipArchiveWithDirs(t, files, dirs))
+	index, err := skillBundleFileIndex(openBundleIndex(t, files, dirs))
 
 	require.NoError(t, err)
 	require.Len(t, index, maxBundleEntries)
@@ -318,12 +347,12 @@ func TestSkillBundleFileIndexRejectsMoreSkillFilesThanTheCap(t *testing.T) {
 		files[fmt.Sprintf("repo-main/templates/asset-%d.txt", i)] = ""
 	}
 
-	_, err := skillBundleFileIndex(zipArchiveWithDirs(t, files, nil))
+	_, err := skillBundleFileIndex(openBundleIndex(t, files, nil))
 
 	require.ErrorContains(t, err, "more than 20000 files")
 }
 
-func zipArchiveWithDirs(t *testing.T, files map[string]string, dirs []string) []byte {
+func openBundleIndex(t *testing.T, files map[string]string, dirs []string) *zip.Reader {
 	t.Helper()
 	var buf bytes.Buffer
 	writer := zip.NewWriter(&buf)
@@ -338,7 +367,9 @@ func zipArchiveWithDirs(t *testing.T, files map[string]string, dirs []string) []
 		require.NoError(t, err)
 	}
 	require.NoError(t, writer.Close())
-	return buf.Bytes()
+	reader, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	return reader
 }
 
 func zipArchive(t *testing.T, files map[string]string) []byte {

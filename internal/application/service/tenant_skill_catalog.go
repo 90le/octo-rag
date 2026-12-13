@@ -13,6 +13,7 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -265,7 +266,7 @@ func (s *TenantSkillService) InstallCatalogToConfigs(
 	}
 	var firstErr error
 	for _, configID := range ids {
-		skillID, installErr := s.installSkillArchive(ctx, tenantID, configID, archive, skillArchiveStored)
+		skillID, installErr := s.installSkillArchive(ctx, tenantID, configID, archive.Bytes(), skillArchiveStored)
 		if installErr != nil {
 			logger.Warnf(ctx, "[skill] install catalog %s onto config %s failed: %v",
 				catalogID, configID, installErr)
@@ -459,7 +460,7 @@ func (s *TenantSkillService) catalogBundleStillHeld(
 	archive, ok := s.trySkillBundle(ctx, tenantID, &types.TenantSkillEntity{
 		Name: catalog.Name, BundleRef: catalog.BundleRef, BundleSHA256: catalog.BundleSHA256,
 	})
-	return ok && len(archive) > 0 && (want == "" || archiveMatchesSHA(archive, want))
+	return ok && (want == "" || archive.MatchesSHA(want))
 }
 
 // pinReplacedCatalogBundle stamps the previous archive onto installs that are
@@ -645,19 +646,12 @@ func (s *TenantSkillService) ReadCatalogFile(
 	if err != nil {
 		return nil, err
 	}
-	body, err := readSkillZipFile(archive, clean)
-	if err != nil {
-		if errors.Is(err, errSkillFileMissing) {
-			return nil, apperrors.NewNotFoundError("skill file not found")
-		}
-		return nil, err
-	}
-	return projectSkillFileContent(clean, body), nil
+	return previewSkillFile(archive, clean)
 }
 
 func (s *TenantSkillService) loadCatalogArchive(
 	ctx context.Context, tenantID uint64, catalogID string,
-) ([]byte, error) {
+) (*skillarchive.Archive, error) {
 	catalog, err := s.resolveCatalog(ctx, tenantID, catalogID)
 	if err != nil {
 		return nil, err
@@ -667,12 +661,12 @@ func (s *TenantSkillService) loadCatalogArchive(
 
 func (s *TenantSkillService) catalogBundleArchive(
 	ctx context.Context, tenantID uint64, catalog *types.TenantSkillCatalogEntity,
-) ([]byte, error) {
+) (*skillarchive.Archive, error) {
 	if catalog == nil {
 		return nil, apperrors.NewNotFoundError("skill not found")
 	}
 	wantSHA := strings.TrimSpace(catalog.BundleSHA256)
-	tryRow := func(row *types.TenantSkillEntity) ([]byte, bool) {
+	tryRow := func(row *types.TenantSkillEntity) (*skillarchive.Archive, bool) {
 		if row == nil || strings.TrimSpace(row.BundleRef) == "" {
 			return nil, false
 		}
@@ -680,10 +674,10 @@ func (s *TenantSkillService) catalogBundleArchive(
 		// tree and then opens files out of it, and a definition-owned archive
 		// is no cheaper to pull twice than a row-owned one.
 		archive, ok := s.trySkillBundle(ctx, tenantID, row)
-		if !ok || len(archive) == 0 {
+		if !ok {
 			return nil, false
 		}
-		if wantSHA != "" && !archiveMatchesSHA(archive, wantSHA) {
+		if wantSHA != "" && !archive.MatchesSHA(wantSHA) {
 			return nil, false
 		}
 		return archive, true
