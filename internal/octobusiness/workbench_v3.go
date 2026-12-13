@@ -326,10 +326,8 @@ func (s *Service) workbenchSummary(
 			aiProc++
 			badge, tone, prio := "AI·建议处理", "warn", 2
 			// R06: technical/parse/retrieval failures must default to "bug", never "missing".
-			suggestedKind := "missing"
-			if row.Interrupted || row.Outcome == "failed" || row.Outcome == "retrieval_warning" ||
-				row.UnavailableSources > 0 {
-				suggestedKind = "bug"
+			suggestedKind := row.suggestedIssueKind()
+			if suggestedKind == "bug" {
 				badge, tone, prio = "故障/不可读", "err", 1
 				if row.Interrupted || row.Outcome == "failed" {
 					badge = "对话中断"
