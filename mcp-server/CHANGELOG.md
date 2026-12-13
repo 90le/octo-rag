@@ -1,16 +1,13 @@
-# 更新日志
+# 业问 Octo 独立 MCP 服务更新日志
 
-所有重要的项目更改都将记录在此文件中。
-
-格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
-并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+本页记录独立 Python 适配器的用户可见变化。适配器版本与业问主程序分开维护。1.1.1 及更早的历史记录来自上游，当前安装方式见[安装指南](INSTALL.md)。
 
 ## [Unreleased]
 
 ### 新增
-- 新增 `create_knowledge_from_text` 工具：通过手动 Markdown 文本创建知识条目，调用既有 `/knowledge-bases/{id}/knowledge/manual` 接口，补齐 #323 中"文本"部分。默认 `status="publish"`，创建后即进入解析/索引流程、可被检索；可传 `status="draft"` 仅保存不索引。
-- 新增 `update_knowledge_from_text` 工具：通过既有 `PUT /knowledge/manual/{id}` 接口更新手工 Markdown 知识；默认重新索引，也可保存为草稿，补齐 #2378。
-- README 工具清单补列既有的 `create_knowledge_from_file`。
+
+- 支持从本仓运行 `octo-mcp-server`，或从 `octo_mcp_server` 导入 `OctoClient`。保留旧命令和导入，连接参数优先读取 `OCTO_MCP_*` 整组配置。详见[迁移指南](INSTALL.md#从旧配置迁移)。
+- 支持用 `create_knowledge_from_text` 和 `update_knowledge_from_text` 创建、更新手工 Markdown 知识。默认发布并索引，也可保存为草稿。详见[知识管理示例](EXAMPLES.md#知识管理)。
 
 ## [1.1.1] - 2026-07-30
 

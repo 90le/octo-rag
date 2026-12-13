@@ -167,6 +167,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 - **联网搜索扩展**：工作区配置通过 `internal/infrastructure/web_search.Registry` 中的工厂解析为本轮客户端。提供方可单独注册搜索、过滤和网页读取能力。Octo 在工具层保留原问题、允许访问的地址和实时授权检查。
 
 - **多来源组合证据与受控回答**：每轮严格区分原始用户问题、原生引用、`GROUP.md`／`THREAD.md`、附件与历史摘要，后者不得扩大后端硬性证据类别或授权。基于 `internal/answerevidence/` 组合已发布文档 RAG、经审核 Wiki、固定提交源码快照与正式 GitHub Release 元数据，支持回答已核实部分并显式声明边界。
+- **独立 MCP 服务** 由 `mcp-server/octo_mcp_config.py` 统一选择连接参数。新旧启动命令共用同一实现和工具清单。独立服务通过 REST 调用业务接口，和工作区内置端点、CLI 只读工具分别管理权限。
 - **MCP 工具目录**：按租户和服务隔离保存的工具目录，OAuth 服务另按授权主体隔离。相同目录的并发刷新合并执行，旧请求不能覆盖较新的目录。
 - **GitHub 对象缓存与断点续接同步**：服务端使用私有 Git 缓存读取固定提交（支持同租户、同规范仓库、同凭据指纹的可选开关 `DATASOURCE_GITHUB_SHARED_GIT_CACHE`），提供同步前范围预览、可断点续接文档计划、错峰 6 小时定时与卡片健康摘要，详见 [数据源与来源读取](datasources.md)。
 - **通用会话产物与隔离沙箱**：会话产物登记、独立无网 Docker 沙箱（资源限额与锁屏障见 [IM 沙箱](im-sandbox.md)，镜像构建见 [沙箱镜像构建说明](../../deploy/octo/SANDBOX-ARTIFACTS.md)）、原会话投递与旧 `allow_generated_files` 兼容路径已在代码落地；能力边界见 [能力清单](../../internal/im/octo/CAPABILITIES.md)。

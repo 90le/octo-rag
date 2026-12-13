@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""
-WeKnora MCP Server
+"""Implementation shared by the Octo MCP server and legacy Python callers."""
 
-A Model Context Protocol server that provides access to the WeKnora knowledge management API.
-"""
-
-import argparse
 import asyncio
 import functools
 import json
@@ -22,30 +17,19 @@ import urllib3
 import requests
 from mcp.server import MCPServer
 from requests.exceptions import RequestException
+from octo_mcp_config import VERSION, read_connection
 from upload_paths import resolve_upload_file_path, set_active_transport
 
 # Set up logging configuration for the MCP server
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Configuration - Load from environment variables with defaults
-WEKNORA_BASE_URL = os.getenv("WEKNORA_BASE_URL", "http://localhost:8080/api/v1")
-WEKNORA_API_KEY = os.getenv("WEKNORA_API_KEY", "")
-# Chat SSE read timeout in seconds. LLM responses can be slow; default 300s.
-try:
-    WEKNORA_CHAT_TIMEOUT = int(os.getenv("WEKNORA_CHAT_TIMEOUT", "300"))
-except ValueError:
-    logger.warning("WEKNORA_CHAT_TIMEOUT is not a valid integer; falling back to 300s.")
-    WEKNORA_CHAT_TIMEOUT = 300
-
-# Timeout in seconds for the non-chat API requests (CRUD, search, uploads).
-# Without it requests waits forever, so a hung backend blocks the calling
-# tool indefinitely. Default 300s, matching the chat read timeout.
-try:
-    WEKNORA_API_TIMEOUT = int(os.getenv("WEKNORA_API_TIMEOUT", "300"))
-except ValueError:
-    logger.warning("WEKNORA_API_TIMEOUT is not a valid integer; falling back to 300s.")
-    WEKNORA_API_TIMEOUT = 300
+# Keep existing imports and callers working with one connection profile.
+_connection = read_connection()
+WEKNORA_BASE_URL = _connection.base_url
+WEKNORA_API_KEY = _connection.api_key
+WEKNORA_CHAT_TIMEOUT = _connection.chat_timeout
+WEKNORA_API_TIMEOUT = _connection.api_timeout
 
 # Bound the data accumulated while waiting for an SSE event's blank line.
 MAX_SSE_EVENT_BYTES = 8 * 1024 * 1024
@@ -159,20 +143,19 @@ def _iter_sse_lines(response: requests.Response) -> Iterator[bytes]:
         yield bytes(pending)
 
 
-class WeKnoraClient:
-    """Client for interacting with WeKnora API"""
+class OctoClient:
+    """Client for interacting with Octo API"""
 
     def __init__(self, base_url: str, api_key: str):
-        """Initialize the WeKnora API client with base URL and authentication"""
+        """Initialize the Octo API client with base URL and authentication"""
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        # SSL verification: enabled by default. Set WEKNORA_VERIFY_SSL=false to disable
-        # (e.g. for self-signed certs in dev environments — NOT recommended for production).
-        self.verify_ssl = os.getenv("WEKNORA_VERIFY_SSL", "true").lower() != "false"
+        self.verify_ssl = _connection.verify_ssl
         if not self.verify_ssl:
             logger.warning(
-                "SSL certificate verification is DISABLED (WEKNORA_VERIFY_SSL=false). "
-                "This is insecure and should not be used in production."
+                "SSL certificate verification is DISABLED (%sVERIFY_SSL=false). "
+                "This is insecure and should not be used in production.",
+                _connection.prefix,
             )
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         # MCP 2.x runs sync @mcp.tool() handlers on worker threads; use a
@@ -197,7 +180,7 @@ class WeKnoraClient:
         return self._session_local.session
 
     def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
-        """Make a request to the WeKnora API
+        """Make a request to the Octo API
 
         Args:
             method: HTTP method (GET, POST, PUT, DELETE)
@@ -540,7 +523,7 @@ class WeKnoraClient:
         """POST to *url* with *body*, consume the SSE stream, and return the assembled result.
 
         Centralised helper used by both chat() and agent_chat().
-        Timeout: (10s connect, WEKNORA_CHAT_TIMEOUT read) — configurable via env var.
+        Timeout: (10s connect, OCTO_MCP_CHAT_TIMEOUT read) — configurable via env var.
         
         Server-Sent Events (SSE) stream format:
           data: {"response_type": "answer", "content": "..."}
@@ -553,7 +536,7 @@ class WeKnoraClient:
         """
         try:
             # POST with stream=True to receive server-sent events incrementally
-            # Timeout: 10s to establish connection, WEKNORA_CHAT_TIMEOUT for reading response
+            # Timeout: 10s to establish connection, configured timeout for reading response
             response = self.session.post(
                 url, json=body, stream=True,
                 timeout=(10, WEKNORA_CHAT_TIMEOUT),
@@ -765,9 +748,9 @@ class WeKnoraClient:
 # Initialize MCP server instance (mcp 2.x high-level API).
 # MCPServer (formerly FastMCP) builds input schemas from function type hints
 # and serializes plain return values automatically.
-mcp = MCPServer("weknora-server", version="1.1.1")
-# Initialize WeKnora API client with configuration
-client = WeKnoraClient(WEKNORA_BASE_URL, WEKNORA_API_KEY)
+WeKnoraClient = OctoClient  # compatibility import, not another client implementation
+mcp = MCPServer("octo-mcp-server", version=VERSION)
+client = OctoClient(WEKNORA_BASE_URL, WEKNORA_API_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -789,7 +772,7 @@ def create_tenant(
     business: str,
     retriever_engines: dict | None = None,
 ) -> dict:
-    """Create a new tenant in WeKnora."""
+    """Create a new tenant in Octo."""
     engines = retriever_engines or {
         "engines": [
             {"retriever_type": "keywords", "retriever_engine_type": "postgres"},
@@ -1264,45 +1247,15 @@ async def run_http(host: str, port: int):
     await server.serve()
 
 
-# Backward-compatible alias used by run_server.py
+# The legacy run() API starts stdio only.
 run = run_stdio
 
 
-
 def main():
-    """Main entry point — supports stdio, sse, and http transports.
+    """Use the same argument parser and transport defaults for all launchers."""
+    from main import sync_main
 
-    Transport selection (in priority order):
-      1. --transport CLI flag
-      2. MCP_TRANSPORT environment variable
-      3. Default: stdio
-    """
-    parser = argparse.ArgumentParser(description="WeKnora MCP Server")
-    parser.add_argument(
-        "--transport",
-        choices=["stdio", "sse", "http"],
-        default=os.getenv("MCP_TRANSPORT", "stdio"),
-        help="Transport type: stdio (default), sse, or http",
-    )
-    parser.add_argument(
-        "--host",
-        default=os.getenv("MCP_HOST", "127.0.0.1"),
-        help="Bind host for network transports (default: 127.0.0.1)",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=os.getenv("MCP_PORT", "8000"),
-        help="Bind port for network transports (default: 8000)",
-    )
-    args = parser.parse_args()
-
-    if args.transport == "stdio":
-        asyncio.run(run_stdio())
-    elif args.transport == "sse":
-        asyncio.run(run_sse(args.host, args.port))
-    elif args.transport == "http":
-        asyncio.run(run_http(args.host, args.port))
+    sync_main(sys.modules[__name__])
 
 
 if __name__ == "__main__":

@@ -197,6 +197,7 @@ def rules():
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
     for anchor in MIGRATION_ANCHORS:
         yield Rule("fork", f"Octo 迁移起点 {anchor}", anchor, "exists", None)
+    yield from mcp_rules()
     yield from dsh_rules()
 
 
@@ -211,6 +212,21 @@ def dsh_rules():
     yield Rule("identity", "业问 DSH 工具与兼容配置", f"{plugin}/src/config.ts", "contains", [
         "'OCTO_DSH_'", "'WEKNORA_'", "'octo'", "'weknora'",
     ])
+
+
+def mcp_rules():
+    """Both launcher generations must survive future upstream ports."""
+    yield Rule("identity", "独立 MCP 服务品牌", "mcp-server/octo_mcp_config.py", "contains",
+               ["业问 Octo MCP Server · 秒针", '"OCTO_MCP_"', '"WEKNORA_"'])
+    yield Rule("identity", "独立 MCP 服务主入口和兼容入口", "mcp-server/pyproject.toml", "contains",
+               ['name = "octo-mcp-server"', 'octo-mcp-server = "main:sync_main"',
+                'weknora-mcp-server = "main:sync_main"', 'weknora-server = "run_server:main"'])
+    yield Rule("identity", "独立 MCP 协议名称与 Python 兼容入口", "mcp-server/weknora_mcp_server.py", "contains",
+               ['MCPServer("octo-mcp-server", version=VERSION)', 'WeKnoraClient = OctoClient'])
+    yield Rule("identity", "独立 MCP 服务镜像入口", "mcp-server/Dockerfile", "contains",
+               ['CMD ["octo-mcp-server"'])
+    yield Rule("identity", "独立 MCP 服务文档", "mcp-server/README.md", "contains",
+               ["业问 Octo", "octo-mcp-server", "OCTO_MCP_BASE_URL", "OCTO_MCP_API_KEY"])
 
 
 def read_text(path: Path):

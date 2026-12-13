@@ -159,6 +159,12 @@ IM、嵌入会话、共享 API 密钥、MCP 端点和代理操作创建的会话
 
 按[本地安装说明](../../packages/dsh-weknora/README_CN.md)安装 `@90le/dsh-octo`，默认使用 `octo_` 工具和 `OCTO_DSH_` 配置。沿用旧环境的客户端可继续使用原前缀。切换连接时请整组设置地址、密钥和工作区，避免把旧部署的参数带到新部署。
 
+## 选择 MCP 入口
+
+新接入优先使用工作区内置端点，选择允许访问的知识库和工具。只需本机只读查询时可使用 [CLI](../../cli/README.md)。保留 stdio 进程或原有 HTTP、SSE 路径时，可运行[独立 MCP 服务](../../mcp-server/README.md)，它包含写工具。
+
+独立服务的命令和握手名称为 `octo-mcp-server`。旧启动命令仍可使用，按服务名匹配的宿主需同步调整。请在宿主中整组设置 `OCTO_MCP_BASE_URL`、`OCTO_MCP_API_KEY` 等参数。未设置新组的任何连接变量时才读取原 `WEKNORA_*` 组。上传目录默认为服务进程的工作目录，可用 `MCP_ALLOWED_UPLOAD_DIRS` 显式限定。
+
 ## MCP 授权回调
 
 使用 MCP OAuth 时，建议将 `APP_EXTERNAL_URL` 设为用户访问本部署的外部地址。回调路径固定为 `/api/v1/mcp-oauth/callback`。未配置时校验请求的 Origin。嵌入渠道只允许发起和查询对应助手已授权服务的认证。

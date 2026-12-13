@@ -1,0 +1,9 @@
+# Only ship the standalone adapter and its build metadata.
+*
+!*.py
+!LICENSE
+!README.md
+!pyproject.toml
+!requirements.txt
+test_*.py
+check_imports.py

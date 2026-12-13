@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WeKnora MCP Server 模组测试脚本
+业问 Octo MCP Server 模组测试脚本
 
 测试模组的各种启动方式和功能。unittest discover 会收集本文件中的 TestCase；
 也可直接运行: python test_module.py
@@ -19,6 +19,8 @@ REQUIRED_FILES = [
     "main.py",
     "run_server.py",
     "weknora_mcp_server.py",
+    "octo_mcp_server.py",
+    "octo_mcp_config.py",
     "requirements.txt",
     "setup.py",
     "pyproject.toml",
@@ -38,14 +40,17 @@ class ModuleIntegrationTest(unittest.TestCase):
         import main  # noqa: F401
 
     def test_environment_optional_vars(self):
-        os.getenv("WEKNORA_BASE_URL")
-        os.getenv("WEKNORA_API_KEY")
+        from octo_mcp_config import DEFAULT_BASE_URL, read_connection
+
+        defaults = read_connection({})
+        self.assertEqual(defaults.base_url, DEFAULT_BASE_URL)
+        self.assertEqual(defaults.api_key, "")
 
     def test_client_creation(self):
         from weknora_mcp_server import WeKnoraClient
 
-        base_url = os.getenv("WEKNORA_BASE_URL", "http://localhost:8080/api/v1")
-        api_key = os.getenv("WEKNORA_API_KEY", "test_key")
+        base_url = "https://octo.example/api/v1"
+        api_key = "test_key"
         client = WeKnoraClient(base_url, api_key)
         self.assertEqual(client.base_url, base_url)
         self.assertEqual(client.api_key, api_key)
@@ -101,7 +106,8 @@ class ModuleIntegrationTest(unittest.TestCase):
 
     def test_pyproject_metadata(self):
         text = (MCP_SERVER_DIR / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn("tencent-weknora-mcp", text)
+        self.assertIn('name = "octo-mcp-server"', text)
+        self.assertIn('https://pypi.org/project/tencent-weknora-mcp/', text)
         self.assertIn("weknora-mcp-server", text)
 
 
