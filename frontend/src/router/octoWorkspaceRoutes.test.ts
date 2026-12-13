@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { knowledgeOperationsTarget } from '../config/knowledgeOperationsRoute'
+import { octoWorkspaceMenus } from '../config/octoWorkspace'
 import { octoWorkspaceRoutes } from './octoWorkspaceRoutes'
 
 const router = createRouter({
@@ -30,6 +31,7 @@ test('Octo children preserve names, static paths and distinct administrator role
       requiresInit: true,
       requiresAuth: true,
       knowledgeOperations: true,
+      workspaceMenu: path.startsWith('channels') ? 'channels' : path.startsWith('issues') ? 'issues' : 'knowledge-bases',
       ...(system ? { requiresSystemAdmin: true } : { requiresWorkspaceAdmin: true }),
       ...(path.startsWith('channels') ? { requiredCapability: 'integrations.im' } : {}),
     })
@@ -54,4 +56,16 @@ test('deployment prefix appears once in Octo links and legacy bookmark redirects
   const groups = knowledgeOperationsTarget({ section: 'integration-octo', scope: 'selected' })
   assert.ok(groups)
   assert.equal(prefixed.resolve(groups).href, '/octo/platform/channels/octo?scope=selected')
+})
+
+test('sidebar destinations activate the matching workspace and use the same access policy', () => {
+  for (const menu of octoWorkspaceMenus) {
+    const target = router.resolve({ name: menu.routeName })
+    assert.equal(target.meta.workspaceMenu, menu.path)
+    assert.equal(target.meta.requiresWorkspaceAdmin, menu.minRole === 'admin')
+    assert.equal(target.meta.requiredCapability, 'requiredCapability' in menu ? menu.requiredCapability : undefined)
+  }
+  assert.deepEqual(octoWorkspaceMenus.map(item => router.resolve({ name: item.routeName }).path), [
+    '/platform/channels', '/platform/issues/overview',
+  ])
 })

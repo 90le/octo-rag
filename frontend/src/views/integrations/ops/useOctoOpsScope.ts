@@ -33,6 +33,15 @@ export function createDefaultScope(): OctoOpsScopeState {
 
 export const opsScope = reactive<OctoOpsScopeState>(createDefaultScope())
 
+// The toolbar is shared across operations routes. Keep its choices within a
+// workspace, including when the user switches tenants on an unrelated page.
+let scopeWorkspace: string | undefined
+export function bindOpsWorkspace(workspace: string) {
+  if (scopeWorkspace === workspace) return
+  scopeWorkspace = workspace
+  Object.assign(opsScope, createDefaultScope())
+}
+
 export function resetOpsScope() {
   opsScope.keyword = ''
   opsScope.sourceValue = ''
@@ -80,6 +89,28 @@ export function resolveScopeQuery(state: OctoOpsScopeState): {
     from: from.toISOString(),
     to: to.toISOString(),
   }
+}
+
+// Manual runs use the toolbar's inclusive Beijing calendar dates, but retain
+// the subscription's own data scope. The API accepts an exclusive end time.
+export function selectedReportDates(state: OctoOpsScopeState, now = Date.now()):
+  | { from: string; to: string }
+  | { error: 'required' | 'invalid' | 'tooLong' | 'future' } {
+  if (state.days !== 0 || !state.customFrom || !state.customTo) {
+    return { error: 'required' }
+  }
+  for (const value of [state.customFrom, state.customTo]) {
+    const day = new Date(value + 'T00:00:00Z')
+    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) {
+      return { error: 'invalid' }
+    }
+  }
+  const { from, to } = resolveScopeQuery(state)
+  const start = Date.parse(from)
+  const end = Date.parse(to)
+  if (end - start > 93 * 86400_000) return { error: 'tooLong' }
+  if (end - 86400_000 > now || start >= now) return { error: 'future' }
+  return { from, to: new Date(Math.min(end, now)).toISOString() }
 }
 
 /**

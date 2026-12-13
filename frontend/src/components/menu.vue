@@ -85,7 +85,7 @@
                         :class="['menu_item', item.childrenPath && item.childrenPath == currentpath ? 'menu_item_c_active' : isMenuItemActive(item.path) ? 'menu_item_active' : '']">
                         <div class="menu_item-box">
                             <div class="menu_icon" :class="`menu_icon--${item.icon}`">
-                                <t-icon v-if="item.icon === 'channels' || item.icon === 'issues'" :name="item.icon === 'channels' ? 'chat-message' : 'task'" size="20px" />
+                                <t-icon v-if="item.iconName" :name="item.iconName" size="20px" />
                                 <span v-else class="icon menu-icon-mask" aria-hidden="true"
                                     :style="{ maskImage: `url(${JSON.stringify(getMenuMask(item.icon))})` }" />
                             </div>
@@ -286,6 +286,7 @@ import UserMenu from '@/components/UserMenu.vue';
 import TenantSelector from '@/components/TenantSelector.vue';
 import { useI18n } from 'vue-i18n';
 import { useEditorResourcesStore } from '@/stores/editorResources';
+import { octoWorkspaceMenus } from '@/config/octoWorkspace';
 
 const chatResources = useChatResourcesStore();
 const editorResources = useEditorResourcesStore();
@@ -388,7 +389,7 @@ const activeBucket = computed(() => sessionBuckets.value[activeSessionBucketKey.
 const hasAnySession = computed(() =>
     Object.values(sessionBuckets.value).some((bucket) => bucket.items.length > 0),
 );
-type MenuItem = { title: string; icon: string; path: string; childrenPath?: string; children?: any[] };
+type MenuItem = { title: string; icon: string; iconName?: string; path: string; childrenPath?: string; children?: any[] };
 const { menuArr, visibleMenuArr } = storeToRefs(usemenuStore);
 let activeSubmenu = ref<string>('');
 const isLiteEdition = ref(false);
@@ -447,19 +448,14 @@ const isInOrganizationList = computed<boolean>(() => route.name === 'organizatio
 
 // 统一的菜单项激活状态判断
 const isMenuItemActive = (itemPath: string): boolean => {
+    if (route.meta.workspaceMenu) return route.meta.workspaceMenu === itemPath;
     const currentRoute = route.name;
 
     switch (itemPath) {
         case 'knowledge-bases':
             return currentRoute === 'knowledgeBaseList' ||
                 currentRoute === 'knowledgeBaseDetail' ||
-                currentRoute === 'knowledgeContacts' ||
-                currentRoute === 'storageSpaces' ||
                 currentRoute === 'knowledgeBaseSettings';
-        case 'channels':
-            return currentRoute === 'knowledgeChannels' || currentRoute === 'octoGroups';
-        case 'issues':
-            return ['knowledgeIssues', 'knowledgeIssueDetail', 'knowledgeReports', 'knowledgeOperations', 'knowledgeQuality'].includes(String(currentRoute));
         case 'agents':
             return currentRoute === 'agentList';
         case 'toolbox':
@@ -484,11 +480,7 @@ const getIconActiveState = (itemPath: string) => {
     const currentRoute = route.name;
 
     return {
-        isKbActive: itemPath === 'knowledge-bases' && (
-            currentRoute === 'knowledgeBaseList' ||
-            currentRoute === 'knowledgeBaseDetail' ||
-            currentRoute === 'knowledgeBaseSettings'
-        ),
+        isKbActive: itemPath === 'knowledge-bases' && isMenuItemActive(itemPath),
         isCreatChatActive: itemPath === 'creatChat' && (currentRoute === 'kbCreatChat' || currentRoute === 'globalCreatChat'),
         isSettingsActive: itemPath === 'settings' && currentRoute === 'settings',
         isChatActive: itemPath === 'chat' && currentRoute === 'chat'
@@ -496,7 +488,7 @@ const getIconActiveState = (itemPath: string) => {
 };
 
 // 分离上下两部分菜单（使用 visibleMenuArr 以便 lite 模式过滤 logout）
-const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'toolbox', 'organizations', 'channels', 'issues']);
+const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'toolbox', 'organizations', ...octoWorkspaceMenus.map((item) => item.path)]);
 
 const topMenuItems = computed<MenuItem[]>(() => {
     return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) => TOP_MENU_PATHS.has(item.path));
@@ -1210,6 +1202,7 @@ const getIcon = (path: string) => {
 }
 getIcon(typeof route.name === 'string' ? route.name as string : (route.name ? String(route.name) : ''))
 const handleMenuClick = async (path: string) => {
+    const workspace = octoWorkspaceMenus.find((item) => item.path === path)
     if (path === 'knowledge-bases') {
         // 知识库菜单项：如果在知识库内部，跳转到当前知识库文件页；否则跳转到知识库列表
         const kbId = await getCurrentKbId()
@@ -1218,12 +1211,9 @@ const handleMenuClick = async (path: string) => {
         } else {
             router.push('/platform/knowledge-bases')
         }
-    } else if (path === 'channels') {
+    } else if (workspace) {
         uiStore.closeSettings()
-        router.push('/platform/channels')
-    } else if (path === 'issues') {
-        uiStore.closeSettings()
-        router.push({ name: 'knowledgeOperations' })
+        router.push({ name: workspace.routeName })
     } else if (path === 'agents') {
         router.push('/platform/agents')
     } else if (path === 'organizations') {

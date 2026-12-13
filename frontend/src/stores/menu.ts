@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 import type { DeploymentCapabilityKey } from '@/config/deploymentCapabilities'
 import type { QuestionOrigin } from '@/utils/questionOrigin'
+import { octoWorkspaceMenus } from '@/config/octoWorkspace'
 
 type MenuChild = Record<string, any>
 
@@ -12,6 +13,8 @@ interface MenuItem {
   title: string
   titleKey?: string
   icon: string
+  iconName?: string
+  minRole?: 'admin'
   path: string
   childrenPath?: string
   children?: MenuChild[]
@@ -37,8 +40,7 @@ export const useMenuStore = defineStore('menuStore', () => {
     { title: '', titleKey: 'menu.automations', icon: 'automation', path: 'automations' },
     { title: '', titleKey: 'toolbox.title', icon: 'toolbox', path: 'toolbox' },
     { title: '', titleKey: 'menu.organizations', icon: 'organization', path: 'organizations', requiredCapability: 'organizations' },
-    { title: '渠道接入', icon: 'channels', path: 'channels', requiredCapability: 'integrations.im' },
-    { title: '知识运营', icon: 'issues', path: 'issues' },
+    ...octoWorkspaceMenus,
     { title: '', titleKey: 'menu.settings', icon: 'setting', path: 'settings' },
     { title: '', titleKey: 'menu.logout', icon: 'logout', path: 'logout' }
   ])
@@ -89,7 +91,7 @@ export const useMenuStore = defineStore('menuStore', () => {
       if (item.path === 'organizations' && !authStore.hasRole('admin')) {
         return false
       }
-      if (['channels', 'issues'].includes(item.path) && !authStore.hasRole('admin') && !authStore.canAccessAllTenants) return false
+      if (item.minRole && !authStore.hasRole(item.minRole) && !authStore.canAccessAllTenants) return false
       if (!deploymentCapabilities.isSupported(item.requiredCapability)) {
         return false
       }

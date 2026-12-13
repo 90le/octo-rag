@@ -29,7 +29,7 @@
     </header>
 
     <OctoScopeBar
-      v-if="activeView !== 'issueDetail'"
+      v-if="workspaceReady && activeView !== 'issueDetail'"
       :scopes="scopes"
       :kbs="kbs"
       :bots="bots"
@@ -38,7 +38,7 @@
       @change="reloadActiveView"
     />
 
-    <main class="ops-body" :class="{ 'no-pad': activeView === 'quality' }">
+    <main v-if="workspaceReady" class="ops-body" :class="{ 'no-pad': activeView === 'quality' }">
       <OctoWorkbenchView
         v-if="activeView === 'overview'"
         :key="`${workspaceKey}:overview`"
@@ -82,10 +82,11 @@
       />
     </main>
 
-    <OctoSettingsDrawer v-model:visible="settingsOpen" @saved="reloadActiveView" />
+    <OctoSettingsDrawer :key="workspaceKey" v-model:visible="settingsOpen" @saved="reloadActiveView" />
 
     <!-- Console Manual Issue Creation Modal -->
     <t-dialog
+      :key="workspaceKey"
       v-model:visible="newIssueOpen"
       header="手工登记知识问题"
       width="600px"
@@ -137,7 +138,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listAllIMChannels } from '@/api/agent'
@@ -152,7 +153,7 @@ import OctoQualitySplitView from './ops/OctoQualitySplitView.vue'
 import OctoIssuesListView from './ops/OctoIssuesListView.vue'
 import OctoIssueDetailView from './ops/OctoIssueDetailView.vue'
 import OctoReportsCenterView from './ops/OctoReportsCenterView.vue'
-import { opsScope, resolveScopeQuery } from './ops/useOctoOpsScope'
+import { bindOpsWorkspace, opsScope, resolveScopeQuery } from './ops/useOctoOpsScope'
 
 const route = useRoute()
 const router = useRouter()
@@ -166,6 +167,10 @@ const activeView = computed(() => {
   return 'issues'
 })
 const workspaceKey = computed(() => String(auth.effectiveTenantId || ''))
+const workspaceReady = ref(Boolean(workspaceKey.value))
+let generation = 0
+bindOpsWorkspace(workspaceKey.value)
+onBeforeUnmount(() => { generation++ })
 
 const scopes = ref<OctoScope[]>([])
 const kbs = ref<Array<{ id: string; name: string }>>([])
@@ -181,23 +186,16 @@ const reportsRef = ref<{ reload: () => void } | null>(null)
 
 const newIssueOpen = ref(false)
 const creatingIssue = ref(false)
-const manualForm = reactive<{
-  title: string
-  kbId: string
-  kind: IssueKind
-  scopeId: string
-  originalMessage: string
-  description: string
-  claimSelf: boolean
-}>({
+const blankIssue = () => ({
   title: '',
   kbId: '',
-  kind: 'missing',
+  kind: 'missing' as IssueKind,
   scopeId: '',
   originalMessage: '',
   description: '',
   claimSelf: true,
 })
+const manualForm = reactive(blankIssue())
 
 const kbSelectOptions = computed(() =>
   kbs.value.filter((k) => !k.name.startsWith('__')).map((k) => ({ label: k.name, value: k.id })),
@@ -235,10 +233,12 @@ function reloadActiveView() {
 }
 
 async function refreshCounts() {
+  const version = generation
   const [wbRes, runsRes] = await Promise.allSettled([
     workbenchSummary(resolveScopeQuery(opsScope)),
     listAllReportRuns(),
   ])
+  if (version !== generation) return
   if (wbRes.status === 'fulfilled' && wbRes.value.data) {
     const d = wbRes.value.data
     counts.pendingQA = d.pending_qa || 0
@@ -257,17 +257,16 @@ async function refreshCounts() {
 }
 
 function openNewIssue() {
-  manualForm.title = ''
+  if (creatingIssue.value) return
+  Object.assign(manualForm, blankIssue())
   manualForm.kbId = opsScope.lockedKbId || opsScope.kbId || kbSelectOptions.value[0]?.value || ''
-  manualForm.kind = 'missing'
   manualForm.scopeId = opsScope.sourceValue.startsWith('scope:') ? opsScope.sourceValue.slice(6) : ''
-  manualForm.originalMessage = ''
-  manualForm.description = ''
-  manualForm.claimSelf = true
   newIssueOpen.value = true
 }
 
 async function submitManualIssue() {
+  if (!newIssueOpen.value || creatingIssue.value) return
+  const version = generation
   if (!manualForm.title.trim() || !manualForm.kbId) {
     MessagePlugin.warning('请填写问题标题并选择所属产品知识库')
     return
@@ -283,23 +282,27 @@ async function submitManualIssue() {
       description: manualForm.description.trim() || undefined,
       claim_self: manualForm.claimSelf,
     })
+    if (version !== generation) return
     newIssueOpen.value = false
     MessagePlugin.success('已登记新问题，正在进入工单工作台')
     void refreshCounts()
     router.push({ name: 'knowledgeIssueDetail', params: { issueId: res.data.id } })
   } catch {
-    MessagePlugin.error('手工登记问题失败，请检查所选知识库与权限')
+    if (version === generation) MessagePlugin.error('手工登记问题失败，请检查所选知识库与权限')
   } finally {
-    creatingIssue.value = false
+    if (version === generation) creatingIssue.value = false
   }
 }
 
 async function loadMeta() {
+  if (!workspaceKey.value) return
+  const version = generation
   const [scRes, kbRes, chRes] = await Promise.allSettled([
     listScopes(),
     listKnowledgeBases(),
     listAllIMChannels(),
   ])
+  if (version !== generation) return
   if (scRes.status === 'fulfilled') scopes.value = scRes.value.data || []
   if (kbRes.status === 'fulfilled') {
     const raw = (kbRes.value as unknown as { data?: Array<{ id: string; name: string }> })?.data || []
@@ -322,9 +325,33 @@ watch(
   { immediate: true },
 )
 
-watch(workspaceKey, () => {
+watch(workspaceKey, async (key) => {
+  const version = ++generation
+  workspaceReady.value = false
+  bindOpsWorkspace(key)
+  scopes.value = []
+  kbs.value = []
+  bots.value = []
+  coverage.value = null
+  Object.assign(counts, { pendingQA: 0, openIssues: 0, pendingReports: 0 })
+  settingsOpen.value = false
+  newIssueOpen.value = false
+  creatingIssue.value = false
+  Object.assign(manualForm, blankIssue())
+  await nextTick()
+  if (!key || version !== generation) return
+  // Remove tenant-bound IDs before mounting children that issue requests in onMounted.
+  const leaveIssue = activeView.value === 'issueDetail'
+  if (leaveIssue || route.query.kbId != null || route.query.schedule_id != null) {
+    const query = { ...route.query }
+    delete query.kbId
+    delete query.schedule_id
+    await router.replace(leaveIssue ? { name: 'knowledgeIssues', query } : { query })
+  }
+  if (version !== generation) return
+  workspaceReady.value = true
   void loadMeta()
-})
+}, { flush: 'sync' })
 
 onMounted(loadMeta)
 </script>

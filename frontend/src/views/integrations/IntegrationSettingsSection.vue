@@ -1,29 +1,6 @@
 <template>
   <div class="integrations-settings">
     <div class="integrations-settings__body" :class="{ 'integrations-settings__body--landing': isLandingSection }">
-      <t-tabs v-if="tab === 'octo'" v-model="octoTab">
-        <t-tab-panel value="scopes" label="群与 Bot"><OctoScopePanel /></t-tab-panel>
-        <t-tab-panel value="business" label="问题与联系人"><OctoBusinessPanel /></t-tab-panel>
-      </t-tabs>
-      <div v-if="tab === 'im'" class="section">
-        <div class="section-header">
-          <h2>{{ $t('agentEditor.im.title') }}</h2>
-          <p class="section-description">
-            {{ $t('agentEditor.im.description') }}
-            <a
-              :href="docsUrl('imIntegration')"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="doc-link"
-            >
-              {{ $t('agentEditor.im.docLink') }}
-              <t-icon name="link" class="link-icon" />
-            </a>
-          </p>
-        </div>
-        <IMChannelPanel v-model:filter-agent-id="filterAgentId" />
-      </div>
-
       <div v-if="tab === 'embed'" class="section">
         <div class="section-header">
           <h2>{{ $t('agentEditor.embed.title') }}</h2>
@@ -58,9 +35,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import OctoScopePanel from '@/views/integrations/OctoScopePanel.vue'
-import OctoBusinessPanel from '@/views/integrations/OctoBusinessPanel.vue'
-import IMChannelPanel from '@/components/IMChannelPanel.vue'
 import AgentEmbedChannelPanel from '@/components/AgentEmbedChannelPanel.vue'
 import ApiIntegrationSettings from '@/views/integrations/ApiIntegrationSettings.vue'
 import McpServerIntegrationSettings from '@/views/integrations/McpServerIntegrationSettings.vue'
@@ -68,31 +42,21 @@ import ChromeExtensionLanding from '@/views/integrations/ChromeExtensionLanding.
 import ClawSkillLanding from '@/views/integrations/ClawSkillLanding.vue'
 import CliIntegrationLanding from '@/views/integrations/CliIntegrationLanding.vue'
 import type { IntegrationTab } from '@/config/integrations'
-import { docsUrl } from '@/utils/docsUrl'
 
 const filterAgentId = ref('')
-const octoTab = ref('scopes')
 
 const props = defineProps<{
   tab: IntegrationTab
 }>()
 
 const route = useRoute()
-watch(() => route.query.view, (view) => {
-  octoTab.value = ['contacts', 'issues', 'schedule'].includes(String(view || '')) ? 'business' : 'scopes'
-}, { immediate: true })
-
 const isLandingSection = computed(
   () => props.tab === 'chrome' || props.tab === 'claw' || props.tab === 'cli',
 )
 
-function applyAgentFilterFromRoute() {
-  filterAgentId.value = (route.query.agentId as string) || ''
-}
-
 watch(
   () => route.query.agentId,
-  applyAgentFilterFromRoute,
+  (agentId) => { filterAgentId.value = typeof agentId === 'string' ? agentId : '' },
   { immediate: true },
 )
 </script>
@@ -115,22 +79,5 @@ watch(
 
 .section-header {
   .settings-section-header();
-}
-
-.doc-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: 6px;
-  color: var(--td-brand-color);
-  text-decoration: none;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.link-icon {
-  font-size: var(--app-text-md);
 }
 </style>
