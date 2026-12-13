@@ -160,6 +160,9 @@ func TestLiteEditionEndToEndSmoke(t *testing.T) {
 	}, http.StatusCreated, nil)
 
 	var loginResp struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
 		Success      bool   `json:"success"`
 		Token        string `json:"token"`
 		ActiveTenant *struct {
@@ -300,6 +303,10 @@ func TestLiteEditionEndToEndSmoke(t *testing.T) {
 	messagesURL := baseURL + "/api/v1/messages/" + sessionID + "/load?limit=10"
 	doJSON(t, client, http.MethodGet, messagesURL, token, nil, http.StatusOK, &msgResp)
 	require.GreaterOrEqual(t, len(msgResp.Data), 2, "expected user + assistant messages persisted")
+
+	t.Run("employee_retrieval", func(t *testing.T) {
+		exerciseEmployeeRetrieval(t, client, baseURL, token, loginResp.ActiveTenant.ID, loginResp.User.ID, kbID, knowledgeID, sessionID, workDir)
+	})
 
 	// 8. Graceful shutdown on SIGTERM must exit cleanly (code 0).
 	require.NoError(t, srvCmd.Process.Signal(syscall.SIGTERM))
