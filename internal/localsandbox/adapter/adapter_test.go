@@ -161,8 +161,16 @@ func TestAdapterWritesAndReadsWorkspaceFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("hello"), got)
 
-	err = a.WriteSessionWorkspaceFile(ctx, "s1", "/etc/passwd", []byte("nope"))
+	// A leading slash alone does not make a path absolute on Windows.
+	outside := filepath.Join(outsideDir(t), "outside.txt")
+	err = a.WriteSessionWorkspaceFile(ctx, "s1", outside, []byte("nope"))
 	require.ErrorIs(t, err, localsandbox.ErrPathDenied)
+	_, err = os.Stat(outside)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	if filepath.IsAbs("/etc/passwd") {
+		err = a.WriteSessionWorkspaceFile(ctx, "s1", "/etc/passwd", []byte("nope"))
+		require.ErrorIs(t, err, localsandbox.ErrPathDenied)
+	}
 }
 
 func TestAdapterWriteSessionInputFileIsDisabled(t *testing.T) {

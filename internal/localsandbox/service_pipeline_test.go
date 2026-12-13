@@ -29,13 +29,13 @@ func TestRunAsksTheUserBeforeDeletingInBothModes(t *testing.T) {
 	ctx := context.Background()
 	target := filepath.Join(other, "a.txt")
 
-	_, err := svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + target, Approver: user, Reviewer: reviewer})
+	_, err := svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + shellPath(target), Approver: user, Reviewer: reviewer})
 	require.NoError(t, err)
 	require.Len(t, user.requests, 1)
 	require.Empty(t, reviewer.requests)
 
 	require.NoError(t, svc.SetSessionMode("s1", ModeAuto))
-	_, err = svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + target, Approver: user, Reviewer: reviewer})
+	_, err = svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + shellPath(target), Approver: user, Reviewer: reviewer})
 	require.NoError(t, err)
 	require.Len(t, user.requests, 2, "auto still asks the user before deletion")
 	require.Empty(t, reviewer.requests)
@@ -45,13 +45,14 @@ func TestApprovalRequestCarriesTheReviewSpecAndTargets(t *testing.T) {
 	backend := &fakeBackend{}
 	svc, root, other := approvalFixture(t, backend)
 	user := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
-	target := filepath.Join(other, "a.txt")
-	spec := ReviewSpec{Tool: "shell_exec", Command: "rm " + target, Env: map[string]string{"A": "1"}, SkillName: "pdf"}
+	target := filepath.Join(other, "user's draft.txt")
+	spec := ReviewSpec{Tool: "shell_exec", Command: "rm " + shellPath(target), Env: map[string]string{"A": "1"}, SkillName: "pdf"}
 
 	_, err := svc.Run(context.Background(), RunRequest{
 		SessionID: "s1", Command: "wrapped " + spec.Command, Spec: spec, Approver: user,
 	})
 	require.NoError(t, err)
+	require.Len(t, user.requests, 1)
 	req := user.requests[0]
 	require.Equal(t, spec, req.Spec)
 	require.Equal(t, root, req.WorkspaceRoot)
@@ -66,7 +67,7 @@ func TestRunDoesNotExecuteAfterTheTurnStopped(t *testing.T) {
 	approver := &cancelingApprover{cancel: cancel}
 
 	_, err := svc.Run(ctx, RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(other, "a.txt"), Approver: approver,
+		SessionID: "s1", Command: "rm " + shellPath(other, "a.txt"), Approver: approver,
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, approver.calls)

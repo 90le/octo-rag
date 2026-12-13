@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/localsandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 )
 
@@ -50,7 +51,8 @@ func TestAuthorizeFileChangeForwardsTheEditPreview(t *testing.T) {
 		Path: target, Mode: "edit", Preview: "- miss\n",
 		Apply: func([]byte, bool) ([]byte, error) { return nil, os.ErrInvalid },
 	})
-	require.Error(t, err)
+	require.ErrorIs(t, err, localsandbox.ErrEditNotApplicable)
+	require.Len(t, user.requests, 1)
 	require.Equal(t, "- miss\n", user.requests[0].EditDiff)
 }
 

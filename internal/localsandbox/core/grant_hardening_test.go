@@ -121,6 +121,7 @@ func TestBuildCommandEnvDropsWhatMakesAnInterpreterRunCode(t *testing.T) {
 }
 
 func TestScriptPathsNamesWhatACommandRuns(t *testing.T) {
+	home := policyFixturePath("/h")
 	for command, want := range map[string][]string{
 		"python3 x.py a b":           {"x.py"},
 		"python3 -u tools/x.py":      {"tools/x.py"},
@@ -136,9 +137,9 @@ func TestScriptPathsNamesWhatACommandRuns(t *testing.T) {
 		"ls a.py":                    nil,
 		"cat run.sh | grep x":        nil,
 		"bash":                       nil,
-		"python3 ~/x.py":             {"/h/x.py"},
+		"python3 ~/x.py":             {filepath.Join(home, "x.py")},
 		"bash $SCRIPT":               nil,
 	} {
-		require.Equal(t, want, ScriptPaths(command, "/h"), command)
+		require.Equal(t, want, ScriptPaths(command, home), command)
 	}
 }

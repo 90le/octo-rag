@@ -101,10 +101,8 @@ var extraPrivateRoots = []string{
 	"/var", "/private/var",
 }
 
-// platformReadRoots are extra readable paths for Windows / PathGuard.
-// Darwin Seatbelt ignores them for availability: the base profile already
-// grants unfiltered file-read*. Keeping the list makes the Policy fingerprint
-// comparable across platforms.
+// platformReadRoots are built-in runtime paths on POSIX systems. A path
+// such as /usr/lib is relative to the current drive on Windows.
 var platformReadRoots = []string{
 	"/usr/lib", "/usr/share", "/usr/bin", "/bin", "/sbin", "/usr/sbin",
 	"/usr/libexec", "/System", "/Library/Apple", "/private/etc",
@@ -199,7 +197,13 @@ func (b *PolicyBuilder) privateRoots() []string {
 }
 
 func (b *PolicyBuilder) readableRoots(ws Workspace) []string {
-	roots := append([]string(nil), platformReadRoots...)
+	roots := make([]string, 0, len(platformReadRoots)+len(homeReadableNames)+2)
+	// Filter only platform defaults. Caller paths must reach Policy.Validate.
+	for _, root := range platformReadRoots {
+		if filepath.IsAbs(root) {
+			roots = append(roots, root)
+		}
+	}
 	roots = append(roots, ws.Root)
 	for _, name := range homeReadableNames {
 		roots = append(roots, filepath.Join(b.homeDir, filepath.FromSlash(name)))
