@@ -128,6 +128,12 @@ Octo RAG 可以独立部署和运行，同时与 Octo IM 深度融合。
 | IM 成果收发 | `beginIMArtifactTurn` → `finishIMArtifactTurn` → `internal/im/octo/artifacts.go` 与 `file_delivery_journal.go`，收尾见 `SealIMSandboxTurn` | 已部署。源码有投递账本及模拟失败测试，发布记录无真实收件证据 | 引用原附件、撤权、多文件送达、停止后原件重发。未送达个案由 T0000 单独复现 |
 | Web 与 IM 沙箱 | 网页终端 `SandboxTerminalWS` 校验 `OwnedWebSandboxSession`，IM 由 `im_sandbox_runtime.go` 准备与核对绑定 | 临时 SQLite 与模拟 Docker 覆盖两种访问顺序、旧绑定、历史文件和跨租户拒绝。独立执行环境仅有合成资料验证 | 独立 Docker 核对历史工作区，获授权后另验真实客户端与已安装技能。保留旧绑定和文件 |
 
+#### T0007 核心回归基准
+
+[App 49126726339](https://github.com/90le/octo-weknora/actions/runs/49126726339) 的 `TestLiteEditionEndToEndSmoke` 具名通过。临时 SQLite、本地模拟模型与真实服务子进程覆盖合成中英文 Markdown 上传、索引、检索、流式答复和历史读取。权限范围见[隔离作业](https://github.com/90le/octo-weknora/actions/runs/49126726335)。应用服务、IM、Octo 与范围包非缓存通过，含受限文件收集、临时库和模拟上传回执测试。包级日志不等同于每例都有独立记录，也不证明真实平台收件。
+
+隔离 Linux 环境可在具备 CGO 与 FTS5 时执行 `go test -tags sqlite_fts5 -count=1 -v ./tests/lite_smoke/...`，再对 `./internal/octointegration ./internal/im ./internal/im/octo ./internal/application/service` 用相同参数加 `-run 'Test(ScopeIsolationAndInheritance|IMCapture|IMArtifact|FileDelivery|SandboxOrigin)'`。检索样本及计分口径见[离线评测](../../../tests/octo-agent-eval/README.md)。示例故意包含错误，实际服务须单独采样。
+
 #### 当前要解决的业务问题
 
 | 问题 | 验收依据 |
