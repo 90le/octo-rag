@@ -485,10 +485,32 @@ curl -X POST $BASE/api/v1/messages/search -H "Authorization: Bearer $TOKEN" \
 
 用途：聊天历史索引统计。权限：Viewer+；API key `message_history`/full。
 
-响应：200 `{"success":true,"data":{indexed_message_count,knowledge_base_size,last_indexed_at,...}}`
+响应：200 `{"success":true,"data":{enabled,embedding_model_id,knowledge_base_id,knowledge_base_name,indexed_message_count,has_indexed_messages}}`。
+
+`embedding_model_id`、`knowledge_base_id`、`knowledge_base_name` 为空时省略。关闭消息索引不会删除已有索引，统计仍包含保留的条目（包括清理未完成的条目）；统计失败不会作为“索引为空”处理。
 
 ```bash
 curl $BASE/api/v1/messages/chat-history-stats -H "Authorization: Bearer $TOKEN"
+```
+
+### POST /api/v1/messages/chat-history-index/clear
+
+清空**当前空间所有成员**的历史消息检索索引。仅限空间管理员及以上角色。API Key 需要 `manage_tenant_settings` 或 full-access，只有 `message_history` 或 `chat` 能力时不能清理。
+
+请求体必须同时包含 `expected_tenant_id`（当前空间 ID）和 `expected_knowledge_base_id`（统计接口返回的 `knowledge_base_id`）。服务端从当前空间配置读取实际清理目标，仅使用这两个字段核对确认时的状态。空请求体、`{}`、缺少任一字段或含未知字段时返回 400。空间或索引已变更时返回 409，需刷新并重新确认。
+
+保存消息索引配置时，`PUT /api/v1/tenants/kv/chat-history-config` 也可传入 `expected_tenant_id`。若其他标签页已切换空间，服务端拒绝保存并返回 409。
+
+服务端先暂停自动索引，再分批同步清除知识条目、分块和检索向量。操作不可撤销。原始消息、会话和普通知识库保留，关键词历史搜索仍可用。
+
+清理成功返回 200。`data` 与统计接口结构一致，`enabled=false`、`indexed_message_count=0`、`has_indexed_messages=false`，省略旧 `knowledge_base_id`。此时可更换 Embedding 模型并重新启用索引。新索引仅自动收录后续对话。
+
+暂停生效后如清理中断，索引保持暂停。请重新获取配置和统计，确认剩余条目后再重试。只要仍有索引，配置接口都会拒绝更换模型（409）。服务端超时为 5 分钟，反向代理和客户端也需要允许相应的等待时间。
+
+```bash
+curl -X POST $BASE/api/v1/messages/chat-history-index/clear \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"expected_tenant_id":1,"expected_knowledge_base_id":"<当前索引 ID>"}'
 ```
 
 ### GET /api/v1/messages/:session_id/load

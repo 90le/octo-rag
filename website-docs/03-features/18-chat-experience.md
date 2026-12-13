@@ -120,6 +120,10 @@
 
 侧栏「搜索」可跨会话查找历史消息。空间管理员在「系统设置 → 空间 → 消息管理」启用消息索引并选择 Embedding 模型后，搜索会同时使用语义匹配；未启用时按关键词匹配。
 
+关闭索引开关只会暂停写入。已有索引时，空间管理员需先点击「清空索引」并确认，才能更换 Embedding 模型。清理会暂停自动索引，并移除**当前空间所有成员**的消息检索索引。原始消息、会话和普通知识库保留，仍可用关键词搜索原消息。该操作不可撤销。
+
+清理成功后，选择模型并重新启用索引。新索引只收录后续对话，不会自动补录旧消息。若清理失败或超时，请先刷新配置和统计，确认当前空间及剩余条目后再重试。
+
 ## 查看渠道会话
 
 IM、网页嵌入和 API 调用产生的会话，分别按 IM 身份、访客或 API Key 隔离。普通会话列表默认只展示当前调用者自己的会话。
@@ -175,6 +179,8 @@ IM、网页嵌入和 API 调用产生的会话，分别按 IM 身份、访客或
 智能体的 `citation_enabled` 控制回答正文中的引用角标，省略时默认开启；引用面板不受该字段影响。
 
 历史搜索使用 `POST /api/v1/messages/search`，索引统计使用 `GET /api/v1/messages/chat-history-stats`，两者要求 Viewer+，API Key 需 `message_history` 能力或 full-access。读取会话历史使用 `GET /api/v1/messages/:session_id/load`，要求 Viewer+；API Key 需 `chat` 能力，并受会话归属校验。
+
+`POST /api/v1/messages/chat-history-index/clear` 要求 Admin+。API Key 需 `manage_tenant_settings` 能力或 full-access。确认参数和重试方式见[会话与聊天 API](../04-api/02-api-chat.md)。
 
 会话列表的 `source` 为空或 `web` 时查询自己的会话；显式查询 `api`、`im` 或 `embed` 的空间视图要求 Admin+，权限不足返回 403。
 

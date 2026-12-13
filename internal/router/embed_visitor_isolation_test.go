@@ -164,7 +164,7 @@ func setupEmbedVisitorE2E(t *testing.T) (
 		nil, nil, webSearchStateSvc, nil, nil, nil, nil, nil, nil, nil,
 		service.HostSandboxManager{}, nil, nil, nil, nil, backgroundWork,
 	)
-	messageSvc := service.NewMessageService(messageRepo, sessionRepo, tenantSvc, nil, nil, nil, nil)
+	messageSvc := service.NewMessageService(messageRepo, sessionRepo, tenantSvc, nil, nil, nil, nil, nil)
 	mcpSvc := service.NewMCPServiceService(mcpServiceRepo, nil, oauthRepo)
 	oauthMgr := mcp.NewOAuthManager(oauthRepo, mcpServiceRepo, rdb)
 

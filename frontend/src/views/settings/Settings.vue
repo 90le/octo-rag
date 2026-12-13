@@ -103,7 +103,7 @@
 
         <!-- 消息管理 -->
         <div v-if="currentSection === 'chathistory'" class="section">
-          <ChatHistorySettings />
+          <ChatHistorySettings :key="authStore.effectiveTenantId ?? 0" />
         </div>
 
         <!-- 长期记忆（空间级开关） -->
@@ -303,9 +303,8 @@ type NavGroup = {
 // key 是 owner-only。改这张表前请在 router.go 里复核对应路由组。
 //
 // 特别说明：
-// - chathistory 页面唯一的「启用消息索引」开关 PUT /tenants/kv/chat-history-config
-//   后端走 g.Admin()。给 viewer/contributor 看到入口、点开开关、保存时
-//   403，体验很差，所以入口本身归 admin。
+// - chathistory 的索引开关、模型配置和清空索引均要求 g.Admin()。
+//   切换空间时重新挂载，避免沿用上一空间的确认框或待保存配置。
 // - models 列表 viewer 可读，页面内的「+ 添加模型 / 编辑 / 删除」按钮在
 //   ModelSettings.vue 里另用 hasRole('admin') 自己 gate，所以入口保留
 //   viewer 是合理的（contributor 也能浏览模型列表）。
