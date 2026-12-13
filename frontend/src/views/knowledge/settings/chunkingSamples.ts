@@ -10,13 +10,13 @@ export interface ChunkingSample {
   text: string
 }
 
-const MARKDOWN_SAMPLE = `# 业问 知识框架
+const MARKDOWN_SAMPLE = `# 业问 Octo 知识框架
 
-业问 是一个面向业务团队的企业知识问答平台，集 RAG 问答、ReAct 智能体、Wiki 知识图谱于一体。本文介绍其设计动机、架构与典型用法。
+业问是一个面向业务团队的企业知识问答平台，集 RAG 问答、ReAct 智能体、Wiki 知识图谱于一体。本文介绍其设计动机、架构与典型用法。
 
 ## 设计动机
 
-企业内部知识散落在 Confluence、飞书、Notion、Git 仓库等多种系统，传统全文检索难以理解语义，单一 LLM 又缺少可信赖的上下文来源。业问 的目标是：
+企业内部知识散落在 Confluence、飞书、Notion、Git 仓库等多种系统，传统全文检索难以理解语义，单一 LLM 又缺少可信赖的上下文来源。业问的目标是：
 
 - **多源接入**：把分散内容统一抽取、清洗、向量化
 - **多策略检索**：稠密、稀疏、知识图谱多路召回 + RRF 融合
@@ -70,7 +70,7 @@ make dev-frontend          # 启动前端，自动刷新
 
 ## 架构概览
 
-业问 后端采用清晰的分层架构：
+业问后端采用清晰的分层架构：
 
 \`\`\`
 ┌────────────────────────┐
@@ -105,10 +105,10 @@ Agent 引擎执行经典 ReAct 循环：
 
 - API 文档：\`website-docs/04-api/01-api-overview.md\`
 - 配置项清单：\`config/config.yaml\` 与 \`.env.example\`
-- 故障排查：\`website-docs/01-getting-started/05-troubleshooting.md\`
-- 产品介绍：\`website-docs/01-getting-started/01-introduction.md\``
+- 故障排查：\`docs/ops/runbook.md\`
+- 产品介绍：\`docs/product/architecture.md\``
 
-const FAQ_SAMPLE = `# 业问 部署与使用 FAQ
+const FAQ_SAMPLE = `# 业问 Octo 部署与使用 FAQ
 
 本文档汇总社区与内部用户最常问到的问题，按"安装 / 配置 / 检索 / 模型 / 性能"分类。
 
@@ -117,14 +117,14 @@ const FAQ_SAMPLE = `# 业问 部署与使用 FAQ
 ### Q1: 如何访问企业工作区？
 使用管理员提供的企业入口登录。首次使用时，向工作区管理员确认邀请和资料访问范围。
 
-### Q2: 启动后访问 5173 显示旧界面？
-浏览器缓存了旧版前端资源。Ctrl+Shift+R 强制刷新即可，必要时清空站点存储。
+### Q2: 更新后工作区仍显示旧界面？
+先强制刷新页面，确认当前访问的工作区入口与版本。若仍显示旧界面，请管理员核对部署状态和缓存。
 
 ### Q3: 注册新用户报 500 Internal Server Error
-通常是后端容器未正常启动。先检查 \`make dev-logs | grep app\`，常见为数据库连接失败或迁移未执行。
+记录错误时间与请求编号，交给工作区管理员核对服务日志与数据库状态。
 
 ### Q4: 上传文档报 column "xxx" does not exist
-数据库迁移未完成。运行 \`make migrate-up\`，确认所有迁移成功后重启 app 容器。
+可能是数据库结构与应用版本不一致。请管理员核对迁移记录和当前版本。
 
 ### Q5: 文档上传后状态一直是 processing
 检查 docreader 容器是否运行（\`docker compose ps\`），并查看其日志中是否有解析报错。常见原因：依赖的 Python 包缺失、PDF 加密、扫描件 OCR 超时。
@@ -140,8 +140,8 @@ const FAQ_SAMPLE = `# 业问 部署与使用 FAQ
 ### Q8: 如何启用多模态？
 在知识库的"多模态配置"中开启，并选择一个 VLM 模型（如 GPT-4o、Qwen2.5-VL）。开启后，文档中的图片会被 VLM 描述并参与检索。
 
-### Q9: 如何自定义日志格式？
-设置 \`WEKNORA_LOG_FORMAT="%d %level %msg" LOG_LEVEL=info\`。模板必须包含 \`%msg\`；留空使用默认格式，\`json\` 不是受支持的格式关键字。
+### Q9: 如何检查命令行是否已连接？
+从发布集成页面复制当前服务的连接命令，登录后运行 \`octo doctor\` 查看配置和连接状态。如果选择了备用命令，请运行 \`octo-rag doctor\`。
 
 ## 检索与召回
 
@@ -236,9 +236,7 @@ Agent 编排器负责 ReAct 循环，工具调用通过 MCP 协议或内置注�
 
 3.2.1 单机 Docker Compose
 
-适合 PoC 与中小团队（< 100 人，< 100 万 chunk）。一条命令拉起全部服务：
-
-docker compose up -d
+适合概念验证与中小团队。部署前先核对目标环境的编排文件、镜像版本、存储挂载和备份，再使用该环境的部署流程。
 
 3.2.2 Kubernetes Helm
 

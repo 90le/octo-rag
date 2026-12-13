@@ -174,3 +174,20 @@ test('a slower switch cannot restore an older locale', async () => {
   assert.equal(i18n.global.locale.value, 'en-US')
   await setI18nLanguage('zh-CN')
 })
+
+test('main and embedded surfaces update the document language with the effective locale', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const documentElement = { lang: '' }
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement } })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original)
+    else Reflect.deleteProperty(globalThis, 'document')
+  })
+  await setI18nLanguage('en-US')
+  assert.equal(documentElement.lang, 'en-US')
+  const { applyEmbedLocale } = await import('./embed.ts')
+  await applyEmbedLocale('zh-TW')
+  assert.equal(documentElement.lang, 'zh-TW')
+  await setI18nLanguage('zh-CN')
+  assert.equal(documentElement.lang, 'zh-CN')
+})

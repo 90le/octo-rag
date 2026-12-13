@@ -1,17 +1,17 @@
 /**
- * 业问 embed widget SDK — floating chat launcher.
+ * 业问 Octo embed widget SDK — floating chat launcher.
  *
  * Programmatic:
- *   Yewen.init({ channel, token, position, primaryColor, title, baseUrl })
- *   Yewen.open() | close() | toggle() | destroy()
- *   Yewen.on('ready', fn) | off('ready', fn)
+ *   Octo.init({ channel, token, position, primaryColor, title, baseUrl })
+ *   Octo.open() | close() | toggle() | destroy()
+ *   Octo.on('ready', fn) | off('ready', fn)
  *
  * Host context & actions (postMessage to iframe):
- *   Yewen.setContext({ userId, page, ... })
+ *   Octo.setContext({ userId, page, ... })
  *     Inject visitor/page context merged into each chat query.
- *   Yewen.openWithQuery('How do I reset my password?')
+ *   Octo.openWithQuery('How do I reset my password?')
  *     Opens the panel (if closed) and sends the query when the iframe is ready.
- *   Yewen.setLocale('en-US')
+ *   Octo.setLocale('en-US')
  *     Switch embed UI language (zh-CN | zh-TW | en-US | ko-KR | ja-JP | ru-RU).
  *
  * Secure mode (recommended): instead of `token`, pass `tokenEndpoint` — a URL on
@@ -31,7 +31,7 @@
   var POSITIONS = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
   var DEFAULT_POSITION = 'bottom-right';
   var DEFAULT_COLOR = '#1D4ED8';
-  var DEFAULT_TITLE = '业问';
+  var DEFAULT_TITLE = '业问 Octo';
   var DEFAULT_WIDTH = 400;
   var DEFAULT_HEIGHT = 600;
   var MAX_PENDING_QUEUE = 50;
@@ -197,7 +197,7 @@
     if (!baseUrl) {
       var script = opts.scriptEl || sdkScript;
       if (script && script.src) {
-        baseUrl = script.src.replace(/\/(?:yewen|weknora)-widget\.js.*$/, '');
+        baseUrl = script.src.replace(/\/(?:octo|yewen|weknora)-widget\.js.*$/, '');
       } else {
         baseUrl = global.location ? global.location.origin : '';
       }
@@ -698,6 +698,8 @@
     refreshToken: function () { return instance ? instance.refreshToken() : Promise.resolve(''); },
   };
 
+  // An existing host-page global must not be replaced by the new alias.
+  if (global.Octo == null || global.Octo === global.Yewen) global.Octo = api;
   global.Yewen = api;
   global.WeKnora = api; // Existing integrations use this global.
 

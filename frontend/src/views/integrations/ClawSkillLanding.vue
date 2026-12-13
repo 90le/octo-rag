@@ -96,7 +96,7 @@
     <template #footer>
       <div class="landing-footer-bar" role="note">
         <p class="landing-footer-bar__note">{{ $t('integrations.claw.ecosystemNote') }}</p>
-        <span class="landing-meta">{{ $t('integrations.claw.hubMeta') }}</span>
+        <span class="landing-meta">{{ $t('integrations.claw.hubMeta', { skill: '@' + CLAWHUB_SKILL_ID }) }}</span>
       </div>
     </template>
   </IntegrationLandingLayout>
@@ -106,7 +106,7 @@
 import { computed } from 'vue'
 import { copyWithToast } from '@/utils/clipboard'
 import { useRouter } from 'vue-router'
-import { CLAWHUB_SKILL_URL } from '@/config/integrations'
+import { CLAWHUB_SKILL_ID, CLAWHUB_SKILL_URL } from '@/config/integrations'
 import { useApiBaseUrlDisplay } from '@/composables/useApiBaseUrlDisplay'
 import { useUIStore } from '@/stores/ui'
 import IntegrationLandingLayout from './IntegrationLandingLayout.vue'
@@ -127,7 +127,7 @@ const capabilityIcons: Record<(typeof capabilityKeys)[number], string> = {
   browse: 'view-list',
 }
 
-const installCommand = 'openclaw skills install @lyingbug/weknora'
+const installCommand = `openclaw skills install @${CLAWHUB_SKILL_ID}`
 
 const envExample = computed(() => {
   const base = apiBaseUrlDisplay.value || 'https://your-server.com/api/v1'

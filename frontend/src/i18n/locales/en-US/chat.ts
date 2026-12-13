@@ -146,7 +146,7 @@ export default {
     usageUnknown: 'Unknown',
     usageCount: '{count} version records',
     usageNote: 'Sum of recorded sizes; shared or duplicate files may be counted more than once. Not physical disk usage.',
-    deleteChannelConfirm: 'Delete the 业问 artifact records for “{name}” ({count} versions) and attempt to clean up files that can be safely reclaimed. Attachments already sent in Octo and shared files are retained.',
+    deleteChannelConfirm: 'Delete the Octo artifact records for “{name}” ({count} versions) and attempt to clean up files that can be safely reclaimed. Attachments already sent in Octo and shared files are retained.',
     title: 'Artifacts',
     subtitle: 'Artifacts from accessible web conversations and bound Octo channels appear here.',
     typeFilter: 'Filter by type',
@@ -363,7 +363,7 @@ export default {
     }
   },
   createChat: {
-    title: 'Hi, I am 业问 — your knowledge, within reach',
+    title: 'Hi, I am Octo — your knowledge, within reach',
     newSessionTitle: 'New Session',
     openProject: 'Select project',
     clearProject: 'Clear',

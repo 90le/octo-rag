@@ -1136,7 +1136,7 @@ export default {
     },
     hostApproval: {
       titleDelete: 'ファイルを削除する前に確認してください',
-      titleDenied: '业问 が次のディレクトリへのアクセスを求めています',
+      titleDenied: 'Octoが次のディレクトリへのアクセスを求めています',
       titleGeneric: '確認が必要です',
       command: 'コマンド',
       cwd: 'ディレクトリ',

@@ -1,3 +1,5 @@
+import { publicAssetUrl } from '../config/octoBrand'
+
 /** Anchors in the guide shipped with the frontend. */
 export const DOC_PAGES = {
   home: '', cli: 'cli', tenantAuth: 'access', models: 'models',
@@ -8,7 +10,7 @@ export const DOC_PAGES = {
 
 export type DocPage = keyof typeof DOC_PAGES
 
-export function docsUrl(page: DocPage): string {
+export function docsUrl(page: DocPage, base?: string): string {
   const anchor = DOC_PAGES[page]
-  return '/product-guide.html' + (anchor ? '#' + anchor : '')
+  return publicAssetUrl('product-guide.html', base) + (anchor ? '#' + anchor : '')
 }

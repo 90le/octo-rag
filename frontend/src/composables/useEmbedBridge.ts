@@ -302,7 +302,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
       config.value = cfg
       if (cfg.default_locale && !hostLocalePinned) {
         void applyEmbedLocale(cfg.default_locale, activeLocale).catch((err) => {
-          console.warn('[WeKnora] Failed to apply channel embed locale:', err)
+          console.warn('[Octo] Failed to apply channel embed locale:', err)
         })
       }
 
@@ -506,7 +506,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
     removeLocaleListener = onEmbedHostLocale((locale) => {
       hostLocalePinned = true
       void applyEmbedLocale(locale, activeLocale).catch((err) => {
-        console.warn('[WeKnora] Failed to apply host embed locale:', err)
+        console.warn('[Octo] Failed to apply host embed locale:', err)
       })
     })
 

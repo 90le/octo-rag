@@ -1,5 +1,6 @@
 import type { Router } from 'vue-router'
 import type { Composer } from 'vue-i18n'
+import { OCTO_ID, OCTO_PRODUCT } from '@/config/octoBrand'
 import { openNewUserGuide } from '@/config/contextualGuides'
 import { useAssistantStore } from '@/stores/assistant'
 import { useSettingsStore } from '@/stores/settings'
@@ -43,7 +44,10 @@ export function buildCommands(ctx: CommandContext): CmdkCommand[] {
       id: 'open-assistant',
       label: t('commandPalette.quick.assistant', { name: assistantName(t) }),
       icon: 'assistant',
-      keywords: ['assistant', 'help', 'weknora', 'kora', '助手', '帮助', 'ассистент', useAssistantStore().displayName].filter(Boolean),
+      keywords: [
+        OCTO_ID, OCTO_PRODUCT, '業問', 'assistant', 'help', '助手', '帮助', 'ассистент',
+        'weknora', 'kora', useAssistantStore().displayName,
+      ].filter(Boolean),
       run: () => {
         close()
         useAssistantStore().open()

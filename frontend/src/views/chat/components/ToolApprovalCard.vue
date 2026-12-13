@@ -93,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { OCTO_PRODUCT } from '@/config/octoBrand'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
 import { ref, computed, inject, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next/es/message'
@@ -182,8 +183,8 @@ const awaitingInDock = computed(() => open.value && props.variant !== 'dock' && 
 
 const hasArgs = computed(() => argsText.value.trim().length > 0)
 
-// The service name the backend gives its own operations (run_operation).
-const isOperation = computed(() => props.serviceName === 'WeKnora')
+// internal/agent/tools/operations.go emits Octo. Older sessions used WeKnora.
+const isOperation = computed(() => ['Octo', OCTO_PRODUCT, 'WeKnora'].includes(props.serviceName))
 
 // A batch operation ends its description with one "- " line per item it acts
 // on; those render as a list so every item stays visible. "Label: value"
@@ -215,7 +216,7 @@ const descriptionParts = computed(() => {
       ? { label: counted[1], value: match[2], count: counted[2] }
       : { label: match[1], value: match[2] })
   }
-  // A WeKnora operation's description opens with its summary, then the label
+  // A built-in operation's description opens with its summary, then the label
   // of what it acts on; they make the question instead of the raw operation id.
   let action = ''
   let target = ''
@@ -345,7 +346,7 @@ const headerIcon = computed(() => {
 
 const targetLabel = computed(() => (
   t('agentStream.toolApproval.targetWithTool', {
-    service: props.serviceName,
+    service: isOperation.value ? OCTO_PRODUCT : props.serviceName,
     tool: props.mcpToolName,
   })
 ))

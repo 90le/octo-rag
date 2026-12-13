@@ -1,21 +1,22 @@
 export default {
   integrations: {
     cli: {
-      title: '业问 CLI',
+      title: '业问 Octo CLI',
+      commandName: '命令名称',
       subtitle: '在终端中管理知识库和文档、检索内容并发起问答，也可通过脚本或 MCP 接入 AI 工具。',
       docs: '查看 CLI 文档',
-      docsHint: '安装说明与完整命令参考',
+      docsHint: '命令行接入指南',
       quickstart: '快速开始',
       installTitle: '安装 CLI',
-      installDesc: '目前支持源码构建，需要 Git 和 Go 1.26+。以下示例适用于 macOS / Linux，PATH 设置仅在当前终端生效；长期使用请将二进制放入 PATH 目录。',
+      installDesc: '在仓库根目录使用 Git 和 Go 1.26+ 构建。若已有其他工具使用 octo 命令，先在上方选择 octo-rag。以下 macOS / Linux 示例仅为当前终端设置 PATH。',
       connectTitle: '连接当前服务',
-      connectDesc: '创建并启用名为 weknora 的连接配置，然后使用邮箱和密码登录。如果已有同名配置，请更换名称，并同步修改 MCP 示例中的配置名。',
+      connectDesc: '创建并启用名为 octo 的连接配置，然后使用邮箱和密码登录。如果已有同名配置，请更换名称，并同步修改 MCP 示例中的配置名。',
       verifyTitle: '验证连接',
       verifyDesc: '检查服务与认证状态，并列出当前账号可访问的知识库。',
       commandsTitle: '常用命令',
       commandsDesc: '将 KB_ID 替换为知识库 ID，按需替换文件路径、检索词和问题。上传后的文档需解析完成才能检索。',
       mcpTitle: '接入 MCP 客户端',
-      mcpDesc: '完成登录后，将以下配置添加到支持 stdio 的 MCP 客户端。若客户端无法找到 weknora，请将 command 改为二进制的绝对路径。',
+      mcpDesc: '完成登录后，将以下配置添加到支持 stdio 的 MCP 客户端。若客户端无法找到 {command}，请将 command 改为二进制的绝对路径。',
       copy: '复制',
       copied: '已复制'
     },
@@ -35,10 +36,10 @@ export default {
       copy: '复制',
       copyEnvSuccess: '已复制环境变量示例',
       copyCmdSuccess: '已复制安装命令',
-      ecosystemNote: 'Skill 托管于 ClawHub（{\'@\'}lyingbug/weknora），完整 API 说明与版本历史请参见 ClawHub 页面。',
+      ecosystemNote: '这是 ClawHub 上的第三方技能。安装时请保留原包名和环境变量，使用前请查看发布者的说明。',
       installCta: '前往 ClawHub',
       installCtaHint: '安装 知识问答 Skill · 将在新标签页打开',
-      hubMeta: 'ClawHub · {\'@\'}lyingbug/weknora · MIT-0',
+      hubMeta: 'ClawHub · {skill} · MIT-0',
       steps: {
         verify: {
           title: '验证连接',

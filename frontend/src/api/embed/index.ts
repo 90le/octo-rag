@@ -1,3 +1,4 @@
+import { OCTO_WIDGET_FILE } from '@/config/octoBrand'
 import { get, post, put, del } from '@/utils/request'
 import { resolveEmbedBaseUrl } from '@/utils/embedBaseUrl'
 
@@ -665,23 +666,35 @@ export function buildEmbedSnippet(channelId: string, token?: string) {
   return `<iframe src="${url}" style="width:400px;height:600px;border:none;border-radius:12px" allow="clipboard-write"></iframe>`
 }
 
-export function buildWidgetSnippet(
+interface WidgetSnippetOptions {
+  primaryColor?: string
+  title?: string
+  position?: WidgetPosition
+  baseUrl?: string
+}
+
+function widgetTag(
   channelId: string,
-  token: string,
-  opts?: { primaryColor?: string; title?: string; position?: WidgetPosition; baseUrl?: string },
+  field: 'data-token' | 'data-token-endpoint',
+  value: string,
+  opts?: WidgetSnippetOptions,
 ) {
   const base = safeBaseUrl(opts?.baseUrl)
   const position = opts?.position || 'bottom-right'
   const attrs = [
-    `src="${escapeHtmlAttr(`${base}/yewen-widget.js`)}"`,
+    `src="${escapeHtmlAttr(`${base}/${OCTO_WIDGET_FILE}`)}"`,
     `data-channel="${escapeHtmlAttr(channelId)}"`,
-    `data-token="${escapeHtmlAttr(token)}"`,
+    `${field}="${escapeHtmlAttr(value)}"`,
     `data-position="${escapeHtmlAttr(position)}"`,
   ]
   if (opts?.primaryColor) attrs.push(`data-primary-color="${escapeHtmlAttr(opts.primaryColor)}"`)
   if (opts?.title) attrs.push(`data-title="${escapeHtmlAttr(opts.title)}"`)
   // Cross-origin embed: add data-sandbox="true" when using a dedicated embed subdomain.
   return `<script ${attrs.join('\n        ')}></script>`
+}
+
+export function buildWidgetSnippet(channelId: string, token: string, opts?: WidgetSnippetOptions) {
+  return widgetTag(channelId, 'data-token', token, opts)
 }
 
 /** Default placeholder for the integrator's own token-minting endpoint. */
@@ -694,20 +707,10 @@ export const SECURE_TOKEN_ENDPOINT_PLACEHOLDER = 'https://your-backend.example.c
  */
 export function buildSecureWidgetSnippet(
   channelId: string,
-  opts?: { primaryColor?: string; title?: string; position?: WidgetPosition; baseUrl?: string; tokenEndpoint?: string },
+  opts?: WidgetSnippetOptions & { tokenEndpoint?: string },
 ) {
-  const base = safeBaseUrl(opts?.baseUrl)
-  const position = opts?.position || 'bottom-right'
   const endpoint = opts?.tokenEndpoint || SECURE_TOKEN_ENDPOINT_PLACEHOLDER
-  const attrs = [
-    `src="${escapeHtmlAttr(`${base}/yewen-widget.js`)}"`,
-    `data-channel="${escapeHtmlAttr(channelId)}"`,
-    `data-token-endpoint="${escapeHtmlAttr(endpoint)}"`,
-    `data-position="${escapeHtmlAttr(position)}"`,
-  ]
-  if (opts?.primaryColor) attrs.push(`data-primary-color="${escapeHtmlAttr(opts.primaryColor)}"`)
-  if (opts?.title) attrs.push(`data-title="${escapeHtmlAttr(opts.title)}"`)
-  return `<script ${attrs.join('\n        ')}></script>`
+  return widgetTag(channelId, 'data-token-endpoint', endpoint, opts)
 }
 
 /**
@@ -719,7 +722,7 @@ export function buildSecureServerNodeExample(channelId: string, opts?: { baseUrl
   const base = safeBaseUrl(opts?.baseUrl)
   const exchangeUrl = `${base}/api/v1/embed/${channelId}/exchange`
   return [
-    `// Node/Express — keep WEKNORA_PUBLISH_TOKEN only on the server (env var).`,
+    `// Node/Express — keep OCTO_PUBLISH_TOKEN only on the server (env var).`,
     `// Use your own auth middleware (requireAuth) to authenticate the request first.`,
     `app.get('/embed-token', requireAuth, async (req, res) => {`,
     `  // Derive a channel-unique ID (e.g. "<host_tenant_id>:<host_user_id>"); fail closed if unauthenticated.`,
@@ -730,7 +733,7 @@ export function buildSecureServerNodeExample(channelId: string, opts?: { baseUrl
     `  const r = await fetch('${exchangeUrl}', {`,
     `    method: 'POST',`,
     `    headers: {`,
-    `      Authorization: 'Embed ' + process.env.WEKNORA_PUBLISH_TOKEN,`,
+    `      Authorization: 'Embed ' + process.env.OCTO_PUBLISH_TOKEN,`,
     `      'Content-Type': 'application/json',`,
     `      Origin: 'https://your-site.example.com', // must match channel allowed_origins`,
     `    },`,
@@ -747,7 +750,7 @@ export function buildSecureServerGoExample(channelId: string, opts?: { baseUrl?:
   const base = safeBaseUrl(opts?.baseUrl)
   const exchangeUrl = `${base}/api/v1/embed/${channelId}/exchange`
   return [
-    `// Go net/http — keep WEKNORA_PUBLISH_TOKEN only on the server (env var).`,
+    `// Go net/http — keep OCTO_PUBLISH_TOKEN only on the server (env var).`,
     `func embedTokenHandler(w http.ResponseWriter, r *http.Request) {`,
     `  // Authenticate via your session/JWT middleware and build a channel-unique ID`,
     `  // (e.g. "<host_tenant_id>:<host_user_id>"); fail closed if unauthenticated.`,
@@ -758,7 +761,7 @@ export function buildSecureServerGoExample(channelId: string, opts?: { baseUrl?:
     `  }`,
     `  payload, _ := json.Marshal(map[string]string{"visitor_id": visitorID})`,
     `  req, _ := http.NewRequest(http.MethodPost, "${exchangeUrl}", bytes.NewReader(payload))`,
-    `  req.Header.Set("Authorization", "Embed "+os.Getenv("WEKNORA_PUBLISH_TOKEN"))`,
+    `  req.Header.Set("Authorization", "Embed "+os.Getenv("OCTO_PUBLISH_TOKEN"))`,
     `  req.Header.Set("Content-Type", "application/json")`,
     `  req.Header.Set("Origin", "https://your-site.example.com") // must match channel allowed_origins`,
     `  resp, err := http.DefaultClient.Do(req)`,

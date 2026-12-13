@@ -26,12 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 UPSTREAM = "Tencent/WeKnora"
 GUARD = f"github.repository == '{UPSTREAM}'"
-TITLE = "业问 · 秒针"
-NAME = "业问"
+TITLE = "业问 Octo · 秒针"
+LOCAL_NAMES = {"zh-CN": "业问", "zh-TW": "業問"}
 
-# Product-name occurrences per locale file. The floors sit well below the
-# current counts (32-36) so that editing strings does not trip the guard; a
-# revert to upstream's locale files drops them to zero.
+# Preserve both previous floors for translated copy. Japanese and Korean
+# particles may be adjacent to the Latin product name without a space.
 LOCALES = {
     "frontend/src/i18n/locales/zh-CN.ts": 25,
     "frontend/src/i18n/locales/zh-TW.ts": 25,
@@ -123,7 +122,7 @@ def rules():
     yield Rule("identity", "助手引导标志", "frontend/src/config/contextualGuides.ts", "contains",
                ["octo:assistant-entry-guide-done:v1"])
     yield Rule("identity", "助手引导中文标题", "frontend/src/i18n/locales/zh-CN.ts", "contains",
-               ["认识 业问 助手"])
+               ["认识业问助手"])
     yield Rule("identity", "助手引导英文标题", "frontend/src/i18n/locales/en-US.ts", "contains",
                ["Meet the Octo Assistant"])
     for locale, label in (
@@ -132,7 +131,17 @@ def rules():
         ("en-US", "Have the Octo assistant run tasks"),
     ):
         yield Rule("identity", f"自动化执行助手 {locale}", f"frontend/src/i18n/locales/{locale}.ts", "contains", [label])
-    yield Rule("identity", "浏览器标签标题", "frontend/index.html", "contains", [f"<title>{TITLE}</title>"])
+    yield Rule("identity", "浏览器标签标题和图标", "frontend/index.html", "contains",
+               [f"<title>{TITLE}</title>", "/brand/yewen-favicon.svg"])
+    yield Rule("identity", "前端品牌和入口", "frontend/src/config/octoBrand.ts", "contains",
+               ["OCTO_PRODUCT = '业问 Octo'", "OCTO_ID = 'octo'", "OCTO_WIDGET_FILE = 'octo-widget.js'"])
+    yield Rule("identity", "登录页帮助入口", "frontend/src/views/auth/Login.vue", "contains", ["docsUrl('home')"])
+    yield Rule("identity", "内置指南", "frontend/public/product-guide.html", "contains",
+               ["<title>产品指南 · 业问 Octo</title>", "octo doctor", "octo-widget.js"])
+    yield Rule("identity", "嵌入脚本及兼容别名", "frontend/public/weknora-widget.js", "contains",
+               ["global.Octo = api", "global.Yewen = api", "global.WeKnora = api"])
+    yield Rule("identity", "CLI 命令", "frontend/src/views/integrations/cliIntegration.ts", "contains",
+               ["CLI_COMMANDS = [OCTO_ID, 'octo-rag']"])
     yield Rule("identity", "嵌入页标题和图标", "frontend/embed.html", "contains", [f"<title>{TITLE}</title>", "/brand/yewen-favicon.svg"])
     for asset in BRAND_ASSETS:
         yield Rule("identity", f"品牌图片 {asset}", f"frontend/public/brand/{asset}", "exists", None)
@@ -141,15 +150,23 @@ def rules():
         "侧边栏和登录页的标志",
         "frontend/src/components/BrandLogo.vue",
         "contains",
-        ["'yewen-mark'", "'yewen-horizontal'", "? '' : '业问'"],
+        ["'yewen-mark'", "'yewen-horizontal'", "? '' : OCTO_PRODUCT"],
     )
     for locale, floor in LOCALES.items():
         embed = Path(locale).parent / "embed" / Path(locale).name
-        yield Rule("identity", f"嵌入页目录授权品牌（{embed.stem}）", embed.as_posix(), "contains", ['"titleDenied": "业问'])
-        yield Rule("identity", f"本机目录授权品牌（{embed.stem}）", locale, "contains", ["titleDenied: '业问"])
-        yield Rule("identity", f"界面文案里的产品名（{Path(locale).stem}）", locale, "count", (NAME, floor))
-        yield Rule("identity", f"界面文案里的 Octo 字样（{Path(locale).stem}）", locale, "count", (r"\bOcto\b", 4))
-        yield Rule("identity", f"默认会话标题（{Path(locale).stem}）", locale, "contains", ["defaultChatTitle: '业问'"])
+        language = embed.stem
+        name = LOCAL_NAMES.get(language, "Octo")
+        cli_title = f"{name} Octo CLI" if language in LOCAL_NAMES else "Octo CLI"
+        yield Rule("identity", f"嵌入页目录授权和默认标题（{language}）", embed.as_posix(), "contains",
+                   [f'"titleDenied": "{name}', f'"defaultChatTitle": "{name}"'])
+        yield Rule("identity", f"本机目录授权品牌（{language}）", locale, "contains", [f"titleDenied: '{name}"])
+        yield Rule("identity", f"登录产品名（{language}）", locale, "count", (rf"firstTime: '[^\n']*{name}", 1))
+        yield Rule("identity", f"CLI 入口（{language}）", locale, "contains", [f"title: '{cli_title}'", "octo-rag"])
+        pattern = name if language in LOCAL_NAMES else r"(?<![A-Za-z0-9_])Octo(?![A-Za-z0-9_])"
+        minimum = floor if language in LOCAL_NAMES else floor + 4
+        yield Rule("identity", f"界面文案里的产品名（{language}）", locale, "count", (pattern, minimum))
+        yield Rule("identity", f"界面文案里的 Octo 字样（{language}）", locale, "count", (r"\bOcto\b", 4))
+        yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
     yield Rule(
         "identity",
         "问答助手的自我介绍",

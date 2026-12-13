@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { OCTO_PRODUCT, publicAssetUrl } from '@/config/octoBrand'
 
 const props = defineProps<{
   mark?: boolean
@@ -12,8 +13,8 @@ const name = computed(() => props.mark ? 'yewen-mark' : 'yewen-horizontal')
 
 <template>
   <span class="brand-logo" :class="{ 'brand-logo--inverse': inverse }">
-    <img class="brand-logo__light" :src="`/brand/${name}.svg`" :alt="decorative ? '' : '业问'" />
-    <img class="brand-logo__dark" :src="`/brand/${name}-dark.svg`" :alt="decorative ? '' : '业问'" />
+    <img class="brand-logo__light" :src="publicAssetUrl(`brand/${name}.svg`)" :alt="decorative ? '' : OCTO_PRODUCT" />
+    <img class="brand-logo__dark" :src="publicAssetUrl(`brand/${name}-dark.svg`)" :alt="decorative ? '' : OCTO_PRODUCT" />
   </span>
 </template>
 
