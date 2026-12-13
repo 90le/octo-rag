@@ -144,14 +144,15 @@ jobs:
       - name: Start a container from the image
         run: |
           docker run -d --name docreader-ci -p 127.0.0.1:50051:50051 octo-docreader:ci
+          # Docker can accept TCP before the Python service starts.
           for i in $(seq 1 60); do
-            if nc -z 127.0.0.1 50051 2>/dev/null; then
+            if docker exec docreader-ci /bin/grpc_health_probe -addr=127.0.0.1:50051; then
               echo "The parser image is serving gRPC"
               exit 0
             fi
             sleep 1
           done
-          echo "The parser image did not open its gRPC port"
+          echo "The parser image did not report gRPC readiness"
           docker logs docreader-ci
           exit 1
 
@@ -159,7 +160,7 @@ jobs:
         env:
           DOCREADER_TEST_OFFICE_IMAGE: "true"
           DOCREADER_REQUIRE_LIVE_TESTS: "true"
-        run: go test ./docreader/client ./docreader/proto
+        run: go test -count=1 ./docreader/client ./docreader/proto
 
       # The unit tests above run on the runner host, outside Docker. This step
       # exercises the hardened paths the way production does: in a container

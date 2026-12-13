@@ -35,7 +35,8 @@ func init() {
 func requireLiveDocReaderClient(t *testing.T) *Client {
 	t.Helper()
 
-	client, err := NewClient("localhost:50051")
+	const address = "127.0.0.1:50051"
+	client, err := NewClient(address)
 	if err != nil {
 		t.Fatalf("Failed to create client: %v", err)
 	}
@@ -47,7 +48,7 @@ func requireLiveDocReaderClient(t *testing.T) *Client {
 		if os.Getenv("DOCREADER_REQUIRE_LIVE_TESTS") == "true" {
 			t.Fatalf("DocReader gRPC integration check failed: %v", err)
 		}
-		t.Skipf("DocReader gRPC server not available at localhost:50051: %v", err)
+		t.Skipf("DocReader gRPC server not available at %s: %v", address, err)
 	}
 
 	return client

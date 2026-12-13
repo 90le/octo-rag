@@ -12,11 +12,11 @@ uv run --project docreader --python 3.13 python -m compileall -q docreader
 uv run --project docreader --python 3.13 python -m unittest discover -s docreader/tests -p "test_*.py" -v
 ```
 
-启动本地 gRPC 服务后运行 Go 客户端契约测试：
+在仓库根目录启动本地 gRPC 服务，就绪后运行 Go 客户端契约测试。镜像 CI 等待容器内 gRPC 健康检查通过，再访问映射到宿主机的 IPv4 回环地址。
 
 ```bash
 uv run --project docreader --python 3.13 python -m docreader &
-go test ./docreader/client ./docreader/proto
+DOCREADER_REQUIRE_LIVE_TESTS=true go test -count=1 ./docreader/client ./docreader/proto
 ```
 
 ## 2. 安全与解析硬约束
