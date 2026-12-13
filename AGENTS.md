@@ -56,7 +56,7 @@
 6. **不要在现行文档里把 `docs/history/` 当作现状或操作出处**：`scripts/check_docs.py` 会直接拦截。
 7. **不要 `git merge upstream/main`、不要把 `down.sql` 当生产回滚、不要执行 `docker compose down -v`**。
 8. **不要跳过上线/回滚后清理**：在部署机跑 `deploy/octo/release-clean.sh --config <环境配置文件>`，必须先不带 `--apply` 核对清单再 `--apply`（见 [上线流程](docs/ops/release-procedure.md#清理)）。
-9. **不要忘记同步身份清单**：产品名、标志、文案或 fork 专属配置有意改动时，必须在同一提交同步更新 `scripts/check_octo_identity.py`。
+9. **统一产品入口。** 移植或新增文案先运行 `python3 scripts/octo_brand.py --base origin/main`，核对范围后加 `--write` 规范为业问 Octo 与秒针，再检查差异。保护协议、旧命令兼容、模块路径、第三方专名与署名。产品名、标志、文案或 fork 专属配置有意改动时，在同一提交同步更新 `scripts/check_octo_identity.py`。
 
 ## 扩展与取舍
 
