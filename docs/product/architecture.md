@@ -43,6 +43,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 
 | 位置 | 内容 | 与上游的关系 |
 |---|---|---|
+| `internal/im/execution_scope.go` | 对照原智能体的内置工具选择与渠道允许范围。仅未设置列表时继承渠道默认值，显式空列表和无交集均保持关闭，旧检索名先规范化 | Octo 的渠道适配 |
 | `internal/application/service/shell_job_service.go`、`internal/container/background_shell_*.go` | 网页端使用现有授权沙箱和 Redis 索引，桌面端使用本地沙箱。按会话权限查看，取消要求本人。删除先停止后台任务，停止失败保留会话。IM 不注册异步执行工具 | 上游任务实现，Octo 限制 IM |
 | `internal/sandbox/activity_registry_*.go`、`internal/sandbox/keepalive.go` | 活动登记复用沙箱绑定存储。回退期间禁止新增活动，活动有效时阻止回退。保活仅查询已有绑定，IM 上下文跳过保活 | 上游沙箱租约，Octo 限制 IM |
 | `internal/background/`、`internal/types/interfaces/background.go`、`internal/stream/notice_inbox_redis.go` | 后台任务登记、按租户和会话隔离的通知及生命周期回调。任务提供方实现 `WorkHandler`，按需注册停止、删除回调。通知由持久化消息确认，停止失败时保留任务供重试。接口本身不启动命令或授予沙箱权限 | 上游基础接口，Octo 补充租户隔离 |

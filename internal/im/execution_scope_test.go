@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -196,12 +197,14 @@ func TestScopedAgentPreservesConfiguredKnowledgeTools(t *testing.T) {
 			tools.LegacyToolGetDocumentInfo, tools.LegacyToolListKnowledgeChunks,
 		}, []string{tools.ToolSearchKnowledge, tools.ToolReadDocument}},
 		{"explicit restriction", []string{tools.ToolSourceBrowse, "shell_exec"}, []string{tools.ToolSourceBrowse}},
+		{"explicitly empty", []string{}, []string{"__no_scoped_tools__"}},
+		{"previously scoped empty", []string{"__no_scoped_tools__"}, []string{"__no_scoped_tools__"}},
 		{"only unsafe", []string{"shell_exec"}, []string{"__no_scoped_tools__"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			original := &types.CustomAgent{Config: types.CustomAgentConfig{
-				KBSelectionMode: "all", AllowedTools: append([]string(nil), tc.allowed...),
+				KBSelectionMode: "all", AllowedTools: slices.Clone(tc.allowed),
 			}}
 			scope := &ExecutionScope{KnowledgeBaseIDs: []string{"authorized-kb"}, Revision: "r"}
 			out, err := scopeAgent(original, scope)
@@ -218,6 +221,44 @@ func TestScopedAgentPreservesConfiguredKnowledgeTools(t *testing.T) {
 			if !reflect.DeepEqual(original.Config.AllowedTools, tc.allowed) ||
 				original.Config.KBSelectionMode != "all" {
 				t.Fatal("shared Agent configuration was mutated")
+			}
+		})
+	}
+}
+
+func TestScopedAgentDistinguishesMissingAndEmptyToolsAfterRoundTrip(t *testing.T) {
+	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, AllowPublicWeb: true}
+	for _, tc := range []struct {
+		name        string
+		data        string
+		useDefaults bool
+	}{
+		{"old config", `{}`, true},
+		{"null", `{"allowed_tools":null}`, true},
+		{"empty", `{"allowed_tools":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &types.CustomAgent{}
+			if err := json.Unmarshal([]byte(tc.data), &agent.Config); err != nil {
+				t.Fatal(err)
+			}
+			agent.Config.WebSearchEnabled = true
+			out, err := scopeAgent(agent, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled := tools.EffectiveAllowedTools(out.Config.AllowedTools)
+			if tc.useDefaults {
+				for _, name := range []string{tools.ToolSearchKnowledge, tools.ToolReadDocument, "octo_knowledge_operations", "web_search"} {
+					if !slices.Contains(enabled, name) {
+						t.Fatalf("missing default tool %q in %v", name, enabled)
+					}
+				}
+			} else if !slices.Equal(enabled, []string{"__no_scoped_tools__"}) {
+				t.Fatalf("explicitly empty selection became %v", enabled)
+			}
+			if !out.Config.WebSearchEnabled || !out.Config.WebFetchEnabled {
+				t.Fatal("independent web search switches changed")
 			}
 		})
 	}
