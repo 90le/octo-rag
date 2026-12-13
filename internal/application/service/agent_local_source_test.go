@@ -57,7 +57,10 @@ func TestAgentRegisteredLocalSourceBrowseReadsAndHonorsRootRevocation(t *testing
 	ds.LastSyncCursor, err = (&types.SyncCursor{ConnectorCursor: map[string]interface{}{"snapshot_id": current.ID}}).ToJSON()
 	require.NoError(t, err)
 	require.NoError(t, db.Create(ds).Error)
-	svc := &agentService{db: db, cfg: &config.Config{}, knowledgeBaseService: &sourceKBStub{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "Product"}}, connectorRegistry: connectors}
+	kbs := &sourceKBStub{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "Product"}}
+	ext, err := NewOctoAgentToolExtensions(db, kbs, &fakeAgentKnowledgeService{}, connectors)
+	require.NoError(t, err)
+	svc := &agentService{db: db, cfg: &config.Config{}, knowledgeBaseService: kbs, productTools: ext}
 	toolset := tools.NewToolRegistry()
 	disabled := false
 	agentCfg := &types.AgentConfig{AllowedTools: []string{tools.ToolSourceBrowse}, KnowledgeBases: []string{"kb"}, SearchTargets: types.SearchTargets{&types.SearchTarget{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb", TenantID: 7}}, MemoryEnabled: &disabled}

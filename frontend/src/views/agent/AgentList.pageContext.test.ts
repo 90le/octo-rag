@@ -23,9 +23,12 @@ test('the editor publishes existing local agents and retracts on create, close a
     }) },
   })
   const agent = { id: 'local', tenant_id: 1, name: 'Local' }
+  const editable = vue.ref(true)
   const state = {
     editorVisible: vue.ref(false), editorMode: vue.ref('edit'),
     editingAgent: vue.ref<any>(agent), agents: vue.ref([agent]),
+    authStore: vue.reactive({ effectiveTenantId: 1 }),
+    canManageAgent: () => editable.value,
     useAssistantPageContext: exports.useAssistantPageContext,
   }
   const scope = vue.effectScope()
@@ -35,6 +38,16 @@ test('the editor publishes existing local agents and retracts on create, close a
     state.editorVisible.value = true
     await vue.nextTick()
     assert.equal(JSON.stringify(context), JSON.stringify({ page: 'agent_editor', agentId: 'local', agentName: 'Local' }))
+    editable.value = false
+    await vue.nextTick()
+    assert.equal(context, null, 'read-only agents must not attach')
+    editable.value = true
+    state.authStore.effectiveTenantId = 2
+    await vue.nextTick()
+    assert.equal(context, null, 'a still-mounted list must not carry over to the next workspace')
+    state.authStore.effectiveTenantId = 1
+    await vue.nextTick()
+    assert.ok(context)
     state.editorVisible.value = false
     await vue.nextTick()
     assert.equal(context, null)

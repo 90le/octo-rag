@@ -8,6 +8,7 @@ import (
 	"go.uber.org/dig"
 	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/handler"
 	"github.com/Tencent/WeKnora/internal/handler/session"
 	"github.com/Tencent/WeKnora/internal/im"
@@ -114,4 +115,19 @@ func TestOctoWorkspaceRouteProviders(t *testing.T) {
 			require.False(t, resolved, "partial workspace registration must fail during startup")
 		})
 	}
+}
+
+// Agent consumers must resolve the product decorator on their first Invoke,
+// even if no web handler or background task has been constructed yet.
+func TestProductAgentToolsRequireKnowledgeProviders(t *testing.T) {
+	c := dig.New()
+	require.NoError(t, c.Provide(func() interfaces.AgentService { return nil }))
+	require.NoError(t, c.Provide(func() *gorm.DB { return &gorm.DB{} }))
+	require.NoError(t, c.Provide(datasource.NewConnectorRegistry))
+	require.NoError(t, c.Provide(func() interfaces.KnowledgeBaseService { return nil }))
+	registerProductExtensions(c)
+	err := c.Invoke(func(interfaces.AgentService) {
+		t.Fatal("missing knowledge service must prevent agent construction")
+	})
+	require.ErrorContains(t, err, "KnowledgeService")
 }

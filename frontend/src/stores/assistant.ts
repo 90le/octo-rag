@@ -186,7 +186,7 @@ function hasPageContext(context: Partial<AssistantPageContext>): boolean {
 }
 
 /**
- * Pinia store behind the global WeKnora assistant panel (rendered once in
+ * Pinia store behind the global workspace assistant panel (rendered once in
  * platform/index.vue). Pages publish what is open through
  * useAssistantPageContext; anything can open the panel with open().
  */
@@ -197,23 +197,38 @@ export const useAssistantStore = defineStore('assistant', () => {
   const actionSuggestions = shallowRef<{ label: string; actions: AssistantContextAction[] } | null>(null)
   const clearActionSuggestions = () => { actionSuggestions.value = null }
   // Publishers in mount order, so a nested page (Wiki) refines its parent (KB).
-  const layers = shallowReactive(new Map<symbol, Partial<AssistantPageContext>>())
+  const layers = shallowReactive(new Map<symbol, {
+    context: Partial<AssistantPageContext>
+    mode: 'merge' | 'dialog'
+  }>())
   const dismissedKey = ref('')
 
-  const pageContext = computed<AssistantPageContext | null>(() => {
-    const merged: Partial<AssistantPageContext> = {}
-    for (const layer of layers.values()) Object.assign(merged, layer)
-    return hasPageContext(merged) ? merged : null
+  const activePage = computed(() => {
+    let context: Partial<AssistantPageContext> = {}
+    let dialog: symbol | undefined
+    for (const [owner, layer] of layers) {
+      // An independent editor always wins, even if a background message,
+      // document or Wiki issue finishes loading after the dialog opens.
+      if (layer.mode === 'dialog') {
+        dialog = owner
+        context = layer.context
+      } else if (!dialog) Object.assign(context, layer.context)
+    }
+    return { dialog, context: hasPageContext(context) ? context : null }
   })
+  const pageContext = computed<AssistantPageContext | null>(() => activePage.value.context)
   // The page's name from the route, for pages that publish nothing; the
   // dialog or drawer open over the page; and the text selected on it.
   const pageTitle = ref('')
   const pageView = ref('')
   const pageSelection = shallowRef<AssistantPageSelection | null>(null)
+  const pageAccess = ref(true)
+  const pageDraft = ref<AssistantPageDraft | null>(null)
+  const queuedMessage = shallowRef<{ id: number; query: string } | null>(null)
   // Opening another page or dialog brings a dismissed context back: it is new.
   const attachKey = computed(() => `${contextKey(pageContext.value)}#${pageTitle.value}#${pageView.value}`)
   const contextAttached = computed(() =>
-    (!!pageContext.value || !!pageTitle.value || !!pageView.value) && dismissedKey.value !== attachKey.value)
+    pageAccess.value && (!!pageContext.value || !!pageTitle.value || !!pageView.value) && dismissedKey.value !== attachKey.value)
 
   // '' leaves the choice to the run: the knowledge base's chat model, then
   // the system default.
@@ -235,15 +250,31 @@ export const useAssistantStore = defineStore('assistant', () => {
     const level = workspaceConfig.value?.max_access_level
     return isAssistantAccessLevel(level) ? level : DEFAULT_ASSISTANT_ACCESS_LEVEL
   })
-  // Whether the assistant may read and fill the page beside it.
-  const pageAccess = ref(true)
   // Suggestions belong to the page or dialog from which the assistant was opened.
   watch([attachKey, pageAccess], clearActionSuggestions, { flush: 'sync' })
+  // Even an unnamed dialog that's still loading owns its selection.
+  watch([
+    () => contextKey(pageContext.value),
+    () => pageContext.value?.section,
+    () => activePage.value.dialog,
+  ], () => {
+    pageSelection.value = null
+    clearActionSuggestions()
+  }, { flush: 'sync' })
   const effectiveAccessLevel = computed(() => capAssistantAccessLevel(accessLevel.value, accessCeiling.value))
   /** The workspace's name for the assistant; empty means the default. */
   const displayName = computed(() => workspaceConfig.value?.display_name?.trim() || '')
 
   const restore = () => {
+    // Never carry an unsent selection, form draft or queued action into
+    // a different account or workspace, even when the outlet stays mounted.
+    layers.clear()
+    dismissedKey.value = ''
+    pageView.value = ''
+    pageSelection.value = null
+    pageDraft.value = null
+    queuedMessage.value = null
+    pendingRequest.value = null
     clearActionSuggestions()
     try {
       sessionId.value = sessionStorage.getItem(storageKey(SESSION_KEY_PREFIX)) || ''
@@ -265,6 +296,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     const auth = useAuthStore()
     return auth.user?.id && auth.effectiveTenantId != null ? `${auth.user.id}:${auth.effectiveTenantId}` : ''
   }
+  const workspaceScope = computed(workspaceOwner)
   const loadWorkspaceConfig = async () => {
     workspaceConfig.value = null
     const owner = workspaceOwner()
@@ -290,6 +322,7 @@ export const useAssistantStore = defineStore('assistant', () => {
   }
   const setPageAccess = (on: boolean) => {
     pageAccess.value = on
+    if (!on) pageSelection.value = null
     try {
       if (on) localStorage.removeItem(storageKey(PAGE_ACCESS_KEY_PREFIX))
       else localStorage.setItem(storageKey(PAGE_ACCESS_KEY_PREFIX), '0')
@@ -392,11 +425,10 @@ export const useAssistantStore = defineStore('assistant', () => {
     pageView.value = view
   }
   const setPageSelection = (selection: AssistantPageSelection | null) => {
-    pageSelection.value = selection
+    pageSelection.value = pageAccess.value ? selection : null
   }
 
   // A message for the open conversation, sent by the conversation itself.
-  const queuedMessage = shallowRef<{ id: number; query: string } | null>(null)
   let queuedSeq = 0
   /** Asks in the open conversation, or starts one when there is none. */
   const ask = (query: string) => {
@@ -432,7 +464,6 @@ export const useAssistantStore = defineStore('assistant', () => {
     ask(action.query)
   }
 
-  const pageDraft = ref<AssistantPageDraft | null>(null)
   const setPageDraft = (draft: AssistantPageDraft | null) => {
     pageDraft.value = draft
   }
@@ -446,8 +477,12 @@ export const useAssistantStore = defineStore('assistant', () => {
     return waiting.draft
   }
 
-  const publishPageContext = (owner: symbol, context: Partial<AssistantPageContext>) => {
-    layers.set(owner, context)
+  const publishPageContext = (
+    owner: symbol,
+    context: Partial<AssistantPageContext>,
+    mode: 'merge' | 'dialog' = 'merge',
+  ) => {
+    layers.set(owner, { context, mode })
   }
   const retractPageContext = (owner: symbol) => {
     layers.delete(owner)
@@ -468,6 +503,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     accessCeiling,
     effectiveAccessLevel,
     pageAccess,
+    workspaceScope,
     displayName,
     workspaceConfig,
     entry,

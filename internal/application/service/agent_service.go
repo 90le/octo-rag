@@ -20,14 +20,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/datasource"
-	githubConnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/rerank"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/productdocs"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -209,8 +206,6 @@ type agentService struct {
 	mcpManager            *mcp.MCPManager
 	eventBus              *event.EventBus
 	db                    *gorm.DB
-	connectorRegistry     *datasource.ConnectorRegistry
-	githubReleaseCache    *githubConnector.ReleaseCatalogCache
 	webSearchService      interfaces.WebSearchService
 	knowledgeBaseService  interfaces.KnowledgeBaseService
 	knowledgeService      interfaces.KnowledgeService
@@ -223,6 +218,7 @@ type agentService struct {
 	memoryService         interfaces.MemoryService
 	storageResolver       interfaces.StorageBackendResolver
 	toolApprovalGate      approval.MCPApproval
+	productTools          AgentToolExtensions
 	customAgentService    interfaces.CustomAgentService
 	operationDispatcher   operations.Dispatcher
 	collaboration         *AgentCollaboration
@@ -269,7 +265,6 @@ func NewAgentService(
 	browserSkill *browserskill.Manager,
 	userRepo interfaces.UserRepository,
 	graphRepo interfaces.RetrieveGraphRepository,
-	connectorRegistry *datasource.ConnectorRegistry,
 	backgroundWork *BackgroundWork,
 	shellJobs *ShellJobService,
 	operationDispatcher *operations.HandlerDispatcher,
@@ -295,8 +290,6 @@ func NewAgentService(
 		mcpManager:           mcpManager,
 		eventBus:             eventBus,
 		db:                   db,
-		connectorRegistry:    connectorRegistry,
-		githubReleaseCache:   githubConnector.NewReleaseCatalogCache(),
 		webSearchService:     webSearchService,
 		duckdb:               duckdb,
 		wikiPageService:      wikiPageService,
@@ -322,6 +315,17 @@ func NewAgentService(
 		collaboration.artifactFiles = svc.collaborationArtifactFiles
 	}
 	return svc
+}
+
+// WithAgentToolExtensions decorates the singleton during construction, before
+// any engine can be created. A different implementation must opt in explicitly.
+func WithAgentToolExtensions(base interfaces.AgentService, extensions AgentToolExtensions) (interfaces.AgentService, error) {
+	svc, ok := base.(*agentService)
+	if !ok || svc == nil {
+		return nil, errors.New("cannot attach product tools to this agent service")
+	}
+	svc.productTools = extensions
+	return svc, nil
 }
 
 // CreateAgentEngine creates an agent engine with the given configuration and EventBus.
@@ -1456,8 +1460,6 @@ func (s *agentService) registerTools(
 	if !hasKnowledge {
 		filteredTools := make([]string, 0)
 		kbTools := map[string]bool{
-			tools.ToolSourceBrowse:        true,
-			tools.ToolGitHubReleaseLookup: true,
 			tools.ToolSearchKnowledge:     true,
 			tools.ToolReadDocument:        true,
 			tools.ToolListDocuments:       true,
@@ -1483,7 +1485,7 @@ func (s *agentService) registerTools(
 		}
 
 		for _, toolName := range allowedTools {
-			if !kbTools[toolName] {
+			if !kbTools[toolName] && s.productTools.knowledge[toolName] == nil {
 				filteredTools = append(filteredTools, toolName)
 			}
 		}
@@ -1613,19 +1615,6 @@ func (s *agentService) registerTools(
 			toolToRegister = tools.NewSequentialThinkingTool()
 		case tools.ToolTodoWrite:
 			toolToRegister = tools.NewTodoWriteTool()
-		case "octo_knowledge_operations":
-			for _, businessTool := range octobusiness.NewTools(newOctoBusiness(s.db, s.knowledgeBaseService, s.knowledgeService)) {
-				registry.RegisterTool(businessTool)
-			}
-			continue
-		case tools.ToolSourceBrowse:
-			reader := &DataSourceService{dsRepo: repository.NewDataSourceRepository(s.db), kbService: s.knowledgeBaseService, connectorRegistry: s.connectorRegistry}
-			toolToRegister = tools.NewSourceBrowseTool(reader, s.knowledgeBaseService, config.SearchTargets)
-		case tools.ToolGitHubReleaseLookup:
-			toolToRegister = tools.NewGitHubReleaseLookupTool(
-				repository.NewDataSourceRepository(s.db), s.knowledgeBaseService, config.SearchTargets,
-				s.githubReleaseCache, nil,
-			)
 		case tools.ToolAskUser:
 			asker, ok := s.toolApprovalGate.(approval.UserAsker)
 			if !ok || asker == nil {
@@ -1730,7 +1719,11 @@ func (s *agentService) registerTools(
 			continue
 
 		default:
-			logger.Warnf(ctx, "Unknown tool: %s", toolName)
+			if build := s.productTools.knowledge[toolName]; build != nil {
+				toolToRegister = build(config.SearchTargets)
+			} else if !s.productTools.registerGroup(registry, toolName) {
+				logger.Warnf(ctx, "Unknown tool: %s", toolName)
+			}
 		}
 
 		if toolToRegister != nil {
@@ -1743,15 +1736,11 @@ func (s *agentService) registerTools(
 				toolToRegister = tools.NewConfirmedTool(toolToRegister, risk,
 					operations.Access{Level: config.AssistantAccess}, gate)
 			}
-			registry.RegisterTool(octobusiness.TrackRetrieval(toolToRegister))
+			registry.RegisterTool(s.productTools.decorateBuiltin(toolToRegister))
 		}
 	}
 
-	// This tool is admitted only by an explicit Octo channel capability.
-	if octobusiness.HasFileDeliverySink(ctx) {
-		registry.RegisterTool(octobusiness.NewFileDeliveryTool())
-		registry.RegisterDeferredTool(octobusiness.NewLegacyMarkdownFileTool())
-	}
+	s.productTools.registerTurnTools(ctx, registry)
 	logger.Infof(ctx, "Registered %d tools", len(registry.ListTools()))
 	return nil
 }

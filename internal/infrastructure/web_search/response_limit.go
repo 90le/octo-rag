@@ -1,6 +1,7 @@
 package web_search
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -47,12 +48,16 @@ func readCapped(body io.Reader, limit int64) ([]byte, error) {
 // caller is about to report the status code, which is the useful part.
 func readErrorPreview(body io.Reader) []byte {
 	data, _ := io.ReadAll(io.LimitReader(body, maxErrorPreviewBytes))
-	return data
+	return validErrorPreview(data)
+}
+
+// Keep byte and string consumers in sync without reading past the limit.
+func validErrorPreview(body []byte) []byte {
+	return bytes.ToValidUTF8(body[:min(len(body), maxErrorPreviewBytes)], nil)
 }
 
 // errorPreviewString bounds a failed provider response before converting to text.
 // Remove partial UTF-8 at the boundary and invalid sequences inside the preview.
 func errorPreviewString(body []byte) string {
-	body = body[:min(len(body), maxErrorPreviewBytes)]
-	return strings.TrimSpace(strings.ToValidUTF8(string(body), ""))
+	return strings.TrimSpace(string(validErrorPreview(body)))
 }

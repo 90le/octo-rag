@@ -56,15 +56,17 @@ function manual() {
 async function create() {
   if (!description.value.trim() || submitting.value) return
   submitting.value = true
+  const scope = assistant.workspaceScope
   const query = t(`assistant.prompts.create${props.kind === 'agent' ? 'Agent' : 'Automation'}`, {
     request: description.value.trim(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   })
   visible.value = false
   await nextTick()
+  submitting.value = false
+  if (scope !== assistant.workspaceScope) return
   assistant.setPageSelection(null)
   assistant.restorePageContext()
   assistant.ask(query)
-  submitting.value = false
 }
 </script>
 

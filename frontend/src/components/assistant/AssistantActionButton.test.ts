@@ -56,7 +56,11 @@ test('actions respect page access and expose their disabled state', () => {
   const f = fixture()
   f.props.disabled = true
   assert.equal(f.render({}, []).props.disabled, true)
+  f.click()
+  f.props.disabled = false
+  const click = f.render({}, []).props.onClick
   f.assistant.pageAccess = false
+  click({ stopPropagation() {} })
   assert.equal(f.render({}, []).type, vue.Comment)
   assert.equal(f.calls.length, 0)
 })
