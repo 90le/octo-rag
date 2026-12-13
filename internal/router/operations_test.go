@@ -2,12 +2,14 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/docs"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/handler"
@@ -58,6 +60,52 @@ func TestBuiltinOperationsMatchRegisteredRoutes(t *testing.T) {
 
 	if missing := missingOperationRoutes(engine, operations.Builtin()); len(missing) > 0 {
 		t.Fatalf("operations without a route: %v", missing)
+	}
+}
+
+// These endpoints have no agent operation. Compare their documented methods
+// with the real Gin tables, without calling the handlers or changing grants.
+func TestSwaggerMethodsMatchInfrastructureRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	g := newRBACGuards(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	registerOperationAreas(engine.Group("/api/v1"), g)
+	served := make(map[string]map[string]string)
+	for _, route := range engine.Routes() {
+		if served[route.Path] == nil {
+			served[route.Path] = make(map[string]string)
+		}
+		served[route.Path][strings.ToLower(route.Method)] = route.Handler
+	}
+	var spec struct {
+		BasePath string                                `json:"basePath"`
+		Paths    map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal([]byte(docs.SwaggerInfo.ReadDoc()), &spec); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"/mcp-oauth/callback", "/sessions/{session_id}/generate_title", "/models/catalog/resolve"}
+	for _, resource := range []string{"models", "datasource", "web-search-providers", "mcp-services"} {
+		base := "/" + resource + "/{id}/credentials"
+		paths = append(paths, base, base+"/{field}")
+	}
+	toGin := strings.NewReplacer("{", ":", "}", "")
+	for _, path := range paths {
+		actual := served[spec.BasePath+toGin.Replace(path)]
+		methods := spec.Paths[path]
+		if len(actual) == 0 || len(actual) != len(methods) {
+			t.Errorf("%s: registered %d methods, Swagger has %d", path, len(actual), len(methods))
+		}
+		for method := range actual {
+			if _, ok := methods[method]; !ok {
+				t.Errorf("Swagger is missing %s %s", method, path)
+			}
+		}
+	}
+	// The legacy stages path is an alias, not another parse-progress operation.
+	spans := served[spec.BasePath+"/knowledge/:id/spans"]["get"]
+	if spans == "" || served[spec.BasePath+"/knowledge/:id/stages"]["get"] != spans {
+		t.Error("knowledge stages must still use the spans handler")
 	}
 }
 
