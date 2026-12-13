@@ -1,5 +1,5 @@
 #!/bin/bash
-# 开发环境启动脚本 - 只启动基础设施，app 和 frontend 需要手动在本地运行
+# 业问 Octo 本地开发。start 只管理开发依赖，app 和 frontend 分别在宿主机运行。
 
 # 设置颜色
 GREEN='\033[0;32m'
@@ -49,17 +49,24 @@ detect_compose_cmd() {
     return 1
 }
 
+show_dev_image_notice() {
+    echo "DocReader 和沙箱沿用上游镜像名。验证本地修改前请确认镜像来源，详见 docs/ops/deploy.md。"
+}
+
 # 显示帮助信息
 show_help() {
-    printf "%b\n" "${GREEN}WeKnora 开发环境脚本${NC}"
+    printf "%b\n" "${GREEN}业问 Octo 本地开发${NC}"
     echo "用法: $0 [命令] [选项]"
+    echo "在仓库根目录准备 .env，已有文件请保留。首次可执行 cp .env.example .env 并填写开发配置。"
+    echo "启动依赖使用 docker-compose.dev.yml。后端和前端请分别在本地运行。"
+    show_dev_image_notice
     echo ""
     echo "命令:"
     echo "  start      启动基础设施服务（postgres, redis, docreader, langfuse）"
-    echo "  stop       停止所有服务"
-    echo "  restart    重启所有服务"
-    echo "  logs       查看服务日志"
-    echo "  status     查看服务状态"
+    echo "  stop       停止开发 Compose 服务，本地前后端需另行停止"
+    echo "  restart    按默认配置重启开发 Compose 服务"
+    echo "  logs       查看开发 Compose 日志"
+    echo "  status     查看开发 Compose 状态"
     echo "  app        启动后端应用（本地运行）"
     echo "  frontend   启动前端开发服务器（本地运行）"
     echo "  help       显示此帮助信息"
@@ -72,15 +79,15 @@ show_help() {
     echo "  --langfuse    启动 Langfuse（默认已开启）"
     echo "  --no-langfuse 不启动 Langfuse"
     echo "  --odl-hybrid  启动 OpenDataLoader hybrid（Docling，镜像较大，按需启用）"
-    echo "  --full        启动所有可选服务（不含 odl-hybrid，需另加 --odl-hybrid）"
+    echo "  --full        使用 full 配置，包含 Langfuse，不含 odl-hybrid。此选项覆盖其他参数。"
     echo ""
     echo "示例："
     echo "  $0 start                    # 启动基础服务"
     echo "  $0 start --qdrant           # 启动基础服务 + Qdrant"
     echo "  $0 start --dex             # 启动基础服务 + Dex"
     echo "  $0 start --odl-hybrid       # 启动基础服务 + OpenDataLoader hybrid"
-    echo "  $0 start --full             # 启动所有服务"
-    echo "  make dev-start DEV_ARGS=--odl-hybrid   # 同上（Makefile 传参）"
+    echo "  $0 start --full             # 单独使用 full 配置"
+    echo "  make dev-start DEV_ARGS=--odl-hybrid   # 等同于 $0 start --odl-hybrid"
     echo "  $0 app                      # 在另一个终端启动后端"
     echo "  $0 frontend                 # 在另一个终端启动前端"
 }
@@ -163,7 +170,7 @@ _wait_odl_hybrid_ready() {
         return 0
     fi
 
-    log_info "等待 odl-hybrid 就绪（最多 ${max_wait}s，首次需构建镜像: docker compose ... build odl-hybrid）..."
+    log_info "等待 odl-hybrid 就绪（最多 ${max_wait}s，首次需构建镜像，可用 docker compose -f docker-compose.dev.yml --profile odl-hybrid build odl-hybrid）..."
     while [ "$waited" -lt "$max_wait" ]; do
         if curl -sf "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
             log_success "odl-hybrid 已就绪 (http://localhost:${port}/health)"
@@ -178,7 +185,7 @@ _wait_odl_hybrid_ready() {
 
 # 启动基础设施服务
 start_services() {
-    log_info "启动开发环境基础设施服务..."
+    log_info "准备业问 Octo 开发依赖（docker-compose.dev.yml）..."
     
     check_docker
     if [ $? -ne 0 ]; then
@@ -189,13 +196,13 @@ start_services() {
     
     # 检查 .env 文件
     if [ ! -f ".env" ]; then
-        log_error ".env 文件不存在，请先创建"
+        log_error "请在仓库根目录执行 cp .env.example .env 并填写开发配置"
         return 1
     fi
 
     load_env_files
     if [ $? -ne 0 ]; then
-        log_error ".env 文件不存在，请先创建"
+        log_error "无法加载开发配置，请检查 .env 和 .env.local"
         return 1
     fi
 
@@ -255,6 +262,7 @@ start_services() {
         shift
     done
 
+    show_dev_image_notice
     # 启动服务（odl-hybrid 单独 --build，避免每次重建 docreader）
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml $PROFILES up -d
     local compose_rc=$?
@@ -272,7 +280,7 @@ start_services() {
     if [ "$compose_rc" -eq 0 ]; then
         log_success "基础设施服务已启动"
         echo ""
-        log_info "服务访问地址:"
+        log_info "常用开发服务的默认地址，实际端口以 ./scripts/dev.sh status 为准"
         echo "  - PostgreSQL:    localhost:5432"
         echo "  - Redis:         localhost:6379"
         echo "  - DocReader:     localhost:50051"
@@ -322,7 +330,7 @@ stop_services() {
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml down
     
     if [ $? -eq 0 ]; then
-        log_success "所有服务已停止"
+        log_success "开发 Compose 停止命令已完成。本地前后端请分别停止。"
         return 0
     else
         log_error "服务停止失败"
@@ -442,13 +450,13 @@ enable_anydoc_build_tag() {
         export GO_BUILD_TAGS=anydoc
         log_info "检测到 anydoc 静态库，已启用 -tags anydoc"
     else
-        log_info "未检测到 anydoc 静态库，解析引擎不可用。需要时先运行: make anydoc-lib"
+        log_info "未检测到 anydoc 静态库。需要 anydoc 进程内解析时先运行 make anydoc-lib。"
     fi
 }
 
 # 启动后端应用（本地）
 start_app() {
-    log_info "启动后端应用（本地开发模式）..."
+    log_info "本地启动业问 Octo 后端..."
     
     cd "$PROJECT_ROOT"
     
@@ -460,7 +468,7 @@ start_app() {
     
     log_info "加载环境配置..."
     if ! load_env_files; then
-        log_error ".env 文件不存在，请先创建配置文件"
+        log_error "无法加载开发配置，请检查 .env 和 .env.local。首次使用可复制 .env.example。"
         return 1
     fi
     
@@ -535,7 +543,7 @@ start_app() {
 
 # 启动前端（本地）
 start_frontend() {
-    log_info "启动前端开发服务器..."
+    log_info "本地启动业问 Octo 前端..."
 
     cd "$PROJECT_ROOT"
     if [ -f ".env" ] || [ -f ".env.local" ]; then

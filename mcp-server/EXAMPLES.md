@@ -1,37 +1,8 @@
-# WeKnora MCP Server 使用示例
+# 业问 Octo 独立 MCP 工具示例
 
-本文档提供了 WeKnora MCP Server 的详细使用示例。
-
-## 基本使用
-
-### 1. 启动服务器
-
-```bash
-# 推荐方式 - 使用主入口点
-python main.py
-
-# 检查环境配置
-python main.py --check-only
-
-# 启用详细日志
-python main.py --verbose
-```
-
-### 2. 环境配置示例
-
-```bash
-# 设置环境变量
-export WEKNORA_BASE_URL="http://localhost:8080/api/v1"
-export WEKNORA_API_KEY="your_api_key_here"
-
-# 或者在 .env 文件中设置
-echo "WEKNORA_BASE_URL=http://localhost:8080/api/v1" > .env
-echo "WEKNORA_API_KEY=your_api_key_here" >> .env
-```
+在宿主中[配置服务](MCP_CONFIG.md)后，可先调用 `list_knowledge_bases` 核对可见知识库，再使用返回的 ID。示例中的 `tool` 和 `arguments` 表示工具名称和参数，具体消息封装由宿主负责。请只在授权范围内操作，写入、删除示例使用隔离环境的合成数据。
 
 ## MCP 工具使用示例
-
-以下是各种 MCP 工具的使用示例：
 
 ### 空间管理
 
@@ -110,7 +81,7 @@ echo "WEKNORA_API_KEY=your_api_key_here" >> .env
 
 ### 知识管理
 
-#### 从URL创建知识
+#### 从 URL 创建知识
 ```json
 {
   "tool": "create_knowledge_from_url",
@@ -184,7 +155,7 @@ echo "WEKNORA_API_KEY=your_api_key_here" >> .env
     "source": "openai",
     "description": "OpenAI GPT-4 模型用于知识问答",
     "base_url": "https://api.openai.com/v1",
-    "api_key": "sk-...",
+    "api_key": "<MODEL_API_KEY>",
     "is_default": true
   }
 }
@@ -202,7 +173,7 @@ echo "WEKNORA_API_KEY=your_api_key_here" >> .env
 
 #### 创建聊天会话
 
-创建会话时无需选择知识库。如需检索，在发送消息时传入 `knowledge_base_ids`。
+创建会话时无需选择知识库。如需检索，在发送消息时传入 `knowledge_base_ids`。旧版服务端仍可显式传入 `kb_id` 和会话策略。
 
 ```json
 {
@@ -273,169 +244,37 @@ echo "WEKNORA_API_KEY=your_api_key_here" >> .env
 }
 ```
 
-## 完整工作流程示例
+### 智能体问答
 
-### 场景：创建一个完整的知识问答系统
+调用 `list_agents` 获取可用智能体，用 `agent_chat` 提交问题。响应中出现 `suspended` 时，在业问界面处理原会话的待确认事项。
 
-```bash
-# 1. 启动服务器
-python main.py --verbose
-
-# 2. 在 MCP 客户端中执行以下步骤：
-```
-
-#### 步骤 1: 创建空间
 ```json
 {
-  "tool": "create_tenant",
+  "tool": "agent_chat",
   "arguments": {
-    "name": "技术文档中心",
-    "description": "公司技术文档知识管理",
-    "business": "technology"
+    "session_id": "sess_345678",
+    "agent_id": "agent_123456",
+    "query": "把这份指南的关键限制整理成列表"
   }
 }
 ```
 
-#### 步骤 2: 创建知识库
+### Wiki
+
+先通过 `wiki_search` 获取页面的 `slug`，使用 `wiki_read_page` 读取正文。查看关联页面时，可将这个 `slug` 作为 `wiki_graph` 的 `center` 参数。
+
 ```json
 {
-  "tool": "create_knowledge_base",
-  "arguments": {
-    "name": "API文档库",
-    "description": "所有API相关文档"
-  }
-}
-```
-
-#### 步骤 3: 添加知识内容
-```json
-{
-  "tool": "create_knowledge_from_url",
-  "arguments": {
-    "kb_id": "返回的知识库ID",
-    "url": "https://docs.company.com/api",
-    "enable_multimodel": true
-  }
-}
-```
-
-#### 步骤 4: 创建聊天会话
-```json
-{
-  "tool": "create_session",
-  "arguments": {
-    "title": "API 使用咨询"
-  }
-}
-```
-
-#### 步骤 5: 开始对话
-```json
-{
-  "tool": "chat",
-  "arguments": {
-    "session_id": "会话ID",
-    "query": "如何使用用户认证API？",
-    "knowledge_base_ids": ["知识库ID"]
-  }
-}
-```
-
-## 错误处理示例
-
-### 常见错误和解决方案
-
-#### 1. 连接错误
-```json
-{
-  "error": "Connection refused",
-  "solution": "检查 WEKNORA_BASE_URL 是否正确，确认服务正在运行"
-}
-```
-
-#### 2. 认证错误
-```json
-{
-  "error": "Unauthorized",
-  "solution": "检查 WEKNORA_API_KEY 是否设置正确"
-}
-```
-
-#### 3. 资源不存在
-```json
-{
-  "error": "Knowledge base not found",
-  "solution": "确认知识库ID是否正确，或先创建知识库"
-}
-```
-
-## 高级配置示例
-
-### 自定义检索配置
-```json
-{
-  "tool": "hybrid_search",
+  "tool": "wiki_graph",
   "arguments": {
     "kb_id": "kb_123456",
-    "query": "搜索查询",
-    "vector_threshold": 0.8,
-    "keyword_threshold": 0.6,
-    "match_count": 15
+    "mode": "ego",
+    "center": "concept/rag",
+    "depth": 1
   }
 }
 ```
 
-### 自定义会话策略（旧版服务端）
+## 排查连接问题
 
-如果使用支持会话级检索策略的旧版服务端，仍可显式传入 `kb_id` 和策略参数。
-
-```json
-{
-  "tool": "create_session",
-  "arguments": {
-    "kb_id": "kb_123456",
-    "max_rounds": 20,
-    "enable_rewrite": true,
-    "fallback_response": "根据现有知识，我无法准确回答您的问题。请尝试重新表述或联系技术支持。"
-  }
-}
-```
-
-## 性能优化建议
-
-1. **批量操作**: 尽量批量处理知识创建和更新
-2. **缓存策略**: 合理设置搜索阈值以平衡准确性和性能
-3. **会话管理**: 及时清理不需要的会话以节省资源
-4. **监控日志**: 使用 `--verbose` 选项监控性能指标
-
-## 集成示例
-
-### 与 Claude Desktop 集成
-在 Claude Desktop 的配置文件中添加：
-```json
-{
-  "mcpServers": {
-    "weknora": {
-      "command": "python",
-      "args": ["path/to/main.py"],
-      "env": {
-        "WEKNORA_BASE_URL": "http://localhost:8080/api/v1",
-        "WEKNORA_API_KEY": "your_api_key"
-      }
-    }
-  }
-}
-```
-
-项目仓库: https://github.com/Tencent/WeKnora/tree/main/mcp-server
-
-### 与其他 MCP 客户端集成
-参考各客户端的文档，配置服务器启动命令和环境变量。
-
-## 故障排除
-
-如果遇到问题：
-1. 运行 `python main.py --check-only` 检查环境
-2. 使用 `python main.py --verbose` 查看详细日志
-3. 检查 WeKnora 服务是否正常运行
-4. 验证网络连接和防火墙设置
+从仓库根目录运行 `uv run --project mcp-server --locked octo-mcp-server --check-only`，核实选中的配置组。无法连接时确认服务地址包含正确的部署前缀和 `/api/v1`，无法访问资源时核实凭据、工作区及授权范围。HTTP 与 SSE 还要向独立服务提供连接令牌，设置方式见[配置指南](MCP_CONFIG.md#http-与-sse)。

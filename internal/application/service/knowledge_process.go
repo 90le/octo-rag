@@ -353,10 +353,8 @@ func (s *knowledgeService) failKnowledgeAtEmbedding(
 			what, knowledge.ID, cause)
 		return fmt.Errorf("%s: %w", what, cause)
 	}
-	if aborted, status := s.isKnowledgeAborted(ctx, knowledge.TenantID, knowledge.ID); aborted {
-		logger.Infof(ctx,
-			"Knowledge aborted (%s), not recording %q: %s", status, what, knowledge.ID)
-		return abortRetryErr(ctx, knowledge.ID, status)
+	if current, checkErr := s.canRecordProcessingFailure(ctx, knowledge); !current {
+		return checkErr
 	}
 
 	knowledge.ParseStatus = types.ParseStatusFailed
@@ -611,10 +609,13 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		// Indexing below dereferences the engine; a nil one would panic.
 		logger.Errorf(ctx, "processChunks resolve vector store for KB %s failed: %v", kb.ID, err)
 		if errors.Is(err, retriever.ErrVectorStoreUnavailable) {
-			// The configured store may recover before the next worker attempt.
+			// Preserve the existing index and return the error to the runner.
+			if current, checkErr := s.canRecordProcessingFailure(ctx, knowledge); !current {
+				return checkErr
+			}
 			s.beginStage(ctx, knowledge.ID, types.StageEmbedding, nil)
-			s.failStage(ctx, knowledge.ID, types.StageEmbedding, werrors.ErrCodeVectorStoreWriteFailed,
-				"vector store unavailable; retry pending", err)
+			s.failStageRetryable(ctx, knowledge.ID, types.StageEmbedding, werrors.ErrCodeVectorStoreWriteFailed,
+				"vector store unavailable", err)
 			return fmt.Errorf("resolve vector store: %w", err)
 		}
 		return s.failKnowledgeAtEmbedding(ctx, kb, knowledge, werrors.ErrCodeVectorStoreWriteFailed,
@@ -973,6 +974,11 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 			}
 		}
 		if err != nil {
+			// Rollback deletes by knowledge ID, so a superseded worker could
+			// otherwise erase a replacement's chunks and vectors.
+			if current, checkErr := s.canRecordProcessingFailure(ctx, knowledge); !current {
+				return checkErr
+			}
 			// Embedding and vector-store errors are often transient. While the
 			// task has attempts left, leave the row processing and hand the
 			// error to the queue so the idempotent parse runs again; only the
@@ -1002,11 +1008,11 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 			} else if errors.As(err, &embeddingErr) {
 				code = werrors.ErrCodeEmbeddingProviderFail
 			}
-			s.failStage(ctx, knowledge.ID, types.StageEmbedding,
-				code, "batch index failed", err)
 			if willRetry {
+				s.failStageRetryable(ctx, knowledge.ID, types.StageEmbedding, code, "batch index failed", err)
 				return fmt.Errorf("batch index: %w", err)
 			}
+			s.failStage(ctx, knowledge.ID, types.StageEmbedding, code, "batch index failed", err)
 			return nil
 		}
 		logger.GetLogger(ctx).Infof("processChunks batch index successfully, with %d index", len(textChunks))
@@ -1379,17 +1385,26 @@ func (s *knowledgeService) saveSummaryState(ctx context.Context, knowledge *type
 	})
 }
 
-// summaryTaskWillRetry reports whether the current Asynq delivery has another
-// configured attempt remaining. Calls outside an Asynq worker are terminal.
-// Despite the name it is not summary-specific; processChunks uses it too.
-func summaryTaskWillRetry(ctx context.Context) bool {
-	retried, retryOK := asynq.GetRetryCount(ctx)
-	maxRetry, maxRetryOK := asynq.GetMaxRetry(ctx)
-	if retryOK && maxRetryOK {
-		return retried < maxRetry
+// taskRetryCounts keeps the worker, row and span decisions on the same
+// budget. Lite explicitly supplies its own counters. Synchronous callers
+// without either form of metadata have no queue to request another attempt.
+func taskRetryCounts(ctx context.Context) (int, int) {
+	if retried, limit, ok := types.TaskRetryMetadataFromContext(ctx); ok {
+		return retried, limit
 	}
-	retried, maxRetry, ok := types.TaskRetryMetadataFromContext(ctx)
-	return ok && retried < maxRetry
+	retried, retryOK := asynq.GetRetryCount(ctx)
+	limit, limitOK := asynq.GetMaxRetry(ctx)
+	if !retryOK || !limitOK {
+		return 0, 0
+	}
+	return retried, limit
+}
+
+// summaryTaskWillRetry checks available retries, not whether an error is
+// retryable. Only failures actually returned to the task runner qualify.
+func summaryTaskWillRetry(ctx context.Context) bool {
+	retried, limit := taskRetryCounts(ctx)
+	return retried < limit
 }
 
 // checkSufficientSummaryContent returns errInsufficientSummaryContent if the
@@ -4072,13 +4087,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
 	}
 
-	// 获取任务重试信息，用于判断是否是最后一次重试。Lite 模式的执行器不提供
-	// asynq 的重试计数，改用它注入的 TaskRetryMetadata；否则每次都算最后一次。
-	retryCount, _ := asynq.GetRetryCount(ctx)
-	maxRetry, _ := asynq.GetMaxRetry(ctx)
-	if retried, limit, ok := types.TaskRetryMetadataFromContext(ctx); ok {
-		retryCount, maxRetry = retried, limit
-	}
+	retryCount, maxRetry := taskRetryCounts(ctx)
 	isLastRetry := retryCount >= maxRetry
 
 	tenantInfo, err := s.tenantRepo.GetTenantByID(ctx, payload.TenantID)
@@ -4711,16 +4720,14 @@ func (s *knowledgeService) convert(
 	if !isURL {
 		fileReader, err := s.resolveFileServiceForPath(ctx, kb, payload.FilePath).GetFile(ctx, payload.FilePath)
 		if err != nil {
-			s.failStage(ctx, knowledge.ID, types.StageDocReader,
-				werrors.ErrCodeDocReaderParseFailed, "failed to get file", err)
-			return s.failKnowledge(ctx, knowledge, isLastRetry, "failed to get file: %v", err)
+			return s.failDocumentRead(ctx, knowledge, isLastRetry, werrors.ErrCodeDocReaderParseFailed,
+				"failed to get file", fmt.Sprintf("failed to get file: %v", err), err)
 		}
 		defer fileReader.Close()
 		contentBytes, err := io.ReadAll(fileReader)
 		if err != nil {
-			s.failStage(ctx, knowledge.ID, types.StageDocReader,
-				werrors.ErrCodeDocReaderParseFailed, "failed to read file", err)
-			return s.failKnowledge(ctx, knowledge, isLastRetry, "failed to read file: %v", err)
+			return s.failDocumentRead(ctx, knowledge, isLastRetry, werrors.ErrCodeDocReaderParseFailed,
+				"failed to read file", fmt.Sprintf("failed to read file: %v", err), err)
 		}
 		req.FileContent = contentBytes
 		req.FileName = payload.FileName
@@ -4751,17 +4758,13 @@ func (s *knowledgeService) convert(
 		}
 		logger.Errorf(ctx, "[convert] DocReader failed knowledge=%s engine=%s code=%s: %v",
 			knowledge.ID, parserEngine, code, err)
-		// With a retry left the attempt is not terminal: close the stage but
-		// keep the root open, or a later successful attempt stays failed.
-		if isLastRetry {
-			s.failStage(ctx, knowledge.ID, types.StageDocReader, code, message, err)
-		} else {
-			s.failStageRetryable(ctx, knowledge.ID, types.StageDocReader, code, message, err)
-		}
-		return s.failKnowledge(ctx, knowledge, isLastRetry, "%s", message)
+		return s.failDocumentRead(ctx, knowledge, isLastRetry, code, message, message, err)
 	}
 	sanitizeReadResult(result)
 	if result.Error != "" {
+		if current, checkErr := s.canRecordProcessingFailure(ctx, knowledge); !current {
+			return nil, checkErr
+		}
 		logger.Errorf(ctx, "[convert] parser returned error kb=%s knowledge=%s file=%q type=%s engine=%q: %s",
 			kb.ID, knowledge.ID, req.FileName, fileType, parserEngine, result.Error)
 		knowledge.ParseStatus = "failed"
@@ -4905,6 +4908,49 @@ func (s *knowledgeService) preflightReparseEngine(
 				"Check the parser engine settings or the document parsing service.", engine))
 	}
 	return nil
+}
+
+// A file read or embedding request can outlive the source, attempt or
+// ownership it started under. Do not publish a stale failure or roll back
+// another worker's data. A failed lookup is not evidence of ownership.
+func (s *knowledgeService) canRecordProcessingFailure(ctx context.Context, k *types.Knowledge) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	current, err := s.repo.GetKnowledgeByID(ctx, k.TenantID, k.ID)
+	if errors.Is(err, repository.ErrKnowledgeNotFound) || (err == nil && current == nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("recheck failed processing task %s: %w", k.ID, err)
+	}
+	if err := validateProcessingKnowledge(current, k.TenantID, k.KnowledgeBaseID, k.ID); err != nil {
+		return false, err
+	}
+	switch current.ParseStatus {
+	case types.ParseStatusDeleting, types.ParseStatusCancelled, types.ParseStatusCompleted, types.ParseStatusFinalizing:
+		return false, nil
+	}
+	if current.FilePath != k.FilePath || s.currentAttemptSuperseded(ctx, k.ID) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (s *knowledgeService) failDocumentRead(
+	ctx context.Context, knowledge *types.Knowledge, isLastRetry bool,
+	code, stageMessage, taskMessage string, cause error,
+) (*types.ReadResult, error) {
+	if current, err := s.canRecordProcessingFailure(ctx, knowledge); !current {
+		return nil, err
+	}
+	result, taskErr := s.failKnowledge(ctx, knowledge, isLastRetry, "%s", taskMessage)
+	// A replacement may have arrived during the final write check. In that
+	// case failKnowledge acknowledges the old delivery without recording it.
+	if taskErr != nil {
+		s.failStageWithRetry(ctx, knowledge.ID, types.StageDocReader, code, stageMessage, cause, !isLastRetry)
+	}
+	return result, taskErr
 }
 
 // failKnowledge marks knowledge as failed (only on last retry) and returns an error.

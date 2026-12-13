@@ -1,24 +1,3 @@
-// resume.go implements `weknora session resume` —
-// re-attach to an SSE event buffer for an in-progress or already-completed
-// assistant message under a known session_id.
-//
-// Server semantics:
-//   - Replay-from-0 + tail: every connection replays the entire stored event
-//     log from index 0, then tails any new events. NOT a cursor-from-disconnect
-//     model. Agents that already consumed events on the original stream MUST
-//     dedupe (by message_id + event hash, or by AssistantMessageID + content
-//     fingerprint) to avoid double-processing.
-//   - Buffer TTL:
-//     redis mode  - 1h hardcoded (not configurable from the CLI)
-//     memory mode - process lifetime (server restart = data loss)
-//     After TTL the server returns an error which the CLI maps to
-//     local.sse_stream_aborted.
-//
-// Output shape matches `weknora chat` and `weknora session ask` NDJSON mode:
-// one CLI-injected init line carrying {session_id, message_id, profile} at
-// stream head, then SDK StreamResponse events verbatim. The init line lets
-// agents thread the resume to the original message in their dedupe table
-// without parsing the first SDK event.
 package sessioncmd
 
 import (
@@ -54,7 +33,27 @@ type ResumeService interface {
 	ContinueStream(ctx context.Context, sessionID, messageID string, cb func(*sdk.StreamResponse) error, opts ...sdk.ResourceURLOptions) error
 }
 
-// NewCmdResume builds `weknora session resume <session-id> --message <id>`.
+// NewCmdResume builds `octo session resume <session-id> --message <id>`.
+// This reattaches to an SSE event buffer for an in-progress or completed
+// assistant message under a known session_id.
+//
+// Server semantics:
+//   - Replay-from-0 + tail: every connection replays the entire stored event
+//     log from index 0, then tails any new events. NOT a cursor-from-disconnect
+//     model. Agents that already consumed events on the original stream MUST
+//     dedupe (by message_id + event hash, or by AssistantMessageID + content
+//     fingerprint) to avoid double-processing.
+//   - Buffer TTL:
+//     redis mode  - 1h hardcoded (not configurable from the CLI)
+//     memory mode - process lifetime (server restart = data loss)
+//     After TTL the server returns an error which the CLI maps to
+//     local.sse_stream_aborted.
+//
+// Output shape matches `octo chat` and `octo session ask` NDJSON mode:
+// one CLI-injected init line carrying {session_id, message_id, profile} at
+// stream head, then SDK StreamResponse events verbatim. The init line lets
+// agents thread the resume to the original message in their dedupe table
+// without parsing the first SDK event.
 func NewCmdResume(f *cmdutil.Factory) *cobra.Command {
 	opts := &ResumeOptions{}
 	cmd := &cobra.Command{
@@ -90,8 +89,8 @@ regardless of --format value. The operator use case (incident response,
 debugging) always wants the raw event log; there is no human-text rendering.
 --format json and --format ndjson behave identically here; --format text is
 silently treated as NDJSON.`,
-		Example: `  weknora session resume sess_xyz --message msg_abc
-  weknora session resume sess_xyz -m msg_abc --format ndjson`,
+		Example: `  octo session resume sess_xyz --message msg_abc
+  octo session resume sess_xyz -m msg_abc --format ndjson`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.SessionID = args[0]
@@ -113,10 +112,10 @@ silently treated as NDJSON.`,
 	cmdutil.AddFormatFlag(cmd, resumeFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "Resume an SSE event stream for an in-progress or completed assistant message. Produces an NDJSON event stream: init line (session_id, message_id) then raw SDK StreamResponse events.",
-		RequiredFlags: []string{"<session-id> (positional)", "--message (persisted assistant message id — get it from `weknora message list --session <id>`; a live stream's assistant_message_id is not resumable once the message persists)"},
+		RequiredFlags: []string{"<session-id> (positional)", "--message (persisted assistant message id — get it from `octo message list --session <id>`; a live stream's assistant_message_id is not resumable once the message persists)"},
 		Examples: []string{
-			"weknora session resume sess_xyz --message msg_abc --format json",
-			"# Get the message id from: weknora message list --session <session-id> (the persisted assistant message)",
+			"octo session resume sess_xyz --message msg_abc --format json",
+			"# Get the message id from: octo message list --session <session-id> (the persisted assistant message)",
 		},
 		Output: "NDJSON stream: {type:init, session_id, message_id, profile} then SDK StreamResponse events (response_type, content, done, knowledge_references, assistant_message_id, ...)",
 		Warnings: []string{

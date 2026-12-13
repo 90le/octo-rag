@@ -38,7 +38,7 @@ type ListOptions struct {
 	Limit int
 }
 
-// NewCmdList builds `weknora agent list`.
+// NewCmdList builds `octo agent list`.
 func NewCmdList(f *cmdutil.Factory) *cobra.Command {
 	opts := &ListOptions{}
 	cmd := &cobra.Command{
@@ -67,7 +67,7 @@ func NewCmdList(f *cmdutil.Factory) *cobra.Command {
 	cmdutil.AddFormatFlag(cmd, agentListFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "List custom agents visible to the active tenant. The SDK returns all agents in one call (no server-side pagination); meta.count reflects the full tenant set, --limit caps client-side.",
-		Examples: []string{"weknora agent list --format json", "weknora agent list --limit 10 --format json"},
+		Examples: []string{"octo agent list --format json", "octo agent list --limit 10 --format json"},
 		Output:   "envelope.data is an array of Agent objects with id, name, is_builtin; meta.total_count is the full tenant set and meta.has_more=true means --limit truncated it (raise --limit to get the rest)",
 	})
 	return cmd

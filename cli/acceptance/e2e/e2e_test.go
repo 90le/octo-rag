@@ -1,6 +1,6 @@
 //go:build acceptance_e2e
 
-// Package e2e_test drives the WeKnora CLI binary against a real running
+// Package e2e_test drives the Octo CLI binary against a real running
 // server to validate the RAG closing loop end-to-end.
 //
 // Build tag isolation: //go:build acceptance_e2e excludes this file from
@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestRAGFullLoop(t *testing.T) {
 	bin := buildBinary(t)
 	xdg := t.TempDir()
 
-	// Inject host + token as WEKNORA_HOST / WEKNORA_TOKEN env vars. The
+	// Inject host + token as OCTO_RAG_HOST / OCTO_RAG_TOKEN env vars. The
 	// CLI's env-credential path (buildClientFromEnv) takes precedence
 	// over profile config, so this bypasses the secrets-store dance
 	// entirely — no keychain access, no file:// ref plumbing. This is
@@ -49,10 +50,14 @@ func TestRAGFullLoop(t *testing.T) {
 	env := append(os.Environ(),
 		"XDG_CONFIG_HOME="+xdg,
 		"XDG_CACHE_HOME="+filepath.Join(xdg, "cache"),
-		"WEKNORA_HOST="+host,
-		"WEKNORA_TOKEN="+token,
+		"OCTO_RAG_HOST="+host,
+		"OCTO_RAG_TOKEN="+token,
+		"OCTO_RAG_API_KEY=",
+		"OCTO_RAG_PROFILE=",
+		"OCTO_RAG_KB_ID=",
+		"OCTO_RAG_FORMAT=json",
 		// SDK debug off - explicit so the CI run isn't noisy.
-		"WEKNORA_LOG_LEVEL=error",
+		"OCTO_RAG_LOG_LEVEL=error",
 	)
 
 	// 1. kb create → KnowledgeBase object (envelope-wrapped: {ok, data})
@@ -105,7 +110,7 @@ func TestRAGFullLoop(t *testing.T) {
 
 	// 4. search chunks → SearchResult list (envelope-wrapped: {ok, data})
 	var searchResp struct {
-		OK   bool              `json:"ok"`
+		OK   bool             `json:"ok"`
 		Data []map[string]any `json:"data"`
 	}
 	runJSONInto(t, bin, env, &searchResp, "search", "chunks", "sample", "--kb", created.Data.ID, "--limit", "5", "--format", "json")
@@ -174,7 +179,10 @@ func envOr(key, fallback string) string {
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	out := filepath.Join(dir, "weknora")
+	out := filepath.Join(dir, "octo")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
 	// Repo layout: this test sits at cli/acceptance/e2e/, so cli/ is two levels up.
 	cmd := exec.Command("go", "build", "-o", out, ".")
 	cmd.Dir = filepath.Join("..", "..")
@@ -191,13 +199,13 @@ func buildBinary(t *testing.T) string {
 // window.
 func writeSampleDoc(t *testing.T) string {
 	t.Helper()
-	content := `WeKnora E2E Sample Document
+	content := `Octo E2E Sample Document
 
-This sample document is used by the WeKnora CLI acceptance test suite to
+This sample document is used by the Octo CLI acceptance test suite to
 validate the end-to-end retrieval-augmented generation pipeline.
 
 向量检索的核心思想是把文本通过 embedding 模型映射到高维向量空间,然后通过余弦相似度
-等度量找出语义最接近的内容片段。WeKnora 支持 vector + keyword 的混合检索模式。
+等度量找出语义最接近的内容片段。Octo 支持 vector + keyword 的混合检索模式。
 
 The hybrid search mode combines vector similarity (semantic) with keyword
 matching (lexical) to balance recall and precision.
@@ -211,7 +219,7 @@ matching (lexical) to balance recall and precision.
 }
 
 // waitDocReady polls `doc list` until the uploaded document's status indicates
-// indexing is complete. WeKnora server uses a few status values across versions
+// indexing is complete. Octo server uses a few status values across versions
 // ("ready", "completed", "ok") - accept any non-pending/non-processing/non-failed
 // state so we don't break on a server-side rename. Failed status fails the test
 // fast.

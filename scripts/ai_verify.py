@@ -226,10 +226,15 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
         results.append(_run_step(" ".join(cmd), cmd))
     results.append(_run_step("check_docs.py", [py, "scripts/check_docs.py"]))
     results.append(_run_step("test_check_docs.py", [py, "scripts/test_check_docs.py"]))
+    results.append(_run_step("octo_brand.py", [py, "scripts/octo_brand.py", "--base", base]))
+    if run_all or set(changed) & {"scripts/octo_brand.py", "scripts/test_octo_brand.py", "scripts/git-hooks/common.sh"}:
+        results.append(_run_step("test_octo_brand.py", [py, "scripts/test_octo_brand.py"]))
     results.append(_run_step("check_octo_identity.py", [py, "scripts/check_octo_identity.py"]))
     results.append(_run_step("test_octo_build_recipe.py", [py, "scripts/test_octo_build_recipe.py"]))
     if run_all or set(changed) & {"scripts/upstream_gap.py", "scripts/test_upstream_gap.py"}:
         results.append(_run_step("test_upstream_gap.py", [py, "scripts/test_upstream_gap.py"]))
+    if run_all or set(changed) & {"scripts/upstream_touch.py", "scripts/test_upstream_touch.py"}:
+        results.append(_run_step("test_upstream_touch.py", [py, "scripts/test_upstream_touch.py"]))
     if os.environ.get("OCTO_AI_VERIFY_NO_RECURSE") != "1":
         results.append(
             _run_step(

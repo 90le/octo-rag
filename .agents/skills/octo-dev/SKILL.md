@@ -23,6 +23,8 @@ description: "业问 Octo 日常开发、功能修改、重构与 PR 交付标�
 
 ## 3. 提交前自检
 
+产品文案按[本地检查](../../../docs/workflow/development.md#3-本地检查提交前)先预览 `python3 scripts/octo_brand.py --base origin/main`，对确认属于产品的文字加 `--write` 自动处理，再审阅改动。避免改动协议字段、上游署名、真实供应商和旧版入口。
+
 ```bash
 python3 scripts/ai_verify.py
 ```

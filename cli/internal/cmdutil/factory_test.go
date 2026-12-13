@@ -55,7 +55,7 @@ func TestFactory_Lazy(t *testing.T) {
 
 // TestNew_FoundationDefaults verifies the production New() returns a usable
 // Factory and that Client surfaces auth.unauthenticated when no current
-// profile is configured (the precondition for `weknora auth login`).
+// profile is configured (the precondition for `octo auth login`).
 func TestNew_FoundationDefaults(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // empty config → no current profile
 	f := New()
@@ -178,7 +178,7 @@ func TestBuildClient_NoCurrentProfile(t *testing.T) {
 	// fails with no profile → an agent execing retry_argv would loop); it must
 	// point at profile creation instead.
 	detail := ErrorToDetail(err)
-	assert.NotEqual(t, []string{"weknora", "auth", "login"}, detail.RetryArgv,
+	assert.NotEqual(t, []string{"octo", "auth", "login"}, detail.RetryArgv,
 		"zero-state retry_argv must not loop back to auth login")
 	assert.Contains(t, detail.RetryArgv, "profile", "zero-state retry_argv should point at profile setup")
 }
@@ -474,4 +474,63 @@ func TestBuildClientFromEnv(t *testing.T) {
 		require.NoError(t, err, "should use the active profile's host")
 		assert.NotNil(t, c)
 	})
+}
+
+func TestLinkTargetIsolation(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("OCTO_RAG_KB_ID", "")
+	t.Setenv("OCTO_RAG_TOKEN", "example")
+	t.Setenv("OCTO_RAG_HOST", "https://kb.example/")
+	cfg := &config.Config{
+		CurrentProfile: "prod",
+		Profiles: map[string]config.Profile{
+			"prod": {Host: "https://kb.example"},
+			"test": {Host: "https://other.example"},
+		},
+	}
+	f := &Factory{Config: func() (*config.Config, error) { return cfg, nil }}
+	require.NoError(t, projectlink.Save(filepath.Join(dir, projectlink.DirName, projectlink.FileName),
+		&projectlink.Project{Profile: "prod", KBID: "linked-kb"}))
+
+	got, err := f.ResolveKBLocal(makeResolveKBCmd(t, ""))
+	require.NoError(t, err)
+	assert.Equal(t, "linked-kb", got)
+	cfg.CurrentProfile = "test"
+	_, err = f.ResolveKBLocal(makeResolveKBCmd(t, ""))
+	require.Equal(t, 5, ExitCode(err))
+	assert.Contains(t, err.Error(), "different profile")
+	cfg.CurrentProfile = "prod"
+	t.Setenv("OCTO_RAG_HOST", "https://other.example")
+	_, err = f.ResolveKBLocal(makeResolveKBCmd(t, ""))
+	require.Equal(t, 5, ExitCode(err))
+	assert.Contains(t, err.Error(), "environment host")
+	got, err = f.ResolveKBLocal(makeResolveKBCmd(t, "selected"))
+	require.NoError(t, err)
+	assert.Equal(t, "selected", got)
+}
+
+func TestOctoStatelessConnection(t *testing.T) {
+	t.Setenv("OCTO_RAG_HOST", "https://kb.example")
+	t.Setenv("OCTO_RAG_TOKEN", "")
+	t.Setenv("OCTO_RAG_API_KEY", "example")
+	t.Setenv("WEKNORA_TOKEN", "other")
+	t.Setenv("WEKNORA_HOST", "https://other.example")
+	f := &Factory{Config: func() (*config.Config, error) {
+		t.Fatal("must not fall back to a profile")
+		return nil, nil
+	}}
+	active, kind := EnvCredential()
+	assert.True(t, active)
+	assert.Equal(t, "OCTO_RAG_API_KEY", kind)
+	c, handled, err := buildClientFromEnv(f)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.NotNil(t, c)
+
+	t.Setenv("OCTO_RAG_HOST", "")
+	c, handled, err = buildClientFromEnv(f)
+	assert.True(t, handled)
+	assert.Nil(t, c)
+	assert.Equal(t, 5, ExitCode(err))
 }

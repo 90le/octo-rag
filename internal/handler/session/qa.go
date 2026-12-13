@@ -914,8 +914,16 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 		h.writeRunResumedEvent(reqCtx.ctx, reqCtx.sessionID, reqCtx.assistantMessage.ID, reqCtx.resume.Prompt.ID)
 	}
 
-	// Setup stop event handler
-	h.setupStopEventHandler(eventBus, reqCtx.sessionID, reqCtx.session.TenantID, reqCtx.assistantMessage, cancel)
+	// Setup stream handler
+	streamCtx.streamHandler = h.newStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
+		reqCtx.requestID, reqCtx.session.TenantID, reqCtx.receivedAt, reqCtx.assistantMessage, eventBus)
+	var turn *quickAnswerTurn
+	if mode == qaModeNormal {
+		turn = h.registerQuickAnswerHandlers(streamCtx, reqCtx.query, reqCtx.userMessageID, reqCtx.session.TenantID)
+	} else {
+		streamCtx.streamHandler.Subscribe()
+	}
+	h.setupStopEventHandler(eventBus, reqCtx.sessionID, reqCtx.session.TenantID, reqCtx.assistantMessage, cancel, turn)
 
 	// Watch for stop events independently of the client SSE connection so a
 	// user-requested stop reliably cancels generation even when the client
@@ -927,10 +935,6 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 	// connection-independent context derived from baseCtx so it survives the
 	// client disconnect.
 	h.startStopWatcher(logger.CloneContext(baseCtx), reqCtx.sessionID, reqCtx.assistantMessage.ID, eventBus)
-
-	// Setup stream handler
-	streamCtx.streamHandler = h.setupStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
-		reqCtx.requestID, reqCtx.session.TenantID, reqCtx.receivedAt, reqCtx.assistantMessage, eventBus)
 
 	// Generate title if needed
 	if generateTitle && reqCtx.session.Title == "" {
@@ -1532,64 +1536,6 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			}
 		}
 		return
-	}
-
-	// Normal mode: register completion handler on EventAgentFinalAnswer
-	// (Agent mode handles completion in the defer block instead)
-	if mode == qaModeNormal {
-		var completionHandled bool
-
-		// Persist the pipeline's retrieval/attachment stages so a reloaded
-		// conversation redraws the timeline it showed while streaming, including
-		// turns that searched and cited nothing.
-		registerQuickAnswerTimelineRecorder(streamCtx.eventBus, streamCtx.assistantMessage)
-
-		// Persist reasoning_content into agent_steps so historical reload can
-		// reconstruct the thinking card (same shape as Agent-mode steps).
-		// Accumulate on assistantMessage directly so user-initiated stop also
-		// keeps whatever reasoning had streamed before the cancel.
-		streamCtx.eventBus.On(event.EventAgentThought, func(ctx context.Context, evt event.Event) error {
-			data, ok := evt.Data.(event.AgentThoughtData)
-			if !ok || data.Content == "" {
-				return nil
-			}
-			appendQuickAnswerReasoning(streamCtx.assistantMessage, data.Content)
-			return nil
-		})
-
-		streamCtx.eventBus.On(event.EventAgentFinalAnswer, func(ctx context.Context, evt event.Event) error {
-			data, ok := evt.Data.(event.AgentFinalAnswerData)
-			if !ok {
-				return nil
-			}
-			streamCtx.assistantMessage.Content += data.Content
-			if data.IsFallback {
-				streamCtx.assistantMessage.IsFallback = true
-			}
-			if data.Truncated {
-				markQuickAnswerTruncated(streamCtx.assistantMessage)
-			}
-			if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
-				streamCtx.turnUsage = usage
-			}
-			if data.Done {
-				if completionHandled {
-					return nil
-				}
-				completionHandled = true
-
-				logger.Info(streamCtx.asyncCtx, "Knowledge QA service completed")
-				updateCtx := context.WithValue(streamCtx.asyncCtx, types.TenantIDContextKey, reqCtx.session.TenantID)
-				h.completeQuickAnswerTurn(updateCtx, streamCtx, reqCtx.query, reqCtx.userMessageID)
-			}
-			return nil
-		})
-
-		// A failed pipeline never streams EventAgentFinalAnswer with Done=true,
-		// so the turn would otherwise end with an empty, incomplete assistant
-		// row: the live UI shows the error event, but a refresh renders a blank
-		// bubble and the SSE stream never closes (issue #4145).
-		h.registerQuickAnswerFailureHandler(streamCtx, &completionHandled, reqCtx.session.TenantID)
 	}
 
 	// Execute QA asynchronously
@@ -2208,42 +2154,6 @@ func (h *Handler) completeQuickAnswerTurn(
 // quickAnswerFailureContent is persisted when a pipeline error carries no
 // message, so the failed turn does not save an empty answer.
 const quickAnswerFailureContent = "Failed to generate the answer"
-
-// registerQuickAnswerFailureHandler completes and persists the assistant
-// message when the quick-answer pipeline reports EventError. The empty query
-// keeps the failed turn out of the chat-history index, follow-up suggestions
-// and memory writes — only the visible error text belongs in history.
-func (h *Handler) registerQuickAnswerFailureHandler(
-	streamCtx *sseStreamContext, completionHandled *bool, sessionTenantID uint64,
-) {
-	streamCtx.eventBus.On(event.EventError, func(ctx context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.ErrorData)
-		if !ok || *completionHandled {
-			return nil
-		}
-		*completionHandled = true
-
-		errorContent := strings.TrimSpace(data.Error)
-		if errorContent == "" {
-			errorContent = quickAnswerFailureContent
-		}
-		msg := streamCtx.assistantMessage
-		// Keep any partial answer the stream produced before failing and
-		// append the error, so a reload shows both instead of losing the text.
-		if remaining := strings.TrimSpace(msg.Content); remaining != "" {
-			msg.Content += "\n\n" + errorContent
-		} else {
-			msg.Content = errorContent
-		}
-
-		updateCtx := context.WithValue(
-			context.WithoutCancel(ctx),
-			types.TenantIDContextKey, sessionTenantID,
-		)
-		h.completeQuickAnswerTurn(updateCtx, streamCtx, "", "")
-		return nil
-	})
-}
 
 // sessionTenantInfoContext makes the tenant info match the session owner (the
 // context's tenant here). The chat history KB is read from the tenant info,

@@ -7,7 +7,7 @@ import (
 	mcpserver "github.com/Tencent/WeKnora/cli/internal/mcp"
 )
 
-// NewCmdServe builds `weknora mcp serve`. Currently stdio-only; HTTP
+// NewCmdServe builds `octo mcp serve`. Currently stdio-only; HTTP
 // (streamable / SSE) transports may be added later.
 func NewCmdServe(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
@@ -16,19 +16,19 @@ func NewCmdServe(f *cmdutil.Factory) *cobra.Command {
 		Long: `Speaks JSON-RPC 2.0 on stdin/stdout to an MCP client. Logs go to
 stderr; the data channel is reserved for protocol traffic.
 
-Authentication is inherited from the active profile (or --profile). The
-server eagerly resolves the SDK client at startup - if no profile is
-configured, the process exits with auth.unauthenticated before any MCP
-handshake. This way an IDE-side agent sees a clear failure mode rather
-than a server that handshakes successfully then errors on every tool.
+Use the active profile, --profile, or OCTO_RAG_HOST with OCTO_RAG_API_KEY
+or OCTO_RAG_TOKEN. The server checks local connection settings before the
+MCP handshake and exits with auth.unauthenticated if neither a profile
+nor environment credentials are available. It exposes read and chat
+tools. Chat requests may create sessions and persist messages.
 
 To register with your MCP client, add an entry pointing at this binary
 under "mcpServers":
 
     {
       "mcpServers": {
-        "weknora": {
-          "command": "weknora",
+        "octo": {
+          "command": "octo",
           "args": ["mcp", "serve"]
         }
       }
@@ -47,13 +47,13 @@ Consult your MCP client's documentation for the exact config-file location.`,
 		},
 	}
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
-		UsedFor: "run weknora as a long-lived MCP (Model Context Protocol) server over stdio for an IDE/host agent",
+		UsedFor: "run octo as a long-lived MCP (Model Context Protocol) server over stdio for an IDE/host agent",
 		Output:  "no stdout payload (JSON-RPC 2.0 protocol traffic); logs go to stderr",
 		Examples: []string{
-			"weknora mcp serve",
+			"octo mcp serve",
 		},
 		Warnings: []string{
-			"this is a long-running stdio server, not a one-shot command — register it in your MCP client (command: weknora, args: [mcp, serve])",
+			"this is a long-running stdio server, not a one-shot command — register it in your MCP client (command: octo, args: [mcp, serve])",
 			"exits with auth.unauthenticated at startup if no profile is configured",
 		},
 	})

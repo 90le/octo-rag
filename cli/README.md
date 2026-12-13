@@ -1,18 +1,18 @@
-# weknora — WeKnora CLI
+# 业问 Octo CLI
 
-A command-line interface for the WeKnora RAG knowledge-base server. Lets you
+This command-line client for the 业问 Octo knowledge-base server lets you
 authenticate, manage knowledge bases and documents, run hybrid search, and
 ask streaming RAG questions from your terminal or from an AI agent.
 
 ```bash
-$ weknora --help
-Command-line client for the WeKnora RAG server. Manage knowledge bases
-and documents, run hybrid search, chat with grounded answers, or expose
-a curated read-only MCP tool surface for AI agents.
+$ octo --help
+Manage 业问 Octo knowledge bases and documents from the command line.
+Run hybrid search, chat with grounded answers, or expose a curated set
+of read and chat tools to AI agents over MCP.
 
 Available Commands:
   agent       Manage custom agents (CRUD + status/check)
-  api         Make a raw API request to the WeKnora server
+  api         Make a raw API request to the Octo server
   auth        Manage authentication credentials and profiles
   chat        Ask a streaming RAG question against a knowledge base
   chunk       Manage document chunks (RAG retrieval debug)
@@ -24,7 +24,7 @@ Available Commands:
   help        Help about any command
   kb          Manage knowledge bases
   link        Bind the current directory to a knowledge base
-  mcp         Run weknora as a Model Context Protocol server
+  mcp         Run octo as a Model Context Protocol server
   message     Inspect and manage messages inside chat sessions
   model       Manage models (list / view / create / update / delete)
   profile     Manage CLI profiles (named connection targets)
@@ -45,97 +45,121 @@ For contributing to the CLI source, see [AGENTS.md](AGENTS.md).
 
 ### From source
 
-Requires Go 1.26+.
+Build from this repository with Go 1.26+. The Makefile uses a POSIX shell.
 
 ```bash
 git clone https://github.com/90le/octo-weknora.git
 cd octo-weknora/cli
-go build -o weknora .
-sudo mv weknora /usr/local/bin/   # or anywhere on $PATH
+make build
+./bin/octo --help
 ```
 
-### Pre-built binaries
+The build writes only to `cli/bin/`. Choose **one** executable to put on
+`PATH` or run it by its full path. Check `command -v octo` (PowerShell
+`Get-Command octo -All`) first. Leave any existing messaging client in place.
 
-Building from source is the supported install method today. Pre-built binaries,
-`go install`, and a Homebrew formula are planned to accompany a tagged release;
-until then, use the from-source build above.
+| Executable | When to use it | Skill names |
+|---|---|---|
+| `octo` | Default | `octo-shared`, `octo-rag-search` |
+| `octo-rag` | Another tool already owns `octo` | Same skills, examples use `octo-rag` |
+| `weknora` | Existing automation and MCP registrations | `weknora-shared`, `weknora-rag-search` |
+
+Without Make, run `go build -o bin/octo .` from `cli/`. On Windows use
+`go build -o bin/octo.exe .`. Choose a different name from the table for
+the alternate or legacy command. Set the MCP host's `command` to the same
+binary. Help, completions, retry arguments and installed skills follow it.
+
+### Existing profiles and automation
+
+All three names reuse `$XDG_CONFIG_HOME/weknora/config.yaml` (default
+`~/.config/weknora/config.yaml`), the existing keyring and
+`.weknora/project.yaml`. No data migration is needed. A link for another
+profile or a conflicting stateless host is rejected. Select the matching
+profile or pass `--kb` explicitly for the intended server.
+
+Use `OCTO_RAG_*` for new scripts. The CLI also accepts the corresponding
+`WEKNORA_*` settings. Keep the host, credential, profile, KB and doctor
+base URL in **one** namespace. If both are set, `octo` and `octo-rag`
+prefer `OCTO_RAG_*`, and `weknora` prefers `WEKNORA_*`. A preferred
+connection must then include a host and credential. Split connections
+fail before a request is sent. The messaging client’s `OCTO_TOKEN` is never used. See [environment variables](AGENTS.md#environment-variables).
 
 ---
 
 ## 5-minute quickstart
 
 ```bash
-# 1. Register your WeKnora server as a profile and make it active
-weknora profile add prod --host https://kb.example.com --use
+# 1. Register your Octo server as a profile and make it active
+octo profile add prod --host https://kb.example.com --use
 
 # 2. Authenticate the active profile (interactive password prompt)
-weknora auth login
+octo auth login
 
 # 2b. Or pipe an API key from stdin (for CI / AI agents)
-echo "sk-..." | weknora auth login --with-token
+echo "sk-..." | octo auth login --with-token
 
 # 3. List knowledge bases
-weknora kb list
+octo kb list
 
 # 4. Bind this directory to a knowledge base — subsequent commands auto-resolve --kb
-weknora link --kb my-knowledge-base
+octo link --kb my-knowledge-base
 
 # 5. Upload a document, then block until parsing finishes
-weknora doc upload notes.md
-weknora doc wait doc_abc                          # exit 0 completed, 1 failed, 124 --timeout, 130 ^C
-weknora doc reparse doc_abc                       # re-trigger parsing if it failed, then wait again
+octo doc upload notes.md
+octo doc wait doc_abc                          # exit 0 completed, 1 failed, 124 --timeout, 130 ^C
+octo doc reparse doc_abc                       # re-trigger parsing if it failed, then wait again
 
 # 6. Search
-weknora search chunks "what is reciprocal rank fusion?"
+octo search chunks "what is reciprocal rank fusion?"
 
-# 7. Ask the LLM (streams to terminal)
-weknora chat "summarise the design doc"
+# 7. Ask the LLM (stream events to the terminal)
+octo chat "summarise the design doc" --format ndjson
 
-# 8. Manage custom agents and run them (see `weknora agent --help` / `weknora session --help`)
-weknora model list                               # discover a model id for --model
-weknora agent list
-weknora session ask --agent ag_abc "what's our q4 retention plan?"
+# 8. Manage custom agents and run them (see `octo agent --help` / `octo session --help`)
+octo model list                               # discover a model id for --model
+octo agent list
+octo session ask --agent ag_abc "what's our q4 retention plan?"
 
 # 9. Inspect a document's chunks for RAG retrieval debug
-weknora chunk list --doc doc_xyz
+octo chunk list --doc doc_xyz
 
 # 10. Inspect messages in a session / search across sessions
-weknora message list --session sess_abc
-weknora message search "retry policy"                      # cross-session Q&A retrieval
+octo message list --session sess_abc
+octo message search "retry policy"                      # cross-session Q&A retrieval
 
 # 11. Resolve a pending tool approval (agent run blocked on approval event)
-weknora session tool-approval resolve pend_xxx -y          # approve (after user go-ahead)
-weknora session resume sess_abc --message msg_xyz # resume the blocked stream
+octo session tool-approval resolve pend_xxx -y          # approve (after user go-ahead)
+octo session resume sess_abc --message msg_xyz # resume the blocked stream
 
 # 12. Health & verification verbs
-weknora kb status kb_abc       # fast snapshot: reachable / counts / processing flag (1 HTTP)
-weknora kb check kb_abc        # deep verify: also aggregates failed_count via doc list (1+N HTTP)
-weknora agent status ag_abc    # fast: reachable / model_id
-weknora agent check ag_abc     # deep: probes every KB in the agent's scope
+octo kb status kb_abc       # fast snapshot: reachable / counts / processing flag (1 HTTP)
+octo kb check kb_abc        # deep verify: also aggregates failed_count via doc list (1+N HTTP)
+octo agent status ag_abc    # fast: reachable / model_id
+octo agent check ag_abc     # deep: probes every KB in the agent's scope
 ```
 
 ---
 
 ### Agent quick start
 
-For AI agents (any MCP-capable host) integrating WeKnora:
+For AI agents (any MCP-capable host) integrating Octo:
 
 1. Install: build from source (see [Install](#install))
 2. Authenticate. In a sandbox / CI, the **stateless** path needs no `auth login`
    and writes nothing to disk — just set two env vars:
    ```bash
-   export WEKNORA_API_KEY="sk-…"   # or WEKNORA_TOKEN for a bearer JWT
-   export WEKNORA_HOST="https://kb.example.com"
-   weknora kb list                 # already authenticated
+   export OCTO_RAG_API_KEY="sk-…"   # or OCTO_RAG_TOKEN for a bearer JWT
+   export OCTO_RAG_HOST="https://kb.example.com"
+   octo kb list                 # already authenticated
    ```
    Or, for a persisted local profile:
    ```bash
-   weknora profile add prod --host <server-url> --use
-   weknora auth login
+   octo profile add prod --host <server-url> --use
+   octo auth login
    ```
 3. Register MCP in the host's MCP config:
    ```json
-   {"mcpServers": {"weknora": {"command": "weknora", "args": ["mcp", "serve"]}}}
+   {"mcpServers": {"octo": {"command": "octo", "args": ["mcp", "serve"]}}}
    ```
 4. Read the [wire contract](AGENTS.md#wire-contract-for-ai-agents) before
    parsing `--format json` output.
@@ -143,25 +167,26 @@ For AI agents (any MCP-capable host) integrating WeKnora:
    any destructive call.
 
 **Bundled Agent Skills.** This CLI ships [Agent Skills](https://agentskills.io/specification)
-under [`skills/`](skills/) that teach an agent to drive WeKnora without trial and error:
+under [`skills/`](skills/) that teach an agent to drive Octo without trial and error:
 
-- [`weknora-shared`](skills/weknora-shared/SKILL.md) — **read first**: auth/profile
+- [`octo-shared`](skills/octo-shared/SKILL.md) — **read first**: auth/profile
   sequence, `--kb` resolution, the JSON-envelope + exit-code contract, the exit-10
   protocol, `--dry-run`, and CLI-vs-MCP selection.
-- [`weknora-rag-search`](skills/weknora-rag-search/SKILL.md) — when to use `chat`
+- [`octo-rag-search`](skills/octo-rag-search/SKILL.md) — when to use `chat`
   vs `session ask` vs `search chunks`, plus retrieval gotchas.
 
 Install them with the CLI (the skills are embedded in the binary, no checkout
 needed):
 
 ```bash
-weknora skills install                      # writes to ~/.claude/skills
-weknora skills install --dir <agent-skills-dir> --force   # other agents / overwrite
-weknora skills list --format json           # what would be installed
+octo skills list --format json
+octo skills install --dry-run              # preview local paths
+octo skills install                        # writes to ~/.claude/skills
+octo skills install --dir ./agent-skills   # choose a separate directory
 ```
 
-Existing files are left untouched without `--force`; `--dry-run` previews the
-file list. Each skill's frontmatter records the CLI version it was
+The installer skips existing files by default. Review any previous versions
+before choosing `--force`. Install one set per agent. Each skill's frontmatter records the CLI version it was
 `tested_against`; a CI parity test (`internal/skillparity`) fails if a skill
 ever references a command, flag, or MCP tool the CLI no longer has.
 
@@ -174,14 +199,14 @@ on the *active* profile (override per-invocation with the global `--profile`
 flag). Create a profile first, then authenticate it:
 
 ```bash
-weknora profile add prod    --host https://prod.example.com --use     # add + switch
-weknora auth login                                                    # authenticate active (prod)
+octo profile add prod    --host https://prod.example.com --use     # add + switch
+octo auth login                                                    # authenticate active (prod)
 
-weknora profile add staging --host https://staging.example.com        # add (stays inactive)
-echo "sk-..." | weknora --profile staging auth login --with-token     # authenticate staging
+octo profile add staging --host https://staging.example.com        # add (stays inactive)
+echo "sk-..." | octo --profile staging auth login --with-token     # authenticate staging
 
-weknora auth list
-weknora profile use prod                                              # switch back
+octo auth list
+octo profile use prod                                              # switch back
 ```
 
 Credentials are persisted to your OS keyring (Keychain on macOS, libsecret on
@@ -192,9 +217,9 @@ under `$XDG_CONFIG_HOME/weknora/secrets/`. The active profile lives in
 To remove a profile's stored credentials:
 
 ```bash
-weknora auth logout                       # active profile
-weknora --profile staging auth logout     # specific profile
-weknora auth logout --all
+octo auth logout                       # active profile
+octo --profile staging auth logout     # specific profile
+octo auth logout --all
 ```
 
 ---
@@ -203,7 +228,7 @@ weknora auth logout --all
 
 Designed to be AI-agent-first. Stable across minor releases; breaking
 changes announced in the changelog and the corresponding
-`weknora --version` bump. This section is the human overview; the complete,
+`octo --version` bump. This section is the human overview; the complete,
 authoritative contract (envelope field stability, error taxonomy, streaming,
 confirmation and dry-run protocols) lives in **[AGENTS.md](AGENTS.md)**.
 
@@ -222,16 +247,16 @@ symmetric envelope `{ok, data, meta?}` — `data` is an array for `list` /
 against the whole envelope, so reach into list items with `.data[]`:
 
 ```bash
-weknora kb list --format json                              # {"ok":true,"data":[{"id":"kb_x",…}],"meta":{"count":1,…}}
-weknora kb view kb_x --format json                         # {"ok":true,"data":{"id":"kb_x","name":"Eng",…}}
-weknora kb list --format json --jq '.data[] | {id, name}'  # project listed fields out of each item
-weknora kb list --format json --jq '.data[].id'            # ids only
-weknora kb list --format json --jq '.meta.count'           # number returned
+octo kb list --format json                              # {"ok":true,"data":[{"id":"kb_x",…}],"meta":{"count":1,…}}
+octo kb view kb_x --format json                         # {"ok":true,"data":{"id":"kb_x","name":"Eng",…}}
+octo kb list --format json --jq '.data[] | {id, name}'  # project listed fields out of each item
+octo kb list --format json --jq '.data[].id'            # ids only
+octo kb list --format json --jq '.meta.count'           # number returned
 ```
 
 `--format ndjson` is also accepted for streaming list commands; each
 element is emitted as its own JSON line. `--format json` is the default
-regardless of TTY — running `weknora kb list | jq` works without an
+regardless of TTY — running `octo kb list | jq` works without an
 explicit flag. Use `--format text` for human-readable output.
 
 ### Errors
@@ -248,7 +273,7 @@ Example:
 
 ```
 auth.unauthenticated: fetch current user: HTTP error 401: ...
-hint: run `weknora auth login`
+hint: run `octo auth login`
 ```
 
 Under `--format json` the same failure is the typed error envelope on stderr
@@ -262,7 +287,7 @@ taxonomy.
 |---|---|---|
 | `0`   | success                                                | continue |
 | `1`   | typed `local.*` / `operation.failed` / unclassified    | read stderr, decide retry/abort |
-| `2`   | flag / argument validation error                       | re-check `weknora <cmd> --help` |
+| `2`   | flag / argument validation error                       | re-check `octo <cmd> --help` |
 | `3`   | `auth.*` (token missing / expired / forbidden)         | re-auth, then retry |
 | `4`   | `resource.not_found`                                   | verify the resource id |
 | `5`   | `input.*` (other than `confirmation_required`)         | adjust args, retry |
@@ -272,7 +297,7 @@ taxonomy.
 | `124` | `operation.timeout` (e.g. `doc wait --timeout` reached) | raise `--timeout` or check the underlying job |
 | `130` | cancelled by signal — typed `operation.cancelled` errors exit 1; `main.go` promotes the process exit to 130 when the root context was signal-cancelled (SIGINT / SIGTERM) | stop, do not retry |
 
-Run `weknora exit-codes` for the machine-readable matrix (JSON); `weknora help exit-codes` for the human-readable table.
+Run `octo exit-codes` for the machine-readable matrix (JSON); `octo help exit-codes` for the human-readable table.
 
 **Exit 10** is the wire-level signal for "destructive write needs
 explicit confirmation". Pass `-y/--yes` on `kb delete` /
@@ -290,10 +315,10 @@ is the guard against unintended writes.
   the unmodified raw stream.
 - `--format json` composes with the global `--profile <name>` for
   single-shot profile overrides without disk writes.
-- `weknora mcp serve` exposes a curated read-only tool surface over
+- `octo mcp serve` exposes a curated read-only tool surface over
   stdio MCP for any MCP-compatible client.
-- `weknora schema` enumerates every command with its `used_for`, and
-  `weknora schema <cmd path>` (e.g. `weknora schema doc update`) prints that
+- `octo schema` enumerates every command with its `used_for`, and
+  `octo schema <cmd path>` (e.g. `octo schema doc update`) prints that
   command's full contract — `used_for`, `required_flags`, `examples`,
   `output`, `warnings`, `risk`, and local `flags` — as the standard envelope,
   so an agent can discover the surface without scraping `--help` prose.
@@ -302,27 +327,27 @@ is the guard against unintended writes.
 
 ## Advanced operations not exposed as flags
 
-WeKnora CLI exposes top use cases as polished commands; deep
+Octo CLI exposes top use cases as polished commands; deep
 configuration goes through the raw HTTP passthrough. CLI flag coverage
 targets common workflows, not 1:1 API parity. Examples of deep
-operations that intentionally go through `weknora api`:
+operations that intentionally go through `octo api`:
 
 - **Tuning a KB's nested config** — chunking strategy, summary model,
   multimodal extraction defaults, FAQ thresholds, VLM model. Use
-  `weknora api PUT /api/v1/knowledge-bases/<id> --input -` with a JSON
+  `octo api PUT /api/v1/knowledge-bases/<id> --input -` with a JSON
   body matching the server's `UpdateKnowledgeBaseRequest`. (Note: the
   storage provider is set once at create time via
   `kb create --storage-provider <name>` and is not updatable.)
 - **Per-request `chat` parameters** — multi-KB scope, summary model
-  override, image attachments, web search toggle. Use `weknora api POST
+  override, image attachments, web search toggle. Use `octo api POST
   /api/v1/knowledge-chat/<session-id> --input -`.
 - **Per-request `session ask --agent` overrides** — same shape via
-  `weknora api POST /api/v1/agent-chat/<session-id> --input -`.
+  `octo api POST /api/v1/agent-chat/<session-id> --input -`.
 - **Operations without a CLI verb** — register / change-password /
   OIDC flows, organization / sharing endpoints, tenant management.
 
-`weknora api --help` documents the raw passthrough. Run
-`weknora doctor` first to verify auth and base URL.
+`octo api --help` documents the raw passthrough. Run
+`octo doctor` first to verify auth and base URL.
 
 ---
 
@@ -332,7 +357,7 @@ Add `--dry-run` to any mutation command to preview the would-be action without e
 
 ```bash
 # Preview a kb create without actually creating
-weknora kb create --name "test-kb" --description "for review" --dry-run
+octo kb create --name "test-kb" --description "for review" --dry-run
 
 # Output (single line; pretty-printed here for readability):
 # {
@@ -353,32 +378,32 @@ dry-run is **offline**: no network calls, no file IO, no credential touches. Wor
 For destructive commands, dry-run does NOT trigger the exit-10 confirmation flow:
 
 ```bash
-weknora kb delete kb_xxxx --dry-run   # exit 0, no prompt
-weknora kb delete kb_xxxx             # exit 10, prompts for -y
+octo kb delete kb_xxxx --dry-run   # exit 0, no prompt
+octo kb delete kb_xxxx             # exit 10, prompts for -y
 ```
 
 For the `api` command, dry-run requires explicit write method (POST/PUT/PATCH/DELETE); GET returns FlagError:
 
 ```bash
-echo '{"name":"foo"}' | weknora api -X POST /api/v1/knowledge-bases --input - --dry-run   # OK
-weknora api /api/v1/knowledge-bases --dry-run                                              # exit 2: requires explicit -X
+echo '{"name":"foo"}' | octo api -X POST /api/v1/knowledge-bases --input - --dry-run   # OK
+octo api /api/v1/knowledge-bases --dry-run                                              # exit 2: requires explicit -X
 ```
 
 ---
 
 ## Resuming streams
 
-The `weknora session resume` command resumes an SSE event stream for an existing assistant message. Useful for network-blip recovery or polling long-running agent invocations:
+The `octo session resume` command resumes an SSE event stream for an existing assistant message. Useful for network-blip recovery or polling long-running agent invocations:
 
 ```bash
 # Original streaming call captures session_id + message_id from init event:
-weknora session ask "..." --agent ag_xxxx --format ndjson | tee /tmp/stream.ndjson
+octo session ask "..." --agent ag_xxxx --format ndjson | tee /tmp/stream.ndjson
 # {"type":"init","session_id":"sess_abc","message_id":"msg_xyz"}
 # ... events flow ...
 # [network blip]
 
 # Resume the same stream:
-weknora session resume sess_abc --message msg_xyz
+octo session resume sess_abc --message msg_xyz
 # Server REPLAYS all stored events from the start, then tails new ones.
 # Agent must dedupe (by message_id or event hash) to avoid double-processing.
 ```
@@ -390,10 +415,10 @@ An agent run may pause the stream on a tool-approval event until a human approve
 ```bash
 # 1. Stream pauses with a tool-approval event carrying a pending_id.
 # 2. Surface the pending tool call to the user; get explicit go-ahead.
-weknora session tool-approval resolve pend_xxx -y                      # approve
-# weknora session tool-approval resolve pend_xxx --reject --reason "..." -y  # reject
+octo session tool-approval resolve pend_xxx -y                      # approve
+# octo session tool-approval resolve pend_xxx --reject --reason "..." -y  # reject
 # 3. Resume the stream — server replays + tails from where the run was blocked.
-weknora session resume sess_abc --message msg_xyz
+octo session resume sess_abc --message msg_xyz
 ```
 
 Pass `--modified-args '{"key":"value"}'` to replace tool arguments on approve (must be a non-empty JSON object). Never auto-pass `-y` — the approval is the exit-10 human-in-the-loop gate.
@@ -406,7 +431,7 @@ See `cli/AGENTS.md` "Stream recovery" section for the full agent contract.
 
 ## Health check
 
-Run `weknora doctor` for a 4-status diagnostic (OK / warn / fail /
+Run `octo doctor` for a 4-status diagnostic (OK / warn / fail /
 skip) covering base URL reachability, authentication, server-CLI
 version skew, and credential storage backend. Add `--format json` for
 machine-readable output, `--offline` to skip network checks.
@@ -416,12 +441,12 @@ a fast vs deep choice:
 
 | Verb | Cost | Use |
 |---|---|---|
-| `weknora kb status <kb-id>`     | 1 HTTP    | live counts / processing flag |
-| `weknora kb check <kb-id>`      | 1+N HTTP  | adds `failed_count` via doc-list page-walk |
-| `weknora agent status <agent-id>` | 1 HTTP  | reachable / model_id |
-| `weknora agent check <agent-id>`  | 1+N HTTP | also probes every KB in the agent's scope |
+| `octo kb status <kb-id>`     | 1 HTTP    | live counts / processing flag |
+| `octo kb check <kb-id>`      | 1+N HTTP  | adds `failed_count` via doc-list page-walk |
+| `octo agent status <agent-id>` | 1 HTTP  | reachable / model_id |
+| `octo agent check <agent-id>`  | 1+N HTTP | also probes every KB in the agent's scope |
 
-`weknora doc wait <doc-id> [<doc-id>...]` blocks until each document
+`octo doc wait <doc-id> [<doc-id>...]` blocks until each document
 reaches a terminal `parse_status` (completed or failed). Exit codes:
 0 (all completed), 1 (any failed), 124 (`--timeout` reached), 130
 (Ctrl-C / SIGTERM). Multi-target is polled concurrently (max 5 in
@@ -435,15 +460,14 @@ flight; pipe through `xargs -P` for more).
 # Run unit + contract tests
 go test ./...
 
-# Run the real-server e2e suite (requires WEKNORA_E2E_HOST + token env vars)
+# Run only on an authorized test server (WEKNORA_E2E_HOST + WEKNORA_E2E_TOKEN)
 go test -tags acceptance_e2e ./acceptance/e2e/...
 
 # Static analysis
 go vet ./...
 ```
 
-CI (`.github/workflows/cli.yml`) runs build + unit + contract tests on Linux /
-macOS / Windows × Go 1.26, path-filtered to changes under `cli/`.
+CI (`.github/workflows/cli.yml`) builds and tests the CLI with Go 1.26 on Linux and Windows. Linux also checks all three executable names and bundled skills.
 
 ---
 

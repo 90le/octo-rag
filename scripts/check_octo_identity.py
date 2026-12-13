@@ -111,7 +111,21 @@ class Rule:
         self.value = value
 
 
+def cli_rules():
+    """Keep CLI names and agent entry points aligned with the shared command tree."""
+    yield Rule("identity", "业问 CLI 与兼容命令", "cli/internal/identity/identity.go", "contains",
+               ['Primary = "octo"', 'Alternate = "octo-rag"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
+    yield Rule("identity", "业问 CLI 命令入口", "cli/cmd/root.go", "contains",
+               ["identity.Command()", "业问 Octo CLI", "octo kb list"])
+    yield Rule("identity", "业问 CLI 构建产物", "cli/Makefile", "contains",
+               ["octo$(GOEXE)", "octo-rag$(GOEXE)", "weknora$(GOEXE)"])
+    for name in ("octo-shared", "octo-rag-search"):
+        yield Rule("identity", f"CLI 技能 {name}", f"cli/skills/{name}/SKILL.md",
+                   "contains", [f"name: {name}", "`octo`"])
+
+
 def rules():
+    yield from cli_rules()
     yield Rule(
         "fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains",
         ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'],
@@ -172,6 +186,7 @@ def rules():
             "WEKNORA_SANDBOX_USER_ALLOCATION=${WEKNORA_SANDBOX_USER_ALLOCATION:-disabled}",
         ],
     )
+    yield from developer_brand_rules()
     quota = ".github/workflows/pr-rate-limit.yml"
     yield Rule("fork", "贡献频率规则只做本地模拟测试", quota, "contains", [
         "  pull_request:", "  contents: read", "persist-credentials: false",
@@ -179,6 +194,12 @@ def rules():
     ])
     yield Rule("fork", "贡献频率工作流禁止特权触发与写权限", quota, "excludes", [
         "pull_request_target", "write", "github-script",
+    ])
+    yield Rule("fork", "产品文案检查随身份守卫运行", ".github/workflows/octo-identity.yml", "contains", [
+        "python3 scripts/octo_brand.py", "python3 scripts/test_octo_brand.py",
+    ])
+    yield Rule("fork", "本地提交按暂存范围检查文案", "scripts/git-hooks/common.sh", "contains", [
+        "scripts/octo_brand.py", "octo.normalizeBrand", "brand_args=(--staged)",
     ])
     for workflow, jobs in GUARDED_JOBS.items():
         for job in jobs:
@@ -196,6 +217,7 @@ def rules():
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
     for anchor in MIGRATION_ANCHORS:
         yield Rule("fork", f"Octo 迁移起点 {anchor}", anchor, "exists", None)
+    yield from mcp_rules()
     yield from dsh_rules()
 
 
@@ -210,6 +232,21 @@ def dsh_rules():
     yield Rule("identity", "业问 DSH 工具与兼容配置", f"{plugin}/src/config.ts", "contains", [
         "'OCTO_DSH_'", "'WEKNORA_'", "'octo'", "'weknora'",
     ])
+
+
+def mcp_rules():
+    """Both launcher generations must survive future upstream ports."""
+    yield Rule("identity", "独立 MCP 服务品牌", "mcp-server/octo_mcp_config.py", "contains",
+               ["业问 Octo MCP Server · 秒针", '"OCTO_MCP_"', '"WEKNORA_"'])
+    yield Rule("identity", "独立 MCP 服务主入口和兼容入口", "mcp-server/pyproject.toml", "contains",
+               ['name = "octo-mcp-server"', 'octo-mcp-server = "main:sync_main"',
+                'weknora-mcp-server = "main:sync_main"', 'weknora-server = "run_server:main"'])
+    yield Rule("identity", "独立 MCP 协议名称与 Python 兼容入口", "mcp-server/weknora_mcp_server.py", "contains",
+               ['MCPServer("octo-mcp-server", version=VERSION)', 'WeKnoraClient = OctoClient'])
+    yield Rule("identity", "独立 MCP 服务镜像入口", "mcp-server/Dockerfile", "contains",
+               ['CMD ["octo-mcp-server"'])
+    yield Rule("identity", "独立 MCP 服务文档", "mcp-server/README.md", "contains",
+               ["业问 Octo", "octo-mcp-server", "OCTO_MCP_BASE_URL", "OCTO_MCP_API_KEY"])
 
 
 def read_text(path: Path):
@@ -252,6 +289,23 @@ def job_if(path: Path, job):
             expression = " ".join(folded)
         return expression
     return None
+
+
+def developer_brand_rules():
+    """Keep local Octo development distinct from the upstream Compose stack."""
+    for path, anchors in {
+        "scripts/dev.sh": ["docker-compose.dev.yml", "cp .env.example .env", "上游镜像名"],
+        "scripts/quick-dev.sh": ["./scripts/dev.sh start", "./scripts/dev.sh app", "./scripts/dev.sh frontend"],
+        "scripts/check-env.sh": ["./scripts/dev.sh start"],
+        "scripts/build-anydoc-lib.sh": ["go build -tags anydoc ./cmd/server"],
+        "scripts/start_all.sh": ["上游镜像", "./scripts/dev.sh start", "docs/ops/deploy.md"],
+        "scripts/build_images.sh": ["local/octo-weknora-*", "docs/ops/deploy.md"],
+        ".env.example": ["./scripts/dev.sh start", "./scripts/dev.sh app", "./scripts/dev.sh frontend"],
+    }.items():
+        yield Rule("identity", f"业问开发入口 {path}", path, "contains", ["业问 Octo", *anchors])
+    yield Rule("fork", "开发诊断不回显配置值", "scripts/check-env.sh", "excludes", [
+        'log_success "$var_name = $var_value"',
+    ])
 
 
 def directory_has_file(path: Path):

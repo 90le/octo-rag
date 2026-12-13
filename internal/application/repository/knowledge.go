@@ -855,6 +855,36 @@ func (r *knowledgeRepository) CountKnowledgeByKnowledgeBaseID(
 	return count, err
 }
 
+// CountAllKnowledgeByKnowledgeBaseID counts every non-soft-deleted row,
+// including deleting entries whose external index cleanup may have failed.
+func (r *knowledgeRepository) CountAllKnowledgeByKnowledgeBaseID(
+	ctx context.Context, tenantID uint64, kbID string,
+) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
+		Count(&count).Error
+	return count, err
+}
+
+// ListKnowledgeIDsForCleanup uses a stable cursor because previous pages may
+// already have been deleted. Match CountAllKnowledgeByKnowledgeBaseID's scope.
+func (r *knowledgeRepository) ListKnowledgeIDsForCleanup(
+	ctx context.Context, tenantID uint64, kbID, afterID string, limit int,
+) ([]string, error) {
+	if limit <= 0 {
+		return nil, errors.New("cleanup page size must be positive")
+	}
+	query := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID)
+	if afterID != "" {
+		query = query.Where("id > ?", afterID)
+	}
+	var ids []string
+	err := query.Order("id ASC").Limit(limit).Pluck("id", &ids).Error
+	return ids, err
+}
+
 // CountKnowledgeByStatus counts the number of knowledge items with the specified parse status
 func (r *knowledgeRepository) CountKnowledgeByStatus(
 	ctx context.Context,

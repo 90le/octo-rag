@@ -15054,9 +15054,87 @@
                 ]
             }
         },
+        "/messages/chat-history-index/clear": {
+            "post": {
+                "description": "暂停当前空间所有成员的消息索引，清空索引知识、分块和向量，保留原始会话和消息。此操作不可撤销。清理中断时请刷新统计后重新确认。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "消息"
+                ],
+                "summary": "清空当前空间的历史消息索引",
+                "parameters": [
+                    {
+                        "description": "必须同时确认当前空间 ID 和统计接口返回的消息索引 ID",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ClearChatHistoryIndexRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ChatHistoryKBStats"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "确认参数不完整或格式错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "409": {
+                        "description": "空间或索引已变更，或清理未完成，请刷新后重试",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "500": {
+                        "description": "清理未完成，查看当前状态后可重试",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/messages/chat-history-stats": {
             "get": {
-                "description": "获取聊天历史知识库的统计信息（已索引消息数、知识库大小等）",
+                "description": "获取当前空间的消息索引配置和保留条目数，包含已暂停或尚未清理完的索引。",
                 "consumes": [
                     "application/json"
                 ],
@@ -39565,6 +39643,21 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "internal_handler.ClearChatHistoryIndexRequest": {
+            "type": "object",
+            "required": [
+                "expected_knowledge_base_id",
+                "expected_tenant_id"
+            ],
+            "properties": {
+                "expected_knowledge_base_id": {
+                    "type": "string"
+                },
+                "expected_tenant_id": {
+                    "type": "integer"
                 }
             }
         },

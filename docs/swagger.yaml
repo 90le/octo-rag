@@ -11267,6 +11267,16 @@ definitions:
     required:
     - ids
     type: object
+  internal_handler.ClearChatHistoryIndexRequest:
+    properties:
+      expected_knowledge_base_id:
+        type: string
+      expected_tenant_id:
+        type: integer
+    required:
+    - expected_knowledge_base_id
+    - expected_tenant_id
+    type: object
   internal_handler.ClearResponse:
     properties:
       removed:
@@ -25091,11 +25101,57 @@ paths:
         risk: read
       x-agent-hint: The latest messages of one of the user's conversations, oldest
         first. For earlier ones, pass the created_at of the first message as before_time.
+  /messages/chat-history-index/clear:
+    post:
+      consumes:
+      - application/json
+      description: 暂停当前空间所有成员的消息索引，清空索引知识、分块和向量，保留原始会话和消息。此操作不可撤销。清理中断时请刷新统计后重新确认。
+      parameters:
+      - description: 必须同时确认当前空间 ID 和统计接口返回的消息索引 ID
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.ClearChatHistoryIndexRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ChatHistoryKBStats'
+              type: object
+        "400":
+          description: 确认参数不完整或格式错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要空间管理权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 空间或索引已变更，或清理未完成，请刷新后重试
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 清理未完成，查看当前状态后可重试
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 清空当前空间的历史消息索引
+      tags:
+      - 消息
   /messages/chat-history-stats:
     get:
       consumes:
       - application/json
-      description: 获取聊天历史知识库的统计信息（已索引消息数、知识库大小等）
+      description: 获取当前空间的消息索引配置和保留条目数，包含已暂停或尚未清理完的索引。
       produces:
       - application/json
       responses:

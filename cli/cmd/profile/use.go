@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/config"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 )
 
@@ -14,7 +15,7 @@ import (
 // `profile use`.
 var profileUseFields = []string{"current_profile", "previous_profile"}
 
-// NewCmdUse builds the `weknora profile use <name>` command.
+// NewCmdUse builds the `octo profile use <name>` command.
 func NewCmdUse(f *cmdutil.Factory) *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
@@ -23,15 +24,15 @@ func NewCmdUse(f *cmdutil.Factory) *cobra.Command {
 		Long: `Switches the default profile written in config.yaml. Names are case-sensitive.
 
 The active profile is what every subsequent command uses for auth + host. The
-global --profile flag (e.g. weknora --profile staging kb list) overrides for
+global --profile flag (e.g. octo --profile staging kb list) overrides for
 one command without writing to disk.
 
 AI agents: Do NOT switch the active profile unless the user explicitly asked
 you to. Profile selection is a user preference; one-shot overrides should use
 the global --profile flag instead, which writes nothing to disk.`,
-		Example: `  weknora profile use staging               # persist switch
-  weknora --profile staging kb list         # one-shot override (no disk write)
-  weknora profile use staging --format json        # {current_profile, previous_profile}`,
+		Example: `  octo profile use staging               # persist switch
+  octo --profile staging kb list         # one-shot override (no disk write)
+  octo profile use staging --format json        # {current_profile, previous_profile}`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -53,7 +54,7 @@ the global --profile flag instead, which writes nothing to disk.`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "switch the default profile for subsequent commands (persists to config)",
 		RequiredFlags: []string{"<name> (positional)"},
-		Examples:      []string{"weknora profile use staging"},
+		Examples:      []string{"octo profile use staging"},
 		Output:        "envelope.data confirms the now-active profile",
 	})
 	return cmd
@@ -94,7 +95,7 @@ func notFoundError(name string, cfg *config.Config) error {
 		return &cmdutil.Error{
 			Code:    cmdutil.CodeLocalProfileNotFound,
 			Message: fmt.Sprintf("profile not found: %s", name),
-			Hint:    "no profiles registered - run `weknora auth login` first",
+			Hint:    identity.Text("no profiles registered - run `octo auth login` first"),
 		}
 	}
 	keys := profileKeys(cfg.Profiles)

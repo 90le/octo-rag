@@ -11,6 +11,12 @@
 5. **按需上线。** 仅在确认本次上线范围和授权后，按 [上线流程](../ops/release-procedure.md) 做，在 [发布记录](../ops/releases.md) 记一条；没验收完的登记到 [验收台账](../ops/acceptance.md)。
 6. **交接。** 在对话里报告做了什么、验证了什么、没验证什么。临时文件只留在 `.scratch/`。
 
+### 本地启动
+
+首次开发时在仓库根目录复制 `.env.example` 为 `.env`，保留已有的本机配置。运行 `./scripts/check-env.sh` 做基础检查，再用 `./scripts/dev.sh start` 启动依赖。后端和前端分别在独立终端运行 `./scripts/dev.sh app` 和 `./scripts/dev.sh frontend`。开发依赖中的 DocReader 和沙箱沿用上游镜像名，测试本地改动前请确认镜像来自当前源码。
+
+`./scripts/start_all.sh` 和根目录 Compose 使用上游镜像。Octo 的交付镜像和运行配置见[构建与部署](../ops/deploy.md)。
+
 ## 1. 分支
 
 - 从最新 `origin/main` 切出。
@@ -42,7 +48,9 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - 前端：`npm run type-check`、`npm test`、`npm run build`。
 - 行宽建议控制在 120 列以内（tab=4）。确实拆不开的行（JSON schema tag、原始 prompt 字面量、多行 SQL fixture）可用 `//nolint:lll // 原因`，仓库已有此惯例。
 - 多副本运行时改动要覆盖 Redis 通知重连、重复任务与关闭顺序，并确认 Lite 的并发上限与延迟任务取消行为。PostgreSQL 连接模式见[部署契约](../ops/deploy.md)。
-- Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对暂存 Go 文件执行 `gofmt -w` 并重新暂存、做空白/文档/身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
+- Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对完整暂存的 Go 文件运行 `gofmt -w` 并重新暂存，对部分暂存的 Go 文件只检查暂存内容，并做空白、文案、文档和身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
+- 产品文案沿用业问 Octo 和秒针。常规自检和 PR 均检查新增文案。核对受影响的文件和行号后，用 `python3 scripts/octo_brand.py --base origin/main --write` 自动处理新增行，再审阅差异，特别留意示例、翻译、第三方名称与旧版入口。只读全仓盘点用 `python3 scripts/octo_brand.py --all`。
+- 已安装项目钩子时，可运行 `git config --local octo.normalizeBrand true` 打开提交时自动规范化。仅重新暂存本次完整暂存的命中文件。遇到需要替换的部分暂存文件会停止，先分开处理草稿。关闭用 `git config --local --unset octo.normalizeBrand`。未安装钩子时可以手动运行 `python3 scripts/octo_brand.py --staged` 预览，加 `--write` 后应用。
 - 上游更新先固定两端提交号，按[差距复核](upstream.md#7-进度在哪里查)将引用证据和实际功能验收分开。涉及多个模块时运行 `scripts/upstream_gap.py --strict-paths --json` 检查未覆盖路径。
 - `python3 scripts/ai_context.py --impact` 合并分析当前分支已提交、暂存、工作区和未跟踪文件。补交修复也能看到整份 PR 的验证范围。基线不可用时先更新远端引用，或通过 `--base` 指定已核实的提交。
 - 文档和身份：`python3 scripts/check_docs.py`、`python3 scripts/check_octo_identity.py`。装了 Git 钩子后，提交时会自动运行这两个检查（读取工作区）。
@@ -63,7 +71,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - 检查项（`main` 受保护：改动只能经 PR 进入，`Docs check` 和 `Octo identity guard` 是必需检查；其余检查要通过才合并，因路径过滤而没有触发的检查除外）：
   - **Format, vet, test, and build**：许可证打包脚本、gofmt、model-catalog 校验、Git 钩子测试、`go vet` / `go test`（含 desktop tag 测试）、`go build ./cmd/server`
   - App 使用一次性 PostgreSQL、Redis 和 SQLite FTS5 验证集成路径。调度与同步测试库使用 `weknora_test_` 前缀。桌面构建与沙箱跨平台编译、并发包竞态检测和 Lite 本地进程冒烟测试均由 CI 运行。
-  - CLI 与客户端的改动都会触发 CLI 工作流。预提交钩子检查各 Go 模块的格式，推送前钩子会校验客户端和 CLI，保留仓库身份与文档守卫。
+  - CLI 与客户端的改动都会触发 CLI 工作流。在 `cli` 子目录运行 `make build`，测试 `octo`、`octo-rag` 和旧命令的版本、结构化示例与技能安装。预提交钩子检查各 Go 模块的格式，推送前钩子会校验客户端和 CLI，保留仓库身份与文档守卫。
   - **Test, type-check, and build**、**Docker multi-stage image**：前端 npm ci / test / type-check / build 与前端多阶段 Docker 镜像（两个独立作业）
   - **detect lint modules**、**golangci-lint (.)**、**golangci-lint (cli)**、**golangci-lint (client)** 按改动范围检查主模块、`cli/` 和 `client/` 模块。`.golangci.yml` 未设 `linters.default: none`，因此会同时运行 golangci-lint v2 默认标准 linter（`errcheck`、`ineffassign`、`staticcheck`、`unused`）以及 `lll`（CI 上限 400 列）、`govet`、`revive`，formatter 为 `gofmt` + `gofumpt`
   - **Octo draft visibility guard**、**Octo IM adapter**、**Octo scope isolation**：Octo 专用守卫作业（draft visibility、IM adapter、scope isolation，按对应路径触发）

@@ -33,13 +33,13 @@
 | 新增或修改数据库迁移 | `octo-migration` | `ai_context.py --migrations`、[构建与部署](docs/ops/deploy.md) |
 | PR 审查与安全审计 | `octo-review` | [架构](docs/product/architecture.md)、[开发流程](docs/workflow/development.md) |
 | 产品边界 / 界面 / 渠道 / 沙箱 | `octo-dev` | [配置指南](docs/product/configuration.md)、[知识运营工作台](docs/product/knowledge-ops.md)、[数据源](docs/product/datasources.md)、[IM 沙箱](docs/product/im-sandbox.md) |
-| 上游差距复核或移植提交（`scripts/upstream_gap.py --audit`） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
+| 上游差距复核与冲突预演（`scripts/upstream_gap.py --audit`、`scripts/upstream_touch.py --preview`） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
 | 生产上线 / 回滚 | `octo-release` / `octo-rollback` | [上线流程](docs/ops/release-procedure.md)、[回滚流程](docs/ops/rollback.md)、[运维手册](docs/ops/runbook.md) |
 | 首次接手 / 换环境部署 | — | [上手指南](docs/workflow/onboarding.md)、[构建与部署](docs/ops/deploy.md) |
 
 ## 4. 子模块指导（改对应目录前必读）
 
-- [cli/AGENTS.md](cli/AGENTS.md)：`weknora` CLI JSON/NDJSON 协议、exit-10 破坏性写确认门禁与 MCP 只读工具面。
+- [cli/AGENTS.md](cli/AGENTS.md)：`octo` CLI（同名冲突时用 `octo-rag`，旧入口 `weknora` 保留）JSON/NDJSON 协议、exit-10 破坏性写确认门禁与 MCP 只读工具面。
 - [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、6 语言身份与界面标签字面守卫。
 - [docreader/AGENTS.md](docreader/AGENTS.md)：Python 3.13 / `uv` 锁定、非 root (`uid 10001`) 与 seccomp 转换隔离、压缩包限额、镜像重建与 gRPC 就绪检查。
 - [internal/im/octo/AGENTS.md](internal/im/octo/AGENTS.md)：Wukong WebSocket、收件幂等账本、7 个专用业务工具、IM 沙箱锁屏障与聚焦测试。
@@ -56,7 +56,7 @@
 6. **不要在现行文档里把 `docs/history/` 当作现状或操作出处**：`scripts/check_docs.py` 会直接拦截。
 7. **不要 `git merge upstream/main`、不要把 `down.sql` 当生产回滚、不要执行 `docker compose down -v`**。
 8. **不要跳过上线/回滚后清理**：在部署机跑 `deploy/octo/release-clean.sh --config <环境配置文件>`，必须先不带 `--apply` 核对清单再 `--apply`（见 [上线流程](docs/ops/release-procedure.md#清理)）。
-9. **不要忘记同步身份清单**：产品名、标志、文案或 fork 专属配置有意改动时，必须在同一提交同步更新 `scripts/check_octo_identity.py`。
+9. **统一产品入口。** 移植或新增文案先运行 `python3 scripts/octo_brand.py --base origin/main`，核对范围后加 `--write` 规范为业问 Octo 与秒针，再检查差异。保护协议、旧命令兼容、模块路径、第三方专名与署名。产品名、标志、文案或 fork 专属配置有意改动时，在同一提交同步更新 `scripts/check_octo_identity.py`。
 
 ## 扩展与取舍
 

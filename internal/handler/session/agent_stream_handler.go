@@ -157,27 +157,37 @@ func NewAgentStreamHandler(
 // Subscribe subscribes to all agent streaming events on the dedicated EventBus
 // No SessionID filtering needed since we have a dedicated EventBus per request
 func (h *AgentStreamHandler) Subscribe() {
-	// Subscribe to all agent streaming events on the dedicated EventBus
+	h.subscribeCommon(h.eventBus)
 	h.eventBus.On(event.EventAgentThought, h.handleThought)
-	h.eventBus.On(event.EventAgentProgress, h.handleProgress)
-	h.eventBus.On(event.EventAgentToolCall, h.handleToolCall)
-	h.eventBus.On(event.EventAgentToolResult, h.handleToolResult)
-	h.eventBus.On(event.EventAgentCommandOutput, h.handleCommandOutput)
-	h.eventBus.On(event.EventAgentReferences, h.handleReferences)
-	h.eventBus.On(event.EventMemoryRecalled, h.handleMemoryRecalled)
-	h.eventBus.On(event.EventContextCompacted, h.handleContextCompacted)
-	h.eventBus.On(event.EventUserMessageInjected, h.handleUserMessageInjected)
 	h.eventBus.On(event.EventAgentFinalAnswer, h.handleFinalAnswer)
-	h.eventBus.On(event.EventAgentReflection, h.handleReflection)
 	h.eventBus.On(event.EventError, h.handleError)
-	h.eventBus.On(event.EventSessionTitle, h.handleSessionTitle)
-	h.eventBus.On(event.EventAgentComplete, h.handleComplete)
-	h.eventBus.On(event.EventToolApprovalRequired, h.handleToolApprovalRequired)
-	h.eventBus.On(event.EventToolApprovalResolved, h.handleToolApprovalResolved)
-	h.eventBus.On(event.EventMCPOAuthRequired, h.handleMCPOAuthRequired)
-	h.eventBus.On(event.EventMCPOAuthResolved, h.handleMCPOAuthResolved)
-	h.eventBus.On(event.EventAgentPromptRequired, h.handleAgentPromptEvent)
-	h.eventBus.On(event.EventAgentPromptResolved, h.handleAgentPromptEvent)
+}
+
+type streamSubscriber interface {
+	On(event.EventType, event.EventHandler)
+}
+
+// Quick answers gate thought, answer and error delivery together. Agent mode
+// keeps its existing multi-round subscribers for those events.
+func (h *AgentStreamHandler) subscribeCommon(bus streamSubscriber) {
+	// Subscribe to all agent streaming events on the dedicated EventBus
+	bus.On(event.EventAgentProgress, h.handleProgress)
+	bus.On(event.EventAgentToolCall, h.handleToolCall)
+	bus.On(event.EventAgentToolResult, h.handleToolResult)
+	bus.On(event.EventAgentCommandOutput, h.handleCommandOutput)
+	bus.On(event.EventAgentReferences, h.handleReferences)
+	bus.On(event.EventMemoryRecalled, h.handleMemoryRecalled)
+	bus.On(event.EventContextCompacted, h.handleContextCompacted)
+	bus.On(event.EventUserMessageInjected, h.handleUserMessageInjected)
+	bus.On(event.EventAgentReflection, h.handleReflection)
+	bus.On(event.EventSessionTitle, h.handleSessionTitle)
+	bus.On(event.EventAgentComplete, h.handleComplete)
+	bus.On(event.EventToolApprovalRequired, h.handleToolApprovalRequired)
+	bus.On(event.EventToolApprovalResolved, h.handleToolApprovalResolved)
+	bus.On(event.EventMCPOAuthRequired, h.handleMCPOAuthRequired)
+	bus.On(event.EventMCPOAuthResolved, h.handleMCPOAuthResolved)
+	bus.On(event.EventAgentPromptRequired, h.handleAgentPromptEvent)
+	bus.On(event.EventAgentPromptResolved, h.handleAgentPromptEvent)
 }
 
 // handleAgentPromptEvent forwards generic prompt events to the SSE stream.

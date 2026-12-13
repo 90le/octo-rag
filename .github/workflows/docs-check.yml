@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+      - run: python3 scripts/test_upstream_touch.py
       - run: python3 scripts/test_upstream_gap.py
       - run: python3 scripts/test_check_docs.py
       - run: python3 scripts/test_ai_tools.py

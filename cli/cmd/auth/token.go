@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 )
 
@@ -21,12 +22,12 @@ type tokenResult struct {
 	Profile string `json:"profile"`
 }
 
-// NewCmdToken builds `weknora auth token`. Prints the active profile's
+// NewCmdToken builds `octo auth token`. Prints the active profile's
 // credential to stdout for use in shell pipelines, e.g.
 //
-//	WEKNORA_TOKEN=$(weknora auth token)
-//	curl -H "Authorization: Bearer $WEKNORA_TOKEN" ...     # JWT mode
-//	curl -H "X-API-Key: $WEKNORA_TOKEN" ...                # api-key mode
+//	OCTO_RAG_TOKEN=$(octo auth token)
+//	curl -H "Authorization: Bearer $OCTO_RAG_TOKEN" ...     # JWT mode
+//	curl -H "X-API-Key: $OCTO_RAG_TOKEN" ...                # api-key mode
 //
 // The user is responsible for constructing the appropriate header -
 // `auth list` shows which mode each profile uses.
@@ -41,26 +42,26 @@ func NewCmdToken(f *cmdutil.Factory) *cobra.Command {
 newline, suitable for shell command substitution.
 
 The credential is the long-lived API key (mode: api-key) or the access JWT
-(mode: bearer), depending on how the profile was created. Run ` + "`weknora auth list`" + `
+(mode: bearer), depending on how the profile was created. Run ` + "`octo auth list`" + `
 to see which mode each profile uses, and construct the matching HTTP header:
 
   Authorization: Bearer <token>    # bearer mode
   X-API-Key: <token>               # api-key mode
 
 ` + "`--profile <name>`" + ` (global flag) selects a non-active profile to read from.`,
-		Example: `  WEKNORA_TOKEN=$(weknora auth token)
-  weknora auth token --profile staging
-  weknora auth token --format json`,
+		Example: `  OCTO_RAG_TOKEN=$(octo auth token)
+  octo auth token --profile staging
+  octo auth token --format json`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
 			if err != nil {
 				return err
 			}
-			// `auth token` is a scalar scripting helper (WEKNORA_TOKEN=$(...)),
+			// `auth token` is a scalar scripting helper (OCTO_RAG_TOKEN=$(...)),
 			// so it defaults to the raw token — overriding the global json
 			// default, the same way `doc download` streams raw bytes. Explicit
-			// --format json / WEKNORA_FORMAT=json still emit the
+			// --format json / OCTO_RAG_FORMAT=json still emit the
 			// {token,mode,profile} envelope.
 			fopts.FromEnv()
 			if fopts.Mode == "" {
@@ -79,9 +80,9 @@ to see which mode each profile uses, and construct the matching HTTP header:
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor: "print the active profile's raw credential to stdout for shell capture",
 		Examples: []string{
-			"WEKNORA_TOKEN=$(weknora auth token)",
-			"weknora auth token --profile staging",
-			"weknora auth token --format json",
+			"OCTO_RAG_TOKEN=$(octo auth token)",
+			"octo auth token --profile staging",
+			"octo auth token --format json",
 		},
 		Output: "raw token on stdout (no envelope, no trailing newline) by default; --format json emits {token, mode, profile}",
 		Warnings: []string{
@@ -97,13 +98,13 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 	// erroring on the absence of a stored profile.
 	if active, kind := cmdutil.EnvCredential(); active {
 		mode := ModeBearer
-		if kind == "WEKNORA_API_KEY" {
+		if kind == identity.Key("API_KEY") {
 			mode = ModeAPIKey
 		}
 		// EnvCredential gates on the trimmed value and buildClientFromEnv
 		// trims before authenticating - emit the same trimmed credential, or
 		// stray padding/newlines (common in CI secret stores) only break the
-		// captured $(weknora auth token) output, not the CLI's own calls.
+		// captured $(octo auth token) output, not the CLI's own calls.
 		return emitToken(fopts, strings.TrimSpace(os.Getenv(kind)), mode, "(env)")
 	}
 	cfg, err := f.Config()
@@ -148,12 +149,12 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 		token, mode = v, ModeAPIKey
 	default:
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-			fmt.Sprintf("profile %q has no stored credential; run `weknora auth login`", profileName))
+			fmt.Sprintf(identity.Text("profile %q has no stored credential; run `octo auth login`"), profileName))
 	}
 
 	if token == "" {
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-			fmt.Sprintf("profile %q credential is empty in keyring; run `weknora auth login`", profileName))
+			fmt.Sprintf(identity.Text("profile %q credential is empty in keyring; run `octo auth login`"), profileName))
 	}
 
 	return emitToken(fopts, token, mode, profileName)
@@ -161,7 +162,7 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 
 // emitToken renders a resolved credential: the {token, mode, profile} envelope
 // under --format json, else the raw token on stdout (no trailing newline, for
-// clean $(weknora auth token) capture) with a TTY-only leak hint on stderr.
+// clean $(octo auth token) capture) with a TTY-only leak hint on stderr.
 func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error {
 	if token == "" {
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated, "active credential is empty")
@@ -170,19 +171,19 @@ func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error 
 		return fopts.Emit(iostreams.IO.Out, tokenResult{Token: token, Mode: mode, Profile: profile}, nil)
 	}
 
-	// No trailing newline - clean $(weknora auth token) substitution.
-	fmt.Fprint(iostreams.IO.Out, token)
+	// No trailing newline - clean $(octo auth token) substitution.
+	_, err := fmt.Fprint(iostreams.IO.Out, token)
 	// Defensive hint to stderr when stdout is an interactive terminal:
 	// the user likely didn't mean to display the secret on screen.
 	// stderr-only so scripts (always non-TTY) are unaffected. Mode-specific
 	// because api-key tokens are long-lived and rotation is the only
 	// recourse on leak - bearer tokens self-expire via refresh.
 	if iostreams.IO.IsStdoutTTY() {
-		fmt.Fprintln(iostreams.IO.Err)
-		fmt.Fprintln(iostreams.IO.Err, "hint: pipe to $(weknora auth token) to capture; this terminal scrollback now contains the secret")
+		_, _ = fmt.Fprintln(iostreams.IO.Err)
+		_, _ = fmt.Fprintln(iostreams.IO.Err, identity.Text("hint: pipe to $(octo auth token) to capture; this terminal scrollback now contains the secret"))
 		if mode == ModeAPIKey {
-			fmt.Fprintln(iostreams.IO.Err, "note: api-key credentials are long-lived - rotate via your auth provider if exposed (no `auth refresh` path)")
+			_, _ = fmt.Fprintln(iostreams.IO.Err, "note: api-key credentials are long-lived - rotate via your auth provider if exposed (no `auth refresh` path)")
 		}
 	}
-	return nil
+	return err
 }

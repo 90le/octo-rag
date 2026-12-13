@@ -1,23 +1,13 @@
 #!/usr/bin/env python3
-"""
-WeKnora MCP Server 主入口点
-
-这个文件提供了一个统一的入口点来启动 WeKnora MCP 服务器。
-可以通过多种方式运行：
-1. python main.py
-2. python -m weknora_mcp_server
-3. weknora-mcp-server (安装后)
-
-注意：在 stdio 传输下，stdout 是 JSON-RPC 通道，所有诊断/提示信息必须写入
-stderr，否则会破坏 MCP 协议流导致客户端判定"启动失败"。本文件所有 print
-均通过 stderr 输出。
-"""
+"""Launch the standalone Octo MCP server. Reserve stdout for JSON-RPC."""
 
 import argparse
 import asyncio
 import os
 import sys
 from pathlib import Path
+
+from octo_mcp_config import DISPLAY_NAME, VERSION, read_connection
 
 
 def setup_environment():
@@ -42,39 +32,40 @@ def check_dependencies():
 
 
 def check_environment_variables():
-    """检查环境变量配置"""
-    base_url = os.getenv("WEKNORA_BASE_URL")
-    api_key = os.getenv("WEKNORA_API_KEY")
-
-    print("=== WeKnora MCP Server 环境检查 ===", file=sys.stderr)
-    print(f"Base URL: {base_url or 'http://localhost:8080/api/v1 (默认)'}", file=sys.stderr)
-    print(f"API Key: {'已设置' if api_key else '未设置 (警告)'}", file=sys.stderr)
-
-    if not base_url:
-        print("提示: 可以设置 WEKNORA_BASE_URL 环境变量", file=sys.stderr)
-
-    if not api_key:
-        print("警告: 建议设置 WEKNORA_API_KEY 环境变量", file=sys.stderr)
-
-    print("=" * 40, file=sys.stderr)
+    """Report presence, not deployment addresses or credentials."""
+    config = read_connection()
+    print(f"=== {DISPLAY_NAME} 环境检查 ===", file=sys.stderr)
+    print(f"配置组 {config.prefix}*", file=sys.stderr)
+    if config.prefix + "BASE_URL" not in os.environ:
+        address_status = "使用默认地址"
+    elif not config.base_url.strip():
+        address_status = "空值，请在宿主中配置"
+    else:
+        address_status = "已设置"
+    print(f"{config.prefix}BASE_URL {address_status}", file=sys.stderr)
+    print(
+        f"{config.prefix}API_KEY {'已设置' if config.api_key else '未设置，请在宿主中配置'}",
+        file=sys.stderr,
+    )
     return True
 
 
 def parse_arguments():
-    """解析命令行参数"""
+    """Parse the launch options shared by all supported transports."""
     parser = argparse.ArgumentParser(
-        description="WeKnora MCP Server - Model Context Protocol server for WeKnora API",
+        description=DISPLAY_NAME,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-示例:
-  python main.py                    # 使用默认配置启动
-  python main.py --check-only       # 仅检查环境，不启动服务器
-  python main.py --verbose          # 启用详细日志
-  
-环境变量:
-  WEKNORA_BASE_URL       WeKnora API 基础 URL (默认: http://localhost:8080/api/v1)
-  WEKNORA_API_KEY        WeKnora API 密钥
-  MCP_SERVER_AUTH_TOKEN  SSE/HTTP 传输必填，客户端通过 Authorization: Bearer 传递
+示例
+  octo-mcp-server                  通过 stdio 启动
+  octo-mcp-server --check-only     查看本地依赖和配置状态，不请求后端
+  octo-mcp-server --verbose        启用详细日志
+
+环境变量
+  OCTO_MCP_BASE_URL       Octo API 地址（默认 http://localhost:8080/api/v1）
+  OCTO_MCP_API_KEY        Octo API 密钥
+  MCP_SERVER_AUTH_TOKEN   SSE/HTTP 传输必填
+  未使用 OCTO_MCP_* 配置时，仍可使用原有 WEKNORA_* 配置。
         """,
     )
 
@@ -85,7 +76,7 @@ def parse_arguments():
     parser.add_argument("--verbose", "-v", action="store_true", help="启用详细日志输出")
 
     parser.add_argument(
-        "--version", action="version", version="WeKnora MCP Server 1.1.1"
+        "--version", action="version", version=f"{DISPLAY_NAME} {VERSION}"
     )
 
     parser.add_argument(
@@ -109,7 +100,7 @@ def parse_arguments():
     return parser.parse_args()
 
 
-async def main():
+async def main(server=None):
     """主函数"""
     args = parse_arguments()
 
@@ -136,9 +127,10 @@ async def main():
         print("已启用详细日志模式", file=sys.stderr)
 
     try:
-        print(f"正在启动 WeKnora MCP Server (transport={args.transport})...", file=sys.stderr)
+        print(f"正在启动 {DISPLAY_NAME} (transport={args.transport})...", file=sys.stderr)
 
-        from weknora_mcp_server import run_stdio, run_sse, run_http
+        if server is None:
+            import weknora_mcp_server as server
 
         # Select transport mode based on CLI argument or MCP_TRANSPORT env var
         # - stdio: Default, used by VS Code Copilot for local integration
@@ -146,13 +138,13 @@ async def main():
         # - http: Streamable HTTP sessions (MCP 2025-03-26 spec), compatible with REST clients
         if args.transport == "stdio":
             # Stdio mode: communication via stdin/stdout pipes (typical for CLI integrations)
-            await run_stdio()
+            await server.run_stdio()
         elif args.transport == "sse":
             # SSE mode: HTTP server with Server-Sent Events for bidirectional streaming
-            await run_sse(args.host, args.port)
+            await server.run_sse(args.host, args.port)
         elif args.transport == "http":
             # HTTP mode: HTTP REST server with request/response model
-            await run_http(args.host, args.port)
+            await server.run_http(args.host, args.port)
 
     except ImportError as e:
         print(f"导入错误: {e}", file=sys.stderr)
@@ -169,10 +161,10 @@ async def main():
         sys.exit(1)
 
 
-def sync_main():
+def sync_main(server=None):
     """同步版本的主函数，用于 entry_points"""
-    asyncio.run(main())
+    asyncio.run(main(server))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sync_main()

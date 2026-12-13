@@ -1,5 +1,5 @@
 #!/bin/bash
-# 该脚本用于从源码构建WeKnora的所有Docker镜像
+# 从本仓库源码构建本地 Docker 镜像，沿用上游兼容标签。
 
 # 设置颜色
 GREEN='\033[0;32m'
@@ -19,9 +19,19 @@ export DOCKER_BUILDKIT=1
 VERSION="1.0.0"
 SCRIPT_NAME=$(basename "$0")
 
+show_header() {
+    echo -e "${GREEN}业问 Octo · 兼容镜像构建脚本 v${VERSION}${NC}"
+}
+
+show_image_notice() {
+    echo "本脚本从当前源码构建，使用 wechatopenai/weknora-* 兼容标签，会替换本地同名标签。"
+    echo "业问 Octo 交付镜像使用 local/octo-weknora-*，构建步骤见 docs/ops/deploy.md。"
+}
+
 # 显示帮助信息
 show_help() {
-    echo -e "${GREEN}WeKnora 镜像构建脚本 v${VERSION}${NC}"
+    show_header
+    show_image_notice
     echo -e "${GREEN}用法:${NC} $0 [选项]"
     echo "选项:"
     echo "  -h, --help     显示帮助信息"
@@ -30,14 +40,14 @@ show_help() {
     echo "  -d, --docreader 仅构建文档读取器镜像"
     echo "  -f, --frontend 仅构建前端镜像"
     echo "  -s, --sandbox  仅构建沙箱镜像"
-    echo "  -c, --clean    清理所有本地镜像"
-    echo "  -v, --version  显示版本信息"
+    echo "  -c, --clean    停止并删除相关容器和镜像，再清理 Docker 中的悬空镜像"
+    echo "  -v, --version  显示构建脚本版本"
     exit 0
 }
 
 # 显示版本信息
 show_version() {
-    echo -e "${GREEN}WeKnora 镜像构建脚本 v${VERSION}${NC}"
+    show_header
     exit 0
 }
 
@@ -350,7 +360,7 @@ build_all_images() {
 
 # 清理本地镜像
 clean_images() {
-    log_info "清理本地WeKnora镜像..."
+    log_warning "将删除使用兼容标签的相关容器和镜像，并执行 docker image prune -f 清理悬空镜像。"
     
     # 停止相关容器
     log_info "停止相关容器..."
@@ -421,6 +431,10 @@ while [ "$1" != "" ]; do
     esac
     shift
 done
+
+if [ "$CLEAN_IMAGES" != true ]; then
+    show_image_notice >&2
+fi
 
 # 检查Docker环境
 check_docker

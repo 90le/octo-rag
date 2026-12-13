@@ -2,9 +2,10 @@ package cmdutil
 
 import (
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
 
 // validLogLevels is the canonical set of accepted log levels
@@ -29,12 +30,12 @@ const LogLevelDefault = "error"
 // (typically the root command). Unlike --format (per-command, Method D),
 // --log-level is uniformly applied across all SDK calls so it lives on root.
 func AddLogLevelFlag(cmd *cobra.Command) {
-	cmd.PersistentFlags().String("log-level", "", "Log verbosity: error | warn | info | debug (env: WEKNORA_LOG_LEVEL)")
+	cmd.PersistentFlags().String("log-level", "", "Log verbosity: error | warn | info | debug (env: OCTO_RAG_LOG_LEVEL)")
 }
 
 // ResolveLogLevel resolves the effective log level using priority (high → low):
 //  1. --log-level flag (if explicitly set, even from a parent command's persistent flagset)
-//  2. WEKNORA_LOG_LEVEL env (if set to a valid value)
+//  2. OCTO_RAG_LOG_LEVEL env (if set to a valid value)
 //  3. Default "error"
 //
 // Invalid env values fall through to the next priority (no error — env is
@@ -51,8 +52,8 @@ func ResolveLogLevel(cmd *cobra.Command, _ io.Writer) (string, bool) {
 		}
 	}
 
-	// Priority 2: WEKNORA_LOG_LEVEL env (silently skip invalid values).
-	if v := os.Getenv("WEKNORA_LOG_LEVEL"); v != "" && validLogLevels[v] {
+	// Priority 2: OCTO_RAG_LOG_LEVEL env (silently skip invalid values).
+	if v := identity.Env("LOG_LEVEL"); v != "" && validLogLevels[v] {
 		return v, false
 	}
 

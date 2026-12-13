@@ -35,7 +35,7 @@
             :class="{ 'tree-child-last': !isSegmentDone && index === visibleIntermediateEvents.length - 1, 'tree-child-progress': event.type === 'child_task' }">
             <div class="tree-branch"></div>
             <div class="tree-child-content">
-              <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
+              <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
 
               <!-- Plan Task Change Event -->
               <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
@@ -226,7 +226,7 @@
                   <div
                     v-if="!event.pending && (event.tool_name === 'search_knowledge' || event.tool_name === 'knowledge_search') && event.tool_data"
                     class="search-results-summary-fixed">
-                    <div class="results-summary-text" v-html="getSearchResultsSummary(event)"></div>
+                    <div class="results-summary-text" v-html="getKnowledgeSearchSummaryHtml(t, event.tool_data)"></div>
                   </div>
 
                   <div v-if="!event.pending && event.tool_name === 'web_search' && event.tool_data"
@@ -347,7 +347,7 @@
           <div v-if="isStreamingTimelineEvent(event)" class="tree-branch"></div>
           <div :class="{ 'tree-child-content': isStreamingTimelineEvent(event) }">
 
-            <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
+            <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
 
               <!-- Plan Task Change Event -->
             <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
@@ -622,7 +622,7 @@
                 <div
                   v-if="!event.pending && (event.tool_name === 'search_knowledge' || event.tool_name === 'knowledge_search') && event.tool_data"
                   class="search-results-summary-fixed">
-                  <div class="results-summary-text" v-html="getSearchResultsSummary(event)"></div>
+                  <div class="results-summary-text" v-html="getKnowledgeSearchSummaryHtml(t, event.tool_data)"></div>
                 </div>
 
                 <div v-if="!event.pending && event.tool_name === 'web_search' && event.tool_data"
@@ -821,7 +821,7 @@ import { unwrapFinalAnswerWrappers, thinkingEqualsAnswer } from '@/utils/finalAn
 import { getAgentToolIconName } from '@/utils/agent-tool-icons';
 import { getMcpToolDisplayType, getMcpToolTitle, mcpToolResultOutput } from '@/utils/mcpToolDisplay';
 import { getCatalogToolDisplayType, getCatalogToolTitle } from '@/utils/catalogToolDisplay';
-import { getQueryText, getWikiPageText } from '@/utils/agent-tool-display';
+import { getKnowledgeSearchSummaryHtml, getQueryText, getWikiPageText } from '@/utils/agent-tool-display';
 import {
   formatToolTitleWithDetail,
   getEventSkillName,
@@ -3119,26 +3119,6 @@ const compactionSummaryText = (event: any): string => {
   }
   if (event?.degraded) parts.push(t('agent.contextCompactedDegraded'));
   return parts.join(t('agent.stepSummarySeparator'));
-};
-
-
-// Get search results summary text (returns HTML with colored numbers)
-const getSearchResultsSummary = (event: any): string => {
-  if (!event || !event.tool_data) return '';
-
-  const toolData = event.tool_data;
-  const count = Number(toolData.results?.length ?? toolData.count ?? 0) || 0;
-  if (count === 0) return t('agentStream.search.noResults');
-
-  // Build summary text
-  let summary = '';
-  const kbCount = toolData.kb_counts ? Object.keys(toolData.kb_counts).length : 0;
-  if (kbCount > 0) {
-    summary = t('agentStream.search.foundResultsFromFiles', { count: `<strong>${count}</strong>`, files: `<strong>${kbCount}</strong>` });
-  } else {
-    summary = t('agentStream.search.foundResults', { count: `<strong>${count}</strong>` });
-  }
-  return summary;
 };
 
 // Get web search results summary text

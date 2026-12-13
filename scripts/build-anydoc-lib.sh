@@ -108,7 +108,7 @@ prepare_patched_anydoc() {
 go_version=$(sed -n 's/^const Version = "\([^"]*\)".*/\1/p' "$crate_dir/version.go" | head -1)
 if [ "$go_version" != "$anydoc_version" ]; then
   echo "error: version.go says '$go_version' but Cargo.toml pins anydoc '$anydoc_version'." >&2
-  echo "Bump both: the Go constant is the version WeKnora records for parsed documents." >&2
+  echo "Update both versions together. 业问 Octo records the Go constant on parsed documents." >&2
   exit 1
 fi
 
@@ -146,4 +146,4 @@ cp "$crate_dir/target/$target/release/$lib_name" "$dest/$lib_name"
 strip_llvm_lto_sections "$dest/$lib_name"
 
 echo "Wrote $dest/$lib_name"
-echo "Build WeKnora with the archive: go build -tags anydoc ./cmd/server"
+echo "Build 业问 Octo with the archive using go build -tags anydoc ./cmd/server"

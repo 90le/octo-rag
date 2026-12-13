@@ -1,5 +1,5 @@
 // Package skills embeds the bundled Agent Skills into the CLI binary so
-// `weknora skills install` can write them out without a source checkout
+// `octo skills install` can write them out without a source checkout
 // (replacing the manual symlink-from-checkout MVP). The markdown under each
 // skill dir is the single source of truth — embedding it keeps the shipped
 // binary and the docs in lockstep (the parity tests guard the command/flag
@@ -12,9 +12,11 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
 
-//go:embed all:weknora-shared all:weknora-rag-search
+//go:embed all:octo-shared all:octo-rag-search
 var fsys embed.FS
 
 // Skill is one bundled skill: its directory name, the description parsed from
@@ -47,8 +49,15 @@ func List() ([]Skill, error) {
 		if !hasSkillMD(files) {
 			continue
 		}
+		name := e.Name()
+		if identity.Command() == identity.Legacy {
+			name = legacySkillName(name)
+			for i, rel := range files {
+				files[i] = legacySkillName(rel)
+			}
+		}
 		skills = append(skills, Skill{
-			Name:        e.Name(),
+			Name:        name,
 			Description: descriptionOf(e.Name()),
 			Files:       files,
 		})
@@ -58,7 +67,7 @@ func List() ([]Skill, error) {
 }
 
 // skillFiles returns every file path under a skill dir (relative to the FS
-// root, e.g. "weknora-shared/SKILL.md"), sorted.
+// root, e.g. "octo-shared/SKILL.md"), sorted.
 func skillFiles(dir string) ([]string, error) {
 	var files []string
 	err := fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
@@ -89,7 +98,7 @@ func hasSkillMD(files []string) bool {
 // descriptionOf reads the `description:` line from a skill's SKILL.md YAML
 // frontmatter. Best-effort: returns "" if absent or unreadable.
 func descriptionOf(dir string) string {
-	b, err := fs.ReadFile(fsys, path.Join(dir, "SKILL.md"))
+	b, err := ReadFile(path.Join(dir, "SKILL.md"))
 	if err != nil {
 		return ""
 	}
@@ -112,4 +121,29 @@ func descriptionOf(dir string) string {
 
 // ReadFile returns the bytes of one embedded file path (as reported in
 // Skill.Files), for `skills install` to write to disk.
-func ReadFile(p string) ([]byte, error) { return fsys.ReadFile(p) }
+func ReadFile(p string) ([]byte, error) {
+	// Keep one embedded copy. Legacy installations retain their original
+	// directory names, frontmatter and cross-skill references.
+	if identity.Command() == identity.Legacy {
+		p = strings.Replace(p, identity.Legacy+"-", identity.Primary+"-", 1)
+	}
+	b, err := fsys.ReadFile(p)
+	if err != nil || identity.Command() == identity.Primary || path.Ext(p) != ".md" {
+		return b, err
+	}
+	template := string(b)
+	if identity.Command() == identity.Legacy {
+		template = legacySkillRefs.Replace(template)
+	}
+	return []byte(identity.Text(template)), nil
+}
+
+func legacySkillName(rel string) string {
+	return strings.Replace(rel, identity.Primary+"-", identity.Legacy+"-", 1)
+}
+
+var legacySkillRefs = strings.NewReplacer(
+	"octo-shared", "weknora-shared",
+	"octo-rag-search", "weknora-rag-search",
+	"octo-*", "weknora-*",
+)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for WeKnora git hooks (mirrors .github/workflows and PR checklist).
+# Shared helpers for Octo git hooks (mirrors .github/workflows and PR checklist).
 
 set -euo pipefail
 
@@ -115,7 +115,7 @@ check_gofmt_files() {
     log_step "gofmt (auto-format staged Go files)"
     gofmt -w "${files[@]}"
     # Re-stage formatted files.
-    git -C "$ROOT" add -- "${files[@]}"
+    git --literal-pathspecs -C "$ROOT" add -- "${files[@]}"
     log_ok "gofmt applied"
     return 0
   fi
@@ -233,9 +233,8 @@ run_frontend_checks() {
   log_ok "frontend checks"
 }
 
-# Octo's two repository guards (see AGENTS.md). Both read the working tree, so
-# stage what is being committed first. CI runs the same scripts, so they are
-# skipped rather than failed on a machine without Python.
+# Check product copy against the staged content. Docs and identity inspect the
+# working tree. CI always runs the guards, even on machines without Python.
 run_repo_checks() {
   local python=""
   local candidate
@@ -246,9 +245,16 @@ run_repo_checks() {
     fi
   done
   if [[ -z "$python" ]]; then
-    log_step "python not installed; skip docs and identity checks (CI runs both)"
+    log_step "python not installed; skip brand, docs and identity checks (also run by CI)"
     return 0
   fi
+  local brand_args=(--staged)
+  if [[ "$(git -C "$ROOT" config --local --bool --get octo.normalizeBrand 2>/dev/null || true)" == true ]]; then
+    brand_args+=(--write)
+  fi
+  log_step "Octo product copy (scripts/octo_brand.py)"
+  "$python" "$ROOT/scripts/octo_brand.py" "${brand_args[@]}"
+  log_ok "Octo product copy"
   log_step "docs check (scripts/check_docs.py)"
   "$python" "$ROOT/scripts/check_docs.py"
   log_ok "docs check"

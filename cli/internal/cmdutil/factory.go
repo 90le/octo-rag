@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Tencent/WeKnora/cli/internal/config"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	"github.com/Tencent/WeKnora/cli/internal/projectlink"
 	"github.com/Tencent/WeKnora/cli/internal/prompt"
@@ -21,7 +22,7 @@ import (
 )
 
 // Factory is the dependency container injected at command construction. Each
-// closure is lazy: --help / completion / `weknora version` must NOT trigger
+// closure is lazy: --help / completion / `octo version` must NOT trigger
 // HTTP, keyring access, or filesystem I/O beyond the bare minimum.
 //
 // Four closures:
@@ -39,7 +40,7 @@ import (
 // iostreams.IO. The bar to add a new closure is at least 2 commands sharing the
 // same dependency; resist factory bloat.
 //
-// Client returns a *sdk.Client (the WeKnora SDK). Commands that want narrow
+// Client returns a *sdk.Client (the Octo SDK). Commands that want narrow
 // service interfaces declare them in their own files and let the real SDK
 // satisfy them implicitly via duck typing.
 type Factory struct {
@@ -52,6 +53,8 @@ type Factory struct {
 	// invocation only - set by the global --profile flag in PersistentPreRun.
 	// Buildable Config() / Client() honor it without writing to disk.
 	ProfileOverride string
+	// ProfileEnv is set only when a profile came from the environment.
+	ProfileEnv string
 }
 
 // New constructs a production Factory wired to real config / SDK client.
@@ -112,10 +115,10 @@ func New() *Factory {
 // buildClient resolves the active profile, loads the credentials from secrets,
 // and constructs a *sdk.Client. Returns CodeAuthUnauthenticated when no
 // credentials are available so the user gets the right hint to run
-// `weknora auth login`.
+// `octo auth login`.
 func buildClient(f *Factory) (*sdk.Client, error) {
-	// Env-credential injection: WEKNORA_TOKEN (bearer) or WEKNORA_API_KEY, with
-	// WEKNORA_HOST (or the active profile's host), builds an ephemeral client
+	// Env-credential injection: OCTO_RAG_TOKEN (bearer) or OCTO_RAG_API_KEY, with
+	// OCTO_RAG_HOST (or the active profile's host), builds an ephemeral client
 	// that bypasses config.yaml + the keyring — the stateless headless / CI /
 	// agent path (no disk writes, no `auth login`).
 	if c, handled, err := buildClientFromEnv(f); handled {
@@ -132,19 +135,19 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 		// an active profile) — an agent that execs retry_argv would loop. Point
 		// hint + retry_argv at the real first step: create a profile.
 		return nil, NewError(CodeAuthUnauthenticated, "no profile configured").
-			WithHint("add one first: `weknora profile add <name> --host <url> --use`, then `weknora auth login` (or set WEKNORA_API_KEY + WEKNORA_HOST for headless use)").
-			WithRetryArgv([]string{"weknora", "profile", "add", "--help"})
+			WithHint(identity.Text("add one first: `octo profile add <name> --host <url> --use`, then `octo auth login` (or set OCTO_RAG_API_KEY + OCTO_RAG_HOST for headless use)")).
+			WithRetryArgv([]string{"octo", "profile", "add", "--help"})
 	}
 	prof, ok := cfg.Profiles[profileName]
 	if !ok {
 		// If the user explicitly overrode the profile (via --profile flag or
-		// WEKNORA_PROFILE env), it's a bad argument - not a corrupt config file.
+		// OCTO_RAG_PROFILE env), it's a bad argument - not a corrupt config file.
 		// The destructive "remove config.yaml" hint would be catastrophic for a typo.
 		if f.ProfileOverride != "" {
 			return nil, NewError(CodeInputInvalidArgument,
 				fmt.Sprintf("profile %q not configured", profileName)).
-				WithHint("list available profiles with `weknora profile list`").
-				WithRetryArgv([]string{"weknora", "profile", "list"})
+				WithHint(identity.Text("list available profiles with `octo profile list`")).
+				WithRetryArgv([]string{"octo", "profile", "list"})
 		}
 		// ProfileOverride is empty: config.CurrentProfile points at a missing entry.
 		// That's a genuinely corrupt config file.
@@ -203,39 +206,52 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 
 // EnvCredential reports whether stateless env credentials are in effect and
 // which kind. Used by `auth status` / `config view` so their host / profile
-// output reflects that the env credential (and WEKNORA_HOST) — not the config
+// output reflects that the env credential (and OCTO_RAG_HOST) — not the config
 // profile — is what actually authenticated the client. Mirrors buildClientFromEnv's
-// precedence (WEKNORA_TOKEN wins over WEKNORA_API_KEY).
+// precedence (OCTO_RAG_TOKEN wins over OCTO_RAG_API_KEY).
 func EnvCredential() (active bool, kind string) {
-	if strings.TrimSpace(os.Getenv("WEKNORA_TOKEN")) != "" {
-		return true, "WEKNORA_TOKEN"
+	if strings.TrimSpace(identity.Env("TOKEN")) != "" {
+		return true, identity.Key("TOKEN")
 	}
-	if strings.TrimSpace(os.Getenv("WEKNORA_API_KEY")) != "" {
-		return true, "WEKNORA_API_KEY"
+	if strings.TrimSpace(identity.Env("API_KEY")) != "" {
+		return true, identity.Key("API_KEY")
 	}
 	return false, ""
 }
 
-// buildClientFromEnv builds an ephemeral SDK client from WEKNORA_TOKEN (bearer
-// JWT) or WEKNORA_API_KEY when either is set, bypassing config.yaml + the
+// CheckConnectionEnv rejects split connection settings before an operation
+// can use a different host, profile or knowledge base than the caller intended.
+func CheckConnectionEnv() error {
+	if identity.MixedConnection() {
+		return NewError(CodeInputInvalidArgument, "ambiguous connection settings in OCTO_RAG_* and WEKNORA_*").
+			WithHint("configure the host and credentials in one namespace")
+	}
+	return nil
+}
+
+// buildClientFromEnv builds an ephemeral SDK client from OCTO_RAG_TOKEN (bearer
+// JWT) or OCTO_RAG_API_KEY when either is set, bypassing config.yaml + the
 // keyring entirely — the stateless path for headless / CI / agent use. Returns
 // handled=false (fall through to the profile path) when neither var is set.
 //
-// Host resolution: WEKNORA_HOST, else the active profile's host (so env creds
+// Host resolution: OCTO_RAG_HOST, else the active profile's host (so env creds
 // can target an already-configured host without re-specifying it). When a token
 // is supplied, no 401→refresh transport is attached — env creds are ephemeral,
-// so a 401 propagates for the caller to supply a fresh token. WEKNORA_TOKEN
-// wins over WEKNORA_API_KEY if both are set.
+// so a 401 propagates for the caller to supply a fresh token. OCTO_RAG_TOKEN
+// wins over OCTO_RAG_API_KEY if both are set.
 func buildClientFromEnv(f *Factory) (client *sdk.Client, handled bool, err error) {
-	token := strings.TrimSpace(os.Getenv("WEKNORA_TOKEN"))
-	apiKey := strings.TrimSpace(os.Getenv("WEKNORA_API_KEY"))
+	if err := CheckConnectionEnv(); err != nil {
+		return nil, true, err
+	}
+	token := strings.TrimSpace(identity.Env("TOKEN"))
+	apiKey := strings.TrimSpace(identity.Env("API_KEY"))
 	if token == "" && apiKey == "" {
 		return nil, false, nil
 	}
-	host := strings.TrimSpace(os.Getenv("WEKNORA_HOST"))
+	host := strings.TrimSpace(identity.Env("HOST"))
 	if host == "" {
 		// Best-effort fallback to the active profile's host; ignore config
-		// errors so env creds + WEKNORA_HOST stay usable with no config at all.
+		// errors so env creds + OCTO_RAG_HOST stay usable with no config at all.
 		if cfg, cerr := f.Config(); cerr == nil && cfg != nil {
 			if prof, ok := cfg.Profiles[cfg.CurrentProfile]; ok {
 				host = prof.Host
@@ -244,8 +260,8 @@ func buildClientFromEnv(f *Factory) (client *sdk.Client, handled bool, err error
 	}
 	if host == "" {
 		return nil, true, NewError(CodeInputInvalidArgument,
-			"WEKNORA_TOKEN / WEKNORA_API_KEY is set but no host is available").
-			WithHint("set WEKNORA_HOST (e.g. https://kb.example.com) or configure a profile host")
+			fmt.Sprintf("%s / %s is set but no host is available", identity.Key("TOKEN"), identity.Key("API_KEY"))).
+			WithHint("set " + identity.Key("HOST") + " (e.g. https://kb.example.com) or configure a profile host")
 	}
 	if token != "" {
 		return sdk.NewClient(host, sdk.WithBearerToken(token)), true, nil
@@ -273,7 +289,7 @@ func AddIgnoredKBFlag(cmd *cobra.Command) {
 // 4-level fallback chain (highest to lowest):
 //  1. --kb flag (kb_<...> id passed through; anything else resolved via
 //     ListKnowledgeBases as a name → id lookup)
-//  2. WEKNORA_KB_ID env (always an explicit id)
+//  2. OCTO_RAG_KB_ID env (always an explicit id)
 //  3. .weknora/project.yaml (walk-up from cwd)
 //  4. error: kb required
 func (f *Factory) ResolveKB(cmd *cobra.Command) (string, error) {
@@ -304,10 +320,10 @@ func (f *Factory) ResolveKBLocal(cmd *cobra.Command) (string, error) {
 
 // resolveKBFromEnvOrLink is the shared fallback tail of ResolveKB /
 // ResolveKBLocal (which differ only in how they treat the --kb flag): it reads
-// WEKNORA_KB_ID, then the walk-up .weknora/project.yaml link, and returns
+// OCTO_RAG_KB_ID, then the walk-up .weknora/project.yaml link, and returns
 // CodeKBIDRequired when neither is set. Never calls the SDK.
 func (f *Factory) resolveKBFromEnvOrLink() (string, error) {
-	if v := os.Getenv("WEKNORA_KB_ID"); v != "" {
+	if v := identity.Env("KB_ID"); v != "" {
 		return v, nil
 	}
 	cwd, err := os.Getwd()
@@ -318,6 +334,15 @@ func (f *Factory) resolveKBFromEnvOrLink() (string, error) {
 				return "", Wrapf(CodeProjectLinkCorrupt, lerr, "read project link")
 			}
 			if p.KBID != "" {
+				if p.Profile != "" {
+					cfg, err := f.Config()
+					if err != nil {
+						return "", err
+					}
+					if err := CheckLinkTarget(cfg, p.Profile); err != nil {
+						return "", err
+					}
+				}
 				return p.KBID, nil
 			}
 		}
@@ -325,7 +350,26 @@ func (f *Factory) resolveKBFromEnvOrLink() (string, error) {
 	return "", NewError(CodeKBIDRequired, "kb is required")
 }
 
-// ApplyLogLevel resolves --log-level / WEKNORA_LOG_LEVEL (in priority order)
+// CheckLinkTarget prevents an implicit link from crossing profiles, or a
+// stateless host override from binding another server's KB to this profile.
+// A caller can always select the intended KB explicitly with --kb.
+func CheckLinkTarget(cfg *config.Config, profile string) error {
+	if profile != cfg.CurrentProfile {
+		return NewError(CodeInputInvalidArgument, "project link belongs to a different profile").
+			WithHint("select the matching --profile or supply --kb explicitly")
+	}
+	if active, _ := EnvCredential(); active {
+		host := strings.TrimSpace(identity.Env("HOST"))
+		configured := strings.TrimSpace(cfg.Profiles[profile].Host)
+		if host != "" && strings.TrimRight(host, "/") != strings.TrimRight(configured, "/") {
+			return NewError(CodeInputInvalidArgument, "environment host differs from the project profile").
+				WithHint("select a profile on the intended host or supply --kb without a project link")
+		}
+	}
+	return nil
+}
+
+// ApplyLogLevel resolves --log-level / OCTO_RAG_LOG_LEVEL (in priority order)
 // and applies the result to the SDK's debug logger. Intended to be called
 // from the root command's PersistentPreRunE so the resolved level is in
 // effect before any SDK call.
@@ -374,14 +418,14 @@ func refreshAccessToken(ctx context.Context, store secrets.Store, host, profileN
 
 // ActiveProfile returns the resolved profile name for this invocation:
 //  1. ProfileOverride (set by --profile flag in root PersistentPreRunE)
-//  2. WEKNORA_PROFILE env var
+//  2. OCTO_RAG_PROFILE env var
 //  3. Config's CurrentProfile (the persisted active profile name)
 //  4. Empty string when nothing is configured (envelope omits the field).
 func (f *Factory) ActiveProfile() string {
 	if f.ProfileOverride != "" {
 		return f.ProfileOverride
 	}
-	if v := os.Getenv("WEKNORA_PROFILE"); v != "" {
+	if v := identity.Env("PROFILE"); v != "" {
 		return v
 	}
 	if f.Config == nil {
