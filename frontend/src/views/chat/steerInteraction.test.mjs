@@ -9,7 +9,8 @@ import { reactive } from 'vue'
 import { previewSteerMessage, discardSteerPreview, forkAfterInjectedUser, reconcileSteerMessageId, persistedAssistantId } from '../../utils/steerStreamFork.ts'
 
 const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8')
-const handlers = source.slice(source.indexOf('const dropSteerQueueItem ='), source.indexOf('let attachingSteerFollowUp ='))
+const handlers = source.slice(source.indexOf('const sessionVisitGuard ='), source.indexOf('const isAutomationSession ='))
+  + source.slice(source.indexOf('const dropSteerQueueItem ='), source.indexOf('let attachingSteerFollowUp'))
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -17,7 +18,7 @@ const deferred = () => {
 }
 function harness(overrides = {}) {
   const state = {
-    session_id: { value: 'session' }, currentAssistantMessageId: { value: 'assistant' },
+    sessionLoadVersion: 0, session_id: { value: 'session' }, currentAssistantMessageId: { value: 'assistant' },
     isReplying: { value: true }, isStreaming: { value: true },
     composerLocked: { value: false },
     steerQueue: { value: [] }, messagesList: reactive([]), crypto: webcrypto, makeSteerClientId,
@@ -170,4 +171,27 @@ test('concurrent identical injects reconcile by their HTTP receipts without merg
   const users = h.state.messagesList.filter(m => m.role === 'user')
   assert.deepEqual(users.map(m => [m.id, m.mentioned_items[0].id]), [['user-first', 'first'], ['user-second', 'second']])
   assert.equal(h.state.steerQueue.value.length, 0)
+})
+
+test('late steering replies cannot resend or remove items after revisiting a session', async () => {
+  for (const action of ['send', 'promote', 'remove']) {
+    const request = deferred()
+    const sends = []
+    const h = harness({
+      steerSession: () => request.promise,
+      promoteSteerSession: () => request.promise,
+      removeSteerSession: () => request.promise,
+      sendMsg: (message) => sends.push(message),
+    })
+    if (action !== 'send') h.state.steerQueue.value = [{ steer_id: 'id', content: 'old', delivery: 'after' }]
+    const pending = action === 'send' ? h.handleSteerMsg('old')
+      : action === 'promote' ? h.handlePromoteSteer('id') : h.handleRemoveSteer('id')
+    h.state.sessionLoadVersion++
+    h.state.isReplying.value = h.state.isStreaming.value = false
+    h.state.steerQueue.value = [{ steer_id: 'id', content: 'current' }]
+    request.resolve({ steer_id: 'id', status: action === 'remove' ? 'gone' : 'new_run' })
+    await pending
+    assert.deepEqual(sends, [], action)
+    assert.deepEqual(h.state.steerQueue.value, [{ steer_id: 'id', content: 'current' }], action)
+  }
 })

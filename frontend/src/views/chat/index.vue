@@ -522,6 +522,11 @@ watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const chatMode = ref(props.embeddedMode || !session_id.value ? 'web' : 'loading');
 let initialSessionLoad: Promise<void> | undefined;
 let sessionLoadVersion = 0;
+// Navigating A → B → A or clearing history starts a new visit even if the ID matches.
+const sessionVisitGuard = (sid = session_id.value) => {
+    const version = sessionLoadVersion;
+    return () => version === sessionLoadVersion && sid === session_id.value;
+};
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
 
 const backgroundItems = ref<BackgroundWorkItem[]>([]);
@@ -1200,17 +1205,19 @@ watch([() => route.params], async (newvalue) => {
         loading.value = false;
         isReplying.value = false;
         currentAssistantMessageId.value = '';
+        resetImRecovery();
         userHasScrolledUp.value = false;
 
         // 跨会话切换：先把旧会话覆盖前的全局默认还原，再让新会话重新拍快照
         // 并应用自己的 last_request_state（在 loadSessionAndHydrate 内部完成）。
         useSettingsStoreInstance.restoreDefaultsIfSnapshotted();
 
-        const targetId = session_id.value;
-        await loadSessionAndHydrate(targetId);
-        if (targetId !== session_id.value || chatMode.value !== 'web') return;
+        const hydration = loadSessionAndHydrate(nextChatId);
+        const isCurrent = sessionVisitGuard(nextChatId);
+        await hydration;
+        if (!isCurrent() || chatMode.value !== 'web') return;
         const data: MessageListQuery = {
-            session_id: session_id.value,
+            session_id: nextChatId,
             created_at: '',
             limit: limit.value
         }
@@ -1274,9 +1281,12 @@ const fetchMessageList = async (data: MessageListQuery): Promise<{ data?: ChatMe
 // its carried-over queue is readable, and treating that gap as "queue is
 // empty" would wipe messages the user can still see.
 const hydrateSteerQueue = async ({ onlyWhenLive = false } = {}) => {
-    if (!session_id.value) return;
+    const sid = session_id.value;
+    if (!sid) return;
+    const isCurrent = sessionVisitGuard(sid);
     try {
-        const res = (await listSteerSession(session_id.value)) as SteerListResponse | undefined;
+        const res = (await listSteerSession(sid)) as SteerListResponse | undefined;
+        if (!isCurrent()) return;
         if (onlyWhenLive && !res?.assistant_message_id) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         steerQueue.value = items.map((item): SteerQueueItem => ({
@@ -1290,6 +1300,7 @@ const hydrateSteerQueue = async ({ onlyWhenLive = false } = {}) => {
             if (item.delivery === 'inject') previewSteerMessage(messagesList, item);
         }
     } catch (e) {
+        if (!isCurrent()) return;
         console.warn('[Steer] Failed to restore queue:', e);
     }
 };
@@ -1323,6 +1334,7 @@ const {
     debug: import.meta.env.DEV,
     onAfterMsgList: async () => {
         if (chatMode.value !== 'web') return;
+        const isCurrent = sessionVisitGuard();
         activitySessionId.value = String(session_id.value);
         for (const message of messagesList) {
             if (message.role === 'assistant' && message.is_completed && message.suggestionSet === undefined) {
@@ -1331,6 +1343,7 @@ const {
         }
         if (!steerQueue.value.length) {
             await hydrateSteerQueue();
+            if (!isCurrent()) return;
         }
         // Resume the trailing *assistant*, not simply the last row: a turn
         // that absorbed a mid-run message ends with the injected user bubble
@@ -1373,7 +1386,7 @@ const {
             });
             // On success the stream resumed normally; on failure the error watcher
             // already took over (quiet recovery for IM), so only clear the flag here.
-            if (!error.value) isAttachingImStream.value = false;
+            if (isCurrent() && !error.value) isAttachingImStream.value = false;
         }
     },
     onAgentQuery: (data, existingMessage) => {
@@ -1411,15 +1424,14 @@ const showGlobalTypingIndicator = computed(() =>
 );
 
 const getmsgList = (data: MessageListQuery, isScrollType = false, scrollHeight?: number) => {
-    const version = sessionLoadVersion;
+    const isCurrent = sessionVisitGuard(data.session_id);
+    if (!isCurrent()) return;
     if (isScrollType) {
         if (historyLoadingMore.value || !hasMoreHistory.value) return;
         historyLoadingMore.value = true;
     }
     return fetchMessageList(data).then(async (res) => {
-        if (version !== sessionLoadVersion || (data?.session_id && String(data.session_id) !== String(session_id.value || ''))) {
-            return
-        }
+        if (!isCurrent()) return;
         const batch = res?.data;
         if (!batch?.length) {
             if (isScrollType) {
@@ -1451,7 +1463,7 @@ const getmsgList = (data: MessageListQuery, isScrollType = false, scrollHeight?:
         if (chatMode.value === 'channel') channelBeforeId.value = batch[0].id || '';
         await handleMsgList(batch, isScrollType, scrollHeight);
     }).catch((err) => {
-        if (version !== sessionLoadVersion) return;
+        if (!isCurrent()) return;
         console.error('Failed to load messages:', err);
         if (isScrollType) {
             hasMoreHistory.value = historyHasMoreAfterAttempt(hasMoreHistory.value, {
@@ -1459,7 +1471,7 @@ const getmsgList = (data: MessageListQuery, isScrollType = false, scrollHeight?:
             });
         }
     }).finally(() => {
-        if (version !== sessionLoadVersion) return;
+        if (!isCurrent()) return;
         historyLoading.value = false;
         historyLoadingMore.value = false;
         if (!isScrollType && messagesList.length === 0) {
@@ -1475,8 +1487,7 @@ const handleStopGeneration = () => {
     stopStream();
     loading.value = false;
     isReplying.value = false;
-    if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
-    isImRecovering.value = false;
+    resetImRecovery();
     markInFlightAssistantStopped(currentAssistantMessageId.value);
 };
 
@@ -1515,6 +1526,7 @@ const handleSteerMsg = async (
         return;
     }
     const requestSessionId = session_id.value;
+    const isCurrent = sessionVisitGuard(requestSessionId);
     const clientId = retryId || makeSteerClientId();
     const retryItem = retryId ? findSteerQueueItem(retryId) : null;
     const expectedId = retryItem?.expected_assistant_message_id || currentAssistantMessageId.value;
@@ -1538,7 +1550,7 @@ const handleSteerMsg = async (
     }
     try {
         const res = (await steerSession(requestSessionId, value, mentionedItems, delivery, expectedId, clientId)) as SteerMutationResponse | undefined;
-        if (session_id.value !== requestSessionId) return;
+        if (!isCurrent()) return;
         const serverId = res?.steer_id || clientId;
         const received = reconcileSteerMessageId(messagesList, clientId, serverId);
         const queued = findSteerQueueItem(clientId);
@@ -1578,8 +1590,8 @@ const handleSteerMsg = async (
             item.pending = false;
         }
     } catch (e) {
+        if (!isCurrent()) return;
         console.error('[Steer] Failed to queue message:', e);
-        if (session_id.value !== requestSessionId) return;
         const item = findSteerQueueItem(clientId);
         if (!item) return; // The delivery receipt may have already consumed it.
         item.pending = false;
@@ -1604,13 +1616,14 @@ const handlePromoteSteer = async (steerId: string) => {
     if (!item || item.delivery === 'inject') return;
     if (item.pending || item.promoting || item.failed) return;
     const requestSessionId = session_id.value;
+    const isCurrent = sessionVisitGuard(requestSessionId);
     item.promoting = true;
     item.delivery = 'inject';
     previewSteerMessage(messagesList, item);
     scrollToBottom(true);
     try {
         const res = (await promoteSteerSession(requestSessionId, item.steer_id)) as SteerMutationResponse | undefined;
-        if (session_id.value !== requestSessionId) return;
+        if (!isCurrent()) return;
         if (res?.status === 'already_injected') {
             dropSteerQueueItem(item.steer_id);
             const preview = messagesList.find(m => m.steer_id === item.steer_id);
@@ -1632,8 +1645,8 @@ const handlePromoteSteer = async (steerId: string) => {
         }
         item.delivery = 'inject';
     } catch (e) {
+        if (!isCurrent()) return;
         console.error('[Steer] Failed to promote queued message:', e);
-        if (session_id.value !== requestSessionId) return;
         if (!findSteerQueueItem(steerId)) return;
         item.delivery = 'after';
         discardSteerPreview(messagesList, steerId);
@@ -1649,10 +1662,12 @@ const handleRemoveSteer = async (steerId?: string) => {
     const item = findSteerQueueItem(steerId);
     if (!item) return;
     if (item.pending) return;
+    const isCurrent = sessionVisitGuard();
     item.promoting = true;
     try {
         if (session_id.value) {
             const res = (await removeSteerSession(session_id.value, item.steer_id)) as SteerMutationResponse | undefined;
+            if (!isCurrent()) return;
             if (res?.status === 'already_injected') {
                 MessagePlugin.info(t('input.messages.steerAlreadyInjected'));
                 dropSteerQueueItem(steerId);
@@ -1671,6 +1686,7 @@ const handleRemoveSteer = async (steerId?: string) => {
         discardSteerPreview(messagesList, steerId);
         dropSteerQueueItem(steerId);
     } catch (e) {
+        if (!isCurrent()) return;
         console.error('[Steer] Failed to remove queued message:', e);
         const httpErr = e as { message?: string } | undefined;
         MessagePlugin.error(httpErr?.message || t('input.messages.steerRemoveFailed'));
@@ -1679,17 +1695,19 @@ const handleRemoveSteer = async (steerId?: string) => {
     }
 };
 
-let attachingSteerFollowUp = false;
+let attachingSteerFollowUp: number | null = null;
 
 const flushSteerAfterTurn = async (completedAssistantId: string) => {
     const awaiting = steerQueue.value.filter((item) => item.awaitingIdleSend);
     if (awaiting.length) {
+        const isCurrent = sessionVisitGuard();
         const batch = awaiting.slice();
         for (const item of batch) discardSteerPreview(messagesList, item.steer_id);
         steerQueue.value = steerQueue.value.filter((item) => !item.awaitingIdleSend);
         const first = batch[0];
         await sendMsg(first.content, '', (first.mentioned_items as MentionRequestItem[] | undefined) || []);
         for (const rest of batch.slice(1)) {
+            if (!isCurrent()) return;
             await handleSteerMsg(rest.content, (rest.mentioned_items as MentionRequestItem[] | undefined) || [], rest.delivery || 'after');
         }
         return;
@@ -1699,14 +1717,15 @@ const flushSteerAfterTurn = async (completedAssistantId: string) => {
 
 const attachSteerFollowUp = async (completedAssistantId: string) => {
     const queued = steerQueue.value.filter(item => !item.failed);
-    if (!queued.length || attachingSteerFollowUp || !session_id.value) return;
+    const version = sessionLoadVersion;
+    if (!queued.length || attachingSteerFollowUp === version || !session_id.value) return;
     const sessionId = session_id.value;
-    attachingSteerFollowUp = true;
+    attachingSteerFollowUp = version;
     isReplying.value = true;
     loading.value = true;
     let attached = false;
     let attachedAssistantId = '';
-    const sessionChanged = () => session_id.value !== sessionId;
+    const sessionChanged = () => session_id.value !== sessionId || version !== sessionLoadVersion;
     try {
         for (let attempt = 0; attempt < 40; attempt++) {
             if (sessionChanged()) return;
@@ -1766,9 +1785,9 @@ const attachSteerFollowUp = async (completedAssistantId: string) => {
             await new Promise((r) => setTimeout(r, 200));
         }
     } catch (e) {
-        console.error('[Steer] Failed to attach follow-up run:', e);
+        if (!sessionChanged()) console.error('[Steer] Failed to attach follow-up run:', e);
     } finally {
-        attachingSteerFollowUp = false;
+        if (attachingSteerFollowUp === version) attachingSteerFollowUp = null;
         if (sessionChanged()) {
             // The session we started on is gone; do not touch the new chat's
             // loading / isReplying, and do not chain another attach there.
@@ -1778,7 +1797,7 @@ const attachSteerFollowUp = async (completedAssistantId: string) => {
             MessagePlugin.error(t('input.messages.steerFollowUpTimeout'));
         } else if (steerQueue.value.some(item => !item.failed)) {
             // startStream awaits the whole SSE. The follow-up's onTurnComplete
-            // therefore runs while attachingSteerFollowUp is still true and
+            // therefore runs while this visit is still attaching and
             // no-ops. Chain remaining after-items once that guard drops.
             void attachSteerFollowUp(attachedAssistantId);
         }
@@ -1794,13 +1813,14 @@ const sendMsg = async (
     options: SendMessageOptions = {},
 ) => {
     if (chatMode.value !== 'web') return;
-    if (!props.embeddedMode && !currentSession.value) {
-        await loadSessionAndHydrate(session_id.value);
-        if (!currentSession.value || chatMode.value !== 'web') return;
+    const sendSession = session_id.value;
+    const hydration = !props.embeddedMode && !currentSession.value ? loadSessionAndHydrate(sendSession) : undefined;
+    const isCurrent = sessionVisitGuard(sendSession);
+    if (hydration) {
+        await hydration;
+        if (!isCurrent() || !currentSession.value || chatMode.value !== 'web') return;
     }
     if (composerLocked.value) return
-    const sendSession = session_id.value;
-    const sendVersion = sessionLoadVersion;
     const reasoningEffort = props.embeddedMode ? undefined : (useSettingsStoreInstance.reasoningEffortOverride || undefined);
     stopStream();
     prepareForNewOutgoingMessage();
@@ -1826,11 +1846,13 @@ const sendMsg = async (
             try {
                 dataURI = await fileToBase64(file);
             } catch (e) {
+                if (!isCurrent()) return;
                 console.error('[Image] Failed to read images:', e);
                 loading.value = false;
                 isReplying.value = false;
                 return;
             }
+            if (!isCurrent()) return;
             userImages.push({ url: dataURI });
             if (props.embeddedMode) {
                 imageAttachments.push({ data: dataURI });
@@ -1838,10 +1860,12 @@ const sendMsg = async (
             }
             try {
                 const upload = await uploadTemporaryAttachment(
-                    session_id.value, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
+                    sendSession, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
+                if (!isCurrent()) return;
                 imageAttachmentIds.push(upload.data.id);
             } catch (e) {
+                if (!isCurrent()) return;
                 console.error('[Image] Temporary image upload failed, falling back to inline:', e);
                 imageAttachments.push({ data: dataURI });
             }
@@ -1859,7 +1883,7 @@ const sendMsg = async (
             await Promise.all(localAttachments.map(async (attachment) => {
                 attachment.status = 'uploading';
                 const upload = await uploadTemporaryAttachment(
-                    session_id.value, attachment.file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
+                    sendSession, attachment.file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
                 attachment.documentId = upload.data.id;
                 attachment.status = upload.data.status;
@@ -1868,7 +1892,8 @@ const sendMsg = async (
             console.error('[Attachment] Temporary document upload failed:', error);
             await Promise.all(localAttachments
                 .filter((attachment): attachment is AttachmentFile & { documentId: string } => Boolean(attachment.documentId))
-                .map(attachment => deleteTemporaryAttachment(session_id.value, attachment.documentId).catch(() => undefined)));
+                .map(attachment => deleteTemporaryAttachment(sendSession, attachment.documentId).catch(() => undefined)));
+            if (!isCurrent()) return;
             const uploadErr = error as { message?: string } | undefined;
             MessagePlugin.error(uploadErr?.message || t('chat.attachmentParseFailed'));
             loading.value = false;
@@ -1911,6 +1936,7 @@ const sendMsg = async (
                 });
             }
         } catch (e) {
+            if (!isCurrent()) return;
             console.error('[Attachment] Failed to read attachments:', e);
             loading.value = false;
             isReplying.value = false;
@@ -1919,7 +1945,7 @@ const sendMsg = async (
     }
 
     // Attachment uploads can finish after the user has left and reopened the session.
-    if (sendSession !== session_id.value || sendVersion !== sessionLoadVersion || chatMode.value !== 'web') return;
+    if (!isCurrent() || chatMode.value !== 'web') return;
     // 将@提及的知识库和文件信息存入用户消息
     messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
     beginOctoWebTurn(messagesList[messagesList.length - 1]);
@@ -2002,19 +2028,27 @@ const sendMsg = async (
 // surface the original error so the failure isn't hidden.
 const RECOVER_POLL_INTERVAL = 2500;
 const RECOVER_POLL_MAX_ATTEMPTS = 48; // ~2 min
+const resetImRecovery = () => {
+    if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
+    isAttachingImStream.value = false;
+    isImRecovering.value = false;
+};
 const recoverIncompleteMessage = () => {
     const targetSession = session_id.value;
+    const isCurrent = sessionVisitGuard(targetSession);
     const targetMessageId = currentAssistantMessageId.value;
     if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
     if (!targetMessageId) { isReplying.value = false; isImRecovering.value = false; return; }
     isImRecovering.value = true; // show the "generating" indicator while we poll
     let attempts = 0;
+    const stillRecovering = () => isCurrent() && isImRecovering.value && currentAssistantMessageId.value === targetMessageId;
     const poll = async () => {
+        if (!stillRecovering()) return;
         recoverPollTimer = null;
-        if (session_id.value !== targetSession) { isReplying.value = false; isImRecovering.value = false; return; } // navigated away
         attempts++;
         try {
             const res = (await getMessageList({ session_id: targetSession, limit: limit.value, created_at: '' })) as { data?: ChatMessage[] } | undefined;
+            if (!stillRecovering()) return;
             const target = (res?.data || []).find((m) => m.id === targetMessageId);
             if (target && target.is_completed) {
                 created_at.value = '';
@@ -2026,6 +2060,7 @@ const recoverIncompleteMessage = () => {
                 return;
             }
         } catch (e) {
+            if (!stillRecovering()) return;
             console.warn('[Continue Stream] recovery poll failed:', e);
         }
         if (attempts >= RECOVER_POLL_MAX_ATTEMPTS) {
@@ -2046,7 +2081,7 @@ const recoverIncompleteMessage = () => {
 // Answering a suspended prompt resumes its run on the server; follow it on
 // the same assistant message. The resumed stream may not exist yet when the
 // answer returns, so attaching retries briefly.
-let attachingResumedRun = false;
+let attachingResumedRun: number | null = null;
 const resumeSuspendedRun = async (pendingId: string) => {
     const sessionId = session_id.value;
     const message = findLastMessage((m) => m.role === 'assistant' && (m.agentEventStream || []).some(
@@ -2057,11 +2092,13 @@ const resumeSuspendedRun = async (pendingId: string) => {
     prepareResumedMessage(message, pendingId);
     isReplying.value = true;
     currentAssistantMessageId.value = resumeId;
-    attachingResumedRun = true;
+    const version = sessionLoadVersion;
+    attachingResumedRun = version;
+    const isCurrent = () => version === sessionLoadVersion && session_id.value === sessionId;
     try {
         for (let attempt = 0; attempt < 60; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, 500));
-            if (session_id.value !== sessionId) return;
+            if (!isCurrent() || !isReplying.value || currentAssistantMessageId.value !== resumeId) return;
             await startStream({
                 session_id: sessionId,
                 query: resumeId,
@@ -2069,12 +2106,12 @@ const resumeSuspendedRun = async (pendingId: string) => {
                 url: '/api/v1/sessions/continue-stream',
                 resume_pending_id: pendingId,
             });
-            if (!error.value) return;
+            if (!isCurrent() || !error.value) return;
         }
     } finally {
-        attachingResumedRun = false;
+        if (attachingResumedRun === version) attachingResumedRun = null;
     }
-    if (error.value && session_id.value === sessionId) {
+    if (error.value && isCurrent()) {
         MessagePlugin.error(error.value);
         isReplying.value = false;
         loading.value = false;
@@ -2103,7 +2140,7 @@ if (props.embeddedMode) {
 
 watch(error, (newError) => {
     if (!newError) return;
-    if (attachingResumedRun) return;
+    if (attachingResumedRun === sessionLoadVersion) return;
     // A failed attach to an in-flight IM reply isn't a real error — the answer is
     // produced on the IM side and never streams here. Recover quietly by polling to
     // completion instead of flashing a "stream failed" toast. Web/api replies fall
@@ -2152,6 +2189,13 @@ const handleSessionMutation = (event: Event) => {
         };
     }
     if (detail.messagesCleared) {
+        sessionLoadVersion++;
+        historyLoading.value = false;
+        stopStream();
+        loading.value = false;
+        isReplying.value = false;
+        currentAssistantMessageId.value = '';
+        resetImRecovery();
         messagesList.splice(0);
         steerQueue.value = [];
         created_at.value = '';
@@ -2181,9 +2225,9 @@ onMounted(async () => {
     window.addEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);
     messagesList.splice(0);
     steerQueue.value = [];
-    const initialId = session_id.value;
+    const isCurrent = sessionVisitGuard();
     await initialSessionLoad;
-    if (initialId !== session_id.value || chatMode.value !== 'web') return;
+    if (!isCurrent() || chatMode.value !== 'web') return;
 
     // 初始化状态：加载历史消息时不应显示loading
     loading.value = false;
@@ -2227,15 +2271,14 @@ const clearData = () => {
     isReplying.value = false;
     fullContent.value = '';
     // Stop any IM-reply recovery poll for the session we're leaving/switching.
-    if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
-    isImRecovering.value = false;
+    resetImRecovery();
 }
 onUnmounted(() => {
     sessionLoadVersion++;
     if (!props.embeddedMode) sessionActivity.detach(activitySessionId.value);
     activitySessionId.value = '';
     window.removeEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);
-    if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
+    resetImRecovery();
     backgroundPoller.dispose();
     clearComposerApproval();
 });
