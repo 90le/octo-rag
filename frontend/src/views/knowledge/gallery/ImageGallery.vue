@@ -1402,10 +1402,10 @@ watch(
 
   &__page {
     position: absolute;
-    left: 8px;
-    bottom: 8px;
+    left: var(--app-space-2);
+    bottom: var(--app-space-2);
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: var(--app-radius-xs);
     color: #fff;
     background: rgba(0, 0, 0, 0.6);
     font-size: var(--app-text-sm);
