@@ -1,5 +1,22 @@
 # Octo Agent 离线验收评分器
 
+## 企业知识检索质量回放（T0514）
+
+仅离线读取脱敏 JSONL。固定题集 `retrieval-cases.jsonl` 复用本目录的两份虚构资料，快照 `demo-q1-r1` 按 UTF-8 和 LF 固定正文摘要，见 `test_retrieval.py`。以 2027 年第一季度为答题时间点。题目覆盖产品口径、版本、错别字、跨产品、追问、无答案、仅限单库和撤权。三组实验（普通问答、加技能、专家团队）分别生成观察文件，使用同一题集、角色、入口与快照。只向被测助手提供当前问题与授权上下文，不能把参考答案或人工标注注入被测系统。
+
+```text
+python tests/octo-agent-eval/retrieval.py --cases tests/octo-agent-eval/retrieval-cases.jsonl --observations tests/octo-agent-eval/retrieval-demo.jsonl --k 3
+python -m unittest discover -s tests/octo-agent-eval -p "test_*.py" -v
+```
+
+`retrieval-demo.jsonl` 是人工构造的评分器回归输入，含过期价格、越权召回、编造加急费三项故意失败。预期 7 项通过、3 项失败，不能据此评价服务质量。真实隔离回放时将观察路径换成受控文件，沿用下文评分器的题目、回答、投递与评审结构，并补充下列字段。
+
+- 题目与观察使用相同的 `entry`、`role`、`snapshot`。题目 `allowed` 是允许的文档版本列表，如 `media@1`，空列表表示无权。每题 `relevant` 枚举有效来源行，如 `media@1#M1`，拒答题留空。
+- 按资料行建立独立片段并保留版本与服务端 ID 对照表。以本轮可信检索记录的 `SearchResult.knowledge_id` 和 `id` 映射文档别名和片段别名，另从已核实快照映射 `version`。按服务端返回顺序写入 `retrieved`，明确空结果用空列表，漏采时整题待验。引用的 `sources` 也带同一组字段和 `provenance_checked`。不能根据 URL 或模型陈述推断版本。
+- `review.has_claims` 标注回答是否包含事实主张，拒答无主张时填 false。按 `checks` 独立核实事实、依据和权限，缺人工判断不自动通过。脚本不输出输入正文、原始来源或评审说明，只输出公开题号、固定类别和指标。
+- 统计按类别与总体分别给出有效样本数 `n`，无分母时 `value` 为 null。Recall@K 为前 K 个位置命中的不同相关片段占比的题均值，MRR 为完整返回序列首次命中名次倒数的题均值。重复片段占位不重复计分，无命中按零计，拒答题不进入这两个分母。
+- 正确率按答复是否符合预期、事实和权限评审计算。引用有效率按来源条目计算，要求本轮命中、已核验、版本与来源正确且无越权。无依据率按含主张的已判定回答计算，任一必要依据缺失或人工依据核对失败均计入。任意名次出现越权来源都单列为失败。决策时同时核对 `statuses` 和覆盖数，不能把未评审题当作成功。输入无效返回 2，质量失败仍输出完整报告。
+
 ## 业务修订试点
 
 `pilot-cases.jsonl` 提供 30 道开发题，`pilot-reserve.jsonl` 另存 10 道留出题。用 `fixtures/media.md` 与 `fixtures/geo.md` 在隔离环境构建两份独立的可见范围。带 M 的问题只授权 M，带 G 的问题只授权 G。题目、价格和合同条件均为虚构。按下方同一条 `score.py validate` 或 `score.py score` 命令换入对应题库即可。只把问题交给被测 Agent，参考结论与留出题用于独立评审。生产业务正确率仍需资料负责人标注真实脱敏题，并核验当时的正式版本。
