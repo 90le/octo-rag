@@ -363,7 +363,7 @@ export default {
     attachmentStillProcessing: '첨부 파일 {name}을(를) 아직 분석 중입니다'
   },
   createChat: {
-    title: '안녕하세요, 业问입니다 — 당신의 지식을 손끝에',
+    title: '안녕하세요, Octo입니다 — 당신의 지식을 손끝에',
     newSessionTitle: '새 세션',
     openProject: '프로젝트 선택',
     clearProject: '바인딩 해제',
@@ -563,7 +563,7 @@ export default {
     usageUnknown: '알 수 없음',
     usageCount: '버전 기록 {count}개',
     usageNote: '기록된 크기의 합계입니다. 공유 또는 중복 파일이 중복 계산될 수 있으며 실제 디스크 사용량과 다릅니다.',
-    deleteChannelConfirm: '「{name}」의 业问 산출물 기록({count}개 버전)을 삭제하고 안전하게 회수할 수 있는 파일의 정리를 시도합니다. Octo에서 이미 보낸 첨부 파일과 공유 파일은 유지됩니다.',
+    deleteChannelConfirm: '「{name}」의 Octo 산출물 기록({count}개 버전)을 삭제하고 안전하게 회수할 수 있는 파일의 정리를 시도합니다. Octo에서 이미 보낸 첨부 파일과 공유 파일은 유지됩니다.',
     title: '산출물',
     subtitle: '접근 가능한 웹 대화와 연결된 Octo 채널의 산출물을 표시합니다.',
     typeFilter: '유형별 필터',

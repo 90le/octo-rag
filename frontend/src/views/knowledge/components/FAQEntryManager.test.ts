@@ -27,7 +27,7 @@ function setup(t: TestContext) {
       handler(opts.page, opts.keyword)),
     listKnowledgeTags: t.mock.fn(async () => pageRes([], 0)),
     getFAQImportProgress: t.mock.fn(async () => ({ data: null })),
-    loadKnowledgeInfo: t.mock.fn(async () => ({ id: 'kb-faq-1', type: 'faq' })),
+    getKnowledgeBaseById: t.mock.fn(async (id: string) => ({ data: { id, type: 'faq' } })),
   }
   const { vm } = f.component(
     new URL('./FAQEntryManager.vue', import.meta.url),

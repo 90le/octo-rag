@@ -122,7 +122,8 @@ function createWidgetHarness(fetchImpl?: (url: string, init?: any) => Promise<an
   }
 
   runInNewContext(WIDGET_SOURCE, fakeWindow)
-  assert.equal(typeof fakeWindow.Yewen?.init, 'function')
+  assert.equal(typeof fakeWindow.Octo?.init, 'function')
+  assert.equal(fakeWindow.Octo, fakeWindow.Yewen)
   assert.equal(fakeWindow.WeKnora, fakeWindow.Yewen, 'legacy and branded entry points share one queue')
 
   const getIframe = () => {
@@ -146,6 +147,7 @@ function createWidgetHarness(fetchImpl?: (url: string, init?: any) => Promise<an
   }
 
   return {
+    Octo: fakeWindow.Octo as any,
     WeKnora: fakeWindow.WeKnora as any,
     posted,
     body,
@@ -156,6 +158,28 @@ function createWidgetHarness(fetchImpl?: (url: string, init?: any) => Promise<an
     sendFromIframe,
   }
 }
+
+test('all three SDK filenames identify the same deployment and preserve its path prefix', () => {
+  for (const name of ['octo', 'yewen', 'weknora']) {
+    const h = createWidgetHarness()
+    h.Octo.init({
+      channel: 'ch-1',
+      token: 'em_fixture',
+      scriptEl: { src: `https://embed.example/sub/${name}-widget.js?v=1`, getAttribute: () => null },
+    })
+    h.Octo.open()
+    assert.equal(h.getIframe().src, 'https://embed.example/sub/embed/ch-1')
+    h.Octo.destroy()
+  }
+})
+
+test('an existing Octo global on the host page is preserved', () => {
+  const hostApp = {}
+  const host = { Octo: hostApp, document: { currentScript: null } }
+  runInNewContext(WIDGET_SOURCE, { window: host, document: host.document })
+  assert.equal(host.Octo, hostApp)
+  assert.equal(typeof (host as any).Yewen.init, 'function')
+})
 
 const flushMicrotasks = async () => {
   for (let i = 0; i < 6; i++) {

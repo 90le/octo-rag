@@ -1176,7 +1176,7 @@ export default {
     },
     hostApproval: {
       titleDelete: 'Подтвердите удаление файлов',
-      titleDenied: '业问 хочет получить доступ к следующему каталогу',
+      titleDenied: 'Octo хочет получить доступ к следующему каталогу',
       titleGeneric: 'Нужно ваше подтверждение',
       command: 'Команда',
       cwd: 'Каталог',

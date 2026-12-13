@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
+import { distributionLicenses, projectLicenseBanner, resolveWidgetRequest } from './scripts/distribution-licenses.mjs'
+
+test('dev and production expose the same licensed SDK at all public paths', () => {
+  const assets = new Map()
+  distributionLicenses().generateBundle.call({ emitFile: asset => assets.set(asset.fileName, asset.source) }, {}, {})
+  const sdk = assets.get('weknora-widget.js')
+  assert.ok(sdk.startsWith(projectLicenseBanner()))
+  for (const file of ['octo-widget.js', 'yewen-widget.js', 'weknora-widget.js']) {
+    assert.equal(assets.get(file), sdk)
+    assert.equal(resolveWidgetRequest(`/${file}`), '/weknora-widget.js')
+    assert.equal(resolveWidgetRequest(`/product/${file}?v=1`, '/product/'), '/product/weknora-widget.js?v=1')
+  }
+  assert.equal(resolveWidgetRequest('/other/octo-widget.js'), '/other/octo-widget.js')
+})
+
 
 class FakeElement {
   constructor(tagName) {

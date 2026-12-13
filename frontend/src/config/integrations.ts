@@ -3,7 +3,9 @@ import type { DeploymentCapabilityKey } from './deploymentCapabilities'
 export const CHROME_EXTENSION_URL =
   'https://chromewebstore.google.com/detail/jpemjbopikggjlmikmclgbmkhhopjdgd?utm_source=item-share-cb'
 
-export const CLAWHUB_SKILL_URL = 'https://clawhub.ai/lyingbug/weknora'
+// This external ClawHub package and its environment variables belong to its publisher.
+export const CLAWHUB_SKILL_ID = 'lyingbug/weknora'
+export const CLAWHUB_SKILL_URL = `https://clawhub.ai/${CLAWHUB_SKILL_ID}`
 
 export type IntegrationTab = 'octo' | 'im' | 'embed' | 'api' | 'mcpserver' | 'cli' | 'chrome' | 'claw'
 

@@ -146,7 +146,7 @@ export default {
     usageUnknown: '不明',
     usageCount: '{count} 件のバージョン記録',
     usageNote: '記録サイズの合計です。共有や重複ファイルは重複計上されることがあり、物理ディスク使用量とは異なります。',
-    deleteChannelConfirm: '「{name}」の 业问 の成果物記録（{count} バージョン）を削除し、安全に回収できるファイルの削除を試みます。Octo で送信済みの添付ファイルと共有ファイルは保持されます。',
+    deleteChannelConfirm: '「{name}」の Octo の成果物記録（{count} バージョン）を削除し、安全に回収できるファイルの削除を試みます。Octo で送信済みの添付ファイルと共有ファイルは保持されます。',
     title: '成果物',
     subtitle: 'アクセス可能な Web 会話と、連携済みの Octo チャネルの成果物を表示します。',
     typeFilter: '種類で絞り込む',
@@ -363,7 +363,7 @@ export default {
     }
   },
   createChat: {
-    title: 'こんにちは、业问です。あなたのナレッジを、すぐそばに',
+    title: 'こんにちは、Octoです。あなたのナレッジを、すぐそばに',
     newSessionTitle: '新しいセッション',
     openProject: 'プロジェクトを選択',
     clearProject: '解除',

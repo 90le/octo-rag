@@ -373,3 +373,21 @@ test('datasource ingest sync error codes are localized across all locales and su
     }
   }
 })
+
+test('main and visitor bundles agree on product identity and localized CLI help', async () => {
+  for (const [locale, messages] of Object.entries(LOCALE_BUNDLES)) {
+    const product = locale === 'zh-CN' ? '业问' : locale === 'zh-TW' ? '業問' : 'Octo'
+    const visitor = (await import(`./locales/embed/${locale}.ts`)).default
+    assert.ok(messages.auth.firstTime.includes(product), locale)
+    assert.equal(messages.embedPublish.defaultChatTitle, product, locale)
+    assert.equal(visitor.embedPublish.defaultChatTitle, product, locale)
+    assert.ok(visitor.agentStream.hostApproval.titleDenied.startsWith(product), locale)
+    assert.equal(visitor.agentStream.hostApproval.titleDenied, messages.agentStream.hostApproval.titleDenied, locale)
+    const { cli, claw } = messages.integrations
+    assert.ok(cli.title.endsWith('Octo CLI'), locale)
+    assert.ok(cli.installDesc.includes('octo-rag'), locale)
+    assert.ok(cli.mcpDesc.includes('{command}'), locale)
+    assert.ok(!JSON.stringify(cli).toLowerCase().includes('weknora'), locale)
+    assert.ok(claw.hubMeta.includes('{skill}'), locale)
+  }
+})

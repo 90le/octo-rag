@@ -5,17 +5,18 @@ import test from 'node:test'
 
 const source = readFileSync(new URL('./ToolApprovalCard.vue', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('./agent-interaction-card.less', import.meta.url), 'utf8')
-const descriptionCode = source.slice(
+const serviceCode = source.slice(source.indexOf('const isOperation ='), source.indexOf('interface ApprovalField'))
+  + source.slice(source.indexOf('const targetLabel ='), source.indexOf('const inlineTitle ='))
+const descriptionCode = serviceCode + source.slice(
   source.indexOf('const descriptionParts ='), source.indexOf('const isJsonValid ='),
 ).replace(/^interface .*$/m, '').replace(/ as \w+\[\]/g, '')
 const evaluate = (description, serviceName = 'docs-mcp', delegatedTask = '') => runInNewContext(
-  descriptionCode + '\n;({ descriptionParts, question, compactDescription, hasLongDescription, argumentSummary })',
+  descriptionCode + '\n;({ descriptionParts, question, compactDescription, hasLongDescription, argumentSummary, targetLabel })',
   {
-    props: { description, serviceName, delegatedTask },
+    props: { description, serviceName, delegatedTask, mcpToolName: 'tool' },
     argsText: { value: '{"period":2,"limit":3}' },
     computed: fn => ({ value: fn() }),
-    isOperation: { value: serviceName === 'WeKnora' },
-    targetLabel: { value: serviceName + ' › tool' },
+    OCTO_PRODUCT: '业问 Octo',
     t: (key, params) => key.split('.').pop() + ' ' + JSON.stringify(params),
   },
 )
@@ -64,7 +65,7 @@ test('setting lines render as labeled fields and the title stays the headline', 
   assert.match(styles, /\.prompt-fields \{/)
 })
 
-test('a WeKnora operation asks with its summary and target, and counts move out of labels', () => {
+test('an Octo operation asks with its summary and target, and counts move out of labels', () => {
   const description = [
     '创建MCP服务',
     '汇率查询 MCP',
@@ -72,7 +73,7 @@ test('a WeKnora operation asks with its summary and target, and counts move out 
     'URL: https://example.com/mcp',
     'Usage instructions (92 characters): 查询汇率',
   ].join('\n')
-  const { descriptionParts, question } = evaluate(description, 'WeKnora')
+  const { descriptionParts, question } = evaluate(description, 'Octo')
   assert.deepEqual(JSON.parse(JSON.stringify(descriptionParts.value)), {
     head: 'This replaces the stored credentials.',
     fields: [
@@ -100,4 +101,18 @@ test('delegated approval keeps task separate from description and shows actual a
   assert.equal(result.hasLongDescription.value, true)
   assert.match(result.argumentSummary.value, /period=2.*limit=3/)
   assert.doesNotMatch(result.descriptionParts.value.head, /^hotlist:/)
+})
+
+test('current and historical product labels share approval formatting without relabeling other services', () => {
+  const description = 'Update knowledge base\nProduct docs'
+  for (const name of ['Octo', '业问 Octo', 'WeKnora']) {
+    const { descriptionParts, targetLabel } = evaluate(description, name)
+    assert.equal(descriptionParts.value.action, 'Update knowledge base')
+    assert.equal(descriptionParts.value.target, 'Product docs')
+    assert.equal(targetLabel.value, 'targetWithTool {"service":"业问 Octo","tool":"tool"}')
+  }
+  const other = evaluate(description, 'External Octo')
+  assert.equal(other.descriptionParts.value.action, '')
+  assert.equal(other.descriptionParts.value.head, description)
+  assert.equal(other.targetLabel.value, 'targetWithTool {"service":"External Octo","tool":"tool"}')
 })

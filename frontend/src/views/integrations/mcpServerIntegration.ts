@@ -1,7 +1,9 @@
 /**
- * Pure helpers for the "WeKnora as MCP server" integration page. Kept free
+ * Pure helpers for the "Octo as MCP server" integration page. Kept free
  * of Vue so the snippet builders can be unit-tested with node:test.
  */
+
+import { OCTO_ID } from '../../config/octoBrand'
 
 export const MCP_TOKEN_PLACEHOLDER = '<YOUR_TOKEN>'
 
@@ -26,9 +28,9 @@ export function mcpServerKey(name: string, id = ''): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-  if (slug) return `weknora-${slug}`
+  if (slug) return `${OCTO_ID}-${slug}`
   const idSlug = (id || '').replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase()
-  return idSlug ? `weknora-${idSlug}` : 'weknora'
+  return idSlug ? `${OCTO_ID}-${idSlug}` : OCTO_ID
 }
 
 /** Cursor-compatible JSON for a native Streamable HTTP connection. Other clients use their own setup format. */
@@ -77,8 +79,8 @@ export function buildStdioBridgeSnippet(name: string, url: string, token: string
       mcpServers: {
         [mcpServerKey(name, id)]: {
           command: 'npx',
-          args: ['-y', 'mcp-remote@0.15.1', url, '--header', 'Authorization:${WEKNORA_MCP_AUTH}'],
-          env: { WEKNORA_MCP_AUTH: `Bearer ${token || MCP_TOKEN_PLACEHOLDER}` },
+          args: ['-y', 'mcp-remote@0.15.1', url, '--header', 'Authorization:${OCTO_MCP_AUTH}'],
+          env: { OCTO_MCP_AUTH: `Bearer ${token || MCP_TOKEN_PLACEHOLDER}` },
         },
       },
     },

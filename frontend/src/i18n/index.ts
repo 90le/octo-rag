@@ -160,11 +160,19 @@ export async function loadLocaleMessages(rawLocale: string): Promise<SupportedMa
   return task
 }
 
+// Screen readers and the browser use the document language for both surfaces.
+function setActiveLocale(target: SupportedMainLocale) {
+  i18n.global.locale.value = target
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = target
+  }
+}
+
 export function syncEmbedSharedLocale(rawLocale: string): SupportedMainLocale {
   const target = normalizeMainLocale(rawLocale)
   languageSwitchSeq++
   embedControlledLocale = target
-  i18n.global.locale.value = target
+  setActiveLocale(target)
   return target
 }
 
@@ -198,7 +206,7 @@ export async function setI18nLanguage(rawLocale: string): Promise<SupportedMainL
   if (seq !== languageSwitchSeq) {
     return normalizeMainLocale(i18n.global.locale.value)
   }
-  i18n.global.locale.value = target
+  setActiveLocale(target)
   writeStoredLocale(target)
   return target
 }
@@ -213,7 +221,7 @@ export function initI18n(): Promise<SupportedMainLocale> {
     const task = loadLocaleMessages(active)
       .then((loaded) => {
         if (seq !== languageSwitchSeq) return normalizeMainLocale(i18n.global.locale.value)
-        i18n.global.locale.value = loaded
+        setActiveLocale(loaded)
         return loaded
       })
       .catch((err) => {

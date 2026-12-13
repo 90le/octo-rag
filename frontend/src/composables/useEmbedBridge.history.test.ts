@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import * as vue from 'vue'
+import { OCTO_WIDGET_FILE } from '../config/octoBrand'
 import { fixture, flush } from '../test-utils/vueFixture'
 import type { useEmbedBridge } from './useEmbedBridge'
 import type { useEmbedChatSession } from './useEmbedChatSession'
@@ -19,9 +20,9 @@ function setup(t: TestContext, framed = false) {
   const storage = { getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value) }, removeItem: (key: string) => { values.delete(key) } }
   const parent = framed ? {} : f.window
-  Object.assign(f.window, { localStorage: storage, parent })
+  Object.assign(f.window, { localStorage: storage, parent, location: { origin: 'https://embed.example', href: 'https://embed.example/' } })
   const api = f.evaluate(readFileSync(new URL('../api/embed/index.ts', import.meta.url), 'utf8'), {
-    '@/utils/request': {}, '@/utils/embedBaseUrl': {},
+    '@/utils/request': {}, '@/utils/embedBaseUrl': {}, '@/config/octoBrand': { OCTO_WIDGET_FILE },
   })
   const provideToken = (token: string, channel_id = 'channel', origin = 'https://host.example', source = parent, epoch?: number) => {
     f.window.dispatchEvent(Object.assign(new Event('message'), { source, origin,
@@ -99,6 +100,22 @@ function setup(t: TestContext, framed = false) {
     config: (fn: typeof config) => { config = fn },
     listSessions: (fn: typeof listSessions) => { listSessions = fn } }
 }
+
+test('widget snippets use the Octo entry and keep their two data attributes separate', t => {
+  const { api } = setup(t)
+  const opts = { title: 'A & "B"', position: 'top-left' }
+  const direct = api.buildWidgetSnippet('ch-1', 'fixture', opts)
+  const secure = api.buildSecureWidgetSnippet('ch-1', opts)
+  for (const snippet of [direct, secure]) {
+    assert.ok(snippet.includes('src="https://embed.example/octo-widget.js"'))
+    assert.ok(snippet.includes('data-title="A &amp; &quot;B&quot;"'))
+    assert.ok(snippet.includes('data-position="top-left"'))
+  }
+  assert.ok(direct.includes('data-token="fixture"'))
+  assert.ok(!direct.includes('data-token-endpoint'))
+  assert.ok(secure.includes(`data-token-endpoint="${api.SECURE_TOKEN_ENDPOINT_PLACEHOLDER}"`))
+  assert.ok(!secure.includes('data-token='))
+})
 
 test('a secure widget can rotate its token without replacing the signed chat', async t => {
   const f = setup(t, true)

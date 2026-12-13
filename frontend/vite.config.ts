@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
-import { distributionLicenses, npmNoticePath, projectLicenseBanner } from './scripts/distribution-licenses.mjs'
+import { distributionLicenses, npmNoticePath, projectLicenseBanner, resolveWidgetRequest } from './scripts/distribution-licenses.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -34,10 +34,10 @@ const FRONTEND_COMMIT = resolveFrontendCommit()
 // Keep the original embed script address working for existing integrations.
 function brandedWidget(): Plugin {
   return {
-    name: 'yewen-widget',
+    name: 'octo-widget',
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
-        if (req.url?.split('?')[0] === '/yewen-widget.js') req.url = '/weknora-widget.js'
+        if (req.url) req.url = resolveWidgetRequest(req.url, server.config.base)
         next()
       })
     },

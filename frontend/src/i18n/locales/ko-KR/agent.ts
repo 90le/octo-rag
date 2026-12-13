@@ -1176,7 +1176,7 @@ export default {
     },
     hostApproval: {
       titleDelete: '파일을 삭제하기 전에 확인이 필요합니다',
-      titleDenied: '业问이 다음 디렉터리에 접근하려고 합니다',
+      titleDenied: 'Octo가 다음 디렉터리에 접근하려고 합니다',
       titleGeneric: '확인이 필요합니다',
       command: '명령',
       cwd: '디렉터리',

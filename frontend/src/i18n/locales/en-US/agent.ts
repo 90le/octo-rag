@@ -1136,7 +1136,7 @@ export default {
     },
     hostApproval: {
       titleDelete: 'Confirm before deleting files',
-      titleDenied: '业问 wants to access the following directory',
+      titleDenied: 'Octo wants to access the following directory',
       titleGeneric: 'Needs your confirmation',
       command: 'Command',
       cwd: 'Directory',

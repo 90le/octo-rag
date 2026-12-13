@@ -2488,10 +2488,10 @@ const downloadExampleOptions = computed(() => [
 // 示例数据
 const exampleData: FAQEntryPayload[] = [
   {
-    standard_question: '什么是 业问？',
-    answers: ['业问 是一个智能知识库管理系统', '它支持多种知识库类型和导入方式'],
-    similar_questions: ['业问 是什么？', '介绍一下 业问'],
-    negative_questions: ['这不是 业问', '与 业问 无关'],
+    standard_question: '什么是业问 Octo？',
+    answers: ['业问是秒针的企业知识问答助手', '它支持多种知识库类型和导入方式'],
+    similar_questions: ['业问是什么？', '介绍一下业问 Octo'],
+    negative_questions: ['这不是业问', '与业问无关'],
     tag_name: '产品介绍',
   },
   {

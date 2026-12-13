@@ -101,7 +101,7 @@
     </a>
 
     <div class="header-links">
-      <a href="/product-guide.html" class="header-link">{{ $t('general.helpAndDocs') }}</a>
+      <a :href="docsUrl('home')" class="header-link">{{ $t('general.helpAndDocs') }}</a>
       <div class="language-switch">
         <button @click="toggleLanguageMenu" class="header-link" :title="currentLangOption?.label">
           <span class="lang-flag-icon">{{ currentLangOption?.flag }}</span>
@@ -324,6 +324,7 @@ import { ref, reactive, nextTick, onMounted, onBeforeUnmount, computed } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useRoleLabel } from '@/composables/useRoleLabel'
+import { docsUrl } from '@/utils/docsUrl'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
 import { canRegister } from './registrationPolicy'
 import { newPasswordRules } from '@/utils/passwordPolicy'

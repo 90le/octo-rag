@@ -363,7 +363,7 @@ export default {
     attachmentStillProcessing: '附件 {name} 仍在解析，請稍候'
   },
   createChat: {
-    title: 'Hi，我是业问，讓你的知識觸手可及',
+    title: 'Hi，我是業問，讓你的知識觸手可及',
     newSessionTitle: '新會話',
     openProject: '選擇專案',
     clearProject: '取消綁定',
@@ -563,7 +563,7 @@ export default {
     usageUnknown: '未知',
     usageCount: '{count} 筆版本記錄',
     usageNote: '按記錄大小合計，共用或重複檔案可能重複計算，不等於實際磁碟占用。',
-    deleteChannelConfirm: '將刪除「{name}」的业问產物記錄（共 {count} 個版本），並嘗試清理可安全回收的檔案。Octo 已傳送的附件和共用檔案會保留。',
+    deleteChannelConfirm: '將刪除「{name}」的業問產物記錄（共 {count} 個版本），並嘗試清理可安全回收的檔案。Octo 已傳送的附件和共用檔案會保留。',
     title: '產物',
     subtitle: '這裡顯示可存取的網頁會話產物，以及已綁定 Octo 頻道的產物。',
     typeFilter: '按類型篩選',

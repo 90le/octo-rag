@@ -8,7 +8,16 @@ const projectNoticePath = 'assets/weknora-licenses.txt'
 export const npmNoticePath = 'assets/npm-licenses.md'
 const spritePath = 'tdesign-icons/0.4.1/fonts/index.js'
 const widgetPath = 'weknora-widget.js'
-const widgetAlias = 'yewen-widget.js'
+const widgetAliases = ['octo-widget.js', 'yewen-widget.js']
+
+/** Vite serves the original public file before the production aliases are emitted. */
+export function resolveWidgetRequest(url, base = '/') {
+  const path = url.split('?')[0]
+  const prefix = base.replace(/\/+$/, '') + '/'
+  if (!widgetAliases.some(alias => path === prefix + alias)) return url
+  return prefix + widgetPath + url.slice(path.length)
+}
+
 const novncName = '@novnc/novnc'
 const novncSource = 'https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz'
 const novncPackage = 'https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz'
@@ -87,7 +96,7 @@ export function distributionLicenses() {
       ].join('\n\n')
       this.emitFile({ type: 'asset', fileName: projectNoticePath, source: `${projectNotices}\n` })
       const widget = projectLicenseBanner() + readText(join(frontend, 'public', widgetPath))
-      for (const fileName of [widgetPath, widgetAlias]) {
+      for (const fileName of [widgetPath, ...widgetAliases]) {
         this.emitFile({ type: 'asset', fileName, source: widget })
       }
       this.emitFile({ type: 'asset', fileName: spritePath, source: legalComment(spriteLicense) + sprite })
@@ -144,10 +153,11 @@ export function verifyDistributionLicenses(directory = join(frontend, 'dist')) {
       throw new Error(`Missing project license in the bundled entry for ${page}`)
     }
   }
-  if (readText(join(directory, widgetAlias)) !== readText(join(directory, widgetPath))) {
+  const widget = readText(join(directory, widgetPath))
+  if (widgetAliases.some(alias => readText(join(directory, alias)) !== widget)) {
     throw new Error('Legacy and branded embed widgets differ')
   }
-  if (!readText(join(directory, widgetPath)).startsWith(banner) ||
+  if (!widget.startsWith(banner) ||
       !readText(join(directory, spritePath)).includes('Copyright (c) 2021-present TDesign')) {
     throw new Error(`Missing project or TDesign license in standalone browser assets in ${directory}`)
   }
