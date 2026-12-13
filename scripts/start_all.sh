@@ -16,28 +16,40 @@ PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
 VERSION="1.0.1" # 版本更新
 SCRIPT_NAME=$(basename "$0")
 
+# Keep this compatibility entry distinct from the Octo development stack.
+show_header() {
+    printf "%b\n" "${GREEN}业问 Octo · 上游 Compose 兼容脚本 v${VERSION}${NC}"
+}
+
+show_compose_notice() {
+    echo "根目录 Compose 默认拉取上游镜像 wechatopenai/weknora-*，镜像内容可能与本仓库源码不同。"
+    echo "本地开发业问 Octo 请准备 .env，运行 ./scripts/dev.sh start，再分别运行 ./scripts/dev.sh app 和 ./scripts/dev.sh frontend。"
+    echo "构建和部署本仓库的镜像请参阅 docs/ops/deploy.md。"
+}
+
 # 显示帮助信息
 show_help() {
-    printf "%b\n" "${GREEN}WeKnora 启动脚本 v${VERSION}${NC}"
+    show_header
+    show_compose_notice
     printf "%b\n" "${GREEN}用法:${NC} $0 [选项]"
     echo "选项:"
     echo "  -h, --help     显示帮助信息"
     echo "  -o, --ollama   启动Ollama服务"
-    echo "  -d, --docker   启动Docker容器服务"
-    echo "  -a, --all      启动所有服务（默认）"
-    echo "  -s, --stop     停止所有服务"
-    echo "  -c, --check    检查环境并诊断问题"
-    echo "  -r, --restart  重新构建并重启指定容器"
-    echo "  -l, --list     列出所有正在运行的容器"
-    echo "  -p, --pull     拉取最新的Docker镜像"
-    echo "  --no-pull      启动时不拉取镜像（默认会拉取）"
-    echo "  -v, --version  显示版本信息"
+    echo "  -d, --docker   启动根目录 Compose 服务"
+    echo "  -a, --all      启动 Ollama 和根目录 Compose 服务（默认）"
+    echo "  -s, --stop     停止 Ollama 和根目录 Compose 服务"
+    echo "  -c, --check    检查兼容环境，缺失 .env 时会从模板创建"
+    echo "  -r, --restart <服务名>  重新构建并重启指定 Compose 服务"
+    echo "  -l, --list     列出正在运行的 Compose 服务"
+    echo "  -p, --pull     按根目录 Compose 配置拉取镜像"
+    echo "  --no-pull      启动 Ollama 并用 Compose --build 构建启动，仍可能下载依赖"
+    echo "  -v, --version  显示兼容脚本版本"
     exit 0
 }
 
 # 显示版本信息
 show_version() {
-    printf "%b\n" "${GREEN}WeKnora 启动脚本 v${VERSION}${NC}"
+    show_header
     exit 0
 }
 
@@ -397,12 +409,12 @@ start_docker() {
     log_info "启动核心服务容器..."
 	# 统一通过已检测到的 Compose 命令启动
 	if [ "$NO_PULL" = true ]; then
-		# 不拉取镜像，使用本地镜像
-		log_info "跳过镜像拉取，使用本地镜像..."
+		# Build from the checkout. Dependencies and the sandbox may still be pulled.
+		log_info "使用根目录 Compose 的 --build 构建，仍可能下载依赖和沙箱镜像。"
 		PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD up --build -d
 	else
 		# 拉取最新镜像
-		log_info "拉取最新镜像..."
+		log_info "按根目录 Compose 配置拉取上游镜像..."
 		PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD up --pull always -d
 	fi
     if [ $? -ne 0 ]; then
@@ -516,8 +528,8 @@ restart_container() {
     local container_name="$1"
     
     if [ -z "$container_name" ]; then
-        log_error "未指定容器名称"
-        echo "可用的容器有:"
+        log_error "请在 --restart 后提供 Compose 服务名"
+        echo "可用的 Compose 服务有:"
         list_containers
         return 1
     fi
@@ -540,7 +552,7 @@ restart_container() {
     # 检查容器是否存在
 	if ! "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD ps --services | grep -q "^$container_name$"; then
         log_error "容器 '$container_name' 不存在或未运行"
-        echo "可用的容器有:"
+        echo "可用的 Compose 服务有:"
         list_containers
         return 1
     fi
@@ -698,6 +710,10 @@ while [ "$1" != "" ]; do
     esac
     shift
 done
+
+if [ "$START_DOCKER" = true ] || [ "$PULL_IMAGES" = true ] || [ "$RESTART_CONTAINER" = true ]; then
+    show_compose_notice >&2
+fi
 
 # 执行环境检查
 if [ "$CHECK_ENVIRONMENT" = true ]; then

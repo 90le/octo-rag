@@ -11,6 +11,12 @@
 5. **按需上线。** 仅在确认本次上线范围和授权后，按 [上线流程](../ops/release-procedure.md) 做，在 [发布记录](../ops/releases.md) 记一条；没验收完的登记到 [验收台账](../ops/acceptance.md)。
 6. **交接。** 在对话里报告做了什么、验证了什么、没验证什么。临时文件只留在 `.scratch/`。
 
+### 本地启动
+
+首次开发时在仓库根目录复制 `.env.example` 为 `.env`，保留已有的本机配置。运行 `./scripts/check-env.sh` 做基础检查，再用 `./scripts/dev.sh start` 启动依赖。后端和前端分别在独立终端运行 `./scripts/dev.sh app` 和 `./scripts/dev.sh frontend`。开发依赖中的 DocReader 和沙箱沿用上游镜像名，测试本地改动前请确认镜像来自当前源码。
+
+`./scripts/start_all.sh` 和根目录 Compose 使用上游镜像。Octo 的交付镜像和运行配置见[构建与部署](../ops/deploy.md)。
+
 ## 1. 分支
 
 - 从最新 `origin/main` 切出。

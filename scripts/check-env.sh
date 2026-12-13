@@ -28,9 +28,19 @@ log_warning() {
     printf "%b\n" "${YELLOW}[!]${NC} $1"
 }
 
+case "${1:-}" in
+    -h|--help|help)
+        echo "业问 Octo 开发环境检查"
+        echo "用法: $0"
+        echo "检查仓库根目录的 .env 和本地工具，不读取 .env.local。首次使用可执行 cp .env.example .env。"
+        echo "启动开发依赖请用 ./scripts/dev.sh start。"
+        exit 0
+        ;;
+esac
+
 echo ""
 printf "%b\n" "${GREEN}========================================${NC}"
-printf "%b\n" "${GREEN}  WeKnora 开发环境配置检查${NC}"
+printf "%b\n" "${GREEN}  业问 Octo 开发环境检查${NC}"
 printf "%b\n" "${GREEN}========================================${NC}"
 echo ""
 
@@ -68,7 +78,7 @@ check_var() {
         log_error "$var_name 未设置"
         errors=$((errors + 1))
     else
-        log_success "$var_name = $var_value"
+        log_success "$var_name 已设置"
     fi
 }
 
@@ -113,13 +123,13 @@ check_var "OLLAMA_BASE_URL"
 echo ""
 log_info "模型配置:"
 if [ -n "$INIT_LLM_MODEL_NAME" ]; then
-    log_success "INIT_LLM_MODEL_NAME = $INIT_LLM_MODEL_NAME"
+    log_success "INIT_LLM_MODEL_NAME 已设置"
 else
     log_warning "INIT_LLM_MODEL_NAME 未设置（可选）"
 fi
 
 if [ -n "$INIT_EMBEDDING_MODEL_NAME" ]; then
-    log_success "INIT_EMBEDDING_MODEL_NAME = $INIT_EMBEDDING_MODEL_NAME"
+    log_success "INIT_EMBEDDING_MODEL_NAME 已设置"
 else
     log_warning "INIT_EMBEDDING_MODEL_NAME 未设置（可选）"
 fi
@@ -188,18 +198,18 @@ fi
 echo ""
 printf "%b\n" "${GREEN}========================================${NC}"
 if [ $errors -eq 0 ]; then
-    log_success "所有检查通过！环境配置正常"
+    log_success "开发配置基础检查通过。运行后端还需可用的 CGO 与 C 编译器。"
     echo ""
     log_info "下一步："
-    echo "  1. 启动开发环境: make dev-start"
-    echo "  2. 启动后端: make dev-app"
-    echo "  3. 启动前端: make dev-frontend"
+    echo "  1. 启动开发依赖: ./scripts/dev.sh start"
+    echo "  2. 在新终端运行后端: ./scripts/dev.sh app"
+    echo "  3. 在另一终端运行前端: ./scripts/dev.sh frontend"
 else
     log_error "发现 $errors 个问题，请修复后再启动开发环境"
     echo ""
     log_info "常见问题："
     echo "  - 如果 .env 文件不存在，请复制 .env.example"
-    echo "  - 确保 DB_DRIVER 设置为 'postgres' 或 'mysql'"
+    echo "  - 开发 Compose 使用 DB_DRIVER=postgres。SQLite 配置见 .env.example。"
     echo "  - 确保 Docker 服务正在运行"
 fi
 printf "%b\n" "${GREEN}========================================${NC}"

@@ -172,6 +172,7 @@ def rules():
             "WEKNORA_SANDBOX_USER_ALLOCATION=${WEKNORA_SANDBOX_USER_ALLOCATION:-disabled}",
         ],
     )
+    yield from developer_brand_rules()
     quota = ".github/workflows/pr-rate-limit.yml"
     yield Rule("fork", "贡献频率规则只做本地模拟测试", quota, "contains", [
         "  pull_request:", "  contents: read", "persist-credentials: false",
@@ -249,6 +250,23 @@ def job_if(path: Path, job):
             expression = " ".join(folded)
         return expression
     return None
+
+
+def developer_brand_rules():
+    """Keep local Octo development distinct from the upstream Compose stack."""
+    for path, anchors in {
+        "scripts/dev.sh": ["docker-compose.dev.yml", "cp .env.example .env", "上游镜像名"],
+        "scripts/quick-dev.sh": ["./scripts/dev.sh start", "./scripts/dev.sh app", "./scripts/dev.sh frontend"],
+        "scripts/check-env.sh": ["./scripts/dev.sh start"],
+        "scripts/build-anydoc-lib.sh": ["go build -tags anydoc ./cmd/server"],
+        "scripts/start_all.sh": ["上游镜像", "./scripts/dev.sh start", "docs/ops/deploy.md"],
+        "scripts/build_images.sh": ["local/octo-weknora-*", "docs/ops/deploy.md"],
+        ".env.example": ["./scripts/dev.sh start", "./scripts/dev.sh app", "./scripts/dev.sh frontend"],
+    }.items():
+        yield Rule("identity", f"业问开发入口 {path}", path, "contains", ["业问 Octo", *anchors])
+    yield Rule("fork", "开发诊断不回显配置值", "scripts/check-env.sh", "excludes", [
+        'log_success "$var_name = $var_value"',
+    ])
 
 
 def directory_has_file(path: Path):
