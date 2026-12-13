@@ -16,7 +16,7 @@ import (
 // It goes by the executable and never the working directory, so starting the
 // app from an untrusted folder cannot supply its config, keys or database.
 func desktopConfigRoot(execPath string) (string, bool) {
-	if i := strings.Index(execPath, ".app/Contents/MacOS"); i >= 0 {
+	if i := strings.Index(filepath.ToSlash(execPath), ".app/Contents/MacOS"); i >= 0 {
 		resources := filepath.Join(execPath[:i+len(".app/Contents")], "Resources")
 		if hasDesktopConfig(resources) {
 			return resources, true

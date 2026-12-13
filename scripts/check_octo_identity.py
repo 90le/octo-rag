@@ -194,8 +194,6 @@ def rules():
 
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
-    yield Rule("fork", "桌面版关于框的仓库地址", "cmd/desktop/main.go", "contains", ['const weknoraGitHubRepo = "90le/octo-weknora"'])
-    yield Rule("fork", "桌面版更新检查的仓库地址", "cmd/desktop/update.go", "contains", ['https://api.github.com/repos/"+weknoraGitHubRepo+"/releases/latest'])
     yield Rule(
         "fork", "远端沙箱分配及私网端点独立选择", "deploy/octo/compose.yaml", "contains",
         [
@@ -244,6 +242,7 @@ def rules():
     ])
     for directory in OCTO_DIRECTORIES:
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
+    yield from native_client_rules()
     for anchor in MIGRATION_ANCHORS:
         yield Rule("fork", f"Octo 迁移起点 {anchor}", anchor, "exists", None)
     yield from mcp_rules()
@@ -276,6 +275,30 @@ def mcp_rules():
                ['CMD ["octo-mcp-server"'])
     yield Rule("identity", "独立 MCP 服务文档", "mcp-server/README.md", "contains",
                ["业问 Octo", "octo-mcp-server", "OCTO_MCP_BASE_URL", "OCTO_MCP_API_KEY"])
+
+
+def native_client_rules():
+    """Separate public branding from identifiers used by existing installs."""
+    yield Rule("fork", "桌面版关于框的仓库地址", "cmd/desktop/identity.go", "line",
+               r'^\s*desktopGitHubRepo\s*=\s*"90le/octo-weknora"\s*$')
+    yield Rule("fork", "桌面版更新检查的仓库地址", "cmd/desktop/update.go", "contains",
+               ['https://api.github.com/repos/"+desktopGitHubRepo+"/releases/latest',
+                'desktopGitHubRepoURL+"/releases/latest"'])
+    yield Rule("identity", "桌面产品与开发者", "cmd/desktop/wails.json", "contains",
+               ['"productName": "Octo Lite"', '"companyName": "Miaozhen"'])
+    yield Rule("identity", "桌面启动和绑定窗口", "cmd/desktop/identity.go", "contains",
+               ['"Octo Lite"', '"业问 " + desktopProductName', "秒针 Miaozhen"])
+    for entry in ("main.go", "main_bindings.go"):
+        yield Rule("identity", f"桌面标题 {entry}", f"cmd/desktop/{entry}", "line",
+                   r'^\s*Title:\s+desktopWindowTitle,')
+    yield Rule("identity", "Lite 发布标题", ".github/workflows/release-lite.yml",
+               "contains", ['--title "业问 Octo Lite ', 'hdiutil create -volname "Octo Lite"'])
+    yield Rule("identity", "微信小程序启动标题", "miniprogram/app.json", "contains",
+               ['"navigationBarTitleText": "业问 Octo"'])
+    yield Rule("identity", "微信小程序中英文入口", "miniprogram/utils/i18n.js", "contains",
+               ["业问 Octo 知识库", "Octo Knowledge Bases", "https://github.com/90le/octo-weknora"])
+    yield Rule("identity", "小程序旧版配置兼容", "miniprogram/utils/config.js", "contains",
+               ['STORAGE_KEY = "weknora_settings"'])
 
 
 def read_text(path: Path):

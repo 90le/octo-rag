@@ -3,26 +3,21 @@ const { createSession, knowledgeChat } = require("../../utils/request");
 const { collectAnswerFromSSE } = require("../../utils/sse");
 const { applyNavTitle, applyTabBar, getMessages, t } = require("../../utils/i18n");
 
-function buildViewModel() {
-  const messages = getMessages();
+function buildViewModel(locale) {
+  const messages = getMessages(locale);
   return {
     chatTitle: messages.chatTitle,
     chatSubtitle: messages.chatSubtitle,
     questionLabel: messages.question,
     questionPlaceholder: messages.questionPlaceholder,
-    askText: messages.askWeKnora,
+    askText: messages.askOcto,
     answerLabel: messages.answer
   };
 }
 
 Page({
   data: {
-    chatTitle: "知识问答",
-    chatSubtitle: "向当前选中的 WeKnora 知识库提问。",
-    questionLabel: "问题",
-    questionPlaceholder: "输入你的问题…",
-    askText: "向 WeKnora 提问",
-    answerLabel: "回答",
+    ...buildViewModel("zh"),
     answer: "",
     displayAnswer: "",
     loading: false,

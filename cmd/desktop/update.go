@@ -19,14 +19,8 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-type githubAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-}
-
 type githubRelease struct {
 	TagName string        `json:"tag_name"`
-	HTMLURL string        `json:"html_url"`
 	Assets  []githubAsset `json:"assets"`
 }
 
@@ -50,14 +44,14 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 		}
 
 		client := &http.Client{Timeout: 10 * time.Second}
-		req, err := http.NewRequest("GET", "https://api.github.com/repos/"+weknoraGitHubRepo+"/releases/latest", nil)
+		req, err := http.NewRequest("GET", "https://api.github.com/repos/"+desktopGitHubRepo+"/releases/latest", nil)
 		if err != nil {
 			logger.Warnf(context.Background(), "Check update failed: %v", err)
 			return
 		}
 
 		// Add User-Agent header which is required/recommended by GitHub API
-		req.Header.Set("User-Agent", "WeKnora-Lite-Desktop-App")
+		req.Header.Set("User-Agent", "Octo-Lite-Desktop-App")
 
 		// Add Authorization header if GITHUB_TOKEN is present to increase rate limit
 		if token := os.Getenv("GITHUB_TOKEN"); token != "" {
@@ -111,7 +105,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 
 		if semver.IsValid(latestVersion) && semver.IsValid(currentVersion) {
 			if semver.Compare(latestVersion, currentVersion) > 0 {
-				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
+				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH, latestVersion)
 
 				if autoDownload && assetURL != "" {
 					// Silent download in background
@@ -119,20 +113,25 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 					return
 				}
 
-				msg := fmt.Sprintf("A new version of WeKnora Lite is available!\n\nCurrent version: %s\nLatest version: %s\n\nWould you like to download it now?", currentVersion, latestVersion)
+				action := "Download"
+				prompt := "Would you like to download it now?"
+				if assetURL == "" {
+					action = "Open Releases"
+					prompt = "No matching desktop package was found. Choose a download on the Octo releases page."
+				}
+				msg := fmt.Sprintf("A new version of %s is available.\n\nCurrent version: %s\nLatest version: %s\n\n%s", desktopProductName, currentVersion, latestVersion, prompt)
 				choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.InfoDialog,
 					Title:         "Update Available",
 					Message:       msg,
-					Buttons:       []string{"Download", "Cancel"},
-					DefaultButton: "Download",
+					Buttons:       []string{action, "Cancel"},
+					DefaultButton: action,
 				})
-				if choice == "Download" {
-					if assetURL != "" {
-						downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
+				if choice == action {
+					if assetURL == "" {
+						wailsruntime.BrowserOpenURL(ctx, desktopGitHubRepoURL+"/releases/latest")
 					} else {
-						// Fallback to opening the release page if no specific asset is found
-						wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
+						downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
 					}
 				}
 				return
@@ -143,68 +142,12 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 				Type:          wailsruntime.InfoDialog,
 				Title:         "Up to Date",
-				Message:       fmt.Sprintf("You are using the latest version of WeKnora Lite.\n\nCurrent version: %s", currentVersion),
+				Message:       fmt.Sprintf("You are using the latest version of %s.\n\nCurrent version: %s", desktopProductName, currentVersion),
 				Buttons:       []string{"OK"},
 				DefaultButton: "OK",
 			})
 		}
 	}()
-}
-
-func findBestAsset(assets []githubAsset, goos, goarch string) (string, string) {
-	osKeyword := ""
-	switch goos {
-	case "darwin":
-		osKeyword = "mac"
-	case "windows":
-		osKeyword = "win"
-	case "linux":
-		osKeyword = "linux"
-	}
-
-	archKeyword := ""
-	switch goarch {
-	case "amd64":
-		archKeyword = "amd64"
-	case "arm64":
-		archKeyword = "arm64"
-	}
-
-	// 1. Try to match both OS and Arch
-	for _, asset := range assets {
-		name := strings.ToLower(asset.Name)
-		if strings.Contains(name, osKeyword) && (strings.Contains(name, archKeyword) || strings.Contains(name, "universal") || strings.Contains(name, "aarch64")) {
-			return asset.BrowserDownloadURL, asset.Name
-		}
-	}
-
-	// 2. Try to match OS only (e.g. universal binaries without arch in name)
-	for _, asset := range assets {
-		name := strings.ToLower(asset.Name)
-		if strings.Contains(name, osKeyword) {
-			return asset.BrowserDownloadURL, asset.Name
-		}
-	}
-
-	// 3. MacOS specific fallback (e.g. .dmg)
-	if goos == "darwin" {
-		for _, asset := range assets {
-			if strings.HasSuffix(strings.ToLower(asset.Name), ".dmg") {
-				return asset.BrowserDownloadURL, asset.Name
-			}
-		}
-	}
-
-	// 4. Windows specific fallback (e.g. .exe)
-	if goos == "windows" {
-		for _, asset := range assets {
-			if strings.HasSuffix(strings.ToLower(asset.Name), ".exe") {
-				return asset.BrowserDownloadURL, asset.Name
-			}
-		}
-	}
-
-	return "", ""
 }
 
 func downloadAndInstall(ctx context.Context, url string, filename string, currentVersion string, latestVersion string, silent bool) {
@@ -280,7 +223,7 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 		choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 			Type:          wailsruntime.InfoDialog,
 			Title:         "Update Ready",
-			Message:       fmt.Sprintf("WeKnora Lite %s has been downloaded successfully.\n\nWould you like to restart and install the new version now?", latestVersion),
+			Message:       fmt.Sprintf("%s %s has been downloaded.\n\nWould you like to restart and install the new version now?", desktopProductName, latestVersion),
 			Buttons:       []string{"Restart Now", "Later"},
 			DefaultButton: "Restart Now",
 		})

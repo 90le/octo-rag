@@ -5,8 +5,8 @@
     "pages/settings/settings"
   ],
   "window": {
-    "navigationBarTitleText": "WeKnora",
-    "navigationBarBackgroundColor": "#0d3b2a",
+    "navigationBarTitleText": "业问 Octo",
+    "navigationBarBackgroundColor": "#152b49",
     "navigationBarTextStyle": "white",
     "backgroundColor": "#f3f3f3"
   },

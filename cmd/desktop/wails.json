@@ -6,15 +6,15 @@
   "wailsjsdir": "../../frontend/src",
   "build:tags": "desktop",
   "author": {
-    "name": "WeKnora Team",
+    "name": "Miaozhen",
     "email": ""
   },
   "info": {
-    "companyName": "Tencent",
-    "productName": "WeKnora Lite",
+    "companyName": "Miaozhen",
+    "productName": "Octo Lite",
     "productVersion": "1.0.0",
-    "copyright": "Copyright 2026 Tencent",
-    "comments": "WeKnora Desktop Edition"
+    "copyright": "Octo by Miaozhen. WeKnora copyright 2026 Tencent.",
+    "comments": "业问 Octo Lite"
   },
   "mac": {
     "category": "public.app-category.productivity",

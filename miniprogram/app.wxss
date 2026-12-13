@@ -8,7 +8,7 @@ page {
 .page {
   min-height: 100vh;
   box-sizing: border-box;
-  background: linear-gradient(180deg, #f8faf9 0%, #f3f3f3 100%);
+  background: linear-gradient(180deg, #f6f8ff 0%, #f3f3f3 100%);
   padding: 32rpx;
 }
 
@@ -17,7 +17,7 @@ page {
   border-radius: 24rpx;
   background: #ffffff;
   border: 1rpx solid #e7ebf0;
-  box-shadow: 0 12rpx 36rpx rgba(7, 192, 95, 0.08);
+  box-shadow: 0 12rpx 36rpx rgba(21, 43, 73, 0.08);
 }
 
 .title {
@@ -64,7 +64,7 @@ textarea {
 button {
   margin-top: 24rpx;
   border-radius: 18rpx;
-  background: #07c05f;
+  background: #345bfa;
   color: #ffffff;
   font-weight: 700;
 }
