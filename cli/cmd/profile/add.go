@@ -158,10 +158,11 @@ func runAddWithConfig(opts *AddOptions, fopts *cmdutil.FormatOptions, name, host
 	if fopts.WantsJSON() {
 		return fopts.Emit(iostreams.IO.Out, addResult{Name: name, Host: host, User: opts.User, Current: current}, nil)
 	}
+	var err error
 	if current {
-		fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s (now current). Run `octo auth login` to attach credentials.\n"), name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s (now current). Run `octo auth login` to attach credentials.\n"), name)
 	} else {
-		fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s. Run `octo profile use %s` then `octo auth login` to attach credentials.\n"), name, name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s. Run `octo profile use %s` then `octo auth login` to attach credentials.\n"), name, name)
 	}
-	return nil
+	return err
 }

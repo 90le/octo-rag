@@ -79,8 +79,8 @@ func runList(fopts *cmdutil.FormatOptions, f *cmdutil.Factory) error {
 		return fopts.Emit(iostreams.IO.Out, entries, meta)
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(iostreams.IO.Out, identity.Text("No profiles configured. Run `octo auth login` to create one."))
-		return nil
+		_, err = fmt.Fprintln(iostreams.IO.Out, identity.Text("No profiles configured. Run `octo auth login` to create one."))
+		return err
 	}
 	tw := tabwriter.NewWriter(iostreams.IO.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "  NAME\tHOST\tUSER\tMODE")

@@ -2,6 +2,8 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/config"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	"github.com/Tencent/WeKnora/cli/internal/secrets"
+	"github.com/Tencent/WeKnora/cli/internal/testutil"
 )
 
 // tokenTestFactory wires a config + in-memory secrets store the same way
@@ -288,6 +291,23 @@ func makeAPIKeyCfg() (*config.Config, *secrets.MemStore) {
 	store := secrets.NewMemStore()
 	_ = store.Set("ci", "api_key", "sk_42")
 	return cfg, store
+}
+
+func TestTokenHintDoesNotFailSuccessfulOutput(t *testing.T) {
+	out, _ := iostreams.SetForTestWithTTY(t)
+	writer := testutil.ClosedPipe{}
+	iostreams.IO.Err = writer
+	opts := &cmdutil.FormatOptions{Mode: cmdutil.FormatText}
+	if err := emitToken(opts, "fixture", ModeAPIKey, "test"); err != nil {
+		t.Fatalf("stderr should be best effort: %v", err)
+	}
+	if out.String() != "fixture" {
+		t.Fatal("expected raw output without a trailing newline")
+	}
+	iostreams.IO.Out = writer
+	if err := emitToken(opts, "fixture", ModeBearer, "test"); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected failed stdout write, got %v", err)
+	}
 }
 
 func TestAuthToken_NonTTY_NoStderrHint(t *testing.T) {

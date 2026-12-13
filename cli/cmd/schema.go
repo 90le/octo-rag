@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"sort"
@@ -184,8 +185,10 @@ func buildCommandSchema(target *cobra.Command) commandSchema {
 
 // writeCommandSchemaText renders one command's contract as readable prose for
 // the human (--format text) path.
-func writeCommandSchemaText(w io.Writer, cs commandSchema) error {
-	fmt.Fprintf(w, "%s %s\n", identity.Command(), cs.Command)
+func writeCommandSchemaText(out io.Writer, cs commandSchema) error {
+	// Flush reports the first output error, including a failed table write.
+	w := bufio.NewWriter(out)
+	_, _ = fmt.Fprintf(w, "%s %s\n", identity.Command(), cs.Command)
 	if cs.UsedFor != "" {
 		fmt.Fprintf(w, "\n%s\n", cs.UsedFor)
 	}
@@ -225,7 +228,7 @@ func writeCommandSchemaText(w io.Writer, cs commandSchema) error {
 			fmt.Fprintf(w, "  - %s\n", msg)
 		}
 	}
-	return nil
+	return w.Flush()
 }
 
 // emitSchemaIndex lists every leaf command and its purpose, sorted by path.

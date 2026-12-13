@@ -1,24 +1,3 @@
-// resume.go implements `octo session resume` —
-// re-attach to an SSE event buffer for an in-progress or already-completed
-// assistant message under a known session_id.
-//
-// Server semantics:
-//   - Replay-from-0 + tail: every connection replays the entire stored event
-//     log from index 0, then tails any new events. NOT a cursor-from-disconnect
-//     model. Agents that already consumed events on the original stream MUST
-//     dedupe (by message_id + event hash, or by AssistantMessageID + content
-//     fingerprint) to avoid double-processing.
-//   - Buffer TTL:
-//     redis mode  - 1h hardcoded (not configurable from the CLI)
-//     memory mode - process lifetime (server restart = data loss)
-//     After TTL the server returns an error which the CLI maps to
-//     local.sse_stream_aborted.
-//
-// Output shape matches `octo chat` and `octo session ask` NDJSON mode:
-// one CLI-injected init line carrying {session_id, message_id, profile} at
-// stream head, then SDK StreamResponse events verbatim. The init line lets
-// agents thread the resume to the original message in their dedupe table
-// without parsing the first SDK event.
 package sessioncmd
 
 import (
@@ -55,6 +34,26 @@ type ResumeService interface {
 }
 
 // NewCmdResume builds `octo session resume <session-id> --message <id>`.
+// This reattaches to an SSE event buffer for an in-progress or completed
+// assistant message under a known session_id.
+//
+// Server semantics:
+//   - Replay-from-0 + tail: every connection replays the entire stored event
+//     log from index 0, then tails any new events. NOT a cursor-from-disconnect
+//     model. Agents that already consumed events on the original stream MUST
+//     dedupe (by message_id + event hash, or by AssistantMessageID + content
+//     fingerprint) to avoid double-processing.
+//   - Buffer TTL:
+//     redis mode  - 1h hardcoded (not configurable from the CLI)
+//     memory mode - process lifetime (server restart = data loss)
+//     After TTL the server returns an error which the CLI maps to
+//     local.sse_stream_aborted.
+//
+// Output shape matches `octo chat` and `octo session ask` NDJSON mode:
+// one CLI-injected init line carrying {session_id, message_id, profile} at
+// stream head, then SDK StreamResponse events verbatim. The init line lets
+// agents thread the resume to the original message in their dedupe table
+// without parsing the first SDK event.
 func NewCmdResume(f *cmdutil.Factory) *cobra.Command {
 	opts := &ResumeOptions{}
 	cmd := &cobra.Command{

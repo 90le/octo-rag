@@ -140,11 +140,11 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 		return fopts.Emit(iostreams.IO.Out, result, nil)
 	}
 	if wasCurrent {
-		fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Removed profile %s (current profile cleared - run `octo profile use <name>` to pick another)\n"), name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Removed profile %s (current profile cleared - run `octo profile use <name>` to pick another)\n"), name)
 	} else {
-		fmt.Fprintf(iostreams.IO.Out, "✓ Removed profile %s\n", name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, "✓ Removed profile %s\n", name)
 	}
-	return nil
+	return err
 }
 
 // clearProfileSecrets mirrors auth/logout.go: best-effort delete every secret

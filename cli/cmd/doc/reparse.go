@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 
@@ -83,7 +84,8 @@ func runReparse(ctx context.Context, opts *ReparseOptions, fopts *cmdutil.Format
 	}
 	// fileName → title, with no id fallback (empty means "skip the suffix").
 	name := text.KnowledgeDisplayName(k.FileName, k.Title, "")
-	w := iostreams.IO.Out
+	// Flush reports the first write error across all lines.
+	w := bufio.NewWriter(iostreams.IO.Out)
 	fmt.Fprintf(w, "✓ reparse triggered for %s", id)
 	if name != "" {
 		fmt.Fprintf(w, " (%s)", name)
@@ -92,6 +94,6 @@ func runReparse(ctx context.Context, opts *ReparseOptions, fopts *cmdutil.Format
 	if k.ParseStatus != "" {
 		fmt.Fprintf(w, "  parse_status: %s\n", k.ParseStatus)
 	}
-	fmt.Fprintf(w, identity.Text("  next: octo doc wait %s\n"), id)
-	return nil
+	_, _ = fmt.Fprintf(w, identity.Text("  next: octo doc wait %s\n"), id)
+	return w.Flush()
 }

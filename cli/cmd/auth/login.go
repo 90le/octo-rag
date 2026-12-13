@@ -382,8 +382,9 @@ func warnOnFileFallback(store secrets.Store) {
 	if _, isFile := store.(*secrets.FileStore); !isFile {
 		return
 	}
-	fmt.Fprintln(iostreams.IO.Err, "warning: OS keychain unavailable - credentials will be saved to a 0600 file under $XDG_CONFIG_HOME/weknora/secrets/.")
-	fmt.Fprintln(iostreams.IO.Err, identity.Text("         install / unlock the keyring (or use `octo doctor` to inspect) for OS-backed storage."))
+	// Diagnostic output is best effort and never changes the login result.
+	_, _ = fmt.Fprintln(iostreams.IO.Err, "warning: OS keychain unavailable - credentials will be saved to a 0600 file under $XDG_CONFIG_HOME/weknora/secrets/.")
+	_, _ = fmt.Fprintln(iostreams.IO.Err, identity.Text("         install / unlock the keyring (or use `octo doctor` to inspect) for OS-backed storage."))
 }
 
 // readStdinTrimmed reads all of r and returns the result with surrounding

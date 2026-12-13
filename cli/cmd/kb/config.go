@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 
@@ -71,16 +72,17 @@ func runConfig(ctx context.Context, fopts *cmdutil.FormatOptions, svc ConfigServ
 	if fopts.WantsJSON() {
 		return fopts.Emit(iostreams.IO.Out, cfg, nil)
 	}
-	w := iostreams.IO.Out
+	// Flush reports the first write error across all lines.
+	w := bufio.NewWriter(iostreams.IO.Out)
 	fmt.Fprintf(w, "%-13s %v\n", "RETRIEVAL:", readyLabel(cfg.RetrievalReady))
 	fmt.Fprintf(w, "%-13s %s\n", "EMBEDDING:", slotLabel(cfg.Embedding))
 	fmt.Fprintf(w, "%-13s %s\n", "CHAT (LLM):", slotLabel(cfg.LLM))
 	fmt.Fprintf(w, "%-13s %s\n", "RERANK:", rerankLabel(cfg.Rerank))
 	fmt.Fprintf(w, "%-13s %v\n", "MULTIMODAL:", cfg.Multimodal.Enabled)
 	if !cfg.RetrievalReady {
-		fmt.Fprintln(w, identity.Text("\n(not retrieval-ready — no embedding model; run `octo kb config set <kb-id> --chat-model <id> --embedding-model <id>`)"))
+		_, _ = fmt.Fprintln(w, identity.Text("\n(not retrieval-ready — no embedding model; run `octo kb config set <kb-id> --chat-model <id> --embedding-model <id>`)"))
 	}
-	return nil
+	return w.Flush()
 }
 
 func readyLabel(ready bool) string {

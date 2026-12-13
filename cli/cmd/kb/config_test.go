@@ -3,6 +3,7 @@ package kb
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
+	"github.com/Tencent/WeKnora/cli/internal/testutil"
 	sdk "github.com/Tencent/WeKnora/client"
 )
 
@@ -20,6 +22,16 @@ type fakeConfigSvc struct {
 
 func (f *fakeConfigSvc) GetInitializationConfig(_ context.Context, _ string) (*sdk.KBModelConfigView, error) {
 	return f.cfg, f.err
+}
+
+func TestKBConfig_ClosedPipe(t *testing.T) {
+	iostreams.SetForTest(t)
+	iostreams.IO.Out = testutil.ClosedPipe{}
+	for _, ready := range []bool{true, false} {
+		svc := &fakeConfigSvc{cfg: &sdk.KBModelConfigView{RetrievalReady: ready}}
+		err := runConfig(context.Background(), &cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_abc")
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	}
 }
 
 func TestKBConfig_EmitsConfig(t *testing.T) {

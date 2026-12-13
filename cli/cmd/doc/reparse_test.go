@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
+	"github.com/Tencent/WeKnora/cli/internal/testutil"
 	sdk "github.com/Tencent/WeKnora/client"
 )
 
@@ -28,6 +30,15 @@ func (f *fakeReparseSvc) ReparseKnowledge(_ context.Context, id string) (*sdk.Kn
 	k := *f.k
 	k.ID = id
 	return &k, nil
+}
+
+func TestDocReparse_ClosedPipe(t *testing.T) {
+	iostreams.SetForTest(t)
+	iostreams.IO.Out = testutil.ClosedPipe{}
+	svc := &fakeReparseSvc{k: &sdk.Knowledge{ParseStatus: "processing"}}
+	err := runReparse(context.Background(), &ReparseOptions{}, &cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "doc_abc")
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.True(t, svc.called)
 }
 
 func TestDocReparse_Text(t *testing.T) {

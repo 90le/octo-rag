@@ -299,8 +299,8 @@ func newVersionCmd(f *cmdutil.Factory) *cobra.Command {
 					"date":    date,
 				}, nil)
 			}
-			fmt.Fprintf(c.OutOrStdout(), "%s %s (commit %s, built %s)\n", c.Root().Name(), v, commit, date)
-			return nil
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s %s (commit %s, built %s)\n", c.Root().Name(), v, commit, date)
+			return err
 		},
 	}
 	cmdutil.AddFormatFlag(cmd, versionFields...)

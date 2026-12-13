@@ -172,18 +172,18 @@ func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error 
 	}
 
 	// No trailing newline - clean $(octo auth token) substitution.
-	fmt.Fprint(iostreams.IO.Out, token)
+	_, err := fmt.Fprint(iostreams.IO.Out, token)
 	// Defensive hint to stderr when stdout is an interactive terminal:
 	// the user likely didn't mean to display the secret on screen.
 	// stderr-only so scripts (always non-TTY) are unaffected. Mode-specific
 	// because api-key tokens are long-lived and rotation is the only
 	// recourse on leak - bearer tokens self-expire via refresh.
 	if iostreams.IO.IsStdoutTTY() {
-		fmt.Fprintln(iostreams.IO.Err)
-		fmt.Fprintln(iostreams.IO.Err, identity.Text("hint: pipe to $(octo auth token) to capture; this terminal scrollback now contains the secret"))
+		_, _ = fmt.Fprintln(iostreams.IO.Err)
+		_, _ = fmt.Fprintln(iostreams.IO.Err, identity.Text("hint: pipe to $(octo auth token) to capture; this terminal scrollback now contains the secret"))
 		if mode == ModeAPIKey {
-			fmt.Fprintln(iostreams.IO.Err, "note: api-key credentials are long-lived - rotate via your auth provider if exposed (no `auth refresh` path)")
+			_, _ = fmt.Fprintln(iostreams.IO.Err, "note: api-key credentials are long-lived - rotate via your auth provider if exposed (no `auth refresh` path)")
 		}
 	}
-	return nil
+	return err
 }
