@@ -220,6 +220,16 @@
               placeholder="全部状态"
               @change="loadRuns"
             />
+            <t-button
+              v-if="historySchedule && opsScope.days === 0"
+              size="small"
+              variant="outline"
+              :title="t('octoWorkspace.generateSelectedHint')"
+              :loading="generatingSubId === historySchedule.id"
+              @click="generateNow(historySchedule, true)"
+            >
+              {{ t('octoWorkspace.generateSelected') }}
+            </t-button>
             <t-button size="small" variant="outline" @click="loadRuns">刷新</t-button>
           </div>
         </div>
@@ -602,8 +612,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import type { OctoScope } from '@/api/octo'
 import {
@@ -622,6 +633,7 @@ import {
   workbenchSummary,
   type DeliveryTarget,
   type OctoIssue,
+  type ReportDates,
   type ReportPreview,
   type ReportRunViewV3,
   type ReportSchedule,
@@ -629,7 +641,9 @@ import {
 } from '@/api/octo-business'
 import OctoMarkdown from '../OctoMarkdown.vue'
 import OctoMultiTargetPicker from './OctoMultiTargetPicker.vue'
-import { opsScope, resolveScopeQuery } from './useOctoOpsScope'
+import { csvCell, displayPerson, issueKindLabels as kindLabels, issueStatusLabels as statusLabels } from '../octoBusinessDisplay'
+import { issueSourceLabel, scopePath } from '../octoBusinessView'
+import { opsScope, resolveScopeQuery, selectedReportDates } from './useOctoOpsScope'
 
 const props = defineProps<{
   kbs: Array<{ id: string; name: string }>
@@ -639,6 +653,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'runs-updated': [number] }>()
 
 const route = useRoute()
+const { t } = useI18n()
 
 const sub = ref<'overview' | 'subs' | 'history'>('overview')
 const previewMode = ref<'msg' | 'md' | 'table'>('msg')
@@ -654,6 +669,11 @@ const runs = ref<ReportRunViewV3[]>([])
 const historyStatus = ref('')
 const historyScheduleId = ref('')
 const generatingSubId = ref('')
+const historySchedule = computed(() => schedules.value.find(row => row.id === historyScheduleId.value))
+let disposed = false
+let runVersion = 0
+let overviewVersion = 0
+onBeforeUnmount(() => { disposed = true; runVersion++; overviewVersion++ })
 
 // Ad-hoc modal
 const adhocVisible = ref(false)
@@ -723,8 +743,6 @@ const tplCards = [
 
 const tplLabels: Record<string, string> = { quality: '知识质量回顾', maintenance: '维护待办', topic: '专题报告', anomaly: '异常提醒' }
 const modeLabels: Record<string, string> = { generate: '仅工作台', approval: '审核后发送', auto: '定时自动发' }
-const statusLabels: Record<string, string> = { open: '待处理', inprogress: '处理中', resolved: '已解决', closed: '已关闭' }
-const kindLabels: Record<string, string> = { missing: '知识缺口', bug: 'Bug / 错答', suggestion: '优化建议' }
 
 const modeOpts = [
   { value: 'approval', label: '审核后发送（推荐）' },
@@ -800,7 +818,7 @@ const runCols = [
 const botOpts = computed(() => props.bots.map((b) => ({ label: b.name || b.id, value: b.id })))
 const scopeOpts = computed(() =>
   props.scopes.map((s) => ({
-    label: s.subarea_id ? `子区 · ${s.display_name}` : `主群 · ${s.display_name}`,
+    label: scopePath(s, props.scopes),
     value: s.id,
   })),
 )
@@ -884,7 +902,8 @@ function botName(id: string) {
 }
 function scopeLabel(id: string) {
   if (!id) return '全部授权范围'
-  return props.scopes.find((s) => s.id === id)?.display_name || id
+  const scope = props.scopes.find((s) => s.id === id)
+  return scope ? scopePath(scope, props.scopes) : id
 }
 function describeFrequency(row: ReportSchedule) {
   const hh = String(row.hour ?? 9).padStart(2, '0')
@@ -940,18 +959,17 @@ function exportHtml() {
   downloadBlob('业问-Octo运营报告.html', 'text/html;charset=utf-8', wrapHtmlDoc('业问 · Octo 知识运营执行报告', renderedMarkdown.value))
 }
 function exportCsv() {
-  const csvEsc = (v: string) => `"${(v || '').replace(/"/g, '""')}"`
   const rows = ['标题,类型,状态,所属产品知识库,来源,协调人,业务联系人,登记时间'].concat(
     (reportData.value?.items || []).map((i) =>
       [
-        csvEsc(i.title),
-        csvEsc(kindLabels[i.kind] || i.kind),
-        csvEsc(statusLabels[i.status] || i.status),
-        csvEsc(kbName(i.knowledge_base_id)),
-        csvEsc(i.is_direct ? 'Octo 私聊' : i.scope_name || '控制台'),
-        csvEsc(i.coordinator_name || ''),
-        csvEsc(i.owner_name || ''),
-        csvEsc(fmtDateTime(i.created_at)),
+        csvCell(i.title),
+        csvCell(kindLabels[i.kind] || i.kind),
+        csvCell(statusLabels[i.status] || i.status),
+        csvCell(kbName(i.knowledge_base_id)),
+        csvCell(i.is_direct ? 'Octo 私聊' : i.scope_id ? issueSourceLabel(i, props.scopes) : i.scope_name || '控制台'),
+        csvCell(i.coordinator_name || ''),
+        csvCell(displayPerson(i.owner_name, i.owner_uid)),
+        csvCell(fmtDateTime(i.created_at)),
       ].join(','),
     ),
   )
@@ -968,7 +986,10 @@ function downloadRunHtml() {
 }
 
 async function loadOverview() {
+  const version = ++overviewVersion
   loadingOverview.value = true
+  reportData.value = null
+  summaryData.value = null
   try {
     const q = resolveScopeQuery(opsScope)
     const [repRes, sumRes] = await Promise.allSettled([
@@ -982,10 +1003,11 @@ async function loadOverview() {
       }),
       workbenchSummary(q),
     ])
+    if (version !== overviewVersion) return
     if (repRes.status === 'fulfilled') reportData.value = repRes.value.data
     if (sumRes.status === 'fulfilled') summaryData.value = sumRes.value.data
   } finally {
-    loadingOverview.value = false
+    if (version === overviewVersion) loadingOverview.value = false
   }
 }
 
@@ -999,12 +1021,21 @@ async function loadSubs() {
 }
 
 async function loadRuns() {
+  if (disposed) return
+  const version = ++runVersion
   loadingRuns.value = true
   try {
-    runs.value = (await listAllReportRuns(historyStatus.value, historyScheduleId.value)).data || []
+    const result = await listAllReportRuns(historyStatus.value, historyScheduleId.value)
+    if (version !== runVersion) return
+    runs.value = result.data || []
     emit('runs-updated', attentionRunsCount.value)
+  } catch {
+    if (version === runVersion) {
+      runs.value = []
+      MessagePlugin.error(t('octoWorkspace.historyFailed'))
+    }
   } finally {
-    loadingRuns.value = false
+    if (version === runVersion) loadingRuns.value = false
   }
 }
 
@@ -1221,16 +1252,35 @@ async function toggleSub(row: ReportSchedule, on: boolean) {
   }
 }
 
-async function generateNow(row: ReportSchedule) {
+async function generateNow(row: ReportSchedule | undefined, useSelectedDates = false) {
+  if (!row || disposed || generatingSubId.value) return
+  let dates: ReportDates = {}
+  if (useSelectedDates || row.period === 'custom') {
+    const selection = selectedReportDates(opsScope)
+    if ('error' in selection) {
+      const messages = {
+        required: t('octoWorkspace.datesRequired'),
+        invalid: t('octoWorkspace.datesInvalid'),
+        tooLong: t('octoWorkspace.datesTooLong'),
+        future: t('octoWorkspace.datesFuture'),
+      }
+      MessagePlugin.warning(messages[selection.error])
+      return
+    }
+    dates = selection
+  }
   generatingSubId.value = row.id
   try {
-    await generateReportRun(row.id, {})
-    MessagePlugin.success('已立即生成一期报告，可在历史中预览或审核发送')
+    const result = await generateReportRun(row.id, dates)
+    if (disposed) return
+    if (result.data.status === 'failed') MessagePlugin.error(t('octoWorkspace.generationFailed'))
+    else MessagePlugin.success(t('octoWorkspace.generated'))
+    historyStatus.value = ''
     historyScheduleId.value = row.id
     sub.value = 'history'
     await loadRuns()
   } catch {
-    MessagePlugin.error('生成本期报告失败，请检查该订阅的 Bot 与来源范围权限')
+    if (!disposed) MessagePlugin.error('生成本期报告失败，请检查该订阅的 Bot 与来源范围权限')
   } finally {
     generatingSubId.value = ''
   }
@@ -1320,8 +1370,8 @@ function syncFromRouteQuery() {
   const st = typeof route.query.status === 'string' ? route.query.status : ''
   const sid = typeof route.query.schedule_id === 'string' ? route.query.schedule_id : ''
   if (tab === 'subs' || tab === 'history' || tab === 'overview') sub.value = tab
-  if (st) historyStatus.value = st
-  if (sid) historyScheduleId.value = sid
+  historyStatus.value = st
+  historyScheduleId.value = sid
 }
 
 async function loadAll() {

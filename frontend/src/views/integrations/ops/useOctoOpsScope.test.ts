@@ -7,6 +7,7 @@ import {
   partitionTargetsForBot,
   resetOpsScope,
   resolveScopeQuery,
+  selectedReportDates,
 } from './useOctoOpsScope.ts'
 
 test('resolveScopeQuery handles default 14d, private DM type, specific scope, locked KB and reversed custom range', () => {
@@ -70,4 +71,20 @@ test('defaultIssueKindForQA enforces R06 guard for technical/parse/retrieval/int
   assert.equal(defaultIssueKindForQA({ outcome: 'suspected_gap' }), 'missing')
   assert.equal(defaultIssueKindForQA({ outcome: 'answered', review: { suggestion: 'process' } }), 'missing')
   assert.equal(defaultIssueKindForQA({ outcome: 'answered', review: { suggestion: 'watch' } }), 'suggestion')
+})
+
+test('manual report dates use the toolbar timezone and never request future data', () => {
+  const now = Date.parse('2026-05-02T10:00:00+08:00')
+  const scope = { ...createDefaultScope(), days: 0, customFrom: '2026-05-01', customTo: '2026-05-01' }
+  assert.deepEqual(selectedReportDates(scope, now), {
+    from: '2026-04-30T16:00:00.000Z', to: '2026-05-01T16:00:00.000Z',
+  })
+  assert.deepEqual(selectedReportDates({ ...scope, customFrom: '2026-05-02' }, now), {
+    from: '2026-04-30T16:00:00.000Z', to: new Date(now).toISOString(),
+  })
+  assert.deepEqual(selectedReportDates({ ...scope, customTo: '' }, now), { error: 'required' })
+  assert.deepEqual(selectedReportDates({ ...scope, customFrom: '2026-02-30' }, now), { error: 'invalid' })
+  assert.deepEqual(selectedReportDates({ ...scope, customTo: '2026-05-03' }, now), { error: 'future' })
+  assert.deepEqual(selectedReportDates({ ...scope, customFrom: '2026-01-01' }, now), { error: 'tooLong' })
+  assert.ok('from' in selectedReportDates({ ...scope, customFrom: '2026-01-29' }, now))
 })

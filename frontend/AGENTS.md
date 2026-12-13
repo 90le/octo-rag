@@ -14,13 +14,17 @@ npm run type-check    # vue-tsc --build（Windows 低内存 ~2.5 GB 时易 OOM�
 npm run build         # vite build
 ```
 
+本机有 Chromium 与 Playwright 时，可将 `BROWSERSKILL_TEST_CHROMIUM` 指向浏览器程序、`BROWSERSKILL_TEST_PLAYWRIGHT` 指向 Playwright 的 JS 入口，运行 `node --test src/views/integrations/octoWorkspace.browser.test.mjs`。用例只加载本机合成数据。缺少这两个变量时会跳过，不能计为浏览器验收通过。
+
 ## 2. 路由与布局红线
 
 - **设置页空出口**：`src/router/index.ts` 中 `/platform/settings` 故意绑定为空组件 `SettingsRouteOutlet`，唯一的 `Settings.vue` 由 `src/views/platform/index.vue` 外壳挂载。**严禁**在路由中再次挂载 `Settings.vue`，否则会渲染双份实例。改动设置页后必须在真实浏览器验证直接访问 URL、站内跳转与刷新。
 - **现行工作台与遗留组件隔离**：
-  - 渠道接入主入口为 `src/views/integrations/OctoWorkspace.vue`（两页签：`Bot 与私聊`、``Octo 群与 Bot``）。
+  - 渠道接入主入口为 `src/views/integrations/OctoWorkspace.vue`（两页签：`Bot 与私聊`、`Octo 群与 Bot`）。
   - 知识运营主入口为 `src/views/integrations/OctoIssuesPage.vue`（四页签：`总览`、`问答质量`、`问题列表`、`运营报告`，顶栏按钮 `复核设置` 打开 `OctoSettingsDrawer.vue` 与 `+ 手工登记问题`）。
-  - 旧路由与书签由 `src/config/knowledgeOperationsRoute.ts` 重定向至上述页面；**禁止**复活旧版 `OctoBusinessPanel.vue`（当前仅 `KnowledgeContactsPage.vue` 以 `view="contacts"` 复用）或已无引用的 `OctoQualityReview.vue`。
+  - 侧栏和设置快捷入口共用 `src/config/octoWorkspace.ts`，路由权限及菜单归属由 `src/router/octoWorkspaceRoutes.ts` 声明。两个渠道入口都要检查当前工作区管理员角色和 `integrations.im` 能力，知识运营独立判断管理员角色。
+  - 旧书签、设置弹窗与快捷事件共用 `src/config/knowledgeOperationsRoute.ts`。设置页只负责导航，渠道、问题、复核和报告只挂载在工作台。修改时覆盖直接访问、弹窗点击、快捷事件、历史地址和部署前缀。
+  - 联系人由 `KnowledgeContactsPage.vue` 和 `useKnowledgeContacts.ts` 维护。先读当前知识库再读该库联系人，无须加载全库、群或报告。当前空间用 `effectiveTenantId`，切换时清空筛选与草稿，丢弃过期请求和确认操作。
 - **问题列表与详情默认语义**：`ops/OctoIssuesListView.vue` 默认队列为 `进行中`（含 `我跟进的`、`已解决 / 已闭环`、`已归档`、`回收站`）；`ops/OctoIssueDetailView.vue` 默认启用轻量 `即时复测` 闭环，严格三场景核验默认关闭。
 
 ## 3. 身份、国际化与文档同步守卫

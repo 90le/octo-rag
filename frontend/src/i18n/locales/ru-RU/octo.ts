@@ -220,5 +220,16 @@ export default {
     immutable: 'The mounted space and directory cannot be changed after registration. Register a new folder to change the source.',
     disableTitle: 'Disable this folder?',
     disableBody: 'Further sync batches and source lookups using "{name}" will stop. Already imported documents remain in their knowledge bases; disabling access does not unpublish or delete them. Original files are unchanged.'
-  }
+  },
+  octoWorkspace: {
+    generateSelected: 'Создать за выбранный период',
+    generateSelectedHint: 'Используются данные подписки. За сегодня учитываются данные до текущего момента. Автоматической отправки нет.',
+    datesRequired: 'Сначала выберите произвольный период выше.',
+    datesInvalid: 'Выберите допустимые даты.',
+    datesTooLong: 'Период отчёта не должен превышать 93 дня.',
+    datesFuture: 'Нельзя выбрать будущие даты.',
+    historyFailed: 'Не удалось загрузить историю отчётов. Повторите попытку.',
+    generationFailed: 'Не удалось создать отчёт. Подробности в истории.',
+    generated: 'Отчёт создан. В истории можно просмотреть его или одобрить отправку.',
+  },
 }

@@ -133,6 +133,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   // Octo-only namespaces stay separate from upstream modules.
   storageSpaces: 'octo',
   sourceRoots: 'octo',
+  octoWorkspace: 'octo',
   octoReply: 'octo',
   agentTeam: 'agentTeam',
   channelTeam: 'channelTeam',

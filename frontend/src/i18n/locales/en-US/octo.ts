@@ -220,5 +220,16 @@ export default {
     immutable: 'The mounted space and directory cannot be changed after registration. Register a new folder to change the source.',
     disableTitle: 'Disable this folder?',
     disableBody: 'Further sync batches and source lookups using "{name}" will stop. Already imported documents remain in their knowledge bases; disabling access does not unpublish or delete them. Original files are unchanged.'
-  }
+  },
+  octoWorkspace: {
+    generateSelected: 'Generate for selected dates',
+    generateSelectedHint: 'Uses the subscription scope. Today is included up to the current time. Nothing is sent automatically.',
+    datesRequired: 'Select a custom date range above first.',
+    datesInvalid: 'Select valid dates.',
+    datesTooLong: 'A report can cover up to 93 days.',
+    datesFuture: 'Report dates cannot be in the future.',
+    historyFailed: 'Could not load report history. Try again.',
+    generationFailed: 'Could not generate the report. Check the history for details.',
+    generated: 'Report generated. Preview or approve it for sending in the history.',
+  },
 }

@@ -738,7 +738,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch, onUnmounted, computed } from 'vue';
+import { ref, onBeforeUnmount, onMounted, watch, computed } from 'vue';
 import { imRuntimeDisplay } from './imRuntimeDisplay';
 import { useI18n } from 'vue-i18n';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -795,6 +795,11 @@ const platformLogo = (platform: string): string => (platform ? PLATFORM_LOGO[pla
 
 const { t } = useI18n();
 const authStore = useAuthStore();
+// OctoWorkspace keys this panel by effective tenant. A late response must not
+// reopen a drawer or trigger a follow-up request in the next workspace.
+const tenantId = authStore.effectiveTenantId;
+let disposed = false;
+const currentWorkspace = () => !disposed && tenantId === authStore.effectiveTenantId;
 
 const filterAgentId = defineModel<string>('filterAgentId', { default: '' });
 
@@ -828,7 +833,7 @@ async function changeWebOwner(desired: boolean) {
   if (!showCreateDialog.value || !authStore.hasRole('admin') || editingChannel.value?.platform !== 'octo') return;
   if (await setWebOwner(editingChannel.value.id, desired)) MessagePlugin.success(desired ? '当前账户绑定成功' : '当前账户已解绑');
 }
-watch(() => [showCreateDialog.value, editingChannel.value?.id, editingChannel.value?.platform, authStore.currentTenantId], () => {
+watch(() => [showCreateDialog.value, editingChannel.value?.id, editingChannel.value?.platform], () => {
   resetWebOwner();
   loadWebOwner();
 }, { flush: 'sync' });
@@ -968,9 +973,12 @@ async function verifyOctoIdentity() {
   finally { if (version === octoIdentityVersion) octoIdentityLoading.value = false; }
 }
 async function onOctoConnectionSaved(account: string, identity: OctoIdentity) {
-  octoIdentityVersion++; octoIdentity.value = identity; octoIdentityError.value = '';
+  if (!currentWorkspace()) return;
+  const version = ++octoIdentityVersion;
+  octoIdentity.value = identity; octoIdentityError.value = '';
   formData.value.credentials.account_id = account; formData.value.credentials.bot_uid = identity.bot_uid;
-  octoConnections.value = (await listOctoConnections()).data || [];
+  const result = await listOctoConnections();
+  if (version === octoIdentityVersion && currentWorkspace()) octoConnections.value = result.data || [];
 }
 
 const canConfigureTeam = computed(() => formData.value.platform === 'octo' && authStore.hasRole('admin'));
@@ -1062,7 +1070,7 @@ async function handleDrawerConfirm() {
 // Knowledge base options for file-to-KB feature
 const knowledgeBases = ref<{ id: string; name: string; tenant_id?: number }[]>([]);
 const octoKnowledgeBases = computed(() => knowledgeBases.value.filter(kb =>
-  !kb.tenant_id || Number(kb.tenant_id) === Number(authStore.currentTenantId),
+  !kb.tenant_id || Number(kb.tenant_id) === Number(tenantId),
 ));
 
 // WeChat QR code binding state
@@ -1227,6 +1235,7 @@ function normalizeYunzhijiaCredentials() {
 
 async function startWeChatBinding() {
   stopWeChatPolling();
+  const editVersion = channelEditVersion;
   wechatLoading.value = true;
   wechatQRContent.value = '';
   wechatQRImgUrl.value = '';
@@ -1234,6 +1243,7 @@ async function startWeChatBinding() {
 
   try {
     const res = await getWeChatQRCode();
+    if (editVersion !== channelEditVersion || !currentWorkspace()) return;
     // qrcode_url is the text content to encode as QR code (e.g. a weixin:// URL)
     wechatQRContent.value = res.data.qrcode_url;
     wechatQRCode.value = res.data.qrcode;
@@ -1245,7 +1255,7 @@ async function startWeChatBinding() {
     // Start long-polling for scan status
     startStatusPolling();
   } catch (e: any) {
-    MessagePlugin.error(e?.message || 'Failed to generate QR code');
+    if (editVersion === channelEditVersion && currentWorkspace()) MessagePlugin.error(e?.message || 'Failed to generate QR code');
   } finally {
     wechatLoading.value = false;
   }
@@ -1297,7 +1307,7 @@ function stopWeChatPolling() {
 }
 
 async function loadChannels(quiet = false) {
-  if (quiet && loading.value) return;
+  if (!currentWorkspace() || (quiet && loading.value)) return;
   const requestVersion = ++channelLoadVersion;
   if (!quiet) loading.value = true;
   try {
@@ -1307,7 +1317,7 @@ async function loadChannels(quiet = false) {
       chatResources.ensureAgents(),
       chatResources.ensureKnowledgeBases(),
     ]);
-    if (requestVersion !== channelLoadVersion) return;
+    if (requestVersion !== channelLoadVersion || !currentWorkspace()) return;
     loadError.value = '';
     allChannels.value = channelRes.data || [];
     agents.value = chatResources.agents as CustomAgent[];
@@ -1343,7 +1353,8 @@ function openDrawer(channel: IMChannel | IMChannelOverview) {
 }
 
 async function editChannel(channel: IMChannel | IMChannelOverview) {
-  const editVersion = ++channelEditVersion, tenantAtStart = authStore.currentTenantId;
+  if (!currentWorkspace()) return;
+  const editVersion = ++channelEditVersion;
   wizardStep.value = 0;
   let fullChannel: IMChannel | null = null;
   if (!('credentials' in channel)) {
@@ -1356,7 +1367,7 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
   } else {
     fullChannel = channel as IMChannel;
   }
-  if (editVersion !== channelEditVersion || tenantAtStart !== authStore.currentTenantId) return;
+  if (editVersion !== channelEditVersion || !currentWorkspace()) return;
   if (!fullChannel) {
     MessagePlugin.error(t('common.operationFailed'));
     return;
@@ -1446,7 +1457,8 @@ watch(() => showCreateDialog.value && formData.value.platform === 'octo' ? authS
 
 async function handleSave() {
   if (!authStore.hasRole('admin')) return;
-  if (saving.value) return;
+  if (saving.value || !currentWorkspace()) return;
+  const editVersion = channelEditVersion;
   saving.value = true;
   try {
     const otherSettingsUnchanged = canConfigureTeam.value && editingChannel.value && !octoPrivateChanged.value &&
@@ -1524,6 +1536,7 @@ async function handleSave() {
         enabled: editingEnabled.value,
         ...(formData.value.target_agent_id ? { agent_id: formData.value.target_agent_id } : {}),
       });
+      if (editVersion !== channelEditVersion || !currentWorkspace()) return;
       MessagePlugin.success(t('common.updateSuccess'));
     } else {
       const targetAgentId = formData.value.target_agent_id;
@@ -1545,12 +1558,14 @@ async function handleSave() {
         credentials,
         private_preview: preview,
       });
+      if (editVersion !== channelEditVersion || !currentWorkspace()) return;
       MessagePlugin.success(t('common.createSuccess'));
     }
     showCreateDialog.value = false;
     resetForm();
     await loadChannels();
   } catch (e: any) {
+    if (editVersion !== channelEditVersion || !currentWorkspace()) return;
     const msg = e?.message || (typeof e?.error === 'string' ? e.error : null) || t('common.operationFailed');
     if (formData.value.platform === 'octo' &&
       (e?.code === 'octo_private_preview_required' || /private policy changed/i.test(msg))) {
@@ -1566,21 +1581,24 @@ async function handleSave() {
 }
 
 async function handleToggle(channel: IMChannel | IMChannelOverview) {
+  if (!currentWorkspace()) return;
   try {
     await toggleIMChannel(channel.id);
     await loadChannels();
   } catch (e: any) {
-    MessagePlugin.error(e?.message || t('common.operationFailed'));
+    if (currentWorkspace()) MessagePlugin.error(e?.message || t('common.operationFailed'));
   }
 }
 
 async function handleDelete(id: string) {
+  if (!currentWorkspace()) return;
   try {
     await deleteIMChannel(id);
+    if (!currentWorkspace()) return;
     MessagePlugin.success(t('common.deleteSuccess'));
     await loadChannels();
   } catch (e: any) {
-    MessagePlugin.error(e?.message || t('common.operationFailed'));
+    if (currentWorkspace()) MessagePlugin.error(e?.message || t('common.operationFailed'));
   }
 }
 
@@ -1591,20 +1609,17 @@ onMounted(() => {
   }, 20000);
 });
 
-watch(() => authStore.currentTenantId, () => {
-  channelLoadVersion++; octoIdentityVersion++; showCreateDialog.value = false; resetForm();
-  allChannels.value = []; agents.value = []; octoConnections.value = []; knowledgeBases.value = [];
-  octoConnectionsLoading.value = false; void loadChannels();
-});
-
 watch(filterAgentId, (id) => {
   if (!showCreateDialog.value && !editingChannel.value && id) {
     formData.value.target_agent_id = id;
   }
 });
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  disposed = true;
   resetWebOwner();
+  runtimeEventsVersion++;
+  octoPreviewVersion++;
   if (runtimeRefreshTimer) clearInterval(runtimeRefreshTimer);
   channelEditVersion++;
   channelLoadVersion++;

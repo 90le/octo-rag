@@ -1,4 +1,5 @@
 import type { DeploymentCapabilityKey } from './deploymentCapabilities'
+import { channelMenu } from './octoWorkspace'
 
 export const CHROME_EXTENSION_URL =
   'https://chromewebstore.google.com/detail/jpemjbopikggjlmikmclgbmkhhopjdgd?utm_source=item-share-cb'
@@ -16,11 +17,13 @@ export type IntegrationTabRole = 'viewer' | 'contributor' | 'admin' | 'owner'
 
 export const INTEGRATION_TAB_MIN_ROLE: Partial<Record<IntegrationTab, IntegrationTabRole>> = {
   api: 'owner',
-  octo: 'admin',
+  im: channelMenu.minRole,
+  octo: channelMenu.minRole,
 }
 
 export const INTEGRATION_TAB_CAPABILITY: Partial<Record<IntegrationTab, DeploymentCapabilityKey>> = {
-  im: 'integrations.im',
+  im: channelMenu.requiredCapability,
+  octo: channelMenu.requiredCapability,
   embed: 'integrations.embed',
   api: 'integrations.api',
   mcpserver: 'integrations.mcpserver',
