@@ -123,6 +123,8 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
     results.append(_run_step("test_check_docs.py", [py, "scripts/test_check_docs.py"]))
     results.append(_run_step("check_octo_identity.py", [py, "scripts/check_octo_identity.py"]))
     results.append(_run_step("test_octo_build_recipe.py", [py, "scripts/test_octo_build_recipe.py"]))
+    if run_all or set(changed) & {"scripts/upstream_gap.py", "scripts/test_upstream_gap.py"}:
+        results.append(_run_step("test_upstream_gap.py", [py, "scripts/test_upstream_gap.py"]))
     if os.environ.get("OCTO_AI_VERIFY_NO_RECURSE") != "1":
         results.append(
             _run_step(

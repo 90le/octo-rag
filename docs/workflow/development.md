@@ -42,6 +42,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - 行宽：Go 源码 120 列（tab=4）。确实拆不开的行（JSON schema tag、原始 prompt 字面量、多行 SQL fixture）可用 `//nolint:lll // 原因`，仓库已有此惯例。
 - 多副本运行时改动要覆盖 Redis 通知重连、重复任务与关闭顺序，并确认 Lite 的并发上限与延迟任务取消行为。PostgreSQL 连接模式见[部署契约](../ops/deploy.md)。
 - Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对暂存 Go 文件执行 `gofmt -w` 并重新暂存、做空白/文档/身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
+- 上游更新先固定两端提交号，按[差距复核](upstream.md#7-进度在哪里查)将引用证据和实际功能验收分开。涉及多个模块时运行 `scripts/upstream_gap.py --strict-paths --json` 检查未覆盖路径。
 - `python3 scripts/ai_context.py --impact` 合并分析当前分支已提交、暂存、工作区和未跟踪文件。补交修复也能看到整份 PR 的验证范围。基线不可用时先更新远端引用，或通过 `--base` 指定已核实的提交。
 - 文档和身份：`python3 scripts/check_docs.py`、`python3 scripts/check_octo_identity.py`。装了 Git 钩子后，提交时会自动运行这两个检查（读取工作区）。
 

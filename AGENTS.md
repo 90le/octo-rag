@@ -33,7 +33,7 @@
 | 新增或修改数据库迁移 | `octo-migration` | `ai_context.py --migrations`、[构建与部署](docs/ops/deploy.md) |
 | PR 审查与安全审计 | `octo-review` | [架构](docs/product/architecture.md)、[开发流程](docs/workflow/development.md) |
 | 产品边界 / 界面 / 渠道 / 沙箱 | `octo-dev` | [配置指南](docs/product/configuration.md)、[知识运营工作台](docs/product/knowledge-ops.md)、[数据源](docs/product/datasources.md)、[IM 沙箱](docs/product/im-sandbox.md) |
-| 从上游移植提交 | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
+| 上游差距复核或移植提交（`scripts/upstream_gap.py --audit`） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
 | 生产上线 / 回滚 | `octo-release` / `octo-rollback` | [上线流程](docs/ops/release-procedure.md)、[回滚流程](docs/ops/rollback.md)、[运维手册](docs/ops/runbook.md) |
 | 首次接手 / 换环境部署 | — | [上手指南](docs/workflow/onboarding.md)、[构建与部署](docs/ops/deploy.md) |
 
