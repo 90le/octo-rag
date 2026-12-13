@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import call, patch
@@ -99,6 +100,40 @@ class AiContextTests(unittest.TestCase):
         imp_dot = ai_context.collect_impact([".github/workflows/docs-check.yml", ".agents/skills/octo-dev/SKILL.md"])
         self.assertEqual(imp_dot["changed_paths"], [".github/workflows/docs-check.yml", ".agents/skills/octo-dev/SKILL.md"])
         self.assertIn("docs/workflow/development.md", imp_dot["sync_targets"])
+
+    def test_follow_up_changes_keep_committed_and_staged_paths(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ai_context, "ROOT", Path(folder)):
+            root = Path(folder)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.org")
+            git("config", "user.name", "Fixture")
+            git("config", "commit.gpgsign", "false")
+            git("commit", "--allow-empty", "-m", "base")
+            git("branch", "base-test")
+            (root / "first.go").write_text("package sample\n")
+            git("add", "first.go")
+            git("commit", "-m", "first change")
+            (root / "第二 份.ts").write_text("part two")
+            git("add", "第二 份.ts")
+            (root / "notes.md").write_text("not staged")
+            self.assertEqual(ai_context.detect_changed_paths("base-test"),
+                             ["first.go", "notes.md", "第二 份.ts"])
+            with self.assertRaises(SystemExit):
+                ai_context.detect_changed_paths("no-such-base")
+
+    def test_product_entries_and_workflow_guidance(self):
+        for path in ["mcp-server/main.py", "packages/dsh-weknora/index.ts", "skills/tool/SKILL.md", "CHANGELOG.md"]:
+            with self.subTest(path=path):
+                impact = ai_context.collect_impact([path])
+                self.assertIn("CHANGELOG.md", impact["sync_targets"])
+                self.assertIn("docs/workflow/development.md", impact["required_guides"])
+        impact = ai_context.collect_impact([".agents/skills/octo-upstream-port/SKILL.md"])
+        self.assertIn("docs/workflow/upstream.md", impact["required_guides"])
+        self.assertIn("octo-upstream-port", impact["recommended_skills"])
 
     def test_cli_json_output_is_valid(self):
         res = subprocess.run(

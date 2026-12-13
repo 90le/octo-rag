@@ -43,9 +43,11 @@ SUBSYSTEM_GUIDES = [
 UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml", "go-lint-cache.yml", "release-lite.yml"}
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, required: bool = False) -> str:
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     res = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, encoding="utf-8", env=env)
+    if required and res.returncode != 0:
+        raise SystemExit(f"git {args[0]} failed: {res.stderr.strip()}")
     return res.stdout if res.returncode == 0 else ""
 
 
@@ -242,15 +244,16 @@ def parse_workflow_pr_trigger(text: str) -> dict | None:
 
 
 def detect_changed_paths(base: str = "origin/main") -> list[str]:
-    dirty = set()
-    for cmd in (["diff", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]):
-        for line in _git(*cmd).splitlines():
-            if line.strip():
-                dirty.add(line.strip())
-    if dirty:
-        return sorted(dirty)
-    branch_diff = _git("diff", "--name-only", f"{base}...HEAD")
-    return sorted({line.strip() for line in branch_diff.splitlines() if line.strip()})
+    """Include committed, staged and unstaged changes even during a follow-up fix."""
+    paths = set()
+    for cmd in (
+        ("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD", "--"),
+        ("diff", "--name-only", "--no-renames", "-z", "--cached"),
+        ("diff", "--name-only", "--no-renames", "-z"),
+        ("ls-files", "-z", "--others", "--exclude-standard"),
+    ):
+        paths.update(filter(None, _git(*cmd, required=True).split("\0")))
+    return sorted(paths)
 
 
 def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
@@ -319,11 +322,18 @@ def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
             add_unique(invariants, "CLI exit-10 破坏性写确认门禁 + MCP 10 工具只读面")
         if p.startswith(("deploy/octo/", "docs/ops/")):
             add_unique(guides, "docs/ops/deploy.md", "docs/ops/release-procedure.md", "docs/ops/runbook.md")
-        if p.startswith((".github/workflows/", "scripts/")):
+        if p.startswith((".github/", ".agents/skills/", "scripts/")) or p == "AGENTS.md":
             add_unique(guides, "docs/workflow/development.md")
             add_unique(docs_to_check, "docs/workflow/development.md")
-        if any(p.startswith(prefix) for prefix in ("internal/", "cmd/", "frontend/", "docreader/", "cli/", "client/")):
+        if p == "CHANGELOG.md" or p.startswith((
+            "internal/", "cmd/", "frontend/", "docreader/", "cli/", "client/", "mcp-server/", "packages/", "skills/"
+        )):
+            add_unique(guides, "docs/workflow/development.md")
             add_unique(docs_to_check, "CHANGELOG.md")
+            add_unique(invariants, "用户可感知的变化归入未发布，同一分类按功能合并；批次和提交证据留在 PR")
+        if p.startswith(("scripts/upstream_", ".agents/skills/octo-upstream-port/")):
+            add_unique(skills, "octo-upstream-port")
+            add_unique(guides, "docs/workflow/upstream.md")
 
     return {
         "changed_paths": paths,

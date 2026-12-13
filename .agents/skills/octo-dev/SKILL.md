@@ -27,7 +27,8 @@ description: "业问 Octo 日常开发、功能修改、重构与 PR 交付标�
 python3 scripts/ai_verify.py
 ```
 
-- 按 `AGENTS.md`「文件与文档」同步表更新 `docs/` 与 `CHANGELOG.md`；不新建散落 Markdown 文件，临时笔记只放 `.scratch/`。
+- 从实际入口核对现有实现。相同能力优先复用，专有差异放在已存在的扩展点，验证未注册、权限变化、取消和兼容路径。
+- 按 `AGENTS.md` 同步表更新文档。用户可见变化按[更新日志规范](../../../docs/workflow/development.md#维护更新日志)归入「未发布」，同类同主题只写一条。临时笔记只放 `.scratch/`。
 - PR 一律走 **merge commit**，禁止 squash 或 rebase。
 
 ## 4. 交付汇报（四层结论严格分离）

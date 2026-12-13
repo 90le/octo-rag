@@ -15,6 +15,8 @@
    python3 scripts/ai_verify.py
    ```
 
+4. **交付按证据收尾。** PR 写明用户可见变化、兼容入口、实际运行的测试和未验项。合并后核对主线提交与工作树。版本、标签、发布与部署各自独立，未要求发布时保持当前版本。
+
 ## 2. 硬红线（MUST / NEVER）
 
 - **分支与合并**：所有改动从最新 `origin/main` 切出 `<type>/<主题>` 分支（Conventional Commits：`type(scope): subject`），一个 PR 只做一个主题。一律经 PR 以 merge commit 合入 `main`，禁止 squash、rebase 或直推 `main`。
@@ -56,6 +58,12 @@
 8. **不要跳过上线/回滚后清理**：在部署机跑 `deploy/octo/release-clean.sh --config <环境配置文件>`，必须先不带 `--apply` 核对清单再 `--apply`（见 [上线流程](docs/ops/release-procedure.md#清理)）。
 9. **不要忘记同步身份清单**：产品名、标志、文案或 fork 专属配置有意改动时，必须在同一提交同步更新 `scripts/check_octo_identity.py`。
 
+## 扩展与取舍
+
+- **先查现有实现。** 从实际页面、命令、接口或任务入口追到注册点和运行路径。与上游能力重叠时比较用户操作、输出、授权、失败恢复与维护成本。优先复用一套实现，保留旧命令、链接及配置的适配层。
+- **隔离 Octo 差异。** 优先使用现有依赖注入、路由组、工具注册表或前端组合式函数。通用逻辑留在共享实现，业务取舍放到独立模块。覆盖正常接入、未接入、权限变化与取消。不要为单个改动引入空抽象。
+- **可以不跟进。** 纯上游发布配置、已等效实现或产品明确排除的功能，在 PR 留下来源、取舍依据和复查条件。删除已交付功能前核对真实调用者、存量数据、替代入口、迁移与回退，证据不足时保留兼容。详见[移植流程](docs/workflow/upstream.md#6-记录)。
+
 ## 文件与文档
 
 **仓库里不新增零散说明文件。** 临时产物放 `.scratch/`；正式文档只改已有文档或经登记的新章节（索引在 [docs/README.md](docs/README.md)），只写现在是什么与该怎么做。
@@ -63,11 +71,15 @@
 | 这次做了什么 | 更新哪里 |
 |---|---|
 | 架构、不变量或用户可见行为变化 | [架构](docs/product/architecture.md) 与对应的 `docs/product/` 文档；`CHANGELOG.md` |
-| 缺陷修复 | 代码与测试；`CHANGELOG.md` 的“修复” |
+| 缺陷修复 | 代码与测试，用户可见的修复归入 `CHANGELOG.md` 的「未发布 → 修复」 |
 | 部署方式、运维操作或清理策略变化 | `docs/ops/` 对应文档（`deploy.md`、`release-procedure.md`、`runbook.md`） |
 | 开发流程、CI 或规则变化 | 本文件、`docs/workflow/` |
 | 上线或回滚 | [发布记录](docs/ops/releases.md)；未完成真实验收的记入 [验收台账](docs/ops/acceptance.md) |
 | 新增或移动正式文档 | [docs/README.md](docs/README.md) |
+
+### 更新日志
+
+按[开发流程](docs/workflow/development.md#7-版本号)写「未发布」，每版依次使用新增、改进、修复，每类最多一次。同一功能合并为一条。过程、提交清单和测试细节留在 PR。仅重构或调整流程且不影响用户时，说明原因即可。运行 `python3 scripts/check_docs.py` 检查格式。
 
 ## 6. graphify（本机代码导航）
 

@@ -116,7 +116,9 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
     results: list[dict] = []
     deferred: list[str] = []
 
-    results.append(_run_step("git diff --check", ["git", "diff", "--check"]))
+    for args in ([], ["--cached"], [f"{base}...HEAD", "--"]):
+        cmd = ["git", "diff", "--check", *args]
+        results.append(_run_step(" ".join(cmd), cmd))
     results.append(_run_step("check_docs.py", [py, "scripts/check_docs.py"]))
     results.append(_run_step("test_check_docs.py", [py, "scripts/test_check_docs.py"]))
     results.append(_run_step("check_octo_identity.py", [py, "scripts/check_octo_identity.py"]))

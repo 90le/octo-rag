@@ -6,18 +6,20 @@ interface label from being committed unnoticed, so they get their own tests:
 `python3 scripts/test_check_docs.py`.
 """
 
-import importlib.util
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent / "check_docs.py"
-spec = importlib.util.spec_from_file_location("check_docs", SCRIPT)
-check_docs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check_docs)
+if __package__:
+    from . import check_docs
+else:
+    import check_docs
 
 INDEX = check_docs.read_text(check_docs.ROOT / "docs" / "README.md")
 
@@ -253,6 +255,80 @@ class TrackedPaths(unittest.TestCase):
                 )
             finally:
                 check_docs.ROOT = original_root
+
+
+class Changelog(unittest.TestCase):
+    text = """# Changelog
+
+## [未发布]
+
+### 修复
+
+- **扫描 PDF**　首次读取更快。
+
+## [1.10.0] - 2026-12-12
+
+### 修复
+
+- **扫描 PDF**　释放资源。
+
+## [1.9.0] - 2026-12-01
+"""
+
+    def check(self, text):
+        return check_docs.octo_changelog.validate(text, "1.10.0")
+
+    def test_release_order_and_markdown_examples(self):
+        self.assertEqual(self.check(self.text), [])
+        self.assertEqual(self.check(self.text + "\n~~~md\n### 修复（第一批）\n~~~\n"), [])
+        for before, after in (
+            ("## [未发布]", ""), ("## [未发布]", "## [未发布]\n## [未发布]"),
+            ("1.10.0", "1.11.0"), ("1.9.0", "1.10.0"), ("1.9.0", "1.12.0"),
+            ("2026-12-12", "2026-02-30"), ("2026-12-01", "2026-12-13"),
+        ):
+            with self.subTest(after=after):
+                self.assertTrue(self.check(self.text.replace(before, after)))
+
+    def test_batches_and_duplicate_groups_are_rejected(self):
+        for extra in (
+            "### 修复", "### 修复（第四十一批）", "#### 第四批", "### 新增",
+            "- **第45批**　扫描加速。", "- **扫描 pdf**　已改进。", "- 未归类。",
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(self.check(self.text.replace("## [1.10.0]", extra + "\n## [1.10.0]")))
+
+    def test_add_preserves_history_and_merges_by_topic(self):
+        add = check_docs.octo_changelog.add_topic
+        for ending in ("\n", "\r\n"):
+            original = self.text.replace("\n", ending)
+            changed = add(original, "1.10.0", "新增", "助手", "按会话恢复。", 42)
+            changed = add(changed, "1.10.0", "改进", "解析器", "优化预览。")
+            changed = add(changed, "1.10.0", "修复", "引用", "定位正确。")
+            self.assertEqual(self.check(changed), [])
+            self.assertEqual(changed.split("## [1.10.0]")[1], original.split("## [1.10.0]")[1])
+            self.assertIn("/pull/42)", changed)
+            self.assertIn("### 改进" + ending + ending + "- **解析器**", changed)
+            self.assertEqual(add(changed, "1.10.0", "新增", "助手", "按会话恢复。", 42), changed)
+            with self.assertRaises(ValueError):
+                add(changed, "1.10.0", "新增", "助手", "另一条。")
+            with self.assertRaises(ValueError):
+                add(changed, "1.10.0", "改进", "入口", "换行\n### 修复")
+
+    def test_cli_writes_only_when_requested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "CHANGELOG.md"
+            path.write_bytes(self.text.encode())
+            (root / "VERSION").write_text("1.10.0\n", encoding="utf-8")
+            args = ["octo_changelog.py", "新增", "对话", "可按目录检索。"]
+            with patch.object(check_docs.octo_changelog, "ROOT", root), patch("sys.argv", args):
+                with contextlib.redirect_stdout(io.StringIO()) as buf:
+                    check_docs.octo_changelog.main()
+                self.assertIn("+### 新增", buf.getvalue())
+                self.assertEqual(path.read_bytes().decode(), self.text)
+                args.append("--write")
+                check_docs.octo_changelog.main()
+                self.assertIn("**对话**", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

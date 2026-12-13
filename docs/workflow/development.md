@@ -8,7 +8,7 @@
 2. **在分支上实现。** 代码和测试一起改。中间状态靠提交和 PR 描述承载，不在仓库里写计划或进度文件。
 3. **同步文档。** 按根目录 `AGENTS.md`“文件与文档”里的表逐项核对，`python3 scripts/check_docs.py` 和 `python3 scripts/check_octo_identity.py` 通过。
 4. **开 PR，等检查，合并。** 见第 4、5 节。
-5. **上线。** 按 [上线流程](../ops/release-procedure.md) 做，在 [发布记录](../ops/releases.md) 记一条；没验收完的登记到 [验收台账](../ops/acceptance.md)。
+5. **按需上线。** 仅在确认本次上线范围和授权后，按 [上线流程](../ops/release-procedure.md) 做，在 [发布记录](../ops/releases.md) 记一条；没验收完的登记到 [验收台账](../ops/acceptance.md)。
 6. **交接。** 在对话里报告做了什么、验证了什么、没验证什么。临时文件只留在 `.scratch/`。
 
 ## 1. 分支
@@ -30,6 +30,7 @@
 - 行宽：Go 源码 120 列（tab=4）。确实拆不开的行（JSON schema tag、原始 prompt 字面量、多行 SQL fixture）可用 `//nolint:lll // 原因`，仓库已有此惯例。
 - 多副本运行时改动要覆盖 Redis 通知重连、重复任务与关闭顺序，并确认 Lite 的并发上限与延迟任务取消行为。PostgreSQL 连接模式见[部署契约](../ops/deploy.md)。
 - Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对暂存 Go 文件执行 `gofmt -w` 并重新暂存、做空白/文档/身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
+- `python3 scripts/ai_context.py --impact` 合并分析当前分支已提交、暂存、工作区和未跟踪文件。补交修复也能看到整份 PR 的验证范围。基线不可用时先更新远端引用，或通过 `--base` 指定已核实的提交。
 - 文档和身份：`python3 scripts/check_docs.py`、`python3 scripts/check_octo_identity.py`。装了 Git 钩子后，提交时会自动运行这两个检查（读取工作区）。
 
 应用 CI 和本地 Git 钩子在执行 Go 测试时显式设置空的 `WEKNORA_LOG_FORMAT`，避免开发机的日志模板覆盖测试断言。检索日志测试使用请求级记录器，保持原有日志隐私检查。
@@ -52,7 +53,7 @@
   - **Test, type-check, and build**、**Docker multi-stage image**：前端 npm ci / test / type-check / build 与前端多阶段 Docker 镜像（两个独立作业）
   - **detect lint modules**、**golangci-lint (.)**、**golangci-lint (client)**：对主模块和 `client/` 模块做 lint；`.golangci.yml` 未设 `linters.default: none`，因此会同时运行 golangci-lint v2 默认标准 linter（`errcheck`、`ineffassign`、`staticcheck`、`unused`）以及 `lll`（120 列）、`govet`、`revive`，formatter 为 `gofmt` + `gofumpt`
   - **Octo draft visibility guard**、**Octo IM adapter**、**Octo scope isolation**：Octo 专用守卫作业（draft visibility、IM adapter、scope isolation，按对应路径触发）
-  - **Docs check**：每个 PR 都运行 `scripts/test_check_docs.py`、`scripts/test_ai_tools.py`、`scripts/check_docs.py`（检查断链、现行文档禁止引用历史文档、版本号一致性、敏感信息与拓扑标识、文档数值/环境变量/界面名称/CI 检查名及文件布局）、`scripts/test_octo_build_recipe.py`、shell 语法检查与文档站链接检查
+  - **Docs check**：每个 PR 都运行 `scripts/test_check_docs.py`、`scripts/test_ai_tools.py`、`scripts/check_docs.py`（检查更新日志结构、断链、现行文档禁止引用历史文档、版本号一致性、敏感信息与拓扑标识、文档数值/环境变量/界面名称/CI 检查名及文件布局）、`scripts/test_octo_build_recipe.py`、shell 语法检查与文档站链接检查
   - **Octo identity guard**：每个 PR 都运行 `python3 scripts/check_octo_identity.py`，检查产品名、标志、界面文案和 fork 专属的配置没有被改回上游的样子
   - **Octo compose config**、**Octo compose smoke**：改动 `deploy/octo/compose*`、`deploy/octo/*.py`、`deploy/octo/*.sh` 或 `migrations/versioned/**` 时运行（前者执行 `deploy/octo` 离线单元测试与 `test-release-clean.sh` 并校验模板解析；`Octo compose smoke` 仅在 PR 与手动触发时运行，拉起公共镜像服务并在空库从零应用迁移）
   - **Client SDK tests**：改动 `client/` 的 PR 上运行。`client/` 是独立的 Go 模块，仅主应用测试（`app.yml`）排除它，`go-lint.yml` 会对其运行 lint
@@ -97,9 +98,19 @@
 - Octo 使用独立的 SemVer 版本线，不再跟随上游 WeKnora。根 `VERSION` 是唯一事实来源；`website-docs/VERSION`、前端/文档站 `package.json`、Helm 的 `appVersion` 和 chart `version` 必须同步更新。`scripts/check_docs.py` 会核对这几处是否一致。
 - 只在准备发布时改版本号；日常合并和上线记录不靠改 `VERSION` 表示。
 - [更新日志](../../CHANGELOG.md)只记录 Octo 的变化。日常改动写入「未发布」，在「新增」「改进」「修复」下按功能合并同类项，说明对使用者的影响并保留相关 PR 或上游提交。发布时归入带日期的版本，升级前提放在该版开头。逐批移植过程留在 PR 和[移植记录](upstream.md)。
+- 用户视角的一条变更写作 `- **功能名**　变化和必要操作。`。可附代表性 PR。纯整理、测试或已经等效的移植在 PR 交代即可。不要复制上游提交清单，不给每个 PR 新建分类。
 - 发布顺序：更新 `VERSION` 与 `CHANGELOG.md` → CI 全绿 → 打 `v<版本号>` tag → 构建镜像 → 按 [发布记录](../ops/releases.md) 记录。版本号变更本身不等于已发布。
 - 打 tag 由维护者执行，或由维护者明确同意的代理代为执行，打在合入版本号改动的那个提交上：`git tag -a v<版本号> -m "<版本号>" <合并提交>`，然后 `git push origin v<版本号>`。`CHANGELOG.md` 里这一版的代码基线写的就是这个提交。
 - 在这个仓库里推 tag 不触发任何构建：上游的发布流水线只在上游仓库运行（见 [构建与部署](../ops/deploy.md) 的“不属于 Octo 交付路径的部分”）。镜像按构建与部署文档在部署网络里手动构建。
+
+### 维护更新日志
+
+```bash
+python3 scripts/octo_changelog.py 改进 文档预览 "可从引用直接打开对应页面。"
+python3 scripts/check_docs.py
+```
+
+第一条只预览差异。确认后加 `--write` 写入，可用 `--pr 123` 关联本仓 PR。相同内容重复执行没有副作用，同一分类下已有同名主题时手工合并原条目。发布时把本期条目移到 `## [x.y.z] - YYYY-MM-DD`，保留一个位于最前的 `## [未发布]`，同步版本导航。文档检查校验日期、最新版本与 `VERSION`、版本顺序、分类和重复主题，允许省略空分类。
 
 ## 8. 本地环境注意事项（没有 C 编译器的 Windows 开发机）
 
