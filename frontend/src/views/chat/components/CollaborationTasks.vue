@@ -1,7 +1,7 @@
 <template>
-  <button class="child-task-row" :class="{ 'is-running': task.status === 'running' }" type="button" :disabled="!task.sessionId || disabled" @click="$emit('open', task)">
-    <ChatTimelineIcon class="child-task-icon" name="agent" />
-    <span class="child-task-name" :class="{ 'is-running': task.status === 'running' }">{{ task.displayName || t('agentStream.collaboration.unnamed') }}</span>
+  <button class="child-task-row" :class="{ 'is-running': active }" type="button" :disabled="!task.sessionId || disabled" @click="$emit('open', task)">
+    <ChatTimelineIcon class="child-task-icon" name="agent" :active="active" />
+    <span class="child-task-name" :class="{ 'is-running': active }">{{ task.displayName || t('agentStream.collaboration.unnamed') }}</span>
     <span class="child-task-activity" :class="task.status">{{ activity }}</span>
     <ChatTimelineIcon class="child-task-chevron" name="chevron-right" width="14" height="14" />
   </button>
@@ -11,9 +11,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
 import type { CollaborationTaskView } from '@/utils/collaborationDisplay'
-const props = defineProps<{ task: CollaborationTaskView; disabled?: boolean; toolLabel: (name: string) => string }>()
+const props = defineProps<{ task: CollaborationTaskView; disabled?: boolean; motionPaused?: boolean; toolLabel: (name: string) => string }>()
 defineEmits<{ open: [task: CollaborationTaskView] }>()
 const { t } = useI18n()
+const active = computed(() => props.task.status === 'running' && !props.motionPaused)
 const activity = computed(() => {
   if (props.task.status === 'running' && props.task.progress?.tool_name) {
     const phase = props.task.progress.phase

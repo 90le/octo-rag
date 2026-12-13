@@ -307,13 +307,26 @@ func (h *Handler) setupStreamHandler(
 	assistantMessage *types.Message,
 	eventBus *event.EventBus,
 ) *AgentStreamHandler {
-	streamHandler := NewAgentStreamHandler(
+	streamHandler := h.newStreamHandler(
+		ctx, sessionID, assistantMessageID, requestID, tenantID, receivedAt, assistantMessage, eventBus,
+	)
+	streamHandler.Subscribe()
+	return streamHandler
+}
+
+func (h *Handler) newStreamHandler(
+	ctx context.Context,
+	sessionID, assistantMessageID, requestID string,
+	tenantID uint64,
+	receivedAt time.Time,
+	assistantMessage *types.Message,
+	eventBus *event.EventBus,
+) *AgentStreamHandler {
+	return NewAgentStreamHandler(
 		ctx, sessionID, assistantMessageID, requestID, tenantID, receivedAt,
 		assistantMessage, h.streamManager, eventBus, h.artifactCollector,
 		h.workspaceCheckpointer, h.sandboxIDLookup,
 	)
-	streamHandler.Subscribe()
-	return streamHandler
 }
 
 // setupStopEventHandler registers a stop event handler
@@ -323,8 +336,12 @@ func (h *Handler) setupStopEventHandler(
 	sessionTenantID uint64,
 	assistantMessage *types.Message,
 	cancel context.CancelFunc,
+	turn *quickAnswerTurn,
 ) {
 	eventBus.On(event.EventStop, func(ctx context.Context, evt event.Event) error {
+		if turn != nil && !turn.accept(true, nil) {
+			return nil
+		}
 		logger.Infof(ctx, "Received stop event, cancelling async operations for session: %s", sessionID)
 		cancel()
 		// Preserve whatever has been streamed so far; do not overwrite Content.

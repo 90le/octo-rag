@@ -98,8 +98,10 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 	pipelineInfo(ctx, "Stream", "model_call", map[string]interface{}{
 		"chat_model": chatManage.ChatModelID,
 	})
-	responseChan, err := chatModel.ChatStream(ctx, chatMessages, opt)
+	providerCtx, stopProvider := context.WithCancel(ctx)
+	responseChan, err := chatModel.ChatStream(providerCtx, chatMessages, opt)
 	if err != nil {
+		stopProvider()
 		pipelineError(ctx, "Stream", "model_call", map[string]interface{}{
 			"chat_model": chatManage.ChatModelID,
 			"error":      err.Error(),
@@ -107,6 +109,7 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 		return ErrModelCall.WithError(err)
 	}
 	if responseChan == nil {
+		stopProvider()
 		pipelineError(ctx, "Stream", "model_call", map[string]interface{}{
 			"chat_model": chatManage.ChatModelID,
 			"error":      "nil_channel",
@@ -124,15 +127,24 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 	// The goroutine monitors ctx.Done() to avoid leaking when the context is cancelled
 	// and the upstream channel is not closed promptly.
 	go func() {
+		defer stopProvider()
 		answerDecoder := modelContext.StreamDecoder()
 		thinkingDecoder := modelContext.StreamDecoder()
 		thinkingID := fmt.Sprintf("%s-thinking", uuid.New().String()[:8])
 		answerID := fmt.Sprintf("%s-answer", uuid.New().String()[:8])
 		thinkingOpen := false
-		answerCompleted := false
 		answerProduced := false
 
 		closeThinking := func() {
+			if tail := thinkingDecoder.Flush(); tail != "" {
+				thinkingOpen = true
+				_ = eventBus.Emit(ctx, types.Event{
+					ID:        thinkingID,
+					Type:      types.EventType(event.EventAgentThought),
+					SessionID: chatManage.SessionID,
+					Data:      event.AgentThoughtData{Content: tail},
+				})
+			}
 			if !thinkingOpen {
 				return
 			}
@@ -147,136 +159,94 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 			thinkingOpen = false
 		}
 
-		// flushDecoders drains any handle suffix the stream decoders held back to
-		// bridge references split across provider chunks. Both the normal close
-		// and the cancellation path must call this, otherwise a resource
-		// reference in flight at teardown is silently dropped (and never
-		// persisted, since the assistant message is saved from these events).
+		emitAnswer := func(data event.AgentFinalAnswerData) {
+			_ = eventBus.Emit(ctx, types.Event{
+				ID:        answerID,
+				Type:      types.EventType(event.EventAgentFinalAnswer),
+				SessionID: chatManage.SessionID,
+				Data:      data,
+			})
+		}
+		// A close, error or cancellation must flush any resource handle
+		// suffix held across provider chunks before a terminal event.
 		flushDecoders := func() {
-			thinkingTail := thinkingDecoder.Flush()
-			if thinkingTail != "" {
-				_ = eventBus.Emit(ctx, types.Event{
-					ID:        thinkingID,
-					Type:      types.EventType(event.EventAgentThought),
-					SessionID: chatManage.SessionID,
-					Data:      event.AgentThoughtData{Content: thinkingTail},
-				})
-			}
-			answerTail := answerDecoder.Flush()
-			if answerTail != "" {
-				_ = eventBus.Emit(ctx, types.Event{
-					ID:        answerID,
-					Type:      types.EventType(event.EventAgentFinalAnswer),
-					SessionID: chatManage.SessionID,
-					Data:      event.AgentFinalAnswerData{Content: answerTail},
-				})
+			closeThinking()
+			if tail := answerDecoder.Flush(); tail != "" {
+				emitAnswer(event.AgentFinalAnswerData{Content: tail})
 			}
 		}
 
-		for {
-			select {
-			case <-ctx.Done():
+		for response := range AnswerStream(ctx, responseChan) {
+			if response.ResponseType == types.ResponseTypeError {
 				flushDecoders()
-				closeThinking()
-				pipelineInfo(ctx, "Stream", "context_cancelled", map[string]interface{}{
+				pipelineError(ctx, "Stream", "stream_error", map[string]interface{}{
 					"session_id": chatManage.SessionID,
+					"error":      response.Content,
+				})
+				eventBus.Emit(ctx, types.Event{
+					ID:        fmt.Sprintf("%s-error", uuid.New().String()[:8]),
+					Type:      types.EventType(event.EventError),
+					SessionID: chatManage.SessionID,
+					Data: event.ErrorData{
+						Error:     response.Content,
+						Stage:     "chat_completion_stream",
+						SessionID: chatManage.SessionID,
+					},
 				})
 				return
-
-			case response, ok := <-responseChan:
-				if !ok {
-					flushDecoders()
-					closeThinking()
-					pipelineInfo(ctx, "Stream", "channel_close", map[string]interface{}{
-						"session_id": chatManage.SessionID,
-					})
-					return
-				}
-
-				// A stream that stopped without a finish reason is a broken
-				// one, not a short answer: report it the way a read error is
-				// reported instead of closing the answer as complete.
-				if response.ResponseType == types.ResponseTypeAnswer && response.Done &&
-					response.FinishReason == types.FinishReasonIncomplete {
-					response.ResponseType = types.ResponseTypeError
-					response.Content = types.StreamEndedEarlyError
-				}
-				if response.ResponseType == types.ResponseTypeError {
-					pipelineError(ctx, "Stream", "stream_error", map[string]interface{}{
-						"session_id": chatManage.SessionID,
-						"error":      response.Content,
-					})
-					eventBus.Emit(ctx, types.Event{
-						ID:        fmt.Sprintf("%s-error", uuid.New().String()[:8]),
-						Type:      types.EventType(event.EventError),
-						SessionID: chatManage.SessionID,
-						Data: event.ErrorData{
-							Error:     response.Content,
-							Stage:     "chat_completion_stream",
-							SessionID: chatManage.SessionID,
-						},
-					})
-					continue
-				}
-
-				if response.ResponseType == types.ResponseTypeThinking {
-					response.Content = thinkingDecoder.Feed(response.Content)
-					if response.Done {
-						response.Content += thinkingDecoder.Flush()
-					}
-					if response.Content != "" {
-						thinkingOpen = true
-						eventBus.Emit(ctx, types.Event{
-							ID:        thinkingID,
-							Type:      types.EventType(event.EventAgentThought),
-							SessionID: chatManage.SessionID,
-							Data: event.AgentThoughtData{
-								Content: response.Content,
-								Done:    false,
-							},
-						})
-					}
-					if response.Done {
-						closeThinking()
-					}
-					continue
-				}
-
-				if response.ResponseType == types.ResponseTypeAnswer {
-					// Providers can emit a completion once for finish_reason and again
-					// for their EOF sentinel. A final answer is a terminal event for a
-					// single stream, so forwarding a later duplicate would put an answer
-					// after the session's complete event.
-					if answerCompleted {
-						continue
-					}
-					response.Content = answerDecoder.Feed(response.Content)
-					if response.Done {
-						response.Content += answerDecoder.Flush()
-						answerCompleted = true
-					}
-					if strings.TrimSpace(response.Content) != "" {
-						answerProduced = true
-					}
-					truncated := response.Done && IsLengthFinishReason(response.FinishReason)
-					if truncated && !answerProduced {
-						response.Content = EmptyTruncatedAnswerFallback
-						answerProduced = true
-					}
-					closeThinking()
-					eventBus.Emit(ctx, types.Event{
-						ID:        answerID,
-						Type:      types.EventType(event.EventAgentFinalAnswer),
-						SessionID: chatManage.SessionID,
-						Data: event.AgentFinalAnswerData{
-							Content:   response.Content,
-							Done:      response.Done,
-							Truncated: truncated,
-						},
-					})
-				}
 			}
+
+			if response.ResponseType == types.ResponseTypeThinking {
+				response.Content = thinkingDecoder.Feed(response.Content)
+				if response.Done {
+					response.Content += thinkingDecoder.Flush()
+				}
+				if response.Content != "" {
+					thinkingOpen = true
+					eventBus.Emit(ctx, types.Event{
+						ID:        thinkingID,
+						Type:      types.EventType(event.EventAgentThought),
+						SessionID: chatManage.SessionID,
+						Data: event.AgentThoughtData{
+							Content: response.Content,
+							Done:    false,
+						},
+					})
+				}
+				if response.Done {
+					closeThinking()
+				}
+				continue
+			}
+
+			if response.ResponseType != types.ResponseTypeAnswer {
+				continue
+			}
+			response.Content = answerDecoder.Feed(response.Content)
+			if response.Done {
+				response.Content += answerDecoder.Flush()
+			}
+			if strings.TrimSpace(response.Content) != "" {
+				answerProduced = true
+			}
+			truncated := response.Done && IsLengthFinishReason(response.FinishReason)
+			if truncated && !answerProduced {
+				response.Content = EmptyTruncatedAnswerFallback
+			}
+			closeThinking()
+			data := event.AgentFinalAnswerData{Content: response.Content, Done: response.Done, Truncated: truncated}
+			if response.Usage != nil {
+				data.Usage = response.Usage
+			}
+			emitAnswer(data)
 		}
+
+		flushDecoders()
+		reason := "channel_close"
+		if ctx.Err() != nil {
+			reason = "context_cancelled"
+		}
+		pipelineInfo(ctx, "Stream", reason, map[string]interface{}{"session_id": chatManage.SessionID})
 	}()
 
 	return next()

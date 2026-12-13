@@ -229,3 +229,26 @@ func TestConsumeFallbackStreamOmitsAbsentUsage(t *testing.T) {
 	require.True(t, last.Done)
 	require.Nil(t, last.Usage, "no usage received means no usage reported")
 }
+
+func TestFallbackIgnoresContentAfterDoneAndKeepsTrailingUsage(t *testing.T) {
+	bus := event.NewEventBus()
+	var events []event.AgentFinalAnswerData
+	bus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
+		events = append(events, evt.Data.(event.AgentFinalAnswerData))
+		return nil
+	})
+	cm := &types.ChatManage{}
+	cm.EventBus = bus.AsEventBusInterface()
+	usage := &types.TokenUsage{TotalTokens: 12}
+	ch := make(chan types.StreamResponse, 3)
+	ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, Content: "finished", FinishReason: "length"}
+	ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Content: "duplicate"}
+	ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, Usage: usage}
+	close(ch)
+	(&sessionService{}).consumeFallbackStream(t.Context(), cm, ch, modelcontext.NewRegistry(false))
+	require.Equal(t, []event.AgentFinalAnswerData{
+		{Content: "finished", IsFallback: true},
+		{Done: true, IsFallback: true, Truncated: true, Usage: usage},
+	}, events)
+	require.Equal(t, "finished", cm.ChatResponse.Content)
+}

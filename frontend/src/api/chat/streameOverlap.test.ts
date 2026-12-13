@@ -79,6 +79,10 @@ async function overlapping() {
 
 test('an older stream closing does not cut the newer follow-up stream', async () => {
   const { stream, chunks, a, b, first, second } = await overlapping()
+  a.options.onmessage({ data: JSON.stringify({
+    response_type: 'complete', id: 'r1', done: true, data: { final_content: 'stale', usage: { total_tokens: 9 } },
+  }) })
+  assert.deepEqual(chunks, [], 'a superseded request must not complete the new turn with its own usage')
   a.options.onclose()
   a.resolve()
   await first
