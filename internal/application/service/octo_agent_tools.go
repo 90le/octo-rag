@@ -21,7 +21,7 @@ func NewOctoAgentToolExtensions(
 	connectors *datasource.ConnectorRegistry,
 ) (AgentToolExtensions, error) {
 	if db == nil || kbs == nil || knowledge == nil || connectors == nil {
-		return AgentToolExtensions{}, errors.New("Octo agent tools require a database, knowledge services and a connector registry")
+		return AgentToolExtensions{}, errors.New("registering Octo agent tools requires a database, knowledge services and a connector registry")
 	}
 	releases := githubConnector.NewReleaseCatalogCache()
 	return AgentToolExtensions{
