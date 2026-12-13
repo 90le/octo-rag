@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install WeKnora git hooks (core.hooksPath -> scripts/git-hooks).
+# Install Octo git hooks (core.hooksPath -> scripts/git-hooks).
 #
 # Usage (from repo root):
 #   ./scripts/install-git-hooks.sh
@@ -21,7 +21,7 @@ if [[ ! -d "$HOOKS_DIR" ]]; then
   exit 1
 fi
 
-chmod +x "$HOOKS_DIR"/common.sh "$HOOKS_DIR"/pre-commit "$HOOKS_DIR"/pre-push
+chmod +x "$HOOKS_DIR"/common.sh "$HOOKS_DIR"/pre-commit "$HOOKS_DIR"/pre-push "$HOOKS_DIR"/post-merge
 
 git -C "$ROOT" config core.hooksPath scripts/git-hooks
 
@@ -30,4 +30,5 @@ echo "  pre-commit: whitespace, docs and identity guards, gofmt (auto-fix), gola
 echo "  pre-push:   whitespace + PR gofmt, golangci-lint (if installed), app vet/test/build;"
 echo "              cli/ and frontend/ checks when those directories change (like CI)"
 echo ""
+echo "Optional post-merge cleanup of newly merged topics: git config --local octo.cleanupMerged true"
 echo "Optional: SKIP_HOOKS=1 or HOOK_SKIP_TEST=1 — see script header."
