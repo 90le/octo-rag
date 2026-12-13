@@ -790,12 +790,15 @@ func TestChildHeartbeatExtendsDeadline(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
 	r := New(s, func(context.Context, Work) (Result, error) {
 		close(entered)
 		<-release
 		return Result{Answer: "ok"}, nil
 	})
+	defer func() {
+		close(release)
+		r.workers.Wait()
+	}()
 	r.Poll = 5 * time.Millisecond
 	r.Lease = time.Second
 	_, err := r.Spawn(ctx, scope, "spawn", "one", "a", "{}", "q")

@@ -361,31 +361,7 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 
 // Wait waits for an event newer than the supplied mailbox sequence.
 func (r *Runtime) Wait(ctx context.Context, s Scope, after int64, d time.Duration) (bool, error) {
-	deadline := time.NewTimer(d)
-	defer deadline.Stop()
-	tick := time.NewTicker(r.Poll)
-	defer tick.Stop()
-	for {
-		g, err := r.Store.Read(ctx, s)
-		if err != nil {
-			return false, err
-		}
-		if g.Status != "active" {
-			return false, ErrClosed
-		}
-		for _, evt := range g.Events {
-			if evt.Sequence > after {
-				return true, nil
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-deadline.C:
-			return false, nil
-		case <-tick.C:
-		}
-	}
+	return r.wait(ctx, s, after, d, nil)
 }
 
 // Inbox retains mail for snapshot reconstruction, but durably acknowledges its
@@ -396,7 +372,7 @@ func (r *Runtime) Inbox(ctx context.Context, w Work, after int64) ([]Event, erro
 	if err != nil {
 		return nil, err
 	}
-	m, err := member(g, w.Member.ID)
+	m, err := ownedMember(g, w)
 	if err != nil {
 		return nil, err
 	}
@@ -582,6 +558,7 @@ func (r *Runtime) Tick(ctx context.Context) {
 func (r *Runtime) execute(serverCtx context.Context, w Work) {
 	ctx, cancel := context.WithCancel(serverCtx)
 	defer cancel()
+	wake, stopWatching := r.Store.wakeups.listen(w.Scope, w.Run.Owner)
 	heartbeatDone := make(chan struct{})
 	stopHeartbeat := make(chan struct{})
 	go func() {
@@ -595,6 +572,13 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 				return
 			case <-ctx.Done():
 				return
+			case <-wake:
+				// Recheck rather than trusting a possibly stale hint. A
+				// transient read failure falls back to the next heartbeat.
+				if isFenceError(r.CheckOwner(ctx, w)) {
+					cancel()
+					return
+				}
 			case <-tick.C:
 				stop := false
 				err := r.Store.Change(ctx, w.Scope, func(g *Group) error {
@@ -638,10 +622,16 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 		if r.Run == nil {
 			return out, errors.New("executor is unavailable")
 		}
+		// Cancellation may have committed after the claim but before this
+		// worker registered for hints. Do not enter the runner in that case.
+		if err := r.CheckOwner(ctx, w); err != nil {
+			return out, err
+		}
 		return r.Run(ctx, w)
 	}()
 	close(stopHeartbeat)
 	<-heartbeatDone
+	stopWatching()
 	if serverCtx.Err() != nil {
 		return
 	} // uncertain in-flight work is fenced by its lease
@@ -728,17 +718,21 @@ func (r *Runtime) CheckOwner(ctx context.Context, w Work) error {
 	if err != nil {
 		return err
 	}
+	_, err = ownedMember(g, w)
+	return err
+}
+
+func ownedMember(g *Group, w Work) (*Member, error) {
 	m, err := member(g, w.Member.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v := current(m)
-	if g.Status != "active" || v.State != "running" || v.CancelRequested || v.ID != w.Run.ID ||
-		v.Owner != w.Run.Owner ||
-		time.Now().After(v.Lease) {
-		return ErrConflict
+	if g.Status != "active" || v == nil || v.State != "running" || v.CancelRequested || v.ID != w.Run.ID ||
+		v.Owner != w.Run.Owner || time.Now().After(v.Lease) {
+		return nil, ErrConflict
 	}
-	return nil
+	return m, nil
 }
 
 func currentTurnMemberCount(g *Group) int {
