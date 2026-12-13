@@ -20,11 +20,14 @@ const assistant = useAssistantStore()
 
 async function openAssistant() {
   if (props.disabled || !assistant.pageAccess) return
+  const scope = assistant.workspaceScope
   const suggestions = { label: props.label, actions: props.actions.map(action => ({ ...action })) }
-  assistant.setPageSelection(props.selection?.text.trim() ? { ...props.selection } : null)
+  const selection = props.selection?.text.trim() ? { ...props.selection } : null
   emit('beforeOpen')
   // Let the owning page publish the selected message/resource before opening.
   await nextTick()
+  if (props.disabled || !assistant.pageAccess || scope !== assistant.workspaceScope) return
+  assistant.setPageSelection(selection)
   assistant.restorePageContext()
   assistant.showActionSuggestions(suggestions)
 }
