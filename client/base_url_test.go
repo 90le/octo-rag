@@ -40,3 +40,40 @@ func TestNewClientBaseURLTrailingSlash(t *testing.T) {
 		})
 	}
 }
+
+func TestListKnowledgeBasesWorkspaceCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		option        ClientOption
+		apiKey        string
+		authorization string
+	}{
+		{"api key", WithAPIKey("fixture-key"), "fixture-key", ""},
+		{"bearer", WithBearerToken("fixture-token"), "", "Bearer fixture-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/octo/api/v1/knowledge-bases" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("X-API-Key") != tc.apiKey || r.Header.Get("Authorization") != tc.authorization {
+					t.Error("incorrect credential headers")
+				}
+				if r.Header.Get("X-Tenant-ID") != "" {
+					t.Error("a default workspace request must not set X-Tenant-ID")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"example"}]}`))
+			}))
+			defer srv.Close()
+
+			bases, err := NewClient(srv.URL+"/octo/", tc.option).ListKnowledgeBases(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bases) != 1 || bases[0].ID != "example" {
+				t.Fatalf("unexpected knowledge bases: %+v", bases)
+			}
+		})
+	}
+}

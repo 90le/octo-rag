@@ -1,17 +1,19 @@
 apiVersion: v2
 name: weknora
 description: |
-  WeKnora - AI-powered Knowledge RAG Platform for building intelligent knowledge bases
-  with document parsing, vector search, and LLM integration.
+  业问 Octo Helm deployment reference. Set the app, frontend and DocReader
+  image repositories and tags to your Octo builds before installing.
 type: application
 version: 1.0.1
 appVersion: "v1.0.1"
 kubeVersion: ">=1.25.0-0"
-home: https://github.com/Tencent/WeKnora
-icon: https://raw.githubusercontent.com/Tencent/WeKnora/main/docs/images/logo.png
+home: https://github.com/90le/octo-weknora
+icon: https://raw.githubusercontent.com/90le/octo-weknora/main/frontend/public/brand/yewen-favicon.svg
 sources:
+  - https://github.com/90le/octo-weknora
   - https://github.com/Tencent/WeKnora
 keywords:
+  - octo
   - ai
   - rag
   - knowledge-base
@@ -20,7 +22,7 @@ keywords:
   - vector-search
   - chatbot
 maintainers:
-  - name: WeKnora Community
-    url: https://github.com/Tencent/WeKnora
+  - name: 秒针
+    url: https://github.com/90le/octo-weknora
 annotations:
   artifacthub.io/license: MIT

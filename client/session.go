@@ -1,7 +1,3 @@
-// Package client provides the implementation for interacting with the WeKnora API
-// The Session related interfaces are used to manage sessions for question-answering
-// Sessions can be created, retrieved, updated, deleted, and queried
-// They can also be used to generate titles for sessions
 package client
 
 import (

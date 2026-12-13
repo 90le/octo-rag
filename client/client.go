@@ -1,5 +1,8 @@
-// Package client provides the implementation for interacting with the WeKnora API
-// This package encapsulates CRUD operations for server resources and provides a friendly interface for callers
+// Package client provides the Go HTTP client for 业问 Octo.
+//
+// Pass the deployment root to NewClient, including any reverse-proxy prefix.
+// Typed methods add /api/v1. Use WithAPIKey for an API key or WithBearerToken
+// for a login token. ListKnowledgeBases makes a read-only first request.
 package client
 
 import (
@@ -15,7 +18,7 @@ import (
 	"time"
 )
 
-// Client is the client for interacting with the WeKnora service.
+// Client is the client for interacting with the Octo service.
 //
 // Authentication uses one of two credential kinds:
 //   - API key (long-lived, set via X-API-Key)        — see WithAPIKey
@@ -215,18 +218,18 @@ func (c *Client) applyAuthHeaders(ctx context.Context, req *http.Request) {
 	}
 }
 
-// Raw performs a raw HTTP request against the WeKnora API with the client's
+// Raw performs a raw HTTP request against the Octo API with the client's
 // auth headers, X-Request-ID, and X-Tenant-ID injection applied.
 //
 // Experimental: this method is intended for one-off integrations and the
-// `weknora api` CLI passthrough. The signature, return type, and behavior may
+// `octo api` CLI passthrough. The signature, return type, and behavior may
 // change in any minor version. Prefer typed methods (ListKnowledgeBases,
 // GetKnowledgeBase, etc.) when they exist.
 func (c *Client) Raw(ctx context.Context, method, path string, body interface{}) (*http.Response, error) {
 	return c.doRequest(ctx, method, path, body, nil)
 }
 
-// APIError is a typed non-2xx HTTP response from the WeKnora API. Recover it
+// APIError is a typed non-2xx HTTP response from the Octo API. Recover it
 // with errors.As to branch on the HTTP status or the server's structured error
 // code without parsing the Error() string:
 //

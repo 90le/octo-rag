@@ -103,8 +103,9 @@ def _ping_hybrid(
         if attempt + 1 < retries:
             time.sleep(retry_delay_sec)
     hint = (
-        "；若刚执行 make dev-start --odl-hybrid，请等待镜像构建/服务就绪"
-        "（docker logs WeKnora-odl-hybrid）"
+        "。请检查混合解析服务地址和就绪状态。使用开发环境的 odl-hybrid 时，"
+        "在仓库根目录执行 docker compose -f docker-compose.dev.yml "
+        "--profile odl-hybrid logs --tail=100 odl-hybrid"
     )
     return False, last_err + hint
 

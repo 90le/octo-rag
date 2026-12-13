@@ -11,7 +11,7 @@
             存在自动判断（保留向后兼容）。
 
     认证相关：
-        GRPC_AUTH_TOKEN: 显式令牌优先。默认要求令牌或双向 TLS。
+        GRPC_AUTH_TOKEN: 显式令牌优先。启用 DOCREADER_REQUIRE_AUTH 后要求令牌或双向 TLS。
 
 注意：当 GRPC_TLS_ENABLED=true 但任何 TLS 配置项缺失或加载失败时，
 本模块会抛出异常以触发 fail-fast，避免静默降级到明文。
@@ -51,8 +51,8 @@ def server_token() -> str:
     This fork keeps its historic default: with no token and no mutual TLS the
     service still starts unauthenticated, because existing private deployments
     rely on the port staying unreachable from outside their own network. Set
-    DOCREADER_REQUIRE_AUTH=true to refuse that state; the bundled Compose turns
-    it on and generates a token automatically.
+    DOCREADER_REQUIRE_AUTH=true to refuse that state; the root docker-compose.yml turns
+    it on and generates a token. The Octo template accepts an explicit token.
     """
     token = os.getenv("GRPC_AUTH_TOKEN", "")
     path = os.getenv("DOCREADER_TOKEN_FILE")
@@ -185,7 +185,7 @@ class AuthInterceptor(grpc.ServerInterceptor):
     """Token 认证拦截器
 
     环境变量配置：
-        GRPC_AUTH_TOKEN: 显式令牌优先。默认要求令牌或双向 TLS。
+        GRPC_AUTH_TOKEN: 显式令牌优先。启用 DOCREADER_REQUIRE_AUTH 后要求令牌或双向 TLS。
 
     客户端需要在 metadata 中传递 Token：
         - key: "authorization"

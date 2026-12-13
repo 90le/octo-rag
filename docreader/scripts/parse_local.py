@@ -1,11 +1,11 @@
 """本地解析调试脚本：直接调用 Parser 解析本地文件，不经过 gRPC 服务。
 
-用法（在仓库根目录 WeKnora 下执行）：
-    PYTHONPATH=. docreader/.venv/bin/python docreader/scripts/parse_local.py <文件路径> [--engine markitdown] [--out out.md]
+用法（在业问 Octo 仓库根目录执行）：
+    uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.scripts.parse_local <文件路径> [--engine markitdown] [--out out.md]
 
 示例：
-    PYTHONPATH=. docreader/.venv/bin/python docreader/scripts/parse_local.py docreader/testdata/test.md
-    PYTHONPATH=. docreader/.venv/bin/python docreader/scripts/parse_local.py ~/Desktop/demo.pdf --out /tmp/demo.md
+    uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.scripts.parse_local docreader/testdata/test.md
+    uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.scripts.parse_local ~/Desktop/demo.pdf --out /tmp/demo.md
 """
 
 import argparse

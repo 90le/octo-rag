@@ -1,5 +1,5 @@
 """
-Parser module for WeKnora document processing system.
+Document parsers for 业问 Octo.
 
 This module provides document parsers for various file formats including:
 - Microsoft Word documents (.doc, .docx)
