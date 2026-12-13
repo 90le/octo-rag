@@ -37,3 +37,39 @@ func TestLegacyExcelImageConversion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]string{{"sku"}, {"A-1"}}, stock)
 }
+
+// These are legacy OLE fixtures with Kingsoft extensions, not files produced
+// by a specific WPS release. Exercise the same routing used by file uploads.
+func TestKingsoftOLEImageRead(t *testing.T) {
+	if os.Getenv("DOCREADER_TEST_OFFICE_IMAGE") != "true" {
+		t.Skip("requires the DocReader image")
+	}
+	client := requireLiveDocReaderClient(t)
+	internal := filepath.Join("..", "..", "internal")
+	samples := filepath.Join(internal, "infrastructure", "docparser", "anydoc", "testdata", "upstream")
+	for _, tc := range []struct {
+		ext  string
+		path string
+	}{
+		{"wps", filepath.Join(samples, "doc", "text.doc")},
+		{"et", filepath.Join(internal, "agent", "tools", "testdata", "legacy.xls")},
+		{"dps", filepath.Join(samples, "ppt", "pres.ppt")},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			data, err := os.ReadFile(tc.path)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+			defer cancel()
+			resp, err := client.Read(ctx, &proto.ReadRequest{
+				FileContent: data, FileName: "sample." + tc.ext, FileType: tc.ext,
+			})
+			require.NoError(t, err)
+			require.Empty(t, resp.GetError())
+			require.NotEmpty(t, bytes.TrimSpace([]byte(resp.GetMarkdownContent())))
+			if tc.ext == "et" {
+				require.Contains(t, resp.GetMarkdownContent(), "苹果")
+				require.Contains(t, resp.GetMarkdownContent(), "A-1")
+			}
+		})
+	}
+}

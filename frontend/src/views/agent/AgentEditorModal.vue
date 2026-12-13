@@ -1993,7 +1993,7 @@ import {
 
 // File extensions offered in the agent-level chat attachment parsing policy.
 const CHAT_PARSER_EXTENSIONS = [
-  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'epub', 'mhtml',
+  'pdf', 'doc', 'docx', 'wps', 'xls', 'xlsx', 'et', 'ppt', 'pptx', 'dps', 'epub', 'mhtml',
   'txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'yaml', 'yml', 'log',
   'jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp',
 ];
@@ -2772,11 +2772,13 @@ const inactiveToolCount = computed(() => effectiveTools.value.filter(i => !i.act
 // 可用文件类型列表
 const availableFileTypes = [
   { value: 'pdf', label: 'PDF', description: t('agentEditor.fileTypes.pdf') },
-  { value: 'docx', label: 'Word', description: t('agentEditor.fileTypes.word') },
+  { value: 'docx', label: 'Word / WPS', description: t('agentEditor.fileTypes.word') },
   { value: 'txt', label: t('agentEditor.fileTypes.textLabel'), description: t('agentEditor.fileTypes.text') },
   { value: 'md', label: 'Markdown', description: t('agentEditor.fileTypes.markdown') },
   { value: 'csv', label: 'CSV', description: t('agentEditor.fileTypes.csv') },
   { value: 'xlsx', label: 'Excel', description: t('agentEditor.fileTypes.excel') },
+  { value: 'et', label: 'WPS (.et)', description: t('agentEditor.fileTypes.excel') },
+  { value: 'dps', label: 'WPS (.dps)', description: '.dps' },
   { value: 'jpg', label: t('agentEditor.fileTypes.imageLabel'), description: t('agentEditor.fileTypes.image') },
 ];
 

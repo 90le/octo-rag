@@ -35,10 +35,13 @@ func TestSupportedFileTypesMatchTheConverter(t *testing.T) {
 	}
 }
 
-// Macro-enabled OOXML formats share the OOXML structures used by the parser;
-// these fixtures exercise their extension routing without executing macros.
+// Cover Kingsoft extensions on legacy Office payloads and macro-enabled
+// extensions on OOXML fixtures, without executing macros.
 func TestNewImportFormatsConvert(t *testing.T) {
 	cases := map[string]string{
+		"wps":  "testdata/upstream/doc/text.doc",
+		"et":   "testdata/upstream/xls/sheet.xls",
+		"dps":  "testdata/upstream/ppt/pres.ppt",
 		"docm": "testdata/upstream/docx/text.docx",
 		"odp":  "testdata/upstream/odp/pres.odp",
 		"ods":  "testdata/upstream/ods/sheet.ods",

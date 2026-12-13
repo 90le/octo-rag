@@ -79,6 +79,18 @@ func TestCompleteManifestRequiredForDeletions(t *testing.T) {
 		require.False(t, i.IsDeleted, "scope edits must not imply remote deletion")
 	}
 }
+func TestGitHubKingsoftDocumentsRespectScope(t *testing.T) {
+	for _, name := range []string{"通知.WPS", "费用.et", "分享.dps"} {
+		doc := entry{Path: "docs/" + name, Mode: "100644", Type: "blob"}
+		require.True(t, allowedGitHubDocument(doc))
+		doc.Path = "vendor/" + name
+		require.False(t, allowedGitHubDocument(doc))
+		doc.Path = "docs/" + name
+		doc.Mode = "120000"
+		require.False(t, allowedGitHubDocument(doc))
+	}
+}
+
 func TestInvalidPathsAndUnsupportedModes(t *testing.T) {
 	for _, p := range []string{"../secret.md", "docs/../../secret.md", "/secret", "a\\b.md", "a\x00b.md"} {
 		require.False(t, safePath(p), p)

@@ -28911,7 +28911,7 @@
                     "x-agent": true
                 },
                 "parser_engine_rules": {
-                    "description": "ParserEngineRules configures which parser engine to use for each file type.\nWhen empty, DefaultParserEngine is used (builtin/simple routing, except\ntypes that only a specific engine can parse: ppt/pptx fall back to\nmarkitdown). A linked anydoc binding supplies defaults for formats that\nhave no other parser; other routes remain unchanged.",
+                    "description": "ParserEngineRules configures which parser engine to use for each file type.\nWhen empty, DefaultParserEngine is used (builtin/simple routing, except\ntypes that only a specific engine can parse: ppt/pptx/dps fall back to\nmarkitdown). A linked anydoc binding supplies defaults for formats that\nhave no other parser; other routes remain unchanged.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ParserEngineRule"
@@ -34781,7 +34781,7 @@
                     "x-agent": true
                 },
                 "xlsx_first_row_as_header": {
-                    "description": "XLSXFirstRowAsHeader restores row-1 column context for flat XLSX tables.\nnil preserves the parser default; an explicit false disables the mode.",
+                    "description": "XLSXFirstRowAsHeader restores row-1 column context for flat XLSX, XLS and ET tables.\nnil preserves the parser default; an explicit false disables the mode.",
                     "type": "boolean",
                     "x-agent": true
                 }

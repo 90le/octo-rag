@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import openpyxl
@@ -802,3 +803,79 @@ class ExcelSourceBlocksTest(unittest.TestCase):
         self.assertEqual(rows, [("明细", 3), ("明细", 5)])
         first = doc.source_blocks[0]
         self.assertEqual(doc.content[first["start"]:first["end"]], "B: 螺栓\n")
+
+    def test_biff_et_uses_the_existing_xls_reader_without_conversion(self):
+        from docreader.parser.parser import Parser
+
+        fixture = (
+            Path(__file__).resolve().parents[2]
+            / "internal/infrastructure/docparser/anydoc/testdata/upstream/xls/sheet.xls"
+        )
+        content = fixture.read_bytes()
+        for engine in ("builtin", "markitdown"):
+            with self.subTest(engine=engine), patch(
+                "docreader.parser.excel_convert.convert_excel_to_xlsx_bytes"
+            ) as converter:
+                parser = Parser()
+                original = parser.parse_file("source.xls", "xls", content, parser_engine=engine)
+                renamed = parser.parse_file("费用.ET", ".ET", content, parser_engine=engine)
+                converter.assert_not_called()
+                self.assertIn("1234.5", renamed.content)
+                self.assertEqual(original.content, renamed.content)
+
+    def test_kingsoft_et_top_level_parse_and_soffice_fallback(self):
+        from docreader.parser.parser import Parser
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "预算"
+        ws["A1"] = "科目"
+        ws["B1"] = "金额"
+        ws["A2"] = "研发"
+        ws["B2"] = 1200
+        buf = io.BytesIO()
+        wb.save(buf)
+        xlsx_bytes = buf.getvalue()
+
+        for engine in ("builtin", "markitdown"):
+            doc = Parser().parse_file(
+                "年度预算.et",
+                "et",
+                xlsx_bytes,
+                parser_engine=engine,
+                engine_overrides={"xlsx_first_row_as_header": "true"},
+            )
+            self.assertIn("研发", doc.content)
+
+        # Non-BIFF OLE Kingsoft .et where xlrd fails must fall back via LibreOffice
+        # in both builtin and markitdown engines.
+        ole_et = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1kingsoft-et-payload"
+        for engine in ("builtin", "markitdown"):
+            with patch(
+                "docreader.parser.excel_convert.convert_excel_to_xlsx_bytes",
+                return_value=xlsx_bytes,
+            ) as converter:
+                doc = Parser().parse_file(
+                    "非标表格.et", "et", ole_et, parser_engine=engine
+                )
+            converter.assert_called_once_with(ole_et, suffix=".et")
+            self.assertIn("研发", doc.content)
+
+    def test_kingsoft_et_conversion_unavailable_and_memory_errors(self):
+        from docreader.parser.parser import Parser
+
+        legacy = bytes.fromhex("d0cf11e0a1b11ae1") + b"legacy"
+        for engine in ("builtin", "markitdown"):
+            with (
+                self.subTest(engine=engine),
+                patch("docreader.parser.excel_convert.find_soffice", return_value=None),
+                self.assertRaisesRegex(ValueError, "LibreOffice.*xlsx"),
+            ):
+                Parser().parse_file_stream("budget.et", "et", legacy, parser_engine=engine)
+        with (
+            patch("docreader.parser.excel_parser.pd.ExcelFile", side_effect=MemoryError),
+            patch("docreader.parser.excel_convert.convert_excel_to_xlsx_bytes") as converter,
+            self.assertRaises(MemoryError),
+        ):
+            Parser().parse_file("budget.et", "et", legacy, parser_engine="builtin")
+        converter.assert_not_called()

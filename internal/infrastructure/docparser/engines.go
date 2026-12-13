@@ -77,8 +77,8 @@ func (e *builtinEngine) Description() string { return "DocReader built-in parser
 
 func (e *builtinEngine) FileTypes(_ bool) []string {
 	return []string{
-		"docx", "doc", "pdf", "md", "markdown", "mdx", "xlsx", "xls",
-		"pptx", "ppt", "epub",
+		"docx", "doc", "wps", "pdf", "md", "markdown", "mdx", "xlsx", "xls", "et",
+		"pptx", "ppt", "dps", "epub",
 		"html", "htm", "mhtml", "xmind",
 		"jpg", "jpeg", "png", "gif", "bmp", "tiff", "webp",
 		"mp3", "wav", "m4a", "flac", "ogg",

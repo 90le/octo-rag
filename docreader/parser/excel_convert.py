@@ -5,18 +5,16 @@ from __future__ import annotations
 import io
 import logging
 import os
-import subprocess
+import shutil
 import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
+from docreader.parser.office_format import is_ole_compound, is_zip_openxml
 from docreader.parser.office_process import SandboxExecutor
 
 logger = logging.getLogger(__name__)
-
-_XLS_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-_ZIP_MAGIC = b"PK\x03\x04"
 
 
 def detect_excel_format(content: bytes) -> str | None:
@@ -35,9 +33,9 @@ def detect_excel_format(content: bytes) -> str | None:
     if ext == "zip":
         return "xlsx"
 
-    if content.startswith(_ZIP_MAGIC):
+    if is_zip_openxml(content):
         return "xlsx"
-    if len(content) >= len(_XLS_MAGIC) and content.startswith(_XLS_MAGIC):
+    if is_ole_compound(content):
         return "xls"
     return None
 
@@ -58,7 +56,7 @@ def convert_excel_to_xlsx_bytes(
     """Only send recognizable spreadsheet containers to LibreOffice."""
     if suffix not in (".xls", ".xlsx", ".et", ".ods"):
         return None
-    if not content.startswith((_XLS_MAGIC, _ZIP_MAGIC)):
+    if not (is_ole_compound(content) or is_zip_openxml(content)):
         return None
     soffice = find_soffice()
     if not soffice:
@@ -105,7 +103,7 @@ def convert_excel_to_xlsx_bytes(
             for name in os.listdir(temp_dir):
                 if name.endswith(".xlsx") and os.path.join(temp_dir, name) != src:
                     with open(os.path.join(temp_dir, name), "rb") as handle:
-                        converted = read_converted(handle)
+                        converted = read_converted(handle, required_entry="xl/workbook.xml")
                     logger.info(
                         "Converted spreadsheet via LibreOffice (%s -> xlsx, %d bytes)",
                         suffix,
@@ -116,6 +114,19 @@ def convert_excel_to_xlsx_bytes(
             if attempt < max_attempts:
                 time.sleep(0.5 * attempt)
     return None
+
+
+def convert_legacy_et(content: bytes) -> bytes:
+    """Retry a failed legacy .et read once via the isolated converter."""
+    if not is_ole_compound(content):
+        raise ValueError("Unrecognized legacy .et spreadsheet: expected OLE")
+    converted = convert_excel_to_xlsx_bytes(content, suffix=".et")
+    if not converted or detect_excel_format(converted) != "xlsx":
+        raise ValueError(
+            "Unable to read .et. Check isolated LibreOffice support in "
+            "docreader or export the spreadsheet as .xlsx."
+        )
+    return converted
 
 
 def normalize_excel_bytes(content: bytes, file_type: str | None = None) -> bytes:
@@ -143,7 +154,4 @@ def find_soffice() -> Optional[str]:
         if path and os.path.exists(path):
             return path
 
-    result = subprocess.run(["which", "soffice"], capture_output=True, text=True)
-    if result.returncode == 0 and result.stdout.strip():
-        return result.stdout.strip()
-    return None
+    return shutil.which("soffice")

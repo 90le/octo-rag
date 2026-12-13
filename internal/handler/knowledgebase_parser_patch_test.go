@@ -20,7 +20,7 @@ func parsingPatch(t *testing.T, kb *types.KnowledgeBase, body string) (knowledge
 }
 
 func TestParserRoutingPatchPreservesOtherRulesAndChunking(t *testing.T) {
-	header := true
+	header, etHeader := true, false
 	kb := &types.KnowledgeBase{
 		ChunkingConfig: types.ChunkingConfig{
 			ChunkSize:    512,
@@ -28,10 +28,11 @@ func TestParserRoutingPatchPreservesOtherRulesAndChunking(t *testing.T) {
 			ParserEngineRules: []types.ParserEngineRule{
 				{FileTypes: []string{"pdf", "docx"}, Engine: "builtin"},
 				{FileTypes: []string{"xlsx", "csv"}, Engine: "simple", XLSXFirstRowAsHeader: &header},
+				{FileTypes: []string{"et"}, Engine: "builtin", XLSXFirstRowAsHeader: &etHeader},
 			},
 		},
 	}
-	result, err := parsingPatch(t, kb, `{"parser_file_types":[".PDF","pdf","xlsx"],"parser_engine":"new-engine"}`)
+	result, err := parsingPatch(t, kb, `{"parser_file_types":[".PDF","pdf","xlsx","et"],"parser_engine":"new-engine"}`)
 	require.NoError(t, err)
 	cfg := result.Config.ChunkingConfig
 	assert.Equal(t, 512, cfg.ChunkSize)
@@ -41,6 +42,8 @@ func TestParserRoutingPatchPreservesOtherRulesAndChunking(t *testing.T) {
 	assert.Equal(t, "simple", cfg.ResolveParserEngine("csv"))
 	require.NotNil(t, cfg.ResolveParserEngineRule("xlsx").XLSXFirstRowAsHeader)
 	assert.True(t, *cfg.ResolveParserEngineRule("xlsx").XLSXFirstRowAsHeader)
+	require.NotNil(t, cfg.ResolveParserEngineRule("et").XLSXFirstRowAsHeader)
+	assert.False(t, *cfg.ResolveParserEngineRule("et").XLSXFirstRowAsHeader)
 	assert.Equal(
 		t,
 		[]string{"pdf", "docx"},
@@ -51,6 +54,15 @@ func TestParserRoutingPatchPreservesOtherRulesAndChunking(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, result.Config.ChunkingConfig.ResolveParserEngineRule("pdf"))
 	assert.Equal(t, "builtin", result.Config.ChunkingConfig.ResolveParserEngine("docx"))
+
+	result, err = parsingPatch(
+		t,
+		kb,
+		`{"parser_file_types":["xlsx","et"],"parser_engine":"builtin","parser_xlsx_first_row_as_header":true}`,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, result.Config.ChunkingConfig.ResolveParserEngineRule("et").XLSXFirstRowAsHeader)
+	assert.True(t, *result.Config.ChunkingConfig.ResolveParserEngineRule("et").XLSXFirstRowAsHeader)
 }
 
 func TestParserRoutingPatchRejectsAmbiguousOrInvalidChanges(t *testing.T) {

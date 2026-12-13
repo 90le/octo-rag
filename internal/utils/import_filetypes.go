@@ -13,7 +13,7 @@ import (
 // this set by docparser's contract test to prevent advertised-but-rejected
 // formats (#4598).
 var supportedImportFileExtensions = map[string]struct{}{
-	"pdf": {}, "txt": {}, "docx": {}, "doc": {}, "epub": {},
+	"pdf": {}, "txt": {}, "docx": {}, "doc": {}, "wps": {}, "epub": {},
 	"html": {}, "htm": {}, "mhtml": {}, "md": {}, "markdown": {},
 	// The fork accepted MDX from the start; GitHub's own file list offers it
 	// and the markdown parser reads it.
@@ -21,7 +21,7 @@ var supportedImportFileExtensions = map[string]struct{}{
 	"xmind": {},
 	"png":   {}, "jpg": {}, "jpeg": {}, "gif": {},
 	"bmp": {}, "tiff": {}, "webp": {},
-	"csv": {}, "xlsx": {}, "xls": {}, "pptx": {}, "ppt": {}, "json": {},
+	"csv": {}, "xlsx": {}, "xls": {}, "et": {}, "pptx": {}, "ppt": {}, "dps": {}, "json": {},
 	// These formats require the optional anydoc parser. Availability is checked
 	// separately from the import allowlist by the parser engine registry.
 	"docm": {}, "odp": {}, "ods": {}, "odt": {}, "pptm": {}, "rtf": {}, "xlsm": {},
@@ -53,4 +53,21 @@ func SupportedImportExtensions() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// AgentFileTypeGroup returns the file extensions selected by one agent filter.
+// Search and chat must agree. This is NOT a parser mapping: WPS spreadsheets
+// are importable documents, but .et must not enter XLS/XLSX table analysis.
+func AgentFileTypeGroup(ext string) []string {
+	ext = NormalizeImportExtension(ext)
+	switch ext {
+	case "doc", "docx", "wps":
+		return []string{"doc", "docx", "wps"}
+	case "xls", "xlsx":
+		return []string{"xls", "xlsx"}
+	case "jpg", "jpeg", "png":
+		return []string{"jpg", "jpeg", "png"}
+	default:
+		return []string{ext}
+	}
 }

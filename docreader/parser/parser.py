@@ -3,6 +3,11 @@ from typing import Any, Optional
 
 from docreader.models.document import Document
 from docreader.parser.archive_limits import validate_archive
+from docreader.parser.office_format import (
+    KINGSOFT_OOXML_ENTRY,
+    is_ole_compound,
+    is_zip_openxml,
+)
 from docreader.parser.registry import registry
 from docreader.parser.stream import ParsedDocumentStream
 from docreader.parser.web_parser import WebParser
@@ -10,25 +15,36 @@ from docreader.parser.web_parser import WebParser
 logger = logging.getLogger(__name__)
 
 
-# OLE Compound File magic used by legacy binary Microsoft Office files.
-# Some WPS/Word documents keep this payload while being renamed to .docx.
-_OLE_COMPOUND_FILE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+def _validated_file_type(file_type: str, content: bytes) -> str:
+    """Apply the same archive budgets to unary and streaming requests."""
+    normalized = file_type.lower().lstrip(".")
+    entry = KINGSOFT_OOXML_ENTRY.get(normalized)
+    if entry and not (is_ole_compound(content) or is_zip_openxml(content)):
+        raise ValueError(f"Unrecognized .{normalized} document: expected OLE or OOXML")
+    validate_archive(content, required_entry=entry if is_zip_openxml(content) else None)
+    return detect_effective_file_type(normalized, content)
 
 
 def detect_effective_file_type(file_type: str, content: bytes) -> str:
     """Return the parser file type after checking trustworthy file magic.
 
-    OOXML ``.docx`` files are ZIP containers, while legacy ``.doc`` files
-    use the OLE Compound File format.  Word and WPS tolerate a legacy file
-    renamed to ``.docx``, so route that well-known mismatch through the DOC
-    parser instead of feeding binary OLE data to the DOCX parser.
+    OOXML ``.docx`` files are ZIP containers, while legacy ``.doc`` and
+    Kingsoft ``.wps`` files typically use the OLE Compound File format. Word
+    and WPS tolerate containers renamed across ``.docx`` / ``.doc`` / ``.wps``,
+    so route well-known container mismatches to the matching parser.
     """
     normalized = file_type.lower().lstrip(".")
-    if normalized == "docx" and content.startswith(_OLE_COMPOUND_FILE_MAGIC):
+    if normalized == "docx" and is_ole_compound(content):
         logger.warning(
             "Detected legacy DOC content with a DOCX extension; using DOC parser"
         )
         return "doc"
+    if normalized in ("doc", "wps") and is_zip_openxml(content):
+        logger.warning(
+            "Detected OOXML ZIP content with a %s extension; using DOCX parser",
+            normalized.upper(),
+        )
+        return "docx"
     return normalized
 
 
@@ -64,8 +80,7 @@ class Parser:
             engine or "builtin",
         )
 
-        validate_archive(content)
-        effective_file_type = detect_effective_file_type(file_type, content)
+        effective_file_type = _validated_file_type(file_type, content)
         cls = self.registry.get_parser_class(engine, effective_file_type)
         logger.info(
             "Creating %s parser instance for %s file",
@@ -97,7 +112,7 @@ class Parser:
         """Parse a file for ReadStream, using a parser's lazy image path when available."""
         engine = parser_engine or ""
         overrides = engine_overrides or {}
-        effective_file_type = detect_effective_file_type(file_type, content)
+        effective_file_type = _validated_file_type(file_type, content)
         cls = self.registry.get_parser_class(engine, effective_file_type)
         parser = cls(
             file_name=file_name,

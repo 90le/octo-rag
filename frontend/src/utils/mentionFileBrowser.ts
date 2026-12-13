@@ -91,26 +91,33 @@ export function adaptFilePage(response: unknown, kb: BrowserKnowledgeBase) {
     page: response.page, pageSize: response.page_size, hasMore: response.page * response.page_size < response.total };
 }
 
+// Mirror AgentFileTypeGroup in internal/utils/import_filetypes.go. ET can be
+// indexed as a document, but an XLSX-only data assistant cannot query it.
+const agentFileGroups = new Map<string, string>()
+for (const group of [['doc', 'docx', 'wps'], ['xls', 'xlsx'], ['jpg', 'jpeg', 'png']] as const) {
+  for (const ext of group) agentFileGroups.set(ext, group[0])
+}
+
+function agentFileGroup(extension: string) {
+  return agentFileGroups.get(extension) ?? extension
+}
+
 /** Match the extension aliases used by the existing global file search. */
 export function fileDisabledReason(file: BrowserFile, supported: readonly string[], selected: readonly string[] = []) {
   if (selected.includes(file.id)) return 'selected';
   if (file.parseStatus === 'deleting') return 'deleting';
   if (!supported.length) return '';
-  const aliases: Record<string, string[]> = { doc: ['docx'], docx: ['doc'], xls: ['xlsx'], xlsx: ['xls'],
-    jpg: ['jpeg', 'png'], jpeg: ['jpg', 'png'], png: ['jpg', 'jpeg'] };
-  const types = new Set(supported.flatMap(type => {
-    const ext = type.replace(/^\./, '').toLowerCase();
-    return [ext, ...(aliases[ext] || [])];
-  }));
-  // SearchKnowledgeInScopes treats url/html as URL sources, and all other
-  // formats as filename suffixes. Display titles and parser types are editable
-  // metadata and must not make an otherwise incompatible file selectable.
-  if ((types.has('url') || types.has('html')) && file.sourceType === 'url') return '';
-  types.delete('url');
-  types.delete('html');
+  // SearchKnowledgeInScopes uses source type for URL/HTML and filename
+  // suffixes otherwise. Display titles and parser types are editable.
   const dot = file.fileName.lastIndexOf('.');
   const extension = dot >= 0 ? file.fileName.slice(dot + 1).toLowerCase() : '';
-  return types.has(extension) ? '' : 'unsupported';
+  const family = agentFileGroup(extension);
+  const allowed = supported.some(type => {
+    const ext = type.trim().replace(/^\./, '').toLowerCase();
+    if (ext === 'url' || ext === 'html') return file.sourceType === 'url';
+    return ext !== '' && family === agentFileGroup(ext);
+  });
+  return allowed ? '' : 'unsupported';
 }
 
 export function browserErrorKind(error: unknown): 'forbidden' | 'missing' | 'error' {

@@ -259,9 +259,19 @@ func (c *AutoTagConfig) Normalize() {
 type ParserEngineRule struct {
 	FileTypes []string `yaml:"file_types" json:"file_types" extensions:"x-agent"`
 	Engine    string   `yaml:"engine"     json:"engine" extensions:"x-agent"`
-	// XLSXFirstRowAsHeader restores row-1 column context for flat XLSX tables.
+	// XLSXFirstRowAsHeader restores row-1 column context for flat XLSX, XLS and ET tables.
 	// nil preserves the parser default; an explicit false disables the mode.
 	XLSXFirstRowAsHeader *bool `yaml:"xlsx_first_row_as_header,omitempty" json:"xlsx_first_row_as_header,omitempty" extensions:"x-agent"`
+}
+
+// SupportsSpreadsheetHeader identifies builtin parser options, not the set of
+// formats that data analysis can query directly.
+func SupportsSpreadsheetHeader(fileType string) bool {
+	switch normalizeParserFileType(fileType) {
+	case "xlsx", "xls", "et":
+		return true
+	}
+	return false
 }
 
 // ChunkingConfig represents the document splitting configuration
@@ -274,7 +284,7 @@ type ChunkingConfig struct {
 	Separators []string `yaml:"separators"    json:"separators" extensions:"x-agent,x-agent-maximum=20"`
 	// ParserEngineRules configures which parser engine to use for each file type.
 	// When empty, DefaultParserEngine is used (builtin/simple routing, except
-	// types that only a specific engine can parse: ppt/pptx fall back to
+	// types that only a specific engine can parse: ppt/pptx/dps fall back to
 	// markitdown). A linked anydoc binding supplies defaults for formats that
 	// have no other parser; other routes remain unchanged.
 	ParserEngineRules []ParserEngineRule `yaml:"parser_engine_rules,omitempty" json:"parser_engine_rules,omitempty" extensions:"x-agent,x-agent-response"`
@@ -305,6 +315,7 @@ type ChunkingConfig struct {
 var defaultParserEngineByType = map[string]string{
 	"ppt":  "markitdown",
 	"pptx": "markitdown",
+	"dps":  "markitdown",
 }
 
 // preferParserEngine, if set, may override DefaultParserEngine. The
