@@ -49,7 +49,7 @@ export default {
         },
         markitdown: {
           name: 'MarkItDown',
-          desc: 'Microsoft MarkItDown 文件轉換工具（支持 PDF/Office/HTML 等）'
+          desc: 'Microsoft MarkItDown 文件轉換工具（支援 PDF/Office/HTML 等）'
         },
         weknoracloud: {
           name: '雲端模型與解析服務',
@@ -191,7 +191,7 @@ export default {
         imageVectorDescription: '開啟後，產生圖片描述之後再用向量模型直接對圖片編碼，檢索時可依圖片內容找回描述中沒寫到的資訊。需要向量模型支援圖片輸入；每張圖片多一次向量呼叫，向量檢索的候選範圍也會擴大。僅對之後匯入或重新解析的文件生效，掃描版 PDF 頁面不會產生',
         imageVectorModelUnsupported: '目前的向量模型未宣告支援圖片輸入，開啟後不會產生或檢索圖片向量',
         imageAttrsSchemaLabel: '可觀察的圖片屬性',
-        imageAttrsSchemaDescription: '模型會觀察以下屬性（由後端登錄檔定義）以驅動 OCR 策略',
+        imageAttrsSchemaDescription: '模型會觀察以下屬性（由後端註冊表定義）以驅動 OCR 策略',
         imageAttrsOcrConditions: '根據觀察到的屬性條件觸發 OCR',
         imageAttrsOcrConditionsDesc: '當觀察到的屬性滿足以下條件時，對圖片進行 OCR',
         imageAttrsOcrOnUnobserved: '圖片屬性觀察失敗時仍執行 OCR',
@@ -246,7 +246,7 @@ export default {
     },
     asr: {
       title: '音訊語音辨識',
-      description: '設定語音辨識（ASR），啟用後可上傳音訊檔案並整段轉寫為文字（常見格式：mp3、wav、m4a、flac、ogg 等）。暫不支持影片上傳。',
+      description: '設定語音辨識（ASR），啟用後可上傳音訊檔案並整段轉寫為文字（常見格式：mp3、wav、m4a、flac、ogg 等）。暫不支援影片上傳。',
       label: '啟用音訊語音辨識',
       desc: '啟用後可上傳音訊到知識庫，系統自動將語音轉寫為文字並參與解析與檢索',
       modelLabel: 'ASR 模型',
@@ -258,7 +258,7 @@ export default {
     },
     multimodal: {
       title: '影像處理設定',
-      description: '設定影像內容理解能力，啟用後支持圖片等非文字內容的解析和檢索'
+      description: '設定影像內容理解能力，啟用後支援圖片等非文字內容的解析和檢索'
     },
     chunking: {
       title: '切塊設定',
@@ -283,7 +283,7 @@ export default {
       overlapWarning: '重疊相對於切塊大小較大──切塊之間會共享大部分內容。',
       advancedLabel: '進階選項',
       tokenLimitLabel: '每塊 Token 上限',
-      tokenLimitDescription: '每個切塊的硬性 Token 上限（0-8192）。0 = 關閉（僅按字符數）。當內嵌模型 Token 上限較小時啟用：MiniLM (256 tok) 用 200，BGE/Cohere (512 tok) 用 400。現代內嵌器（OpenAI、Voyage、Jina-v3）支持 >2000 tokens，保持 0 即可。',
+      tokenLimitDescription: '每個切塊的硬性 Token 上限（0-8192）。0 = 關閉（僅按字符數）。當內嵌模型 Token 上限較小時啟用：MiniLM (256 tok) 用 200，BGE/Cohere (512 tok) 用 400。現代內嵌器（OpenAI、Voyage、Jina-v3）支援 >2000 tokens，保持 0 即可。',
       languagesLabel: '語言提示',
       languagesDescription: '限制啟發式模式只識別選定的語言（DE/EN/ZH）。留空 = 自動檢測。同質化語料庫可顯式設定以避免跨語言誤比對。',
       languagesPlaceholder: '自動檢測',
@@ -379,7 +379,7 @@ export default {
       appendMode: '追加匯入',
       replaceMode: '取代現有條目',
       fileLabel: '選擇檔案',
-      fileTip: '支持 JSON / CSV / Excel。CSV/Excel 表頭：標籤(必填)、問題(必填)、相似問題(選填-多個用##分隔)、反例問題(選填-多個用##分隔)、機器人回答(必填-多個用##分隔)、是否全部回覆(選填-預設FALSE)、是否停用(選填-預設FALSE)、是否禁止被推薦(選填-預設False 可被推薦)。也支持舊錶頭「分類」及舊格式：standard_question、answers、similar_questions、negative_questions',
+      fileTip: '支援 JSON / CSV / Excel。CSV/Excel 表頭：標籤(必填)、問題(必填)、相似問題(選填-多個用##分隔)、反例問題(選填-多個用##分隔)、機器人回答(必填-多個用##分隔)、是否全部回覆(選填-預設FALSE)、是否停用(選填-預設FALSE)、是否禁止被推薦(選填-預設False 可被推薦)。也支援舊錶頭「分類」及舊格式：standard_question、answers、similar_questions、negative_questions',
       clickToUpload: '點擊上傳檔案',
       dragDropTip: '或拖曳檔案到此處',
       importButton: '匯入 FAQ',
@@ -389,7 +389,7 @@ export default {
       importSuccess: '已匯入',
       parseFailed: '解析檔案失敗',
       invalidJSON: 'JSON 檔案格式不正確',
-      unsupportedFormat: '暫不支持該檔案格式',
+      unsupportedFormat: '暫不支援該檔案格式',
       selectFile: '請先選擇需要匯入的檔案',
       downloadExample: '下載示例檔案',
       downloadExampleJSON: '下載 JSON 示例',
@@ -398,7 +398,7 @@ export default {
     },
     faq: {
       title: '問答',
-      subtitle: '結構化問答管理，支持標準問、相似問和反例，精準比對使用者查詢，提升問答準確率',
+      subtitle: '結構化問答管理，支援標準問、相似問和反例，精準比對使用者查詢，提升問答準確率',
       description: '設定 FAQ 知識庫的索引策略和問答組織方式',
       indexModeLabel: '索引方式',
       indexModeDescription: '僅索引問題可提升精度，索引問答可提高召回率',
@@ -417,7 +417,7 @@ export default {
       negativeQuestionsDesc: '新增不應比對此答案的問題，用於排除誤比對的情況。',
       editorCreate: '新增 FAQ 條目',
       editorEdit: '編輯 FAQ 條目',
-      answerPlaceholder: '請輸入答案內容，支持多行文字，按 Ctrl+Enter 或點擊按鈕新增',
+      answerPlaceholder: '請輸入答案內容，支援多行文字，按 Ctrl+Enter 或點擊按鈕新增',
       similarPlaceholder: '輸入相似問題後點擊加號新增',
       negativePlaceholder: '輸入反例後點擊加號新增',
       answerRequired: '請至少填寫一個答案',
@@ -467,7 +467,7 @@ export default {
     },
     document: {
       title: '文件',
-      subtitle: '支持點擊或拖曳上傳，多格式文件自動解析並智慧切塊，快速建構可檢索的知識庫'
+      subtitle: '支援點擊或拖曳上傳，多格式文件自動解析並智慧切塊，快速建構可檢索的知識庫'
     },
     messages: {
       loadModelsFailed: '載入模型清單失敗',
@@ -581,7 +581,7 @@ export default {
       deletePageFailed: '刪除頁面失敗',
       editTitlePlaceholder: '頁面標題',
       editSummaryPlaceholder: '一句話摘要（用於索引清單）',
-      editContentPlaceholder: 'Markdown 正文，支持 [[頁面連結]] 語法',
+      editContentPlaceholder: 'Markdown 正文，支援 [[頁面連結]] 語法',
       editSaveSuccess: '頁面已儲存',
       editSaveFailed: '儲存失敗',
       editConflictHint: '儲存衝突：頁面已被他人或系統更新至 v{ver}。你可以放棄本地修改載入最新版本，或覆蓋儲存（被覆蓋的版本會保留在歷史中）。',
@@ -876,14 +876,14 @@ export default {
       title: '索引策略',
       description: '設定文件上傳後的處理管道，可以獨立開啟或關閉每種索引方式',
       searchTitle: 'RAG 檢索',
-      searchDesc: '對文件進行切塊、向量化和關鍵字索引，支持混合檢索',
+      searchDesc: '對文件進行切塊、向量化和關鍵字索引，支援混合檢索',
       wikiTitle: 'Wiki 知識庫',
       wikiDesc: '自動生成互相關聯的 Wiki 知識頁面，建構結構化知識體系',
       graphTitle: '知識圖譜',
-      graphDesc: '提取實體和關係，建構知識圖譜支持圖譜檢索',
+      graphDesc: '提取實體和關係，建構知識圖譜支援圖譜檢索',
       atLeastOne: '至少需要開啟一種索引策略',
       embeddingRequired: 'RAG 檢索需要設定 Embedding 模型',
-      lockedTip: '知識庫已有內容，索引策略暫不支持調整。如需變更，請先清空知識庫。',
+      lockedTip: '知識庫已有內容，索引策略暫不支援調整。如需變更，請先清空知識庫。',
       rebuildConfirmTitle: '重建索引',
       rebuildConfirmBody: '索引策略已變更，是否對已有的 {count} 篇文件重新處理？這可能需要一些時間。',
       rebuildSuccess: '已提交重建任務，共 {count} 篇文件',
@@ -919,7 +919,7 @@ export default {
       typeLabel: '知識庫類型',
       typeDocument: '文件',
       typeFAQ: '問答',
-      typeDescription: 'FAQ 類型適合結構化問答資料；文件型支持檔案解析與切塊；Wiki 類型由 LLM 自動建構互鏈知識頁面。',
+      typeDescription: 'FAQ 類型適合結構化問答資料；文件型支援檔案解析與切塊；Wiki 類型由 LLM 自動建構互鏈知識頁面。',
       nameLabel: '知識庫名稱',
       namePlaceholder: '請輸入知識庫名稱',
       descriptionLabel: '知識庫描述',
@@ -1103,7 +1103,7 @@ export default {
   },
   knowledgeList: {
     create: '新建知識庫',
-    subtitle: '管理和組織您的知識庫，支持文件型和問答型知識庫',
+    subtitle: '管理和組織您的知識庫，支援文件型和問答型知識庫',
     sharedToOrgs: '已共享給 {count} 個空間',
     uninitializedBanner: '部分知識庫尚未初始化，需要先在設定中設定模型資訊才能新增知識文件',
     features: {
@@ -1217,7 +1217,7 @@ export default {
       titleLabel: '知識標題',
       knowledgeBaseLabel: '目標知識庫',
       titlePlaceholder: '請輸入標題',
-      contentPlaceholder: '支持 Markdown 語法，可使用 # 標題、清單、程式碼塊等'
+      contentPlaceholder: '支援 Markdown 語法，可使用 # 標題、清單、程式碼塊等'
     },
     success: {
       draftSaved: '草稿已儲存',
@@ -1299,7 +1299,7 @@ export default {
       strike: '刪除線',
       inlineCode: 'code'
     },
-    description: '使用 Markdown 编写知识内容，支持实时预览'
+    description: '使用 Markdown 撰寫知識內容，支援即時預覽'
   },
   knowledgeStages: {
     title: '處理流水線',
@@ -1576,7 +1576,7 @@ export default {
     tagLabel: '標籤',
     tagPlaceholder: '請選擇標籤',
     noTags: '暫無標籤',
-    videosFilteredNoVLM: '已跳過 {count} 個影片檔案（暫不支持影片上傳）',
+    videosFilteredNoVLM: '已跳過 {count} 個影片檔案（暫不支援影片上傳）',
     unsupportedTypesHint: '部分文件類型（{types}）暫無可用解析引擎，上傳後將無法解析',
     goToParserSettings: '前往設定',
     importURL: '匯入網頁',
@@ -1589,7 +1589,7 @@ export default {
     urlExists: '該URL已存在',
     urlLabel: 'URL地址',
     urlPlaceholder: '請輸入網頁URL，例如：https://example.com',
-    urlTip: '支持匯入各類網頁內容，系統會自動提取和解析網頁中的文字內容',
+    urlTip: '支援匯入各類網頁內容，系統會自動提取和解析網頁中的文字內容',
     typeURL: '網頁',
     typeManual: '手動建立',
     typeFile: '檔案',
@@ -1803,7 +1803,7 @@ export default {
     noMatch: '未找到比對的知識庫',
     noKnowledge: '暫無可用知識庫',
     loadingFailed: '載入知識庫失敗',
-    operationNotSupportedForType: '當前知識庫類型不支持該操作',
+    operationNotSupportedForType: '當前知識庫類型不支援該操作',
     allFilesSkippedNoEngine: '所選檔案類型暫無可用解析引擎，已全部跳過',
     filesSkippedNoEngine: '{count} 個檔案因無可用解析引擎被跳過',
     deleteSuccess: '已刪除知識',

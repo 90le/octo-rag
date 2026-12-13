@@ -1,7 +1,7 @@
 export default {
   modelCatalog: {
     title: '模型目錄',
-    description: '模型目錄決定新增模型時可選的模型清單，以及脈絡視窗、是否支持思考等預設參數。在這裡修改後，所有空間立即生效。',
+    description: '模型目錄決定新增模型時可選的模型清單，以及脈絡視窗、是否支援思考等預設參數。在這裡修改後，所有空間立即生效。',
     howItWorks: '設定如何生效',
     layers: {
       builtin: '內建目錄：隨版本發布的預設模型清單。',
@@ -54,8 +54,8 @@ export default {
     inputDesc: '模型可接收的輸入類型；勾選影像後可作為視覺模型使用。',
     thinkingLevels: '思考等級',
     thinkingLevelsDesc: '對話中可選的思考強度。未勾選「關閉」表示該模型始終思考。',
-    levelsNeedReasoning: '開啟「支持思考」後可設定。',
-    levelsUnsupported: '該廠商介面不支持分級思考。',
+    levelsNeedReasoning: '開啟「支援思考」後可設定。',
+    levelsUnsupported: '該廠商介面不支援分級思考。',
     textOnly: '僅文字',
     noLevels: '無',
     sourceLink: '廠商文件',
@@ -65,7 +65,7 @@ export default {
     contextDesc: '模型一次可處理的最大 token 數。',
     output: '最大輸出',
     outputDesc: '單次回覆最多生成的 token 數。',
-    reasoning: '支持思考',
+    reasoning: '支援思考',
     reasoningDesc: '模型能否輸出思考過程。',
     hide: '在候選清單中隱藏',
     hideDesc: '隱藏後新增模型時不再出現，已設定的模型不受影響。',
@@ -100,7 +100,7 @@ export default {
     required: '請選擇廠商並填寫模型 ID',
     exists: '該模型已在目錄中，請直接編輯',
     jsonDescription: '用 models.json 格式直接編輯全部管理員修改，適合批次調整或遷移。',
-    jsonHint: '只寫需要修改的欄位，刪除欄位即復原預設。憑據、請求頭和環境變數引用請在模型設定或部署檔案中維護；圖示僅支持行內 SVG；最大 1 MiB。',
+    jsonHint: '只寫需要修改的欄位，刪除欄位即復原預設。憑據、請求頭和環境變數引用請在模型設定或部署檔案中維護；圖示僅支援行內 SVG；最大 1 MiB。',
     jsonClear: '清空全部修改',
     jsonCheck: '檢查變更',
     jsonPublish: '發布 {count} 項變更',
@@ -180,7 +180,7 @@ export default {
   modelSettings: {
     moreActions: '更多操作',
     title: '模型設定',
-    description: '管理不同類型的 AI 模型，支持 Ollama 本地模型和遠程 API',
+    description: '管理不同類型的 AI 模型，支援 Ollama 本地模型和遠程 API',
     copySuffix: ' 副本',
     builtinTag: '內建',
     confirmDelete: '確定刪除模型「{name}」嗎？',
@@ -267,7 +267,7 @@ export default {
         segmentCount: '分段數量'
       },
       thinking: '思考模式',
-      thinkingDesc: '仅对支持思考模式的模型生效',
+      thinkingDesc: '僅適用於支援思考模式的模型',
       thinkOn: '思考开启',
       thinkOff: '思考关闭'
     },
@@ -357,8 +357,8 @@ export default {
         low: '輕度思考',
         medium: '中等思考強度',
         high: '深度思考，回應更慢',
-        xhigh: '超高強度思考（僅部分模型支持）',
-        max: '最大思考預算（僅部分模型支持）'
+        xhigh: '超高強度思考（僅部分模型支援）',
+        max: '最大思考預算（僅部分模型支援）'
       }
     },
     modelName: '模型名稱',
@@ -388,7 +388,7 @@ export default {
         endpoint: '請求地址',
         thinkingFormat: '思考開關傳參',
         thinkingLevels: '可選思考強度',
-        noThinking: '該模型不支持思考'
+        noThinking: '該模型不支援思考'
       },
       advanced: {
         toggle: '進階',
@@ -453,9 +453,9 @@ export default {
       dimensionFailed: '檢測失敗，請手動輸入維度',
       remoteDimensionDetected: '檢測到向量維度：{value}',
       dimensionOverrideLabel: '自定義輸出維度',
-      dimensionOverrideDesc: '僅在確認該模型支持 dimensions 參數時開啟；預設只使用檢測到的實際維度。',
-      supportsVisionLabel: '支持視覺/多模態',
-      supportsVisionDesc: '模型是否支持圖片等多模態輸入',
+      dimensionOverrideDesc: '僅在確認該模型支援 dimensions 參數時開啟；預設只使用檢測到的實際維度。',
+      supportsVisionLabel: '支援視覺/多模態',
+      supportsVisionDesc: '模型是否支援圖片等多模態輸入',
       embeddingImageInputLabel: '圖片輸入',
       embeddingImageInputDesc: '模型能把圖片編碼到與文字相同的向量空間。目錄內的模型會自動識別，自訂模型需手動宣告',
       contextWindowLabel: '脈絡視窗',
@@ -471,7 +471,7 @@ export default {
       listRefreshed: '清單已重新整理',
       fillModelAndUrl: '請先填寫模型標識和 Base URL',
       remoteBaseUrlRequired: 'Remote API 類型必須填寫 Base URL',
-      unsupportedModelType: '不支持的模型類型',
+      unsupportedModelType: '不支援的模型類型',
       saveAndClose: '儲存並關閉',
       testDraftHint: '使用當前填寫的連結設定，無需提前儲存。',
       testDraftEditHint: '使用當前填寫的連結設定；API Key 使用已單獨儲存的值。',
@@ -484,7 +484,7 @@ export default {
       downloadFailed: '{name} 下載失敗',
       downloadStartFailed: '啟動下載失敗',
       ollamaUnavailable: 'Ollama服務不可用，無法選擇本地模型',
-      ollamaNotSupportRerank: 'Ollama 不支持 ReRank 模型，請使用遠程介面設定',
+      ollamaNotSupportRerank: 'Ollama 不支援 ReRank 模型，請使用遠程介面設定',
       goToOllamaSettings: '查看設定',
       providerLabel: '服務商',
       providerPlaceholder: '選擇模型服務商',
@@ -653,7 +653,7 @@ export default {
         secretKeyPlaceholder: '腾讯云 API 密钥 SecretKey',
         regionLabel: '地域',
         regionPlaceholder: 'ap-guangzhou',
-        regionDesc: 'RunRerank 支持 ap-beijing、ap-guangzhou 等，默认 ap-guangzhou',
+        regionDesc: 'RunRerank 支援 ap-beijing、ap-guangzhou 等，預設為 ap-guangzhou',
         rerankCredentialHint: 'Rerank 使用腾讯云 API 签名（非 OpenAI API Key）。请在云 API 密钥控制台创建 SecretId/SecretKey。'
       }
     }

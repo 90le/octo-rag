@@ -130,7 +130,7 @@ export default {
     loading: '正在載入文件預覽...',
     loadFailed: '載入文件預覽失敗',
     retry: '重試',
-    unsupported: '該檔案類型暫不支持線上預覽',
+    unsupported: '該檔案類型暫不支援線上預覽',
     unsupportedHint: '請下載檔案後使用本地應用查看',
     zoomIn: '放大',
     zoomOut: '縮小',
@@ -139,8 +139,8 @@ export default {
     htmlRendered: '渲染預覽',
     htmlSource: '查看源碼',
     audioLoading: '載入音訊中…',
-    audioNotSupported: '您的瀏覽器不支持音訊播放',
-    videoNotSupported: '您的瀏覽器不支持影片播放'
+    audioNotSupported: '您的瀏覽器不支援音訊播放',
+    videoNotSupported: '您的瀏覽器不支援影片播放'
   },
   promptTemplate: {
     noTemplates: '暫無模板',
@@ -222,7 +222,7 @@ export default {
   },
   theme: {
     theme: '主題模式',
-    themeDescription: '選擇界面的顯示主題，支持跟隨系統自動切換',
+    themeDescription: '選擇界面的顯示主題，支援跟隨系統自動切換',
     light: '淺色',
     dark: '深色',
     system: '跟隨系統',
@@ -256,7 +256,7 @@ export default {
     tokenRefreshFailed: 'Token重新整理失敗',
     pleaseRelogin: '請重新登入',
     fileSizeExceeded: '檔案大小不能超過 {size}M！',
-    unsupportedFileType: '不支持的檔案類型！',
+    unsupportedFileType: '不支援的檔案類型！',
     invalidFileType: '檔案類型錯誤！',
     invalidImageLink: '無效的圖片連結',
     missingKbId: '缺少知識庫ID',
@@ -429,7 +429,7 @@ export default {
         },
         intro: {
           title: '知識庫還是空的',
-          desc: '新增第一份資料後，才能基於它進行檢索與對話。支持拖曳上傳多種文件格式。'
+          desc: '新增第一份資料後，才能基於它進行檢索與對話。支援拖曳上傳多種文件格式。'
         }
       }
     },
@@ -529,7 +529,7 @@ export default {
         },
         embedding: {
           title: 'Embedding 模型',
-          desc: '將文字轉為向量以支持語義檢索。與上方索引策略中的「向量/關鍵字檢索」配合使用。'
+          desc: '將文字轉為向量以支援語義檢索。與上方索引策略中的「向量/關鍵字檢索」配合使用。'
         },
         llm: {
           title: '對話 / 摘要模型',
