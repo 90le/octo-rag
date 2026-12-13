@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,12 +78,15 @@ func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.M
 		list := []outputPointer{record}
 		for _, o := range old {
 			if o.Input == record.Input {
-				if o.Message != record.Message {
+				// Replaying a commit must not replace the original bytes, extend
+				// retention or turn an uncertain delivery into a confirmed one.
+				if o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() ||
+					o.Uncertain != record.Uncertain || !slices.Equal(o.Hashes, record.Hashes) {
 					return ErrScopeDenied
 				}
-				record.Expires = o.Expires
-				list[0] = record
-			} else if o.Expires > now.Unix() && len(list) < 12 {
+				return nil
+			}
+			if o.Expires > now.Unix() && len(list) < 12 {
 				list = append(list, o)
 			}
 		}
@@ -95,7 +99,14 @@ func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.M
 		if err != nil {
 			return err
 		}
-		return tx.Model(&mapping).UpdateColumn("metadata", types.JSON(encoded)).Error
+		written := b.outputMapping(tx.Model(&mapping)).UpdateColumn("metadata", types.JSON(encoded))
+		if written.Error != nil {
+			return written.Error
+		}
+		if written.RowsAffected != 1 {
+			return ErrScopeDenied
+		}
+		return nil
 	})
 }
 

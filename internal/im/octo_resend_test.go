@@ -259,3 +259,34 @@ func TestOctoResendDoesNotGuessBetweenTasks(t *testing.T) {
 	require.Zero(t, f.messages.reads)
 	require.Contains(t, f.reply(t, req.msg), "引用原提问")
 }
+
+func TestOctoResendImmutableOutputVersion(t *testing.T) {
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "生成并发送报告", "")
+	b := req.octoBinding
+	msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant", IsCompleted: true}
+	files := types.MessageArtifacts{makeTestArtifact("report.pdf", f.data)}
+	save := func(uncertain bool) error { return b.rememberOutputs(req.ctx, msg, files, uncertain) }
+	require.NoError(t, save(true))
+	original, err := b.findOutput(req.ctx, b.msg.MessageID)
+	require.NoError(t, err)
+	require.NoError(t, save(true))
+	require.ErrorIs(t, save(false), ErrScopeDenied)
+	files[0] = makeTestArtifact("report.pdf", []byte("changed"))
+	require.ErrorIs(t, save(true), ErrScopeDenied)
+	after, err := b.findOutput(req.ctx, b.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, original, after)
+	require.Empty(t, f.transport.sent)
+}
+
+func TestOctoResendDetectsMissingOutputWrite(t *testing.T) {
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "生成并发送报告", "")
+	b := req.octoBinding
+	require.NoError(t, f.service.db.Exec("CREATE TRIGGER ignore_output BEFORE UPDATE OF metadata ON im_channel_sessions BEGIN SELECT RAISE(IGNORE); END").Error)
+	msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant", IsCompleted: true}
+	files := types.MessageArtifacts{makeTestArtifact("report.pdf", f.data)}
+	require.Error(t, b.rememberOutputs(req.ctx, msg, files, false))
+	require.Empty(t, f.transport.sent)
+}
