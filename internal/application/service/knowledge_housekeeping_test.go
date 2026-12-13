@@ -445,11 +445,25 @@ func TestHousekeeping_PreserveDeletingKnowledge(t *testing.T) {
 	t.Setenv("OCTO_PRESERVE_DELETING_KNOWLEDGE", "true")
 	db := setupHousekeepingDB(t)
 	svc := newHousekeepingSvcForTest(db)
-	insertKnowledge(t, db, "kid-preserved-delete", types.ParseStatusDeleting, time.Now().Add(-3*time.Hour))
+	stale := time.Now().Add(-3 * time.Hour)
+	insertKnowledge(t, db, "preserved", types.ParseStatusDeleting, stale)
+	insertSoftDeletedKnowledge(t, db, "preserved-soft", stale)
+	insertKnowledge(t, db, "ordinary", types.ParseStatusFailed, stale)
+	for _, id := range []string{"preserved", "preserved-soft", "ordinary"} {
+		insertSpan(t, db, id, 1, id, types.SpanStatusRunning, stale)
+	}
+
 	svc.runSweep(context.Background())
-	status, errMsg := readKnowledgeStatus(t, db, "kid-preserved-delete")
-	assert.Equal(t, types.ParseStatusDeleting, status)
-	assert.Empty(t, errMsg)
+
+	for _, id := range []string{"preserved", "preserved-soft"} {
+		status, errMsg := readKnowledgeStatus(t, db, id)
+		assert.Equal(t, types.ParseStatusDeleting, status)
+		assert.Empty(t, errMsg)
+		spanStatus, _, _ := readSpanState(t, db, id)
+		assert.Equal(t, types.SpanStatusRunning, spanStatus)
+	}
+	status, _, _ := readSpanState(t, db, "ordinary")
+	assert.Equal(t, types.SpanStatusCancelled, status)
 }
 
 func TestHousekeeping_KeepsBackloggedDeletingRow(t *testing.T) {
@@ -757,4 +771,136 @@ func TestHousekeeping_KeepsOpenSpansOnInFlightRow(t *testing.T) {
 		`SELECT status FROM knowledge_processing_spans WHERE knowledge_id = ?`,
 		"kid-processing").Row().Scan(&status))
 	assert.Equal(t, types.SpanStatusRunning, status)
+}
+
+// insertSoftDeletedKnowledge writes a knowledge row that the delete flow has
+// already soft-deleted (deleted_at written, parse_status left at deleting —
+// the exact residue Sweep C must recover).
+func insertSoftDeletedKnowledge(t *testing.T, db *gorm.DB, id string, updatedAt time.Time) {
+	t.Helper()
+	utc := updatedAt.UTC()
+	require.NoError(t, db.Exec(
+		`INSERT INTO knowledges (id, parse_status, updated_at, deleted_at)
+		 VALUES (?, ?, ?, ?)`,
+		id, types.ParseStatusDeleting, utc, utc,
+	).Error)
+}
+
+func readSpanState(t *testing.T, db *gorm.DB, spanID string) (status, errorCode, errMsg string) {
+	t.Helper()
+	require.NoError(t, db.Raw(
+		`SELECT status, COALESCE(error_code, ''), COALESCE(error_message, '')
+		   FROM knowledge_processing_spans WHERE span_id = ?`, spanID,
+	).Row().Scan(&status, &errorCode, &errMsg))
+	return status, errorCode, errMsg
+}
+
+// A deleting row that already carries deleted_at is invisible to the default
+// GORM scope — the Sweep C candidate query silently skipped it, so it stayed
+// deleting (and its spans running) forever. The sweep must recover it even
+// though it is soft-deleted.
+func TestHousekeeping_RecoversSoftDeletedDeletingRow(t *testing.T) {
+	db := setupHousekeepingDB(t)
+	svc := newHousekeepingSvcForTest(db)
+	stale := time.Now().Add(-3 * time.Hour)
+	insertSoftDeletedKnowledge(t, db, "kid-deleted-stale", stale)
+	insertSpan(t, db, "kid-deleted-stale", 1, "doc-deleted", types.SpanStatusRunning, stale)
+
+	svc.runSweep(context.Background())
+
+	status, errMsg := readKnowledgeStatus(t, db, "kid-deleted-stale")
+	assert.Equal(t, types.ParseStatusFailed, status)
+	assert.Contains(t, errMsg, "delete completed")
+	var visible int64
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", "kid-deleted-stale").Count(&visible).Error)
+	assert.Zero(t, visible, "settling a soft-deleted row must not restore it")
+	// Sweep D picks the settled row up in the same pass and closes the span
+	// its dead parse attempt left open, naming the reason Sweep C recorded.
+	spanStatus, _, spanMsg := readSpanState(t, db, "doc-deleted")
+	assert.Equal(t, types.SpanStatusCancelled, spanStatus)
+	assert.Contains(t, spanMsg, "delete completed")
+}
+
+// Backpressure still wins for the row itself: a queued delete task covers the
+// soft-deleted row, so Sweep C defers instead of settling a delete that is
+// still running. Sweep D, however, already reaps the row's orphaned parse
+// spans — deleting is terminal for spans regardless of the delete backlog.
+func TestHousekeeping_KeepsBackloggedSoftDeletedDeletingRow(t *testing.T) {
+	db := setupHousekeepingDB(t)
+	svc := newHousekeepingSvcWithInspector(db, fakeTaskInspector{
+		deleteQueued: map[string]bool{"kid-deleted-backlogged": true},
+	})
+	stale := time.Now().Add(-3 * time.Hour)
+	insertSoftDeletedKnowledge(t, db, "kid-deleted-backlogged", stale)
+	insertSpan(t, db, "kid-deleted-backlogged", 1, "doc-backlogged",
+		types.SpanStatusRunning, stale)
+
+	svc.runSweep(context.Background())
+
+	status, errMsg := readKnowledgeStatus(t, db, "kid-deleted-backlogged")
+	assert.Equal(t, types.ParseStatusDeleting, status)
+	assert.Empty(t, errMsg)
+	// The row's error_message is empty, so the span closes with the
+	// delete-specific fallback message rather than a recovery note.
+	spanStatus, _, spanMsg := readSpanState(t, db, "doc-backlogged")
+	assert.Equal(t, types.SpanStatusCancelled, spanStatus)
+	assert.Equal(t, deletingSpanMessage, spanMsg)
+}
+
+// The #3345 ghost branch keeps its own message: a live deleting row and a
+// soft-deleted one recovered in the same sweep must stay distinguishable in
+// the error trail.
+func TestHousekeeping_SoftDeletedAndGhostRowsGetDistinctMessages(t *testing.T) {
+	db := setupHousekeepingDB(t)
+	svc := newHousekeepingSvcForTest(db)
+	stale := time.Now().Add(-3 * time.Hour)
+	insertKnowledge(t, db, "kid-ghost", types.ParseStatusDeleting, stale)
+	insertSoftDeletedKnowledge(t, db, "kid-settled", stale)
+
+	svc.runSweep(context.Background())
+
+	_, ghostMsg := readKnowledgeStatus(t, db, "kid-ghost")
+	_, settledMsg := readKnowledgeStatus(t, db, "kid-settled")
+	assert.Contains(t, ghostMsg, "delete task stranded")
+	assert.Contains(t, settledMsg, "delete completed")
+	assert.NotEqual(t, ghostMsg, settledMsg)
+}
+
+type changingDeleteInspector struct {
+	fakeTaskInspector
+	onProbe func(string)
+}
+
+func (f changingDeleteInspector) HasQueuedDeleteTasksForKnowledge(_ context.Context, id string) (bool, error) {
+	f.onProbe(id)
+	return false, nil
+}
+
+func TestHousekeeping_RechecksDeletingRowAfterQueueProbe(t *testing.T) {
+	db := setupHousekeepingDB(t)
+	changes := map[string]map[string]any{
+		"new delete":  {"updated_at": time.Now().UTC()},
+		"transferred": {"knowledge_base_id": "new-kb"},
+		"new tenant":  {"tenant_id": 2},
+		"settled":     {"deleted_at": time.Now().UTC()},
+	}
+	for id := range changes {
+		insertKnowledge(t, db, id, types.ParseStatusDeleting, time.Now().Add(-3*time.Hour))
+	}
+	probes := 0
+	svc := newHousekeepingSvcWithInspector(db, changingDeleteInspector{
+		onProbe: func(id string) {
+			probes++
+			require.NoError(t, db.Table("knowledges").Where("id = ?", id).UpdateColumns(changes[id]).Error)
+		},
+	})
+
+	svc.runSweep(context.Background())
+
+	require.Equal(t, len(changes), probes)
+	for id := range changes {
+		status, errMsg := readKnowledgeStatus(t, db, id)
+		assert.Equal(t, types.ParseStatusDeleting, status, id)
+		assert.Empty(t, errMsg, id)
+	}
 }

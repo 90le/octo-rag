@@ -131,7 +131,8 @@ func (r *wikiEnqueueFailurePendingRepo) SeedKnowledgeFinalizingWithPendingOp(
 
 type wikiEnqueueFailureChunkRepo struct {
 	interfaces.ChunkRepository
-	chunks []*types.Chunk
+	chunks  []*types.Chunk
+	listErr error
 }
 
 func (r *wikiEnqueueFailureChunkRepo) ListChunksByKnowledgeIDAndTypes(
@@ -140,6 +141,9 @@ func (r *wikiEnqueueFailureChunkRepo) ListChunksByKnowledgeIDAndTypes(
 	_ string,
 	chunkTypes []types.ChunkType,
 ) ([]*types.Chunk, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
 	allowed := make(map[types.ChunkType]struct{}, len(chunkTypes))
 	for _, ct := range chunkTypes {
 		allowed[ct] = struct{}{}
@@ -264,17 +268,28 @@ func TestKnowledgePostProcessRetriesWikiTriggerWithoutDoubleAccounting(t *testin
 	service, repo := newWikiEnqueueTestService(knowledgeID, pendingRepo, queue)
 	task := newWikiEnqueuePostProcessTask(t, knowledgeID)
 
-	err := service.Handle(context.Background(), task)
+	tracker, db := setupSpanTrackerTest(t)
+	service.spanTracker = tracker
+	ctx := types.WithTaskRetryMetadata(t.Context(), 0, 1)
+	_, attempt, err := tracker.OpenAttempt(ctx, knowledgeID, "")
+	require.NoError(t, err)
+	err = service.Handle(ctx, task)
 
 	require.ErrorIs(t, err, wikiErr)
+	status, code, _ := rootSpan(t, db, knowledgeID, attempt)
+	require.Equal(t, types.SpanStatusRunning, status)
+	require.Empty(t, code)
 	assert.Equal(t, 2, repo.expectedSubtasks, "summary and wiki each seed one slot")
 	assert.Equal(t, 1, pendingRepo.seedCalls)
 	assert.Equal(t, []string{types.TypeSummaryGeneration, types.TypeWikiIngest}, queue.taskTypes)
 
 	queue.wikiErr = nil
-	err = service.Handle(context.Background(), task)
+	err = service.Handle(types.WithTaskRetryMetadata(ctx, 1, 1), task)
 
 	require.NoError(t, err)
+	status, code, _ = rootSpan(t, db, knowledgeID, attempt)
+	require.Equal(t, types.SpanStatusDone, status)
+	require.Empty(t, code)
 	assert.Equal(t, 1, pendingRepo.seedCalls, "retry must not append another pending op")
 	assert.Equal(t,
 		[]string{types.TypeSummaryGeneration, types.TypeWikiIngest, types.TypeWikiIngest},
@@ -289,5 +304,53 @@ func TestPostProcessRejectsMovedKnowledgeBeforeWikiOrSpanWrites(t *testing.T) {
 	repo.knowledge.KnowledgeBaseID = "other-kb"
 	require.ErrorIs(t, svc.Handle(context.Background(), newWikiEnqueuePostProcessTask(t, "moved-doc")), asynq.SkipRetry)
 	require.Zero(t, repo.expectedSubtasks)
+	require.Equal(t, types.ParseStatusProcessing, repo.knowledge.ParseStatus)
+}
+
+func TestPostProcessLastRetryClosesFailedStage(t *testing.T) {
+	cause := errors.New("service unavailable")
+	for _, tc := range []struct {
+		code                         string
+		listErr, seedErr, triggerErr error
+	}{
+		{code: "CHUNK_LIST_FAILED", listErr: cause},
+		{code: "FINALIZING_HANDOFF_FAILED", seedErr: cause},
+		{code: "WIKI_TRIGGER_ENQUEUE_FAILED", triggerErr: cause},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			const id = "wiki-last"
+			tracker, db := setupSpanTrackerTest(t)
+			ctx := types.WithTaskRetryMetadata(t.Context(), 3, 3)
+			_, attempt, err := tracker.OpenAttempt(ctx, id, "")
+			require.NoError(t, err)
+			svc, _ := newWikiEnqueueTestService(id,
+				&wikiEnqueueFailurePendingRepo{seedErr: tc.seedErr},
+				&wikiEnqueueFailureTaskQueue{wikiErr: tc.triggerErr})
+			svc.spanTracker = tracker
+			svc.chunkRepo.(*wikiEnqueueFailureChunkRepo).listErr = tc.listErr
+
+			require.ErrorIs(t, svc.Handle(ctx, newWikiEnqueuePostProcessTask(t, id)), cause)
+
+			status, code, _ := rootSpan(t, db, id, attempt)
+			require.Equal(t, types.SpanStatusFailed, status)
+			require.Equal(t, tc.code, code)
+		})
+	}
+}
+
+func TestPostProcessRechecksAttemptAfterReadingChunks(t *testing.T) {
+	pending := &wikiEnqueueFailurePendingRepo{}
+	queue := &wikiEnqueueFailureTaskQueue{}
+	svc, repo := newWikiEnqueueTestService("doc", pending, queue)
+	svc.spanTracker = newAttemptTracker(1, 2)
+	payload, err := json.Marshal(types.KnowledgePostProcessPayload{
+		TenantID: 7, KnowledgeID: "doc", KnowledgeBaseID: "kb-wiki", Attempt: 1,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.Handle(t.Context(), asynq.NewTask(types.TypeKnowledgePostProcess, payload)))
+
+	require.Zero(t, pending.seedCalls)
+	require.Empty(t, queue.taskTypes)
 	require.Equal(t, types.ParseStatusProcessing, repo.knowledge.ParseStatus)
 }

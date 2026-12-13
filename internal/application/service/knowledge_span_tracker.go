@@ -112,9 +112,8 @@ type SpanTracker interface {
 	// descendants. errorDetail (a Go error) is recorded verbatim in
 	// error_detail (truncated to 8 KB) for admin views.
 	FailSpan(ctx context.Context, span *Span, errorCode, errorMessage string, errorDetail error)
-	// FailSpanRetryable marks the span failed without closing the attempt root:
-	// the runner still has retries left, and a later success must be able to
-	// report the root as done.
+	// FailSpanRetryable records a failure returned to the task runner. Only
+	// an actual remaining retry keeps the current attempt root open.
 	FailSpanRetryable(ctx context.Context, span *Span, errorCode, errorMessage string, errorDetail error)
 
 	// SkipSpan marks an intentionally not-run span (e.g. multimodal
@@ -503,11 +502,11 @@ func (t *spanTracker) FailSpan(ctx context.Context, span *Span, errorCode, error
 func (t *spanTracker) FailSpanRetryable(
 	ctx context.Context, span *Span, errorCode, errorMessage string, errorDetail error,
 ) {
-	t.failSpan(ctx, span, errorCode, errorMessage, errorDetail, true)
+	t.failSpan(ctx, span, errorCode, errorMessage, errorDetail, summaryTaskWillRetry(ctx))
 }
 
 func (t *spanTracker) failSpan(
-	ctx context.Context, span *Span, errorCode, errorMessage string, errorDetail error, retryable bool,
+	ctx context.Context, span *Span, errorCode, errorMessage string, errorDetail error, willRetry bool,
 ) {
 	if span == nil {
 		return
@@ -556,18 +555,9 @@ func (t *spanTracker) failSpan(
 	// in StageDependencies (those are siblings, not descendants).
 	if span.Kind == types.SpanKindStage {
 		t.cascadeDependentStages(ctx, span, reason)
-		// Any failure in a MAIN pipeline stage means the attempt is
-		// done — the parse cannot succeed past this point. Close the
-		// root span as failed so the UI doesn't show "进行中" forever.
-		// Optional downstream stages (summary/question/wiki/graph) do
-		// not poison the attempt: they can fail without invalidating
-		// the parsed document.
-		//
-		// A retryable failure leaves the root open: asynq reuses the payload
-		// and records onto the same attempt, so closing the root here would
-		// leave it failed forever once FinalizeAttempt's terminal guard trips,
-		// even when a later retry stores the document.
-		if isMainPipelineStage(span.Name) && !retryable {
+		// Retries reuse this root. FinalizeAttempt cannot reopen it once
+		// terminal. Optional enrichment failures never invalidate the parse.
+		if isMainPipelineStage(span.Name) && !willRetry {
 			t.FinalizeAttempt(ctx, span.KnowledgeID, span.Attempt,
 				types.SpanStatusFailed, nil, errorCode, errorMessage)
 		}
