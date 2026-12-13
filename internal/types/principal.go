@@ -294,6 +294,10 @@ func StampSessionOwnerSource(ctx context.Context, s *Session) {
 	if s == nil {
 		return
 	}
+	if IsOctoSessionCreation(ctx) {
+		s.OwnerAuthSource = AuthSourceIM
+		return
+	}
 	if strings.TrimSpace(s.UserID) == "" {
 		s.OwnerAuthSource = AuthSourceUnknown
 		return

@@ -41,7 +41,7 @@ func (r *HostSessionResolver) HostManagerFor(ctx context.Context, sessionID stri
 	if r == nil || r.host == nil || r.sessions == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	if r.host.GetType() != sandbox.SandboxTypeHost {
+	if r.host.GetType() != sandbox.SandboxTypeHost || !canUseWebSandbox(ctx, r.sessions, sessionID) {
 		return nil
 	}
 	if r.desktop {

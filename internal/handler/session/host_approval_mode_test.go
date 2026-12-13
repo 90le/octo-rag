@@ -28,22 +28,24 @@ func (s modeSessionService) GetSession(_ context.Context, id string) (*types.Ses
 	if !s.owned[id] && !s.readOnly[id] {
 		return nil, apperrors.ErrSessionNotFound
 	}
-	return &types.Session{ID: id}, nil
+	return &types.Session{ID: id, TenantID: 7, UserID: "u1"}, nil
 }
 
 func (s modeSessionService) GetOwnedSession(_ context.Context, id string) (*types.Session, error) {
 	if !s.owned[id] {
 		return nil, apperrors.ErrSessionNotFound
 	}
-	return &types.Session{ID: id}, nil
+	return &types.Session{ID: id, TenantID: 7, UserID: "u1"}, nil
 }
 
 type fakeHostModes struct {
 	modes map[string]string
 	err   error
+	reads int
 }
 
 func (f *fakeHostModes) SessionApprovalMode(_ context.Context, id string) (string, string) {
+	f.reads++
 	if m, ok := f.modes[id]; ok {
 		return m, "ask"
 	}
@@ -64,7 +66,9 @@ func modeRequest(t *testing.T, h *Handler, method, id, body string) (*httptest.R
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(method, "/api/v1/sessions/"+id+"/host-approval-mode", bytes.NewBufferString(body))
-	c.Request = c.Request.WithContext(types.WithPrincipal(c.Request.Context(), types.Principal{
+	ctx := context.WithValue(c.Request.Context(), types.TenantIDContextKey, uint64(7))
+	ctx = context.WithValue(ctx, types.UserIDContextKey, "u1")
+	c.Request = c.Request.WithContext(types.WithPrincipal(ctx, types.Principal{
 		Type: types.PrincipalWebUser, ID: "u1",
 	}))
 	c.Request.Header.Set("Content-Type", "application/json")
@@ -110,6 +114,24 @@ func TestHostApprovalModeChecksOwnership(t *testing.T) {
 	}
 	_, c := modeRequest(t, h, http.MethodGet, "other", "")
 	require.Equal(t, http.StatusNotFound, lastAppError(t, c).HTTPCode)
+}
+
+func TestHostApprovalModeDoesNotProbeOrChangeLiteFromChannelHistory(t *testing.T) {
+	denied := false
+	for _, row := range []*types.Session{
+		{ID: "im", TenantID: 7, UserID: "u1", IMPlatform: "octo", CanContinue: true},
+		{ID: "im", TenantID: 7, UserID: "u1", OwnerAuthSource: types.AuthSourceIM},
+		{ID: "unknown", TenantID: 7, UserID: "u1", WebSandboxAllowed: &denied},
+	} {
+		modes := &fakeHostModes{modes: map[string]string{row.ID: "ask"}}
+		h := &Handler{sessionService: &stubSessionService{session: row}, hostModes: modes}
+		for _, method := range []string{http.MethodGet, http.MethodPut} {
+			_, c := modeRequest(t, h, method, row.ID, `{"mode":"auto"}`)
+			require.Equal(t, http.StatusNotFound, lastAppError(t, c).HTTPCode)
+		}
+		require.Zero(t, modes.reads)
+		require.Equal(t, "ask", modes.modes[row.ID])
+	}
 }
 
 func TestSetHostApprovalModeRejectsASessionTheCallerCanOnlyRead(t *testing.T) {

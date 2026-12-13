@@ -59,27 +59,29 @@
 
         <!-- 终端：首次激活时惰性挂载；切 tab 用 v-show 保留实例（不丢 PTY）。 -->
         <SandboxTerminal
-          v-if="terminalMounted"
+          v-if="runtimeAllowed && terminalMounted"
           v-show="panel?.activeTab.value === 'terminal'"
           :key="sessionId"
           ref="terminalRef"
           :session-id="sessionId"
+          :can-use-runtime="canUseRuntime"
           :agent-id="agentId"
           :agent-source-tenant-id="agentSourceTenantId"
           class="chat-sandbox-panel__terminal"
         />
-        <div v-else-if="panel?.activeTab.value === 'terminal'" class="chat-sandbox-panel__placeholder">
+        <div v-else-if="runtimeAllowed && panel?.activeTab.value === 'terminal'" class="chat-sandbox-panel__placeholder">
           <t-skeleton animation="gradient" :row-col="[{ width: '100%', height: '100%', type: 'rect' }]" />
         </div>
 
         <!-- 桌面：与终端同样的惰性挂载 + v-show 保活。桌面的重连代价比终端高得多
              （要重跑一遍 3–8 秒的懒启动），切 tab 断开是不可接受的。 -->
         <SandboxDesktop
-          v-if="desktopMounted && desktopTabVisible"
+          v-if="runtimeAllowed && desktopMounted && desktopTabVisible"
           v-show="panel?.activeTab.value === 'desktop'"
           :key="sessionId"
           ref="desktopRef"
           :session-id="sessionId"
+          :can-use-runtime="canUseRuntime"
           :agent-id="agentId"
           :agent-source-tenant-id="agentSourceTenantId"
           class="chat-sandbox-panel__desktop"
@@ -137,6 +139,8 @@ const emit = defineEmits<{ (e: 'artifactDeleted', payload: { messageId: string; 
 
 const { t } = useI18n()
 const panel = useChatSandboxPanel()
+const canUseRuntime = (id: string) => panel?.canUseRuntime(id) === true
+const runtimeAllowed = computed(() => canUseRuntime(props.sessionId))
 const chatResources = useChatResourcesStore()
 const deploymentCapabilities = useDeploymentCapabilitiesStore()
 const sandboxConfigsReady = ref(false)
@@ -145,7 +149,7 @@ const sandboxConfigsReady = ref(false)
 // sandbox row is not in this workspace still show the tab and let the
 // backend return DESKTOP_UNSUPPORTED.
 const desktopTabVisible = computed(() => {
-  if (!deploymentCapabilities.isSupported('settings.sandbox.remote')) return false
+  if (!runtimeAllowed.value || !deploymentCapabilities.isSupported('settings.sandbox.remote')) return false
   const agentId = props.agentId?.trim()
   if (!agentId) return false
   const agent = chatResources.agents.find((item) => item.id === agentId)
@@ -163,8 +167,9 @@ const desktopTabVisible = computed(() => {
 const tabs = computed(() => {
   const list: Array<{ id: SandboxPanelTab; icon: string; label: string }> = [
     { id: 'artifacts', icon: 'folder', label: t('chat.sandbox.tabArtifacts') },
-    { id: 'terminal', icon: 'terminal', label: t('chat.sandbox.tabTerminal') },
   ]
+  if (!runtimeAllowed.value) return list
+  list.push({ id: 'terminal', icon: 'terminal', label: t('chat.sandbox.tabTerminal') })
   if (desktopTabVisible.value) {
     list.push({ id: 'desktop', icon: 'desktop', label: t('chat.sandbox.tabDesktop') })
   }
@@ -179,7 +184,7 @@ const desktopMounted = ref(false)
 const desktopRef = ref<{ start?: () => void } | null>(null)
 
 watch(
-  () => [panel?.visible.value, panel?.activeTab.value] as const,
+  () => [runtimeAllowed.value && panel?.visible.value, panel?.activeTab.value] as const,
   ([visible, tab]) => {
     if (!visible) {
       // Drop the lazy-mount flags so reopening on Files does not remount
@@ -205,11 +210,12 @@ watch(
 )
 
 watch(
-  () => [panel?.visible.value, props.agentId] as const,
+  () => [runtimeAllowed.value && panel?.visible.value, props.agentId] as const,
   ([visible]) => {
     if (!visible) return
+    const sessionId = props.sessionId
     void chatResources.ensureSandboxConfigs().finally(() => {
-      sandboxConfigsReady.value = true
+      if (canUseRuntime(sessionId)) sandboxConfigsReady.value = true
     })
   },
   { immediate: true },

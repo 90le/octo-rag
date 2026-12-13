@@ -303,6 +303,7 @@ func newEnsuredDesktopService(t *testing.T, mgr sandbox.Manager) *SandboxDesktop
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	createSandboxOriginTable(t, db)
 	require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{
 		"id": "sess-1", "tenant_id": uint64(42),
 	}).Error)

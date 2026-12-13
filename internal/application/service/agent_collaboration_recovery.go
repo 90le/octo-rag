@@ -246,12 +246,9 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 	if err != nil {
 		return err
 	}
-	session, err := s.sessions.GetSession(ctx, b.Scope.SessionID)
+	session, err := s.ownedWebSession(ctx, b.Scope, b.Scope.SessionID)
 	if err != nil {
 		return err
-	}
-	if session.UserID != b.Scope.UserID || session.TenantID != b.Scope.TenantID {
-		return collaboration.ErrScope
 	}
 	answer, err := s.messages.GetMessage(ctx, session.ID, g.ParentMessageID)
 	if err != nil {

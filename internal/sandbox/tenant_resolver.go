@@ -203,8 +203,7 @@ func (r *tenantSandboxResolver) Resolve(
 			return nil, err
 		}
 		if docker, ok := client.(*DockerRemoteClient); ok && types.HasIMKnowledgeScope(ctx) {
-			// Limit raw streams for helper execs too, before provider buffers.
-			docker.api = &imLimitedDockerEngine{dockerEngineAPI: docker.api}
+			docker.restrictToIM()
 		}
 		if docker, ok := client.(*DockerRemoteClient); ok && docker.sweeper != nil {
 			tenant := strconv.FormatUint(tenantID, 10)

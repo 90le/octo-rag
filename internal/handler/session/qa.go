@@ -280,7 +280,16 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	// owner scope: a tenant admin may read an API-key session but must not be
 	// able to post messages to it (which would otherwise fail later at message
 	// creation with a 500 instead of a clean not-found).
-	session, err := h.sessionService.GetOwnedSession(ctx, sessionID)
+	// Check the original authenticated request before capturing browser access
+	// in the execution snapshot. IM history may still allow text follow-ups.
+	var session *types.Session
+	if request.LocalBrowserEnabled {
+		session = h.ownedBrowserSession(c.Request.Context(), sessionID)
+		request.LocalBrowserEnabled = session != nil
+	}
+	if session == nil {
+		session, err = h.sessionService.GetOwnedSession(ctx, sessionID)
+	}
 	if err != nil {
 		if caller := types.CallerFromContext(ctx); caller.Role.HasPermission(types.TenantRoleAdmin) {
 			if adminSess, adminErr := h.sessionService.GetSession(ctx, sessionID); adminErr == nil &&

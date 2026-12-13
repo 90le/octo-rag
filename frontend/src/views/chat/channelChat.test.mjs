@@ -61,6 +61,15 @@ test('ordinary web session keeps its writable mode without calling channel API',
   assert.equal(state.chatMode.value, 'web')
   assert.equal(called, false)
 })
+test('mismatched detail and fallback session IDs never hydrate a newer visit', async () => {
+  const state = setup(async () => ({ success: true, data: { id: 'old', web_sandbox_allowed: true } }),
+    async () => ({ success: true, data: { session: { id: 'old' }, messages: [{ id: 'stale' }] } }))
+  await state.load('channel')
+  assert.equal(state.chatMode.value, 'error')
+  assert.equal(state.currentSession.value, null)
+  assert.equal(state.batches.length, 0)
+})
+
 test('failed channel response leaves the conversation locked', async () => {
   const state = setup(async () => { throw Error('404') }, async () => ({ success: false }))
   await state.load('channel')

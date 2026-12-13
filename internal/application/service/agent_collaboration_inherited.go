@@ -128,6 +128,9 @@ func (s *sessionService) restoreInheritedConfig(
 	cfg.AttachmentParseWaitTimeoutSec = snapshot.AttachmentParseWaitTimeoutSec
 	cfg.PinnedMCPServiceIDs = snapshot.PinnedMCPServiceIDs
 	cfg.PinnedSkillNames = snapshot.PinnedSkillNames
+	if agentSandboxBlocked(ctx) {
+		clearAgentSandboxCapabilities(&cfg)
+	}
 	// Independent conversations keep their own follow-up history even if the
 	// source template disables history for ordinary end-user conversations.
 	cfg.MultiTurnEnabled = true

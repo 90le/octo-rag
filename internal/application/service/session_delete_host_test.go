@@ -95,6 +95,7 @@ func newSessionServiceForHostDeleteTest(
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	createSandboxOriginTable(t, db)
 	return &sessionService{
 		sessionRepo:        repository.NewSessionRepository(db),
 		messageRepo:        deleteForkMessageRepo{},

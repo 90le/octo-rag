@@ -132,6 +132,9 @@ func (r *sessionRepository) GetIMPlatform(
 		Table("im_channel_sessions AS ics").
 		Joins("JOIN sessions AS s ON s.id = ics.session_id").
 		Where("ics.session_id = ? AND s.tenant_id = ?", sessionID, tenantID).
+		// A retired Octo mapping still forbids Web sandbox access, even if
+		// an older import recorded another platform for the same session.
+		Order("CASE WHEN ics.platform = 'octo' THEN 0 ELSE 1 END, ics.platform").
 		Limit(1).
 		Pluck("ics.platform", &platform).Error
 	if err != nil {
@@ -379,7 +382,7 @@ func (r *sessionRepository) SetOwnerID(ctx context.Context, tenantID uint64, id,
 		Where("tenant_id = ? AND id = ?", tenantID, id).
 		Updates(map[string]interface{}{
 			"user_id":           ownerID,
-			"owner_auth_source": types.AuthSourceForBoundOwnerID(ownerID),
+			"owner_auth_source": gorm.Expr("CASE WHEN owner_auth_source = ? THEN owner_auth_source ELSE ? END", types.AuthSourceIM, types.AuthSourceForBoundOwnerID(ownerID)),
 			"updated_at":        time.Now().UTC(),
 		})
 	return res.RowsAffected, res.Error

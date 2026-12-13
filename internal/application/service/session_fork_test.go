@@ -159,6 +159,8 @@ func noteForkCall(calls *[]string, name string) {
 
 // fakeSessionStore is the narrow session port SessionForkService needs.
 type fakeSessionStore struct {
+	platform          string
+	originErr         error
 	source            *types.Session
 	created           *types.Session
 	copiedMessages    []*types.Message
@@ -182,6 +184,10 @@ type fakeSessionStore struct {
 
 func newFakeSessionStore(src *types.Session) *fakeSessionStore {
 	return &fakeSessionStore{source: src}
+}
+
+func (f *fakeSessionStore) GetIMPlatform(context.Context, uint64, string) (string, error) {
+	return f.platform, f.originErr
 }
 
 func (f *fakeSessionStore) GetByID(_ context.Context, tenantID uint64, id string) (*types.Session, error) {
@@ -632,6 +638,34 @@ func (h *hostForkSandboxPort) VersionsWorkspace(context.Context, string) bool {
 }
 
 // --- tests -----------------------------------------------------------------
+
+func TestForkDoesNotCopyOctoHistoryOrWorkspace(t *testing.T) {
+	for _, state := range []string{"mapping", "preserved", "origin unavailable"} {
+		t.Run(state, func(t *testing.T) {
+			port := &fakeForkSandboxPort{bound: true, boundID: "sbx", snapshotID: "snap"}
+			svc, sessions, _ := newForkFixture(t, port, checkpointedTurn("user", "reply", "sbx", "sha", 0))
+			switch state {
+			case "mapping":
+				sessions.platform = "octo"
+			case "preserved":
+				sessions.source.OwnerAuthSource = types.AuthSourceIM
+			default:
+				sessions.originErr = errors.New("lookup failed")
+			}
+			got, err := svc.Fork(context.Background(), 1, "u1", "src", "reply", "")
+			if sessions.originErr != nil {
+				require.ErrorIs(t, err, sessions.originErr)
+			} else {
+				require.ErrorIs(t, err, ErrForkSessionNotFound)
+			}
+			require.Nil(t, got)
+			require.Zero(t, port.hasActiveCalls)
+			require.Zero(t, port.snapshotCalls)
+			require.Zero(t, sessions.assignCalls)
+			require.Empty(t, sessions.leases)
+		})
+	}
+}
 
 func TestForkHappyPathTakesSnapshotAndCopiesHistory(t *testing.T) {
 	turn := checkpointedTurn("u-msg-1", "a-msg-1", "sbx-1", "sha1", 0)

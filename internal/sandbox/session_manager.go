@@ -265,10 +265,10 @@ func NewSessionBoundManager(deps SessionBoundManagerConfig) (*SessionBoundManage
 		bootstrapper = withClient.WithClient(client)
 	}
 
-	var lifecycleOpts []lifecycleOption
+	// Keep the owning tenant available to IM even without an admission registry.
+	lifecycleOpts := []lifecycleOption{withConfigCreateGate(deps.Admission, deps.ConfigTenantID)}
 	if deps.Admission != nil {
 		lifecycleOpts = append(lifecycleOpts, withUserMachines(deps.Namespace, deps.Admission))
-		lifecycleOpts = append(lifecycleOpts, withConfigCreateGate(deps.Admission, deps.ConfigTenantID))
 	}
 	lifecycle, err := newRemoteSessionLifecycle(
 		client,
@@ -400,6 +400,9 @@ func (m *SessionBoundManager) Execute(ctx context.Context, cfg *ExecuteConfig) (
 	}
 
 	if strings.TrimSpace(cfg.SessionID) == "" {
+		if types.IsIMSandboxTurn(ctx) {
+			return nil, types.ErrIMSandboxDenied
+		}
 		return m.ephemeral.Execute(ctx, cfg)
 	}
 	sc, err := m.scope(ctx, cfg.SessionID)
@@ -526,6 +529,9 @@ func executionOutputDir(cfg *ExecuteConfig) string {
 // DestroySession removes the remote sandbox bound to sessionID (if any) and
 // the authoritative binding. Idempotent: succeeds on absent sessions.
 func (m *SessionBoundManager) DestroySession(ctx context.Context, sessionID string) error {
+	if types.IsIMSandboxTurn(ctx) {
+		return types.ErrIMSandboxDenied
+	}
 	if m == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
@@ -763,6 +769,9 @@ func sessionBindingLost(err error) bool {
 func (m *SessionBoundManager) dropBoundSandbox(ctx context.Context, key SessionSandboxKey, sandboxID string) error {
 	binding, err := m.bindings.Get(ctx, key)
 	if err != nil || binding == nil || binding.SandboxID != sandboxID || binding.Provider != m.client.Provider() {
+		return err
+	}
+	if err := m.lifecycle.checkWebBindingChange(ctx, key, *binding); err != nil {
 		return err
 	}
 	_, err = m.bindings.DeleteIfMatch(ctx, key, binding.Provider, binding.SandboxID)
@@ -1371,6 +1380,9 @@ func (m *SessionBoundManager) OpenSessionTerminal(
 	sessionID string,
 	opts RemoteTerminalOptions,
 ) (RemoteTerminalSession, error) {
+	if types.IsIMSandboxTurn(ctx) {
+		return nil, types.ErrIMSandboxDenied
+	}
 	terminal, ok := TerminalManagerFrom(m.client)
 	if !ok {
 		return nil, ErrTerminalUnsupported
@@ -1753,6 +1765,9 @@ func (m *SessionBoundManager) HasRewindLock(ctx context.Context, sessionID strin
 func (m *SessionBoundManager) CreateForkSnapshot(
 	ctx context.Context, sessionID, name string,
 ) (string, error) {
+	if types.IsIMSandboxTurn(ctx) {
+		return "", types.ErrIMSandboxDenied
+	}
 	if err := m.requireRemoteBackend(); err != nil {
 		return "", err
 	}
@@ -1825,6 +1840,9 @@ func (m *SessionBoundManager) peekBoundSandboxState(
 	ctx context.Context,
 	sessionID string,
 ) (RemoteSandboxState, bool, error) {
+	if types.IsIMSandboxTurn(ctx) {
+		return "", false, types.ErrIMSandboxDenied
+	}
 	if m.remoteDisabled() || strings.TrimSpace(sessionID) == "" {
 		return "", false, nil
 	}
@@ -1868,6 +1886,10 @@ func (m *SessionBoundManager) peekBoundSandboxState(
 func (m *SessionBoundManager) BoundSandboxID(
 	ctx context.Context, sessionID string,
 ) (string, bool) {
+	if types.IsIMSandboxTurn(ctx) {
+		id, err := m.EnsureIMSession(ctx, sessionID, false)
+		return id, err == nil
+	}
 	if m.remoteDisabled() || strings.TrimSpace(sessionID) == "" {
 		return "", false
 	}
@@ -1932,6 +1954,14 @@ func (m *SessionBoundManager) lookupSessionHandle(
 func (m *SessionBoundManager) lookupSessionHandleForKey(
 	ctx context.Context, key SessionSandboxKey, expectedID string,
 ) (RemoteSandboxHandle, bool, error) {
+	if types.HasIMKnowledgeScope(ctx) && m.dockerClient != nil {
+		expected, err := expectedIMSandbox(ctx, key.SessionID)
+		if err != nil || key.IsUserScoped() || expected != expectedID {
+			return nil, false, types.ErrIMSandboxDenied
+		}
+		_, handle, err := m.checkedIMSession(ctx, key.SessionID, false, expected)
+		return handle, err == nil, err
+	}
 	binding, err := m.bindings.Get(ctx, key)
 	if err != nil {
 		return nil, false, fmt.Errorf("sandbox: read session binding: %w", err)
@@ -2614,6 +2644,11 @@ func (m *SessionBoundManager) sessionKey(
 		return SessionSandboxKey{}, errors.New("sandbox: tenant ID missing from context")
 	}
 	key := SessionSandboxKey{TenantID: tenantID, SessionID: strings.TrimSpace(sessionID)}
+	if strings.HasPrefix(key.SessionID, imBindingPrefix) ||
+		(!types.HasIMKnowledgeScope(ctx) && (types.IsIMSandboxTurn(ctx) ||
+			(m != nil && m.lifecycle != nil && m.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] != ""))) {
+		return SessionSandboxKey{}, types.ErrIMSandboxDenied
+	}
 	if err := key.Validate(); err != nil {
 		return SessionSandboxKey{}, err
 	}

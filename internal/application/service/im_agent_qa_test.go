@@ -511,7 +511,9 @@ func TestIMAgentQAEndToEndShellAndRevocation(t *testing.T) {
 	require.False(t, model.contextLost.Load())
 	require.Equal(t, int64(1), daemon.marker.Load())
 	// A missing SQL pin does not erase the underlying Redis/local binding.
-	require.NoError(t, pinner.Clear(ctx, "s-1"))
+	require.ErrorIs(t, pinner.Clear(ctx, "s-1"), types.ErrIMSandboxDenied)
+	// Simulate loss of the SQL pin directly in the test database.
+	require.NoError(t, db.Exec("UPDATE sessions SET sandbox_config_id=NULL, sandbox_config_tenant_id=0 WHERE id='s-1'").Error)
 	daemon.mu.Lock()
 	daemon.running = true
 	daemon.mu.Unlock()

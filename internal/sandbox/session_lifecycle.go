@@ -227,6 +227,9 @@ func (l *remoteSessionLifecycle) resolveLocked(
 	}
 
 	if binding != nil && binding.Provider != l.client.Provider() {
+		if err := l.checkWebBindingChange(ctx, machine, *binding); err != nil {
+			return nil, err
+		}
 		deleted, err := l.bindings.DeleteIfMatch(ctx, machine, binding.Provider, binding.SandboxID)
 		if err != nil {
 			return nil, fmt.Errorf("delete mismatched provider binding: %w", err)
@@ -266,6 +269,9 @@ func (l *remoteSessionLifecycle) resolveLocked(
 		}
 		if !replace {
 			return handle, nil
+		}
+		if err := l.checkWebBindingChange(ctx, machine, *binding); err != nil {
+			return nil, err
 		}
 		deleted, err := l.bindings.DeleteIfMatch(ctx, machine, binding.Provider, binding.SandboxID)
 		if err != nil {
@@ -413,7 +419,7 @@ func (l *remoteSessionLifecycle) recoverOwned(
 	})
 
 	for _, summary := range summaries {
-		if summary.ID == "" || summary.State == RemoteStateTerminal {
+		if summary.ID == "" || summary.State == RemoteStateTerminal || l.protectedIMMetadata(summary.Metadata) {
 			continue
 		}
 		if !metadataMatches(summary.Metadata, metadata) {
@@ -583,6 +589,16 @@ func (l *remoteSessionLifecycle) createAndBind(
 	ctx context.Context,
 	key SessionSandboxKey,
 ) (RemoteSandboxHandle, error) {
+	return l.createAt(ctx, key, key, nil)
+}
+
+// createAt separates a physical binding from its owning SQL session. An
+// inspected placement must not connect a CAS winner before caller validation.
+func (l *remoteSessionLifecycle) createAt(
+	ctx context.Context,
+	key, owner SessionSandboxKey,
+	inspect func(context.Context, SessionSandboxBinding) error,
+) (RemoteSandboxHandle, error) {
 	if l.createGate != nil {
 		token, err := redislock.NewToken()
 		if err != nil {
@@ -648,7 +664,18 @@ func (l *remoteSessionLifecycle) createAndBind(
 		return nil, fmt.Errorf("create remote sandbox: %w", err)
 	}
 	if err := l.validateHandle(handle, ""); err != nil {
+		if inspect != nil {
+			return nil, err
+		}
 		return nil, errors.Join(err, l.cleanupCreated(ctx, handle))
+	}
+	binding := l.newBinding(key, handle.ID(), request.TemplateID, InboundTokenOf(handle), l.now().UTC())
+	if inspect != nil {
+		// Failure to prove ownership cannot authorize removal of an unknown
+		// object, even if the remote API returned its ID from Create.
+		if err := inspect(ctx, binding); err != nil {
+			return nil, err
+		}
 	}
 	// Same 403 wedge as metadata adoption: the provider issues this token
 	// only at create time, and authentication errors are not replaceable.
@@ -665,7 +692,7 @@ func (l *remoteSessionLifecycle) createAndBind(
 	}
 
 	if !userMachine {
-		exists, checkErr := l.sessionChecker.SessionExists(ctx, key)
+		exists, checkErr := l.sessionChecker.SessionExists(ctx, owner)
 		if checkErr != nil {
 			return nil, errors.Join(
 				fmt.Errorf("recheck owning session: %w", checkErr),
@@ -677,15 +704,14 @@ func (l *remoteSessionLifecycle) createAndBind(
 		}
 	}
 
-	binding := l.newBinding(
-		key,
-		handle.ID(),
-		request.TemplateID,
-		InboundTokenOf(handle),
-		l.now().UTC(),
-	)
 	created, bindErr := l.bindings.Create(ctx, key, binding)
 	if bindErr != nil {
+		if inspect != nil {
+			winner, readErr := l.readBinding(ctx, key)
+			if readErr != nil || (winner != nil && winner.SandboxID == handle.ID()) {
+				return nil, errors.Join(bindErr, readErr)
+			}
+		}
 		return nil, errors.Join(
 			fmt.Errorf("create sandbox binding: %w", bindErr),
 			l.cleanupCreated(ctx, handle),
@@ -711,11 +737,18 @@ func (l *remoteSessionLifecycle) createAndBind(
 		winner.SandboxID == handle.ID() {
 		return handle, nil
 	}
+	if inspect != nil && winner != nil && winner.SandboxID == handle.ID() {
+		return nil, ErrBoundSandboxChanged
+	}
 	if cleanupErr := l.cleanupCreated(ctx, handle); cleanupErr != nil {
 		return nil, fmt.Errorf("cleanup losing remote sandbox: %w", cleanupErr)
 	}
 	if winner == nil {
 		return nil, errors.New("sandbox binding create lost without a winner")
+	}
+	if inspect != nil {
+		// The caller must re-read and inspect the winner before any Connect.
+		return nil, errInspectBindingWinner
 	}
 	return l.connectKnownWinner(ctx, *winner)
 }
@@ -801,6 +834,7 @@ func (l *remoteSessionLifecycle) cleanupOwnedDuplicates(
 	for _, candidate := range summaries {
 		if candidate.ID == "" ||
 			candidate.ID == selectedID ||
+			l.protectedIMMetadata(candidate.Metadata) ||
 			candidate.State == RemoteStateTerminal {
 			continue
 		}
@@ -825,6 +859,17 @@ func (l *remoteSessionLifecycle) destroyBindingLocked(
 	ctx context.Context,
 	key SessionSandboxKey,
 	binding SessionSandboxBinding,
+) error {
+	if err := l.checkWebBindingChange(ctx, key, binding); err != nil {
+		return err
+	}
+	return l.destroyVerifiedBindingLocked(ctx, key, binding)
+}
+
+// The caller has verified ownership under the lifecycle lock. IM policy
+// rotation performs its own, stricter inspection before reaching this path.
+func (l *remoteSessionLifecycle) destroyVerifiedBindingLocked(
+	ctx context.Context, key SessionSandboxKey, binding SessionSandboxBinding,
 ) error {
 	if binding.Provider == l.client.Provider() {
 		err := l.client.Delete(ctx, binding.SandboxID)
@@ -935,7 +980,7 @@ func (l *remoteSessionLifecycle) deleteOwnedByMetadata(
 		return errors.Join(fmt.Errorf("list owned remote sandboxes: %w", err), guard.Check())
 	}
 	for _, s := range summaries {
-		if s.ID == "" || s.State == RemoteStateTerminal {
+		if s.ID == "" || s.State == RemoteStateTerminal || l.protectedIMMetadata(s.Metadata) {
 			continue
 		}
 		if err := guard.Check(); err != nil {

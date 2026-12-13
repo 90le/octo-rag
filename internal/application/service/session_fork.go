@@ -132,6 +132,7 @@ func versionsWorkspace(ctx context.Context, port SessionForkSandboxPort, session
 }
 
 type forkSessionStore interface {
+	GetIMPlatform(ctx context.Context, tenantID uint64, sessionID string) (string, error)
 	GetByID(ctx context.Context, tenantID uint64, id string) (*types.Session, error)
 	// CreateForked persists the new session and the copied messages in one
 	// transaction. Copied messages arrive with fresh IDs already assigned and
@@ -228,7 +229,16 @@ func (s *SessionForkService) Fork(
 	// sessions: list/read scope still surfaces them, but copying history into
 	// a new session requires an exact owner match. Skipping that when UserID
 	// is empty would let any same-tenant caller fork the row.
-	if userID == "" || source.UserID != userID {
+	if userID == "" || source.UserID != userID || !types.SessionAllowsWebSandbox(source) {
+		return nil, ErrForkSessionNotFound
+	}
+	// A fork may inherit a pending bootstrap, machine or host directory
+	// without ever consulting a running sandbox. Check its origin first.
+	platform, err := s.sessions.GetIMPlatform(ctx, tenantID, sourceSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session fork: check channel origin: %w", err)
+	}
+	if !types.SessionAllowsWebSandbox(&types.Session{IMPlatform: platform}) {
 		return nil, ErrForkSessionNotFound
 	}
 

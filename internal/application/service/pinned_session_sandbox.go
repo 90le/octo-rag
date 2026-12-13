@@ -53,7 +53,7 @@ func (a *PinnedSessionSandbox) manager(ctx context.Context, sessionID string) sa
 	if a == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	if a.pinner == nil {
+	if a.pinner == nil || !canUseWebSandbox(ctx, a.pinner, sessionID) {
 		return nil
 	}
 	pin, err := a.pinner.Read(ctx, sessionID)

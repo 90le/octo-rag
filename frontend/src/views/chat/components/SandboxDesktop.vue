@@ -29,6 +29,7 @@ import { useSandboxDesktop } from '@/composables/useSandboxDesktop'
 
 const props = defineProps<{
   sessionId: string
+  canUseRuntime: (sessionId: string) => boolean
   agentId?: string
   agentSourceTenantId?: string | number | null
 }>()
@@ -40,6 +41,7 @@ const desktop = useSandboxDesktop(
   toRef(props, 'sessionId'),
   toRef(props, 'agentId'),
   toRef(props, 'agentSourceTenantId'),
+  props.canUseRuntime,
 )
 const status = desktop.status
 

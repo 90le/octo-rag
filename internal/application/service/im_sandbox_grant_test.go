@@ -91,7 +91,9 @@ func TestValidateIMSandboxPinRequiresLiveMatchingAuthorization(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ValidateIMSandboxPin(ctx, pinner, "s-1", true)
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
-	require.NoError(t, pinner.Clear(ctx, "s-1"))
+	require.ErrorIs(t, pinner.Clear(ctx, "s-1"), types.ErrIMSandboxDenied)
+	// Simulate loss of the SQL pin directly in the test database.
+	require.NoError(t, db.Exec("UPDATE sessions SET sandbox_config_id=NULL, sandbox_config_tenant_id=0 WHERE id='s-1'").Error)
 	_, err = pinner.Pin(ctx, "s-1", SandboxPin{ConfigID: "cfg", TenantID: 7})
 	require.NoError(t, err)
 	output, err := IMSandboxOutputDir(ctx, pinner, "s-1")

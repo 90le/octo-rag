@@ -199,6 +199,9 @@ type Session struct {
 	// for IM-originated sessions (populated on read, never stored on sessions).
 	IMOrigin *SessionIMOrigin `json:"im_origin,omitempty" gorm:"-"`
 
+	// WebSandboxAllowed is a server-derived UI hint. Live operations recheck the origin.
+	WebSandboxAllowed *bool `json:"web_sandbox_allowed,omitempty" gorm:"-"`
+
 	// Association relationship, not stored in the database
 	Messages []Message `json:"-" gorm:"foreignKey:SessionID"`
 }

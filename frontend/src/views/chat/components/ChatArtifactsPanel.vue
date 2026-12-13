@@ -31,6 +31,7 @@
         </template>
       </t-button>
       <t-button
+        v-if="!previewItem.channelArtifact"
         class="artifact-download artifact-delete"
         variant="text"
         shape="square"
@@ -53,6 +54,7 @@
         :session-id="sessionId"
         :message-id="previewItem.messageId"
         :artifact-index="previewItem.index"
+        :channel-artifact="previewItem.channelArtifact"
         :file-type="previewFileType"
         :file-name="previewItem.file_name"
         :active="active"
@@ -138,6 +140,7 @@
             </template>
           </t-button>
           <t-button
+            v-if="!item.channelArtifact"
             class="artifact-download artifact-delete"
             variant="text"
             shape="square"
@@ -158,10 +161,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { deleteMessageArtifact, downloadArtifact } from '@/api/chat'
+import { downloadChannelArtifact } from '@/api/artifacts'
 import { resolveFilePreviewExt } from '@/utils/filePreview'
 import {
   formatArtifactDateTime,
@@ -192,6 +196,14 @@ const emit = defineEmits<{ (e: 'deleted', payload: { messageId: string; index: n
 
 const { t } = useI18n()
 const panel = useChatSandboxPanel()
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
+function currentFile(item: SessionArtifactItem, sessionId: string) {
+  return !disposed && !!sessionId && !!item.messageId && props.sessionId === sessionId
+    && props.items.some(entry => entry.messageId === item.messageId && entry.index === item.index
+      && entry.channelArtifact === item.channelArtifact)
+}
 const confirmDelete = useConfirmDelete()
 const previewActions = ref<HTMLElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
@@ -230,23 +242,22 @@ function isDeleting(item: SessionArtifactItem): boolean {
 // version. The artifact library, which folds versions into one entry, is where
 // deleting the whole file lives.
 function handleDelete(item: SessionArtifactItem) {
-  if (isDeleting(item)) return
+  if (item.channelArtifact || isDeleting(item)) return
+  const sessionId = props.sessionId
   confirmDelete({
     title: t('agent.artifactDrawer.deleteTitle'),
     body: t('agent.artifactDrawer.deleteConfirm', { name: item.file_name }),
-    onConfirm: () => performDelete(item),
+    onConfirm: () => performDelete(item, sessionId),
   })
 }
 
-async function performDelete(item: SessionArtifactItem) {
-  if (!props.sessionId || !item.messageId) {
-    MessagePlugin.error(t('agent.artifactDrawer.deleteFailed'))
-    return
-  }
+async function performDelete(item: SessionArtifactItem, sessionId: string) {
+  if (item.channelArtifact || !currentFile(item, sessionId)) return
   const key = downloadKey(item)
   deleting[key] = true
   try {
-    await deleteMessageArtifact(props.sessionId, item.messageId, item.index)
+    await deleteMessageArtifact(sessionId, item.messageId, item.index)
+    if (!currentFile(item, sessionId)) return
     if (previewItem.value && downloadKey(previewItem.value) === key) previewItem.value = null
     emit('deleted', { messageId: item.messageId, index: item.index })
     MessagePlugin.success(t('agent.artifactDrawer.deleted'))
@@ -329,7 +340,7 @@ watch(
       const next = items.find(
         (item) => item.messageId === current.messageId && item.index === current.index,
       )
-      if (!next) previewItem.value = null
+      if (!next || next.channelArtifact !== current.channelArtifact) previewItem.value = null
       return
     }
     if (scope.value === 'current' && !searchQuery.value.trim()) {
@@ -347,14 +358,15 @@ function closePreview() {
 }
 
 async function handleDownload(item: SessionArtifactItem) {
-  if (!props.sessionId || !item.messageId) {
-    MessagePlugin.error(t('agent.artifactDrawer.downloadFailed'))
-    return
-  }
+  const sessionId = props.sessionId
+  if (!currentFile(item, sessionId)) return
   const key = downloadKey(item)
   downloading[key] = true
   try {
-    const blob = await downloadArtifact(props.sessionId, item.messageId, item.index)
+    const blob = await (item.channelArtifact
+      ? downloadChannelArtifact({ session_id: sessionId, message_id: item.messageId, index: item.index })
+      : downloadArtifact(sessionId, item.messageId, item.index))
+    if (!currentFile(item, sessionId)) return
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
