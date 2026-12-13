@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -96,5 +97,29 @@ func attachEmployeeRetrieval(
 		Principal: principal, TenantID: tenant.ID, Tenant: tenant, Role: types.TenantRoleViewer,
 		APIKeyScope: &scope, AuthSource: source,
 	})
+	c.Set(employeeAuditKey, audit)
 	audit("scope_granted")
+}
+
+const employeeAuditKey = "octo.employee.access.audit"
+
+// A signed employee can pass the application gate and still be denied by
+// a resource check. ErrorHandler may render the error after Auth returns.
+func auditEmployeeRetrievalResult(c *gin.Context) {
+	value, ok := c.Get(employeeAuditKey)
+	if !ok {
+		return
+	}
+	audit, ok := value.(func(string))
+	if !ok {
+		return
+	}
+	status := c.Writer.Status()
+	if last := c.Errors.Last(); last != nil {
+		status = http.StatusInternalServerError
+		if app, ok := apperrors.IsAppError(last.Err); ok {
+			status = app.HTTPCode
+		}
+	}
+	audit("http_" + strconv.Itoa(status))
 }

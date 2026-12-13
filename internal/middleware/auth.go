@@ -177,6 +177,7 @@ func Auth(
 			}
 			if authenticateAPIKeyRequest(c, tenantService, userService, memberService, apiKeyService, apiKey) {
 				c.Next()
+				auditEmployeeRetrievalResult(c)
 			}
 			return
 		}

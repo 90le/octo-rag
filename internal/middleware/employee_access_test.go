@@ -1,17 +1,21 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/sirupsen/logrus"
 )
 
 type employeeWorkspace struct {
@@ -71,7 +75,7 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 	members := &employeeMemberships{member: &types.TenantMember{TenantID: tenantID, UserID: "local-a", Role: types.TenantRoleOwner, Status: types.TenantMemberStatusActive}}
 	gate := NewAPIKeyRouteAuthorizer()
 	engine := gin.New()
-	engine.Use(Auth(workspace, users, members, app, nil), gate.Middleware())
+	engine.Use(ErrorHandler(), Auth(workspace, users, members, app, nil), gate.Middleware())
 	for path, method := range map[string]string{list: http.MethodGet, search: http.MethodPost, download: http.MethodGet, chat: http.MethodPost} {
 		gate.Register(method, path, APIKeyRoutePolicy{RequireFullAccess: true}.WithCapability(types.APIKeyCapabilityRetrieve))
 		engine.Handle(method, path, func(c *gin.Context) {
@@ -83,6 +87,10 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 			}
 			if types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, []string{"a"}, nil) != nil || types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, []string{"c"}, nil) == nil || types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, nil, []string{"doc"}) == nil {
 				t.Fatal("target authorization mismatch")
+			}
+			if c.Request.Header.Get("Test-Resource") == "denied" {
+				_ = c.Error(apperrors.NewForbiddenError("private-resource"))
+				return
 			}
 			c.Status(http.StatusOK)
 		})
@@ -104,6 +112,32 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 		engine.ServeHTTP(out, req)
 		if out.Code != want {
 			t.Fatalf("%s: got %d, want %d", path, out.Code, want)
+		}
+	}
+	for _, tc := range []struct {
+		resource string
+		status   int
+		decision string
+	}{
+		{"", 200, "decision=http_200"}, {"denied", 403, "decision=http_403"},
+	} {
+		var log bytes.Buffer
+		audit := logrus.New()
+		audit.SetOutput(&log)
+		ctx := context.WithValue(context.Background(), types.LoggerContextKey, logrus.NewEntry(audit))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, search, nil)
+		req.Header.Set("X-API-Key", "fixture")
+		req.Header.Set(defaultExternalUserTokenHeader, alpha)
+		req.Header.Set("Test-Resource", tc.resource)
+		out := httptest.NewRecorder()
+		engine.ServeHTTP(out, req)
+		if out.Code != tc.status || strings.Count(log.String(), tc.decision) != 1 || !strings.Contains(log.String(), "decision=scope_granted") {
+			t.Fatal("expected separate scope and final outcome audit")
+		}
+		for _, private := range []string{"private-resource", "alpha", alpha, "local-a", "fixture"} {
+			if strings.Contains(log.String(), private) {
+				t.Fatal("employee audit must not log identifiers, credentials or error text")
+			}
 		}
 	}
 	check(search, alpha, 200)

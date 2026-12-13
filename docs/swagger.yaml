@@ -3744,6 +3744,17 @@ definitions:
       truncate_prompt_tokens:
         type: integer
     type: object
+  github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding:
+    properties:
+      knowledge_base_ids:
+        items:
+          type: string
+        type: array
+      subject:
+        type: string
+      user_id:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.EvaluationDetail:
     properties:
       metric:
@@ -14515,6 +14526,12 @@ definitions:
     properties:
       direct_header_name:
         type: string
+      employee_access:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding'
+          type: array
+        type: object
       hmac_secret:
         type: string
       mode:
@@ -14528,6 +14545,12 @@ definitions:
     properties:
       direct_header_name:
         type: string
+      employee_access:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding'
+          type: array
+        type: object
       has_hmac_secret:
         description: |-
           HasHMACSecret reports whether a signing secret is configured. The

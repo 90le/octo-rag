@@ -30535,6 +30535,23 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding": {
+            "type": "object",
+            "properties": {
+                "knowledge_base_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "subject": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.EvaluationDetail": {
             "type": "object",
             "properties": {
@@ -44609,6 +44626,15 @@
                 "direct_header_name": {
                     "type": "string"
                 },
+                "employee_access": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding"
+                        }
+                    }
+                },
                 "hmac_secret": {
                     "type": "string"
                 },
@@ -44628,6 +44654,15 @@
             "properties": {
                 "direct_header_name": {
                     "type": "string"
+                },
+                "employee_access": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding"
+                        }
+                    }
                 },
                 "has_hmac_secret": {
                     "description": "HasHMACSecret reports whether a signing secret is configured. The\nplaintext secret is NEVER returned — clients only learn presence.",
