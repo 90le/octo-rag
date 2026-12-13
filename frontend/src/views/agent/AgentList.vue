@@ -1047,6 +1047,9 @@ const editingAgent = ref<CustomAgent | null>(null)
 useAssistantPageContext(() => {
   const agent = editingAgent.value
   if (!editorVisible.value || editorMode.value !== 'edit' || !agent) return null
+  if (!canManageAgent(agent)) return null
+  // The previous workspace's list may still be visible while the new one loads.
+  if (agent.tenant_id ? agent.tenant_id !== authStore.effectiveTenantId : !agent.is_builtin) return null
   if (!agents.value.some(own => own.id === agent.id && own.tenant_id === agent.tenant_id)) return null
   return { page: 'agent_editor', agentId: agent.id, agentName: agent.name }
 })

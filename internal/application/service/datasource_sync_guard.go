@@ -198,11 +198,16 @@ type syncAccessGuard struct {
 	ds          *types.DataSource
 	config      *types.DataSourceConfig
 	allowPaused bool
+	// Local document workers and the directory walk share this guard.
+	mu          sync.Mutex
 	lastChecked time.Time
 }
 
 func (g *syncAccessGuard) beforeItem(ctx context.Context, index int) error {
-	if index%syncAccessBatchSize == 0 || time.Since(g.lastChecked) >= time.Second {
+	g.mu.Lock()
+	lastChecked := g.lastChecked
+	g.mu.Unlock()
+	if index%syncAccessBatchSize == 0 || time.Since(lastChecked) >= time.Second {
 		return g.check(ctx)
 	}
 	return ctx.Err()
@@ -242,22 +247,13 @@ func (g *syncAccessGuard) check(ctx context.Context) error {
 		return fmt.Errorf("%w: GitHub sync mode changed; start a new sync", errSyncAccessChanged)
 	}
 	if current.Type == localfolder.Type {
-		if g.svc.connectorRegistry == nil {
-			return errors.New("server folder registry unavailable")
-		}
-		connector, err := g.svc.connectorRegistry.Get(localfolder.Type)
-		local, ok := connector.(*localfolder.Connector)
-		if err != nil || !ok {
-			return errors.New("server folder registry unavailable")
-		}
-		if _, err = local.AuthorizedRoot(ctx, current.TenantID, cfg); err != nil {
-			if err.Error() == "server folder root is not authorized for this knowledge base" {
-				return fmt.Errorf("%w: server folder authorization is no longer available", errSyncAccessChanged)
-			}
-			return fmt.Errorf("cannot verify current folder authorization: %w", err)
+		if err := g.checkLocalFolderAccess(ctx, cfg); err != nil {
+			return err
 		}
 	}
+	g.mu.Lock()
 	g.lastChecked = time.Now()
+	g.mu.Unlock()
 	return nil
 }
 

@@ -14,6 +14,24 @@ type githubTenantSubscriberRepository interface {
 	FindGitHubByTenant(context.Context, uint64) ([]*types.DataSource, error)
 }
 
+// prepareGitHubSharedCache applies to both document plans and source snapshots.
+// Only a trusted sync can attach the scope and the live access check.
+func (g *syncAccessGuard) prepareGitHubSharedCache() error {
+	if g.ds.Type != types.ConnectorTypeGitHub || !githubConnector.SharedGitCacheEnabled() {
+		return nil
+	}
+	scope, err := githubDocumentCredentialScope(g.ds, g.config)
+	if err != nil {
+		return err
+	}
+	if g.config.SyncSource == nil {
+		return errors.New("missing GitHub sync source")
+	}
+	g.config.SyncSource.CredentialScope = scope
+	g.config.SyncSource.CheckAccess = g.check
+	return nil
+}
+
 // cleanupGitHubSharedCache consults the database under the physical cache
 // lock. A source's old config is passed after update/delete so a twin source
 // retains the mirror. If identity cannot be verified, keeping bytes is safer

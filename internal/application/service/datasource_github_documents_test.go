@@ -137,10 +137,20 @@ func TestGitHubDocumentLargeBatchQueuesBoundedContinuation(t *testing.T) {
 	require.True(t, hasStableID)
 }
 
+func openGitHubDocumentTestDB(t *testing.T, name string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), name)), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	// Release the database handles before the temporary directory is removed.
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	return db
+}
+
 func TestGitHubSyncAccessGuardRejectsCredentialRevocation(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", "0123456789abcdef0123456789abcdef")
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "github-credential-guard.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openGitHubDocumentTestDB(t, "github-credential-guard.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}))
 	repo := apprepo.NewDataSourceRepository(db)
 	cfg := &types.DataSourceConfig{Credentials: map[string]interface{}{"access_token": "token-one"},
@@ -160,8 +170,7 @@ func TestGitHubSyncAccessGuardRejectsCredentialRevocation(t *testing.T) {
 }
 
 func TestGitHubSyncAccessGuardRejectsModeChange(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "github-mode-guard.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openGitHubDocumentTestDB(t, "github-mode-guard.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}))
 	repo := apprepo.NewDataSourceRepository(db)
 	cfg := &types.DataSourceConfig{Settings: map[string]interface{}{"repository": "test/docs", "mode": "documents"}}
@@ -186,9 +195,12 @@ func TestGitHubDocumentChunkRejectsKnowledgeBaseRevocation(t *testing.T) {
 	require.ErrorIs(t, svc.verifyGitHubDocumentKB(context.Background(), ds), errSyncAccessChanged)
 }
 
+// Exercise the capability through an adapter. A concrete connector assertion
+// would reject it before the pinned-commit check.
+type wrappedGitHubDocumentConnector struct{ *githubConnector.Connector }
+
 func TestGitHubDocumentSameCommitDoesNotEraseHistoricalPartialWarning(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "github-old-partial.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openGitHubDocumentTestDB(t, "github-old-partial.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}, &types.GitHubDocumentRun{}, &types.GitHubDocumentSyncItem{}))
 	ctx := context.Background()
 	cfg := &types.DataSourceConfig{Settings: map[string]interface{}{"repository": "test/docs", "ref": "main", "mode": "documents"}}
@@ -225,7 +237,7 @@ func TestGitHubDocumentSameCommitDoesNotEraseHistoricalPartialWarning(t *testing
 	})}
 	connector := githubConnector.NewConnectorWithHTTPClient(client, "https://api.github.com")
 	svc := &DataSourceService{dsRepo: dsRepo, syncLogRepo: logs}
-	require.NoError(t, svc.processGitHubDocumentRun(ctx, connector, ds, cfg, log,
+	require.NoError(t, svc.processGitHubDocumentRun(ctx, wrappedGitHubDocumentConnector{connector}, ds, cfg, log,
 		types.DataSourceSyncPayload{DataSourceID: ds.ID, TenantID: 7, SyncLogID: log.ID}, false, nil, nil))
 	stored, err := dsRepo.FindByID(ctx, ds.ID)
 	require.NoError(t, err)
@@ -296,10 +308,15 @@ func TestGitHubDocumentRunReplansChangedModeAndManualFull(t *testing.T) {
 }
 
 func testGitHubDocumentRunResume(t *testing.T, scenario string) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "github-doc-service.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openGitHubDocumentTestDB(t, "github-doc-service.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}, &types.GitHubDocumentRun{}, &types.GitHubDocumentSyncItem{}))
 	ctx := context.Background()
+	// The cache adds two 64-character hashes before Git's object names.
+	// Avoid the full subtest name in the temporary path on Windows.
+	cache, err := os.MkdirTemp("", "gh-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(cache)) })
+	t.Setenv("DATASOURCE_SNAPSHOT_DIR", cache)
 	gitRepo := filepath.Join(t.TempDir(), "repo")
 	require.NoError(t, os.MkdirAll(filepath.Join(gitRepo, "docs"), 0o700))
 	serviceGitRun(t, gitRepo, "init", "-q")
@@ -322,15 +339,14 @@ func testGitHubDocumentRunResume(t *testing.T, scenario string) {
 	ds.Config, err = cfg.ToJSON()
 	require.NoError(t, err)
 	require.NoError(t, sourceRepo.Create(ctx, ds))
-	t.Setenv("DATASOURCE_SNAPSHOT_DIR", t.TempDir())
 	store, err := snapshot.FromEnvironment()
 	require.NoError(t, err)
 	privateDir, err := store.PrivateDirectory(ds, "git")
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte("test/docs"))
 	bare := filepath.Join(privateDir, hex.EncodeToString(hash[:]))
-	serviceGitRun(t, "", "clone", "--bare", "--", gitRepo, bare)
-	serviceGitRun(t, "", "--git-dir="+bare, "remote", "set-url", "origin", "https://github.com/test/docs.git")
+	serviceGitRun(t, "", "clone", "--bare", "--config", "core.longpaths=true", "--", gitRepo, bare)
+	serviceGitRun(t, bare, "remote", "set-url", "origin", "https://github.com/test/docs.git")
 	head := oldCommit
 	client := &http.Client{Transport: githubDocumentRoundTrip(func(r *http.Request) (*http.Response, error) {
 		var data any
@@ -369,7 +385,7 @@ func testGitHubDocumentRunResume(t *testing.T, scenario string) {
 	serviceGitRun(t, gitRepo, "add", ".")
 	serviceGitRun(t, gitRepo, "commit", "-qm", "new")
 	head = serviceGitRun(t, gitRepo, "rev-parse", "HEAD")
-	serviceGitRun(t, "", "--git-dir="+bare, "fetch", "--no-tags", "--", gitRepo, "+"+head+":refs/weknora/test")
+	serviceGitRun(t, bare, "fetch", "--no-tags", "--", gitRepo, "+"+head+":refs/weknora/test")
 	knowledge := &githubDocumentTestKnowledgeService{repo: knowledgeRepo, failPath: "docs/a.md", createdBy: map[string]int{}}
 	syncLogs := apprepo.NewSyncLogRepository(db)
 	svc := &DataSourceService{dsRepo: sourceRepo, syncLogRepo: syncLogs, knowledgeService: knowledge,
