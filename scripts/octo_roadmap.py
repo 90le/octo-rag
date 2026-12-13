@@ -134,7 +134,7 @@ def load(root=ROOT):
 
 def summary(tasks):
     counts = Counter(t["status"] for t in tasks.values())
-    ordered = sorted(tasks.values(), key=lambda t: (t["phase"], t["priority"], t["id"]))
+    ordered = sorted(tasks.values(), key=lambda t: (t["priority"], t["phase"], t["id"]))
     active = [t["id"] for t in ordered if t["status"] in ACTIVE]
     ready = [t["id"] for t in ordered if t["status"] == "ready"]
     return {
