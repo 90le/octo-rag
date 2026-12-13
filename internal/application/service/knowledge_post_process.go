@@ -178,6 +178,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	chunks, err := s.chunkRepo.ListChunksByKnowledgeIDAndTypes(ctx, payload.TenantID, payload.KnowledgeID,
 		[]types.ChunkType{types.ChunkTypeText, types.ChunkTypeImageOCR, types.ChunkTypeImageCaption})
 	if err != nil {
+		s.tracker().FailSpanRetryable(ctx, postSpan, "CHUNK_LIST_FAILED", "failed to list chunks", err)
 		return fmt.Errorf("list chunks for knowledge %s: %w", payload.KnowledgeID, err)
 	}
 
@@ -262,6 +263,12 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	}
 	expectedSubtasks += graphChunkCount
 
+	// Loading and classifying a large document can outlive this attempt.
+	// Recheck before completing the row or seeding another run's counter.
+	if attemptSuperseded(ctx, s.tracker(), payload.KnowledgeID, attempt) {
+		return nil
+	}
+
 	// enteredFinalizing is set only when the processing-to-finalizing handoff
 	// actually seeded the counter. For Wiki-enabled knowledge, that handoff
 	// also persists the pending Wiki op in the same transaction.
@@ -320,12 +327,16 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		if willSpawnWiki {
 			seeder, ok := s.pendingRepo.(interfaces.TaskPendingOpsFinalizingSeeder)
 			if !ok {
-				return errors.New("wiki post-process requires atomic finalizing handoff")
+				err := errors.New("wiki post-process requires atomic finalizing handoff")
+				s.tracker().FailSpanRetryable(ctx, postSpan, "FINALIZING_HANDOFF_FAILED", err.Error(), err)
+				return err
 			}
 			pendingOp, buildErr := newWikiIngestPendingOp(
 				withAttempt(ctx, attempt), payload.TenantID, payload.KnowledgeBaseID, payload.KnowledgeID,
 			)
 			if buildErr != nil {
+				s.tracker().FailSpanRetryable(ctx, postSpan,
+					"FINALIZING_HANDOFF_FAILED", "failed to prepare wiki ingest", buildErr)
 				return buildErr
 			}
 			promoted, err = seeder.SeedKnowledgeFinalizingWithPendingOp(
@@ -511,10 +522,12 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		"enqueued_graph_count":    enqueuedGraphCount,
 		"enqueued_auto_tag":       enqueuedAutoTag,
 	}
-	s.tracker().EndSpan(ctx, postSpan, postOutput)
 	if wikiSlotOwned && wikiEnqueueErr != nil {
+		s.tracker().FailSpanRetryable(ctx, postSpan,
+			"WIKI_TRIGGER_ENQUEUE_FAILED", "failed to enqueue wiki ingest trigger", wikiEnqueueErr)
 		return fmt.Errorf("enqueue wiki ingest trigger: %w", wikiEnqueueErr)
 	}
+	s.tracker().EndSpan(ctx, postSpan, postOutput)
 	// Close the root span — the parse pipeline is done. Async
 	// downstream stages (summary/question/wiki/graph) record their
 	// own spans independently; their finishing extends the trace's

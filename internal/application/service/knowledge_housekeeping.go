@@ -82,6 +82,8 @@ var terminalParseStatuses = []string{
 // a row that carries no error message of its own.
 const terminalSpanMessage = "row reached a terminal state without closing its trace spans"
 
+const deletingSpanMessage = "knowledge row was deleted without closing its trace spans"
+
 // NewHousekeepingService constructs a HousekeepingService. It does NOT start
 // the cron — call Start in the application bootstrap so a misconfigured
 // cron schedule cannot prevent the rest of the service from coming up.
@@ -281,46 +283,63 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	// wrongly failing a live delete is visible to users, while waiting one
 	// more interval is not. A probe error defers that single row.
 	if h.inspector != nil && !config.PreserveDeletingKnowledge() {
-		var strandedDeletes []types.Knowledge
-		if err := h.db.WithContext(ctx).
-			Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff).
-			Find(&strandedDeletes).Error; err != nil {
-			logger.Warnf(ctx, "[Housekeeping] deleting candidate query failed: %v", err)
-		} else {
-			recoveredDeletes := int64(0)
-			for _, k := range strandedDeletes {
-				queued, err := h.inspector.HasQueuedDeleteTasksForKnowledge(ctx, k.ID)
-				if err != nil {
-					logger.Warnf(ctx,
-						"[Housekeeping] delete-task probe failed for %s: %v (deferring to next sweep)",
-						k.ID, err)
-					continue
-				}
-				if queued {
-					continue
-				}
-				res := h.db.WithContext(ctx).Model(&types.Knowledge{}).
-					Where("id = ? AND parse_status = ?", k.ID, types.ParseStatusDeleting).
-					Updates(map[string]interface{}{
-						"parse_status": types.ParseStatusFailed,
-						"error_message": "delete task stranded (no queued/active delete task) > " + threshold.String() +
-							", recovered by housekeeping",
-					})
-				if res.Error != nil {
-					logger.Warnf(ctx, "[Housekeeping] delete sweep update failed for %s: %v", k.ID, res.Error)
-					continue
-				}
-				recoveredDeletes += res.RowsAffected
-			}
-			if recoveredDeletes > 0 {
-				logger.Infof(ctx,
-					"[Housekeeping] recovered %d stranded deleting row(s) (threshold=%s)",
-					recoveredDeletes, threshold)
-			}
-		}
+		h.recoverStrandedDeletes(ctx, cutoff, threshold)
 	}
 	// Sweep D: terminal rows still carrying open spans.
 	h.reapTerminalSpans(ctx)
+}
+
+// Soft deletion can precede the last status update. Include these rows
+// without reviving them or fetching their (potentially large) content.
+func (h *HousekeepingService) recoverStrandedDeletes(ctx context.Context, cutoff time.Time, threshold time.Duration) {
+	var candidates []struct {
+		ID              string
+		TenantID        uint64
+		KnowledgeBaseID string
+		DeletedAt       gorm.DeletedAt
+	}
+	if err := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
+		Select("id", "tenant_id", "knowledge_base_id", "deleted_at").
+		Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff).
+		Find(&candidates).Error; err != nil {
+		logger.Warnf(ctx, "[Housekeeping] deleting candidate query failed: %v", err)
+		return
+	}
+	var recovered int64
+	for _, k := range candidates {
+		queued, err := h.inspector.HasQueuedDeleteTasksForKnowledge(ctx, k.ID)
+		if err != nil {
+			logger.Warnf(ctx, "[Housekeeping] delete-task probe failed for %s: %v (deferring to next sweep)", k.ID, err)
+			continue
+		}
+		if queued {
+			continue
+		}
+		// A replacement, transfer or fresh delete may have taken ownership
+		// during the queue probe. Update only the still-stale binding we read.
+		q := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
+			Where("id = ? AND tenant_id = ? AND COALESCE(knowledge_base_id, '') = ?", k.ID, k.TenantID, k.KnowledgeBaseID).
+			Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff)
+		msg := "delete task stranded (no queued/active delete task)"
+		if k.DeletedAt.Valid {
+			q = q.Where("deleted_at IS NOT NULL")
+			msg = "delete completed but the row stayed deleting"
+		} else {
+			q = q.Where("deleted_at IS NULL")
+		}
+		res := q.Updates(map[string]any{
+			"parse_status":  types.ParseStatusFailed,
+			"error_message": msg + " > " + threshold.String() + ", recovered by housekeeping",
+		})
+		if res.Error != nil {
+			logger.Warnf(ctx, "[Housekeeping] delete sweep update failed for %s: %v", k.ID, res.Error)
+			continue
+		}
+		recovered += res.RowsAffected
+	}
+	if recovered > 0 {
+		logger.Infof(ctx, "[Housekeeping] recovered %d stranded deleting row(s) (threshold=%s)", recovered, threshold)
+	}
 }
 
 // wikiHoldLimit bounds how long a durable Wiki ingest op keeps its row out of
@@ -902,17 +921,25 @@ func (h *HousekeepingService) rearmWikiFinalizers(ctx context.Context, threshold
 // releases. The row's own error_message is carried over so
 // the timeline still names the real cause rather than a generic stall.
 func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
+	// Delete cancels parsing, so even a backlogged delete has no live
+	// parse spans. During a preserve-mode upgrade leave both rows and
+	// their traces untouched.
+	statuses := terminalParseStatuses
+	if !config.PreserveDeletingKnowledge() {
+		statuses = append([]string{types.ParseStatusDeleting}, statuses...)
+	}
 	type openRow struct {
+		ParseStatus  string  `gorm:"column:parse_status"`
 		ID           int64   `gorm:"column:id"`
 		ErrorMessage *string `gorm:"column:error_message"`
 	}
 	var rows []openRow
 	if err := h.db.WithContext(ctx).
 		Table("knowledge_processing_spans AS s").
-		Select("s.id AS id", "k.error_message AS error_message").
+		Select("s.id AS id", "k.parse_status AS parse_status", "k.error_message AS error_message").
 		Joins("JOIN knowledges k ON k.id = s.knowledge_id").
 		Where("s.status IN ?", openSpanStatuses).
-		Where("k.parse_status IN ?", terminalParseStatuses).
+		Where("k.parse_status IN ?", statuses).
 		Find(&rows).Error; err != nil {
 		logger.Warnf(ctx, "[Housekeeping] terminal span scan failed: %v", err)
 		return
@@ -921,6 +948,9 @@ func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
 	var closed int64
 	for _, r := range rows {
 		msg := terminalSpanMessage
+		if r.ParseStatus == types.ParseStatusDeleting {
+			msg = deletingSpanMessage
+		}
 		if r.ErrorMessage != nil && strings.TrimSpace(*r.ErrorMessage) != "" {
 			msg = strings.TrimSpace(*r.ErrorMessage)
 		}
@@ -929,6 +959,8 @@ func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
 		}
 		res := h.db.WithContext(ctx).Model(&types.KnowledgeProcessingSpan{}).
 			Where("id = ? AND status IN ?", r.ID, openSpanStatuses).
+			Where("EXISTS (SELECT 1 FROM knowledges k WHERE k.id = knowledge_processing_spans.knowledge_id "+
+				"AND k.parse_status = ?)", r.ParseStatus).
 			Updates(map[string]any{
 				"status":        types.SpanStatusCancelled,
 				"error_code":    werrors.ErrCodeTaskStalled,
