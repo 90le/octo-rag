@@ -11,8 +11,10 @@ func TestEqualJSONDocuments(t *testing.T) {
 		a, b string
 		want bool
 	}{
-		{"nested", `{"targets":[{"id":9007199254740993,"cost":-0.0012300},null]}`,
-			` {"targets":[{"cost":-123e-5,"id":90071992547409930e-1},null]} `, true},
+		{
+			"nested", `{"targets":[{"id":9007199254740993,"cost":-0.0012300},null]}`,
+			` {"targets":[{"cost":-123e-5,"id":90071992547409930e-1},null]} `, true,
+		},
 		{"adjacent IDs", `[9007199254740992]`, `[9007199254740993]`, false},
 		{"exact decimals", `0.12345678901234567890`, `0.12345678901234567891`, false},
 		{"large exponent", `1e9999999999999999999999`, `10E+9999999999999999999998`, true},
