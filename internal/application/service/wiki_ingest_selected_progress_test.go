@@ -299,11 +299,13 @@ func TestWikiProgressOrphanReclaimRestoresPlanAndHonorsSelection(t *testing.T) {
 		mr := miniredis.RunT(t)
 		svc.redisClient = redis.NewClient(&redis.Options{Addr: mr.Addr()})
 		t.Cleanup(func() { _ = svc.redisClient.Close() })
+		// Match the queue's UTC timestamps. SQLite compares the stored values as text.
+		now := time.Now().UTC()
 		// The ordinary document has a fresh claim. The selected one lost its worker.
 		require.NoError(t, db.Model(&types.TaskPendingOp{}).Where("dedup_key = ?", "ordinary").
-			Update("claimed_at", time.Now()).Error)
+			Update("claimed_at", now).Error)
 		require.NoError(t, db.Model(&types.TaskPendingOp{}).Where("id = ?", f.pendingID).
-			Update("claimed_at", time.Now().Add(-wikiOrphanClaimStaleAfter-time.Minute)).Error)
+			Update("claimed_at", now.Add(-wikiOrphanClaimStaleAfter-time.Minute)).Error)
 
 		payload := selectedWikiProgressPayload()
 		payload.KnowledgeID = ""
