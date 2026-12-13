@@ -18,7 +18,14 @@
 
 ## Octo RAG 重构
 
-先读[目标与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。[产品知识协作设计](roadmap/octo-rag/knowledge-relay.md)说明转询与群聊回复策略。[技能与任务成果](roadmap/octo-rag/skills-and-delivery.md)说明逐智能体授权、托管执行和原文件重发。[交互与重复功能治理](roadmap/octo-rag/experience-and-consolidation.md)涵盖 Wiki、渠道与全站体验。执行 `python scripts/octo_roadmap.py next` 查看可接手任务。规划中的能力和命令不代表当前版本已经提供。
+先读[目标与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。
+
+- [企业专家与知识开放平台](roadmap/octo-rag/experts-and-access.md)说明专家、团队、外部助手接入和维护边界。
+- [产品知识协作设计](roadmap/octo-rag/knowledge-relay.md)说明转询与群聊回复策略。
+- [技能与任务成果](roadmap/octo-rag/skills-and-delivery.md)说明逐智能体授权、托管执行和原文件重发。
+- [交互与重复功能治理](roadmap/octo-rag/experience-and-consolidation.md)涵盖 Wiki、渠道与全站体验。
+
+执行 `python scripts/octo_roadmap.py next` 查看可接手任务。规划中的能力和命令不代表当前版本已经提供。
 
 ## 产品
 
