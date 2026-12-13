@@ -367,3 +367,54 @@ func TestIMCaptureRejectsOldFileEvenWhenSelected(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, artifacts)
 }
+
+func TestIMCaptureOutputBeforeSandboxRelease(t *testing.T) {
+	t.Setenv("WEKNORA_SKILL_OUTPUT_DIR", "")
+	db := newPinTestDB(t)
+	ctx := imArtifactTestContext(t, db)
+	pinner := NewSessionSandboxPinner(db)
+	_, err := pinner.Pin(ctx, "s-1", SandboxPin{ConfigID: "cfg-docker"})
+	require.NoError(t, err)
+	source := &fakeSandboxSource{
+		entries:  map[string][]sandbox.RemoteDirEntry{},
+		contents: map[string][]byte{},
+	}
+	mgr := &boundedIMTestManager{artifactFallbackManager: &artifactFallbackManager{source: source}}
+	store := &fakeFileService{}
+	collector := NewArtifactCollector(source, store, &fakeStore{}, nil, ArtifactCollectorConfig{})
+	collector.pinner, collector.resolver = pinner, stubSandboxResolver{mgr: mgr}
+	setIMArtifactTestSource(collector, mgr)
+	snapshot, err := collector.SnapshotIM(ctx, "s-1", "cfg-docker", 7, 7, nil)
+	require.NoError(t, err)
+	report := sandbox.RemoteDirEntry{
+		Name: "report.pdf", Path: "/workspace/output/report.pdf",
+		Type: sandbox.RemoteEntryFile, Size: 4, ModTime: time.Unix(100, 0),
+	}
+	source.entries["s-1"] = []sandbox.RemoteDirEntry{report}
+	source.contents[report.Path] = []byte("%PDF")
+	selectOutput := func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn }
+
+	store.saveErr = errors.New("synthetic storage failure")
+	files, err := collector.CollectIM(ctx, snapshot, "message-1", selectOutput)
+	require.Error(t, err)
+	require.Empty(t, files)
+	require.Empty(t, store.saved)
+
+	store.saveErr = nil
+	large := sandbox.RemoteDirEntry{
+		Name: "large.pdf", Path: "/workspace/output/large.pdf",
+		Type: sandbox.RemoteEntryFile, Size: maxIMArtifactFileBytes + 1, ModTime: report.ModTime,
+	}
+	source.entries["s-1"] = []sandbox.RemoteDirEntry{report, large}
+	files, err = collector.CollectIM(ctx, snapshot, "message-1", selectOutput)
+	require.Error(t, err)
+	require.Len(t, files, 1)
+	require.Equal(t, "report.pdf", files[0].FileName)
+	require.NotContains(t, source.readCalls, large.Path)
+
+	// Only the stored copy remains after the synthetic workspace disappears.
+	delete(source.entries, "s-1")
+	delete(source.contents, report.Path)
+	require.Equal(t, []byte("%PDF"), store.saved[files[0].URL])
+	require.Equal(t, artifactContentHash([]byte("%PDF")), files[0].ContentHash)
+}
