@@ -19,6 +19,7 @@ import (
 type PluginQueryUnderstand struct {
 	modelService   interfaces.ModelService
 	messageService interfaces.MessageService
+	historyScope   historyScope
 	memoryService  interfaces.MemoryService
 	config         *config.Config
 }
@@ -36,11 +37,12 @@ type queryUnderstandOutput struct {
 func NewPluginQueryUnderstand(eventManager *EventManager,
 	modelService interfaces.ModelService, messageService interfaces.MessageService,
 	memoryService interfaces.MemoryService,
-	config *config.Config,
+	config *config.Config, documents interfaces.KnowledgeService, chunks interfaces.ChunkRepository,
 ) *PluginQueryUnderstand {
 	res := &PluginQueryUnderstand{
 		modelService:   modelService,
 		messageService: messageService,
+		historyScope:   historyScope{documents: documents, chunks: chunks},
 		memoryService:  memoryService,
 		config:         config,
 	}
@@ -216,6 +218,7 @@ func (p *PluginQueryUnderstand) loadHistory(ctx context.Context, chatManage *typ
 		return nil
 	}
 
+	historyList = p.historyScope.visible(ctx, chatManage, historyList)
 	chatManage.History = historyList
 	chatManage.HistoryLoaded = true
 
