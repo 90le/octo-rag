@@ -9,10 +9,12 @@ import (
 // subsequent user binding does not change where a conversation originated.
 type octoSessionCreationKey struct{}
 
+// WithOctoSessionCreation marks a session created by the trusted Octo adapter.
 func WithOctoSessionCreation(ctx context.Context) context.Context {
 	return context.WithValue(ctx, octoSessionCreationKey{}, true)
 }
 
+// IsOctoSessionCreation reports whether the trusted adapter initiated creation.
 func IsOctoSessionCreation(ctx context.Context) bool {
 	if ctx == nil {
 		return false
