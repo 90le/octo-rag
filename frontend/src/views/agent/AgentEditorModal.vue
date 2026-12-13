@@ -3,7 +3,9 @@
     :title="editorMode === 'create' ? $t('agent.editor.createTitle') : $t('agent.editor.editTitle')"
     v-model="currentSection" :nav-groups="navGroups" :loading="editorInitializing" :z-index="1000"
     nav-guide="agent-editor-sidebar" nav-item-guide-prefix="agent-editor-nav" @close="modalShell.requestClose">
-    <div ref="contentWrapperRef" class="content-wrapper" :class="{ 'content-wrapper--prompts': currentSection === 'prompts' }">
+    <div ref="contentWrapperRef" class="content-wrapper"
+      :data-assistant-ignore="!canAssistEditor || editorInitializing ? '' : undefined"
+      :class="{ 'content-wrapper--prompts': currentSection === 'prompts' }">
       <!-- 基础设置 -->
       <div v-show="currentSection === 'basic'" class="section">
         <div class="section-header">
@@ -203,7 +205,8 @@
                   :placeholder="systemPromptPlaceholder" :autosize="{ minRows: 10, maxRows: 25 }"
                   @input="handlePromptInput" class="system-prompt-textarea" />
                 <div class="textarea-actions">
-                  <AssistantActionButton class="prompt-assistant-action"
+                  <AssistantActionButton v-if="canAssistEditor" class="prompt-assistant-action"
+                    :disabled="editorInitializing || saving"
                     :label="$t(formData.config.system_prompt?.trim() ? 'assistant.actions.refinePrompt' : 'assistant.actions.writePrompt')"
                     :query="$t(formData.config.system_prompt?.trim() ? 'assistant.prompts.refinePrompt' : 'assistant.prompts.writePrompt')"
                     :selection="{ field: $t('agent.editor.systemPrompt'), text: formData.config.system_prompt || '' }" />
@@ -218,7 +221,8 @@
                   :placeholder="systemPromptPlaceholder" :autosize="{ minRows: 10, maxRows: 25 }"
                   @input="handlePromptInput" class="system-prompt-textarea" />
                 <div class="textarea-actions">
-                  <AssistantActionButton class="prompt-assistant-action"
+                  <AssistantActionButton v-if="canAssistEditor" class="prompt-assistant-action"
+                    :disabled="editorInitializing || saving"
                     :label="$t(formData.config.system_prompt?.trim() ? 'assistant.actions.refinePrompt' : 'assistant.actions.writePrompt')"
                     :query="$t(formData.config.system_prompt?.trim() ? 'assistant.prompts.refinePrompt' : 'assistant.prompts.writePrompt')"
                     :selection="{ field: $t('agent.editor.systemPrompt'), text: formData.config.system_prompt || '' }" />
@@ -2064,8 +2068,6 @@ function resolveEditorSection(section?: string | null): string {
 }
 
 const currentSection = ref(resolveEditorSection(props.initialSection));
-// Refines the agent AgentList publishes; on its own it names no page.
-useAssistantPageContext(() => props.visible && props.mode === 'edit' ? { section: currentSection.value } : null);
 const suggestionTab = ref<'starters' | 'followUps'>('starters');
 const contentWrapperRef = ref<HTMLElement | null>(null);
 const highlightedField = ref<AgentNotReadyReasonKey | null>(null);
@@ -2149,6 +2151,20 @@ onBeforeUnmount(() => {
 
 const saving = ref(false);
 const editorInitializing = ref(false);
+const canAssistEditor = computed(() => {
+  if (!props.visible || props.readOnly || !authStore.hasRole('contributor')) return false;
+  if (editorMode.value === 'create') return true;
+  const agent = editorAgent.value;
+  return !!agent && (agent.tenant_id
+    ? agent.tenant_id === authStore.effectiveTenantId
+    : agent.is_builtin && authStore.hasRole('admin'));
+});
+// AgentList only publishes IDs for local agents. Keep that check in one
+// place and refine its section without ever publishing the prompt or draft.
+useAssistantPageContext(() => {
+  if (!canAssistEditor.value || editorInitializing.value) return null;
+  return { page: 'agent_editor', section: currentSection.value };
+});
 const allModels = ref<ModelConfig[]>([]);
 const kbOptions = ref<{ label: string; value: string; type?: 'document' | 'faq'; count?: number; shared?: boolean; orgName?: string; ragEnabled?: boolean; wikiEnabled?: boolean; capabilities?: KBCapabilities }[]>([]);
 

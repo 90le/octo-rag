@@ -68,3 +68,33 @@ func TestSharedGitCleanupKeepsOtherKnowledgeBaseSubscriber(t *testing.T) {
 	_, err = os.Stat(dir)
 	require.True(t, os.IsNotExist(err), "the old mirror is removed after its final subscriber leaves")
 }
+
+func TestGitHubSharedCacheBindsLiveGuardForBothModes(t *testing.T) {
+	for _, mode := range []string{"source", "documents"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := &types.DataSourceConfig{
+				Settings:   map[string]any{"repository": "test/docs", "mode": mode},
+				SyncSource: &types.DataSourceSyncSource{TenantID: 7, KnowledgeBaseID: "kb", DataSourceID: "docs"},
+			}
+			encoded, err := cfg.ToJSON()
+			require.NoError(t, err)
+			ds := &types.DataSource{
+				TenantID: 7, ID: "docs", KnowledgeBaseID: "kb", Type: types.ConnectorTypeGitHub,
+				Status: types.DataSourceStatusActive, Config: encoded,
+			}
+			svc := &DataSourceService{dsRepo: newKBDeleteDSRepo("kb", ds)}
+			guard := &syncAccessGuard{svc: svc, ds: ds, config: cfg}
+			t.Setenv("DATASOURCE_GITHUB_SHARED_GIT_CACHE", "0")
+			require.NoError(t, guard.prepareGitHubSharedCache())
+			require.Empty(t, cfg.SyncSource.CredentialScope)
+			require.Nil(t, cfg.SyncSource.CheckAccess)
+			t.Setenv("DATASOURCE_GITHUB_SHARED_GIT_CACHE", "1")
+			require.NoError(t, guard.prepareGitHubSharedCache())
+			require.Equal(t, "public", cfg.SyncSource.CredentialScope)
+			require.NotNil(t, cfg.SyncSource.CheckAccess)
+			require.NoError(t, cfg.SyncSource.CheckAccess(context.Background()))
+			ds.Status = types.DataSourceStatusPaused
+			require.ErrorIs(t, cfg.SyncSource.CheckAccess(context.Background()), errSyncAccessChanged)
+		})
+	}
+}

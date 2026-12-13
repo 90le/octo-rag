@@ -3,7 +3,7 @@
     :title="editorMode === 'create' ? $t('knowledgeEditor.titleCreate') : $t('knowledgeEditor.titleEdit')"
     v-model="currentSection" :nav-groups="navGroups" :loading="loading" :z-index="1000"
     nav-guide="kb-editor-sidebar" nav-item-guide-prefix="kb-editor-nav" @close="modalShell.requestClose">
-    <div class="content-wrapper">
+    <div class="content-wrapper" :data-assistant-ignore="!canAssistEditor || loading ? '' : undefined">
       <!-- 基本信息 -->
       <div v-show="currentSection === 'basic'" class="section">
         <div v-if="formData" class="section-content">
@@ -120,7 +120,7 @@
                   :autosize="{ minRows: 3, maxRows: 8 }"
                 />
                 <div class="wiki-instructions-footer">
-                  <AssistantActionButton class="wiki-instructions-action"
+                  <AssistantActionButton v-if="canAssistEditor" class="wiki-instructions-action"
                     :label="$t(formData.wikiConfig.contentInstructions.trim() ? 'assistant.actions.refineRules' : 'assistant.actions.writePrompt')"
                     :query="$t(formData.wikiConfig.contentInstructions.trim() ? 'assistant.prompts.refineWikiRules' : 'assistant.prompts.writeWikiRules', { field: $t('knowledgeEditor.wiki.contentInstructionsLabel') })"
                     :selection="{ field: $t('knowledgeEditor.wiki.contentInstructionsLabel'), text: formData.wikiConfig.contentInstructions }"
@@ -141,7 +141,7 @@
                   :autosize="{ minRows: 3, maxRows: 8 }"
                 />
                 <div class="wiki-instructions-footer">
-                  <AssistantActionButton class="wiki-instructions-action"
+                  <AssistantActionButton v-if="canAssistEditor" class="wiki-instructions-action"
                     :label="$t(formData.wikiConfig.extractionInstructions.trim() ? 'assistant.actions.refineRules' : 'assistant.actions.writePrompt')"
                     :query="$t(formData.wikiConfig.extractionInstructions.trim() ? 'assistant.prompts.refineWikiRules' : 'assistant.prompts.writeWikiRules', { field: $t('knowledgeEditor.wiki.extractionInstructionsLabel') })"
                     :selection="{ field: $t('knowledgeEditor.wiki.extractionInstructionsLabel'), text: formData.wikiConfig.extractionInstructions }"
@@ -642,6 +642,7 @@ import KbCreateContextualGuide from '@/components/KbCreateContextualGuide.vue'
 import { KB_EDITOR_FOCUS_SECTION_EVENT, markContextualGuideDone } from '@/config/contextualGuides'
 import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
 import { useModalShell } from '@/composables/useModalShell'
+import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
 import SettingsModalShell from '@/components/SettingsModalShell.vue'
 import {
   createKnowledgeBase,
@@ -798,6 +799,9 @@ const dsCount = ref(0)
 // only tenant Admin+ can mutate their share settings.
 const kbCreatorId = ref<string>('')
 const kbTenantId = ref<number>(0)
+// Publish saved metadata only. Draft names, instructions and connection
+// settings stay in the form unless the user explicitly asks about a field.
+const loadedKB = ref<{ id: string; name: string; chatModelId?: string } | null>(null)
 
 // Backend gate for /knowledge-bases/:id/shares (POST/PUT/DELETE) is
 // g.OwnedKBOrAdmin(): only the KB creator or tenant Admin+ may mutate
@@ -921,6 +925,29 @@ const advancedSettingsRef = ref<InstanceType<typeof KBAdvancedSettings>>()
 
 // 表单数据
 const formData = ref<any>(null)
+const canAssistEditor = computed(() => {
+  if (!props.visible || !authStore.hasRole('contributor')) return false
+  if (editorMode.value === 'create') return true
+  return !!loadedKB.value && loadedKB.value.id === activeKbId.value &&
+    kbTenantId.value > 0 && kbTenantId.value === authStore.effectiveTenantId &&
+    (isKbOwner.value || authStore.hasRole('admin'))
+})
+
+// This dialog can open from chat, a KB list, a document or a Wiki. It
+// always owns its context, including while the requested KB is loading.
+useAssistantPageContext(() => {
+  if (!props.visible) return null
+  if (loading.value || !canAssistEditor.value) return {}
+  const kb = editorMode.value === 'edit' ? loadedKB.value : null
+  return {
+    page: 'knowledge_base',
+    section: currentSection.value === 'vectorStore' ? 'vector_store' : currentSection.value,
+    knowledgeBaseId: kb?.id,
+    knowledgeBaseName: kb?.name,
+    chatModelId: kb?.chatModelId,
+  }
+}, 'dialog')
+
 // 图片向量只在向量模型能处理图片时生效；模型列表里查不到（未加载、跨租户共享）时
 // 不报警，后端会按实际模型判断。
 const embeddingTakesImages = computed(() => {
@@ -1138,6 +1165,7 @@ const loadKBData = async (
     generatedProfile.value = (kb as any).generated_profile || null
     kbCreatorId.value = (kb as any).creator_id || ''
     kbTenantId.value = Number((kb as any).tenant_id || 0)
+    loadedKB.value = { id: kb.id, name: kb.name, chatModelId: kb.summary_model_id || undefined }
 
     // 设置表单数据
     const kbType = (kb.type as 'document' | 'faq') || 'document'
@@ -1961,6 +1989,7 @@ const resetState = () => {
   chunkingDirty.value = false
   kbCreatorId.value = ''
   kbTenantId.value = 0
+  loadedKB.value = null
 }
 
 // 关闭弹窗

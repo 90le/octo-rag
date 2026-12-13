@@ -1113,9 +1113,9 @@ func artifactWebOwnerID(ctx context.Context) string {
 	p, ok := ctx.Value(types.PrincipalContextKey).(types.Principal)
 	caller := types.CallerFromContext(ctx)
 	_, apiKey := types.TenantAPIKeyScopeFromContext(ctx)
+	tenant, scoped := types.TenantIDFromContext(ctx)
 	if apiKey || !ok || p.Type != types.PrincipalWebUser || p.ID == "" || p.ID != caller.UserID ||
-		caller.TenantID == 0 ||
-		caller.TenantID != types.MustTenantIDFromContext(ctx) {
+		!scoped || caller.TenantID == 0 || caller.TenantID != tenant {
 		return ""
 	}
 	return p.ID

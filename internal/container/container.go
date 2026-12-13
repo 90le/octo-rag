@@ -408,6 +408,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewAutomationService))
 	must(container.Provide(newBackgroundWork))
 	must(container.Provide(service.NewAgentService))
+	// The first session and skill consumers resolve the agent singleton.
+	// Attach product tools before any of those Invokes can construct it.
+	registerProductExtensions(container)
 
 	// Session service (depends on agent service)
 	// SessionService is created after AgentService and passes itself to AgentService.CreateAgentEngine when needed
@@ -806,7 +809,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 
 	// Data source handler
 	must(container.Provide(handler.NewDataSourceHandler))
-	registerProductExtensions(container)
 	// Wiki page handler
 	must(container.Provide(service.NewWikiGenerationService))
 	must(container.Invoke(func(svc *service.WikiGenerationService, rdb *redis.Client) {

@@ -1608,37 +1608,34 @@ func truncateShellStream(s string, limit int) (string, bool) {
 	if limit <= 0 || len(s) <= limit {
 		return s, false
 	}
-	// Include the marker inside the byte budget. Its omitted-byte count depends
-	// on the retained size, so compute it once, then recalculate the final split.
-	marker := fmt.Sprintf("\n...[truncated %d bytes]...\n", len(s)-limit)
-	if len(marker) >= limit {
-		return trimToRuneStart(s[len(s)-limit:]), true
+	// The marker counts omitted bytes, including both partial runes. Recut
+	// only when another digit is needed; each pass strictly grows the marker.
+	const format = "\n...[truncated %d bytes]...\n"
+	marker := fmt.Sprintf(format, len(s)-limit)
+	for len(marker) < limit {
+		head, tail := sandboxStreamEdges(s, limit-len(marker))
+		actual := fmt.Sprintf(format, len(s)-len(head)-len(tail))
+		if len(actual) <= len(marker) {
+			return head + actual + tail, true
+		}
+		marker = actual
 	}
-	kept := limit - len(marker)
+	return trimToRuneStart(s[len(s)-limit:]), true
+}
+
+// sandboxStreamEdges gives the tail three quarters of the remaining budget
+// in both model output and replay. Only fragments at the two cuts are dropped.
+func sandboxStreamEdges(s string, kept int) (string, string) {
 	head := kept / 4
 	tail := kept - head
-	marker = fmt.Sprintf("\n...[truncated %d bytes]...\n", len(s)-head-tail)
-	if len(marker) != limit-kept {
-		kept = limit - len(marker)
-		head = kept / 4
-		tail = kept - head
-	}
-	var b strings.Builder
-	b.Grow(limit)
-	// The cuts land on byte offsets, so one of them may split a multi-byte
-	// character. Invalid UTF-8 reaches the model as U+FFFD, so drop only the
-	// split character rather than letting the decoder replace it.
-	b.WriteString(trimToRuneEnd(s[:head]))
-	b.WriteString(marker)
-	b.WriteString(trimToRuneStart(s[len(s)-tail:]))
-	return b.String(), true
+	return trimToRuneEnd(s[:head]), trimToRuneStart(s[len(s)-tail:])
 }
 
 // trimToRuneStart drops a multi-byte character the offset split, by removing
 // the leading continuation bytes it left behind. At most three bytes go: a
 // UTF-8 rune is four bytes at most.
 func trimToRuneStart(s string) string {
-	for i := 0; i < len(s) && i < utf8.UTFMax-1; i++ {
+	for i := 0; i < len(s) && i < utf8.UTFMax; i++ {
 		if utf8.RuneStart(s[i]) {
 			return s[i:]
 		}

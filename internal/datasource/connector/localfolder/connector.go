@@ -21,6 +21,9 @@ import (
 
 const Type = "local_folder"
 
+// ErrRootNotAuthorized distinguishes a revoked grant from a temporary registry failure.
+var ErrRootNotAuthorized = errors.New("server folder root is not authorized for this knowledge base")
+
 type settings struct {
 	RootID    string `json:"root_id"`
 	Directory string `json:"directory"`
@@ -59,7 +62,7 @@ func (c *Connector) AuthorizedRoot(ctx context.Context, tenant uint64, cfg *type
 			return r, nil
 		}
 	}
-	return Root{}, errors.New("server folder root is not authorized for this knowledge base")
+	return Root{}, ErrRootNotAuthorized
 }
 
 func parse(cfg *types.DataSourceConfig) (settings, error) {

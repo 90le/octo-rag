@@ -14,6 +14,9 @@ import (
 func TestOctoSessionRejectsStaleAdapterIdentity(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sessions.db")), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	for _, sql := range []string{
 		`CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, platform TEXT, user_id TEXT, chat_id TEXT,
  thread_id TEXT, session_id TEXT, tenant_id INTEGER, agent_id TEXT, im_channel_id TEXT, status TEXT,

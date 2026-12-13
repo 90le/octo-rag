@@ -19,6 +19,7 @@ const props = defineProps<{
 }>()
 
 function askAssistant() {
+  if (props.disabled || !assistant.pageAccess) return
   assistant.setPageSelection(props.selection?.text.trim() ? { ...props.selection } : null)
   assistant.restorePageContext()
   assistant.ask(props.query)

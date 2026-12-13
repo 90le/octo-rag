@@ -8,6 +8,32 @@ import (
 	"gorm.io/gorm"
 )
 
+// channelChatGrant applies to every query joining sessions as s. A disabled
+// channel may retain readable history. Sending still requires an enabled Bot.
+func channelChatGrant(tenant uint64, user, id string) (string, []any) {
+	grant := "s.tenant_id = ? AND s.id = ? AND s.deleted_at IS NULL AND " + channelArtifactGrant +
+		" AND " + unambiguousChannelSession +
+		" AND EXISTS (SELECT 1 FROM im_channel_sessions x JOIN im_channels c ON c.id = x.im_channel_id " +
+		"AND c.tenant_id = x.tenant_id WHERE x.session_id = s.id AND c.platform = 'octo')"
+	return grant, []any{tenant, id, true, user}
+}
+
+// CheckChannelChatAccess is also the final revocation check on a transcript read.
+func (r *messageRepository) CheckChannelChatAccess(ctx context.Context, tenant uint64, user, id string) error {
+	if tenant == 0 || user == "" || id == "" {
+		return gorm.ErrRecordNotFound
+	}
+	grant, args := channelChatGrant(tenant, user, id)
+	var count int64
+	if err := r.db.WithContext(ctx).Table("sessions s").Where(grant, args...).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // ReadChannelChat keeps authorization in each query, including the message
 // query, so the normal session ownership checks are never bypassed elsewhere.
 func (r *messageRepository) ReadChannelChat(
@@ -16,11 +42,7 @@ func (r *messageRepository) ReadChannelChat(
 	if tenant == 0 || user == "" || id == "" || limit < 1 || limit > 100 {
 		return nil, nil, gorm.ErrRecordNotFound
 	}
-	grant := "s.tenant_id = ? AND s.id = ? AND s.deleted_at IS NULL AND " + channelArtifactGrant +
-		" AND " + unambiguousChannelSession +
-		" AND EXISTS (SELECT 1 FROM im_channel_sessions x JOIN im_channels c ON c.id = x.im_channel_id " +
-		"AND c.tenant_id = x.tenant_id WHERE x.session_id = s.id AND c.platform = 'octo')"
-	args := []any{tenant, id, true, user}
+	grant, args := channelChatGrant(tenant, user, id)
 	var session types.Session
 	result := r.db.WithContext(ctx).Table("sessions s").
 		Select("s.id, s.title, s.tenant_id, s.created_at, s.updated_at").Where(grant, args...).Take(&session)
@@ -85,12 +107,8 @@ func (r *messageRepository) ReadChannelChat(
 	}
 	// Recheck after reading messages as well: a revoked grant must not turn
 	// into a successful response containing the previously read session.
-	var count int64
-	if err := r.db.WithContext(ctx).Table("sessions s").Where(grant, args...).Count(&count).Error; err != nil {
+	if err := r.CheckChannelChatAccess(ctx, tenant, user, id); err != nil {
 		return nil, nil, err
-	}
-	if count != 1 {
-		return nil, nil, gorm.ErrRecordNotFound
 	}
 	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
 		messages[i], messages[j] = messages[j], messages[i]

@@ -7,6 +7,7 @@ function setup(t: TestContext, file: string, props: Record<string, unknown>) {
   const calls: Array<[string, unknown?]> = []
   const assistant = {
     pageAccess: true,
+    workspaceScope: 'user-a:7',
     setPageSelection: (value: unknown) => calls.push(['selection', value]),
     restorePageContext: () => calls.push(['context']),
     ask: (value: string) => calls.push(['ask', value]),
@@ -59,6 +60,37 @@ test('assistant entries honor access and disabled states and clear stale selecti
   assert.equal(JSON.stringify(f.calls), JSON.stringify([
     ['selection', null], ['context'], ['suggestions', { label: 'Actions', actions }],
   ]))
+})
+
+test('an action cannot reopen a dismissed context after access is revoked during navigation', async t => {
+  const f = setup(t, './AssistantActionsButton.vue', {
+    label: 'Actions', actions: [{ key: 'doc', label: 'Document', query: 'Summarize' }],
+  })
+  const pending = f.vm.openAssistant()
+  f.assistant.pageAccess = false
+  await pending
+  assert.deepEqual(f.calls, [])
+})
+
+test('a delayed selection stays in its original workspace', async t => {
+  const actions = setup(t, './AssistantActionsButton.vue', {
+    label: 'Actions', actions: [{ key: 'doc', label: 'Document', query: 'Summarize' }],
+    selection: { text: 'Selected answer' },
+  })
+  const pending = actions.vm.openAssistant()
+  actions.assistant.workspaceScope = 'user-a:8'
+  await pending
+  assert.deepEqual(actions.calls, [])
+})
+
+test('a delayed creation request stays in its original workspace', async t => {
+  const dialog = setup(t, './AssistantCreateDialog.vue', { visible: true, kind: 'agent' })
+  dialog.vm.description = 'New agent for the old workspace'
+  const pending = dialog.vm.create()
+  dialog.assistant.workspaceScope = 'user-a:8'
+  await pending
+  assert.deepEqual(dialog.calls, [])
+  assert.equal(dialog.vm.submitting, false)
 })
 
 for (const kind of ['agent', 'automation']) {

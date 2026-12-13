@@ -16,9 +16,12 @@ import (
 
 type parserResultRepo struct {
 	interfaces.TemporaryDocumentRepository
-	document      *types.TemporaryDocument
-	readyCalls    int
-	failedMessage string
+	document         *types.TemporaryDocument
+	readyCalls       int
+	failedMessage    string
+	failedTenantID   uint64
+	failedDocumentID string
+	saveErr          error
 }
 
 func (r *parserResultRepo) GetByID(context.Context, uint64, string) (*types.TemporaryDocument, error) {
@@ -36,17 +39,20 @@ func (r *parserResultRepo) MarkReady(
 	return nil
 }
 
-func (r *parserResultRepo) MarkFailed(_ context.Context, _ uint64, _ string, message string) error {
+func (r *parserResultRepo) MarkFailed(_ context.Context, tenantID uint64, docID, message string) error {
 	r.failedMessage = message
-	return nil
+	r.failedTenantID = tenantID
+	r.failedDocumentID = docID
+	return r.saveErr
 }
 
 type parserResultFiles struct {
 	interfaces.FileService
+	body string
 }
 
-func (parserResultFiles) GetFile(context.Context, string) (io.ReadCloser, error) {
-	return io.NopCloser(strings.NewReader("document bytes")), nil
+func (f parserResultFiles) GetFile(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(f.body)), nil
 }
 
 type parserResultTenants struct {
@@ -75,7 +81,7 @@ func TestTemporaryDocumentParserResultErrorMarksDocumentFailed(t *testing.T) {
 	payload, err := json.Marshal(types.TemporaryDocumentTaskPayload{TenantID: 7, DocumentID: "document-1"})
 	require.NoError(t, err)
 	svc := &temporaryDocumentService{
-		repo: repo, fileService: parserResultFiles{}, documentReader: parserResultReader{},
+		repo: repo, fileService: parserResultFiles{body: "document bytes"}, documentReader: parserResultReader{},
 		tenantService: parserResultTenants{},
 	}
 
