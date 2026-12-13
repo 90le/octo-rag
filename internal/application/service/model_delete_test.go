@@ -335,6 +335,10 @@ func (s *stubTenantServiceForModelDelete) ListTenants(context.Context) ([]*types
 	return nil, nil
 }
 
+func (s *stubTenantServiceForModelDelete) SetDefaultSettings(context.Context, uint64, *types.DefaultSettings) error {
+	panic("unexpected SetDefaultSettings call")
+}
+
 func (s *stubTenantServiceForModelDelete) UpdateTenant(context.Context, *types.Tenant) (*types.Tenant, error) {
 	return nil, nil
 }

@@ -100,9 +100,24 @@ curl -X DELETE $BASE/api/v1/tenants/1 -H "Authorization: Bearer $TOKEN"
 
 ## 空间 KV 配置
 
-`:key` 为配置键而非空间 ID（空间取自认证上下文），可选值：`web-search-config`、`prompt-templates`、`parser-engine-config`、`storage-engine-config`、`chat-history-config`、`retrieval-config`、`memory-config`、`assistant-config`。
+`:key` 为配置键而非空间 ID（空间取自认证上下文），可选值：`web-search-config`、`prompt-templates`、`parser-engine-config`、`storage-engine-config`、`chat-history-config`、`retrieval-config`、`memory-config`、`assistant-config`、`default-settings`。
 
-`assistant-config` 是 WeKnora 助手的空间设置：`display_name`（界面上的助手名称，最多 24 字，空表示默认名称）和 `max_access_level`（成员可选的最高权限等级：`read_only` 只读、`confirm` 修改前确认、`auto_write` 可恢复的修改直接执行，删除类仍需确认；默认 `confirm`）。成员在对话请求里用 `assistant_access` 选择自己的等级，服务端按空间上限截断。
+`assistant-config` 是业问 Octo 助手的空间设置：`display_name`（界面上的助手名称，最多 24 字，空表示默认名称）和 `max_access_level`（成员可选的最高权限等级：`read_only` 只读、`confirm` 修改前确认、`auto_write` 可恢复的修改直接执行，删除类仍需确认；默认 `confirm`）。成员在对话请求里用 `assistant_access` 选择自己的等级，服务端按空间上限截断。
+
+`default-settings` 保存空间默认模型。Viewer 及以上角色可读，Admin 及以上角色可写。PUT 会替换整份配置，请先 GET 再提交完整对象。空字符串清除对应设置，空对象清除全部设置。新选择的 ID 必须指向本空间可用且类型匹配的模型。已经失效的 ID 可以逐项清除或更换。
+
+| 字段 | 用途 |
+| --- | --- |
+| `chat_model_id` | 对话与问答 |
+| `utility_model_id` | 标题、MCP 使用说明、记忆提取等短文本生成，留空跟随默认对话模型 |
+| `embedding_model_id` | 新建知识库时预选向量模型，已有知识库不变 |
+| `rerank_model_id` | 检索重排 |
+| `vlm_model_id` | 视觉理解，可选支持视觉的对话模型 |
+| `asr_model_id` | 音视频转写 |
+
+智能体、知识库或单次对话已指定的模型优先。未指定时按空间默认、部署默认、首个可用模型的顺序选择，跳过已删除或停用的模型。`GET /api/v1/models` 返回的 `is_default` 表示模型原生类型的默认选择，`default_for` 列出空间显式指定的用途，例如 `["KnowledgeQA", "Utility", "VLLM"]`。
+
+默认搜索引擎单独由 `PATCH /api/v1/web-search-providers/:id` 修改。提交 `{"is_default": true}` 可设为默认，向当前默认提供方提交 `{"is_default": false}` 可取消。此操作保留连接参数。
 
 ### GET /api/v1/tenants/kv/:key
 

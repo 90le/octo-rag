@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **166**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **167**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 整页重写的输入上限：`WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（`0` 表示不启用），取值见 [发布记录](releases.md)；超限直接报错不调用模型，原页面保持不变。
 - 迁移由独立 `migrate` 工具执行，绕过应用启动守卫，详见 [构建与部署](deploy.md)。
-- SQLite（桌面版与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 82。
+- SQLite（桌面版与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 83。
+- PostgreSQL 167 与 SQLite 83 为纯新增迁移，在 `tenants` 增加可空的 `default_settings` 列，仅保存工作区默认模型 ID。未配置时沿用部署默认值，搜索引擎仍使用提供方的默认标记。旧应用可忽略该列。
 - SQLite 82 统一存量时间戳的 UTC 文本格式，保留原始时间点和小数精度。升级前预留维护窗口并创建一致性恢复点。降级脚本无法还原历史时区文本。PostgreSQL 166 无数据变更。
 - 站点账号登记册（PostgreSQL 165、SQLite 81）新增表和索引。默认关闭，不读写原有业务表。回退时保留新表与原密钥，勿直接执行降级脚本。
 - Wiki 恢复（PostgreSQL 164、SQLite 80）记录重试次数、文档结果和模型用量。共享请求按参与文档展示，不能按文档合计计费。

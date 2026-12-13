@@ -6,6 +6,7 @@ import ts from 'typescript'
 import { computed } from 'vue'
 import { INTEGRATION_PREVIEW_ITEMS } from '../../config/integrations'
 import { integrationSectionKey } from '../../config/settingsRoute'
+import { SETTINGS_SECTION_MIN_ROLE } from '../../config/settingsAccess'
 
 // Exercise the actual sidebar grouping without mounting the settings panels.
 const source = readFileSync(new URL('./Settings.vue', import.meta.url), 'utf8')
@@ -21,7 +22,7 @@ const compiled = ts.transpileModule(grouping.getText(ast), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function integrationMenu(visibleKeys: string[]): string[] {
+function groupMenu(groupKey: string, visibleKeys: string[]): string[] {
   const groups = runInNewContext(`${compiled}\nnavGroups.value`, {
     computed,
     navItems: { value: visibleKeys.map((key) => ({ key })) },
@@ -29,9 +30,19 @@ function integrationMenu(visibleKeys: string[]): string[] {
     integrationSectionKey,
     INTEGRATION_PREVIEW_ITEMS,
   }) as Array<{ key: string; items: Array<{ key: string }> }>
-  const integrationGroup = groups.find((group) => group.key === 'integrations')
-  return Array.from(integrationGroup?.items ?? [], (item) => item.key)
+  const group = groups.find((entry) => entry.key === groupKey)
+  return Array.from(group?.items ?? [], (item) => item.key)
 }
+
+const integrationMenu = (visibleKeys: string[]) => groupMenu('integrations', visibleKeys)
+
+test('workspace navigation keeps defaults visible to viewers and history management admin-only', () => {
+  const workspace = ['tenant', 'members', 'defaults', 'chathistory', 'memory']
+  const viewer = workspace.filter((key) => SETTINGS_SECTION_MIN_ROLE[key] === 'viewer')
+  assert.deepEqual(groupMenu('workspace', viewer), ['tenant', 'members', 'defaults'])
+  assert.equal(SETTINGS_SECTION_MIN_ROLE.chathistory, 'admin')
+  assert.deepEqual(groupMenu('workspace', workspace), workspace)
+})
 
 const integrationKeys = INTEGRATION_PREVIEW_ITEMS.map((item) => integrationSectionKey(item.key))
 

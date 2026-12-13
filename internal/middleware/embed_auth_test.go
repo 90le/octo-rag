@@ -161,6 +161,10 @@ func (f *fakeTenantService) GetTenantsByIDs(ctx context.Context, ids []uint64) (
 	return nil, nil
 }
 
+func (f *fakeTenantService) SetDefaultSettings(context.Context, uint64, *types.DefaultSettings) error {
+	panic("unexpected SetDefaultSettings call")
+}
+
 func (f *fakeTenantService) UpdateTenant(ctx context.Context, tenant *types.Tenant) (*types.Tenant, error) {
 	return nil, nil
 }

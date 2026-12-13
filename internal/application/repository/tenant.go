@@ -117,13 +117,12 @@ func (r *tenantRepository) SearchTenants(ctx context.Context, keyword string, te
 	return tenants, total, nil
 }
 
-// UpdateTenant updates tenant.
+// UpdateTenant excludes settings with dedicated writers. A stale snapshot
+// must not overwrite model choices or resume a cleared history index
+// outside MessageService's history lock.
 func (r *tenantRepository) UpdateTenant(ctx context.Context, tenant *types.Tenant) error {
-	// Settings handlers may carry an older snapshot of the whole tenant.
-	// Never let an unrelated update restore a cleared KB generation or
-	// re-enable indexing outside MessageService's history lock.
 	return r.db.WithContext(ctx).Model(&types.Tenant{}).Where("id = ?", tenant.ID).
-		Omit("ChatHistoryConfig").Updates(tenant).Error
+		Omit("ChatHistoryConfig", "DefaultSettings").Updates(tenant).Error
 }
 
 func (r *tenantRepository) SetChatHistoryConfig(
@@ -135,6 +134,21 @@ func (r *tenantRepository) SetChatHistoryConfig(
 		return result.Error
 	}
 	// Cleanup may only proceed once the workspace has actually been paused.
+	if result.RowsAffected == 0 {
+		return ErrTenantNotFound
+	}
+	return nil
+}
+
+func (r *tenantRepository) SetDefaultSettings(ctx context.Context, tenantID uint64, cfg *types.DefaultSettings) error {
+	if tenantID == 0 || cfg == nil {
+		return errors.New("workspace id and default settings are required")
+	}
+	result := r.db.WithContext(ctx).Model(&types.Tenant{}).Where("id = ?", tenantID).
+		Update("default_settings", cfg)
+	if result.Error != nil {
+		return result.Error
+	}
 	if result.RowsAffected == 0 {
 		return ErrTenantNotFound
 	}
