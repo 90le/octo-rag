@@ -1,0 +1,59 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/datasource"
+	githubConnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"gorm.io/gorm"
+)
+
+// NewOctoAgentToolExtensions binds native knowledge dependencies at startup.
+// Admission and authorization remain specific to each agent turn.
+func NewOctoAgentToolExtensions(
+	db *gorm.DB, kbs interfaces.KnowledgeBaseService, knowledge interfaces.KnowledgeService,
+	connectors *datasource.ConnectorRegistry,
+) (AgentToolExtensions, error) {
+	if db == nil || kbs == nil || knowledge == nil || connectors == nil {
+		return AgentToolExtensions{}, errors.New("registering Octo agent tools requires a database, knowledge services and a connector registry")
+	}
+	releases := githubConnector.NewReleaseCatalogCache()
+	return AgentToolExtensions{
+		knowledge: map[string]func(types.SearchTargets) types.Tool{
+			tools.ToolSourceBrowse: func(targets types.SearchTargets) types.Tool {
+				reader := &DataSourceService{
+					dsRepo:            repository.NewDataSourceRepository(db),
+					kbService:         kbs,
+					connectorRegistry: connectors,
+				}
+				return tools.NewSourceBrowseTool(reader, kbs, targets)
+			},
+			tools.ToolGitHubReleaseLookup: func(targets types.SearchTargets) types.Tool {
+				return tools.NewGitHubReleaseLookupTool(
+					repository.NewDataSourceRepository(db), kbs, targets, releases, nil,
+				)
+			},
+		},
+		groups: map[string]func() []types.Tool{
+			"octo_knowledge_operations": func() []types.Tool {
+				// Do not inject the administrative singleton. The IM bridge
+				// configures report and manual-delivery callbacks on it.
+				return octobusiness.NewTools(NewOctoBusiness(db, kbs, knowledge))
+			},
+		},
+		decorate: octobusiness.TrackRetrieval,
+		forTurn: func(ctx context.Context) (visible, deferred []types.Tool) {
+			if !octobusiness.HasFileDeliverySink(ctx) {
+				return nil, nil
+			}
+			return []types.Tool{octobusiness.NewFileDeliveryTool()},
+				[]types.Tool{octobusiness.NewLegacyMarkdownFileTool()}
+		},
+	}, nil
+}
