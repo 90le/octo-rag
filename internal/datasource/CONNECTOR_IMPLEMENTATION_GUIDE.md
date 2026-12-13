@@ -1,497 +1,104 @@
-# Adding a New Connector - Step-by-Step Guide
+# 业问 Octo · Implementing a data source connector
 
-This guide walks you through implementing a new connector (e.g., Feishu, Notion, Confluence) for the data source sync framework.
+Start with [the sync architecture](README.md) and [the current Go contracts](connector.go). A connector translates a provider's resources and changes into Octo's data model. The application owns workspace access, persistence, ingestion, scheduling and publication. Keep provider-specific code in the connector so future upstream changes to the shared service can be reviewed independently.
 
-## Overview
+## 1. Choose an existing pattern
 
-A connector is an adapter that translates between WeKnora's data model and an external platform's API. It handles:
-- Connection validation (credentials, connectivity)
-- Resource listing (documents, spaces, folders the user can choose from)
-- Full sync (fetch all items from selected resources)
-- Incremental sync (fetch only changed items since last sync)
+| Requirement | Working implementation |
+| --- | --- |
+| Batch import with incremental versions | [Yuque](connector/yuque/connector.go) |
+| Validate an account before the user selects a resource, or reconcile a full batch against its old cursor | [DingTalk](connector/dingtalk/connector.go) |
+| Hierarchical picker, independent file versions and resumable full scans | [Nextcloud connector](connector/nextcloud/connector.go), [sync loop](connector/nextcloud/sync.go), [cursor](connector/nextcloud/cursor.go) |
+| Per-item outcomes and approved local directories | [Server folder stream](connector/localfolder/document_stream.go), [grant registry](connector/localfolder/registry.go) |
+| Reuse unchanged text from a previously published snapshot | [GitHub snapshot](connector/github/snapshot.go) |
+| Process-wide request pacing for a provider | [Feishu request limits](connector/feishu/core/request_limits.go) |
 
-## Step 1: Create Connector Package Structure
+Check whether an existing provider can support the new behavior with a setting. For example, Feishu and Lark reuse client code while keeping distinct provider IDs. Use the data source connector for file and document sync. IM adapters have a different responsibility.
+
+## 2. Define the provider and its configuration
+
+Create a package under `internal/datasource/connector/`. Use `connector.go` for the public implementation, `client.go` for provider calls and separate files for cursor logic and tests when needed. A registry shares its connector instance across sources. Keep account credentials and mutable scan state out of the shared instance.
+
+Use a stable type ID. For shared connectors, add its constant to [the data source types](../types/datasource.go). Check existing IDs before introducing a new one. Keep the Go module import prefix `github.com/Tencent/WeKnora` when writing code in this fork.
+
+| `DataSourceConfig` field | Use |
+| --- | --- |
+| `Type` | Stable connector ID, consistent with `Connector.Type()`, the registry and editor |
+| `Credentials` | Provider-specific authentication fields. Use the existing credential flow. Do not copy them into settings, URLs, errors, logs or cursor state |
+| `ResourceIDs` | Stable IDs selected from discovery. Validate the permitted scope again before fetching |
+| `Settings` | Provider options such as filters or export mode. Preserve the meaning of missing fields when reading an older saved configuration |
+| `SyncSource` | Server-supplied runtime context for the current workspace, knowledge base and source. Never accept it from request JSON or persist it in settings |
+
+Use [`ValidateConnectorBaseURL` and `NewConnectorHTTPClient`](httpclient.go) for configurable HTTP endpoints. Validate the effective provider URL, including any default. The shared client applies the repository's network policy on redirects and connection establishment. Keep provider credentials restricted to their intended origin. Bound response sizes, set timeouts, propagate `ctx` and stop on cancellation. Test repeated pagination tokens, remote rate limits and malformed responses with a fake server.
+
+## 3. Implement the required methods
+
+Use [`Connector`](connector.go) as the authoritative signature list. Keep a compile-time assertion in the connector package. A streaming connector can also assert its optional capabilities as in [Nextcloud](connector/nextcloud/connector.go).
+
+```go
+var (
+    _ datasource.Connector                     = (*Connector)(nil)
+    _ datasource.FullStreamingConnector        = (*Connector)(nil)
+    _ datasource.ItemFailureIsolatingConnector = (*Connector)(nil)
+)
+```
+
+Only declare capabilities the implementation actually supports.
+
+| Required method | Contract |
+| --- | --- |
+| `Type` | Return the stable nonempty provider ID |
+| `Validate` | Check connection, authentication and saved selection requirements. Implement the optional `ValidateCredentials` method for discovery before a selection exists |
+| `ListResources` | An empty `parentID` requests roots. A hierarchical provider returns direct children for a nonempty parent. A flat provider can return an empty slice for non-root calls |
+| `ResolveResourceAncestors` | Return deduplicated ancestor IDs needed to reveal saved selections. Flat or already complete pickers can return an empty slice |
+| `FetchAll` | Fetch the selected resources for a full batch import |
+| `FetchIncremental` | Return changed items and the next cursor. Handle a missing cursor and retain a safe retry point on partial failure |
+
+For each selectable [`Resource`](../types/datasource.go), set `ExternalID`, `Name` and `Type`. Use `ParentID` and `HasChildren` for lazy loading. Check that nested selections survive reopening the editor and that removed resources can be deselected.
+
+## 4. Translate content and track progress
+
+**Identity and content.** Give every `FetchedItem` a stable `ExternalID` independent of its display title. Use `SourceResourceID` to retain its selection context. Supply a useful title, MIME type, URL and provider timestamps where available. Sanitize generated filenames with [`SanitizeFileName`](filename.go). Supply `Content` for buffered data or a trusted `ContentStream` for consumption during `Emit`. Never persist an open stream in a cursor.
+
+**Full sync and incremental sync.** Choose a cursor that can represent the provider's actual guarantees. A linear offset or commit needs a contiguous confirmed prefix. A per-file map can retain individual failures for a later run. Do not advance a cursor just because a remote download succeeded. Review [the service's acknowledgement logic](../application/service/datasource_service.go) and [ingestion regression tests](../application/service/datasource_ingest_ack_test.go).
+
+| Optional capability | When to implement it |
+| --- | --- |
+| `FullSyncWithCursor.FetchAllFromCursor` | A full batch needs the prior cursor to identify source removals |
+| `StreamingConnector.FetchStream` | Process large sources incrementally. Call `h.Emit` for changes, `h.Checkpoint` at safe boundaries and return a final cursor |
+| `FullStreamingConnector.FetchFullStream` | Re-fetch the full selection while keeping its old deletion baseline |
+| `ItemFailureIsolatingConnector.IsolatesItemIngestFailures` | Each item has independent version state. Only a matching `errors.Is(err, datasource.ErrItemIngestFailed)` may be isolated. Keep it retryable, continue the scan and propagate all other errors |
+| `OutcomeStreamHandler` | The service can expose acceptance, current versions, deletion settings and local file state. Check for this optional handler before using it |
+| `SnapshotConnector` and `IncrementalSnapshotConnector` | Build an immutable read-only text snapshot with the service's builder. A missing trusted previous snapshot requires a fresh build |
+
+A checkpoint is a complete restart state, including any information needed to reconcile removals. A handler serializes it synchronously. On the unchanged fast path, call `datasource.RecordUnchangedItem(h)` for each in-scope item confirmed current. If a recorded ingestion failure must prevent acknowledgement, use `FetchedItem.RetryOnFailure` and cover the case in a test. Preserve cancellation, quota and authorization failures as fatal errors.
+
+**Deletion safety.** Emit `IsDeleted` only for confirmed removals in the selected scope. Never infer removal from an interrupted listing, a denied request or a failed download. Respect the user's `sync_deletions` setting and test the behavior when it is disabled.
+
+For a parent with attachment children, build child IDs with `types.SubtreeChildID`. If `ReplacesSubtree` is set, list the parent first and populate `SubtreeKeep` with every child still present, including children whose downloads failed. An empty keep list requests removal of every previous child. Skip reconciliation if the listing was incomplete.
+
+**Read-only sources.** The [snapshot policy](snapshot/policy.go) checks `settings.mode`. Document ingestion uses `documents`, while `source` supports browsing without indexing or execution. Only offer a mode once the connector, service checks, permissions and editor all support it. Let the service activate a completed snapshot. Failed builds must leave the previous snapshot readable to authorized users.
+
+## 5. Register the implementation and editor
+
+1. For a shared upstream provider, follow [`initConnectorRegistry`](../container/container.go). Keep Octo-specific providers in [`registerOctoConnectors`](../container/datasource_extensions.go), which decorates the base registry before the scheduler starts. Register a provider once. `Register` rejects a nil connector or an empty ID but assigning a duplicate ID can replace an existing entry. Return initialization errors to the container.
+2. Add the provider's name, description, authentication type, priority and supported capabilities to [`ConnectorMetadataRegistry`](connector.go). The catalog and the runtime registry are separate. Validate both, including the case where a connector is absent.
+3. Update [the API bindings](../../frontend/src/api/datasource/index.ts), [editor](../../frontend/src/views/knowledge/settings/DataSourceEditorDialog.vue), [icons](../../frontend/src/views/knowledge/settings/datasourceIcons.ts) and localized strings. Mark sensitive fields explicitly. Show the actual provider name in connection instructions and use 业问 Octo for the host product.
+4. Keep [workspace permissions](../router/routes_infra.go) and the [credential subresource](../handler/datasource_credentials.go) intact. A regular source update ignores incoming credentials. A credential update replaces the whole nonempty map. The editor must use the configured-state metadata rather than expecting the stored values to be returned.
+5. Reuse the existing [service interfaces](../types/interfaces/datasource.go), queue and sync logs. For product-specific routes, follow the [Octo router extension](../router/routes_octo_datasources.go). Update the [product guide](../../docs/product/datasources.md) and [technical reference](../../website-docs/03-features/10-datasource.md) for new user-visible behavior.
+
+## 6. Verify before enabling
+
+Start with fake provider responses and an isolated workspace. The commands below exercise existing reference implementations. Add equivalent cases for the new provider and run its package tests. Use a CGO-capable environment for packages that depend on the server.
 
 ```bash
-mkdir -p internal/datasource/connector/yourtype/
+go test ./internal/datasource/connector/nextcloud -run 'TestPartialScan|TestFullSyncCheckpoint|TestItemIngestFailure|TestMissingRoot' -count=1
+go test ./internal/container -run 'TestConnectorRegistry|TestOctoConnectors|TestDataSourceExtensions' -count=1
+go test ./internal/application/service -run 'TestProcessSyncIngest|TestStreamIngest' -count=1
 ```
 
-Create three files:
-- `client.go` - API client wrapper
-- `connector.go` - Implements Connector interface
-- `types.go` - Platform-specific data structures
-
-## Step 2: Define Platform Types (types.go)
-
-```go
-package yourtype
-
-import "time"
-
-// Platform-specific configuration
-type Config struct {
-    BaseURL   string `json:"base_url"`
-    APIToken  string `json:"api_token"`
-    
-    // Or OAuth fields:
-    AccessToken  string `json:"access_token"`
-    RefreshToken string `json:"refresh_token"`
-    ExpiresAt    time.Time `json:"expires_at"`
-}
-
-// Platform-specific resource representation
-type YourResource struct {
-    ID        string
-    Name      string
-    Type      string // "document", "folder", "space", etc.
-    ModifiedAt time.Time
-    URL       string
-}
-
-// Platform-specific item representation
-type YourItem struct {
-    ID          string
-    Title       string
-    Content     string
-    ContentHTML string
-    ModifiedAt  time.Time
-    URL         string
-    CreatedBy   string
-}
-
-// Platform-specific pagination/cursor
-type YourCursor struct {
-    Offset      int       `json:"offset,omitempty"`
-    LastModified time.Time `json:"last_modified,omitempty"`
-    PageToken   string    `json:"page_token,omitempty"`
-}
-```
-
-## Step 3: Implement API Client (client.go)
-
-```go
-package yourtype
-
-import (
-    "context"
-    "fmt"
-    "net/http"
-    "encoding/json"
-)
-
-type Client struct {
-    baseURL    string
-    apiToken   string
-    httpClient *http.Client
-}
-
-// NewClient creates a new API client
-func NewClient(config *Config) *Client {
-    return &Client{
-        baseURL:    config.BaseURL,
-        apiToken:   config.APIToken,
-        httpClient: &http.Client{Timeout: 30 * time.Second},
-    }
-}
-
-// Example methods
-func (c *Client) GetResources(ctx context.Context) ([]YourResource, error) {
-    // Call platform API
-    // Parse response
-    // Return resources
-}
-
-func (c *Client) GetDocument(ctx context.Context, docID string) (*YourItem, error) {
-    // Fetch single document
-}
-
-func (c *Client) GetDocumentsModifiedSince(ctx context.Context, since time.Time) ([]YourItem, error) {
-    // Fetch documents modified since timestamp
-}
-```
-
-## Step 4: Implement Connector Interface (connector.go)
-
-```go
-package yourtype
-
-import (
-    "context"
-    "fmt"
-    
-    "github.com/Tencent/WeKnora/internal/types"
-)
-
-type YourConnector struct {
-    client *Client
-}
-
-// NewConnector creates a new connector
-func NewConnector() *YourConnector {
-    return &YourConnector{}
-}
-
-// Type returns the connector type identifier
-func (c *YourConnector) Type() string {
-    return types.ConnectorTypeYourType // Must match constant in types/datasource.go
-}
-
-// Validate verifies that the configuration is valid
-func (c *YourConnector) Validate(ctx context.Context, config *types.DataSourceConfig) error {
-    if config == nil {
-        return fmt.Errorf("config is nil")
-    }
-    
-    // Parse your type-specific config
-    yourConfig := &Config{}
-    if err := parseConfig(config, yourConfig); err != nil {
-        return fmt.Errorf("invalid config: %w", err)
-    }
-    
-    // Create client
-    client := NewClient(yourConfig)
-    
-    // Test connection
-    _, err := client.GetResources(ctx)
-    if err != nil {
-        return fmt.Errorf("connection failed: %w", err)
-    }
-    
-    return nil
-}
-
-// ListResources lists available resources (documents, spaces, folders)
-func (c *YourConnector) ListResources(ctx context.Context, config *types.DataSourceConfig) ([]types.Resource, error) {
-    yourConfig := &Config{}
-    if err := parseConfig(config, yourConfig); err != nil {
-        return nil, err
-    }
-    
-    client := NewClient(yourConfig)
-    yourResources, err := client.GetResources(ctx)
-    if err != nil {
-        return nil, err
-    }
-    
-    // Convert to WeKnora Resource format
-    resources := make([]types.Resource, len(yourResources))
-    for i, yr := range yourResources {
-        resources[i] = types.Resource{
-            ExternalID: yr.ID,
-            Name:       yr.Name,
-            Type:       yr.Type,
-            URL:        yr.URL,
-            ModifiedAt: yr.ModifiedAt,
-        }
-    }
-    
-    return resources, nil
-}
-
-// FetchAll performs a full sync
-func (c *YourConnector) FetchAll(ctx context.Context, config *types.DataSourceConfig, resourceIDs []string) ([]types.FetchedItem, error) {
-    yourConfig := &Config{}
-    if err := parseConfig(config, yourConfig); err != nil {
-        return nil, err
-    }
-    
-    client := NewClient(yourConfig)
-    
-    var allItems []types.FetchedItem
-    
-    // Fetch all documents from specified resources
-    for _, resourceID := range resourceIDs {
-        // Get documents from this resource (implementation depends on platform)
-        yourItems, err := client.GetDocumentsFromResource(ctx, resourceID)
-        if err != nil {
-            return nil, fmt.Errorf("failed to fetch resource %s: %w", resourceID, err)
-        }
-        
-        // Convert to FetchedItem format
-        for _, yi := range yourItems {
-            item := types.FetchedItem{
-                ExternalID:       yi.ID,
-                Title:            yi.Title,
-                Content:          []byte(yi.Content),
-                ContentType:      "text/markdown",
-                FileName:         fmt.Sprintf("%s.md", yi.Title),
-                URL:              yi.URL,
-                UpdatedAt:        yi.ModifiedAt,
-                SourceResourceID: resourceID,
-                Metadata: map[string]string{
-                    "created_by":     yi.CreatedBy,
-                    "platform":       "yourtype",
-                },
-            }
-            allItems = append(allItems, item)
-        }
-    }
-    
-    return allItems, nil
-}
-
-// FetchIncremental performs an incremental sync
-func (c *YourConnector) FetchIncremental(ctx context.Context, config *types.DataSourceConfig, cursor *types.SyncCursor) ([]types.FetchedItem, *types.SyncCursor, error) {
-    yourConfig := &Config{}
-    if err := parseConfig(config, yourConfig); err != nil {
-        return nil, nil, err
-    }
-    
-    client := NewClient(yourConfig)
-    
-    // Determine start time for incremental fetch
-    var sinceTime time.Time
-    if cursor != nil && !cursor.LastSyncTime.IsZero() {
-        sinceTime = cursor.LastSyncTime
-    } else {
-        sinceTime = time.Now().AddDate(0, 0, -7) // Default: last 7 days
-    }
-    
-    // Fetch changed items
-    yourItems, err := client.GetDocumentsModifiedSince(ctx, sinceTime)
-    if err != nil {
-        return nil, nil, fmt.Errorf("incremental fetch failed: %w", err)
-    }
-    
-    // Convert to FetchedItem format
-    items := make([]types.FetchedItem, len(yourItems))
-    for i, yi := range yourItems {
-        items[i] = types.FetchedItem{
-            ExternalID:  yi.ID,
-            Title:       yi.Title,
-            Content:     []byte(yi.Content),
-            ContentType: "text/markdown",
-            FileName:    fmt.Sprintf("%s.md", yi.Title),
-            URL:         yi.URL,
-            UpdatedAt:   yi.ModifiedAt,
-            Metadata: map[string]string{
-                "created_by": yi.CreatedBy,
-                "platform":   "yourtype",
-            },
-        }
-    }
-    
-    // Create new cursor for next sync
-    nextCursor := &types.SyncCursor{
-        LastSyncTime: time.Now(),
-        ConnectorCursor: map[string]interface{}{
-            "last_modified": time.Now(),
-        },
-    }
-    
-    return items, nextCursor, nil
-}
-
-// Helper function to parse config
-func parseConfig(config *types.DataSourceConfig, target interface{}) error {
-    data, err := json.Marshal(config.Credentials)
-    if err != nil {
-        return err
-    }
-    return json.Unmarshal(data, target)
-}
-```
-
-## Step 5: Register in Container
-
-Edit `internal/container/container.go`:
-
-```go
-import (
-    // ... existing imports
-    yourconnector "github.com/Tencent/WeKnora/internal/datasource/connector/yourtype"
-)
-
-func setupContainer() (*dig.Container, error) {
-    container := dig.New()
-    
-    // ... existing registrations ...
-    
-    // Register your connector
-    must(container.Provide(func() *datasource.Connector {
-        var c datasource.Connector = yourconnector.NewConnector()
-        return &c
-    }))
-    
-    // ... rest of setup ...
-}
-```
-
-Better yet, register through the registry in the connector setup:
-
-```go
-// In the service initialization section
-connectorRegistry := datasource.NewConnectorRegistry()
-connectorRegistry.Register(yourconnector.NewConnector())
-connectorRegistry.Register(feishuconnector.NewConnector())
-// ... etc
-
-container.Provide(func() *datasource.ConnectorRegistry {
-    return connectorRegistry
-})
-```
-
-## Step 6: Add Connector Type Constant
-
-Edit `internal/types/datasource.go`:
-
-```go
-const (
-    // ... existing types ...
-    ConnectorTypeYourType = "yourtype"
-)
-```
-
-## Step 7: Add Metadata
-
-Edit `internal/datasource/connector.go`:
-
-```go
-var ConnectorMetadataRegistry = map[string]ConnectorMetadata{
-    // ... existing entries ...
-    types.ConnectorTypeYourType: {
-        Type:         types.ConnectorTypeYourType,
-        Name:         "Your Platform Name",
-        Description:  "Sync documents from Your Platform",
-        Priority:     X,  // Lower number = higher priority in UI
-        AuthType:     "oauth2",  // or "api_key", "token", "password"
-        Capabilities: []string{"incremental", "webhook", "deletion_sync"},
-    },
-}
-```
-
-## Step 8: Test Your Connector
-
-```go
-// Example test
-func TestYourConnectorValidate(t *testing.T) {
-    connector := NewConnector()
-    
-    config := &types.DataSourceConfig{
-        Type: types.ConnectorTypeYourType,
-        Credentials: map[string]interface{}{
-            "api_token": "test_token",
-        },
-    }
-    
-    err := connector.Validate(context.Background(), config)
-    // assert no error
-}
-
-func TestYourConnectorFetchAll(t *testing.T) {
-    connector := NewConnector()
-    config := &types.DataSourceConfig{
-        Type: types.ConnectorTypeYourType,
-        Credentials: map[string]interface{}{
-            "api_token": "test_token",
-        },
-        ResourceIDs: []string{"resource_1"},
-    }
-    
-    items, err := connector.FetchAll(context.Background(), config, []string{"resource_1"})
-    // assert results
-}
-```
-
-## Checklist
-
-- [ ] Created `internal/datasource/connector/yourtype/` package
-- [ ] Implemented `types.go` with platform data structures
-- [ ] Implemented `client.go` with API wrapper
-- [ ] Implemented `connector.go` with Connector interface
-- [ ] Added connector type constant
-- [ ] Registered in container
-- [ ] Added metadata entry
-- [ ] Added unit tests
-- [ ] Tested manually with real API
-- [ ] Documented any special requirements
-
-## Common Patterns
-
-### OAuth Flow
-If using OAuth, store tokens in config:
-```go
-type Config struct {
-    AccessToken  string
-    RefreshToken string
-    ExpiresAt    time.Time
-}
-
-// Refresh tokens when expired
-func (c *Client) ensureValidToken(ctx context.Context) error {
-    if time.Now().After(c.config.ExpiresAt) {
-        return c.refreshToken(ctx)
-    }
-    return nil
-}
-```
-
-### Pagination
-For platforms with pagination:
-```go
-func (c *Client) GetDocumentsPage(ctx context.Context, pageToken string) (*Page, error) {
-    // Returns {Items, NextPageToken}
-}
-```
-
-### Incremental Sync
-For timestamp-based incremental sync:
-```go
-func (c *Client) GetModifiedSince(ctx context.Context, since time.Time) ([]Item, error) {
-    // Uses API parameter like &modified_after=2026-03-26T10:00:00Z
-}
-```
-
-### Deletion Tracking
-For platforms that report deletions:
-```go
-type Item struct {
-    IsDeleted bool // Set when item is deleted
-}
-```
-
-## Testing with Real API
-
-1. Set up test credentials
-2. Create small test resource (e.g., single document)
-3. Test each method:
-   ```go
-   connector := NewConnector()
-   config := &types.DataSourceConfig{...}
-   
-   // Test Validate
-   err := connector.Validate(ctx, config)
-   
-   // Test ListResources
-   resources, err := connector.ListResources(ctx, config)
-   
-   // Test FetchAll
-   items, err := connector.FetchAll(ctx, config, []string{resources[0].ExternalID})
-   
-   // Test FetchIncremental
-   items, cursor, err := connector.FetchIncremental(ctx, config, nil)
-   ```
-
----
-
-## Example: Feishu Connector Reference
-
-The Feishu connector would be a good first implementation since:
-1. Feishu API is well-documented
-2. WeKnora already has `internal/im/feishu/` for reference
-3. Popular in China (key market)
-4. Has webhook support for real-time sync
-
-Structure:
-```
-internal/datasource/connector/feishu/
-├── client.go       (Feishu API client)
-├── connector.go    (Implements Connector)
-└── types.go        (Feishu types)
-```
-
-Key files to reference:
-- `internal/im/feishu/adapter.go` - Feishu API patterns
-- `internal/im/feishu/longconn.go` - Connection handling
-
-This will be a good model for other connectors.
+- [ ] Test initial discovery, nested selection, credential replacement and clearing, revoked access, and isolation between workspaces.
+- [ ] Verify an initial import, an unchanged rerun, a changed item, a rename, a failed file followed by retry, and cancellation after a persisted checkpoint.
+- [ ] Test full and incremental scans with deletion both enabled and disabled. Confirm an incomplete scan retains prior documents.
+- [ ] Check sync log status and counts, retained versions, the resulting documents or published snapshot, and that no secret values reach responses or logs.
+- [ ] Exercise the editor with a saved selection and the provider unavailable. Record which tests ran, which used fixtures and whether a separate live-provider check was authorized and completed.
