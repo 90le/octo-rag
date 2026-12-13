@@ -45,11 +45,11 @@ type resolveResult struct {
 
 const resolveLong = `Resolve a pending tool approval raised during an agent run.
 
-When a server-side agent run (weknora session ask) needs to call a tool
+When a server-side agent run (octo session ask) needs to call a tool
 that requires approval, the stream emits a tool-approval event carrying a
 pending id and the run blocks. This command unblocks it: approve (default)
 lets the tool call execute, --reject cancels it. After resolving, resume
-the answer with weknora session resume.
+the answer with octo session resume.
 
 --modified-args replaces the tool call arguments on approve (JSON object).
 It conflicts with --reject (rejected calls never execute).
@@ -76,9 +76,9 @@ func newCmdResolve(f *cmdutil.Factory) *cobra.Command {
 		Use:   "resolve <pending-id>",
 		Short: "Approve or reject a pending tool call (high-risk write)",
 		Long:  resolveLong,
-		Example: `  weknora session tool-approval resolve pend_abc -y                  # approve
-  weknora session tool-approval resolve pend_abc --reject --reason "wrong target" -y
-  weknora session tool-approval resolve pend_abc -y --format json`,
+		Example: `  octo session tool-approval resolve pend_abc -y                  # approve
+  octo session tool-approval resolve pend_abc --reject --reason "wrong target" -y
+  octo session tool-approval resolve pend_abc -y --format json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -125,8 +125,8 @@ func newCmdResolve(f *cmdutil.Factory) *cobra.Command {
 		UsedFor:       "approve or reject a pending tool call from an agent run; then resume with session resume",
 		RequiredFlags: []string{"<pending-id> (positional)"},
 		Examples: []string{
-			"weknora session tool-approval resolve pend_abc -y",
-			"weknora session tool-approval resolve pend_abc --reject -y",
+			"octo session tool-approval resolve pend_abc -y",
+			"octo session tool-approval resolve pend_abc --reject -y",
 		},
 		Output: "envelope.data is {pending_id, decision (approve|reject), resolved:true}",
 		Warnings: []string{
@@ -202,7 +202,7 @@ func runResolve(ctx context.Context, opts *ResolveOptions, fopts *cmdutil.Format
 	// The retry argv is the exact argv that would proceed (AGENTS.md exit-10
 	// contract): the decision-relevant flags belong in it, or the envelope
 	// advertises an approval of the original arguments.
-	retryCmd := append([]string{"weknora", "session", "tool-approval", "resolve", opts.PendingID}, retryArgOf(opts.Reject)...)
+	retryCmd := append([]string{"octo", "session", "tool-approval", "resolve", opts.PendingID}, retryArgOf(opts.Reject)...)
 	if opts.ModifiedArgs != "" {
 		retryCmd = append(retryCmd, "--modified-args", opts.ModifiedArgs)
 	}

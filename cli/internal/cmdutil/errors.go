@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/output"
 	sdk "github.com/Tencent/WeKnora/client"
 )
@@ -99,7 +100,7 @@ const (
 	// carries a stable code; distinct from input.* because the user supplied
 	// valid args and simply chose not to proceed.
 	CodeUserAborted ErrorCode = "local.user_aborted"
-	// CodeUploadFileNotFound marks a `weknora doc upload` invocation pointing at
+	// CodeUploadFileNotFound marks a `octo doc upload` invocation pointing at
 	// a path that does not exist. Distinct from CodeLocalFileIO (permission /
 	// disk-fault) so the hint can name the actual culprit.
 	CodeUploadFileNotFound ErrorCode = "local.upload_file_not_found"
@@ -159,6 +160,11 @@ func (e *Error) WithHint(hint string) *Error {
 // exec it directly instead of regex-extracting argv from the prose Hint.
 // Empty for codes without a canonical retry command.
 func (e *Error) WithRetryArgv(argv []string) *Error {
+	// Keep positional identifiers and flags byte-for-byte intact. Only an
+	// Octo command prefix is rewritten, never a caller-supplied argument.
+	if len(argv) > 0 && argv[0] == identity.Primary && identity.Command() != identity.Primary {
+		argv = append([]string{identity.Command()}, argv[1:]...)
+	}
 	e.RetryArgv = argv
 	return e
 }
@@ -351,7 +357,7 @@ func matchPrefix(err error, prefix string) bool {
 	return strings.HasPrefix(string(e.Code), prefix)
 }
 
-// serverNotFoundRE matches the WeKnora server's structured error-envelope body
+// serverNotFoundRE matches the Octo server's structured error-envelope body
 // for the typed "not found" code (1003 = ErrNotFound). Server's 1007 is the
 // generic ErrInternalServer bucket — including it would mis-classify every
 // validation / DB failure (e.g. SQLSTATE 22001 "value too long") as

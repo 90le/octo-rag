@@ -32,7 +32,7 @@ type deleteResult struct {
 	Deleted bool   `json:"deleted"`
 }
 
-// NewCmdDelete builds `weknora kb delete`. The global -y/--yes persistent
+// NewCmdDelete builds `octo kb delete`. The global -y/--yes persistent
 // flag is the single skip-prompt switch for the destructive-write
 // confirmation pattern.
 func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
@@ -49,9 +49,9 @@ AI agents: This is a high-risk write. Without -y/--yes the CLI exits 10
 and writes input.confirmation_required to stderr. NEVER auto-pass -y
 without the user's explicit go-ahead — the exit-10 protocol exists
 exactly to guard against unintended deletes.`,
-		Example: `  weknora kb delete kb_abc                      # interactive confirm
-  weknora kb delete kb_abc -y                   # no prompt
-  weknora kb delete kb_abc -y --format json     # bare {id, deleted:true} JSON`,
+		Example: `  octo kb delete kb_abc                      # interactive confirm
+  octo kb delete kb_abc -y                   # no prompt
+  octo kb delete kb_abc -y --format json     # bare {id, deleted:true} JSON`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -83,8 +83,8 @@ exactly to guard against unintended deletes.`,
 		RequiredFlags: []string{"<kb-id> (positional)"},
 		Output:        "envelope.data is {id, deleted:true}",
 		Examples: []string{
-			"weknora kb delete kb_abc -y",
-			"weknora kb delete kb_abc -y --format json",
+			"octo kb delete kb_abc -y",
+			"octo kb delete kb_abc -y --format json",
 		},
 		Warnings: []string{
 			"Requires explicit user approval (exit 10 / input.confirmation_required); never auto-add -y.",
@@ -95,7 +95,7 @@ exactly to guard against unintended deletes.`,
 }
 
 func runDelete(ctx context.Context, opts *DeleteOptions, fopts *cmdutil.FormatOptions, svc DeleteService, p prompt.Prompter, id string) error {
-	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "knowledge base", id, "kb.delete", []string{"weknora", "kb", "delete", id, "-y"}); err != nil {
+	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "knowledge base", id, "kb.delete", []string{"octo", "kb", "delete", id, "-y"}); err != nil {
 		return err
 	}
 

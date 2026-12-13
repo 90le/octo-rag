@@ -3,12 +3,12 @@ package auth
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	sdk "github.com/Tencent/WeKnora/client"
 )
@@ -42,7 +42,7 @@ type statusResult struct {
 	TenantName          string `json:"tenant_name,omitempty"`
 }
 
-// NewCmdStatus builds the `weknora auth status` command.
+// NewCmdStatus builds the `octo auth status` command.
 func NewCmdStatus(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -51,7 +51,7 @@ func NewCmdStatus(f *cmdutil.Factory) *cobra.Command {
 and tenant the server resolves the credential to.
 
 Exits with auth.unauthenticated when the token is invalid or missing - run
-` + "`weknora auth login`" + ` (or ` + "`auth refresh`" + ` for JWT profiles) to recover.
+` + "`octo auth login`" + ` (or ` + "`auth refresh`" + ` for JWT profiles) to recover.
 For JWT profiles the SDK transparently refreshes on 401, so this command
 usually only surfaces a hard auth failure.`,
 		Args: cobra.NoArgs,
@@ -71,7 +71,7 @@ usually only surfaces a hard auth failure.`,
 	cmdutil.AddFormatFlag(cmd, authStatusFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "show the active profile, the authenticated principal, and token state",
-		Examples: []string{"weknora auth status", "weknora auth status --jq .data.tenant_id"},
+		Examples: []string{"octo auth status", "octo auth status --jq .data.tenant_id"},
 		Output:   "envelope.data is {profile, host, auth_source, user_id, username, email, tenant_id, tenant_name, ...}; auth_source is 'profile + keyring' or a stateless env credential; exit 3 if unauthenticated",
 	})
 	return cmd
@@ -79,7 +79,7 @@ usually only surfaces a hard auth failure.`,
 
 func runStatus(ctx context.Context, fopts *cmdutil.FormatOptions, f *cmdutil.Factory, svc StatusService) error {
 	if svc == nil {
-		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated, "no SDK client available; run `weknora auth login`")
+		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated, identity.Text("no SDK client available; run `octo auth login`"))
 	}
 	resp, err := svc.GetCurrentUser(ctx)
 	if err != nil {
@@ -94,8 +94,8 @@ func runStatus(ctx context.Context, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 	}
 
 	// Effective host + auth source. Stateless env credentials
-	// (WEKNORA_TOKEN/WEKNORA_API_KEY) override the profile + keyring for the
-	// client, so report the host they authenticate against (WEKNORA_HOST) and
+	// (OCTO_RAG_TOKEN/OCTO_RAG_API_KEY) override the profile + keyring for the
+	// client, so report the host they authenticate against (OCTO_RAG_HOST) and
 	// that they are in effect — not the bypassed config profile's host.
 	host := ""
 	if c, ok := cfg.Profiles[cfg.CurrentProfile]; ok {
@@ -104,7 +104,7 @@ func runStatus(ctx context.Context, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 	authSource := "profile + keyring"
 	if active, kind := cmdutil.EnvCredential(); active {
 		authSource = kind + " env (stateless)"
-		if h := strings.TrimSpace(os.Getenv("WEKNORA_HOST")); h != "" {
+		if h := strings.TrimSpace(identity.Env("HOST")); h != "" {
 			host = h
 		}
 	}

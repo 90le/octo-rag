@@ -111,7 +111,21 @@ class Rule:
         self.value = value
 
 
+def cli_rules():
+    """Keep CLI names and agent entry points aligned with the shared command tree."""
+    yield Rule("identity", "业问 CLI 与兼容命令", "cli/internal/identity/identity.go", "contains",
+               ['Primary = "octo"', 'Alternate = "octo-rag"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
+    yield Rule("identity", "业问 CLI 命令入口", "cli/cmd/root.go", "contains",
+               ["identity.Command()", "业问 Octo CLI", "octo kb list"])
+    yield Rule("identity", "业问 CLI 构建产物", "cli/Makefile", "contains",
+               ["octo$(GOEXE)", "octo-rag$(GOEXE)", "weknora$(GOEXE)"])
+    for name in ("octo-shared", "octo-rag-search"):
+        yield Rule("identity", f"CLI 技能 {name}", f"cli/skills/{name}/SKILL.md",
+                   "contains", [f"name: {name}", "`octo`"])
+
+
 def rules():
+    yield from cli_rules()
     yield Rule(
         "fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains",
         ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'],

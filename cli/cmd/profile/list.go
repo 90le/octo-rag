@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/config"
 	"github.com/Tencent/WeKnora/cli/internal/format"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	"github.com/Tencent/WeKnora/cli/internal/output"
 )
@@ -29,7 +30,7 @@ type listEntry struct {
 	Current bool   `json:"current"`
 }
 
-// NewCmdList builds `weknora profile list`. Per-host enumeration with an
+// NewCmdList builds `octo profile list`. Per-host enumeration with an
 // active marker. Reads only config.yaml - no network, no keyring touch.
 func NewCmdList(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
@@ -40,7 +41,7 @@ active profile (used by subsequent commands when --profile is unset) is
 marked with a leading "*". No network requests are issued.
 
 The credential mode (api-key vs password) is intentionally not shown here -
-run "weknora auth list" for that. "profile list" is the catalog of *where*
+run "octo auth list" for that. "profile list" is the catalog of *where*
 the CLI can talk to; "auth list" is the catalog of *how*.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -55,7 +56,7 @@ the CLI can talk to; "auth list" is the catalog of *how*.`,
 	cmdutil.AddFormatFlag(cmd, profileListFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "list configured connection profiles (name, host, which is active)",
-		Examples: []string{"weknora profile list", "weknora profile list --jq '.data[].name'"},
+		Examples: []string{"octo profile list", "octo profile list --jq '.data[].name'"},
 		Output:   "envelope.data is an array of {name, host, user, current}",
 	})
 	return cmd
@@ -82,7 +83,7 @@ func runList(fopts *cmdutil.FormatOptions) error {
 		return fopts.Emit(iostreams.IO.Out, entries, meta)
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(iostreams.IO.Out, "No profiles configured. Run `weknora auth login` (or `weknora profile add`) to create one.")
+		fmt.Fprintln(iostreams.IO.Out, identity.Text("No profiles configured. Run `octo auth login` (or `octo profile add`) to create one."))
 		return nil
 	}
 	tw := tabwriter.NewWriter(iostreams.IO.Out, 0, 0, 2, ' ', 0)

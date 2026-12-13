@@ -6,12 +6,12 @@ for you to reason over; it does NOT synthesize an answer (use `chat` for that).
 ## Command & flags
 
 ```
-weknora search chunks "<query>" --kb <name-or-id> [flags]
+octo search chunks "<query>" --kb <name-or-id> [flags]
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--kb` | (required) | KB name or UUID |
+| `--kb` | `OCTO_RAG_KB_ID` or project link | KB name or UUID |
 | `--limit`, `-L` | 8 | max chunks returned (1..1000); 8 is tuned for an LLM context window |
 | `--vector-threshold` | 0 (off) | min vector similarity, per-channel pre-fusion |
 | `--keyword-threshold` | 0 (off) | min keyword score, per-channel pre-fusion |
@@ -36,7 +36,7 @@ then the CLI trims).
 - `score` is the fused rank; `match_type` indicates which channel(s) hit.
 - `knowledge_id` / `knowledge_title` attribute the chunk to its source document.
 - Project just what you need with `--jq`, e.g.
-  `weknora search chunks "q" --kb eng --jq '.data[] | {score,content}'`.
+  `octo search chunks "q" --kb eng --jq '.data[] | {score,content}'`.
 
 ## When to use vs alternatives
 

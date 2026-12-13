@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/config"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	"github.com/Tencent/WeKnora/cli/internal/prompt"
 	"github.com/Tencent/WeKnora/cli/internal/secrets"
@@ -30,7 +31,7 @@ type removeResult struct {
 	WasCurrent bool   `json:"was_current"`
 }
 
-// NewCmdRemove builds `weknora profile remove`. Drops the entry from
+// NewCmdRemove builds `octo profile remove`. Drops the entry from
 // config.yaml and best-effort clears keyring references. Removing a
 // non-current profile is low-friction (no prompt). Removing the *current*
 // profile triggers the destructive-write confirmation protocol (exit 10),
@@ -41,15 +42,15 @@ func NewCmdRemove(f *cmdutil.Factory) *cobra.Command {
 		Use:   "remove <name>",
 		Short: "Remove a profile (drops entry, clears keyring refs)",
 		Long: `Deletes the named profile from config.yaml and best-effort clears any
-keyring references it owned (matches ` + "`weknora auth logout`" + `).
+keyring references it owned (matches ` + "`octo auth logout`" + `).
 
 Removing the current profile also clears CurrentProfile - subsequent commands
-will error until you select another with ` + "`weknora profile use <name>`" + ` or pick
+will error until you select another with ` + "`octo profile use <name>`" + ` or pick
 one up via the global ` + "`--profile`" + ` flag. Because that change is observable in
 every later command, removing the current profile requires explicit -y/--yes
 in scripted / --format json invocations (exit code 10; see cli/README.md).`,
-		Example: `  weknora profile remove staging              # remove non-current → no prompt
-  weknora profile remove production -y        # remove current → confirm`,
+		Example: `  octo profile remove staging              # remove non-current → no prompt
+  octo profile remove production -y        # remove current → confirm`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -92,8 +93,8 @@ in scripted / --format json invocations (exit code 10; see cli/README.md).`,
 		RequiredFlags: []string{"<name> (positional)"},
 		Output:        "envelope.data is {name, removed:true, was_current}",
 		Examples: []string{
-			"weknora profile remove staging",
-			"weknora profile remove production -y",
+			"octo profile remove staging",
+			"octo profile remove production -y",
 		},
 		Warnings: []string{
 			"Requires explicit user approval (exit 10 / input.confirmation_required); never auto-add -y.",
@@ -118,7 +119,7 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 	// Confirmation only fires for removing the current profile - non-current
 	// remove uses the same low-friction policy as `auth logout`.
 	if wasCurrent {
-		if err := cmdutil.ConfirmDestructive(p, opts.Yes, jsonOut, "remove", "current profile", name, "profile.remove", []string{"weknora", "profile", "remove", name, "-y"}); err != nil {
+		if err := cmdutil.ConfirmDestructive(p, opts.Yes, jsonOut, "remove", "current profile", name, "profile.remove", []string{"octo", "profile", "remove", name, "-y"}); err != nil {
 			return err
 		}
 	}
@@ -139,7 +140,7 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 		return fopts.Emit(iostreams.IO.Out, result, nil)
 	}
 	if wasCurrent {
-		fmt.Fprintf(iostreams.IO.Out, "✓ Removed profile %s (current profile cleared - run `weknora profile use <name>` to pick another)\n", name)
+		fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Removed profile %s (current profile cleared - run `octo profile use <name>` to pick another)\n"), name)
 	} else {
 		fmt.Fprintf(iostreams.IO.Out, "✓ Removed profile %s\n", name)
 	}

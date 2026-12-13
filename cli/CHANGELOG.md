@@ -1,11 +1,11 @@
-# Changelog — `weknora` CLI
+# Changelog — `octo` CLI
 
-All notable changes to the `weknora` CLI (the binary under `cli/` in this
+All notable changes to the `octo` CLI (the binary under `cli/` in this
 repository) will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and the CLI follows [Semantic Versioning](https://semver.org/) independently
-of the WeKnora server / frontend release cadence.
+of the Octo server / frontend release cadence.
 
 CLI history before v0.3 is recorded in the project root
 [CHANGELOG.md](../CHANGELOG.md) under the release that introduced the CLI.
@@ -39,13 +39,16 @@ CLI history before v0.3 is recorded in the project root
   embedding model is bound); `kb create` hints the fix when it is false.
 - `model create` / `model update` / `model delete` (`update` rotates key /
   base-url in place, preserving the id).
-- Stateless env-credential auth: `WEKNORA_API_KEY` / `WEKNORA_TOKEN` +
-  `WEKNORA_HOST`, a zero-disk path for headless / agent use. `auth logout` now
+- Stateless env-credential auth: `OCTO_RAG_API_KEY` / `OCTO_RAG_TOKEN` +
+  `OCTO_RAG_HOST`, a zero-disk path for headless / agent use. `auth logout` now
   keeps the profile registered (use `profile remove` to delete it entirely).
 - `meta.total_count` on paginated list / search output (full result size before
   client-side `--limit` truncation).
 
 ### Changed
+- `octo` is the main command. Use `octo-rag` alongside an existing `octo`
+  executable. `weknora`, legacy skills, `WEKNORA_*` settings and existing
+  profiles remain compatible. Keep connection variables in one namespace.
 - JSON, text, and MCP now share one event projector and filtering policy.
 - Projected references contain lookup indexes only; fetch full
   passages with `chunk view <chunk_id>` or `chunk view <parent_chunk_id>`.
@@ -53,6 +56,8 @@ CLI history before v0.3 is recorded in the project root
   reference payloads.
 
 ### Fixed
+- Directory links reject a conflicting profile or stateless host. Select
+  the matching profile or use `--kb` for an explicit target.
 - Interrupted document downloads preserve existing files. A premature response close reports a network error.
 - Streaming SDK calls are no longer cut off by the client's default 30-second
   timeout (explicit `WithTimeout` values remain honored), and SSE data lines

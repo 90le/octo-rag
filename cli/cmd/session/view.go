@@ -46,7 +46,7 @@ type ViewService interface {
 	LoadMessages(ctx context.Context, sessionID string, limit int, beforeTime *time.Time, opts ...sdk.ResourceURLOptions) ([]sdk.Message, error)
 }
 
-// NewCmdView builds `weknora session view <id>`. Renders session metadata
+// NewCmdView builds `octo session view <id>`. Renders session metadata
 // only by default. With `--full`, also loads the chat history via
 // `LoadMessages` and renders messages (or projects them into the JSON
 // payload under `messages`).
@@ -88,7 +88,7 @@ Pass --full to also load the chat history (LoadMessages SDK call). Use
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "fetch one chat session by id; --full also loads its message history",
 		RequiredFlags: []string{"<session-id> (positional)"},
-		Examples:      []string{"weknora session view sess_abc", "weknora session view sess_abc --full --limit 50"},
+		Examples:      []string{"octo session view sess_abc", "octo session view sess_abc --full --limit 50"},
 		Output:        "envelope.data is the session object; with --full it also carries the loaded messages",
 	})
 	return cmd
