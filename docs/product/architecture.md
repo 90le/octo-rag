@@ -214,6 +214,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 
 - **会话与角色隔离**：群、子区、私聊身份与会话范围独立；子区继承仅继承查询权；主群“汇总子区问题”使用独立问题读取范围，不扩大知识检索或子区写权限。「本区成员可提问」按 Bot 和区域独立配置；普通 Bot 须在提问白名单中；群主/管理员维护还须具备当前区域知识维护授权，缺少可验证 `bot_admin` 时不猜测管理员身份。
 - **7 项知识业务工具**：`octo_configuration`、`octo_contacts`、`octo_knowledge_documents`、`octo_issues`、`octo_knowledge_preview`、`octo_knowledge_confirm`、`octo_report` 共用 `internal/octobusiness/` 业务服务与 `internal/octointegration/` 鉴权，参数不得自报身份或发送目标。
+- **渠道会话** 来源按工作区批量查询。普通详情由 `GetSession` 独立核验，渠道绑定只授权受限历史投影。额外的继续会话判断复用只查询授权关系的接口。生成投影时不改写服务返回对象，实际回传时重新核验权限和 Bot 状态。
 - **消息与附件可靠性**：入站先落 `octo_message_inbox` 再入队；报告走独立查询与内存文件投递，上传通过 Octo 官方预签名 GET → 存储 PUT → 原生消息流程（不带 Bot Token/Cookie、不跟重定向），上传前后复核权限。
 - **新空间配额** `tenantService.CreateTenant` 统一填充默认配额，手动创建与注册入口共用同一规则。平台管理员批量更新现有空间时复用相同的配额解析逻辑。
 - **配置与目录**：业务配置在原生 Vue/TDesign 页面完成；旧 `DATASOURCE_LOCAL_ROOTS` 只一次性导入数据库，运行不双读；禁用目录仅阻止后续同步与读取，不删除源目录或已入库 RAG 副本。
