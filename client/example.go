@@ -41,6 +41,10 @@ func ExampleUsage() {
 		fmt.Printf("Failed to create knowledge base: %v\n", err)
 		return
 	}
+	if createdKB == nil || createdKB.ID == "" {
+		fmt.Println("Missing knowledge base ID; stopping example")
+		return
+	}
 	fmt.Printf("Knowledge base created successfully: ID=%s, Name=%s\n", createdKB.ID, createdKB.Name)
 
 	// 2. Upload knowledge file
@@ -109,6 +113,10 @@ func ExampleUsage() {
 		fmt.Printf("Failed to create session: %v\n", err)
 		return
 	}
+	if session == nil || session.ID == "" {
+		fmt.Println("Missing session ID; stopping example")
+		return
+	}
 	fmt.Printf("Session created successfully: ID=%s\n", session.ID)
 
 	// 5. Perform knowledge Q&A (using streaming API)
@@ -141,7 +149,9 @@ func ExampleUsage() {
 		if len(references) > 0 {
 			fmt.Println("References:")
 			for i, ref := range references {
-				fmt.Printf("%d. %s\n", i+1, ref.Content[:min(50, len(ref.Content))]+"...")
+				if ref != nil {
+					fmt.Printf("%d. %.50s\n", i+1, ref.Content)
+				}
 			}
 		}
 	}
@@ -172,7 +182,7 @@ func ExampleUsage() {
 	} else {
 		fmt.Printf("Retrieved %d recent messages:\n", len(messages))
 		for i, msg := range messages {
-			fmt.Printf("%d. Role: %s, Content: %s\n", i+1, msg.Role, msg.Content[:min(30, len(msg.Content))]+"...")
+			fmt.Printf("%d. Role: %s, Content: %.30s\n", i+1, msg.Role, msg.Content)
 		}
 	}
 
@@ -207,12 +217,10 @@ func ExampleUsage() {
 
 	// 9. Clean up resources (optional, in actual use, keep or delete as needed)
 	fmt.Println("\n9. Cleaning up resources...")
-	if session != nil {
-		if err := apiClient.DeleteSession(context.Background(), session.ID); err != nil {
-			fmt.Printf("Failed to delete session: %v\n", err)
-		} else {
-			fmt.Println("Session deleted")
-		}
+	if err := apiClient.DeleteSession(context.Background(), session.ID); err != nil {
+		fmt.Printf("Failed to delete session: %v\n", err)
+	} else {
+		fmt.Println("Session deleted")
 	}
 
 	// Remove only the document created here.
@@ -224,21 +232,11 @@ func ExampleUsage() {
 		}
 	}
 
-	if createdKB != nil {
-		if err := apiClient.DeleteKnowledgeBase(context.Background(), createdKB.ID); err != nil {
-			fmt.Printf("Failed to delete knowledge base: %v\n", err)
-		} else {
-			fmt.Println("Knowledge base deleted")
-		}
+	if err := apiClient.DeleteKnowledgeBase(context.Background(), createdKB.ID); err != nil {
+		fmt.Printf("Failed to delete knowledge base: %v\n", err)
+	} else {
+		fmt.Println("Knowledge base deleted")
 	}
 
 	fmt.Println("\nExample completed")
-}
-
-// min returns the smaller of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
