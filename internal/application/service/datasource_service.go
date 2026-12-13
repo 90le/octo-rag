@@ -904,9 +904,6 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		TenantID: ds.TenantID, KnowledgeBaseID: ds.KnowledgeBaseID, DataSourceID: ds.ID,
 		ApprovedDeletionDigest: payload.ApprovedDeletionDigest,
 	}
-	// Surface the KB's multimodal/VLM state to the connector so it only extracts
-	// embedded images for OCR when the KB can actually ingest them (never persisted).
-	config.MultimodalEnabled = kb.IsMultimodalEnabled()
 	guard := &syncAccessGuard{svc: s, ds: ds, config: config, allowPaused: wasPaused && payload.Trigger == "manual"}
 	if ds.Type == types.ConnectorTypeGitHub && githubConnector.SharedGitCacheEnabled() {
 		credentialScope, scopeErr := githubDocumentCredentialScope(ds, config)
