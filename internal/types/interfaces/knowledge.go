@@ -347,6 +347,11 @@ type KnowledgeRepository interface {
 	CompleteProcessingWithoutSubtasks(ctx context.Context, id string) (bool, error)
 	// CountKnowledgeByKnowledgeBaseID counts the number of knowledge items in a knowledge base.
 	CountKnowledgeByKnowledgeBaseID(ctx context.Context, tenantID uint64, kbID string) (int64, error)
+	// CountAllKnowledgeByKnowledgeBaseID includes entries still marked deleting.
+	// Use for cleanup/model-change gates, not document-list display counts.
+	CountAllKnowledgeByKnowledgeBaseID(ctx context.Context, tenantID uint64, kbID string) (int64, error)
+	// ListKnowledgeIDsForCleanup returns a page of IDs, including entries still marked deleting.
+	ListKnowledgeIDsForCleanup(ctx context.Context, tenantID uint64, kbID, afterID string, limit int) ([]string, error)
 	// CountKnowledgeByStatus counts the number of knowledge items with the specified parse status.
 	CountKnowledgeByStatus(ctx context.Context, tenantID uint64, kbID string, parseStatuses []string) (int64, error)
 	// SearchKnowledge searches knowledge items by keyword across the tenant.

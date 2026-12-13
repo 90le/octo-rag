@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -416,9 +417,62 @@ type SearchMessagesRequest struct {
 	SessionIDs []string `json:"session_ids"`
 }
 
+// ClearChatHistoryIndexRequest binds a confirmation to the displayed
+// workspace and index. These values cannot grant access or choose a target.
+type ClearChatHistoryIndexRequest struct {
+	ExpectedTenantID        uint64 `json:"expected_tenant_id" binding:"required"`
+	ExpectedKnowledgeBaseID string `json:"expected_knowledge_base_id" binding:"required"`
+}
+
+// ClearChatHistoryIndex godoc
+// @Summary      清空当前空间的历史消息索引
+// @Description  暂停当前空间所有成员的消息索引，清空索引知识、分块和向量，保留原始会话和消息。此操作不可撤销。清理中断时请刷新统计后重新确认。
+// @Tags         消息
+// @Accept       json
+// @Produce      json
+// @Param        request  body  handler.ClearChatHistoryIndexRequest  true  "必须同时确认当前空间 ID 和统计接口返回的消息索引 ID"
+// @Success      200  {object}  handler.DataResponse{data=types.ChatHistoryKBStats}
+// @Failure      400  {object}  errors.AppError  "确认参数不完整或格式错误"
+// @Failure      403  {object}  errors.AppError  "需要空间管理权限"
+// @Failure      409  {object}  errors.AppError  "空间或索引已变更，或清理未完成，请刷新后重试"
+// @Failure      500  {object}  errors.AppError  "清理未完成，查看当前状态后可重试"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /messages/chat-history-index/clear [post]
+func (h *MessageHandler) ClearChatHistoryIndex(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	defer cancel()
+	var req ClearChatHistoryIndexRequest
+	// An incomplete or ambiguous body must never be treated as consent to
+	// delete the active workspace's entire index.
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(&struct{}{}) != io.EOF ||
+		req.ExpectedTenantID == 0 || strings.TrimSpace(req.ExpectedKnowledgeBaseID) == "" {
+		_ = c.Error(errors.NewBadRequestError("Both workspace and chat history index confirmations are required"))
+		return
+	}
+	if tenantID, _ := types.TenantIDFromContext(ctx); tenantID != req.ExpectedTenantID {
+		_ = c.Error(errors.NewConflictError("Workspace changed; refresh before clearing"))
+		return
+	}
+	stats, err := h.MessageService.ClearChatHistoryIndex(ctx, req.ExpectedKnowledgeBaseID)
+	if err != nil {
+		if appErr, ok := errors.IsAppError(err); ok {
+			_ = c.Error(appErr)
+		} else {
+			logger.ErrorWithFields(ctx, err, nil)
+			_ = c.Error(errors.NewInternalServerError(
+				"Failed to clear chat history index; check its current state before retrying"))
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": stats})
+}
+
 // GetChatHistoryKBStats godoc
 // @Summary      获取聊天历史知识库统计
-// @Description  获取聊天历史知识库的统计信息（已索引消息数、知识库大小等）
+// @Description  获取当前空间的消息索引配置和保留条目数，包含已暂停或尚未清理完的索引。
 // @Tags         消息
 // @Accept       json
 // @Produce      json
@@ -436,7 +490,7 @@ func (h *MessageHandler) GetChatHistoryKBStats(c *gin.Context) {
 	stats, err := h.MessageService.GetChatHistoryKBStats(ctx)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError(err.Error()))
+		_ = c.Error(errors.NewInternalServerError("Failed to load chat history statistics"))
 		return
 	}
 

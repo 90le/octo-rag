@@ -50,13 +50,24 @@ export function getTenantChatHistoryConfig() {
 }
 
 // Update tenant chat history config via KV API
-export function updateTenantChatHistoryConfig(config: ChatHistoryConfig) {
+export function updateTenantChatHistoryConfig(config: ChatHistoryConfig & { expected_tenant_id?: number }) {
   return put('/api/v1/tenants/kv/chat-history-config', config)
 }
 
 // Get chat history KB statistics
 export function getChatHistoryKBStats() {
   return get('/api/v1/messages/chat-history-stats')
+}
+
+// Cleanup is synchronous: do not report success while a background deletion is
+// still pending. Large indexes can exceed the normal JSON-request timeout.
+export function clearChatHistoryIndex(confirmation: {
+  expected_tenant_id: number
+  expected_knowledge_base_id: string
+}) {
+  return post<{ success: boolean; data: ChatHistoryKBStats }>(
+    '/api/v1/messages/chat-history-index/clear', confirmation, { timeout: 300000 },
+  )
 }
 
 // Search messages across all sessions (keyword + vector hybrid search)

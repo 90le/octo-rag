@@ -85,7 +85,7 @@ func TestOctoArtifactIndependentKnowledgeAuthorization(t *testing.T) {
 		_, err = access.ResolveKBFile(ctx, grant, "kb", path, catalog, catalog.(interfaces.KBResourceLookup))
 		require.NoError(t, err)
 	}
-	messages := NewMessageService(repo, repository.NewSessionRepository(db), nil, nil, nil, nil, nil)
+	messages := NewMessageService(repo, repository.NewSessionRepository(db), nil, nil, nil, nil, nil, nil)
 	shares := access.MessageKBShareAuthorizer{KBs: kbs}
 	_, err = access.ResolveMessageFile(ctx, webSession.ID, webMessage.ID, ref, messages, nil, catalog, shares)
 	require.NoError(t, err)
