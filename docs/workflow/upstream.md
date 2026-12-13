@@ -15,25 +15,42 @@ git fetch upstream --tags
 
 ## 2. 评估这一个提交
 
+先看源提交触及的文件。需要判断冲突时，加上 `--preview` 做只读三方预演。多个候选分别对照同一个本地提交，不会依次叠加。
+
 ```bash
-python3 scripts/upstream_touch.py <提交>            # 单个提交
-python3 scripts/upstream_touch.py v0.9.0..v0.9.1     # 一个范围
+python3 scripts/upstream_touch.py <提交>
+python3 scripts/upstream_touch.py --preview --local origin/main <提交1> <提交2>
+python3 scripts/upstream_touch.py --preview --json <起点>..<终点>
+git rev-list --no-merges <起点>..<终点> | python3 scripts/upstream_touch.py --stdin --preview --json
 ```
 
-报告把提交碰到的路径按风险分类：
+- 单个提交以它的唯一父提交为三方基线。`A..B` 只预演从 A 到 B 的净变化。逐项复核长清单时，用 `--stdin` 每行读入一个提交或范围。移植了前置改动后，再对新目标重新预演。
+- `--local` 默认取 `HEAD`。`--baseline` 默认取 `v0.8.3`，只用于对照 Octo 路径变化。工具只读本地已有对象，在临时裸仓库中写入预演结果，不改工作区、暂存区、分支或原仓库对象库。
+- `--json` 保留完整的 `baseline`、`local_tip`、每项的 `sha`、`base`、路径分组 `groups` 和所选预演结果 `preview`。复查时用这些完整提交号替换分支名。文本模式用 `--quiet` 看计数和结论，用 `--all` 展开路径。
+
+| 预演状态 | 如何处理 |
+|---|---|
+| `clean` | 可直接合并，仍需核对依赖、守卫和行为测试 |
+| `unchanged` | 合并后的文件树与目标相同，结合第 6 节复核功能等效性 |
+| `conflict` | 按 `preview.conflicts` 检查实际冲突路径，结合下表处理 |
+| `unknown` | 查阅 `preview.reason`。多父提交须明确指定 `父提交..合并提交`，缺父提交或 Git 不支持显式合并基线时先补齐条件 |
+
+预演全部可合并或文件树不变时退出码为 `0`，有冲突为 `1`，存在无法判定项或输入错误为 `2`。无效引用会直接报错。预演采用 Git 内置合并行为，不运行本机自定义合并驱动。实际移植还需考虑工作区状态和项目配置。
+
+路径分类使用当前脚本配套的身份清单。即使预演没有冲突，也要保护产品身份、迁移编号和 CI 设置。
 
 | 分类 | 含义 | 处理 |
 |---|---|---|
 | `identity` | 产品身份文件 | 冲突时保留 Octo 一侧，不整体采用上游文件 |
 | `migration` | 数据库迁移 | 重新编号，见第 4 节 |
 | `workflow` | CI 配置 | 保留 fork 的守卫条件和工作流 |
-| `fork-owned` | `VERSION`、`CHANGELOG.md` 等描述本仓库的根文件 | 保留 Octo 的版本 |
+| `fork-owned` | `VERSION`、`CHANGELOG.md` 等根文件和 fork 专属配置 | 保留 Octo 的版本 |
 | `octo-modified` | Octo 也改过的上游文件 | 冲突时对照两边的意图，逐段合 |
 | `octo-removed` | Octo 已删除的文件 | 保持删除，除非有明确理由恢复 |
-| `octo-only` | 只在本仓库存在的路径 | 保留 Octo 的 |
-| `untouched` | Octo 没改过 | 可以直接采用上游的 |
+| `octo-only` | Octo 相对基线新增的路径 | 检查上游是否新增了同名或等效实现 |
+| `untouched` | 目标与分类基线相比没有路径变化 | 检查前置提交和实际冲突 |
 
-再看三件事：它依赖不依赖别的前置提交；它带的测试是否一起搬；它解决的问题在 Octo 里是否真的存在。上游的提交解决的是上游的问题，搬过来以后要在 Octo 的行为上重新确认。
+确认 Octo 确实存在对应需求，再一并检查前置提交和上游测试。
 
 ## 3. 搬运
 
