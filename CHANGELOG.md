@@ -4,6 +4,12 @@
 
 自 `1.0.0` 起，本文件只记录 Octo fork 的变化；上游 Tencent/WeKnora 的发布历史已归档到 [docs/history/CHANGELOG-upstream.md](docs/history/CHANGELOG-upstream.md)。
 
+## [未发布]
+
+### 修复
+
+- 扫描 PDF 流式解析时，渲染子进程不再反复加载 gRPC 服务和其他解析器。保留并行渲染、每 16 页释放资源、图片质量和来源定位。升级时需重建解析器镜像并使用默认启动命令。
+
 ## [1.0.1] - 2026-12-12
 
 [正式发布 v1.0.1](https://github.com/90le/octo-weknora/releases/tag/v1.0.1) 的代码基线为 [`66fc065c3`](https://github.com/90le/octo-weknora/commit/66fc065c3a085387c51d2cf58feea76750ea2d76)，由 [#497](https://github.com/90le/octo-weknora/pull/497) 合入。

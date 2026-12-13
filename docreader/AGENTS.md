@@ -15,7 +15,7 @@ uv run --project docreader --python 3.13 python -m unittest discover -s docreade
 启动本地 gRPC 服务后运行 Go 客户端契约测试：
 
 ```bash
-uv run --project docreader --python 3.13 python -m docreader.main &
+uv run --project docreader --python 3.13 python -m docreader &
 go test ./docreader/client ./docreader/proto
 ```
 

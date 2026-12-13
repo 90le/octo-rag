@@ -99,7 +99,7 @@ jobs:
 
       - name: Start DocReader gRPC server
         run: |
-          uv run --project docreader --python ${{ env.PYTHON_VERSION }} python -m docreader.main &
+          uv run --project docreader --python ${{ env.PYTHON_VERSION }} python -m docreader &
           echo $! > /tmp/docreader.pid
           for i in $(seq 1 30); do
             if nc -z 127.0.0.1 50051 2>/dev/null; then

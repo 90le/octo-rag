@@ -197,4 +197,4 @@ EXPOSE 50051
 # entrypoint only enables portable OpenSSL implementations after a SIGILL.
 ENTRYPOINT ["/app/.venv/bin/python", "-m", "docreader.container_entrypoint"]
 # Dependencies are installed from uv.lock at build time; do not mutate them at boot.
-CMD ["/app/.venv/bin/python", "-m", "docreader.main"]
+CMD ["/app/.venv/bin/python", "-m", "docreader"]

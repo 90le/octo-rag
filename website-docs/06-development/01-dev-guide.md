@@ -103,9 +103,9 @@ VITE_DEV_PROXY_TARGET=https://kb.example.com npm run dev
 `dev-start` 默认把 docreader 跑在容器里；如需本地调试 Python 代码：
 
 ```bash
-cd docreader
-uv sync                       # 按 uv.lock 安装依赖（容器内为 uv sync --locked --no-dev）
-uv run -m docreader.main      # 启动 gRPC 服务（与 Dockerfile CMD 一致），监听 DOCREADER_GRPC_PORT（默认 50051）
+# 从仓库根目录启动
+uv sync --project docreader --locked
+uv run --project docreader python -m docreader  # 监听 DOCREADER_GRPC_PORT（默认 50051）
 ```
 
 docreader 的大量调优参数（PDF 渲染 DPI、扫描件判定、SSRF 白名单、gRPC TLS 等）以 `DOCREADER_*` 环境变量注入，完整清单见 `docker-compose.dev.yml` 的 `docreader.environment` 段。
