@@ -12,12 +12,22 @@ export type SiteNavItem = {
   children?: SiteNavChild[];
 };
 
+export const productName = '业问 Octo';
+export const publisher = '秒针';
+export const productDescription = '从团队资料中检索有出处的答案，在群聊和工作台里跟进未解决的问题，按授权使用智能体、自动化任务与 Wiki。';
+export const repositoryUrl = 'https://github.com/90le/octo-weknora';
+export const brandAssets = {
+  light: '/docs/brand/yewen-horizontal.svg',
+  dark: '/docs/brand/yewen-horizontal-dark.svg',
+  favicon: '/docs/brand/yewen-favicon.svg',
+};
+
 export const siteNavigation: SiteNavItem[] = [
   { label: '产品能力', href: '/#capabilities', badge: '' },
-  { label: 'v0.8.3', href: '/#release', badge: 'NEW' },
-  { label: '上游案例', href: '/#adopters', badge: '' },
+  { label: '图文检索', href: '/#release' },
   { label: '生态集成', href: '/#ecosystem', badge: '' },
-  { label: '企业部署', href: '/#enterprise', badge: '' },
+  { label: '企业部署', href: '/#enterprise' },
+  { label: '上游案例', href: '/#adopters' },
   { label: '文档', href: '/docs/', badge: '' },
   {
     label: '模型评测',
@@ -35,7 +45,6 @@ export const siteNavigation: SiteNavItem[] = [
 // Everything else the homepage loads (Next chunks, images) is served from here:
 // Next's assetPrefix points at it and homepage/public mirrors the same path.
 export const homeAssets = '/docs/_home';
-export const repositoryUrl = 'https://github.com/Tencent/WeKnora';
 export const headerIcons: Record<string, string> = {
   sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
   moon: 'M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z',

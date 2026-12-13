@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
+const version = (await readFile(join(process.cwd(), '../VERSION'), 'utf8')).trim();
 const output = join(process.cwd(), 'out');
 const html = await readFile(join(output, 'index.html'), 'utf8');
 const visible = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, '');
 assert.equal((html.match(/<h1\b/g) || []).length, 1, 'The homepage must have one main heading');
-for (const term of ['帮你找到答案', '并将知识付诸实践', 'v0.8.3', 'RAG', 'Agent', 'Wiki', 'ClawHub', 'SkillHub', 'Docker', 'E2B', 'Cube', '长期记忆', '交互终端', '图形桌面', '本机浏览器', 'BrowserSkill', 'MCP Server', '画廊', '多模态 Embedding', '腾讯 WeMM-Embedding', '内置 30 家厂商', '分叉或回滚', '原文引用定位', '附件按需读取', '平台用户管理', 'Seafile', 'Confluence', '钉钉', 'GitLab', '腾讯 IMA', 'LiteLLM', 'DeepSeek Harness']) {
+for (const term of ['业问 Octo', '秒针', '回答有出处', '问题有人跟进', '接入群聊', '复核回答', '配置知识助理', '查看 CLI 指南', '查看部署文档', `v${version}`, 'RAG', 'Agent', 'Wiki', 'ClawHub', 'SkillHub', 'Docker', 'E2B', 'Cube', '长期记忆', '交互终端', '图形桌面', '本机浏览器', 'BrowserSkill', 'MCP Server', '画廊', '多模态 Embedding', '腾讯 WeMM-Embedding', '分叉或回滚', '原文引用定位', '附件按需读取', '平台用户管理', 'Seafile', 'Confluence', '钉钉', 'GitLab', '腾讯 IMA', 'LiteLLM', 'DeepSeek Harness']) {
   assert.ok(visible.includes(term), `Missing product content: ${term}`);
 }
 for (const term of ['三套', '方案选择', '历史 Demo', '18K+', '成为行动力', '从零散文档', '到鲜活知识']) {
@@ -47,6 +48,9 @@ const pendingShots = [...html.matchAll(/website-docs\/homepage\/public(\/docs\/_
 // Gallery slides without a file render their placeholder only once selected; read the flag from the page data.
 for (const [, image] of html.matchAll(/\\?"image\\?":\\?"([\w-]+)\\?"[^{}]*?\\?"available\\?":false/g)) pendingShots.push(`/docs/_home/product/${image}.png`);
 if (pendingShots.length) console.warn(`Product screenshots still pending (placeholder shown): ${[...new Set(pendingShots)].join(', ')}`);
+for (const href of ['https://github.com/90le/octo-weknora', '/docs/05-clients/02-cli.html', '/docs/01-getting-started/02-installation.html', '/docs/03-features/12-im-integration.html']) {
+  assert.ok(html.includes(`href="${href}"`), `Missing Octo entry point: ${href}`);
+}
 assert.match(html, /aria-controls="main-navigation"/);
-assert.match(html, /aria-label="播放 WeKnora 产品介绍视频/);
+assert.match(html, /aria-label="播放上游 WeKnora 产品介绍视频/);
 console.log(`Homepage audit passed: product content, README video, navigation anchors, ${assets.size} local assets, and retired design choices.`);

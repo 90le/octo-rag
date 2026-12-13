@@ -1,6 +1,6 @@
 # 数据库与迁移
 
-WeKnora 使用版本化迁移维护数据库结构，PostgreSQL 与 SQLite 分别使用对应的迁移目录。应用启动时可自动执行迁移，也可通过脚本手动执行；新增字段或表时需要同步维护两条路径。
+业问使用版本化迁移维护数据库结构，PostgreSQL 与 SQLite 分别使用对应的迁移目录。应用启动时可自动执行迁移，也可通过脚本手动执行；新增字段或表时需要同步维护两条路径。
 
 ## 支持的数据库 {#_1-支持的数据库}
 
@@ -144,7 +144,7 @@ PostgreSQL 的 000099、000112、000115、000118 没有 SQLite 对应版本。
 | `system_settings` | 系统级设置（000053） | `key`、`value`/`value_type`、`category`、`is_secret`、`requires_restart`、`last_modified_by` |
 | `audit_logs` | 审计日志（000044） | `tenant_id`、`actor_user_id`/`actor_role`、`action`、`target_type`/`target_id`/`target_user_id`、`request_path`/`request_method`、`outcome`（success/denied）、`scope_type`/`scope_id`、`details`（JSONB） |
 
-v0.8.3 新增的 `model_catalog_configs` 保存部署级管理员覆盖（单行 id=1）、版本与历史；`chunk_images` 是 `chunks.image_info` 的可查询投影，触发器保持其与分块写入、删除和状态变化一致。附件保留由有效会话消息引用决定，`expires_at` 只清理已经不被引用的过期附件。
+上游 v0.8.3 新增的 `model_catalog_configs` 保存部署级管理员覆盖（单行 id=1）、版本与历史；`chunk_images` 是 `chunks.image_info` 的可查询投影，触发器保持其与分块写入、删除和状态变化一致。附件保留由有效会话消息引用决定，`expires_at` 只清理已经不被引用的过期附件。
 
 ### 模型与知识库 {#_3-2-模型与知识库}
 

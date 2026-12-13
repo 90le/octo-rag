@@ -1,14 +1,13 @@
 # 快速上手
 
-通过注册账号、创建知识库、配置模型、上传文档和提问，可以完成首次知识库问答，并在回答中查看原文引用。以下步骤使用 Web 界面，文末提供对应的 API 示例。
-
-使用前需先完成[安装部署](02-installation.md)，并准备可用的对话模型和向量模型。
+第一次使用业问 Octo，建议准备一份可以分享的小文档。完成后，你应该能提出一个文档里有答案的问题，打开引用核对原文，并确认回答来自选中的知识库。
 
 ## 开始之前 {#_1-开始之前}
 
-- 启动服务：按[安装部署](./02-installation.md)启动后，前端在 `http://localhost`，后端在 `http://localhost:8080`；
-- 准备模型连接信息：本地 Ollama（容器内默认地址 `http://host.docker.internal:11434`），或者任意 OpenAI 兼容服务的 `base_url` + `api_key`。至少需要一个对话模型和一个向量（embedding）模型；
-- 检查后端健康状态：`curl http://localhost:8080/health` 返回 `{"status":"ok"}`。
+- 已有团队工作区时，请使用管理员提供的地址和登录方式。如果知识库已配置并共享给你，可直接进入[提问](#_5-提问)。
+- 自建环境请先按[安装部署](./02-installation.md)启动服务。开发环境访问前端终端输出的地址，后端默认在 `http://localhost:8080`。
+- 创建知识库时需要对话和向量（Embedding）模型。可选本地 Ollama 或兼容服务，具体信息请向管理员确认。
+- 本地开发可用 `curl http://localhost:8080/health` 检查后端是否响应。还需上传文档、等待解析完成并实际提问，才能确认整条流程可用。
 
 ## 注册并登录 {#_2-注册并登录}
 
@@ -89,6 +88,8 @@
 - [接入 IM](../03-features/12-im-integration.md)或[网页嵌入](../03-features/13-embed-channel.md)：让用户通过已有渠道提问。
 
 ## 通过 API 完成首次问答 {#_7-用-api-走通同样的链路}
+
+以下示例针对允许注册的隔离开发环境。已有账号可从登录开始。接入团队环境前，请先核对服务地址、工作区和权限，使用适合测试的资料，不要把真实密码或令牌写入脚本。
 
 以下示例按注册、登录、建库、模型初始化、上传和问答顺序调用 API。路径统一使用 `/api/v1` 前缀，需要 Bash、curl 和 jq。登录账号须已加入工作空间；若登录响应没有 `active_tenant`，请先创建或加入空间，再重新登录。
 
@@ -209,7 +210,7 @@ sequenceDiagram
 
 | 现象 | 检查点 |
 | --- | --- |
-| 上传后一直 `processing` | `docker logs WeKnora-docreader`；大文件受 `MAX_FILE_SIZE_MB`（默认 50）与 `WEKNORA_DOCUMENT_PROCESS_TIMEOUT`（默认 2h）约束 |
+| 上传后一直 `processing` | 检查当前环境的 `docreader` 服务日志；大文件受 `MAX_FILE_SIZE_MB`（默认 50）与 `WEKNORA_DOCUMENT_PROCESS_TIMEOUT`（默认 2h）约束 |
 | 初始化时 Ollama 检测失败 | 容器内默认地址 `http://host.docker.internal:11434`（`OLLAMA_BASE_URL`）；Linux 需确认 `extra_hosts: host.docker.internal:host-gateway` 生效 |
 | 问答无引用 / 召回为空 | 确认知识解析 `completed`；调低 `vector_threshold`；检查 embedding 模型与建库时一致 |
 | 注册页签消失 | 查 `GET /auth/config` 的 `registration_mode`。值可能来自「设置 → 系统」里的数据库设置，不只是 `DISABLE_REGISTRATION`；邀请链接与 OIDC 首次登录是另外两条通路，不受它影响 |

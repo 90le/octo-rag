@@ -3,6 +3,7 @@
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, relative, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkOctoSources } from './check-octo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -16,6 +17,7 @@ function walk(dir, out = []) {
   return out
 }
 
+checkOctoSources(root)
 const files = walk(root)
 const failures = []
 let checked = 0

@@ -1,6 +1,6 @@
 # 本机浏览器接入与部署
 
-WeKnora 通过 BrowserSkill daemon 和 [BrowserSkill](https://github.com/Tencent/BrowserSkill) 浏览器扩展，将用户电脑上的浏览器接入智能推理对话。扩展支持 Chrome 和 Microsoft Edge（基于 Chromium 125 及以上），其他 Chromium 浏览器不保证兼容。浏览器在用户电脑上运行，daemon 在 WeKnora app 一侧运行，无需技能沙箱。网页剪藏和侧边栏知识库问答使用另一个[知识管理助手插件](06-chrome-extension.md)。
+业问通过 BrowserSkill daemon 和 [BrowserSkill](https://github.com/Tencent/BrowserSkill) 浏览器扩展，将用户电脑上的浏览器接入智能推理对话。扩展支持 Chrome 和 Microsoft Edge（基于 Chromium 125 及以上），其他 Chromium 浏览器不保证兼容。浏览器在用户电脑上运行，daemon 在业问 app 一侧运行，无需技能沙箱。网页剪藏和侧边栏知识库问答使用另一个[知识管理助手插件](06-chrome-extension.md)。
 
 ## 安装扩展
 
@@ -40,7 +40,7 @@ WeKnora 通过 BrowserSkill daemon 和 [BrowserSkill](https://github.com/Tencent
 
 新版默认启用人机共享控制。Agent 在操作前同步页面，携带同步返回的控制上下文；人工输入或页面导航会使旧上下文失效，Agent 需要重新观察后决定下一步，不会自动重放原动作。用户参与过的页面在结束任务时保留。将受控标签拖出任务窗口会结束对应 BrowserSkill 会话并保留页面。
 
-如果在 BrowserSkill 浏览器浮层中暂停或停止，需要在浮层交还控制后，再在 WeKnora 对话预览点击继续。停止后浮层隐藏时，先点击一次 WeKnora 的继续即可重新显示浮层；任务会保持暂停，直到用户在浏览器恢复控制。
+如果在 BrowserSkill 浏览器浮层中暂停或停止，需要在浮层交还控制后，再在业问对话预览点击继续。停止后浮层隐藏时，先点击一次业问的继续即可重新显示浮层；任务会保持暂停，直到用户在浏览器恢复控制。
 
 暂停取消当前浏览器调用但不撤销配对；点击继续后，如果 Agent 本轮已结束，还需发送继续指令。异常或服务重启后的任务不会自动重放点击、提交等动作，应恢复后先检查页面。
 
@@ -67,10 +67,10 @@ BROWSERSKILL_MAX_CONNECTIONS=32
 默认从用户当前页面 origin 生成配对 WSS 地址，保留端口。仅在独立网关域名或特殊路径部署时设置覆盖项：
 
 ```dotenv
-BROWSERSKILL_PUBLIC_URL=wss://weknora.example.com/api/v1/local-browser/extension
+BROWSERSKILL_PUBLIC_URL=wss://octo.example/api/v1/local-browser/extension
 ```
 
-本机可用 localhost WS，远端要求浏览器信任的 WSS 证书。内网可以使用受信任的企业 CA。显式设置 `BROWSERSKILL_BINARY=` 可关闭能力；修改 Docker 环境变量后使用 `docker compose up -d app frontend` 重建容器。
+本机可用 localhost WS，远端要求浏览器信任的 WSS 证书。内网可以使用受信任的企业 CA。显式设置 `BROWSERSKILL_BINARY=` 可关闭能力。容器环境变量变化后，按[部署流程](../01-getting-started/02-installation.md#octo-deployment)重建受影响的服务。
 
 0.4.1 扩展最低要求 daemon 协议 1.6，旧 0.3.1 daemon 使用协议 1.3，因此无法连接。当前配套版本两端均使用协议 1.8。升级时先结束正在执行的浏览器任务，重建并重启 app，再更新 frontend 和扩展；仅替换磁盘上的 `bsk` 不会更新正在运行的 daemon。
 
@@ -103,7 +103,7 @@ Kubernetes 可使用 Pod IP 组成直连地址。不要用各副本独立的 SQL
 | --- | --- |
 | 无配套扩展下载或能力不可用 | daemon 与扩展文件路径、可执行权限、目标架构和 app 镜像版本 |
 | 提示扩展版本过低 | 从 Chrome 应用商店、Edge 加载项或配套 ZIP 升级到 0.4.1 及以上，覆盖原解压目录后重新加载 |
-| 扩展提示 CLI/daemon 过旧 | 重建并重启 WeKnora app，确认 `BROWSERSKILL_BINARY` 指向配套 0.4.1 daemon；远程连接使用的是服务端 daemon |
+| 扩展提示 CLI/daemon 过旧 | 重建并重启业问 app，确认 `BROWSERSKILL_BINARY` 指向配套 0.4.1 daemon；远程连接使用的是服务端 daemon |
 | 授权成功但 WSS 失败 | 公网地址/端口、受信任证书、外层代理 WebSocket Upgrade |
 | 设备连接正常但任务不执行 | 本轮开关、任务是否暂停、是否等待标签借用或人工帮助 |
 | 没有人工帮助提示 | 执行记录是否调用 `request_help`；扩展是否禁用了人工帮助 |

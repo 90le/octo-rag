@@ -1,6 +1,19 @@
 # 扩展点指南
 
-WeKnora 的解析器、分块策略、检索引擎、模型厂商、搜索引擎、数据源、IM 适配器、Agent 工具和存储后端均通过接口接入。新增实现时，先实现对应接口，再在注册入口装配，并验证现有调用链。以下按扩展类型列出接口、已有实现和接入步骤。
+业问的解析器、分块策略、检索引擎、模型厂商、搜索引擎、数据源、IM 适配器、Agent 工具和存储后端均通过接口接入。新增实现时，先实现对应接口，再在注册入口装配，并验证现有调用链。以下按扩展类型列出接口、已有实现和接入步骤。
+
+## 在业问中新增或迁移功能 {#octo-extensions}
+
+先确定上游已有的接口和需要保留的业问行为。排查相同功能时，用同一组输入比较结果、权限、错误和历史数据兼容性。已有接口能覆盖要求时，扩展现有实现，让通用代码负责调用和注册，把渠道差异放在适配器中。
+
+| 需要变更 | 先读 | 回归验证 |
+| --- | --- | --- |
+| Octo 消息与附件 | `internal/im/octo/` 的适配器、收件账本和渠道技能 | 重复事件、附件边界、断线后恢复，避免重复写入和回复 |
+| 群、子区、私聊准入 | `internal/octointegration/` | 跨工作区拒绝、继承查询与独立维护授权、撤权后重新判断 |
+| 业务工具 | `internal/octobusiness/` | 工具可见性、当前范围、草稿隔离、预览与确认分离 |
+| 界面与接入示例 | `frontend/AGENTS.md`、`website-docs/shared/header.ts` 和对应客户端章节 | 新入口、旧链接、可用命令、六种语言的显示与权限 |
+
+涉及上游变更时按[迁移指南](https://github.com/90le/octo-weknora/blob/main/docs/workflow/upstream.md)记录来源和差异。保留真实模块路径、协议字段、数据键、第三方服务和许可证。面向用户的入口统一使用业问 Octo，并运行[开发检查](./01-dev-guide.md#_5-2-ci-与提交流程)。
 
 ## 扩展点总览 {#_0-扩展点总览}
 
@@ -36,7 +49,7 @@ graph LR
     CT -.->|"注册"| P7
 ```
 
-Go 侧绝大多数扩展点的**注册中枢**是 `internal/container/container.go`（依赖注入容器）：检索引擎 `initRetrieveEngineRegistry()`、联网搜索 `registerWebSearchProviders()`、IM 适配器 `registerIMAdapterFactories()`、数据源连接器 `initConnectorRegistry()`。
+Go 侧以 `internal/container/` 组装服务。`container.go` 注册通用能力，`product_extensions.go` 中的 `registerProductExtensions` 统一装配业问工作区路由、任务和 IM 适配器。`datasource_extensions.go` 将业问数据源装配到基础连接器注册表。依赖缺失或重复注册应在启动检查中暴露，避免只在某个页面单独接入。
 
 ---
 
@@ -507,15 +520,18 @@ type StreamingConnector interface {
 | `dingtalk` | `internal/datasource/connector/dingtalk/` | 钉钉文档 |
 | `ima` | `internal/datasource/connector/ima/` | 腾讯 ima 知识库 |
 | `rss` | `internal/datasource/connector/rss/` | RSS 订阅 |
+| `github` | `internal/datasource/connector/github/` | GitHub 文档入库和源码只读 |
+| `local_folder` | `internal/datasource/connector/localfolder/` | 服务器文件夹文档入库和文本只读 |
 | `gitlab` | `internal/datasource/connector/gitlab/` | GitLab 仓库 |
+| `nextcloud` | `internal/datasource/connector/nextcloud/` | Nextcloud WebDAV |
 | `seafile` | `internal/datasource/connector/seafile/` | 资料库目录与文件 |
 
-`internal/types/datasource.go` 中还有 `github`、`google_drive` 等尚未注册实现的类型常量。
+仅声明类型常量无法启用连接器。核对 `initConnectorRegistry`、`registerOctoConnectors` 和对应适配器，实际可用范围以完成装配后的注册表为准。
 
 ### 新增步骤
 
 1. 在 `internal/datasource/connector/mysource/` 新建包，实现 `Connector`（大数据量建议同时实现 `StreamingConnector`），提供 `NewConnector()`；
-2. **注册点一：`internal/container/container.go` 的 `initConnectorRegistry()`**：
+2. 通用连接器在 `internal/container/container.go` 的 `initConnectorRegistry()` 注册。业问专属连接器参考 `internal/container/datasource_extensions.go` 中 `registerOctoConnectors` 的处理方式，返回注册错误。
 
 ```go
 if err := registry.Register(mysourceConnector.NewConnector()); err != nil {
@@ -570,7 +586,7 @@ type StreamSender interface {
     EndStream(ctx context.Context, incoming *IncomingMessage, streamID string) error
 }
 
-// FileDownloader：实现后，配置了 knowledge_base_id 的渠道会把文件消息入库
+// FileDownloader 提供下载能力，是否入库由渠道策略和知识库权限决定
 type FileDownloader interface {
     DownloadFile(ctx context.Context, msg *IncomingMessage) (io.ReadCloser, string, error)
 }
@@ -589,23 +605,13 @@ func (s *Service) RegisterAdapterFactory(platform string, factory AdapterFactory
 
 ### 现有实现
 
-`internal/im/` 下每个平台一个子包：`wecom/`、`feishu/`（lark 复用，`feishu.NewFactory(RegionLark)`）、`slack/`、`telegram/`、`dingtalk/`、`mattermost/`、`wechat/`、`qqbot/`、`yunzhijia/`。
+`internal/im/` 下每个平台一个子包，包括 `octo/`、`wecom/`、`feishu/`（lark 复用，`feishu.NewFactory(RegionLark)`）、`slack/`、`telegram/`、`dingtalk/`、`mattermost/`、`wechat/`、`qqbot/`、`yunzhijia/`。
 
 ### 新增步骤
 
 1. 在 `internal/im/adapter.go` 增加 `Platform` 常量；
 2. 新建 `internal/im/myplatform/`，实现 `Adapter`（按需加 `StreamSender`/`FileDownloader`）与 `NewFactory() im.AdapterFactory`；
-3. **注册点：`internal/container/container.go` 的 `registerIMAdapterFactories()`**：
-
-```go
-func registerIMAdapterFactories(imService *imPkg.Service) {
-    imService.RegisterAdapterFactory("wecom", wecom.NewFactory())
-    // ... 在此追加：
-    imService.RegisterAdapterFactory("myplatform", myplatform.NewFactory())
-    if err := imService.LoadAndStartChannels(); err != nil { ... }
-}
-```
-
+3. 通用适配器由 `registerIMService` 注册。业问专属适配器参考 `internal/container/product_extensions.go`，通过 `imExtensions` 组提供注册、启动、停止三个阶段。组内顺序不固定，各扩展需独立工作。先注册全部适配器，再加载启用的渠道，最后启动后台任务。服务退出时先停止扩展。同步检查 `internal/handler/im.go` 的 `validIMPlatforms`。
 4. 渠道配置持久化在 `im_channels` 表，会话映射在 `im_channel_sessions`；前端渠道管理页需增加对应平台的配置表单。
 
 ---
@@ -747,7 +753,7 @@ default:
 | 检索引擎 | `RetrieveEngineRepository` | `internal/types/interfaces/retriever.go` | `container.go` `initRetrieveEngineRegistry()`（`RETRIEVE_DRIVER` 门控） |
 | 模型厂商 | `providers.Definition`（+ 协议层 `Reranker` / `Embedder` / `Transcriber`、`chat.Chat`） | `internal/models/providers/definition.go` | `internal/models/providers/builtin.go` `Builtins()` + `internal/models/catalog/data/seed.json` |
 | 联网搜索 | `WebSearchProvider` | `internal/types/interfaces/web_search.go` | `container.go` `registerWebSearchProviders()` |
-| 数据源连接器 | `Connector` / `StreamingConnector` | `internal/datasource/connector.go` | `container.go` `initConnectorRegistry()` + `ConnectorMetadataRegistry` |
-| IM 适配器 | `Adapter`（+`StreamSender`/`FileDownloader`） | `internal/im/adapter.go` | `container.go` `registerIMAdapterFactories()` |
+| 数据源连接器 | `Connector` / `StreamingConnector` | `internal/datasource/connector.go` | `initConnectorRegistry()`、`registerOctoConnectors` 与 `ConnectorMetadataRegistry` |
+| IM 适配器 | `Adapter`（+`StreamSender`/`FileDownloader`） | `internal/im/adapter.go` | `registerIMService` 与 `imExtensions` |
 | Agent 工具 | `types.Tool` | `internal/types/agent.go` | `internal/agent/tools/definitions.go` + `ToolRegistry.RegisterTool` |
 | 存储后端 | `FileService` | `internal/types/interfaces/file.go` | `internal/application/service/file/factory.go` switch |

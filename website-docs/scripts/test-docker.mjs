@@ -3,8 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 
-const image = process.argv[2] || 'weknora-site:0.8.3';
-const name = `weknora-site-test-${randomUUID()}`;
+const image = process.argv[2] || 'octo-site:local';
+const name = `octo-site-test-${randomUUID()}`;
 function docker(...args) {
   const result = spawnSync('docker', args, { encoding: 'utf8' });
   if (result.error) throw result.error;
@@ -67,7 +67,7 @@ try {
   assert.equal(redirect.status, 308);
   assert.equal(new URL(redirect.headers.get('location'), origin).origin, origin);
   assert.equal(new URL(redirect.headers.get('location'), origin).pathname, '/docs/');
-  const assets = new Set(['/docs/_home/brand/weknora-original.png', '/docs/_home/product/wiki-browser.png', '/docs/favicon.ico']);
+  const assets = new Set(['/docs/brand/yewen-horizontal.svg', '/docs/brand/yewen-horizontal-dark.svg', '/docs/brand/yewen-favicon.svg', '/docs/_home/product/wiki-browser.png']);
   for (const path of ['/', '/docs/', '/docs/03-features/14-wiki', '/docs/03-features/14-wiki.html']) {
     const response = await fetch(origin + path);
     assert.equal(response.status, 200, path);
@@ -76,7 +76,7 @@ try {
     assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
     const html = await response.text();
-    assert.match(html, /WeKnora/i, path);
+    assert.match(html, /业问 Octo/, path);
     for (const [, asset] of html.matchAll(/(?:src|href)="([^"?#]+\.(?:js|css))"/g)) {
       const url = new URL(asset, origin + path);
       if (url.origin === origin) assets.add(url.pathname);

@@ -1,8 +1,10 @@
-# Claw Skill
+# OpenClaw 第三方技能
 
-Claw Skill 为 OpenClaw 生态中的智能体提供 WeKnora 接入能力，通过 REST API 上传文档、导入网页和执行跨库检索。
+使用本仓库提供的技能时，先按 [Octo CLI](./02-cli.md) 从源码构建，再用 `octo skills list` 和 `octo skills install --dry-run` 查看可安装内容。
 
-技能托管在 ClawHub，包名为 [`@lyingbug/weknora`](https://clawhub.ai/lyingbug/weknora)，许可证为 MIT-0。调用能力与权限由所连接的 WeKnora API 决定。
+本页介绍第三方 Claw Skill。它为 OpenClaw 生态中的智能体提供业问接入能力，通过 REST API 上传文档、导入网页和执行跨库检索。
+
+第三方技能托管在 ClawHub，包名为 [`@lyingbug/weknora`](https://clawhub.ai/lyingbug/weknora)，许可证为 MIT-0。调用能力与权限由所连接的业问 API 决定。
 
 ## 主要功能 {#能做什么}
 
@@ -19,11 +21,10 @@ Claw Skill 为 OpenClaw 生态中的智能体提供 WeKnora 接入能力，通�
 在「设置 → 发布集成 → Claw Skill」查看安装指引，复制当前实例的 API 地址、环境变量示例和安装命令。
 
 1. **获取 API 凭证**：在「设置 → 发布集成 → API 集成」复制 API Key 与 API 地址（引导页的「打开 API 信息」按钮会直接跳转到这里）；
-2. **设置环境变量**：在终端或 `~/.zshrc` / `~/.bashrc` 里设置
+2. 在独立的技能运行环境中设置服务地址，并通过私有配置注入 `WEKNORA_API_KEY`。此处保留第三方技能要求的变量名。
 
    ```bash
-   export WEKNORA_BASE_URL=https://your-weknora.example.com/api/v1
-   export WEKNORA_API_KEY=sk-xxxxx
+   export WEKNORA_BASE_URL=https://octo.example/api/v1
    ```
 
    `WEKNORA_BASE_URL` 需要包含 `/api/v1`，引导页的示例已填入当前实例地址。
@@ -49,7 +50,7 @@ Claw Skill 和 MCP Server 均可供外部智能体调用，选择取决于客户
 | 能力范围 | 导入、检索、浏览（5 类） | 按端点勾选：检索与阅读、问答（端点默认 Agent）、Wiki、写入；可限定知识库范围 |
 | 文档 | 本篇 | [MCP 集成](../03-features/08-mcp.md) |
 
-需要问答、Wiki 工具，或希望按端点限定工具和知识库范围时，使用 MCP Server；在 OpenClaw 生态中导入、检索和浏览资料可使用 Claw Skill。仓库 `mcp-server/` 下的 Python MCP 服务已弃用，新接入请使用内置 MCP Server。
+需要问答、Wiki 工具，或希望按端点限定工具和知识库范围时，使用 MCP Server；在 OpenClaw 生态中导入、检索和浏览资料可使用 Claw Skill。独立 Python 适配器和 CLI 提供的工具另见 [MCP 集成](../03-features/08-mcp.md)。
 
 ## 相关文档 {#相关}
 

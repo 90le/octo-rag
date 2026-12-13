@@ -1,15 +1,18 @@
 # 常见问题与升级排障
 
-先在「设置 → 系统信息」确认应用版本、数据库迁移状态和依赖连接状态，再查看对应服务日志。以下 Compose 命令在仓库根目录执行；本地开发的依赖服务使用 `docker compose -f docker-compose.dev.yml`，app 日志查看宿主机终端或其日志文件，开发 Compose 没有 `app` 服务。
+先在「设置 → 系统信息」确认应用版本、数据库迁移状态和依赖连接状态，再查看对应服务日志。本地开发时，从仓库根目录运行 `./scripts/dev.sh status` 检查依赖，后端日志查看 `./scripts/dev.sh app` 所在的终端。
+
+对采用业问模板的环境，先核实 Compose 项目和工作目录与部署时一致，再指定原有的私有配置文件路径 `OCTO_ENV_FILE`。下面的 Bash 命令仅读取状态和日志。向他人提供日志前请去除账号、原文、地址与凭据。
 
 ```bash
-docker compose ps
-docker compose logs --tail=200 app
-docker compose logs --tail=200 docreader
-docker compose logs --tail=200 postgres redis
+compose=(docker compose --env-file "${OCTO_ENV_FILE:?请设置私有配置文件路径}" -f deploy/octo/compose.yaml)
+"${compose[@]}" ps
+"${compose[@]}" logs --tail=200 app
+"${compose[@]}" logs --tail=200 docreader
+"${compose[@]}" logs --tail=200 postgres redis
 ```
 
-修改 `.env` 后用 `docker compose up -d <服务名>` 重建对应容器；`docker compose restart` 不会重新加载容器环境变量。
+容器重启时不会重新加载环境变量。变更配置后，按[部署流程](./02-installation.md#octo-deployment)重建受影响的容器。
 
 ## 按现象定位
 

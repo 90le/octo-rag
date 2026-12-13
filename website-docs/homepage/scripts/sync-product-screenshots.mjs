@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,8 +16,17 @@ export function syncProductScreenshots(source, destination) {
   return copied;
 }
 
+// VitePress serves /docs/brand directly. Next's standalone dev server needs the same files.
+export function syncBrandAssets(source, destination) {
+  mkdirSync(destination, { recursive: true });
+  for (const name of ['yewen-horizontal.svg', 'yewen-horizontal-dark.svg', 'yewen-favicon.svg']) {
+    copyFileSync(join(source, name), join(destination, name));
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const homepage = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  syncBrandAssets(resolve(homepage, '../public/brand'), resolve(homepage, 'public/docs/brand'));
   const copied = syncProductScreenshots(
     resolve(homepage, '../public/screenshots'),
     resolve(homepage, 'public/docs/_home/product'),

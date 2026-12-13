@@ -38,13 +38,13 @@ export function AdopterShowcase() {
     onKeyDown={event => { if (event.key === "Escape") setActive(null); }}>
     <div ref={inner} className={`${s.shell} ${a.inner}`}>
       <div className={a.heading} onPointerEnter={event => { if (event.pointerType === "mouse") setActive(null); }}>
-        <h2 id="adopters-title">谁在使用 WeKnora</h2>
-        <a className={a.join} href={adopterIssue} target="_blank" rel="noreferrer">分享你的实践 <Icon name="arrow" /></a>
+        <h2 id="adopters-title">上游 WeKnora 社区案例</h2>
+        <a className={a.join} href={adopterIssue} target="_blank" rel="noreferrer">查看上游案例来源 <Icon name="arrow" /></a>
       </div>
       <div id="adopter-logos" className={a.viewport}>
         <div className={a.track} style={{ animationDuration: `${adopters.length * 7.5}s` }}>
           {/* Equal-width copies make the linear animation loop without a jump. */}
-          {[0, 1].map(copy => <ul className={a.group} key={copy} aria-hidden={copy === 1 ? true : undefined} aria-label={copy === 0 ? "使用 WeKnora 的团队与产品" : undefined}>
+          {[0, 1].map(copy => <ul className={a.group} key={copy} aria-hidden={copy === 1 ? true : undefined} aria-label={copy === 0 ? "上游 WeKnora 的团队与产品" : undefined}>
             {adopters.map((adopter, index) => <li key={adopter.name}>
               <button className={a.logo} data-variant={adopter.variant} type="button" tabIndex={copy === 1 ? -1 : 0} aria-label={`了解${adopter.name}的应用场景`} aria-expanded={active?.index === index} aria-controls={`adopter-details-${index}`}
                 onPointerDown={event => { if (copy === 1) event.preventDefault(); }}
