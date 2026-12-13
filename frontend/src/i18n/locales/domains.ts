@@ -131,6 +131,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   storageSpaces: 'octo',
   sourceRoots: 'octo',
   octoWorkspace: 'octo',
+  octoReply: 'octo',
 }
 
 export function resolveLocaleDomain(namespace: string): LocaleDomain {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -191,4 +192,25 @@ func TestOctoManualReplyAndRelayPermissionsAndIdempotency(t *testing.T) {
 	w4 := httptest.NewRecorder()
 	rAdmin.ServeHTTP(w4, httptest.NewRequest(http.MethodPost, "/sessions/s-1/messages/m-1/relay-octo", nil))
 	require.Equal(t, http.StatusConflict, w4.Code)
+
+	t.Run("UTF8ByteLimit", func(t *testing.T) {
+		postReply := func(content string) *httptest.ResponseRecorder {
+			t.Helper()
+			data, err := json.Marshal(gin.H{"content": content})
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			rAdmin.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sessions/s-1/octo-reply", bytes.NewReader(data)))
+			return rec
+		}
+		body := strings.Repeat("回", 6664) + "🌐🌐"
+		require.Len(t, body, 20_000)
+		before := bridge.sentCount
+		require.Equal(t, http.StatusOK, postReply(" "+body+" ").Code)
+		require.Equal(t, body, bridge.lastBody)
+
+		tooLong := postReply(body + "a")
+		require.Equal(t, http.StatusBadRequest, tooLong.Code)
+		require.Contains(t, tooLong.Body.String(), "20000 个 UTF-8 字节")
+		require.Equal(t, before+1, bridge.sentCount)
+	})
 }
