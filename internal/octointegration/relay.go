@@ -33,6 +33,7 @@ type RelayTarget struct {
 	Revision           int64
 }
 
+// TableName maps the destination to the versioned relay schema.
 func (RelayTarget) TableName() string { return "octo_relay_targets" }
 
 // RelayOrigin is supplied by the authenticated channel. ScopeID is the exact
@@ -73,6 +74,7 @@ type RelayTurn struct {
 	ReceiptID  string
 }
 
+// TableName maps the turn to the versioned relay schema.
 func (RelayTurn) TableName() string { return "octo_relay_turns" }
 
 // RelayAuthority is implemented by a trusted adapter, never a model tool.
@@ -89,6 +91,7 @@ type RelayStore struct {
 	auth RelayAuthority
 }
 
+// Relay binds the storage layer to an optional authorization adapter.
 func (s *Store) Relay(authority RelayAuthority) *RelayStore {
 	return &RelayStore{db: s.db, auth: authority}
 }
@@ -131,6 +134,7 @@ func (s *RelayStore) RegisterTarget(ctx context.Context, tenant uint64, account,
 	return t, db.Create(&t).Error
 }
 
+// Target loads a destination in its own workspace, including disabled entries.
 func (s *RelayStore) Target(ctx context.Context, tenant uint64, id string) (RelayTarget, error) {
 	var t RelayTarget
 	err := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, id).Take(&t).Error
