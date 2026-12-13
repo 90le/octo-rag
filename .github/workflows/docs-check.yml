@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 scripts/test_check_docs.py
       - run: python3 scripts/test_ai_tools.py
+      - run: python3 scripts/test_octo_finish.py
       - run: python3 scripts/check_docs.py
       # The app image is built on the deployment network from this recipe. A
       # Dockerfile change that moves its anchors has to fail here, not in a release.

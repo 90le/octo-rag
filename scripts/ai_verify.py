@@ -132,6 +132,9 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
             )
         )
 
+    if run_all or set(changed) & {"scripts/octo_finish.py", "scripts/test_octo_finish.py", "scripts/git-hooks/post-merge"}:
+        results.append(_run_step("test_octo_finish.py", [py, "scripts/test_octo_finish.py"]))
+
     if run_all or any(p.startswith("deploy/octo/") for p in changed):
         results.append(
             _run_step(
@@ -156,12 +159,13 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
     if env_info["bash"]:
         bash = env_info["bash"]
         targets = (
-            ["scripts/git-hooks/common.sh", "scripts/git-hooks/pre-commit", "scripts/git-hooks/pre-push"]
+            sorted(str(p.relative_to(ROOT)) for p in (ROOT / "scripts/git-hooks").iterdir() if p.is_file())
             if run_all
             else [p for p in changed_sh if (ROOT / p).is_file()]
         )
-        if targets:
-            results.append(_run_step("bash -n", [bash, "-n", *targets]))
+        # Bash parses only the first script operand. Remaining names become $1, $2, ...
+        for path in targets:
+            results.append(_run_step(f"bash -n {path}", [bash, "-n", path]))
         if run_all or any(p.startswith("scripts/git-hooks/") for p in changed):
             results.append(_run_step("test-git-hooks.sh", [bash, "scripts/test-git-hooks.sh"]))
     elif changed_sh or run_all:

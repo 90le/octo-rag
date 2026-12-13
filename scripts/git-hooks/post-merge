@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Opt in locally. A failed cleanup must not turn a successful merge into a failure.
+[[ "${SKIP_HOOKS:-}" != 1 && "${1:-}" == 0 ]] || exit 0
+[[ "$(git config --local --bool --get octo.cleanupMerged)" == true ]] || exit 0
+[[ "$(git symbolic-ref -q HEAD)" == refs/heads/main ]] || exit 0
+for runner in python3 python; do
+  if command -v "$runner" >/dev/null && "$runner" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    "$runner" scripts/octo_finish.py --after-merge --apply || echo "Octo cleanup incomplete. Run scripts/octo_finish.py to review." >&2
+    exit 0
+  fi
+done
+echo "Octo branch cleanup skipped. Python 3.10+ is required." >&2
+exit 0

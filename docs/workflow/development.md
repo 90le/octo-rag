@@ -18,6 +18,18 @@
 - 大范围集成（把一条生产线分支合回 main）走集成分支：`merge/<分支名>-into-main`。
 - Dependabot 自己建的 `dependabot/*` 分支不改名，照常走 PR。
 
+### 合并后清理本地分支
+
+远端由 GitHub 清理。本地在主工作树快进 `main` 后运行 `python3 scripts/octo_finish.py` 离线预览。用 PR 的分支名与完整头提交号核对本次工作，单独收尾可执行
+
+```bash
+python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
+```
+
+已自愿安装项目 Git 钩子的开发者可运行 `git config --local octo.cleanupMerged true` 开启自动收尾。仅在本地 `main` 快进后处理刚合入的 PR，要求本地分支跟踪同名远端分支且指向该合并的第二父提交。用 `git config --local --unset octo.cleanupMerged` 关闭。未安装钩子时可在快进后直接运行 `python3 scripts/octo_finish.py --after-merge --apply`。
+
+执行时会核对远端 `main`、当前主线与各分支头。保留未合并、非主题、自定义配置、存在符号引用或被任一工作树占用的分支。清理工具不会移除工作树。临时工作树需先确认无人使用、无未保留改动及本地资料，再单独移除。需要清理长期积累时先预览整份清单，确认后使用 `--all-merged --apply`。保护其他本地主题可给它设置分支说明。
+
 ## 2. 提交
 
 - Conventional Commits：`type(scope): subject`。type 取 `feat` / `fix` / `docs` / `style` / `perf` / `refactor` / `test` / `ci` / `chore`。
