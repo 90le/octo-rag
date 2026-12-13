@@ -2702,7 +2702,7 @@ definitions:
         description: |-
           ParserEngineRules configures which parser engine to use for each file type.
           When empty, DefaultParserEngine is used (builtin/simple routing, except
-          types that only a specific engine can parse: ppt/pptx fall back to
+          types that only a specific engine can parse: ppt/pptx/dps fall back to
           markitdown). A linked anydoc binding supplies defaults for formats that
           have no other parser; other routes remain unchanged.
         items:
@@ -7379,7 +7379,7 @@ definitions:
         x-agent: true
       xlsx_first_row_as_header:
         description: |-
-          XLSXFirstRowAsHeader restores row-1 column context for flat XLSX tables.
+          XLSXFirstRowAsHeader restores row-1 column context for flat XLSX, XLS and ET tables.
           nil preserves the parser default; an explicit false disables the mode.
         type: boolean
         x-agent: true
