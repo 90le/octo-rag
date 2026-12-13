@@ -12,7 +12,7 @@
     <template #content>
       <div class="assistant-context-menu" role="dialog" :aria-label="t('assistant.context.currentPage')"
         @keydown.esc="open = false">
-        <div class="assistant-context-menu__page">
+        <div v-if="assistant.pageAccess" class="assistant-context-menu__page">
           <AssistantContextChip />
         </div>
         <button type="button" role="switch" class="assistant-context-menu__access"

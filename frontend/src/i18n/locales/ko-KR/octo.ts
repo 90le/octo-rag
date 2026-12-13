@@ -33,6 +33,16 @@ export default {
     denied: '답장 권한이 없습니다. 대화를 다시 열어 권한을 확인하세요.',
     rejected: '전송되지 않았습니다. 내용과 첨부 파일, 원래 대화 상태를 확인하세요.',
   },
+  octoAssistant: {
+    settingsPages: {
+      'integration-octo': {
+        description: 'Octo에서 그룹과 봇을 연결하고 업무 이슈와 연락처를 관리하는 방법을 안내합니다.',
+        q1: '그룹과 봇을 어떻게 연결하나요?',
+        q2: '그룹 대화와 개인 대화에서 접근 가능한 지식 범위는 어떻게 다른가요?',
+        q3: '이슈와 연락처는 어디서 관리하나요?',
+      },
+    },
+  },
   storageSpaces: {
     addSource: 'Add source',
     fileStatusTitle: 'File status',

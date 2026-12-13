@@ -33,6 +33,16 @@ export default {
     denied: 'Reply access denied. Reopen the chat and check your permissions.',
     rejected: 'Message rejected. Check the content, attachments and original chat.',
   },
+  octoAssistant: {
+    settingsPages: {
+      'integration-octo': {
+        description: 'I can explain how Octo connects groups to bots and where to manage business issues and contacts.',
+        q1: 'How do I link a group to a bot?',
+        q2: 'How does knowledge access differ between group chats and direct messages?',
+        q3: 'Where can I manage issues and contacts?',
+      },
+    },
+  },
   storageSpaces: {
     addSource: 'Add source',
     fileStatusTitle: 'File status',

@@ -33,6 +33,16 @@ export default {
     denied: '返信権限がありません。会話を開き直し、権限をご確認ください。',
     rejected: '送信できませんでした。内容、添付ファイル、元の会話の状態をご確認ください。',
   },
+  octoAssistant: {
+    settingsPages: {
+      'integration-octo': {
+        description: 'Octo のグループとボットの関連付けや、業務上の課題と連絡先の管理方法を説明します。',
+        q1: 'グループにボットを関連付けるには？',
+        q2: 'グループと個別チャットでは参照できる知識がどう違いますか？',
+        q3: '課題と連絡先はどこで管理できますか？',
+      },
+    },
+  },
   storageSpaces: {
     addSource: 'Add source',
     fileStatusTitle: 'File status',

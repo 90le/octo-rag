@@ -288,6 +288,12 @@ func TestPageContextInTargetsKeepsSettingsAndChat(t *testing.T) {
 		Page: "chat", Section: "answer", ModelID: "m-1", MCPServiceID: "mcp-1", SessionID: "s-1", MessageID: "msg-1",
 	}, got)
 
+	got = pageContextInTargets(context.Background(), &types.PageContext{
+		Page: "settings", Section: "system-global-users", KnowledgeBaseID: "outside",
+	}, nil)
+	assert.Equal(t, &types.PageContext{Page: types.PageSettings, Section: "system-global-users"}, got,
+		"settings labels must not grant access to the page behind the dialog")
+
 	assert.Nil(t, pageContextInTargets(context.Background(), &types.PageContext{Page: "admin"}, nil),
 		"an unknown page identifier is dropped")
 	got = pageContextInTargets(context.Background(),
