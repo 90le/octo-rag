@@ -102,7 +102,8 @@ Octo RAG 可以独立部署和运行，同时与 Octo IM 深度融合。
 | 项目 | 当前状态 |
 |---|---|
 | 正式版本 | v1.0.2 |
-| 基线提交 | `c5d0a4e50` |
+| 发布提交 | `410264f72` |
+| 上线记录 | `c5d0a4e50` |
 | PostgreSQL 迁移 | 167 |
 | SQLite 迁移 | 83 |
 | 基线发布 | 已上线 |
@@ -114,6 +115,18 @@ Octo RAG 可以独立部署和运行，同时与 Octo IM 深度融合。
 | Octo 扩展机制 | 部分模块已实现 |
 | 多智能体协作 | 已上线，部分真实业务待验 |
 | Web 与 IM 沙箱隔离 | 已上线，部分真实业务待验 |
+
+### T0004 · v1.0.2 已交付能力与待验边界
+
+发布标签对应 `410264f72`，`c5d0a4e50` 是上线后补记发布结果的提交。对照 PRD v2.0 起点 `8095fabe4`，`internal/`、`frontend/` 和 `docreader/` 与发布标签无差异。下表按[上线记录](../../ops/releases.md)与[待验事项](../../ops/acceptance.md)归纳历史证据。本次仅核对源码和记录，未重新连接部署设备。
+
+| 场景 | 可追溯入口 | 已有证据 | 未覆盖或需复核 |
+|---|---|---|---|
+| Web 登录、渠道与会话 | `OctoWorkspace.vue` 分发至 `IMChannelPanel`、`OctoScopePanel`，权限见 `internal/octointegration/store.go` | 上线回查登录页及匿名拒绝。隔离副本验证知识库、自动化、渠道页面、会话读写、直接与继承权限、仅维护和删除保护 | 真实管理员绑定、撤权、跨范围拒绝与审批恢复 |
+| 文档与问答 | `internal/application/service/knowledgebase_search.go` 的 `HybridSearch` | 上线回查合成 Markdown。隔离解析 45 份中 41 份成功，10 份 PDF 均成功，RTF、XLSX 及两份 ZIP 失败 | 内容准确性、草稿不可见、来源定位及真实授权问答。解析成功不证明回答正确 |
+| Octo IM 协作 | `internal/im/service.go` → `beginOctoTeam` → `octoCollaborationPlan` | 上线仅确认渠道初始化与企业微信连接。临时库及模拟平台覆盖委派、同卡、审批、停止、追问和去重 | Octo 实际在线、真实群与子区卡片编辑、断线恢复及模型效果 |
+| IM 成果收发 | `beginIMArtifactTurn` → `finishIMArtifactTurn` → `internal/im/octo/artifacts.go` 与 `file_delivery_journal.go`，收尾见 `SealIMSandboxTurn` | 已部署。源码有投递账本及模拟失败测试，发布记录无真实收件证据 | 引用原附件、撤权、多文件送达、停止后原件重发。未送达个案由 T0000 单独复现 |
+| Web 与 IM 沙箱 | 网页终端 `SandboxTerminalWS` 校验 `OwnedWebSandboxSession`，IM 由 `im_sandbox_runtime.go` 准备与核对绑定 | 临时 SQLite 与模拟 Docker 覆盖两种访问顺序、旧绑定、历史文件和跨租户拒绝。独立执行环境仅有合成资料验证 | 独立 Docker 核对历史工作区，获授权后另验真实客户端与已安装技能。保留旧绑定和文件 |
 
 #### 当前要解决的业务问题
 
