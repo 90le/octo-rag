@@ -132,6 +132,8 @@ def rules():
     yield Rule("identity", "产品首页与文档站", "website-docs/shared/header.ts", "contains",
                ["productName = '业问 Octo'", "publisher = '秒针'", "https://github.com/90le/octo-weknora",
                 "/docs/brand/yewen-horizontal.svg", "/docs/brand/yewen-horizontal-dark.svg", "/docs/brand/yewen-favicon.svg"])
+    yield Rule("fork", "业问渠道与运营入口", "frontend/src/config/octoWorkspace.ts", "contains",
+               ["渠道接入", "知识运营", "integrations.im"])
     yield Rule("identity", "业问内置助手", "config/builtin_agents.yaml", "contains",
                ['name: "业问助手"', 'name: "Octo Assistant"', 'name: "業問助手"'])
     yield Rule("identity", "助手引导标志", "frontend/src/config/contextualGuides.ts", "contains",

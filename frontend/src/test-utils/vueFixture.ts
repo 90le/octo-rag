@@ -60,8 +60,10 @@ export function fixture(
   function component(file: URL, dependencies: Record<string, unknown>, props = {}) {
     const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
     const script = compileScript(descriptor, { id: 'assistant-refresh-test' }).content
-      .replace('__expose();', '')
-      .replace('return __returned__', '__expose(__returned__); return __returned__')
+      // compileScript emits either an empty call or the component's defineExpose
+      // object. Keep explicit aliases while exposing the setup bindings only once.
+      .replace('__expose(', 'const __fixturePublic = Object.assign({}, ')
+      .replace('return __returned__', '__expose(Object.assign(__returned__, __fixturePublic)); return __returned__')
     const require = createRequire(file)
     const compiled = evaluate(script, {
       vue, '@/utils/assistantDataChange': dataChange, ...dependencies,

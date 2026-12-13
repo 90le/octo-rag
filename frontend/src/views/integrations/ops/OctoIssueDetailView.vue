@@ -566,6 +566,7 @@ import {
   type RepairView,
 } from '@/api/octo-business'
 import OctoMarkdown from '../OctoMarkdown.vue'
+import { safeAttachmentURL } from '../octoBusinessDisplay'
 import OctoIssueReply from '../OctoIssueReply.vue'
 import OctoIssueRetests from '../OctoIssueRetests.vue'
 
@@ -670,12 +671,7 @@ function isSafeAttachmentURL(raw: string): boolean {
   const s = (raw || '').trim()
   if (!s) return false
   if (s.startsWith('/') && !s.startsWith('//')) return true
-  try {
-    const u = new URL(s)
-    return u.protocol === 'http:' || u.protocol === 'https:'
-  } catch {
-    return false
-  }
+  return safeAttachmentURL(s) !== null
 }
 
 const safeAttachments = computed(() =>

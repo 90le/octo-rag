@@ -1,8 +1,12 @@
+import { channelMenu } from './octoWorkspace'
+import { normalizeSettingsSection } from './settingsRoute'
+
 // Keep existing bookmarks while moving daily operations out of Settings.
 export function knowledgeOperationsTarget(query: Record<string, unknown>) {
-  const section = String(query.section || '')
+  if (typeof query.section !== 'string') return null
+  const section = normalizeSettingsSection(query.section, typeof query.tab === 'string' ? query.tab : undefined)
   if (section === 'integration-im') {
-    return { name: 'knowledgeChannels', query: typeof query.agentId === 'string' ? { agentId: query.agentId } : {} }
+    return { name: channelMenu.routeName, query: typeof query.agentId === 'string' ? { agentId: query.agentId } : {} }
   }
   if (section !== 'integration-octo') return null
   if (query.view === 'contacts') {

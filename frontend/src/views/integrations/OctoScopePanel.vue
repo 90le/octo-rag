@@ -134,8 +134,9 @@ import OctoConnectionDialog from './OctoConnectionDialog.vue'
 import OctoScopeCreateDialog from './OctoScopeCreateDialog.vue'
 import OctoScopeEditor from './OctoScopeEditor.vue'
 
+const props = defineProps<{ initialScopeId?: string }>()
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
-const tenantId = computed(() => String(auth.currentTenantId || ''))
+const tenantId = computed(() => String(auth.effectiveTenantId || ''))
 const screen = ref<'directory' | 'group' | 'bot' | 'scope'>('directory')
 const mode = ref<'group' | 'bot'>('group')
 const query = ref(''), filter = ref(''), offset = ref(0), total = ref(0), pageSize = 20
@@ -240,16 +241,16 @@ async function loadAreas(append = false) {
 }
 function loadMoreAreas() { if (!areaLoading.value) void loadAreas(true) }
 function refresh() { void loadList(); if (screen.value === 'group') void loadAreas() }
-watch([screen, mode, filter, offset, areaId, onlyFocusedBot, tenantId], () => { clearTimeout(searchTimer); void loadList() }, { immediate: true })
+watch([screen, mode, filter, offset, areaId, onlyFocusedBot], () => { clearTimeout(searchTimer); void loadList() }, { immediate: true })
 watch([mode, filter, areaId, onlyFocusedBot], () => { offset.value = 0 }, { flush: 'sync' })
 watch(query, () => {
   offset.value = 0; ++request; clearTimeout(searchTimer)
   searchTimer = setTimeout(loadList, 220)
 })
-watch([screen, activeGroup, tenantId], () => { clearTimeout(areaTimer); void loadAreas() })
+watch([screen, activeGroup], () => { clearTimeout(areaTimer); void loadAreas() })
 watch(areaQuery, () => { ++areaRequest; clearTimeout(areaTimer); areaTimer = setTimeout(() => void loadAreas(), 220) })
 watch(selectedArea, value => { if (value) keptArea.value = value })
-watch([() => route.query.scope, tenantId], async ([id]) => {
+watch(() => props.initialScopeId, async (id) => {
   const version = ++deepLinkRequest
   if (typeof id !== 'string' || !id) return
   try {
@@ -260,11 +261,6 @@ watch([() => route.query.scope, tenantId], async ([id]) => {
     openScope(s, '')
   } catch { if (version === deepLinkRequest) error.value = '无法打开此区域，可能已移除或不在当前工作区。' }
 }, { immediate: true })
-watch(tenantId, () => {
-  scopeId.value = ''; editing.value = false; addOpen.value = false; connectOpen.value = false
-  listState.group = { q: '', filter: '', offset: 0 }; listState.bot = { q: '', filter: '', offset: 0 }
-  home()
-}, { flush: 'sync' })
 onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; clearTimeout(searchTimer); clearTimeout(areaTimer) })
 </script>
 

@@ -21,6 +21,6 @@ const errors:Record<string,string>={dispatch_failed:'消息未能进入处理队
 const columns=[{colKey:'state',title:'状态',width:160},{colKey:'attempts',title:'投递次数',width:90},{colKey:'error_code',title:'说明',minWidth:200},{colKey:'updated_at',title:'最后更新',minWidth:180},{colKey:'message_id',title:'消息编号',minWidth:230}]
 async function load(){const v=++version;if(!props.channelId)return;loading.value=true;error.value='';rows.value=[];try{const result=await channelEvents(props.channelId);if(v===version)rows.value=result.data}catch{if(v===version)error.value='消息状态读取失败，请检查当前工作区权限。'}finally{if(v===version)loading.value=false}}
 watch(()=>[visible.value,props.channelId],()=>{version++;if(visible.value&&props.channelId)void load();else rows.value=[]})
-watch(()=>auth.currentTenantId,()=>{version++;rows.value=[];visible.value=false});onBeforeUnmount(()=>{version++})
+watch(()=>auth.effectiveTenantId,()=>{version++;rows.value=[];visible.value=false});onBeforeUnmount(()=>{version++})
 </script>
 <style scoped>p{font-size:13px;color:var(--td-text-color-secondary);line-height:1.65}.t-table{margin-top:16px}small{overflow-wrap:anywhere}</style>
