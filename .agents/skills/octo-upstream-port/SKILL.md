@@ -35,4 +35,4 @@ python3 scripts/ai_context.py --migrations
 python3 scripts/ai_verify.py
 ```
 
-上游提交解决的是上游问题，合入前必须在 Octo 对应入口和行为上重新核验，并在 `CHANGELOG.md` 注明上游提交号。
+按[移植取舍](../../../docs/workflow/upstream.md#6-记录)从页面或命令核对到服务、存储与测试。对重复功能优先保留有兼容能力、授权完整且易维护的一套实现。保留来源完整 SHA，在 PR 逐项注明移植、等效、局部适配或不跟进的依据，明确剩余范围。用户可见变化在 `CHANGELOG.md` 的「未发布」按功能合并，不逐提交建标题。

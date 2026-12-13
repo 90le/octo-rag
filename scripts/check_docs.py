@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check the Octo documentation set.
 
-Five read-only checks, run by CI and before committing doc changes
+Six read-only checks, run by CI and before committing doc changes
 (`python3 scripts/check_docs.py`, works from any directory):
 
+  changelog release dates, version order, unique categories and product topics
   links     relative links in the Octo docs resolve, and their anchors exist
   versions  the files that docs/workflow/development.md says must stay in sync
             all carry the same version as the root VERSION
@@ -28,6 +29,11 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
+
+if __package__:
+    from . import octo_changelog
+else:
+    import octo_changelog
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -623,6 +629,10 @@ def check_versions(findings):
     except (OSError, ValueError) as error:
         findings.add("versions", ROOT / "VERSION", 0, f"无法读取版本号：{error}")
         return
+    notes = ROOT / "CHANGELOG.md"
+    if notes.is_file():
+        for line, reason in octo_changelog.validate(read_text(notes), expected.lstrip("v")):
+            findings.add("changelog", notes, line, reason)
     for name, loader in VERSION_SOURCES.items():
         path = ROOT / name
         try:
@@ -1014,7 +1024,7 @@ def main():
     # An empty `tracked` means the call above failed, which is already a finding.
     check_secrets(other_markdown(tracked, present), findings, CREDENTIAL_PATTERNS)
 
-    for check in ("links", "versions", "secrets", "facts", "layout"):
+    for check in ("links", "versions", "changelog", "secrets", "facts", "layout"):
         items = findings.extend_check(check)
         print(f"{check}: {'ok' if not items else str(len(items)) + ' problem(s)'}")
         for _, location, line, message in items:

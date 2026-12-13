@@ -28,4 +28,4 @@ description: "业问 Octo 系统化排障与缺陷根因定位 SOP。用户报�
    ```bash
    python3 scripts/ai_verify.py
    ```
-   修复记录进 `CHANGELOG.md` 的「修复」，未做真实环境复现的记入 [验收台账](../../../docs/ops/acceptance.md)。
+   性能问题用同一批输入对比修复前后耗时、输出与资源占用，重现失败时标出未验证范围。用户可见的修复并入 `CHANGELOG.md`「未发布 → 修复」的对应主题。需真实环境复核的事项记入 [验收台账](../../../docs/ops/acceptance.md)。

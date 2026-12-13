@@ -27,6 +27,8 @@ Octo 从 PostgreSQL `000119`、SQLite `000037` 起编，必须**严格成对递�
 - **生产开关基线**：生产与 Compose 模板固定保持 `AUTO_MIGRATE=false` 与 `AUTO_RECOVER_DIRTY=false`，由独立 `migrate` 工具显式执行并回读 `schema_migrations`。
 - **上游移植碰撞**：移植 Tencent/WeKnora v0.8.3 之后的迁移时，重新编号到当前最大号加一，并在 SQL 文件头注释中写明上游原编号。
 
+在 PR 标出旧版读写兼容、数据影响和恢复条件。影响升级的变化写在「未发布」对应功能下，准备版本时把升级前提移到该版开头。编写迁移不代表获准执行生产迁移。
+
 ## 4. 验证
 
 ```bash
