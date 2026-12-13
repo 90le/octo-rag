@@ -3,6 +3,7 @@
 // provider names stay with their respective integrations.
 package brand
 
+// Product names are shared by user-facing responses and integrations.
 const (
 	Name          = "Octo"
 	ChineseName   = "业问 " + Name

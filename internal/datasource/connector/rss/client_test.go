@@ -23,7 +23,7 @@ func TestFeedUserAgentUsesOctoUnlessOverridden(t *testing.T) {
 		{"CustomFeed/1.0", true, "CustomFeed/1.0"},
 		{"CustomFeed/1.0", false, expected},
 	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			if r.UserAgent() != tc.want {
 				t.Errorf("User-Agent = %q, want %q", r.UserAgent(), tc.want)
 			}
