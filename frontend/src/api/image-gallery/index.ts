@@ -6,8 +6,8 @@ import { get, post } from '@/utils/request';
 // The gallery lists every image asset inside a knowledge base. An "asset" is a
 // single rendered image projected from a chunk's `image_info` array (a document
 // chunk can carry several images). The backend de-duplicates, filters by
-// keyword / attribute / enabled state, sorts and paginates in the database, so
-// a page costs the same however many images the KB holds.
+// keyword / attribute / enabled state, then sorts before paginating in the
+// database. The client preserves this order across page boundaries.
 //
 // What the gallery shows (filters, searchable fields, sort options) is NOT
 // hardcoded here: GET /knowledge-bases/:id/gallery-config returns the
@@ -36,7 +36,7 @@ export interface ImageAsset {
   caption: string;
   /** Extracted OCR text, if any. */
   ocr_text: string;
-  /** Observed attribute map keyed by source-local attribute name. */
+  /** 模型属性及解析器 source.* 来源位置；source.page 是一基 PDF 页码。 */
   attrs: Record<string, unknown>;
   /** Mirrors the owning chunk's enabled flag. */
   is_enabled: boolean;

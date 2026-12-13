@@ -1,14 +1,13 @@
 package types
 
 // The builtin attribute source models the image fields every gallery has —
-// caption, OCR text, timestamps and the chunk enabled flag — as attributes,
-// so the gallery's filter / search / sort UI is rendered from one uniform
-// contract with no hardcoded special cases. Values of builtin attributes do
-// not live in image_info.attrs; the service layer resolves them from the
-// asset's own fields (see the service package's galleryAttrs helpers).
+// caption, OCR text, source page, timestamps and the chunk enabled flag —
+// so the gallery can render its filters, search and sort controls from one
+// contract. The repository resolves page numbers from image attributes or
+// a legacy PDF locator before sorting.
 //
 // Defaults are deliberately useful out of the box: caption and ocr_text are
-// searchable, the timestamps sortable, and the enabled flag filterable.
+// searchable, pages and timestamps sortable, and the enabled flag filterable.
 // Every flag can be overridden per tier (system / KB / user) at runtime
 // without touching this file.
 func init() {
@@ -27,6 +26,14 @@ func init() {
 				Label:       "OCR text",
 				Description: "Text extracted from the image by OCR.",
 				Usage:       GalleryUsage{InSearchField: true},
+			},
+			{
+				Name:  "page",
+				Type:  "number",
+				Label: "Document page",
+				Description: "Group images by document and sort by PDF page. " +
+					"Images without a page number appear last in each document.",
+				Usage: GalleryUsage{InSortField: true},
 			},
 			{
 				Name:  "created_at",
