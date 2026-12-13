@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -194,16 +195,11 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 		readTools = append(readTools, "web_search", "web_fetch")
 	}
 	out.Config.AllowedTools = nil
+	// Only legacy, unset selections inherit the channel defaults. Check the
+	// original slice before normalization so an explicit [] stays empty.
 	for _, name := range readTools {
-		if len(agent.Config.AllowedTools) == 0 {
+		if agent.Config.AllowedTools == nil || slices.Contains(enabledTools, name) {
 			out.Config.AllowedTools = append(out.Config.AllowedTools, name)
-			continue
-		}
-		for _, enabled := range enabledTools {
-			if name == enabled {
-				out.Config.AllowedTools = append(out.Config.AllowedTools, name)
-				break
-			}
 		}
 	}
 	if len(out.Config.AllowedTools) == 0 {
