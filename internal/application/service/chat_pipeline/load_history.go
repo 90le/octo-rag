@@ -10,15 +10,17 @@ import (
 
 type PluginLoadHistory struct {
 	messageService interfaces.MessageService
+	historyScope   historyScope
 	config         *config.Config
 }
 
 func NewPluginLoadHistory(eventManager *EventManager,
 	messageService interfaces.MessageService,
-	config *config.Config,
+	config *config.Config, documents interfaces.KnowledgeService, chunks interfaces.ChunkRepository,
 ) *PluginLoadHistory {
 	res := &PluginLoadHistory{
 		messageService: messageService,
+		historyScope:   historyScope{documents: documents, chunks: chunks},
 		config:         config,
 	}
 	eventManager.Register(res)
@@ -60,6 +62,7 @@ func (p *PluginLoadHistory) OnEvent(ctx context.Context,
 		return next()
 	}
 
+	historyList = p.historyScope.visible(ctx, chatManage, historyList)
 	chatManage.History = historyList
 	chatManage.HistoryLoaded = true
 
