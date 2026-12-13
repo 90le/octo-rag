@@ -2749,6 +2749,96 @@ definitions:
         type: integer
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride:
+    properties:
+      child_chunk_size:
+        description: |-
+          ChildChunkSize is the size of child chunks used for embedding (default: 384).
+          Only used when EnableParentChild is true.
+        maximum: 10000
+        minimum: 1
+        type: integer
+        x-agent: true
+      chunk_overlap:
+        description: Chunk overlap in characters.
+        maximum: 5000
+        minimum: 0
+        type: integer
+        x-agent: true
+      chunk_size:
+        description: Chunk size in characters. Empty on create uses the server default.
+        maximum: 10000
+        minimum: 100
+        type: integer
+        x-agent: true
+      enable_parent_child:
+        description: |-
+          EnableParentChild splits into large parent chunks and small child chunks.
+          Search matches a child and returns its parent.
+        type: boolean
+        x-agent: true
+      languages:
+        description: Languages hints the splitter, for example de or zh. Empty detects
+          the language from the document.
+        items:
+          type: string
+        type: array
+        x-agent: true
+        x-agent-maximum: "20"
+      parent_chunk_size:
+        description: |-
+          ParentChunkSize is the size of parent chunks (default: 4096).
+          Only used when EnableParentChild is true.
+        maximum: 20000
+        minimum: 1
+        type: integer
+        x-agent: true
+      parser_engine_rules:
+        description: |-
+          ParserEngineRules configures which parser engine to use for each file type.
+          When empty, DefaultParserEngine is used (builtin/simple routing, except
+          types that only a specific engine can parse: ppt/pptx/dps fall back to
+          markitdown). A linked anydoc binding supplies defaults for formats that
+          have no other parser; other routes remain unchanged.
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ParserEngineRule'
+        type: array
+        x-agent: true
+        x-agent-response: true
+      separators:
+        description: Separators, in the order they are tried.
+        items:
+          type: string
+        type: array
+        x-agent: true
+        x-agent-maximum: "20"
+      strategy:
+        description: |-
+          Strategy selects how documents are split: auto, heading, heuristic,
+          recursive or legacy. Empty keeps the server default.
+        enum:
+        - auto
+        - heading
+        - heuristic
+        - recursive
+        - legacy
+        type: string
+        x-agent: true
+      table_metadata_instructions:
+        description: TableMetadataInstructions is extra guidance for CSV and Excel
+          summaries. The output format stays fixed.
+        type: string
+        x-agent: true
+        x-agent-detail: true
+        x-agent-max-bytes: "4000"
+      token_limit:
+        description: TokenLimit inherits the knowledge base budget when nil and disables
+          it when zero.
+        maximum: 100000
+        minimum: 0
+        type: integer
+        x-agent: true
+    type: object
   github_com_Tencent_WeKnora_internal_types.ConnectionConfig:
     properties:
       addr:
@@ -5570,7 +5660,7 @@ definitions:
       asr_config:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
       chunking_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfig'
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride'
       enable_multimodel:
         type: boolean
       extract_config:
@@ -12054,15 +12144,27 @@ definitions:
   internal_handler.KBModelConfigRequest:
     properties:
       asr_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
+        properties:
+          enabled:
+            type: boolean
+          language:
+            type: string
+          model_id:
+            type: string
+        type: object
       documentSplitting:
-        description: 文档分块配置
+        description: |-
+          Omitted fields and null inherit the existing value. Zero, false and
+          empty arrays let a client explicitly clear a setting.
         properties:
           childChunkSize:
+            minimum: 0
             type: integer
           chunkOverlap:
+            minimum: 0
             type: integer
           chunkSize:
+            minimum: 0
             type: integer
           enableParentChild:
             type: boolean
@@ -12071,6 +12173,7 @@ definitions:
               type: string
             type: array
           parentChunkSize:
+            minimum: 0
             type: integer
           parserEngineRules:
             items:
@@ -12081,12 +12184,6 @@ definitions:
               type: string
             type: array
           strategy:
-            description: |-
-              Strategy / TokenLimit / Languages use pointer types so the
-              handler can distinguish "field absent in payload" (no change)
-              from "field present with empty/zero value" (clear / disable).
-              Without that distinction, users could set strategy="auto" once
-              but never reset it back to legacy / unset.
             type: string
           tableMetadataInstructions:
             type: string
@@ -12136,6 +12233,7 @@ definitions:
           modelId:
             type: string
           questionCount:
+            minimum: 0
             type: integer
         type: object
       storageBackendId:
@@ -12144,7 +12242,19 @@ definitions:
         description: 存储引擎选择（"local" | "minio" | "cos"），影响文档上传与文档内图片存储，参数从全局设置读取
         type: string
       vlm_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.VLMConfig'
+        description: |-
+          This settings endpoint can bind a workspace model by ID. Legacy connection
+          fields are read from storage only, never copied from an update request.
+        properties:
+          custom_instructions:
+            type: string
+          description_language:
+            type: string
+          enabled:
+            type: boolean
+          model_id:
+            type: string
+        type: object
     required:
     - llmModelId
     type: object
