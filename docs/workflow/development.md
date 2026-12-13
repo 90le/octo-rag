@@ -96,7 +96,7 @@
 
 - Octo 使用独立的 SemVer 版本线，不再跟随上游 WeKnora。根 `VERSION` 是唯一事实来源；`website-docs/VERSION`、前端/文档站 `package.json`、Helm 的 `appVersion` 和 chart `version` 必须同步更新。`scripts/check_docs.py` 会核对这几处是否一致。
 - 只在准备发布时改版本号；日常合并和上线记录不靠改 `VERSION` 表示。
-- `CHANGELOG.md` 只记录 Octo 的变化；上游历史在 [docs/history/CHANGELOG-upstream.md](../history/CHANGELOG-upstream.md)。
+- [更新日志](../../CHANGELOG.md)只记录 Octo 的变化。日常改动写入「未发布」，在「新增」「改进」「修复」下按功能合并同类项，说明对使用者的影响并保留相关 PR 或上游提交。发布时归入带日期的版本，升级前提放在该版开头。逐批移植过程留在 PR 和[移植记录](upstream.md)。
 - 发布顺序：更新 `VERSION` 与 `CHANGELOG.md` → CI 全绿 → 打 `v<版本号>` tag → 构建镜像 → 按 [发布记录](../ops/releases.md) 记录。版本号变更本身不等于已发布。
 - 打 tag 由维护者执行，或由维护者明确同意的代理代为执行，打在合入版本号改动的那个提交上：`git tag -a v<版本号> -m "<版本号>" <合并提交>`，然后 `git push origin v<版本号>`。`CHANGELOG.md` 里这一版的代码基线写的就是这个提交。
 - 在这个仓库里推 tag 不触发任何构建：上游的发布流水线只在上游仓库运行（见 [构建与部署](../ops/deploy.md) 的“不属于 Octo 交付路径的部分”）。镜像按构建与部署文档在部署网络里手动构建。
