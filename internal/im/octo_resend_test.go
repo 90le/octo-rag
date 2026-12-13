@@ -1,0 +1,261 @@
+package im
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type resendTestAdapter struct {
+	*bridgeAdapter
+	allow   bool
+	lookups int
+	sent    [][]byte
+	target  []string
+}
+
+func (a *resendTestAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, m *IncomingMessage) (*ExecutionScope, error) {
+	scope, err := a.bridgeAdapter.AuthorizeExecution(ctx, ch, m)
+	if err == nil {
+		scope.AllowFileDelivery = a.allow
+		scope.AllowSandboxShell = true
+	}
+	return scope, err
+}
+
+func (a *resendTestAdapter) OriginalArtifactInput(_ context.Context, _ *IncomingMessage, rawID string) (string, error) {
+	a.lookups++
+	if rawID != "1" {
+		return "", ErrScopeDenied
+	}
+	// Even a resolved ID must not grant another actor access to the original.
+	return "octo:bot:1", nil
+}
+
+func (a *resendTestAdapter) SendGeneratedFile(ctx context.Context, in *IncomingMessage, name string, data []byte, _ string) error {
+	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+		return err
+	}
+	a.sent = append(a.sent, append([]byte(nil), data...))
+	a.target = append(a.target, in.MessageID+"/"+name)
+	return nil
+}
+
+type resendMessages struct {
+	*fullOutputMessageService
+	saved *types.Message
+	reads int
+}
+
+func (m *resendMessages) GetMessage(_ context.Context, sessionID, id string) (*types.Message, error) {
+	m.reads++
+	if m.saved == nil || sessionID != m.saved.SessionID || id != m.saved.ID {
+		return nil, errors.New("wrong message or session")
+	}
+	return m.saved, nil
+}
+
+type resendSessions struct {
+	*bridgeSessions
+	models, prepares int
+}
+
+func (s *resendSessions) AgentQA(context.Context, *types.QARequest, *event.EventBus) error {
+	s.models++
+	return errors.New("unexpected regeneration")
+}
+
+func (s *resendSessions) PrepareIMSandboxTurn(ctx context.Context) (context.Context, error) {
+	s.prepares++
+	return ctx, errors.New("unexpected sandbox preparation")
+}
+
+type resendFiles struct {
+	*memoryIMArtifactFiles
+	onRead func()
+	reads  int
+}
+
+func (f *resendFiles) GetFile(ctx context.Context, key string) (io.ReadCloser, error) {
+	f.reads++
+	if f.onRead != nil {
+		f.onRead()
+	}
+	return f.memoryIMArtifactFiles.GetFile(ctx, key)
+}
+
+type resendFixture struct {
+	*bridgeFixture
+	transport *resendTestAdapter
+	messages  *resendMessages
+	files     *resendFiles
+	data      []byte
+}
+
+func newResendFixture(t *testing.T) *resendFixture {
+	t.Helper()
+	f := &resendFixture{bridgeFixture: newBridgeFixture(t), data: []byte{0, 1, 2, 3, 255}}
+	f.transport = &resendTestAdapter{bridgeAdapter: f.adapter, allow: true}
+	f.messages = &resendMessages{fullOutputMessageService: &fullOutputMessageService{}}
+	f.files = &resendFiles{memoryIMArtifactFiles: &memoryIMArtifactFiles{files: map[string][]byte{"report.pdf": f.data}}}
+	f.service.channels["channel"].Adapter = f.transport
+	f.service.agentService.(*stubIMAgentService).agent.Config.SandboxConfigID = "named-sandbox"
+	f.service.messageService = f.messages
+	f.service.defaultFileSvc = f.files
+	sessions := &resendSessions{bridgeSessions: f.sessions}
+	f.service.sessionService = sessions
+	collector := &fakeIMArtifactCollector{}
+	f.service.artifactCollector = collector
+	t.Cleanup(func() {
+		require.Zero(t, sessions.models)
+		require.Zero(t, sessions.prepares)
+		require.Zero(t, collector.snapshots)
+		require.Zero(t, collector.collects)
+	})
+	return f
+}
+
+// Use actual admission and reauthorization. Update only an unmodified fixture
+// scope stamp, never the saved output pointer from a previous turn.
+func (f *resendFixture) admit(t *testing.T, user, chat, text, quote string) *qaRequest {
+	t.Helper()
+	msg := f.input(t, user, chat, text)
+	if quote != "" {
+		msg.Quote = &QuotedMessage{MessageID: quote, SenderID: "owner"}
+	}
+	base, err := f.adapter.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	live, err := f.transport.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	require.NoError(t, f.service.db.Exec("UPDATE im_channel_sessions SET metadata=? WHERE id=? AND metadata=?",
+		[]byte(sessionScopeMetadata(live)), "m-s-"+user+"-"+chat, []byte(sessionScopeMetadata(base))).Error)
+	f.send(t, msg)
+	require.Len(t, f.service.qaQueue.queue, 1)
+	req := f.service.qaQueue.dequeue()
+	t.Cleanup(req.cancel)
+	require.True(t, req.octoBinding.teamOrigin())
+	grant, ok := types.IMSandboxGrantFromContext(req.ctx)
+	require.True(t, ok && grant.AllowShell)
+	return req
+}
+
+func (f *resendFixture) save(t *testing.T, uncertain bool) {
+	t.Helper()
+	req := f.admit(t, "owner", "group", "生成并发送报告", "")
+	file := makeTestArtifact("report.pdf", f.data)
+	file.CreatedAt = time.Now()
+	msg := &types.Message{
+		ID: "original-answer", SessionID: req.session.ID, Role: "assistant", IsCompleted: true,
+		Artifacts: types.MessageArtifacts{file}, CreatedAt: time.Now(),
+	}
+	f.messages.saved = msg
+	require.NoError(t, req.octoBinding.rememberOutputs(req.ctx, msg, msg.Artifacts, uncertain))
+	req.cancel()
+}
+
+func TestOctoResendOriginalWithoutGeneration(t *testing.T) {
+	f := newResendFixture(t)
+	f.save(t, false)
+	req := f.admit(t, "owner", "group", "重发文件", "1")
+	f.service.executeQARequest(req)
+	require.Equal(t, 1, f.transport.lookups)
+	require.Equal(t, 1, f.messages.reads)
+	require.Equal(t, 1, f.files.reads)
+	require.Equal(t, []string{req.msg.MessageID + "/report.pdf"}, f.transport.target)
+	require.Len(t, f.transport.sent, 1)
+	require.Equal(t, sha256.Sum256(f.data), sha256.Sum256(f.transport.sent[0]))
+	require.Contains(t, f.reply(t, req.msg), "原件")
+}
+
+func TestOctoResendUncertainNeedsExplicitQuotedConfirmation(t *testing.T) {
+	f := newResendFixture(t)
+	f.save(t, true)
+	for _, tc := range []struct{ text, quote string }{
+		{"文件没收到", ""}, {"重发文件", "1"}, {"确认重发文件", ""},
+	} {
+		req := f.admit(t, "owner", "group", tc.text, tc.quote)
+		f.service.executeQARequest(req)
+		require.Contains(t, f.reply(t, req.msg), "确认重发文件")
+		require.Empty(t, f.transport.sent)
+		require.Zero(t, f.messages.reads)
+		require.Zero(t, f.files.reads)
+	}
+	req := f.admit(t, "owner", "group", "确认重发文件", "1")
+	f.service.executeQARequest(req)
+	require.Equal(t, [][]byte{f.data}, f.transport.sent)
+}
+
+func TestOctoResendNothingLeavesOnDenialOrStop(t *testing.T) {
+	for _, scenario := range []string{"disabled", "revoked", "other-owner", "other-room", "unresolved", "cancelled", "stop-during-read", "revoke-during-read", "changed", "deleted", "incomplete"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newResendFixture(t)
+			if scenario == "disabled" {
+				f.transport.allow = false
+			} else {
+				f.save(t, false)
+			}
+			user, chat, quote := "owner", "group", "1"
+			switch scenario {
+			case "other-owner":
+				user = "other"
+			case "other-room":
+				chat = "subarea"
+			case "unresolved":
+				quote = "99"
+			}
+			req := f.admit(t, user, chat, "重发文件", quote)
+			switch scenario {
+			case "revoked":
+				f.adapter.revoked.Store(true)
+			case "cancelled":
+				req.cancel()
+			case "stop-during-read":
+				f.files.onRead = req.cancel
+			case "revoke-during-read":
+				f.files.onRead = func() { f.adapter.revoked.Store(true) }
+			case "changed":
+				f.files.files["report.pdf"] = []byte{0, 1, 2, 3, 254}
+			case "deleted":
+				now := time.Now()
+				f.messages.saved.Artifacts[0].DeletedAt = &now
+			case "incomplete":
+				f.messages.saved.IsCompleted = false
+			}
+			ctx := f.service.businessContext(req.ctx, req, req.scope)
+			require.True(t, f.service.handleOctoResend(ctx, req))
+			require.Empty(t, f.transport.sent)
+			switch scenario {
+			case "stop-during-read", "revoke-during-read", "changed":
+				require.Equal(t, 1, f.files.reads)
+			case "deleted", "incomplete":
+				require.Equal(t, 1, f.messages.reads)
+				require.Zero(t, f.files.reads)
+			default:
+				require.Zero(t, f.messages.reads)
+				require.Zero(t, f.files.reads)
+			}
+			if scenario == "disabled" {
+				require.Zero(t, f.transport.lookups)
+			}
+		})
+	}
+}
+
+func TestOctoResendDoesNotGuessBetweenTasks(t *testing.T) {
+	f := newResendFixture(t)
+	f.save(t, false)
+	f.save(t, false)
+	req := f.admit(t, "owner", "group", "重发文件", "")
+	f.service.executeQARequest(req)
+	require.Empty(t, f.transport.sent)
+	require.Zero(t, f.messages.reads)
+	require.Contains(t, f.reply(t, req.msg), "引用原提问")
+}

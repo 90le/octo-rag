@@ -559,14 +559,12 @@ func (s *Service) previewAgentTriage(ctx context.Context, in agentTriageFilterIn
 
 		// 4. Otherwise propose R06-safe new Issue creation.
 		item := base
-		item.SuggestedKind = "missing"
+		item.SuggestedKind = row.suggestedIssueKind()
 		if isRisky {
 			item.SuggestedKind = "bug"
 			if item.Reason == "" {
 				item.Reason = "存在对话中断、检索告警或不可读资料（R06：默认按 Bug / 故障排查登记）"
 			}
-		} else if row.Review != nil && contains([]string{"missing", "bug", "suggestion"}, row.Review.IssueKind) {
-			item.SuggestedKind = row.Review.IssueKind
 		}
 		if row.Review != nil && row.Review.Title != "" {
 			item.SuggestedTitle = limitQualityText(row.Review.Title, 100)

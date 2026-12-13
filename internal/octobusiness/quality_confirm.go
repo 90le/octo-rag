@@ -90,6 +90,8 @@ func (s *Service) confirmQuality(
 		if qualitySignature(excerpts) != proposal.Signature {
 			return ErrConflict
 		}
+		// Older pending proposals may predate technical-signal normalization.
+		normalizeQualityFinding(&proposal.Finding, excerpts)
 		row, err = createReviewedIssue(ctx, &snapshot, p, scope, locked, input, proposal.Finding, rows[0])
 		if err != nil {
 			return err
@@ -119,7 +121,8 @@ func createReviewedIssue(
 	kind := "suggestion"
 	switch finding.Category {
 	case "missing":
-		kind = "missing"
+		kind = guardQualityGap("missing", finding, source.Outcome == "failed" ||
+			source.Outcome == "retrieval_warning" || source.Interrupted || source.UnavailableSources > 0)
 	case "technical", "citation":
 		kind = "bug"
 	}

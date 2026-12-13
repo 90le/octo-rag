@@ -124,12 +124,15 @@ func (p progressProfile) supportsProgress(team bool) (supported, stop bool) {
 }
 
 func (p progressProfile) fits(data map[string]any) bool {
+	return p.fitsPayload(map[string]any{
+		"type": 17, "template_ref": p.Config.ReasoningRef, "state": data["state"], "data": data,
+	})
+}
+
+func (p progressProfile) fitsPayload(payload map[string]any) bool {
 	limit := p.Limits.MaxPayloadBytes
 	if limit == 0 || limit > 16<<10 {
 		limit = 16 << 10
-	}
-	payload := map[string]any{
-		"type": 17, "template_ref": p.Config.ReasoningRef, "state": data["state"], "data": data,
 	}
 	raw, err := json.Marshal(payload)
 	return err == nil && len(raw) <= limit
@@ -437,8 +440,23 @@ func (p *progressCard) hasPendingPreview(ctx context.Context) bool {
 	return err == nil && count > 0
 }
 
+// A normal group answer needs no visible placeholder. Team cards also expose
+// the live stop action, so keep their existing immediate capability check.
+const groupProgressDelay = 3 * time.Second
+
 func (p *progressCard) run(ctx context.Context) {
 	defer close(p.done)
+	if p.team == nil && p.message.ChatType == im.ChatTypeGroup {
+		timer := time.NewTimer(groupProgressDelay)
+		defer timer.Stop()
+		select {
+		case <-p.finish:
+			return
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var profile progressProfile
 	err := p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile)
@@ -480,7 +498,20 @@ func (p *progressCard) run(ctx context.Context) {
 	var lastFrame string
 	if !wire.DecimalID(messageID) {
 		data := p.frame(id, "reasoning", p.progressHistory(), false)
-		if !profile.fits(data) {
+		payload := map[string]any{
+			"type": 17, "template_ref": ref, "state": data["state"], "data": data,
+		}
+		if kind != 1 {
+			// Use the native card reply envelope, but never duplicate the original
+			// text, attachment links or nested quotations into progress traffic.
+			original := source.Extra["octo_message_id"]
+			if source.Extra["octo_card_event_key"] != "" || !wire.DecimalID(original) || original != p.message.Extra["octo_message_id"] {
+				cancel()
+				return
+			}
+			payload["reply"] = map[string]any{"message_id": original, "from_uid": source.UserID, "from_name": source.UserName}
+		}
+		if !profile.fitsPayload(payload) {
 			cancel()
 			return
 		}
@@ -490,9 +521,7 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 		err = p.adapter.api.post(callCtx, "/v1/bot/sendMessage", map[string]any{
 			"channel_id": target, "channel_type": kind, "client_msg_no": id,
-			"payload": map[string]any{
-				"type": 17, "template_ref": ref, "state": data["state"], "data": data,
-			},
+			"payload": payload,
 		}, &sent)
 		messageID = wire.ReadID(sent.ID)
 		if err != nil || !wire.DecimalID(messageID) {
@@ -529,7 +558,7 @@ func (p *progressCard) run(ctx context.Context) {
 			// The transport worker skips a live card, so check once more here.
 			recheck, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer release()
-			p.adapter.recoverTeamCard(recheck, source.MessageID)
+			p.adapter.recoverDeliveredCard(recheck, source.MessageID)
 		}
 	}()
 	p.visible.Store(p.team != nil)
@@ -540,7 +569,7 @@ func (p *progressCard) run(ctx context.Context) {
 			return false
 		}
 		history := p.progressHistory()
-		if !transient && p.team != nil {
+		if !transient {
 			var row Inbox
 			if p.adapter.inboxQuery(outCtx, p.message.MessageID).Select("state").First(&row).Error != nil {
 				return false
@@ -665,7 +694,7 @@ func (a *Adapter) recoverProgressCards(ctx context.Context) {
 	}
 }
 
-func (a *Adapter) recoverTeamCard(ctx context.Context, sourceID string) {
+func (a *Adapter) recoverDeliveredCard(ctx context.Context, sourceID string) {
 	var row Inbox
 	if a.inboxQuery(ctx, sourceID).First(&row).Error == nil && (row.State == "delivered" || row.State == "failed") {
 		a.recoverProgressRow(ctx, row)

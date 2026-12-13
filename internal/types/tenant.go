@@ -210,9 +210,12 @@ const (
 // principals. Direct header mode is low-assurance and should only be used for
 // trusted server-to-server calls; signed-token mode verifies the user claim.
 type APIPrincipalConfig struct {
-	Mode                  APIPrincipalMode `json:"mode"`
-	DirectHeaderName      string           `json:"direct_header_name,omitempty"`
-	SignedTokenHeaderName string           `json:"signed_token_header_name,omitempty"`
+	// The presence of a key opts it into employee-only retrieval. An empty
+	// binding list revokes every employee without restoring legacy access.
+	EmployeeAccess        map[uint64][]EmployeeRetrievalBinding `json:"employee_access,omitempty"`
+	Mode                  APIPrincipalMode                      `json:"mode"`
+	DirectHeaderName      string                                `json:"direct_header_name,omitempty"`
+	SignedTokenHeaderName string                                `json:"signed_token_header_name,omitempty"`
 	// RequireDirectHeader, when true in direct_header mode, rejects API-key
 	// requests that omit the configured user-id header instead of falling
 	// back to the tenant-level principal.

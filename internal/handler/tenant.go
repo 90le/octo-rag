@@ -114,18 +114,20 @@ type updateTenantRequest struct {
 }
 
 type apiPrincipalConfigRequest struct {
-	Mode                  types.APIPrincipalMode `json:"mode"`
-	DirectHeaderName      string                 `json:"direct_header_name"`
-	SignedTokenHeaderName string                 `json:"signed_token_header_name"`
-	RequireDirectHeader   bool                   `json:"require_direct_header"`
-	HMACSecret            *string                `json:"hmac_secret"`
+	EmployeeAccess        map[uint64][]types.EmployeeRetrievalBinding `json:"employee_access,omitempty"`
+	Mode                  types.APIPrincipalMode                      `json:"mode"`
+	DirectHeaderName      string                                      `json:"direct_header_name"`
+	SignedTokenHeaderName string                                      `json:"signed_token_header_name"`
+	RequireDirectHeader   bool                                        `json:"require_direct_header"`
+	HMACSecret            *string                                     `json:"hmac_secret"`
 }
 
 type apiPrincipalConfigResponse struct {
-	Mode                  types.APIPrincipalMode `json:"mode"`
-	DirectHeaderName      string                 `json:"direct_header_name"`
-	SignedTokenHeaderName string                 `json:"signed_token_header_name"`
-	RequireDirectHeader   bool                   `json:"require_direct_header"`
+	EmployeeAccess        map[uint64][]types.EmployeeRetrievalBinding `json:"employee_access,omitempty"`
+	Mode                  types.APIPrincipalMode                      `json:"mode"`
+	DirectHeaderName      string                                      `json:"direct_header_name"`
+	SignedTokenHeaderName string                                      `json:"signed_token_header_name"`
+	RequireDirectHeader   bool                                        `json:"require_direct_header"`
 	// HasHMACSecret reports whether a signing secret is configured. The
 	// plaintext secret is NEVER returned — clients only learn presence.
 	HasHMACSecret bool `json:"has_hmac_secret"`
@@ -853,6 +855,7 @@ func apiPrincipalConfigForResponse(cfg *types.APIPrincipalConfig) apiPrincipalCo
 		mode = types.APIPrincipalModeTenant
 	}
 	return apiPrincipalConfigResponse{
+		EmployeeAccess:        cfg.EmployeeAccess,
 		Mode:                  mode,
 		DirectHeaderName:      defaultAPIPrincipalDirectHeader,
 		SignedTokenHeaderName: defaultAPIPrincipalTokenHeader,
@@ -887,6 +890,10 @@ func (h *TenantHandler) GetAPIPrincipalConfig(c *gin.Context) {
 		} else {
 			c.Error(errors.NewInternalServerError("Failed to load workspace").WithDetails(err.Error()))
 		}
+		return
+	}
+	if !h.canManageEmployeeBindings(ctx, tenant, false) {
+		_ = c.Error(errors.NewForbiddenError("Employee access requires an active workspace owner"))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -940,6 +947,15 @@ func (h *TenantHandler) UpdateAPIPrincipalConfig(c *gin.Context) {
 		return
 	}
 
+	if !h.canManageEmployeeBindings(ctx, tenant, len(req.EmployeeAccess) > 0) {
+		_ = c.Error(errors.NewForbiddenError("Employee access requires an active workspace owner"))
+		return
+	}
+	bindings, bindErr := employeeRetrievalBindings(tenant.APIPrincipalConfig, req)
+	if bindErr != nil {
+		_ = c.Error(errors.NewValidationError("invalid employee_access configuration").WithDetails(bindErr.Error()))
+		return
+	}
 	existingSecret := ""
 	if tenant.APIPrincipalConfig != nil {
 		existingSecret = tenant.APIPrincipalConfig.HMACSecret
@@ -956,6 +972,7 @@ func (h *TenantHandler) UpdateAPIPrincipalConfig(c *gin.Context) {
 		}
 	}
 	cfg := &types.APIPrincipalConfig{
+		EmployeeAccess:        bindings,
 		Mode:                  req.Mode,
 		DirectHeaderName:      defaultAPIPrincipalDirectHeader,
 		SignedTokenHeaderName: defaultAPIPrincipalTokenHeader,
@@ -1026,6 +1043,10 @@ func (h *TenantHandler) CreateAPIPrincipalTestToken(c *gin.Context) {
 		return
 	}
 
+	if !h.canManageEmployeeBindings(ctx, tenant, false) {
+		_ = c.Error(errors.NewForbiddenError("Employee access requires an active workspace owner"))
+		return
+	}
 	cfg := tenant.APIPrincipalConfig
 	if cfg == nil || cfg.Mode != types.APIPrincipalModeSignedToken {
 		c.Error(errors.NewValidationError("signed_token mode is required"))

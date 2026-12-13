@@ -457,6 +457,34 @@ func sanitizeQualityEvidence(f *qualityFinding, excerpts []qualityExcerpt) {
 	}
 }
 
+// Only guard conversions to a knowledge gap. Keep explicit non-gap tickets
+// and legacy manual registrations without an automated review.
+func guardQualityGap(kind string, finding qualityFinding, failed bool) string {
+	if kind != "missing" {
+		return kind
+	}
+	switch {
+	case failed, finding.Category == "technical", finding.Category == "citation",
+		finding.RootCause == "service", finding.RootCause == "retrieval":
+		return "bug"
+	case finding.RootCause == "permission":
+		return "suggestion"
+	case finding.IssueKind == "bug", finding.IssueKind == "suggestion":
+		return finding.IssueKind
+	default:
+		return kind
+	}
+}
+
+func (row qualityRow) suggestedIssueKind() string {
+	var finding qualityFinding
+	if review := row.Review; review != nil {
+		finding = qualityFinding{Category: review.Category, RootCause: review.RootCause, IssueKind: review.IssueKind}
+	}
+	return guardQualityGap("missing", finding, row.Interrupted || row.Outcome == "failed" ||
+		row.Outcome == "retrieval_warning" || row.UnavailableSources > 0)
+}
+
 func normalizeQualityFinding(f *qualityFinding, excerpts []qualityExcerpt) {
 	f.Topic = limitQualityText(strings.TrimSpace(f.Topic), 40)
 	f.Title = limitQualityText(strings.TrimSpace(f.Title), 280)
@@ -497,6 +525,7 @@ func normalizeQualityFinding(f *qualityFinding, excerpts []qualityExcerpt) {
 			f.IssueKind = "suggestion"
 		}
 	}
+	f.IssueKind = guardQualityGap(f.IssueKind, *f, hasTechnicalSignal)
 }
 
 func validQualityFinding(f qualityFinding, excerpts []qualityExcerpt) bool {
