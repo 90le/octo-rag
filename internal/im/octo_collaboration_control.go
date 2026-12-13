@@ -121,7 +121,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		// live turn. Stop, details and supplements retain their live gates.
 		t := s.activeOctoTeam(c.id, b)
 		receipt, ok := b.recentTeam(mapping, c.id)
-		if t != nil && !(c.action == teamAsk && ok) {
+		if t != nil && (c.action != teamAsk || !ok) {
 			reply = t.controlTurn(ctx, c, b, scope, policy)
 		} else if ok {
 			var follow *octoTeamFollowup
