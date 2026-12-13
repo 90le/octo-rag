@@ -1,11 +1,29 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/big"
 	"reflect"
 	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
+
+// EqualJSONDocuments compares exactly one JSON value per input. UnmarshalJSON
+// uses json.Number and requires EOF, like MCP tool validation. Callers decide
+// how to handle malformed input, even when the two byte strings are identical.
+func EqualJSONDocuments(a, b []byte) (bool, error) {
+	left, err := jsonschema.UnmarshalJSON(bytes.NewReader(a))
+	if err != nil {
+		return false, err
+	}
+	right, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	if err != nil {
+		return false, err
+	}
+	return EqualJSONValues(left, right), nil
+}
 
 // EqualJSONValues compares JSON values decoded with UseNumber. Equivalent
 // number spellings compare equal without rounding through float64.

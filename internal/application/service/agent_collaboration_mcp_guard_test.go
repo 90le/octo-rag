@@ -26,6 +26,10 @@ func TestCollaborationMCPGuardOnlyMatchesOwnedActiveCall(t *testing.T) {
 		newRun  bool
 		args    string
 	}
+	edited := func(f *fixture) {
+		f.prompt.Status = types.AgentPromptExecuting
+		f.prompt.Response = types.JSON(`{"approved":true,"modified_args":{"targets":[{"id":9007199254740993,"private_note":"reviewed"}]}}`)
+	}
 	cases := []struct {
 		name    string
 		blocked bool
@@ -49,6 +53,18 @@ func TestCollaborationMCPGuardOnlyMatchesOwnedActiveCall(t *testing.T) {
 			f.prompt.Status = types.AgentPromptExecuting
 			f.prompt.Response = types.JSON(`{"approved":true,"modified_args":{"id":2}}`)
 			f.args = `{"id":2.0}`
+		}},
+		{"modified-nested-arguments", true, func(f *fixture) {
+			edited(f)
+			f.args = `{"targets":[{"private_note":"reviewed","id":90071992547409930e-1}]}`
+		}},
+		{"modified-adjacent-id", false, func(f *fixture) {
+			edited(f)
+			f.args = `{"targets":[{"private_note":"reviewed","id":9007199254740992}]}`
+		}},
+		{"modified-private-argument", false, func(f *fixture) {
+			edited(f)
+			f.args = `{"targets":[{"private_note":"changed","id":9007199254740993}]}`
 		}},
 		{"modified-original-no-longer-matches", false, func(f *fixture) {
 			f.prompt.Status = types.AgentPromptExecuting
@@ -156,6 +172,9 @@ func TestCollaborationMCPArgumentEquality(t *testing.T) {
 		{`{"a":-0.0}`, `{"a":0}`, true},
 		{`{"a":1e999999999999999999}`, `{"a":10e999999999999999998}`, true},
 		{`{"a":1} trailing`, `{"a":1}`, false},
+		{`{} {}`, `{} {}`, false},
+		{`{}`, `{} null`, false},
+		{``, ``, false},
 	} {
 		require.Equal(t, tc.equal, sameMCPArguments([]byte(tc.a), []byte(tc.b)), "%s / %s", tc.a, tc.b)
 	}
