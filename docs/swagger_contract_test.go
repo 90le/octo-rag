@@ -24,7 +24,11 @@ type swaggerParameter struct {
 }
 
 type swaggerOperation struct {
-	Parameters []swaggerParameter `json:"parameters" yaml:"parameters"`
+	Parameters []swaggerParameter    `json:"parameters" yaml:"parameters"`
+	Consumes   []string              `json:"consumes" yaml:"consumes"`
+	Responses  map[string]struct{}   `json:"responses" yaml:"responses"`
+	Security   []map[string][]string `json:"security" yaml:"security"`
+	Agent      any                   `json:"x-agent" yaml:"x-agent"`
 }
 
 func swaggerDocuments() []swaggerDocumentCase {
@@ -98,8 +102,8 @@ func TestReleaseAPIContracts(t *testing.T) {
 	for _, tt := range swaggerDocuments() {
 		t.Run(tt.name, func(t *testing.T) {
 			var spec struct {
-				BasePath    string                    `json:"basePath" yaml:"basePath"`
-				Paths       map[string]map[string]any `json:"paths" yaml:"paths"`
+				BasePath    string                                 `json:"basePath" yaml:"basePath"`
+				Paths       map[string]map[string]swaggerOperation `json:"paths" yaml:"paths"`
 				Definitions map[string]struct {
 					Properties map[string]struct {
 						Type string `json:"type" yaml:"type"`
@@ -117,15 +121,18 @@ func TestReleaseAPIContracts(t *testing.T) {
 					t.Errorf("route %s repeats the API base path", path)
 				}
 			}
+			assertInfrastructureContracts(t, spec.Paths)
 			for path, methods := range map[string][]string{
-				"/knowledge/{id}/spans":               {"get"},
-				"/knowledge-bases/{id}/images":        {"get", "post"},
-				"/wiki-search":                        {"post"},
-				"/agents/tools":                       {"get"},
-				"/system/admin/users":                 {"get"},
-				"/system/admin/users/status":          {"post"},
-				"/system/admin/model-catalog":         {"get", "put"},
-				"/system/admin/model-catalog/preview": {"post"},
+				"/mcp-oauth/callback":                   {"get"},
+				"/sessions/{session_id}/generate_title": {"post"},
+				"/knowledge/{id}/spans":                 {"get"},
+				"/knowledge-bases/{id}/images":          {"get", "post"},
+				"/wiki-search":                          {"post"},
+				"/agents/tools":                         {"get"},
+				"/system/admin/users":                   {"get"},
+				"/system/admin/users/status":            {"post"},
+				"/system/admin/model-catalog":           {"get", "put"},
+				"/system/admin/model-catalog/preview":   {"post"},
 			} {
 				for _, method := range methods {
 					if _, ok := spec.Paths[path][method]; !ok {
@@ -140,6 +147,49 @@ func TestReleaseAPIContracts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func assertInfrastructureContracts(t *testing.T, paths map[string]map[string]swaggerOperation) {
+	t.Helper()
+	for _, path := range []string{
+		"/sessions/{session_id}/title",
+		"/mcp-services/oauth/callback",
+		"/agent/secure-forms/{prompt_id}",
+	} {
+		if _, exists := paths[path]; exists {
+			t.Errorf("unregistered path %s must not be advertised", path)
+		}
+	}
+
+	resolve := paths["/models/catalog/resolve"]
+	get, post := resolve["get"], resolve["post"]
+	provider := false
+	for _, param := range get.Parameters {
+		if param.In != "query" {
+			t.Errorf("GET catalog resolution must accept query parameters only, got %s", param.In)
+		}
+		if param.Name == "provider" && param.Required {
+			provider = true
+		}
+	}
+	if !provider || len(get.Consumes) != 0 {
+		t.Error("GET catalog resolution requires a provider query and no request body")
+	}
+	if len(post.Parameters) != 1 || post.Parameters[0].In != "body" || !post.Parameters[0].Required ||
+		len(post.Consumes) != 1 || post.Consumes[0] != "application/json" || post.Agent != nil {
+		t.Error("POST catalog resolution requires its own JSON body contract without an agent operation")
+	}
+
+	for _, resource := range []string{"models", "datasource", "web-search-providers", "mcp-services"} {
+		path := "/" + resource + "/{id}/credentials"
+		put, del := paths[path]["put"], paths[path+"/{field}"]["delete"]
+		if _, ok := put.Responses["200"]; !ok || put.Agent != nil || len(put.Security) == 0 {
+			t.Errorf("PUT %s must document authenticated status metadata without an agent operation", path)
+		}
+		if _, ok := del.Responses["204"]; !ok || del.Agent != nil || len(del.Security) == 0 {
+			t.Errorf("DELETE %s/{field} must document authenticated no-content success without an agent operation", path)
+		}
 	}
 }
 
