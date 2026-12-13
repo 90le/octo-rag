@@ -8,6 +8,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// CheckChannelChatAccess authorizes an authenticated web user without loading
+// the conversation. It does not replace the owner check for a writable session.
+func (s *messageService) CheckChannelChatAccess(ctx context.Context, id string) error {
+	user := artifactWebOwnerID(ctx)
+	repo, ok := s.messageRepo.(interface {
+		CheckChannelChatAccess(context.Context, uint64, string, string) error
+	})
+	if user == "" || id == "" || !ok {
+		return gorm.ErrRecordNotFound
+	}
+	return repo.CheckChannelChatAccess(ctx, types.MustTenantIDFromContext(ctx), user, id)
+}
+
 func (s *messageService) ReadChannelChat(
 	ctx context.Context, id string, limit int, before *time.Time, beforeID string,
 ) (*types.Session, []*types.Message, error) {

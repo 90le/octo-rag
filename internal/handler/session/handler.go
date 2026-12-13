@@ -4,7 +4,6 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/hitl"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -294,22 +293,7 @@ func (h *Handler) GetSession(c *gin.Context) {
 		return
 	}
 
-	// Admin console reads may include other users' channel sessions. Only the
-	// strict owner lookup authorizes the normal writable chat controls.
-	if session.IMPlatform == "octo" {
-		session.CanContinue = h.canContinueOctoChat(ctx, id)
-		canOperate := h.canOperateOctoSession(ctx, id)
-		if h.octoBridge != nil {
-			if origins := h.octoBridge.ResolveSessionOrigins(ctx, session.TenantID, []string{id}); origins[id] != nil {
-				origin := *origins[id]
-				origin.CanReplyOcto = canOperate
-				session.IMOrigin = &origin
-			}
-		}
-		if canOperate {
-			session.CanContinue = true
-		}
-	}
+	session = h.sessionForResponse(ctx, session)
 
 	// Return session data
 	logger.Infof(ctx, "Session retrieved successfully, ID: %s", id)
@@ -317,23 +301,6 @@ func (h *Handler) GetSession(c *gin.Context) {
 		"success": true,
 		"data":    session,
 	})
-}
-
-func (h *Handler) canContinueOctoChat(ctx context.Context, id string) bool {
-	owned, err := h.sessionService.GetOwnedSession(ctx, id)
-	if err != nil || owned == nil || owned.ID != id {
-		return false
-	}
-	// Legacy empty-owner rows also match the owner query. Require the active,
-	// unambiguous channel-owner grant in addition to that query.
-	reader, ok := h.messageService.(interface {
-		ReadChannelChat(context.Context, string, int, *time.Time, string) (*types.Session, []*types.Message, error)
-	})
-	if !ok {
-		return false
-	}
-	channel, _, err := reader.ReadChannelChat(ctx, id, 1, nil, "")
-	return err == nil && channel != nil && channel.ID == id
 }
 
 // GetSessionsByTenant godoc
@@ -388,28 +355,8 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 		return
 	}
 
-	if h.octoBridge != nil {
-		if items, ok := result.Data.([]*types.SessionListItem); ok && len(items) > 0 {
-			octoIDs := make([]string, 0, len(items))
-			var tenantID uint64
-			for _, it := range items {
-				if it != nil && it.IMPlatform == "octo" {
-					octoIDs = append(octoIDs, it.ID)
-					tenantID = it.TenantID
-				}
-			}
-			if len(octoIDs) > 0 {
-				origins := h.octoBridge.ResolveSessionOrigins(ctx, tenantID, octoIDs)
-				for _, it := range items {
-					if it != nil && origins[it.ID] != nil {
-						it.IMOrigin = origins[it.ID]
-					}
-				}
-			}
-		}
-	}
-
 	items, _ := result.Data.([]*types.SessionListItem)
+	h.decorateSessionList(ctx, items)
 	c.JSON(http.StatusOK, sessionListResponse{
 		Success:  true,
 		Data:     items,
