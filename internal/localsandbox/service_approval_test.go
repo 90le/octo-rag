@@ -230,12 +230,12 @@ func TestRunReviewsOriginalCommand(t *testing.T) {
 
 func TestRunEscalatesOutsideWriteAndRetriesOnce(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	deniedOnce(backend, "touch: "+filepath.Join(other, "a")+": Operation not permitted")
+	svc, root, other := approvalFixture(t, backend)
+	deniedOnce(backend, "touch: "+denialPath(t, root, filepath.Join(other, "a"))+": Operation not permitted")
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 
 	res, err := svc.Run(context.Background(), RunRequest{
-		SessionID: "s1", Command: "touch " + filepath.Join(other, "a"), Approver: approver,
+		SessionID: "s1", Command: "touch " + shellPath(other, "a"), Approver: approver,
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0, res.Exit.Code)
@@ -251,8 +251,8 @@ func TestRunEscalatesOutsideWriteAndRetriesOnce(t *testing.T) {
 
 func TestRunEscalationRetriesAtMostOnce(t *testing.T) {
 	backend := &fakeBackend{exit: ExitStatus{Code: 1}}
-	svc, _, other := approvalFixture(t, backend)
-	backend.stderr = "touch: " + filepath.Join(other, "a") + ": Operation not permitted"
+	svc, root, other := approvalFixture(t, backend)
+	backend.stderr = "touch: " + denialPath(t, root, filepath.Join(other, "a")) + ": Operation not permitted"
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}, {Approved: true}}}
 
 	res, err := svc.Run(context.Background(), RunRequest{SessionID: "s1", Command: "touch x", Approver: approver})
@@ -264,12 +264,12 @@ func TestRunEscalationRetriesAtMostOnce(t *testing.T) {
 
 func TestRunEscalationAsksAgainForASecondDirectory(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
+	svc, root, other := approvalFixture(t, backend)
 	second := filepath.Join(filepath.Dir(other), "second")
 	require.NoError(t, os.MkdirAll(second, 0o755))
 	denials := []string{
-		"touch: " + filepath.Join(other, "a") + ": Operation not permitted",
-		"touch: " + filepath.Join(second, "b") + ": Operation not permitted",
+		"touch: " + denialPath(t, root, filepath.Join(other, "a")) + ": Operation not permitted",
+		"touch: " + denialPath(t, root, filepath.Join(second, "b")) + ": Operation not permitted",
 	}
 	spawns := 0
 	backend.onSpawn = func() {
@@ -295,8 +295,8 @@ func TestRunEscalationAsksAgainForASecondDirectory(t *testing.T) {
 
 func TestRunDoesNotEscalateWhenExitIsZero(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	path := filepath.Join(other, "a")
+	svc, root, other := approvalFixture(t, backend)
+	path := denialPath(t, root, filepath.Join(other, "a"))
 	backend.onSpawn = func() {
 		backend.stderr = "bash: " + path + ": Operation not permitted"
 		backend.exit = ExitStatus{Code: 0}
@@ -320,7 +320,7 @@ func TestRunOutsideDeleteAsksOnceWithTheDirectory(t *testing.T) {
 	require.NoError(t, os.WriteFile(target, []byte("x"), 0o644))
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 
-	runAll(t, svc, approver, "ls", "rm "+target)
+	runAll(t, svc, approver, "ls", "rm "+shellPath(target))
 
 	require.Len(t, approver.requests, 1)
 	req := approver.requests[0]
@@ -339,7 +339,7 @@ func TestRunOutsideDeleteCannotBeRememberedForTheSession(t *testing.T) {
 	svc, _, other := approvalFixture(t, backend)
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true, Session: true}, {Approved: true}}}
 
-	runAll(t, svc, approver, "rm "+filepath.Join(other, "a.txt"), "rm "+filepath.Join(other, "b.txt"))
+	runAll(t, svc, approver, "rm "+shellPath(other, "a.txt"), "rm "+shellPath(other, "b.txt"))
 
 	require.Len(t, approver.requests, 2)
 	require.False(t, approver.requests[0].AllowSession)
@@ -352,20 +352,20 @@ func TestRunOutsideDeleteCannotBeRememberedForTheSession(t *testing.T) {
 // reaches a directory the session opened for something else.
 func TestRunSessionDeleteRuleStaysBelowCwd(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	deniedOnce(backend, "touch: "+filepath.Join(other, "a")+": Operation not permitted")
+	svc, root, other := approvalFixture(t, backend)
+	deniedOnce(backend, "touch: "+denialPath(t, root, filepath.Join(other, "a"))+": Operation not permitted")
 	approver := &fakeApprover{decisions: []ApprovalDecision{
 		{Approved: true, Session: true},
 		{Approved: true, Session: true},
 	}}
 
-	runAll(t, svc, approver, "touch "+filepath.Join(other, "a"))
+	runAll(t, svc, approver, "touch "+shellPath(other, "a"))
 	require.Equal(t, []Grant{{Path: other, Access: AccessWrite}}, svc.SessionGrants("s1"))
 	runAll(t, svc, approver, "rm -rf build")
 	require.Len(t, approver.requests, 2)
 
 	for _, command := range []string{
-		"rm -rf " + filepath.Join(other, "x"),
+		"rm -rf " + shellPath(other, "x"),
 		"rm -rf *",
 		"rm -rf .",
 		"rm -rf ../proj",
@@ -387,7 +387,7 @@ func TestRunOutsideDirectoryDeleteGrantsTheParent(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 
-	runAll(t, svc, approver, "rm -rf "+dir)
+	runAll(t, svc, approver, "rm -rf "+shellPath(dir))
 
 	require.Len(t, approver.requests, 1)
 	require.Equal(t, &Grant{Path: other, Access: AccessWrite}, approver.requests[0].Proposed)
@@ -400,7 +400,7 @@ func TestRunApprovedDeleteRuleStillAsksOnceForANewDirectory(t *testing.T) {
 	svc, _, other := approvalFixture(t, backend)
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true, Session: true}, {Approved: true}}}
 
-	runAll(t, svc, approver, "rm a.txt", "rm "+filepath.Join(other, "b.txt"))
+	runAll(t, svc, approver, "rm a.txt", "rm "+shellPath(other, "b.txt"))
 
 	require.Len(t, approver.requests, 2)
 	require.Nil(t, approver.requests[0].Proposed)
@@ -416,7 +416,7 @@ func TestRunOutsideDeleteCannotBeNarrowedToRead(t *testing.T) {
 		Approved: true, Session: true, Grant: &Grant{Path: other, Access: AccessRead},
 	}}}
 
-	runAll(t, svc, approver, "rm "+filepath.Join(other, "a.txt"))
+	runAll(t, svc, approver, "rm "+shellPath(other, "a.txt"))
 
 	_, base, err := svc.workspaceFor(context.Background(), "s1")
 	require.NoError(t, err)
@@ -438,9 +438,9 @@ func TestRunDeleteOfAnUngrantableTargetOffersNoDirectory(t *testing.T) {
 
 func TestRunRejectedDirectoryAsksAgainOnALaterDelete(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
+	svc, root, other := approvalFixture(t, backend)
 	target := filepath.Join(other, "a")
-	backend.stderr = "touch: " + target + ": Operation not permitted"
+	backend.stderr = "touch: " + denialPath(t, root, target) + ": Operation not permitted"
 	backend.exit = ExitStatus{Code: 1}
 	approver := &fakeApprover{decisions: []ApprovalDecision{
 		{Approved: false, Reason: "no"},
@@ -454,7 +454,7 @@ func TestRunRejectedDirectoryAsksAgainOnALaterDelete(t *testing.T) {
 	require.Contains(t, res.Notice, `"no"`)
 	require.Equal(t, ReasonDenied, approver.requests[0].Reason)
 
-	res, err = svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + target, Approver: approver})
+	res, err = svc.Run(ctx, RunRequest{SessionID: "s1", Command: "rm " + shellPath(target), Approver: approver})
 	require.NoError(t, err)
 	require.Len(t, approver.requests, 2)
 	require.Equal(t, ReasonDelete, approver.requests[1].Reason)
@@ -464,8 +464,8 @@ func TestRunRejectedDirectoryAsksAgainOnALaterDelete(t *testing.T) {
 
 func TestRunSessionGrantCoversNextCommand(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	deniedOnce(backend, "touch: "+filepath.Join(other, "a")+": Operation not permitted")
+	svc, root, other := approvalFixture(t, backend)
+	deniedOnce(backend, "touch: "+denialPath(t, root, filepath.Join(other, "a"))+": Operation not permitted")
 	approver := &fakeApprover{decisions: []ApprovalDecision{{Approved: true, Session: true}}}
 	ctx := context.Background()
 
@@ -481,8 +481,8 @@ func TestRunSessionGrantCoversNextCommand(t *testing.T) {
 
 func TestRunNarrowsGrantToRead(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	deniedOnce(backend, "cat: "+filepath.Join(other, "a")+": Operation not permitted")
+	svc, root, other := approvalFixture(t, backend)
+	deniedOnce(backend, "cat: "+denialPath(t, root, filepath.Join(other, "a"))+": Operation not permitted")
 	approver := &fakeApprover{decisions: []ApprovalDecision{{
 		Approved: true, Session: true, Grant: &Grant{Path: "/ignored", Access: AccessRead},
 	}}}
@@ -495,7 +495,7 @@ func TestRunNarrowsGrantToRead(t *testing.T) {
 func TestRunDoesNotEscalateInsideWorkspace(t *testing.T) {
 	backend := &fakeBackend{}
 	svc, root, _ := approvalFixture(t, backend)
-	backend.stderr = "touch: " + filepath.Join(root, "a") + ": Permission denied"
+	backend.stderr = "touch: " + denialPath(t, root, filepath.Join(root, "a")) + ": Permission denied"
 	backend.exit = ExitStatus{Code: 1}
 	approver := &fakeApprover{}
 
@@ -508,8 +508,8 @@ func TestRunDoesNotEscalateInsideWorkspace(t *testing.T) {
 
 func TestRunEscalationWithoutApproverOnlyReports(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other := approvalFixture(t, backend)
-	backend.stderr = "touch: " + filepath.Join(other, "a") + ": Operation not permitted"
+	svc, root, other := approvalFixture(t, backend)
+	backend.stderr = "touch: " + denialPath(t, root, filepath.Join(other, "a")) + ": Operation not permitted"
 	backend.exit = ExitStatus{Code: 1}
 
 	res, err := svc.Run(context.Background(), RunRequest{SessionID: "s1", Command: "touch x"})

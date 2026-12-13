@@ -37,9 +37,9 @@ func TestStartRefusesADeleteNobodyCanAnswer(t *testing.T) {
 		backend := &fakeBackend{}
 		svc, root, other := approvalFixture(t, backend)
 		require.NoError(t, svc.SetSessionMode("s1", mode))
-		command := "rm " + filepath.Join(other, "a.txt")
+		command := "rm " + shellPath(other, "a.txt")
 		if mode == ModeAsk {
-			command = "rm " + filepath.Join(root, "a.txt")
+			command = "rm " + shellPath(root, "a.txt")
 		}
 		_, err := svc.StartForSession(context.Background(), RunRequest{
 			SessionID: "s1", Command: "cd x && " + command, Spec: ReviewSpec{Command: command},
@@ -75,7 +75,7 @@ func TestStartScansAProgramOnStdin(t *testing.T) {
 	svc, root, _ := approvalFixture(t, backend)
 	_, err := svc.StartForSession(context.Background(), RunRequest{
 		SessionID: "s1", Command: "wrapped",
-		Spec: ReviewSpec{Command: "bash", Stdin: "rm " + filepath.Join(root, "a"), StdinIsProgram: true},
+		Spec: ReviewSpec{Command: "bash", Stdin: "rm " + shellPath(root, "a"), StdinIsProgram: true},
 	})
 	require.ErrorIs(t, err, ErrAsyncCommandRefused)
 }
@@ -85,7 +85,7 @@ func TestAutoBlocksAWorkspaceDeleteInTheBackground(t *testing.T) {
 	svc, root, _ := approvalFixture(t, backend)
 	require.NoError(t, svc.SetSessionMode("s1", ModeAuto))
 	_, err := svc.StartForSession(context.Background(), RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(root, "a"),
+		SessionID: "s1", Command: "rm " + shellPath(root, "a"),
 	})
 	require.ErrorIs(t, err, ErrAsyncCommandRefused)
 	require.Empty(t, backend.prepared)
@@ -109,7 +109,7 @@ func TestApprovalCarriesTheWorkspaceScriptACommandRuns(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "x.py"), []byte(body), 0o644))
 	user := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 
-	command := "rm " + filepath.Join(other, "a") + "; python3 x.py"
+	command := "rm " + shellPath(other, "a") + "; python3 x.py"
 	_, err := svc.Run(context.Background(), RunRequest{SessionID: "s1", Command: command, Approver: user})
 	require.NoError(t, err)
 	req := user.requests[0]
@@ -127,7 +127,7 @@ func TestApprovalMarksAScriptItCannotShow(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "tool"), []byte(content), 0o755))
 			user := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 			_, err := svc.Run(context.Background(), RunRequest{
-				SessionID: "s1", Command: "rm " + filepath.Join(other, "a") + "; ./tool", Approver: user,
+				SessionID: "s1", Command: "rm " + shellPath(other, "a") + "; ./tool", Approver: user,
 			})
 			require.NoError(t, err)
 			require.True(t, user.requests[0].ScriptsIncomplete)
@@ -142,7 +142,7 @@ func TestApprovalDoesNotReadAScriptOutsideTheWritableScope(t *testing.T) {
 	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o644))
 	user := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 	_, err := svc.Run(context.Background(), RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(other, "a") + "; python3 " + outside, Approver: user,
+		SessionID: "s1", Command: "rm " + shellPath(other, "a") + "; python3 " + shellPath(outside), Approver: user,
 	})
 	require.NoError(t, err)
 	require.Empty(t, user.requests[0].Scripts)
@@ -152,11 +152,18 @@ func TestApprovalDoesNotReadAScriptOutsideTheWritableScope(t *testing.T) {
 // A command may write /tmp, but the guard cannot read it back to show it.
 func TestApprovalMarksAScriptInTmpAsUnseen(t *testing.T) {
 	svc, _, other := approvalFixture(t, &fakeBackend{})
+	script := "/tmp/x.sh"
+	if !filepath.IsAbs(script) {
+		script = filepath.Join(t.TempDir(), "x.sh")
+		require.NoError(t, os.WriteFile(script, []byte("echo test"), 0o600))
+	}
 	user := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 	_, err := svc.Run(context.Background(), RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(other, "a") + "; bash /tmp/x.sh", Approver: user,
+		SessionID: "s1", Command: "rm " + shellPath(other, "a") + "; bash " + shellPath(script), Approver: user,
 	})
 	require.NoError(t, err)
+	require.Len(t, user.requests, 1)
+	require.Empty(t, user.requests[0].Scripts)
 	require.True(t, user.requests[0].ScriptsIncomplete)
 }
 

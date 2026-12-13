@@ -1,22 +1,29 @@
 package core
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
+// A synthetic policy must use the host's path syntax. No fixture path is opened.
+func policyFixturePath(path string) string {
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(path)
+}
+
 func validPolicy() Policy {
+	workspace := policyFixturePath("/Users/dev/My Project")
 	return Policy{
 		WritableRoots: []WritableRoot{{
-			Path:             "/Users/dev/My Project",
-			ReadOnlySubpaths: []string{"/Users/dev/My Project/.git"},
+			Path:             workspace,
+			ReadOnlySubpaths: []string{filepath.Join(workspace, ".git")},
 		}},
-		ReadableRoots: []string{"/usr/lib"},
-		DenyRead:      []string{"/Users/dev/.ssh"},
+		ReadableRoots: []string{policyFixturePath("/usr/lib")},
+		DenyRead:      []string{policyFixturePath("/Users/dev/.ssh")},
 		Network:       NetworkDenied,
-		Cwd:           "/Users/dev/My Project",
+		Cwd:           workspace,
 	}
 }
 
@@ -45,26 +52,27 @@ func TestPathUnderRejectsEmptyRoot(t *testing.T) {
 
 func TestPolicyValidateRejectsFilesystemRoot(t *testing.T) {
 	p := validPolicy()
-	p.WritableRoots = []WritableRoot{{Path: "/"}}
-	p.Cwd = "/"
+	p.Cwd = policyFixturePath("/")
+	p.WritableRoots = []WritableRoot{{Path: p.Cwd}}
 	require.ErrorIs(t, p.Validate(), ErrFilesystemRoot)
 }
 
 func TestPolicyValidateRejectsWellKnownWideWritableRoot(t *testing.T) {
 	for _, wide := range []string{"/var", "/private/var", "/tmp", "/System/Volumes/Data"} {
-		if !filepath.IsAbs(wide) {
-			continue
-		}
 		p := validPolicy()
 		p.WritableRoots = []WritableRoot{{Path: wide}}
 		p.Cwd = wide
-		require.ErrorIs(t, p.Validate(), ErrWorkspaceTooBroad, wide)
+		if filepath.IsAbs(wide) {
+			require.ErrorIs(t, p.Validate(), ErrWorkspaceTooBroad, wide)
+		} else {
+			require.ErrorIs(t, p.Validate(), ErrRelativePath, wide)
+		}
 	}
 }
 
 func TestPolicyValidateRejectsDenyReadOfFilesystemRoot(t *testing.T) {
 	p := validPolicy()
-	p.DenyRead = []string{"/"}
+	p.DenyRead = []string{policyFixturePath("/")}
 	require.ErrorIs(t, p.Validate(), ErrFilesystemRoot)
 }
 
@@ -72,7 +80,7 @@ func TestPolicyValidateRejectsDenyReadOfFilesystemRoot(t *testing.T) {
 // the paths exec itself needs.
 func TestPolicyValidateRejectsFilesystemRootAsPrivateRoot(t *testing.T) {
 	p := validPolicy()
-	p.PrivateRoots = []string{"/"}
+	p.PrivateRoots = []string{policyFixturePath("/")}
 	require.ErrorIs(t, p.Validate(), ErrFilesystemRoot)
 }
 
@@ -80,14 +88,14 @@ func TestPolicyValidateRejectsFilesystemRootAsPrivateRoot(t *testing.T) {
 // project); the compiler re-opens it afterwards.
 func TestPolicyValidateAllowsPrivateRootCoveringWritableRoot(t *testing.T) {
 	p := validPolicy()
-	p.PrivateRoots = []string{"/Users/dev"}
+	p.PrivateRoots = []string{policyFixturePath("/Users/dev")}
 	require.NoError(t, p.Validate())
 }
 
 func TestPolicyFingerprintCoversPrivateRoots(t *testing.T) {
 	base := validPolicy()
 	withPrivate := validPolicy()
-	withPrivate.PrivateRoots = []string{"/Users/dev"}
+	withPrivate.PrivateRoots = []string{policyFixturePath("/Users/dev")}
 	require.NotEqual(t, base.Fingerprint(), withPrivate.Fingerprint())
 }
 
@@ -99,7 +107,7 @@ func TestPolicyValidateRejectsRelativePath(t *testing.T) {
 
 func TestPolicyValidateRejectsCwdOutsideRoots(t *testing.T) {
 	p := validPolicy()
-	p.Cwd = "/Users/dev/elsewhere"
+	p.Cwd = policyFixturePath("/Users/dev/elsewhere")
 	require.ErrorIs(t, p.Validate(), ErrCwdOutsideRoots)
 }
 
@@ -107,9 +115,12 @@ func TestPolicyValidateRejectsCwdOutsideRoots(t *testing.T) {
 // backend resolves it. Validate must refuse the resolved target when it is
 // git metadata, ~/Library, or a system path, for both files and roots.
 func TestPolicyValidateRejectsResolvedGrantTargets(t *testing.T) {
-	home := "/Users/dev"
+	home := policyFixturePath("/Users/dev")
 	workspace := filepath.Join(home, "My Project")
-	private := []string{home, "/Users", "/Volumes", "/var", "/private/var"}
+	private := []string{home}
+	if filepath.IsAbs("/Users") {
+		private = append(private, "/Users", "/Volumes", "/var", "/private/var")
+	}
 
 	base := func() Policy {
 		return Policy{
@@ -119,9 +130,10 @@ func TestPolicyValidateRejectsResolvedGrantTargets(t *testing.T) {
 		}
 	}
 
+	require.NoError(t, base().Validate())
 	t.Run("git file outside writable root", func(t *testing.T) {
 		p := base()
-		p.WritableFiles = []string{"/Users/dev/other/.git/config"}
+		p.WritableFiles = []string{filepath.Join(home, "other", ".git", "config")}
 		require.Error(t, p.Validate())
 	})
 	t.Run("home library file", func(t *testing.T) {
@@ -136,7 +148,7 @@ func TestPolicyValidateRejectsResolvedGrantTargets(t *testing.T) {
 	})
 
 	for _, path := range []string{
-		"/Users/dev/other/.git",
+		filepath.Join(home, "other", ".git"),
 		filepath.Join(home, "Library"),
 		"/etc/passwd",
 	} {
@@ -175,7 +187,7 @@ func TestPolicyValidateRejectsResolvedGrantTargets(t *testing.T) {
 // backends cannot express coherently; reject it at the door.
 func TestPolicyValidateRejectsDenyReadCoveringWritableRoot(t *testing.T) {
 	p := validPolicy()
-	p.DenyRead = []string{"/Users/dev"}
+	p.DenyRead = []string{policyFixturePath("/Users/dev")}
 	require.ErrorIs(t, p.Validate(), ErrDenyReadCoversRoot)
 }
 

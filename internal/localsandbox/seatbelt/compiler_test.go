@@ -1,6 +1,8 @@
 package seatbelt
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,17 +11,23 @@ import (
 	"github.com/Tencent/WeKnora/internal/localsandbox/core"
 )
 
+// The compiler validates paths on the test host before emitting its macOS
+// profile. Only the fixture paths use host syntax. SBPL stays unchanged.
+func seatbeltPath(path string) string {
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(path)
+}
+
 func seatbeltPolicy() core.Policy {
 	return core.Policy{
 		WritableRoots: []core.WritableRoot{{
-			Path:             "/Users/dev/My Project",
-			ReadOnlySubpaths: []string{"/Users/dev/My Project/.git"},
+			Path:             seatbeltPath("/Users/dev/My Project"),
+			ReadOnlySubpaths: []string{seatbeltPath("/Users/dev/My Project/.git")},
 		}},
-		ReadableRoots: []string{"/opt/tools"},
-		PrivateRoots:  []string{"/Users/dev"},
-		DenyRead:      []string{"/Users/dev/.ssh"},
+		ReadableRoots: []string{seatbeltPath("/opt/tools")},
+		PrivateRoots:  []string{seatbeltPath("/Users/dev")},
+		DenyRead:      []string{seatbeltPath("/Users/dev/.ssh")},
 		Network:       core.NetworkDenied,
-		Cwd:           "/Users/dev/My Project",
+		Cwd:           seatbeltPath("/Users/dev/My Project"),
 	}
 }
 
@@ -30,7 +38,7 @@ func TestCompileSeatbeltDeniesPrivateRootThenReopensWorkspace(t *testing.T) {
 	prog, err := compileSeatbelt(seatbeltPolicy())
 	require.NoError(t, err)
 
-	require.Contains(t, prog.Params, "-DPRIVATE_ROOT_0=/Users/dev")
+	require.Contains(t, prog.Params, "-DPRIVATE_ROOT_0="+seatbeltPath("/Users/dev"))
 	privateDeny := strings.Index(prog.Profile, `(deny file-read* (subpath (param "PRIVATE_ROOT_0")))`)
 	require.GreaterOrEqual(t, privateDeny, 0)
 
@@ -59,6 +67,7 @@ func TestCompileSeatbeltPrivateRootDoesNotRevokeWorkspaceWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	privateDeny := strings.Index(prog.Profile, `(deny file-read* (subpath (param "PRIVATE_ROOT_0")))`)
+	require.GreaterOrEqual(t, privateDeny, 0)
 	require.NotContains(t, prog.Profile[privateDeny:], `(deny file-write* (subpath (param "PRIVATE_ROOT_0")))`)
 }
 
@@ -68,10 +77,11 @@ func TestCompileSeatbeltPassesPathsAsParams(t *testing.T) {
 	prog, err := compileSeatbelt(seatbeltPolicy())
 	require.NoError(t, err)
 
-	require.Contains(t, prog.Params, "-DWRITABLE_ROOT_0=/Users/dev/My Project")
-	require.Contains(t, prog.Params, "-DWRITABLE_ROOT_0_EXCLUDED_0=/Users/dev/My Project/.git")
-	require.Contains(t, prog.Params, "-DREADABLE_ROOT_0=/opt/tools")
-	require.Contains(t, prog.Params, "-DDENY_READ_0=/Users/dev/.ssh")
+	require.Contains(t, prog.Params, "-DWRITABLE_ROOT_0="+seatbeltPath("/Users/dev/My Project"))
+	require.Contains(t, prog.Params, "-DWRITABLE_ROOT_0_EXCLUDED_0="+seatbeltPath("/Users/dev/My Project/.git"))
+	require.Contains(t, prog.Params, "-DREADABLE_ROOT_0="+seatbeltPath("/opt/tools"))
+	require.Contains(t, prog.Params, "-DDENY_READ_0="+seatbeltPath("/Users/dev/.ssh"))
+	require.NotContains(t, prog.Profile, seatbeltPath("/Users/dev"))
 	require.NotContains(t, prog.Profile, "/Users/dev")
 }
 
@@ -136,7 +146,7 @@ func TestCompileSeatbeltDeniesReadOnlySubpathAfterEveryAllow(t *testing.T) {
 func TestCompileSeatbeltDeniesGitDirsUnderAProtectedRoot(t *testing.T) {
 	p := seatbeltPolicy()
 	p.WritableRoots = append(p.WritableRoots, core.WritableRoot{
-		Path:           "/Users/dev/Other",
+		Path:           seatbeltPath("/Users/dev/Other"),
 		ProtectGitDirs: true,
 	})
 	prog, err := compileSeatbelt(p)
@@ -194,7 +204,7 @@ func TestCompileSeatbeltFailsClosedOnLoopbackWithoutPorts(t *testing.T) {
 }
 
 func TestCompileSeatbeltRejectsInvalidPolicy(t *testing.T) {
-	_, err := compileSeatbelt(core.Policy{Cwd: "/tmp/work"})
+	_, err := compileSeatbelt(core.Policy{Cwd: seatbeltPath("/tmp/work")})
 	require.ErrorIs(t, err, core.ErrNoWritableRoot)
 }
 
@@ -209,11 +219,11 @@ func TestCompileSeatbeltAllowsAskModeWithNoWritableRoot(t *testing.T) {
 
 func TestCompileSeatbeltOpensAWritableFileByLiteral(t *testing.T) {
 	p := seatbeltPolicy()
-	p.WritableFiles = []string{"/Users/dev/Desktop/a.txt"}
+	p.WritableFiles = []string{seatbeltPath("/Users/dev/Desktop/a.txt")}
 	prog, err := compileSeatbelt(p)
 	require.NoError(t, err)
 
-	require.Contains(t, prog.Params, "-DWRITABLE_FILE_0=/Users/dev/Desktop/a.txt")
+	require.Contains(t, prog.Params, "-DWRITABLE_FILE_0="+seatbeltPath("/Users/dev/Desktop/a.txt"))
 	write := `(allow file-write* (literal (param "WRITABLE_FILE_0")))`
 	read := `(allow file-read* (literal (param "WRITABLE_FILE_0")))`
 	require.Contains(t, prog.Profile, write)

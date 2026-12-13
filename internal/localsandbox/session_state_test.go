@@ -4,10 +4,37 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// fakeBackend receives shell syntax. Unquoted backslashes in a Windows
+// fixture would escape the next character and change the reviewed target.
+func shellPath(parts ...string) string {
+	path := filepath.Join(parts...)
+	if !strings.ContainsAny(path, " \t'\\") {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+// A POSIX denial names either an absolute path or a path relative to the
+// command's cwd. A Windows drive prefix cannot appear in that diagnostic.
+func denialPath(t *testing.T, cwd, target string) string {
+	t.Helper()
+	if filepath.VolumeName(target) == "" && !strings.ContainsAny(target, " \t:") {
+		return target
+	}
+	rel, err := filepath.Rel(cwd, target)
+	require.NoError(t, err)
+	rel = filepath.ToSlash(rel)
+	if strings.HasPrefix(rel, "../") {
+		return rel
+	}
+	return "./" + rel
+}
 
 // approvalFixture resolves the temp dir first: macOS hands out /var/folders
 // paths that PathGuard sees as /private/var after EvalSymlinks.

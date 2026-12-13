@@ -212,9 +212,49 @@ func TestBuildDoesNotDenyWorkspaceRoot(t *testing.T) {
 
 func TestBuildIncludesPlatformRuntimeReadRoots(t *testing.T) {
 	b, ws := builderFixture(t)
-	p, err := b.Build(ModeAuto, ws)
+	skills := filepath.Join(b.homeDir, ".weknora", "skills")
+	b.WithSkillsRoot(skills)
+	checkRoots := func(p Policy) {
+		t.Helper()
+		var want []string
+		if filepath.IsAbs("/usr/lib") {
+			require.Contains(t, p.ReadableRoots, "/usr/lib")
+			want = append(want, platformReadRoots...)
+		}
+		want = append(want, p.Cwd)
+		for _, name := range homeReadableNames {
+			want = append(want, filepath.Join(b.homeDir, filepath.FromSlash(name)))
+		}
+		require.Equal(t, append(want, skills), p.ReadableRoots)
+		require.Equal(t, b.denyRead(), p.DenyRead)
+		require.Len(t, p.WritableRoots, 1)
+		require.Equal(t, p.Cwd, p.WritableRoots[0].Path)
+	}
+	for _, mode := range []ApprovalMode{ModeAsk, ModeAuto} {
+		p, err := b.Build(mode, ws)
+		require.NoError(t, err)
+		checkRoots(p)
+	}
+	install, err := b.BuildInstall(filepath.Join(skills, ".versions", "pdf-1"))
 	require.NoError(t, err)
-	require.Contains(t, p.ReadableRoots, "/usr/lib")
+	checkRoots(install)
+}
+
+// Only built-in paths may be omitted. Invalid caller paths must still fail.
+func TestBuildRejectsNonAbsoluteUserPaths(t *testing.T) {
+	paths := []string{"relative"}
+	if !filepath.IsAbs("/usr/lib") {
+		paths = append(paths, "/usr/lib")
+	}
+	for _, path := range paths {
+		b, ws := builderFixture(t)
+		_, err := b.Build(ModeAsk, Workspace{Root: path})
+		require.ErrorIs(t, err, ErrRelativePath, path)
+		_, err = b.WithSkillsRoot(path).Build(ModeAsk, ws)
+		require.ErrorIs(t, err, ErrRelativePath, path)
+		_, err = b.BuildInstall(filepath.Join(path, "version"))
+		require.ErrorIs(t, err, ErrInstallDirOutsideSkillsRoot, path)
+	}
 }
 
 func TestRelaxAddsWritableRoot(t *testing.T) {
@@ -291,13 +331,19 @@ func TestBuildRefusesHomeAsWorkspace(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceTooBroad)
 }
 
-func TestBuildRefusesUsersAsWorkspace(t *testing.T) {
-	if !filepath.IsAbs("/Users") {
-		t.Skip("not a unix path layout")
-	}
+func requireRejectedSystemWorkspace(t *testing.T, root string) {
+	t.Helper()
 	b, _ := builderFixture(t)
-	_, err := b.Build(ModeAuto, Workspace{Kind: WorkspaceProject, Root: "/Users"})
-	require.ErrorIs(t, err, ErrWorkspaceTooBroad)
+	_, err := b.Build(ModeAuto, Workspace{Kind: WorkspaceProject, Root: root})
+	if filepath.IsAbs(root) {
+		require.ErrorIs(t, err, ErrWorkspaceTooBroad)
+	} else {
+		require.ErrorIs(t, err, ErrRelativePath)
+	}
+}
+
+func TestBuildRefusesUsersAsWorkspace(t *testing.T) {
+	requireRejectedSystemWorkspace(t, "/Users")
 }
 
 func TestBuildRefusesHomeLibraryAsWorkspace(t *testing.T) {
@@ -338,30 +384,15 @@ func TestBuildKeepsVarPrivateAndLeavesTmpOpen(t *testing.T) {
 }
 
 func TestBuildRefusesPrivateVarAsWorkspace(t *testing.T) {
-	if !filepath.IsAbs("/private/var") {
-		t.Skip("not a unix path layout")
-	}
-	b, _ := builderFixture(t)
-	_, err := b.Build(ModeAuto, Workspace{Kind: WorkspaceProject, Root: "/private/var"})
-	require.ErrorIs(t, err, ErrWorkspaceTooBroad)
+	requireRejectedSystemWorkspace(t, "/private/var")
 }
 
 func TestBuildRefusesVarFoldersAsWorkspace(t *testing.T) {
-	if !filepath.IsAbs("/var/folders") {
-		t.Skip("not a unix path layout")
-	}
-	b, _ := builderFixture(t)
-	_, err := b.Build(ModeAuto, Workspace{Kind: WorkspaceProject, Root: "/var/folders"})
-	require.ErrorIs(t, err, ErrWorkspaceTooBroad)
+	requireRejectedSystemWorkspace(t, "/var/folders")
 }
 
 func TestBuildRefusesSystemVolumesDataAsWorkspace(t *testing.T) {
-	if !filepath.IsAbs("/System/Volumes/Data") {
-		t.Skip("not a unix path layout")
-	}
-	b, _ := builderFixture(t)
-	_, err := b.Build(ModeAuto, Workspace{Kind: WorkspaceProject, Root: "/System/Volumes/Data"})
-	require.ErrorIs(t, err, ErrWorkspaceTooBroad)
+	requireRejectedSystemWorkspace(t, "/System/Volumes/Data")
 }
 
 func TestBuildRefusesHomeLibraryDescendantAsWorkspace(t *testing.T) {
@@ -464,12 +495,14 @@ func TestBuildInstallRequiresASkillsRoot(t *testing.T) {
 }
 
 func TestJobsDirectoryCannotBecomeAWorkspace(t *testing.T) {
-	home := "/Users/local-test"
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	home := filepath.Join(base, "home")
 	jobs := filepath.Join(home, ".weknora", "jobs")
 	b := NewPolicyBuilder(home, filepath.Join(home, "Library", "Application Support", "WeKnora Lite"))
 	for _, root := range []string{filepath.Dir(jobs), jobs, filepath.Join(jobs, "sj_0123")} {
 		_, err := b.Build(ModeAuto, Workspace{Root: root})
-		require.Error(t, err, root)
+		require.ErrorIs(t, err, ErrWorkspaceTooBroad, root)
 	}
 	p, err := b.Build(ModeAuto, Workspace{Root: filepath.Join(home, "project")})
 	require.NoError(t, err)

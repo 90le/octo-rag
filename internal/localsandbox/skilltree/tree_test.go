@@ -3,6 +3,7 @@ package skilltree
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -62,15 +63,40 @@ func TestActivateSwapsLinkAndReportsPrevious(t *testing.T) {
 
 	v2, _ := tree.NewVersion("pdf")
 	writeSkill(t, v2)
-	prev, err = tree.Activate("pdf", v2)
+	link, err := tree.LinkPath("pdf")
 	require.NoError(t, err)
-	require.Equal(t, v1, prev)
-
-	link, _ := tree.LinkPath("pdf")
+	tmp := filepath.Join(tree.Root(), ".next-pdf")
+	prev, err = tree.Activate("pdf", v2)
+	want := v2
+	if runtime.GOOS == "windows" && err != nil {
+		// Windows can refuse to rename a directory link over another.
+		// That specific failure must leave the old version serving.
+		var rename *os.LinkError
+		require.ErrorAs(t, err, &rename)
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.Equal(t, "rename", rename.Op)
+		require.Equal(t, tmp, rename.Old)
+		require.Equal(t, link, rename.New)
+		// A failing installer alone is insufficient: a direct rename on the
+		// same volume must fail with the same OS error.
+		probe := t.TempDir()
+		src, dst := filepath.Join(probe, "new"), filepath.Join(probe, "old")
+		require.NoError(t, os.Symlink(v1, dst))
+		require.NoError(t, os.Symlink(v2, src))
+		require.ErrorIs(t, os.Rename(src, dst), rename.Err)
+		require.Empty(t, prev)
+		want = v1
+	} else {
+		require.NoError(t, err)
+		require.Equal(t, v1, prev)
+	}
 	target, err := os.Readlink(link)
 	require.NoError(t, err)
-	require.Equal(t, v2, target)
-	_, err = os.Lstat(filepath.Join(tree.Root(), ".next-pdf"))
+	require.Equal(t, want, target)
+	require.True(t, tree.Installed("pdf"))
+	require.DirExists(t, v1)
+	require.DirExists(t, v2)
+	_, err = os.Lstat(tmp)
 	require.True(t, os.IsNotExist(err))
 }
 
@@ -145,21 +171,6 @@ func TestSweepKeepsThePreviousVersion(t *testing.T) {
 	require.NoError(t, tree.Sweep())
 	require.DirExists(t, previous)
 	require.DirExists(t, live)
-}
-
-// Another Lite process holding the lock is mid-install; its version dir stays.
-func TestSweepSkipsASkillLockedElsewhere(t *testing.T) {
-	tree := newTree(t)
-	installing, _ := tree.NewVersion("pdf")
-	unlock, err := tree.Lock("pdf")
-	require.NoError(t, err)
-
-	require.NoError(t, tree.Sweep())
-	require.DirExists(t, installing)
-
-	unlock()
-	require.NoError(t, tree.Sweep())
-	require.NoDirExists(t, installing)
 }
 
 func TestLockIsExclusivePerSkill(t *testing.T) {

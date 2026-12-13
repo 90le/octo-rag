@@ -1,6 +1,7 @@
 package core
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -120,14 +121,14 @@ func TestDeleteSegmentsDeriveARuleWithoutOperands(t *testing.T) {
 // The sandbox needs to know where a delete lands before it runs, so a delete
 // outside the workspace can ask for that directory on the same card.
 func TestDeleteTargetsNamesTheOperandsOfVisibleDeletes(t *testing.T) {
-	home := "/Users/dev"
+	home := policyFixturePath("/Users/dev")
 	cases := []struct {
 		command string
 		want    []string
 	}{
 		{"rm a.txt", []string{"a.txt"}},
-		{"rm -rf ~/Desktop/dir", []string{"/Users/dev/Desktop/dir"}},
-		{"sudo rm -f $HOME/a ${HOME}/b ~", []string{"/Users/dev/a", "/Users/dev/b", "/Users/dev"}},
+		{"rm -rf ~/Desktop/dir", []string{filepath.Join(home, "Desktop", "dir")}},
+		{"sudo rm -f $HOME/a ${HOME}/b ~", []string{filepath.Join(home, "a"), filepath.Join(home, "b"), home}},
 		{"rm -- -f", []string{"-f"}},
 		{"ls && rmdir out && unlink /tmp/x", []string{"out", "/tmp/x"}},
 		{"rm \"/Users/dev/My File.txt\" 'b c'", []string{"/Users/dev/My File.txt", "b c"}},
@@ -191,8 +192,10 @@ func TestDeleteSegmentsTreatsAnExpandedProgramAsOpaque(t *testing.T) {
 // A session rule ignores operands, so it may only cover deletes that stay
 // strictly inside the cwd it was approved in.
 func TestDeletesStayBelow(t *testing.T) {
-	const home = "/Users/dev"
-	const cwd = "/Users/dev/proj"
+	home := policyFixturePath("/Users/dev")
+	cwd := filepath.Join(home, "proj")
+	// Commands use shell separators. The approval is scoped to a native cwd.
+	project := filepath.ToSlash(cwd)
 	cases := []struct {
 		command string
 		below   bool
@@ -200,8 +203,9 @@ func TestDeletesStayBelow(t *testing.T) {
 		{"rm a.txt", true},
 		{"rm -rf build dist/cache", true},
 		{"rm -f *.log", true},
-		{"rm -rf */node_modules", true},
-		{"rm -rf /Users/dev/proj/build", true},
+		// Windows conservatively asks again for a leading wildcard directory.
+		{"rm -rf */node_modules", filepath.Separator == '/'},
+		{"rm -rf " + project + "/build", true},
 		{"ls | xargs rm -f", true},
 		{"find . -name '*.tmp' -delete", true},
 		{"find -name '*.tmp' -delete", true},
@@ -217,13 +221,13 @@ func TestDeletesStayBelow(t *testing.T) {
 		{"rm -rf ..", false},
 		{"rm -rf ../other", false},
 		{"rm -rf build/../..", false},
-		{"rm -rf /Users/dev/proj", false},
-		{"rm -rf /Users/dev/Desktop/a", false},
+		{"rm -rf " + project, false},
+		{"rm -rf " + filepath.ToSlash(home) + "/Desktop/a", false},
 		{"rm -rf ~/Desktop/*", false},
 		{"rm -rf $DIR", false},
 		{"rm a.txt && rm -rf ../x", false},
 		{"find .. -delete", false},
-		{"find /tmp -name x -delete", false},
+		{"find " + filepath.ToSlash(policyFixturePath("/tmp")) + " -name x -delete", false},
 		{"git -C .. clean -fdx", false},
 		{"bash -c 'rm a.txt'", false},
 	}

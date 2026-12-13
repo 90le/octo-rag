@@ -33,8 +33,8 @@ func TestAutoAsksUserAboutFindAndGitCleanOutsideTheWorkspace(t *testing.T) {
 	user.decisions = []ApprovalDecision{{Approved: false, Reason: "no"}, {Approved: false, Reason: "no"}}
 
 	for _, command := range []string{
-		"find " + other + " -delete",
-		"git -C " + other + " clean -fdx",
+		"find " + shellPath(other) + " -delete",
+		"git -C " + shellPath(other) + " clean -fdx",
 	} {
 		backend.prepared = nil
 		reviewer.requests = nil
@@ -94,7 +94,7 @@ func TestAutoAsksUserAboutAnOutsideDeleteWithItsDirectory(t *testing.T) {
 	backend := &fakeBackend{}
 	svc, _, other, user, reviewer := autoFixture(t, backend)
 
-	runAuto(t, svc, user, reviewer, "rm "+filepath.Join(other, "a.txt"))
+	runAuto(t, svc, user, reviewer, "rm "+shellPath(other, "a.txt"))
 	require.Len(t, user.requests, 1)
 	req := user.requests[0]
 	require.Equal(t, ReasonDelete, req.Reason)
@@ -136,11 +136,11 @@ func TestDangerousDeleteIsRefusedInBothModesWithoutAsking(t *testing.T) {
 
 func TestAutoEscalatesABlockedFileWithAFileGrant(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other, user, reviewer := autoFixture(t, backend)
+	svc, root, other, user, reviewer := autoFixture(t, backend)
 	target := filepath.Join(other, "b.txt")
-	deniedOnce(backend, "bash: "+target+": Operation not permitted")
+	deniedOnce(backend, "bash: "+denialPath(t, root, target)+": Operation not permitted")
 
-	res := runAuto(t, svc, user, reviewer, "echo x > "+target)
+	res := runAuto(t, svc, user, reviewer, "echo x > "+shellPath(target))
 	require.Equal(t, 0, res.Exit.Code)
 	require.Len(t, reviewer.requests, 1)
 	require.Equal(t, &Grant{Path: target, Access: AccessWrite, File: true}, reviewer.requests[0].Proposed)
@@ -149,12 +149,13 @@ func TestAutoEscalatesABlockedFileWithAFileGrant(t *testing.T) {
 
 func TestAutoEscalatesABlockedDirectoryWithADirectoryGrant(t *testing.T) {
 	backend := &fakeBackend{}
-	svc, _, other, user, reviewer := autoFixture(t, backend)
+	svc, root, other, user, reviewer := autoFixture(t, backend)
 	dir := filepath.Join(other, "dir")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	deniedOnce(backend, "touch: "+dir+": Operation not permitted")
+	deniedOnce(backend, "touch: "+denialPath(t, root, dir)+": Operation not permitted")
 
-	runAuto(t, svc, user, reviewer, "touch "+filepath.Join(dir, "x"))
+	runAuto(t, svc, user, reviewer, "touch "+shellPath(dir, "x"))
+	require.Len(t, reviewer.requests, 1)
 	require.Equal(t, &Grant{Path: dir, Access: AccessWrite}, reviewer.requests[0].Proposed)
 }
 
@@ -165,7 +166,7 @@ func TestAutoWithoutUserRefusesDeletion(t *testing.T) {
 	otherApprover := &fakeApprover{decisions: []ApprovalDecision{{Approved: true}}}
 
 	res, err := svc.Run(context.Background(), RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(other, "a.txt"), Reviewer: otherApprover,
+		SessionID: "s1", Command: "rm " + shellPath(other, "a.txt"), Reviewer: otherApprover,
 	})
 	require.NoError(t, err)
 	require.Contains(t, res.Notice, "nobody can approve")
@@ -179,7 +180,7 @@ func TestAutoDeleteRefusalNamesTheUser(t *testing.T) {
 	user := &fakeApprover{decisions: []ApprovalDecision{{Approved: false, Reason: "not asked for"}}}
 
 	res, err := svc.Run(context.Background(), RunRequest{
-		SessionID: "s1", Command: "rm " + filepath.Join(other, "a.txt"), Approver: user,
+		SessionID: "s1", Command: "rm " + shellPath(other, "a.txt"), Approver: user,
 	})
 	require.NoError(t, err)
 	require.Contains(t, res.Notice, `the user denied this delete command: "not asked for"`)

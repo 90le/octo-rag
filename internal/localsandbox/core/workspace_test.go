@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -181,9 +182,34 @@ func TestSanitizeSegmentDistinguishesCollidingIDs(t *testing.T) {
 }
 
 func TestResolveSessionWorkspaceIsOwnerPrivate(t *testing.T) {
-	ws, err := workspaceFixture(t, "").Resolve(context.Background(), "sess-mode")
+	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	info, err := os.Stat(ws.Root)
+	sessions := filepath.Join(home, "Documents", "WeKnora")
+	resolver := NewWorkspaceResolver(DirLayout{SessionRoot: sessions}, fakeProjects{})
+	ws, err := resolver.Resolve(context.Background(), "sess-mode")
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	info, err := os.Lstat(ws.Root)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	// On Windows FileMode.Perm does not describe ACLs. PathGuard must still
+	// keep each session's files out of reach of the other session.
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	}
+	other, err := resolver.Resolve(context.Background(), "other")
+	require.NoError(t, err)
+	builder := NewPolicyBuilder(home, filepath.Join(home, "AppData")).WithSessionRoot(sessions)
+	own, err := builder.Build(ModeAsk, ws)
+	require.NoError(t, err)
+	peer, err := builder.Build(ModeAsk, other)
+	require.NoError(t, err)
+	file := filepath.Join(ws.Root, "notes.txt")
+	require.NoError(t, NewPathGuard(own).WriteFile(file, []byte("original"), 0o600))
+	guard := NewPathGuard(peer)
+	_, err = guard.ReadFile(file)
+	require.ErrorIs(t, err, ErrPathDenied)
+	require.ErrorIs(t, guard.WriteFile(file, []byte("changed"), 0o600), ErrPathDenied)
+	data, err := NewPathGuard(own).ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(data))
 }
