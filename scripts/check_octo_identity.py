@@ -237,6 +237,8 @@ def rules():
         yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
     yield from kernel_brand_rules()
     yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 Octo（octo-weknora）")
+    yield Rule("identity", "README 产品与仓库入口", "README.md", "contains",
+               ["Octo IM", "docs/product/knowledge-ops.md", "https://github.com/90le/octo-weknora"])
 
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
