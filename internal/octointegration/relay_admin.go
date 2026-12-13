@@ -1,0 +1,319 @@
+package octointegration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// RelayRule is a routing draft, never proof of membership or permission.
+// Roles are native human group roles, not workspace administration roles.
+type RelayRule struct {
+	Name             string   `json:"name"`
+	Aliases          []string `json:"aliases"`
+	Responsibility   string   `json:"responsibility"`
+	Exclusions       []string `json:"exclusions"`
+	PositiveExamples []string `json:"positive_examples"`
+	NegativeExamples []string `json:"negative_examples"`
+	ScopeIDs         []string `json:"scope_ids"`
+	Roles            []string `json:"roles"`
+	Strategy         string   `json:"strategy"`
+}
+
+type relayDestination struct {
+	AccountID string `json:"account_id"`
+	GroupID   string `json:"group_id"`
+	BotUID    string `json:"bot_uid"`
+}
+
+type relaySummary struct {
+	relayDestination
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Enabled  bool   `json:"enabled"`
+}
+
+type relayRuleView struct {
+	relaySummary
+	Rule *RelayRule `json:"rule"`
+}
+
+func targetSummary(t RelayTarget) relaySummary {
+	return relaySummary{
+		relayDestination: relayDestination{AccountID: t.AccountID, GroupID: t.GroupID, BotUID: t.BotUID},
+		ID:               t.ID, Revision: t.Revision, Enabled: t.Enabled,
+	}
+}
+
+func relayText(s string, limit int) bool {
+	return s != "" && strings.TrimSpace(s) == s && utf8.RuneCountInString(s) <= limit &&
+		strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func validRelayList(list []string, maxCount, maxLength int) bool {
+	if len(list) > maxCount {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, s := range list {
+		key := strings.ToLower(s)
+		if !relayText(s, maxLength) || seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func relayRole(role string) bool {
+	return role == "owner" || role == "admin" || role == "member"
+}
+
+func (rule RelayRule) valid() bool {
+	switch rule.Strategy {
+	case "auto", "local_first", "product_first", "joint", "local_only":
+	default:
+		return false
+	}
+	if !relayText(rule.Name, 80) || !relayText(rule.Responsibility, 1000) ||
+		!validRelayList(rule.Aliases, 20, 80) || !validRelayList(rule.Exclusions, 20, 300) ||
+		!validRelayList(rule.PositiveExamples, 20, 500) || !validRelayList(rule.NegativeExamples, 20, 500) ||
+		len(rule.ScopeIDs) == 0 || !validRelayList(rule.ScopeIDs, 100, 128) ||
+		len(rule.Roles) == 0 || !validRelayList(rule.Roles, 3, 16) {
+		return false
+	}
+	for _, role := range rule.Roles {
+		if !relayRole(role) {
+			return false
+		}
+	}
+	for _, positive := range rule.PositiveExamples {
+		for _, negative := range rule.NegativeExamples {
+			if strings.EqualFold(positive, negative) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// The target group is dedicated to relay traffic. Do not allow a parent or
+// child of that group as an ordinary source, even via a different account.
+func validateRelayScopes(db *gorm.DB, t RelayTarget, ids []string) error {
+	var count int64
+	err := db.Model(&Scope{}).Where("tenant_id = ? AND id IN ? AND group_id <> ?", t.TenantID, ids, t.GroupID).
+		Where("name_source = ? AND sync_status = ? AND verified_at IS NOT NULL AND member_questions_enabled = ?", "octo", "verified", true).
+		Count(&count).Error
+	if err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (s *RelayStore) readRule(ctx context.Context, tenant uint64, id string) (relayRuleView, error) {
+	var row struct {
+		RelayTarget
+		RuleJSON *string
+	}
+	err := s.db.WithContext(ctx).Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error
+	if err != nil {
+		return relayRuleView{}, err
+	}
+	view := relayRuleView{relaySummary: targetSummary(row.RelayTarget)}
+	if row.RuleJSON != nil {
+		if json.Unmarshal([]byte(*row.RuleJSON), &view.Rule) != nil || view.Rule == nil || !view.Rule.valid() {
+			return relayRuleView{}, ErrInvalid
+		}
+	}
+	return view, nil
+}
+
+func (s *RelayStore) saveRule(ctx context.Context, tenant uint64, id string, revision int64, rule RelayRule) (relayRuleView, error) {
+	if tenant == 0 || !validID(id) || revision < 1 || !rule.valid() {
+		return relayRuleView{}, ErrInvalid
+	}
+	encoded, err := json.Marshal(rule)
+	if err != nil {
+		return relayRuleView{}, err
+	}
+	var saved relayRuleView
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var t RelayTarget
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant, id).Take(&t).Error; err != nil {
+			return err
+		}
+		if t.Revision != revision {
+			return errStalePreview
+		}
+		if err := validateRelayScopes(tx, t, rule.ScopeIDs); err != nil {
+			return err
+		}
+		// Invalidate old turns on every edit. Only the separate verified grant
+		// path can enable a target again; there is no enable flag in this DTO.
+		updated := tx.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ? AND revision = ?", tenant, id, revision).
+			UpdateColumns(map[string]any{"rule_json": string(encoded), "revision": revision + 1, "enabled": false})
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return errStalePreview
+		}
+		t.Revision++
+		t.Enabled = false
+		saved = relayRuleView{relaySummary: targetSummary(t), Rule: &rule}
+		return audit(tx, ctx, tenant, "", "octo.relay.rule.saved", map[string]any{"target_id": id, "revision": t.Revision})
+	})
+	return saved, err
+}
+
+func relayBody(c *gin.Context, dst any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(dst) != nil || decoder.Decode(new(any)) != io.EOF {
+		respond(c, 0, nil, ErrInvalid)
+		return false
+	}
+	return true
+}
+
+// RelayTargets lists only safe fields of this workspace's registrations.
+func (h *Handler) RelayTargets(c *gin.Context) {
+	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if err != nil || offset < 0 {
+		respond(c, 0, nil, ErrInvalid)
+		return
+	}
+	rows := []RelayTarget{}
+	err = h.store.db.WithContext(c.Request.Context()).Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
+	data := make([]relaySummary, 0, len(rows))
+	for _, row := range rows {
+		data = append(data, targetSummary(row))
+	}
+	respond(c, http.StatusOK, data, err)
+}
+
+// CreateRelayTarget registers an inactive destination. No platform operation
+// or membership verification takes place while creating a draft.
+func (h *Handler) CreateRelayTarget(c *gin.Context) {
+	var body relayDestination
+	if !relayBody(c, &body) {
+		return
+	}
+	ctx, workspace := c.Request.Context(), tenant(c)
+	var target RelayTarget
+	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		target, err = NewStore(tx).Relay(nil).RegisterTarget(ctx, workspace, body.AccountID, body.GroupID, body.BotUID)
+		if errors.Is(err, ErrRelayRevoked) {
+			return ErrIdentityUnverified
+		}
+		if err != nil {
+			return err
+		}
+		return audit(tx, ctx, workspace, "", "octo.relay.target.created", map[string]any{"target_id": target.ID})
+	})
+	respond(c, http.StatusCreated, targetSummary(target), err)
+}
+
+// RelayRule returns a routing draft without credential or connection metadata.
+func (h *Handler) RelayRule(c *gin.Context) {
+	view, err := h.store.Relay(nil).readRule(c.Request.Context(), tenant(c), c.Param("target_id"))
+	respond(c, http.StatusOK, view, err)
+}
+
+// SaveRelayRule saves an admin-reviewed draft and leaves the target disabled.
+func (h *Handler) SaveRelayRule(c *gin.Context) {
+	var req struct {
+		Revision int64     `json:"revision"`
+		Rule     RelayRule `json:"rule"`
+	}
+	if !relayBody(c, &req) {
+		return
+	}
+	view, err := h.store.Relay(nil).saveRule(c.Request.Context(), tenant(c), c.Param("target_id"), req.Revision, req.Rule)
+	respond(c, http.StatusOK, view, err)
+}
+
+func (rule RelayRule) preview(question, scope, role string, localOnly bool) (bool, string) {
+	if localOnly || rule.Strategy == "local_only" {
+		return false, "local_only"
+	}
+	if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) {
+		return false, "outside_rule"
+	}
+	lower := strings.ToLower(question)
+	for _, s := range rule.Exclusions {
+		if strings.Contains(lower, strings.ToLower(s)) {
+			return false, "excluded"
+		}
+	}
+	for _, s := range rule.NegativeExamples {
+		if strings.EqualFold(question, s) {
+			return false, "negative_example"
+		}
+	}
+	for _, s := range rule.PositiveExamples {
+		if strings.EqualFold(question, s) {
+			return true, "positive_example"
+		}
+	}
+	if strings.Contains(lower, strings.ToLower(rule.Name)) {
+		return true, "name"
+	}
+	for _, s := range rule.Aliases {
+		if strings.Contains(lower, strings.ToLower(s)) {
+			return true, "alias"
+		}
+	}
+	return false, "no_match"
+}
+
+// PreviewRelayRule is a local dry run over simulated input. A match never
+// authorizes a caller or returns the question, any credentials or message body.
+func (h *Handler) PreviewRelayRule(c *gin.Context) {
+	var req struct {
+		ScopeID   string `json:"scope_id"`
+		Role      string `json:"role"`
+		Question  string `json:"question"`
+		LocalOnly bool   `json:"local_only"`
+	}
+	if !relayBody(c, &req) {
+		return
+	}
+	if !validID(req.ScopeID) || !relayRole(req.Role) || !relayText(req.Question, 2000) {
+		respond(c, 0, nil, ErrInvalid)
+		return
+	}
+	ctx, workspace := c.Request.Context(), tenant(c)
+	view, err := h.store.Relay(nil).readRule(ctx, workspace, c.Param("target_id"))
+	if err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	if view.Rule == nil {
+		respond(c, 0, nil, ErrInvalid)
+		return
+	}
+	match, reason := view.Rule.preview(req.Question, req.ScopeID, req.Role, req.LocalOnly)
+	if match {
+		err = validateRelayScopes(h.store.db.WithContext(ctx), RelayTarget{TenantID: workspace, GroupID: view.GroupID}, []string{req.ScopeID})
+		if errors.Is(err, ErrInvalid) {
+			match, reason, err = false, "scope_unavailable", nil
+		}
+	}
+	respond(c, http.StatusOK, gin.H{"candidate": match, "reason": reason, "strategy": view.Rule.Strategy, "revision": view.Revision, "dry_run": true, "sent": false}, err)
+}

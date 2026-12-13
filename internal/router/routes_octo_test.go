@@ -37,6 +37,11 @@ func TestOctoRejectsNonAdminEvenWithLegacyRBACDisabled(t *testing.T) {
 				t.Fatalf("effective scopes status = %d", w.Code)
 			}
 			for _, endpoint := range []struct{ method, path string }{
+				{http.MethodGet, "/api/v1/octo/relay/targets"},
+				{http.MethodPost, "/api/v1/octo/relay/targets"},
+				{http.MethodGet, "/api/v1/octo/relay/targets/id/rule"},
+				{http.MethodPut, "/api/v1/octo/relay/targets/id/rule"},
+				{http.MethodPost, "/api/v1/octo/relay/targets/id/preview"},
 				{http.MethodGet, "/api/v1/octo/directory/groups"},
 				{http.MethodPost, "/api/v1/octo/scopes/attach-preview"},
 				{http.MethodPost, "/api/v1/octo/scopes/test/configuration/preview"},
