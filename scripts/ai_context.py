@@ -18,6 +18,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+if __package__:
+    from . import octo_roadmap
+else:
+    import octo_roadmap
+
 ROOT = Path(__file__).resolve().parents[1]
 
 OCTO_DIRS = [
@@ -110,6 +115,11 @@ def collect_skills(root: Path = ROOT) -> list[dict[str, str]]:
 
 
 def collect_summary(root: Path = ROOT) -> dict:
+    try:
+        roadmap = octo_roadmap.summary(octo_roadmap.load(root))
+    except (OSError, ValueError) as error:
+        # Keep diagnostics available even when a merge left the ledger invalid.
+        roadmap = {"error": str(error)}
     version_file = root / "VERSION"
     version = _read_text(version_file).strip() if version_file.is_file() else "unknown"
     branch = _git("rev-parse", "--abbrev-ref", "HEAD").strip() or "unknown"
@@ -124,6 +134,7 @@ def collect_summary(root: Path = ROOT) -> dict:
         "git_branch": branch,
         "git_head": head,
         "dirty_count": len(porcelain),
+        "roadmap": roadmap,
         "migrations": collect_migrations(root),
         "skills": collect_skills(root),
         "subsystem_guides": guides,
@@ -286,6 +297,10 @@ def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
                 lst.append(item)
 
     for p in paths:
+        if p.startswith("docs/roadmap/octo-rag/") or p == "scripts/octo_roadmap.py":
+            add_unique(guides, "docs/roadmap/octo-rag/PRD.md", "docs/roadmap/octo-rag/PLAN.md")
+            add_unique(docs_to_check, "docs/roadmap/octo-rag/progress.json")
+            add_unique(invariants, "前置依赖与验收证据须匹配，已合并不等于已验收")
         if p.startswith("migrations/"):
             add_unique(skills, "octo-migration")
             add_unique(guides, "docs/product/architecture.md", "docs/ops/deploy.md")
@@ -350,6 +365,12 @@ def _print_summary(data: dict) -> None:
     print(f"Repo: version={data['version']} branch={data['git_branch']} head={data['git_head']} dirty={data['dirty_count']}")
     aligned = "OK" if m["sqlite_aligned"] else f"MISMATCH (test={m['expected_sqlite_test']})"
     print(f"Migrations: PG={m['pg_latest']} (next {m['next_pg']}) | SQLite={m['sqlite_latest']} (next {m['next_sqlite']}) [{aligned}]")
+    r = data["roadmap"]
+    if "error" in r:
+        print("Roadmap error:", r["error"])
+    else:
+        print(f"Octo RAG: {r['completed']}/{r['total']} 已验收，建议接手 {r['next'] or '无'}，"
+              f"暂停 {len(r['paused'])} 项 (python scripts/octo_roadmap.py status)")
     print("Subsystem AGENTS.md:")
     for g in data["subsystem_guides"]:
         status = "present" if g["exists"] else "MISSING"

@@ -17,7 +17,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 
 
 def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / f"{name}.py")
+    qualified_name = f"{__package__}.{name}" if __package__ else name
+    spec = importlib.util.spec_from_file_location(qualified_name, SCRIPTS_DIR / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -152,6 +153,98 @@ class AiContextTests(unittest.TestCase):
         payload = json.loads(res.stdout)
         self.assertIn("pg_latest", payload)
         self.assertIn("next_sqlite", payload)
+
+
+class RoadmapTests(unittest.TestCase):
+    def setUp(self):
+        self.roadmap = ai_context.octo_roadmap
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.directory = self.root / self.roadmap.DIRECTORY
+        self.directory.mkdir(parents=True)
+        self.prd = "PRD v1.0 · 基线 v1.0.2 ·\n"
+        self.plan = "（计划 v1.0）\n"
+        self.records = {}
+        for i, decision in enumerate("①②③④⑤⑥⑦⑧"):
+            key = f"T0{i}01"
+            dep = f"T0{i-1}01" if i else "-"
+            self.prd += f"| G{i+1} | 目标 |\n| {decision} | 决策 |\n"
+            self.plan += f"| {decision} 决策 | {key} |\n## 阶段 {i} 任务\n"
+            self.plan += f"| {key} | P0 | G{i+1} | {dep} | R | 功能 | 验收 |\n"
+            self.records[key] = {"status": "pending"}
+        self.first = self.records["T0001"]
+        self.proof = {name: "PR #1 的验收记录" for name in self.roadmap.LAYERS.values()}
+
+    def read(self):
+        data = {"project": "octo-rag", "plan_version": "1.0", "baseline": "v1.0.2", "tasks": self.records}
+        for name, content in [("PLAN.md", self.plan), ("PRD.md", self.prd), ("progress.json", json.dumps(data))]:
+            (self.directory / name).write_text(content, encoding="utf-8")
+        return self.roadmap.load(self.root)
+
+    def test_merged_does_not_unlock_next_task(self):
+        self.assertEqual(self.roadmap.summary(self.read())["ready"], ["T0001"])
+        self.first.update(status="merged", pr=1, commit="a" * 40, next_action="核对真实验收")
+        report = self.roadmap.summary(self.read())
+        self.assertEqual(report["next"], "T0001")
+        self.assertEqual(report["ready"], [])
+        self.assertEqual(report["completed"], 0)
+        self.assertEqual(self.read()["T0101"]["waiting_on"], ["T0001"])
+        self.first.update(status="completed", evidence=self.proof)
+        report = self.roadmap.summary(self.read())
+        self.assertEqual(report["ready"], ["T0101"])
+        self.assertEqual(report["completed"], 1)
+        self.assertEqual(self.records["T0101"]["status"], "pending")
+
+    def test_real_evidence_and_commit_required(self):
+        self.first.update(status="completed", pr=1, evidence=self.proof)
+        with self.assertRaisesRegex(ValueError, "SHA"):
+            self.read()
+        self.first.update(commit="a" * 40)
+        del self.proof["real"]
+        with self.assertRaisesRegex(ValueError, "real"):
+            self.read()
+
+    def test_invalid_transitions_and_cancelled_dependency(self):
+        self.first.update(status="cancelled", reason="范围变更")
+        with self.assertRaisesRegex(ValueError, "取消依据"):
+            self.read()
+        self.first["decision"] = "PR #1"
+        self.assertIsNone(self.roadmap.summary(self.read())["next"])
+        self.records["T0101"].update(status="in_progress", branch="test", next_action="test")
+        with self.assertRaisesRegex(ValueError, "前置"):
+            self.read()
+
+    def test_invalid_plan(self):
+        original = self.plan
+        for before, after, message in [
+            ("| - |", "| T0101 |", "成环"),
+            ("| - |", "| T0099 |", "未知或重复依赖"),
+            ("| G1 |", "| G9 |", "目标"),
+            ("① 决策", "无映射", "决策"),
+            ("计划 v1.0", "计划 v2.0", "版本"),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.plan = original.replace(before, after)
+                self.read()
+
+    def test_ledger_drift_and_duplicate_keys(self):
+        del self.records["T0101"]
+        with self.assertRaisesRegex(ValueError, "T0101"):
+            self.read()
+        with self.assertRaisesRegex(ValueError, "重复 JSON"):
+            json.loads('{"T0001": {}, "T0001": {}}', object_pairs_hook=self.roadmap.unique_pairs)
+
+    def test_read_only_cli_and_context(self):
+        ledger = self.roadmap.ROOT / self.roadmap.DIRECTORY / "progress.json"
+        original = ledger.read_bytes()
+        result = subprocess.check_output(
+            [sys.executable, str(SCRIPTS_DIR / "octo_roadmap.py"), "status", "--json"], cwd=self.root,
+        )
+        self.assertEqual(json.loads(result), ai_context.collect_summary()["roadmap"])
+        self.assertEqual(ledger.read_bytes(), original)
+        impact = ai_context.collect_impact(["docs/roadmap/octo-rag/progress.json"])
+        self.assertIn("docs/roadmap/octo-rag/PLAN.md", impact["required_guides"])
 
 
 class GofumptTests(unittest.TestCase):

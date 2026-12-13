@@ -5,11 +5,15 @@
 ## 0. 一个任务从头到尾
 
 1. **弄清范围与不变量。** 明确目标、受影响模块、不做事项与验收口径；涉及架构或安全边界变化时同步更新 [架构](../product/architecture.md)。
-2. **在分支上实现。** 代码和测试一起改。中间状态靠提交和 PR 描述承载，不在仓库里写计划或进度文件。
+2. **在分支上实现。** 代码和测试一起改。中间状态靠提交和 PR 描述承载。只有已登记的 [Octo RAG 路线图](../roadmap/octo-rag/PLAN.md)集中保存长期计划和验收进度，其他临时计划放在 `.scratch/`。
 3. **同步文档。** 按根目录 `AGENTS.md`“文件与文档”里的表逐项核对，`python3 scripts/check_docs.py` 和 `python3 scripts/check_octo_identity.py` 通过。
 4. **开 PR，等检查，合并。** 见第 4、5 节。
 5. **按需上线。** 仅在确认本次上线范围和授权后，按 [上线流程](../ops/release-procedure.md) 做，在 [发布记录](../ops/releases.md) 记一条；没验收完的登记到 [验收台账](../ops/acceptance.md)。
 6. **交接。** 在对话里报告做了什么、验证了什么、没验证什么。临时文件只留在 `.scratch/`。
+
+### 重构专项交接
+
+从 `python scripts/octo_roadmap.py status` 和 `next` 开始，用 `show T0001` 查看某一项的验收要求。检查 Git、PR 和 CI 后再恢复执行。PR 描述附任务号、验证证据、未验项和回退方式。批次交接只更新已核实的记录。提交前运行 `python scripts/octo_roadmap.py audit`，本地自检与 CI 的 Docs check 也会校验计划与账本。
 
 ### 本地启动
 
