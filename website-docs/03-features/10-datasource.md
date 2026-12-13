@@ -22,10 +22,25 @@
 
 `sync_schedule` 使用包含秒的六段 cron，例如 `0 0 */6 * * *` 表示每六小时触发；空字符串表示仅手动同步。创建、编辑及恢复数据源时会校验表达式，无效值返回 HTTP 400，不改变已保存配置或已有定时任务。历史数据源若保存了无效表达式，需先修改为合法表达式或清空，再恢复同步。
 
+## GitHub 和服务器文件夹 {#octo-source}
+
+两个来源都支持两种用途。选择时先判断提问需要全文检索，还是需要逐行核对源码。
+
+| 用途 | 同步结果 | 使用方式 |
+| --- | --- | --- |
+| 文档入库 | 选定目录中受支持的文档进入知识库，按该库的配置解析、切分和建立索引 | 在问答中检索资料并查看引用 |
+| 源码与文本只读 | 保存选定范围的文本快照，跳过二进制、未知编码和超限文件 | 搜索文件名与文本，按行读取。同步不执行代码，也不做向量化 |
+
+可以让同一知识库同时接入同一仓库的两条来源。一条选择文档目录入库，另一条供智能体只读核对源码。更换用途不会自动清除已经入库的资料。若内容由来源同步维护，请在源端修订后再次同步。
+
+服务器文件夹来自运维已挂载并登记的只读目录。请在编辑器的目录树中选择范围，浏览器的本机路径无法直接使用。群聊通过知识库绑定获得查询权限。生产接入前先核对可读文件和同步删除选项，详见[数据源与来源读取](https://github.com/90le/octo-weknora/blob/main/docs/product/datasources.md)。
+
 ## 选择连接器
 
 | 连接器 | 类型标识 | 同步对象 |
 | --- | --- | --- |
+| GitHub | `github` | [文档入库或源码只读](#octo-source) |
+| 服务器文件夹 | `local_folder` | [已登记的只读资料目录](#octo-source) |
 | 飞书 / Lark 知识库 | `feishu` / `lark` | Wiki 空间与节点 |
 | 飞书云盘 / Lark Drive | `feishu_drive` / `lark_drive` | 指定云盘文件夹，见[飞书云盘接入](24-feishu-drive.md) |
 | Notion | `notion` | 页面与数据库 |
@@ -121,7 +136,7 @@
   - `doc`（旧版文档）/`sheet`/`bitable` 不受此开关影响，仍走导出通道。
   - 取舍：**blocks** 快、保留 docx 内 file block 附件、需 `docx:document:readonly`；**export** 慢（异步导出 + docreader 解析）、丢失 docx 内附件、但解析表现与普通 docx 手工上传完全一致。只要正文与附件用默认 blocks 即可；需要与上传流程一致的解析表现时选 export。
 - **内嵌对象**（blocks 模式）：
-  - **图片**：下载后存入 WeKnora 存储，Markdown 正文内嵌 WeKnora 持久图片地址；配置了 VLM 的知识库会自动生成 OCR/描述子分块（未配置则仅保留图片，不报错）。**画板**（block 43）经官方 `download_as_image` 接口导出为图片走同一管线，无权限/失败时降级占位（需应用具备 `board:whiteboard:node:read` 权限）。单篇超过 30 个图片/画板块时，正文自动走原生 docx 导出解析，避免超出内联图片预算；已列出的 file block 附件仍单独同步并关联父文档。导出失败会记录失败并在后续同步重试，不会入库带有未处理 base64 的正文。
+  - **图片**：下载后存入业问存储，Markdown 正文内嵌业问持久图片地址；配置了 VLM 的知识库会自动生成 OCR/描述子分块（未配置则仅保留图片，不报错）。**画板**（block 43）经官方 `download_as_image` 接口导出为图片走同一管线，无权限/失败时降级占位（需应用具备 `board:whiteboard:node:read` 权限）。单篇超过 30 个图片/画板块时，正文自动走原生 docx 导出解析，避免超出内联图片预算；已列出的 file block 附件仍单独同步并关联父文档。导出失败会记录失败并在后续同步重试，不会入库带有未处理 base64 的正文。
   - **文档类附件**（PDF/Markdown/Excel/PPT/Word 等）：下载后作为独立知识入库，落在父文档同目录，文件名用附件自身名称；父文档元数据与附件元数据互相记录对方 ID，正文中附件位置以文件名列表展示。同字节文件在多个文档出现时共享同一份知识（去重）。
   - **电子表格/多维表格块**：转为 GFM 内联表格（非独立文件），检索时保持文档上下文。
   - **视频**：不存储不解析，正文留占位与飞书原链接。
@@ -144,7 +159,7 @@
 
 `config.settings.projects` 为非空数组，每项包含字符串 project_id、可选 ref 和 paths。ref 留空使用默认分支；paths 留空选整个仓库，目录使用相对路径与正斜杠。先验证凭据并浏览资源，再保存定时同步。
 
-流式同步支持恢复检查点；增量通过仓库提交差异更新文件，源端删除按 sync_deletions 处理。选择的仓库文件仍经过 WeKnora 文件类型、大小与解析引擎校验，并非所有代码或二进制文件都可直接入库。不同路径下内容完全相同的文件（如各子目录的 README 模板）会作为独立知识保留，重复判定只在同一数据源、同一文件路径内生效。
+流式同步支持恢复检查点；增量通过仓库提交差异更新文件，源端删除按 sync_deletions 处理。选择的仓库文件仍经过业问文件类型、大小与解析引擎校验，并非所有代码或二进制文件都可直接入库。不同路径下内容完全相同的文件（如各子目录的 README 模板）会作为独立知识保留，重复判定只在同一数据源、同一文件路径内生效。
 
 ```json
 {"credentials":{"base_url":"https://gitlab.example.com","access_token":"<token>"},"settings":{"projects":[{"project_id":"123","ref":"main","paths":["docs"]}]}}
@@ -248,7 +263,7 @@ Server/DC PAT 适用于 Confluence 7.9 及以上版本，可在个人设置的 P
 
 - **认证**：企业内部应用 Client ID、Client Secret 和有目标知识库访问权限的操作人 Union ID；开通 `Wiki.Workspace.Read`、`Wiki.Node.Read`、`Storage.File.Read` 后发布应用。
 - **范围**：选择知识库、文件夹或单篇 `ALIDOC/adoc` 在线文档，通过公开 Wiki / Blocks API 转为 Markdown。当前不导入钉钉表格，也不依赖异步导出回调。
-- **上传文件（默认关闭）**：`Settings.include_uploaded_files`（默认 `false`）开启后，所选范围内钉盘中的普通上传附件（`FILE/DOCUMENT` 的 `docx` / `pptx` / `xlsx` / `pdf`）会被下载并交给 WeKnora 自带解析器入库，文件名保留原扩展名、按扩展名选择解析器；单个文件上限 64 MiB，超出上限记录为文件失败并提示压缩或拆分，本轮不重复下载（重签名只会拿到同样的字节）。即使本轮待处理文件全部超限，也记为部分成功并保留后续定时同步；失败文件不推进成功版本游标，压缩或拆分后可在后续同步恢复。下载失败（401/403/404 等）会重新申请签名后重试，最多 3 次。
+- **上传文件（默认关闭）**：`Settings.include_uploaded_files`（默认 `false`）开启后，所选范围内钉盘中的普通上传附件（`FILE/DOCUMENT` 的 `docx` / `pptx` / `xlsx` / `pdf`）会被下载并交给业问自带解析器入库，文件名保留原扩展名、按扩展名选择解析器；单个文件上限 64 MiB，超出上限记录为文件失败并提示压缩或拆分，本轮不重复下载（重签名只会拿到同样的字节）。即使本轮待处理文件全部超限，也记为部分成功并保留后续定时同步；失败文件不推进成功版本游标，压缩或拆分后可在后续同步恢复。下载失败（401/403/404 等）会重新申请签名后重试，最多 3 次。
 - **开关的默认值与成本**：`include_uploaded_files` 未设置或非法值一律按 `false` 处理，因此**存量数据源升级后的下一次同步（含增量同步）行为不变**，不会突然开始下载和向量化附件。打开后，这些文件的正文会进入知识库，占用存储并产生 embedding 成本；不需要时请保持关闭。关闭时连接校验、资源列表和同步都会跳过上传附件，同步日志给出的原因是 `include_uploaded_files` 未启用，而不是类型不支持。
 - **开关的作用点**：测试连接（校验）、资源选择列表、全量同步与增量同步共用同一个判据，一处关闭即处处一致。
 - **目录结构（默认关闭）**：钉钉知识库本身就是目录树，但连接器历来把文档平铺到知识库根目录，`folder_path` 为空，不同来源目录的文档在知识库里无法区分。`Settings.preserve_folder_structure`（默认 `false`）开启后，`FileName` 编码为 `<工作区名>/<子目录>/…/<标题>.ext`，由下游 `SplitKnowledgeRelativePath` → `NormalizeKnowledgeFolderPath` 拆出 `folder_path`——与语雀 `folder_mode=toc`、飞书云盘目录映射是同一套机制。**工作区名是第一段**：一个知识库可以同时链接多个钉钉数据源，没有这一段，不同工作区里同名的顶层目录会静默合并成一个（语雀用书名作第一段是同样的理由）；工作区没有名字时退回用它的 ID。**路径始终以工作区为根**：选整个工作区、选某个子目录、选单篇文档，同一篇文档都落到同一个目录，不会出现两份。每一层目录名单独清洗（名字里的 `/`、`\`、`:` 等替换为 `_`），因此目录名里的斜杠不会凭空多出一层；同名子目录合并为同一个知识库目录（钉钉节点 ID 唯一、标题不唯一），`.`、`..` 这类非法层级由下游归一化丢弃而不是让同步失败。开启后目录由连接器托管：在知识库里手动调整过的目录，会在该文档下次同步时被覆盖回钉钉的结构。
@@ -331,10 +346,10 @@ flowchart LR
 - **流式路径的游标策略**（`streamStartCursor`）：用户触发的全量同步在**首次尝试**时丢弃游标全量抓取；Asynq **重试**（attempt > 0）以及所有增量同步都从最后一个 checkpoint 续传。实现了 `FullStreamingConnector` 的连接器（包括 Feishu/Lark Wiki 与云盘、Seafile、Nextcloud、Confluence）在全量同步时改走 `FetchFullStream`：重新抓取全部条目，同时保留旧游标作为删除对账基线。
 - **入库核心 `applyFetchedItem` → `ingestItem`**：
   - `IsDeleted=true` 且 `sync_deletions=true` 时，按租户、知识库、数据源 ID 和 external_id 查找并真实删除对应知识；关闭同步删除则保留已有知识。删除能力还取决于连接器是否提供可靠的删除检测；
-  - 有 `Content` 字节 → 包装成 `multipart.FileHeader` 走 `KnowledgeService.CreateKnowledgeFromFile`（完整文档解析流水线）；只有 `URL` → 走 `CreateKnowledgeFromURL` 由 WeKnora 下载解析；
+  - 有 `Content` 字节 → 包装成 `multipart.FileHeader` 走 `KnowledgeService.CreateKnowledgeFromFile`（完整文档解析流水线）；只有 `URL` → 走 `CreateKnowledgeFromURL` 由业问下载解析；
   - **更新 = 先删后建**：按 metadata `external_id` 查到既有知识条目就先 `DeleteKnowledge` 再重建，计为 Updated；
   - 重复文件（`DuplicateKnowledgeError`）计为 Skipped，不算失败；
-  - 每个条目自动带上 metadata：`external_id`、`source_resource_id`、`datasource_id` 以及连接器附加的 metadata。若源端提供时间，还保存 UTC RFC3339 格式的 `source_created_at` / `source_updated_at`；它们表示源文档时间，与 WeKnora 的 created_at/updated_at 分开。
+  - 每个条目自动带上 metadata：`external_id`、`source_resource_id`、`datasource_id` 以及连接器附加的 metadata。若源端提供时间，还保存 UTC RFC3339 格式的 `source_created_at` / `source_updated_at`；它们表示源文档时间，与业问的 created_at/updated_at 分开。
 - **自动打标**：`resolveAutoTagIDs` 按数据源名称在目标 KB 中 FindOrCreate 一个标签，所有同步条目自动挂上，便于在 KB 中识别来源；打标失败不阻断同步。
 - **结果状态**：按条目独立跟踪游标的流式连接器（Feishu/Lark、Seafile、Nextcloud、Confluence）实现 `ItemFailureIsolatingConnector`，单个条目的入库失败会被隔离（不推进该条目游标以便后续重试，连续失败达到上限或配额超限等全局异常仍立即中止），不会阻塞同目录其余文件或新增目录；增量轮次若存在游标命中的未变更条目，残留的单条失败仍记为 `partial` 并保持定时同步活跃。全部条目失败且无未变更/非阻断条目 → `failed`（`allFetchedItemsFailedError`）；RSS 部分 feed 失败（`PartialFetchError`）或存在单条失败文档 → `partial`；其余 → `success`。失败样本以 `SyncItemError` 形式最多保留 100 条。
 - 抓取失败时若连接器返回了新游标（如 RSS），仍会持久化游标，避免瞬时故障后被迫全量重抓。
@@ -427,7 +442,7 @@ func NewConnectorHTTPClient(timeout time.Duration) *http.Client {
 }
 ```
 
-底层 `internal/utils/security.go` 会拒绝私网地址、回环地址、link-local 等目标，并且在**每次重定向和实际拨号时**重新校验（而非只校验初始 URL），防止恶意 feed 或自定义 base_url 把 WeKnora 引向内网服务。各连接器的 `parseXXXConfig` 都会对 base_url 调用 `ValidateConnectorBaseURL`。
+底层 `internal/utils/security.go` 会拒绝私网地址、回环地址、link-local 等目标，并且在**每次重定向和实际拨号时**重新校验（而非只校验初始 URL），防止恶意 feed 或自定义 base_url 把业问引向内网服务。各连接器的 `parseXXXConfig` 都会对 base_url 调用 `ValidateConnectorBaseURL`。
 
 `errors.go` 定义了模块级哨兵错误（`ErrConnectorNotFound`、`ErrDataSourceInvalid`、`ErrInvalidCredentials`、`ErrSyncFailed` 等）与 `PartialFetchError`（部分资源成功、部分失败；调用方应处理已得条目、持久化游标、把 `Details` 以 partial 状态呈现给用户）。
 
@@ -476,7 +491,7 @@ type StreamingConnector interface {
 
 #### ConnectorRegistry：注册与查找
 
-`ConnectorRegistry` 是简单的 `map[string]Connector` 注册表。实际注册发生在 `internal/container/container.go` 的 `initConnectorRegistry()`：
+`internal/container/container.go` 的 `initConnectorRegistry()` 建立基础注册表。业问在 `internal/container/datasource_extensions.go` 通过 `registerOctoConnectors` 加入 `github` 与 `local_folder`，让消费者共用同一个 `ConnectorRegistry`。下方为基础注册示意。
 
 ```go
 registry.Register(wiki.NewConnector(core.RegionFeishu))             // feishu

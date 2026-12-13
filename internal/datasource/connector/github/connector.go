@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/datasource/snapshot"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -223,7 +224,7 @@ func (c *Connector) getWithHeaders(ctx context.Context, cfg *types.DataSourceCon
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "octo-weknora")
+	req.Header.Set("User-Agent", brand.UserAgent)
 	if t := token(cfg); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}

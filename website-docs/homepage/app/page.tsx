@@ -1,16 +1,16 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Image from "next/image";
+import { version } from "../../package.json";
 import { BrandLogo } from "./brand-logo";
 import { Icon } from "./ui";
-import { homeAssets } from "../../shared/header";
+import { homeAssets, productName, publisher, repositoryUrl as repo } from "../../shared/header";
 import { ProductGallery, type GalleryShot, type GallerySlide } from "./product-gallery";
 import { Header, ProductVideo } from "./interactive";
 import { AdopterShowcase } from "./adopter-showcase";
 import { clients, dataSources, modelProviders, IntegrationMark } from "./brands";
 import s from "./home.module.css";
 
-const repo = "https://github.com/Tencent/WeKnora";
+const release = `v${version}`;
 const docs = "/docs/";
 const guide = (path: string) => `${docs}${path}.html`;
 const modes = [
@@ -56,12 +56,12 @@ const wikiSlides = [
   { name: "版本历史", icon: "history", image: "wiki-revision-history", title: "随时编辑，改动可回溯", description: "直接修订页面，也可让智能体协助维护。查看版本差异，必要时恢复到历史内容。", alt: "Wiki 版本历史：年假页面的历史版本列表、内容差异和回滚入口" },
 ].map(withAvailability);
 const sandboxSlides = [
-  { name: "会话级沙箱", icon: "sandbox", image: "skill-sandbox-chat", title: "在同一沙箱中继续执行任务", description: "支持 Docker、E2B、Cube。同一会话的多轮任务共用一个工作区，生成的文件可预览和下载；macOS Lite 还可绑定本机项目目录。", alt: "WeKnora 实际界面：智能体根据知识库生成 Word 文档，并在对话旁打开产物预览", link: guide("03-features/22-skills-sandbox") },
+  { name: "会话级沙箱", icon: "sandbox", image: "skill-sandbox-chat", title: "在同一沙箱中继续执行任务", description: "支持 Docker、E2B、Cube。同一会话的多轮任务共用一个工作区，生成的文件可预览和下载；macOS Lite 还可绑定本机项目目录。", alt: "上游参考界面，智能体根据知识库生成 Word 文档，并在对话旁打开产物预览", link: guide("03-features/22-skills-sandbox") },
   { name: "图形桌面与终端", icon: "monitor", shots: [
-    { label: "图形桌面", icon: "monitor", image: "sandbox-desktop", alt: "WeKnora 实际界面：对话右侧沙箱面板的桌面页签，显示沙箱内的 XFCE 图形桌面与文件管理器" },
-    { label: "交互终端", icon: "terminal", image: "sandbox-terminal", alt: "WeKnora 实际界面：对话右侧的沙箱终端，列出工作区 output 目录中生成的 Word 文件" },
+    { label: "图形桌面", icon: "monitor", image: "sandbox-desktop", alt: "上游参考界面，对话右侧沙箱面板的桌面页签，显示沙箱内的 XFCE 图形桌面与文件管理器" },
+    { label: "交互终端", icon: "terminal", image: "sandbox-terminal", alt: "上游参考界面，对话右侧的沙箱终端，列出工作区 output 目录中生成的 Word 文件" },
   ], title: "打开桌面和终端，看清每一步", description: "在对话旁连接 Docker、E2B 或 Cube 的交互终端；使用 E2B、Cube 的桌面模板时，还可打开图形桌面并亲自操作。", link: guide("03-features/22-skills-sandbox") },
-  { name: "技能目录", icon: "skills", image: "skill-catalog", title: "安装、管理和复用技能", description: "从 ClawHub、SkillHub、Git 或 ZIP 安装技能，在空间内管理和复用；macOS Lite 也支持安装并运行本机技能。", alt: "WeKnora 实际界面：工具箱的技能管理页，列出 docx、pptx、pdf 技能及其安装到的沙箱", link: guide("03-features/22-skills-sandbox") },
+  { name: "技能目录", icon: "skills", image: "skill-catalog", title: "安装、管理和复用技能", description: "从 ClawHub、SkillHub、Git 或 ZIP 安装技能，在空间内管理和复用；macOS Lite 也支持安装并运行本机技能。", alt: "上游参考界面，工具箱的技能管理页，列出 docx、pptx、pdf 技能及其安装到的沙箱", link: guide("03-features/22-skills-sandbox") },
 ].map(withAvailability);
 
 export default function Home() {
@@ -70,20 +70,23 @@ export default function Home() {
     <Header />
     <main id="main">
       <section className={`${s.shell} ${s.hero}`} aria-labelledby="hero-title">
-        <a href="#release" className={s.releaseLink}><span>v0.8.3</span> 画廊 · 多模态 Embedding · Wiki 图谱 · 原文引用 <Icon name="arrow" /></a>
+        <a href={`${repo}/releases`} className={s.releaseLink}><span>{release}</span> 查看业问版本与升级说明 <Icon name="arrow" /></a>
         <div className={s.heroGrid}>
-          <h1 id="hero-title">帮你找到答案，<br /><em>并将知识付诸实践。</em></h1>
+          <h1 id="hero-title">回答有出处，<br /><em>问题有人跟进。</em></h1>
           <div className={s.heroAside}>
-            <p className={s.eyebrow}>TENCENT OPEN SOURCE · WEKNORA</p>
-            <p className={s.heroDescription}>腾讯开源的企业级知识管理框架。<br />汇集团队资料，用于知识问答、任务执行和 Wiki 整理。</p>
-            <div className={s.actions}><a className={s.primary} href="#get-started">开始使用 <Icon name="arrow" /></a><a className={s.secondary} href={repo} target="_blank" rel="noreferrer"><Icon name="github" /> GitHub</a></div>
-            <p className={s.heroNote}>RAG 问答 / Agent 推理 / 自动 Wiki</p>
+            <p className={s.eyebrow}>{publisher} · {productName}</p>
+            <p className={s.heroDescription}>把团队资料接入工作区，在群聊里核对原文。遇到答不上的问题，转给同事复核，再把结果送回原会话。</p>
+            <div className={s.actions}><a className={s.primary} href={docs}>开始使用 <Icon name="arrow" /></a><a className={s.secondary} href={repo} target="_blank" rel="noreferrer"><Icon name="github" /> GitHub</a></div>
+            <p className={s.heroNote}><a className={s.textLink} href="#get-started">开发接入与私有部署 <Icon name="arrow" /></a></p>
           </div>
         </div>
-        <ProductVideo />
-        <div className={s.trustBar}><span><Icon name="github" /> 腾讯开源 · MIT License</span><span><Icon name="server" /> 支持私有化部署</span><span><Icon name="model" /> 自由选择模型与存储</span></div>
+        <nav className={s.teamPaths} aria-label="业问工作区指南">
+          <a href={guide("03-features/12-im-integration")}><Icon name="channels" /><strong>接入群聊</strong><span>选择机器人，绑定可查询的资料。</span></a>
+          <a href={`${repo}/blob/main/docs/product/knowledge-ops.md`}><Icon name="trace" /><strong>复核回答</strong><span>回看证据，分配问题并跟进处理。</span></a>
+          <a href={`${repo}/blob/main/docs/product/configuration.md`}><Icon name="agent" /><strong>配置知识助理</strong><span>为不同渠道选择模型、技能与工具。</span></a>
+        </nav>
+        <div className={s.trustBar}><span><Icon name="github" /> MIT License</span><span><Icon name="server" /> 支持私有化部署</span><span><Icon name="model" /> 自由选择模型与存储</span></div>
       </section>
-      <AdopterShowcase />
       <section id="capabilities" className={`${s.chapter}`} data-tone="base" aria-labelledby="capabilities-title"><div className={s.shell}>
         <div className={s.sectionHeading}><div><p className={s.eyebrow}>01 / KNOWLEDGE AT WORK</p><h2 id="capabilities-title">知识问答、任务执行与自动 Wiki</h2></div><p>查询资料用 RAG，处理多步任务用 Agent，<br />整理知识用 Wiki。三种能力共享同一知识库。</p></div>
         <div className={s.modeGrid}>{modes.map(mode => <article className={s.mode} key={mode.label}>
@@ -93,9 +96,9 @@ export default function Home() {
         </article>)}</div>
       </div></section>
       <section id="release" className={`${s.chapter} ${s.chapterTint}`} data-tone="subtle" aria-labelledby="release-title"><div className={s.shell}>
-        <div className={s.sectionHeading}><div><p className={s.eyebrow}>02 / INTRODUCING v0.8.3</p><h2 id="release-title">图文检索、原文核对与知识组织</h2></div><a className={s.textLink} href={guide("07-releases/v0.8.3")}>查看版本说明 <Icon name="arrow" /></a></div>
-        <ProductGallery id="release-gallery" label="v0.8.3" slides={releaseSlides} layout="compact" />
-        <div className={s.releaseExtras}><span>本次更新还包括</span>{releaseExtras.map(item => <a className={s.textLink} key={item.name} href={guide(item.link)}>{item.name} <Icon name="arrow" /></a>)}</div>
+        <div className={s.sectionHeading}><div><p className={s.eyebrow}>02 / SOURCES &amp; CITATIONS</p><h2 id="release-title">图文检索、原文核对与知识组织</h2></div><a className={s.textLink} href={`${repo}/blob/main/CHANGELOG.md`}>查看更新日志 <Icon name="arrow" /></a></div>
+        <ProductGallery id="release-gallery" label="图文检索" slides={releaseSlides} layout="compact" />
+        <div className={s.releaseExtras}><span>相关操作</span>{releaseExtras.map(item => <a className={s.textLink} key={item.name} href={guide(item.link)}>{item.name} <Icon name="arrow" /></a>)}</div>
       </div></section>
       <section id="agent-workflow" className={`${s.chapter}`} data-tone="base" aria-labelledby="agent-workflow-title"><div className={s.shell}>
         <div className={s.sectionHeading}><div><p className={s.eyebrow}>03 / YOUR LOCAL BROWSER</p><h2 id="agent-workflow-title">让智能体操作你自己的浏览器</h2></div><a className={s.textLink} href={guide("05-clients/09-local-browser")}>连接本机浏览器 <Icon name="arrow" /></a></div>
@@ -117,38 +120,46 @@ export default function Home() {
         <div className={s.ecosystem}>
           <div className={s.ecosystemColumn}><Icon name="sources" /><h3>导入与同步资料</h3><p>上传文件、导入网页，或连接外部数据源。</p><div className={s.integrations}>{dataSources.map(item => <span key={item.name}><IntegrationMark item={item} /></span>)}</div><a className={s.textLink} href={guide("03-features/10-datasource")}>数据源集成 <Icon name="arrow" /></a></div>
           <div className={s.ecosystemCore}><BrandLogo /><span>团队知识库与智能体</span><div>理解 · 检索 · 推理 · 行动</div></div>
-          <div className={s.ecosystemColumn}><Icon name="channels" /><h3>在常用工具中访问</h3><p>支持 IM 问答、浏览器插件、MCP 客户端和开发工具集成。</p><div className={s.integrations}>{clients.map(item => <span key={item.name}><IntegrationMark item={item} /></span>)}</div><a className={s.textLink} href={guide("03-features/12-im-integration")}>客户端与渠道 <Icon name="arrow" /></a><div className={s.mcpEntry}><h4>通过 MCP Server 共享知识</h4><p>让 Claude、Cursor 等 AI 工具连接团队知识库，直接检索资料和提问。</p><a className={s.textLink} href={guide("03-features/08-mcp")}>配置 MCP 端点 <Icon name="arrow" /></a></div></div>
+          <div className={s.ecosystemColumn}><Icon name="channels" /><h3>在常用工具中访问</h3><p>在业问群聊和企业微信中提问，也能通过浏览器插件或 MCP 客户端访问。</p><div className={s.integrations}>{clients.map(item => <span key={item.name}><IntegrationMark item={item} /></span>)}</div><a className={s.textLink} href={guide("03-features/12-im-integration")}>客户端与渠道 <Icon name="arrow" /></a><div className={s.mcpEntry}><h4>通过 MCP Server 共享知识</h4><p>让 Claude、Cursor 等 AI 工具连接团队知识库，直接检索资料和提问。</p><a className={s.textLink} href={guide("03-features/08-mcp")}>配置 MCP 端点 <Icon name="arrow" /></a></div></div>
         </div>
-        <div className={s.models}><span>模型由你选择 · 内置 30 家厂商 <a className={s.textLink} href={guide("03-features/06-models")}>查看全部 <Icon name="arrow" /></a></span>{modelProviders.map(item => <p key={item.name}><IntegrationMark item={item} /></p>)}</div>
+        <div className={s.models}><span>按用途选择模型 <a className={s.textLink} href={guide("03-features/06-models")}>查看全部 <Icon name="arrow" /></a></span>{modelProviders.map(item => <p key={item.name}><IntegrationMark item={item} /></p>)}</div>
       </div></section>
       <section id="enterprise" className={`${s.chapter}`} data-tone="base" aria-labelledby="enterprise-title"><div className={s.shell}>
         <div className={s.sectionHeading}><div><p className={s.eyebrow}>07 / BUILT FOR YOUR TEAM</p><h2 id="enterprise-title">私有化部署，<br />按团队需要管理权限。</h2></div><p>配置数据存储与成员权限，<br />查看操作记录和任务运行状态。</p></div>
-        <div className={s.enterpriseGrid}><article><Icon name="server" /><h3>部署与存储</h3><p>支持 Docker、Kubernetes 与 Helm，也提供 Lite 单机版和桌面应用。模型、向量数据库和存储后端可按需替换，支持本地推理。</p></article><article><Icon name="shield" /><h3>空间与资源权限</h3><p>多空间隔离与四级角色矩阵。API Key 按能力和知识库限定范围，支持 OIDC 身份集成，可限制服务只访问白名单域名。</p></article><article><Icon name="trace" /><h3>审计与运行监控</h3><p>空间审计日志、运行时任务队列面板与 Langfuse 追踪，帮助团队定位问题、管理运行状态。</p></article></div>
+        <div className={s.enterpriseGrid}><article><Icon name="server" /><h3>部署与存储</h3><p>使用项目的部署模板接入数据库、向量检索和文件存储。独立配置对话、向量和解析服务。</p></article><article><Icon name="shield" /><h3>空间与资源权限</h3><p>多空间隔离与四级角色矩阵。API Key 按能力和知识库限定范围，支持 OIDC 身份集成，可限制服务只访问白名单域名。</p></article><article><Icon name="trace" /><h3>审计与运行监控</h3><p>空间审计日志、运行时任务队列面板与 Langfuse 追踪，帮助团队定位问题、管理运行状态。</p></article></div>
       </div></section>
       <section id="get-started" className={`${s.chapter} ${s.chapterTint} ${s.closing}`} data-tone="subtle" aria-labelledby="closing-title"><div className={s.shell}>
         <div className={s.sectionHeading}><div><p className={s.eyebrow}>GET STARTED</p><h2 id="closing-title">选择适合你的使用方式。</h2></div></div>
         <div className={s.startGrid}>
           <article className={s.startCard}>
-            <div className={s.startLabel}><Image className={s.startBrand} src={`${homeAssets}/brands/wechat-dialog.png`} alt="微信对话开放平台 Logo" width={32} height={32} /><span>在线使用</span></div>
-            <h3>微信对话开放平台</h3>
-            <p>在线管理知识库，将问答服务接入公众号、小程序等微信场景。</p>
-            <a className={s.textLink} href="https://chatbot.weixin.qq.com/login" target="_blank" rel="noreferrer">进入平台 <Icon name="external" /></a>
+            <div className={s.startLabel}><Icon name="search" /><span>团队成员</span></div>
+            <h3>完成首次问答</h3>
+            <p>在已有工作区选择知识库，提出问题，再通过引用查看原文。</p>
+            <a className={s.textLink} href={guide("01-getting-started/03-quickstart")}>快速上手 <Icon name="arrow" /></a>
           </article>
           <article className={s.startCard}>
-            <div className={s.startLabel}><Image className={s.startBrand} src={`${homeAssets}/brands/tencent-cloud.ico`} alt="腾讯云 Logo" width={32} height={32} /><span>云端部署</span></div>
-            <h3>腾讯云轻量应用服务器</h3>
-            <p>通过应用模板部署 WeKnora，在自己的云服务器上运行。</p>
-            <a className={s.textLink} href="https://mc.tencent.com/s69nKCVz" target="_blank" rel="noreferrer">前往腾讯云部署 <Icon name="external" /></a>
+            <div className={s.startLabel}><Icon name="terminal" /><span>开发者</span></div>
+            <h3>从命令行检索</h3>
+            <p>在本地构建 Octo CLI，选择工作区，使用已有权限搜索知识库。</p>
+            <a className={s.textLink} href={guide("05-clients/02-cli")}>查看 CLI 指南 <Icon name="arrow" /></a>
           </article>
           <article className={s.startCard}>
-            <div className={s.startLabel}><BrandLogo /><span>自行部署</span></div>
-            <h3>部署到自己的环境</h3>
-            <p>使用 Docker 或 Kubernetes 部署，自行配置模型、存储和网络。</p>
+            <div className={s.startLabel}><Icon name="server" /><span>管理员</span></div>
+            <h3>部署业问</h3>
+            <p>从同一提交构建应用、前端和解析器，按部署要求配置服务。</p>
             <a className={s.textLink} href={guide("01-getting-started/02-installation")}>查看部署文档 <Icon name="arrow" /></a>
           </article>
         </div>
       </div></section>
+      <section className={s.chapter} data-tone="base" aria-labelledby="upstream-title"><div className={s.shell}>
+        <div className={s.sectionHeading}>
+          <div><p className={s.eyebrow}>UPSTREAM</p><h2 id="upstream-title">了解上游项目</h2></div>
+          <p>业问基于 <a className={s.textLink} href="https://github.com/Tencent/WeKnora">Tencent/WeKnora</a> 二次开发。下方视频和社区案例来自上游。</p>
+        </div>
+        <ProductVideo />
+      </div></section>
+      <AdopterShowcase />
     </main>
-    <footer className={`${s.shell} ${s.footer}`}><a className={s.brand} href="/" aria-label="WeKnora 首页"><BrandLogo /></a><p>Tencent Open Source · MIT License</p><nav aria-label="页脚导航"><a href={docs}>文档</a><a href={repo} target="_blank" rel="noreferrer">GitHub <Icon name="external" /></a><a href={`${repo}/blob/main/CHANGELOG.md`} target="_blank" rel="noreferrer">更新日志</a></nav></footer>
+    <footer className={`${s.shell} ${s.footer}`}><a className={s.brand} href="/" aria-label={`${productName} 首页`}><BrandLogo /></a><p>{publisher} · {productName} · MIT License</p><nav aria-label="页脚导航"><a href={docs}>文档</a><a href={repo} target="_blank" rel="noreferrer">GitHub <Icon name="external" /></a><a href={`${repo}/blob/main/CHANGELOG.md`} target="_blank" rel="noreferrer">更新日志</a></nav></footer>
   </div>;
 }

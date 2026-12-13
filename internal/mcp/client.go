@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -465,6 +466,11 @@ func (c *mcpGoClient) Disconnect() error {
 	return nil
 }
 
+// Keep the live handshake and modern stateless tools/list metadata identical.
+func clientImplementation() mcp.Implementation {
+	return mcp.Implementation{Name: brand.Name, Version: "1.0.0"}
+}
+
 // Initialize performs the MCP initialize handshake
 func (c *mcpGoClient) Initialize(ctx context.Context) (*InitializeResult, error) {
 	if !c.connected.Load() {
@@ -476,10 +482,7 @@ func (c *mcpGoClient) Initialize(ctx context.Context) (*InitializeResult, error)
 		Params: mcp.InitializeParams{
 			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
 			Capabilities:    mcp.ClientCapabilities{},
-			ClientInfo: mcp.Implementation{
-				Name:    "WeKnora",
-				Version: "1.0.0",
-			},
+			ClientInfo:      clientImplementation(),
 		},
 	}
 
@@ -698,7 +701,7 @@ func (c *mcpGoClient) listRawTools(ctx context.Context) ([]*types.MCPTool, error
 			// metadata/header helpers without losing unknown JSON Schema fields.
 			params.Meta = &mcp.Meta{}
 			params.Meta.SetProtocolVersion(version)
-			params.Meta.SetClientInfo(mcp.Implementation{Name: "WeKnora", Version: "1.0.0"})
+			params.Meta.SetClientInfo(clientImplementation())
 			params.Meta.SetClientCapabilities(mcp.ClientCapabilities{})
 			headers = make(http.Header)
 			for name, value := range mcp.StandardHeaders(version, mcp.MethodToolsList, nil) {

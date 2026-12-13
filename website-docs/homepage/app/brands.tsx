@@ -18,6 +18,7 @@ export const dataSources: Integration[] = [
 ];
 
 export const clients: Integration[] = [
+  { name: "业问群聊", icon: "channels" },
   { name: "企业微信", logo: "wecom.svg" },
   { name: "飞书", logo: "feishu.ico" },
   { name: "钉钉", logo: "dingtalk.svg" },

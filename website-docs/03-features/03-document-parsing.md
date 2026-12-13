@@ -1,6 +1,6 @@
 # 文档解析服务 docreader
 
-文档解析将上传的文件转换为可检索的文本，并提取原始图片引用。WeKnora 支持多种格式，可按文件类型选择解析引擎；扫描件、图片和音频还需要相应的视觉或语音模型。
+文档解析将上传的文件转换为可检索的文本，并提取原始图片引用。业问支持多种格式，可按文件类型选择解析引擎；扫描件、图片和音频还需要相应的视觉或语音模型。
 
 支持的格式：
 
@@ -450,13 +450,13 @@ Python 依赖（`pyproject.toml` + `uv.lock` 锁定）：`grpcio`、`pypdfium2`�
 
 ### anydoc 引擎（Go 进程内解析，不经 docreader） {#_8-anydoc-引擎-go-进程内解析-不经-docreader}
 
-`anydoc` 是一个 Go 侧的可选解析引擎：它把 [anydoc](https://github.com/firecrawl/anydoc)（Rust 编写的文档转换库）通过 cgo 链接进 WeKnora 主进程，直接把 office 文档转成 Markdown。与本文其余部分描述的 docreader 不同，它**不经过 Python 服务、不跨进程、也不调用外部二进制**——适合不想部署 docreader 的轻量部署，或对解析延迟敏感的场景。
+`anydoc` 是一个 Go 侧的可选解析引擎：它把 [anydoc](https://github.com/firecrawl/anydoc)（Rust 编写的文档转换库）通过 cgo 链接进业问主进程，直接把 office 文档转成 Markdown。与本文其余部分描述的 docreader 不同，它**不经过 Python 服务、不跨进程、也不调用外部二进制**——适合不想部署 docreader 的轻量部署，或对解析延迟敏感的场景。
 
 AnyDoc 支持 `doc`、`wps`、`docx`、`docm`、`odt`、`rtf`、`ppt`、`dps`、`pptx`、`pptm`、`odp`、`xls`、`et`、`xlsx`、`xlsm`、`ods`、`epub`、`csv` 和 `pdf`。
 
 #### 启用方式 {#_8-1-启用方式}
 
-解析库是 Rust 静态库，需要 Rust 工具链构建。官方 Docker 镜像（`wechatopenai/weknora-app`）和 `docker compose build` **默认链接** anydoc，设置页可直接选用。本地 `go build` 默认不链接：未加 `-tags anydoc` 时该引擎在「解析引擎」列表里显示为不可用，其它引擎不受影响。
+解析库是 Rust 静态库，需要 Rust 工具链构建。业问应用镜像按 `docker/Dockerfile.app` 构建，默认链接 anydoc，设置页可直接选用。本地 `go build` 默认不链接：未加 `-tags anydoc` 时该引擎在「解析引擎」列表里显示为不可用，其它引擎不受影响。
 
 ```bash
 make build-anydoc                  # 构建静态库 + 带 anydoc 标签的二进制
@@ -464,12 +464,7 @@ make build-anydoc                  # 构建静态库 + 带 anydoc 标签的二�
 scripts/build-anydoc-lib.sh && go build -tags anydoc ./cmd/server
 ```
 
-Docker 镜像默认 `WITH_ANYDOC=1`。若要跳过 Rust 工具链、缩短构建：
-
-```bash
-docker build -f docker/Dockerfile.app --build-arg WITH_ANYDOC=0 -t weknora-app .
-# 或在 .env 里设 WITH_ANYDOC=0 再 docker compose build
-```
+业问部署保留 `WITH_ANYDOC=1`。需复用 Rust 编译缓存时可参考[构建配方](https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md)。
 
 显式解析规则优先。未配置规则时，已链接 anydoc 且它支持的复杂格式默认优先走 anydoc；PDF 除外，默认仍走 builtin（anydoc 只抽取 PDF 文字层，会丢失图片、表格和版面，而 builtin 能逐页识别扫描页并交给 OCR）。简单格式继续用 Go SimpleFormatReader。未链接 anydoc 的 PPT/PPTX 默认回退 markitdown。需要固定引擎时，可在知识库解析设置中显式指定（包括把 `pdf` 指定给 anydoc），而不依赖部署的编译选项。
 
@@ -491,7 +486,7 @@ docker build -f docker/Dockerfile.app --build-arg WITH_ANYDOC=0 -t weknora-app .
 
 ### MinerU 自建引擎（Go 进程直连，不经 docreader） {#mineru-self-hosted}
 
-`mineru` 引擎由 Go App 直接调用自建的 MinerU 服务（`internal/infrastructure/docparser/mineru_converter.go`）。MinerU 4.0 删除了旧的 `/file_parse` 接口，改为 V1 API，因此 WeKnora 在每次解析前先请求 `GET {mineru_endpoint}/v1/health`，按结果选择协议：
+`mineru` 引擎由 Go App 直接调用自建的 MinerU 服务（`internal/infrastructure/docparser/mineru_converter.go`）。MinerU 4.0 删除了旧的 `/file_parse` 接口，改为 V1 API，因此业问在每次解析前先请求 `GET {mineru_endpoint}/v1/health`，按结果选择协议：
 
 | 探测结果 | 协议 | 流程 |
 | --- | --- | --- |
@@ -499,7 +494,7 @@ docker build -f docker/Dockerfile.app --build-arg WITH_ANYDOC=0 -t weknora-app .
 | `404` / `405` | 旧版（MinerU ≤ 3.x） | `POST /file_parse`，同步返回 Markdown 与 base64 图片 |
 | `503` 带错误结构 | V1，但服务未就绪 | 直接报错（常见于模型预加载失败），不回退旧协议 |
 
-升级 MinerU 不需要改 WeKnora 的配置。两套协议的参数对应关系：
+升级 MinerU 不需要改业问的配置。两套协议的参数对应关系：
 
 | 设置项（`ParserEngineConfig`） | MinerU ≥ 4.0 | MinerU ≤ 3.x |
 | --- | --- | --- |

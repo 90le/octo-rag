@@ -9,22 +9,28 @@
 
 ## 升级步骤
 
-所有命令在仓库根目录执行。开发环境的数据库命令使用 `docker compose -f docker-compose.dev.yml`，开发后端在宿主机上手动停止；开发 Compose 没有 `app` 服务。保留原数据卷，**不要执行 `down -v`、删除卷或换成 PG18 镜像**。
+下方示例用于**已获授权的隔离恢复演练**。确认旧镜像版本、数据库主版本、卷和备份可以恢复后再执行。线上操作先按[上线流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/release-procedure.md)准备备份、排空与回滚，取得本次迁移授权。保留原数据卷。
+
+在仓库根目录的同一 Bash 终端中设置私有配置文件路径 `OCTO_ENV_FILE`，核对 Compose 项目名与恢复目标。使用开发编排时，请改用 `compose=(docker compose -f docker-compose.dev.yml)`，手动停止宿主机上的后端。
+
+```bash
+compose=(docker compose --env-file "${OCTO_ENV_FILE:?请设置私有配置文件路径}" -f deploy/octo/compose.yaml)
+"${compose[@]}" ps
+```
 
 1. 停止 app 和其他数据库写入方；启用了 Langfuse 时也要停止其 web/worker，本地运行的开发后端同样需要停止。
 
    ```bash
-   # 标准部署；开发环境请停止宿主机上的后端进程
-   docker compose stop app
-   # 仅在启用了 Langfuse 时执行
-   docker compose stop langfuse-web langfuse-worker
+   # 仅业问编排模板，开发环境请停止宿主机上的后端进程
+   "${compose[@]}" stop app
+   # 开发环境启用了 Langfuse 时，另行停止其 web 和 worker 服务
    ```
 
 2. 备份所有数据库和角色，包括 Langfuse 库，并确认能够恢复。备份存放在数据库数据卷之外。
 
    ```bash
    umask 077
-   docker compose exec -T postgres sh -c 'pg_dumpall -U "$POSTGRES_USER"' > paradedb-before-upgrade.sql
+   "${compose[@]}" exec -T postgres sh -c 'pg_dumpall -U "$POSTGRES_USER"' > paradedb-before-upgrade.sql
    ```
 
    若旧镜像在当前 CPU 上无法启动，先保存停止状态的数据卷快照，在兼容机器上制作逻辑备份或验证快照可恢复，再改动唯一的数据副本。
@@ -32,14 +38,14 @@
 3. 使用更新后的 Compose，只替换数据库容器：
 
    ```bash
-   docker compose pull postgres
-   docker compose up -d --no-deps --wait postgres
+   "${compose[@]}" pull postgres
+   "${compose[@]}" up -d --no-deps --wait postgres
    ```
 
 4. 完成扩展的 SQL 升级。仅替换镜像不会更新已有数据库内的 `pg_extension` 版本。新镜像自带 0.22.x 起的完整升级脚本链，任意 0.22.x 都可以一步升级到镜像默认版本：
 
    ```bash
-   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+   "${compose[@]}" exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
    ALTER EXTENSION pg_search UPDATE;
    ALTER EXTENSION vector UPDATE;
    SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_search', 'vector');
@@ -53,12 +59,12 @@
 
 ## 自动迁移的范围
 
-WeKnora 启动时的迁移只在 WeKnora 数据库内升级扩展，遵守 `app.skip_embedding`，不安装缺失的扩展，也不降级或处理其他版本线：
+业问编排模板默认关闭自动迁移。应用所带的迁移仅在目标数据库内升级扩展，遵守 `app.skip_embedding`，不安装缺失的扩展，也不降级或处理其他版本线：
 
 - `000115`：已安装的 `pg_search` 为 0.22.0–0.25.10 且服务器提供 0.25.11 时，升级到 0.25.11；已安装的 `vector` 为 0.8.0–0.8.3 且服务器提供 0.8.4 时，升级到 0.8.4。
 - `000099`：历史迁移，仅在服务器提供 0.22.6 扩展包（即仍使用 `v0.22.6-pg17` 镜像）时把 0.22.2–0.22.5 升级到 0.22.6；新镜像上会跳过，交给 `000115`。
 
-如果这些迁移在替换数据库镜像**之前**已经执行，安装新镜像后不会自动再跑一次，需要手动执行上面的 SQL。没有对应迁移的旧应用也需手工升级。其他数据库的扩展不能靠 WeKnora 的迁移代管。
+如果这些迁移在替换数据库镜像**之前**已经执行，安装新镜像后不会自动再跑一次，需要手动执行上面的 SQL。没有对应迁移的旧应用也需手工升级。其他数据库的扩展不能靠业问的迁移代管。
 
 ## 回滚与复现验证
 

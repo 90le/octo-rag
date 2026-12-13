@@ -1,6 +1,6 @@
 # Go SDK
 
-Go SDK 封装知识库、文档、会话等主要资源的 CRUD 操作，以及 SSE 流式问答。源码位于 `client/`，以独立 Go module 提供；官方 CLI 和服务端相关调用复用此 SDK。
+Go SDK 封装知识库、文档、会话等主要资源的 CRUD 操作，以及 SSE 流式问答。源码位于 `client/`，以独立 Go module 提供；Octo CLI 和服务端相关调用复用此 SDK。
 
 ## 安装
 
@@ -12,11 +12,14 @@ module github.com/Tencent/WeKnora/client
 go 1.24.2
 ```
 
-安装方式：
+使用业问源码中的 SDK 时保留上述导入路径。`cli/go.mod` 已通过 `replace` 指向同一份检出的 `../client`。在独立 Go 项目中使用相同代码时，先检出[业问仓库](https://github.com/90le/octo-weknora)，然后在自己项目的模块根目录执行下面两行。请将绝对路径换成本机实际路径。
 
 ```bash
+go mod edit -replace=github.com/Tencent/WeKnora/client=/absolute/path/to/octo-weknora/client
 go get github.com/Tencent/WeKnora/client
 ```
+
+`replace` 只在当前主模块内生效。团队协作时可采用约定的相对路径或本地 Go 工作区，避免提交个人路径。省略本地替换会按模块路径解析到上游版本。
 
 导入：
 
@@ -91,7 +94,7 @@ kb, err := apiClient.GetKnowledgeBase(ctx, kbID)
 
 ### Raw 逃生舱
 
-`Client.Raw(ctx, method, path, body)`（Experimental）以客户端已配置的认证头直接发起任意 HTTP 请求，用于一次性集成与 `weknora api` CLI 透传；有类型化方法时应优先使用类型化方法。
+`Client.Raw(ctx, method, path, body)`（Experimental）以客户端已配置的认证头直接发起任意 HTTP 请求，用于一次性集成与 `octo api` CLI 透传；有类型化方法时应优先使用类型化方法。
 
 ## 资源与方法总览
 
@@ -309,7 +312,7 @@ v0.8.2 起的两处请求字段变化：
 
 `MCPService` 列表项带 `Catalog`（工具数、是否过期、同步时间）和 `UsageInstructions` 字段。
 
-### MCP 端点（WeKnora 作为 MCP Server）— `client/mcp_endpoint.go`
+### MCP 端点（业问作为 MCP Server）— `client/mcp_endpoint.go`
 
 | 方法 | 说明 |
 |---|---|
@@ -408,7 +411,7 @@ func (c *Client) AgentQAStreamWithRequest(ctx context.Context,
 
 ```go
 as := apiClient.NewAgentSession(session.ID)
-err := as.Ask(ctx, "介绍一下 WeKnora", func(ev *client.AgentStreamResponse) error {
+err := as.Ask(ctx, "介绍一下业问", func(ev *client.AgentStreamResponse) error {
     if ev.ResponseType == client.AgentResponseTypeAnswer {
         fmt.Print(ev.Content)
     }

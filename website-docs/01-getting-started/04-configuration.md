@@ -1,6 +1,6 @@
 # 配置详解
 
-WeKnora 的配置由四层组成，**优先级从低到高**：
+业问 Octo 的配置级别从低到高如下。部署先确认[安装方式](./02-installation.md)，工作区、群聊与知识库的操作见[配置指南](https://github.com/90le/octo-weknora/blob/main/docs/product/configuration.md)。
 
 | 层 | 位置 | 用途 |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ flowchart LR
 
 ## 重要环境变量
 
-以下变量来自 `docker-compose.yml` 的 app/docreader `environment` 段、`.env.example` 与代码中的 `os.Getenv`。生产部署至少要改：`DB_USER/DB_PASSWORD/DB_NAME`、`REDIS_PASSWORD`、`JWT_SECRET`、`SYSTEM_AES_KEY`。
+下表综合 `.env.example`、`docker-compose.yml` 和代码默认值。开发环境、上游 Compose 与业问模板的实际默认值可能不同。团队部署请以 `deploy/octo/compose.yaml` 和同目录 `compose.env.example` 为准。后端保留已有 `WEKNORA_*` 配置名，不能套用 CLI 的 `OCTO_RAG_*` 前缀。请单独设置 `DB_USER/DB_PASSWORD/DB_NAME`、`REDIS_PASSWORD`、`JWT_SECRET`、`SYSTEM_AES_KEY`。
 
 ### 运行时基础
 
@@ -158,7 +158,7 @@ flowchart LR
 `APP_EXTERNAL_URL` 影响 IM 渠道能否渲染知识库图片。IM 平台需要拿到公网 http(s) URL，二选一：
 
 1. 存储后端本身公网可达（对象存储用公网 endpoint，或把 `MINIO_ENDPOINT` 设成公网 host），此时 `resource://` 回退到后端预签名 URL，不需要本变量；
-2. 设置 `APP_EXTERNAL_URL`，`resource://` 图片被改写成 `<APP_EXTERNAL_URL>/r/<token>` 走 WeKnora 自身（需要 nginx 代理 `/r/`，官方前端镜像已内置该 location）。
+2. 设置 `APP_EXTERNAL_URL`，`resource://` 图片被改写成 `<APP_EXTERNAL_URL>/r/<token>` 走业问自身（需要 nginx 代理 `/r/`，官方前端镜像已内置该 location）。
 
 默认的 MinIO 内网部署与 `local` 后端都只能走第二种。IM 渠道已启用但本变量为空时，服务启动会打印一次 WARN；改写结果若不是 http(s) URL 会保留原引用并记录可操作的告警，而不是发出 IM 端无法访问的链接。
 
@@ -266,13 +266,13 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 
 ### 镜像构建参数（从源码构建时）
 
-以下变量只在 `docker compose build` / `make docker-build-frontend` 从源码构建 frontend / app 镜像时使用，拉取官方镜像部署时无需设置。其他构建参数（Go 代理、apt 镜像源等）见 `.env.example` A1 节。
+业问从源码构建前端和应用镜像，构建参数与提交核对方式见[构建与部署](https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md)。
 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
-| `VITE_FRONTEND_COMMIT` | unknown | 写入「系统信息」页的前端短 commit。`make docker-build-frontend` 与 `start_all.sh --no-pull` 会从 git 自动填充；直接 `docker compose build` 时需自行导出 |
-| `VERSION_ARG` | 空（构建时回退读 `VERSION` 文件） | 写入「系统信息」页的应用版本号。`start_all.sh --no-pull` 会自动填充；直接 `docker compose build` 时可自行导出 |
-| `COMMIT_ID_ARG` / `BUILD_TIME_ARG` / `GO_VERSION_ARG` | 空（unknown） | 写入「系统信息」页的应用 commit / 构建时间 / Go 版本。`start_all.sh --no-pull` 会从 git 自动填充 |
+| `VITE_FRONTEND_COMMIT` | unknown | 写入前端提交号。传入与应用镜像相同的完整 Git 提交号 |
+| `VERSION_ARG` | 空（构建时回退读 `VERSION` 文件） | 写入应用版本号，取自仓库根目录 `VERSION` |
+| `COMMIT_ID_ARG` / `BUILD_TIME_ARG` / `GO_VERSION_ARG` | 空（unknown） | 写入应用提交号、构建时间和 Go 版本 |
 | `NPM_REGISTRY` | 空（默认源） | 构建阶段使用的 npm registry，国内可设 `https://registry.npmmirror.com` |
 | `NODE_MAX_OLD_SPACE_SIZE` | 4096 | Vite 构建的 Node 堆上限（MB），Docker Desktop 内存较小时可降到 2048 |
 
@@ -320,7 +320,7 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 
 ### 本机浏览器（BrowserSkill，可选）
 
-用户通过 Chrome 扩展把本机浏览器连接到 WeKnora。Docker app 镜像已内置 `bsk` 与配套扩展，默认根据用户当前访问的页面地址生成连接地址，通常无需配置。
+用户通过 Chrome 扩展把本机浏览器连接到业问。Docker app 镜像已内置 `bsk` 与配套扩展，默认根据用户当前访问的页面地址生成连接地址，通常无需配置。
 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -338,29 +338,19 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 
 ### 可选服务：SearXNG 与 MCP Server
 
-这两组变量只在启用对应 compose profile 时才需要，独立于主服务。
+这两组变量用于独立服务。业问编排模板不包含下列服务，需要时请单独配置。
 
 **SearXNG**（自托管元搜索，`--profile searxng` / `full`）：
 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SEARXNG_PORT` | 8888 | 宿主机端口。不要与 `APP_PORT`（默认 8080）相同，否则 `localhost` 上的请求可能先命中 SearXNG，登录接口返回 HTML 404 |
-| `SEARXNG_BIND` | 127.0.0.1 | **默认只监听本机**。WeKnora 打包的配置关掉了 SearXNG 自身的限流（否则后端会被节流），所以不应直接暴露到 LAN；确实要开放请显式改成 `0.0.0.0` 并自行加固 |
+| `SEARXNG_BIND` | 127.0.0.1 | **默认只监听本机**。业问打包的配置关掉了 SearXNG 自身的限流（否则后端会被节流），所以不应直接暴露到 LAN；确实要开放请显式改成 `0.0.0.0` 并自行加固 |
 | `SEARXNG_SECRET` | 空 | 入口脚本用它替换 `settings.yml` 里的 `secret_key`，对外开放时必须设 |
 
 自建 SearXNG 时记得把 `127.0.0.1` 加进 `SSRF_WHITELIST`，否则后端的 SSRF 防护会拦掉本机地址。用法见[网络搜索与网页抓取](../03-features/11-web-search.md)。
 
-**MCP Server**（把 WeKnora 暴露给 Claude Desktop 等 MCP 客户端，`--profile full`）：
-
-| 名称 | 默认值 | 说明 |
-| --- | --- | --- |
-| `WEKNORA_API_KEY` | 空 | mcp-server 反过来调 WeKnora REST 用的 Key，在「设置 → API Keys」生成 |
-| `MCP_SERVER_AUTH_TOKEN` | 空 | **HTTP/SSE 传输必填**，缺失时进程直接拒绝启动；客户端以 `Authorization: Bearer` 携带 |
-| `WEKNORA_CHAT_TIMEOUT` | 300 | 调 WeKnora REST 的读超时（秒） |
-| `WEKNORA_VERIFY_SSL` | true | 是否校验后端 TLS 证书，自签证书可设 false |
-| `MCP_ALLOWED_UPLOAD_DIRS` | 空 | 允许上传的目录白名单（逗号分隔），留空即禁用文件上传工具 |
-
-完整说明见 [MCP 集成](../03-features/08-mcp.md)。
+**独立 Python MCP 适配器** 使用 `OCTO_MCP_BASE_URL` 和 `OCTO_MCP_API_KEY` 连接工作区 REST API。HTTP 和 SSE 传输还需单独提供 `MCP_SERVER_AUTH_TOKEN`。完整变量、旧版兼容规则与启动命令见 [MCP 集成](../03-features/08-mcp.md#第二部分-weknora-作为-mcp-server-mcp-server)。使用工作区内置 MCP 端点时，可直接在控制台设置知识库、工具和令牌。
 
 ## config/prompt_templates/：提示词模板
 
@@ -447,4 +437,4 @@ builtin_models:
 
 ## 配置优先级速记
 
-对同一语义的配置，生效优先级为：**数据库 `system_settings`（仅注册在表内的键）> 环境变量 > config.yaml > 代码内置默认值**；租户/知识库级配置（`RetrievalConfig`、`ChunkingConfig` 等，存于数据库）在运行时覆盖全局默认。修改 `.env` 后需重启容器（`docker compose up -d app`）；开发模式 air 热重载不会重读 `.env`，需重启 dev 脚本。
+对同一语义的配置，生效优先级为：**数据库 `system_settings`（仅注册在表内的键）> 环境变量 > config.yaml > 代码内置默认值**；租户/知识库级配置（`RetrievalConfig`、`ChunkingConfig` 等，存于数据库）在运行时覆盖全局默认。本地修改 `.env` 后请重新运行 `./scripts/dev.sh app`。容器的环境变量变化需要按部署流程重建相应容器。

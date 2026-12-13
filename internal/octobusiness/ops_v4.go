@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -997,7 +998,7 @@ func (s *Service) buildRichReportMarkdown(
 		toStr = report.To.In(loc).Format("2006-01-02 15:04")
 	}
 	var b strings.Builder
-	b.WriteString("# 业问 · Octo 知识运营报告\n\n")
+	b.WriteString("# " + brand.ChineseName + " 知识运营报告\n\n")
 	_, _ = fmt.Fprintf(&b, "- **统计区间**：%s 至 %s（北京时间）\n", fromStr, toStr)
 	_, _ = fmt.Fprintf(&b, "- **统计范围**：%s\n", firstNonEmpty(report.Scope, "全部获授权范围"))
 	_, _ = fmt.Fprintf(&b, "- **生成时间**：%s\n\n", report.GeneratedAt.In(loc).Format("2006-01-02 15:04"))

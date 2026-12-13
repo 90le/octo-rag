@@ -21,7 +21,7 @@
 ```text
 [语料来源]  Confluence 导出 / Markdown / PDF 手册
       ↓
-[WeKnora]   docreader 解析 → 分块 → 向量 + BM25 混合检索
+[业问 Octo]   docreader 解析 → 分块 → 向量 + BM25 混合检索
       ↓
 [模型层]    Embedding：本地 bge-m3
             LLM：公司 API 网关 → DeepSeek-V3
@@ -89,7 +89,7 @@ POC 首期语料以 **智能家居中控 Pro** 为主（参见《产品手册》
 
 | 日期 | 交付物 |
 | --- | --- |
-| 2024-01-20 | WeKnora 测试环境可用，导入首批 3 份 Markdown |
+| 2024-01-20 | 业问 Octo 测试环境可用，导入首批 3 份 Markdown |
 | 2024-02-01 | FAQ Excel 导入完成，混合检索 + Rerank 调参 |
 | 2024-02-05 | 中期评审演示 |
 | 2024-03-01 | 100 题验收报告 |

@@ -295,13 +295,13 @@ func (h *ModelHandler) GetModelProvider(c *gin.Context) {
 // @Summary      解析模型的有效接入配置
 // @Description  根据厂商、模型名、Base URL 与 extra_config 返回目录解析结果（协议、思考等级、上下文等），供模型编辑器实时展示
 // @Tags         模型管理
-// @Accept       json
 // @Produce      json
 // @Param        provider    query     string  true   "厂商标识"
 // @Param        model       query     string  false  "模型名"
 // @Param        base_url    query     string  false  "Base URL"
 // @Param        model_type  query     string  false  "模型类型"
-// @Success      200         {object}  map[string]interface{}  "解析结果"
+// @Success      200         {object}  handler.DataResponse  "解析结果"
+// @Failure      400         {object}  errors.AppError       "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /models/catalog/resolve [get]
@@ -411,3 +411,21 @@ func (h *ModelHandler) ResolveModelCatalog(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 }
+
+// resolveModelCatalogPost lets swag distinguish the POST body from GET
+// query parameters. Both routes still use ResolveModelCatalog at runtime.
+//
+// @Summary      解析模型的有效接入配置（JSON 请求体）
+// @Description  从 JSON 请求体读取参数，支持通过 spec 预览未保存的模型配置
+// @Tags         模型管理
+// @Accept       json
+// @Produce      json
+// @Param        request  body      map[string]interface{}  true  "{provider, model?, base_url?, model_type?, spec?: {api?, reasoning?, input?, context_window?, max_output_tokens?, thinking_levels?, compat?}}"
+// @Success      200      {object}  handler.DataResponse  "解析结果"
+// @Failure      400      {object}  errors.AppError       "请求参数错误"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /models/catalog/resolve [post]
+//
+//nolint:unused // documentation-only stub for the POST half of a dual-verb route
+func resolveModelCatalogPost() {}

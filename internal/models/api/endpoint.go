@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -179,7 +180,7 @@ func (e Endpoint) newPost(ctx context.Context, url string, data []byte, contentT
 	secutils.ApplyCustomHeaders(req, headers)
 	// Identity belongs to this call, not the shared model configuration or
 	// a per-request UUID. Derived contexts retain it across turns and retries.
-	req.Header.Set("User-Agent", "WeKnora")
+	req.Header.Set("User-Agent", brand.Name)
 	req.Header.Del("X-Conversation-ID")
 	if sessionID, ok := types.SessionIDFromContext(ctx); ok {
 		req.Header.Set("X-Conversation-ID", sessionID)

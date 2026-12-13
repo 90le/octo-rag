@@ -394,6 +394,10 @@ func TestRunOperationAgentApprovals(t *testing.T) {
 			Status: http.StatusOK,
 			Body:   []byte(`{"data":{"id":"m1","name":"qwen3-max","display_name":"Qwen3 Max"}}`),
 		},
+		"GET /api/v1/models/r1": {
+			Status: http.StatusOK,
+			Body:   []byte(`{"data":{"id":"r1","name":"rerank","display_name":"Ranker"}}`),
+		},
 		"GET /api/v1/knowledge-bases/kb1": {Status: http.StatusOK, Body: []byte(`{"data":{"name":"Specs"}}`)},
 	}}
 	gate := &fakeApprover{decision: approval.Decision{Approved: true, PendingID: "p1"}}
@@ -407,7 +411,7 @@ func TestRunOperationAgentApprovals(t *testing.T) {
 
 	gate.requests = nil
 	res, _ = tool.Execute(interactiveCtx(), runArgs("agent.update", map[string]any{
-		"agent_id": "a1", "agent_mode": "smart-reasoning", "model_id": "m1",
+		"agent_id": "a1", "agent_mode": "smart-reasoning", "model_id": "m1", "rerank_model_id": "r1",
 		"knowledge_base_ids": []string{"kb1", "kb-gone"},
 		"system_prompt":      "Answer in English.", "web_search_enabled": false,
 	}))
@@ -417,11 +421,21 @@ func TestRunOperationAgentApprovals(t *testing.T) {
 	assert.Contains(t, desc, "Support")
 	assert.Contains(t, desc, "Mode: smart-reasoning")
 	assert.Contains(t, desc, "Model: Qwen3 Max")
+	assert.Contains(t, desc, "Rerank model: Ranker")
 	assert.Contains(t, desc, "Knowledge bases: Specs, kb-gone", "an unreadable id is shown as is")
 	assert.Contains(t, desc, "System prompt (18 characters): Answer in English.")
 	assert.Contains(t, desc, "Web search: off")
-	assert.JSONEq(t, `{"agent_mode":"smart-reasoning","model_id":"m1","knowledge_bases":["kb1","kb-gone"],`+
+	assert.JSONEq(t, `{"agent_mode":"smart-reasoning","model_id":"m1","rerank_model_id":"r1","knowledge_bases":["kb1","kb-gone"],`+
 		`"system_prompt":"Answer in English.","web_search_enabled":false}`, string(d.calls[len(d.calls)-1].call.Body))
+
+	gate.requests = nil
+	res, _ = tool.Execute(interactiveCtx(), runArgs("agent.update", map[string]any{
+		"agent_id": "a1", "rerank_model_id": "",
+	}))
+	require.True(t, res.Success, res.Error)
+	require.Len(t, gate.requests, 1)
+	assert.Contains(t, gate.requests[0].Description, "Rerank model: (cleared)")
+	assert.JSONEq(t, `{"rerank_model_id":""}`, string(d.calls[len(d.calls)-1].call.Body))
 }
 
 func TestRunOperationKnowledgeBaseCreateApproval(t *testing.T) {
@@ -645,7 +659,10 @@ func TestFindOperationsExplainsWithheldMatches(t *testing.T) {
 
 	readOnly := find(operations.Access{Level: types.AssistantAccessReadOnly}, "knowledge.delete")
 	require.Len(t, readOnly.Unavailable, 1)
-	assert.Contains(t, readOnly.Unavailable[0].Reason, "assistant settings")
+	assert.Contains(t, readOnly.Unavailable[0].Reason, "selector below the chat input")
+	assert.NotContains(t, readOnly.Unavailable[0].Reason, "assistant settings")
+	assert.Contains(t, approvalPolicy(types.AssistantAccessReadOnly), "selector below the chat input")
+	assert.NotContains(t, approvalPolicy(types.AssistantAccessReadOnly), "assistant settings")
 
 	contributor := find(operations.Access{Role: types.TenantRoleContributor, EnforceRole: true}, "knowledge.delete")
 	require.Len(t, contributor.Operations, 1)

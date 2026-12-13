@@ -27,7 +27,7 @@
 .hero h1 { font-family: var(--serif); font-size: clamp(42px, 4.5vw, 80px); font-weight: 500; line-height: 1.17; letter-spacing: -.045em; margin: 0; }
 .hero h1 em { font-style: normal; color: var(--gold); }
 .heroAside { padding-bottom: 6px; }
-.eyebrow { font-family: ui-monospace, "SF Mono", monospace; color: var(--gold); font-size: 12px; letter-spacing: .14em; font-weight: 500; margin: 0 0 20px; }
+.eyebrow { font-family: ui-monospace, "SF Mono", monospace; color: var(--wk-accent-text); font-size: 12px; letter-spacing: .14em; font-weight: 500; margin: 0 0 20px; }
 .heroDescription { font-size: clamp(16px, 1.32vw, 21px); line-height: 1.85; color: var(--soft); margin: 0; max-width: 550px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
 .primary, .secondary { display: inline-flex; align-items: center; justify-content: center; gap: 28px; font-size: 15px; font-weight: 550; min-height: 49px; padding: 12px 23px; border: 1px solid var(--ink); border-radius: 3px; transition: background .2s, color .2s, transform .2s; }
@@ -37,6 +37,20 @@
 .secondary:hover { border-color: var(--gold); background: var(--paper2); }
 .primary svg, .secondary svg { width: 18px; height: 18px; }
 .heroNote { color: var(--mute); font-size: 13px; margin: 19px 0 0; letter-spacing: .02em; }
+.teamPaths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--wk-surface); border: 1px solid var(--rule); border-radius: 7px; }
+.teamPaths a { padding: 26px 30px; color: var(--ink); transition: background .2s; }
+.teamPaths a + a { border-left: 1px solid var(--rule); }
+.teamPaths a:hover, .teamPaths a:focus-visible { background: var(--paper2); }
+.teamPaths a:focus-visible { outline: 2px solid var(--wk-accent-text); outline-offset: -2px; }
+.teamPaths svg { display: block; width: 26px; height: 26px; color: var(--gold); margin-bottom: 14px; }
+.teamPaths strong { font-size: clamp(18px, 1.45vw, 23px); font-weight: 600; }
+.teamPaths span { display: block; color: var(--soft); font-size: 15px; margin-top: 6px; }
+@media (max-width: 800px) {
+  .teamPaths { grid-template-columns: 1fr; }
+  .teamPaths a { padding: 20px; }
+  .teamPaths a + a { border-left: none; border-top: 1px solid var(--rule); }
+  .teamPaths svg { float: left; margin: 4px 16px 16px 0; }
+}
 .videoFigure { margin: 0; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; box-shadow: 0 22px 55px -35px rgba(16, 31, 56, .28); background: var(--wk-surface); }
 .videoTop { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 22px; color: var(--soft); background: var(--paper2); font-family: ui-monospace, monospace; font-size: 12px; letter-spacing: .1em; }
 .videoTop > span { display: inline-flex; align-items: center; gap: 10px; }
@@ -174,8 +188,7 @@
 .startGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 .startCard { display: flex; flex-direction: column; align-items: flex-start; padding: 30px; border: 1px solid var(--rule); border-radius: 5px; background: var(--paper); }
 .startLabel { display: flex; align-items: center; gap: 14px; min-height: 34px; color: var(--soft); font-size: 13px; }
-.startBrand { display: block; width: 32px; height: 32px; object-fit: contain; flex-shrink: 0; }
-.startLabel :global(.wk-logo) { width: 128px; }
+.startLabel svg { width: 26px; height: 26px; color: var(--gold); }
 .startCard h3 { margin: 24px 0 12px; font-size: clamp(19px, 1.6vw, 24px); font-weight: 600; }
 .startCard p { margin: 0 0 28px; color: var(--soft); font-size: 15px; line-height: 1.9; }
 .startCard > a { margin-top: auto; }
@@ -202,7 +215,7 @@
   .hero { padding-top: 20px; }
   .heroGrid { align-items: start; grid-template-columns: 1fr; gap: 28px; margin-top: 26px; margin-bottom: 35px; }
   .hero h1 { font-size: clamp(38px, 6.2vw, 68px); }
-  .heroAside > .eyebrow { display: none; }
+  .heroAside > .eyebrow { margin-bottom: 10px; }
   .heroDescription { max-width: 100%; }
   .heroNote { margin-top: 17px; }
   .videoTop { padding: 11px 15px; font-size: 12px; }

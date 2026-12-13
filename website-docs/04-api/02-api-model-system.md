@@ -264,6 +264,8 @@ curl -X POST $BASE/api/v1/initialization/initialize/kb-1 -H "Authorization: Bear
 
 用途：更新 KB 模型/分块配置（`KBModelConfigRequest`：`llmModelId` 必填，`embeddingModelId`、`vlm_config`、`asr_config`、`documentSplitting.*`、`multimodal.enabled`、`storageProvider`、`storageBackendId`、`nodeExtract.*`、`questionGeneration.*` 可选）。权限：KB 创建者 OR Admin+，KB write。
 
+只提交模型 ID 会保留原有的分块、多模态、语音识别、图谱和问题生成设置。可选字段省略或传 `null` 时保留原值。要单独取消分块重叠，可提交 `{"llmModelId":"m-1","documentSplitting":{"chunkOverlap":0}}`。传 `parserEngineRules: []` 可清空解析规则，传 `questionGeneration.enabled: false` 可关闭问题生成并保留已有的数量和提示词。
+
 通过组织分享访问时，需要有效分享权限为 admin；editor 只能编辑内容，不能改设置（403）。存储绑定（`storageBackendId` / `storageProvider`）只有 KB 所属空间可以修改，其他空间提交与当前不同的值会返回 403。
 
 响应：200 `{"success":true,"message":"配置更新成功"}`
@@ -381,7 +383,7 @@ curl -X POST $BASE/api/v1/initialization/multimodal/test -H "Authorization: Bear
 
 ```bash
 curl -X POST $BASE/api/v1/initialization/extract/text-relation -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"text":"小明在腾讯工作","tags":["人物","公司"],"model_id":"m-1"}'
+  -H 'Content-Type: application/json' -d '{"text":"小明在秒针工作","tags":["人物","公司"],"model_id":"m-1"}'
 ```
 
 ### POST /api/v1/initialization/extract/fabri-tag

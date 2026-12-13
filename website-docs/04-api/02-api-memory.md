@@ -91,7 +91,7 @@ curl -X DELETE "$BASE/api/v1/memory/documents/affinity-1" \
 
 ```bash
 curl "$BASE/api/v1/memory/export" -H "Authorization: Bearer $TOKEN" \
-  -o weknora-memories.json
+  -o octo-memories.json
 curl -X POST "$BASE/api/v1/memory/consolidate" -H "Authorization: Bearer $TOKEN"
 ```
 

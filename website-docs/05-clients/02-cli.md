@@ -1,28 +1,47 @@
-# WeKnora CLI（weknora 命令行工具）
+# 业问 Octo CLI
 
-WeKnora CLI（命令名 `weknora`）用于管理知识库与文档、执行检索和流式问答。交互使用可选择可读输出，脚本和 AI Agent 可使用 JSON 响应、类型化错误、`--dry-run` 预演及 `weknora schema` 契约查询；`weknora mcp serve` 提供 MCP 服务。
+用 `octo` 命令管理知识库、上传文档、检索资料或进行流式问答。脚本可通过 `octo schema` 读取参数和风险说明，工具客户端可通过 `octo mcp serve` 调用知识查询能力。
 
-源码位于 `cli/`，是独立的 Go module（`github.com/Tencent/WeKnora/cli`），源码构建需要 Go 1.26+。命令入口为 `cli/cmd/root.go`。
+## 安装
 
-自 v0.8.2 起，控制台「设置 → 发布集成 → CLI」提供接入引导页，按当前部署生成可复制的命令：
+### 从源码构建（当前受支持的安装方式）
 
-1. **安装**：从源码构建（需要 Git 与 Go 1.26+，示例适用于 macOS / Linux）；
-2. **连接**：`weknora profile add weknora --host '<当前服务地址>' --use && weknora auth login`，创建并启用名为 `weknora` 的 profile 后用邮箱和密码登录。服务地址保留反向代理路径前缀，末尾无需 `/api/v1`；已有同名 profile 时请换一个名称；
-3. **验证**：运行 `weknora doctor` 和 `weknora kb list`，确认服务与凭证可用。
+从[业问仓库](https://github.com/90le/octo-weknora)构建当前源码。独立模块 `cli/` 使用 Go 1.26+，保留模块路径 `github.com/Tencent/WeKnora/cli`。已检出仓库时跳过前两行。
 
-页面右侧另给出常用命令（上传、检索、问答、列出智能体）和 MCP 客户端配置示例（`"args": ["--profile", "weknora", "mcp", "serve"]`）。
+```bash
+git clone https://github.com/90le/octo-weknora.git
+cd octo-weknora
+make -C cli build
+./cli/bin/octo version
+```
+
+构建产物位于 `cli/bin/`。主命令为 `octo`，当本机的即时通信产品已占用这个命令名时，使用 `octo-rag` 或二进制的明确路径，保留原程序。兼容入口 `weknora` 供已有脚本使用。Windows 可在 `cli/` 目录运行 `go build -o octo.exe .`，随后使用 `.\octo.exe`。
+
+### 连接已有工作区
+
+以下命令假设业问 CLI 已在 `PATH` 中。也可把 `octo` 换成 `./cli/bin/octo` 或 `octo-rag`。把示例地址换成实际入口，保留反向代理路径前缀，末尾无需加 `/api/v1`。已有同名 profile 时请换一个名称。
+
+```bash
+octo profile add prod --host https://kb.example.com --use
+octo auth login
+octo auth status
+octo kb list
+octo search chunks "差旅报销" --kb docs
+```
+
+把 `docs` 换成列表中可访问的知识库名称或 ID。遇到连接问题时运行 `octo doctor`。也可以在控制台「设置 → 发布集成 → CLI」查看当前部署的连接示例。
 
 <Screenshot
   src="/screenshots/integration-cli.png"
-  caption="设置 → 发布集成 → CLI：安装、连接与验证命令"
-  hint="展示设置中心左侧「发布集成」分组选中 CLI，右侧快速开始的三个步骤（安装 CLI / 连接当前服务 / 验证连接，连接命令中已填入当前服务地址），以及常用命令与 MCP 客户端配置示例。" />
+  caption="CLI 接入引导示意，命令以当前源码构建的版本为准"
+  hint="展示设置中心 CLI 的安装、连接和验证流程。" />
 
 ## 总体架构
 
 ```mermaid
 flowchart TB
     subgraph entry["入口 (cli/main.go → cli/cmd/root.go)"]
-        R["weknora 根命令<br/>全局 flag: --format / --jq / --profile / --log-level / -y"]
+        R["octo 根命令<br/>全局 flag: --format / --jq / --profile / --log-level / -y"]
     end
 
     subgraph groups["命令组 (cli/cmd/*)"]
@@ -42,7 +61,7 @@ flowchart TB
         O["output + format<br/>JSON envelope / NDJSON / jq"]
     end
 
-    SRV["WeKnora Server<br/>(REST API + SSE)"]
+    SRV["业问 Octo Server<br/>(REST API + SSE)"]
 
     R --> groups
     groups --> F
@@ -55,33 +74,20 @@ flowchart TB
 
 ---
 
-## 安装
-
-### 从源码构建（当前受支持的安装方式）
-
-目前受支持的安装方式是从源码构建，尚未提供预编译二进制或 `go install` 安装方式。
-
-```bash
-git clone https://github.com/Tencent/WeKnora.git
-cd WeKnora/cli
-go build -o weknora .
-sudo mv weknora /usr/local/bin/   # 或放到任意 $PATH 目录
-```
-
 ### 使用 cli/Makefile
 
 `cli/Makefile` 提供带版本元数据（通过 `-ldflags` 注入 `internal/build.Version/Commit/Date`）的构建目标：
 
 | target | 作用 |
 |---|---|
-| `make build` | 编译到 `./bin/weknora`，注入 `git describe` 版本、commit 短哈希与构建时间 |
+| `make build` | 在 `./bin/` 生成三个入口，注入 `git describe` 版本、commit 短哈希与构建时间 |
 | `make test` | `go test ./...` |
 | `make test-coverage` | 测试并输出覆盖率报告 |
 | `make lint` | `go vet ./...` |
 | `make tidy` | `go mod tidy` |
 | `make clean` | 删除 `./bin` 与 coverage.out |
 
-注意：Makefile 中**没有** `install` target，构建产物需自行移动到 `$PATH`。
+以上目标在 `cli/` 目录运行。在仓库根目录操作时，使用 `make -C cli <目标>`。
 
 ---
 
@@ -121,32 +127,34 @@ defaults:
 Profile 的解析链在 `cli/internal/cmdutil/factory.go`（`Factory.ActiveProfile`）中实现，优先级从高到低：
 
 1. 全局 `--profile <name>` flag（仅本次调用生效，不写盘）；
-2. 环境变量 `WEKNORA_PROFILE`；
-3. `config.yaml` 中的 `current_profile`（由 `weknora profile use` 持久化切换）。
+2. 环境变量 `OCTO_RAG_PROFILE`；
+3. `config.yaml` 中的 `current_profile`（由 `octo profile use` 持久化切换）。
 
 ### 无状态环境变量凭证（headless / CI / Agent 路径）
 
-`factory.go` 的 `buildClientFromEnv` 支持完全绕过 config.yaml 和钥匙串：
+在非交互环境中，用同一套变量提供 `OCTO_RAG_HOST` 及 `OCTO_RAG_API_KEY` 或 `OCTO_RAG_TOKEN`，无需保存到 profile。旧版同后缀的 `WEKNORA_*` 整组兼容。不要混用两种前缀的连接参数，也不要把即时通信工具的 `OCTO_TOKEN` 当作知识库令牌。
 
 | 环境变量 | 作用 |
 |---|---|
-| `WEKNORA_TOKEN` | Bearer JWT（优先于 `WEKNORA_API_KEY`） |
-| `WEKNORA_API_KEY` | API key |
-| `WEKNORA_HOST` | 服务器地址（未设置时回退到激活 profile 的 host） |
-| `WEKNORA_PROFILE` | 覆盖激活 profile |
-| `WEKNORA_KB_ID` | 显式指定知识库 id |
-| `WEKNORA_FORMAT` | 默认输出格式（text / json / ndjson） |
-| `WEKNORA_LOG_LEVEL` | SDK 日志级别（error / warn / info / debug） |
-| `WEKNORA_AGENT_HELP=1` | `--help` 时输出机器可读的 AgentHelp JSON（`cli/internal/cmdutil/agenthelp.go`） |
+| `OCTO_RAG_TOKEN` | Bearer JWT（优先于 `OCTO_RAG_API_KEY`） |
+| `OCTO_RAG_API_KEY` | API key |
+| `OCTO_RAG_HOST` | 业问服务地址，保留部署前缀 |
+| `OCTO_RAG_PROFILE` | 覆盖激活 profile |
+| `OCTO_RAG_KB_ID` | 显式指定知识库 id |
+| `OCTO_RAG_FORMAT` | 默认输出格式（text / json / ndjson） |
+| `OCTO_RAG_LOG_LEVEL` | SDK 日志级别（error / warn / info / debug） |
+| `OCTO_RAG_AGENT_HELP=1` | `--help` 时输出机器可读的 AgentHelp JSON（`cli/internal/cmdutil/agenthelp.go`） |
 
 ### 知识库（--kb）解析链
 
 需要知识库作用域的命令（chat、doc、chunk、search chunks/docs 等）通过 `Factory.ResolveKB` 按 4 级回退解析（`cli/internal/cmdutil/factory.go`）：
 
 1. `--kb` flag（UUID 直接透传；名称则经 `ListKnowledgeBases` 做名称 → id 查找，见 `cli/internal/cmdutil/kb.go`）；
-2. `WEKNORA_KB_ID` 环境变量；
-3. 项目链接文件 `.weknora/project.yaml`（由 `weknora link` 写入，从当前目录向上逐级查找，最多 64 层，见 `cli/internal/projectlink/projectlink.go`）；
+2. `OCTO_RAG_KB_ID` 环境变量；
+3. 项目链接文件 `.weknora/project.yaml`（由 `octo link` 写入，从当前目录向上逐级查找，最多 64 层，见 `cli/internal/projectlink/projectlink.go`）；
 4. 均未命中则报 `local.kb_id_required` 错误。
+
+如果当前连接与项目绑定的 profile 或主机不一致，请先核对服务地址，再显式指定正确的 `--profile` 或 `--kb`。
 
 JWT profile（同时持有 access + refresh token）会自动获得 401 透明刷新传输层（`AuthRetryTransport`）：首个 401 触发 `/api/v1/auth/refresh` 并重放原请求；API key profile 与环境变量凭证不做刷新。
 
@@ -158,12 +166,12 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 
 | Flag | 简写 | 说明 |
 |---|---|---|
-| `--format` | | 输出格式：`text` \| `json` \| `ndjson`。**默认 `json`**（与是否 TTY 无关，agent-first 设计；人类可显式 `--format text`）。环境变量 `WEKNORA_FORMAT` 可设默认，优先级：`--format` > `WEKNORA_FORMAT` > 默认 json |
+| `--format` | | 输出格式：`text` \| `json` \| `ndjson`。**默认 `json`**（与是否 TTY 无关，agent-first 设计；人类可显式 `--format text`）。环境变量 `OCTO_RAG_FORMAT` 可设默认，优先级：`--format` > `OCTO_RAG_FORMAT` > 默认 json |
 | `--jq` | `-q` | 用 jq 表达式过滤 JSON 输出（要求 `--format json|ndjson`；与显式 `--format text` 组合报错） |
 | `--profile` | | 本次调用覆盖激活 profile（不写盘） |
 | `--log-level` | | SDK 调试日志级别：error \| warn \| info \| debug |
-| `--yes` | `-y` | 跳过破坏性操作的确认提示 |
-| `--version` | | 打印版本（等价于 `weknora version`） |
+| `--yes` | `-y` | 仅在明确授权后传入，用于确认高风险写操作 |
+| `--version` | | 打印版本（等价于 `octo version`） |
 
 许多写命令还注册了 `--dry-run`（`cli/internal/cmdutil/dryrun.go`），覆盖 kb/doc/agent/model/profile/session/link/api/skills 等几乎全部 mutation 命令：不执行任何写操作，输出 `meta.dry_run=true` + `meta.plan`（将要执行的动作描述）。
 
@@ -183,21 +191,21 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 
 ```json
 {"ok": false, "error": {"type": "auth.unauthenticated", "message": "...", "exit_code": 3,
-  "hint": "...", "retry_argv": ["weknora","auth","login"], "retryable": false}}
+  "hint": "...", "retry_argv": ["octo","auth","login"], "retryable": false}}
 ```
 
-错误类型是分层字符串（`cli/internal/cmdutil/errors.go`）：`auth.*`、`resource.*`、`input.*`、`server.*`、`network.error`、`operation.*`、`local.*`、`internal.error`。`retry_argv` 是可直接 exec 的修复命令数组。
+错误类型是分层字符串（`cli/internal/cmdutil/errors.go`）：`auth.*`、`resource.*`、`input.*`、`server.*`、`network.error`、`operation.*`、`local.*`、`internal.error`。`retry_argv` 是建议的下一步，首个参数对应实际使用的 `octo`、`octo-rag` 或旧命令。退出码为 10 时须停下，由操作者核对目标和影响并明确确认，禁止自动重放。
 
 `--format ndjson` 用于流式命令（`chat` / `session ask` / `session resume`）：首行注入 CLI `init` 事件（含 session_id、kb_id、profile），之后逐行透传 SDK SSE 事件（`cli/internal/sse/`）。
 
-### 退出码矩阵（`cli/cmd/exitcodes.go`，可运行 `weknora exit-codes` 获取机器可读版本）
+### 退出码矩阵（`cli/cmd/exitcodes.go`，可运行 `octo exit-codes` 获取机器可读版本）
 
 | 退出码 | 含义 | 对应错误类型 | Agent 建议动作 |
 |---|---|---|---|
 | 0 | 成功 | — | 继续 |
 | 1 | 类型化本地错误 / 操作失败 / 未分类 | `local.*`, `operation.failed`, `operation.cancelled`, `server.session_create_failed`, `internal.error` | 读 stderr 后决定重试/放弃 |
-| 2 | flag / 参数解析错误（未知 flag、参数个数、缺必填 flag） | `input.invalid_argument`（与退出码 5 同类型，靠退出码区分） | 查 `weknora <cmd> --help` |
-| 3 | 认证 / 授权失败 | `auth.*` | 重新 `weknora auth login` 后重试 |
+| 2 | flag / 参数解析错误（未知 flag、参数个数、缺必填 flag） | `input.invalid_argument`（与退出码 5 同类型，靠退出码区分） | 查 `octo <cmd> --help` |
+| 3 | 认证 / 授权失败 | `auth.*` | 重新 `octo auth login` 后重试 |
 | 4 | 资源不存在 | `resource.not_found` | 核对资源 id |
 | 5 | 输入值非法（类型化校验，非解析错误） | `input.*`（除 confirmation_required） | 调整参数重试 |
 | 6 | 限流 | `server.rate_limited` | 退避后重试 |
@@ -210,8 +218,8 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 
 ### 机器自省
 
-- `weknora schema`（`cli/cmd/schema.go`）：无参数列出所有叶子命令 + 用途索引；`weknora schema kb create` 输出单个命令的完整契约（used_for、flags、examples、output、risk）；
-- `WEKNORA_AGENT_HELP=1 weknora <cmd> --help`：输出同源的 AgentHelp JSON；
+- `octo schema`（`cli/cmd/schema.go`）：无参数列出所有叶子命令 + 用途索引；`octo schema kb create` 输出单个命令的完整契约（used_for、flags、examples、output、risk）；
+- `OCTO_RAG_AGENT_HELP=1 octo <cmd> --help`：输出同源的 AgentHelp JSON；
 - 未知子命令输出类型化 `input.unknown_subcommand` envelope，含 `suggestions`（did-you-mean）与可用子命令列表。
 
 ---
@@ -232,8 +240,8 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 `add` 的关键 flag：`--host`（必填，服务器 URL）、`--user`（可选展示用邮箱）、`--use`（添加后立即切换）。
 
 ```bash
-weknora profile add prod --host=https://kb.example.com --use
-weknora profile list --format json
+octo profile add prod --host=https://kb.example.com --use
+octo profile list --format json
 ```
 
 ### auth — 凭证管理（`cli/cmd/auth/`）
@@ -248,9 +256,9 @@ weknora profile list --format json
 | token | `token` | 把激活 profile 的原始凭证打印到 stdout（shell 脚本用） |
 
 ```bash
-weknora auth login                                    # 交互式（TTY）
-echo "$WEKNORA_API_KEY" | weknora auth login --with-token   # 非交互 / agent
-weknora auth status --format json
+octo auth login                                    # 交互式（TTY）
+echo "$OCTO_RAG_API_KEY" | octo auth login --with-token   # 非交互 / agent
+octo auth status --format json
 ```
 
 注意：`auth login` 不接受 `--host`，必须先 `profile add ... --use` 创建激活 profile。
@@ -262,7 +270,7 @@ weknora auth status --format json
 | view | `view` | 只读展示解析后的配置及**每个值的来源**（active_profile / profile_source / auth_source / host / kb_id / kb_source / log_level / format_default / config_file / secrets / project_link 等），全程不发网络请求 |
 
 ```bash
-weknora config view --format json --jq '.data.kb_source'
+octo config view --format json --jq '.data.kb_source'
 ```
 
 ### link / unlink — 目录绑定知识库（`cli/cmd/link/`）
@@ -275,8 +283,8 @@ weknora config view --format json --jq '.data.kb_source'
 | unlink | `unlink` | 删除当前目录的 KB 绑定 |
 
 ```bash
-weknora link engineering            # 名称自动解析为 id
-weknora link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
+octo link engineering            # 名称自动解析为 id
+octo link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
 ```
 
 ### kb — 知识库管理（`cli/cmd/kb/`）
@@ -295,8 +303,8 @@ weknora link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
 | config set | `set <kb-id>` | 绑定模型：`--chat-model` 与 `--embedding-model` 均必填（id 或名称）；高风险写，exit-10 保护 |
 
 ```bash
-weknora kb create docs --embedding-model text-embedding-3 --chat-model gpt-4o
-weknora kb config set <kb-id> --chat-model <id> --embedding-model <id> -y
+octo kb create docs --embedding-model text-embedding-3 --chat-model gpt-4o
+octo kb config set "$KB_ID" --chat-model "$CHAT_MODEL" --embedding-model "$EMBEDDING_MODEL" --dry-run
 ```
 
 ### doc — 文档管理（`cli/cmd/doc/`）
@@ -315,8 +323,8 @@ weknora kb config set <kb-id> --chat-model <id> --embedding-model <id> -y
 | wait | `wait <doc-id> [<doc-id>...]` | 轮询等待解析完成；`--timeout`（默认 10m，超时退出码 124）、`--interval`（默认 2s，指数退避封顶 15s） |
 
 ```bash
-weknora doc upload ./design.pdf --kb docs
-weknora doc wait <doc-id> --timeout 5m && weknora search chunks "RRF" --kb docs
+octo doc upload ./design.pdf --kb docs
+octo doc wait <doc-id> --timeout 5m && octo search chunks "RRF" --kb docs
 ```
 
 ### chunk — 分块调试（`cli/cmd/chunk/`）
@@ -337,7 +345,7 @@ weknora doc wait <doc-id> --timeout 5m && weknora search chunks "RRF" --kb docs
 | sessions | `sessions "<query>"` | 按标题/描述找会话（客户端子串匹配）：`--limit`、`--page-size`、`--all-pages` |
 
 ```bash
-weknora search chunks "rate limiting design" --kb docs --limit 5 --format json --jq '.data[].content'
+octo search chunks "rate limiting design" --kb docs --limit 5 --format json --jq '.data[].content'
 ```
 
 ### chat — 流式 RAG 问答（`cli/cmd/chat/chat.go`）
@@ -351,8 +359,8 @@ weknora search chunks "rate limiting design" --kb docs --limit 5 --format json -
 flag：`--kb`、`--session`（续接已有会话）、`--reference`（带引用索引）、`--verbose`（带 reasoning / 工具 / 生命周期事件）。
 
 ```bash
-weknora chat "What is RRF?" --kb a32a63ff-fb36-4874-bcaa-30f48570a694
-weknora chat "继续" --session sess_abc --format ndjson
+octo chat "What is RRF?" --kb a32a63ff-fb36-4874-bcaa-30f48570a694
+octo chat "继续" --session sess_abc --format ndjson
 ```
 
 ### session — 会话管理（`cli/cmd/session/`）
@@ -368,8 +376,8 @@ weknora chat "继续" --session sess_abc --format ndjson
 | tool-approval resolve | `resolve <pending-id>` | 批准/拒绝 Agent 运行中挂起的工具调用：`--reject`、`--reason`、`--modified-args`（JSON，仅批准时）；高风险写 |
 
 ```bash
-weknora session ask "总结这个 KB" --agent agt_123 --format ndjson
-weknora session tool-approval resolve <pending-id> --reject --reason "不允许写操作" -y
+octo session ask "总结这个 KB" --agent agt_123 --format ndjson
+octo session tool-approval resolve "$PENDING_ID" --reject --reason "不允许写操作" --dry-run
 ```
 
 ### message — 会话内消息（`cli/cmd/message/`）
@@ -393,8 +401,8 @@ weknora session tool-approval resolve <pending-id> --reject --reason "不允许�
 | check | `check <agent-id>` | 端到端校验（状态 + kb_scope 可达性） |
 
 ```bash
-weknora agent create researcher --model gpt-4o --attach-kb <kb-id> --system-prompt-file ./prompt.md
-weknora agent update agt_123 --add-kb <kb-id2> --temperature 0.3
+octo agent create researcher --model gpt-4o --attach-kb <kb-id> --system-prompt-file ./prompt.md
+octo agent update agt_123 --add-kb <kb-id2> --temperature 0.3
 ```
 
 ### model — 模型管理（`cli/cmd/model/`）
@@ -408,8 +416,8 @@ weknora agent update agt_123 --add-kb <kb-id2> --temperature 0.3
 | delete | `delete <model-id>` | 删除（exit-10 保护） |
 
 ```bash
-weknora model create bge-m3 --type Embedding --source local --base-url http://localhost:11434 --dimension 1024
-echo "$OPENAI_KEY" | weknora model create gpt-4o --type chat --source remote --provider openai --api-key-stdin
+octo model create bge-m3 --type Embedding --source local --base-url http://localhost:11434 --dimension 1024
+echo "$OPENAI_KEY" | octo model create gpt-4o --type chat --source remote --provider openai --api-key-stdin
 ```
 
 ### api — 原始 HTTP 逃生舱（`cli/cmd/api/api.go`）
@@ -427,9 +435,9 @@ echo "$OPENAI_KEY" | weknora model create gpt-4o --type chat --source remote --p
 `-X DELETE` 受 exit-10 destructive 确认保护；`PUT/PATCH` 受写确认保护；`POST` 与 typed create 一致不设门槛。支持 `--dry-run`（仅限非 GET）。
 
 ```bash
-weknora api /api/v1/knowledge-bases                              # GET
-weknora api /api/v1/knowledge-bases -d '{"name":"foo"}'          # POST（自动）
-weknora api /api/v1/knowledge-bases/<id> -X DELETE -y
+octo api /api/v1/knowledge-bases                              # GET
+octo api /api/v1/knowledge-bases -d '{"name":"foo"}'          # POST（自动）
+octo api "/api/v1/knowledge-bases/$KB_ID" -X DELETE --dry-run
 ```
 
 ### mcp — Model Context Protocol 服务器（`cli/cmd/mcp/`）
@@ -445,7 +453,7 @@ MCP 客户端注册示例（写入客户端的 `mcpServers` 配置）：
 ```json
 {
   "mcpServers": {
-    "weknora": { "command": "weknora", "args": ["mcp", "serve"] }
+    "octo": { "command": "octo", "args": ["mcp", "serve"] }
   }
 }
 ```
@@ -458,9 +466,12 @@ MCP 客户端注册示例（写入客户端的 `mcpServers` 配置）：
 | install | `install` | 把内嵌 skills 写入 Agent 的 skills 目录：`--dir`（默认 `~/.claude/skills`，支持 `~` 展开）、`--force`（覆盖已存在文件，否则跳过）；支持 `--dry-run` |
 
 ```bash
-weknora skills install --dry-run --format json
-weknora skills install --dir ~/.claude/skills --force
+octo skills list
+octo skills install --dry-run --format json
+octo skills install --dir ~/.claude/skills
 ```
+
+通过主入口安装的技能包括 `octo-shared` 和 `octo-rag-search`。已有工作流依赖旧技能名时，可使用兼容入口 `weknora skills install`。先查看预演结果，避免重复安装两套同用途的技能。
 
 ### doctor — 自检（`cli/cmd/doctor/doctor.go`）
 
@@ -469,7 +480,7 @@ weknora skills install --dir ~/.claude/skills --force
 flag：`--no-cache`（绕过 `$XDG_CACHE_HOME/weknora/server-info.yaml` 缓存强制重探测）、`--offline`（跳过网络检查，仅验本地钥匙串/文件存储）。
 
 ```bash
-weknora doctor --format json --jq '.data.summary.all_passed'
+octo doctor --format json --jq '.data.summary.all_passed'
 ```
 
 ### 根级辅助命令（`cli/cmd/root.go`、`schema.go`、`exitcodes.go`）
@@ -497,11 +508,11 @@ weknora doctor --format json --jq '.data.summary.all_passed'
 
 ```bash
 cd cli
-WEKNORA_E2E_HOST=https://kb.example.com WEKNORA_E2E_TOKEN=eyJ... \
-  go test -tags=acceptance_e2e -v ./acceptance/e2e/...
+# 通过隔离测试环境注入 WEKNORA_E2E_HOST 和 WEKNORA_E2E_TOKEN
+go test -tags=acceptance_e2e -v ./acceptance/e2e/...
 ```
 
-`TestRAGFullLoop` 编译真实 CLI 二进制，通过 `WEKNORA_HOST`/`WEKNORA_TOKEN` 环境变量凭证路径（验证了无钥匙串的 headless 认证链路）驱动完整 RAG 闭环：**kb create（带模型绑定）→ doc upload → doc wait（等待索引）→ search → chat**，每一步解析上一步的 JSON envelope 提取 id，同时校验功能行为与 wire 契约稳定性；临时 KB 通过 `t.Cleanup` 保证测试失败也会清理。
+`TestRAGFullLoop` 编译真实 CLI 二进制，通过环境变量凭证路径（验证了无钥匙串的 headless 认证链路）驱动完整 RAG 闭环：**kb create（带模型绑定）→ doc upload → doc wait（等待索引）→ search → chat**，每一步解析上一步的 JSON envelope 提取 id，同时校验功能行为与 wire 契约稳定性；临时 KB 通过 `t.Cleanup` 保证测试失败也会清理。
 
 此外 `cli/cmd/` 下还有横切的树级测试（非 acceptance 目录，但同样约束整树行为）：`required_positional_coverage_test.go`、`dryrun_coverage_test.go`、`agenthelp_coverage_test.go`、`root_unknown_subcommand_test.go` 等，确保每个叶子命令的位置参数校验、`--dry-run` 支持、AgentHelp 元数据与未知子命令处理全覆盖。
 
@@ -511,20 +522,20 @@ WEKNORA_E2E_HOST=https://kb.example.com WEKNORA_E2E_TOKEN=eyJ... \
 
 ```bash
 # 1. 注册服务器为 profile 并激活
-weknora profile add prod --host https://kb.example.com --use
+octo profile add prod --host https://kb.example.com --use
 
 # 2. 认证（交互式；agent 场景用 --with-token）
-weknora auth login
+octo auth login
 
 # 3. 自检
-weknora doctor
+octo doctor
 
 # 4. 建库、绑定模型、传文档、等索引
-weknora kb create docs --embedding-model <emb> --chat-model <llm>
-weknora doc upload ./design.pdf --kb docs
-weknora doc wait <doc-id>
+octo kb create docs --embedding-model <emb> --chat-model <llm>
+octo doc upload ./design.pdf --kb docs
+octo doc wait <doc-id>
 
 # 5. 检索与问答
-weknora search chunks "rate limiting" --kb docs
-weknora chat "总结这篇设计文档" --kb docs
+octo search chunks "rate limiting" --kb docs
+octo chat "总结这篇设计文档" --kb docs
 ```

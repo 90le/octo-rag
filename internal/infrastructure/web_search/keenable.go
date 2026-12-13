@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -18,7 +19,7 @@ const (
 	// Not configurable by tenants — prevents SSRF.
 	defaultKeenableBaseURL = "https://api.keenable.ai"
 	// keenableTitle is the attribution tag Keenable segments integration traffic by.
-	keenableTitle = "WeKnora"
+	keenableTitle = brand.Name
 	// defaultKeenableResults matches the fallback other providers use when the
 	// caller does not specify a positive maxResults.
 	defaultKeenableResults = 5

@@ -189,7 +189,7 @@ type CustomAgentConfig struct {
 	// follows ModelID so ordinary Q&A and deep tasks share the agent's default model.
 	DeepTaskModelID string `yaml:"deep_task_model_id" json:"deep_task_model_id,omitempty"`
 	// ReRank model ID for retrieval
-	RerankModelID string `yaml:"rerank_model_id" json:"rerank_model_id"`
+	RerankModelID string `yaml:"rerank_model_id" json:"rerank_model_id" extensions:"x-agent"`
 	// Temperature for LLM (0-1)
 	Temperature float64 `yaml:"temperature" json:"temperature"`
 	// Maximum completion tokens. Quick-answer uses this for the RAG answer.
@@ -224,7 +224,7 @@ type CustomAgentConfig struct {
 	MCPAuthWaitTimeout int `yaml:"mcp_auth_wait_timeout,omitempty" json:"mcp_auth_wait_timeout,omitempty"`
 	// AccessLevel is the highest access level a run of this agent gets: how
 	// far it may change data (MCP tools, Wiki writes) without asking. Empty
-	// means auto_write. The WeKnora assistant uses the workspace's assistant
+	// means auto_write. The Octo assistant uses the workspace's assistant
 	// ceiling instead.
 	AccessLevel AssistantAccessLevel `yaml:"access_level,omitempty" json:"access_level,omitempty"`
 

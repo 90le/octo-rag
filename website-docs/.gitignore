@@ -11,3 +11,4 @@ releases/
 *.tsbuildinfo
 .shots/
 .DS_Store
+homepage/public/docs/brand/

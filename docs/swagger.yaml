@@ -1291,7 +1291,7 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType'
         description: |-
-          Type is the WeKnora model type this entry describes. Chat models with
+          Type is the Octo model type this entry describes. Chat models with
           image input are still KnowledgeQA; the UI derives VLM eligibility from
           Input. Embedding / Rerank / ASR entries exist for the model picker.
     type: object
@@ -2749,6 +2749,96 @@ definitions:
         type: integer
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride:
+    properties:
+      child_chunk_size:
+        description: |-
+          ChildChunkSize is the size of child chunks used for embedding (default: 384).
+          Only used when EnableParentChild is true.
+        maximum: 10000
+        minimum: 1
+        type: integer
+        x-agent: true
+      chunk_overlap:
+        description: Chunk overlap in characters.
+        maximum: 5000
+        minimum: 0
+        type: integer
+        x-agent: true
+      chunk_size:
+        description: Chunk size in characters. Empty on create uses the server default.
+        maximum: 10000
+        minimum: 100
+        type: integer
+        x-agent: true
+      enable_parent_child:
+        description: |-
+          EnableParentChild splits into large parent chunks and small child chunks.
+          Search matches a child and returns its parent.
+        type: boolean
+        x-agent: true
+      languages:
+        description: Languages hints the splitter, for example de or zh. Empty detects
+          the language from the document.
+        items:
+          type: string
+        type: array
+        x-agent: true
+        x-agent-maximum: "20"
+      parent_chunk_size:
+        description: |-
+          ParentChunkSize is the size of parent chunks (default: 4096).
+          Only used when EnableParentChild is true.
+        maximum: 20000
+        minimum: 1
+        type: integer
+        x-agent: true
+      parser_engine_rules:
+        description: |-
+          ParserEngineRules configures which parser engine to use for each file type.
+          When empty, DefaultParserEngine is used (builtin/simple routing, except
+          types that only a specific engine can parse: ppt/pptx/dps fall back to
+          markitdown). A linked anydoc binding supplies defaults for formats that
+          have no other parser; other routes remain unchanged.
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ParserEngineRule'
+        type: array
+        x-agent: true
+        x-agent-response: true
+      separators:
+        description: Separators, in the order they are tried.
+        items:
+          type: string
+        type: array
+        x-agent: true
+        x-agent-maximum: "20"
+      strategy:
+        description: |-
+          Strategy selects how documents are split: auto, heading, heuristic,
+          recursive or legacy. Empty keeps the server default.
+        enum:
+        - auto
+        - heading
+        - heuristic
+        - recursive
+        - legacy
+        type: string
+        x-agent: true
+      table_metadata_instructions:
+        description: TableMetadataInstructions is extra guidance for CSV and Excel
+          summaries. The output format stays fixed.
+        type: string
+        x-agent: true
+        x-agent-detail: true
+        x-agent-max-bytes: "4000"
+      token_limit:
+        description: TokenLimit inherits the knowledge base budget when nil and disables
+          it when zero.
+        maximum: 100000
+        minimum: 0
+        type: integer
+        x-agent: true
+    type: object
   github_com_Tencent_WeKnora_internal_types.CollaborationConfig:
     properties:
       max_concurrency:
@@ -3028,7 +3118,7 @@ definitions:
         description: |-
           AccessLevel is the highest access level a run of this agent gets: how
           far it may change data (MCP tools, Wiki writes) without asking. Empty
-          means auto_write. The WeKnora assistant uses the workspace's assistant
+          means auto_write. The Octo assistant uses the workspace's assistant
           ceiling instead.
       agent_mode:
         description: |-
@@ -3273,6 +3363,7 @@ definitions:
       rerank_model_id:
         description: ReRank model ID for retrieval
         type: string
+        x-agent: true
       rerank_threshold:
         description: Rerank threshold
         type: number
@@ -3595,7 +3686,7 @@ definitions:
         type: string
       tls_cert_path:
         description: |-
-          TLSCertPath is a directory on the WeKnora host containing ca.pem,
+          TLSCertPath is a directory on the Octo host containing ca.pem,
           cert.pem and key.pem. Required when Host is a TCP endpoint.
         type: string
     type: object
@@ -3631,7 +3722,7 @@ definitions:
           "<port>-<sandboxID>.<sandbox_domain>" through public DNS and TLS, so it
           needs no value here. Self-hosted E2B-compatible control planes usually
           serve every sandbox from one gateway address and expect the sandbox
-          authority in the Host header; setting this makes WeKnora dial the
+          authority in the Host header; setting this makes Octo dial the
           gateway directly instead of requiring wildcard DNS and a certificate
           for the sandbox domain. An "http://" gateway also downgrades the
           data-plane scheme, which the E2B SDK otherwise pins to https.
@@ -5618,7 +5709,7 @@ definitions:
       asr_config:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
       chunking_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfig'
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride'
       enable_multimodel:
         type: boolean
       extract_config:
@@ -6526,7 +6617,7 @@ definitions:
         description: SHA-256 of the persisted bytes
         type: string
       created_at:
-        description: When WeKnora persisted the blob
+        description: When Octo persisted the blob
         type: string
       deleted_at:
         description: |-
@@ -8388,7 +8479,7 @@ definitions:
       host_workspace_dir:
         description: |-
           HostWorkspaceDir is the user-selected project directory this session
-          operates in, for the WeKnora Lite host sandbox only. Empty means the session
+          operates in, for the Octo Lite host sandbox only. Empty means the session
           gets an auto-allocated workspace instead.
 
           Written once at creation and never updated: re-pointing a live session
@@ -8475,7 +8566,7 @@ definitions:
         x-agent-response: true
       user_id:
         description: |-
-          UserID is the owner scope for this session. WeKnora user UUIDs, API
+          UserID is the owner scope for this session. Octo user UUIDs, API
           external-user principals, and embed visitor principals all use this column.
         type: string
       web_sandbox_allowed:
@@ -8571,7 +8662,7 @@ definitions:
       host_workspace_dir:
         description: |-
           HostWorkspaceDir is the user-selected project directory this session
-          operates in, for the WeKnora Lite host sandbox only. Empty means the session
+          operates in, for the Octo Lite host sandbox only. Empty means the session
           gets an auto-allocated workspace instead.
 
           Written once at creation and never updated: re-pointing a live session
@@ -8663,7 +8754,7 @@ definitions:
         x-agent-response: true
       user_id:
         description: |-
-          UserID is the owner scope for this session. WeKnora user UUIDs, API
+          UserID is the owner scope for this session. Octo user UUIDs, API
           external-user principals, and embed visitor principals all use this column.
         type: string
       web_sandbox_allowed:
@@ -9249,7 +9340,7 @@ definitions:
       assistant_config:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AssistantConfig'
-        description: 'Assistant config: display name and access ceiling of the WeKnora
+        description: 'Assistant config: display name and access ceiling of the Octo
           assistant'
       business:
         description: Business
@@ -9541,7 +9632,7 @@ definitions:
       terminal_idle_disconnect_sec:
         description: |-
           TerminalIdleDisconnectSec is how long an interactive terminal or
-          desktop may go without user activity before WeKnora closes the
+          desktop may go without user activity before Octo closes the
           connection so the sandbox can pause on its provider TTL. Terminal
           counts keystrokes and PTY output; desktop counts mouse and keyboard.
           0 uses the built-in default (15 minutes). Not an identity field.
@@ -10070,7 +10161,7 @@ definitions:
     properties:
       fetch:
         description: Fetch is the provider type whose API reads pages, or "local"
-          for WeKnora's own reader.
+          for Octo's own reader.
         type: string
       search:
         description: Search is the provider type whose API runs searches.
@@ -11902,8 +11993,10 @@ definitions:
         x-agent: true
       docreader_commit_id:
         type: string
+        x-agent: true
       docreader_version:
         type: string
+        x-agent: true
       edition:
         type: string
         x-agent: true
@@ -12110,15 +12203,27 @@ definitions:
   internal_handler.KBModelConfigRequest:
     properties:
       asr_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
+        properties:
+          enabled:
+            type: boolean
+          language:
+            type: string
+          model_id:
+            type: string
+        type: object
       documentSplitting:
-        description: 文档分块配置
+        description: |-
+          Omitted fields and null inherit the existing value. Zero, false and
+          empty arrays let a client explicitly clear a setting.
         properties:
           childChunkSize:
+            minimum: 0
             type: integer
           chunkOverlap:
+            minimum: 0
             type: integer
           chunkSize:
+            minimum: 0
             type: integer
           enableParentChild:
             type: boolean
@@ -12127,6 +12232,7 @@ definitions:
               type: string
             type: array
           parentChunkSize:
+            minimum: 0
             type: integer
           parserEngineRules:
             items:
@@ -12137,12 +12243,6 @@ definitions:
               type: string
             type: array
           strategy:
-            description: |-
-              Strategy / TokenLimit / Languages use pointer types so the
-              handler can distinguish "field absent in payload" (no change)
-              from "field present with empty/zero value" (clear / disable).
-              Without that distinction, users could set strategy="auto" once
-              but never reset it back to legacy / unset.
             type: string
           tableMetadataInstructions:
             type: string
@@ -12192,6 +12292,7 @@ definitions:
           modelId:
             type: string
           questionCount:
+            minimum: 0
             type: integer
         type: object
       storageBackendId:
@@ -12200,7 +12301,19 @@ definitions:
         description: 存储引擎选择（"local" | "minio" | "cos"），影响文档上传与文档内图片存储，参数从全局设置读取
         type: string
       vlm_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.VLMConfig'
+        description: |-
+          This settings endpoint can bind a workspace model by ID. Legacy connection
+          fields are read from storage only, never copied from an update request.
+        properties:
+          custom_instructions:
+            type: string
+          description_language:
+            type: string
+          enabled:
+            type: boolean
+          model_id:
+            type: string
+        type: object
     required:
     - llmModelId
     type: object
@@ -13110,6 +13223,10 @@ definitions:
         x-agent: true
       name:
         description: Agent name
+        type: string
+        x-agent: true
+      rerank_model_id:
+        description: Rerank model for knowledge retrieval; empty clears the selection
         type: string
         x-agent: true
       selected_skills:
@@ -14499,7 +14616,7 @@ definitions:
     properties:
       sandbox_config_ids:
         description: 'Sandbox config ids to install onto: an agent''s sandbox_config_id,
-          or host on WeKnora Lite'
+          or host on Octo Lite'
         items:
           type: string
         type: array
@@ -15021,7 +15138,7 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AssistantAccessLevel'
         description: |-
-          AssistantAccess is the WeKnora assistant access level: read_only,
+          AssistantAccess is the Octo assistant access level: read_only,
           confirm or auto_write. The workspace ceiling caps it; other agents
           ignore it.
       attachment_ids:
@@ -15076,8 +15193,7 @@ definitions:
       page_context:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.PageContext'
-        description: PageContext is the WeKnora page the user has open (agent mode
-          only).
+        description: PageContext is the Octo page the user has open (agent mode only).
       query:
         description: Query text; may be empty only when an image or file is attached
         type: string
@@ -15349,11 +15465,11 @@ definitions:
     type: object
 info:
   contact:
-    name: WeKnora Github
-    url: https://github.com/Tencent/WeKnora
-  description: WeKnora 知识库管理系统 API 文档
+    name: Octo GitHub
+    url: https://github.com/90le/octo-weknora
+  description: 业问 Octo 知识库管理系统 API 文档
   termsOfService: http://swagger.io/terms/
-  title: WeKnora API
+  title: Octo API
   version: "1.0"
 paths:
   /admin/memory/subjects:
@@ -15928,7 +16044,8 @@ paths:
         risk: write
       x-agent-hint: Creates a smart-reasoning agent with default settings, owned by
         the user. It can call MCP services and skills. Configure it afterwards with
-        agent.update.
+        agent.update, including model_id and, for knowledge search, rerank_model_id.
+        Creating an agent does not mean its model configuration is complete.
   /agents/{id}:
     delete:
       consumes:
@@ -16072,12 +16189,16 @@ paths:
         agent_mode is quick-answer or smart-reasoning; MCP services and skills only
         run in smart-reasoning, and switching to it turns multi-turn on. system_prompt
         replaces the whole prompt, so start from the full prompt agent.get returns.
-        Take model_id from model.list (a KnowledgeQA model), knowledge base ids from
-        knowledge_base.list and MCP service ids from mcp_service.list. Take web_search_provider_id
-        from web_search_provider.list; an empty value follows the workspace default,
-        and selecting a provider does not change web_search_enabled. Take skill names
-        exactly from skill.list with the agent's sandbox_config_id. knowledge_base_ids,
-        mcp_service_ids or selected_skills alone also switch that scope to selected.
+        Take model_id from model.list (a KnowledgeQA model) and rerank_model_id from
+        a Rerank model in that list. Empty rerank_model_id clears the selection; omitting
+        it preserves the saved value. Check available defaults when no model is selected.
+        For knowledge search, report any unresolved chat or rerank model explicitly.
+        Take knowledge base ids from knowledge_base.list and MCP service ids from
+        mcp_service.list. Take web_search_provider_id from web_search_provider.list;
+        an empty value follows the workspace default, and selecting a provider does
+        not change web_search_enabled. Take skill names exactly from skill.list with
+        the agent's sandbox_config_id. knowledge_base_ids, mcp_service_ids or selected_skills
+        alone also switch that scope to selected.
     put:
       consumes:
       - application/json
@@ -17966,6 +18087,91 @@ paths:
       summary: Update a data source
       tags:
       - DataSource
+  /datasource/{id}/credentials:
+    put:
+      consumes:
+      - application/json
+      description: 整体写入 credentials 映射，必须非空
+      parameters:
+      - description: 数据源 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: '{credentials: {字段: 值}}（必须非空）'
+        in: body
+        name: request
+        required: true
+        schema:
+          additionalProperties: true
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 写入后的凭据状态
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.CredentialsResponse'
+              type: object
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 数据源不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 设置数据源凭据
+      tags:
+      - 数据源
+  /datasource/{id}/credentials/{field}:
+    delete:
+      description: 清除整个凭据映射。当前仅支持 field=credentials
+      parameters:
+      - description: 数据源 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 字段名（credentials）
+        in: path
+        name: field
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: 字段名非法
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 数据源不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 清除数据源凭据
+      tags:
+      - 数据源
   /datasource/{id}/delete:
     post:
       consumes:
@@ -23646,6 +23852,28 @@ paths:
       summary: 获取 MCP 端点工具目录
       tags:
       - MCP端点
+  /mcp-oauth/callback:
+    get:
+      description: 接收授权服务器回调并完成 code 交换，随后重定向回前端
+      parameters:
+      - description: 授权码
+        in: query
+        name: code
+        type: string
+      - description: 状态参数
+        in: query
+        name: state
+        type: string
+      - description: 授权错误码
+        in: query
+        name: error
+        type: string
+      responses:
+        "302":
+          description: Found
+      summary: MCP OAuth 回调
+      tags:
+      - MCP服务
   /mcp-services:
     get:
       consumes:
@@ -24347,28 +24575,6 @@ paths:
         is needed; to synchronize it use mcp_service.refresh_metadata. Use it to check
         that a service can do what an agent needs before binding it. An error means
         the service is unreachable; mcp_service.test says why.
-  /mcp-services/oauth/callback:
-    get:
-      description: 接收授权服务器回调并完成 code 交换，随后重定向回前端
-      parameters:
-      - description: 授权码
-        in: query
-        name: code
-        type: string
-      - description: 状态参数
-        in: query
-        name: state
-        type: string
-      - description: 授权错误码
-        in: query
-        name: error
-        type: string
-      responses:
-        "302":
-          description: Found
-      summary: MCP OAuth 回调
-      tags:
-      - MCP服务
   /me/credential-vault:
     get:
       description: 只返回元数据（站点、域名、账号别名），不返回密码。available 表示服务端是否可以保存账号别名。
@@ -25612,10 +25818,93 @@ paths:
         local models are reused without downloading again; copying an unfinished or
         failed local model starts a background download, so read the returned model_id
         with model.get until its status is active or download_failed.
-  /models/catalog/resolve:
-    get:
+  /models/{id}/credentials:
+    put:
       consumes:
       - application/json
+      description: 省略的字段保留原值。修改内置模型凭据需要系统管理员权限
+      parameters:
+      - description: 模型 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: '{api_key?, app_secret?: string}'
+        in: body
+        name: request
+        required: true
+        schema:
+          additionalProperties: true
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 写入后的凭据状态
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.CredentialsResponse'
+              type: object
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 模型不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 设置模型凭据
+      tags:
+      - 模型管理
+  /models/{id}/credentials/{field}:
+    delete:
+      description: 删除指定字段的存储凭据。删除已为空的字段是幂等的
+      parameters:
+      - description: 模型 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 字段名（api_key | app_secret）
+        in: path
+        name: field
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: 字段名非法
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 模型不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 移除模型的单个凭据字段
+      tags:
+      - 模型管理
+  /models/catalog/resolve:
+    get:
       description: 根据厂商、模型名、Base URL 与 extra_config 返回目录解析结果（协议、思考等级、上下文等），供模型编辑器实时展示
       parameters:
       - description: 厂商标识
@@ -25641,12 +25930,45 @@ paths:
         "200":
           description: 解析结果
           schema:
-            additionalProperties: true
-            type: object
+            $ref: '#/definitions/internal_handler.DataResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 解析模型的有效接入配置
+      tags:
+      - 模型管理
+    post:
+      consumes:
+      - application/json
+      description: 从 JSON 请求体读取参数，支持通过 spec 预览未保存的模型配置
+      parameters:
+      - description: '{provider, model?, base_url?, model_type?, spec?: {api?, reasoning?,
+          input?, context_window?, max_output_tokens?, thinking_levels?, compat?}}'
+        in: body
+        name: request
+        required: true
+        schema:
+          additionalProperties: true
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 解析结果
+          schema:
+            $ref: '#/definitions/internal_handler.DataResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 解析模型的有效接入配置（JSON 请求体）
       tags:
       - 模型管理
   /models/providers:
@@ -26759,7 +27081,7 @@ paths:
       description: List the agent skills installed onto one sandbox config's image.
       parameters:
       - description: 'Sandbox config ID: the agent''s sandbox_config_id, or host on
-          WeKnora Lite'
+          Octo Lite'
         in: path
         name: id
         required: true
@@ -26822,7 +27144,7 @@ paths:
         via the install-events stream.
       parameters:
       - description: 'Sandbox config ID: the agent''s sandbox_config_id, or host on
-          WeKnora Lite'
+          Octo Lite'
         in: path
         name: id
         required: true
@@ -27773,6 +28095,41 @@ paths:
       summary: 分叉会话
       tags:
       - 会话
+  /sessions/{session_id}/generate_title:
+    post:
+      consumes:
+      - application/json
+      description: 根据消息内容自动生成会话标题
+      parameters:
+      - description: 会话ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      - description: 生成请求
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler_session.GenerateTitleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 生成的标题
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 生成会话标题
+      tags:
+      - 会话
   /sessions/{session_id}/messages/{message_id}/artifacts:
     get:
       responses: {}
@@ -28115,41 +28472,6 @@ paths:
       summary: 上报推荐问题事件
       tags:
       - 会话
-  /sessions/{session_id}/title:
-    post:
-      consumes:
-      - application/json
-      description: 根据消息内容自动生成会话标题
-      parameters:
-      - description: 会话ID
-        in: path
-        name: session_id
-        required: true
-        type: string
-      - description: 生成请求
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler_session.GenerateTitleRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 生成的标题
-          schema:
-            additionalProperties: true
-            type: object
-        "400":
-          description: 请求参数错误
-          schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
-      security:
-      - Bearer: []
-      - ApiKeyAuth: []
-      summary: 生成会话标题
-      tags:
-      - 会话
   /sessions/batch:
     delete:
       consumes:
@@ -28356,7 +28678,7 @@ paths:
         id: skill.list
         risk: read
       x-agent-hint: Lists usable skills, chosen by name. Pass sandbox_config_id from
-        agent.get; when the agent has none, pass host (WeKnora Lite runs skills locally).
+        agent.get; when the agent has none, pass host (Octo Lite runs skills locally).
         An empty list means there are no usable skills there; if the agent has no
         sandbox, tell the user to choose one in the agent editor.
   /skills/catalog:
@@ -29938,10 +30260,12 @@ paths:
         id: system.get_info
         risk: read
       x-agent-hint: Reads the backend version, edition, build, runtime, database migration
-        status and configured engines. Empty or unknown means unavailable information.
-        Engine configuration does not prove connectivity. Raw migration errors are
-        omitted. Frontend build/version is separate and is not reported by this API;
-        do not infer frontend/backend version agreement or available upgrades.
+        status and configured engines. DocReader version and commit are omitted if
+        unavailable or GetInfo is unsupported. Empty or unknown means unavailable
+        information. Engine configuration does not prove connectivity. Raw migration
+        errors are omitted. Frontend build/version is separate and is not reported
+        by this API. Do not infer frontend/backend version agreement or available
+        upgrades.
   /system/parser-engines:
     get:
       produces:
@@ -31463,6 +31787,91 @@ paths:
       summary: 更新网络搜索 Provider
       tags:
       - 网络搜索
+  /web-search-providers/{id}/credentials:
+    put:
+      consumes:
+      - application/json
+      description: 写入 api_key。省略时返回当前配置状态
+      parameters:
+      - description: 服务商 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: '{api_key?: string}'
+        in: body
+        name: request
+        required: true
+        schema:
+          additionalProperties: true
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 写入后的凭据状态
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.CredentialsResponse'
+              type: object
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 服务商不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 设置联网搜索服务商凭据
+      tags:
+      - 联网搜索
+  /web-search-providers/{id}/credentials/{field}:
+    delete:
+      description: 删除指定字段的存储凭据。当前仅支持 api_key。删除已为空的字段是幂等的
+      parameters:
+      - description: 服务商 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 字段名（api_key）
+        in: path
+        name: field
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: 字段名非法
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无操作权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 移除凭据失败
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 移除联网搜索服务商的凭据字段
+      tags:
+      - 联网搜索
   /web-search-providers/{id}/test:
     post:
       description: 使用数据库中已保存的凭证测试连通性

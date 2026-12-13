@@ -5,6 +5,7 @@ import { defineConfig, type DefaultTheme } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
 import './theme-config.d.ts'
 import { repoVersionLabel } from './version'
+import { productDescription, productName, publisher, repositoryUrl, brandAssets } from '../shared/header'
 
 const root = resolve(import.meta.dirname, '..')
 const require = createRequire(import.meta.url)
@@ -61,7 +62,7 @@ function itemsOf(dir: string, newestFirst = false): DefaultTheme.SidebarItem[] {
 }
 
 const sidebar: DefaultTheme.SidebarItem[] = sections.map((s) => ({
-  text: s.label,
+  text: s.dir === '07-releases' ? '上游版本归档' : s.label,
   collapsed: false,
   items: itemsOf(s.dir, s.newestFirst),
 }))
@@ -80,13 +81,11 @@ function tokenize(text: string): string[] {
   return tokens
 }
 
-const repo = 'https://github.com/Tencent/WeKnora'
-
 export default withMermaid(
   defineConfig({
-    title: 'WeKnora',
-    titleTemplate: ':title · WeKnora 文档',
-    description: 'WeKnora（维娜拉）官方文档：部署、配置、功能说明、API 参考与二次开发',
+    title: productName,
+    titleTemplate: `:title · ${productName} 文档`,
+    description: `${publisher} · ${productName} 技术参考，涵盖知识问答、渠道接入、知识运营、API 和扩展开发。`,
     lang: 'zh-CN',
     base: '/docs/',
     cleanUrls: true,
@@ -100,15 +99,15 @@ export default withMermaid(
     },
 
     head: [
-      ['link', { rel: 'icon', href: '/docs/favicon.ico', type: 'image/x-icon' }],
+      ['link', { rel: 'icon', href: brandAssets.favicon, type: 'image/svg+xml' }],
       ['meta', { name: 'theme-color', content: '#101f38' }],
       ['meta', { property: 'og:type', content: 'website' }],
-      ['meta', { property: 'og:title', content: 'WeKnora 文档' }],
+      ['meta', { property: 'og:title', content: `${productName} 文档` }],
       [
         'meta',
         {
           property: 'og:description',
-          content: '把 PDF、Word、网页与飞书 / Notion / 语雀的资料收进知识库，做成答案带出处的问答系统',
+          content: productDescription,
         },
       ],
     ],
@@ -128,15 +127,21 @@ export default withMermaid(
 
     themeConfig: {
       logoLink: { link: '/', target: '_self' },
-      siteTitle: 'WeKnora',
+      siteTitle: productName,
+      notFound: {
+        title: '文档未找到',
+        quote: `页面可能已移动。返回 ${productName} 文档首页，或在顶部搜索关键词。`,
+        linkText: '返回文档首页',
+        linkLabel: '返回文档首页',
+      },
 
       nav: [],
 
-      weknoraVersion: repoVersionLabel,
+      octoVersion: repoVersionLabel,
 
       sidebar,
 
-      socialLinks: [{ icon: 'github', link: repo }],
+      socialLinks: [{ icon: 'github', link: repositoryUrl }],
 
       outline: { level: [2, 3], label: '本页目录' },
 
@@ -153,7 +158,7 @@ export default withMermaid(
       },
 
       editLink: {
-        pattern: `${repo}/edit/main/website-docs/:path`,
+        pattern: `${repositoryUrl}/edit/main/website-docs/:path`,
         text: '在 GitHub 上编辑此页',
       },
 
@@ -186,15 +191,13 @@ export default withMermaid(
       },
 
       footer: {
-        message: `基于 WeKnora ${repoVersionLabel} 源码整理 · MIT License`,
-        copyright: '© Tencent WeKnora',
+        message: `${productName} ${repoVersionLabel} · MIT License`,
+        copyright: `${publisher} · 基于 Tencent/WeKnora 二次开发`,
       },
     },
 
-    // mermaid >= 11.17 会动态 import UMD 包 fastdom。Vite 启动时扫不到这次导入，
-    // 浏览器直接加载原始 fastdom.js，报 does not provide an export named 'default'
-    //（vitepress-plugin-mermaid#98）。只在能解析到这两个包时才预构建：lockfile 里的
-    // mermaid 11.16.0 没有 fastdom，无条件 include 会报 Failed to resolve dependency。
+    // 部分 Mermaid 版本动态导入 fastdom（UMD），Vite 的依赖扫描可能漏掉它。
+    // 仅预构建当前安装可解析的模块，避免不同锁文件下出现缺失的依赖。
     vite: {
       optimizeDeps: {
         include: ['fastdom', 'fastdom/extensions/fastdom-promised.js'].filter(installedDep),

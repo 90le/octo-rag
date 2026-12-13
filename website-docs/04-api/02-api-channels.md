@@ -2,6 +2,8 @@
 
 管理 IM 和网页嵌入渠道，并提供渠道回调、访客会话与文件访问接口。管理端、IM 平台回调和 Embed 访客使用各自的认证方式。
 
+[Octo 渠道](../03-features/12-im-integration.md#octo)通过 WebSocket 长连接接收消息，无需登记平台回调 URL。
+
 ## IM 回调（免全局认证）
 
 ### GET|POST /api/v1/im/callback/:channel_id
@@ -26,15 +28,18 @@ API key：`manage_channels`/full。IM 渠道携带外部 bot 凭证：列表 Vie
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `platform` | string | 是 | `wecom/feishu/lark/slack/telegram/dingtalk/mattermost/wechat/qqbot/yunzhijia` |
+| `platform` | string | 是 | `octo/wecom/feishu/lark/slack/telegram/dingtalk/mattermost/wechat/qqbot/yunzhijia` |
 | `name` | string | 否 | 显示名 |
 | `mode` | string | 否 | `websocket`（默认；mattermost/yunzhijia 默认 `webhook`）/`webhook`/`longpoll`（wechat 强制 longpoll） |
 | `output_mode` | string | 否 | `stream`（默认）/`full`（wechat 强制 full） |
 | `locale` | string | 否 | 回复语言：`zh-CN`/`en-US`/`ja-JP`/`ko-KR`/`ru-RU`；空（默认）使用部署默认语言（`WEKNORA_LANGUAGE`，未设置为 `zh-CN`）；其他值 400 |
 | `session_mode` | string | 否 | `user`（默认）/`thread` |
 | `knowledge_base_id` | string | 否 | 附件额外入库的 KB，须属于本空间，否则 400 |
-| `credentials` | object | 否 | 平台凭证 |
-| `enabled` | bool | 否 | 默认 true |
+| `credentials` | object | 按平台 | Octo 使用 `account_id` 和 `bot_uid` 引用已验证的工作区连接 |
+| `private_preview` | string | 按配置 | Octo 显式配置或变更私聊范围时，提交当前预览的确认值 |
+| `enabled` | bool | 否 | 创建 API 省略时默认 true。控制台新建 Octo 渠道时默认显式传 false |
+
+Octo 的控制台使用 `mode=websocket`、`session_mode=user`、`output_mode=full`。请先保持 `enabled=false`，核对连接、可查询的知识库和私聊策略，再启用渠道。群内附件不会自动发布为知识库文档。
 
 响应：200 `{"data":{IMChannel}}`；同渠道 bot 已存在返回 409。
 

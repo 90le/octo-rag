@@ -7,6 +7,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import * as vue from 'vue'
 import * as pinia from 'pinia'
 import ts from 'typescript'
+import enUS from '../../i18n/locales/en-US'
 import * as childAgentTabs from '../../composables/useChildAgentTabs'
 
 const filename = fileURLToPath(new URL('./AssistantPanel.vue', import.meta.url))
@@ -94,9 +95,11 @@ async function fixture(
     window: viewport,
     ResizeObserver: class { observe() {} disconnect() {} },
   })
+  const te = (key: string) => typeof key.split('.').reduce<unknown>((value, segment) =>
+    value && typeof value === 'object' ? (value as Record<string, unknown>)[segment] : undefined, enUS) === 'string'
   const component = evaluate(panelScript, {
     vue,
-    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key, te }) },
     'vue-router': { useRoute: () => route },
     'tdesign-vue-next': {
       MessagePlugin: { error: (message: string) => errors.push(message) },
@@ -162,7 +165,9 @@ async function fixture(
   // The panel keeps its content mounted while hidden, which is essential to this regression.
   app.component('t-icon', emptyComponent)
   app.component('t-loading', emptyComponent)
-  app.component('t-tooltip', vue.defineComponent({ inheritAttrs: false, setup: (_, { slots }) => () => slots.default?.() }))
+  const trigger = vue.defineComponent({ inheritAttrs: false, setup: (_, { slots }) => () => slots.default?.() })
+  app.component('t-tooltip', trigger)
+  app.component('t-popup', trigger)
   app.component('t-button', vue.defineComponent({ setup: (_, { slots }) => () => vue.h('button', slots.default?.()) }))
   const body = node('body')
   const root = node('app-root')
@@ -204,12 +209,13 @@ test('welcome descriptions and questions change with pages and toolbox tabs with
       ['knowledgeBaseDetail', {}, 'knowledgeBase', ['knowledgeTopics', 'recentActivity', 'knowledgeGaps']],
       ['artifactLibrary', {}, 'artifacts', ['artifactRecent', 'artifactSources', 'artifactCreate']],
       ['agentList', {}, 'agents', ['agents', 'agentCreate', 'agentChoose']],
+      ['organizationList', {}, 'organizations', ['organizationShared', 'organizationJoin', 'organizationCreate']],
       ['automationList', {}, 'automation', ['automationIdeas', 'automationCreate', 'automationOverview']],
       ['automationList', { automationId: 'weekly' }, 'automation', ['automationSummary', 'automationSchedule', 'automationImprove']],
       ['toolbox', { section: 'skills' }, 'skills', ['skillFind', 'skillAdd', 'skillUse']],
       ['toolbox', { section: 'mcp' }, 'mcp', ['mcpFind', 'mcpSetup', 'mcpExamples']],
       ['toolbox', { section: 'browserconnection' }, 'browser', ['browserConnect', 'browserTasks', 'browserReconnect']],
-      ['chat', {}, 'chat', ['chatSummary', 'chatOpenQuestions', 'chatTodos']],
+      ['chat', {}, 'chat', ['chatSummary', 'chatCheck', 'chatFollowup']],
     ]
     for (const [name, params, intro, expected] of pages) {
       f.route.name = name
@@ -249,11 +255,13 @@ test('open resources and dialogs have their own welcome content and return to pa
       [{ knowledgeBaseId: 'kb', knowledgeId: 'document' }, 'welcomeDescriptions.document', ['documentSummary', 'documentSteps', 'documentFaq']],
       [{ knowledgeBaseId: 'kb', section: 'faq' }, 'welcomeDescriptions.faq', ['faqCoverage', 'faqDuplicates', 'faqImprove']],
       [{ knowledgeBaseId: 'kb' }, 'welcomeDescriptions.knowledgeBase', ['knowledgeTopics', 'recentActivity', 'knowledgeGaps']],
-      [{ page: 'chat', chatSessionId: 'chat' }, 'welcomeDescriptions.chat', ['chatSummary', 'chatOpenQuestions', 'chatTodos']],
+      [{ page: 'chat', chatSessionId: 'chat' }, 'welcomeDescriptions.chat', ['chatSummary', 'chatCheck', 'chatFollowup']],
+      [{ page: 'settings', section: 'members' }, 'settingsPages.members.description', ['settingsPages.members.q1', 'settingsPages.members.q2', 'settingsPages.members.q3']],
+      [{ page: 'settings', section: 'integration-im' }, 'settingsPages.integration-im.description', ['settingsPages.integration-im.q1', 'settingsPages.integration-im.q2', 'settingsPages.integration-im.q3']],
       [{ chatSessionId: 'chat', messageId: 'answer' }, 'welcomeDescriptions.message', ['messageSources', 'messageCheck', 'messageReuse']],
     ]
     const questions = () => f.findAll(node => node.props.class === 'assistant-starter')
-      .map(node => node.text?.replace('assistant.starters.', ''))
+      .map(node => node.text?.replace(/^assistant\.(starters\.)?/, ''))
     const description = () => f.findAll(node => node.props.class === 'assistant-welcome-desc')[0]?.text
     for (const [context, intro, expected] of cases) {
       f.assistant.publishPageContext(owner, context)
@@ -272,6 +280,107 @@ test('open resources and dialogs have their own welcome content and return to pa
     assert.deepEqual(questions(), ['agentConfig', 'agentModel', 'agentKnowledge'], 'an open agent takes precedence over the underlying MCP tab')
     assert.equal(description(), 'assistant.agentWelcomeDesc')
     assert.equal(f.sent.length, 0)
+  } finally { f.close() }
+})
+
+test('each settings section has its own welcome questions', async () => {
+  const f = await fixture()
+  try {
+    f.assistant.open()
+    const owner = Symbol('settings')
+    const questions = () => f.findAll(node => node.props.class === 'assistant-starter')
+      .map(node => node.text?.replace(/^assistant\.(starters\.)?/, ''))
+    for (const section of [
+      'general', 'members', 'sandbox', 'websearch', 'integration-api', 'runtime-queues', 'system-global-users',
+      'defaults', 'chathistory', 'credentialvault',
+    ]) {
+      f.assistant.publishPageContext(owner, { page: 'settings', section })
+      await flush()
+      assert.deepEqual(questions(), [
+        `settingsPages.${section}.q1`,
+        `settingsPages.${section}.q2`,
+        `settingsPages.${section}.q3`,
+      ], section)
+    }
+  } finally { f.close() }
+})
+
+test('settings isolate the underlying message, respect page access and restore it on close', async () => {
+  const f = await fixture()
+  try {
+    const modal = Symbol('settings')
+    const panel = Symbol('model')
+    const behind = { page: 'chat', knowledgeBaseId: 'kb', chatSessionId: 'session', messageId: 'answer' }
+    const description = () => f.findAll(node => node.props.class === 'assistant-welcome-desc')[0]?.text
+    const questions = () => f.findAll(node => node.props.class === 'assistant-starter').map(node => node.text)
+    f.assistant.open()
+    f.assistant.publishPageContext(Symbol('chat'), behind)
+    f.assistant.setPageSelection({ text: 'underlying message' })
+    const settings = { page: 'settings', section: 'integration-octo' }
+    f.assistant.publishPageContext(modal, settings)
+    await flush()
+    assert.deepEqual({ ...f.assistant.pageContext }, settings)
+    assert.equal(f.assistant.pageSelection, null)
+    const delayed = Symbol('background')
+    f.assistant.publishPageContext(delayed, { knowledgeBaseId: 'late', knowledgeId: 'doc' })
+    assert.deepEqual({ ...f.assistant.pageContext }, settings)
+    f.assistant.retractPageContext(delayed)
+    assert.equal(description(), 'octoAssistant.settingsPages.integration-octo.description')
+    assert.deepEqual(questions(), [1, 2, 3].map(n => `octoAssistant.settingsPages.integration-octo.q${n}`))
+
+    f.assistant.dismissPageContext()
+    await flush()
+    assert.equal(description(), 'assistant.welcomeDesc')
+    f.assistant.publishPageContext(modal, { page: 'settings', section: 'unknown' })
+    await flush()
+    assert.equal(description(), 'assistant.settingsPages.fallback.description')
+    f.assistant.publishPageContext(modal, { page: 'settings', section: 'models' })
+    f.assistant.publishPageContext(panel, { page: 'settings_models', modelId: 'reranker' })
+    await flush()
+    assert.equal(description(), 'assistant.welcomeDescriptions.model')
+    assert.equal(f.assistant.pageContext.knowledgeBaseId, undefined)
+
+    f.assistant.retractPageContext(panel)
+    f.assistant.publishPageContext(modal, settings)
+    f.assistant.setPageAccess(false)
+    await flush()
+    assert.equal(description(), 'assistant.welcomeDesc')
+    f.assistant.setPageAccess(true)
+    f.assistant.setPageSelection({ text: 'selected in settings' })
+    f.assistant.retractPageContext(modal)
+    assert.equal(f.assistant.pageSelection, null)
+    await flush()
+    assert.deepEqual({ ...f.assistant.pageContext }, behind)
+    assert.equal(description(), 'assistant.welcomeDescriptions.message')
+    assert.equal(f.mounted.length, 0)
+    assert.equal(f.sent.length, 0)
+  } finally { f.close() }
+})
+
+test('page access off excludes settings context and selection even when access changes during send', async () => {
+  let finish!: () => void
+  const f = await fixture(() => new Promise(resolve => {
+    finish = () => resolve({ data: { id: 'started' } })
+  }))
+  try {
+    f.assistant.publishPageContext(Symbol('settings'), { page: 'settings', section: 'members' })
+    f.assistant.setPageTitle('Workspace')
+    f.assistant.setPageView('Members')
+    f.assistant.setPageSelection({ text: 'old selection' })
+    f.assistant.open({ query: 'Explain this setting' })
+    await flush()
+    f.assistant.setPageAccess(false)
+    f.assistant.setPageSelection({ text: 'late selection' })
+    f.assistant.restorePageContext()
+    assert.equal(f.assistant.contextAttached, false)
+    assert.equal(f.assistant.pageSelection, null)
+    finish()
+    await flush()
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.sent[0]?.scope.pageContext, null)
+    f.assistant.setPageAccess(true)
+    assert.equal(f.assistant.contextAttached, true)
+    assert.equal(f.assistant.pageSelection, null)
   } finally { f.close() }
 })
 

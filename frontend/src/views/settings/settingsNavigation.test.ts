@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { computed } from 'vue'
+import { LOCALE_BUNDLES } from '../../i18n/localeKeyAudit'
 import { INTEGRATION_PREVIEW_ITEMS } from '../../config/integrations'
 import { integrationSectionKey } from '../../config/settingsRoute'
 import { SETTINGS_SECTION_MIN_ROLE } from '../../config/settingsAccess'
@@ -109,4 +110,71 @@ test('closing system settings retains its explicit knowledge-base destination', 
 
 test('closing an overlaid settings panel leaves the underlying route alone', () => {
   assert.deepEqual(closeSettings(null, 'general', '/platform/chat/session-123'), ['blur', 'close'])
+})
+
+function getPageContext(file: ts.SourceFile, globals: Record<string, unknown>) {
+  const publisher = file.statements.find((statement) =>
+    ts.isExpressionStatement(statement) && statement.getText(file).startsWith('useAssistantPageContext('),
+  )
+  assert.ok(publisher, 'the visible settings section should supply assistant context')
+  const code = ts.transpileModule(publisher.getText(file), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  return runInNewContext(code, { ...globals, useAssistantPageContext: (read: () => unknown) => read() })
+}
+
+test('assistant context uses only the active, visible settings section', () => {
+  const visible = { value: false }
+  const currentSection = { value: 'system-global' }
+  const navItems = { value: [{ key: 'general' }, { key: 'integration-octo' }] }
+  const context = () => getPageContext(ast, { visible, currentSection, navItems })
+  assert.equal(context(), null)
+  visible.value = true
+  assert.equal(context().section, undefined)
+  currentSection.value = 'integration-octo'
+  assert.deepEqual({ ...context() }, { page: 'settings', section: 'integration-octo' })
+  navItems.value = []
+  assert.equal(context().section, undefined)
+})
+
+test('channel workspaces reuse settings guidance without including a tenant, group or bot ID', () => {
+  const workspace = readFileSync(new URL('../integrations/OctoWorkspace.vue', import.meta.url), 'utf8')
+  const file = ts.createSourceFile('OctoWorkspace.ts', workspace.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)![1]!, ts.ScriptTarget.Latest, true)
+  const workspaceKey = { value: '' }
+  const isGroups = { value: true }
+  const context = () => getPageContext(file, { workspaceKey, isGroups })
+  assert.equal(context(), null)
+  workspaceKey.value = 'workspace-a'
+  assert.deepEqual({ ...context() }, { page: 'settings', section: 'integration-octo' })
+  isGroups.value = false
+  assert.deepEqual({ ...context() }, { page: 'settings', section: 'integration-im' })
+})
+
+test('assistant follows the displayed system panel, including modal tab changes', () => {
+  const system = readFileSync(new URL('../system/SystemSettings.vue', import.meta.url), 'utf8')
+  const file = ts.createSourceFile('SystemSettings.ts', system.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)![1]!, ts.ScriptTarget.Latest, true)
+  for (const panel of ['access', 'users', 'tenant', 'runtime', 'security', 'other']) {
+    const current = getPageContext(file, { activeSettingsSection: { value: panel } })
+    assert.deepEqual({ ...current }, { page: 'settings', section: `system-global-${panel}` })
+  }
+})
+
+test('all six locales cover every settings entry and three distinct starter questions', () => {
+  const sidebar = script.slice(script.indexOf('const all: NavItem[]'), script.indexOf('const navGroups'))
+  const sections = Array.from(sidebar.matchAll(/\{ key: '([^']+)'/g), match => match[1]!)
+  assert.ok(sections.includes('members'))
+  const expected = new Set([...sections, ...integrationKeys, 'defaults', 'fallback',
+    ...['access', 'users', 'tenant', 'runtime', 'security', 'other'].map(panel => `system-global-${panel}`),
+  ])
+  expected.delete('models') // The model editor already supplies its own model-specific context.
+  for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
+    const pages: Record<string, { description: string; q1: string; q2: string; q3: string }> = {
+      ...bundle.assistant.settingsPages, ...bundle.octoAssistant.settingsPages,
+    }
+    for (const section of expected) {
+      const page = pages[section]
+      assert.ok(page && page.description.trim(), `${locale} ${section}`)
+      assert.equal(new Set([page.q1.trim(), page.q2.trim(), page.q3.trim()].filter(Boolean)).size, 3, `${locale} ${section}`)
+    }
+  }
 })

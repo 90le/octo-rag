@@ -122,12 +122,19 @@ func TestWorkspaceAndSystemProjectionsExcludeInternalData(t *testing.T) {
 	assert.Contains(t, string(blob), `"email":"a@example.com"`)
 	assert.NotContains(t, string(blob), "is_system_admin")
 	assert.NotContains(t, string(blob), "hidden")
-	system, _ := Builtin().Get("system.get_info")
+	system, ok := Builtin().Get("system.get_info")
+	require.True(t, ok)
+	assert.Contains(t, system.Description, "DocReader")
+	assert.Contains(t, system.Description, "GetInfo")
+	assert.Contains(t, system.Description, "unavailable")
 	info := projectJSON(t, system, `{
   "data": {
     "version": "v1",
     "edition": "lite",
     "uptime_seconds": 90,
+    "docreader_version": "1.0.0",
+    "docreader_commit_id": "a1b2c3d",
+    "docreader_addr": "hidden",
     "db_version": "12 (failed)",
     "db_migration_failed": true,
     "db_migration_error": "postgres://hidden",
@@ -136,7 +143,12 @@ func TestWorkspaceAndSystemProjectionsExcludeInternalData(t *testing.T) {
 }`)
 	assert.Contains(t, info, `"db_migration_failed":true`)
 	assert.Contains(t, info, `"version":"v1"`)
+	assert.Contains(t, info, `"docreader_version":"1.0.0"`)
+	assert.Contains(t, info, `"docreader_commit_id":"a1b2c3d"`)
 	assert.NotContains(t, info, "hidden")
+	unavailable := projectJSON(t, system, `{"data":{"version":"v1","docreader_error":"hidden"}}`)
+	assert.NotContains(t, unavailable, "docreader")
+	assert.Contains(t, unavailable, `"version":"v1"`)
 }
 
 func TestWorkspaceCatalogKeepsPrivilegedRoutesClosed(t *testing.T) {

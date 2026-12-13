@@ -31,6 +31,7 @@ import (
 	_ "golang.org/x/image/bmp"  // Register BMP decoding for image.Decode and DecodeConfig.
 	_ "golang.org/x/image/webp" // Register WebP decoding for image.Decode and DecodeConfig.
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 
@@ -1984,7 +1985,7 @@ func downloadImage(ctx context.Context, client *http.Client, remoteURL string) (
 		return nil, "", fmt.Errorf("create request: %w", err)
 	}
 	// Some CDNs require a browser-like User-Agent.
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; WeKnora/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; "+brand.UserAgent+")")
 
 	resp, err := client.Do(req)
 	if err != nil {

@@ -32,6 +32,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -871,6 +872,10 @@ func cardSummaryPreview(content string) string {
 // The placeholder text follows the region so Lark users see English rather than
 // the Chinese wording Feishu users expect.
 func buildStreamingCardJSON(region Region) string {
+	title := brand.ChineseName
+	if region.Platform == im.PlatformLark {
+		title = brand.Name
+	}
 	card := map[string]interface{}{
 		"schema": "2.0",
 		"config": map[string]interface{}{
@@ -879,7 +884,7 @@ func buildStreamingCardJSON(region Region) string {
 		},
 		"header": map[string]interface{}{
 			"template": "blue",
-			"title":    map[string]string{"tag": "plain_text", "content": "业问"},
+			"title":    map[string]string{"tag": "plain_text", "content": title},
 		},
 		"body": map[string]interface{}{
 			"elements": []map[string]interface{}{

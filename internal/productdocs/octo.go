@@ -6,13 +6,14 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/docs"
+	"github.com/Tencent/WeKnora/internal/brand"
 )
 
-const octoDocsRoot = "https://github.com/90le/octo-weknora/blob/main/docs/"
+const octoDocsRoot = brand.RepositoryURL + "/blob/main/docs/"
 
 // AllCategories lists Octo guides separately from the website sidebar.
 func AllCategories() []Category {
-	return append([]Category{{Dir: "product", Label: "业问 Octo"}}, Categories...)
+	return append([]Category{{Dir: "product", Label: brand.ChineseName}}, Categories...)
 }
 
 func categoryPages(category Category, fallback fs.FS) fs.FS {

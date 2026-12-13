@@ -131,6 +131,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   documentProgress: 'system',
 
   // Octo-only namespaces stay separate from upstream modules.
+  octoAssistant: 'octo',
   storageSpaces: 'octo',
   sourceRoots: 'octo',
   octoWorkspace: 'octo',

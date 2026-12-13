@@ -103,6 +103,23 @@ func toolNames(t *testing.T, resp map[string]any) []string {
 	return names
 }
 
+func TestInitializeKeepsServerIDAndShowsOctoTitle(t *testing.T) {
+	r := newTestEngine(t, &types.MCPEndpoint{ID: "ep-1", TenantID: 1, Enabled: true})
+	resp := rpc(t, r, "initialize", map[string]any{
+		"protocolVersion": "2025-11-25",
+		"clientInfo":      map[string]string{"name": "test", "version": "1"},
+		"capabilities":    map[string]any{},
+	})
+	result, _ := resp["result"].(map[string]any)
+	info, _ := result["serverInfo"].(map[string]any)
+	if info["name"] != "weknora" || info["title"] != "Octo" {
+		t.Fatalf("unexpected MCP server identity: %v", resp)
+	}
+	if instructions, _ := result["instructions"].(string); !strings.HasPrefix(instructions, "Octo knowledge workspace.") {
+		t.Fatalf("unexpected MCP instructions: %s", instructions)
+	}
+}
+
 func TestToolsListIsFilteredByEndpoint(t *testing.T) {
 	ep := &types.MCPEndpoint{
 		ID: "ep-1", TenantID: 1, Enabled: true, RateLimitPerMinute: 100,

@@ -18,6 +18,7 @@ export type AssistantPageId =
   | 'agent_editor'
   | 'settings_models'
   | 'mcp_services'
+  | 'settings'
   | 'chat'
 
 /** What the user has open, as published by the pages that know it. */
@@ -174,7 +175,7 @@ export function toPageContextPayload(context: AssistantPageContext): PageContext
 function contextKey(context: AssistantPageContext | null): string {
   if (!context) return ''
   return [
-    context.page, context.agentId, context.knowledgeBaseId, context.knowledgeId, context.wikiSlug,
+    context.page, context.section, context.agentId, context.knowledgeBaseId, context.knowledgeId, context.wikiSlug,
     context.modelId, context.mcpServiceId, context.messageId,
   ].map(part => part || '').join('|')
 }
@@ -186,7 +187,7 @@ function hasPageContext(context: Partial<AssistantPageContext>): boolean {
 }
 
 /**
- * Pinia store behind the global workspace assistant panel (rendered once in
+ * Pinia store behind the global Octo assistant panel (rendered once in
  * platform/index.vue). Pages publish what is open through
  * useAssistantPageContext; anything can open the panel with open().
  */
@@ -206,13 +207,24 @@ export const useAssistantStore = defineStore('assistant', () => {
   const activePage = computed(() => {
     let context: Partial<AssistantPageContext> = {}
     let dialog: symbol | undefined
+    let settings = false
     for (const [owner, layer] of layers) {
       // An independent editor always wins, even if a background message,
       // document or Wiki issue finishes loading after the dialog opens.
       if (layer.mode === 'dialog') {
         dialog = owner
         context = layer.context
-      } else if (!dialog) Object.assign(context, layer.context)
+      } else if (!dialog) {
+        // A settings modal replaces the background even if a document
+        // finishes loading later. Only its own editors can refine it.
+        const page = layer.context.page
+        if (page === 'settings') {
+          settings = true
+          context = { ...layer.context }
+        } else if (!settings || page === 'settings_models' || page === 'mcp_services') {
+          Object.assign(context, layer.context)
+        }
+      }
     }
     return { dialog, context: hasPageContext(context) ? context : null }
   })
@@ -276,6 +288,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     queuedMessage.value = null
     pendingRequest.value = null
     clearActionSuggestions()
+    pageSelection.value = null
     try {
       sessionId.value = sessionStorage.getItem(storageKey(SESSION_KEY_PREFIX)) || ''
       visible.value = sessionStorage.getItem(storageKey(VISIBLE_KEY_PREFIX)) === '1'

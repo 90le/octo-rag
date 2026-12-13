@@ -29,9 +29,8 @@ type sandboxConfigLookup interface {
 	Get(ctx context.Context, tenantID uint64, id string) (*types.TenantSandboxConfigEntity, error)
 }
 
-// asrModelLookup is the existence check an agent's speech-recognition selection
-// needs, kept narrow for the same reason as sandboxConfigLookup.
-type asrModelLookup interface {
+// agentModelLookup checks a model selection in the caller's workspace.
+type agentModelLookup interface {
 	GetModelByID(ctx context.Context, id string) (*types.Model, error)
 }
 
@@ -48,9 +47,8 @@ type CustomAgentHandler struct {
 	sandboxConfigs sandboxConfigLookup
 	usableSkills   usableSkillLister
 
-	// asrModels validates an agent's speech-recognition selection. Optional in
-	// the same way as sandboxConfigs.
-	asrModels          asrModelLookup
+	// The same workspace lookup backs speech recognition and reranking.
+	models             agentModelLookup
 	webSearchProviders interfaces.WebSearchProviderRepository
 	desktop            bool
 }
@@ -74,7 +72,7 @@ func NewCustomAgentHandler(
 		userService:        userService,
 		sandboxConfigs:     sandboxConfigs,
 		usableSkills:       usableSkills,
-		asrModels:          models,
+		models:             models,
 		webSearchProviders: webSearchProviders,
 		desktop:            host.Desktop,
 	}
@@ -104,6 +102,8 @@ type PatchAgentRequest struct {
 	SystemPrompt *string `json:"system_prompt" extensions:"x-agent,x-agent-max-bytes=32000"`
 	// Chat model the agent answers with
 	ModelID *string `json:"model_id" extensions:"x-agent"`
+	// Rerank model for knowledge retrieval; empty clears the selection
+	RerankModelID *string `json:"rerank_model_id" extensions:"x-agent"`
 	// Knowledge bases searched: all, selected (knowledge_bases) or none
 	KBSelectionMode *string `json:"kb_selection_mode" enums:"all,selected,none" extensions:"x-agent"`
 	// Selected knowledge bases, replacing the current ones; without
@@ -146,6 +146,9 @@ func (p PatchAgentRequest) apply(agent *types.CustomAgent) UpdateAgentRequest {
 	}
 	if p.ModelID != nil {
 		cfg.ModelID = *p.ModelID
+	}
+	if p.RerankModelID != nil {
+		cfg.RerankModelID = *p.RerankModelID
 	}
 	if p.KnowledgeBases != nil {
 		cfg.KnowledgeBases = append([]string{}, *p.KnowledgeBases...)
@@ -231,7 +234,7 @@ type UpdateAgentRequest struct {
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @x-agent      {"id":"agent.create","risk":"write","label_param":"name"}
-// @x-agent-hint "Creates a smart-reasoning agent with default settings, owned by the user. It can call MCP services and skills. Configure it afterwards with agent.update."
+// @x-agent-hint "Creates a smart-reasoning agent with default settings, owned by the user. It can call MCP services and skills. Configure it afterwards with agent.update, including model_id and, for knowledge search, rerank_model_id. Creating an agent does not mean its model configuration is complete."
 // @Router       /agents [post]
 func (h *CustomAgentHandler) CreateAgent(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -562,7 +565,7 @@ func (h *CustomAgentHandler) UpdateAgent(c *gin.Context) {
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @x-agent      {"id":"agent.update","risk":"write","target":"agent.get","label":"name","require_complete_target":true}
-// @x-agent-hint "Changes the listed settings of an agent; a field left out is kept. agent_mode is quick-answer or smart-reasoning; MCP services and skills only run in smart-reasoning, and switching to it turns multi-turn on. system_prompt replaces the whole prompt, so start from the full prompt agent.get returns. Take model_id from model.list (a KnowledgeQA model), knowledge base ids from knowledge_base.list and MCP service ids from mcp_service.list. Take web_search_provider_id from web_search_provider.list; an empty value follows the workspace default, and selecting a provider does not change web_search_enabled. Take skill names exactly from skill.list with the agent's sandbox_config_id. knowledge_base_ids, mcp_service_ids or selected_skills alone also switch that scope to selected."
+// @x-agent-hint "Changes the listed settings of an agent; a field left out is kept. agent_mode is quick-answer or smart-reasoning; MCP services and skills only run in smart-reasoning, and switching to it turns multi-turn on. system_prompt replaces the whole prompt, so start from the full prompt agent.get returns. Take model_id from model.list (a KnowledgeQA model) and rerank_model_id from a Rerank model in that list. Empty rerank_model_id clears the selection; omitting it preserves the saved value. Check available defaults when no model is selected. For knowledge search, report any unresolved chat or rerank model explicitly. Take knowledge base ids from knowledge_base.list and MCP service ids from mcp_service.list. Take web_search_provider_id from web_search_provider.list; an empty value follows the workspace default, and selecting a provider does not change web_search_enabled. Take skill names exactly from skill.list with the agent's sandbox_config_id. knowledge_base_ids, mcp_service_ids or selected_skills alone also switch that scope to selected."
 // @Router       /agents/{id} [patch]
 func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -610,6 +613,16 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 		if provider == nil {
 			_ = c.Error(errors.NewBadRequestError("Search provider not found in this workspace"))
 			return
+		}
+	}
+	if patch.RerankModelID != nil {
+		id := strings.TrimSpace(*patch.RerankModelID)
+		patch.RerankModelID = &id
+		if id != "" && id != existing.Config.RerankModelID {
+			if err := h.validateAgentModel(ctx, id, types.ModelTypeRerank, "rerank_model_id"); err != nil {
+				_ = c.Error(err)
+				return
+			}
 		}
 	}
 	req := patch.apply(existing)
@@ -1161,25 +1174,38 @@ func (h *CustomAgentHandler) validateAgentASRModel(
 	ctx context.Context, cfg types.CustomAgentConfig, storedID string,
 ) error {
 	id := cfg.ASRModelID
-	if id == "" || id == storedID || h.asrModels == nil {
+	if id == "" || id == storedID || h.models == nil {
 		return nil
 	}
+	return h.validateAgentModel(ctx, id, types.ModelTypeASR, "asr_model_id")
+}
+
+// Only newly selected models need a lookup. A removed model must not stop
+// the caller clearing its binding or changing an unrelated field.
+func (h *CustomAgentHandler) validateAgentModel(
+	ctx context.Context, id string, kind types.ModelType, field string,
+) error {
 	if _, ok := types.TenantIDFromContext(ctx); !ok {
 		return errors.NewUnauthorizedError("Missing workspace context")
 	}
-	model, err := h.asrModels.GetModelByID(ctx, id)
+	if h.models == nil {
+		return errors.NewServiceUnavailableError("Model lookup unavailable")
+	}
+	model, err := h.models.GetModelByID(ctx, id)
 	if err != nil {
 		if err == service.ErrModelNotFound {
-			return errors.NewBadRequestError("asr_model_id: model not found in this workspace")
+			return errors.NewBadRequestError(field + ": model not found in this workspace")
 		}
-		return errors.NewInternalServerError("Failed to verify the ASR model").
-			WithDetails(err.Error())
+		return errors.NewInternalServerError("Failed to verify the " + string(kind) + " model").WithDetails(err.Error())
 	}
-	if model == nil || model.Type != types.ModelTypeASR {
-		return errors.NewBadRequestError("asr_model_id must be an ASR model")
+	if model == nil || model.Type != kind {
+		if kind == types.ModelTypeASR {
+			return errors.NewBadRequestError("asr_model_id must be an ASR model")
+		}
+		return errors.NewBadRequestError(field + " must be a " + string(kind) + " model")
 	}
 	if model.Status != types.ModelStatusActive {
-		return errors.NewBadRequestError("asr_model_id: model is not active")
+		return errors.NewBadRequestError(field + ": model is not active")
 	}
 	return nil
 }
