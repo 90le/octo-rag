@@ -18,8 +18,8 @@ function normalizeKnowledgeBases(response) {
   return [];
 }
 
-function buildViewModel() {
-  const messages = getMessages();
+function buildViewModel(locale) {
+  const messages = getMessages(locale);
   return {
     texts: messages,
     knowledgeTitle: messages.knowledgeTitle,
@@ -35,20 +35,13 @@ function buildViewModel() {
   };
 }
 
+// The initial render must work before the runtime exposes wx storage.
+const initialView = buildViewModel("zh");
+
 Page({
   data: {
-    texts: {},
-    knowledgeTitle: "WeKnora 知识库",
-    knowledgeSubtitle: "在微信中选择知识库，导入网页或提问。",
-    needsSettingsText: "请先配置 WeKnora API 地址和 API Key，再加载知识库。",
-    openSettingsText: "打开设置",
-    knowledgeBaseLabel: "知识库",
-    tapToSelectText: "点击选择",
-    refreshText: "刷新知识库列表",
-    urlLabel: "网页链接",
-    urlPlaceholder: "https://github.com/Tencent/WeKnora",
-    importUrlText: "导入链接",
-    displayKnowledgeBaseName: "点击选择",
+    ...initialView,
+    displayKnowledgeBaseName: initialView.tapToSelectText,
     importing: false,
     knowledgeBases: [],
     knowledgeBaseNames: [],
@@ -65,20 +58,7 @@ Page({
     const vm = buildViewModel();
     const displayKnowledgeBaseName =
       this.data.selectedKnowledgeBaseName || vm.tapToSelectText;
-    this.setData({
-      texts: vm.texts,
-      knowledgeTitle: vm.knowledgeTitle,
-      knowledgeSubtitle: vm.knowledgeSubtitle,
-      needsSettingsText: vm.needsSettingsText,
-      openSettingsText: vm.openSettingsText,
-      knowledgeBaseLabel: vm.knowledgeBaseLabel,
-      tapToSelectText: vm.tapToSelectText,
-      refreshText: vm.refreshText,
-      urlLabel: vm.urlLabel,
-      urlPlaceholder: vm.urlPlaceholder,
-      importUrlText: vm.importUrlText,
-      displayKnowledgeBaseName: displayKnowledgeBaseName
-    });
+    this.setData({ ...vm, displayKnowledgeBaseName });
   },
 
   onLoad() {

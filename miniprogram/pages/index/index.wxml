@@ -1,6 +1,9 @@
 <view class="page">
   <view class="card hero">
-    <view class="title">{{knowledgeTitle}}</view>
+    <view class="brand">
+      <image class="brand-mark" src="/assets/yewen-touch.png" mode="aspectFit" aria-hidden="true" />
+      <view class="title">{{knowledgeTitle}}</view>
+    </view>
     <view class="muted">{{knowledgeSubtitle}}</view>
   </view>
 

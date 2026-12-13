@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #
-# 本地构建 + 打包 WeKnora macOS 桌面应用 (.app)
+# 本地构建并打包业问 Octo Lite 的 macOS 桌面应用 (.app)
 #
 # 用法:
 #   ./scripts/package-mac-app.sh
@@ -13,11 +13,12 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
+# 保留原应用包名，与已安装的版本及其 Application Support 目录一致。
 APP_NAME="WeKnora Lite"
 APP_BUNDLE="${APP_NAME}.app"
 DIST_DIR="dist/${APP_BUNDLE}"
 
-echo "=== WeKnora Mac App Packager ==="
+echo "=== Octo Lite macOS Packager ==="
 echo "  Output: dist/${APP_BUNDLE}"
 echo ""
 

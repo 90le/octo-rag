@@ -36,6 +36,9 @@ Unicode true
 ####
 ## Include the wails tools
 ####
+; Wails would derive a new uninstall key from the new display metadata.
+; Keep the original key so upgrades update the same installed application.
+!define UNINST_KEY_NAME "TencentWeKnora Lite"
 !include "wails_tools.nsh"
 
 # The version information for this two must consist of 4 parts
@@ -81,6 +84,10 @@ ShowInstDetails show # This will always show the installation details.
 
 Function .onInit
    !insertmacro wails.checkArchitecture
+   ; Existing clients restart their original executable after a silent update.
+   ; Only reuse the historical path if that executable is already installed.
+   IfFileExists "$PROGRAMFILES64\Tencent\WeKnora Lite\${PRODUCT_EXECUTABLE}" 0 +2
+   StrCpy $INSTDIR "$PROGRAMFILES64\Tencent\WeKnora Lite"
 FunctionEnd
 
 Section

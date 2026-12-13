@@ -67,13 +67,13 @@ test("getLocale reads stored language preference", () => {
   }
 });
 
-test("API helpers send WeKnora auth headers", async () => {
+test("API helpers send Octo auth headers", async () => {
   let capturedRequest;
   global.wx = {
     getStorageSync() {
       return {
         apiKey: "sk-test",
-        baseUrl: "https://weknora.example.com/",
+        baseUrl: "https://octo.example.com/",
         selectedKnowledgeBaseId: "kb-1"
       };
     },
@@ -90,7 +90,7 @@ test("API helpers send WeKnora auth headers", async () => {
 
   await listKnowledgeBases();
 
-  assert.equal(capturedRequest.url, "https://weknora.example.com/api/v1/knowledge-bases");
+  assert.equal(capturedRequest.url, "https://octo.example.com/api/v1/knowledge-bases");
   assert.equal(capturedRequest.header["X-API-Key"], "sk-test");
   assert.match(capturedRequest.header["X-Request-ID"], /^mp-/);
 });
@@ -101,7 +101,7 @@ test("URL import helper posts the selected URL payload", async () => {
     getStorageSync() {
       return {
         apiKey: "sk-test",
-        baseUrl: "https://weknora.example.com",
+        baseUrl: "https://octo.example.com",
         selectedKnowledgeBaseId: "kb-1"
       };
     },
@@ -116,12 +116,12 @@ test("URL import helper posts the selected URL payload", async () => {
     }
   };
 
-  await createKnowledgeFromURL("kb-1", "https://github.com/Tencent/WeKnora", true);
+  await createKnowledgeFromURL("kb-1", "https://github.com/90le/octo-weknora", true);
 
   assert.equal(capturedRequest.method, "POST");
-  assert.equal(capturedRequest.url, "https://weknora.example.com/api/v1/knowledge-bases/kb-1/knowledge/url");
+  assert.equal(capturedRequest.url, "https://octo.example.com/api/v1/knowledge-bases/kb-1/knowledge/url");
   assert.deepEqual(capturedRequest.data, {
-    url: "https://github.com/Tencent/WeKnora",
+    url: "https://github.com/90le/octo-weknora",
     enable_multimodel: true
   });
 });
@@ -132,7 +132,7 @@ test("chat helper includes selected knowledge base ids", async () => {
     getStorageSync() {
       return {
         apiKey: "sk-test",
-        baseUrl: "https://weknora.example.com"
+        baseUrl: "https://octo.example.com"
       };
     },
     request(options) {
@@ -147,7 +147,7 @@ test("chat helper includes selected knowledge base ids", async () => {
   await knowledgeChat("session-1", "hello", "kb-1");
 
   assert.equal(capturedRequest.method, "POST");
-  assert.equal(capturedRequest.url, "https://weknora.example.com/api/v1/knowledge-chat/session-1");
+  assert.equal(capturedRequest.url, "https://octo.example.com/api/v1/knowledge-chat/session-1");
   assert.deepEqual(capturedRequest.data, {
     query: "hello",
     knowledge_base_ids: ["kb-1"]
@@ -187,7 +187,7 @@ test("knowledge page skips API loading until settings are configured", async () 
     await pageDefinitions[0].onShow.call(page);
 
     assert.equal(page.data.needsSettings, true);
-    assert.equal(page.data.knowledgeTitle, "WeKnora 知识库");
+    assert.equal(page.data.knowledgeTitle, "业问 Octo 知识库");
     assert.deepEqual(calls, []);
   } finally {
     global.Page = originalPage;
@@ -209,7 +209,7 @@ test("knowledge page maps API results to picker labels", async () => {
       getStorageSync() {
         return {
           apiKey: "sk-test",
-          baseUrl: "https://weknora.example.com",
+          baseUrl: "https://octo.example.com",
           locale: "en"
         };
       },
@@ -251,4 +251,99 @@ test("knowledge page maps API results to picker labels", async () => {
     global.Page = originalPage;
     global.wx = originalWx;
   }
+});
+
+test("a client upgrade keeps the existing WeChat settings intact", () => {
+  const previous = { App: global.App, wx: global.wx };
+  const stored = { apiKey: "fixture", baseUrl: "https://octo.example.com", locale: "en", selectedKnowledgeBaseId: "kb-1" };
+  try {
+    let app;
+    global.App = (definition) => { app = definition; };
+    global.wx = mockWx({
+      getStorageSync(key) {
+        assert.equal(key, "weknora_settings");
+        return stored;
+      },
+      setStorageSync() {
+        assert.fail("opening the branded app must preserve the existing connection");
+      }
+    });
+    delete require.cache[require.resolve("../../miniprogram/app.js")];
+    require("../../miniprogram/app.js");
+    app.onLaunch();
+    assert.deepEqual(require("../../miniprogram/utils/config").getSettings(), stored);
+  } finally {
+    Object.assign(global, previous);
+  }
+});
+
+test("Octo page defaults, runtime language switch and native navigation stay in sync", () => {
+  const previous = { Page: global.Page, wx: global.wx };
+  try {
+    const { MESSAGES } = require("../../miniprogram/utils/i18n");
+    const manifest = require("../../miniprogram/app.json");
+    assert.equal(manifest.window.navigationBarTitleText, "业问 Octo");
+    assert.deepEqual(Object.keys(MESSAGES.zh).sort(), Object.keys(MESSAGES.en).sort());
+    assert.equal(MESSAGES.zh.urlPlaceholder, "https://github.com/90le/octo-weknora");
+    assert.equal(MESSAGES.en.urlPlaceholder, MESSAGES.zh.urlPlaceholder);
+    assert.equal(MESSAGES.en.apiBaseUrlPlaceholder, "https://octo.example.com");
+
+    let stored = { locale: "zh" };
+    let title;
+    const tabLabels = [];
+    global.wx = mockWx({
+      getStorageSync() { return stored; },
+      setStorageSync(key, value) { stored = value; },
+      setNavigationBarTitle(options) { title = options.title; },
+      setTabBarItem(item) { tabLabels[item.index] = item.text; },
+      request() { assert.fail("no API access during a locale change"); }
+    });
+
+    const pages = {};
+    for (const [page, nav, label, key] of [
+      ["index", "navKnowledge", "knowledgeTitle", "knowledgeTitle"],
+      ["chat", "navChat", "askText", "askOcto"],
+      ["settings", "navSettings", "settingsTitle", "settingsTitle"]
+    ]) {
+      const path = "../../miniprogram/pages/"+page+"/"+page;
+      const config = require(path + ".json");
+      assert.equal(config.navigationBarTitleText, MESSAGES.zh[nav]);
+      global.Page = (definition) => {
+        pages[page] = {
+          ...definition,
+          data: { ...definition.data },
+          setData(values) { Object.assign(this.data, values); }
+        };
+      };
+      delete require.cache[require.resolve(path+".js")];
+      require(path+".js");
+      assert.equal(pages[page].data[label], MESSAGES.zh[key]);
+      pages[page].onLoad();
+      pages[page].onShow();
+      assert.equal(title, MESSAGES.zh[nav]);
+      assert.equal(pages[page].data[label], MESSAGES.zh[key]);
+    }
+    assert.deepEqual(tabLabels, ["知识库","问答","设置"]);
+
+    pages.settings.onLanguageChange({ detail: { value: "1" } });
+    assert.equal(stored.locale, "en");
+    assert.equal(title,"Octo · Settings");
+    assert.equal(pages.settings.data.settingsTitle,"Connect to Octo");
+    pages.chat.onShow();
+    assert.equal(title, "Octo · Chat");
+    assert.equal(pages.chat.data.askText, "Ask Octo");
+    pages.index.onShow();
+    assert.equal(title, "Octo · Knowledge");
+    assert.equal(pages.index.data.knowledgeTitle,"Octo Knowledge Bases");
+    assert.deepEqual(tabLabels, ["Knowledge","Chat","Settings"]);
+  } finally {
+    Object.assign(global,previous);
+  }
+});
+
+test("the Mini Program uses the same official mark as the web client", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const read = (name) => fs.readFileSync(path.join(__dirname, "../..", name));
+  assert.deepEqual(read("miniprogram/assets/yewen-touch.png"),read("frontend/public/brand/yewen-touch.png"));
 });

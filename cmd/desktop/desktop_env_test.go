@@ -17,14 +17,17 @@ func writeConfig(t *testing.T, root string) {
 }
 
 func TestDesktopConfigRootPrefersThePackagedResources(t *testing.T) {
-	base := t.TempDir()
-	contents := filepath.Join(base, "WeKnora Lite.app", "Contents")
-	writeConfig(t, filepath.Join(contents, "Resources"))
-	writeConfig(t, base)
-
-	root, ok := desktopConfigRoot(filepath.Join(contents, "MacOS", "WeKnora Lite"))
-	require.True(t, ok)
-	require.Equal(t, filepath.Join(contents, "Resources"), root)
+	for _, name := range []string{"WeKnora Lite", "Octo Lite"} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			contents := filepath.Join(base, name+".app", "Contents")
+			writeConfig(t, filepath.Join(contents, "Resources"))
+			writeConfig(t, base)
+			root, ok := desktopConfigRoot(filepath.Join(contents, "MacOS", name))
+			require.True(t, ok)
+			require.Equal(t, filepath.Join(contents, "Resources"), root)
+		})
+	}
 }
 
 func TestDesktopConfigRootFindsTheRepoFromADevBundle(t *testing.T) {

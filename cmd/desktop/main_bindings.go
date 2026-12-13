@@ -11,7 +11,7 @@ import (
 func main() {
 	app := NewApp()
 	_ = wails.Run(&options.App{
-		Title: "WeKnora Lite",
+		Title: desktopWindowTitle,
 		Bind:  []interface{}{app},
 	})
 }

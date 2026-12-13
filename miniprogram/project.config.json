@@ -1,5 +1,5 @@
 {
-    "description": "WeKnora Mini Program plugin",
+    "description": "秒针业问 Octo 微信小程序",
     "setting": {
         "urlCheck": true,
         "es6": true,
@@ -27,7 +27,7 @@
     },
     "compileType": "miniprogram",
     "libVersion": "latest",
-    "projectname": "WeKnora Mini Program",
+    "projectname": "业问 Octo 小程序",
     "condition": {},
     "appid": "wxbaf7dc10724effab",
     "simulatorPluginLibVersion": {},

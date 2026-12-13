@@ -1,6 +1,26 @@
 .hero {
-  background: linear-gradient(135deg, #0d3b2a 0%, #05a04f 54%, #07c05f 100%);
+  background: linear-gradient(135deg, #152b49 0%, #254698 54%, #345bfa 100%);
   color: #ffffff;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  margin-bottom: 16rpx;
+}
+
+.brand-mark {
+  width: 52rpx;
+  height: 52rpx;
+  padding: 10rpx;
+  margin-right: 18rpx;
+  border-radius: 16rpx;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.brand .title {
+  margin-bottom: 0;
 }
 
 .hero .muted {
@@ -14,10 +34,10 @@
 .notice {
   box-sizing: border-box;
   padding: 24rpx;
-  border: 1rpx solid #d0f2de;
+  border: 1rpx solid #cbd7ff;
   border-radius: 18rpx;
-  background: #e9f8ec;
-  color: #1f5a3f;
+  background: #edf2ff;
+  color: #152b49;
   font-size: 26rpx;
   line-height: 1.5;
 }
@@ -49,14 +69,14 @@
 }
 
 .knowledge-item.active {
-  border-color: #07c05f;
-  background: #e9f8ec;
-  color: #05a04f;
+  border-color: #345bfa;
+  background: #edf2ff;
+  color: #2747ca;
   font-weight: 600;
 }
 
 .secondary {
   background: #ffffff;
-  color: #07c05f;
-  border: 1rpx solid #b8ebcc;
+  color: #345bfa;
+  border: 1rpx solid #cbd7ff;
 }

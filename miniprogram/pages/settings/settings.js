@@ -22,19 +22,10 @@ function buildViewModel(locale, languageIndex) {
 
 Page({
   data: {
-    settingsTitle: "连接 WeKnora",
-    settingsSubtitle: "填写 WeKnora API 地址与租户 API Key。",
-    apiBaseUrlLabel: "API 地址",
-    apiBaseUrlPlaceholder: "https://your-weknora.example.com",
-    apiKeyLabel: "API Key",
-    apiKeyPlaceholder: "sk-...",
-    languageLabel: "界面语言",
-    saveSettingsText: "保存设置",
-    displayLanguageLabel: "中文",
+    ...buildViewModel("zh", 0),
     baseUrl: "",
     apiKey: "",
-    languageIndex: 0,
-    languageLabels: ["中文", "English"]
+    languageIndex: 0
   },
 
   refreshI18n() {
@@ -43,20 +34,7 @@ Page({
     if (languageIndex < 0) {
       languageIndex = 0;
     }
-    const vm = buildViewModel(locale, languageIndex);
-    this.setData({
-      settingsTitle: vm.settingsTitle,
-      settingsSubtitle: vm.settingsSubtitle,
-      apiBaseUrlLabel: vm.apiBaseUrlLabel,
-      apiBaseUrlPlaceholder: vm.apiBaseUrlPlaceholder,
-      apiKeyLabel: vm.apiKeyLabel,
-      apiKeyPlaceholder: vm.apiKeyPlaceholder,
-      languageLabel: vm.languageLabel,
-      saveSettingsText: vm.saveSettingsText,
-      languageLabels: vm.languageLabels,
-      displayLanguageLabel: vm.displayLanguageLabel,
-      languageIndex: languageIndex
-    });
+    this.setData({ ...buildViewModel(locale, languageIndex), languageIndex });
     applyTabBar(locale);
     applyNavTitle("navSettings", locale);
   },
