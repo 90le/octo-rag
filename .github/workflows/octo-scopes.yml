@@ -6,6 +6,12 @@ on:
       - internal/router/routes_octo*.go
       - internal/router/workspace_extensions*.go
       - internal/router/routes_local_source_roots*.go
+      - internal/application/service/agent_service.go
+      - internal/application/service/agent_tool*.go
+      - internal/application/service/agent_local_source_test.go
+      - internal/application/service/octo_agent_tools*.go
+      - internal/agent/retrieval/**
+      - internal/octobusiness/**
       - internal/container/product_extensions*.go
       - internal/router/router.go
       - internal/container/container.go
@@ -32,4 +38,5 @@ jobs:
           cache: true
       - run: go test ./internal/octointegration -count=1
       - run: go test ./internal/router -run 'TestOcto' -count=1
-      - run: go test ./internal/container -run '^TestOctoWorkspaceRouteProviders$' -count=1
+      - run: go test ./internal/container -run '^Test(OctoWorkspaceRouteProviders|OctoIMExtensionPhases|OctoReportTaskRegistration|ProductAgentToolsRequireKnowledgeProviders)$' -count=1
+      - run: go test ./internal/application/service -run '^Test(AgentRegisteredLocalSource|AgentToolExtensions|OctoAgentToolExtension|RegisterProductTools|RegisterMarkdownTool|RegisterTools)' -count=1

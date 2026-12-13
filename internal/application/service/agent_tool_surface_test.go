@@ -5,17 +5,32 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func newOctoToolSurfaceService(t *testing.T, kb *types.KnowledgeBase) *agentService {
+	t.Helper()
+	svc := newToolSurfaceService(kb)
+	ext, err := NewOctoAgentToolExtensions(&gorm.DB{}, svc.knowledgeBaseService, svc.knowledgeService, datasource.NewConnectorRegistry())
+	require.NoError(t, err)
+	decorated, err := WithAgentToolExtensions(svc, ext)
+	require.NoError(t, err)
+	require.Same(t, svc, decorated)
+	return svc
+}
 
 func TestRegisterMarkdownToolRequiresAdmittedNativeSink(t *testing.T) {
 	kb := &types.KnowledgeBase{ID: "kb"}
-	svc := newToolSurfaceService(kb)
+	svc := newOctoToolSurfaceService(t, kb)
 	registry := tools.NewToolRegistry()
 	require.NoError(t, svc.registerTools(t.Context(), registry, toolSurfaceConfig(), nil, nil, "session", nil))
 	require.NotContains(t, registry.ListTools(), "deliver_text_file")
+	require.NotContains(t, registry.ListTools(), "octo_send_markdown")
+	require.NotContains(t, registry.ListTools(), octobusiness.ToolReport)
 	ctx := octobusiness.WithFileDeliverySink(t.Context(), func(context.Context, *octobusiness.ReportArtifact) error {
 		return nil
 	}, func(context.Context) error { return nil })
@@ -24,9 +39,12 @@ func TestRegisterMarkdownToolRequiresAdmittedNativeSink(t *testing.T) {
 	require.Contains(t, registry.ListTools(), "deliver_text_file")
 	_, err := registry.GetTool("octo_send_markdown")
 	require.NoError(t, err, "old saved tool calls remain resolvable")
+	var offered []string
 	for _, definition := range registry.GetModelFunctionDefinitions() {
 		require.NotEqual(t, "octo_send_markdown", definition.Name, "legacy alias must not clutter the model's tools")
+		offered = append(offered, definition.Name)
 	}
+	require.Equal(t, 1, countName(offered, "deliver_text_file"))
 }
 
 type toolSurfaceKBService struct {
@@ -186,4 +204,72 @@ func TestRegisterToolsOffersWikiWritesOnlyForWritableKBs(t *testing.T) {
 	for _, name := range writeTools {
 		require.Contains(t, names, name)
 	}
+}
+
+func TestRegisterProductToolsHonorsSelectionAndKeepsFirstRegistration(t *testing.T) {
+	svc := newOctoToolSurfaceService(t, &types.KnowledgeBase{ID: "kb"})
+	register := func(cfg *types.AgentConfig, registry *tools.ToolRegistry) {
+		t.Helper()
+		require.NoError(t, svc.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
+	}
+	for _, selection := range [][]string{{}, {"octo_report", "deliver_text_file", "octo_send_markdown"}} {
+		registry := tools.NewToolRegistry()
+		register(toolSurfaceConfig(selection...), registry)
+		require.Empty(t, registry.ListTools(), "individual names cannot enable a group or file delivery")
+	}
+
+	registry := tools.NewToolRegistry()
+	first := &productTestTool{Tool: tools.NewSequentialThinkingTool(), name: octobusiness.ToolReport}
+	registry.RegisterTool(first)
+	register(toolSurfaceConfig("octo_knowledge_operations", "octo_knowledge_operations"), registry)
+	require.Len(t, registry.ListTools(), 7)
+	report, err := registry.GetTool(octobusiness.ToolReport)
+	require.NoError(t, err)
+	require.Same(t, first, report)
+	require.NotContains(t, registry.ListTools(), "octo_knowledge_operations")
+}
+
+func TestRegisterProductToolsPreservesCoreApprovalAndScope(t *testing.T) {
+	kb := &types.KnowledgeBase{ID: "kb"}
+	kb.IndexingStrategy.WikiEnabled = true
+	svc := newOctoToolSurfaceService(t, kb)
+	cfg := toolSurfaceConfig(tools.ToolWikiWritePage, tools.ToolThinking)
+	cfg.WritableKBIDs = []string{"kb"}
+	cfg.OperationsAgentID = "assistant"
+	registry := tools.NewToolRegistry()
+	require.NoError(t, svc.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
+	write, err := registry.GetTool(tools.ToolWikiWritePage)
+	require.NoError(t, err)
+	require.IsType(t, (*tools.ConfirmedTool)(nil), write)
+
+	cfg.SharedAgentReadOnly = true
+	registry = tools.NewToolRegistry()
+	require.NoError(t, svc.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
+	require.Equal(t, []string{tools.ToolThinking}, registry.ListTools())
+}
+
+func TestRegisterProductToolsFiltersSourceReaders(t *testing.T) {
+	kb := &types.KnowledgeBase{ID: "kb", TenantID: 7}
+	svc := newOctoToolSurfaceService(t, kb)
+	names := []string{tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup}
+	register := func(s *agentService, cfg *types.AgentConfig) []string {
+		t.Helper()
+		registry := tools.NewToolRegistry()
+		require.NoError(t, s.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
+		return registry.ListTools()
+	}
+	require.Empty(t, register(newToolSurfaceService(kb), toolSurfaceConfig(names...)))
+	noScope := toolSurfaceConfig(names...)
+	noScope.KnowledgeBases, noScope.SearchTargets = nil, nil
+	require.Empty(t, register(svc, noScope))
+	require.ElementsMatch(t, names, register(svc, toolSurfaceConfig(names...)))
+	for _, name := range names {
+		require.Equal(t, []string{name}, register(svc, toolSurfaceConfig(name)))
+	}
+}
+
+func TestAgentToolExtensionsRejectMissingAgent(t *testing.T) {
+	result, err := WithAgentToolExtensions(nil, AgentToolExtensions{})
+	require.Error(t, err)
+	require.Nil(t, result)
 }

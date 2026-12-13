@@ -20,6 +20,8 @@ import (
 // Keep product-specific providers in one composition root. A configured
 // provider with missing dependencies still fails container construction.
 func registerProductExtensions(c *dig.Container) {
+	must(c.Provide(service.NewOctoAgentToolExtensions))
+	must(c.Decorate(service.WithAgentToolExtensions))
 	must(c.Provide(octointegration.NewHandler))
 	must(c.Provide(service.NewOctoBusiness))
 	must(c.Provide(octobusiness.NewHandler))

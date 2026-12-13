@@ -183,7 +183,3 @@ func octoManagementRevision(values ...any) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
-
-func newOctoBusiness(db *gorm.DB, kbs interfaces.KnowledgeBaseService, knowledge interfaces.KnowledgeService) *octobusiness.Service {
-	return NewOctoBusiness(db, kbs, knowledge)
-}
