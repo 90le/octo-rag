@@ -7,6 +7,7 @@ import (
 	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -163,6 +164,49 @@ func TestHostApprovalModeRejectsDelegatedAndUnattendedIdentities(t *testing.T) {
 			c.Params = gin.Params{{Key: "id", Value: "s1"}}
 			h.SetHostApprovalMode(c)
 			require.Equal(t, http.StatusForbidden, lastAppError(t, c).HTTPCode)
+			require.Empty(t, modes.modes)
+		})
+	}
+}
+
+func TestHostApprovalModeRejectsAnOversizedBody(t *testing.T) {
+	modes := &fakeHostModes{modes: map[string]string{}}
+	h := &Handler{sessionService: modeSessionService{owned: map[string]bool{"s1": true}}, hostModes: modes}
+
+	oversized := `{"mode":"auto","padding":"` + strings.Repeat("x", 8<<10) + `"}`
+	_, c := modeRequest(t, h, http.MethodPut, "s1", oversized)
+
+	appErr := lastAppError(t, c)
+	require.Equal(t, http.StatusBadRequest, appErr.HTTPCode)
+	require.Contains(t, appErr.Error(), "too large")
+	// The oversized body must not reach the mode store.
+	require.Empty(t, modes.modes)
+}
+
+func TestHostApprovalModeBodyBoundary(t *testing.T) {
+	const mode = `{"mode":"auto"}`
+	padded := mode + strings.Repeat(" ", hostApprovalModeMaxBodyBytes-len(mode))
+	for _, tc := range []struct {
+		name  string
+		body  string
+		valid bool
+	}{
+		{"exactly at limit", padded, true},
+		{"over limit with trailing whitespace", padded + " ", false},
+		{"two values", mode + mode, false},
+		{"empty", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := &fakeHostModes{modes: map[string]string{}}
+			h := &Handler{sessionService: modeSessionService{owned: map[string]bool{"s1": true}}, hostModes: modes}
+			rec, c := modeRequest(t, h, http.MethodPut, "s1", tc.body)
+			if tc.valid {
+				require.Empty(t, c.Errors)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, "auto", modes.modes["s1"])
+				return
+			}
+			require.Equal(t, http.StatusBadRequest, lastAppError(t, c).HTTPCode)
 			require.Empty(t, modes.modes)
 		})
 	}

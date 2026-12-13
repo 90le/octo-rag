@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +26,10 @@ type hostApprovalModeBody struct {
 	Mode string `json:"mode"`
 }
 
+// hostApprovalModeMaxBodyBytes bounds the mode switch body, which is one enum
+// field. Match the limit on other small session settings.
+const hostApprovalModeMaxBodyBytes = 4 << 10
+
 // checkHostModeSession answers 404 outside Lite and for sessions the caller
 // cannot read. Reading uses GetSession, which lets a tenant admin see a
 // channel session. Writing uses GetOwnedSession, so that same admin cannot
@@ -39,7 +45,7 @@ func (h *Handler) checkOwnedHostModeSession(c *gin.Context) (string, bool) {
 func (h *Handler) lookupHostModeSession(c *gin.Context, write bool) (string, bool) {
 	ctx := c.Request.Context()
 	if h.hostModes == nil {
-		_ = c.Error(errors.NewNotFoundError("host approval mode is only available in WeKnora Lite"))
+		_ = c.Error(errors.NewNotFoundError("host approval mode is only available in Octo Lite"))
 		return "", false
 	}
 	if !types.CanManageHostApprovals(ctx) {
@@ -85,9 +91,25 @@ func (h *Handler) SetHostApprovalMode(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// Read through EOF under the limit, including trailing bytes on chunked
+	// requests. Apply the setting only after validating the entire document.
+	if c.Request.Body == nil {
+		_ = c.Error(errors.NewBadRequestError("missing request body"))
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, hostApprovalModeMaxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if stderrors.As(err, &tooLarge) {
+			_ = c.Error(errors.NewBadRequestError("request body is too large"))
+			return
+		}
+		_ = c.Error(errors.NewBadRequestError("cannot read request body"))
+		return
+	}
 	var body hostApprovalModeBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		_ = c.Error(errors.NewBadRequestError(err.Error()))
+	if err := json.Unmarshal(raw, &body); err != nil {
+		_ = c.Error(errors.NewBadRequestError("invalid request body"))
 		return
 	}
 	switch body.Mode {

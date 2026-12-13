@@ -17,6 +17,7 @@
 - **扫描 PDF**　渲染进程不再反复加载 gRPC 服务和其他解析器。保留并行渲染、每 16 页释放资源、图片质量和来源定位。升级时需重建解析器镜像并使用默认启动命令。[#499](https://github.com/90le/octo-weknora/pull/499)
 - **Go 依赖**　将 `swag/yamlutils` 更新到 `v0.27.1`，将 `klauspost/compress` 更新到 `v1.20.2`，修复两项高危依赖告警。[#475](https://github.com/90le/octo-weknora/pull/475) · [#477](https://github.com/90le/octo-weknora/pull/477)
 - **会话切换**　切换或清空对话后，旧消息和排队追问不再重新出现。断线续播时保留审批状态和原到期时间。
+- **Lite 审核设置**　切换会话审核模式时拒绝超长请求和多个连续的设置对象，保留原审核状态。
 
 ## [1.0.1] - 2026-12-12
 
