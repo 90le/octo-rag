@@ -4,10 +4,16 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/dig"
+	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/handler"
+	"github.com/Tencent/WeKnora/internal/handler/session"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/router"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 func TestOctoIMExtensionPhases(t *testing.T) {
@@ -56,5 +62,56 @@ func TestOctoReportTaskRegistration(t *testing.T) {
 	task := newOctoReportTask(&octobusiness.Service{})
 	if task.Name != octobusiness.TypeReportSend || task.Handle == nil {
 		t.Fatal("Octo report task must retain its queue name and handler")
+	}
+}
+
+func TestOctoWorkspaceRouteProviders(t *testing.T) {
+	type inputs struct {
+		dig.In
+		Routes []router.WorkspaceRoutes `group:"workspaceRoutes"`
+	}
+	for _, tc := range []struct {
+		name    string
+		roots   func() *handler.LocalRootHandler
+		wantErr string
+	}{
+		{"complete", func() *handler.LocalRootHandler { return &handler.LocalRootHandler{} }, ""},
+		{"missing grant handler", nil, "LocalRootHandler"},
+		{"nil grant handler", func() *handler.LocalRootHandler { return nil }, "local root handlers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := dig.New()
+			registerProductExtensions(c)
+			for _, provider := range []any{
+				func() *gorm.DB { return &gorm.DB{} },
+				func() interfaces.KnowledgeBaseService { return nil },
+				func() interfaces.KnowledgeService { return nil },
+				func() interfaces.SessionService { return nil },
+				func() interfaces.ModelService { return nil },
+				func() *handler.IMHandler { return &handler.IMHandler{} },
+				func() *session.Handler { return &session.Handler{} },
+				func() *handler.DataSourceHandler { return &handler.DataSourceHandler{} },
+			} {
+				require.NoError(t, c.Provide(provider))
+			}
+			if tc.roots != nil {
+				require.NoError(t, c.Provide(tc.roots))
+			}
+			resolved := false
+			err := c.Invoke(func(in inputs) {
+				resolved = true
+				require.Len(t, in.Routes, 4)
+				for _, register := range in.Routes {
+					require.NotNil(t, register)
+				}
+			})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				require.True(t, resolved)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			require.False(t, resolved, "partial workspace registration must fail during startup")
+		})
 	}
 }

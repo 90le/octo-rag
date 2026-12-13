@@ -124,6 +124,7 @@ python3 scripts/check_docs.py
 - 基线是上游 Tencent/WeKnora v0.8.3（2026-10-14）。此后没有再合入过上游的版本，模块路径保持 `github.com/Tencent/WeKnora` 不变。
 - 不做例行的上游全量合入，也不 `git merge upstream/main`。需要上游的某个修复或功能时，按 [从上游移植改动](upstream.md) 逐个提交移植，再按本文的流程走 PR。先用 `python3 scripts/upstream_touch.py <提交>` 看它会碰到 Octo 的哪些文件；Octo 改动过的区域见 [架构](../product/architecture.md) 的“代码分布”。
 - 上游在 v0.8.3 之后新增的迁移，编号会和 Octo 的撞（Octo 从 PostgreSQL `000119`、SQLite `000037` 开始），移植时要重新编号。
+- 新增工作区 API 时，按[扩展说明](../product/architecture.md#渠道和工作区扩展)将专有路由接入 `workspaceRoutes`。同时验证扩展可独立装配、注册顺序不影响权限、缺少必需依赖会报错。职责落在现有上游接口的行为继续复用原实现。
 - 产品身份和 fork 专属的配置由 `scripts/check_octo_identity.py` 守着：移植时保留 Octo 一侧，有意改动时在同一个提交里更新清单。
 - 仓库里保留的上游发布流水线和交付配置（Docker Hub 镜像、Helm chart、根目录 Compose）不属于 Octo 的交付路径，见 [构建与部署](../ops/deploy.md)。
 

@@ -22,7 +22,11 @@ func TestIMWebOwnerRoutesRejectAPIKeys(t *testing.T) {
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}, g.apiKeyAuthorizer.Middleware())
-	RegisterIMChannelRoutes(v1, &handler.IMHandler{}, g)
+	h := &handler.IMHandler{}
+	RegisterIMChannelRoutes(v1, h, g)
+	register, err := NewOctoChannelRoutes(h)
+	require.NoError(t, err)
+	register(v1, g)
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		_, registered := g.apiKeyAuthorizer.Lookup(method, "/api/v1/im-channels/:id/web-owner")
 		require.False(t, registered)

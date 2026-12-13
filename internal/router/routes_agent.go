@@ -328,17 +328,10 @@ func RegisterIMChannelRoutes(r *gin.RouterGroup, imHandler *handler.IMHandler, g
 	channels := g.apiKeyGroup(r.Group("/im-channels"), apiKeyManageChannels(apiKeyFullAccess()))
 	{
 		channels.GET("", g.Viewer(), imHandler.ListAllIMChannels)
-		channels.POST("/octo-private-preview", g.Admin(), imHandler.PreviewOctoPrivatePolicy)
-		channels.GET("/:id/events", g.Admin(), imHandler.IMChannelEvents)
-		channels.GET("/:id/runtime-events", g.Viewer(), imHandler.IMChannelRuntimeEvents)
 		channels.PUT("/:id", g.Admin(), imHandler.UpdateIMChannel)
 		channels.DELETE("/:id", g.Admin(), imHandler.DeleteIMChannel)
 		channels.POST("/:id/toggle", g.Admin(), imHandler.ToggleIMChannel)
 	}
-	// A web account is required; leave these routes out of the API-key registry.
-	r.GET("/im-channels/:id/web-owner", g.Viewer(), imHandler.GetWebOwner)
-	r.PUT("/im-channels/:id/web-owner", g.Admin(), imHandler.BindWebOwner)
-	r.DELETE("/im-channels/:id/web-owner", g.Admin(), imHandler.UnbindWebOwner)
 
 	// WeChat QR code login (requires authentication) — Admin+: a successful
 	// scan binds a personal WeChat account to the tenant.
