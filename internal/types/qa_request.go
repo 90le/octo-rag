@@ -68,13 +68,14 @@ const (
 	PageWiki          = "wiki"
 	PageAgentEditor   = "agent_editor"
 	PageModelSettings = "settings_models"
+	PageSettings      = "settings"
 	PageMCPServices   = "mcp_services"
 	PageChat          = "chat"
 )
 
 var pageContextPages = map[string]struct{}{
 	PageKnowledgeBase: {}, PageWiki: {}, PageAgentEditor: {},
-	PageModelSettings: {}, PageMCPServices: {}, PageChat: {},
+	PageModelSettings: {}, PageSettings: {}, PageMCPServices: {}, PageChat: {},
 }
 
 // IsPageContextPage reports whether page is a known page identifier.

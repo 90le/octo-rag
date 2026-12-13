@@ -19,15 +19,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service"
 )
 
-// stubASRModelLookup answers the model check without a database.
-type stubASRModelLookup struct {
+// stubAgentModelLookup answers the model check without a database.
+type stubAgentModelLookup struct {
 	model *types.Model
 	err   error
 
 	lookups []string
 }
 
-func (s *stubASRModelLookup) GetModelByID(_ context.Context, id string) (*types.Model, error) {
+func (s *stubAgentModelLookup) GetModelByID(_ context.Context, id string) (*types.Model, error) {
 	s.lookups = append(s.lookups, id)
 	return s.model, s.err
 }
@@ -82,8 +82,8 @@ func serveASRAgent(t *testing.T, method, path, body string, h *CustomAgentHandle
 // Saved unchecked, it failed only at the first dictation, as a server error
 // that named neither the agent nor the setting.
 func TestAgentASRModelValidationRejectsUnknownID(t *testing.T) {
-	lookup := &stubASRModelLookup{err: service.ErrModelNotFound}
-	h := &CustomAgentHandler{asrModels: lookup}
+	lookup := &stubAgentModelLookup{err: service.ErrModelNotFound}
+	h := &CustomAgentHandler{models: lookup}
 
 	err := h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "asr-gone"}, "")
@@ -95,8 +95,8 @@ func TestAgentASRModelValidationRejectsUnknownID(t *testing.T) {
 }
 
 func TestAgentASRModelValidationAcceptsASRModel(t *testing.T) {
-	lookup := &stubASRModelLookup{model: activeASRModel("asr-1")}
-	h := &CustomAgentHandler{asrModels: lookup}
+	lookup := &stubAgentModelLookup{model: activeASRModel("asr-1")}
+	h := &CustomAgentHandler{models: lookup}
 
 	require.NoError(t, h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "asr-1"}, ""))
@@ -106,10 +106,10 @@ func TestAgentASRModelValidationAcceptsASRModel(t *testing.T) {
 // API call; it used to be stored and reach the vendor's transcription
 // endpoint, which answered 404 for the model.
 func TestAgentASRModelValidationRejectsOtherModelType(t *testing.T) {
-	lookup := &stubASRModelLookup{model: &types.Model{
+	lookup := &stubAgentModelLookup{model: &types.Model{
 		ID: "chat-1", Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
 	}}
-	h := &CustomAgentHandler{asrModels: lookup}
+	h := &CustomAgentHandler{models: lookup}
 
 	err := h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "chat-1"}, "")
@@ -121,10 +121,10 @@ func TestAgentASRModelValidationRejectsOtherModelType(t *testing.T) {
 }
 
 func TestAgentASRModelValidationRejectsInactiveModel(t *testing.T) {
-	lookup := &stubASRModelLookup{model: &types.Model{
+	lookup := &stubAgentModelLookup{model: &types.Model{
 		ID: "local-1", Type: types.ModelTypeASR, Status: types.ModelStatusDownloading,
 	}}
-	h := &CustomAgentHandler{asrModels: lookup}
+	h := &CustomAgentHandler{models: lookup}
 
 	err := h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "local-1"}, "")
@@ -138,8 +138,8 @@ func TestAgentASRModelValidationRejectsInactiveModel(t *testing.T) {
 // A selection made earlier must not block an unrelated change such as a
 // rename, so the stored ID is not looked up again.
 func TestAgentASRModelValidationSkipsUnchangedID(t *testing.T) {
-	lookup := &stubASRModelLookup{err: service.ErrModelNotFound}
-	h := &CustomAgentHandler{asrModels: lookup}
+	lookup := &stubAgentModelLookup{err: service.ErrModelNotFound}
+	h := &CustomAgentHandler{models: lookup}
 
 	require.NoError(t, h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "asr-gone"}, "asr-gone"))
@@ -148,8 +148,8 @@ func TestAgentASRModelValidationSkipsUnchangedID(t *testing.T) {
 
 // Most agents never dictate, so an empty selection must not pay for a lookup.
 func TestAgentASRModelValidationSkipsEmptyID(t *testing.T) {
-	lookup := &stubASRModelLookup{}
-	h := &CustomAgentHandler{asrModels: lookup}
+	lookup := &stubAgentModelLookup{}
+	h := &CustomAgentHandler{models: lookup}
 
 	require.NoError(t, h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{AudioUploadEnabled: true}, ""))
@@ -159,8 +159,8 @@ func TestAgentASRModelValidationSkipsEmptyID(t *testing.T) {
 // A lookup failure is not the user's fault; it must not read as "you picked a
 // model that does not exist".
 func TestAgentASRModelValidationSurfacesLookupFailure(t *testing.T) {
-	lookup := &stubASRModelLookup{err: stderrors.New("database is on fire")}
-	h := &CustomAgentHandler{asrModels: lookup}
+	lookup := &stubAgentModelLookup{err: stderrors.New("database is on fire")}
+	h := &CustomAgentHandler{models: lookup}
 
 	err := h.validateAgentASRModel(agentTenantContext(),
 		types.CustomAgentConfig{ASRModelID: "asr-1"}, "")
@@ -179,7 +179,7 @@ func TestAgentASRModelValidationSkipsWhenServiceMissing(t *testing.T) {
 
 func TestCreateAgentRejectsUnknownASRModelBeforeStoring(t *testing.T) {
 	svc := &asrAgentService{}
-	h := &CustomAgentHandler{service: svc, asrModels: &stubASRModelLookup{err: service.ErrModelNotFound}}
+	h := &CustomAgentHandler{service: svc, models: &stubAgentModelLookup{err: service.ErrModelNotFound}}
 
 	rec := serveASRAgent(t, http.MethodPost, "/agents",
 		`{"name":"Dictation","config":{"audio_upload_enabled":true,"asr_model_id":"asr-gone"}}`, h)
@@ -195,8 +195,8 @@ func TestUpdateAgentRechecksOnlyAChangedASRModel(t *testing.T) {
 		Config: types.CustomAgentConfig{AudioUploadEnabled: true, ASRModelID: "asr-gone"},
 	}
 	svc := &asrAgentService{existing: existing}
-	lookup := &stubASRModelLookup{model: activeASRModel("asr-new")}
-	h := &CustomAgentHandler{service: svc, asrModels: lookup}
+	lookup := &stubAgentModelLookup{model: activeASRModel("asr-new")}
+	h := &CustomAgentHandler{service: svc, models: lookup}
 	body := func(name, id string) string {
 		return `{"name":"` + name + `","config":{"audio_upload_enabled":true,"asr_model_id":"` + id + `"}}`
 	}

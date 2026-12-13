@@ -24,6 +24,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
 import { useAuthStore } from '@/stores/auth'
 import { docsUrl } from '@/utils/docsUrl'
 import IMChannelPanel from '@/components/IMChannelPanel.vue'
@@ -37,6 +38,9 @@ const filterAgentId = ref('')
 const initialScopeId = ref('')
 const isGroups = computed(() => route.name === 'octoGroups')
 const workspaceKey = computed(() => String(auth.effectiveTenantId || ''))
+useAssistantPageContext(() => workspaceKey.value
+  ? { page: 'settings', section: isGroups.value ? 'integration-octo' : 'integration-im' }
+  : null)
 watch(
   () => route.query.agentId,
   (agentId) => { filterAgentId.value = typeof agentId === 'string' ? agentId : '' },

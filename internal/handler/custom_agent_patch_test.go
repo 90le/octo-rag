@@ -275,3 +275,65 @@ func TestPatchAgentSkillsFailClosedWithoutLister(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	assert.Zero(t, repo.writes)
 }
+
+// The assistant's partial update must persist the same rerank setting as the
+// editor, without erasing it when a later tool call changes another field.
+func TestPatchAgentRerankModel(t *testing.T) {
+	for _, tc := range []struct{ name, initial, body, want string }{
+		{"configure", "", `{"rerank_model_id":"rerank-1"}`, "rerank-1"},
+		{"replace", "rerank-1", `{"rerank_model_id":"rerank-2"}`, "rerank-2"},
+		{"unchanged", "rerank-1", `{"rerank_model_id":"rerank-1"}`, "rerank-1"},
+		{"trim", "", `{"rerank_model_id":" rerank-1 "}`, "rerank-1"},
+		{"omitted", "rerank-1", `{"name":"Renamed"}`, "rerank-1"},
+		{"null", "rerank-1", `{"rerank_model_id":null}`, "rerank-1"},
+		{"clear", "rerank-1", `{"rerank_model_id":""}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &agentAvatarRepository{agent: patchTestAgent()}
+			repo.agent.Config.RerankModelID = tc.initial
+			lookup := &stubAgentModelLookup{model: &types.Model{
+				ID: tc.want, Type: types.ModelTypeRerank, Status: types.ModelStatusActive,
+			}}
+			rec := servePatchWith(t, repo, tc.body, &CustomAgentHandler{models: lookup})
+			if tc.want != "" && tc.want != tc.initial {
+				require.Equal(t, []string{tc.want}, lookup.lookups)
+			} else {
+				require.Empty(t, lookup.lookups)
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, 1, repo.writes)
+			assert.Equal(t, tc.want, repo.agent.Config.RerankModelID)
+			assert.Equal(t, "model-1", repo.agent.Config.ModelID)
+			assert.Equal(t, []string{"kb-1"}, repo.agent.Config.KnowledgeBases)
+			var response struct {
+				Data types.CustomAgent `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			assert.Equal(t, tc.want, response.Data.Config.RerankModelID)
+		})
+	}
+}
+
+func TestPatchAgentRejectsUnavailableRerankModel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		lookup agentModelLookup
+		status int
+	}{
+		{"missing lookup", nil, http.StatusServiceUnavailable},
+		{"inaccessible", &stubAgentModelLookup{err: service.ErrModelNotFound}, http.StatusBadRequest},
+		{"wrong type", &stubAgentModelLookup{model: activeASRModel("model")}, http.StatusBadRequest},
+		{"inactive", &stubAgentModelLookup{model: &types.Model{
+			ID: "model", Type: types.ModelTypeRerank, Status: types.ModelStatusDownloading,
+		}}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &agentAvatarRepository{agent: patchTestAgent()}
+			repo.agent.Config.RerankModelID = "original"
+			rec := servePatchWith(t, repo, `{"rerank_model_id":"model"}`, &CustomAgentHandler{models: tc.lookup})
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			require.Zero(t, repo.writes)
+			require.Equal(t, "original", repo.agent.Config.RerankModelID)
+		})
+	}
+}

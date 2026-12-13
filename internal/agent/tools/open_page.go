@@ -36,7 +36,6 @@ var AgentEditorSections = []string{
 // Pages without a resource of their own: the settings dialog at a section,
 // the toolbox at a tool, and the lists in the sidebar.
 const (
-	openPageSettings       = "settings"
 	openPageToolbox        = "toolbox"
 	openPageAgents         = "agents"
 	openPageKnowledgeBases = "knowledge_bases"
@@ -46,7 +45,7 @@ const (
 
 var openPages = []string{
 	types.PageKnowledgeBase, types.PageWiki, types.PageAgentEditor, types.PageModelSettings, types.PageMCPServices,
-	openPageSettings, openPageToolbox, openPageAgents, openPageKnowledgeBases, openPageOrganizations,
+	types.PageSettings, openPageToolbox, openPageAgents, openPageKnowledgeBases, openPageOrganizations,
 	openPageAutomations,
 }
 
@@ -60,8 +59,10 @@ var SettingsSections = map[string]openPageSection{
 	"assistant":             {"助手", "Assistant"},
 	"mymemory":              {"我的记忆", "My memory"},
 	"envvars":               {"沙箱密钥", "Sandbox secrets"},
+	"credentialvault":       {"站点账号登记册", "Site accounts"},
 	"tenant":                {"空间信息", "Workspace Info"},
 	"members":               {"成员管理", "Members"},
+	"defaults":              {"默认配置", "Defaults"},
 	"chathistory":           {"消息管理", "Message Management"},
 	"memory":                {"长期记忆", "Long-term memory"},
 	"models":                {"模型管理", "Model Management"},
@@ -78,7 +79,8 @@ var SettingsSections = map[string]openPageSection{
 	"runtime-queues":        {"任务队列", "Task Queues"},
 	"platform-api-keys":     {"平台 API Key", "Platform API Keys"},
 	"system-audit-log":      {"审计日志", "Audit log"},
-	"integration-im":        {"IM 集成", "IM Integration"},
+	"integration-im":        {"Bot 与私聊", "Bots and direct messages"},
+	"integration-octo":      {"Octo 群与 Bot", "Octo groups and bots"},
 	"integration-embed":     {"网页嵌入", "Web Embed"},
 	"integration-api":       {"API 集成", "API Integration"},
 	"integration-mcpserver": {"MCP Server", "MCP Server"},
@@ -185,7 +187,8 @@ const viewPageDescription = "" +
 	"has unsaved changes it is not left and they get a button instead; then ask them to open it and " +
 	"read it with read_page once they say it is open. To hand the user a page to act on, use open_page."
 
-const openPageSchema = `{
+// Use the same section registry for tool discovery and target validation.
+var openPageSchema = `{
   "type": "object",
   "properties": {
     "page": {
@@ -205,12 +208,10 @@ const openPageSchema = `{
       "description": "The part of the page to open. ` +
 	`agent_editor: basic, prompts, model, multimodal, conversation, suggestions, tools, mcp, skills, ` +
 	`knowledge, websearch, retrieval, share. ` +
-	`settings: general (personal preferences: language, theme, font), userprofile, assistant, mymemory, ` +
-	`envvars, tenant, members, chathistory, memory, models, ollama, weknoracloud, websearch, vectorstore, ` +
-	`parser, storage, sandbox, system (version), system-global, model-catalog, runtime-queues, ` +
-	`platform-api-keys, system-audit-log, integration-im, integration-embed, integration-api, ` +
-	`integration-mcpserver, integration-cli, integration-chrome, integration-claw; ` +
-	`a section the user may not see opens their first one. toolbox: skills, mcp, browserconnection."
+	`settings: ` + sectionKeys(SettingsSections) + `. General covers language, theme and font. ` +
+	`Use system for version information, defaults for workspace models and search, ` +
+	`and credentialvault for a user-opened link to private site aliases only. ` +
+	`A section the user may not see opens their first one. toolbox: ` + sectionKeys(ToolboxSections) + `."
     },
     "panel": {
       "type": "string",
@@ -421,7 +422,7 @@ func validateOpenPageInput(in openPageInput) error {
 			return err
 		}
 		return validateMCPServiceDraft(in.MCPServiceDraft)
-	case openPageSettings, openPageToolbox:
+	case types.PageSettings, openPageToolbox:
 		sections := SettingsSections
 		if in.Page == openPageToolbox {
 			sections = ToolboxSections
@@ -429,7 +430,7 @@ func validateOpenPageInput(in openPageInput) error {
 		if _, ok := sections[in.Section]; in.Section != "" && !ok {
 			return fmt.Errorf("section for page %s must be one of %s", in.Page, sectionKeys(sections))
 		}
-		if in.Page == openPageSettings {
+		if in.Page == types.PageSettings {
 			if err := validateSystemSettingsPanel(in); err != nil {
 				return err
 			}
@@ -546,7 +547,9 @@ func (t *OpenPageTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	button := fmt.Sprintf("The user now sees a button to open %s under your answer. Nothing was opened or "+
 		"saved yet: they open it, review the form and save it themselves. Your next reply is the answer "+
 		"they read: make it complete.", link.Label)
-	if !view {
+	// Private site aliases are managed by the user. A link never needs
+	// to navigate to the register or capture its contents on their behalf.
+	if !view || (input.Page == types.PageSettings && input.Section == "credentialvault") {
 		return openPageResult(link, button), nil
 	}
 	return t.navigate(ctx, link, button), nil
@@ -660,7 +663,7 @@ func (t *OpenPageTool) resolve(ctx context.Context, in openPageInput) (*OpenPage
 			link.MCPServiceDraft = d
 			link.Detail = pick("新服务：", "New service: ") + d.Name
 		}
-	case openPageSettings:
+	case types.PageSettings:
 		link.Label = pick("设置", "Settings")
 		if s, ok := SettingsSections[in.Section]; ok {
 			link.Section, link.Detail = in.Section, pick(s.zh, s.en)

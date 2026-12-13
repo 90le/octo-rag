@@ -33,6 +33,16 @@ export default {
     denied: '目前帳號無權回覆，請重新開啟對話確認權限。',
     rejected: '無法傳送，請檢查內容、附件和原對話狀態。',
   },
+  octoAssistant: {
+    settingsPages: {
+      'integration-octo': {
+        description: '我可以介紹業問的群組與 Bot 設定，以及如何管理業務問題和聯絡人。',
+        q1: '如何將群組與 Bot 關聯起來？',
+        q2: '群聊和私聊能使用的知識範圍有何不同？',
+        q3: '在哪裡維護業務問題和聯絡人？',
+      },
+    },
+  },
   storageSpaces: {
     addSource: 'Add source',
     fileStatusTitle: 'File status',

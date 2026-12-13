@@ -18,7 +18,7 @@
     <p v-else-if="loadError" class="vault-state vault-state--error">{{ loadError }}</p>
     <p v-else-if="items.length === 0" class="vault-state">{{ t('credentialVault.empty') }}</p>
 
-    <ul v-else class="vault-list">
+    <ul v-else class="vault-list" data-assistant-ignore>
       <li v-for="item in items" :key="item.id" class="vault-item">
         <div class="vault-item__main">
           <div class="vault-item__title">{{ item.title }}</div>
@@ -39,7 +39,7 @@
 
     <t-dialog v-model:visible="dialogVisible" :header="editing ? t('credentialVault.edit') : t('credentialVault.add')"
       :confirm-btn="{ content: t('credentialVault.save'), loading: saving }" @confirm="save" @close="resetForm">
-      <t-form label-align="top" @submit.prevent>
+      <t-form label-align="top" data-assistant-ignore @submit.prevent>
         <t-form-item :label="t('credentialVault.titleLabel')">
           <t-input v-model="form.title" :maxlength="100" />
         </t-form-item>

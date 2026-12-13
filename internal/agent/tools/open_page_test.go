@@ -138,6 +138,26 @@ func TestOpenPageLinksCheckedTargets(t *testing.T) {
 	}
 }
 
+func TestOpenPageSettingsDiscovery(t *testing.T) {
+	tool, d := openPageFixture(types.TenantRoleAdmin)
+	for _, section := range []string{"defaults", "credentialvault", "integration-octo", "chathistory"} {
+		assert.Contains(t, openPageSchema, section)
+		assert.Contains(t, viewPageSchema, section)
+		result := runOpenPage(t, tool, `{"page":"settings","section":"`+section+`"}`)
+		require.True(t, result.Success, result.Error)
+		assert.Equal(t, section, result.Data["section"])
+		assert.Equal(t, SettingsSections[section].en, result.Data["detail"])
+	}
+	assert.Empty(t, d.calls, "links do not read any workspace data")
+
+	actor := &fakePageActor{}
+	result := runOpenPage(t, NewViewPageTool(tool.rt, actor), `{"page":"settings","section":"credentialvault"}`)
+	require.True(t, result.Success, result.Error)
+	assert.Empty(t, actor.got, "private site aliases are never opened or read automatically")
+	assert.Nil(t, result.Data["navigated"])
+	assert.Contains(t, result.Output, "now sees a button")
+}
+
 func TestOpenPageDrafts(t *testing.T) {
 	tool, d := openPageFixture(types.TenantRoleAdmin)
 	result := runOpenPage(t, tool, `{"page":"settings_models","model_draft":{

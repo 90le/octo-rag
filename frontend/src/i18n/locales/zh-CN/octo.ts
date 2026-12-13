@@ -33,6 +33,16 @@ export default {
     denied: '当前账号无权回复，请重新打开会话核对权限。',
     rejected: '未能发送，请检查内容、附件和原会话状态。',
   },
+  octoAssistant: {
+    settingsPages: {
+      'integration-octo': {
+        description: '我可以介绍业问的群与 Bot 设置，以及如何管理业务问题和联系人。',
+        q1: '如何把群与 Bot 关联起来？',
+        q2: '群聊和私聊能使用的知识范围有什么区别？',
+        q3: '在哪里维护业务问题和联系人？',
+      },
+    },
+  },
   storageSpaces: {
     addSource: '添加来源',
     fileStatusTitle: '文件状态',
