@@ -2,7 +2,7 @@
 @import '../../shared/header.css';
 
 /* ==========================================================================
-   WeKnora 文档站主题
+   业问 Octo 文档站主题
    墨蓝（logo 主色）· 纸白 · 鎏金（帆浪点缀）
    ========================================================================== */
 
@@ -643,6 +643,8 @@ body {
 /* Reserve the same masthead space in the default documentation layout. */
 :root, .hide-nav, .hide-nav .VPSidebar { --vp-nav-height: 64px; }
 .wk-docs-header { position: fixed; left: 0; top: 0; }
+/* VitePress creates its 404 in the browser without transformPageData's navbar flag. */
+.wk-docs-header ~ .VPNav { display: none; }
 .VPLocalNav { top: var(--vp-nav-height); }
  .wk-docs-label { margin: 0; padding: 24px 0 16px; color: var(--wk-ink-mute); font-size: 12px; letter-spacing: .08em; }
 .wk-header-search .VPNavBarSearch { padding: 0; }

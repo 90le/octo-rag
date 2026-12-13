@@ -23,7 +23,7 @@
   caption="Agent 对话：推理过程与工具调用时间线"
   hint="展示一轮 Agent 回答，包含展开的思考步骤、工具调用卡片与最终答案的引用。" />
 
-配置决定智能体可访问的资料与工具，实际调用仍受当前用户或渠道的权限约束。
+配置决定智能体可访问的资料与工具，实际调用仍受当前用户或渠道的权限约束。绑定 [Octo 群聊或私聊](./12-im-integration.md#octo)后，应按渠道分别核对知识库范围和[技能、终端与文件投递权限](./22-skills-sandbox.md#octo-im)。
 
 ## 创建与使用智能体
 
@@ -442,7 +442,7 @@ flowchart TD
 
 默认工具白名单 `DefaultAllowedTools()`（Agent 未配置 `allowed_tools` 时的回退）：`search_knowledge`、`read_document`、`list_documents`、`search_conversations`。`web_search` / `web_fetch` 与 `search_memory` 不由白名单决定：注册时先从白名单中剔除，再分别按联网开关、记忆开关（空间、用户、智能体三方都允许）注入。
 
-**显式空工具列表**：`allowed_tools: []` 表示不选内置工具；未设置或 `null` 才使用默认列表。联网、记忆、MCP、沙箱及会话附件仍按各自开关和能力注册。v0.8.3 的迁移 `000116`（SQLite `000035`）会把旧智能推理配置中的空列表写成原默认工具，保留其行为。编辑器从 `GET /agents/tools` 获取工具目录和能力要求；新加入未知工具名会返回 400，历史未知项保留并返回警告，受其他开关管理的工具名从白名单移除。
+**显式空工具列表**：`allowed_tools: []` 表示不选内置工具；未设置或 `null` 才使用默认列表。联网、记忆、MCP、沙箱及会话附件仍按各自开关和能力注册。上游 v0.8.3 的迁移 `000116`（SQLite `000035`）会把旧智能推理配置中的空列表写成原默认工具，保留其行为。编辑器从 `GET /agents/tools` 获取工具目录和能力要求；新加入未知工具名会返回 400，历史未知项保留并返回警告，受其他开关管理的工具名从白名单移除。
 
 **旧工具名的兼容**：`knowledge_search`、`grep_chunks` 已合并为 `search_knowledge`；`list_knowledge_chunks`、`get_document_info`、`wiki_read_source_doc` 已合并为 `read_document`。`definitions.go` 的 `legacyToolSuccessors` 记录这组映射，`NormalizeAllowedTools` 在注册工具时把已保存 Agent 配置、预设与 API 调用里的旧名字自动改写为新工具，无需数据迁移；历史消息中记录的旧工具名仍能正常渲染。
 
@@ -549,7 +549,7 @@ var ToolCapabilityRequirements = map[string]ToolRequirement{
 
 `skills_selection_mode` 为 all/selected/none；selected 由 selected_skills 指定。运行时仅暴露所选沙箱中已安装且可用的技能。`@技能` 只把已授权的提及记录为本轮优先项，不收窄原白名单，也不会授权一个原本不可用的技能。
 
-统一入口为 `read_file` 和 `shell_exec(skill_name=..., command=...)`；旧 `read_skill`、`execute_skill_script` 不再注册。技能文件 URI 不是 shell 路径；执行包内脚本使用读取结果给出的目录或 `$WEKNORA_SKILL_DIR`。未选择空间沙箱配置时，脚本执行不可用；macOS 上的 Lite 桌面版改用[本机沙箱](22-skills-sandbox.md#lite-host)。
+统一入口为 `read_file` 和 `shell_exec(skill_name=..., command=...)`；旧 `read_skill`、`execute_skill_script` 不再注册。技能文件 URI 不是 shell 路径；执行包内脚本使用读取结果给出的目录或 `$OCTO_SKILL_DIR`。兼容别名为 `$YEWEN_SKILL_DIR` 和 `$WEKNORA_SKILL_DIR`。未选择空间沙箱配置时，脚本执行不可用；macOS 上的 Lite 桌面版改用[本机沙箱](22-skills-sandbox.md#lite-host)。
 
 #### 会话环境与文件 {#_5-2-会话环境与文件}
 

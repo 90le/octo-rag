@@ -63,7 +63,8 @@ export function ModelLeaderboard() {
       <div id="models-main">
 <header className="hero">
   <div className="wrap hero-in">
-    <h1>模型评测榜单</h1>
+    <h1>上游模型评测参考</h1>
+    <p>数据来自上游 WeKnora v0.8.0，适合初选模型。请用自己的知识库在业问中验证。</p>
     <p className="lead">
       在相同数据以及配置参数下，横向对比 <strong>Chat</strong>、<strong>Embed</strong> 与 <strong>Rerank</strong> 的模型表现，并提供模型效果排行榜。
     </p>
@@ -434,9 +435,9 @@ export function ModelLeaderboard() {
 
 <footer>
   <div className="wrap foot-in">
-    <span>WeKnora 模型评测</span>
+    <span>上游 WeKnora 模型评测</span>
     <span>数据截至 2026-10-08</span>
-    <span>WeKnora 版本 v0.8.0</span>
+    <span>评测基线为上游 v0.8.0</span>
   </div>
 </footer>
       </div>

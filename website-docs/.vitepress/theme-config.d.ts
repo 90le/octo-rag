@@ -2,7 +2,7 @@ import 'vitepress'
 
 declare module 'vitepress/dist/client/theme-default/config' {
   export interface ThemeConfig {
-    /** 文档站点展示的 WeKnora 发布版本（来自仓库根 VERSION） */
-    weknoraVersion?: string
+    /** 文档站点展示的 Octo 版本（来自 website-docs/VERSION） */
+    octoVersion?: string
   }
 }

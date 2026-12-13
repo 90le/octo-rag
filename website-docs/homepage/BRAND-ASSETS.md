@@ -4,8 +4,8 @@ Logos identify supported integrations and the teams or products featured in the 
 
 Paths below written as `public/brand/…`, `public/brands/…` and `public/product/…` live under `public/docs/_home/`, so the site serves them from `/docs/_home/` next to the rest of the documentation.
 
-- WeKnora logo: `docs/images/logo.png` from the WeKnora repository (the README logo), copied unchanged to `public/brand/weknora-original.png`. The site preserves all lettering, graphics and proportions. CSS hides only the empty outer canvas and blends the white background into the page; dark mode uses an inverted presentation with hue rotation. The source image remains unchanged.
-- WeKnora browser icon: copied unchanged from the existing product's `frontend/public/favicon.ico` into the documentation (`/docs/favicon.ico`), which the homepage also uses. The replacement square sail SVG is no longer shipped.
+- The 业问 Octo light and dark wordmarks and favicon come from `frontend/public/brand/`. Their canonical site copies live in `../public/brand/`, served at `/docs/brand/` by both applications.
+- Historical upstream artwork remains at `/docs/_home/brand/weknora-original.png` and `/docs/favicon.ico` for old links. The Octo mastheads use the SVGs above.
 - Feishu, GitLab, Tencent IMA, Notion, Yuque, RSS, WeCom, Slack, Telegram: copied unchanged from the WeKnora frontend asset library.
 - Seafile: copied unchanged from `frontend/src/assets/img/datasource-seafile.png` to `public/brands/seafile.png`.
 - OpenAI, DeepSeek, Qwen, Hunyuan, Gemini, Ollama, MCP: static SVGs from [Lobe Icons](https://github.com/lobehub/lobe-icons), `@lobehub/icons-static-svg@1.95.0`. Upstream MIT license included with assets.
@@ -18,7 +18,7 @@ Paths below written as `public/brand/…`, `public/brands/…` and `public/produ
 - WeChat Dialog Open Platform: [official platform icon](https://res.wx.qq.com/mmspraiweb_node/dist/static/logo/logo180.png), referenced by the platform login page and saved unchanged as `public/brands/wechat-dialog.png`.
 - Tencent Cloud: [official website icon](https://cloudcache.tencent-cloud.com/qcloud/favicon.ico), referenced by the Lighthouse product page and saved unchanged as `public/brands/tencent-cloud.ico`. Both platform icons retain their original colors in light and dark mode.
 
-## Community showcase
+## Upstream WeKnora community showcase
 
 The first eight logos below were copied from the maintainer-supplied `素材包.zip` on 2026-10-29. Eight more brands were added from `合作素材_20261119.zip` on 2026-11-19; existing brands in that pack are not duplicated. The new logos are copied byte-for-byte. All logos are served locally from `public/docs/_home/adopters/`, preserving the original artwork and proportions; only trailing whitespace in the original Lighthouse SVG was normalized. The entire logo card keeps a white background and dark company names in both themes, so white image canvases share the same surface. Original logo colors are preserved without filters or blending; there is no separate inner backing. The section and hover details follow the site theme. `app/adopters.ts` contains concise display copy based on the supplied use cases and [the public showcase issue](https://github.com/Tencent/WeKnora/issues/4801).
 

@@ -29,12 +29,20 @@ const pages = await walk(root);
 for (const file of pages) {
   const html = await readFile(file, 'utf8');
   const route = '/' + relative(root, file).replaceAll('\\', '/');
-  const base = new URL(route, 'https://weknora.test');
+  const base = new URL(route, 'https://octo.test');
+  if (!/<title\b[^>]*>[^<]*业问 Octo[^<]*<\/title>/i.test(html)) failures.push(`${route}: missing Octo page title`);
   for (const match of html.matchAll(/<(?:a|link|img|script|source|video)\b[^>]*>/g)) {
     const tag = match[0];
     for (const [, raw] of tag.matchAll(/(?:href|src|poster)="([^"]+)"/g)) {
       const url = new URL(raw.replaceAll('&amp;', '&'), base);
-      if (url.origin !== base.origin) continue;
+      if (url.origin !== base.origin) {
+        // External anchors are references. Scripts, fonts and images must work offline.
+        if (['http:', 'https:'].includes(url.protocol) && !tag.startsWith('<a ') &&
+          (!tag.startsWith('<link ') || /rel="(?:stylesheet|preload|modulepreload|preconnect|prefetch|dns-prefetch|icon)"/.test(tag))) {
+          failures.push(`${route}: external page resource ${url.origin}`);
+        }
+        continue;
+      }
       // The upstream router forwards only these two prefixes to this service.
       if (url.pathname !== base.pathname && url.pathname !== '/' && !url.pathname.startsWith('/docs/')) failures.push(`${route}: ${url.pathname} is outside / and /docs/`);
       if (!checked.has(url.pathname)) checked.set(url.pathname, !!await resolveSiteFile(root, url.pathname));

@@ -1,16 +1,38 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
-const origin = process.env.SITE_TEST_URL || 'http://127.0.0.1:3000';
+const origin = new URL(process.env.SITE_TEST_URL || 'http://127.0.0.1:3000').origin;
 const key = 'vitepress-theme-appearance';
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
-const context = await browser.newContext({ colorScheme: 'light', viewport: { width: 1440, height: 1000 } });
-const page = await context.newPage();
 const errors = [];
-context.on('page', p => p.on('pageerror', error => errors.push(error.message)));
-page.on('pageerror', error => errors.push(error.message));
+const externalOrigins = new Set();
+async function siteContext(options) {
+  const ctx = await browser.newContext({ ...options, serviceWorkers: 'block' });
+  ctx.on('page', p => p.on('pageerror', error => errors.push(error.message)));
+  // Linked upstream sites and the optional video must stay idle until explicitly opened.
+  await ctx.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin || !['http:', 'https:'].includes(url.protocol)) return route.continue();
+    externalOrigins.add(url.origin);
+    return route.abort('blockedbyclient');
+  });
+  return ctx;
+}
+const context = await siteContext({ colorScheme: 'light', viewport: { width: 1440, height: 1000 } });
+const page = await context.newPage();
+async function expectLogo(p, dark) {
+  const logo = p.locator('.wk-brand img:visible');
+  await logo.waitFor();
+  assert.equal(await logo.count(), 1);
+  assert.equal(await logo.getAttribute('src'), `/docs/brand/yewen-horizontal${dark ? '-dark' : ''}.svg`);
+  assert.equal(await logo.getAttribute('alt'), '业问 Octo');
+  await p.waitForFunction(() => [...document.querySelectorAll('.wk-brand img')].every(
+    image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0,
+  ));
+}
 async function expectTheme(p, dark) {
   await p.waitForFunction(expected => document.documentElement.classList.contains('dark') === expected, dark);
+  await expectLogo(p, dark);
 }
 async function homepage(p = page) {
   await p.waitForSelector('#hero-title');
@@ -47,6 +69,8 @@ try {
   assert.equal((await page.goto(origin + '/')).status(), 200);
   await expectTheme(page, false);
   const masthead = await headerGeometry(page);
+  assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-weknora');
+  assert.equal(await page.getByRole('navigation', { name: '业问工作区指南' }).getByRole('link').count(), 3);
   await page.getByRole('switch', { name: '切换到深色' }).click();
   await expectTheme(page, true);
   assert.equal(await page.evaluate(k => localStorage.getItem(k), key), 'dark');
@@ -57,8 +81,12 @@ try {
   await expectTheme(page, true);
   assert.equal(new URL(page.url()).pathname, '/docs/01-getting-started/03-quickstart.html');
   assert.match(await page.locator('.VPDoc h1').innerText(), /快速上手/);
+  const diagram = page.locator('.VPDoc .mermaid svg').first();
+  await diagram.waitFor();
+  assert.match(await diagram.textContent(), /docreader/, 'The quickstart Mermaid diagram must render with its own labels');
   assert.equal(await page.getByRole('link', { name: '文档首页', exact: true }).count(), 0);
   assert.deepEqual((await headerGeometry(page)).controls, masthead.controls);
+  assert.equal(await page.locator('#main-navigation').getByRole('link', { name: '版本', exact: true }).getAttribute('href'), 'https://github.com/90le/octo-weknora/releases');
   assert.deepEqual((await headerGeometry(page)).links.map(link => link[0]), ['快速开始', '架构', '功能', 'API', '客户端', '开发', '版本', 'GitHub']);
   assert.equal(await page.locator('.wk-header').evaluate(el => el.getBoundingClientRect().height), 64);
   assert.equal(context.pages().length, 1);
@@ -91,8 +119,12 @@ try {
   await expectTheme(page, false);
   assert.equal(context.pages().length, 1);
 
-  // Navigation to the current release feature docs, returning through the explicit home link.
-  await page.locator('#release').getByRole('link', { name: '原文引用定位', exact: true }).click();
+  // Select the citation slide, then follow its guide rather than a neighboring slide's link.
+  const gallery = page.locator('#release-gallery');
+  await gallery.getByRole('button', { name: /原文引用定位/ }).click();
+  const guide = gallery.locator('[data-active="true"]').getByRole('link', { name: /了解更多/ });
+  assert.equal(await guide.getAttribute('href'), '/docs/03-features/18-chat-experience.html');
+  await guide.click();
   await page.waitForSelector('.VPDoc h1');
   assert.equal(new URL(page.url()).pathname, '/docs/03-features/18-chat-experience.html');
   assert.match(await page.locator('.VPDoc h1').innerText(), /会话与对话体验/);
@@ -113,7 +145,7 @@ try {
   await docs.close();
 
   // With no explicit selection, follow the operating-system preference.
-  const automatic = await browser.newContext({ colorScheme: 'dark' });
+  const automatic = await siteContext({ colorScheme: 'dark' });
   const autoPage = await automatic.newPage();
   await autoPage.goto(origin + '/');
   await expectTheme(autoPage, true);
@@ -164,27 +196,41 @@ try {
     assert.equal(response.status(), 200, path);
     assert.ok(!(await response.text()).includes('id="hero-title"'), 'A missing docs route must not fall back to the homepage');
   }
-  assert.equal((await context.request.get(origin + '/docs/this-page-does-not-exist')).status(), 404);
-  for (const width of [320, 801, 1024, 1920]) {
+  for (const [path, heading] of [['/this-page-does-not-exist', '页面未找到'], ['/docs/this-page-does-not-exist', '文档未找到']]) {
+    // VitePress hydrates its 404 content in the browser.
+    const missing = await page.goto(origin + path);
+    assert.equal(missing.status(), 404, path);
+    await page.getByRole('heading', { level: 1, name: heading }).waitFor();
+    assert.match(await page.title(), /业问 Octo/);
+    assert.equal(await page.locator('header.wk-header:visible').count(), 1);
+    assert.equal(await page.locator('header.VPNav:visible').count(), 0, '404 pages must not duplicate the shared masthead');
+    const homeLink = path.startsWith('/docs/') ? '返回文档首页' : '查看文档';
+    assert.equal(await page.getByRole('link', { name: homeLink, exact: true }).getAttribute('href'), '/docs/');
+  }
+  for (const width of [320, 375, 801, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     for (const path of ['/', '/docs/01-getting-started/02-installation.html']) {
-      await page.goto(origin + path);
-      await page.waitForSelector('.wk-header');
+      const response = await page.goto(origin + path);
+      assert.equal(response.status(), 200, path);
+      await page.waitForSelector(path === '/' ? '#hero-title' : '.VPDoc h1');
+      await page.evaluate(() => document.fonts.ready);
+      assert.match(await page.title(), /业问 Octo/);
+      assert.equal(await page.locator('.wk-brand').getAttribute('aria-label'), '业问 Octo 首页');
+      assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-weknora');
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, `${path} at ${width}px overflows horizontally by ${overflow}px`);
       const dimensions = await page.locator('.wk-header').evaluate(el => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, scrollWidth: el.scrollWidth }));
       assert.equal(dimensions.height, 64);
       assert.equal(dimensions.width, width);
       assert.equal(dimensions.scrollWidth, width);
       await checkVisibleControl(page, '.wk-brand');
-      await page.waitForFunction(() => {
-        const image = document.querySelector('.wk-brand img');
-        return image?.complete && image.naturalWidth === 945 && image.naturalHeight === 650;
-      });
-      assert.equal(await page.locator('.wk-brand img').getAttribute('src'), '/docs/_home/brand/weknora-original.png');
+      await expectLogo(page, await page.evaluate(() => document.documentElement.classList.contains('dark')));
       await checkVisibleControl(page, '.wk-theme-toggle');
     }
   }
   assert.deepEqual(errors, []);
-  console.log('Integration checks passed: compact full-width mastheads, distinct product/docs navigation, quickstart entry, header search, theme toggle, reload, shared preferences, system theme, same-tab docs/home/logo navigation, mobile controls, and direct docs/404 routes.');
+  assert.deepEqual([...externalOrigins], [], 'Static pages must render without external requests');
+  console.log('Integration checks passed: offline page loads, Octo branding, page widths from 320px to 1920px, compact full-width mastheads, distinct product/docs navigation, quickstart entry, header search, theme toggle, reload, shared preferences, system theme, same-tab docs/home/logo navigation, mobile controls, and direct docs/404 routes.');
 } finally {
   await browser.close();
 }

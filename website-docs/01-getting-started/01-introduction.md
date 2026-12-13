@@ -1,14 +1,19 @@
-# WeKnora 产品介绍
+# 业问 Octo 产品介绍
 
-WeKnora（维娜拉）是腾讯开源的知识库问答系统，支持导入 PDF、Word、网页以及飞书、Notion、Confluence、语雀、钉钉等平台的资料。用户可以围绕这些资料提问，并通过回答中的引用查看原文。
+业问 Octo 是秒针基于 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 开发的企业知识问答与运营平台。把团队的 PDF、Word、网页和协作文档放入知识库后，成员可以在工作台或群聊里提问，核对回答引用的原文。
 
-系统采用检索增强生成（RAG）：先解析文档并建立索引，再根据问题检索相关片段，由大模型生成回答。
+遇到资料不足或需要人工判断的问题，运营同事可以查看原会话、分配负责人、跟进处理，并把确认后的回复送回原会话。知识库的检索范围、机器人可进入的群聊和人工回复权限分别配置。
 
-系统由 Go 后端、Vue 3 前端和 Python 文档解析服务 docreader 组成，支持 Docker Compose、Helm、Lite 单二进制和桌面应用等部署方式。
+- **已有账号**可按[快速上手](./03-quickstart.md)完成一次带引用的问答。
+- **管理员**可先读[安装部署](./02-installation.md)和[群聊接入](../03-features/12-im-integration.md)，再按[业问配置指南](https://github.com/90le/octo-weknora/blob/main/docs/product/configuration.md)绑定业务范围。
+- **运营人员**可按[知识运营工作台指南](https://github.com/90le/octo-weknora/blob/main/docs/product/knowledge-ops.md)复核回答、跟进问题。
+- **开发者**可选用 [Octo CLI](../05-clients/02-cli.md)、[HTTP API](../04-api/01-api-overview.md) 或 [MCP](../03-features/08-mcp.md)。
+
+本文档以当前源码为准。产品截图和演示包含上游参考界面，正式版本请查[业问发布记录](https://github.com/90le/octo-weknora/releases)。
 
 <Screenshot
   src="/screenshots/introduction-overview.png"
-  caption="WeKnora 主界面：左侧知识库与会话，右侧问答区"
+  caption="问答界面示例，左侧选择知识库与会话，右侧查看回答"
   hint="展示登录后的主界面全貌：侧边栏（知识库、智能体、设置入口）与一轮带引用的问答。" />
 
 ## 适用场景 {#weknora-解决什么问题}
@@ -47,7 +52,7 @@ WeKnora（维娜拉）是腾讯开源的知识库问答系统，支持导入 PDF
 | FAQ | 维护标准问、相似问、反例问和答案的问答条目，详见[FAQ 能力](../03-features/17-faq.md) |
 | Wiki 页面 WikiPage | 从文档生成的主题页面，带来源引用和页面链接，支持编辑与版本管理 |
 | 知识图谱 Entity / Relationship | 文档中的实体与关系，保存在 Neo4j，用于补充关联内容检索 |
-| 数据源 DataSource | 持续同步外部资料的连接。支持飞书/Lark（知识库与云盘）、Notion、Confluence、语雀、钉钉文档、腾讯 IMA、GitLab 和 RSS，详见[数据源导入](../03-features/10-datasource.md) |
+| 数据源 DataSource | 持续同步外部资料的连接。支持 GitHub、服务器文件夹、飞书/Lark（知识库与云盘）、Notion、Confluence、语雀、钉钉文档、腾讯 IMA、GitLab 和 RSS，详见[数据源导入](../03-features/10-datasource.md) |
 | 检索配置 RetrievalConfig | 控制候选数量、匹配阈值、融合权重和重排结果，详见[检索引擎](../03-features/05-retrieval-engines.md) |
 
 ### 对话与智能体
@@ -107,7 +112,7 @@ flowchart TB
 
 ## 功能清单
 
-- **文档接入**：文件上传（PDF/Word/PPT/Excel/Markdown/HTML/EPUB/XMind/图片/音频等）、URL 抓取、手写 Markdown、整目录上传、飞书 / Lark / Notion / Confluence / 语雀 / 钉钉 / IMA / GitLab / RSS 定时同步。
+- **文档接入**：文件上传（PDF/Word/PPT/Excel/Markdown/HTML/EPUB/XMind/图片/音频等）、URL 抓取、手写 Markdown、整目录上传、GitHub、服务器文件夹、飞书、Lark、Notion、Confluence、语雀、钉钉、IMA、GitLab、Seafile、Nextcloud 和 RSS 同步。
 - **文档理解**：版式分析、扫描件 OCR、表格抽取、图片多模态描述（VLM）、音频转写（ASR）、按文件类型选择解析引擎（`ParserEngineRules`，可接 MinerU / OpenDataLoader）。
 - **索引管道**：可配置分块（含父子分块与自适应策略）、向量索引、关键词全文索引、FAQ 索引、Wiki 生成、知识图谱抽取、预生成问题（question generation）。
 - **检索**：向量 + BM25 混合检索、RRF 融合、Rerank 重排、查询改写与扩展、意图识别（greeting/chitchat/web_search 等，见 `config/prompt_templates/intent_prompts.yaml`）。
@@ -115,9 +120,11 @@ flowchart TB
 - **对话体验**：回答进行中追加要求、从任意历史提问分叉或原地回滚（带沙箱工作区检查点）、按会话调整思考强度，「产物」页跨会话汇总智能体生成的文件，详见[会话体验](../03-features/18-chat-experience.md)。
 - **多租户与安全**：RBAC 角色鉴权（默认开启，`WEKNORA_TENANT_ENABLE_RBAC`）、审计日志（默认保留 90 天）、三档注册模式（开放注册、`invite_register` 仅限邀请注册、`invite_only` 禁止注册；旧变量 `DISABLE_REGISTRATION=true` 对应禁止注册）、OIDC 单点登录、SSRF 防护（可选仅白名单出站 `SSRF_DNS_WHITELIST_ONLY`）、敏感字段 AES-256 加密。界面提供简体中文、繁体中文、英文、日文、韩文和俄文。
 - **可观测性**：Langfuse 全链路追踪（LLM/Embedding/Rerank/VLM/ASR 调用与 token 统计）、健康检查、Swagger API 文档（`GIN_MODE=debug` 时）。
-- **生态**：REST API（`/api/v1`）+ API Key、内置 MCP Server（按空间创建端点，把 WeKnora 作为工具暴露给其他 Agent，见[MCP 集成](../03-features/08-mcp.md)）、CLI（`cli/`）、微信小程序（`miniprogram/`）、浏览器插件渠道、[本机浏览器](../05-clients/09-local-browser.md)（智能体通过 Chrome/Edge 扩展操作用户浏览器）。Lite 桌面版（macOS）可在本机沙箱中执行智能体命令。
+- **生态**：REST API（`/api/v1`）+ API Key、内置 MCP Server（按空间创建端点，让其他智能体查询业问知识库，见[MCP 集成](../03-features/08-mcp.md)）、CLI（`cli/`）、微信小程序（`miniprogram/`）、浏览器插件渠道、[本机浏览器](../05-clients/09-local-browser.md)（智能体通过 Chrome/Edge 扩展操作用户浏览器）。Lite 桌面版（macOS）可在本机沙箱中执行智能体命令。
 
 ## 系统组件一览
+
+下表列出组件的常见开发端口和仓库中的可选服务。业问的团队部署使用 `deploy/octo/compose.yaml`，具体服务与实际入口由部署配置决定。
 
 | 组件 | 技术栈 | 源码位置 | 默认端口 | 职责 |
 | --- | --- | --- | --- | --- |
@@ -134,7 +141,7 @@ flowchart TB
 | 可选：minio | MinIO | profile `minio` | 9000 / 9001 | S3 兼容对象存储（`STORAGE_TYPE=minio`） |
 | 可选：searxng | SearXNG | profile `searxng` | 8888 | 自建 Web 搜索引擎 |
 | 可选：langfuse 栈 | Langfuse 3 + ClickHouse + MinIO | profile `langfuse` | 3000 | LLM 可观测性 |
-| 可选：mcp（已弃用） | Python | `mcp-server/`，profile `full` | 8082 | 旧版独立 MCP Server；新部署使用 app 内置的 MCP Server 端点 |
+| 可选：独立 MCP 服务 | Python | `mcp-server/` | stdio（HTTP / SSE 默认 8000） | 连接本地客户端时可选的独立服务。工作区也能创建内置 MCP 端点 |
 | 可选：odl-hybrid | Docling | profile `odl-hybrid` | 5002 | OpenDataLoader PDF 混合解析后端 |
 
 ```mermaid
@@ -153,7 +160,7 @@ flowchart LR
     APP -. "可选" .-> LF["Langfuse 可观测 :3000"]
     APP --> LLM["Ollama 本地模型 / OpenAI 兼容远程模型"]
     MCPC["MCP 客户端 (Claude / Cursor 等)"] -- "/mcp/:endpoint_id" --> APP
-    MCPS["mcp-server :8082（已弃用）"] -. "REST" .-> APP
+    MCPS["独立 Python MCP 适配器"] -. "REST" .-> APP
 ```
 
 ## 下一步

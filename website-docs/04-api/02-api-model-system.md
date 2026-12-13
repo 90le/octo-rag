@@ -383,7 +383,7 @@ curl -X POST $BASE/api/v1/initialization/multimodal/test -H "Authorization: Bear
 
 ```bash
 curl -X POST $BASE/api/v1/initialization/extract/text-relation -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"text":"小明在腾讯工作","tags":["人物","公司"],"model_id":"m-1"}'
+  -H 'Content-Type: application/json' -d '{"text":"小明在秒针工作","tags":["人物","公司"],"model_id":"m-1"}'
 ```
 
 ### POST /api/v1/initialization/extract/fabri-tag

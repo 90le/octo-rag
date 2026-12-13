@@ -3,10 +3,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { syncProductScreenshots } from './sync-product-screenshots.mjs';
+import { syncBrandAssets, syncProductScreenshots } from './sync-product-screenshots.mjs';
 
 test('refreshes changed source images and aliases without replacing homepage-only assets', t => {
-  const root = mkdtempSync(join(tmpdir(), 'weknora-shots-'));
+  const root = mkdtempSync(join(tmpdir(), 'octo-shots-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source');
   const destination = join(root, 'product');
@@ -24,4 +24,19 @@ test('refreshes changed source images and aliases without replacing homepage-onl
   writeFileSync(join(source, 'wiki-graph-groups.png'), 'updated graph again');
   syncProductScreenshots(source, destination);
   assert.equal(readFileSync(join(destination, 'wiki-graph-groups.png'), 'utf8'), 'updated graph again');
+});
+
+test('standalone Next pages use the same logo variants and icon as the docs', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'octo-brand-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  const destination = join(dir, 'docs', 'brand');
+  mkdirSync(source);
+  const names = ['yewen-horizontal.svg', 'yewen-horizontal-dark.svg', 'yewen-favicon.svg'];
+  for (const name of names) writeFileSync(join(source, name), name);
+  syncBrandAssets(source, destination);
+  for (const name of names) assert.equal(readFileSync(join(destination, name), 'utf8'), name);
+  writeFileSync(join(source, names[1]), 'new logo');
+  syncBrandAssets(source, destination);
+  assert.equal(readFileSync(join(destination, names[1]), 'utf8'), 'new logo');
 });

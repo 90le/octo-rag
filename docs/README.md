@@ -49,15 +49,13 @@
 
 [history/](history/README.md) 存放已冻结的文件：逐次发布与验收的日志、旧实施计划、上游变更记录。现行文档禁止把它们当成现状、路线图或操作步骤的出处（由 `scripts/check_docs.py` 强制检查）。
 
-## 上游 WeKnora 的文档
+## 业问产品与 API 文档
 
-`website-docs/` 包含从 WeKnora 移植的功能和 API 说明。Octo 的升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。文档站入口如下。
+[产品首页与文档站](../website-docs/README.md)共用品牌、导航和发布入口。已有工作区的成员可从[快速上手](../website-docs/01-getting-started/03-quickstart.md)开始。升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。
 
 - [常见问题与升级排障](../website-docs/01-getting-started/05-troubleshooting.md)
 - [API 参考](../website-docs/04-api/01-api-overview.md)
-- [上游开发指南](../website-docs/06-development/01-dev-guide.md)
-
-本仓库的开发流程以 [开发流程](workflow/development.md) 为准，不用上游指南里的分支和贡献流程。
+- [开发环境](../website-docs/06-development/01-dev-guide.md)与[仓库开发流程](workflow/development.md)
 
 ## 本目录里的工程资源
 

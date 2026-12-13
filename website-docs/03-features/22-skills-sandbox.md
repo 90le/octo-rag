@@ -16,6 +16,18 @@
   src="/screenshots/skill-catalog.png"
   caption="空间技能目录：查看技能与各沙箱安装状态" />
 
+## 在 Octo 渠道中执行 {#octo-im}
+
+网页对话的沙箱配置不会自动授予群聊或私聊执行权限。Octo 渠道的三个开关相互独立，默认关闭。
+
+| 渠道开关 | 允许的操作 |
+| --- | --- |
+| `allow_sandbox_shell` | 在当前授权工作区中执行终端命令 |
+| `allow_sandbox_skills` | 使用智能体已选择、已安装、已启用且可核验的技能包 |
+| `allow_file_delivery` | 将符合渠道要求的文件发送到原会话 |
+
+需要执行时，智能体还要选择同一工作区的 Docker 沙箱。旧配置 `allow_generated_files` 只保留原有 Markdown 文件授权。IM 的临时工作区不保证跨轮保留，收发限制与隔离要求见 [IM 沙箱说明](https://github.com/90le/octo-weknora/blob/main/docs/product/im-sandbox.md)。
+
 ## 管理安装与更新 {#目录、安装和更新}
 
 技能管理页支持按名称和描述搜索。搜索忽略大小写，空格分隔的关键词需全部匹配。无匹配结果时可清空搜索，或继续添加技能。
@@ -70,7 +82,7 @@
 
 Docker 后端默认关闭。系统管理员在「系统设置 → 网络安全」启用，或用 `WEKNORA_SANDBOX_DOCKER_ENABLED=true` 作为未落库时的回退。本机连接还需要把实际 Docker socket 挂给 app；这授予 app 控制宿主机 Docker 的能力。远端 TCP daemon 要配置 TLS 证书目录，其中包括 `ca.pem`、`cert.pem`、`key.pem`。Docker 网络仅接受 `bridge` 或 `none`，可选 `runsc` 等已安装 OCI runtime。
 
-自托管 E2B/Cube 的 `proxy_url` 指向数据面网关：WeKnora 连接网关但保留沙箱 Host，用于没有泛域名 DNS 的集群。`allow_private_endpoints` 允许连接私网/回环的集群地址，仍不放行 link-local/云元数据地址；它与沙箱里脚本能否出网是不同配置。
+自托管 E2B/Cube 的 `proxy_url` 指向数据面网关：业问连接网关但保留沙箱 Host，用于没有泛域名 DNS 的集群。`allow_private_endpoints` 允许连接私网/回环的集群地址，仍不放行 link-local/云元数据地址；它与沙箱里脚本能否出网是不同配置。
 
 脚本默认以沙箱内的 `root` 账号执行，模板中的 `user` 账号需显式选择。执行隔离由容器或远端沙箱提供，`/workspace` 只约定工作目录，不限制 root 命令的文件访问权限。
 
@@ -118,7 +130,7 @@ macOS 桌面版可在「工具箱 → 技能管理」将技能安装到「本机
 
 ## 生成和下载文件 {#文件和交付}
 
-`read_file(path="skill://<name>/SKILL.md")` 读取说明；技能附带脚本通过 `shell_exec(skill_name=..., command=...)` 执行。命令中的 `$WEKNORA_SKILL_DIR` 指向技能实际安装目录；`skill://` 是读取地址，不能直接当作 shell 路径。
+`read_file(path="skill://<name>/SKILL.md")` 读取说明；技能附带脚本通过 `shell_exec(skill_name=..., command=...)` 执行。命令中的 `$OCTO_SKILL_DIR` 指向当前技能实际安装目录，旧脚本仍可用 `$YEWEN_SKILL_DIR` 和 `$WEKNORA_SKILL_DIR`。`skill://` 用于读取，不能直接当作 shell 路径。
 
 附件暂存到 `/workspace/input`，工作脚本放在 `/workspace`，可下载产物放在 `/workspace/output`。用 `write_sandbox_file` 新建/续写，用 `edit_sandbox_file` 局部替换，用 `read_file` 分页读取。文件工具边界、输出预算和重建行为见[Agent 引擎](07-agent.md)，交付入口见[会话与对话体验](18-chat-experience.md)。
 
@@ -160,7 +172,7 @@ macOS 桌面版可在「工具箱 → 技能管理」将技能安装到「本机
 
 能进共用机器的只有两类身份：Web 登录账号，以及带外部用户标识的 API 调用。同一把 API Key、但不带外部用户的两个会话各用一台沙箱，分配行的 `machine_digest` 为空，分配日志的原因是 `SHARED_API_KEY`。
 
-共用一台时，设计上的风险（设计文档 §5.2.1）是：
+共用一台时，设计上的风险（设计文档 `5.2.1）是：
 
 - 沙箱里的命令以 root 运行，同一台机器上的会话之间没有操作系统级的隔离。
 - 磁盘是共享的。工具会把读写限制在本会话目录里，但 root 命令不受这层限制。

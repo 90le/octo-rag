@@ -1,35 +1,26 @@
 # 开发指南
 
+从 [90le/octo-weknora](https://github.com/90le/octo-weknora) 检出业问源码，先查阅[仓库协作规范](https://github.com/90le/octo-weknora/blob/main/AGENTS.md)和涉及模块的说明。请在仓库根目录运行下面的只读检查，核对实际版本、迁移和改动范围。Windows 没有 `python3` 时可使用 `python`。
+
+```bash
+python3 scripts/ai_context.py --summary
+python3 scripts/ai_context.py --impact
+```
+
 开发环境使用 `docker-compose.dev.yml` 启动依赖服务，并支持独立运行 Go 后端、Web 前端和 docreader。代码修改后按所在模块执行构建与测试，再检查相关集成路径。
 
 ## 技术栈与环境要求 {#_1-技术栈与环境要求}
 
-WeKnora 由三个可独立开发的进程组成：
+下表列出业问的主服务、解析器、前端和独立命令行工具。
 
 | 组件 | 目录 | 语言 / 运行时 | 版本要求（来源） |
 | --- | --- | --- | --- |
 | 主后端 `app` | `cmd/server` + `internal/` | Go | **Go 1.26.0**（`go.mod` 中 `go 1.26.0`），需 CGO（DuckDB、sqlite-vec 绑定） |
 | 文档解析服务 `docreader` | `docreader/` | Python + gRPC | **Python >= 3.13**（`docreader/pyproject.toml` 中 `requires-python`），依赖用 **uv** 管理（仓库含 `uv.lock`，Docker 内 `uv sync --locked`） |
-| 前端 `frontend` | `frontend/` | Node.js + Vue 3 | Node 22 系（`devDependencies` 含 `@tsconfig/node22`、`@types/node ^22`），Vite 7 + TypeScript ~6.0 + Vue 3.5 + TDesign，版本号 `0.8.3` |
+| 前端 `frontend` | `frontend/` | Node.js + Vue 3 | 使用 [前端 CI](https://github.com/90le/octo-weknora/blob/main/.github/workflows/frontend.yml) 所指定的 Node.js 和仓库锁文件 |
 | CLI | `cli/`（独立 Go module） | Go | Go 1.26（`.github/workflows/cli.yml` 矩阵 `go: ['1.26']`） |
 
-推荐额外安装的开发工具：
-
-```bash
-# 数据库迁移 CLI（scripts/migrate.sh 依赖）
-go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-
-# 代码检查（make lint 调用）
-# 安装方式见 https://golangci-lint.run；仓库根有 .golangci.yml 配置
-
-# Swagger 文档生成（make docs 调用）
-make install-swagger    # go install github.com/swaggo/swag/cmd/swag@latest
-
-# Python 依赖管理
-pip install uv          # docreader 使用 uv sync 安装依赖
-
-# Docker + Docker Compose（v2 插件或独立 docker-compose 均可，scripts/dev.sh 自动探测）
-```
+按需准备 Docker Compose、uv、golangci-lint v2 和数据库迁移工具。Swagger 使用仓库锁定的生成器，修改接口注释后运行 `make docs` 和 `make docs-check`。
 
 ## 快速开始：开发模式（推荐） {#_2-快速开始-开发模式-推荐}
 
@@ -37,11 +28,11 @@ pip install uv          # docreader 使用 uv sync 安装依赖
 
 ```bash
 # 1. 准备环境变量：dev.sh 会加载 .env（必须存在），再用 .env.local 覆盖（可选）
-cp .env.example .env
+test -f .env || cp .env.example .env
 
 # 2. 启动基础设施（ParadeDB/Postgres + Redis + docreader，默认还带 Langfuse）
 make dev-start                      # 等价 ./scripts/dev.sh start
-make dev-start DEV_ARGS=--qdrant    # 附加可选 profile
+# 可选，若要附加 Qdrant，改用 make dev-start DEV_ARGS=--qdrant
 
 # 3. 另开终端：本地跑后端（内部执行 go run -ldflags=... ./cmd/server）
 make dev-app                        # 等价 ./scripts/dev.sh app
@@ -116,12 +107,12 @@ Lite 模式把 SQLite（+sqlite-vec）与内存队列编译进单个二进制，
 
 ```bash
 make build-lite     # 先构建前端到 web/，再 CGO 构建 Go（tags: sqlite_fts5）；SKIP_FRONTEND=1 跳过前端
-make run-lite       # 依赖 .env.lite，构建并启动 WeKnora-lite
+make run-lite       # 依赖 .env.lite，构建并启动 Lite
 make package-lite   # 打 tarball 发行包（scripts/package-lite.sh）
 make package-mac-app  # 打 macOS .app（scripts/package-mac-app.sh）
 ```
 
-## Makefile 目标全览 {#_3-makefile-目标全览}
+## Makefile 常用目标 {#_3-makefile-目标全览}
 
 以下目标定义在根目录 `Makefile`，`make help` 也有一份中文帮助。
 
@@ -129,13 +120,13 @@ make package-mac-app  # 打 macOS .app（scripts/package-mac-app.sh）
 
 | 目标 | 作用 |
 | --- | --- |
-| `build` | `go build -o WeKnora ./cmd/server` |
-| `run` | 先 `build` 再运行 `./WeKnora` |
+| `build` | 构建后端，使用 `BINARY_NAME` 自定义输出名 |
+| `run` | 先 `build` 再启动生成的后端程序 |
 | `test` | `go test -v ./...` |
 | `clean` | `go clean` 并删除二进制 |
 | `build-prod` | 生产构建：CGO_ENABLED=1，`-ldflags "-w -s"` 注入 Version/CommitID/BuildTime/GoVersion（`internal/handler` 包变量），并设置 protobuf `conflictPolicy=warn`（规避 qdrant/milvus proto 冲突） |
 | `fmt` | `go fmt ./...` |
-| `lint` | `golangci-lint run` |
+| `lint` | 全仓检查。日常改动按下方合并基线限定新增问题 |
 | `deps` | `go mod download` |
 | `docs` | `go run ./scripts/swagger-gen -o ./docs`（固定 `go.mod` 中的 `swag` 版本，含 `./docs/swag.overrides`）生成 `docs/swagger.json` 与 `docs/swagger.yaml`（`docs/docs.go` 通过 `//go:embed swagger.json` 复用） |
 | `docs-check` | `go test ./docs/...`，校验 Swagger 生成物与 Go 注解同步及路由/Schema 契约 |
@@ -143,22 +134,11 @@ make package-mac-app  # 打 macOS .app（scripts/package-mac-app.sh）
 
 ### Docker 镜像与服务管理 {#_3-2-docker-镜像与服务管理}
 
-| 目标 | 作用 |
-| --- | --- |
-| `docker-build-app` | 构建 `wechatopenai/weknora-app`（`docker/Dockerfile.app`，注入 `scripts/get_version.sh` 的版本信息） |
-| `docker-build-docreader` | 构建 `wechatopenai/weknora-docreader`（`docker/Dockerfile.docreader`） |
-| `docker-build-frontend` | 多阶段构建 `wechatopenai/weknora-ui`（builder 内 `npm ci` + `npm run build`，无需宿主机预构建 dist；自动从 git 注入 `VITE_FRONTEND_COMMIT`） |
-| `docker-build-all` | 以上三个镜像 |
-| `docker-run` | 确保 `.env` 存在（缺失时从 `.env.example` 复制或 touch）后 `docker-compose up` |
-| `docker-stop` / `docker-restart` | `docker-compose down` / `stop -t 60` + `up` |
-| `start-all` / `stop-all` | `scripts/start_all.sh`（一键启动/停止全部服务） |
-| `start-ollama` / `start-docker` | `start_all.sh --ollama` / `--docker` |
-| `build-images` / `build-images-app` / `build-images-docreader` / `build-images-frontend` / `clean-images` | `scripts/build_images.sh` 从源码构建/清理镜像 |
-| `check-env` / `list-containers` / `pull-images` | `start_all.sh --check / --list / --pull` |
-| `show-platform` | 显示 `uname -m` 与 Docker 构建平台（amd64/arm64 自动探测） |
-| `clean-db` | 删除 `weknora_postgres-data` / `weknora_minio_data` / `weknora_redis_data` 三个 Docker volume（**清空数据**） |
+本地只用 `make dev-start` 启动开发依赖。根目录的 `start-all`、`docker-run` 和相关镜像目标沿用上游名称与编排。业问使用 [`deploy/octo/compose.yaml`](https://github.com/90le/octo-weknora/blob/main/deploy/octo/compose.yaml) 与本仓库构建的三类镜像，具体构建入口见[安装部署](../01-getting-started/02-installation.md#octo-deployment)。
 
 ### 数据库迁移（详见《数据库与迁移》一章） {#_3-3-数据库迁移-详见《数据库与迁移》一章}
+
+下面是开发工具索引。数据库变更先查 `python3 scripts/ai_context.py --migrations`。在隔离库演练迁移，线上迁移需单独授权，生产回滚见[回滚流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/rollback.md)。
 
 | 目标 | 作用 |
 | --- | --- |
@@ -220,13 +200,13 @@ uv run python -m unittest tests.test_parser_routing  # 单个
 cd cli
 make test            # go test ./...
 make test-coverage   # 带覆盖率
-make lint            # go vet
+go vet ./...
 ```
 
 跨切面的契约/集成测试集中在 `cli/acceptance/`（见 `cli/acceptance/doc.go`）：
 
 - `cli/acceptance/contract/` — envelope JSON 输出形状 golden 测试 + error.code 注册表一致性；
-- `cli/acceptance/e2e/` — 对真实 WeKnora server 的黑盒测试（testscript 风格），需要环境变量指向测试服务器；CI 侧由 `.github/workflows/cli-e2e.yml` 承载，**按需触发**（`workflow_dispatch` 手动，或给 PR 打 `acceptance-e2e` 标签），使用 secrets `WEKNORA_E2E_HOST` / `WEKNORA_E2E_TOKEN`。
+- `cli/acceptance/e2e/` — 对隔离业问服务器的黑盒测试（testscript 风格），需要环境变量指向测试服务器；CI 侧由 `.github/workflows/cli-e2e.yml` 承载，**按需触发**（`workflow_dispatch` 手动，或给 PR 打 `acceptance-e2e` 标签），使用 secrets `WEKNORA_E2E_HOST` / `WEKNORA_E2E_TOKEN`。
 
 ### tests/ 目录与前端测试 {#_4-4-tests-目录与前端测试}
 
@@ -256,42 +236,31 @@ formatters:
     - gofumpt
 ```
 
-提交前建议执行：
+按改动范围运行检查。以目标分支为合并基线，避免把历史问题混入这次结果。
 
 ```bash
-make fmt && make lint && make test
+golangci-lint run --new-from-merge-base=origin/main ./...
+python3 scripts/ai_verify.py
 ```
 
-注意格式化标准是 **gofumpt**（比 gofmt 更严格），行宽上限 120。
-
-也可以安装仓库自带的 Git hooks（`./scripts/install-git-hooks.sh`，把 `core.hooksPath` 指向 `scripts/git-hooks`）：pre-commit 检查空白字符、自动 gofmt 并在已安装时运行 golangci-lint；pre-push 按 CI 执行 gofmt 与 `go vet` / `go test` / `go build`。临时跳过可设 `SKIP_HOOKS=1`，只跳过 pre-push 的测试可设 `HOOK_SKIP_TEST=1`。
+Git 钩子可按[上手指南](https://github.com/90le/octo-weknora/blob/main/docs/workflow/onboarding.md)选择安装。缺少 CGO 或内存紧张的环境可在本地运行针对性测试，再由 CI 完成完整构建、集成与跨平台验证。
 
 新增或升级第三方依赖、改动随发行物分发的数据文件时，需同步更新 `THIRD_PARTY_NOTICES.md` 与 `licenses/`，并用 `scripts/check-license-bundle.sh` 自检（`app.yml` 会执行同样的检查）。
 
 ### CI 与提交流程 {#_5-2-ci-与提交流程}
 
-`.github/` 下的实际配置：
+1. 从最新 `origin/main` 创建主题分支。涉及上游功能时，按[上游迁移流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/upstream.md)比较两端代码和测试，复用[现有扩展点](./03-extension-points.md#octo-extensions)。
+2. 在同一改动中补回归测试和对应文档。产品变化按用户能感知的结果归并到 `CHANGELOG.md` 的「未发布」，提交号与逐项取舍留在迁移记录中。例行开发保持现有版本号。
+3. 按模块运行测试与 `python3 scripts/ai_verify.py`。提交前用 `git diff --check` 检查格式。技术站改动可单独运行下方检查，验证站内链接、共享品牌、图片资源，以及服务端内置文档索引。
+4. 按模板提交 PR，分别列明源码检查、自动化测试、隔离环境和真实环境的结果。需要真实外发、数据库迁移或切换生产时，先取得本次授权。通过相关检查后以 merge commit 合入主线。
 
-| 文件 | 触发路径 | 作用 |
-| --- | --- | --- |
-| `workflows/app.yml` | 根模块 Go 代码、`go.mod`、`config/`、`migrations/`、`scripts/`、`docker/Dockerfile.app`、许可证文件、模型目录数据 | 主模块检查：gofmt 格式校验（只针对 PR 内的提交）、`go vet`、`go test`、`go build ./cmd/server`；另校验第三方许可证包、模型厂商目录生成结果与 Git hooks 测试 |
-| `workflows/go-lint.yml` / `go-lint-cache.yml` | PR / main | golangci-lint 只报告 PR 相对合并基线新增的问题；`go-lint-cache.yml` 在 main 上预热缓存 |
-| `workflows/frontend.yml` | `frontend/`、`scripts/build_frontend_dist.sh` | Node 24：`npm test` + `npm run type-check` + `npm run build`；另构建 `frontend/Dockerfile` 多阶段镜像（不推送），并验证镜像内嵌入页与 MCP 代理路由（`scripts/test_embed_nginx.py`） |
-| `workflows/docreader.yml` | `docreader/`、`testdata/`、`packages/`、相关 Dockerfile | uv 装依赖 → `compileall` → `unittest discover docreader/tests`；再拉起 docreader gRPC 服务跑 `go test ./docreader/client ./docreader/proto` |
-| `workflows/mcp-server.yml` | `mcp-server/` | Python 3.10-3.13 矩阵测试；合入 main 后按 `pyproject.toml` 里的版本号用 PyPI Trusted Publishing 自动发布（版本已存在则跳过上传，不依赖打 tag） |
-| `workflows/cli.yml` | `cli/` | ubuntu/macos/windows 三平台矩阵，Go 1.26，`go build` + `go test -race -coverprofile` + `go vet` + skill wire 词表检查 |
-| `workflows/cli-e2e.yml` | 手动 / label | CLI 端到端验收（label `acceptance-e2e` 或手动触发，见 4.3） |
-| `workflows/docker-image.yml` | — | Docker 镜像构建发布 |
-| `workflows/release-lite.yml` | — | Lite 版本发布 |
-| `workflows/anydoc.yml` | `third_party/anydoc-go/`、`internal/infrastructure/docparser/` | 进程内 Office 解析引擎构建与测试 |
-| `workflows/dsh-plugin.yml` | `packages/dsh-weknora/` | DeepSeek Harness 插件测试与发布 |
-| `pull_request_template.md` | — | PR 模板 |
-| `ISSUE_TEMPLATE/` | — | Issue 模板 |
-| `dependabot.yml` | — | 依赖升级机器人 |
+```bash
+node website-docs/scripts/check-links.mjs
+node --test website-docs/homepage/scripts/sync-product-screenshots.test.mjs
+go test ./internal/productdocs
+```
 
-四条按路径触发的检查（app / frontend / docreader / mcp-server）覆盖了主要模块，但本地先跑一遍仍然更省时间。前端可以直接用 `scripts/verify_frontend_pr.sh`，它按 CI 同样的顺序执行 `npm test` → `npm run type-check` → `npm run build`。
-
-提交流程：fork / 分支 → 本地 `fmt + lint + test` → PR（按模板填写）→ 相关路径触发 CI。
+完整前端、后端、CLI、解析器和文档站检查见[开发流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/development.md)与[当前工作流](https://github.com/90le/octo-weknora/tree/main/.github/workflows)。独立包的发布状态以[业问发布记录](https://github.com/90le/octo-weknora/releases)为准。
 
 ## 调试技巧 {#_6-调试技巧}
 
@@ -307,17 +276,9 @@ make fmt && make lint && make test
 - Swagger 由 **app 后端**提供。默认地址为 `http://localhost:8080/swagger/index.html`；Compose 中若修改了 `APP_PORT`，应使用该宿主机映射端口。前端端口（默认 `80`）和 Vite 开发端口（默认 `5173`）没有配置 `/swagger/` 代理。
 - 发布镜像已包含 Swagger 文档；只有修改接口注释、需要重新生成文档并构建后端时，才需要运行 `make docs`。
 
-#### Docker Compose 访问步骤
+#### 开发环境访问步骤
 
-在项目 `.env` 中设置 `GIN_MODE=debug`，然后重新创建 app 容器，使环境变量生效（仅执行 `docker compose restart app` 不会更新容器环境）：
-
-```bash
-docker compose up -d --no-deps --force-recreate app
-docker compose exec app printenv GIN_MODE
-docker compose port app 8080
-```
-
-确认第一条检查输出 `debug`，再用第二条检查显示的映射端口访问后端。例如输出 `0.0.0.0:8080` 时，本机访问 `http://localhost:8080/swagger/index.html`；从另一台机器访问时，将 `localhost` 替换为部署机器地址。排障结束后，将 `GIN_MODE` 恢复为 `release` 并重新创建 app 容器。
+只在隔离开发环境将 `.env.local` 中的 `GIN_MODE` 设置为 `debug`，再重新运行 `./scripts/dev.sh app`。直接访问后端的 Swagger 页面。业问团队部署模板默认只公开前端，调试时使用独立本地服务。验证结束后恢复开发配置并重启本地进程。
 
 #### 打开后空白或加载失败
 
@@ -363,10 +324,10 @@ chunker 提供 `SplitWithDiagnostics()`（`internal/infrastructure/chunker/strat
 
 ### 云镜像维护脚本 {#cloud-image-scripts}
 
-`scripts/cloud-image/` 用于在专用、可丢弃的 Linux 制作机上准备分发镜像。常规部署使用[安装部署](../01-getting-started/02-installation.md)，不需要运行这些脚本。
+上游的 `scripts/cloud-image/` 用于在专用、可丢弃的 Linux 制作机上准备分发镜像。常规部署使用[安装部署](../01-getting-started/02-installation.md)，不需要运行这些脚本。
 
 - `prepare.sh` 下载 `WEKNORA_REF` 对应的运行文件、拉取镜像并安装 systemd 服务。该引用还用于设置镜像版本，必须确认对应镜像标签存在。随仓库提供的 systemd 单元固定使用 `/opt/WeKnora`，只修改脚本的目录变量不足以迁移安装位置。
-- `cleanup.sh` 清除制镜像机的数据、密钥、SSH 授权、日志与 Docker 缓存并关机；其影响不限于 WeKnora 目录，只能用于检查过的专用制作机。
+- `cleanup.sh` 清除制镜像机的数据、密钥、SSH 授权、日志与 Docker 缓存并关机；其影响不限于 `/opt/WeKnora` 目录，只能用于检查过的专用制作机。
 - `firstboot.sh` 在新实例上生成密钥、写入 `.env` 并启动 Compose；完成后禁用首启服务，不会自删除脚本。
 
 制镜像前需检查脚本与所选版本是否匹配。分发前必须用新实例验证启动、服务健康和密钥独立性；本说明不代表当前脚本已通过特定云平台的部署或上架验收。

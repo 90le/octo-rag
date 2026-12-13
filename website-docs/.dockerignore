@@ -10,3 +10,4 @@ releases
 **/.env*
 **/npm-debug.log*
 **/*.tsbuildinfo
+homepage/public/docs/brand/
