@@ -196,6 +196,13 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(report["completed"], 1)
         self.assertEqual(self.records["T0101"]["status"], "pending")
 
+    def test_priority_before_phase_without_unblocking_deferred_work(self):
+        self.plan = self.plan.replace("T0001 | P0", "T0001 | P1").replace("G2 | T0001", "G2 | -")
+        self.assertEqual(self.roadmap.summary(self.read())["ready"], ["T0101", "T0001"])
+        self.records["T0101"].update(status="deferred", reason="等待环境", next_action="核对设备")
+        self.assertEqual(self.roadmap.summary(self.read())["ready"], ["T0001"])
+        self.assertEqual(self.read()["T0201"]["waiting_on"], ["T0101"])
+
     def test_real_evidence_and_commit_required(self):
         self.first.update(status="completed", pr=1, evidence=self.proof)
         with self.assertRaisesRegex(ValueError, "SHA"):
