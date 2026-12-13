@@ -53,7 +53,7 @@ func TestAskSendsProgressWhenRequestIncludesToken(t *testing.T) {
 		require.Equal(t, string(mcp.MethodNotificationProgress), notification.Method)
 		require.Equal(t, "progress-token", notification.Params.AdditionalFields["progressToken"])
 		require.Equal(t, float64(0), notification.Params.AdditionalFields["progress"])
-		require.NotEmpty(t, notification.Params.AdditionalFields["message"])
+		require.Equal(t, "Octo is still generating the answer.", notification.Params.AdditionalFields["message"])
 	default:
 		t.Fatal("expected an initial MCP progress notification")
 	}

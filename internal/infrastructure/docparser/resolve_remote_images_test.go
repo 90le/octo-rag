@@ -48,6 +48,9 @@ func TestResolveRemoteImages_NormalDownload(t *testing.T) {
 	// Create a test HTTP server that serves a real PNG image.
 	pngData := createTestPNG(200, 200)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != "Mozilla/5.0 (compatible; Octo/1.0)" {
+			t.Errorf("unexpected image client: %q", got)
+		}
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
 		w.Write(pngData)

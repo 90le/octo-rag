@@ -29,6 +29,7 @@ func TestSandboxCheckReasonDockerUnavailableIncludesHost(t *testing.T) {
 	})
 	require.Contains(t, msg, "unix:///var/run/docker.sock")
 	require.Contains(t, msg, "docker context")
+	require.Contains(t, msg, "业问 Octo")
 }
 
 func TestRunStatelessSandboxCheckRemovedWithLocalBackend(t *testing.T) {

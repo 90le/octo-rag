@@ -155,6 +155,7 @@ func TestTokenNeverFollowsRedirectOrAppearsInError(t *testing.T) {
 func TestDiscoverRepositoriesPagesAndFallsBackFromOrganizationToUser(t *testing.T) {
 	c := NewConnector()
 	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "Octo/1.0", r.UserAgent())
 		switch r.URL.Path {
 		case "/orgs/example/repos":
 			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil

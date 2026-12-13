@@ -12,7 +12,10 @@ import (
 
 func TestCallAPI_RejectsOversizedResponse(t *testing.T) {
 	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "Octo-IMA-Connector/1.0" {
+			t.Errorf("unexpected connector name: %q", r.UserAgent())
+		}
 		hits.Add(1)
 		_, _ = w.Write(bytes.Repeat([]byte("a"), 1<<20+1))
 	}))

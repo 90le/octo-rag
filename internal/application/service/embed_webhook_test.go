@@ -2,10 +2,13 @@ package service
 
 import (
 	stderrors "errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
 
@@ -38,6 +41,36 @@ func TestSignEmbedWebhookBody(t *testing.T) {
 	sig2 := SignEmbedWebhookBody("test-secret", raw)
 	if sig != sig2 {
 		t.Fatal("signature not deterministic")
+	}
+}
+
+func TestEmbedWebhookUsesOctoAndKeepsSignatureHeader(t *testing.T) {
+	withSSRFWhitelist(t, "127.0.0.1")
+	const secret = "test-only"
+	done := make(chan struct{})
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		if got := r.UserAgent(); got != "Octo-Embed-Webhook/1.0" {
+			t.Errorf("unexpected webhook client %q", got)
+		}
+		if got := r.Header.Get("X-WeKnora-Signature"); got != "sha256="+SignEmbedWebhookBody(secret, body) {
+			t.Error("missing or invalid legacy signature")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	channel := &types.EmbedChannel{WebhookURL: receiver.URL, WebhookSecret: secret}
+	DispatchEmbedWebhook(channel, "message_sent", "session", nil)
+	select {
+	case <-done:
+	case <-time.After(embedWebhookTimeout):
+		t.Fatal("timed out waiting for the local webhook")
 	}
 }
 

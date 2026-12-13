@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -566,7 +567,7 @@ func (c *Connector) getConditionalJSONStatus(
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "octo-weknora")
+	req.Header.Set("User-Agent", brand.UserAgent)
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

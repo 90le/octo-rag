@@ -10,9 +10,15 @@ import (
 )
 
 func TestProductIdentityReply(t *testing.T) {
+	require.Equal(t, "我是业问 Octo，秒针的企业知识问答助手。", productIdentityAnswer)
+	require.Equal(t, "I’m Octo, the enterprise knowledge assistant from Miaozhen.", productIdentityAnswerEnglish)
 	ctx := context.WithValue(t.Context(), types.LanguageContextKey, "zh-CN")
 	for _, query := range []string{
 		"你是谁？",
+		"你是 Octo 吗？",
+		"请介绍一下业问 Octo。",
+		"业问是什么产品？",
+		"你和業問 Octo 有什么关系？",
 		"你是腾讯的产品嘛？",
 		"你和weknora有什么关系？",
 		"WeKnora 不是你的底座嘛？",
@@ -27,6 +33,10 @@ func TestProductIdentityReply(t *testing.T) {
 
 	for _, req := range []*types.QARequest{
 		{Query: "营销产品的最新报价是什么？"},
+		{Query: "Octo 的部署方式有哪些？"},
+		{Query: "介绍一下 Octo API 的分页方式。"},
+		{Query: "What is Octo’s pricing model?"},
+		{Query: "What is Octo and show me last quarter’s report?"},
 		{Query: "你是谁？顺便查找最新报价并引用来源。"},
 		{Query: "你和 WeKnora 有什么关系？最新报价在哪里？"},
 		{Query: "Summarize the invoice in WeKnora.docx"},
@@ -38,9 +48,11 @@ func TestProductIdentityReply(t *testing.T) {
 	}
 
 	english := context.WithValue(t.Context(), types.LanguageContextKey, "en-US")
-	reply, matched := productIdentityReply(english, &types.QARequest{Query: "What are you based on, WEKNORA?"})
-	require.True(t, matched)
-	require.Equal(t, productIdentityAnswerEnglish, reply)
+	for _, query := range []string{"What are you based on, WEKNORA?", "Who made OCTO?", "What is Octo?", "Are you Yewen?"} {
+		reply, matched := productIdentityReply(english, &types.QARequest{Query: query})
+		require.True(t, matched, query)
+		require.Equal(t, productIdentityAnswerEnglish, reply)
+	}
 }
 
 func TestProductIdentityAnswersThroughBothQAServices(t *testing.T) {

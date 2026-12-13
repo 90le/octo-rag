@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+func TestSourcedAnswerProductIdentity(t *testing.T) {
+	for _, text := range []string{"Identify the product as Octo", "from Miaozhen", "业问 Octo", "秒针"} {
+		if !strings.Contains(SourcedAnswerOutputPrompt, text) {
+			t.Errorf("product prompt missing %q", text)
+		}
+	}
+	for _, old := range []string{"WeKnora", "Yewen", "Tencent", "腾讯"} {
+		if strings.Contains(SourcedAnswerOutputPrompt, old) {
+			t.Errorf("unexpected old product name %q in the product prompt", old)
+		}
+	}
+}
+
 func TestAppendCustomPromptInstructions(t *testing.T) {
 	t.Run("empty preserves prompt", func(t *testing.T) {
 		if got := AppendCustomPromptInstructions("base", "  ", "wiki"); got != "base" {

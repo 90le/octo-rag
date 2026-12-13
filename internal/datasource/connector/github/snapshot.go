@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/datasource/snapshot"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -64,7 +65,7 @@ func (c *Connector) buildArchiveSnapshot(ctx context.Context, cfg *types.DataSou
 		return &Error{Code: "github_archive_request", Message: "GitHub archive request is invalid"}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "octo-weknora")
+	req.Header.Set("User-Agent", brand.UserAgent)
 	if t := token(cfg); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
@@ -82,7 +83,7 @@ func (c *Connector) buildArchiveSnapshot(ctx context.Context, cfg *types.DataSou
 		if err != nil {
 			return &Error{Code: "github_archive_request", Message: "GitHub archive location is invalid"}
 		}
-		req.Header.Set("User-Agent", "octo-weknora")
+		req.Header.Set("User-Agent", brand.UserAgent)
 		resp, err = c.http.Do(req)
 		if err != nil {
 			return &Error{Code: "github_archive_connection", Message: "GitHub archive download failed"}

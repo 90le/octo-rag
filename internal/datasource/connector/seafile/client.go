@@ -13,12 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 const (
-	userAgent       = "WeKnora-Seafile-Connector/1.0"
+	userAgent       = brand.Name + "-Seafile-Connector/1.0"
 	apiTimeout      = 30 * time.Second
 	downloadTimeout = 120 * time.Second
 
