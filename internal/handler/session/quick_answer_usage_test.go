@@ -126,7 +126,7 @@ func TestQuickAnswerOnlyOneTerminalEventWins(t *testing.T) {
 			failure := event.Event{Type: event.EventError, Data: event.ErrorData{Error: "failed"}}
 			stop := event.Event{Type: event.EventStop}
 			if scenario == "concurrent" {
-				emitQuickAnswerRace(t, ctx, bus, success, failure, stop)
+				emitQuickAnswerRace(ctx, t, bus, success, failure, stop)
 			} else {
 				outcomes := map[string]event.Event{"success": success, "failure": failure, "stop": stop}
 				require.NoError(t, bus.Emit(ctx, outcomes[scenario]))
@@ -186,7 +186,7 @@ func TestQuickAnswerOnlyOneTerminalEventWins(t *testing.T) {
 	}
 }
 
-func emitQuickAnswerRace(t *testing.T, ctx context.Context, bus *event.EventBus, outcomes ...event.Event) {
+func emitQuickAnswerRace(ctx context.Context, t *testing.T, bus *event.EventBus, outcomes ...event.Event) {
 	t.Helper()
 	start := make(chan struct{})
 	errs := make(chan error, 24)

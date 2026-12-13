@@ -148,7 +148,7 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 			if !thinkingOpen {
 				return
 			}
-			eventBus.Emit(ctx, types.Event{
+			_ = eventBus.Emit(ctx, types.Event{
 				ID:        thinkingID,
 				Type:      types.EventType(event.EventAgentThought),
 				SessionID: chatManage.SessionID,
@@ -183,7 +183,7 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 					"session_id": chatManage.SessionID,
 					"error":      response.Content,
 				})
-				eventBus.Emit(ctx, types.Event{
+				_ = eventBus.Emit(ctx, types.Event{
 					ID:        fmt.Sprintf("%s-error", uuid.New().String()[:8]),
 					Type:      types.EventType(event.EventError),
 					SessionID: chatManage.SessionID,
@@ -203,7 +203,7 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 				}
 				if response.Content != "" {
 					thinkingOpen = true
-					eventBus.Emit(ctx, types.Event{
+					_ = eventBus.Emit(ctx, types.Event{
 						ID:        thinkingID,
 						Type:      types.EventType(event.EventAgentThought),
 						SessionID: chatManage.SessionID,

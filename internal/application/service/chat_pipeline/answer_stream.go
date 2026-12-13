@@ -1,3 +1,4 @@
+// Package chatpipeline coordinates retrieval and response generation for knowledge conversations.
 package chatpipeline
 
 import (
