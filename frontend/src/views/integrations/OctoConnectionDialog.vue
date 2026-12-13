@@ -10,7 +10,7 @@
   </t-dialog>
 </template>
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { probeConnection, saveConnection, type OctoIdentity } from '@/api/octo'
 const visible = defineModel<boolean>('visible', { default: false })
@@ -19,6 +19,7 @@ const account = ref(''), token = ref(''), error = ref(''), saving = ref(false), 
 let version = 0
 watch(token, () => { version++; identity.value = null; error.value = '' })
 function reset() { version++; account.value = ''; token.value = ''; identity.value = null; error.value = '' }
+onBeforeUnmount(reset)
 async function confirm() {
   if (saving.value || !account.value.trim() || !token.value.trim()) return
   saving.value = true; error.value = ''

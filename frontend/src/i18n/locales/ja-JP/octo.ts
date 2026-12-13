@@ -186,5 +186,16 @@ export default {
     immutable: 'The mounted space and directory cannot be changed after registration. Register a new folder to change the source.',
     disableTitle: 'Disable this folder?',
     disableBody: 'Further sync batches and source lookups using "{name}" will stop. Already imported documents remain in their knowledge bases; disabling access does not unpublish or delete them. Original files are unchanged.'
-  }
+  },
+  octoWorkspace: {
+    generateSelected: '選択した期間で生成',
+    generateSelectedHint: '購読設定の範囲で集計します。本日分は現在時刻までです。自動送信はされません。',
+    datesRequired: '上のメニューで期間を指定してください。',
+    datesInvalid: '有効な日付を選択してください。',
+    datesTooLong: 'レポートの集計期間は最長 93 日です。',
+    datesFuture: '未来の日付は指定できません。',
+    historyFailed: 'レポート履歴を読み込めませんでした。もう一度お試しください。',
+    generationFailed: 'レポートを生成できませんでした。履歴で原因を確認してください。',
+    generated: 'レポートを生成しました。履歴でプレビューと送信の承認ができます。',
+  },
 }

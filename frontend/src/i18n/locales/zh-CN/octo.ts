@@ -186,5 +186,16 @@ export default {
     immutable: '登记后不能修改资料空间与目录。需要更换来源时，请登记一个新目录。',
     disableTitle: '停用这个目录？',
     disableBody: '使用“{name}”的后续同步批次与源码查询将停止。已入库的文档仍保留，不会因此下架或删除；原始文件保持不变。'
-  }
+  },
+  octoWorkspace: {
+    generateSelected: '按所选日期生成',
+    generateSelectedHint: '按订阅范围统计所选日期，今天只统计到当前时间，不会自动发送。',
+    datesRequired: '请先在上方选择自定义日期区间。',
+    datesInvalid: '请选择有效日期。',
+    datesTooLong: '单次报告最多生成 93 天。',
+    datesFuture: '报告日期不能晚于今天。',
+    historyFailed: '报告历史读取失败，请重试。',
+    generationFailed: '报告生成失败，请在历史中查看原因。',
+    generated: '已生成一期报告，可在历史中预览或审核发送。',
+  },
 }

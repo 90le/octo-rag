@@ -256,6 +256,7 @@ import {
 } from '@/config/settingsAccess'
 import { SETTINGS_SECTION_CAPABILITY, skillSettingsSupported } from '@/config/deploymentCapabilities'
 import { isToolboxSection, toolboxLocation } from '@/config/toolbox'
+import { knowledgeOperationsTarget } from '@/config/knowledgeOperationsRoute'
 import { hostSkillsOnly } from '@/utils/skillTarget'
 import {
   buildSettingsRouteQuery,
@@ -316,8 +317,20 @@ type NavGroup = {
 //   viewer 是合理的（contributor 也能浏览模型列表）。
 const SYSTEM_ADMIN_SECTIONS = SYSTEM_ADMIN_SETTINGS_SECTIONS
 
-const normalizeSettingsSection = (section: string) => {
-  return normalizeSettingsSectionFromQuery(section, route.query.tab as string | undefined)
+const normalizeSettingsSection = (section: string, tab?: unknown) => {
+  const selectedTab = tab ?? (route.path === '/platform/settings' ? route.query.tab : undefined)
+  return normalizeSettingsSectionFromQuery(section, typeof selectedTab === 'string' ? selectedTab : undefined)
+}
+
+// The settings overlay can sit above any page. Never inherit an unrelated
+// page's scope, knowledge base or selected view when opening the workspace.
+const redirectToWorkspace = (section: string, detail: Record<string, unknown> = {}) => {
+  const agentId = route.path === '/platform/settings' ? route.query.agentId : undefined
+  const target = knowledgeOperationsTarget({ agentId, ...detail, section })
+  if (!target) return false
+  uiStore.closeSettings()
+  void router.push(target)
+  return true
 }
 
 const syncSettingsRoute = (sectionKey: string) => {
@@ -460,6 +473,7 @@ const navGroups = computed<NavGroup[]>(() => {
 
 // 导航项点击处理
 const handleNavClick = (item: any) => {
+  if (redirectToWorkspace(item.key)) return
   if (item.children && item.children.length > 0) {
     // 有子菜单，切换展开状态
     const index = expandedMenus.value.indexOf(item.key)
@@ -534,6 +548,7 @@ const redirectToToolbox = (section: string, subSection?: string | null) => {
 watch(() => uiStore.settingsInitialSection, (section) => {
   if (section && visible.value) {
     const normalizedSection = normalizeSettingsSection(section)
+    if (redirectToWorkspace(normalizedSection)) return
     if (redirectToToolbox(normalizedSection, uiStore.settingsInitialSubSection)) return
     if (deploymentCapabilities.loaded && !isSectionSupported(normalizedSection)) {
       MessagePlugin.warning(t('settings.capabilityUnavailable'))
@@ -611,7 +626,8 @@ const modalShell = useModalShell({
 const handleSettingsNav = (e: CustomEvent) => {
   const { section, subsection } = e.detail
   if (section) {
-    const normalizedSection = normalizeSettingsSection(section)
+    const normalizedSection = normalizeSettingsSection(section, e.detail.tab)
+    if (redirectToWorkspace(normalizedSection, e.detail)) return
     if (redirectToToolbox(normalizedSection, subsection)) return
     if (deploymentCapabilities.loaded && !isSectionSupported(normalizedSection)) {
       MessagePlugin.warning(t('settings.capabilityUnavailable'))
