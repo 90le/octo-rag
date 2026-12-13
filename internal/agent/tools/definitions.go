@@ -1,5 +1,7 @@
 package tools
 
+import "github.com/Tencent/WeKnora/internal/agent/retrieval"
+
 // maxFunctionNameLength is the maximum length for a tool/function name
 // imposed by the OpenAI API.
 const maxFunctionNameLength = 64
@@ -18,11 +20,11 @@ const (
 	// and hybrid retrieval over chunk-indexed knowledge bases; read_document
 	// reads a document's metadata and chunks (by page, by chunk handle, or by
 	// an in-document text search); list_documents browses one knowledge base.
-	ToolSearchKnowledge     = "search_knowledge"
-	ToolReadDocument        = "read_document"
-	ToolListDocuments       = "list_documents"
-	ToolSourceBrowse        = "source_browse"
-	ToolGitHubReleaseLookup = "github_release_lookup"
+	ToolSearchKnowledge     = retrieval.ToolSearchKnowledge
+	ToolReadDocument        = retrieval.ToolReadDocument
+	ToolListDocuments       = retrieval.ToolListDocuments
+	ToolSourceBrowse        = retrieval.ToolSourceBrowse
+	ToolGitHubReleaseLookup = retrieval.ToolGitHubReleaseLookup
 	ToolQueryKnowledgeGraph = "query_knowledge_graph"
 	ToolSearchConversations = "search_conversations"
 	ToolSearchMemory        = "search_memory"
@@ -30,7 +32,7 @@ const (
 	ToolDataAnalysis        = "data_analysis"
 	ToolDataSchema          = "data_schema"
 	ToolWebSearch           = "web_search"
-	ToolWebFetch            = "web_fetch"
+	ToolWebFetch            = retrieval.ToolWebFetch
 	// Unified reading: workspace access follows sandbox file capability;
 	// skill resources follow SkillsEnabled and do not require a sandbox.
 	// attachment:// is added whenever the session has stored attachments,
@@ -80,12 +82,12 @@ const (
 	ToolWorkWait   = "work_wait"
 	ToolWorkCancel = "work_cancel"
 	// Wiki-related tools (only available when wiki KBs are in scope)
-	ToolWikiReadPage    = "wiki_read_page"
+	ToolWikiReadPage    = retrieval.ToolWikiReadPage
 	ToolWikiWritePage   = "wiki_write_page"
 	ToolWikiReplaceText = "wiki_replace_text"
 	ToolWikiRenamePage  = "wiki_rename_page"
 	ToolWikiDeletePage  = "wiki_delete_page"
-	ToolWikiSearch      = "wiki_search"
+	ToolWikiSearch      = retrieval.ToolWikiSearch
 	ToolWikiFlagIssue   = "wiki_flag_issue"
 	ToolWikiReadIssue   = "wiki_read_issue"
 	ToolWikiUpdateIssue = "wiki_update_issue"
@@ -244,39 +246,23 @@ const (
 	// grep_chunks were folded into search_knowledge (mode=semantic|keyword|
 	// hybrid); list_knowledge_chunks, get_document_info and
 	// wiki_read_source_doc were folded into read_document.
-	LegacyToolKnowledgeSearch     = "knowledge_search"
-	LegacyToolGrepChunks          = "grep_chunks"
-	LegacyToolListKnowledgeChunks = "list_knowledge_chunks"
-	LegacyToolGetDocumentInfo     = "get_document_info"
-	LegacyToolWikiReadSourceDoc   = "wiki_read_source_doc"
+	LegacyToolKnowledgeSearch     = retrieval.LegacyToolKnowledgeSearch
+	LegacyToolGrepChunks          = retrieval.LegacyToolGrepChunks
+	LegacyToolListKnowledgeChunks = retrieval.LegacyToolListKnowledgeChunks
+	LegacyToolGetDocumentInfo     = retrieval.LegacyToolGetDocumentInfo
+	LegacyToolWikiReadSourceDoc   = retrieval.LegacyToolWikiReadSourceDoc
 )
-
-// legacyToolSuccessors maps retired allowlist entries to the tool that now
-// provides the capability. Stored agent configurations, presets and API
-// callers keep working without a data migration: NormalizeAllowedTools maps
-// them at registration time.
-var legacyToolSuccessors = map[string]string{
-	LegacyToolKnowledgeSearch:     ToolSearchKnowledge,
-	LegacyToolGrepChunks:          ToolSearchKnowledge,
-	LegacyToolListKnowledgeChunks: ToolReadDocument,
-	LegacyToolGetDocumentInfo:     ToolReadDocument,
-	LegacyToolWikiReadSourceDoc:   ToolReadDocument,
-}
 
 // SuccessorToolName returns the current tool that replaces a retired
 // allowlist entry, or name itself when it is not retired.
 func SuccessorToolName(name string) string {
-	if successor, ok := legacyToolSuccessors[name]; ok {
-		return successor
-	}
-	return name
+	return retrieval.SuccessorToolName(name)
 }
 
 // IsLegacyRetrievalTool reports whether name is a retired knowledge retrieval
 // tool that NormalizeAllowedTools rewrites to its successor.
 func IsLegacyRetrievalTool(name string) bool {
-	_, ok := legacyToolSuccessors[name]
-	return ok
+	return SuccessorToolName(name) != name
 }
 
 // NormalizeAllowedTools rewrites retired tool names in an allowlist to their

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/agent/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -90,7 +91,10 @@ func retrievalReady(ctx context.Context) bool {
 	return trace.succeeded && !trace.failed
 }
 
-type trackedRetrieval struct{ types.Tool }
+type trackedRetrieval struct {
+	types.Tool
+	kind string
+}
 
 // ToolRegistry checks this optional capability on the registered tool. Keep a
 // wrapped source_browse read's larger, tool-enforced JSON budget intact.
@@ -108,9 +112,11 @@ func TrackRetrieval(tool types.Tool) types.Tool {
 	// Registration may call this for every tool. Business/thinking/formatting
 	// results are not evidence of knowledge retrieval and retain their original
 	// optional capabilities without wrapping.
-	switch tool.Name() {
-	case "knowledge_search", "grep_chunks", "source_browse", "list_knowledge_chunks", "get_document_info", "wiki_search", "wiki_read_page", "wiki_read_source_doc", "github_release_lookup":
-		return &trackedRetrieval{Tool: tool}
+	kind := retrieval.SuccessorToolName(tool.Name())
+	switch kind {
+	case retrieval.ToolSearchKnowledge, retrieval.ToolReadDocument, retrieval.ToolSourceBrowse,
+		retrieval.ToolWikiSearch, retrieval.ToolWikiReadPage, retrieval.ToolGitHubReleaseLookup:
+		return &trackedRetrieval{Tool: tool, kind: kind}
 	default:
 		return tool
 	}
@@ -122,82 +128,109 @@ func (t *trackedRetrieval) Cleanup(ctx context.Context) {
 	}
 }
 
-func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
-	result, err := t.Tool.Execute(ctx, args)
+func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (result *types.ToolResult, err error) {
 	if trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace); ok {
-		trace.mu.Lock()
-		toolName := t.Tool.Name()
-		isKnowledgeRetrieval := toolName != "github_release_lookup"
-		if err != nil || result == nil || !result.Success {
-			if isKnowledgeRetrieval {
-				trace.failed = true
-			}
-		} else {
-			if isKnowledgeRetrieval && countsAsCompletedSearch(toolName, result) {
-				trace.succeeded = true
-			}
-			switch toolName {
-			case "wiki_read_page":
-				read, _ := result.Data["read_kbs"].(map[string][]string)
-				slugs := make([]string, 0, len(read))
-				for slug := range read {
-					slugs = append(slugs, slug)
-				}
-				sort.Strings(slugs)
-				for _, slug := range slugs {
-					for _, id := range read[slug] {
-						item := QualitySource{Library: id, WikiSlug: slug}
-						if len(trace.wikiRead) < 12 && !slices.Contains(trace.wikiRead, item) {
-							trace.wikiRead = append(trace.wikiRead, item)
-						}
-					}
-				}
-			case "source_browse":
-				var input struct {
-					Action string `json:"action"`
-				}
-				if json.Unmarshal(args, &input) == nil && input.Action == "read" {
-					if raw, ok := result.Data[types.SourceBrowseCitationDataKey]; ok {
-						if citation, ok := raw.(types.SourceBrowseCitation); ok && citation.KnowledgeBaseID != "" && citation.URL != "" && citation.Path != "" {
-							trace.sources = append(trace.sources, SourceCitation{KnowledgeBaseID: citation.KnowledgeBaseID, Repository: citation.Repository, URL: citation.URL, Path: citation.Path, Revision: citation.Revision, Citable: citation.Citable})
-						}
-					}
-				}
-			case "github_release_lookup":
-				if citation, ok := githubReleaseCitation(result); ok {
-					trace.sources = append(trace.sources, SourceCitation{
-						KnowledgeBaseID: citation.KnowledgeBaseID,
-						URL:             citation.URL,
-						Title:           citation.Repository + " · " + citation.TagName,
-						OfficialRelease: true,
-					})
+		// If execution panics, the registry recovers it as a failed call.
+		// Record the missing result here without intercepting that recovery.
+		defer func() { t.record(trace, args, result, err) }()
+	}
+	return t.Tool.Execute(ctx, args)
+}
+
+func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, result *types.ToolResult, err error) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+
+	succeeded := err == nil && result != nil && result.Success
+	if t.kind != retrieval.ToolGitHubReleaseLookup {
+		switch {
+		case !succeeded || hasPartialFailures(result.Data):
+			trace.failed = true
+		case t.countsAsCompletedSearch(result):
+			trace.succeeded = true
+		}
+	}
+	if !succeeded {
+		return
+	}
+	switch t.kind {
+	case retrieval.ToolWikiReadPage:
+		read, _ := result.Data["read_kbs"].(map[string][]string)
+		slugs := make([]string, 0, len(read))
+		for slug := range read {
+			slugs = append(slugs, slug)
+		}
+		sort.Strings(slugs)
+		for _, slug := range slugs {
+			for _, id := range read[slug] {
+				item := QualitySource{Library: id, WikiSlug: slug}
+				if len(trace.wikiRead) < 12 && !slices.Contains(trace.wikiRead, item) {
+					trace.wikiRead = append(trace.wikiRead, item)
 				}
 			}
 		}
-		trace.mu.Unlock()
+	case retrieval.ToolSourceBrowse:
+		var input struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(args, &input) == nil && input.Action == "read" {
+			citation, ok := result.Data[types.SourceBrowseCitationDataKey].(types.SourceBrowseCitation)
+			if ok && citation.KnowledgeBaseID != "" && citation.URL != "" && citation.Path != "" {
+				trace.sources = append(trace.sources, SourceCitation{
+					KnowledgeBaseID: citation.KnowledgeBaseID,
+					Repository:      citation.Repository,
+					URL:             citation.URL,
+					Path:            citation.Path,
+					Revision:        citation.Revision,
+					Citable:         citation.Citable,
+				})
+			}
+		}
+	case retrieval.ToolGitHubReleaseLookup:
+		if citation, ok := githubReleaseCitation(result); ok {
+			trace.sources = append(trace.sources, SourceCitation{
+				KnowledgeBaseID: citation.KnowledgeBaseID,
+				URL:             citation.URL,
+				Title:           citation.Repository + " · " + citation.TagName,
+				OfficialRelease: true,
+			})
+		}
 	}
-	return result, err
 }
 
-// A successful source catalog, tree or single-file read is useful navigation,
-// but it does not establish that the authorized source scope was searched for
-// the user's missing answer. A bounded or interrupted search is not exhaustive
-// either. Keep those outcomes out of the missing-issue gate.
-func countsAsCompletedSearch(toolName string, result *types.ToolResult) bool {
-	if toolName != "source_browse" {
+// A search can return useful passages from some targets while others failed.
+// Preserve its successful result for the caller, but latch the trace failure.
+func hasPartialFailures(data map[string]any) bool {
+	switch failures := data["partial_failures"].(type) {
+	case nil:
+		return false
+	case []string:
+		return len(failures) > 0
+	case []any:
+		return len(failures) > 0
+	default:
 		return true
 	}
-	if result == nil || result.Data == nil {
-		return false
+}
+
+func (t *trackedRetrieval) countsAsCompletedSearch(result *types.ToolResult) bool {
+	switch t.kind {
+	case retrieval.ToolSearchKnowledge, retrieval.ToolWikiSearch:
+		// Zero hits still establish that the query ran.
+		return true
+	case retrieval.ToolReadDocument, retrieval.ToolWikiReadPage:
+		return retrieval.HasDocumentEvidence(t.Tool.Name(), result.Output, result.Data)
+	case retrieval.ToolSourceBrowse:
+		// Only a trusted audit of a complete search qualifies. Catalog,
+		// tree and single-file reads are navigation, even with citations.
+		switch audit := result.Data[types.SourceBrowseSearchDataKey].(type) {
+		case types.SourceBrowseSearchAudit:
+			return audit.Complete
+		case *types.SourceBrowseSearchAudit:
+			return audit != nil && audit.Complete
+		}
 	}
-	switch audit := result.Data[types.SourceBrowseSearchDataKey].(type) {
-	case types.SourceBrowseSearchAudit:
-		return audit.Complete
-	case *types.SourceBrowseSearchAudit:
-		return audit != nil && audit.Complete
-	default:
-		return false
-	}
+	return false
 }
 
 func githubReleaseCitation(result *types.ToolResult) (types.GitHubReleaseCitation, bool) {

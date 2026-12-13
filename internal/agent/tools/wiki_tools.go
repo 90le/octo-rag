@@ -1107,6 +1107,11 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 		"truncated_slugs": truncatedSlugs,
 		"omitted_slugs":   omittedSlugs,
 	}
+	if len(errs) > 0 {
+		// Keep the rendered pages and signal the incomplete read without
+		// copying backend errors into structured metadata.
+		data["partial_failures"] = []string{ToolWikiReadPage}
+	}
 	if len(resourceRefs) > 0 {
 		data["resource_references"] = resourceRefs
 	}
@@ -1423,6 +1428,10 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	}
 	data := map[string]interface{}{
 		"found_kbs": foundKBs,
+	}
+	if len(searchErrors) > 0 {
+		// The errors section of the rendered output can be truncated.
+		data["partial_failures"] = []string{ToolWikiSearch}
 	}
 	if len(resourceRefs.refs) > 0 {
 		data["resource_references"] = resourceRefs.refs

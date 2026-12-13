@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/agent/retrieval"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -22,7 +22,7 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 		if call.Result == nil || !call.Result.Success {
 			continue
 		}
-		if call.Name == agenttools.ToolGitHubReleaseLookup {
+		if call.Name == retrieval.ToolGitHubReleaseLookup {
 			recordReleaseListResolutions(ctx, call)
 			if audit, ok := githubReleaseLookupAudit(call.Result); ok {
 				answerevidence.RecordReleaseLookup(ctx, audit.Repository)
@@ -37,7 +37,7 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 			}
 			continue
 		}
-		if call.Name == agenttools.ToolSourceBrowse {
+		if call.Name == retrieval.ToolSourceBrowse {
 			if search, ok := sourceBrowseSearchAudit(call.Result); ok {
 				if search.Global {
 					answerevidence.RecordSourceSearch(ctx, search.Complete, search.Matched)
@@ -192,71 +192,8 @@ func sourceBrowseSearchAudit(result *types.ToolResult) (types.SourceBrowseSearch
 	return types.SourceBrowseSearchAudit{}, false
 }
 
-// hasDocumentEvidence deliberately treats a zero-hit search as no evidence.
-// Tool success merely proves that a request ran; it does not prove that a
-// release, integration, or capability was found.
 func hasDocumentEvidence(toolName string, result *types.ToolResult) bool {
-	if result == nil || !result.Success || strings.TrimSpace(result.Output) == "" || result.Data == nil {
-		return false
-	}
-	switch toolName {
-	case agenttools.ToolSearchKnowledge, agenttools.LegacyToolKnowledgeSearch:
-		// Upstream 0.8.3 merged the former knowledge_search and grep_chunks
-		// tools, so a snippet match is evidence here as well.
-		return positiveEvidenceCount(result.Data["count"]) &&
-			(strings.Contains(result.Output, "<content>") ||
-				strings.Contains(result.Output, "<answer>") ||
-				strings.Contains(result.Output, "<match_snippet>"))
-	case agenttools.LegacyToolGrepChunks:
-		return positiveEvidenceCount(result.Data["result_count"]) && strings.Contains(result.Output, "<match_snippet>")
-	case agenttools.ToolReadDocument, agenttools.LegacyToolListKnowledgeChunks:
-		// A title alone is navigation. A fetched chunk is a body, and FAQ
-		// entries are emitted as <faq> instead of <chunk>.
-		return positiveEvidenceCount(result.Data["fetched_chunks"]) &&
-			(strings.Contains(result.Output, "<chunk ") ||
-				strings.Contains(result.Output, "<faq ") ||
-				strings.Contains(result.Output, "<content>"))
-	case agenttools.LegacyToolGetDocumentInfo:
-		// A document title is only navigation. An FAQ answer is a body, and
-		// its typed data cannot be forged by an unrelated document's text.
-		if !strings.Contains(result.Output, "Answers:") {
-			return false
-		}
-		if docs, ok := result.Data["documents"].([]map[string]interface{}); ok {
-			for _, doc := range docs {
-				if answers, ok := doc["faq_answers"].([]string); ok && len(answers) > 0 {
-					return true
-				}
-			}
-		}
-		return false
-	case agenttools.ToolListDocuments:
-		// Listing document titles never answers a question.
-		return false
-	case agenttools.ToolWikiReadPage:
-		found, ok := result.Data["found_kbs"].(map[string][]string)
-		return ok && len(found) > 0 && strings.Contains(result.Output, "<wiki_page>")
-	case agenttools.LegacyToolWikiReadSourceDoc:
-		return positiveEvidenceCount(result.Data["fetched_chunks"])
-	case agenttools.ToolWebFetch:
-		return positiveEvidenceCount(result.Data["successful_count"]) &&
-			strings.Contains(result.Output, "Content (untrusted evidence):")
-	default:
-		return false
-	}
-}
-
-func positiveEvidenceCount(value interface{}) bool {
-	switch count := value.(type) {
-	case int:
-		return count > 0
-	case int64:
-		return count > 0
-	case float64:
-		return count > 0
-	default:
-		return false
-	}
+	return result != nil && result.Success && retrieval.HasDocumentEvidence(toolName, result.Output, result.Data)
 }
 
 func (e *AgentEngine) completeWithEvidenceFallback(
