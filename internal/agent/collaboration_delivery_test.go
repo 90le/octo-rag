@@ -171,3 +171,33 @@ func TestCollaborationPromptSnapshotPreservesDeliveryOrder(t *testing.T) {
 	require.Less(t, strings.Index(restored, "FINAL_RESULT"), strings.Index(restored, "NEW_USER_GUIDANCE"))
 	require.Less(t, strings.Index(restored, "NEW_USER_GUIDANCE"), strings.Index(restored, "APPROVAL_ROUND"))
 }
+
+func TestCollaborationControlEventsAreTerminalResults(t *testing.T) {
+	for _, status := range []string{"taken_over", "timed_out"} {
+		result := formatCollaborationEvent(collaboration.Event{
+			Kind: status, From: "writer", RunID: "run-1",
+			Content: `{"result":{"answer":"verified content","usage":{"total_tokens":123}}}`,
+		})
+		require.Contains(t, result, "Message Type: FINAL_ANSWER")
+		require.Contains(t, result, "Status: "+status)
+		require.Contains(t, result, "verified content")
+		require.NotContains(t, result, "total_tokens")
+	}
+	require.False(t, isCollaborationResult("paused"))
+}
+
+func TestCollaborationSupplementHasDistinctUserBoundary(t *testing.T) {
+	var transcript []chat.Message
+	appendCollaborationEvents(&transcript, []collaboration.Event{
+		{From: "user", Kind: "supplement", Content: "也对比上一季度"},
+		{From: "user", Kind: "message", RunID: "child", Content: "draft"},
+		{From: "user", Kind: "supplement", RunID: "child", Content: "unexpected"},
+		{From: "other", Kind: "supplement", Content: "another"},
+	})
+	require.Len(t, transcript, 4)
+	require.Equal(t, chat.Message{Role: "user", Content: "也对比上一季度"}, transcript[0])
+	require.Contains(t, transcript[1].Content, "<agent_message>")
+	require.Contains(t, transcript[1].Content, "/root/user")
+	require.Contains(t, transcript[2].Content, "<runtime_event>")
+	require.Contains(t, transcript[3].Content, "<runtime_event>")
+}

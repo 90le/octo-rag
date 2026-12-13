@@ -609,6 +609,17 @@
             </div>
           </div>
 
+          <div v-if="showTeamSettings" class="setting-row">
+            <div class="setting-info">
+              <label>{{ t('agentTeam.title') }}</label>
+              <p class="desc">{{ t('agentTeam.defaults') }}</p>
+            </div>
+            <div class="setting-control">
+              <AgentTeamSettings v-model="formData.config.collaboration" edit-members :scope="teamScope(authStore)"
+                :resources="teamResources" :load-resources="loadTeamResources" :disabled="saving" />
+            </div>
+          </div>
+
           <!-- 温度 -->
           <div class="setting-row">
             <div class="setting-info">
@@ -1911,6 +1922,8 @@ import { useAssistantDataChange } from '@/utils/assistantDataChange';
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.vue';
+import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
+import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
   AGENT_EDITOR_FOCUS_SECTION_EVENT,
   markContextualGuideDone,
@@ -3111,6 +3124,30 @@ const agentMode = computed({
 });
 
 const isAgentMode = computed(() => agentMode.value === 'smart-reasoning');
+
+const showTeamSettings = computed(() => {
+  if (!props.visible || props.readOnly || editorInitializing.value || !isAgentMode.value || !teamScope(authStore)) return false;
+  if (editorMode.value === 'create') return authStore.hasRole('contributor');
+  const agent = editorAgent.value;
+  return !!agent && isTeamAgent(agent, authStore.effectiveTenantId, agentMode.value) && canEditTeam(agent, authStore);
+});
+
+const teamResources = computed<TeamResources>(() => {
+  const agents = chatResources.agents.filter(a => !chatResources.disabledOwnAgentIds.includes(a.id));
+  const selected = formData.value.config.selected_skills || [];
+  const skills = catalogSkillRows.value.filter(s => s.selectable && (skillsSelectionMode.value === 'all'
+    || (skillsSelectionMode.value === 'selected' && selected.includes(s.name))));
+  return {
+    models: teamModelOptions(allModels.value, authStore.effectiveTenantId),
+    agents: teamAgentOptions(agents, authStore.effectiveTenantId),
+    knowledgeBases: teamKnowledgeOptions(kbsInScope.value, filteredKbOptionsForPreset.value),
+    skills: skills.map(s => ({ label: s.name, value: s.name })),
+  };
+});
+
+const loadTeamResources = async () => {
+  if (!chatResources.isLoaded('agents')) await chatResources.ensureAgents();
+};
 
 const effectiveDefaultMaxCompletionTokens = computed(() =>
   defaultMaxCompletionTokensFor(agentMode.value, formData.value.config.sandbox_config_id),
@@ -5169,6 +5206,16 @@ const handleSave = async () => {
   pruneSelectedSkills()
 
   if (hostOnly.value) formData.value.config.sandbox_config_id = ''
+
+  // The parent may have narrowed knowledge, sandbox or skills after editing a member.
+  const team = formData.value.config.collaboration;
+  if (team && showTeamSettings.value && team.mode !== 'off'
+    && JSON.stringify(team) !== JSON.stringify(editorAgent.value?.config?.collaboration)
+    && teamError(team, teamResources.value)) {
+    currentSection.value = 'model';
+    MessagePlugin.warning(t('agentTeam.changed'));
+    return;
+  }
 
   const payload = { ...formData.value, config: serializeAgentPrompts({ ...formData.value.config, allowed_tools: allowedToolsToSave() }, promptTemplates.value) };
   saving.value = true;

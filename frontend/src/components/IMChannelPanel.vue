@@ -91,8 +91,8 @@
         </t-button>
       </template>
 
-      <div class="im-steps">
-        <component :is="quickOctoEdit ? 'button' : 'div'" v-for="(title, i) in stepTitles" :key="i"
+      <div class="im-steps" :class="{ 'im-steps--team': canConfigureTeam }">
+        <component :is="quickOctoEdit ? 'button' : 'div'" v-for="(title, i) in stepTitles" :key="i" :title="title"
           :type="quickOctoEdit ? 'button' : undefined" :aria-current="wizardStep === i ? 'step' : undefined"
           :class="['im-step', { active: wizardStep === i, done: wizardStep > i && !quickOctoEdit }]"
           @click="quickOctoEdit && (wizardStep = i)">
@@ -340,7 +340,7 @@
       </div>
 
       <!-- Step 4: Credentials -->
-      <div v-else class="im-step-body">
+      <div v-else-if="wizardStep === 3" class="im-step-body">
         <section class="setting-drawer__section im-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('agentEditor.im.sectionCredentials') }}</h4>
           <p v-if="editingChannel && formData.platform !== 'octo' && editingChannel.credentials_configured" class="form-desc">
@@ -727,6 +727,10 @@
           </div>
         </section>
       </div>
+      <div v-else-if="canConfigureTeam && wizardStep === 4" class="im-step-body">
+        <OctoChannelTeam v-if="octoTeamDraft" v-model="octoTeamDraft" :disabled="saving" />
+        <t-alert v-else theme="warning">{{ t('channelTeam.unavailable') }}</t-alert>
+      </div>
     </SettingDrawer>
     <OctoConnectionDialog v-model:visible="showOctoConnection" @saved="onOctoConnectionSaved" />
     <OctoChannelEvents v-model:visible="showOctoEvents" :channel-id="octoEventsChannel.id" :channel-name="octoEventsChannel.name" />
@@ -755,6 +759,8 @@ import { listConnections as listOctoConnections, connectionIdentity, type OctoId
 import OctoConnectionDialog from '@/views/integrations/OctoConnectionDialog.vue';
 import OctoChannelEvents from '@/views/integrations/OctoChannelEvents.vue';
 import OctoPrivateAccess from '@/components/OctoPrivateAccess.vue';
+import OctoChannelTeam from './OctoChannelTeam.vue';
+import { channelTeamPatch, channelTeamPayload, readChannelTeam, type ChannelTeam } from './octoChannelTeam';
 import SettingDrawer from '@/components/settings/SettingDrawer.vue';
 import IntegrationsAgentFilter from '@/components/IntegrationsAgentFilter.vue';
 import wecomLogo from '@/assets/img/im/wecom.svg';
@@ -975,11 +981,17 @@ async function onOctoConnectionSaved(account: string, identity: OctoIdentity) {
   if (version === octoIdentityVersion && currentWorkspace()) octoConnections.value = result.data || [];
 }
 
+const canConfigureTeam = computed(() => formData.value.platform === 'octo' && authStore.hasRole('admin'));
+const octoTeamDraft = ref<ChannelTeam | null>(null);
+const octoFormSignature = () => JSON.stringify([formData.value, editingEnabled.value]);
+let octoFormBaseline = '';
+
 const stepTitles = computed(() => [
   t('agentEditor.im.stepBasic'),
   t('agentEditor.im.stepConnection'),
   formData.value.platform === 'octo' ? '私聊权限' : t('agentEditor.im.stepKnowledge'),
   formData.value.platform === 'octo' ? '群与子区' : t('agentEditor.im.stepCredentials'),
+  ...(canConfigureTeam.value ? [t('channelTeam.tab')] : []),
 ]);
 
 const drawerStepDescription = computed(() => stepTitles.value[wizardStep.value] ?? '');
@@ -1042,6 +1054,7 @@ function prevWizardStep() {
 }
 
 async function handleDrawerConfirm() {
+  if (!authStore.hasRole('admin')) return;
   if (!quickOctoEdit.value && wizardStep.value < stepTitles.value.length - 1) {
     if (!validateWizardStep(wizardStep.value)) return;
     if (formData.value.platform === 'octo' && wizardStep.value === 2 && !currentOctoPreview.value?.token) {
@@ -1174,6 +1187,7 @@ watch(() => [formData.value.platform, showCreateDialog.value], async ([platform,
 function onPlatformChange(val: string | number | boolean) {
   if (editingChannel.value) return;
   formData.value.credentials = defaultCredentials();
+  octoTeamDraft.value = val === 'octo' && authStore.hasRole('admin') ? readChannelTeam() : null;
   stopWeChatPolling();
   wechatQRContent.value = '';
   wechatQRImgUrl.value = '';
@@ -1358,6 +1372,10 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     MessagePlugin.error(t('common.operationFailed'));
     return;
   }
+  // A response requested before the operator lost admin access may still carry a public config.
+  if (fullChannel.platform === 'octo' && !authStore.hasRole('admin')) {
+    fullChannel = { ...fullChannel, public_config: undefined };
+  }
   editingChannel.value = fullChannel;
   editingEnabled.value = fullChannel.enabled;
   channelNameTouched.value = true;
@@ -1375,7 +1393,10 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
   if (fullChannel.platform === 'octo' && !Array.isArray(formData.value.credentials.dm_knowledge_base_ids)) {
     formData.value.credentials.dm_knowledge_base_ids = fullChannel.knowledge_base_id ? [fullChannel.knowledge_base_id] : [];
   }
+  octoTeamDraft.value = canConfigureTeam.value ? readChannelTeam(fullChannel.public_config?.collaboration) : null;
   if (fullChannel.platform === 'octo') {
+    // Keep the private-access preview independent from the collaboration draft.
+    delete formData.value.credentials.collaboration;
     if (typeof formData.value.credentials.auto_recover_on_kick !== 'boolean') {
       formData.value.credentials.auto_recover_on_kick = true;
     }
@@ -1384,6 +1405,7 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     }
     octoPrivateDraft.value = readOctoPrivate(formData.value.credentials, fullChannel.knowledge_base_id);
     octoPrivateBaseline.value = octoDraftSignature();
+    octoFormBaseline = octoFormSignature();
     if (formData.value.credentials.bot_uid) {
       octoIdentity.value = { bot_uid: formData.value.credentials.bot_uid, name: fullChannel.name };
     }
@@ -1397,6 +1419,8 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
 
 function resetForm() {
   channelEditVersion++;
+  octoTeamDraft.value = null;
+  octoFormBaseline = '';
   octoIdentityVersion++; octoIdentity.value = null; octoIdentityError.value = ''; octoIdentityLoading.value = false; showOctoConnection.value = false;
   runtimeEventsVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
   octoPreviewVersion++; octoPreview.value = undefined; octoPreviewLoading.value = false; octoPrivateBaseline.value = '';
@@ -1423,11 +1447,22 @@ function resetForm() {
   };
 }
 
+watch(() => showCreateDialog.value && formData.value.platform === 'octo' ? authStore.hasRole('admin') : null,
+  (admin, previous) => {
+    if (admin !== null && previous !== null && admin !== previous) {
+      showCreateDialog.value = false;
+      resetForm();
+    }
+  }, { flush: 'sync' });
+
 async function handleSave() {
+  if (!authStore.hasRole('admin')) return;
   if (saving.value || !currentWorkspace()) return;
   const editVersion = channelEditVersion;
   saving.value = true;
   try {
+    const otherSettingsUnchanged = canConfigureTeam.value && editingChannel.value && !octoPrivateChanged.value &&
+      octoFormSignature() === octoFormBaseline;
     if (formData.value.platform === 'octo') {
       const config = formData.value.credentials;
       if (octoIdentityLoading.value || !String(config.account_id || '').trim() || !String(config.bot_uid || '').trim()) {
@@ -1457,7 +1492,16 @@ async function handleSave() {
       formData.value.output_mode = 'full';
     }
     const sendPrivate = formData.value.platform === 'octo' && octoPrivateChanged.value;
-    const credentials = sendPrivate ? octoDraftCredentials() : formData.value.credentials;
+    const baseCredentials = sendPrivate ? octoDraftCredentials() : formData.value.credentials;
+    const team = canConfigureTeam.value && octoTeamDraft.value ? channelTeamPayload(octoTeamDraft.value) : null;
+    if (canConfigureTeam.value && octoTeamDraft.value && !team) {
+      wizardStep.value = 4;
+      MessagePlugin.warning(t('channelTeam.invalidLimits'));
+      return;
+    }
+    const collaboration = team && editingChannel.value
+      ? channelTeamPatch(team, editingChannel.value.public_config?.collaboration) : team;
+    const credentials = collaboration ? { ...baseCredentials, collaboration } : baseCredentials;
     const preview = sendPrivate ? currentOctoPreview.value?.token : undefined;
     // For WeChat, validate that credentials are bound
     if (formData.value.platform === 'wechat' && !formData.value.credentials.bot_token) {
@@ -1475,7 +1519,10 @@ async function handleSave() {
     }
 
     if (editingChannel.value) {
-      await updateIMChannel(editingChannel.value.id, {
+      // The collaboration-only patch leaves transport, permissions and enabled state untouched.
+      await updateIMChannel(editingChannel.value.id, collaboration && otherSettingsUnchanged ? {
+        credentials: { collaboration },
+      } : {
         name: resolvedChannelName(),
         mode: formData.value.mode,
         output_mode: formData.value.output_mode,
@@ -1620,6 +1667,25 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.im-steps--team {
+  gap: 4px;
+  flex-wrap: wrap;
+
+  .im-step {
+    flex: 1 1 auto;
+    padding: 5px;
+    border: 0;
+    border-radius: var(--td-radius-medium);
+    background: transparent;
+    justify-content: center;
+    color: var(--td-text-color-secondary);
+  }
+
+  button.im-step { cursor: pointer; }
+  button.im-step:hover { background: var(--td-bg-color-container-hover); }
+  .im-step.active { color: var(--td-brand-color); background: var(--td-brand-color-light); }
 }
 
 .im-step.active {

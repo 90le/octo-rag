@@ -1,0 +1,86 @@
+import type {
+  CollaborationAction, CollaborationStatus, CollaborationTaskStatus, CollaborationUsage,
+} from '@/api/chat/streamTypes'
+
+const actionOrder: CollaborationAction[] = ['pause', 'resume', 'retry', 'takeover']
+export const MAX_TAKEOVER_BYTES = 16_000
+
+export function takeoverBytes(content: string) {
+  return content.includes('\0') ? 0 : new TextEncoder().encode(content.trim()).length
+}
+
+export function availableActions(task?: CollaborationTaskStatus): CollaborationAction[] {
+  if (!task?.id || !task.run_id || task.prompt_id || !Number.isSafeInteger(task.control_version)
+    || task.control_version! < 0 || !Array.isArray(task.actions)) return []
+  return actionOrder.filter(action => task.actions!.includes(action))
+}
+
+export function controlPayload(task: CollaborationTaskStatus, action: CollaborationAction, content = '') {
+  if (!availableActions(task).includes(action)) throw new Error('Unavailable action')
+  const base = { run_id: task.run_id, action, control_version: task.control_version! }
+  if (action !== 'takeover') return base
+  const bytes = takeoverBytes(content)
+  if (!bytes || bytes > MAX_TAKEOVER_BYTES) throw new Error('Invalid takeover size')
+  return { ...base, content: content.trim() }
+}
+
+export function sameControl(task?: CollaborationTaskStatus, other?: CollaborationTaskStatus) {
+  return !!task?.id && !!task.run_id && !!other && task.id === other.id && task.run_id === other.run_id
+    && task.control_version === other.control_version
+}
+
+export function teamSummary(snapshot: CollaborationStatus, parentDone: boolean) {
+  const states = snapshot.tasks.map(task => task.status)
+  const total = states.length
+  const finished = states.filter(status => ['succeeded', 'taken_over'].includes(status)).length
+  const failed = states.filter(status => ['failed', 'interrupted', 'timed_out', 'cancelled'].includes(status)).length
+  const pending = states.filter(status => ['waiting', 'needs_attention', 'paused'].includes(status)).length
+  let phase: string = snapshot.status || 'active'
+  if (phase === 'active') {
+    if (parentDone) phase = 'completed'
+    else if (total > 0 && finished + failed === total) phase = 'summarizing'
+  }
+  return { total, finished, failed, pending, phase }
+}
+
+/** Confirm identity and generation before using a private HTTP response.
+ * A newer tool heartbeat alone does not invalidate a control version. */
+export function taskDetails(snapshot: CollaborationStatus, authorized: CollaborationStatus | undefined, admin: boolean) {
+  const details = new Map<string, { actions: CollaborationAction[]; usage?: CollaborationUsage }>()
+  if (!authorized || authorized.group_id !== snapshot.group_id || authorized.revision > snapshot.revision) return details
+  for (const task of snapshot.tasks) {
+    const remote = authorized.tasks.find(other => sameControl(task, other))
+    if (!remote) continue
+    const allowed = availableActions(remote)
+    const actions = snapshot.status === 'active' && authorized.status === 'active' && task.status === remote.status
+      ? availableActions(task).filter(action => allowed.includes(action))
+      : []
+    const usage = admin && task.status === remote.status && remote.usage && validUsage(remote.usage)
+      ? remote.usage : undefined
+    details.set(task.id, { actions, usage })
+  }
+  return details
+}
+
+function validUsage(usage: CollaborationUsage) {
+  return [usage.prompt_tokens, usage.completion_tokens, usage.total_tokens]
+    .every(value => Number.isSafeInteger(value) && value >= 0)
+}
+
+export function usageTotals(values: Array<CollaborationUsage | undefined>) {
+  const costs = new Map<string, number>()
+  let tokens = 0
+  let measured = 0
+  let priced = 0
+  for (const usage of values) {
+    if (!usage || !validUsage(usage)) continue
+    tokens += usage.total_tokens
+    measured++
+    const { currency, estimated_cost: cost } = usage
+    if ((currency === 'USD' || currency === 'CNY') && typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      costs.set(currency, (costs.get(currency) || 0) + cost)
+      priced++
+    }
+  }
+  return { tokens, measured, priced, costs }
+}

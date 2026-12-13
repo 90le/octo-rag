@@ -41,6 +41,7 @@ const langfuseQueryPreview = 2000
 // cross-turn buffer.
 type AgentEngine struct {
 	collaboration        *collaboration.Binding
+	childRunHandles      *modelcontext.HandleTable
 	config               *types.AgentConfig
 	toolRegistry         *agenttools.ToolRegistry
 	chatModel            chat.Chat
@@ -594,6 +595,9 @@ type loopGuards struct {
 	// a repeat of the zero value.
 	sawPlainRound       bool
 	lastResponseContent string
+	// deliveredChildRuns tracks terminal outcomes already given to this
+	// parent turn. Replaying the same result is not new progress.
+	deliveredChildRuns map[string]bool
 	// consecutiveLength counts rounds in a row that the provider cut off at
 	// the completion-token cap.
 	consecutiveLength int
@@ -606,6 +610,12 @@ type loopGuards struct {
 	failedToolCallSignature    string
 	consecutiveFailedToolCalls int
 	failedToolCallNudged       bool
+}
+
+func (g *loopGuards) resetPlainRounds() {
+	g.consecutiveSameContent = 0
+	g.sawPlainRound = false
+	g.lastResponseContent = ""
 }
 
 // recordFailedToolCall tracks consecutive failures of the same model-facing
@@ -968,6 +978,7 @@ func (e *AgentEngine) runReActIteration(
 			return iterOutcomeBreak, err
 		}
 		e.deliverCollaborationEvents(messagesPtr, events, len(state.RoundSteps), false)
+		guards.observeChildResults(e.collaboration, events)
 		e.holdCollaborationAnswer, err = e.collaboration.PendingAnswer(ctx)
 		if err != nil {
 			return iterOutcomeBreak, err
@@ -1140,9 +1151,7 @@ func (e *AgentEngine) runReActIteration(
 			return iterOutcomeBreak, nil
 		}
 	} else {
-		guards.consecutiveSameContent = 0
-		guards.sawPlainRound = false
-		guards.lastResponseContent = ""
+		guards.resetPlainRounds()
 	}
 
 	// Create agent step
@@ -1425,6 +1434,7 @@ func (e *AgentEngine) runReActIteration(
 				}
 				*messagesPtr = e.appendCollaborationDeliveryBoundary(*messagesPtr, verdict.finalAnswer)
 				e.deliverCollaborationEvents(messagesPtr, events, len(state.RoundSteps)+1, true)
+				guards.observeChildResults(e.collaboration, events)
 				verdict.step.IntermediateAnswer = true
 				state.RoundSteps = append(state.RoundSteps, verdict.step)
 				return iterOutcomeNext, nil

@@ -313,10 +313,15 @@ type AdapterFactory func(ctx context.Context, channel *IMChannel, msgHandler fun
 
 // inflightEntry tracks a running QA request, keyed by userKey in the inflight map.
 type inflightEntry struct {
-	cancel             context.CancelFunc
-	sessionID          string // set after assistant message is created
-	assistantMessageID string // set after assistant message is created
+	cancel context.CancelFunc
+	target atomic.Pointer[inflightTarget]
 }
+
+type inflightTarget struct {
+	sessionID, assistantMessageID string
+}
+
+type inflightContextKey struct{}
 
 // Service orchestrates IM message handling:
 // 1. Receives a unified IncomingMessage from an Adapter
@@ -379,6 +384,7 @@ type Service struct {
 	// ("channelID:userID:chatID"). Allows /stop to abort a running request
 	// on this instance and look up (sessionID, messageID) for StreamManager.
 	inflight       sync.Map // userKey -> *inflightEntry
+	octoTeams      sync.Map // opaque handle -> *octoTeamTurn, live only
 	localTurnLocks imTurnLocks
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
@@ -1697,6 +1703,14 @@ func (s *Service) checkAndClearStopMarker(ctx context.Context, userKey string) b
 // storeInflightMapping writes the (sessionID, assistantMessageID) to Redis so
 // that /stop on any instance can look it up and write to StreamManager.
 func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
+	// Overlapping turns can create their messages out of order. An older turn
+	// may not install its target on a newer turn's cancel handle.
+	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok {
+		entry.target.Store(&inflightTarget{sessionID, messageID})
+		if current, _ := s.inflight.Load(userKey); current != entry {
+			return
+		}
+	}
 	if s.redis == nil {
 		return
 	}
@@ -1706,12 +1720,22 @@ func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, 
 	}
 }
 
-// clearInflightMapping removes the inflight mapping from Redis.
-func (s *Service) clearInflightMapping(ctx context.Context, userKey string) {
+var releaseInflightTarget = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0`)
+
+// Do not erase a newer task's /stop target when an older one completes.
+func (s *Service) clearInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
 	if s.redis == nil {
 		return
 	}
-	s.redis.Del(ctx, RedisKeyInflight+userKey)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if err := releaseInflightTarget.Run(cleanup, s.redis, []string{RedisKeyInflight + userKey}, sessionID+":"+messageID).Err(); err != nil {
+		logger.Warnf(ctx, "[IM] Failed to release inflight mapping: %v", err)
+	}
 }
 
 // loadInflightMapping retrieves (sessionID, messageID) from Redis.
@@ -1946,6 +1970,14 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if err := channel.applyExecutionScope(msg, scope); err != nil {
 		return err
 	}
+	if channel.isOcto() {
+		frozen := cloneOctoIncoming(msg)
+		msg = &frozen
+	}
+	teamCommand := parseOctoTeamCommand(msg)
+	if teamCommand.fromCard && (!teamCommand.valid() || msg.Content != teamStop+" "+teamCommand.id) {
+		return ErrScopeDenied
+	}
 	threadID := ""
 	if channel.SessionMode == string(SessionModeThread) {
 		threadID = msg.ThreadID
@@ -1954,7 +1986,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// Rate limit: enforce per-user sliding window to prevent abuse.
 	// Slash-commands (/stop, /clear, etc.) bypass rate limiting so the user
 	// always retains control over the bot even under heavy messaging.
-	isCommand := s.cmdRegistry.IsRegistered(msg.Content)
+	isCommand := s.cmdRegistry.IsRegistered(msg.Content) || (teamCommand.action == teamStop && teamCommand.valid())
 	if !isCommand {
 		rateLimitKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 		if !s.rateLimiter.Allow(ctx, rateLimitKey, s.rateLimitMax) {
@@ -2090,12 +2122,24 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	sessionCtx = types.WithSessionID(sessionCtx, session.ID)
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
-	sessionCtx = s.withIMSandboxGrant(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
+	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
+	var followup *octoTeamFollowup
+	if teamCommand.action != "" {
+		followup, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
+		if err != nil || followup == nil {
+			return err
+		}
+	}
+	sessionCtx = withBoundIMSandboxGrant(sessionCtx, binding, savedAgent, scope)
 
 	// Title an untitled IM session from its first text message, like web chats.
 	// GenerateTitleAsync self-guards on a non-empty title and persists to the DB;
 	// nil eventBus is fine (IM has no live stream — the sidebar reloads it).
-	if query := imQuestionText(msg); session.Title == "" && strings.TrimSpace(query) != "" {
+	query := imQuestionText(msg)
+	if followup != nil {
+		query = followup.question
+	}
+	if session.Title == "" && strings.TrimSpace(query) != "" {
 		// Copy the session: the async title goroutine writes Title while the QA
 		// worker below shares the same *session.
 		sessionForTitle := *session
@@ -2114,17 +2158,19 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	userKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 
 	req := &qaRequest{
-		ctx:       qaCtx,
-		cancel:    qaCancel,
-		msg:       msg,
-		session:   session,
-		agent:     customAgent,
-		adapter:   adapter,
-		channel:   channel,
-		channelID: channelID,
-		scope:     scope,
-		tenant:    tenant,
-		userKey:   userKey,
+		ctx:          qaCtx,
+		cancel:       qaCancel,
+		msg:          msg,
+		session:      session,
+		agent:        customAgent,
+		adapter:      adapter,
+		channel:      channel,
+		channelID:    channelID,
+		scope:        scope,
+		octoBinding:  binding,
+		teamFollowup: followup,
+		tenant:       tenant,
+		userKey:      userKey,
 	}
 
 	pos, enqueueErr := s.qaQueue.Enqueue(req)
@@ -2202,7 +2248,11 @@ func (s *Service) executeQARequest(req *qaRequest) {
 	if lifecycle, ok := req.adapter.(interface {
 		ExecutionFinished(context.Context, *IncomingMessage)
 	}); ok {
-		defer lifecycle.ExecutionFinished(req.ctx, req.msg)
+		defer func() {
+			if !req.replayed {
+				lifecycle.ExecutionFinished(req.ctx, req.msg)
+			}
+		}()
 	}
 	if req.needsSessionTurnLock() {
 		entered := false
@@ -2211,6 +2261,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 			locked := *req
 			locked.ctx = lockedCtx
 			s.executeQARequestCore(&locked)
+			req.replayed = locked.replayed
 			return nil
 		})
 		if err != nil && req.ctx.Err() == nil {
@@ -2234,7 +2285,8 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
 	s.inflight.Store(req.userKey, entry)
-	defer s.inflight.Delete(req.userKey)
+	defer s.inflight.CompareAndDelete(req.userKey, entry)
+	ctx = context.WithValue(ctx, inflightContextKey{}, entry)
 
 	// Check if a pre-execution /stop was issued while this request was queued.
 	if s.checkAndClearStopMarker(ctx, req.userKey) {
@@ -2321,20 +2373,49 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		}
 	}
 
+	ctx, team, err := s.beginOctoTeam(ctx, req, kbIDs, attachments...)
+	if req.replayed {
+		return
+	}
+	if err != nil {
+		logger.Warnf(ctx, "[IM] Collaboration was not admitted")
+		return
+	}
 	var progress ProcessingProgress
 	progressResult := ProcessingFailed
-	if notifier, ok := req.adapter.(ProcessingProgressNotifier); ok {
-		progress = notifier.StartProcessingProgress(ctx, req.msg)
+	pendingTeamReply := false
+	progressCtx := ctx
+	if team != nil {
+		// Stop cancels the parent immediately. Keep the card alive until its
+		// authorized terminal edit has been handed off to the adapter.
+		var cancelProgress context.CancelFunc
+		progressCtx, cancelProgress = context.WithCancel(context.WithoutCancel(ctx))
+		defer cancelProgress()
+	}
+	defer func() {
+		if team != nil {
+			team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
+		}
+		if progress != nil {
+			progress.Finish(progressResult)
+		}
+	}()
+	if notifier, ok := req.adapter.(ProcessingProgressNotifier); ok && (team == nil || team.policy.ProgressCard) {
+		progress = notifier.StartProcessingProgress(progressCtx, req.msg)
 		if progress != nil {
 			ctx = context.WithValue(ctx, processingProgressContextKey{}, progress)
-			defer func() { progress.Finish(progressResult) }()
 		}
 	}
+	if team != nil {
+		ctx = team.attach(ctx, req.octoBinding)
+	}
 
-	// Determine output mode from channel config.
+	// A team has one reliable final delivery and an independent progress card.
+	// Never stream a child's output or an intermediate parent answer to IM.
 	streamDisabled := req.channel.OutputMode == "full"
+	teamReply := team != nil || req.teamFollowup != nil || req.teamNotice != ""
 
-	if streamDisabled {
+	if streamDisabled && !teamReply {
 		if progressSender, ok := req.adapter.(FullOutputProgressSender); ok &&
 			progressSender.SupportsFullOutputProgress() {
 			// Full output still starts the platform stream so users immediately see
@@ -2348,7 +2429,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			}
 			return
 		}
-	} else if streamer, ok := req.adapter.(StreamSender); ok {
+	} else if streamer, ok := req.adapter.(StreamSender); ok && !teamReply {
 		// Stream mode sends intermediate reasoning and answer updates.
 		if err := s.handleMessageStream(
 			ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
@@ -2360,9 +2441,26 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	}
 
 	// Non-streaming fallback: collect full answer then send.
+	question, quote := req.teamQuestion()
 	answer, err := s.runQA(
-		ctx, req.session, imQuestionText(req.msg), req.agent, kbIDs, attachments, imageURLs, req.userKey, req.msg.Quote,
+		ctx, req.session, question, req.agent, kbIDs, attachments, imageURLs, req.userKey, quote,
 	)
+	teamFailed := false
+	if team != nil {
+		stopped, failed := team.seal(ctx)
+		teamFailed = failed
+		if stopped || errors.Is(err, context.Canceled) {
+			err = context.Canceled
+			progressResult = ProcessingStopped
+		} else if team.authorize(ctx) != nil {
+			logger.Warnf(ctx, "[IM] Stopped team delivery after authorization changed")
+			return
+		}
+	} else if req.teamFollowup != nil && ctx.Err() == nil {
+		if _, err := req.octoBinding.recheck(ctx); err != nil {
+			return
+		}
+	}
 	if err != nil {
 		logger.Errorf(ctx, "[IM] QA failed: %v, sending fallback reply", err)
 		answer = imQAFailureReplyForContext(ctx, err)
@@ -2375,13 +2473,23 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			s.newOutboundFileServiceResolver(req.tenant, req.agent, kbIDs)),
 		IsFinal: true,
 	}
+	if team != nil && !teamFailed && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
+		if !TeamProgressVisible(progress) || !team.policy.ProgressCard {
+			reply.Content += "\n\n如需追问，请发送「继续追问 " + team.id + " 问题」。"
+		}
+		pendingTeamReply = true
+		team.stageFollowup(ctx, req.octoBinding)
+	} else if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
+		reply.Content += "\n\n" + req.teamNotice
+	}
 	if err := req.adapter.SendReply(outCtx, req.msg, reply); err != nil {
 		logger.Errorf(ctx, "[IM] Send reply failed: %v", err)
 		return
 	}
+	pendingTeamReply = false
 	if strings.TrimSpace(answer) == "NO_REPLY" {
 		progressResult = ProcessingStopped
-	} else if err == nil {
+	} else if err == nil && !teamFailed {
 		progressResult = ProcessingCompleted
 	}
 
@@ -2521,8 +2629,10 @@ func (s *Service) handleCommand(
 			e := raw.(*inflightEntry)
 			e.cancel()
 			localStopped = true
-			localSessionID = e.sessionID
-			localMessageID = e.assistantMessageID
+			if target := e.target.Load(); target != nil {
+				localSessionID = target.sessionID
+				localMessageID = target.assistantMessageID
+			}
 			logger.Infof(ctx, "[IM] Cancelled in-flight QA: key=%s", inflightKey)
 		}
 
@@ -2530,7 +2640,7 @@ func (s *Service) handleCommand(
 		//    For local stop with known IDs, write directly.
 		//    For cross-instance, look up Redis inflight mapping to get IDs.
 		sessionID, messageID := localSessionID, localMessageID
-		if sessionID == "" || messageID == "" {
+		if !localStopped && (sessionID == "" || messageID == "") {
 			// Try cross-instance lookup.
 			sessionID, messageID, _ = s.loadInflightMapping(ctx, inflightKey)
 		}
@@ -2539,9 +2649,9 @@ func (s *Service) handleCommand(
 			logger.Infof(ctx, "[IM] Wrote stop event to StreamManager: session=%s message=%s", sessionID, messageID)
 		}
 
-		// 3. Set Redis marker as fallback for requests not yet executing
-		//    (no assistant message yet → no StreamManager entry to poll).
-		if s.redis != nil {
+		// A fallback marker is only for a remote request without an assistant
+		// message. Leaving one after a targeted stop would cancel a follow-up.
+		if s.redis != nil && !localStopped && sessionID == "" {
 			s.redis.Set(ctx, RedisKeyStop+inflightKey, "1", stopMarkerTTL)
 		}
 
@@ -3211,13 +3321,8 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
-	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
-	}
 	s.storeInflightMapping(qaCtx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
+	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 
 	// Start StreamManager stop watcher — mirrors web's handleAgentEventsForSSE
 	// stop detection. Cancels qaCtx if a stop event is written by any instance.
@@ -3421,7 +3526,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	eventBus := event.NewEventBus()
 
-	if progress, ok := ctx.Value(processingProgressContextKey{}).(ProcessingProgress); ok {
+	if progress, ok := ctx.Value(processingProgressContextKey{}).(ProcessingProgress); ok && types.ChannelCollaborationFromContext(ctx) == nil {
 		var stageMu sync.Mutex
 		activeStage := ""
 		heartbeatStop := make(chan struct{})
@@ -3592,13 +3697,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	})
 
 	// Register inflight mapping for cross-instance /stop via StreamManager.
-	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
-	}
 	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
+	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 
 	// Start StreamManager stop watcher.
 	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)
@@ -3641,11 +3741,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}
 	case <-ctx.Done():
 		// Mark assistant message as completed to avoid dangling incomplete records
-		assistantMsg.Content = imQAFailureReplyForContext(ctx, ctx.Err())
-		assistantMsg.IsCompleted = true
-		assistantMsg.IsFallback = true
+		answerMu.Lock()
+		cancelled := *assistantMsg
+		answerMu.Unlock()
+		cancelled.Content = imQAFailureReplyForContext(ctx, ctx.Err())
+		cancelled.IsCompleted = true
+		cancelled.IsFallback = true
 		// Use a fresh context since the original is cancelled
-		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), assistantMsg); updateErr != nil {
+		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), &cancelled); updateErr != nil {
 			logger.Warnf(ctx, "[IM] Failed to update cancelled assistant message: %v", updateErr)
 		}
 		return "", fmt.Errorf("QA cancelled: %w", ctx.Err())
@@ -3656,9 +3759,11 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	qaError := qaErr
 	wasFallback := answerFallback
 	authServices := append([]imMCPAuthService(nil), mcpAuthServices...)
+	snapshot := *assistantMsg
+	finalMsg := &snapshot
 	answerMu.Unlock()
 	if qaError != nil || wasFallback {
-		assistantMsg.IsFallback = true
+		finalMsg.IsFallback = true
 	}
 
 	if answer == "" && qaError != nil {
@@ -3666,28 +3771,33 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	}
 	if answer == "" {
 		answer = imNoAnswerFallback
-		assistantMsg.IsFallback = true
+		finalMsg.IsFallback = true
 	}
 	if notice := s.buildIMMCPAuthNotice(ctx, authServices); notice != "" {
 		answer = appendIMAuthNotice(answer, notice)
 	}
-	answer = octoGuardStoredAnswer(ctx, answer, assistantMsg)
+	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
-	answer = s.finalizeIMArtifacts(ctx, assistantMsg, answer, qaError == nil && !wasFallback)
+	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback)
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
-	assistantMsg.Content = answer
-	assistantMsg.IsCompleted = true
-	textArtifacts := s.persistIMDeliveredText(ctx, assistantMsg)
-	if err := s.messageService.UpdateMessage(ctx, assistantMsg); err != nil {
+	finalMsg.Content = answer
+	finalMsg.IsCompleted = true
+	textArtifacts := s.persistIMDeliveredText(ctx, finalMsg)
+	if err := s.messageService.UpdateMessage(ctx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
-		s.cleanupIMDeliveredText(ctx, assistantMsg, textArtifacts)
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	}
 
 	// Return raw answer — callers apply cleanIMContent with the appropriate FileService.
-	refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
-	octobusiness.RecordQualityTurn(ctx, refs, assistantMsg.IsFallback)
+	refs := []*types.SearchResult(finalMsg.KnowledgeReferences)
+	if team, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok && finalMsg.IsFallback {
+		team.mu.Lock()
+		team.failed = true
+		team.mu.Unlock()
+	}
+	octobusiness.RecordQualityTurn(ctx, refs, finalMsg.IsFallback)
 	return s.appendOctoSources(ctx, answer, refs), nil
 }
 

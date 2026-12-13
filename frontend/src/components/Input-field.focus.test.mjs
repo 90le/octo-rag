@@ -40,7 +40,7 @@ for (const mode of ['normal', 'embedded', 'after', 'inject']) {
       props: { isReplying: ['after', 'inject'].includes(mode), canSteer: true, embeddedMode: mode === 'embedded' },
       uploadedAttachments: { value: [] }, uploadedImages: { value: [] },
       allSelectedItems: { value: [] }, selectedModelId: { value: 'model' },
-      composerModelId: { value: 'host-model' },
+      composerModelId: { value: 'host-model' }, teamChoice: { value: undefined },
       selectedAgent: { value: { config: {} } },
       settingsStore: {}, chatResources: { isLoaded: () => true }, ensureModelSelection() {},
       collectAgentNotReadyReasons: () => ({ keys: [], labels: [] }),
@@ -142,4 +142,36 @@ test('new-session focus survives consumption of the first query and runs on chil
   assert.equal(focused, false)
   mounted()
   assert.equal(focused, true)
+})
+
+test('a team travels with one accepted question, survives validation and never changes the next send', async () => {
+  const snapshot = { mode: 'required' }
+  const teamChoice = { value: snapshot }
+  const options = { questionOrigin: { knowledge_base_id: 'data' } }
+  const accepted = []
+  let ready = false
+  const context = {
+    props: {}, teamChoice, uploadedAttachments: { value: [] }, uploadedImages: { value: [] },
+    selectedAgent: { value: { config: { agent_mode: 'smart-reasoning' } } }, selectedModelId: { value: 'm' },
+    settingsStore: {}, chatResources: { isLoaded: () => true }, ensureModelSelection() {},
+    collectAgentNotReadyReasons: () => ({ keys: [], labels: ready ? [] : ['model'] }), showAgentNotReadyMessage() {},
+    allSelectedItems: { value: [] }, attachmentUploadRef: { value: null },
+    takeTeam: choice => {
+      assert.equal(choice, snapshot)
+      teamChoice.value = undefined
+      return { config: choice }
+    },
+    emit: (...args) => accepted.push(args.at(-1)), clearvalue() {}, focusInput() {},
+  }
+  const send = vm.runInNewContext(ts.transpile(`${sendCode}\ncreateSession`), context)
+  await send('question', 'after', options)
+  assert.equal(accepted.length, 0)
+  assert.equal(teamChoice.value, snapshot)
+  ready = true
+  await send('question', 'after', options)
+  await send('follow up')
+  assert.equal(accepted[0].team.config, snapshot)
+  assert.equal(accepted[0].questionOrigin, options.questionOrigin)
+  assert.equal(accepted[1].team, undefined)
+  assert.equal(options.team, undefined)
 })

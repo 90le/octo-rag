@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -308,7 +309,8 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 		KnowledgeBaseIDs: saved.KnowledgeBaseIDs, KnowledgeIDs: saved.KnowledgeIDs, TagScopes: saved.TagScopes,
 		MCPServiceIDs: saved.MCPServiceIDs, SkillNames: saved.SkillNames, WebSearchEnabled: saved.WebSearchEnabled,
 		QuestionOrigin: saved.QuestionOrigin, PageContext: saved.PageContext, AssistantAccess: saved.AssistantAccess,
-		Mode: types.RunModeAttended, Suspendable: true, Resume: &types.AgentResume{Snapshot: data},
+		Collaboration: saved.Collaboration.Clone(),
+		Mode:          types.RunModeAttended, Suspendable: true, Resume: &types.AgentResume{Snapshot: data},
 	}
 	if s.ParentSteer != nil {
 		req.SteerSink = s.ParentSteer(ctx, session, answer)
@@ -473,6 +475,13 @@ func (s *AgentCollaboration) PendingPrompts(
 				out[g.ParentMessageID] = append(out[g.ParentMessageID], view)
 			}
 		}
+	}
+	// Each child history is ordered independently. Merge those histories by
+	// creation time without reordering decisions made at the same instant.
+	for _, views := range out {
+		slices.SortStableFunc(views, func(a, b *types.PendingPromptView) int {
+			return a.CreatedAt.Compare(b.CreatedAt)
+		})
 	}
 	return out, nil
 }

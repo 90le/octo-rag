@@ -47,10 +47,16 @@ func RegisterSessionRoutes(
 	suggestionHandler *handler.MessageSuggestionHandler,
 	g *rbacGuards,
 ) {
+	// Collaboration controls require an interactive owner, even for reads.
+	// Keep both routes out of the API-key chat and full-access policies.
+	webSessions := r.Group("/sessions", g.Viewer())
+	webSessions.GET("/:id/collaboration/:group_id", handler.GetCollaboration)
+	webSessions.POST("/:session_id/collaboration/:group_id/tasks/:task_id/control", handler.ControlCollaborationTask)
+
 	// Sessions are per-user chat state, not knowledge-base content. The
 	// chat capability lets a scoped key run the full conversation flow
 	// (create/manage its own sessions) without full tenant access.
-	sessions := g.apiKeyGroup(r.Group("/sessions", g.Viewer()), apiKeyChat(apiKeyFullAccess()))
+	sessions := g.apiKeyGroup(webSessions, apiKeyChat(apiKeyFullAccess()))
 	{
 		sessions.POST("", handler.CreateSession)
 		sessions.DELETE("/batch", handler.BatchDeleteSessions)

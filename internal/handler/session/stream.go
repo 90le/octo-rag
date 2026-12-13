@@ -67,7 +67,8 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 	}
 
 	// Verify that the session exists and belongs to this tenant
-	if _, err := h.sessionService.GetSession(ctx, sessionID); err != nil {
+	session, err := h.sessionService.GetSession(ctx, sessionID)
+	if err != nil {
 		if stderrors.Is(err, errors.ErrSessionNotFound) {
 			logger.Warnf(ctx, "Session not found, ID: %s", sessionID)
 			c.Error(errors.NewNotFoundError(err.Error()))
@@ -166,10 +167,17 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 	}
 
 	// Replay existing events, a segment's worth of chunks per frame
+	// A reconnect can encounter events cached before child usage was private.
+	emit := func(evt interfaces.StreamEvent) {
+		if session != nil && session.Kind == types.SessionKindAgentDelegated {
+			evt = delegatedStreamEvent(evt)
+		}
+		emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
+	}
 	replay := coalesceReplayEvents(events)
 	logger.Debugf(ctx, "Replaying %d existing events as %d frames", len(events), len(replay))
 	for _, evt := range replay {
-		emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
+		emit(evt)
 		if isFinalPersistenceError(evt) {
 			return
 		}
@@ -215,7 +223,7 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 					streamCompletedNow = true
 				}
 
-				emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
+				emit(evt)
 				if isFinalPersistenceError(evt) {
 					return
 				}

@@ -745,13 +745,14 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		sessions *session.Handler, mcp *handler.MCPServiceHandler,
 		broker *hitl.Broker, runs *service.SuspendedRunService, rewind *service.SessionRewindService,
 		collaboration *service.AgentCollaboration, automations *service.AutomationService,
-		sessionService interfaces.SessionService,
+		sessionService interfaces.SessionService, sessionRepo interfaces.SessionRepository,
 		messages *handler.MessageHandler, gate *approval.Gate, streams interfaces.StreamManager,
 		cleaner interfaces.ResourceCleaner,
 	) {
 		rewind.SetSuspendedRuns(runs)
 		sessions.SetSuspendedRuns(broker, runs)
 		sessions.SetCollaborationStopper(collaboration.Stop)
+		sessions.SetCollaborationControls(service.NewWebCollaborationControls(collaboration, sessionRepo))
 		// Automation runs resume under their automation, delegated ones
 		// through the collaboration scheduler; neither as an ordinary chat.
 		sessions.SetDelegatedPromptRouter(func(ctx context.Context, p *types.AgentPrompt) bool {

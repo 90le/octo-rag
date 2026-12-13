@@ -1,0 +1,83 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// The adapter validates the native actor and conversation before invoking
+// these callbacks. A retained callback cannot re-open an ended delegation or
+// target a new one in the same chat.
+func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.ChannelCollaborationControl {
+	return types.ChannelCollaborationControl{
+		Stop: func(ctx context.Context) error {
+			t := s.channelTurn(scope)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			return s.releaseChannel(t, true)
+		},
+		Supplement: func(ctx context.Context, requestID, content string) error {
+			if strings.TrimSpace(requestID) == "" {
+				return collaboration.ErrInvalidControl
+			}
+			t := s.channelTurn(scope)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			digest := sha256.Sum256([]byte(requestID))
+			return s.Runtime.Supplement(t.parent.Context(ctx), scope, hex.EncodeToString(digest[:]), content)
+		},
+	}
+}
+
+// Return true even for a lost capability so no native status ever falls
+// through to Web SSE. An adapter may further coalesce and redact updates.
+func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collaboration.Group) bool {
+	if g == nil || (g.LocalOwner == "" && !isChannelCollaborationScope(g.Scope)) {
+		return false
+	}
+	t := s.channelTurn(g.Scope)
+	if t == nil || !s.Runtime.IsLocal(g) || t.parent.ParentOwner != g.ParentOwner ||
+		t.capability.Progress == nil || len(g.Members) == 0 {
+		return true
+	}
+	for {
+		seen := t.revision.Load()
+		if g.Revision <= seen {
+			return true
+		}
+		if t.revision.CompareAndSwap(seen, g.Revision) {
+			break
+		}
+	}
+	status := types.ChannelCollaborationStatus{GroupID: g.Scope.ID, Revision: g.Revision}
+	started := make(map[string]bool, len(g.Members))
+	for _, member := range g.Members {
+		for _, run := range member.Runs {
+			if run.Attempt > 0 {
+				started[member.ID] = true
+				break
+			}
+		}
+	}
+	for _, task := range g.StatusView().Tasks {
+		item := types.ChannelCollaborationTask{
+			ID: task.ID, RunID: task.RunID, Name: task.Name, Started: started[task.ID], Status: task.Status,
+		}
+		if task.Progress != nil {
+			item.Phase = task.Progress.Phase
+			item.ToolName = task.Progress.ToolName
+		}
+		status.Tasks = append(status.Tasks, item.Public(t.capability.RoleLabel))
+	}
+	if len(status.Tasks) > 0 && t.live.Err() == nil {
+		t.capability.Progress(status)
+	}
+	return true
+}

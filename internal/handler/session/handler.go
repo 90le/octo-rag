@@ -79,6 +79,8 @@ type Handler struct {
 	// along the originating Octo DM/group/subarea return path.
 	octoBridge OctoSessionBridge
 	background *service.BackgroundWork
+	// Only interactive web owners can operate on delegated tasks.
+	collaborationControls CollaborationControls
 	// promptBroker and suspendedRuns resume and supersede runs suspended on
 	// agent prompts. Nil leaves suspended prompts to the reaper.
 	promptBroker      *hitl.Broker

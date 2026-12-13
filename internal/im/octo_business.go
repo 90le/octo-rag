@@ -67,6 +67,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		// still uses only the raw message or an existing native leading command.
 		intentText = imQuestionText(req.msg)
 	}
+	if req.teamFollowup != nil {
+		intentText = req.teamFollowup.question
+	}
 	ctx = answerevidence.WithContract(ctx, intentText)
 	p.Validate = func(callCtx context.Context) (octobusiness.Principal, error) {
 		current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
@@ -85,12 +88,19 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				name, err := reporting.SendGeneratedFileWithResult(
 					callCtx, req.msg, file.Name, []byte(file.Content), file.ContentType,
 				)
-				if err == nil && name != "" {
-					file.Name = name
+				if err == nil {
+					recordTeamFile(callCtx)
+					if name != "" {
+						file.Name = name
+					}
 				}
 				return err
 			}
-			return sender.SendGeneratedFile(callCtx, req.msg, file.Name, []byte(file.Content), file.ContentType)
+			err := sender.SendGeneratedFile(callCtx, req.msg, file.Name, []byte(file.Content), file.ContentType)
+			if err == nil {
+				recordTeamFile(callCtx)
+			}
+			return err
 		}
 		ctx = octobusiness.WithReportSink(ctx, sink)
 		if scope.AllowGeneratedFiles || scope.AllowFileDelivery {

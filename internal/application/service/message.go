@@ -117,7 +117,7 @@ func (s *messageService) GetMessage(
 
 	tenantID := types.MustTenantIDFromContext(ctx)
 	logger.Infof(ctx, "Checking if session exists, tenant ID: %d", tenantID)
-	_, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	session, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return nil, err
@@ -134,7 +134,8 @@ func (s *messageService) GetMessage(
 	}
 
 	logger.Info(ctx, "Message retrieved successfully")
-	return s.clarifyReadArtifactVersions(ctx, sessionID, []*types.Message{message})[0], nil
+	visible := projectDelegatedUsage(ctx, session, []*types.Message{message})
+	return s.clarifyReadArtifactVersions(ctx, sessionID, visible)[0], nil
 }
 
 // GetMessagesBySession retrieves paginated messages for a specific session
@@ -146,7 +147,7 @@ func (s *messageService) GetMessagesBySession(ctx context.Context,
 
 	tenantID := types.MustTenantIDFromContext(ctx)
 	logger.Infof(ctx, "Checking if session exists, tenant ID: %d", tenantID)
-	_, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	session, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return nil, err
@@ -164,7 +165,7 @@ func (s *messageService) GetMessagesBySession(ctx context.Context,
 	}
 
 	logger.Infof(ctx, "Retrieved %d messages successfully", len(messages))
-	return s.clarifyReadArtifactVersions(ctx, sessionID, messages), nil
+	return s.clarifyReadArtifactVersions(ctx, sessionID, projectDelegatedUsage(ctx, session, messages)), nil
 }
 
 // GetRecentMessagesBySession retrieves the most recent messages from a session
@@ -180,7 +181,7 @@ func (s *messageService) GetRecentMessagesBySession(ctx context.Context,
 		return nil, errors.New("workspace ID not found in context")
 	}
 	logger.Infof(ctx, "Checking if session exists, tenant ID: %d", tenantID)
-	_, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	session, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return nil, err
@@ -197,7 +198,7 @@ func (s *messageService) GetRecentMessagesBySession(ctx context.Context,
 	}
 
 	logger.Infof(ctx, "Retrieved %d recent messages successfully", len(messages))
-	return s.clarifyReadArtifactVersions(ctx, sessionID, messages), nil
+	return s.clarifyReadArtifactVersions(ctx, sessionID, projectDelegatedUsage(ctx, session, messages)), nil
 }
 
 // GetRecentUserMessages returns a session's latest user messages, oldest first.
@@ -208,10 +209,12 @@ func (s *messageService) GetRecentUserMessages(
 	if !ok {
 		return nil, errors.New("workspace ID not found in context")
 	}
-	if _, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID); err != nil {
+	session, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	if err != nil {
 		return nil, err
 	}
-	return s.messageRepo.GetRecentUserMessages(ctx, sessionID, limit)
+	messages, err := s.messageRepo.GetRecentUserMessages(ctx, sessionID, limit)
+	return projectDelegatedUsage(ctx, session, messages), err
 }
 
 // GetMessagesBySessionBeforeTime retrieves messages sent before a specific time
@@ -227,7 +230,7 @@ func (s *messageService) GetMessagesBySessionBeforeTime(ctx context.Context,
 		return nil, errors.New("workspace ID not found in context")
 	}
 	logger.Infof(ctx, "Checking if session exists, tenant ID: %d", tenantID)
-	_, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	session, err := loadSessionForRead(ctx, s.sessionRepo, tenantID, sessionUserIDForLookup(ctx), sessionID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return nil, err
@@ -245,7 +248,7 @@ func (s *messageService) GetMessagesBySessionBeforeTime(ctx context.Context,
 	}
 
 	logger.Infof(ctx, "Retrieved %d messages before time successfully", len(messages))
-	return s.clarifyReadArtifactVersions(ctx, sessionID, messages), nil
+	return s.clarifyReadArtifactVersions(ctx, sessionID, projectDelegatedUsage(ctx, session, messages)), nil
 }
 
 // UpdateMessage updates an existing message's content or metadata

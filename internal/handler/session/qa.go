@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
@@ -89,6 +90,7 @@ type qaRequestContext struct {
 	questionOrigin        *types.QuestionOrigin
 	pageContext           *types.PageContext
 	assistantAccess       types.AssistantAccessLevel
+	collaboration         *types.CollaborationConfig
 	// resourceRewriter turns internal storage references in the outbound stream
 	// into directly loadable URLs when the caller asks for `resource_urls=public`.
 	// Disabled (a pass-through) in the default handle mode.
@@ -161,6 +163,7 @@ func (rc *qaRequestContext) buildQARequest() *types.QARequest {
 		QuestionOrigin:      rc.questionOrigin,
 		PageContext:         rc.pageContext,
 		AssistantAccess:     rc.assistantAccess,
+		Collaboration:       rc.collaboration.Clone(),
 		TurnLeaseHeld:       rc.turnLeaseHeld,
 		// Only a caller that can answer the prompt later may leave the run
 		// suspended; an API-key caller would get a turn with no answer.
@@ -344,6 +347,22 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		request.SummaryModelID = ""
 	}
 
+	if cfg := request.Collaboration; cfg != nil {
+		if logPrefix != "AgentQA" || customAgent == nil || !customAgent.IsAgentMode() {
+			return nil, nil, errors.NewBadRequestError("Collaboration requires a reasoning agent")
+		}
+		if sharedAgentReadOnly || session.IMPlatform != "" || !types.IsValidSessionKind(session.Kind) ||
+			(effectiveTenantID != 0 && effectiveTenantID != customAgent.TenantID) ||
+			!service.WebCollaborationAllowed(ctx, customAgent) {
+			return nil, nil, errors.NewForbiddenError("Collaboration requires a local Web agent conversation")
+		}
+		if cfg.Members != nil && !service.CanEditCollaboration(ctx, customAgent) {
+			return nil, nil, errors.NewForbiddenError("Only an agent editor can override collaboration members")
+		}
+		if err := service.ValidateCollaborationSelection(ctx, cfg, h.modelService, h.customAgentService); err != nil {
+			return nil, nil, errors.NewBadRequestError(err.Error())
+		}
+	}
 	if request.LocalBrowserEnabled && (customAgent == nil || !customAgent.IsAgentMode()) {
 		return nil, nil, errors.NewBadRequestError("Local browser requires an agent with tool calling enabled")
 	}
@@ -560,6 +579,7 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		questionOrigin:        request.QuestionOrigin,
 		pageContext:           request.PageContext,
 		assistantAccess:       request.AssistantAccess,
+		collaboration:         request.Collaboration.Clone(),
 		reqAgentEnabled:       request.AgentEnabled,
 		reqAgentID:            request.AgentID,
 		resourceRewriter:      resourceRewriter,

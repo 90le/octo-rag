@@ -1,0 +1,585 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+type channelTestSecret struct{}
+
+type channelTestTurn struct {
+	service    *AgentCollaboration
+	ctx        context.Context
+	cfg        *types.AgentConfig
+	capability *types.ChannelCollaboration
+	scope      collaboration.Scope
+	control    types.ChannelCollaborationControl
+	revoked    atomic.Bool
+	mu         sync.Mutex
+	progress   []types.ChannelCollaborationStatus
+}
+
+func newChannelTestTurn(t *testing.T) *channelTestTurn {
+	t.Helper()
+	s, agents, _, _ := collaborationService(t)
+	s.Runtime.Store.OnStatus = s.publishStatus
+	f := &channelTestTurn{service: s}
+	f.capability = &types.ChannelCollaboration{
+		TenantID: 7, Platform: "native", ChannelID: "channel", AccountID: "bot",
+		SenderID: "sender", ChatID: "room", ThreadID: "thread", ScopeID: "subarea",
+		SessionID: "parent", Bind: func(c types.ChannelCollaborationControl) { f.control = c },
+		Reauthorize: func(context.Context) error {
+			if f.revoked.Load() {
+				return errors.New("private internal reason")
+			}
+			return nil
+		},
+		RoleLabel: func(name string) string {
+			if name == "research" {
+				return "Research"
+			}
+			return ""
+		},
+		Progress: func(status types.ChannelCollaborationStatus) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.progress = append(f.progress, status)
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx = context.WithValue(ctx, types.TenantIDContextKey, uint64(7))
+	ctx = context.WithValue(ctx, types.UserIDContextKey, "system-7")
+	ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
+	ctx = context.WithValue(ctx, channelTestSecret{}, "private delivery handle")
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:native:sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb", "other"})
+	ctx = types.WithChannelCollaboration(ctx, f.capability)
+	ctx = types.WithCollaborationQuery(ctx, "compare two reports")
+	f.ctx = context.WithValue(ctx, childSourceKey{}, childSource{
+		Agent: agents.agent, ModelID: "chat", SandboxConfigID: "parent-pin",
+	})
+	f.cfg = &types.AgentConfig{
+		SharedAgentReadOnly: true, SystemPrompt: "private system prompt",
+		KnowledgeBases: []string{"kb", "other"}, SandboxConfigID: "parent-pin", WritableKBIDs: []string{"kb"},
+		MCPSelectionMode: "all", MCPServices: []string{"parent-mcp"}, SkillsEnabled: true, WebSearchEnabled: true,
+		SearchTargets: types.SearchTargets{
+			{
+				KnowledgeBaseID: "kb", TenantID: 7, Type: types.SearchTargetTypeKnowledge,
+				KnowledgeIDs: []string{"document"}, ScopeTagIDs: []string{"tag"},
+			},
+			{KnowledgeBaseID: "other", TenantID: 7, Type: types.SearchTargetTypeKnowledgeBase},
+		},
+		Collaboration: &types.CollaborationConfig{
+			Mode: types.CollaborationModeRequired,
+			Members: []types.CollaborationMember{
+				{Name: "research", Role: "private research instructions", KnowledgeBaseIDs: []string{"kb"}},
+				{Name: "review", Role: "private review", KnowledgeBaseIDs: []string{}},
+			},
+		},
+	}
+	scope, err := channelCollaborationScope(f.ctx, f.capability, "parent", "message")
+	require.NoError(t, err)
+	f.scope = scope
+	return f
+}
+
+func (f *channelTestTurn) attach(t *testing.T) *channelCollaborationTurn {
+	t.Helper()
+	registry := tools.NewToolRegistry()
+	registry.RegisterTool(tools.NewTodoWriteTool())
+	registry.RegisterTool(tools.NewReadFileTool(nil))
+	engine := &agent.AgentEngine{}
+	require.NoError(t, f.service.attach(f.ctx, engine, registry, f.cfg, "parent", "message"))
+	require.True(t, engine.HasCollaboration())
+	require.Contains(t, registry.ListTools(), "spawn_agent")
+	turn := f.service.channelTurn(f.scope)
+	require.NotNil(t, turn)
+	t.Cleanup(func() { turn.parent.End(false) })
+	return turn
+}
+
+func (f *channelTestTurn) group(t *testing.T) *collaboration.Group {
+	t.Helper()
+	group, err := f.service.Runtime.Store.Read(f.ctx, f.scope)
+	require.NoError(t, err)
+	return group
+}
+
+func TestChannelCollaborationOriginAndPolicy(t *testing.T) {
+	f := newChannelTestTurn(t)
+	require.NotContains(t, f.scope.UserID, "sender")
+	require.True(t, isChannelCollaborationScope(f.scope))
+	for _, mutate := range []func(*types.ChannelCollaboration){
+		func(c *types.ChannelCollaboration) { c.ScopeID = "different" },
+		func(c *types.ChannelCollaboration) { c.ThreadID = "different" },
+		func(c *types.ChannelCollaboration) { c.ChatID = "" },
+		func(c *types.ChannelCollaboration) { c.AccountID = "different" },
+	} {
+		c := *f.capability
+		mutate(&c)
+		scope, err := channelCollaborationScope(f.ctx, &c, "parent", "message")
+		require.NoError(t, err)
+		require.NotEqual(t, f.scope.UserID, scope.UserID)
+	}
+	for _, mutate := range []func(*types.ChannelCollaboration){
+		func(c *types.ChannelCollaboration) { c.SessionID = "different" },
+		func(c *types.ChannelCollaboration) { c.ChannelID = "different" },
+		func(c *types.ChannelCollaboration) { c.TenantID++ },
+		func(c *types.ChannelCollaboration) { c.SenderID = "other" },
+		func(c *types.ChannelCollaboration) { c.Platform = "other" },
+		func(c *types.ChannelCollaboration) { c.Reauthorize = nil },
+	} {
+		c := *f.capability
+		mutate(&c)
+		_, err := channelCollaborationScope(f.ctx, &c, "parent", "message")
+		require.ErrorIs(t, err, collaboration.ErrScope)
+	}
+	for _, ctx := range []context.Context{
+		types.WithPrincipal(f.ctx, types.Principal{Type: types.PrincipalWebUser, ID: "sender"}),
+		types.WithPrincipalAuthSource(f.ctx, "web"),
+		context.WithValue(f.ctx, types.UserIDContextKey, "administrator"),
+	} {
+		require.ErrorIs(t, f.service.attach(ctx, &agent.AgentEngine{}, tools.NewToolRegistry(),
+			f.cfg, "parent", "message"), collaboration.ErrScope)
+	}
+	for _, m := range []types.CollaborationMember{
+		{Name: "research", KnowledgeBaseIDs: []string{"unscoped"}},
+		{Name: "research", SkillNames: []string{"parent-skill"}},
+		{Name: "research", AgentID: "other"},
+		{Name: "research", ModelID: "other"},
+	} {
+		f.cfg.Collaboration.Members[0] = m
+		_, err := channelWorkerGrants(f.ctx, f.cfg, nil)
+		require.ErrorIs(t, err, collaboration.ErrScope)
+	}
+	engine := &agent.AgentEngine{}
+	noAdapter := types.WithChannelCollaboration(f.ctx, nil)
+	require.NoError(t, f.service.attach(noAdapter, engine, tools.NewToolRegistry(), f.cfg, "parent", "message"))
+	require.False(t, engine.HasCollaboration())
+	f.cfg.Collaboration.Mode = types.CollaborationModeOff
+	require.NoError(t, f.service.attach(f.ctx, engine, tools.NewToolRegistry(), f.cfg, "parent", "message"))
+	require.False(t, engine.HasCollaboration())
+	require.Nil(t, f.service.channelTurn(f.scope))
+	_, err := f.service.Runtime.Store.Read(f.ctx, f.scope)
+	require.ErrorIs(t, err, collaboration.ErrScope)
+}
+
+func TestChannelCollaborationLocalGrantsAndControl(t *testing.T) {
+	f := newChannelTestTurn(t)
+	turn := f.attach(t)
+	group := f.group(t)
+	require.True(t, f.service.Runtime.IsLocal(group))
+	require.Equal(t, 4, group.Config.MaxConcurrency)
+	require.Equal(t, 600, group.Config.TimeoutSeconds)
+	require.Len(t, group.Members, 2)
+	grant, ok := turn.worker("research", "")
+	require.True(t, ok)
+	_, ok = turn.worker("research", "another-agent")
+	require.False(t, ok)
+	_, ok = turn.worker("unplanned", "")
+	require.False(t, ok)
+	f.cfg.SearchTargets[0].KnowledgeIDs[0] = "mutated"
+	var saved delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(grant.snapshot), &saved))
+	require.Equal(t, []string{"document"}, saved.Inherited.SearchTargets[0].KnowledgeIDs)
+	require.Equal(t, []string{"tag"}, saved.Inherited.SearchTargets[0].ScopeTagIDs)
+	require.Equal(t, []string{"kb"}, saved.Inherited.Config.KnowledgeBases)
+	require.Equal(t, []string{tools.ToolTodoWrite}, grant.tools)
+	require.False(t, saved.Inherited.Config.SkillsEnabled)
+	require.False(t, saved.Inherited.Config.WebSearchEnabled)
+	require.Equal(t, "none", saved.Inherited.Config.MCPSelectionMode)
+	require.Empty(t, saved.Inherited.Config.SandboxConfigID)
+	require.Empty(t, saved.Inherited.WritableKBIDs)
+	payload, err := json.Marshal(group)
+	require.NoError(t, err)
+	for _, value := range []string{"private system prompt", "parent-pin", "parent-mcp", "private delivery handle"} {
+		require.NotContains(t, string(payload), value)
+	}
+	// A process reopening the same database cannot claim local work.
+	other := collaboration.New(f.service.Runtime.Store, nil)
+	other.Tick(f.ctx)
+	require.Equal(t, "queued", f.group(t).Members[0].Runs[0].State)
+	require.ErrorIs(t, f.service.attach(f.ctx, &agent.AgentEngine{}, tools.NewToolRegistry(),
+		f.cfg, "parent", "message"), collaboration.ErrConflict)
+	for range 2 {
+		require.NoError(t, f.control.Supplement(f.ctx, "native:123", "consider timing"))
+	}
+	group = f.group(t)
+	require.Len(t, group.Events, 1)
+	require.Equal(t, "supplement", group.Events[0].Kind)
+	require.Equal(t, "consider timing", group.Events[0].Content)
+	require.Empty(t, group.Members[0].Mail)
+	require.Empty(t, group.Members[1].Mail)
+	require.NoError(t, f.control.Stop(f.ctx))
+	require.Equal(t, "cancelled", f.group(t).Status)
+	require.Error(t, f.control.Supplement(f.ctx, "native:124", "late"))
+	turn.parent.End(false)
+	_, retained := f.service.channelTurns.Load(f.scope)
+	require.False(t, retained)
+	_, handled, err := f.service.runChannel(f.ctx, collaboration.Work{Scope: f.scope})
+	require.True(t, handled)
+	require.ErrorIs(t, err, collaboration.ErrScope)
+	require.True(t, f.service.publishChannelStatus(f.ctx, group))
+	require.False(t, f.service.publishChannelStatus(f.ctx, &collaboration.Group{}))
+}
+
+type channelWorkerObservation struct {
+	ctx      context.Context
+	req      *types.QARequest
+	registry *tools.ToolRegistry
+	err      error
+}
+
+func (f *channelTestTurn) observe(ctx context.Context, req *types.QARequest) channelWorkerObservation {
+	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+	toolsForWorker := tools.NewToolRegistry()
+	toolsForWorker.RegisterTool(tools.NewTodoWriteTool())
+	toolsForWorker.RegisterTool(tools.NewReadFileTool(nil))
+	saved, err := inheritedConfigFromBinding(ctx)
+	if err != nil || saved == nil {
+		return channelWorkerObservation{err: collaboration.ErrScope}
+	}
+	cfg := saved.Inherited.Config
+	cfg.SearchTargets = saved.Inherited.SearchTargets
+	cfg.AssistantAccess = saved.Access
+	err = f.service.attach(ctx, &agent.AgentEngine{}, toolsForWorker, types.RestrictIMAgentConfig(ctx, &cfg),
+		req.Session.ID, req.AssistantMessageID)
+	return channelWorkerObservation{ctx: ctx, req: req, registry: toolsForWorker, err: err}
+}
+
+func receiveChannelWorker(t *testing.T, workers <-chan channelWorkerObservation) channelWorkerObservation {
+	t.Helper()
+	select {
+	case worker := <-workers:
+		require.NoError(t, worker.err)
+		return worker
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never entered the authorized session executor")
+		return channelWorkerObservation{}
+	}
+}
+
+func TestChannelCollaborationPrivateExecution(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.capability.ReportAttachments = func(name string) types.MessageAttachments {
+		if name != "research" {
+			return nil
+		}
+		return types.MessageAttachments{{
+			FileName: "report.txt", Content: "inline source text", Outline: "private outline",
+		}}
+	}
+	f.ctx = types.WithChannelCollaboration(f.ctx, f.capability)
+	workers := make(chan channelWorkerObservation, 2)
+	release := make(chan struct{})
+	f.service.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+		observation := f.observe(ctx, req)
+		workers <- observation
+		if observation.err != nil {
+			return observation.err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+		}
+		if err := bus.Emit(ctx, event.Event{Type: event.EventAgentToolCall, Data: event.AgentToolCallData{
+			ToolName: tools.ToolTodoWrite, ToolCallID: "private-call", Hint: "private argument", Iteration: 1,
+		}}); err != nil {
+			return err
+		}
+		return bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+			FinalAnswer: "private child answer",
+			Usage:       &types.TokenUsage{PromptTokens: 8, CompletionTokens: 5, TotalTokens: 13},
+			KnowledgeRefs: []any{
+				&types.SearchResult{KnowledgeBaseID: "kb", KnowledgeID: "document", ChunkIndex: 5},
+				&types.SearchResult{KnowledgeBaseID: "kb", KnowledgeID: "wrong-document"},
+				&types.SearchResult{KnowledgeBaseID: "other", KnowledgeID: "other-document"},
+			},
+		}})
+	}})
+	turn := f.attach(t)
+	f.service.Runtime.Tick(f.ctx)
+	// Both assignments must enter the executor before either returns.
+	for range 2 {
+		got := receiveChannelWorker(t, workers)
+		p, ok := types.PrincipalFromContext(got.ctx)
+		require.True(t, ok)
+		require.Equal(t, types.PrincipalIMUser, p.Type)
+		require.Equal(t, "7:channel:native:sender", p.ID)
+		require.Equal(t, types.AuthSourceIM, types.PrincipalAuthSourceFromContext(got.ctx))
+		require.Nil(t, types.ChannelCollaborationFromContext(got.ctx))
+		require.Nil(t, got.ctx.Value(channelTestSecret{}))
+		require.True(t, types.HasIMKnowledgeScope(got.ctx))
+		require.False(t, types.IMKnowledgeScopeAllows(got.ctx, "other"))
+		b := collaboration.FromContext(got.ctx)
+		require.NotNil(t, b)
+		require.Equal(t, b.Child.Member.Name == "research", types.IMKnowledgeScopeAllows(got.ctx, "kb"))
+		if b.Child.Member.Name == "research" {
+			require.Len(t, got.req.Attachments, 1)
+			require.Equal(t, "inline source text", got.req.Attachments[0].Content)
+			require.Empty(t, got.req.Attachments[0].Outline)
+		} else {
+			require.Empty(t, got.req.Attachments)
+		}
+		require.NotEqual(t, f.scope.SessionID, got.req.Session.ID)
+		require.Equal(t, types.SessionKindAgentDelegated, got.req.Session.Kind)
+		require.True(t, got.req.SharedAgentReadOnly)
+		require.Equal(t, types.AssistantAccessReadOnly, got.req.AssistantAccess)
+		require.Equal(t, types.RunModeUnattended, got.req.Mode)
+		require.ElementsMatch(t, []string{tools.ToolTodoWrite, "send_message"}, got.registry.ListTools())
+		require.Empty(t, got.req.GrantSessionID)
+		require.False(t, got.req.WebSearchEnabled)
+		require.False(t, got.req.Suspendable)
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		group, err := f.service.Runtime.Store.Read(f.ctx, f.scope)
+		return err == nil && len(group.Events) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	group := f.group(t)
+	row, err := json.Marshal(group)
+	require.NoError(t, err)
+	require.NotContains(t, string(row), "inline source text")
+	for _, m := range group.Members {
+		require.Equal(t, "succeeded", m.Runs[0].State)
+		require.Equal(t, 13, m.Runs[0].Result.Usage.TotalTokens)
+		require.Equal(t, "chat", m.Runs[0].Result.ModelID)
+		if m.Name == "research" {
+			require.Contains(t, m.Runs[0].Result.Evidence, "document")
+			require.NotContains(t, m.Runs[0].Result.Evidence, "wrong-document")
+			require.NotContains(t, m.Runs[0].Result.Evidence, "other-document")
+		} else {
+			require.Empty(t, m.Runs[0].Result.Evidence)
+		}
+	}
+	events, err := turn.parent.Poll(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	for _, e := range events {
+		require.Contains(t, e.Content, "private child answer")
+	}
+	require.Eventually(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.progress {
+			if p.Revision == group.Revision {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	f.mu.Lock()
+	updates := append([]types.ChannelCollaborationStatus(nil), f.progress...)
+	f.mu.Unlock()
+	require.GreaterOrEqual(t, len(updates), 3)
+	for _, p := range updates {
+		require.Equal(t, "message", p.GroupID)
+		for _, task := range p.Tasks {
+			if task.Status == "succeeded" {
+				require.True(t, task.Started)
+			}
+		}
+	}
+	payload, err := json.Marshal(updates)
+	require.NoError(t, err)
+	require.Contains(t, string(payload), "tool_running")
+	for _, text := range []string{"private", "review", "document", "TotalTokens", "chat", "ModelID"} {
+		require.NotContains(t, string(payload), text)
+	}
+	// Last status cannot be duplicated or replaced with a late revision.
+	f.service.publishChannelStatus(f.ctx, group)
+	group.Revision--
+	f.service.publishChannelStatus(f.ctx, group)
+	f.mu.Lock()
+	got := len(f.progress)
+	f.mu.Unlock()
+	require.Equal(t, len(updates), got)
+	events, err = turn.parent.BeforeFinish(f.ctx)
+	require.NoError(t, err)
+	require.Empty(t, events)
+	require.Equal(t, "completed", f.group(t).Status)
+}
+
+func TestChannelCollaborationRevocationAndStop(t *testing.T) {
+	for _, op := range []string{"stop", "revoke"} {
+		t.Run(op, func(t *testing.T) {
+			f := newChannelTestTurn(t)
+			f.cfg.Collaboration.MaxConcurrency = 1
+			workers := make(chan channelWorkerObservation, 2)
+			f.service.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, _ *event.EventBus) error {
+				workers <- f.observe(ctx, req)
+				<-ctx.Done()
+				return ctx.Err()
+			}})
+			f.attach(t)
+			f.service.Runtime.Tick(f.ctx)
+			w := receiveChannelWorker(t, workers)
+			require.Equal(t, "queued", f.group(t).Members[1].Runs[0].State)
+			if op == "stop" {
+				require.NoError(t, f.control.Stop(f.ctx))
+			} else {
+				f.revoked.Store(true)
+				_, err := w.registry.ExecuteTool(w.ctx, tools.ToolTodoWrite, json.RawMessage("{}"))
+				require.ErrorIs(t, err, collaboration.ErrScope)
+			}
+			require.Eventually(t, func() bool {
+				group, err := f.service.Runtime.Store.Read(f.ctx, f.scope)
+				return err == nil && group.Status == "cancelled"
+			}, 5*time.Second, 10*time.Millisecond)
+			group := f.group(t)
+			require.Equal(t, "cancelled", group.Members[0].Runs[0].State)
+			require.Equal(t, "cancelled", group.Members[1].Runs[0].State)
+			require.False(t, group.Members[0].Runs[0].ToolStarted)
+			require.Zero(t, group.Members[1].Runs[0].Attempt)
+			require.Empty(t, workers)
+		})
+	}
+}
+
+func TestChannelCollaborationNoCardFailureAndSourceLoss(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.capability.Progress = nil
+	f.ctx = types.WithChannelCollaboration(f.ctx, f.capability)
+	parent, cancel := context.WithCancel(f.ctx)
+	f.ctx = parent
+	t.Cleanup(cancel)
+	f.cfg.Collaboration.MaxConcurrency = 1
+	f.service.Bind(&collaborationSessions{run: func(ctx context.Context, _ *types.QARequest, bus *event.EventBus) error {
+		if err := bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+			FinalAnswer: "unusable output", Usage: &types.TokenUsage{},
+		}}); err != nil {
+			return err
+		}
+		return errors.New("private upstream error")
+	}})
+	f.attach(t)
+	// The scheduler lifetime is independent of the original channel request.
+	f.service.Runtime.Tick(context.Background())
+	require.Eventually(t, func() bool {
+		g, err := f.service.Runtime.Store.Read(parent, f.scope)
+		return err == nil && len(g.Events) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	g := f.group(t)
+	require.Equal(t, "failed", g.Members[0].Runs[0].State)
+	require.Nil(t, g.Members[0].Runs[0].Result.Usage)
+	require.NotContains(t, g.Events[0].Content, "unusable output")
+	require.NotContains(t, g.Events[0].Content, "private upstream error")
+	require.Equal(t, "queued", g.Members[1].Runs[0].State)
+	cancel()
+	require.Eventually(t, func() bool {
+		group, err := f.service.Runtime.Store.Read(context.WithoutCancel(parent), f.scope)
+		return err == nil && group.Status == "cancelled" && f.service.channelTurn(f.scope) == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	require.ErrorIs(t, f.control.Supplement(context.Background(), "stale", "late update"), collaboration.ErrScope)
+	require.Empty(t, f.progress)
+}
+
+func TestChannelCollaborationCancellationFencesFastModel(t *testing.T) {
+	for _, failWrite := range []bool{false, true} {
+		name := "delayed"
+		if failWrite {
+			name = "unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newChannelTestTurn(t)
+			f.cfg.Collaboration.MaxConcurrency = 1
+			started, modelDone, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			blocked, resume := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(resume) })
+			defer unblock()
+			var armed atomic.Bool
+			writeErr := errors.New("simulated cancellation write failure")
+			require.NoError(t, f.service.db.Callback().Update().Before("gorm:begin_transaction").
+				Register("test:delay_channel_cancellation", func(tx *gorm.DB) {
+					values, ok := tx.Statement.Dest.(map[string]any)
+					if ok && values["status"] == "cancelling" && armed.CompareAndSwap(true, false) {
+						close(blocked)
+						<-resume
+						if failWrite {
+							_ = tx.AddError(writeErr)
+						}
+					}
+				}))
+			f.service.Bind(&collaborationSessions{run: func(ctx context.Context, _ *types.QARequest, _ *event.EventBus) error {
+				close(started)
+				<-ctx.Done()
+				close(modelDone)
+				return ctx.Err()
+			}})
+			run := f.service.Runtime.Run
+			f.service.Runtime.Run = func(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+				defer close(returned)
+				return run(ctx, w)
+			}
+			turn := f.attach(t)
+			f.service.Runtime.Tick(f.ctx)
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("model did not start")
+			}
+			armed.Store(true)
+			stopped := make(chan error, 1)
+			go func() { stopped <- f.control.Stop(f.ctx) }()
+			select {
+			case <-blocked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("cancellation did not reach storage")
+			}
+			// No channel operation or model execution may continue while the
+			// cancellation write is blocked. Only publication should wait.
+			require.Nil(t, f.service.channelTurn(f.scope))
+			select {
+			case <-modelDone:
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("blocked persistence delayed model cancellation")
+			}
+			select {
+			case <-returned:
+				t.Fatal("worker returned a failure before cancellation was persisted")
+			case <-time.After(20 * time.Millisecond):
+			}
+			unblock()
+			select {
+			case err := <-stopped:
+				if failWrite {
+					require.ErrorIs(t, err, writeErr)
+				} else {
+					require.NoError(t, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stop remained blocked")
+			}
+			select {
+			case <-returned:
+			case <-time.After(2 * time.Second):
+				t.Fatal("scheduler remained blocked after the cancellation write")
+			}
+			require.Eventually(t, func() bool {
+				group, err := f.service.Runtime.Store.Read(f.ctx, f.scope)
+				return err == nil && group.Members[0].Runs[0].State != "running"
+			}, 5*time.Second, 10*time.Millisecond)
+			if !failWrite {
+				require.Equal(t, "cancelled", f.group(t).Members[0].Runs[0].State)
+			}
+			require.ErrorIs(t, f.service.authorizeChannel(f.ctx, turn), collaboration.ErrScope)
+		})
+	}
+}

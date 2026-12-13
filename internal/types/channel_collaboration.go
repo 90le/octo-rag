@@ -1,0 +1,93 @@
+package types
+
+import "context"
+
+// ChannelCollaboration is a turn-local capability. Only a channel that has
+// authenticated the sender and resolved the real conversation may supply it.
+// Never reconstruct it from an agent configuration, model output or a message.
+type ChannelCollaboration struct {
+	TenantID                                        uint64
+	Platform, ChannelID, SenderID, ChatID, ThreadID string
+	ScopeID, AccountID, SessionID                   string
+	Reauthorize                                     func(context.Context) error
+	// RoleLabel recognizes only stable task identifiers from the channel's
+	// approved role catalogue. Unknown identifiers must return an empty label.
+	RoleLabel func(string) string
+	// ReportAttachments returns only the current member's authorized inline
+	// reports. It is never exposed to the model or persisted in the group.
+	ReportAttachments func(member string) MessageAttachments
+	Bind              func(ChannelCollaborationControl)
+	Progress          func(ChannelCollaborationStatus)
+}
+
+// ChannelCollaborationControl applies to exactly one admitted parent turn.
+// The channel must validate the actor, origin and replay key before dispatch.
+type ChannelCollaborationControl struct {
+	Stop       func(context.Context) error
+	Supplement func(ctx context.Context, requestID, content string) error
+}
+
+// ChannelCollaborationStatus is the bounded public projection sent to channel
+// adapters. In particular it carries no model text, pricing or tool arguments.
+type ChannelCollaborationStatus struct {
+	GroupID  string
+	Revision int64
+	Tasks    []ChannelCollaborationTask
+}
+
+// ChannelCollaborationTask IDs are for coalescing updates, not for display.
+type ChannelCollaborationTask struct {
+	ID, RunID, Name, Role, Status, Phase, ToolName string
+	Started                                        bool
+}
+
+// Public drops model-generated names and descriptions. Resolve known planned
+// roles from the local catalogue rather than trusting the stored role string.
+func (t ChannelCollaborationTask) Public(label func(string) string) ChannelCollaborationTask {
+	t.Role = ""
+	if label != nil {
+		t.Role = label(t.Name)
+	}
+	if t.Role == "" {
+		t.Name = ""
+	}
+	switch t.Status {
+	case "queued", "running", "waiting", "succeeded", "failed", "timed_out",
+		"cancelled", "cancelling", "interrupted", "needs_attention", "paused", "taken_over":
+	default:
+		t.Status = ""
+	}
+	switch t.Phase {
+	case "tool_running", "tool_succeeded", "tool_failed":
+	default:
+		t.Phase = ""
+	}
+	switch t.ToolName {
+	case "search_knowledge", "read_document", "list_documents", "wiki_search", "wiki_read_page",
+		"source_browse", "github_release_lookup", "query_knowledge_graph", "thinking", "todo_write":
+	default:
+		t.ToolName = ""
+	}
+	return t
+}
+
+type channelCollaborationKey struct{}
+
+// WithChannelCollaboration freezes the admitted origin for this turn.
+func WithChannelCollaboration(ctx context.Context, c *ChannelCollaboration) context.Context {
+	if c != nil {
+		snapshot := *c
+		c = &snapshot
+	}
+	return context.WithValue(ctx, channelCollaborationKey{}, c)
+}
+
+// ChannelCollaborationFromContext returns a detached copy of the capability.
+func ChannelCollaborationFromContext(ctx context.Context) *ChannelCollaboration {
+	c, _ := ctx.Value(channelCollaborationKey{}).(*ChannelCollaboration)
+	if c == nil {
+		return nil
+	}
+	snapshot := *c
+	return &snapshot
+}

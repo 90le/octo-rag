@@ -10,10 +10,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
-import type { CollaborationTaskView } from '@/utils/collaborationDisplay'
+import { collaborationStatusKey, type CollaborationTaskView } from '@/utils/collaborationDisplay'
 const props = defineProps<{ task: CollaborationTaskView; disabled?: boolean; motionPaused?: boolean; toolLabel: (name: string) => string }>()
 defineEmits<{ open: [task: CollaborationTaskView] }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const active = computed(() => props.task.status === 'running' && !props.motionPaused)
 const activity = computed(() => {
   if (props.task.status === 'running' && props.task.progress?.tool_name) {
@@ -21,7 +21,9 @@ const activity = computed(() => {
     const key = ['tool_running', 'tool_succeeded', 'tool_failed'].includes(phase || '') ? phase : 'tool_running'
     return `${t(`agentStream.collaboration.phase.${key}`)} · ${props.toolLabel(props.task.progress.tool_name)}`
   }
-  return t(`agentStream.collaboration.status.${props.task.status}`)
+  // Slim visitor locales do not contain Web-only team controls or states.
+  const key = collaborationStatusKey(props.task.status)
+  return t(te(key) ? key : 'agentStream.collaboration.status.unknown')
 })
 </script>
 <style scoped lang="less">
@@ -98,8 +100,8 @@ const activity = computed(() => {
   font-size: var(--agent-step-summary-size, 13px);
   line-height: 1.55;
 }
-.child-task-activity.waiting, .child-task-activity.needs_attention { color: var(--td-warning-color); }
-.child-task-activity.failed { color: var(--td-error-color); }
+.child-task-activity.waiting, .child-task-activity.paused, .child-task-activity.needs_attention { color: var(--td-warning-color); }
+.child-task-activity.failed, .child-task-activity.timed_out { color: var(--td-error-color); }
 .child-task-chevron {
   flex-shrink: 0;
   width: 14px;

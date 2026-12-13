@@ -79,8 +79,8 @@ func isBuiltinAgent(agent *types.CustomAgent) bool {
 
 // receiverAgentView is the copy of a shared agent that other workspaces see.
 // Receivers use the agent's capabilities and resource scope (models, KBs, MCP,
-// web search), but its prompts are the owner's work and the creator's user
-// ID identifies a person in another workspace, so both are withheld. Runs
+// web search). Keep prompts, team definitions, pricing and the creator's
+// identity in the source workspace. Runs
 // load the agent separately (GetSharedAgentForTenant) and are unaffected.
 func receiverAgentView(agent *types.CustomAgent) *types.CustomAgent {
 	if agent == nil {
@@ -96,6 +96,7 @@ func receiverAgentView(agent *types.CustomAgent) *types.CustomAgent {
 	view.Config.RewritePromptUser = ""
 	view.Config.FallbackPrompt = ""
 	view.Config.IntentPrompts = nil
+	view.Config.Collaboration = nil
 	if suggestions := view.Config.QuestionSuggestions; suggestions != nil {
 		// Starter questions are shown to receivers anyway; the instruction
 		// for generating follow-ups is a prompt like the others.
@@ -159,6 +160,8 @@ func (s *agentShareService) sharedAgentInfo(
 	}
 	if share.Agent != nil {
 		types.ApplyBuiltinAgentLocalization(ctx, share.Agent)
+		// Organization lists also include this workspace's own agents.
+		info.Agent = AgentCollaborationView(ctx, share.Agent)
 	}
 	if share.Organization != nil {
 		info.OrgName = share.Organization.Name

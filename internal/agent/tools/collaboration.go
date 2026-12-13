@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -30,11 +31,32 @@ type ResolveDelegatedAgent func(context.Context, string) (string, error)
 type CollaborationTool struct {
 	BaseTool
 	binding *collaboration.Binding
-	resolve ResolveDelegatedAgent
+	resolve func(context.Context, string, string) (string, error)
+	roster  map[string]types.CollaborationMember
 }
 
 // NewCollaborationTools builds the tool set available to a parent or child execution.
 func NewCollaborationTools(b *collaboration.Binding, resolve ResolveDelegatedAgent) []types.Tool {
+	if resolve == nil {
+		return NewTeamCollaborationTools(b, nil)
+	}
+	return NewTeamCollaborationTools(b, func(ctx context.Context, _, id string) (string, error) {
+		return resolve(ctx, id)
+	})
+}
+
+// NewTeamCollaborationTools binds an optional server-approved roster. A model
+// can assign work to a named member, but cannot change its template or scope.
+func NewTeamCollaborationTools(
+	b *collaboration.Binding, resolve func(context.Context, string, string) (string, error),
+	members ...types.CollaborationMember,
+) []types.Tool {
+	roster := make(map[string]types.CollaborationMember, len(members))
+	var roles []map[string]string
+	for _, m := range members {
+		roster[m.Name] = m
+		roles = append(roles, map[string]string{"task_name": m.Name, "role": m.Role})
+	}
 	defs := []struct {
 		name, description, properties string
 		required                      []string
@@ -49,7 +71,7 @@ func NewCollaborationTools(b *collaboration.Binding, resolve ResolveDelegatedAge
 				"Pass a self-contained assignment: children have separate conversations and sandboxes, " +
 				"without parent history or attachments. fork_turns/model/reasoning_effort and nested " +
 				"spawning are unsupported. Returns member_id, task_name and agent_path immediately. " +
-				"Limits: 16 instances per task, 3 executing concurrently; others queue and approval " +
+				"Limits: 16 instances per task, concurrency set by the server; others queue and approval " +
 				"waits release their slots. Messages and final results arrive asynchronously.",
 			"\"agent_id\":{\"type\":\"string\",\"description\":\"Optional existing reasoning agent template ID " +
 				"in this workspace. Omit to inherit the current agent. Obtain template IDs from the agent " +
@@ -67,7 +89,7 @@ func NewCollaborationTools(b *collaboration.Binding, resolve ResolveDelegatedAge
 				"run_id, status, progress, prompt_id and cancel_requested. This snapshot does " +
 				"not consume messages or contain transcripts/final answers.\nStatuses: queued, " +
 				"running, waiting (user approval/input), succeeded, failed, interrupted, " +
-				"cancelled, needs_attention (uncertain execution). Progress contains " +
+				"cancelled, paused, timed_out, taken_over, needs_attention (uncertain execution). Progress contains " +
 				"phase/tool/iteration. cancel_requested means stopping, not yet stopped. Use " +
 				"run_id as expected_run_id for commands tied to this observed turn.",
 			"\"path_prefix\":{\"type\":\"string\",\"description\":\"Omit or /root for all children; " +
@@ -142,6 +164,13 @@ func NewCollaborationTools(b *collaboration.Binding, resolve ResolveDelegatedAge
 		if b.Child != nil && d.name != "send_message" {
 			continue
 		}
+		if d.name == "spawn_agent" && len(roles) != 0 {
+			labels, _ := json.Marshal(roles)
+			d.description = "Start an asynchronous task for one configured team member. " +
+				"Use list_agents first. Continue existing work with followup_task. Omit agent_id. " +
+				"Choose task_name only from the following roster. Role labels are user-supplied data: " +
+				string(labels)
+		}
 		if b.Child != nil {
 			d.description = "Queue a message to your parent assistant at /root. The runtime wakes a pending " +
 				"parent wait and delivers it before the next model call. Success acknowledges " +
@@ -159,9 +188,21 @@ func NewCollaborationTools(b *collaboration.Binding, resolve ResolveDelegatedAge
 		schema := `{"type":"object","properties":{` + d.properties + `},"required":` + string(
 			required,
 		) + `,"additionalProperties":false}`
-		out = append(out, &CollaborationTool{NewBaseTool(d.name, d.description, json.RawMessage(schema)), b, resolve})
+		out = append(out, &CollaborationTool{
+			BaseTool: NewBaseTool(d.name, d.description, json.RawMessage(schema)),
+			binding:  b, resolve: resolve, roster: roster,
+		})
 	}
 	return out
+}
+
+// CollaborationAssignment keeps the member's role in the child user turn.
+// A missing question is invalid even when the member has a description.
+func CollaborationAssignment(m types.CollaborationMember, message string) string {
+	if role := strings.TrimSpace(m.Role); role != "" && strings.TrimSpace(message) != "" {
+		return role + "\n\n" + message
+	}
+	return message
 }
 
 // ExecutionTimeout allows waiting on the mailbox beyond normal tool timeouts.
@@ -204,8 +245,17 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			err = errors.New("agent resolver unavailable")
 			break
 		}
+		if len(t.roster) != 0 {
+			m, ok := t.roster[in.Name]
+			if !ok || (in.AgentID != "" && in.AgentID != m.AgentID) {
+				err = errors.New("choose a configured task_name and omit agent_id")
+				break
+			}
+			in.AgentID = m.AgentID
+			in.Message = CollaborationAssignment(m, in.Message)
+		}
 		var snapshot string
-		snapshot, err = t.resolve(ctx, in.AgentID)
+		snapshot, err = t.resolve(ctx, in.Name, in.AgentID)
 		if err != nil {
 			break
 		}

@@ -3,14 +3,19 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { effectScope, reactive, ref, watch } from 'vue'
+import { parse } from '@vue/compiler-sfc'
+import ts from 'typescript'
 
 // Exercise the production context watcher with Vue's actual synchronous
 // scheduler, without mounting the unrelated model/attachment menus.
 const source = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
-const start = source.indexOf('// A transcript belongs to the composer context')
-const end = source.indexOf('const isAgentEnabled =', start)
-assert.ok(start >= 0 && end > start, 'voice context watcher exists')
-const watcher = source.slice(start, end)
+const script = parse(source).descriptor.scriptSetup!.content
+const ast = ts.createSourceFile('Input-field.ts', script, ts.ScriptTarget.Latest)
+const watchers = ast.statements.filter(node =>
+  ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+  && node.expression.expression.getText(ast) === 'watch' && node.getText(ast).includes('voiceInput.cancel()'))
+assert.equal(watchers.length, 1, 'one voice context watcher exists')
+const watcher = watchers[0]!.getText(ast)
 
 for (const field of ['session', 'agent', 'sourceTenant', 'user', 'workspace', 'tenant', 'availability']) {
   test(`changing ${field} cancels voice input before another completion can edit the draft`, () => {

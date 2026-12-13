@@ -112,3 +112,28 @@ test('SSE body carries an agent-only page context', async () => {
     assert.equal(body.assistant_scope, undefined)
   } finally { stream.stopStream() }
 })
+
+test('team policy stays on the selected Web agent POST and out of copied diagnostics', async () => {
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
+  const collaboration = { mode: 'required' as const, max_concurrency: 2, timeout_seconds: 180,
+    members: [{ name: 'reports', skill_names: [], model_id: 'analysis' }] }
+  const params = {
+    method: 'POST', session_id: 'session', query: 'Compare the reports', url: '/api/v1/agent-chat',
+    agent_id: 'research', agent_enabled: true, collaboration, question_origin: { knowledge_base_id: 'reports' },
+  }
+  try {
+    await stream.startStream(params)
+    const request = JSON.parse(transport.requests.at(-1)!.options.body)
+    assert.deepEqual(request.collaboration, collaboration)
+    assert.deepEqual(request.question_origin, params.question_origin)
+    assert.equal(stream.lastStreamRequest.value?.body?.collaboration, undefined)
+    for (const override of [{ collaboration: undefined }, { url: '/api/v1/knowledge-chat' },
+      { agent_source_tenant_id: 7 }, { agent_enabled: false }, { agent_id: '' }, { embed_token: 'embed' },
+      { page_context: { page: 'assistant' } }]) {
+      await stream.startStream({ ...params, ...override })
+      assert.equal(stream.error.value, null)
+      assert.equal('collaboration' in JSON.parse(transport.requests.at(-1)!.options.body), false)
+    }
+  } finally { stream.stopStream() }
+})

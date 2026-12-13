@@ -45,6 +45,9 @@ type inheritedAgentConfig struct {
 }
 
 func (c delegatedConfig) modelID() string {
+	if c.Limits != nil && c.Limits.ModelID != "" {
+		return c.Limits.ModelID
+	}
 	if c.Inherited != nil {
 		return c.Inherited.ModelID
 	}
@@ -52,11 +55,23 @@ func (c delegatedConfig) modelID() string {
 }
 
 func inheritedChildSnapshot(ctx context.Context, cfg *types.AgentConfig, toolNames []string) (string, error) {
+	saved, err := inheritedChildConfig(ctx, cfg, toolNames)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(saved)
+	return string(data), err
+}
+
+func inheritedChildConfig(
+	ctx context.Context, cfg *types.AgentConfig, toolNames []string,
+) (*delegatedConfig, error) {
 	source, ok := ctx.Value(childSourceKey{}).(childSource)
 	tenant, _ := types.TenantIDFromContext(ctx)
-	if !ok || source.Agent == nil || source.ModelID == "" || source.Agent.TenantID != tenant ||
+	if !ok || tenant == 0 || source.Agent == nil || source.Agent.ID == "" || source.ModelID == "" ||
+		source.Agent.TenantID != tenant ||
 		!source.Agent.IsAgentMode() || cfg.SharedAgentReadOnly || cfg.SkillInstallMode() {
-		return "", errors.New("current execution cannot create an inherited worker")
+		return nil, errors.New("current execution cannot create an inherited worker")
 	}
 	inherited := &inheritedAgentConfig{
 		Config: *cfg, ModelID: source.ModelID, ToolNames: toolNames, SearchTargets: cfg.SearchTargets,
@@ -69,19 +84,15 @@ func inheritedChildSnapshot(ctx context.Context, cfg *types.AgentConfig, toolNam
 	if source.SandboxConfigID != "" {
 		inherited.SandboxConfigID = source.SandboxConfigID
 	}
-	for _, skill := range cfg.TenantSkills {
-		if skill != nil {
-			inherited.SkillNames = append(inherited.SkillNames, skill.Name)
-		}
-	}
-	// Marshal immediately: later changes to parent config cannot change queued work.
+	inherited.Config.Collaboration = nil
+	inherited.SkillNames = effectiveMemberSkills(cfg)
 	saved := delegatedConfig{
 		Agent: *source.Agent, Access: cfg.AssistantAccess, AssistantParent: cfg.OperationsAgentID != "",
 		Inherited: inherited,
 	}
+	saved.Agent.Config.Collaboration = nil
 	saved.captureExecution(ctx)
-	data, err := json.Marshal(saved)
-	return string(data), err
+	return &saved, nil
 }
 
 // delegatedConfigFromBinding is the pinned configuration of the delegated
@@ -118,6 +129,9 @@ func (s *sessionService) restoreInheritedConfig(
 ) (*types.AgentConfig, error) {
 	snapshot := saved.Inherited
 	cfg := snapshot.Config
+	cfg.Collaboration = nil
+	cfg.WritableKBIDs = nil
+	cfg.TenantSkills = nil
 	cfg.SearchTargets = snapshot.SearchTargets
 	cfg.SandboxConfigID = snapshot.SandboxConfigID
 	cfg.OperationsAgentID = snapshot.OperationsAgentID
@@ -134,25 +148,8 @@ func (s *sessionService) restoreInheritedConfig(
 	// Independent conversations keep their own follow-up history even if the
 	// source template disables history for ordinary end-user conversations.
 	cfg.MultiTurnEnabled = true
-	permissions := kbReadPermissions(ctx, s.kbShareService)
-	for _, target := range cfg.SearchTargets {
-		if target == nil {
-			return nil, errors.New("invalid inherited search target")
-		}
-		kbs, err := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, []string{target.KnowledgeBaseID})
-		if err != nil {
-			return nil, err
-		}
-		if len(kbs) != 1 || kbs[0] == nil || kbs[0].TenantID != target.TenantID {
-			return nil, fmt.Errorf("inherited knowledge base %s is no longer available", target.KnowledgeBaseID)
-		}
-		allowed, err := permissions.Check(target.KnowledgeBaseID, target.TenantID, types.OrgRoleViewer)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed {
-			return nil, errors.New("inherited knowledge scope is no longer authorized")
-		}
+	if err := s.authorizeDelegatedTargets(ctx, cfg.SearchTargets); err != nil {
+		return nil, err
 	}
 	roleEnforced := s.cfg != nil && s.cfg.Tenant.IsRBACEnforced()
 	writable := kbWritableIDs(ctx, s.kbShareService, cfg.SearchTargets, roleEnforced)
@@ -182,6 +179,47 @@ func (s *sessionService) restoreInheritedConfig(
 		}
 	}
 	return &cfg, nil
+}
+
+// authorizeDelegatedTargets checks ownership and the current grant in one
+// batch for both inherited workers and independent templates. A missing base
+// never falls back to the caller's tenant.
+func (s *sessionService) authorizeDelegatedTargets(ctx context.Context, targets types.SearchTargets) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	for _, target := range targets {
+		if target == nil || target.KnowledgeBaseID == "" || target.TenantID == 0 {
+			return errors.New("invalid inherited search target")
+		}
+	}
+	if s.knowledgeBaseService == nil {
+		return errors.New("knowledge scope authorization unavailable")
+	}
+	kbs, err := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, targets.GetAllKnowledgeBaseIDs())
+	if err != nil {
+		return err
+	}
+	owners := make(map[string]uint64, len(kbs))
+	for _, kb := range kbs {
+		if kb != nil {
+			owners[kb.ID] = kb.TenantID
+		}
+	}
+	permissions := kbReadPermissions(ctx, s.kbShareService)
+	for _, target := range targets {
+		if owners[target.KnowledgeBaseID] != target.TenantID {
+			return fmt.Errorf("inherited knowledge base %s is no longer available", target.KnowledgeBaseID)
+		}
+		allowed, err := permissions.Check(target.KnowledgeBaseID, target.TenantID, types.OrgRoleViewer)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return errors.New("inherited knowledge scope is no longer authorized")
+		}
+	}
+	return nil
 }
 
 // Reads and tools with their own argument-aware approval path must not acquire

@@ -250,6 +250,7 @@ func TestCancellationFencesLateSuccessAndPreventsResurrection(t *testing.T) {
 	g := read(t, s, scope)
 	require.Equal(t, "cancelled", current(g.Members[0]).State)
 	require.Len(t, g.Events, 1)
+	require.NotContains(t, g.Events[0].Content, "late success")
 	_, err = r.Send(context.Background(), scope, "follow", id, "continue", "", true)
 	require.ErrorIs(t, err, ErrClosed)
 	_, err = r.Spawn(context.Background(), scope, "new", "new", "a", "{}", "q")

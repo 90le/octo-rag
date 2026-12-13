@@ -23,6 +23,8 @@ import { useAuthStore } from '@/stores/auth';
 import type { BrowserKnowledgeBase } from '@/utils/mentionFileBrowser';
 import AgentSelector from './AgentSelector.vue';
 import HostApprovalModeSelect from './HostApprovalModeSelect.vue';
+import AgentTeamSettings from './collaboration/AgentTeamSettings.vue';
+import { useChatTeam } from '@/composables/useChatTeam';
 import { getCaretCoordinates } from '@/utils/caret';
 import { getRootZoom, rectToCssPx, cssViewportSize } from '@/utils/zoom';
 import { type ModelConfig } from '@/api/model';
@@ -636,6 +638,7 @@ const sharedAgentOrgName = computed(() => {
 });
 
 const props = defineProps({
+  teamDisabled: { type: Boolean, default: false },
   compact: {
     type: Boolean,
     default: false
@@ -709,6 +712,22 @@ watch(() => [
   voiceHold.release();
   voiceInsertRange = null;
 }, { flush: 'sync' });
+
+const skillTarget = computed(() => mentionSkillTargetId(
+  hostSkillsOnly(
+    deploymentCapabilities.isSupported('settings.sandbox.remote'),
+    deploymentCapabilities.isSupported('settings.sandbox.host'),
+  ),
+  currentAgentConfig.value?.sandbox_config_id,
+));
+const {
+  available: teamAvailable, choice: teamChoice, target: teamTarget, scope: teamScope,
+  editMembers: editTeamMembers, policy: teamPolicy, resources: teamResources,
+  loadResources: loadTeamResources, take: takeTeam,
+} = useChatTeam(props, selectedAgent, skillTarget, kb => {
+  if (agentKBSelectionMode.value === 'selected') return agentKnowledgeBases.value.includes(kb.id);
+  return agentKBSelectionMode.value === 'all' && isKbCompatibleWithAgent(kb);
+}, isSkillAllowedByAgent);
 
 const isAgentEnabled = computed(() => settingsStore.isAgentEnabled);
 const isWebSearchEnabled = computed(() => settingsStore.isWebSearchEnabled);
@@ -1672,16 +1691,7 @@ const loadMentionItems = async (q: string, resetIndex = true, append = false) =>
       // sandbox config id; their skills live on the host target.
       await deploymentCapabilities.ensureLoaded();
       if (isStale()) return;
-      await editorResources.ensureSkills(
-        mentionSkillTargetId(
-          hostSkillsOnly(
-            deploymentCapabilities.isSupported('settings.sandbox.remote'),
-            deploymentCapabilities.isSupported('settings.sandbox.host'),
-          ),
-          currentAgentConfig.value?.sandbox_config_id,
-        ),
-        currentAgentScope.value,
-      );
+      await editorResources.ensureSkills(skillTarget.value, currentAgentScope.value);
       if (isStale()) return;
       skillItems = editorResources.skills
         .filter(skill => isSkillAllowedByAgent(skill.name))
@@ -2380,6 +2390,7 @@ const createSession = async (
     return;
   }
 
+  const teamSnapshot = teamChoice.value;
   if (!chatResources.isLoaded('models')) {
     await loadChatModels()
   }
@@ -2425,6 +2436,14 @@ const createSession = async (
   const attachmentFiles = uploadedAttachments.value;
 
   ensureModelSelection();
+  if (teamSnapshot) {
+    const team = takeTeam(teamSnapshot);
+    if (!team) {
+      MessagePlugin.warning(t('agentTeam.changed'));
+      return;
+    }
+    options = { ...options, team };
+  }
   emit('send-msg', val, selectedModelId.value, mentionedItems, imageFiles, attachmentFiles, options);
 
   // Clean up image previews
@@ -3081,6 +3100,10 @@ defineExpose({
           <AgentSelector :visible="showAgentModeSelector" :anchorEl="agentModeButtonRef"
             :currentAgentId="selectedAgentId" :agents="enabledAgents" :all-models="allModels"
             @close="closeAgentModeSelector" @select="handleSelectAgent" @not-ready="handleAgentNotReady" />
+
+          <AgentTeamSettings v-if="teamAvailable" :key="teamTarget" v-model="teamChoice" composer
+            :scope="teamScope" :policy="teamPolicy" :edit-members="editTeamMembers"
+            :disabled="composerLocked || isReplying" :resources="teamResources" :load-resources="loadTeamResources" />
 
           <HostApprovalModeSelect v-if="hostApprovalModeVisible && sessionId" :key="sessionId" :session-id="sessionId" />
 

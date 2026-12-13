@@ -1,6 +1,11 @@
 <template>
   <div ref="viewport" class="child-stream" @scroll="onScroll">
     <div class="child-stream-content">
+      <p v-if="task.role" class="child-role">{{ task.role }}</p>
+      <p v-if="task.status === 'waiting' || task.status === 'needs_attention'" class="child-pending">
+        {{ t('teamActivity.pendingHint') }}
+      </p>
+      <p v-if="!latestAssignment && !failure" role="status">{{ t(collaborationStatusKey(task.status)) }}</p>
       <p v-if="loading && !messages.length">{{ t('common.loading') }}</p>
       <div v-if="failure" class="child-stream-error" role="alert">
         {{ failure }} <button type="button" @click="refresh">{{ t('common.retry') }}</button>
@@ -14,30 +19,43 @@
             </span>
             <span v-if="message === latestAssignment" class="child-assignment-status" :class="task.status" role="status">
               <span class="child-assignment-dot" aria-hidden="true" />
-              {{ t(`agentStream.collaboration.status.${task.status}`) }}
+              {{ t(collaborationStatusKey(task.status)) }}
             </span>
             <ChatTimelineIcon class="child-assignment-chevron" name="chevron-right" width="14" height="14" />
           </summary>
-          <div class="child-assignment-body">{{ message.content }}</div>
+          <div class="child-assignment-body">{{ answerText(message.content || '') }}</div>
         </details>
-        <AgentStreamDisplay v-else-if="message.role === 'assistant'" :session="message" :session-id="task.sessionId" artifacts-in-drawer />
+        <AgentStreamDisplay v-else-if="message.role === 'assistant'" :session="displayedAnswer(message)"
+          :session-id="task.sessionId" child-view artifacts-in-drawer />
       </template>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, type ComputedRef, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
 import { useChatScrollFollow } from '@/composables/useChatScrollFollow'
 import { getMessageList } from '@/api/chat'
 import { useStream } from '@/api/chat/streame'
 import { isAwaitingInput, useChatStreamHandler, type ChatMessage } from '@/composables/useChatStreamHandler'
-import { isCollaborationTaskActive, type CollaborationTaskView } from '@/utils/collaborationDisplay'
+import { parseThinkBlocks } from '@/utils/thinkBlocks'
+import { childAnswerView, collaborationStatusKey, isCollaborationTaskActive, type CollaborationTaskView } from '@/utils/collaborationDisplay'
 const AgentStreamDisplay = defineAsyncComponent(() => import('./AgentStreamDisplay.vue'))
 const props = defineProps<{ task: CollaborationTaskView; active?: boolean }>()
 const { t } = useI18n()
 const messages = reactive<ChatMessage[]>([])
+const answerText = (text: string) => parseThinkBlocks(text).answer
+// A live token should not project or re-render every earlier child reply.
+const answers = new WeakMap<ChatMessage, ComputedRef<ChatMessage>>()
+function displayedAnswer(message: ChatMessage) {
+  let view = answers.get(message)
+  if (!view) {
+    view = computed(() => childAnswerView(message, answerText))
+    answers.set(message, view)
+  }
+  return view.value
+}
 const latestAssignment = computed(() => [...messages].reverse().find(message => message.role === 'user'))
 const viewport = ref<HTMLElement | null>(null)
 const loading = ref(false)
@@ -48,6 +66,7 @@ const failure = ref('')
 let closed = false
 let refreshing = false
 let refreshRequested = false
+let retryDelay = 2000
 let timer: ReturnType<typeof setTimeout> | undefined
 const readingHistory = ref(false)
 let historySignature = ''
@@ -72,6 +91,7 @@ async function refresh() {
   if (closed || refreshing || stream.isStreaming.value) return
   clearTimeout(timer)
   refreshing = true
+  let denied = false
   loading.value = true
   try {
     const response = await getMessageList({ session_id: props.task.sessionId, limit: 100, created_at: '' })
@@ -89,34 +109,39 @@ async function refresh() {
     const latest = [...messages].reverse().find(m => m.role === 'assistant')
     const waiting = isAwaitingInput(latest)
     const pending = latest && (!latest.is_completed || waiting) ? latest : undefined
-    if (pending && (!waiting || props.task.status === 'running')) {
+    if (pending && isCollaborationTaskActive(props.task.status) && (!waiting || props.task.status === 'running')) {
       currentAssistantMessageId.value = String(pending.id)
       if (waiting) handler.prepareResumedMessage(pending, String(pending.pending_prompt?.id || ''))
       await stream.startStream({ session_id: props.task.sessionId, query: String(pending.id),
         method: 'GET', url: '/api/v1/sessions/continue-stream' })
-      if (!closed && stream.error.value) failure.value = stream.error.value
+      if (!closed && stream.error.value) failure.value = t('teamActivity.loadError')
     }
   } catch (error: unknown) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : typeof (error as { message?: unknown })?.message === 'string'
-          ? (error as { message: string }).message
-          : ''
-    if (!closed) failure.value = message || t('common.error')
+    denied = [401, 403, 404].includes(Number((error as { status?: number })?.status))
+    if (denied) {
+      messages.splice(0)
+      historySignature = ''
+    }
+    if (!closed) failure.value = t(denied ? 'teamActivity.denied' : 'teamActivity.loadError')
   } finally {
     refreshing = false
     loading.value = false
-    // Poll only while disconnected; token updates use the child SSE stream.
-    if (!closed && (refreshRequested || isCollaborationTaskActive(props.task.status))) {
-      timer = setTimeout(refresh, refreshRequested ? 0 : 2000)
+    // A suspended child resumes via its parent status. Disconnected active
+    // runs retry with backoff instead of polling a failing service in a loop.
+    if (!failure.value) retryDelay = 2000
+    const poll = isCollaborationTaskActive(props.task.status) && props.task.status !== 'waiting'
+    if (!closed && !denied && (refreshRequested || poll)) {
+      timer = setTimeout(refresh, refreshRequested ? 0 : retryDelay)
+      if (failure.value) retryDelay = Math.min(30_000, retryDelay * 2)
     }
     refreshRequested = false
   }
 }
-watch(() => props.task.status, () => {
-  if (refreshing) refreshRequested = true
-  else if (!stream.isStreaming.value) void refresh()
+watch(() => props.task.status, status => {
+  if (refreshing) {
+    refreshRequested = true
+    if (stream.isStreaming.value && !isCollaborationTaskActive(status)) stream.stopStream()
+  } else if (!stream.isStreaming.value) void refresh()
 })
 onMounted(refresh)
 onUnmounted(() => { closed = true; clearTimeout(timer); stream.stopStream() })
@@ -156,8 +181,8 @@ onUnmounted(() => { closed = true; clearTimeout(timer); stream.stopStream() })
 .child-assignment-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .child-assignment-status.running { color: var(--td-brand-color); }
 .child-assignment-status.running .child-assignment-dot { animation: child-assignment-pulse 1.6s ease-out infinite; }
-.child-assignment-status.waiting, .child-assignment-status.needs_attention { color: var(--td-warning-color); }
-.child-assignment-status.failed { color: var(--td-error-color); }
+.child-assignment-status.waiting, .child-assignment-status.paused, .child-assignment-status.needs_attention { color: var(--td-warning-color); }
+.child-assignment-status.failed, .child-assignment-status.timed_out { color: var(--td-error-color); }
 .child-assignment-body {
   margin: 0;
   padding: 2px 12px 12px 40px;
@@ -175,5 +200,7 @@ onUnmounted(() => { closed = true; clearTimeout(timer); stream.stopStream() })
   .child-assignment-chevron, .child-assignment summary { transition: none; }
   .child-assignment-status.running .child-assignment-dot { animation: none; }
 }
+.child-role, .child-pending { margin: 0 0 12px; overflow-wrap: anywhere; color: var(--td-text-color-secondary); }
+.child-pending { color: var(--td-warning-color); }
 .child-stream-error { color: var(--td-error-color); margin: 12px 0; }
 </style>

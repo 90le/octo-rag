@@ -1,0 +1,339 @@
+package im
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/sync/singleflight"
+)
+
+// Only the native, scoped Octo entry point can mint a collaboration capability.
+// ChatID is already the exact group/subarea on this transport. A reply quote,
+// display name or free-form mention never establishes the caller's route.
+func (b *octoExecutionBinding) teamOrigin() bool {
+	if b == nil || !b.msg.hasOctoIdentity() || b.msg.MessageID == "" || b.msg.UserID == "" ||
+		b.mappingID == "" || b.sessionID == "" || b.accountID == "" || b.scopeID == "" {
+		return false
+	}
+	switch b.msg.ChatType {
+	case ChatTypeDirect:
+		return b.msg.ChatID == "" && b.scopeID == "dm:"+b.msg.UserID
+	case ChatTypeGroup:
+		return b.msg.Extra["octo_addressed"] == "true" && b.msg.ChatID != "" &&
+			b.msg.ChatID == b.msg.Extra["octo_channel_id"] && b.msg.Extra["octo_group_id"] != ""
+	}
+	return false
+}
+
+// A short handle is a lookup hint, never authority. Reconnection and new
+// commands must also match the original native actor, mapping and permission
+// scope. Group managers can stop a task without inheriting the owner's rights.
+type octoTeamRoom struct {
+	tenantID                                                             uint64
+	channelID, accountID, generation, agentID, scopeID, chatID, threadID string
+}
+
+func (b *octoExecutionBinding) room() octoTeamRoom {
+	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration, b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID}
+}
+
+func (b *octoExecutionBinding) ownerDigest() string {
+	raw, _ := json.Marshal([]any{
+		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
+		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID, b.mappingID, b.sessionID, b.scopeDigest, b.agentDigest,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (b *octoExecutionBinding) teamID() string {
+	sum := sha256.Sum256([]byte(b.ownerDigest() + ":" + b.msg.MessageID))
+	return hex.EncodeToString(sum[:6])
+}
+
+type octoTeamTurnKey struct{}
+
+// Live capabilities stay on the executing instance. A terminal receipt keeps
+// only public progress and a reference to the original, delivered reply.
+type octoTeamTurn struct {
+	id, owner string
+	room      octoTeamRoom
+	policy    OctoTeamPolicy
+	authorize func(context.Context) error
+	cancel    context.CancelFunc
+
+	mu                        sync.Mutex
+	control                   types.ChannelCollaborationControl
+	status                    types.ChannelCollaborationStatus
+	reportAttachments         func(string) types.MessageAttachments
+	stopping, sending, failed bool
+	references, files         int
+}
+
+func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.stopping && !t.sending {
+		t.control = control
+	}
+}
+
+func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborationStatus) {
+	if ctx.Err() != nil || next.GroupID == "" || next.Revision <= 0 ||
+		len(next.Tasks) == 0 || len(next.Tasks) > types.MaxCollaborationMembers {
+		return
+	}
+	next.Tasks = slices.Clone(next.Tasks)
+	for i, task := range next.Tasks {
+		next.Tasks[i] = task.Public(types.OctoTeamRoleLabel)
+	}
+	t.mu.Lock()
+	if t.stopping || t.sending || (t.status.GroupID != "" &&
+		(t.status.GroupID != next.GroupID || t.status.Revision >= next.Revision)) {
+		t.mu.Unlock()
+		return
+	}
+	t.status = next
+	t.mu.Unlock()
+	// The adapter coalesces edits and checks native membership again before
+	// sending an update. Never make an HTTP authorization call per tool event.
+	if t.policy.ProgressCard {
+		ReportTeamProgress(ctx, t.id, next)
+	}
+}
+
+func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) context.Context {
+	ctx = context.WithValue(ctx, octoTeamTurnKey{}, t)
+	capability := &types.ChannelCollaboration{
+		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
+		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
+		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
+		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel,
+		Progress: func(update types.ChannelCollaborationStatus) { t.report(ctx, update) },
+	}
+	if t.reportAttachments != nil {
+		capability.ReportAttachments = func(member string) types.MessageAttachments {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if ctx.Err() != nil || t.sending || t.stopping || t.reportAttachments == nil {
+				return nil
+			}
+			return t.reportAttachments(member)
+		}
+	}
+	return types.WithChannelCollaboration(ctx, capability)
+}
+
+func (b *octoExecutionBinding) teamAuthorizer(parent context.Context, plan *types.CollaborationConfig) func(context.Context) error {
+	// Workers deliberately do not inherit the parent's delivery context. Only
+	// the captured identity may be rechecked, never an administrator's or a
+	// child tool's caller-supplied context. Coalesce *concurrent* checks only.
+	var inFlight singleflight.Group
+	return func(caller context.Context) error {
+		if caller.Err() != nil || parent.Err() != nil {
+			return ErrScopeDenied
+		}
+		check := inFlight.DoChan("scope", func() (any, error) {
+			ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+			defer cancel()
+			channel, err := b.recheck(ctx)
+			if err != nil {
+				return nil, ErrScopeDenied
+			}
+			now := OctoTeamPolicyFor(channel)
+			if now.Mode == types.CollaborationModeOff || plan.MaxConcurrency > now.MaxConcurrency ||
+				plan.TimeoutSeconds > now.TimeoutSeconds {
+				return nil, ErrScopeDenied
+			}
+			return nil, nil
+		})
+		select {
+		case <-caller.Done():
+			return caller.Err()
+		case <-parent.Done():
+			return parent.Err()
+		case result := <-check:
+			return result.Err
+		}
+	}
+}
+
+type teamTurnClaimer interface {
+	ClaimTeamTurn(ctx context.Context, msg *IncomingMessage, taskID string) (bool, error)
+}
+
+// beginOctoTeam is the only adapter-specific planning step in the shared QA
+// path. Other channels, simple questions and disabled configurations stay on
+// the single-agent path even when the saved Agent contains a required team.
+func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []string,
+	attachments ...types.MessageAttachment,
+) (context.Context, *octoTeamTurn, error) {
+	ctx = types.WithChannelCollaboration(ctx, nil)
+	ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeOff})
+	b := req.octoBinding
+	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || len(kbIDs) == 0 {
+		return ctx, nil, nil
+	}
+	// A native proposal confirmation belongs to the original operator. Even
+	// "required" must not fan out an operation number or delegate a decision.
+	if p, ok := octobusiness.PrincipalFromContext(ctx); ok {
+		if _, _, confirmation := octobusiness.Confirmation(p.MessageText); confirmation {
+			return ctx, nil, nil
+		}
+	}
+	if !types.HasIMKnowledgeScope(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || req.session == nil ||
+		req.session.ID != b.sessionID || req.session.TenantID != b.tenantID || req.agent.TenantID != b.tenantID ||
+		req.channelID != b.channelID || req.agent.ID != b.agentID || req.msg == nil ||
+		req.msg.Platform != b.msg.Platform || req.msg.ChatType != b.msg.ChatType ||
+		req.msg.MessageID != b.msg.MessageID || req.msg.UserID != b.msg.UserID || req.msg.ChatID != b.msg.ChatID ||
+		req.msg.ThreadID != b.msg.ThreadID || scopeFingerprint(req.scope) != b.scopeDigest {
+		return ctx, nil, ErrScopeDenied
+	}
+	for _, id := range kbIDs {
+		if !types.IMKnowledgeScopeAllows(ctx, id) {
+			return ctx, nil, ErrScopeDenied
+		}
+	}
+	var live *IMChannel
+	var err error
+	if req.teamFollowup != nil {
+		// A quoted answer admitted before queuing must not survive a cleared
+		// session, replacement Agent or a disabled collaboration policy.
+		live, err = b.recheck(ctx)
+		if err == nil && OctoTeamPolicyFor(live).Mode == types.CollaborationModeOff {
+			err = ErrScopeDenied
+		}
+	} else {
+		live, err = b.liveChannel(ctx)
+	}
+	if err != nil {
+		return ctx, nil, err
+	}
+	// Only native user text participates in planning. Documents and the
+	// previous answer stay in the ordinary quoted-context path.
+	intent := b.msg
+	if req.teamFollowup != nil {
+		intent.Content = req.teamFollowup.question
+		intent.Extra = maps.Clone(intent.Extra)
+		intent.Extra[OctoQuestionTextKey] = intent.Content
+	}
+	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
+	req.teamNotice = notice
+	if plan != nil || req.teamFollowup != nil {
+		if claimer, ok := req.adapter.(teamTurnClaimer); ok {
+			claimed, err := claimer.ClaimTeamTurn(ctx, req.msg, b.teamID())
+			if err != nil {
+				return ctx, nil, err
+			}
+			if !claimed {
+				req.replayed = true
+				return ctx, nil, nil
+			}
+		}
+	}
+	if plan == nil {
+		return ctx, nil, nil
+	}
+	if plan.Mode != types.CollaborationModeRequired || plan.Validate() != nil {
+		return ctx, nil, ErrScopeDenied
+	}
+	t := &octoTeamTurn{
+		id: b.teamID(), owner: b.ownerDigest(), room: b.room(), cancel: req.cancel,
+		policy: OctoTeamPolicyFor(live), authorize: b.teamAuthorizer(ctx, plan),
+		reportAttachments: octoTeamReportAttachments(plan, attachments),
+	}
+	if err := t.authorize(ctx); err != nil {
+		return ctx, nil, err
+	}
+	names := make([]string, 0, len(plan.Members))
+	for _, member := range plan.Members {
+		names = append(names, member.Name)
+		planned := types.ChannelCollaborationTask{Name: member.Name, Status: "queued"}
+		t.status.Tasks = append(t.status.Tasks, planned.Public(types.OctoTeamRoleLabel))
+	}
+	if _, loaded := s.octoTeams.LoadOrStore(t.id, t); loaded {
+		return ctx, nil, ErrScopeDenied
+	}
+	ctx = types.WithCollaborationConfig(ctx, plan)
+	ctx = types.WithCollaborationQuery(ctx, imQuestionText(&intent))
+	return WithTeamProgressConfig(ctx, t.id, t.policy, names...), t, nil
+}
+
+// Freeze the outcome before delivery. A racing stop can interrupt the parent
+// up to this boundary, but cannot retrospectively retract a submitted answer.
+func (t *octoTeamTurn) seal(ctx context.Context) (stopped, failed bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sending = true
+	t.control = types.ChannelCollaborationControl{}
+	return t.stopping || ctx.Err() != nil, t.failed
+}
+
+// Count verified, rendered sources and confirmed native deliveries only.
+// Retrieval hits, collected artifacts and unacknowledged sends do not count.
+func recordTeamSources(ctx context.Context, n int) {
+	if t, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok {
+		t.mu.Lock()
+		t.references = n
+		t.mu.Unlock()
+	}
+}
+
+func recordTeamFile(ctx context.Context) {
+	if t, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok {
+		t.mu.Lock()
+		t.files++
+		t.mu.Unlock()
+	}
+}
+
+// Publish a pointer before the platform can expose the answer. A pending
+// pointer cannot supply a quote until the adapter confirms delivery to this
+// caller. It also survives a restart between acknowledgement and finish.
+func (t *octoTeamTurn) stageFollowup(ctx context.Context, b *octoExecutionBinding) {
+	t.mu.Lock()
+	status := t.status
+	t.mu.Unlock()
+	b.rememberTeam(ctx, octoTeamReceipt{
+		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID,
+		Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(),
+	}, t.policy)
+}
+
+func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, result ProcessingResult, pending bool) {
+	defer b.service.octoTeams.CompareAndDelete(t.id, t)
+	t.mu.Lock()
+	t.sending = true
+	t.control = types.ChannelCollaborationControl{}
+	t.reportAttachments = nil
+	refs, files, status := t.references, t.files, t.status
+	t.mu.Unlock()
+	if result == ProcessingCompleted || pending {
+		ReportTeamResult(ctx, refs, files)
+	}
+	receipt := octoTeamReceipt{
+		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID, Result: result,
+		Pending: pending, Status: status, FinishedAt: time.Now().Unix(),
+	}
+	b.rememberTeam(ctx, receipt, t.policy)
+}
+
+type octoTeamFollowup struct {
+	question string
+	quote    *QuotedMessage
+}
+
+func (req *qaRequest) teamQuestion() (string, *QuotedMessage) {
+	if req.teamFollowup != nil {
+		return req.teamFollowup.question, req.teamFollowup.quote
+	}
+	return imQuestionText(req.msg), req.msg.Quote
+}

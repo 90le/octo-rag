@@ -178,6 +178,10 @@ test('every static i18n key and TDesign tag/icon used by embed-reachable UI comp
   const srcRoot = resolve(I18N_DIR, '..')
   const embedFiles = collectEmbedTransitiveFiles()
   const enKeys = collectLocaleKeys(EMBED_BUNDLES['en-US'])
+  const privateViews = embedFiles.filter(file => /[\\/](TeamActivity|ChildAgentStream|AgentTeamSettings)\.vue$/.test(file))
+  assert.deepEqual(privateViews, [], 'the public chat must not import authenticated team controls, even lazily')
+  assert.ok(![...enKeys].some(key => /^(teamActivity|agentTeam|channelTeam)\./.test(key)),
+    'the public chat must not include private collaboration messages')
 
   const keyRe = /(?:\$t|i18n\.global\.t|(?<![.\w])t)\(\s*['"]([a-zA-Z0-9_.-]+)['"]/g
   const missingKeys: string[] = []

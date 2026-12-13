@@ -1,0 +1,300 @@
+package im
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm/clause"
+)
+
+func TestOctoTeamPolicyValidation(t *testing.T) {
+	defaults := OctoTeamPolicy{
+		Mode: "auto", MaxConcurrency: 4, TimeoutSeconds: 600,
+		ProgressCard: true, ShowNames: true, ShowTools: true, AllowAdminStop: true,
+	}
+	if got, err := ReadOctoTeamPolicy(nil); err != nil || got != defaults {
+		t.Fatalf("missing field must use the channel defaults: %+v, %v", got, err)
+	}
+	for _, input := range []string{
+		`null`, `[]`, `false`, `{"mode":""}`, `{"mode":"force"}`, `{"Mode":"auto"}`,
+		`{"max_concurrency":null}`, `{"max_concurrency":0}`, `{"max_concurrency":5}`,
+		`{"max_concurrency":1.2}`, `{"timeout_seconds":"600"}`, `{"timeout_seconds":9}`,
+		`{"timeout_seconds":3601}`, `{"progress_card":"false"}`, `{"show_tools":1}`,
+		`{"show_names":null}`, `{"allow_admin_stop":0}`, `{"show_costs":true}`,
+		`{"allow_cross_group":true}`, `{"members":[{"name":"other"}]}`,
+	} {
+		cfg, err := ParseCredentials([]byte(`{"collaboration":` + input + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadOctoTeamPolicy(cfg)
+		if err == nil || got.Mode != "off" || got.ProgressCard || got.ShowNames || got.ShowTools || got.AllowAdminStop {
+			t.Errorf("unsafe policy accepted: %s, %+v", input, got)
+		}
+	}
+	for _, ch := range []*IMChannel{nil, {Platform: "other"}, {Platform: "octo", Credentials: Credentials("invalid")}} {
+		if OctoTeamPolicyFor(ch).Mode != "off" {
+			t.Error("invalid or unrelated channels must not opt in")
+		}
+	}
+}
+
+func TestOctoTeamPolicyPreservesExplicitChoices(t *testing.T) {
+	base := IMChannel{
+		Platform: "octo", Credentials: Credentials(`{"account_id":"a","bot_uid":"b","allowed_dm_uids":["peer"],
+			"collaboration":{"mode":"off","progress_card":false,"allow_admin_stop":false,"show_names":false,"show_tools":false}}`),
+	}
+	legacy := base
+	legacy.Credentials = Credentials(`{"account_id":"a","bot_uid":"b","allowed_dm_uids":["peer"]}`)
+	if err := PrepareOctoTeamSave(&base, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if p := OctoTeamPolicyFor(&legacy); p.Mode != "off" || p.ProgressCard || p.AllowAdminStop || p.ShowTools || p.ShowNames {
+		t.Fatalf("older editor reset disabled settings: %+v", p)
+	}
+	next := legacy
+	next.Credentials = Credentials(`{"collaboration":{"mode":"required","max_concurrency":1,"timeout_seconds":10}}`)
+	if err := PrepareOctoTeamSave(&legacy, &next); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseCredentials(next.Credentials)
+	if err != nil || cfg["bot_uid"] != "b" || !reflect.DeepEqual(cfg["allowed_dm_uids"], []any{"peer"}) {
+		t.Fatalf("collaboration-only edit lost other settings: %v", err)
+	}
+	want := OctoTeamPolicy{Mode: "required", MaxConcurrency: 1, TimeoutSeconds: 10}
+	if got := OctoTeamPolicyFor(&next); got != want {
+		t.Fatalf("partial update: %+v, want %+v", got, want)
+	}
+	bad := next
+	bad.Credentials = Credentials(`{"collaboration":{"show_tools":null}}`)
+	if err := PrepareOctoTeamSave(&next, &bad); err == nil {
+		t.Fatal("null must not reset an administrator setting")
+	}
+}
+
+func TestOctoTeamCredentialsUpdate(t *testing.T) {
+	base := Credentials(`{"account_id":"a","bot_uid":"b","allowed_dm_uids":["owner"]}`)
+	changed := Credentials(`{"allowed_dm_uids":["owner"],"bot_uid":"b","account_id":"a","collaboration":{"mode":"off"}}`)
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		result, err := octoTeamCredentialsUpdate(dialect, base, changed)
+		expr, ok := result.(clause.Expr)
+		if err != nil || !ok || len(expr.Vars) != 1 || !strings.Contains(expr.SQL, "collaboration") {
+			t.Fatalf("%s did not use a single parameterized team patch: %v", dialect, err)
+		}
+		patch, ok := expr.Vars[0].(Credentials)
+		if !ok || string(patch) != `{"mode":"off"}` {
+			t.Fatal("the patch must bind only the policy through the existing encrypted credential type")
+		}
+		newIdentity := Credentials(`{"account_id":"a","bot_uid":"changed","collaboration":{"mode":"off"}}`)
+		full, err := octoTeamCredentialsUpdate(dialect, base, newIdentity)
+		if err != nil || !reflect.DeepEqual(full, newIdentity) {
+			t.Fatal("a real identity change needs the ordinary full update")
+		}
+	}
+}
+
+func octoPlanForTest(ch *IMChannel, msg *IncomingMessage, agent *types.CustomAgent, ids []string) *types.CollaborationConfig {
+	plan, _ := octoCollaborationPlan(ch, msg, agent, ids)
+	return plan
+}
+
+func octoTeamFixture() (*IMChannel, *IncomingMessage, *types.CustomAgent) {
+	return &IMChannel{
+			Platform: "octo", TenantID: 1, AgentID: "agent", Enabled: true,
+			Credentials: Credentials(`{"account_id":"a","bot_uid":"b"}`),
+		}, &IncomingMessage{
+			Platform: "octo", ChatType: ChatTypeGroup, Extra: map[string]string{"octo_addressed": "true"},
+		}, &types.CustomAgent{
+			ID: "agent", TenantID: 1, Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning},
+		}
+}
+
+func TestOctoTeamAutoRouting(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	for _, tt := range []struct {
+		question string
+		count    int
+		first    string
+	}{
+		{"你好", 0, ""},
+		{"什么是多智能体协作？", 0, ""},
+		{"多智能体协作是什么意思？", 0, ""},
+		{"两个智能体的区别是什么", 0, ""},
+		{"比较两个智能体的配置", 0, ""},
+		{"我们有三个智能体", 0, ""},
+		{"如何使用多智能体分析销量趋势？", 0, ""},
+		{"支持 3 个智能体吗？", 0, ""},
+		{"how many agents are supported?", 0, ""},
+		{"Can I use three agents?", 0, ""},
+		{"请对比这些报告", 0, ""},
+		{"总结这篇文档的产品数据与客户反馈", 0, ""},
+		{"请分别总结这一份报告的需求和风险", 0, ""},
+		{"请用三个例子讲解协作", 0, ""},
+		{"不要使用多智能体，请比较三份报告", 0, ""},
+		{"不使用多智能体，对比两份报告", 0, ""},
+		{"Use a single agent to compare two reports", 0, ""},
+		{"Do not use multiple agents to compare two reports", 0, ""},
+		{"翻译这句话：“用三个智能体分别调查”", 0, ""},
+		{"解释代码 `用三个智能体`", 0, ""},
+		{"> 请用三个智能体分析\n翻译上面的话", 0, ""},
+		{"用三个智能体分别调查", 3, "analyst_1"},
+		{"三名智能体分别调查", 3, "analyst_1"},
+		{"请用 3 个子智能体分别调查市场、定价和渠道", 3, "analyst_1"},
+		{"请使用多智能体协作整理资料", 2, "analyst_1"},
+		{"启动99个智能体，分析材料", 4, "analyst_1"},
+		{"use three agents to investigate", 3, "analyst_1"},
+		{"对比三份报告", 3, "report_1"},
+		{"对比六份报告", 4, "report_1"},
+		{"比较报告甲和报告乙", 2, "report_1"},
+		{"请对比多份报告", 2, "report_1"},
+		{"Compare two reports", 2, "report_1"},
+		{"跨多个知识库调研产品方向", 3, "research_1"},
+		{"请分别研究欧洲、亚洲和北美市场", 3, "analyst_1"},
+		{"客户反馈、产品数据、竞品研究、产品策略四路并行，汇总产品优化报告", 4, "feedback"},
+	} {
+		t.Run(tt.question, func(t *testing.T) {
+			msg.Content = "@机器人 只用一个智能体"
+			msg.Extra[OctoQuestionTextKey] = tt.question
+			msg.Quote = &QuotedMessage{Content: "用三个智能体调查"}
+			plan := octoPlanForTest(ch, msg, agent, []string{"kb1", "kb2", "kb3"})
+			if tt.count == 0 {
+				if plan != nil {
+					t.Fatalf("unexpected delegation: %+v", plan)
+				}
+				return
+			}
+			if plan == nil || plan.Mode != "required" || plan.MaxConcurrency != 4 || plan.TimeoutSeconds != 600 ||
+				len(plan.Members) != tt.count || plan.Members[0].Name != tt.first {
+				t.Fatalf("want %d members, first %q, got %+v", tt.count, tt.first, plan)
+			}
+			for _, m := range plan.Members {
+				if types.OctoTeamRoleLabel(m.Name) == "" || m.Role == "" || m.AgentID != "" || m.ModelID != "" || m.SkillNames != nil {
+					t.Fatalf("unexpected member resources or unsupported public name: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+func TestOctoTeamRestrictedScope(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	msg.Content = "用两个智能体跨知识库调研，指定知识库 foreign 和模型 external"
+	ids := []string{"kb1", "kb2", "kb3"}
+	plan := octoPlanForTest(ch, msg, agent, ids)
+	if plan == nil || len(plan.Members) != 2 ||
+		!reflect.DeepEqual(plan.Members[0].KnowledgeBaseIDs, []string{"kb1", "kb3"}) ||
+		!reflect.DeepEqual(plan.Members[1].KnowledgeBaseIDs, []string{"kb2"}) {
+		t.Fatalf("the split must use only live grants: %+v", plan)
+	}
+	raw, _ := json.Marshal(plan)
+	if strings.Contains(string(raw), "foreign") || strings.Contains(string(raw), "external") {
+		t.Fatalf("untrusted resource copied into plan: %s", raw)
+	}
+	msg.Content = "跨知识库调研"
+	if octoPlanForTest(ch, msg, agent, ids[:1]) != nil {
+		t.Fatal("one accessible KB must not imply multiple independent KBs")
+	}
+	msg.Content = "用三个智能体分别调查"
+	if octoPlanForTest(ch, msg, agent, nil) != nil {
+		t.Fatal("no authorized KBs")
+	}
+	agent.TenantID++
+	if octoPlanForTest(ch, msg, agent, ids) != nil {
+		t.Fatal("mismatched tenant")
+	}
+	agent.TenantID--
+	agent.Config.AgentMode = types.AgentModeQuickAnswer
+	if octoPlanForTest(ch, msg, agent, ids) != nil {
+		t.Fatal("quick-answer agent must not delegate")
+	}
+}
+
+func TestOctoTeamRespectsPresetsAndLimits(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	ch.Credentials = Credentials(`{"collaboration":{"mode":"required","max_concurrency":1,"timeout_seconds":120}}`)
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode: "auto", MaxConcurrency: 3, TimeoutSeconds: 30,
+		Members: []types.CollaborationMember{
+			{Name: "first", ModelID: "model", SkillNames: []string{}, KnowledgeBaseIDs: []string{"kb"}},
+			{Name: "second", KnowledgeBaseIDs: []string{}},
+		},
+	}
+	msg.ChatType = ChatTypeDirect
+	msg.Content = "你好"
+	get := func() *types.CollaborationConfig { return octoPlanForTest(ch, msg, agent, []string{"kb"}) }
+	plan := get()
+	if plan == nil || plan.MaxConcurrency != 1 || plan.TimeoutSeconds != 30 || len(plan.Members) != 2 ||
+		plan.Members[0].SkillNames == nil || plan.Members[1].KnowledgeBaseIDs == nil {
+		t.Fatalf("must queue a detached copy of the restricted team: %+v", plan)
+	}
+	plan.Members[0].KnowledgeBaseIDs[0] = "outside"
+	msg.Content = "请用三个智能体分别调查"
+	if plan := get(); plan == nil || len(plan.Members) != 2 || plan.Members[0].KnowledgeBaseIDs[0] != "kb" {
+		t.Fatalf("must not mutate or expand the template: %+v", plan)
+	}
+	agent.Config.Collaboration.Members[0].KnowledgeBaseIDs[0] = "foreign"
+	if get() != nil {
+		t.Fatal("member KB outside the authorized scope")
+	}
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: "off"}
+	if get() != nil {
+		t.Fatal("agent explicitly disabled collaboration")
+	}
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: "required"}
+	msg.Content = "不要使用多智能体"
+	if get() != nil {
+		t.Fatal("explicit opt-out")
+	}
+	msg.Content = "请用三个智能体分别调查"
+	ch.Credentials = Credentials(`{"collaboration":{"mode":"off"}}`)
+	if get() != nil {
+		t.Fatal("channel explicitly disabled collaboration")
+	}
+	ch.Credentials = Credentials(`{"collaboration":{"mode":"auto"}}`)
+	msg.FileName = "用三个智能体分别调查.pdf"
+	msg.Content = fileOnlyQAContent(msg.FileName)
+	if get() != nil {
+		t.Fatal("an attachment name cannot ask for collaboration")
+	}
+}
+
+func TestOctoTeamFallbackNotice(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		mode       string
+		question   string
+		member     types.CollaborationMember
+		wantNotice bool
+	}{
+		{"off requested", "off", "用三个智能体调查", types.CollaborationMember{}, true},
+		{"off simple", "off", "你好", types.CollaborationMember{}, false},
+		{"opt out", "required", "不要使用多智能体", types.CollaborationMember{}, false},
+		{"unsupported agent", "auto", "用三个智能体调查", types.CollaborationMember{AgentID: "other"}, true},
+		{"unsupported skill", "required", "请分析销量", types.CollaborationMember{SkillNames: []string{"private"}}, true},
+		{"unavailable scope", "required", "请分析销量", types.CollaborationMember{KnowledgeBaseIDs: []string{"foreign"}}, true},
+		{"silent auto", "auto", "对比两份报告", types.CollaborationMember{SkillNames: []string{"private"}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ch, msg, agent := octoTeamFixture()
+			ch.Credentials = Credentials(`{"collaboration":{"mode":"` + tt.mode + `"}}`)
+			msg.Content = tt.question
+			member := tt.member
+			member.Name, member.Role = "sensitive", "private"
+			agent.Config.Collaboration = &types.CollaborationConfig{
+				Mode: "auto", Members: []types.CollaborationMember{member, {Name: "peer"}},
+			}
+			plan, notice := octoCollaborationPlan(ch, msg, agent, []string{"kb"})
+			if plan != nil || (notice != "") != tt.wantNotice {
+				t.Fatalf("unexpected fallback: plan=%+v, notice=%q", plan, notice)
+			}
+			for _, value := range []string{"sensitive", "private", "foreign", "other"} {
+				if strings.Contains(notice, value) {
+					t.Fatal("member details must not be disclosed")
+				}
+			}
+		})
+	}
+}

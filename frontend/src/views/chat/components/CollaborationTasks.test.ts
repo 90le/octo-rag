@@ -9,6 +9,7 @@ import { createSSRApp, h, type Component } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createI18n } from 'vue-i18n'
 import zh from '../../../i18n/locales/zh-CN'
+import embedZh from '../../../i18n/locales/embed/zh-CN'
 let server: ViteDevServer
 let Card: Component
 before(async () => {
@@ -23,9 +24,9 @@ before(async () => {
   assert.deepEqual(compiled.errors, [])
 })
 after(async () => { await server?.close() })
-async function render(props: Record<string, unknown>) {
+async function render(props: Record<string, unknown>, messages: typeof zh | typeof embedZh = zh) {
   const app = createSSRApp({ render: () => h(Card, { toolLabel: () => '搜索网页', ...props }) })
-  app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zh } }))
+  app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
   return renderToString(app)
 }
 test('child rows expose a readable task name and current tool without a top summary', async () => {
@@ -35,6 +36,21 @@ test('child rows expose a readable task name and current tool without a top summ
   assert.match(html, /正在使用工具 · 搜索网页/)
   assert.doesNotMatch(html, /collaboration-summary|private-id|<details/)
 })
+test('controlled children show localized states without old tool progress or internal identifiers', async () => {
+  for (const [status, text] of [['paused', '已暂停'], ['timed_out', '已超时'], ['taken_over', '已接管']]) {
+    const html = await render({ task: { id: 'sensitive-id', displayName: '核查', sessionId: 's', status,
+      progress: { tool_name: 'web_search' } } })
+    assert.ok(html.includes(text))
+    assert.doesNotMatch(html, /sensitive-id|搜索网页|is-running|teamActivity\./)
+  }
+})
+
+test('slim visitor history never renders missing private team keys', async () => {
+  const html = await render({ disabled: true, task: { displayName: '核查', status: 'paused' } }, embedZh)
+  assert.match(html, /状态未知/)
+  assert.doesNotMatch(html, /teamActivity\./)
+})
+
 test('completed child rows hide obsolete running tool progress', async () => {
   const html = await render({ task: { id: 'a', displayName: '检索', sessionId: 's', status: 'succeeded', progress: { tool_name: 'web_search' } } })
   assert.match(html, /已完成/)

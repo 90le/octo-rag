@@ -4,6 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
+import { matchesTeamSend, teamSessionAllowed } from '../../utils/agentTeam'
 
 // Exercise the page's actual load and route handlers with deferred transports.
 const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
@@ -90,6 +91,15 @@ function fixture(
     startBackgroundWork() {},
     props: { embeddedMode: options.embedded ?? false },
     firstQuery: ref(''),
+    firstTeam: ref(null),
+    chatAuth: { user: { id: 'owner' }, effectiveTenantId: 7 },
+    matchesTeamSend, teamSessionAllowed, webSandboxAllowed: ref(true),
+    usemenuStore: { changeFirstQuery: () => {
+      context.firstQuery.value = ''
+      context.firstTeam.value = null
+    } },
+    t: (key: string) => key,
+    MessagePlugin: { warning: (key: string) => errors.push(key) },
     messagesList: rows,
     steerQueue: ref([]),
     getSession:
@@ -703,4 +713,43 @@ test('a pending queue restore cannot revive cleared or closed messages', async (
     assert.deepEqual(f.context.steerQueue.value, [], action)
     assert.deepEqual(f.streams, [], action)
   }
+})
+
+test('a pending team draft cannot be hydrated into another chat', async () => {
+  const f = fixture()
+  f.context.firstQuery.value = 'new chat'
+  f.context.firstTeam.value = { sessionId: 'B' }
+  await f.page.loadSessionAndHydrate('A')
+  assert.deepEqual(f.hydrated, [['A', false]])
+  assert.equal(f.context.firstQuery.value, '')
+  assert.equal(f.context.firstTeam.value, null)
+})
+
+test('a workspace switch during image preparation cancels the team turn before upload', async () => {
+  const held = deferred<string>()
+  const f = fixture({ readImage: () => held.promise })
+  await f.page.loadSessionAndHydrate('A')
+  Object.assign(f.context.useSettingsStoreInstance, { selectedAgentId: 'lead', isAgentStreamMode: true })
+  const team = { scope: '7:owner', agentId: 'lead', sessionId: 'A', config: { mode: 'required' } }
+  const pending = f.page.sendMsg('research', '', [], [{}], [], { team })
+  f.context.chatAuth.effectiveTenantId = 8
+  held.resolve('image')
+  await pending
+  assert.deepEqual(f.uploads, [])
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.errors, ['agentTeam.changed'])
+  assert.equal(f.context.isReplying.value, false)
+})
+
+test('a team override cannot be posted after historical channel evidence disables Web access', async () => {
+  const f = fixture()
+  await f.page.loadSessionAndHydrate('A')
+  Object.assign(f.context.useSettingsStoreInstance, { selectedAgentId: 'lead', isAgentStreamMode: true })
+  f.context.webSandboxAllowed.value = false
+  const team = { scope: '7:owner', agentId: 'lead', sessionId: 'A', config: { mode: 'required' } }
+  await f.page.sendMsg('team', '', [], [], [], { team })
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.errors, ['agentTeam.changed'])
+  await f.page.sendMsg('ordinary')
+  assert.deepEqual(f.sent, ['ordinary'])
 })

@@ -24,6 +24,9 @@ func (b *Binding) SaveWait(ctx context.Context, snapshot []byte, until time.Time
 		if g.Status != "active" {
 			return ErrClosed
 		}
+		if g.LocalOwner != "" {
+			return nil
+		}
 		g.ParentWait = &ParentWait{Snapshot: snapshot, After: b.Seen, Until: until}
 		return nil
 	})
@@ -53,7 +56,7 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 	inputMessage := ""
 	if r.ParentInput != nil {
 		g, err := r.Store.Read(ctx, scope)
-		if err != nil {
+		if err != nil || g.LocalOwner != "" {
 			return
 		}
 		if g.Status == "active" && g.ParentWait != nil && (g.ParentOwner == "" || time.Now().After(g.ParentLease)) {
@@ -71,6 +74,9 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 		wait = nil
 		closing = false
 		now := time.Now()
+		if g.LocalOwner != "" {
+			return nil
+		}
 		if (g.Status != "active" && !g.ParentClosePending) || (g.ParentOwner != "" && now.Before(g.ParentLease)) {
 			return nil
 		}
@@ -151,21 +157,17 @@ func (r *Runtime) SetRunMessages(ctx context.Context, w Work, userID, messageID 
 
 // AwaitPrompt registers a prompt under the current child execution lease.
 func (r *Runtime) AwaitPrompt(ctx context.Context, w Work, prompt PromptState) error {
-	return r.changeWork(ctx, w, func(_ *Group, v *Run) error { v.PromptID, v.Prompt = prompt.ID, &prompt; return nil })
+	return r.changeWork(ctx, w, func(g *Group, v *Run) error {
+		if g.LocalOwner != "" {
+			return ErrScope
+		}
+		v.PromptID, v.Prompt, v.ToolStarted = prompt.ID, &prompt, true
+		return nil
+	})
 }
 
 func (r *Runtime) changeWork(ctx context.Context, w Work, fn func(*Group, *Run) error) error {
-	return r.Store.Change(ctx, w.Scope, func(g *Group) error {
-		m, err := member(g, w.Member.ID)
-		if err != nil {
-			return err
-		}
-		v := current(m)
-		if g.Status != "active" || v.ID != w.Run.ID || v.State != "running" || v.Owner != w.Run.Owner ||
-			v.CancelRequested ||
-			!time.Now().Before(v.Lease) {
-			return ErrConflict
-		}
+	return r.changeRunnable(ctx, w, func(g *Group, _ *Member, v *Run) error {
 		return fn(g, v)
 	})
 }
@@ -174,6 +176,9 @@ func (r *Runtime) changeWork(ctx context.Context, w Work, fn func(*Group, *Run) 
 // An executing/done prompt can never be replayed, even after a process dies.
 func (r *Runtime) ReconcilePrompt(ctx context.Context, w Work, prompt PromptState) error {
 	return r.Store.Change(ctx, w.Scope, func(g *Group) error {
+		if g.LocalOwner != "" {
+			return ErrScope
+		}
 		m, err := member(g, w.Member.ID)
 		if err != nil {
 			return err
@@ -189,6 +194,10 @@ func (r *Runtime) ReconcilePrompt(ctx context.Context, w Work, prompt PromptStat
 			v.State = "cancelled"
 			publish(g, m, v)
 			settle(g)
+			return nil
+		}
+		if v.expired(time.Now()) {
+			timeoutRun(g, m, v)
 			return nil
 		}
 		v.Prompt = &prompt
@@ -293,7 +302,13 @@ func (r *Runtime) RecordProgress(ctx context.Context, w Work, p Progress) error 
 	p.ToolName = truncate(p.ToolName, 128)
 	p.ToolCallID = truncate(p.ToolCallID, 128)
 	p.UpdatedAt = time.Now()
-	return r.changeWork(ctx, w, func(_ *Group, v *Run) error { v.Progress = &p; return nil })
+	return r.changeWork(ctx, w, func(_ *Group, v *Run) error {
+		v.Progress = &p
+		if p.ToolName != "" || p.Phase == "tool_running" {
+			v.ToolStarted = true
+		}
+		return nil
+	})
 }
 
 // CheckParentFinalization authorizes only the claimed terminal delivery. It is

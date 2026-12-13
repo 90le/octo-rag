@@ -92,6 +92,8 @@ type CreateKnowledgeQARequest struct {
 	// confirm or auto_write. The workspace ceiling caps it; other agents
 	// ignore it.
 	AssistantAccess types.AssistantAccessLevel `json:"assistant_access,omitempty"`
+	// Collaboration applies only to this turn of a local Web agent conversation.
+	Collaboration *types.CollaborationConfig `json:"collaboration,omitempty"`
 
 	// ReasoningEffort overrides thinking for this request; empty inherits the agent configuration.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`

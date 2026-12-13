@@ -182,6 +182,8 @@ type AgentConfig struct {
 	// AssistantAccess is how far an OperationsAgentID run may act without
 	// asking, already capped by the workspace. Runtime only.
 	AssistantAccess AssistantAccessLevel `json:"-"`
+	// Collaboration is the effective parent policy, never inherited by a delegated worker.
+	Collaboration *CollaborationConfig `json:"-"`
 	// AssistantName is what the workspace calls the assistant; empty keeps
 	// the system prompt's. Runtime only.
 	AssistantName string `json:"-"`

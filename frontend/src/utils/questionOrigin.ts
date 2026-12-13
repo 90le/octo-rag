@@ -1,4 +1,5 @@
 import type { SuggestedQuestion } from '@/api/agent/index'
+import type { TeamSend } from './agentTeam'
 
 // The knowledge source a suggested question was generated from. Sent with the
 // picked question so the agent searches that source before answering; the
@@ -14,6 +15,7 @@ export interface QuestionOrigin {
 // the first one goes out, cannot attach them to the wrong question.
 export interface SendMessageOptions {
   questionOrigin?: QuestionOrigin
+  team?: TeamSend
 }
 
 // Agent-authored starters have no knowledge source and yield undefined.

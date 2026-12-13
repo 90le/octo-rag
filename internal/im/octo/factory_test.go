@@ -91,6 +91,36 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 	if got.AllowGeneratedFiles {
 		t.Fatal("generated files must default off")
 	}
+	t.Run("group and DM read live team settings without a new session", func(t *testing.T) {
+		if got.TeamPolicy == nil || *got.TeamPolicy != im.DefaultOctoTeamPolicy() {
+			t.Fatal("missing team settings must use Octo defaults")
+		}
+		write := func(credentials string) {
+			t.Helper()
+			if err := db.Exec("UPDATE im_channels SET credentials=? WHERE id='channel'", credentials).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer write(`{"account_id":"account","bot_uid":"bot","allowed_dm_uids":["owner"]}`)
+		write(`{"account_id":"account","bot_uid":"bot","allowed_dm_uids":["owner"],
+			"collaboration":{"mode":"off","show_names":false,"show_tools":false,"progress_card":false}}`)
+		direct := &im.IncomingMessage{Platform: Platform, UserID: "owner", ChatType: im.ChatTypeDirect}
+		for _, input := range []*im.IncomingMessage{msg, direct} {
+			fresh, err := a.AuthorizeExecution(context.Background(), nil, input)
+			if err != nil || fresh == nil || fresh.TeamPolicy == nil || fresh.TeamPolicy.Mode != "off" ||
+				fresh.TeamPolicy.ShowNames || fresh.TeamPolicy.ShowTools || fresh.TeamPolicy.ProgressCard {
+				t.Fatalf("stale team preferences on %s: %+v %v", input.ChatType, fresh, err)
+			}
+			if input == msg && im.ExecutionScopeFingerprint(fresh) != im.ExecutionScopeFingerprint(got) {
+				t.Fatal("team preferences unexpectedly changed group authorization")
+			}
+		}
+		write(`{"account_id":"account","bot_uid":"bot","collaboration":{"mode":"unknown"}}`)
+		fresh, err := a.AuthorizeExecution(context.Background(), nil, msg)
+		if err != nil || fresh == nil || fresh.TeamPolicy == nil || fresh.TeamPolicy.Mode != "off" || fresh.TeamPolicy.AllowAdminStop {
+			t.Fatal("invalid team settings must disable only collaboration")
+		}
+	})
 	t.Run("creator-only DM uses verified identity and never changes group authorization", func(t *testing.T) {
 		ctx := context.Background()
 		identity := `{"bot_uid":"bot","owner_uid":"owner"}`

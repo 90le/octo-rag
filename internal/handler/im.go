@@ -159,6 +159,10 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 	if im.IsEmptyOrNullCredentials(channel.Credentials) {
 		channel.Credentials = im.Credentials("{}")
 	}
+	if err := im.PrepareOctoTeamSave(nil, channel); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	if err := h.imService.PrepareOctoPrivateSave(c.Request.Context(), nil, channel, req.PrivatePreview); err != nil {
 		writeOctoPrivateError(c, err)
 		return
@@ -311,8 +315,8 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 			return
 		}
 		if channel.Platform == "octo" {
-			// Octo's editor sends the whole configuration: a key it leaves out
-			// is one the administrator removed.
+			// Octo replaces the configuration except for collaboration settings
+			// omitted by an older editor. Private policy changes still need a preview.
 			channel.Credentials = im.Credentials(req.Credentials)
 		} else {
 			// The other platforms' editor starts empty because stored secrets
@@ -340,6 +344,10 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	if err := im.PrepareOctoTeamSave(&before, channel); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	if err := h.imService.PrepareOctoPrivateSave(ctx, &before, channel, req.PrivatePreview); err != nil {
 		writeOctoPrivateError(c, err)
 		return

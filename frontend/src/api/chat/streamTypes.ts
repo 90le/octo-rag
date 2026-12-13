@@ -179,6 +179,17 @@ export interface CollaborationProgress {
   updated_at?: string
 }
 
+export type CollaborationAction = 'pause' | 'resume' | 'retry' | 'takeover'
+
+/** Returned by an authorized status request only, never stored in the transcript. */
+export interface CollaborationUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: number
+  currency?: string
+}
+
 export interface CollaborationTaskStatus {
   id: string
   name: string
@@ -189,12 +200,18 @@ export interface CollaborationTaskStatus {
   status: string
   progress?: CollaborationProgress | null
   prompt_id?: string
+  role?: string
+  model_id?: string
+  control_version?: number
+  actions?: string[]
+  usage?: CollaborationUsage
   latest_message?: string
 }
 
 export interface CollaborationStatus {
   group_id: string
   revision: number
+  status?: 'active' | 'cancelling' | 'cancelled' | 'completed'
   tasks: CollaborationTaskStatus[]
 }
 

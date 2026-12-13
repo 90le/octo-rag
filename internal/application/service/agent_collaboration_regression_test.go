@@ -204,6 +204,7 @@ func TestChildPanicMustFinalizeTranscript(t *testing.T) {
 	}})
 	result, err := s.run(ctx, work)
 	require.ErrorContains(t, err, "executor failure")
+	require.True(t, result.Uncertain)
 	require.Contains(t, result.Answer, "executor failure")
 	t.Logf("persisted_messages=%d stream_finalized=%v live=%q", len(messages.saved), finalized, streams.live)
 	require.Len(t, messages.saved, 1, "panic must persist terminal transcript before runtime marks run failed")
@@ -333,5 +334,6 @@ func TestChildPanicAfterDeliveredFollowupPersistsFailureWithoutReplay(t *testing
 	require.NoError(t, err)
 	require.Len(t, g.Members[0].Runs, 1)
 	require.Positive(t, g.Members[0].Runs[0].Result.ConsumedSequence)
+	require.NotContains(t, g.StatusView().Tasks[0].Actions, "retry", "a panic cannot be safely replayed")
 	require.Equal(t, int32(1), effects.Load())
 }

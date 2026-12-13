@@ -21,6 +21,7 @@ export type {
   ChatHistoryMessage,
 } from './streamTypes';
 import type { ChatStreamChunk } from './streamTypes';
+import type { CollaborationConfig } from './collaboration';
 import {
   sanitizeStreamRequestBody,
   type StreamRequestMeta,
@@ -92,6 +93,7 @@ export interface StreamStartParams {
   attachment_ids?: string[]
   suggestion_attribution?: { suggestion_set_id: string; question_id: string }
   question_origin?: { knowledge_base_id: string; knowledge_id?: string }
+  collaboration?: CollaborationConfig
   page_context?: PageContextPayload
   assistant_access?: AssistantAccessLevel
   method: 'GET' | 'POST' | string
@@ -123,6 +125,7 @@ interface StreamPostBody extends Record<string, unknown> {
   attachment_ids?: string[]
   suggestion_attribution?: { suggestion_set_id: string; question_id: string }
   question_origin?: { knowledge_base_id: string; knowledge_id?: string }
+  collaboration?: CollaborationConfig
   page_context?: PageContextPayload
   assistant_access?: AssistantAccessLevel
 }
@@ -216,6 +219,11 @@ export function useStream() {
       }
       if (params.agent_source_tenant_id) {
         postBody.agent_source_tenant_id = Number(params.agent_source_tenant_id);
+      }
+      if (params.collaboration && params.method === 'POST' && params.url === '/api/v1/agent-chat'
+        && params.agent_enabled && params.agent_id && !params.agent_source_tenant_id && !embedToken
+        && !params.page_context && !params.assistant_access) {
+        postBody.collaboration = params.collaboration;
       }
       // Include web_search_enabled if provided
       if (params.web_search_enabled !== undefined) {

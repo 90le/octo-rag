@@ -1,5 +1,6 @@
 import { get, post, put, del } from "../../utils/request";
 import type { AssistantAccessLevel } from "../assistant";
+import type { CollaborationConfig } from "../chat/collaboration";
 
 // 智能体配置
 // 智能推理下的智能体类型预设 ID
@@ -34,6 +35,7 @@ export interface QuestionSuggestionConfig {
 }
 
 export interface CustomAgentConfig {
+  collaboration?: CollaborationConfig;
   // ===== 基础设置 =====
   agent_mode?: 'quick-answer' | 'smart-reasoning';  // 运行模式：quick-answer=RAG模式, smart-reasoning=ReAct Agent模式
   // 智能推理模式下的类型预设，用于一键应用"系统提示词 + 工具 + KB 兼容性"组合

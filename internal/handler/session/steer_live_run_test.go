@@ -262,9 +262,10 @@ func TestSteerFollowUpHandoffKeepsSessionLiveAcrossPreviousClear(t *testing.T) {
 		streamManager:  mgr,
 	}
 	prev := &qaRequestContext{
-		sessionID: "sess-1",
-		session:   &types.Session{ID: "sess-1"},
-		resume:    &types.AgentResume{Snapshot: []byte(`{"version":1}`)},
+		sessionID:     "sess-1",
+		session:       &types.Session{ID: "sess-1"},
+		resume:        &types.AgentResume{Snapshot: []byte(`{"version":1}`)},
+		collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeRequired},
 	}
 	streamCtx := &sseStreamContext{assistantMessage: &types.Message{ID: "assist-A"}}
 
@@ -272,6 +273,7 @@ func TestSteerFollowUpHandoffKeepsSessionLiveAcrossPreviousClear(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, followUp)
 	require.Nil(t, followUp.buildQARequest().Resume)
+	require.Nil(t, followUp.buildQARequest().Collaboration)
 	assert.Equal(t, "do this next", followUp.query)
 	assert.Equal(t, "do this next", msgs.byID[followUp.userMessageID].Content)
 	require.NotEmpty(t, followUp.assistantMessage.ID)

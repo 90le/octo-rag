@@ -251,6 +251,7 @@ func (h *Handler) buildResumeRequest(
 		questionOrigin:      req.QuestionOrigin,
 		pageContext:         req.PageContext,
 		assistantAccess:     req.AssistantAccess,
+		collaboration:       req.Collaboration.Clone(),
 		skipSSE:             true,
 		resume:              &types.AgentResume{Snapshot: state.Snapshot, Prompt: prompt},
 	}, state, nil

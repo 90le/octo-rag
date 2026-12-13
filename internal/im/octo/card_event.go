@@ -101,6 +101,7 @@ func parseCardAction(raw []byte) (cardAction, error) {
 		ActionID    string                     `json:"action_id"`
 		OperatorUID string                     `json:"operator_uid"`
 		Inputs      map[string]json.RawMessage `json:"inputs"`
+		Data        json.RawMessage            `json:"data"`
 	}
 	if json.Unmarshal(envelope.Data, &data) != nil || !wire.DecimalID(data.MessageID) ||
 		!validCardIdentifier(data.OperatorUID, 128) || !validCardField(data.ActionID) ||
@@ -109,6 +110,17 @@ func parseCardAction(raw []byte) (cardAction, error) {
 	}
 	if _, err := wire.ParseScope(data.ChannelID, byte(data.ChannelType)); err != nil {
 		return out, errors.New("invalid card action scope")
+	}
+	if data.ActionID == "reasoning_stop" {
+		var control struct {
+			Action string `json:"action"`
+			Owner  string `json:"owner"`
+			Type   string `json:"action_type"`
+		}
+		if len(data.Inputs) != 0 || json.Unmarshal(data.Data, &control) != nil ||
+			control.Action != data.ActionID || control.Owner != "ai" || control.Type != "reasoning.control" {
+			return out, errors.New("invalid reasoning control")
+		}
 	}
 	if len(data.Inputs) > 32 {
 		return out, errors.New("too many card inputs")

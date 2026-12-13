@@ -56,6 +56,46 @@ const task = (status = 'running', run_id = 'child-run-1') => ({
   progress: { phase: 'tool', tool_name: 'search', iteration: 1 }, prompt_id: '',
 })
 
+test('control versions and group phase survive SSE without persisting administrator accounting', async () => {
+  const { handler, messagesList, isReplying } = setup()
+  isReplying.value = true
+  const usage = { prompt_tokens: 13, completion_tokens: 7, total_tokens: 20 }
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'a1' })
+  const send = (revision: number, status: string, run = 'child-run-1', group: 'active' | 'completed' = 'active') =>
+    handler.processStreamChunk({ response_type: 'collaboration_status', id: 'r1',
+      data: { group_id: 'g1', revision, status: group, tasks: [{ ...task(status, run), usage,
+        control_version: revision - 1, actions: status === 'paused' ? ['resume'] : [] }] } })
+  send(1, 'paused')
+  const current = () => messagesList[0].collaborationStatus
+  assert.equal(current().status, 'active')
+  assert.equal(current().tasks[0].control_version, 0)
+  assert.equal(current().tasks[0].actions[0], 'resume')
+  assert.equal('usage' in current().tasks[0], false)
+  const scopeChanges: string[] = []
+  const stop = vue.watch(() => current()?.group_id, id => scopeChanges.push(id), { flush: 'sync' })
+  send(3, 'running')
+  send(2, 'paused')
+  assert.equal(current().tasks[0].status, 'running')
+  send(4, 'timed_out')
+  send(5, 'running')
+  assert.equal(current().tasks[0].status, 'timed_out')
+  send(6, 'queued', 'child-run-2')
+  send(7, 'taken_over', 'child-run-2')
+  send(8, 'running', 'child-run-2')
+  assert.equal(current().tasks[0].status, 'taken_over')
+  send(9, 'taken_over', 'child-run-2', 'completed')
+  assert.equal(current().status, 'completed')
+  stop()
+  assert.deepEqual(scopeChanges, [], 'SSE revision changes preserve the active panel and its draft')
+
+  const restored = setup()
+  await restored.handler.handleMsgList([{ id: 'old', role: 'assistant', is_completed: true, content: 'finished',
+    collaboration_status: { group_id: 'g1', status: 'completed', revision: 9, tasks: [{ ...task(), usage }] } }])
+  assert.equal(restored.messagesList[0].collaborationStatus.status, 'completed')
+  assert.equal(restored.messagesList[0].collaboration_status, undefined)
+  assert.equal('usage' in restored.messagesList[0].collaborationStatus.tasks[0], false)
+})
+
 test('collaboration snapshots reject duplicate/late revisions without reviving terminal runs', () => {
   const { handler, messagesList, isReplying } = setup()
   isReplying.value = true

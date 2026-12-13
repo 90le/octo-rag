@@ -10,7 +10,7 @@
     <div class="child-agent-tabs-scroll">
     <div v-for="(tab, index) in tabs" :key="tab.id" class="child-agent-tab-entry" :class="{ 'is-active': activeId === tab.id }">
       <button type="button" role="tab" class="child-agent-tab" :aria-selected="activeId === tab.id"
-        :tabindex="activeId === tab.id ? 0 : -1" :title="`${tab.task.displayName} · ${t(`agentStream.collaboration.status.${tab.task.status}`)}`"
+        :tabindex="activeId === tab.id ? 0 : -1" :title="`${tab.task.displayName} · ${t(collaborationStatusKey(tab.task.status))}`"
         @click="$emit('select', tab.id)" @keydown="navigate($event, index + 1)">
         <span class="child-agent-tab-dot" :class="tab.task.status" aria-hidden="true" />
         <span class="child-agent-tab-name" :class="{ 'is-running': tab.task.status === 'running' }">{{ tab.task.displayName || t('agentStream.collaboration.unnamed') }}</span>
@@ -25,7 +25,7 @@
 import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CloseIcon } from 'tdesign-icons-vue-next'
-import type { CollaborationTaskView } from '@/utils/collaborationDisplay'
+import { collaborationStatusKey, type CollaborationTaskView } from '@/utils/collaborationDisplay'
 const props = defineProps<{ tabs: Array<{ id: string; task: CollaborationTaskView }>; activeId: string; attention?: boolean; headerMode?: boolean }>()
 const emit = defineEmits<{ select: [id: string]; close: [id: string] }>()
 const { t } = useI18n()
@@ -73,7 +73,7 @@ watch(() => props.activeId, () => nextTick(() => {
 .child-agent-tab-close { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 5px; padding: 0; border: 0; border-radius: var(--app-radius-xs); background: transparent; color: var(--td-text-color-placeholder); cursor: pointer; font-size: var(--app-text-sm); }
 .child-agent-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--td-text-color-placeholder); flex-shrink: 0; }
 .child-agent-tab-dot.running { background: var(--td-brand-color); animation: child-tab-pulse 1.6s ease-out infinite; }
-.child-agent-tab-dot.succeeded { background: var(--td-success-color); }
+.child-agent-tab-dot.succeeded, .child-agent-tab-dot.taken_over { background: var(--td-success-color); }
 .child-agent-tab-name.is-running {
   background: linear-gradient(90deg, currentColor 30%, var(--td-text-color-placeholder) 50%, currentColor 70%) 0 0 / 300% 100%;
   -webkit-background-clip: text;
@@ -95,6 +95,6 @@ watch(() => props.activeId, () => nextTick(() => {
   .child-agent-tab-dot.running, .child-agent-tab-name.is-running { animation: none; }
   .child-agent-tab-name.is-running { background: none; -webkit-text-fill-color: currentColor; }
 }
-.child-agent-tab-dot.waiting, .child-agent-tab-dot.needs_attention { background: var(--td-warning-color); }
-.child-agent-tab-dot.failed { background: var(--td-error-color); }
+.child-agent-tab-dot.waiting, .child-agent-tab-dot.paused, .child-agent-tab-dot.needs_attention { background: var(--td-warning-color); }
+.child-agent-tab-dot.failed, .child-agent-tab-dot.timed_out { background: var(--td-error-color); }
 </style>

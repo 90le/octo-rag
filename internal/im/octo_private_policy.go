@@ -408,7 +408,7 @@ func equalChannelRuntimeCredentials(platform string, left, right []byte) bool {
 	for _, key := range []string{
 		"allowed_bot_uids", "management_bot_uids", "allow_file_delivery",
 		"allow_generated_files", "allow_sandbox_shell", "allow_sandbox_skills",
-		"auto_recover_on_kick", "kick_recover_interval_sec",
+		"auto_recover_on_kick", "kick_recover_interval_sec", "collaboration",
 	} {
 		delete(a, key)
 		delete(b, key)

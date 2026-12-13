@@ -63,19 +63,22 @@ func (a *Adapter) runConfirmationEvents(
 func (a *Adapter) pollConfirmationEvents(
 	ctx context.Context, handler func(context.Context, *im.IncomingMessage) error,
 ) {
-	if a.db == nil || a.business == nil || ctx.Err() != nil {
+	hasStops := a.hasActiveProgressStops()
+	if a.db == nil || (a.business == nil && !hasStops) || ctx.Err() != nil {
 		return
 	}
 	// Recover durable work independently of polling or pending proposal state.
 	a.processWaitingCardEvents(ctx, handler)
-	var count int64
-	if a.db.WithContext(ctx).Table("octo_card_bindings AS c").
-		Joins("JOIN octo_knowledge_proposals AS p ON p.id = c.proposal_id "+
-			"AND p.tenant_id = c.tenant_id AND p.channel_id = c.channel_id").
-		Where("c.tenant_id = ? AND c.channel_id = ? AND c.state = ? AND p.status = ? AND p.expires_at > ?",
-			a.tenantID, a.channelID, "sent", "pending", time.Now()).
-		Count(&count).Error != nil || count == 0 {
-		return
+	if !hasStops {
+		var count int64
+		if a.db.WithContext(ctx).Table("octo_card_bindings AS c").
+			Joins("JOIN octo_knowledge_proposals AS p ON p.id = c.proposal_id "+
+				"AND p.tenant_id = c.tenant_id AND p.channel_id = c.channel_id").
+			Where("c.tenant_id = ? AND c.channel_id = ? AND c.state = ? AND p.status = ? AND p.expires_at > ?",
+				a.tenantID, a.channelID, "sent", "pending", time.Now()).
+			Count(&count).Error != nil || count == 0 {
+			return
+		}
 	}
 	var cursor cardEventCursor
 	err := a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ?", a.tenantID, a.channelID).
@@ -117,8 +120,11 @@ func (a *Adapter) pollConfirmationEvents(
 	sort.Slice(events, func(i, j int) bool { return events[i].id < events[j].id })
 	for _, event := range events {
 		action, err := parseCardAction(event.raw)
-		if err == nil && len(action.Inputs) == 0 &&
-			(action.ActionID == "knowledge_confirm" || action.ActionID == "knowledge_cancel") {
+		if err != nil || len(action.Inputs) != 0 {
+			continue
+		}
+		if (a.business != nil && (action.ActionID == "knowledge_confirm" || action.ActionID == "knowledge_cancel")) ||
+			(action.ActionID == "reasoning_stop" && a.progressStopOwner(action.MessageID) != nil) {
 			if a.recordCardEvent(callCtx, action) != nil {
 				return
 			}
@@ -160,7 +166,16 @@ func (a *Adapter) processWaitingCardEvents(
 		if ctx.Err() != nil {
 			return
 		}
-		recognized, err := a.acceptConfirmationEvent(ctx, event, handler)
+		var recognized bool
+		var err error
+		switch {
+		case event.ActionID == "reasoning_stop":
+			recognized, err = a.acceptProgressStop(ctx, event, handler)
+		case a.business != nil:
+			recognized, err = a.acceptConfirmationEvent(ctx, event, handler)
+		default:
+			continue
+		}
 		if err != nil {
 			// Retry this event later without letting it starve newer clicks.
 			_ = a.setCardEventState(ctx, event.EventKey, "waiting")

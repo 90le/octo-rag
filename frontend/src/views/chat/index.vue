@@ -195,6 +195,7 @@
                         @stop-confirmed="handleStopConfirmed"
                         @stop-failed="handleStopFailed" :isReplying="isReplying" :composer-locked="composerLocked" :sessionId="session_id"
                         :assistantMessageId="currentAssistantMessageId" :embeddedMode="embeddedMode" :web-sandbox-allowed="webSandboxAllowed"
+                        :team-disabled="!webSandboxAllowed || !teamSessionAllowed(currentSession)"
                         :model-id="modelId" :default-model-id="defaultModelId"
                         @update:model-id="(id) => emit('update:modelId', id)"
                         :queuedSteers="steerQueue.filter(item => item.delivery === 'after')" :canSteer="isAgentStreamSession()">
@@ -238,10 +239,10 @@
 <script setup lang="ts">
 import ChildAgentTabBar from './components/ChildAgentTabBar.vue';
 import ChildAgentStream from './components/ChildAgentStream.vue';
-import { createChildAgentTabs, childAgentTabsKey, childAgentTaskLookupKey, findChildAgentTask } from '@/composables/useChildAgentTabs';
+import { createChildAgentTabs, childAgentTabsKey, childAgentTaskLookupKey, childAgentViewsKey, findChildAgentTask } from '@/composables/useChildAgentTabs';
 import { makeSteerClientId } from '@/utils/steerId';
 import { storeToRefs } from 'pinia';
-import { inject, ref, onMounted, onBeforeMount, onUnmounted, nextTick, watch, reactive, computed, provide } from 'vue';
+import { defineAsyncComponent, inject, ref, onMounted, onBeforeMount, onUnmounted, nextTick, watch, reactive, computed, provide } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import InputField from '../../components/Input-field.vue';
 import HostApprovalCard from './components/HostApprovalCard.vue';
@@ -284,6 +285,8 @@ import { persistedAssistantId, previewSteerMessage, discardSteerPreview, reconci
 import { resumeSuspendedRunKey } from '@/utils/suspendedRun';
 import { useMenuStore } from '@/stores/menu';
 import { useSettingsStore, type SessionLastRequestStatePayload } from '@/stores/settings';
+import { useAuthStore } from '@/stores/auth';
+import { matchesTeamSend, teamSessionAllowed } from '@/utils/agentTeam';
 import { useBrowserConnectionStore } from '@/stores/browserConnection';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { useI18n } from 'vue-i18n';
@@ -422,6 +425,7 @@ const emit = defineEmits<{
 
 const usemenuStore = useMenuStore();
 const useSettingsStoreInstance = useSettingsStore();
+const chatAuth = useAuthStore();
 
 // Whether the active chat session is using the Agent pipeline (not quick-answer).
 const isAgentStreamSession = () => {
@@ -434,7 +438,7 @@ const isAgentStreamSession = () => {
 const uiStore = useUIStore();
 const { navigateToKnowledgeBaseList } = useKnowledgeBaseCreationNavigation();
 const { t } = useI18n();
-const { firstQuery, firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin } = storeToRefs(usemenuStore);
+const { firstQuery, firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin, firstTeam } = storeToRefs(usemenuStore);
 // Capture before the initial send consumes firstQuery; the child focuses after mounting.
 const focusComposerOnMount = Boolean(props.embeddedMode ? props.initialQuery : firstQuery.value);
 const { onChunk, error, isStreaming, startStream, stopStream, lastStreamRequest } = useStream();
@@ -467,7 +471,13 @@ const route = useRoute();
 const router = useRouter();
 const session_id = ref<string>(props.session_id || normalizeRouteParam(route.params.chatid));
 const currentSession = ref<SessionDetail | null>(null);
-watch(session_id, () => childTabs.reset(), { flush: 'sync' });
+watch([session_id, () => chatAuth.user?.id, () => chatAuth.effectiveTenantId, () => chatAuth.currentTenantRole], () => {
+    childTabs.reset();
+    if (!props.embeddedMode && firstTeam.value
+        && !matchesTeamSend(firstTeam.value, chatAuth, useSettingsStoreInstance.selectedAgentId || '', session_id.value)) {
+        usemenuStore.changeFirstQuery('');
+    }
+}, { flush: 'sync' });
 // Pending and failed sessions are locked until their access mode is known.
 const chatMode = ref(props.embeddedMode || !session_id.value ? 'web' : 'loading');
 let initialSessionLoad: Promise<void> | undefined;
@@ -577,6 +587,7 @@ const loadSessionAndHydrate = async (sid: string) => {
         chatMode.value = 'web';
         return;
     }
+    if (firstQuery.value && firstTeam.value && firstTeam.value.sessionId !== sid) usemenuStore.changeFirstQuery('');
     const preserveDraft = Boolean(firstQuery.value);
     const version = ++sessionLoadVersion;
     chatMode.value = 'loading';
@@ -615,6 +626,12 @@ const channelBeforeId = ref('');
 const limit = ref(20);
 const messagesList = reactive<ChatMessage[]>([]);
 provide(childAgentTaskLookupKey, task => findChildAgentTask(messagesList, task));
+provide(childAgentViewsKey, {
+    activity: defineAsyncComponent(() => import('./components/TeamActivity.vue')),
+    stream: ChildAgentStream,
+    allowed: webSandboxAllowed,
+});
+watch(webSandboxAllowed, allowed => { if (!allowed) childTabs.reset(); }, { flush: 'sync' });
 const promptDock = providePromptDock(messagesList);
 watch(promptDock.focusRequest, () => childTabs.select(''), { flush: 'sync' });
 watch(promptDock.prompts, prompts => { childTabs.attention.value = prompts.length > 0; }, { immediate: true });
@@ -1802,6 +1819,16 @@ const sendMsg = async (
         if (!isCurrent() || !currentSession.value || chatMode.value !== 'web') return;
     }
     if (composerLocked.value) return
+    const teamStillAllowed = () => {
+        if (!options.team || (!props.embeddedMode && webSandboxAllowed.value && teamSessionAllowed(currentSession.value)
+            && useSettingsStoreInstance.isAgentStreamMode && !useSettingsStoreInstance.selectedAgentSourceTenantId
+            && matchesTeamSend(options.team, chatAuth, useSettingsStoreInstance.selectedAgentId || '', sendSession))) return true;
+        MessagePlugin.warning(t('agentTeam.changed'));
+        loading.value = false;
+        isReplying.value = false;
+        return false;
+    };
+    if (!teamStillAllowed()) return;
     const reasoningEffort = props.embeddedMode ? undefined : (useSettingsStoreInstance.reasoningEffortOverride || undefined);
     stopStream();
     prepareForNewOutgoingMessage();
@@ -1833,7 +1860,7 @@ const sendMsg = async (
                 isReplying.value = false;
                 return;
             }
-            if (!isCurrent()) return;
+            if (!isCurrent() || !teamStillAllowed()) return;
             userImages.push({ url: dataURI });
             if (props.embeddedMode) {
                 imageAttachments.push({ data: dataURI });
@@ -1926,7 +1953,7 @@ const sendMsg = async (
     }
 
     // Attachment uploads can finish after the user has left and reopened the session.
-    if (!isCurrent() || chatMode.value !== 'web') return;
+    if (!isCurrent() || chatMode.value !== 'web' || !teamStillAllowed()) return;
     // 将@提及的知识库和文件信息存入用户消息
     messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
     beginOctoWebTurn(messagesList[messagesList.length - 1]);
@@ -1995,6 +2022,7 @@ const sendMsg = async (
         query: value,
         suggestion_attribution: suggestionAttribution || undefined,
         question_origin: options?.questionOrigin,
+        collaboration: options.team?.config,
         page_context: agentEnabled ? (hostScope?.pageContext || undefined) : undefined,
         assistant_access: agentEnabled ? (hostScope?.assistantAccess || undefined) : undefined,
         method: 'POST',
@@ -2231,7 +2259,10 @@ onMounted(async () => {
                 rerankModelId: '',
             });
         }
-        sendMsg(firstQuery.value, firstModelId.value || '', firstMentionedItems.value || [], firstImageFiles.value || [], firstAttachmentFiles.value || [], { questionOrigin: firstQuestionOrigin.value || undefined });
+        sendMsg(firstQuery.value, firstModelId.value || '', firstMentionedItems.value || [], firstImageFiles.value || [], firstAttachmentFiles.value || [], {
+            questionOrigin: firstQuestionOrigin.value || undefined,
+            team: firstTeam.value || undefined,
+        });
         usemenuStore.changeFirstQuery('', [], '', [], []);
     } else {
         scrollLock.value = false;

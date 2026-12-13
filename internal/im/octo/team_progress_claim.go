@@ -1,0 +1,117 @@
+package octo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/im"
+)
+
+const (
+	teamClaimKey        = "octo_team_claim"
+	teamLeaseDuration   = 2 * time.Minute
+	interruptedTeamCode = "team_execution_interrupted"
+)
+
+var errTeamAlreadyClaimed = errors.New("octo team turn already claimed")
+
+// ClaimTeamTurn runs before the first child, including when cards are disabled.
+// Keep the claim on the original inbox row so the no-replay fence survives both
+// a channel restart and a new policy that would now choose a single agent.
+func (a *Adapter) ClaimTeamTurn(ctx context.Context, msg *im.IncomingMessage, taskID string) (bool, error) {
+	if a == nil || a.db == nil || msg == nil || !im.ValidTeamProgressID(taskID) ||
+		msg.Platform != Platform || msg.MessageID == "" || a.ignoresGroupMessage(msg) {
+		return false, im.ErrScopeDenied
+	}
+	var row Inbox
+	if err := a.inboxQuery(ctx, msg.MessageID).First(&row).Error; err != nil {
+		return false, err
+	}
+	var original im.IncomingMessage
+	if json.Unmarshal([]byte(row.Input), &original) != nil || original.MessageID != row.MessageID ||
+		!a.sameTeamConversation(&original, msg) || original.Extra[fileDeliveryGuardKey] != "1" {
+		return false, im.ErrScopeDenied
+	}
+	if row.State != "processing" || original.Extra[teamClaimKey] != "" {
+		return false, nil
+	}
+	scope, err := a.AuthorizeExecution(ctx, nil, msg)
+	if err != nil || !permitsReply(row.Authority, scope) {
+		return false, im.ErrScopeDenied
+	}
+	original.Extra[teamClaimKey] = taskID
+	raw, err := json.Marshal(&original)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := a.updateInboxSnapshot(ctx, msg.MessageID, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+	if err != nil || !claimed {
+		return false, err
+	}
+	go a.keepTeamLease(ctx, msg.MessageID)
+	return true, nil
+}
+
+func (a *Adapter) sameTeamConversation(source, caller *im.IncomingMessage) bool {
+	if source.Platform != Platform || caller.Platform != Platform || source.UserID == "" ||
+		caller.UserID != source.UserID || source.ChatType != caller.ChatType ||
+		source.ChatID != caller.ChatID || source.ThreadID != caller.ThreadID ||
+		a.ignoresGroupMessage(source) || a.ignoresGroupMessage(caller) {
+		return false
+	}
+	for _, key := range []string{"octo_channel_type", "octo_channel_id", "octo_group_id", "octo_subarea_id"} {
+		if source.Extra[key] != caller.Extra[key] {
+			return false
+		}
+	}
+	return true
+}
+
+// The claim is permanent. Heartbeats are only for deciding when a different
+// receiver may label a dead worker interrupted. They never allow a new run.
+func (a *Adapter) keepTeamLease(ctx context.Context, id string) {
+	tick := time.NewTicker(teamLeaseDuration / 4)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			result := a.inboxQuery(ctx, id).Where("state = ?", "processing").UpdateColumn("updated_at", time.Now())
+			if result.Error == nil && result.RowsAffected == 0 {
+				return
+			}
+		}
+	}
+}
+
+// Called by the existing final-card reconciler. Never redispatch a claimed
+// parent or fake a successful reply. Pending deliveries and knowledge
+// confirmations retain their separate durable recovery paths.
+func (a *Adapter) expireTeamClaims(ctx context.Context) {
+	before := time.Now().Add(-teamLeaseDuration)
+	var rows []Inbox
+	if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ? AND input LIKE ?",
+		a.tenantID, a.channelID, "processing", before, `%"octo_team_claim":"%`).
+		Order("updated_at").Limit(100).Find(&rows).Error != nil {
+		return
+	}
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		var msg im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &msg) != nil || msg.MessageID != row.MessageID ||
+			!im.ValidTeamProgressID(msg.Extra[teamClaimKey]) || a.deletionReceipt(ctx, &msg) != nil {
+			continue
+		}
+		// A heartbeat or reply may have won the race since the scan.
+		result := a.inboxQuery(ctx, row.MessageID).Where("state = ? AND updated_at < ?", "processing", before).
+			Updates(map[string]any{"state": "failed", "error_code": interruptedTeamCode, "updated_at": time.Now()})
+		if result.Error != nil {
+			a.warnCardPolling(ctx, "team_expiration")
+		}
+	}
+}

@@ -687,6 +687,41 @@ func TestStopPromptReleasesExpiredChildWithoutStoppingSiblings(t *testing.T) {
 	require.Equal(t, "queued", g.Members[0].Runs[len(g.Members[0].Runs)-1].State)
 }
 
+func TestCollaborationPromptHistoryMergesParallelChildrenChronologically(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	broker := hitl.NewBroker(nil, nil)
+	s.BindRecovery(broker, nil, nil)
+	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "message"}
+	_, err := s.Runtime.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	for _, name := range []string{"writer", "reviewer"} {
+		_, err = s.Runtime.Spawn(ctx, scope, name, name, "a", "{}", "task")
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+		for _, member := range g.Members {
+			member.Runs[0].MessageID = member.Name + "-message"
+		}
+		return nil
+	}))
+	g, err := s.Runtime.Store.Read(ctx, scope)
+	require.NoError(t, err)
+	at := time.Now()
+	for i, m := range g.Members {
+		require.NoError(t, broker.Store().Create(ctx, &types.AgentPrompt{
+			ID: m.Name, SessionID: m.SessionID, AssistantMessageID: m.Runs[0].MessageID,
+			TenantID: scope.TenantID, UserID: delegatedPromptUser(scope.UserID),
+			Kind: types.AgentPromptKindToolApproval, Status: types.AgentPromptDone,
+			CreatedAt: at.Add(-time.Duration(i) * time.Second),
+		}))
+	}
+	rows, err := s.PendingPrompts(ctx, scope.SessionID)
+	require.NoError(t, err)
+	require.Len(t, rows[scope.ID], 2)
+	require.Equal(t, "reviewer", rows[scope.ID][0].DelegatedTask)
+	require.Equal(t, "writer", rows[scope.ID][1].DelegatedTask)
+}
+
 func TestStopPromptKeepsUncertainChildExecution(t *testing.T) {
 	s, _, _, ctx := collaborationService(t)
 	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "parent-message"}

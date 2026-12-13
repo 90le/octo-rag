@@ -27,6 +27,7 @@ import (
 // resolved its dependency on AgentService. No request context or credentials
 // survive in the work record; workers reauthorize the user and membership.
 type AgentCollaboration struct {
+	channelTurns  sync.Map // collaboration.Scope -> *channelCollaborationTurn
 	artifactFiles func(context.Context, *collaboration.Binding, string) tools.ArtifactFileSource
 	sandboxPinner *SessionSandboxPinner
 	Runtime       *collaboration.Runtime
@@ -193,6 +194,7 @@ type delegatedConfig struct {
 	// assistant, whose level stays under the workspace's assistant ceiling.
 	AssistantParent bool                  `json:"assistant_parent,omitempty"`
 	Inherited       *inheritedAgentConfig `json:"inherited,omitempty"`
+	Limits          *delegatedLimits      `json:"limits,omitempty"`
 }
 
 func (d *delegatedConfig) captureExecution(ctx context.Context) {
@@ -238,20 +240,27 @@ func (s *AgentCollaboration) resolve(ctx context.Context, id string, level types
 func (s *AgentCollaboration) resolveDelegated(
 	ctx context.Context, id string, level types.AssistantAccessLevel, assistantParent bool,
 ) (string, error) {
-	a, err := s.agents.GetAgentByID(ctx, id)
+	a, err := s.delegatedAgent(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	tenant, _ := types.TenantIDFromContext(ctx)
-	if a == nil || a.TenantID != tenant || !a.IsAgentMode() || types.GrantsOperationCatalog(a) ||
-		id == types.BuiltinWikiFixerID ||
-		id == types.BuiltinSkillInstallerID {
-		return "", errors.New("only same-workspace reasoning agents without management privileges may be delegated")
-	}
 	saved := delegatedConfig{Agent: *a, Access: level, AssistantParent: assistantParent}
+	saved.Agent.Config.Collaboration = nil
 	saved.captureExecution(ctx)
 	data, err := json.Marshal(saved)
 	return string(data), err
+}
+
+func (s *AgentCollaboration) delegatedAgent(ctx context.Context, id string) (*types.CustomAgent, error) {
+	a, err := s.agents.GetAgentByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tenant, _ := types.TenantIDFromContext(ctx)
+	if !collaborationMemberAllowed(tenant, id, a) {
+		return nil, errors.New("only same-workspace reasoning agents without management privileges may be delegated")
+	}
+	return a, nil
 }
 
 func (s *AgentCollaboration) attach(
@@ -261,15 +270,24 @@ func (s *AgentCollaboration) attach(
 	cfg *types.AgentConfig,
 	sessionID, messageID string,
 ) error {
+	if handled, err := s.attachChannel(ctx, engine, registry, cfg, sessionID, messageID); handled || err != nil {
+		return err
+	}
 	b := collaboration.FromContext(ctx)
 	if b == nil {
-		if cfg.SharedAgentReadOnly || cfg.SkillInstallMode() {
+		if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeOff {
 			return nil
 		}
-		if _, ok := tools.OperationIdentityFromContext(ctx); !ok {
+		if _, ok := tools.OperationIdentityFromContext(ctx); !ok || cfg.SharedAgentReadOnly || cfg.SkillInstallMode() {
+			if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeRequired {
+				return errors.New("required collaboration is not available for this execution")
+			}
 			return nil
 		}
 		caller := types.CallerFromContext(ctx)
+		if tenantID, ok := types.TenantIDFromContext(ctx); !ok || tenantID != caller.TenantID {
+			return collaboration.ErrScope
+		}
 		scope := collaboration.Scope{
 			TenantID:  caller.TenantID,
 			UserID:    caller.UserID,
@@ -282,7 +300,6 @@ func (s *AgentCollaboration) attach(
 			return err
 		}
 	}
-	engine.SetCollaboration(b)
 	if s.artifactFiles != nil {
 		if source := s.artifactFiles(ctx, b, sessionID); source != nil {
 			if existing, err := registry.GetTool(tools.ToolReadFile); err == nil {
@@ -294,19 +311,11 @@ func (s *AgentCollaboration) attach(
 			}
 		}
 	}
-	s.replayStatus(ctx, b)
-	for _, tool := range tools.NewCollaborationTools(b,
-		func(ctx context.Context,
-			id string) (string,
-			error,
-		) {
-			if strings.TrimSpace(id) == "" {
-				return inheritedChildSnapshot(ctx, cfg, registry.ListTools())
-			}
-			return s.resolveDelegated(ctx, id, cfg.AssistantAccess, cfg.OperationsAgentID != "")
-		}) {
-		registry.RegisterTool(tool)
+	if err := s.attachWebTeam(ctx, b, cfg, registry); err != nil {
+		b.End(false)
+		return err
 	}
+	s.replayStatus(ctx, b)
 	if b.Child == nil {
 		registry.SetMCPCallGuard(
 			func(ctx context.Context, serviceID, toolName string, args json.RawMessage) (*types.ToolResult, error) {
@@ -322,6 +331,9 @@ func (s *AgentCollaboration) attach(
 		if err := json.Unmarshal([]byte(b.Child.Member.ConfigJSON), &pinned); err != nil {
 			return err
 		}
+		if err := pinChildModel(ctx, &pinned); err != nil {
+			return err
+		}
 		workerCtx, err := s.workerContext(ctx, b.Scope)
 		if err != nil {
 			return err
@@ -330,6 +342,8 @@ func (s *AgentCollaboration) attach(
 		cfg.AssistantAccess = pinned.level(tenant)
 		if pinned.Inherited != nil {
 			registry.RestrictTools(append(append([]string(nil), pinned.Inherited.ToolNames...), "send_message"))
+		} else if pinned.Limits != nil {
+			registry.RestrictTools(append(pinned.Limits.ToolNames, "send_message"))
 		}
 		for name, risk := range assistantWriteToolRisk {
 			if _, err := registry.GetTool(name); err == nil {
@@ -351,30 +365,26 @@ func (s *AgentCollaboration) attach(
 			}
 		}
 		registry.SetExecutionGuard(func(ctx context.Context, tool types.Tool) error {
-			if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
-				return err
-			}
-			currentCtx, err := s.workerContext(ctx, b.Scope)
-			if err != nil {
-				return err
-			}
-			if !types.CallerFromContext(currentCtx).Role.HasPermission(types.CallerFromContext(ctx).Role) {
-				return errors.New("delegating user's role was reduced; start a newly authorized turn")
-			}
-			var saved delegatedConfig
-			if err := json.Unmarshal([]byte(b.Child.Member.ConfigJSON), &saved); err != nil {
-				return err
-			}
-			if tool.Name() == "send_message" || tools.CanRunConcurrently(tool.Name()) {
+			// A pause while checking access invalidates that check. GuardTool
+			// reauthorizes on resume and persists the retry fence before execution.
+			return b.Runtime.GuardTool(ctx, *b.Child, func(ctx context.Context) error {
+				currentCtx, err := s.workerContext(ctx, b.Scope)
+				if err != nil {
+					return err
+				}
+				if !types.CallerFromContext(currentCtx).Role.HasPermission(types.CallerFromContext(ctx).Role) {
+					return errors.New("delegating user's role was reduced; start a newly authorized turn")
+				}
+				currentTenant, _ := currentCtx.Value(types.TenantInfoContextKey).(*types.Tenant)
+				if tool.Name() != "send_message" && !tools.CanRunConcurrently(tool.Name()) &&
+					pinned.level(currentTenant) != cfg.AssistantAccess {
+					return errors.New("delegated access changed; start a newly authorized turn")
+				}
 				return nil
-			}
-			currentTenant, _ := currentCtx.Value(types.TenantInfoContextKey).(*types.Tenant)
-			if saved.level(currentTenant) != cfg.AssistantAccess {
-				return errors.New("delegated access changed; start a newly authorized turn")
-			}
-			return nil // Registered tools own their policy or were wrapped above.
+			})
 		})
 	}
+	engine.SetCollaboration(b)
 	return nil
 }
 
@@ -428,7 +438,20 @@ func (s *AgentCollaboration) ownedWebSession(ctx context.Context, scope collabor
 	return session, nil
 }
 
+// Context-window calibration alone is not a reported token count.
+func delegatedUsage(usage *types.TokenUsage) *collaboration.Usage {
+	if usage == nil || (usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0) {
+		return nil
+	}
+	return &collaboration.Usage{
+		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
+	}
+}
+
 func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+	if result, handled, err := s.runChannel(ctx, w); handled || err != nil {
+		return result, err
+	}
 	result := collaboration.Result{}
 	ctx, err := s.workerContext(ctx, w.Scope)
 	if err != nil {
@@ -448,9 +471,18 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		Type: types.PrincipalWebUser, ID: w.Scope.UserID, ActingVia: saved.ActingVia,
 	})
 	ctx = types.WithRunMode(ctx, saved.runMode())
+	if saved.Limits != nil && saved.Limits.ModelID != "" {
+		if err := s.authorizeMemberModel(ctx, saved.Limits.ModelID); err != nil {
+			return result, err
+		}
+	}
 	// Both modes pin configuration, but reauthorize the source before each turn.
 	if saved.Inherited == nil {
-		if _, err = s.resolve(ctx, w.Member.AgentID, types.AssistantAccessReadOnly); err != nil {
+		current, err := s.delegatedAgent(ctx, w.Member.AgentID)
+		if err != nil {
+			return result, err
+		}
+		if err = saved.reauthorizeTemplate(current); err != nil {
 			return result, err
 		}
 	} else {
@@ -462,6 +494,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 			!current.IsAgentMode() {
 			return result, errors.New("inherited agent is no longer available in this workspace")
 		}
+		saved.Access = types.CapAccessLevel(saved.Access, current.Config.AccessLevel)
 	}
 	tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 	saved.Access = saved.level(tenant)
@@ -572,6 +605,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		Check: func(ctx context.Context) error { return s.Runtime.CheckOwner(ctx, w) },
 	})
 	result.MessageID = answer.ID
+	result.ModelID = saved.modelID()
 	bus := event.NewEventBus()
 	var finishStream func(context.Context) error
 	if s.ChildEvents != nil && s.streams != nil {
@@ -616,6 +650,11 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		mu.Lock()
 		defer mu.Unlock()
 		completed = true
+		// The completion event describes the actual provider binding, including
+		// any deep-task selection or provider fallback in an agent template.
+		if data.ModelID != "" {
+			result.ModelID = data.ModelID
+		}
 		// The normal stream handler owns message assembly when enabled, including
 		// references and artifacts. Do not append the final answer twice.
 		if finishStream == nil {
@@ -654,6 +693,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	err = func() (runErr error) {
 		defer func() {
 			if p := recover(); p != nil {
+				result.Uncertain = true
 				runErr = fmt.Errorf("agent executor panicked: %v", p)
 			}
 		}()
@@ -704,6 +744,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	defer mu.Unlock()
 	result.ConsumedSequence = b.Seen
 	result.Suspended = suspended
+	result.Usage = delegatedUsage(answer.Usage)
 	answer.IsCompleted = !suspended
 	answer.UpdatedAt = time.Now()
 	if err != nil && answer.Content == "" {

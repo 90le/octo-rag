@@ -109,6 +109,9 @@ func (a *Adapter) markGuardedProcessing(ctx context.Context, msg *im.IncomingMes
 					return errors.New("invalid stored Octo metadata")
 				}
 			}
+			if extra[teamClaimKey] != "" {
+				return errTeamAlreadyClaimed
+			}
 			extra[fileDeliveryGuardKey] = "1"
 			encodedExtra, err := json.Marshal(extra)
 			if err != nil {
@@ -137,6 +140,9 @@ func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler
 		return a.SendReply(ctx, msg, &im.ReplyMessage{Content: deletionReceiptText, IsFinal: true})
 	}
 	if err := a.markGuardedProcessing(ctx, msg); err != nil {
+		if errors.Is(err, errTeamAlreadyClaimed) {
+			return nil
+		}
 		return err
 	}
 	ctx = context.WithValue(ctx, fileDeliveryOwnerKey{}, uuid.NewString())
@@ -228,13 +234,23 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				continue
 			}
 			if row.State == "reply_pending" {
+				if msg.Extra[teamClaimKey] != "" && row.ErrorCode == "" && time.Since(row.UpdatedAt) < 25*time.Second {
+					// Another receiver can still be awaiting the platform ACK.
+					// The normal retry loop owns stale pending deliveries.
+					continue
+				}
 				if row.Attempts >= 3 {
 					_ = a.inboxQuery(ctx, row.MessageID).Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 					continue
 				}
-				_ = a.SendReply(ctx, &msg, &im.ReplyMessage{Content: row.Reply, IsFinal: true})
+				a.retryStoredReply(ctx, &msg, row.Reply)
 			} else {
 				if row.State == "processing" && a.deletionReceipt(ctx, &msg) == nil {
+					if msg.Extra[teamClaimKey] != "" {
+						// Never fence a live team or rerun a child after restart.
+						// The periodic reconciler closes abandoned claims.
+						continue
+					}
 					journal := a.fileDeliveryStore()
 					if journal == nil {
 						logger.Warnf(ctx, "[IM] Octo file delivery recovery unavailable")
@@ -266,6 +282,15 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 	}
 }
 
+// A pending reply already has an authorized, immutable answer. Reconcile
+// its existing team card promptly without rerunning the parent or children.
+func (a *Adapter) retryStoredReply(ctx context.Context, msg *im.IncomingMessage, reply string) {
+	_ = a.SendReply(ctx, msg, &im.ReplyMessage{Content: reply, IsFinal: true})
+	if msg.Extra[teamProgressKey] != "" {
+		a.recoverTeamCard(ctx, msg.MessageID)
+	}
+}
+
 func (a *Adapter) retryDeliveries(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -282,7 +307,7 @@ func (a *Adapter) retryDeliveries(ctx context.Context) {
 			for _, row := range rows {
 				var msg im.IncomingMessage
 				if json.Unmarshal([]byte(row.Input), &msg) == nil {
-					_ = a.SendReply(ctx, &msg, &im.ReplyMessage{Content: row.Reply, IsFinal: true})
+					a.retryStoredReply(ctx, &msg, row.Reply)
 				}
 			}
 		}

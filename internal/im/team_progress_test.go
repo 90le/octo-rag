@@ -1,0 +1,94 @@
+package im
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestTeamProgressSummaryOnlyUsesCatalogAndFixedStages(t *testing.T) {
+	policy := DefaultOctoTeamPolicy()
+	status := types.ChannelCollaborationStatus{GroupID: "private-group", Tasks: []types.ChannelCollaborationTask{
+		{Name: "feedback", Role: "private-role", ID: "private-id", Status: "running", Started: true, Phase: "tool_running", ToolName: "search_knowledge"},
+		{Name: "private-name", RunID: "private-run", Status: "queued", Phase: "tool_running", ToolName: "private-tool"},
+		{Name: "competitors", Status: "waiting", Started: true},
+		{Name: "strategy", Status: "succeeded", Started: true},
+		{Name: "report_1", Status: "cancelled", RunID: "queued-with-run-id"},
+	}}
+	text := TeamProgressSummary("012345abcdef", status, policy)
+	for _, label := range []string{"已启动 3/5", "已完成 1/5", "成员 1 · 客户反馈", "正在检索知识库", "成员 2", "排队中", "等待审批", "已停止"} {
+		require.Contains(t, text, label)
+	}
+	require.NotContains(t, text, "private")
+	require.NotContains(t, text, "queued-with-run-id")
+	require.Empty(t, TeamProgressSummary("fake\n@everyone", status, policy))
+	policy.ShowNames, policy.ShowTools = false, false
+	text = TeamProgressSummary("012345abcdef", status, policy)
+	require.NotContains(t, text, "竞品研究")
+	require.NotContains(t, text, "检索知识库")
+	require.Contains(t, text, "分析中")
+	require.Contains(t, text, "成员 2")
+}
+
+func TestTeamProgressViewDistinguishesFailuresAndHumanIntervention(t *testing.T) {
+	states := []string{"failed", "timed_out", "interrupted", "taken_over", "succeeded"}
+	var tasks []types.ChannelCollaborationTask
+	for _, state := range states {
+		tasks = append(tasks, types.ChannelCollaborationTask{Status: state, Started: true})
+	}
+	view := NewTeamProgressView(tasks, DefaultOctoTeamPolicy())
+	require.True(t, view.Summarizing())
+	require.Equal(t, 1, view.Succeeded)
+	require.Equal(t, 5, view.Ended)
+	for _, status := range []string{"queued", "running", "waiting", "paused", "cancelling", "needs_attention", "unexpected"} {
+		tasks[0].Status = status
+		view = NewTeamProgressView(tasks, DefaultOctoTeamPolicy())
+		require.False(t, view.Summarizing(), status)
+		require.NotContains(t, view.Members[0].Stage, "unexpected")
+	}
+	require.Empty(t, NewTeamProgressView(make([]types.ChannelCollaborationTask, types.MaxCollaborationMembers+1), DefaultOctoTeamPolicy()).Members)
+}
+
+type teamProgressProbe struct {
+	reported    int
+	refs, files int
+}
+
+func (p *teamProgressProbe) ReportTeamProgress(_ string, _ types.ChannelCollaborationStatus) bool {
+	p.reported++
+	return true
+}
+func (p *teamProgressProbe) ReportTeamResult(refs, files int) { p.refs, p.files = refs, files }
+
+func TestTeamProgressConfigIsTurnLocalAndOptional(t *testing.T) {
+	ctx := context.Background()
+	require.False(t, ReportTeamProgress(ctx, "012345abcdef", types.ChannelCollaborationStatus{}))
+	ReportTeamResult(ctx, 2, 1)
+	original := []string{"strategy"}
+	cfg := DefaultOctoTeamPolicy()
+	ctx = WithTeamProgressConfig(ctx, "012345abcdef", cfg, original...)
+	original[0] = "changed"
+	parsed, ok := TeamProgressConfigFromContext(ctx)
+	require.True(t, ok && parsed.Enabled())
+	parsed.PlannedNames[0] = "mutated"
+	parsed, _ = TeamProgressConfigFromContext(ctx)
+	require.Equal(t, "strategy", parsed.PlannedNames[0])
+	for _, id := range []string{"", strings.Repeat("0", 13), "not-a-number", "012345ABCDEF"} {
+		parsed.TaskID = id
+		require.False(t, parsed.Enabled())
+	}
+	parsed.TaskID = "012345abcdef"
+	parsed.Policy.Mode = types.CollaborationModeOff
+	require.False(t, parsed.Enabled())
+	parsed.Policy.Mode = types.CollaborationModeAuto
+	parsed.Policy.ProgressCard = false
+	require.False(t, parsed.Enabled())
+	probe := &teamProgressProbe{}
+	ctx = context.WithValue(ctx, processingProgressContextKey{}, probe)
+	require.True(t, ReportTeamProgress(ctx, "012345abcdef", types.ChannelCollaborationStatus{}))
+	ReportTeamResult(ctx, 7, 0)
+	require.Equal(t, teamProgressProbe{1, 7, 0}, *probe)
+}

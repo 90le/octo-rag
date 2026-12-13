@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	docs "github.com/Tencent/WeKnora/docs"
@@ -61,6 +62,27 @@ func TestSwaggerDocsSync(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("docs/%s is out of sync with Go Swagger annotations; run 'make docs'", name)
 		}
+	}
+}
+
+func TestIMChannelUpdateDocumentsPublicSummary(t *testing.T) {
+	var spec struct {
+		Definitions map[string]struct {
+			Properties map[string]struct {
+				Ref string `json:"$ref"`
+			} `json:"properties"`
+		} `json:"definitions"`
+	}
+	if err := json.Unmarshal(readSwaggerFile(t, "swagger.json"), &spec); err != nil {
+		t.Fatal(err)
+	}
+	ref := spec.Definitions["internal_handler.UpdateIMChannelResponse"].Properties["data"].Ref
+	fields := spec.Definitions[strings.TrimPrefix(ref, "#/definitions/")].Properties
+	if _, ok := fields["credentials_configured"]; !ok {
+		t.Fatalf("expected a channel summary with credentials_configured, got %q", ref)
+	}
+	if _, ok := fields["credentials"]; ok {
+		t.Errorf("channel update response %q must omit credentials", ref)
 	}
 }
 
