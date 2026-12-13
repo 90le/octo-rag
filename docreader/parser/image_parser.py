@@ -22,6 +22,9 @@ class ImageParser(BaseParser):
             "Parsing image file=%s, size=%d bytes", self.file_name, len(content)
         )
 
+        if not content:
+            raise ValueError("Empty image data")
+
         name = self.file_name
         # A filename is not necessarily a valid bare Markdown destination.
         # Keep ordinary refs stable; use an opaque name for syntax/whitespace.
