@@ -23,7 +23,11 @@ func registerProductExtensions(c *dig.Container) {
 	must(c.Provide(octointegration.NewHandler))
 	must(c.Provide(service.NewOctoBusiness))
 	must(c.Provide(octobusiness.NewHandler))
-	must(c.Provide(router.NewOctoWorkspaceRoutes, dig.Group("workspaceRoutes")))
+	workspace := dig.Group("workspaceRoutes")
+	must(c.Provide(router.NewOctoWorkspaceRoutes, workspace))
+	must(c.Provide(router.NewOctoChannelRoutes, workspace))
+	must(c.Provide(router.NewOctoSessionRoutes, workspace))
+	must(c.Provide(router.NewOctoDataSourceRoutes, workspace))
 	must(c.Provide(newOctoReportTask, dig.Group("productTasks")))
 	must(c.Provide(newOctoIMExtension, dig.Group("imExtensions")))
 }

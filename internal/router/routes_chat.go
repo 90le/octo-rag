@@ -97,8 +97,6 @@ func RegisterSessionRoutes(
 		// tree to avoid "wildcard conflicts" panic at route registration.
 		sessions.POST("/:session_id/pin", handler.PinSession)
 		sessions.DELETE("/:id/pin", handler.UnpinSession)
-		sessions.POST("/:session_id/octo-reply", handler.SendOctoManualReply)
-		sessions.POST("/:session_id/messages/:message_id/relay-octo", handler.RelayMessageToOcto)
 		// 继续接收活跃流
 		sessions.GET("/continue-stream/:session_id", handler.ContinueStream)
 		if suggestionHandler != nil {
@@ -134,11 +132,6 @@ func RegisterSessionRoutes(
 	artifacts := g.apiKeyGroup(r.Group("/artifacts", g.Viewer()), apiKeyChat(apiKeyFullAccess()))
 	{
 		artifacts.GET("", handler.ListArtifactLibrary)
-		artifacts.GET("/usage", handler.GetArtifactUsage)
-		artifacts.GET("/channels/:id/chat", handler.ReadChannelChat)
-		artifacts.GET("/channels/:id/messages/:message_id/:index/download", handler.DownloadChannelArtifact)
-		artifacts.GET("/channels/:id/messages/:message_id/:index/conversation", handler.ReadChannelConversation)
-		artifacts.DELETE("/channels/:id/messages/:message_id/:index", handler.DeleteChannelArtifact)
 		// The artifact to delete is addressed by query parameters rather than a
 		// path: the library row already carries session_id/message_id/index, and
 		// a path would have to repeat the /sessions tree under a second prefix.

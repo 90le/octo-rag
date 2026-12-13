@@ -91,8 +91,7 @@ type RouterParams struct {
 	MCPEndpointService           interfaces.MCPEndpointService
 	MCPServer                    *mcpserver.Server
 	RedisClient                  *redis.Client
-	WorkspaceRoutes              []WorkspaceRoutes `group:"workspaceRoutes"`
-	LocalRootHandler             *handler.LocalRootHandler
+	WorkspaceRoutes              []WorkspaceRoutes          `group:"workspaceRoutes"`
 	ResourceCleaner              interfaces.ResourceCleaner `optional:"true"`
 	DataSourceHandler            *handler.DataSourceHandler
 	DataSourceCredentialsHandler *handler.DataSourceCredentialsHandler
@@ -337,7 +336,6 @@ func NewRouter(params RouterParams) *gin.Engine {
 		for _, register := range params.WorkspaceRoutes {
 			register(v1, rbacGuards)
 		}
-		RegisterLocalSourceRootRoutes(v1, params.LocalRootHandler, rbacGuards)
 		RegisterMCPEndpointRoutes(v1, params.MCPEndpointHandler, rbacGuards)
 		RegisterDataSourceRoutes(v1, params.DataSourceHandler, params.DataSourceCredentialsHandler, rbacGuards)
 		RegisterWeKnoraCloudRoutes(v1, params.WeKnoraCloudHandler, rbacGuards)

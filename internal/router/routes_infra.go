@@ -317,42 +317,18 @@ func RegisterDataSourceRoutes(
 	credHandler *handler.DataSourceCredentialsHandler,
 	g *rbacGuards,
 ) {
-	// A KB owner or tenant Admin can inspect a GitHub source's proposed
-	// document scope without changing settings or launching a sync. The source
-	// itself is checked against this exact KB before its credential is used.
-	preview := g.apiKeyGroup(r.Group("/knowledge-bases/:id/github-document-scope-preview"), apiKeyManageDataSources(apiKeyFullAccess()))
-	preview.POST("", g.OwnedKBOrAdmin(), g.KBAccessWrite("id"), handler.PreviewGitHubDocumentScope)
-
-	read := g.apiKeyGroup(r.Group("/knowledge-bases/:id/sources"), apiKeyRetrieve(apiKeyFullAccess()))
-	read.GET("", g.Viewer(), g.KBAccessRead("id"), handler.SourceSnapshots)
-	read.GET("/:source_id/tree", g.Viewer(), g.KBAccessRead("id"), handler.SourceSnapshotTree)
-	read.GET("/:source_id/read", g.Viewer(), g.KBAccessRead("id"), handler.SourceSnapshotRead)
-	read.GET("/:source_id/search", g.Viewer(), g.KBAccessRead("id"), handler.SourceSnapshotSearch)
 	// Data source routes
 	ds := g.apiKeyGroup(r.Group("/datasource"), apiKeyManageDataSources(apiKeyFullAccess()))
 	{
 		// Get available connector types — Viewer+
 		ds.GET("/types", g.Viewer(), handler.GetAvailableConnectors)
-		ds.GET("/local-roots", g.Admin(), handler.SourceLocalRoots)
 
 		// Validate credentials without persistence (for "Test Connection" button) — Admin+
 		ds.POST("/validate-credentials", g.Admin(), handler.ValidateCredentials)
 
-		// GitHub discovery and explicit batch creation. These routes are before
-		// /:id so "github" is never interpreted as a data-source identifier.
-		ds.POST("/github/discover", g.Admin(), handler.DiscoverGitHubRepositories)
-		ds.POST("/github/batch/scope-preview", g.Admin(), handler.PreviewGitHubBatchScope)
-		ds.POST("/github/batch", g.Admin(), handler.CreateGitHubBatch)
-		ds.POST("/github/schedule-migration/preview", g.Admin(), handler.PreviewGitHubScheduleMigration)
-		ds.POST("/github/schedule-migration/apply", g.Admin(), handler.ApplyGitHubScheduleMigration)
-
 		// CRUD operations
 		ds.POST("", g.Admin(), handler.CreateDataSource)
 		ds.GET("", g.Viewer(), handler.ListDataSources)
-		// A destructive source+content removal is intentionally a two-step
-		// operation. Keep DELETE /:id below as the established detach-only API.
-		ds.POST("/:id/delete-preview", g.Admin(), handler.PreviewDataSourceDelete)
-		ds.POST("/:id/delete", g.Admin(), handler.DeleteDataSourceWithMode)
 		ds.GET("/:id", g.Viewer(), handler.GetDataSource)
 		ds.PUT("/:id", g.Admin(), handler.UpdateDataSource)
 		ds.PATCH("/:id/sync-settings", g.Admin(), handler.PatchSyncSettings)
@@ -371,21 +347,12 @@ func RegisterDataSourceRoutes(
 
 		// Sync management — Admin+
 		ds.POST("/:id/sync", g.Admin(), handler.ManualSync)
-		// Restart recovery is a separate, two-step operation. Preview is
-		// read-only; execute accepts only its signed digest token and replays
-		// stored FilePath candidates without contacting GitHub.
-		ds.POST("/:id/restart-recovery/preview", g.Admin(), handler.PreviewRestartInterruptedRecovery)
-		ds.POST("/:id/restart-recovery", g.Admin(), handler.StartRestartInterruptedRecovery)
-		ds.GET("/:id/local-deletion-review", g.Admin(), handler.LocalDeletionReview)
-		ds.POST("/:id/local-deletion-review/confirm", g.Admin(), handler.ConfirmLocalDeletionReview)
-		ds.GET("/:id/local-files", g.Viewer(), handler.LocalFileStates)
 		ds.POST("/:id/pause", g.Admin(), handler.PauseDataSource)
 		ds.POST("/:id/resume", g.Admin(), handler.ResumeDataSource)
 
 		// Sync logs — Viewer+ (read-only audit trail)
 		ds.GET("/:id/logs", g.Viewer(), handler.GetSyncLogs)
 		ds.GET("/logs/:log_id", g.Viewer(), handler.GetSyncLog)
-		ds.GET("/restart-recovery/:run_id", g.Admin(), handler.GetRestartInterruptedRecoveryRun)
 	}
 }
 

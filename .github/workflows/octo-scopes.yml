@@ -3,7 +3,10 @@ on:
   pull_request:
     paths:
       - internal/octointegration/**
-      - internal/router/routes_octo.go
+      - internal/router/routes_octo*.go
+      - internal/router/workspace_extensions*.go
+      - internal/router/routes_local_source_roots*.go
+      - internal/container/product_extensions*.go
       - internal/router/router.go
       - internal/container/container.go
       - migrations/**
@@ -29,3 +32,4 @@ jobs:
           cache: true
       - run: go test ./internal/octointegration -count=1
       - run: go test ./internal/router -run 'TestOcto' -count=1
+      - run: go test ./internal/container -run '^TestOctoWorkspaceRouteProviders$' -count=1
