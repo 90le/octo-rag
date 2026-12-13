@@ -219,7 +219,7 @@ func (t *trackedRetrieval) countsAsCompletedSearch(result *types.ToolResult) boo
 		// Zero hits still establish that the query ran.
 		return true
 	case retrieval.ToolReadDocument, retrieval.ToolWikiReadPage:
-		return retrieval.HasDocumentEvidence(t.Tool.Name(), result.Output, result.Data)
+		return retrieval.HasDocumentEvidence(t.Name(), result.Output, result.Data)
 	case retrieval.ToolSourceBrowse:
 		// Only a trusted audit of a complete search qualifies. Catalog,
 		// tree and single-file reads are navigation, even with citations.

@@ -63,7 +63,7 @@ func TestOctoRegisteredRetrieval(t *testing.T) {
 				require.Equal(t, 0, result.Data["count"])
 			}
 			require.Equal(t, tc.body, retrieval.HasDocumentEvidence(ToolSearchKnowledge, result.Output, result.Data))
-			assertOctoQualityStatus(t, ctx, tc.status)
+			assertOctoQualityStatus(ctx, t, tc.status)
 		})
 	}
 
@@ -75,7 +75,7 @@ func TestOctoRegisteredRetrieval(t *testing.T) {
 		result, err := registry.ExecuteTool(ctx, ToolSearchKnowledge, json.RawMessage(`{}`))
 		require.Error(t, err)
 		require.False(t, result.Success)
-		assertOctoQualityStatus(t, ctx, "retrieval_warning")
+		assertOctoQualityStatus(ctx, t, "retrieval_warning")
 	})
 
 	t.Run("read document", func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestOctoRegisteredRetrieval(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, result.Success, result.Error)
 		require.Equal(t, 1, result.Data["fetched_chunks"])
-		assertOctoQualityStatus(t, ctx, "retrieved")
+		assertOctoQualityStatus(ctx, t, "retrieved")
 	})
 }
 
@@ -118,7 +118,7 @@ func TestOctoRegisteredRetrievalWikiPartialResults(t *testing.T) {
 			require.True(t, result.Success, result.Error)
 			require.Contains(t, result.Output, slug)
 			require.Equal(t, []string{tc.name}, result.Data["partial_failures"], "do not copy backend errors into metadata")
-			turn := assertOctoQualityStatus(t, ctx, "retrieval_warning")
+			turn := assertOctoQualityStatus(ctx, t, "retrieval_warning")
 			if tc.name == ToolWikiReadPage {
 				require.True(t, retrieval.HasDocumentEvidence(tc.name, result.Output, result.Data))
 				require.Equal(t, []octobusiness.QualitySource{{Library: "online", WikiSlug: slug}}, turn.Sources)
@@ -127,7 +127,7 @@ func TestOctoRegisteredRetrievalWikiPartialResults(t *testing.T) {
 	}
 }
 
-func assertOctoQualityStatus(t *testing.T, ctx context.Context, status string) octobusiness.QualityTurn {
+func assertOctoQualityStatus(ctx context.Context, t *testing.T, status string) octobusiness.QualityTurn {
 	t.Helper()
 	octobusiness.RecordQualityTurn(ctx, nil, false)
 	var turn octobusiness.QualityTurn

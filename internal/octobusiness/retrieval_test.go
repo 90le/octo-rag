@@ -92,7 +92,7 @@ func (f *retrievalFixture) Execute(context.Context, json.RawMessage) (*types.Too
 	return f.result, nil
 }
 
-func replayRetrieval(t *testing.T, ctx context.Context, name string, result *types.ToolResult) {
+func replayRetrieval(ctx context.Context, t *testing.T, name string, result *types.ToolResult) {
 	t.Helper()
 	tool := TrackRetrieval(&retrievalFixture{name: name, result: result})
 	require.Equal(t, name, tool.Name())
@@ -106,7 +106,7 @@ func TestOctoSearchCompletionAndStickyFailures(t *testing.T) {
 	for _, name := range []string{"search_knowledge", "knowledge_search", "grep_chunks"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := WithRetrievalTrace(context.Background())
-			replayRetrieval(t, ctx, name, empty)
+			replayRetrieval(ctx, t, name, empty)
 			require.True(t, retrievalReady(ctx), "a completed search may have zero hits")
 
 			for _, failure := range []*types.ToolResult{
@@ -119,8 +119,8 @@ func TestOctoSearchCompletionAndStickyFailures(t *testing.T) {
 				},
 			} {
 				turn := WithRetrievalTrace(ctx)
-				replayRetrieval(t, turn, name, failure)
-				replayRetrieval(t, turn, "knowledge_search", empty)
+				replayRetrieval(turn, t, name, failure)
+				replayRetrieval(turn, t, "knowledge_search", empty)
 				require.False(t, retrievalReady(turn), "an unavailable library is not evidence of a knowledge gap")
 				RecordQualityTurn(turn, nil, false)
 				require.Contains(t, EncodedQualityTurn(turn), "retrieval_warning")
@@ -135,7 +135,7 @@ func TestOctoDocumentBodiesAndNavigation(t *testing.T) {
 	title := &types.ToolResult{Success: true, Output: "manual", Data: map[string]any{"fetched_chunks": 1}}
 	for _, name := range []string{"read_document", "list_knowledge_chunks", "get_document_info", "wiki_read_page"} {
 		ctx := WithRetrievalTrace(context.Background())
-		replayRetrieval(t, ctx, name, title)
+		replayRetrieval(ctx, t, name, title)
 		require.False(t, retrievalReady(ctx), name)
 	}
 	for name, body := range map[string]*types.ToolResult{
@@ -150,23 +150,23 @@ func TestOctoDocumentBodiesAndNavigation(t *testing.T) {
 		},
 	} {
 		ctx := WithRetrievalTrace(context.Background())
-		replayRetrieval(t, ctx, name, body)
+		replayRetrieval(ctx, t, name, body)
 		require.True(t, retrievalReady(ctx), name)
 	}
 	ctx := WithRetrievalTrace(context.Background())
 	list := &retrievalFixture{name: "list_documents", result: chunk}
 	require.Same(t, list, TrackRetrieval(list))
-	replayRetrieval(t, ctx, list.Name(), chunk)
+	replayRetrieval(ctx, t, list.Name(), chunk)
 	require.False(t, retrievalReady(ctx))
-	replayRetrieval(t, ctx, "read_document", &types.ToolResult{Success: false})
-	replayRetrieval(t, ctx, "knowledge_search", &types.ToolResult{Success: true})
+	replayRetrieval(ctx, t, "read_document", &types.ToolResult{Success: false})
+	replayRetrieval(ctx, t, "knowledge_search", &types.ToolResult{Success: true})
 	require.False(t, retrievalReady(ctx), "a document read failed")
 }
 
 func TestOctoSearchPreservesCallerScope(t *testing.T) {
 	empty := &types.ToolResult{Success: true, Data: map[string]any{"count": 0}}
 	plain := context.Background()
-	replayRetrieval(t, plain, "search_knowledge", empty)
+	replayRetrieval(plain, t, "search_knowledge", empty)
 	RecordQualityTurn(plain, nil, false)
 	require.Empty(t, EncodedQualityTurn(plain))
 	require.False(t, retrievalReady(plain))
@@ -175,7 +175,7 @@ func TestOctoSearchPreservesCallerScope(t *testing.T) {
 	other.KnowledgeBaseIDs = []string{"kb-b"}
 	for _, ctx := range []context.Context{plain, principalContext(other)} {
 		turn := WithRetrievalTrace(ctx)
-		replayRetrieval(t, turn, "search_knowledge", empty)
+		replayRetrieval(turn, t, "search_knowledge", empty)
 		require.True(t, retrievalReady(turn))
 		_, err := new(Service).CreateIssue(turn, gapInput())
 		require.ErrorIs(t, err, ErrDenied, "retrieval grants neither an identity nor knowledge base access")
@@ -188,7 +188,7 @@ func TestMissingIssueRequiresTrustedSearchAndRejectsLatchedFailure(t *testing.T)
 	_, err := service.CreateIssue(ctx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid, "no model claim can replace an actual search")
 	empty := &types.ToolResult{Success: true, Data: map[string]any{"count": 0}}
-	replayRetrieval(t, ctx, "search_knowledge", empty)
+	replayRetrieval(ctx, t, "search_knowledge", empty)
 	restricted := types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{KnowledgeBaseIDs: []string{"kb-b"}})
 	_, err = service.CreateIssue(restricted, gapInput())
 	require.ErrorIs(t, err, ErrDenied)
@@ -207,11 +207,11 @@ func TestMissingIssueRequiresTrustedSearchAndRejectsLatchedFailure(t *testing.T)
 	require.ErrorIs(t, err, ErrInvalid, "a partial retrieval failure prevents unsupported gap registration")
 	for _, name := range []string{"search_knowledge", "wiki_read_page", "wiki_search"} {
 		partial := WithRetrievalTrace(principalContext(testPrincipal()))
-		replayRetrieval(t, partial, "search_knowledge", empty)
-		replayRetrieval(t, partial, name, &types.ToolResult{
+		replayRetrieval(partial, t, "search_knowledge", empty)
+		replayRetrieval(partial, t, name, &types.ToolResult{
 			Success: true, Data: map[string]any{"partial_failures": []string{"offline"}},
 		})
-		replayRetrieval(t, partial, "search_knowledge", empty)
+		replayRetrieval(partial, t, "search_knowledge", empty)
 		_, err = service.CreateIssue(partial, gapInput())
 		require.ErrorIs(t, err, ErrInvalid, name)
 	}
