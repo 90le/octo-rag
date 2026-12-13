@@ -116,9 +116,14 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	case !c.valid():
 		reply = "请按进度卡中的格式发送指令，例如「查看详情 任务号」或「继续追问 任务号 问题」。"
 	case c.action == teamStop || policy.Mode != types.CollaborationModeOff:
-		if t := s.activeOctoTeam(c.id, b); t != nil {
+		// A user can see the delivered answer while SendReply is still
+		// returning. Only a follow-up may consult the receipt ahead of the
+		// live turn. Stop, details and supplements retain their live gates.
+		t := s.activeOctoTeam(c.id, b)
+		receipt, ok := b.recentTeam(mapping, c.id)
+		if t != nil && !(c.action == teamAsk && ok) {
 			reply = t.controlTurn(ctx, c, b, scope, policy)
-		} else if receipt, ok := b.recentTeam(mapping, c.id); ok {
+		} else if ok {
 			var follow *octoTeamFollowup
 			reply, follow = receipt.continueTurn(ctx, c, b, policy)
 			if follow != nil {

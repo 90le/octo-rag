@@ -2478,6 +2478,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			reply.Content += "\n\n如需追问，请发送「继续追问 " + team.id + " 问题」。"
 		}
 		pendingTeamReply = true
+		team.stageFollowup(ctx, req.octoBinding)
 	} else if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
 		reply.Content += "\n\n" + req.teamNotice
 	}

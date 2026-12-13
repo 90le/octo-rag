@@ -491,6 +491,65 @@ func TestOctoCollaborationUnsupportedPresetDoesNotWidenGrants(t *testing.T) {
 	require.NotContains(t, reply, "another-room")
 }
 
+// Pause the original send after the inbox has acknowledged the answer but
+// before executeQARequest can publish its final result and retire the turn.
+type bridgeAcknowledged struct {
+	*bridgeAdapter
+	id        string
+	delivered chan struct{}
+	resume    chan struct{}
+}
+
+func (a *bridgeAcknowledged) SendReply(ctx context.Context, m *IncomingMessage, r *ReplyMessage) error {
+	if err := a.bridgeAdapter.SendReply(ctx, m, r); err != nil {
+		return err
+	}
+	if m.MessageID == a.id {
+		close(a.delivered)
+		select {
+		case <-a.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestOctoCollaborationFollowupWhileDeliveryReturns(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "subarea", "用三个智能体分别调查")
+	ack := &bridgeAcknowledged{
+		bridgeAdapter: f.adapter, id: msg.MessageID,
+		delivered: make(chan struct{}), resume: make(chan struct{}),
+	}
+	f.service.channels["channel"].Adapter = ack
+	call := f.run(t, msg)
+	defer func() {
+		close(ack.resume)
+		call.wait(t)
+	}()
+	close(call.release)
+	select {
+	case <-ack.delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("original answer was not delivered")
+	}
+
+	command := "继续追问 " + f.adapter.progress.id + " 下一步"
+	other := f.input(t, "other", "subarea", command)
+	f.send(t, other)
+	require.Equal(t, teamUnavailable, f.reply(t, other))
+	require.Empty(t, f.service.qaQueue.queue)
+	follow := f.input(t, "owner", "subarea", command)
+	next := f.run(t, follow)
+	require.Contains(t, next.request.QuotedContext, "已汇总")
+	require.Equal(t, "下一步", next.request.Query)
+	require.Equal(t, call.request.Session.ID, next.request.Session.ID)
+	close(next.release)
+	next.wait(t)
+	require.Len(t, f.adapter.replies[msg.MessageID], 1)
+}
+
 func TestOctoCollaborationPendingDeliveryIsNotAnAnswer(t *testing.T) {
 	f := newBridgeFixture(t)
 	msg := f.input(t, "owner", "group", "用三个智能体分别调查")

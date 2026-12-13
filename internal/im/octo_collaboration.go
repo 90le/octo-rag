@@ -295,6 +295,19 @@ func recordTeamFile(ctx context.Context) {
 	}
 }
 
+// Publish a pointer before the platform can expose the answer. A pending
+// pointer cannot supply a quote until the adapter confirms delivery to this
+// caller. It also survives a restart between acknowledgement and finish.
+func (t *octoTeamTurn) stageFollowup(ctx context.Context, b *octoExecutionBinding) {
+	t.mu.Lock()
+	status := t.status
+	t.mu.Unlock()
+	b.rememberTeam(ctx, octoTeamReceipt{
+		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID,
+		Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(),
+	}, t.policy)
+}
+
 func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, result ProcessingResult, pending bool) {
 	defer b.service.octoTeams.CompareAndDelete(t.id, t)
 	t.mu.Lock()
