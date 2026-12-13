@@ -49,3 +49,20 @@ func TestMemoryConsistencyHTTPFailures(t *testing.T) {
 		})
 	}
 }
+
+type memoryExportService struct{ interfaces.MemoryService }
+
+func (memoryExportService) ListItems(context.Context, string, int, int) ([]*types.MemoryItem, int64, error) {
+	return []*types.MemoryItem{{ID: "item"}}, 1, nil
+}
+
+func TestMemoryExportUsesOctoFilename(t *testing.T) {
+	router := gin.New()
+	router.GET("/memory/export", NewMemoryHandler(memoryExportService{}).Export)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/memory/export", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, `attachment; filename="octo-memories.json"`, recorder.Header().Get("Content-Disposition"))
+	require.Contains(t, recorder.Body.String(), `"id":"item"`)
+	require.Contains(t, recorder.Body.String(), `"truncated":false`)
+}

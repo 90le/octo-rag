@@ -22,7 +22,7 @@ func TestSearchAPISearchMapsOptionsAndTrimsResults(t *testing.T) {
 			require.Equal(t, searchAPISearchURL, r.URL.Scheme+"://"+r.URL.Host+r.URL.Path)
 			require.Equal(t, http.MethodGet, r.Method)
 			require.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
-			require.Equal(t, "WeKnora/1.0", r.Header.Get("User-Agent"))
+			require.Equal(t, "Octo/1.0", r.Header.Get("User-Agent"))
 			require.Equal(t, "google", r.URL.Query().Get("engine"))
 			require.Equal(t, "rust & go", r.URL.Query().Get("q"))
 			require.Equal(t, "2", r.URL.Query().Get("num"))

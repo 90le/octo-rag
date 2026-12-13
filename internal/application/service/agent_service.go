@@ -18,6 +18,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/attachment"
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -698,11 +699,11 @@ func registerProductDocTools(ctx context.Context, toolRegistry *tools.ToolRegist
 	}
 	lib, err := productdocs.Default()
 	if lib == nil {
-		logger.Warnf(ctx, "WeKnora documentation tools withheld: %v", err)
+		logger.Warnf(ctx, brand.Name+" documentation tools withheld: %v", err)
 		return
 	}
 	if err != nil {
-		logger.Warnf(ctx, "WeKnora documentation pages left out: %v", err)
+		logger.Warnf(ctx, brand.Name+" documentation pages left out: %v", err)
 	}
 	toolRegistry.RegisterTool(tools.NewSearchWeKnoraDocsTool(lib))
 	toolRegistry.RegisterTool(tools.NewReadWeKnoraDocTool(lib))

@@ -43,7 +43,7 @@ func TestPropfindDepthNamespacesAndEncodedPaths(t *testing.T) {
 		t.Fatal("invalid depth accepted")
 	}
 	for _, h := range f.requests["PROPFIND:/产品"] {
-		if h.Get("Authorization") == "" || h.Get("User-Agent") == "" {
+		if h.Get("Authorization") == "" || h.Get("User-Agent") != "Octo-Nextcloud-Connector/1.0" {
 			t.Fatal("missing auth or user agent")
 		}
 	}

@@ -1,12 +1,12 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "WeKnora 知识库管理系统 API 文档",
-        "title": "WeKnora API",
+        "description": "业问 Octo 知识库管理系统 API 文档",
+        "title": "Octo API",
         "termsOfService": "http://swagger.io/terms/",
         "contact": {
-            "name": "WeKnora Github",
-            "url": "https://github.com/Tencent/WeKnora"
+            "name": "Octo GitHub",
+            "url": "https://github.com/90le/octo-weknora"
         },
         "version": "1.0"
     },
@@ -17740,7 +17740,7 @@
                     {
                         "type": "string",
                         "x-agent": "sandbox_config_id",
-                        "description": "Sandbox config ID: the agent's sandbox_config_id, or host on WeKnora Lite",
+                        "description": "Sandbox config ID: the agent's sandbox_config_id, or host on Octo Lite",
                         "name": "id",
                         "in": "path",
                         "required": true
@@ -17815,7 +17815,7 @@
                     {
                         "type": "string",
                         "x-agent": "sandbox_config_id",
-                        "description": "Sandbox config ID: the agent's sandbox_config_id, or host on WeKnora Lite",
+                        "description": "Sandbox config ID: the agent's sandbox_config_id, or host on Octo Lite",
                         "name": "id",
                         "in": "path",
                         "required": true
@@ -20187,7 +20187,7 @@
                     "id": "skill.list",
                     "risk": "read"
                 },
-                "x-agent-hint": "Lists usable skills, chosen by name. Pass sandbox_config_id from agent.get; when the agent has none, pass host (WeKnora Lite runs skills locally). An empty list means there are no usable skills there; if the agent has no sandbox, tell the user to choose one in the agent editor."
+                "x-agent-hint": "Lists usable skills, chosen by name. Pass sandbox_config_id from agent.get; when the agent has none, pass host (Octo Lite runs skills locally). An empty list means there are no usable skills there; if the agent has no sandbox, tell the user to choose one in the agent editor."
             }
         },
         "/skills/catalog": {
@@ -27134,7 +27134,7 @@
                     ]
                 },
                 "type": {
-                    "description": "Type is the WeKnora model type this entry describes. Chat models with\nimage input are still KnowledgeQA; the UI derives VLM eligibility from\nInput. Embedding / Rerank / ASR entries exist for the model picker.",
+                    "description": "Type is the Octo model type this entry describes. Chat models with\nimage input are still KnowledgeQA; the UI derives VLM eligibility from\nInput. Embedding / Rerank / ASR entries exist for the model picker.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType"
@@ -29250,7 +29250,7 @@
             "type": "object",
             "properties": {
                 "access_level": {
-                    "description": "AccessLevel is the highest access level a run of this agent gets: how\nfar it may change data (MCP tools, Wiki writes) without asking. Empty\nmeans auto_write. The WeKnora assistant uses the workspace's assistant\nceiling instead.",
+                    "description": "AccessLevel is the highest access level a run of this agent gets: how\nfar it may change data (MCP tools, Wiki writes) without asking. Empty\nmeans auto_write. The Octo assistant uses the workspace's assistant\nceiling instead.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AssistantAccessLevel"
@@ -29836,7 +29836,7 @@
                     "type": "string"
                 },
                 "tls_cert_path": {
-                    "description": "TLSCertPath is a directory on the WeKnora host containing ca.pem,\ncert.pem and key.pem. Required when Host is a TCP endpoint.",
+                    "description": "TLSCertPath is a directory on the Octo host containing ca.pem,\ncert.pem and key.pem. Required when Host is a TCP endpoint.",
                     "type": "string"
                 }
             }
@@ -29874,7 +29874,7 @@
                     "type": "integer"
                 },
                 "proxy_url": {
-                    "description": "ProxyURL is the data-plane gateway that fronts envd. E2B Cloud resolves\n\"\u003cport\u003e-\u003csandboxID\u003e.\u003csandbox_domain\u003e\" through public DNS and TLS, so it\nneeds no value here. Self-hosted E2B-compatible control planes usually\nserve every sandbox from one gateway address and expect the sandbox\nauthority in the Host header; setting this makes WeKnora dial the\ngateway directly instead of requiring wildcard DNS and a certificate\nfor the sandbox domain. An \"http://\" gateway also downgrades the\ndata-plane scheme, which the E2B SDK otherwise pins to https.",
+                    "description": "ProxyURL is the data-plane gateway that fronts envd. E2B Cloud resolves\n\"\u003cport\u003e-\u003csandboxID\u003e.\u003csandbox_domain\u003e\" through public DNS and TLS, so it\nneeds no value here. Self-hosted E2B-compatible control planes usually\nserve every sandbox from one gateway address and expect the sandbox\nauthority in the Host header; setting this makes Octo dial the\ngateway directly instead of requiring wildcard DNS and a certificate\nfor the sandbox domain. An \"http://\" gateway also downgrades the\ndata-plane scheme, which the E2B SDK otherwise pins to https.",
                     "type": "string"
                 },
                 "sandbox_domain": {
@@ -33583,7 +33583,7 @@
                     "type": "string"
                 },
                 "created_at": {
-                    "description": "When WeKnora persisted the blob",
+                    "description": "When Octo persisted the blob",
                     "type": "string"
                 },
                 "deleted_at": {
@@ -35988,7 +35988,7 @@
                     "type": "string"
                 },
                 "host_workspace_dir": {
-                    "description": "HostWorkspaceDir is the user-selected project directory this session\noperates in, for the WeKnora Lite host sandbox only. Empty means the session\ngets an auto-allocated workspace instead.\n\nWritten once at creation and never updated: re-pointing a live session\nat a different directory would leave its transcript describing files\nthat are no longer there. Standard edition never writes it.",
+                    "description": "HostWorkspaceDir is the user-selected project directory this session\noperates in, for the Octo Lite host sandbox only. Empty means the session\ngets an auto-allocated workspace instead.\n\nWritten once at creation and never updated: re-pointing a live session\nat a different directory would leave its transcript describing files\nthat are no longer there. Standard edition never writes it.",
                     "type": "string"
                 },
                 "id": {
@@ -36059,7 +36059,7 @@
                     "x-agent-response": true
                 },
                 "user_id": {
-                    "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
+                    "description": "UserID is the owner scope for this session. Octo user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
                     "type": "string"
                 }
             }
@@ -36183,7 +36183,7 @@
                     "type": "string"
                 },
                 "host_workspace_dir": {
-                    "description": "HostWorkspaceDir is the user-selected project directory this session\noperates in, for the WeKnora Lite host sandbox only. Empty means the session\ngets an auto-allocated workspace instead.\n\nWritten once at creation and never updated: re-pointing a live session\nat a different directory would leave its transcript describing files\nthat are no longer there. Standard edition never writes it.",
+                    "description": "HostWorkspaceDir is the user-selected project directory this session\noperates in, for the Octo Lite host sandbox only. Empty means the session\ngets an auto-allocated workspace instead.\n\nWritten once at creation and never updated: re-pointing a live session\nat a different directory would leave its transcript describing files\nthat are no longer there. Standard edition never writes it.",
                     "type": "string"
                 },
                 "id": {
@@ -36268,7 +36268,7 @@
                     "x-agent-response": true
                 },
                 "user_id": {
-                    "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
+                    "description": "UserID is the owner scope for this session. Octo user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
                     "type": "string"
                 }
             }
@@ -37031,7 +37031,7 @@
             "type": "object",
             "properties": {
                 "assistant_config": {
-                    "description": "Assistant config: display name and access ceiling of the WeKnora assistant",
+                    "description": "Assistant config: display name and access ceiling of the Octo assistant",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AssistantConfig"
@@ -37401,7 +37401,7 @@
                     "type": "string"
                 },
                 "terminal_idle_disconnect_sec": {
-                    "description": "TerminalIdleDisconnectSec is how long an interactive terminal or\ndesktop may go without user activity before WeKnora closes the\nconnection so the sandbox can pause on its provider TTL. Terminal\ncounts keystrokes and PTY output; desktop counts mouse and keyboard.\n0 uses the built-in default (15 minutes). Not an identity field.",
+                    "description": "TerminalIdleDisconnectSec is how long an interactive terminal or\ndesktop may go without user activity before Octo closes the\nconnection so the sandbox can pause on its provider TTL. Terminal\ncounts keystrokes and PTY output; desktop counts mouse and keyboard.\n0 uses the built-in default (15 minutes). Not an identity field.",
                     "type": "integer"
                 },
                 "user_sandbox_empty_retention_days": {
@@ -38069,7 +38069,7 @@
             "type": "object",
             "properties": {
                 "fetch": {
-                    "description": "Fetch is the provider type whose API reads pages, or \"local\" for WeKnora's own reader.",
+                    "description": "Fetch is the provider type whose API reads pages, or \"local\" for Octo's own reader.",
                     "type": "string"
                 },
                 "search": {
@@ -44078,7 +44078,7 @@
             ],
             "properties": {
                 "sandbox_config_ids": {
-                    "description": "Sandbox config ids to install onto: an agent's sandbox_config_id, or host on WeKnora Lite",
+                    "description": "Sandbox config ids to install onto: an agent's sandbox_config_id, or host on Octo Lite",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -44806,7 +44806,7 @@
                     "type": "integer"
                 },
                 "assistant_access": {
-                    "description": "AssistantAccess is the WeKnora assistant access level: read_only,\nconfirm or auto_write. The workspace ceiling caps it; other agents\nignore it.",
+                    "description": "AssistantAccess is the Octo assistant access level: read_only,\nconfirm or auto_write. The workspace ceiling caps it; other agents\nignore it.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AssistantAccessLevel"
@@ -44875,7 +44875,7 @@
                     }
                 },
                 "page_context": {
-                    "description": "PageContext is the WeKnora page the user has open (agent mode only).",
+                    "description": "PageContext is the Octo page the user has open (agent mode only).",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.PageContext"

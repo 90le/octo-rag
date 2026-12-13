@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,18 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDownloadExtensionUsesOctoFilename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-package.zip")
+	require.NoError(t, os.WriteFile(path, []byte("test archive"), 0o600))
+	t.Setenv("BROWSERSKILL_EXTENSION_PATH", path)
+	response := httptest.NewRecorder()
+	m := &Manager{binary: "bsk"}
+	m.DownloadExtension(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, `attachment; filename="browser-skill-octo.zip"`, response.Header().Get("Content-Disposition"))
+	require.Equal(t, "test archive", response.Body.String())
+}
 
 func TestPairInfersGatewayFromPageOrigin(t *testing.T) {
 	m := NewManager(testStore(t))

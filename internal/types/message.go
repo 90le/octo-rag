@@ -349,7 +349,7 @@ type MessageArtifact struct {
 	ContentHash string    `json:"content_hash,omitempty"` // SHA-256 of the persisted bytes
 	SourcePath  string    `json:"source_path"`            // Absolute path inside the sandbox (used for diff)
 	ModTime     time.Time `json:"mod_time"`               // Sandbox-side modification time (used for diff)
-	CreatedAt   time.Time `json:"created_at"`             // When WeKnora persisted the blob
+	CreatedAt   time.Time `json:"created_at"`             // When Octo persisted the blob
 	// DeletedAt marks a file the user deleted. The entry stays in the list
 	// rather than being removed because its position IS the download address
 	// (msg.Artifacts[index]); dropping it would shift every later file's index

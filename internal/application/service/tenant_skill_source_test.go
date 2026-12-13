@@ -339,6 +339,9 @@ func TestFetchSkillArchiveFromSkillsShInstallResolver(t *testing.T) {
 			validSkillMD, "name: pdf-tools", "name: other-skill", 1),
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != "Octo-SkillInstaller (+https://github.com/90le/octo-weknora)" {
+			t.Errorf("unexpected installer client %q", got)
+		}
 		switch r.URL.Path {
 		case "/api/v1/skills/ai-image-generation/install":
 			require.Equal(t, "skills-sh:skills-101/superpowers/ai-image-generation",

@@ -90,6 +90,9 @@ func TestSearxngProvider_Search(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		if got := r.UserAgent(); got != "Octo/1.0" {
+			t.Errorf("unexpected search client: %q", got)
+		}
 		if got := r.URL.Query().Get("format"); got != "json" {
 			t.Errorf("expected format=json, got %q", got)
 		}

@@ -122,7 +122,7 @@ func TestAPIHeadersAndDeploymentPrefix(t *testing.T) {
 		}
 		h := requests[0].Headers
 		if h.Get("Authorization") != "Token "+testToken || h.Get("Accept") != "application/json" ||
-			h.Get("User-Agent") != userAgent {
+			h.Get("User-Agent") != "Octo-Seafile-Connector/1.0" {
 			t.Fatalf("%s missing API headers: %v", key, h)
 		}
 	}

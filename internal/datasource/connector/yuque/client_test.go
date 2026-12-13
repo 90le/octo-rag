@@ -68,6 +68,9 @@ func TestClient_Ping_SendsAuthHeader(t *testing.T) {
 	f.mux = http.NewServeMux()
 	f.mux.HandleFunc("/api/v2/user", func(w http.ResponseWriter, r *http.Request) {
 		gotToken = r.Header.Get("X-Auth-Token")
+		if r.UserAgent() != "Octo-Yuque-Connector/1.0" {
+			t.Errorf("unexpected connector name: %q", r.UserAgent())
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v2UserResponse{Data: v2User{ID: 1, Login: "me"}})
 	})

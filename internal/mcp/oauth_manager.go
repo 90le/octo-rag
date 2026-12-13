@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -19,7 +20,7 @@ import (
 
 // clientRegistrationName is sent as client_name during dynamic client
 // registration (RFC 7591).
-const clientRegistrationName = "业问"
+const clientRegistrationName = brand.ChineseName
 
 // oauthCallbackTimeout bounds token exchange after the browser lands on the
 // public callback route. The Gin request context is canceled once the client

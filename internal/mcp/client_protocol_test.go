@@ -167,6 +167,11 @@ func protocolRetryPeer(t *testing.T, mode string, discoverCount *int, cancel con
 			}
 			return result(`{"capabilities":{"tools":{}},"protocolVersions":["2026-07-28"]}`)
 		case "initialize":
+			data, err := json.Marshal(request.Params)
+			require.NoError(t, err)
+			var init sdk.InitializeParams
+			require.NoError(t, json.Unmarshal(data, &init))
+			require.Equal(t, "Octo", init.ClientInfo.Name)
 			if mode == "unavailable" {
 				return nil, errors.New("request failed with status 503")
 			}
@@ -176,6 +181,16 @@ func protocolRetryPeer(t *testing.T, mode string, discoverCount *int, cancel con
 			return result(`{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},` +
 				`"serverInfo":{"name":"peer","version":"1"}}`)
 		case "tools/list":
+			if mode != "silent-legacy" && mode != "method-not-found" {
+				data, err := json.Marshal(request.Params)
+				require.NoError(t, err)
+				var params struct {
+					Meta *sdk.Meta `json:"_meta"`
+				}
+				require.NoError(t, json.Unmarshal(data, &params))
+				require.NotNil(t, params.Meta.ClientInfo())
+				require.Equal(t, "Octo", params.Meta.ClientInfo().Name)
+			}
 			return result(`{"tools":[{"name":"echo","inputSchema":{"type":"object",` +
 				`"properties":{"x":{"type":"string","x-mcp-header":"Value"}}}}]}`)
 		case "tools/call":

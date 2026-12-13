@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/brand"
 )
 
 type boundedGitOutput struct{ bytes.Buffer }
@@ -102,7 +104,7 @@ func (c *Connector) publicCommitExists(ctx context.Context, repo, commit string)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("User-Agent", "octo-weknora")
+	req.Header.Set("User-Agent", brand.UserAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return false

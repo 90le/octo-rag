@@ -12,6 +12,30 @@ import (
 	"github.com/mmcdole/gofeed"
 )
 
+func TestFeedUserAgentUsesOctoUnlessOverridden(t *testing.T) {
+	const expected = "Mozilla/5.0 (compatible; Octo-RSS/1.0; +https://github.com/90le/octo-weknora)"
+	for _, tc := range []struct {
+		custom string
+		feed   bool
+		want   string
+	}{
+		{"", true, expected},
+		{"CustomFeed/1.0", true, "CustomFeed/1.0"},
+		{"CustomFeed/1.0", false, expected},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.UserAgent() != tc.want {
+				t.Errorf("User-Agent = %q, want %q", r.UserAgent(), tc.want)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		c := newClient(map[string]string{"User-Agent": tc.custom})
+		if _, err := c.fetch(t.Context(), srv.URL, 16, tc.feed); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestFetchResponseSizeLimit(t *testing.T) {
 	const limit = 16
 	for _, chunked := range []bool{false, true} {

@@ -5,14 +5,19 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const (
-	productIdentityAnswer        = "我是业问，秒针的企业知识问答助手。"
-	productIdentityAnswerEnglish = "I’m Yewen, the enterprise knowledge assistant from Miaozhen."
+	productIdentityAnswer        = "我是" + brand.ChineseName + "，" + brand.ChineseVendor + "的企业知识问答助手。"
+	productIdentityAnswerEnglish = "I’m " + brand.Name + ", the enterprise knowledge assistant from " + brand.Vendor + "."
 )
+
+// Match the current product name and earlier display names only in
+// standalone identity questions. Mentions in business queries pass through.
+const productNamePattern = `(?:(?:业问|業問)(?:\s*` + brand.Name + `)?|` + brand.Name + `|Yewen)`
 
 var (
 	selfIdentityQuestion = regexp.MustCompile(`(?i)^(?:(?:请问|请|能不能|能否)\s*)?(?:` +
@@ -21,8 +26,10 @@ var (
 		`(?:啊|吗|嘛|么|呢)?|` +
 		`你(?:叫什么(?:名字)?|是谁(?:开发|做|提供)的)(?:啊|吗|嘛|么|呢)?|` +
 		`你的(?:底座|架构|底层|底层架构|产品归属|开发者)(?:是什么|是啥|是谁|是哪个|是哪里)(?:啊|吗|嘛|么|呢)?|` +
-		`(?:简单)?介绍一下(?:你自己|自己)|你和(?:腾讯|秒针|业问)(?:是)?(?:什么关系|有什么关系)|` +
-		`业问(?:是谁|是什么(?:产品)?|是哪家的(?:产品)?|是谁做的)|` +
+		`(?:简单)?介绍一下(?:你自己|自己)|你和\s*(?:腾讯|秒针|` + productNamePattern + `)\s*(?:是)?(?:什么关系|有什么关系)|` +
+		productNamePattern + `\s*(?:是谁|是什么(?:产品)?|是哪家的(?:产品)?|是谁做的)|` +
+		`(?:介绍一下|什么是|你是)\s*` + productNamePattern + `\s*(?:吗|嘛|么|呢)?|` +
+		`(?:who is|what is|what's|are you|who built|who made|who owns|tell me about) ` + productNamePattern + `|` +
 		`(?:who|what) are you|what(?:'s| is) your (?:name|product|platform|foundation)|` +
 		`who (?:built|made|owns|provides) you|are you (?:a )?(?:tencent|miaozhen)(?: product| assistant)?|` +
 		`tell me about yourself)$`)

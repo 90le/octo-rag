@@ -30,6 +30,8 @@ func TestCheckpointScriptUsesExternalGitDir(t *testing.T) {
 
 	require.Len(t, runner.calls, 1)
 	assertWorkspaceGitLayout(t, runner.calls[0])
+	require.Contains(t, runner.calls[0], "config user.name 'Octo Agent'")
+	require.Contains(t, runner.calls[0], "config user.email agent@weknora.local")
 	require.NotContains(t, runner.calls[0], "git init -q "+sandbox.SessionWorkspaceRoot)
 	require.NotContains(t, runner.calls[0], "git -C "+sandbox.SessionWorkspaceRoot)
 }

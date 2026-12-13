@@ -123,6 +123,57 @@ def cli_rules():
                    "contains", [f"name: {name}", "`octo`"])
 
 
+def kernel_brand_rules():
+    """Pin display strings independently of upstream-compatible identifiers."""
+    for key, value in (
+        ("Name", '"Octo"'),
+        ("ChineseName", '"业问 " + Name'),
+        ("Vendor", '"Miaozhen"'),
+        ("ChineseVendor", '"秒针"'),
+        ("Lite", 'Name + " Lite"'),
+        ("RepositoryURL", '"https://github.com/90le/octo-weknora"'),
+        ("UserAgent", 'Name + "/1.0"'),
+    ):
+        yield Rule("identity", f"后端品牌 {key}", "internal/brand/identity.go", "line",
+                   rf"^\s*{key}\s*=\s*{re.escape(value)}\s*$")
+
+    yield Rule("identity", "服务端 API 标题和项目地址", "cmd/server/main.go", "contains",
+               ["Octo API", "业问 Octo 知识库管理系统 API 文档", "https://github.com/90le/octo-weknora"])
+    for path in ("application/service/workspace_reset.go", "sandbox/session_manager.go"):
+        yield Rule("identity", "工作区提交显示名和兼容标识", f"internal/{path}", "contains",
+                   ["config user.name 'Octo Agent'", "config user.email agent@weknora.local"])
+    for path in ("application/service/session_product_identity.go", "types/prompt_instructions.go"):
+        yield Rule("identity", "助手产品身份", f"internal/{path}", "contains",
+                   ["brand.ChineseName", "brand.Name", "brand.ChineseVendor", "brand.Vendor"])
+    yield Rule("identity", "中英文自我介绍", "internal/application/service/session_product_identity_test.go", "contains",
+               ["我是业问 Octo，秒针的企业知识问答助手。", "I’m Octo, the enterprise knowledge assistant from Miaozhen."])
+    yield Rule("identity", "MCP 客户端", "internal/mcp/client.go", "contains",
+               ["Name: brand.Name", "SetClientInfo(clientImplementation())"])
+    yield Rule("identity", "MCP 服务端展示名", "internal/mcpserver/server.go", "contains",
+               ["server.WithTitle(brand.Name)", "brand.Name + \" knowledge workspace."])
+    yield Rule("identity", "浏览器扩展", "internal/browserskill/authorization.go", "contains",
+               ['"service_name": brand.Name', 'filename="browser-skill-octo.zip"'])
+    yield Rule("identity", "模型请求", "internal/models/api/endpoint.go", "contains",
+               ['Set("User-Agent", brand.Name)'])
+    yield Rule("identity", "Webhook 展示名和兼容签名头", "internal/application/service/embed_webhook.go", "contains",
+               ['brand.Name+"-Embed-Webhook/1.0"', 'Set("X-WeKnora-Signature",'])
+    yield Rule("identity", "MCP 动态注册显示名", "internal/mcp/oauth_manager.go", "contains",
+               ["clientRegistrationName = brand.ChineseName"])
+    yield Rule("identity", "记忆导出文件名", "internal/handler/memory.go", "contains",
+               ['filename="octo-memories.json"'])
+    yield Rule("identity", "知识运营报告标题", "internal/octobusiness/ops_v4.go", "contains",
+               ['brand.ChineseName + " 知识运营报告'])
+    for source in ("connector", "public_ref", "release_catalog", "snapshot"):
+        yield Rule("identity", f"GitHub 数据源请求 {source}", f"internal/datasource/connector/github/{source}.go",
+                   "contains", ['Set("User-Agent", brand.UserAgent)'])
+    for provider in ("duckduckgo", "searxng", "searchapi", "serply"):
+        yield Rule("identity", f"搜索请求 {provider}", f"internal/infrastructure/web_search/{provider}.go",
+                   "contains", ['Set("User-Agent", brand.UserAgent)'])
+    for provider in ("ima", "nextcloud", "rss", "seafile", "yuque"):
+        yield Rule("identity", f"数据源请求 {provider}", f"internal/datasource/connector/{provider}/client.go",
+                   "contains", ["brand.Name"])
+
+
 def rules():
     yield from cli_rules()
     yield Rule(
@@ -179,15 +230,7 @@ def rules():
         yield Rule("identity", f"界面文案里的产品名（{language}）", locale, "count", (pattern, minimum))
         yield Rule("identity", f"界面文案里的 Octo 字样（{language}）", locale, "count", (r"\bOcto\b", 4))
         yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
-    yield Rule(
-        "identity",
-        "问答助手的自我介绍",
-        "internal/application/service/session_product_identity.go",
-        "contains",
-        ["我是业问，秒针的企业知识问答助手。", "I’m Yewen, the enterprise knowledge assistant from Miaozhen."],
-    )
-    yield Rule("identity", "自我介绍的测试", "internal/application/service/session_product_identity_test.go", "exists", None)
-    yield Rule("identity", "系统提示词里的产品身份", "internal/types/prompt_instructions.go", "contains", ["Identify the product as 业问"])
+    yield from kernel_brand_rules()
     yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 Octo（octo-weknora）")
 
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
