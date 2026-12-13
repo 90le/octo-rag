@@ -79,7 +79,7 @@
 
 ### 更新日志
 
-按[开发流程](docs/workflow/development.md#7-版本号)写「未发布」，每版依次使用新增、改进、修复，每类最多一次。同一功能合并为一条。过程、提交清单和测试细节留在 PR。仅重构或调整流程且不影响用户时，说明原因即可。运行 `python3 scripts/check_docs.py` 检查格式。
+按[开发流程](docs/workflow/development.md#7-版本号)写「未发布」，每版依次使用新增、改进、修复，每类最多一次。同一功能合并为一条。过程、提交清单和测试细节留在 PR。仅重构或调整流程且不影响用户时，说明原因即可。运行 `python3 scripts/check_docs.py` 检查格式。并行新增条目冲突时先运行 `python3 scripts/octo_changelog.py resolve` 预览，仅在核对确属纯新增后使用 `--write`，复查再暂存。
 
 ## 6. graphify（本机代码导航）
 

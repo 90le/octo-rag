@@ -125,6 +125,22 @@ python3 scripts/check_docs.py
 
 第一条只预览差异。确认后加 `--write` 写入，可用 `--pr 123` 关联本仓 PR。相同内容重复执行没有副作用，同一分类下已有同名主题时手工合并原条目。发布时把本期条目移到 `## [x.y.z] - YYYY-MM-DD`，保留一个位于最前的 `## [未发布]`，同步版本导航。文档检查校验日期、最新版本与 `VERSION`、版本顺序、分类和重复主题，允许省略空分类。
 
+#### 合并并行分支的日志
+
+两个分支都在「未发布」新增条目而引发 Git 冲突时，在手工编辑前运行 `python3 scripts/octo_changelog.py resolve` 预览差异。脚本读取共同基线、本分支和待合入分支的日志，按新增、改进、修复排列分类，保留各分支条目的相对顺序。并列的新条目按主题排序，完全相同的条目只保留一次。
+
+确认预览后再写入并复查。
+
+```bash
+python3 scripts/octo_changelog.py resolve --write
+git diff --cc -- CHANGELOG.md
+python3 scripts/check_docs.py
+```
+
+脚本只原子替换工作区的日志，核对结果后用 `git add CHANGELOG.md` 标记已解决。若要恢复 Git 最初的冲突标记，须确认没有后续手工修改、当前合并的 `AUTO_MERGE` 快照仍在，再运行 `git restore --source=AUTO_MERGE --worktree -- CHANGELOG.md`。
+
+若任一方改写、删除或调换原条目，变更版本导航、说明或历史版本，同名主题出现不同内容或归类，或日志格式不规范，脚本会停止。缺少 Git 三方索引或 `AUTO_MERGE` 快照、冲突文件已被编辑时，也会保留现场。此时逐项手工核对，再运行文档检查。
+
 ## 8. 本地环境注意事项（没有 C 编译器的 Windows 开发机）
 
 - 本机无 C 编译器：`go build ./...` 会在 `internal/utils`（pg_query，cgo）失败，`go build ./cmd/server` 同样依赖它；类型相关的 golangci-lint 规则本地不可用。这些交给 CI，或者在 Linux、WSL 上运行。
