@@ -293,12 +293,8 @@ func (s *sessionService) GetSession(ctx context.Context, id string) (*types.Sess
 
 	// Best-effort IM origin so the Web console can classify the session's
 	// folder on read; a lookup failure must not fail the detail request.
-	if session.IMPlatform == "" {
-		if platform, pErr := s.sessionRepo.GetIMPlatform(ctx, tenantID, session.ID); pErr == nil {
-			session.IMPlatform = platform
-		} else {
-			logger.Warnf(ctx, "Failed to resolve IM platform for session %s: %v", session.ID, pErr)
-		}
+	if pErr := s.attachWebSandboxOrigin(ctx, session); pErr != nil {
+		logger.Warnf(ctx, "Failed to resolve IM platform for session %s: %v", session.ID, pErr)
 	}
 
 	logger.Infof(ctx, "Session retrieved successfully, ID: %s, tenant ID: %d", session.ID, session.TenantID)
@@ -316,7 +312,13 @@ func (s *sessionService) GetOwnedSession(ctx context.Context, id string) (*types
 	}
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
-	return s.sessionRepo.Get(ctx, tenantID, userID, id)
+	session, err := s.sessionRepo.Get(ctx, tenantID, userID, id)
+	if strict, _ := ctx.Value(webSandboxReadKey{}).(bool); err == nil && strict {
+		if err := s.attachWebSandboxOrigin(ctx, session); err != nil {
+			return nil, err
+		}
+	}
+	return session, err
 }
 
 // GetSessionByID loads a session by tenant and id without user scoping.
@@ -960,7 +962,7 @@ func (s *sessionService) notifyBackgroundDelete(ctx context.Context, session *ty
 // session deletion. Call this while the session row is still live so the
 // sandbox_config_id pin resolves to the correct named backend.
 func (s *sessionService) destroyBoundSandbox(ctx context.Context, sessionID string) {
-	if sessionID == "" {
+	if sessionID == "" || !canUseWebSandbox(ctx, s.sandboxPinner, sessionID) {
 		return
 	}
 	if releaser, ok := s.hostSandbox.(sandbox.SessionStateReleaser); ok {
@@ -1260,7 +1262,7 @@ func (s *sessionService) holdSandboxTurn(
 		return ctx, noop, err
 	}
 	// The process-wide manager is tried before the per-session resolver.
-	if types.HasIMKnowledgeScope(ctx) {
+	if agentSandboxBlocked(ctx) || !canUseWebSandbox(ctx, s.sandboxPinner, sessionID) {
 		return ctx, releaseGate, nil
 	}
 	begin := func(mgr sandbox.Manager) (context.Context, func(), error) {

@@ -94,6 +94,14 @@ func (s *SandboxTerminalService) resolveSessionManager(
 	ctx context.Context,
 	sessionID string,
 ) (sandbox.Manager, SandboxPin, error) {
+	allowed, err := s.pinner.webSandboxAllowed(ctx, sessionID)
+	if err != nil {
+		return nil, SandboxPin{}, err
+	}
+	if !allowed {
+		// ErrNoLiveSessionSandbox would invite the create/resume branch.
+		return nil, SandboxPin{}, ErrTerminalAuthDenied
+	}
 	if s.pinner == nil || s.desktop {
 		return nil, SandboxPin{}, sandbox.ErrNoLiveSessionSandbox
 	}

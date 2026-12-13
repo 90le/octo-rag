@@ -84,7 +84,7 @@ func (s *Service) resolveOctoIdentitySession(
 	if result != nil {
 		return result, nil
 	}
-	created, err := s.sessionService.CreateSession(ctx, &types.Session{
+	created, err := s.sessionService.CreateSession(types.WithOctoSessionCreation(ctx), &types.Session{
 		TenantID: tenantID, Title: imInitialSessionTitle(msg, buildUserSessionTitle),
 		Description: "Auto-created from octo IM integration",
 	})

@@ -36135,6 +36135,10 @@
                 "user_id": {
                     "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
                     "type": "string"
+                },
+                "web_sandbox_allowed": {
+                    "description": "WebSandboxAllowed is a server-derived UI hint. Live operations recheck the origin.",
+                    "type": "boolean"
                 }
             }
         },
@@ -36344,6 +36348,10 @@
                 "user_id": {
                     "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
                     "type": "string"
+                },
+                "web_sandbox_allowed": {
+                    "description": "WebSandboxAllowed is a server-derived UI hint. Live operations recheck the origin.",
+                    "type": "boolean"
                 }
             }
         },

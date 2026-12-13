@@ -770,11 +770,8 @@ import SandboxCommandProgress from '@/components/SandboxCommandProgress.vue';
 import ToolResultRenderer from './ToolResultRenderer.vue';
 import { attachReasoningToTools, earlierStepKeys } from '@/utils/agentTimelinePresentation';
 import CollaborationTasks from './CollaborationTasks.vue';
-import { childAgentTabsKey, childAgentTaskLookupKey } from '@/composables/useChildAgentTabs';
+import { childAgentTabsKey, childAgentTaskLookupKey, childAgentViewsKey } from '@/composables/useChildAgentTabs';
 import { useChildAgentViewer } from '@/composables/useChildAgentViewer';
-import { defineAsyncComponent } from 'vue';
-const ChildAgentStream = defineAsyncComponent(() => import('./ChildAgentStream.vue'));
-const TeamActivity = defineAsyncComponent(() => import('./TeamActivity.vue'));
 import ProgressUpdates from './ProgressUpdates.vue';
 import { foldProgressIntoThinking, groupProgressUpdates } from '@/utils/agentTimelinePresentation';
 import { isUnresolvedCollaborationPrompt, collaborationActivity, collaborationWaitState, collaborationTimeline, collaborationTasks, countToolCalls } from '@/utils/collaborationDisplay';
@@ -1719,7 +1716,10 @@ configureMarkedForChatMarkdown();
 const eventStream = computed(() => props.session?.agentEventStream || []);
 const childAgentTabs = inject(childAgentTabsKey, null);
 const lookupChildTask = inject(childAgentTaskLookupKey, null);
-const canInspectTeam = computed(() => !!authStore.currentUserId && !!authStore.effectiveTenantId &&
+const teamViews = inject(childAgentViewsKey, null);
+const ChildAgentStream = teamViews?.stream;
+const TeamActivity = teamViews?.activity;
+const canInspectTeam = computed(() => !!teamViews?.allowed.value && !!authStore.currentUserId && !!authStore.effectiveTenantId &&
   !props.childView && !props.readOnly && !props.channelArtifact && !props.embeddedMode && !props.embedToken && !props.embedChannelId);
 const teamScope = computed(() => JSON.stringify([
   authStore.currentUserId, authStore.effectiveTenantId, authStore.currentTenantRole, canInspectTeam.value,

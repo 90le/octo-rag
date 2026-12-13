@@ -131,7 +131,8 @@ func (s *sessionService) PrepareIMSandboxTurn(ctx context.Context) (context.Cont
 		return nil, err
 	}
 	grant, _ := types.IMSandboxGrantFromContext(prepared)
-	if err := ReconcileIMSandboxBeforeTurn(prepared, s.sandboxPinner, s.sandboxResolver, grant.SessionID); err != nil {
+	prepared, err = prepareIMSandboxBinding(prepared, s.sandboxPinner, s.sandboxResolver, grant.SessionID)
+	if err != nil {
 		return nil, sandboxPreparationError("reconcile", err)
 	}
 	return context.WithValue(prepared, imSandboxFreshTurnKey{}, true), nil
@@ -253,24 +254,37 @@ func ReconcileIMSandboxBeforeTurn(
 	resolver sandbox.TenantSandboxResolver,
 	sessionID string,
 ) error {
+	_, err := prepareIMSandboxBinding(ctx, pinner, resolver, sessionID)
+	return err
+}
+
+// Pin the physical address to the authenticated turn before the first
+// inspection. Every later manager instance must use the same address.
+func prepareIMSandboxBinding(
+	ctx context.Context, pinner *SessionSandboxPinner, resolver sandbox.TenantSandboxResolver, sessionID string,
+) (context.Context, error) {
 	grant, err := ValidateIMSandboxPin(ctx, pinner, sessionID, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resolver == nil {
-		return errors.New("octo sandbox: binding resolver unavailable")
+		return nil, errors.New("octo sandbox: binding resolver unavailable")
 	}
 	pin, err := pinner.Read(ctx, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	manager, err := resolver.Resolve(ctx, grant.TenantID, grant.ConfigID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	backend, ok := manager.(*sandbox.SessionBoundManager)
 	if !ok || backend.GetType() != sandbox.SandboxTypeDocker {
-		return errors.New("octo sandbox: isolated Docker manager required")
+		return nil, errors.New("octo sandbox: isolated Docker manager required")
+	}
+	ctx, err = backend.PrepareIMBinding(ctx, sessionID, !pin.IsZero())
+	if err != nil {
+		return nil, err
 	}
 	// Never remove an orphan binding where the owning session lacks its
 	// authoritative SQL pin. Quiesce still stops it if ownership is proven.
@@ -285,15 +299,15 @@ func ReconcileIMSandboxBeforeTurn(
 	if errors.Is(err, sandbox.ErrIMSandboxNotFound) {
 		// A pin can be saved before the first command creates a container.
 		// A successful authoritative lookup proving no binding is safe.
-		return nil
+		return ctx, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if pin.IsZero() {
-		return ErrIMSandboxBaselineNotEmpty
+		return nil, ErrIMSandboxBaselineNotEmpty
 	}
-	return nil
+	return ctx, nil
 }
 
 // ErrIMSandboxBaselineNotEmpty means a pin or underlying session binding

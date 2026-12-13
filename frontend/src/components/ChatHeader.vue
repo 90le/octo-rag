@@ -173,6 +173,7 @@ type MenuMode = 'menu' | 'delete' | 'grants'
 const props = defineProps<{
   session: ChatHeaderSession | null
   readOnly?: boolean
+  webSandboxAllowed: boolean
 }>()
 
 const { t } = useI18n()
@@ -203,7 +204,7 @@ watch(() => [props.session?.id, props.session?.kind] as const, async ([id, kind]
 const titleTextRef = ref<HTMLElement | null>(null)
 useSessionTitleMotion(titleTextRef, () => props.session?.id, () => displayTitle.value)
 const workspaceLabel = computed(() => {
-  if (!props.session) return ''
+  if (!props.session || !props.webSandboxAllowed) return ''
   if (!shouldRenderHostProjectSettings(deploymentCapabilities.isSupported('settings.sandbox.host'))) {
     return ''
   }

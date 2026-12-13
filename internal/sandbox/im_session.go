@@ -84,104 +84,98 @@ func (m *SessionBoundManager) RequireIMDiskIsolation() error {
 // one without replacing/recovering it. It inspects the actual Docker object
 // before returning the exact sandbox ID to be used for this operation.
 func (m *SessionBoundManager) EnsureIMSession(ctx context.Context, sessionID string, create bool) (string, error) {
-	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || !types.HasIMKnowledgeScope(ctx) || (!grant.AllowShell && !grant.AllowSkills) ||
-		grant.SessionID != sessionID ||
-		m == nil || m.remoteDisabled() || m.dockerClient == nil || m.GetType() != SandboxTypeDocker ||
-		m.config == nil ||
-		m.lifecycle == nil ||
-		m.lifecycle.sandboxConfigID != grant.ConfigID ||
-		m.lifecycle.bootstrapper != nil ||
-		m.config.DockerImage != strings.TrimSpace(getIMTrustedImage()) ||
-		m.config.DockerNetworkMode != "none" ||
-		len(m.config.EnvVars) != 0 {
-		return "", errors.New("octo sandbox: isolated Docker configuration unavailable")
+	id, _, err := m.checkedIMSession(ctx, sessionID, create, "")
+	return id, err
+}
+
+// checkedIMSession connects only an already inspected and still expected
+// container. IM never enters ordinary metadata adoption, replacement or resume.
+func (m *SessionBoundManager) checkedIMSession(
+	ctx context.Context, sessionID string, create bool, expectedID string,
+) (string, RemoteSandboxHandle, error) {
+	session, err := m.imSessionKey(ctx, sessionID)
+	if err != nil {
+		return "", nil, err
 	}
-	if err := m.RequireIMDiskIsolation(); err != nil {
-		return "", err
+	if err = RequireIMBoundedOutput(); err != nil {
+		return "", nil, err
+	}
+	connect := expectedID != ""
+	if _, hasExpected := ctx.Value(imExpectedBindingKey{}).(imExpectedBinding); hasExpected {
+		inspected, err := expectedIMSandbox(ctx, sessionID)
+		if err != nil || (connect && inspected != expectedID) {
+			return "", nil, types.ErrIMSandboxDenied
+		}
+		expectedID = inspected
+	}
+	if address, ok := ctx.Value(imAddressKey{}).(*imAddress); ok && address.orphan && (create || expectedID != "") {
+		return "", nil, types.ErrIMSandboxDenied
 	}
 	policy := types.IMSandboxPolicyFromContext(ctx)
-	if !imPolicyID.MatchString(policy) || m.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] != policy {
-		return "", errors.New("octo sandbox: turn policy is unavailable or changed")
-	}
-	if err := setIMOutputLimit(&RemoteExecRequest{}, IMMaxOutputBytes/2); err != nil {
-		return "", err
-	}
-	if err := grant.Revalidate(ctx); err != nil {
-		return "", types.ErrIMSandboxDenied
-	}
-	key, err := m.sessionKey(ctx, sessionID)
-	if err != nil || key.TenantID != grant.TenantID {
-		return "", types.ErrIMSandboxDenied
-	}
 	var sandboxID string
-	err = m.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
-		exists, err := m.checker.SessionExists(lockCtx, key)
+	var handle RemoteSandboxHandle
+	err = m.bindings.WithLifecycleLock(ctx, session, func(locked context.Context) error {
+		exists, err := m.checker.SessionExists(locked, session)
 		if err != nil {
 			return err
 		}
 		if !exists {
 			return ErrSandboxSessionDeleted
 		}
-		binding, err := m.lifecycle.readBinding(lockCtx, key)
+		key, current, err := m.imBindingLocked(locked, session)
 		if err != nil {
 			return err
 		}
-		if binding == nil {
-			if !create {
+		if current == nil {
+			if !create || expectedID != "" {
 				return ErrIMSandboxNotFound
 			}
-			if _, err = m.lifecycle.createAndBind(lockCtx, key); err != nil {
+			// Keep the shared admission queue and create-if-absent semantics.
+			// Prove the new object's identity before any cleanup decision.
+			_, err = m.lifecycle.createAt(locked, key, session, func(ctx context.Context, binding SessionSandboxBinding) error {
+				item, err := m.inspectIMContainer(ctx, key, binding)
+				if err != nil {
+					return err
+				}
+				return m.verifyIMContainer(ctx, session, key, item, policy)
+			})
+			if err != nil && !errors.Is(err, errInspectBindingWinner) {
 				return err
 			}
-			binding, err = m.lifecycle.readBinding(lockCtx, key)
+			current, err = m.readIMContainer(locked, key)
 			if err != nil {
 				return err
 			}
-			if binding == nil {
+			if current == nil {
 				return errors.New("octo sandbox: created binding not found")
 			}
-		}
-		// A stale marker alone must not destroy or strand the old session. The
-		// current image and full policy labels below still have to match.
-		if binding.Provider != SandboxTypeDocker || binding.ConfigID != grant.ConfigID ||
-			binding.TemplateID != m.config.DockerImage {
-			return errors.New("octo sandbox: existing binding does not match the authorized clean image")
-		}
-		img, err := m.dockerClient.api.ImageInspect(lockCtx, m.config.DockerImage)
-		if err != nil {
-			return fmt.Errorf("octo sandbox: inspect clean image: %w", err)
-		}
-		inspected, err := m.dockerClient.api.ContainerInspect(
-			lockCtx,
-			binding.SandboxID,
-			client.ContainerInspectOptions{},
-		)
-		if err != nil {
-			return fmt.Errorf("octo sandbox: inspect session container: %w", err)
-		}
-		if err = verifyIMDockerContainer(
-			inspected.Container, img.InspectResponse, *binding, key, m.config.DockerImage, policy,
-		); err != nil {
-			return err
-		}
-		if m.imDiskVerifier != nil {
-			if err = m.imDiskVerifier.VerifyIMSandboxDisk(
-				lockCtx, key.TenantID, key.SessionID, grant.ConfigID, inspected.Container,
-			); err != nil {
-				return fmt.Errorf("%w: %v", ErrIMDiskLimitUnavailable, err)
+			if address, ok := locked.Value(imAddressKey{}).(*imAddress); ok {
+				if err := address.observe(current); err != nil {
+					return err
+				}
 			}
 		}
-		sandboxID = binding.SandboxID
-		return nil
+		if expectedID != "" && current.binding.SandboxID != expectedID {
+			return ErrBoundSandboxChanged
+		}
+		if err := m.verifyIMContainer(locked, session, key, current, policy); err != nil {
+			return err
+		}
+		sandboxID = current.binding.SandboxID
+		if !connect {
+			return nil
+		}
+		connectCtx := context.WithValue(locked, imConnectLabelsKey{}, cloneMetadata(current.actual.Config.Labels))
+		handle, err = m.client.Connect(connectCtx, RemoteConnectRequest{SandboxID: sandboxID})
+		if err != nil {
+			return err
+		}
+		return m.lifecycle.validateHandle(handle, sandboxID)
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if sandboxID == "" {
-		return "", errors.New("octo sandbox: inspected container unavailable")
-	}
-	return sandboxID, nil
+	return sandboxID, handle, nil
 }
 
 func getIMTrustedImage() string { return strings.TrimSpace(getenvIMImage()) }
@@ -304,18 +298,8 @@ func (m *SessionBoundManager) ExecIMShell(
 	if err != nil || expected != sandboxID {
 		return nil, errors.New("octo sandbox: binding changed")
 	}
-	// Even an internal caller holding the binding context must recheck the
-	// native principal and actual container before starting another command.
-	inspected, err := m.EnsureIMSession(ctx, sessionID, false)
-	if err != nil || inspected != sandboxID {
-		return nil, errors.New("octo sandbox: authorization or inspected binding changed")
-	}
-	key, err := m.sessionKey(ctx, sessionID)
+	_, handle, err := m.checkedIMSession(ctx, sessionID, false, expected)
 	if err != nil {
-		return nil, err
-	}
-	handle, found, err := m.lookupSessionHandleForKey(ctx, key, sandboxID)
-	if err != nil || !found {
 		return nil, errors.New("octo sandbox: inspected binding unavailable")
 	}
 	workDir, err = cleanSessionWorkDir(workDir, false)
@@ -343,7 +327,7 @@ func (m *SessionBoundManager) ExecIMShell(
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	fail := func(cause error) (*ExecuteResult, error) {
-		if stopErr := m.stopIMContainer(ctx, sandboxID); stopErr != nil {
+		if stopErr := m.StopIMSession(ctx, sessionID, sandboxID); stopErr != nil {
 			return nil, errors.Join(cause, fmt.Errorf("%w: %v", ErrIMStopUnconfirmed, stopErr))
 		}
 		return nil, cause
@@ -381,108 +365,52 @@ func (m *SessionBoundManager) ExecIMShell(
 func (m *SessionBoundManager) QuiesceIMSession(
 	ctx context.Context, sessionID string, checkReplacement func(context.Context) error,
 ) (string, error) {
-	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || !types.HasIMKnowledgeScope(ctx) || (!grant.AllowShell && !grant.AllowSkills) ||
-		grant.SessionID != sessionID ||
-		m == nil ||
-		m.dockerClient == nil ||
-		m.lifecycle == nil ||
-		m.lifecycle.sandboxConfigID != grant.ConfigID {
-		return "", types.ErrIMSandboxDenied
-	}
-	if err := grant.Revalidate(ctx); err != nil {
-		return "", types.ErrIMSandboxDenied
-	}
-	key, err := m.sessionKey(ctx, sessionID)
-	if err != nil || key.TenantID != grant.TenantID {
-		return "", types.ErrIMSandboxDenied
+	session, err := m.imSessionKey(ctx, sessionID)
+	if err != nil {
+		return "", err
 	}
 	var id string
-	err = m.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
-		binding, err := m.lifecycle.readBinding(lockCtx, key)
+	err = m.bindings.WithLifecycleLock(ctx, session, func(locked context.Context) error {
+		key, current, err := m.imBindingLocked(locked, session)
 		if err != nil {
 			return err
 		}
-		if binding == nil {
+		if current == nil {
 			return ErrIMSandboxNotFound
 		}
-		if binding.Provider != SandboxTypeDocker || binding.ConfigID != grant.ConfigID {
-			return types.ErrIMSandboxDenied
-		}
-		inspected, err := m.dockerClient.api.ContainerInspect(
-			lockCtx,
-			binding.SandboxID,
-			client.ContainerInspectOptions{},
-		)
-		if err != nil {
+		// Prove ownership and the complete IM envelope BEFORE stopping. A
+		// matching ordinary Docker session is not authority to touch it.
+		if err = m.verifyIMContainer(locked, session, key, current, current.policy); err != nil {
 			return err
 		}
-		c := inspected.Container
-		if c.ID != binding.SandboxID || c.Config == nil {
-			return types.ErrIMSandboxDenied
-		}
-		labels := c.Config.Labels
-		if labels[dockerManagedLabel] != "true" ||
-			labels[remoteMetadataTenantID] != strconv.FormatUint(key.TenantID, 10) ||
-			labels[remoteMetadataSessionID] != key.SessionID ||
-			labels[remoteMetadataConfigID] != grant.ConfigID ||
-			labels[remoteMetadataProvider] != string(SandboxTypeDocker) ||
-			labels[remoteMetadataBindingVersion] != strconv.Itoa(SessionSandboxBindingVersion) {
-			return types.ErrIMSandboxDenied
-		}
-		if err = m.stopIMContainer(lockCtx, binding.SandboxID); err != nil {
+		if err = m.stopIMContainer(locked, current.actual); err != nil {
 			return fmt.Errorf("%w: %v", ErrIMStopUnconfirmed, err)
 		}
-		policy := types.IMSandboxPolicyFromContext(lockCtx)
-		oldPolicy := labels[remoteMetadataIMPolicy]
-		if checkReplacement != nil && oldPolicy != policy {
-			return m.discardStoppedIMSandbox(lockCtx, key, *binding, c, oldPolicy, policy, checkReplacement)
+		if checkReplacement != nil && current.policy != types.IMSandboxPolicyFromContext(locked) {
+			address, _ := locked.Value(imAddressKey{}).(*imAddress)
+			if address != nil && address.orphan {
+				return types.ErrIMSandboxDenied
+			}
+			if err = checkReplacement(locked); err != nil {
+				return err
+			}
+			if err = locked.Err(); err != nil {
+				return err
+			}
+			// Only a verified old IM workspace with a rechecked pin may
+			// rotate. New work remains lazy and uses the same chosen address.
+			if err := m.lifecycle.destroyVerifiedBindingLocked(locked, key, current.binding); err != nil {
+				return err
+			}
+			if address != nil {
+				address.id.Store(nil)
+			}
+			return nil
 		}
-		id = binding.SandboxID
+		id = current.binding.SandboxID
 		return nil
 	})
 	return id, err
-}
-
-// This is only a replacement path. Checking the old fingerprint here cannot
-// authorize reads or execution; EnsureIMSession still requires the new one.
-func (m *SessionBoundManager) discardStoppedIMSandbox(
-	ctx context.Context, key SessionSandboxKey, binding SessionSandboxBinding, c container.InspectResponse,
-	oldPolicy, policy string, checkReplacement func(context.Context) error,
-) error {
-	if !imPolicyID.MatchString(policy) || !imPolicyID.MatchString(oldPolicy) ||
-		m.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] != policy || m.config == nil {
-		return types.ErrIMSandboxDenied
-	}
-	trustedImage := getIMTrustedImage()
-	if m.config.DockerImage != trustedImage || binding.TemplateID != trustedImage {
-		return types.ErrIMSandboxDenied
-	}
-	if err := m.RequireIMDiskIsolation(); err != nil {
-		return err
-	}
-	img, err := m.dockerClient.api.ImageInspect(ctx, trustedImage)
-	if err != nil {
-		return err
-	}
-	if err = verifyIMDockerContainer(c, img.InspectResponse, binding, key, trustedImage, oldPolicy); err != nil {
-		return err
-	}
-	if m.imDiskVerifier != nil {
-		err = m.imDiskVerifier.VerifyIMSandboxDisk(ctx, key.TenantID, key.SessionID, binding.ConfigID, c)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrIMDiskLimitUnavailable, err)
-		}
-	}
-	if err = checkReplacement(ctx); err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	// The lifecycle lock serializes removal and the binding compare/delete.
-	// The new sandbox is created lazily; its attachments come from the session.
-	return m.lifecycle.destroyBindingLocked(ctx, key, binding)
 }
 
 // StopIMSession stops only the already-inspected, still-matching binding.
@@ -490,26 +418,37 @@ func (m *SessionBoundManager) discardStoppedIMSandbox(
 // creates, substitutes or deletes a sandbox.
 func (m *SessionBoundManager) StopIMSession(ctx context.Context, sessionID, sandboxID string) error {
 	expected, err := expectedIMSandbox(ctx, sessionID)
-	if err != nil || expected != sandboxID {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	if err != nil || expected != sandboxID || m == nil || m.lifecycle == nil || m.dockerClient == nil ||
+		!types.HasIMKnowledgeScope(ctx) || m.config == nil || !ok || grant.SessionID != sessionID ||
+		grant.ConfigID != m.lifecycle.sandboxConfigID || m.RequireIMDiskIsolation() != nil ||
+		m.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] != types.IMSandboxPolicyFromContext(ctx) {
 		return errors.New("octo sandbox: stop binding mismatch")
 	}
-	key, err := m.sessionKey(ctx, sessionID)
+	session, err := m.sessionKey(ctx, sessionID)
 	if err != nil {
 		return err
+	}
+	if session.TenantID != grant.TenantID || (m.lifecycle.configTenantID != 0 && m.lifecycle.configTenantID != grant.TenantID) {
+		return types.ErrIMSandboxDenied
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	binding, err := m.bindings.Get(cleanup, key)
-	if err != nil {
-		return err
-	}
-	if binding == nil || binding.SandboxID != sandboxID || binding.Provider != SandboxTypeDocker {
-		return errors.New("octo sandbox: stop binding changed")
-	}
-	return m.stopIMContainer(cleanup, sandboxID)
+	return m.bindings.WithLifecycleLock(cleanup, session, func(locked context.Context) error {
+		_, current, err := m.imBindingLocked(locked, session)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.binding.SandboxID != sandboxID || current.policy == "" ||
+			current.policy != types.IMSandboxPolicyFromContext(locked) {
+			return errors.New("octo sandbox: stop binding changed")
+		}
+		return m.stopIMContainer(locked, current.actual)
+	})
 }
 
-func (m *SessionBoundManager) stopIMContainer(ctx context.Context, sandboxID string) error {
+func (m *SessionBoundManager) stopIMContainer(ctx context.Context, inspected container.InspectResponse) error {
+	sandboxID := inspected.ID
 	if m == nil || m.dockerClient == nil || sandboxID == "" {
 		return errors.New("container identity unavailable")
 	}
@@ -521,11 +460,7 @@ func (m *SessionBoundManager) stopIMContainer(ctx context.Context, sandboxID str
 		}
 		return state.Status == "exited" || state.Status == "dead" || state.Status == "created"
 	}
-	before, err := m.dockerClient.api.ContainerInspect(cleanup, sandboxID, client.ContainerInspectOptions{})
-	if err != nil {
-		return err
-	}
-	if stopped(before.Container.State) {
+	if stopped(inspected.State) {
 		return nil
 	}
 	zero := 0
@@ -534,7 +469,7 @@ func (m *SessionBoundManager) stopIMContainer(ctx context.Context, sandboxID str
 	if inspectErr != nil {
 		return errors.Join(stopErr, inspectErr)
 	}
-	if !stopped(after.Container.State) {
+	if after.Container.ID != sandboxID || !stopped(after.Container.State) {
 		return errors.Join(stopErr, errors.New("container stop was not confirmed"))
 	}
 	return nil

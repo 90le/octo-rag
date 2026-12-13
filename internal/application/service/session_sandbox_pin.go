@@ -200,6 +200,15 @@ func (p *SessionSandboxPinner) Pin(
 		// no remote resource whose backend needs pinning.
 		return SandboxPin{}, nil
 	}
+	if !types.HasIMKnowledgeScope(ctx) {
+		allowed, err := p.webSandboxAllowed(ctx, sessionID)
+		if err != nil {
+			return SandboxPin{}, err
+		}
+		if !allowed {
+			return SandboxPin{}, types.ErrIMSandboxDenied
+		}
+	}
 	// Two attempts: a concurrent Clear can hand the row back unpinned between
 	// our update and our read, and returning that empty value would be the
 	// same silent lie as a missing session.
@@ -245,6 +254,13 @@ func (p *SessionSandboxPinner) Pin(
 // session and the pin is left stale. Readers must therefore treat a non-zero
 // pin as a hint, not a guarantee that the sandbox still exists.
 func (p *SessionSandboxPinner) Clear(ctx context.Context, sessionID string) error {
+	allowed, err := p.webSandboxAllowed(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return types.ErrIMSandboxDenied
+	}
 	return p.db.WithContext(ctx).
 		Model(&types.Session{}).
 		Where("id = ?", sessionID).
@@ -303,6 +319,15 @@ func resolveSandboxForExecution(
 			policy,
 			opts...,
 		)
+	}
+	allowed, err := pinner.webSandboxAllowed(ctx, sessionID)
+	if err != nil {
+		return nil, SandboxPin{}, err
+	}
+	if !allowed {
+		// A Web continuation may still answer using the original history.
+		// It must not select a desktop, shared machine or remote backend.
+		return sandbox.NewDisabledManager(), SandboxPin{}, nil
 	}
 	o := applyResolveOptions(opts)
 
@@ -430,6 +455,12 @@ func sandboxConfigForExistingSandbox(
 ) (SandboxPin, error) {
 	if pinner == nil || strings.TrimSpace(sessionID) == "" {
 		return SandboxPin{}, nil
+	}
+	if !types.HasIMKnowledgeScope(ctx) {
+		allowed, err := pinner.webSandboxAllowed(ctx, sessionID)
+		if !allowed || err != nil {
+			return SandboxPin{}, err
+		}
 	}
 	return pinner.Read(ctx, sessionID)
 }

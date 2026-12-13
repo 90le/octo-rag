@@ -314,9 +314,10 @@ func (r octoTeamReceipt) continueTurn(ctx context.Context, c octoTeamCommand, b 
 	switch c.action {
 	case teamDetails:
 		end := "未能完成或未确认送达"
-		if result == ProcessingCompleted {
+		switch result {
+		case ProcessingCompleted:
 			end = "已完成，汇总见原回复"
-		} else if result == ProcessingStopped {
+		case ProcessingStopped:
 			end = "已停止"
 		}
 		return TeamProgressSummary(r.ID, r.Status, policy) + "\n" + end, nil

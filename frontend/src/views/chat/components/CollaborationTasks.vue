@@ -13,7 +13,7 @@ import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
 import { collaborationStatusKey, type CollaborationTaskView } from '@/utils/collaborationDisplay'
 const props = defineProps<{ task: CollaborationTaskView; disabled?: boolean; motionPaused?: boolean; toolLabel: (name: string) => string }>()
 defineEmits<{ open: [task: CollaborationTaskView] }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const active = computed(() => props.task.status === 'running' && !props.motionPaused)
 const activity = computed(() => {
   if (props.task.status === 'running' && props.task.progress?.tool_name) {
@@ -21,7 +21,9 @@ const activity = computed(() => {
     const key = ['tool_running', 'tool_succeeded', 'tool_failed'].includes(phase || '') ? phase : 'tool_running'
     return `${t(`agentStream.collaboration.phase.${key}`)} · ${props.toolLabel(props.task.progress.tool_name)}`
   }
-  return t(collaborationStatusKey(props.task.status))
+  // Slim visitor locales do not contain Web-only team controls or states.
+  const key = collaborationStatusKey(props.task.status)
+  return t(te(key) ? key : 'agentStream.collaboration.status.unknown')
 })
 </script>
 <style scoped lang="less">

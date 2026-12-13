@@ -313,6 +313,7 @@ func NewAgentService(
 	svc.collaboration = collaboration
 	if collaboration != nil {
 		collaboration.artifactFiles = svc.collaborationArtifactFiles
+		collaboration.sandboxPinner = sandboxPinner
 	}
 	return svc
 }
@@ -328,6 +329,20 @@ func WithAgentToolExtensions(base interfaces.AgentService, extensions AgentToolE
 	return svc, nil
 }
 
+// clearAgentSandboxCapabilities applies to the per-turn copy, never the
+// stored preset. Disabling just the backend still leaves skill resources,
+// pinned names and a browser attached to the host.
+func clearAgentSandboxCapabilities(config *types.AgentConfig) {
+	config.SandboxConfigID = ""
+	config.SkillsEnabled = false
+	config.SkillDirs = nil
+	config.AllowedSkills = nil
+	config.TenantSkills = nil
+	config.PinnedSkillNames = nil
+	config.AttachmentSandboxCopies = nil
+	config.LocalBrowserEnabled = false
+}
+
 // CreateAgentEngine creates an agent engine with the given configuration and EventBus.
 // History is loaded once per turn by the caller (see service.LoadAgentHistory)
 // and handed to AgentEngine.Execute as llmContext; the engine is stateless across turns.
@@ -340,6 +355,14 @@ func (s *agentService) CreateAgentEngine(
 	sessionID, assistantMessageID string,
 ) (interfaces.AgentEngine, error) {
 	config = types.RestrictIMAgentConfig(ctx, config)
+	// Direct engine callers do not necessarily pass through AgentQA.
+	ctx = withAgentSandboxOrigin(ctx, s.sandboxPinner, sessionID, nil)
+	blocked := agentSandboxBlocked(ctx)
+	if blocked && config != nil {
+		turn := *config
+		clearAgentSandboxCapabilities(&turn)
+		config = &turn
+	}
 	logger.Infof(ctx, "Creating agent engine with custom EventBus")
 
 	// 1. Validate config
@@ -377,12 +400,14 @@ func (s *agentService) CreateAgentEngine(
 	// Register the shell first: file discovery needs a separate tool only
 	// when no shell is available. File access still follows the sandbox
 	// capability independently of the existing SkillsEnabled execution gate.
-	var hostApprovals tools.HostApprovals
-	if types.RunModeFromContext(ctx).Attended() && types.CanManageHostApprovals(ctx) {
-		hostApprovals = s.hostApprovals(chatModel)
+	if !blocked {
+		var hostApprovals tools.HostApprovals
+		if types.RunModeFromContext(ctx).Attended() && types.CanManageHostApprovals(ctx) {
+			hostApprovals = s.hostApprovals(chatModel)
+		}
+		s.registerSandboxShellIfAllowed(ctx, toolRegistry, sessionID, config, hostApprovals)
+		s.registerSandboxFileTools(ctx, toolRegistry, sessionID, config, hostApprovals)
 	}
-	s.registerSandboxShellIfAllowed(ctx, toolRegistry, sessionID, config, hostApprovals)
-	s.registerSandboxFileTools(ctx, toolRegistry, sessionID, config, hostApprovals)
 	s.registerWebPageFiles(ctx, toolRegistry, config, sessionID, assistantMessageID)
 	attachmentReader := s.registerAttachmentReader(ctx, toolRegistry, config, sessionID)
 	s.registerKnowledgeResourceReader(ctx, toolRegistry, config, sessionID)
@@ -452,7 +477,7 @@ func (s *agentService) CreateAgentEngine(
 	offerSkills := config.SkillsEnabled &&
 		(len(config.SkillDirs) > 0 || len(config.TenantSkills) > 0)
 	offerSkills = offerSkills || skills.InstructionSourceFromContext(ctx) != nil
-	if offerSkills {
+	if !blocked && offerSkills {
 		skillsManager, err := s.initializeSkillsManager(ctx, sessionID, config, toolRegistry)
 		if err != nil {
 			if types.HasIMKnowledgeScope(ctx) && config.SkillsEnabled {
@@ -476,15 +501,17 @@ func (s *agentService) CreateAgentEngine(
 		toolRegistry.RegisterTool(tools.NewBrowserSkillTool(s.browserSkill, scope, sessionID, instructions))
 	}
 
-	if s.collaboration != nil {
+	if !blocked && s.collaboration != nil {
 		if err := s.collaboration.attach(ctx, engine, toolRegistry, config, sessionID, assistantMessageID); err != nil {
 			return nil, err
 		}
 	}
 	s.attachBackgroundWork(ctx, engine, toolRegistry, sessionID, assistantMessageID)
 	toolRegistry.BindSession(sessionID)
-	engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sessionID, config))
-	if !types.HasIMKnowledgeScope(ctx) {
+	if !blocked {
+		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sessionID, config))
+	}
+	if !blocked && !types.HasIMKnowledgeScope(ctx) {
 		engine.SetDesktopEnabled(s.lookupSessionDesktopEnabled(ctx, sessionID, config))
 	}
 
@@ -869,7 +896,7 @@ func (s *agentService) resolveWorkspaceSandbox(
 	sessionID string,
 	config *types.AgentConfig,
 ) (sandbox.Manager, error) {
-	if s == nil {
+	if s == nil || agentSandboxBlocked(ctx) {
 		return nil, nil
 	}
 	configID := ""

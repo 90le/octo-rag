@@ -5,6 +5,7 @@ import test from 'node:test'
 import { compileTemplate } from '@vue/compiler-sfc'
 import * as vue from 'vue'
 import ts from 'typescript'
+import { teamSessionAllowed } from '../../utils/agentTeam'
 
 const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8')
 const start = source.indexOf('<div class="input-container"')
@@ -30,13 +31,13 @@ function nodes(node: any): any[] {
     : children && typeof children === 'object'
       ? Object.values(children).flatMap(slot => typeof slot === 'function' ? nodes(slot()) : []) : [])]
 }
-function render(kind: string | null, embeddedMode = false) {
-  const currentSession = vue.ref(kind === null ? null : { kind })
+function render(kind: string | null, embeddedMode = false, webSandboxAllowed = !embeddedMode, web_sandbox_allowed?: boolean) {
+  const currentSession = vue.ref(kind === null ? null : { kind, web_sandbox_allowed })
   const declaration = source.match(/const isAutomationSession = .*;/)![0]
   const isAutomationSession = runInNewContext(`${declaration}\nisAutomationSession`, { currentSession, computed: vue.computed })
   return nodes(exports.render({
     currentSession: currentSession.value, isAutomationSession: isAutomationSession.value,
-    embeddedMode, userHasScrolledUp: false, onClickScrollToBottom() {}, t: (key: string) => key,
+    embeddedMode, teamSessionAllowed, webSandboxAllowed, userHasScrolledUp: false, onClickScrollToBottom() {}, t: (key: string) => key,
     focusComposerOnMount: false, isReplying: false, composerLocked: false, session_id: 'session',
     currentAssistantMessageId: '', modelId: '', defaultModelId: '', steerQueue: [],
     isAgentStreamSession: () => true, $slots: {}, backgroundItems: [],
@@ -54,6 +55,15 @@ test('normal and embedded conversations keep their composer, while unknown sessi
   assert.ok(render('chat').some(node => node.type === 'InputField'))
   assert.ok(render(null, true).some(node => node.type === 'InputField'))
   assert.ok(!render(null).some(node => node.type === 'InputField'))
+})
+
+test('team overrides require Web access, including when legacy IM history is only known to the page', () => {
+  const disabled = (...args: Parameters<typeof render>) =>
+    render(...args).find(node => node.type === 'InputField')?.props['team-disabled']
+  assert.equal(disabled(''), false)
+  assert.equal(disabled('', false, true, false), true)
+  assert.equal(disabled('', false, false), true)
+  assert.equal(disabled(null, true), true)
 })
 
 test('automation history does not offer fork or rewind actions that lead back to a composer', () => {

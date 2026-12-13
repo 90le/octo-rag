@@ -416,6 +416,10 @@ def builtin_skill_rules():
                ['os.environ["OCTO_SKILL_DIR"]', "$OCTO_SKILL_DIR/scripts/html2pptx_pro.mjs"])
     yield Rule("identity", "演示文稿署名", "skills/executive-pptx/scripts/html2pptx_pro.mjs", "contains",
                ["pptx.author = '业问 Octo'", "pptx.company = '秒针'"])
+    yield Rule("fork", "Octo IM 会话与 Web 机器访问隔离", "internal/types/session_sandbox_origin.go",
+               "contains", ["WithOctoSessionCreation", "SessionAllowsWebSandbox", "AuthSourceIM"])
+    yield Rule("fork", "IM 独立容器绑定", "internal/sandbox/im_binding.go",
+               "contains", ["PrepareIMBinding", "IsIMSandboxMetadata", "octo-im-v1-"])
     yield Rule("identity", "沙箱技能目录和兼容入口", "internal/sandbox/skill_paths.go", "contains",
                ['"OCTO_SKILL_DIR"', '"YEWEN_SKILL_DIR"', '"WEKNORA_SKILL_DIR"'])
 

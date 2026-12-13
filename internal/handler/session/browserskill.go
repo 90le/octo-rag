@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -129,6 +130,23 @@ func browserSkillScope(ctx context.Context) browserskill.Scope {
 	return browserskill.Scope{Tenant: tenant, User: user}
 }
 
+// The local browser runs on the user's machine. Like Lite host approvals,
+// it requires the signed-in user, not a delegated or inferred identity.
+func (h *Handler) ownedBrowserSession(ctx context.Context, id string) *types.Session {
+	if !types.CanManageHostApprovals(ctx) {
+		return nil
+	}
+	principal, _ := types.PrincipalFromContext(ctx)
+	if uid, ok := types.UserIDFromContext(ctx); !ok || uid != principal.ID {
+		return nil
+	}
+	session, err := service.OwnedWebSandboxSession(ctx, h.sessionService, id)
+	if err != nil {
+		return nil
+	}
+	return session
+}
+
 // BrowserSkillConnection exposes task status and user controls for an owned conversation.
 func (h *Handler) BrowserSkillConnection(c *gin.Context) {
 	id := c.Param("session_id")
@@ -137,7 +155,7 @@ func (h *Handler) BrowserSkillConnection(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 40*time.Second)
 	defer cancel()
-	if _, err := h.sessionService.GetOwnedSession(ctx, id); err != nil {
+	if h.ownedBrowserSession(ctx, id) == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "session not found"})
 		return
 	}

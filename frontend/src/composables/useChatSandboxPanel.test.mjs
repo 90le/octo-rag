@@ -11,9 +11,9 @@ const end = source.indexOf('\nexport function useChatSandboxPanel(', start)
 assert.ok(start >= 0 && end > start)
 const factory = ts.transpile(source.slice(start, end).replace('export function', 'function'))
 
-function createPanel() {
-  return vm.runInNewContext(`${factory}; provideChatSandboxPanel()`, {
-    ref,
+function createPanel(canUseRuntime) {
+  return vm.runInNewContext(`${factory}; provideChatSandboxPanel(canUseRuntime)`, {
+    ref, canUseRuntime,
     initialPanelWidth: () => 420,
     provide() {},
     CHAT_SANDBOX_PANEL_KEY: Symbol(),
@@ -41,8 +41,18 @@ test('clicking another message folder switches focus without closing', () => {
   assert.equal(panel.artifactFocus.value.messageId, 'b')
 })
 
-test('folder entry switches from terminal or an unfocused header entry to its files', () => {
+test('a provider with no runtime capability opens files only', () => {
   const panel = createPanel()
+  panel.open('terminal')
+  panel.open('desktop')
+  assert.equal(panel.visible.value, false)
+  panel.open()
+  assert.equal(panel.activeTab.value, 'artifacts')
+  assert.equal(panel.visible.value, true)
+})
+
+test('folder entry switches from terminal or an unfocused header entry to its files', () => {
+  const panel = createPanel(() => true)
   panel.open()
   panel.toggleArtifacts('a')
   assert.equal(panel.visible.value, true)

@@ -76,8 +76,8 @@ type channelCollaborationKey struct{}
 // WithChannelCollaboration freezes the admitted origin for this turn.
 func WithChannelCollaboration(ctx context.Context, c *ChannelCollaboration) context.Context {
 	if c != nil {
-		copy := *c
-		c = &copy
+		snapshot := *c
+		c = &snapshot
 	}
 	return context.WithValue(ctx, channelCollaborationKey{}, c)
 }
@@ -88,6 +88,6 @@ func ChannelCollaborationFromContext(ctx context.Context) *ChannelCollaboration 
 	if c == nil {
 		return nil
 	}
-	copy := *c
-	return &copy
+	snapshot := *c
+	return &snapshot
 }

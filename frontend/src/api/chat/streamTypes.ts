@@ -1020,6 +1020,9 @@ export interface ChatHistoryMessage extends ChatMessage {
 }
 
 export interface ChatSessionDetail {
+  /** Server decision for interactive Web tools, independent of chat continuation. */
+  web_sandbox_allowed?: boolean
+  owner_auth_source?: string
   im_platform?: string
   im_origin?: SessionIMOrigin | null
   can_continue?: boolean

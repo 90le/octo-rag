@@ -29,6 +29,7 @@ import (
 type AgentCollaboration struct {
 	channelTurns  sync.Map // collaboration.Scope -> *channelCollaborationTurn
 	artifactFiles func(context.Context, *collaboration.Binding, string) tools.ArtifactFileSource
+	sandboxPinner *SessionSandboxPinner
 	Runtime       *collaboration.Runtime
 	db            *gorm.DB
 	agents        interfaces.CustomAgentService
@@ -430,7 +431,8 @@ func (s *AgentCollaboration) ownedWebSession(ctx context.Context, scope collabor
 	// GetSession permits some read-only admin views. Never use one to run a
 	// delegated task or to append to an unrelated channel's transcript.
 	if session == nil || session.ID != id || session.TenantID != scope.TenantID ||
-		session.UserID != scope.UserID || session.IMPlatform != "" {
+		session.UserID != scope.UserID || session.IMPlatform != "" ||
+		!types.SessionAllowsWebSandbox(session) || !canUseWebSandbox(ctx, s.sandboxPinner, id) {
 		return nil, collaboration.ErrScope
 	}
 	return session, nil

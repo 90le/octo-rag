@@ -1,5 +1,13 @@
-import { computed, shallowRef, type InjectionKey } from 'vue'
+import { computed, shallowRef, type Component, type ComputedRef, type InjectionKey } from 'vue'
 import { collaborationTasks, type CollaborationTaskView } from '../utils/collaborationDisplay'
+
+// Only the authenticated chat host provides interactive team views. The
+// shared timeline is also bundled by the public visitor entry.
+export const childAgentViewsKey: InjectionKey<{
+  activity: Component
+  stream: Component
+  allowed: ComputedRef<boolean>
+}> = Symbol('child-agent-views')
 
 export function createChildAgentTabs() {
   const entries = shallowRef<Array<{ id: string; initial: CollaborationTaskView; latest: () => CollaborationTaskView | undefined }>>([])

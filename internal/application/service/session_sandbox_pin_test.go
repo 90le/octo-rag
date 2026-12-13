@@ -30,8 +30,12 @@ func newPinTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
 	require.NoError(t, db.Migrator().DropTable(&types.Session{}))
 	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	createSandboxOriginTable(t, db)
 	require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{
 		"id":        "s-1",
 		"tenant_id": uint64(7),

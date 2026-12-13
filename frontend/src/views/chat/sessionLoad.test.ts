@@ -93,7 +93,7 @@ function fixture(
     firstQuery: ref(''),
     firstTeam: ref(null),
     chatAuth: { user: { id: 'owner' }, effectiveTenantId: 7 },
-    matchesTeamSend, teamSessionAllowed,
+    matchesTeamSend, teamSessionAllowed, webSandboxAllowed: ref(true),
     usemenuStore: { changeFirstQuery: () => {
       context.firstQuery.value = ''
       context.firstTeam.value = null
@@ -602,6 +602,20 @@ test('a parked approval does not resume while loading its history', async () => 
   assert.equal(f.context.isReplying.value, false)
 })
 
+test('session title updates cannot change the authoritative sandbox decision or origin', async () => {
+  const f = fixture({ session: async id => ({ success: true, data: {
+    id, title: 'before', web_sandbox_allowed: false, im_platform: 'octo', can_continue: true,
+  } }) })
+  await f.page.loadSessionAndHydrate('A')
+  f.page.handleSessionMutation({ detail: { sessionId: 'A', patch: {
+    title: 'renamed', web_sandbox_allowed: true, im_platform: '', can_continue: false,
+  } } })
+  assert.equal(f.page.currentSession.value.title, 'renamed')
+  assert.equal(f.page.currentSession.value.web_sandbox_allowed, false)
+  assert.equal(f.page.currentSession.value.im_platform, 'octo')
+  assert.equal(f.page.currentSession.value.can_continue, true)
+})
+
 test('old image reads cannot upload to a new visit or release its loading flags', async () => {
   for (const result of ['read', 'failed'] as const) {
     const held = deferred<string>()
@@ -725,4 +739,17 @@ test('a workspace switch during image preparation cancels the team turn before u
   assert.deepEqual(f.sent, [])
   assert.deepEqual(f.errors, ['agentTeam.changed'])
   assert.equal(f.context.isReplying.value, false)
+})
+
+test('a team override cannot be posted after historical channel evidence disables Web access', async () => {
+  const f = fixture()
+  await f.page.loadSessionAndHydrate('A')
+  Object.assign(f.context.useSettingsStoreInstance, { selectedAgentId: 'lead', isAgentStreamMode: true })
+  f.context.webSandboxAllowed.value = false
+  const team = { scope: '7:owner', agentId: 'lead', sessionId: 'A', config: { mode: 'required' } }
+  await f.page.sendMsg('team', '', [], [], [], { team })
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.errors, ['agentTeam.changed'])
+  await f.page.sendMsg('ordinary')
+  assert.deepEqual(f.sent, ['ordinary'])
 })

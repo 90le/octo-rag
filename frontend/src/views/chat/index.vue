@@ -2,18 +2,18 @@
     <div class="chat" :class="{
         'is-embedded': embeddedMode,
         'has-references-panel': referencesDrawerVisible,
-        'has-sandbox-panel': sandboxPanel.visible.value,
+        'has-sandbox-panel': showSessionPanel && sandboxPanel.visible.value,
     }" :style="{
         '--sandbox-panel-width': `${sandboxPanel.width.value}px`,
         '--references-panel-width': `${referencesPanelWidth}px`,
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
-            <ChatHeader :session="currentSession" :read-only="chatMode !== 'web'" />
-            <div v-if="chatMode === 'web' && !sandboxPanel.visible.value" class="sandbox-header-toggle">
+            <ChatHeader :session="currentSession" :read-only="chatMode !== 'web'" :web-sandbox-allowed="webSandboxAllowed" />
+            <div v-if="showSessionPanel && !sandboxPanel.visible.value" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
-                    <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
+                    <template #content>{{ sandboxToggleLabel }}</template>
                     <button type="button" class="sandbox-header-toggle__btn"
-                        :aria-label="t('chatHeader.toggleSandboxPanel')" @click="sandboxPanel.open()">
+                        :aria-label="sandboxToggleLabel" @click="sandboxPanel.open()">
                         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" xmlns="http://www.w3.org/2000/svg"
                             aria-hidden="true">
                             <rect x="1.5" y="1.5" width="17" height="17" rx="3" stroke="currentColor" stroke-width="1.2" />
@@ -133,7 +133,7 @@
                                 <botmsg :content="session.content" :session="session" :session-id="session_id"
                                     :user-query="getUserQuery(index)" @scroll-bottom="scrollToBottom"
                                     :isFirstEnter="isFirstEnter" :embeddedMode="embeddedMode" :read-only="chatMode !== 'web'"
-                                    :channel-artifact="isChannelArtifactMessage(chatMode, currentSession?.im_platform, session.channel)"
+                                    :channel-artifact="isChannelArtifact(session.channel)"
                                     :follow-up-loading="Boolean(session.suggestionLoading && !session.suggestionSet?.questions?.length)"
                                     :can-fork="chatMode === 'web' && !embeddedMode && forkAffordanceOf(session.id).canFork"
                                     :can-rewind="chatMode === 'web' && canRewindMessage(session.id)"
@@ -162,7 +162,7 @@
                 </div>
             </div>
             <div v-if="chatMode === 'web'" ref="composerElement" class="chat_composer">
-                <div v-if="!embeddedMode && composerApprovals.length" class="host-approval-pop">
+                <div v-if="webSandboxAllowed && composerApprovals.length" class="host-approval-pop">
                     <HostApprovalCard v-for="approval in composerApprovals" :key="approval.pending_id"
                         :pending-id="approval.pending_id"
                         :host="approval.host || { reason: approval.kind === 'host_command' ? 'delete' : '' }"
@@ -194,8 +194,8 @@
                         @stop-generation="handleStopGeneration"
                         @stop-confirmed="handleStopConfirmed"
                         @stop-failed="handleStopFailed" :isReplying="isReplying" :composer-locked="composerLocked" :sessionId="session_id"
-                        :assistantMessageId="currentAssistantMessageId" :embeddedMode="embeddedMode"
-                        :team-disabled="!teamSessionAllowed(currentSession)"
+                        :assistantMessageId="currentAssistantMessageId" :embeddedMode="embeddedMode" :web-sandbox-allowed="webSandboxAllowed"
+                        :team-disabled="!webSandboxAllowed || !teamSessionAllowed(currentSession)"
                         :model-id="modelId" :default-model-id="defaultModelId"
                         @update:model-id="(id) => emit('update:modelId', id)"
                         :queuedSteers="steerQueue.filter(item => item.delivery === 'after')" :canSteer="isAgentStreamSession()">
@@ -203,14 +203,14 @@
                             <slot name="composer-chips" />
                         </template>
                         <template v-if="backgroundItems.length" #background-work>
-                            <BackgroundWorkChip :items="backgroundItems" :cancel-work="onCancelWork" @view="openWorkOutput" />
+                            <BackgroundWorkChip v-if="webSandboxAllowed" :items="backgroundItems" :cancel-work="onCancelWork" @view="openWorkOutput" />
                         </template>
                         <template v-if="$slots['composer-controls']" #controls><slot name="composer-controls" /></template>
                     </InputField>
                 </div>
             </div>
             <div v-if="!embeddedMode" class="chat_overlays">
-                <BrowserTaskPreview v-if="chatMode === 'web' && session_id" :key="session_id" :session-id="session_id" />
+                <BrowserTaskPreview v-if="webSandboxAllowed" :key="session_id" :session-id="session_id" />
                 <ChatQuestionMinimap :scroll-container="scrollContainer" :messages="messagesList"
                     @jump="jumpToQuestion" />
             </div>
@@ -224,7 +224,7 @@
         @update:visible="(val) => val ? null : uiStore.closeKBEditor()" @success="handleKBEditorSuccess" />
     <ChatReferencesDrawer />
     <ChatAttachmentPreviewDrawer />
-    <SandboxSidePanel v-if="chatMode === 'web' && !embeddedMode" :session-id="session_id"
+    <SandboxSidePanel v-if="showSessionPanel" :key="session_id" :session-id="session_id"
         :agent-id="useSettingsStoreInstance.selectedAgentId"
         :agent-source-tenant-id="useSettingsStoreInstance.selectedAgentSourceTenantId"
         :shifted="referencesDrawerVisible"
@@ -232,17 +232,17 @@
         :artifacts="sessionArtifacts" :artifacts-collecting="sessionArtifactsCollecting"
         @artifact-deleted="handleArtifactDeleted" />
     <t-dialog v-model:visible="workOutputVisible" :header="viewingWorkTitle" :footer="false" width="720px">
-        <BackgroundWorkResults v-if="chatMode === 'web' && workOutputVisible && viewingWorkId && session_id" :session-id="String(session_id)"
+        <BackgroundWorkResults v-if="webSandboxAllowed && workOutputVisible && viewingWorkId && session_id" :session-id="String(session_id)"
             :work-id="viewingWorkId" />
     </t-dialog>
 </template>
 <script setup lang="ts">
 import ChildAgentTabBar from './components/ChildAgentTabBar.vue';
 import ChildAgentStream from './components/ChildAgentStream.vue';
-import { createChildAgentTabs, childAgentTabsKey, childAgentTaskLookupKey, findChildAgentTask } from '@/composables/useChildAgentTabs';
+import { createChildAgentTabs, childAgentTabsKey, childAgentTaskLookupKey, childAgentViewsKey, findChildAgentTask } from '@/composables/useChildAgentTabs';
 import { makeSteerClientId } from '@/utils/steerId';
 import { storeToRefs } from 'pinia';
-import { inject, ref, onMounted, onBeforeMount, onUnmounted, nextTick, watch, reactive, computed, provide } from 'vue';
+import { defineAsyncComponent, inject, ref, onMounted, onBeforeMount, onUnmounted, nextTick, watch, reactive, computed, provide } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import InputField from '../../components/Input-field.vue';
 import HostApprovalCard from './components/HostApprovalCard.vue';
@@ -260,6 +260,7 @@ import OctoSessionOriginBar from './components/OctoSessionOriginBar.vue';
 import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
 import { getChannelArtifactChat } from "@/api/artifacts";
 import { isChannelArtifactMessage } from './channelArtifactMode';
+import { canUseWebSandbox, sessionIMPlatform } from './sessionSandboxAccess';
 import { forkableMessageIds } from './forkPoint';
 import type { AttachmentFile } from '@/components/AttachmentUpload.vue';
 import type { ChatMessage, ChatMessageImage, ChatSessionDetail } from '@/api/chat/streamTypes';
@@ -390,7 +391,6 @@ const childTabs = inheritedChildTabs || createChildAgentTabs();
 provide(childAgentTabsKey, childTabs);
 const referencesDrawer = provideChatReferencesDrawer();
 provideChatAttachmentPreviewDrawer();
-const sandboxPanel = provideChatSandboxPanel();
 const { visible: referencesDrawerVisible, panelWidth: referencesPanelWidth } = referencesDrawer;
 
 const props = withDefaults(
@@ -489,6 +489,26 @@ const sessionVisitGuard = (sid = session_id.value) => {
 };
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
 
+// Chat continuation and interactive machine access are independent capabilities.
+// Keep legacy IM evidence for this visit even if the visible history is cleared.
+const sandboxHistory = ref<'pending' | 'loaded' | 'im'>('pending');
+const webSandboxAllowed = computed(() => canUseWebSandbox(session_id.value, currentSession.value,
+    chatMode.value, props.embeddedMode, sandboxHistory.value));
+const sandboxPanel = provideChatSandboxPanel((id) =>
+    webSandboxAllowed.value && (id === undefined || session_id.value === id));
+watch(session_id, () => {
+    sandboxHistory.value = 'pending';
+    sandboxPanel.close();
+    sandboxPanel.activeTab.value = 'artifacts';
+}, { flush: 'sync' });
+watch(webSandboxAllowed, (allowed) => {
+    if (allowed || sandboxPanel.activeTab.value === 'artifacts') return;
+    sandboxPanel.close();
+    sandboxPanel.activeTab.value = 'artifacts';
+}, { flush: 'sync' });
+const artifactPlatform = computed(() => sessionIMPlatform(currentSession.value));
+const isChannelArtifact = (channel?: string) => isChannelArtifactMessage(chatMode.value, artifactPlatform.value, channel);
+
 const backgroundItems = ref<BackgroundWorkItem[]>([]);
 const viewingWorkId = ref('');
 const workOutputVisible = ref(false);
@@ -512,12 +532,13 @@ function replaceBackgroundItems(incoming: BackgroundWorkItem[]) {
 
 const backgroundPoller = createBackgroundWorkPoller({
     sessionId: () => String(session_id.value || ''),
-    list: (id, signal) => listBackgroundWork(id, signal),
+    list: (id, signal) => webSandboxAllowed.value && id === session_id.value
+        ? listBackgroundWork(id, signal) : Promise.resolve([]),
     onUpdate: replaceBackgroundItems,
 });
 
 function startBackgroundWork() {
-    if (!session_id.value || chatMode.value !== 'web') {
+    if (!webSandboxAllowed.value) {
         backgroundItems.value = [];
         return;
     }
@@ -525,18 +546,19 @@ function startBackgroundWork() {
 }
 
 async function refreshBackgroundWork() {
-    if (!session_id.value || chatMode.value !== 'web') return;
+    if (!webSandboxAllowed.value) return;
     await backgroundPoller.refresh();
 }
 
 function openWorkOutput(workId: string) {
+    if (!webSandboxAllowed.value) return;
     viewingWorkId.value = workId;
     workOutputVisible.value = true;
 }
 
 async function onCancelWork(workId: string) {
     const id = String(session_id.value || '');
-    if (!id || !workId || chatMode.value !== 'web') return;
+    if (!id || !workId || !webSandboxAllowed.value) return;
     try {
         await cancelBackgroundWork(id, workId);
     } catch {
@@ -549,12 +571,12 @@ async function onCancelWork(workId: string) {
     }
 }
 
-watch([session_id, chatMode], ([id, mode]) => {
+watch([session_id, webSandboxAllowed], ([id, allowed]) => {
     backgroundPoller.stop();
     backgroundItems.value = [];
     viewingWorkId.value = '';
     workOutputVisible.value = false;
-    if (id && mode === 'web') backgroundPoller.start();
+    if (id && allowed) backgroundPoller.start();
 }, { flush: 'post' });
 
 // 拉 session 详情，并按其 last_request_state 把输入栏状态恢复到当时的发起态。
@@ -572,7 +594,8 @@ const loadSessionAndHydrate = async (sid: string) => {
     let sessionRes: { success?: boolean; data?: SessionDetail } | undefined;
     try { sessionRes = await getSession(sid) as typeof sessionRes; } catch { /* Try the restricted channel endpoint below. */ }
     if (sid !== session_id.value || version !== sessionLoadVersion) return;
-    if (sessionRes?.success !== false && sessionRes?.data && (String(sessionRes.data.im_platform || '').toLowerCase() !== 'octo' || sessionRes.data.can_continue === true)) {
+    if (sessionRes?.success !== false && sessionRes?.data?.id === sid &&
+        (sessionRes.data.im_platform?.trim().toLowerCase() !== 'octo' || sessionRes.data.can_continue === true)) {
         currentSession.value = sessionRes.data;
         useSettingsStoreInstance.hydrateSessionInputState(sessionRes.data.last_request_state, preserveDraft);
         chatMode.value = 'web';
@@ -581,7 +604,7 @@ const loadSessionAndHydrate = async (sid: string) => {
     try {
         const response = await getChannelArtifactChat(sid);
         if (sid !== session_id.value || version !== sessionLoadVersion) return;
-        if (!response?.success || !response.data?.session || !Array.isArray(response.data.messages)) throw new Error('Invalid channel chat response');
+        if (!response?.success || response.data?.session?.id !== sid || !Array.isArray(response.data.messages)) throw new Error('Invalid channel chat response');
         currentSession.value = response.data.session;
         chatMode.value = 'channel';
         const batch = response.data.messages;
@@ -603,6 +626,12 @@ const channelBeforeId = ref('');
 const limit = ref(20);
 const messagesList = reactive<ChatMessage[]>([]);
 provide(childAgentTaskLookupKey, task => findChildAgentTask(messagesList, task));
+provide(childAgentViewsKey, {
+    activity: defineAsyncComponent(() => import('./components/TeamActivity.vue')),
+    stream: ChildAgentStream,
+    allowed: webSandboxAllowed,
+});
+watch(webSandboxAllowed, allowed => { if (!allowed) childTabs.reset(); }, { flush: 'sync' });
 const promptDock = providePromptDock(messagesList);
 watch(promptDock.focusRequest, () => childTabs.select(''), { flush: 'sync' });
 watch(promptDock.prompts, prompts => { childTabs.attention.value = prompts.length > 0; }, { immediate: true });
@@ -850,7 +879,11 @@ async function handleRewind(messageId: string) {
     }
 }
 
-const sessionArtifacts = computed(() => collectSessionArtifacts(messagesList));
+const sessionArtifacts = computed(() => collectSessionArtifacts(messagesList, isChannelArtifact));
+const showSessionPanel = computed(() => webSandboxAllowed.value ||
+    (!props.embeddedMode && chatMode.value === 'web' && currentSession.value?.id === session_id.value
+        && sessionArtifacts.value.length > 0));
+const sandboxToggleLabel = computed(() => t(webSandboxAllowed.value ? 'chatHeader.toggleSandboxPanel' : 'chat.sandbox.tabArtifacts'));
 // The panel already deleted the file server side; flag it in the loaded
 // history so the computed drops it without reloading the conversation.
 function handleArtifactDeleted({ messageId, index }: { messageId: string; index: number }) {
@@ -1227,7 +1260,15 @@ const handleScroll = () => {
 };
 
 const fetchMessageList = async (data: MessageListQuery): Promise<{ data?: ChatMessage[] } | undefined> => {
-    if (chatMode.value !== 'channel') return getMessageList(data) as Promise<{ data?: ChatMessage[] } | undefined>;
+    if (chatMode.value !== 'channel') {
+        const isCurrent = sessionVisitGuard(data.session_id);
+        const result = await getMessageList(data) as { data?: ChatMessage[]; success?: boolean } | undefined;
+        if (isCurrent() && result?.success !== false && Array.isArray(result?.data) && sandboxHistory.value !== 'im') {
+            if (result.data.some(row => row.channel?.trim().toLowerCase() === 'im')) sandboxHistory.value = 'im';
+            else if (!data.created_at) sandboxHistory.value = 'loaded';
+        }
+        return result;
+    }
     const response = await getChannelArtifactChat(data.session_id, data.limit, data.created_at, data.before_id);
     if (!response?.success || !Array.isArray(response.data?.messages)) throw new Error('Invalid channel chat response');
     return { data: response.data.messages };
@@ -1779,7 +1820,7 @@ const sendMsg = async (
     }
     if (composerLocked.value) return
     const teamStillAllowed = () => {
-        if (!options.team || (!props.embeddedMode && teamSessionAllowed(currentSession.value)
+        if (!options.team || (!props.embeddedMode && webSandboxAllowed.value && teamSessionAllowed(currentSession.value)
             && useSettingsStoreInstance.isAgentStreamMode && !useSettingsStoreInstance.selectedAgentSourceTenantId
             && matchesTeamSend(options.team, chatAuth, useSettingsStoreInstance.selectedAgentId || '', sendSession))) return true;
         MessagePlugin.warning(t('agentTeam.changed'));
@@ -1968,7 +2009,7 @@ const sendMsg = async (
         agent_id: selectedAgentId,
         agent_source_tenant_id: selectedAgentSourceTenantId,
         web_search_enabled: webSearchEnabled,
-        local_browser_enabled: !props.embeddedMode && agentEnabled && useSettingsStoreInstance.isLocalBrowserEnabled && !useBrowserConnectionStore().knownOffline,
+        local_browser_enabled: !props.embeddedMode && agentEnabled && webSandboxAllowed.value && useSettingsStoreInstance.isLocalBrowserEnabled && !useBrowserConnectionStore().knownOffline,
         summary_model_id: modelId,
         reasoning_effort: reasoningEffort,
         mcp_service_ids: requestMcpServiceIds,
@@ -2150,11 +2191,13 @@ const handleSessionMutation = (event: Event) => {
     const detail = (event as CustomEvent<SessionMutationDetail>).detail;
     if (detail?.sessionId !== session_id.value) return;
 
-    if (detail.patch) {
-        currentSession.value = {
-            ...(currentSession.value || { id: session_id.value }),
-            ...detail.patch,
-        };
+    if (detail.patch && currentSession.value?.id === detail.sessionId) {
+        // Sidebar events update presentation only. Origin and capabilities
+        // belong exclusively to the session detail response.
+        const { title, is_pinned, pinned_at } = detail.patch;
+        if (typeof title === 'string') currentSession.value.title = title;
+        if (typeof is_pinned === 'boolean') currentSession.value.is_pinned = is_pinned;
+        if (pinned_at === null || typeof pinned_at === 'string') currentSession.value.pinned_at = pinned_at;
     }
     if (detail.messagesCleared) {
         sessionLoadVersion++;

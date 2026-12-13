@@ -55,7 +55,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `internal/automation/`、`frontend/src/utils/automationSchedule.ts` | 定时与单次触发规则。后端以指定时区计算，输出 UTC，前端保留原始时刻。时间计算和指令模板替换不执行任务，不改变报告订阅与沙箱权限 | 上游规则与本仓时区校验 |
 | `internal/application/service/credential/` | 账号别名按工作区和 Web 用户隔离，保存前加密，禁止代理调用，不接收密码字段。API 不接受外部传入的所有者 | 上游移植，默认关闭 |
 | `internal/localsandbox/` | Lite 本机沙箱按会话保存临时授权，限制工作区、应用私有目录和受保护的项目元数据。删除会话只释放授权，不删除本机工作区。内置只读目录按当前平台的绝对路径规则筛选，外部指定路径仍须完整校验。IM 不使用 Lite 后备。仅在本人登录并参与的交互会话中注册本机审批卡片和审核模型。API 密钥、代理身份和嵌入页无权切换本机审批模式 | 上游已有 |
-| `internal/sandbox/` | 沙箱执行。`im_policy.go`、`im_docker_budget.go`、`im_session.go` 是 IM 沙箱的资源上限与会话隔离，见 [IM 沙箱](im-sandbox.md) | 上游已有，Octo 增加 |
+| `internal/sandbox/` | 沙箱执行。`im_policy.go`、`im_docker_budget.go` 约束资源。`im_binding.go` 与 `im_session.go` 将容器绑定和授权会话分开，见 [IM 沙箱](im-sandbox.md) | 上游已有，Octo 增加 |
 | `internal/datasource/connector/feishu/` | 飞书与 Lark 知识库、云盘的目录解析与同步。旧来源的升级标记由独立服务和仓库方法处理 | 沿用原生流式连接器接口 |
 | `internal/datasource/` | 数据源连接器、服务器文件夹资料空间、源码快照与 Git 缓存，见 [数据源与来源读取](datasources.md) | 上游已有，Octo 增加 |
 | `internal/datasource/connector/nextcloud/` | Nextcloud WebDAV 文件发现、过滤与增量同步 | 从上游移植，沿用原生连接器注册与入库流程 |
@@ -191,6 +191,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 - **Lite 桌面客户端** 通过 `cmd/desktop/identity.go` 管理展示名称与仓库信息。更新检查按目标版本、平台、架构与桌面包格式选取唯一产物，无法确认时引导用户到发布页手动选择。已有安装与数据路径保持兼容。
 - **远端桌面**：桌面能力取决于沙箱配置和后端能力。共享机器只接受按会话隔离的屏幕，旧镜像的共用屏幕仅允许在独占机器上使用。IM 不注入桌面环境、不开放远端桌面。
 - **技能目录** `internal/sandbox/skill_paths.go` 统一绑定当前已授权的技能目录。校验、安装、运行和 IM 脚本共用约定。目录变量名由运行时保留，旧名指向同一位置。
+- **沙箱来源**　`application/service/sandbox_origin.go` 按会话所有权、创建来源和历史渠道映射限制普通沙箱入口。Web 阅读 Octo 历史沿用原有消息与产物授权。续聊、工作区分叉、签票、桌面、主机与后台文件操作不能借用 IM 工作区。IM 无法确认旧绑定归属时不操作该容器。
 - **沙箱分配**：默认每个会话独占一台沙箱。提供 Redis 协调且显式开启用户模式的部署，可为已核验的 Web 用户和 API 外部用户按用户与配置复用远端机器。会话目录和检查点以会话标识的摘要区分。服务端在首次使用时记录分配，后续访问复核租户、所有者与配置。Octo IM 始终使用经检查的专属绑定，跳过共享分配缓存。
 
 - **联网搜索扩展**：工作区配置通过 `internal/infrastructure/web_search.Registry` 中的工厂解析为本轮客户端。提供方可单独注册搜索、过滤和网页读取能力。Octo 在工具层保留原问题、允许访问的地址和实时授权检查。

@@ -8478,6 +8478,10 @@ definitions:
           UserID is the owner scope for this session. WeKnora user UUIDs, API
           external-user principals, and embed visitor principals all use this column.
         type: string
+      web_sandbox_allowed:
+        description: WebSandboxAllowed is a server-derived UI hint. Live operations
+          recheck the origin.
+        type: boolean
     type: object
   github_com_Tencent_WeKnora_internal_types.SessionIMOrigin:
     properties:
@@ -8662,6 +8666,10 @@ definitions:
           UserID is the owner scope for this session. WeKnora user UUIDs, API
           external-user principals, and embed visitor principals all use this column.
         type: string
+      web_sandbox_allowed:
+        description: WebSandboxAllowed is a server-derived UI hint. Live operations
+          recheck the origin.
+        type: boolean
     type: object
   github_com_Tencent_WeKnora_internal_types.ShareKnowledgeBaseRequest:
     properties:

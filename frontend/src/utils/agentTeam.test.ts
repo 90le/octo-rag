@@ -92,6 +92,9 @@ test('send binding checks account, workspace, agent and exact session independen
   assert.equal(matchesTeamSend(team, { ...account, user: { id: 'other' } }, 'a', 'A'), false)
   assert.equal(matchesTeamSend(team, { ...account, effectiveTenantId: 9 }, 'a', 'A'), false)
   assert.equal(teamSessionAllowed({}), true)
+  assert.equal(teamSessionAllowed({ web_sandbox_allowed: true }), true)
+  assert.equal(teamSessionAllowed({ web_sandbox_allowed: false }), false)
+  assert.equal(teamSessionAllowed({ web_sandbox_allowed: true, im_platform: 'octo' }), false)
   for (const session of [null, { im_platform: 'octo' }, { kind: 'assistant' }, { kind: 'agent_delegated' },
     { kind: 'automation' }, { description: 'skill_maintenance:install' }]) assert.equal(teamSessionAllowed(session), false)
 })

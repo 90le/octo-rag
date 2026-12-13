@@ -127,7 +127,7 @@ func (s *Service) updateOctoChannel(channel *IMChannel) (restart bool, err error
 	// request could not decrypt (rotated key), or one rotated concurrently,
 	// must not be replaced with whatever the request happened to load.
 	if !bytes.Equal(before.Credentials, channel.Credentials) {
-		credentials, err := octoTeamCredentialsUpdate(s.db.Dialector.Name(), before.Credentials, channel.Credentials)
+		credentials, err := octoTeamCredentialsUpdate(s.db.Name(), before.Credentials, channel.Credentials)
 		if err != nil {
 			return false, err
 		}

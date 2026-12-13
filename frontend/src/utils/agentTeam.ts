@@ -50,8 +50,11 @@ export function teamModelOptions(models: ModelConfig[], tenantId: number | null)
     .map(model => ({ value: model.id!, label: model.display_name || model.name }))
 }
 
-export function teamSessionAllowed(session?: { kind?: string; im_platform?: string; im_origin?: unknown; description?: string } | null) {
+export function teamSessionAllowed(session?: {
+  kind?: string; im_platform?: string; im_origin?: unknown; description?: string; web_sandbox_allowed?: boolean
+} | null) {
   return !!session && !session.kind && !session.im_platform && !session.im_origin
+    && (session.web_sandbox_allowed === undefined || session.web_sandbox_allowed === true)
     && !session.description?.startsWith('skill_maintenance:')
 }
 

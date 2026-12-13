@@ -15,7 +15,7 @@ const (
 	interruptedTeamCode = "team_execution_interrupted"
 )
 
-var errTeamAlreadyClaimed = errors.New("Octo team turn already claimed")
+var errTeamAlreadyClaimed = errors.New("octo team turn already claimed")
 
 // ClaimTeamTurn runs before the first child, including when cards are disabled.
 // Keep the claim on the original inbox row so the no-replay fence survives both

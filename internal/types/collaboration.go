@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 )
 
+// Collaboration modes and resource limits apply to Web and channel turns.
 const (
 	CollaborationModeAuto          = "auto"
 	CollaborationModeRequired      = "required"

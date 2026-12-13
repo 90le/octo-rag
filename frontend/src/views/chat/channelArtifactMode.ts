@@ -5,5 +5,5 @@ export function isChannelArtifactMessage(
   platform?: string,
   messageChannel?: string,
 ): boolean {
-  return chatMode === 'channel' || (platform === 'octo' && messageChannel === 'im')
+  return chatMode === 'channel' || (platform?.trim().toLowerCase() === 'octo' && messageChannel?.trim().toLowerCase() === 'im')
 }

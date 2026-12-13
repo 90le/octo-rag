@@ -33,7 +33,7 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 			return false, nil
 		}
 		if saved.State != originalState || saved.Attempts != attempts || saved.Authority != authority {
-			return false, errors.New("Octo delivery state changed")
+			return false, errors.New("octo delivery state changed")
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage
@@ -67,7 +67,7 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 			return false, err
 		}
 	}
-	return false, errors.New("Octo reply metadata changed repeatedly")
+	return false, errors.New("octo reply metadata changed repeatedly")
 }
 
 // DeliveredTeamReply may only supply context to an authenticated follow-up

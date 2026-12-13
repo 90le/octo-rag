@@ -255,13 +255,14 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 			receipts++
 			require.Equal(t, []string{"user"}, f.Payload.Mention.UIDs)
 			require.Empty(t, f.Payload.Reply.ID)
-			if scenario == "confirm" {
+			switch scenario {
+			case "confirm":
 				require.Contains(t, f.Payload.Content, "知识变更已执行")
-			} else if scenario == "asset_changed" {
+			case "asset_changed":
 				require.Contains(t, f.Payload.Content, "操作仍待处理")
 				require.Contains(t, f.Payload.Content, "重新预览")
 				require.Contains(t, f.Payload.Content, "取消 "+id)
-			} else {
+			default:
 				require.Contains(t, f.Payload.Content, "操作未确认完成")
 			}
 		default:
@@ -523,7 +524,7 @@ type teamFrame struct {
 
 func (p *teamPlatform) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

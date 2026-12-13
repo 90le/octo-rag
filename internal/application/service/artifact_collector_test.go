@@ -246,7 +246,11 @@ func (m *hostArtifactManager) GetType() sandbox.SandboxType { return sandbox.San
 
 func newHostCollector(t *testing.T, hostSource *fakeSandboxSource) *ArtifactCollector {
 	t.Helper()
-	pinner := NewSessionSandboxPinner(newPinTestDB(t))
+	db := newPinTestDB(t)
+	if err := db.Exec("INSERT INTO sessions (id, tenant_id) VALUES ('sess-host', 42)").Error; err != nil {
+		t.Fatal(err)
+	}
+	pinner := NewSessionSandboxPinner(db)
 	collector := NewArtifactCollector(
 		&fakeSandboxSource{},
 		&fakeFileService{},

@@ -23,6 +23,13 @@ type imDockerOutputLimitKey struct{}
 
 type imLimitedDockerEngine struct{ dockerEngineAPI }
 
+// Applied only to a freshly resolved IM adapter. Keep the daemon's admission
+// queue, but never reclaim Web containers while waiting for capacity.
+func (c *DockerRemoteClient) restrictToIM() {
+	c.api = &imLimitedDockerEngine{dockerEngineAPI: c.api}
+	c.sweeper = nil
+}
+
 const (
 	imWorkspaceTmpfs = "rw,nosuid,nodev,size=268435456,mode=1777"
 	imTmpTmpfs       = "rw,nosuid,nodev,size=268435456,mode=1777"

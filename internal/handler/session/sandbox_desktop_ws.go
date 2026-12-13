@@ -96,7 +96,7 @@ func (h *Handler) IssueSandboxDesktopTicket(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "session id is required"})
 		return
 	}
-	if _, err := h.sessionService.GetOwnedSession(ctx, sessionID); err != nil {
+	if _, err := service.OwnedWebSandboxSession(ctx, h.sessionService, sessionID); err != nil {
 		if stderrors.Is(err, errors.ErrSessionNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "session not found"})
 			return
@@ -1062,7 +1062,7 @@ func (h *Handler) ReportSandboxDesktopActivity(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "session id is required"})
 		return
 	}
-	if _, err := h.sessionService.GetOwnedSession(c.Request.Context(), sessionID); err != nil {
+	if _, err := service.OwnedWebSandboxSession(c.Request.Context(), h.sessionService, sessionID); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "session not found"})
 		return
 	}

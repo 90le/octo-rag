@@ -141,6 +141,7 @@ func newUserDeleteFixture(t *testing.T, mode string, retireErr error) *userDelet
 		&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{}, &types.Message{},
 	))
 
+	createSandboxOriginTable(t, db)
 	repo := repository.NewSandboxAllocationRepository(db)
 	if retireErr != nil {
 		repo = retireErrorRepo{SandboxAllocationRepository: repo, err: retireErr}

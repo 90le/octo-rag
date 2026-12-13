@@ -8,6 +8,7 @@ test('session header shows basename or temporary workspace, never the absolute p
   assert.match(source, /hostWorkspaceHeaderText/)
   assert.match(source, /chatHeader\.temporaryWorkspace/)
   assert.match(source, /workspaceLabel/)
+  assert.match(source, /if \(!props\.session \|\| !props\.webSandboxAllowed\) return ''/)
   assert.doesNotMatch(source, /session\?\.host_workspace_dir\b/)
   assert.doesNotMatch(source, /\{\{\s*session\.host_workspace_dir/)
 })

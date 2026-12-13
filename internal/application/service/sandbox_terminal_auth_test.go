@@ -59,14 +59,15 @@ func (s *terminalAuthMemberStub) GetMembership(context.Context, string, uint64) 
 
 type terminalAuthSessionStub struct {
 	interfaces.SessionService
-	err error
+	session *types.Session
+	err     error
 }
 
 func (s *terminalAuthSessionStub) GetOwnedSession(context.Context, string) (*types.Session, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &types.Session{ID: "sess-9"}, nil
+	return s.session, nil
 }
 
 func validTerminalAuthInputs() (
@@ -91,7 +92,7 @@ func validTerminalAuthInputs() (
 			Status:   types.TenantMemberStatusActive,
 		},
 	}
-	sessions := &terminalAuthSessionStub{}
+	sessions := &terminalAuthSessionStub{session: &types.Session{ID: "sess-9", TenantID: 42, UserID: "user-1"}}
 	claims := SandboxTerminalTicketClaims{
 		UserID:    "user-1",
 		TenantID:  42,
@@ -119,6 +120,36 @@ func TestCheckSandboxTerminalAuthAllowsCurrentIdentity(t *testing.T) {
 	// looking it up again.
 	require.NotNil(t, user)
 	require.Equal(t, "user-1", user.ID)
+}
+
+func TestCheckSandboxTerminalAuthRechecksSessionOrigin(t *testing.T) {
+	denied, allowed := false, true
+	for _, tc := range []struct {
+		name string
+		mark func(*types.Session)
+	}{
+		{"platform", func(s *types.Session) { s.IMPlatform = "octo" }},
+		{"origin", func(s *types.Session) { s.IMOrigin = &types.SessionIMOrigin{Platform: "octo", CanReplyOcto: true} }},
+		{"channel overrides stale allow", func(s *types.Session) {
+			s.IMPlatform, s.WebSandboxAllowed, s.CanContinue = "octo", &allowed, true
+		}},
+		{"server policy", func(s *types.Session) { s.WebSandboxAllowed = &denied }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users, members, sessions, claims := validTerminalAuthInputs()
+			ctx := context.Background()
+			_, err := handshakeAuth(users, members, sessions, claims, true)
+			require.NoError(t, err)
+			// Same owner, valid user and live membership, but the session is
+			// now known to be a channel history. An old ticket cannot vouch for it.
+			tc.mark(sessions.session)
+			for _, rejectExpired := range []bool{true, false} {
+				user, err := CheckSandboxTerminalAuth(ctx, users, members, sessions, claims, true, rejectExpired)
+				require.ErrorIs(t, err, ErrTerminalAuthDenied)
+				require.Nil(t, user)
+			}
+		})
+	}
 }
 
 func TestCheckSandboxTerminalAuthDeniesRevokedToken(t *testing.T) {
@@ -206,9 +237,11 @@ func TestCheckSandboxTerminalAuthPropagatesSessionLookupError(t *testing.T) {
 	users, members, sessions, claims := validTerminalAuthInputs()
 	lookupErr := errors.New("sessions db down")
 	sessions.err = lookupErr
-	_, err := handshakeAuth(users, members, sessions, claims, true)
-	require.ErrorIs(t, err, lookupErr)
-	require.False(t, errors.Is(err, ErrTerminalAuthDenied))
+	for _, rejectExpired := range []bool{true, false} {
+		_, err := CheckSandboxTerminalAuth(context.Background(), users, members, sessions, claims, true, rejectExpired)
+		require.ErrorIs(t, err, lookupErr)
+		require.False(t, errors.Is(err, ErrTerminalAuthDenied))
+	}
 }
 
 func TestCheckSandboxTerminalAuthDeniesInactiveUser(t *testing.T) {

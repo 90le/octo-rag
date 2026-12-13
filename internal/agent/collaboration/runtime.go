@@ -438,7 +438,7 @@ func (r *Runtime) Inbox(ctx context.Context, w Work, after int64) ([]Event, erro
 		return nil, nil
 	}
 	var out []Event
-	err = r.changeRunnable(ctx, w, func(g *Group, m *Member, v *Run) error {
+	err = r.changeRunnable(ctx, w, func(_ *Group, m *Member, v *Run) error {
 		out = nil
 		for _, e := range m.Mail {
 			if e.Sequence > after {
