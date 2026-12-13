@@ -261,7 +261,14 @@ func WantsExplicitFileSend(text string) bool {
 
 // HasNamedArtifact distinguishes a user's concrete selection from a generic
 // request, so model links cannot silently add other files to that selection.
-func HasNamedArtifact(text string) bool { return namedArtifactInText.MatchString(text) }
+func HasNamedArtifact(text string) bool {
+	// Only discount numbers explicitly presented as input data. A bare
+	// "v1.0.2" or "123.001" may itself be the file selected by the user.
+	if !strings.Contains(text, ".") {
+		return false
+	}
+	return namedArtifactInText.MatchString(artifactNumericInput.ReplaceAllString(text, "${1} "))
+}
 
 // WantsAllFiles is deliberately not interpreted as a directory-wide grant.
 func WantsAllFiles(text string) bool {
@@ -487,6 +494,13 @@ type fileDeliveryTool struct{}
 type legacyMarkdownFileTool struct{}
 
 var namedArtifactInText = regexp.MustCompile(`[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}\p{N}]{1,16}`)
+
+// Require a delimiter after the number so "v1.0.2.pdf" stays a file name.
+var artifactNumericInput = regexp.MustCompile(
+	`((?:根据|基于|按照|针对|和|及)(?:(?:产品|软件)?版本号?\s+|(?:增长率|占比|比例|百分比)\s+))` +
+		`(?:[vV]?[0-9]+(?:\.[0-9]+){1,3}|` +
+		`[0-9]+\.[0-9]+[%％])(?:[\s，。；、,;]|$)`,
+)
 
 // NewLegacyMarkdownFileTool returns the compatibility alias for Markdown file delivery.
 func NewLegacyMarkdownFileTool() types.Tool  { return &legacyMarkdownFileTool{} }
