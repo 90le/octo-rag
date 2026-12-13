@@ -1,46 +1,42 @@
 # 业问 Octo（octo-weknora）
 
-业问（Octo）是基于 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 二次开发的企业知识问答产品，代码仓库是公开的 fork [90le/octo-weknora](https://github.com/90le/octo-weknora)。在上游 RAG 知识问答的基础上，本 fork 主要增加了：
+业问 Octo 把团队知识库接到 Octo IM 和网页。成员可以在群里提问、查阅依据，运营人员可以从网页接手同一条对话，把未解决的问题整理成可复用的知识。
 
-- **Octo IM 渠道与 Web 互通**：企微 / Octo 渠道接入，Web 端回复桥、人工回复、定时报告与多目标投递
-- **知识运营工作台（v3–v5）**：问题反馈闭环、回答质量复核、报告中心、AI 分诊、归档 / 回收站生命周期
-- **Wiki 知识库**：词条生成与摄取队列、去重与实体索引
-- **通道运行时事件与自愈**：通道被踢下线的事件记录与自动恢复（PostgreSQL 迁移 `000141`、SQLite `000059`）
-- **Agent 沙箱增强**：授权知识库 `resource://` 读取、图片 / OCR 资产检索、executive-pptx 技能与 pro-pptx 沙箱镜像
+## 从哪里开始
 
-上游 WeKnora 的功能说明见 [website-docs/](website-docs/README.md) 与 [上游仓库](https://github.com/Tencent/WeKnora)。
+| 你想做什么 | 从这里进入 |
+| --- | --- |
+| 建立知识库，接入文档或代码，配置问答模型 | [配置指南](docs/product/configuration.md) · [数据源](docs/product/datasources.md) |
+| 让机器人在授权会话中回答，查清工具和文件的访问范围 | [IM 沙箱](docs/product/im-sandbox.md) · [渠道能力](internal/im/octo/CAPABILITIES.md) |
+| 复核回答、处理反馈、安排报告 | [知识运营工作台](docs/product/knowledge-ops.md) |
+| 本地开发、了解扩展边界、同步上游 | [上手指南](docs/workflow/onboarding.md) · [架构](docs/product/architecture.md) · [上游移植](docs/workflow/upstream.md) |
+| 构建、升级或排障 | [构建与部署](docs/ops/deploy.md) · [上线流程](docs/ops/release-procedure.md) · [运维手册](docs/ops/runbook.md) |
 
-当前版本见 [VERSION](VERSION)。[1.0.1 更新说明](CHANGELOG.md#101---2026-12-12) 包含业问助手、协作审批、自动化任务和 Wiki 续跑。升级涉及数据库结构与存量数据变更，请先读[上线流程](docs/ops/release-procedure.md)。运行版本和验收进度见[发布记录](docs/ops/releases.md)与[验收台账](docs/ops/acceptance.md)。
+[文档索引](docs/README.md) · [开发流程](docs/workflow/development.md) · [产品参考站](website-docs/README.md)
 
-## 文档
+## 版本与验收
 
-全部文档的索引在 [docs/README.md](docs/README.md)。常用入口：
-
-- 上手：[上手指南](docs/workflow/onboarding.md)
-- 架构与不变量：[架构](docs/product/architecture.md)
-- 运维：[上线流程](docs/ops/release-procedure.md)、[运维手册](docs/ops/runbook.md)
-- 开发流程：[开发流程](docs/workflow/development.md)
-- 变更记录：[CHANGELOG.md](CHANGELOG.md)
+[版本号](VERSION)对应正式版本。查看[更新日志](CHANGELOG.md)时，请区分已发布版本和[主线未发布改动](CHANGELOG.md#未发布)。部署情况见[发布记录](docs/ops/releases.md)，仍需业务验证的场景见[验收台账](docs/ops/acceptance.md)。
 
 ## 本地开发
 
+从仓库根目录运行以下命令。Go 版本与 CI 保持一致，后端编译和部分测试需要 CGO 与 C 编译器。完整的环境准备和服务启动步骤见[上手指南](docs/workflow/onboarding.md)。
+
 ```bash
-# 后端（Go 1.26，与 CI 一致）
-# 编译和部分测试依赖 CGO，需要 C 编译器；没有的话在 Linux、WSL 或 CI 上跑。
+# 仅在首次配置时建立本地环境文件，保留已有设置
+if [ ! -f .env ]; then cp .env.example .env; fi
+./scripts/dev.sh start
+
+# 构建和测试后端
 go build ./cmd/server
 go test ./internal/...
 
-# 前端
-cd frontend && npm ci && npm test && npm run build
-
-# 本地环境：只启动数据库等基础设施，app 和前端用上面的命令在本机运行
-cp .env.example .env && ./scripts/dev.sh start   # 裸 ./scripts/dev.sh 只打印帮助；quick-dev.sh 会询问是否在本机启动前后端
+# 在子目录测试和构建前端
+(cd frontend && npm ci && npm test && npm run build)
 ```
 
-`./scripts/start_all.sh` 和根目录的 `docker compose up` 默认拉取上游发布的镜像（`wechatopenai/weknora-*`），启动的是上游 WeKnora，不包含 Octo 的代码、品牌和 Embedding 适配器，不能当作 Octo 的本地环境。
-
-提交与合并规范见 [开发流程](docs/workflow/development.md)。Git 钩子可选安装：`./scripts/install-git-hooks.sh`，哪些机器不该装见 [上手指南](docs/workflow/onboarding.md#git-钩子装不装)。
+`./scripts/dev.sh start` 只启动本地基础设施。`./scripts/start_all.sh` 和根目录的 `docker compose up` 默认拉取上游镜像，不包含本项目的渠道适配和其他扩展。
 
 ## 许可与上游
 
-本项目继承上游的 MIT 许可，保留 [LICENSE](LICENSE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[SECURITY.md](SECURITY.md)。`LICENSE` 同时列出随发行包分发的第三方组件及其各自的开源许可。上游原始 README（英文、中文、日文、韩文）可在 Git 历史和上游仓库查看。
+[90le/octo-weknora](https://github.com/90le/octo-weknora) 是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的公开 fork，继承上游 MIT 许可。第三方组件及相应条款见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。报告安全问题请参考 [SECURITY.md](SECURITY.md)。
