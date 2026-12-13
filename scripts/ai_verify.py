@@ -10,8 +10,10 @@ Usage (pure Python stdlib):
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +59,7 @@ def detect_environment() -> dict:
         "os": os.name,
         "python": sys.executable,
         "go": has_go,
+        "gofumpt": shutil.which("gofumpt") is not None,
         "cgo": has_cgo,
         "golangci_lint": has_golangci,
         "node": has_node,
@@ -103,12 +106,114 @@ def gofmt_batches(paths: list[str], max_bytes: int = 60000):
 def check_go_format(paths: list[str]) -> list[dict]:
     results = []
     for batch in gofmt_batches(paths):
-        result = _run_step("gofmt -l", ["gofmt", "-l", *batch])
+        result = _run_step("gofmt -l", ["gofmt", "-l", "--", *batch])
         if result["status"] == "PASS" and result["output"]:
             result["status"] = "FAIL"
             result["output"] = "Unformatted Go files:\n" + result["output"]
         results.append(result)
     return results
+
+
+def _format_output(*cmd: str) -> bytes:
+    # Do not truncate machine-readable Git and formatter output like a log.
+    return subprocess.run(
+        cmd, cwd=ROOT, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        capture_output=True, check=True,
+    ).stdout
+
+
+def _go_changed_lines(base: str) -> dict[str, list[range] | None]:
+    """Map tracked edits to new-side lines. None means a wholly new file."""
+    changes = {}
+    # Keep rename detection across the whole diff. Read the NUL-delimited
+    # names instead of guessing where an escaped patch header ends.
+    diff = _format_output(
+        "git", "diff", "--merge-base", base, "--find-renames", "--raw", "-z",
+        "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--inter-hunk-context=0",
+        "--", "*.go",
+    )
+    if diff:
+        raw, _, body = diff.partition(b"\0\0")
+        names = iter(raw.decode("utf-8").split("\0"))
+        patches = re.split(rb"^diff --git ", body, flags=re.MULTILINE)[1:]
+        for patch in patches:
+            status = next(names).split()[-1][0]
+            path = next(names)
+            if status in ("R", "C"):
+                path = next(names)
+            if status == "A":
+                changes[path] = None
+            else:
+                spans = re.findall(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", patch, re.MULTILINE)
+                changes[path] = [range(int(n), int(n) + int(size or 1)) for n, size in spans if size != b"0"]
+        if next(names, None) is not None:
+            raise ValueError("Unexpected git diff --raw output")
+    untracked = _format_output("git", "ls-files", "--others", "--exclude-standard", "-z", "--", "*.go")
+    changes.update((p, None) for p in untracked.decode("utf-8").split("\0") if p)
+    return changes
+
+
+def _gofumpt_candidates(paths: list[str]):
+    # Use real paths so gofumpt selects each file's nearest go.mod, including
+    # cli/ and client/. A newline in a name cannot round-trip through -l.
+    for batch in gofmt_batches([p for p in paths if "\n" not in p and "\r" not in p]):
+        output = _format_output("gofumpt", "-l", "--", *batch)
+        listed = {Path(p).as_posix() for p in output.decode("utf-8").split("\n") if p}
+        if listed.difference(batch):
+            raise ValueError("Unexpected gofumpt -l output")
+        yield from (p for p in batch if p in listed)
+    yield from (p for p in paths if "\n" in p or "\r" in p)
+
+
+def _gofumpt_violation(path: str, edits: list[range] | None) -> int | None:
+    source = (ROOT / path).read_bytes().splitlines()
+    formatted = _format_output("gofumpt", "--", path).splitlines()
+    if source == formatted:  # e.g. a Windows checkout with CRLF
+        return None
+    if edits is None:
+        # Avoid matching large, repetitive blocks when every line is new.
+        for n, (before, after) in enumerate(zip(source, formatted), 1):
+            if before != after:
+                return n
+        return max(1, min(len(source), len(formatted)))
+    # Compare source positions, never the context lines of a formatter patch.
+    # Like golangci-lint, attach an insertion to the preceding source line.
+    for tag, start, end, _, _ in difflib.SequenceMatcher(None, source, formatted, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        first = max(1, start) if tag == "insert" else start + 1
+        for lines in edits:
+            overlap = max(first, lines.start)
+            if overlap in lines and overlap <= max(first, end):
+                return overlap
+    return None
+
+
+def check_gofumpt(paths: list[str], base: str) -> dict:
+    started = time.monotonic()
+    problems = []
+    try:
+        candidates = list(_gofumpt_candidates(paths))
+        changes = _go_changed_lines(base) if candidates else {}
+        # A path in the union of committed/staged/worktree edits may have
+        # been reverted, renamed only, or only lost lines.
+        for path in candidates:
+            if path not in changes or changes[path] == []:
+                continue
+            line = _gofumpt_violation(path, changes[path])
+            if line is not None:
+                problems.append(f"{path}:{line}: run gofumpt -d to inspect formatting")
+    except subprocess.CalledProcessError as exc:
+        problems.append(f"{exc.cmd[0]} exited {exc.returncode}: {exc.stderr.decode('utf-8', 'replace').strip()}")
+    except (OSError, ValueError, StopIteration) as exc:
+        problems.append(f"Cannot check gofumpt changes: {exc}")
+    return {
+        "name": "gofumpt (changed lines)",
+        "status": "FAIL" if problems else "PASS",
+        "elapsed_s": round(time.monotonic() - started, 2),
+        "command": "gofumpt -l (batched) + gofumpt (read only)",
+        "output": "\n".join(problems)[:1500],
+    }
 
 
 def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests: bool, base: str) -> tuple[list[dict], list[str]]:
@@ -180,6 +285,11 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
         else:
             deferred.append("Go formatting / vet / build (go toolchain unavailable locally)")
 
+        if env_info["gofumpt"]:
+            results.append(check_gofumpt(changed_go, base))
+        else:
+            deferred.append("gofumpt (not installed locally; covered by CI Go Lint)")
+
         if env_info["golangci_lint"]:
             if env_info["cgo"]:
                 results.append(
@@ -239,6 +349,7 @@ def main() -> int:
         "environment": {
             "cgo_available": env_info["cgo"],
             "go": env_info["go"],
+            "gofumpt": env_info["gofumpt"],
             "golangci_lint": env_info["golangci_lint"],
             "bash": bool(env_info["bash"]),
             "npm": env_info["npm"],
@@ -257,7 +368,10 @@ def main() -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print(f"Environment: go={env_info['go']} cgo={env_info['cgo']} golangci={env_info['golangci_lint']} bash={bool(env_info['bash'])} npm={env_info['npm']}")
+        print(
+            f"Environment: go={env_info['go']} cgo={env_info['cgo']} gofumpt={env_info['gofumpt']} "
+            f"golangci={env_info['golangci_lint']} bash={bool(env_info['bash'])} npm={env_info['npm']}"
+        )
         print(f"Changed paths: {len(changed)}")
         for r in results:
             print(f"  [{r['status']:4s}] {r['name']} ({r['elapsed_s']}s)")

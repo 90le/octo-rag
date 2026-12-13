@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +154,103 @@ class AiContextTests(unittest.TestCase):
         self.assertIn("next_sqlite", payload)
 
 
+class GofumptTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        # A caller might be running inside a hook in another worktree.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        for mock in (patch.dict(os.environ, env, clear=True), patch.object(ai_verify, "ROOT", self.root)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.org")
+        self.name = "有 空格 [甲].go"
+        self.old = b"package sample\n\nconst old = 0644\n"
+        (self.root / "go.mod").write_bytes(b"module example.org/sample\n\ngo 1.24.2\n")
+        (self.root / self.name).write_bytes(self.old)
+        self.git("add", ".")
+        self.git("commit", "-qm", "old formatting debt")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def test_ignore_old_lines_in_same_file_but_report_new_edits(self):
+        path = self.root / self.name
+        run = ai_verify._format_output
+
+        def formatter(*cmd):
+            if cmd[0] == "git":
+                return run(*cmd)
+            if cmd[1] == "-l":
+                self.assertEqual(cmd[2:], ("--", self.name))
+                return (self.name + "\n").encode()
+            self.assertEqual(cmd, ("gofumpt", "--", self.name))
+            return path.read_bytes().replace(b"0644", b"0o644")
+
+        with patch.object(ai_verify, "_format_output", side_effect=formatter):
+            path.write_bytes(self.old + b"\nconst good = 1\n")
+            self.git("commit", "-qam", "committed")
+            self.assertEqual(ai_verify.check_gofumpt([self.name], "HEAD^")["status"], "PASS")
+            path.write_bytes(path.read_bytes() + b"\nconst bad = 0644\n")
+            self.git("add", self.name)
+            result = ai_verify.check_gofumpt([self.name], "HEAD^")
+            self.assertEqual(result["status"], "FAIL")
+            self.assertIn(f"{self.name}:7:", result["output"])
+            path.write_bytes(self.old)
+            self.assertEqual(ai_verify.check_gofumpt([self.name], "HEAD^")["status"], "PASS")
+
+    def test_rename_and_deletion_do_not_recheck_historical_lines(self):
+        self.git("mv", self.name, "moved.go")
+        self.assertEqual(ai_verify._go_changed_lines("HEAD"), {"moved.go": []})
+        self.git("mv", "moved.go", self.name)
+        (self.root / self.name).write_bytes(self.old.replace(b"\n\n", b"\n"))
+        self.assertEqual(ai_verify._go_changed_lines("HEAD"), {self.name: []})
+
+    def test_insertion_is_attributed_to_preceding_line_only(self):
+        path = self.root / self.name
+        data = self.old.replace(b"\n\n", b"\n")
+        path.write_bytes(data)
+        with patch.object(ai_verify, "_format_output", return_value=self.old):
+            self.assertEqual(ai_verify._gofumpt_violation(self.name, [range(1, 2)]), 1)
+            self.assertIsNone(ai_verify._gofumpt_violation(self.name, [range(2, 3)]))
+        self.assertEqual(path.read_bytes(), data)
+
+    @unittest.skipUnless(shutil.which("gofumpt"), "standalone gofumpt not installed")
+    def test_real_formatter_uses_nearest_module_and_never_writes(self):
+        (self.root / "client").mkdir()
+        (self.root / "client/go.mod").write_bytes(b"module example.org/client\n\ngo 1.12\n")
+        nested = f"client/{self.name}"
+        # Octal literals are rewritten only with Go 1.13 and newer.
+        (self.root / nested).write_bytes(self.old.replace(b"\n", b"\r\n"))
+        (self.root / "-flag.go").write_bytes(self.old)
+        (self.root / self.name).write_bytes(self.old + b"\nconst good = 1\n")
+        paths = [nested, "-flag.go", self.name]
+        before = [(self.root / p).read_bytes() for p in paths]
+        result = ai_verify.check_gofumpt(paths, "HEAD")
+        self.assertEqual(result["status"], "FAIL", result)
+        self.assertIn("-flag.go:3:", result["output"])
+        self.assertNotIn(self.name, result["output"])
+        self.assertEqual(before, [(self.root / p).read_bytes() for p in paths])
+        self.assertEqual(ai_verify.check_gofumpt([nested, self.name], "HEAD")["status"], "PASS")
+
+    def test_missing_tool_is_deferred_but_broken_tool_is_a_failure(self):
+        env = dict(python=sys.executable, bash=None, go=False, cgo=False, golangci_lint=False, gofumpt=False)
+        with patch.object(ai_verify, "_run_step"), patch.object(ai_verify, "check_gofumpt") as checker:
+            _, deferred = ai_verify.collect_checks([self.name], env, False, False, "HEAD")
+            checker.assert_not_called()
+            self.assertTrue(any("gofumpt" in item and "CI Go Lint" in item for item in deferred))
+        error = subprocess.CalledProcessError(2, ["gofumpt"], stderr=b"parse error")
+        with patch.object(ai_verify, "_go_changed_lines", return_value={self.name: None}), \
+                patch.object(ai_verify, "_format_output", side_effect=error):
+            result = ai_verify.check_gofumpt([self.name], "HEAD")
+            self.assertEqual(result["status"], "FAIL")
+            self.assertIn("parse error", result["output"])
+
+
 class AiVerifyTests(unittest.TestCase):
     def test_large_port_checks_every_go_file_once(self):
         paths = [f"internal/含 空格/📝/file_{i:04d}.go" for i in range(1800)]
@@ -159,9 +258,14 @@ class AiVerifyTests(unittest.TestCase):
         self.assertGreater(len(batches), 1)
         self.assertEqual([p for batch in batches for p in batch], paths)
         for batch in batches:
-            command = subprocess.list2cmdline(["gofmt", "-l", *batch])
-            self.assertLess(len(command.encode("utf-16-le")), 65534)
+            for tool in ("gofmt", "gofumpt"):
+                command = subprocess.list2cmdline([tool, "-l", "--", *batch])
+                self.assertLess(len(command.encode("utf-16-le")), 65534)
         self.assertEqual(list(ai_verify.gofmt_batches([])), [])
+        with patch.object(ai_verify, "_format_output", side_effect=lambda *cmd: "\n".join(cmd[3:]).encode()) as run:
+            self.assertEqual(list(ai_verify._gofumpt_candidates(paths)), paths)
+            self.assertEqual(run.call_count, len(batches))
+        self.assertEqual(list(ai_verify._gofumpt_candidates(["name\nline.go"])), ["name\nline.go"])
 
     def test_gofmt_preserves_early_format_errors_and_later_command_failures(self):
         responses = [
@@ -179,6 +283,7 @@ class AiVerifyTests(unittest.TestCase):
 
     def test_environment_detection_and_bash_probe(self):
         env_info = ai_verify.detect_environment()
+        self.assertIn("gofumpt", env_info)
         self.assertIn("cgo", env_info)
         self.assertIn("python", env_info)
         if env_info["bash"]:
