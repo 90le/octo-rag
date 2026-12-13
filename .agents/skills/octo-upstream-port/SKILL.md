@@ -12,9 +12,11 @@ description: "把 Tencent/WeKnora 上游的修复或功能搬进业问 Octo 时�
 ```bash
 git fetch upstream --tags
 python3 scripts/upstream_gap.py --through upstream/main --local origin/main --audit --list
-python3 scripts/upstream_touch.py <提交或范围>
+python3 scripts/upstream_touch.py --preview --local origin/main <提交或范围>
 python3 scripts/ai_context.py --migrations
 ```
+
+用 `--stdin --preview --json` 一次预演多笔候选。各候选独立对照同一目标，按实际依赖顺序移植后重新判断。区分文件树不变、可合并、冲突和无法判断四种状态。
 
 记录两个完整提交号。批量移植再跑一次 `--strict-paths --json` 检查未触及的源文件，特别是已有同名文件的局部移植。PR 引用、标题和路径只用来定位，合入前核对真实入口与测试。
 
