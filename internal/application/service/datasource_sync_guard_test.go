@@ -576,3 +576,12 @@ func TestStreamCheckpointRechecksSourceAndDoesNotAdvanceCanceledCursor(t *testin
 	require.NoError(t, err)
 	require.Empty(t, stored.LastSyncCursor)
 }
+
+func TestProcessSyncRejectsMissingConfig(t *testing.T) {
+	h := newSyncDeletionHarness(t, true, "empty-config", "empty-config-log", nil, nil)
+	h.ds.Config = nil
+	log, err := h.run(t)
+	require.ErrorIs(t, err, datasource.ErrInvalidConfig)
+	require.Equal(t, types.SyncLogStatusFailed, log.Status)
+	require.Empty(t, h.knowledgeSvc.deleted)
+}

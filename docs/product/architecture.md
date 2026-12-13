@@ -70,7 +70,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `cli/internal/identity/` | `octo`、`octo-rag` 和旧命令共用命令树、配置与确认流程。环境连接按命名空间选择，避免跨部署混用 | Octo 扩展 |
 | `patches/octo/` | 草稿可见性的补丁与测试 | Octo 新增 |
 
-数据源在调度器和同步清理任务启动前接入产品扩展。`internal/container/datasource_extensions.go` 先为通用注册表追加 GitHub 和本地目录连接器，同时注册目录授权管理与 GitHub 计划恢复。目录连接器和管理入口共用必需的授权注册表，初始化失败会阻止依赖解析。
+数据源在调度器和同步清理任务启动前接入产品扩展。`internal/container/datasource_extensions.go` 先为通用注册表追加 GitHub 和本地目录连接器，同时注册目录授权管理与 GitHub 计划恢复。目录连接器和管理入口共用必需的授权注册表，初始化失败会阻止依赖解析。`datasource_local_files.go` 只给服务器目录文档流附加逐文件状态接口。目录授权对文档和快照都生效。GitHub 的文档计划和源码快照共用同一缓存范围检查。
 
 数据源各自处理平台认证，Confluence 的令牌与密码选择封装在连接器内部。该连接器也负责可选的附件分页与版本对账。附件通过通用的 `RetryOnFailure` 标记要求共享同步服务在失败时停止推进游标。共享同步流程只接收文档和进度，权限边界见 [数据源与来源读取](datasources.md)。
 

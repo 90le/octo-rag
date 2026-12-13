@@ -18,7 +18,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/datasource"
-	githubConnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/localfolder"
 	"github.com/Tencent/WeKnora/internal/datasource/snapshot"
 	werrors "github.com/Tencent/WeKnora/internal/errors"
@@ -891,8 +890,12 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 			fmt.Sprintf("Connector not found: %s", ds.Type), wasPaused, err, false)
 	}
 
-	// Parse configuration
+	// An empty persisted configuration parses as (nil, nil). Reject it before
+	// attaching the run's cache identity or dispatching a connector.
 	config, err := ds.ParseConfig()
+	if err == nil && config == nil {
+		err = datasource.ErrInvalidConfig
+	}
 	if err != nil {
 		logger.Errorf(ctx, "failed to parse config: %v", err)
 		return s.failSyncRun(ctx, ds, syncLog, nil,
@@ -905,22 +908,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		ApprovedDeletionDigest: payload.ApprovedDeletionDigest,
 	}
 	guard := &syncAccessGuard{svc: s, ds: ds, config: config, allowPaused: wasPaused && payload.Trigger == "manual"}
-	if ds.Type == types.ConnectorTypeGitHub && githubConnector.SharedGitCacheEnabled() {
-		credentialScope, scopeErr := githubDocumentCredentialScope(ds, config)
-		if scopeErr != nil {
-			return s.failSyncRun(
-				ctx,
-				ds,
-				syncLog,
-				nil,
-				"GitHub shared cache credential identity is unavailable",
-				wasPaused,
-				scopeErr,
-				false,
-			)
-		}
-		config.SyncSource.CredentialScope = credentialScope
-		config.SyncSource.CheckAccess = guard.check
+	if err := guard.prepareGitHubSharedCache(); err != nil {
+		return s.failSyncRun(ctx, ds, syncLog, nil,
+			"GitHub shared cache credential identity is unavailable", wasPaused, err, false)
 	}
 	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
 		return s.finishSyncRunGuardError(ctx, ds, syncLog, nil, wasPaused, err)
@@ -932,12 +922,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return s.processSourceSnapshot(ctx, ds, config, connector, syncLog, wasPaused, runGuard)
 	}
 	if ds.Type == types.ConnectorTypeGitHub {
-		github, ok := connector.(*githubConnector.Connector)
-		if !ok {
-			return s.failSyncRun(ctx, ds, syncLog, nil, "GitHub document connector is unavailable", wasPaused,
-				errors.New("GitHub document connector is unavailable"), false)
-		}
-		return s.processGitHubDocumentRun(ctx, github, ds, config, syncLog, payload, wasPaused, runGuard, guard)
+		return s.processGitHubDocumentRun(ctx, connector, ds, config, syncLog, payload, wasPaused, runGuard, guard)
 	}
 
 	// Streaming path: connectors that support it interleave fetch→ingest→
@@ -1684,148 +1669,6 @@ func (h *streamSyncHandler) emit(
 	return reason, itemResult, h.ingestErr
 }
 
-func (h *streamSyncHandler) IsCurrent(ctx context.Context, externalID, version string) (bool, error) {
-	if h.runGuard != nil {
-		if err := ensureSyncRunActive(ctx, h.runGuard); err != nil {
-			return false, err
-		}
-	}
-	if h.guard != nil {
-		if err := h.guard.check(ctx); err != nil {
-			return false, err
-		}
-	}
-	row, err := h.svc.knowledgeService.GetRepository().FindByDataSourceExternalID(ctx,
-		h.ds.TenantID, h.ds.KnowledgeBaseID, h.ds.ID, externalID)
-	if err != nil || row == nil {
-		return false, err
-	}
-	var metadata map[string]string
-	if json.Unmarshal(row.Metadata, &metadata) != nil {
-		return false, nil
-	}
-	return version != "" && sourceItemVersion(metadata) == version && indexedForSync(row), nil
-}
-
-func (h *streamSyncHandler) DeletionsEnabled() bool { return h.ds.SyncDeletions }
-
-func (h *streamSyncHandler) RecordState(ctx context.Context, state types.LocalSourceFileState) error {
-	if h.runGuard != nil {
-		if err := ensureSyncRunActive(ctx, h.runGuard); err != nil {
-			return err
-		}
-	}
-	if h.guard != nil {
-		if err := h.guard.check(ctx); err != nil {
-			return err
-		}
-	}
-	connector, err := h.svc.connectorRegistry.Get(localfolder.Type)
-	if err != nil {
-		return err
-	}
-	local, ok := connector.(*localfolder.Connector)
-	if !ok {
-		return errors.New("local folder connector unavailable")
-	}
-	return local.RecordFileState(ctx, h.ds.TenantID, h.ds.ID, state)
-}
-
-func (h *streamSyncHandler) KnownStates(ctx context.Context, selection string) ([]types.LocalSourceFileState, error) {
-	if h.runGuard != nil {
-		if err := ensureSyncRunActive(ctx, h.runGuard); err != nil {
-			return nil, err
-		}
-	}
-	if h.guard != nil {
-		if err := h.guard.check(ctx); err != nil {
-			return nil, err
-		}
-	}
-	connector, err := h.svc.connectorRegistry.Get(localfolder.Type)
-	if err != nil {
-		return nil, err
-	}
-	local, ok := connector.(*localfolder.Connector)
-	if !ok {
-		return nil, errors.New("local folder connector unavailable")
-	}
-	return local.KnownFileStates(ctx, h.ds.TenantID, h.ds.ID, selection)
-}
-
-// ListLocalFileStates returns a page of observed files for an authorized source.
-func (s *DataSourceService) ListLocalFileStates(
-	ctx context.Context,
-	sourceID, status string,
-	offset int,
-) (*types.LocalSourceFilePage, error) {
-	tenant, ok := types.TenantIDFromContext(ctx)
-	if !ok || tenant == 0 {
-		return nil, errors.New("workspace context missing")
-	}
-	ds, err := s.GetDataSource(ctx, sourceID)
-	if err != nil || ds == nil || ds.TenantID != tenant || ds.Type != localfolder.Type {
-		return nil, errors.New("source unavailable")
-	}
-	config, err := ds.ParseConfig()
-	if err != nil || snapshot.IsSource(config) {
-		return nil, errors.New("document source unavailable")
-	}
-	connector, err := s.connectorRegistry.Get(localfolder.Type)
-	if err != nil {
-		return nil, err
-	}
-	local, ok := connector.(*localfolder.Connector)
-	if !ok {
-		return nil, errors.New("local folder connector unavailable")
-	}
-	return local.ListFileStates(ctx, tenant, ds.ID, snapshot.Selection(config), status, offset)
-}
-
-func (h *streamSyncHandler) EmitWithOutcome(ctx context.Context, item types.FetchedItem) (bool, string, error) {
-	reason, itemResult, err := h.emit(ctx, item, false)
-	if err != nil {
-		return false, "", err
-	}
-	// Keep a deletion candidate in the cursor while deletion is disabled, so
-	// turning it on later does not silently lose the source-side change.
-	if item.IsDeleted && !h.ds.SyncDeletions {
-		h.mu.Lock()
-		h.result.Skipped++
-		h.mu.Unlock()
-		return false, "", nil
-	}
-	if itemResult.Failed > 0 {
-		return false, reason, nil
-	}
-	if h.ds.Type == localfolder.Type && !item.IsDeleted && itemResult.Skipped > 0 {
-		// A duplicate may mean an idempotent retry, but conflict_strategy=skip
-		// can also retain an older version. Only acknowledge the current hash
-		// if the canonical record really has it and is searchable.
-		current, err := h.IsCurrent(ctx, item.ExternalID, sourceItemVersion(item.Metadata))
-		if err != nil {
-			return false, "", err
-		}
-		if current {
-			return true, "", nil
-		}
-		h.mu.Lock()
-		h.result.Skipped--
-		h.result.Failed++
-		recordSyncError(
-			h.result,
-			types.SyncItemError{
-				Title:   item.Title,
-				Code:    "conflict_preserved",
-				Message: "Previous version retained; the changed source was not published",
-			},
-		)
-		h.mu.Unlock()
-		return false, "conflict_preserved", nil
-	}
-	return true, "", nil
-}
-
 // Checkpoint persists the connector cursor onto the data source and mirrors the
 // running counts into the sync log so progress survives a crash and the UI can
 // reflect a long sync mid-flight instead of jumping from 0 to done.
@@ -1971,7 +1814,11 @@ func (s *DataSourceService) processSyncStreaming(
 		}
 	}
 
-	nextCursor, fetchErr := streamingFetch(ctx, sc, config, forceFull, startCursor, fullBaseline, handler)
+	var nextCursor *types.SyncCursor
+	sink, fetchErr := handler.forConnector(sc)
+	if fetchErr == nil {
+		nextCursor, fetchErr = streamingFetch(ctx, sc, config, forceFull, startCursor, fullBaseline, sink)
+	}
 	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
 		return s.finishSyncRunGuardError(ctx, ds, syncLog, result, wasPaused, err)
 	}
