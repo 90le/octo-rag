@@ -17,6 +17,10 @@
 
 4. **交付按证据收尾。** PR 写明用户可见变化、兼容入口、实际运行的测试和未验项。合并后核对主线提交与工作树，按[分支收尾](docs/workflow/development.md#合并后清理本地分支)用 `scripts/octo_finish.py` 收尾。版本、标签、发布与部署各自独立，未要求发布时保持当前版本。
 
+### Octo RAG 重构专项
+
+涉及专项或要求“继续重构”时，先核对[已确认目标](docs/roadmap/octo-rag/PRD.md)、[实施计划](docs/roadmap/octo-rag/PLAN.md)和[进度账本](docs/roadmap/octo-rag/progress.json)。用 `python scripts/octo_roadmap.py next` 选择可接手任务，核实 Git、PR、CI 及实际验收后再恢复。不得擅自删减已确认目标或把合并当成验收。并行时划清写入边界，由主代理统一更新账本，交接前运行 `python scripts/octo_roadmap.py audit`。计划中的外部操作仍按当次授权执行。
+
 ## 2. 硬红线（MUST / NEVER）
 
 - **分支与合并**：所有改动从最新 `origin/main` 切出 `<type>/<主题>` 分支（Conventional Commits：`type(scope): subject`），一个 PR 只做一个主题。一律经 PR 以 merge commit 合入 `main`，禁止 squash、rebase 或直推 `main`。

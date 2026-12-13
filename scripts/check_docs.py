@@ -31,9 +31,10 @@ import urllib.parse
 from pathlib import Path
 
 if __package__:
-    from . import octo_changelog
+    from . import octo_changelog, octo_roadmap
 else:
     import octo_changelog
+    import octo_roadmap
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +59,7 @@ DOC_GLOBS = [
     "docs/product/*.md",
     "docs/ops/*.md",
     "docs/workflow/*.md",
+    "docs/roadmap/octo-rag/*.md",
     "deploy/octo/*.md",
     "internal/im/octo/*.md",
     "patches/octo/*.md",
@@ -170,7 +172,7 @@ DOC_RESOURCE_PREFIXES = (
 )
 DOC_ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
 
-DOC_PAGE = re.compile(r"(product|ops|workflow)/([^/]+)\.md$")
+DOC_PAGE = re.compile(r"(product|ops|workflow|roadmap/octo-rag)/([^/]+)\.md$")
 
 # Markdown outside the Octo documentation set that ships with the code. It is
 # left unchecked and is not a place to add to: new documentation goes under
@@ -790,6 +792,8 @@ def check_layout(tracked, ignored, index_text, findings):
 
 def check_docs_tree(path, index_text, findings):
     rest = path[len("docs/") :]
+    if rest == "roadmap/octo-rag/progress.json" and f"({rest})" in index_text:
+        return
     page = DOC_PAGE.match(rest)
     if rest == "README.md" or path in DOC_FILES or path in HISTORY_FILES:
         return
@@ -1006,6 +1010,11 @@ def main():
     check_links(present, findings)
     check_versions(findings)
     check_secrets(present, findings)
+    check_secrets([ROOT / octo_roadmap.DIRECTORY / "progress.json"], findings)
+    try:
+        octo_roadmap.load(ROOT)
+    except (OSError, ValueError) as error:
+        findings.add("facts", ROOT / octo_roadmap.DIRECTORY, 0, f"路线图：{error}")
     check_facts(present, findings)
     check_ui_names(present, findings)
     check_env_names(present, findings)

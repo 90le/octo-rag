@@ -10,10 +10,15 @@
 |---|---|---|
 | 现状 | 现在是什么样，怎么用 | `product/`、`ops/runbook.md` |
 | 规则 | 应该怎么做 | 根目录 `AGENTS.md`、`workflow/development.md` |
+| 路线图 | 目标、实施顺序与验收进度 | `roadmap/octo-rag/` |
 | 记录 | 发生过什么 | `ops/releases.md`、根目录 `CHANGELOG.md` |
 | 历史 | 当时是什么情况 | `history/`，已冻结 |
 
 现状文档不写“已部署”“待验收”这类会过期的状态；状态写进发布记录或验收台账。文档不维护“更新：日期”，需要时间就看 git 历史。
+
+## Octo RAG 重构
+
+先读[目标与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。执行 `python scripts/octo_roadmap.py next` 查看可接手任务。规划中的能力和命令不代表当前版本已经提供。
 
 ## 产品
 
