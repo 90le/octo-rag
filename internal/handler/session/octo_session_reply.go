@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	maxOctoBridgeTextBytes    = 20_000
 	maxOctoBridgeFilesPerSend = 5
 	maxOctoBridgeFileBytes    = 20 << 20
 )
@@ -165,8 +166,11 @@ func (h *Handler) SendOctoManualReply(c *gin.Context) {
 		}
 	}
 
-	if (content == "" && len(uploads) == 0) || len(content) > 20000 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "回复内容与附件不能同时为空，正文不超过 20000 字"})
+	if (content == "" && len(uploads) == 0) || len(content) > maxOctoBridgeTextBytes {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   fmt.Sprintf("回复内容与附件不能同时为空，正文不超过 %d 个 UTF-8 字节", maxOctoBridgeTextBytes),
+		})
 		return
 	}
 

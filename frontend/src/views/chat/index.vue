@@ -143,20 +143,7 @@
                                     @ask-assistant="handleAskAssistant"
                                     @render-complete-change="(ready) => handleAnswerRenderComplete(session, ready)">
                                 </botmsg>
-                                <div v-if="!isAutomationSession && !embeddedMode && currentSession?.im_origin?.can_reply_octo && session.is_completed && !isAwaitingInput(session)" class="octo-msg-bar">
-                                    <span v-if="session.channel === 'octo_manual'" class="octo-msg-tag manual">
-                                        Bot 人工直复 · 已送达 Octo
-                                    </span>
-                                    <span v-else-if="session.channel === 'octo_relayed'" class="octo-msg-tag relayed">
-                                        ✓ 已原路回传至 Octo
-                                    </span>
-                                    <button v-else-if="session.channel === 'web' || !session.channel" type="button"
-                                        class="octo-relay-btn"
-                                        :disabled="relayingMsgId === resolveAssistantMessageId(session)"
-                                        @click="handleRelayToOcto(session)">
-                                        {{ relayingMsgId === resolveAssistantMessageId(session) ? '正在回传...' : '发送到原 Octo 会话 ↗' }}
-                                    </button>
-                                </div>
+                                <OctoSessionRelay v-if="replyOrigin" :reply="octoReply" :message="session" />
                                 <FollowUpSuggestions v-if="chatMode === 'web' && !isAutomationSession && session.answerFullyRendered && !session.steerForked && !session.suggestionsDismissed"
                                     :suggestion-set="session.suggestionSet"
                                     :loading="session.suggestionLoading"
@@ -192,52 +179,13 @@
                             <t-icon name="chevron-down" size="18px" />
                         </div>
                     </transition>
-                    <div v-if="!isAutomationSession && !embeddedMode && currentSession?.im_origin?.can_reply_octo" class="octo-composer-bar">
-                        <div class="octo-mode-seg" role="group" aria-label="Octo 对话模式">
-                            <button type="button" :aria-pressed="octoReplyMode === 'ai'" @click="octoReplyMode = 'ai'">AI 对话</button>
-                            <button type="button" :aria-pressed="octoReplyMode === 'manual'" @click="octoReplyMode = 'manual'">Bot 人工直复</button>
-                        </div>
-                        <t-checkbox v-if="octoReplyMode === 'ai'" v-model="autoRelayToOcto" class="octo-auto-relay">
-                            AI 回复完成后自动原路发回 Octo（含全部段落与生成附件）
-                        </t-checkbox>
-                        <span v-else class="octo-manual-hint">
-                            将以「{{ currentSession.im_origin.channel_name || 'Octo Bot' }}」身份直接原路回复至
-                            {{ currentSession.im_origin.chat_type === 'direct' ? `私聊 · ${currentSession.im_origin.user_name || currentSession.im_origin.user_uid}` : (currentSession.im_origin.source_name || '原群会话') }}
-                        </span>
-                    </div>
-                    <div v-if="!isAutomationSession && !embeddedMode && currentSession?.im_origin?.can_reply_octo && octoReplyMode === 'manual'" class="octo-manual-box">
-                        <t-textarea
-                            v-model="octoManualDraft"
-                            :autosize="{ minRows: 2, maxRows: 5 }"
-                            :maxlength="20000"
-                            placeholder="输入要以 Bot 身份直接发回原 Octo 会话的人工回复内容（群/子区将自动原生 @原用户，超长自动整齐分段）..."
-                            @keydown.ctrl.enter.prevent="handleSendOctoManual"
-                        />
-                        <div v-if="octoManualFiles.length" class="octo-manual-files">
-                            <span v-for="(file, idx) in octoManualFiles" :key="`${file.name}-${idx}`" class="octo-file-chip">
-                                <span>📎 {{ file.name }}</span>
-                                <button type="button" class="octo-file-x" aria-label="移除附件" @click="removeOctoManualFile(idx)">×</button>
-                            </span>
-                        </div>
-                        <div class="octo-manual-ft">
-                            <div class="octo-manual-ft-l">
-                                <input ref="octoFileInputRef" type="file" multiple style="display: none" @change="onOctoManualFilesPicked" />
-                                <t-button size="small" variant="outline" :disabled="sendingOctoManual || octoManualFiles.length >= 5" @click="octoFileInputRef?.click()">
-                                    📎 添加附件 ({{ octoManualFiles.length }}/5)
-                                </t-button>
-                                <span class="octo-manual-tip">支持 Octo 任意附件，不支持格式自动打包 ZIP · Ctrl+Enter 发送</span>
-                            </div>
-                            <t-button theme="primary" size="small" :loading="sendingOctoManual" :disabled="!octoManualDraft.trim() && !octoManualFiles.length" @click="handleSendOctoManual">
-                                以 Bot 身份立即发送
-                            </t-button>
-                        </div>
-                    </div>
-                    <PendingPromptDock v-if="octoReplyMode !== 'manual' || !currentSession?.im_origin?.can_reply_octo" :embedded-mode="embeddedMode" />
+                    <OctoSessionReplyComposer v-if="replyOrigin" :reply="octoReply" />
+                    <PendingPromptDock v-if="!manualMode" :embedded-mode="embeddedMode" />
                     <div v-if="isAutomationSession" class="automation-session-notice" role="note">
                         <t-icon name="time" size="14px" />
                         <span>{{ t('automation.conversationNotice') }}</span>
                     </div>
-                    <InputField v-else-if="embeddedMode || currentSession" v-show="octoReplyMode !== 'manual' || !currentSession?.im_origin?.can_reply_octo" ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
+                    <InputField v-else-if="embeddedMode || currentSession" v-show="!manualMode" ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
                         @send-msg="(query, modelId, mentionedItems, imageFiles, attachmentFiles, options) => sendMsg(query, modelId, mentionedItems, imageFiles, attachmentFiles, options)"
                         @steer-msg="(query, mentionedItems, delivery) => handleSteerMsg(query, mentionedItems, delivery)"
                         @promote-steer="handlePromoteSteer"
@@ -305,6 +253,8 @@ import {
 import botmsg from './components/botmsg.vue';
 import usermsg from './components/usermsg.vue';
 import { useOctoSessionReply } from '@/composables/useOctoSessionReply';
+import OctoSessionReplyComposer from './components/OctoSessionReplyComposer.vue';
+import OctoSessionRelay from './components/OctoSessionRelay.vue';
 import OctoSessionOriginBar from './components/OctoSessionOriginBar.vue';
 import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
 import { getChannelArtifactChat } from "@/api/artifacts";
@@ -1061,21 +1011,17 @@ const handleSuggestedQuestionClick = (item: SuggestedQuestion) => {
 
 const resolveAssistantMessageId = (message: ChatMessage | undefined) => message?.assistant_message_id || message?.id;
 
-const {
-    octoReplyMode, autoRelayToOcto, octoManualDraft, octoManualFiles, octoFileInputRef,
-    sendingOctoManual, relayingMsgId, onOctoManualFilesPicked, removeOctoManualFile,
-    handleSendOctoManual, handleRelayToOcto, beginOctoWebTurn,
-} = useOctoSessionReply({
+const octoReply = useOctoSessionReply({
     sessionId: session_id,
-    canReply: computed(() => !isAutomationSession.value && !props.embeddedMode && chatMode.value === 'web'
-        && currentSession.value?.id === session_id.value
-        && currentSession.value.im_origin?.can_reply_octo === true),
+    currentSession,
+    canReply: computed(() => !isAutomationSession.value && !props.embeddedMode && chatMode.value === 'web'),
     messagesList,
     isReplying,
     resolveAssistantMessageId,
     isAwaitingInput,
     scrollToBottom: () => scrollToBottom(),
 });
+const { replyOrigin, manualMode, beginOctoWebTurn } = octoReply;
 
 const handleAnswerRenderComplete = (message: ChatMessage, ready: boolean) => {
     message.answerFullyRendered = Boolean(ready);
@@ -2713,134 +2659,6 @@ onBeforeRouteUpdate((to, from, next) => {
 .sq-fade-leave-to {
     opacity: 0;
 }
-.octo-msg-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-    padding-left: 2px;
-}
-.octo-msg-tag {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: var(--app-radius-sm);
-    font-size: 11.5px;
-    font-weight: 500;
-}
-.octo-msg-tag.manual {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-}
-.octo-msg-tag.relayed {
-    background: var(--td-success-color-1);
-    color: var(--td-success-color);
-}
-.octo-relay-btn {
-    border: 1px solid var(--td-component-border);
-    background: var(--td-bg-color-container);
-    color: var(--td-brand-color);
-    border-radius: var(--app-radius-sm);
-    padding: 2px 9px;
-    font-size: 11.5px;
-    cursor: pointer;
-    transition: background-color var(--app-motion-fast) ease;
-    &:hover:not(:disabled) {
-        background: var(--td-brand-color-light);
-    }
-    &:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-    }
-}
-.octo-composer-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-    padding: 6px 10px;
-    border-radius: var(--app-radius-md);
-    background: var(--td-bg-color-secondarycontainer);
-    border: 1px solid var(--td-component-border);
-    font-size: var(--app-text-sm);
-}
-.octo-mode-seg {
-    display: inline-flex;
-    padding: 2px;
-    border-radius: var(--app-radius-sm);
-    background: var(--td-bg-color-container);
-    border: 1px solid var(--td-component-border);
-    button {
-        height: 24px;
-        padding: 0 10px;
-        border: 0;
-        border-radius: var(--app-radius-xs);
-        background: transparent;
-        font-size: var(--app-text-sm);
-        color: var(--td-text-color-secondary);
-        cursor: pointer;
-        &[aria-pressed='true'] {
-            background: var(--td-brand-color-light);
-            color: var(--td-brand-color);
-            font-weight: 600;
-        }
-    }
-}
-.octo-manual-hint {
-    color: var(--td-brand-color);
-    font-weight: 500;
-}
-.octo-manual-box {
-    display: grid;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--app-radius-lg);
-    background: var(--td-bg-color-container);
-    border: 1px solid var(--td-brand-color-3);
-}
-.octo-manual-ft {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-.octo-manual-files {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.octo-file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: var(--app-radius-sm);
-    background: var(--td-brand-color-light);
-    border: 1px solid var(--td-brand-color-3);
-    font-size: var(--app-text-sm);
-    color: var(--td-text-color-primary);
-}
-.octo-file-x {
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    color: var(--td-text-color-secondary);
-    font-size: var(--app-text-base);
-    padding: 0 2px;
-}
-.octo-manual-ft-l {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-.octo-manual-tip {
-    font-size: 11.5px;
-    color: var(--td-text-color-placeholder);
-}
 </style>
 
 <style lang="less">
@@ -2894,133 +2712,5 @@ onBeforeRouteUpdate((to, from, next) => {
             margin-left: 0;
         }
     }
-}
-.octo-msg-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-    padding-left: 2px;
-}
-.octo-msg-tag {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: var(--app-radius-sm);
-    font-size: 11.5px;
-    font-weight: 500;
-}
-.octo-msg-tag.manual {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-}
-.octo-msg-tag.relayed {
-    background: var(--td-success-color-1);
-    color: var(--td-success-color);
-}
-.octo-relay-btn {
-    border: 1px solid var(--td-component-border);
-    background: var(--td-bg-color-container);
-    color: var(--td-brand-color);
-    border-radius: var(--app-radius-sm);
-    padding: 2px 9px;
-    font-size: 11.5px;
-    cursor: pointer;
-    transition: background-color var(--app-motion-fast) ease;
-    &:hover:not(:disabled) {
-        background: var(--td-brand-color-light);
-    }
-    &:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-    }
-}
-.octo-composer-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-    padding: 6px 10px;
-    border-radius: var(--app-radius-md);
-    background: var(--td-bg-color-secondarycontainer);
-    border: 1px solid var(--td-component-border);
-    font-size: var(--app-text-sm);
-}
-.octo-mode-seg {
-    display: inline-flex;
-    padding: 2px;
-    border-radius: var(--app-radius-sm);
-    background: var(--td-bg-color-container);
-    border: 1px solid var(--td-component-border);
-    button {
-        height: 24px;
-        padding: 0 10px;
-        border: 0;
-        border-radius: var(--app-radius-xs);
-        background: transparent;
-        font-size: var(--app-text-sm);
-        color: var(--td-text-color-secondary);
-        cursor: pointer;
-        &[aria-pressed='true'] {
-            background: var(--td-brand-color-light);
-            color: var(--td-brand-color);
-            font-weight: 600;
-        }
-    }
-}
-.octo-manual-hint {
-    color: var(--td-brand-color);
-    font-weight: 500;
-}
-.octo-manual-box {
-    display: grid;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--app-radius-lg);
-    background: var(--td-bg-color-container);
-    border: 1px solid var(--td-brand-color-3);
-}
-.octo-manual-ft {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-.octo-manual-files {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.octo-file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: var(--app-radius-sm);
-    background: var(--td-brand-color-light);
-    border: 1px solid var(--td-brand-color-3);
-    font-size: var(--app-text-sm);
-    color: var(--td-text-color-primary);
-}
-.octo-file-x {
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    color: var(--td-text-color-secondary);
-    font-size: var(--app-text-base);
-    padding: 0 2px;
-}
-.octo-manual-ft-l {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-.octo-manual-tip {
-    font-size: 11.5px;
-    color: var(--td-text-color-placeholder);
 }
 </style>
