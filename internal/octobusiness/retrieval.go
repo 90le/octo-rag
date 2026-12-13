@@ -201,6 +201,35 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 // A search can return useful passages from some targets while others failed.
 // Preserve its successful result for the caller, but latch the trace failure.
 func hasPartialFailures(data map[string]any) bool {
+	// An embedding outage can degrade hybrid retrieval to keyword-only.
+	// Explicit keyword/semantic requests on single-index KBs are normal.
+	if data["requested_mode"] == "hybrid" && data["mode_fallbacks"] != nil {
+		return true
+	}
+	if complete, ok := data["complete"].(bool); ok && !complete {
+		return true
+	}
+	if truncated, _ := data["truncated"].(bool); truncated {
+		return true
+	}
+	if omitted, _ := data["omitted_for_budget"].(int); omitted > 0 {
+		return true
+	}
+	for _, key := range []string{"truncated_slugs", "omitted_slugs"} {
+		if pages, _ := data[key].([]string); len(pages) > 0 {
+			return true
+		}
+	}
+	switch audit := data[types.SourceBrowseSearchDataKey].(type) {
+	case types.SourceBrowseSearchAudit:
+		if !audit.Complete {
+			return true
+		}
+	case *types.SourceBrowseSearchAudit:
+		if audit == nil || !audit.Complete {
+			return true
+		}
+	}
 	switch failures := data["partial_failures"].(type) {
 	case nil:
 		return false

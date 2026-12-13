@@ -170,14 +170,18 @@ func (s *Service) convertQualityToIssue(ctx context.Context, messageID string, i
 
 	desc := strings.TrimSpace(in.Note)
 	var existingReview qualityReview
-	hasReview := quiet.Where("tenant_id = ? AND channel_id = ? AND message_id = ?",
+	reviewResult := quiet.Where("tenant_id = ? AND channel_id = ? AND message_id = ?",
 		p.TenantID, entry.ChannelID, messageID).
 		Limit(1).
-		Find(&existingReview).
-		RowsAffected > 0
-	if hasReview && existingReview.Finding != "" {
-		var finding qualityFinding
-		if json.Unmarshal([]byte(existingReview.Finding), &finding) == nil {
+		Find(&existingReview)
+	if reviewResult.Error != nil {
+		return nil, reviewResult.Error
+	}
+	var finding qualityFinding
+	var invalidFinding bool
+	if reviewResult.RowsAffected > 0 && existingReview.Finding != "" {
+		invalidFinding = json.Unmarshal([]byte(existingReview.Finding), &finding) != nil
+		if !invalidFinding {
 			parts := []string{}
 			if desc != "" {
 				parts = append(parts, desc)
@@ -191,6 +195,11 @@ func (s *Service) convertQualityToIssue(ctx context.Context, messageID string, i
 			desc = strings.Join(parts, "\n")
 		}
 	}
+	var turn QualityTurn
+	raw := input.Extra[QualityTurnKey]
+	unreadable := raw != "" && json.Unmarshal([]byte(raw), &turn) != nil
+	kind = guardQualityGap(kind, finding, invalidFinding || unreadable || entry.State != "delivered" ||
+		strings.TrimSpace(entry.Reply) == "" || turn.Status == "failed" || turn.Status == "retrieval_warning")
 	if desc == "" {
 		desc = "从 Octo 问答质量工作台一键转入跟进。"
 	}
