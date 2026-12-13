@@ -215,3 +215,11 @@ func TestWikiPageModifyUserPrompt_SharedSourceContextPrecedesPageVariables(t *te
 		t.Fatalf("shared source context is not part of the cacheable prefix: %s", a[:ia])
 	}
 }
+
+func TestWikiExtractionUsesOneAliasRule(t *testing.T) {
+	for _, prompt := range []string{WikiKnowledgeExtractPrompt, WikiCandidateSlugPrompt} {
+		if strings.Count(prompt, wikiEntityAliasGuidance) != 1 || !strings.Contains(prompt, "业问 Octo") {
+			t.Error("extraction must include the shared alias guidance and product example once")
+		}
+	}
+}

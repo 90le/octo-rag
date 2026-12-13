@@ -16,6 +16,8 @@ func TestToolGuidanceUsesActualCapabilities(t *testing.T) {
 	require.NotContains(t, text, "MANDATORY")
 	shell := formatToolGuidance([]string{"shell_exec", "read_file", "write_sandbox_file", "edit_sandbox_file"})
 	require.Contains(t, shell, "shell_exec(skill_name=")
+	require.Contains(t, shell, "$OCTO_SKILL_DIR")
+	require.NotContains(t, formatToolGuidance([]string{"read_file"}), "$OCTO_SKILL_DIR")
 	require.Contains(t, shell, "/workspace/output")
 	require.Contains(t, shell, "sandbox:<file name>")
 	require.Contains(t, shell, "Copy the exact links supplied in the tool result's appended Output files list")

@@ -76,6 +76,7 @@ func TestShellStagesHostResourcesOncePerSession(t *testing.T) {
 	require.NoError(t, err)
 	dir := env[sandbox.SkillDirEnv]
 	require.Equal(t, dir, env[sandbox.LegacySkillDirEnv])
+	require.Equal(t, dir, env[sandbox.YewenSkillDirEnv])
 	require.True(t, strings.HasPrefix(dir, "/workspace/.skills/host-skill/"), dir)
 	require.Equal(t, []byte{0, 255, 1}, store.files["session-1:"+path.Join(dir, "asset.bin")])
 	require.NotEmpty(t, store.files["session-1:"+path.Join(dir, "scripts/run.py")])

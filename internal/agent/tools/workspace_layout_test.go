@@ -601,5 +601,12 @@ func TestSharedLayoutShellDescriptionStatesTheWorkDirRestriction(t *testing.T) {
 	require.Contains(t, text, "no nohup")
 	require.NotContains(t, text, "belongs to this session alone")
 	require.NotContains(t, text, "any directory")
-	require.Contains(t, shellExecDescription(sandbox.RemoteWorkspaceLayout()), "belongs to this session alone")
+	remote := shellExecDescription(sandbox.RemoteWorkspaceLayout())
+	require.Contains(t, remote, "belongs to this session alone")
+	for _, description := range []string{text, remote} {
+		require.Contains(t, description, "$OCTO_SKILL_DIR/scripts/")
+		require.Contains(t, description, skillPythonVenvCreateCommand)
+		require.NotContains(t, description, "WEKNORA_SKILL_DIR")
+		require.NotContains(t, description, "YEWEN_SKILL_DIR")
+	}
 }

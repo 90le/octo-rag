@@ -55,6 +55,7 @@ func TestConfirmedToolFollowsAccessLevel(t *testing.T) {
 	inner, gate, res = run(types.AssistantAccessConfirm, operations.RiskWrite, nonInteractive)
 	assert.False(t, res.Success)
 	assert.Empty(t, inner.calls, "no way to ask means no change")
+	assert.Contains(t, res.Error, "in Octo.")
 	assert.Empty(t, gate.requests)
 }
 

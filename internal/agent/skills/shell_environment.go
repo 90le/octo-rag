@@ -27,13 +27,12 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	} else if _, valid := sandbox.ValidatedSkillDirUnder(m.installedSkillsRoot(), dir); !valid {
 		return "", nil, fmt.Errorf("invalid installed directory for skill %q", skillName)
 	}
-	runtimeEnv := make(map[string]string, len(env)+6)
+	runtimeEnv := make(map[string]string, len(env)+7)
 	for k, v := range env {
 		runtimeEnv[k] = v
 	}
 	applySkillNodePath(runtimeEnv, dir)
-	runtimeEnv[sandbox.SkillDirEnv] = dir
-	runtimeEnv[sandbox.LegacySkillDirEnv] = dir
+	sandbox.SetSkillDirEnv(runtimeEnv, dir)
 	outputDir, inputDir := ArtifactOutputDir(), sandbox.SessionInputRoot
 	if layout, ok := m.sessionLayout(ctx, sessionID); ok {
 		switch {

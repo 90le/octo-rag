@@ -117,7 +117,9 @@ func TestShellRuntimeIntegration(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "SKILL.md"), []byte("---\nname: host-probe\ndescription: Test staging\n---\nRun scripts/run.py.\n"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "asset.bin"), []byte{0, 255, 1}, 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "scripts", "run.py"), []byte(`import os, pathlib, sys
-base = pathlib.Path(os.environ["WEKNORA_SKILL_DIR"])
+base = pathlib.Path(os.environ["OCTO_SKILL_DIR"])
+assert base == pathlib.Path(os.environ["WEKNORA_SKILL_DIR"])
+assert base == pathlib.Path(os.environ["YEWEN_SKILL_DIR"])
 assert str(pathlib.Path.cwd()) == "/workspace"
 print((base / "asset.bin").read_bytes().hex())
 print(sys.argv[1])

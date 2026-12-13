@@ -242,15 +242,13 @@ func (s *TenantSkillService) execVerify(
 	if err != nil {
 		return nil, err
 	}
+	env := map[string]string{"WEKNORA_SKILL_OUTPUT_DIR": sandbox.SessionOutputRoot}
+	sandbox.SetSkillDirEnv(env, skillDir)
 	res, err := executor.ExecShellCommandWithOptions(ctx, sessionID, command,
 		sandbox.ShellExecOptions{
 			WorkDir: sandbox.SessionWorkspaceRoot,
 			Timeout: installCommandTimeout,
-			Env: map[string]string{
-				sandbox.LegacySkillDirEnv:  skillDir,
-				sandbox.SkillDirEnv:        skillDir,
-				"WEKNORA_SKILL_OUTPUT_DIR": sandbox.SessionOutputRoot,
-			},
+			Env:     env,
 		})
 	if err != nil {
 		return nil, fmt.Errorf("%s verification: %w", label, err)

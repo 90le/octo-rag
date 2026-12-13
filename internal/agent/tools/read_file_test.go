@@ -120,6 +120,7 @@ func TestReadFileInstalledSkillSelectsShellAndDisabledSkillsStayHidden(t *testin
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Contains(t, result.Output, `shell_exec(skill_name="pdf-tools"`)
+	require.Contains(t, result.Output, "$OCTO_SKILL_DIR")
 	require.NotContains(t, result.Output, "execute_skill_script")
 	result, err = NewReadFileTool(nil).Execute(context.Background(), json.RawMessage(`{"path":"skill://pdf-tools/SKILL.md"}`))
 	require.NoError(t, err)

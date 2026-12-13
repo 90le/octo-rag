@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ import (
 func TestMissingSkillPackageGuidanceUsesTheUnifiedExecutor(t *testing.T) {
 	hint := missingSkillPackageGuidance("律师助手")
 	require.Contains(t, hint, skillPythonPackageInstallCommand)
+	require.Contains(t, hint, "$OCTO_SKILL_DIR")
+	require.Contains(t, hint, skillNodePackageInstallCommand)
 	require.Contains(t, hint, "shell_exec")
 	require.NotContains(t, hint, "execute_skill_script")
 	require.NotContains(t, hint, "/workspace/.skill-packages",
@@ -58,7 +61,7 @@ func TestSkillPythonPackageRecoveryInstallsWithoutPip(t *testing.T) {
 			dir := t.TempDir()
 			skillDir := filepath.Join(dir, "staged skill 中文")
 			require.NoError(t, os.MkdirAll(skillDir, 0o755))
-			env := append(os.Environ(), "YEWEN_SKILL_DIR="+skillDir,
+			env := append(os.Environ(), "OCTO_SKILL_DIR="+skillDir,
 				"UV_OFFLINE=1", "UV_CACHE_DIR="+filepath.Join(dir, "uv-cache"),
 				"PIP_NO_INDEX=1", "PIP_DISABLE_PIP_VERSION_CHECK=1")
 			run := func(command string) string {
@@ -101,6 +104,10 @@ with zipfile.ZipFile("recovery_probe-1.0-py3-none-any.whl", "w") as wheel:
 }
 
 func TestSkillPackageCommandsRefuseMissingDirectory(t *testing.T) {
+	shell := "/bin/bash"
+	if runtime.GOOS == "windows" {
+		shell = filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe")
+	}
 	dir := t.TempDir()
 	for _, tool := range []string{"uv", "npm", "python3"} {
 		script := []byte("#!/bin/sh\necho tool-invoked\n")
@@ -111,15 +118,15 @@ func TestSkillPackageCommandsRefuseMissingDirectory(t *testing.T) {
 		skillPythonVenvCreateCommand, skillNodePackageInstallCommand,
 	} {
 		for _, empty := range []bool{false, true} {
-			cmd := exec.Command("/bin/bash", "--noprofile", "--norc", "-c",
+			cmd := exec.Command(shell, "--noprofile", "--norc", "-c",
 				strings.ReplaceAll(command, "<package>", "test-package"))
 			cmd.Env = []string{"PATH=" + dir}
 			if empty {
-				cmd.Env = append(cmd.Env, "YEWEN_SKILL_DIR=")
+				cmd.Env = append(cmd.Env, "OCTO_SKILL_DIR=")
 			}
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err, "%s", command)
-			require.Contains(t, string(out), "YEWEN_SKILL_DIR")
+			require.Contains(t, string(out), "OCTO_SKILL_DIR")
 			require.NotContains(t, string(out), "tool-invoked",
 				"no package manager may run without a skill directory")
 		}

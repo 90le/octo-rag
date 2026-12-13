@@ -53,7 +53,9 @@ func TestInstallManagerRunsInBoundVersionDir(t *testing.T) {
 	m, runner, dir := installFixture(t)
 	release := m.Bind("s1", dir)
 	res, err := m.ExecShellCommandWithOptions(context.Background(), "s1", "uv venv --seed .venv",
-		sandbox.ShellExecOptions{WorkDir: sandbox.SessionWorkspaceRoot, AsRoot: true, Env: map[string]string{"X": "1"}})
+		sandbox.ShellExecOptions{WorkDir: sandbox.SessionWorkspaceRoot, AsRoot: true, Env: map[string]string{
+			"X": "1", "OCTO_SKILL_DIR": "ignored", "YEWEN_SKILL_DIR": "ignored", "WEKNORA_SKILL_DIR": "ignored",
+		}})
 	require.NoError(t, err)
 	require.Equal(t, "ok", res.Stdout)
 	require.Equal(t, dir, runner.policy.Cwd)
@@ -62,6 +64,7 @@ func TestInstallManagerRunsInBoundVersionDir(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, ".weknora", "cache", "pip"), runner.req.Env["PIP_CACHE_DIR"])
 	require.Equal(t, filepath.Join(dir, ".weknora", "cache", "npm"), runner.req.Env["npm_config_cache"])
 	require.Equal(t, dir, runner.req.Env[sandbox.LegacySkillDirEnv])
+	require.Equal(t, dir, runner.req.Env[sandbox.YewenSkillDirEnv])
 	require.Equal(t, dir, runner.req.Env[sandbox.SkillDirEnv])
 	require.Equal(t, "1", runner.req.Env["X"])
 

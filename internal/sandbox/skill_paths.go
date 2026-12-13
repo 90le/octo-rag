@@ -9,12 +9,26 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 )
 
-// SkillDirEnv names the runtime directory in new tool instructions. Existing
-// installed skills can still use LegacySkillDirEnv.
+// New bundled skills use SkillDirEnv. Keep both older names available for
+// skills already installed in a workspace or an existing sandbox image.
 const (
-	SkillDirEnv       = "YEWEN_SKILL_DIR"
+	SkillDirEnv       = "OCTO_SKILL_DIR"
+	YewenSkillDirEnv  = "YEWEN_SKILL_DIR"
 	LegacySkillDirEnv = "WEKNORA_SKILL_DIR"
 )
+
+// SkillDirEnvNames returns a fresh list for both injection and reservation.
+func SkillDirEnvNames() []string {
+	return []string{SkillDirEnv, YewenSkillDirEnv, LegacySkillDirEnv}
+}
+
+// SetSkillDirEnv binds every name to the directory selected by the runtime.
+// Call it after copying other values into the per-call environment.
+func SetSkillDirEnv(env map[string]string, dir string) {
+	for _, name := range SkillDirEnvNames() {
+		env[name] = dir
+	}
+}
 
 const (
 	// SkillsImageRoot is where installed skills live inside the sandbox image.
