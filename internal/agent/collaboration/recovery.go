@@ -226,11 +226,14 @@ func (r *Runtime) CloseChildPrompt(
 				continue
 			}
 			for _, v := range m.Runs {
-				if v.PromptID != promptID && (messageID == "" || v.MessageID != messageID) {
+				// A resumed run can reuse one message for several approvals.
+				// Match by message only if the caller has no prompt ID.
+				if promptID != "" {
+					if v.PromptID != promptID {
+						continue
+					}
+				} else if v.MessageID != messageID {
 					continue
-				}
-				if !active(v) && v.PromptID == "" && v.State != "needs_attention" {
-					return nil
 				}
 				closeChildRun(g, m, v, status)
 				return nil
@@ -241,21 +244,19 @@ func (r *Runtime) CloseChildPrompt(
 }
 
 func closeChildRun(g *Group, m *Member, v *Run, status string) {
-	if promptClosedBeforeExecution(status, v.State) {
-		if v.State != "interrupted" {
+	// A late close can clear the broker reference but must never make an
+	// uncertain or finished run resumable, nor publish a duplicate event.
+	if active(v) {
+		if promptClosedBeforeExecution(status, v.State) {
 			v.State = "interrupted"
-			v.Owner = ""
 			v.CancelRequested = false
 			v.Result.Error = closedBeforeExecutionError
-			publish(g, m, v)
-		}
-	} else if active(v) || v.State == "needs_attention" {
-		if v.State != "needs_attention" {
+		} else {
 			v.State = "needs_attention"
-			v.Owner = ""
 			v.Result.Error = uncertainExecutionError
-			publish(g, m, v)
 		}
+		v.Owner = ""
+		publish(g, m, v)
 	}
 	v.PromptID = ""
 	v.Prompt = nil

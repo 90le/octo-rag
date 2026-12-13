@@ -175,7 +175,8 @@ type Event struct {
 
 // Store persists collaboration aggregates using optimistic concurrency.
 type Store struct {
-	db *gorm.DB
+	db      *gorm.DB
+	wakeups localWakeups
 	// OnStatus runs after a successful commit, never inside a retried mutation.
 	// Consumers must tolerate duplicate and out-of-order snapshots by revision.
 	OnStatus func(context.Context, *Group)
@@ -218,8 +219,19 @@ func (s *Store) ensure(ctx context.Context, scope Scope, members []*Member) erro
 }
 
 func (s *Store) read(ctx context.Context, scope Scope) (Record, *Group, error) {
+	return s.readChanged(ctx, scope, 0)
+}
+
+// readChanged omits the potentially large history when a waiting caller has
+// already examined this revision. Even an unchanged poll must match the full
+// scope. A single SELECT avoids a race between checking and reading a version.
+func (s *Store) readChanged(ctx context.Context, scope Scope, seen int64) (Record, *Group, error) {
 	var row Record
-	err := s.db.WithContext(ctx).
+	q := s.db.WithContext(ctx)
+	if seen > 0 {
+		q = q.Select("version, CASE WHEN version = ? THEN '' ELSE data END AS data", seen)
+	}
+	err := q.
 		Where("id = ? AND tenant_id = ? AND user_id = ? AND session_id = ?",
 			scope.ID,
 			scope.TenantID,
@@ -232,6 +244,9 @@ func (s *Store) read(ctx context.Context, scope Scope) (Record, *Group, error) {
 	}
 	if err != nil {
 		return row, nil, err
+	}
+	if seen > 0 && row.Version == seen {
+		return row, nil, nil
 	}
 	var g Group
 	if err = json.Unmarshal([]byte(row.Data), &g); err != nil {
@@ -257,6 +272,7 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 		row, g, err := s.read(ctx, scope)
 		if err == nil {
 			before := g.StatusView()
+			previousEvents := len(g.Events)
 			parentMessageID := g.ParentMessageID
 			if forceClose {
 				closeForHistoryLimit(g)
@@ -300,6 +316,7 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 				err = q.Error
 				if err == nil && q.RowsAffected == 1 {
 					g.Revision = row.Version + 1
+					s.wakeups.committed(scope, g, previousEvents)
 					after := g.StatusView()
 					after.Revision = before.Revision
 					if s.OnStatus != nil &&

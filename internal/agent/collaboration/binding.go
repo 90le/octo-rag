@@ -36,9 +36,7 @@ func FromContext(ctx context.Context) *Binding { b, _ := ctx.Value(bindingKey{})
 // Poll reads unseen mailbox events and advances the model-delivery cursor.
 func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 	if b.Child != nil {
-		if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
-			return nil, err
-		}
+		// Inbox checks ownership on the same snapshot as the mailbox.
 		events, err := b.Runtime.Inbox(ctx, *b.Child, b.Seen)
 		if err == nil {
 			for _, e := range events {
@@ -236,26 +234,7 @@ var ErrInput = errors.New("wait interrupted by new user input")
 
 // Wait waits for mailbox changes while allowing user steering to interrupt the wait.
 func (b *Binding) Wait(ctx context.Context, after int64, duration time.Duration) (bool, error) {
-	deadline := time.Now().Add(duration)
-	for {
-		if b.HasInput != nil {
-			ready, err := b.HasInput(ctx)
-			if err != nil {
-				return false, err
-			}
-			if ready {
-				return false, ErrInput
-			}
-		}
-		remaining := max(time.Until(deadline), time.Duration(0))
-		updated, err := b.Runtime.Wait(ctx, b.Scope, after, min(remaining, b.Runtime.Poll))
-		if err != nil || updated {
-			return updated, err
-		}
-		if !time.Now().Before(deadline) {
-			return false, nil
-		}
-	}
+	return b.Runtime.wait(ctx, b.Scope, after, duration, b.HasInput)
 }
 
 // PendingAnswer prevents an optimistic final answer while delegated work or

@@ -434,3 +434,66 @@ func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing
 		})
 	}
 }
+
+// A resumed child can request another approval on the same assistant message.
+// A late close for its predecessor must not cancel the successor.
+func TestCloseChildPromptMatchesCurrentApproval(t *testing.T) {
+	r, w := promptWork(t)
+	ctx := t.Context()
+	require.NoError(t, r.Store.Change(ctx, w.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.MessageID = "same-message"
+		v.PromptID = "second"
+		return nil
+	}))
+	closePrompt := func(messageID, promptID string) {
+		t.Helper()
+		require.NoError(t, r.CloseChildPrompt(ctx, w.Scope, w.Member.SessionID, messageID, promptID, "superseded"))
+	}
+	closePrompt("same-message", "first")
+	g := read(t, r.Store, w.Scope)
+	require.Equal(t, "waiting", current(g.Members[0]).State)
+	require.Equal(t, "second", current(g.Members[0]).PromptID)
+	require.Empty(t, g.Events)
+	closePrompt("", "second")
+	g = read(t, r.Store, w.Scope)
+	require.Equal(t, "interrupted", current(g.Members[0]).State)
+	require.Empty(t, current(g.Members[0]).PromptID)
+	require.Len(t, g.Events, 1)
+}
+
+func TestCloseChildPromptByMessageSkipsOlderRuns(t *testing.T) {
+	r, w := promptWork(t)
+	ctx := t.Context()
+	require.NoError(t, r.Store.Change(ctx, w.Scope, func(g *Group) error {
+		m := g.Members[0]
+		current(m).MessageID = "new"
+		m.Runs = append([]*Run{{ID: "previous", State: "succeeded", MessageID: "old"}}, m.Runs...)
+		return nil
+	}))
+	require.NoError(t, r.CloseChildPrompt(ctx, w.Scope, w.Member.SessionID, "new", "", "canceled"))
+	g := read(t, r.Store, w.Scope)
+	require.Equal(t, "succeeded", g.Members[0].Runs[0].State)
+	require.Equal(t, "interrupted", current(g.Members[0]).State)
+	require.Empty(t, current(g.Members[0]).PromptID)
+}
+
+func TestCloseChildPromptKeepsUncertainExecutionFenced(t *testing.T) {
+	r, w := promptWork(t)
+	ctx := t.Context()
+	require.NoError(t, r.Store.Change(ctx, w.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.MessageID = "answer"
+		v.State = "running"
+		return nil
+	}))
+	for _, status := range []string{"failed", "expired"} {
+		require.NoError(t, r.CloseChildPrompt(ctx, w.Scope, w.Member.SessionID, "answer", w.Run.PromptID, status))
+	}
+	require.NoError(t, r.CloseChildPrompt(ctx, w.Scope, w.Member.SessionID, "answer", "", "expired"))
+	g := read(t, r.Store, w.Scope)
+	require.Equal(t, "needs_attention", current(g.Members[0]).State)
+	require.Len(t, g.Events, 1)
+	_, err := r.Send(ctx, w.Scope, "follow", w.Member.Name, "retry", "", true)
+	require.Error(t, err)
+}
