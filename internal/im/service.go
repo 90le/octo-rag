@@ -2139,7 +2139,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if followup != nil {
 		query = followup.question
 	}
-	if session.Title == "" && strings.TrimSpace(query) != "" {
+	if session.Title == "" && strings.TrimSpace(query) != "" && resendCommand(msg) == "" {
 		// Copy the session: the async title goroutine writes Title while the QA
 		// worker below shares the same *session.
 		sessionForTitle := *session
@@ -2324,6 +2324,12 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	}
 	ctx = s.businessContext(ctx, req, req.scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
+	if s.handleOctoResend(ctx, req) {
+		return
+	}
+	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
+		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+	}
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills) {
 		preparer, ok := s.sessionService.(interface {
 			PrepareIMSandboxTurn(context.Context) (context.Context, error)
@@ -3490,6 +3496,8 @@ loop:
 	if err := s.messageService.UpdateMessage(outCtx, assistantMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, assistantMsg, textArtifacts)
+	} else {
+		recordOctoOutputs(ctx, assistantMsg, textArtifacts)
 	}
 
 	if finalizeErr != nil && fallbackErr != nil {
@@ -3788,6 +3796,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	if err := s.messageService.UpdateMessage(ctx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+	} else {
+		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 
 	// Return raw answer — callers apply cleanIMContent with the appropriate FileService.
