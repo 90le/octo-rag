@@ -12,6 +12,7 @@ import (
 	"time"
 
 	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/datasource"
 	githubConnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -26,6 +27,13 @@ const (
 	githubDocumentChunkWallTime = 45 * time.Minute
 	githubDocumentLeaseTime     = types.GitHubDocumentPlanLease
 )
+
+// A GitHub document run must plan and read the same pinned revision. A plain
+// batch connector cannot safely resume the persisted plan.
+type githubDocumentConnector interface {
+	PlanDocuments(context.Context, *types.DataSourceConfig, *types.SyncCursor, bool, string) (*githubConnector.DocumentPlan, error)
+	ReadPlannedDocument(context.Context, *githubConnector.DocumentPlan, githubConnector.DocumentPlanItem) (types.FetchedItem, error)
+}
 
 // GitHub document progress is an optional extension of the established data
 // source repository. Production SQL implements it; alternate adapters fail
@@ -124,10 +132,15 @@ func newGitHubDocumentRun(
 }
 
 func (s *DataSourceService) processGitHubDocumentRun(
-	ctx context.Context, connector *githubConnector.Connector, ds *types.DataSource,
+	ctx context.Context, registered datasource.Connector, ds *types.DataSource,
 	cfg *types.DataSourceConfig, syncLog *types.SyncLog, payload types.DataSourceSyncPayload,
 	wasPaused bool, runGuard *syncRunGuard, accessGuard *syncAccessGuard,
 ) error {
+	connector, ok := registered.(githubDocumentConnector)
+	if !ok || registered.Type() != types.ConnectorTypeGitHub {
+		cause := errors.New("GitHub document connector is unavailable")
+		return s.failSyncRun(ctx, ds, syncLog, nil, cause.Error(), wasPaused, cause, false)
+	}
 	store, ok := s.dsRepo.(githubDocumentProgressStore)
 	if !ok || store == nil {
 		cause := errors.New("GitHub document checkpoint storage is unavailable")
@@ -492,7 +505,7 @@ func (s *DataSourceService) deleteGitHubDocumentItem(
 }
 
 func (s *DataSourceService) processGitHubDocumentChunk(
-	ctx context.Context, connector *githubConnector.Connector, store githubDocumentProgressStore,
+	ctx context.Context, connector githubDocumentConnector, store githubDocumentProgressStore,
 	ds *types.DataSource, cfg *types.DataSourceConfig, syncLog *types.SyncLog,
 	payload types.DataSourceSyncPayload, wasPaused bool, runGuard *syncRunGuard, accessGuard *syncAccessGuard,
 	run *types.GitHubDocumentRun, leaseID string, plan *githubConnector.DocumentPlan,
