@@ -149,6 +149,8 @@ const (
 )
 
 type imArtifactTurn struct {
+	outputs         types.MessageArtifacts
+	uncertain       bool
 	collector       imArtifactCollector
 	snapshot        *appservice.IMArtifactSnapshot
 	req             *qaRequest
@@ -351,6 +353,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	if len(artifacts) > 0 {
 		msg.Artifacts = append(msg.Artifacts, artifacts...)
+		t.outputs = artifacts
 	}
 	sender, ok := t.req.adapter.(generatedFileSender)
 	if !ok {
@@ -449,6 +452,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		answer += "\n\n文件发送失败：" + strings.Join(failed, "、") + "。"
 	}
 	if len(unknown) > 0 {
+		t.uncertain = true
 		answer = renderIMArtifactAnswer(answer, unknown, false)
 		answer += "\n\n文件发送状态未知，请先检查会话再重试：" + strings.Join(unknown, "、") + "。"
 	}
