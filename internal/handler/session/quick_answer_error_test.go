@@ -19,15 +19,16 @@ func newQuickAnswerFailureHarness(
 	h := &Handler{messageService: messages, streamManager: stream}
 	bus := event.NewEventBus()
 	ctx := types.WithExecutionTenant(context.Background(), 1)
-	streamHandler := h.setupStreamHandler(ctx, msg.SessionID, msg.ID, "req", 1, time.Now(), msg, bus)
+	streamHandler := h.newStreamHandler(ctx, msg.SessionID, msg.ID, "req", 1, time.Now(), msg, bus)
 	released := false
 	streamCtx := &sseStreamContext{
 		eventBus:         bus,
+		asyncCtx:         ctx,
 		streamHandler:    streamHandler,
 		assistantMessage: msg,
 		releaseTurn:      func() { released = true },
 	}
-	h.registerQuickAnswerFailureHandler(streamCtx, new(bool), 1)
+	h.registerQuickAnswerHandlers(streamCtx, "", "", 1)
 	return streamCtx, messages, stream, &released
 }
 
@@ -85,23 +86,22 @@ func TestQuickAnswerFailureAppendsErrorToPartialAnswer(t *testing.T) {
 // event must not re-complete or overwrite the saved answer.
 func TestQuickAnswerFailureAfterCompletionIsIgnored(t *testing.T) {
 	msg := &types.Message{ID: "m", SessionID: "s", Role: "assistant"}
-	messages := &imageCompletionMessages{}
-	stream := &imageCompletionStream{}
-	h := &Handler{messageService: messages, streamManager: stream}
-	bus := event.NewEventBus()
-	ctx := types.WithExecutionTenant(context.Background(), 1)
-	h.setupStreamHandler(ctx, "s", "m", "req", 1, time.Now(), msg, bus)
-	streamCtx := &sseStreamContext{eventBus: bus, assistantMessage: msg}
-
-	handled := true
-	h.registerQuickAnswerFailureHandler(streamCtx, &handled, 1)
-
-	require.NoError(t, bus.Emit(ctx, event.Event{
+	streamCtx, messages, stream, _ := newQuickAnswerFailureHarness(t, msg)
+	ctx := streamCtx.asyncCtx
+	require.NoError(t, streamCtx.eventBus.Emit(ctx, event.Event{
+		Type: event.EventAgentFinalAnswer,
+		Data: event.AgentFinalAnswerData{Content: "finished", Done: true, IsFallback: true},
+	}))
+	saved, count := messages.saved, len(stream.events)
+	require.NotNil(t, saved)
+	require.NoError(t, streamCtx.eventBus.Emit(ctx, event.Event{
 		Type: event.EventError,
 		Data: event.ErrorData{Error: "late failure", Stage: "chat_completion_stream"},
 	}))
-	require.Nil(t, messages.saved)
-	require.Equal(t, "", msg.Content)
+	require.Same(t, saved, messages.saved)
+	require.Equal(t, "finished", msg.Content)
+	require.True(t, saved.IsFallback)
+	require.Len(t, stream.events, count)
 }
 
 // An error event carrying no message still completes the turn, with a

@@ -134,6 +134,32 @@ test('a continuation created during replay renders each answer chunk before comp
   assert.equal(continuation.is_completed, false)
 })
 
+for (const mode of ['ordinary', 'quick-timeline'] as const) {
+  test(`${mode}: only the persisted quick answer records trailing usage`, t => {
+    const h = setup(t, mode)
+    h.send('answer', 'ready', false, { event_id: 'answer' })
+    h.send('answer', '', true, { event_id: 'answer', done: true })
+    assert.equal(h.message.usage, undefined)
+    assert.equal(h.turns.length, 0)
+    const usage = { prompt_tokens: 17, completion_tokens: 2, total_tokens: 19 }
+    h.send('complete', '', true, { final_content: 'ready', usage })
+    h.send('complete', '', true, { final_content: 'late', usage: { total_tokens: 99 } })
+    assert.equal(h.message.content, 'ready')
+    assert.deepEqual(h.message.usage, usage)
+    assert.equal(h.turns.length, 1)
+  })
+
+  test(`${mode}: a delayed complete cannot attach usage after stop`, t => {
+    const h = setup(t, mode)
+    h.send('answer', 'partial', false, { event_id: 'answer' })
+    h.send('stop', '', true)
+    h.send('complete', '', true, { final_content: 'late', usage: { total_tokens: 99 } })
+    assert.equal(h.message.content, 'partial')
+    assert.equal(h.message.usage, undefined)
+    assert.equal(h.turns.length, 0)
+  })
+}
+
 for (const mode of ['ordinary', 'quick-timeline', 'agent'] as const) {
   test(`${mode}: answer.done → persistence → complete retries the image exactly once`, async t => {
     const h = setup(t, mode)

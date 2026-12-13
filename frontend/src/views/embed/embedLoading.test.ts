@@ -17,3 +17,9 @@ test('the embed shell defers chat controls and the local fallback icon sprite', 
     assert.match(source(path), /await ensureEmbedChatTDesign\(app\)\s+return import\(/)
   }
 })
+
+test('page edit notifications keep the full TDesign entry out of chat', () => {
+  const card = source('../chat/components/PageEditCard.vue')
+  assert.match(card, /from ['"]tdesign-vue-next\/es\/message['"]/)
+  assert.doesNotMatch(card, /from ['"]tdesign-vue-next['"]/)
+})

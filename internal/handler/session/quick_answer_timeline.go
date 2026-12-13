@@ -38,7 +38,7 @@ type quickAnswerTimelineRecorder struct {
 // for the lifetime of one fast-answer turn. Agent mode is excluded on purpose:
 // its own steps are written by the agent stream handler, which overwrites
 // AgentSteps wholesale.
-func registerQuickAnswerTimelineRecorder(bus *event.EventBus, msg *types.Message) {
+func registerQuickAnswerTimelineRecorder(bus streamSubscriber, msg *types.Message) {
 	if bus == nil || msg == nil {
 		return
 	}

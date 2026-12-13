@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
@@ -281,4 +282,106 @@ func TestStreamReportsIncompleteAsError(t *testing.T) {
 	for _, answer := range bus.finalAnswerEvents() {
 		require.False(t, answer.Done, "a cut-off stream must not close the answer as complete")
 	}
+}
+
+// The provider reports token usage on the stream's final chunk; the closing
+// answer event must carry it so the KnowledgeQA turn can report usage on the
+// complete event and persist it with the message (issue #3865).
+func TestStreamCarriesUsageOnFinalAnswer(t *testing.T) {
+	usage := &types.TokenUsage{PromptTokens: 21203, CompletionTokens: 27, TotalTokens: 21230}
+	bus := &syncEventBus{}
+	model := &openStreamChat{closeStream: true, chunks: []types.StreamResponse{
+		{ResponseType: types.ResponseTypeAnswer, Content: "hel"},
+		{ResponseType: types.ResponseTypeAnswer, Content: "lo", Done: true, Usage: usage},
+	}}
+
+	chatManage := &types.ChatManage{}
+	chatManage.SessionID = "sess-usage"
+	chatManage.EventBus = bus
+	plugin := &PluginChatCompletionStream{modelService: &stubModelService{model: model}}
+	require.Nil(t, plugin.OnEvent(
+		context.Background(), types.CHAT_COMPLETION_STREAM, chatManage,
+		func() *PluginError { return nil },
+	))
+
+	require.Eventually(t, func() bool {
+		events := bus.finalAnswerEvents()
+		return len(events) == 2 && events[len(events)-1].Done
+	}, 2*time.Second, 5*time.Millisecond)
+	events := bus.finalAnswerEvents()
+	// Events carry per-chunk content; the consumer accumulates.
+	require.Equal(t, "lo", events[len(events)-1].Content)
+	require.Same(t, usage, events[len(events)-1].Usage.(*types.TokenUsage))
+	// Chunks without usage keep it unset instead of manufacturing a zero value.
+	require.Nil(t, events[0].Usage)
+}
+
+// The assembler emits the finish chunk (Done, no usage) before its End
+// emission (Done, usage). The closing answer event must wait for the channel
+// to close so the usage trailer is not dropped (review finding on PR #5253).
+func TestStreamCarriesUsageTrailerAfterFinishChunk(t *testing.T) {
+	usage := &types.TokenUsage{PromptTokens: 1000, CompletionTokens: 5, TotalTokens: 1005}
+	bus := &syncEventBus{}
+	model := &openStreamChat{closeStream: true, chunks: []types.StreamResponse{
+		{ResponseType: types.ResponseTypeAnswer, Content: "hel"},
+		{ResponseType: types.ResponseTypeAnswer, Content: "lo", Done: true},
+		// The assembler's End emission: Done again, no content, usage attached.
+		{ResponseType: types.ResponseTypeAnswer, Done: true, Usage: usage},
+	}}
+
+	chatManage := &types.ChatManage{}
+	chatManage.SessionID = "sess-usage-trailer"
+	chatManage.EventBus = bus
+	plugin := &PluginChatCompletionStream{modelService: &stubModelService{model: model}}
+	require.Nil(t, plugin.OnEvent(
+		context.Background(), types.CHAT_COMPLETION_STREAM, chatManage,
+		func() *PluginError { return nil },
+	))
+
+	require.Eventually(t, func() bool {
+		events := bus.finalAnswerEvents()
+		return len(events) == 2 && events[len(events)-1].Done
+	}, 2*time.Second, 5*time.Millisecond)
+	events := bus.finalAnswerEvents()
+	// Only the closing event may carry Done; the trailer never becomes a
+	// second Done event after the session's answer closed. Events carry
+	// per-chunk content — the consumer accumulates.
+	require.Equal(t, []event.AgentFinalAnswerData{
+		{Content: "hel"},
+		{Content: "lo", Done: true, Usage: usage},
+	}, events)
+}
+
+type stalledUsageChat struct {
+	openStreamChat
+	ctx context.Context
+}
+
+func (m *stalledUsageChat) ChatStream(
+	ctx context.Context, messages []chat.Message, options *chat.ChatOptions,
+) (<-chan types.StreamResponse, error) {
+	m.ctx = ctx
+	return m.openStreamChat.ChatStream(ctx, messages, options)
+}
+
+func TestStreamClosesProviderWhenUsageTrailerStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bus := &syncEventBus{}
+		model := &stalledUsageChat{openStreamChat: openStreamChat{chunks: []types.StreamResponse{
+			{ResponseType: types.ResponseTypeAnswer, Content: "answer", Done: true},
+		}}}
+		cm := &types.ChatManage{}
+		cm.SessionID, cm.EventBus = "trailer-timeout", bus
+		p := &PluginChatCompletionStream{modelService: &stubModelService{model: model}}
+		require.Nil(t, p.OnEvent(t.Context(), types.CHAT_COMPLETION_STREAM, cm, func() *PluginError { return nil }))
+		synctest.Wait()
+		require.Empty(t, bus.finalAnswerEvents())
+		require.NoError(t, model.ctx.Err())
+
+		time.Sleep(usageTrailerTimeout)
+		synctest.Wait()
+		require.Equal(t, []event.AgentFinalAnswerData{{Content: "answer", Done: true}}, bus.finalAnswerEvents())
+		require.ErrorIs(t, model.ctx.Err(), context.Canceled)
+		require.NoError(t, t.Context().Err(), "provider cleanup must not cancel downstream persistence")
+	})
 }
