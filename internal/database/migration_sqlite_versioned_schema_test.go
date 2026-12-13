@@ -79,14 +79,14 @@ var versionedSQLiteColumns = map[string][]string{
 	"automation_runs":       {"execution_duration_ms"},                                     // 000075
 	"model_catalog_configs": {"version", "overlay", "history", "updated_by", "updated_at"}, // 000031
 	"octo_scopes":           {"allow_public_web", "member_questions_enabled"},
-	"octo_connections":      {"verified_identity"},                        // 000045
-	"octo_card_events":      {"event_key", "event_id", "state"},           // 000050
-	"memory_subjects":       {"extraction_state"},                         // 000094
-	"memory_items":          {"replaces_id"},                              // 000094
-	"tenants":               {"api_principal_config", "assistant_config"}, // 000064
-	"users":                 {"is_system_admin"},                          // 000053
-	"knowledges":            {"pending_subtasks_count", "profile"},        // 000056, 000101
-	"knowledge_bases":       {"profile_config", "generated_profile"},      // 000101
+	"octo_connections":      {"verified_identity"},                                            // 000045
+	"octo_card_events":      {"event_key", "event_id", "state"},                               // 000050
+	"memory_subjects":       {"extraction_state"},                                             // 000094
+	"memory_items":          {"replaces_id"},                                                  // 000094
+	"tenants":               {"api_principal_config", "assistant_config", "default_settings"}, // 000083
+	"users":                 {"is_system_admin"},                                              // 000053
+	"knowledges":            {"pending_subtasks_count", "profile"},                            // 000056, 000101
+	"knowledge_bases":       {"profile_config", "generated_profile"},                          // 000101
 	// 000034/085/097/105/147
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -117,7 +117,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 82
+const expectedSQLiteMigrationVersion = 83
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

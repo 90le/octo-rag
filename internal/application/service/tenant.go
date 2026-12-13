@@ -225,6 +225,18 @@ func (
 	return s.GetTenantByID(ctx, id)
 }
 
+// SetDefaultSettings updates the authenticated workspace without saving
+// unrelated fields from the tenant snapshot attached to the request.
+func (s *tenantService) SetDefaultSettings(ctx context.Context, tenantID uint64, cfg *types.DefaultSettings) error {
+	if id, ok := types.TenantIDFromContext(ctx); !ok || id == 0 || id != tenantID {
+		return werrors.NewForbiddenError("workspace does not match request")
+	}
+	if cfg == nil {
+		return werrors.NewValidationError("default settings are required")
+	}
+	return s.repo.SetDefaultSettings(ctx, tenantID, cfg)
+}
+
 // DeleteTenant removes a tenant by their ID
 func (s *tenantService) DeleteTenant(ctx context.Context, id uint64) error {
 	logger.Info(ctx, "Start deleting tenant")

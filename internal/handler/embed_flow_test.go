@@ -121,6 +121,10 @@ func (f *flowTenantSvc) GetTenantsByIDs(context.Context, []uint64) (map[uint64]*
 	return nil, nil
 }
 
+func (f *flowTenantSvc) SetDefaultSettings(context.Context, uint64, *types.DefaultSettings) error {
+	panic("unexpected SetDefaultSettings call")
+}
+
 func (f *flowTenantSvc) UpdateTenant(context.Context, *types.Tenant) (*types.Tenant, error) {
 	return nil, nil
 }

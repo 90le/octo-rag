@@ -19,6 +19,10 @@ type stubTenantService struct {
 	tenant *types.Tenant
 }
 
+func (s *stubTenantService) SetDefaultSettings(context.Context, uint64, *types.DefaultSettings) error {
+	panic("unexpected SetDefaultSettings call")
+}
+
 func (s *stubTenantService) UpdateTenant(_ context.Context, tenant *types.Tenant) (*types.Tenant, error) {
 	s.tenant = tenant
 	return tenant, nil

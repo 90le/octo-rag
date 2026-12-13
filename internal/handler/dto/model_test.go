@@ -106,7 +106,8 @@ func TestModelResponse_SystemAdminCanManageBuiltinConfig(t *testing.T) {
 
 func TestModelResponse_ViewerStripsIntegrationDetail(t *testing.T) {
 	m := &types.Model{
-		ID: "m-2",
+		ID:         "m-2",
+		DefaultFor: []string{"Utility", "VLLM"},
 		Parameters: types.ModelParameters{
 			BaseURL:       "https://tenant-private.example.com",
 			CustomHeaders: map[string]string{"Authorization": "Bearer secret"},
@@ -114,6 +115,7 @@ func TestModelResponse_ViewerStripsIntegrationDetail(t *testing.T) {
 		},
 	}
 	resp := NewModelResponse(viewerContext(), m)
+	assert.Equal(t, m.DefaultFor, resp.DefaultFor)
 	assert.Empty(t, resp.Parameters.BaseURL)
 	assert.Nil(t, resp.Parameters.CustomHeaders)
 	assert.Nil(t, resp.Parameters.ExtraConfig)

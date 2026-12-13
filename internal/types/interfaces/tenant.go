@@ -26,6 +26,8 @@ type TenantService interface {
 	SetChatHistoryConfig(ctx context.Context, tenantID uint64, config *types.ChatHistoryConfig) error
 	// UpdateTenantProfile changes only supplied display fields, including an empty description.
 	UpdateTenantProfile(ctx context.Context, id uint64, name, description *string) (*types.Tenant, error)
+	// SetDefaultSettings writes only the workspace model defaults.
+	SetDefaultSettings(ctx context.Context, tenantID uint64, cfg *types.DefaultSettings) error
 	// DeleteTenant deletes a tenant
 	DeleteTenant(ctx context.Context, id uint64) error
 	// ListAllTenants lists all tenants (for users with cross-tenant access permission)
@@ -63,6 +65,8 @@ type TenantRepository interface {
 	SetChatHistoryConfig(ctx context.Context, tenantID uint64, config *types.ChatHistoryConfig) error
 	// UpdateTenantProfile changes only supplied display fields.
 	UpdateTenantProfile(ctx context.Context, id uint64, name, description *string) error
+	// SetDefaultSettings writes only the workspace model defaults.
+	SetDefaultSettings(ctx context.Context, tenantID uint64, cfg *types.DefaultSettings) error
 	// DeleteTenant deletes a tenant
 	DeleteTenant(ctx context.Context, id uint64) error
 	// AdjustStorageUsed adjusts the storage used for a tenant

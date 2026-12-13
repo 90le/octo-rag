@@ -48,6 +48,10 @@ func (s *stubTenantService) ListTenants(context.Context) ([]*types.Tenant, error
 	panic("unexpected")
 }
 
+func (s *stubTenantService) SetDefaultSettings(context.Context, uint64, *types.DefaultSettings) error {
+	panic("unexpected SetDefaultSettings call")
+}
+
 func (s *stubTenantService) UpdateTenant(context.Context, *types.Tenant) (*types.Tenant, error) {
 	panic("unexpected")
 }

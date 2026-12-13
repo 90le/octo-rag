@@ -28,6 +28,7 @@ function fixture() {
     ],
     async prefetchAgentEditorDeps() {}, async ensureSkills() {}, async ensureSkillCatalog() {},
     async ensureParserEngines(_force = false) {},
+    async ensureStorageEngine() {}, resolveUsableStorageProvider: () => 'local',
   }
   const chat = {
     allModels: [{ id: 'model', type: 'KnowledgeQA', is_default: true, capabilities: { thinking_levels: ['auto', 'high'] } }],
@@ -56,6 +57,8 @@ function fixture() {
     '@/api/assistant': { ASSISTANT_ACCESS_LEVELS: ['read_only', 'confirm', 'auto_write'] },
     '@/api/embed': { listEmbedChannels: async () => ({ data: [] }) },
     '@/api/skill': {},
+    '@/api/initialization': {},
+    '@/api/knowledge-base': { mergeImageActions: () => ({ ocr: { on: [], on_unobserved: true } }) },
     '@/api/system': { isNamedSandboxBackend: () => true },
     '@/utils/clipboard': { copyWithToast() {} },
   }
@@ -92,7 +95,7 @@ function fixture() {
     app.mount({})
     return { vm: instance.value, unmount: () => { app.unmount(); assert.deepEqual(errors, []) } }
   }
-  return { mount, dialogs, resources, ui, warnings, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
+  return { mount, dialogs, resources, chat, ui, warnings, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
 }
 
 async function settle() {
@@ -100,6 +103,56 @@ async function settle() {
   await new Promise<void>(resolve => setImmediate(resolve))
   await vue.nextTick()
 }
+
+test('agent creation prefills vision and ASR defaults without enabling uploads or replacing explicit choices', async () => {
+  const f = fixture()
+  f.chat.allModels.push(
+    { id: 'vision', type: 'VLLM', is_default: true, capabilities: { thinking_levels: [] } },
+    { id: 'asr', type: 'ASR', is_default: true, capabilities: { thinking_levels: [] } },
+  )
+  const props = vue.reactive({ visible: false, mode: 'create' })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  try {
+    props.visible = true
+    await settle()
+    assert.equal(vm.formData.config.vlm_model_id, 'vision')
+    assert.equal(vm.formData.config.asr_model_id, 'asr')
+    assert.ok(!vm.formData.config.image_upload_enabled)
+    assert.ok(!vm.formData.config.audio_upload_enabled)
+    vm.formData.config.vlm_model_id = 'explicit-vision'
+    vm.formData.config.asr_model_id = 'explicit-asr'
+    vm.applyDefaultModelsIfEmpty()
+    assert.equal(vm.formData.config.vlm_model_id, 'explicit-vision')
+    assert.equal(vm.formData.config.asr_model_id, 'explicit-asr')
+  } finally { unmount() }
+})
+
+test('KB defaults prefill only a new form and leave image parsing and transcription off', async () => {
+  const f = fixture()
+  for (const type of ['Embedding', 'VLLM', 'ASR']) {
+    f.chat.allModels.push({ id: type, type, is_default: true, capabilities: { thinking_levels: [] } })
+  }
+  const props = vue.reactive({ visible: false, mode: 'create' })
+  const { vm, unmount } = f.mount('../views/knowledge/KnowledgeBaseEditorModal.vue', props)
+  try {
+    props.visible = true
+    await settle()
+    assert.equal(vm.formData.modelConfig.llmModelId, 'model')
+    assert.equal(vm.formData.modelConfig.embeddingModelId, 'Embedding')
+    assert.equal(vm.formData.multimodalConfig.vllmModelId, 'VLLM')
+    assert.equal(vm.formData.asrConfig.modelId, 'ASR')
+    assert.equal(vm.formData.multimodalConfig.enabled, false)
+    assert.equal(vm.formData.asrConfig.enabled, false)
+    assert.equal(vm.modalShell.isDirty(), false)
+    vm.formData.multimodalConfig.vllmModelId = 'custom-vision'
+    vm.applyDefaultModelsIfEmpty()
+    assert.equal(vm.formData.multimodalConfig.vllmModelId, 'custom-vision')
+    vm.savedKbId = 'created'
+    vm.formData.asrConfig.modelId = ''
+    vm.applyDefaultModelsIfEmpty()
+    assert.equal(vm.formData.asrConfig.modelId, '', 'do not apply new defaults to an existing knowledge base')
+  } finally { unmount() }
+})
 
 for (const mode of ['edit', 'create'] as const) {
   test(`${mode}: initialization stays clean, while real edits require confirmation`, async () => {
