@@ -51,12 +51,16 @@ class UpstreamGapTests(unittest.TestCase):
             self.assertEqual(git.call_args_list[0], call("fetch", "upstream"))
 
     def test_same_title_cannot_retire_distinct_patches(self):
-        upstream = {"a": "lint", "b": "lint", "c": "unique", "d": "port (#9876)"}
-        local = {"x": "lint", "y": "unique"}
-        missing, same, cited = upstream_gap.match_commits(upstream, local, {"b"}, {"9876"})
-        self.assertEqual(missing, [("a", "lint")])
-        self.assertEqual(same, [("c", "unique")])
-        self.assertEqual(cited, [("b", "lint"), ("d", "port (#9876)")])
+        upstream = {
+            "a": ("lint", ""), "b": ("lint", ""), "c": ("unique", ""), "d": ("port (#9876)", ""),
+        }
+        local = {"x": ("lint", "lint"), "y": ("unique", "unique\nRelated #9876")}
+        with patch.object(upstream_gap, "source_index", return_value={"b": {"x"}}):
+            matches = upstream_gap.match_commits(upstream, local)
+        self.assertEqual(matches["a"], ("ambiguous_subject", ["x"]))
+        self.assertEqual(matches["b"], ("source_sha", ["x"]))
+        self.assertEqual(matches["c"], ("unique_subject", ["y"]))
+        self.assertEqual(matches["d"], ("pr_only", ["y"]))
 
 
 class AiContextTests(unittest.TestCase):

@@ -1,39 +1,32 @@
 #!/usr/bin/env python3
-"""Report how far this fork is from upstream, reproducibly.
+"""Report upstream port evidence and candidates for review.
 
-The number this prints is not a target to drive to zero — upstream keeps
-moving. It answers one question: which upstream commits have no counterpart
-here, so a reader can decide what is worth taking. Run it before starting a
-porting batch and again after merging one; the difference is the progress that
-batch made.
-
-Matching is by subject rather than by patch id, because fixes ported into this
-fork are usually rewritten (a different helper, a different test), and
-`git cherry` only compares patches. A rewritten port therefore still counts as
-"missing" by patch id but is found here by its subject line.
+A PR number in release notes or a copied commit message is not proof of a
+port. Keep the local commits behind each match so reviewers can inspect
+partial adaptations. Even a verified source SHA can refer to just a test.
 
 Usage:
-    python3 scripts/upstream_gap.py             # summary
-    python3 scripts/upstream_gap.py --through REF --local origin/main  # frozen comparison
-    python3 scripts/upstream_gap.py --list      # every missing commit
-    python3 scripts/upstream_gap.py --since v0.9.1   # only after that tag
+    python3 scripts/upstream_gap.py
+    python3 scripts/upstream_gap.py --through REF --local origin/main --list
+    python3 scripts/upstream_gap.py --since v0.9.1 --audit --json
 """
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+import json
 import re
 import subprocess
 import sys
 
+
 # The pull request number that ends an upstream subject, as in "… (#6804)".
 PR_REF = re.compile(r"#(\d+)\)?\s*$")
+PR_MENTION = re.compile(r"(?<![\w./-])(?:Tencent/WeKnora)?#(\d+)\b")
 
-# The commit this fork was cut from. Everything up to it is shared history, so
-# only what came after can be missing.
+# The commit this fork was cut from. Everything up to it is shared history.
 FORK_POINT = "3e22822c1"
 
-# Paths whose commits cannot change how this fork behaves. A commit that
-# touches only these is reported separately so the list can be skimmed.
+# Keep documentation-only changes separate so the code list is easy to skim.
 NOISE_PREFIXES = (
     "docs/",
     "website-docs/",
@@ -43,14 +36,22 @@ NOISE_PREFIXES = (
     "frontend/src/i18n/locales/",
 )
 
+# Ignore renamed migrations, generated documentation, fixtures and tests when
+# checking whether a port touched any implementation files. Scope is deliberately
+# narrower than the list of changes that merit review.
+SOURCE_SUFFIXES = (
+    ".go", ".py", ".rs", ".js", ".ts", ".vue", ".tsx", ".jsx", ".mjs", ".cjs", ".sh", ".proto",
+)
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|testdata|__tests__|fixtures)/|(?:^|/)test_|(?:_test|\.test|\.spec)\."
+)
+
 
 def git(*args, stdin=None):
-    """Run git and return stdout, failing loudly rather than returning ''.
-
-    A silent empty result here would read as "no gaps", which is the one wrong
-    answer this script must not give.
-    """
-    result = subprocess.run(["git", *args], capture_output=True, text=True, input=stdin)
+    """A failed comparison must not look like a successful, empty report."""
+    result = subprocess.run(
+        ["git", *args], capture_output=True, encoding="utf-8", errors="surrogateescape", input=stdin
+    )
     if result.returncode != 0:
         sys.exit(f"git {' '.join(args)} failed:\n{result.stderr.strip()}")
     return result.stdout
@@ -77,124 +78,243 @@ def citation_candidates(messages):
     return candidates
 
 
-def match_commits(upstream, local, cited, cited_refs):
-    """Repeated titles alone cannot identify which patch was ported."""
-    counts = Counter(upstream.values())
-    local_subjects = set(local.values())
-    missing, already, by_citation = [], [], []
-    for sha, subject in upstream.items():
-        if sha in local or (counts[subject] == 1 and subject in local_subjects):
-            already.append((sha, subject))
-        elif sha in cited or (
-            (ref := PR_REF.search(subject)) and ref.group(1) in cited_refs
-        ):
-            by_citation.append((sha, subject))
+def commit_log(base, tip):
+    """Read whole records. Newlines and copied PR lists belong to one commit."""
+    log = git(
+        "log", "--no-merges", "--no-show-signature", "--no-notes", "--encoding=UTF-8", "-z",
+        "--format=%H%x00%s%x00%B", f"{base}..{tip}",
+    )
+    # Strip exactly one record separator: an empty final message also
+    # contains NULs separating its empty subject and body.
+    fields = iter(log.removesuffix("\0").split("\0") if log else ())
+    return {sha: (next(fields).strip(), next(fields)) for sha in fields}
+
+
+def source_index(upstream, local):
+    """Group SHA tokens by citing commit, then verify them in one Git call."""
+    resolved = defaultdict(set)
+    tokens = defaultdict(set)
+    for sha, (_, body) in local.items():
+        for token in citation_candidates(body):
+            # Fully qualified object IDs in our pinned upstream log have
+            # already been resolved. Only abbreviations need another lookup.
+            if token in upstream:
+                resolved[token].add(sha)
+            elif len(token) < 40:
+                tokens[token].add(sha)
+    if tokens:
+        # A digest, ambiguous abbreviation or missing object is not a commit.
+        checks = git(
+            "cat-file", "--buffer", "--batch-check=%(objectname) %(objecttype)",
+            stdin="\n".join(tokens) + "\n",
+        )
+        for token, line in zip(tokens, checks.splitlines()):
+            target, kind = line.split()
+            if kind == "commit" and target in upstream and target.startswith(token):
+                resolved[target].update(tokens[token])
+    return resolved
+
+
+def match_commits(upstream, local):
+    """Return the strongest type of evidence and its local witnesses."""
+    counts = Counter(subject for subject, _ in upstream.values())
+    by_subject = defaultdict(set)
+    by_pr = defaultdict(set)
+    for sha, (subject, body) in local.items():
+        if subject:
+            by_subject[subject].add(sha)
+        for pr in PR_MENTION.findall(body):
+            by_pr[pr].add(sha)
+    by_source = source_index(upstream, local)
+
+    matches = {}
+    for sha, (subject, _) in upstream.items():
+        titles = by_subject.get(subject)
+        ref = PR_REF.search(subject)
+        if sha in local:
+            kind, witnesses = "same_commit", {sha}
+        elif sha in by_source:
+            kind, witnesses = "source_sha", by_source[sha]
+        elif titles and counts[subject] == 1 and len(titles) == 1:
+            kind, witnesses = "unique_subject", titles
+        elif titles:
+            kind, witnesses = "ambiguous_subject", titles
+        elif ref and ref[1] in by_pr:
+            kind, witnesses = "pr_only", by_pr[ref[1]]
         else:
-            missing.append((sha, subject))
-    return missing, already, by_citation
+            kind, witnesses = "missing", set()
+        matches[sha] = kind, sorted(witnesses)
+    return matches
 
 
-def subjects(shas):
-    """sha -> subject line, resolved in one call."""
+def changed_paths(shas):
+    """Read name/status pairs without argv limits or quoting path names."""
     if not shas:
         return {}
-    out = git("log", "--no-walk", "--stdin", "--format=%H%x00%s", stdin="\n".join(shas))
-    pairs = (line.split("\x00", 1) for line in out.splitlines() if "\x00" in line)
-    return {sha: subject.strip() for sha, subject in pairs}
+    data = git(
+        "diff-tree", "--stdin", "-r", "--root", "--always", "--no-renames", "--no-abbrev-commit",
+        "--name-status", "-z", stdin="\n".join(shas) + "\n",
+    )
+    records = iter(data.rstrip("\0").split("\0"))
+    result = {}
+    current = None
+    for field in records:
+        if field in shas:
+            result[field] = current = {}
+        elif current is not None:
+            current[next(records)] = field
+        else:
+            sys.exit("unexpected git diff-tree output")
+    if result.keys() != set(shas):
+        sys.exit("git diff-tree did not return every requested commit")
+    return result
+
+
+def source_paths(changes):
+    return {
+        path for path, status in changes.items()
+        if status != "D" and path.endswith(SOURCE_SUFFIXES)
+        and not path.startswith((*NOISE_PREFIXES, "misc/")) and not TEST_PATH.search(path)
+    }
+
+
+def tree_files(rev):
+    """File paths at one pinned revision, independent of the working tree."""
+    entries = git("ls-tree", "-r", "-z", rev).split("\0")
+    return {path: header for header, path in (entry.split("\t", 1) for entry in entries if entry)}
+
+
+def audit_match(entry, changes, upstream_files, local_files, strict_paths):
+    """Flag path mismatches for review, never as definitive missing features."""
+    upstream = changes[entry["sha"]]
+    relevant = source_paths(upstream) & upstream_files.keys()
+    if not relevant:
+        return
+    local = set()
+    for witness in entry["local_shas"]:
+        local.update(source_paths(changes[witness]))
+    entry["source_overlap"] = sorted(relevant & local)
+    # A later port may have brought the exact same bytes without citing the
+    # original SHA. Compare blob IDs and file modes at both fixed revisions.
+    uncovered = sorted(
+        path for path in relevant - local
+        if upstream_files[path] != local_files.get(path)
+    )
+    if uncovered:
+        entry["uncovered_sources"] = uncovered
+    absent = sorted(path for path in relevant - local_files.keys() if upstream[path] == "A")
+    if absent:
+        entry["missing_added_sources"] = absent
+        entry["review_reasons"].append("missing_added_source")
+    if not entry["source_overlap"]:
+        entry["review_reasons"].append("no_source_overlap")
+    elif strict_paths and uncovered and not absent:
+        entry["review_reasons"].append("partial_source_overlap")
+
+
+def compare(base, start, tip, local_tip, audit, strict_paths=False):
+    for parent, child in ((base, start), (start, tip), (base, local_tip)):
+        if parent != child and git("merge-base", parent, child).strip() != parent:
+            sys.exit(f"invalid comparison: {parent} is not an ancestor of {child}")
+
+    upstream = commit_log(base, tip)
+    local = commit_log(base, local_tip)
+    # Count repeated titles across the full range even if --since hides one.
+    matches = match_commits(upstream, local)
+    if start != base:
+        selected = set(git("rev-list", "--no-merges", f"{start}..{tip}").split())
+        matches = {sha: match for sha, match in matches.items() if sha in selected}
+    shas = set(matches)
+    if audit:
+        shas.update(witness for _, witnesses in matches.values() for witness in witnesses)
+        upstream_files, local_files = tree_files(tip), tree_files(local_tip)
+    changes = changed_paths(shas)
+    commits = []
+    for sha, (kind, witnesses) in matches.items():
+        weak = kind in ("missing", "pr_only", "ambiguous_subject")
+        paths = sorted(changes[sha])
+        scope = "code" if paths else "empty"
+        if paths and all(path.startswith(NOISE_PREFIXES) for path in paths):
+            scope = "documentation"
+        entry = {
+            "sha": sha,
+            "subject": upstream[sha][0],
+            "match": kind,
+            "local_shas": witnesses,
+            "paths": paths,
+            "scope": scope,
+            "review_reasons": [kind] if weak else [],
+        }
+        if audit and kind not in ("missing", "same_commit"):
+            audit_match(entry, changes, upstream_files, local_files, strict_paths)
+        commits.append(entry)
+    review = [entry for entry in commits if entry["review_reasons"]]
+    scopes = Counter(entry["scope"] for entry in review)
+    by_match = Counter(entry["match"] for entry in commits)
+    return {
+        "base": base, "since": start, "upstream_tip": tip, "local_tip": local_tip, "audit": audit,
+        "strict_paths": strict_paths,
+        "counts": {
+            "examined": len(commits),
+            "by_match": {kind: by_match[kind] for kind in (
+                "same_commit", "source_sha", "unique_subject", "pr_only", "ambiguous_subject", "missing"
+            )},
+            "review": len(review), "review_docs": scopes["documentation"],
+            "review_code": scopes["code"], "review_empty": scopes["empty"],
+        },
+        "commits": commits,
+    }
+
+
+def print_report(report, show_list):
+    counts = report["counts"]
+    kinds = counts["by_match"]
+    print(f"upstream tip: {report['upstream_tip']}")
+    print(f"local tip   : {report['local_tip']}")
+    print(f"upstream commits examined : {counts['examined']}")
+    print(f"  same commit             : {kinds['same_commit']}")
+    print(f"  cited by commit SHA     : {kinds['source_sha']}")
+    print(f"  unique subject          : {kinds['unique_subject']}")
+    print(f"  PR number only          : {kinds['pr_only']}")
+    print(f"  ambiguous subject       : {kinds['ambiguous_subject']}")
+    print(f"  no counterpart          : {kinds['missing']}")
+    print(f"review candidates         : {counts['review']}")
+    print(f"  empty commits           : {counts['review_empty']}")
+    print(f"  documentation only      : {counts['review_docs']}")
+    print(f"  touching real code      : {counts['review_code']}")
+    if show_list:
+        print()
+        for entry in sorted(report["commits"], key=lambda item: (item["subject"], item["sha"])):
+            if entry["scope"] != "code" or not entry["review_reasons"]:
+                continue
+            reasons = ",".join(entry["review_reasons"])
+            witnesses = ",".join(sha[:10] for sha in entry["local_shas"]) or "-"
+            print(f"{entry['sha'][:9]}  {entry['subject']}  [{reasons}; local={witnesses}]")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--list", action="store_true", help="print every missing commit, not just counts"
-    )
-    parser.add_argument(
-        "--since",
-        metavar="REF",
-        help="only consider upstream commits after REF (e.g. v0.9.1)",
-    )
-    parser.add_argument(
-        "--through", metavar="REF", help="use this upstream tip without fetching upstream"
-    )
-    parser.add_argument(
-        "--local", metavar="REF", default="HEAD", help="compare against this local ref (default HEAD)"
-    )
+    parser.add_argument("--list", action="store_true", help="list code candidates and local witnesses")
+    parser.add_argument("--audit", action="store_true", help="also flag partial ports by source paths")
+    parser.add_argument("--strict-paths", action="store_true",
+                        help="audit differences in existing source files outside the cited changes too")
+    parser.add_argument("--json", action="store_true", help="emit evidence for all commits as JSON")
+    parser.add_argument("--base", metavar="REF", default=FORK_POINT, help="shared fork point")
+    parser.add_argument("--since", metavar="REF", help="only consider upstream commits after REF")
+    parser.add_argument("--through", metavar="REF", help="use this upstream tip without fetching upstream")
+    parser.add_argument("--local", metavar="REF", default="HEAD", help="compare against this local ref")
     args = parser.parse_args()
 
     tip, local = select_tips(args.through, args.local)
-    base = FORK_POINT
+    base = resolve_commit(args.base)
     start = resolve_commit(args.since) if args.since else base
-    upstream_shas = git("rev-list", "--no-merges", f"{start}..{tip}").split()
-    local_range = f"{base}..{local}"
-    local_commits = git("rev-list", "--no-merges", local_range).split()
-    messages = git("log", "--no-merges", "--format=%B", local_range)
-
-    # Only tokens that resolve to a commit count: prose is full of long hex
-    # strings that are not commit ids (digests, test fixtures, numeric ids), and
-    # a prefix match against one of those would retire an unrelated commit.
-    candidates = citation_candidates(messages)
-    cited = set()
-    if candidates:
-        # One call rather than one per token: `--batch-check` answers for every
-        # name at once and prints "missing" for the ones that are not objects.
-        check = git(
-            "cat-file",
-            "--batch-check=%(objectname) %(objecttype)",
-            stdin="\n".join(sorted(candidates)),
-        )
-        for line in check.splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[1] in ("commit", "tag"):
-                cited.add(parts[0])
-    cited_refs = set(re.findall(r"#(\d+)", messages))
-
-    missing, already, by_citation = match_commits(
-        subjects(upstream_shas), subjects(local_commits), cited, cited_refs
-    )
-
-    noise = []
-    real = []
-    chunk = 40
-    for start in range(0, len(missing), chunk):
-        batch = missing[start : start + chunk]
-        out = git(
-            "show",
-            "--name-only",
-            "--format=@@%H",
-            *[sha for sha, _ in batch],
-        )
-        current, files = None, []
-        by_sha = dict(batch)
-
-        def classified(files, current):
-            if current is None:
-                return
-            touched = [f for f in files if not f.startswith(NOISE_PREFIXES)]
-            entry = (current, by_sha[current])
-            (real if touched else noise).append(entry)
-
-        for line in out.splitlines():
-            if line.startswith("@@"):
-                classified(files, current)
-                current, files = line[2:], []
-            elif line.strip():
-                files.append(line.strip())
-        classified(files, current)
-
-    print(f"upstream tip: {tip}")
-    print(f"local tip   : {local}")
-    print(f"upstream commits examined : {len(upstream_shas)}")
-    print(f"  same subject as a local commit : {len(already)}")
-    print(f"  cited by a local commit message: {len(by_citation)}")
-    print(f"  no counterpart                 : {len(missing)}")
-    print(f"    of which documentation only : {len(noise)}")
-    print(f"    touching real code         : {len(real)}")
-
-    if args.list:
-        print()
-        for sha, subject in sorted(real, key=lambda x: x[1]):
-            print(f"{sha[:9]}  {subject}")
+    report = compare(base, start, tip, local, args.audit or args.strict_paths, args.strict_paths)
+    if args.json:
+        print(json.dumps(report))
+    else:
+        print_report(report, args.list)
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()
