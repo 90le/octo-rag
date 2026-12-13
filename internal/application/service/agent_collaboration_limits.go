@@ -1,0 +1,303 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// delegatedLimits stores only the requested overrides and (for an independent
+// template) the parent's effective resource ceiling. Inherited workers already
+// have the latter in inheritedAgentConfig. In particular no model credentials,
+// skill bodies, prices or sibling definitions belong in a worker's snapshot.
+type delegatedLimits struct {
+	ModelID          string              `json:"model_id,omitempty"`
+	SkillNames       []string            `json:"skill_names"`
+	KnowledgeBaseIDs []string            `json:"knowledge_base_ids"`
+	ToolNames        []string            `json:"tool_names,omitempty"`
+	SearchTargets    types.SearchTargets `json:"search_targets,omitempty"`
+	WritableKBIDs    []string            `json:"writable_kb_ids,omitempty"`
+}
+
+func (s *sessionService) authorizeMemberModel(ctx context.Context, id string) error {
+	return validateCollaborationModel(ctx, id, s.modelService)
+}
+
+func (s *AgentCollaboration) authorizeMemberModel(ctx context.Context, id string) error {
+	executor, ok := s.sessions.(interface {
+		authorizeMemberModel(context.Context, string) error
+	})
+	if !ok {
+		return errors.New("collaboration model authorization unavailable")
+	}
+	return executor.authorizeMemberModel(ctx, id)
+}
+
+// Reject fallback from a selected or inherited model before allowing the
+// child engine to run. An independent template may still select its own model.
+func pinChildModel(ctx context.Context, saved *delegatedConfig) error {
+	source, _ := ctx.Value(childSourceKey{}).(childSource)
+	if expected := saved.modelID(); saved.Limits != nil && expected != "" && source.ModelID != expected {
+		return errors.New("the selected collaboration model is no longer available")
+	}
+	return nil
+}
+
+func effectiveMemberSkills(cfg *types.AgentConfig) []string {
+	if !cfg.SkillsEnabled {
+		return nil
+	}
+	var names []string
+	for _, skill := range cfg.TenantSkills {
+		if skill != nil && skill.Name != "" &&
+			(len(cfg.AllowedSkills) == 0 || slices.Contains(cfg.AllowedSkills, skill.Name)) {
+			names = append(names, skill.Name)
+		}
+	}
+	return names
+}
+
+func memberSelection(requested, allowed []string) ([]string, error) {
+	if requested == nil {
+		return allowed, nil
+	}
+	if len(intersectPreservingRequestOrder(requested, allowed)) != len(requested) {
+		return nil, errors.New("selected resource is outside the delegated scope or no longer available")
+	}
+	return requested, nil
+}
+
+func templateSelection(allowed []string, mode string, selected []string) []string {
+	switch mode {
+	case "all":
+		return allowed
+	case "selected":
+		return intersectPreservingRequestOrder(allowed, selected)
+	default:
+		return nil
+	}
+}
+
+func templateKnowledgeBases(available []string, cfg *types.CustomAgentConfig, mentioned bool) []string {
+	if cfg.RetrieveKBOnlyWhenMentioned && !mentioned {
+		return nil
+	}
+	mode := cfg.KBSelectionMode
+	if mode == "" {
+		mode = "selected" // legacy templates use their saved IDs
+	}
+	return templateSelection(available, mode, cfg.KnowledgeBases)
+}
+
+// A saved template's original settings are a ceiling, not a permanent grant.
+// Check revocations on each worker start, follow-up and approval continuation.
+func (d *delegatedConfig) reauthorizeTemplate(live *types.CustomAgent) error {
+	if live == nil || d.Agent.ID != live.ID || d.Agent.TenantID != live.TenantID {
+		return errors.New("delegated template identity changed")
+	}
+	d.Access = types.CapAccessLevel(d.Access, live.Config.AccessLevel)
+	if d.Limits == nil {
+		return nil // snapshots predating the parent resource ceiling
+	}
+	c, current := &d.Agent.Config, &live.Config
+	kbs := templateKnowledgeBases(c.KnowledgeBases, current, d.Limits.KnowledgeBaseIDs != nil)
+	skills := templateSelection(c.SelectedSkills, current.SkillsSelectionMode, current.SelectedSkills)
+	services := templateSelection(c.MCPServices, current.MCPSelectionMode, current.MCPServices)
+	if len(kbs) != len(c.KnowledgeBases) || len(skills) != len(c.SelectedSkills) ||
+		len(services) != len(c.MCPServices) ||
+		(current.SandboxConfigID != "" && current.SandboxConfigID != c.SandboxConfigID) {
+		return errors.New("delegated template permissions changed; start a newly authorized turn")
+	}
+	c.AllowedTools = intersectPreservingRequestOrder(
+		tools.EffectiveAllowedTools(c.AllowedTools), tools.EffectiveAllowedTools(current.AllowedTools),
+	)
+	c.WebSearchEnabled = c.WebSearchEnabled && current.WebSearchEnabled &&
+		(current.WebSearchProviderID == "" || current.WebSearchProviderID == c.WebSearchProviderID)
+	if current.MemoryEnabled != nil && !*current.MemoryEnabled {
+		c.MemoryEnabled = current.MemoryEnabled
+	}
+	return nil
+}
+
+func memberTargets(targets types.SearchTargets, kbIDs []string) types.SearchTargets {
+	var out types.SearchTargets
+	for _, t := range targets {
+		if t != nil && slices.Contains(kbIDs, t.KnowledgeBaseID) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Keep the original targets, including document, tag and owner restrictions.
+// Reconstituting these from KB IDs alone enables unrelated documents.
+func applyMemberTargets(cfg *types.AgentConfig, targets types.SearchTargets, writable []string) {
+	cfg.SearchTargets = targets
+	cfg.KnowledgeBases, cfg.KnowledgeIDs = nil, nil
+	for _, t := range targets {
+		if t.Type == types.SearchTargetTypeKnowledgeBase && len(t.TagIDs) == 0 && len(t.ScopeTagIDs) == 0 {
+			cfg.KnowledgeBases = append(cfg.KnowledgeBases, t.KnowledgeBaseID)
+		} else if t.Type == types.SearchTargetTypeKnowledge {
+			cfg.KnowledgeIDs = append(cfg.KnowledgeIDs, t.KnowledgeIDs...)
+		}
+	}
+	// KB-wide mutation tools cannot enforce a document or tag constraint.
+	cfg.WritableKBIDs = intersectPreservingRequestOrder(writable, cfg.KnowledgeBases)
+}
+
+func applyMemberSkills(cfg *types.AgentConfig, names []string) {
+	cfg.AllowedSkills = names
+	cfg.PinnedSkillNames = intersectPreservingRequestOrder(cfg.PinnedSkillNames, names)
+	cfg.SkillDirs = nil
+	// An empty AllowedSkills list alone would mean allow all.
+	cfg.SkillsEnabled = len(names) != 0
+	var installed []*types.TenantSkillEntity
+	for _, skill := range cfg.TenantSkills {
+		if skill != nil && slices.Contains(names, skill.Name) {
+			installed = append(installed, skill)
+		}
+	}
+	cfg.TenantSkills = installed
+}
+
+// snapshotMember resolves the selected template on the live parent, before
+// publishing any work. The tool passes only a name and a template ID.
+func (s *AgentCollaboration) snapshotMember(
+	ctx context.Context, cfg *types.AgentConfig, toolNames []string, member types.CollaborationMember,
+) (string, error) {
+	if member.ModelID != "" {
+		if err := s.authorizeMemberModel(ctx, member.ModelID); err != nil {
+			return "", err
+		}
+	}
+	limits := &delegatedLimits{
+		ModelID: member.ModelID, SkillNames: member.SkillNames, KnowledgeBaseIDs: member.KnowledgeBaseIDs,
+	}
+	kbs, skills := cfg.SearchTargets.GetAllKnowledgeBaseIDs(), effectiveMemberSkills(cfg)
+	var saved *delegatedConfig
+	if member.AgentID == "" {
+		inherited, err := inheritedChildConfig(ctx, cfg, toolNames)
+		if err != nil {
+			return "", err
+		}
+		saved = inherited
+	} else {
+		a, err := s.delegatedAgent(ctx, member.AgentID)
+		if err != nil {
+			return "", err
+		}
+		saved = &delegatedConfig{Agent: *a, Access: cfg.AssistantAccess, AssistantParent: cfg.OperationsAgentID != ""}
+		saved.captureExecution(ctx)
+		c := &saved.Agent.Config
+		c.Collaboration = nil
+		parentSandbox := cfg.SandboxConfigID
+		if source, ok := ctx.Value(childSourceKey{}).(childSource); ok && source.SandboxConfigID != "" {
+			parentSandbox = source.SandboxConfigID
+		}
+		if c.SandboxConfigID != "" && c.SandboxConfigID != parentSandbox {
+			return "", errors.New("a delegated template cannot switch the parent's sandbox configuration")
+		}
+		c.SandboxConfigID = parentSandbox
+		c.WebSearchEnabled = c.WebSearchEnabled && cfg.WebSearchEnabled &&
+			(c.WebSearchProviderID == "" || c.WebSearchProviderID == cfg.WebSearchProviderID)
+		c.WebSearchProviderID = cfg.WebSearchProviderID
+		if cfg.MemoryEnabled != nil && !*cfg.MemoryEnabled {
+			c.MemoryEnabled = cfg.MemoryEnabled
+		}
+		c.MCPServices = templateSelection(cfg.MCPServices, c.MCPSelectionMode, c.MCPServices)
+		c.MCPSelectionMode = "selected"
+		kbs = templateKnowledgeBases(kbs, c, member.KnowledgeBaseIDs != nil)
+		skills = templateSelection(skills, c.SkillsSelectionMode, c.SelectedSkills)
+		limits.ToolNames = toolNames
+	}
+	kbs, err := memberSelection(member.KnowledgeBaseIDs, kbs)
+	if err != nil {
+		return "", err
+	}
+	skills, err = memberSelection(member.SkillNames, skills)
+	if err != nil {
+		return "", err
+	}
+	targets := memberTargets(cfg.SearchTargets, kbs)
+	writable := intersectPreservingRequestOrder(cfg.WritableKBIDs, kbs)
+	c := &saved.Agent.Config
+	if saved.Inherited == nil || member.KnowledgeBaseIDs != nil {
+		c.KnowledgeBases, c.KBSelectionMode = kbs, "selected"
+		c.RetrieveKBOnlyWhenMentioned = false
+		if len(kbs) == 0 {
+			c.KBSelectionMode = "none"
+		}
+	}
+	if saved.Inherited == nil || member.SkillNames != nil {
+		c.SelectedSkills, c.SkillsSelectionMode = skills, "selected"
+		if len(skills) == 0 {
+			c.SkillsSelectionMode = "none"
+		}
+	}
+	if inherited := saved.Inherited; inherited != nil {
+		if member.KnowledgeBaseIDs != nil {
+			inherited.SearchTargets = targets
+			applyMemberTargets(&inherited.Config, targets, writable)
+			inherited.WritableKBIDs = inherited.Config.WritableKBIDs
+		}
+		if member.SkillNames != nil {
+			inherited.SkillNames = skills
+			applyMemberSkills(&inherited.Config, skills)
+			inherited.PinnedSkillNames = inherited.Config.PinnedSkillNames
+		}
+		if member.SkillNames != nil || member.KnowledgeBaseIDs != nil {
+			// General management commands can address unrelated resources.
+			inherited.OperationsAgentID = ""
+		}
+	} else {
+		limits.SearchTargets, limits.WritableKBIDs = targets, writable
+	}
+	saved.Limits = limits
+	data, err := json.Marshal(saved)
+	return string(data), err
+}
+
+// applyDelegatedLimits runs after AgentQA has rebuilt live permissions, but
+// before the engine registers tools, loads model context or opens a sandbox.
+func (s *sessionService) applyDelegatedLimits(
+	ctx context.Context, saved *delegatedConfig, cfg *types.AgentConfig,
+) error {
+	limits := saved.Limits
+	if limits == nil {
+		return nil // older snapshots or an independently authorized channel
+	}
+	if limits.ModelID != "" {
+		if err := s.authorizeMemberModel(ctx, limits.ModelID); err != nil {
+			return err
+		}
+	}
+	if saved.Inherited == nil {
+		// Template targets are resolved from KB IDs by buildAgentConfig. An
+		// unavailable base or a changed owner cannot authorize a pinned target.
+		if err := s.authorizeDelegatedTargets(ctx, limits.SearchTargets); err != nil {
+			return err
+		}
+		for _, t := range limits.SearchTargets {
+			if cfg.SearchTargets.GetTenantIDForKB(t.KnowledgeBaseID) != t.TenantID {
+				return errors.New("the delegated template's knowledge scope changed")
+			}
+		}
+		writable := intersectPreservingRequestOrder(cfg.WritableKBIDs, limits.WritableKBIDs)
+		applyMemberTargets(cfg, limits.SearchTargets, writable)
+	}
+	if _, err := memberSelection(limits.KnowledgeBaseIDs, cfg.SearchTargets.GetAllKnowledgeBaseIDs()); err != nil {
+		return err
+	}
+	if saved.Inherited == nil || limits.SkillNames != nil {
+		skills, err := memberSelection(limits.SkillNames, effectiveMemberSkills(cfg))
+		if err != nil {
+			return err
+		}
+		applyMemberSkills(cfg, skills)
+	}
+	return nil
+}

@@ -3,6 +3,7 @@ package collaboration
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -22,6 +23,9 @@ type Binding struct {
 	WaitUntil  time.Time
 	// HasInput probes durable steer without consuming it; the engine owns delivery.
 	HasInput func(context.Context) (bool, error)
+	// OnEnd releases transient channel authority, including on cancellation.
+	OnEnd   func()
+	endOnce sync.Once
 }
 type bindingKey struct{}
 
@@ -49,7 +53,10 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g.Status != "active" {
+	if !b.Runtime.canAccess(g) {
+		return nil, ErrScope
+	}
+	if g.Status != "active" || localParentExpired(g, time.Now()) {
 		return nil, ErrClosed
 	}
 	if b.ParentOwner != "" && (g.ParentOwner != b.ParentOwner || time.Now().After(g.ParentLease)) {
@@ -122,9 +129,18 @@ func (b *Binding) End(suspended bool) {
 	if b.Child != nil {
 		return
 	}
+	if b.OnEnd != nil {
+		defer b.endOnce.Do(b.OnEnd)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	if err == nil && g.LocalOwner != "" {
+		if b.Runtime.IsLocal(g) && g.Status == "active" {
+			_ = b.Runtime.Cancel(b.Context(ctx), b.Scope)
+		}
+		return
+	}
 	if err == nil && g.Status == "active" && g.ParentWait != nil {
 		return
 	} // retain lease until the old stream has settled
@@ -154,21 +170,20 @@ func (b *Binding) MessageParent(ctx context.Context, key, content string) error 
 	if key == "" || len(key) > 512 || len(content) == 0 || len(content) > 16000 {
 		return errors.New("invalid message")
 	}
-	return b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
+	return b.Runtime.changeWhenResumed(ctx, *b.Child, func(g *Group) error {
 		if g.Requests[key] != "" {
 			return nil
 		}
 		if g.Status != "active" {
 			return ErrClosed
 		}
-		m, err := member(g, b.Child.Member.ID)
+		m, err := b.Runtime.ownedMember(g, *b.Child)
 		if err != nil {
 			return err
 		}
 		r := current(m)
-		if r.ID != b.Child.Run.ID || r.Owner != b.Child.Run.Owner || r.State != "running" || r.CancelRequested ||
-			time.Now().After(r.Lease) {
-			return ErrConflict
+		if r.Paused {
+			return errPaused
 		}
 		if len(g.Requests) >= 512 {
 			return errors.New("message budget exhausted")
@@ -177,6 +192,7 @@ func (b *Binding) MessageParent(ctx context.Context, key, content string) error 
 			return err
 		}
 		g.NextSequence++
+		r.ToolStarted = true
 		g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, "message", content})
 		g.Requests[key] = r.ID
 		return nil
@@ -203,6 +219,9 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 	if err != nil {
 		return nil, err
 	}
+	if !b.Runtime.canAccess(g) || localParentExpired(g, time.Now()) {
+		return nil, ErrScope
+	}
 	out := []MemberView{}
 	for _, m := range g.Members {
 		if prefix != "" && prefix != "/root" && prefix != m.Name && prefix != "/root/"+m.Name {
@@ -218,7 +237,7 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 				AgentID:         m.AgentID,
 				SessionID:       m.SessionID,
 				RunID:           r.ID,
-				Status:          r.State,
+				Status:          r.displayStatus(),
 				CancelRequested: r.CancelRequested,
 				Progress:        r.Progress,
 				PromptID:        r.PromptID,

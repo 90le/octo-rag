@@ -1,3 +1,5 @@
+import type { ChatMessage, ChatTimelineEvent } from '@/api/chat/streamTypes'
+
 /** Presentation projection; never expose runtime IDs or raw tool payloads. */
 export interface CollaborationTaskView {
   id: string
@@ -5,11 +7,44 @@ export interface CollaborationTaskView {
   sessionId: string
   runId: string
   displayName: string
+  role?: string
   status: string
   progress?: { phase?: string; tool_name?: string; iteration?: number }
   latestMessage: string
 }
-const statuses = new Set(['queued', 'running', 'waiting', 'succeeded', 'failed', 'interrupted', 'cancelled', 'cancelling', 'needs_attention'])
+const statuses = new Set(['queued', 'running', 'waiting', 'succeeded', 'failed', 'interrupted', 'cancelled', 'cancelling', 'needs_attention', 'paused', 'timed_out', 'taken_over'])
+
+export function collaborationStatusKey(status: string): string {
+  return ['paused', 'timed_out', 'taken_over'].includes(status)
+    ? `teamActivity.status.${status}`
+    : `agentStream.collaboration.status.${statuses.has(status) ? status : 'unknown'}`
+}
+
+function toolName(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[\w.:-]{1,128}$/.test(value) ? value : undefined
+}
+
+/** Keep the handler's original events for SSE resumption. The child viewer
+ * gets only answer text, artifacts and a ledger of tool names/outcomes. */
+export function childAnswerView(message: ChatMessage, answerText: (text: string) => string): ChatMessage {
+  const events: ChatTimelineEvent[] = []
+  for (const event of message.agentEventStream || []) {
+    const { type, event_id, timestamp, iteration, done } = event
+    if (type === 'answer' && !event.superseded && !event.intermediate_answer) {
+      events.push({ type, event_id, timestamp, iteration, done, content: answerText(event.content || ''),
+        truncated: event.truncated, is_fallback: event.is_fallback })
+    } else if (type === 'tool_call' && event.tool_name !== 'thinking' && toolName(event.tool_name)) {
+      events.push({ type, event_id, timestamp, iteration, done, tool_name: event.tool_name,
+        tool_call_id: event.tool_call_id, pending: event.pending, canceled: event.canceled, success: event.success })
+    }
+  }
+  const { id, assistant_message_id, role, is_completed, isAgentMode, run_state,
+    artifacts, artifactsCollecting, artifactsPendingCount, agent_duration_ms } = message
+  return { id, assistant_message_id, role, is_completed, isAgentMode, run_state,
+    artifacts, artifactsCollecting, artifactsPendingCount, agent_duration_ms,
+    content: answerText(message.content || ''), agentEventStream: events }
+}
+
 export function collaborationTasks(snapshot: unknown): CollaborationTaskView[] {
   const tasks = (snapshot as any)?.tasks
   if (!Array.isArray(tasks)) return []
@@ -22,9 +57,12 @@ export function collaborationTasks(snapshot: unknown): CollaborationTaskView[] {
       sessionId: String(task.session_id || ''),
       runId: String(task.run_id || ''),
       displayName: String(task.display_name || task.name || task.task_name || ''),
-      status: task.cancel_requested && ['queued', 'running', 'waiting'].includes(task.status)
+      role: typeof task.role === 'string' ? task.role : undefined,
+      status: task.cancel_requested && ['queued', 'running', 'waiting', 'paused'].includes(task.status)
         ? 'cancelling' : statuses.has(task.status) ? task.status : 'unknown',
-      progress: task.progress && typeof task.progress === 'object' ? task.progress : undefined,
+      progress: task.progress && typeof task.progress === 'object' ? {
+        phase: task.progress.phase, tool_name: toolName(task.progress.tool_name), iteration: task.progress.iteration,
+      } : undefined,
       latestMessage: typeof message === 'string' ? message : '',
     }
   })

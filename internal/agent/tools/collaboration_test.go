@@ -94,6 +94,50 @@ func TestChildCannotControlOthersOrStartRoot(t *testing.T) {
 	require.False(t, result.Success)
 }
 
+func TestTeamCollaborationToolsPinRosterAndKeepPrivateSettingsOutOfToolCalls(t *testing.T) {
+	_, parent, ctx := collaborationTools(t)
+	member := types.CollaborationMember{
+		Name: "review", Role: "Check the evidence", AgentID: "template",
+		ModelID: "private-model", KnowledgeBaseIDs: []string{"private-kb"},
+		SkillNames: []string{"private-skill"}, Pricing: &types.CollaborationPricing{Currency: "USD"},
+	}
+	calls := 0
+	resolve := func(_ context.Context, name, id string) (string, error) {
+		calls++
+		require.Equal(t, member.Name, name)
+		require.Equal(t, member.AgentID, id)
+		return "private-snapshot", nil
+	}
+	spawn := NewTeamCollaborationTools(parent, resolve, member)[0]
+	require.Equal(t, "spawn_agent", spawn.Name())
+	require.Contains(t, spawn.Description(), member.Name)
+	require.Contains(t, spawn.Description(), member.Role)
+	require.NotContains(t, spawn.Description(), "private-")
+	require.NotContains(t, spawn.Description(), "USD")
+	for _, args := range []string{
+		`{"task_name":"other","message":"work"}`,
+		`{"task_name":"review","agent_id":"other","message":"work"}`,
+		`{"task_name":"review","model_id":"other","message":"work"}`,
+		`{"task_name":"review","skill_names":[],"message":"work"}`,
+	} {
+		answer, err := spawn.Execute(ctx, json.RawMessage(args))
+		require.NoError(t, err)
+		require.False(t, answer.Success)
+	}
+	require.Zero(t, calls)
+	answer, err := spawn.Execute(ctx, json.RawMessage(`{"task_name":"review","message":"work"}`))
+	require.NoError(t, err)
+	require.True(t, answer.Success)
+	require.NotContains(t, answer.Output, "private-")
+	require.Equal(t, 1, calls)
+	group, err := parent.Runtime.Store.Read(ctx, parent.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 1)
+	require.Equal(t, member.AgentID, group.Members[0].AgentID)
+	require.Equal(t, "Check the evidence\n\nwork", group.Members[0].Runs[0].Query)
+	require.Empty(t, CollaborationAssignment(member, ""))
+}
+
 func TestChildSendMessageReachesParentBeforeCompletion(t *testing.T) {
 	_, parent, ctx := collaborationTools(t)
 	_, err := parent.Runtime.Spawn(ctx, parent.Scope, "seed", "research", "a", "{}", "work")

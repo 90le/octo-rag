@@ -533,8 +533,9 @@ watch(() => assistant.sessionId, (id) => {
   void validateSession(id)
 }, { immediate: true })
 
+watch([conversationOwner, () => auth.currentTenantRole], () => childTabs.reset(), { flush: 'sync' })
+
 watch(conversationOwner, () => {
-  childTabs.reset()
   ++historyGeneration
   history.value = []
   historyTotal.value = 0

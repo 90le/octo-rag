@@ -33,7 +33,29 @@ export type MessageUpdatePayload =
   | ChatMessage
   | (ChatStreamChunk & { is_completed?: boolean })
 
-const TERMINAL_COLLABORATION_STATES = new Set(['succeeded', 'completed', 'failed', 'interrupted', 'cancelled', 'canceled'])
+const TERMINAL_COLLABORATION_STATES = new Set([
+  'succeeded', 'completed', 'failed', 'interrupted', 'cancelled', 'canceled', 'timed_out', 'taken_over',
+])
+
+/** Merge HTTP controls and SSE with the same ordering rules. Private usage
+ * belongs to the authorized, short-lived panel only, never the transcript. */
+export function mergeCollaborationStatus(
+  previous: CollaborationStatus | undefined, snapshot: CollaborationStatus,
+): CollaborationStatus | undefined {
+  if (!snapshot?.group_id || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0
+    || !Array.isArray(snapshot.tasks) || snapshot.tasks.some(task => !task || typeof task !== 'object')) return previous
+  if (previous && (snapshot.group_id !== previous.group_id || snapshot.revision <= previous.revision)) return previous
+  const tasks = snapshot.tasks.map((task): CollaborationTaskStatus => {
+    const prior = previous?.tasks.find(t => t.id === task.id && t.run_id === task.run_id)
+    // A new run may start after a terminal state. A newer snapshot for the
+    // same run can retire its controls but cannot make it active again.
+    const source = prior && TERMINAL_COLLABORATION_STATES.has(prior.status) && task.status !== prior.status
+      ? { ...prior, actions: [] } : task
+    const { usage: _usage, ...visible } = source
+    return { ...visible, progress: source.progress ? { ...source.progress } : source.progress }
+  })
+  return { group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status, tasks }
+}
 
 // Tools whose results tell open pages what changed (see dataChangeTools on
 // the server).
@@ -510,15 +532,18 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       if (row.role !== 'assistant') continue
       const id = persistedAssistantId(row)
       if (!id) continue
-      const prior = turns.get(id)?.snapshot
+      const previous = turns.get(id)
+      const prior = previous?.snapshot
       const incoming = row.collaborationStatus
       const snapshot = !incoming || (prior?.group_id === incoming.group_id && prior.revision > incoming.revision)
         ? prior : incoming
+      // Preserve the live segment's group identity throughout each update.
+      // Removing and restoring it resets open panels and in-flight controls.
+      if (previous && previous.last !== row) delete previous.last.collaborationStatus
       turns.set(id, { last: row, snapshot })
-      delete row.collaborationStatus
     }
     for (const { last, snapshot } of turns.values()) {
-      if (snapshot) last.collaborationStatus = snapshot
+      if (snapshot && last.collaborationStatus !== snapshot) last.collaborationStatus = snapshot
     }
   }
 
@@ -675,7 +700,10 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
 
     for (const raw of chatlist) {
       const item = preserveIncompleteStreamReactive ? raw : { ...raw }
-      if (item.collaboration_status) item.collaborationStatus = item.collaboration_status
+      if (item.collaboration_status || item.collaborationStatus) {
+        item.collaborationStatus = mergeCollaborationStatus(undefined, (item.collaboration_status || item.collaborationStatus)!)
+        delete item.collaboration_status
+      }
       if (item.id && existingIds.has(item.id)) continue
       if (item.id) existingIds.add(item.id)
 
@@ -924,16 +952,9 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           .map(m => m.collaborationStatus)
           .filter((s): s is CollaborationStatus => s?.group_id === snapshot.group_id)
           .sort((a, b) => b.revision - a.revision)[0]
-        if (previous && snapshot.revision <= previous.revision) break
-        const tasks = snapshot.tasks.map((task): CollaborationTaskStatus => {
-          const prior = previous?.tasks.find(t => t.id === task.id && t.run_id === task.run_id)
-          // A follow-up has a new run_id and can become queued/running again;
-          // late updates to a completed run cannot undo its terminal state.
-          return prior && TERMINAL_COLLABORATION_STATES.has(prior.status)
-            ? { ...prior }
-            : { ...task, progress: task.progress ? { ...task.progress } : task.progress }
-        })
-        message.collaborationStatus = { group_id: snapshot.group_id, revision: snapshot.revision, tasks }
+        const merged = mergeCollaborationStatus(previous, snapshot)
+        if (!merged || merged === previous) break
+        message.collaborationStatus = merged
         consolidateCollaborationStatus()
         break
       }

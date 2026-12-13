@@ -45,6 +45,13 @@ test('child viewer explicitly routes artifacts locally while retaining the child
   const stream = child.template.ast.children[0].children[0].children
     .find(node => node.tag === 'template').children.find(node => node.tag === 'AgentStreamDisplay')
   assert.ok(stream.props.some(prop => prop.type === 6 && prop.name === 'artifacts-in-drawer'))
+  assert.ok(stream.props.some(prop => prop.type === 6 && prop.name === 'child-view'))
+  const debug = source.match(/const showRequestInfo = [\s\S]*?\r?\n\);/)?.[0]
+  assert.ok(debug)
+  const debugVisible = vm.runInNewContext(ts.transpile(debug + ';showRequestInfo.value'), {
+    props: { childView: true, session: { id: 'child', request_id: 'private-request' } }, computed,
+  })
+  assert.equal(debugVisible, false, 'children cannot reopen raw execution data from the request inspector')
   assert.ok(stream.props.some(prop => prop.arg?.content === 'session-id' && prop.exp?.content === 'task.sessionId'))
   // Rendering and click routing must agree; otherwise clicks only toggle invisible state.
   const drawer = parse(source).descriptor.template.ast.children.find(node => node.tag === 'ChatArtifactsDrawer')

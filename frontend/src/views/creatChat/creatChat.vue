@@ -57,7 +57,7 @@
                     <button v-if="selectedProjectDir" type="button" class="project-dir-bar__clear"
                         :aria-label="$t('createChat.clearProject')" @click="clearProjectDir">×</button>
                 </div>
-                <InputField ref="inputFieldRef" @send-msg="sendMsg"></InputField>
+                <InputField ref="inputFieldRef" :composer-locked="creatingSession" @send-msg="sendMsg"></InputField>
             </div>
         </div>
     </div>
@@ -80,6 +80,8 @@ import { getSuggestedQuestions } from "@/api/agent/index";
 import type { SuggestedQuestion } from "@/api/agent/index";
 import { questionOriginFromSuggestion, type SendMessageOptions } from '@/utils/questionOrigin';
 import { useMenuStore } from '@/stores/menu';
+import { useAuthStore } from '@/stores/auth';
+import { matchesTeamSend } from '@/utils/agentTeam';
 import { useSettingsStore } from '@/stores/settings';
 import { useUIStore } from '@/stores/ui';
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
@@ -93,7 +95,11 @@ const router = useRouter();
 const route = useRoute();
 const usemenuStore = useMenuStore();
 const settingsStore = useSettingsStore();
+const authStore = useAuthStore();
+const creatingSession = ref(false);
+let createRequest = 0;
 onBeforeRouteLeave((to) => {
+    createRequest++;
     // The first send carries the draft into its new session; abandoning the
     // composer must not make this a default for the next conversation.
     if (!to.path.startsWith('/platform/chat/') || !usemenuStore.isFirstSession) {
@@ -246,6 +252,8 @@ const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFil
 }
 
 async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
+    if (creatingSession.value) return;
+    const request = ++createRequest;
     const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
     const selectedFiles = settingsStore.settings.selectedFiles || [];
 
@@ -262,8 +270,10 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
         allowed_tools: settingsStore.agentConfig.allowedTools
     };
 
+    creatingSession.value = true;
     try {
         const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value));
+        if (request !== createRequest) return;
         if (res.data && res.data.id) {
             await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
         } else {
@@ -271,12 +281,21 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
             MessagePlugin.error(t('createChat.messages.createFailed'));
         }
     } catch (error) {
+        if (request !== createRequest) return;
         console.error('[createChat] Create session error:', error);
         MessagePlugin.error(t('createChat.messages.createError'));
+    } finally {
+        creatingSession.value = false;
     }
 }
 
 const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
+    const team = options.team ? { ...options.team, sessionId } : null;
+    if (team && (settingsStore.selectedAgentSourceTenantId || !settingsStore.isAgentStreamMode
+        || !matchesTeamSend(team, authStore, settingsStore.selectedAgentId || '', sessionId))) {
+        MessagePlugin.warning(t('agentTeam.changed'));
+        return;
+    }
     const now = new Date().toISOString();
     let obj = {
         title: t('createChat.newSessionTitle'),
@@ -289,8 +308,12 @@ const navigateToSession = async (sessionId: string, value: string, modelId: stri
     };
     usemenuStore.updataMenuChildren(obj);
     usemenuStore.changeIsFirstSession(true);
-    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
-    router.push(`/platform/chat/${sessionId}`);
+    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null, team);
+    const failed = await router.push(`/platform/chat/${sessionId}`);
+    if (failed && usemenuStore.firstTeam?.sessionId === sessionId) {
+        usemenuStore.changeFirstQuery('');
+        usemenuStore.changeIsFirstSession(false);
+    }
 }
 
 const handleKBEditorSuccess = (kbId: string) => {

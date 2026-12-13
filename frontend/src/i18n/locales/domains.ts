@@ -9,6 +9,9 @@ export const LOCALE_DOMAINS = [
   'settings',
   'system',
   'octo',
+  'agentTeam',
+  'channelTeam',
+  'teamActivity',
 ] as const
 
 export type LocaleDomain = (typeof LOCALE_DOMAINS)[number]
@@ -131,6 +134,9 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   storageSpaces: 'octo',
   sourceRoots: 'octo',
   octoReply: 'octo',
+  agentTeam: 'agentTeam',
+  channelTeam: 'channelTeam',
+  teamActivity: 'teamActivity',
 }
 
 export function resolveLocaleDomain(namespace: string): LocaleDomain {

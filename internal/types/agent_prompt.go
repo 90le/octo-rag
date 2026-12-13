@@ -189,6 +189,7 @@ type ResumableAgentRequest struct {
 	// AssistantAccess is the level the user asked for; the ceiling is
 	// applied again on resume, so lowering it in between takes effect.
 	AssistantAccess AssistantAccessLevel `json:"assistant_access,omitempty"`
+	Collaboration   *CollaborationConfig `json:"collaboration,omitempty"`
 	UserMessageID   string               `json:"user_message_id,omitempty"`
 	Language        string               `json:"language,omitempty"`
 }

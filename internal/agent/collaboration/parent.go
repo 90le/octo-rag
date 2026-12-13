@@ -44,6 +44,9 @@ func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding,
 	}
 	owner := uuid.NewString()
 	err = r.Store.Change(ctx, requested, func(g *Group) error {
+		if g.LocalOwner != "" {
+			return ErrScope
+		}
 		if g.Status != "active" {
 			return ErrClosed
 		}
@@ -89,6 +92,9 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 			case <-tick.C:
 				completed := false
 				err := b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
+					if !b.Runtime.canAccess(g) {
+						return ErrScope
+					}
 					completed = g.Status == "completed"
 					if completed {
 						return nil
@@ -127,7 +133,7 @@ func (r *Runtime) CheckParent(ctx context.Context, scope Scope, owner string) er
 	if err != nil {
 		return err
 	}
-	if g.Status != "active" || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
+	if g.Status != "active" || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
 		return ErrConflict
 	}
 	return nil
@@ -164,6 +170,9 @@ func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member
 	if err != nil {
 		return nil, err
 	}
+	if g.LocalOwner != "" {
+		return nil, ErrScope
+	}
 	// Concurrent new human turns must not clone this child session into two
 	// independently runnable groups. The completed predecessor is a durable
 	// CAS admission record; a crash before ensure is repaired by the next caller.
@@ -181,10 +190,15 @@ func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member
 		return nil, err
 	}
 	scope.ID = nextID
+	// Template-scoped sessions and their grants end with that turn. The
+	// successor must resolve its own roster under the current parent's scope.
+	if g.Config != nil && len(g.Config.Members) > 0 {
+		return nil, nil
+	}
 	var members []*Member
 	for _, original := range g.Members {
 		last := current(original)
-		if last == nil || active(last) {
+		if last == nil || active(last) || last.State == "taken_over" || last.State == "timed_out" {
 			continue
 		}
 		m, run := *original, *last

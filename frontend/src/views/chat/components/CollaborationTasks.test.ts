@@ -35,6 +35,15 @@ test('child rows expose a readable task name and current tool without a top summ
   assert.match(html, /正在使用工具 · 搜索网页/)
   assert.doesNotMatch(html, /collaboration-summary|private-id|<details/)
 })
+test('controlled children show localized states without old tool progress or internal identifiers', async () => {
+  for (const [status, text] of [['paused', '已暂停'], ['timed_out', '已超时'], ['taken_over', '已接管']]) {
+    const html = await render({ task: { id: 'sensitive-id', displayName: '核查', sessionId: 's', status,
+      progress: { tool_name: 'web_search' } } })
+    assert.ok(html.includes(text))
+    assert.doesNotMatch(html, /sensitive-id|搜索网页|is-running|teamActivity\./)
+  }
+})
+
 test('completed child rows hide obsolete running tool progress', async () => {
   const html = await render({ task: { id: 'a', displayName: '检索', sessionId: 's', status: 'succeeded', progress: { tool_name: 'web_search' } } })
   assert.match(html, /已完成/)

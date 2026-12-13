@@ -54,6 +54,9 @@ type ExecutionScope struct {
 	KnowledgeBaseIDs []string
 	Revision         string
 	SenderName       string `json:"-"`
+	// Settings read on every admission and card refresh. Changing the team's
+	// presentation or limits must not replace the authorized conversation.
+	TeamPolicy *OctoTeamPolicy `json:"-"`
 }
 
 // ExecutionAuthorizer runs at admission and again when a queued request executes.

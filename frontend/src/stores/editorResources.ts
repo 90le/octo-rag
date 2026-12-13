@@ -367,6 +367,7 @@ export const useEditorResourcesStore = defineStore('editorResources', () => {
     mcpServices,
     skills,
     skillsAvailable,
+    skillsConfigId,
     skillCatalog,
     agentTypePresets,
     agentTools,

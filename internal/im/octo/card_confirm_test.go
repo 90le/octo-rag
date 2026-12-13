@@ -44,7 +44,7 @@ func fixtureCardAction(id int, operator string) json.RawMessage {
 func confirmationFixture(t *testing.T) (*Adapter, octobusiness.Proposal, *atomic.Int32) {
 	t.Helper()
 	a, _ := cardStoreFixture(t)
-	if err := a.db.AutoMigrate(&octobusiness.Proposal{}, &types.AuditLog{}); err != nil {
+	if err := a.db.AutoMigrate(&octobusiness.Proposal{}, &octobusiness.Contact{}, &types.AuditLog{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.db.Exec("CREATE TABLE tenants (id BIGINT PRIMARY KEY, deleted_at DATETIME)").Error; err != nil {

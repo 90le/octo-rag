@@ -38,7 +38,7 @@ var (
 
 const maxOctoObservedLineSubset = 12
 
-type octoCitedSource struct{ title, url string }
+type octoCitedSource struct{ title, url, knowledgeID string }
 
 // A model may write a plausible GitHub line link without reading that range.
 // Keep such links clickable only when this turn's authorized source_browse read
@@ -436,7 +436,7 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 		if title == "" {
 			continue
 		}
-		source := octoCitedSource{title: title, url: persistedOctoSource(knowledge)}
+		source := octoCitedSource{title: title, url: persistedOctoSource(knowledge), knowledgeID: id}
 		sources = append(sources, source)
 		resolvedKnowledge[id] = source
 	}
@@ -471,11 +471,20 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 		return "", ""
 	}
 	var rendered strings.Builder
+	// Use the same identities as inline rendering. Two chunks of a document
+	// count once, but different cited documents may have the same title.
+	var displayed map[string]bool
+	if _, team := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team {
+		displayed = make(map[string]bool)
+	}
 	lastEnd := 0
 	previousKey := ""
 	for _, loc := range octoSourceTagRE.FindAllStringIndex(answer, -1) {
 		between := answer[lastEnd:loc[0]]
 		text, key := renderTag(answer[loc[0]:loc[1]])
+		if displayed != nil && key != "" {
+			displayed[key] = true
+		}
 		if key == "" || key != previousKey || strings.Trim(between, " \t") != "" {
 			rendered.WriteString(between)
 			rendered.WriteString(text)
@@ -493,7 +502,18 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 		if key == "" {
 			key = "title:" + source.title
 		}
-		if seen[key] || source.url != "" && strings.Contains(visibleAnswer, source.url) {
+		if seen[key] {
+			continue
+		}
+		if displayed != nil {
+			if source.knowledgeID != "" {
+				displayed["kb:"+source.knowledgeID] = true
+			} else {
+				displayed["web:"+source.url] = true
+			}
+		}
+		if source.url != "" && strings.Contains(visibleAnswer, source.url) {
+			seen[key] = true
 			continue
 		}
 		seen[key] = true
@@ -509,6 +529,7 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 			break
 		}
 	}
+	recordTeamSources(ctx, len(displayed))
 	if len(lines) == 0 {
 		return answer
 	}

@@ -3,7 +3,6 @@ package collaboration
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -87,56 +87,98 @@ type Runtime struct {
 	done        chan struct{}
 	workers     sync.WaitGroup
 	running     atomic.Int64
+	instanceID  string
 }
 
 // New constructs a runtime with bounded concurrency and lease defaults.
 func New(store *Store, run Runner) *Runtime {
 	return &Runtime{
 		Store: store, Run: run, Poll: 250 * time.Millisecond, Lease: 30 * time.Second,
-		Concurrency: 3, MaxRunning: 32, PruneInterval: 10 * time.Minute,
+		Concurrency: types.MaxCollaborationConcurrency, MaxRunning: 32, PruneInterval: 10 * time.Minute,
+		instanceID: uuid.NewString(),
 	}
+}
+
+// SpawnRequest is one already authorized delegation. Config is the existing
+// private child snapshot, not the per-group scheduling policy.
+type SpawnRequest struct {
+	Key, Name, AgentID, Config, Query string
 }
 
 // Spawn idempotently enqueues a new child task in the parent group.
 func (r *Runtime) Spawn(ctx context.Context, s Scope, key, name, agentID, config, query string) (string, error) {
-	if key == "" || len(key) > 512 || len(config) > 65536 || len(agentID) > 64 || !taskName.MatchString(name) ||
-		strings.TrimSpace(query) == "" ||
-		len(query) > 16000 {
-		return "", errors.New("invalid task name, request id or task (maximum 16000 bytes)")
+	ids, err := r.SpawnBatch(ctx, s, []SpawnRequest{
+		{Key: key, Name: name, AgentID: agentID, Config: config, Query: query},
+	})
+	if err != nil {
+		return "", err
 	}
-	id, runID, session := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	return ids[0], nil
+}
+
+// SpawnBatch atomically admits a team. A failed preset never leaves runnable
+// siblings behind. Retried requests reuse the committed member IDs in order.
+func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnRequest) ([]string, error) {
+	if len(requests) == 0 || len(requests) > types.MaxCollaborationMembers {
+		return nil, errors.New("expected 1 to 16 child agents")
+	}
+	keys := make(map[string]bool, len(requests))
+	for _, req := range requests {
+		if req.Key == "" || len(req.Key) > 512 || keys[req.Key] || len(req.Config) > 65536 ||
+			len(req.AgentID) > 64 || !taskName.MatchString(req.Name) || strings.TrimSpace(req.Query) == "" ||
+			len(req.Query) > 16000 {
+			return nil, errors.New("invalid task name, request id or task (maximum 16000 bytes)")
+		}
+		keys[req.Key] = true
+	}
+	ids := make([]string, len(requests))
 	err := r.Store.Change(ctx, s, func(g *Group) error {
-		if v := g.Requests[key]; v != "" {
-			id = v
-			return nil
+		if !r.canAccess(g) {
+			return ErrScope
 		}
-		if g.Status != "active" {
-			return ErrClosed
+		for i, req := range requests {
+			if id := g.Requests[req.Key]; id != "" {
+				previous, err := member(g, id)
+				if err != nil || previous.ID != id || previous.Name != req.Name || previous.AgentID != req.AgentID {
+					return ErrConflict
+				}
+				ids[i] = id
+				continue
+			}
+			if err := r.admission(g); err != nil {
+				return err
+			}
+			if g.Config != nil && len(g.Config.Members) > 0 {
+				profile := g.profile(req.Name)
+				if profile.Name != req.Name || profile.AgentID != req.AgentID {
+					return ErrScope
+				}
+			}
+			if currentTurnMemberCount(g) >= types.MaxCollaborationMembers {
+				return errors.New("maximum 16 child agents per task")
+			}
+			if _, err := member(g, req.Name); err == nil {
+				return errors.New("task name already exists")
+			}
+			if len(g.Requests) >= 512 {
+				return errors.New("message budget exhausted")
+			}
+			if err := reserveInput(g, len(req.Query)+len(req.Config)); err != nil {
+				return err
+			}
+			ids[i] = uuid.NewString()
+			g.Members = append(g.Members, &Member{
+				ID: ids[i], Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(),
+				ConfigJSON: req.Config, Runs: []*Run{{ID: uuid.NewString(), State: "queued", Query: req.Query}},
+			})
+			g.Requests[req.Key] = ids[i]
 		}
-		if currentTurnMemberCount(g) >= 16 {
-			return errors.New("maximum 16 child agents per task")
-		}
-		if _, err := member(g, name); err == nil {
-			return errors.New("task name already exists")
-		}
-		if err := reserveInput(g, len(query)+len(config)); err != nil {
-			return err
-		}
-		g.Members = append(
-			g.Members,
-			&Member{
-				ID:         id,
-				Name:       name,
-				AgentID:    agentID,
-				SessionID:  session,
-				ConfigJSON: config,
-				Runs:       []*Run{{ID: runID, State: "queued", Query: query}},
-			},
-		)
-		g.Requests[key] = id
 		return nil
 	})
-	return id, err
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // Send queues guidance or creates a follow-up turn for an idle child.
@@ -153,12 +195,15 @@ func (r *Runtime) Send(
 	id := newRunID
 	err := r.Store.Change(ctx, s, func(g *Group) error {
 		id = newRunID
+		if !r.canAccess(g) {
+			return ErrScope
+		}
 		if v := g.Requests[key]; v != "" {
 			id = v
 			return nil
 		}
-		if g.Status != "active" {
-			return ErrClosed
+		if err := r.admission(g); err != nil {
+			return err
 		}
 		m, err := member(g, target)
 		if err != nil {
@@ -168,7 +213,8 @@ func (r *Runtime) Send(
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}
-		if run.State == "needs_attention" {
+		if run.State == "needs_attention" || run.State == "taken_over" ||
+			(run.State == "timed_out" && (run.ToolStarted || run.PromptID != "" || !run.RetrySafe)) {
 			return errors.New("execution outcome is uncertain; create a new task only after checking its effects")
 		}
 		if followup && len(m.Runs) >= 8 {
@@ -207,6 +253,9 @@ func (r *Runtime) Send(
 // Interrupt requests cancellation of the selected child execution.
 func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected string) error {
 	return r.Store.Change(ctx, s, func(g *Group) error {
+		if !r.canAccess(g) {
+			return ErrScope
+		}
 		m, err := member(g, target)
 		if err != nil {
 			return err
@@ -239,6 +288,9 @@ func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) 
 
 func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string) error {
 	return r.Store.Change(ctx, s, func(g *Group) error {
+		if !r.canAccess(g) {
+			return ErrScope
+		}
 		if messageID != "" && messageID != g.ParentMessageID && (g.ParentMessageID != "" || messageID != g.Scope.ID) {
 			return nil
 		}
@@ -335,7 +387,10 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 	finished := false
 	err := r.Store.Change(ctx, s, func(g *Group) error {
 		finished = false
-		if g.Status != "active" {
+		if !r.canAccess(g) {
+			return ErrScope
+		}
+		if g.Status != "active" || localParentExpired(g, time.Now()) {
 			return ErrClosed
 		}
 		if g.NextSequence != observed {
@@ -368,11 +423,7 @@ func (r *Runtime) Wait(ctx context.Context, s Scope, after int64, d time.Duratio
 // delivery before execution. A panic or failed approval continuation must never
 // turn already delivered guidance into an automatic new execution.
 func (r *Runtime) Inbox(ctx context.Context, w Work, after int64) ([]Event, error) {
-	g, err := r.Store.Read(ctx, w.Scope)
-	if err != nil {
-		return nil, err
-	}
-	m, err := ownedMember(g, w)
+	m, err := r.runnable(ctx, w)
 	if err != nil {
 		return nil, err
 	}
@@ -387,19 +438,8 @@ func (r *Runtime) Inbox(ctx context.Context, w Work, after int64) ([]Event, erro
 		return nil, nil
 	}
 	var out []Event
-	err = r.Store.Change(ctx, w.Scope, func(g *Group) error {
+	err = r.changeRunnable(ctx, w, func(g *Group, m *Member, v *Run) error {
 		out = nil
-		m, err := member(g, w.Member.ID)
-		if err != nil {
-			return err
-		}
-		v := current(m)
-		if v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
-			return ErrConflict
-		}
-		if g.Status != "active" || v.CancelRequested {
-			return ErrClosed
-		}
 		for _, e := range m.Mail {
 			if e.Sequence > after {
 				out = append(out, e)
@@ -474,13 +514,25 @@ func (r *Runtime) Tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.Reconcile != nil {
-			if err := r.Reconcile(ctx, s); err != nil {
-				logger.Warnf(ctx, "Collaboration %s reconciliation failed: %v", s.ID, err)
+		// Local groups have no Web broker or replayable parent context. For
+		// live Web parents avoid another read/CAS just to recheck their lease.
+		if r.Reconcile != nil || r.WakeParent != nil {
+			g, err := r.Store.Read(ctx, s)
+			if err != nil {
 				continue
 			}
+			if g.LocalOwner == "" {
+				if r.Reconcile != nil {
+					if err = r.Reconcile(ctx, s); err != nil {
+						logger.Warnf(ctx, "Collaboration %s reconciliation failed: %v", s.ID, err)
+						continue
+					}
+				}
+				if g.ParentOwner == "" || !time.Now().Before(g.ParentLease) {
+					r.wakeParent(ctx, s)
+				}
+			}
 		}
-		r.wakeParent(ctx, s)
 		capacity := -1
 		if r.MaxRunning > 0 {
 			capacity = max(r.MaxRunning-int(r.running.Load()), 0)
@@ -490,7 +542,15 @@ func (r *Runtime) Tick(ctx context.Context) {
 			work = nil
 			now := time.Now()
 			running := 0
-			if now.After(g.Deadline) && g.Status == "active" {
+			if g.LocalOwner != "" {
+				if localParentExpired(g, now) || now.After(g.Deadline) {
+					if g.Status == "active" {
+						cancelGroup(g)
+					}
+				} else if !r.IsLocal(g) {
+					return nil
+				}
+			} else if now.After(g.Deadline) && g.Status == "active" {
 				g.Status = "cancelling"
 				g.ParentClosePending = r.WakeParent != nil && g.ParentMessageID != ""
 				g.ParentWait = nil
@@ -500,17 +560,36 @@ func (r *Runtime) Tick(ctx context.Context) {
 			}
 			for _, m := range g.Members {
 				v := current(m)
+				if v == nil {
+					continue
+				}
+				// Fence even a non-cooperative worker at its deadline. A lease
+				// lost before the deadline remains an uncertain execution.
+				if active(v) && v.expired(now) && !v.CancelRequested && g.Status == "active" &&
+					(v.State != "running" || !v.Lease.Before(*v.Deadline)) {
+					if v.State == "running" && now.Before(v.Lease) {
+						v.DrainingOwner = v.Owner
+					}
+					timeoutRun(g, m, v)
+				}
+				if v.DrainingOwner != "" && !now.Before(v.Lease) {
+					v.DrainingOwner = ""
+					m.Mail = nil
+				}
 				if v.State == "running" && now.After(v.Lease) {
 					v.State = "needs_attention"
 					v.Result.Error = "executor lease expired; execution was not replayed"
 					publish(g, m, v)
 				}
-				if v.State == "running" {
+				if v.State == "running" || v.DrainingOwner != "" {
 					running++
 				}
 			}
 			for _, m := range g.Members {
 				v := current(m)
+				if v == nil {
+					continue
+				}
 				if v.State == "waiting" && (g.Status != "active" || v.CancelRequested) {
 					v.State = "cancelled"
 					publish(g, m, v)
@@ -523,12 +602,13 @@ func (r *Runtime) Tick(ctx context.Context) {
 					publish(g, m, v)
 					continue
 				}
-				if running >= r.Concurrency || len(work) == capacity {
+				if v.Paused || running >= r.groupLimit(g) || len(work) == capacity || r.admission(g) != nil {
 					continue
 				}
 				v.State = "running"
 				v.Owner = uuid.NewString()
 				v.Lease = now.Add(r.Lease)
+				v.startTimeout(g, now)
 				touchDeadline(g, now)
 				v.Attempt++
 				running++
@@ -556,11 +636,16 @@ func (r *Runtime) Tick(ctx context.Context) {
 }
 
 func (r *Runtime) execute(serverCtx context.Context, w Work) {
-	ctx, cancel := context.WithCancel(serverCtx)
+	ctx, cancel := executionContext(serverCtx, w.Run)
 	defer cancel()
 	wake, stopWatching := r.Store.wakeups.listen(w.Scope, w.Run.Owner)
 	heartbeatDone := make(chan struct{})
 	stopHeartbeat := make(chan struct{})
+	defer func() {
+		close(stopHeartbeat)
+		<-heartbeatDone
+		stopWatching()
+	}()
 	go func() {
 		defer close(heartbeatDone)
 		tick := time.NewTicker(r.heartbeatInterval())
@@ -590,7 +675,7 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 					if v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
 						return ErrConflict
 					}
-					if g.Status != "active" || v.CancelRequested {
+					if g.Status != "active" || v.CancelRequested || v.expired(time.Now()) || localParentExpired(g, time.Now()) {
 						stop = true
 					}
 					now := time.Now()
@@ -615,8 +700,8 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 	}()
 	result, err := func() (out Result, err error) {
 		defer func() {
-			if p := recover(); p != nil {
-				err = fmt.Errorf("agent executor panicked: %v", p)
+			if recover() != nil {
+				out.Uncertain = true
 			}
 		}()
 		if r.Run == nil {
@@ -629,26 +714,89 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 		}
 		return r.Run(ctx, w)
 	}()
-	close(stopHeartbeat)
-	<-heartbeatDone
-	stopWatching()
-	if serverCtx.Err() != nil {
+	if result.Uncertain {
+		// Adapter panics may contain raw channel or provider data. Keep
+		// accounting and delivery cursors, not the original panic payload.
+		result = Result{
+			Uncertain: true, Usage: result.Usage, ModelID: result.ModelID,
+			ConsumedSequence: result.ConsumedSequence, MessageID: result.MessageID,
+		}
+		err = errors.New("agent executor failed; execution outcome is uncertain")
+	}
+	// A control can race the last model return. Keep the lease alive while
+	// paused and recheck terminal ownership in the same CAS as publication.
+	result.Usage = result.Usage.counts()
+	for serverCtx.Err() == nil {
+		finishCtx, finishCancel := context.WithTimeout(serverCtx, 5*time.Second)
+		commitErr := r.commitResult(finishCtx, w, result, err)
+		finishCancel()
+		if commitErr == errPaused {
+			commitErr = r.CheckOwner(serverCtx, w)
+			if commitErr == nil || isFenceError(commitErr) {
+				continue // a timeout or interruption also needs its terminal CAS
+			}
+		}
+		if commitErr != nil && !isFenceError(commitErr) && serverCtx.Err() == nil {
+			logger.Warnf(serverCtx, "Collaboration %s run %s result commit failed: %v", w.Scope.ID, w.Run.ID, commitErr)
+		}
 		return
-	} // uncertain in-flight work is fenced by its lease
-	finishCtx, finishCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer finishCancel()
-	commitErr := r.Store.Change(finishCtx, w.Scope, func(g *Group) error {
+	}
+}
+
+func executionContext(ctx context.Context, v Run) (context.Context, context.CancelFunc) {
+	if v.Deadline != nil {
+		return context.WithDeadline(ctx, *v.Deadline)
+	}
+	return context.WithCancel(ctx)
+}
+
+func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err error) error {
+	return r.Store.Change(ctx, w.Scope, func(g *Group) error {
 		m, e := member(g, w.Member.ID)
 		if e != nil {
 			return e
 		}
 		v := current(m)
-		if v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
+		now := time.Now()
+		if v.ID != w.Run.ID || !now.Before(v.Lease) || !r.canAccess(g) {
 			return ErrConflict
+		}
+		retrySafe := !result.Uncertain && !v.ToolStarted && v.PromptID == "" && !result.Suspended
+		if v.DrainingOwner != "" && v.DrainingOwner == w.Run.Owner {
+			// The terminal event has already been delivered. Never let a
+			// revoked executor replace it, enqueue more work or post messages.
+			v.DrainingOwner = ""
+			v.RetrySafe = v.State == "timed_out" && retrySafe && len(m.Mail) == 0 &&
+				result.ConsumedSequence == 0 && g.Status == "active"
+			m.Mail = nil
+			return nil
+		}
+		if v.Owner != w.Run.Owner || v.State != "running" {
+			return ErrConflict
+		}
+		if localParentExpired(g, now) && g.Status == "active" {
+			cancelGroup(g)
+		}
+		if result.Usage == nil && v.Result.Usage != nil {
+			// A failed continuation can end before the model reports its
+			// latest cumulative usage. Preserve the last known count.
+			result.Usage, result.ModelID = v.Result.Usage, v.Result.ModelID
+		}
+		if g.Status == "active" && !v.CancelRequested {
+			if v.expired(now) {
+				v.RetrySafe = retrySafe && len(m.Mail) == 0
+				v.Result = result
+				timeoutRun(g, m, v)
+				return nil
+			}
+			if v.Paused {
+				return errPaused
+			}
 		}
 		if result.Suspended && err == nil && g.Status == "active" && !v.CancelRequested && v.PromptID != "" {
 			v.State = "waiting"
 			v.Owner = ""
+			v.Result.Usage, v.Result.ModelID = result.Usage, result.ModelID
 			touchDeadline(g, time.Now())
 			publishPromptState(g, m, v, "waiting")
 			return nil
@@ -666,8 +814,14 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 			v.State = "failed"
 			v.Result.Error = truncate(err.Error(), 1000)
 		}
+		v.RetrySafe = v.State == "failed" && retrySafe
 		if v.CancelRequested || g.Status != "active" {
 			v.State = "interrupted"
+			// A canceled executor cannot deliver a late answer or artifacts.
+			v.Result = Result{
+				MessageID: result.MessageID, ConsumedSequence: result.ConsumedSequence,
+				ModelID: result.ModelID, Usage: result.Usage,
+			}
 			if g.Status != "active" {
 				v.State = "cancelled"
 			}
@@ -699,9 +853,6 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 		settle(g)
 		return nil
 	})
-	if commitErr != nil {
-		logger.Warnf(finishCtx, "Collaboration %s run %s result commit failed: %v", w.Scope.ID, w.Run.ID, commitErr)
-	}
 }
 
 func truncate(s string, n int) string {
@@ -714,22 +865,20 @@ func truncate(s string, n int) string {
 
 // CheckOwner validates that a child execution still owns its live lease.
 func (r *Runtime) CheckOwner(ctx context.Context, w Work) error {
-	g, err := r.Store.Read(ctx, w.Scope)
-	if err != nil {
-		return err
-	}
-	_, err = ownedMember(g, w)
+	_, err := r.runnable(ctx, w)
 	return err
 }
 
-func ownedMember(g *Group, w Work) (*Member, error) {
+func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 	m, err := member(g, w.Member.ID)
 	if err != nil {
 		return nil, err
 	}
 	v := current(m)
-	if g.Status != "active" || v == nil || v.State != "running" || v.CancelRequested || v.ID != w.Run.ID ||
-		v.Owner != w.Run.Owner || time.Now().After(v.Lease) {
+	now := time.Now()
+	if g.Status != "active" || !r.canAccess(g) || localParentExpired(g, now) || m.ID != w.Member.ID ||
+		v == nil || v.State != "running" || v.Owner == "" ||
+		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || v.expired(now) {
 		return nil, ErrConflict
 	}
 	return m, nil

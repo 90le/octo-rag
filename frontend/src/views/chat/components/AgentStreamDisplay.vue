@@ -1,9 +1,14 @@
 <template>
   <div ref="rootElement" class="agent-stream-display" :class="{ 'is-embedded': embeddedMode, 'is-rag-mode': ragMode, 'is-steer-prefix': session?.steerForked }">
 
-    <t-drawer v-if="selectedChild && !childAgentTabs" attach="body" :close-btn="true" :z-index="2000" :visible="true" :header="selectedChild.displayName" size="min(680px, 95vw)" :footer="false" @close="selectedChildId = ''">
+    <t-drawer v-if="selectedChild && !childAgentTabs && canInspectTeam" attach="body" :close-btn="true" :z-index="2000" :visible="true" :header="selectedChild.displayName" size="min(680px, 95vw)" :footer="false" @close="selectedChildId = ''">
       <ChildAgentStream :key="selectedChild.id + ':' + selectedChild.runId" :task="selectedChild" />
     </t-drawer>
+
+    <TeamActivity v-if="canInspectTeam && hasCollaborationTasks && sessionId && session.collaborationStatus?.group_id"
+      :key="teamScope" v-model:expanded="teamExpanded" :session-id="sessionId" :snapshot="session.collaborationStatus"
+      :admin="authStore.hasRole('admin')" :parent-done="isConversationDone" :tool-label="getLocalizedToolName"
+      @open="openChildTask" @status="applyTeamStatus" />
 
     <!-- Collapsed intermediate steps (tree root) -->
     <div v-if="shouldShowCollapsedSteps" class="tree-container">
@@ -35,7 +40,7 @@
             :class="{ 'tree-child-last': !isSegmentDone && index === visibleIntermediateEvents.length - 1, 'tree-child-progress': event.type === 'child_task' }">
             <div class="tree-branch"></div>
             <div class="tree-child-content">
-              <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
+              <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!canInspectTeam" :tool-label="getLocalizedToolName" @open="openChildTask" />
 
               <!-- Plan Task Change Event -->
               <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
@@ -347,7 +352,7 @@
           <div v-if="isStreamingTimelineEvent(event)" class="tree-branch"></div>
           <div :class="{ 'tree-child-content': isStreamingTimelineEvent(event) }">
 
-            <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!!embedToken" :tool-label="getLocalizedToolName" @open="openChildTask" />
+            <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!canInspectTeam" :tool-label="getLocalizedToolName" @open="openChildTask" />
 
               <!-- Plan Task Change Event -->
             <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
@@ -754,7 +759,7 @@
 <script setup lang="ts">
 import { readDocumentReferences } from '@/utils/readDocumentReferences';
 import { isAssistantTurnComplete } from '@/utils/steerStreamFork';
-import { isAwaitingInput } from '@/composables/useChatStreamHandler';
+import { isAwaitingInput, mergeCollaborationStatus, type CollaborationStatus } from '@/composables/useChatStreamHandler';
 import { inject, ref, computed, watch, onMounted, onBeforeUnmount, onUpdated, nextTick } from 'vue';
 import { useStreamingHeightFloor } from '@/composables/useStreamingHeightFloor';
 import { chatReadingHistoryKey, useDeferredTimelineCompletion } from '@/composables/useChatScrollFollow';
@@ -769,6 +774,7 @@ import { childAgentTabsKey, childAgentTaskLookupKey } from '@/composables/useChi
 import { useChildAgentViewer } from '@/composables/useChildAgentViewer';
 import { defineAsyncComponent } from 'vue';
 const ChildAgentStream = defineAsyncComponent(() => import('./ChildAgentStream.vue'));
+const TeamActivity = defineAsyncComponent(() => import('./TeamActivity.vue'));
 import ProgressUpdates from './ProgressUpdates.vue';
 import { foldProgressIntoThinking, groupProgressUpdates } from '@/utils/agentTimelinePresentation';
 import { isUnresolvedCollaborationPrompt, collaborationActivity, collaborationWaitState, collaborationTimeline, collaborationTasks, countToolCalls } from '@/utils/collaborationDisplay';
@@ -1201,6 +1207,7 @@ const handleWikiDrawerClick = (e: MouseEvent) => {
 import type { ChatRequestDebugInfo } from '@/utils/chatRequestDebug';
 interface SessionData {
   id?: string;
+  collaborationStatus?: CollaborationStatus;
   assistant_message_id?: string;
   request_id?: string;
   debugRequest?: ChatRequestDebugInfo | Record<string, unknown>;
@@ -1214,6 +1221,7 @@ const props = defineProps<{
   session: SessionData;
   readOnly?: boolean;
   channelArtifact?: boolean;
+  childView?: boolean;
   sessionId?: string;
   userQuery?: string;
   embeddedMode?: boolean;
@@ -1282,7 +1290,7 @@ const hideApprovalFromTimeline = (event: { type?: string; kind?: string; host?: 
 };
 
 const showRequestInfo = computed(
-  () => !props.embeddedMode && !!(props.session?.request_id || props.session?.id),
+  () => !props.childView && !props.embeddedMode && !!(props.session?.request_id || props.session?.id),
 );
 
 const {
@@ -1711,13 +1719,32 @@ configureMarkedForChatMarkdown();
 const eventStream = computed(() => props.session?.agentEventStream || []);
 const childAgentTabs = inject(childAgentTabsKey, null);
 const lookupChildTask = inject(childAgentTaskLookupKey, null);
+const canInspectTeam = computed(() => !!authStore.currentUserId && !!authStore.effectiveTenantId &&
+  !props.childView && !props.readOnly && !props.channelArtifact && !props.embeddedMode && !props.embedToken && !props.embedChannelId);
+const teamScope = computed(() => JSON.stringify([
+  authStore.currentUserId, authStore.effectiveTenantId, authStore.currentTenantRole, canInspectTeam.value,
+  props.sessionId, props.session.collaborationStatus?.group_id,
+]));
+const teamExpanded = ref(false);
+const applyTeamStatus = (status: CollaborationStatus) => {
+  // Update the same reactive row observed by open child tabs and the SSE
+  // handler. A steer may have moved this snapshot to another segment.
+  const row = props.session;
+  if (!canInspectTeam.value || row.collaborationStatus?.group_id !== status.group_id) return;
+  row.collaborationStatus = mergeCollaborationStatus(row.collaborationStatus, status);
+};
 const openChildTask = (task: ReturnType<typeof collaborationTasks>[number]) => {
+  if (!canInspectTeam.value || !task.sessionId) return;
   if (childAgentTabs) childAgentTabs.open(task, () => lookupChildTask
     ? lookupChildTask(task)
     : collaborationTasks(props.session.collaborationStatus).find(item => item.id === task.id));
   else selectedChildId.value = task.id;
 };
 const selectedChildId = useChildAgentViewer();
+watch(teamScope, () => {
+  teamExpanded.value = false;
+  selectedChildId.value = '';
+}, { flush: 'sync' });
 const selectedChild = computed(() => collaborationTasks(props.session.collaborationStatus).find(task => task.id === selectedChildId.value));
 const hasCollaborationTasks = computed(() => !props.ragMode && collaborationTasks(props.session.collaborationStatus).length > 0);
 
@@ -2237,6 +2264,7 @@ const buildFullEventList = (stream: any[]) => {
   // This projection never changes the stored event types or final answers.
   const folded = collaborationTimeline(foldProgressIntoThinking(result), props.session.collaborationStatus, isSegmentDone.value).filter(
     (e: any) =>
+      !(teamExpanded.value && e.type === 'child_task') &&
       !(e.type === 'tool_call' && askedCalls.has(e.tool_call_id)),
   );
 

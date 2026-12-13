@@ -26,6 +26,8 @@ var (
 	ErrScope = errors.New("collaboration is outside the caller's scope")
 	// ErrHistoryLimit indicates that an active aggregate cannot accept more history.
 	ErrHistoryLimit = errors.New("collaboration history limit reached")
+	// ErrInvalidControl indicates an unsupported operation or malformed payload.
+	ErrInvalidControl = errors.New("invalid collaboration control")
 )
 
 // maxAggregateBytes bounds one serialized collaboration aggregate.
@@ -81,6 +83,11 @@ type Group struct {
 	Requests           map[string]string
 	NextSequence       int64
 	Deadline           time.Time
+	// The roster is immutable after first admission. Limits may only decrease.
+	// LocalOwner binds channel work to a runtime with an in-memory capability.
+	Configured bool                       `json:"configured,omitempty"`
+	Config     *types.CollaborationConfig `json:"team_config,omitempty"`
+	LocalOwner string                     `json:"local_owner,omitempty"`
 }
 
 // Member is a named child task with its execution history and incoming mailbox.
@@ -126,6 +133,19 @@ type Run struct {
 	PromptID          string `json:"prompt_id,omitempty"`
 	MessageID         string `json:"message_id,omitempty"`
 	UserMessageID     string `json:"user_message_id,omitempty"`
+	// Pausing keeps the lease and the original execution. The version only
+	// changes on user controls, not on progress updates or lease renewals.
+	Paused         bool       `json:"paused,omitempty"`
+	ControlVersion int64      `json:"control_version,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	ToolStarted    bool       `json:"tool_started,omitempty"`
+	// Revocation is immediate. The old worker still occupies a slot until it
+	// acknowledges cancellation or the old lease expires.
+	DrainingOwner string `json:"draining_owner,omitempty"`
+	// RetrySafe is affirmative evidence from a known executor outcome. Older
+	// aggregates, lost leases and unfinished approvals never opt into retry.
+	RetrySafe bool `json:"retry_safe,omitempty"`
 }
 
 // MarshalJSON preserves private ownership for persistence; model projections omit it.
@@ -153,6 +173,9 @@ func (r *Run) UnmarshalJSON(b []byte) error {
 
 // Result records a child’s answer, evidence and execution outcome.
 type Result struct {
+	// Uncertain flags recovered adapter failures that must never be retried.
+	// Only the resulting retry decision is persisted.
+	Uncertain bool `json:"-"`
 	// Artifacts are runtime-produced metadata, never parsed from model prose.
 	Artifacts        types.MessageArtifacts `json:"artifacts,omitempty"`
 	Truncated        bool                   `json:"truncated,omitempty"`
@@ -162,6 +185,8 @@ type Result struct {
 	MessageID        string                 `json:"message_id,omitempty"`
 	ConsumedSequence int64                  `json:"consumed_sequence,omitempty"`
 	Suspended        bool                   `json:"suspended,omitempty"`
+	Usage            *Usage                 `json:"usage,omitempty"`
+	ModelID          string                 `json:"model_id,omitempty"`
 }
 
 // Event is an ordered, run-correlated mailbox message.
@@ -191,12 +216,20 @@ func (s *Store) Ensure(ctx context.Context, scope Scope) error {
 }
 
 func (s *Store) ensure(ctx context.Context, scope Scope, members []*Member) error {
+	return s.insert(ctx, scope, members, "", "", time.Time{})
+}
+
+func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, localOwner, parentOwner string, lease time.Time) error {
 	if scope.ID == "" || scope.SessionID == "" || scope.UserID == "" || scope.TenantID == 0 {
 		return ErrScope
 	}
 	g := Group{
 		Scope: scope, Status: "active", Members: members,
 		Requests: map[string]string{}, Deadline: time.Now().Add(collaborationHorizon),
+		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
+	}
+	if localOwner != "" {
+		g.ParentMessageID = scope.ID
 	}
 	b, err := json.Marshal(g)
 	if err != nil {
@@ -211,8 +244,12 @@ func (s *Store) ensure(ctx context.Context, scope Scope, members []*Member) erro
 		Version:   1,
 		Data:      string(b),
 	}
-	if err = s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&r).Error; err != nil {
-		return err
+	q := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
+	if q.Error != nil {
+		return q.Error
+	}
+	if localOwner != "" && q.RowsAffected != 1 {
+		return ErrConflict
 	}
 	_, err = s.Read(ctx, scope)
 	return err
@@ -387,6 +424,9 @@ func publish(g *Group, m *Member, r *Run) {
 		Result    Result `json:"result"`
 		SessionID string `json:"session_id"`
 	}{r.Result, m.SessionID}
+	// The parent mailbox becomes model context and transcript history. Billing
+	// data must be available only through the explicitly privileged projection.
+	payload.Result.Usage, payload.Result.ModelID = nil, ""
 	data, _ := json.Marshal(payload)
 	g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, r.State, string(data)})
 }

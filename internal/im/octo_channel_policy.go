@@ -118,18 +118,23 @@ func (s *Service) updateOctoChannel(channel *IMChannel) (restart bool, err error
 	if !before.UpdatedAt.Equal(channel.UpdatedAt) {
 		return false, ErrOctoPrivatePreview
 	}
-	cols := []string{
-		"name", "agent_id", "enabled", "mode", "output_mode", "locale", "knowledge_base_id",
-		"bot_identity", "session_mode", "updated_at",
+	changes := map[string]any{
+		"name": channel.Name, "agent_id": channel.AgentID, "enabled": channel.Enabled, "mode": channel.Mode,
+		"output_mode": channel.OutputMode, "locale": channel.Locale, "knowledge_base_id": channel.KnowledgeBaseID,
+		"bot_identity": channel.BotIdentity, "session_mode": channel.SessionMode,
 	}
 	// Credentials are written only by a save that changes them. A row this
 	// request could not decrypt (rotated key), or one rotated concurrently,
 	// must not be replaced with whatever the request happened to load.
 	if !bytes.Equal(before.Credentials, channel.Credentials) {
-		cols = append(cols, "credentials")
+		credentials, err := octoTeamCredentialsUpdate(s.db.Dialector.Name(), before.Credentials, channel.Credentials)
+		if err != nil {
+			return false, err
+		}
+		changes["credentials"] = credentials
 	}
 	write := s.db.Model(channel).Where("tenant_id = ? AND updated_at = ?", channel.TenantID, before.UpdatedAt).
-		Select(cols).Updates(channel)
+		Updates(changes)
 	if write.Error != nil {
 		return false, write.Error
 	}

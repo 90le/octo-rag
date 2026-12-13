@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 import type { DeploymentCapabilityKey } from '@/config/deploymentCapabilities'
 import type { QuestionOrigin } from '@/utils/questionOrigin'
+import type { TeamSend } from '@/utils/agentTeam'
 
 type MenuChild = Record<string, any>
 
@@ -50,6 +51,7 @@ export const useMenuStore = defineStore('menuStore', () => {
   const firstImageFiles = ref<any[]>([])
   const firstAttachmentFiles = ref<any[]>([])
   const firstQuestionOrigin = ref<QuestionOrigin | null>(null)
+  const firstTeam = ref<TeamSend | null>(null)
   const prefillQuery = ref('')
 
   const applyMenuTranslations = () => {
@@ -139,13 +141,14 @@ export const useMenuStore = defineStore('menuStore', () => {
     isFirstSession.value = payload
   }
 
-  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null) => {
+  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null, team: TeamSend | null = null) => {
     firstQuery.value = payload
     firstMentionedItems.value = mentionedItems
     firstModelId.value = modelId
     firstImageFiles.value = imageFiles
     firstAttachmentFiles.value = attachmentFiles
     firstQuestionOrigin.value = questionOrigin
+    firstTeam.value = team
   }
 
   const setPrefillQuery = (q: string) => {
@@ -168,6 +171,7 @@ export const useMenuStore = defineStore('menuStore', () => {
     firstImageFiles,
     firstAttachmentFiles,
     firstQuestionOrigin,
+    firstTeam,
     prefillQuery,
     clearMenuArr,
     updatemenuArr,

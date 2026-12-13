@@ -10,6 +10,10 @@ IM 服务在渠道授权通过后应用 `internal/im/octo_channel_policy.go` 中
 
 本文描述代码的现状。数值以 `internal/sandbox/` 为准（`im_policy.go`、`im_docker_budget.go`、`im_session.go`），改动这些数值时同步更新本文。
 
+## 协作时的执行边界
+
+群内协作沿用发起人、原群或子区的知识范围。子任务只读，不继承主任务的容器、外发工具或变更确认权。需要执行、投递或确认的操作仍由主任务通过原有门禁处理。详见[协作设置与任务指令](configuration.md#多智能体协作)。
+
 ## 镜像与部署
 
 实现创建只读 rootfs、256 MiB `/workspace` 和 256 MiB `/tmp` tmpfs，并核对实际容器配置。成功命令保持容器运行，同轮收集目标产物后停止；跨轮临时文件不保证保留。同一容器的连续命令共享工作区，容器停止后 tmpfs 清空。真实 Octo 会话里的收发验收见 [验收台账](../ops/acceptance.md)。

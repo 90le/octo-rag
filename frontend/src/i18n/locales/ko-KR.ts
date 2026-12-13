@@ -8,6 +8,9 @@ import model from './ko-KR/model.ts'
 import settings from './ko-KR/settings.ts'
 import system from './ko-KR/system.ts'
 import octo from './ko-KR/octo.ts'
+import agentTeam from './ko-KR/agentTeam.ts'
+import channelTeam from './ko-KR/channelTeam.ts'
+import teamActivity from './ko-KR/teamActivity.ts'
 
 export default {
   ...common,
@@ -20,4 +23,7 @@ export default {
   ...settings,
   ...system,
   ...octo,
+  ...agentTeam,
+  ...channelTeam,
+  ...teamActivity,
 }

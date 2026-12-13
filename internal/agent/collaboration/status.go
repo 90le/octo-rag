@@ -7,26 +7,44 @@ import "encoding/json"
 type StatusSnapshot struct {
 	GroupID  string       `json:"group_id"`
 	Revision int64        `json:"revision"`
+	Status   string       `json:"status"`
 	Tasks    []TaskStatus `json:"tasks"`
 }
 
 // TaskStatus is the public current-run status of one child task.
 type TaskStatus struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	DisplayName   string    `json:"display_name,omitempty"`
-	AgentID       string    `json:"agent_id"`
-	SessionID     string    `json:"session_id"`
-	RunID         string    `json:"run_id"`
-	Status        string    `json:"status"`
-	Progress      *Progress `json:"progress,omitempty"`
-	PromptID      string    `json:"prompt_id,omitempty"`
-	LatestMessage string    `json:"latest_message,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	DisplayName    string    `json:"display_name,omitempty"`
+	AgentID        string    `json:"agent_id"`
+	SessionID      string    `json:"session_id"`
+	RunID          string    `json:"run_id"`
+	Status         string    `json:"status"`
+	Progress       *Progress `json:"progress,omitempty"`
+	PromptID       string    `json:"prompt_id,omitempty"`
+	LatestMessage  string    `json:"latest_message,omitempty"`
+	ControlVersion int64     `json:"control_version"`
+	Actions        []string  `json:"actions"`
+	Role           string    `json:"role,omitempty"`
+	ModelID        string    `json:"model_id,omitempty"`
+	Usage          *Usage    `json:"usage,omitempty"`
 }
 
 // StatusView projects durable state into a public snapshot without private execution fields.
 func (g *Group) StatusView() StatusSnapshot {
-	out := StatusSnapshot{GroupID: g.Scope.ID, Revision: g.Revision, Tasks: make([]TaskStatus, 0, len(g.Members))}
+	return g.statusView(false)
+}
+
+// StatusViewForAdmin includes accounting only for a caller whose privileges
+// have been independently checked by the transport. Never persist this in chat.
+func (g *Group) StatusViewForAdmin() StatusSnapshot {
+	return g.statusView(true)
+}
+
+func (g *Group) statusView(includeUsage bool) StatusSnapshot {
+	out := StatusSnapshot{
+		GroupID: g.Scope.ID, Revision: g.Revision, Status: g.Status, Tasks: make([]TaskStatus, 0, len(g.Members)),
+	}
 	for _, m := range g.Members {
 		if m.Inherited {
 			continue
@@ -36,16 +54,23 @@ func (g *Group) StatusView() StatusSnapshot {
 			continue
 		}
 		task := TaskStatus{
-			ID:        m.ID,
-			Name:      m.Name,
-			AgentID:   m.AgentID,
-			SessionID: m.SessionID,
-			RunID:     r.ID,
-			Status:    r.State,
-			PromptID:  r.PromptID,
+			ID:             m.ID,
+			Name:           m.Name,
+			AgentID:        m.AgentID,
+			SessionID:      m.SessionID,
+			RunID:          r.ID,
+			Status:         r.displayStatus(),
+			PromptID:       r.PromptID,
+			ControlVersion: r.ControlVersion,
+			Actions:        g.actions(m, r),
 		}
-		if r.CancelRequested && active(r) {
-			task.Status = "cancelling"
+		profile := g.profile(m.Name)
+		task.Role, task.ModelID = profile.Role, profile.ModelID
+		if r.Result.ModelID != "" {
+			task.ModelID = r.Result.ModelID
+		}
+		if includeUsage {
+			task.Usage = taskUsage(m, profile)
 		}
 		if r.Progress != nil {
 			p := *r.Progress

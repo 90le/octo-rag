@@ -106,6 +106,9 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 
 	// Set defaults
 	agent.EnsureCreationDefaults()
+	if err := agent.Config.Collaboration.Validate(); err != nil {
+		return nil, err
+	}
 	if err := agent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
 	}
@@ -245,6 +248,35 @@ func (s *customAgentService) ListAgents(ctx context.Context) ([]*types.CustomAge
 	return result, nil
 }
 
+// CollaborationForUpdate keeps omitted limits and explicit disabled switches
+// when an older client replaces the agent config. Only [] clears the member list.
+func CollaborationForUpdate(current, next *types.CollaborationConfig) *types.CollaborationConfig {
+	if next == nil {
+		return current.Clone()
+	}
+	p := next.Clone()
+	if current != nil {
+		if p.Mode == "" {
+			p.Mode = current.Mode
+		}
+		if p.MaxConcurrency == 0 {
+			p.MaxConcurrency = current.MaxConcurrency
+		}
+		if p.TimeoutSeconds == 0 {
+			p.TimeoutSeconds = current.TimeoutSeconds
+		}
+		if p.Members == nil {
+			p.Members = current.Clone().Members
+		}
+	}
+	return p
+}
+
+func agentConfigForUpdate(stored, next types.CustomAgentConfig) types.CustomAgentConfig {
+	next.Collaboration = CollaborationForUpdate(stored.Collaboration, next.Collaboration)
+	return next
+}
+
 // UpdateAgent updates an agent's information.
 //
 // avatar carries the field presence the agent struct cannot: nil means the
@@ -263,6 +295,10 @@ func (s *customAgentService) UpdateAgent(
 	tenantID, ok := types.TenantIDFromContext(ctx)
 	if !ok {
 		return nil, ErrInvalidTenantID
+	}
+
+	if err := agent.Config.Collaboration.Validate(); err != nil {
+		return nil, err
 	}
 
 	// Handle built-in agents specially using registry
@@ -305,7 +341,7 @@ func (s *customAgentService) UpdateAgent(
 	if err := s.checkSharedAgentKBScope(ctx, existingAgent, agent.Config); err != nil {
 		return nil, err
 	}
-	existingAgent.Config = agent.Config
+	existingAgent.Config = agentConfigForUpdate(existingAgent.Config, agent.Config)
 	existingAgent.UpdatedAt = time.Now()
 
 	// Ensure defaults
@@ -373,7 +409,7 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 
 	if existingAgent != nil {
 		// Update existing record - only update config, keep basic info unchanged
-		existingAgent.Config = agent.Config
+		existingAgent.Config = agentConfigForUpdate(existingAgent.Config, agent.Config)
 		existingAgent.UpdatedAt = time.Now()
 		existingAgent.EnsureDefaults()
 		if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
@@ -402,7 +438,7 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 		Avatar:      defaultAgent.Avatar,
 		IsBuiltin:   true,
 		TenantID:    tenantID,
-		Config:      agent.Config,
+		Config:      agentConfigForUpdate(defaultAgent.Config, agent.Config),
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
 	}
@@ -490,6 +526,8 @@ func (s *customAgentService) CopyAgent(ctx context.Context, id string) (*types.C
 		return nil, err
 	}
 
+	// A contributor may copy another person's agent without owning its team.
+	sourceAgent = AgentCollaborationView(ctx, sourceAgent)
 	// Create a new agent with copied data
 	newAgent := &types.CustomAgent{
 		ID:          uuid.New().String(),
@@ -502,6 +540,7 @@ func (s *customAgentService) CopyAgent(ctx context.Context, id string) (*types.C
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
 	}
+	newAgent.Config.Collaboration = sourceAgent.Config.Collaboration.Clone()
 	// The clone is owned by whoever ran the copy, not the original
 	// creator — same reasoning as CopyKnowledgeBase. Skip synthetic
 	// API-key users.

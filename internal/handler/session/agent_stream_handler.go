@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -1141,11 +1143,26 @@ func (h *AgentStreamHandler) publishCompletion(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := h.streamManager.AppendEvent(ctx, h.sessionID, h.assistantMessageID, *h.completionEvent); err != nil {
+	evt := *h.completionEvent
+	if b := collaboration.FromContext(h.ctx); b != nil && b.Child != nil {
+		evt = delegatedStreamEvent(evt)
+	}
+	if err := h.streamManager.AppendEvent(ctx, h.sessionID, h.assistantMessageID, evt); err != nil {
 		return err
 	}
 	h.completionEvent = nil
 	return nil
+}
+
+// Usage remains on the stored message for the worker's next turn. Only
+// the authorized parent snapshot can show child accounting, never SSE.
+func delegatedStreamEvent(evt interfaces.StreamEvent) interfaces.StreamEvent {
+	evt.Usage = nil
+	if _, ok := evt.Data["usage"]; ok {
+		evt.Data = maps.Clone(evt.Data)
+		delete(evt.Data, "usage")
+	}
+	return evt
 }
 
 // Suspension reports the prompt the run ended waiting on, or nil when the

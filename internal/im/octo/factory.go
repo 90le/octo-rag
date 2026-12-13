@@ -161,6 +161,9 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		if err != nil || im.GetString(config, "account_id") != account || im.GetString(config, "bot_uid") != a.uid {
 			return nil, im.ErrScopeDenied
 		}
+		// Invalid settings disable collaboration only. Refresh them from the
+		// same tenant-scoped row used for this admission or deferred delivery.
+		team, _ := im.ReadOctoTeamPolicy(config)
 		var connection octointegration.Connection
 		if db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", tenant, account).First(&connection).Error != nil || connection.Token != ciphertext {
 			return nil, im.ErrScopeDenied
@@ -178,7 +181,8 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				return nil, im.ErrScopeDenied
 			}
 			result := &im.ExecutionScope{
-				AccountID: account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊", KnowledgeBaseIDs: ids,
+				TeamPolicy: &team,
+				AccountID:  account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊", KnowledgeBaseIDs: ids,
 				AllowGeneratedFiles: p.Tools.Legacy,
 				AllowFileDelivery:   p.Tools.Files,
 				AllowSandboxShell:   p.Tools.Shell,
@@ -270,6 +274,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		// Names and metadata refresh timestamps are not permission changes.
 		// KB IDs participate in the native scope fingerprint separately.
 		out := &im.ExecutionScope{
+			TeamPolicy:             &team,
 			ManageKnowledgeBaseIDs: managed, AccountID: account, ScopeID: stored.ID, ScopeName: stored.DisplayName,
 			CanManageScope: canManage, AllowKnowledgeCreation: canManage && stored.AllowKnowledgeCreation,
 			AllowPublicWeb: stored.AllowPublicWeb, AllowGeneratedFiles: im.GetBool(config, "allow_generated_files"),

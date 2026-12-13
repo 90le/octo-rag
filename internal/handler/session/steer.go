@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -921,6 +922,24 @@ func (h *Handler) kickNextRunFromSteerBacklog(
 	return true
 }
 
+// A message queued for the next turn must not replay the previous team's
+// overrides. Resolve the current local template before allowing new workers.
+func (h *Handler) resetFollowUpCollaboration(ctx context.Context, next *qaRequestContext) {
+	next.collaboration = nil
+	if next.sharedAgentReadOnly || !service.WebCollaborationAllowed(ctx, next.customAgent) {
+		return
+	}
+	if h.customAgentService != nil {
+		current, err := h.customAgentService.GetAgentByID(ctx, next.customAgent.ID)
+		if err == nil && service.WebCollaborationAllowed(ctx, current) && current.ID == next.customAgent.ID {
+			next.customAgent = current
+			return
+		}
+	}
+	// A stale template must not start a new team after deletion or revocation.
+	next.collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+}
+
 // claimNextSteerFollowUp persists the follow-up turn and SetLiveRun's it so
 // the session is never unmarked between the previous run exiting and the
 // next engine loop starting. Returns false when there is nothing to hand off.
@@ -961,6 +980,7 @@ func (h *Handler) claimNextSteerFollowUp(
 	followUp := *prevReqCtx
 	// A queued message starts a new turn, never another replay of this one.
 	followUp.resume = nil
+	h.resetFollowUpCollaboration(ctx, &followUp)
 	followUp.ctx = ctx
 	followUp.query = first.Content
 	followUp.userInput = first.Content

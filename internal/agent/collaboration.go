@@ -6,16 +6,59 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // SetCollaboration attaches runtime-owned collaboration state to the engine.
-func (e *AgentEngine) SetCollaboration(b *collaboration.Binding) { e.collaboration = b }
+func (e *AgentEngine) SetCollaboration(b *collaboration.Binding) {
+	e.collaboration = b
+	if b != nil && b.Child != nil && e.childRunHandles == nil {
+		e.childRunHandles = modelcontext.NewHandleTable("run-", 0, 1)
+	}
+}
+
+// Child prompts need a label, never the durable routing ID. The child's only
+// collaboration tool addresses /root through Binding.MessageParent. Parent
+// events and expected_run_id still use the runtime ID for stale-call checks.
+func (e *AgentEngine) childRunLabel() string {
+	id := e.collaboration.Child.Run.ID
+	if uuid.Validate(id) != nil {
+		return id // Preserve existing readable labels.
+	}
+	return e.childRunHandles.Register(id)
+}
 
 // HasCollaboration reports whether this execution belongs to a collaboration.
 func (e *AgentEngine) HasCollaboration() bool { return e.collaboration != nil }
+
+// The parent may give the same provisional answer while children finish in
+// separate rounds. Count each terminal delivery once, only after Poll has
+// advanced the cursor and the result is in the next model input. Heartbeats,
+// notices and retries of the same delivery cannot hide an actual stall.
+func (g *loopGuards) observeChildResults(b *collaboration.Binding, events []collaboration.Event) {
+	if b.Child != nil {
+		return
+	}
+	for _, evt := range events {
+		if evt.Sequence <= 0 || evt.Sequence > b.Seen || evt.RunID == "" ||
+			!isCollaborationResult(evt.Kind) || g.deliveredChildRuns[evt.RunID] {
+			continue
+		}
+		if g.deliveredChildRuns == nil {
+			g.deliveredChildRuns = make(map[string]bool)
+		}
+		g.deliveredChildRuns[evt.RunID] = true
+		// Empty output, truncation and failed tool loops keep their limits.
+		if strings.TrimSpace(g.lastResponseContent) != "" {
+			g.resetPlainRounds()
+		}
+	}
+}
 
 // collaborationOwnsFailure reports whether a stalled or exhausted turn must fail
 // instead of producing the ordinary fallback answer. A parent that never
@@ -33,6 +76,12 @@ func (e *AgentEngine) collaborationOwnsFailure(ctx context.Context) bool {
 // data rather than user instructions. Runtime events carry their own tag.
 func appendCollaborationEvents(messages *[]chat.Message, events []collaboration.Event) {
 	for _, evt := range events {
+		// Only the authenticated channel adapter can submit a supplement. A
+		// worker named "user" still sends an ordinary run-scoped message.
+		if evt.Kind == "supplement" && evt.From == "user" && evt.RunID == "" {
+			*messages = append(*messages, chat.Message{Role: "user", Content: evt.Content})
+			continue
+		}
 		content := formatCollaborationEvent(evt)
 		if !strings.HasPrefix(content, "<runtime_event>") {
 			content = "<agent_message>\n" + agentMessageCloser.Replace(content) + "\n</agent_message>"
@@ -48,12 +97,12 @@ var agentMessageCloser = strings.NewReplacer("</agent_message", "<\\/agent_messa
 // so the model receives a typed envelope and literal text, not JSON inside JSON.
 func formatCollaborationEvent(evt collaboration.Event) string {
 	kind := "RUNTIME_NOTICE"
-	switch evt.Kind {
-	case "message":
+	switch {
+	case evt.Kind == "message":
 		kind = "MESSAGE"
-	case "followup":
+	case evt.Kind == "followup":
 		kind = "NEW_TASK"
-	case "succeeded", "failed", "interrupted", "cancelled", "needs_attention":
+	case isCollaborationResult(evt.Kind):
 		kind = "FINAL_ANSWER"
 	}
 	if kind == "RUNTIME_NOTICE" {
@@ -147,6 +196,7 @@ func (e *AgentEngine) collaborationGuidance() string {
 	}
 	if e.collaboration.Child != nil {
 		return fmt.Sprintf("\n<delegated_task>\nYou are child agent %q, executing run_id %q for parent /root. "+
+			"This label is local to your execution. Routing is automatic. "+
 			"Execute the assigned work with the instructions, tools, skills and authorized scope "+
 			"configured for this child. "+
 			"Report missing capabilities or approval blockers to the parent; do not ask it to bypass them. "+
@@ -159,7 +209,7 @@ func (e *AgentEngine) collaborationGuidance() string {
 			"and explicit gaps, not a progress report or a fragment that depends on earlier "+
 			"messages.\n</delegated_task>",
 			"/root/"+e.collaboration.Child.Member.Name,
-			e.collaboration.Child.Run.ID) + collaborationMessageGuidance
+			e.childRunLabel()) + collaborationMessageGuidance
 	}
 	return "\n<agent_coordination>\nYou are /root, responsible for the user's request through " +
 		"final delivery. Proactively delegate useful parallel work by default. Before starting substantive " +
@@ -290,9 +340,7 @@ func (e *AgentEngine) collaborationArtifacts() types.MessageArtifacts {
 	seen := make(map[string]bool)
 	for _, delivery := range e.progress.collaborationDeliveries {
 		for _, evt := range delivery.Events {
-			switch evt.Kind {
-			case "succeeded", "failed", "interrupted", "cancelled", "needs_attention":
-			default:
+			if !isCollaborationResult(evt.Kind) {
 				continue
 			}
 			var payload struct {
@@ -319,4 +367,13 @@ func (e *AgentEngine) collaborationArtifacts() types.MessageArtifacts {
 		}
 	}
 	return artifacts
+}
+
+func isCollaborationResult(kind string) bool {
+	switch kind {
+	case "succeeded", "failed", "interrupted", "cancelled", "needs_attention", "timed_out", "taken_over":
+		return true
+	default:
+		return false
+	}
 }

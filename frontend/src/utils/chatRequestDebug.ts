@@ -1,6 +1,9 @@
 /** Sanitize stream POST body for display (strip large base64 payloads). */
 export function sanitizeStreamRequestBody(body: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...body };
+  // A copied request may be shared for diagnostics. Do not include member
+  // instructions, resource selections or private price estimates.
+  delete out.collaboration;
   if (Array.isArray(out.images)) {
     out.images = out.images.map((img: { data?: string }, i: number) => ({
       _placeholder: `image[${i}]`,

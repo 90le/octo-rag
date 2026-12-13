@@ -17,8 +17,9 @@ type Store = interfaces.AgentPromptRepository
 
 // memoryStore is a process-local Store. It cannot coordinate replicas.
 type memoryStore struct {
-	mu   sync.Mutex
-	rows map[string]types.AgentPrompt
+	mu    sync.Mutex
+	rows  map[string]types.AgentPrompt
+	order []string
 }
 
 // NewMemoryStore returns a process-local Store.
@@ -37,8 +38,15 @@ func (s *memoryStore) Create(_ context.Context, row *types.AgentPrompt) error {
 	}
 	now := time.Now()
 	stored := *row
-	stored.CreatedAt, stored.UpdatedAt = now, now
+	// Match the repository's create semantics for restored historical rows.
+	if stored.CreatedAt.IsZero() {
+		stored.CreatedAt = now
+	}
+	if stored.UpdatedAt.IsZero() {
+		stored.UpdatedAt = now
+	}
 	s.rows[row.ID] = stored
+	s.order = append(s.order, row.ID)
 	return nil
 }
 
@@ -146,13 +154,16 @@ func (s *memoryStore) list(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []*types.AgentPrompt
-	for _, row := range s.rows {
+	// Prompts can share a timestamp on a coarse clock. Keep insertion order
+	// for ties rather than deriving chronology from map iteration or UUIDs.
+	for _, id := range s.order {
+		row := s.rows[id]
 		if match(row) {
 			r := row
 			out = append(out, &r)
 		}
 	}
-	slices.SortFunc(out, func(a, b *types.AgentPrompt) int { return key(*a).Compare(key(*b)) })
+	slices.SortStableFunc(out, func(a, b *types.AgentPrompt) int { return key(*a).Compare(key(*b)) })
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

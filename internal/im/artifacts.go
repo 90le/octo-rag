@@ -431,6 +431,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	}
 	if len(sent) > 0 {
+		for range sentDisplay {
+			recordTeamFile(ctx)
+		}
 		answer = renderDeliveredArtifactNames(answer, sent)
 		answer += "\n\n已发送文件：" + strings.Join(sentDisplay, "、") + "。"
 		for _, display := range sentDisplay {

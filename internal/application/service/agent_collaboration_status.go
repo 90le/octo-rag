@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -14,6 +15,9 @@ import (
 // publishStatus only exposes the explicit public projection. A snapshot may
 // arrive after a newer commit; its durable revision lets clients discard it.
 func (s *AgentCollaboration) publishStatus(ctx context.Context, g *collaboration.Group) {
+	if g == nil || s.publishChannelStatus(ctx, g) {
+		return
+	}
 	if s.streams == nil || len(g.Members) == 0 {
 		return
 	}
@@ -21,7 +25,7 @@ func (s *AgentCollaboration) publishStatus(ctx context.Context, g *collaboration
 	defer cancel()
 	// Read again to fence a parent takeover and to coalesce concurrent commits.
 	current, err := s.Runtime.Store.Read(ctx, g.Scope)
-	if err != nil {
+	if err != nil || current.Scope != g.Scope || current.LocalOwner != "" || isChannelCollaborationScope(current.Scope) {
 		return
 	}
 	view := collaborationStatusView(current)
@@ -32,7 +36,9 @@ func (s *AgentCollaboration) publishStatus(ctx context.Context, g *collaboration
 	_ = s.streams.AppendEvent(ctx, current.Scope.SessionID, messageID, interfaces.StreamEvent{
 		ID:   fmt.Sprintf("collaboration:%s:%d", view.GroupID, view.Revision),
 		Type: types.ResponseType("collaboration_status"), Timestamp: time.Now(),
-		Data: map[string]interface{}{"group_id": view.GroupID, "revision": view.Revision, "tasks": view.Tasks},
+		Data: map[string]interface{}{
+			"group_id": view.GroupID, "revision": view.Revision, "status": view.Status, "tasks": view.Tasks,
+		},
 	})
 }
 
@@ -57,14 +63,14 @@ func (s *AgentCollaboration) HistoryStatuses(
 	messageIDs []string,
 ) (map[string]json.RawMessage, error) {
 	out := make(map[string]json.RawMessage)
-	if len(messageIDs) == 0 {
+	caller, ok := collaborationWebCaller(ctx)
+	if !ok || len(messageIDs) == 0 {
 		return out, nil
 	}
 	wanted := make(map[string]bool, len(messageIDs))
 	for _, id := range messageIDs {
 		wanted[id] = true
 	}
-	caller := types.CallerFromContext(ctx)
 	var rows []collaboration.Record
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND session_id = ?",
 		caller.TenantID,
@@ -77,7 +83,9 @@ func (s *AgentCollaboration) HistoryStatuses(
 		if err := json.Unmarshal([]byte(row.Data), &g); err != nil {
 			return nil, err
 		}
-		if len(g.Members) == 0 || (!wanted[row.ID] && !wanted[g.ParentMessageID]) {
+		scope := collaboration.Scope{TenantID: caller.TenantID, UserID: caller.UserID, SessionID: sessionID, ID: row.ID}
+		if g.Scope != scope || g.LocalOwner != "" || isChannelCollaborationScope(scope) ||
+			len(g.Members) == 0 || (!wanted[row.ID] && !wanted[g.ParentMessageID]) {
 			continue
 		}
 		g.Revision = row.Version
@@ -95,10 +103,36 @@ func (s *AgentCollaboration) HistoryStatuses(
 	return out, nil
 }
 
+// Streams and message history can outlive a role change. They never carry usage.
+func collaborationStatusView(g *collaboration.Group) collaboration.StatusSnapshot {
+	return nameCollaborationTasks(g, g.StatusView())
+}
+
+// projectDelegatedUsage leaves the stored message and the resuming worker's
+// cumulative counts intact. All readers, including administrators, obtain
+// accounting via the live membership check on the parent snapshot instead.
+func projectDelegatedUsage(ctx context.Context, session *types.Session, messages []*types.Message) []*types.Message {
+	if session == nil || session.Kind != types.SessionKindAgentDelegated {
+		return messages
+	}
+	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil &&
+		b.Scope.TenantID == session.TenantID && b.Scope.UserID == session.UserID && b.Child.Member.SessionID == session.ID {
+		return messages
+	}
+	out := slices.Clone(messages)
+	for i, message := range messages {
+		if message != nil && message.Usage != nil {
+			view := *message
+			view.Usage = nil
+			out[i] = &view
+		}
+	}
+	return out
+}
+
 // Template tasks use their pinned display name; temporary workers use the task name.
 // Decode only the public name; never expose the rest of the template snapshot.
-func collaborationStatusView(g *collaboration.Group) collaboration.StatusSnapshot {
-	view := g.StatusView()
+func nameCollaborationTasks(g *collaboration.Group, view collaboration.StatusSnapshot) collaboration.StatusSnapshot {
 	for i := range view.Tasks {
 		for _, member := range g.Members {
 			if member.ID != view.Tasks[i].ID {

@@ -64,6 +64,12 @@ func AccessLevelFromContext(ctx context.Context) AssistantAccessLevel {
 // authentication middleware. A storage owner or a delegated identity alone
 // never authorizes local machine access.
 func CanManageHostApprovals(ctx context.Context) bool {
+	return HasDirectWebPrincipal(ctx)
+}
+
+// HasDirectWebPrincipal requires interactive web authentication. In particular,
+// PrincipalFromContext's legacy user-ID fallback cannot authorize controls.
+func HasDirectWebPrincipal(ctx context.Context) bool {
 	if ctx == nil || HasIMKnowledgeScope(ctx) {
 		return false
 	}

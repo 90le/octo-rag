@@ -88,7 +88,7 @@ for (const stage of ['kb', 'tags', 'capabilities', 'skills']) {
       agentMCPSelectionMode: ref('none'), agentSkillsSelectionMode: ref('all'),
       deploymentCapabilities: { ensureLoaded: () => pause('capabilities', undefined), isSupported: () => true },
       editorResources: { ensureSkills: () => pause('skills', undefined), skills: [] },
-      hostSkillsOnly: () => true, mentionSkillTargetId: () => 'host', currentAgentConfig: ref({}), currentAgentScope: ref({}),
+      skillTarget: ref('host'), currentAgentConfig: ref({}), currentAgentScope: ref({}),
       searchKnowledge: async () => { calls.push('files'); return { data: [] }; },
       MENTION_PAGE_SIZE: 20,
     };

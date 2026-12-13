@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -252,6 +253,10 @@ func (h *CustomAgentHandler) CreateAgent(c *gin.Context) {
 		_ = c.Error(err)
 		return
 	}
+	if err := h.validateAgentCollaboration(ctx, &req.Config, nil); err != nil {
+		_ = c.Error(err)
+		return
+	}
 	if err := h.validateAgentASRModel(ctx, req.Config, ""); err != nil {
 		_ = c.Error(err)
 		return
@@ -309,7 +314,7 @@ func (h *CustomAgentHandler) CreateAgent(c *gin.Context) {
 		secutils.SanitizeForLog(createdAgent.ID), secutils.SanitizeForLog(createdAgent.Name))
 	resp := gin.H{
 		"success": true,
-		"data":    createdAgent,
+		"data":    service.AgentCollaborationView(ctx, createdAgent),
 	}
 	if toolWarnings != nil {
 		resp["allowed_tools_warnings"] = toolWarnings
@@ -366,7 +371,7 @@ func (h *CustomAgentHandler) GetAgent(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    agent,
+		"data":    service.AgentCollaborationView(ctx, agent),
 	})
 }
 
@@ -453,6 +458,9 @@ func (h *CustomAgentHandler) ListAgents(c *gin.Context) {
 	// 内建 agent（IsBuiltin=true, CreatedBy=""）不会有 creator_name，前端按 builtin
 	// 分支单独渲染。
 	enrichAgentCreatorNames(ctx, h.userService, agents)
+	for i, agent := range agents {
+		agents[i] = service.AgentCollaborationView(ctx, agent)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":                true,
@@ -605,6 +613,9 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 		}
 	}
 	req := patch.apply(existing)
+	// PATCH does not expose team settings. Preserve the latest stored policy,
+	// including a concurrent change made after this initial read.
+	req.Config.Collaboration = nil
 	if patch.SelectedSkills != nil && len(*patch.SelectedSkills) > 50 {
 		_ = c.Error(errors.NewBadRequestError("selected_skills must contain at most 50 names"))
 		return
@@ -661,6 +672,32 @@ func (h *CustomAgentHandler) validateAgentSkillNames(
 	return nil
 }
 
+func (h *CustomAgentHandler) validateAgentCollaboration(
+	ctx context.Context, config *types.CustomAgentConfig, existing *types.CustomAgent,
+) error {
+	cfg := config.Collaboration
+	if cfg == nil {
+		return nil
+	}
+	// A saved member may no longer be available. An unrelated edit must
+	// still work. The runtime rechecks selections with the current caller.
+	if existing != nil {
+		cfg = service.CollaborationForUpdate(existing.Config.Collaboration, cfg)
+		if reflect.DeepEqual(cfg, existing.Config.Collaboration) {
+			// Keep the latest stored version, including any concurrent disable.
+			config.Collaboration = nil
+			return nil
+		}
+	}
+	if !service.CanEditCollaboration(ctx, existing) {
+		return errors.NewForbiddenError("Only an agent editor can configure collaboration")
+	}
+	if err := service.ValidateCollaborationSelection(ctx, cfg, h.asrModels, h.service); err != nil {
+		return errors.NewBadRequestError(err.Error())
+	}
+	return nil
+}
+
 // saveAgentUpdate validates and stores a full update of agent id, for both
 // PUT and PATCH.
 func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req UpdateAgentRequest) {
@@ -686,6 +723,10 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 			return
 		}
 		_ = c.Error(errors.NewInternalServerError("Failed to update agent"))
+		return
+	}
+	if err := h.validateAgentCollaboration(ctx, &req.Config, existing); err != nil {
+		_ = c.Error(err)
 		return
 	}
 	if err := h.validateAgentASRModel(ctx, req.Config, existing.Config.ASRModelID); err != nil {
@@ -755,7 +796,7 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 	logger.Infof(ctx, "Custom agent updated successfully, ID: %s", secutils.SanitizeForLog(id))
 	resp := gin.H{
 		"success": true,
-		"data":    updatedAgent,
+		"data":    service.AgentCollaborationView(ctx, updatedAgent),
 	}
 	if toolWarnings != nil {
 		resp["allowed_tools_warnings"] = toolWarnings
@@ -910,7 +951,7 @@ func (h *CustomAgentHandler) CopyAgent(c *gin.Context) {
 		secutils.SanitizeForLog(id), secutils.SanitizeForLog(copiedAgent.ID))
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
-		"data":    copiedAgent,
+		"data":    service.AgentCollaborationView(ctx, copiedAgent),
 	})
 }
 

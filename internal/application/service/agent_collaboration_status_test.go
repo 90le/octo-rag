@@ -77,7 +77,12 @@ func TestCollaborationHistoryRestoresTerminalTasksWithoutStream(t *testing.T) {
 		),
 	)
 	require.NoError(t, s.Runtime.Cancel(ctx, scope))
-	rows, err := s.HistoryStatuses(ctx, "parent", []string{"group", "resumed-parent", "unrelated"})
+	unverified := context.WithValue(ctx, types.PrincipalAuthSourceContextKey, "")
+	rows, err := s.HistoryStatuses(unverified, "parent", []string{"group"})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
+	rows, err = s.HistoryStatuses(ctx, "parent", []string{"group", "resumed-parent", "unrelated"})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, rows["group"], rows["resumed-parent"])

@@ -2749,6 +2749,49 @@ definitions:
         type: integer
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationConfig:
+    properties:
+      max_concurrency:
+        type: integer
+      members:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationMember'
+        type: array
+      mode:
+        type: string
+      timeout_seconds:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationMember:
+    properties:
+      agent_id:
+        type: string
+      knowledge_base_ids:
+        items:
+          type: string
+        type: array
+      model_id:
+        type: string
+      name:
+        type: string
+      pricing:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPricing'
+      role:
+        type: string
+      skill_names:
+        items:
+          type: string
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationPricing:
+    properties:
+      currency:
+        type: string
+      input_per_million:
+        type: number
+      output_per_million:
+        type: number
+    type: object
   github_com_Tencent_WeKnora_internal_types.ConnectionConfig:
     properties:
       addr:
@@ -3053,6 +3096,11 @@ definitions:
           Whether final answers include knowledge/web source citations. Nil defaults to true
           so agents saved before this option was introduced keep their existing behavior.
         type: boolean
+      collaboration:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig'
+        description: Collaboration sets the default team and resource ceilings for
+          parent runs.
       context_template:
         description: Context template for normal mode (how to format retrieved chunks)
         type: string
@@ -14981,6 +15029,11 @@ definitions:
       channel:
         description: 'Source channel: "web", "api", "im", etc.'
         type: string
+      collaboration:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig'
+        description: Collaboration applies only to this turn of a local Web agent
+          conversation.
       disable_title:
         description: Whether to disable auto title generation
         type: boolean

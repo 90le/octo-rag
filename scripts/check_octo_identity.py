@@ -393,7 +393,10 @@ def directory_has_file(path: Path):
     return path.is_dir() and any(child.is_file() for child in path.rglob("*"))
 
 
-LOCALE_DOMAINS = ("common", "auth", "chat", "agent", "knowledge", "datasource", "model", "settings", "system", "octo")
+LOCALE_DOMAINS = (
+    "common", "auth", "chat", "agent", "knowledge", "datasource", "model", "settings", "system", "octo",
+    "agentTeam", "channelTeam", "teamActivity",
+)
 
 
 def builtin_skill_rules():

@@ -8,6 +8,9 @@ import model from './en-US/model.ts'
 import settings from './en-US/settings.ts'
 import system from './en-US/system.ts'
 import octo from './en-US/octo.ts'
+import agentTeam from './en-US/agentTeam.ts'
+import channelTeam from './en-US/channelTeam.ts'
+import teamActivity from './en-US/teamActivity.ts'
 
 export default {
   ...common,
@@ -20,4 +23,7 @@ export default {
   ...settings,
   ...system,
   ...octo,
+  ...agentTeam,
+  ...channelTeam,
+  ...teamActivity,
 }

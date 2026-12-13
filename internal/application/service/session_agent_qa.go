@@ -123,7 +123,23 @@ func (s *sessionService) AgentQA(
 		if agentConfig.AssistantAccess == types.AssistantAccessReadOnly {
 			agentConfig.WritableKBIDs = nil
 		}
+		if err := s.applyDelegatedLimits(ctx, delegated, agentConfig); err != nil {
+			return err
+		}
+		// Workers use their scheduler binding. Never activate a member's own team.
+		agentConfig.Collaboration = nil
+	} else {
+		agentConfig.Collaboration, err = resolveTurnCollaboration(ctx, req)
+		if err != nil {
+			return err
+		}
+		// The IM bridge has already separated the sender's actual request
+		// from quoted history, attachments and other supplied context.
+		if !types.HasIMKnowledgeScope(ctx) {
+			ctx = types.WithCollaborationQuery(ctx, req.Query)
+		}
 	}
+	ctx = types.WithCollaborationConfig(ctx, agentConfig.Collaboration)
 	ctx = types.WithAccessLevel(ctx, agentConfig.AssistantAccess)
 	if _, scoped := types.GrantScopeFromContext(ctx); !scoped {
 		// Grants given anywhere in a conversation, including by its delegated
@@ -522,6 +538,7 @@ func resumableAgentRequest(ctx context.Context, req *types.QARequest) types.Resu
 		QuestionOrigin:      req.QuestionOrigin,
 		PageContext:         req.PageContext,
 		AssistantAccess:     req.AssistantAccess,
+		Collaboration:       resumableCollaboration(ctx, req.Collaboration),
 		UserMessageID:       req.UserMessageID,
 		Language:            types.LanguageFromContextOrDefault(ctx),
 	}

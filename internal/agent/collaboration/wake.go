@@ -99,7 +99,10 @@ func (r *Runtime) wait(
 			return false, err
 		}
 		if g != nil {
-			if g.Status != "active" {
+			if !r.canAccess(g) {
+				return false, ErrScope
+			}
+			if g.Status != "active" || localParentExpired(g, time.Now()) {
 				return false, ErrClosed
 			}
 			for _, evt := range g.Events {

@@ -1,0 +1,210 @@
+package im
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// TeamProgress is optional. A channel which only understands ordinary stages
+// keeps the normal answer delivery path and never receives child events.
+type TeamProgress interface {
+	ReportTeamProgress(taskID string, snapshot types.ChannelCollaborationStatus) bool
+	ReportTeamResult(references, attachments int)
+}
+
+// TeamProgressVisible distinguishes an acknowledged native card from an
+// asynchronously attempted one. Without it, the answer carries the task handle.
+func TeamProgressVisible(p ProcessingProgress) bool {
+	display, ok := p.(interface{ TeamProgressVisible() bool })
+	return ok && display.TeamProgressVisible()
+}
+
+// ValidTeamProgressID checks the public identifier used for progress commands.
+func ValidTeamProgressID(id string) bool {
+	return teamProgressID.MatchString(id)
+}
+
+type teamProgressKey struct{}
+
+// TeamProgressConfig is a turn-local display preference, never proof of access.
+// Bind it before StartProcessingProgress, only for a planned team.
+type TeamProgressConfig struct {
+	TaskID       string
+	Policy       OctoTeamPolicy
+	PlannedNames []string
+}
+
+var teamProgressID = regexp.MustCompile("^[0-9a-f]{12}$")
+
+// WithTeamProgressConfig binds a task and its channel display policy to the turn.
+func WithTeamProgressConfig(ctx context.Context, taskID string, cfg OctoTeamPolicy, plannedNames ...string) context.Context {
+	return context.WithValue(ctx, teamProgressKey{}, TeamProgressConfig{
+		TaskID: taskID, Policy: cfg, PlannedNames: append([]string(nil), plannedNames...),
+	})
+}
+
+// TeamProgressConfigFromContext returns the policy captured for this turn.
+func TeamProgressConfigFromContext(ctx context.Context) (TeamProgressConfig, bool) {
+	cfg, ok := ctx.Value(teamProgressKey{}).(TeamProgressConfig)
+	cfg.PlannedNames = append([]string(nil), cfg.PlannedNames...)
+	return cfg, ok
+}
+
+// Enabled reports whether this turn can publish a team progress card.
+func (cfg TeamProgressConfig) Enabled() bool {
+	return teamProgressID.MatchString(cfg.TaskID) && cfg.Policy.ProgressCard &&
+		(cfg.Policy.Mode == types.CollaborationModeAuto || cfg.Policy.Mode == types.CollaborationModeRequired) &&
+		len(cfg.PlannedNames) <= types.MaxCollaborationMembers
+}
+
+// ReportTeamProgress forwards a task update to the current channel adapter.
+func ReportTeamProgress(ctx context.Context, taskID string, snapshot types.ChannelCollaborationStatus) bool {
+	display, ok := ctx.Value(processingProgressContextKey{}).(TeamProgress)
+	return ok && display.ReportTeamProgress(taskID, snapshot)
+}
+
+// ReportTeamResult records the actual reply counters. A negative count is
+// unknown and must not be presented as zero.
+// ReportTeamResult records the citation and attachment counts of the final response.
+func ReportTeamResult(ctx context.Context, references, attachments int) {
+	if display, ok := ctx.Value(processingProgressContextKey{}).(TeamProgress); ok {
+		display.ReportTeamResult(references, attachments)
+	}
+}
+
+// TeamProgressView is the same public projection for cards and authorized
+// detail requests. It cannot contain raw tool calls, IDs, prompts or model text.
+type TeamProgressView struct {
+	Members                   []TeamProgressMember
+	Started, Succeeded, Ended int
+}
+
+// TeamProgressMember is the public projection of a single child task.
+type TeamProgressMember struct {
+	Label, Stage         string
+	Attention, Succeeded bool
+}
+
+// Summarizing indicates that all children ended but the parent still owes an answer.
+func (v TeamProgressView) Summarizing() bool {
+	return len(v.Members) > 0 && v.Ended == len(v.Members)
+}
+
+// Counts distinguishes successful children from started children.
+func (v TeamProgressView) Counts() string {
+	return fmt.Sprintf("已启动 %d/%d · 已完成 %d/%d", v.Started, len(v.Members), v.Succeeded, len(v.Members))
+}
+
+// NewTeamProgressView applies the channel display policy to public task states.
+func NewTeamProgressView(tasks []types.ChannelCollaborationTask, policy OctoTeamPolicy) TeamProgressView {
+	var view TeamProgressView
+	if len(tasks) > types.MaxCollaborationMembers {
+		return view
+	}
+	for i, task := range tasks {
+		task = task.Public(types.OctoTeamRoleLabel)
+		member := TeamProgressMember{Label: fmt.Sprintf("成员 %d", i+1), Stage: "等待状态更新"}
+		if policy.ShowNames && task.Role != "" {
+			member.Label += " · " + task.Role
+		}
+		switch task.Status {
+		case "queued":
+			member.Stage = "排队中"
+		case "running":
+			member.Stage = "分析中"
+		case "waiting":
+			member.Stage = "等待审批或答复"
+		case "succeeded":
+			member.Stage, member.Succeeded = "已完成", true
+			view.Succeeded++
+			view.Ended++
+		case "failed", "timed_out", "cancelled", "interrupted", "taken_over":
+			member.Stage = map[string]string{
+				"failed": "执行失败", "timed_out": "已超时", "cancelled": "已停止",
+				"interrupted": "已中断", "taken_over": "已接管",
+			}[task.Status]
+			member.Attention = true
+			view.Ended++
+		case "cancelling":
+			member.Stage = "正在停止"
+		case "needs_attention", "paused":
+			member.Attention = true
+			member.Stage = "状态待核实"
+			if task.Status == "paused" {
+				member.Stage = "已暂停"
+			}
+		}
+		if task.Started {
+			view.Started++
+		}
+		if policy.ShowTools {
+			if activity := teamToolActivity(task); activity != "" {
+				if task.Status == "running" {
+					member.Stage = activity
+				} else {
+					member.Stage += " · " + activity
+				}
+			}
+		}
+		view.Members = append(view.Members, member)
+	}
+	return view
+}
+
+func teamToolActivity(task types.ChannelCollaborationTask) string {
+	var label string
+	switch safeProgressToolStage(task.ToolName) {
+	case "knowledge":
+		label = "检索知识库"
+	case "documents":
+		label = "查阅文档"
+	case "source":
+		label = "查阅资料"
+	default:
+		switch task.ToolName {
+		case "query_knowledge_graph":
+			label = "查询知识图谱"
+		case "thinking":
+			label = "分析"
+		case "todo_write":
+			label = "整理任务"
+		default:
+			return ""
+		}
+	}
+	switch task.Phase {
+	case "tool_running":
+		if task.Status == "running" {
+			return "正在" + label
+		}
+	case "tool_succeeded":
+		return label + "已返回"
+	case "tool_failed":
+		return label + "未成功"
+	}
+	return ""
+}
+
+// TeamProgressSummary only formats a snapshot. The caller must reauthorize
+// the operator and bind the task to the current account and conversation.
+func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatus, policy OctoTeamPolicy) string {
+	if !teamProgressID.MatchString(taskID) {
+		return ""
+	}
+	v := NewTeamProgressView(snapshot.Tasks, policy)
+	var out strings.Builder
+	fmt.Fprintf(&out, "协作任务 %s", taskID)
+	if len(v.Members) == 0 {
+		out.WriteString(" · 等待任务进度")
+		return out.String()
+	}
+	out.WriteString(" · " + v.Counts())
+	for _, member := range v.Members {
+		fmt.Fprintf(&out, "\n%s  %s", member.Label, member.Stage)
+	}
+	return out.String()
+}

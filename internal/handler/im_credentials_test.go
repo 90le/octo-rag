@@ -39,7 +39,6 @@ func (s *stubHandlerIMAgentService) GetAgentByID(_ context.Context, id string) (
 
 func setupIMHandlerTestEnv(t *testing.T, tenantID uint64, agentID string) (*gin.Engine, *im.Service, *gorm.DB) {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 
 	dsn := fmt.Sprintf("file:im-handler-creds-%s-%d?mode=memory&cache=shared", t.Name(), handlerTestDBSeq.Add(1))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -79,6 +78,12 @@ func setupIMHandlerTestEnv(t *testing.T, tenantID uint64, agentID string) (*gin.
 		agentID, tenantID, "测试智能体",
 	).Error)
 
+	return setupIMHandlerWithDB(t, db, tenantID, agentID)
+}
+
+func setupIMHandlerWithDB(t *testing.T, db *gorm.DB, tenantID uint64, agentID string) (*gin.Engine, *im.Service, *gorm.DB) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
 	agentSvc := &stubHandlerIMAgentService{
 		agents: map[string]*types.CustomAgent{
 			agentID: {ID: agentID, TenantID: tenantID, Name: "测试智能体"},
