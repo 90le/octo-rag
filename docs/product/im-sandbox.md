@@ -4,6 +4,8 @@ Octo 渠道的 `allow_sandbox_shell`、`allow_sandbox_skills` 和 `allow_file_de
 
 IM 服务在渠道授权通过后应用 `internal/im/octo_channel_policy.go` 中的平台规则。Octo 消息保留收件时的机器人身份快照，会话按渠道和用户隔离。任一沙箱或通用文件投递权限开启时，都要对该会话的本轮处理加锁。身份校验和会话锁没有可配置的跳过选项。
 
+管理端预览、智能体读取资源和 IM 沙箱准备文件时，按当前租户与技能版本复用只读 ZIP 索引。管理端与每轮智能体执行分别缓存，不缓存权限或解压后的正文。每次访问仍须核对当前技能和授权。撤销授权后，缓存中的文件也不可读。
+
 本文描述代码的现状。数值以 `internal/sandbox/` 为准（`im_policy.go`、`im_docker_budget.go`、`im_session.go`），改动这些数值时同步更新本文。
 
 ## 镜像与部署

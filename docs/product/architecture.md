@@ -59,6 +59,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `migrations/versioned/`、`migrations/sqlite/` | Octo 的迁移从 PostgreSQL `000119`、SQLite `000037` 开始。上游 v0.8.3 的 PostgreSQL 迁移止于 `000118` | 上游已有，Octo 追加 |
 | `deploy/octo/` | Embedding 适配器、沙箱镜像定义、清理脚本与准入插件 | Octo 新增 |
 | `cmd/octo-mount-broker/`、`deploy/octo-mount-broker/` | 宿主机资料目录挂载代理服务与 systemd 定义 | Octo 新增 |
+| `internal/skills/skillarchive/` | 管理端预览与智能体资源共用只读 ZIP 索引实现，按租户和版本区分，服务与每轮执行独立缓存 | Octo 新增 |
 | `skills/executive-pptx/` | PPT 生成技能 | Octo 新增 |
 | `tests/octo-agent-eval/` | Agent 问答评测的用例与评分脚本 | Octo 新增 |
 | `patches/octo/` | 草稿可见性的补丁与测试 | Octo 新增 |

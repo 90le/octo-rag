@@ -406,12 +406,7 @@ func (s *TenantSkillService) ReinstallSkill(
 	if err != nil {
 		return "", err
 	}
-	if len(archive) == 0 {
-		return "", apperrors.NewBadRequestError(
-			"the archive of this skill is no longer stored; install it again from the original bundle",
-		)
-	}
-	return s.installSkillArchive(ctx, tenantID, configID, archive, skillArchiveStored, instructions...)
+	return s.installSkillArchive(ctx, tenantID, configID, archive.Bytes(), skillArchiveStored, instructions...)
 }
 
 func (s *TenantSkillService) runInstall(

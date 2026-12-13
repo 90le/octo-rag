@@ -9,10 +9,10 @@ import (
 	"io"
 	"path"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -28,22 +28,7 @@ const (
 	skillFileEncodingUTF8   = "utf-8"
 	skillFileEncodingBase64 = "base64"
 	skillFileEncodingBinary = "binary"
-
-	// The settings drawer lists the tree then immediately opens SKILL.md, and
-	// every later click is another read of the same zip. Keep a modest
-	// process-wide budget: 512 MiB is the install/decompress cap, not RAM
-	// this cache is allowed to pin. A zip larger than the budget is still
-	// cached so a large skill's drawer does not re-download on every click,
-	// but it is the only occupant until something else is opened.
-	skillBundleArchiveCacheSlots = 8
-	skillBundleArchiveCacheBytes = 64 << 20
 )
-
-// SkillFileEntry is one path in an installed skill's stored archive.
-type SkillFileEntry struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-}
 
 // SkillFileContent is one file the admin browser asked to open.
 type SkillFileContent struct {
@@ -83,6 +68,10 @@ func (s *TenantSkillService) ReadSkillFile(
 	if err != nil {
 		return nil, err
 	}
+	return previewSkillFile(archive, clean)
+}
+
+func previewSkillFile(archive *skillarchive.Archive, clean string) (*SkillFileContent, error) {
 	body, err := readSkillZipFile(archive, clean)
 	if err != nil {
 		if errors.Is(err, errSkillFileMissing) {
@@ -95,7 +84,7 @@ func (s *TenantSkillService) ReadSkillFile(
 
 func (s *TenantSkillService) skillBundleArchive(
 	ctx context.Context, tenantID uint64, configID, skillID string,
-) ([]byte, error) {
+) (*skillarchive.Archive, error) {
 	skill, err := s.skills.GetSkill(ctx, tenantID, configID, skillID)
 	if err != nil {
 		return nil, err
@@ -113,13 +102,13 @@ func (s *TenantSkillService) skillBundleArchive(
 	// object in place, while every sandbox keeps running the image built from
 	// the archive its row names. Serving the newer bytes would show the admin
 	// (and read_skill) a tree that image does not have.
-	if archive, err := s.sameDigestCatalogArchive(ctx, tenantID, skill); err == nil && len(archive) > 0 {
+	if archive, err := s.sameDigestCatalogArchive(ctx, tenantID, skill); err == nil {
 		return archive, nil
 	}
 	if strings.TrimSpace(skill.BundleSHA256) == "" {
 		// A row that recorded no digest predates the catalog and has nothing to
 		// check against, so the definition's copy is the only answer available.
-		if archive, err := s.anyCatalogArchiveFor(ctx, tenantID, skill); err == nil && len(archive) > 0 {
+		if archive, err := s.anyCatalogArchiveFor(ctx, tenantID, skill); err == nil {
 			return archive, nil
 		}
 	}
@@ -131,9 +120,9 @@ func (s *TenantSkillService) skillBundleArchive(
 // carry neither a bundle reference nor a digest.
 func (s *TenantSkillService) anyCatalogArchiveFor(
 	ctx context.Context, tenantID uint64, skill *types.TenantSkillEntity,
-) ([]byte, error) {
+) (*skillarchive.Archive, error) {
 	if cid := strings.TrimSpace(skill.CatalogID); cid != "" {
-		if archive, err := s.loadCatalogArchive(ctx, tenantID, cid); err == nil && len(archive) > 0 {
+		if archive, err := s.loadCatalogArchive(ctx, tenantID, cid); err == nil {
 			return archive, nil
 		}
 	}
@@ -142,7 +131,7 @@ func (s *TenantSkillService) anyCatalogArchiveFor(
 
 func (s *TenantSkillService) sameDigestCatalogArchive(
 	ctx context.Context, tenantID uint64, skill *types.TenantSkillEntity,
-) ([]byte, error) {
+) (*skillarchive.Archive, error) {
 	if skill == nil || strings.TrimSpace(skill.BundleSHA256) == "" {
 		return nil, apperrors.NewNotFoundError("skill files are not available")
 	}
@@ -154,7 +143,7 @@ func (s *TenantSkillService) sameDigestCatalogArchive(
 	if err != nil {
 		return nil, err
 	}
-	if !archiveMatchesSHA(archive, skill.BundleSHA256) {
+	if !archive.MatchesSHA(skill.BundleSHA256) {
 		return nil, apperrors.NewNotFoundError("skill files are not available")
 	}
 	return archive, nil
@@ -162,33 +151,19 @@ func (s *TenantSkillService) sameDigestCatalogArchive(
 
 func (s *TenantSkillService) trySkillBundle(
 	ctx context.Context, tenantID uint64, skill *types.TenantSkillEntity,
-) ([]byte, bool) {
+) (*skillarchive.Archive, bool) {
 	if skill == nil || strings.TrimSpace(skill.BundleRef) == "" {
 		return nil, false
 	}
-	key := skillBundleCacheKey(tenantID, skill)
-	if cached := s.cachedSkillBundle(key); cached != nil {
-		return cached, true
+	cache := s.bundleCache
+	if cache == nil {
+		cache = newSkillBundleArchiveCache()
 	}
-	v, err, _ := s.bundleLoad.Do(key, func() (interface{}, error) {
-		if cached := s.cachedSkillBundle(key); cached != nil {
-			return cached, nil
-		}
-		archive, err := s.downloadSkillBundle(ctx, tenantID, skill)
-		if err != nil {
-			return nil, err
-		}
-		s.storeSkillBundle(key, archive)
-		return archive, nil
+	key := skillarchive.Key(tenantID, skill.BundleSHA256, skill.BundleRef, skill.CatalogID, skill.ID)
+	archive, err := cache.Load(key, func() ([]byte, error) {
+		return s.downloadSkillBundle(ctx, tenantID, skill)
 	})
-	if err != nil {
-		return nil, false
-	}
-	archive, ok := v.([]byte)
-	if !ok || len(archive) == 0 {
-		return nil, false
-	}
-	return archive, true
+	return archive, err == nil
 }
 
 func (s *TenantSkillService) downloadSkillBundle(
@@ -212,98 +187,6 @@ func (s *TenantSkillService) downloadSkillBundle(
 		return nil, fmt.Errorf("skill bundle %s is larger than the upload limit", ref)
 	}
 	return archive, nil
-}
-
-func skillBundleCacheKey(tenantID uint64, skill *types.TenantSkillEntity) string {
-	id := strings.TrimSpace(skill.BundleSHA256)
-	if id == "" {
-		id = strings.TrimSpace(skill.BundleRef)
-	}
-	return fmt.Sprintf("%d:%s", tenantID, id)
-}
-
-func (s *TenantSkillService) cachedSkillBundle(key string) []byte {
-	if s == nil || s.bundleCache == nil {
-		return nil
-	}
-	return s.bundleCache.get(key)
-}
-
-func (s *TenantSkillService) storeSkillBundle(key string, archive []byte) {
-	if s == nil || s.bundleCache == nil {
-		return
-	}
-	s.bundleCache.put(key, archive)
-}
-
-type skillBundleArchiveCache struct {
-	mu       sync.Mutex
-	entries  []cachedSkillArchive
-	slots    int
-	maxBytes int
-}
-
-type cachedSkillArchive struct {
-	key     string
-	archive []byte
-}
-
-func newSkillBundleArchiveCache() *skillBundleArchiveCache {
-	return &skillBundleArchiveCache{
-		slots:    skillBundleArchiveCacheSlots,
-		maxBytes: skillBundleArchiveCacheBytes,
-	}
-}
-
-func (c *skillBundleArchiveCache) get(key string) []byte {
-	if c == nil || key == "" {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for i, entry := range c.entries {
-		if entry.key != key {
-			continue
-		}
-		c.entries = append(c.entries[:i], c.entries[i+1:]...)
-		c.entries = append([]cachedSkillArchive{entry}, c.entries...)
-		return entry.archive
-	}
-	return nil
-}
-
-func (c *skillBundleArchiveCache) put(key string, archive []byte) {
-	if c == nil || key == "" || len(archive) == 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for i, entry := range c.entries {
-		if entry.key != key {
-			continue
-		}
-		c.entries = append(c.entries[:i], c.entries[i+1:]...)
-		break
-	}
-	c.entries = append([]cachedSkillArchive{{key: key, archive: archive}}, c.entries...)
-	slots, maxBytes := c.slots, c.maxBytes
-	if slots <= 0 {
-		slots = skillBundleArchiveCacheSlots
-	}
-	if maxBytes <= 0 {
-		maxBytes = skillBundleArchiveCacheBytes
-	}
-	for len(c.entries) > 1 && (len(c.entries) > slots || c.cachedBytes() > maxBytes) {
-		c.entries = c.entries[:len(c.entries)-1]
-	}
-}
-
-func (c *skillBundleArchiveCache) cachedBytes() int {
-	total := 0
-	for _, entry := range c.entries {
-		total += len(entry.archive)
-	}
-	return total
 }
 
 // safeSkillFilePath normalises a caller-supplied relative path and refuses

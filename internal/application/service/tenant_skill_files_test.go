@@ -134,9 +134,21 @@ func TestListAndReadSkillFilesDownloadTheCatalogArchiveOnce(t *testing.T) {
 	require.NotEmpty(t, files)
 	_, err = fx.svc.ReadSkillFile(ctx, 7, "cfg-1", "sk-1", "SKILL.md")
 	require.NoError(t, err)
-	_, err = fx.svc.ReadSkillFile(ctx, 7, "cfg-1", "sk-1", "scripts/extract.py")
+	installed, err := fx.svc.ReadSkillFile(ctx, 7, "cfg-1", "sk-1", "scripts/extract.py")
 	require.NoError(t, err)
+	catalogFiles, err := fx.svc.ListCatalogFiles(ctx, 7, "cat-1")
+	require.NoError(t, err)
+	require.Equal(t, files, catalogFiles)
+	preview, err := fx.svc.ReadCatalogFile(ctx, 7, "cat-1", "scripts/extract.py")
+	require.NoError(t, err)
+	require.Equal(t, installed, preview)
+	require.Equal(t, int32(1), fx.getFileCalls.Load())
 
+	// A cached catalog must not satisfy an installation built from a different revision.
+	skill.BundleSHA256 = skillArchiveSHA256([]byte("different revision"))
+	require.NoError(t, fx.skillRepo.UpdateSkill(ctx, skill))
+	_, err = fx.svc.ReadSkillFile(ctx, 7, "cfg-1", "sk-1", "scripts/extract.py")
+	require.Error(t, err)
 	require.Equal(t, int32(1), fx.getFileCalls.Load())
 }
 
@@ -150,38 +162,6 @@ func TestReadSkillFileReturnsTextContent(t *testing.T) {
 	require.Equal(t, skillFileEncodingUTF8, file.Encoding)
 	require.Equal(t, "print('hi')\n", file.Content)
 	require.False(t, file.Binary)
-}
-
-func TestSkillBundleArchiveCacheKeepsOversizeAsSoleOccupant(t *testing.T) {
-	c := &skillBundleArchiveCache{slots: 4, maxBytes: 8}
-	c.put("small", []byte("abcd"))
-	c.put("big", []byte("0123456789"))
-
-	require.Equal(t, []byte("0123456789"), c.get("big"))
-	require.Nil(t, c.get("small"),
-		"a zip over the keep-around budget must not sit next to other entries")
-}
-
-func TestSkillBundleArchiveCacheEvictsToStayUnderBudget(t *testing.T) {
-	c := &skillBundleArchiveCache{slots: 4, maxBytes: 8}
-	c.put("a", []byte("aaaa"))
-	c.put("b", []byte("bbbb"))
-	c.put("c", []byte("cccc"))
-
-	require.Equal(t, []byte("cccc"), c.get("c"))
-	require.Equal(t, []byte("bbbb"), c.get("b"))
-	require.Nil(t, c.get("a"))
-}
-
-func TestSkillBundleArchiveCacheRespectsSlotCount(t *testing.T) {
-	c := &skillBundleArchiveCache{slots: 2, maxBytes: 100}
-	c.put("a", []byte("a"))
-	c.put("b", []byte("b"))
-	c.put("c", []byte("c"))
-
-	require.Nil(t, c.get("a"))
-	require.Equal(t, []byte("c"), c.get("c"))
-	require.Equal(t, []byte("b"), c.get("b"))
 }
 
 func TestListAndReadSkillFilesDownloadTheBundleOnce(t *testing.T) {
