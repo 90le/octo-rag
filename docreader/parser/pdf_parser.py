@@ -30,6 +30,13 @@ from typing import Iterator
 
 from docreader.config import CONFIG
 from docreader.models.document import Document
+from docreader.pdf_render import (
+    _close_pdfium_resource,
+    _effective_scale,
+    _render_page_to_jpeg,
+    _render_pool_init,
+    _render_pool_task,
+)
 from docreader.parser.base_parser import BaseParser
 from docreader.parser.concurrency import parser_worker_limit
 from docreader.parser.source_locator import PageGeometry, page_blocks
@@ -180,12 +187,6 @@ _NUMERIC_ROW_RE = re.compile(
 _NUMERIC_VALUE_LINE_RE = re.compile(
     r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$"
 )
-
-
-def _close_pdfium_resource(resource) -> None:
-    close = getattr(resource, "close", None)
-    if close:
-        close()
 
 
 def _normalize_image_quality(quality: int) -> int:
@@ -1472,37 +1473,6 @@ def _page_geometry(page):
         return None
 
 
-def _effective_scale(page, scale: float, max_edge: int) -> float:
-    """Reduce ``scale`` so the rendered long edge never exceeds ``max_edge`` px.
-
-    Some scanned PDFs declare enormous page boxes; rendering those at the raw
-    DPI scale produces 100+ MP JPEGs that exceed the gRPC message limit and are
-    far higher resolution than OCR needs.
-    """
-    if max_edge <= 0:
-        return scale
-    width, height = page.get_size()
-    longest_pt = max(float(width), float(height))
-    if longest_pt <= 0:
-        return scale
-    return min(scale, max_edge / longest_pt)
-
-
-def _render_page_to_jpeg(page, scale: float, quality: int, max_edge: int = 0) -> bytes:
-    bitmap = None
-    try:
-        bitmap = page.render(scale=_effective_scale(page, scale, max_edge))
-        img_obj = bitmap.to_pil()
-        if img_obj.mode != "RGB":
-            img_obj = img_obj.convert("RGB")
-        buf = io.BytesIO()
-        img_obj.save(buf, format="JPEG", quality=quality, optimize=True)
-        return buf.getvalue()
-    finally:
-        _close_pdfium_resource(bitmap)
-
-
-# --- Parallel scanned-page rendering --------------------------------------
 # pdfium is NOT thread-safe (concurrent get_page on one document crashes), so
 # we parallelise across *processes*: each worker opens its own PdfDocument from
 # a temp file and renders an assigned slice of pages. This turns the serial
@@ -1513,26 +1483,6 @@ def _render_page_to_jpeg(page, scale: float, quality: int, max_edge: int = 0) ->
 # ReadStream therefore restarts the renderer every fixed-size batch; the bound
 # is independent of total page count while retaining useful parallel work.
 PDF_STREAM_RENDER_BATCH_PAGES = 16
-
-# Per-worker document handle, populated by the pool initializer.
-_WORKER_RENDER_DOC = None
-
-
-def _render_pool_init(pdf_path: str) -> None:
-    global _WORKER_RENDER_DOC
-    import pypdfium2 as pdfium
-
-    _WORKER_RENDER_DOC = pdfium.PdfDocument(pdf_path)
-
-
-def _render_pool_task(args):
-    index, scale, quality, max_edge = args
-    page = _WORKER_RENDER_DOC[index]
-    try:
-        return index, _render_page_to_jpeg(page, scale, quality, max_edge)
-    finally:
-        _close_pdfium_resource(page)
-
 
 def _select_mp_context():
     """Pick the safest available multiprocessing start method.

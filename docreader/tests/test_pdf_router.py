@@ -1,5 +1,7 @@
 import io
 import os
+import subprocess
+import sys
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
@@ -88,6 +90,61 @@ class RenderedPageEncodingTest(unittest.TestCase):
 
 
 class PDFStreamTest(unittest.TestCase):
+    def test_pool_entry_points_do_not_load_server_or_parser_registry(self):
+        # Test in a fresh interpreter. Importing this test module already
+        # registers the parser engines in the parent process.
+        import pickle
+
+        payload = pickle.dumps(
+            (pdf_parser._render_pool_init, pdf_parser._render_pool_task)
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import pickle
+import runpy
+import sys
+runpy.run_module("docreader.__main__", run_name="__mp_main__")
+pickle.loads(sys.stdin.buffer.read())
+unexpected = {"docreader.main", "docreader.parser", "grpc"} & sys.modules.keys()
+if unexpected:
+    raise SystemExit(f"Render worker imported {sorted(unexpected)}")
+""",
+            ],
+            input=payload,
+            check=True,
+            timeout=30,
+        )
+
+    def test_parallel_stream_matches_serial_across_worker_restarts(self):
+        # Exercise the real pool across a batch boundary, including on hosts
+        # where the default parser uses the serial path.
+        import multiprocessing
+
+        count = pdf_parser.PDF_STREAM_RENDER_BATCH_PAGES + 2
+        content = _make_image_only_pdf(count)
+
+        def render(workers):
+            cfg = replace(pdf_parser.CONFIG, pdf_render_parallelism=workers)
+            with patch.object(pdf_parser, "CONFIG", cfg):
+                stream = PDFParser(file_name="pages.pdf").parse_stream(content)
+                try:
+                    return [(img.ref_path, img.image_data) for img in stream.images]
+                finally:
+                    stream.close()
+
+        expected = render(1)
+        self.assertEqual(len(expected), count)
+        with patch.object(
+            pdf_parser, "_select_mp_context", return_value=multiprocessing.get_context("spawn")
+        ), patch.object(
+            pdf_parser, "_iter_scanned_pages_serial_batch",
+            side_effect=AssertionError("parallel rendering unexpectedly fell back"),
+        ):
+            self.assertEqual(render(2), expected)
+
     def test_router_streams_scanned_pages_without_materializing_images(self):
         content = _make_image_only_pdf(2)
         real_render = pdf_parser._render_page_to_jpeg

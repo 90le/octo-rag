@@ -81,6 +81,7 @@ docker build --network=host \
 ```
 
 - `APT_MIRROR` 填镜像源根地址（不带 `debian` 路径，如 `https://mirrors.tuna.tsinghua.edu.cn`）。构建会下载 Python 依赖（PyPI）、`protoc`/`grpc_health_probe`（或在 `packages/` 放对应压缩包）与 Playwright WebKit（可通过 `PLAYWRIGHT_DOWNLOAD_HOST` 或 `PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST` 指定内部制品库）。版本与锁文件对应见 [开发流程](../workflow/development.md#依赖安全更新)。
+- 镜像默认通过 `python -m docreader` 启动。并行渲染 PDF 的子进程只加载渲染模块，流式解析仍每 16 页重建进程池以释放 PDFium 资源。自定义启动命令时保留镜像入口和此模块名，避免每个子进程重复加载服务与其他解析引擎。
 - 容器内解析器以非 root 用户（`uid 10001`）运行、只能写临时目录，浏览器位于 `/opt/ms-playwright`。旧版 Office 转换在隔离下执行，要求容器运行环境允许进程加载 seccomp 过滤；不支持时会报 `converter isolation` 失败而不退回无保护转换。进入容器排查默认是 `10001`，需 root 权限请显式加 `-u root`。
 
 ## 3. 替换与持久存储边界

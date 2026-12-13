@@ -39,7 +39,7 @@
 
 - [cli/AGENTS.md](cli/AGENTS.md)：`weknora` CLI JSON/NDJSON 协议、exit-10 破坏性写确认门禁与 MCP 只读工具面。
 - [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、6 语言身份与界面标签字面守卫。
-- [docreader/AGENTS.md](docreader/AGENTS.md)：Python 3.13 / `uv` 锁定、非 root (`uid 10001`) 与 seccomp 转换隔离、压缩包限额及镜像重建规则。
+- [docreader/AGENTS.md](docreader/AGENTS.md)：Python 3.13 / `uv` 锁定、非 root (`uid 10001`) 与 seccomp 转换隔离、压缩包限额、镜像重建与 gRPC 就绪检查。
 - [internal/im/octo/AGENTS.md](internal/im/octo/AGENTS.md)：Wukong WebSocket、收件幂等账本、7 个专用业务工具、IM 沙箱锁屏障与聚焦测试。
 
 完整文档索引见 [docs/README.md](docs/README.md)。Octo 专属目录与代码分布见 [架构](docs/product/architecture.md)。

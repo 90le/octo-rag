@@ -278,7 +278,7 @@ make build && ./WeKnora                       # 或 make build-prod
 cd frontend && npm ci && npm run dev          # 开发；npm run build 产出 dist/
 
 # docreader
-cd docreader && uv sync --locked && bash scripts/generate_proto.sh && uv run -m docreader.main  # 与镜像 CMD 一致
+uv sync --project docreader --locked && uv run --project docreader python -m docreader  # 在仓库根目录启动
 ```
 
 配置文件查找顺序（`internal/config/config.go` 的 `LoadConfig`）：当前目录 → `./config` → `$HOME/.appname` → `/etc/appname/`，文件名 `config.yaml`。
