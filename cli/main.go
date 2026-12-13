@@ -1,4 +1,4 @@
-// Command weknora is a CLI for Tencent WeKnora knowledge bases.
+// Command octo is a CLI for 业问 Octo knowledge bases.
 package main
 
 import (

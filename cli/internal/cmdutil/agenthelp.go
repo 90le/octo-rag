@@ -10,13 +10,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
 
 // AgentHelp is the structured help blob emitted when an agent invokes
-// `weknora <command> --help` with WEKNORA_AGENT_HELP=1. Distinct from
+// `octo <command> --help` with OCTO_RAG_AGENT_HELP=1. Distinct from
 // cobra's human help text — agent-readable JSON keyed by stable fields
 // so an LLM doesn't need to scrape the human help table.
 //
@@ -32,24 +33,38 @@ type AgentHelp struct {
 }
 
 // agentHelpAnnotation stores the marshaled AgentHelp on the command so the
-// `weknora schema` command can introspect any command's contract without
-// invoking its help func (and toggling WEKNORA_AGENT_HELP). Shares the
+// `octo schema` command can introspect any command's contract without
+// invoking its help func (and toggling OCTO_RAG_AGENT_HELP). Shares the
 // annotations map with SetRisk (distinct keys).
 const agentHelpAnnotation = "weknora.agent_help"
 
 // SetAgentHelp attaches agent-targeted help metadata to a command.
 //
 // Routing:
-//   - WEKNORA_AGENT_HELP=1: emit the AgentHelp JSON blob to stdout and
+//   - OCTO_RAG_AGENT_HELP=1: emit the AgentHelp JSON blob to stdout and
 //     return — agents get clean parseable JSON, no trailing prose.
 //   - Otherwise (human help path): if cmd has risk annotations from SetRisk,
 //     prepend "Risk: <action> (<level>)" line; then render the normal human
 //     help via origHelp; then append the "AI agents:" Warnings block.
 //
-// The AgentHelp is also recorded as a JSON annotation so `weknora schema` can
+// The AgentHelp is also recorded as a JSON annotation so `octo schema` can
 // surface it as a first-class, discoverable command (not only via the
-// WEKNORA_AGENT_HELP env toggle on --help).
+// OCTO_RAG_AGENT_HELP env toggle on --help).
 func SetAgentHelp(cmd *cobra.Command, ah AgentHelp) {
+	if identity.Command() != identity.Primary {
+		ah.UsedFor = identity.Text(ah.UsedFor)
+		ah.Output = identity.Text(ah.Output)
+		render := func(values []string) []string {
+			out := make([]string, len(values))
+			for i, value := range values {
+				out[i] = identity.Text(value)
+			}
+			return out
+		}
+		ah.Examples = render(ah.Examples)
+		ah.RequiredFlags = render(ah.RequiredFlags)
+		ah.Warnings = render(ah.Warnings)
+	}
 	if b, err := json.Marshal(ah); err == nil {
 		if cmd.Annotations == nil {
 			cmd.Annotations = make(map[string]string)
@@ -58,7 +73,7 @@ func SetAgentHelp(cmd *cobra.Command, ah AgentHelp) {
 	}
 	origHelp := cmd.HelpFunc()
 	cmd.SetHelpFunc(func(c *cobra.Command, args []string) {
-		if os.Getenv("WEKNORA_AGENT_HELP") == "1" {
+		if identity.Env("AGENT_HELP") == "1" {
 			emitAgentHelp(c.OutOrStdout(), ah)
 			return
 		}

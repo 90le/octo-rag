@@ -104,6 +104,21 @@ jobs:
           go test -race ./...
       - name: go build
         run: go build ./...
+      - name: Check CLI names and bundled skills
+        if: runner.os == 'Linux'
+        run: |
+          make build
+          for name in octo octo-rag weknora; do
+            "bin/$name" --version | grep -F "$name "
+            "bin/$name" schema kb delete | jq -e --arg cli "$name " '
+              .ok and .data.command == "kb delete" and
+              .data.risk.action == "kb.delete" and
+              (.data.examples[0] | startswith($cli))'
+            "bin/$name" skills install --dir "$RUNNER_TEMP/$name"
+            prefix=octo
+            if [ "$name" = weknora ]; then prefix=weknora; fi
+            grep -F "$name auth status" "$RUNNER_TEMP/$name/$prefix-shared/SKILL.md"
+          done
       - name: go test
         run: go test -race -coverprofile=coverage.out ./...
       - name: go vet

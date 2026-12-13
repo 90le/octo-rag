@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	sdk "github.com/Tencent/WeKnora/client"
+
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
 
 // ModelLister is the narrow SDK surface ResolveModelRef needs. *sdk.Client
@@ -44,10 +46,10 @@ func ResolveModelRef(ctx context.Context, lister ModelLister, ref, wantType stri
 			msg = fmt.Sprintf("no %s model named %q", wantType, ref)
 		}
 		return "", NewError(CodeResourceNotFound, msg).
-			WithHint("discover models with `weknora model list`")
+			WithHint(identity.Text("discover models with `octo model list`"))
 	default:
 		return "", NewError(CodeInputInvalidArgument,
 			fmt.Sprintf("%q matches %d models — pass the model id instead", ref, len(matches))).
-			WithHint("`weknora model list` shows the ids")
+			WithHint(identity.Text("`octo model list` shows the ids"))
 	}
 }

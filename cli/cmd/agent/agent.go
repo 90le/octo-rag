@@ -1,11 +1,11 @@
-// Package agentcmd holds the `weknora agent` command tree:
+// Package agentcmd holds the `octo agent` command tree:
 // list / view / create / update / delete / status / check. The directory is
 // named `agent/` to match the cobra subcommand; the Go package is `agentcmd`
 // to avoid colliding with cobra's *cobra.Command identifier.
 //
-// "agent" in this subtree refers to WeKnora's user-defined Custom
+// "agent" in this subtree refers to Octo's user-defined Custom
 // Agents (server resource: GET/POST /agents/...) and handles CRUD
-// operations only. Agent invocation has moved to `weknora session ask
+// operations only. Agent invocation has moved to `octo session ask
 // --agent <id>` (see cli/cmd/session/ask.go).
 package agentcmd
 
@@ -15,7 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 )
 
-// NewCmd builds the `weknora agent` parent and registers leaves. Called
+// NewCmd builds the `octo agent` parent and registers leaves. Called
 // from cli/cmd/root.go.
 func NewCmd(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
@@ -23,7 +23,7 @@ func NewCmd(f *cmdutil.Factory) *cobra.Command {
 		Short: "Manage custom agents (CRUD + status/check)",
 		Long: `Custom Agents bundle a system prompt, model, tool allow-list, and KB
 scope into an addressable resource. Create, update, list, view, check,
-or delete agents. To invoke an agent, use: weknora session ask --agent <id>`,
+or delete agents. To invoke an agent, use: octo session ask --agent <id>`,
 	}
 	cmd.AddCommand(NewCmdList(f))
 	cmd.AddCommand(NewCmdView(f))

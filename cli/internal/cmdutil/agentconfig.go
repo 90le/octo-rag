@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	sdk "github.com/Tencent/WeKnora/client"
 )
 
@@ -106,9 +107,9 @@ func MergeAgentConfig(base *sdk.AgentConfig, ov AgentConfigFlags) *sdk.AgentConf
 // `agent create --generate-skeleton` so users get a ready-to-edit
 // starting point without authoring the full schema from memory.
 func GenerateAgentSkeleton(w io.Writer) error {
-	const skeleton = `# WeKnora AgentConfig YAML skeleton
+	const skeleton = `# Octo AgentConfig YAML skeleton
 # Edit this file and pass it to:
-#   weknora agent create "My Agent" --model <id> --config-file <this-file>
+#   octo agent create "My Agent" --model <id> --config-file <this-file>
 # Hot-path flags on the create command override values set here.
 
 # Operating mode: "quick-answer" or "smart-reasoning".
@@ -174,6 +175,6 @@ fallback_strategy: ""     # "fixed" or "model"
 fallback_response: ""
 fallback_prompt: ""
 `
-	_, err := io.WriteString(w, skeleton)
+	_, err := io.WriteString(w, identity.Text(skeleton))
 	return err
 }

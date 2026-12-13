@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	agentcmd "github.com/Tencent/WeKnora/cli/cmd/agent"
 	apicmd "github.com/Tencent/WeKnora/cli/cmd/api"
@@ -20,8 +21,8 @@ import (
 	"github.com/Tencent/WeKnora/cli/cmd/doctor"
 	"github.com/Tencent/WeKnora/cli/cmd/kb"
 	linkcmd "github.com/Tencent/WeKnora/cli/cmd/link"
-	messagecmd "github.com/Tencent/WeKnora/cli/cmd/message"
 	mcpcmd "github.com/Tencent/WeKnora/cli/cmd/mcp"
+	messagecmd "github.com/Tencent/WeKnora/cli/cmd/message"
 	modelcmd "github.com/Tencent/WeKnora/cli/cmd/model"
 	profilecmd "github.com/Tencent/WeKnora/cli/cmd/profile"
 	"github.com/Tencent/WeKnora/cli/cmd/search"
@@ -29,6 +30,7 @@ import (
 	skillscmd "github.com/Tencent/WeKnora/cli/cmd/skills"
 	"github.com/Tencent/WeKnora/cli/internal/build"
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 )
 
@@ -52,7 +54,7 @@ func resolveFormatEarly(args []string) {
 		}
 	}
 	if mode == "" {
-		if v := os.Getenv("WEKNORA_FORMAT"); v != "" {
+		if v := identity.Env("FORMAT"); v != "" {
 			mode = strings.ToLower(v)
 		}
 	}
@@ -134,16 +136,16 @@ var cobraFlagErrorPrefixes = []string{
 func NewRootCmd(f *cmdutil.Factory) *cobra.Command {
 	v, commit, date := build.Info()
 	cmd := &cobra.Command{
-		Use:   "weknora",
-		Short: "WeKnora CLI",
-		Long: `Command-line client for the WeKnora RAG server. Manage knowledge bases
-and documents, run hybrid search, chat with grounded answers, or expose
-a curated read-only MCP tool surface for AI agents.`,
-		Example: `  weknora profile add prod --host=https://kb.example.com --use
-  weknora auth login
-  weknora kb list
-  weknora chat "summarise the design doc"
-  weknora doctor --format json`,
+		Use:   identity.Command(),
+		Short: "业问 Octo CLI",
+		Long: `Manage 业问 Octo knowledge bases and documents from the command line.
+Run hybrid search, chat with grounded answers, or expose a curated set
+of read and chat tools to AI agents over MCP.`,
+		Example: `  octo profile add prod --host=https://kb.example.com --use
+  octo auth login
+  octo kb list
+  octo chat "summarise the design doc"
+  octo doctor --format json`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		// Version makes cobra auto-register a `--version` global flag that
@@ -160,13 +162,26 @@ a curated read-only MCP tool surface for AI agents.`,
 			if err := cmdutil.CheckSafeArgs(args, c.Flags()); err != nil {
 				return err
 			}
-			// Propagate the global --profile flag (or WEKNORA_PROFILE env) into
+			// Validate before any connection, including profile-only writes
+			// and doctor's independent base URL probe. Keep discovery usable.
+			group := c
+			for group.HasParent() && group.Parent() != c.Root() {
+				group = group.Parent()
+			}
+			switch group.Name() {
+			case "version", "help", "completion", "schema", "exit-codes", "skills":
+			default:
+				if err := cmdutil.CheckConnectionEnv(); err != nil {
+					return err
+				}
+			}
+			// Propagate the global --profile flag (or OCTO_RAG_PROFILE env) into
 			// the Factory for this invocation only - single-shot override, no disk write.
 			// Flag takes precedence over env; env takes precedence over config file.
 			if v, _ := c.Flags().GetString("profile"); v != "" {
-				f.ProfileOverride = v
-			} else if v := os.Getenv("WEKNORA_PROFILE"); v != "" {
-				f.ProfileOverride = v
+				f.ProfileOverride, f.ProfileEnv = v, ""
+			} else if v := identity.Env("PROFILE"); v != "" {
+				f.ProfileOverride, f.ProfileEnv = v, identity.Key("PROFILE")
 			}
 			// Pin --format mode for cmdutil.PrintError envelope vs prose decision.
 			// Safe on commands that don't register --format: CheckFormatFlag returns
@@ -178,15 +193,15 @@ a curated read-only MCP tool surface for AI agents.`,
 			}
 			// Record the resolved profile for envelope.profile and NDJSON init.profile.
 			cmdutil.SetProfile(f.ActiveProfile())
-			// Resolve --log-level / WEKNORA_LOG_LEVEL and apply to the SDK
+			// Resolve --log-level / OCTO_RAG_LOG_LEVEL and apply to the SDK
 			// debug logger before any SDK call is made. Returns a typed error
 			// when --log-level was passed explicitly with an invalid value
 			// (matches --format validation strictness).
 			return f.ApplyLogLevel(c, iostreams.IO.Err)
 		},
 	}
-	// Match `weknora version` line format so both forms output the same.
-	cmd.SetVersionTemplate("weknora {{.Version}}\n")
+	// Match `octo version` line format so both forms output the same.
+	cmd.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	addGlobalFlags(cmd)
 	// Wrap cobra's flag-parsing errors as FlagError so cmdutil.ExitCode maps
 	// them to exit 2. "unknown command" errors are detected by message prefix
@@ -216,8 +231,25 @@ a curated read-only MCP tool surface for AI agents.`,
 	cmd.AddCommand(skillscmd.NewCmd(f))
 	cmd.AddCommand(newCmdExitCodes())
 	cmd.AddCommand(newCmdSchema())
+	// Render only built-in help text. Arguments, server data, paths and
+	// structured output are never passed through a text substitution.
+	if identity.Command() != identity.Primary {
+		adaptCommandHelp(cmd)
+	}
 	installUnknownSubcommandGuard(cmd)
 	return cmd
+}
+
+func adaptCommandHelp(c *cobra.Command) {
+	c.Short = identity.Text(c.Short)
+	c.Long = identity.Text(c.Long)
+	c.Example = identity.Text(c.Example)
+	adaptFlag := func(flag *pflag.Flag) { flag.Usage = identity.Text(flag.Usage) }
+	c.Flags().VisitAll(adaptFlag)
+	c.PersistentFlags().VisitAll(adaptFlag)
+	for _, child := range c.Commands() {
+		adaptCommandHelp(child)
+	}
 }
 
 // addGlobalFlags registers persistent flags available on every subcommand.
@@ -234,11 +266,11 @@ func addGlobalFlags(cmd *cobra.Command) {
 	// --log-level applies uniformly to all SDK calls.
 	cmdutil.AddLogLevelFlag(cmd)
 	// --format and --jq are persistent globals so unknown-subcommand paths
-	// (e.g. `weknora fooo --format json`) reach the typed-envelope guard
+	// (e.g. `octo fooo --format json`) reach the typed-envelope guard
 	// instead of being rejected as "unknown flag" exit 2 by cobra. Commands
 	// that don't produce JSON output (e.g. `completion bash`) ignore the flag
 	// rather than error — the unified agent contract is worth the trade.
-	pf.String("format", "", "Output format: text | json | ndjson (default: json; env: WEKNORA_FORMAT)")
+	pf.String("format", "", "Output format: text | json | ndjson (default: json; env: OCTO_RAG_FORMAT)")
 	pf.StringP("jq", "q", "", "Filter JSON output using a jq `expression` (requires --format json|ndjson)")
 }
 
@@ -267,14 +299,14 @@ func newVersionCmd(f *cmdutil.Factory) *cobra.Command {
 					"date":    date,
 				}, nil)
 			}
-			fmt.Fprintf(c.OutOrStdout(), "weknora %s (commit %s, built %s)\n", v, commit, date)
-			return nil
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s %s (commit %s, built %s)\n", c.Root().Name(), v, commit, date)
+			return err
 		},
 	}
 	cmdutil.AddFormatFlag(cmd, versionFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "show CLI build metadata (version, commit, build date)",
-		Examples: []string{"weknora version --format json"},
+		Examples: []string{"octo version --format json"},
 		Output:   "envelope.data is {version, commit, date}",
 	})
 	return cmd
@@ -282,7 +314,7 @@ func newVersionCmd(f *cmdutil.Factory) *cobra.Command {
 
 // installUnknownSubcommandGuard recursively attaches a RunE that emits a typed
 // envelope error when a parent command is invoked with no matching subcommand
-// (e.g. `weknora kb bogus`). Without this, cobra falls back to a free-form
+// (e.g. `octo kb bogus`). Without this, cobra falls back to a free-form
 // "unknown command" string error via legacyArgs validation.
 //
 // cobra's legacyArgs (args.go) fires at Find() time when Args == nil:
@@ -300,7 +332,7 @@ func installUnknownSubcommandGuard(cmd *cobra.Command) {
 }
 
 func unknownSubcommandRunE(cmd *cobra.Command, args []string) error {
-	// Group command invoked with no subcommand (e.g. `weknora kb`):
+	// Group command invoked with no subcommand (e.g. `octo kb`):
 	// show help rather than emit a confusing `unknown ""` error.
 	if len(args) == 0 {
 		return cmd.Help()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -12,7 +13,47 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/Tencent/WeKnora/cli/internal/config"
+	"github.com/Tencent/WeKnora/cli/internal/iostreams"
+	"github.com/Tencent/WeKnora/cli/internal/secrets"
+	"github.com/Tencent/WeKnora/cli/internal/testutil"
 )
+
+// A broken pipe may prevent displaying a result. It must never bypass a
+// confirmation or cause a local write to be repeated.
+func TestTextOutputClosedPipe(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	iostreams.SetForTest(t)
+	writer := testutil.ClosedPipe{}
+	iostreams.IO.Out = writer
+
+	run := func(args ...string) error {
+		f := cmdutil.New()
+		f.Secrets = func() (secrets.Store, error) { return secrets.NewMemStore(), nil }
+		root := NewRootCmd(f)
+		root.SetOut(writer)
+		root.SetArgs(append(args, "--format", "text"))
+		return root.Execute()
+	}
+
+	require.ErrorIs(t, run("version"), io.ErrClosedPipe)
+	require.ErrorIs(t, run("schema", "version"), io.ErrClosedPipe)
+	require.ErrorIs(t, run("auth", "list"), io.ErrClosedPipe)
+	require.ErrorIs(t, run("profile", "list"), io.ErrClosedPipe)
+	require.ErrorIs(t, run("profile", "add", "example", "--host", "https://example.org"), io.ErrClosedPipe)
+	require.ErrorIs(t, run("profile", "add", "other", "--host", "https://other.example.org"), io.ErrClosedPipe)
+	require.Equal(t, 10, cmdutil.ExitCode(run("profile", "remove", "example")))
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	require.Equal(t, "example", cfg.CurrentProfile)
+	require.Contains(t, cfg.Profiles, "other")
+
+	require.ErrorIs(t, run("profile", "remove", "example", "--yes"), io.ErrClosedPipe)
+	cfg, err = config.Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.CurrentProfile)
+	require.NotContains(t, cfg.Profiles, "example")
+}
 
 func TestRoot_Help(t *testing.T) {
 	var out bytes.Buffer
@@ -21,7 +62,7 @@ func TestRoot_Help(t *testing.T) {
 	root.SetOut(&out)
 	require.NoError(t, root.Execute())
 	got := out.String()
-	assert.Contains(t, got, "weknora")
+	assert.Contains(t, got, "octo")
 	assert.Contains(t, got, "version")
 }
 
@@ -112,7 +153,7 @@ func TestMapCobraError(t *testing.T) {
 		assert.Equal(t, assert.AnError, err)
 	})
 	t.Run("unknown command wraps as FlagError", func(t *testing.T) {
-		err := MapCobraError(errors.New(`unknown command "bogus" for "weknora"`))
+		err := MapCobraError(errors.New(`unknown command "bogus" for "octo"`))
 		var fe *cmdutil.FlagError
 		assert.True(t, errors.As(err, &fe))
 	})

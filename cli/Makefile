@@ -1,14 +1,15 @@
-# Makefile for the WeKnora CLI (cli/ Go module).
+# Makefile for the 业问 Octo CLI (cli/ Go module).
 #
 # Usage:
-#   make build         compile to ./bin/weknora with version metadata
+#   make build         build ./bin/octo, ./bin/octo-rag and ./bin/weknora
 #   make test          go test ./...
 #   make test-coverage same with coverage report
 #   make lint          go vet (golangci-lint planned)
 #   make tidy          go mod tidy
 #   make clean         remove ./bin
 
-BINARY      := weknora
+GOEXE       := $(shell go env GOEXE)
+BINARY      := octo$(GOEXE)
 BUILD_DIR   := bin
 PKG         := github.com/Tencent/WeKnora/cli
 
@@ -26,6 +27,8 @@ LDFLAGS := -s -w \
 build:
 	@mkdir -p $(BUILD_DIR)
 	go build -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY) .
+	cp $(BUILD_DIR)/$(BINARY) $(BUILD_DIR)/octo-rag$(GOEXE)
+	cp $(BUILD_DIR)/$(BINARY) $(BUILD_DIR)/weknora$(GOEXE)
 
 test:
 	go test ./...
