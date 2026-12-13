@@ -4524,6 +4524,8 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 			logger.Infof(ctx, "Resolved %d remote images for knowledge %s", len(remoteImages), knowledge.ID)
 			convertResult.MarkdownContent = updatedContent
 			storedImages = append(storedImages, remoteImages...)
+			// ResolveAndStore 已排好本地图。仅在追加远程图后按最终文档重新编号。
+			storedImages = docparser.SortImagesByPosition(updatedContent, storedImages)
 		}
 
 		logger.Infof(ctx, "Resolved %d total images for knowledge %s", len(storedImages), knowledge.ID)

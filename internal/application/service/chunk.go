@@ -215,8 +215,8 @@ func (s *chunkService) ListPagedChunksByKnowledgeID(ctx context.Context,
 // ListImagesByKnowledgeBaseID lists one page of a KB's image assets. Each image
 // is one entry of a chunk's image_info array (a chunk may hold several),
 // de-duplicated by URL. The repository answers from the chunk_images
-// projection, so filtering, sorting and paging cost one indexed query and the
-// total reflects the filter.
+// projection, applying filters and the requested order before pagination.
+// The total reflects the filtered result.
 func (s *chunkService) ListImagesByKnowledgeBaseID(
 	ctx context.Context,
 	kbID string,
@@ -236,6 +236,11 @@ func (s *chunkService) ListImagesByKnowledgeBaseID(
 		attrs := map[string]any{}
 		if err := json.Unmarshal([]byte(row.AttrsJSON), &attrs); err != nil || attrs == nil {
 			attrs = map[string]any{}
+		}
+		// 统一返回数据库校验后的页码，使旧图回退与卡片展示、排序完全一致。
+		delete(attrs, types.ImageSourcePageAttr)
+		if row.SourcePage != nil {
+			attrs[types.ImageSourcePageAttr] = *row.SourcePage
 		}
 		assets = append(assets, types.ImageAsset{
 			ID:          row.ChunkID + "#" + strconv.Itoa(row.ImageIndex),
