@@ -46,7 +46,7 @@ function fixture() {
       MessagePlugin: { success() {}, error() {}, warning(message: string) { warnings.push(message) } },
     },
     '@/stores/ui': { useUIStore: () => ui },
-    '@/stores/auth': { useAuthStore: () => ({ hasRole: () => true }) },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7, hasRole: () => true }) },
     '@/stores/organization': { useOrganizationStore: () => ({ sharedKnowledgeBases: [] }) },
     '@/stores/chatResources': { useChatResourcesStore: () => chat },
     '@/stores/editorResources': { useEditorResourcesStore: () => resources },
@@ -441,5 +441,33 @@ test('a WPS-only upload exposes only engines that can parse that extension', asy
     assert.deepEqual([...extensions], ['wps'])
     assert.equal(vm.getEngineOptions(extensions).some((o: any) => o.value === 'mineru'), false)
     assert.equal(vm.getEngineForGroup(extensions), 'builtin')
+  } finally { unmount() }
+})
+
+test('prompt actions are limited to editable local agent forms', async () => {
+  const f = fixture()
+  const props = vue.reactive({
+    visible: false, mode: 'edit', readOnly: false,
+    agent: { id: 'agent', tenant_id: 7, name: 'Local', config: { model_id: 'model' } },
+  })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  try {
+    assert.equal(vm.canAssistEditor, false)
+    props.visible = true
+    await settle()
+    assert.equal(vm.canAssistEditor, true)
+    props.readOnly = true
+    await settle()
+    assert.equal(vm.canAssistEditor, false)
+    props.agent.tenant_id = 8
+    props.readOnly = false
+    await settle()
+    assert.equal(vm.canAssistEditor, false)
+    props.visible = false
+    await settle()
+    props.mode = 'create'
+    props.visible = true
+    await settle()
+    assert.equal(vm.canAssistEditor, true)
   } finally { unmount() }
 })
