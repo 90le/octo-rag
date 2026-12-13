@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **168**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **169**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 整页重写的输入上限：`WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（`0` 表示不启用），取值见 [发布记录](releases.md)；超限直接报错不调用模型，原页面保持不变。
 - 迁移由独立 `migrate` 工具执行，绕过应用启动守卫，详见 [构建与部署](deploy.md)。
-- SQLite（桌面版与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 84。
+- SQLite（桌面版与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 85。
+- PostgreSQL 169 与 SQLite 85 为转询目标新增可空的 `rule_json` 列。已有目标不自动生成规则或取得新授权，旧应用可忽略该列。升级先迁移再使用管理接口，恢复时保留数据，不在生产执行 down。
 - PostgreSQL 168 与 SQLite 84 仅新增产品转询目标、专用子区映射和轮次表及约束，不导入凭据、授权或历史消息。目标初始关闭，旧应用可忽略这些表。实际迁移单独授权，按一致性恢复点回退，不用 down 脚本回滚生产。
 - PostgreSQL 167 与 SQLite 83 为纯新增迁移，在 `tenants` 增加可空的 `default_settings` 列，仅保存工作区默认模型 ID。未配置时沿用部署默认值，搜索引擎仍使用提供方的默认标记。旧应用可忽略该列。
 - SQLite 82 统一存量时间戳的 UTC 文本格式，保留原始时间点和小数精度。升级前预留维护窗口并创建一致性恢复点。降级脚本无法还原历史时区文本。PostgreSQL 166 无数据变更。
