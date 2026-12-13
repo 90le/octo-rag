@@ -643,6 +643,37 @@ func TestMCPDirectoryPreservesExactNumericSchemaValues(t *testing.T) {
 	changed := func(schema string) bool {
 		return tool.definitionChanged([]*types.MCPTool{{Name: "lookup", InputSchema: json.RawMessage(schema)}})
 	}
+	require.False(t, changed(`{"const":9007199254740992}`))
 	require.False(t, changed(`{"const":9007199254740992.0}`))
 	require.True(t, changed(`{"const":9007199254740993}`))
+}
+
+func TestMCPDirectoryMalformedSchemaUsesExactBytes(t *testing.T) {
+	const invalid = `{"type":"object"} null`
+	tool := &MCPTool{mcpTool: &types.MCPTool{Name: "lookup", InputSchema: json.RawMessage(invalid)}}
+	changed := func(schema string) bool {
+		return tool.definitionChanged([]*types.MCPTool{{Name: "lookup", InputSchema: json.RawMessage(schema)}})
+	}
+	require.False(t, changed(invalid))
+	require.True(t, changed(invalid+" "))
+	require.True(t, changed(`{"type":"object"}`))
+}
+
+func BenchmarkMCPDirectoryUnchangedSchema(b *testing.B) {
+	const schema = `{"type":"object","properties":{"name":{"type":"string"},"id":{"type":"integer","minimum":9007199254740993},"private_note":{"type":"string"},"fields":{"type":"array","items":{"type":"string"}}},"required":["id","fields"]}`
+	tool := &MCPTool{mcpTool: &types.MCPTool{Name: "lookup", InputSchema: json.RawMessage(schema)}}
+	for _, tc := range []struct{ name, live string }{
+		{"identical", schema},
+		{"reformatted", " " + schema},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			live := []*types.MCPTool{{Name: "lookup", InputSchema: json.RawMessage(tc.live)}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if tool.definitionChanged(live) {
+					b.Fatal("equivalent schemas should not trigger a directory refresh")
+				}
+			}
+		})
+	}
 }

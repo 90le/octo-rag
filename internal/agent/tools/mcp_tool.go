@@ -1048,12 +1048,13 @@ func (t *MCPTool) definitionChanged(current []*types.MCPTool) bool {
 		if tool == nil || tool.Name != t.mcpTool.Name {
 			continue
 		}
-		saved, savedErr := jsonschema.UnmarshalJSON(bytes.NewReader(t.mcpTool.InputSchema))
-		live, liveErr := jsonschema.UnmarshalJSON(bytes.NewReader(tool.InputSchema))
-		if savedErr != nil || liveErr != nil {
-			return !bytes.Equal(t.mcpTool.InputSchema, tool.InputSchema)
+		// Directory drift also treats byte-identical malformed schemas as
+		// unchanged. Keep this shortcut out of argument and approval matching.
+		if bytes.Equal(t.mcpTool.InputSchema, tool.InputSchema) {
+			return false
 		}
-		return !mcp.EqualJSONValues(saved, live)
+		equal, err := mcp.EqualJSONDocuments(t.mcpTool.InputSchema, tool.InputSchema)
+		return err != nil || !equal
 	}
 	return true
 }
