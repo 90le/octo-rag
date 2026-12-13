@@ -1220,6 +1220,8 @@ watch(spaceSelection, (val) => {
   // value fall through to the per-space fetch branch (which would 404
   // on the string "shared").
   if (val === 'shared') {
+    spaceKbsList.value = []
+    spaceKbsLoading.value = false
     spaceSelection.value = 'all'
     return
   }
@@ -1228,8 +1230,8 @@ watch(spaceSelection, (val) => {
     spaceKbsLoading.value = false
     return
   }
-  spaceKbsLoading.value = true
   spaceKbsList.value = []
+  spaceKbsLoading.value = true
   listOrganizationSharedKnowledgeBases(val).then((res) => {
     if (requestSeq !== spaceKbsRequestSeq) return
     if (res.success && res.data) {
@@ -1284,6 +1286,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  spaceKbsRequestSeq++
   window.removeEventListener('knowledgeFileUploaded', handleUploadFinishedEvent as EventListener)
 
   if (uploadRefreshTimer) {
