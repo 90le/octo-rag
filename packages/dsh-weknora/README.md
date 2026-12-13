@@ -1,180 +1,116 @@
-# @wxg-prc-cpg/dsh-weknora
+# Octo (业问) for DeepSeek Harness
 
-English | [简体中文](./README_CN.md)
+English · [简体中文](./README_CN.md)
 
-[npm](https://www.npmjs.com/package/@wxg-prc-cpg/dsh-weknora)
+This [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin connects to [Octo](https://github.com/90le/octo-weknora), the enterprise knowledge assistant maintained by Miaozhen (秒针). Search sources, read documents or ask Octo for a cited answer. The plugin calls the REST and streaming APIs directly and requires no Octo CLI.
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) plugin that gives the harness agent
-first-class access to a [WeKnora](https://github.com/Tencent/WeKnora) knowledge base: hybrid retrieval, full document
-reading, and WeKnora's own composed answers with citations.
+## Install and check your first search
 
-dsh ships no retrieval, embedding or knowledge-base capability of its own — its search tools (`grep`, `glob`) read the
-workspace, and `web_search` reads the internet. This plugin fills that gap with your organization's documents.
-
-## Install
+Use Node.js 24 and pnpm 10. From the repository root, build and install the local package. `@90le/dsh-octo` is a local package name and has no npm release.
 
 ```sh
-# from npm (recommended: installs prebuilt code, no build permission needed)
-dsh plugin --profile web add @wxg-prc-cpg/dsh-weknora
-
-# or from a checkout of this repository
+npm ci --prefix packages/dsh-weknora
 dsh plugin --profile web add ./packages/dsh-weknora
 ```
 
-Then point it at your deployment. The shipped configuration layer reads environment variables, so the quickest start is:
+Installing a local directory links the profile to that checkout. For a standalone install, create `.scratch/` at the repository root, run `npm pack --pack-destination ../../.scratch` in `packages/dsh-weknora`, and pass the resulting `.tgz` path to the install command in place of the source directory.
+
+Use a fresh profile when switching from a linked directory to a tarball. With dsh 0.2.2-rc.5 and pnpm 10.18 on Windows, removing the directory and adding a tarball to the same profile can clear `node_modules` in the linked checkout. If needed, restore the development dependencies with `npm ci --prefix packages/dsh-weknora` from the repository root.
+
+Supply `OCTO_DSH_API_KEY` through your runtime environment. A platform key also needs `OCTO_DSH_TENANT_ID`. Replace the example address and optional knowledge base IDs with your own.
 
 ```sh
-export WEKNORA_BASE_URL=https://weknora.example.com   # or http://localhost:8080
-export WEKNORA_API_KEY=sk-...                          # a WeKnora API key with `retrieve` (+ `chat` for ask)
-export WEKNORA_KNOWLEDGE_BASE_IDS=kb-123,kb-456        # optional default scope
-export WEKNORA_RESOURCE_URLS=public                    # default; `handle` keeps internal file refs
+export OCTO_DSH_BASE_URL=https://octo.example.com
+export OCTO_DSH_KNOWLEDGE_BASE_IDS=kb-product,kb-ops
 dsh web
 ```
 
-For anything beyond that, override the row from your profile's `cordis.patch.yml`
-(`$DSH_HOME/profiles/<name>/cordis.patch.yml`):
+Ask the assistant to list available knowledge bases with `octo_list_knowledge_bases`. Then search for a known passage with `octo_search` and verify the returned document title and `knowledge_id`.
+
+## Tools
+
+| Tool | Endpoint | Result |
+|---|---|---|
+| `octo_list_knowledge_bases` | `GET /knowledge-bases` | Visible knowledge bases with IDs, names and descriptions |
+| `octo_search` | `POST /knowledge-search` and `GET /knowledge/search` | Ranked passages, scores, chunk indexes, `knowledge_id` and title matches |
+| `octo_read_document` | `GET /chunks/:knowledge_id` and `GET /knowledge/:id` | Ordered passages with pagination, title and summary on page one |
+| `octo_ask` | `POST /sessions`, then `POST /knowledge-chat/:id` or `POST /agent-chat/:id` | Answer, citations, server-side tool names and a resumable `session_id` |
+
+Start with `octo_search` for source text. Follow a promising hit with `octo_read_document` using its `knowledge_id`. In Code Mode, call `await tools.octo_search({ query })`. For synthesis across documents, `octo_ask` calls a model on the Octo server. It creates a session unless you pass an existing `session_id`. The server records the conversation.
+
+Listing, search and reading need `retrieve`. Asking also needs `chat`. The plugin provides no knowledge ingestion, editing or deletion tools. It sends the key in `X-API-Key`. Platform keys select a workspace with `X-Tenant-ID`.
+
+## Configuration and compatibility
+
+| Environment variable | Field | Behavior |
+|---|---|---|
+| `OCTO_DSH_BASE_URL` | `baseUrl` | Defaults to `http://localhost:8080/api/v1`. The API suffix is optional. |
+| `OCTO_DSH_API_KEY` | `apiKey` | Omit to send no key |
+| `OCTO_DSH_TENANT_ID` | `tenantId` | Workspace for a platform key |
+| `OCTO_DSH_KNOWLEDGE_BASE_IDS` | `knowledgeBaseIds` | Comma-separated default knowledge base IDs |
+| `OCTO_DSH_AGENT_ID` | `agentId` | Optional custom agent for `octo_ask`. Defaults to RAG. |
+| `OCTO_DSH_RESOURCE_URLS` | `resourceUrls` | `public` requests loadable image URLs. `handle` keeps `resource://` handles. |
+
+- The server enforces access. Default knowledge base IDs narrow a query. Without a scope, search and RAG answers reuse the visible knowledge base list fetched by this plugin instance. Reload after access changes to refresh the list. A custom agent with no explicit scope uses the server's selection.
+- When the server explicitly rejects `resource_urls=public` with HTTP 403, the client retries using `handle` and keeps this mode for the instance. Other authorization errors propagate.
+- The bundled row defaults to `octo_*` tools. With legacy `WEKNORA_*` variables alone, the same suffixes configure `weknora_*` tools. Setting any listed `OCTO_DSH_*` variable, even to an empty value, selects that namespace as a unit. Set the host, key, workspace and scope together. The plugin never fills missing fields from another deployment or the CLI.
+- To move from the upstream package, keep a copy of the current profile and configuration. Test in another profile or remove the old package with `dsh plugin --profile web remove @wxg-prc-cpg/dsh-weknora` before adding the local package. Loading both in one profile would conflict. To roll back, remove `@90le/dsh-octo` and restore the old package and configuration.
+- JavaScript callers can import `OctoClient` and `OctoApiError`. The existing exports `WeknoraClient` and `WeknoraApiError` alias the same classes.
+
+## Profile overrides
+
+In `$DSH_HOME/profiles/<name>/cordis.patch.yml`, use the existing row ID `weknora` to keep profile patches compatible. This example uses the environment connection and disables server-side answers.
 
 ```yaml
 - id: weknora
   config:
-    baseUrl: https://weknora.example.com
-    apiKey: !!js process.env.WEKNORA_API_KEY
-    knowledgeBaseIds:
-      - kb-product-docs
-    agentId: ''            # a WeKnora custom agent id makes `weknora_ask` use the ReAct pipeline
-    maxResults: 8
-    maxChunkChars: 1200
-    requestTimeoutMs: 30000
-    chatTimeoutMs: 300000
-    resourceUrls: handle   # default is `public` so cited images are directly loadable; `handle` keeps internal refs
-    toolPrefix: weknora    # rename the tools, e.g. to mount two deployments side by side
+    fromEnvironment: true
+    toolPrefix: octo
     tools:
-      listKnowledgeBases: true
-      search: true
-      readDocument: true
-      ask: true
+      ask: false
 ```
 
-A patch replaces the row's whole `config`, so restate every field you keep. Invalid configuration fails the plugin load
-with a message naming each violation, rather than failing inside the first tool call.
-
-Mounting two deployments is two rows with two prefixes:
+Each override replaces the whole `config`. For explicit connections, omit `fromEnvironment` and define the host and key source in each row. Assign a distinct prefix per instance. Legacy hand-written rows and programmatic calls with no prefix still default to `weknora_*`.
 
 ```yaml
+- id: weknora
+  config:
+    baseUrl: https://octo.example.com
+    apiKey: !!js process.env.OCTO_DSH_API_KEY
+    knowledgeBaseIds: [kb-product]
+    toolPrefix: octo
 - insert:
-    - id: weknora-internal
-      name: "@wxg-prc-cpg/dsh-weknora"
-      config: { baseUrl: https://kb.internal.example.com, toolPrefix: internal_kb }
-    - id: weknora-public
-      name: "@wxg-prc-cpg/dsh-weknora"
-      config: { baseUrl: https://kb.public.example.com, toolPrefix: public_kb }
+    - id: octo-ops
+      name: "@90le/dsh-octo"
+      config:
+        baseUrl: https://ops.example.com
+        apiKey: !!js process.env.OPS_KB_KEY
+        toolPrefix: ops
 ```
 
-## Tools
-
-| Tool | WeKnora endpoint | What the model gets |
+| Field | Default | Behavior |
 |---|---|---|
-| `weknora_list_knowledge_bases` | `GET /knowledge-bases` | Knowledge base names and ids, to report what exists or to narrow a later search |
-| `weknora_search` | `POST /knowledge-search` + `GET /knowledge/search` | Ranked passages verbatim, each with a `knowledge_id`, score and chunk index, plus any document the query names |
-| `weknora_read_document` | `GET /chunks/:knowledge_id` + `GET /knowledge/:id` | One document's passages reassembled in order, led by its title and summary, with paging |
-| `weknora_ask` | `POST /sessions` (new sessions only), then `POST /knowledge-chat/:id` or `POST /agent-chat/:id` | WeKnora's own answer, its citations, the server-side tools it used, and a resumable `session_id` |
-
-`weknora_search` is the workhorse: it returns the source text for the agent to reason over, which keeps the agent's own
-reasoning auditable. It answers two questions the model cannot always tell apart — *where is this discussed* and *where
-is the document called X* — by matching passage content and document names in the same call. A query that reads like a
-title additionally reports the documents it names, so a document whose wording differs from its own title is still
-reachable.
-
-Scope works without configuration. An unscoped call is refused by the retrieval endpoint and answered from nothing by
-the RAG one, so when `knowledgeBaseIds` is empty the plugin resolves every knowledge base the credential can see and
-uses all of them, resolving that list once per process and sharing it between `weknora_search` and `weknora_ask`.
-Making the model choose first would be worse: knowledge bases are frequently named too poorly to choose between.
-
-`weknora_ask` delegates the whole question to WeKnora. Reserve it for broad or synthesis questions spanning many
-documents, where retrieving passages yourself would take several rounds — it runs another model server-side, so it is
-slow, and it returns a conclusion rather than the evidence behind it. With `agentId` set it leaves the scope alone: a
-custom agent resolves its own from its KB selection mode, and ids sent from here would override that.
-
-`weknora_read_document` exists because retrieval returns fragments: once a passage looks right, the agent usually needs
-its neighbours. Every search hit carries the `knowledge_id` that call needs, and page 1 leads with the document's title
-and WeKnora's generated summary so a long document can be judged without paging through it.
-
-In [Code Mode](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/tools/README.md) the same tools
-are available as `await tools.weknora_search({ query })`, which is a good fit for multi-hop retrieval: one program can
-fan out across ten sub-questions without ten model round trips.
-
-## Permissions and data flow
-
-The plugin has no tools for ingesting documents, editing chunks, or deleting knowledge-base content.
-Listing knowledge bases, searching, and reading documents require only the `retrieve` scope. `weknora_ask` also
-requires `chat`. It creates a server-side WeKnora session if no `session_id` is supplied; otherwise it continues the
-specified session. This records a chat turn in WeKnora, streams the answer, and returns the session ID for follow-up.
-
-The key is sent as `X-API-Key`. Set `tenantId` as well if you use a platform-scoped key, which needs `X-Tenant-ID` to
-select a workspace. Errors are reported with the HTTP status and WeKnora's own reason, never with the key.
-
-Passage content is clipped to `maxChunkChars` before it reaches the model, so one oversized document cannot eat the
-context window. The clip is reported to the model (`truncated: true`) instead of silently hiding text.
-
-With the default `resourceUrls: public`, WeKnora rewrites cited `resource://` figures into directly loadable `http(s)`
-URLs. Copy those Markdown images into the assistant reply and the dsh web UI will render the picture. A
-knowledge-base-restricted API key cannot receive public URLs (WeKnora answers 403); the plugin retries that call in
-handle mode and keeps using handles afterwards.
-
-The shipped configuration layer also reads `WEKNORA_RESOURCE_URLS` (`public` or `handle`).
-
-## Configuration reference
-
-| Field | Default | Notes |
-|---|---|---|
-| `baseUrl` | `http://localhost:8080/api/v1` | `/api/v1` is appended when missing |
-| `apiKey` | unset | `X-API-Key`; unset means an unauthenticated deployment |
-| `tenantId` | unset | `X-Tenant-ID`, required for platform-scoped keys |
-| `knowledgeBaseIds` | `[]` | Default scope when a call names none; empty means every knowledge base the credential can see |
-| `agentId` | unset | Sends `weknora_ask` to the ReAct pipeline |
-| `maxResults` | `8` | Also the ceiling for `max_results` and for cited references |
-| `maxChunkChars` | `1200` | Per-passage character budget |
-| `requestTimeoutMs` | `30000` | Retrieval and document reads |
-| `chatTimeoutMs` | `300000` | `weknora_ask`, which waits on WeKnora's own model calls |
-| `resourceUrls` | `public` | `public` returns directly loadable file URLs; `handle` keeps internal `resource://` refs. A knowledge-base-restricted API key is retried as `handle`. Override with `WEKNORA_RESOURCE_URLS`. |
-| `toolPrefix` | `weknora` | Tool-name prefix, `^[a-z][a-z0-9_]*$` |
-| `tools.*` | all `true` | Register fewer tools to spend fewer prompt tokens |
+| `fromEnvironment` | On in the bundle, off in custom rows | Cannot combine with an explicit `baseUrl`, `apiKey` or `tenantId` |
+| `toolPrefix` | See above | Registers one set of tools. Must match `^[a-z][a-z0-9_]*$`. |
+| `tools.*` | All enabled | Toggle `listKnowledgeBases`, `search`, `readDocument` and `ask` individually. Keep at least one enabled. |
+| `maxResults` | 8 | Maximum hits and citations |
+| `maxChunkChars` | 1200 | Character limit per passage. Truncation sets `truncated`. |
+| `requestTimeoutMs` | 30000 | Listing, retrieval and reading |
+| `chatTimeoutMs` | 300000 | Streamed answers |
 
 ## Development
 
+The plugin itself requires Node.js ≥ 20.11 and has zero runtime dependencies. DSH session persistence needs zstd support in Node.js and pnpm on PATH. Run these commands in the plugin directory.
+
 ```sh
-npm install
-npm test          # builds, then runs the unit and contract tests
+npm ci
+npm test
 npm run typecheck
+DSH_BIN=/path/to/dsh npm run e2e
 ```
 
-The end-to-end check installs the package into a throwaway dsh profile, boots the headless profile against a mock
-WeKnora backend and a deterministic OpenAI-compatible model, and asserts that the harness really called the tools and
-answered from what they returned:
-
-```sh
-npm run build
-node test/e2e/run-in-dsh.mjs                        # installs dsh from npm on first run
-DSH_BIN=/path/to/dsh node test/e2e/run-in-dsh.mjs   # or reuse an existing install
-```
-
-dsh needs a Node build with zstd support (Node ≥ 22.15 or ≥ 24) for its session persistence, and pnpm ≥ 10 on `PATH`,
-because `dsh plugin add` installs into the profile through pnpm and the profile it writes keeps its settings in
-`pnpm-workspace.yaml`. The plugin itself runs on Node ≥ 20.11 and needs neither.
-
-`test/fixtures/api-contract.json` records every WeKnora call this plugin makes. `test/contract.test.mjs` asserts the
-plugin still emits exactly those calls, and `contract/contract_test.go` asserts WeKnora's real Go request and response
-types still accept and serve them — so a rename on either side fails CI instead of a user's agent.
-
-## Compatibility
-
-The headless integration test uses dsh `0.2.2-rc.5` with a mock WeKnora server and a fake model.
-
-Verified against dsh `0.1.0-rc.8` and WeKnora `0.8.0`. dsh is in developer preview and states that breaking changes
-will happen; this package deliberately has **no runtime dependencies** and hands `ctx.tools.register()` a plain object,
-so it does not pin any harness package version. If a harness release changes the tool-definition contract, open an issue
-against this repository.
+`DSH_BIN` accepts an executable or the JavaScript entry point. Omitting it installs DSH in a temporary directory. The headless integration test uses a temporary profile, a simulated backend and a fake model. The repository tests against dsh `0.2.2-rc.5`. The JavaScript tests replay both tool prefixes against `test/fixtures/api-contract.json`, which Go tests also check against the server types.
 
 ## License
 
-MIT, same as WeKnora and dsh.
+Based on Tencent/WeKnora's MIT-licensed plugin. The local package includes the original copyright and third-party notices in `LICENSE`.

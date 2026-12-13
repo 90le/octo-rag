@@ -153,6 +153,10 @@ IM 渠道的“消息处理记录”显示最近处理与投递状态。处理�
 
 IM、嵌入会话、共享 API 密钥、MCP 端点和代理操作创建的会话仍按会话分配。Octo 群聊、子区和私聊继续执行各自的沙箱授权与文件投递检查。
 
+## DeepSeek Harness 插件
+
+按[本地安装说明](../../packages/dsh-weknora/README_CN.md)安装 `@90le/dsh-octo`，默认使用 `octo_` 工具和 `OCTO_DSH_` 配置。沿用旧环境的客户端可继续使用原前缀。切换连接时请整组设置地址、密钥和工作区，避免把旧部署的参数带到新部署。
+
 ## MCP 授权回调
 
 使用 MCP OAuth 时，建议将 `APP_EXTERNAL_URL` 设为用户访问本部署的外部地址。回调路径固定为 `/api/v1/mcp-oauth/callback`。未配置时校验请求的 Origin。嵌入渠道只允许发起和查询对应助手已授权服务的认证。

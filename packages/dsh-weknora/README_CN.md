@@ -1,167 +1,116 @@
-# @wxg-prc-cpg/dsh-weknora
+# 业问 Octo · DeepSeek Harness 插件
 
-[English](./README.md) | 简体中文
+[English](./README.md) · 简体中文
 
-[npm](https://www.npmjs.com/package/@wxg-prc-cpg/dsh-weknora)
+[业问 Octo](https://github.com/90le/octo-weknora) 由秒针维护。插件通过 REST 和流式接口，让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）检索已授权的知识库、翻阅原文，或委托业问生成带引用的回答。无需安装 Octo CLI。
 
-一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）插件，让 harness 里的 Agent 直接用上
-[WeKnora](https://github.com/Tencent/WeKnora) 知识库：混合检索、按文档通读、以及 WeKnora 自己带引用的成稿答案。
+## 安装与第一次检索
 
-dsh 本身没有任何检索、向量或知识库能力——它的 `grep`、`glob` 只看工作区文件，`web_search` 只看互联网。这个插件把缺的这一
-块换成你自己的文档。
-
-## 安装
+使用 Node.js 24 和 pnpm 10。在仓库根目录构建并安装本地包。`@90le/dsh-octo` 是本地包名，未发布到 npm。
 
 ```sh
-# 从 npm 安装（推荐：装到的是构建产物，用户无需授权执行构建脚本）
-dsh plugin --profile web add @wxg-prc-cpg/dsh-weknora
-
-# 或者从本仓库的检出目录安装
+npm ci --prefix packages/dsh-weknora
 dsh plugin --profile web add ./packages/dsh-weknora
 ```
 
-然后把它指向你的部署。插件自带的配置层会读环境变量，所以最快的起步方式是：
+直接安装源码目录时，profile 会链接到检出目录。若后续需要移走源码，先在仓库根目录创建 `.scratch/`，再进入 `packages/dsh-weknora` 运行 `npm pack --pack-destination ../../.scratch`，把安装命令的目录参数换成生成的 `.tgz` 文件路径。
+
+从目录切换到压缩包时建议使用新的 profile。在 Windows 上实测，dsh 0.2.2-rc.5 与 pnpm 10.18 在同一 profile 移除目录再添加压缩包后，可能清掉原目录的 `node_modules`。遇到这种情况，在仓库根目录重新执行 `npm ci --prefix packages/dsh-weknora` 即可恢复开发依赖。
+
+将 `OCTO_DSH_API_KEY` 通过运行环境注入。平台级 Key 还需设置 `OCTO_DSH_TENANT_ID`。以下示例把默认查询范围设为两个知识库，请替换为部署对应的地址和 ID。
 
 ```sh
-export WEKNORA_BASE_URL=https://weknora.example.com   # 或 http://localhost:8080
-export WEKNORA_API_KEY=sk-...                          # 需要 `retrieve` 能力（用 ask 还需要 `chat`）
-export WEKNORA_KNOWLEDGE_BASE_IDS=kb-123,kb-456        # 可选的默认知识库范围
-export WEKNORA_RESOURCE_URLS=public                    # 默认；改成 `handle` 则保留内部文件引用
+export OCTO_DSH_BASE_URL=https://octo.example.com
+export OCTO_DSH_KNOWLEDGE_BASE_IDS=kb-product,kb-ops
 dsh web
 ```
 
-超出这个范围的配置，在 profile 自己的 `cordis.patch.yml`（`$DSH_HOME/profiles/<name>/cordis.patch.yml`）里覆盖这一行：
+在会话里请助手用 `octo_list_knowledge_bases` 列出可见知识库，再用 `octo_search` 查询一段已知原文。确认结果中的文档标题和 `knowledge_id` 对应预期资料。
+
+## 四个工具
+
+| 工具 | 接口 | 结果 |
+|---|---|---|
+| `octo_list_knowledge_bases` | `GET /knowledge-bases` | 当前凭据可见的知识库名称、ID 和介绍 |
+| `octo_search` | `POST /knowledge-search`、`GET /knowledge/search` | 原文片段、得分、分块序号、`knowledge_id`，以及按标题命中的文档 |
+| `octo_read_document` | `GET /chunks/:knowledge_id`、`GET /knowledge/:id` | 按页读取有序分块，第一页包含标题和摘要 |
+| `octo_ask` | `POST /sessions`、`POST /knowledge-chat/:id` 或 `POST /agent-chat/:id` | 回答、引用、服务端工具和可继续追问的 `session_id` |
+
+检索证据时优先用 `octo_search`，上下文不够再按 `knowledge_id` 读取全文。Code Mode 可直接调用 `await tools.octo_search({ query })`。需要跨文档综合时再用 `octo_ask`，它会在业问服务端调用模型。未指定 `session_id` 时创建新会话，指定后续聊。会话和回答会保存在服务端。
+
+列表、检索与读取需要 `retrieve`，问答还需要 `chat`。插件不提供知识入库、编辑或删除工具。Key 经 `X-API-Key` 发送，平台级 Key 通过 `X-Tenant-ID` 选择工作区。
+
+## 连接、范围和兼容性
+
+| 环境变量 | 配置字段 | 默认值与用途 |
+|---|---|---|
+| `OCTO_DSH_BASE_URL` | `baseUrl` | `http://localhost:8080/api/v1`，可省略 `/api/v1` |
+| `OCTO_DSH_API_KEY` | `apiKey` | 未设置时不发送 Key |
+| `OCTO_DSH_TENANT_ID` | `tenantId` | 平台级 Key 对应的工作区 |
+| `OCTO_DSH_KNOWLEDGE_BASE_IDS` | `knowledgeBaseIds` | 逗号分隔的默认知识库 ID |
+| `OCTO_DSH_AGENT_ID` | `agentId` | 留空使用 RAG，设置后由指定智能体回答 |
+| `OCTO_DSH_RESOURCE_URLS` | `resourceUrls` | `public` 请求可直接加载的图片链接，`handle` 保留 `resource://` 句柄 |
+
+- 默认知识库范围用于缩小检索，不能代替服务端授权。未指定范围时，普通检索和 RAG 问答会复用当前插件实例查到的可见知识库列表。权限或知识库变动后可重新加载实例。自定义智能体未指定知识库时由服务端解析范围。
+- 仅当服务端明确拒绝 `resource_urls=public` 并返回 403 时，客户端才会重试并在该实例后续调用中改用 `handle`。其他权限错误直接返回。
+- 内置配置以 `octo_*` 为默认工具名。仅配置旧版 `WEKNORA_*` 同名后缀变量时，保留 `weknora_*`。上述任一 `OCTO_DSH_*` 变量出现即整组选用新配置，包括显式空值，不从旧部署或 CLI 补齐字段。迁移时请一起设置地址、Key、范围和工作区。
+- 从上游包切换时，先保留旧 profile 和配置副本，避免在同一 profile 同时加载两个包。使用独立 profile 验证，或先执行 `dsh plugin --profile web remove @wxg-prc-cpg/dsh-weknora`，再按上面的步骤添加本地包。回退时移除 `@90le/dsh-octo` 并恢复原包和配置。
+- 程序调用可从新包导入 `OctoClient` 与 `OctoApiError`。原有的 `WeknoraClient` 和 `WeknoraApiError` 仍是同一组类的别名。
+
+## 覆盖 profile
+
+在 `$DSH_HOME/profiles/<name>/cordis.patch.yml` 覆盖配置。`weknora` 是为现有 profile 保留的行 ID。示例沿用环境连接，只提供列表、检索和阅读。
 
 ```yaml
 - id: weknora
   config:
-    baseUrl: https://weknora.example.com
-    apiKey: !!js process.env.WEKNORA_API_KEY
-    knowledgeBaseIds:
-      - kb-product-docs
-    agentId: ''            # 填 WeKnora 自定义 Agent id，`weknora_ask` 就走 ReAct 流水线
-    maxResults: 8
-    maxChunkChars: 1200
-    requestTimeoutMs: 30000
-    chatTimeoutMs: 300000
-    resourceUrls: handle   # 默认是 `public`，引用里的图片给可直接加载的直链；`handle` 保留内部引用
-    toolPrefix: weknora    # 重命名工具，例如同时挂两个部署时
+    fromEnvironment: true
+    toolPrefix: octo
     tools:
-      listKnowledgeBases: true
-      search: true
-      readDocument: true
-      ask: true
+      ask: false
 ```
 
-patch 是整块替换该行的 `config`，所以要保留的字段需要一并写出。配置不合法会在插件加载阶段失败，并逐条列出问题，而不是等到
-模型第一次调用工具时才报错。
-
-同时挂两个部署，就是两行加两个前缀：
+手写行会整块替换 `config`。需要自定义地址时省略 `fromEnvironment`，在同一行声明连接及授权来源。每个实例使用独立的工具前缀。未指定前缀的旧手写行及程序调用默认保留 `weknora_*`。
 
 ```yaml
+- id: weknora
+  config:
+    baseUrl: https://octo.example.com
+    apiKey: !!js process.env.OCTO_DSH_API_KEY
+    knowledgeBaseIds: [kb-product]
+    toolPrefix: octo
 - insert:
-    - id: weknora-internal
-      name: "@wxg-prc-cpg/dsh-weknora"
-      config: { baseUrl: https://kb.internal.example.com, toolPrefix: internal_kb }
-    - id: weknora-public
-      name: "@wxg-prc-cpg/dsh-weknora"
-      config: { baseUrl: https://kb.public.example.com, toolPrefix: public_kb }
+    - id: octo-ops
+      name: "@90le/dsh-octo"
+      config:
+        baseUrl: https://ops.example.com
+        apiKey: !!js process.env.OPS_KB_KEY
+        toolPrefix: ops
 ```
 
-## 工具
-
-| 工具 | WeKnora 接口 | 模型拿到什么 |
+| 字段 | 默认值 | 作用 |
 |---|---|---|
-| `weknora_list_knowledge_bases` | `GET /knowledge-bases` | 知识库名称与 id，用于说明有哪些库，或为后续检索缩小范围 |
-| `weknora_search` | `POST /knowledge-search` + `GET /knowledge/search` | 原文片段与排序，每条带 `knowledge_id`、得分、分块序号，外加查询点名的文档 |
-| `weknora_read_document` | `GET /chunks/:knowledge_id` + `GET /knowledge/:id` | 单个文档按序拼回的正文，开头给出标题与摘要，支持翻页 |
-| `weknora_ask` | `POST /sessions`（仅新建会话时），然后调用 `POST /knowledge-chat/:id` 或 `POST /agent-chat/:id` | WeKnora 自己的答案、引用、服务端用过的工具，以及可续聊的 `session_id` |
+| `fromEnvironment` | 内置配置开启，手写行关闭 | 开启后不能同时设置 `baseUrl`、`apiKey` 或 `tenantId` |
+| `toolPrefix` | 见上文 | 只注册这一套工具，前缀须匹配 `^[a-z][a-z0-9_]*$` |
+| `tools.*` | 全部开启 | `listKnowledgeBases`、`search`、`readDocument`、`ask` 可独立配置，至少保留一个 |
+| `maxResults` | 8 | 单次检索结果与引用条数上限 |
+| `maxChunkChars` | 1200 | 每个片段字符预算，截断时标记 `truncated` |
+| `requestTimeoutMs` | 30000 | 列表、检索和阅读超时 |
+| `chatTimeoutMs` | 300000 | 流式回答超时 |
 
-`weknora_search` 是主力：它把原文交给 Agent 自己推理，Agent 的结论因此是可审计的。它在同一次调用里同时匹配片段内容和
-文档名，因为模型常常分不清自己要找的是「哪里讲了这件事」还是「那份叫 X 的文档在哪」。当查询读起来像个标题时，结果里会额外
-列出被点名的文档——这样即便某份文档的正文用词与标题完全不同，也依然够得着。
+## 开发与验证
 
-范围不需要配置。没有指定知识库的调用，检索接口会直接拒绝，RAG 接口则会在什么都没检索到的情况下作答，因此当
-`knowledgeBaseIds` 为空时，插件会自己解析出该凭据可见的全部知识库并一并使用；这份清单每个进程只解析一次，且由
-`weknora_search` 与 `weknora_ask` 共用。让模型先去挑反而更糟：知识库的命名往往糟糕到无从选择。
-
-`weknora_ask` 把整个问题委派给 WeKnora。它适合跨多篇文档、需要综合的宽泛问题，也就是自己检索要来回好几轮的场景；它在服务端
-再跑一个模型，所以慢，而且返回的是结论而非支撑结论的证据。配了 `agentId` 时它不会自己填范围：自定义 Agent 会按自己的知识库
-选择模式在服务端解析范围，从这里传 id 反而会把它覆盖掉。
-
-`weknora_read_document` 的存在是因为检索返回的是碎片：一旦某个片段看起来对，Agent 通常还需要它的上下文。每条检索结果都带
-着这次调用需要的 `knowledge_id`；第一页会先给出文档标题和 WeKnora 生成的摘要，长文档不必翻完才知道自己拿到的是什么。
-
-在 [Code Mode](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/tools/README.md) 下，同样的工具
-可以写成 `await tools.weknora_search({ query })`，特别适合多跳检索：一段程序里扇出十个子问题，而不是十次模型往返。
-
-## 权限与数据流
-
-插件不提供入库、修改分块或删除知识库内容的工具。列出知识库、检索和读取文档只需要 `retrieve` 权限。
-`weknora_ask` 还需要 `chat` 权限。未提供 `session_id` 时，它会在 WeKnora 服务端创建会话；提供时则继续该会话。
-这次问答会记录在 WeKnora 会话中；插件会流式获取答案，并返回会话 ID 供后续追问。
-
-Key 通过 `X-API-Key` 发送。如果用的是平台级 API Key，还需要配 `tenantId`，它会作为 `X-Tenant-ID` 选择工作空间。报错信息
-只包含 HTTP 状态码和 WeKnora 自己给出的原因，不会带上 Key。
-
-片段内容在进入模型前会按 `maxChunkChars` 截断，避免一份超大文档吃掉整个上下文窗口；截断这件事会明确告知模型
-（`truncated: true`），而不是悄悄丢文本。
-
-默认 `resourceUrls: public` 时，WeKnora 会把片段里的 `resource://` 图改写成可直接加载的 http(s) 直链——把这些 Markdown
-图片写进回复，dsh 网页端就会把图画出来。限定知识库的 API Key 拿不到直链（WeKnora 会 403），插件会把这次调用改回
-handle 模式，之后也一直用 handle。
-
-配置层还会读 `WEKNORA_RESOURCE_URLS`（`public` 或 `handle`）。
-
-## 配置项
-
-| 字段 | 默认值 | 说明 |
-|---|---|---|
-| `baseUrl` | `http://localhost:8080/api/v1` | 缺少 `/api/v1` 时自动补全 |
-| `apiKey` | 未设置 | `X-API-Key`；不设表示部署无鉴权 |
-| `tenantId` | 未设置 | `X-Tenant-ID`，平台级 Key 必填 |
-| `knowledgeBaseIds` | `[]` | 调用未指定范围时的默认值；留空表示检索该凭据可见的全部知识库 |
-| `agentId` | 未设置 | 让 `weknora_ask` 走 ReAct 流水线 |
-| `maxResults` | `8` | 同时是 `max_results` 与引用条数的上限 |
-| `maxChunkChars` | `1200` | 单个片段的字符预算 |
-| `requestTimeoutMs` | `30000` | 检索与读文档 |
-| `chatTimeoutMs` | `300000` | `weknora_ask`，要等 WeKnora 自己的模型调用 |
-| `resourceUrls` | `public` | `public` 返回可直接加载的文件直链；`handle` 保留内部 `resource://` 引用。限定知识库的 API Key 会自动回退到 `handle`。可用 `WEKNORA_RESOURCE_URLS` 覆盖。 |
-| `toolPrefix` | `weknora` | 工具名前缀，需匹配 `^[a-z][a-z0-9_]*$` |
-| `tools.*` | 全部 `true` | 少注册几个工具就少占几分 prompt |
-
-## 开发
+插件自身要求 Node.js ≥ 20.11，无运行时依赖。DSH 的会话持久化需要支持 zstd 的 Node.js 和 PATH 上的 pnpm。以下命令在插件目录运行。
 
 ```sh
-npm install
-npm test          # 先构建，再跑单元测试与契约测试
+npm ci
+npm test
 npm run typecheck
+DSH_BIN=/path/to/dsh npm run e2e
 ```
 
-端到端检查会把这个包装进一个临时 dsh profile，用 mock 的 WeKnora 后端和一个确定性的 OpenAI 兼容模型启动 headless
-profile，并断言 harness 真的调用了工具、并且答案来自工具返回的内容：
-
-```sh
-npm run build
-node test/e2e/run-in-dsh.mjs                        # 首次运行会从 npm 装一个 dsh
-DSH_BIN=/path/to/dsh node test/e2e/run-in-dsh.mjs   # 或者复用已有安装
-```
-
-dsh 的会话持久化需要带 zstd 的 Node（≥ 22.15 或 ≥ 24），并且 `PATH` 上要有 pnpm ≥ 10——`dsh plugin add` 通过 pnpm 装进
-profile，而它写出的 profile 把设置放在 `pnpm-workspace.yaml` 里。插件自身只要求 Node ≥ 20.11，两者都不需要。
-
-`test/fixtures/api-contract.json` 记录了本插件发出的每一个 WeKnora 调用。`test/contract.test.mjs` 断言插件仍然只发这些
-调用，`contract/contract_test.go` 断言 WeKnora 真实的 Go 请求/响应类型仍然接受并提供这些字段——任何一侧改名都会在 CI 挂掉，
-而不是在用户的 Agent 里挂掉。
-
-## 兼容性
-
-无界面集成测试使用 dsh `0.2.2-rc.5`、模拟 WeKnora 服务和模拟模型。
-
-已针对 dsh `0.1.0-rc.8` 与 WeKnora `0.8.0` 验证。dsh 处于 developer preview 并明确会有破坏性变更；本包因此**没有任何运行
-时依赖**，交给 `ctx.tools.register()` 的只是一个普通对象，不锁定任何 harness 包版本。如果 harness 的工具定义契约发生变化，
-请在本仓库提 issue。
+`DSH_BIN` 可指向可执行文件或 dsh 的 JavaScript 入口。省略时测试会在临时目录安装 DSH。集成测试使用临时 profile、模拟服务和模拟模型。仓库基准为 dsh `0.2.2-rc.5`。`test/fixtures/api-contract.json` 由 JS 双前缀请求测试和 Go 服务类型测试共享。
 
 ## 许可
 
-MIT，与 WeKnora 和 dsh 一致。
+基于 Tencent/WeKnora 的 MIT 许可插件开发，保留原有版权及第三方声明。参见随包提供的 `LICENSE`。

@@ -1,8 +1,8 @@
-name: Build & Publish (dsh-weknora)
+name: Octo DSH plugin
 
-# Build, test, and publish the DeepSeek Harness plugin (packages/dsh-weknora/) to npm.
+# Validate the local Octo DeepSeek Harness bundle in packages/dsh-weknora/.
 #
-# Three jobs:
+# Jobs:
 #   test      typecheck, unit tests, both halves of the contract, and a
 #             packaging check
 #   e2e       install the package into a throwaway dsh profile and drive real
@@ -15,9 +15,8 @@ name: Build & Publish (dsh-weknora)
 # dsh is in developer preview.
 #
 # The e2e, drift and publish jobs are upstream-only (see the `if:` on each).
-# The npm package belongs to Tencent/WeKnora, so in this fork those jobs are
-# skipped rather than run. The `test` job runs in both repositories. Aside
-# from license packaging metadata, this fork carries the plugin as of v0.8.3.
+# Only `test` runs in this fork. Octo ships a local, private package. The
+# upstream npm package and publishing workflow remain upstream-owned.
 
 on:
   push:
@@ -51,7 +50,7 @@ env:
   DSH_PINNED_SPEC: "@deepseek-ai/dsh@0.2.2-rc.5"
   # The contract's Go half lives in this repository's module. app.yml runs it
   # only for a Go diff, so a change to the fixture or to the plugin alone would
-  # otherwise skip the side that checks WeKnora still serves those calls.
+  # otherwise skip the side that checks Octo still serves those calls.
   GO_VERSION: "1.26"
   # `dsh plugin add` shells out to pnpm to install into the profile, and the
   # runner image ships only npm and yarn. The profile it writes carries its
@@ -93,18 +92,20 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Contract tests against WeKnora's Go types
+      - name: Contract tests against Octo's Go types
         working-directory: ${{ github.workspace }}
         run: go test ./packages/dsh-weknora/contract/...
 
-      - name: Pack and verify the published file list
+      - name: Pack and verify the local bundle
         run: |
           set -eo pipefail
           PACK_DIR="$(mktemp -d)"
           npm pack --json --pack-destination "${PACK_DIR}" > "${PACK_DIR}/pack.json"
           node -e "
-            const files = require(process.argv[1])[0].files.map(f => f.path);
-            const required = ['LICENSE', 'dist/index.js', 'dist/index.d.ts', 'cordis.patch.yml', 'README.md', 'package.json'];
+            const pack = require(process.argv[1])[0];
+            if (pack.name !== '@90le/dsh-octo') throw new Error('wrong Octo package name');
+            const files = pack.files.map(f => f.path);
+            const required = ['LICENSE', 'dist/index.js', 'dist/index.d.ts', 'cordis.patch.yml', 'README.md', 'README_CN.md', 'package.json'];
             const missing = required.filter(name => !files.includes(name));
             if (missing.length > 0) {
               console.error('missing from the tarball: ' + missing.join(', '));
