@@ -331,6 +331,188 @@ class Changelog(unittest.TestCase):
                 self.assertIn("**对话**", path.read_text(encoding="utf-8"))
 
 
+class ChangelogMerge(unittest.TestCase):
+    notes = check_docs.octo_changelog
+    version = "1.10.0"
+    base = Changelog.text.replace("## [未发布]\n", "## [未发布]\n\n仅记录本次变化。\n")
+
+    def add(self, text, category, topic, message="说明。"):
+        return self.notes.add_topic(text, self.version, category, topic, message)
+
+    def test_parallel_insertions_keep_each_order_and_deduplicate(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                base = self.base.replace("\n", newline)
+                shared = self.add(base, "新增", "对话")
+                left = self.add(self.add(shared, "修复", "甲"), "修复", "乙")
+                right = self.add(self.add(shared, "改进", "预览"), "修复", "丙")
+                expected = self.add(self.add(right, "修复", "甲"), "修复", "乙")
+                for a, b in ((left, right), (right, left)):
+                    self.assertEqual(self.notes.merge_unreleased(base, a, b, self.version), expected)
+                self.assertEqual(self.notes.merge_unreleased(base, shared, shared, self.version), shared)
+
+    def test_parallel_pr_order_is_stable_when_an_earlier_merge_contains_two_topics(self):
+        a, b, c = (self.add(self.base, "改进", key) for key in ("A", "B", "C"))
+
+        def merge(x, y):
+            return self.notes.merge_unreleased(self.base, x, y, self.version)
+
+        expected = self.add(self.add(a, "改进", "B"), "改进", "C")
+        for x, y, z in ((a, b, c), (a, c, b), (c, b, a)):
+            self.assertEqual(merge(merge(x, y), z), expected)
+
+    def test_empty_pending_block_and_insertion_before_old_entries(self):
+        empty = self.base.replace("### 修复\n\n- **扫描 PDF**　首次读取更快。\n\n", "", 1)
+        one = self.add(empty, "修复", "加载")
+        two = self.add(empty, "新增", "目录")
+        self.assertEqual(self.notes.merge_unreleased(empty, one, two, self.version), self.add(two, "修复", "加载"))
+        left = self.base.replace("- **扫描 PDF**", "- **目录**　按层级展开。\n- **扫描 PDF**", 1)
+        right = self.add(self.base, "修复", "附件")
+        self.assertEqual(self.notes.merge_unreleased(self.base, left, right, self.version), self.add(left, "修复", "附件"))
+
+    def test_reject_edits_removals_reordering_and_non_items(self):
+        first = "- **扫描 PDF**　首次读取更快。"
+        second = "- **目录**　说明。"
+        base = self.add(self.base, "修复", "目录")
+        left = self.add(base, "新增", "接口")
+        right = self.add(base, "修复", "引用")
+        for bad in (
+            base, right.replace(first, ""), right.replace("首次读取更快。", "改写。"),
+            right.replace(first + "\n" + second, second + "\n" + first),
+            right.replace("仅记录本次变化。", "替换说明。"),
+            right.replace("# Changelog", "# Changelog\n新的导航"),
+            right.replace("释放资源。", "改写已发布。"),
+            right.replace("### 修复", "### 修复\n\n备注", 1),
+            right.replace(second, second + "\n  续行"),
+            right.replace(second, second + "\n<<<<<<< HEAD"),
+            right.replace(second, second + "\n" + second),
+            right.replace(second, second + "\n\n### 其他"),
+            right.replace(first, first + " "),
+            right.replace(second, second + "\r"),
+            self.add(right, "新增", "接 口", "不同说明。"),
+            self.add(right, "改进", "接口"),
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.notes.merge_unreleased(base, left, bad, self.version)
+        a = self.add(left, "新增", "文档")
+        b = self.add(self.add(base, "新增", "文档"), "新增", "接口")
+        with self.assertRaisesRegex(ValueError, "顺序"):
+            self.notes.merge_unreleased(base, a, b, self.version)
+
+    @contextlib.contextmanager
+    def conflict(self, ours, theirs, crlf=False):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp)
+            path = root / "CHANGELOG.md"
+
+            def git(*args, status=0):
+                result = subprocess.run(
+                    ["git", "-c", "user.name=Octo", "-c", "user.email=test@example.org",
+                     "-c", "core.autocrlf=" + str(crlf).lower(), *args], cwd=root, capture_output=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                return result.stdout
+
+            def commit(content):
+                path.write_bytes(content.encode())
+                git("add", "CHANGELOG.md", "VERSION")
+                git("commit", "-qm", "test")
+
+            git("init", "-q", "-b", "main")
+            (root / "VERSION").write_text(self.version, encoding="utf-8")
+            commit(self.base)
+            git("switch", "-qc", "topic")
+            commit(theirs)
+            git("switch", "-q", "main")
+            commit(ours)
+            git("-c", "merge.conflictstyle=diff3", "merge", "topic", status=1)
+            self.assertIn(b"<<<<<<< HEAD", path.read_bytes())
+            with patch.object(self.notes, "ROOT", root), patch.dict(
+                    os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf",
+                    GIT_CONFIG_VALUE_0=str(crlf).lower()):
+                yield path, git
+
+    def command(self, *args, fails=False):
+        with patch("sys.argv", ["octo_changelog.py", "resolve", *args]), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            if fails:
+                with self.assertRaises(SystemExit) as exited:
+                    self.notes.main()
+                self.assertEqual(exited.exception.code, 2)
+                return err.getvalue()
+            self.notes.main()
+            return out.getvalue()
+
+    def test_real_git_conflict_preview_and_atomic_write_leave_index_unmerged(self):
+        ours = self.add(self.base, "修复", "甲")
+        theirs = self.add(self.base, "修复", "乙")
+        expected = self.add(theirs, "修复", "甲")
+        for left, right, crlf in ((ours, theirs, False), (theirs, ours, True)):
+            with self.subTest(crlf=crlf), self.conflict(left, right, crlf) as (path, git):
+                old = path.read_bytes()
+                stages = git("ls-files", "--unmerged")
+                self.command("--w", fails=True)
+                self.command("--pr", "42", "--write", fails=True)
+                self.assertTrue(self.notes.validate(old.decode(), self.version))
+                self.assertIn("-<<<<<<< HEAD", self.command())
+                self.assertEqual(path.read_bytes(), old)
+                with patch.object(os, "replace", wraps=os.replace) as replace:
+                    self.command("--write")
+                self.assertEqual(replace.call_count, 1)
+                self.assertEqual(path.read_bytes().decode(), expected.replace("\n", "\r\n" if crlf else "\n"))
+                self.assertEqual(git("ls-files", "--unmerged"), stages)
+                self.assertFalse(list(path.parent.glob(".CHANGELOG.*")))
+                git("restore", "--source=AUTO_MERGE", "--worktree", "--", "CHANGELOG.md")
+                self.assertEqual(path.read_bytes(), old)
+                self.assertEqual(git("ls-files", "--unmerged"), stages)
+
+    def test_refuse_manual_edits_changed_state_and_failed_replacement(self):
+        ours = self.add(self.base, "修复", "甲")
+        theirs = self.add(self.base, "修复", "乙")
+        with self.conflict(ours, theirs) as (path, git):
+            original = path.read_bytes()
+            with patch.object(os, "replace", side_effect=OSError("file busy")):
+                self.assertIn("file busy", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(list(path.parent.glob(".CHANGELOG.*")))
+            changed = original.replace(b"HEAD", b"manual")
+            path.write_bytes(changed)
+            self.assertIn("手工", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), changed)
+            path.write_bytes(original)
+            state = self.notes._conflict_state()
+            with patch.object(self.notes, "_conflict_state", side_effect=[state, ((), "changed")]):
+                self.assertIn("变化", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), original)
+
+            def changed_on_recheck():
+                yield state
+                path.write_bytes(changed)
+                yield state
+
+            with patch.object(self.notes, "_conflict_state", side_effect=changed_on_recheck()):
+                self.assertIn("已经变化", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), changed)
+            path.write_bytes(original)
+            git("update-ref", "-d", "AUTO_MERGE")
+            self.assertIn("AUTO_MERGE", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), original)
+            git("add", "CHANGELOG.md")
+            self.assertIn("三方冲突", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_real_conflicting_wording_is_never_overwritten(self):
+        ours = self.add(self.base, "修复", "目录", "显示完整路径。")
+        theirs = self.add(self.base, "修复", "目录", "显示文件数。")
+        with self.conflict(ours, theirs) as (path, _):
+            conflict = path.read_bytes()
+            self.assertIn("内容不同", self.command("--write", fails=True))
+            self.assertEqual(path.read_bytes(), conflict)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     unittest.main()
