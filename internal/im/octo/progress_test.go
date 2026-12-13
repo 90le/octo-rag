@@ -112,6 +112,9 @@ func TestProgressCardUsesFixedStagesAndScopedTarget(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("progress update missing")
 	}
+	if err := a.SendReply(ctx, msg, &im.ReplyMessage{Content: "answer", IsFinal: true}); err != nil {
+		t.Fatal(err)
+	}
 	p.Finish(im.ProcessingCompleted)
 	// The QA worker cancels its context immediately after queuing the result.
 	cancel()
@@ -191,7 +194,7 @@ func TestProgressCardGroupMentionUsesOriginalGroup(t *testing.T) {
 		if target != msg.Extra["octo_channel_id"] {
 			t.Fatalf("group progress redirected to %q", target)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(groupProgressDelay + 2*time.Second):
 		t.Fatal("authorized group progress was not sent")
 	}
 	p.Finish(im.ProcessingCompleted)

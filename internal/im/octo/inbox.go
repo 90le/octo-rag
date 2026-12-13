@@ -283,11 +283,11 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 }
 
 // A pending reply already has an authorized, immutable answer. Reconcile
-// its existing team card promptly without rerunning the parent or children.
+// its existing card promptly without rerunning QA.
 func (a *Adapter) retryStoredReply(ctx context.Context, msg *im.IncomingMessage, reply string) {
 	_ = a.SendReply(ctx, msg, &im.ReplyMessage{Content: reply, IsFinal: true})
-	if msg.Extra[teamProgressKey] != "" {
-		a.recoverTeamCard(ctx, msg.MessageID)
+	if msg.Extra["octo_progress_message_id"] != "" {
+		a.recoverDeliveredCard(ctx, msg.MessageID)
 	}
 }
 
