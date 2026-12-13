@@ -461,7 +461,9 @@ func allowedDocument(e entry) bool {
 		}
 	}
 	switch strings.ToLower(path.Ext(e.Path)) {
-	case ".md", ".markdown", ".mdx", ".txt", ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv", ".html", ".htm", ".epub", ".png", ".jpg", ".jpeg", ".webp":
+	case ".md", ".markdown", ".mdx", ".txt", ".pdf",
+		".doc", ".docx", ".wps", ".ppt", ".pptx", ".dps", ".xls", ".xlsx", ".et",
+		".csv", ".html", ".htm", ".epub", ".png", ".jpg", ".jpeg", ".webp":
 		return true
 	}
 	return false

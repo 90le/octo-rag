@@ -67,9 +67,9 @@ func TestIsSupportedImportExtension(t *testing.T) {
 // The set is pinned so moving it to internal/utils cannot silently change it.
 func TestImportExtensionSetIsSharedAcrossPaths(t *testing.T) {
 	want := []string{
-		"bmp", "csv", "doc", "docm", "docx", "epub", "flac", "gif", "htm", "html", "jpeg", "jpg",
+		"bmp", "csv", "doc", "docm", "docx", "dps", "epub", "et", "flac", "gif", "htm", "html", "jpeg", "jpg",
 		"json", "m4a", "markdown", "md", "mdx", "mhtml", "mp3", "odp", "ods", "odt", "ogg", "pdf", "png", "ppt",
-		"pptm", "pptx", "rtf", "tiff", "txt", "wav", "webp", "xls", "xlsm", "xlsx", "xmind",
+		"pptm", "pptx", "rtf", "tiff", "txt", "wav", "webp", "wps", "xls", "xlsm", "xlsx", "xmind",
 	}
 	exts := secutils.SupportedImportExtensions()
 	if !slices.Equal(exts, want) {
@@ -80,6 +80,9 @@ func TestImportExtensionSetIsSharedAcrossPaths(t *testing.T) {
 			for _, variant := range []string{ext, strings.ToUpper(ext)} {
 				if !isValidFileType("file." + variant) {
 					t.Errorf("isValidFileType rejects supported extension %q", variant)
+				}
+				if !isValidFileType("中文目录/季度总结." + variant) {
+					t.Errorf("isValidFileType rejects non-ASCII filename for extension %q", variant)
 				}
 				for _, input := range []string{variant, " ." + variant + " "} {
 					if err := validateImportFileType(input); err != nil {
@@ -97,7 +100,7 @@ func TestIsDataTableFileType(t *testing.T) {
 			t.Errorf("isDataTableFileType(%q) = false, want true", ext)
 		}
 	}
-	for _, ext := range []string{"pdf", "png", "", unknownFileType} {
+	for _, ext := range []string{"pdf", "png", "et", ".ET", "", unknownFileType} {
 		if isDataTableFileType(ext) {
 			t.Errorf("isDataTableFileType(%q) = true, want false", ext)
 		}

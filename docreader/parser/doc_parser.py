@@ -1,15 +1,14 @@
 import logging
 import os
-import subprocess
+import shutil
 import time
 from pathlib import Path
 from typing import List, Optional
 
-import textract
-
 from docreader.models.document import Document
 from docreader.parser.docx2_parser import Docx2Parser
 from docreader.parser.docx_merge import fill_vertical_merged_cells_docx
+from docreader.parser.office_format import OLE_MAGIC, is_ole_compound
 from docreader.parser.office_process import SandboxExecutor
 from docreader.utils.tempfile import TempDirContext, TempFileContext
 
@@ -33,22 +32,38 @@ class DocParser(Docx2Parser):
             # 2. If image extraction is not needed or conversion failed,
             # try using antiword to extract text
             self._parse_with_antiword,
-            # 3. If antiword extraction fails, use textract
-            # NOTE: _parse_with_textract is disabled due to SSRF vulnerability
-            # self._parse_with_textract,
         ]
 
-        # Save byte content as a temporary file
-        with TempFileContext(content, ".doc") as temp_file_path:
+        # Save byte content as a temporary file, preserving .wps so LibreOffice
+        # can match both MS Word 97-2003 (Kingsoft WPS) and libwps filters.
+        ft = (self.file_type or "doc").lower().lstrip(".")
+        if not is_ole_compound(content):
+            raise ValueError(f"Unrecognized .{ft} document: expected OLE")
+        suffix = ".wps" if ft == "wps" else ".doc"
+        with TempFileContext(content, suffix) as temp_file_path:
             for handle in handle_chain:
                 try:
                     document = handle(temp_file_path)
                     if document:
                         return document
-                except Exception as e:
+                except (OSError, RuntimeError) as e:
                     logger.warning(f"Failed to parse DOC with {handle.__name__} {e}")
 
+            if ft == "wps":
+                raise ValueError(
+                    "Unable to read .wps. Check isolated LibreOffice support "
+                    "in docreader or export the document as .docx."
+                )
             return Document(content="")
+
+    def convert_bytes_to_docx(self, content: bytes) -> Optional[bytes]:
+        """Convert legacy DOC/WPS bytes to DOCX via LibreOffice."""
+        if not is_ole_compound(content):
+            return None
+        ft = (self.file_type or "doc").lower().lstrip(".")
+        suffix = ".wps" if ft == "wps" else ".doc"
+        with TempFileContext(content, suffix) as temp_file_path:
+            return self._try_convert_doc_to_docx(temp_file_path)
 
     def _parse_with_docx(self, temp_file_path: str) -> Document:
         logger.info("Multimodal enabled, attempting to extract images from DOC")
@@ -88,12 +103,6 @@ class DocParser(Docx2Parser):
         logger.info(f"Successfully extracted {len(text)} characters using antiword")
         return Document(content=text)
 
-    def _parse_with_textract(self, temp_file_path: str) -> Document:
-        logger.info(f"Parsing DOC file with textract: {temp_file_path}")
-        text = textract.process(temp_file_path, method="antiword").decode("utf-8")
-        logger.info(f"Successfully extracted {len(text)} bytes of DOC using textract")
-        return Document(content=str(text))
-
     def _try_convert_doc_to_docx(self, doc_path: str) -> Optional[bytes]:
         """Convert DOC file to DOCX format
 
@@ -106,7 +115,7 @@ class DocParser(Docx2Parser):
             Byte stream of DOCX file content, or None if conversion fails
         """
         with open(doc_path, "rb") as source:
-            if source.read(8) != bytes.fromhex("d0cf11e0a1b11ae1"):
+            if source.read(len(OLE_MAGIC)) != OLE_MAGIC:
                 return None
         logger.info(f"Converting DOC to DOCX: {doc_path}")
 
@@ -173,7 +182,7 @@ class DocParser(Docx2Parser):
                     from docreader.parser.archive_limits import read_converted
 
                     with open(converted_file, "rb") as f:
-                        docx_content = read_converted(f)
+                        docx_content = read_converted(f, required_entry="word/document.xml")
                         logger.info(
                             f"Successfully read DOCX file, size: {len(docx_content)}"
                         )
@@ -215,11 +224,8 @@ class DocParser(Docx2Parser):
                 return path
 
         # Try to find in PATH
-        result = subprocess.run(
-            ["which", executable_name], capture_output=True, text=True
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            path = result.stdout.strip()
+        path = shutil.which(executable_name)
+        if path:
             logger.info(f"Found {executable_name} at {path}")
             return path
 

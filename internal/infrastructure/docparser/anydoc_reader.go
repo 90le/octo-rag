@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+)
+
+var (
+	zipLocalFileHeader = []byte("PK\x03\x04")
+	oleCompoundHeader  = []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
 )
 
 // AnydocReader converts office documents to markdown in this process, using
@@ -25,8 +31,8 @@ type AnydocReader struct {
 	// extractImages controls whether embedded images are parsed and placed
 	// in the markdown. Off halves parse time for text-only indexing.
 	extractImages bool
-	// fallback handles PDFs requiring OCR/structure recovery and PPTX vector
-	// media. Nil means the required conversion is reported as an error.
+	// The fallback handles PDF recovery, Office vector media and legacy
+	// Kingsoft conversion. Nil reports unavailable conversion as an error.
 	fallback interfaces.DocReader
 }
 
@@ -45,18 +51,35 @@ func (r *AnydocReader) Read(ctx context.Context, req *types.ReadRequest) (*types
 		return nil, fmt.Errorf("anydoc engine reads uploaded documents, not URLs")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ft := fileTypeOf(req)
 	format, ok := anydoc.FormatForFile(req.FileType, req.FileName)
 	if !ok {
-		return nil, fmt.Errorf("anydoc engine does not support file type %q", fileTypeOf(req))
+		return nil, fmt.Errorf("anydoc engine does not support file type %q", ft)
+	}
+	// Modern WPS or renamed Office exports sometimes save OOXML ZIP payloads
+	// under legacy/Kingsoft extensions (.wps, .dps, .doc, .ppt).
+	if bytes.HasPrefix(req.FileContent, zipLocalFileHeader) {
+		switch format {
+		case "doc":
+			format = "docx"
+		case "ppt":
+			format = "pptx"
+		}
+	} else if isKingsoftExtension(ft) && !bytes.HasPrefix(req.FileContent, oleCompoundHeader) {
+		return nil, fmt.Errorf("unrecognized .%s document: expected OLE or OOXML", ft)
 	}
 	// Anydoc preserves vector bytes, but cannot rasterize EMF/WMF for the
 	// browser or VLM. MarkItDown's PPTX path already provides that conversion.
 	// Check the actual extension: anydoc also maps PPTM to its PPTX parser,
 	// but docreader does not support PPTM.
-	if r.extractImages && fileTypeOf(req) == "pptx" && pptxHasVectorMedia(req.FileContent) {
+	if r.extractImages && (ft == "pptx" || ft == "ppt" || ft == "dps") && pptxHasVectorMedia(req.FileContent) {
 		return r.readVectorPPTX(ctx, req)
 	}
-	if r.extractImages && fileTypeOf(req) == "docx" && officeHasVectorMedia(req.FileContent, "word/media/") {
+	if r.extractImages && (ft == "docx" || ft == "doc" || ft == "wps") &&
+		officeHasVectorMedia(req.FileContent, "word/media/") {
 		return r.readVectorDOCX(ctx, req)
 	}
 
@@ -69,6 +92,9 @@ func (r *AnydocReader) Read(ctx context.Context, req *types.ReadRequest) (*types
 	}
 	if format == "pdf" && (anydoc.PDFNeedsOCR(err) || pdfMarkdownIsEmpty(converted, err)) {
 		return r.readPDFFallback(ctx, req, err, "scanned_pdf")
+	}
+	if err != nil && isKingsoftExtension(ft) && shouldFallbackKingsoft(ctx, err) {
+		return r.readKingsoftFallback(ctx, req, ft, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("anydoc conversion failed for %q: %w", req.FileName, err)
@@ -119,23 +145,7 @@ func (r *AnydocReader) readVectorDOCX(ctx context.Context, req *types.ReadReques
 		return nil, fmt.Errorf("anydoc conversion of %q with EMF/WMF images requires a connected docreader",
 			req.FileName)
 	}
-	fallbackReq := *req
-	fallbackReq.ParserEngine = "markitdown"
-	result, err := r.fallback.Read(ctx, &fallbackReq)
-	if err != nil {
-		return nil, fmt.Errorf("anydoc DOCX vector-media fallback failed for %q: %w", req.FileName, err)
-	}
-	if result == nil {
-		return nil, fmt.Errorf("anydoc DOCX vector-media fallback returned no result for %q", req.FileName)
-	}
-	if result.Metadata == nil {
-		result.Metadata = map[string]string{}
-	}
-	if result.Metadata["parser"] == "" {
-		result.Metadata["parser"] = "markitdown"
-	}
-	result.Metadata["anydoc_fallback"] = "docx_vector_media"
-	return result, nil
+	return r.readOfficeFallback(ctx, req, "markitdown", "docx_vector_media")
 }
 
 func (r *AnydocReader) readVectorPPTX(ctx context.Context, req *types.ReadRequest) (*types.ReadResult, error) {
@@ -146,23 +156,7 @@ func (r *AnydocReader) readVectorPPTX(ctx context.Context, req *types.ReadReques
 			req.FileName)
 	}
 	logger.Infof(ctx, "[anydoc] %q contains EMF/WMF images, falling back to markitdown for rasterization", req.FileName)
-	fallbackReq := *req
-	fallbackReq.ParserEngine = "markitdown"
-	result, err := r.fallback.Read(ctx, &fallbackReq)
-	if err != nil {
-		return nil, fmt.Errorf("anydoc PPTX vector-media fallback failed for %q: %w", req.FileName, err)
-	}
-	if result == nil {
-		return nil, fmt.Errorf("anydoc PPTX vector-media fallback returned no result for %q", req.FileName)
-	}
-	if result.Metadata == nil {
-		result.Metadata = map[string]string{}
-	}
-	if result.Metadata["parser"] == "" {
-		result.Metadata["parser"] = "markitdown"
-	}
-	result.Metadata["anydoc_fallback"] = "pptx_vector_media"
-	return result, nil
+	return r.readOfficeFallback(ctx, req, "markitdown", "pptx_vector_media")
 }
 
 func pdfMarkdownIsEmpty(converted *anydoc.Result, err error) bool {
@@ -202,6 +196,62 @@ func (r *AnydocReader) readPDFFallback(
 	if reason == "scanned_pdf" && result.Metadata["image_source_type"] == "" {
 		result.Metadata["image_source_type"] = "scanned_pdf"
 	}
+	return result, nil
+}
+
+func isKingsoftExtension(ft string) bool {
+	return ft == "wps" || ft == "et" || ft == "dps"
+}
+
+func shouldFallbackKingsoft(ctx context.Context, err error) bool {
+	return err != nil &&
+		ctx.Err() == nil &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, anydoc.ErrUnavailable) &&
+		!errors.Is(err, anydoc.ErrEncrypted) &&
+		!errors.Is(err, anydoc.ErrResourceLimit)
+}
+
+func (r *AnydocReader) readKingsoftFallback(
+	ctx context.Context, req *types.ReadRequest, ft string, convertErr error,
+) (*types.ReadResult, error) {
+	if !r.canFallback() {
+		return nil, fmt.Errorf("anydoc conversion failed for %q: %w", req.FileName, convertErr)
+	}
+	fallbackEngine := BuiltinEngineName
+	if ft == "dps" {
+		fallbackEngine = "markitdown"
+	}
+	logger.Infof(ctx, "[anydoc] falling back to %s for Kingsoft document %q: %v",
+		fallbackEngine, req.FileName, convertErr)
+	return r.readOfficeFallback(ctx, req, fallbackEngine, "kingsoft_format")
+}
+
+// readOfficeFallback retains the source filename, tenant overrides and
+// cancellation while changing only the engine on this attempt.
+func (r *AnydocReader) readOfficeFallback(
+	ctx context.Context, req *types.ReadRequest, engine, reason string,
+) (*types.ReadResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	fallbackReq := *req
+	fallbackReq.ParserEngine = engine
+	result, err := r.fallback.Read(ctx, &fallbackReq)
+	if err != nil {
+		return nil, fmt.Errorf("anydoc Office fallback (%s) failed for %q: %w", reason, req.FileName, err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("anydoc Office fallback (%s) returned no result for %q", reason, req.FileName)
+	}
+	if result.Metadata == nil {
+		result.Metadata = map[string]string{}
+	}
+	if result.Metadata["parser"] == "" {
+		result.Metadata["parser"] = engine
+	}
+	result.Metadata["anydoc_fallback"] = reason
 	return result, nil
 }
 

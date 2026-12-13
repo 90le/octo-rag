@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 )
 
@@ -1047,33 +1048,11 @@ func (r *knowledgeRepository) SearchKnowledge(
 				includeURL = true
 				continue
 			}
-			pattern := "%." + ft
-			if !seen[pattern] {
-				seen[pattern] = true
-				uniquePatterns = append(uniquePatterns, pattern)
-			}
-			// Handle common aliases
-			var aliases []string
-			switch ft {
-			case "xlsx":
-				aliases = []string{"%.xls"}
-			case "xls":
-				aliases = []string{"%.xlsx"}
-			case "docx":
-				aliases = []string{"%.doc"}
-			case "doc":
-				aliases = []string{"%.docx"}
-			case "jpg":
-				aliases = []string{"%.jpeg", "%.png"}
-			case "jpeg":
-				aliases = []string{"%.jpg", "%.png"}
-			case "png":
-				aliases = []string{"%.jpg", "%.jpeg"}
-			}
-			for _, alias := range aliases {
-				if !seen[alias] {
-					seen[alias] = true
-					uniquePatterns = append(uniquePatterns, alias)
+			for _, alias := range utils.AgentFileTypeGroup(ft) {
+				pattern := "%." + alias
+				if !seen[pattern] {
+					seen[pattern] = true
+					uniquePatterns = append(uniquePatterns, pattern)
 				}
 			}
 		}
@@ -1168,32 +1147,11 @@ func (r *knowledgeRepository) SearchKnowledgeInScopes(
 				includeURL = true
 				continue
 			}
-			pattern := "%." + ft
-			if !seen[pattern] {
-				seen[pattern] = true
-				uniquePatterns = append(uniquePatterns, pattern)
-			}
-			var aliases []string
-			switch ft {
-			case "xlsx":
-				aliases = []string{"%.xls"}
-			case "xls":
-				aliases = []string{"%.xlsx"}
-			case "docx":
-				aliases = []string{"%.doc"}
-			case "doc":
-				aliases = []string{"%.docx"}
-			case "jpg":
-				aliases = []string{"%.jpeg", "%.png"}
-			case "jpeg":
-				aliases = []string{"%.jpg", "%.png"}
-			case "png":
-				aliases = []string{"%.jpg", "%.jpeg"}
-			}
-			for _, alias := range aliases {
-				if !seen[alias] {
-					seen[alias] = true
-					uniquePatterns = append(uniquePatterns, alias)
+			for _, alias := range utils.AgentFileTypeGroup(ft) {
+				pattern := "%." + alias
+				if !seen[pattern] {
+					seen[pattern] = true
+					uniquePatterns = append(uniquePatterns, pattern)
 				}
 			}
 		}

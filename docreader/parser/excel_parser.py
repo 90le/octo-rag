@@ -16,10 +16,12 @@ from docreader.models.document import Chunk, Document
 from docreader.parser.base_parser import BaseParser
 from docreader.parser.excel_convert import (
     convert_excel_to_xlsx_bytes,
+    convert_legacy_et,
     detect_excel_format,
     engine_for_format,
     normalize_excel_bytes,
 )
+from docreader.parser.office_format import is_ole_compound
 from docreader.parser.xlsx_merge import fill_merged_cells_xlsx
 from docreader.parser.xlsx_repair import (
     repair_xlsx_bytes,
@@ -267,6 +269,17 @@ def _open_excel_file(
     """Open an Excel workbook with explicit engine selection and fallbacks."""
     data = content
     converted_via_soffice = False
+
+    # Most legacy .et files are ordinary BIFF. Only retry a failed OLE read,
+    # never an arbitrary document or a broken OOXML archive.
+    if (file_type or "").lower().lstrip(".") == "et" and is_ole_compound(content):
+        try:
+            return pd.ExcelFile(BytesIO(content), engine=engine_for_format("xls"))
+        except MemoryError:
+            raise
+        except Exception:
+            data = convert_legacy_et(content)
+            converted_via_soffice = True
 
     while True:
         ext = detect_excel_format(data)

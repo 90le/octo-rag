@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -210,8 +211,9 @@ func sessionIDParam(c *gin.Context) string {
 }
 
 func containsFileType(supported []string, ext string) bool {
+	ext = secutils.NormalizeImportExtension(ext)
 	for _, item := range supported {
-		if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(item)), ".") == ext {
+		if slices.Contains(secutils.AgentFileTypeGroup(item), ext) {
 			return true
 		}
 	}

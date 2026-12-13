@@ -11,7 +11,9 @@ from docreader.parser.chain_parser import PipelineParser
 from docreader.parser.concurrency import parser_worker_limit
 from docreader.parser.csv_converter import EscapedCSVConverter
 from docreader.parser.docx_merge import fill_vertical_merged_cells_docx
+from docreader.parser.excel_convert import convert_legacy_et
 from docreader.parser.markdown_parser import MarkdownParser
+from docreader.parser.office_format import is_ole_compound, is_zip_openxml
 from docreader.parser.ppt_convert import normalize_ppt_bytes
 from docreader.parser.pptx_converter import EscapedPptxConverter
 from docreader.parser.pptx_media import (
@@ -25,6 +27,22 @@ from docreader.parser.xlsx_repair import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _prepare_xlsx(content: bytes) -> bytes:
+    # MarkItDown reads spreadsheets through pandas/openpyxl, so the
+    # ranges openpyxl cannot parse (#3599) and the non-conforming
+    # styles.xml fills (#3637) that break the builtin ExcelParser break
+    # this engine too. Strip the ranges first: the fill repair alone
+    # would still leave the range TypeError. Both passes return None
+    # for clean workbooks.
+    readable = strip_unreadable_ranges_xlsx(content)
+    if readable is not None:
+        content = readable
+    sanitized = sanitize_xlsx_styles(content)
+    if sanitized is not None:
+        content = sanitized
+    return content
 
 
 class StdMarkitdownParser(BaseParser):
@@ -42,7 +60,7 @@ class StdMarkitdownParser(BaseParser):
         ft = self.file_type.lower().lstrip(".")
         if ft == "csv":
             self.markitdown.register_converter(EscapedCSVConverter())
-        elif ft in ("ppt", "pptx"):
+        elif ft in ("ppt", "pptx", "dps"):
             self.markitdown.register_converter(EscapedPptxConverter())
 
     def parse_into_text(self, content: bytes) -> Document:
@@ -54,26 +72,35 @@ class StdMarkitdownParser(BaseParser):
         ft = (ext or "").lstrip(".").lower()
         pptx_bytes: bytes | None = None
         preprocess_started = time.monotonic()
+        legacy_et = ft == "et" and is_ole_compound(content)
+        if ft == "wps":
+            if not is_zip_openxml(content):
+                # Local import avoids the Docx2Parser -> MarkitdownParser cycle.
+                from docreader.parser.doc_parser import DocParser
+
+                converted = DocParser(
+                    file_name=self.file_name, file_type="wps"
+                ).convert_bytes_to_docx(content)
+                if not converted:
+                    raise ValueError(
+                        "Unable to read .wps. Check isolated LibreOffice support "
+                        "in docreader or export the document as .docx."
+                    )
+                content = converted
+            ext = ft = "docx"
+        elif ft == "et":
+            if not (legacy_et or is_zip_openxml(content)):
+                raise ValueError("Unrecognized .et spreadsheet: expected OLE or OOXML")
+            ext = ft = "xls" if legacy_et else "xlsx"
         xlsx = ft in ("xlsx", "xlsm")
-        if ft in ("ppt", "pptx"):
+        if ft in ("ppt", "pptx", "dps"):
             content, ext = normalize_ppt_bytes(content, ft)
             pptx_bytes = content
             ft = "pptx"
         elif ft == "docx":
             content = fill_vertical_merged_cells_docx(content)
         elif xlsx:
-            # MarkItDown reads spreadsheets through pandas/openpyxl, so the
-            # ranges openpyxl cannot parse (#3599) and the non-conforming
-            # styles.xml fills (#3637) that break the builtin ExcelParser break
-            # this engine too. Strip the ranges first: the fill repair alone
-            # would still leave the range TypeError. Both passes return None
-            # for clean workbooks.
-            readable = strip_unreadable_ranges_xlsx(content)
-            if readable is not None:
-                content = readable
-            sanitized = sanitize_xlsx_styles(content)
-            if sanitized is not None:
-                content = sanitized
+            content = _prepare_xlsx(content)
         if xlsx:
             logger.info(
                 "MarkItDown XLSX preprocessing completed in %.3fs (bytes=%d)",
@@ -87,10 +114,20 @@ class StdMarkitdownParser(BaseParser):
         # follows disproportionately expensive, so a workbook starts without
         # them. Every other format keeps the historical image-first behaviour
         # and its single bounded fallback.
-        first_keep_data_uris = not xlsx
+        first_keep_data_uris = not (xlsx or legacy_et)
         with parser_worker_limit("markitdown", CONFIG.markitdown_max_workers):
             started = time.monotonic()
-            result = self._convert_markitdown(content, ext, keep_data_uris=first_keep_data_uris)
+            try:
+                result = self._convert_markitdown(
+                    content, ext, keep_data_uris=first_keep_data_uris
+                )
+            except MemoryError:
+                raise
+            except Exception:
+                if not legacy_et:
+                    raise
+                content = _prepare_xlsx(convert_legacy_et(content))
+                result = self._convert_markitdown(content, ".xlsx", keep_data_uris=False)
             logger.info(
                 "MarkItDown conversion completed in %.3fs (format=%s bytes=%d text=%d keep_data_uris=%s)",
                 time.monotonic() - started,

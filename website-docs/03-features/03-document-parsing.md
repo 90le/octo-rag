@@ -6,7 +6,7 @@
 
 | 类别 | 格式 |
 | --- | --- |
-| 文档 | PDF、Word（doc/docx）、PPT（ppt/pptx）、Excel（xls/xlsx）、EPUB、XMind |
+| 文档 | PDF、Word（doc/docx/wps）、PPT（ppt/pptx/dps）、Excel（xls/xlsx/et）、EPUB、XMind |
 | 文本 | txt、Markdown、CSV、JSON |
 | 网页 | 在线 URL 抓取、本地 HTML / MHTML 归档 |
 | 图片 | jpg、png、gif、bmp、tiff、webp（需配置视觉模型才能理解内容） |
@@ -16,7 +16,8 @@
 
 - **PDF 版式还原差、表格错位**：在知识库的解析设置里为 `pdf` 指定其他解析引擎（MarkItDown / OpenDataLoader / MinerU）；
 - **扫描件没识别出文字**：确认已配置视觉模型，必要时强制走扫描件模式；
-- **Excel 首行是列名却被当成数据**：为 `xlsx`/`xls` 打开「首行作为表头」；
+- 如果 **Excel 或 WPS 表格的首行是列名**，请为 `xlsx`/`xls`/`et` 选择内置解析器并打开「首行作为表头」。
+- 如果 **旧版 WPS 文件无法转换**，请确认文档解析服务支持隔离运行 LibreOffice，或将文件另存为 `.docx`、`.xlsx`、`.pptx` 后重新上传。`.et` 可用于知识库解析，数据分析请另存为 `.xlsx` 或 `.csv`。
 - **分块内容需要修正**：在分块列表中编辑正文，见[知识库与知识管理](02-knowledge-base.md#编辑分块与补充元数据)。
 
 ## 解析机制与配置参考
@@ -87,7 +88,7 @@ sequenceDiagram
     G->>G: "IsSimpleFormat? (md/txt/csv/json/图片/音频)"
     alt "简单格式"
         G->>G: "SimpleFormatReader 直接转 Markdown"
-    else "复杂格式 (pdf/docx/doc/xlsx/xls/pptx/ppt/epub/html/mhtml/URL)"
+    else "复杂格式 (pdf/docx/doc/wps/xlsx/xls/et/pptx/ppt/dps/epub/html/mhtml/URL)"
         G->>D: "ReadStream(ReadRequest{file_content, config.parser_engine, request_id})"
         Note over D: "AuthInterceptor 校验 Bearer token"
         D->>D: "Parser.parse_file → registry 选择解析器 → parse_into_text"
@@ -115,15 +116,15 @@ sequenceDiagram
 
 | 引擎 | 文件类型 | 说明 |
 | --- | --- | --- |
-| `builtin` | `docx`(Docx2Parser)、`doc`(DocParser)、`pdf`(PDFParser)、`md`/`markdown`(MarkdownParser)、`xlsx`/`xls`(ExcelParser)、`pptx`/`ppt`(MarkitdownParser)、`epub`(EPUBParser)、`html`/`htm`(HTMLParser)、`mhtml`(MHTMLParser)、`xmind`(XMindParser)、`jpg`/`jpeg`/`png`/`gif`/`bmp`/`tiff`/`webp`(ImageParser) | 内置解析引擎；PPT/PPTX 复用 MarkItDown 解析器 |
-| `markitdown` | `md`、`markdown`、`pdf`、`docx`、`doc`、`pptx`、`ppt`、`xlsx`、`xls`、`csv`（全部 MarkitdownParser） | 微软 MarkItDown 库 |
+| `builtin` | `docx`(Docx2Parser)、`doc`/`wps`(DocParser)、`pdf`(PDFParser)、`md`/`markdown`/`mdx`(MarkdownParser)、`xlsx`/`xls`/`et`(ExcelParser)、`pptx`/`ppt`/`dps`(MarkitdownParser)、`epub`(EPUBParser)、`html`/`htm`(HTMLParser)、`mhtml`(MHTMLParser)、`xmind`(XMindParser)、`jpg`/`jpeg`/`png`/`gif`/`bmp`/`tiff`/`webp`(ImageParser) | 内置引擎，PPT/PPTX/DPS 复用 MarkItDown 解析器 |
+| `markitdown` | `md`、`markdown`、`pdf`、`docx`、`doc`、`pptx`、`ppt`、`xlsx`、`xls`、`wps`、`et`、`dps`、`csv`（全部 MarkitdownParser） | 微软 MarkItDown 库 |
 | `opendataloader` | `pdf`(OpenDataLoaderParser) | OpenDataLoader PDF 版面分析，需 Java 11+；`check_available` 探测 java、Python 包及 hybrid 服务健康 |
 
 调度规则（`get_parser_class`）：请求指定的引擎若不支持该文件类型，**自动回退 `builtin` 引擎**；builtin 也没有则抛 `ValueError("Unsupported file type")`。
 
 #### 门面与文件魔数纠偏（parser/parser.py） {#_2-2-门面与文件魔数纠偏-parser-parser-py}
 
-`Parser` 是门面类：`parse_file()` 走注册表，`parse_url()` 固定使用 `WebParser`。其中一个重要防御是 `detect_effective_file_type()`——OOXML `.docx` 实为 ZIP 容器，而老式 `.doc` 是 OLE Compound File；WPS/Word 容忍把 `.doc` 改名成 `.docx`，因此检测到 OLE 魔数（`b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"`）开头的 "docx" 会被强制路由到 DOC 解析器，避免把二进制 OLE 数据喂给 DOCX 解析器。
+`Parser.parse_file()` 和 `Parser.parse_file_stream()` 在选择引擎前检查文件魔数和压缩包预算。`.wps`、`.et`、`.dps` 可以是旧版 OLE 文件，也可以是对应的 OOXML 文档。OOXML 必须含有对应的 Word、工作簿或演示文稿主文件。旧版 DOC 改名为 `.docx` 时仍按 DOC 处理。`parse_url()` 使用 `WebParser`。
 
 引擎覆盖参数 `engine_overrides`（来自 proto 的 `parser_engine_overrides`）作为 `**kwargs` 传入解析器构造函数，例如 `pdf_force_scanned` 由 `PDFParser.__init__` 捕获。
 
@@ -144,7 +145,7 @@ sequenceDiagram
 4. **进程级并行**：
    - PDF 扫描页渲染：`_render_pages_parallel` 用 `ProcessPoolExecutor`（优先 `forkserver` 启动方式，规避多线程进程 fork 的风险）把单个 PDF 的扫描页分片给多个 worker 进程渲染（每个进程从临时文件独立打开 `PdfDocument`），并行度 `DOCREADER_PDF_RENDER_PARALLELISM`（默认 `min(4, cpu)`）。这是把 CPU 受限容器上"大扫描件渲染 1 小时+"压下来的主要手段；失败时透明回退串行。
    - DOCX 按页并行：`docx_parser.py::Docx` 把页面任务分发给 `ProcessPoolExecutor` + `Manager` 共享列表，图片通过 `/tmp/docx_img_*` 临时文件跨进程传递，最后在主进程统一编码上传。
-   - LibreOffice 转换（doc→docx、ppt→pptx、xls→xlsx）：`subprocess` 调用 `soffice --headless`，每次尝试用独立的 `-env:UserInstallation=<临时 profile>` 规避并发 soffice 争抢用户 profile 锁导致的静默失败，失败重试 3 次退避。
+   - 旧版 Office 和 WPS 转换全部通过 `SandboxExecutor` 离线运行。每次 LibreOffice 转换使用独立的临时目录和用户配置，最多尝试 3 次。转换后的文件还要通过大小、压缩包预算和目标格式检查。
 
 ---
 
@@ -172,13 +173,12 @@ sequenceDiagram
 
 #### doc_parser.py — DocParser（.doc 老式 Word） {#_3-2-doc-parser-py-—-docparser-doc-老式-word}
 
-继承 `Docx2Parser`，处理链（依次尝试）：
+`DocParser` 继承 `Docx2Parser`，处理旧版 DOC 和 WPS 文字。
 
-1. `_parse_with_docx`：用 LibreOffice（`soffice --headless --convert-to docx`，独立 profile + 3 次重试）把 DOC 转成 DOCX，再用父类 DOCX 链解析（**唯一能提取图片的路径**）；
-2. `_parse_with_antiword`：`antiword` 命令行纯文本提取（通过 `SandboxExecutor` 执行，强制注入代理环境变量，默认 `http://128.0.0.1:1` 的"黑洞代理"阻断子进程意外外联）；
-3. `_parse_with_textract`：**已禁用**（textract 存在 SSRF 漏洞，代码保留但注释掉）。
+1. `_parse_with_docx` 保留 `.doc` 或 `.wps` 后缀，用隔离的 LibreOffice 转成 DOCX，再交给 DOCX 解析链提取文字、表格和图片。
+2. 转换不可用时，内置解析器可以通过同样隔离的 `antiword` 尝试提取纯文本。转换结果超限时直接报错。
 
-**依赖**：LibreOffice（soffice）、antiword（镜像内已装）；查找路径支持 `LIBREOFFICE_PATH`/`ANTIWORD_PATH` 环境变量。外部命令默认 60 秒超时；超时后会终止整个进程组（包括 soffice 派生的子进程），避免残留进程占住 docreader worker。**局限**：无 LibreOffice 时退化为 antiword 纯文本（无图片、无表格结构）。
+镜像中包含 LibreOffice 和 antiword。`DocParser` 支持 `LIBREOFFICE_PATH` 和 `ANTIWORD_PATH` 指定程序位置。Linux 宿主机必须允许加载 seccomp 过滤器。
 
 #### docx2_parser.py 与 docx_parser.py 的区别 {#_3-3-docx2-parser-py-与-docx-parser-py-的区别}
 
@@ -195,13 +195,13 @@ sequenceDiagram
 
 **`ExcelParser`** 基于 pandas：逐 sheet 读取 DataFrame，删掉全空行，**每行转成 `列名: 值,列名: 值` 的键值对文本**，每行一个 `Chunk`（携带 start/end 位置）。会剔除 WPS `=DISPIMG("ID",mode)` 和 Office 365 `=_xlfn.IMAGE(...)` 这类内嵌图片函数串（`_IMAGE_FUNC_RE`）。不提取图片。
 
-**表头模式**：XLSX 与老式 XLS 行为已统一——默认第 1 行按数据处理，列名用 `A`/`B`/`C` 字母（避免把数据行误当表头丢掉）。若表格确实是「首行是列名」的平铺表，可通过解析引擎规则打开 `xlsx_first_row_as_header`：此时首行升为列标签，键值对文本变成 `姓名: 张三,部门: 研发` 这种带语义的形式。空单元格或图片函数值回落到列字母，重名标签自动加 `_2`、`_3` 后缀保证唯一。
+XLSX、XLS 和 ET 默认将首行当作数据，列名使用 `A`/`B`/`C`。如果首行确实是表头，请开启 `xlsx_first_row_as_header`。解析器将首行文字用作列名，空单元格和图片函数使用列字母，重复列名自动加上 `_2`、`_3` 等后缀。
 
-该开关通过 KB 的 `parser_engine_rules[].xlsx_first_row_as_header` 配置（也可在上传确认对话框中按次覆盖），后端 `applyParserRuleOverrides()` 只对 `xlsx`/`xls` 且引擎为 `builtin`（或留空）的规则生效，最终作为 `parser_engine_overrides` 传给 docreader。字段类型是 `*bool`：`null` 表示沿用解析器默认值，显式 `false` 表示关闭。
+知识库通过 `parser_engine_rules[].xlsx_first_row_as_header` 设置表头模式，也可以在上传时单独指定。`applyParserRuleOverrides()` 只向 `xlsx`/`xls`/`et` 的内置解析器传递该设置。`null` 沿用解析器默认值，`false` 明确关闭。
 
 三个辅助模块解决现实中的脏文件：
 
-- **`excel_convert.py`**：魔数/`inspect_excel_format` 检测真实格式（xlsx/xls/xlsb/ods），为每种格式选 pandas engine（`xlrd`/`openpyxl`/`odf`）；无法识别时（如 WPS `.et`、被改名的 csv）用 LibreOffice `convert-to xlsx` 归一化（`normalize_excel_bytes` 依次尝试 `.xlsx/.xls/.et/.csv` 后缀）。
+- `excel_convert.py` 按文件内容识别工作簿。旧版 `.et` 先由 `xlrd` 读取，读取失败才交给隔离的 LibreOffice 转为 XLSX。无法识别的文件直接报错。
 - **`xlsx_merge.py`**：`fill_merged_cells_xlsx` 解除合并单元格并把左上角主值**复制到覆盖区域的每个单元格**——openpyxl 只在左上角存值，pandas 会把其余读成 NaN，填充后按行分块的 RAG chunk 才能保留上下文。可选地**按显示格式物化百分比**（见下）。
 - **`xlsx_repair.py`**：修复常见 XLSX 打包问题——`sharedStrings.xml` 路径大小写/位置不规范时重命名归位；manifest 引用了 sharedStrings 但包内缺失且工作表只用 inline string 时，从 `[Content_Types].xml` 与 workbook rels 中剥掉引用，使 openpyxl 能读。
 
@@ -211,13 +211,13 @@ sequenceDiagram
 
 同源文件偶尔有「一格忘了刷百分比格式」的单元格（如某财报 `D12` 折旧率 `0.0592` 格式为 `0.00_ ;[Red]\-0.00\ `）。把 `DOCREADER_XLSX_PCT_ROW_HINT_MIN` 设为 N（默认 **0=关闭**）后，同一行有 ≥N 个显式百分比格式单元格时，该行漏标的 `0<|v|<1` 数字也按百分比处理，每次命中打 INFO 日志可事后审计。
 
-XLSX 读取前统一走 `repair → fill_merged_cells` 预处理，并用 `header=None` + A/B/C 列字母作为稳定列名（xls 则先尝试首行做表头，遇 `Unnamed:` 列回退列字母）。百分比物化（若开启）发生在 `fill_merged_cells` 内部、填合并单元格之前。
+XLSX 读取前先修复工作簿并填充合并单元格。开启百分比显示后，`fill_merged_cells` 会先把百分比转为显示文本，再填充合并单元格。
 
 #### ppt_convert.py / pptx_media.py（.ppt / .pptx，服务于 markitdown 引擎） {#_3-5-ppt-convert-py-pptx-media-py-ppt-pptx-服务于-markitdown-引擎}
 
 PPT 系列**没有独立解析器**，由 `MarkitdownParser` 处理，这两个模块是它的前后置助手：
 
-- **`ppt_convert.py`**：`normalize_ppt_bytes` 按魔数判断（ZIP=pptx 直通；OLE=老式 ppt 则 LibreOffice `convert-to pptx`，独立 profile + 3 次重试）。无 LibreOffice 时对 .ppt 直接抛错并提示安装。
+- `ppt_convert.py` 让现代 OOXML 演示文稿直接进入 PPTX 解析器。旧版 PPT 和 DPS 保留相应后缀，交给隔离的 LibreOffice 转换。环境不支持时提示用户另存为 `.pptx`。
 - **`pptx_media.py`**：MarkItDown 无法内联的 PPTX 媒体（尤其 WMF/EMF/SVG 矢量图）的补救——解包 `ppt/media/` 下所有资源，按顺序用 Pillow（位图）或 ImageMagick `convert`（矢量，兜底一切格式）栅格化为 PNG，然后把 markdown 里未解析的 `![](...)` 引用按顺序替换为 `images/<uuid>.png` 并内联图片数据。
 
 #### image_parser.py — ImageParser（独立图片文件） {#_3-6-image-parser-py-—-imageparser-独立图片文件}
@@ -266,7 +266,7 @@ PPT 系列**没有独立解析器**，由 `MarkitdownParser` 处理，这两个�
 
 #### markitdown_parser.py — MarkitdownParser（markitdown 引擎） {#_3-12-markitdown-parser-py-—-markitdownparser-markitdown-引擎}
 
-`PipelineParser.create(StdMarkitdownParser, MarkdownParser)`。`StdMarkitdownParser` 包装微软 **MarkItDown** 库（`markitdown[docx,pdf,xls,xlsx]`）：ppt/pptx 先经 `normalize_ppt_bytes` 归一化；先以 `keep_data_uris=True` 转换（图片留 data URI，交给下游 `MarkdownImageBase64` 抽取），失败再退 `keep_data_uris=False`；pptx 转换后若 markdown 里仍有未解析图片引用则调用 `attach_pptx_media_to_markdown` 补图。整体受 `parser_worker_limit("markitdown", DOCREADER_MARKITDOWN_MAX_WORKERS=1)` 限流。**局限**：MarkItDown 的 PDF 走 pdfminer 文本抽取，对扫描件无能为力（`parse_local.py --scanned` 注释还提到 pdfminer 可能卡死）；表格/版面还原弱于 builtin PDF 路由。
+`StdMarkitdownParser` 先归一化 Word、Excel、PowerPoint 和对应的 WPS 文件，再由 `MarkdownParser` 处理转换结果。XLSX 和 ET 在首次转换时关闭内嵌图片，降低表格解析和后续切分开销。演示文稿保留矢量图片处理和文字形状修复。`DOCREADER_MARKITDOWN_MAX_WORKERS` 控制并发。扫描件推荐使用内置 PDF 路由。
 
 #### opendataloader_parser.py — OpenDataLoaderParser（opendataloader 引擎，仅 PDF） {#_3-13-opendataloader-parser-py-—-opendataloaderparser-opendataloader-引擎-仅-pdf}
 
@@ -291,13 +291,13 @@ flowchart TD
     P --> P2["scanned 页: 渲染 JPEG, 标记 image_source_type=scanned_pdf (Go 侧 OCR)"]
     P -. "异常/强制扫描" .-> P3["PDFScannedParser: 全页渲染兜底"]
     H -- "docx" --> X["Docx2Parser = FirstParser(MarkitdownParser, DocxParser)"]
-    H -- "doc" --> Y["DocParser: LibreOffice 转 docx → antiword 兜底"]
-    H -- "xlsx / xls" --> Z["ExcelParser (repair + 合并单元格填充 + 逐行键值对)"]
+    H -- "doc / wps" --> Y["DocParser: LibreOffice 转 docx → antiword 兜底"]
+    H -- "xlsx / xls / et" --> Z["ExcelParser (repair + 合并单元格填充 + 逐行键值对)"]
     H -- "md / markdown" --> M["MarkdownParser (表格规范化 + base64 图抽取)"]
     H -- "epub" --> EP["EPUBParser (ebooklib → ZIP 回退)"]
     H -- "html / htm" --> HT["HTMLParser (BeautifulSoup + markdownify)"]
     H -- "mhtml" --> MH["MHTMLParser"]
-    H -- "pptx / ppt" --> PT["MarkitdownParser (LibreOffice 归一化 + 媒体补图)"]
+    H -- "pptx / ppt / dps" --> PT["MarkitdownParser (LibreOffice 归一化 + 媒体补图)"]
     H -- "xmind" --> XM["XMindParser (主题大纲 + 备注)"]
     H -- "jpg/png/gif/bmp/tiff/webp" --> IM["ImageParser (整图内联, 不做 OCR)"]
     H -- "其他" --> ERR["ValueError: Unsupported file type"]
@@ -426,8 +426,8 @@ gRPC 响应中不再返回 chunks（`ReadResponse` 没有 chunk 字段）；`Exc
 
 基础镜像 `python:3.13.18-bookworm`，双阶段构建（builder 用 `uv sync --locked` 装依赖 + `docreader/scripts/generate_proto.sh` 生成 pb 代码；runner 拷贝 venv），`EXPOSE 50051`，`CMD ["/app/.venv/bin/python", "-m", "docreader"]`。运行阶段系统依赖：
 
-- **LibreOffice**（doc→docx、ppt→pptx、异常表格→xlsx 转换）+ 一串 X/字体库（libxinerama1、libfontconfig1、libcairo2、libcups2 等）；
-- **antiword**（.doc 纯文本兜底）；
+- **LibreOffice** 在隔离进程中转换旧版 Office 和 WPS 文档。
+- **antiword** 为旧版 DOC 和 WPS 文字提供纯文本提取。
 - **openjdk-17-jre-headless**（OpenDataLoader PDF 需要 Java 11+）；
 - **Playwright WebKit**：`python -m playwright install webkit` + `install-deps webkit`——这是镜像里唯一的"模型/浏览器二进制下载"步骤（轻量化后**没有 OCR 模型下载**，Dockerfile 注释明确"已移除 OCR/PaddleOCR 相关依赖"）；
 - **grpc_health_probe**（gRPC 健康检查探针，供容器编排探活）；
@@ -452,7 +452,7 @@ Python 依赖（`pyproject.toml` + `uv.lock` 锁定）：`grpcio`、`pypdfium2`�
 
 `anydoc` 是一个 Go 侧的可选解析引擎：它把 [anydoc](https://github.com/firecrawl/anydoc)（Rust 编写的文档转换库）通过 cgo 链接进 WeKnora 主进程，直接把 office 文档转成 Markdown。与本文其余部分描述的 docreader 不同，它**不经过 Python 服务、不跨进程、也不调用外部二进制**——适合不想部署 docreader 的轻量部署，或对解析延迟敏感的场景。
 
-支持的文件类型：`doc`、`docx`、`docm`、`odt`、`rtf`、`ppt`、`pptx`、`pptm`、`odp`、`xls`、`xlsx`、`xlsm`、`ods`、`epub`、`csv`、`pdf`。
+AnyDoc 支持 `doc`、`wps`、`docx`、`docm`、`odt`、`rtf`、`ppt`、`dps`、`pptx`、`pptm`、`odp`、`xls`、`et`、`xlsx`、`xlsm`、`ods`、`epub`、`csv` 和 `pdf`。
 
 #### 启用方式 {#_8-1-启用方式}
 

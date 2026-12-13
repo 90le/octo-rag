@@ -9,10 +9,10 @@ from docreader.parser import archive_limits as limits
 from docreader.parser.parser import Parser
 
 
-def sample():
+def sample(first_name="a"):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as out:
-        out.writestr("a", b"a" * 16)
+        out.writestr(first_name, b"a" * 16)
         out.writestr("b", b"b" * 16)
         out.writestr("empty", b"")
     return data.getvalue()
@@ -50,6 +50,38 @@ class ArchiveLimitsTest(unittest.TestCase):
         self.assertEqual(limits.MAX_CONVERTED, max(128 << 20, 2 * accepted))
 
     def test_before_dispatch_even_with_wrong_extension(self):
-        with patch.object(limits, "MAX_TOTAL", 31):
-            with self.assertRaisesRegex(ValueError, "expanded size"):
-                Parser.parse_file(None, "image.png", "png", b"prefix" + sample())
+        for parse in (Parser.parse_file, Parser.parse_file_stream):
+            with patch.object(limits, "MAX_TOTAL", 31):
+                with self.assertRaisesRegex(ValueError, "expanded size"):
+                    parse(None, "image.png", "png", b"prefix" + sample())
+
+    def test_kingsoft_and_converted_ooxml_share_expansion_limit(self):
+        for ext, entry in (
+            ("wps", "word/document.xml"),
+            ("et", "xl/workbook.xml"),
+            ("dps", "ppt/presentation.xml"),
+        ):
+            data = sample(entry)
+            with self.subTest(ext=ext), patch.object(limits, "MAX_TOTAL", 31):
+                for parse in (Parser.parse_file, Parser.parse_file_stream):
+                    with self.assertRaisesRegex(ValueError, "expanded size"):
+                        parse(None, "file." + ext, ext, data)
+                with self.assertRaisesRegex(ValueError, "expanded size"):
+                    limits.read_converted(io.BytesIO(data), required_entry=entry)
+
+    def test_kingsoft_rejects_unknown_bytes_and_unrelated_zip_before_dispatch(self):
+        for parse in (Parser.parse_file, Parser.parse_file_stream):
+            for ext in ("wps", "et", "dps"):
+                with self.subTest(method=parse.__name__, ext=ext):
+                    with self.assertRaisesRegex(ValueError, "expected OLE or OOXML"):
+                        parse(None, "file." + ext, ext, b"plain text")
+                    with self.assertRaisesRegex(ValueError, "Office archive"):
+                        parse(None, "file." + ext, ext, sample())
+
+    def test_converted_output_must_match_the_expected_ooxml_family(self):
+        for data in (b"not OOXML", sample()):
+            with self.assertRaises(ValueError):
+                limits.read_converted(io.BytesIO(data), required_entry="word/document.xml")
+        with patch.object(limits, "MAX_CONVERTED", 3):
+            with self.assertRaisesRegex(ValueError, "Converted document exceeds"):
+                limits.read_converted(io.BytesIO(sample()), required_entry="word/document.xml")

@@ -48,7 +48,7 @@
               />
             </t-select>
             <t-checkbox
-              v-if="group.extensions.includes('xlsx') && getEngineForGroup(group.extensions) === 'builtin'"
+              v-if="group.key === 'excel' && getEngineForGroup(group.extensions) === 'builtin'"
               class="xlsx-header-option"
               :checked="getXLSXFirstRowAsHeader(group.extensions)"
               @change="(checked: boolean) => handleXLSXFirstRowAsHeaderChange(group.extensions, checked)"
@@ -137,9 +137,9 @@ const fileTypeGroups = computed(() => {
   const groups: { key: string; label: string; icon: string; extensions: string[] }[] = []
 
   const pdfExts = ['pdf'].filter(e => ft.has(e))
-  const officeExts = ['docx', 'doc'].filter(e => ft.has(e))
-  const pptExts = ['pptx', 'ppt'].filter(e => ft.has(e))
-  const excelExts = ['xlsx', 'xls'].filter(e => ft.has(e))
+  const officeExts = ['docx', 'doc', 'wps'].filter(e => ft.has(e))
+  const pptExts = ['pptx', 'ppt', 'dps'].filter(e => ft.has(e))
+  const excelExts = ['xlsx', 'xls', 'et'].filter(e => ft.has(e))
   const ebookExts = ['epub'].filter(e => ft.has(e))
   const webArchiveExts = ['mhtml'].filter(e => ft.has(e))
   const csvExts = ['csv'].filter(e => ft.has(e))
@@ -180,8 +180,10 @@ const fileTypeGroups = computed(() => {
 
   const rel = props.relevantExtensions
   if (!rel?.length) return groups
-  const relSet = new Set(rel)
-  const filtered = groups.filter(g => g.extensions.some(e => relSet.has(e)))
+  const relSet = new Set(rel.map(ext => ext.trim().replace(/^\./, '').toLowerCase()))
+  const filtered = groups
+    .map(group => ({ ...group, extensions: group.extensions.filter(ext => relSet.has(ext)) }))
+    .filter(group => group.extensions.length > 0)
   return filtered.length > 0 ? filtered : groups
 })
 
@@ -202,11 +204,18 @@ function getEngineOptions(extensions: string[]): EngineOption[] {
   const defaultName = pickDefaultEngineName(raw, extensions)
   return raw
     .filter(e => e.available)
-    .map(e => ({
-      value: e.name,
-      selectLabel: buildOptionLabel(e.name, defaultName !== '' && e.name === defaultName),
-      isDefault: defaultName !== '' && e.name === defaultName,
-    }))
+    .map(e => {
+      const isDefault = defaultName !== '' && e.name === defaultName
+      const label = buildOptionLabel(e.name, isDefault)
+      const covered = extensions.filter(ext => e.fileTypes.includes(ext))
+      return {
+        value: e.name,
+        selectLabel: covered.length === extensions.length
+          ? label
+          : [label, covered.map(ext => '.' + ext).join(', ')].join(' · '),
+        isDefault,
+      }
+    })
 }
 
 // The "(default)" badge has to name the engine ingestion will actually pick, so
@@ -228,6 +237,7 @@ const anydocDefaults = new Set(['docm', 'odp', 'ods', 'odt', 'pptm', 'rtf', 'xls
 const pinnedEngineByFileType: Record<string, string> = {
   ppt: 'markitdown',
   pptx: 'markitdown',
+  dps: 'markitdown',
 }
 
 function defaultEngineForFileType(
@@ -265,37 +275,55 @@ function getDefaultEngine(extensions: string[]): string {
   return opts.find(o => o.isDefault)?.value ?? ''
 }
 
-function getEngineForGroup(extensions: string[]): string {
-  for (const rule of localEngineRules.value) {
-    if (rule.file_types.some(ft => extensions.includes(ft))) {
-      return rule.engine
-    }
+// Prefer the primary format in the group over the order of stored rules.
+// Selecting a partial engine must not let the preserved WPS rule mask it.
+function getRuleForGroup(extensions: string[]): ParserEngineRule | undefined {
+  for (const ext of extensions) {
+    const rule = localEngineRules.value.find(item => item.file_types.includes(ext))
+    if (rule) return rule
   }
-  return getDefaultEngine(extensions)
+  return undefined
+}
+
+function getEngineForGroup(extensions: string[]): string {
+  return getRuleForGroup(extensions)?.engine || getDefaultEngine(extensions)
+}
+
+function ruleFileTypesForEngine(extensions: string[], engine: string): string[] {
+  const info = parserEngines.value.find(e => e.Name === engine)
+  return extensions.filter(ext => info?.FileTypes?.includes(ext))
 }
 
 function handleEngineChange(extensions: string[], engine: string) {
-  const currentRule = getRuleForGroup(extensions)
-  const otherRules = localEngineRules.value.filter(
-    r => !r.file_types.some(ft => extensions.includes(ft))
-  )
+  const covered = engine ? ruleFileTypesForEngine(extensions, engine) : [...extensions]
+  if (covered.length === 0) return
+  const otherRules: ParserEngineRule[] = []
+  for (const r of localEngineRules.value) {
+    const kept = r.file_types.filter(ft => !covered.includes(ft))
+    if (kept.length > 0) {
+      otherRules.push({ ...r, file_types: kept })
+    }
+  }
   if (engine) {
-    otherRules.push({
-      file_types: [...extensions],
-      engine,
-      ...(currentRule?.xlsx_first_row_as_header !== undefined
-        ? { xlsx_first_row_as_header: currentRule.xlsx_first_row_as_header }
-        : {}),
-    })
+    // An engine switch is not a header edit. Group only formats that have
+    // identical header settings, preserving explicit false as well as true.
+    const byHeader = new Map<boolean | undefined, string[]>()
+    for (const ext of covered) {
+      const header = getRuleForGroup([ext])?.xlsx_first_row_as_header
+      const files = byHeader.get(header) ?? []
+      files.push(ext)
+      byHeader.set(header, files)
+    }
+    for (const [header, file_types] of byHeader) {
+      otherRules.push({
+        file_types,
+        engine,
+        ...(header !== undefined ? { xlsx_first_row_as_header: header } : {}),
+      })
+    }
   }
   localEngineRules.value = otherRules
   emit('update:parserEngineRules', buildCompleteRules())
-}
-
-function getRuleForGroup(extensions: string[]): ParserEngineRule | undefined {
-  return localEngineRules.value.find(
-    rule => rule.file_types.some(fileType => extensions.includes(fileType))
-  )
 }
 
 function getXLSXFirstRowAsHeader(extensions: string[]): boolean {
@@ -304,28 +332,31 @@ function getXLSXFirstRowAsHeader(extensions: string[]): boolean {
 
 function handleXLSXFirstRowAsHeaderChange(extensions: string[], checked: boolean) {
   const rules = buildCompleteRules()
-  const rule = rules.find(item => item.file_types.some(fileType => extensions.includes(fileType)))
-  if (!rule) return
-
-  rule.xlsx_first_row_as_header = checked
-  localEngineRules.value = rules
-  emit('update:parserEngineRules', rules)
+  const updated: ParserEngineRule[] = []
+  for (const rule of rules) {
+    const covered = rule.file_types.filter(ext => extensions.includes(ext))
+    if (rule.engine !== 'builtin' || !covered.length) {
+      updated.push(rule)
+      continue
+    }
+    const other = rule.file_types.filter(ext => !extensions.includes(ext))
+    if (other.length) updated.push({ ...rule, file_types: other })
+    updated.push({ ...rule, file_types: covered, xlsx_first_row_as_header: checked })
+  }
+  localEngineRules.value = updated
+  emit('update:parserEngineRules', updated)
 }
 
+// Keep explicit, per-extension settings intact, including other groups in an
+// embedded upload dialog. Fill in defaults only for unconfigured extensions.
 function buildCompleteRules(): ParserEngineRule[] {
-  const rules: ParserEngineRule[] = []
+  const rules = localEngineRules.value.map(rule => ({ ...rule, file_types: [...rule.file_types] }))
+  const configured = new Set(rules.flatMap(rule => rule.file_types))
   for (const group of fileTypeGroups.value) {
-    const engine = getEngineForGroup(group.extensions)
-    if (engine) {
-      const currentRule = getRuleForGroup(group.extensions)
-      rules.push({
-        file_types: [...group.extensions],
-        engine,
-        ...(currentRule?.xlsx_first_row_as_header !== undefined
-          ? { xlsx_first_row_as_header: currentRule.xlsx_first_row_as_header }
-          : {}),
-      })
-    }
+    const missing = group.extensions.filter(ext => !configured.has(ext))
+    if (!missing.length) continue
+    const engine = getDefaultEngine(missing)
+    if (engine) rules.push({ file_types: missing, engine })
   }
   return rules
 }

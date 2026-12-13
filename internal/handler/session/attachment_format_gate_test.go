@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
+	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +42,28 @@ func TestAttachmentGateNormalizesCaseAndLeadingDot(t *testing.T) {
 	for _, name := range []string{"Photo.PNG", "scan.Pdf", "Memo.AAC", "Sheet.XLSX"} {
 		assert.True(t, isValidFileType(name), "%s should be judged on its lower-cased extension", name)
 	}
+}
+
+func TestAttachmentParserContextKeepsMixedBatchIndependent(t *testing.T) {
+	ctx := context.Background()
+	agent := &types.CustomAgent{Config: types.CustomAgentConfig{
+		ChatParserEngineRules: []types.ParserEngineRule{
+			{FileTypes: []string{"docx"}, Engine: "mineru"},
+			{FileTypes: []string{"wps"}, Engine: "builtin"},
+		},
+	}}
+	engine := func(name string) any {
+		return attachmentParserContext(ctx, agent, name).Value(types.ChatParserEngineContextKey)
+	}
+	assert.Equal(t, "mineru", engine("report.docx"))
+	assert.Equal(t, "builtin", engine("会议纪要.WPS"))
+	assert.Equal(t, "markitdown", engine("汇报.dps"))
+	assert.Nil(t, engine("table.et"))
+	assert.Nil(t, ctx.Value(types.ChatParserEngineContextKey))
+	assert.Equal(t, ctx, attachmentParserContext(ctx, nil, "report.docx"))
+	assert.True(t, containsFileType([]string{"docx"}, ".WPS"))
+	assert.False(t, containsFileType([]string{"xlsx", "csv"}, ".ET"))
+	assert.True(t, containsFileType([]string{"et"}, ".ET"))
 }
 
 func TestAttachmentGateRejectsUnsupportedAndExtensionless(t *testing.T) {

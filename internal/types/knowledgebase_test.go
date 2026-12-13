@@ -319,6 +319,7 @@ func TestEffectiveStorageProvider_CrossBackendDetection(t *testing.T) {
 func TestDefaultParserEngine(t *testing.T) {
 	for input, want := range map[string]string{
 		"pptx": "markitdown", ".PPT": "markitdown", "ppt": "markitdown",
+		".DPS": "markitdown", "wps": "", "et": "",
 		"pdf": "", "csv": "", "docx": "", "": "",
 	} {
 		if got := DefaultParserEngine(input); got != want {

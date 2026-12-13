@@ -212,6 +212,80 @@ func TestAnydocReaderReadFallsBackForMalformedPDF(t *testing.T) {
 	}
 }
 
+func TestAnydocKingsoftRejectsUnknownContainers(t *testing.T) {
+	for _, ext := range []string{"wps", "et", "dps"} {
+		fallback := &stubDocReader{}
+		_, err := NewAnydocReader(nil, fallback).Read(context.Background(), &types.ReadRequest{
+			FileName: "document." + ext, FileContent: []byte("not an Office document"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "OLE or OOXML") || fallback.got != nil {
+			t.Fatalf("%s: attempted parsing invalid content, err=%v", ext, err)
+		}
+	}
+}
+
+func TestAnydocKingsoftVectorMediaPreserved(t *testing.T) {
+	for _, tc := range []struct{ ext, entry, media, reason string }{
+		{"WPS", "word/document.xml", "word/media/chart.emf", "docx_vector_media"},
+		{"DPS", "ppt/presentation.xml", "ppt/media/chart.wmf", "pptx_vector_media"},
+	} {
+		fallback := &stubDocReader{result: &types.ReadResult{}}
+		req := &types.ReadRequest{
+			FileName: "document." + tc.ext, ParserEngine: AnydocEngineName,
+			FileContent: presentationArchive(t, tc.entry, tc.media),
+		}
+		res, err := NewAnydocReader(nil, fallback).Read(context.Background(), req)
+		if err != nil || res.Metadata["anydoc_fallback"] != tc.reason ||
+			fallback.got.ParserEngine != "markitdown" || req.ParserEngine != AnydocEngineName {
+			t.Fatalf("%s: unexpected vector fallback result %#v, err=%v", tc.ext, res, err)
+		}
+	}
+}
+
+func TestAnydocReaderKingsoftFallbackRoutingAndGuards(t *testing.T) {
+	for _, tc := range []struct {
+		ft         string
+		fileName   string
+		wantEngine string
+	}{
+		{ft: "wps", fileName: "制度汇编.wps", wantEngine: BuiltinEngineName},
+		{ft: "et", fileName: "预算表.et", wantEngine: BuiltinEngineName},
+		{ft: "dps", fileName: "汇报材料.dps", wantEngine: "markitdown"},
+	} {
+		t.Run(tc.ft, func(t *testing.T) {
+			fallback := &stubDocReader{result: &types.ReadResult{MarkdownContent: "parsed kingsoft"}}
+			res, err := NewAnydocReader(nil, fallback).readKingsoftFallback(
+				context.Background(),
+				&types.ReadRequest{FileName: tc.fileName, FileType: tc.ft, FileContent: []byte("legacy")},
+				tc.ft,
+				errors.New("unrecognized container"),
+			)
+			if err != nil {
+				t.Fatalf("readKingsoftFallback: %v", err)
+			}
+			if res.Metadata["anydoc_fallback"] != "kingsoft_format" || res.Metadata["parser"] != tc.wantEngine {
+				t.Fatalf("unexpected metadata: %#v", res.Metadata)
+			}
+			if fallback.got == nil || fallback.got.ParserEngine != tc.wantEngine {
+				t.Fatalf("fallback engine = %#v, want %q", fallback.got, tc.wantEngine)
+			}
+		})
+	}
+
+	for _, permanent := range []error{
+		anydoc.ErrEncrypted, anydoc.ErrResourceLimit, anydoc.ErrUnavailable, context.Canceled, context.DeadlineExceeded,
+	} {
+		if shouldFallbackKingsoft(context.Background(), permanent) {
+			t.Errorf("shouldFallbackKingsoft(%v) = true, want false", permanent)
+		}
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if shouldFallbackKingsoft(canceled, errors.New("malformed")) {
+		t.Error("shouldFallbackKingsoft on canceled context = true, want false")
+	}
+}
+
 type stubDocReader struct {
 	got    *types.ReadRequest
 	result *types.ReadResult

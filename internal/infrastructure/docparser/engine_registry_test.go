@@ -37,7 +37,7 @@ func TestListAllEnginesBuiltinIncludesDocumentFormats(t *testing.T) {
 		for _, fileType := range engine.FileTypes {
 			fileTypes[fileType] = true
 		}
-		for _, want := range []string{"html", "htm", "xmind", "ppt", "pptx"} {
+		for _, want := range []string{"html", "htm", "xmind", "ppt", "pptx", "wps", "et", "dps"} {
 			if !fileTypes[want] {
 				t.Errorf("builtin engine file types do not include %q: %v", want, engine.FileTypes)
 			}
@@ -56,12 +56,12 @@ func TestDefaultParserEnginePrefersAnydocWhenLinked(t *testing.T) {
 				t.Errorf("DefaultParserEngine(%s) = %q, want anydoc when the binding is linked", ft, got)
 			}
 		}
-		for _, ft := range []string{"docx", "epub"} {
+		for _, ft := range []string{"docx", "epub", "wps", "et"} {
 			if got := types.DefaultParserEngine(ft); got != "" {
 				t.Errorf("DefaultParserEngine(%s) = %q, want builtin default", ft, got)
 			}
 		}
-		for _, ft := range []string{"ppt", "pptx"} {
+		for _, ft := range []string{"ppt", "pptx", "dps"} {
 			if got := types.DefaultParserEngine(ft); got != "markitdown" {
 				t.Errorf("DefaultParserEngine(%s) = %q, want markitdown", ft, got)
 			}
@@ -78,11 +78,15 @@ func TestDefaultParserEnginePrefersAnydocWhenLinked(t *testing.T) {
 		}
 		return
 	}
-	if got := types.DefaultParserEngine("pptx"); got != "markitdown" {
-		t.Fatalf("DefaultParserEngine(pptx) = %q, want markitdown when anydoc is unavailable", got)
+	for _, ft := range []string{"pptx", "ppt", "dps"} {
+		if got := types.DefaultParserEngine(ft); got != "markitdown" {
+			t.Fatalf("DefaultParserEngine(%s) = %q, want markitdown when anydoc is unavailable", ft, got)
+		}
 	}
-	if got := types.DefaultParserEngine("docx"); got != "" {
-		t.Fatalf("DefaultParserEngine(docx) = %q, want empty when anydoc is unavailable", got)
+	for _, ft := range []string{"docx", "wps", "et"} {
+		if got := types.DefaultParserEngine(ft); got != "" {
+			t.Fatalf("DefaultParserEngine(%s) = %q, want empty when anydoc is unavailable", ft, got)
+		}
 	}
 }
 

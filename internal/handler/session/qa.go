@@ -369,6 +369,16 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	if len(request.AttachmentUploads) > 0 {
 		logger.Infof(ctx, "[%s] processing %d attachment(s)", logPrefix, len(request.AttachmentUploads))
 
+		// Apply the same agent filter as the temporary document path before
+		// starting any parser in this batch.
+		if customAgent != nil && len(customAgent.Config.SupportedFileTypes) > 0 {
+			for _, att := range request.AttachmentUploads {
+				if !containsFileType(customAgent.Config.SupportedFileTypes, filepath.Ext(att.FileName)) {
+					return nil, nil, errors.NewBadRequestError("file type is not supported by this agent")
+				}
+			}
+		}
+
 		// Decode first and validate actual bytes. Client-declared file_size is
 		// metadata only and must not be trusted for memory or sandbox limits.
 		maxSize := secutils.GetMaxFileSize()
@@ -394,18 +404,9 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 			asrModelID = customAgent.Config.ASRModelID
 		}
 
-		// Resolve the agent's chat parser engine from attachment file types
-		if customAgent != nil {
-			for _, att := range request.AttachmentUploads {
-				ext := strings.ToLower(filepath.Ext(att.FileName))
-				if engine := customAgent.Config.ResolveChatParserEngine(ext); engine != "" {
-					attachmentRuntimeCtx = context.WithValue(attachmentRuntimeCtx, types.ChatParserEngineContextKey, engine)
-					break
-				}
-			}
-		}
-
-		// Process all attachments concurrently.
+		// Process all attachments concurrently, resolving the agent's chat parser
+		// engine per attachment extension so mixed batches (e.g. .docx + .wps)
+		// do not share the first file's engine.
 		processedAttachments = make(types.MessageAttachments, len(request.AttachmentUploads))
 		var wg sync.WaitGroup
 		errChan := make(chan error, len(request.AttachmentUploads))
@@ -415,8 +416,15 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 			go func(idx int, att AttachmentUpload) {
 				defer wg.Done()
 
+				attCtx := attachmentParserContext(attachmentRuntimeCtx, customAgent, att.FileName)
+
 				processed, err := h.attachmentProcessor.ProcessAttachment(
-					attachmentRuntimeCtx, decodedAttachments[idx], att.FileName, int64(len(decodedAttachments[idx])), tenantID, asrModelID,
+					attCtx,
+					decodedAttachments[idx],
+					att.FileName,
+					int64(len(decodedAttachments[idx])),
+					tenantID,
+					asrModelID,
 				)
 				if err != nil {
 					errChan <- fmt.Errorf("attachment %d processing failed: %w", idx+1, err)
@@ -549,6 +557,15 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	}
 
 	return reqCtx, &request, nil
+}
+
+func attachmentParserContext(ctx context.Context, agent *types.CustomAgent, filename string) context.Context {
+	if agent != nil {
+		if engine := agent.Config.ResolveChatParserEngine(filepath.Ext(filename)); engine != "" {
+			return context.WithValue(ctx, types.ChatParserEngineContextKey, engine)
+		}
+	}
+	return ctx
 }
 
 func decodeAndValidateAttachmentUploads(

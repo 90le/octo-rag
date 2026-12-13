@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"slices"
 	"sort"
 	"testing"
 )
@@ -31,6 +32,9 @@ func TestIsSupportedImportExtension(t *testing.T) {
 		{"pdf", true},
 		{" .XLSX ", true},
 		{"XMIND", true},
+		{" .WPS ", true},
+		{"ET", true},
+		{".dps", true},
 		{"xlsm", true},
 		{"docm", true},
 		{"pptm", true},
@@ -64,6 +68,18 @@ func TestSupportedImportExtensions(t *testing.T) {
 	for _, ext := range exts {
 		if !IsSupportedImportExtension(ext) {
 			t.Errorf("SupportedImportExtensions() contains unsupported extension %q", ext)
+		}
+	}
+}
+
+func TestAgentFileTypeGroup(t *testing.T) {
+	for _, group := range [][]string{
+		{"doc", "docx", "wps"}, {"xls", "xlsx"}, {"et"}, {"dps"}, {"jpg", "jpeg", "png"},
+	} {
+		for _, ext := range group {
+			if got := AgentFileTypeGroup(" ." + ext); !slices.Equal(got, group) {
+				t.Errorf("AgentFileTypeGroup(%q) = %v, want %v", ext, got, group)
+			}
 		}
 	}
 }

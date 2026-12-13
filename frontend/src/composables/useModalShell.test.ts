@@ -246,7 +246,7 @@ test('assistant changes warn without overwriting unsaved agent settings', async 
 const registryEngines = [
   {
     Name: 'builtin', Available: true,
-    FileTypes: ['docx', 'doc', 'pdf', 'md', 'markdown', 'mdx', 'xlsx', 'xls', 'pptx', 'ppt', 'epub',
+    FileTypes: ['docx', 'doc', 'wps', 'pdf', 'md', 'markdown', 'mdx', 'xlsx', 'xls', 'et', 'pptx', 'ppt', 'dps', 'epub',
       'html', 'htm', 'mhtml', 'xmind', 'jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp',
       'mp3', 'wav', 'm4a', 'flac', 'ogg'],
   },
@@ -255,8 +255,9 @@ const registryEngines = [
     FileTypes: ['md', 'markdown', 'mdx', 'txt', 'csv', 'json', 'jpg', 'jpeg', 'png', 'gif', 'bmp',
       'tiff', 'webp', 'mp3', 'wav', 'm4a', 'flac', 'ogg'],
   },
-  { Name: 'anydoc', Available: true, FileTypes: ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'pdf', 'docm', 'odp', 'ods', 'odt', 'pptm', 'rtf', 'xlsm'] },
-  { Name: 'markitdown', Available: true, FileTypes: ['docx', 'pptx', 'ppt'] },
+  { Name: 'anydoc', Available: true, FileTypes: ['docx', 'doc', 'wps', 'xlsx', 'xls', 'et', 'pptx', 'ppt', 'dps', 'pdf', 'docm', 'odp', 'ods', 'odt', 'pptm', 'rtf', 'xlsm'] },
+  { Name: 'markitdown', Available: true, FileTypes: ['docx', 'wps', 'pptx', 'ppt', 'dps', 'et'] },
+  { Name: 'mineru', Available: true, FileTypes: ['pdf', 'docx', 'doc', 'pptx', 'ppt', 'xlsx'] },
 ]
 
 async function mountParserSettings(engines: any[]) {
@@ -276,25 +277,116 @@ test('the default engine badge follows the backend per-type routing', async () =
     for (const group of [['md', 'markdown', 'mdx'], ['txt'], ['csv'], ['json'], ['jpg', 'jpeg', 'png']]) {
       assert.equal(vm.getEngineForGroup(group), 'simple', `${group} stays on the Go reader`)
     }
-    for (const group of [['docx', 'doc'], ['xlsx', 'xls']]) {
+    for (const group of [['docx', 'doc', 'wps'], ['xlsx', 'xls', 'et']]) {
       assert.equal(vm.getEngineForGroup(group), 'builtin')
     }
-    assert.equal(vm.getEngineForGroup(['pptx', 'ppt']), 'markitdown')
+    assert.equal(vm.getEngineForGroup(['pptx', 'ppt', 'dps']), 'markitdown')
     assert.equal(vm.getEngineForGroup(['docm', 'odt', 'xlsm']), 'anydoc')
     assert.equal(vm.getEngineForGroup(['doc', 'docm']), '')
     assert.equal(vm.getEngineForGroup(['mhtml']), 'builtin', 'anydoc does not claim mhtml')
   } finally { unmount() }
 })
 
-test('with anydoc unavailable only ppt/pptx leave builtin for a pinned engine', async () => {
+test('with anydoc unavailable only ppt/pptx/dps leave builtin for a pinned engine', async () => {
   const { vm, unmount } = await mountParserSettings(
     registryEngines.map(e => (e.Name === 'anydoc' ? { ...e, Available: false } : e)),
   )
   try {
     assert.equal(vm.getEngineForGroup(['pdf']), 'builtin')
-    assert.equal(vm.getEngineForGroup(['pptx', 'ppt']), 'markitdown', 'knowledgebase.go pins ppt/pptx')
-    assert.equal(vm.getEngineForGroup(['docx', 'doc']), 'builtin')
-    assert.equal(vm.getEngineForGroup(['xlsx', 'xls']), 'builtin')
+    assert.equal(vm.getEngineForGroup(['pptx', 'ppt', 'dps']), 'markitdown', 'knowledgebase.go pins ppt/pptx/dps')
+    assert.equal(vm.getEngineForGroup(['docx', 'doc', 'wps']), 'builtin')
+    assert.equal(vm.getEngineForGroup(['xlsx', 'xls', 'et']), 'builtin')
     assert.equal(vm.getEngineForGroup(['md', 'markdown']), 'simple')
+  } finally { unmount() }
+})
+
+test('selecting an engine that supports a subset of group extensions only binds supported ones', async () => {
+  let emitted: any[] = []
+  const f = fixture()
+  f.resources.parserEngines = registryEngines
+  const props = vue.reactive({
+    parserEngineRules: [],
+    'onUpdate:parserEngineRules': (rules: any[]) => { emitted = rules },
+  })
+  const { vm, unmount } = f.mount('../views/knowledge/settings/KBParserSettings.vue', props)
+  await settle()
+  try {
+    const group = ['docx', 'doc', 'wps']
+    const option = vm.getEngineOptions(group).find((o: any) => o.value === 'mineru')
+    assert.match(option.selectLabel, /\.docx, \.doc$/)
+    vm.handleEngineChange(group, 'mineru')
+    const mineruRule = emitted.find(r => r.engine === 'mineru')
+    assert.deepEqual([...(mineruRule?.file_types || [])], ['docx', 'doc'])
+  } finally { unmount() }
+})
+
+test('editing another group preserves pre-existing wps rule when office group uses mineru', async () => {
+  let emitted: any[] = []
+  const f = fixture()
+  f.resources.parserEngines = registryEngines
+  const props = vue.reactive({
+    parserEngineRules: [
+      { file_types: ['docx', 'doc'], engine: 'mineru' },
+      { file_types: ['wps'], engine: 'builtin' },
+    ],
+    'onUpdate:parserEngineRules': (rules: any[]) => { emitted = rules },
+  })
+  const { vm, unmount } = f.mount('../views/knowledge/settings/KBParserSettings.vue', props)
+  await settle()
+  try {
+    vm.handleEngineChange(['pdf'], 'mineru')
+    const wpsRule = emitted.find(r => [...r.file_types].includes('wps'))
+    assert.equal(wpsRule?.engine, 'builtin')
+    assert.deepEqual([...(wpsRule?.file_types || [])], ['wps'])
+  } finally { unmount() }
+})
+
+test('changing a partial Office rule keeps other engines and spreadsheet headers independent', async () => {
+  let emitted: any[] = []
+  const f = fixture()
+  f.resources.parserEngines = registryEngines
+  const props = vue.reactive({
+    parserEngineRules: [
+      { file_types: ['wps'], engine: 'builtin' },
+      { file_types: ['docx', 'doc'], engine: 'markitdown' },
+      { file_types: ['xlsx'], engine: 'builtin', xlsx_first_row_as_header: true },
+      { file_types: ['et'], engine: 'builtin', xlsx_first_row_as_header: false },
+    ],
+    'onUpdate:parserEngineRules': (rules: any[]) => { emitted = rules },
+  })
+  const { vm, unmount } = f.mount('../views/knowledge/settings/KBParserSettings.vue', props)
+  await settle()
+  try {
+    vm.handleEngineChange(['docx', 'doc', 'wps'], 'mineru')
+    assert.equal(vm.getEngineForGroup(['docx', 'doc', 'wps']), 'mineru')
+    const rule = (ext: string) => emitted.find(r => r.file_types.includes(ext))
+    assert.equal(rule('wps')?.engine, 'builtin')
+    assert.equal(rule('docx')?.engine, 'mineru')
+    assert.equal(rule('et')?.xlsx_first_row_as_header, false)
+    assert.equal(rule('xlsx')?.xlsx_first_row_as_header, true)
+    vm.handleEngineChange(['xlsx', 'xls', 'et'], 'anydoc')
+    vm.handleEngineChange(['xlsx', 'xls', 'et'], 'builtin')
+    assert.equal(rule('et')?.xlsx_first_row_as_header, false)
+    assert.equal(rule('xlsx')?.xlsx_first_row_as_header, true)
+    vm.handleXLSXFirstRowAsHeaderChange(['xlsx', 'xls', 'et'], true)
+    assert.equal(rule('et')?.xlsx_first_row_as_header, true)
+    assert.equal(rule('xls')?.xlsx_first_row_as_header, true)
+    assert.equal(props.parserEngineRules[3].xlsx_first_row_as_header, false)
+  } finally { unmount() }
+})
+
+test('a WPS-only upload exposes only engines that can parse that extension', async () => {
+  const f = fixture()
+  f.resources.parserEngines = registryEngines
+  const { vm, unmount } = f.mount('../views/knowledge/settings/KBParserSettings.vue', {
+    relevantExtensions: ['.WPS'], embedded: true,
+  })
+  await settle()
+  try {
+    assert.equal(vm.fileTypeGroups.length, 1)
+    const extensions = vm.fileTypeGroups[0].extensions
+    assert.deepEqual([...extensions], ['wps'])
+    assert.equal(vm.getEngineOptions(extensions).some((o: any) => o.value === 'mineru'), false)
+    assert.equal(vm.getEngineForGroup(extensions), 'builtin')
   } finally { unmount() }
 })

@@ -6,6 +6,7 @@ import zipfile
 from copy import copy
 
 from docreader.config import CONFIG
+from docreader.parser.office_format import is_zip_openxml
 
 # The byte limits never fall below the upstream ones and grow with the largest
 # file this deployment accepts: Office documents of several hundred MiB are
@@ -19,12 +20,12 @@ MAX_TOTAL = max(256 << 20, 2 * accepted_bytes)
 MAX_CONVERTED = max(128 << 20, 2 * accepted_bytes)
 
 
-def validate_archive(content: bytes) -> None:
+def validate_archive(content: bytes, *, required_entry: str | None = None) -> None:
     # Look for the end record even in prefixed archives and mislabeled files.
     # Bound the central directory before ZipFile allocates one object per entry.
     end = content.rfind(b"PK\x05\x06", max(0, len(content) - (65536 + 22)))
     if end < 0:
-        if content.startswith(b"PK\x03\x04"):
+        if required_entry or is_zip_openxml(content):
             raise ValueError("Incomplete ZIP archive")
         return
     if len(content) - end < 22:
@@ -52,6 +53,8 @@ def validate_archive(content: bytes) -> None:
             for e in entries
         ):
             raise ValueError("Oversized ZIP entry or unsupported compression")
+        if required_entry and not any(e.filename == required_entry for e in entries):
+            raise ValueError(f"Office archive does not contain {required_entry}")
         total = 0
         for entry in entries:
             # ZipExtFile normally stops at the *claimed* size. Probe one byte
@@ -69,9 +72,11 @@ def validate_archive(content: bytes) -> None:
                 raise ValueError("Incorrect ZIP entry size")
 
 
-def read_converted(stream) -> bytes:
+def read_converted(stream, *, required_entry: str | None = None) -> bytes:
     content = stream.read(MAX_CONVERTED + 1)
     if len(content) > MAX_CONVERTED:
         raise ValueError("Converted document exceeds size limit")
-    validate_archive(content)
+    if required_entry and not is_zip_openxml(content):
+        raise ValueError("Converted document is not an OOXML archive")
+    validate_archive(content, required_entry=required_entry)
     return content

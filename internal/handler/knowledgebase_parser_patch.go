@@ -48,12 +48,11 @@ func applyParserRoutingPatch(
 			fileTypes = append(fileTypes, ft)
 		}
 	}
-	if patch.ParserXLSXFirstRowAsHeader != nil && (engine == "" || !slices.Contains(fileTypes, "xlsx")) {
-		return errors.NewBadRequestError("parser_xlsx_first_row_as_header requires xlsx and a nonempty parser_engine")
-	}
-	var oldXLSXHeader *bool
-	if rule := cfg.ResolveParserEngineRule("xlsx"); rule != nil {
-		oldXLSXHeader = rule.XLSXFirstRowAsHeader
+	if patch.ParserXLSXFirstRowAsHeader != nil &&
+		(engine == "" || !slices.ContainsFunc(fileTypes, types.SupportsSpreadsheetHeader)) {
+		return errors.NewBadRequestError(
+			"parser_xlsx_first_row_as_header requires xlsx/xls/et and a nonempty parser_engine",
+		)
 	}
 	rules := make([]types.ParserEngineRule, 0, len(cfg.ParserEngineRules)+len(fileTypes))
 	for _, rule := range cfg.ParserEngineRules {
@@ -71,10 +70,10 @@ func applyParserRoutingPatch(
 	if engine != "" {
 		for _, ft := range fileTypes {
 			rule := types.ParserEngineRule{FileTypes: []string{ft}, Engine: engine}
-			if ft == "xlsx" {
-				rule.XLSXFirstRowAsHeader = oldXLSXHeader
-				if patch.ParserXLSXFirstRowAsHeader != nil {
-					rule.XLSXFirstRowAsHeader = patch.ParserXLSXFirstRowAsHeader
+			if types.SupportsSpreadsheetHeader(ft) {
+				rule.XLSXFirstRowAsHeader = patch.ParserXLSXFirstRowAsHeader
+				if previous := cfg.ResolveParserEngineRule(ft); previous != nil && rule.XLSXFirstRowAsHeader == nil {
+					rule.XLSXFirstRowAsHeader = previous.XLSXFirstRowAsHeader
 				}
 			}
 			rules = append(rules, rule)

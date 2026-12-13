@@ -188,7 +188,7 @@ func FeishuErrorItemMeta(err error, extra map[string]string) map[string]string {
 
 // parseableAttachmentExts are attachment extensions worth ingesting as their
 // own knowledge entries. This is the shared contract list (pdf/md/markdown/
-// xlsx/xls/csv/doc/docx/ppt/pptx); everything else — images (which ride the
+// xlsx/xls/et/csv/doc/docx/wps/ppt/pptx/dps); everything else — images (which ride the
 // embedded-image pipeline instead), videos, archives — degrades to an inline
 // Markdown reference. markdown.go's attachment rendering reads this same map,
 // so the inline `- 文件名` list and the produced sub-items can never disagree.

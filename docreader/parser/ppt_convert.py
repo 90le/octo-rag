@@ -9,30 +9,15 @@ import time
 from pathlib import Path
 
 from docreader.parser.excel_convert import find_soffice
+from docreader.parser.office_format import is_ole_compound, is_zip_openxml
 from docreader.parser.office_process import SandboxExecutor
 
 logger = logging.getLogger(__name__)
 
-_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-_ZIP_MAGIC = b"PK\x03\x04"
-
-
-def is_ole_compound(content: bytes) -> bool:
-    return len(content) >= len(_OLE_MAGIC) and content.startswith(_OLE_MAGIC)
-
-
-def is_zip_openxml(content: bytes) -> bool:
-    return len(content) >= len(_ZIP_MAGIC) and content.startswith(_ZIP_MAGIC)
-
 
 def needs_ppt_to_pptx_conversion(content: bytes, file_type: str | None) -> bool:
-    """True when content is legacy .ppt (OLE), not modern .pptx (ZIP)."""
-    ext = (file_type or "").lstrip(".").lower()
-    if is_zip_openxml(content):
-        return False
-    if ext == "ppt" or is_ole_compound(content):
-        return is_ole_compound(content) or ext == "ppt"
-    return False
+    """True when content is legacy .ppt / Kingsoft .dps (OLE), not modern .pptx (ZIP)."""
+    return is_ole_compound(content)
 
 
 def convert_ppt_to_pptx_bytes(content: bytes, suffix: str = ".ppt") -> bytes | None:
@@ -85,7 +70,7 @@ def convert_ppt_to_pptx_bytes(content: bytes, suffix: str = ".ppt") -> bytes | N
                     from docreader.parser.archive_limits import read_converted
 
                     with open(os.path.join(temp_dir, name), "rb") as handle:
-                        converted = read_converted(handle)
+                        converted = read_converted(handle, required_entry="ppt/presentation.xml")
                     logger.info(
                         "Converted presentation via LibreOffice (%s -> pptx, %d bytes)",
                         suffix,
@@ -106,17 +91,20 @@ def normalize_ppt_bytes(content: bytes, file_type: str | None) -> tuple[bytes, s
         return content, ".pptx"
 
     if not needs_ppt_to_pptx_conversion(content, ext):
+        if ext in ("ppt", "dps"):
+            raise ValueError(f"Unrecognized .{ext} presentation: expected OLE or OOXML")
         dotted = f".{ext}" if ext else ".pptx"
         return content, dotted
 
-    # Conversion is only reached for legacy content (or a declared .ppt).
+    # Conversion is only reached for legacy OLE content.
     # A mislabeled .pptx input must not share the converter's output filename.
-    converted = convert_ppt_to_pptx_bytes(content, suffix=".ppt")
+    legacy_suffix = ".dps" if ext == "dps" else ".ppt"
+    converted = convert_ppt_to_pptx_bytes(content, suffix=legacy_suffix)
     if converted:
         return converted, ".pptx"
 
     raise ValueError(
-        "Legacy PowerPoint (.ppt) is not supported by MarkItDown directly; "
+        "Legacy PowerPoint (.ppt/.dps) is not supported by MarkItDown directly; "
         "LibreOffice is required to convert it to .pptx. Install LibreOffice "
         "(soffice) in the docreader environment or upload .pptx instead."
     )

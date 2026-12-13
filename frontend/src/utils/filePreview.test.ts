@@ -134,6 +134,13 @@ test('JSON preview preserves top-level values and leaves invalid JSON unchanged'
   }
 })
 
+test('WPS downloads advertise Office MIME types without forcing an OOXML preview', () => {
+  for (const [ext, office] of [['wps', 'doc'], ['et', 'xls'], ['dps', 'ppt']] as const) {
+    assert.equal(getPreviewMimeType(ext), getPreviewMimeType(office))
+    assert.equal(resolvePreviewKind(ext), 'unsupported')
+  }
+})
+
 test('mime and highlight maps cover skill-generated html/csv', () => {
   assert.equal(getPreviewMimeType('html'), 'text/html')
   assert.equal(getPreviewMimeType('csv'), 'text/csv')

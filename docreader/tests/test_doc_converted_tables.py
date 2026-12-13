@@ -46,6 +46,7 @@ class ConvertedDOCTableTest(unittest.TestCase):
                 )
 
         self.assertEqual(len(paths), 1)
+        self.assertTrue(paths[0].endswith(".wps" if file_type == "wps" else ".doc"))
         self.assertFalse(Path(paths[0]).exists())
         self.assertTrue(
             any("MarkitdownParser succeeded" in line for line in logs.output)
@@ -63,6 +64,54 @@ class ConvertedDOCTableTest(unittest.TestCase):
 
     def test_doc_conversion_keeps_merged_value_in_each_row(self):
         self.check_table("doc", merged=True)
+
+    def test_wps_conversion_keeps_wps_suffix_and_merged_value_in_each_row(self):
+        self.check_table("wps", merged=True)
+
+    def test_wps_ooxml_and_converted_legacy_attachments_use_both_engines(self):
+        modern = _converted_table(merged=True)
+        legacy = bytes.fromhex("d0cf11e0a1b11ae1") + b"legacy"
+        parser = Parser()
+        for engine in ("builtin", "markitdown"):
+            with self.subTest(engine=engine):
+                with patch.object(DocParser, "_try_convert_doc_to_docx", return_value=modern) as convert:
+                    streamed = parser.parse_file_stream("汇总.WPS", ".WPS", modern, parser_engine=engine)
+                    convert.assert_not_called()
+                    self.assertIn("item-1", streamed.document.content)
+                    result = parser.parse_file("汇总.wps", "wps", legacy, parser_engine=engine)
+                    convert.assert_called_once()
+                    self.assertTrue(convert.call_args.args[0].endswith(".wps"))
+                    self.assertIn("item-1", result.content)
+
+    def test_unknown_bytes_do_not_reach_native_word_readers(self):
+        for ext in ("doc", "wps"):
+            with (
+                self.subTest(extension=ext),
+                patch.object(DocParser, "_try_convert_doc_to_docx") as convert,
+                patch.object(DocParser, "_parse_with_antiword") as antiword,
+                self.assertRaisesRegex(ValueError, "expected OLE"),
+            ):
+                DocParser(file_type=ext).parse_into_text(b"plain text")
+            convert.assert_not_called()
+            antiword.assert_not_called()
+
+    def test_wps_needs_an_isolated_converter_and_stops_on_rejected_output(self):
+        legacy = bytes.fromhex("d0cf11e0a1b11ae1") + b"legacy"
+        for engine in ("builtin", "markitdown"):
+            with (
+                self.subTest(engine=engine),
+                patch.object(DocParser, "_try_find_soffice", return_value=None),
+                patch.object(DocParser, "_try_find_antiword", return_value=None),
+                self.assertRaisesRegex(ValueError, "LibreOffice.*docx"),
+            ):
+                Parser().parse_file("report.wps", "wps", legacy, parser_engine=engine)
+        with (
+            patch.object(DocParser, "_try_convert_doc_to_docx", side_effect=ValueError("budget exceeded")),
+            patch.object(DocParser, "_parse_with_antiword") as antiword,
+            self.assertRaisesRegex(ValueError, "budget exceeded"),
+        ):
+            Parser().parse_file("report.wps", "wps", legacy)
+        antiword.assert_not_called()
 
     def test_legacy_doc_renamed_docx_keeps_merged_value_in_each_row(self):
         self.check_table("docx", merged=True)

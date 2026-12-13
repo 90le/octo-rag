@@ -306,6 +306,9 @@ func TestIsSupportedFile(t *testing.T) {
 	}{
 		{file: "docs/guide.MD", want: true},
 		{file: "docs/guide.mdx", want: true},
+		{file: "docs/通知.WPS", want: true},
+		{file: "table.et", want: true},
+		{file: "presentation.dps", want: true},
 		{file: "report.pdf", want: true},
 		{file: "src/main.go", want: false},
 		{file: "archive.tar.gz", want: false},

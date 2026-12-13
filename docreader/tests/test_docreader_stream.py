@@ -24,6 +24,44 @@ def _scanned_pdf(page_count=2):
     return buffer.getvalue()
 
 
+class ReadKingsoftTest(unittest.TestCase):
+    def test_unary_and_streaming_office_exports_match_without_a_converter(self):
+        from docx import Document
+        from openpyxl import Workbook
+        from pptx import Presentation
+
+        word = Document()
+        word.add_paragraph("WPS report")
+        sheet = Workbook()
+        sheet.active.append(["Item", "Count"])
+        sheet.active.append(["Budget", 12])
+        slides = Presentation()
+        slides.slides.add_slide(slides.slide_layouts[0]).shapes.title.text = "Q1 plan"
+        service = DocReaderServicer()
+        self.addCleanup(service.close)
+        for ext, source, expected in (
+            ("WPS", word, "WPS report"),
+            ("ET", sheet, "Item: Budget"),
+            ("DPS", slides, "Q1 plan"),
+        ):
+            with self.subTest(extension=ext):
+                data = io.BytesIO()
+                source.save(data)
+                request = ReadRequest(file_name="年度报告." + ext, file_content=data.getvalue())
+                request.config.parser_engine_overrides["xlsx_first_row_as_header"] = "true"
+                with patch("docreader.parser.office_process.SandboxExecutor.execute_in_sandbox") as converter:
+                    result = service.Read(request, None)
+                    parts = list(service.ReadStream(request, None))
+                    converter.assert_not_called()
+                self.assertFalse(result.error, result.error)
+                self.assertIn(expected, result.markdown_content)
+                self.assertFalse(parts[0].meta.error, parts[0].meta.error)
+                self.assertEqual(parts[0].meta.markdown_content, result.markdown_content)
+                self.assertEqual(parts[0].meta.source_blocks, result.source_blocks)
+                if ext == "ET":
+                    self.assertTrue(result.source_blocks)
+
+
 class ReadStreamPDFTest(unittest.TestCase):
     def test_metadata_precedes_lazy_scanned_page_rendering(self):
         config = ReadConfig()
