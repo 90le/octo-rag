@@ -191,8 +191,8 @@ export default {
   agentEditor: {
     builtinHint: '這是內建智慧代理，名稱和描述不可修改，但可以調整設定參數',
     fileTypes: {
-      label: '支持的檔案類型',
-      desc: '限制可選擇的檔案類型，留空表示支持所有類型',
+      label: '支援的檔案類型',
+      desc: '限制可選擇的檔案類型，留空表示支援所有類型',
       allTypes: '全部類型',
       pdf: 'PDF 文件',
       word: 'Word 文件 (.docx/.doc)',
@@ -284,14 +284,14 @@ export default {
         ragQa: '未啟用 RAG 檢索',
         wikiQa: '未啟用 Wiki',
         hybridRagWiki: '未啟用任何檢索能力',
-        dataAnalysis: '需啟用 RAG（不支持 FAQ）',
+        dataAnalysis: '需啟用 RAG（不支援 FAQ）',
         quickAnswer: '快速問答模式需啟用 RAG 檢索',
         generic: '不適用於當前類型'
       }
     },
     im: {
       title: 'IM 集成',
-      description: '將智慧代理接入即時通訊平台，支持企業微信、飛書、Slack、Telegram、釘釘、Mattermost、微信、QQBot 和雲之家',
+      description: '將智慧代理接入即時通訊平台，支援企業微信、飛書、Slack、Telegram、釘釘、Mattermost、微信、QQBot 和雲之家',
       octo: 'Octo 頻道',
       feishu: '飛書',
       lark: 'Lark（飛書國際版）',
@@ -327,7 +327,7 @@ export default {
       telegramConsole: 'Telegram BotFather',
       dingtalkConsole: '釘釘開放平台',
       dingtalkCardTemplateId: '卡片模板 ID（可選）',
-      dingtalkCardTemplateIdHint: '在 open-dev.dingtalk.com/fe/card 建立 AI 卡片模板，啟用後支持打字機效果的流式輸出',
+      dingtalkCardTemplateIdHint: '在 open-dev.dingtalk.com/fe/card 建立 AI 卡片模板，啟用後支援打字機效果的流式輸出',
       mattermostConsole: 'Mattermost 集成說明',
       qqbotConsole: 'QQ 開放平台',
       qqbotAPIBaseURLHint: '可選，留空則使用預設正式環境 API 地址。',
@@ -335,7 +335,7 @@ export default {
       yunzhijiaConsole: '雲之家開放平台',
       yunzhijiaRobotDoc: '機器人訊息文件',
       yunzhijiaImageDoc: '開發者平台（圖片功能）',
-      yunzhijiaModeHint: '支持 Webhook 和 WebSocket；WebSocket 模式無需設定公網回呼地址。',
+      yunzhijiaModeHint: '支援 Webhook 和 WebSocket；WebSocket 模式無需設定公網回呼地址。',
       yunzhijiaSendMsgUrl: '傳送訊息地址',
       yunzhijiaSendMsgUrlHint: '用於機器人回覆訊息。',
       yunzhijiaSecret: '簽章金鑰（可選）',
@@ -351,7 +351,7 @@ export default {
       yunzhijiaAllowedHostSuffix: '允許的主機後綴',
       yunzhijiaAllowedHostSuffixHint: '限制傳送訊息地址的目標域名後綴，提升安全性（如 yunzhijia.com）',
       yunzhijiaSendMsgUrlRequired: '請填寫雲之家機器人設定中的傳送訊息地址',
-      mattermostModeHint: 'Mattermost 僅支持 Webhook（出站 Webhook + Bot Token）。',
+      mattermostModeHint: 'Mattermost 僅支援 Webhook（出站 Webhook + Bot Token）。',
       mattermostPostToMain: '回覆顯示在頻道主時間軸',
       mattermostPostToMainHint: '開啟後 Bot 回覆作為頻道內新帖子；關閉（預設）則作為原訊息的執行緒回覆，主視窗僅顯示「N 條回覆」。',
       modeHint: '推薦使用 WebSocket 方式接入，設定更簡單',
@@ -373,7 +373,7 @@ export default {
       wechatScanning: '請使用微信掃描二維碼',
       wechatBindSuccess: '微信綁定成功',
       wechatRebind: '重新綁定',
-      wechatHint: '需要 iOS 微信 8.0.70+ 版本，僅支持單聊訊息',
+      wechatHint: '需要 iOS 微信 8.0.70+ 版本，僅支援單聊訊息',
       wechatQRExpired: '二維碼已過期，請重新獲取',
       wechatBinding: '綁定中...',
       sectionChannel: '通路資訊',
@@ -406,7 +406,7 @@ export default {
       searchKnowledge: '檢索知識庫',
       searchKnowledgeDesc: '語義、關鍵字或混合檢索知識庫切塊',
       readDocument: '閱讀文件',
-      readDocumentDesc: '讀取文件元資料與切塊內容，支持分頁和文內尋找',
+      readDocumentDesc: '讀取文件元資料與切塊內容，支援分頁和文內尋找',
       listDocuments: '瀏覽文件清單',
       listDocumentsDesc: '分頁列出知識庫中的文件',
       grepChunks: '關鍵字搜尋',
@@ -488,7 +488,7 @@ export default {
       temperature: '控制輸出的隨機性，0 最確定，1 最隨機',
       maxTokens: '模型生成回覆的最大 Token 數。選「預設」時為 2048；選「自定義」後按你填的數儲存。',
       maxTokensAgent: '每一輪推論的最大生成 Token（含工具呼叫 JSON）。預設為 24576。選「自訂」後按你填的數儲存。',
-      thinking: '啟用模型的擴展思考能力（需要模型支持）',
+      thinking: '啟用模型的擴展思考能力（需要模型支援）',
       conversationSection: '設定多輪對話開關與問題改寫開關（改寫提示語見「提示語」）',
       conversationSectionAgent: '智慧推論始終為多輪模式：按模型脈絡視窗保留歷史對話，超出時自動把較早的內容壓縮成摘要。',
       multiTurn: '開啟後將保留歷史對話脈絡',
@@ -1642,7 +1642,7 @@ export default {
       faqImprove: "哪些答案需要補充或更新？",
       documentSteps: "把這篇文件裡的做法整理成操作步驟",
       documentFaq: "這篇文件可以整理出哪些常見問答？",
-      wikiSources: "這篇 Wiki 的結論有哪些來源支持？",
+      wikiSources: "這篇 Wiki 的結論有哪些來源支援？",
       agentCreate: "怎樣建立一個能查知識庫的智慧代理？",
       agentChoose: "查知識庫時，該用這裡的哪個智慧代理？",
       automationIdeas: "哪些重複工作適合交給自動化？",
@@ -1724,7 +1724,7 @@ export default {
   },
   agentSettings: {
     systemPrompt: {
-      desc: '設定 Agent 的系統提示語，支持預留位置模板。預留位置會在運行時自動取代為實際內容。'
+      desc: '設定 Agent 的系統提示語，支援預留位置模板。預留位置會在運行時自動取代為實際內容。'
     },
     allowedTools: {
       desc: '當前 Agent 可使用的工具清單'
@@ -1809,14 +1809,14 @@ export default {
       imageUploadCapability: '圖片上傳',
       capabilityEnabled: '開啟',
       capabilityDisabled: '關閉',
-      capabilitySupported: '支持',
-      capabilityUnsupported: '不支持',
+      capabilitySupported: '支援',
+      capabilityUnsupported: '不支援',
       capabilityUnconfigured: '未設定'
     },
     editor: {
       assistantChanged: '助手已修改此智慧代理，請重新開啟以查看最新設定。',
       assistantDeleted: '助手已刪除此智慧代理。',
-      reasoningEffortUnsupported: '當前所選模型不支持思考，除「關閉」外的選項將被忽略。',
+      reasoningEffortUnsupported: '當前所選模型不支援思考，除「關閉」外的選項將被忽略。',
       reasoningEffortAlwaysOn: '當前所選模型始終開啟思考，無法關閉，只能調整思考強度。',
       createTitle: '建立智慧代理',
       editTitle: '編輯智慧代理',
@@ -2020,9 +2020,9 @@ export default {
       sharedToMe: '共享給我'
     },
     features: {
-      webSearch: '支持網路搜尋',
+      webSearch: '支援網路搜尋',
       knowledgeBase: '關聯知識庫',
-      mcp: '支持MCP服務',
+      mcp: '支援MCP服務',
       multiTurn: '多輪對話'
     },
     mode: {

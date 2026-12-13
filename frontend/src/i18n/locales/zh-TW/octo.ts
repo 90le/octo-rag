@@ -171,7 +171,7 @@ export default {
     collapse: '收起 {name}',
     pickSource: '选择已授权目录',
     pickFolder: '选择读取范围',
-    pickHint: '可读取整个已授权目录，或在目录树中选择一个子目录。不支持输入任意服务器路径。',
+    pickHint: '可讀取整個已授權的目錄，或在目錄樹中選擇子目錄。無法輸入任意伺服器路徑。',
     currentSelection: '当前读取范围：{path}',
     adminRequired: '需要新增可用目录时，请联系系统管理员在“资料空间”中授权。',
     sourceNext: '前往知识库配置数据源',

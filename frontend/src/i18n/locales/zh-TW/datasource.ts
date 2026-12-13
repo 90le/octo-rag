@@ -16,7 +16,7 @@ export default {
       commandsTitle: '常用命令',
       commandsDesc: '將 KB_ID 取代為知識庫 ID，按需取代檔案路徑、檢索詞和問題。上傳後的文件需解析完成才能檢索。',
       mcpTitle: '接入 MCP 用戶端',
-      mcpDesc: '完成登入後，將以下設定新增到支持 stdio 的 MCP 用戶端。若用戶端無法找到 {command}，請將 command 改為二進位的絕對路徑。',
+      mcpDesc: '完成登入後，將以下設定新增到支援 stdio 的 MCP 用戶端。若用戶端無法找到 {command}，請將 command 改為二進位的絕對路徑。',
       copy: '複製',
       copied: '已複製'
     },
@@ -73,7 +73,7 @@ export default {
         },
         url: {
           title: '匯入網頁',
-          desc: '透過 URL 抓取網頁內容並寫入知識庫，支持解析狀態輪詢。'
+          desc: '透過 URL 抓取網頁內容並寫入知識庫，支援解析狀態輪詢。'
         },
         upload: {
           title: '上傳檔案',
@@ -131,7 +131,7 @@ export default {
         },
         qa: {
           title: '知識庫智慧問答',
-          desc: '側邊欄對話面板，支持多知識庫切換與快速/深度/精確三種回答模式，邊瀏覽邊提問不打斷工作流程。'
+          desc: '側邊欄對話面板，支援多知識庫切換與快速/深度/精確三種回答模式，邊瀏覽邊提問不打斷工作流程。'
         }
       }
     },
@@ -338,7 +338,7 @@ export default {
       },
       tools: {
         list_knowledge_bases: '列出知識庫',
-        list_knowledge_basesDesc: '返回端點範圍內的知識庫及其支持的檢索方式',
+        list_knowledge_basesDesc: '返回端點範圍內的知識庫及其支援的檢索方式',
         search_knowledge: '語義搜尋',
         search_knowledgeDesc: '按自然語言問題在知識庫中檢索相關片段並附來源',
         grep_chunks: '關鍵字/正則搜尋',
@@ -348,7 +348,7 @@ export default {
         read_document: '閱讀文件',
         read_documentDesc: '按順序讀取文件的元資訊和切塊內容',
         ask: '問答',
-        askDesc: '運行端點設定的預設 Agent，返回帶引用的完整回答，支持多輪續聊',
+        askDesc: '運行端點設定的預設 Agent，返回帶引用的完整回答，支援多輪續聊',
         wiki_search: '搜尋 Wiki',
         wiki_searchDesc: '在知識庫生成的 Wiki 頁面中搜尋',
         wiki_read_page: '讀取 Wiki 頁面',
@@ -508,7 +508,7 @@ export default {
     guideStep1_nextcloud: '登入 Nextcloud，確認帳號有權讀取所選資料夾',
     guideStep2_nextcloud: '在「個人設定 → 安全性 → 裝置與工作階段」中建立應用程式密碼',
     guideStep3_nextcloud: '在此取代憑證，然後重新載入資源',
-    noResourcesDesc_seafile: '該權杖能存取的資料庫為空，或全部為加密資料庫（不支持同步）',
+    noResourcesDesc_seafile: '該權杖能存取的資料庫為空，或全部為加密資料庫（不支援同步）',
     guideStep1_seafile: '登入 Seafile，確認帳號至少擁有一個未加密資料庫的讀取權限',
     guideStep2_seafile: '在「設定 → Web API 權杖」中生成或重新生成權杖',
     guideStep3_seafile: '回到這裡填入新權杖並點重新載入',
@@ -524,7 +524,7 @@ export default {
     syncHistory: '同步歷史',
     refreshLogs: '重新整理日誌',
     noLogs: '暫無同步記錄',
-    comingSoon: '即將支持',
+    comingSoon: '即將支援',
     docHint: '在以下地址獲取憑證：',
     openDoc: '打開文件',
     prereqBarText: '首次使用？點擊查看飛書應用設定指引',
@@ -641,12 +641,12 @@ export default {
       baseUrl: 'Base URL（可選）',
       baseUrlHint: '留空將使用預設公有雲地址；如果是私有部署/企業內網部署，或需要透過反向代理存取，請填寫自定義地址（例如 https://api-proxy.example.com）',
       feedUrls: '訂閱源地址',
-      feedUrlsHint: '每行一個 RSS / Atom 訂閱源地址，支持同時填寫多個',
+      feedUrlsHint: '每行一個 RSS / Atom 訂閱源地址，支援同時填寫多個',
       authHeaders: '自定義請求頭（可選）',
       authHeadersHint: '用於存取私有訂閱源，每行一個，格式為「名稱: 值」，例如 Authorization: Bearer xxxx'
     },
     confluence: {
-      cloudFolderLimitation: 'Confluence Cloud 暫不支持在此列出空間頂層資料夾等容器下的頁面；選擇整個空間仍會同步它們。'
+      cloudFolderLimitation: 'Confluence Cloud 暫不支援在此列出空間頂層資料夾等容器下的頁面；選擇整個空間仍會同步它們。'
     },
     connectorDesc: {
       feishu: '同步飛書知識庫中的文件、表格、檔案',
@@ -657,7 +657,7 @@ export default {
       confluence: '將 Confluence 空間和頁面同步為 Markdown',
       yuque: '同步語雀知識庫中的文件',
       dingtalk: '同步釘釘知識庫中的線上文件',
-      ima: '同步騰訊 IMA 知識庫中的文件、筆記與檔案（暫不支持 AI 會話與影片解析）',
+      ima: '同步騰訊 IMA 知識庫中的文件、筆記與檔案（暫不支援 AI 會話與影片解析）',
       rss: '同步 RSS / Atom 訂閱源中的文章',
       gitlab: '同步 GitLab 專案中的檔案',
       nextcloud: '透過 WebDAV 同步 Nextcloud 中的資料夾與檔案',
@@ -731,7 +731,7 @@ export default {
     drive: {
       folderTokenLabel: '雲盤資料夾 Token',
       folderTokenPlaceholder: '輸入 folder_token 或飛書雲盤資料夾連結',
-      folderTokenRequired: '請輸入具體資料夾的 folder_token，不支持雲空間根目錄',
+      folderTokenRequired: '請輸入具體資料夾的 folder_token，不支援雲空間根目錄',
       rootNotSupportedHint: '根目錄不分頁且不返回捷徑，請選擇具體資料夾',
       load: '載入',
       shareHint: '需先將該雲盤資料夾分享給應用所在的群，應用才能存取',
@@ -794,7 +794,7 @@ export default {
       usage: '来源用途',
       documents: '文档入库',
       readonly: '源码与文本只读',
-      sourceHint: '保留完整目录，支持各种语言的文本源码。用于搜索、按行读取和引用，不执行代码，也不向量化。',
+      sourceHint: '保留完整目錄，支援多種語言的原始碼。可搜尋、逐行讀取及引用，不會執行程式碼或進行向量化。',
       documentHint: '使用知识库现有解析与索引设置。更换用途不会删除已导入的文档；可分别添加文档源和只读源。',
       excludes: '排除目录或文件（每行一个）',
       excludesHint: '默认排除依赖与构建目录，可修改。**/*.png 可排除任意层级的 PNG；images/*.png 只匹配该目录。已知密钥文件、版本库内部文件和符号链接不读取。',
@@ -822,7 +822,7 @@ export default {
       repositoryRequired: '请填写 GitHub 仓库',
       hint: '同步指定目录的文档，保留目录与固定提交来源。源码、隐藏文件及依赖目录不会作为文档入库。每个来源最多 2000 份文档，单文件最多 16 MiB；变化文档按每批最多 24 项、64 MiB 逐批完成。',
       tokenHint: '公开仓库可留空。私有仓库使用仅有 Contents 读取权限的令牌；令牌加密保存，不回显。',
-      pathsHint: '每行一个文件或目录，例如 README.md、docs。留空包含全仓库受支持文档。'
+      pathsHint: '每行一個檔案或目錄，例如 README.md、docs。留空時包含整個儲存庫中支援的文件。'
     },
     githubBulk: {
       add: '批量添加 GitHub 仓库',
@@ -921,7 +921,7 @@ export default {
         sensitiveCandidate: '已跳过敏感路径',
         eligible: '可入库文件',
         images: '图片',
-        unsupported: '解析器不支持',
+        unsupported: '解析器不支援',
         tooLarge: '超过 16 MiB',
         bytes: '选中体量',
         commit: '固定提交',
@@ -965,7 +965,7 @@ export default {
           document_count_limit: '文档数量超过当前上限',
           document_file_limit: '有文件超过大小上限',
           batch_limit_if_all_changed: '预计需要多个同步批次（每批最多 64 MiB）',
-          parser_unsupported: '有格式不受当前解析器支持',
+          parser_unsupported: '目前的解析器不支援部分格式',
           size_overflow: '规模估算溢出，请缩小范围'
         }
       },
@@ -1196,7 +1196,7 @@ export default {
         invalidJson: '無法解析，請檢查 JSON 格式',
         noServer: '未找到 MCP 服務設定',
         missingUrl: '設定缺少 url',
-        stdioUnsupported: '暫不支持 stdio（command/args）設定，請使用帶 url 的遠程設定'
+        stdioUnsupported: '暫不支援 stdio（command/args）設定，請使用帶 url 的遠程設定'
       }
     },
     customHeaders: {
@@ -1319,7 +1319,7 @@ export default {
     welcomeMessageDesc: '訪客打開內嵌聊天後、尚未發言時展示；留空則不顯示',
     showSuggestedQuestions: '推薦問題',
     showSuggestedQuestionsDesc: '訪客未發言前展示快捷提問，內容來自智慧代理設定與關聯知識庫',
-    originsHint: '填寫允許內嵌的宿主網站來源（A），不是業問地址（B）。每行一個完整 Origin，如 https://shop.example.com；至少一項，支持 *.example.com 子域通配',
+    originsHint: '填寫允許內嵌的宿主網站來源（A），不是業問地址（B）。每行一個完整 Origin，如 https://shop.example.com；至少一項，支援 *.example.com 子域通配',
     originsRequired: '請至少填寫一個域名白名單',
     originsInvalid: '域名格式無效：{origin}',
     originsWildcardProd: '生產環境不允許使用萬用字元 *',

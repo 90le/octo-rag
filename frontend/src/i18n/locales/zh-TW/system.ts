@@ -400,7 +400,7 @@ export default {
       },
       runtime: {
         title: '任務佇列運行時',
-        description: '後台任務佇列的實時負載，以及各獨立 worker 池的每實例併發設定。支持查看任務明細和安全管理，每 5 秒自動重新整理。',
+        description: '後台任務佇列的實時負載，以及各獨立 worker 池的每實例併發設定。支援查看任務明細和安全管理，每 5 秒自動重新整理。',
         refresh: '重新整理',
         autoRefresh: '自動重新整理（每 5 秒）',
         loading: '載入中...',
@@ -443,7 +443,7 @@ export default {
           description: '查看各狀態任務及其安全管理動作。定時、重試任務按最近執行時間優先，其餘狀態按時間倒序。',
           listTitle: '{state}任務',
           openAria: '查看{queue}中 {count} 個{state}任務',
-          unavailable: '當前部署不支持查看任務明細',
+          unavailable: '當前部署不支援查看任務明細',
           empty: '這個佇列當前沒有{state}任務',
           loadError: '獲取任務明細失敗',
           loadMore: '載入更多',
@@ -496,7 +496,7 @@ export default {
           guides: {
             active: '運行中任務可查看執行實例、開始時間和截止時間。只有具備完整業務取消語義的任務才允許終止。',
             pending: '排隊任務尚未被 worker 領取。終止操作會同步更新業務狀態，而不是只刪除 Redis 記錄。',
-            scheduled: '定時任務可提前立即執行；支持業務取消的文件任務也可以安全終止。',
+            scheduled: '定時任務可提前立即執行；支援業務取消的文件任務也可以安全終止。',
             retry: '請結合最後錯誤、重試次數和下次執行時間判斷是否立即執行或終止。',
             archived: '請先修復失敗原因再立即執行。清除記錄不會完成原業務任務。',
             completed: '這裡只展示設定了結果保留時間的近期完成任務，不提供管理動作。'
