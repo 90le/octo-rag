@@ -346,8 +346,8 @@ func TruncateForLog(content string) string {
 }
 
 // TruncateUTF8Bytes cuts s to at most maxBytes bytes without splitting a rune.
-// Upstream ships it with the rune-boundary truncation batch; the callers that
-// need it (Doris response previews, skill error bodies) arrive earlier.
+// It preserves the longest complete prefix of valid UTF-8 input and returns
+// an empty string for a non-positive limit.
 func TruncateUTF8Bytes(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""

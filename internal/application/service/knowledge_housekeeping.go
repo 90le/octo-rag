@@ -27,6 +27,7 @@ import (
 	"time"
 
 	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/config"
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -954,9 +955,7 @@ func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
 		if r.ErrorMessage != nil && strings.TrimSpace(*r.ErrorMessage) != "" {
 			msg = strings.TrimSpace(*r.ErrorMessage)
 		}
-		if len(msg) > 1024 {
-			msg = msg[:1024]
-		}
+		msg = common.TruncateUTF8Bytes(msg, maxSpanErrorMessageBytes)
 		res := h.db.WithContext(ctx).Model(&types.KnowledgeProcessingSpan{}).
 			Where("id = ? AND status IN ?", r.ID, openSpanStatuses).
 			Where("EXISTS (SELECT 1 FROM knowledges k WHERE k.id = knowledge_processing_spans.knowledge_id "+

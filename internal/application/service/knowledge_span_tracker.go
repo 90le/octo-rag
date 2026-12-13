@@ -33,14 +33,19 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-// maxSpanNameLen matches knowledge_processing_spans.name (varchar(255)).
-const maxSpanNameLen = 255
+const (
+	// maxSpanNameLen matches knowledge_processing_spans.name (varchar(255)).
+	maxSpanNameLen           = 255
+	maxSpanErrorMessageBytes = 1024
+	maxSpanErrorDetailBytes  = 8192
+)
 
 // fitSpanName ensures a span name fits the DB column. Wiki ingest builds
 // names like postprocess.wiki.page[<slug>] which can exceed 64 chars when
@@ -515,14 +520,9 @@ func (t *spanTracker) failSpan(
 	dur := durationSince(t, span, now)
 	detail := ""
 	if errorDetail != nil {
-		detail = errorDetail.Error()
-		if len(detail) > 8192 {
-			detail = detail[:8192]
-		}
+		detail = common.TruncateUTF8Bytes(errorDetail.Error(), maxSpanErrorDetailBytes)
 	}
-	if len(errorMessage) > 1024 {
-		errorMessage = errorMessage[:1024]
-	}
+	errorMessage = common.TruncateUTF8Bytes(errorMessage, maxSpanErrorMessageBytes)
 	row := &types.KnowledgeProcessingSpan{
 		KnowledgeID:  span.KnowledgeID,
 		Attempt:      span.Attempt,
@@ -817,9 +817,7 @@ func (t *spanTracker) FinalizeAttempt(ctx context.Context, knowledgeID string, a
 	if !started.IsZero() {
 		dur = now.Sub(started).Milliseconds()
 	}
-	if len(errorMessage) > 1024 {
-		errorMessage = errorMessage[:1024]
-	}
+	errorMessage = common.TruncateUTF8Bytes(errorMessage, maxSpanErrorMessageBytes)
 	row := &types.KnowledgeProcessingSpan{
 		KnowledgeID:  root.KnowledgeID,
 		Attempt:      root.Attempt,
@@ -892,6 +890,7 @@ func (noopSpanTracker) LatestAttempt(_ context.Context, _ string) int { return 0
 func (noopSpanTracker) BeginStage(_ context.Context, _ string, _ int, _ string, _ types.JSONMap) *Span {
 	return nil
 }
+
 func (noopSpanTracker) BeginSubSpan(_ context.Context, _ *Span, _, _ string, _ types.JSONMap) *Span {
 	return nil
 }
@@ -903,6 +902,7 @@ func (noopSpanTracker) LookupStage(_ context.Context, _ string, _ int, _ string)
 func (noopSpanTracker) LookupSpanByName(_ context.Context, _ string, _ int, _ string) *Span {
 	return nil
 }
+
 func (noopSpanTracker) FinalizeAttempt(_ context.Context, _ string, _ int, _ string, _ types.JSONMap, _, _ string) {
 }
 func (noopSpanTracker) AbortAttempt(_ context.Context, _ string, _ int, _, _, _ string) {}

@@ -28,9 +28,10 @@ var readDocumentTool = BaseTool{
 	description: "Read a document from the knowledge bases in scope: its metadata plus chunks in document order.\n" +
 		"id is a doc://N document handle (reads a page of chunks starting at offset) or a chunk://N chunk handle " +
 		"(reads that chunk; set context to include neighbouring chunks on each side).\n" +
-		"query finds passages inside the document: matching chunks come back with one chunk of context on each " +
-		"side. By default query is case-insensitive and split on whitespace: a chunk matches when it contains " +
-		"every word, in any order. Set regex=true to match query as one POSIX regular expression instead. " +
+		"query finds passages inside the document: matching chunks come back with up to one chunk of context on each " +
+		"side when it fits the output budget. By default query is case-insensitive and split on whitespace: " +
+		"a chunk matches when it contains every word, in any order. Set regex=true to match query as one " +
+		"POSIX regular expression instead. " +
 		"When a query result is truncated, repeat it with offset=next_offset to get the following matches.\n" +
 		"Page through long documents with offset and limit: offset counts chunks in reading order from 0 and is " +
 		"not a chunk index, so continue with the returned next_offset, and use id=chunk://N with context " +
@@ -425,10 +426,10 @@ func (t *ReadDocumentTool) readByQuery(
 	// rows in the middle; the header and tags take the remaining share.
 	budget := OutputBudget(ctx) * 4 / 5
 	used := 0
-	emit := func(row readChunkRow) {
+	emit := func(row readChunkRow, cost int) {
 		rows = append(rows, row)
 		emitted[row.chunk.ID] = true
-		used += readDocumentRowCost(row.chunk, enrichChunkContent(row.chunk))
+		used += cost
 	}
 
 scan:
@@ -449,27 +450,34 @@ scan:
 				prev = c
 				continue
 			}
-			haystack := enrichChunkContent(c)
+			content := enrichChunkContent(c)
+			haystack := content
 			if q := faqStandardQuestion(c); q != "" {
 				haystack += "\n" + q
 			}
 			if matchesAll(matchers, haystack) {
-				if matchCount >= readDocumentMaxMatches || used >= budget {
+				snippet := extractChunkMatchSnippet(c, matchers)
+				cost := readDocumentRowCost(c, content) + utf8.RuneCountInString(xmlEscape(snippet))
+				// Keep the first match even if it is oversized so the cursor advances.
+				if matchCount >= readDocumentMaxMatches || (matchCount > 0 && used+cost > budget) {
 					truncated = true
 					nextOffset = position
 					break scan
 				}
 				matchCount++
 				if prev != nil && !emitted[prev.ID] {
-					emit(readChunkRow{chunk: prev, role: "context_before"})
+					prevCost := readDocumentRowCost(prev, enrichChunkContent(prev))
+					if used+prevCost+cost <= budget {
+						emit(readChunkRow{chunk: prev, role: "context_before"}, prevCost)
+					}
 				}
 				if !emitted[c.ID] {
-					emit(readChunkRow{chunk: c, role: "match", snippet: extractChunkMatchSnippet(c, matchers)})
+					emit(readChunkRow{chunk: c, role: "match", snippet: snippet}, cost)
 				}
 				forceNext = true
 			} else if forceNext {
-				if !emitted[c.ID] && used < budget {
-					emit(readChunkRow{chunk: c, role: "context_after"})
+				if cost := readDocumentRowCost(c, content); !emitted[c.ID] && used+cost <= budget {
+					emit(readChunkRow{chunk: c, role: "context_after"}, cost)
 				}
 				forceNext = false
 			}

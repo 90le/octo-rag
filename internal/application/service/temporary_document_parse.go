@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -103,23 +104,9 @@ func (s *temporaryDocumentService) Process(ctx context.Context, task *asynq.Task
 	if parseErr != nil {
 		retryCount, hasRetryCount := asynq.GetRetryCount(ctx)
 		maxRetry, hasMaxRetry := asynq.GetMaxRetry(ctx)
-		if hasRetryCount && hasMaxRetry && retryCount < maxRetry {
-			logger.Warnf(ctx, "temporary document parse will retry: document_id=%s attempt=%d/%d err=%v",
-				payload.DocumentID, retryCount+1, maxRetry+1, parseErr)
-			return parseErr
-		}
-		message := parseErr.Error()
-		if len(message) > 2000 {
-			message = message[:2000]
-		}
-		_ = s.repo.MarkFailed(ctx, payload.TenantID, payload.DocumentID, message)
-		logger.Errorf(ctx, "temporary document parse failed: document_id=%s err=%v", payload.DocumentID, parseErr)
-		if hasRetryCount && hasMaxRetry {
-			return parseErr
-		}
-		// Lite mode doesn't expose Asynq retry metadata in the context. Surface
-		// a terminal state immediately instead of leaving the UI spinning.
-		return nil
+		return s.recordParseFailure(ctx, payload, parseErr, temporaryDocumentRetry{
+			managed: hasRetryCount && hasMaxRetry, count: retryCount, max: maxRetry,
+		})
 	}
 	content = common.CleanInvalidUTF8(content)
 	content = chunker.NormalizeLineEndings(content)
@@ -143,6 +130,35 @@ func (s *temporaryDocumentService) Process(ctx context.Context, task *asynq.Task
 	return s.repo.MarkReady(ctx, payload.TenantID, payload.DocumentID, content,
 		types.JSON(chunksJSON), types.JSON(imagesJSON), types.JSON(metadataJSON),
 		chunker.ApproxTokenCount(content, lang), len(chunks), time.Now())
+}
+
+type temporaryDocumentRetry struct {
+	managed bool // Lite does not supply queue retry metadata.
+	count   int
+	max     int
+}
+
+func (s *temporaryDocumentService) recordParseFailure(
+	ctx context.Context, payload types.TemporaryDocumentTaskPayload, parseErr error, retry temporaryDocumentRetry,
+) error {
+	// Rendering the same oversized CSV again cannot change its expansion.
+	permanent := errors.Is(parseErr, docparser.ErrCSVMarkdownTooLarge)
+	if !permanent && retry.managed && retry.count < retry.max {
+		logger.Warnf(ctx, "temporary document parse will retry: document_id=%s attempt=%d/%d err=%v",
+			payload.DocumentID, retry.count+1, retry.max+1, parseErr)
+		return parseErr
+	}
+	// The attachment belongs to the request tenant even when parser resources
+	// are resolved from a shared agent's workspace.
+	message := common.TruncateUTF8Bytes(parseErr.Error(), 2000)
+	if err := s.repo.MarkFailed(ctx, payload.TenantID, payload.DocumentID, message); err != nil {
+		return fmt.Errorf("mark temporary document failed: %w", err)
+	}
+	logger.Errorf(ctx, "temporary document parse failed: document_id=%s err=%v", payload.DocumentID, parseErr)
+	if !permanent && retry.managed {
+		return parseErr
+	}
+	return nil
 }
 
 func (s *temporaryDocumentService) parse(

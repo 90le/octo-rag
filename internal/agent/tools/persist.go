@@ -237,10 +237,8 @@ func compactHistoricalSandboxOutput(output string) string {
 		return output
 	}
 	const marker = "\n...[historical tool output compacted]...\n"
-	kept := historicalSandboxOutputChars - len(marker)
-	head := kept / 4
-	tail := kept - head
-	return output[:head] + marker + output[len(output)-tail:]
+	head, tail := sandboxStreamEdges(output, historicalSandboxOutputChars-len(marker))
+	return head + marker + tail
 }
 
 func compactSandboxStreamFields(data map[string]interface{}) {

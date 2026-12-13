@@ -636,3 +636,34 @@ func TestSpanTracker_FailSpan_ClosesRootWithUnusedRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestSpanTrackerPersistsUTF8ErrorPrefixes(t *testing.T) {
+	tracker, db := setupSpanTrackerTest(t)
+	ctx := t.Context()
+	_, attempt, err := tracker.OpenAttempt(ctx, "kid", "")
+	require.NoError(t, err)
+	stage := tracker.BeginStage(ctx, "kid", attempt, types.StageDocReader, nil)
+	require.NotNil(t, stage)
+	tracker.FailSpanRetryable(ctx, stage, "PARSE", strings.Repeat("错", 500),
+		errors.New(strings.Repeat("详", 3000)))
+	tracker.FinalizeAttempt(ctx, "kid", attempt, types.SpanStatusFailed, nil, "PARSE", strings.Repeat("终", 500))
+
+	var stageRow, rootRow types.KnowledgeProcessingSpan
+	require.NoError(t, db.Where("span_id = ?", stage.SpanID).Take(&stageRow).Error)
+	require.NoError(t, db.Where("knowledge_id = ? AND kind = ?", "kid", types.SpanKindRoot).Take(&rootRow).Error)
+	require.Equal(t, strings.Repeat("错", 1024/3), stageRow.ErrorMessage)
+	require.Equal(t, strings.Repeat("详", 8192/3), stageRow.ErrorDetail)
+	// Without a queue retry the failed stage already sealed this root.
+	// A later finalization must not replace the original failure.
+	require.Equal(t, stageRow.ErrorMessage, rootRow.ErrorMessage)
+	require.Equal(t, "PARSE", rootRow.ErrorCode)
+
+	root, directAttempt, err := tracker.OpenAttempt(ctx, "direct", "")
+	require.NoError(t, err)
+	require.NotNil(t, root)
+	tracker.FinalizeAttempt(ctx, "direct", directAttempt, types.SpanStatusFailed, nil, "FINAL", strings.Repeat("终", 500))
+	var direct types.KnowledgeProcessingSpan
+	require.NoError(t, db.Where("span_id = ?", root.SpanID).Take(&direct).Error)
+	require.Equal(t, strings.Repeat("终", 1024/3), direct.ErrorMessage)
+	require.Equal(t, "FINAL", direct.ErrorCode)
+}
