@@ -189,6 +189,9 @@ def rules():
         "fork", "站点账号登记册默认关闭", "deploy/octo/compose.yaml", "contains",
         ["OCTO_CREDENTIAL_VAULT=${OCTO_CREDENTIAL_VAULT:-disabled}"],
     )
+    yield Rule("identity", "Lite 本机审核入口", "internal/handler/session/host_approval_mode.go", "contains", [
+        "only available in Octo Lite", "types.CanManageHostApprovals(ctx)",
+    ])
     for directory in OCTO_DIRECTORIES:
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
     for anchor in MIGRATION_ANCHORS:
