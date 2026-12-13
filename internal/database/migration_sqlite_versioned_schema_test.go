@@ -27,6 +27,7 @@ var versionedSQLiteTables = []string{
 	"octo_card_bindings", "octo_card_events", "octo_card_event_cursors",
 	"octo_scopes",
 	"octo_connections",
+	"octo_relay_targets", "octo_relay_threads", "octo_relay_turns",
 	"octo_scope_bindings",
 	"memory_extraction_sessions",
 	"task_pending_ops",
@@ -117,7 +118,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 83
+const expectedSQLiteMigrationVersion = 84
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
