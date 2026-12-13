@@ -705,7 +705,7 @@ func (h *CustomAgentHandler) validateAgentCollaboration(
 	if !service.CanEditCollaboration(ctx, existing) {
 		return errors.NewForbiddenError("Only an agent editor can configure collaboration")
 	}
-	if err := service.ValidateCollaborationSelection(ctx, cfg, h.asrModels, h.service); err != nil {
+	if err := service.ValidateCollaborationSelection(ctx, cfg, h.models, h.service); err != nil {
 		return errors.NewBadRequestError(err.Error())
 	}
 	return nil

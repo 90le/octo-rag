@@ -15,14 +15,14 @@ import (
 
 func TestCollaborationAgentSettingsHTTP(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	lookup := &stubASRModelLookup{model: &types.Model{
+	lookup := &stubAgentModelLookup{model: &types.Model{
 		ID: "chat", TenantID: 7, Status: types.ModelStatusActive, Type: types.ModelTypeKnowledgeQA,
 	}}
 	svc := &asrAgentService{existing: &types.CustomAgent{
 		ID: "parent", Name: "parent", TenantID: 7, CreatedBy: "creator",
 		Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning},
 	}}
-	h := &CustomAgentHandler{service: svc, asrModels: lookup}
+	h := &CustomAgentHandler{service: svc, models: lookup}
 	router := gin.New()
 	router.Use(middleware.ErrorHandler())
 	router.POST("/agents", h.CreateAgent)

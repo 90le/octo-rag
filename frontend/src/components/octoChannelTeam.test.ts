@@ -17,7 +17,7 @@ const disabled = {
 
 test('channel defaults are isolated and do not override stored opt-outs or forward unrelated fields', () => {
   const draft = team.readChannelTeam()!
-  assert.deepEqual(draft, defaults)
+  assert.deepEqual({ ...draft }, defaults)
   draft.mode = 'off'
   assert.deepEqual(team.readChannelTeam(), defaults)
   const unexpected = { ...disabled, members: [], pricing: {} }
