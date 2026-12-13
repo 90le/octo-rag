@@ -36,6 +36,8 @@ python3 scripts/ai_context.py --migrations
 
 ## 4. 守卫验证与记录
 
+解决冲突后用 `python3 scripts/octo_brand.py --base origin/main` 预览，再加 `--write` 统一产品展示。核对身份、六语文案、CLI 与技能示例，保留协议、上游署名、真实供应商与旧入口。检查 `git diff` 后再暂存。
+
 ```bash
 python3 scripts/ai_verify.py
 ```

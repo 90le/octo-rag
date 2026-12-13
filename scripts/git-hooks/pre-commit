@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fast checks on staged files (PR checklist + gofmt) and Octo's repository
-# guards (docs, identity). Mirrors app.yml's formatting gate and the docs and
+# guards (brand, docs, identity). Mirrors app.yml's formatting gate and the docs and
 # identity workflows.
 
 set -euo pipefail
@@ -19,21 +19,31 @@ log_step "pre-commit"
 
 check_whitespace --cached
 
-# Octo: the docs and identity guards. They read the working tree, so they run
-# regardless of which files are staged.
+# Check staged product copy, then docs and identity in the working tree.
 run_repo_checks
 
 staged_go=()
-while IFS= read -r line; do
-  [[ -n "$line" ]] && staged_go+=("$line")
-done < <(git diff --cached --name-only --diff-filter=ACMR -- '*.go' || true)
+while IFS= read -r -d '' line; do
+  staged_go+=("$line")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.go')
 
 if [[ ${#staged_go[@]} -gt 0 ]]; then
   go_files=()
   for f in "${staged_go[@]}"; do
-    go_files+=("$ROOT/$f")
+    if [[ ! -L "$ROOT/$f" ]] && git --literal-pathspecs diff --quiet -- "$f"; then
+      go_files+=("$ROOT/$f")
+    else
+      # Never copy unstaged edits into a partial commit. Check the selected
+      # blob as-is, without rewriting the user's working file.
+      if ! result="$(git show ":$f" | gofmt -l)" || [[ -n "$result" ]]; then
+        log_fail "gofmt: format and re-stage the selected changes in $f"
+        exit 1
+      fi
+    fi
   done
-  check_gofmt_files write "${go_files[@]}"
+  if [[ ${#go_files[@]} -gt 0 ]]; then
+    check_gofmt_files write "${go_files[@]}"
+  fi
 
   if git diff --cached --name-only --diff-filter=ACMR -- '*.go' ':!cli/**' ':!client/**' | grep -q .; then
     if command -v golangci-lint >/dev/null 2>&1; then

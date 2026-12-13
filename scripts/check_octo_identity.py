@@ -181,6 +181,12 @@ def rules():
     yield Rule("fork", "贡献频率工作流禁止特权触发与写权限", quota, "excludes", [
         "pull_request_target", "write", "github-script",
     ])
+    yield Rule("fork", "产品文案检查随身份守卫运行", ".github/workflows/octo-identity.yml", "contains", [
+        "python3 scripts/octo_brand.py", "python3 scripts/test_octo_brand.py",
+    ])
+    yield Rule("fork", "本地提交按暂存范围检查文案", "scripts/git-hooks/common.sh", "contains", [
+        "scripts/octo_brand.py", "octo.normalizeBrand", "brand_args=(--staged)",
+    ])
     for workflow, jobs in GUARDED_JOBS.items():
         for job in jobs:
             yield Rule("fork", f"{Path(workflow).name} 的 {job} 作业只在上游仓库运行", workflow, "job-if", job)
