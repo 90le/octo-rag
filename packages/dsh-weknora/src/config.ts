@@ -10,7 +10,9 @@ export interface ToolToggles {
 
 /** User-supplied configuration, as written in a Cordis patch row. */
 export interface Config {
-  /** WeKnora API root, with or without the `/api/v1` suffix. */
+  /** Opt into the bundle's connection settings. Hand-written rows are isolated by default. */
+  fromEnvironment?: boolean
+  /** Octo API root, with or without the `/api/v1` suffix. */
   baseUrl?: string
   /** Tenant or platform API key, sent as `X-API-Key`. */
   apiKey?: string
@@ -18,7 +20,7 @@ export interface Config {
   tenantId?: string
   /** Default knowledge-base scope when a call names none. */
   knowledgeBaseIds?: string[]
-  /** Default custom agent for `weknora_ask`; omitted uses the RAG pipeline. */
+  /** Default custom agent for `octo_ask`; omitted uses the RAG pipeline. */
   agentId?: string
   /** Default and maximum number of chunks a search returns. */
   maxResults?: number
@@ -29,7 +31,7 @@ export interface Config {
   /** Timeout for a streamed answer, which includes model and tool time. */
   chatTimeoutMs?: number
   /**
-   * `public` asks WeKnora for directly loadable file URLs in answers and
+   * `public` asks Octo for directly loadable file URLs in answers and
    * citations (the default: dsh can render `https://` Markdown images, not
    * `resource://` handles). `handle` keeps the internal references.
    */
@@ -63,13 +65,16 @@ const DEFAULTS = {
   requestTimeoutMs: 30_000,
   chatTimeoutMs: 300_000,
   resourceUrls: 'public',
-  toolPrefix: 'weknora',
+  toolPrefix: 'octo',
 } as const
+
+// Existing programmatic clients and hand-written rows rely on this default.
+const LEGACY_TOOL_PREFIX = 'weknora'
 
 /** Thrown when a patch row configures this plugin in a way it cannot serve. */
 export class ConfigError extends Error {
   constructor(violations: string[]) {
-    super(`dsh-weknora configuration is invalid:\n  - ${violations.join('\n  - ')}`)
+    super(`dsh-octo configuration is invalid:\n  - ${violations.join('\n  - ')}`)
     this.name = 'ConfigError'
   }
 }
@@ -78,7 +83,7 @@ const API_ROOT = /\/api\/v\d+$/
 const TOOL_PREFIX = /^[a-z][a-z0-9_]*$/
 
 /**
- * Normalize a WeKnora base URL to an API root. Both `https://kb.example.com`
+ * Normalize an Octo base URL to an API root. Both `https://kb.example.com`
  * and `https://kb.example.com/api/v1` are accepted, because a deployment's
  * documented address is usually the bare origin.
  */
@@ -124,20 +129,45 @@ function toggle(value: unknown, field: string, fallback: boolean, violations: st
   return value
 }
 
+type Environment = Readonly<Record<string, string | undefined>>
+
+/** Select one deployment as a unit. Never copy another host's key, scope or agent. */
+function environmentConnection(env: Environment) {
+  const fields = ['BASE_URL', 'API_KEY', 'TENANT_ID', 'KNOWLEDGE_BASE_IDS', 'AGENT_ID', 'RESOURCE_URLS'] as const
+  const configured = (prefix: string) => fields.some(key => env[prefix + key] !== undefined)
+  const legacy = !configured('OCTO_DSH_') && configured('WEKNORA_')
+  const read = (field: typeof fields[number]) => env[(legacy ? 'WEKNORA_' : 'OCTO_DSH_') + field]
+  return {
+    baseUrl: read('BASE_URL'),
+    apiKey: read('API_KEY'),
+    tenantId: read('TENANT_ID'),
+    knowledgeBaseIds: (read('KNOWLEDGE_BASE_IDS') ?? '').split(',').map(id => id.trim()).filter(Boolean),
+    agentId: read('AGENT_ID'),
+    resourceUrls: read('RESOURCE_URLS') || undefined,
+    toolPrefix: legacy ? LEGACY_TOOL_PREFIX : DEFAULTS.toolPrefix,
+  }
+}
+
 /**
  * Apply defaults and reject an unusable row while the plugin loads, so a typo
  * surfaces at boot rather than inside the first tool call the model makes.
  * @param raw - the `config` value from the Cordis row.
  * @returns configuration every consumer can read without re-checking.
  */
-export function resolveConfig(raw: Config | undefined): ResolvedConfig {
+export function resolveConfig(raw: Config | undefined, env: Environment = process.env): ResolvedConfig {
   const violations: string[] = []
   const config = raw ?? {}
   if (typeof config !== 'object' || Array.isArray(config)) {
     throw new ConfigError(['config must be an object'])
   }
 
-  const baseUrlInput = optionalString(config.baseUrl, 'baseUrl', violations) ?? DEFAULTS.baseUrl
+  const fromEnv = toggle(config.fromEnvironment, 'fromEnvironment', false, violations)
+  const ambient = fromEnv ? environmentConnection(env) : undefined
+  if (fromEnv && (config.baseUrl !== undefined || config.apiKey !== undefined || config.tenantId !== undefined)) {
+    violations.push('fromEnvironment cannot be combined with baseUrl, apiKey or tenantId')
+  }
+  const connection = ambient ?? config
+  const baseUrlInput = optionalString(connection.baseUrl, 'baseUrl', violations) ?? DEFAULTS.baseUrl
   let baseUrl: string = DEFAULTS.baseUrl
   try {
     const url = new URL(normalizeBaseUrl(baseUrlInput))
@@ -146,15 +176,16 @@ export function resolveConfig(raw: Config | undefined): ResolvedConfig {
     }
     baseUrl = url.toString().replace(/\/+$/, '')
   } catch {
-    violations.push(`baseUrl must be an absolute URL, received ${JSON.stringify(baseUrlInput)}`)
+    violations.push('baseUrl must be an absolute URL')
   }
 
-  const resourceUrls = config.resourceUrls ?? DEFAULTS.resourceUrls
+  const resourceUrls = config.resourceUrls ?? ambient?.resourceUrls ?? DEFAULTS.resourceUrls
   if (resourceUrls !== 'handle' && resourceUrls !== 'public') {
     violations.push(`resourceUrls must be "handle" or "public", received ${JSON.stringify(resourceUrls)}`)
   }
 
-  const toolPrefix = optionalString(config.toolPrefix, 'toolPrefix', violations) ?? DEFAULTS.toolPrefix
+  const toolPrefix = optionalString(config.toolPrefix, 'toolPrefix', violations)
+    ?? ambient?.toolPrefix ?? LEGACY_TOOL_PREFIX
   if (!TOOL_PREFIX.test(toolPrefix)) {
     violations.push(`toolPrefix must match ${String(TOOL_PREFIX)}, received ${JSON.stringify(toolPrefix)}`)
   }
@@ -164,12 +195,13 @@ export function resolveConfig(raw: Config | undefined): ResolvedConfig {
     violations.push('tools must be an object of booleans')
   }
 
+  const { knowledgeBaseIds = ambient?.knowledgeBaseIds } = config
   const resolved: ResolvedConfig = {
     baseUrl,
-    apiKey: optionalString(config.apiKey, 'apiKey', violations),
-    tenantId: optionalString(config.tenantId, 'tenantId', violations),
-    knowledgeBaseIds: stringList(config.knowledgeBaseIds, 'knowledgeBaseIds', violations) ?? [],
-    agentId: optionalString(config.agentId, 'agentId', violations),
+    apiKey: optionalString(connection.apiKey, 'apiKey', violations),
+    tenantId: optionalString(connection.tenantId, 'tenantId', violations),
+    knowledgeBaseIds: stringList(knowledgeBaseIds, 'knowledgeBaseIds', violations) ?? [],
+    agentId: optionalString(config.agentId ?? ambient?.agentId, 'agentId', violations),
     maxResults: positiveInt(config.maxResults, 'maxResults', violations) ?? DEFAULTS.maxResults,
     maxChunkChars: positiveInt(config.maxChunkChars, 'maxChunkChars', violations) ?? DEFAULTS.maxChunkChars,
     requestTimeoutMs: positiveInt(config.requestTimeoutMs, 'requestTimeoutMs', violations) ?? DEFAULTS.requestTimeoutMs,

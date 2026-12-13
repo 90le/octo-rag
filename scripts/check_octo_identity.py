@@ -193,6 +193,20 @@ def rules():
         yield Rule("fork", f"Octo 专属目录 {directory}", directory, "exists", None)
     for anchor in MIGRATION_ANCHORS:
         yield Rule("fork", f"Octo 迁移起点 {anchor}", anchor, "exists", None)
+    yield from dsh_rules()
+
+
+def dsh_rules():
+    plugin = "packages/dsh-weknora"
+    yield Rule("identity", "业问 DSH 本地包", f"{plugin}/package.json", "contains", [
+        '"name": "@90le/dsh-octo"', '"private": true', "github.com/90le/octo-weknora",
+    ])
+    yield Rule("identity", "业问 DSH 插件入口", f"{plugin}/cordis.patch.yml", "contains", [
+        'name: "@90le/dsh-octo"', "fromEnvironment: true",
+    ])
+    yield Rule("identity", "业问 DSH 工具与兼容配置", f"{plugin}/src/config.ts", "contains", [
+        "'OCTO_DSH_'", "'WEKNORA_'", "'octo'", "'weknora'",
+    ])
 
 
 def read_text(path: Path):

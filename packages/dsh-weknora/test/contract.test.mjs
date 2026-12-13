@@ -1,7 +1,7 @@
 /**
  * The plugin side of the API contract: the calls this package makes must stay
  * exactly the ones recorded in test/fixtures/api-contract.json, which
- * contract/contract_test.go checks against WeKnora's real Go request and
+ * contract/contract_test.go checks against Octo's real Go request and
  * response types. Change a request body and both sides tell you.
  */
 
@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { WeknoraClient } from '../dist/client.js'
+import { OctoClient, WeknoraClient, OctoApiError, WeknoraApiError } from '../dist/index.js'
 import { resolveConfig } from '../dist/config.js'
 import { createTools } from '../dist/tools.js'
 import { startMockWeknora } from './helpers/mock-weknora.mjs'
@@ -21,23 +21,26 @@ const fixture = JSON.parse(await readFile(join(here, 'fixtures', 'api-contract.j
 const exec = { signal: new AbortController().signal }
 
 /** Replay every documented call against the mock and record what went out. */
-async function replayCalls() {
+async function replayCalls(prefix) {
   const mock = await startMockWeknora()
   after(() => mock.close())
 
-  const ragConfig = resolveConfig({ baseUrl: mock.url, knowledgeBaseIds: ['kb-product'] })
-  const ragTools = new Map(createTools(new WeknoraClient(ragConfig), ragConfig).map(tool => [tool.name, tool]))
-  await ragTools.get('weknora_list_knowledge_bases').execute({}, exec)
-  await ragTools.get('weknora_search').execute({ query: '默认的检索阈值是多少' }, exec)
-  await ragTools.get('weknora_read_document').execute(
+  const settings = resolveConfig(
+    { fromEnvironment: true }, prefix === 'octo' ? { OCTO_DSH_BASE_URL: mock.url } : { WEKNORA_BASE_URL: mock.url },
+  )
+  const ragConfig = { ...settings, knowledgeBaseIds: ['kb-product'] }
+  const ragTools = new Map(createTools(new OctoClient(ragConfig), ragConfig).map(tool => [tool.name, tool]))
+  await ragTools.get(`${prefix}_list_knowledge_bases`).execute({}, exec)
+  await ragTools.get(`${prefix}_search`).execute({ query: '默认的检索阈值是多少' }, exec)
+  await ragTools.get(`${prefix}_read_document`).execute(
     { knowledge_id: 'doc-retrieval-pipeline', page: 1, page_size: 5 },
     exec,
   )
-  await ragTools.get('weknora_ask').execute({ query: '默认的检索阈值是多少' }, exec)
+  await ragTools.get(`${prefix}_ask`).execute({ query: '默认的检索阈值是多少' }, exec)
 
-  const agentConfig = resolveConfig({ baseUrl: mock.url, agentId: 'agent-42' })
-  const agentAsk = createTools(new WeknoraClient(agentConfig), agentConfig)
-    .find(tool => tool.name === 'weknora_ask')
+  const agentConfig = { ...settings, agentId: 'agent-42' }
+  const agentAsk = createTools(new OctoClient(agentConfig), agentConfig)
+    .find(tool => tool.name === `${prefix}_ask`)
   await agentAsk.execute({ query: '部署方式', session_id: 's1', web_search: true }, exec)
 
   return mock.requests.map(request => ({
@@ -48,22 +51,29 @@ async function replayCalls() {
   }))
 }
 
-const observed = await replayCalls()
+const observed = await replayCalls('octo')
 
 /** Order-insensitive key: a tool that fires two calls at once may land either way round. */
 const callKey = call => `${call.method} ${call.path} ${JSON.stringify(call.query)} ${JSON.stringify(call.body)}`
 
-test('the plugin makes exactly the documented WeKnora calls', () => {
+test('legacy imports preserve the same classes and instanceof checks', () => {
+  assert.equal(WeknoraClient, OctoClient)
+  assert.equal(WeknoraApiError, OctoApiError)
+  assert.ok(new OctoApiError('test') instanceof WeknoraApiError)
+})
+
+test('both tool names make exactly the documented Octo calls', async () => {
+  assert.deepEqual([...new Set(fixture.calls.map(call => call.tool))].sort(), [
+    'octo_ask', 'octo_list_knowledge_bases', 'octo_read_document', 'octo_search',
+  ])
   const expected = fixture.calls.map(call => ({
     method: call.method,
     path: call.path,
     query: call.query,
     body: call.body,
   }))
-  assert.deepEqual(
-    observed.map(callKey).sort(),
-    expected.map(callKey).sort(),
-  )
+  assert.deepEqual(observed.map(callKey).sort(), expected.map(callKey).sort())
+  assert.deepEqual((await replayCalls('weknora')).map(callKey).sort(), expected.map(callKey).sort())
 })
 
 test('the fixture covers every endpoint the plugin touches', () => {

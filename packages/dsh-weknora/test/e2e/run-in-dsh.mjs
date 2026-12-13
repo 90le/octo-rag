@@ -2,17 +2,18 @@
 /**
  * End-to-end check inside a real DeepSeek Harness install: install this package
  * into a throwaway dsh profile with `dsh plugin add`, boot the headless profile
- * against a fake OpenAI-compatible model and a mock WeKnora backend, and assert
+ * against a fake OpenAI-compatible model and a mock Octo backend, and assert
  * that the harness agent loop actually called the tools and answered from what
  * they returned.
  *
- * Three scenarios run, because all three are documented paths:
+ * Scenarios include the default bundle, old deployments and profile overrides.
  *   A. the bundle's shipped `cordis.patch.yml`, configured only by environment
  *      variables — what a user gets straight after `dsh plugin add`.
  *   B. a profile patch that overrides the row, including a renamed tool prefix,
  *      which also proves configuration reaches the plugin.
  *   C. a row with no knowledge base scope, where the plugin resolves the full
- *      visible set itself — WeKnora refuses an unscoped search.
+ *      visible set itself — Octo refuses an unscoped search.
+ *   D. legacy environment settings and tool names without a profile patch.
  *
  * Usage:
  *   node test/e2e/run-in-dsh.mjs                 # installs dsh into a cache dir
@@ -40,7 +41,7 @@ const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const installDir = process.env.DSH_INSTALL_DIR ?? join(tmpdir(), 'dsh-e2e-install')
 const dshSpec = process.env.DSH_PACKAGE_SPEC ?? '@deepseek-ai/dsh@latest'
 const API_KEY = 'e2e-api-key'
-const QUESTION = 'WeKnora 的默认检索阈值是多少？请查知识库后回答。'
+const QUESTION = 'Octo 的默认检索阈值是多少？请查知识库后回答。'
 const transcript = []
 
 function log(line) {
@@ -51,9 +52,14 @@ function log(line) {
 /** Run a command to completion, capturing both streams. */
 function run(command, args, options = {}) {
   return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(command, args, {
+    // On Windows DSH_BIN can point directly at the harness's JavaScript entry.
+    const script = /\.[cm]?js$/i.test(command)
+    const child = spawn(script ? process.execPath : command, script ? [command, ...args] : args, {
       cwd: options.cwd ?? packageDir,
-      env: { ...process.env, ...options.env },
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WEKNORA_|OCTO_DSH_)/i.test(key))),
+        ...options.env,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stdout = ''
@@ -72,7 +78,9 @@ function run(command, args, options = {}) {
 /** Resolve a dsh launcher, installing one from npm when none was supplied. */
 async function resolveDsh() {
   if (process.env.DSH_BIN !== undefined) return process.env.DSH_BIN
-  const binary = join(installDir, 'node_modules', '.bin', 'dsh')
+  const binary = process.platform === 'win32'
+    ? join(installDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    : join(installDir, 'node_modules', '.bin', 'dsh')
   if (existsSync(binary)) {
     log(`# reusing the dsh install at ${installDir}`)
     return binary
@@ -80,7 +88,11 @@ async function resolveDsh() {
   log(`# installing ${dshSpec} into ${installDir} (first run only)`)
   await mkdir(installDir, { recursive: true })
   await writeFile(join(installDir, 'package.json'), JSON.stringify({ name: 'dsh-e2e-install', private: true }, null, 2))
-  const install = await run('npm', ['install', '--no-audit', '--no-fund', dshSpec], { cwd: installDir })
+  // Windows cannot spawn npm.cmd without a shell. Use npm's JS entry instead.
+  const npm = process.platform === 'win32'
+    ? process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    : 'npm'
+  const install = await run(npm, ['install', '--no-audit', '--no-fund', dshSpec], { cwd: installDir })
   if (install.code !== 0) throw new Error(`npm install ${dshSpec} failed:\n${install.stderr}`)
   return binary
 }
@@ -90,20 +102,20 @@ function modelPatchRows(modelUrl) {
   return [
     {
       id: 'agent-default-model',
-      config: { provider: 'weknora-e2e', model: 'weknora-e2e-model' },
+      config: { provider: 'octo-e2e', model: 'octo-e2e-model' },
     },
     {
       id: 'llm-pi-ai',
       config: {
         providers: {
-          'weknora-e2e': {
-            displayName: 'WeKnora e2e gateway',
-            apiKeyEnv: 'WEKNORA_E2E_MODEL_KEY',
+          'octo-e2e': {
+            displayName: 'Octo e2e gateway',
+            apiKeyEnv: 'OCTO_E2E_MODEL_KEY',
             api: 'openai-completions',
             baseURL: modelUrl,
             models: [{
-              id: 'weknora-e2e-model',
-              name: 'WeKnora e2e model',
+              id: 'octo-e2e-model',
+              name: 'Octo e2e model',
               contextWindow: 65536,
               maxTokens: 4096,
             }],
@@ -116,7 +128,7 @@ function modelPatchRows(modelUrl) {
 
 /**
  * Boot the headless profile once and assert the whole path: the harness offered
- * the tools, the tools reached WeKnora, the retrieved passages reached the
+ * the tools, the tools reached Octo, the retrieved passages reached the
  * model, and the printed answer is grounded in them.
  */
 async function scenario(options) {
@@ -131,7 +143,7 @@ async function scenario(options) {
 
     const dump = await run(dsh, ['--profile', 'headless', '--dump-config'], { env })
     assert.equal(dump.code, 0, `--dump-config must succeed:\n${dump.stderr}`)
-    assert.match(dump.stdout, /name: ["']?@wxg-prc-cpg\/dsh-weknora/, 'the composed tree must mount the plugin')
+    assert.match(dump.stdout, /name: ["']?@90le\/dsh-octo/, 'the composed tree must mount the plugin')
 
     log(`\n=== ${label} ===`)
     log(`$ dsh --profile headless "${QUESTION}"`)
@@ -142,16 +154,19 @@ async function scenario(options) {
 
     const offered = (model.requests.at(0)?.offeredTools ?? []).filter(name => name.startsWith(`${prefix}_`))
     log(`# tools offered to the model: ${offered.join(', ')}`)
+    const all = (model.requests.at(0)?.offeredTools ?? []).filter(name =>
+      /^(?:octo|weknora|kb)_(?:ask|search|read_document|list_knowledge_bases)$/.test(name))
+    assert.equal(all.length, 4, 'do not register a duplicate tool set for an alias')
     for (const suffix of ['search', 'read_document', 'ask', 'list_knowledge_bases']) {
       assert.ok(offered.includes(`${prefix}_${suffix}`), `${prefix}_${suffix} must appear in the model's tool schemas`)
     }
 
     const calls = weknora.requests.slice(requestsBefore)
     const paths = calls.map(request => request.path)
-    log(`# WeKnora received: ${paths.join(', ')}`)
+    log(`# Octo received: ${paths.join(', ')}`)
     assert.ok(paths.includes('/api/v1/knowledge-search'), 'search must reach the retrieval endpoint')
     if (autoScope) {
-      // WeKnora rejects an unscoped retrieval, so with nothing configured the
+      // Octo rejects an unscoped retrieval, so with nothing configured the
       // plugin has to resolve the full visible set itself — the model asked a
       // plain question and never named a knowledge base.
       assert.ok(
@@ -178,7 +193,7 @@ async function scenario(options) {
     assert.match(toolResults, /knowledge_id: doc-retrieval-pipeline/, 'search hits must carry a usable knowledge_id')
     assert.match(boot.stdout, /0\.5/, 'the printed answer must carry the retrieved threshold')
 
-    log(`# PASS (${label}): ${prefix}_search and ${prefix}_read_document ran inside dsh against WeKnora, `
+    log(`# PASS (${label}): ${prefix}_search and ${prefix}_read_document ran inside dsh against Octo, `
       + 'and the answer came from the retrieved passages.')
   } finally {
     await model.close()
@@ -190,18 +205,19 @@ async function main() {
     throw new Error('build the package first: npm run build')
   }
 
-  const weknora = await startMockWeknora({ apiKey: API_KEY })
-  const home = await mkdtemp(join(tmpdir(), 'dsh-weknora-home-'))
+  // Resolve the runner before opening any listener so install failures exit.
   const dsh = await resolveDsh()
+  const home = await mkdtemp(join(tmpdir(), 'dsh-octo-home-'))
+  const weknora = await startMockWeknora({ apiKey: API_KEY })
+  const modelEnv = { DSH_HOME: home, OCTO_E2E_MODEL_KEY: 'not-a-real-key' }
   const env = {
-    DSH_HOME: home,
-    WEKNORA_E2E_MODEL_KEY: 'not-a-real-key',
-    WEKNORA_BASE_URL: weknora.url,
-    WEKNORA_API_KEY: API_KEY,
-    WEKNORA_KNOWLEDGE_BASE_IDS: 'kb-product',
+    ...modelEnv,
+    OCTO_DSH_BASE_URL: weknora.url,
+    OCTO_DSH_API_KEY: API_KEY,
+    OCTO_DSH_KNOWLEDGE_BASE_IDS: 'kb-product',
   }
 
-  log(`# mock WeKnora   ${weknora.url}`)
+  log(`# mock Octo   ${weknora.url}`)
   log(`# DSH_HOME       ${home}`)
   log(`# dsh launcher   ${dsh}`)
 
@@ -214,12 +230,12 @@ async function main() {
     const manifest = JSON.parse(await readFile(join(home, 'profiles', 'headless', 'package.json'), 'utf8'))
     log(`# profile bundles: ${JSON.stringify(manifest.dsh.profile.bundles)}`)
     assert.ok(
-      manifest.dsh.profile.bundles.includes('@wxg-prc-cpg/dsh-weknora'),
+      manifest.dsh.profile.bundles.includes('@90le/dsh-octo'),
       'the bundle must join the profile layer list',
     )
 
     // A. The shipped bundle patch, configured only by environment variables.
-    await scenario({ label: 'A · shipped bundle defaults from env', dsh, home, env, weknora, patch: [], prefix: 'weknora' })
+    await scenario({ label: 'A · shipped bundle defaults from env', dsh, home, env, weknora, patch: [], prefix: 'octo' })
 
     // B. A profile override, which also renames the tools.
     await scenario({
@@ -242,13 +258,12 @@ async function main() {
       }],
     })
 
-    // C. No configured scope at all, which is what the quickstart's optional
-    //    WEKNORA_KNOWLEDGE_BASE_IDS leaves behind.
+    // C. Keep the implicit legacy prefix for hand-written rows with no toolPrefix.
     await scenario({
-      label: 'C · no configured scope, resolved by the plugin',
+      label: 'C · manual row with no environment, prefix or scope',
       dsh,
       home,
-      env,
+      env: modelEnv,
       weknora,
       prefix: 'weknora',
       autoScope: true,
@@ -256,6 +271,22 @@ async function main() {
         id: 'weknora',
         config: { baseUrl: weknora.url, apiKey: API_KEY },
       }],
+    })
+
+    // D. Existing environment-only deployments can update without renaming tools.
+    await scenario({
+      label: 'D · legacy environment and tool names',
+      dsh,
+      home,
+      env: {
+        ...modelEnv,
+        WEKNORA_BASE_URL: weknora.url,
+        WEKNORA_API_KEY: API_KEY,
+        WEKNORA_KNOWLEDGE_BASE_IDS: 'kb-product',
+      },
+      weknora,
+      prefix: 'weknora',
+      patch: [],
     })
 
     log('\n# ALL SCENARIOS PASSED')

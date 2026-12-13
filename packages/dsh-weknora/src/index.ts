@@ -1,22 +1,22 @@
 /**
- * dsh-weknora: a DeepSeek Harness plugin that gives the agent retrieval,
- * document reading and composed answers from a WeKnora knowledge base.
- * @module dsh-weknora
+ * dsh-octo: a DeepSeek Harness plugin that gives the agent retrieval,
+ * document reading and composed answers from an Octo knowledge base.
+ * @module dsh-octo
  */
 
-import { WeknoraClient } from './client.ts'
-import { resolveConfig } from './config.ts'
+import { OctoClient } from './client.ts'
+import { resolveConfig, type Config } from './config.ts'
 import type { HarnessContext } from './harness.ts'
 import { createTools } from './tools.ts'
 
-export const name = 'dsh-weknora'
+export const name = 'dsh-octo'
 
 /** Cordis waits for the tool registry before applying this plugin. */
 export const inject = ['tools'] as const
 
 export type { Config } from './config.ts'
 export { ConfigError, normalizeBaseUrl, resolveConfig } from './config.ts'
-export { WeknoraApiError, WeknoraClient } from './client.ts'
+export { OctoApiError, OctoClient, WeknoraApiError, WeknoraClient } from './client.ts'
 export { createTools } from './tools.ts'
 
 /**
@@ -26,12 +26,12 @@ export { createTools } from './tools.ts'
  * @param config - the plugin's `config` row; validated here so a typo fails the load.
  */
 export function apply(ctx: HarnessContext, config: unknown): void {
-  const resolved = resolveConfig(config as never)
-  const client = new WeknoraClient(resolved)
+  const resolved = resolveConfig(config as Config | undefined)
+  const client = new OctoClient(resolved)
   const registered: string[] = []
   for (const definition of createTools(client, resolved)) {
     ctx.tools.register(definition)
     registered.push(definition.name)
   }
-  ctx.logger?.info(`dsh-weknora: registered ${registered.join(', ')} against ${resolved.baseUrl}`)
+  ctx.logger?.info(`dsh-octo: registered ${registered.join(', ')}`)
 }
