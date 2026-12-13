@@ -2,11 +2,17 @@
 
 业问 Octo 的版本记录，版本号遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。运行中的版本见[发布记录](docs/ops/releases.md)，待核实的业务场景见[验收台账](docs/ops/acceptance.md)。
 
-[未发布](#未发布) · [1.0.1](#101---2026-12-12) · [1.0.0](#100---2026-12-05)
+[未发布](#未发布) · [1.0.2](#102---2026-12-13) · [1.0.1](#101---2026-12-12) · [1.0.0](#100---2026-12-05)
 
 ## [未发布]
 
-以下改动已合入主线，尚未随版本发布。
+暂无新增条目。
+
+## [1.0.2] - 2026-12-13
+
+[正式发布](https://github.com/90le/octo-weknora/releases/tag/v1.0.2) · [与 1.0.1 对比](https://github.com/90le/octo-weknora/compare/v1.0.1...v1.0.2) · [代码基线](https://github.com/90le/octo-weknora/commit/v1.0.2)
+
+升级前请备份数据库，按[上线流程](docs/ops/release-procedure.md)执行迁移，并从同一提交重建应用、前端和文档解析器。
 
 ### 新增
 

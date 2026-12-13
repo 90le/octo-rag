@@ -4,8 +4,8 @@ description: |
   业问 Octo Helm deployment reference. Set the app, frontend and DocReader
   image repositories and tags to your Octo builds before installing.
 type: application
-version: 1.0.1
-appVersion: "v1.0.1"
+version: 1.0.2
+appVersion: "v1.0.2"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/90le/octo-weknora
 icon: https://raw.githubusercontent.com/90le/octo-weknora/main/frontend/public/brand/yewen-favicon.svg
