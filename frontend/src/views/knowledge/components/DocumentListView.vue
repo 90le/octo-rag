@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { formatFileSize } from '@/utils/files';
 import KnowledgeTagPopover from './KnowledgeTagPopover.vue';
@@ -8,6 +8,7 @@ import DocumentActionMenu from './DocumentActionMenu.vue';
 import FolderPickerMenu, { type FolderOption } from './FolderPickerMenu.vue';
 import { shownStall } from '@/utils/knowledgeProcessingStall';
 import type { FolderEntry } from '../folderTree';
+import DocumentFolderSections from './DocumentFolderSections.vue';
 
 interface Tag {
   id: string;
@@ -47,11 +48,12 @@ const props = defineProps<{
   /** Every folder of the knowledge base, for the "move to folder" picker. */
   folderOptions?: FolderOption[];
   /**
-   * Direct sub-folders of the folder being browsed. They are listed ahead of
-   * the documents, the way a file manager shows folders before files. Filtering
-   * searches the subtree for documents, so the caller passes an empty list.
+   * Direct sub-folders of the folder being browsed. They sit in their own
+   * group above the document table. Filtering searches the subtree for
+   * documents, so the caller passes an empty list.
    */
   subFolders?: FolderEntry[];
+  totalDocuments?: number;
   /**
    * Show each row's folder under its name. Only useful when the list spans
    * several folders, i.e. while filtering; inside one folder the path would be
@@ -86,8 +88,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const tagEditorId = ref<string | null>(null);
-const subFolderRows = computed(() => props.subFolders || []);
-const openFolder = (folder: FolderEntry) => emit('open-folder', folder.path);
 
 const formatTime = (time?: string) => {
   if (!time) return '--';
@@ -229,21 +229,16 @@ const onMoreVisible = (id: string, visible: boolean) => {
 // 吸顶检测：哨兵离开视口说明 header 已吸附在滚动容器顶部
 const stickySentinel = ref<HTMLElement | null>(null);
 const headerStuck = ref(false);
-let stickyObserver: IntersectionObserver | null = null;
-onMounted(() => {
-  if (!stickySentinel.value || typeof IntersectionObserver === 'undefined') return;
-  stickyObserver = new IntersectionObserver(
-    (entries) => {
-      headerStuck.value = !entries[0].isIntersecting;
-    },
-    { threshold: 0 },
-  );
-  stickyObserver.observe(stickySentinel.value);
-});
-onBeforeUnmount(() => {
-  stickyObserver?.disconnect();
-  stickyObserver = null;
-});
+// The table can appear after a folders-only view without remounting this page.
+watch(stickySentinel, (sentinel, _, onCleanup) => {
+  headerStuck.value = false;
+  if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry && stickySentinel.value === sentinel) headerStuck.value = !entry.isIntersecting;
+  });
+  observer.observe(sentinel);
+  onCleanup(() => observer.disconnect());
+}, { flush: 'post' });
 
 // Which row's action popup is currently showing the folder picker. Kept local so
 // picking a folder stays inside the menu the user already opened, exactly like
@@ -274,9 +269,12 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
 </script>
 
 <template>
-  <div class="doc-list-view" :class="{ 'is-loading': loading }" role="table" :aria-label="t('knowledgeEditor.document.title')">
-    <div ref="stickySentinel" class="doc-list-sticky-sentinel" aria-hidden="true"></div>
-    <div class="doc-list-header" :class="{ 'is-stuck': headerStuck }" role="row">
+  <div class="doc-list-view" :class="{ 'is-loading': loading }">
+    <DocumentFolderSections :folders="subFolders" :loaded-count="items.length" :total-count="totalDocuments"
+      @open-folder="emit('open-folder', $event)">
+      <div role="table" :aria-label="t('knowledgeEditor.document.title')">
+      <div ref="stickySentinel" class="doc-list-sticky-sentinel" aria-hidden="true"></div>
+      <div class="doc-list-header" :class="{ 'is-stuck': headerStuck }" role="row">
       <div class="cell cell-check" role="columnheader" @click.stop>
         <t-checkbox v-if="canEdit || canDownload" class="doc-list-check" size="small" :checked="allSelected" :indeterminate="someSelected"
           :disabled="!items.length" :title="t('knowledgeBase.selectAll')" @change="onHeaderCheckboxChange" />
@@ -288,28 +286,6 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
     </div>
 
     <div class="doc-list-body" role="rowgroup">
-      <div v-for="folder in subFolderRows" :key="`folder:${folder.path}`" class="doc-list-row folder-row"
-        :data-folder-path="folder.path" role="row" @click="openFolder(folder)">
-        <!-- Folders are navigation entries, not documents: no batch checkbox. -->
-        <div class="cell cell-check" role="cell"></div>
-
-        <div class="cell cell-name" role="cell">
-          <span class="folder-row-icon" aria-hidden="true">
-            <t-icon name="folder" size="26px" />
-          </span>
-          <div class="row-file-text">
-            <div class="row-title-line">
-              <button type="button" class="row-file-name" :title="folder.path"
-                @click.stop="openFolder(folder)">{{ folder.name }}</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="cell cell-tags" role="cell"></div>
-        <div class="cell cell-status" role="cell"></div>
-        <div class="cell cell-actions" role="cell"></div>
-      </div>
-
       <div v-for="item in items" :key="item.id" class="doc-list-row"
         :class="{ selected: selectedIds.has(item.id), 'menu-open': moreOpen === item.id }" :data-select-id="item.id"
         role="row" @click="emit('open', item)">
@@ -483,6 +459,8 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
         </div>
       </div>
     </div>
+      </div>
+    </DocumentFolderSections>
   </div>
 </template>
 
@@ -503,6 +481,7 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
   display: flex;
   flex-direction: column;
   width: 100%;
+  padding-top: 12px;
   background: transparent;
   /* 不能用 overflow:hidden，否则表头 position:sticky 相对外层滚动区失效 */
   overflow: visible;
@@ -575,22 +554,6 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
   &.selected .row-more-btn {
     opacity: 1;
   }
-}
-
-/* A folder is an entry in the same grid as a document, so every column stays
-   aligned; only the cells a folder has no value for stay empty. */
-.folder-row {
-  min-height: 56px;
-}
-
-.folder-row-icon {
-  flex: 0 0 32px;
-  width: 32px;
-  height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--td-warning-color);
 }
 
 .cell {
@@ -746,7 +709,8 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
   &.status-default { color: var(--td-text-color-placeholder); }
 }
 .row-title-line { display: flex; align-items: center; min-width: 0; }
-.row-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; width: 100%; }
+.row-tag-trigger { display: inline-flex; min-width: 0; max-width: 100%; }
+.row-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
 .row-tag {
   flex: 0 0 auto;
   max-width: min(180px, 100%);
@@ -764,7 +728,7 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
   white-space: nowrap;
   cursor: pointer;
   &:disabled { cursor: default; }
-  &:not(:disabled):hover { color: var(--td-brand-color); background: var(--td-brand-color-light); }
+  &:not(:disabled):hover { color: var(--td-text-color-primary); background: var(--td-bg-color-container-hover); }
   &--overflow { background: transparent; color: var(--td-text-color-placeholder); }
 }
 .row-tag-add {
@@ -784,9 +748,9 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
   transition: color var(--app-motion-fast) ease, border-color var(--app-motion-fast) ease, background var(--app-motion-fast) ease;
 
   &:hover {
-    color: var(--td-brand-color);
-    border-color: var(--td-brand-color);
-    background: var(--td-brand-color-light);
+    color: var(--td-text-color-secondary);
+    border-color: var(--td-component-stroke);
+    background: var(--td-bg-color-container-hover);
   }
 }
 .row-tag-menu-action {

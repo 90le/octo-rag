@@ -28,6 +28,7 @@ function commonDeps(scopeRef: vue.Ref<string>) {
       useAuthStore: () => ({ hasRole: () => true, user: { id: 'u-1' }, isLiteMode: false }),
     },
     '@/stores/ui': { useUIStore: () => ({ showKBEditorModal: false }) },
+    '@/stores/assistant': { useAssistantStore: () => ({ pageAccess: true }) },
     '@/stores/settings': { useSettingsStore: () => ({}) },
     '@/stores/menu': { useMenuStore: () => ({}) },
     '@/stores/organization': {
@@ -37,11 +38,14 @@ function commonDeps(scopeRef: vue.Ref<string>) {
         resourceCounts: null,
         fetchOrganizations: async () => {},
         fetchSharedAgents: async () => {},
+        sharedKnowledgeBases: [],
+        fetchSharedKnowledgeBases: async () => {},
       }),
     },
     '@/stores/chatResources': {
       useChatResourcesStore: () => ({
         fetchAgentsForList: async () => ({ success: true, data: [] }),
+        fetchKnowledgeBasesForList: async () => [],
       }),
     },
     '@/api/agent': { deleteAgent: async () => {}, copyAgent: async () => {} },
@@ -70,10 +74,12 @@ function commonDeps(scopeRef: vue.Ref<string>) {
     },
     '@/config/contextualGuides': {
       focusAgentEditorSection() {},
+      isContextualGuideDone: () => true,
       markContextualGuideDone() {},
     },
     '@/config/settingsRoute': { integrationSectionKey: 'integration' },
     '@/utils/resourceListSearch': { matchesResourceQuery: () => true },
+    '@/utils/kbPermission': { permissionCanManageKB: () => true },
     '@/utils/card-list-badge': { shouldShowResourceOriginBadge: () => false },
     '@/utils/resourceSorting': {
       DEFAULT_RESOURCE_SORT: 'updated_desc',
@@ -89,12 +95,13 @@ function agentSetup(t: TestContext, initialScope = 'mine') {
   const api = {
     listOrganizationSharedAgents: t.mock.fn((orgId: string) => handler(orgId)),
   }
-  const { vm } = fixture(t).component(
+  const { vm, close } = fixture(t).component(
     new URL('./AgentList.vue', import.meta.url),
     { ...commonDeps(scope), '@/api/organization': api },
   )
   return {
     vm,
+    close,
     scope,
     api,
     setHandler: (fn: (orgId: string) => Promise<unknown>) => { handler = fn },
@@ -168,4 +175,90 @@ test('leaving every space clears the list and the loading flag', async (t) => {
   await flush()
   assert.equal(vm.spaceAgentsList.length, 0)
   assert.equal(vm.spaceAgentsLoading, false)
+})
+
+function kbListSetup(t: TestContext) {
+  const scope = vue.ref('mine')
+  let handler: (orgId: string) => Promise<unknown> = async () => ({ success: true, data: [] })
+  const { vm, close } = fixture(t).component(
+    new URL('../knowledge/KnowledgeBaseList.vue', import.meta.url),
+    {
+      ...commonDeps(scope),
+      '@/api/organization': { listOrganizationSharedKnowledgeBases: (orgId: string) => handler(orgId) },
+      '@/api/knowledge-base': {},
+      '@/api/octo': { effectiveKBUses: async () => ({ success: true, data: [] }) },
+      '@/views/integrations/octoKBUsesDisplay': { sortedDeletionImpact: (rows: unknown[]) => rows },
+    },
+  )
+  return { vm, close, scope, setHandler: (fn: typeof handler) => { handler = fn } }
+}
+
+for (const [page, setup, list, counts, loading] of [
+  ['AgentList', agentSetup, 'spaceAgentsList', 'spaceAgentCountByOrg', 'spaceAgentsLoading'],
+  ['KnowledgeBaseList', kbListSetup, 'spaceKbsList', 'spaceCountByOrg', 'spaceKbsLoading'],
+] as const) {
+  for (const outcome of ['success', 'failure']) {
+    test(page + ' ignores late ' + outcome + ' after unmount', async t => {
+      const { vm, close, scope, setHandler } = setup(t)
+      const request = deferred<unknown>()
+      setHandler(() => request.promise)
+      scope.value = 'org-a'
+      await flush()
+      assert.equal(vm[loading], true)
+      close()
+      const before = plain({ list: vm[list], counts: vm[counts], loading: vm[loading] })
+      if (outcome === 'success') request.resolve({ success: true, data: [{ id: 'late' }] })
+      else request.reject(new Error('late denial'))
+      await flush()
+      assert.deepEqual(plain({ list: vm[list], counts: vm[counts], loading: vm[loading] }), before)
+    })
+  }
+
+  test(page + ' keeps only the latest space list, counts and loading flag', async t => {
+    const { vm, scope, setHandler } = setup(t)
+    const first = deferred<unknown>()
+    const last = deferred<unknown>()
+    setHandler(orgId => orgId === 'org-a' ? first.promise : last.promise)
+    scope.value = 'org-a'
+    await flush()
+    scope.value = 'org-b'
+    await flush()
+    first.resolve({ success: true, data: [{ id: 'stale' }] })
+    await flush()
+    assert.deepEqual(plain(vm[list]), [])
+    assert.equal(vm[counts]['org-a'], undefined)
+    assert.equal(vm[loading], true)
+    last.resolve({ success: true, data: [{ id: 'current' }] })
+    await flush()
+    assert.deepEqual(plain(vm[list]), [{ id: 'current' }])
+    assert.equal(vm[counts]['org-b'], 1)
+    assert.equal(vm[loading], false)
+
+    const next = deferred<unknown>()
+    setHandler(() => next.promise)
+    scope.value = 'org-c'
+    await flush()
+    assert.deepEqual(plain(vm[list]), [])
+    assert.equal(vm[loading], true)
+    next.reject(new Error('current denial'))
+    await flush()
+    assert.deepEqual(plain(vm[list]), [])
+    assert.equal(vm[loading], false)
+  })
+}
+
+test('the old shared knowledge URL normalizes to all and ignores pending requests', async t => {
+  const { vm, scope, setHandler } = kbListSetup(t)
+  const pending = deferred<unknown>()
+  setHandler(() => pending.promise)
+  scope.value = 'org-a'
+  await flush()
+  scope.value = 'shared'
+  await flush()
+  assert.equal(scope.value, 'all')
+  assert.equal(vm.spaceKbsLoading, false)
+  pending.resolve({ success: true, data: [{ id: 'late' }] })
+  await flush()
+  assert.deepEqual(plain(vm.spaceKbsList), [])
+  assert.equal(vm.spaceCountByOrg['org-a'], undefined)
 })

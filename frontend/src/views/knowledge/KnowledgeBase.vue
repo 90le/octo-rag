@@ -2850,6 +2850,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                     :items="cardList"
                     :folder-options="folderOptions"
                     :sub-folders="visibleSubFolders"
+                    :total-documents="total"
                     :selected-ids="selectedIds"
                     :batch-mode="batchMode"
                     :can-edit="canEdit"
@@ -2879,6 +2880,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                 <template v-else-if="(cardList.length || visibleSubFolders.length) && viewMode === 'list'">
                   <DocumentListView :kb-id="kbId" :items="cardList" :folder-options="folderOptions"
                     :sub-folders="visibleSubFolders"
+                    :total-documents="total"
                     :selected-ids="selectedIds"
                     :can-edit="canEdit" :can-download="canDownloadKnowledge" :can-mutate-knowledge="canMutateKnowledge"
                     :trace-visible-ids="traceAvailableById"
