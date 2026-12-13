@@ -10,6 +10,10 @@
 
 - **产品转询准备**　升级需应用 PostgreSQL 168 或 SQLite 84 新增表。转询默认关闭，本次不启用外部消息发送。
 
+### 修复
+
+- **Octo IM 附件**　修复生成报告时把输入中的产品版本号或增长百分比误当成指定附件名，导致本轮报告未发送的问题。
+
 ## [1.0.2] - 2026-12-13
 
 [正式发布](https://github.com/90le/octo-weknora/releases/tag/v1.0.2) · [与 1.0.1 对比](https://github.com/90le/octo-weknora/compare/v1.0.1...v1.0.2) · [代码基线](https://github.com/90le/octo-weknora/commit/v1.0.2)

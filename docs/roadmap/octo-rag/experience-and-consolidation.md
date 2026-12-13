@@ -6,7 +6,7 @@
 
 ## 一、Wiki 只留一个构建入口
 
-基线代码中，`KnowledgeBase.vue` 提供页签状态，`WikiBrowser.vue` 还在侧栏展示队列和当前文档，两处有相似的进度文案逻辑。`WikiGenerationDrawer.vue` 处理队列与中断恢复，`WikiDocumentRecovery.vue` 还提供文档结果、失败统计和批量重试。两处数字的统计对象不同。是否存在同一时刻的重复网络请求，需要浏览器采样确认。
+基线代码中，`KnowledgeBase.vue` 提供页签状态，`WikiBrowser.vue` 还在侧栏展示队列和当前文档，两处有相似的进度文案逻辑。`WikiGenerationDrawer.vue` 处理队列与中断恢复，`WikiDocumentRecovery.vue` 还提供文档结果、失败统计和批量重试。两处数字的统计对象不同。T0013 在隔离前端复现同库状态的重复请求，详见本页交互基线。
 
 **目标路径**　知识库 → Wiki 页签旁的构建状态 → 构建详情 → 失败文档 → 查看原因或重试。页签本身仍用于切换页面，状态按钮可通过键盘打开。侧栏保留页面搜索与索引，统一详情覆盖旧能力后移除独立进度横幅和单独的结果按钮。
 
@@ -74,3 +74,32 @@ PR 附对照表、调用者、选择理由、兼容期与回退步骤。先做�
 同角色、同数据、同任务、同浏览器缓存条件和相同观察时长下，记录点击、页面跳转、请求及失败恢复结果。预设目标为高频操作步骤和页面跳转分别减少 50%，重复请求减少 60%。分母为零时报告绝对值。禁止以隐藏操作、减少权限检查或延迟刷新达标。
 
 硬性验收要求为同页重复完整进度、同范围重复轮询、无必要的重复实现、不可解释的权限状态、历史数据损失和权限回归均为零。没有实测的指标保持待验。上线后单独复核真实客户端和角色体验。
+
+## T0013 交互基线
+
+基线 8095fabe4。静态定位从 `frontend/src` 下的 `components/menu.vue`、`router/index.ts`、`router/octoWorkspaceRoutes.ts`、`config/octoWorkspace.ts` 和 `stores/auth.ts` 开始。对 Vue、TS 和 TSX 的路由、角色、弹窗、API 调用及轮询候选按文件和行号索引，涉及 318 个文件。匹配行仅作导航，不能推断独立页面、接口数量或用户实际可见性。
+
+| 页面与入口（平台路径省略 /platform） | 角色、能力与调用链 |
+|---|---|
+| 登录、注册、工作区引导、加入组织 | 先判断身份与租户，旧入口按路由重定向。工作区 viewer、contributor、admin、owner 分级，服务端决定具体资源权限 |
+| 新对话、chat/:chatid、知识库、联系人、资料空间 | 会话与知识库按资源授权。联系人限工作区管理员，资料空间限系统管理员。KnowledgeBase 管理上传、资料、Wiki、图谱和画廊，WikiBrowser → WikiGenerationDrawer / WikiDocumentRecovery |
+| 产物、工具箱、智能体、自动化、共享空间 | 产物要求 settings.sandbox，智能体要求 agents，共享空间要求 organizations。AgentEditorModal 有目录轮询，AutomationDetail 轮询活动任务。会话审批倒计时与网络请求区分检查 |
+| 渠道接入、知识运营 | 工作区管理员，渠道另需 integrations.im。OctoWorkspace → IMChannelPanel / OctoScopePanel。OctoIssuesPage → 总览、问答质量、问题列表、运营报告、复核设置抽屉与登记入口。修复记录与复测分别有 30 秒、5 秒定时器 |
+| 设置、系统管理 | SettingsRouteOutlet 留空，由平台外壳挂载设置。集成、工具与运营旧址转向工作台。系统管理、队列入口需系统管理员，RuntimeQueues 有单独轮询 |
+
+隔离 Chrome，1440×940，实际 Vue 路由和组件，合成管理员、知识库与 Bot，禁用外部请求和后端代理。新建浏览器上下文，依次直达三个入口，API 全由模拟层返回。直达页统计含平台外壳，点击统计仅含操作后新增请求。未测试真实服务授权或网络性能。
+
+| 操作 | 点击 / 路由变化 | 浏览器 GET 样本（省略 /api/v1） |
+|---|---|---|
+| 直达 issues/overview | 0 / 0 | 共 27 次，octo/business/workbench/summary 两次，时间窗口略异。OctoIssuesPage.refreshCounts 与 OctoWorkbenchView 都会读取汇总 |
+| 问答质量 → 问题列表 | 各 1 / 1 | 依次进入 issues/quality 与 issues。前者请求 quality?filter=attention、contacts、quality/status；后者请求 issues?visibility=open 一次。关注样本与已登记问题不能混算 |
+| 直达 channels → Octo 群与 Bot → 按 Bot 查看 | 0 / 0，1 / 1，1 / 0 | 首屏共 22 次，im-channels 两次。转 channels/octo 仅请求 octo/directory/groups，再切视图仅请求 octo/directory/bots |
+| 直达 knowledge-bases/:kbId?tab=wiki → 查看进度 | 0 / 0，1 / 0 | 合成处理中 1、失败 25。首屏 35 次，wiki/stats 两次，wiki/documents 一次。留在页内再观察 11.1 秒，stats 再发四次。打开抽屉仅新增 wiki/generation/tasks 一次 |
+
+Wiki 同库同参数 stats 两处五秒定时器分别位于 KnowledgeBase.vue 与 wiki/WikiBrowser.vue，优先统一订阅。pages、folders 按不同类型取数，不能按路径直接判重。总览与渠道的相似请求还须核对刷新时序及授权范围。详情、错误恢复、窄屏和其他角色的改版前后对照由各模块另验。
+
+### T0516 模块评审清单
+
+知识运营原型以现有总览、问答质量与问题列表为入口，左侧选样本，右侧查看原问答和核对依据。核实缺口后方可登记、分派、补录、审核、索引与复测。权限受限给出权限指引，检索故障进入排查。模拟数据仅供交互确认，不保存、不发送。以维护者对该原型的确认作为实施依据。
+
+Wiki 队列与失败恢复、渠道与群子区、实际权限、全局导航、专家与组队、模拟提问、协作过程均需分别提交可交互原型。按模块记录入口、角色、操作数、错误与空态、窄屏结果和确认意见。知识运营的确认不代替其他模块评审。
