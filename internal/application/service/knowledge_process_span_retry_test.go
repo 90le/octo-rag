@@ -34,21 +34,35 @@ func (s spanRetryFileService) GetFile(context.Context, string) (io.ReadCloser, e
 }
 
 func TestConvertPermanentRejectionSpan(t *testing.T) {
+	const budgetDetail = "resource limit exceeded (max_xml_nodes): part exceeds 2000000 xml nodes"
+	budgetErr := fmt.Errorf("anydoc conversion failed for %q: %w: %s", "doc.xlsx", anydoc.ErrResourceLimit, budgetDetail)
 	for _, tc := range []struct {
-		name string
+		name, fileType string
 
 		rpcErr        error
 		code, message string
 	}{
 		{
-			name: "CSV expansion budget exceeded", rpcErr: docparser.ErrCSVMarkdownTooLarge,
-			code: werrors.ErrCodeDocReaderParseFailed,
+			name:     "CSV expansion budget exceeded",
+			fileType: "csv",
+			rpcErr:   docparser.ErrCSVMarkdownTooLarge,
+			code:     werrors.ErrCodeDocReaderParseFailed,
 		},
 		{
-			name:    "anydoc encrypted document",
-			rpcErr:  fmt.Errorf("conversion failed for an uploaded file: %w", anydoc.ErrEncrypted),
-			code:    werrors.ErrCodeDocReaderParseFailed,
-			message: "This document is encrypted. Upload a copy without password protection.",
+			// A resource limit is permanent even on the first attempt. Preserve
+			// the converter's actual budget in both the document and root span.
+			name:     "anydoc resource limit",
+			fileType: "xlsx",
+			rpcErr:   budgetErr,
+			code:     werrors.ErrCodeDocReaderParseFailed,
+			message:  budgetErr.Error(),
+		},
+		{
+			name:     "anydoc encrypted document",
+			fileType: "pdf",
+			rpcErr:   fmt.Errorf("conversion failed for an uploaded file: %w", anydoc.ErrEncrypted),
+			code:     werrors.ErrCodeDocReaderParseFailed,
+			message:  "This document is encrypted. Upload a copy without password protection.",
 		},
 	} {
 		for _, retried := range []int{0, 3} {
@@ -59,8 +73,9 @@ func TestConvertPermanentRejectionSpan(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				tracker, db := setupSpanTrackerTest(t)
 				ctx := types.WithTaskRetryMetadata(context.Background(), retried, 3)
+				fileName := "doc." + tc.fileType
 				knowledge := &types.Knowledge{
-					ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", FilePath: "doc.pdf",
+					ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", FilePath: fileName,
 					ParseStatus: types.ParseStatusProcessing,
 				}
 				_, attempt, err := tracker.OpenAttempt(ctx, knowledge.ID, "")
@@ -74,10 +89,10 @@ func TestConvertPermanentRejectionSpan(t *testing.T) {
 					documentReader: &spanRetryDocReader{err: tc.rpcErr},
 				}
 				result, err := svc.convert(ctx, types.DocumentProcessPayload{
-					FilePath: "doc.pdf", FileName: "doc.pdf", FileType: "pdf",
+					FilePath: fileName, FileName: fileName, FileType: tc.fileType,
 				}, &types.KnowledgeBase{ID: "kb"}, knowledge, types.EffectiveProcessConfig{
 					ChunkingConfig: types.ChunkingConfig{
-						ParserEngineRules: []types.ParserEngineRule{{FileTypes: []string{"pdf"}, Engine: "builtin"}},
+						ParserEngineRules: []types.ParserEngineRule{{FileTypes: []string{tc.fileType}, Engine: "builtin"}},
 					},
 				}, retried == 3)
 				require.Nil(t, result)
