@@ -175,7 +175,7 @@ func Auth(
 				c.Abort()
 				return
 			}
-			if authenticateAPIKeyRequest(c, tenantService, userService, apiKeyService, apiKey) {
+			if authenticateAPIKeyRequest(c, tenantService, userService, memberService, apiKeyService, apiKey) {
 				c.Next()
 			}
 			return
@@ -412,6 +412,7 @@ func authenticateAPIKeyRequest(
 	c *gin.Context,
 	tenantService interfaces.TenantService,
 	userService interfaces.UserService,
+	memberService interfaces.TenantMemberService,
 	apiKeyService interfaces.TenantAPIKeyService,
 	apiKey string,
 ) bool {
@@ -444,7 +445,7 @@ func authenticateAPIKeyRequest(
 				c.Abort()
 				return false
 			}
-			attachAPIKeyAuthContext(c, tenantService, userService, targetTenantID, key)
+			attachAPIKeyAuthContext(c, tenantService, userService, memberService, targetTenantID, key)
 		}
 	} else {
 		tenantID := key.TenantIDValue()
@@ -468,7 +469,7 @@ func authenticateAPIKeyRequest(
 				return false
 			}
 		}
-		attachAPIKeyAuthContext(c, tenantService, userService, tenantID, key)
+		attachAPIKeyAuthContext(c, tenantService, userService, memberService, tenantID, key)
 	}
 	if c.IsAborted() {
 		return false
@@ -531,6 +532,7 @@ func attachAPIKeyAuthContext(
 	c *gin.Context,
 	tenantService interfaces.TenantService,
 	userService interfaces.UserService,
+	memberService interfaces.TenantMemberService,
 	tenantID uint64,
 	key *types.TenantAPIKey,
 ) {
@@ -542,6 +544,12 @@ func attachAPIKeyAuthContext(
 		return
 	}
 
+	if key != nil && !key.IsPlatform() && t.APIPrincipalConfig != nil {
+		if bindings, configured := t.APIPrincipalConfig.EmployeeAccess[key.ID]; configured {
+			attachEmployeeRetrieval(c, t, key, bindings, userService, memberService)
+			return
+		}
+	}
 	var user *types.User
 	var principal types.Principal
 	var authSource string

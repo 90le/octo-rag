@@ -74,7 +74,7 @@ func TestAttachTargetedPlatformAPIKeyKeepsPlatformPrincipal(t *testing.T) {
 			string(types.APIKeyCapabilityRetrieve),
 		},
 	}
-	attachAPIKeyAuthContext(c, &fakeTenantService{tenant: &types.Tenant{ID: 42}}, nil, 42, key)
+	attachAPIKeyAuthContext(c, &fakeTenantService{tenant: &types.Tenant{ID: 42}}, nil, nil, 42, key)
 	if c.IsAborted() {
 		t.Fatal("targeted platform API key context unexpectedly aborted")
 	}
@@ -120,7 +120,7 @@ func TestAttachTenantAPIKeyNeverInheritsUserSystemAdmin(t *testing.T) {
 	userSvc := &stubSystemAdminUserService{
 		user: &types.User{ID: "sysadmin-1", TenantID: 42, IsSystemAdmin: true, IsActive: true},
 	}
-	attachAPIKeyAuthContext(c, &fakeTenantService{tenant: &types.Tenant{ID: 42}}, userSvc, 42, key)
+	attachAPIKeyAuthContext(c, &fakeTenantService{tenant: &types.Tenant{ID: 42}}, userSvc, nil, 42, key)
 	if c.IsAborted() {
 		t.Fatal("tenant API key auth context unexpectedly aborted")
 	}
