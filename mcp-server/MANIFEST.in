@@ -1,14 +1,10 @@
-include README.md
-include requirements.txt
-include LICENSE
-include *.py
-recursive-include * *.py
-recursive-include * *.md
-recursive-include * *.txt
-recursive-include * *.yml
-recursive-include * *.yaml
-global-exclude __pycache__
-global-exclude *.py[co]
-global-exclude .DS_Store
-global-exclude *.so
-global-exclude .git*
+include LICENSE requirements.txt uv.lock
+include README.md INSTALL.md MCP_CONFIG.md EXAMPLES.md PROJECT_SUMMARY.md CHANGELOG.md
+include __init__.py check_imports.py test_*.py
+recursive-include tests test_*.py
+# A local upgrade can reuse SOURCES.txt from a previous build.
+prune .venv
+prune .pytest_cache
+prune tencent_weknora_mcp.egg-info
+prune build
+prune dist
