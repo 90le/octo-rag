@@ -2852,8 +2852,9 @@ func TestInventoryCountsUserMachinesSeparately(t *testing.T) {
 	inv := svc.inventoryFromSummaries(context.Background(), 7, "cfg-a", []sandbox.RemoteSandboxSummary{
 		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
 		{ID: "sb-2", Metadata: map[string]string{sandbox.MetadataAllocationKey(): sandbox.MetadataAllocationUser}},
+		{ID: "sb-im", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "private-key", "weknora_im_policy": "policy"}},
 	})
-	require.Equal(t, 2, inv.SandboxCount)
+	require.Equal(t, 3, inv.SandboxCount)
 	require.Equal(t, []string{"s-1"}, inv.SessionIDs)
 	require.Equal(t, 1, inv.UserSandboxCount)
 }

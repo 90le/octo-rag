@@ -4,6 +4,7 @@ import { persistedAssistantId } from './steerStreamFork'
 /** Artifact metadata plus the assistant message that owns the download index. */
 export type SessionArtifactItem = ArtifactMeta & {
   messageId: string
+  channelArtifact?: boolean
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -24,7 +25,10 @@ function readMessageId(message: Record<string, unknown>): string {
  * them in the list precisely so the files after them keep their download
  * address, and renumbering here would undo that.
  */
-export function collectSessionArtifacts(messages: unknown): SessionArtifactItem[] {
+export function collectSessionArtifacts(
+  messages: unknown,
+  isChannelArtifact?: (messageChannel?: string) => boolean,
+): SessionArtifactItem[] {
   if (!Array.isArray(messages)) return []
   const items: SessionArtifactItem[] = []
   for (const raw of messages) {
@@ -39,11 +43,12 @@ export function collectSessionArtifacts(messages: unknown): SessionArtifactItem[
       if (!art) continue
       if (art.deleted_at) continue
       const index = Number.isInteger(art.index) ? (art.index as number) : i
-      items.push({
-        ...(art as unknown as ArtifactMeta),
-        index,
-        messageId,
-      })
+      const item: SessionArtifactItem = { ...(art as unknown as ArtifactMeta), index, messageId }
+      // The parent message owns the access path. Never derive it from a
+      // file name or from untrusted properties on an individual artifact.
+      if (isChannelArtifact?.(typeof message.channel === 'string' ? message.channel : undefined)) item.channelArtifact = true
+      else delete item.channelArtifact
+      items.push(item)
     }
   }
   return items

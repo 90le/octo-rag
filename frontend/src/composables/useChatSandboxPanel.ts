@@ -34,6 +34,7 @@ function initialPanelWidth(): number {
 export type ChatSandboxPanelContext = {
   visible: Ref<boolean>
   activeTab: Ref<SandboxPanelTab>
+  canUseRuntime: (sessionId?: string) => boolean
   width: Ref<number>
   setWidth: (width: number) => void
   artifactFocus: Ref<ArtifactPanelFocusState | null>
@@ -47,7 +48,9 @@ const CHAT_SANDBOX_PANEL_KEY: InjectionKey<ChatSandboxPanelContext> = Symbol(
   'chatSandboxPanel',
 )
 
-export function provideChatSandboxPanel(): ChatSandboxPanelContext {
+export function provideChatSandboxPanel(
+  canUseRuntime: (sessionId?: string) => boolean = () => false,
+): ChatSandboxPanelContext {
   const visible = ref(false)
   const activeTab = ref<SandboxPanelTab>('artifacts')
   const width = ref(initialPanelWidth())
@@ -60,6 +63,10 @@ export function provideChatSandboxPanel(): ChatSandboxPanelContext {
   }
 
   const open = (tab?: SandboxPanelTab, focus?: ArtifactPanelFocus) => {
+    if (!canUseRuntime()) {
+      if (tab && tab !== 'artifacts') return
+      activeTab.value = 'artifacts'
+    }
     if (tab) activeTab.value = tab
     if (focus) {
       artifactFocus.value = { ...focus, nonce: ++focusNonce }
@@ -91,6 +98,7 @@ export function provideChatSandboxPanel(): ChatSandboxPanelContext {
   const ctx: ChatSandboxPanelContext = {
     visible,
     activeTab,
+    canUseRuntime,
     width,
     setWidth,
     artifactFocus,

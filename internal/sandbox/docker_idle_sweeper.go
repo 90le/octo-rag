@@ -125,7 +125,7 @@ func (s *dockerIdleSweeper) sweep(ctx context.Context) (int, error) {
 		default:
 		}
 		if summary.State != RemoteStateRunning || !metadataMatches(summary.Metadata, s.scope) ||
-			summary.Metadata[remoteMetadataIMPolicy] != "" {
+			IsIMSandboxMetadata(summary.Metadata) {
 			continue
 		}
 		release, ok := s.client.tryReapContainer(summary.ID)

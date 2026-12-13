@@ -53,8 +53,8 @@ type OrphanReaperDeps struct {
 	Now func() time.Time
 }
 
-// ReapOrphanSandboxes deletes unbound sandboxes for one tenant and reports how
-// many were removed.
+// ReapOrphanSandboxes deletes ordinary unbound sandboxes for one tenant.
+// Missing Web bindings cannot establish that an IM workspace is abandoned.
 func ReapOrphanSandboxes(ctx context.Context, deps OrphanReaperDeps) (int, error) {
 	if deps.Client == nil {
 		return 0, fmt.Errorf("sandbox: orphan reaper requires a client")
@@ -74,6 +74,9 @@ func ReapOrphanSandboxes(ctx context.Context, deps OrphanReaperDeps) (int, error
 	cutoff := now().Add(-deps.Grace)
 	deleted := 0
 	for _, summary := range summaries {
+		if IsIMSandboxMetadata(summary.Metadata) {
+			continue
+		}
 		if _, bound := deps.BoundIDs[summary.ID]; bound {
 			continue
 		}

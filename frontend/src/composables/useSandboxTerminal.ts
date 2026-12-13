@@ -1,5 +1,6 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import { post } from '@/utils/request'
+import { httpStatusFromRejected, useSandboxConnection } from './useSandboxConnection'
 import { readStoredPtyId, writeStoredPtyId } from '@/utils/sandboxPtyId'
 
 export type SandboxTerminalStatus =
@@ -44,10 +45,10 @@ function resolveWsBase(): string {
   return `${protocol}://${window.location.host}${base}`
 }
 
-async function mintTerminalTicket(sessionId: string): Promise<string> {
+async function mintTerminalTicket(sessionId: string, signal: AbortSignal): Promise<string> {
   const res = await post<{ success?: boolean; data?: { ticket?: string } }>(
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/sandbox/terminal-ticket`,
-    {},
+    {}, { signal },
   )
   const ticket = res?.data?.ticket
   if (!ticket) {
@@ -120,7 +121,8 @@ export type SandboxTerminalSession = {
 export function useSandboxTerminal(
   sessionId: Ref<string>,
   agentId: Ref<string | undefined>,
-  agentSourceTenantId: Ref<string | number | null | undefined> = ref(undefined),
+  agentSourceTenantId: Ref<string | number | null | undefined>,
+  canUseRuntime: (sessionId: string) => boolean,
 ): SandboxTerminalSession {
   const status = ref<SandboxTerminalStatus>('connecting')
   const sandboxMayBeReclaimed = ref(false)
@@ -134,14 +136,14 @@ export function useSandboxTerminal(
   let outputHandler: ((data: Uint8Array) => void) | null = null
   let pendingOutput: Uint8Array[] = []
   let pendingOutputBytes = 0
-  let disposed = false
+  const connection = useSandboxConnection(sessionId, canUseRuntime, () => session.dispose())
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let pingTimer: ReturnType<typeof setInterval> | null = null
   let pendingResize: { cols: number; rows: number } | null = null
   let pendingGeometry: { cols: number; rows: number } | null = null
   // 刷新 / 关面板会拆掉这个闭包；PID 写在 sessionStorage，重挂时才能带 pty_id。
-  let lastPid: number | null = readStoredPtyId(sessionId.value)
+  let lastPid: number | null = connection.current() ? readStoredPtyId(sessionId.value) : null
   // 当前这次连接是否带创建意图。只由 connect({ provision: true }) 置真。
   let allowProvision = false
 
@@ -167,7 +169,7 @@ export function useSandboxTerminal(
   }
 
   function scheduleReconnect() {
-    if (disposed) return
+    if (!connection.current()) return
     clearReconnectTimer()
     // 自动重连不得复活已被回收的沙箱：只有用户点击才携带创建意图。掉线期间
     // 沙箱如果被回收，重连会拿到 needs_provision，由用户决定是否重建。
@@ -184,7 +186,7 @@ export function useSandboxTerminal(
   }
 
   async function openSocket() {
-    if (disposed || opening || ws) return
+    if (!connection.current() || opening || ws) return
     const sid = sessionId.value
     if (!sid) return
 
@@ -192,8 +194,8 @@ export function useSandboxTerminal(
     readyReceived = false
     status.value = 'connecting'
     try {
-      const ticket = await mintTerminalTicket(sid)
-      if (disposed) return
+      const ticket = await mintTerminalTicket(sid, connection.signal)
+      if (!connection.current()) return
       const query = new URLSearchParams({ ticket })
       if (allowProvision) {
         query.set('provision', '1')
@@ -217,14 +219,19 @@ export function useSandboxTerminal(
       const socket = new WebSocket(
         `${resolveWsBase()}/api/v1/sessions/${encodeURIComponent(sid)}/sandbox/terminal?${query.toString()}`,
       )
-      if (disposed) {
+      if (!connection.current()) {
         socket.close()
         return
       }
       ws = socket
-    } catch {
+    } catch (err: unknown) {
       ws = null
-      if (disposed) return
+      if (!connection.current()) return
+      const httpStatus = httpStatusFromRejected(err)
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
+        status.value = 'unauthorized'
+        return
+      }
       status.value = 'error'
       scheduleReconnect()
       return
@@ -256,7 +263,7 @@ export function useSandboxTerminal(
     ws.onclose = (event) => {
       clearPingTimer()
       ws = null
-      if (disposed) return
+      if (!connection.current()) return
       const reason = typeof event.reason === 'string' ? event.reason : ''
       if (
         event.code === 1008
@@ -382,7 +389,7 @@ export function useSandboxTerminal(
       }
     },
     connect(options) {
-      if (disposed || ws || opening) return
+      if (!connection.current() || ws || opening) return
       // 丢掉待触发的自动重连，否则它稍后会带着 provision=false 再拨一次，
       // 和用户这次点击抢连接。
       clearReconnectTimer()
@@ -403,7 +410,7 @@ export function useSandboxTerminal(
     },
     resize: sendResize,
     dispose() {
-      disposed = true
+      connection.cancel()
       clearReconnectTimer()
       clearPingTimer()
       if (ws) {

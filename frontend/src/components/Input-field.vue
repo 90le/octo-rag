@@ -656,6 +656,10 @@ const props = defineProps({
     type: String,
     required: false
   },
+  webSandboxAllowed: {
+    type: Boolean,
+    default: true
+  },
   assistantMessageId: {
     type: String,
     required: false
@@ -691,7 +695,7 @@ const props = defineProps({
 });
 
 const hostApprovalModeVisible = computed(() =>
-  !props.embeddedMode && !!props.sessionId && deploymentCapabilities.isSupported('settings.sandbox.host'),
+  props.webSandboxAllowed && !props.embeddedMode && !!props.sessionId && deploymentCapabilities.isSupported('settings.sandbox.host'),
 );
 
 // A transcript belongs to the composer context in which it was recorded, not
@@ -1030,6 +1034,7 @@ const openBrowserConnectionSettings = () => {
 };
 
 const toggleBrowserSource = () => {
+  if (!props.webSandboxAllowed || props.embeddedMode) return;
   showMention.value = false;
   showModelSelector.value = false;
   showAgentModeSelector.value = false;
@@ -2158,7 +2163,11 @@ onMounted(() => {
   window.addEventListener('blur', onVoiceWindowBlur);
   document.addEventListener('visibilitychange', onVoiceVisibilityChange);
 
-  browserConnection.watchStatus();
+  watch(() => props.webSandboxAllowed, (allowed, _previous, onCleanup) => {
+    if (!allowed) return;
+    browserConnection.watchStatus();
+    onCleanup(() => browserConnection.unwatchStatus());
+  }, { immediate: true });
 
   // 并行拉取；若 platform 已预取且缓存未过期则直接复用
   initChatModelSelection();
@@ -2234,7 +2243,6 @@ onUnmounted(() => {
   window.removeEventListener('keyup', onVoiceKeyup, true);
   window.removeEventListener('blur', onVoiceWindowBlur);
   document.removeEventListener('visibilitychange', onVoiceVisibilityChange);
-  if (!props.embeddedMode) browserConnection.unwatchStatus();
   window.removeEventListener(CHAT_FILE_DROP_EVENT, handleChatFileDrop as EventListener);
   document.removeEventListener('click', closeAgentModeSelector);
   document.removeEventListener('click', closeModelSelector);
@@ -2260,7 +2268,7 @@ watch(() => route.params.kbId, (newKbId) => {
 // （replaceModels / ensureWebSearchProviders(true)），这里读的是同一份快照，
 // 不再靠「设置弹窗关闭」「离开设置路由」两个信号各强刷一次。
 watch(() => uiStore.showSettingsModal, (visible, prevVisible) => {
-  if (prevVisible && !visible && !props.embeddedMode) {
+  if (prevVisible && !visible && !props.embeddedMode && props.webSandboxAllowed) {
     void browserConnection.refresh();
   }
 });
@@ -3074,9 +3082,9 @@ defineExpose({
             :currentAgentId="selectedAgentId" :agents="enabledAgents" :all-models="allModels"
             @close="closeAgentModeSelector" @select="handleSelectAgent" @not-ready="handleAgentNotReady" />
 
-          <HostApprovalModeSelect v-if="hostApprovalModeVisible && sessionId" :session-id="sessionId" />
+          <HostApprovalModeSelect v-if="hostApprovalModeVisible && sessionId" :key="sessionId" :session-id="sessionId" />
 
-          <t-tooltip v-if="settingsStore.isAgentStreamMode" placement="top" theme="light"
+          <t-tooltip v-if="webSandboxAllowed && settingsStore.isAgentStreamMode" placement="top" theme="light"
             :popupProps="{ overlayClassName: 'input-field-tooltip' }">
             <template #content>
               <div v-if="!browserConnection.knownOffline" class="browser-source-tooltip">

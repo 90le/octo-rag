@@ -1907,6 +1907,11 @@ func (s *TenantSandboxConfigService) inventoryFromSummaries(
 ) SandboxInventory {
 	inv := SandboxInventory{SandboxCount: len(summaries)}
 	for _, summary := range summaries {
+		// The private IM binding address is not a SQL conversation ID.
+		// Count it for capacity and configuration changes without exposing it.
+		if sandbox.IsIMSandboxMetadata(summary.Metadata) {
+			continue
+		}
 		if sessionID := summary.Metadata[sandbox.MetadataSessionIDKey()]; sessionID != "" {
 			inv.SessionIDs = append(inv.SessionIDs, sessionID)
 		}

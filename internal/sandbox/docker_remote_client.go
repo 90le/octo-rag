@@ -394,6 +394,9 @@ func (c *DockerRemoteClient) Connect(
 	if err != nil {
 		return nil, dockerError("Connect", err)
 	}
+	if err = c.checkIMConnect(ctx, sandboxID, inspected.Container); err != nil {
+		return nil, err
+	}
 	state := inspected.Container.State
 	if state == nil {
 		return nil, dockerError("Connect", errors.New("daemon returned no container state"))

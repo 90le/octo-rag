@@ -1,6 +1,7 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import type RFB from '@novnc/novnc'
 import { post } from '@/utils/request'
+import { httpStatusFromRejected, useSandboxConnection } from './useSandboxConnection'
 
 export type SandboxDesktopStatus =
   | 'idle'
@@ -106,10 +107,10 @@ function resolveWsBase(): string {
   return `${protocol}://${window.location.host}${base}`
 }
 
-async function mintDesktopTicket(sessionId: string): Promise<string> {
+async function mintDesktopTicket(sessionId: string, signal: AbortSignal): Promise<string> {
   const res = await post<{ success?: boolean; data?: { ticket?: string } }>(
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/sandbox/desktop-ticket`,
-    {},
+    {}, { signal },
   )
   const ticket = res?.data?.ticket
   if (!ticket) throw new Error('missing desktop ticket')
@@ -140,19 +141,6 @@ function errorCodeFromRejected(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null) return undefined
   const error = (err as { error?: unknown }).error
   return typeof error === 'string' ? error : undefined
-}
-
-function httpStatusFromRejected(err: unknown): number | undefined {
-  if (typeof err !== 'object' || err === null) return undefined
-  const payload = err as {
-    $httpStatus?: unknown
-    status?: unknown
-    response?: { status?: unknown }
-  }
-  if (typeof payload.$httpStatus === 'number') return payload.$httpStatus
-  if (typeof payload.status === 'number') return payload.status
-  if (typeof payload.response?.status === 'number') return payload.response.status
-  return undefined
 }
 
 /**
@@ -187,13 +175,14 @@ export type SandboxDesktopSession = {
 export function useSandboxDesktop(
   sessionId: Ref<string>,
   agentId: Ref<string | undefined>,
-  agentSourceTenantId: Ref<string | number | null | undefined> = ref(undefined),
+  agentSourceTenantId: Ref<string | number | null | undefined>,
+  canUseRuntime: (sessionId: string) => boolean,
 ): SandboxDesktopSession {
   const status = ref<SandboxDesktopStatus>('starting')
 
   let rfb: RFB | null = null
   let target: HTMLElement | null = null
-  let disposed = false
+  const connection = useSandboxConnection(sessionId, canUseRuntime, () => session.dispose())
   let wanted = false
   let opening = false
   let reconnectAttempt = 0
@@ -219,7 +208,7 @@ export function useSandboxDesktop(
   }
 
   function scheduleReconnect() {
-    if (disposed || !wanted || !target) return
+    if (!connection.current() || !wanted || !target) return
     clearReconnectTimer()
     // 自动重连不得复活已被回收或暂停的沙箱：只有用户点击才携带创建意图。
     allowProvision = false
@@ -250,7 +239,7 @@ export function useSandboxDesktop(
   }
 
   async function openDesktop() {
-    if (disposed || !wanted || opening || rfb || !target) return
+    if (!connection.current() || !wanted || opening || rfb || !target) return
     const sid = sessionId.value
     if (!sid) return
 
@@ -262,9 +251,9 @@ export function useSandboxDesktop(
       // noVNC probes WebCodecs with top-level await. Load it only for an
       // explicit desktop connection so a stalled decoder cannot block chat.
       const { default: RFB } = await import('@novnc/novnc')
-      if (disposed || !wanted || !target) return
-      const ticket = await mintDesktopTicket(sid)
-      if (disposed || !wanted || !target) return
+      if (!connection.current() || !wanted || !target) return
+      const ticket = await mintDesktopTicket(sid, connection.signal)
+      if (!connection.current() || !wanted || !target) return
 
       socket = new WebSocket(buildUrl(ticket), ['binary'])
       // 必须用 addEventListener：noVNC Websock.attach 会覆盖 socket.onclose。
@@ -272,7 +261,7 @@ export function useSandboxDesktop(
       socket.addEventListener('close', (event: CloseEvent) => {
         nativeCloseReason = typeof event.reason === 'string' ? event.reason : ''
       }, { once: true })
-      if (disposed || !wanted || !target) {
+      if (!connection.current() || !wanted || !target) {
         socket.close()
         return
       }
@@ -300,7 +289,7 @@ export function useSandboxDesktop(
       })
       client.addEventListener('disconnect', () => {
         if (rfb === client) rfb = null
-        if (disposed || !wanted) return
+        if (!connection.current() || !wanted) return
         const mapped = nativeCloseReason ? statusFromCloseReason(nativeCloseReason) : null
         if (mapped) {
           status.value = mapped
@@ -327,7 +316,7 @@ export function useSandboxDesktop(
         socket.close()
       }
       rfb = null
-      if (disposed || !wanted) return
+      if (!connection.current() || !wanted) return
       const httpStatus = httpStatusFromRejected(err)
       const errorCode = errorCodeFromRejected(err)
       status.value = httpStatus
@@ -342,7 +331,7 @@ export function useSandboxDesktop(
   const session: SandboxDesktopSession = {
     status,
     connect(element, options?: { provision?: boolean }) {
-      if (disposed) return
+      if (!connection.current()) return
       wanted = true
       target = element
       allowProvision = options?.provision === true
@@ -377,18 +366,19 @@ export function useSandboxDesktop(
      * 白嫖沙箱 TTL。
      */
     reportActivity() {
+      if (!connection.current()) return
       const now = Date.now()
       if (now - lastActivityReport < ACTIVITY_REPORT_MIN_INTERVAL_MS) return
       lastActivityReport = now
       void post(
         `/api/v1/sessions/${encodeURIComponent(sessionId.value)}/sandbox/desktop/activity`,
-        {},
+        {}, { signal: connection.signal },
       ).catch(() => {
         // 上报失败不影响画面，也不该打扰用户。
       })
     },
     dispose() {
-      disposed = true
+      connection.cancel()
       wanted = false
       clearReconnectTimer()
       clearClipboardBridge()

@@ -6,6 +6,47 @@ import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 
 const source = readFileSync(new URL('./ChatArtifactsPanel.vue', import.meta.url), 'utf8')
+test('session files keep message-scoped channels and discard obsolete downloads and confirmations', async () => {
+  const im = { messageId: 'report', index: 2, channelArtifact: true }
+  const web = { messageId: 'continuation', index: 5 }
+  const props = { sessionId: 'session', items: [im, web] }
+  const calls = []
+  let unmount, confirm
+  const body = source.slice(source.indexOf('let disposed ='), source.indexOf('const confirmDelete ='))
+    + source.slice(source.indexOf('function downloadKey('), source.indexOf('function findItem('))
+    + source.slice(source.indexOf('async function handleDownload('), source.indexOf('</script>'))
+  const actions = vm.runInNewContext(ts.transpile(body, { target: ts.ScriptTarget.ES2022 })
+    + ';({ handleDownload, handleDelete, performDelete })', {
+    props, downloading: {}, deleting: {}, previewItem: { value: null }, t: key => key,
+    onBeforeUnmount(fn) { unmount = fn },
+    downloadChannelArtifact: async item => calls.push(['channel', item.session_id, item.message_id, item.index]),
+    downloadArtifact: async (...args) => calls.push(['web', ...args]),
+    confirmDelete(options) { confirm = options.onConfirm },
+    deleteMessageArtifact: async (...args) => calls.push(['delete', ...args]),
+    MessagePlugin: { error: assert.fail, success() {} }, emit() {},
+    URL: { createObjectURL: () => 'blob:stub' }, setTimeout() {},
+    document: { createElement: () => ({ click() { calls.push(['save']) } }), body: { appendChild() {}, removeChild() {} } },
+  })
+  assert.match(source, /:channel-artifact="previewItem\.channelArtifact"/)
+  await actions.handleDownload(im)
+  await actions.handleDownload(web)
+  actions.handleDelete(im)
+  assert.equal(confirm, undefined)
+  await actions.performDelete(im, 'session')
+  assert.deepEqual(calls, [['channel', 'session', 'report', 2], ['save'], ['web', 'session', 'continuation', 5], ['save']])
+  actions.handleDelete(web)
+  await confirm()
+  assert.deepEqual(calls.pop(), ['delete', 'session', 'continuation', 5])
+  actions.handleDelete(web)
+  props.sessionId = 'other'
+  await confirm()
+  assert.equal(calls.length, 4)
+  const pending = actions.handleDownload(web)
+  unmount()
+  await pending
+  assert.equal(calls.length, 5, 'a late response cannot trigger a download after leaving the panel')
+})
+
 const start = source.indexOf('function applyFocus(')
 const end = source.indexOf('\nwatch(', start)
 assert.ok(start >= 0 && end > start)

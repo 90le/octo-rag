@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -30,10 +31,8 @@ type hostApprovalModeBody struct {
 // field. Match the limit on other small session settings.
 const hostApprovalModeMaxBodyBytes = 4 << 10
 
-// checkHostModeSession answers 404 outside Lite and for sessions the caller
-// cannot read. Reading uses GetSession, which lets a tenant admin see a
-// channel session. Writing uses GetOwnedSession, so that same admin cannot
-// switch the session to auto.
+// Reading a mode preserves the console's read scope. Neither reading nor
+// changing Lite settings is available on an IM history, even to its owner.
 func (h *Handler) checkHostModeSession(c *gin.Context) (string, bool) {
 	return h.lookupHostModeSession(c, false)
 }
@@ -59,9 +58,13 @@ func (h *Handler) lookupHostModeSession(c *gin.Context, write bool) (string, boo
 	}
 	var err error
 	if write {
-		_, err = h.sessionService.GetOwnedSession(ctx, id)
+		_, err = service.OwnedWebSandboxSession(ctx, h.sessionService, id)
 	} else {
-		_, err = h.sessionService.GetSession(ctx, id)
+		var session *types.Session
+		session, err = h.sessionService.GetSession(ctx, id)
+		if err == nil && (types.IsIMSandboxTurn(ctx) || !types.SessionAllowsWebSandbox(session)) {
+			err = errors.ErrSessionNotFound
+		}
 	}
 	if err != nil {
 		if stderrors.Is(err, errors.ErrSessionNotFound) {

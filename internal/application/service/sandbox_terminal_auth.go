@@ -15,7 +15,7 @@ import (
 // ErrTerminalAuthDenied is a definite authorization failure for an open
 // sandbox terminal: the minting access token is gone or revoked, the user
 // is inactive or deleted, membership was removed, or the session is no
-// longer owned.
+// longer an owned Web sandbox session.
 //
 // Every other error is a lookup failure and is returned as-is. The
 // distinction matters: this runs on a timer against every open terminal, so
@@ -91,7 +91,9 @@ func CheckSandboxTerminalAuth(
 	}
 
 	ownedCtx := sandboxTerminalAuthContext(ctx, userID, claims.TenantID)
-	if _, err := sessions.GetOwnedSession(ownedCtx, sessionID); err != nil {
+	// Ownership permits history reads even for channel sessions. Re-evaluate
+	// sandbox eligibility here for old tickets and both live relay timers.
+	if _, err := OwnedWebSandboxSession(ownedCtx, sessions, sessionID); err != nil {
 		if errors.Is(err, apperrors.ErrSessionNotFound) {
 			return nil, ErrTerminalAuthDenied
 		}

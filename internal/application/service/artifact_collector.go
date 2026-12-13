@@ -195,11 +195,20 @@ func NewArtifactCollectorFromSandboxManager(
 // Returns nil when the session has no pin, which Collect treats as "nothing to
 // attach".
 func (c *ArtifactCollector) sessionSource(ctx context.Context, sessionID string) SandboxArtifactSource {
+	if !types.HasIMKnowledgeScope(ctx) && !canUseWebSandbox(ctx, c.pinner, sessionID) {
+		return nil
+	}
 	if c.resolver == nil {
+		if types.IsIMSandboxTurn(ctx) {
+			return nil
+		}
 		return c.source
 	}
 	sessionTenantID, _ := types.TenantIDFromContext(ctx)
-	pin, err := sandboxConfigForExistingSandbox(ctx, c.pinner, sessionID)
+	if c.pinner == nil || sessionID == "" {
+		return c.hostSessionSource(ctx, sessionID)
+	}
+	pin, err := c.pinner.Read(ctx, sessionID)
 	if err != nil {
 		logger.Warnf(ctx, "[ArtifactCollector] read sandbox pin failed: %v", err)
 		return nil

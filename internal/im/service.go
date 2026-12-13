@@ -2602,6 +2602,9 @@ func isSessionNotFound(err error) bool {
 // resolveSession dispatches to the appropriate session resolution strategy
 // based on the channel's session mode.
 func (s *Service) resolveSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID string, imChannelID string, sessionMode string) (*ChannelSession, error) {
+	if msg != nil && msg.Platform == platformOcto {
+		ctx = types.WithOctoSessionCreation(ctx)
+	}
 	switch SessionMode(sessionMode) {
 	case SessionModeThread:
 		return s.resolveThreadSession(ctx, msg, tenantID, agentID, imChannelID)

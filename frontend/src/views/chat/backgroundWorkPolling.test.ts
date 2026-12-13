@@ -15,7 +15,7 @@ test('chat page retries its first failed background query and stops after a conf
   const backgroundItems = { value: [] as any[] }
   const running = [{ work_id: 'sj_0123', kind: 'shell', title: 'build', state: 'running' }]
   const poller = runInNewContext(`${source.slice(start, end)}\nbackgroundPoller`, {
-    session_id: { value: 's' }, backgroundItems,
+    session_id: { value: 's' }, webSandboxAllowed: { value: true }, backgroundItems,
     createBackgroundWorkPoller: (options: Parameters<typeof createBackgroundWorkPoller>[0]) =>
       createBackgroundWorkPoller({ ...options, intervalMs: 10 }),
     listBackgroundWork: async () => {
@@ -45,7 +45,7 @@ test('channel and unresolved sessions clear work, stop polling and cannot cancel
   const start = source.indexOf('function startBackgroundWork()')
   const end = source.indexOf("}, { flush: 'post' });", start)
   assert.ok(start >= 0 && end > start)
-  for (const mode of ['loading', 'channel', 'error']) {
+  for (const mode of ['loading', 'channel', 'error', 'web']) {
     let starts = 0
     let stops = 0
     let cancels = 0
@@ -58,7 +58,8 @@ test('channel and unresolved sessions clear work, stop polling and cannot cancel
       startBackgroundWork()
       Promise.all([refreshBackgroundWork(), onCancelWork('old')])
     `, { target: ts.ScriptTarget.ESNext }), {
-      watch: (_sources: unknown, fn: (next: string[]) => void) => fn(['s2', mode]),
+      watch: (_sources: unknown, fn: (next: [string, boolean]) => void) => fn(['s2', false]),
+      webSandboxAllowed: { value: false },
       session_id: { value: 's2' }, chatMode: { value: mode },
       backgroundItems, viewingWorkId, workOutputVisible,
       cancelBackgroundWork() { cancels++ },

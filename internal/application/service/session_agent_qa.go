@@ -42,6 +42,28 @@ func modelMaxOutputTokens(m *types.Model) int {
 	return resolved.Capabilities().MaxOutputTokens
 }
 
+// agentSandboxBlockedKey carries a denial only. A Web turn on an IM transcript
+// must not become an IM turn or inherit its grants. Durable attachments and
+// authorized knowledge resources remain available through their own readers.
+type agentSandboxBlockedKey struct{}
+
+func agentSandboxBlocked(ctx context.Context) bool {
+	blocked, _ := ctx.Value(agentSandboxBlockedKey{}).(bool)
+	return blocked
+}
+
+func withAgentSandboxOrigin(
+	ctx context.Context, pinner *SessionSandboxPinner, sessionID string, session *types.Session,
+) context.Context {
+	if agentSandboxBlocked(ctx) || types.HasIMKnowledgeScope(ctx) {
+		return ctx
+	}
+	if (session != nil && !types.SessionAllowsWebSandbox(session)) || !canUseWebSandbox(ctx, pinner, sessionID) {
+		return context.WithValue(ctx, agentSandboxBlockedKey{}, true)
+	}
+	return ctx
+}
+
 // AgentQA performs agent-based question answering with conversation history and streaming support
 // customAgent is optional - if provided, uses custom agent configuration instead of tenant defaults
 // summaryModelID is optional - if provided, overrides the model from customAgent config
@@ -70,6 +92,7 @@ func (s *sessionService) AgentQA(
 		logger.Warnf(ctx, "Custom agent not provided for session: %s", sessionID)
 		return errors.New("custom agent configuration is required for agent QA")
 	}
+	ctx = withAgentSandboxOrigin(ctx, s.sandboxPinner, sessionID, req.Session)
 
 	if answer, ok := productIdentityReply(ctx, req); ok {
 		if !req.TurnLeaseHeld {
@@ -325,54 +348,57 @@ func (s *sessionService) AgentQA(
 	// source of truth. Gated on the sandbox manager advertising a session
 	// filesystem capability so provider-neutral remote wiring stays here.
 	var stagedAttachments []stagedSessionAttachment
-	stager, ok := s.agentService.(sessionAttachmentStager)
-	if !ok {
-		return errors.New("agent service does not support session attachment staging")
-	}
-	// Probe the backend this session's sandbox actually runs on. Gating on the
-	// process-wide manager instead could inspect a different backend than the
-	// named workspace config selected by this agent.
-	inputStore, storeErr := stager.sessionSandboxInputStore(ctx, sessionID, agentConfig.SandboxConfigID)
-	if storeErr != nil {
-		return fmt.Errorf("resolve sandbox file store for session %s: %w", sessionID, storeErr)
-	}
-	mgr, _, layoutErr := resolveSandboxForExecution(
-		ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-		req.Session.TenantID, sessionID, agentConfig.SandboxConfigID, s.sandboxPolicy,
-		withLiteHostSandbox(s.hostSandbox), withLiteDesktop(s.hostDesktop),
-	)
-	layout := sessionWorkspaceLayout(
-		ctx, sessionID, mgr, layoutErr, s.hostSandbox, agentConfig.SandboxConfigID,
-	)
-	if inputStore != nil && strings.TrimSpace(layout.InputDir) != "" {
-		sessionAttachments, loadErr := s.messageRepo.GetSessionAttachments(ctx, sessionID)
-		if loadErr != nil {
-			return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
+	var layout sandbox.WorkspaceLayout
+	if !agentSandboxBlocked(ctx) {
+		stager, ok := s.agentService.(sessionAttachmentStager)
+		if !ok {
+			return errors.New("agent service does not support session attachment staging")
 		}
-		stagedAttachments, err = stager.stageSessionAttachments(
-			ctx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,
+		// Probe the backend this session's sandbox actually runs on. Gating on the
+		// process-wide manager instead could inspect a different backend than the
+		// named workspace config selected by this agent.
+		inputStore, storeErr := stager.sessionSandboxInputStore(ctx, sessionID, agentConfig.SandboxConfigID)
+		if storeErr != nil {
+			return fmt.Errorf("resolve sandbox file store for session %s: %w", sessionID, storeErr)
+		}
+		mgr, _, layoutErr := resolveSandboxForExecution(
+			ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
+			req.Session.TenantID, sessionID, agentConfig.SandboxConfigID, s.sandboxPolicy,
+			withLiteHostSandbox(s.hostSandbox), withLiteDesktop(s.hostDesktop),
 		)
-		if err != nil {
-			return fmt.Errorf("restore session attachments into sandbox: %w", err)
-		}
-		for _, staged := range stagedAttachments {
-			if staged.AttachmentPath == "" {
-				continue
+		layout = sessionWorkspaceLayout(
+			ctx, sessionID, mgr, layoutErr, s.hostSandbox, agentConfig.SandboxConfigID,
+		)
+		if inputStore != nil && strings.TrimSpace(layout.InputDir) != "" {
+			sessionAttachments, loadErr := s.messageRepo.GetSessionAttachments(ctx, sessionID)
+			if loadErr != nil {
+				return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
 			}
-			if agentConfig.AttachmentSandboxCopies == nil {
-				agentConfig.AttachmentSandboxCopies = make(map[string]string, len(stagedAttachments))
+			stagedAttachments, err = stager.stageSessionAttachments(
+				ctx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,
+			)
+			if err != nil {
+				return fmt.Errorf("restore session attachments into sandbox: %w", err)
 			}
-			agentConfig.AttachmentSandboxCopies[staged.Path] = staged.AttachmentPath
+			for _, staged := range stagedAttachments {
+				if staged.AttachmentPath == "" {
+					continue
+				}
+				if agentConfig.AttachmentSandboxCopies == nil {
+					agentConfig.AttachmentSandboxCopies = make(map[string]string, len(stagedAttachments))
+				}
+				agentConfig.AttachmentSandboxCopies[staged.Path] = staged.AttachmentPath
+			}
 		}
-	}
 
-	pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sessionID)
-	if err != nil {
-		return fmt.Errorf("read sandbox scope for child tasks: %w", err)
+		pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sessionID)
+		if err != nil {
+			return fmt.Errorf("read sandbox scope for child tasks: %w", err)
+		}
+		ctx = context.WithValue(ctx, childSourceKey{}, childSource{
+			Agent: req.CustomAgent, ModelID: effectiveModelID, SandboxConfigID: pin.ConfigID,
+		})
 	}
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{
-		Agent: req.CustomAgent, ModelID: effectiveModelID, SandboxConfigID: pin.ConfigID,
-	})
 
 	// Create agent engine with EventBus
 	logger.Info(ctx, "Creating agent engine")
@@ -588,8 +614,14 @@ func (s *sessionService) buildAgentConfig(
 		agentConfig.LLMCallTimeout = s.cfg.Agent.LLMCallTimeout
 	}
 
-	// Configure skills based on CustomAgentConfig
-	s.configureSkillsFromAgent(ctx, agentConfig, customAgent)
+	// Check provenance before looking up installed skills. Skills, pinned
+	// names and a local browser may otherwise appear even without a sandbox.
+	blocked := agentSandboxBlocked(ctx) || (!types.HasIMKnowledgeScope(ctx) && !types.SessionAllowsWebSandbox(req.Session))
+	if blocked {
+		agentConfig.LocalBrowserEnabled = false
+	} else {
+		s.configureSkillsFromAgent(ctx, agentConfig, customAgent)
+	}
 
 	// Then add the skills installed into the sandbox config this run boots.
 	//
@@ -602,7 +634,7 @@ func (s *sessionService) buildAgentConfig(
 		tenantSkills  []*types.TenantSkillEntity
 	)
 	// IM knowledge scope must not enumerate host skills or a previously pinned image.
-	if !types.HasIMKnowledgeScope(ctx) {
+	if !blocked && !types.HasIMKnowledgeScope(ctx) {
 		if s.hostDesktop {
 			skillConfigID, tenantSkills = hostSkillsForRun(ctx, s.tenantSkillRepo, s.hostSkillTree, sandboxTenantID)
 		} else {

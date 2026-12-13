@@ -28,6 +28,7 @@ import (
 // survive in the work record; workers reauthorize the user and membership.
 type AgentCollaboration struct {
 	artifactFiles func(context.Context, *collaboration.Binding, string) tools.ArtifactFileSource
+	sandboxPinner *SessionSandboxPinner
 	Runtime       *collaboration.Runtime
 	db            *gorm.DB
 	agents        interfaces.CustomAgentService
@@ -412,6 +413,21 @@ func (s *AgentCollaboration) workerContext(ctx context.Context, scope collaborat
 	return ctx, nil
 }
 
+func (s *AgentCollaboration) ownedWebSession(ctx context.Context, scope collaboration.Scope, id string) (*types.Session, error) {
+	session, err := s.sessions.GetSession(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// GetSession permits some read-only admin views. Never use one to run a
+	// delegated task or to append to an unrelated channel's transcript.
+	if session == nil || session.ID != id || session.TenantID != scope.TenantID ||
+		session.UserID != scope.UserID || session.IMPlatform != "" ||
+		!types.SessionAllowsWebSandbox(session) || !canUseWebSandbox(ctx, s.sandboxPinner, id) {
+		return nil, collaboration.ErrScope
+	}
+	return session, nil
+}
+
 func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 	result := collaboration.Result{}
 	ctx, err := s.workerContext(ctx, w.Scope)
@@ -421,7 +437,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	if s.sessions == nil {
 		return result, errors.New("session executor unavailable")
 	}
-	if _, err = s.sessions.GetSession(ctx, w.Scope.SessionID); err != nil {
+	if _, err = s.ownedWebSession(ctx, w.Scope, w.Scope.SessionID); err != nil {
 		return result, fmt.Errorf("parent conversation unavailable: %w", err)
 	}
 	var saved delegatedConfig
@@ -476,7 +492,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	}).Create(session).Error; err != nil {
 		return result, err
 	}
-	session, err = s.sessions.GetSession(ctx, session.ID)
+	session, err = s.ownedWebSession(ctx, w.Scope, session.ID)
 	if err != nil {
 		return result, err
 	}

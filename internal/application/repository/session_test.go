@@ -281,6 +281,14 @@ func TestSessionRepositoryGetIMPlatform(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "feishu", platform)
 
+	require.NoError(t, db.Create(&testIMChannelSession{
+		ID: "ics-2", SessionID: imSession.ID, Platform: "octo",
+	}).Error)
+	require.NoError(t, db.Exec("UPDATE im_channel_sessions SET deleted_at=CURRENT_TIMESTAMP WHERE id = ?", "ics-2").Error)
+	platform, err = repo.GetIMPlatform(ctx, 1, imSession.ID)
+	require.NoError(t, err)
+	require.Equal(t, "octo", platform)
+
 	platform, err = repo.GetIMPlatform(ctx, 1, webSession.ID)
 	require.NoError(t, err)
 	require.Equal(t, "", platform)

@@ -75,6 +75,7 @@ func borrowedSessionDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	_ = db.Migrator().DropTable(&types.Session{})
 	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	createSandboxOriginTable(t, db)
 	require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{
 		"id": "s-1", "tenant_id": borrowerTenant,
 	}).Error)
