@@ -48,7 +48,7 @@
 
 ## 5. AI 高频踩坑禁令
 
-1. **不要跑裸 `make lint`**：会扫全仓历史积压；Go lint 一律 `golangci-lint run --new-from-merge-base=<base> ./...`，并注意 CI 默认截断（同类 3 条 / 单 linter 50 条）。
+1. **不要跑裸 `make lint`**：会扫全仓历史积压；Go lint 一律 `golangci-lint run --new-from-merge-base=<base> ./...`，并注意 CI 默认截断（同类 3 条 / 单 linter 50 条）。本机已有 `gofumpt` 时，`ai_verify.py` 会检查新增和修改行。缺少工具时由 CI 复核。
 2. **不要用 `./scripts/start_all.sh` 或根目录 `docker compose up` 启动 Octo**：它们拉取的是上游 `wechatopenai/weknora-*` 镜像。
 3. **不要直接跑裸 `./scripts/dev.sh`**：只打印帮助；本地依赖先 `cp .env.example .env && ./scripts/dev.sh start`。
 4. **不要在无 CGO / 低内存 Windows 机强装 Git 钩子**：`golangci-lint` 和 `pre-push` 需要 CGO/大内存；以 `python scripts/ai_verify.py` + CI 为准。App 的数据库集成、竞态检测、跨平台编译与 Lite 进程测试交由 CI 运行。

@@ -37,9 +37,10 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ## 3. 本地检查（提交前）
 
-- Go：`gofmt -l .` 无输出；gofumpt 干净；有条件时 `go build ./...` 与 `go test ./...`。
+- 提交前运行 `python3 scripts/ai_verify.py`。它对改动的 Go 文件运行 `gofmt -l`。本机有独立的 `gofumpt` 时，它按每个文件最近的 `go.mod` 选取 Go 版本，只报告相对合并基线新增或修改的行，新建和未跟踪的 Go 文件检查全文。缺少工具时，报告会注明交给 CI 的 Go Lint。自检不会自动安装工具或改写源文件。
+- 按报告中的文件和行号运行 `gofumpt -d -- 路径` 预览格式差异，保留范围外的历史代码。有条件时再运行 `go build ./...` 与 `go test ./...`。
 - 前端：`npm run type-check`、`npm test`、`npm run build`。
-- 行宽：Go 源码 120 列（tab=4）。确实拆不开的行（JSON schema tag、原始 prompt 字面量、多行 SQL fixture）可用 `//nolint:lll // 原因`，仓库已有此惯例。
+- 行宽建议控制在 120 列以内（tab=4）。确实拆不开的行（JSON schema tag、原始 prompt 字面量、多行 SQL fixture）可用 `//nolint:lll // 原因`，仓库已有此惯例。
 - 多副本运行时改动要覆盖 Redis 通知重连、重复任务与关闭顺序，并确认 Lite 的并发上限与延迟任务取消行为。PostgreSQL 连接模式见[部署契约](../ops/deploy.md)。
 - Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对暂存 Go 文件执行 `gofmt -w` 并重新暂存、做空白/文档/身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
 - 上游更新先固定两端提交号，按[差距复核](upstream.md#7-进度在哪里查)将引用证据和实际功能验收分开。涉及多个模块时运行 `scripts/upstream_gap.py --strict-paths --json` 检查未覆盖路径。
@@ -64,7 +65,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
   - App 使用一次性 PostgreSQL、Redis 和 SQLite FTS5 验证集成路径。调度与同步测试库使用 `weknora_test_` 前缀。桌面构建与沙箱跨平台编译、并发包竞态检测和 Lite 本地进程冒烟测试均由 CI 运行。
   - CLI 与客户端的改动都会触发 CLI 工作流。预提交钩子检查各 Go 模块的格式，推送前钩子会校验客户端和 CLI，保留仓库身份与文档守卫。
   - **Test, type-check, and build**、**Docker multi-stage image**：前端 npm ci / test / type-check / build 与前端多阶段 Docker 镜像（两个独立作业）
-  - **detect lint modules**、**golangci-lint (.)**、**golangci-lint (client)**：对主模块和 `client/` 模块做 lint；`.golangci.yml` 未设 `linters.default: none`，因此会同时运行 golangci-lint v2 默认标准 linter（`errcheck`、`ineffassign`、`staticcheck`、`unused`）以及 `lll`（120 列）、`govet`、`revive`，formatter 为 `gofmt` + `gofumpt`
+  - **detect lint modules**、**golangci-lint (.)**、**golangci-lint (cli)**、**golangci-lint (client)** 按改动范围检查主模块、`cli/` 和 `client/` 模块。`.golangci.yml` 未设 `linters.default: none`，因此会同时运行 golangci-lint v2 默认标准 linter（`errcheck`、`ineffassign`、`staticcheck`、`unused`）以及 `lll`（CI 上限 400 列）、`govet`、`revive`，formatter 为 `gofmt` + `gofumpt`
   - **Octo draft visibility guard**、**Octo IM adapter**、**Octo scope isolation**：Octo 专用守卫作业（draft visibility、IM adapter、scope isolation，按对应路径触发）
   - **Docs check**：每个 PR 都运行 `scripts/test_check_docs.py`、`scripts/test_ai_tools.py`、`scripts/check_docs.py`（检查更新日志结构、断链、现行文档禁止引用历史文档、版本号一致性、敏感信息与拓扑标识、文档数值/环境变量/界面名称/CI 检查名及文件布局）、`scripts/test_octo_build_recipe.py`、shell 语法检查与文档站链接检查
   - **Octo identity guard**：每个 PR 都运行 `python3 scripts/check_octo_identity.py`，检查产品名、标志、界面文案和 fork 专属的配置没有被改回上游的样子
