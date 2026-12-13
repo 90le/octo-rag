@@ -59,6 +59,29 @@ func TestReadErrorPreviewBounds(t *testing.T) {
 	}
 }
 
+func TestReadErrorPreviewPreservesWholeUTF8(t *testing.T) {
+	prefix := strings.Repeat("a", maxErrorPreviewBytes-2)
+	for _, tc := range []struct{ name, input, want string }{
+		{"complete", "请求失败", "请求失败"},
+		{"split", prefix + "错", prefix},
+		{"invalid", "错误\xff信息", "错误信息"},
+		{"spaces", "  原文  ", "  原文  "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := strings.NewReader(tc.input)
+			if got := string(readErrorPreview(r)); got != tc.want {
+				t.Fatalf("unexpected error body, length %d, want %d", len(got), len(tc.want))
+			}
+			if read := len(tc.input) - r.Len(); read > maxErrorPreviewBytes {
+				t.Fatalf("read past preview budget: %d", read)
+			}
+			if got := errorPreviewString([]byte(tc.input)); got != strings.TrimSpace(tc.want) {
+				t.Fatalf("unexpected text preview of length %d", len(got))
+			}
+		})
+	}
+}
+
 func TestReadCappedRejectsRatherThanTruncating(t *testing.T) {
 	// A truncated body must not be handed back as if it were complete: the
 	// caller would parse it and silently accept a partial result set.

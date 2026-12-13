@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,62 @@ func TestTruncateShellStreamIncludesMarkerWithinLimit(t *testing.T) {
 	require.True(t, truncated)
 	assert.LessOrEqual(t, len(output), 100)
 	assert.Contains(t, output, "truncated")
+}
+
+// CJK output is common in Octo sandboxes, and shell_exec is exempt from
+// the registry's rune-safe re-truncation (OutputLimitChars). The byte cuts in
+// truncateShellStream must drop a split multi-byte character whole instead of
+// shipping invalid UTF-8, which JSON would mangle into U+FFFD in the model
+// context and the persisted transcript.
+func TestTruncateShellStreamKeepsMultiByteCharactersWhole(t *testing.T) {
+	s := "头" + strings.Repeat("中", 10000) + "尾"
+	for limit := 300; limit < 900; limit++ {
+		output, truncated := truncateShellStream(s, limit)
+
+		require.True(t, truncated, "limit %d", limit)
+		require.True(t, utf8.ValidString(output), "limit %d produced invalid UTF-8", limit)
+		assert.LessOrEqual(t, len(output), limit, "limit %d", limit)
+
+		start := strings.Index(output, "\n...[truncated ")
+		require.NotEqual(t, -1, start, "limit %d lost the truncation marker", limit)
+		end := strings.LastIndex(output, "]...\n") + len("]...\n")
+		head, tail := output[:start], output[end:]
+		omitted := len(s) - len(head) - len(tail)
+		assert.Equal(t, fmt.Sprintf("\n...[truncated %d bytes]...\n", omitted), output[start:end])
+		assert.True(t, strings.HasPrefix(s, head), "limit %d head is not a whole-character prefix", limit)
+		assert.True(t, strings.HasSuffix(s, tail), "limit %d tail is not a whole-character suffix", limit)
+	}
+}
+
+func TestTruncateShellStreamTinyLimitKeepsMultiByteCharactersWhole(t *testing.T) {
+	// The marker alone exceeds the budget: the whole output is a byte-cut tail.
+	s := strings.Repeat("中", 100)
+	output, truncated := truncateShellStream(s, 10)
+
+	require.True(t, truncated)
+	require.True(t, utf8.ValidString(output))
+	assert.LessOrEqual(t, len(output), 10)
+	assert.True(t, strings.HasSuffix(s, output), "tail cut must keep whole runes: %q", output)
+}
+
+func TestTruncateShellStreamRecountsMarkerWhenDigitCountChanges(t *testing.T) {
+	// A 99-byte excess turns into a three-digit count when the marker itself
+	// is included. The final marker and content must still fit exactly.
+	s := strings.Repeat("x", 199)
+	output, truncated := truncateShellStream(s, 100)
+	require.True(t, truncated)
+	require.Len(t, output, 100)
+	omitted := len(s) - strings.Count(output, "x")
+	require.Contains(t, output, fmt.Sprintf("truncated %d bytes", omitted))
+}
+
+// A tail beginning one byte into a four-byte rune has three continuation
+// bytes. Only the partial rune should disappear, never the trailing log line.
+func TestTruncateShellStreamKeepsTailAfterFourByteRune(t *testing.T) {
+	text := "prefix😀end"
+	output, truncated := truncateShellStream(text, 6)
+	require.True(t, truncated)
+	require.Equal(t, "end", output)
 }
 
 type recordedCapture struct {
