@@ -18,7 +18,7 @@
 
 ## Octo RAG 重构
 
-先读[目标与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。执行 `python scripts/octo_roadmap.py next` 查看可接手任务。规划中的能力和命令不代表当前版本已经提供。
+先读[目标与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。[产品知识协作设计](roadmap/octo-rag/knowledge-relay.md)说明转询与群聊回复策略。执行 `python scripts/octo_roadmap.py next` 查看可接手任务。规划中的能力和命令不代表当前版本已经提供。
 
 ## 产品
 
