@@ -29,6 +29,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - run: python3 scripts/test_octo_modules.py
+      - run: python3 scripts/octo_modules.py --base HEAD^1
       - run: python3 scripts/test_octo_brand.py
       # For a PR, the first parent of the merge preview is the target branch.
       - run: python3 scripts/octo_brand.py --base HEAD^1
