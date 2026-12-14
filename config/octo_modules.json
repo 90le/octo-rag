@@ -1,0 +1,325 @@
+{
+  "version": 1,
+  "modules": {
+    "foundation": {
+      "status": "core",
+      "owner": "基础设施",
+      "paths": ["internal/types/", "internal/common/", "internal/errors/", "internal/event/", "internal/logger/", "internal/ipclass/", "internal/ratelimit/", "internal/textconv/", "internal/utils/", "internal/brand/", "internal/envfile/", "internal/config/", "internal/tracing/", "internal/stream/", "internal/storageallowlist/", "internal/storageurl/", "internal/assets/", "internal/runtime/"],
+      "depends_on": [],
+      "alternative": "保留公共类型和协议",
+      "test": "go test ./internal/types/...",
+      "review": "新增业务层依赖"
+    },
+    "storage": {
+      "status": "core",
+      "owner": "持久化",
+      "paths": ["internal/database/", "internal/infrastructure/", "internal/application/repository/", "internal/application/access/", "internal/application/attachment/", "internal/application/internal/", "migrations/"],
+      "depends_on": ["foundation"],
+      "alternative": "保留数据及历史迁移",
+      "test": "go test -tags sqlite_fts5 ./internal/database ./internal/application/repository",
+      "review": "存储契约或迁移变化"
+    },
+    "knowledge": {
+      "status": "core",
+      "owner": "知识服务",
+      "paths": ["internal/application/service/", "internal/answerevidence/", "internal/productdocs/", "internal/sourceloc/", "internal/searchutil/", "internal/reranking/", "internal/datasource/"],
+      "depends_on": ["storage", "foundation"],
+      "alternative": "保留权限、同步、检索与审核",
+      "test": "go test -tags sqlite_fts5 ./internal/application/service",
+      "review": "索引、权限或引用变化"
+    },
+    "retrievers": {
+      "status": "optional",
+      "owner": "检索适配",
+      "paths": ["internal/application/repository/retriever/", "cmd/milvus-migrate/"],
+      "depends_on": ["storage"],
+      "alternative": "切换前需重建索引",
+      "test": "go test -tags sqlite_fts5 ./internal/application/repository/retriever/...",
+      "review": "存量向量库或后端变化"
+    },
+    "connectors": {
+      "status": "optional",
+      "owner": "数据源适配",
+      "paths": ["internal/datasource/connector/"],
+      "depends_on": ["storage"],
+      "alternative": "保留同步游标及原件",
+      "test": "go test ./internal/datasource/connector/...",
+      "review": "来源或同步策略调整"
+    },
+    "models": {
+      "status": "optional",
+      "owner": "模型接入",
+      "paths": ["internal/models/", "internal/modelcontext/"],
+      "depends_on": ["foundation"],
+      "alternative": "使用已授权模型适配器",
+      "test": "go test ./internal/models/...",
+      "review": "模型能力或凭据范围变化"
+    },
+    "agent": {
+      "status": "core",
+      "owner": "智能体",
+      "paths": ["internal/agent/", "internal/skills/", "internal/browserskill/", "internal/mcp/", "skills/"],
+      "depends_on": ["foundation"],
+      "alternative": "保留工具确认及能力授权",
+      "test": "go test ./internal/agent/...",
+      "review": "新工具或委派边界变化"
+    },
+    "collaboration": {
+      "status": "core",
+      "owner": "协作",
+      "paths": ["internal/agent/collaboration/"],
+      "depends_on": ["foundation"],
+      "alternative": "回退单智能体",
+      "test": "go test ./internal/agent/collaboration",
+      "review": "委派策略或恢复机制调整"
+    },
+    "automation": {
+      "status": "core",
+      "owner": "自动化",
+      "paths": ["internal/automation/", "internal/background/"],
+      "depends_on": ["foundation"],
+      "alternative": "保留定时任务与回执",
+      "test": "go test ./internal/automation/...",
+      "review": "队列或重试机制调整"
+    },
+    "sandbox": {
+      "status": "core",
+      "owner": "沙箱",
+      "paths": ["internal/sandbox/", "internal/mountbroker/", "internal/filetransport/", "cmd/octo-mount-broker/", "deploy/octo-mount-broker/"],
+      "depends_on": ["foundation"],
+      "alternative": "保留服务端沙箱和网页终端",
+      "test": "go test ./internal/sandbox/...",
+      "review": "文件隔离或执行环境变化"
+    },
+    "local-sandbox": {
+      "status": "review",
+      "owner": "本地执行",
+      "paths": ["internal/localsandbox/", "internal/container/background_shell_desktop.go", "internal/container/background_shell_desktop_test.go"],
+      "depends_on": ["sandbox"],
+      "alternative": "先拆分共享接口再评估退出",
+      "test": "go test ./internal/localsandbox/...",
+      "review": "桌面解耦或宿主权限变化"
+    },
+    "channels": {
+      "status": "core",
+      "owner": "渠道运行时",
+      "paths": ["internal/im/*.go"],
+      "depends_on": ["foundation"],
+      "alternative": "保留统一会话、权限与投递",
+      "test": "go test ./internal/im",
+      "review": "路由或幂等语义变化"
+    },
+    "octo-im": {
+      "status": "core",
+      "owner": "Octo 渠道",
+      "paths": ["internal/im/octo/", "internal/im/octo_*.go"],
+      "depends_on": ["channels"],
+      "alternative": "保留原会话投递及收件记录",
+      "test": "go test ./internal/im/octo ./internal/im",
+      "review": "群、子区、私聊或卡片协议变化"
+    },
+    "external-channels": {
+      "status": "optional",
+      "owner": "第三方渠道",
+      "paths": ["internal/im/dingtalk/", "internal/im/feishu/", "internal/im/mattermost/", "internal/im/qqbot/", "internal/im/slack/", "internal/im/telegram/", "internal/im/wechat/", "internal/im/wecom/", "internal/im/yunzhijia/"],
+      "depends_on": ["channels"],
+      "alternative": "核对存量渠道后按需禁用",
+      "test": "go test ./internal/im/...",
+      "review": "存量绑定或渠道协议变化"
+    },
+    "knowledge-ops": {
+      "status": "core",
+      "owner": "知识运营",
+      "paths": ["internal/octobusiness/", "internal/octointegration/"],
+      "depends_on": ["storage"],
+      "alternative": "保留原始证据与人工跟进",
+      "test": "go test -tags sqlite_fts5 ./internal/octobusiness ./internal/octointegration",
+      "review": "权限与知识治理调整"
+    },
+    "api": {
+      "status": "core",
+      "owner": "服务入口",
+      "paths": ["cmd/server/", "cmd/download/", "internal/router/", "internal/middleware/", "internal/container/", "internal/handler/", "internal/mcpserver/", "internal/embedpolicy/"],
+      "depends_on": ["knowledge", "channels", "agent"],
+      "alternative": "保留 REST 和 MCP 接入契约",
+      "test": "go test -tags sqlite_fts5 ./internal/router ./internal/handler",
+      "review": "路由、鉴权和依赖装配变化"
+    },
+    "web": {
+      "status": "core",
+      "owner": "Web 管理",
+      "paths": ["frontend/"],
+      "depends_on": ["api"],
+      "alternative": "保留管理工作台和远程终端",
+      "test": "npm --prefix frontend run build",
+      "review": "路由或授权变化"
+    },
+    "embedded-chat": {
+      "status": "optional",
+      "owner": "嵌入渠道",
+      "paths": ["frontend/embed.html", "frontend/src/embed-*.ts"],
+      "depends_on": ["api"],
+      "alternative": "按宿主绑定选择是否开启",
+      "test": "npm --prefix frontend run build",
+      "review": "宿主身份或授权变化"
+    },
+    "cli": {
+      "status": "core",
+      "owner": "命令行",
+      "paths": ["cli/"],
+      "depends_on": ["api"],
+      "alternative": "只读 MCP 或受控 API",
+      "test": "cd cli && go test ./...",
+      "review": "安装名称、凭据或写操作变化"
+    },
+    "sdk": {
+      "status": "optional",
+      "owner": "外部集成",
+      "paths": ["client/", "mcp-server/"],
+      "depends_on": ["api"],
+      "alternative": "CLI、MCP 与 REST 按授权能力对照",
+      "test": "python -m unittest discover -s mcp-server",
+      "review": "接入方或调用协议变化"
+    },
+    "parser": {
+      "status": "core",
+      "owner": "文档解析",
+      "paths": ["docreader/"],
+      "depends_on": ["foundation"],
+      "alternative": "保留隔离解析和原始附件",
+      "test": "cd docreader && uv run pytest",
+      "review": "转换环境或解析边界变化"
+    },
+    "help": {
+      "status": "core",
+      "owner": "产品帮助",
+      "paths": ["website-docs/embed.go", "website-docs/01-getting-started/", "website-docs/02-architecture/", "website-docs/03-features/", "website-docs/04-api/", "website-docs/05-clients/", "website-docs/06-development/", "website-docs/07-releases/", "docs/guides/"],
+      "depends_on": ["knowledge"],
+      "alternative": "迁移有效指南后验证助手引用",
+      "test": "go test ./internal/productdocs",
+      "review": "嵌入路径或指南变化"
+    },
+    "desktop": {
+      "status": "retired",
+      "owner": "客户端",
+      "paths": ["cmd/desktop/", "frontend/src/wailsjs/", "frontend/src/utils/desktopProjectDir.ts", "frontend/src/utils/desktopProjectDir.test.ts", ".github/workflows/desktop.yml", ".github/workflows/release-desktop.yml"],
+      "depends_on": ["web", "api"],
+      "alternative": "迁移到 Web，保留历史与服务端沙箱",
+      "test": "go test -tags sqlite_fts5 ./internal/handler/session",
+      "review": "重新批准原生客户端"
+    },
+    "miniprogram": {
+      "status": "retired",
+      "owner": "客户端",
+      "paths": ["miniprogram/", "tests/miniprogram/", ".github/workflows/miniprogram.yml"],
+      "depends_on": ["api"],
+      "alternative": "Web 与 Octo IM",
+      "test": "go test ./internal/router",
+      "review": "重新批准小程序"
+    },
+    "dsh-plugin": {
+      "status": "retired",
+      "owner": "外部集成",
+      "paths": ["packages/dsh-weknora/", "packages/dsh-octo/", ".github/workflows/dsh-plugin.yml"],
+      "depends_on": ["api"],
+      "alternative": "CLI、MCP 与 REST",
+      "test": "cd cli && go test ./...",
+      "review": "有明确原生插件接入需求"
+    },
+    "marketing-website": {
+      "status": "retired",
+      "owner": "产品文档",
+      "paths": ["website-docs/homepage/", ".github/workflows/homepage.yml"],
+      "depends_on": [],
+      "alternative": "仓库首页",
+      "test": "python scripts/check_docs.py",
+      "review": "恢复独立官网运营"
+    },
+    "standalone-docs-site": {
+      "status": "retired",
+      "owner": "产品文档",
+      "paths": ["website-docs/.vitepress/", "website-docs/deploy/", "website-docs/scripts/", "website-docs/package.json", "website-docs/package-lock.json", "website-docs/Dockerfile", "website-docs/docker-entrypoint.sh", "website-docs/.dockerignore", "website-docs/.nvmrc", "website-docs/index.md", ".github/workflows/website-docs.yml"],
+      "depends_on": ["help"],
+      "alternative": "仓库文档与内置帮助",
+      "test": "go test ./internal/productdocs",
+      "review": "重新批准静态文档站"
+    },
+    "ops": {
+      "status": "core",
+      "owner": "构建与部署",
+      "paths": ["deploy/octo/", "docker/", "patches/", "docker-compose.yml", "docker-compose.dev.yml", ".dockerignore", ".env.example", ".air.toml", "go.mod", "go.sum", "Makefile", "config/", "third_party/"],
+      "depends_on": ["api", "web", "parser"],
+      "alternative": "保留正式服务构建链",
+      "test": "python scripts/test_octo_build_recipe.py",
+      "review": "镜像、入口或部署方式变化"
+    },
+    "engineering": {
+      "status": "core",
+      "owner": "工程维护",
+      "paths": ["scripts/", ".agents/", ".github/", "docs/", "tests/", "testdata/", ".gitattributes", ".gitignore", ".golangci.yml", "AGENTS.md", "CHANGELOG.md", "LICENSE", "README.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "VERSION", "licenses/", "packages/.gitkeep"],
+      "depends_on": [],
+      "alternative": "保留测试、来源与运维记录",
+      "test": "python scripts/ai_verify.py",
+      "review": "检查入口或贡献规则变化"
+    },
+    "distribution": {
+      "status": "review",
+      "owner": "可选分发",
+      "paths": ["Formula/", "helm/", "deploy/weknora-lite.service", ".env.lite.example", ".github/workflows/release-lite.yml", "scripts/test-homebrew.sh", "scripts/update-homebrew-formula.sh"],
+      "depends_on": ["ops"],
+      "alternative": "核对客户端和部署使用方",
+      "test": "python scripts/ai_context.py --impact",
+      "review": "分发或用户支持范围调整"
+    },
+    "examples": {
+      "status": "review",
+      "owner": "示例与资源",
+      "paths": ["dataset/", "examples/", "misc/", "rerank_server_demo.py", "test_agent_config.sh", "website-docs/public/", "website-docs/shared/", "website-docs/sample-data/", "website-docs/.gitignore", "website-docs/README.md", "website-docs/MIGRATION.md", "website-docs/VERSION"],
+      "depends_on": [],
+      "alternative": "先核对演示、内嵌帮助及测试依赖",
+      "test": "python scripts/check_docs.py",
+      "review": "资料引用变化"
+    }
+  },
+  "boundaries": [
+    {
+      "from": ["internal/types/"],
+      "forbid": ["internal/application", "internal/agent", "internal/im", "internal/router", "internal/handler", "internal/container", "internal/sandbox", "internal/octobusiness", "internal/octointegration"]
+    },
+    {
+      "from": ["internal/application/repository/"],
+      "forbid": ["internal/application/service", "internal/agent", "internal/im", "internal/router", "internal/handler", "internal/container", "internal/octobusiness", "internal/octointegration"]
+    },
+    {
+      "from": ["internal/application/service/", "internal/agent/", "internal/im/"],
+      "forbid": ["internal/router", "internal/handler", "internal/container"]
+    },
+    {
+      "from": ["internal/application/service/", "internal/agent/", "internal/im/*.go"],
+      "forbid": ["internal/octobusiness", "internal/octointegration", "internal/im/octo"],
+      "exclude": ["octo-im"]
+    },
+    {
+      "from": ["frontend/src/api/", "frontend/src/types/", "frontend/src/utils/"],
+      "forbid": ["frontend/src/views", "frontend/src/components"]
+    }
+  ],
+  "exceptions": {
+    "internal/application/service/agent_history.go": ["internal/octobusiness"],
+    "internal/application/service/octo_business.go": ["internal/octobusiness", "internal/octointegration"],
+    "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"],
+    "internal/application/service/session_agent_qa.go": ["internal/octobusiness"],
+    "internal/agent/engine.go": ["internal/octobusiness"],
+    "internal/im/artifacts.go": ["internal/octobusiness"],
+    "internal/im/service.go": ["internal/octobusiness"],
+    "frontend/src/utils/agentTeam.ts": ["frontend/src/components/collaborationLimits"],
+    "frontend/src/utils/markdownPreviewImages.ts": ["frontend/src/views/knowledge/folderTree.ts"]
+  },
+  "retired_references": {
+    "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev"],
+    "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],
+    "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh"],
+    "marketing-website": ["website-docs/homepage"],
+    "standalone-docs-site": ["vitepress", "website-docs/deploy", "website-docs/package.json", "website-docs/scripts"]
+  }
+}
