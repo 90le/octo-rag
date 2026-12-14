@@ -5,29 +5,31 @@
       <ChatTimelineIcon name="agent" />
       <span class="team-heading">
         <strong>{{ t('teamActivity.title') }}</strong>
-        <span class="team-counter" role="status" aria-atomic="true">{{ t('teamActivity.finished', summary) }}</span>
-        <span v-if="summary.pending" class="team-pending">{{ t('teamActivity.pending', { count: summary.pending }) }}</span>
-        <span v-if="summary.failed" class="team-failed">{{ t('teamActivity.failed', { count: summary.failed }) }}</span>
-        <span v-if="!expanded && summary.phase === 'summarizing'">{{ phase }}</span>
+        <template v-if="!denied">
+          <span class="team-counter" role="status" aria-atomic="true">{{ t('teamActivity.finished', summary) }}</span>
+          <span v-if="summary.pending" class="team-pending">{{ t('teamActivity.pending', { count: summary.pending }) }}</span>
+          <span v-if="summary.failed" class="team-failed">{{ t('teamActivity.failed', { count: summary.failed }) }}</span>
+          <span v-if="!expanded && summary.phase === 'summarizing'">{{ phase }}</span>
+        </template>
       </span>
       <ChatTimelineIcon :name="expanded ? 'chevron-down' : 'chevron-right'" width="14" height="14" />
     </button>
-    <div class="team-track" aria-hidden="true">
+    <div v-if="!denied" class="team-track" aria-hidden="true">
       <span v-for="task in tasks" :key="task.id" :class="task.status" />
     </div>
     <div v-if="expanded" class="team-body">
       <div class="team-root">
         <ChatTimelineIcon name="agent" />
         <strong>{{ t('teamActivity.parent') }}</strong>
-        <span role="status">{{ phase }}</span>
+        <span v-if="!denied" role="status">{{ phase }}</span>
         <button class="team-action team-refresh" type="button" :disabled="!!busy" @click="refresh">
           {{ busy ? t('common.loading') : t('teamActivity.refresh') }}
         </button>
       </div>
       <p v-if="notice" role="alert" class="team-notice">{{ t('teamActivity.' + notice) }}</p>
-      <ul class="team-branches" :aria-label="t('teamActivity.graph')" :aria-busy="!!busy">
+      <ul v-if="!denied" class="team-branches" :aria-label="t('teamActivity.graph')" :aria-busy="!!busy">
         <li v-for="task in tasks" :key="task.id" class="team-node">
-          <CollaborationTasks :task="task" :disabled="notice === 'denied'" :motion-paused="parentDone"
+          <CollaborationTasks :task="task" :motion-paused="parentDone"
             :tool-label="toolLabel" @open="emit('open', $event)" />
           <p v-if="task.role" class="team-role">{{ task.role }}</p>
           <p v-if="task.status === 'waiting' || task.status === 'needs_attention'" class="team-pending">
@@ -64,7 +66,7 @@
           </div>
         </li>
       </ul>
-      <p v-if="admin && totals.measured" class="team-usage team-total">
+      <p v-if="!denied && admin && totals.measured" class="team-usage team-total">
         {{ t('teamActivity.total', { tokens: number.format(totals.tokens), measured: totals.measured, total: tasks.length }) }}
         <span v-if="totals.priced"> · {{ t('teamActivity.cost', { cost: formatCosts(totals.costs) }) }}</span>
         <span v-if="totals.priced < totals.measured"> · {{ t('teamActivity.partialCost') }}</span>
@@ -95,6 +97,7 @@ const summary = computed(() => teamSummary(props.snapshot, props.parentDone))
 const phase = computed(() => t('teamActivity.phase.' + summary.value.phase))
 const { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft, perform, refresh }
   = useTeamActivity(props, status => emit('status', status))
+const denied = computed(() => notice.value === 'denied')
 const vFocus: Directive<HTMLTextAreaElement> = { mounted: element => element.focus() }
 
 const dock = usePromptDock()

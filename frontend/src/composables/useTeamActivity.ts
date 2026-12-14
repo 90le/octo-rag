@@ -47,6 +47,13 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
 
   function accept(snapshot: CollaborationStatus) {
     if (closed || snapshot.group_id !== scope.snapshot.group_id) return
+    // A retry cannot restore a denied graph from a stale or partial read.
+    if (notice.value === 'denied') {
+      if (snapshot.revision < scope.snapshot.revision || (snapshot.revision === scope.snapshot.revision &&
+        scope.snapshot.tasks.some(task => !snapshot.tasks.some(other => other.id === task.id &&
+          other.run_id === task.run_id && other.session_id === task.session_id)))) return
+      notice.value = ''
+    }
     // A concurrent SSE event can be newer. The transcript reducer fences its
     // revision; taskDetails separately checks task/run/control identity.
     if (scope.expanded) authorized.value = snapshot
@@ -64,7 +71,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
     const abort = new AbortController()
     controller = abort
     busy.value = action ? 'write' : 'read'
-    notice.value = ''
+    if (notice.value !== 'denied') notice.value = ''
     let conflict = false
     try {
       const next = task && action
@@ -77,7 +84,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
       if (closed || abort.signal.aborted) return
       authorized.value = undefined
       const status = Number((error as { status?: number })?.status)
-      if ([401, 403, 404].includes(status)) {
+      if ([401, 403, 404].includes(status) || notice.value === 'denied') {
         cancelDraft()
         notice.value = 'denied'
       } else if (action && status === 409) {
@@ -116,7 +123,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
     controller = undefined
     busy.value = undefined
     authorized.value = undefined
-    notice.value = ''
+    if (notice.value !== 'denied') notice.value = ''
     cancelDraft()
   }
 

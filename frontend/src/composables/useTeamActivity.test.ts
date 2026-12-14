@@ -142,6 +142,43 @@ test('a lost response blocks repeated controls until refresh and permission loss
   assert.equal(panel.details.value.size, 0)
 })
 
+test('denied graph stays hidden across collapse, failed retries and stale or partial reads', async t => {
+  const { scope, requests, panel, close } = setup()
+  t.after(close)
+  scope.expanded = true
+  await flush()
+  requests[0].reply(snapshot())
+  await flush()
+  panel.startDraft('task')
+  panel.draft.value = 'draft'
+  const refresh = panel.refresh()
+  requests[1].fail(403)
+  await refresh
+  assert.equal(panel.draft.value, '')
+  scope.expanded = false
+  await flush()
+  assert.equal(panel.notice.value, 'denied')
+  scope.snapshot = snapshot(2)
+  scope.expanded = true
+  await flush()
+  assert.equal(panel.notice.value, 'denied')
+  requests[2].fail(500)
+  await flush()
+  for (const stale of [snapshot(), { ...snapshot(2), tasks: [] }]) {
+    const retry = panel.refresh()
+    assert.equal(panel.notice.value, 'denied')
+    requests.at(-1)!.reply(stale)
+    await retry
+    assert.equal(panel.notice.value, 'denied')
+    assert.equal(panel.details.value.size, 0)
+  }
+  const retry = panel.refresh()
+  requests.at(-1)!.reply(snapshot(2))
+  await retry
+  assert.equal(panel.notice.value, '')
+  assert.equal(panel.details.value.size, 1)
+})
+
 test('a delayed response cannot undo a newer SSE control or repopulate a closed panel', async t => {
   const { scope, requests, panel, close } = setup()
   t.after(close)
