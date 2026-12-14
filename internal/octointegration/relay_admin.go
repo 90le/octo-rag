@@ -249,7 +249,7 @@ func (h *Handler) SaveRelayRule(c *gin.Context) {
 }
 
 func (rule RelayRule) preview(question, scope, role string, localOnly bool) (bool, string) {
-	if localOnly || rule.Strategy == "local_only" {
+	if localOnly || rule.Strategy == "local_only" || relayLocalOnly(question) {
 		return false, "local_only"
 	}
 	if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) {
@@ -271,13 +271,8 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 			return true, "positive_example"
 		}
 	}
-	if strings.Contains(lower, strings.ToLower(rule.Name)) {
-		return true, "name"
-	}
-	for _, s := range rule.Aliases {
-		if strings.Contains(lower, strings.ToLower(s)) {
-			return true, "alias"
-		}
+	if kind := relayMentionKind(&rule, question); kind != "" {
+		return true, kind
 	}
 	return false, "no_match"
 }

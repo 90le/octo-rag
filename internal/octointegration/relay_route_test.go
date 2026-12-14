@@ -1,0 +1,224 @@
+package octointegration
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+type routeGrant struct {
+	*relayCheck
+	role  string
+	ids   []string
+	calls int
+	agent string
+}
+
+func (g *routeGrant) AllowedRelayTargets(_ context.Context, tenant uint64, o RelayOrigin, agentID string) (string, []string, error) {
+	g.calls++
+	if agentID != g.agent || tenant != 1 || o.ChannelID != "im" {
+		return "", nil, ErrRelayDenied
+	}
+	return g.role, g.ids, nil
+}
+
+type routeEmbeddings func([]string) ([][]float32, error)
+
+func (f routeEmbeddings) BatchEmbed(_ context.Context, v []string) ([][]float32, error) { return f(v) }
+
+func routeFixture(t *testing.T, policy string) (*RelayStore, *routeGrant, RelayTarget, RelayRouteInput) {
+	t.Helper()
+	s, c, target, scope, _ := relayAdminSetup(t)
+	g := &routeGrant{relayCheck: c, role: "member", ids: []string{target.ID}, agent: "assistant"}
+	s = NewStore(s.db).Relay(g)
+	rule := sampleRelayRule(scope.ID)
+	rule.Strategy = policy
+	view, err := s.saveRule(t.Context(), 1, target.ID, target.Revision, rule)
+	require.NoError(t, err)
+	require.NoError(t, s.SetEnabled(t.Context(), 1, target.ID, view.Revision, true))
+	target, err = s.Target(t.Context(), 1, target.ID)
+	require.NoError(t, err)
+	return s, g, target, RelayRouteInput{Origin: RelayOrigin{ChannelID: "im", ScopeID: scope.ID, UserID: "u", SessionID: "chat", Generation: 1}, AgentID: g.agent, Question: "Demo 如何同步"}
+}
+
+func TestRelayRoutePolicies(t *testing.T) {
+	for strategy, action := range map[string]string{"auto": "product", "local_first": "local_first", "product_first": "product_first", "joint": "joint", "local_only": "local"} {
+		t.Run(strategy, func(t *testing.T) {
+			s, _, target, in := routeFixture(t, strategy)
+			got, err := s.Route(t.Context(), 1, in)
+			require.NoError(t, err)
+			require.Equal(t, action, got.Action)
+			if strategy == "local_only" {
+				require.Empty(t, got.TargetID)
+				return
+			}
+			if strategy == "local_first" {
+				require.Empty(t, got.TargetID)
+				in.LocalInsufficient = true
+				got, err = s.Route(t.Context(), 1, in)
+				require.NoError(t, err)
+				require.Equal(t, "product", got.Action)
+			}
+			require.Equal(t, target.ID, got.TargetID)
+			require.Equal(t, target.Revision, got.Revision)
+			var count int64
+			require.NoError(t, s.db.Model(&RelayTurn{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}
+
+func TestRelayRouteNoExternalIntent(t *testing.T) {
+	s, g, target, in := routeFixture(t, "product_first")
+	in.Embedder = routeEmbeddings(func([]string) ([][]float32, error) { t.Fatal("blocked question reached embedder"); return nil, nil })
+	in.Product = "demo"
+	for _, text := range []string{"只查本地：demo", "Demo 请勿转询，只 查 本 地", "Demo，禁止外发", "LOCAL ONLY: demo", "仅限本地 demo", "请勿外发 Demo"} {
+		in.Question = text
+		got, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err)
+		require.Equal(t, localRelay("local_only"), got)
+	}
+	in.LocalOnly = true
+	in.Question = "demo"
+	_, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Zero(t, g.calls)
+	in.LocalOnly = false
+	for _, text := range []string{"Demo 合同", "Example 如何采购"} {
+		in.Question = text
+		got, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err)
+		require.Empty(t, got.TargetID)
+	}
+	in.Question = "同步怎么设置"
+	for _, id := range []string{target.ID, target.BotUID, target.GroupID, "another product"} {
+		in.Product = id
+		got, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err)
+		require.Empty(t, got.TargetID)
+	}
+	in.Product = ""
+	g.role = "admin"
+	got, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Empty(t, got.TargetID)
+	g.role = "member"
+	in.AgentID = "unknown"
+	_, err = s.Route(t.Context(), 1, in)
+	require.ErrorIs(t, err, ErrRelayDenied)
+	_, err = NewStore(s.db).Relay(g.relayCheck).Route(t.Context(), 1, in)
+	require.ErrorIs(t, err, ErrRelayDenied)
+}
+
+func TestRelayRouteTrustedCandidatesAndAmbiguity(t *testing.T) {
+	s, g, target, in := routeFixture(t, "auto")
+	ctx := t.Context()
+	second, err := s.RegisterTarget(ctx, 1, "relay", "dedicated-two", "expert")
+	require.NoError(t, err)
+	rule := sampleRelayRule(in.Origin.ScopeID)
+	rule.Name = "Beta"
+	view, err := s.saveRule(ctx, 1, second.ID, second.Revision, rule)
+	require.NoError(t, err)
+	require.NoError(t, s.SetEnabled(ctx, 1, second.ID, view.Revision, true))
+	got, err := s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, target.ID, got.TargetID)
+	g.ids = append(g.ids, second.ID)
+	got, err = s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, "clarify", got.Action)
+	require.Empty(t, got.TargetID)
+	in.Product = "BETA"
+	got, err = s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, second.ID, got.TargetID)
+	g.ids = []string{target.ID}
+	got, err = s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Empty(t, got.TargetID)
+}
+
+func TestRelayRouteSemanticRechecks(t *testing.T) {
+	s, g, target, in := routeFixture(t, "auto")
+	in.Question = "我要把数据接进来"
+	embed := func(v []string) ([][]float32, error) {
+		require.Equal(t, []string{in.Question, "配置与使用", "同步怎么设置", "Example 如何采购", "合同"}, v)
+		return [][]float32{{1, 0}, {0, 1}, {1, 0}, {0, 1}, {0, 1}}, nil
+	}
+	in.Embedder = routeEmbeddings(embed)
+	got, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Equal(t, RelayDecision{Action: "product", TargetID: target.ID, Revision: target.Revision, Reason: "semantic"}, got)
+	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
+		vectors, err := embed(v)
+		vectors[3] = vectors[0]
+		return vectors, err
+	})
+	got, err = s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Empty(t, got.TargetID)
+	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
+		vectors, err := embed(v)
+		vectors[1] = []float32{float32(math.NaN()), 0}
+		return vectors, err
+	})
+	_, err = s.Route(t.Context(), 1, in)
+	require.ErrorIs(t, err, ErrInvalid)
+	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) { g.ids = nil; return embed(v) })
+	got, err = s.Route(t.Context(), 1, in)
+	require.ErrorIs(t, err, ErrRelayDenied)
+	require.Empty(t, got.TargetID)
+	g.ids = []string{target.ID}
+	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
+		require.NoError(t, s.SetEnabled(t.Context(), 1, target.ID, target.Revision, false))
+		return embed(v)
+	})
+	got, err = s.Route(t.Context(), 1, in)
+	require.ErrorIs(t, err, ErrRelayDenied)
+	require.Empty(t, got.TargetID)
+}
+
+func TestRelayRouteDeliveredFollowupOnly(t *testing.T) {
+	s, _, target, in := routeFixture(t, "auto")
+	ctx := t.Context()
+	turn, err := s.BeginTurn(ctx, 1, target.ID, target.Revision, in.Origin, "thread", "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	in.Question = "那下一个步骤呢"
+	in.FollowupTurnID = turn.ID
+	got, err := s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Empty(t, got.TargetID)
+	for _, item := range [][2]string{{"asking", ""}, {"waiting", "q"}, {"ready", "answer"}, {"delivering", ""}, {"delivered", "receipt"}} {
+		require.NoError(t, s.Advance(ctx, 1, in.Origin, turn.ID, item[0], item[1], 1))
+	}
+	got, err = s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, target.ID, got.TargetID)
+	require.Equal(t, "followup", got.Reason)
+	for _, change := range []func(*RelayOrigin){
+		func(o *RelayOrigin) { o.UserID = "other" },
+		func(o *RelayOrigin) { o.Generation++ },
+		func(o *RelayOrigin) { o.SessionID = "other" },
+		func(o *RelayOrigin) { o.ScopeID = "other" },
+	} {
+		next := in
+		change(&next.Origin)
+		got, err = s.Route(ctx, 1, next)
+		require.True(t, err == nil || errors.Is(err, ErrRelayDenied))
+		require.Empty(t, got.TargetID)
+	}
+}
+
+func TestRelayRouteShortProductName(t *testing.T) {
+	rule := &RelayRule{Name: "Example", Aliases: []string{"AI"}}
+	rule.ScopeIDs = []string{"a"}
+	rule.Roles = []string{"member"}
+	for question, want := range map[string]string{"mail demo_example": "no_match", "mail 中如何用 AI？": "alias", "我想知道AI如何使用": "alias", "只查本地 AI": "local_only", "Example": "name"} {
+		_, why := rule.preview(question, "a", "member", false)
+		require.Equal(t, want, why)
+	}
+}
