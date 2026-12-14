@@ -1,0 +1,27 @@
+{
+  "decisions": [
+    {
+      "depends_on": [],
+      "evidence": "#334 适配 frontend/src/utils/modelDefaults.ts 与测试。#485 仅引用自动化测试。#532 接入 frontend/src/api/default-settings.ts、internal/handler/tenant_default_settings.go 和 PG 167、SQLite 83。",
+      "feature": "workspace-defaults",
+      "octo_prs": [
+        334,
+        485,
+        532
+      ],
+      "reason": "分批移植工作区模型和网络搜索默认配置。仅修改测试的引用不能证明整项覆盖。",
+      "recheck": "工作区模型配置、权限或迁移规则变化时复查。",
+      "remaining": "逐项核对模型选择、网络搜索回退、新建入口和存量设置兼容性。",
+      "sha": "dacb9c2643bdfe7b3f95e0d96e1584513b27f3a2",
+      "status": "partial",
+      "upstream_pr": 4822
+    }
+  ],
+  "version": 1,
+  "window": {
+    "base": "3e22822c1d2397be730c458c7539d0eb8c113a24",
+    "local": "732eec22320ed3e7cd4f3fed99af4a1dd57c89a3",
+    "since": "3e22822c1d2397be730c458c7539d0eb8c113a24",
+    "through": "d167127197930233527b55cdfe77db3544a826d8"
+  }
+}
