@@ -8,7 +8,7 @@ export default {
       docsHint: '命令列連線指南',
       quickstart: '快速開始',
       installTitle: '安裝 CLI',
-      installDesc: '在儲存庫根目錄使用 Git 和 Go 1.26+ 建置。若已有其他工具使用 octo 指令，請先在上方選擇 octo-rag。以下 macOS / Linux 範例僅為目前的終端機設定 PATH。',
+      installDesc: '在儲存庫根目錄使用 Git 和 Go 1.26+ 建置。預設使用 octo-rag。僅在已安裝相容命令時選擇 octo。以下 macOS / Linux 範例僅為目前的終端機設定 PATH。',
       connectTitle: '連結當前服務',
       connectDesc: '建立並啟用名為 octo 的連結設定，然後使用電子信箱和密碼登入。如果已有同名設定，請更換名稱，並同步修改 MCP 示例中的設定名。',
       verifyTitle: '驗證連結',

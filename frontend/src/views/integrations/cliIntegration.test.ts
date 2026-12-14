@@ -16,7 +16,7 @@ test('CLI hosts preserve proxy prefixes and omit the SDK API suffix', () => {
     ['http://127.0.0.1:19321/api/v1', 'null', 'http://127.0.0.1:19321'],
   ]) {
     const command = buildCLIConnectCommand(base!, origin!)
-    assert.ok(command.includes(`--host '${host}' --use &&\nocto auth login`))
+    assert.ok(command.includes(`--host '${host}' --use &&\nocto-rag auth login`))
   }
 })
 
@@ -38,7 +38,7 @@ test('copyable host arguments remain literal in a POSIX shell', () => {
 })
 
 test('CLI install, login, commands and MCP snippets agree on both binary names', () => {
-  assert.deepEqual(CLI_COMMANDS, ['octo', 'octo-rag'])
+  assert.deepEqual(CLI_COMMANDS, ['octo-rag', 'octo'])
   for (const command of CLI_COMMANDS) {
     const { steps, examples } = buildCLIQuickStart('/proxy/api/v1', 'https://kb.example', command)
     assert.ok(steps[0]!.command.includes(`go build -o bin/${command} .`))
@@ -64,16 +64,17 @@ test('changing command or server refreshes the actual landing page and its copy 
     '@/utils/docsUrl': { docsUrl },
     './cliIntegration': { buildCLIQuickStart, CLI_COMMANDS },
   })
-  assert.equal(vm.selectedCommand, 'octo')
+  assert.equal(vm.selectedCommand, 'octo-rag')
   assert.ok(vm.quickStart.steps[1].command.includes("'https://kb.example/proxy'"))
-  vm.selectedCommand = 'octo-rag'
+  assert.equal(JSON.parse(vm.quickStart.examples[1].command).mcpServers.octo.command, 'octo-rag')
+  vm.selectedCommand = 'octo'
   apiBaseUrlDisplay.value = 'https://service.example/api/v1'
   vm.copy(vm.quickStart.steps[1].command)
   assert.deepEqual([...copy.mock.calls[0]!.arguments], [
-    "octo-rag profile add octo --host 'https://service.example' --use &&\nocto-rag auth login",
+    "octo profile add octo --host 'https://service.example' --use &&\nocto auth login",
     'integrations.cli.copied',
   ])
-  assert.equal(JSON.parse(vm.quickStart.examples[1].command).mcpServers.octo.command, 'octo-rag')
+  assert.equal(JSON.parse(vm.quickStart.examples[1].command).mcpServers.octo.command, 'octo')
   vm.openDocs()
   assert.deepEqual([...open.mock.calls[0]!.arguments], ['/product-guide.html#cli', '_blank', 'noopener,noreferrer'])
 })

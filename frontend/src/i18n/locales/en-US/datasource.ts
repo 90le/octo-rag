@@ -1001,7 +1001,7 @@ export default {
       docsHint: 'CLI setup guide',
       quickstart: 'Quick start',
       installTitle: 'Install the CLI',
-      installDesc: 'Start in the repository root with Git and Go 1.26+. If another tool already uses the octo command, select octo-rag above. This macOS / Linux example updates PATH for the current terminal only.',
+      installDesc: 'Start in the repository root with Git and Go 1.26+. Use octo-rag by default. Select octo only for an existing compatibility installation. This macOS / Linux example updates PATH for the current terminal only.',
       connectTitle: 'Connect to this server',
       connectDesc: 'Create and activate a profile named octo, then sign in with your email and password. If that profile already exists, choose another name and update the MCP example to match.',
       verifyTitle: 'Verify the connection',

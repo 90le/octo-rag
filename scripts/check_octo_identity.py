@@ -210,11 +210,11 @@ def rules():
                ["OCTO_PRODUCT = '业问 Octo'", "OCTO_ID = 'octo'", "OCTO_WIDGET_FILE = 'octo-widget.js'"])
     yield Rule("identity", "登录页帮助入口", "frontend/src/views/auth/Login.vue", "contains", ["docsUrl('home')"])
     yield Rule("identity", "内置指南", "frontend/public/product-guide.html", "contains",
-               ["<title>产品指南 · 业问 Octo</title>", "octo doctor", "octo-widget.js"])
+               ["<title>产品指南 · 业问 Octo</title>", "octo-rag doctor", "octo-widget.js"])
     yield Rule("identity", "嵌入脚本及兼容别名", "frontend/public/weknora-widget.js", "contains",
                ["global.Octo = api", "global.Yewen = api", "global.WeKnora = api"])
     yield Rule("identity", "CLI 命令", "frontend/src/views/integrations/cliIntegration.ts", "contains",
-               ["CLI_COMMANDS = [OCTO_ID, 'octo-rag']"])
+               ["CLI_COMMANDS = ['octo-rag', OCTO_ID]"])
     yield Rule("identity", "嵌入页标题和图标", "frontend/embed.html", "contains", [f"<title>{TITLE}</title>", "/brand/yewen-favicon.svg"])
     for asset in BRAND_ASSETS:
         yield Rule("identity", f"品牌图片 {asset}", f"frontend/public/brand/{asset}", "exists", None)
