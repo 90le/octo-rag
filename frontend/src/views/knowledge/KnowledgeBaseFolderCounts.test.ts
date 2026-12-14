@@ -64,6 +64,7 @@ async function setup(t: TestContext, tree: unknown) {
   const listKnowledgeFolders = t.mock.fn(async (_id: string) => ({ data: tree }))
   const fetchKnowledgeBaseById = t.mock.fn(async (_id: string, _force: boolean) => ({ id: 'kb', type: 'document' }))
   const page = f.component(new URL('./KnowledgeBase.vue', import.meta.url), {
+    '@/stores/deploymentCapabilities': { useDeploymentCapabilitiesStore: () => ({ isSupported: () => true }) },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {} }) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: {} },

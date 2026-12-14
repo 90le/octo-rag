@@ -330,7 +330,7 @@ const redirectToWorkspace = (section: string, detail: Record<string, unknown> = 
   const target = knowledgeOperationsTarget({ agentId, ...detail, section })
   if (!target) return false
   uiStore.closeSettings()
-  void router.push(target)
+  void router.push(router.hasRoute(target.name) ? target : '/platform/knowledge-bases')
   return true
 }
 
@@ -346,9 +346,10 @@ const syncSettingsRoute = (sectionKey: string) => {
 
 const isSectionSupported = (key: string): boolean => {
   if (isIntegrationSection(key)) {
-    return deploymentCapabilities.isSupported(
-      INTEGRATION_TAB_CAPABILITY[integrationTabFromSection(key)],
-    )
+    const tab = integrationTabFromSection(key)
+    if (tab === 'im' && !router.hasRoute('knowledgeChannels')) return false
+    if (tab === 'octo' && !router.hasRoute('octoGroups')) return false
+    return deploymentCapabilities.isSupported(INTEGRATION_TAB_CAPABILITY[tab])
   }
   if (key === 'skills' || key === 'envvars') {
     return skillSettingsSupported(deploymentCapabilities.capabilities)

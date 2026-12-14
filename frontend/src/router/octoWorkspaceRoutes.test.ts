@@ -2,8 +2,36 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { knowledgeOperationsTarget } from '../config/knowledgeOperationsRoute'
-import { octoWorkspaceMenus } from '../config/octoWorkspace'
-import { octoWorkspaceRoutes } from './octoWorkspaceRoutes'
+import { channelMenu, operationsMenu, canOpenOctoGroups, octoWorkspaceMenus } from '../config/octoWorkspace'
+import { registeredWorkspaceRoutes, octoWorkspaceRoutes } from './octoWorkspaceRoutes'
+
+test('unregistered modules have no matching child or knowledge shortcut', () => {
+  for (const menus of [[], [operationsMenu], [channelMenu], octoWorkspaceMenus]) {
+    const r = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/platform', children: registeredWorkspaceRoutes(menus) }],
+    })
+    const channel = menus.some(menu => menu.path === channelMenu.path)
+    assert.equal(r.hasRoute('knowledgeChannels'), channel)
+    assert.equal(r.hasRoute('octoGroups'), channel)
+    assert.equal(r.hasRoute('knowledgeReports'), menus.some(menu => menu.path === operationsMenu.path))
+    assert.equal(r.hasRoute('knowledgeContacts'), true)
+    assert.equal(r.hasRoute('storageSpaces'), true)
+    assert.equal(canOpenOctoGroups(r, { hasRole: () => true }, { isSupported: () => true }), channel)
+  }
+})
+
+test('knowledge shortcuts require the registered route, role and capability', () => {
+  const r = { hasRoute: () => true }
+  const admin = { hasRole: () => true }
+  const crossTenant = { hasRole: () => false, canAccessAllTenants: true }
+  const enabled = { isSupported: () => true }
+  const disabled = { isSupported: () => false }
+  assert.equal(canOpenOctoGroups(r, { hasRole: () => false }, enabled), false)
+  assert.equal(canOpenOctoGroups(r, admin, disabled), false)
+  assert.equal(canOpenOctoGroups(r, crossTenant, enabled), true)
+  assert.equal(canOpenOctoGroups(r, crossTenant, disabled), false)
+})
 
 const router = createRouter({
   history: createMemoryHistory(),

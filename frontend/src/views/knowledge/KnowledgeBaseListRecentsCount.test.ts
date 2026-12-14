@@ -13,11 +13,24 @@ import { fixture, flush } from '../../test-utils/vueFixture.ts'
 // one shared KB) still resolves, and asserts both counts equal the resolved
 // lists. Before the fix kbRecentsCount reported 3 and kbFavoritesCount 2.
 
+test('disabling channels hides the scope shortcut without permitting a blocked delete', async t => {
+  const { vm, deployment } = await setup(t, [[]], true)
+  vm.deleteImpactStatus = 'ready'
+  vm.deleteImpactRows = [{ scope_id: 'in-use' }]
+  assert.equal(vm.canNavigateOcto, true)
+  assert.equal(vm.canConfirmDelete, false)
+  deployment.im = false
+  assert.equal(vm.canNavigateOcto, false)
+  assert.equal(vm.canInspectOctoImpact, true)
+  assert.equal(vm.canConfirmDelete, false)
+})
+
 function makePins(ids: Array<[string, string]>) {
   return ids.map(([type, id], i) => ({ type, id, ts: 1_700_000_000_000 + i }))
 }
 
-async function setup(t: TestContext, kbsByCall: any[][]) {
+async function setup(t: TestContext, kbsByCall: any[][], admin = false) {
+  const deployment = vue.reactive({ im: true, isSupported(): boolean { return this.im } })
   const f = fixture(t)
   const route = vue.reactive({ params: {}, query: {} })
 
@@ -49,7 +62,8 @@ async function setup(t: TestContext, kbsByCall: any[][]) {
 
   const creator = vue.ref('all')
   const page = f.component(new URL('./KnowledgeBaseList.vue', import.meta.url), {
-    'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {} }) },
+    '@/stores/deploymentCapabilities': { useDeploymentCapabilitiesStore: () => deployment },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {}, hasRoute: () => true }) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: {} },
     '@/utils/assistantDataChange': { useAssistantDataChange() {} },
@@ -75,7 +89,7 @@ async function setup(t: TestContext, kbsByCall: any[][]) {
       closeKBEditor() {}, openKBSettings() {}, openCreateKB() {},
     }) },
     '@/stores/auth': { useAuthStore: () => ({
-      hasRole: () => false, isLiteMode: false, effectiveTenantId: 1,
+      hasRole: () => admin, isLiteMode: false, effectiveTenantId: 1,
     }) },
     '@/stores/organization': { useOrganizationStore: () => vue.reactive({
       sharedKnowledgeBases: shared, organizations: [],
@@ -99,7 +113,7 @@ async function setup(t: TestContext, kbsByCall: any[][]) {
   })
   await flush()
   await flush()
-  return { ...f, ...page, pins, creator, shared }
+  return { ...f, ...page, pins, creator, shared, deployment }
 }
 
 test('recent and favorite counts match the resolved lists, not the raw pins', async t => {

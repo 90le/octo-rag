@@ -1,6 +1,6 @@
 import { octoWorkspaceRoutes } from './octoWorkspaceRoutes'
 import { createRouter, createWebHistory } from 'vue-router'
-import { defineComponent } from 'vue'
+import { defineComponent, watch } from 'vue'
 import type { RouteLocationNormalized } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
@@ -299,7 +299,11 @@ router.beforeEach(async (to, from, next) => {
 
   if (to.name === 'settings') {
     const target = knowledgeOperationsTarget(to.query)
-    if (target) { useUIStore().closeSettings(); next(target); return }
+    if (target) {
+      useUIStore().closeSettings()
+      next(router.hasRoute(target.name) ? target : '/platform/knowledge-bases')
+      return
+    }
   }
 
   // OIDC 回跳登录结果依赖 App.vue 在挂载后消费 URL hash。
@@ -412,19 +416,28 @@ router.beforeEach(async (to, from, next) => {
   // out gets redirected to /login first (consistent with how the rest
   // of the auth flow works), and only an authenticated non-admin sees
   // the bounce. This is UI-only; the server enforces the real check.
-  if (to.meta.requiresWorkspaceAdmin === true && !authStore.hasRole('admin') && !authStore.canAccessAllTenants) {
+  if (!roleAllowsWorkspace(to, authStore)) {
     next('/platform/knowledge-bases')
     return
   }
   if (to.meta.knowledgeOperations === true) useUIStore().closeSettings()
-  if (to.meta.requiresSystemAdmin === true) {
-    if (!authStore.isSystemAdmin) {
-      next('/platform/knowledge-bases')
-      return
-    }
-  }
-
   next()
+})
+
+function roleAllowsWorkspace(to: RouteLocationNormalized, auth: ReturnType<typeof useAuthStore>) {
+  if (to.meta.requiresSystemAdmin === true && !auth.isSystemAdmin) return false
+  return to.meta.requiresWorkspaceAdmin !== true || auth.hasRole('admin') || auth.canAccessAllTenants
+}
+
+// A role change or a capability refresh can revoke access without navigation.
+// Read Pinia only after entering a workspace, never while creating the router.
+watch(() => {
+  const to = router.currentRoute.value
+  if (to.meta.knowledgeOperations !== true) return true
+  const key = to.meta.requiredCapability as DeploymentCapabilityKey | undefined
+  return roleAllowsWorkspace(to, useAuthStore()) && (!key || useDeploymentCapabilitiesStore().isSupported(key))
+}, allowed => {
+  if (!allowed) void router.replace('/platform/knowledge-bases')
 })
 
 router.beforeResolve((to, from) => {
