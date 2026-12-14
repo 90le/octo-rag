@@ -108,6 +108,17 @@ Web 和 IM 共用 `internal/agent/collaboration` 的任务状态、并发、超�
 
 ## 渠道和工作区扩展
 
+| 边界 | 当前实现与迁移方式 |
+|---|---|
+| 通用服务 | `internal/application/service/knowledge_process.go` 的解析发布和异步任务继续共用。优先评估上游解析、失败恢复与后处理改动，再核对文档有效性和原有可见性，禁止按路径整包覆盖。 |
+| 产品专属 | `internal/container/product_extensions.go` 注入工作区路由、产品任务、IM 生命周期和智能体工具。群与子区、原会话授权及知识运营分别落在 `internal/im/octo`、`internal/octointegration`、`internal/octobusiness`。 |
+| 适配层 | `workspaceRoutes` 复用带鉴权的 API 路由组与 RBAC。OpenAPI 从接口更新，六语按领域核对新增键，数据库迁移成对分配新号并保留原版本断言。不得通过删除共享测试消除冲突。 |
+| 可选模块 | `internal/container/container.go` 保留其他渠道工厂。可选 `imExtensions` 在加载渠道前注册，加载后启动报告等后台任务，关闭时逆序释放。空扩展组可运行基础流程，已注册的必需依赖缺失仍应显式失败。 |
+
+**渠道声明和验收。** 消息以 `im.Adapter` 为必需契约。流式替换、全量进度占位、进度卡、协作状态和收件附件分别通过 `StreamSender`、`FullOutputProgressSender`、`ProcessingProgressNotifier`、`TeamProgress`、`FileDownloader` 按需发现。发件能力使用 `generatedFileSender`，与收件能力独立。Octo 内部确认卡、收件恢复和投递重试由已绑定的工厂启动。静态契约仅证明代码支持，各次执行仍核对当前平台模板、会话权限和回执。企业微信 Webhook 不依赖 Octo 卡片。
+
+未注册或空工厂不能启动渠道。接管后缺少工厂时释放本实例取得的租约。工厂未返回有效适配器时执行清理，不登记运行状态。主服务无需知道具体平台的卡片轮询与恢复细节。
+
 转询只在 `RelayRouteAuthority` 给出的工作区、来源、智能体和角色交集内生成候选计划。只查本地时不解析目标、不调用向量模型。按指定名称、提及、同一话题已交付轮次、正例和可选的本地语义匹配选择，歧义先澄清。模型不能返回接收者。目标授权、修订与连接在选择后重新检查。此层未接入实际外发。
 
 `OpenRelayTurn` 要求专用群适配器验证来源，按工作区、目标版本、渠道、区域、会话、用户、话题代次生成稳定建区键。仅复用同一已核验且仍可写的子区。只读归档需要新代次，回执未知或发出后取消的旧子区禁止继续提问。平台无法保证幂等建区时不得接入。

@@ -207,3 +207,17 @@ func TestProgressScenarioPrivatePendingReceipt(t *testing.T) {
 	require.Empty(t, p.sends)
 	require.Empty(t, p.edits)
 }
+
+// Keep the transport and its durable workers on the same adapter. This
+// contract does not bypass per-turn profile negotiation or authorization.
+var _ interface {
+	im.Adapter
+	im.ProcessingProgressNotifier
+	im.FileDownloader
+	SendGeneratedFile(context.Context, *im.IncomingMessage, string, []byte, string) error
+	sendConfirmationCards(context.Context, *im.IncomingMessage)
+	runConfirmationEvents(context.Context, func(context.Context, *im.IncomingMessage) error)
+	recoverInbox(context.Context, func(context.Context, *im.IncomingMessage) error)
+	retryDeliveries(context.Context)
+	recoverProgressCards(context.Context)
+} = (*Adapter)(nil)
