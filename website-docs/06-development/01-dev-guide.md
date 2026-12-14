@@ -1,6 +1,6 @@
 # 开发指南
 
-从 [90le/octo-weknora](https://github.com/90le/octo-weknora) 检出业问源码，先查阅[仓库协作规范](https://github.com/90le/octo-weknora/blob/main/AGENTS.md)和涉及模块的说明。请在仓库根目录运行下面的只读检查，核对实际版本、迁移和改动范围。Windows 没有 `python3` 时可使用 `python`。
+从 [90le/octo-rag](https://github.com/90le/octo-rag) 检出业问源码，先查阅[仓库协作规范](https://github.com/90le/octo-rag/blob/main/AGENTS.md)和涉及模块的说明。请在仓库根目录运行下面的只读检查，核对实际版本、迁移和改动范围。Windows 没有 `python3` 时可使用 `python`。
 
 ```bash
 python3 scripts/ai_context.py --summary
@@ -17,7 +17,7 @@ python3 scripts/ai_context.py --impact
 | --- | --- | --- | --- |
 | 主后端 `app` | `cmd/server` + `internal/` | Go | **Go 1.26.0**（`go.mod` 中 `go 1.26.0`），需 CGO（DuckDB、sqlite-vec 绑定） |
 | 文档解析服务 `docreader` | `docreader/` | Python + gRPC | **Python >= 3.13**（`docreader/pyproject.toml` 中 `requires-python`），依赖用 **uv** 管理（仓库含 `uv.lock`，Docker 内 `uv sync --locked`） |
-| 前端 `frontend` | `frontend/` | Node.js + Vue 3 | 使用 [前端 CI](https://github.com/90le/octo-weknora/blob/main/.github/workflows/frontend.yml) 所指定的 Node.js 和仓库锁文件 |
+| 前端 `frontend` | `frontend/` | Node.js + Vue 3 | 使用 [前端 CI](https://github.com/90le/octo-rag/blob/main/.github/workflows/frontend.yml) 所指定的 Node.js 和仓库锁文件 |
 | CLI | `cli/`（独立 Go module） | Go | Go 1.26（`.github/workflows/cli.yml` 矩阵 `go: ['1.26']`） |
 
 按需准备 Docker Compose、uv、golangci-lint v2 和数据库迁移工具。Swagger 使用仓库锁定的生成器，修改接口注释后运行 `make docs` 和 `make docs-check`。
@@ -134,11 +134,11 @@ make package-mac-app  # 打 macOS .app（scripts/package-mac-app.sh）
 
 ### Docker 镜像与服务管理 {#_3-2-docker-镜像与服务管理}
 
-本地只用 `make dev-start` 启动开发依赖。根目录的 `start-all`、`docker-run` 和相关镜像目标沿用上游名称与编排。业问使用 [`deploy/octo/compose.yaml`](https://github.com/90le/octo-weknora/blob/main/deploy/octo/compose.yaml) 与本仓库构建的三类镜像，具体构建入口见[安装部署](../01-getting-started/02-installation.md#octo-deployment)。
+本地只用 `make dev-start` 启动开发依赖。根目录的 `start-all`、`docker-run` 和相关镜像目标沿用上游名称与编排。业问使用 [`deploy/octo/compose.yaml`](https://github.com/90le/octo-rag/blob/main/deploy/octo/compose.yaml) 与本仓库构建的三类镜像，具体构建入口见[安装部署](../01-getting-started/02-installation.md#octo-deployment)。
 
 ### 数据库迁移（详见《数据库与迁移》一章） {#_3-3-数据库迁移-详见《数据库与迁移》一章}
 
-下面是开发工具索引。数据库变更先查 `python3 scripts/ai_context.py --migrations`。在隔离库演练迁移，线上迁移需单独授权，生产回滚见[回滚流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/rollback.md)。
+下面是开发工具索引。数据库变更先查 `python3 scripts/ai_context.py --migrations`。在隔离库演练迁移，线上迁移需单独授权，生产回滚见[回滚流程](https://github.com/90le/octo-rag/blob/main/docs/ops/rollback.md)。
 
 | 目标 | 作用 |
 | --- | --- |
@@ -243,13 +243,13 @@ golangci-lint run --new-from-merge-base=origin/main ./...
 python3 scripts/ai_verify.py
 ```
 
-Git 钩子可按[上手指南](https://github.com/90le/octo-weknora/blob/main/docs/workflow/onboarding.md)选择安装。缺少 CGO 或内存紧张的环境可在本地运行针对性测试，再由 CI 完成完整构建、集成与跨平台验证。
+Git 钩子可按[上手指南](https://github.com/90le/octo-rag/blob/main/docs/workflow/onboarding.md)选择安装。缺少 CGO 或内存紧张的环境可在本地运行针对性测试，再由 CI 完成完整构建、集成与跨平台验证。
 
 新增或升级第三方依赖、改动随发行物分发的数据文件时，需同步更新 `THIRD_PARTY_NOTICES.md` 与 `licenses/`，并用 `scripts/check-license-bundle.sh` 自检（`app.yml` 会执行同样的检查）。
 
 ### CI 与提交流程 {#_5-2-ci-与提交流程}
 
-1. 从最新 `origin/main` 创建主题分支。涉及上游功能时，按[上游迁移流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/upstream.md)比较两端代码和测试，复用[现有扩展点](./03-extension-points.md#octo-extensions)。
+1. 从最新 `origin/main` 创建主题分支。涉及上游功能时，按[上游迁移流程](https://github.com/90le/octo-rag/blob/main/docs/workflow/upstream.md)比较两端代码和测试，复用[现有扩展点](./03-extension-points.md#octo-extensions)。
 2. 在同一改动中补回归测试和对应文档。产品变化按用户能感知的结果归并到 `CHANGELOG.md` 的「未发布」，提交号与逐项取舍留在迁移记录中。例行开发保持现有版本号。
 3. 按模块运行测试与 `python3 scripts/ai_verify.py`。提交前用 `git diff --check` 检查格式。技术站改动可单独运行下方检查，验证站内链接、共享品牌、图片资源，以及服务端内置文档索引。
 4. 按模板提交 PR，分别列明源码检查、自动化测试、隔离环境和真实环境的结果。需要真实外发、数据库迁移或切换生产时，先取得本次授权。通过相关检查后以 merge commit 合入主线。
@@ -260,7 +260,7 @@ node --test website-docs/homepage/scripts/sync-product-screenshots.test.mjs
 go test ./internal/productdocs
 ```
 
-完整前端、后端、CLI、解析器和文档站检查见[开发流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/development.md)与[当前工作流](https://github.com/90le/octo-weknora/tree/main/.github/workflows)。独立包的发布状态以[业问发布记录](https://github.com/90le/octo-weknora/releases)为准。
+完整前端、后端、CLI、解析器和文档站检查见[开发流程](https://github.com/90le/octo-rag/blob/main/docs/workflow/development.md)与[当前工作流](https://github.com/90le/octo-rag/tree/main/.github/workflows)。独立包的发布状态以[业问发布记录](https://github.com/90le/octo-rag/releases)为准。
 
 ## 调试技巧 {#_6-调试技巧}
 

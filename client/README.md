@@ -1,16 +1,16 @@
 # 业问 Octo Go HTTP 客户端
 
-[English](README_EN.md) · [项目源码](https://github.com/90le/octo-weknora)
+[English](README_EN.md) · [项目源码](https://github.com/90le/octo-rag)
 
 用 Go 接入业问 Octo 时，先列出当前身份可见的知识库。这个请求只读，可以验证服务地址和认证配置。
 
 ## 在本地运行示例
 
-准备 Go 1.24.2 或更高版本，克隆 `90le/octo-weknora`，在仓库旁新建空目录 `octo-reader`，进入该目录运行下列命令。Octo 沿用上游的 Go 模块路径。这里的 `replace` 将依赖指向本地源码，`v0.0.0` 仅作占位。
+准备 Go 1.24.2 或更高版本，克隆 `90le/octo-rag`，在仓库旁新建空目录 `octo-reader`，进入该目录运行下列命令。Octo 沿用上游的 Go 模块路径。这里的 `replace` 将依赖指向本地源码，`v0.0.0` 仅作占位。
 
 ```sh
 go mod init example.com/octo-reader
-go mod edit -require=github.com/Tencent/WeKnora/client@v0.0.0 -replace=github.com/Tencent/WeKnora/client=../octo-weknora/client
+go mod edit -require=github.com/Tencent/WeKnora/client@v0.0.0 -replace=github.com/Tencent/WeKnora/client=../octo-rag/client
 ```
 
 将下列程序保存为 `main.go`。设置 `OCTO_RAG_HOST` 为服务根地址，例如 `https://octo.example.com`。保留反向代理的路径前缀，省略 `/api/v1`。通过环境变量注入 `OCTO_RAG_API_KEY`，执行 `go run .`。这两个变量由示例代码显式读取。

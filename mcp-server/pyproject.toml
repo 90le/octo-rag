@@ -47,11 +47,11 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/90le/octo-weknora"
-Documentation = "https://github.com/90le/octo-weknora/blob/main/mcp-server/README.md"
-Repository = "https://github.com/90le/octo-weknora/tree/main/mcp-server"
-"Bug Reports" = "https://github.com/90le/octo-weknora/issues"
-Changelog = "https://github.com/90le/octo-weknora/blob/main/mcp-server/CHANGELOG.md"
+Homepage = "https://github.com/90le/octo-rag"
+Documentation = "https://github.com/90le/octo-rag/blob/main/mcp-server/README.md"
+Repository = "https://github.com/90le/octo-rag/tree/main/mcp-server"
+"Bug Reports" = "https://github.com/90le/octo-rag/issues"
+Changelog = "https://github.com/90le/octo-rag/blob/main/mcp-server/CHANGELOG.md"
 "Upstream distribution" = "https://pypi.org/project/tencent-weknora-mcp/"
 
 [project.scripts]

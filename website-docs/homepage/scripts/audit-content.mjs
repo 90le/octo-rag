@@ -48,7 +48,7 @@ const pendingShots = [...html.matchAll(/website-docs\/homepage\/public(\/docs\/_
 // Gallery slides without a file render their placeholder only once selected; read the flag from the page data.
 for (const [, image] of html.matchAll(/\\?"image\\?":\\?"([\w-]+)\\?"[^{}]*?\\?"available\\?":false/g)) pendingShots.push(`/docs/_home/product/${image}.png`);
 if (pendingShots.length) console.warn(`Product screenshots still pending (placeholder shown): ${[...new Set(pendingShots)].join(', ')}`);
-for (const href of ['https://github.com/90le/octo-weknora', '/docs/05-clients/02-cli.html', '/docs/01-getting-started/02-installation.html', '/docs/03-features/12-im-integration.html']) {
+for (const href of ['https://github.com/90le/octo-rag', '/docs/05-clients/02-cli.html', '/docs/01-getting-started/02-installation.html', '/docs/03-features/12-im-integration.html']) {
   assert.ok(html.includes(`href="${href}"`), `Missing Octo entry point: ${href}`);
 }
 assert.match(html, /aria-controls="main-navigation"/);

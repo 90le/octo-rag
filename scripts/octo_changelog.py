@@ -91,7 +91,11 @@ def validate(text, version):
                 elif sections and GROUPS.index(title) < GROUPS.index(sections[-1]):
                     problems.append((line_no, "分类顺序应为新增、改进、修复，无条目可省略"))
                 sections.append(title)
-                section, topics = title, set()
+                section = title
+                # Existing releases can contain a feature under several headings.
+                # Enforce one entry per feature across the entire pending release.
+                if current != PENDING:
+                    topics.clear()
             else:
                 problems.append((line_no, "每版只按新增、改进、修复分类，移植批次留在 PR 中"))
             continue
@@ -114,6 +118,24 @@ def validate(text, version):
     return problems
 
 
+def published_changes(before, after):
+    """Allow one new release ahead of the baseline. Freeze the rest, ignoring CRLF."""
+    def history(text):
+        return [(n, line) for n, line in lines(text)
+                if re.fullmatch(r"##\s+\[\d+\.\d+\.\d+\]\s+-\s+\d{4}-\d{2}-\d{2}(?:\s+#+)?", line)]
+
+    old, new = history(before), history(after)
+    if not old:
+        return [(1, "基线缺少可核对的已发布记录")]
+    extra = len(new) - len(old)
+    if extra not in (0, 1):
+        return [(1, "不得删除历史版本或一次插入多个发布版本")]
+    line = new[extra][0]
+    if before.splitlines()[old[0][0]-1:] != after.splitlines()[line-1:]:
+        return [(line, "已发布版本与基线不同，请将本次变化写入「未发布」，保留原版本事实")]
+    return []
+
+
 def add_topic(text, version, category, topic, message, pr=None):
     """Only insert into the pending block. Never overwrite an existing topic."""
     if problems := validate(text, version):
@@ -126,7 +148,7 @@ def add_topic(text, version, category, topic, message, pr=None):
         raise ValueError("PR 号应为正整数")
     record = f"- **{topic.strip()}**　{message.strip()}"
     if pr:
-        record += f" [#{pr}](https://github.com/90le/octo-weknora/pull/{pr})"
+        record += f" [#{pr}](https://github.com/90le/octo-rag/pull/{pr})"
     rows = text.splitlines(keepends=True)
     found, pending = False, False
     for no, line in lines(text):

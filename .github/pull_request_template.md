@@ -27,7 +27,7 @@
 - 真实环境验收：
 
 ## 检查清单
-- [ ] 已阅读[开发流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/development.md)，确认问题可复现或需求有依据，并复核了自动生成的改动
+- [ ] 已阅读[开发流程](https://github.com/90le/octo-rag/blob/main/docs/workflow/development.md)，确认问题可复现或需求有依据，并复核了自动生成的改动
 - [ ] 分支从最新的 `origin/main` 切出，命名为 `<type>/<主题>`（type 的取值见 `docs/workflow/development.md` 第 1 节；Dependabot 自己建的分支除外）
 - [ ] 已运行 `python3 scripts/ai_verify.py`，全部本地门禁通过，并已列明交由 CI 验证的项
 - [ ] `git diff --check origin/main...HEAD` 通过
@@ -36,9 +36,9 @@
 - [ ] Go 改动的 lint 与 CI 一致：`golangci-lint run --new-from-merge-base=<base> ./...`，只看新增的行
 - [ ] 新增或更新了覆盖本次改动的测试
 - [ ] 如涉及用户入口，已核对 `octo_brand.py` 的结果和实际展示，保留授权署名、服务商专名与兼容入口
-- [ ] 用户可见改动已归入 `CHANGELOG.md`「未发布」，同分类同主题已合并，没有新增移植批次标题；如无需记录，已说明理由
+- [ ] 用户可见变化只写入 `CHANGELOG.md`「未发布」，同功能跨分类合并为一条，发布 PR 仅新增本版且保留旧版事实。无用户影响时已说明理由，技术证据和移植批次留在 PR
 - [ ] 文档已按 `AGENTS.md`“文件与文档”里的表同步，新增或移动的正式文档已登记到 `docs/README.md`，临时内容只在 `.scratch/`
-- [ ] 改动了文档、`VERSION` 或文档里引用的代码常量：`python3 scripts/check_docs.py` 通过
+- [ ] 改动了文档、`VERSION` 或文档里引用的代码常量：`python3 scripts/check_docs.py --base origin/main` 通过
 - [ ] 包含数据库迁移：PostgreSQL 与 SQLite 成对添加，编号接续当前最大号，说明里写出回滚方式
 - [ ] 没有把凭据、内网地址、访问方式或新的生产拓扑标识写进已跟踪文档
 - [ ] 移除或替换了已有工具、Skill 或开关：已给出替代覆盖、兼容、迁移和回滚的证据

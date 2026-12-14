@@ -1,16 +1,16 @@
 # Octo Go HTTP Client
 
-[简体中文](README.md) · [Octo source](https://github.com/90le/octo-weknora)
+[简体中文](README.md) · [Octo source](https://github.com/90le/octo-rag)
 
 Use this module to connect a Go program to 业问 Octo. Start with a read-only request to list the knowledge bases available to the caller.
 
 ## Run a local example
 
-Use Go 1.24.2 or later. Clone `90le/octo-weknora`, then open an empty `octo-reader` directory next to the checkout. Octo retains the upstream import path for compatibility. The local `replace` points to your checkout and `v0.0.0` is a placeholder.
+Use Go 1.24.2 or later. Clone `90le/octo-rag`, then open an empty `octo-reader` directory next to the checkout. Octo retains the upstream import path for compatibility. The local `replace` points to your checkout and `v0.0.0` is a placeholder.
 
 ```sh
 go mod init example.com/octo-reader
-go mod edit -require=github.com/Tencent/WeKnora/client@v0.0.0 -replace=github.com/Tencent/WeKnora/client=../octo-weknora/client
+go mod edit -require=github.com/Tencent/WeKnora/client@v0.0.0 -replace=github.com/Tencent/WeKnora/client=../octo-rag/client
 ```
 
 Save this program as `main.go`. Set `OCTO_RAG_HOST` to the deployment root, for example `https://octo.example.com`. Include any proxy prefix and omit `/api/v1`. Supply `OCTO_RAG_API_KEY` through the environment, then run `go run .`. The example reads both variables explicitly.

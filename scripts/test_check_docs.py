@@ -314,6 +314,42 @@ class Changelog(unittest.TestCase):
             with self.assertRaises(ValueError):
                 add(changed, "1.10.0", "改进", "入口", "换行\n### 修复")
 
+    def test_pending_topics_unique_across_categories_without_rewriting_history(self):
+        repeated = "### 新增\n\n- **扫描 pdf**　另一个变化。\n\n### 修复"
+        self.assertTrue(self.check(self.text.replace("### 修复", repeated, 1)))
+        pending, history = self.text.split("## [1.10.0]")
+        self.assertEqual(self.check(pending + "## [1.10.0]" + history.replace("### 修复", repeated)), [])
+
+    def test_history_survives_pending_edits_and_next_release(self):
+        changes = check_docs.octo_changelog.published_changes
+        pending = self.text.replace("首次读取更快。", "更新待发布说明。")
+        released = pending.replace("## [未发布]", "## [未发布]\n\n## [1.11.0] - 2026-12-13")
+        for current in (pending, released, released.replace("\n", "\r\n")):
+            self.assertEqual(changes(self.text, current), [])
+            for error in (current.replace("释放资源。", "移植新功能。"), current.replace("2026-12-12", "2026-12-11"),
+                          current.replace("## [1.9.0]", "## [1.9.1]"), current.split("## [1.9.0]")[0]):
+                self.assertTrue(changes(self.text, error))
+
+    def test_local_history_base_and_missing_explicit_ref(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(check_docs, "ROOT", Path(tmp)):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
+            with patch.dict(os.environ, env, clear=True):
+                def git(*args):
+                    subprocess.run(["git", *args], cwd=tmp, check=True, capture_output=True)
+                git("init", "-q", "-b", "main")
+                (Path(tmp) / "CHANGELOG.md").write_bytes(self.text.encode())
+                git("add", "CHANGELOG.md")
+                git("-c", "user.name=tests", "-c", "user.email=tests@example.org", "commit", "-qm", "base")
+                self.assertIsNone(check_docs.changelog_base())
+                self.assertEqual(check_docs.changelog_base("main"), self.text)
+                git("update-ref", "refs/remotes/origin/main", "HEAD")
+                with patch.dict(os.environ, GITHUB_EVENT_NAME=""):
+                    self.assertEqual(check_docs.changelog_base(), self.text)
+                for bad in ("missing", "--help"):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        check_docs.changelog_base(bad)
+
     def test_cli_writes_only_when_requested(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -10,7 +10,7 @@ Example native settings:
 
 ```json
 {
-  "repository": "90le/octo-weknora",
+  "repository": "90le/octo-rag",
   "ref": "main",
   "paths": ["README.md", "docs"]
 }

@@ -7,7 +7,7 @@
 // @termsOfService  http://swagger.io/terms/
 //
 // @contact.name   Octo GitHub
-// @contact.url    https://github.com/90le/octo-weknora
+// @contact.url    https://github.com/90le/octo-rag
 //
 // @BasePath  /api/v1
 //

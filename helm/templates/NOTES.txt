@@ -63,7 +63,7 @@ Neo4j is enabled. To view its browser at http://localhost:7474
 {{- end }}
 
 Documentation:
-  Chart guide: https://github.com/90le/octo-weknora/blob/main/helm/README.md
-  Octo builds: https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md
-  API: https://github.com/90le/octo-weknora/blob/main/website-docs/04-api/01-api-overview.md
-  Troubleshooting: https://github.com/90le/octo-weknora/blob/main/website-docs/01-getting-started/05-troubleshooting.md
+  Chart guide: https://github.com/90le/octo-rag/blob/main/helm/README.md
+  Octo builds: https://github.com/90le/octo-rag/blob/main/docs/ops/deploy.md
+  API: https://github.com/90le/octo-rag/blob/main/website-docs/04-api/01-api-overview.md
+  Troubleshooting: https://github.com/90le/octo-rag/blob/main/website-docs/01-getting-started/05-troubleshooting.md

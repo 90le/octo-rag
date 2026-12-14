@@ -69,7 +69,7 @@ try {
   assert.equal((await page.goto(origin + '/')).status(), 200);
   await expectTheme(page, false);
   const masthead = await headerGeometry(page);
-  assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-weknora');
+  assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-rag');
   assert.equal(await page.getByRole('navigation', { name: '业问工作区指南' }).getByRole('link').count(), 3);
   await page.getByRole('switch', { name: '切换到深色' }).click();
   await expectTheme(page, true);
@@ -86,7 +86,7 @@ try {
   assert.match(await diagram.textContent(), /docreader/, 'The quickstart Mermaid diagram must render with its own labels');
   assert.equal(await page.getByRole('link', { name: '文档首页', exact: true }).count(), 0);
   assert.deepEqual((await headerGeometry(page)).controls, masthead.controls);
-  assert.equal(await page.locator('#main-navigation').getByRole('link', { name: '版本', exact: true }).getAttribute('href'), 'https://github.com/90le/octo-weknora/releases');
+  assert.equal(await page.locator('#main-navigation').getByRole('link', { name: '版本', exact: true }).getAttribute('href'), 'https://github.com/90le/octo-rag/releases');
   assert.deepEqual((await headerGeometry(page)).links.map(link => link[0]), ['快速开始', '架构', '功能', 'API', '客户端', '开发', '版本', 'GitHub']);
   assert.equal(await page.locator('.wk-header').evaluate(el => el.getBoundingClientRect().height), 64);
   assert.equal(context.pages().length, 1);
@@ -216,7 +216,7 @@ try {
       await page.evaluate(() => document.fonts.ready);
       assert.match(await page.title(), /业问 Octo/);
       assert.equal(await page.locator('.wk-brand').getAttribute('aria-label'), '业问 Octo 首页');
-      assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-weknora');
+      assert.equal(await page.locator('.wk-header-github').getAttribute('href'), 'https://github.com/90le/octo-rag');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(overflow <= 1, `${path} at ${width}px overflows horizontally by ${overflow}px`);
       const dimensions = await page.locator('.wk-header').evaluate(el => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, scrollWidth: el.scrollWidth }));

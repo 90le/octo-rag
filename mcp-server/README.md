@@ -6,7 +6,7 @@
 
 ## 快速使用
 
-在 [Octo 仓库](https://github.com/90le/octo-weknora)根目录运行以下命令。通过宿主环境传入 `OCTO_MCP_BASE_URL` 和 `OCTO_MCP_API_KEY`，不要把真实配置写入仓库。
+在 [Octo 仓库](https://github.com/90le/octo-rag)根目录运行以下命令。通过宿主环境传入 `OCTO_MCP_BASE_URL` 和 `OCTO_MCP_API_KEY`，不要把真实配置写入仓库。
 
 ```bash
 uv run --project mcp-server --locked octo-mcp-server --check-only

@@ -1,6 +1,6 @@
 # Security Policy
 
-> **fork 说明（90le/octo-weknora）**：本仓库是业问 Octo 的 fork，由 fork 的维护者自行维护。下面是上游 WeKnora 的安全策略原文；其中提到的 “WeKnora team” 和 GitHub 私密漏洞报告入口指向上游仓库。本仓库的安全问题请联系仓库维护者。
+> **fork 说明（90le/octo-rag）**：本仓库是业问 Octo 的 fork，由 fork 的维护者自行维护。下面是上游 WeKnora 的安全策略原文；其中提到的 “WeKnora team” 和 GitHub 私密漏洞报告入口指向上游仓库。本仓库的安全问题请联系仓库维护者。
 
 ## Reporting a Vulnerability
 

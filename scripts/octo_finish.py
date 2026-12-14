@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Preview or retire merged local Octo topic branches, never remote refs or worktrees."""
+"""Preview merged local topics. Removing one idle linked checkout requires explicit consent."""
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -105,7 +107,50 @@ def recent_heads(base):
     return {row[1] for line in parents.splitlines() if len(row := line.split()) == 2}
 
 
-def inventory(branch=None, expected=None, apply=False, recent=False):
+def plan_id(base, entries):
+    payload = json.dumps([base, entries], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def check_worktree(path, ref, oid):
+    """Never infer an idle worktree from its clean status. Require its exact registration."""
+    if not path.is_absolute() or not path.is_dir() or path.resolve() != path:
+        raise RuntimeError("请指定已登记工作树的真实绝对路径")
+    if ROOT.is_relative_to(path) or Path.cwd().resolve().is_relative_to(path):
+        raise RuntimeError("不能移除当前工作树或当前目录")
+    areas = []
+    for record in git("worktree", "list", "--porcelain", "-z").split("\0\0"):
+        if record:
+            areas.append(dict(item.partition(" ")[::2] for item in record.split("\0") if item))
+    matches = [item for item in areas if item.get("branch") == ref]
+    if len(matches) != 1 or matches[0] is areas[0] or ref in operation_branches():
+        raise RuntimeError("仅可移除独占该分支、无进行中操作的附加工作树")
+    area = matches[0]
+    if Path(area["worktree"]) != path or area.get("HEAD") != oid or "locked" in area or "prunable" in area:
+        raise RuntimeError("工作树锁定、不可用或登记与预期不符")
+    if any(Path(item["worktree"]).is_relative_to(path) for item in areas if item is not area):
+        raise RuntimeError("工作树内还包含其他工作树")
+
+    def at(*args):
+        return git("--no-optional-locks", "-C", str(path), *args)
+
+    # Reject a stale registration whose path now points at a different checkout.
+    meta = Path(at("rev-parse", "--absolute-git-dir"))
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    if (meta.parent != common / "worktrees" or Path(at("rev-parse", "--show-toplevel")) != path
+            or at("symbolic-ref", "-q", "HEAD") != ref or at("rev-parse", "HEAD") != oid):
+        raise RuntimeError("工作树身份或提交已变化")
+    for marker in ("locked", "index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                   "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "config.worktree"):
+        if (meta / marker).exists():
+            raise RuntimeError("工作树锁定、正在使用或含本地设置")
+    if (at("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
+            or any(not row.startswith("H ") for row in at("ls-files", "-v", "-z").split("\0") if row)
+            or any(row.startswith("160000 ") for row in at("ls-files", "--stage", "-z").split("\0"))):
+        raise RuntimeError("工作树存在改动、本地资料、忽略文件、隐藏状态或子模块")
+
+
+def inventory(branch=None, expected=None, apply=False, recent=False, worktree=None):
     snapshot = refs()
     base = check_main(snapshot, online=apply)
     if branch is not None and "refs/heads/" + branch not in snapshot:
@@ -132,7 +177,7 @@ def inventory(branch=None, expected=None, apply=False, recent=False):
             reason = "保护分支或非主题分支"
         elif expected and expected != oid:
             reason = "提交号与预期不符"
-        elif held:
+        elif held and worktree is None:
             reason = "工作树占用"
         elif symref or ref in aliases:
             reason = "符号引用或被符号引用指向"
@@ -143,6 +188,9 @@ def inventory(branch=None, expected=None, apply=False, recent=False):
         if reason:
             print(f"跳过 {name} {oid}  {reason}")
         else:
+            if worktree is not None:
+                check_worktree(worktree, ref, oid)
+                print("将同时移除指定工作树，请确认无人使用")
             candidates[name] = (oid, config[name])
             print(f"可清理 {name} {oid}")
     return base, candidates
@@ -167,7 +215,7 @@ def prepared(commands):
             raise RuntimeError("Git 引用事务失败，请重新核对本地分支")
 
 
-def retire(base, candidates):
+def retire(base, candidates, worktree=None):
     # git branch -d cannot take an expected old OID. Check ancestry above and
     # insist on those same tips plus both main refs when acquiring Git's locks.
     commands = [f"verify {ref}\0{base}\0" for ref in (MAIN, ORIGIN)]
@@ -183,8 +231,19 @@ def retire(base, candidates):
             raise RuntimeError("当前分支或主线引用已改变，请重新预览")
         for name, (oid, before) in candidates.items():
             ref = "refs/heads/" + name
-            if snapshot.get(ref) != (oid, "", False) or ref in aliases or before != config[name]:
+            if snapshot.get(ref) != (oid, "", worktree is not None) or ref in aliases or before != config[name]:
                 raise RuntimeError(f"{name} 状态或工作树占用已变化，整批取消")
+        if worktree is not None:
+            if len(candidates) != 1:
+                raise RuntimeError("一次只能移除一个工作树")
+            name, (oid, _) = next(iter(candidates.items()))
+            ref = "refs/heads/" + name
+            check_worktree(worktree, ref, oid)
+            # Git performs another cleanliness and lock check. Never force.
+            git("worktree", "remove", str(worktree))
+            if refs().get(ref) != (oid, "", False):
+                raise RuntimeError("工作树已移除，分支占用发生变化，保留分支")
+            print("已移除指定工作树")
     for name, (oid, _) in candidates.items():
         print(f"已清理 {name} {oid}")
 
@@ -207,7 +266,7 @@ def retire(base, candidates):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="预览已合并的 Octo 本地主题分支，也可按完整提交号清理。不会删除工作树或远端分支。",
+        description="预览已合并的本地主题分支。默认保留工作树，永不删除远端分支。",
         allow_abbrev=False,
     )
     scope = parser.add_mutually_exclusive_group()
@@ -215,6 +274,9 @@ def main(argv=None):
     scope.add_argument("--all-merged", action="store_true", help="全部符合条件的已合并本地主题分支")
     scope.add_argument("--after-merge", action="store_true", help="仅此次 main 快进引入的同名跟踪分支")
     parser.add_argument("--expect", help="指定分支的完整 PR head 提交号")
+    parser.add_argument("--expect-plan", help="--all-merged 预览时输出的完整清单摘要")
+    parser.add_argument("--worktree", type=Path, help="仅单分支可指定待移除的附加工作树绝对路径")
+    parser.add_argument("--confirm-idle", action="store_true", help="已确认指定工作树无人使用，允许同时移除")
     parser.add_argument("--apply", action="store_true", help="核对远端 main 后执行，默认仅预览")
     args = parser.parse_args(argv)
     if args.expect is not None and (
@@ -223,12 +285,26 @@ def main(argv=None):
         parser.error("--expect 需要指定 --branch 和完整提交号")
     if args.apply and not (args.all_merged or args.after_merge or (args.branch and args.expect)):
         parser.error("执行时请指定 --branch <分支> --expect <完整提交号> 或 --all-merged / --after-merge")
+    if args.expect_plan is not None and (not args.all_merged or not re.fullmatch("[0-9a-f]{64}", args.expect_plan)):
+        parser.error("--expect-plan 仅接受 --all-merged 预览的完整摘要")
+    if args.apply and args.all_merged and not args.expect_plan:
+        parser.error("批量清理前请用 --all-merged 预览，再提供 --expect-plan <摘要>")
+    if args.worktree is not None and (not args.branch or not args.expect or (args.apply and not args.confirm_idle)):
+        parser.error("--worktree 需要 --branch 与 --expect，执行前还需 --confirm-idle 确认无人使用")
+    if args.confirm_idle and (not args.worktree or not args.apply):
+        parser.error("--confirm-idle 仅用于 --worktree 与 --apply")
     try:
         if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
             raise RuntimeError("未在脚本所属工作树中找到 Git 仓库")
-        base, entries = inventory(args.branch, args.expect, args.apply, args.after_merge)
+        base, entries = inventory(args.branch, args.expect, args.apply, args.after_merge, args.worktree)
+        if args.all_merged:
+            token = plan_id(base, entries)
+            if args.expect_plan and token != args.expect_plan:
+                raise RuntimeError("主线或清单已变化，请重新预览")
+            if not args.apply:
+                print(f"批量清单 --expect-plan {token}")
         if args.apply and entries:
-            retire(base, entries)
+            retire(base, entries, args.worktree)
         print(f"{'已清理' if args.apply else '预览可清理'} {len(entries)} 个本地主题分支")
         return 1 if args.branch and not entries else 0
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:

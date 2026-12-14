@@ -582,14 +582,14 @@ flowchart LR
 
 ### 独立 Python MCP 服务 {#第二部分-weknora-作为-mcp-server-mcp-server}
 
-[`mcp-server/`](https://github.com/90le/octo-weknora/tree/main/mcp-server) 是调用业问 HTTP API 的独立适配器。它使用工作区 API Key，工具清单与内置端点、CLI 各自独立。内置端点的令牌和工具范围不能直接沿用到这里。
+[`mcp-server/`](https://github.com/90le/octo-rag/tree/main/mcp-server) 是调用业问 HTTP API 的独立适配器。它使用工作区 API Key，工具清单与内置端点、CLI 各自独立。内置端点的令牌和工具范围不能直接沿用到这里。
 
 #### 安装方式 {#_2-1-安装方式}
 
 从业问仓库检出源码并安装 uv。将路径替换为本机检出目录，先在客户端环境中配置 `OCTO_MCP_BASE_URL` 和 `OCTO_MCP_API_KEY`，再用锁文件启动。
 
 ```bash
-uv run --project /absolute/path/to/octo-weknora/mcp-server --locked octo-mcp-server
+uv run --project /absolute/path/to/octo-rag/mcp-server --locked octo-mcp-server
 ```
 
 默认使用 stdio。旧命令 `weknora-mcp-server` 与 `weknora-server` 仍可调用同一适配器。这里使用本地项目，不依赖远程发布包。
@@ -711,7 +711,7 @@ SSE 与 HTTP 传输由 `MCPAuthMiddleware`（ASGI 中间件）统一鉴权：客
   "mcpServers": {
     "octo-python": {
       "command": "uv",
-      "args": ["run", "--project", "/absolute/path/to/octo-weknora/mcp-server", "--locked", "octo-mcp-server"],
+      "args": ["run", "--project", "/absolute/path/to/octo-rag/mcp-server", "--locked", "octo-mcp-server"],
       "env": {
         "OCTO_MCP_BASE_URL": "https://octo.example/api/v1",
         "OCTO_MCP_API_KEY": "WORKSPACE_API_KEY"

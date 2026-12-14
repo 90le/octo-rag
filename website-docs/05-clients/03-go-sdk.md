@@ -12,10 +12,10 @@ module github.com/Tencent/WeKnora/client
 go 1.24.2
 ```
 
-使用业问源码中的 SDK 时保留上述导入路径。`cli/go.mod` 已通过 `replace` 指向同一份检出的 `../client`。在独立 Go 项目中使用相同代码时，先检出[业问仓库](https://github.com/90le/octo-weknora)，然后在自己项目的模块根目录执行下面两行。请将绝对路径换成本机实际路径。
+使用业问源码中的 SDK 时保留上述导入路径。`cli/go.mod` 已通过 `replace` 指向同一份检出的 `../client`。在独立 Go 项目中使用相同代码时，先检出[业问仓库](https://github.com/90le/octo-rag)，然后在自己项目的模块根目录执行下面两行。请将绝对路径换成本机实际路径。
 
 ```bash
-go mod edit -replace=github.com/Tencent/WeKnora/client=/absolute/path/to/octo-weknora/client
+go mod edit -replace=github.com/Tencent/WeKnora/client=/absolute/path/to/octo-rag/client
 go get github.com/Tencent/WeKnora/client
 ```
 

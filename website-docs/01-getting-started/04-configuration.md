@@ -1,6 +1,6 @@
 # 配置详解
 
-业问 Octo 的配置级别从低到高如下。部署先确认[安装方式](./02-installation.md)，工作区、群聊与知识库的操作见[配置指南](https://github.com/90le/octo-weknora/blob/main/docs/product/configuration.md)。
+业问 Octo 的配置级别从低到高如下。部署先确认[安装方式](./02-installation.md)，工作区、群聊与知识库的操作见[配置指南](https://github.com/90le/octo-rag/blob/main/docs/product/configuration.md)。
 
 | 层 | 位置 | 用途 |
 | --- | --- | --- |
@@ -266,7 +266,7 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 
 ### 镜像构建参数（从源码构建时）
 
-业问从源码构建前端和应用镜像，构建参数与提交核对方式见[构建与部署](https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md)。
+业问从源码构建前端和应用镜像，构建参数与提交核对方式见[构建与部署](https://github.com/90le/octo-rag/blob/main/docs/ops/deploy.md)。
 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |

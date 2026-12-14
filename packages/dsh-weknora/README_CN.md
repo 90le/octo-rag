@@ -2,7 +2,7 @@
 
 [English](./README.md) · 简体中文
 
-[业问 Octo](https://github.com/90le/octo-weknora) 由秒针维护。插件通过 REST 和流式接口，让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）检索已授权的知识库、翻阅原文，或委托业问生成带引用的回答。无需安装 Octo CLI。
+[业问 Octo](https://github.com/90le/octo-rag) 由秒针维护。插件通过 REST 和流式接口，让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）检索已授权的知识库、翻阅原文，或委托业问生成带引用的回答。无需安装 Octo CLI。
 
 ## 安装与第一次检索
 

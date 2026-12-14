@@ -15,7 +15,7 @@ export type SiteNavItem = {
 export const productName = '业问 Octo';
 export const publisher = '秒针';
 export const productDescription = '从团队资料中检索有出处的答案，在群聊和工作台里跟进未解决的问题，按授权使用智能体、自动化任务与 Wiki。';
-export const repositoryUrl = 'https://github.com/90le/octo-weknora';
+export const repositoryUrl = 'https://github.com/90le/octo-rag';
 export const brandAssets = {
   light: '/docs/brand/yewen-horizontal.svg',
   dark: '/docs/brand/yewen-horizontal-dark.svg',

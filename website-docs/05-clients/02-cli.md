@@ -6,11 +6,11 @@
 
 ### 从源码构建（当前受支持的安装方式）
 
-从[业问仓库](https://github.com/90le/octo-weknora)构建当前源码。独立模块 `cli/` 使用 Go 1.26+，保留模块路径 `github.com/Tencent/WeKnora/cli`。已检出仓库时跳过前两行。
+从[业问仓库](https://github.com/90le/octo-rag)构建当前源码。独立模块 `cli/` 使用 Go 1.26+，保留模块路径 `github.com/Tencent/WeKnora/cli`。已检出仓库时跳过前两行。
 
 ```bash
-git clone https://github.com/90le/octo-weknora.git
-cd octo-weknora
+git clone https://github.com/90le/octo-rag.git
+cd octo-rag
 make -C cli build
 ./cli/bin/octo version
 ```

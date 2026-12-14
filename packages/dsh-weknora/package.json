@@ -15,14 +15,14 @@
   ],
   "license": "MIT",
   "author": "业问 Octo · 秒针",
-  "homepage": "https://github.com/90le/octo-weknora/tree/main/packages/dsh-weknora",
+  "homepage": "https://github.com/90le/octo-rag/tree/main/packages/dsh-weknora",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/90le/octo-weknora.git",
+    "url": "git+https://github.com/90le/octo-rag.git",
     "directory": "packages/dsh-weknora"
   },
   "bugs": {
-    "url": "https://github.com/90le/octo-weknora/issues"
+    "url": "https://github.com/90le/octo-rag/issues"
   },
   "type": "module",
   "main": "./dist/index.js",
