@@ -60,7 +60,9 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 已自愿安装项目 Git 钩子的开发者可运行 `git config --local octo.cleanupMerged true` 开启自动收尾。仅在本地 `main` 快进后处理刚合入的 PR，要求本地分支跟踪同名远端分支且指向该合并的第二父提交。用 `git config --local --unset octo.cleanupMerged` 关闭。未安装钩子时可在快进后直接运行 `python3 scripts/octo_finish.py --after-merge --apply`。
 
-执行时会核对远端 `main`、当前主线与各分支头。保留未合并、非主题、自定义配置、存在符号引用或被任一工作树占用的分支。清理工具不会移除工作树。临时工作树需先确认无人使用、无未保留改动及本地资料，再单独移除。需要清理长期积累时先预览整份清单，确认后使用 `--all-merged --apply`。保护其他本地主题可给它设置分支说明。
+执行前复核远端和本地 `main`，保护未合并、非主题、有自定义配置和被占用的分支。批量清理先运行 `python scripts/octo_finish.py --all-merged`，核对预览后追加 `--expect-plan <预览摘要> --apply`。提交或候选发生变化须重新预览。
+
+默认不移除工作树。仅在已确认空闲的单个附加工作树上，使用 `--branch <主题分支> --expect <完整头提交> --worktree <真实绝对路径>` 预览，核实无编辑器、进程和代理使用后再追加 `--confirm-idle --apply`。锁定、有在途操作、未提交更改或本地资料（含忽略文件）时保留，不强制删除。
 
 ## 2. 提交
 

@@ -21,6 +21,7 @@ The exit status is non-zero when any check fails.
 """
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import os
@@ -625,7 +626,31 @@ def check_links(files, findings):
                         findings.add("links", path, number, f"锚点不存在：{target}")
 
 
-def check_versions(findings):
+def changelog_base(base=None):
+    """Read the PR base locally only. A shallow checkout may lack its parent."""
+    def git(*args):
+        return subprocess.run(
+            ["git", "--no-replace-objects", *args], cwd=ROOT, capture_output=True, timeout=30,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, check=True,
+        ).stdout.decode("utf-8")
+
+    if base is None:
+        if not (ROOT / ".git").exists():
+            return None
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            base = "HEAD^1"
+        else:
+            base = "refs/remotes/origin/main"
+        try:
+            git("rev-parse", "--verify", "--quiet", base + "^{commit}")
+        except subprocess.CalledProcessError:
+            return None
+    oid = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip()
+    ancestor = git("merge-base", "HEAD", oid).strip()
+    return git("show", ancestor + ":CHANGELOG.md")
+
+
+def check_versions(findings, base=None):
     try:
         expected = _read_version_file(ROOT / "VERSION")
     except (OSError, ValueError) as error:
@@ -633,8 +658,20 @@ def check_versions(findings):
         return
     notes = ROOT / "CHANGELOG.md"
     if notes.is_file():
-        for line, reason in octo_changelog.validate(read_text(notes), expected.lstrip("v")):
+        current = read_text(notes)
+        for line, reason in octo_changelog.validate(current, expected.lstrip("v")):
             findings.add("changelog", notes, line, reason)
+        try:
+            previous = changelog_base(base)
+            if previous is None:
+                print("changelog: 缺少可用的本地基线，仅检查格式。可用 --base 指定已获取的基线。")
+            else:
+                for line, reason in octo_changelog.published_changes(previous, current):
+                    findings.add("changelog", notes, line, reason)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            findings.add("changelog", notes, 0, "无法读取日志基线，请核对 --base 与本地提交历史")
+    else:
+        findings.add("changelog", notes, 0, "缺少更新日志")
     for name, loader in VERSION_SOURCES.items():
         path = ROOT / name
         try:
@@ -1000,7 +1037,10 @@ def check_ci_names(findings):
         findings.add("facts", path, number, f"CI 里没有名为“{name}”的检查；检查改名时同步改文档")
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="检查项目文档与发布记录", allow_abbrev=False)
+    parser.add_argument("--base", help="指定本地基线引用，核对与 HEAD 共同祖先的已发布记录")
+    args = parser.parse_args(argv)
     findings = Findings()
     files = doc_files()
     missing = [str(p.relative_to(ROOT)) for p in files if not p.is_file()]
@@ -1008,7 +1048,7 @@ def main():
         findings.add("links", ROOT / name, 0, "文档清单里的文件不存在")
     present = [p for p in files if p.is_file()]
     check_links(present, findings)
-    check_versions(findings)
+    check_versions(findings, args.base)
     check_secrets(present, findings)
     check_secrets([ROOT / octo_roadmap.DIRECTORY / "progress.json"], findings)
     try:

@@ -30,6 +30,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - run: python3 scripts/test_octo_engineering.py
       - run: python3 scripts/octo.py modes --root .
       - run: python3 scripts/test_octo_baseline.py
