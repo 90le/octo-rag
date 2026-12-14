@@ -1,0 +1,192 @@
+// Real dialogs against an isolated, synthetic workspace. No external traffic.
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+const enabled = process.env.BROWSERSKILL_TEST_CHROMIUM && process.env.BROWSERSKILL_TEST_PLAYWRIGHT
+const root = fileURLToPath(new URL('../../../', import.meta.url))
+const fixture = {
+  name: 'internal-expert-fixture',
+  enforce: 'pre',
+  resolveId(id) {
+    const path = id.replaceAll('\\', '/')
+    if (path === '/expert.js') return '\0entry'
+    if (/\/(?:stores\/auth|utils\/request|api\/(?:agent|knowledge-base|organization|tenant\/members|chat)|components\/settings\/useConfirmDelete)(?:\.ts)?$/.test(path)) return '\0services'
+    if (/\/(?:document-preview|EmptyState)\.vue$/.test(path)) return '\0empty'
+  },
+  load(id) {
+    if (id === '\0empty') return 'export default {render: () => null}'
+    if (id === '\0entry') return `
+      import { createApp, h } from 'vue'
+      import { createI18n } from 'vue-i18n'
+      import { createRouter, createMemoryHistory } from 'vue-router'
+      import TDesign from 'tdesign-vue-next'
+      import 'tdesign-vue-next/dist/tdesign.css'
+      import '/src/assets/theme/theme.css'
+      import messages from '/src/i18n/locales/zh-CN.ts'
+      import Expert from '/src/views/agent/InternalExpertDialog.vue'
+      import Library from '/src/views/artifacts/ArtifactLibrary.vue'
+      const router = createRouter({history:createMemoryHistory(), routes:[{path:'/',component:Library}]})
+      const params = new URLSearchParams(location.search)
+      const props = params.has('kb') ? { kbId: 'kb' } : params.has('agent') ? { agentId: 'a' } : {}
+      createApp({render: () => h(params.has('files') ? Library : Expert, props)})
+        .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':messages}})).use(TDesign).use(router).mount('#app')
+    `
+    if (id === '\0services') return `
+      import { reactive } from 'vue'
+      const auth = window.auth = reactive({ admin:!location.search.includes('viewer'), user:{id:'me'}, effectiveTenantId:9, hasRole(){return this.admin} })
+      export const useAuthStore = () => auth
+      export const useConfirmDelete = () => () => {}
+      export const downloadArtifact = () => {}
+      export const listAgents = async () => ({data:[{id:'a',name:'产品支持助手',tenant_id:9,config:{kb_selection_mode:'selected',knowledge_bases:['kb']}}]})
+      export const listKnowledgeBases = async () => ({data:[{id:'kb',name:'产品使用手册',tenant_id:9},{id:'foreign',name:'其他空间',tenant_id:10}]})
+      export const listMyOrganizations = async () => ({success:true,data:{organizations:[{id:'org',name:'产品部'}]}})
+      export const fetchAllTenantMembers = async () => [{status:'active',user_id:'u',username:'成员'}]
+      const expert = '/api/v1/octo/experts'
+      const artifacts = '/api/v1/artifacts'
+      const rows = auth.admin ? [] : [{id:'e',name:'运营流程专家',status:'published',permissions:['discover']}]
+      const writes = window.writes = []
+      const file = {session_id:'s',message_id:'m',index:0,file_name:'用户调研周报.md',file_size:1024,
+        favorite:false,source_path:'report.md',version_count:2,im_channel_artifact:true,delivery_state:'failed',
+        created_at:new Date().toISOString(),expires_at:new Date(Date.now()+86400000).toISOString()}
+      const old = {...file,message_id:'old',delivery_state:'sent'}
+      const ok = data => ({success:true,data})
+      export async function get(path, options) {
+        if(path===expert) return ok(rows.slice())
+        if(path===expert+'/e/dependencies') return ok({revision:2,teams:1,channels:2})
+        if(path===artifacts+'/usage') return ok({file_count:2,logical_bytes:2048,scope:'accessible_artifact_versions'})
+        if(path===artifacts && options.params.center==='true'){
+          const history = options.params.session_id === 's' && options.params.index===0
+          return {...ok(history ? [file,old] : [file]),total:history?2:1,source_options:[]}
+        }
+        throw Error('unexpected read')
+      }
+      export async function post(path, body) {
+        writes.push([path,body])
+        if(path===expert) {
+          if(body.draft.knowledge_base_ids.join()!=='kb'||body.draft.agent_id!=='a')throw Error('bad draft')
+          rows.push({...body.draft,id:'e',revision:1,status:'draft',permissions:['edit','publish']})
+          return ok(rows[0])
+        }
+        if(path===expert+'/e/simulate') {
+          const matched=body.question==='如何导出报表？'
+          return ok({revision:1,matched,sent:false,simulation_token:matched?'proof':'',teams:1,channels:2})
+        }
+        if(path===expert+'/e/publish' && body.revision===1 && body.simulation_token==='proof'){
+          rows[0]={...rows[0],revision:2,status:'published'};return ok(rows[0])
+        }
+        if(path===expert+'/e/pause' && body.revision===2){
+          rows[0]={...rows[0],revision:3,status:'paused'};return ok(rows[0])
+        }
+        if(path===artifacts+'/favorite')return ok({favorite:body.favorite})
+        throw Error('unexpected write')
+      }
+      export {post as put,post as del,post as getDown}
+    `
+  },
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      if (req.url.split('?')[0] !== '/') return next()
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.end('<style>body{margin:0;font:14px var(--app-font-family)}#app{height:100vh}</style><div id="app"></div><script src="/tdesign-icons/0.4.1/fonts/index.js"></script><script type="module" src="/expert.js"></script>')
+    })
+  },
+}
+
+test('internal expert simulation gates publishing and artifact history selects the exact original', { skip: !enabled }, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.BROWSERSKILL_TEST_PLAYWRIGHT).href)
+  const cacheDir = resolve(root, '../.scratch/vite-internal-expert')
+  const server = await createServer({
+    root, cacheDir, configFile: false, plugins: [fixture, vue()],
+    resolve: { alias: { '@': resolve(root, 'src') } },
+    optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-router', 'vue-i18n', 'tdesign-vue-next'] },
+    server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [root, cacheDir] } },
+  })
+  let browser
+  try {
+    await server.listen()
+    const origin = 'http://127.0.0.1:' + server.httpServer.address().port
+    browser = await chromium.launch({ executablePath: process.env.BROWSERSKILL_TEST_CHROMIUM, headless: true })
+    const page = await browser.newPage({ viewport: { width: 1120, height: 860 } })
+    page.setDefaultTimeout(12000)
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url())
+      return url.origin === origin && !url.pathname.startsWith('/api/') ? route.continue() : route.abort()
+    })
+    const shot = async name => {
+      if (!process.env.OCTO_REVIEW_SCREENSHOTS) return
+      await page.waitForTimeout(380)
+      await page.screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, name + '.png') })
+    }
+    const button = name => page.getByRole('button', {name,exact:true})
+    await page.goto(origin + '/?agent', {timeout:60000})
+    assert.deepEqual(errors, [])
+    await button('保存草稿').waitFor()
+    assert.equal(await button('保存草稿').isDisabled(), true)
+    await page.goto(origin + '/?kb')
+    await page.getByText('产品使用手册', {exact:true}).first().waitFor()
+    const areas = page.locator('.expert-fields textarea')
+    await areas.nth(0).fill('解答产品配置、报表生成及导出问题。')
+    await areas.nth(1).fill('如何导出报表？')
+    await areas.nth(2).fill('怎样申请财务报销？')
+    await shot('expert-draft')
+    await page.locator('summary').click()
+    await button('+ 添加授权').click()
+    const pickers = page.locator('.grant .t-select')
+    await pickers.first().click()
+    await page.getByText('产品部', {exact:true}).click()
+    await pickers.last().click()
+    await page.getByText('成员', {exact:true}).last().click()
+    await page.getByText('发现', {exact:true}).click()
+    await shot('expert-grants')
+    await button('保存草稿').click()
+    await button('怎样申请财务报销？').click()
+    await button('模拟匹配').click()
+    await page.getByText(/未匹配/).waitFor()
+    assert.equal(await button('发布').isDisabled(), true)
+    await button('如何导出报表？').click()
+    await button('模拟匹配').click()
+    await page.getByText(/匹配成功/).waitFor()
+    await button('怎样申请财务报销？').click()
+    assert.equal(await button('发布').isDisabled(), true)
+    await button('如何导出报表？').click()
+    await button('模拟匹配').click()
+    await page.getByText(/匹配成功/).waitFor()
+    await shot('expert-simulated')
+    await button('发布').click()
+    await page.getByText('已发布',{exact:true}).waitFor()
+    await shot('expert-directory')
+    await button('停用专家').click()
+    await page.getByText(/当前依赖/).waitFor()
+    await button('停用专家').click()
+    await page.getByText('已停用',{exact:true}).waitFor()
+    assert.equal(await page.evaluate(() => window.writes.length), 6)
+    assert.deepEqual(await page.evaluate(() => window.writes[0][1].draft.grants),
+      [{organization_id:'org',user_id:'u',permissions:['discover']}])
+    await page.goto(origin + '/?viewer')
+    await page.getByText('运营流程专家').waitFor()
+    for (const action of ['新建专家','编辑','模拟匹配','停用专家']) assert.equal(await button(action).count(), 0)
+    await page.goto(origin + '/?files')
+    await page.locator('.artifact-open').click()
+    await page.getByLabel('历史版本').selectOption({index:1})
+    await page.locator('.version-tools').getByText(/已发送/).waitFor()
+    await page.locator('.preview-header').getByRole('button',{name:'收藏此版本'}).click()
+    await page.locator('.preview-header').getByRole('button',{name:'取消收藏'}).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.writes), [['/api/v1/artifacts/favorite',
+      {session_id:'s',message_id:'old',index:0,favorite:true}]])
+    await button('重发或修改说明').click()
+    await shot('artifact-history')
+    await page.keyboard.press('Escape')
+    await page.getByText(/更多筛选/).click()
+    await shot('artifact-files')
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser?.close()
+    await server.close()
+  }
+})

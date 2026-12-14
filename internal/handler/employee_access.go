@@ -27,6 +27,9 @@ func employeeRetrievalBindings(old *types.APIPrincipalConfig, req apiPrincipalCo
 				return nil, errors.New("expected a unique signed subject per application")
 			}
 			seen[g.Subject] = true
+			if !g.ValidExpertGrants() {
+				return nil, errors.New("invalid employee expert grants")
+			}
 			if g.UserID == "" || strings.TrimSpace(g.UserID) != g.UserID || len(g.KnowledgeBaseIDs) == 0 {
 				return nil, errors.New("employee and explicit knowledge bases are required")
 			}

@@ -615,7 +615,7 @@
               <p class="desc">{{ t('agentTeam.defaults') }}</p>
             </div>
             <div class="setting-control">
-              <AgentTeamSettings v-model="formData.config.collaboration" edit-members :scope="teamScope(authStore)"
+              <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
                 :resources="teamResources" :load-resources="loadTeamResources" :disabled="saving" />
             </div>
           </div>

@@ -127,6 +127,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 	}
 	policy := im.OctoTeamPolicyFor(in.Channel)
+	if d.Action == "joint" || d.Action == "clarify" {
+		policy = in.JointPolicy()
+		if policy.Mode == types.CollaborationModeOff {
+			return false, nil
+		}
+	}
 	// Separate clauses may include unrelated local material. They must all
 	// resolve independently before any one product receives a question.
 	if d.Action != "clarify" && len(strings.FieldsFunc(input.Question, func(r rune) bool {
@@ -143,9 +149,6 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	switch d.Action {
 	case "joint", "clarify":
-		if policy.Mode == types.CollaborationModeOff {
-			return false, nil
-		}
 		f.products, err = s.ProductParts(ctx, a.tenantID, input, d)
 		if err != nil {
 			if claimed != 0 {

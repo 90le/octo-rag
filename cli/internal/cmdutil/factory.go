@@ -222,6 +222,9 @@ func EnvCredential() (active bool, kind string) {
 // CheckConnectionEnv rejects split connection settings before an operation
 // can use a different host, profile or knowledge base than the caller intended.
 func CheckConnectionEnv() error {
+	if identity.Env("EMPLOYEE_TOOLS") != "" && !EmployeeMode() {
+		return NewError(CodeInputInvalidArgument, "employee tools require a signed employee identity")
+	}
 	if identity.MixedConnection() {
 		return NewError(CodeInputInvalidArgument, "ambiguous connection settings in OCTO_RAG_* and WEKNORA_*").
 			WithHint("configure the host and credentials in one namespace")

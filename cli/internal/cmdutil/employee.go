@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/cli/internal/identity"
 	sdk "github.com/Tencent/WeKnora/client"
@@ -29,16 +30,24 @@ func employeeClient() (*sdk.Client, error) {
 	if key == "" || token == "" || strings.ContainsAny(key+token, "\r\n") || identity.Env("TOKEN") != "" || identity.Env("PROFILE") != "" {
 		return nil, NewError(CodeInputInvalidArgument, "employee retrieval requires one API key and one signed identity without a profile or bearer token")
 	}
-	rt := employeeTransport{scheme: u.Scheme, host: u.Host, key: key, token: token}
-	return sdk.NewClient(u.Scheme+"://"+u.Host, sdk.WithTransport(rt)), nil
+	rt := employeeTransport{scheme: u.Scheme, host: u.Host, key: key, token: token, tools: employeeTools()}
+	opts := []sdk.ClientOption{sdk.WithTransport(rt)}
+	if rt.tools["expert_ask"] || rt.tools["team_delegate"] {
+		// The server allows 90 seconds for a synchronous submission.
+		opts = append(opts, sdk.WithTimeout(100*time.Second))
+	}
+	return sdk.NewClient(u.Scheme+"://"+u.Host, opts...), nil
 }
 
-type employeeTransport struct{ scheme, host, key, token string }
+type employeeTransport struct {
+	scheme, host, key, token string
+	tools                    map[string]bool
+}
 
 func (rt employeeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	discover := req.Method == http.MethodGet && req.URL.Path == "/api/v1/knowledge-bases"
 	search := req.Method == http.MethodPost && req.URL.Path == "/api/v1/knowledge-search"
-	if (!discover && !search) || req.Response != nil || req.URL.Scheme != rt.scheme || req.URL.Host != rt.host || req.Host != rt.host ||
+	if (!discover && !search && !rt.tools[employeeOperation(req.Method, req.URL.Path)]) || req.Response != nil || req.URL.Scheme != rt.scheme || req.URL.Host != rt.host || req.Host != rt.host ||
 		req.URL.User != nil || req.URL.RawPath != "" || req.URL.RawQuery != "" || req.URL.ForceQuery || req.URL.Fragment != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Tenant-ID") != "" {
 		if req.Body != nil {
 			_ = req.Body.Close()

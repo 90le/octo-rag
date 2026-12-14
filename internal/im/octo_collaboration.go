@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/sync/singleflight"
@@ -187,7 +189,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	if isOctoConfirmation(ctx) {
 		return ctx, nil, nil
 	}
-	if !types.HasIMKnowledgeScope(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || req.session == nil ||
+	if collaboration.FromContext(ctx) != nil || !types.HasIMKnowledgeScope(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || req.session == nil ||
 		req.session.ID != b.sessionID || req.session.TenantID != b.tenantID || req.agent.TenantID != b.tenantID ||
 		req.channelID != b.channelID || req.agent.ID != b.agentID || req.msg == nil ||
 		req.msg.Platform != b.msg.Platform || req.msg.ChatType != b.msg.ChatType ||
@@ -224,6 +226,22 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		intent.Extra[OctoQuestionTextKey] = intent.Content
 	}
 	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
+	var verifyExperts func(context.Context) error
+	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
+		temporary := plan
+		resolve := b.expertResolver(req, live, imQuestionText(&intent), kbIDs, temporary)
+		selection, e := resolve(ctx)
+		if e != nil {
+			plan = nil
+			notice = "暂时无法核实专家授权，本次由主智能体单独回答。"
+		} else if selection != nil {
+			plan = selection.plan.Clone()
+			if plan == nil && temporary != nil {
+				notice = "当前没有可用的明确分工，本次由主智能体单独回答。"
+			}
+			verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
+		}
+	}
 	req.teamNotice = notice
 	if plan != nil || req.teamFollowup != nil {
 		if claimer, ok := req.adapter.(teamTurnClaimer); ok {
@@ -247,6 +265,15 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		id: b.teamID(), owner: b.ownerDigest(), room: b.room(), cancel: req.cancel,
 		policy: OctoTeamPolicyFor(live), authorize: b.teamAuthorizer(ctx, plan),
 		reportAttachments: octoTeamReportAttachments(plan, attachments),
+	}
+	if verifyExperts != nil {
+		recheck := t.authorize
+		t.authorize = func(caller context.Context) error {
+			if err := recheck(caller); err != nil {
+				return err
+			}
+			return verifyExperts(caller)
+		}
 	}
 	if err := t.authorize(ctx); err != nil {
 		return ctx, nil, err

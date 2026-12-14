@@ -3101,7 +3101,7 @@ defineExpose({
             :currentAgentId="selectedAgentId" :agents="enabledAgents" :all-models="allModels"
             @close="closeAgentModeSelector" @select="handleSelectAgent" @not-ready="handleAgentNotReady" />
 
-          <AgentTeamSettings v-if="teamAvailable" :key="teamTarget" v-model="teamChoice" composer
+          <AgentTeamSettings v-if="teamAvailable" :key="teamTarget" v-model="teamChoice" composer :lead-agent-id="selectedAgentId"
             :scope="teamScope" :policy="teamPolicy" :edit-members="editTeamMembers"
             :disabled="composerLocked || isReplying" :resources="teamResources" :load-resources="loadTeamResources" />
 

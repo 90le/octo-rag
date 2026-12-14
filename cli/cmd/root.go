@@ -19,6 +19,7 @@ import (
 	configcmd "github.com/Tencent/WeKnora/cli/cmd/config"
 	"github.com/Tencent/WeKnora/cli/cmd/doc"
 	"github.com/Tencent/WeKnora/cli/cmd/doctor"
+	"github.com/Tencent/WeKnora/cli/cmd/employee"
 	"github.com/Tencent/WeKnora/cli/cmd/kb"
 	linkcmd "github.com/Tencent/WeKnora/cli/cmd/link"
 	mcpcmd "github.com/Tencent/WeKnora/cli/cmd/mcp"
@@ -173,12 +174,12 @@ of read and chat tools to AI agents over MCP.`,
 			default:
 				if cmdutil.EmployeeMode() {
 					switch group.Name() + " " + c.Name() {
-					case "kb list", "search chunks", "mcp serve":
+					case "kb list", "search chunks", "mcp serve", "employee ask", "employee delegate", "employee task", "employee download":
 						if c.Parent() != group || c.Flags().Changed("profile") {
 							return cmdutil.NewError(cmdutil.CodeInputInvalidArgument, "employee retrieval requires explicit connection settings without a profile")
 						}
 					default:
-						return cmdutil.NewError(cmdutil.CodeAuthForbidden, "employee retrieval allows kb list, search chunks and mcp serve only")
+						return cmdutil.NewError(cmdutil.CodeAuthForbidden, "employee mode refuses this command")
 					}
 				}
 				if err := cmdutil.CheckConnectionEnv(); err != nil {
@@ -224,6 +225,9 @@ of read and chat tools to AI agents over MCP.`,
 	cmd.AddCommand(auth.NewCmdAuth(f))
 	cmd.AddCommand(search.NewCmdSearch(f))
 	cmd.AddCommand(doctor.NewCmd(f))
+	if group := employee.NewCmd(f); group.HasSubCommands() {
+		cmd.AddCommand(group)
+	}
 	cmd.AddCommand(kb.NewCmd(f))
 	cmd.AddCommand(profilecmd.NewCmd(f))
 	cmd.AddCommand(configcmd.NewCmd(f))

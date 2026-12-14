@@ -14,16 +14,9 @@
         v-model:timeout-seconds="draft.timeout_seconds" :max-concurrency-limit="limits.maxConcurrency"
         :max-seconds-limit="limits.maxSeconds" />
       <template v-if="editMembers && (draft.mode !== 'off' || problem)">
-        <div v-if="templates.length" class="row">
-          <t-select v-model="selectedTemplate" filterable clearable :placeholder="t('agentTeam.templates')"
-            :aria-label="t('agentTeam.templates')" class="grow">
-            <t-option v-for="item in templates" :key="item.name" :value="item.name" :label="item.name" />
-          </t-select>
-          <t-button variant="outline" :disabled="!selectedTemplate" @click="reuse">{{ t('agentTeam.reuse') }}</t-button>
-          <t-popconfirm :content="t('agentTeam.deleteTemplate')" @confirm="changeTemplate(false)">
-            <t-button variant="text" theme="danger" :disabled="!selectedTemplate">{{ t('common.delete') }}</t-button>
-          </t-popconfirm>
-        </div>
+        <TeamTemplatePicker :key="scope + ':' + leadAgentId" :local="templates" :lead="leadAgentId"
+          :draft="draft" :policy="policy" :resources="resources" :busy="loading || loadFailed || !!problem"
+          @apply="applyTemplate" @local="changeLocal" />
         <div>
           <div class="row">
             <strong class="grow">{{ t('agentTeam.members', { count: draft.members.length }) }}</strong>
@@ -54,19 +47,6 @@
             </t-button>
           </div>
         </div>
-        <div>
-          <div class="row">
-            <t-input v-model="templateName" class="grow" :maxlength="60" :placeholder="t('agentTeam.templateName')"
-              :aria-label="t('agentTeam.templateName')" clearable />
-            <t-popconfirm v-if="existing" :content="t('agentTeam.replaceTemplate')" @confirm="changeTemplate(true)">
-              <t-button variant="outline" :disabled="!!problem">{{ t('agentTeam.replace') }}</t-button>
-            </t-popconfirm>
-            <t-button v-else variant="outline" :disabled="!!problem || !templateName.trim()" @click="changeTemplate(true)">
-              {{ t('agentTeam.saveTemplate') }}
-            </t-button>
-          </div>
-          <p>{{ t('agentTeam.localOnly') }}</p>
-        </div>
       </template>
     </div>
     <template #footer>
@@ -93,9 +73,11 @@ import {
 import { changeTeamTemplate, readTeamTemplates, type TeamTemplate } from '@/utils/teamTemplates'
 import CollaborationLimits from '@/components/CollaborationLimits.vue'
 import TeamMemberFields from './TeamMemberFields.vue'
+import TeamTemplatePicker from './TeamTemplatePicker.vue'
 
 const props = defineProps<{
   scope: string
+  leadAgentId?: string
   modelValue?: CollaborationConfig
   policy?: CollaborationConfig
   composer?: boolean
@@ -127,8 +109,6 @@ const revision = ref(0)
 const selectionKey = computed(() => `${revision.value}-${selectedMember.value}`)
 const templates = ref<TeamTemplate[]>([])
 const selectedTemplate = ref('')
-const templateName = ref('')
-const existing = computed(() => templates.value.some(item => item.name === templateName.value.trim()))
 const loading = ref(false)
 const loadFailed = ref(false)
 let generation = 0
@@ -161,7 +141,6 @@ function open() {
   if (!props.editMembers) draft.value.members = []
   selectedMember.value = 0
   selectedTemplate.value = ''
-  templateName.value = ''
   visible.value = true
   if (!props.editMembers) return
   try { templates.value = readTeamTemplates(props.scope) }
@@ -172,19 +151,27 @@ function open() {
 function reuse() {
   const template = templates.value.find(item => item.name === selectedTemplate.value)
   if (!template) return
-  draft.value = teamDraft(template.config)
-  selectedMember.value = 0
-  revision.value++
-  templateName.value = template.name
+  applyTemplate(template.config)
 }
 
-function changeTemplate(save: boolean) {
-  const name = save ? templateName.value.trim() : selectedTemplate.value
+function applyTemplate(config: CollaborationConfig) {
+  if (!visible.value || props.disabled || !props.editMembers) return
+  draft.value = teamDraft(config)
+  selectedMember.value = 0
+  revision.value++
+}
+
+function changeLocal(name: string, action: 'reuse' | 'save' | 'delete') {
+  if (action === 'reuse') {
+    selectedTemplate.value = name
+    reuse()
+    return
+  }
+  const save = action === 'save'
   if (!visible.value || !props.editMembers || !name || (save && problem.value)) return
   try {
     templates.value = changeTeamTemplate(props.scope, name, save ? draft.value : undefined)
     selectedTemplate.value = save ? name : ''
-    templateName.value = ''
     MessagePlugin.success(t(save ? 'agentTeam.saved' : 'agentTeam.deleted'))
   } catch { MessagePlugin.error(t('agentTeam.storageError')) }
 }
@@ -213,7 +200,7 @@ function reset() {
   visible.value = false
 }
 
-watch(() => [props.scope, props.editMembers, props.disabled, props.policy], () => {
+watch(() => [props.scope, props.leadAgentId, props.editMembers, props.disabled, props.policy], () => {
   visible.value = false
 }, { flush: 'sync' })
 watch(visible, value => {
@@ -221,7 +208,6 @@ watch(visible, value => {
   generation++
   draft.value = teamDraft()
   templates.value = []
-  templateName.value = ''
   selectedTemplate.value = ''
   loading.value = false
   loadFailed.value = false

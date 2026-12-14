@@ -81,6 +81,20 @@ func TestOctoAdminRoutesAreNotEnabledForAPIKeys(t *testing.T) {
 	g := &rbacGuards{apiKeyAuthorizer: middleware.NewAPIKeyRouteAuthorizer()}
 	RegisterOctoRoutes(r.Group("/api/v1"), &octointegration.Handler{}, g)
 	for _, route := range r.Routes() {
+		switch route.Method + " " + route.Path {
+		case "POST /api/v1/employee/experts/ask", "POST /api/v1/employee/teams/delegate",
+			"GET /api/v1/employee/tasks/:id", "GET /api/v1/employee/tasks/:id/artifacts/:artifact_id":
+			policy, ok := g.apiKeyAuthorizer.Lookup(route.Method, route.Path)
+			if !ok || !policy.RequireFullAccess || len(policy.Capabilities) != 1 || policy.Capabilities[0] != types.APIKeyCapabilityRetrieve {
+				t.Fatalf("unexpected employee policy: %v", policy)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(route.Method, route.Path, nil))
+			if w.Code != http.StatusForbidden {
+				t.Fatal("unsigned request admitted")
+			}
+			continue
+		}
 		if _, ok := g.apiKeyAuthorizer.Lookup(route.Method, route.Path); ok {
 			t.Fatalf("unexpected API key access: %s %s", route.Method, route.Path)
 		}
