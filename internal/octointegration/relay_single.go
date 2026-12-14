@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -182,6 +183,10 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 			return step, ErrRelayDenied
 		}
 		if err = s.Advance(ctx, tenant, o, id, "asking", "", 0); err != nil {
+			if errors.Is(err, ErrRelayCapacity) {
+				step.Status = "queued"
+				return step, nil
+			}
 			return step, err
 		}
 		ack, sendErr := adapter.AskRelayProduct(ctx, target, thread.SubareaID, singleRelayKey("question", tenant, o, turn.OriginalID), question)

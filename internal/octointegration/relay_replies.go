@@ -132,7 +132,14 @@ func (s *RelayStore) PollReplies(ctx context.Context, tenant uint64, origin Rela
 	}
 	digest := relayDigest(row.ID, row.QuestionID, string(raw))
 	if row.State == "waiting" {
-		if err := s.Advance(ctx, tenant, origin, id, "ready", digest, through); err != nil {
+		event := "answered"
+		switch {
+		case result.Status == "clarification":
+			event = "clarification"
+		case result.Text == "":
+			event = "file_only"
+		}
+		if err := s.advanceRelay(ctx, tenant, origin, id, "ready", digest, through, event); err != nil {
 			return RelayReplyResult{}, err
 		}
 	} else if row.AnswerRef != digest {
