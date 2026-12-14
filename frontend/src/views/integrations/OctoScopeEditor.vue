@@ -1,7 +1,7 @@
 <template>
   <t-alert v-if="error" theme="error" role="alert">
     {{ error }}
-    <t-button v-if="!busy" size="small" variant="text" @click="load">重新读取</t-button>
+    <t-button v-if="!busy" size="small" variant="text" @click="reload">{{ draft ? '重新读取并保留改动' : '重新读取' }}</t-button>
   </t-alert>
   <t-loading :loading="loading">
     <section v-if="snapshot" class="scope-editor">
@@ -15,6 +15,7 @@
           <t-button :loading="busy" :disabled="!hasChanges || stale" @click="review">预览变更</t-button>
         </div>
         <div v-else class="actions">
+          <t-button v-if="allowSwitch" variant="text" theme="primary" :disabled="busy" @click="emit('switchBot')">切换 Bot</t-button>
           <t-button variant="text" theme="danger" :disabled="busy || stale" @click="removeOpen = true">移除接入</t-button>
           <t-button :disabled="busy || stale" @click="startEdit">编辑配置</t-button>
         </div>
@@ -81,6 +82,7 @@
           <t-input v-model="roleUID" placeholder="输入 Octo 用户 ID" aria-label="Octo 用户 ID" class="role-input" />
           <t-button variant="outline" :loading="checkingRole" :disabled="!roleUID.trim()" @click="checkRole">核对成员角色</t-button>
         </div>
+        <OctoPermissionCheck :key="snapshot.revision" :scope-id="scopeId" :uid="roleUID" :label="targetLabel || scopeId" />
         <p v-if="roleResult" role="status">{{ roleResult }}</p>
       </details>
     </section>
@@ -113,10 +115,12 @@
 </template>
 
 <script setup lang="ts">
+import { restoreScopeDraft, scopeDraft, scopeFlags as flags, type ScopeFlag as Flag } from './octoScopeDraft'
 import { scopeQueryNote } from './octoScopeDisplay'
+import OctoPermissionCheck from './OctoPermissionCheck.vue'
 import OctoRelayDialog from './OctoRelayDialog.vue'
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listKnowledgeBases } from '@/api/knowledge-base'
 import {
@@ -125,8 +129,8 @@ import {
   type OctoConfigurationSnapshot, type OctoScope, type OctoScopeConfiguration,
 } from '@/api/octo'
 
-const props = defineProps<{ scopeId: string; groupName?: string; botName?: string; tenantId: string }>()
-const emit = defineEmits<{ editing: [boolean]; removed: [OctoScope] }>()
+const props = defineProps<{ scopeId: string; allowSwitch?: boolean; groupName?: string; botName?: string; tenantId: string }>()
+const emit = defineEmits<{ switchBot: []; editing: [boolean]; removed: [OctoScope] }>()
 const snapshot = ref<OctoConfigurationSnapshot | null>(null)
 const draft = ref<OctoScopeConfiguration | null>(null)
 const relayOpen = ref(false)
@@ -146,15 +150,7 @@ const targetLabel = computed(() => snapshot.value && [
   props.botName || snapshot.value.scope.account_id, props.groupName || snapshot.value.scope.group_id,
   snapshot.value.scope.subarea_id ? snapshot.value.scope.display_name : '主群',
 ].join(' / '))
-const baseline = computed<OctoScopeConfiguration | null>(() => {
-  const s = snapshot.value
-  return s && {
-    query_ids: [...s.query_ids], manage_ids: [...s.manage_ids], inherit_parent: s.scope.inherit_parent,
-    allow_knowledge_creation: s.scope.allow_knowledge_creation, aggregate_child_issues: s.scope.aggregate_child_issues,
-    allow_public_web: s.scope.allow_public_web,
-    member_questions_enabled: s.scope.member_questions_enabled ?? true,
-  }
-})
+const baseline = computed(() => snapshot.value ? scopeDraft(snapshot.value) : null)
 const shown = computed(() => draft.value || baseline.value)
 const inherited = computed(() => new Set(shown.value?.inherit_parent ? snapshot.value?.parent_query_ids : []))
 const queryCount = computed(() => new Set([...(shown.value?.query_ids ?? []), ...inherited.value]).size)
@@ -169,12 +165,6 @@ const rows = computed(() => {
     .map(id => ({ id, mode: (direct.has(id) ? 'direct' : inherited.value.has(id) ? 'inherited' : 'none') as OctoAccessState['query_mode'], manage: managed.has(id) }))
     .sort((a, b) => label(a.id).localeCompare(label(b.id), 'zh-CN'))
 })
-const flags = {
-  inherit_parent: '继承主群查询', allow_knowledge_creation: '允许本区管理者建库',
-  aggregate_child_issues: '汇总子区问题', allow_public_web: '允许本区公网搜索',
-  member_questions_enabled: '本区成员可提问',
-} as const
-type Flag = keyof typeof flags
 const policyChanges = computed(() => {
   const before = baseline.value, after = draft.value
   if (!before || !after) return []
@@ -195,12 +185,35 @@ function failure(e: unknown, fallback: string) {
   const response = e as { code?: string; status?: number }
   if (response?.code === 'octo_stale_preview' || (response?.status === 409 && !response?.code)) {
     stale.value = true
-    error.value = '配置已被修改，请重新读取后再编辑和确认。'
+    error.value = draft.value ? '配置已变化，未保存草稿。请重新读取，核对最新权限后再预览。' : '配置已变化，请重新读取。'
   } else if (response?.code === 'octo_scope_schedule') {
     error.value = '该区域仍有启用的定时报表。请先停用报表，再移除接入。'
   } else if (response?.code === 'octo_scope_children') {
     error.value = '该 Bot 的主群仍有已接入子区。请重新读取并先处理子区。'
   } else error.value = fallback
+}
+async function reload() {
+  if (!draft.value || !baseline.value || !snapshot.value) return load()
+  if (busy.value) return
+  busy.value = true
+  try {
+    const { data } = await readOctoConfiguration(props.scopeId)
+    if (!active || !draft.value || !baseline.value || !snapshot.value) return
+    const old = snapshot.value.scope
+    if (data.scope.id !== old.id || data.scope.account_id !== old.account_id ||
+        data.scope.group_id !== old.group_id || data.scope.subarea_id !== old.subarea_id) throw new Error()
+    const restored = restoreScopeDraft(baseline.value, draft.value, data)
+    snapshot.value = data
+    draft.value = restored
+    preview.value = null
+    previewOpen.value = stale.value = false
+    error.value = ''
+    await MessagePlugin.info(hasChanges.value ? '已保留你的改动，请重新预览变更。' : '当前配置已包含你的改动。')
+  } catch {
+    if (active) error.value = '无法重新读取，草稿仍保留。请核对工作区权限。'
+  } finally {
+    if (active) busy.value = false
+  }
 }
 async function load() {
   loading.value = true; error.value = ''; stale.value = false; cancelEdit()
@@ -263,16 +276,17 @@ async function syncName() {
   catch { if (active) error.value = '无法同步平台名称，请检查 Bot 的连接及访问权限。' }
   finally { if (active) busy.value = false }
 }
+watch(roleUID, () => { roleResult.value = '' })
 async function checkRole() {
   const uid = roleUID.value.trim()
   if (!uid || checkingRole.value) return
   checkingRole.value = true; roleResult.value = ''
   try {
     const { data } = await inspectMemberRole(props.scopeId, uid)
-    if (active) roleResult.value = data.reason === 'bot_admin_not_proven'
+    if (active && uid === roleUID.value.trim()) roleResult.value = data.reason === 'bot_admin_not_proven'
       ? '平台未能核验 Bot 的管理员身份。'
       : uid + '：' + (({ owner: '群主', admin: '群管理员', member: '普通成员' } as Record<string, string>)[data.role] || '未能确认身份')
-  } catch { if (active) roleResult.value = '无法核对该成员的角色。' }
+  } catch { if (active && uid === roleUID.value.trim()) roleResult.value = '无法核对该成员的角色。' }
   finally { if (active) checkingRole.value = false }
 }
 </script>
