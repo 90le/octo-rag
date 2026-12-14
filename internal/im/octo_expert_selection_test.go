@@ -283,7 +283,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.Nil(t, selMissing.plan)
 
 	// Explicit temporary multi-agent collaboration can fan out up to len(temporary.Members) matching specialists.
-	const tempQ = "请分析渠道投放怎么做以及客户反馈有哪些"
+	const tempQ = "请投放专家和反馈专家核对本季度渠道数据"
 	tempPlan := &types.CollaborationConfig{
 		Mode:    types.CollaborationModeRequired,
 		Members: []types.CollaborationMember{{Name: "a"}, {Name: "b"}},
@@ -304,7 +304,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	// When more specialists match than temporary slots, refuse DB-order truncation.
 	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], oi.InternalExpert{
 		ID: "exp-extra", AgentID: "worker-extra", Name: "补充专家", Revision: 1,
-		Responsibility: "投放与反馈核对", PositiveExamples: []string{"渠道投放怎么做"}, NegativeExamples: []string{"删除账户"},
+		Responsibility: "投放与反馈核对", PositiveExamples: []string{tempQ}, NegativeExamples: []string{"删除账户"},
 		KnowledgeBaseIDs: []string{"kb"}, AllowDelegation: true,
 	})
 	selOverflow, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
