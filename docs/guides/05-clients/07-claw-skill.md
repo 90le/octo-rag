@@ -1,6 +1,6 @@
 # OpenClaw 第三方技能
 
-使用本仓库提供的技能时，先按 [Octo CLI](./02-cli.md) 从源码构建，再用 `octo skills list` 和 `octo skills install --dry-run` 查看可安装内容。
+使用本仓库提供的技能时，先按 [Octo RAG CLI](./02-cli.md) 从源码构建，再用 `octo-rag skills list` 和 `octo-rag skills install --dry-run` 查看可安装内容。
 
 本页介绍第三方 Claw Skill。它为 OpenClaw 生态中的智能体提供业问接入能力，通过 REST API 上传文档、导入网页和执行跨库检索。
 
