@@ -1,0 +1,284 @@
+package octointegration
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// RelayBatchInput is reconstructed by the authorized channel from one immutable
+// receipt. Never accept a model-generated roster or expose this as a send API.
+// Each entry is an explicitly selected product and its own minimal question.
+type RelayBatchInput struct {
+	Parent   collaboration.Scope
+	Products []RelayProductQuestion
+}
+
+// RelayProductQuestion limits one external lookup to the selected product.
+type RelayProductQuestion struct{ Product, Question string }
+
+// MultiRelayAdapter supplies read-only local retrieval (including authorized
+// citation labels), validates audience access to the combined response, and
+// binds the native receipt to exactly one trusted collaboration parent.
+type MultiRelayAdapter interface {
+	SingleRelayAdapter
+	LoadRelayBatch(context.Context, uint64, RelayOrigin, string) (RelayBatchInput, error)
+	ReadRelayLocal(context.Context, uint64, RelayOrigin, string) (string, error)
+	CheckRelaySummary(context.Context, uint64, RelayOrigin, string, string) error
+}
+
+type relayJob struct {
+	target                RelayTarget
+	turn                  RelayTurn
+	child, question, name string
+}
+
+// RelayBatch is a parent-local capability. The scheduler persists only opaque
+// request keys and generic outcomes, never source material or destinations.
+type RelayBatch struct {
+	store    *RelayStore
+	adapter  MultiRelayAdapter
+	binding  *collaboration.Binding
+	channel  *types.ChannelCollaboration
+	origin   RelayOrigin
+	original string
+	input    RelayBatchInput
+	agent    string
+	jobs     []relayJob
+	mu       sync.Mutex
+	local    string
+}
+
+func (b *RelayBatch) verify(ctx context.Context) error {
+	p := b.binding
+	if ctx.Err() != nil || p.Scope != b.input.Parent || p.Runtime.CheckParent(ctx, p.Scope, p.ParentOwner) != nil || b.channel.Reauthorize(ctx) != nil {
+		return ErrRelayDenied
+	}
+	tenant := p.Scope.TenantID
+	source, err := b.adapter.LoadRelayInput(ctx, tenant, b.origin, b.original)
+	if err != nil || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) {
+		return ErrRelayDenied
+	}
+	live, err := b.adapter.LoadRelayBatch(ctx, tenant, b.origin, b.original)
+	if err != nil || live.Parent != p.Scope || !slices.Equal(live.Products, b.input.Products) {
+		return ErrRelayDenied
+	}
+	return nil
+}
+
+func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relayJob, error) {
+	var job relayJob
+	text, err := relayPlainText(q.Question)
+	if err != nil || q.Product == "" || relayLocalOnly(q.Question) {
+		return job, ErrRelayDenied
+	}
+	tenant := b.input.Parent.TenantID
+	d, err := b.store.Route(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent, Product: q.Product, Question: text})
+	if err != nil || (d.Action != "product" && d.Action != "joint") {
+		return job, ErrRelayDenied
+	}
+	t, err := b.store.Target(ctx, tenant, d.TargetID)
+	if err != nil || !t.Enabled || t.Revision != d.Revision || b.adapter.CheckRelayOrigin(ctx, t, b.origin) != nil || b.adapter.CheckRelayText(ctx, t, b.origin, b.original, "question", text) != nil {
+		return job, ErrRelayDenied
+	}
+	view, err := b.store.readRule(ctx, tenant, t.ID)
+	if err != nil || view.Rule == nil || view.Revision != t.Revision {
+		return job, ErrRelayDenied
+	}
+	name, err := relayPlainText(view.Rule.Name)
+	if err != nil || strings.ContainsAny(name, "【】") || strings.Contains(name, types.RedactedMemoryPlaceholder) {
+		return job, ErrRelayDenied
+	}
+	return relayJob{target: t, name: name, question: text}, nil
+}
+
+// PrepareRelayBatch must run before registering this parent's runner and
+// enqueueing. Caller owns the binding and calls Close even on stop or failure.
+func (s *RelayStore) PrepareRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
+	p := collaboration.FromContext(ctx)
+	c := types.ChannelCollaborationFromContext(ctx)
+	a, ok := s.auth.(MultiRelayAdapter)
+	if !ok || p == nil || p.Runtime == nil || p.Child != nil || p.Closing || c == nil || c.Reauthorize == nil ||
+		c.Platform != "octo" || c.ChannelID != o.ChannelID || c.ScopeID != o.ScopeID || c.SessionID != o.SessionID || c.SenderID != o.UserID ||
+		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(3*time.Minute)) {
+		return nil, ErrRelayDenied
+	}
+	g, err := p.Runtime.Store.Read(ctx, p.Scope)
+	if err != nil || !p.Runtime.IsLocal(g) || c.Reauthorize(ctx) != nil {
+		return nil, ErrRelayDenied
+	}
+	source, err := a.LoadRelayInput(ctx, c.TenantID, o, original)
+	if err != nil || source.Origin != o || source.LocalOnly || relayLocalOnly(source.Question) {
+		return nil, ErrRelayDenied
+	}
+	in, err := a.LoadRelayBatch(ctx, c.TenantID, o, original)
+	if err != nil || len(in.Products) < 1 || len(in.Products) > 3 {
+		return nil, ErrRelayDenied
+	}
+	in.Products = slices.Clone(in.Products)
+	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID}
+	if err = b.verify(ctx); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, q := range in.Products {
+		job, err := b.resolve(ctx, q)
+		if err != nil || seen[job.target.ID] {
+			return nil, ErrRelayDenied
+		}
+		seen[job.target.ID] = true
+		b.jobs = append(b.jobs, job)
+	}
+	for i, j := range b.jobs {
+		turn, child, err := s.OpenRelayTurn(ctx, c.TenantID, j.target.ID, j.target.Revision, o, original, deadline)
+		if err != nil {
+			b.Close(ctx)
+			return nil, err
+		}
+		b.jobs[i].turn, b.jobs[i].child = turn, child
+	}
+	return b, nil
+}
+
+// Close cancels outstanding work. Unknown I/O remains fenced for reconciliation.
+func (b *RelayBatch) Close(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, j := range b.jobs {
+		if j.turn.ID != "" {
+			_ = b.store.Advance(ctx, b.input.Parent.TenantID, b.origin, j.turn.ID, "cancelled", "", 0)
+		}
+	}
+}
+
+func (b *RelayBatch) requests() []collaboration.SpawnRequest {
+	key := singleRelayKey("local", b.input.Parent.TenantID, b.origin, b.original)
+	out := []collaboration.SpawnRequest{{Key: key, Name: "relay_local", Query: key}}
+	for i, j := range b.jobs {
+		out = append(out, collaboration.SpawnRequest{Key: j.turn.RequestKey, Name: "relay_product_" + strconv.Itoa(i+1), Query: j.turn.RequestKey})
+	}
+	return out
+}
+
+// Spawn schedules authorized requests on the existing parent runtime.
+func (b *RelayBatch) Spawn(ctx context.Context) error {
+	if err := b.verify(ctx); err != nil {
+		return err
+	}
+	p := b.binding
+	_, err := p.Runtime.SpawnBatch(p.Context(ctx), p.Scope, b.requests())
+	return err
+}
+
+func (b *RelayBatch) current(ctx context.Context, i int) error {
+	if err := b.verify(ctx); err != nil {
+		return err
+	}
+	j, err := b.resolve(ctx, b.input.Products[i])
+	old := b.jobs[i]
+	if err != nil || j.target.ID != old.target.ID || j.target.Revision != old.target.Revision || j.question != old.question {
+		return ErrRelayDenied
+	}
+	return nil
+}
+
+// Run is dispatched only by the supplied local collaboration runtime. Do not
+// fall through to an LLM runner for these children, even on failure.
+func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+	var empty collaboration.Result
+	if w.Scope != b.input.Parent || b.verify(ctx) != nil {
+		return empty, ErrRelayDenied
+	}
+	g, err := b.binding.Runtime.Store.Read(ctx, w.Scope)
+	if err != nil || w.Member.ID == "" || g.Requests[w.Run.Query] != w.Member.ID {
+		return empty, ErrRelayDenied
+	}
+	for i, r := range b.requests() {
+		if r.Name != w.Member.Name || r.Query != w.Run.Query {
+			continue
+		}
+		if i == 0 {
+			raw, err := b.adapter.ReadRelayLocal(ctx, w.Scope.TenantID, b.origin, b.original)
+			if err != nil {
+				return empty, ErrRelayDenied
+			}
+			text, err := relayMaterial(raw)
+			if err != nil {
+				return empty, err
+			}
+			b.mu.Lock()
+			b.local = text
+			b.mu.Unlock()
+		} else if b.execute(ctx, i-1) != nil {
+			return empty, ErrRelayDenied
+		}
+		return collaboration.Result{Answer: "ready"}, nil
+	}
+	return empty, ErrRelayDenied
+}
+
+func (b *RelayBatch) execute(ctx context.Context, i int) error {
+	j := b.jobs[i]
+	tenant := b.input.Parent.TenantID
+	// Reserve time for a verified partial parent response before the total limit.
+	ctx, cancel := context.WithDeadline(ctx, time.Unix(j.turn.Deadline, 0).Add(-time.Second))
+	defer cancel()
+	delay := 250 * time.Millisecond
+	for {
+		if err := b.current(ctx, i); err != nil {
+			return err
+		}
+		turn, err := b.store.Turn(ctx, tenant, b.origin, j.turn.ID)
+		if err != nil {
+			return err
+		}
+		switch turn.State {
+		case "pending":
+			err = b.store.Advance(ctx, tenant, b.origin, turn.ID, "asking", "", 0)
+			if errors.Is(err, ErrRelayCapacity) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			ack, sendErr := b.adapter.AskRelayProduct(ctx, j.target, j.child, turn.RequestKey, j.question)
+			state, err := b.store.singleReceipt(ctx, tenant, b.origin, turn.ID, "waiting", ack, sendErr)
+			if err != nil || state.Status != "waiting" {
+				return ErrRelayDenied
+			}
+			continue
+		case "waiting", "ready":
+			result, err := b.store.PollReplies(ctx, tenant, b.origin, turn.ID, b.adapter)
+			if err != nil {
+				return err
+			}
+			if result.Status == "ready" || result.Status == "clarification" {
+				return nil
+			}
+		default:
+			return ErrRelayDenied
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, 4*time.Second)
+	}
+}
+
+// No source may manufacture another section's identity.
+func relayMaterial(raw string) (string, error) {
+	text, err := relayPlainText(raw)
+	if err != nil || strings.ContainsAny(text, "【】") {
+		return "", ErrRelayDenied
+	}
+	return text, nil
+}
