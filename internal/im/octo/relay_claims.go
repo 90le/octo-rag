@@ -1,0 +1,86 @@
+package octo
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type (
+	relayClaims struct{ db *gorm.DB }
+	relayClaim  struct {
+		TenantID                   uint64
+		Kind, RequestKey, TargetID string
+		Revision                   int64
+		Child, Receipt             string
+		Seq                        uint32
+	}
+)
+
+func (relayClaim) TableName() string { return "octo_relay_claims" }
+
+func relayKey(parts ...string) string {
+	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(digest[:])
+}
+
+// The unique key fences writes even when a second process arrives before the
+// platform receipt. Never treat an old, unconfirmed claim as a retry lease.
+func (c relayClaims) Claim(ctx context.Context, t oi.RelayTarget, kind, key, child string) (string, uint32, bool, error) {
+	if key == "" || t.TenantID == 0 || t.ID == "" || t.Revision < 1 || !t.Enabled ||
+		(kind != "thread" && kind != "question" && kind != "answer") || (kind == "question") != (child != "") {
+		return "", 0, false, oi.ErrRelayDenied
+	}
+	db := c.db.WithContext(ctx)
+	row := relayClaim{TenantID: t.TenantID, Kind: kind, RequestKey: relayKey(key), TargetID: t.ID, Revision: t.Revision, Child: child}
+	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if result.Error != nil {
+		return "", 0, false, result.Error
+	}
+	if result.RowsAffected == 1 {
+		return "", 0, true, nil
+	}
+	var saved relayClaim
+	err := db.Where("tenant_id = ? AND kind = ? AND request_key = ?", t.TenantID, kind, row.RequestKey).Take(&saved).Error
+	if err != nil {
+		return "", 0, false, err
+	}
+	if saved.TargetID != t.ID || saved.Revision != t.Revision || saved.Child != child || saved.Receipt == "" {
+		return "", 0, false, ErrRelayWriteUnknown
+	}
+	return saved.Receipt, saved.Seq, false, nil
+}
+
+func (c relayClaims) Confirm(ctx context.Context, t oi.RelayTarget, kind, key, child, id string, seq uint32) error {
+	if !wire.DecimalID(id) || (kind == "question") != (seq > 0) {
+		return oi.ErrRelayDenied
+	}
+	res := c.db.WithContext(ctx).Model(&relayClaim{}).
+		Where("tenant_id = ? AND kind = ? AND request_key = ? AND target_id = ? AND revision = ? AND child = ? AND receipt = ''", t.TenantID, kind, relayKey(key), t.ID, t.Revision, child).
+		Updates(map[string]any{"receipt": id, "seq": seq})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrRelayWriteUnknown
+	}
+	return nil
+}
+
+func (c relayClaims) QuestionSeq(ctx context.Context, t oi.RelayTarget, child, id string) (uint32, error) {
+	var rows []relayClaim
+	err := c.db.WithContext(ctx).Where("tenant_id = ? AND kind = 'question' AND target_id = ? AND revision = ? AND child = ? AND receipt = ?", t.TenantID, t.ID, t.Revision, child, id).Limit(2).Find(&rows).Error
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 || rows[0].Seq == 0 {
+		return 0, oi.ErrRelayDenied
+	}
+	return rows[0].Seq, nil
+}

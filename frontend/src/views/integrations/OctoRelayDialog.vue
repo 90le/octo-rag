@@ -1,7 +1,27 @@
 <template>
   <t-dialog :visible="true" attach="body" placement="center" :header="tr('title')" width="min(674px, 94vw)"
     :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="close">
-    <div class="relay">
+    <div v-if="decision && current?.rule" class="relay decision">
+      <small>{{ tr(current.enabled ? 'enabled' : 'disabled') }}</small>
+      <p><strong>{{ current.rule.name }} · {{ tr(current.rule.strategy) }}</strong></p>
+      <p>{{ current.account_id }} → {{ current.group_id }} → {{ current.bot_uid }}</p>
+      <p>{{ tr('scopeCount', { roles: current.rule.roles.map(role => tr(role)).join(' / '), count: current.rule.scope_ids.length }) }}</p>
+      <ul>
+        <li v-for="id in current.rule.scope_ids" :key="id">{{ scopeLabel(id) }}</li>
+      </ul>
+      <fieldset v-if="decision === 'enable' && preview" :disabled="busy || expired">
+        <legend>{{ tr('grant') }}</legend>
+        <p>{{ tr('ownIdentity') }}</p>
+        <p class="notice">{{ tr('terminal') }}</p>
+        <label><input type="checkbox" v-model="readonlyConfirmed"> {{ tr('readonly') }}</label>
+        <label><input type="checkbox" v-model="audienceConfirmed"> {{ tr('audience', { members: preview.member_count, bots: preview.bot_count }) }}</label>
+      </fieldset>
+      <template v-else>
+        <p><strong>{{ tr('pauseTitle') }}</strong></p>
+        <p>{{ tr('pauseImpact') }}</p>
+      </template>
+    </div>
+    <div v-else class="relay">
       <t-alert v-if="error" theme="error" role="alert">
         {{ error }}
         <t-button v-if="stale" variant="text" size="small" :disabled="busy" @click="reload">{{ tr('reload') }}</t-button>
@@ -76,9 +96,17 @@
       </fieldset>
     </div>
     <template #footer>
-      <div class="footer">
+      <div v-if="decision" class="footer">
+        <small v-if="decision === 'enable'" role="status">{{ expired ? tr('expired') : tr('expiry', { time: expiryLabel }) }}</small>
+        <t-button variant="outline" :disabled="busy" @click="clearDecision">{{ tr('back') }}</t-button>
+        <t-button :theme="decision === 'enable' ? 'primary' : 'danger'" :disabled="busy || !canConfirm" @click="confirmDecision">
+          {{ tr(decision === 'enable' ? 'enable' : 'pauseConfirm') }}
+        </t-button>
+      </div>
+      <div v-else class="footer">
         <small role="status">{{ notice || tr(current?.enabled ? 'willPause' : 'hint') }}</small>
         <t-button variant="outline" :disabled="busy" @click="close">{{ tr('cancel') }}</t-button>
+        <t-button v-if="current?.enabled && current.rule" variant="outline" theme="danger" :disabled="busy || stale" @click="decision = 'pause'">{{ tr('pause') }}</t-button>
         <t-button variant="outline" :disabled="busy || stale || dirty || !current?.rule || adding || !sourceReady" @click="preflight">{{ tr('check') }}</t-button>
         <t-button :disabled="busy || stale || !canSave" @click="save">{{ tr('save') }}</t-button>
       </div>
@@ -91,14 +119,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { availableScopes, directoryBots, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
 import {
-  preflightRelay, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
-  type RelayBot, type RelayDestination, type RelayRule, type RelayTarget, type RelayView,
+  enableRelay, pauseRelay, preflightRelay, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
+  type RelayBot, type RelayDestination, type RelayMembership, type RelayRule, type RelayTarget, type RelayView,
 } from '@/api/octoRelay'
 
 const props = defineProps<{ scope: OctoScope; source: string }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
-const tr = (key: string, params: Record<string, number> = {}) => t('octoWorkspace.relay.' + key, params)
+const tr = (key: string, params: Record<string, number | string> = {}) => t('octoWorkspace.relay.' + key, params)
 const roles = ['owner', 'admin', 'member'] as const
 const strategies = ['auto', 'local_first', 'product_first', 'joint', 'local_only'] as const
 const exampleKeys = ['aliases', 'positive_examples', 'negative_examples'] as const
@@ -142,13 +170,15 @@ watch([payload, destination], () => { notice.value = '' }, { deep: true, flush: 
 // Mounted per scope within the tenant-keyed panel. Do not chain a second request
 // after a workspace switch, including registration followed by a rule update.
 let active = true
-onBeforeUnmount(() => { active = false })
+onBeforeUnmount(() => { active = false; clearDecision() })
 onMounted(reload)
 function close() { if (!busy.value) emit('close') }
 function same(a: RelayDestination, b: RelayDestination) {
   return a.account_id === b.account_id && a.group_id === b.group_id && a.bot_uid === b.bot_uid
 }
 function edit(view: RelayView | null) {
+  clearDecision()
+  scopeNames.value.clear()
   const entry = targets.value.find(item => item.id === view?.id)
   if (entry && view) Object.assign(entry, { name: view.rule?.name, revision: view.revision, enabled: view.enabled })
   current.value = view
@@ -166,6 +196,8 @@ async function run(fn: () => Promise<void>, write = false) {
   try { await fn() }
   catch (e) {
     if (!active) return
+    clearDecision()
+    notice.value = ''
     const conflict = (e as { status?: number })?.status === 409
     stale.value = true
     error.value = tr(conflict ? 'conflict' : write ? 'uncertain' : 'failed')
@@ -250,21 +282,88 @@ function save() {
     notice.value = tr('saved')
   }, true)
 }
+const scopeNames = ref(new Map<string, string>())
+const decision = ref<'enable' | 'pause' | null>(null)
+const preview = ref<RelayMembership>()
+const readonlyConfirmed = ref(false), audienceConfirmed = ref(false), expired = ref(false)
+const expiryLabel = computed(() => new Date((preview.value?.expires_at || 0) * 1000).toLocaleTimeString())
+const canConfirm = computed(() => !stale.value && (decision.value === 'pause'
+  ? current.value?.enabled
+  : !!preview.value && !expired.value && readonlyConfirmed.value && audienceConfirmed.value && !dirty.value && sourceReady.value))
+let expiryTimer: number | undefined
+function clearDecision() {
+  window.clearTimeout(expiryTimer)
+  decision.value = null
+  preview.value = undefined
+  readonlyConfirmed.value = audienceConfirmed.value = expired.value = false
+}
+function scopeLabel(id: string) {
+  const name = id === props.scope.id ? props.source : scopeNames.value.get(id)
+  return name && name !== id ? name + ' · ' + id : id
+}
+function confirmDecision() {
+  const target = current.value, enabling = decision.value === 'enable', proof = preview.value
+  if (!target?.rule || busy.value || !canConfirm.value || target.enabled === enabling) return
+  void run(async () => {
+    let data: Pick<RelayTarget, 'revision' | 'enabled'>
+    if (enabling) {
+      if (!proof?.confirmation_token || proof.revision !== target.revision ||
+        !proof.expires_at || proof.expires_at * 1000 <= Date.now()) {
+        expired.value = true
+        return
+      }
+      data = (await enableRelay(target.id, {
+        revision: target.revision, confirmation_token: proof.confirmation_token,
+        confirm_readonly: readonlyConfirmed.value, confirm_audience: audienceConfirmed.value,
+      })).data
+    } else {
+      data = (await pauseRelay(target.id, target.revision)).data
+    }
+    if (!active) return
+    if (data.enabled !== enabling || data.revision !== target.revision + 1) throw new Error()
+    target.enabled = data.enabled
+    target.revision = data.revision
+    const item = targets.value.find(item => item.id === target.id)
+    if (item) Object.assign(item, { enabled: data.enabled, revision: data.revision })
+    clearDecision()
+    notice.value = tr(enabling ? 'activated' : 'paused')
+  }, true)
+}
 function preflight() {
   const target = current.value
   if (!target?.rule || dirty.value || adding.value || stale.value || !sourceReady.value) return
+  const ids = target.rule.scope_ids
   void run(async () => {
     const { data } = await preflightRelay(target.id, target.revision)
     if (!active) return
     if (data.revision !== target.revision || data.enabled !== target.enabled) throw { status: 409 }
     if (data.membership !== 'verified' || data.delegation !== 'not_checked' || data.delivery !== 'not_checked') throw new Error()
+    if (data.blocked_reason) {
+      notice.value = tr(data.blocked_reason)
+      return
+    }
     notice.value = tr('checked', { members: data.member_count, bots: data.bot_count })
+    if (!data.affected_scopes) return
+    const names = new Map(data.affected_scopes.map(scope => [scope.id, scope.display_name]))
+    if (names.size !== ids.length || ids.some(id => !names.has(id)) ||
+      !Number.isSafeInteger(data.bot_count) || data.bot_count < 2 ||
+      !Number.isSafeInteger(data.member_count) || data.member_count < data.bot_count) throw new Error()
+    scopeNames.value = names
+    if (target.enabled || target.rule?.strategy === 'local_only' || !data.confirmation_token) return
+    if (!data.expires_at || !Number.isSafeInteger(data.expires_at)) throw new Error()
+    const remaining = data.expires_at * 1000 - Date.now()
+    expired.value = remaining <= 0
+    expiryTimer = window.setTimeout(() => { expired.value = true }, Math.max(0, remaining))
+    preview.value = data
+    decision.value = 'enable'
   })
 }
 </script>
 
 <style scoped>
 .relay { max-height: min(64vh, calc(100dvh - 210px)); overflow: auto; color: var(--td-text-color-primary); padding-right: 4px; }
+.decision { overflow-wrap: anywhere; }
+.decision ul { padding: 0 0 12px 20px; margin: 6px 0 12px; border-bottom: 1px solid var(--td-component-stroke); }
 fieldset { border: 0; border-bottom: 1px solid var(--td-component-stroke); margin: 0 0 14px; padding: 0 0 14px; min-width: 0; }
 fieldset:last-child { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; padding: 0; }

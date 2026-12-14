@@ -2338,6 +2338,9 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if s.handleOctoResend(ctx, req) {
 		return
 	}
+	if s.handleProductRelay(ctx, req) {
+		return
+	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})

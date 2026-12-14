@@ -96,18 +96,18 @@ func (h *Handler) PreflightRelayTarget(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 	defer cancel()
-	result, err := h.probeTarget(ctx, workspace, id, req.Revision)
+	result, err := h.probeTarget(ctx, workspace, id, req.Revision, "")
 	c.Header("Cache-Control", "no-store")
 	respond(c, http.StatusOK, result, err)
 }
 
-func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, revision int64) (gin.H, error) {
+func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, revision int64, confirmation string) (gin.H, error) {
 	store := h.store.Relay(nil)
 	target, err := store.Target(ctx, workspace, id)
 	if err != nil {
 		return nil, err
 	}
-	if target.Revision != revision {
+	if target.Revision != revision || (confirmation != "" && target.Enabled) {
 		return nil, errStalePreview
 	}
 	view, err := store.readRule(ctx, workspace, id)
@@ -139,26 +139,9 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 	if err != nil || bots < 2 || members < bots || digest == "" {
 		return nil, ErrPlatform
 	}
-	// A concurrent credential rotation, scope removal or rule edit invalidates
-	// this result. No network calls inside a database transaction.
-	if err := h.checkProbeConnection(ctx, conn); err != nil {
-		return nil, err
-	}
-	latest, err := store.Target(ctx, workspace, id)
-	if err != nil {
-		return nil, err
-	}
-	if latest != target {
-		return nil, errStalePreview
-	}
-	if err := validateRelayScopes(db, target, view.Rule.ScopeIDs); err != nil {
-		return nil, err
-	}
-	if err := relayEvent(ctx, db, workspace, id, revision, "preflight"); err != nil {
-		return nil, err
-	}
-	return gin.H{
+	result := gin.H{
 		"revision": revision, "membership": "verified", "member_count": members, "bot_count": bots,
 		"delegation": "not_checked", "delivery": "not_checked", "enabled": target.Enabled,
-	}, nil
+	}
+	return h.finishRelayProbe(ctx, target, conn, digest, confirmation, result)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -43,6 +44,20 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	}
 	if a.db == nil {
 		return handler(ctx, msg)
+	}
+	// Replies in a dedicated relay room are consumed by ordered sync only.
+	// A whitelisted robot must not recursively enter ordinary QA, even after
+	// an administrator pauses the destination while its reply is in flight.
+	if msg.ChatType == im.ChatTypeGroup && strings.HasSuffix(msg.UserID, "_bot") && msg.Extra["octo_subarea_id"] != "" {
+		var count int64
+		err := a.db.WithContext(ctx).Table("octo_relay_threads").
+			Where("tenant_id = ? AND group_id = ? AND subarea_id = ?", a.tenantID, msg.Extra["octo_group_id"], msg.Extra["octo_subarea_id"]).Count(&count).Error
+		if err != nil && !relaySchemaAbsent(err) {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
 	}
 	// Admission happens before retention, attachment download, or model calls.
 	scope, err := a.AuthorizeExecution(ctx, nil, msg)
@@ -109,7 +124,7 @@ func (a *Adapter) markGuardedProcessing(ctx context.Context, msg *im.IncomingMes
 					return errors.New("invalid stored Octo metadata")
 				}
 			}
-			if extra[teamClaimKey] != "" {
+			if extra[teamClaimKey] != "" || extra[relayReplyClaim] != "" {
 				return errTeamAlreadyClaimed
 			}
 			extra[fileDeliveryGuardKey] = "1"
@@ -333,5 +348,11 @@ func (a *Adapter) markExhaustedReplies(ctx context.Context) {
 	if a.db == nil {
 		return
 	}
+	// An interrupted relay send may have reached the platform. Leave its
+	// unknown outcome intact and let the existing card reconciler close it.
+	// The HTTP timeout and final receipt write are both shorter than a minute.
+	_ = a.db.WithContext(ctx).Model(&Inbox{}).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ?", a.tenantID, a.channelID, "relay_unknown", time.Now().Add(-time.Minute)).
+		Updates(map[string]any{"state": "failed", "updated_at": time.Now()}).Error
 	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ?", a.tenantID, a.channelID, "reply_pending", 3).Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 }

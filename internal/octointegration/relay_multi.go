@@ -102,6 +102,19 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 // PrepareRelayBatch must run before registering this parent's runner and
 // enqueueing. Caller owns the binding and calls Close even on stop or failure.
 func (s *RelayStore) PrepareRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
+	b, err := s.planRelayBatch(ctx, o, original, deadline)
+	if err != nil {
+		return nil, err
+	}
+	if err = b.openTurns(ctx, deadline, false); err != nil {
+		b.Close(ctx)
+		return nil, err
+	}
+	return b, nil
+}
+
+// Resolve and authorize the entire roster before reserving a durable plan.
+func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
 	p := collaboration.FromContext(ctx)
 	c := types.ChannelCollaborationFromContext(ctx)
 	a, ok := s.auth.(MultiRelayAdapter)
@@ -135,14 +148,6 @@ func (s *RelayStore) PrepareRelayBatch(ctx context.Context, o RelayOrigin, origi
 		}
 		seen[job.target.ID] = true
 		b.jobs = append(b.jobs, job)
-	}
-	for i, j := range b.jobs {
-		turn, child, err := s.OpenRelayTurn(ctx, c.TenantID, j.target.ID, j.target.Revision, o, original, deadline)
-		if err != nil {
-			b.Close(ctx)
-			return nil, err
-		}
-		b.jobs[i].turn, b.jobs[i].child = turn, child
 	}
 	return b, nil
 }

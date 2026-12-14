@@ -1,0 +1,221 @@
+package im
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+// Use normal message admission, queued reauthorization and the native stop
+// command. The product service, retrieval and network are isolated fakes.
+type relayBridgeAdapter struct {
+	*bridgeAdapter
+	run    func(context.Context, ProductRelayInput) (bool, error)
+	cards  int
+	status []string
+}
+
+func (a *relayBridgeAdapter) RunProductRelay(ctx context.Context, in ProductRelayInput) (bool, error) {
+	return a.run(ctx, in)
+}
+
+type relayBridgeCard struct {
+	*bridgeCard
+	owner *relayBridgeAdapter
+}
+
+func (p *relayBridgeCard) Report(stage string) { p.owner.status = append(p.owner.status, stage) }
+func (a *relayBridgeAdapter) StartProcessingProgress(ctx context.Context, msg *IncomingMessage) ProcessingProgress {
+	a.cards++
+	a.progress = &bridgeCard{id: msg.MessageID, ctx: ctx}
+	return &relayBridgeCard{a.progress, a}
+}
+
+func relayFixture(t *testing.T) (*bridgeFixture, *relayBridgeAdapter) {
+	t.Helper()
+	f := newBridgeFixture(t)
+	a := &relayBridgeAdapter{bridgeAdapter: f.adapter}
+	f.service.channels["channel"].Adapter = a
+	return f, a
+}
+
+func relayDispatch(t *testing.T, f *bridgeFixture, msg *IncomingMessage) {
+	t.Helper()
+	f.send(t, msg)
+	q := f.service.qaQueue
+	require.Len(t, q.queue, 1)
+	req := q.queue[0]
+	q.queue = nil
+	q.perUser[req.userKey]--
+	defer req.cancel()
+	f.service.executeQARequest(req)
+	require.Empty(t, f.sessions.calls)
+}
+
+func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
+	for _, tc := range []string{"success", "unknown", "revoked", "disabled-card"} {
+		t.Run(tc, func(t *testing.T) {
+			f, a := relayFixture(t)
+			if tc == "disabled-card" {
+				f.setPolicy(t, `{"progress_card":false}`)
+			}
+			msg := f.input(t, "owner", "subarea", "Example 如何设置")
+			called := false
+			var expired ProductRelayInput
+			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+				called = true
+				expired = in
+				require.Equal(t, "scope:subarea", in.ScopeID)
+				require.Equal(t, "s-owner-subarea", in.SessionID)
+				require.Equal(t, "agent", in.AgentID)
+				channelCapability := types.ChannelCollaborationFromContext(ctx)
+				require.NotNil(t, channelCapability)
+				require.Equal(t, "owner", channelCapability.SenderID)
+				require.NoError(t, channelCapability.Reauthorize(context.Background()))
+				in.Progress()
+				in.Progress()
+				channelCapability.Progress(types.ChannelCollaborationStatus{Tasks: []types.ChannelCollaborationTask{{Name: "private", Status: "succeeded"}}})
+				in.Message.MessageID = "foreign"
+				in.Message.UserID = "other"
+				in.Message.Extra["octo_channel_id"] = "elsewhere"
+				if tc == "revoked" {
+					a.revoked.Store(true)
+				}
+				a.pending = tc == "unknown"
+				err := in.Reply(ctx, "Answer")
+				require.ErrorIs(t, in.Reply(ctx, "again"), ErrScopeDenied)
+				if tc == "revoked" || tc == "unknown" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				return false, err // claiming the reply is itself terminal
+			}
+			relayDispatch(t, f, msg)
+			require.True(t, called)
+			require.ErrorIs(t, expired.Recheck(context.Background()), ErrScopeDenied)
+			require.Empty(t, a.replies["foreign"])
+			if tc == "revoked" {
+				require.Empty(t, a.replies)
+			} else {
+				require.Equal(t, "Answer", f.reply(t, msg))
+			}
+			if tc == "disabled-card" {
+				require.Zero(t, a.cards)
+				return
+			}
+			require.Equal(t, 1, a.cards)
+			require.Equal(t, msg.MessageID, a.progress.id)
+			require.Equal(t, []string{"source", "source", "answer"}, a.status)
+			if tc == "success" {
+				require.Equal(t, ProcessingCompleted, a.progress.terminal)
+			} else {
+				require.Equal(t, ProcessingFailed, a.progress.terminal)
+			}
+		})
+	}
+}
+
+func TestOctoProductRelayDeclineAndBypass(t *testing.T) {
+	for _, tc := range []string{"unconfigured", "private", "confirmation", "bot"} {
+		t.Run(tc, func(t *testing.T) {
+			f, a := relayFixture(t)
+			called := false
+			a.run = func(_ context.Context, _ ProductRelayInput) (bool, error) { called = true; return false, nil }
+			user, room, text := "owner", "group", "ordinary"
+			switch tc {
+			case "private":
+				room = ""
+			case "confirmation":
+				text = "确认 OP-11111111-1111-1111-1111-111111111111"
+			case "bot":
+				user = "other_bot"
+			}
+			msg := f.input(t, user, room, text)
+			call := f.run(t, msg)
+			close(call.release)
+			call.wait(t)
+			require.Equal(t, tc == "unconfigured", called)
+			require.NotEmpty(t, f.reply(t, msg))
+			require.Equal(t, 1, a.cards)
+		})
+	}
+}
+
+func TestOctoProductRelayStop(t *testing.T) {
+	f, a := relayFixture(t)
+	f.service.cmdRegistry.Register(newStopCommand())
+	original := f.input(t, "owner", "group", "Example")
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		in.Progress()
+		close(started)
+		<-ctx.Done()
+		return true, in.Reply(ctx, "late")
+	}
+	f.send(t, original)
+	q := f.service.qaQueue
+	req := q.queue[0]
+	q.queue = nil
+	q.perUser[req.userKey]--
+	defer req.cancel()
+	go func() {
+		f.service.executeQARequest(req)
+		done <- req.ctx.Err()
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay not started")
+	}
+	stop := f.input(t, "owner", "group", "/stop")
+	stop.Content = "/stop"
+	f.send(t, stop)
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop ignored")
+	}
+	require.Empty(t, a.replies[original.MessageID])
+	require.Equal(t, ProcessingStopped, a.progress.terminal)
+	require.False(t, a.progress.cancelledEarly)
+	require.Empty(t, f.sessions.calls)
+}
+
+type readOnlyRelaySearch struct {
+	*bridgeSessions
+	hit *types.SearchResult
+}
+
+func (s *readOnlyRelaySearch) SearchKnowledge(_ context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+	if len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example" {
+		return nil, errors.New("wrong search scope")
+	}
+	return &types.RetrievalResult{Results: []*types.SearchResult{s.hit}}, nil
+}
+
+func TestOctoProductRelayLocalSourceChange(t *testing.T) {
+	f, a := relayFixture(t)
+	msg := f.input(t, "owner", "group", "Example")
+	hit := &types.SearchResult{ID: "part", KnowledgeID: "used", KnowledgeBaseID: "kb", Content: "authorized"}
+	f.service.sessionService = &readOnlyRelaySearch{f.sessions, hit}
+	db := f.service.db
+	require.NoError(t, db.Exec("CREATE TABLE chunks (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT, knowledge_id TEXT, content TEXT, is_enabled BOOLEAN, deleted_at DATETIME)").Error)
+	require.NoError(t, db.Exec("INSERT INTO chunks VALUES ('part',7,'kb','used','authorized',true,null)").Error)
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		local, err := in.Local(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "《调研摘要》authorized", local)
+		require.NoError(t, db.Exec("UPDATE chunks SET is_enabled=false").Error)
+		require.ErrorIs(t, in.Reply(ctx, local), ErrScopeDenied)
+		return true, ErrScopeDenied
+	}
+	relayDispatch(t, f, msg)
+	require.Empty(t, a.replies)
+}
