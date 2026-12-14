@@ -234,6 +234,7 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	require.Equal(t, [][]byte{payloads[0], payloads[2]}, f.transport.sent)
 
 	msg.Content, msg.IsCompleted = answer, true
+	f.service.persistIMDeliveredText(ctx, msg)
 	require.NoError(t, msgs.UpdateMessage(ctx, msg))
 	recordOctoOutputs(ctx, msg, nil)
 	pointer, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
@@ -331,6 +332,7 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		require.Contains(t, answer, "1. 协作报告.md（待核实）")
 		require.Contains(t, answer, "2. 协作报告.md（已确认）")
 		msg.Content, msg.IsCompleted = answer, true
+		f.service.persistIMDeliveredText(ctx, msg)
 		require.NoError(t, f.service.messageService.UpdateMessage(ctx, msg))
 		recordOctoOutputs(ctx, msg, nil)
 		ptr, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
