@@ -22,7 +22,7 @@ type RelayReply struct {
 	Final                            bool
 }
 
-// RelayReplyPage.Complete means the adapter verified there are no omitted events
+// RelayReplyPage contains a bounded span. Complete means no events were omitted
 // inside this span. Never advance from a truncated or ambiguous history.
 type RelayReplyPage struct {
 	Messages []RelayReply
