@@ -10,6 +10,29 @@
 
 CI 对比合并预览第一父提交。Go 和前端直接导入违反分层时报告文件、归属和目标。已登记例外只允许原文件保留基础版本已有的目标，消除后不能重新引入。动态注册、别名、脚本生成依赖仍需人工核对。新增产品模块须同时给出维护责任、依赖、替代与复查条件，并用 `python scripts/test_octo_modules.py` 验证。
 
+### 迁移账本和批次
+
+`config/octo_port.json` 固定比较窗口和人工决策，按完整上游 SHA 去重。首次获取所需 Git 对象后在仓库根目录执行。日常只读，换批次时显式传入新边界。三个命令使用相同的审计、模块归类和三方预演。默认查看账本保存的窗口，历史窗口不代表上游现况。
+
+```bash
+python scripts/octo_port.py status
+python scripts/octo_port.py plan --since <起点> --through upstream/main --local origin/main --json
+python scripts/octo_port.py report --json
+python scripts/octo_port.py duplicates frontend/src/views/knowledge/wiki/WikiBrowser.vue
+```
+
+查看 `commits` 的 `keep`、`retired`、`unknown`、`module_dependencies`、`candidate_prs` 和 `preview`。仅有退出路径可自动排除。混合提交不能整笔排除，逐项挑选共享修复并核对跨模块依赖。未知路径进入复核。只有相同提交或来源 SHA、可定位合入 PR、无审计缺口且预演文件树不变时才自动统计提交覆盖。路径候选与重复提示不授权删除，仍需对照实际调用、权限、失败恢复和兼容性。按模块及此前依赖、显式依赖和冲突安排批次。`batches` 每层可并行复核，`blocked` 需处理冲突、证据、依赖或人工取舍。范围外依赖不会被视为已完成，必要时扩大起点。
+
+人工结论用 JSON 数组，每项包含 `sha`、`status`、`reason`，其余字段参照账本示例。`depends_on` 填先决提交完整 SHA。`feature` 仅在确认同一功能后复用。先运行 `plan --decisions <文件> --json`，检查无误后同一命令追加 `--write` 原子更新。重新导入相同决策不会重复统计。修改已有记录须显式提供整条记录和 `--replace`。关闭项需要证据与复查条件，完整移植与适配还须提供目标版本已合入的 Octo PR；部分适配须填写剩余范围。缺证据的等效结论进入复核。
+
+`verify --json` 返回 0 表示窗口已闭合，1 表示仍有待决，2 表示输入或 Git 处理失败。`remaining` 统计未闭合提交，不能当作缺失功能数。功能数只含已人工归组的条目，未归组数、上游 PR 和关联 Octo PR 分开列出。工具不会自动生成补丁、创建 PR 或验证真实业务。
+
+### 历史回放和双库迁移
+
+`python scripts/octo_replay.py hotspots` 对照两个已冻结批次的冲突热点，`python scripts/octo_replay.py replay` 复演增量窗口并检查重复、误跳和遗漏，`python scripts/octo_replay.py migration dacb9c2643 --local v1.0.1` 预览双库编号映射。命令输出 JSON，不直接改工作区或执行数据库操作。混合提交和缺失配对须人工拆分，禁止改写已发布迁移。
+
+历史用例需本地包含对应 Git 对象。设置 `OCTO_REPLAY_HISTORY=1` 后运行 `python scripts/test_octo_replay.py` 和 `python scripts/test_octo_replay_db.py`。后者默认用内存 SQLite，可另指定 `OCTO_REPLAY_PG_BIN` 为 PostgreSQL 工具目录来启动独立临时实例。仅验证固定哈希样本和最小租户表的升级，不替代实际数据备份和整库演练。
+
 ## 1. 拿到上游的对象
 
 上游的提交在本地的 `upstream` 远端里。没有这个远端时添加一次：

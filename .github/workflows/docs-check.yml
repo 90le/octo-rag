@@ -36,6 +36,8 @@ jobs:
       - run: python3 scripts/test_octo_baseline.py
       - run: python3 scripts/test_upstream_touch.py
       - run: python3 scripts/test_upstream_gap.py
+      - run: python3 scripts/test_octo_port.py
+      - run: python3 scripts/test_octo_replay.py
       - run: python3 scripts/test_check_docs.py
       - run: python3 scripts/test_ai_tools.py
       - run: python3 scripts/test_octo_finish.py
