@@ -2,6 +2,8 @@
 
 Octo 原生 IM 渠道、知识业务工具与 IM 沙箱核心边界指引。改动 `internal/im/octo/`、`internal/octobusiness/`、`internal/octointegration/` 或 `internal/sandbox/im_*.go` 前必读。
 
+涉及平台协议、渠道插件或内置技能时，先读[官方仓库与更新流程](README.md#官方仓库与更新流程)，核对适用版本与当前授权。
+
 ## 1. 模块边界与关键文件
 
 | 目录 / 文件 | 职责 |

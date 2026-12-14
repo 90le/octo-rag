@@ -44,6 +44,7 @@
 | 排障与缺陷根因定位 | `octo-debug` | 对应模块文档 + [架构](docs/product/architecture.md) |
 | 新增或修改数据库迁移 | `octo-migration` | `ai_context.py --migrations`、[构建与部署](docs/ops/deploy.md) |
 | PR 审查与安全审计 | `octo-review` | [架构](docs/product/architecture.md)、[开发流程](docs/workflow/development.md) |
+| Octo IM 接入 / 插件 / 渠道技能更新 | `octo-dev` | [官方仓库与更新流程](internal/im/octo/README.md#官方仓库与更新流程)、[能力清单](internal/im/octo/CAPABILITIES.md)、[渠道规范](internal/im/octo/AGENTS.md) |
 | 产品边界 / 界面 / 渠道 / 沙箱 | `octo-dev` | [配置指南](docs/product/configuration.md)、[知识运营工作台](docs/product/knowledge-ops.md)、[数据源](docs/product/datasources.md)、[IM 沙箱](docs/product/im-sandbox.md) |
 | 上游差距复核与冲突预演（`scripts/upstream_gap.py --audit`、`scripts/upstream_touch.py --preview`） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
 | 生产上线 / 回滚 | `octo-release` / `octo-rollback` | [上线流程](docs/ops/release-procedure.md)、[回滚流程](docs/ops/rollback.md)、[运维手册](docs/ops/runbook.md) |

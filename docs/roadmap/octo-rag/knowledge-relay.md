@@ -10,14 +10,7 @@
 
 ### 协议依据与实现选择
 
-2026-12-14 只读核对 Mininglamp-OSS 公开源码。下表对应固定提交，部署版本、权限开关及接收方策略须在目标环境另验。
-
-| 依据 | 接入约束 |
-|---|---|
-| [CLI 身份矩阵](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/README.md#L356-L372)、[建区规格](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/internal/registry/specs/thread.json) | 首选获准的 User Bot。App Bot 不支持子区。CLI 供维护者核对协议和隔离诊断，服务端沿用现有 Go 客户端，不让模型执行任意命令或指定收件人。 |
-| [创建子区](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/threads.go#L74-L140)、[消息发送](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/send.go#L36-L48) | 建区和发问分别检查授权。明确区分 Bot 自身发问与经授权代表用户发问（OBO），不自动换身份或降级。建区使用父群，发送时只在指定子区定向提及目标 UID。 |
-| [定向提及路由](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/robot/event.go#L253-L318)、[子区同步](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/sync.go#L113-L155) | 目标收到提及与发问方收到回复是两个方向。历史样例中的授权用户提问成功不能证明 Bot 直问成功。事件仅作唤醒，按消息序号增量同步兜底。同步使用 Bot 自己的成员身份，不能继承代发用户的读权限。 |
-| [发送实现](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/send.go#L425-L448)、[消息规格](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/internal/registry/specs/message.json) | 该版本请求结构未声明 `client_msg_no`，不能仅凭客户端编号假定远端去重。发问前持久登记轮次和发送意图；回执不明先核对原子区记录，不能唯一确认时挂起待查。创建子区和回原群也不得盲重试。 |
+建区、代发、定向提及、同步与未知回执的固定版本依据统一维护在[渠道协议与技能维护](../../../internal/im/octo/README.md#转询协议核对)。本页只维护产品策略、接线顺序和初测范围。
 
 ### 开发顺序
 

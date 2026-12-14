@@ -36,6 +36,7 @@
 | [配置指南](product/configuration.md) | 管理员在页面上配置知识助理、群与子区、权限和日常操作 |
 | [数据源与来源读取](product/datasources.md) | GitHub 与服务器文件夹来源、同步语义、限额、只读接口 |
 | [知识运营工作台](product/knowledge-ops.md) | 问题处理、质量分析、运营报告的设计与界面入口 |
+| [Octo IM 对接与技能维护](../internal/im/octo/README.md#官方仓库与更新流程) | 官方仓库、协议版本、渠道技能更新、回归与[现有能力](../internal/im/octo/CAPABILITIES.md) |
 | [IM 沙箱](product/im-sandbox.md) | IM 渠道的沙箱执行、文件读取、资源上限与部署方式 |
 
 ## 运维

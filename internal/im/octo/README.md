@@ -2,6 +2,8 @@
 
 秒针的业问 Octo 通过本模块接入 Octo 即时通信平台。消息由平台传入，问答由业问内置 Agent 和知识服务处理，无需运行 OpenClaw。参考[配置指南](../../../docs/product/configuration.md)、[能力清单](CAPABILITIES.md)和 [IM 沙箱](../../../docs/product/im-sandbox.md)。
 
+开发、排障或更新插件时，从[官方仓库与更新流程](#官方仓库与更新流程)开始。
+
 ## 配置与身份
 
 1. 在原生 IM 页面选择 Agent，创建 Bot 连接并核验平台身份。新连接默认停用。启用或轮换凭据后要等待 WebSocket 建立，同一个 Bot 只保留一个有效接收端。
@@ -66,6 +68,41 @@ go test ./internal/router -run 'TestOcto' -count=1
 真实验收需单独获得授权，分别核对私聊、群和子区的身份、检索引用、维护确认、报告与投递。协作还需在真实客户端检查原卡更新、无卡回退、停止及断线后的终态。启用状态或模拟测试不能证明平台已交付。记录见[发布记录](../../../docs/ops/releases.md)和[验收台账](../../../docs/ops/acceptance.md)。
 
 Octo 专属表与字段从 [PostgreSQL 000119](../../../migrations/versioned/000119_octo_scopes.up.sql) 和 [SQLite 000037](../../../migrations/sqlite/000037_octo_scopes.up.sql) 起扩展。升级前核对两套迁移与恢复材料，按[回滚流程](../../../docs/ops/rollback.md)处理。
+
+## 官方仓库与更新流程
+
+[Mininglamp-OSS 仓库目录](https://github.com/orgs/Mininglamp-OSS/repositories)用于发现变化。先查[本项目能力清单](CAPABILITIES.md)，再按问题选择证据。公开源码说明特定版本的行为，部署版本、Bot 类型和授权范围仍须分别核实。
+
+| 需要确认什么 | 官方入口 | 业问核对位置 |
+|---|---|---|
+| 消息、成员、授权代发、子区与事件分发 | [octo-server](https://github.com/Mininglamp-OSS/octo-server) 的 `modules/bot_api` 和 `modules/robot` | [消息适配](adapter.go)、[收件账本](inbox.go)、[增量同步](group_question_sync.go)、[连接与转询](../../octointegration/) |
+| 请求字段、身份限制与离线诊断 | [octo-cli](https://github.com/Mininglamp-OSS/octo-cli) 的 [Bot API 规格](https://github.com/Mininglamp-OSS/octo-cli/tree/fa07e9150ec75d542546006921611144b7268f3b/internal/registry/specs) | 对照 Go 请求和响应。平台工具 `octo-cli` 与知识库命令 `octo-rag` 分开维护，不向模型开放任意 CLI 命令 |
+| 渠道插件、卡片模板、事件回调与技能说明 | [octo-adapters](https://github.com/Mininglamp-OSS/octo-adapters/tree/a187f0f425926e1d7b92176b1f259a958115a798) 和 [openclaw-channel-octo](https://github.com/Mininglamp-OSS/openclaw-channel-octo) | [进度卡](progress.go)、[卡片发送](card_send.go)、[渠道内置技能](plugin-skills/)，见[卡片与渠道协议](#协议参考)中的固定版本 |
+| 展示、协议类型和管理配置 | [octo-web](https://github.com/Mininglamp-OSS/octo-web)、[octo-lib](https://github.com/Mininglamp-OSS/octo-lib)、[octo-admin](https://github.com/Mininglamp-OSS/octo-admin) | 作为排查线索，分别对照客户端行为、[本地协议解析](wire/)与服务端实际鉴权。页面显示不代表已获授权 |
+
+### 一次更新怎么做
+
+1. **界定变化。** 在 PR 记录官方仓库、旧版和候选提交、涉及文件、目标部署版本与未知项。先比对对应目录的差异，分别核对字段、身份、限额、回执和失败行为。正式环境无法确认时保留兼容路径，新增能力默认关闭。
+2. **选择落点。** 平台协议适配放在本模块，产品授权和转询放在既有服务。先复用现有通道、会话和回执机制。官方插件示例只作参考，保留来源和许可，不整包覆盖或引入额外运行时。Tencent/WeKnora 的代码移植另走[上游流程](../../../docs/workflow/upstream.md)。
+3. **回放再合并。** 用合成消息覆盖私聊、群、子区、未授权、撤权、重复与乱序、断线、未知回执和旧客户端降级。执行[聚焦验证](#验证与兼容)。真实外发另需明确授权，只提交脱敏结论。
+4. **更新证据。** PR 写明本地适配、兼容与回退、通过和未验项。协议行为改变时更新本页对应固定链接、核对日期及[能力清单](CAPABILITIES.md)。用户可见变化写入未发布日志，产品转询计划和测试目标分别见[转询设计](../../../docs/roadmap/octo-rag/knowledge-relay.md#开发与初测)和本机私有资料。不要把凭据、群号、Bot 标识或对话原文放进公开仓库。
+
+### 渠道技能更新
+
+- [octo-bot-api](plugin-skills/octo-bot-api/SKILL.md) 说明会话、引用、群资料与可用工具。[octo-card-message](plugin-skills/octo-card-message/SKILL.md) 说明消息呈现、卡片与交互。先核对实际工具及授权，再修改说明。技能文本不能赋予新能力。
+- [skills.go](skills.go) 通过 `go:embed` 打包，检查发现列表与加载白名单；[context.go](context.go) 按渠道上下文提供。增删技能时同步[解析与隔离测试](skills_test.go)，验证未知技能、路径越界和执行目录均被拒绝。变更需重建应用才进入二进制。
+- 渠道说明、[工作区可安装技能](../../../docs/product/configuration.md#登记工作区技能)和[开发助手技能](../../../.agents/skills/)分开更新。不要把平台插件的脚本、凭据或宿主路径放进渠道说明，也不要自动授权给其他智能体。
+
+### 转询协议核对
+
+2026-12-14 只读核对 Mininglamp-OSS 公开源码。下表对应固定提交，部署版本、权限开关及接收方策略须在目标环境另验。
+
+| 依据 | 接入约束 |
+|---|---|
+| [CLI 身份矩阵](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/README.md#L356-L372)、[建区规格](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/internal/registry/specs/thread.json) | 首选获准的 User Bot。App Bot 不支持子区。CLI 供维护者核对协议和隔离诊断，服务端沿用现有 Go 客户端，不让模型执行任意命令或指定收件人。 |
+| [创建子区](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/threads.go#L74-L140)、[消息发送](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/send.go#L36-L48) | 建区和发问分别检查授权。明确区分 Bot 自身发问与经授权代表用户发问（OBO），不自动换身份或降级。建区使用父群，发送时只在指定子区定向提及目标 UID。 |
+| [定向提及路由](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/robot/event.go#L253-L318)、[子区同步](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/sync.go#L113-L155) | 目标收到提及与发问方收到回复是两个方向。历史样例中的授权用户提问成功不能证明 Bot 直问成功。事件仅作唤醒，按消息序号增量同步兜底。同步使用 Bot 自己的成员身份，不能继承代发用户的读权限。 |
+| [发送实现](https://github.com/Mininglamp-OSS/octo-server/blob/0c1f0b81052fd5ae232bdb5f0fe183e66dc4c033/modules/bot_api/send.go#L425-L448)、[消息规格](https://github.com/Mininglamp-OSS/octo-cli/blob/fa07e9150ec75d542546006921611144b7268f3b/internal/registry/specs/message.json) | 该版本请求结构未声明 `client_msg_no`，不能仅凭客户端编号假定远端去重。发问前持久登记轮次和发送意图；回执不明先核对原子区记录，不能唯一确认时挂起待查。创建子区和回原群也不得盲重试。 |
 
 ## 协议参考
 
