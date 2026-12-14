@@ -28,7 +28,7 @@ type logoutResult struct {
 	Removed []string `json:"removed"`
 }
 
-// NewCmdLogout builds `octo auth logout`. Clears stored credentials
+// NewCmdLogout builds `octo-rag auth logout`. Clears stored credentials
 // (keyring + file fallback) and removes the profile entry from config.yaml.
 // No server-side revocation - local-only credential clear.
 func NewCmdLogout(f *cmdutil.Factory) *cobra.Command {
@@ -42,9 +42,9 @@ them with --all) and drop the profile entry from ~/.config/weknora/config.yaml.
 Note: this does NOT revoke the credential server-side - for API keys, you
 must rotate them in the server UI; for JWT, the token will continue to be
 accepted until it expires.`,
-		Example: `  octo auth logout                       # active profile
-  octo --profile staging auth logout     # specific profile
-  octo auth logout --all`,
+		Example: `  octo-rag auth logout                       # active profile
+  octo-rag --profile staging auth logout     # specific profile
+  octo-rag auth logout --all`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -92,9 +92,9 @@ accepted until it expires.`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor: "clear stored credentials for the active profile (or --all); the profile itself stays registered (host preserved) so `auth login` can re-auth it — use `profile remove` to delete the profile entirely",
 		Examples: []string{
-			"octo auth logout",
-			"octo --profile staging auth logout",
-			"octo auth logout --all",
+			"octo-rag auth logout",
+			"octo-rag --profile staging auth logout",
+			"octo-rag auth logout --all",
 		},
 		Output: "envelope.data is {removed: [profile names cleared]}",
 		Warnings: []string{
@@ -125,9 +125,9 @@ func runLogout(opts *LogoutOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 
 	// Destructive-write protocol: confirm before clearing credentials.
 	scope := fmt.Sprintf("%d profile(s) [%s]", len(targets), strings.Join(targets, ", "))
-	retryCmd := []string{"octo", "auth", "logout", "-y"}
+	retryCmd := []string{"octo-rag", "auth", "logout", "-y"}
 	if opts.All {
-		retryCmd = []string{"octo", "auth", "logout", "--all", "-y"}
+		retryCmd = []string{"octo-rag", "auth", "logout", "--all", "-y"}
 	}
 	if err := cmdutil.ConfirmDestructive(f.Prompter(), opts.Yes, fopts.WantsJSON(), "delete", "auth credentials", scope, "auth.logout", retryCmd); err != nil {
 		return err

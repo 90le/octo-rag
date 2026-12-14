@@ -113,14 +113,14 @@ class Rule:
 def cli_rules():
     """Keep CLI names and agent entry points aligned with the shared command tree."""
     yield Rule("identity", "业问 CLI 与兼容命令", "cli/internal/identity/identity.go", "contains",
-               ['Primary = "octo"', 'Alternate = "octo-rag"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
+               ['Primary = "octo-rag"', 'Alternate = "octo"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
     yield Rule("identity", "业问 CLI 命令入口", "cli/cmd/root.go", "contains",
-               ["identity.Command()", "业问 Octo CLI", "octo kb list"])
+               ["identity.Command()", "业问 · Octo RAG CLI", "octo-rag kb list"])
     yield Rule("identity", "业问 CLI 构建产物", "cli/Makefile", "contains",
-               ["octo$(GOEXE)", "octo-rag$(GOEXE)", "weknora$(GOEXE)"])
+               ["BINARY      := octo-rag$(GOEXE)", "install: build", "compat: build", "octo$(GOEXE) weknora$(GOEXE)"])
     for name in ("octo-shared", "octo-rag-search"):
         yield Rule("identity", f"CLI 技能 {name}", f"cli/skills/{name}/SKILL.md",
-                   "contains", [f"name: {name}", "`octo`"])
+                   "contains", [f"name: {name}", "`octo-rag`"])
 
 
 def kernel_brand_rules():
@@ -185,9 +185,8 @@ def rules():
         "fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains",
         ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'],
     )
-    yield Rule("identity", "产品首页与文档站", "website-docs/shared/header.ts", "contains",
-               ["productName = '业问 Octo'", "publisher = '秒针'", "https://github.com/90le/octo-rag",
-                "/docs/brand/yewen-horizontal.svg", "/docs/brand/yewen-horizontal-dark.svg", "/docs/brand/yewen-favicon.svg"])
+    yield Rule("identity", "产品参考", "docs/guides/README.md", "contains",
+               ["业问 · Octo RAG", "秒针", "(04-api/01-api-overview.md)"])
     yield Rule("fork", "业问渠道与运营入口", "frontend/src/config/octoWorkspace.ts", "contains",
                ["渠道接入", "知识运营", "integrations.im"])
     yield Rule("identity", "业问内置助手", "config/builtin_agents.yaml", "contains",
@@ -210,11 +209,11 @@ def rules():
                ["OCTO_PRODUCT = '业问 Octo'", "OCTO_ID = 'octo'", "OCTO_WIDGET_FILE = 'octo-widget.js'"])
     yield Rule("identity", "登录页帮助入口", "frontend/src/views/auth/Login.vue", "contains", ["docsUrl('home')"])
     yield Rule("identity", "内置指南", "frontend/public/product-guide.html", "contains",
-               ["<title>产品指南 · 业问 Octo</title>", "octo doctor", "octo-widget.js"])
+               ["<title>产品指南 · 业问 Octo</title>", "octo-rag doctor", "octo-widget.js"])
     yield Rule("identity", "嵌入脚本及兼容别名", "frontend/public/weknora-widget.js", "contains",
                ["global.Octo = api", "global.Yewen = api", "global.WeKnora = api"])
     yield Rule("identity", "CLI 命令", "frontend/src/views/integrations/cliIntegration.ts", "contains",
-               ["CLI_COMMANDS = [OCTO_ID, 'octo-rag']"])
+               ["CLI_COMMANDS = ['octo-rag', OCTO_ID]"])
     yield Rule("identity", "嵌入页标题和图标", "frontend/embed.html", "contains", [f"<title>{TITLE}</title>", "/brand/yewen-favicon.svg"])
     for asset in BRAND_ASSETS:
         yield Rule("identity", f"品牌图片 {asset}", f"frontend/public/brand/{asset}", "exists", None)
@@ -459,7 +458,7 @@ def builtin_skill_rules():
     agent_prompt = "config/prompt_templates/agent_system_prompt.yaml"
     yield Rule("identity", "工作区助手身份与命令", agent_prompt, "contains", [
         "You are the 业问 Octo assistant from 秒针 (Miaozhen).",
-        "For new Octo CLI examples, use octo.", "octo-rag",
+        "For new Octo CLI examples, use octo-rag.", "octo-rag",
         "notifies them in Octo", "Results arrive as Octo notifications",
     ])
     for name in ("agent_system_prompt", "system_prompt", "intent_prompts", "fallback"):

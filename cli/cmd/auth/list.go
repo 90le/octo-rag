@@ -30,7 +30,7 @@ type listEntry struct {
 	Current bool   `json:"current"`
 }
 
-// NewCmdList builds `octo auth list`. Per-host enumeration: render one
+// NewCmdList builds `octo-rag auth list`. Per-host enumeration: render one
 // row per registered profile, marking the active one. Reads only
 // ~/.config/weknora/config.yaml - no network, no keyring touch.
 func NewCmdList(f *cmdutil.Factory) *cobra.Command {
@@ -51,7 +51,7 @@ func NewCmdList(f *cmdutil.Factory) *cobra.Command {
 	cmdutil.AddFormatFlag(cmd, authListFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "list configured profiles and their credential mode (bearer / api-key)",
-		Examples: []string{"octo auth list", "octo auth list --jq '.data[].name'"},
+		Examples: []string{"octo-rag auth list", "octo-rag auth list --jq '.data[].name'"},
 		Output:   "envelope.data is an array of profiles with name, host, mode, and which is active",
 	})
 	return cmd
@@ -79,7 +79,7 @@ func runList(fopts *cmdutil.FormatOptions, f *cmdutil.Factory) error {
 		return fopts.Emit(iostreams.IO.Out, entries, meta)
 	}
 	if len(entries) == 0 {
-		_, err = fmt.Fprintln(iostreams.IO.Out, identity.Text("No profiles configured. Run `octo auth login` to create one."))
+		_, err = fmt.Fprintln(iostreams.IO.Out, identity.Text("No profiles configured. Run `octo-rag auth login` to create one."))
 		return err
 	}
 	tw := tabwriter.NewWriter(iostreams.IO.Out, 0, 0, 2, ' ', 0)

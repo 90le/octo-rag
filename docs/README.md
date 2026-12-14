@@ -45,7 +45,7 @@
 | [上线流程](ops/release-procedure.md) | 备份 → 迁移 → 切换 → 回查 → 记录 → 清理，含唯一的一份回查清单 |
 | [运维手册](ops/runbook.md) | 生产运行形态模板、环境变量与迁移基线、磁盘清理规范及私有资料对照表 |
 | [回滚流程](ops/rollback.md) | 按迁移类型选择镜像回滚或恢复点回滚 |
-| [日常维护](ops/maintenance.md) | 备份、向量库、渠道健康、沙箱、文档站的定期检查 |
+| [日常维护](ops/maintenance.md) | 备份、向量库、渠道健康、沙箱、内置帮助的定期检查 |
 | [验收台账](ops/acceptance.md) | 已部署但真实环境验收尚未完成的事项 |
 | [发布记录](ops/releases.md) | 每次上线和回滚的记录 |
 | [构建与部署](ops/deploy.md) | 部署契约：发布身份、存储边界、切换前检查、构建方法 |
@@ -64,11 +64,11 @@
 
 ## 业问产品与 API 文档
 
-[产品首页与文档站](../website-docs/README.md)共用品牌、导航和发布入口。已有工作区的成员可从[快速上手](../website-docs/01-getting-started/03-quickstart.md)开始。升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。
+[产品与 API 参考](guides/README.md)与内置助手共用编号章节。已有工作区的成员可从[快速上手](guides/01-getting-started/03-quickstart.md)开始。升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。
 
-- [常见问题与升级排障](../website-docs/01-getting-started/05-troubleshooting.md)
-- [API 参考](../website-docs/04-api/01-api-overview.md)
-- [开发环境](../website-docs/06-development/01-dev-guide.md)与[仓库开发流程](workflow/development.md)
+- [常见问题与升级排障](guides/01-getting-started/05-troubleshooting.md)
+- [API 参考](guides/04-api/01-api-overview.md)
+- [开发环境](guides/06-development/01-dev-guide.md)与[仓库开发流程](workflow/development.md)
 
 ## 本目录里的工程资源
 

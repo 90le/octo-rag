@@ -103,7 +103,7 @@ Agent 引擎执行经典 ReAct 循环：
 
 ## 进一步阅读
 
-- API 文档：\`website-docs/04-api/01-api-overview.md\`
+- API 文档：\`docs/guides/04-api/01-api-overview.md\`
 - 配置项清单：\`config/config.yaml\` 与 \`.env.example\`
 - 故障排查：\`docs/ops/runbook.md\`
 - 产品介绍：\`docs/product/architecture.md\``
@@ -141,7 +141,7 @@ const FAQ_SAMPLE = `# 业问 Octo 部署与使用 FAQ
 在知识库的"多模态配置"中开启，并选择一个 VLM 模型（如 GPT-4o、Qwen2.5-VL）。开启后，文档中的图片会被 VLM 描述并参与检索。
 
 ### Q9: 如何检查命令行是否已连接？
-从发布集成页面复制当前服务的连接命令，登录后运行 \`octo doctor\` 查看配置和连接状态。如果选择了备用命令，请运行 \`octo-rag doctor\`。
+从发布集成页面复制当前服务的连接命令，登录后运行 \`octo-rag doctor\` 查看配置和连接状态。
 
 ## 检索与召回
 

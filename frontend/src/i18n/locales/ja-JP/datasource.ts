@@ -1001,7 +1001,7 @@ export default {
       docsHint: 'CLI セットアップガイド',
       quickstart: 'クイックスタート',
       installTitle: 'CLIをインストール',
-      installDesc: 'リポジトリのルートで Git と Go 1.26 以降を使ってビルドします。別のツールが octo を使用している場合は、上で octo-rag を選択してください。以下の macOS / Linux の例では現在のターミナルの PATH のみを変更します。',
+      installDesc: 'リポジトリのルートで Git と Go 1.26 以降を使ってビルドします。既定のコマンドは octo-rag です。互換コマンドがインストール済みの場合のみ octo を選択してください。以下の macOS / Linux の例では現在のターミナルの PATH のみを変更します。',
       connectTitle: 'このサーバに接続',
       connectDesc: 'octoという名前のプロファイルを作成して有効化し、メールアドレスとパスワードでサインインします。同名のプロファイルが既にある場合は別の名前を選び、MCPの例もそれに合わせて変更してください。',
       verifyTitle: '接続を確認',

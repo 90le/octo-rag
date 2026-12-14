@@ -1,4 +1,4 @@
-// Package skillparity contains the K6 drift guard: every octo command and
+// Package skillparity contains the K6 drift guard: every octo-rag command and
 // long flag referenced in a bundled Agent Skill (cli/skills/**) must still
 // exist in the live cobra command tree. A skill that references a renamed or
 // removed flag/command is worse than no skill, so this fails CI on drift.
@@ -85,17 +85,17 @@ func TestSkillsReferenceLiveCommandsAndFlags(t *testing.T) {
 		}
 		// Normalize CRLF → LF before parsing: Windows CI checks out *.md with
 		// CRLF (git autocrlf), and the \n-anchored codeFence regex would never
-		// match ```octo\r\n, resolving zero commands. Keep the tokenizer
+		// match ```octo-rag\r\n, resolving zero commands. Keep the tokenizer
 		// OS-independent rather than depend on checkout line endings.
 		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		rel, _ := filepath.Rel(skillsRoot(t), path)
 		for _, block := range codeFence.FindAllStringSubmatch(content, -1) {
 			for _, line := range strings.Split(block[1], "\n") {
-				idx := strings.Index(line, "octo ")
+				idx := strings.Index(line, "octo-rag ")
 				if idx < 0 {
 					continue
 				}
-				inv := line[idx+len("octo"):]
+				inv := line[idx+len("octo-rag"):]
 				toks := strings.Fields(inv)
 				if len(toks) == 0 {
 					continue
@@ -112,7 +112,7 @@ func TestSkillsReferenceLiveCommandsAndFlags(t *testing.T) {
 						i++ // consume the value
 					}
 				}
-				// Placeholder command (e.g. `octo <command> --help`) → skip.
+				// Placeholder command (e.g. `octo-rag <command> --help`) → skip.
 				if i < len(toks) && strings.HasPrefix(toks[i], "<") {
 					continue
 				}
@@ -142,7 +142,7 @@ func TestSkillsReferenceLiveCommandsAndFlags(t *testing.T) {
 		}
 	}
 	if !checkedAny {
-		t.Fatal("parser resolved no octo commands from skills — check tokenizer")
+		t.Fatal("parser resolved no octo-rag commands from skills — check tokenizer")
 	}
 }
 

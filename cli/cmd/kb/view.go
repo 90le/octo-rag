@@ -34,7 +34,7 @@ type ViewService interface {
 	ListKnowledgeBases(ctx context.Context) ([]sdk.KnowledgeBase, error)
 }
 
-// NewCmdView builds `octo kb view <id>`.
+// NewCmdView builds `octo-rag kb view <id>`.
 func NewCmdView(f *cmdutil.Factory) *cobra.Command {
 	opts := &ViewOptions{}
 	cmd := &cobra.Command{
@@ -60,8 +60,8 @@ func NewCmdView(f *cmdutil.Factory) *cobra.Command {
 		UsedFor:       "fetch one knowledge base's full configuration by id",
 		RequiredFlags: []string{"<kb-id> (positional)"},
 		Examples: []string{
-			"octo kb view kb_abc",
-			"octo kb view kb_abc --jq .data.embedding_model_id",
+			"octo-rag kb view kb_abc",
+			"octo-rag kb view kb_abc --jq .data.embedding_model_id",
 		},
 		Output: "envelope.data is the KnowledgeBase object (id, name, type, embedding/summary model ids, chunk_count, ...)",
 	})

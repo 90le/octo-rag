@@ -1,5 +1,5 @@
 // Package skills embeds the bundled Agent Skills into the CLI binary so
-// `octo skills install` can write them out without a source checkout
+// `octo-rag skills install` can write them out without a source checkout
 // (replacing the manual symlink-from-checkout MVP). The markdown under each
 // skill dir is the single source of truth — embedding it keeps the shipped
 // binary and the docs in lockstep (the parity tests guard the command/flag
@@ -15,6 +15,9 @@ import (
 
 	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
+
+// Keep the installed skill IDs independent of the CLI executable.
+const skillPrefix = "octo-"
 
 //go:embed all:octo-shared all:octo-rag-search
 var fsys embed.FS
@@ -125,7 +128,7 @@ func ReadFile(p string) ([]byte, error) {
 	// Keep one embedded copy. Legacy installations retain their original
 	// directory names, frontmatter and cross-skill references.
 	if identity.Command() == identity.Legacy {
-		p = strings.Replace(p, identity.Legacy+"-", identity.Primary+"-", 1)
+		p = strings.Replace(p, identity.Legacy+"-", skillPrefix, 1)
 	}
 	b, err := fsys.ReadFile(p)
 	if err != nil || identity.Command() == identity.Primary || path.Ext(p) != ".md" {
@@ -139,7 +142,7 @@ func ReadFile(p string) ([]byte, error) {
 }
 
 func legacySkillName(rel string) string {
-	return strings.Replace(rel, identity.Primary+"-", identity.Legacy+"-", 1)
+	return strings.Replace(rel, skillPrefix, identity.Legacy+"-", 1)
 }
 
 var legacySkillRefs = strings.NewReplacer(

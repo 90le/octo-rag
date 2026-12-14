@@ -31,6 +31,7 @@ const (
 const searchWeKnoraDocsDescription = "" +
 	"Search the Octo guides and upstream WeKnora reference: setup, configuration and environment " +
 	"variables, features and how they behave, API reference, clients, architecture and release notes. " +
+	"Archived upstream release notes require category 07-releases and do not describe current behavior. " +
 	"Use it for how-to and how-it-works questions about Octo itself; it does not show the state " +
 	"of this workspace (use operations for that). The documentation is written in Chinese, so search " +
 	"with Chinese terms plus any product or setting names (e.g. \"Wiki 抽取粒度\", \"MinerU\", " +

@@ -517,3 +517,43 @@ func TestLeadershipLossStopsAdapterAndSchedulesRecovery(t *testing.T) {
 		t.Fatalf("leader retry goroutines after duplicate loss = %d, want one", retryCount)
 	}
 }
+
+func TestChannelExtensionMissingOrEmptyAdapter(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	svc := newLifecycleTestService(nil, client, "local")
+	t.Cleanup(svc.Stop)
+	ch := &IMChannel{ID: "channel", Platform: "optional", Mode: "websocket", Enabled: true}
+	if svc.StartChannel(ch) == nil {
+		t.Fatal("unregistered adapter started")
+	}
+	svc.RegisterAdapterFactory(ch.Platform, nil)
+	if svc.StartChannel(ch) == nil {
+		t.Fatal("nil factory started")
+	}
+	key := RedisKeyLeader + ch.ID
+	if !svc.tryAcquireWSLeader(ch.ID) || svc.startChannelInternal(ch, nil) == nil || server.Exists(key) {
+		t.Fatal("missing adapter after takeover must release its lease")
+	}
+	for _, empty := range []Adapter{nil, (*lifecycleTestAdapter)(nil)} {
+		stops := 0
+		svc.RegisterAdapterFactory(ch.Platform, func(context.Context, *IMChannel, func(context.Context, *IncomingMessage) error) (Adapter, context.CancelFunc, error) {
+			return empty, func() { stops++ }, nil
+		})
+		if svc.StartChannel(ch) == nil || stops != 1 || server.Exists(key) {
+			t.Fatal("empty adapter was accepted or leaked resources")
+		}
+		if _, _, ok := svc.GetChannelAdapter(ch.ID); ok {
+			t.Fatal("empty adapter registered")
+		}
+	}
+	counts := &lifecycleFactoryCounters{}
+	svc.RegisterAdapterFactory(ch.Platform, counts.factory())
+	if err := svc.StartChannel(ch); err != nil {
+		t.Fatalf("valid replacement could not start: %v", err)
+	}
+	if _, _, ok := svc.GetChannelAdapter(ch.ID); !ok {
+		t.Fatal("valid replacement not registered")
+	}
+}

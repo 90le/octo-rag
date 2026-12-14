@@ -99,7 +99,7 @@ func TestDryRunCoverageMatchesExpectation(t *testing.T) {
 
 	var unlisted, wrong []string
 	eachLeafCommand(root, func(c *cobra.Command) {
-		key := strings.TrimPrefix(c.CommandPath(), "octo ")
+		key := strings.TrimPrefix(c.CommandPath(), "octo-rag ")
 		want, declared := dryRunExpectation[key]
 		if !declared {
 			unlisted = append(unlisted, key)

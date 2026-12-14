@@ -8,7 +8,7 @@ import "testing"
 // but leave /auth/config reporting self_serve, so the frontend would keep
 // showing the (broken) Register entry. Coercing registration_mode here keeps
 // both gates in sync and preserves the environment-over-YAML precedence
-// documented in website-docs/03-features/01-tenant-auth.md.
+// documented in docs/guides/03-features/01-tenant-auth.md.
 func TestApplyAuthAndTenantDefaults_DisableRegistrationDrivesRegistrationMode(t *testing.T) {
 	cases := []struct {
 		name     string

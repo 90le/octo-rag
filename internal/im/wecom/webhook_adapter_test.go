@@ -171,7 +171,14 @@ func TestWebhookSendReplySplitsLongAnswer(t *testing.T) {
 func TestWebhookSendReplyKeepsShortAnswerInOneMessage(t *testing.T) {
 	adapter, sends := stubWeComAPI(t, "")
 
-	err := adapter.SendReply(context.Background(),
+	var channel im.Adapter = adapter
+	if _, ok := channel.(im.ProcessingProgressNotifier); ok {
+		t.Fatal("webhook has no native progress card contract")
+	}
+	if _, ok := channel.(im.FileDownloader); !ok {
+		t.Fatal("webhook lost its inbound file interface")
+	}
+	err := channel.SendReply(context.Background(),
 		&im.IncomingMessage{ChatType: im.ChatTypeDirect, UserID: "zhangsan"},
 		&im.ReplyMessage{Content: "简短回答", IsFinal: true})
 	if err != nil {

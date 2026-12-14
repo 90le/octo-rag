@@ -63,16 +63,20 @@ class Layout(unittest.TestCase):
     def test_unregistered_markdown_is_rejected(self):
         tracked = real_tracked()
         stray = "未登记的 Markdown 文件；说明只写进已有文档，临时的内容放 .scratch/"
-        for path in ["internal/event/HANDOFF.md", "cli/notes/plan.md"]:
+        for path in ["internal/event/HANDOFF.md", "cli/notes/plan.md", "website-docs/99-new/page.md"]:
             self.assertIn((path, stray), layout(tracked + [path]))
         for path in [
             "internal/im/octo/CAPABILITIES.md",
             ".agents/skills/octo-release/SKILL.md",
             "docreader/README.md",
             "docreader/testdata/test.md",
-            "website-docs/99-new/page.md",
+            "docs/guides/04-api/01-api-overview.md",
         ]:
             self.assertEqual(layout(tracked + [path]), [], path)
+
+    def test_guide_index(self):
+        path = "docs/guides/03-features/00-unlisted.md"
+        self.assertIn((path, "产品参考未登记到 docs/guides/README.md"), layout(real_tracked() + [path]))
 
     def test_docs_tree(self):
         tracked = real_tracked()
@@ -216,7 +220,7 @@ class Secrets(unittest.TestCase):
         findings = check_docs.Findings()
         check_docs.check_versions(findings)
         self.assertIn("frontend/package-lock.json", check_docs.VERSION_SOURCES)
-        self.assertIn("website-docs/package-lock.json", check_docs.VERSION_SOURCES)
+        self.assertNotIn("website-docs/package-lock.json", check_docs.VERSION_SOURCES)
         self.assertEqual(findings.items, [])
 
     def test_other_markdown_leaves_out_fixtures_and_frozen_history(self):

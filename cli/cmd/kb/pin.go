@@ -31,12 +31,12 @@ type PinService interface {
 	TogglePinKnowledgeBase(ctx context.Context, id string) (*sdk.KnowledgeBase, error)
 }
 
-// NewCmdPin builds `octo kb pin <id>`.
+// NewCmdPin builds `octo-rag kb pin <id>`.
 func NewCmdPin(f *cmdutil.Factory) *cobra.Command {
 	return newPinCmd(f, "pin", true, "Pin a knowledge base to the top of the list")
 }
 
-// NewCmdUnpin builds `octo kb unpin <id>`.
+// NewCmdUnpin builds `octo-rag kb unpin <id>`.
 func NewCmdUnpin(f *cmdutil.Factory) *cobra.Command {
 	return newPinCmd(f, "unpin", false, "Unpin a knowledge base")
 }
@@ -76,7 +76,7 @@ func newPinCmd(f *cmdutil.Factory, use string, want bool, short string) *cobra.C
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       use + " a knowledge base (idempotent: a no-op if it is already in the target state)",
 		RequiredFlags: []string{"<kb-id> (positional)"},
-		Examples:      []string{"octo kb " + use + " kb_abc"},
+		Examples:      []string{"octo-rag kb " + use + " kb_abc"},
 		Output:        "envelope.data is the KnowledgeBase with is_pinned reflecting the new state",
 	})
 	return cmd

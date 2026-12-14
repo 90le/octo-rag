@@ -179,7 +179,7 @@ func envOr(key, fallback string) string {
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	out := filepath.Join(dir, "octo")
+	out := filepath.Join(dir, "octo-rag")
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}

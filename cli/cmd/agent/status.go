@@ -41,11 +41,11 @@ func NewCmdStatus(f *cmdutil.Factory) *cobra.Command {
 
 Returns: reachable / model_id.
 
-For downstream KB reachability verification use 'octo agent check <id>'
+For downstream KB reachability verification use 'octo-rag agent check <id>'
 (active verification, 1 + N HTTP). For full agent config / metadata use
-'octo agent view <id>'.`,
-		Example: `  octo agent status ag_abc
-  octo agent status ag_abc --format json`,
+'octo-rag agent view <id>'.`,
+		Example: `  octo-rag agent status ag_abc
+  octo-rag agent status ag_abc --format json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -68,7 +68,7 @@ For downstream KB reachability verification use 'octo agent check <id>'
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "shallow health probe of a custom agent: reachability without kb_scope verification",
 		RequiredFlags: []string{"<agent-id> (positional)"},
-		Examples:      []string{"octo agent status agent_abc"},
+		Examples:      []string{"octo-rag agent status agent_abc"},
 		Output:        "envelope.data is {id, reachable, ...}; use `agent check` for deep kb_scope verification",
 	})
 	return cmd

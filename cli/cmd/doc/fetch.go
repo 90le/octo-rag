@@ -1,4 +1,4 @@
-// Package doc — fetch.go implements `octo doc fetch <url>`.
+// Package doc — fetch.go implements `octo-rag doc fetch <url>`.
 package doc
 
 import (
@@ -45,7 +45,7 @@ type FetchService interface {
 	) (*sdk.Knowledge, error)
 }
 
-// NewCmdFetch builds `octo doc fetch <url>`.
+// NewCmdFetch builds `octo-rag doc fetch <url>`.
 func NewCmdFetch(f *cmdutil.Factory) *cobra.Command {
 	opts := &FetchOptions{}
 	cmd := &cobra.Command{
@@ -71,10 +71,10 @@ Server-side ingestion knobs:
   --enable-multimodel      Toggle multimodal extraction (image-in-PDF → text).
                            Unset ⇒ server default; pass true or false to override.
   --channel <name>         Override the ingestion-channel tag (default "api").`,
-		Example: `  octo doc fetch https://example.com/whitepaper.pdf
-  octo doc fetch https://example.com/no-ext --file-type pdf --title "Whitepaper"
-  octo doc fetch https://example.com/article.html --name "Q3 Article" --tag-id tag_abc
-  octo doc fetch https://example.com/report.pdf --kb my-kb --enable-multimodel`,
+		Example: `  octo-rag doc fetch https://example.com/whitepaper.pdf
+  octo-rag doc fetch https://example.com/no-ext --file-type pdf --title "Whitepaper"
+  octo-rag doc fetch https://example.com/article.html --name "Q3 Article" --tag-id tag_abc
+  octo-rag doc fetch https://example.com/report.pdf --kb my-kb --enable-multimodel`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.URL = args[0]
@@ -138,7 +138,7 @@ Server-side ingestion knobs:
 		UsedFor:       "Ingest a remote URL into the resolved knowledge base. KB resolved via --kb flag, OCTO_RAG_KB_ID env, or project link. Emits the created Knowledge object with its id.",
 		RequiredFlags: []string{"<url> (positional)", "--kb (or OCTO_RAG_KB_ID / project link)"},
 		Examples: []string{
-			`octo doc fetch https://example.com/whitepaper.pdf --kb kb_eng`,
+			`octo-rag doc fetch https://example.com/whitepaper.pdf --kb kb_eng`,
 		},
 		Output: "envelope.data is the created Knowledge object with id, knowledge_base_id, source, parse_status",
 	})

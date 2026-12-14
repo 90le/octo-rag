@@ -47,13 +47,13 @@ type commandSchema struct {
 	Flags         []schemaFlag `json:"flags,omitempty"`
 }
 
-// schemaIndexEntry is one row of the no-argument `octo schema` index.
+// schemaIndexEntry is one row of the no-argument `octo-rag schema` index.
 type schemaIndexEntry struct {
 	Command string `json:"command"`
 	UsedFor string `json:"used_for,omitempty"`
 }
 
-// newCmdSchema builds the `octo schema` introspection command. With no args
+// newCmdSchema builds the `octo-rag schema` introspection command. With no args
 // it lists every leaf command and its purpose; with a command path it prints
 // that command's full contract. This makes the structured help (otherwise only
 // reachable via OCTO_RAG_AGENT_HELP=1 on --help) a first-class, discoverable
@@ -65,9 +65,9 @@ func newCmdSchema() *cobra.Command {
 		Long: `Print the machine-readable contract for a command, or — with no argument —
 an index of every command and what it is used for.
 
-  octo schema                 # index: every leaf command + used_for
-  octo schema kb create       # the contract for one command
-  octo schema doc update      # used_for, flags, examples, output, risk
+  octo-rag schema                 # index: every leaf command + used_for
+  octo-rag schema kb create       # the contract for one command
+  octo-rag schema doc update      # used_for, flags, examples, output, risk
 
 This is the discoverable form of OCTO_RAG_AGENT_HELP=1 <cmd> --help: an agent
 can enumerate the surface and learn how to call any command without scraping
@@ -94,9 +94,9 @@ human help prose.`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor: "introspect the CLI surface: list every command (no args) or print one command's contract (used_for, flags, examples, output, risk).",
 		Examples: []string{
-			"octo schema",
-			"octo schema kb create",
-			"octo schema doc update --format json",
+			"octo-rag schema",
+			"octo-rag schema kb create",
+			"octo-rag schema doc update --format json",
 		},
 		Output: "with no args, envelope.data is an array of {command, used_for}; with a command path, envelope.data is {command, used_for, required_flags, examples, output, warnings, risk, flags}",
 	})

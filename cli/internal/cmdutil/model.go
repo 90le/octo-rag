@@ -46,10 +46,10 @@ func ResolveModelRef(ctx context.Context, lister ModelLister, ref, wantType stri
 			msg = fmt.Sprintf("no %s model named %q", wantType, ref)
 		}
 		return "", NewError(CodeResourceNotFound, msg).
-			WithHint(identity.Text("discover models with `octo model list`"))
+			WithHint(identity.Text("discover models with `octo-rag model list`"))
 	default:
 		return "", NewError(CodeInputInvalidArgument,
 			fmt.Sprintf("%q matches %d models — pass the model id instead", ref, len(matches))).
-			WithHint(identity.Text("`octo model list` shows the ids"))
+			WithHint(identity.Text("`octo-rag model list` shows the ids"))
 	}
 }

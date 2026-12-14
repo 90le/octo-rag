@@ -1,4 +1,4 @@
-// Package search implements the `octo search` command tree:
+// Package search implements the `octo-rag search` command tree:
 // chunks / kb / docs / sessions.
 package search
 
@@ -9,7 +9,7 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/identity"
 )
 
-// NewCmdSearch builds the `octo search` parent. Pure dispatcher to the
+// NewCmdSearch builds the `octo-rag search` parent. Pure dispatcher to the
 // four subcommands - users must pick a verb (chunks / kb / docs / sessions).
 func NewCmdSearch(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
@@ -21,10 +21,10 @@ func NewCmdSearch(f *cmdutil.Factory) *cobra.Command {
   search kb       "<q>"            find KBs by name / description
   search docs     "<q>" --kb X     find documents inside a KB
   search sessions "<q>"            find chat sessions by title / description`,
-		Example: `  octo search chunks "what is RAG?" --kb engineering
-  octo search kb     "marketing"
-  octo search docs   "Q3 forecast" --kb finance
-  octo search sessions "onboarding"`,
+		Example: `  octo-rag search chunks "what is RAG?" --kb engineering
+  octo-rag search kb     "marketing"
+  octo-rag search docs   "Q3 forecast" --kb finance
+  octo-rag search sessions "onboarding"`,
 	}
 
 	cmd.AddCommand(NewCmdChunks(f))
@@ -43,7 +43,7 @@ func emptyContentSearchHint(n int) string {
 		return ""
 	}
 	return identity.Text("0 results: this may be no match, OR the KB has no indexed chunks. " +
-		"Check `octo doc list --kb <kb>` (parse_status) and " +
-		"`octo chunk list --doc <doc-id>` for indexed chunks; " +
-		"documents in parse_status=draft are not indexed — run `octo doc reparse <doc-id>`.")
+		"Check `octo-rag doc list --kb <kb>` (parse_status) and " +
+		"`octo-rag chunk list --doc <doc-id>` for indexed chunks; " +
+		"documents in parse_status=draft are not indexed — run `octo-rag doc reparse <doc-id>`.")
 }

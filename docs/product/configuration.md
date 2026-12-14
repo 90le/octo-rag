@@ -4,13 +4,13 @@
 
 界面入口以当前版本为准，知识运营工作台的完整布局与操作规则见 [知识运营工作台](knowledge-ops.md)。
 
-命令行入口见 [业问 Octo CLI](../../cli/README.md)。默认用 `octo`，若已安装同名工具可用 `octo-rag`。旧 `weknora` 入口仍可用。新环境使用 `OCTO_RAG_` 前缀，迁移时整组切换地址、凭据和知识库设置。切换连接后重新确认项目绑定的知识库。
+命令行入口见 [业问 Octo CLI](../../cli/README.md)。默认只构建和安装 `octo-rag`。旧脚本需要时在 `cli/` 运行 `make compat`，仅生成本地兼容入口 `octo` 和 `weknora`，不要覆盖已有程序。新环境使用 `OCTO_RAG_` 前缀，迁移时整组切换地址、凭据和知识库设置。切换连接后重新确认项目绑定的知识库。
 
 ## 新建一个 Octo 知识助理
 
 本指南针对独立运行的 Octo RAG。无需安装或配置其他 Agent 运行时。
 
-使用 Runcrate 时，在模型设置里按用途分别配置对话、向量和视觉模型。填写带厂商前缀的完整模型名，详见[模型配置](../../website-docs/03-features/06-models.md#runcrate)。
+使用 Runcrate 时，在模型设置里按用途分别配置对话、向量和视觉模型。填写带厂商前缀的完整模型名，详见[模型配置](../guides/03-features/06-models.md#runcrate)。
 
 ## 最短配置顺序
 

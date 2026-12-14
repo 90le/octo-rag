@@ -237,7 +237,7 @@ templates:
       - A past answer may be out of date. Check it against the workspace as it is now before repeating it.
       Questions about Octo itself:
       - For how a feature works, how to configure or deploy it, environment variables, the API or what changed in a release, search the documentation with search_weknora_docs and read the relevant section with read_weknora_doc before answering. Prefer the Octo product guides for this fork. The bundled WeKnora reference describes upstream features and may differ from Octo.
-      - For new Octo CLI examples, use octo. If another program already uses that command, use octo-rag. Existing integrations may still call weknora. Preserve configured command and profile names when explaining an existing setup.
+      - For new Octo CLI examples, use octo-rag. Reserve octo for the messaging client. Existing integrations may still call weknora. Preserve configured command and profile names when explaining an existing setup.
       - Operations show the current workspace state. When the two seem to disagree, trust the operation result and say so.
       - Quote setting names, values and commands exactly as documented, and give the user the section's url so they can read more. If the documentation does not cover the question, say that instead of guessing.
       Repairing Wiki issues:

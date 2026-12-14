@@ -1,4 +1,4 @@
-// Package productdocs indexes the WeKnora documentation bundled with the
+// Package productdocs indexes the Octo RAG documentation bundled with the
 // server, so the built-in assistant can answer how the product works from
 // the docs of the running version.
 package productdocs
@@ -16,11 +16,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	websitedocs "github.com/Tencent/WeKnora/website-docs"
+	"github.com/Tencent/WeKnora/docs/guides"
+	"gopkg.in/yaml.v3"
 )
 
-// Categories are the documentation's sidebar groups, in site order. They
-// mirror the sections list in website-docs/.vitepress/config.mts.
+// Categories lists the embedded reference sections in reading order.
 var Categories = []Category{
 	{Dir: "01-getting-started", Label: "快速开始"},
 	{Dir: "02-architecture", Label: "架构"},
@@ -78,7 +78,7 @@ var (
 // As with Load, a non-nil library may come with an error naming the pages
 // left out.
 func Default() (*Library, error) {
-	defaultOnce.Do(func() { defaultLib, defaultErr = load(websitedocs.Pages, AllCategories()) })
+	defaultOnce.Do(func() { defaultLib, defaultErr = load(guides.Pages, AllCategories()) })
 	return defaultLib, defaultErr
 }
 
@@ -105,7 +105,22 @@ func load(source fs.FS, categories []Category) (*Library, error) {
 				pageErrs = append(pageErrs, err)
 				continue
 			}
-			doc, err := parseDoc(name, cat.Label, string(raw))
+			content := strings.TrimPrefix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\uFEFF")
+			if strings.HasPrefix(strings.TrimSpace(content), "---\n") {
+				header, body, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(content), "---\n"), "\n---\n")
+				var meta struct {
+					Draft bool `yaml:"draft"`
+				}
+				if !ok || yaml.Unmarshal([]byte(header), &meta) != nil {
+					pageErrs = append(pageErrs, fmt.Errorf("%s: invalid guide metadata", name))
+					continue
+				}
+				if meta.Draft {
+					continue
+				}
+				content = body
+			}
+			doc, err := parseDoc(name, cat.Label, content)
 			if err != nil {
 				pageErrs = append(pageErrs, err)
 				continue
@@ -175,6 +190,10 @@ func (l *Library) Search(query, category string, limit int) []Hit {
 	n := float64(len(l.sections))
 	var hits []Hit
 	for _, s := range l.sections {
+		// Keep archived release notes available by explicit category or URL only.
+		if category == "" && inCategory(s.Doc, "07-releases") {
+			continue
+		}
 		if category != "" && !inCategory(s.Doc, category) {
 			continue
 		}
@@ -213,11 +232,17 @@ func inCategory(d *Doc, category string) bool {
 func normalizeRef(ref string) (string, string) {
 	ref = strings.TrimSpace(ref)
 	ref, anchor, _ := strings.Cut(ref, "#")
+	ref = strings.TrimPrefix(ref, "https://github.com/90le/octo-weknora/blob/main/website-docs/")
+	ref = strings.TrimPrefix(ref, legacyDocsURL)
+	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(legacyDocsURL, "https://"))
+	ref = strings.TrimPrefix(ref, strings.TrimSuffix(octoDocsRoot, "docs/")+"website-docs/")
 	ref = strings.TrimPrefix(ref, octoDocsRoot)
 	ref = strings.TrimPrefix(ref, PublicBaseURL)
 	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(PublicBaseURL, "https://"))
 	ref = strings.TrimPrefix(ref, "/")
 	ref = strings.TrimPrefix(ref, "docs/")
+	ref = strings.TrimPrefix(ref, "guides/")
+	ref = strings.TrimPrefix(ref, "website-docs/")
 	ref = strings.TrimSuffix(strings.TrimSuffix(ref, "/"), ".md")
 	ref = strings.TrimSuffix(ref, ".html")
 	return path.Clean(ref), UnescapeAnchor(anchor)
