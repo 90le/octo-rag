@@ -16,7 +16,7 @@ function commonDeps(scopeRef: vue.Ref<string>) {
   return {
     'vue-router': {
       useRoute: () => vue.reactive({ query: {} }),
-      useRouter: () => ({ push() {}, replace() {} }),
+      useRouter: () => ({ push() {}, replace() {}, hasRoute: () => false }),
     },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': {
@@ -184,6 +184,7 @@ function kbListSetup(t: TestContext) {
     new URL('../knowledge/KnowledgeBaseList.vue', import.meta.url),
     {
       ...commonDeps(scope),
+      '@/stores/deploymentCapabilities': { useDeploymentCapabilitiesStore: () => ({ isSupported: () => false }) },
       '@/api/organization': { listOrganizationSharedKnowledgeBases: (orgId: string) => handler(orgId) },
       '@/api/knowledge-base': {},
       '@/api/octo': { effectiveKBUses: async () => ({ success: true, data: [] }) },
