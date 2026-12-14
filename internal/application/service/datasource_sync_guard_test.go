@@ -399,6 +399,9 @@ func TestUpdateSyncRunResultFallbackPersistsDataSourceBeforeCASCancellation(t *t
 func TestUpdateSyncRunResultAtomicallyCommitsDataSourceOutcome(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "outcome.db")), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}))
 	sources := repository.NewDataSourceRepository(db)
 	logs := repository.NewSyncLogRepository(db)
