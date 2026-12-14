@@ -150,7 +150,7 @@ func runChunks(ctx context.Context, opts *ChunksOptions, fopts *cmdutil.FormatOp
 		DisableVectorMatch:   opts.NoVector,
 		DisableKeywordsMatch: opts.NoKeyword,
 	}
-	results, err := svc.HybridSearch(ctx, opts.KBID, params)
+	results, err := cmdutil.SearchChunks(ctx, svc, opts.KBID, params)
 	if err != nil {
 		return cmdutil.WrapHTTP(err, "hybrid search")
 	}

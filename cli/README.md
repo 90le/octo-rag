@@ -192,6 +192,23 @@ ever references a command, flag, or MCP tool the CLI no longer has.
 
 ---
 
+### Employee retrieval (optional)
+
+Use a trusted launcher to supply an explicit `OCTO_RAG_HOST` HTTPS origin,
+a restricted workspace `OCTO_RAG_API_KEY` and a short-lived signed
+`OCTO_RAG_EXTERNAL_USER_TOKEN` for **one** employee. Configure the
+[workspace mapping](../docs/product/configuration.md) first. Keep secrets out
+of arguments, profiles, examples and model prompts. Use a separate process per
+employee and restart with fresh credentials after expiration. Never give an
+assistant the signing secret.
+
+Use `octo kb list` and `octo search chunks "question" --kb <id>` (up to
+200 results). The stdio MCP server exposes only `kb_list` and `search_chunks`
+in this mode. The response contains evidence for the caller, not a generated
+answer. Downloads, chat, document filters, profile and bearer overrides, raw
+API commands, redirects and mixed credential namespaces are unavailable.
+HTTP is accepted only for numeric loopback addresses during local tests.
+
 ## Multi-profile
 
 `profile.*` manages profile *records* (positional `<name>`); `auth.*` operates

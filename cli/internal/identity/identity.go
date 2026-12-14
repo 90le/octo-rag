@@ -67,7 +67,7 @@ func prefixes() (string, string) {
 
 // Pick connection data as one unit. In particular, do not pair a credential
 // from one namespace with a host or KB supplied by the other.
-var connectionKeys = [...]string{"HOST", "PROFILE", "TOKEN", "API_KEY", "KB_ID", "BASE_URL"}
+var connectionKeys = [...]string{"HOST", "PROFILE", "TOKEN", "API_KEY", "EXTERNAL_USER_TOKEN", "KB_ID", "BASE_URL"}
 
 func hasConnection(p string) bool {
 	for _, k := range connectionKeys {
@@ -84,6 +84,10 @@ func MixedConnection() bool {
 	first, second := prefixes()
 	if !hasConnection(first) || !hasConnection(second) {
 		return false
+	}
+	// Never select a different namespace when an explicit employee identity is present.
+	if os.Getenv(first+"EXTERNAL_USER_TOKEN") != "" || os.Getenv(second+"EXTERNAL_USER_TOKEN") != "" {
+		return true
 	}
 	return strings.TrimSpace(os.Getenv(first+"HOST")) == "" ||
 		(strings.TrimSpace(os.Getenv(first+"TOKEN")) == "" && strings.TrimSpace(os.Getenv(first+"API_KEY")) == "")

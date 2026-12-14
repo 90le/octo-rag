@@ -171,6 +171,16 @@ of read and chat tools to AI agents over MCP.`,
 			switch group.Name() {
 			case "version", "help", "completion", "schema", "exit-codes", "skills":
 			default:
+				if cmdutil.EmployeeMode() {
+					switch group.Name() + " " + c.Name() {
+					case "kb list", "search chunks", "mcp serve":
+						if c.Parent() != group || c.Flags().Changed("profile") {
+							return cmdutil.NewError(cmdutil.CodeInputInvalidArgument, "employee retrieval requires explicit connection settings without a profile")
+						}
+					default:
+						return cmdutil.NewError(cmdutil.CodeAuthForbidden, "employee retrieval allows kb list, search chunks and mcp serve only")
+					}
+				}
 				if err := cmdutil.CheckConnectionEnv(); err != nil {
 					return err
 				}
