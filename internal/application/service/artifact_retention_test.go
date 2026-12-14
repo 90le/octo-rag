@@ -38,7 +38,7 @@ func TestArtifactRetentionRunnerLifecycleAndCadence(t *testing.T) {
 		require.Zero(t, p.calls.Load())
 	})
 
-	t.Run("stop before start and idempotent stop", func(t *testing.T) {
+	t.Run("stop before start and idempotent stop", func(_ *testing.T) {
 		r := &ArtifactRetentionRunner{
 			purger: &stubArtifactPurger{}, retentionDays: 30, interval: time.Hour,
 			stopCh: make(chan struct{}), doneCh: make(chan struct{}),

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -97,14 +98,14 @@ func TestArtifactCenterHTTPAndDBIntegration(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	withAlice := func(c *gin.Context) {
+	r.Use(middleware.ErrorHandler(), func(c *gin.Context) {
 		ctx := context.WithValue(c.Request.Context(), types.TenantIDContextKey, uint64(7))
 		ctx = context.WithValue(ctx, types.UserIDContextKey, "alice")
 		c.Request = c.Request.WithContext(types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "alice"}))
 		c.Next()
-	}
-	r.GET("/artifacts", withAlice, h.ListArtifactLibrary)
-	r.PUT("/artifacts/favorite", withAlice, h.SetArtifactFavorite)
+	})
+	r.GET("/artifacts", h.ListArtifactLibrary)
+	r.PUT("/artifacts/favorite", h.SetArtifactFavorite)
 
 	// Web artifact created 25 days ago -> RetainUntil ~ +5d -> ExpiringSoon=true.
 	webSess := &types.Session{TenantID: 7, UserID: "alice", Title: "Weekly Close"}
