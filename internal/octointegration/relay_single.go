@@ -1,0 +1,245 @@
+package octointegration
+
+import (
+	"context"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/text/unicode/norm"
+)
+
+// SingleRelayAdapter is supplied only by an authorized channel. LoadRelayInput
+// must resolve an immutable native receipt, verify its original actor, audience,
+// current agent and scope, and extract ONLY the approved product subquestion.
+// CheckRelayText is the deployment-specific disclosure gate in both directions.
+// Neither method may contact a product. The two delivery methods must honor
+// context cancellation and deduplicate by key. There is no default sender.
+type SingleRelayAdapter interface {
+	RelayRouteAuthority
+	RelayThreadAuthority
+	RelayReplyReader
+	LoadRelayInput(ctx context.Context, tenant uint64, origin RelayOrigin, original string) (RelayRouteInput, error)
+	CheckRelayText(ctx context.Context, target RelayTarget, origin RelayOrigin, original, direction, text string) error
+	AskRelayProduct(ctx context.Context, target RelayTarget, child, key, text string) (string, error)
+	ReplyRelayOrigin(ctx context.Context, tenant uint64, origin RelayOrigin, original, key, text string) (string, error)
+}
+
+// SingleRelayStep is safe to resume by ID. It contains no message or address.
+type SingleRelayStep struct {
+	TurnID string
+	Status string
+}
+
+var relayContacts = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s，。；]+|[\w.+-]+@[\w.-]+|@[^\s，。；]+|(?:\d[ -]?){7,}\d|(?:bearer\s+|bf_)[\w./+=-]+)`)
+
+// Supplement the shared credential patterns with contacts, mentions and links.
+// Redaction is not authorization. Reject clipped or opaque input instead of
+// passing the original, and leave non-pattern information to CheckRelayText.
+func relayPlainText(raw string) (string, error) {
+	if len(raw) > 64<<10 || !utf8.ValidString(raw) {
+		return "", ErrRelayDenied
+	}
+	text := norm.NFKC.String(raw)
+	if strings.Contains(text, "PRIVATE KEY") || strings.IndexFunc(text, func(r rune) bool {
+		return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r)
+	}) >= 0 {
+		return "", ErrRelayDenied
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	text, _ = types.RedactSensitive(text)
+	text = relayContacts.ReplaceAllString(text, types.RedactedMemoryPlaceholder)
+	if !relayText(text, 2000) || strings.TrimSpace(strings.ReplaceAll(text, types.RedactedMemoryPlaceholder, "")) == "" {
+		return "", ErrRelayDenied
+	}
+	return text, nil
+}
+
+// The original inbound message scopes both sends, even across simultaneous
+// attempts to reroute it to different products. The adapter must deduplicate
+// the key across destinations, not just within the selected child.
+func singleRelayKey(direction string, tenant uint64, o RelayOrigin, original string) string {
+	return relayDigest(direction, strconv.FormatUint(tenant, 10), o.ChannelID, o.ScopeID, o.UserID, original)
+}
+
+func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter, tenant uint64, o RelayOrigin, original string) (RelayDecision, string, error) {
+	in, err := adapter.LoadRelayInput(ctx, tenant, o, original)
+	if err != nil || in.Origin != o {
+		return RelayDecision{}, "", ErrRelayDenied
+	}
+	if in.LocalOnly || relayLocalOnly(in.Question) {
+		return localRelay("local_only"), "", nil
+	}
+	in.Question, err = relayPlainText(in.Question)
+	if err != nil {
+		return RelayDecision{}, "", err
+	}
+	decision, err := s.Route(ctx, tenant, in)
+	return decision, in.Question, err
+}
+
+// StartSingleRelay only opens a single-product selection. Joint processing
+// and local-first checks remain with the caller. No external request is
+// attempted for a replay, even if the route has changed since first use.
+func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time) (SingleRelayStep, error) {
+	adapter, ok := s.auth.(SingleRelayAdapter)
+	if !ok || !validID(original) || tenant == 0 {
+		return SingleRelayStep{}, ErrRelayDenied
+	}
+	db := s.db.WithContext(ctx)
+	threads := db.Model(&relayThread{}).Select("id").Where("tenant_id = ? AND channel_id = ? AND scope_id = ? AND user_id = ?", tenant, o.ChannelID, o.ScopeID, o.UserID)
+	var count int64
+	if err := db.Model(&RelayTurn{}).Where("tenant_id = ? AND original_id = ? AND thread_id IN (?)", tenant, original, threads).Count(&count).Error; err != nil {
+		return SingleRelayStep{}, err
+	}
+	if count != 0 {
+		return SingleRelayStep{}, ErrRelayInFlight
+	}
+	decision, text, err := s.singleInput(ctx, adapter, tenant, o, original)
+	if err != nil {
+		return SingleRelayStep{}, err
+	}
+	if decision.Action != "product" && decision.Action != "product_first" {
+		return SingleRelayStep{Status: decision.Action}, nil
+	}
+	target, err := s.Target(ctx, tenant, decision.TargetID)
+	if err != nil {
+		return SingleRelayStep{}, err
+	}
+	if !target.Enabled || target.Revision != decision.Revision || adapter.CheckRelayText(ctx, target, o, original, "question", text) != nil {
+		return SingleRelayStep{}, ErrRelayDenied
+	}
+	turn, _, err := s.OpenRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline)
+	if err != nil {
+		return SingleRelayStep{}, err
+	}
+	return s.ResumeSingleRelay(ctx, tenant, o, turn.ID)
+}
+
+// ResumeSingleRelay performs at most one poll. Never replay a send with an
+// uncertain result. Explicit stops use the existing cancelled transition;
+// transport shutdown alone does not clear the durable waiting turn.
+func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, id string) (SingleRelayStep, error) {
+	adapter, ok := s.auth.(SingleRelayAdapter)
+	if !ok {
+		return SingleRelayStep{}, ErrRelayDenied
+	}
+	turn, thread, err := s.lookup(ctx, tenant, o, id)
+	if err != nil {
+		return SingleRelayStep{}, err
+	}
+	step := SingleRelayStep{TurnID: id, Status: turn.State}
+	switch turn.State {
+	case "cancelled", "delivered", "unknown":
+		if err := s.authorize(ctx, thread); err != nil {
+			return SingleRelayStep{}, err
+		}
+		return step, nil
+	case "asking", "delivering":
+		if err := s.authorize(ctx, thread); err != nil {
+			return SingleRelayStep{}, err
+		}
+		step.Status = "unknown"
+		return step, nil
+	case "pending", "ready", "waiting":
+	default:
+		return step, ErrRelayDenied
+	}
+	deadline := time.Unix(turn.Deadline, 0)
+	if !time.Now().Before(deadline) {
+		step.Status = "timeout"
+		return step, s.Advance(ctx, tenant, o, id, "cancelled", "", 0)
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	target, err := s.Target(ctx, tenant, thread.TargetID)
+	if err != nil {
+		return step, err
+	}
+	// The answer must not be sent to a replacement user, room or agent. Resolve
+	// the original receipt again after polling, not just before a slow operation.
+	verify := func() (string, error) {
+		d, text, err := s.singleInput(ctx, adapter, tenant, o, turn.OriginalID)
+		if err != nil {
+			return "", err
+		}
+		if (d.Action != "product" && d.Action != "product_first") || d.TargetID != thread.TargetID || d.Revision != thread.TargetRevision ||
+			!target.Enabled || target.Revision != thread.TargetRevision {
+			return "", ErrRelayDenied
+		}
+		return text, nil
+	}
+	question, err := verify()
+	if err != nil {
+		return step, err
+	}
+	if turn.State == "pending" {
+		if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "question", question) != nil {
+			return step, ErrRelayDenied
+		}
+		if err = s.Advance(ctx, tenant, o, id, "asking", "", 0); err != nil {
+			return step, err
+		}
+		ack, sendErr := adapter.AskRelayProduct(ctx, target, thread.SubareaID, singleRelayKey("question", tenant, o, turn.OriginalID), question)
+		return s.singleReceipt(ctx, tenant, o, id, "waiting", ack, sendErr)
+	}
+	result, err := s.PollReplies(ctx, tenant, o, id, adapter)
+	if err != nil {
+		return step, err
+	}
+	step.Status = result.Status
+	if result.Status != "ready" && result.Status != "clarification" {
+		return step, nil
+	}
+	if _, err = verify(); err != nil {
+		return step, err
+	}
+	source, err := s.readRule(ctx, tenant, target.ID)
+	if err != nil || source.Rule == nil || source.Revision != target.Revision || !source.Enabled {
+		return step, ErrRelayDenied
+	}
+	// File IDs remain untrusted candidates. Only the separate artifact pipeline
+	// may deliver them. Do not claim delivery for a file-only answer.
+	text, err := relayPlainText(result.Text)
+	if err != nil {
+		return step, err
+	}
+	label := "产品助手"
+	if result.Status == "clarification" {
+		label = "产品助手需补充信息"
+	}
+	name, err := relayPlainText(source.Rule.Name)
+	if err != nil || strings.Contains(name, types.RedactedMemoryPlaceholder) || strings.ContainsAny(name, "【】") {
+		return step, ErrRelayDenied
+	}
+	answer := "【" + label + " · " + name + "】" + text
+	if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", answer) != nil {
+		return step, ErrRelayDenied
+	}
+	if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
+		return step, err
+	}
+	key := singleRelayKey("answer", tenant, o, turn.OriginalID)
+	ack, sendErr := adapter.ReplyRelayOrigin(ctx, tenant, o, turn.OriginalID, key, answer)
+	return s.singleReceipt(ctx, tenant, o, id, "delivered", ack, sendErr)
+}
+
+// Preserve the outcome even if the caller disappeared during transport.
+// An interrupted database write leaves the claim in place for reconciliation.
+func (s *RelayStore) singleReceipt(ctx context.Context, tenant uint64, o RelayOrigin, id, next, ack string, sendErr error) (SingleRelayStep, error) {
+	record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if sendErr != nil || !validID(ack) {
+		next, ack = "unknown", ""
+	}
+	step := SingleRelayStep{TurnID: id, Status: next}
+	if err := s.Advance(record, tenant, o, id, next, ack, 0); err != nil {
+		step.Status = "unknown"
+		return step, err
+	}
+	return step, nil
+}
