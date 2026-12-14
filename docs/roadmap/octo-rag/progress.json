@@ -921,8 +921,14 @@
       }
     },
     "T0547": {
-      "status": "pending",
-      "next_action": "PR #657 已落地组织树搜索分页、390px 窄屏导航、多 Bot 对照、继承与 409 冲突恢复；仍缺知识库侧与渠道侧共用授权编辑器及批量差异/批量修改能力。"
+      "status": "completed",
+      "pr": 666,
+      "commit": "4b05e45d31cb353d8932f21bdff84b2f7af8a44b",
+      "evidence": {
+        "source": "在 PR #657 组织树、窄屏导航与多 Bot 对照基础上，PR #666 让知识库 OctoKBUses 抽屉内嵌复用共用 OctoScopeEditor（含未保存确认与继承回落提示），并新增 OctoScopeBatchDialog / octoScopeBatch 在知识库与群配置双入口支持批量授权/撤销/复制差异预览及逐项失败与 409 冲突报告。",
+        "automation": "PR #666 全部 4 项 CI 通过（Frontend 测试/类型检查/构建、Docker multi-stage、Docs check、Octo identity guard），覆盖 octoScopeBatch.test.ts、octoConsolidation.test.ts、octoScopeDisplay.test.ts 与 octoKBUsesDisplay.test.ts。",
+        "isolated": "在隔离 headless Vue 渲染器与全量模拟 Playwright 工作区测试（octoWorkspace.browser.test.mjs）下验证双入口打开共用编辑器、子区撤销直绑继承回落、批量差异预览跳过已一致/无权目标及 409 局部冲突逐项汇报。"
+      }
     },
     "T0548": {
       "status": "completed",
@@ -935,7 +941,14 @@
       }
     },
     "T0549": {
-      "status": "pending"
+      "status": "completed",
+      "pr": 666,
+      "commit": "4b05e45d31cb353d8932f21bdff84b2f7af8a44b",
+      "evidence": {
+        "source": "按 experience-and-consolidation.md 清理前端重复链路：listAllIMChannels() 通过 taskReader 按 (token, tenant) 作用域合并进行中并发请求且不缓存陈旧结果；OctoIssuesPage 在总览视图复用 OctoWorkbenchView 的 workbench/summary 避免父子重复读取；OctoIssueRetests 隐藏页签跳过 5s 轮询，OctoQualitySplitView 卸载清理 scanRefreshTimer。",
+        "automation": "PR #666 全部 4 项 CI 通过及 25/25 相关单测、18/18 多语言校验通过，覆盖 octoConsolidation.test.ts、octoWorkspace.test.ts 与 taskPresentation.test.ts。",
+        "isolated": "在隔离合成工作区与模拟网络计数对照下验证并发 listAllIMChannels() 请求数 2 → 1、总览页 workbench/summary 重复请求 2 → 1、跨租户切换即时隔离与零旧缓存残留。"
+      }
     },
     "T0551": {
       "status": "pending",
