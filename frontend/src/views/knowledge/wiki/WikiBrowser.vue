@@ -298,22 +298,6 @@
           <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
             @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats" />
 
-          <div v-if="stats && (stats.pending_tasks > 0 || stats.is_active)"
-            :class="['wiki-queue-status', { 'wiki-queue-status--stalled': isWikiQueueStalled, 'wiki-queue-status--clickable': props.canEdit }]"
-            @click="props.canEdit && (showGenerationDrawer = true)">
-            <div class="wiki-queue-status__top">
-              <t-icon v-if="isWikiQueueStalled" name="error-circle" style="color: var(--td-warning-color);" />
-              <t-loading v-else size="small" />
-              <span class="queue-text">{{ wikiQueueSummaryText }}</span>
-              <span v-if="props.canEdit" class="queue-detail-link">
-                {{ $t('knowledgeEditor.wikiBrowser.queueViewDetails') }}
-                <t-icon name="chevron-right" size="14px" />
-              </span>
-            </div>
-            <div v-if="wikiQueueLeadItem" class="wiki-queue-status__doc" :title="wikiQueueLeadItem.title || wikiQueueLeadItem.knowledge_id">
-              {{ $t('knowledgeEditor.wikiBrowser.queueCurrentDoc', { title: wikiQueueLeadItem.title || wikiQueueLeadItem.knowledge_id }) }}
-            </div>
-          </div>
           <!-- Global Issues -->
           <div v-if="stats && stats.pending_issues > 0" class="wiki-global-issues-status"
             @click="showGlobalIssuesDrawer = true">
@@ -977,7 +961,6 @@ import {
   getWikiPage,
   getWikiIndex,
   getWikiGraph,
-  getWikiStats,
   searchWikiPages,
   listWikiIssues,
   updateWikiIssueStatus,
@@ -1015,6 +998,7 @@ const props = defineProps<{
   knowledgeBaseId: string
   view?: 'browser' | 'graph'
   graphSource?: 'wiki' | 'entities'
+  wikiStats?: WikiStats | null
   // canEdit 由父组件 KnowledgeBase.vue 透传（与 canEdit computed 同源）。
   // 控制 AutoFix / FixIssue / IgnoreIssue 三个写操作按钮的可见性，
   // 对应后端 g.OwnedWikiKBOrAdmin() 守卫（KB creator OR Admin+ OR
@@ -1040,14 +1024,7 @@ let graphDrawerRequest = 0
 
 const emit = defineEmits<{
   (e: 'open-source-doc', knowledgeId: string): void
-  (e: 'status-change', payload: {
-    pendingTasks: number
-    queuedTasks?: number
-    processingTasks?: number
-    stalledTasks?: number
-    isActive: boolean
-    pendingIssues: number
-  }): void
+  (e: 'refresh-stats'): void
   (e: 'view-graph', slug: string): void
 }>()
 
@@ -1191,7 +1168,7 @@ useAssistantPageContext(() => {
 const showGlobalIssuesDrawer = ref(false)
 const globalIssues = ref<WikiPageIssue[]>([])
 const recoveryPanel = ref<InstanceType<typeof WikiDocumentRecovery> | null>(null)
-const stats = ref<WikiStats | null>(null)
+const stats = computed(() => props.wikiStats)
 const graphData = ref<WikiGraphData | null>(null)
 function entityTypesByPair(edges: WikiGraphData['edges']) {
   const byPair = new Map<string, Set<string>>()
@@ -3225,80 +3202,21 @@ async function loadPages() {
   }
 }
 
-let statsTimer: ReturnType<typeof setInterval> | null = null
-
-const isWikiQueueStalled = computed(() => {
-  const s = stats.value
-  if (!s) return false
-  return !s.is_active && (s.stalled_tasks || 0) > 0 && (s.processing_tasks || 0) === 0
-})
-
-const wikiQueueLeadItem = computed(() => {
-  const items = stats.value?.pending_items
-  if (!items || items.length === 0) return null
-  return items[0]
-})
-
-const wikiQueueSummaryText = computed(() => {
-  const s = stats.value
-  if (!s) return ''
-  const running = s.processing_tasks || 0
-  const queued = s.queued_tasks || 0
-  const stalled = s.stalled_tasks || 0
-  if (isWikiQueueStalled.value) {
-    return t('knowledgeEditor.wikiBrowser.queueStalledSummary', { stalled })
-  }
-  if (running > 0 && queued > 0) {
-    return t('knowledgeEditor.wikiBrowser.queueRunningSummary', { running, queued })
-  }
-  if (running > 0) {
-    return t('knowledgeEditor.wikiBrowser.queueRunningOnly', { running })
-  }
-  if (queued > 0) {
-    return t('knowledgeEditor.wikiBrowser.queueQueuedOnly', { queued })
-  }
-  return t('knowledgeEditor.wikiBrowser.queueStatus', { count: s.pending_tasks || 0 })
-})
-
-async function loadStats() {
-  try {
-    const res = await getWikiStats(props.knowledgeBaseId)
-    stats.value = (res as any).data || res as any
-    void recoveryPanel.value?.refresh(!!statsTimer && !stats.value?.pending_tasks && !stats.value?.is_active)
-
-    // Notify parent so it can reflect wiki status (e.g. indexing badge in the breadcrumb)
-    if (stats.value) {
-      emit('status-change', {
-        pendingTasks: stats.value.pending_tasks || 0,
-        queuedTasks: stats.value.queued_tasks || 0,
-        processingTasks: stats.value.processing_tasks || 0,
-        stalledTasks: stats.value.stalled_tasks || 0,
-        isActive: !!stats.value.is_active,
-        pendingIssues: stats.value.pending_issues || 0,
-      })
-    }
-
-    // Poll if there are pending tasks or wiki ingest is active
-    if (stats.value && (stats.value.pending_tasks > 0 || stats.value.is_active)) {
-      if (!statsTimer) {
-        statsTimer = setInterval(() => {
-          loadStats()
-        }, 5000)
-      }
-    } else if (statsTimer) {
-      // If completed, clear timer and reload pages once to get new content
-      clearInterval(statsTimer)
-      statsTimer = null
-      loadPages()
-      // Also refresh the currently opened page (right panel) so users see updated content
-      refreshSelectedPage()
-      // If currently viewing the graph, reload it as well so new nodes/edges show up
-      if (props.view === 'graph') {
-        loadGraph()
-      }
-    }
-  } catch (e) { /* ignore */ }
+function loadStats() {
+  emit('refresh-stats')
 }
+
+watch(stats, (next, previous) => {
+  if (!next || entityGraph.value) return
+  const finished = !!previous && (previous.is_active || previous.pending_tasks > 0)
+    && !next.is_active && !next.pending_tasks
+  recoveryPanel.value?.refresh(finished)
+  if (finished) {
+    void loadPages()
+    void refreshSelectedPage()
+    if (props.view === 'graph') void loadGraph()
+  }
+})
 
 // --- Manual page editing / version management ---------------------------
 
@@ -5761,7 +5679,8 @@ useAssistantDataChange((changes) => {
 onMounted(() => {
   if (!entityGraph.value) {
     loadPages()
-    loadStats()
+    // Reopen an idle reader after a task may have started elsewhere.
+    if (stats.value && !stats.value.is_active && !stats.value.pending_tasks) loadStats()
   }
   if (props.view === 'graph') loadGraph()
 })
@@ -5773,9 +5692,6 @@ onUnmounted(() => {
   graphViewRequest++
   if (graphSearchDebounce) clearTimeout(graphSearchDebounce)
   disposeGraphPanZoom()
-  if (statsTimer) {
-    clearInterval(statsTimer)
-  }
   if (graphHoverLeaveTimer) {
     clearTimeout(graphHoverLeaveTimer)
     graphHoverLeaveTimer = null
@@ -5883,61 +5799,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.wiki-queue-status {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px;
-  background: var(--td-bg-color-secondarycontainer);
-  border-radius: var(--app-radius-sm);
-  color: var(--td-text-color-secondary);
-  font-size: var(--app-text-md);
-
-  &.wiki-queue-status--clickable {
-    cursor: pointer;
-    transition: filter var(--app-motion-base);
-
-    &:hover {
-      filter: brightness(0.97);
-    }
-  }
-
-  &.wiki-queue-status--stalled {
-    background: var(--td-warning-color-light);
-    color: var(--td-warning-color-8);
-  }
-
-  .wiki-queue-status__top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .queue-text {
-    line-height: 1.3;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .queue-detail-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    font-size: var(--app-text-sm);
-    color: var(--td-brand-color);
-    white-space: nowrap;
-  }
-
-  .wiki-queue-status__doc {
-    font-size: var(--app-text-sm);
-    color: var(--td-text-color-placeholder);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding-left: 24px;
-  }
 }
 
 .wiki-global-issues-status {

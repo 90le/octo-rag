@@ -1786,22 +1786,38 @@ func (s *ShellJobService) ensureBoundSandbox(ctx context.Context, ref interfaces
 	if s.boundSandbox == nil {
 		return "", fmt.Errorf("session has no bound sandbox")
 	}
-	lookupCtx := maintenanceCtx(ctx, ref)
-	if id, ok := s.boundSandbox(lookupCtx, ref.SessionID); ok && id != "" {
+	// Warm-up can allocate a new sandbox. Unlike cleanup it must stop with
+	// the caller, including when the request ends during the binding lookup.
+	lookupCtx := types.WithSandboxTenantID(types.WithExecutionTenant(ctx, ref.TenantID), ref.TenantID)
+	lookup := func() (string, error) {
+		if err := lookupCtx.Err(); err != nil {
+			return "", err
+		}
+		id, ok := s.boundSandbox(lookupCtx, ref.SessionID)
+		if err := lookupCtx.Err(); err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", nil
+		}
 		return id, nil
+	}
+	if id, err := lookup(); err != nil || id != "" {
+		return id, err
 	}
 	if s.remoteExec == nil {
 		return "", fmt.Errorf("session has no bound sandbox")
 	}
-	if _, err := s.remoteExec(lookupCtx, ref.SessionID, "true", sandbox.ShellExecOptions{
-		// No WorkDir: the warm-up must take the same resolveSession path as
-		// shell_exec, whose cwd is the manager's layout-root default. A pinned
-		// legacy "/workspace" is outside a shared machine's WorkDirRoots.
-	}); err != nil {
+	// Empty WorkDir takes the same layout-specific path as shell_exec.
+	probe, err := s.remoteExec(lookupCtx, ref.SessionID, "true", sandbox.ShellExecOptions{})
+	if err != nil {
 		return "", err
 	}
-	if id, ok := s.boundSandbox(lookupCtx, ref.SessionID); ok && id != "" {
-		return id, nil
+	if probe == nil || !probe.IsSuccess() {
+		return "", fmt.Errorf("sandbox warm-up did not complete successfully")
+	}
+	if id, err := lookup(); err != nil || id != "" {
+		return id, err
 	}
 	return "", fmt.Errorf("session has no bound sandbox")
 }

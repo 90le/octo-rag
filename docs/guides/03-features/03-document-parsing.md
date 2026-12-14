@@ -218,7 +218,7 @@ XLSX 读取前先修复工作簿并填充合并单元格。开启百分比显示
 PPT 系列**没有独立解析器**，由 `MarkitdownParser` 处理，这两个模块是它的前后置助手：
 
 - `ppt_convert.py` 让现代 OOXML 演示文稿直接进入 PPTX 解析器。旧版 PPT 和 DPS 保留相应后缀，交给隔离的 LibreOffice 转换。环境不支持时提示用户另存为 `.pptx`。
-- **`pptx_media.py`**：MarkItDown 无法内联的 PPTX 媒体（尤其 WMF/EMF/SVG 矢量图）的补救——解包 `ppt/media/` 下所有资源，按顺序用 Pillow（位图）或 ImageMagick `convert`（矢量，兜底一切格式）栅格化为 PNG，然后把 markdown 里未解析的 `![](...)` 引用按顺序替换为 `images/<uuid>.png` 并内联图片数据。
+- **`pptx_media.py`**：MarkItDown 无法内联的 PPTX 媒体（尤其 WMF/EMF/SVG 矢量图）的补救——解包 `ppt/media/` 下所有资源，按顺序用 Pillow（位图）或 ImageMagick `convert`（矢量，兜底一切格式）栅格化为 PNG，然后把 markdown 里未解析的 Markdown 图片引用按顺序替换为 `images/<uuid>.png` 并内联图片数据。
 
 #### image_parser.py — ImageParser（独立图片文件） <a id="_3-6-image-parser-py-—-imageparser-独立图片文件"></a>
 
@@ -341,7 +341,7 @@ Go 侧接手后（`internal/infrastructure/docparser/image_resolver.go`）：将
 `docreader/splitter/splitter.py` 的 `TextSplitter` 是一个带保护模式的递归分块器：
 
 - 默认 `chunk_size=512`、`chunk_overlap=80`，代码注释明确 **"Aligned with internal/infrastructure/chunker/splitter.go (DefaultChunkOverlap = 80, DefaultChunkSize = 512). The Go splitter is now the production path; this Python splitter is kept for the docreader sidecar where it's still used."** —— 即**生产链路的分块在 Go 侧**（`internal/infrastructure/chunker/`，含 heading_splitter、heuristic_splitter、header_tracker 等），Python 版仅供 sidecar 场景/本地调试保留，且两侧算法/默认值保持对齐。
-- 分割流程：按分隔符优先级（`\n`、`。`、空格，字符级兜底）递归切分 → 用 `protected_regex` 提取不可切断片段（`$$...$$` 数学公式、`![](...)` 图片、`[](...)` 链接、Markdown 表头+表体行、代码块头）→ `_join` 保证保护片段完整 → `_merge` 按 chunk_size/overlap 合并并产出 `(start, end, text)` 三元组（可由 `restore_text` 无损还原原文）。
+- 分割流程：按分隔符优先级（`\n`、`。`、空格，字符级兜底）递归切分 → 用 `protected_regex` 提取不可切断片段（`$$...$$` 数学公式、Markdown 图片和链接、Markdown 表头+表体行、代码块头）→ `_join` 保证保护片段完整 → `_merge` 按 chunk_size/overlap 合并并产出 `(start, end, text)` 三元组（可由 `restore_text` 无损还原原文）。
 - `splitter/header_hook.py` 的 `HeaderTracker` 在合并时跟踪 Markdown 表格表头：新 chunk 若从表体中间开始，自动把表头（含分隔行）前置补进 chunk（列数不匹配时不补，`header_column_mismatch`；空表头行用首个数据行补全列名，与 Go 侧 header_tracker 行为一致），保证 RAG 检索到的表格分块自带列名上下文。
 
 gRPC 响应中不再返回 chunks（`ReadResponse` 没有 chunk 字段）；`ExcelParser` 虽然在 `Document.chunks` 里放了逐行 chunk，但主链路只消费 `content`。

@@ -144,6 +144,17 @@ func (s *RelayStore) Target(ctx context.Context, tenant uint64, id string) (Rela
 // SetEnabled uses a revision fence. Disabling is always possible, even if the
 // adapter has been uninstalled. Enabling rechecks the current connection.
 func (s *RelayStore) SetEnabled(ctx context.Context, tenant uint64, id string, revision int64, enable bool) error {
+	return s.setRelayEnabled(ctx, tenant, id, revision, enable, false)
+}
+
+func (s *RelayStore) setRelayEnabled(ctx context.Context, tenant uint64, id string, revision int64, enable, revoked bool) error {
+	if tenant == 0 || !validID(id) || revision <= 0 {
+		return ErrInvalid
+	}
+	event := "paused"
+	if revoked {
+		event = "revoked"
+	}
 	updates := map[string]any{"enabled": enable, "revision": gorm.Expr("revision + 1")}
 	if enable {
 		t, err := s.Target(ctx, tenant, id)
@@ -161,9 +172,15 @@ func (s *RelayStore) SetEnabled(ctx context.Context, tenant uint64, id string, r
 			return err
 		}
 		updates["connection_revision"] = t.ConnectionRevision
+		event = "enabled"
 	}
-	return relayChanged(s.db.WithContext(ctx).Model(&RelayTarget{}).
-		Where("tenant_id = ? AND id = ? AND revision = ? AND enabled <> ?", tenant, id, revision, enable).Updates(updates))
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := relayChanged(tx.Model(&RelayTarget{}).
+			Where("tenant_id = ? AND id = ? AND revision = ? AND enabled <> ?", tenant, id, revision, enable).Updates(updates)); err != nil {
+			return err
+		}
+		return relayEvent(ctx, tx, tenant, id, revision+1, event)
+	})
 }
 
 func relayChanged(result *gorm.DB) error {
@@ -192,7 +209,7 @@ func (s *RelayStore) authorize(ctx context.Context, thread relayThread) error {
 		err = s.auth.CheckRelay(ctx, t, &thread.RelayOrigin, thread.SubareaID)
 	}
 	if errors.Is(err, ErrRelayRevoked) {
-		if disableErr := s.SetEnabled(ctx, t.TenantID, t.ID, t.Revision, false); disableErr != nil {
+		if disableErr := s.setRelayEnabled(ctx, t.TenantID, t.ID, t.Revision, false, true); disableErr != nil {
 			return disableErr
 		}
 	}
@@ -296,6 +313,10 @@ func (s *RelayStore) lookup(ctx context.Context, tenant uint64, origin RelayOrig
 // Unknown outcomes block reuse. Cancelling an unacknowledged send is not proof
 // that it did not occur. There is no transition out of unknown or delivered.
 func (s *RelayStore) Advance(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32) error {
+	return s.advanceRelay(ctx, tenant, origin, id, next, ref, seq, "")
+}
+
+func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32, event string) error {
 	row, thread, err := s.lookup(ctx, tenant, origin, id)
 	if err != nil {
 		return err
@@ -319,13 +340,34 @@ func (s *RelayStore) Advance(ctx context.Context, tenant uint64, origin RelayOri
 		return ErrRelayDenied
 	}
 	apply := func(tx *gorm.DB) error {
-		return relayChanged(tx.Model(&RelayTurn{}).
-			Where("tenant_id = ? AND id = ? AND state = ? AND cursor_seq = ?", tenant, id, row.State, row.CursorSeq).Updates(updates))
+		if next == "asking" {
+			// withTarget holds the target lock. A pending turn is durable and
+			// can retry admission without resubmitting the original message.
+			n, err := activeRelayTurns(tx, tenant, thread.TargetID, thread.TargetRevision, time.Now().Unix())
+			if err != nil {
+				return err
+			}
+			if n >= relayQuestionLimit {
+				return ErrRelayCapacity
+			}
+		}
+		if err := relayChanged(tx.Model(&RelayTurn{}).
+			Where("tenant_id = ? AND id = ? AND state = ? AND cursor_seq = ?", tenant, id, row.State, row.CursorSeq).Updates(updates)); err != nil {
+			return err
+		}
+		switch next {
+		case "delivered", "cancelled", "unknown":
+			event = next
+		}
+		if event != "" {
+			return relayEvent(ctx, tx, tenant, thread.TargetID, thread.TargetRevision, event)
+		}
+		return nil
 	}
 	// Recording outcomes of already attempted I/O must remain possible after
 	// expiry or revocation. Such records do not grant a new send.
 	if next == "unknown" || next == "cancelled" || next == "delivered" || row.State == "asking" {
-		return apply(s.db.WithContext(ctx))
+		return s.db.WithContext(ctx).Transaction(apply)
 	}
 	return s.withTarget(ctx, thread, func(tx *gorm.DB) error {
 		if row.Deadline <= time.Now().Unix() {

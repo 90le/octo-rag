@@ -61,6 +61,7 @@ import { useUploadTasksStore } from '@/stores/uploadTasks';
 import WikiBrowser from './wiki/WikiBrowser.vue';
 import ImageGallery from './gallery/ImageGallery.vue';
 import { getWikiStats } from '@/api/wiki';
+import { useWikiStats } from './useWikiStats';
 import {
   isKnowledgeParseInFlight,
   knowledgeNeedsStatusPolling,
@@ -114,28 +115,20 @@ const activeKbTab = ref<KbTab>(initTab);
 
 // Wiki 状态用于面包屑上的索引中指示。父组件自行拉取，避免依赖 WikiBrowser 挂载状态
 // （用户切到"文档" tab 时 WikiBrowser 会卸载，这里仍需持续反映后台索引进度）。
-const wikiStatus = ref<{
-  pendingTasks: number
-  queuedTasks?: number
-  processingTasks?: number
-  stalledTasks?: number
-  isActive: boolean
-  pendingIssues: number
-}>({
-  pendingTasks: 0,
-  queuedTasks: 0,
-  processingTasks: 0,
-  stalledTasks: 0,
-  isActive: false,
-  pendingIssues: 0,
-})
-const wikiIsIndexing = computed(() => wikiStatus.value.isActive || wikiStatus.value.pendingTasks > 0)
+const { stats: wikiStats, fetchWikiStatusOnce, scheduleWikiStatusProbes } = useWikiStats(
+  () => isWiki.value && kbInfo.value?.id === kbId.value ? kbId.value : '',
+  async (id, signal) => {
+    const result = await getWikiStats(id, signal)
+    return 'data' in result ? result.data : result
+  },
+)
+const wikiIsIndexing = computed(() => !!wikiStats.value && (wikiStats.value.is_active || wikiStats.value.pending_tasks > 0))
 const wikiIndexingTip = computed(() => {
   if (!wikiIsIndexing.value) return ''
-  const running = wikiStatus.value.processingTasks || 0
-  const queued = wikiStatus.value.queuedTasks || 0
-  const stalled = wikiStatus.value.stalledTasks || 0
-  if (!wikiStatus.value.isActive && stalled > 0 && running === 0) {
+  const running = wikiStats.value?.processing_tasks || 0
+  const queued = wikiStats.value?.queued_tasks || 0
+  const stalled = wikiStats.value?.stalled_tasks || 0
+  if (!wikiStats.value?.is_active && stalled > 0 && running === 0) {
     return t('knowledgeEditor.wikiBrowser.queueStalledSummary', { stalled })
   }
   if (running > 0 && queued > 0) {
@@ -147,7 +140,7 @@ const wikiIndexingTip = computed(() => {
   if (queued > 0) {
     return t('knowledgeEditor.wikiBrowser.queueQueuedOnly', { queued })
   }
-  return t('knowledgeEditor.wikiBrowser.queueStatus', { count: wikiStatus.value.pendingTasks || 0 })
+  return t('knowledgeEditor.wikiBrowser.queueStatus', { count: wikiStats.value?.pending_tasks || 0 })
 })
 // The views of this knowledge base, in header order. Wiki and graph only
 // exist on wiki KBs; a stale wiki/graph tab on another KB renders documents,
@@ -172,16 +165,6 @@ const kbViewTabs = computed(() => {
 const shownKbTab = computed<KbTab>(() =>
   kbViewTabs.value.some((tab) => tab.key === activeKbTab.value) ? activeKbTab.value : 'documents',
 )
-const onWikiStatusChange = (payload: {
-  pendingTasks: number
-  queuedTasks?: number
-  processingTasks?: number
-  stalledTasks?: number
-  isActive: boolean
-  pendingIssues: number
-}) => {
-  wikiStatus.value = payload
-}
 const onViewWikiInGraph = async (slug: string) => {
   // Write tab+slug first so the activeKbTab watcher's later replace
   // (which spreads route.query) preserves slug instead of clobbering it.
@@ -190,67 +173,6 @@ const onViewWikiInGraph = async (slug: string) => {
   graphView.value = 'wiki'
 }
 
-let wikiStatusTimer: ReturnType<typeof setInterval> | null = null
-let wikiStatusProbeTimers: Array<ReturnType<typeof setTimeout>> = []
-const stopWikiStatusPolling = () => {
-  if (wikiStatusTimer) {
-    clearInterval(wikiStatusTimer)
-    wikiStatusTimer = null
-  }
-}
-const clearWikiStatusProbes = () => {
-  wikiStatusProbeTimers.forEach(t => clearTimeout(t))
-  wikiStatusProbeTimers = []
-}
-const fetchWikiStatusOnce = async () => {
-  if (!kbId.value || !isWiki.value) return
-  try {
-    const res: any = await getWikiStats(kbId.value)
-    const data = res?.data || res
-    if (!data) return
-    wikiStatus.value = {
-      pendingTasks: data.pending_tasks || 0,
-      queuedTasks: data.queued_tasks || 0,
-      processingTasks: data.processing_tasks || 0,
-      stalledTasks: data.stalled_tasks || 0,
-      isActive: !!data.is_active,
-      pendingIssues: data.pending_issues || 0,
-    }
-    // 活跃时轮询，空闲时停掉定时器，避免无谓请求
-    if (wikiIsIndexing.value) {
-      if (!wikiStatusTimer) {
-        wikiStatusTimer = setInterval(fetchWikiStatusOnce, 5000)
-      }
-    } else {
-      stopWikiStatusPolling()
-    }
-  } catch (_) { /* ignore */ }
-}
-// 用户刚触发了一个上传 / reparse / URL 导入之类的动作后，后台通常要过
-// 一小段时间才会把 wiki 任务真正塞进队列；如果这时空闲轮询刚好停了，
-// 面包屑的"索引中"会延迟很久才亮起。所以这里安排几次退避重试，
-// 主动把面包屑的 loading 尽快点亮，一旦探测到任务就会走正常的 5s 轮询。
-const scheduleWikiStatusProbes = () => {
-  if (!kbId.value || !isWiki.value) return
-  clearWikiStatusProbes()
-  const delays = [500, 2000, 5000, 10000]
-  delays.forEach(delay => {
-    const timer = setTimeout(() => { fetchWikiStatusOnce() }, delay)
-    wikiStatusProbeTimers.push(timer)
-  })
-}
-watch([kbId, isWiki], ([newKbId, newIsWiki]) => {
-  stopWikiStatusPolling()
-  clearWikiStatusProbes()
-  wikiStatus.value = { pendingTasks: 0, isActive: false, pendingIssues: 0 }
-  if (newKbId && newIsWiki) {
-    fetchWikiStatusOnce()
-  }
-}, { immediate: true })
-onUnmounted(() => {
-  stopWikiStatusPolling()
-  clearWikiStatusProbes()
-})
 const missingStorageEngine = computed(() => {
   if (!kbInfo.value || isFAQ.value) return false
   // storage_backend_id is authoritative; storage_provider_config.provider is a
@@ -2645,7 +2567,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
         <WikiBrowser v-if="kbId" :key="`${kbId}:${shownKbTab === 'graph' ? graphView : 'wiki'}`"
           :knowledge-base-id="kbId" :view="shownKbTab === 'graph' ? 'graph' : 'browser'"
           :graph-source="shownKbTab === 'graph' ? graphView : 'wiki'"
-          :can-edit="canEdit" @open-source-doc="openSourceDoc" @status-change="onWikiStatusChange"
+          :can-edit="canEdit" @open-source-doc="openSourceDoc" :wiki-stats="wikiStats" @refresh-stats="fetchWikiStatusOnce"
           @view-graph="onViewWikiInGraph" />
       </div>
 

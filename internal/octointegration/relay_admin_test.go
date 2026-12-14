@@ -98,7 +98,7 @@ func TestRelayAdminConfiguration(t *testing.T) {
 	require.Contains(t, created, `"bot_uid":"different"`)
 	var entries []types.AuditLog
 	require.NoError(t, s.db.Where("action LIKE ?", "octo.relay.%").Find(&entries).Error)
-	require.Len(t, entries, 2)
+	require.Len(t, entries, 3) // registration, verified enable, rule update
 	for _, entry := range entries {
 		require.NotContains(t, string(entry.Details), rule.Responsibility)
 	}

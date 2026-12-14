@@ -356,8 +356,8 @@ export function getWikiGraph(kbId: string, params?: WikiGraphQueryParams) {
   });
 }
 
-export function getWikiStats(kbId: string) {
-  return get(`/api/v1/knowledgebase/${kbId}/wiki/stats`);
+export function getWikiStats(kbId: string, signal?: AbortSignal) {
+  return get<WikiStats | { data: WikiStats }>(`/api/v1/knowledgebase/${kbId}/wiki/stats`, { signal });
 }
 
 export interface WikiGenerationTask {

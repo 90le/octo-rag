@@ -2,6 +2,8 @@
 
 业问（Octo）：基于 Tencent/WeKnora v0.8.3 的公开 fork `90le/octo-rag`，Go 模块路径保持 `github.com/Tencent/WeKnora`，处于维护期。
 
+统一入口为 `python scripts/octo.py`。先运行 `context` 和 `impact`，需要远端状态时对指定任务加 `context --task T0001 --online`。以实际任务号替换示例。遇到未提交改动、冲突、旧账本或失败 CI 时先核实对应分支与 PR，已合并内容不要再次提交。离线结果不代表 CI 已通过。原命令继续有效。
+
 ## 1. 标准 AI 闭环（先查状态，再动手，最后一键验）
 
 1. **接手先跑实时上下文**（禁止凭记忆猜版本号、迁移号或 CI 影响）：
@@ -60,7 +62,7 @@
 6. **不要在现行文档里把 `docs/history/` 当作现状或操作出处**：`scripts/check_docs.py` 会直接拦截。
 7. **不要 `git merge upstream/main`、不要把 `down.sql` 当生产回滚、不要执行 `docker compose down -v`**。
 8. **不要跳过上线/回滚后清理**：在部署机跑 `deploy/octo/release-clean.sh --config <环境配置文件>`，必须先不带 `--apply` 核对清单再 `--apply`（见 [上线流程](docs/ops/release-procedure.md#清理)）。
-9. **统一产品入口。** 移植或新增文案先运行 `python3 scripts/octo_brand.py --base origin/main`，核对范围后加 `--write` 规范为业问 Octo 与秒针，再检查差异。保护协议、旧命令兼容、模块路径、第三方专名与署名。产品名、标志、文案或 fork 专属配置有意改动时，在同一提交同步更新 `scripts/check_octo_identity.py`。
+9. **统一产品入口。** 移植或新增文案先运行 `python3 scripts/octo_brand.py --base origin/main`，核对范围后加 `--write` 按 `config/octo_brand.json` 规范为业问 · Octo RAG 与秒针，再检查差异。保护协议、旧命令兼容、模块路径、第三方专名与署名。产品名、标志、文案或 fork 专属配置有意改动时，在同一提交同步更新 `scripts/check_octo_identity.py`。
 
 ## 扩展与取舍
 

@@ -20,6 +20,16 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(self.check("docs/guides/README.md", "[Guide](05-clients/08-deepseek-harness.md)"))
         self.assertTrue(self.check("docs/guides/README.md", "npm ci --prefix packages/dsh-weknora"))
 
+    def test_repository_rename_does_not_reintroduce_desktop(self):
+        old = "[source](https://github.com/90le/octo-weknora/blob/main/cmd/desktop/main.go)"
+        new = old.replace("octo-weknora", "octo-rag")
+        self.assertFalse(self.check("docs/example.md", new, old))
+        home = "[repo](https://github.com/90le/octo-weknora) @90le/dsh-octo"
+        self.assertFalse(self.check("docs/example.md", home.replace("octo-weknora", "octo-rag"), home))
+        self.assertTrue(self.check("docs/example.md", new))
+        self.assertTrue(self.check("docs/example.md", new.replace("main.go", "new.go"), old))
+        self.assertTrue(self.check("docs/example.md", new.replace("90le", "other"), old))
+
     def test_distinguish_product_help_and_server_from_retired_clients(self):
         expected = {
             "website-docs/01-getting-started/intro.md": "core",
