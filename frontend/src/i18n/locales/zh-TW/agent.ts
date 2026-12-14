@@ -214,6 +214,7 @@ export default {
       grantHint: "按部門和成員分別授權，不擴大知識庫權限。",
       department: "部門",
       member: "成員",
+      memberOptional: "成員（留空為全員，僅發現/調用）",
       grant: "新增授權",
       scope: "區域 ID，留空為私聊",
       grantIM: "新增 Octo 授權",

@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -140,19 +141,69 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		if err != nil {
 			return nil, ErrScopeDenied
 		}
+		var candidates []oi.InternalExpert
 		for _, expert := range available {
-			if expert.AllowDelegation && expert.Matches(text) {
-				out.experts = append(out.experts, expert)
+			if expert.AllowDelegation && !expert.Excludes(text) {
+				candidates = append(candidates, expert)
 			}
 		}
-		if len(out.experts) == 0 {
+		if len(candidates) == 0 {
 			return nil, nil
 		}
-		// Never pick a winner by database order or fan a simple query out.
-		if len(out.experts) != 1 {
-			return out, nil
+		subjects := octoReportSubjects(text)
+		switch {
+		case len(subjects) > 0:
+			used := make([]bool, len(candidates))
+			for _, subject := range subjects {
+				matchIdx := -1
+				for i, candidate := range candidates {
+					if !candidate.Matches(subject) {
+						continue
+					}
+					if matchIdx >= 0 || used[i] {
+						return out, nil
+					}
+					matchIdx = i
+				}
+				if matchIdx < 0 {
+					return out, nil
+				}
+				used[matchIdx] = true
+				out.experts = append(out.experts, candidates[matchIdx])
+			}
+			for i := range out.experts {
+				members = append(members, types.CollaborationMember{Name: fmt.Sprintf("expert_%d", i+1)})
+			}
+		case temporary != nil && len(temporary.Members) >= 2:
+			for _, candidate := range candidates {
+				if candidate.Matches(text) {
+					out.experts = append(out.experts, candidate)
+				}
+			}
+			if len(out.experts) == 0 {
+				return nil, nil
+			}
+			if len(out.experts) > len(temporary.Members) {
+				return out, nil
+			}
+			for i := range out.experts {
+				members = append(members, types.CollaborationMember{Name: fmt.Sprintf("expert_%d", i+1)})
+			}
+		default:
+			for _, candidate := range candidates {
+				if candidate.Matches(text) {
+					out.experts = append(out.experts, candidate)
+				}
+			}
+			if len(out.experts) == 0 {
+				return nil, nil
+			}
+			// Never pick a winner by database order or fan a simple query out.
+			if len(out.experts) != 1 {
+				return out, nil
+			}
+			members = []types.CollaborationMember{{Name: "expert_1"}}
 		}
-		members = []types.CollaborationMember{{Name: "expert_1"}}
 	}
 	if len(members) == 0 {
 		return out, nil

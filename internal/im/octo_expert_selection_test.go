@@ -1,13 +1,19 @@
 package im
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -229,4 +235,240 @@ func TestOctoExpertReportDestinationDoesNotLimitSubjects(t *testing.T) {
 		}
 	}
 	require.Nil(t, resolve(q).plan)
+}
+
+func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
+	f := newBridgeFixture(t)
+	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{
+		"scope:group": {
+			{
+				ID: "exp-media", AgentID: "worker-media", Name: "投放专家", Revision: 1,
+				Responsibility: "渠道投放", PositiveExamples: []string{"渠道投放怎么做"}, NegativeExamples: []string{"删除账户"},
+				KnowledgeBaseIDs: []string{"other", "kb"}, AllowDelegation: true,
+			},
+			{
+				ID: "exp-feedback", AgentID: "worker-feedback", Name: "反馈专家", Revision: 1,
+				Responsibility: "客户反馈", PositiveExamples: []string{"客户反馈有哪些"}, NegativeExamples: []string{"退款审批"},
+				KnowledgeBaseIDs: []string{"kb"}, AllowDelegation: true,
+			},
+		},
+	}}
+	admit := func(text string) *qaRequest {
+		f.send(t, f.input(t, "owner", "group", text))
+		req := f.service.qaQueue.dequeue()
+		require.NotNil(t, req)
+		t.Cleanup(req.cancel)
+		return req
+	}
+
+	// Unbound multi-subject report request selects distinct authorized experts deterministically.
+	const reportQ = "分别汇总渠道投放与客户反馈，生成一份报告。"
+	req1 := admit(reportQ)
+	sel, err := req1.octoBinding.selectExperts(req1.ctx, catalog, req1.channel, req1.agent, reportQ, req1.scope.KnowledgeBaseIDs, nil)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.NotNil(t, sel.plan)
+	require.Len(t, sel.plan.Members, 2)
+	require.Equal(t, "expert_1", sel.plan.Members[0].Name)
+	require.Equal(t, "expert_2", sel.plan.Members[1].Name)
+	require.Equal(t, []string{"kb"}, sel.plan.Members[0].KnowledgeBaseIDs)
+	require.Equal(t, []string{}, sel.plan.Members[0].SkillNames)
+
+	// Missing subject cannot fall back to guessing.
+	const missingQ = "分别汇总渠道投放与未知产品，生成一份报告。"
+	reqMissing := admit(missingQ)
+	selMissing, err := reqMissing.octoBinding.selectExperts(reqMissing.ctx, catalog, reqMissing.channel, reqMissing.agent, missingQ, reqMissing.scope.KnowledgeBaseIDs, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selMissing)
+	require.Nil(t, selMissing.plan)
+
+	// Explicit temporary multi-agent collaboration can fan out up to len(temporary.Members) matching specialists.
+	const tempQ = "请分析渠道投放怎么做以及客户反馈有哪些"
+	tempPlan := &types.CollaborationConfig{
+		Mode:    types.CollaborationModeRequired,
+		Members: []types.CollaborationMember{{Name: "a"}, {Name: "b"}},
+	}
+	req2 := admit(tempQ)
+	selTemp, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.NotNil(t, selTemp)
+	require.NotNil(t, selTemp.plan)
+	require.Len(t, selTemp.plan.Members, 2)
+
+	// Without temporary collaboration slots, a simple query matching multiple specialists refuses to fan out.
+	selSimple, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selSimple)
+	require.Nil(t, selSimple.plan)
+
+	// When more specialists match than temporary slots, refuse DB-order truncation.
+	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], oi.InternalExpert{
+		ID: "exp-extra", AgentID: "worker-extra", Name: "补充专家", Revision: 1,
+		Responsibility: "投放与反馈核对", PositiveExamples: []string{"渠道投放怎么做"}, NegativeExamples: []string{"删除账户"},
+		KnowledgeBaseIDs: []string{"kb"}, AllowDelegation: true,
+	})
+	selOverflow, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.NotNil(t, selOverflow)
+	require.Nil(t, selOverflow.plan)
+
+	// Zero specialist matches with temporary collaboration preserves nil selection (falls back to generic KB plan).
+	reqNone := admit("无关问题")
+	selNone, err := reqNone.octoBinding.selectExperts(reqNone.ctx, catalog, reqNone.channel, reqNone.agent, "无关问题", reqNone.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.Nil(t, selNone)
+}
+
+func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
+	f := newBridgeFixture(t)
+	db := f.service.db
+	ctx := t.Context()
+	require.NoError(t, db.AutoMigrate(&types.AuditLog{}, &types.CustomAgent{}, &types.TenantMember{}, &types.Model{}, &types.TenantSkillEntity{}))
+	for _, script := range []string{
+		"000037_octo_scopes", "000038_octo_connections", "000043_octo_knowledge_grants",
+		"000045_octo_verified_identity", "000048_octo_scope_public_web", "000056_octo_member_questions",
+		"000091_octo_internal_experts", "000092_octo_team_templates",
+	} {
+		raw, err := os.ReadFile("../../migrations/sqlite/" + script + ".up.sql")
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(string(raw)).Error)
+	}
+	require.NoError(t, db.Exec(`
+		CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME);
+		CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
+		CREATE TABLE organizations (id TEXT PRIMARY KEY, deleted_at DATETIME);
+		CREATE TABLE organization_tenant_members (organization_id TEXT, tenant_id INTEGER, role TEXT);
+		INSERT INTO knowledge_bases VALUES ('kb', 7, NULL);
+		INSERT INTO users VALUES ('admin', true, NULL);
+	`).Error)
+	require.NoError(t, db.Create(&types.TenantMember{UserID: "admin", TenantID: 7, Role: types.TenantRoleAdmin, Status: types.TenantMemberStatusActive}).Error)
+	require.NoError(t, db.Create(&types.CustomAgent{ID: "agent", TenantID: 7, CreatedBy: "admin", Name: "主助手", Config: types.CustomAgentConfig{
+		AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
+	}}).Error)
+	for _, id := range []string{"worker-media", "worker-feedback"} {
+		require.NoError(t, db.Create(&types.CustomAgent{ID: id, TenantID: 7, CreatedBy: "admin", Name: id, Config: types.CustomAgentConfig{
+			AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
+		}}).Error)
+	}
+	now := time.Now().UTC()
+	require.NoError(t, db.Exec(`INSERT INTO octo_connections (tenant_id, account_id, token, verified_identity, updated_at) VALUES (7, 'account', 'enc', '{"bot_uid":"bot"}', ?)`, now).Error)
+	require.NoError(t, db.Exec(`INSERT INTO octo_scopes (id, tenant_id, account_id, group_id, subarea_id, display_name, name_source, sync_status, verified_at, member_questions_enabled, created_at, updated_at) VALUES
+		('scope:group', 7, 'account', 'group', '', '主群', 'octo', 'verified', ?, true, ?, ?),
+		('scope:subarea', 7, 'account', 'group', 'subarea', '子区', 'octo', 'verified', ?, true, ?, ?)`, now, now, now, now, now, now).Error)
+
+	// Publish two real internal experts and save a bound team template via the real HTTP handlers.
+	h := oi.NewHandler(db)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		reqCtx := types.WithCaller(context.WithValue(c.Request.Context(), types.UserIDContextKey, "admin"), types.Caller{TenantID: 7, UserID: "admin", Role: types.TenantRoleAdmin})
+		c.Request = c.Request.WithContext(reqCtx)
+		c.Set(types.TenantIDContextKey.String(), uint64(7))
+		c.Next()
+	})
+	router.POST("/experts", h.CreateInternalExpert)
+	router.POST("/experts/:id/simulate", h.SimulateInternalExpert)
+	router.POST("/experts/:id/publish", h.PublishInternalExpert)
+	router.POST("/experts/:id/pause", h.PauseInternalExpert)
+	router.POST("/teams", h.SaveTeamTemplate)
+	router.POST("/teams/:id/unshare", h.UnshareTeamTemplate)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	postJSON := func(path string, body any) json.RawMessage {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var env struct {
+			Data json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&env))
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(env.Data))
+		return env.Data
+	}
+	publishExpert := func(agentID, name, resp, pos string, imGrants []map[string]string) string {
+		var created struct {
+			ID       string `json:"id"`
+			Revision int64  `json:"revision"`
+		}
+		require.NoError(t, json.Unmarshal(postJSON("/experts", map[string]any{"draft": map[string]any{
+			"agent_id": agentID, "name": name, "responsibility": resp, "allow_delegation": true,
+			"positive_examples": []string{pos}, "negative_examples": []string{"禁止删除操作"},
+			"knowledge_base_ids": []string{"kb"}, "im_grants": imGrants,
+		}}), &created))
+		var sim struct {
+			Token string `json:"simulation_token"`
+		}
+		require.NoError(t, json.Unmarshal(postJSON("/experts/"+created.ID+"/simulate", map[string]any{"revision": created.Revision, "question": pos}), &sim))
+		postJSON("/experts/"+created.ID+"/publish", map[string]any{"revision": created.Revision, "simulation_token": sim.Token})
+		return created.ID
+	}
+	mediaExpertID := publishExpert("worker-media", "投放专家", "渠道投放", "渠道投放怎么算", []map[string]string{
+		{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"},
+		{"account_id": "account", "scope_id": "scope:subarea", "user_id": "owner"},
+		{"account_id": "account", "scope_id": "", "user_id": "owner"},
+	})
+	publishExpert("worker-feedback", "反馈专家", "客户反馈", "客户反馈怎么看", []map[string]string{
+		{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"},
+		{"account_id": "account", "scope_id": "scope:subarea", "user_id": "owner"},
+	})
+	var savedTeam struct {
+		ID       string `json:"id"`
+		Revision int64  `json:"revision"`
+	}
+	require.NoError(t, json.Unmarshal(postJSON("/teams", map[string]any{
+		"name": "主群固定团队", "lead_agent_id": "agent", "shared": true,
+		"im_grants": []map[string]string{{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"}},
+		"config": map[string]any{
+			"mode": "required", "max_concurrency": 2, "timeout_seconds": 60,
+			"members": []map[string]any{
+				{"name": "media", "agent_id": "worker-media", "knowledge_base_ids": []string{"kb"}},
+				{"name": "feedback", "agent_id": "worker-feedback", "knowledge_base_ids": []string{"kb"}},
+			},
+		},
+	}), &savedTeam))
+
+	admit := func(room, text string) *qaRequest {
+		f.send(t, f.input(t, "owner", room, text))
+		req := f.service.qaQueue.dequeue()
+		require.NotNil(t, req)
+		t.Cleanup(req.cancel)
+		return req
+	}
+
+	// 1. Group matches the bound SQLite team template and re-verifies authorization.
+	groupReq := admit("group", "渠道投放怎么算")
+	_, groupTurn, err := f.service.beginOctoTeam(groupReq.ctx, groupReq, groupReq.scope.KnowledgeBaseIDs)
+	require.NoError(t, err)
+	require.NotNil(t, groupTurn)
+	require.NoError(t, groupTurn.authorize(groupReq.ctx))
+
+	// 2. Subarea has no bound team, so unbound multi-subject collaboration resolves both SQLite experts.
+	subReq := admit("subarea", "分别汇总渠道投放与客户反馈，生成一份报告。")
+	subCtx, subTurn, err := f.service.beginOctoTeam(subReq.ctx, subReq, subReq.scope.KnowledgeBaseIDs)
+	require.NoError(t, err)
+	require.NotNil(t, subTurn)
+	require.Len(t, types.CollaborationConfigFromContext(subCtx).Members, 2)
+
+	// 3. Direct message only authorizes mediaExpertID.
+	dmReq := admit("", "渠道投放怎么算")
+	dmCtx, dmTurn, err := f.service.beginOctoTeam(dmReq.ctx, dmReq, dmReq.scope.KnowledgeBaseIDs)
+	require.NoError(t, err)
+	require.NotNil(t, dmTurn)
+	require.Len(t, types.CollaborationConfigFromContext(dmCtx).Members, 1)
+
+	// 4. Pausing mediaExpertID immediately fences subsequent worker authorization on the existing turn.
+	postJSON("/experts/"+mediaExpertID+"/pause", map[string]any{"revision": 2})
+	require.ErrorIs(t, groupTurn.authorize(groupReq.ctx), ErrScopeDenied)
+
+	// 5. Unsharing the bound team immediately clears BoundIMTeam.
+	postJSON("/teams/"+savedTeam.ID+"/unshare", map[string]any{"revision": savedTeam.Revision})
+	bound, err := oi.NewStore(db).BoundIMTeam(ctx, 7, "account", "scope:group", "owner", "agent")
+	require.NoError(t, err)
+	require.Nil(t, bound)
 }

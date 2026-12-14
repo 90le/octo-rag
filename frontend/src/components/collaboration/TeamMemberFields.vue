@@ -31,33 +31,39 @@
         :options="resources[field.label]" :max="128" :min-collapsed-num="2"
         :placeholder="t('agentTeam.none')" :aria-label="t(`agentTeam.${field.label}`)" />
     </div>
-    <label class="price-toggle">
-      <input type="checkbox" :checked="!!member.pricing" @change="togglePricing" />
-      {{ t('agentTeam.pricing') }}
-    </label>
-    <div v-if="member.pricing" class="rates">
-      <label class="field">
-        <span>{{ t('agentTeam.currency') }}</span>
-        <t-select v-model="member.pricing.currency" :aria-label="t('agentTeam.currency')">
-          <t-option v-for="currency in ['CNY', 'USD']" :key="currency" :value="currency" :label="currency" />
-        </t-select>
+    <template v-if="canEditPricing">
+      <label class="price-toggle">
+        <input type="checkbox" :checked="!!member.pricing" @change="togglePricing" />
+        {{ t('agentTeam.pricing') }}
       </label>
-      <label v-for="field in priceFields" :key="field.key" class="field">
-        <span>{{ t(`agentTeam.${field.label}`) }}</span>
-        <t-input-number :model-value="rate(field.key)" :min="0" :max="1e9" theme="normal"
-          :input-props="{ 'aria-label': t(`agentTeam.${field.label}`) }"
-          @update:model-value="(value: unknown) => setRate(field.key, value)" />
-      </label>
-    </div>
+      <div v-if="member.pricing" class="rates">
+        <label class="field">
+          <span>{{ t('agentTeam.currency') }}</span>
+          <t-select v-model="member.pricing.currency" :aria-label="t('agentTeam.currency')">
+            <t-option v-for="currency in ['CNY', 'USD']" :key="currency" :value="currency" :label="currency" />
+          </t-select>
+        </label>
+        <label v-for="field in priceFields" :key="field.key" class="field">
+          <span>{{ t(`agentTeam.${field.label}`) }}</span>
+          <t-input-number :model-value="rate(field.key)" :min="0" :max="1e9" theme="normal"
+            :input-props="{ 'aria-label': t(`agentTeam.${field.label}`) }"
+            @update:model-value="(value: unknown) => setRate(field.key, value)" />
+        </label>
+      </div>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
 import type { CollaborationMember } from '@/api/chat/collaboration'
 import { missingTeamResource as missing, type TeamResources } from '@/utils/agentTeam'
 
 const { t } = useI18n()
+const auth = useAuthStore()
+const canEditPricing = computed(() => auth.hasRole('admin'))
 const member = defineModel<CollaborationMember>({ required: true })
 defineProps<{ resources: TeamResources }>()
 const singleFields = [
@@ -78,6 +84,7 @@ type Rate = typeof priceFields[number]['key']
 // Empty quotes must not become zero-cost estimates. Non-finite draft values
 // fail validation before either template storage or API serialization.
 function togglePricing() {
+  if (!canEditPricing.value) return
   member.value.pricing = member.value.pricing
     ? undefined
     : { currency: 'CNY', input_per_million: NaN, output_per_million: NaN }

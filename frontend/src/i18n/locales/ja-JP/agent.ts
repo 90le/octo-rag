@@ -1666,6 +1666,7 @@ export default {
       grantHint: "部門とメンバーを指定します。ナレッジ権限は拡大しません。",
       department: "部門",
       member: "メンバー",
+      memberOptional: "メンバー（空欄は部門全員・発見/呼出のみ）",
       grant: "権限追加",
       scope: "範囲 ID、空欄は個別チャット",
       grantIM: "Octo 権限を追加",

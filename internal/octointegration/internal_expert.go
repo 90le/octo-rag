@@ -143,10 +143,13 @@ func (d internalExpertDraft) checkGrants(db *gorm.DB, tenant uint64) bool {
 				return false
 			}
 			if p == "edit" || p == "publish" {
+				if g.UserID == "" {
+					return false
+				}
 				minRole = types.TenantRoleContributor
 			}
 		}
-		if !expertMember(db, tenant, g.UserID, minRole) {
+		if g.UserID != "" && !expertMember(db, tenant, g.UserID, minRole) {
 			return false
 		}
 	}
@@ -173,11 +176,12 @@ func (r internalExpertRecord) permissions(db *gorm.DB, d internalExpertDraft, ca
 		allowed = []string{"discover", "edit"}
 	}
 	for _, g := range d.Grants {
-		if caller.UserID != g.UserID || !expertOrgMember(db, r.TenantID, g.OrganizationID) {
+		if (g.UserID != "" && caller.UserID != g.UserID) || !expertOrgMember(db, r.TenantID, g.OrganizationID) {
 			continue
 		}
 		for _, p := range g.Permissions {
-			if !slices.Contains(allowed, p) && (writer || p == "discover" || p == "invoke") {
+			allowedByGrant := p == "discover" || p == "invoke" || (g.UserID != "" && writer)
+			if !slices.Contains(allowed, p) && allowedByGrant {
 				allowed = append(allowed, p)
 			}
 		}

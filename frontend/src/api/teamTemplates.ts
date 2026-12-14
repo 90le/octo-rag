@@ -1,11 +1,15 @@
 import { get, post } from '@/utils/request'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
 
+export interface TeamIMGrant {
+  account_id: string; scope_id: string; user_id: string
+}
 export interface TeamHeader {
   id: string; name: string; revision: number; shared: boolean; owned: boolean; available: boolean; bound: boolean
 }
 interface TeamVersion {
   id: string; name: string; lead_agent_id: string; revision: number; shared: boolean; config: CollaborationConfig
+  im_grants?: TeamIMGrant[]
 }
 type Result<T> = { data: T }
 const root = '/api/v1/octo/team-templates'

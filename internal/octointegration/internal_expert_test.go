@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -218,4 +219,112 @@ func TestInternalExpertCreatorCannotSelfPublishOrGrant(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/experts", nil))
 	require.Equal(t, 403, w.Code)
+}
+
+func TestInternalExpertDynamicDepartmentShareAndRealHTTPFlow(t *testing.T) {
+	s, _, d := newInternalExpertFixture(t)
+	ctx := t.Context()
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id) VALUES ('kb-a',1)").Error)
+	h := NewHandler(s.db)
+	actor := "admin"
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		user := c.GetHeader("X-Test-User")
+		if user == "" {
+			user = actor
+		}
+		role := fixtureExpertRoles[user]
+		if role == "" {
+			role = types.TenantRoleViewer
+		}
+		reqCtx := types.WithCaller(context.WithValue(c.Request.Context(), types.UserIDContextKey, user), types.Caller{TenantID: 1, UserID: user, Role: role})
+		c.Request = c.Request.WithContext(reqCtx)
+		c.Set(types.TenantIDContextKey.String(), uint64(1))
+		c.Next()
+	})
+	r.GET("/experts", h.ListInternalExperts)
+	r.POST("/experts", h.CreateInternalExpert)
+	r.POST("/experts/:id/simulate", h.SimulateInternalExpert)
+	r.POST("/experts/:id/publish", h.PublishInternalExpert)
+	r.POST("/experts/:id/pause", h.PauseInternalExpert)
+	r.GET("/experts/:id/dependencies", h.InternalExpertDependencies)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	doHTTP := func(user, method, path string, body any, wantStatus int) json.RawMessage {
+		t.Helper()
+		var bodyReader *bytes.Reader
+		if body == nil {
+			bodyReader = bytes.NewReader(nil)
+		} else {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			bodyReader = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bodyReader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-User", user)
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var env struct {
+			Data json.RawMessage `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		require.Equal(t, wantStatus, resp.StatusCode, string(env.Data))
+		return env.Data
+	}
+
+	// Department-wide blank-member grant cannot carry edit or publish rights.
+	invalid := d
+	invalid.Grants = []expertGrant{{"dept", "", []string{"discover", "edit"}}}
+	doHTTP("admin", http.MethodPost, "/experts", gin.H{"draft": invalid}, http.StatusBadRequest)
+
+	// Publish expert with a dynamic department-wide discover+invoke grant.
+	d.Grants = []expertGrant{{"dept", "", []string{"discover", "invoke"}}}
+	var created internalExpertView
+	require.NoError(t, json.Unmarshal(doHTTP("admin", http.MethodPost, "/experts", gin.H{"draft": d}, http.StatusOK), &created))
+	var sim struct {
+		Token string `json:"simulation_token"`
+	}
+	require.NoError(t, json.Unmarshal(doHTTP("admin", http.MethodPost, "/experts/"+created.ID+"/simulate", gin.H{"revision": created.Revision, "question": d.PositiveExamples[0]}, http.StatusOK), &sim))
+	require.NotEmpty(t, sim.Token)
+	var published internalExpertView
+	require.NoError(t, json.Unmarshal(doHTTP("admin", http.MethodPost, "/experts/"+created.ID+"/publish", gin.H{"revision": created.Revision, "simulation_token": sim.Token}, http.StatusOK), &published))
+	require.Equal(t, "published", published.Status)
+
+	// A new active member added after publish inherits department discover/invoke without republishing.
+	require.NoError(t, s.db.Exec("INSERT INTO users(id,is_active) VALUES ('newcomer',true)").Error)
+	require.NoError(t, s.db.Create(&types.TenantMember{UserID: "newcomer", TenantID: 1, Role: types.TenantRoleViewer, Status: types.TenantMemberStatusActive}).Error)
+	newcomerCaller := types.Caller{TenantID: 1, UserID: "newcomer", Role: types.TenantRoleViewer}
+	listed := string(doHTTP("newcomer", http.MethodGet, "/experts", nil, http.StatusOK))
+	require.Contains(t, listed, published.ID)
+	require.NotContains(t, listed, "kb-a")
+	_, err := s.ResolveInternalExpert(ctx, newcomerCaller, published.ID, published.Revision)
+	require.NoError(t, err)
+
+	// Suspending the user immediately revokes directory visibility and invocation.
+	require.NoError(t, s.db.Exec("UPDATE tenant_members SET status='suspended' WHERE user_id='newcomer'").Error)
+	doHTTP("newcomer", http.MethodGet, "/experts", nil, http.StatusForbidden)
+	_, err = s.ResolveInternalExpert(ctx, newcomerCaller, published.ID, published.Revision)
+	require.Error(t, err)
+	require.NoError(t, s.db.Exec("UPDATE tenant_members SET status='active' WHERE user_id='newcomer'").Error)
+
+	// Soft-deleting the organization or removing org membership revokes department-wide access immediately.
+	require.NoError(t, s.db.Exec("UPDATE organizations SET deleted_at=CURRENT_TIMESTAMP WHERE id='dept'").Error)
+	require.JSONEq(t, "[]", string(doHTTP("newcomer", http.MethodGet, "/experts", nil, http.StatusOK)))
+	_, err = s.ResolveInternalExpert(ctx, newcomerCaller, published.ID, published.Revision)
+	require.Error(t, err)
+	require.NoError(t, s.db.Exec("UPDATE organizations SET deleted_at=NULL WHERE id='dept'").Error)
+	_, err = s.ResolveInternalExpert(ctx, newcomerCaller, published.ID, published.Revision)
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec("DELETE FROM organization_tenant_members WHERE organization_id='dept'").Error)
+	require.JSONEq(t, "[]", string(doHTTP("newcomer", http.MethodGet, "/experts", nil, http.StatusOK)))
+
+	// Dependency check + pause via real HTTP fence all callers.
+	require.Contains(t, string(doHTTP("admin", http.MethodGet, "/experts/"+published.ID+"/dependencies", nil, http.StatusOK)), `"channels":1`)
+	doHTTP("admin", http.MethodPost, "/experts/"+published.ID+"/pause", gin.H{"revision": published.Revision}, http.StatusOK)
+	_, err = s.ResolveInternalExpert(ctx, adminCaller(1), published.ID, published.Revision+1)
+	require.Error(t, err)
 }

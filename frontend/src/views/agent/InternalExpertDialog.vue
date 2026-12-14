@@ -43,7 +43,7 @@
             <p>{{ tr('grantHint') }}</p>
             <div v-for="(grant, index) in form.grants" :key="index" class="grant">
               <t-select v-model="grant.organization_id" filterable :options="orgs" :placeholder="tr('department')" />
-              <t-select v-model="grant.user_id" filterable :options="members" :placeholder="tr('member')" />
+              <t-select v-model="grant.user_id" clearable filterable :options="members" :placeholder="tr('memberOptional')" />
               <t-checkbox-group v-model="grant.permissions" :options="permissions" />
               <t-button size="small" variant="text" @click="form.grants.splice(index, 1)">{{ t('common.delete') }}</t-button>
             </div>
@@ -154,7 +154,7 @@ onMounted(() => run(async () => {
   await load()
   if (!active || (!props.agentId && !props.kbId)) return
   const row = rows.value.find(item => item.agent_id === props.agentId)
-  if (!row || can(row, 'edit')) await prepare(row)
+  if ((row && can(row, 'edit')) || (!row && auth.hasRole('contributor'))) await prepare(row)
 }))
 
 function allows(agent: CustomAgent, id: string) {
@@ -213,7 +213,7 @@ const valid = computed(() => {
   return agentOptions.value.some(a => a.value === draft.agent_id) && !!draft.name.trim() && !!draft.responsibility.trim()
     && draft.knowledge_base_ids.length > 0 && draft.knowledge_base_ids.every(id => kbOptions.value.some(k => k.value === id))
     && pos.length <= 20 && neg.length <= 20 && examples.every(q => [...q].length <= 300) && new Set(examples).size === examples.length
-    && draft.grants.every(g => g.organization_id && g.user_id && g.permissions.length)
+    && draft.grants.every(g => g.organization_id && g.permissions.length && (g.user_id || g.permissions.every(p => p === 'discover' || p === 'invoke')))
     && (draft.im_grants || []).every(g => g.account_id && g.user_id && !g.user_id.endsWith('_bot'))
 })
 function save() {
