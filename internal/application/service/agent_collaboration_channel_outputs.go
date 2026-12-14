@@ -25,9 +25,9 @@ type ChannelTaskOutput struct {
 // ReadChannelTaskOutputs reconstructs the IM scope from this turn's trusted
 // capability. The worker leases have already ended by the time QA returns.
 func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, messageID string) ([]ChannelTaskOutput, error) {
-	cap := types.ChannelCollaborationFromContext(ctx)
-	scope, err := channelCollaborationScope(ctx, cap, sessionID, messageID)
-	if err != nil || db == nil || cap.Reauthorize(ctx) != nil {
+	chCap := types.ChannelCollaborationFromContext(ctx)
+	scope, err := channelCollaborationScope(ctx, chCap, sessionID, messageID)
+	if err != nil || db == nil || chCap.Reauthorize(ctx) != nil {
 		return nil, collaboration.ErrScope
 	}
 	g, err := collaboration.NewStore(db).Read(ctx, scope)

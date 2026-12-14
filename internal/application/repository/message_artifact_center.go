@@ -52,7 +52,7 @@ func protectStagedArtifacts(tx *gorm.DB, mapping string, rows []types.MessageArt
 // Project only the state of this position of the exact saved version. Never
 // return IM metadata, hashes, sender IDs or file URLs to the browser.
 func artifactReceiptSQL(db *gorm.DB) (join, state, deadline string) {
-	if db.Dialector.Name() == "postgres" {
+	if db.Name() == "postgres" {
 		return `LEFT JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(ics.metadata->>'octo_output_pointers_v1',''),'[]')::jsonb) AS p(entry)
             ON ics.platform='octo' AND p.entry->>'Message'=ma.message_id
             AND p.entry->'Hashes'->>ma.position=ma.content_hash AND ma.content_hash<>''`,
