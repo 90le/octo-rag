@@ -548,7 +548,7 @@ func (s *AutomationService) finishRun(
 func (s *AutomationService) settle(ctx context.Context, run *types.AutomationRun) {
 	ctx = context.WithoutCancel(ctx)
 	var a types.Automation
-	if err := s.db.WithContext(ctx).Where("id = ?", run.AutomationID).First(&a).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", run.AutomationID, run.TenantID).First(&a).Error; err != nil {
 		return
 	}
 	updates := map[string]any{"last_run_status": run.Status}
@@ -569,9 +569,11 @@ func (s *AutomationService) settle(ctx context.Context, run *types.AutomationRun
 	}
 	switch {
 	case run.Status == types.AutomationRunSucceeded && a.NotifyOnSuccess:
-		s.notify(ctx, &a, run, types.NotificationAutomationSucceeded, run.Answer)
+		// Notifications outlive document grants. Never cache the answer or
+		// raw processing errors in the owner's independent notification feed.
+		s.notify(ctx, &a, run, types.NotificationAutomationSucceeded, "")
 	case failure:
-		s.notify(ctx, &a, run, types.NotificationAutomationFailed, run.Error)
+		s.notify(ctx, &a, run, types.NotificationAutomationFailed, "")
 		if a.ConsecutiveFailures+1 >= s.cfg.FailuresBeforePause && a.Enabled {
 			_ = s.pause(ctx, &a, fmt.Sprintf("%d runs in a row failed", a.ConsecutiveFailures+1))
 		}
@@ -596,6 +598,12 @@ func (s *AutomationService) pause(ctx context.Context, a *types.Automation, reas
 func (s *AutomationService) notify(
 	ctx context.Context, a *types.Automation, run *types.AutomationRun, kind, body string,
 ) {
+	if a == nil || a.DeletedAt.Valid || (run != nil && (a.ID != run.AutomationID || a.TenantID != run.TenantID)) {
+		return
+	}
+	if _, err := s.ownerContext(ctx, a); err != nil {
+		return
+	}
 	n := &types.Notification{
 		TenantID: a.TenantID, UserID: a.OwnerUserID, Kind: kind, Title: a.Name, Body: body,
 		SourceType: "automation", SourceID: a.ID, Link: "/platform/automations/" + a.ID,

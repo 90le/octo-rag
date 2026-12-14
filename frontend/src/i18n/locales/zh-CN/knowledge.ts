@@ -506,6 +506,7 @@ export default {
       followUpDesc: '可在左侧配置数据源，或在「共享管理」中发布到空间'
     },
     wikiRecovery: {
+      title: 'Wiki 构建',
       partial: '部分完成',
       pages: '已完成 {done}/{total} 页',
       progress: '文档重试 {retries} 次 · 页面重试 {pageRetries} 次',

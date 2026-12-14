@@ -223,7 +223,6 @@ UPSTREAM_MARKDOWN = {
     "mcp-server/PROJECT_SUMMARY.md",
     "mcp-server/README.md",
     "migrations/mysql/README.md",
-    "misc/intro-video/README.md",
     "scripts/browserskill.md",
     "scripts/cloud-image/README.md",
     "skills/executive-pptx/SKILL.md",

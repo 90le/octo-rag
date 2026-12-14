@@ -37,6 +37,7 @@
     </t-tabs>
 
     <DocumentProgress
+      :key="taskScope"
       v-if="documentsVisited"
       v-show="activeView === 'documents'"
       :refresh-seq="documentsRefreshSeq"
@@ -625,6 +626,10 @@ import {
 const { t, te, locale } = useI18n()
 
 const authStore = useAuthStore()
+const taskScope = computed(() => JSON.stringify([
+  authStore.effectiveTenantId, authStore.user?.id, authStore.currentTenantRole, authStore.isSystemAdmin,
+]))
+let scopeVersion = 0
 const isZh = computed(() => locale.value.startsWith('zh'))
 const runtimeText = computed(() => isZh.value ? runtimeStatusMessages.zh : runtimeStatusMessages.en)
 const runtimeSupplement = ref<RuntimeSupplement | null>(null)
@@ -942,6 +947,7 @@ async function fetchRuntimeTasks(reset: boolean) {
   const requestID = ++tasksRequestID
   const cursor = reset ? '' : tasksCursor.value
   if (reset) {
+    tasksLoadingMore.value = false
     tasksCursor.value = ''
     tasksHasMore.value = false
     tasks.value = []
@@ -962,6 +968,11 @@ async function fetchRuntimeTasks(reset: boolean) {
     tasksHasMore.value = response.has_more && Boolean(response.next_cursor)
   } catch (err: any) {
     if (requestID !== tasksRequestID) return
+    if (err?.status === 401 || err?.status === 403) {
+      tasks.value = []
+      tasksHasMore.value = false
+      tasksCursor.value = ''
+    }
     if (!reset && err?.code === 'runtime_task_cursor_expired') {
       tasksLoadingMore.value = false
       await fetchRuntimeTasks(true)
@@ -1026,35 +1037,41 @@ function loadMoreRuntimeTasks() {
 
 async function runTaskAction(task: RuntimeTask, action: RuntimeTaskAction) {
   const queue = taskQueue.value?.name
-  if (!queue) return
+  if (!queue || taskActionID.value || purging.value) return
+  const version = scopeVersion
   taskActionID.value = task.id
   taskAction.value = action
   try {
     await mutateRuntimeTask(queue, task.id, action)
+    if (version !== scopeVersion || taskQueue.value?.name !== queue) return
     MessagePlugin.success(t(`system.globalSettings.runtime.tasks.actionSuccess.${action}`))
     await Promise.all([reloadRuntimeTasks(), load(false)])
-    taskQueue.value = queues.value.find((item) => item.name === queue) ?? taskQueue.value
   } catch (err: any) {
+    if (version !== scopeVersion || taskQueue.value?.name !== queue) return
     MessagePlugin.error(err?.message || t(`system.globalSettings.runtime.tasks.actionError.${action}`))
   } finally {
-    taskActionID.value = ''
-    taskAction.value = ''
+    if (version === scopeVersion) {
+      taskActionID.value = ''
+      taskAction.value = ''
+    }
   }
 }
 
 async function purgeArchivedTasks() {
   const queue = taskQueue.value?.name
-  if (!queue || purging.value) return
+  if (!queue || purging.value || taskActionID.value) return
+  const version = scopeVersion
   purging.value = true
   try {
     const { deleted } = await purgeArchivedRuntimeTasks(queue)
+    if (version !== scopeVersion || taskQueue.value?.name !== queue) return
     MessagePlugin.success(t('system.globalSettings.runtime.tasks.purgeArchivedSuccess', { count: deleted }))
     await Promise.all([reloadRuntimeTasks(), load(false)])
-    taskQueue.value = queues.value.find((item) => item.name === queue) ?? taskQueue.value
   } catch (err: any) {
+    if (version !== scopeVersion || taskQueue.value?.name !== queue) return
     MessagePlugin.error(err?.message || t('system.globalSettings.runtime.tasks.purgeArchivedError'))
   } finally {
-    purging.value = false
+    if (version === scopeVersion) purging.value = false
   }
 }
 
@@ -1080,8 +1097,12 @@ async function load(showSpinner: boolean) {
       .toLocaleTimeString(locale.value, { hour12: false })
     error.value = ''
     loadedOnce.value = true
-  } catch {
+  } catch (cause) {
     if (requestID !== runtimeRequestID) return
+    if ([401, 403].includes((cause as { status?: number })?.status ?? 0)) {
+      clearTaskScope()
+      loading.value = false
+    }
     runtimeSupplement.value = null
     error.value = t('system.globalSettings.runtime.errors.generic')
   } finally {
@@ -1091,9 +1112,11 @@ async function load(showSpinner: boolean) {
 
 async function recoverWikiBacklog() {
   if (recoveringWiki.value) return
+  const version = scopeVersion
   recoveringWiki.value = true
   try {
     const res = await recoverRuntimeWikiStalled()
+    if (version !== scopeVersion) return
     MessagePlugin.success(
       isZh.value
         ? `已释放 ${res.released_ops} 条卡住认领，并唤醒 ${res.triggered_kbs} 个知识库队列`
@@ -1101,9 +1124,10 @@ async function recoverWikiBacklog() {
     )
     await load(false)
   } catch (err: any) {
+    if (version !== scopeVersion) return
     MessagePlugin.error(err?.message || (isZh.value ? '恢复 Wiki 队列失败' : 'Failed to recover Wiki queue'))
   } finally {
-    recoveringWiki.value = false
+    if (version === scopeVersion) recoveringWiki.value = false
   }
 }
 
@@ -1157,6 +1181,10 @@ watch(autoRefresh, (on) => {
 
 watch(taskDrawerVisible, async (open) => {
   if (!open) {
+    ++tasksRequestID
+    taskQueue.value = null
+    tasks.value = []
+    tasksLoading.value = tasksLoadingMore.value = false
     detachTasksScrollObserver()
     return
   }
@@ -1170,11 +1198,31 @@ watch(tasksHasMore, async () => {
   attachTasksScrollObserver()
 })
 
-watch(() => authStore.effectiveTenantId, () => {
+function clearTaskScope() {
+  ++scopeVersion
+  ++tasksRequestID
   ++runtimeRequestID
+  ++configRequestID
+  taskDrawerVisible.value = false
+  taskQueue.value = null
+  tasks.value = []
+  taskActionID.value = taskAction.value = ''
+  tasksError.value = error.value = updatedAt.value = ''
+  recoveringWiki.value = purging.value = loadedOnce.value = documentsLoading.value = false
+  wikiBacklog.value = null
+  runtimeSupplement.value = null
+  sandboxConfigs.value = []
+  selectedSandbox.value = ''
+  queues.value = []
+  pools.value = []
+  models.value = []
+}
+
+watch(taskScope, () => {
+  clearTaskScope()
   void loadSandboxConfigs()
   void load(true)
-})
+}, { flush: 'sync' })
 
 onMounted(() => {
   void loadSandboxConfigs()
@@ -1183,6 +1231,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++scopeVersion
+  ++tasksRequestID
+  ++configRequestID
+  ++runtimeRequestID
   stopPolling()
   detachTasksScrollObserver()
 })

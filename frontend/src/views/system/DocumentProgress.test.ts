@@ -32,6 +32,7 @@ test('stale list responses cannot overwrite newer document progress', async t =>
   const { vm } = f.component(new URL('./DocumentProgress.vue', import.meta.url), dependencies({
     listDocumentProgress: () => (++calls === 1 ? first.promise : second.promise),
   }))
+  vm.search = 'another resource'
   const refresh = vm.reload()
   second.resolve(page('current'))
   await refresh
@@ -39,6 +40,23 @@ test('stale list responses cannot overwrite newer document progress', async t =>
   await flush()
   assert.equal(vm.documents[0].id, 'current')
   assert.equal(vm.loading, false)
+})
+
+test('matching background and foreground subscriptions share a request and release the spinner', async t => {
+  const f = fixture(t)
+  const first = deferred<ReturnType<typeof page>>()
+  let calls = 0
+  const { vm } = f.component(new URL('./DocumentProgress.vue', import.meta.url), dependencies({
+    listDocumentProgress: () => { calls++; return first.promise },
+  }))
+  const silent = vm.reload(false)
+  assert.equal(calls, 1)
+  first.resolve(page('current'))
+  await silent
+  assert.equal(vm.documents[0].id, 'current')
+  assert.equal(vm.loading, false)
+  await vm.reload()
+  assert.equal(calls, 2)
 })
 
 test('detail requests keep the latest document and ignore results after unmount', async t => {
@@ -56,6 +74,28 @@ test('detail requests keep the latest document and ignore results after unmount'
   first.resolve({ data: { document: { id: 'first' }, failures: [] } })
   await old
   assert.equal(vm.detail.document.id, 'second')
+})
+
+test('a denied background read clears visible documents and invalidates pending detail', async t => {
+  const f = fixture(t)
+  const detail = deferred<any>()
+  let allowed = true
+  const { vm } = f.component(new URL('./DocumentProgress.vue', import.meta.url), dependencies({
+    listDocumentProgress: async () => {
+      if (!allowed) throw { status: 403 }
+      return page('private')
+    },
+    getDocumentProgress: () => detail.promise,
+  }))
+  await flush()
+  const pending = vm.openDetail('private')
+  allowed = false
+  await vm.reload(false)
+  detail.resolve({ data: { document: { id: 'private' } } })
+  await pending
+  assert.equal(vm.documents.length, 0)
+  assert.equal(vm.detailVisible, false)
+  assert.equal(vm.detail, undefined)
 })
 
 test('Wiki starts validate counts, retain search scope and suppress duplicate clicks', async t => {

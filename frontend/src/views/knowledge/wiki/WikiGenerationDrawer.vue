@@ -1,5 +1,5 @@
 <template>
-  <t-drawer v-model:visible="visible" :header="t(key + 'title')" size="min(640px, 100vw)" :footer="false">
+  <section class="generation-panel">
     <div class="generation-tools">
       <t-button theme="primary" :disabled="!retryable.length" :loading="saving"
         @click="retry(retryable)">
@@ -60,16 +60,16 @@
         {{ t(key + 'next') }}
       </t-button>
     </div>
-  </t-drawer>
+  </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { taskReader, taskTag } from '../../../utils/taskPresentation'
 import { listWikiGenerationTasks, retryWikiGenerationTasks, type WikiGenerationTask } from '@/api/wiki'
 
-const props = defineProps<{ kbId: string }>()
-const visible = defineModel<boolean>('visible', { required: true })
+const props = defineProps<{ kbId: string; visible: boolean }>()
 const emit = defineEmits<{ queued: []; published: [] }>()
 const { t, locale } = useI18n()
 const key = 'knowledgeEditor.wikiBrowser.generation.'
@@ -102,15 +102,11 @@ const statusCounts = computed(() => ({
   stalled: tasks.value.filter(task => task.status === 'stalled').length,
   failed: tasks.value.filter(task => task.status === 'failed').length,
 }))
-function tagTheme(status: WikiGenerationTask['status']) {
-  if (status === 'failed') return 'danger'
-  if (status === 'stalled') return 'warning'
-  if (status === 'running') return 'primary'
-  if (status === 'published') return 'success'
-  return 'default'
-}
+const tagTheme = taskTag
+const reader = taskReader<Awaited<ReturnType<typeof listWikiGenerationTasks>>>()
 
 let revision = 0
+let scopeVersion = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 
 function formatTime(value: string) {
@@ -119,17 +115,19 @@ function formatTime(value: string) {
 
 function schedulePoll() {
   clearTimeout(timer)
-  if (visible.value && tasks.value.some(task => task.status === 'queued' || task.status === 'running' || task.status === 'stalled')) {
+  if (props.visible && tasks.value.some(task => task.status === 'queued' || task.status === 'running' || task.status === 'stalled')) {
     timer = setTimeout(() => void load(), 5000)
   }
 }
 
 async function load(target = cursor.value): Promise<boolean> {
+  clearTimeout(timer)
   const request = ++revision
   loading.value = true
   try {
-    const { data } = await listWikiGenerationTasks(props.kbId, target)
+    const { data } = await reader.read(target, () => listWikiGenerationTasks(props.kbId, target))
     if (request !== revision) return false
+    error.value = ''
     const active = new Set(tasks.value.filter(task => task.status === 'queued' || task.status === 'running')
       .map(task => task.knowledge_id))
     tasks.value = data.tasks
@@ -137,8 +135,10 @@ async function load(target = cursor.value): Promise<boolean> {
     cursor.value = target
     if (tasks.value.some(task => task.status === 'published' && active.has(task.knowledge_id))) emit('published')
     return true
-  } catch {
-    if (request === revision) error.value = t(key + 'loadError')
+  } catch (cause) {
+    if (request !== revision) return false
+    if ([401, 403, 404].includes((cause as { status?: number })?.status ?? 0)) resetScope()
+    error.value = t(key + 'loadError')
     return false
   } finally {
     if (request === revision) {
@@ -149,27 +149,28 @@ async function load(target = cursor.value): Promise<boolean> {
 }
 
 async function retry(ids: string[]) {
-  if (saving.value || !ids.length) return
+  if (!props.visible || loading.value || saving.value || !ids.length) return
+  const version = scopeVersion
   saving.value = true
   clearTimeout(timer)
   revision++
+  reader.invalidate()
   error.value = ''
   notice.value = ''
   try {
     const { data } = await retryWikiGenerationTasks(props.kbId, ids)
-    if (!visible.value) return
+    if (!props.visible || version !== scopeVersion) return
     notice.value = t(key + 'queuedNotice', { count: data.queued.length, skipped: data.skipped })
     if (data.dispatch_pending) notice.value += ' ' + t(key + 'dispatchPending')
     if (data.queued.length) emit('queued')
     await load()
   } catch (cause) {
-    if (!visible.value) return
+    if (!props.visible || version !== scopeVersion) return
     const status = (cause as { status?: number })?.status
     error.value = t(key + (status === 503 ? 'modelError' : 'retryError'))
     schedulePoll()
   } finally {
-    loading.value = false
-    saving.value = false
+    if (version === scopeVersion) saving.value = false
   }
 }
 
@@ -183,21 +184,21 @@ async function next() {
   if (nextCursor.value && await load(nextCursor.value)) history.value.push(current)
 }
 
-watch(visible, (open) => {
-  if (open) {
-    error.value = ''
-    notice.value = ''
-    void load()
-  } else {
-    revision++
-    clearTimeout(timer)
-    loading.value = false
-  }
-})
-onUnmounted(() => { revision++; clearTimeout(timer) })
+function resetScope() {
+  scopeVersion++; revision++; reader.invalidate(); clearTimeout(timer)
+  loading.value = saving.value = false
+  error.value = notice.value = cursor.value = nextCursor.value = ''
+  tasks.value = []; history.value = []
+}
+watch([() => props.visible, () => props.kbId], ([open]) => {
+  resetScope()
+  if (open) void load()
+}, { immediate: true })
+onUnmounted(resetScope)
 </script>
 
 <style scoped>
+.generation-panel { padding-top: 16px; }
 .generation-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .generation-summary { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .generation-description { color: var(--td-text-color-secondary); font-size: 13px; }

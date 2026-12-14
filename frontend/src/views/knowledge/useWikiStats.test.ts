@@ -13,6 +13,7 @@ const idle = { ...active, is_active: false, pending_tasks: 0 }
 function setup(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const id = ref('a')
+  const viewer = ref('first')
   const calls: Array<{
     id: string
     signal: AbortSignal
@@ -24,9 +25,29 @@ function setup(t: TestContext) {
   const controller = scope.run(() => useWikiStats(
     () => id.value,
     (id, signal) => new Promise<WikiStats>((resolve, reject) => calls.push({ id, signal, resolve, reject })),
+    () => viewer.value,
   ))!
-  return { id, calls, scope, ...controller }
+  return { id, viewer, calls, scope, ...controller }
 }
+
+test('same KB with another viewer drops late events and stops polling on access loss', async t => {
+  const { calls, viewer, stats, scheduleWikiStatusProbes } = setup(t)
+  viewer.value = 'second'
+  viewer.value = 'first'
+  assert.equal(calls.length, 3)
+  calls[2].resolve(active)
+  calls[1].resolve(idle)
+  calls[0].resolve(idle)
+  await nextTick()
+  assert.equal(stats.value, active)
+  t.mock.timers.tick(5000)
+  scheduleWikiStatusProbes()
+  calls[3].reject(Object.assign(new Error('denied'), { status: 403 }))
+  await nextTick()
+  assert.equal(stats.value, null)
+  t.mock.timers.tick(20000)
+  assert.equal(calls.length, 4)
+})
 
 test('one poll source, no overlapping requests, idle stops the timer', async t => {
   const { calls, stats } = setup(t)
