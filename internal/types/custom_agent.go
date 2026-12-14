@@ -243,6 +243,10 @@ type CustomAgentConfig struct {
 	// without re-pointing every agent (see the spec's §4.8).
 	SandboxConfigID string `yaml:"sandbox_config_id" json:"sandbox_config_id,omitempty" extensions:"x-agent,x-agent-detail"`
 
+	// ManagedSandbox narrows automatic selection to an explicit ordered list.
+	// It has no effect without an active named SandboxConfigID.
+	ManagedSandbox *ManagedSandboxSelection `json:"managed_sandbox,omitempty" yaml:"managed_sandbox,omitempty"`
+
 	// ===== Knowledge Base Settings =====
 	// Knowledge base selection mode: "all" = all KBs, "selected" = specific KBs, "none" = no KB
 	KBSelectionMode string `yaml:"kb_selection_mode" json:"kb_selection_mode" extensions:"x-agent"`

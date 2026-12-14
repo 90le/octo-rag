@@ -45,7 +45,11 @@ func (s *sessionService) KnowledgeQA(
 		}
 		configID := ""
 		if req.CustomAgent != nil {
-			configID = req.CustomAgent.Config.SandboxConfigID
+			var selectionErr error
+			ctx, configID, selectionErr = s.prepareManagedTurn(ctx, req)
+			if selectionErr != nil {
+				return selectionErr
+			}
 		}
 		turnCtx, releaseTurn, holdErr := s.holdSandboxTurn(ctx, req.Session.ID, configID)
 		if holdErr != nil {

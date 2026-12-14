@@ -308,11 +308,13 @@ func TestCustomAgentSandboxConfigReferences(t *testing.T) {
 		uuid.New().String(), "other-tenant-agent", 2, `{"sandbox_config_id":"sandbox-cfg-1"}`,
 	).Error)
 
+	require.NoError(t, db.Exec(`INSERT INTO custom_agents (id,name,tenant_id,config) VALUES (?,?,?,?)`,
+		uuid.New().String(), "managed-agent", 1, `{"sandbox_config_id":"base","managed_sandbox":{"candidate_ids":["sandbox-cfg-1"]}}`).Error)
 	count, err := repo.CountBySandboxConfigID(ctx, 1, configID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), count)
+	assert.Equal(t, int64(2), count)
 
 	names, err := repo.ListNamesBySandboxConfigID(ctx, 1, configID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"analysis-agent"}, names)
+	assert.Equal(t, []string{"analysis-agent", "managed-agent"}, names)
 }

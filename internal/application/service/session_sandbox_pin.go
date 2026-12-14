@@ -329,6 +329,15 @@ func resolveSandboxForExecution(
 		// It must not select a desktop, shared machine or remote backend.
 		return sandbox.NewDisabledManager(), SandboxPin{}, nil
 	}
+	if turn := managedTurnFor(ctx, sessionID); turn != nil {
+		if !hasNamedSandboxConfig(turn.id) {
+			return sandbox.NewDisabledManager(), SandboxPin{}, nil
+		}
+		if agentConfigID != turn.id || tenantID != turn.tenant {
+			return nil, SandboxPin{}, errManagedSandboxUnavailable
+		}
+		resolver = managedTurnResolver{turn: turn, next: resolver}
+	}
 	o := applyResolveOptions(opts)
 
 	if o.liteOnly {

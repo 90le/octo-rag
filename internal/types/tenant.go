@@ -644,6 +644,10 @@ func (c *StorageEngineConfig) Scan(value interface{}) error {
 // It is self-contained: provider fields are not inherited from process
 // environment. Leaving a required provider field empty is rejected on save.
 type TenantSandboxConfig struct {
+	// ManagedProfile is the workspace administrator's opt-in for matching.
+	// Empty keeps the backend available only for explicit selection.
+	ManagedProfile string `json:"managed_profile,omitempty"`
+
 	// SandboxType is cube, e2b, or docker; disabled is the hidden policy row.
 	SandboxType string `json:"sandbox_type,omitempty"`
 

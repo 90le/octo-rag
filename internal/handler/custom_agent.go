@@ -1136,6 +1136,9 @@ func (h *CustomAgentHandler) validateAgentSandboxConfig(
 	ctx context.Context, cfg types.CustomAgentConfig,
 ) error {
 	configID := strings.TrimSpace(cfg.SandboxConfigID)
+	if cfg.ManagedSandbox != nil && (h.desktop || h.sandboxConfigs == nil || configID == "" || configID != cfg.SandboxConfigID) {
+		return errors.NewBadRequestError("managed sandbox requires an explicit workspace backend")
+	}
 	if h.desktop {
 		if configID != "" {
 			return errors.NewBadRequestError("Lite 不支持为智能体绑定沙箱配置")
@@ -1157,6 +1160,11 @@ func (h *CustomAgentHandler) validateAgentSandboxConfig(
 	}
 	if stored == nil {
 		return errors.NewBadRequestError("所选沙箱后端配置不存在，请重新选择")
+	}
+	if cfg.ManagedSandbox != nil {
+		if _, err := service.MatchManagedSandbox(ctx, tenantID, cfg, "", h.sandboxConfigs.Get); err != nil {
+			return errors.NewBadRequestError("managed sandbox selection is invalid or unavailable")
+		}
 	}
 	return nil
 }
