@@ -1,0 +1,68 @@
+name: Sandbox isolation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/sandbox-isolation.yml"
+      - "docker/Dockerfile.sandbox"
+      - "docker/sandbox-pty-prompt.sh"
+      - "internal/sandbox/docker_im_isolation_integration_test.go"
+      - "internal/sandbox/docker_integration_test.go"
+      - "internal/sandbox/im_*.go"
+      - "internal/sandbox/docker_remote_client.go"
+      - "internal/sandbox/session_manager.go"
+      - "internal/application/service/sandbox_origin*.go"
+      - "internal/application/service/session_sandbox_pin.go"
+      - "internal/application/service/im_sandbox_runtime.go"
+      - "internal/handler/session/sandbox_origin_test.go"
+      - "internal/handler/session/sandbox_terminal_ws.go"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-isolation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      DOCKER_INTEGRATION_IMAGE: octo-rag-sandbox:ci
+      DOCKER_INTEGRATION_HOST: unix:///var/run/docker.sock
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check session origin, terminal authorization and stored history
+        run: |
+          go test -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
+            -run '^Test(SandboxOrigin|IMHistoryWebAgent|CheckSandboxTerminalAuthRechecksSessionOrigin|IMBinding)' \
+            ./internal/application/service ./internal/handler/session ./internal/sandbox
+      - name: Build the isolated runtime without publishing
+        run: |
+          docker build --target runtime -f docker/Dockerfile.sandbox -t "$DOCKER_INTEGRATION_IMAGE" .
+          image_id=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+      - name: Verify both access orders, file digests, terminal and resume
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/sandbox-results.jsonl"
+          go test -json -p 2 -count=1 -tags docker_integration -timeout 15m \
+            -run '^TestDocker(IMIsolation|BackendTerminal|BackendResumesStoppedContainer)Integration$' \
+            ./internal/sandbox | tee "$results"
+          # Empty selections or skipped tests must not satisfy this check.
+          for case_name in TestDockerIMIsolationIntegration/{web-first,im-first} \
+            TestDockerBackendTerminalIntegration TestDockerBackendResumesStoppedContainerIntegration; do
+            jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
