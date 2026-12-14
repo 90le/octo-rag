@@ -10,7 +10,7 @@
 
 本指南针对独立运行的 Octo RAG。无需安装或配置其他 Agent 运行时。
 
-使用 Runcrate 时，在模型设置里按用途分别配置对话、向量和视觉模型。填写带厂商前缀的完整模型名，详见[模型配置](../../website-docs/03-features/06-models.md#runcrate)。
+使用 Runcrate 时，在模型设置里按用途分别配置对话、向量和视觉模型。填写带厂商前缀的完整模型名，详见[模型配置](../guides/03-features/06-models.md#runcrate)。
 
 ## 最短配置顺序
 

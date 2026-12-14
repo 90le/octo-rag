@@ -103,7 +103,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
   - **Test, type-check, and build**、**Docker multi-stage image**：前端 npm ci / test / type-check / build 与前端多阶段 Docker 镜像（两个独立作业）
   - **detect lint modules**、**golangci-lint (.)**、**golangci-lint (cli)**、**golangci-lint (client)** 按改动范围检查主模块、`cli/` 和 `client/` 模块。`.golangci.yml` 未设 `linters.default: none`，因此会同时运行 golangci-lint v2 默认标准 linter（`errcheck`、`ineffassign`、`staticcheck`、`unused`）以及 `lll`（CI 上限 400 列）、`govet`、`revive`，formatter 为 `gofmt` + `gofumpt`
   - **Octo draft visibility guard**、**Octo IM adapter**、**Octo scope isolation**：Octo 专用守卫作业（draft visibility、IM adapter、scope isolation，按对应路径触发）
-  - **Docs check**：每个 PR 都运行 `scripts/test_check_docs.py`、`scripts/test_ai_tools.py`、`scripts/check_docs.py`（检查更新日志结构、断链、现行文档禁止引用历史文档、版本号一致性、敏感信息与拓扑标识、文档数值/环境变量/界面名称/CI 检查名及文件布局）、`scripts/test_octo_build_recipe.py`、shell 语法检查与文档站链接检查
+  - **Docs check**：每个 PR 都运行 `scripts/test_check_docs.py`、`scripts/test_ai_tools.py`、`scripts/check_docs.py`（检查更新日志结构、断链、现行文档禁止引用历史文档、版本号一致性、敏感信息与拓扑标识、文档数值/环境变量/界面名称/CI 检查名及文件布局）、`scripts/test_octo_build_recipe.py`、shell 语法检查与产品参考链接检查
   - **Octo identity guard**：每个 PR 都运行 `python3 scripts/check_octo_identity.py`，检查产品名、标志、界面文案和 fork 专属的配置没有被改回上游的样子
   - **Octo compose config**、**Octo compose smoke**：改动 `deploy/octo/compose*`、`deploy/octo/*.py`、`deploy/octo/*.sh` 或 `migrations/versioned/**` 时运行（前者执行 `deploy/octo` 离线单元测试与 `test-release-clean.sh` 并校验模板解析；`Octo compose smoke` 仅在 PR 与手动触发时运行，拉起公共镜像服务并在空库从零应用迁移）
   - **Client SDK tests**：改动 `client/` 的 PR 上运行。`client/` 是独立的 Go 模块，仅主应用测试（`app.yml`）排除它，`go-lint.yml` 会对其运行 lint
@@ -125,8 +125,8 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 ### 依赖安全更新
 
 - Dependabot 开的安全更新 PR 和普通 PR 一样处理：看清改了什么，等检查，用 merge commit 合并。安全更新按依赖清单分组，一个清单的修复合成一个 PR（见 `.github/dependabot.yml` 的 `groups`）；同一个锁文件还是有几个 PR 时一个一个合，其余的等它重新对齐主线（评论 `@dependabot rebase`）。
-- CI 不覆盖的目录（`website-docs/`、`scripts/wemm-transformers/`）里，检查通过只说明没碰坏别的东西，不说明那个目录自己还能用。合并前自己判断要不要在本机验证。
-- `website-docs/` 里 vite、esbuild 和 minimatch 的告警只影响开发服务器的本机运行和代码检查工具，不影响构建出来的静态站点。它们被 vitepress 等依赖的版本范围锁住，在这些依赖发布允许修复版本的发行版之前修不了。不要把文档站的开发服务器（`npm run dev`）暴露给不可信网络。
+- CI 不覆盖的目录（`scripts/wemm-transformers/`）里，检查通过只说明没碰坏别的东西，不说明那个目录自己还能用。合并前自己判断要不要在本机验证。
+- 修改[产品与 API 参考](../guides/README.md)时同步登记页面，运行 `python scripts/check_docs.py`、`go test ./internal/productdocs`，保留旧链接的工具读取兼容。
 - `scripts/wemm-transformers/requirements.txt` 的版本与模型卡和验证过的服务环境对应。升级它要在目标环境用真实模型跑一遍 `smoke_test.py`，然后自己开 PR；它的 Dependabot PR 不要直接合。
 - 大版本升级（例如把前端的 mermaid 从 11 升到 12）不由 Dependabot 的 PR 决定：先确认它带来的行为变化有人验证（图表渲染），再合。
 - 文档解析器运行在 Python 3.13 上，基础镜像在 `docker/Dockerfile.docreader`，`docreader/pyproject.toml` 的 `requires-python` 和 `docreader/uv.lock` 与它保持一致。Pillow 这类库的修复版本只支持较新的 Python：`uv lock` 升不上去时先看这一项，而不是停在旧版本。
@@ -145,7 +145,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ## 7. 版本号
 
-- Octo 使用独立的 SemVer 版本线，不再跟随上游 WeKnora。根 `VERSION` 是唯一事实来源；`website-docs/VERSION`、前端/文档站 `package.json`、Helm 的 `appVersion` 和 chart `version` 必须同步更新。`scripts/check_docs.py` 会核对这几处是否一致。
+- Octo 使用独立的 SemVer 版本线，不再跟随上游 WeKnora。根 `VERSION` 是唯一事实来源；前端 `package.json`、Helm 的 `appVersion` 和 chart `version` 必须同步更新。`scripts/check_docs.py` 会核对这几处是否一致。
 - 只在准备发布时改版本号；日常合并和上线记录不靠改 `VERSION` 表示。
 - [更新日志](../../CHANGELOG.md)只记录 Octo 的变化。日常改动写入「未发布」，在「新增」「改进」「修复」下按功能合并同类项，说明对使用者的影响并保留相关 PR 或上游提交。发布时归入带日期的版本，升级前提放在该版开头。逐批移植过程留在 PR 和[移植记录](upstream.md)。
 - 用户视角的一条变更写作 `- **功能名**　变化和必要操作。`。可附代表性 PR。纯整理、测试或已经等效的移植在 PR 交代即可。不要复制上游提交清单，不给每个 PR 新建分类。

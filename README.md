@@ -12,7 +12,7 @@
 | 本地开发、了解扩展边界、同步上游 | [上手指南](docs/workflow/onboarding.md) · [架构](docs/product/architecture.md) · [上游移植](docs/workflow/upstream.md) |
 | 构建、升级或排障 | [构建与部署](docs/ops/deploy.md) · [上线流程](docs/ops/release-procedure.md) · [运维手册](docs/ops/runbook.md) |
 
-[文档索引](docs/README.md) · [开发流程](docs/workflow/development.md) · [产品参考站](website-docs/README.md)
+[文档索引](docs/README.md) · [开发流程](docs/workflow/development.md) · [产品与 API 参考](docs/guides/README.md)
 
 ## 版本与验收
 

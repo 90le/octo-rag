@@ -1,6 +1,6 @@
 # 业问 Octo 本地 MCP 演示
 
-本例运行一个独立的工具服务，供业问 Octo **作为 MCP 客户端**接入。要让外部客户端调用 Octo 知识库，请参阅[内置 MCP Server 与外部工具的区别](../../website-docs/03-features/08-mcp.md)。
+本例运行一个独立的工具服务，供业问 Octo **作为 MCP 客户端**接入。要让外部客户端调用 Octo 知识库，请参阅[内置 MCP Server 与外部工具的区别](../../docs/guides/03-features/08-mcp.md)。
 
 提供 6 个演示工具：
 
@@ -9,7 +9,7 @@
 | `echo` | 连通性自检 |
 | `add` | 两数相加 |
 | `server_time` | 返回服务器 UTC 时间 |
-| `lookup_policy` | 查询演示政策（保修、报销、POC 等，与 `website-docs/sample-data/` 一致） |
+| `lookup_policy` | 查询演示政策（保修、报销、POC 等，与 `examples/mcp-demo/sample-data/` 一致） |
 | `list_team_contacts` | 列出演示项目团队成员 |
 | `send_demo_alert` | 模拟外发通知（适合测工具人工审批） |
 
@@ -72,4 +72,4 @@ $env:MCP_SERVER_AUTH_TOKEN = Read-Host 'Demo token' -MaskInput
 - 「研发部 POC 负责人是谁」→ `lookup_policy` 或 `list_team_contacts`
 - 「现在 MCP Demo 服务器几点」→ `server_time`
 
-若同时导入了 `website-docs/sample-data/` 里的文档，可以对比 **知识库检索答案** 与 **MCP 工具返回** 是否一致。
+若同时导入了 `examples/mcp-demo/sample-data/` 里的文档，可以对比 **知识库检索答案** 与 **MCP 工具返回** 是否一致。

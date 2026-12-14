@@ -1,6 +1,6 @@
 # 业问 Octo 文档解析服务（DocReader）
 
-DocReader 是独立的 Python gRPC 服务，负责解析文档、提取图片和渲染扫描页。Go 应用负责选择解析引擎、调用 OCR / VLM 和保存文件。详见[文档解析](../website-docs/03-features/03-document-parsing.md)。
+DocReader 是独立的 Python gRPC 服务，负责解析文档、提取图片和渲染扫描页。Go 应用负责选择解析引擎、调用 OCR / VLM 和保存文件。详见[文档解析](../docs/guides/03-features/03-document-parsing.md)。
 
 ## 本地解析一份文件
 
@@ -82,7 +82,7 @@ DocReader 另提供 `PreprocessImage` RPC，用 RapidOCR 为拍摄的文档照�
 
 ### 存储与外部引擎
 
-- 在 Octo 应用中配置[存储后端](../website-docs/03-features/19-storage-backends.md)，包括 MinIO、腾讯云 COS、阿里云 OSS 等。解析器无需这些存储服务的密钥。
+- 在 Octo 应用中配置[存储后端](../docs/guides/03-features/19-storage-backends.md)，包括 MinIO、腾讯云 COS、阿里云 OSS 等。解析器无需这些存储服务的密钥。
 - 在应用侧配置 MinerU 等远程解析引擎。自建 MinerU 由 Go 应用直连，给解析器设置 `MINERU_ENDPOINT` 不会改变调用地址。
 - 解析器需要 HTTP 代理时使用 `DOCREADER_EXTERNAL_HTTP_PROXY` 和 `DOCREADER_EXTERNAL_HTTPS_PROXY`。仍兼容 `EXTERNAL_HTTP_PROXY` 和 `EXTERNAL_HTTPS_PROXY`。
 

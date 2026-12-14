@@ -13,7 +13,7 @@
 | 运行形态 | Compose 项目运行六个服务：`app`、`frontend`、`docreader`、`redis`、`milvus`、`neo4j`；`postgres`、Embedding 适配器与独立 Nginx 入口为项目外独立容器 |
 | 镜像命名 | app：`local/octo-weknora-app:<分支>-<提交>-anydoc`；ui：`local/octo-weknora-ui:<分支>-<提交>`；docreader：`local/octo-weknora-docreader:<分支>-<提交>` |
 | Embedding 适配器 | `deploy/octo/`，容器内监听 `:8090`，上游地址由 `OCTO_EMBEDDING_UPSTREAM` 指定（[deploy/octo/README.md](../../deploy/octo/README.md)） |
-| 文档站 | `website-docs` 独立打包发布，产物路径与切换方式见私有资料 |
+| 产品帮助 | 随服务端构建和发布，见[维护说明](maintenance.md#产品帮助) |
 | 开机自启 | 由宿主机计划任务与系统服务拉起，服务名见私有资料 |
 
 ### 日志模板

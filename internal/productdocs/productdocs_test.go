@@ -4,12 +4,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	websitedocs "github.com/Tencent/WeKnora/website-docs"
+	"github.com/Tencent/WeKnora/docs/guides"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -81,7 +80,7 @@ func TestParseDocSplitsSectionsWithSiteAnchors(t *testing.T) {
 	assert.Equal(t, []string{"开启并浏览 Wiki", "4.2 队列（Asynq）：Worker 池"}, deep.Parents)
 	assert.Equal(t, "Wiki 能力（Wiki） › 开启并浏览 Wiki › 4.2 队列（Asynq）：Worker 池 › 抽取粒度", deep.Trail())
 	assert.Contains(t, deep.Content, "##### 更深的标题", "headings below level 4 stay in their section")
-	assert.Equal(t, PublicBaseURL+"03-features/14-wiki#抽取粒度", deep.URL())
+	assert.Equal(t, PublicBaseURL+"03-features/14-wiki.md#抽取粒度", deep.URL())
 }
 
 func TestParseDocCleansSiteMarkup(t *testing.T) {
@@ -89,11 +88,11 @@ func TestParseDocCleansSiteMarkup(t *testing.T) {
 	lead := doc.Sections[0].Content
 	assert.Contains(t, lead, "（截图：Wiki 浏览器）")
 	assert.NotContains(t, lead, "不应出现")
-	assert.Contains(t, lead, "[观测]("+PublicBaseURL+"03-features/16-observability)")
-	assert.Contains(t, lead, "[本节]("+PublicBaseURL+"03-features/14-wiki#抽取粒度)")
+	assert.Contains(t, lead, "[观测]("+PublicBaseURL+"03-features/16-observability.md)")
+	assert.Contains(t, lead, "[本节]("+PublicBaseURL+"03-features/14-wiki.md#抽取粒度)")
 
 	enable := doc.Sections[1].Content
-	assert.Contains(t, enable, "[配置]("+PublicBaseURL+"01-getting-started/04-configuration#模型与推理)")
+	assert.Contains(t, enable, "[配置]("+PublicBaseURL+"01-getting-started/04-configuration.md#模型与推理)")
 	assert.NotContains(t, enable, "graph TD", "Mermaid diagrams are dropped")
 	assert.Contains(t, enable, "（此处为流程图，略）")
 	assert.Contains(t, enable, "# 不是标题", "a # line inside a code fence is not a heading")
@@ -250,27 +249,46 @@ func TestEmbeddedDocsParseAndLinksResolve(t *testing.T) {
 	}
 }
 
-// Categories must match the site's sidebar groups, and every embedded
-// directory must be one of them, so a new section is neither left out of the
-// index nor labelled differently from the site.
-func TestCategoriesMatchTheSiteAndTheEmbed(t *testing.T) {
-	config, err := os.ReadFile(filepath.Join("..", "..", "website-docs", ".vitepress", "config.mts"))
+func TestEmbeddedGuideIndex(t *testing.T) {
+	index, err := os.ReadFile(filepath.Join("..", "..", "docs", "guides", "README.md"))
 	require.NoError(t, err)
-	var site []Category
-	groupRE := regexp.MustCompile(`\{ dir: '([^']+)', label: '([^']+)'`)
-	for _, m := range groupRE.FindAllStringSubmatch(string(config), -1) {
-		site = append(site, Category{Dir: m[1], Label: m[2]})
+	entries, err := fs.ReadDir(guides.Pages, ".")
+	require.NoError(t, err)
+	require.Len(t, entries, len(Categories))
+	for i, c := range Categories {
+		assert.Equal(t, c.Dir, entries[i].Name())
+		assert.Contains(t, string(index), "## "+c.Label)
+		files, err := fs.ReadDir(guides.Pages, c.Dir)
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+		for _, file := range files {
+			assert.Contains(t, string(index), "("+c.Dir+"/"+file.Name()+")")
+		}
 	}
-	assert.Equal(t, site, Categories)
+}
 
-	known := map[string]bool{}
-	for _, c := range Categories {
-		known[c.Dir] = true
-	}
-	entries, err := fs.ReadDir(websitedocs.Pages, ".")
+func TestPublicGuideScope(t *testing.T) {
+	lib, err := Load(fstest.MapFS{
+		"03-features/live.md":  {Data: []byte("# Live\n")},
+		"03-features/draft.md": {Data: []byte("---\r\ndraft: true\r\n---\r\n# Draft\n")},
+		"07-releases/old.md":   {Data: []byte("# Historical\n")},
+	})
 	require.NoError(t, err)
-	for _, e := range entries {
-		assert.True(t, known[e.Name()], "embedded directory %s has no category", e.Name())
+	_, _, ok := lib.Doc("03-features/draft")
+	assert.False(t, ok)
+	assert.Empty(t, lib.Search("Historical", "", 10))
+	assert.Len(t, lib.Search("Historical", "07-releases", 10), 1)
+	assert.Len(t, lib.Search("Live", "", 10), 1)
+}
+
+func TestGuideReferenceCompatibility(t *testing.T) {
+	lib, err := Default()
+	require.NoError(t, err)
+	for _, prefix := range []string{legacyDocsURL, "https://github.com/90le/octo-weknora/blob/main/website-docs/", "website-docs/", "/docs/guides/", PublicBaseURL} {
+		doc, anchor, ok := lib.Doc(prefix + "03-features/06-models.md#runcrate")
+		require.True(t, ok, prefix)
+		assert.Equal(t, "runcrate", anchor)
+		assert.Equal(t, PublicBaseURL+"03-features/06-models.md", doc.URL())
 	}
 }
 

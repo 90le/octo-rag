@@ -23,15 +23,9 @@
 - 沙箱虚拟机的准入插件限制最多 4 个容器同时运行，见 [deploy/octo/SANDBOX-ARTIFACTS.md](../../deploy/octo/SANDBOX-ARTIFACTS.md) 和同目录的 `sandbox-limit.py`。
 - pro-pptx 使用独立的沙箱镜像，定义在 `deploy/octo/sandbox-pro-pptx.Dockerfile`。
 
-## 文档站
+## 产品帮助
 
-website-docs 独立于主服务发布。仓库这边在 `website-docs/` 目录里执行：
-
-1. `npm run setup` 安装文档站和首页的依赖。
-2. `npm run build` 构建并检查（文档链接、Mermaid 图、站点结构），产物在 `static-site/`：首页加 `/docs/`。
-3. `npm run package:site` 再检查一遍并打成 `releases/weknora-site-v<版本号>.tar.gz`，版本号取自 `website-docs/VERSION`。
-
-包在服务器上放在哪里、入口怎么切换、怎么回退，属于部署环境，不在仓库里。私有资料对照表里没有这一项时，先向维护者要这几步，不要自己猜路径。
+[产品与 API 参考](../guides/README.md)随应用编译。内容更新后检查目录与图片链接，运行 `python scripts/check_docs.py` 和 `go test ./internal/productdocs`。如内置助手仍显示旧内容，核对应用版本和构建所用源码。
 
 ## 本地运维资料目录
 

@@ -8,8 +8,8 @@ name: Docs check
 # code files, and a path list would have to keep those in sync by hand.
 #
 # The same job runs the cheap gates that must hold wherever the docs check
-# is: `bash -n` over every tracked shell script and hook, `node --check` plus
-# the link check over the doc-site scripts, and the app build recipe's test.
+# is: `bash -n` over every tracked shell script and hook, the embedded guide index
+# and the app build recipe test.
 on:
   pull_request:
   push:
@@ -50,7 +50,3 @@ jobs:
         run: python3 scripts/test_octo_build_recipe.py
       - name: Shell syntax
         run: git ls-files -z '*.sh' 'scripts/git-hooks/*' | xargs -0 -r -n 1 bash -n
-      - name: Doc-site scripts and links
-        run: |
-          git ls-files -z 'website-docs/scripts/*.mjs' | xargs -0 -r -n 1 node --check
-          node website-docs/scripts/check-links.mjs

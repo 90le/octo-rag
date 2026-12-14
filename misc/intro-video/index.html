@@ -408,9 +408,9 @@ function trunc(html,n){const c=tpl(html).cloneNode(true);let left=n;(function w(
 function stream(el,html,t,a,cps=90,caret=true){const L=hlen(html),n=Math.floor(cl((t-a)*cps,0,L));const key=n+'|'+html.length;if(el._k===key)return;el._k=key;el.innerHTML=trunc(html,n)+(caret&&n>0&&n<L?'<span class="caret"></span>':'');}
 function setHTML(el,h){if(el._h!==h){el._h=h;el.innerHTML=h}}
 
-/* Brand icons are shared with the homepage (see website-docs/homepage/BRAND-ASSETS.md);
+/* Brand icons are local (see README.md for attribution);
    only the Feishu IM glyph lives in the frontend asset library. */
-const BRANDS='../../website-docs/homepage/public/docs/_home/brands/';
+const BRANDS='brands/';
 const A=f=>f==='feishu.svg'?'../../frontend/src/assets/img/im/feishu.svg':BRANDS+f;
 
 /* ================= icons ================= */
