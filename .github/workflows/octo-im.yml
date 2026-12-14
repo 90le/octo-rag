@@ -2,10 +2,20 @@ name: Octo IM adapter
 on:
   pull_request:
     paths:
-      - internal/im/octo/**
-      - internal/im/execution_scope*
-      - internal/im/service.go
-      - internal/im/qaqueue.go
+      - internal/im/**
+      - internal/agent/**
+      - internal/application/access/**
+      - internal/application/service/im_*.go
+      - internal/application/service/agent*.go
+      - internal/application/service/session_agent*.go
+      - internal/application/service/tenant_skill*
+      - internal/sandbox/**
+      - internal/localsandbox/**
+      - internal/middleware/**
+      - internal/types/**
+      - migrations/**
+      - go.mod
+      - go.sum
       - .github/workflows/octo-im.yml
   workflow_dispatch:
 concurrency:

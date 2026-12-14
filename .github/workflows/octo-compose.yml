@@ -15,7 +15,7 @@ on:
       - "deploy/octo/*.py"
       - "deploy/octo/*.sh"
       - "deploy/octo/testdata-*/**"
-      - "migrations/versioned/**"
+      - "migrations/**"
       - ".github/workflows/octo-compose.yml"
   push:
     branches: [main]
@@ -24,7 +24,7 @@ on:
       - "deploy/octo/*.py"
       - "deploy/octo/*.sh"
       - "deploy/octo/testdata-*/**"
-      - "migrations/versioned/**"
+      - "migrations/**"
       - ".github/workflows/octo-compose.yml"
   workflow_dispatch:
 

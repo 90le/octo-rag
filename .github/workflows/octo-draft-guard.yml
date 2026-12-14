@@ -3,8 +3,17 @@ name: Octo draft visibility guard
 on:
   pull_request:
     paths:
-      - internal/application/service/knowledgebase_search*.go
-      - internal/application/service/knowledgebase_draft_visibility_test.go
+      - internal/application/service/knowledge*.go
+      - internal/application/service/chat_pipeline/**
+      - internal/application/repository/knowledge*.go
+      - internal/application/repository/graph_search*.go
+      - internal/application/access/**
+      - internal/types/knowledge*.go
+      - internal/agent/retrieval/**
+      - internal/middleware/**
+      - migrations/**
+      - go.mod
+      - go.sum
       - .github/workflows/octo-draft-guard.yml
   workflow_dispatch:
 
