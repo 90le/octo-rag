@@ -28125,6 +28125,9 @@
         "github_com_Tencent_WeKnora_internal_types.ArtifactLibraryItem": {
             "type": "object",
             "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
                 "channel_id": {
                     "type": "string"
                 },
@@ -28134,6 +28137,15 @@
                 "created_at": {
                     "type": "string",
                     "x-agent": true
+                },
+                "delivery_state": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "favorite": {
+                    "type": "boolean"
                 },
                 "file_name": {
                     "type": "string",
@@ -28161,6 +28173,12 @@
                 "message_id": {
                     "type": "string",
                     "x-agent": true
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "retain_until": {
+                    "type": "string"
                 },
                 "session_id": {
                     "type": "string",
