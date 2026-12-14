@@ -28144,6 +28144,9 @@
                 "expires_at": {
                     "type": "string"
                 },
+                "expiring_soon": {
+                    "type": "boolean"
+                },
                 "favorite": {
                     "type": "boolean"
                 },

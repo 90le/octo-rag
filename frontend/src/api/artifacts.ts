@@ -20,6 +20,7 @@ export interface ArtifactLibraryItem {
   request_id?: string
   delivery_state?: DeliveryState
   retain_until?: string
+  expiring_soon?: boolean
   expires_at?: string
   source?: 'web' | 'channel'
   channel_id?: string

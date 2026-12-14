@@ -16,6 +16,20 @@ func ArtifactRetentionDays() int {
 	return n
 }
 
+// ArtifactExpiryNoticeDays returns the pre-expiry warning window (clamped to
+// the configured retention period) for un-favorited artifacts.
+func ArtifactExpiryNoticeDays() int {
+	maxDays := ArtifactRetentionDays()
+	n, err := strconv.Atoi(os.Getenv("OCTO_RAG_ARTIFACT_EXPIRY_NOTICE_DAYS"))
+	if err != nil || n < 1 {
+		n = 7
+	}
+	if n > maxDays {
+		return maxDays
+	}
+	return n
+}
+
 // ArtifactCenterFilter is opt-in so existing clients keep their exact response.
 type ArtifactCenterFilter struct {
 	Task, AgentID, DeliveryState string

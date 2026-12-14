@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -148,4 +149,222 @@ func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	require.Equal(t, sha256.Sum256([]byte("second")), sha256.Sum256(f.transport.sent[0]))
 	require.Equal(t, 3, files.writes)
 	require.Contains(t, f.reply(t, retry.msg), "原件")
+}
+
+// TestOctoTeamOutputsSameNamedChildFilesPartialResend checks multi-worker handoff
+// when workers submit binary files sharing the exact same file name (report.xlsx):
+// CopyChannelArtifact isolates each parent copy, failure #2 keeps #1/#3 sent and
+// only #2 failed, and post-restart resend targets #2's exact bytes without rewrite.
+func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
+	f := newResendFixture(t)
+	db := f.service.db
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}))
+	files := &editObjects{resendFiles: f.files}
+	f.service.defaultFileSvc = files
+	f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
+	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
+	f.service.messageService = msgs
+
+	req := f.admit(t, "owner", "group", "请各位专家分别生成并发送 report.xlsx", "")
+	attempts := 0
+	req.octoBinding.adapter = &stageTestAdapter{f.transport, func(_ string) error {
+		attempts++
+		if attempts == 2 {
+			return teamFileFailure{}
+		}
+		return nil
+	}}
+	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
+	require.NoError(t, err)
+	ctx := f.service.businessContext(req.ctx, req, req.scope)
+	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	bindTextOutput(ctx, msg)
+	team := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
+	ctx = team.attach(ctx, req.octoBinding)
+
+	c := types.ChannelCollaborationFromContext(ctx)
+	p, ok := types.PrincipalFromContext(ctx)
+	require.True(t, ok)
+	identity, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.ThreadID, c.ScopeID, c.SessionID, msg.ID})
+	require.NoError(t, err)
+	digest := sha256.Sum256(identity)
+	scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + hex.EncodeToString(digest[:16]), SessionID: c.SessionID, ID: msg.ID}
+
+	payloads := [][]byte{
+		[]byte("PK\x03\x04worker-1-xlsx"),
+		[]byte("PK\x03\x04worker-2-xlsx"),
+		[]byte("PK\x03\x04worker-3-xlsx"),
+	}
+	g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
+	for i, body := range payloads {
+		childSess := &types.Session{TenantID: 7, UserID: scope.UserID, Kind: types.SessionKindAgentDelegated}
+		require.NoError(t, db.Create(childSess).Error)
+		childMsg := &types.Message{SessionID: childSess.ID, Role: "assistant", IsCompleted: true}
+		require.NoError(t, db.Create(childMsg).Error)
+
+		h := sha256.Sum256(body)
+		srcKey := fmt.Sprintf("child-%d/report.xlsx", i+1)
+		files.files[srcKey] = body
+		art := types.MessageArtifact{
+			URL: srcKey, FileName: "report.xlsx", FileType: ".xlsx",
+			FileSize: int64(len(body)), ContentHash: hex.EncodeToString(h[:]),
+		}
+		rec := types.NewMessageArtifactRecords(childSess.ID, childMsg.ID, types.MessageArtifacts{art})
+		require.NoError(t, db.Create(&rec).Error)
+
+		result := collaboration.Result{MessageID: childMsg.ID, Answer: fmt.Sprintf("子任务 %d 已生成", i+1), Artifacts: types.MessageArtifacts{art}}
+		evtPayload, err := json.Marshal(map[string]any{"session_id": childSess.ID, "result": result})
+		require.NoError(t, err)
+		run := &collaboration.Run{ID: childMsg.ID, State: "succeeded", Result: result}
+		g.Members = append(g.Members, &collaboration.Member{ID: fmt.Sprint(i + 1), Name: fmt.Sprint(i + 1), SessionID: childSess.ID, Runs: []*collaboration.Run{run}})
+		g.Events = append(g.Events, collaboration.Event{From: fmt.Sprint(i + 1), RunID: childMsg.ID, Kind: "succeeded", Content: string(evtPayload)})
+	}
+	raw, err := json.Marshal(g)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&collaboration.Record{
+		ID: scope.ID, TenantID: 7, UserID: scope.UserID, SessionID: scope.SessionID, Data: string(raw), Status: g.Status, Version: 1,
+	}).Error)
+
+	answer := f.service.finalizeIMArtifacts(ctx, msg, "summary", true)
+	require.Contains(t, answer, "1. report.xlsx（已确认）")
+	require.Contains(t, answer, "2. report.xlsx（失败）")
+	require.Contains(t, answer, "3. report.xlsx（已确认）")
+	require.Equal(t, 3, files.writes)
+	require.Equal(t, [][]byte{payloads[0], payloads[2]}, f.transport.sent)
+
+	msg.Content, msg.IsCompleted = answer, true
+	f.service.persistIMDeliveredText(ctx, msg)
+	require.NoError(t, msgs.UpdateMessage(ctx, msg))
+	recordOctoOutputs(ctx, msg, nil)
+	pointer, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sent", "failed", "sent"}, pointer.States)
+	require.Len(t, pointer.Origins, 3)
+	require.NotEqual(t, pointer.Origins[0], pointer.Origins[1])
+	require.NotEqual(t, pointer.Origins[1], pointer.Origins[2])
+
+	var location struct{ File string }
+	require.NoError(t, db.Raw("PRAGMA database_list").Scan(&location).Error)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	reopened, err := gorm.Open(sqlite.Open(location.File), &gorm.Config{})
+	require.NoError(t, err)
+	fresh, err := reopened.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fresh.Close() })
+
+	f2 := newResendFixture(t)
+	f2.serial = 1
+	f2.service.db = reopened
+	f2.files.files = files.files
+	f2.service.messageService = &editMessages{MessageService: f2.service.messageService, repo: repository.NewMessageRepository(reopened)}
+	f2.service.artifactCollector = nil
+	retry := f2.admit(t, "owner", "group", "重发文件 2", "1")
+	f2.service.executeQARequest(retry)
+	require.Len(t, f2.transport.sent, 1)
+	require.Equal(t, sha256.Sum256(payloads[1]), sha256.Sum256(f2.transport.sent[0]))
+	require.Equal(t, 3, files.writes)
+}
+
+// TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining verifies:
+// 1) uncertain transport errors mark receipt "unknown" and demand explicit confirmation;
+// 2) a failed noteTeamReceipt persistence immediately halts remaining deliveries.
+func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
+	setup := func(t *testing.T, check func(string) error, onSend func()) (*resendFixture, *qaRequest, *types.Message, context.Context) {
+		t.Helper()
+		f := newResendFixture(t)
+		db := f.service.db
+		require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}))
+		files := &editObjects{resendFiles: f.files}
+		f.service.defaultFileSvc = files
+		f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
+		msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
+		f.service.messageService = msgs
+		req := f.admit(t, "owner", "group", "请各位专家分别生成并发送报告文件", "")
+		req.octoBinding.adapter = &stageTestAdapter{f.transport, func(name string) error {
+			if onSend != nil {
+				onSend()
+			}
+			return check(name)
+		}}
+		msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
+		require.NoError(t, err)
+		ctx := f.service.businessContext(req.ctx, req, req.scope)
+		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+		bindTextOutput(ctx, msg)
+		team := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
+		ctx = team.attach(ctx, req.octoBinding)
+		c := types.ChannelCollaborationFromContext(ctx)
+		p, ok := types.PrincipalFromContext(ctx)
+		require.True(t, ok)
+		identity, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.ThreadID, c.ScopeID, c.SessionID, msg.ID})
+		require.NoError(t, err)
+		digest := sha256.Sum256(identity)
+		scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + hex.EncodeToString(digest[:16]), SessionID: c.SessionID, ID: msg.ID}
+		g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
+		for i, ans := range []string{"first-body", "second-body"} {
+			id := fmt.Sprint(i + 1)
+			run := &collaboration.Run{ID: id, State: "succeeded"}
+			g.Members = append(g.Members, &collaboration.Member{ID: id, Name: id, SessionID: "child" + id, Runs: []*collaboration.Run{run}})
+			g.Events = append(g.Events, collaboration.Event{From: id, RunID: id, Kind: "succeeded", Content: fmt.Sprintf(`{"session_id":"child%s","result":{"answer":"%s"}}`, id, ans)})
+		}
+		raw, err := json.Marshal(g)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&collaboration.Record{
+			ID: scope.ID, TenantID: 7, UserID: scope.UserID, SessionID: scope.SessionID, Data: string(raw), Status: g.Status, Version: 1,
+		}).Error)
+		return f, req, msg, ctx
+	}
+
+	t.Run("uncertain receipt requires confirmation before resend", func(t *testing.T) {
+		calls := 0
+		f, req, msg, ctx := setup(t, func(string) error {
+			calls++
+			if calls == 1 {
+				return errors.New("gateway ack timeout")
+			}
+			return nil
+		}, nil)
+		answer := f.service.finalizeIMArtifacts(ctx, msg, "result", true)
+		require.Contains(t, answer, "1. 协作报告.md（待核实）")
+		require.Contains(t, answer, "2. 协作报告.md（已确认）")
+		msg.Content, msg.IsCompleted = answer, true
+		f.service.persistIMDeliveredText(ctx, msg)
+		require.NoError(t, f.service.messageService.UpdateMessage(ctx, msg))
+		recordOctoOutputs(ctx, msg, nil)
+		ptr, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+		require.NoError(t, err)
+		require.Equal(t, []string{"unknown", "sent"}, ptr.States)
+
+		// Unconfirmed resend of uncertain #1 refuses to resend blindly.
+		unconfirmed := f.admit(t, "owner", "group", "重发文件 1", "1")
+		f.service.executeQARequest(unconfirmed)
+		require.Contains(t, f.reply(t, unconfirmed.msg), "确认重发文件 1")
+		require.Len(t, f.transport.sent, 1) // still only #2 from initial turn
+
+		confirmed := f.admit(t, "owner", "group", "确认重发文件 1", "1")
+		f.service.executeQARequest(confirmed)
+		require.Len(t, f.transport.sent, 2)
+		require.Equal(t, []byte("first-body"), f.transport.sent[1])
+	})
+
+	t.Run("receipt persistence failure stops remaining files", func(t *testing.T) {
+		var fRef *resendFixture
+		var reqRef *qaRequest
+		attempts := 0
+		f, req, msg, ctx := setup(t, func(string) error { return nil }, func() {
+			attempts++
+			if attempts == 1 && fRef != nil && reqRef != nil {
+				require.NoError(t, fRef.service.db.Exec("UPDATE im_channel_sessions SET status='revoked' WHERE id=?", reqRef.octoBinding.mappingID).Error)
+			}
+		})
+		fRef, reqRef = f, req
+		answer := f.service.finalizeIMArtifacts(ctx, msg, "result", true)
+		require.Contains(t, answer, "回执保存未确认，已停止后续发送。")
+		require.Equal(t, 1, attempts, "second file must never be sent after noteTeamReceipt fails")
+		require.Len(t, f.transport.sent, 1)
+	})
 }

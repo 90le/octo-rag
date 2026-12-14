@@ -124,7 +124,7 @@
               class="artifact-row"
               @click="openPreview(item)"
             >
-              <input type="checkbox" :checked="selected.has(itemKey(item))" :disabled="batchRunning || isDeleting(item)" :aria-label="$t('artifactLibrary.selectFile', { name: item.file_name })" @click.stop @change="toggleSelected(item)" />
+              <input type="checkbox" :checked="selected.has(itemKey(item))" :disabled="batchRunning || isDeleting(item) || isStaged(item)" :aria-label="$t('artifactLibrary.selectFile', { name: item.file_name })" @click.stop @change="toggleSelected(item)" />
               <button type="button" class="artifact-open" :title="$t('artifactLibrary.preview')">
                 <ArtifactFileIcon :file-name="item.file_name" />
                 <span class="artifact-body">
@@ -144,6 +144,9 @@
               </button>
               <span v-if="item.delivery_state" class="receipt" :class="{ failed: item.delivery_state === 'failed' }" :title="tr('initial')">
                 {{ receipt(item) }}
+              </span>
+              <span v-if="item.expiring_soon" class="receipt receipt--expiring" :title="item.retain_until ? `${tr('retention')} ${formatArtifactDateTime(item.retain_until)}` : ''">
+                {{ tr('expiringSoon') }}
               </span>
               <button
                 type="button"
@@ -183,10 +186,10 @@
                 variant="text"
                 shape="square"
                 size="small"
-                :title="$t('artifactLibrary.delete')"
-                :aria-label="$t('artifactLibrary.delete')"
+                :title="isStaged(item) ? tr('stagedDeleteBlocked') : $t('artifactLibrary.delete')"
+                :aria-label="isStaged(item) ? tr('stagedDeleteBlocked') : $t('artifactLibrary.delete')"
                 :loading="isDeleting(item)"
-                :disabled="batchRunning || restrictDelete"
+                :disabled="batchRunning || restrictDelete || isStaged(item)"
                 @click.stop="handleDelete(item)"
               >
                 <template #icon><t-icon name="delete" size="16px" /></template>
@@ -255,10 +258,10 @@
             variant="text"
             shape="square"
             size="small"
-            :title="$t('artifactLibrary.delete')"
-            :aria-label="$t('artifactLibrary.delete')"
+            :title="isStaged(previewItem) ? tr('stagedDeleteBlocked') : $t('artifactLibrary.delete')"
+            :aria-label="isStaged(previewItem) ? tr('stagedDeleteBlocked') : $t('artifactLibrary.delete')"
             :loading="isDeleting(previewItem)"
-            :disabled="batchRunning || restrictDelete"
+            :disabled="batchRunning || restrictDelete || isStaged(previewItem)"
             @click="handleDelete(previewItem)"
           >
             <template #icon><t-icon name="delete" size="16px" /></template>
@@ -288,8 +291,10 @@
             @click="loadVersions">{{ historyError ? $t('artifactLibrary.retry') : $t('artifactLibrary.loadMore') }}</t-button>
           <span v-if="previewItem.delivery_state" :title="tr('initial')">{{ receipt(previewItem) }}</span>
           <span v-if="previewItem.retain_until">{{ tr('retention') }} {{ formatArtifactDateTime(previewItem.retain_until) }}</span>
+          <span v-if="previewItem.expiring_soon" class="receipt receipt--expiring">{{ tr('expiringSoon') }}</span>
           <template v-if="previewItem.im_channel_artifact">
             <span v-if="previewItem.expires_at">{{ tr('deadline') }} {{ formatArtifactDateTime(previewItem.expires_at) }}</span>
+            <t-button size="small" variant="outline" @click="openChannelConversation(previewItem)">{{ tr('goImResend') }}</t-button>
             <t-button size="small" variant="outline" @click="showAdvice = !showAdvice">{{ tr('instructions') }}</t-button>
             <p v-if="showAdvice">{{ Date.parse(previewItem.expires_at || '') > Date.now() ? tr('advice') : tr('unavailable') }}</p>
           </template>
@@ -398,7 +403,11 @@ const filteredSnapshot = ref(false)
 const restrictDelete = computed(() => filteredSnapshot.value || narrow.value)
 const narrow = computed(() => Object.values(filters.value).some(Boolean))
 const isFiltered = computed(() => narrow.value || category.value !== 'all' || keyword.value.trim() !== '' || !!sourceFilter.value)
-const allLoadedSelected = computed(() => items.value.length > 0 && items.value.every(item => selected.value.has(itemKey(item))))
+const isStaged = (item: ArtifactLibraryItem) => item.delivery_state === 'staged'
+const allLoadedSelected = computed(() => {
+  const selectable = items.value.filter(item => !isStaged(item))
+  return selectable.length > 0 && selectable.every(item => selected.value.has(itemKey(item)))
+})
 const previewFileType = computed(() => {
   const item = previewItem.value
   return item ? resolveFilePreviewExt(item.file_name, item.file_type) : ''
@@ -584,7 +593,10 @@ async function toggleFavorite(item: ArtifactLibraryItem) {
     for (const entry of [...items.value, ...versions.value, previewItem.value]) {
       if (entry && itemKey(entry) === itemKey(item)) {
         entry.favorite = desired
-        if (desired) entry.retain_until = undefined
+        if (desired) {
+          entry.retain_until = undefined
+          entry.expiring_soon = false
+        }
       }
     }
     if (filters.value.favorite || loading.value) {
@@ -650,7 +662,7 @@ function isDeleting(item: ArtifactLibraryItem) {
 // is why this asks at all.
 function handleDelete(item: ArtifactLibraryItem) {
   const current = context
-  if (restrictDelete.value) return
+  if (restrictDelete.value || isStaged(item)) return
   if (batchRunning.value || isDeleting(item)) return
   confirmDelete({
     title: t('artifactLibrary.deleteTitle'),
@@ -667,7 +679,7 @@ function handleDelete(item: ArtifactLibraryItem) {
 async function performDelete(item: ArtifactLibraryItem) {
   const current = context
   const key = itemKey(item)
-  if (batchRunning.value || deleting[key]) return
+  if (batchRunning.value || deleting[key] || isStaged(item)) return
   deleting[key] = true
   try {
     const result = item.im_channel_artifact ? await deleteChannelArtifact(item) : await deleteArtifactLibraryItem(item)
@@ -695,6 +707,7 @@ async function performDelete(item: ArtifactLibraryItem) {
 }
 
 function toggleSelected(item: ArtifactLibraryItem) {
+  if (isStaged(item)) return
   const key = itemKey(item)
   if (selected.value.has(key)) selected.value.delete(key)
   else selected.value.set(key, item)
@@ -702,7 +715,7 @@ function toggleSelected(item: ArtifactLibraryItem) {
 
 function toggleAllLoaded() {
   if (allLoadedSelected.value) items.value.forEach(item => selected.value.delete(itemKey(item)))
-  else items.value.forEach(item => selected.value.set(itemKey(item), item))
+  else items.value.filter(item => !isStaged(item)).forEach(item => selected.value.set(itemKey(item), item))
 }
 
 function confirmBatchDelete() {
@@ -902,6 +915,7 @@ onBeforeUnmount(() => {
 .version-tools { padding: 8px 12px 16px; font-size: var(--app-text-sm); border-bottom: 1px solid var(--td-component-stroke); }
 .receipt { font-size: var(--app-text-sm); color: var(--td-text-color-secondary); }
 .receipt.failed { color: var(--td-error-color); }
+.receipt--expiring { color: var(--td-warning-color); }
 .row-action[aria-pressed=true] { color: var(--td-warning-color); }
 .batch-result { padding: 8px; color: var(--td-text-color-secondary); }
 .batch-result ul { margin: 4px 0; }

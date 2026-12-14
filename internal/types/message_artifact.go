@@ -145,6 +145,7 @@ type ArtifactLibraryItem struct {
 	RequestID      string     `json:"request_id,omitempty" gorm:"column:request_id"`
 	DeliveryState  string     `json:"delivery_state,omitempty" gorm:"column:delivery_state"`
 	RetainUntil    *time.Time `json:"retain_until,omitempty" gorm:"-"`
+	ExpiringSoon   bool       `json:"expiring_soon,omitempty" gorm:"-"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty" gorm:"-"`
 	ResendDeadline int64      `json:"-" gorm:"column:resend_deadline"`
 	VersionHash    string     `json:"-" gorm:"column:version_hash"`

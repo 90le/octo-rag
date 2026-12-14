@@ -97,3 +97,57 @@ func TestDeleteChannelArtifactAuthorizationAndVersions(t *testing.T) {
 	_, _, err = deleter.DeleteChannelArtifact(ctx, 7, "alice", "token", time.Now().Add(time.Hour), req)
 	require.Error(t, err)
 }
+
+func TestDeleteChannelArtifactStagedRefusal(t *testing.T) {
+	db := newArtifactTestDB(t)
+	for _, sql := range []string{
+		`ALTER TABLE im_channel_sessions ADD COLUMN metadata TEXT DEFAULT '{}'`,
+		`CREATE TABLE im_channels(id TEXT PRIMARY KEY, tenant_id INTEGER, platform TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE im_channel_web_owners(id TEXT PRIMARY KEY, tenant_id INTEGER, im_channel_id TEXT, web_user_id TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE tenant_members(id TEXT PRIMARY KEY, tenant_id INTEGER, user_id TEXT, status TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE users(id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME)`,
+		`CREATE TABLE auth_tokens(id TEXT PRIMARY KEY, user_id TEXT, token_type TEXT, is_revoked BOOLEAN, expires_at DATETIME)`,
+		`INSERT INTO im_channels VALUES ('channel',7,'octo',NULL)`,
+		`INSERT INTO im_channel_web_owners VALUES ('owner',7,'channel','alice',NULL)`,
+		`INSERT INTO tenant_members VALUES ('member',7,'alice','active',NULL)`,
+		`INSERT INTO users VALUES ('alice',1,NULL)`,
+	} {
+		require.NoError(t, db.Exec(sql).Error)
+	}
+	require.NoError(t, db.Exec(`INSERT INTO auth_tokens VALUES ('token','alice','access_token',0,?)`,
+		time.Now().Add(time.Hour)).Error)
+	sid := createSession(t, db, &types.Session{TenantID: 7})
+	require.NoError(t, db.Create(&testIMChannelSession{
+		ID: "mapping-staged", SessionID: sid, TenantID: 7, IMChannelID: "channel", Platform: "octo",
+	}).Error)
+	repo := NewMessageRepository(db)
+	ctx := context.Background()
+	msg, err := repo.CreateMessage(ctx, &types.Message{
+		SessionID: sid, Role: "assistant",
+		Artifacts: types.MessageArtifacts{testArtifact("staged.xlsx", "/work/staged.xlsx", time.Now())},
+	})
+	require.NoError(t, err)
+	deleter := repo.(interface {
+		DeleteChannelArtifact(
+			context.Context, uint64, string, string, time.Time, *types.ArtifactDeleteRequest,
+		) ([]types.MessageArtifactRecord, []types.ArtifactRef, error)
+	})
+	req := &types.ArtifactDeleteRequest{SessionID: sid, MessageID: msg.ID, Index: 0, AllVersions: true}
+
+	stagedMeta := `{"octo_output_pointers_v1":"[{\"Message\":\"` + msg.ID + `\",\"Staged\":true}]"}`
+	require.NoError(t, db.Exec(`UPDATE im_channel_sessions SET metadata = ? WHERE id = 'mapping-staged'`, stagedMeta).Error)
+	_, _, err = deleter.DeleteChannelArtifact(ctx, 7, "alice", "token", time.Now().Add(time.Hour), req)
+	require.Error(t, err)
+
+	var count int64
+	require.NoError(t, db.Model(&types.MessageArtifactRecord{}).
+		Where("message_id = ? AND deleted_at IS NULL", msg.ID).Count(&count).Error)
+	require.EqualValues(t, 1, count, "staged artifact must stay live when delete is refused")
+
+	readyMeta := `{"octo_output_pointers_v1":"[{\"Message\":\"` + msg.ID + `\",\"Staged\":false}]"}`
+	require.NoError(t, db.Exec(`UPDATE im_channel_sessions SET metadata = ? WHERE id = 'mapping-staged'`, readyMeta).Error)
+	rows, marked, err := deleter.DeleteChannelArtifact(ctx, 7, "alice", "token", time.Now().Add(time.Hour), req)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, marked, 1)
+}
