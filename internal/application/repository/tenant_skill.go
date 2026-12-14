@@ -100,6 +100,10 @@ type TenantSkillRepository interface {
 
 type tenantSkillRepository struct{ db *gorm.DB }
 
+// GormDB supplies the same transactional database to the optional
+// version and approval extension. Storage-only adapters keep their old API.
+func (r *tenantSkillRepository) GormDB() *gorm.DB { return r.db }
+
 // NewTenantSkillRepository returns a GORM-backed implementation.
 func NewTenantSkillRepository(db *gorm.DB) TenantSkillRepository {
 	return &tenantSkillRepository{db: db}
@@ -381,8 +385,12 @@ func (r *tenantSkillRepository) UpsertUserEnvVar(
 	return r.db.WithContext(ctx).
 		Clauses(clause.OnConflict{
 			Columns: []clause.Column{
-				{Name: "tenant_id"}, {Name: "principal_type"}, {Name: "principal_id"},
-				{Name: "sandbox_config_id"}, {Name: "skill_id"}, {Name: "name"},
+				{Name: "tenant_id"},
+				{Name: "principal_type"},
+				{Name: "principal_id"},
+				{Name: "sandbox_config_id"},
+				{Name: "skill_id"},
+				{Name: "name"},
 			},
 			DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
 		}).

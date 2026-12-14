@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   credential: {
     configured: '已配置',
@@ -1013,8 +1015,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: '技能管理',
-      description: '技能属于空间目录，可以只登记，也可以装到一份或多份沙箱。智能体只能启用当前沙箱里已就绪的技能。',
+      description: skillCenter.description,
       helpTooltip: '目录里的技能可以不装任何沙箱。脚本要跑起来，必须装进智能体所用的那份沙箱镜像。Docker、Cube、E2B 互不通用，装到几份就要装几次。',
       hostTarget: '本机',
       host: {
@@ -1047,7 +1050,7 @@ export default {
       addProgress: '添加进度',
       addStepRegister: '登记',
       addStepInstall: '安装',
-      addStepRegisterDesc: '粘贴来源或上传 zip，先登记到空间目录。',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: '确认解析结果后，选择要写入的沙箱。也可以跳过，稍后在列表里安装。',
       addFinish: '完成',
       addRegisteredAs: '已登记为「{name}」',

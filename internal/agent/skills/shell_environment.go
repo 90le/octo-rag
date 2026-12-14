@@ -17,6 +17,9 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	if m == nil || !m.enabled || !m.isSkillAllowed(skillName) {
 		return "", nil, fmt.Errorf("skill %q is not available to this agent", skillName)
 	}
+	if _, ok := m.resolveSource(skillName).(readOnlySkillSource); ok {
+		return "", nil, fmt.Errorf("skill %q is instruction-only", skillName)
+	}
 	dir, ok := m.SandboxSkillDir(skillName)
 	if !ok {
 		var err error

@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   credential: {
     configured: '已設定',
@@ -1013,8 +1015,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: '技能管理',
-      description: '技能屬於空間目錄，可以只登記，也可以裝到一份或多份沙箱。智慧代理只能啟用當前沙箱裡已就緒的技能。',
+      description: skillCenter.description,
       helpTooltip: '目錄裡的技能可以不裝任何沙箱。指令碼要跑起來，必須裝進智慧代理所用的那份沙箱映像。Docker、Cube、E2B 互不通用，裝到幾份就要裝幾次。',
       hostTarget: '本機',
       host: {
@@ -1047,7 +1050,7 @@ export default {
       addProgress: '新增進度',
       addStepRegister: '登記',
       addStepInstall: '安裝',
-      addStepRegisterDesc: '貼上來源或上傳 zip，先登記到空間目錄。',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: '確認解析結果後，選擇要寫入的沙箱。也可以跳過，稍後在清單裡安裝。',
       addFinish: '完成',
       addRegisteredAs: '已登記為「{name}」',

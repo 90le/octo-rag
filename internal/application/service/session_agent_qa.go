@@ -144,6 +144,7 @@ func (s *sessionService) AgentQA(
 	if err != nil {
 		return err
 	}
+	allowPromptGrants := false
 	if delegated, err := delegatedConfigFromBinding(ctx); err != nil {
 		return err
 	} else if delegated != nil {
@@ -157,6 +158,7 @@ func (s *sessionService) AgentQA(
 		// Workers use their scheduler binding. Never activate a member's own team.
 		agentConfig.Collaboration = nil
 	} else {
+		allowPromptGrants = !req.SharedAgentReadOnly
 		agentConfig.Collaboration, err = resolveTurnCollaboration(ctx, req)
 		if err != nil {
 			return err
@@ -433,7 +435,7 @@ func (s *sessionService) AgentQA(
 	// Create agent engine with EventBus
 	logger.Info(ctx, "Creating agent engine")
 	engine, err := s.agentService.CreateAgentEngine(
-		ctx,
+		s.skillEngineContext(ctx, req.CustomAgent, agentConfig, allowPromptGrants),
 		agentConfig,
 		summaryModel,
 		rerankModel,

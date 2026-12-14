@@ -348,6 +348,8 @@ definitions:
       description:
         type: string
         x-agent: true
+      execution:
+        type: string
       id:
         type: string
         x-agent: catalog_skill_id

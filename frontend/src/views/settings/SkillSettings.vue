@@ -1,5 +1,6 @@
 <template>
   <div class="skill-settings">
+    <template v-if="!embedded">
     <div class="section-header">
       <div class="section-header__title-row">
         <h2>{{ $t('settings.skills.title') }}</h2>
@@ -85,7 +86,10 @@
                 {{ compactText(item.description) }}
               </p>
               <div v-for="view in [installsView(item)]" :key="'installs'" class="skill-card__installs">
-                <span v-if="view.installs.length === 0 && !view.canAdd" class="skill-card__installs-label">
+                <span v-if="item.execution === 'prompt' && !view.installs.length" class="skill-card__installs-label">
+                  {{ $t('settings.skills.center.prompt') }}
+                </span>
+                <span v-else-if="view.installs.length === 0 && !view.canAdd" class="skill-card__installs-label">
                   {{ skillText('noInstalls') }}
                 </span>
                 <button v-else-if="!view.needsPanel" type="button" class="skill-card__chip"
@@ -162,6 +166,14 @@
                   <t-icon name="arrow-up" size="14px" class="skill-card__chip-go" />
                   <span class="skill-card__chip-text">{{ upgradeLabel(view) }}</span>
                 </button>
+                <div v-if="item.bundle_sha256" class="skill-grant-actions">
+                  <t-button size="small" variant="text" theme="default" @click="manage(item, 'versions')">
+                    {{ $t('settings.skills.center.versions') }}
+                  </t-button>
+                  <t-button size="small" variant="text" theme="primary" @click="manage(item, 'agents')">
+                    {{ $t('settings.skills.center.title') }}
+                  </t-button>
+                </div>
               </div>
             </div>
           </div>
@@ -174,6 +186,10 @@
         </button>
       </div>
     </template>
+    </template>
+
+    <SkillGrantDialog v-if="grantDialog" :item="grantDialog.item" :mode="grantDialog.mode" :agent-id="agentId"
+      @changed="loadCatalog(true)" @close="closeGrant" />
 
     <SettingDrawer v-model:visible="showAdd" :title="$t('settings.skills.addSkill')" :description="addStepDescription"
       :icon="SKILL_ICON" width="680px" :min-width="560" :max-width="920"
@@ -221,22 +237,27 @@
 
       <template v-if="addStep === 0">
         <section class="setting-drawer__section">
+          <h4 class="setting-drawer__section-title">{{ $t('settings.skills.center.builtin') }}</h4>
+          <t-select v-model="builtin" clearable :disabled="addBusy || !!registeredCatalog || !!pendingFile || !!sourceInput.trim()">
+            <t-option value="builtin:executive-pptx" label="executive-pptx" />
+          </t-select>
+        </section>
+        <section class="setting-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.skillSourceSection') }}</h4>
           <p class="installer-model-hint">{{ $t('settings.sandbox.skillSourceSectionHint', { size: maxSkillBundleMB })
           }}</p>
           <t-input v-model="sourceInput" :placeholder="$t('settings.sandbox.skillSourcePlaceholder')"
-            :disabled="addBusy || !!registeredCatalog" @enter="handleAddPrimary" />
+            :disabled="addBusy || !!registeredCatalog || !!pendingFile || !!builtin" @enter="handleAddPrimary" />
         </section>
 
         <section class="setting-drawer__section">
-          <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.skillUploadSection') }}</h4>
-          <p class="installer-model-hint">{{ $t('settings.sandbox.skillUploadSectionHint', { size: maxSkillBundleMB })
-          }}</p>
-          <input ref="fileInputRef" type="file" accept=".zip,application/zip" class="file-input-hidden"
+          <h4 class="setting-drawer__section-title">ZIP / SKILL.md</h4>
+          <p class="installer-model-hint">{{ $t('settings.sandbox.skillUploadSectionHint', { size: maxSkillBundleMB }) }}</p>
+          <input ref="fileInputRef" type="file" accept=".zip,application/zip,.md" class="file-input-hidden"
             @change="onFileInputChange" />
           <div class="file-upload-area file-upload-area--large"
-            :class="{ 'has-file': !!pendingFile, 'is-disabled': addBusy || !!registeredCatalog }"
-            @click="!addBusy && !registeredCatalog && fileInputRef?.click()" @dragover.prevent @dragenter.prevent
+            :class="{ 'has-file': !!pendingFile, 'is-disabled': fileLocked }"
+            @click="!fileLocked && fileInputRef?.click()" @dragover.prevent @dragenter.prevent
             @drop.prevent="onFileDrop">
             <div class="file-upload-content">
               <div class="file-upload-icon-wrap" aria-hidden="true">
@@ -247,8 +268,7 @@
                   {{ t('settings.skills.addFileSelected', { name: pendingFile.name }) }}
                 </span>
                 <template v-else>
-                  <span class="upload-primary-text">{{ $t('settings.sandbox.skillUploadClick') }}</span>
-                  <span class="upload-secondary-text">{{ $t('settings.sandbox.skillUploadDrag') }}</span>
+                  <span class="upload-primary-text">{{ $t('settings.skills.center.upload') }}</span>
                 </template>
               </div>
               <t-progress v-if="uploading" :percentage="uploadPercent" size="small" />
@@ -261,6 +281,12 @@
         </section>
       </template>
 
+      <template v-else-if="registeredItem?.execution === 'prompt'">
+        <p class="installer-model-hint">{{ $t('settings.skills.center.prompt') }}</p>
+        <t-button v-if="!embedded || agentId" variant="outline" @click="manage(registeredItem, 'agents')">
+          {{ $t('settings.skills.center.title') }}
+        </t-button>
+      </template>
       <template v-else>
         <section v-if="!hostOnly && skillConfigs.length > 0" class="setting-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('settings.skills.pickSandboxes') }}</h4>
@@ -388,6 +414,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, DeleteIcon, FolderIcon } from 'tdesign-icons-vue-next'
 import { useI18n } from 'vue-i18n'
 import SandboxSkillsPanel from '@/components/SandboxSkillsPanel.vue'
+import SkillGrantDialog from './SkillGrantDialog.vue'
 import SkillFilesDrawer from '@/components/SkillFilesDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
@@ -427,8 +454,10 @@ import {
 
 const props = defineProps<{
   initialSandboxId?: string
+  embedded?: boolean
+  agentId?: string
 }>()
-const emit = defineEmits<{ count: [value: number] }>()
+const emit = defineEmits<{ count: [value: number]; close: [] }>()
 
 const { t, te, locale } = useI18n()
 const uiStore = useUIStore()
@@ -476,6 +505,17 @@ const filesCatalogId = ref('')
 const filesCatalogName = ref('')
 const openPanelId = ref('')
 const sourceInput = ref('')
+const builtin = ref('')
+const grantDialog = ref<{ item: SkillCatalogItem; mode: 'versions' | 'agents' } | null>(null)
+const registeredItem = computed(() => catalog.value.find(item => item.id === registeredCatalog.value?.id))
+function manage(item: SkillCatalogItem, mode: 'agents' | 'versions') {
+  grantDialog.value = { item, mode }
+  showAdd.value = false
+}
+function closeGrant() {
+  grantDialog.value = null
+  if (props.embedded) emit('close')
+}
 const uploading = ref(false)
 const addingFromSource = ref(false)
 const installing = ref(false)
@@ -506,6 +546,7 @@ const skillConfigs = computed(() =>
 )
 
 const addBusy = computed(() => uploading.value || addingFromSource.value)
+const fileLocked = computed(() => addBusy.value || !!registeredCatalog.value || !!builtin.value || !!sourceInput.value.trim())
 const maxSkillBundleMB = MAX_SKILL_BUNDLE_SIZE_MB
 
 const addSteps = computed(() => [
@@ -516,7 +557,7 @@ const addSteps = computed(() => [
 const addStepDescription = computed(() =>
   addStep.value === 0
     ? t('settings.skills.addStepRegisterDesc')
-    : skillText('addStepInstallDesc'),
+    : registeredItem.value?.execution === 'prompt' ? t('settings.skills.center.scope') : skillText('addStepInstallDesc'),
 )
 
 const addPrimaryLoading = computed(() =>
@@ -527,7 +568,7 @@ const addPrimaryDisabled = computed(() => {
   if (addBusy.value || installing.value) return true
   if (addStep.value === 0) {
     if (registeredCatalog.value) return false
-    return !sourceInput.value.trim() && !pendingFile.value
+    return !sourceInput.value.trim() && !pendingFile.value && !builtin.value
   }
   return addTargetIds.value.length > 0 && !installerModelId.value
 })
@@ -971,6 +1012,7 @@ function askDelete(item: SkillCatalogItem) {
 }
 
 function defaultAddTargets(): string[] {
+  if (registeredItem.value?.execution === 'prompt') return []
   const preferred = (props.initialSandboxId || '').trim()
   if (preferred && skillConfigs.value.some((cfg) => cfg.id === preferred)) return [preferred]
   if (skillConfigs.value.length === 1) return [skillConfigs.value[0].id]
@@ -991,6 +1033,7 @@ function resetAddWizard() {
   registeredCatalog.value = null
   pendingFile.value = null
   sourceInput.value = ''
+  builtin.value = ''
   addTargetIds.value = []
   addSessionIds.value = []
   uploadPercent.value = 0
@@ -1068,8 +1111,8 @@ function isZipFile(file: File): boolean {
 }
 
 function acceptPendingFile(file: File) {
-  if (addBusy.value || registeredCatalog.value) return
-  if (!isZipFile(file)) {
+  if (fileLocked.value) return
+  if (!isZipFile(file) && file.name !== 'SKILL.md') {
     MessagePlugin.error(t('settings.sandbox.skillUploadFailed'))
     return
   }
@@ -1109,7 +1152,7 @@ async function registerThenAdvance() {
     addStep.value = 1
     return
   }
-  const source = sourceInput.value.trim()
+  const source = builtin.value || sourceInput.value.trim()
   if (!pendingFile.value && !source) return
 
   try {
@@ -1131,11 +1174,11 @@ async function registerThenAdvance() {
       return
     }
     registeredCatalog.value = registered
-    addTargetIds.value = defaultAddTargets()
-    addStep.value = 1
     MessagePlugin.success(t('settings.skills.registerAccepted'))
     await loadCatalog()
     syncRegisteredFromCatalog()
+    addTargetIds.value = defaultAddTargets()
+    addStep.value = 1
   } catch (e: any) {
     MessagePlugin.error(skillRegisterErrorMessage(e, Boolean(pendingFile.value)))
   } finally {
@@ -1337,6 +1380,10 @@ watch(showAdd, (open) => {
   }
   const catalogId = registeredCatalog.value?.id
   resetAddWizard()
+  if (props.embedded) {
+    if (!grantDialog.value) emit('close')
+    return
+  }
   void loadCatalog()
   if (catalogId) revealCatalog(catalogId)
 })
@@ -1362,7 +1409,10 @@ watch(busyPickTargets, (targets) => {
   syncInstallProgress(targets)
 }, { immediate: true })
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  if (props.embedded) await openAdd()
+})
 useAssistantDataChange(() => { void loadCatalog(true) }, { areas: ['skill'] })
 
 defineExpose({ openAdd })
@@ -1712,6 +1762,13 @@ onUnmounted(() => {
   margin-top: auto;
   padding-top: 6px;
   border-top: 1px solid var(--td-component-stroke);
+  flex-wrap: wrap;
+}
+
+.skill-grant-actions {
+  display: flex;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 
 .skill-card__installs-label {

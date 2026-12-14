@@ -1357,7 +1357,7 @@
       <div v-show="currentSection === 'skills' && isAgentMode" class="section">
         <div class="section-header">
           <h2>{{ $t('agent.editor.skillsConfig') }}</h2>
-          <p class="section-description">{{ hostOnly ? $t('agent.editor.hostSkillsConfigDesc') : $t('agent.editor.skillsConfigDesc') }}</p>
+          <p class="section-description">{{ $t('settings.skills.center.description') }}</p>
         </div>
 
         <div class="settings-group">
@@ -1415,7 +1415,10 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <label>{{ $t('agent.editor.skillsSelection') }}</label>
+              <label>{{ $t('agent.editor.skillsSelection') }}
+                <t-button v-if="canInstallSkills && !props.readOnly" size="small" variant="text" theme="primary"
+                  @click="showSkillAdd = true">{{ $t('settings.skills.addSkill') }}</t-button>
+              </label>
               <p class="desc">{{ skillsSelectionHint }}</p>
             </div>
             <div class="setting-control sandbox-select-control">
@@ -1424,7 +1427,7 @@
                 <t-radio-button value="selected" :disabled="!canEnableSkills">{{ $t('agent.editor.skillsSelected') }}</t-radio-button>
                 <t-radio-button value="none">{{ $t('agent.editor.skillsNone') }}</t-radio-button>
               </t-radio-group>
-              <p v-if="!hasSandboxSelected && sandboxConfigOptions.length > 1" class="desc empty-hint">
+              <p v-if="!hasSandboxSelected && !hasPromptGrant && sandboxConfigOptions.length > 1" class="desc empty-hint">
                 {{ $t('agent.editor.skillsNeedSandbox') }}
               </p>
               <p v-else-if="hasSandboxSelected && skillCatalog.length === 0" class="desc empty-hint">
@@ -1480,6 +1483,10 @@
                     <div class="skill-pick__body">
                       <div class="skill-pick__title-row">
                         <span class="skill-name" :title="skill.name">{{ skill.name }}</span>
+                        <span v-if="skill.grant" class="skill-pick__hint">
+                          {{ $t('settings.skills.center.granted') }} · {{ $t('settings.skills.center.' + skill.grant.execution) }}
+                          {{ skill.grant.bundle_sha256.slice(0, 10) }}
+                        </span>
                         <span
                           v-if="!skill.selectable"
                           class="skill-pick__hint"
@@ -1510,6 +1517,10 @@
                         :title="skill.description"
                       >{{ skill.description }}</p>
                     </div>
+                    <t-button v-if="grantAgentId && skill.bundle_sha256 && !props.readOnly"
+                      size="small" variant="text" theme="primary" @click.stop="grantItem = skill">
+                      {{ $t(skill.grant ? 'settings.skills.center.revoke' : 'settings.skills.center.grant') }}
+                    </t-button>
                     <t-button
                       v-if="canInstallSkillRow(skill)"
                       size="small"
@@ -1903,6 +1914,11 @@
     </template>
   </SettingsModalShell>
 
+  <SkillSettings v-if="visible && showSkillAdd && canInstallSkills && !props.readOnly" embedded
+    :agent-id="grantAgentId" :initial-sandbox-id="skillTargetId" @close="closeSkillAction" />
+  <SkillGrantDialog v-if="visible && grantItem && grantAgentId && !props.readOnly"
+    :item="grantItem" mode="agents" :agent-id="grantAgentId" @close="closeSkillAction" />
+
   <SettingDrawer
     v-model:visible="showSkillProgress"
     :title="skillProgressTitle"
@@ -1965,7 +1981,9 @@ import {
 import { type ModelConfig } from '@/api/model';
 import { type AgentNotReadyReasonKey, agentRequiresRerankModel } from '@/utils/agent-readiness';
 import { normalizeLegacyToolNames } from '@/utils/legacy-tool-names';
-import { installSkillCatalog, type SkillCatalogItem } from '@/api/skill';
+import { installSkillCatalog, listAgentSkillGrants, type SkillCatalogItem, type SkillGrant } from '@/api/skill';
+import SkillGrantDialog from '@/views/settings/SkillGrantDialog.vue';
+import SkillSettings from '@/views/settings/SkillSettings.vue';
 import { installUpgradable, servedPreviousText, upgradeVersions } from '@/utils/skillUpgrade';
 import { type WebSearchProviderEntity } from '@/api/web-search-provider';
 import {
@@ -2256,12 +2274,31 @@ const skillTargetId = computed(() =>
   hostOnly.value ? HOST_SKILL_TARGET_ID : (formData.value.config.sandbox_config_id || ''),
 );
 const hasSandboxSelected = computed(() => !!skillTargetId.value);
+const showSkillAdd = ref(false)
+const grantItem = ref<SkillCatalogItem | null>(null)
+const skillGrants = ref<SkillGrant[]>([])
+const grantAgentId = computed(() => props.visible && authStore.hasRole('admin') && editorMode.value === 'edit'
+  && editorAgent.value?.tenant_id === authStore.effectiveTenantId ? editorAgent.value?.id : undefined)
+const hasPromptGrant = computed(() => skillGrants.value.some(row => row.execution === 'prompt'))
+async function closeSkillAction() {
+  showSkillAdd.value = false
+  grantItem.value = null
+  if (props.visible) await syncInstalledSkills(true)
+}
+let skillRequest = 0
+watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], () => {
+  skillRequest++
+  skillGrants.value = []
+  showSkillAdd.value = false
+  grantItem.value = null
+}, { flush: 'sync' })
 const canEnableSkills = computed(() =>
-  hostOnly.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1,
+  hostOnly.value || hasPromptGrant.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1 || !!grantAgentId.value,
 );
 const canInstallSkills = computed(() => authStore.hasRole('admin'));
 
 type CatalogSkillRow = SkillCatalogItem & {
+  grant?: SkillGrant
   installed: boolean
   selectable: boolean
   installStatus: string
@@ -2276,7 +2313,9 @@ type CatalogSkillRow = SkillCatalogItem & {
 
 const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
   const sandboxId = skillTargetId.value
+  const grants = new Map(skillGrants.value.map(row => [row.catalog_id, row]))
   return skillCatalog.value.map((item) => {
+    const grant = grants.get(item.id)
     const inst = sandboxId
       ? (item.installations || []).find((row) => row.sandbox_config_id === sandboxId)
       : undefined
@@ -2284,10 +2323,11 @@ const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
     const installEnabled = Boolean(inst?.enabled)
     const installed = Boolean(inst) && installStatus !== 'removed'
     const servedNote = inst ? servedPreviousText(t, inst) : ''
-    const selectable = installEnabled && (installStatus === 'ready' || Boolean(servedNote))
+    const selectable = grant?.execution === 'prompt' || (installEnabled && (installStatus === 'ready' || Boolean(servedNote))
+      && (!grant || grant.bundle_sha256 === inst?.bundle_sha256))
     const upgradable = Boolean(inst && installUpgradable(item, inst))
     return {
-      ...item, installed, selectable, installStatus, installEnabled,
+      ...item, grant, installed, selectable, installStatus, installEnabled,
       upgradable, installVersion: inst?.version || '', servedNote,
     }
   })
@@ -2295,11 +2335,12 @@ const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
 
 const showCatalogSkillList = computed(() =>
   skillsSelectionMode.value !== 'none'
-  && hasSandboxSelected.value
+  && (hasSandboxSelected.value || hasPromptGrant.value || !!grantAgentId.value)
   && catalogSkillRows.value.length > 0,
 )
 
 const skillsSelectionHint = computed(() => {
+  if (grantAgentId.value || skillCatalog.value.some(item => item.execution === 'prompt')) return t('settings.skills.center.scope')
   if (hostOnly.value) {
     if (skillsSelectionMode.value === 'all') return t('agent.editor.hostSkillsAllListHint')
     if (skillsSelectionMode.value === 'selected') return t('agent.editor.hostSelectSkillsDesc')
@@ -2332,6 +2373,8 @@ const catalogSkillGroups = computed(() => {
 })
 
 function skillStatusHint(skill: CatalogSkillRow): string {
+  if (!skill.grant && skill.execution === 'prompt') return t('settings.skills.center.notGranted')
+  if (!hasSandboxSelected.value) return t('settings.skills.center.sandboxHint')
   if (!skill.installed) return t('agent.editor.skillNotInstalled')
   if (skill.installStatus === 'installing') return t('settings.sandbox.skillStatusInstalling')
   if (skill.installStatus === 'failed') return t('settings.sandbox.skillStatusFailed')
@@ -2354,6 +2397,7 @@ function isSkillBusy(skill: CatalogSkillRow): boolean {
 }
 
 function canInstallSkillRow(skill: CatalogSkillRow): boolean {
+  if (skill.execution === 'prompt') return false
   if (!canInstallSkills.value || !hasSandboxSelected.value) return false
   return !skill.installed || skill.installStatus === 'failed'
 }
@@ -2383,6 +2427,7 @@ function namedSandboxConfigs(): SandboxConfigRecord[] {
 }
 
 function autoBindSoleSandbox() {
+  if (hasPromptGrant.value || grantAgentId.value) return
   if (hostOnly.value) return
   if (skillsSelectionMode.value === 'none') return
   if (formData.value.config.sandbox_config_id) return
@@ -2454,7 +2499,7 @@ function pruneSelectedSkills() {
   // A skill being upgraded is briefly not ready, and dropping it here would
   // silently unselect it for good once the agent is saved.
   const names = new Set(catalogSkillRows.value
-    .filter((skill) => skill.selectable || (skill.installed && isSkillBusy(skill)))
+    .filter((skill) => skill.selectable || (skill.installed && isSkillBusy(skill)) || skill.execution === 'prompt' || skill.grant)
     .map((skill) => skill.name))
   const selected: string[] = formData.value.config.selected_skills || []
   const kept = selected.filter((name: string) => names.has(name))
@@ -2464,16 +2509,22 @@ function pruneSelectedSkills() {
 }
 
 async function syncInstalledSkills(force = false) {
+  const generation = ++skillRequest
+  const owner = grantAgentId.value
   autoBindSoleSandbox()
   const configId = skillTargetId.value
   // The editor only edits this workspace's agents, so the sandbox config is
   // local and needs no source-workspace scope.
   await editorResources.ensureSkills(configId, undefined, force)
   try {
-    await editorResources.ensureSkillCatalog(force)
+    const [_, rows] = await Promise.all([editorResources.ensureSkillCatalog(force), owner ? listAgentSkillGrants(owner) : null])
+    if (generation !== skillRequest) return
+    skillGrants.value = (rows?.data ?? []).filter(row => row.agent_id === owner)
     skillCatalog.value = [...editorResources.skillCatalog]
     catalogReady.value = true
   } catch {
+    if (generation !== skillRequest) return
+    skillGrants.value = []
     catalogReady.value = false
   }
   pruneSelectedSkills()

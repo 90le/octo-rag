@@ -40,6 +40,7 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 	skillsSelected := agent.Config.SkillsSelectionMode == "all" ||
 		(agent.Config.SkillsSelectionMode == "selected" && len(agent.Config.SelectedSkills) > 0)
 	grant := types.IMSandboxGrant{
+		AgentID:             agent.ID,
 		SessionID:           binding.sessionID,
 		TenantID:            binding.tenantID,
 		ConfigID:            configID,
