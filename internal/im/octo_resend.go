@@ -2,6 +2,8 @@ package im
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -29,6 +31,45 @@ type outputPointer struct {
 	Hashes    []string
 	Expires   int64
 	Uncertain bool
+	Staged    bool   `json:",omitempty"`
+	Version   string `json:",omitempty"`
+}
+
+// Include the exact object and display name, not only the content. Never put
+// object locations in channel metadata. Old pointers only carried hashes.
+func outputVersion(files types.MessageArtifacts) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, f := range files {
+		_ = enc.Encode([]any{f.URL, f.FileName, f.FileSize, f.ContentHash})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Insert only into a new assistant message. Never replace an existing attachment
+// or a deletion tombstone when a request is replayed.
+func stageOutputRows(tx *gorm.DB, msg *types.Message, files types.MessageArtifacts) error {
+	var parent types.Message
+	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND session_id = ? AND role = ? AND (is_fallback IS NULL OR is_fallback = ?)", msg.ID, msg.SessionID, "assistant", false).First(&parent).Error; err != nil {
+		return err
+	}
+	var count int64
+	if err := tx.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", msg.ID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return ErrScopeDenied
+	}
+	rows := types.NewMessageArtifactRecords(msg.SessionID, msg.ID, files)
+	result := tx.Create(&rows)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(files)) {
+		return ErrScopeDenied
+	}
+	return nil
 }
 
 type originalArtifactReader interface {
@@ -52,6 +93,10 @@ func (b *octoExecutionBinding) outputMapping(db *gorm.DB) *gorm.DB {
 }
 
 func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain bool) error {
+	return b.commitOutputs(ctx, msg, files, uncertain, false)
+}
+
+func (b *octoExecutionBinding) commitOutputs(ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain, stage bool) error {
 	if !b.teamOrigin() || msg == nil || msg.SessionID != b.sessionID || msg.ID == "" || len(files) == 0 || len(files) > 50 {
 		return ErrScopeDenied
 	}
@@ -59,7 +104,7 @@ func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.M
 		return err
 	}
 	now := time.Now()
-	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(30 * 24 * time.Hour).Unix(), Uncertain: uncertain}
+	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(30 * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
 	for _, f := range files {
 		if f.Deleted() || f.ContentHash == "" {
 			return ErrScopeDenied
@@ -78,16 +123,31 @@ func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.M
 		list := []outputPointer{record}
 		for _, o := range old {
 			if o.Input == record.Input {
-				// Replaying a commit must not replace the original bytes, extend
-				// retention or turn an uncertain delivery into a confirmed one.
-				if o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() ||
-					o.Uncertain != record.Uncertain || !slices.Equal(o.Hashes, record.Hashes) {
+				// Only the original finalizer may seal a staged version. Never
+				// repeat external delivery on a duplicate preflight.
+				if stage || o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() ||
+					(o.Version != "" && o.Version != record.Version) || !slices.Equal(o.Hashes, record.Hashes) {
 					return ErrScopeDenied
 				}
-				return nil
+				if !o.Staged {
+					if o.Uncertain != record.Uncertain {
+						return ErrScopeDenied
+					}
+					return nil
+				}
+				if !msg.IsCompleted || msg.IsFallback || msg.Role != "assistant" {
+					return ErrScopeDenied
+				}
+				list[0].Expires = o.Expires
+				continue
 			}
 			if o.Expires > now.Unix() && len(list) < 12 {
 				list = append(list, o)
+			}
+		}
+		if stage {
+			if err := stageOutputRows(tx, msg, files); err != nil {
+				return err
 			}
 		}
 		raw, err := json.Marshal(list)
@@ -215,9 +275,11 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	confirmedCheckpoint := item.Staged && item.Uncertain && confirm && source != "" && item.Version != ""
 	msg, err := s.messageService.GetMessage(callCtx, b.sessionID, item.Message)
 	if err != nil || msg == nil || msg.ID != item.Message || msg.SessionID != b.sessionID || msg.Role != "assistant" ||
-		msg.DeletedAt.Valid || !msg.IsCompleted || msg.IsFallback || len(msg.Artifacts) != 1 ||
+		msg.DeletedAt.Valid || (!msg.IsCompleted && !confirmedCheckpoint) || msg.IsFallback || len(msg.Artifacts) != 1 ||
+		(item.Version != "" && item.Version != outputVersion(msg.Artifacts)) ||
 		msg.Artifacts[0].Deleted() || msg.Artifacts[0].ContentHash != item.Hashes[0] {
 		reply(unavailable)
 		return true
