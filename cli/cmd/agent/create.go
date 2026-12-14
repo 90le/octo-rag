@@ -58,16 +58,16 @@ type createFlagSet struct {
 	kbsSet             bool
 }
 
-const agentCreateExample = `  octo agent create "Support Bot" --model <model-id>
-  octo agent create "Code Reviewer" --model <model-id> --system-prompt-file ./prompt.md --attach-kb kb_eng --attach-kb kb_arch
-  octo agent create "From Template" --model <model-id> --from ag_existing
-  octo agent create --generate-skeleton > my-agent.yaml
-  octo agent create "Tuned" --model <model-id> --config-file ./my-agent.yaml`
+const agentCreateExample = `  octo-rag agent create "Support Bot" --model <model-id>
+  octo-rag agent create "Code Reviewer" --model <model-id> --system-prompt-file ./prompt.md --attach-kb kb_eng --attach-kb kb_arch
+  octo-rag agent create "From Template" --model <model-id> --from ag_existing
+  octo-rag agent create --generate-skeleton > my-agent.yaml
+  octo-rag agent create "Tuned" --model <model-id> --config-file ./my-agent.yaml`
 
 const agentCreateLong = `Create a new custom agent.
 
 --model is required (an agent without a model cannot invoke); discover a
-valid model id with 'octo model list'. The 7
+valid model id with 'octo-rag model list'. The 7
 optional hot-path flags cover the most frequently set AgentConfig fields;
 for the remaining 27 use --config-file with a YAML or JSON document
 matching the AgentConfig schema (run --generate-skeleton to get a
@@ -84,7 +84,7 @@ AI agents: writes a new resource server-side. Failure surfaces as a
 typed code on stderr: input.invalid_argument (bad flags, bad file, or
 bad model), resource.not_found (--from <missing>), auth.unauthenticated.`
 
-// NewCmdCreate builds `octo agent create <name> --model <id>`.
+// NewCmdCreate builds `octo-rag agent create <name> --model <id>`.
 func NewCmdCreate(f *cmdutil.Factory) *cobra.Command {
 	opts := &CreateOptions{}
 	var systemPromptFile, configFile string
@@ -222,9 +222,9 @@ func NewCmdCreate(f *cmdutil.Factory) *cobra.Command {
 		UsedFor:       "Create a new custom agent. --model is required and accepts a model id or name; --attach-kb (repeatable) accepts KB ids or names. Emits the created Agent object.",
 		RequiredFlags: []string{"<name> (positional)", "--model"},
 		Examples: []string{
-			`octo agent create "Support Bot" --model gpt-4o`,
-			`octo agent create "Support Bot" --model gpt-4o --attach-kb kb_eng --system-prompt "You are a support assistant."`,
-			`octo agent create --generate-skeleton   # print a blank config to fill in (no --model needed)`,
+			`octo-rag agent create "Support Bot" --model gpt-4o`,
+			`octo-rag agent create "Support Bot" --model gpt-4o --attach-kb kb_eng --system-prompt "You are a support assistant."`,
+			`octo-rag agent create --generate-skeleton   # print a blank config to fill in (no --model needed)`,
 		},
 		Output: "envelope.data is the created Agent object with id, name, config",
 	})

@@ -137,15 +137,15 @@ func NewRootCmd(f *cmdutil.Factory) *cobra.Command {
 	v, commit, date := build.Info()
 	cmd := &cobra.Command{
 		Use:   identity.Command(),
-		Short: "业问 Octo CLI",
-		Long: `Manage 业问 Octo knowledge bases and documents from the command line.
+		Short: "业问 · Octo RAG CLI",
+		Long: `Manage 业问 · Octo RAG knowledge bases and documents from the command line.
 Run hybrid search, chat with grounded answers, or expose a curated set
 of read and chat tools to AI agents over MCP.`,
-		Example: `  octo profile add prod --host=https://kb.example.com --use
-  octo auth login
-  octo kb list
-  octo chat "summarise the design doc"
-  octo doctor --format json`,
+		Example: `  octo-rag profile add prod --host=https://kb.example.com --use
+  octo-rag auth login
+  octo-rag kb list
+  octo-rag chat "summarise the design doc"
+  octo-rag doctor --format json`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		// Version makes cobra auto-register a `--version` global flag that
@@ -210,7 +210,7 @@ of read and chat tools to AI agents over MCP.`,
 			return f.ApplyLogLevel(c, iostreams.IO.Err)
 		},
 	}
-	// Match `octo version` line format so both forms output the same.
+	// Match `octo-rag version` line format so both forms output the same.
 	cmd.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	addGlobalFlags(cmd)
 	// Wrap cobra's flag-parsing errors as FlagError so cmdutil.ExitCode maps
@@ -276,7 +276,7 @@ func addGlobalFlags(cmd *cobra.Command) {
 	// --log-level applies uniformly to all SDK calls.
 	cmdutil.AddLogLevelFlag(cmd)
 	// --format and --jq are persistent globals so unknown-subcommand paths
-	// (e.g. `octo fooo --format json`) reach the typed-envelope guard
+	// (e.g. `octo-rag fooo --format json`) reach the typed-envelope guard
 	// instead of being rejected as "unknown flag" exit 2 by cobra. Commands
 	// that don't produce JSON output (e.g. `completion bash`) ignore the flag
 	// rather than error — the unified agent contract is worth the trade.
@@ -316,7 +316,7 @@ func newVersionCmd(f *cmdutil.Factory) *cobra.Command {
 	cmdutil.AddFormatFlag(cmd, versionFields...)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:  "show CLI build metadata (version, commit, build date)",
-		Examples: []string{"octo version --format json"},
+		Examples: []string{"octo-rag version --format json"},
 		Output:   "envelope.data is {version, commit, date}",
 	})
 	return cmd
@@ -324,7 +324,7 @@ func newVersionCmd(f *cmdutil.Factory) *cobra.Command {
 
 // installUnknownSubcommandGuard recursively attaches a RunE that emits a typed
 // envelope error when a parent command is invoked with no matching subcommand
-// (e.g. `octo kb bogus`). Without this, cobra falls back to a free-form
+// (e.g. `octo-rag kb bogus`). Without this, cobra falls back to a free-form
 // "unknown command" string error via legacyArgs validation.
 //
 // cobra's legacyArgs (args.go) fires at Find() time when Args == nil:
@@ -342,7 +342,7 @@ func installUnknownSubcommandGuard(cmd *cobra.Command) {
 }
 
 func unknownSubcommandRunE(cmd *cobra.Command, args []string) error {
-	// Group command invoked with no subcommand (e.g. `octo kb`):
+	// Group command invoked with no subcommand (e.g. `octo-rag kb`):
 	// show help rather than emit a confusing `unknown ""` error.
 	if len(args) == 0 {
 		return cmd.Help()

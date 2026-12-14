@@ -81,7 +81,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `internal/skills/skillarchive/` | 管理端预览与智能体资源共用只读 ZIP 索引实现，按租户和版本区分，服务与每轮执行独立缓存 | Octo 新增 |
 | `skills/executive-pptx/` | PPT 生成技能 | Octo 新增 |
 | `tests/octo-agent-eval/` | Agent 问答评测的用例与评分脚本 | Octo 新增 |
-| `cli/internal/identity/` | `octo`、`octo-rag` 和旧命令共用命令树、配置与确认流程。环境连接按命名空间选择，避免跨部署混用 | Octo 扩展 |
+| `cli/internal/identity/` | 默认命令 `octo-rag` 与可选兼容入口 `octo`、`weknora` 共用命令树、配置与确认流程。环境连接按命名空间选择，避免跨部署混用 | Octo 扩展 |
 | `patches/octo/` | 草稿可见性的补丁与测试 | Octo 新增 |
 
 数据源在调度器和同步清理任务启动前接入产品扩展。`internal/container/datasource_extensions.go` 先为通用注册表追加 GitHub 和本地目录连接器，同时注册目录授权管理与 GitHub 计划恢复。目录连接器和管理入口共用必需的授权注册表，初始化失败会阻止依赖解析。`datasource_local_files.go` 只给服务器目录文档流附加逐文件状态接口。目录授权对文档和快照都生效。GitHub 的文档计划和源码快照共用同一缓存范围检查。
@@ -109,6 +109,17 @@ Web 和 IM 共用 `internal/agent/collaboration` 的任务状态、并发、超�
 业问使用独立文档来源，显式嵌入配置、知识运营、数据源和 IM 沙箱四篇公开产品指南。新增手册需在 `docs/octo_guides.go` 登记并更新来源测试。产品参考站的通用说明单独检索，实际可用能力以当前工作区配置为准。
 
 ## 渠道和工作区扩展
+
+| 边界 | 当前实现与迁移方式 |
+|---|---|
+| 通用服务 | `internal/application/service/knowledge_process.go` 的解析发布和异步任务继续共用。优先评估上游解析、失败恢复与后处理改动，再核对文档有效性和原有可见性，禁止按路径整包覆盖。 |
+| 产品专属 | `internal/container/product_extensions.go` 注入工作区路由、产品任务、IM 生命周期和智能体工具。群与子区、原会话授权及知识运营分别落在 `internal/im/octo`、`internal/octointegration`、`internal/octobusiness`。 |
+| 适配层 | `workspaceRoutes` 复用带鉴权的 API 路由组与 RBAC。OpenAPI 从接口更新，六语按领域核对新增键，数据库迁移成对分配新号并保留原版本断言。不得通过删除共享测试消除冲突。 |
+| 可选模块 | `internal/container/container.go` 保留其他渠道工厂。可选 `imExtensions` 在加载渠道前注册，加载后启动报告等后台任务，关闭时逆序释放。空扩展组可运行基础流程，已注册的必需依赖缺失仍应显式失败。 |
+
+**渠道声明和验收。** 消息以 `im.Adapter` 为必需契约。流式替换、全量进度占位、进度卡、协作状态和收件附件分别通过 `StreamSender`、`FullOutputProgressSender`、`ProcessingProgressNotifier`、`TeamProgress`、`FileDownloader` 按需发现。发件能力使用 `generatedFileSender`，与收件能力独立。Octo 内部确认卡、收件恢复和投递重试由已绑定的工厂启动。静态契约仅证明代码支持，各次执行仍核对当前平台模板、会话权限和回执。企业微信 Webhook 不依赖 Octo 卡片。
+
+未注册或空工厂不能启动渠道。接管后缺少工厂时释放本实例取得的租约。工厂未返回有效适配器时执行清理，不登记运行状态。主服务无需知道具体平台的卡片轮询与恢复细节。
 
 转询只在 `RelayRouteAuthority` 给出的工作区、来源、智能体和角色交集内生成候选计划。只查本地时不解析目标、不调用向量模型。按指定名称、提及、同一话题已交付轮次、正例和可选的本地语义匹配选择，歧义先澄清。模型不能返回接收者。目标授权、修订与连接在选择后重新检查。此层未接入实际外发。
 

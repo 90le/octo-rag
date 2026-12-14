@@ -10,9 +10,9 @@ import (
 
 const (
 	// Primary is the product's normal command name.
-	Primary = "octo"
-	// Alternate coexists with an unrelated octo executable on PATH.
-	Alternate = "octo-rag"
+	Primary = "octo-rag"
+	// Alternate is opt-in only. Never install over the Octo messaging client.
+	Alternate = "octo"
 	// Legacy preserves existing shell scripts and agent registrations.
 	Legacy = "weknora"
 
@@ -39,8 +39,8 @@ var (
 
 func commandText(name, envPrefix string) *strings.Replacer {
 	return strings.NewReplacer(
-		"octo ", name+" ", "`octo`", "`"+name+"`",
-		`"octo"`, `"`+name+`"`, "octo,", name+",", "octo's", name+"'s",
+		Primary+" ", name+" ", "`"+Primary+"`", "`"+name+"`",
+		`"`+Primary+`"`, `"`+name+`"`, Primary+",", name+",", Primary+"'s", name+"'s",
 		prefix, envPrefix,
 	)
 }

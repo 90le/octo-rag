@@ -144,46 +144,46 @@ func printErrorEnvelope(w io.Writer, err error) {
 
 // defaultHint returns a canonical actionable hint for known error codes
 // when the call site didn't set one. `auth.unauthenticated` always points
-// at `octo auth login` - covers the broad surface (auth status / kb
+// at `octo-rag auth login` - covers the broad surface (auth status / kb
 // list / kb view / search) without per-command hint plumbing.
 //
 // Empty string for codes without a stable canonical hint.
 func defaultHint(code ErrorCode) string {
 	switch code {
 	case CodeAuthUnauthenticated, CodeAuthBadCredential:
-		return identity.Text("run `octo auth login`")
+		return identity.Text("run `octo-rag auth login`")
 	case CodeAuthTokenExpired:
-		return identity.Text("your session expired; run `octo auth login` to re-authenticate")
+		return identity.Text("your session expired; run `octo-rag auth login` to re-authenticate")
 	case CodeAuthForbidden:
 		return "active profile lacks permission for this resource"
 	case CodeAuthCrossTenantBlocked, CodeAuthTenantMismatch:
-		return identity.Text("verify tenant profile with `octo auth status`")
+		return identity.Text("verify tenant profile with `octo-rag auth status`")
 	case CodeNetworkError:
-		return identity.Text("check base URL reachability with `octo doctor`")
+		return identity.Text("check base URL reachability with `octo-rag doctor`")
 	case CodeServerIncompatibleVersion:
-		return identity.Text("run `octo doctor` to see version skew details")
+		return identity.Text("run `octo-rag doctor` to see version skew details")
 	case CodeServerRateLimited:
 		return "rate-limited; retry after a few seconds"
 	case CodeServerTimeout:
-		return identity.Text("request timed out; retry, or run `octo doctor` to check connectivity")
+		return identity.Text("request timed out; retry, or run `octo-rag doctor` to check connectivity")
 	case CodeResourceNotFound:
 		return "verify the resource ID and try again"
 	case CodeInputInvalidArgument, CodeInputMissingFlag:
-		return identity.Text("see `octo <command> --help` for valid usage")
+		return identity.Text("see `octo-rag <command> --help` for valid usage")
 	case CodeInputConfirmationRequired:
 		return "high-risk write - re-run with -y/--yes after the user explicitly approves"
 	case CodeLocalKeychainDenied:
 		return "verify keyring access; falls back to file storage"
 	case CodeLocalConfigCorrupt:
-		return identity.Text("remove ~/.config/weknora/config.yaml and re-run `octo auth login`")
+		return identity.Text("remove ~/.config/weknora/config.yaml and re-run `octo-rag auth login`")
 	case CodeLocalFileIO:
 		return "check file permissions under $XDG_CONFIG_HOME/weknora/"
 	case CodeKBIDRequired:
-		return identity.Text("run `octo link` to bind this directory to a knowledge base, or pass --kb")
+		return identity.Text("run `octo-rag link` to bind this directory to a knowledge base, or pass --kb")
 	case CodeKBNotFound:
-		return identity.Text("list available with `octo kb list`")
+		return identity.Text("list available with `octo-rag kb list`")
 	case CodeProjectLinkCorrupt:
-		return identity.Text("remove .weknora/project.yaml and run `octo link` again")
+		return identity.Text("remove .weknora/project.yaml and run `octo-rag link` again")
 	case CodeUserAborted:
 		return "no action taken; pass -y/--yes to skip the confirmation prompt"
 	case CodeUploadFileNotFound:

@@ -21,7 +21,7 @@ type Refresher interface {
 // persisted as a side-effect, so callers only need the access value to
 // retry the original request).
 //
-// Single canonical implementation shared by `octo auth refresh` and the
+// Single canonical implementation shared by `octo-rag auth refresh` and the
 // AuthRetryTransport's refresh closure - both used to inline the same
 // six-step sequence with subtly diverging error wording.
 func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refresher, profileName string) (string, error) {
@@ -36,7 +36,7 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 		return "", &Error{
 			Code:    CodeAuthTokenExpired,
 			Message: "refresh token missing for profile " + profileName,
-			Hint:    identity.Text("run `octo auth login` to re-authenticate"),
+			Hint:    identity.Text("run `octo-rag auth login` to re-authenticate"),
 		}
 	}
 
@@ -55,7 +55,7 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 		return "", &Error{
 			Code:    CodeAuthTokenExpired,
 			Message: msg,
-			Hint:    identity.Text("run `octo auth login` to re-authenticate"),
+			Hint:    identity.Text("run `octo-rag auth login` to re-authenticate"),
 		}
 	}
 

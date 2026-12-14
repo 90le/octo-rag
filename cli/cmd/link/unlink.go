@@ -25,22 +25,22 @@ type unlinkResult struct {
 	ProjectLinkPath string `json:"project_link_path"`
 }
 
-// NewCmdUnlink builds `octo unlink`. Walks up from cwd so a user in
+// NewCmdUnlink builds `octo-rag unlink`. Walks up from cwd so a user in
 // a subdirectory of a linked project can unlink without cd-ing up first.
 func NewCmdUnlink() *cobra.Command {
 	opts := &UnlinkOptions{}
 	cmd := &cobra.Command{
 		Use:   "unlink",
 		Short: "Remove the directory's knowledge-base binding",
-		Long: `Removes the .weknora/project.yaml that ` + "`octo link`" + ` previously
+		Long: `Removes the .weknora/project.yaml that ` + "`octo-rag link`" + ` previously
 wrote, so subsequent commands no longer auto-resolve --kb from the link.
 
 Walks up from the current directory until a link is found, mirroring the
 discovery that ` + "`--kb`" + ` resolution uses; you do not need to cd to the
 project root to unlink. Errors with input.invalid_argument when no link
 is present anywhere in the parent chain.`,
-		Example: `  octo unlink           # remove the binding for this project
-  octo unlink --format json    # bare JSON (CI / agents)`,
+		Example: `  octo-rag unlink           # remove the binding for this project
+  octo-rag unlink --format json    # bare JSON (CI / agents)`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -63,7 +63,7 @@ is present anywhere in the parent chain.`,
 				return &cmdutil.Error{
 					Code:    cmdutil.CodeInputInvalidArgument,
 					Message: fmt.Sprintf("no %s/%s found at or above %s", projectlink.DirName, projectlink.FileName, cwd),
-					Hint:    identity.Text("run `octo link --kb <id>` first, or check you're in the right directory"),
+					Hint:    identity.Text("run `octo-rag link --kb <id>` first, or check you're in the right directory"),
 				}
 			}
 			if handled, err := cmdutil.HandleDryRun(c, opts.DryRun, cmdutil.DryRunPlan{
@@ -81,7 +81,7 @@ is present anywhere in the parent chain.`,
 		UsedFor: "Remove the .weknora/project.yaml KB binding from the current directory tree. No flags required; walks up from cwd to find the link.",
 		Output:  "envelope.data has project_link_path of the removed file",
 		Examples: []string{
-			"octo unlink",
+			"octo-rag unlink",
 		},
 	})
 	return cmd
@@ -100,7 +100,7 @@ func runUnlink(opts *UnlinkOptions, fopts *cmdutil.FormatOptions) error {
 		return &cmdutil.Error{
 			Code:    cmdutil.CodeInputInvalidArgument,
 			Message: fmt.Sprintf("no %s/%s found at or above %s", projectlink.DirName, projectlink.FileName, cwd),
-			Hint:    identity.Text("run `octo link --kb <id>` first, or check you're in the right directory"),
+			Hint:    identity.Text("run `octo-rag link --kb <id>` first, or check you're in the right directory"),
 		}
 	}
 	if err := projectlink.Remove(linkPath); err != nil {

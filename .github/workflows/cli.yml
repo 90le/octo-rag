@@ -108,7 +108,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           make build
-          for name in octo octo-rag weknora; do
+          test -x bin/octo-rag && test ! -e bin/octo && test ! -e bin/weknora
+          dest="$RUNNER_TEMP/cli install"
+          mkdir -p "$dest"
+          printf 'messaging' > "$dest/octo"
+          make install BINDIR="$dest"
+          test "$(cat "$dest/octo")" = messaging && test ! -e "$dest/weknora"
+          "$dest/octo-rag" --version | grep -F 'octo-rag '
+          if make install BINDIR="$dest"; then exit 1; fi
+          make compat
+          for name in octo-rag octo weknora; do
             "bin/$name" --version | grep -F "$name "
             "bin/$name" schema kb delete | jq -e --arg cli "$name " '
               .ok and .data.command == "kb delete" and

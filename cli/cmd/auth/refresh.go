@@ -23,12 +23,12 @@ var authRefreshFields = []string{"profile"}
 // refreshResult is the typed payload emitted under data on success. Token
 // values are intentionally NOT included - emitting them would leak secrets
 // into stdout / agent transcripts. Agents needing to verify the new token
-// can re-run `octo auth status` (live API check).
+// can re-run `octo-rag auth status` (live API check).
 type refreshResult struct {
 	Profile string `json:"profile"`
 }
 
-// NewCmdRefresh builds `octo auth refresh`. Renews the JWT access
+// NewCmdRefresh builds `octo-rag auth refresh`. Renews the JWT access
 // token by spending the stored refresh_token via POST /auth/refresh -
 // the standard OAuth refresh-token grant.
 //
@@ -39,14 +39,14 @@ func NewCmdRefresh(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "refresh",
 		Short: "Renew the JWT access token using the stored refresh token",
-		Long: `Reads the refresh token previously stored by ` + "`octo auth login`" + ` and
+		Long: `Reads the refresh token previously stored by ` + "`octo-rag auth login`" + ` and
 exchanges it for a new access + refresh token pair via POST /api/v1/auth/refresh.
 Both new tokens replace the existing entries in the OS keyring.
 
 API-key profiles are rejected with input.invalid_argument - they have no
 refresh semantic. Rotate the key in the server UI instead.`,
-		Example: `  octo auth refresh                      # refresh the active profile
-  octo --profile staging auth refresh   # refresh a specific profile`,
+		Example: `  octo-rag auth refresh                      # refresh the active profile
+  octo-rag --profile staging auth refresh   # refresh a specific profile`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -68,7 +68,7 @@ refresh semantic. Rotate the key in the server UI instead.`,
 						"authenticated via "+kind+" (stateless env credential): there is no stored JWT to refresh — env credentials are supplied fresh each call, so no refresh is needed")
 				}
 				return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-					"no active profile configured; run `octo auth login` to set one up")
+					"no active profile configured; run `octo-rag auth login` to set one up")
 			}
 			prof, ok := cfg.Profiles[name]
 			if !ok {
@@ -80,9 +80,9 @@ refresh semantic. Rotate the key in the server UI instead.`,
 					fmt.Sprintf("profile %q has no host", name))
 			}
 			if prof.RefreshRef == "" {
-				hint := identity.Text("api-key profiles can't be refreshed - rotate the key in the server UI and run `octo auth login --with-token`")
+				hint := identity.Text("api-key profiles can't be refreshed - rotate the key in the server UI and run `octo-rag auth login --with-token`")
 				if prof.APIKeyRef == "" {
-					hint = identity.Text("no refresh token stored - run `octo auth login` to authenticate")
+					hint = identity.Text("no refresh token stored - run `octo-rag auth login` to authenticate")
 				}
 				return &cmdutil.Error{
 					Code:    cmdutil.CodeInputInvalidArgument,
@@ -105,8 +105,8 @@ refresh semantic. Rotate the key in the server UI instead.`,
 		UsedFor: "Renew the JWT access token for the active profile (override with the global --profile) using the stored refresh token. API-key profiles are rejected.",
 		Output:  "envelope.data has profile name that was refreshed",
 		Examples: []string{
-			"octo auth refresh",
-			"octo --profile staging auth refresh",
+			"octo-rag auth refresh",
+			"octo-rag --profile staging auth refresh",
 		},
 	})
 	return cmd
@@ -131,7 +131,7 @@ func runRefresh(ctx context.Context, opts *RefreshOptions, fopts *cmdutil.Format
 				"authenticated via "+kind+" (stateless env credential): there is no stored JWT to refresh — env credentials are supplied fresh each call, so no refresh is needed")
 		}
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-			"no active profile configured; run `octo auth login` to set one up")
+			"no active profile configured; run `octo-rag auth login` to set one up")
 	}
 	c, ok := cfg.Profiles[name]
 	if !ok {
@@ -143,9 +143,9 @@ func runRefresh(ctx context.Context, opts *RefreshOptions, fopts *cmdutil.Format
 			fmt.Sprintf("profile %q has no host", name))
 	}
 	if c.RefreshRef == "" {
-		hint := identity.Text("api-key profiles can't be refreshed - rotate the key in the server UI and run `octo auth login --with-token`")
+		hint := identity.Text("api-key profiles can't be refreshed - rotate the key in the server UI and run `octo-rag auth login --with-token`")
 		if c.APIKeyRef == "" {
-			hint = identity.Text("no refresh token stored - run `octo auth login` to authenticate")
+			hint = identity.Text("no refresh token stored - run `octo-rag auth login` to authenticate")
 		}
 		return &cmdutil.Error{
 			Code:    cmdutil.CodeInputInvalidArgument,

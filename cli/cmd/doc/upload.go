@@ -66,7 +66,7 @@ type UploadService interface {
 	) (*sdk.Knowledge, error)
 }
 
-// NewCmdUpload builds `octo doc upload <file>`.
+// NewCmdUpload builds `octo-rag doc upload <file>`.
 func NewCmdUpload(f *cmdutil.Factory) *cobra.Command {
 	opts := &UploadOptions{}
 	cmd := &cobra.Command{
@@ -85,8 +85,8 @@ The two input modes (positional file / --recursive directory walk) are
 mutually exclusive - pass exactly one. Use --recursive --glob to upload a
 directory tree (see Examples); subdirectories are preserved as knowledge-base
 folders, so a nested file lands at its path relative to the walked directory.
-To ingest a remote URL use "octo doc fetch";
-to create an entry from inline text use "octo doc create".
+To ingest a remote URL use "octo-rag doc fetch";
+to create an entry from inline text use "octo-rag doc create".
 
 Server-side ingestion knobs:
 
@@ -99,12 +99,12 @@ Server-side ingestion knobs:
                            input.invalid_argument.
   --channel <name>         Override the ingestion-channel tag (default "api").
                            Applies to file / --recursive.`,
-		Example: `  octo doc upload report.pdf
-  octo doc upload notes.md --kb a32a63ff-fb36-4874-bcaa-30f48570a694
-  octo doc upload notes.md --kb my-kb
-  octo doc upload q3.pdf --name "Q3 Marketing Report.pdf"
-  octo doc upload report.pdf --enable-multimodel --metadata team=alpha --metadata sprint=Q4
-  octo doc upload ./docs --recursive --glob '*.pdf' --metadata team=alpha`,
+		Example: `  octo-rag doc upload report.pdf
+  octo-rag doc upload notes.md --kb a32a63ff-fb36-4874-bcaa-30f48570a694
+  octo-rag doc upload notes.md --kb my-kb
+  octo-rag doc upload q3.pdf --name "Q3 Marketing Report.pdf"
+  octo-rag doc upload report.pdf --enable-multimodel --metadata team=alpha --metadata sprint=Q4
+  octo-rag doc upload ./docs --recursive --glob '*.pdf' --metadata team=alpha`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -195,8 +195,8 @@ Server-side ingestion knobs:
 		UsedFor:       "Upload a local file to the resolved knowledge base. KB resolved via --kb flag, OCTO_RAG_KB_ID env, or project link. Emits the created Knowledge object with its id.",
 		RequiredFlags: []string{"<file> (positional)", "--kb (or OCTO_RAG_KB_ID / project link)"},
 		Examples: []string{
-			`octo doc upload report.pdf --kb kb_eng`,
-			`octo doc upload report.pdf --kb kb_eng --jq .data.id   # then: doc wait <id>`,
+			`octo-rag doc upload report.pdf --kb kb_eng`,
+			`octo-rag doc upload report.pdf --kb kb_eng --jq .data.id   # then: doc wait <id>`,
 		},
 		Output: "envelope.data is the created Knowledge object with id, knowledge_base_id, file_name, parse_status",
 	})
@@ -250,7 +250,7 @@ func validateUploadFlags(opts *UploadOptions, args []string) error {
 		// MinimumNArgs(1) would emit — consistent with every other command
 		// that requires a positional argument.
 		return cmdutil.NewFlagError(errors.New(
-			"a file path is required (or use `octo doc fetch` for URLs, `octo doc create` for inline text)"))
+			"a file path is required (or use `octo-rag doc fetch` for URLs, `octo-rag doc create` for inline text)"))
 	}
 	if opts.Recursive {
 		return validateRecursiveUploadFlags(opts)

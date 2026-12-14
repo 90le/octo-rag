@@ -62,12 +62,12 @@ and writes input.confirmation_required to stderr. NEVER auto-pass -y
 without the user's explicit go-ahead — the exit-10 protocol exists
 exactly to guard against unintended deletes.`
 
-const chunkDeleteExample = `  octo chunk delete chunk_abc --doc doc_xyz                  # interactive confirm
-  octo chunk delete chunk_abc --doc doc_xyz -y               # no prompt
-  octo chunk delete chunk_abc --doc doc_xyz -y --format json # bare {id, deleted:true} JSON
-  octo chunk delete c1 c2 c3 --doc doc_xyz -y                # delete 3 chunks under same doc, keep-going`
+const chunkDeleteExample = `  octo-rag chunk delete chunk_abc --doc doc_xyz                  # interactive confirm
+  octo-rag chunk delete chunk_abc --doc doc_xyz -y               # no prompt
+  octo-rag chunk delete chunk_abc --doc doc_xyz -y --format json # bare {id, deleted:true} JSON
+  octo-rag chunk delete c1 c2 c3 --doc doc_xyz -y                # delete 3 chunks under same doc, keep-going`
 
-// NewCmdDelete builds `octo chunk delete <chunk-id> [<chunk-id>...] --doc <doc-id>`.
+// NewCmdDelete builds `octo-rag chunk delete <chunk-id> [<chunk-id>...] --doc <doc-id>`.
 func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 	opts := &DeleteOptions{}
 	cmd := &cobra.Command{
@@ -100,7 +100,7 @@ func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 				opts.ChunkID = args[0]
 				return runDelete(c.Context(), opts, fopts, cli, f.Prompter())
 			}
-			batchRetry := append([]string{"octo", "chunk", "delete"}, args...)
+			batchRetry := append([]string{"octo-rag", "chunk", "delete"}, args...)
 			batchRetry = append(batchRetry, "--doc", opts.DocID, "-y")
 			if err := cmdutil.ConfirmDestructiveBatch(f.Prompter(), opts.Yes, fopts.WantsJSON(), "delete", "chunk", len(args), "chunk.delete", batchRetry); err != nil {
 				return err
@@ -132,9 +132,9 @@ func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 		UsedFor:       "permanently delete one or more chunks from a document",
 		RequiredFlags: []string{"<chunk-id>... (positional, at least one)", "--doc <doc-id>"},
 		Examples: []string{
-			"octo chunk delete chunk_abc --doc doc_xyz -y",
-			"octo chunk delete c1 c2 c3 --doc doc_xyz -y",
-			"octo chunk delete chunk_abc --doc doc_xyz -y --format json",
+			"octo-rag chunk delete chunk_abc --doc doc_xyz -y",
+			"octo-rag chunk delete c1 c2 c3 --doc doc_xyz -y",
+			"octo-rag chunk delete chunk_abc --doc doc_xyz -y --format json",
 		},
 		Output: "envelope.data shape depends on the form: a single chunk id -> {id, deleted:true}; multiple ids -> batch envelope (top-level status success|partial|error, ok=(failures==0), data per-item [{id, ok, error?}], meta.successes/failures — read data[].ok per id).",
 		Warnings: []string{
@@ -146,7 +146,7 @@ func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 }
 
 func runDelete(ctx context.Context, opts *DeleteOptions, fopts *cmdutil.FormatOptions, svc DeleteService, p prompt.Prompter) error {
-	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "chunk", opts.ChunkID, "chunk.delete", []string{"octo", "chunk", "delete", opts.ChunkID, "--doc", opts.DocID, "-y"}); err != nil {
+	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "chunk", opts.ChunkID, "chunk.delete", []string{"octo-rag", "chunk", "delete", opts.ChunkID, "--doc", opts.DocID, "-y"}); err != nil {
 		return err
 	}
 	if err := svc.DeleteChunk(ctx, opts.DocID, opts.ChunkID); err != nil {

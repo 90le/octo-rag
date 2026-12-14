@@ -47,7 +47,7 @@ type viewData struct {
 	ProjectLink    string `json:"project_link"`
 }
 
-// NewCmdView builds `octo config view`. Read-only inspection of the
+// NewCmdView builds `octo-rag config view`. Read-only inspection of the
 // resolved config and resolution chain. Never builds the SDK client and
 // never issues a network request: KB resolution uses ResolveKBLocal, secrets
 // storage is detected from the store type, and everything else is read from
@@ -78,9 +78,9 @@ even when no profile or KB is configured (sources report "(none)" /
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor: "inspect the resolved CLI config and resolution chain (active profile, host, kb, log level, default format, file paths) without mutating or hitting the network",
 		Examples: []string{
-			"octo config view",
-			"octo config view --format json",
-			"octo config view --jq '.data.active_profile'",
+			"octo-rag config view",
+			"octo-rag config view --format json",
+			"octo-rag config view --jq '.data.active_profile'",
 		},
 		Output: "envelope.data is {active_profile, profile_source, auth_source, host, kb_id, kb_source, log_level, log_level_source, format_default, config_file, cache_dir, secrets, project_link}. auth_source reports whether the active credential is the profile+keyring or a stateless OCTO_RAG_TOKEN/OCTO_RAG_API_KEY env override.",
 	})
