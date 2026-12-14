@@ -69,7 +69,7 @@ func (s *RelayStore) OpenRelayTurn(ctx context.Context, tenant uint64, targetID 
 	}
 	if err = auth.CheckRelayOrigin(ctx, t, origin); err != nil {
 		if errors.Is(err, ErrRelayRevoked) {
-			if stopErr := s.SetEnabled(ctx, tenant, t.ID, revision, false); stopErr != nil {
+			if stopErr := s.setRelayEnabled(ctx, tenant, t.ID, revision, false, true); stopErr != nil {
 				return RelayTurn{}, "", stopErr
 			}
 		}
