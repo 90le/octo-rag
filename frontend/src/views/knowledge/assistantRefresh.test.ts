@@ -119,6 +119,7 @@ test('refreshes the mounted KB list with force for knowledge_base changes only',
   const f = fixture(t)
   const fetchKnowledgeBasesForList = t.mock.fn(async (_params: unknown, _force: boolean) => [{ id: 'kb', name: 'Updated KB' }])
   const { vm } = f.component(new URL('./KnowledgeBaseList.vue', import.meta.url), {
+    '@/stores/deploymentCapabilities': { useDeploymentCapabilitiesStore: () => ({ isSupported: () => true }) },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({}) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: {} },

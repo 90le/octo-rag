@@ -38,6 +38,7 @@ async function setup(t: TestContext, initialKbId = 'kb-a') {
     return d.promise
   })
   const page = f.component(new URL('./KnowledgeBase.vue', import.meta.url), {
+    '@/stores/deploymentCapabilities': { useDeploymentCapabilitiesStore: () => ({ isSupported: () => true }) },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {} }) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: { success: t.mock.fn(), error: t.mock.fn(), warning: t.mock.fn(), info: t.mock.fn() } },

@@ -19,4 +19,17 @@ export const operationsMenu = {
   minRole: 'admin',
 } as const
 
-export const octoWorkspaceMenus = [channelMenu, operationsMenu] as const
+type WorkspaceMenu = typeof channelMenu | typeof operationsMenu
+export const octoWorkspaceMenus: readonly WorkspaceMenu[] = [channelMenu, operationsMenu]
+
+// A shortcut must not outlive the registered module or bypass the route policy.
+// Knowledge-use checks that protect deletion remain independent of navigation.
+export function canOpenOctoGroups(
+  router: { hasRoute: (name: string) => boolean },
+  auth: { hasRole: (role: 'admin') => boolean; canAccessAllTenants?: boolean },
+  deployment: { isSupported: (key: 'integrations.im') => boolean },
+) {
+  return router.hasRoute('octoGroups') && router.hasRoute(channelMenu.routeName)
+    && (auth.hasRole(channelMenu.minRole) || !!auth.canAccessAllTenants)
+    && deployment.isSupported(channelMenu.requiredCapability)
+}

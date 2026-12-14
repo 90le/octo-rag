@@ -14,6 +14,8 @@ import KBSwitcherDropdown from '@/components/KBSwitcherDropdown.vue';
 import { useUIStore } from '@/stores/ui';
 import { useOrganizationStore } from '@/stores/organization';
 import { useAuthStore } from '@/stores/auth';
+import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
+import { canOpenOctoGroups } from '../../config/octoWorkspace';
 import { permissionCanEditKB, permissionCanManageKB } from '@/utils/kbPermission';
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { useEditorResourcesStore } from '@/stores/editorResources';
@@ -24,6 +26,8 @@ const authStore = useAuthStore();
 const chatResources = useChatResourcesStore();
 const editorResources = useEditorResourcesStore();
 const router = useRouter();
+const deployment = useDeploymentCapabilitiesStore();
+const canNavigateOcto = computed(() => canOpenOctoGroups(router, authStore, deployment));
 import {
   batchQueryKnowledge,
   listKnowledgeTags,
@@ -2530,7 +2534,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
             <!-- 标题行右侧的动作锚点：聚拢"信息"和"设置"两个圆形按钮。 -->
             <div class="kb-title-actions">
               <t-button v-if="kbId" variant="text" size="small" @click="sourceBrowserVisible=true">{{ t('datasource.source.browse') }}</t-button>
-              <OctoKBUses v-if="kbId && (authStore.hasRole('admin') || authStore.canAccessAllTenants)" :kb-id="kbId" />
+              <OctoKBUses v-if="kbId && canNavigateOcto" :kb-id="kbId" />
               <t-button v-if="kbId && (authStore.hasRole('admin') || authStore.canAccessAllTenants)" variant="text" size="small" @click="router.push({name:'knowledgeContacts',params:{kbId}})">联系人</t-button>
               <KBInfoPopover v-if="kbInfo && !authStore.isLiteMode" :kb-info="kbInfo"
                 :supported-file-types="[...supportedFileTypes]" />

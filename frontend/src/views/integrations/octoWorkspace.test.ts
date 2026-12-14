@@ -16,6 +16,7 @@ import { fixture, flush } from '../../test-utils/vueFixture.ts'
 function settingsFixture(t: TestContext) {
   const f = fixture(t)
   const pushes: unknown[] = []
+  const routes = reactive(new Set(['octoGroups', 'knowledgeChannels']))
   const route = { path: '/platform/chat/current', query: { agentId: 'unrelated', view: 'issues', tab: 'embed' } }
   const auth = reactive({
     currentTenantRole: 'admin',
@@ -37,7 +38,7 @@ function settingsFixture(t: TestContext) {
     closeSettings() { this.showSettingsModal = false; this.settingsInitialSection = '' },
   })
   const { vm } = f.component(new URL('../settings/Settings.vue', import.meta.url), {
-    'vue-router': { useRoute: () => route, useRouter: () => ({ push: (value: unknown) => pushes.push(value) }) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ hasRoute: (name: string) => routes.has(name), push: (value: unknown) => pushes.push(value) }) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key, te: () => true }) },
     'tdesign-vue-next': { MessagePlugin: { warning: assert.fail } },
     '@/stores/auth': { useAuthStore: () => auth },
@@ -53,11 +54,11 @@ function settingsFixture(t: TestContext) {
     '@/config/toolbox': toolbox,
     '@/utils/skillTarget': skillTarget,
   })
-  return { vm, auth, deployment, ui, pushes, window: f.window }
+  return { vm, auth, deployment, routes, ui, pushes, window: f.window }
 }
 
 test('the full settings sidebar hides both channel shortcuts unless role and IM deployment allow them', async t => {
-  const { vm, auth, deployment } = settingsFixture(t)
+  const { vm, auth, deployment, routes } = settingsFixture(t)
   const visible = () => Array.from(vm.navItems, (item: { key: string }) => item.key)
     .filter(key => key === 'integration-im' || key === 'integration-octo')
   for (const role of ['viewer', 'contributor', 'admin', 'owner']) {
@@ -68,6 +69,12 @@ test('the full settings sidebar hides both channel shortcuts unless role and IM 
   auth.currentTenantRole = 'viewer'
   auth.canAccessAllTenants = true
   assert.deepEqual(visible(), ['integration-octo', 'integration-im'])
+  routes.delete('octoGroups')
+  assert.deepEqual(visible(), ['integration-im'])
+  routes.delete('knowledgeChannels')
+  assert.deepEqual(visible(), [])
+  routes.add('octoGroups')
+  routes.add('knowledgeChannels')
   deployment.im = false
   assert.deepEqual(visible(), [])
   assert.ok(vm.navItems.some((item: { key: string }) => item.key === 'integration-embed'))

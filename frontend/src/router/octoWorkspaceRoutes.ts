@@ -1,17 +1,25 @@
 import type { RouteRecordRaw } from 'vue-router'
-import { channelMenu, operationsMenu } from '../config/octoWorkspace'
+import { channelMenu, operationsMenu, octoWorkspaceMenus } from '../config/octoWorkspace'
 
 const workspace = () => import('../views/integrations/OctoWorkspace.vue')
 const issues = () => import('../views/integrations/OctoIssuesPage.vue')
 
 const base = { requiresInit: true, requiresAuth: true, knowledgeOperations: true }
 const admin = { ...base, requiresWorkspaceAdmin: true }
-const channel = { ...admin, workspaceMenu: channelMenu.path, requiredCapability: channelMenu.requiredCapability }
-const operations = { ...admin, workspaceMenu: operationsMenu.path }
+function workspaceMeta(menu: typeof channelMenu | typeof operationsMenu) {
+  return {
+    ...base,
+    workspaceMenu: menu.path,
+    requiresWorkspaceAdmin: menu.minRole === 'admin',
+    ...('requiredCapability' in menu ? { requiredCapability: menu.requiredCapability } : {}),
+  }
+}
+const channel = workspaceMeta(channelMenu)
+const operations = workspaceMeta(operationsMenu)
 
 // These are platform children. The shared router enforces their access metadata
 // and owns the settings outlet, including redirects for existing bookmarks.
-export const octoWorkspaceRoutes: RouteRecordRaw[] = [
+const children: RouteRecordRaw[] = [
   { path: channelMenu.path, name: channelMenu.routeName, component: workspace, meta: { ...channel } },
   { path: 'channels/octo', name: 'octoGroups', component: workspace, meta: { ...channel } },
   { path: 'issues', name: 'knowledgeIssues', component: issues, meta: { ...operations } },
@@ -32,3 +40,10 @@ export const octoWorkspaceRoutes: RouteRecordRaw[] = [
     meta: { ...base, workspaceMenu: 'knowledge-bases', requiresSystemAdmin: true },
   },
 ]
+
+export function registeredWorkspaceRoutes(menus: typeof octoWorkspaceMenus) {
+  return children.filter(({ meta }) => meta?.workspaceMenu === 'knowledge-bases'
+    || menus.some(menu => menu.path === meta?.workspaceMenu))
+}
+
+export const octoWorkspaceRoutes = registeredWorkspaceRoutes(octoWorkspaceMenus)

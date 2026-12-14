@@ -207,6 +207,22 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await page.getByRole('button', { name: '按所选日期生成' }).count(), 0)
     assert.equal(await page.evaluate(() => window.workspaceFixture.calls.some(path =>
       typeof path === 'string' && path.includes('schedule_id=weekly'))), false)
+    // Revoke in place without asking the caller to navigate away first.
+    await page.evaluate(() => { window.workspaceFixture.auth.currentTenantRole = 'viewer' })
+    await page.waitForURL(origin + '/platform/knowledge-bases')
+    await workspace.waitFor({ state: 'detached' })
+    assert.deepEqual(await workspaceMenus(), [])
+    await page.evaluate(async () => {
+      const { auth, deployment, router } = window.workspaceFixture
+      auth.currentTenantRole = 'admin'
+      deployment.im = true
+      await router.push('/platform/channels/octo')
+    })
+    await expectWorkspace('/platform/channels/octo', '.octo-management')
+    await page.evaluate(() => { window.workspaceFixture.deployment.im = false })
+    await page.waitForURL(origin + '/platform/knowledge-bases')
+    await workspace.waitFor({ state: 'detached' })
+    assert.deepEqual(await workspaceMenus(), ['issues'])
     assert.deepEqual(errors, [])
   } finally {
     await browser?.close()

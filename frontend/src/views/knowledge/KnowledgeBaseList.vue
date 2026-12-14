@@ -659,7 +659,7 @@
               <li v-for="use in deleteImpactRows" :key="use.scope_id">
                 <strong>{{ use.display_name }}</strong>
                 <span>{{ use.subarea_id ? '子区' : '主群' }} · {{ octoImpactLabel(use) }} · Bot：{{ use.account_id }}</span>
-                <router-link :to="{ name: 'octoGroups', query: { scope: use.query_mode === 'inherited' ? use.from_scope_id : use.scope_id } }">{{ use.query_mode === 'inherited' ? '查看主群绑定' : '查看区域设置' }}</router-link>
+                <router-link v-if="canNavigateOcto" :to="{ name: 'octoGroups', query: { scope: use.query_mode === 'inherited' ? use.from_scope_id : use.scope_id } }">{{ use.query_mode === 'inherited' ? '查看主群绑定' : '查看区域设置' }}</router-link>
               </li>
             </ul>
           </template>
@@ -764,6 +764,8 @@ import { useChatResourcesStore } from '@/stores/chatResources'
 import { formatStringDate } from '@/utils/index'
 import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
+import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
+import { canOpenOctoGroups } from '../../config/octoWorkspace'
 import { useOrganizationStore } from '@/stores/organization'
 import { listOrganizationSharedKnowledgeBases, type SharedKnowledgeBase, type OrganizationSharedKnowledgeBaseItem, type SourceFromAgentInfo } from '@/api/organization'
 import { mergeAllScopeKnowledgeBases, type OwnedKnowledgeBase, type SharedKnowledgeBaseLike } from './kbListMerge'
@@ -794,6 +796,8 @@ const router = useRouter()
 const route = useRoute()
 const uiStore = useUIStore()
 const authStore = useAuthStore()
+const deployment = useDeploymentCapabilitiesStore()
+const canNavigateOcto = computed(() => canOpenOctoGroups(router, authStore, deployment))
 const { loaded: modelsReadyLoaded, isReadyForDocumentKb } = useTenantModelReadiness()
 const orgStore = useOrganizationStore()
 const chatResources = useChatResourcesStore()
