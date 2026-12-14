@@ -218,6 +218,7 @@ func skillRequirements(b *SkillBundle) (string, []string) {
 	return "prompt", deps
 }
 
+// SkillVersions lists the current package first and marks missing or altered archives as unavailable.
 func (s *TenantSkillService) SkillVersions(ctx context.Context, tenant uint64, id string) ([]SkillVersionView, error) {
 	db := skillCenterDB(ctx, s.skills)
 	if db == nil {
@@ -249,6 +250,8 @@ func (s *TenantSkillService) SkillVersions(ctx context.Context, tenant uint64, i
 	return out, nil
 }
 
+// RollbackSkill restores a verified catalog package if the current digest still
+// matches the one reviewed by the administrator. Existing installations stay pinned.
 func (s *TenantSkillService) RollbackSkill(ctx context.Context, tenant uint64, id, digest, expected string) error {
 	if len(digest) != 64 || len(expected) != 64 || digest == expected {
 		return apperrors.NewBadRequestError("two distinct skill digests required")

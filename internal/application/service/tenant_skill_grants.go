@@ -22,6 +22,7 @@ type skillGrant struct {
 
 func (skillGrant) TableName() string { return "octo_skill_grants" }
 
+// SkillGrantView reports an agent's approved package, selection and runtime readiness.
 type SkillGrantView struct {
 	Name         string `json:"name"`
 	Selected     bool   `json:"selected"`
@@ -32,6 +33,7 @@ type SkillGrantView struct {
 	Execution    string `json:"execution"`
 }
 
+// SkillGrantItem identifies the exact catalog package reviewed for a batch change.
 type SkillGrantItem struct {
 	ID           string `json:"id"`
 	BundleSHA256 string `json:"bundle_sha256"`
@@ -45,6 +47,7 @@ type SkillGrantBatch struct {
 	Action   string           `json:"action"`
 }
 
+// SkillGrants lists non-revoked approvals for a catalog entry or an agent in this workspace.
 func (s *TenantSkillService) SkillGrants(ctx context.Context, tenant uint64, id, agent string) ([]SkillGrantView, error) {
 	db := skillCenterDB(ctx, s.skills)
 	if db == nil {
@@ -123,6 +126,8 @@ func (b SkillGrantBatch) valid() bool {
 	return true
 }
 
+// ChangeSkillGrants applies an approval or revocation batch atomically without
+// modifying agent selections or installing packages in sandbox images.
 func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint64, b SkillGrantBatch) error {
 	if !b.valid() || tenant == 0 {
 		return apperrors.NewBadRequestError("invalid skill approval snapshot")

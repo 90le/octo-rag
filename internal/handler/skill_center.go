@@ -17,6 +17,7 @@ func (h *SkillHandler) center(c *gin.Context) *service.TenantSkillService {
 	return svc
 }
 
+// SkillVersions returns version history for one workspace catalog entry.
 func (h *SkillHandler) SkillVersions(c *gin.Context) {
 	svc := h.center(c)
 	if svc == nil {
@@ -30,6 +31,7 @@ func (h *SkillHandler) SkillVersions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": versions})
 }
 
+// RollbackSkill requests a catalog rollback guarded by the expected current digest.
 func (h *SkillHandler) RollbackSkill(c *gin.Context) {
 	svc := h.center(c)
 	if svc == nil {
@@ -51,6 +53,7 @@ func (h *SkillHandler) RollbackSkill(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
+// SkillGrants returns approvals filtered by catalog entry or agent.
 func (h *SkillHandler) SkillGrants(c *gin.Context) {
 	svc := h.center(c)
 	if svc == nil {
@@ -64,6 +67,7 @@ func (h *SkillHandler) SkillGrants(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": rows})
 }
 
+// ChangeSkillGrants submits an administrator's batch of version-specific approvals or revocations.
 func (h *SkillHandler) ChangeSkillGrants(c *gin.Context) {
 	svc := h.center(c)
 	if svc == nil {
