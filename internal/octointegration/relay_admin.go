@@ -112,9 +112,7 @@ func (rule RelayRule) valid() bool {
 // child of that group as an ordinary source, even via a different account.
 func validateRelayScopes(db *gorm.DB, t RelayTarget, ids []string) error {
 	var count int64
-	err := db.Model(&Scope{}).Where("tenant_id = ? AND id IN ? AND group_id <> ?", t.TenantID, ids, t.GroupID).
-		Where("name_source = ? AND sync_status = ? AND verified_at IS NOT NULL AND member_questions_enabled = ?", "octo", "verified", true).
-		Count(&count).Error
+	err := verifiedRelayScopes(db, t.TenantID).Where("id IN ? AND group_id <> ?", ids, t.GroupID).Count(&count).Error
 	if err != nil {
 		return err
 	}
@@ -124,15 +122,26 @@ func validateRelayScopes(db *gorm.DB, t RelayTarget, ids []string) error {
 	return nil
 }
 
+func verifiedRelayScopes(db *gorm.DB, tenant uint64) *gorm.DB {
+	return db.Model(&Scope{}).Where("tenant_id = ?", tenant).
+		Where("name_source = ? AND sync_status = ? AND verified_at IS NOT NULL AND member_questions_enabled = ?", "octo", "verified", true)
+}
+
+type relayRuleRow struct {
+	RelayTarget
+	RuleJSON *string
+}
+
 func (s *RelayStore) readRule(ctx context.Context, tenant uint64, id string) (relayRuleView, error) {
-	var row struct {
-		RelayTarget
-		RuleJSON *string
-	}
+	var row relayRuleRow
 	err := s.db.WithContext(ctx).Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error
 	if err != nil {
 		return relayRuleView{}, err
 	}
+	return row.view()
+}
+
+func (row relayRuleRow) view() (relayRuleView, error) {
 	view := relayRuleView{relaySummary: targetSummary(row.RelayTarget)}
 	if row.RuleJSON != nil {
 		if json.Unmarshal([]byte(*row.RuleJSON), &view.Rule) != nil || view.Rule == nil || !view.Rule.valid() {
@@ -267,14 +276,15 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 	if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) {
 		return false, "outside_rule"
 	}
-	lower := strings.ToLower(question)
+	lower := relayNormalized(question)
 	for _, s := range rule.Exclusions {
-		if strings.Contains(lower, strings.ToLower(s)) {
+		if strings.Contains(lower, relayNormalized(s)) {
 			return false, "excluded"
 		}
 	}
+	topic := relayTopicPhrase(question)
 	for _, s := range rule.NegativeExamples {
-		if strings.EqualFold(question, s) {
+		if strings.EqualFold(question, s) || topic == relayTopicPhrase(s) {
 			return false, "negative_example"
 		}
 	}
@@ -285,6 +295,9 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 	}
 	if kind := relayMentionKind(&rule, question); kind != "" {
 		return true, kind
+	}
+	if rule.coversRelayTopic(topic) {
+		return true, "capability"
 	}
 	return false, "no_match"
 }

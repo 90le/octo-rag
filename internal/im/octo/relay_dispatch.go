@@ -59,24 +59,16 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err != nil || len(f.candidates) == 0 {
 		return false, nil
 	}
-	if q := in.Message.Quote; q != nil {
-		if q.SenderID != a.uid {
-			return false, nil
-		}
-		var unquoted bool
-		o.Generation, f.followup, unquoted, err = f.store.RelayTopic(ctx, a.tenantID, o, q.MessageID)
-		if err != nil {
-			return false, nil
-		}
-		if unquoted {
-			f.previousGeneration = o.Generation
-			o.Generation = receipt.CreatedAt.UnixNano()
-		}
-		f.origin = o
-	}
 	input, err := f.LoadRelayInput(ctx, a.tenantID, o, f.original)
 	if err != nil {
 		return false, nil
+	}
+	if in.Message.Quote != nil || oi.IsRelayContinuation(input.Question) {
+		if err := f.continueTopic(ctx, receipt.CreatedAt); err != nil {
+			return false, nil
+		}
+		o = f.origin
+		input.Origin, input.FollowupTurnID, input.FollowupGeneration = o, f.followup, f.previousGeneration
 	}
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)
@@ -184,6 +176,9 @@ func (f *relayChannel) selectTarget(d oi.RelayDecision) bool {
 // silently switch from one product to another or fan out after a rule edit.
 func (f *relayChannel) pinPlan(ctx context.Context) error {
 	parts := []string{f.origin.UserID, f.origin.ScopeID, f.origin.SessionID, strconv.FormatInt(f.origin.Generation, 10), strconv.Itoa(len(f.products))}
+	if f.followup != "" {
+		parts = append(parts, f.followup, f.previousQuestion)
+	}
 	for _, t := range f.selected {
 		parts = append(parts, t.ID, strconv.FormatInt(t.Revision, 10))
 	}

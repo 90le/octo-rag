@@ -60,25 +60,44 @@ func (s *Store) RelaySender(ctx context.Context, t RelayTarget) (string, string,
 	return token, id.BotUID, nil
 }
 
-// RelayTopic looks up an explicit quote only in the requester's exact session.
-// An ambiguous quote (including a joint summary) cannot pick a prior product.
-func (s *Store) RelayTopic(ctx context.Context, tenant uint64, o RelayOrigin, quote string) (int64, string, bool, error) {
-	if !wire.DecimalID(quote) {
-		return 0, "", false, ErrRelayDenied
+// RelayHistory identifies one delivered question, never a destination grant.
+// Without a native quote, only the immediately preceding, unambiguous relay
+// in this exact human session is eligible.
+type RelayHistory struct {
+	Generation, Revision                int64
+	ID, TargetID, SubareaID, OriginalID string
+	Unquoted                            bool
+}
+
+// RelayHistory selects a delivered single-product receipt in the exact
+// originating session. The caller still verifies intervening local messages.
+func (s *Store) RelayHistory(ctx context.Context, tenant uint64, o RelayOrigin, quote string, before time.Time) (RelayHistory, error) {
+	if (quote != "" && !wire.DecimalID(quote)) || before.IsZero() {
+		return RelayHistory{}, ErrRelayDenied
+	}
+	query := s.originTurns(ctx, tenant, o).
+		Joins("JOIN octo_message_inbox AS i ON i.tenant_id=h.tenant_id AND i.channel_id=h.channel_id AND i.message_id=r.original_id").
+		Where("i.created_at >= ? AND i.created_at < ?", time.Now().Add(-30*time.Minute), before)
+	if quote != "" {
+		query = query.Where("r.receipt_id = ?", quote)
 	}
 	var rows []struct {
-		Generation int64
-		ID         string
-		Unquoted   bool
+		RelayHistory
+		State     string
+		CreatedAt time.Time
 	}
-	err := s.originTurns(ctx, tenant, o).Select(`h.generation, r.id,
+	err := query.Select(`h.generation, h.target_revision AS revision, h.target_id, h.subarea_id,
+		r.id, r.original_id, r.state, i.created_at,
 		EXISTS (SELECT 1 FROM octo_relay_claims c WHERE c.kind='unquoted' AND c.tenant_id=h.tenant_id
 		AND c.target_id=h.target_id AND c.revision=h.target_revision AND c.child=h.subarea_id AND c.receipt=r.question_id) AS unquoted`).
-		Where("r.receipt_id = ? AND r.state = 'delivered' AND r.deadline >= ?", quote, time.Now().Add(-30*time.Minute).Unix()).Limit(2).Scan(&rows).Error
-	if err != nil || len(rows) != 1 {
-		return 0, "", false, ErrRelayDenied
+		Order("i.created_at DESC").Limit(2).Scan(&rows).Error
+	if err != nil {
+		return RelayHistory{}, err
 	}
-	return rows[0].Generation, rows[0].ID, rows[0].Unquoted, nil
+	if len(rows) == 0 || rows[0].State != "delivered" || len(rows) > 1 && (quote != "" || rows[0].CreatedAt.Equal(rows[1].CreatedAt)) {
+		return RelayHistory{}, ErrRelayDenied
+	}
+	return rows[0].RelayHistory, nil
 }
 
 func (s *Store) originTurns(ctx context.Context, tenant uint64, o RelayOrigin) *gorm.DB {

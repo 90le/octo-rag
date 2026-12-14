@@ -42,10 +42,11 @@ type RelayReplyReader interface {
 // RelayReplyResult contains untrusted answer material and candidate file message
 // IDs only. A caller must independently claim delivery and check file access.
 type RelayReplyResult struct {
-	Status    string // waiting, unverified, ready, clarification or timeout
-	Text      string
-	Files     []string
-	CursorSeq uint32
+	Insufficient bool
+	Status       string // waiting, unverified, ready, clarification or timeout
+	Text         string
+	Files        []string
+	CursorSeq    uint32
 }
 
 // PollReplies makes one bounded poll. The worker owns scheduling and backoff.
@@ -132,6 +133,13 @@ func (s *RelayStore) PollReplies(ctx context.Context, tenant uint64, origin Rela
 		return RelayReplyResult{}, ErrRelayDenied
 	}
 	digest := relayDigest(row.ID, row.QuestionID, string(raw))
+	initial := digest
+	if reviewer, ok := reader.(relayEvidenceReader); ok {
+		result, digest, err = reviewer.ReviewRelayEvidence(ctx, target, row, result, digest)
+		if err != nil {
+			return RelayReplyResult{}, err
+		}
+	}
 	if row.State == "waiting" {
 		event := "answered"
 		switch {
@@ -139,6 +147,10 @@ func (s *RelayStore) PollReplies(ctx context.Context, tenant uint64, origin Rela
 			event = "clarification"
 		case result.Text == "":
 			event = "file_only"
+		case result.Insufficient:
+			event = "insufficient"
+		case digest != initial:
+			event = "supplemented"
 		}
 		if err := s.advanceRelay(ctx, tenant, origin, id, "ready", digest, through, event); err != nil {
 			return RelayReplyResult{}, err
@@ -238,7 +250,7 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 	return span, nil
 }
 
-var relayWaiting = regexp.MustCompile(`^(?:(?:收到|好的|我来查一下|正在(?:查询|检索|搜索|处理|分析|生成|思考|整理)(?:中|资料)?|(?:查询|检索|搜索|处理|分析|生成|思考|整理)中|请稍(?:候|后|等)(?:一下)?|稍等(?:一下)?|please wait|searching|processing|thinking)[\s，,。！.!…~～：:]*)+$`)
+var relayWaiting = regexp.MustCompile(`^(?:(?:已?收到(?:您的问题)?|好的|我来查一下|正在(?:查询|检索|搜索|处理|分析|生成|思考|整理)(?:中|(?:相关)?资料)?|(?:查询|检索|搜索|处理|分析|生成|思考|整理)中|请耐心等待|请?稍(?:候|后|等)(?:一下|片刻)?|please wait|searching|processing|thinking)[\s，,。！.!…~～：:]*)+$`)
 
 // RelayWaitingText excludes standalone acknowledgements, never a substantive
 // answer that merely starts with a progress phrase.

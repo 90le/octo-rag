@@ -58,6 +58,17 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 		if count > 0 {
 			return nil
 		}
+		// A supplemental evidence child has a durable creation receipt but
+		// deliberately never becomes a reusable employee conversation.
+		err = a.db.WithContext(ctx).Table("octo_relay_claims c").
+			Joins("JOIN octo_relay_targets t ON t.tenant_id=c.tenant_id AND t.id=c.target_id").
+			Where("c.tenant_id=? AND c.kind='thread' AND c.receipt=? AND t.group_id=?", a.tenantID, msg.Extra["octo_subarea_id"], msg.Extra["octo_group_id"]).Count(&count).Error
+		if err != nil && !relaySchemaAbsent(err) {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
 	}
 	// Admission happens before retention, attachment download, or model calls.
 	scope, err := a.AuthorizeExecution(ctx, nil, msg)
