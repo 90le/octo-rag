@@ -62,7 +62,7 @@ func TestSearchWeKnoraDocsListsAndSearches(t *testing.T) {
 	require.NoError(t, err)
 	pages = decodeDocsOutput(t, res.Output)["pages"].([]any)
 	require.Len(t, pages, 1)
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki", pages[0].(map[string]any)["url"])
+	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md", pages[0].(map[string]any)["url"])
 
 	res, err = tool.Execute(ctx, json.RawMessage(`{"query":"Wiki 抽取粒度","limit":1}`))
 	require.NoError(t, err)
@@ -73,7 +73,7 @@ func TestSearchWeKnoraDocsListsAndSearches(t *testing.T) {
 	assert.Equal(t, "03-features/14-wiki", hit["path"])
 	assert.Equal(t, "抽取粒度", hit["anchor"])
 	assert.Equal(t, "Wiki 能力 › 开启 Wiki › 抽取粒度", hit["section"])
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki#抽取粒度", hit["url"])
+	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md#抽取粒度", hit["url"])
 
 	res, err = tool.Execute(ctx, json.RawMessage(`{"query":"不存在的词汇组合"}`))
 	require.NoError(t, err)
@@ -96,8 +96,8 @@ func TestReadWeKnoraDocReturnsSectionsWithPublicLinks(t *testing.T) {
 	assert.True(t, strings.HasPrefix(content, "## 开启 Wiki"))
 	assert.Contains(t, content, "### 抽取粒度", "a section is read with its subsections")
 	assert.NotContains(t, content, "常见问题")
-	assert.Contains(t, content, "[配置]("+productdocs.PublicBaseURL+"01-getting-started/04-configuration#模型与推理)")
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki#怎么开启", out["url"])
+	assert.Contains(t, content, "[配置]("+productdocs.PublicBaseURL+"01-getting-started/04-configuration.md#模型与推理)")
+	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md#怎么开启", out["url"])
 
 	// A url with a fragment selects the section, as search results give it.
 	res, err = tool.Execute(ctx,

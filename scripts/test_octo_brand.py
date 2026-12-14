@@ -86,7 +86,7 @@ class CopyTests(unittest.TestCase):
 
     def test_historical_generated_and_untrusted_files_not_edited(self):
         for name in ("docs/history/old.md", "licenses/vendor.md", "docs/ops/releases.md", "CHANGELOG.md",
-                     "website-docs/07-releases/v0.8.3.md", "third_party/foreign/config.yml", "module/vendor/foo.js",
+                     "docs/guides/07-releases/v0.8.3.md", "website-docs/07-releases/v0.8.3.md", "third_party/foreign/config.yml", "module/vendor/foo.js",
                      "migrations/up.sql", "docs/swagger.yaml", "frontend/src/guard.test.ts", "scripts/test_detector.py", "scripts/test-git-hooks.sh",
                      "config/key.env", ".env.production", "tools/package-lock.json", "tests/old.md", "../escape.md", "graphify-out/wiki/index.md",
                      "本地运维资料/示例.md", "miniprogram/project.private.config.json"):

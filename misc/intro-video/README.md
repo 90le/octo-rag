@@ -19,7 +19,7 @@ To check a few moments without rendering the whole video:
 npm run stills -- 9.5 22 57 81          # PNGs in stills/
 ```
 
-To preview in a browser, open `index.html?t=22` for one frame, or `index.html?play` to play from the start (`?play=40` starts at 40 s). Open it from the repository checkout, because the brand icons are loaded from `website-docs/homepage/public/docs/_home/brands/`.
+To preview in a browser, open `index.html?t=22` for one frame, or `index.html?play` to play from the start (`?play=40` starts at 40 s). Open it from the repository checkout, because the brand icons are loaded from `misc/intro-video/brands/`.
 
 For a README upload under GitHub's 10 MB attachment limit, re-encode:
 
@@ -53,3 +53,22 @@ The product UI is rebuilt in HTML rather than screenshotted, so the text stays s
 - **Lists:** the data sources and channels, when integrations are added or removed.
 
 `assets/logo-light.png` and `assets/logo-dark.png` are generated from `docs/images/logo.png` by `make-logos.py` (needs Pillow).
+
+## Brand asset sources
+
+Logos identify supported integrations and the teams or products featured in the community showcase; their names and marks belong to their respective owners.
+
+
+- The 业问 Octo light and dark wordmarks and favicon come from `frontend/public/brand/`. Their canonical site copies live in `../public/brand/`, served at `/docs/brand/` by both applications.
+- Historical upstream artwork remains at `/docs/_home/brand/weknora-original.png` and `/docs/favicon.ico` for old links. The Octo mastheads use the SVGs above.
+- Feishu, GitLab, Tencent IMA, Notion, Yuque, RSS, WeCom, Slack, Telegram: copied unchanged from the WeKnora frontend asset library.
+- Seafile: copied unchanged from `frontend/src/assets/img/datasource-seafile.png` to `brands/seafile.png`.
+- OpenAI, DeepSeek, Qwen, Hunyuan, Gemini, Ollama, MCP: static SVGs from [Lobe Icons](https://github.com/lobehub/lobe-icons), `@lobehub/icons-static-svg@1.95.0`. Upstream MIT license included with assets.
+- Confluence, DingTalk: copied unchanged from the WeKnora frontend asset library (`frontend/src/assets/img/datasource-confluence.svg`, `frontend/src/assets/img/im/dingtalk.svg`).
+- Claude (Anthropic), Zhipu, Kimi (Moonshot), Volcengine, MiniMax: copied unchanged from `internal/models/providers/assets/`, which carries the same Lobe Icons static SVGs; covered by the included Lobe Icons MIT license.
+- BrowserSkill: `frontend/src/assets/browserskill/logo.png` from the WeKnora frontend (the extension's own icon, [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)), copied unchanged to `brands/browserskill.png` with its MIT license as `brands/BROWSERSKILL-LICENSE`.
+- Chrome: [official Chrome website asset](https://www.google.com/chrome/static/images/chrome-logo-m100.svg).
+- File formats, REST API, CLI: generic interface icons, not brand logos.
+- LiteLLM: [official documentation favicon](https://docs.litellm.ai/img/favicon.ico).
+- WeChat Dialog Open Platform: [official platform icon](https://res.wx.qq.com/mmspraiweb_node/dist/static/logo/logo180.png), referenced by the platform login page and saved unchanged as `brands/wechat-dialog.png`.
+- Tencent Cloud: [official website icon](https://cloudcache.tencent-cloud.com/qcloud/favicon.ico), referenced by the Lighthouse product page and saved unchanged as `brands/tencent-cloud.ico`. Both platform icons retain their original colors in light and dark mode.

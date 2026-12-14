@@ -15,6 +15,11 @@ class CatalogTests(unittest.TestCase):
         entry = modules.classify([path], self.catalog)[path]
         return modules.check_file(path, before, after, entry, self.catalog)
 
+    def test_help_retirement_preserves_upstream_guide_classification(self):
+        self.assertTrue(self.check("website-docs/embed.go", "package guides"))
+        self.assertFalse(self.check("docs/guides/README.md", "[Guide](05-clients/08-deepseek-harness.md)"))
+        self.assertTrue(self.check("docs/guides/README.md", "npm ci --prefix packages/dsh-weknora"))
+
     def test_distinguish_product_help_and_server_from_retired_clients(self):
         expected = {
             "website-docs/01-getting-started/intro.md": "core",

@@ -180,9 +180,8 @@ def rules():
         "fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains",
         ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'],
     )
-    yield Rule("identity", "产品首页与文档站", "website-docs/shared/header.ts", "contains",
-               ["productName = '业问 Octo'", "publisher = '秒针'", "https://github.com/90le/octo-rag",
-                "/docs/brand/yewen-horizontal.svg", "/docs/brand/yewen-horizontal-dark.svg", "/docs/brand/yewen-favicon.svg"])
+    yield Rule("identity", "产品参考", "docs/guides/README.md", "contains",
+               ["业问 · Octo RAG", "秒针", "(04-api/01-api-overview.md)"])
     yield Rule("fork", "业问渠道与运营入口", "frontend/src/config/octoWorkspace.ts", "contains",
                ["渠道接入", "知识运营", "integrations.im"])
     yield Rule("identity", "业问内置助手", "config/builtin_agents.yaml", "contains",

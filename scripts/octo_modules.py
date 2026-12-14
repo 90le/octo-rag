@@ -127,6 +127,9 @@ def references(path, text, catalog):
     # Allow historical discussion and exit decisions. Check links and commands.
     refs = set()
     for line in text.splitlines():
+        # A relative link to an existing help page is not a build dependency.
+        if path.startswith("docs/guides/") and path.endswith(".md"):
+            line = re.sub(r"\]\((?:\.\.?/)*(?:05-clients/)?08-deepseek-harness\.md(?:#[^)]*)?\)", "]", line)
         if path.endswith((".md", ".mdx")) and "](" not in line and not re.search(
                 r"\b(?:npm|pnpm|npx|yarn|wails|dsh|go|cd|make)\s+", line):
             continue
@@ -141,6 +144,8 @@ def check_file(path, before, after, entry, catalog):
     """Return actionable reasons only. Never print source lines or file contents."""
     if after is None:
         return []
+    if before is None and path.startswith("website-docs/"):
+        return ["retired documentation root; port guides to docs/guides/"]
     if entry["status"] == "retired":
         return ["new retired path"] if before is None else []
     errors = []
@@ -165,6 +170,10 @@ def inspect(root, base, catalog):
     untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
     for name in untracked.decode().split("\0")[:-1]:
         changes[name] = "A"
+    # Keep source guides in the upstream classification. Compare a one-off
+    # relocation against the deleted original, never against arbitrary copies.
+    deleted = set(git(root, "diff", "--no-renames", "--name-only", "--diff-filter=D", "-z",
+                      commit, "--", "website-docs/").decode().split("\0"))
     entries = classify(sorted(changes), catalog)
     violations = []
     for path, entry in entries.items():
@@ -179,6 +188,10 @@ def inspect(root, base, catalog):
                 after = file.read_text(encoding="utf-8", errors="replace")
             if before is not None:
                 before = git(root, "show", f"{commit}:{path}").decode(errors="replace")
+            elif path.startswith("docs/guides/") and path.endswith(".md"):
+                old = "website-docs/" + path.removeprefix("docs/guides/")
+                if old in deleted:
+                    before = git(root, "show", f"{commit}:{old}").decode(errors="replace")
         for reason in check_file(path, before, after, entry, catalog):
             violations.append({"path": path, **entry, "reason": reason})
     return {"base": commit, "paths": entries, "violations": violations}

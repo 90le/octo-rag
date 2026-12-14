@@ -22,6 +22,7 @@ SKIP_PARTS = {
 }
 SKIP_PREFIX = (
     "miniprogram/project.private.config.json", "docs/history/", "docs/swagger.", "docs/docs.go", "docs/ops/releases", "docs/ops/acceptance",
+    "docs/guides/07-releases/", "docs/guides/screenshots/", "examples/mcp-demo/sample-data/",
     "website-docs/public/", "website-docs/07-releases/", "website-docs/sample-data/",
     "scripts/cloud-image/", "internal/models/providers/", "internal/models/catalog/",
     "internal/models/parity/", "misc/intro-video/", "docreader/proto/", "scripts/test_", "scripts/test-",

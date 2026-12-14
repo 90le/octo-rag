@@ -72,7 +72,7 @@
 // api_version used the dated deployments path (the Go SDK's built-in Azure
 // default for chat and VLM, a hard-coded 2024-10-21 for embedding). Those
 // rows now use /openai/v1. This is deliberate and documented in
-// website-docs/03-features/06-models.md; an operator whose gateway only
+// docs/guides/03-features/06-models.md; an operator whose gateway only
 // serves the dated path (an API Management front end, a sovereign cloud)
 // restores the exact previous shape by filling the api_version extra field.
 package providers

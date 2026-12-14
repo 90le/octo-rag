@@ -41,9 +41,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # The Octo documentation set. Frozen files under docs/history/ are not checked
 # (only the directory's README): their links were re-pointed once and they are
-# never edited again. website-docs/ and the other upstream sub-projects keep
+# never edited again. the other upstream sub-projects keep
 # their own docs and tooling.
 DOC_FILES = [
+    "docs/guides/README.md",
     "AGENTS.md",
     "README.md",
     "CHANGELOG.md",
@@ -57,6 +58,7 @@ DOC_FILES = [
     "docs/history/README.md",
 ]
 DOC_GLOBS = [
+    "docs/guides/0*/*.md",
     "docs/product/*.md",
     "docs/ops/*.md",
     "docs/workflow/*.md",
@@ -138,7 +140,6 @@ ROOT_DIRS = {
     "testdata",
     "tests",
     "third_party",
-    "website-docs",
 }
 
 # docs/history/ is frozen: nothing is added and nothing is checked there.
@@ -154,6 +155,7 @@ HISTORY_FILES = {
 # Files under docs/ that are not documentation pages: the generated API
 # reference and the images that pages embed.
 DOC_RESOURCE_FILES = {
+    "docs/guides/embed.go",
     "docs/docs.go",
     "docs/octo_guides.go",  # Go embed declarations for the four public Octo product guides.
     "docs/swagger.json",
@@ -166,6 +168,7 @@ DOC_RESOURCE_FILES = {
     "docs/design/confluence-table-markdown.md",
 }
 DOC_RESOURCE_PREFIXES = (
+    "docs/guides/screenshots/",
     "docs/images/",
     # Upstream keeps trace/trace-settings screenshots here; the ported docs
     # reference them by relative path.
@@ -177,9 +180,13 @@ DOC_PAGE = re.compile(r"(product|ops|workflow|roadmap/octo-rag)/([^/]+)\.md$")
 
 # Markdown outside the Octo documentation set that ships with the code. It is
 # left unchecked and is not a place to add to: new documentation goes under
-# docs/ and is registered in DOC_FILES or DOC_GLOBS. website-docs/ and test
+# docs/ and is registered in DOC_FILES or DOC_GLOBS. Test
 # fixtures are exempt and not listed.
 UPSTREAM_MARKDOWN = {
+    "examples/mcp-demo/sample-data/01-产品手册-智能家居中控.md",
+    "examples/mcp-demo/sample-data/02-会议纪要-Q1产品规划.md",
+    "examples/mcp-demo/sample-data/03-员工手册-报销与休假.md",
+    "examples/mcp-demo/sample-data/04-技术方案-售后知识库POC.md",
     ".github/pull_request_template.md",
     # the noVNC e2e notes that ship with the lazy-load change
     "frontend/e2e/README.md",
@@ -247,11 +254,8 @@ def _read_chart_version(path: Path) -> dict:
 
 VERSION_SOURCES = {
     "VERSION": _read_version_file,
-    "website-docs/VERSION": _read_version_file,
     "frontend/package.json": _read_package_version,
     "frontend/package-lock.json": _read_package_version,
-    "website-docs/package.json": _read_package_version,
-    "website-docs/package-lock.json": _read_package_version,
     "helm/Chart.yaml": _read_chart_version,
 }
 
@@ -810,8 +814,7 @@ def check_layout(tracked, ignored, index_text, findings):
             check_docs_tree(path, index_text, findings)
         elif path.lower().endswith(".md") and "/" in path:
             if not (
-                path.startswith("website-docs/")
-                or is_fixture(path)
+                is_fixture(path)
                 or is_registered_doc(path)
                 or path in UPSTREAM_MARKDOWN
             ):
@@ -830,6 +833,16 @@ def check_layout(tracked, ignored, index_text, findings):
 def check_docs_tree(path, index_text, findings):
     rest = path[len("docs/") :]
     if rest == "roadmap/octo-rag/progress.json" and f"({rest})" in index_text:
+        return
+    if rest.startswith("guides/") and rest.endswith(".md"):
+        index = ROOT / "docs/guides/README.md"
+        if "(guides/README.md)" not in index_text:
+            findings.add("layout", index, 0, "产品参考缺少文档索引入口")
+        if rest != "guides/README.md" and not (
+            re.fullmatch(r"guides/0[1-7]-[a-z-]+/[^/]+\.md", rest)
+            and index.is_file() and f"({rest[7:]})" in read_text(index)
+        ):
+            findings.add("layout", ROOT / path, 0, "产品参考未登记到 docs/guides/README.md")
         return
     page = DOC_PAGE.match(rest)
     if rest == "README.md" or path in DOC_FILES or path in HISTORY_FILES:

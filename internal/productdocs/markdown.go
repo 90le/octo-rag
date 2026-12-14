@@ -9,8 +9,10 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// PublicBaseURL is where the documentation site serves these pages.
-const PublicBaseURL = "https://weknora.weixin.qq.com/docs/"
+// PublicBaseURL points to the shared reference pages in the repository.
+const PublicBaseURL = octoDocsRoot + "guides/"
+
+const legacyDocsURL = "https://weknora.weixin.qq.com/docs/"
 
 // maxSectionLevel is the deepest heading that starts its own section; deeper
 // headings stay in their section's text. The site anchors every level, and
@@ -19,6 +21,7 @@ const maxSectionLevel = 4
 
 var (
 	headingRE    = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*$`)
+	htmlIDRE     = regexp.MustCompile(`\s*<a id="([^"]+)"></a>$`)
 	customIDRE   = regexp.MustCompile(`\s*\{#([^}\s]+)\}$`)
 	imageRE      = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
 	linkRE       = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)\)`)
@@ -47,7 +50,7 @@ func (d *Doc) URL() string {
 	if isOctoGuide(d.Path) {
 		return octoDocsRoot + d.Path + ".md"
 	}
-	return PublicBaseURL + d.Path
+	return PublicBaseURL + d.Path + ".md"
 }
 
 // Span returns the section at anchor followed by its subsections; "" is the
@@ -227,6 +230,9 @@ func fenceMarker(trimmed string) string {
 }
 
 func splitCustomID(heading string) (text, id string) {
+	if m := htmlIDRE.FindStringSubmatchIndex(heading); m != nil {
+		return heading[:m[0]], heading[m[2]:m[3]]
+	}
 	if m := customIDRE.FindStringSubmatchIndex(heading); m != nil {
 		return heading[:m[0]], heading[m[2]:m[3]]
 	}
@@ -296,12 +302,16 @@ func resolveLink(docPath, target string) string {
 		strings.HasPrefix(target, "mailto:"):
 		return target
 	case strings.HasPrefix(target, "#"):
-		return PublicBaseURL + docPath + target
+		return PublicBaseURL + docPath + ".md" + target
 	case strings.HasPrefix(target, "/"):
-		return PublicBaseURL + strings.TrimPrefix(target, "/")
+		docPath = ""
+		target = strings.TrimPrefix(target, "/")
 	}
 	file, anchor, _ := strings.Cut(target, "#")
-	resolved := path.Clean(path.Join(path.Dir(docPath), strings.TrimSuffix(file, ".md")))
+	resolved := path.Clean(path.Join(path.Dir(docPath), file))
+	if path.Ext(resolved) == "" {
+		resolved += ".md"
+	}
 	if strings.HasPrefix(resolved, "..") {
 		return target
 	}
