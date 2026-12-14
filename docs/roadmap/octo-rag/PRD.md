@@ -286,11 +286,11 @@ CI 检查并阻止品牌回退
 | 上游独有发布流程 | 🔴 删除 | 统一自身发布体系 |
 | 失效脚本和重复配置 | 🔴 合并或删除 | 降低使用成本 |
 
-基线部分目录规模：
+[维护基线](maintenance-baseline.md)按完整 Git 路径统计，包含 5 个中文名样本。
 
 | 目录 | Git 跟踪文件 |
 |---|---:|
-| `website-docs/` | 269 |
+| `website-docs/` | 274 |
 | `miniprogram/` | 31 |
 | `cmd/desktop/` | 19 |
 | `packages/dsh-weknora/` | 24 |

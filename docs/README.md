@@ -20,6 +20,7 @@
 
 本轮聚焦员工问答、知识质量与治理、权限、文件交付和集团个人助手接入。先读[PRD v2.0 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。
 
+- [维护基线](roadmap/octo-rag/maintenance-baseline.md)记录入口和依赖、上游差异、重复能力、退出及更名风险。
 - [企业专家与知识开放平台](roadmap/octo-rag/experts-and-access.md)说明专家、团队、外部助手接入和维护边界。
 - [产品知识协作设计](roadmap/octo-rag/knowledge-relay.md)说明转询与群聊回复策略。
 - [技能与任务成果](roadmap/octo-rag/skills-and-delivery.md)说明逐智能体授权、托管执行和原文件重发。
