@@ -27,7 +27,7 @@ function deferred<T>() {
 const settle = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)); await nextTick() }
 const row = (index: number) => ({ message_id: `m${index}`, index: 0, file_name: `${index}.txt`, created_at: '2026-10-30T00:00:00Z' })
 function fixture() {
-  const requests: Array<{ page: number; result: ReturnType<typeof deferred<any>> }> = []
+  const requests: Array<{ page: number; params: any; result: ReturnType<typeof deferred<any>> }> = []
   const deletions: Array<ReturnType<typeof deferred<{ success: boolean }>>> = []
   const channelDeletions: typeof deletions = []
   const exports: any = {}
@@ -38,14 +38,14 @@ function fixture() {
     require(name: string) {
       if (name === 'vue') return require(name)
       if (name === '@/stores/auth') return { useAuthStore: () => auth.value }
-      if (name === 'vue-router') return { useRoute: () => ({ query: {} }), useRouter: () => ({ replace() {} }) }
+      if (name === 'vue-router') return { useRoute: () => ({ query: {} }), useRouter: () => ({ replace() {}, push() {} }) }
       if (name === 'vue-i18n') return { useI18n: () => ({ t: (key: string) => key }) }
       if (name === 'tdesign-vue-next') return { MessagePlugin: { error() {}, success() {} } }
       if (name === './artifactUsage') return require(name)
       if (name === '@/utils/artifactLibrary') return artifactLibrary
       if (name === '@/components/settings/useConfirmDelete') return { useConfirmDelete: () => () => {} }
       if (name === '@/api/artifacts') return {
-        listArtifactLibrary(options: { page: number }) { const result = deferred<any>(); requests.push({ page: options.page, result }); return result.promise },
+        listArtifactLibrary(options: { page: number }) { const result = deferred<any>(); requests.push({ page: options.page, params: options, result }); return result.promise },
         async favoriteArtifact(_item: unknown, favorite: boolean) {
           favorites++
           return { success: true, data: { favorite } }
@@ -251,5 +251,40 @@ test('favorite is version-specific and duplicate clicks submit only one update',
     f.vm.filters.favorite = true
     await settle()
     assert.equal(f.vm.restrictDelete, true)
+  } finally { f.close() }
+})
+
+test('center filters forward params, staged blocks delete, and favorite clears expiry notice', async () => {
+  const f = fixture()
+  try {
+    const stagedRow = { ...row(0), im_channel_artifact: true, delivery_state: 'staged', retain_until: '2026-11-10T00:00:00Z', expiring_soon: true, favorite: false }
+    const expiringRow = { ...row(1), retain_until: '2026-11-10T00:00:00Z', expiring_soon: true, favorite: false }
+    f.requests[0]!.result.resolve({ success: true, data: [stagedRow, expiringRow], total: 2 }); await settle()
+
+    assert.equal(f.vm.isStaged(stagedRow), true)
+    assert.equal(f.vm.isStaged(expiringRow), false)
+    await f.vm.performDelete(stagedRow)
+    assert.equal(f.channelDeletions.length, 0)
+    assert.equal(f.deletions.length, 0)
+
+    await f.vm.toggleFavorite(expiringRow)
+    assert.equal(f.vm.items[1].favorite, true)
+    assert.equal(f.vm.items[1].retain_until, undefined)
+    assert.equal(f.vm.items[1].expiring_soon, false)
+
+    f.vm.filters.task = 'weekly'
+    f.vm.filters.agentId = 'agent-fin'
+    f.vm.filters.from = '2026-10-01'
+    f.vm.filters.to = '2026-10-31'
+    f.vm.filters.deliveryState = 'sent'
+    await settle()
+    await new Promise(resolve => setTimeout(resolve, 350))
+    const latest = f.requests[f.requests.length - 1]!.params
+    assert.equal(latest.center, true)
+    assert.equal(latest.task, 'weekly')
+    assert.equal(latest.agentId, 'agent-fin')
+    assert.equal(latest.deliveryState, 'sent')
+    assert.equal(typeof latest.from, 'string')
+    assert.equal(typeof latest.to, 'string')
   } finally { f.close() }
 })

@@ -220,7 +220,7 @@ func (f *bridgeFixture) input(t *testing.T, user, chat, text string) *IncomingMe
 	scope, err := f.adapter.AuthorizeExecution(context.Background(), nil, msg)
 	require.NoError(t, err)
 	id := "s-" + user + "-" + chat
-	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO sessions VALUES (?,7,null)", id).Error)
+	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO sessions (id, tenant_id, deleted_at) VALUES (?,7,null)", id).Error)
 	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO im_channel_sessions VALUES (?,'channel',7,'agent','octo',?,?,?,'active',?,null)",
 		"m-"+id, user, chat, id, []byte(sessionScopeMetadata(scope))).Error)
 	return msg

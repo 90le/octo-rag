@@ -1,10 +1,13 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -76,4 +79,77 @@ func TestReadChannelTaskOutputs(t *testing.T) {
 		require.NoError(t, tx.Rollback().Error)
 		require.ErrorIs(t, err, collaboration.ErrScope, query)
 	}
+}
+
+// TestExecuteChannelWorkerArtifactCapture covers executeChannelWorker capture rules:
+// persisted child artifacts are verified and attached, whereas mismatched sessions,
+// oversized batches (>5), and unpersisted references are rejected.
+func TestExecuteChannelWorkerArtifactCapture(t *testing.T) {
+	f := newChannelTestTurn(t)
+	s := f.service
+	db := s.db
+	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}))
+
+	child := &types.Session{ID: "child-worker-1", TenantID: f.scope.TenantID, UserID: f.scope.UserID, Kind: types.SessionKindAgentDelegated}
+	require.NoError(t, db.Create(child).Error)
+	msg := &types.Message{ID: "worker-run-1", SessionID: child.ID, Role: "assistant", IsCompleted: true}
+	require.NoError(t, db.Create(msg).Error)
+
+	data := []byte("excel-worker-payload")
+	persisted := types.MessageArtifact{
+		URL: "resource://worker-blob-1", FileName: "report.xlsx",
+		ContentHash: artifactContentHash(data), FileSize: int64(len(data)), CreatedAt: time.Now().UTC(),
+	}
+	records := types.NewMessageArtifactRecords(child.ID, msg.ID, types.MessageArtifacts{persisted})
+	require.NoError(t, db.Create(&records).Error)
+
+	saved := &delegatedConfig{
+		Agent:     types.CustomAgent{ID: "a", TenantID: 7, Config: types.CustomAgentConfig{ModelID: "chat"}},
+		Inherited: &inheritedAgentConfig{},
+	}
+	work := collaboration.Work{
+		Scope:  f.scope,
+		Member: collaboration.Member{Name: "research", SessionID: child.ID},
+		Run:    collaboration.Run{ID: msg.ID, Query: "summarize"},
+	}
+	binding := &collaboration.Binding{Runtime: s.Runtime, Scope: f.scope, Child: &work}
+
+	emit := func(eventSessionID string, artifacts types.MessageArtifacts) (collaboration.Result, error) {
+		s.sessions = &collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+			return bus.Emit(ctx, event.Event{
+				Type: event.EventAgentComplete, SessionID: req.Session.ID,
+				Data: event.AgentCompleteData{
+					SessionID:   eventSessionID,
+					FinalAnswer: "子任务已完成分析。",
+					Artifacts:   artifacts,
+				},
+			})
+		}}
+		return s.executeChannelWorker(f.ctx, binding, saved, nil)
+	}
+
+	// 1. Valid persisted child artifact is captured and verified.
+	res, err := emit(child.ID, types.MessageArtifacts{persisted})
+	require.NoError(t, err)
+	require.Equal(t, msg.ID, res.MessageID)
+	require.Len(t, res.Artifacts, 1)
+	require.Equal(t, persisted.ContentHash, res.Artifacts[0].ContentHash)
+
+	// 2. Mismatched session ID in completion event is rejected.
+	_, err = emit("other-session", types.MessageArtifacts{persisted})
+	require.ErrorIs(t, err, errChannelWorker)
+
+	// 3. Batch exceeding 5 artifacts is rejected.
+	tooMany := make(types.MessageArtifacts, 6)
+	for i := range tooMany {
+		tooMany[i] = persisted
+	}
+	_, err = emit(child.ID, tooMany)
+	require.ErrorIs(t, err, errChannelWorker)
+
+	// 4. Forged/unpersisted artifact fails verifiedChannelFiles DB verification.
+	forged := persisted
+	forged.URL = "resource://forged-blob"
+	_, err = emit(child.ID, types.MessageArtifacts{forged})
+	require.ErrorIs(t, err, collaboration.ErrScope)
 }

@@ -1705,6 +1705,8 @@ definitions:
         type: string
       expires_at:
         type: string
+      expiring_soon:
+        type: boolean
       favorite:
         type: boolean
       file_name:

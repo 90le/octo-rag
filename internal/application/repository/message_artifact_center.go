@@ -162,6 +162,7 @@ func (r *messageRepository) listArtifactCenter(
 		return nil, 0, err
 	}
 	days := types.ArtifactRetentionDays()
+	noticeHorizon := time.Now().UTC().AddDate(0, 0, types.ArtifactExpiryNoticeDays())
 	for _, item := range items {
 		if item.ResendDeadline > 0 {
 			deadline := time.Unix(item.ResendDeadline, 0).UTC()
@@ -170,6 +171,7 @@ func (r *messageRepository) listArtifactCenter(
 		if !cutoff.StartsAt.IsZero() && item.CreatedAt.After(cutoff.StartsAt) && item.Favorite != nil && !*item.Favorite && item.DeliveryState != "staged" {
 			until := item.CreatedAt.UTC().AddDate(0, 0, days)
 			item.RetainUntil = &until
+			item.ExpiringSoon = !until.After(noticeHorizon)
 		}
 	}
 	return items, total, nil
