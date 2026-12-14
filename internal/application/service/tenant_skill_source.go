@@ -14,10 +14,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/common"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
+	bundled "github.com/Tencent/WeKnora/skills"
 )
 
 // ErrSkillSourceInvalid marks every rejection of a registry / git / URL
@@ -148,6 +150,27 @@ func fetchSkillArchive(ctx context.Context, source string, client *http.Client) 
 func fetchNormalizedSkillBundle(
 	ctx context.Context, source string, client *http.Client,
 ) (*SkillBundle, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if name, ok := strings.CutPrefix(strings.TrimSpace(source), "builtin:"); ok {
+		files, err := bundled.Files(name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: unknown bundled skill", ErrSkillSourceInvalid)
+		}
+		archive, err := zipSkillFiles(files)
+		if err != nil {
+			return nil, nil, err
+		}
+		bundle, err := ParseSkillBundle(archive)
+		if err != nil {
+			return nil, nil, err
+		}
+		if bundle.Name != name {
+			return nil, nil, fmt.Errorf("%w: bundled manifest name mismatch", ErrSkillBundleInvalid)
+		}
+		return bundle, archive, nil
+	}
 	parsed, err := parseSkillSource(source)
 	if err != nil {
 		return nil, nil, err
@@ -873,19 +896,31 @@ func getSkillURL(
 	return body, resp.Header.Get("Content-Type"), nil
 }
 
+// parseSkillUpload keeps uploaded ZIPs byte-for-byte and never applies the
+// remote repository's permissive subtree rules. A standalone SKILL.md is
+// packed deterministically so local and remote imports share one digest.
+func parseSkillUpload(body []byte) (*SkillBundle, []byte, error) {
+	archive := body
+	if looksLikeSkillMarkdown(body) {
+		if len(body) > maxSkillBundleFileBytes || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+			return nil, nil, fmt.Errorf("%w: invalid or oversized SKILL.md", ErrSkillBundleInvalid)
+		}
+		var err error
+		archive, err = zipSkillFiles(map[string][]byte{"SKILL.md": body})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	bundle, err := ParseSkillBundle(archive)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bundle, archive, nil
+}
+
 func normalizeFetchedSkill(body []byte, contentType, subdir string) (*SkillBundle, []byte, error) {
 	if looksLikeSkillMarkdown(body) {
-		files := map[string][]byte{"SKILL.md": body}
-		bundle, err := skillBundleFromFiles(body, files)
-		if err != nil {
-			return nil, nil, err
-		}
-		archive, err := zipSkillFiles(files)
-		if err != nil {
-			return nil, nil, err
-		}
-		bundle.SHA256 = skillArchiveSHA256(archive)
-		return bundle, archive, nil
+		return parseSkillUpload(body)
 	}
 	if !isZipPayload(contentType, body) {
 		return nil, nil, fmt.Errorf("%w: remote did not return a zip skill bundle", ErrSkillSourceInvalid)

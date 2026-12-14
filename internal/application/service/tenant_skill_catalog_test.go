@@ -639,3 +639,88 @@ func (f *installFixture) catalogRefFor(t *testing.T, catalogID string) string {
 	require.NotNil(t, cat)
 	return cat.BundleRef
 }
+
+func TestCatalogSkillMarkdownAndZipShareOneDefinition(t *testing.T) {
+	fx := newInstallFixture(t)
+	ctx := t.Context()
+	raw := []byte("\ufeff" + strings.Replace(validSkillMD, "name: pdf-tools", "name: pdf-tools\nversion: 2.1.0", 1))
+	first, err := fx.svc.RegisterCatalogFromArchive(ctx, 7, raw)
+	require.NoError(t, err)
+	require.Equal(t, "2.1.0", first.Version)
+	stored := fx.storedBundles[first.BundleRef]
+	bundle, err := ParseSkillBundle(stored)
+	require.NoError(t, err)
+	require.Equal(t, raw, bundle.Files["SKILL.md"])
+	require.Equal(t, bundle.SHA256, first.BundleSHA256)
+	_, remote, err := normalizeFetchedSkill(raw, "text/markdown", "")
+	require.NoError(t, err)
+	require.Equal(t, stored, remote)
+
+	// Re-registration with the canonical zip must not perform a metadata
+	// write, re-grant a skill or start a billed install.
+	fx.skillRepo.updateCatalogErr = errors.New("unexpected catalog write")
+	same, err := fx.svc.RegisterCatalogFromArchive(ctx, 7, stored)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, same.ID)
+	require.Equal(t, first.UpdatedAt, same.UpdatedAt)
+	require.Equal(t, 1, fx.savedBundles)
+	fx.skillRepo.updateCatalogErr = nil
+
+	other, err := fx.svc.RegisterCatalogFromArchive(ctx, 8, raw)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, other.ID)
+	require.NotEqual(t, first.BundleRef, other.BundleRef)
+	require.Equal(t, 2, fx.savedBundles)
+	require.Empty(t, fx.sessionCalls)
+}
+
+func TestSkillMarkdownInstallReusesReadyArchive(t *testing.T) {
+	fx := newInstallFixture(t)
+	archive, err := zipSkillFiles(map[string][]byte{"SKILL.md": []byte(validSkillMD)})
+	require.NoError(t, err)
+	fx.seedReadySkillWithSHA(skillArchiveSHA256(archive), "snap-live")
+	id, err := fx.svc.InstallSkill(t.Context(), 7, "cfg-1", []byte(validSkillMD))
+	require.NoError(t, err)
+	require.Equal(t, "sk-1", id)
+	require.Empty(t, fx.sessionCalls)
+	// Retry must never silently change the digest of stored bytes.
+	_, err = fx.svc.installSkillArchive(t.Context(), 7, "cfg-1", []byte(validSkillMD), skillArchiveStored)
+	require.ErrorIs(t, err, ErrSkillBundleInvalid)
+}
+
+func TestSkillMarkdownRejectsInvalidAndPreservesStrictZip(t *testing.T) {
+	fx := newInstallFixture(t)
+	for _, invalid := range [][]byte{
+		[]byte("---\nname: broken\n"), []byte("plain text"), []byte(validSkillMD + "\x00"),
+		append([]byte(validSkillMD), 0xff),
+		zipBundle(t, map[string]string{"file.txt": "outside", "nested/SKILL.md": validSkillMD}),
+	} {
+		_, err := fx.svc.RegisterCatalogFromArchive(t.Context(), 7, invalid)
+		require.ErrorIs(t, err, ErrSkillBundleInvalid)
+	}
+	require.Zero(t, fx.savedBundles)
+	require.Empty(t, fx.sessionCalls)
+}
+
+func TestCatalogBuiltInRequiresExactName(t *testing.T) {
+	fx := newInstallFixture(t)
+	for _, name := range []string{"", "../executive-pptx", "octo-bot-api", "octo-card-message", "octo-release"} {
+		_, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, "builtin:"+name)
+		require.ErrorIs(t, err, ErrSkillSourceInvalid)
+	}
+	require.Zero(t, fx.savedBundles)
+	const source = "builtin:executive-pptx"
+	first, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
+	require.NoError(t, err)
+	require.Equal(t, "executive-pptx", first.Name)
+	require.NotEmpty(t, first.Version)
+	bundle, err := ParseSkillBundle(fx.storedBundles[first.BundleRef])
+	require.NoError(t, err)
+	require.Contains(t, bundle.Files, "scripts/consulting_charts.py")
+	require.Contains(t, bundle.Files, "assets/lucide-icons.json")
+	again, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, again.ID)
+	require.Equal(t, 1, fx.savedBundles)
+	require.Empty(t, fx.sessionCalls)
+}

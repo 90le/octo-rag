@@ -91,7 +91,14 @@ func (s *TenantSkillService) installSkillArchive(
 		return "", err
 	}
 
-	bundle, err := ParseSkillBundle(archive)
+	// Keep retries strict: stored bytes must already be the archive we pinned.
+	var bundle *SkillBundle
+	var err error
+	if origin == skillArchiveUploaded {
+		bundle, archive, err = parseSkillUpload(archive)
+	} else {
+		bundle, err = ParseSkillBundle(archive)
+	}
 	if err != nil {
 		return "", err
 	}

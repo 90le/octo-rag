@@ -214,7 +214,7 @@ func installView(
 func (s *TenantSkillService) RegisterCatalogFromArchive(
 	ctx context.Context, tenantID uint64, archive []byte,
 ) (*types.TenantSkillCatalogEntity, error) {
-	bundle, err := ParseSkillBundle(archive)
+	bundle, archive, err := parseSkillUpload(archive)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +333,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 		if err != nil {
 			return nil, err
 		}
-		if !stored {
+		if !stored || replaced.unchanged {
 			return existing, nil
 		}
 		keepOld, err := s.pinReplacedCatalogBundle(ctx, tenantID, existing, replaced)
@@ -399,6 +399,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 // names the new object, an unpinned install with an empty BundleRef would
 // follow it and lose the tree its image was built from.
 type catalogBundleReplacement struct {
+	unchanged  bool
 	oldRef     string
 	oldSHA     string
 	sameDigest bool
@@ -422,7 +423,7 @@ func (s *TenantSkillService) storeCatalogBundle(
 		s.catalogBundleStillHeld(ctx, tenantID, catalog) {
 		// Same bytes already on the definition. Installing onto another
 		// sandbox must not mint a second object.
-		return true, none, nil
+		return true, catalogBundleReplacement{unchanged: true}, nil
 	}
 	fs, err := s.fileServiceForTenant(ctx, tenantID)
 	if err != nil {
