@@ -66,6 +66,43 @@ class UpstreamGapTests(unittest.TestCase):
         self.assertEqual(matches["d"], ("pr_only", ["y"]))
 
 
+class SkillContractTests(unittest.TestCase):
+    def test_shared_boundaries_and_specialist_routes(self):
+        root = SCRIPTS_DIR.parent
+        rules = (root / "AGENTS.md").read_text(encoding="utf-8")
+        for marker in ("### 任务边界与交接", "config/octo_modules.json", "config/octo_port.json",
+                       "写入范围", "独立复核", "切换生产", "执行数据库迁移", "向真实群外发消息", "明确同意"):
+            self.assertIn(marker, rules)
+        for name, evidence in {
+            "octo-dev": ("exit-10", "未发布", "merge commit"),
+            "octo-debug": ("最小复现", "验收台账"),
+            "octo-review": ("独立复核", "服务端", "多租户隔离"),
+            "octo-migration": ("--migrations", "expectedSQLiteMigrationVersion", "隔离环境"),
+            "octo-release": ("备份", "排空", "回查", "release-clean.sh"),
+            "octo-rollback": ("恢复点", "down.sql", "schema_migrations"),
+            "octo-upstream-port": ("upstream preview", "混合提交", "octo-review"),
+        }.items():
+            with self.subTest(skill=name):
+                text = (root / ".agents/skills" / name / "SKILL.md").read_text(encoding="utf-8")
+                self.assertIn(f"\nname: {name}\n", text)
+                self.assertIn("../../../AGENTS.md#任务边界与交接", text)
+                for required in evidence:
+                    self.assertIn(required, text)
+
+    def test_upstream_prompt_starts_read_only(self):
+        root = SCRIPTS_DIR.parent
+        guide = (root / "docs/workflow/upstream.md").read_text(encoding="utf-8")
+        prompt = guide.split("\n## 上游迁移提示词\n")
+        self.assertEqual(len(prompt), 2)
+        text = prompt[1].split("\n## ", 1)[0]
+        for marker in ("Tencent/WeKnora", "90le/octo-rag", "任务边界与交接", "完整来源 SHA",
+                       "upstream plan --since", "--through", "--local", "batches", "blocked",
+                       "独立审查", "upstream verify", "upstream report", "未发布"):
+            self.assertIn(marker, text)
+        for forbidden in ("--write", "--replace", "git merge upstream/", "--apply"):
+            self.assertNotIn(forbidden, text)
+
+
 class AiContextTests(unittest.TestCase):
     def test_summary_and_migrations_align(self):
         summary = ai_context.collect_summary()

@@ -176,3 +176,13 @@ python3 scripts/upstream_gap.py --through upstream/main --local origin/main --st
 ## 身份清单在哪
 
 `scripts/check_octo_identity.py` 是产品身份的唯一清单：浏览器标题、品牌图片、六个语言入口和对应业务模块、问答助手的自我介绍、系统提示词，以及 fork 专属的配置，逐条列出。有意改产品名或标志时，在同一个提交里改代码和这份清单。
+
+## 上游迁移提示词
+
+复制下段，填入已在本地核对过的完整提交号。只有调查授权时止于预演。
+
+> 从 Tencent/WeKnora 向 90le/octo-rag 选择性移植。遵守 [任务边界与交接](../../AGENTS.md#任务边界与交接) 与 `octo-upstream-port`。只读执行 `python scripts/octo.py upstream plan --since <上次截止> --through <上游截止> --local <本仓主线> --json`，保留返回的 `window` 和完整来源 SHA。
+>
+> 对照产品清单和现有入口，核查业务行为、权限、依赖与恢复路径。纯退出项按清单排除，混合提交只提取共享修复，缺证据或有冲突的条目保留待核。按 `batches` 分工，各自声明写入范围；`blocked` 交主代理协调，不以标题相同或预演成功代替功能验收。
+>
+> 获准实施后按主题开独立 PR，注明取舍、证据、剩余范围和复查条件。由独立审查者核对目标提交与测试，主代理复核后更新账本。在相同窗口用 `python scripts/octo.py upstream verify --json` 与 `python scripts/octo.py upstream report --json` 复查，窗口未保存时显式重传边界。分开报告提交、PR、功能和未验项。用户可见变化按功能合并到「未发布」，逐提交证据留在 Git、PR 与账本。任务不授予发布、部署、生产迁移或真实群外发权限。

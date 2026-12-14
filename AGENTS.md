@@ -23,6 +23,12 @@
 
 涉及专项或要求“继续重构”时，先核对[已确认目标](docs/roadmap/octo-rag/PRD.md)、[实施计划](docs/roadmap/octo-rag/PLAN.md)和[进度账本](docs/roadmap/octo-rag/progress.json)。用 `python scripts/octo_roadmap.py next` 选择可接手任务，核实 Git、PR、CI 及实际验收后再恢复。不得擅自删减已确认目标或把合并当成验收。并行时划清写入边界，由主代理统一更新账本，交接前运行 `python scripts/octo_roadmap.py audit`。计划中的外部操作仍按当次授权执行。
 
+### 任务边界与交接
+
+七个工程技能共用第 1～4 节。只读取命中模块的规范与任务所需资料。先用 `python scripts/octo.py product check --paths <路径> --json` 核对 `config/octo_modules.json`。迁移时按[上游迁移提示词](docs/workflow/upstream.md#上游迁移提示词)核对 `config/octo_port.json` 的固定窗口，按功能取舍。混合提交提取共享修复，未知项保留待核。
+
+小任务单人处理。获准并行时先约定接口、验收条件和互不重叠的写入范围，按文件或隔离工作区分工。冲突交回主代理协调，禁止覆盖他人改动。主代理统一维护账本，对同一提交独立复核权限、失败恢复与测试证据。有独立审查者时由其复核，单人执行时单列复查结果，不将自检记为他人审核。交接记录任务号、完整 SHA、PR、四层验证、未验项与下一步。中断后先核对实际状态，避免重复提交、迁移或外发。
+
 ## 2. 硬红线（MUST / NEVER）
 
 - **分支与合并**：所有改动从最新 `origin/main` 切出 `<type>/<主题>` 分支（Conventional Commits：`type(scope): subject`），一个 PR 只做一个主题。一律经 PR 以 merge commit 合入 `main`，禁止 squash、rebase 或直推 `main`。

@@ -157,6 +157,27 @@ class OfflinePlan(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.local)
         self.assertEqual(port.merged_prs(self.base, self.local)[self.git("rev-parse", "topic")], 52)
 
+    def test_independent_check_of_parallel_port_claims(self):
+        # The coordinator assigns disjoint paths. A conflict stays unassigned.
+        before = self.git("status", "--porcelain")
+        plan = port.plan(self.window, {}, {})
+        rows = {row["sha"]: row for row in plan["commits"]}
+        self.assertTrue({self.first, self.second} <= set(plan["batches"][0]))
+        self.assertTrue(set(rows[self.first]["keep"]).isdisjoint(rows[self.second]["keep"]))
+        self.assertIn(self.conflict, plan["blocked"])
+        # Recompute against the pinned history instead of trusting a handoff
+        # which cites an upstream PR as a merged local PR.
+        claim = dict(sha=self.conflict, status="adapted", feature="types", octo_prs=[3],
+                     reason="ported", evidence="handoff", recheck="source changes")
+        report = port.plan(dict(self.window), port.parse_records([claim]), {})
+        checked = next(row for row in report["commits"] if row["sha"] == self.conflict)
+        self.assertEqual(checked["status"], "review")
+        self.assertTrue(any("PR" in reason for reason in checked["review_reasons"]))
+        self.assertIn(self.conflict, report["blocked"])
+        self.assertEqual(report["counts"]["remaining"], plan["counts"]["remaining"])
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.local)
+
     def test_explicit_write_repeat_resume_and_reject_unsafe_overwrite(self):
         with tempfile.TemporaryDirectory() as folder:
             ledger = Path(folder) / "ledger.json"
