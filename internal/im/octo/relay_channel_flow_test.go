@@ -39,6 +39,7 @@ type relayFlow struct {
 	loseReceipt            atomic.Bool
 	plainReplies           atomic.Bool
 	plainReads             atomic.Int32
+	firstAnswer            string
 	recipients             sync.Map
 }
 
@@ -140,6 +141,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	const dest = "/v1/bot/groups/" + testRelayGroup
 	const alternate = "1234567890123457"
+	const supplement = "1234567890123458"
 	const source = "/v1/bot/groups/" + flowOrigin + "/members"
 	const thread = `{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"sender_bot","status":1}`
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -184,12 +186,15 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				extra = `,{"uid":"new","role":0,"robot":0}`
 			}
 			writeRelayFixture(t, w, `[%s,%s,{"uid":"second_bot","role":0,"owner_uid":"three","robot":1}%s]`, relaySender, relayExpert, extra)
-		case dest + "/threads", dest + "/threads/" + testRelayChild, dest + "/threads/" + alternate:
+		case dest + "/threads", dest + "/threads/" + testRelayChild, dest + "/threads/" + alternate, dest + "/threads/" + supplement:
 			child := strings.TrimPrefix(path, dest+"/threads/")
 			if r.Method == "POST" {
 				child = testRelayChild
-				if f.creates.Add(1) == 2 {
+				switch f.creates.Add(1) {
+				case 2:
 					child = alternate
+				case 3:
+					child = supplement
 				}
 			}
 			writeRelayFixture(t, w, thread, testRelayGroup, child, testRelayGroup+"____"+child)
@@ -206,7 +211,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 					t.Error("invalid original reply")
 				}
 				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
-			case testRelayChannel, testRelayGroup + "____" + alternate:
+			case testRelayChannel, testRelayGroup + "____" + alternate, testRelayGroup + "____" + supplement:
 				f.asks.Add(1)
 				if strings.Contains(p.Content, relayDone) {
 					t.Error("outbound question requires a protocol marker")
@@ -217,8 +222,15 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 					return
 				}
 				recipient := p.Mention.UIDs[0]
-				if p.Content == "@expert_bot 还有哪些选项"+relayInstruction {
+				if strings.Contains(p.Content, "原问题：") && (strings.Contains(p.Content, "Sample") || strings.Contains(p.Content, "依据不足")) {
+					t.Error("supplement copied the wrong product or a prior reply")
+				}
+				if p.Content == "@expert_bot 还有哪些选项"+relayInstruction || p.Content == "@expert_bot 那下一步呢"+relayInstruction ||
+					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项"+relayInstruction {
 					if f.plainReplies.Load() {
+						if !strings.Contains(p.Content, "上个问题：Example 如何配置") {
+							t.Error("replacement child missing the prior question")
+						}
 						if request.Channel == testRelayChannel {
 							t.Error("unquoted followup reused the prior child")
 						}
@@ -273,6 +285,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				return
 			}
 			answer := "参考设置说明"
+			if f.firstAnswer != "" && request.Channel == testRelayChannel {
+				answer = f.firstAnswer
+			}
 			if recipient == "second_bot" {
 				answer = "第二份资料"
 			}

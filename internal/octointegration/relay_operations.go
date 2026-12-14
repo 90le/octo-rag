@@ -49,23 +49,26 @@ func activeRelayTurns(db *gorm.DB, tenant uint64, target string, revision, now i
 }
 
 type relayOperations struct {
-	Revision      int64      `json:"revision"`
-	Enabled       bool       `json:"enabled"`
-	Access        string     `json:"access"`
-	Membership    string     `json:"membership"`
-	Limit         int64      `json:"limit"`
-	Active        int64      `json:"active"`
-	Pending       int64      `json:"pending"`
-	Limited       bool       `json:"limited"`
-	Unknown       int64      `json:"unknown"`
-	Cancelled     int64      `json:"cancelled"`
-	Expired       int64      `json:"expired"`
-	Submitted     int64      `json:"submitted"`
-	Responses     int64      `json:"responses"`
-	Answers       int64      `json:"answers"`
-	AnswerRate    *float64   `json:"answer_rate"`
-	Delivered     int64      `json:"delivered"`
-	LastDelivered *time.Time `json:"last_delivered_at"`
+	Revision       int64      `json:"revision"`
+	Enabled        bool       `json:"enabled"`
+	Access         string     `json:"access"`
+	Membership     string     `json:"membership"`
+	Limit          int64      `json:"limit"`
+	Active         int64      `json:"active"`
+	Pending        int64      `json:"pending"`
+	Limited        bool       `json:"limited"`
+	Unknown        int64      `json:"unknown"`
+	Cancelled      int64      `json:"cancelled"`
+	Expired        int64      `json:"expired"`
+	Submitted      int64      `json:"submitted"`
+	Responses      int64      `json:"responses"`
+	Answers        int64      `json:"answers"`
+	Clarifications int64      `json:"clarifications"`
+	Supplemented   int64      `json:"supplemented"`
+	Insufficient   int64      `json:"insufficient"`
+	AnswerRate     *float64   `json:"answer_rate"`
+	Delivered      int64      `json:"delivered"`
+	LastDelivered  *time.Time `json:"last_delivered_at"`
 }
 
 func (s *RelayStore) operations(ctx context.Context, tenant uint64, id string) (relayOperations, error) {
@@ -104,13 +107,18 @@ func (s *RelayStore) operations(ctx context.Context, tenant uint64, id string) (
 	events := func() *gorm.DB {
 		return db.Model(&types.AuditLog{}).Where("tenant_id = ? AND scope_type = ? AND scope_id = ?", tenant, "octo_relay", id)
 	}
-	var counters struct{ Classified, Answers int64 }
-	err = events().Select("COUNT(*) AS classified, COUNT(CASE WHEN action = 'octo.relay.answered' THEN 1 END) AS answers").
-		Where("action IN ('octo.relay.answered','octo.relay.clarification','octo.relay.file_only')").Scan(&counters).Error
+	var counters struct{ Classified, Answers, Clarifications, Supplemented, Insufficient int64 }
+	err = events().Select(`COUNT(*) AS classified,
+		COUNT(CASE WHEN action IN ('octo.relay.answered','octo.relay.supplemented') THEN 1 END) AS answers,
+		COUNT(CASE WHEN action = 'octo.relay.clarification' THEN 1 END) AS clarifications,
+		COUNT(CASE WHEN action = 'octo.relay.supplemented' THEN 1 END) AS supplemented,
+		COUNT(CASE WHEN action = 'octo.relay.insufficient' THEN 1 END) AS insufficient`).
+		Where("action IN ('octo.relay.answered','octo.relay.clarification','octo.relay.file_only','octo.relay.supplemented','octo.relay.insufficient')").Scan(&counters).Error
 	if err != nil {
 		return out, err
 	}
 	out.Answers = counters.Answers
+	out.Clarifications, out.Supplemented, out.Insufficient = counters.Clarifications, counters.Supplemented, counters.Insufficient
 	// Historical rows, audit retention or a concurrent transition can leave
 	// incomplete evidence. Never turn an unclassified response into a success.
 	if out.Submitted > 0 && out.Responses == counters.Classified && out.Responses <= out.Submitted {

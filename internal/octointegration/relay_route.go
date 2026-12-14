@@ -51,7 +51,7 @@ type RelayDecision struct {
 
 func localRelay(reason string) RelayDecision { return RelayDecision{Action: "local", Reason: reason} }
 
-var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:转给|转发|转询|发给|外发|外传|询问其他|问其他|联系其他|调用外部)`)
+var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:转给|转发|转询|发给|外发|外传|询问|问|联系|调用外部|调用产品|找其他|找产品|向外|对外|发到|发送)|(?:donot|dont|never)(?:ask|contact|send|relay|forward)`)
 
 func relayLocalOnly(q string) bool {
 	text := strings.Map(func(c rune) rune {
@@ -59,17 +59,17 @@ func relayLocalOnly(q string) bool {
 			return -1
 		}
 		return unicode.ToLower(c)
-	}, q)
+	}, relayNormalized(q))
 	return localRequest.MatchString(text) || strings.Contains(text, "localonly") || strings.Contains(text, "onlylocal")
 }
 
 // Treat short Latin names as tokens. For example "AI" cannot route "mail".
 // A name may still be adjacent to Chinese text without spaces.
 func relayMentionKind(rule *RelayRule, question string) string {
-	lower := strings.ToLower(question)
+	lower := relayNormalized(question)
 	word := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
 	contains := func(name string) bool {
-		needle := strings.ToLower(name)
+		needle := relayNormalized(name)
 		if needle == "" {
 			return false
 		}
@@ -129,12 +129,13 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		return localRelay("invalid"), ErrRelayDenied
 	}
 
-	var eligible, direct, examples []relayRuleView
-	for _, id := range ids {
-		candidate, err := s.readRule(ctx, tenant, id)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			continue
-		}
+	catalog, sourceGroup, err := s.relayCatalog(ctx, tenant, o.ScopeID, ids)
+	if err != nil {
+		return localRelay("unavailable"), err
+	}
+	var eligible, direct, examples, capabilities []relayRuleView
+	for _, entry := range catalog {
+		candidate, err := entry.view()
 		if err != nil {
 			return localRelay("unavailable"), err
 		}
@@ -159,15 +160,15 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 				return localRelay("unavailable"), nil
 			}
 			continue
-		case "no_match", "name", "alias", "positive_example":
+		case "no_match", "name", "alias", "positive_example", "capability":
 		default:
 			return localRelay("invalid"), ErrRelayDenied
 		}
-		if err = validateRelayScopes(s.db.WithContext(ctx), RelayTarget{TenantID: tenant, GroupID: candidate.GroupID}, []string{o.ScopeID}); err != nil {
-			if errors.Is(err, ErrInvalid) && !named {
-				continue
+		if sourceGroup == "" || sourceGroup == candidate.GroupID {
+			if named {
+				return localRelay("unavailable"), ErrInvalid
 			}
-			return localRelay("unavailable"), err
+			continue
 		}
 		eligible = append(eligible, candidate)
 		switch {
@@ -175,6 +176,8 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			direct = append(direct, candidate)
 		case why == "positive_example":
 			examples = append(examples, candidate)
+		case why == "capability":
+			capabilities = append(capabilities, candidate)
 		}
 	}
 	matches, reason := direct, "product"
@@ -205,21 +208,28 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		}
 		// A quotation is scoped to the original expert. A new product name
 		// cannot move follow-up context to a different audience.
-		if len(direct) > 1 || (len(direct) == 1 && direct[0].ID != thread.TargetID) {
+		identified := direct
+		if len(identified) == 0 {
+			identified = append(examples, capabilities...)
+		}
+		if len(identified) > 1 || (len(identified) == 1 && identified[0].ID != thread.TargetID) {
 			return RelayDecision{Action: "clarify", Reason: "different_product"}, nil
 		}
 		matches = nil
 		for _, candidate := range eligible {
 			if candidate.ID == thread.TargetID && candidate.Revision == thread.TargetRevision {
-				if err = s.authorize(ctx, thread); err != nil {
+				if err = s.authorizeRelayHistory(ctx, thread, in.FollowupGeneration > 0); err != nil {
 					return localRelay("unavailable"), err
 				}
 				matches = append(matches, candidate)
 			}
 		}
 		reason = "followup"
-	case len(examples) > 0:
-		matches, reason = examples, "example"
+	case len(examples)+len(capabilities) > 0:
+		matches, reason = append(examples, capabilities...), "capability"
+		if len(examples) != 0 {
+			reason = "example"
+		}
 	case len(eligible) > 0 && in.Embedder != nil:
 		matches, err = semanticRelayCandidates(ctx, in, eligible)
 		if err != nil {
@@ -234,6 +244,29 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
 	}
 	return s.routeDecision(ctx, tenant, in, matches[0], role, reason)
+}
+
+type relayHistoryVerifier interface {
+	CheckRelayPrevious(context.Context, RelayTarget, RelayOrigin, string) error
+}
+
+type relayHistoryAuthority struct{ relayHistoryVerifier }
+
+func (a relayHistoryAuthority) CheckRelay(ctx context.Context, t RelayTarget, o *RelayOrigin, child string) error {
+	if o == nil || child == "" {
+		return ErrRelayDenied
+	}
+	return a.CheckRelayPrevious(ctx, t, *o, child)
+}
+
+// Replace only the live-child check for a prior generation. Retain the
+// standard revision, connection and automatic revocation checks.
+func (s *RelayStore) authorizeRelayHistory(ctx context.Context, thread relayThread, newGeneration bool) error {
+	if verifier, ok := s.auth.(relayHistoryVerifier); ok && newGeneration {
+		history := RelayStore{db: s.db, auth: relayHistoryAuthority{verifier}}
+		return history.authorize(ctx, thread)
+	}
+	return s.authorize(ctx, thread)
 }
 
 func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayRouteInput, candidate relayRuleView, role, reason string) (RelayDecision, error) {

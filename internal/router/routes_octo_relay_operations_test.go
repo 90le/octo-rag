@@ -20,6 +20,7 @@ func TestOctoRelayOperationsRBAC(t *testing.T) {
 		{http.MethodPost, "targets/:target_id/preflight"},
 		{http.MethodPost, "targets/:target_id/enable"},
 		{http.MethodGet, "bots"},
+		{http.MethodPost, "profile/preview"},
 	} {
 		for _, tc := range []struct {
 			role   types.TenantRole

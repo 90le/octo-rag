@@ -23,6 +23,8 @@ type relayChannel struct {
 	products           []oi.RelayProductQuestion
 	followup           string
 	previousGeneration int64
+	history            oi.RelayHistory
+	previousQuestion   string
 	localMiss          bool
 }
 
@@ -103,9 +105,7 @@ func (f *relayChannel) CheckRelayOrigin(ctx context.Context, t oi.RelayTarget, o
 }
 
 func (f *relayChannel) CheckRelay(ctx context.Context, t oi.RelayTarget, o *oi.RelayOrigin, child string) error {
-	previous := f.origin
-	previous.Generation = f.previousGeneration
-	if o == nil || (*o != f.origin && (f.followup == "" || f.previousGeneration <= 0 || *o != previous)) || child == "" {
+	if o == nil || *o != f.origin || child == "" {
 		return oi.ErrRelayDenied
 	}
 	n, err := f.native(ctx, t)
@@ -127,6 +127,15 @@ func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, ch
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return "", err
+	}
+	if f.previousQuestion != "" {
+		if t.ID != f.history.TargetID || t.Revision != f.history.Revision || child == f.history.SubareaID {
+			return "", oi.ErrRelayDenied
+		}
+		text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
+		if !relayDisclosureSafe(text, true) {
+			return "", oi.ErrRelayDenied
+		}
 	}
 	return n.AskRelayProduct(ctx, t, child, key, text)
 }

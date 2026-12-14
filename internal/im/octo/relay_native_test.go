@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -213,12 +214,95 @@ func TestRelayPlainAssociation(t *testing.T) {
 	require.Empty(t, read(m, true).Text)
 	m.SenderID = target.BotUID
 	m.QuoteID = ""
-	for _, body := range []string{"正在查询，请稍候。", "请稍后", "好的，我来查一下…", "正在处理中\n" + relayDone} {
+	for _, body := range []string{
+		"正在查询，请稍候。", "请稍后", "好的，我来查一下…", "正在处理中\n" + relayDone,
+		"已收到您的问题，正在查询相关资料，请稍等片刻。", "正在思考中，请耐心等待",
+	} {
 		m.Text = body
 		event := read(m, true)
 		require.False(t, event.Final)
 		require.False(t, settleBody([]oi.RelayReply{event}, 1))
 	}
+	m.Text = "正在处理中是该工单的正常状态。"
+	require.True(t, settleBody([]oi.RelayReply{read(m, true)}, 1))
 	m.Text = "常规答复\n" + relayDone
 	require.True(t, read(m, true).Final)
+}
+
+func TestRelayNativeReplyForms(t *testing.T) {
+	const mention = `"mention":{"uids":["source_bot"],"entities":[{"uid":"source_bot","offset":0,"length":5}]}`
+	const quote = `"reply":{"message_id":500,"from_uid":"source_bot"}`
+	for _, tc := range []struct {
+		name, payload, want string
+		start               uint32
+	}{
+		{"ordinary", `{"type":1,"content":"答案"}`, "答案", 1},
+		{"mention", `{"type":1,"content":"@发问🤖 答案",` + mention + `}`, "答案", 1},
+		{"uid only", `{"type":1,"content":"@source_bot 答案","mention":{"uids":["source_bot"]}}`, "答案", 1},
+		{"display name is not identity", `{"type":1,"content":"@发问🤖 答案"}`, "@发问🤖 答案", 1},
+		{"quote", `{"type":1,"content":"答案",` + quote + `}`, "答案", 8},
+		{"both", `{"type":14,"plain":"@发问🤖 答案",` + mention + `,` + quote + `}`, "答案", 8},
+		{"entity only", `{"type":1,"content":"@发问🤖 答案","mention":{"entities":[{"uid":"source_bot","length":5}]}}`, "答案", 1},
+		{"progress", `{"type":1,"content":"@发问🤖 请稍候",` + mention + `}`, "", 1},
+		{"unverified reused mention", `{"type":1,"content":"@发问🤖 答案",` + mention + `}`, "", 8},
+		{"stale quote", `{"type":1,"content":"答案",` + mention + `,"reply":{"message_id":499}}`, "", 1},
+		{"foreign quote", `{"type":1,"content":"答案","reply":{"message_id":500,"from_uid":"other_bot"}}`, "", 1},
+		{"foreign mention", `{"type":1,"content":"答案","mention":{"uids":["other_bot"]},` + quote + `}`, "", 1},
+		{"broadcast", `{"type":1,"content":"答案","mention":{"ais":1}}`, "", 1},
+		{"multiple", `{"type":1,"content":"答案","mention":{"uids":["source_bot","other_bot"]}}`, "", 1},
+		{"conflicting", `{"type":1,"content":"答案","mention":{"uids":["source_bot"],"entities":[{"uid":"other_bot"}]}}`, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/bot/messages/sync" {
+					t.Error("unexpected platform route")
+				}
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":%d,"from_uid":"expert_bot","payload":%s}]}`, testRelayChannel, tc.start+1, tc.payload)
+			})
+			n := RelayNative{Adapter: a, Claims: relayClaims{}, Check: func(context.Context, oi.RelayTarget) error { return nil }, dedicated: true}
+			target := oi.RelayTarget{TenantID: 1, ID: "target", Revision: 1, Enabled: true, GroupID: testRelayGroup, BotUID: "expert_bot"}
+			page, err := n.readReplies(t.Context(), target, testRelayChild, "500", tc.start, tc.start, 0)
+			require.NoError(t, err)
+			require.Len(t, page.Messages, 1)
+			require.Equal(t, tc.want, page.Messages[0].Text)
+			require.Equal(t, tc.want != "", settleBody(page.Messages, tc.start))
+		})
+	}
+}
+
+func TestRelayNativeCardAndFile(t *testing.T) {
+	const card = `{"type":17,"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"答案\n[RELAY_DONE]"}]}}`
+	read := func(raw string) oi.RelayReply {
+		m, err := decodeRelayMessage(syncedGroupMessage{Sender: "expert_bot", Sequence: 2, ID: json.RawMessage("501"), Payload: json.RawMessage(raw)})
+		require.NoError(t, err)
+		return nativeRelayReply(oi.RelayTarget{BotUID: "expert_bot"}, testRelayChild, "500", m, true)
+	}
+	answer := read(card)
+	require.Equal(t, "card", answer.Kind)
+	require.Equal(t, "答案", answer.Text)
+	require.True(t, answer.Final)
+	for _, raw := range []string{
+		strings.Replace(card, "答案", "请稍候", 1),
+		strings.Replace(card, `\n[RELAY_DONE]`, "", 1),
+		strings.Replace(card, `"body"`, `"actions":[{"type":"Action.OpenUrl"}],"body"`, 1),
+		strings.Replace(card, `"text"`, `"isVisible":false,"text"`, 1),
+	} {
+		got := read(raw)
+		require.Equal(t, "progress", got.Kind)
+		require.Empty(t, got.Text)
+		require.False(t, got.Final)
+	}
+	file := read(`{"type":8,"url":"private","name":"secret"}`)
+	require.Equal(t, "file", file.Kind)
+	require.Empty(t, file.Text)
+	require.False(t, settleBody([]oi.RelayReply{file}, 1))
+}
+
+func TestRelayFinalAfterProgress(t *testing.T) {
+	span := []oi.RelayReply{{Seq: 2, Kind: "text", Text: "答案"}, {Seq: 3, Kind: "file"}, {Seq: 4, Kind: "progress"}}
+	require.True(t, settleBody(span, 1))
+	require.Equal(t, 1, relayBodyEnd(span))
+	require.False(t, settleBody(span, 3))
+	span[0].Final = true
+	require.False(t, settleBody(span, 1))
 }

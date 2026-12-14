@@ -34,6 +34,7 @@ func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacG
 	admin.GET("/directory/comparison", h.DirectoryComparison)
 	admin.GET("/relay/targets", h.RelayTargets)
 	admin.GET("/relay/bots", h.RelayBots)
+	admin.POST("/relay/profile/preview", h.PreviewRelayProfile)
 	admin.POST("/relay/targets", h.CreateRelayTarget)
 	admin.GET("/relay/targets/:target_id/rule", h.RelayRule)
 	admin.PUT("/relay/targets/:target_id/rule", h.SaveRelayRule)

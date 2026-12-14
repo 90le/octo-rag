@@ -1,7 +1,9 @@
 package octo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -151,11 +153,67 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	return receipt.ID, nil
 }
 
+// The platform does not define a universal "finished" status for cards.
+// Accept only a static, visible, text-only card with an explicit terminator.
+// Do not render adaptive content, open links, run actions or read file URLs.
+func relayFinalCardText(data []byte) string {
+	var p struct {
+		Profile string          `json:"profile"`
+		Version string          `json:"card_version"`
+		Card    json.RawMessage `json:"card"`
+	}
+	if len(data) > 64<<10 || json.Unmarshal(data, &p) != nil || (p.Profile != "octo/v1" && p.Profile != "octo/v2") || p.Version != "1.5" {
+		return ""
+	}
+	var card struct {
+		Type    string `json:"type"`
+		Version string `json:"version"`
+		Body    []struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			Wrap   bool   `json:"wrap"`
+			Weight string `json:"weight"`
+		} `json:"body"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(p.Card))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&card) != nil || card.Type != "AdaptiveCard" || card.Version != p.Version || len(card.Body) > 32 {
+		return ""
+	}
+	var parts []string
+	for _, block := range card.Body {
+		if block.Type != "TextBlock" {
+			return ""
+		}
+		parts = append(parts, strings.TrimSpace(block.Text))
+	}
+	text := strings.TrimSpace(strings.Join(parts, "\n"))
+	if !strings.HasSuffix(text, "\n"+relayDone) {
+		return ""
+	}
+	return text
+}
+
+// A mention alone never proves which question the sender meant in a reused
+// conversation. Conflicting native recipients are also rejected with a quote.
+func (m RelayMessage) addressedElsewhere(uid string) bool {
+	return m.ambiguousRecipient || m.MentionUID != "" && m.MentionUID != uid || m.quoteSender != "" && m.quoteSender != uid
+}
+
 // Preserve explicit quotes, including mismatches. An isolated first turn
 // can additionally supply independently verified thread ownership.
 func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, exclusive bool) oi.RelayReply {
 	event := oi.RelayReply{GroupID: t.GroupID, SubareaID: child, Seq: m.Seq, ID: m.ID, SenderID: m.SenderID, QuoteID: m.QuoteID, Kind: "progress"}
-	if m.SenderID != t.BotUID || m.ID == question || (m.Type != 1 && m.Type != 14) {
+	if m.SenderID != t.BotUID || m.ID == question {
+		return event
+	}
+	switch m.Type {
+	case 1, 14, 8:
+	case 17:
+		if m.Text == "" {
+			return event
+		}
+	default:
 		return event
 	}
 	if m.QuoteID == "" && exclusive {
@@ -163,7 +221,21 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	} else if m.QuoteID != question {
 		return event
 	}
+	if m.Type == 8 {
+		event.Kind = "file"
+		return event
+	}
+	if m.MentionUID != "" && len(m.mentionEntities) != 0 {
+		m.Text, _ = questionWithoutBotMention(m.Text, m.mentionEntities, m.MentionUID)
+	} else if m.explicitMention {
+		// Without offsets, recognize only the exact native UID label used by
+		// SendRelayQuestion. Never infer the addressee from a display name.
+		m.Text = strings.TrimPrefix(m.Text, "@"+m.MentionUID+" ")
+	}
 	event.Kind = "text"
+	if m.Type == 17 {
+		event.Kind = "card"
+	}
 	event.Text = strings.TrimSpace(m.Text)
 	if event.Text == relayDone {
 		event.Kind = "end"
@@ -234,21 +306,31 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		// Preserve the cursor until the complete set has settled.
 		return oi.RelayReplyPage{Complete: true}, nil
 	}
-	page.Messages[len(page.Messages)-1].Final = true
+	page.Messages[relayBodyEnd(page.Messages)].Final = true
 	return page, nil
 }
 
 func settleBody(messages []oi.RelayReply, after uint32) bool {
-	for _, m := range messages {
-		if m.Final {
-			return false
+	i := relayBodyEnd(messages)
+	return i >= 0 && messages[i].Seq > after
+}
+
+// A trailing progress card is not an answer or part of its replay boundary.
+// Retain a candidate attachment after a real answer, never finalize a file
+// alone. The caller must still verify a stable span and file authorization.
+func relayBodyEnd(messages []oi.RelayReply) int {
+	end := -1
+	for i, m := range messages {
+		switch {
+		case m.Final:
+			return -1
+		case m.Kind == "text" && m.Text != "" && !oi.RelayWaitingText(m.Text):
+			end = i
+		case m.Kind == "file" && end >= 0:
+			end = i
 		}
 	}
-	if len(messages) == 0 {
-		return false
-	}
-	m := messages[len(messages)-1]
-	return m.Seq > after && m.Kind == "text" && m.Text != "" && !oi.RelayWaitingText(m.Text)
+	return end
 }
 
 // ReplayReplies rebuilds the complete authenticated span through the exact
@@ -263,7 +345,7 @@ func (n *RelayNative) ReplayReplies(ctx context.Context, t oi.RelayTarget, child
 	}
 	page, err := n.readReplies(ctx, t, child, question, start, start, through)
 	if err == nil && n.dedicated && settleBody(page.Messages, start) {
-		page.Messages[len(page.Messages)-1].Final = true
+		page.Messages[relayBodyEnd(page.Messages)].Final = true
 	}
 	return page, err
 }
@@ -282,6 +364,11 @@ func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, 
 		for _, m := range page {
 			if m.Seq-start > relayMaxSpan || m.ID == question {
 				return oi.RelayReplyPage{}, oi.ErrRelayDenied
+			}
+			if m.addressedElsewhere(n.Adapter.uid) {
+				// Preserve the sequence, but discard the unrelated payload.
+				m.Type = 0
+				exclusive = false
 			}
 			if m.SenderID != t.BotUID || m.QuoteID != "" && m.QuoteID != question {
 				exclusive = false

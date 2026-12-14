@@ -24,6 +24,8 @@ var (
 	// A missing receipt is never permission to retry a create or send.
 	ErrRelayWriteUnknown = errors.New("unconfirmed Octo relay write receipt")
 	errRelayProtocol     = errors.New("invalid Octo relay channel or response")
+	errRelayQueryFailed  = errors.New("Octo query failed")
+	errRelayDeleted      = errors.New("deleted Octo relay thread")
 	relayGroup           = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	relayBot             = regexp.MustCompile(`^[A-Za-z0-9_-]{1,124}_bot$`)
 )
@@ -40,11 +42,15 @@ type RelayReceipt struct {
 	Seq uint32
 }
 
-// RelayMessage carries platform identity and explicit quotes only. Neither
+// RelayMessage carries platform identity, native recipients and quotes. Neither
 // proximity to a question nor arrival order proves correlation or finality.
 type RelayMessage struct {
 	ID, SenderID, QuoteID, Text string
 	MentionUID                  string
+	quoteSender                 string
+	mentionEntities             []wire.Entity
+	ambiguousRecipient          bool
+	explicitMention             bool
 	Seq                         uint32
 	Type                        int
 }
@@ -97,8 +103,11 @@ func (a *Adapter) relayThread(ctx context.Context, group, child, key string) (Re
 	}
 	if err == nil && (resp.Group != group || !relayChild(resp.Child) || (child != "" && resp.Child != child) ||
 		resp.Kind != 5 || resp.Channel != group+"____"+resp.Child || resp.Creator != a.uid ||
-		(resp.Status != 1 && (child == "" || resp.Status != 2))) {
+		(resp.Status != 1 && (child == "" || resp.Status != 2 && resp.Status != 3))) {
 		err = errRelayProtocol
+	}
+	if err == nil && resp.Status == 3 {
+		return RelayThreadInfo{}, errRelayDeleted
 	}
 	if err != nil {
 		if child == "" {
@@ -160,7 +169,7 @@ func (a *Adapter) SendRelayQuestion(ctx context.Context, group, child, botUID, t
 		}
 		for _, m := range page {
 			if m.ID == id {
-				if m.SenderID != a.uid || m.Type != 1 || m.MentionUID != botUID || m.Text != label+" "+text {
+				if m.SenderID != a.uid || m.Type != 1 || !m.explicitMention || m.MentionUID != botUID || m.ambiguousRecipient || m.Text != label+" "+text {
 					return RelayReceipt{}, ErrRelayWriteUnknown
 				}
 				return RelayReceipt{ID: id, Seq: m.Seq}, nil
@@ -234,18 +243,55 @@ func decodeRelayMessage(entry syncedGroupMessage) (RelayMessage, error) {
 		}
 		data = decoded
 	}
-	var p wire.Payload
+	var p struct {
+		wire.Payload
+		Mention struct {
+			wire.Mention
+			All    json.RawMessage `json:"all"`
+			AIs    json.RawMessage `json:"ais"`
+			Humans json.RawMessage `json:"humans"`
+		} `json:"mention"`
+	}
 	if !utf8.Valid(data) || json.Unmarshal(data, &p) != nil || p.Type <= 0 {
 		return RelayMessage{}, errRelayProtocol
 	}
 	msg.Type = p.Type
-	if len(p.Mention.UIDs) == 1 {
-		msg.MentionUID = p.Mention.UIDs[0]
+	// Never downgrade a broadcast, conflicting entity or multiple recipients
+	// into an ordinary unaddressed answer. Keep the original outbound text
+	// intact for exact receipt reconciliation.
+	for _, flag := range []json.RawMessage{p.Mention.All, p.Mention.AIs, p.Mention.Humans} {
+		switch string(flag) {
+		case "", "false", "0", "null":
+		default:
+			msg.ambiguousRecipient = true
+		}
 	}
-	if p.Type == 1 || p.Type == 14 {
+	addRecipient := func(uid string) {
+		if uid == "" || msg.MentionUID != "" && uid != msg.MentionUID {
+			msg.ambiguousRecipient = true
+		}
+		msg.MentionUID = uid
+	}
+	msg.explicitMention = len(p.Mention.UIDs) == 1
+	for _, uid := range p.Mention.UIDs {
+		addRecipient(uid)
+	}
+	msg.mentionEntities = p.Mention.Entities
+	for _, e := range msg.mentionEntities {
+		addRecipient(e.UID)
+	}
+	switch p.Type {
+	case 1, 14:
 		msg.Text = p.Text()
+	case 8:
+		if strings.TrimSpace(p.URL) == "" {
+			msg.Type = 0
+		}
+	case 17:
+		msg.Text = relayFinalCardText(data)
 	}
 	if p.Reply != nil {
+		msg.quoteSender = p.Reply.Sender
 		msg.QuoteID = wire.ReadID(p.Reply.ID)
 		if msg.QuoteID == "" {
 			return RelayMessage{}, errRelayProtocol
