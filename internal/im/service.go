@@ -1320,8 +1320,8 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 
 	s.mu.Lock()
 	s.stopLeaderRetryLocked(channel.ID)
-	factory, ok := s.adapterFactories[channel.Platform]
-	if !ok {
+	factory := s.adapterFactories[channel.Platform]
+	if factory == nil {
 		s.mu.Unlock()
 		return fmt.Errorf("no adapter factory for platform: %s", channel.Platform)
 	}
@@ -1355,6 +1355,12 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 
 // startChannelInternal does the actual adapter creation and registration.
 func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactory) error {
+	// During a leadership retry the durable channel can have switched to
+	// a platform with no local extension. Do not strand the acquired lease.
+	if factory == nil {
+		s.releaseWSLeader(channel.ID)
+		return fmt.Errorf("no adapter factory for platform: %s", channel.Platform)
+	}
 	// Build the message handler that delegates to HandleMessage with this channel's config
 	msgHandler := func(msgCtx context.Context, msg *IncomingMessage) error {
 		channel.snapshotAdapterIdentity(msg)
@@ -1363,6 +1369,14 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 
 	ctx := context.Background()
 	adapter, cancelFn, err := factory(ctx, channel, msgHandler)
+	// An interface holding a nil pointer must not become a running channel.
+	value := reflect.ValueOf(adapter)
+	if err == nil && (adapter == nil || (value.Kind() == reflect.Pointer && value.IsNil())) {
+		if cancelFn != nil {
+			cancelFn()
+		}
+		err = errors.New("factory returned no adapter")
+	}
 	if err != nil {
 		s.releaseWSLeader(channel.ID) // release lock on failure
 		return fmt.Errorf("create adapter: %w", err)
@@ -1658,11 +1672,8 @@ func (s *Service) wsLeaderRetryLoop(ctx context.Context, channel *IMChannel, sta
 				logger.Infof(context.Background(),
 					"[IM] Acquired leadership for channel %s, starting adapter", channel.ID)
 				s.mu.RLock()
-				factory, ok := s.adapterFactories[channel.Platform]
+				factory := s.adapterFactories[channel.Platform]
 				s.mu.RUnlock()
-				if !ok {
-					return
-				}
 				if err := s.startChannelInternal(channel, factory); err != nil {
 					logger.Warnf(context.Background(),
 						"[IM] Failed to start channel %s after acquiring leadership: %v", channel.ID, err)
