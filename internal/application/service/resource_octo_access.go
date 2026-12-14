@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+var errForeignResource = fmt.Errorf("foreign resource: %w", access.ErrForbidden)
 
 type octoArtifactRepository interface {
 	OctoArtifactChannels(context.Context, uint64, *types.StoredResource) ([]string, error)
@@ -28,6 +31,11 @@ func (s *resourceCatalog) CheckOctoArtifactAccess(
 		return false, false, errors.New("artifact origin lookup unavailable")
 	}
 	candidates, localPath, err := s.fileOriginCandidates(ctx, repo, tenantID, ref)
+	// Foreign handles have no local channel match. The resource resolver
+	// enforces ownership separately. Never suppress a raw path denial.
+	if errors.Is(err, errForeignResource) {
+		return false, false, nil
+	}
 	if err != nil {
 		return false, false, err
 	}
@@ -129,7 +137,7 @@ func (s *resourceCatalog) fileOriginCandidates(ctx context.Context, repo octoArt
 		}
 	}
 	if resource != nil && resource.TenantID != tenantID {
-		return nil, "", access.ErrForbidden
+		return nil, "", errForeignResource
 	}
 	var candidates []*types.StoredResource
 	seen := map[string]bool{}
