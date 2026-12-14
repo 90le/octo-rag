@@ -97,3 +97,28 @@ func TestChannelRuntimeEventsPersistenceAndSummary(t *testing.T) {
 		t.Fatalf("expected newest event first, got %+v", events[0])
 	}
 }
+
+func TestChannelRuntimeEventsEqualTimestamp(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.AutoMigrate(&ChannelRuntimeEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	stamp := time.Unix(12345, 0)
+	for i := range maxStoredRuntimeEventsPerChannel + 1 {
+		event := ChannelRuntimeEvent{TenantID: 7, ChannelID: "test", EventType: RuntimeEventKicked, CreatedAt: stamp}
+		if i == maxStoredRuntimeEventsPerChannel {
+			event.EventType = RuntimeEventRecovered
+		}
+		if err = RecordChannelRuntimeEvent(ctx, db, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := ListChannelRuntimeEvents(ctx, db, 7, "test", maxStoredRuntimeEventsPerChannel)
+	if err != nil || len(rows) != maxStoredRuntimeEventsPerChannel || rows[0].EventType != RuntimeEventRecovered {
+		t.Fatalf("latest recovery missing after retention: count=%d err=%v", len(rows), err)
+	}
+}

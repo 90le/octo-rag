@@ -39,6 +39,15 @@ type ChannelRuntimeEvent struct {
 // TableName returns the table that stores channel runtime events.
 func (ChannelRuntimeEvent) TableName() string { return "im_channel_runtime_events" }
 
+// SQLite clocks can return the same timestamp across a disconnect and its
+// recovery. Use the insertion order for ties in both listing and retention.
+func runtimeEventOrder(db *gorm.DB) string {
+	if db.Name() == "sqlite" {
+		return "created_at DESC, rowid DESC"
+	}
+	return "created_at DESC"
+}
+
 // RecordChannelRuntimeEvent appends a runtime lifecycle event and trims older
 // entries beyond maxStoredRuntimeEventsPerChannel for that channel.
 func RecordChannelRuntimeEvent(ctx context.Context, db *gorm.DB, ev ChannelRuntimeEvent) error {
@@ -59,7 +68,7 @@ func RecordChannelRuntimeEvent(ctx context.Context, db *gorm.DB, ev ChannelRunti
 	if err := db.WithContext(ctx).Model(&ChannelRuntimeEvent{}).
 		Select("id").
 		Where("tenant_id = ? AND channel_id = ?", ev.TenantID, ev.ChannelID).
-		Order("created_at DESC").
+		Order(runtimeEventOrder(db)).
 		Offset(maxStoredRuntimeEventsPerChannel).
 		Pluck("id", &staleIDs).Error; err == nil && len(staleIDs) > 0 {
 		_ = db.WithContext(ctx).Where("id IN ?", staleIDs).Delete(&ChannelRuntimeEvent{}).Error
@@ -88,7 +97,7 @@ func ListChannelRuntimeEvents(
 	rows := []ChannelRuntimeEvent{}
 	err := db.WithContext(ctx).
 		Where("tenant_id = ? AND channel_id = ?", tenantID, channelID).
-		Order("created_at DESC").
+		Order(runtimeEventOrder(db)).
 		Limit(limit).
 		Find(&rows).Error
 	return rows, err
