@@ -151,5 +151,5 @@ func (a *Adapter) ackFirstPart(ctx context.Context, p replyParts) error {
 			return err
 		}
 	}
-	return errors.New("Octo reply part metadata changed repeatedly")
+	return errors.New("octo reply part metadata changed repeatedly")
 }
