@@ -5,6 +5,8 @@ description: "业问 Octo 新增、修改或审查数据库迁移时必载。涉
 
 # Octo 数据库迁移 SOP
 
+先按[任务边界与交接](../../../AGENTS.md#任务边界与交接)核对产品范围、证据和本次授权。
+
 ## 1. 获取真实编号（禁止猜编号）
 
 ```bash
@@ -32,7 +34,7 @@ Octo 从 PostgreSQL `000119`、SQLite `000037` 起编，必须**严格成对递�
 ## 4. 验证
 
 ```bash
-python3 scripts/ai_verify.py
+python scripts/octo.py verify
 ```
 
-确认 PR 触发并全绿通过 CI 作业 **`Octo compose smoke`**（空库从零迁至最新并校验 `dirty = false`）与 **`Octo scope isolation`**。
+在隔离环境分别从空库和上一版脱敏副本升级，核对数据、版本、dirty 状态与恢复点。不得用生产库演练。确认 PR 触发并全绿通过 CI 作业 **`Octo compose smoke`**（空库从零迁至最新并校验 `dirty = false`）与 **`Octo scope isolation`**。

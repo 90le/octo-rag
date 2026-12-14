@@ -5,19 +5,14 @@ description: "业问 Octo 代码审查、PR 审核与安全审计清单。在审
 
 # Octo 严格审查与安全审计清单
 
-先查看受影响范围：
+先按[任务边界与交接](../../../AGENTS.md#任务边界与交接)核对产品范围、证据和本次授权。
 
-```bash
-python3 scripts/ai_context.py --impact
-python3 scripts/ai_verify.py --all
-```
-
-逐项核查以下 8 个维度，发现任一破口立即打回：
+独立复核时以本次提交的完整 SHA 为准，只读核对差异和测试，不替实现者修代码或修改账本。重新运行 `python scripts/octo.py verify`，先报告阻断项，附路径、影响、复现步骤和未验范围。复核期间提交变化时重新检查受影响部分。
 
 1. **权限与多租户隔离**：所有接口、IM 工具与数据源读取是否在服务端实时核验租户、工作区、群/子区绑定及用户角色？是否误信了请求体/模型参数/`GROUP.md`/显示名？未绑定知识库时是否拒绝而非回退全库？
 2. **草稿与删除语义**：公共 RAG 与父/邻段补全是否过滤未发布或停用文档？单次删除失败后文档是否回到可重试的「失败」态而非滞留「删除中」？删库前是否拦截仍在使用的绑定？
 3. **沙箱、解析与 SSRF 防线**：IM 沙箱三开关是否独立且默认关闭？是否严格遵守 `PrepareIMSandboxTurn` → 产物持久化 → `SealIMSandboxTurn` 锁屏障？外部链接与存储路径是否防 SSRF / `storage://` 双重包装 / 路径穿越 / 符号链接逃逸？DocReader 是否维持非 root、seccomp 隔离与压缩包限额？
-4. **CLI 与确认门禁**：修改 `cli/cmd/` 时是否保持破坏性写操作 exit-10 确认门禁（`ConfirmDestructive` / `ConfirmWrite`）及 MCP 10 工具只读面？
+4. **CLI 与确认门禁**：修改 `cli/cmd/` 时是否保持破坏性写操作 exit-10 确认门禁（`ConfirmDestructive` / `ConfirmWrite`）及 MCP 授权边界（员工检索仅列库与检索，普通对话可能创建会话）？
 5. **公开仓库 zero-leak 边界**：是否出现凭据、内网 IP、特定生产主机名/WSL 发行版/端口/服务器目录、内部测试 Bot 昵称或 `deploy/octo/compose.env`？
 6. **数据库迁移一致性**：PG 与 SQLite 是否成对递增？`expectedSQLiteMigrationVersion` 与 `docs/ops/runbook.md` 是否同步？`AUTO_MIGRATE=false` 与 `AUTO_RECOVER_DIRTY=false` 基线是否未被破坏？
 7. **Lint 与测试真实性**：Go 改动是否跑过 `golangci-lint run --new-from-merge-base=<base> ./...` 且注意了 CI `3/50` 条截断？是否有“为变绿而删测试或放宽阈值”的作弊行为？
