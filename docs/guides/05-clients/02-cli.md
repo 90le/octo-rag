@@ -1,6 +1,6 @@
-# 业问 Octo CLI
+# 业问 · Octo RAG CLI
 
-用 `octo` 命令管理知识库、上传文档、检索资料或进行流式问答。脚本可通过 `octo schema` 读取参数和风险说明，工具客户端可通过 `octo mcp serve` 调用知识查询能力。
+用 `octo-rag` 命令管理知识库、上传文档、检索资料或进行流式问答。脚本可通过 `octo-rag schema` 读取参数和风险说明，工具客户端可通过 `octo-rag mcp serve` 调用知识查询能力。
 
 ## 安装
 
@@ -12,24 +12,26 @@
 git clone https://github.com/90le/octo-rag.git
 cd octo-rag
 make -C cli build
-./cli/bin/octo version
+./cli/bin/octo-rag version
 ```
 
-构建产物位于 `cli/bin/`。主命令为 `octo`，当本机的即时通信产品已占用这个命令名时，使用 `octo-rag` 或二进制的明确路径，保留原程序。兼容入口 `weknora` 供已有脚本使用。Windows 可在 `cli/` 目录运行 `go build -o octo.exe .`，随后使用 `.\octo.exe`。
+构建产物位于 `cli/bin/`。默认只构建 `octo-rag`。在 POSIX 环境可运行 `make -C cli install` 安装到 `~/.local/bin`，遇到同名程序或符号链接会停止。Windows 可在 `cli/` 目录运行 `go build -o bin/octo-rag.exe .`，随后运行 `.\bin\octo-rag.exe --help`。
+
+仅已有脚本需要旧入口时，在干净的构建目录下运行 `make -C cli compat`，生成本地 `cli/bin/octo` 和 `cli/bin/weknora`。保留原有即时通信客户端，无需迁移已有配置。
 
 ### 连接已有工作区
 
-以下命令假设业问 CLI 已在 `PATH` 中。也可把 `octo` 换成 `./cli/bin/octo` 或 `octo-rag`。把示例地址换成实际入口，保留反向代理路径前缀，末尾无需加 `/api/v1`。已有同名 profile 时请换一个名称。
+以下命令假设业问 CLI 已在 `PATH` 中。也可直接使用 `./cli/bin/octo-rag`。把示例地址换成实际入口，保留反向代理路径前缀，末尾无需加 `/api/v1`。已有同名 profile 时请换一个名称。
 
 ```bash
-octo profile add prod --host https://kb.example.com --use
-octo auth login
-octo auth status
-octo kb list
-octo search chunks "差旅报销" --kb docs
+octo-rag profile add prod --host https://kb.example.com --use
+octo-rag auth login
+octo-rag auth status
+octo-rag kb list
+octo-rag search chunks "差旅报销" --kb docs
 ```
 
-把 `docs` 换成列表中可访问的知识库名称或 ID。遇到连接问题时运行 `octo doctor`。也可以在控制台「设置 → 发布集成 → CLI」查看当前部署的连接示例。
+把 `docs` 换成列表中可访问的知识库名称或 ID。遇到连接问题时运行 `octo-rag doctor`。也可以在控制台「设置 → 发布集成 → CLI」查看当前部署的连接示例。
 
 ![CLI 接入引导示意，命令以当前源码构建的版本为准](../screenshots/integration-cli.png)
 
@@ -38,7 +40,7 @@ octo search chunks "差旅报销" --kb docs
 ```mermaid
 flowchart TB
     subgraph entry["入口 (cli/main.go → cli/cmd/root.go)"]
-        R["octo 根命令<br/>全局 flag: --format / --jq / --profile / --log-level / -y"]
+        R["octo-rag 根命令<br/>全局 flag: --format / --jq / --profile / --log-level / -y"]
     end
 
     subgraph groups["命令组 (cli/cmd/*)"]
@@ -58,7 +60,7 @@ flowchart TB
         O["output + format<br/>JSON envelope / NDJSON / jq"]
     end
 
-    SRV["业问 Octo Server<br/>(REST API + SSE)"]
+    SRV["业问 · Octo RAG Server<br/>(REST API + SSE)"]
 
     R --> groups
     groups --> F
@@ -125,7 +127,7 @@ Profile 的解析链在 `cli/internal/cmdutil/factory.go`（`Factory.ActiveProfi
 
 1. 全局 `--profile <name>` flag（仅本次调用生效，不写盘）；
 2. 环境变量 `OCTO_RAG_PROFILE`；
-3. `config.yaml` 中的 `current_profile`（由 `octo profile use` 持久化切换）。
+3. `config.yaml` 中的 `current_profile`（由 `octo-rag profile use` 持久化切换）。
 
 ### 无状态环境变量凭证（headless / CI / Agent 路径） <a id="无状态环境变量凭证-headless-ci-agent-路径"></a>
 
@@ -148,7 +150,7 @@ Profile 的解析链在 `cli/internal/cmdutil/factory.go`（`Factory.ActiveProfi
 
 1. `--kb` flag（UUID 直接透传；名称则经 `ListKnowledgeBases` 做名称 → id 查找，见 `cli/internal/cmdutil/kb.go`）；
 2. `OCTO_RAG_KB_ID` 环境变量；
-3. 项目链接文件 `.weknora/project.yaml`（由 `octo link` 写入，从当前目录向上逐级查找，最多 64 层，见 `cli/internal/projectlink/projectlink.go`）；
+3. 项目链接文件 `.weknora/project.yaml`（由 `octo-rag link` 写入，从当前目录向上逐级查找，最多 64 层，见 `cli/internal/projectlink/projectlink.go`）；
 4. 均未命中则报 `local.kb_id_required` 错误。
 
 如果当前连接与项目绑定的 profile 或主机不一致，请先核对服务地址，再显式指定正确的 `--profile` 或 `--kb`。
@@ -168,7 +170,7 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 | `--profile` | | 本次调用覆盖激活 profile（不写盘） |
 | `--log-level` | | SDK 调试日志级别：error \| warn \| info \| debug |
 | `--yes` | `-y` | 仅在明确授权后传入，用于确认高风险写操作 |
-| `--version` | | 打印版本（等价于 `octo version`） |
+| `--version` | | 打印版本（等价于 `octo-rag version`） |
 
 许多写命令还注册了 `--dry-run`（`cli/internal/cmdutil/dryrun.go`），覆盖 kb/doc/agent/model/profile/session/link/api/skills 等几乎全部 mutation 命令：不执行任何写操作，输出 `meta.dry_run=true` + `meta.plan`（将要执行的动作描述）。
 
@@ -188,21 +190,21 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 
 ```json
 {"ok": false, "error": {"type": "auth.unauthenticated", "message": "...", "exit_code": 3,
-  "hint": "...", "retry_argv": ["octo","auth","login"], "retryable": false}}
+  "hint": "...", "retry_argv": ["octo-rag","auth","login"], "retryable": false}}
 ```
 
 错误类型是分层字符串（`cli/internal/cmdutil/errors.go`）：`auth.*`、`resource.*`、`input.*`、`server.*`、`network.error`、`operation.*`、`local.*`、`internal.error`。`retry_argv` 是建议的下一步，首个参数对应实际使用的 `octo`、`octo-rag` 或旧命令。退出码为 10 时须停下，由操作者核对目标和影响并明确确认，禁止自动重放。
 
 `--format ndjson` 用于流式命令（`chat` / `session ask` / `session resume`）：首行注入 CLI `init` 事件（含 session_id、kb_id、profile），之后逐行透传 SDK SSE 事件（`cli/internal/sse/`）。
 
-### 退出码矩阵（`cli/cmd/exitcodes.go`，可运行 `octo exit-codes` 获取机器可读版本） <a id="退出码矩阵-cli-cmd-exitcodes-go-可运行-octo-exit-codes-获取机器可读版本"></a>
+### 退出码矩阵（`cli/cmd/exitcodes.go`，可运行 `octo-rag exit-codes` 获取机器可读版本） <a id="退出码矩阵-cli-cmd-exitcodes-go-可运行-octo-exit-codes-获取机器可读版本"></a>
 
 | 退出码 | 含义 | 对应错误类型 | Agent 建议动作 |
 |---|---|---|---|
 | 0 | 成功 | — | 继续 |
 | 1 | 类型化本地错误 / 操作失败 / 未分类 | `local.*`, `operation.failed`, `operation.cancelled`, `server.session_create_failed`, `internal.error` | 读 stderr 后决定重试/放弃 |
-| 2 | flag / 参数解析错误（未知 flag、参数个数、缺必填 flag） | `input.invalid_argument`（与退出码 5 同类型，靠退出码区分） | 查 `octo <cmd> --help` |
-| 3 | 认证 / 授权失败 | `auth.*` | 重新 `octo auth login` 后重试 |
+| 2 | flag / 参数解析错误（未知 flag、参数个数、缺必填 flag） | `input.invalid_argument`（与退出码 5 同类型，靠退出码区分） | 查 `octo-rag <cmd> --help` |
+| 3 | 认证 / 授权失败 | `auth.*` | 重新 `octo-rag auth login` 后重试 |
 | 4 | 资源不存在 | `resource.not_found` | 核对资源 id |
 | 5 | 输入值非法（类型化校验，非解析错误） | `input.*`（除 confirmation_required） | 调整参数重试 |
 | 6 | 限流 | `server.rate_limited` | 退避后重试 |
@@ -215,8 +217,8 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 
 ### 机器自省
 
-- `octo schema`（`cli/cmd/schema.go`）：无参数列出所有叶子命令 + 用途索引；`octo schema kb create` 输出单个命令的完整契约（used_for、flags、examples、output、risk）；
-- `OCTO_RAG_AGENT_HELP=1 octo <cmd> --help`：输出同源的 AgentHelp JSON；
+- `octo-rag schema`（`cli/cmd/schema.go`）：无参数列出所有叶子命令 + 用途索引；`octo-rag schema kb create` 输出单个命令的完整契约（used_for、flags、examples、output、risk）；
+- `OCTO_RAG_AGENT_HELP=1 octo-rag <cmd> --help`：输出同源的 AgentHelp JSON；
 - 未知子命令输出类型化 `input.unknown_subcommand` envelope，含 `suggestions`（did-you-mean）与可用子命令列表。
 
 ---
@@ -237,8 +239,8 @@ JWT profile（同时持有 access + refresh token）会自动获得 401 透明�
 `add` 的关键 flag：`--host`（必填，服务器 URL）、`--user`（可选展示用邮箱）、`--use`（添加后立即切换）。
 
 ```bash
-octo profile add prod --host=https://kb.example.com --use
-octo profile list --format json
+octo-rag profile add prod --host=https://kb.example.com --use
+octo-rag profile list --format json
 ```
 
 ### auth — 凭证管理（`cli/cmd/auth/`） <a id="auth-—-凭证管理-cli-cmd-auth"></a>
@@ -253,9 +255,9 @@ octo profile list --format json
 | token | `token` | 把激活 profile 的原始凭证打印到 stdout（shell 脚本用） |
 
 ```bash
-octo auth login                                    # 交互式（TTY）
-echo "$OCTO_RAG_API_KEY" | octo auth login --with-token   # 非交互 / agent
-octo auth status --format json
+octo-rag auth login                                    # 交互式（TTY）
+echo "$OCTO_RAG_API_KEY" | octo-rag auth login --with-token   # 非交互 / agent
+octo-rag auth status --format json
 ```
 
 注意：`auth login` 不接受 `--host`，必须先 `profile add ... --use` 创建激活 profile。
@@ -267,7 +269,7 @@ octo auth status --format json
 | view | `view` | 只读展示解析后的配置及**每个值的来源**（active_profile / profile_source / auth_source / host / kb_id / kb_source / log_level / format_default / config_file / secrets / project_link 等），全程不发网络请求 |
 
 ```bash
-octo config view --format json --jq '.data.kb_source'
+octo-rag config view --format json --jq '.data.kb_source'
 ```
 
 ### link / unlink — 目录绑定知识库（`cli/cmd/link/`） <a id="link-unlink-—-目录绑定知识库-cli-cmd-link"></a>
@@ -280,8 +282,8 @@ octo config view --format json --jq '.data.kb_source'
 | unlink | `unlink` | 删除当前目录的 KB 绑定 |
 
 ```bash
-octo link engineering            # 名称自动解析为 id
-octo link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
+octo-rag link engineering            # 名称自动解析为 id
+octo-rag link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
 ```
 
 ### kb — 知识库管理（`cli/cmd/kb/`） <a id="kb-—-知识库管理-cli-cmd-kb"></a>
@@ -300,8 +302,8 @@ octo link --kb a32a63ff-fb36-4874-bcaa-30f48570a694
 | config set | `set <kb-id>` | 绑定模型：`--chat-model` 与 `--embedding-model` 均必填（id 或名称）；高风险写，exit-10 保护 |
 
 ```bash
-octo kb create docs --embedding-model text-embedding-3 --chat-model gpt-4o
-octo kb config set "$KB_ID" --chat-model "$CHAT_MODEL" --embedding-model "$EMBEDDING_MODEL" --dry-run
+octo-rag kb create docs --embedding-model text-embedding-3 --chat-model gpt-4o
+octo-rag kb config set "$KB_ID" --chat-model "$CHAT_MODEL" --embedding-model "$EMBEDDING_MODEL" --dry-run
 ```
 
 ### doc — 文档管理（`cli/cmd/doc/`） <a id="doc-—-文档管理-cli-cmd-doc"></a>
@@ -320,8 +322,8 @@ octo kb config set "$KB_ID" --chat-model "$CHAT_MODEL" --embedding-model "$EMBED
 | wait | `wait <doc-id> [<doc-id>...]` | 轮询等待解析完成；`--timeout`（默认 10m，超时退出码 124）、`--interval`（默认 2s，指数退避封顶 15s） |
 
 ```bash
-octo doc upload ./design.pdf --kb docs
-octo doc wait <doc-id> --timeout 5m && octo search chunks "RRF" --kb docs
+octo-rag doc upload ./design.pdf --kb docs
+octo-rag doc wait <doc-id> --timeout 5m && octo-rag search chunks "RRF" --kb docs
 ```
 
 ### chunk — 分块调试（`cli/cmd/chunk/`） <a id="chunk-—-分块调试-cli-cmd-chunk"></a>
@@ -342,7 +344,7 @@ octo doc wait <doc-id> --timeout 5m && octo search chunks "RRF" --kb docs
 | sessions | `sessions "<query>"` | 按标题/描述找会话（客户端子串匹配）：`--limit`、`--page-size`、`--all-pages` |
 
 ```bash
-octo search chunks "rate limiting design" --kb docs --limit 5 --format json --jq '.data[].content'
+octo-rag search chunks "rate limiting design" --kb docs --limit 5 --format json --jq '.data[].content'
 ```
 
 ### chat — 流式 RAG 问答（`cli/cmd/chat/chat.go`） <a id="chat-—-流式-rag-问答-cli-cmd-chat-chat-go"></a>
@@ -356,8 +358,8 @@ octo search chunks "rate limiting design" --kb docs --limit 5 --format json --jq
 flag：`--kb`、`--session`（续接已有会话）、`--reference`（带引用索引）、`--verbose`（带 reasoning / 工具 / 生命周期事件）。
 
 ```bash
-octo chat "What is RRF?" --kb a32a63ff-fb36-4874-bcaa-30f48570a694
-octo chat "继续" --session sess_abc --format ndjson
+octo-rag chat "What is RRF?" --kb a32a63ff-fb36-4874-bcaa-30f48570a694
+octo-rag chat "继续" --session sess_abc --format ndjson
 ```
 
 ### session — 会话管理（`cli/cmd/session/`） <a id="session-—-会话管理-cli-cmd-session"></a>
@@ -373,8 +375,8 @@ octo chat "继续" --session sess_abc --format ndjson
 | tool-approval resolve | `resolve <pending-id>` | 批准/拒绝 Agent 运行中挂起的工具调用：`--reject`、`--reason`、`--modified-args`（JSON，仅批准时）；高风险写 |
 
 ```bash
-octo session ask "总结这个 KB" --agent agt_123 --format ndjson
-octo session tool-approval resolve "$PENDING_ID" --reject --reason "不允许写操作" --dry-run
+octo-rag session ask "总结这个 KB" --agent agt_123 --format ndjson
+octo-rag session tool-approval resolve "$PENDING_ID" --reject --reason "不允许写操作" --dry-run
 ```
 
 ### message — 会话内消息（`cli/cmd/message/`） <a id="message-—-会话内消息-cli-cmd-message"></a>
@@ -398,8 +400,8 @@ octo session tool-approval resolve "$PENDING_ID" --reject --reason "不允许写
 | check | `check <agent-id>` | 端到端校验（状态 + kb_scope 可达性） |
 
 ```bash
-octo agent create researcher --model gpt-4o --attach-kb <kb-id> --system-prompt-file ./prompt.md
-octo agent update agt_123 --add-kb <kb-id2> --temperature 0.3
+octo-rag agent create researcher --model gpt-4o --attach-kb <kb-id> --system-prompt-file ./prompt.md
+octo-rag agent update agt_123 --add-kb <kb-id2> --temperature 0.3
 ```
 
 ### model — 模型管理（`cli/cmd/model/`） <a id="model-—-模型管理-cli-cmd-model"></a>
@@ -413,8 +415,8 @@ octo agent update agt_123 --add-kb <kb-id2> --temperature 0.3
 | delete | `delete <model-id>` | 删除（exit-10 保护） |
 
 ```bash
-octo model create bge-m3 --type Embedding --source local --base-url http://localhost:11434 --dimension 1024
-echo "$OPENAI_KEY" | octo model create gpt-4o --type chat --source remote --provider openai --api-key-stdin
+octo-rag model create bge-m3 --type Embedding --source local --base-url http://localhost:11434 --dimension 1024
+echo "$OPENAI_KEY" | octo-rag model create gpt-4o --type chat --source remote --provider openai --api-key-stdin
 ```
 
 ### api — 原始 HTTP 逃生舱（`cli/cmd/api/api.go`） <a id="api-—-原始-http-逃生舱-cli-cmd-api-api-go"></a>
@@ -432,9 +434,9 @@ echo "$OPENAI_KEY" | octo model create gpt-4o --type chat --source remote --prov
 `-X DELETE` 受 exit-10 destructive 确认保护；`PUT/PATCH` 受写确认保护；`POST` 与 typed create 一致不设门槛。支持 `--dry-run`（仅限非 GET）。
 
 ```bash
-octo api /api/v1/knowledge-bases                              # GET
-octo api /api/v1/knowledge-bases -d '{"name":"foo"}'          # POST（自动）
-octo api "/api/v1/knowledge-bases/$KB_ID" -X DELETE --dry-run
+octo-rag api /api/v1/knowledge-bases                              # GET
+octo-rag api /api/v1/knowledge-bases -d '{"name":"foo"}'          # POST（自动）
+octo-rag api "/api/v1/knowledge-bases/$KB_ID" -X DELETE --dry-run
 ```
 
 ### mcp — Model Context Protocol 服务器（`cli/cmd/mcp/`） <a id="mcp-—-model-context-protocol-服务器-cli-cmd-mcp"></a>
@@ -450,7 +452,7 @@ MCP 客户端注册示例（写入客户端的 `mcpServers` 配置）：
 ```json
 {
   "mcpServers": {
-    "octo": { "command": "octo", "args": ["mcp", "serve"] }
+    "octo": { "command": "octo-rag", "args": ["mcp", "serve"] }
   }
 }
 ```
@@ -463,9 +465,9 @@ MCP 客户端注册示例（写入客户端的 `mcpServers` 配置）：
 | install | `install` | 把内嵌 skills 写入 Agent 的 skills 目录：`--dir`（默认 `~/.claude/skills`，支持 `~` 展开）、`--force`（覆盖已存在文件，否则跳过）；支持 `--dry-run` |
 
 ```bash
-octo skills list
-octo skills install --dry-run --format json
-octo skills install --dir ~/.claude/skills
+octo-rag skills list
+octo-rag skills install --dry-run --format json
+octo-rag skills install --dir ~/.claude/skills
 ```
 
 通过主入口安装的技能包括 `octo-shared` 和 `octo-rag-search`。已有工作流依赖旧技能名时，可使用兼容入口 `weknora skills install`。先查看预演结果，避免重复安装两套同用途的技能。
@@ -477,7 +479,7 @@ octo skills install --dir ~/.claude/skills
 flag：`--no-cache`（绕过 `$XDG_CACHE_HOME/weknora/server-info.yaml` 缓存强制重探测）、`--offline`（跳过网络检查，仅验本地钥匙串/文件存储）。
 
 ```bash
-octo doctor --format json --jq '.data.summary.all_passed'
+octo-rag doctor --format json --jq '.data.summary.all_passed'
 ```
 
 ### 根级辅助命令（`cli/cmd/root.go`、`schema.go`、`exitcodes.go`） <a id="根级辅助命令-cli-cmd-root-go、schema-go、exitcodes-go"></a>
@@ -519,20 +521,20 @@ go test -tags=acceptance_e2e -v ./acceptance/e2e/...
 
 ```bash
 # 1. 注册服务器为 profile 并激活
-octo profile add prod --host https://kb.example.com --use
+octo-rag profile add prod --host https://kb.example.com --use
 
 # 2. 认证（交互式；agent 场景用 --with-token）
-octo auth login
+octo-rag auth login
 
 # 3. 自检
-octo doctor
+octo-rag doctor
 
 # 4. 建库、绑定模型、传文档、等索引
-octo kb create docs --embedding-model <emb> --chat-model <llm>
-octo doc upload ./design.pdf --kb docs
-octo doc wait <doc-id>
+octo-rag kb create docs --embedding-model <emb> --chat-model <llm>
+octo-rag doc upload ./design.pdf --kb docs
+octo-rag doc wait <doc-id>
 
 # 5. 检索与问答
-octo search chunks "rate limiting" --kb docs
-octo chat "总结这篇设计文档" --kb docs
+octo-rag search chunks "rate limiting" --kb docs
+octo-rag chat "总结这篇设计文档" --kb docs
 ```
