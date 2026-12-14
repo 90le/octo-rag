@@ -1,11 +1,11 @@
 import { OCTO_ID } from '../../config/octoBrand'
 
-// Offer a separate binary name when another Octo tool is already installed.
-export const CLI_COMMANDS = [OCTO_ID, 'octo-rag'] as const
+// Reserve octo for the messaging client by default. Keep existing profile names.
+export const CLI_COMMANDS = ['octo-rag', OCTO_ID] as const
 export type CLICommand = typeof CLI_COMMANDS[number]
 
 /** The CLI appends /api/v1 itself; retain any reverse-proxy path prefix. */
-export function buildCLIConnectCommand(apiBaseUrl: string, origin: string, command: CLICommand = OCTO_ID): string {
+export function buildCLIConnectCommand(apiBaseUrl: string, origin: string, command: CLICommand = CLI_COMMANDS[0]): string {
   let host = 'https://your-server.com'
   try {
     const url = new URL(apiBaseUrl, origin && origin !== 'null' ? origin : undefined)
@@ -22,7 +22,7 @@ export function buildCLIConnectCommand(apiBaseUrl: string, origin: string, comma
 }
 
 /** Render every copyable example using the same binary and profile. */
-export function buildCLIQuickStart(apiBaseUrl: string, origin: string, command: CLICommand = OCTO_ID) {
+export function buildCLIQuickStart(apiBaseUrl: string, origin: string, command: CLICommand = CLI_COMMANDS[0]) {
   return {
     steps: [
       { key: 'install', command: `cd cli &&\ngo build -o bin/${command} . &&\nexport PATH="$PWD/bin:$PATH"` },

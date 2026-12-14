@@ -8,7 +8,7 @@ export default {
       docsHint: 'CLI 연결 가이드',
       quickstart: '빠른 시작',
       installTitle: 'CLI 설치',
-      installDesc: '저장소 루트에서 Git과 Go 1.26 이상으로 빌드하세요. 다른 도구가 이미 octo 명령을 사용한다면 위에서 octo-rag를 선택하세요. 아래 macOS / Linux 예제는 현재 터미널의 PATH만 변경합니다.',
+      installDesc: '저장소 루트에서 Git과 Go 1.26 이상으로 빌드하세요. 기본 명령은 octo-rag입니다. 호환 명령이 이미 설치된 경우에만 octo를 선택하세요. 아래 macOS / Linux 예제는 현재 터미널의 PATH만 변경합니다.',
       connectTitle: '현재 서버에 연결',
       connectDesc: 'octo 프로필을 생성하고 활성화한 후 이메일과 비밀번호로 로그인하세요. 같은 이름의 프로필이 있다면 다른 이름을 사용하고 MCP 예제의 프로필 이름도 변경하세요.',
       verifyTitle: '연결 확인',
