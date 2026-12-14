@@ -119,3 +119,28 @@ func TestChannelParentExpiryCancelsWithoutWebRecovery(t *testing.T) {
 	require.Equal(t, "cancelled", current(g.Members[0]).State)
 	require.False(t, g.ParentClosePending)
 }
+
+func TestTickLocalCannotClaimWebOrForeignWork(t *testing.T) {
+	store, web := testStore(t)
+	ctx := t.Context()
+	var runs atomic.Int32
+	run := func(context.Context, Work) (Result, error) {
+		runs.Add(1)
+		return Result{Answer: "done"}, nil
+	}
+	runtime, other := New(store, run), New(store, run)
+	_, err := other.Spawn(ctx, web, "web", "web", "", "", "web")
+	require.NoError(t, err)
+	foreign := Scope{web.TenantID, "imc:other", web.SessionID, uuid.NewString()}
+	parent, err := other.AcquireLocalParent(ctx, foreign)
+	require.NoError(t, err)
+	defer parent.End(false)
+	require.NoError(t, other.ConfigureLocal(ctx, foreign, parent.ParentOwner, nil))
+	_, err = other.Spawn(parent.Context(ctx), foreign, "other", "other", "", "", "other")
+	require.NoError(t, err)
+	for _, scope := range []Scope{web, foreign} {
+		runtime.TickLocal(ctx, scope)
+		require.Equal(t, "queued", read(t, store, scope).StatusView().Tasks[0].Status)
+	}
+	require.Zero(t, runs.Load())
+}

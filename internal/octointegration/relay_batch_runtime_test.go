@@ -1,0 +1,293 @@
+package octointegration
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func batchRuntimeFixture(t *testing.T) (context.Context, *RelayStore, *multiFixture, RelayOrigin) {
+	t.Helper()
+	ctx, s, m, o, _, _ := makeBatch(t)
+	migration, err := os.ReadFile("../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec(string(migration)).Error)
+	return ctx, s, m, o
+}
+
+func restartBatchContext(ctx context.Context, m *multiFixture, o RelayOrigin) context.Context {
+	m.input.Parent = RelayBatchParent(1, o, "original")
+	return collaboration.WithBinding(ctx, nil)
+}
+
+func TestRelayBatchRuntime(t *testing.T) {
+	for _, tc := range []string{"combined", "partial", "lost"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			want := "delivered"
+			if tc == "partial" {
+				m.failed = "dedicated-two"
+			}
+			if tc == "lost" {
+				m.lose = "answer"
+				want = "unknown"
+			}
+			for range 2 {
+				state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+				require.NoError(t, err)
+				require.Equal(t, want, state)
+			}
+			require.Len(t, m.keys, 2)
+			require.Len(t, m.deliveries, 1)
+			require.Contains(t, m.deliveries[0].text, "【本地知识】已启用")
+			require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】已启用")
+			if tc == "partial" {
+				require.Contains(t, m.deliveries[0].text, "【产品助手 · Beta】未取得可核实内容")
+			}
+			require.NotEmpty(t, m.progress)
+			for _, p := range m.progress {
+				require.Equal(t, m.input.Parent.ID, p.GroupID)
+				require.Len(t, p.Tasks, 3)
+			}
+			var group []collaboration.Record
+			require.NoError(t, s.db.Find(&group).Error)
+			for _, g := range group {
+				for _, secret := range []string{"查询例一", "查询例二", "手册 3", "dedicated", "当前配置"} {
+					require.NotContains(t, g.Data, secret)
+				}
+			}
+		})
+	}
+}
+
+func TestRelayBatchRuntimeRecovery(t *testing.T) {
+	for _, tc := range []string{"waiting", "unknown", "changed", "inflight", "sending", "expired"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			deadline := time.Now().Add(time.Minute)
+			b, err := s.PrepareRelayBatch(ctx, o, "original", deadline)
+			require.NoError(t, err)
+			first := b.jobs[0]
+			require.NoError(t, s.Advance(ctx, 1, o, first.turn.ID, "asking", "", 0))
+			question, err := m.AskRelayProduct(ctx, first.target, first.child, first.turn.RequestKey, first.question)
+			require.NoError(t, err)
+			if tc != "unknown" {
+				require.NoError(t, s.Advance(ctx, 1, o, first.turn.ID, "waiting", question, 0))
+			}
+			old := relayBatchRecord{TenantID: 1, RequestKey: singleRelayKey("batch", 1, o, "original"), Owner: "expired", State: "running", Deadline: deadline.Unix(), PlanDigest: b.planDigest()}
+			switch tc {
+			case "inflight":
+				old.Lease = deadline.Unix()
+			case "expired":
+				old.Deadline = time.Now().Add(-time.Second).Unix()
+			case "sending":
+				old.State = "sending"
+			case "changed":
+				m.input.Products[0].Question = "不同的问题"
+			}
+			require.NoError(t, s.db.Create(&old).Error)
+			ctx = restartBatchContext(ctx, m, o)
+			// A fresh store has no channel runner or child state from the old process.
+			s = NewStore(s.db).Relay(m)
+			state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(2*time.Minute))
+			switch tc {
+			case "waiting", "unknown":
+				require.NoError(t, err)
+				require.Equal(t, "delivered", state)
+				require.Len(t, m.deliveries, 1)
+				require.Len(t, m.keys, 2)
+				if tc == "unknown" {
+					require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】未取得可核实内容")
+				} else {
+					require.Equal(t, 2, strings.Count(m.deliveries[0].text, "当前配置"))
+				}
+				var live relayBatchRecord
+				require.NoError(t, s.db.Take(&live).Error)
+				require.Equal(t, deadline.Unix(), live.Deadline)
+				require.Equal(t, "delivered", live.State)
+				return
+			case "changed":
+				require.ErrorIs(t, err, ErrRelayDenied)
+			case "inflight":
+				require.ErrorIs(t, err, ErrRelayInFlight)
+			case "sending":
+				require.NoError(t, err)
+				require.Equal(t, "unknown", state)
+			case "expired":
+				require.NoError(t, err)
+				require.Equal(t, "timeout", state)
+			}
+			require.Len(t, m.keys, 1)
+			require.Empty(t, m.deliveries)
+		})
+	}
+}
+
+func TestRelayBatchRuntimeGuards(t *testing.T) {
+	for _, tc := range []string{"cancel", "off", "revoked", "source", "actor", "parent", "local_only"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			c := types.ChannelCollaborationFromContext(ctx)
+			switch tc {
+			case "cancel":
+				c.Bind = func(ctrl types.ChannelCollaborationControl) { require.NoError(t, ctrl.Stop(ctx)) }
+			case "off":
+				ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeOff})
+			case "revoked":
+				m.revoke = true
+			case "source":
+				c.ScopeID = "other"
+			case "actor":
+				c.SenderID = "other"
+			case "parent":
+				m.input.Parent.ID = "other"
+			case "local_only":
+				in := m.inputs["original"]
+				in.Question = "仅查本地"
+				m.inputs["original"] = in
+			}
+			ctx = types.WithChannelCollaboration(ctx, c)
+			state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+			require.Error(t, err)
+			if tc == "cancel" {
+				require.Equal(t, "cancelled", state)
+			}
+			require.Empty(t, m.byKey)
+			require.Empty(t, m.deliveries)
+		})
+	}
+}
+
+type blockingBatchTransport struct {
+	*multiFixture
+	started chan string
+	stopped chan string
+}
+
+func (f *blockingBatchTransport) ReadRelayLocal(ctx context.Context, _ uint64, _ RelayOrigin, _ string) (string, error) {
+	f.started <- "local"
+	<-ctx.Done()
+	f.stopped <- "local"
+	return "", ctx.Err()
+}
+
+func (f *blockingBatchTransport) AskRelayProduct(ctx context.Context, t RelayTarget, _, _, _ string) (string, error) {
+	f.started <- t.ID
+	<-ctx.Done()
+	f.stopped <- t.ID
+	return "", ctx.Err()
+}
+
+func TestRelayBatchRuntimeStopAndConcurrency(t *testing.T) {
+	for _, capacity := range []int{1, 3} {
+		ctx, s, m, o := batchRuntimeFixture(t)
+		ctx = restartBatchContext(ctx, m, o)
+		f := &blockingBatchTransport{multiFixture: m, started: make(chan string, 3), stopped: make(chan string, 3)}
+		s = NewStore(s.db).Relay(f)
+		ctl := make(chan types.ChannelCollaborationControl, 1)
+		c := types.ChannelCollaborationFromContext(ctx)
+		c.Bind = func(control types.ChannelCollaborationControl) { ctl <- control }
+		ctx = types.WithChannelCollaboration(ctx, c)
+		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: capacity})
+		done := make(chan string, 1)
+		go func() {
+			state, _ := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+			done <- state
+		}()
+		receive := func(ch <-chan string) string {
+			t.Helper()
+			select {
+			case msg := <-ch:
+				return msg
+			case <-time.After(8 * time.Second):
+				t.Fatal("batch did not reach expected state")
+				return ""
+			}
+		}
+		running := map[string]bool{}
+		for range capacity {
+			running[receive(f.started)] = true
+		}
+		require.Len(t, running, capacity)
+		require.True(t, running["local"])
+		require.NoError(t, (<-ctl).Stop(ctx))
+		require.Equal(t, "cancelled", receive(done))
+		for range capacity {
+			delete(running, receive(f.stopped))
+		}
+		require.Empty(t, running)
+		require.Empty(t, f.started)
+		require.Empty(t, m.deliveries)
+		// A late retry cannot relaunch cancelled members, including queued work.
+		again, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, "cancelled", again)
+		require.Empty(t, f.started)
+	}
+}
+
+type longBatchTransport struct {
+	*multiFixture
+	localTail, productTail string
+}
+
+func (f *longBatchTransport) ReadRelayLocal(context.Context, uint64, RelayOrigin, string) (string, error) {
+	return strings.Repeat("本", 1500) + f.localTail, nil
+}
+
+func (f *longBatchTransport) SyncReplies(ctx context.Context, target RelayTarget, child, q string, after uint32) (RelayReplyPage, error) {
+	return f.ReplayReplies(ctx, target, child, q, after)
+}
+
+func (f *longBatchTransport) ReplayReplies(_ context.Context, target RelayTarget, child, q string, _ uint32) (RelayReplyPage, error) {
+	token := "甲"
+	if target.GroupID == "dedicated-two" {
+		token = "乙"
+	}
+	event := RelayReply{ID: "long", Seq: 1, Kind: "text", Final: true, GroupID: target.GroupID, SubareaID: child, SenderID: target.BotUID, QuoteID: q, Text: strings.Repeat(token, 1600) + f.productTail}
+	return RelayReplyPage{Messages: []RelayReply{event}, Complete: true}, nil
+}
+
+func TestRelayBatchRuntimeLongSummary(t *testing.T) {
+	for _, tc := range []string{"three", "local_tail", "product_tail"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			f := &longBatchTransport{multiFixture: m}
+			switch tc {
+			case "local_tail":
+				f.localTail = "secret-file"
+			case "product_tail":
+				f.productTail = "secret-file"
+			}
+			s = NewStore(s.db).Relay(f)
+			ctx = restartBatchContext(ctx, m, o)
+			state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+			if tc != "three" {
+				require.ErrorIs(t, err, ErrRelayDenied)
+				require.Empty(t, m.deliveries)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "delivered", state)
+			require.Len(t, m.deliveries, 1)
+			answer := m.deliveries[0].text
+			require.Len(t, []rune(answer), 2000)
+			require.Equal(t, 3, strings.Count(answer, "…（已截断）"))
+			for _, prefix := range []string{"【本地知识】本", "【产品助手 · Example】甲", "【产品助手 · Beta】乙"} {
+				require.Contains(t, answer, prefix)
+			}
+			for _, token := range []string{"本", "甲", "乙"} {
+				require.Greater(t, strings.Count(answer, token), 600)
+			}
+			require.True(t, strings.HasSuffix(answer, "产品助手答复未经本地核验。"))
+		})
+	}
+}

@@ -14,6 +14,7 @@ func TestRelayPreflightUsesSavedTargetOnly(t *testing.T) {
 	s, _, target, scope, r := relayAdminSetup(t)
 	ctx := t.Context()
 	store := NewStore(s.db)
+	relaySourceFixture(t, store, scope)
 	require.NoError(t, store.putConnection(ctx, 1, target.AccountID, "bf_fixture", &ConnectionIdentity{BotUID: "sender"}))
 	calls := 0
 	h := NewHandler(s.db).WithRelayProbe(func(_ context.Context, token, uid, group, bot string) (int, int, string, error) {
@@ -32,7 +33,7 @@ func TestRelayPreflightUsesSavedTargetOnly(t *testing.T) {
 	relayRequest(t, r, "POST", path, gin.H{"revision": 2, "bot_uid": "arbitrary"}, false, 400)
 	require.Zero(t, calls)
 	got := relayRequest(t, r, "POST", path, body, false, 200)
-	require.JSONEq(t, `{"success":true,"data":{"revision":2,"membership":"verified","member_count":6,"bot_count":3,"enabled":false,"delegation":"not_checked","delivery":"not_checked"}}`, got)
+	require.JSONEq(t, `{"success":true,"data":{"revision":2,"membership":"verified","member_count":6,"bot_count":3,"enabled":false,"delegation":"not_checked","delivery":"not_checked","blocked_reason":"admin_required"}}`, got)
 	require.Equal(t, 1, calls)
 	h.relayProbe = nil
 	relayRequest(t, r, "POST", path, body, false, 502)

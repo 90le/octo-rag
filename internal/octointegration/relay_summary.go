@@ -3,8 +3,10 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -49,6 +51,51 @@ func (b *RelayBatch) snapshot(ctx context.Context) (map[string]string, bool, err
 		b.channel.Progress(status)
 	}
 	return out, done, nil
+}
+
+// budgetRelaySummary preserves the labels and disclaimer. Short sources
+// return unused space to longer ones. Check each complete section before
+// clipping, including local evidence which has no product disclosure gate.
+func (b *RelayBatch) budgetRelaySummary(ctx context.Context, lines []string) (string, error) {
+	const footer = "各来源独立列示。如有冲突，请核实后采用，产品助手答复未经本地核验。"
+	const marker = "…（已截断）"
+	const limit = 2000
+	left := limit - utf8.RuneCountInString(footer) - len(lines)
+	order := make([]int, len(lines))
+	sizes := make([]int, len(lines))
+	total := 0
+	for i, line := range lines {
+		order[i], sizes[i] = i, utf8.RuneCountInString(line)
+		total += sizes[i]
+	}
+	check := func(text string) error {
+		return b.adapter.CheckRelaySummary(ctx, b.input.Parent.TenantID, b.origin, b.original, text)
+	}
+	if total > left {
+		for _, line := range lines {
+			if check(line) != nil {
+				return "", ErrRelayDenied
+			}
+		}
+		slices.SortStableFunc(order, func(a, b int) int { return sizes[a] - sizes[b] })
+		for pos, i := range order {
+			budget := left / (len(lines) - pos)
+			if sizes[i] > budget {
+				keep := budget - utf8.RuneCountInString(marker)
+				if keep <= 0 {
+					return "", ErrRelayDenied
+				}
+				lines[i] = string([]rune(lines[i])[:keep]) + marker
+				sizes[i] = budget
+			}
+			left -= sizes[i]
+		}
+	}
+	answer := strings.Join(lines, "\n") + "\n" + footer
+	if utf8.RuneCountInString(answer) > limit || check(answer) != nil {
+		return "", ErrRelayDenied
+	}
+	return answer, nil
 }
 
 // Deliver is parent-only. Re-read verified replies and apply all current
@@ -97,10 +144,9 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, "各来源独立列示。如有冲突，请核实后采用，产品助手答复未经本地核验。")
-	answer := strings.Join(lines, "\n")
-	if len([]rune(answer)) > 2000 || b.adapter.CheckRelaySummary(ctx, tenant, b.origin, b.original, answer) != nil {
-		return "", ErrRelayDenied
+	answer, err := b.budgetRelaySummary(ctx, lines)
+	if err != nil {
+		return "", err
 	}
 	key := singleRelayKey("answer", tenant, b.origin, b.original)
 	// Fence even a local-only failure report. Store no body in the request map.

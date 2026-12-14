@@ -184,10 +184,8 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	// A native proposal confirmation belongs to the original operator. Even
 	// "required" must not fan out an operation number or delegate a decision.
-	if p, ok := octobusiness.PrincipalFromContext(ctx); ok {
-		if _, _, confirmation := octobusiness.Confirmation(p.MessageText); confirmation {
-			return ctx, nil, nil
-		}
+	if isOctoConfirmation(ctx) {
+		return ctx, nil, nil
 	}
 	if !types.HasIMKnowledgeScope(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || req.session == nil ||
 		req.session.ID != b.sessionID || req.session.TenantID != b.tenantID || req.agent.TenantID != b.tenantID ||
@@ -336,4 +334,14 @@ func (req *qaRequest) teamQuestion() (string, *QuotedMessage) {
 		return req.teamFollowup.question, req.teamFollowup.quote
 	}
 	return imQuestionText(req.msg), req.msg.Quote
+}
+
+// isOctoConfirmation keeps operator-only decisions out of all delegation paths.
+func isOctoConfirmation(ctx context.Context) bool {
+	p, ok := octobusiness.PrincipalFromContext(ctx)
+	if !ok {
+		return false
+	}
+	_, _, confirmed := octobusiness.Confirmation(p.MessageText)
+	return confirmed
 }

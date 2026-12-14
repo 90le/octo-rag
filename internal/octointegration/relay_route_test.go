@@ -76,7 +76,10 @@ func TestRelayRouteNoExternalIntent(t *testing.T) {
 	s, g, target, in := routeFixture(t, "product_first")
 	in.Embedder = routeEmbeddings(func([]string) ([][]float32, error) { t.Fatal("blocked question reached embedder"); return nil, nil })
 	in.Product = "demo"
-	for _, text := range []string{"只查本地：demo", "Demo 请勿转询，只 查 本 地", "Demo，禁止外发", "LOCAL ONLY: demo", "仅限本地 demo", "请勿外发 Demo"} {
+	for _, text := range []string{
+		"只查本地：demo", "Demo 请勿转询，只 查 本 地", "Demo，禁止外发", "LOCAL ONLY: demo", "仅限本地 demo", "请勿外发 Demo",
+		"只查本库 Demo", "仅查询本知识库 Demo", "Demo 不要发给其他机器人", "Demo 不要转给其他产品",
+	} {
 		in.Question = text
 		got, err := s.Route(t.Context(), 1, in)
 		require.NoError(t, err)
@@ -183,7 +186,7 @@ func TestRelayRouteSemanticRechecks(t *testing.T) {
 }
 
 func TestRelayRouteDeliveredFollowupOnly(t *testing.T) {
-	s, _, target, in := routeFixture(t, "auto")
+	s, grant, target, in := routeFixture(t, "auto")
 	ctx := t.Context()
 	turn, err := s.BeginTurn(ctx, 1, target.ID, target.Revision, in.Origin, "thread", "original", time.Now().Add(time.Minute))
 	require.NoError(t, err)
@@ -199,6 +202,20 @@ func TestRelayRouteDeliveredFollowupOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, target.ID, got.TargetID)
 	require.Equal(t, "followup", got.Reason)
+	other, err := s.RegisterTarget(ctx, 1, "relay", "dedicated-two", "expert")
+	require.NoError(t, err)
+	second := sampleRelayRule(in.Origin.ScopeID)
+	second.Name, second.Aliases = "Beta", nil
+	view, err := s.saveRule(ctx, 1, other.ID, other.Revision, second)
+	require.NoError(t, err)
+	require.NoError(t, s.SetEnabled(ctx, 1, other.ID, view.Revision, true))
+	grant.ids = append(grant.ids, other.ID)
+	cross := in
+	cross.Question = "和 Beta 比有什么优势"
+	got, err = s.Route(ctx, 1, cross)
+	require.NoError(t, err)
+	require.Equal(t, "clarify", got.Action)
+	require.Empty(t, got.TargetID)
 	for _, change := range []func(*RelayOrigin){
 		func(o *RelayOrigin) { o.UserID = "other" },
 		func(o *RelayOrigin) { o.Generation++ },

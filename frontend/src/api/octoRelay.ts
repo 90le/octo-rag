@@ -27,7 +27,7 @@ export interface RelayRule {
 
 export type RelayView = RelayTarget & { rule: RelayRule | null }
 export type RelayBot = { bot_uid: string; name: string }
-interface RelayMembership {
+export interface RelayMembership {
   membership: 'verified'
   member_count: number
   bot_count: number
@@ -35,7 +35,19 @@ interface RelayMembership {
   revision: number
   delegation: 'not_checked'
   delivery: 'not_checked'
+  affected_scopes?: { id: string; display_name: string }[]
+  blocked_reason?: 'local_only' | 'source_unavailable' | 'admin_required'
+  confirmation_token?: string
+  expires_at?: number
 }
+
+interface RelayConfirmation {
+  revision: number
+  confirmation_token: string
+  confirm_readonly: boolean
+  confirm_audience: boolean
+}
+type RelayState = Pick<RelayTarget, 'enabled' | 'revision'>
 
 type Response<T> = { success: boolean; data: T }
 const root = '/api/v1/octo/relay'
@@ -52,3 +64,7 @@ export const saveRelayRule = (id: string, revision: number, rule: RelayRule) =>
   put<Response<RelayView>>(endpoint(id) + '/rule', { revision, rule })
 export const preflightRelay = (id: string, revision: number) =>
   post<Response<RelayMembership>>(endpoint(id) + '/preflight', { revision })
+export const enableRelay = (id: string, confirmation: RelayConfirmation) =>
+  post<Response<RelayState>>(endpoint(id) + '/enable', confirmation)
+export const pauseRelay = (id: string, revision: number) =>
+  post<Response<RelayState>>(endpoint(id) + '/pause', { revision })

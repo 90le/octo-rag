@@ -510,13 +510,23 @@ func (r *Runtime) Tick(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	r.tickScopes(ctx, scopes, false)
+}
+
+// TickLocal schedules one channel-owned parent only. A turn-local runner
+// must never claim pending Web work, even if the caller supplies a Web ID.
+func (r *Runtime) TickLocal(ctx context.Context, scope Scope) {
+	r.tickScopes(ctx, []Scope{scope}, true)
+}
+
+func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool) {
 	for _, s := range scopes {
 		if ctx.Err() != nil {
 			return
 		}
 		// Local groups have no Web broker or replayable parent context. For
 		// live Web parents avoid another read/CAS just to recheck their lease.
-		if r.Reconcile != nil || r.WakeParent != nil {
+		if !localOnly && (r.Reconcile != nil || r.WakeParent != nil) {
 			g, err := r.Store.Read(ctx, s)
 			if err != nil {
 				continue
@@ -538,7 +548,10 @@ func (r *Runtime) Tick(ctx context.Context) {
 			capacity = max(r.MaxRunning-int(r.running.Load()), 0)
 		}
 		var work []Work
-		err = r.Store.Change(ctx, s, func(g *Group) error {
+		err := r.Store.Change(ctx, s, func(g *Group) error {
+			if localOnly && !r.IsLocal(g) {
+				return ErrScope
+			}
 			work = nil
 			now := time.Now()
 			running := 0

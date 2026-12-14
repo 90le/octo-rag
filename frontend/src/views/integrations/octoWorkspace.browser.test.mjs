@@ -53,7 +53,7 @@ const modules = {
     export const useChatResourcesStore = () => ({
       agents: [], rawKnowledgeBases: [], prefetchChatInput() {}, ensureAgents() {}, ensureKnowledgeBases() {},
     })
-    let target
+    let target, preflightCount = 0
     export async function get(path) {
       calls.push(path)
       let data = []
@@ -93,10 +93,22 @@ const modules = {
         target = { ...target, revision: body.revision + 1, rule: body.rule }
         return { data: target }
       }
-      if (path.endsWith('/preflight')) return { data: {
-        revision: 2, enabled: false, membership: 'verified', member_count: 4, bot_count: 2,
-        delegation: 'not_checked', delivery: 'not_checked',
-      } }
+      if (path.endsWith('/preflight')) {
+        ++preflightCount
+        return { data: {
+          revision: target.revision, enabled: target.enabled, membership: 'verified', member_count: 4, bot_count: 2,
+          delegation: 'not_checked', delivery: 'not_checked',
+          affected_scopes: target.rule.scope_ids.map(id => ({ id, display_name: id === 'other' ? '其他区域' : '当前区域' })),
+          confirmation_token: 'preview-' + preflightCount,
+          expires_at: Math.floor(Date.now()/1000) + (preflightCount === 2 ? -10 : 300),
+          blocked_reason: preflightCount === 3 ? 'source_unavailable' : undefined,
+        } }
+      }
+      if (path.endsWith('/enable') || path.endsWith('/pause')) {
+        if (body.revision !== target.revision || body.confirmation_token === 'preview-5') throw { status: 409 }
+        target = { ...target, revision: target.revision + 1, enabled: path.endsWith('/enable') }
+        return { data: { revision: target.revision, enabled: target.enabled } }
+      }
       if (path !== '/api/v1/octo/business/report-schedules/weekly/runs') throw new Error('unexpected fixture write')
       return { success: true, data: { status: 'pending' } }
     }
@@ -193,6 +205,12 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await relay.getByLabel('发问连接').isDisabled(), true)
     await check.click()
     await page.getByText(/已核验群成员/).waitFor()
+    const activate = page.getByRole('button', { name: '确认启用', exact: true })
+    const back = page.getByRole('button', { name: '返回', exact: true })
+    assert.equal(await activate.isDisabled(), true)
+    await relay.getByLabel(/只转询脱敏/).check()
+    assert.equal(await activate.isDisabled(), true)
+    await back.click()
     await relay.getByLabel('产品名称').fill('Local')
     assert.equal(await check.isDisabled(), true)
     await save.click()
@@ -214,6 +232,47 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.deepEqual(relayWrites[2].body, { revision: 2 })
     assert.deepEqual(relayWrites[4].body.rule.scope_ids, ['other', 'area'])
     assert.equal(relayWrites[4].body.revision, 3)
+    await check.click()
+    await page.getByText(/预检已过期/).waitFor()
+    assert.equal(await activate.isDisabled(), true)
+    await back.click()
+    await check.click()
+    await page.getByText(/每个来源/).waitFor()
+    assert.equal(await activate.count(), 0)
+    await check.click()
+    await relay.getByText(/其他区域/).waitFor()
+    await relay.getByText(/RELAY_DONE/).waitFor()
+    await relay.getByLabel(/全部 4 名成员/).check()
+    assert.equal(await activate.isDisabled(), true)
+    await relay.getByLabel(/只转询脱敏/).check()
+    await activate.click()
+    await page.getByText(/已启用转询/).waitFor()
+    const pause = page.getByRole('button', { name: '暂停转询', exact: true })
+    await pause.click()
+    await relay.getByText(/已发出的提问无法撤回/).waitFor()
+    await back.click()
+    await pause.click()
+    await page.getByRole('button', { name: '确认暂停', exact: true }).click()
+    await page.getByText(/已暂停全部来源/).waitFor()
+    const changes = await page.evaluate(() => window.workspaceFixture.calls.filter(call => /\/(enable|pause)$/.test(call.path)))
+    assert.deepEqual(changes, [
+      { path: targets + '/key/enable', body: {
+        revision: 4, confirmation_token: 'preview-4', confirm_readonly: true, confirm_audience: true,
+      } },
+      { path: targets + '/key/pause', body: { revision: 5 } },
+    ])
+    // A membership change between preview and activation must invalidate the grant.
+    await check.click()
+    await relay.getByLabel(/全部 4 名成员/).check()
+    await relay.getByLabel(/只转询脱敏/).check()
+    await activate.click()
+    await relay.getByText(/配置或身份已变化/).waitFor()
+    assert.equal(await activate.count(), 0)
+    assert.equal(await pause.count(), 0)
+    assert.equal(await check.isDisabled(), true)
+    await relay.getByText('重新读取').click()
+    await check.waitFor()
+    assert.equal(await activate.count(), 0)
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await relay.waitFor({ state: 'detached' })
     await page.evaluate(() => window.workspaceFixture.ui.openSettings())

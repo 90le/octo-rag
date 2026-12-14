@@ -1,0 +1,280 @@
+package im
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// ProductRelayInput is a capability for one authenticated text question.
+// Recheck before every external operation. Local searches only the original
+// question. Reply is single-use, including when the receipt is unknown.
+type ProductRelayInput struct {
+	TenantID                                          uint64
+	ChannelID, AgentID, SessionID, AccountID, ScopeID string
+	Channel                                           *IMChannel
+	Scope                                             *ExecutionScope
+	Message                                           *IncomingMessage
+	Recheck                                           func(context.Context) error
+	Progress                                          func()
+	Local                                             func(context.Context) (string, error)
+	Reply                                             func(context.Context, string) error
+}
+
+// ProductRelay is optional. Decline before starting work to continue regular
+// QA. Once claimed, a turn must not fall back to a second reply or Agent run.
+type ProductRelay interface {
+	RunProductRelay(context.Context, ProductRelayInput) (handled bool, err error)
+}
+
+func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
+	relay, ok := req.adapter.(ProductRelay)
+	b := req.octoBinding
+	if !ok || !b.teamOrigin() || b.msg.ChatType != ChatTypeGroup || b.msg.MessageType != MessageTypeText ||
+		b.msg.FileKey != "" || b.msg.Extra["octo_card_event_key"] != "" || req.teamFollowup != nil ||
+		strings.HasSuffix(b.msg.UserID, "_bot") || (b.msg.Quote != nil && b.msg.Quote.FileKey != "") ||
+		req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 || req.agent == nil {
+		return false
+	}
+	if isOctoConfirmation(ctx) {
+		return false
+	}
+	if ctx.Err() != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||
+		req.session == nil || req.session.ID != b.sessionID || req.session.TenantID != b.tenantID ||
+		req.agent.ID != b.agentID || req.agent.TenantID != b.tenantID || req.channelID != b.channelID ||
+		scopeFingerprint(req.scope) != b.scopeDigest || !types.HasIMKnowledgeScope(ctx) {
+		return true
+	}
+	for _, kb := range req.scope.KnowledgeBaseIDs {
+		if !types.IMKnowledgeScopeAllows(ctx, kb) {
+			return true
+		}
+	}
+
+	live, err := b.liveChannel(ctx)
+	if err != nil {
+		return true
+	}
+	turnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	turn := &productRelayTurn{ctx: turnCtx, binding: b, req: req, cancel: cancel, policy: OctoTeamPolicyFor(live)}
+	scope := *req.scope
+	scope.KnowledgeBaseIDs = slices.Clone(scope.KnowledgeBaseIDs)
+	scope.ManageKnowledgeBaseIDs = slices.Clone(scope.ManageKnowledgeBaseIDs)
+	scope.ReadIssueKnowledgeBaseIDs = slices.Clone(scope.ReadIssueKnowledgeBaseIDs)
+	scope.ReadIssueScopeIDs = slices.Clone(scope.ReadIssueScopeIDs)
+	if scope.TeamPolicy != nil {
+		policy := *scope.TeamPolicy
+		scope.TeamPolicy = &policy
+	}
+	msg := cloneOctoIncoming(&b.msg)
+	msg.executionScope = &scope
+	in := ProductRelayInput{
+		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
+		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
+		Recheck: turn.recheck, Progress: func() { turn.report("source") }, Reply: turn.reply, Local: turn.local,
+	}
+	dispatch := types.WithChannelCollaboration(turnCtx, &types.ChannelCollaboration{
+		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
+		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
+		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
+		Reauthorize: turn.recheck, Progress: turn.batchProgress,
+	})
+	result := ProcessingFailed
+	defer func() { turn.finish(result) }()
+	handled, err := relay.RunProductRelay(dispatch, in)
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	if err == nil && turn.delivered {
+		result = ProcessingCompleted
+	} else if turnCtx.Err() != nil {
+		result = ProcessingStopped
+	}
+	return handled || err != nil || turn.started || turn.claimed || turnCtx.Err() != nil
+}
+
+type productRelayTurn struct {
+	ctx                                 context.Context
+	cancel                              context.CancelFunc
+	binding                             *octoExecutionBinding
+	req                                 *qaRequest
+	policy                              OctoTeamPolicy
+	mu                                  sync.Mutex
+	started, claimed, delivered, closed bool
+	progress                            ProcessingProgress
+	stopProgress                        context.CancelFunc
+	localRefs                           []*types.SearchResult
+}
+
+func (t *productRelayTurn) recheck(caller context.Context) error {
+	if caller.Err() != nil || t.ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	// A concurrent worker may not carry the native principal. Only the
+	// original captured session is allowed to authorize this capability.
+	check, cancel := context.WithTimeout(t.ctx, 20*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(caller, cancel)
+	defer stop()
+	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || OctoTeamPolicyFor(live) != t.policy {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func (t *productRelayTurn) batchProgress(status types.ChannelCollaborationStatus) {
+	// Keep product names, child messages, identifiers and tool arguments off
+	// the public progress card. Only use the channel's existing fixed stages.
+	for _, task := range status.Tasks {
+		switch task.Status {
+		case "succeeded", "failed", "timed_out", "cancelled", "interrupted":
+		default:
+			t.report("source")
+			return
+		}
+	}
+	if len(status.Tasks) > 0 {
+		t.report("answer")
+	}
+}
+
+func (t *productRelayTurn) report(stage string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.claimed || t.ctx.Err() != nil {
+		return
+	}
+	if !t.started {
+		t.started = true
+		b := t.binding
+		if b.service.streamManager != nil {
+			id := "relay-" + b.teamID()
+			b.service.storeInflightMapping(t.ctx, t.req.userKey, b.sessionID, id)
+			go b.service.watchStreamManagerStop(t.ctx, b.sessionID, id, t.cancel)
+		}
+		if notifier, ok := t.req.adapter.(ProcessingProgressNotifier); ok && t.policy.ProgressCard {
+			cardCtx, stop := context.WithCancel(context.WithoutCancel(t.ctx))
+			t.stopProgress = stop
+			msg := cloneOctoIncoming(&b.msg)
+			t.progress = notifier.StartProcessingProgress(cardCtx, &msg)
+		}
+	}
+	if t.progress != nil {
+		t.progress.Report(stage)
+	}
+}
+
+func (t *productRelayTurn) finish(result ProcessingResult) {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	if !t.started {
+		return
+	}
+	if t.stopProgress != nil {
+		defer t.stopProgress()
+	}
+	if t.progress != nil {
+		t.progress.Finish(result)
+	}
+	b := t.binding
+	if b.service.streamManager != nil {
+		b.service.clearInflightMapping(t.ctx, t.req.userKey, b.sessionID, "relay-"+b.teamID())
+	}
+}
+
+func (t *productRelayTurn) reply(ctx context.Context, text string) error {
+	t.mu.Lock()
+	if t.closed || t.claimed {
+		t.mu.Unlock()
+		return ErrScopeDenied
+	}
+	t.claimed = true
+	refs := t.localRefs
+	t.mu.Unlock()
+	if strings.TrimSpace(text) == "" || strings.TrimSpace(text) == "NO_REPLY" || t.recheck(ctx) != nil {
+		return ErrScopeDenied
+	}
+	for _, ref := range refs {
+		if _, ok := t.currentSource(ctx, ref); !ok {
+			return ErrScopeDenied
+		}
+	}
+	if t.ctx.Err() != nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	msg := cloneOctoIncoming(&t.binding.msg)
+	if err := t.req.adapter.SendReply(ctx, &msg, &ReplyMessage{Content: text, IsFinal: true}); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.delivered = true
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *productRelayTurn) currentSource(ctx context.Context, ref *types.SearchResult) (string, bool) {
+	b := t.binding
+	if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || !slices.Contains(t.req.scope.KnowledgeBaseIDs, ref.KnowledgeBaseID) ||
+		!types.IMKnowledgeScopeAllows(t.ctx, ref.KnowledgeBaseID) {
+		return "", false
+	}
+	k, err := b.service.knowledgeService.GetKnowledgeByID(ctx, ref.KnowledgeID)
+	if err != nil || !types.IsCurrentReferenceDocument(k) || k.TenantID != b.tenantID {
+		return "", false
+	}
+	var chunk types.Chunk
+	if err := b.service.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?", ref.ID, b.tenantID, ref.KnowledgeID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil || !types.MatchesReferenceChunk(k, &chunk, ref) {
+		return "", false
+	}
+	return markdownSourceTitle(safeOctoSourceTitle(k.Title)), true
+}
+
+// Retrieval never invokes the Agent, stores an intermediate answer, or sends
+// snippets to a product. Retain only published sources for final revalidation.
+func (t *productRelayTurn) local(caller context.Context) (string, error) {
+	b := t.binding
+	if t.recheck(caller) != nil || !slices.Contains(t.req.agent.Config.AllowedTools, tools.ToolSearchKnowledge) || b.service.knowledgeService == nil {
+		return "", ErrScopeDenied
+	}
+	ctx, cancel := context.WithCancel(t.ctx)
+	defer cancel()
+	stop := context.AfterFunc(caller, cancel)
+	defer stop()
+	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(t.req.scope.KnowledgeBaseIDs), nil, nil, imQuestionText(&b.msg), nil)
+	if err != nil || hits == nil || t.recheck(caller) != nil {
+		return "", ErrScopeDenied
+	}
+	var lines []string
+	var refs []*types.SearchResult
+	for _, ref := range hits.Results[:min(len(hits.Results), searchMaxResults)] {
+		title, ok := t.currentSource(ctx, ref)
+		if !ok {
+			continue
+		}
+		text, _ := types.RedactSensitive(strings.Join(strings.Fields(ref.Content), " "))
+		if text == "" {
+			continue
+		}
+		if runes := []rune(text); len(runes) > searchContentMaxLen {
+			text = string(runes[:searchContentMaxLen]) + "…"
+		}
+		lines = append(lines, "《"+title+"》"+text)
+		refs = append(refs, ref)
+	}
+	if len(hits.Results) > 0 && len(lines) == 0 {
+		return "", ErrScopeDenied
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.claimed || ctx.Err() != nil {
+		return "", ErrScopeDenied
+	}
+	t.localRefs = append(t.localRefs, refs...)
+	return strings.Join(lines, "\n"), nil
+}

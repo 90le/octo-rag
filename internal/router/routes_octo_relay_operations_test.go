@@ -18,6 +18,7 @@ func TestOctoRelayOperationsRBAC(t *testing.T) {
 		{http.MethodGet, "targets/:target_id/operations"},
 		{http.MethodPost, "targets/:target_id/pause"},
 		{http.MethodPost, "targets/:target_id/preflight"},
+		{http.MethodPost, "targets/:target_id/enable"},
 		{http.MethodGet, "bots"},
 	} {
 		for _, tc := range []struct {

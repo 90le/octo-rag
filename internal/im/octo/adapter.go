@@ -281,6 +281,9 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 }
 
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
+	if receipt, ok := ctx.Value(relayReceiptKey{}).(*string); ok {
+		return a.sendRelayReceipt(ctx, in, reply, cut, receipt)
+	}
 	if a.ignoresGroupMessage(in) {
 		return a.ignoreUnmentionedInbox(ctx, in)
 	}
@@ -353,20 +356,25 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 }
 
 func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) error {
+	_, err := a.sendTextReceipt(ctx, in, text, suffix, contacts)
+	return err
+}
+
+func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) (string, error) {
 	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
 	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
-		return errors.New("missing Octo reply target")
+		return "", errors.New("missing Octo reply target")
 	}
 	target := in.Extra["octo_channel_id"]
 	if kind == 1 {
 		target = in.UserID
 	}
 	if _, err = wire.ParseScope(target, byte(kind)); err != nil {
-		return err
+		return "", err
 	}
 	id := in.Extra["octo_message_id"]
 	if !wire.DecimalID(id) {
-		return errors.New("missing original Octo message ID")
+		return "", errors.New("missing original Octo message ID")
 	}
 
 	payload, text := nativeReplyPayload(in, kind, text)
@@ -381,15 +389,16 @@ func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, su
 		if a.db != nil {
 			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
 		}
-		return err
+		return "", err
 	}
-	if wire.ReadID(result.ID) == "" {
+	receipt := wire.ReadID(result.ID)
+	if receipt == "" {
 		if a.db != nil {
 			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
 		}
-		return errors.New("Octo delivery was not acknowledged")
+		return "", errors.New("missing Octo delivery acknowledgement")
 	}
-	return nil
+	return receipt, nil
 }
 
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {

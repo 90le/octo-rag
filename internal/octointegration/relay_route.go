@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -48,6 +49,8 @@ type RelayDecision struct {
 
 func localRelay(reason string) RelayDecision { return RelayDecision{Action: "local", Reason: reason} }
 
+var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:转给|转发|转询|发给|外发|外传|询问其他|问其他|联系其他|调用外部)`)
+
 func relayLocalOnly(q string) bool {
 	text := strings.Map(func(c rune) rune {
 		if unicode.IsSpace(c) || unicode.IsPunct(c) || unicode.Is(unicode.Cf, c) {
@@ -55,16 +58,7 @@ func relayLocalOnly(q string) bool {
 		}
 		return unicode.ToLower(c)
 	}, q)
-	for _, token := range []string{
-		"只查本地", "仅查本地", "只查询本地", "仅查询本地", "仅本地", "只用本地", "仅用本地", "只看本地", "只搜本地", "仅限本地", "只在本地", "仅在本地",
-		"不要转询", "不转询", "禁止转询", "请勿转询", "不要转发", "不外发", "不要外发", "禁止外发", "请勿外发",
-		"不要问其他", "不要询问其他", "不要调用外部", "localonly", "onlylocal",
-	} {
-		if strings.Contains(text, token) {
-			return true
-		}
-	}
-	return false
+	return localRequest.MatchString(text) || strings.Contains(text, "localonly") || strings.Contains(text, "onlylocal")
 }
 
 // Treat short Latin names as tokens. For example "AI" cannot route "mail".
@@ -183,11 +177,11 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	}
 	matches, reason := direct, "product"
 	switch {
-	case in.Product != "":
+	case in.Product != "" && in.FollowupTurnID == "":
 		if len(matches) == 0 {
 			return localRelay("unavailable"), nil
 		}
-	case len(matches) > 0:
+	case len(matches) > 0 && in.FollowupTurnID == "":
 		reason = "mention"
 	case in.FollowupTurnID != "":
 		row, thread, lookupErr := s.lookup(ctx, tenant, o, in.FollowupTurnID)
@@ -200,6 +194,12 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		if row.State != "delivered" || row.ReceiptID == "" {
 			return localRelay("unavailable"), nil
 		}
+		// A quotation is scoped to the original expert. A new product name
+		// cannot move follow-up context to a different audience.
+		if len(direct) > 1 || (len(direct) == 1 && direct[0].ID != thread.TargetID) {
+			return RelayDecision{Action: "clarify", Reason: "different_product"}, nil
+		}
+		matches = nil
 		for _, candidate := range eligible {
 			if candidate.ID == thread.TargetID && candidate.Revision == thread.TargetRevision {
 				if err = s.authorize(ctx, thread); err != nil {

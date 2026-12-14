@@ -42,7 +42,10 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage
-			if json.Unmarshal([]byte(saved.Input), &source) == nil && (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "") &&
+			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[relayReplyClaim] != "" {
+				return false, im.ErrScopeDenied
+			}
+			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "") &&
 				(saved.State != "reply_pending" || saved.Attempts >= 3 || text != saved.Reply ||
 					(saved.ErrorCode == "" && time.Since(saved.UpdatedAt) < 25*time.Second)) {
 				// A late worker cannot reopen an interrupted turn, replace a
