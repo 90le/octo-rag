@@ -69,6 +69,8 @@ type RelayHistory struct {
 	Unquoted                            bool
 }
 
+// RelayHistory selects a delivered single-product receipt in the exact
+// originating session. The caller still verifies intervening local messages.
 func (s *Store) RelayHistory(ctx context.Context, tenant uint64, o RelayOrigin, quote string, before time.Time) (RelayHistory, error) {
 	if (quote != "" && !wire.DecimalID(quote)) || before.IsZero() {
 		return RelayHistory{}, ErrRelayDenied

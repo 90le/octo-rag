@@ -42,6 +42,22 @@ func TestRelayEvidenceDecision(t *testing.T) {
 	}
 }
 
+func TestRelayEvidenceSecondCheck(t *testing.T) {
+	f := newRelayFlow(t)
+	f.firstAnswer, f.secondAnswer = "依据不足", "目前无法确定"
+	f.activate(t, "Example", "expert_bot")
+	in := f.question(t, "42", "alice", "Example 如何配置")
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.EqualValues(t, 3, f.asks.Load())
+	require.EqualValues(t, 1, f.replies.Load())
+	require.Contains(t, inboxRow(t, f.a, in.Message.MessageID).Reply, "参考设置说明")
+	var results int64
+	require.NoError(t, f.a.db.Model(&relayClaim{}).Where("kind = ?", "evidence_result").Count(&results).Error)
+	require.EqualValues(t, 2, results)
+}
+
 func TestRelayEvidenceFlow(t *testing.T) {
 	for _, tc := range []struct {
 		answer, question, want string

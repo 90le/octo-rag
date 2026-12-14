@@ -24,7 +24,7 @@ var (
 	// A missing receipt is never permission to retry a create or send.
 	ErrRelayWriteUnknown = errors.New("unconfirmed Octo relay write receipt")
 	errRelayProtocol     = errors.New("invalid Octo relay channel or response")
-	errRelayQueryFailed  = errors.New("Octo query failed")
+	errRelayQueryFailed  = errors.New("failed Octo query")
 	errRelayDeleted      = errors.New("deleted Octo relay thread")
 	relayGroup           = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	relayBot             = regexp.MustCompile(`^[A-Za-z0-9_-]{1,124}_bot$`)

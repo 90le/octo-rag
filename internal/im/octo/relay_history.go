@@ -91,7 +91,7 @@ func (f *relayChannel) uninterruptedTopic(ctx context.Context, start, end time.T
 	db := f.source.db.WithContext(ctx).Model(&Inbox{}).
 		Where("tenant_id=? AND channel_id=? AND created_at>=? AND created_at<=?", f.in.TenantID, f.origin.ChannelID, start, end).
 		Where("message_id NOT IN ?", []string{original, f.original})
-	switch db.Dialector.Name() {
+	switch db.Name() {
 	case "postgres":
 		db = db.Where("input::jsonb->>'UserID'=? AND input::jsonb->>'ChatID'=? AND input::jsonb->>'ThreadID'=?", f.msg.UserID, f.msg.ChatID, f.msg.ThreadID)
 	case "sqlite":

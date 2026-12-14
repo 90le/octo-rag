@@ -40,6 +40,7 @@ type relayFlow struct {
 	plainReplies           atomic.Bool
 	plainReads             atomic.Int32
 	firstAnswer            string
+	secondAnswer           string
 	recipients             sync.Map
 }
 
@@ -287,6 +288,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			answer := "参考设置说明"
 			if f.firstAnswer != "" && request.Channel == testRelayChannel {
 				answer = f.firstAnswer
+			}
+			if f.secondAnswer != "" && request.Channel == testRelayGroup+"____"+alternate {
+				answer = f.secondAnswer
 			}
 			if recipient == "second_bot" {
 				answer = "第二份资料"
