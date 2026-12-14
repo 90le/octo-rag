@@ -52,10 +52,28 @@
       </t-input>
     </div>
 
+    <div class="batch-bar extra-filters">
+      <label><input type="checkbox" v-model="filters.favorite" :disabled="batchRunning"> {{ tr('favorites') }}</label>
+      <t-button size="small" variant="text" :aria-expanded="more" @click="more = !more">
+        {{ tr('filters') }} <t-icon :name="more ? 'chevron-up' : 'chevron-down'" />
+      </t-button>
+      <template v-if="more">
+        <input v-model="filters.task" :aria-label="tr('task')" :placeholder="tr('task')" maxlength="128" :disabled="batchRunning">
+        <input v-model="filters.agentId" :aria-label="tr('agent')" :placeholder="tr('agent')" maxlength="128" :disabled="batchRunning">
+        <label>{{ tr('from') }} <input type="date" v-model="filters.from" :max="filters.to" :disabled="batchRunning"></label>
+        <label>{{ tr('to') }} <input type="date" v-model="filters.to" :min="filters.from" :disabled="batchRunning"></label>
+        <select v-model="filters.deliveryState" :aria-label="tr('all')" :disabled="batchRunning">
+          <option value="">{{ tr('all') }}</option>
+          <option v-for="state in states" :key="state" :value="state">{{ tr(state) }}</option>
+        </select>
+      </template>
+      <t-button v-if="isFiltered" size="small" variant="text" :disabled="batchRunning" @click="clearFilters">{{ $t('artifactLibrary.clearFilters') }}</t-button>
+    </div>
     <div class="batch-bar" v-if="items.length || batchRunning || batchResult">
       <label><input type="checkbox" :checked="allLoadedSelected" :disabled="batchRunning || !items.length" @change="toggleAllLoaded" /> {{ $t('artifactLibrary.selectLoaded') }}</label>
       <span>{{ $t('artifactLibrary.selectedCount', { count: selected.size }) }}</span>
-      <t-button theme="danger" variant="outline" size="small" :disabled="batchRunning || anyDeleting || !selected.size" @click="confirmBatchDelete">{{ $t('artifactLibrary.deleteSelected') }}</t-button>
+      <t-button theme="danger" variant="outline" size="small" :disabled="batchRunning || anyDeleting || !selected.size || restrictDelete" @click="confirmBatchDelete">{{ $t('artifactLibrary.deleteSelected') }}</t-button>
+      <span v-if="restrictDelete">{{ tr('clearDelete') }}</span>
       <t-button v-if="batchRunning" size="small" variant="outline" @click="cancelBatch = true" :disabled="cancelBatch">{{ $t('artifactLibrary.stopDeleting') }}</t-button>
       <span v-if="batchRunning" role="status">{{ $t('artifactLibrary.batchProgress', { done: batchDone, total: batchTotal }) }}</span>
     </div>
@@ -124,6 +142,9 @@
                   </span>
                 </span>
               </button>
+              <span v-if="item.delivery_state" class="receipt" :class="{ failed: item.delivery_state === 'failed' }" :title="tr('initial')">
+                {{ receipt(item) }}
+              </span>
               <button
                 type="button"
                 v-if="!item.im_channel_artifact"
@@ -138,6 +159,13 @@
                 <t-icon name="chat" size="14px" />
                 <span>{{ $t('artifactLibrary.openSourceConversation') }}</span>
               </button>
+              <t-button
+                v-if="typeof item.favorite === 'boolean'" class="row-action" variant="text" shape="square" size="small"
+                :aria-pressed="item.favorite" :aria-label="tr(item.favorite ? 'remove' : 'favorite')"
+                :title="tr(item.favorite ? 'remove' : 'favorite')" :loading="favoriteBusy === itemKey(item)"
+                :disabled="batchRunning || anyDeleting || !!favoriteBusy" @click.stop="toggleFavorite(item)">
+                <template #icon><t-icon :name="item.favorite ? 'star-filled' : 'star'" size="16px" /></template>
+              </t-button>
               <t-button
                 class="row-action"
                 variant="text"
@@ -158,7 +186,7 @@
                 :title="$t('artifactLibrary.delete')"
                 :aria-label="$t('artifactLibrary.delete')"
                 :loading="isDeleting(item)"
-                :disabled="batchRunning"
+                :disabled="batchRunning || restrictDelete"
                 @click.stop="handleDelete(item)"
               >
                 <template #icon><t-icon name="delete" size="16px" /></template>
@@ -202,6 +230,13 @@
             </button>
           </div>
           <div ref="previewActions" class="preview-actions" />
+          <t-button v-if="typeof previewItem.favorite === 'boolean'" variant="text" shape="square" size="small"
+            class="row-action" :aria-pressed="previewItem.favorite" :aria-label="tr(previewItem.favorite ? 'remove' : 'favorite')"
+            :title="tr(previewItem.favorite ? 'remove' : 'favorite')" :loading="favoriteBusy === itemKey(previewItem)"
+            :disabled="batchRunning || anyDeleting || !!favoriteBusy"
+            @click="toggleFavorite(previewItem)">
+            <template #icon><t-icon :name="previewItem.favorite ? 'star-filled' : 'star'" size="16px" /></template>
+          </t-button>
           <t-button
             class="row-action"
             variant="text"
@@ -215,6 +250,7 @@
             <template #icon><t-icon name="download" size="16px" /></template>
           </t-button>
           <t-button
+            v-if="!historyAnchor || itemKey(previewItem) === itemKey(historyAnchor)"
             class="row-action row-action--danger"
             variant="text"
             shape="square"
@@ -222,7 +258,7 @@
             :title="$t('artifactLibrary.delete')"
             :aria-label="$t('artifactLibrary.delete')"
             :loading="isDeleting(previewItem)"
-            :disabled="batchRunning"
+            :disabled="batchRunning || restrictDelete"
             @click="handleDelete(previewItem)"
           >
             <template #icon><t-icon name="delete" size="16px" /></template>
@@ -241,6 +277,24 @@
         </div>
       </template>
       <div v-if="previewItem" class="preview-body">
+        <div class="version-tools extra-filters">
+          <select v-if="versions.length" :aria-label="tr('history')" :value="itemKey(previewItem)"
+            @change="chooseVersion(($event.target as HTMLSelectElement).value)">
+            <option v-for="(version, i) in versions" :key="itemKey(version)" :value="itemKey(version)">
+              {{ historyTotal - i }} · {{ formatArtifactDateTime(version.created_at) }} · {{ formatArtifactSize(version.file_size) }}
+            </option>
+          </select>
+          <t-button v-if="historyError || versions.length < historyTotal" size="small" variant="text" :loading="historyLoading"
+            @click="loadVersions">{{ historyError ? $t('artifactLibrary.retry') : $t('artifactLibrary.loadMore') }}</t-button>
+          <span v-if="previewItem.delivery_state" :title="tr('initial')">{{ receipt(previewItem) }}</span>
+          <span v-if="previewItem.retain_until">{{ tr('retention') }} {{ formatArtifactDateTime(previewItem.retain_until) }}</span>
+          <template v-if="previewItem.im_channel_artifact">
+            <span v-if="previewItem.expires_at">{{ tr('deadline') }} {{ formatArtifactDateTime(previewItem.expires_at) }}</span>
+            <t-button size="small" variant="outline" @click="showAdvice = !showAdvice">{{ tr('instructions') }}</t-button>
+            <p v-if="showAdvice">{{ Date.parse(previewItem.expires_at || '') > Date.now() ? tr('advice') : tr('unavailable') }}</p>
+          </template>
+          <t-button v-else size="small" variant="outline" @click="openSession(previewItem)">{{ tr('edit') }}</t-button>
+        </div>
         <DocumentPreview
           :key="`${previewItem.message_id}:${previewItem.index}`"
           :toolbar-target="previewActions"
@@ -265,6 +319,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { downloadArtifact } from '@/api/chat'
+import { useAuthStore } from '@/stores/auth'
+import { favoriteArtifact, type DeliveryState } from '@/api/artifacts'
 import { deleteArtifactLibraryItem, deleteChannelArtifact, downloadChannelArtifact, getArtifactUsage, listArtifactLibrary, type ArtifactSourceOption, type ArtifactLibraryItem, type ArtifactUsageResponse } from '@/api/artifacts'
 import {
   ARTIFACT_CATEGORIES,
@@ -287,6 +343,23 @@ const PAGE_SIZE = 30
 const SEARCH_DEBOUNCE_MS = 300
 
 const { t } = useI18n()
+const auth = useAuthStore()
+const tr = (name: string) => t('artifactLibrary.center.' + name)
+const states: DeliveryState[] = ['saved', 'staged', 'sent', 'failed', 'unknown']
+const receipt = (item: ArtifactLibraryItem) => item.delivery_state === 'saved' ? tr('saved')
+  : tr('saved') + ' · ' + tr(item.delivery_state || 'unknown')
+const blankFilters = () => ({ favorite: false, task: '', agentId: '', from: '', to: '', deliveryState: '' as DeliveryState | '' })
+const filters = ref(blankFilters())
+const more = ref(false)
+const favoriteBusy = ref('')
+const historyAnchor = ref<ArtifactLibraryItem | null>(null)
+const versions = ref<ArtifactLibraryItem[]>([])
+const historyTotal = ref(0)
+const historyLoading = ref(false)
+const historyError = ref(false)
+const showAdvice = ref(false)
+let context = 0
+let historyTicket = 0
 const route = useRoute()
 const router = useRouter()
 const confirmDelete = useConfirmDelete()
@@ -321,7 +394,10 @@ const sentinel = ref<HTMLElement | null>(null)
 const anyDeleting = computed(() => Object.values(deleting).some(Boolean))
 const sections = computed(() => groupArtifactsByDate(items.value))
 const hasMore = computed(() => items.value.length < total.value)
-const isFiltered = computed(() => category.value !== 'all' || keyword.value.trim() !== '' || !!sourceFilter.value)
+const filteredSnapshot = ref(false)
+const restrictDelete = computed(() => filteredSnapshot.value || narrow.value)
+const narrow = computed(() => Object.values(filters.value).some(Boolean))
+const isFiltered = computed(() => narrow.value || category.value !== 'all' || keyword.value.trim() !== '' || !!sourceFilter.value)
 const allLoadedSelected = computed(() => items.value.length > 0 && items.value.every(item => selected.value.has(itemKey(item))))
 const previewFileType = computed(() => {
   const item = previewItem.value
@@ -352,6 +428,10 @@ async function fetchPage(nextPage: number) {
   loadError.value = false
   try {
     const res = await listArtifactLibrary({
+      center: true,
+      ...filters.value,
+      from: filters.value.from ? new Date(filters.value.from + 'T00:00:00').toISOString() : undefined,
+      to: filters.value.to ? new Date(filters.value.to + 'T23:59:59.999').toISOString().replace('.999Z', '.999999999Z') : undefined,
       keyword: keyword.value,
       source: sourceFilter.value === 'web' ? 'web' : sourceFilter.value ? 'channel' : undefined,
       channelId: sourceFilter.value.startsWith('channel:') ? sourceFilter.value.slice(8) : undefined,
@@ -374,6 +454,7 @@ async function fetchPage(nextPage: number) {
       sourceOptions.value = res.source_options.filter(option => option.source === 'web' || (option.source === 'channel' && !!option.channel_id))
       channelsUnavailable.value = false
     }
+    filteredSnapshot.value = narrow.value
     const rows = Array.isArray(res?.data) ? res.data : []
     // Deleting a row shifts every later row one page-offset earlier, so an
     // appended page can overlap what is already shown. Drop the repeats rather
@@ -426,13 +507,17 @@ function setCategory(next: ArtifactCategory) {
 }
 
 function clearFilters() {
+  filters.value = blankFilters()
   category.value = 'all'
   keyword.value = ''
   sourceFilter.value = ''
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
-watch(keyword, () => {
+watch([keyword, filters], () => {
+  ticket++
+  if (narrow.value) filteredSnapshot.value = true
+  if (previewVisible.value) previewVisible.value = false
   selected.value.clear()
   batchResult.value = null
   if (searchTimer) clearTimeout(searchTimer)
@@ -441,7 +526,7 @@ watch(keyword, () => {
     syncQuery()
     reload()
   }, SEARCH_DEBOUNCE_MS)
-})
+}, { deep: true })
 watch([category, sourceFilter], () => {
   selected.value.clear()
   batchResult.value = null
@@ -450,8 +535,67 @@ watch([category, sourceFilter], () => {
 })
 
 function openPreview(item: ArtifactLibraryItem) {
+  historyTicket++
+  historyAnchor.value = item
+  historyError.value = historyLoading.value = showAdvice.value = false
+  versions.value = []
+  historyTotal.value = 0
   previewItem.value = item
   previewVisible.value = true
+  if (item.version_count > 1 || restrictDelete.value) void loadVersions()
+}
+
+async function loadVersions() {
+  const anchor = historyAnchor.value
+  if (!anchor || historyLoading.value || !previewVisible.value) return
+  const token = ++historyTicket
+  historyLoading.value = true
+  historyError.value = false
+  try {
+    const res = await listArtifactLibrary({ center: true, anchor, page: Math.floor(versions.value.length / PAGE_SIZE) + 1, pageSize: PAGE_SIZE })
+    if (token !== historyTicket || !previewVisible.value) return
+    const rows = res.data
+    if (!res.success || !rows.length || rows.some(row => row.session_id !== anchor.session_id ||
+      !!row.im_channel_artifact !== !!anchor.im_channel_artifact || row.source_path !== anchor.source_path)) throw new Error()
+    versions.value.push(...rows)
+    historyTotal.value = res.total
+  } catch {
+    if (token === historyTicket) historyError.value = true
+  } finally {
+    if (token === historyTicket) historyLoading.value = false
+  }
+}
+
+function chooseVersion(key: string) {
+  const row = versions.value.find(item => itemKey(item) === key)
+  if (row) previewItem.value = row
+  showAdvice.value = false
+}
+
+async function toggleFavorite(item: ArtifactLibraryItem) {
+  if (favoriteBusy.value || anyDeleting.value || batchRunning.value || typeof item.favorite !== 'boolean') return
+  const current = context
+  const desired = !item.favorite
+  favoriteBusy.value = itemKey(item)
+  try {
+    const res = await favoriteArtifact(item, desired)
+    if (current !== context) return
+    if (!res.success || res.data.favorite !== desired) throw new Error()
+    for (const entry of [...items.value, ...versions.value, previewItem.value]) {
+      if (entry && itemKey(entry) === itemKey(item)) {
+        entry.favorite = desired
+        if (desired) entry.retain_until = undefined
+      }
+    }
+    if (filters.value.favorite || loading.value) {
+      selected.value.clear()
+      reload()
+    }
+  } catch {
+    if (current === context) MessagePlugin.error(tr('error'))
+  } finally {
+    if (current === context) favoriteBusy.value = ''
+  }
 }
 
 function openChannelConversation(item: ArtifactLibraryItem) {
@@ -474,11 +618,13 @@ function isDownloading(item: ArtifactLibraryItem) {
 }
 
 async function handleDownload(item: ArtifactLibraryItem) {
+  const current = context
   const key = itemKey(item)
   if (downloading[key]) return
   downloading[key] = true
   try {
     const blob = item.im_channel_artifact ? await downloadChannelArtifact(item) : await downloadArtifact(item.session_id, item.message_id, item.index)
+    if (current !== context) return
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -503,6 +649,8 @@ function isDeleting(item: ArtifactLibraryItem) {
 // says how many versions go with it. The bytes are reclaimed server side, which
 // is why this asks at all.
 function handleDelete(item: ArtifactLibraryItem) {
+  const current = context
+  if (restrictDelete.value) return
   if (batchRunning.value || isDeleting(item)) return
   confirmDelete({
     title: t('artifactLibrary.deleteTitle'),
@@ -512,17 +660,19 @@ function handleDelete(item: ArtifactLibraryItem) {
         : item.version_count > 1
         ? t('artifactLibrary.deleteConfirmVersions', { name: item.file_name, count: item.version_count })
         : t('artifactLibrary.deleteConfirm', { name: item.file_name }),
-    onConfirm: () => performDelete(item),
+    onConfirm: async () => { if (current === context) await performDelete(item) },
   })
 }
 
 async function performDelete(item: ArtifactLibraryItem) {
+  const current = context
   const key = itemKey(item)
   if (batchRunning.value || deleting[key]) return
   deleting[key] = true
   try {
     const result = item.im_channel_artifact ? await deleteChannelArtifact(item) : await deleteArtifactLibraryItem(item)
     if (!result?.success) throw new Error('Artifact deletion was not confirmed')
+    if (current !== context) return
     void refreshUsage()
     deletionRevision++
     // Splice the row out instead of reloading: this is an infinite list, and a
@@ -556,16 +706,19 @@ function toggleAllLoaded() {
 }
 
 function confirmBatchDelete() {
+  const current = context
+  if (restrictDelete.value) return
   if (batchRunning.value || anyDeleting.value || !selected.value.size) return
   const snapshot = [...selected.value.values()]
   confirmDelete({
     title: t('artifactLibrary.batchDeleteTitle'),
     body: t('artifactLibrary.batchDeleteConfirm', { count: snapshot.length }),
-    onConfirm: () => { void performBatchDelete(snapshot) },
+    onConfirm: () => { if (current === context) void performBatchDelete(snapshot) },
   })
 }
 
 async function performBatchDelete(snapshot: ArtifactLibraryItem[]) {
+  const current = context
   if (batchRunning.value) return
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   batchRunning.value = true
@@ -578,10 +731,11 @@ async function performBatchDelete(snapshot: ArtifactLibraryItem[]) {
   ticket++
   loading.value = false
   let success = 0
-  const { remaining } = await deleteSequentially(snapshot, () => cancelBatch.value, async (item) => {
+  const { remaining } = await deleteSequentially(snapshot, () => current !== context || cancelBatch.value, async (item) => {
     const result = item.im_channel_artifact ? await deleteChannelArtifact(item) : await deleteArtifactLibraryItem(item)
     if (!result?.success) throw new Error('Artifact deletion was not confirmed')
   }, (item, error) => {
+    if (current !== context) return
     const key = itemKey(item)
     if (error) {
       console.error('[ArtifactLibrary] batch delete failed:', error)
@@ -595,6 +749,7 @@ async function performBatchDelete(snapshot: ArtifactLibraryItem[]) {
     }
     batchDone.value++
   })
+  if (current !== context) return
   batchResult.value = { success, failed: batchFailures.value.length, remaining }
   batchRunning.value = false
   if (success) {
@@ -629,7 +784,26 @@ onMounted(() => {
   void refreshUsage()
 })
 
+watch(() => [auth.effectiveTenantId, auth.user?.id], () => {
+  context++
+  historyTicket++
+  historyAnchor.value = previewItem.value = null
+  versions.value = []
+  previewVisible.value = batchRunning.value = false
+  favoriteBusy.value = ''
+  selected.value.clear()
+  batchResult.value = null
+  batchFailures.value = []
+  sourceOptions.value = []
+  channelsUnavailable.value = true
+  clearFilters()
+  reload()
+  void refreshUsage()
+}, { flush: 'sync' })
+
 onBeforeUnmount(() => {
+  context++
+  historyTicket++
   cancelBatch.value = true
   observer?.disconnect()
   if (searchTimer) clearTimeout(searchTimer)
@@ -716,6 +890,19 @@ onBeforeUnmount(() => {
  .channel-filter, .batch-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--app-text-sm); }
 .channel-filter select { max-width: 200px; padding: 5px; color: var(--td-text-color-primary); background: var(--td-bg-color-container); border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-sm); }
 .batch-bar { padding: 10px 0; }
+.extra-filters {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  label { display: flex; gap: 4px; align-items: center; }
+  input:not([type=checkbox]), select {
+    border: 1px solid var(--td-component-stroke); padding: 6px; max-width: 100%;
+    background: var(--td-bg-color-container); color: inherit; border-radius: var(--app-radius-sm);
+  }
+  input:not([type=checkbox]) { width: 140px; }
+}
+.version-tools { padding: 8px 12px 16px; font-size: var(--app-text-sm); border-bottom: 1px solid var(--td-component-stroke); }
+.receipt { font-size: var(--app-text-sm); color: var(--td-text-color-secondary); }
+.receipt.failed { color: var(--td-error-color); }
+.row-action[aria-pressed=true] { color: var(--td-warning-color); }
 .batch-result { padding: 8px; color: var(--td-text-color-secondary); }
 .batch-result ul { margin: 4px 0; }
 
@@ -909,6 +1096,9 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 720px) {
+  .artifact-row { flex-wrap: wrap; }
+  .artifact-open { min-width: 68%; }
+  .session-link { flex-basis: auto; }
   .artifact-library {
     margin: 0;
     padding: var(--app-space-4) var(--app-space-4) 0;

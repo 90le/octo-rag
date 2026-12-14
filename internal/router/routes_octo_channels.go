@@ -39,6 +39,7 @@ func NewOctoSessionRoutes(h *session.Handler) (WorkspaceRoutes, error) {
 		sessions.POST("/:session_id/octo-reply", h.SendOctoManualReply)
 		sessions.POST("/:session_id/messages/:message_id/relay-octo", h.RelayMessageToOcto)
 
+		v1.PUT("/artifacts/favorite", g.Viewer(), h.SetArtifactFavorite)
 		artifacts := g.apiKeyGroup(v1.Group("/artifacts", g.Viewer()), chat)
 		artifacts.GET("/usage", h.GetArtifactUsage)
 		artifacts.GET("/channels/:id/chat", h.ReadChannelChat)

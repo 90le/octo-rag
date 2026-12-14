@@ -97,7 +97,11 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		stage.mu.Unlock()
 	}
 	if completed {
-		return s.finishIMArtifactTurn(ctx, msg, answer) + notice
+		result := s.finishIMArtifactTurn(ctx, msg, answer)
+		if summary, ok := s.deliverTeamOutputs(ctx, msg); ok {
+			return imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary + notice
+		}
+		return result + notice
 	}
 	if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded {
 		return imUnconfirmedArtifactAnswer(answer) + notice

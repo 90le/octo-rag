@@ -29,6 +29,8 @@ type outputPointer struct {
 	Input     string
 	Message   string
 	Hashes    []string
+	States    []string `json:",omitempty"`
+	Origins   []string `json:",omitempty"`
 	Expires   int64
 	Uncertain bool
 	Staged    bool   `json:",omitempty"`
@@ -120,7 +122,16 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		return err
 	}
 	now := time.Now()
-	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(30 * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
+	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(time.Duration(types.ArtifactRetentionDays()) * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
+	if origins, ok := ctx.Value(teamOutputOriginsKey{}).([]string); ok {
+		if !stage || prior != 0 || len(origins) != len(files) {
+			return ErrScopeDenied
+		}
+		record.Origins = origins
+		for range origins {
+			record.States = append(record.States, "unknown")
+		}
+	}
 	for _, f := range files {
 		if f.Deleted() || f.ContentHash == "" {
 			return ErrScopeDenied
@@ -164,6 +175,10 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				}
 				if !msg.IsCompleted || msg.IsFallback || msg.Role != "assistant" {
 					return ErrScopeDenied
+				}
+				list[0].States, list[0].Origins = o.States, o.Origins
+				if slices.Contains(o.States, "unknown") {
+					list[0].Uncertain = true
 				}
 				list[0].Expires = o.Expires
 				continue

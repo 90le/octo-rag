@@ -193,7 +193,7 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 	for _, route := range r.Routes() {
 		path := strings.TrimPrefix(route.Path, "/api/v1")
 		policy, declared := g.apiKeyAuthorizer.Lookup(route.Method, route.Path)
-		if strings.HasPrefix(path, "/system/admin/") || strings.HasSuffix(path, "/web-owner") {
+		if strings.HasPrefix(path, "/system/admin/") || strings.HasSuffix(path, "/web-owner") || path == "/artifacts/favorite" {
 			require.False(t, declared, path)
 			continue
 		}
