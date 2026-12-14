@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { reactive } from 'vue'
+import * as octoScopeDisplay from './octoScopeDisplay'
+import * as octoScopeDraft from './octoScopeDraft'
+import * as octoKBUsesDisplay from './octoKBUsesDisplay'
+import * as operationsScope from './ops/useOctoOpsScope'
+import { fixture, flush } from '../../test-utils/vueFixture.ts'
+
+const require = createRequire(import.meta.url)
+
+test('listAllIMChannels coalesces concurrent in-flight requests per tenant/token and never caches stale results', async () => {
+  const agentPath = require.resolve('../../api/agent/index.ts')
+  const reqPath = require.resolve('../../utils/request.ts')
+  const i18nPath = require.resolve('../../i18n/index.ts')
+
+  const origReq = require.cache[reqPath]
+  const origI18n = require.cache[i18nPath]
+  const origAgent = require.cache[agentPath]
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+
+  let gets = 0
+  let resolvers: Array<(value: unknown) => void> = []
+  const store = new Map<string, string>([
+    ['weknora_token', 'tok-a'],
+    ['weknora_selected_tenant_id', '7'],
+  ])
+  ;(globalThis as { localStorage: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+  }
+  require.cache[i18nPath] = { id: i18nPath, filename: i18nPath, loaded: true, exports: { default: { global: {} } } } as NodeModule
+  require.cache[reqPath] = {
+    id: reqPath,
+    filename: reqPath,
+    loaded: true,
+    exports: {
+      get: () => {
+        gets++
+        return new Promise(resolve => { resolvers.push(resolve) })
+      },
+      post: async () => ({}),
+      put: async () => ({}),
+      del: async () => ({}),
+    },
+  } as NodeModule
+  delete require.cache[agentPath]
+
+  try {
+    const agentApi = require('../../api/agent/index.ts')
+    agentApi.invalidateIMChannelsReader()
+
+    // 1. Two concurrent callers in the same tenant trigger only 1 GET (2 -> 1 deduplication).
+    const p1 = agentApi.listAllIMChannels()
+    const p2 = agentApi.listAllIMChannels()
+    assert.equal(gets, 1)
+    resolvers[0]!({ data: [{ id: 'ch-1' }] })
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.data[0].id, 'ch-1')
+    assert.equal(r2.data[0].id, 'ch-1')
+
+    // 2. Settled read does NOT cache stale responses; next call fetches fresh data.
+    const p3 = agentApi.listAllIMChannels()
+    assert.equal(gets, 2)
+    resolvers[1]!({ data: [{ id: 'ch-2' }] })
+    assert.equal((await p3).data[0].id, 'ch-2')
+
+    // 3. Tenant switch isolates concurrent requests cleanly.
+    const t7 = agentApi.listAllIMChannels()
+    store.set('weknora_selected_tenant_id', '8')
+    const t8 = agentApi.listAllIMChannels()
+    assert.equal(gets, 4)
+    resolvers[2]!({ data: [{ id: 'ch-t7' }] })
+    resolvers[3]!({ data: [{ id: 'ch-t8' }] })
+    assert.equal((await t7).data[0].id, 'ch-t7')
+    assert.equal((await t8).data[0].id, 'ch-t8')
+  } finally {
+    delete require.cache[agentPath]
+    if (origAgent) require.cache[agentPath] = origAgent
+    if (origReq) require.cache[reqPath] = origReq
+    else delete require.cache[reqPath]
+    if (origI18n) require.cache[i18nPath] = origI18n
+    else delete require.cache[i18nPath]
+    if (origStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+    else (globalThis as { localStorage?: unknown }).localStorage = origStorage
+  }
+})
+
+test('OctoIssuesPage skips redundant workbenchSummary on overview while keeping it on issues view', async t => {
+  const f = fixture(t)
+  const auth = reactive({ currentTenantId: 1, effectiveTenantId: 7 })
+  const route = reactive({ name: 'knowledgeOperations', query: {}, params: {} as Record<string, string> })
+  let summaryCalls = 0
+
+  const { vm } = f.component(new URL('./OctoIssuesPage.vue', import.meta.url), {
+    './ops/useOctoOpsScope': operationsScope,
+    'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {}, push() {} }) },
+    'tdesign-vue-next': { MessagePlugin: { success() {}, warning() {}, error() {} } },
+    '@/stores/auth': { useAuthStore: () => auth },
+    '@/api/agent': { listAllIMChannels: async () => ({ data: [] }) },
+    '@/api/knowledge-base': { listKnowledgeBases: async () => ({ data: [] }) },
+    '@/api/octo': { listScopes: async () => ({ data: [] }) },
+    '@/api/octo-business': {
+      workbenchSummary: async () => { summaryCalls++; return { data: { kpis: {}, open_issues: 2 } } },
+      listAllReportRuns: async () => ({ data: [] }),
+      createConsoleIssue: async () => ({ data: { id: 'new' } }),
+    },
+  })
+  await flush()
+  assert.equal(summaryCalls, 0, 'overview delegates workbenchSummary to mounted OctoWorkbenchView')
+
+  route.name = 'knowledgeIssues'
+  await vm.refreshCounts()
+  assert.equal(summaryCalls, 1, 'non-overview views fetch workbenchSummary once')
+})
+
+test('OctoKBUses embeds shared OctoScopeEditor with dirty guard and reload on save', async t => {
+  const f = fixture(t)
+  const auth = reactive({ effectiveTenantId: 7 })
+  let usesCalls = 0
+  let confirmReply = false
+  ;(f.window as unknown as { confirm: () => boolean }).confirm = () => confirmReply
+
+  const { vm } = f.component(new URL('./OctoKBUses.vue', import.meta.url), {
+    './octoKBUsesDisplay': octoKBUsesDisplay,
+    'vue-i18n': { useI18n: () => ({ t: (k: string) => k }) },
+    'tdesign-vue-next': { MessagePlugin: { success() {}, warning() {}, error() {} } },
+    '@/stores/auth': { useAuthStore: () => auth },
+    '@/api/octo': {
+      listScopes: async () => ({ data: [{ id: 's1', display_name: 'Group', account_id: 'bot', group_id: 'g1', subarea_id: '' }] }),
+      effectiveKBUses: async () => { usesCalls++; return { success: true, data: [] } },
+      bindKB: async () => ({}),
+      unbindKB: async () => ({}),
+    },
+  }, { kbId: 'kb-1' })
+
+  await vm.open()
+  assert.equal(usesCalls, 1)
+  vm.openEditor('s1')
+  assert.equal(vm.activeScopeId, 's1')
+  vm.editorDirty = true
+  assert.equal(vm.closeEditor(), false)
+  assert.equal(vm.activeScopeId, 's1')
+  confirmReply = true
+  assert.equal(vm.closeEditor(), true)
+  assert.equal(vm.activeScopeId, '')
+  vm.openEditor('s1')
+  vm.onEditorSaved()
+  await flush()
+  assert.equal(usesCalls, 2)
+})
+
+test('OctoScopeEditor detects inherited fallback on direct revoke and emits saved', async t => {
+  const f = fixture(t)
+  let savedEmits = 0
+  const snapshot = {
+    scope: {
+      id: 'sub-1', account_id: 'bot', group_id: 'g1', subarea_id: 'sub-1', display_name: 'Sub',
+      name_source: 'octo', sync_status: 'verified', sync_error: '', checked_at: null, verified_at: '2026-01-01',
+      inherit_parent: true, allow_knowledge_creation: false, aggregate_child_issues: false, allow_public_web: false,
+      member_questions_enabled: true,
+    },
+    query_ids: ['kb-1'],
+    manage_ids: [],
+    parent_query_ids: ['kb-1'],
+    child_areas: [],
+    revision: 'rev-1',
+  }
+
+  const { vm } = f.component(new URL('./OctoScopeEditor.vue', import.meta.url), {
+    './octoScopeDraft': octoScopeDraft,
+    './octoScopeDisplay': octoScopeDisplay,
+    'tdesign-vue-next': { MessagePlugin: { info: async () => {}, success: async () => {} } },
+    '@/api/knowledge-base': { listKnowledgeBases: async () => ({ data: [{ id: 'kb-1', name: 'KB 1', tenant_id: 7 }] }) },
+    '@/api/octo': {
+      readOctoConfiguration: async () => ({ data: snapshot }),
+      previewOctoConfiguration: async () => ({ data: { token: 'tok-1', impacts: [] } }),
+      saveOctoConfiguration: async () => ({ data: { token: 'tok-1', impacts: [] } }),
+      removeOctoScope: async () => ({}),
+      syncScopeName: async () => ({ data: snapshot.scope }),
+      inspectMemberRole: async () => ({ data: { role: 'member' } }),
+    },
+  }, { scopeId: 'sub-1', tenantId: '7', onSaved: () => { savedEmits++ } })
+
+  await flush()
+  vm.startEdit()
+  vm.toggle('query_ids', 'kb-1')
+  assert.equal(vm.fallsBackToInherited('kb-1'), true)
+  await vm.review()
+  await vm.save()
+  await flush()
+  assert.equal(savedEmits, 1)
+})
+
+test('OctoIssueRetests skips polling while hidden and OctoQualitySplitView clears scan timer on unmount', () => {
+  const retests = readFileSync(new URL('./OctoIssueRetests.vue', import.meta.url), 'utf8')
+  assert.match(retests, /if\s*\(!document\.hidden && !loading\.value\)\s*void load\(\)/)
+
+  const quality = readFileSync(new URL('./ops/OctoQualitySplitView.vue', import.meta.url), 'utf8')
+  assert.match(quality, /clearTimeout\(scanRefreshTimer\)/)
+  assert.match(quality, /onBeforeUnmount\(\(\)\s*=>\s*\{[\s\S]*clearTimeout\(scanRefreshTimer\)/)
+})

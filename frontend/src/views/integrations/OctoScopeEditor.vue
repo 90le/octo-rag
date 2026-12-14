@@ -42,6 +42,7 @@
                 <label v-if="draft"><input type="checkbox" :checked="row.mode === 'direct'" :disabled="busy || !editableKBs.has(row.id)" @change="toggle('query_ids', row.id)"> 直接绑定</label>
                 <span v-else>{{ modeLabel[row.mode] }}</span>
                 <small v-if="draft && row.mode === 'inherited'">当前继承主群</small>
+                <small v-if="fallsBackToInherited(row.id)" role="status">撤销直接绑定后仍将通过主群继承生效</small>
               </td>
               <td><label v-if="draft"><input type="checkbox" :checked="row.manage" :disabled="busy || !editableKBs.has(row.id)" @change="toggle('manage_ids', row.id)"> 本区授权</label><span v-else>{{ row.manage ? '已授权' : '未授权' }}</span></td>
             </tr>
@@ -97,7 +98,7 @@
       <section v-for="impact in preview?.impacts.filter(i => i.changes.length)" :key="impact.scope_id">
         <h4>{{ impact.display_name }}<span v-if="impact.scope_id !== scopeId"> · 受影响子区</span></h4>
         <ul><li v-for="change in impact.changes" :key="change.knowledge_base_id">
-          {{ label(change.knowledge_base_id) }}：{{ accessLabel(change.before) }} → {{ accessLabel(change.after) }}
+          {{ label(change.knowledge_base_id) }}：{{ accessLabel(change.before) }} → {{ accessLabel(change.after) }}<span v-if="change.before.query_mode === 'direct' && change.after.query_mode === 'inherited'">（仍由主群继承生效）</span>
         </li></ul>
       </section>
     </div>
@@ -130,7 +131,7 @@ import {
 } from '@/api/octo'
 
 const props = defineProps<{ scopeId: string; allowSwitch?: boolean; groupName?: string; botName?: string; tenantId: string }>()
-const emit = defineEmits<{ switchBot: []; editing: [boolean]; removed: [OctoScope] }>()
+const emit = defineEmits<{ switchBot: []; editing: [boolean]; removed: [OctoScope]; saved: [] }>()
 const snapshot = ref<OctoConfigurationSnapshot | null>(null)
 const draft = ref<OctoScopeConfiguration | null>(null)
 const relayOpen = ref(false)
@@ -153,6 +154,11 @@ const targetLabel = computed(() => snapshot.value && [
 const baseline = computed(() => snapshot.value ? scopeDraft(snapshot.value) : null)
 const shown = computed(() => draft.value || baseline.value)
 const inherited = computed(() => new Set(shown.value?.inherit_parent ? snapshot.value?.parent_query_ids : []))
+const parentQuerySet = computed(() => new Set(snapshot.value?.parent_query_ids ?? []))
+const fallsBackToInherited = (kbId: string) => Boolean(
+  draft.value && snapshot.value?.scope.subarea_id && draft.value.inherit_parent &&
+  baseline.value?.query_ids.includes(kbId) && !draft.value.query_ids.includes(kbId) && parentQuerySet.value.has(kbId),
+)
 const queryCount = computed(() => new Set([...(shown.value?.query_ids ?? []), ...inherited.value]).size)
 const manageCount = computed(() => shown.value?.manage_ids.length ?? 0)
 const rows = computed(() => {
@@ -254,7 +260,7 @@ async function save() {
     await saveOctoConfiguration(props.scopeId, snapshot.value.revision, preview.value.token, draft.value)
     if (!active) return
     await load()
-    if (active) await MessagePlugin.success('区域配置已保存')
+    if (active) { emit('saved'); await MessagePlugin.success('区域配置已保存') }
   } catch (e) {
     if (active) { previewOpen.value = false; failure(e, '保存失败。请核对当前配置后再试。') }
   } finally { if (active) busy.value = false }
