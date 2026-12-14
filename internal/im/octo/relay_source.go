@@ -156,7 +156,8 @@ func relayDisclosureSafe(raw string, question bool) bool {
 		strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) }) >= 0 {
 		return false
 	}
-	if _, changed := types.RedactSensitive(text); changed || relayUnsafeText.MatchString(text) {
+	if _, changed := types.RedactSensitive(text); changed || relayUnsafeText.MatchString(text) ||
+		relayUnsafeText.MatchString(strings.Join(strings.Fields(text), " ")) {
 		return false
 	}
 	if question {
@@ -164,6 +165,37 @@ func relayDisclosureSafe(raw string, question bool) bool {
 		return !strings.HasPrefix(text, "/") && !relayUnsafeRequest.MatchString(text) && !relayUnsafeRequest.MatchString(compact)
 	}
 	return true
+}
+
+// Bare domain-like tokens can also be qualified field names. Omit the whole
+// token, never just its hostname. All other disclosure checks still apply.
+var relayBareAddress = regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b`)
+
+var (
+	relayBodyToken  = regexp.MustCompile(`[^\p{Z}\t\n\r]+`)
+	relayLongNumber = regexp.MustCompile(`(?:[0-9０-９][ \x{3000}-]?){7,}[0-9０-９]`)
+)
+
+func relayAnswerBody(text string) string {
+	normalized := norm.NFKC.String(text)
+	if _, sensitive := types.RedactSensitive(normalized); sensitive || strings.ContainsAny(normalized, "@<>") || strings.Contains(normalized, "://") {
+		return text
+	}
+	// Example identifiers and phone numbers are indistinguishable. Mask
+	// both, retaining the surrounding prose without guessing the type.
+	masked := relayLongNumber.ReplaceAllString(text, "〔长数字已隐藏〕")
+	if !relayDisclosureSafe(relayBareAddress.ReplaceAllString(norm.NFKC.String(masked), "…"), false) {
+		return text
+	}
+	if !relayBareAddress.MatchString(normalized) {
+		return masked
+	}
+	return relayBodyToken.ReplaceAllStringFunc(masked, func(part string) string {
+		if relayBareAddress.MatchString(norm.NFKC.String(part)) {
+			return "〔已隐藏疑似地址〕"
+		}
+		return part
+	})
 }
 
 // CheckRelayText rechecks the source authority and limits disclosure to an

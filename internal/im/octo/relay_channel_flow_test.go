@@ -204,6 +204,10 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			switch request.Channel {
 			case flowOrigin:
 				f.replies.Add(1)
+				if p.Reply.ID == "46" && strings.Contains(p.Content, "补充说明") {
+					writeRelayFixture(t, w, "%s", `{"message_id":902}`)
+					return
+				}
 				if p.Reply.ID == "44" && strings.Contains(p.Content, "补充说明") {
 					writeRelayFixture(t, w, "%s", `{"message_id":901}`)
 					return
@@ -226,14 +230,19 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				if strings.Contains(p.Content, "原问题：") && (strings.Contains(p.Content, "Sample") || strings.Contains(p.Content, "依据不足")) {
 					t.Error("supplement copied the wrong product or a prior reply")
 				}
-				if p.Content == "@expert_bot 还有哪些选项"+relayInstruction || p.Content == "@expert_bot 那下一步呢"+relayInstruction ||
+				if p.Content == "@expert_bot Example 如何配置"+relayInstruction && f.asks.Load() > 1 && f.plainReplies.Load() ||
+					p.Content == "@expert_bot 还有哪些选项"+relayInstruction || p.Content == "@expert_bot 那下一步呢"+relayInstruction ||
 					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项"+relayInstruction {
 					if f.plainReplies.Load() {
+						if request.Channel == testRelayChannel {
+							if strings.Contains(p.Content, "上个问题：") {
+								t.Error("prior question recopied in live child")
+							}
+							writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":5}`)
+							return
+						}
 						if !strings.Contains(p.Content, "上个问题：Example 如何配置") {
 							t.Error("replacement child missing the prior question")
-						}
-						if request.Channel == testRelayChannel {
-							t.Error("unquoted followup reused the prior child")
 						}
 						f.recipients.Store(request.Channel, recipient)
 						writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":1}`)
@@ -261,7 +270,15 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(400)
 			}
 		case "/v1/bot/messages/sync":
+			if request.Start == 4 || (request.Start == 5 && f.plainReplies.Load()) {
+				writeRelayFixture(t, w, "%s", `{"messages":[]}`)
+				return
+			}
 			if f.plainReplies.Load() {
+				if request.Start == 6 {
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":6,"from_uid":"expert_bot","payload":{"type":1,"content":"补充说明"}}]}`, request.Channel)
+					return
+				}
 				if request.Channel != testRelayChannel {
 					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":2,"from_uid":"expert_bot","payload":{"type":1,"content":"补充说明"}}]}`, request.Channel)
 					return
@@ -449,7 +466,7 @@ func TestRelayChannelPlainAnswerAndFollowup(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Contains(t, inboxRow(t, f.a, next.Message.MessageID).Reply, "补充说明")
-	require.EqualValues(t, 2, f.creates.Load())
+	require.EqualValues(t, 1, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 2, f.replies.Load())
 }

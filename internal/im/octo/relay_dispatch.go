@@ -64,7 +64,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if in.Message.Quote != nil || oi.IsRelayContinuation(input.Question) {
-		if err := f.continueTopic(ctx, receipt.CreatedAt); err != nil {
+		if err := f.continueTopic(ctx, receipt.CreatedAt, ""); err != nil {
 			return false, nil
 		}
 		o = f.origin
@@ -85,6 +85,19 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		d, err = s.Route(ctx, a.tenantID, input)
 		if err != nil || d.Action != "product" {
 			return false, nil
+		}
+	}
+	// A freshly resolved, single-product question can resume the latest
+	// uninterrupted session. Never infer a destination from the prior turn.
+	if f.followup == "" && (d.Action == "product" || d.Action == "product_first") && !strings.ContainsAny(input.Question, ";；\n") &&
+		!strings.Contains(input.Question, "新话题") && !strings.Contains(input.Question, "重新开始") {
+		if f.continueTopic(ctx, receipt.CreatedAt, d.TargetID) == nil {
+			o = f.origin
+			input.Origin, input.FollowupTurnID, input.FollowupGeneration = o, f.followup, f.previousGeneration
+			next, e := s.Route(ctx, a.tenantID, input)
+			if e != nil || next.TargetID != d.TargetID || next.Revision != d.Revision || next.Action != d.Action {
+				return true, oi.ErrRelayDenied
+			}
 		}
 	}
 	policy := im.OctoTeamPolicyFor(in.Channel)

@@ -60,7 +60,8 @@ func (b *RelayBatch) budgetRelaySummary(ctx context.Context, lines []string) (st
 	const footer = "各来源独立列示。如有冲突，请核实后采用，产品助手答复未经本地核验。"
 	const marker = "…（已截断）"
 	const limit = 2000
-	left := limit - utf8.RuneCountInString(footer) - len(lines)
+	const separator = "\n\n"
+	left := limit - utf8.RuneCountInString(footer) - len(lines)*len(separator)
 	order := make([]int, len(lines))
 	sizes := make([]int, len(lines))
 	total := 0
@@ -91,7 +92,7 @@ func (b *RelayBatch) budgetRelaySummary(ctx context.Context, lines []string) (st
 			left -= sizes[i]
 		}
 	}
-	answer := strings.Join(lines, "\n") + "\n" + footer
+	answer := strings.Join(lines, separator) + separator + footer
 	if utf8.RuneCountInString(answer) > limit || check(answer) != nil {
 		return "", ErrRelayDenied
 	}
@@ -111,12 +112,12 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	tenant := b.input.Parent.TenantID
 	ctx, cancel := context.WithDeadline(ctx, time.Unix(b.jobs[0].turn.Deadline, 0))
 	defer cancel()
-	lines := []string{"【本地知识】未取得可核实内容"}
+	lines := []string{"【本地知识】\n\n未取得可核实内容"}
 	b.mu.Lock()
 	local := b.local
 	b.mu.Unlock()
 	if states["relay_local"] == "succeeded" && local != "" {
-		lines[0] = "【本地知识】" + local
+		lines[0] = "【本地知识】\n\n" + local
 	}
 	var accepted []int
 	requests := b.requests()
@@ -124,7 +125,7 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 		if b.current(ctx, i) != nil {
 			return "", ErrRelayDenied
 		}
-		line := "【产品助手 · " + j.name + "】未取得可核实内容"
+		line := "【产品助手 · " + j.name + "】\n\n未取得可核实内容"
 		if states[requests[i+1].Name] == "succeeded" {
 			result, err := b.store.PollReplies(ctx, tenant, b.origin, j.turn.ID, b.adapter)
 			if err != nil {
@@ -133,9 +134,9 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			text, err := relayMaterial(result.Text)
 			if err == nil && (result.Status == "ready" || result.Status == "clarification") {
 				if result.Status == "clarification" {
-					text = "需要补充信息，" + text
+					text = "需要补充信息\n\n" + text
 				}
-				line = "【产品助手 · " + j.name + "】" + text
+				line = "【产品助手 · " + j.name + "】\n\n" + text
 				if b.adapter.CheckRelayText(ctx, j.target, b.origin, b.original, "answer", line) != nil {
 					return "", ErrRelayDenied
 				}

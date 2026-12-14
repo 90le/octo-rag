@@ -33,6 +33,10 @@ type RelayNative struct {
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
 	dedicated bool
+	// These values come only from the previously delivered turn in the same
+	// authenticated employee session. A gap never permits unquoted replies.
+	previousChild string
+	previousEnd   uint32
 }
 
 const (
@@ -236,18 +240,19 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	if m.Type == 17 {
 		event.Kind = "card"
 	}
-	event.Text = strings.TrimSpace(m.Text)
+	event.Text = strings.Trim(m.Text, "\r\n")
 	if event.Text == relayDone {
 		event.Kind = "end"
 		event.Text = ""
 		event.Final = true
 	} else if body, ok := strings.CutSuffix(event.Text, "\n"+relayDone); ok {
-		event.Text = strings.TrimSpace(body)
+		event.Text = strings.Trim(body, "\r\n")
 		event.Final = true
 	}
 	if oi.RelayWaitingText(event.Text) {
 		event.Kind, event.Text, event.Final = "progress", "", false
 	}
+	event.Text = relayAnswerBody(event.Text)
 	return event
 }
 
@@ -352,7 +357,7 @@ func (n *RelayNative) ReplayReplies(ctx context.Context, t oi.RelayTarget, child
 
 func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, question string, start, after, through uint32) (oi.RelayReplyPage, error) {
 	var span oi.RelayReplyPage
-	exclusive := n.dedicated && start == 1
+	exclusive := n.dedicated && (start == 1 || child == n.previousChild && n.previousEnd > 0 && start > n.previousEnd && start-n.previousEnd == 1)
 	for {
 		page, err := n.Adapter.ReadRelayPage(ctx, t.GroupID, child, after)
 		if err != nil {

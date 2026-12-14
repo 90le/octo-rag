@@ -18,7 +18,7 @@ import (
 
 // continueTopic runs before reserving a plan. Never migrate a sent or
 // uncertain question to a replacement thread, even after a process restart.
-func (f *relayChannel) continueTopic(ctx context.Context, before time.Time) error {
+func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, selected string) error {
 	var quote string
 	if q := f.msg.Quote; q != nil {
 		if q.SenderID != f.source.uid || q.MessageID == "" {
@@ -31,7 +31,7 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time) erro
 		return err
 	}
 	t, ok := f.candidates[h.TargetID]
-	if !ok || t.Revision != h.Revision || h.Generation <= 0 || h.Generation >= f.origin.Generation {
+	if !ok || selected != "" && selected != t.ID || t.Revision != h.Revision || h.Generation <= 0 || h.Generation >= f.origin.Generation {
 		return oi.ErrRelayDenied
 	}
 	var row Inbox
@@ -57,17 +57,36 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time) erro
 	if err != nil {
 		return err
 	}
-	f.followup, f.history = h.ID, h
-	if !deleted && !h.Unquoted {
+	if !deleted {
+		// Do not send into a room with intervening traffic. A recovered
+		// receipt may already have sent this question, so leave reconciliation
+		// to the pinned plan and its exact question sequence.
+		turns, e := f.store.ExistingRelayTurns(ctx, f.in.TenantID, f.origin, f.original)
+		if e != nil || h.CursorSeq == 0 {
+			return oi.ErrRelayDenied
+		}
+		if len(turns) == 0 {
+			tail, e := n.Adapter.ReadRelayPage(ctx, t.GroupID, h.SubareaID, h.CursorSeq)
+			if e != nil || len(tail) != 0 {
+				return oi.ErrRelayTopicClosed
+			}
+		}
+		f.followup, f.history = h.ID, h
 		f.origin.Generation = h.Generation
 		return nil
 	}
-	// Unquoted answers have no round identity. Keep late arrivals in the old
-	// child. A deleted binding has one deterministic replacement generation,
-	// so competing recoveries use the same durable create claim.
-	f.previousGeneration = h.Generation
-	if deleted {
-		f.origin.Generation = h.Generation + 1
+	// Keep the subject even when the immediately preceding input was only
+	// "another example". The root must belong to this exact delivered thread.
+	if h.FirstID != "" && h.FirstID != h.OriginalID {
+		var root Inbox
+		var question im.IncomingMessage
+		var authority im.ExecutionScope
+		if f.source.inboxQuery(ctx, h.FirstID).Where("state = ?", "delivered").Take(&root).Error != nil ||
+			json.Unmarshal([]byte(root.Input), &question) != nil || json.Unmarshal([]byte(root.Authority), &authority) != nil ||
+			question.MessageID != h.FirstID || !f.source.sameTeamConversation(&question, f.msg) || relayScopeKey(authority) != relayScopeKey(*f.scope) {
+			return oi.ErrRelayDenied
+		}
+		prior = question
 	}
 	// Only re-use the previously disclosed, single-product question. Never
 	// copy quote payloads, historical replies, local results or attachments.
@@ -82,6 +101,9 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time) erro
 	if utf8.RuneCountInString(f.previousQuestion) > 240 {
 		f.previousQuestion = string([]rune(f.previousQuestion)[:240]) + "…（节选）"
 	}
+	f.followup, f.history = h.ID, h
+	f.previousGeneration = h.Generation
+	f.origin.Generation = h.Generation + 1
 	return nil
 }
 

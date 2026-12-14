@@ -66,7 +66,8 @@ func (s *Store) RelaySender(ctx context.Context, t RelayTarget) (string, string,
 type RelayHistory struct {
 	Generation, Revision                int64
 	ID, TargetID, SubareaID, OriginalID string
-	Unquoted                            bool
+	CursorSeq                           uint32
+	FirstID                             string
 }
 
 // RelayHistory selects a delivered single-product receipt in the exact
@@ -87,9 +88,10 @@ func (s *Store) RelayHistory(ctx context.Context, tenant uint64, o RelayOrigin, 
 		CreatedAt time.Time
 	}
 	err := query.Select(`h.generation, h.target_revision AS revision, h.target_id, h.subarea_id,
-		r.id, r.original_id, r.state, i.created_at,
-		EXISTS (SELECT 1 FROM octo_relay_claims c WHERE c.kind='unquoted' AND c.tenant_id=h.tenant_id
-		AND c.target_id=h.target_id AND c.revision=h.target_revision AND c.child=h.subarea_id AND c.receipt=r.question_id) AS unquoted`).
+		r.id, r.original_id, r.cursor_seq, r.state, i.created_at,
+ (SELECT root.original_id FROM octo_relay_turns root
+ WHERE root.tenant_id=h.tenant_id AND root.thread_id=h.id AND root.state='delivered'
+ ORDER BY root.cursor_seq LIMIT 1) AS first_id`).
 		Order("i.created_at DESC").Limit(2).Scan(&rows).Error
 	if err != nil {
 		return RelayHistory{}, err

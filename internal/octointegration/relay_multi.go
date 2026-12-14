@@ -281,7 +281,7 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 
 // No source may manufacture another section's identity.
 func relayMaterial(raw string) (string, error) {
-	text, err := relayPlainText(raw)
+	text, err := relayAnswerText(raw)
 	if err != nil || strings.ContainsAny(text, "【】") {
 		return "", ErrRelayDenied
 	}

@@ -50,6 +50,13 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 		if err != nil || !permitsReply(row.Authority, scope) || a.deletionReceipt(ctx, &source) != nil {
 			return im.ErrScopeDenied
 		}
+		// The original inbox snapshot precedes IM profile enrichment and can
+		// still carry the raw UID as a placeholder. Trust only the live roster.
+		if name := safeDisplayName(scope.SenderName); name != "" && name != source.UserID {
+			source.UserName = name
+		} else if source.UserName == "" || source.UserName == source.UserID {
+			source.UserName = "提问人"
+		}
 		source.Extra[relayReplyClaim] = "1"
 		raw, err := json.Marshal(source)
 		if err != nil {

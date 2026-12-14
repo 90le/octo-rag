@@ -60,6 +60,32 @@ func relayPlainText(raw string) (string, error) {
 	return text, nil
 }
 
+// The folded form still guards against credentials or contacts hidden across
+// lines. Never restore the original after redaction. For clean answers retain
+// Markdown layout, including indentation, blank lines and hard line breaks.
+// Routing inputs, product names and outgoing questions stay single-line.
+func relayAnswerText(raw string) (string, error) {
+	plain, err := relayPlainText(raw)
+	if err != nil || strings.Contains(plain, "PRIVATE KEY") {
+		return "", ErrRelayDenied
+	}
+	if strings.Contains(plain, types.RedactedMemoryPlaceholder) {
+		return plain, nil
+	}
+	text := strings.Trim(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
+	if utf8.RuneCountInString(text) > 2000 || strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	}) >= 0 {
+		return "", ErrRelayDenied
+	}
+	for _, candidate := range []string{text, norm.NFKC.String(text)} {
+		if _, changed := types.RedactSensitive(candidate); changed || relayContacts.MatchString(candidate) {
+			return "", ErrRelayDenied
+		}
+	}
+	return text, nil
+}
+
 // The original inbound message scopes both sends, even across simultaneous
 // attempts to reroute it to different products. The adapter must deduplicate
 // the key across destinations, not just within the selected child.
@@ -209,7 +235,7 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	}
 	// File IDs remain untrusted candidates. Only the separate artifact pipeline
 	// may deliver them. Do not claim delivery for a file-only answer.
-	text, err := relayPlainText(result.Text)
+	text, err := relayAnswerText(result.Text)
 	if err != nil {
 		return step, err
 	}
@@ -221,7 +247,7 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if err != nil || strings.Contains(name, types.RedactedMemoryPlaceholder) || strings.ContainsAny(name, "【】") {
 		return step, ErrRelayDenied
 	}
-	answer := "【" + label + " · " + name + "】" + text
+	answer := "【" + label + " · " + name + "】\n\n" + text
 	if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", answer) != nil {
 		return step, ErrRelayDenied
 	}

@@ -225,12 +225,12 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 			}
 		}
 		seen[m.ID] = m
-		m.Text = strings.TrimSpace(m.Text)
+		m.Text = strings.Trim(m.Text, "\r\n")
 		switch m.Kind {
 		case "progress":
 			continue
 		case "text", "card", "clarification":
-			if (m.Kind == "card" && !m.Final) || m.Text == "" || RelayWaitingText(m.Text) {
+			if (m.Kind == "card" && !m.Final) || strings.TrimSpace(m.Text) == "" || RelayWaitingText(m.Text) {
 				continue
 			}
 		case "file", "end":

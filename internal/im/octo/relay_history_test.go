@@ -1,12 +1,57 @@
 package octo
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestRelayHistoryRepeatProduct(t *testing.T) {
+	f := newRelayFlow(t)
+	f.plainReplies.Store(true)
+	f.activate(t, "Example", "expert_bot")
+	for _, id := range []string{"42", "44"} {
+		handled, err := f.run(t, f.question(t, id, "alice", "Example 如何配置"))
+		require.NoError(t, err)
+		require.True(t, handled)
+	}
+	require.EqualValues(t, 1, f.creates.Load())
+	require.EqualValues(t, 2, f.asks.Load())
+	require.EqualValues(t, 2, f.replies.Load())
+}
+
+func TestRelayHistoryInterveningChildMessage(t *testing.T) {
+	f := newRelayFlow(t)
+	f.activate(t, "Example", "expert_bot")
+	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
+	require.NoError(t, err)
+	require.True(t, handled)
+	platform := f.platform(t)
+	test := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/bot/messages/sync" {
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var req struct {
+				Start uint32 `json:"start_message_seq"`
+			}
+			if json.Unmarshal(raw, &req) == nil && req.Start == 4 {
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":504,"message_seq":4,"from_uid":"expert_bot","payload":{"type":1,"content":"迟到消息"}}]}`, testRelayChannel)
+				return
+			}
+		}
+		platform(w, r)
+	})
+	f.a.api.base = test.api.base
+	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢"))
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.EqualValues(t, 1, f.asks.Load())
+}
 
 func TestRelayHistoryImplicitSameSession(t *testing.T) {
 	f := newRelayFlow(t)
@@ -54,6 +99,11 @@ func TestRelayHistoryDeletedThread(t *testing.T) {
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
 	require.NoError(t, err)
 	require.True(t, handled)
+	// An intervening short follow-up has no subject. Rebuilding must carry
+	// the original verified product question, not this context-free phrase.
+	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢"))
+	require.NoError(t, err)
+	require.True(t, handled)
 	platform := f.platform(t)
 	const path = "/v1/bot/groups/" + testRelayGroup + "/threads"
 	var inspections atomic.Int32
@@ -72,7 +122,7 @@ func TestRelayHistoryDeletedThread(t *testing.T) {
 	})
 	f.a.api.base = test.api.base
 	f.plainReplies.Store(true)
-	in := f.question(t, "44", "alice", "还有哪些选项", "900")
+	in := f.question(t, "46", "alice", "还有哪些选项", "901")
 	handled, err = f.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
@@ -80,8 +130,8 @@ func TestRelayHistoryDeletedThread(t *testing.T) {
 	require.Contains(t, inboxRow(t, f.a, in.Message.MessageID).Reply, "补充说明")
 	_, _ = f.run(t, in)
 	require.EqualValues(t, 2, f.creates.Load())
-	require.EqualValues(t, 2, f.asks.Load())
-	require.EqualValues(t, 2, f.replies.Load())
+	require.EqualValues(t, 3, f.asks.Load())
+	require.EqualValues(t, 3, f.replies.Load())
 }
 
 func TestRelayHistoryNoGuessedDeletion(t *testing.T) {
