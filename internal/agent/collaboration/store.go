@@ -418,6 +418,12 @@ func member(g *Group, target string) (*Member, error) {
 	return nil, errors.New("unknown child agent in this collaboration")
 }
 
+// CanDeliverArtifacts requires a complete result, including on replay of
+// older events that retained files after a failed or interrupted execution.
+func (r Result) CanDeliverArtifacts(state string) bool {
+	return state == "succeeded" && !r.Suspended && !r.Truncated && r.Error == ""
+}
+
 func publish(g *Group, m *Member, r *Run) {
 	g.NextSequence++
 	payload := struct {
@@ -427,6 +433,9 @@ func publish(g *Group, m *Member, r *Run) {
 	// The parent mailbox becomes model context and transcript history. Billing
 	// data must be available only through the explicitly privileged projection.
 	payload.Result.Usage, payload.Result.ModelID = nil, ""
+	if r.CancelRequested || !r.Result.CanDeliverArtifacts(r.State) {
+		payload.Result.Artifacts = nil
+	}
 	data, _ := json.Marshal(payload)
 	g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, r.State, string(data)})
 }

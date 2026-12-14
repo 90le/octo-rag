@@ -65,7 +65,7 @@ func (s *agentArtifactFiles) Read(ctx context.Context, ref string) ([]byte, erro
 		}
 		for _, child := range g.Members {
 			for _, run := range child.Runs {
-				if run.Result.MessageID != "" && !run.Result.Suspended {
+				if !run.CancelRequested && run.Result.CanDeliverArtifacts(run.State) && run.Result.MessageID != "" {
 					allowed = allowed.Or("ma.session_id = ? AND ma.message_id = ?",
 						child.SessionID, run.Result.MessageID)
 				}

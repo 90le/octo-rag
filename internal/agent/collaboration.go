@@ -165,6 +165,9 @@ func formatCollaborationEvent(evt collaboration.Event) string {
 				fmt.Fprintf(&out, "Evidence: %q\n", r.Evidence)
 			}
 			// Expose stable references and original names, never provider storage paths.
+			if !r.CanDeliverArtifacts(evt.Kind) {
+				r.Artifacts = nil
+			}
 			for _, artifact := range r.Artifacts.Live() {
 				if _, ok := types.ParseResourcePath(artifact.URL); ok {
 					fmt.Fprintf(&out, "File: %q Reference: %s\n", artifact.FileName, artifact.URL)
@@ -347,7 +350,7 @@ func (e *AgentEngine) collaborationArtifacts() types.MessageArtifacts {
 				Result    collaboration.Result `json:"result"`
 				SessionID string               `json:"session_id"`
 			}
-			if json.Unmarshal([]byte(evt.Content), &payload) != nil || payload.SessionID == "" {
+			if json.Unmarshal([]byte(evt.Content), &payload) != nil || payload.SessionID == "" || !payload.Result.CanDeliverArtifacts(evt.Kind) {
 				continue
 			}
 			for _, artifact := range payload.Result.Artifacts.Live() {

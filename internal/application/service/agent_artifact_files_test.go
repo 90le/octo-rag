@@ -27,7 +27,7 @@ func TestParentReadsOnlyDeliveredArtifactsWithOriginalStorage(t *testing.T) {
 	memory := &webPageMemoryFiles{objects: map[string]string{}}
 	fs := fileService.NewResourceCatalogFileService(memory, catalog)
 	refs := map[string]string{}
-	for _, name := range []string{"parent", "child", "unrelated", "foreign", "deleted"} {
+	for _, name := range []string{"parent", "child", "sibling", "cancelled", "failed", "interrupted", "unrelated", "foreign", "deleted"} {
 		user := "alice"
 		if name == "foreign" {
 			user = "bob"
@@ -46,11 +46,17 @@ func TestParentReadsOnlyDeliveredArtifactsWithOriginalStorage(t *testing.T) {
 	require.NoError(t, db.Exec("UPDATE message_artifacts SET deleted_at = CURRENT_TIMESTAMP "+
 		"WHERE session_id = 'deleted'").Error)
 	require.NoError(t, r.Store.Change(b.Context(t.Context()), scope, func(g *collaboration.Group) error {
-		for _, name := range []string{"child", "foreign", "deleted"} {
+		for _, name := range []string{"child", "sibling", "cancelled", "failed", "interrupted", "foreign", "deleted"} {
+			state := "succeeded"
+			if name == "failed" || name == "interrupted" {
+				// Failure and cancellation can preserve MessageID for transcript cleanup.
+				// Persisted bytes alone must not grant the parent a result.
+				state = name
+			}
 			g.Members = append(g.Members, &collaboration.Member{
 				ID: name, Name: name, SessionID: name,
 				Runs: []*collaboration.Run{{
-					ID: name + "-run", State: "succeeded", Result: collaboration.Result{MessageID: name + "-answer"},
+					ID: name + "-run", State: state, CancelRequested: name == "cancelled", Result: collaboration.Result{MessageID: name + "-answer"},
 				}},
 			})
 		}
@@ -79,8 +85,11 @@ func TestParentReadsOnlyDeliveredArtifactsWithOriginalStorage(t *testing.T) {
 	require.Equal(t, "original", lastBackend)
 	require.Equal(t, 3, got.Data["next_offset"])
 	require.True(t, read(refs["parent"]).Success)
+	sibling := read(refs["sibling"])
+	require.True(t, sibling.Success, sibling.Error)
+	require.Contains(t, sibling.Output, "sibling text")
 	reads := memory.reads
-	for _, ref := range []string{refs["unrelated"], refs["foreign"], refs["deleted"], "sandbox:../report.md"} {
+	for _, ref := range []string{refs["cancelled"], refs["failed"], refs["interrupted"], refs["unrelated"], refs["foreign"], refs["deleted"], "sandbox:../report.md"} {
 		require.False(t, read(ref).Success, ref)
 	}
 	require.Equal(t, reads, memory.reads, "unauthorized references must not reach file storage")
