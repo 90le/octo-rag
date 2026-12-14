@@ -68,7 +68,7 @@ RUN if [ -z "$TARGETARCH" ]; then \
 
 # 复制依赖文件
 COPY docreader/pyproject.toml docreader/uv.lock ./
-RUN pip install uv --break-system-packages && \
+RUN pip install uv==0.13.15 --break-system-packages && \
     python -m uv sync --locked --no-dev
 
 # 保存对应源码。普通应用代码变更可以复用该层。
