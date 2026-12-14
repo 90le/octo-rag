@@ -3293,6 +3293,12 @@ definitions:
       llm_call_timeout:
         description: Timeout for a single LLM call in seconds (0 = use global default)
         type: integer
+      managed_sandbox:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ManagedSandboxSelection'
+        description: |-
+          ManagedSandbox narrows automatic selection to an explicit ordered list.
+          It has no effect without an active named SandboxConfigID.
       max_completion_tokens:
         description: |-
           Maximum completion tokens. Quick-answer uses this for the RAG answer.
@@ -6124,6 +6130,15 @@ definitions:
     - MCPTransportSSE
     - MCPTransportHTTPStreamable
     - MCPTransportStdio
+  github_com_Tencent_WeKnora_internal_types.ManagedSandboxSelection:
+    properties:
+      candidate_ids:
+        items:
+          type: string
+        type: array
+      profile:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.ManualKnowledgePayload:
     properties:
       channel:
@@ -9614,6 +9629,11 @@ definitions:
           become visible to all scripts running in the tenant's\nsandboxes — do not
           place secrets here that scripts must not access."
         type: object
+      managed_profile:
+        description: |-
+          ManagedProfile is the workspace administrator's opt-in for matching.
+          Empty keeps the backend available only for explicit selection.
+        type: string
       network:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SandboxNetworkPolicy'

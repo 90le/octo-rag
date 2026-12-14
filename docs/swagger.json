@@ -30034,6 +30034,14 @@
                     "description": "Timeout for a single LLM call in seconds (0 = use global default)",
                     "type": "integer"
                 },
+                "managed_sandbox": {
+                    "description": "ManagedSandbox narrows automatic selection to an explicit ordered list.\nIt has no effect without an active named SandboxConfigID.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ManagedSandboxSelection"
+                        }
+                    ]
+                },
                 "max_completion_tokens": {
                     "description": "Maximum completion tokens. Quick-answer uses this for the RAG answer.\nSmart-reasoning ReAct rounds send this value as-is (zero becomes\nDefaultMaxCompletionTokens at call time: 24576 for smart reasoning).",
                     "type": "integer"
@@ -33657,6 +33665,20 @@
                 "MCPTransportHTTPStreamable",
                 "MCPTransportStdio"
             ]
+        },
+        "github_com_Tencent_WeKnora_internal_types.ManagedSandboxSelection": {
+            "type": "object",
+            "properties": {
+                "candidate_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "profile": {
+                    "type": "string"
+                }
+            }
         },
         "github_com_Tencent_WeKnora_internal_types.ManualKnowledgePayload": {
             "type": "object",
@@ -38036,6 +38058,10 @@
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "managed_profile": {
+                    "description": "ManagedProfile is the workspace administrator's opt-in for matching.\nEmpty keeps the backend available only for explicit selection.",
+                    "type": "string"
                 },
                 "network": {
                     "description": "Network is the outbound/inbound network policy applied to every sandbox\ncreated from this config — chat sessions, skill installs and deep\nconnectivity probes alike. nil and the zero value mean the same thing:\noutbound egress allowed, inbound public access closed.",
