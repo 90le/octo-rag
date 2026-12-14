@@ -214,6 +214,7 @@ export default {
       grantHint: "부서와 구성원을 지정합니다. 지식 접근 권한은 확대되지 않습니다.",
       department: "부서",
       member: "구성원",
+      memberOptional: "구성원(비우면 부서 전체, 탐색/호출만)",
       grant: "권한 추가",
       scope: "영역 ID, 비워두면 개인 대화",
       grantIM: "Octo 권한 추가",

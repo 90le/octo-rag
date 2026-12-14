@@ -1666,6 +1666,7 @@ export default {
       grantHint: "Specify a department and a member. Sharing does not expand knowledge access.",
       department: "Department",
       member: "Member",
+      memberOptional: "Member (blank = whole department, discover/invoke only)",
       grant: "Add grant",
       scope: "Scope ID, blank for direct messages",
       grantIM: "Add Octo grant",

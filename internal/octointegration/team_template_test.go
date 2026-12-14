@@ -1,9 +1,12 @@
 package octointegration
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -121,4 +124,70 @@ func TestTeamTemplateRefusesUnknownResources(t *testing.T) {
 		}
 		internalExpertRequest(t, r, "admin", "POST", "/teams", d, status)
 	}
+}
+
+func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
+	s, r, expert, d := teamTemplateFixture(t)
+	ctx := t.Context()
+	rawDB, err := s.db.DB()
+	require.NoError(t, err)
+	rawDB.SetMaxOpenConns(1)
+	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}))
+	require.NoError(t, s.db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS active_parent ON agent_collaborations(tenant_id,user_id,session_id) WHERE status IN ('active','cancelling')").Error)
+	for i := range expert.Grants {
+		if expert.Grants[i].UserID == "editor" {
+			expert.Grants[i].Permissions = []string{"discover", "invoke", "edit"}
+		}
+	}
+	v := publishInternalExpertFixture(t, r, expert)
+	d.Shared = true
+	d.Config.Members[0].AgentID = expert.AgentID
+	d.Config.Members[0].SkillNames = []string{}
+	var saved teamHeader
+	require.NoError(t, json.Unmarshal(internalExpertRequest(t, r, "admin", "POST", "/teams", d, 200), &saved))
+
+	// Resolve as non-admin contributor (pricing stripped) and run via the shared collaboration engine.
+	editor := types.Caller{TenantID: 1, UserID: "editor", Role: types.TenantRoleContributor}
+	editorCtx := types.WithCaller(ctx, editor)
+	resolved, err := s.ResolveTeamTemplate(editorCtx, editor, saved.ID, saved.Revision)
+	require.NoError(t, err)
+	require.Equal(t, v.Revision, resolved.Experts["worker"].Revision)
+	require.Nil(t, resolved.Config.Members[0].Pricing)
+	require.Nil(t, resolved.IMGrants)
+
+	collabStore := collaboration.NewStore(s.db)
+	scope := collaboration.Scope{TenantID: 1, UserID: "editor", SessionID: "web-session-1", ID: "msg-1"}
+	require.NoError(t, collabStore.Ensure(ctx, scope))
+	ran := make(chan string, 1)
+	rt := collaboration.New(collabStore, func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
+		ran <- w.Member.Name + ":" + w.Member.AgentID
+		return collaboration.Result{Answer: "verified from template"}, nil
+	})
+	binding, err := rt.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, rt.Configure(ctx, scope, binding.ParentOwner, &resolved.Config))
+	ids, err := rt.SpawnBatch(binding.Context(ctx), scope, []collaboration.SpawnRequest{{
+		Key: "k1", Name: resolved.Config.Members[0].Name, AgentID: resolved.Config.Members[0].AgentID, Query: "同步任务怎么配置",
+	}})
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	rt.Tick(ctx)
+	woke, err := rt.Wait(ctx, scope, 0, 5*time.Second)
+	require.NoError(t, err)
+	require.True(t, woke)
+	g, err := collabStore.Read(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, "worker:agent-a", <-ran)
+	require.Len(t, g.Members, 1)
+	require.Equal(t, "succeeded", g.Members[0].Runs[0].State)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "verified from template")
+
+	// Unshare immediately blocks editor reuse; pausing the expert blocks even admin reuse.
+	internalExpertRequest(t, r, "admin", "POST", "/teams/"+saved.ID+"/unshare", gin.H{"revision": saved.Revision}, 200)
+	_, err = s.ResolveTeamTemplate(editorCtx, editor, saved.ID, saved.Revision)
+	require.Error(t, err)
+	internalExpertRequest(t, r, "admin", "POST", "/experts/"+v.ID+"/pause", gin.H{"revision": v.Revision}, 200)
+	_, err = s.ResolveTeamTemplate(types.WithCaller(ctx, adminCaller(1)), adminCaller(1), saved.ID, saved.Revision+1)
+	require.Error(t, err)
 }

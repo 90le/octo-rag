@@ -11,6 +11,11 @@
             <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }">
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
+              <t-button v-if="!authStore.isLiteMode" variant="text" theme="default" size="small" class="header-action-btn"
+                @click="expertDialog = { kbId: '' }">
+                <template #icon><t-icon name="usergroup" size="16px" /></template>
+                {{ $t('agentEditor.department.directory') }}
+              </t-button>
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('knowledgeList.create')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
                   data-guide="kb-list-create" @click="handleCreateKnowledgeBase">
@@ -198,7 +203,7 @@
                           <span>{{ $t('knowledgeBase.settings') }}</span>
                         </div>
                         <div v-if="!authStore.isLiteMode && authStore.hasRole('contributor')" class="popup-menu-item"
-                          @click.stop="setOpenKbMenu(kb.id, false); expertKB = kb.id">
+                          @click.stop="setOpenKbMenu(kb.id, false); expertDialog = { kbId: kb.id }">
                           <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.fromKB') }}</span>
                         </div>
                         <div class="popup-menu-item delete" @click.stop="handleDeleteById(kb.id)">
@@ -433,7 +438,7 @@
                           <span>{{ $t('knowledgeBase.settings') }}</span>
                         </div>
                         <div v-if="!authStore.isLiteMode && authStore.hasRole('contributor')" class="popup-menu-item"
-                          @click.stop="setOpenKbMenu(kb.id, false); expertKB = kb.id">
+                          @click.stop="setOpenKbMenu(kb.id, false); expertDialog = { kbId: kb.id }">
                           <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.fromKB') }}</span>
                         </div>
                         <div class="popup-menu-item delete" @click.stop="handleDelete(kb)">
@@ -754,7 +759,7 @@
       </Transition>
     </Teleport>
 
-    <InternalExpertDialog v-if="expertKB" :kb-id="expertKB" @close="expertKB = ''" />
+    <InternalExpertDialog v-if="expertDialog" :kb-id="expertDialog.kbId" @close="expertDialog = null" />
     <ContextualGuide tour="kbList" :when="showKbListContextualGuide" />
   </div>
 </template>
@@ -805,7 +810,7 @@ import {
 const router = useRouter()
 const route = useRoute()
 const uiStore = useUIStore()
-const expertKB = ref('')
+const expertDialog = ref<{ kbId: string } | null>(null)
 const authStore = useAuthStore()
 const deployment = useDeploymentCapabilitiesStore()
 const canNavigateOcto = computed(() => canOpenOctoGroups(router, authStore, deployment))

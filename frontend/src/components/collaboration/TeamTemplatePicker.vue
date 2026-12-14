@@ -28,11 +28,22 @@
       <template v-if="!item || (item.owned && !item.bound)">
         <t-input v-model="name" :aria-label="t('agentTeam.templateName')" :placeholder="t('agentTeam.templateName')" :maxlength="60" />
         <div v-if="lead && online" class="row">
-          <t-checkbox v-if="canShare" v-model="shared" :disabled="loading">{{ tr('share') }}</t-checkbox>
+          <t-checkbox v-if="canShare" v-model="shared" :disabled="loading" @change="onShareChange">{{ tr('share') }}</t-checkbox>
           <t-popconfirm :content="shared ? tr('shareNotice') : tr('privateNotice')" @confirm="save">
             <t-button class="save" :disabled="!canSave">{{ tr(localItem ? 'import' : item ? 'update' : 'cloud') }}</t-button>
           </t-popconfirm>
         </div>
+        <details v-if="lead && online && canBindIM" class="im-grants">
+          <summary>{{ tr('imBinding') }}</summary>
+          <p>{{ tr('imBindingHint') }}</p>
+          <div v-for="(grant, index) in imGrants" :key="'im' + index" class="row im-row">
+            <t-input v-model="grant.account_id" placeholder="Octo account_id" />
+            <t-input v-model="grant.user_id" placeholder="Octo UID" />
+            <t-input v-model="grant.scope_id" :placeholder="tr('imScope')" />
+            <t-button size="small" variant="text" @click="imGrants.splice(index, 1)">{{ t('common.delete') }}</t-button>
+          </div>
+          <t-button variant="text" size="small" :disabled="imGrants.length >= 100" @click="addIMGrant">+ {{ tr('addIMBinding') }}</t-button>
+        </details>
         <p v-if="lead">{{ tr('permissions') }}</p>
       </template>
       <div v-if="!item">
@@ -75,7 +86,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
-import { listTeamTemplates, readTeamTemplate, restoreTeamTemplate, saveTeamTemplate, unshareTeamTemplate, type TeamHeader } from '@/api/teamTemplates'
+import {
+  listTeamTemplates, readTeamTemplate, restoreTeamTemplate, saveTeamTemplate, unshareTeamTemplate,
+  type TeamHeader, type TeamIMGrant,
+} from '@/api/teamTemplates'
 import { copyTeam, teamDraft, teamError, teamLimits, type TeamResources } from '@/utils/agentTeam'
 import type { TeamTemplate } from '@/utils/teamTemplates'
 
@@ -92,6 +106,7 @@ const choice = ref(''), name = ref(''), version = ref(1)
 const manage = ref(false), loading = ref(false), online = ref(false), canShare = ref(false), shared = ref(false)
 const rows = ref<TeamHeader[]>([]), error = ref('')
 const preview = ref<CollaborationConfig>()
+const imGrants = ref<TeamIMGrant[]>([])
 const localItem = computed(() => props.local.find(x => choice.value === 'local:' + x.name))
 const item = computed(() => rows.value.find(x => choice.value === 'team:' + x.id))
 const exists = computed(() => props.local.some(x => x.name === name.value.trim()))
@@ -109,8 +124,15 @@ const invalid = computed(() => {
   const problem = preview.value && teamError(preview.value, props.resources, props.policy)
   return problem ? t('agentTeam.' + problem, teamLimits(props.policy)) : ''
 })
+const saveConfig = computed(() => localItem.value?.config ?? props.draft)
+const canBindIM = computed(() => canShare.value && shared.value && saveConfig.value.mode !== 'off' && (saveConfig.value.members?.length ?? 0) > 0)
+const imGrantsValid = computed(() => imGrants.value.length <= 100 && imGrants.value.every(g => {
+  const userId = g.user_id.trim()
+  return !!g.account_id.trim() && !!userId && !userId.endsWith('_bot')
+}))
 const canSave = computed(() => !props.busy && !loading.value && !!name.value.trim() && !!props.lead && online.value &&
-  (!choice.value || (!!preview.value && !invalid.value)) && (!item.value || (item.value.owned && !item.value.bound)))
+  (!choice.value || (!!preview.value && !invalid.value)) && (!item.value || (item.value.owned && !item.value.bound)) &&
+  (!imGrants.value.length || (canBindIM.value && imGrantsValid.value)))
 
 let active = true
 onBeforeUnmount(() => { active = false })
@@ -119,10 +141,20 @@ watch(choice, () => { if (!loading.value) void inspect() })
 async function read(row: TeamHeader) {
   const { data } = await readTeamTemplate(row)
   if (data.id !== row.id || data.revision !== row.revision || data.lead_agent_id !== props.lead) throw new Error()
-  return copyTeam(data.config)
+  return {
+    config: copyTeam(data.config),
+    imGrants: JSON.parse(JSON.stringify(data.im_grants || [])) as TeamIMGrant[],
+  }
+}
+function onShareChange(checked: boolean) {
+  if (!checked) imGrants.value = []
+}
+function addIMGrant() {
+  imGrants.value.push({ account_id: '', scope_id: '', user_id: '' })
 }
 async function inspect() {
   preview.value = undefined
+  imGrants.value = []
   error.value = ''
   const row = item.value
   name.value = row?.name ?? localItem.value?.name ?? ''
@@ -135,8 +167,11 @@ async function inspect() {
   if (!row.available) { error.value = t('agentTeam.unavailable'); return }
   loading.value = true
   try {
-    const config = await read(row)
-    if (active && item.value === row) preview.value = config
+    const detail = await read(row)
+    if (active && item.value === row) {
+      preview.value = detail.config
+      imGrants.value = row.owned ? detail.imGrants : []
+    }
   } catch { error.value = tr('failed') }
   finally { loading.value = false }
 }
@@ -164,8 +199,8 @@ async function apply() {
   if (!row) return
   loading.value = true
   try {
-    const config = await read(row)
-    if (active && item.value === row && !props.busy && !teamError(config, props.resources, props.policy)) emit('apply', config)
+    const detail = await read(row)
+    if (active && item.value === row && !props.busy && !teamError(detail.config, props.resources, props.policy)) emit('apply', detail.config)
   } catch { preview.value = undefined; error.value = tr('failed') }
   finally { loading.value = false }
 }
@@ -182,8 +217,11 @@ async function write(job: () => ReturnType<typeof saveTeamTemplate>) {
 function save() {
   if (!canSave.value || !props.lead) return
   const row = item.value
+  const normalizedGrants = canBindIM.value && imGrants.value.length
+    ? imGrants.value.map(g => ({ account_id: g.account_id.trim(), scope_id: g.scope_id.trim(), user_id: g.user_id.trim() }))
+    : undefined
   const body = { id: row?.id ?? '', revision: row?.revision ?? 0, name: name.value.trim(),
-    lead_agent_id: props.lead, shared: shared.value, config: copyTeam(localItem.value?.config ?? props.draft) }
+    lead_agent_id: props.lead, shared: shared.value, config: copyTeam(saveConfig.value), im_grants: normalizedGrants }
   void write(() => saveTeamTemplate(body))
 }
 function unshare() {
@@ -210,4 +248,7 @@ function removeLocal() {
 p { margin: 4px 0 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); overflow-wrap: anywhere; }
 p[role=alert] { color: var(--td-error-color); }
 .save { margin-left: auto; }
+.im-grants summary { cursor: pointer; font-size: var(--app-text-sm); }
+.im-row { padding: 6px 0; }
+.im-row > :deep(.t-input__wrap) { flex: 1 1 130px; min-width: 0; }
 </style>
