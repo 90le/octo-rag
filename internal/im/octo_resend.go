@@ -137,6 +137,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			return err
 		}
 		list := []outputPointer{record}
+		origin, editing := ctx.Value(outputEditOriginKey{}).(outputPointer)
 		matched := false
 		for _, o := range old {
 			if o.Input == record.Input {
@@ -167,8 +168,22 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				list[0].Expires = o.Expires
 				continue
 			}
-			if o.Expires > now.Unix() && len(list) < 12 {
-				list = append(list, o)
+			if o.Expires > now.Unix() {
+				if len(list) < 12 {
+					list = append(list, o)
+				} else if editing && o.Input == origin.Input {
+					list[len(list)-1] = o
+				}
+			}
+		}
+		if editing {
+			// Do not evict the source of this revision from a full pointer list.
+			// An old version must remain accessible for its remaining lifetime.
+			if !slices.ContainsFunc(list[1:], func(o outputPointer) bool {
+				return o.Input == origin.Input && o.Owner == origin.Owner && o.Message == origin.Message &&
+					o.Version == origin.Version && o.Expires == origin.Expires && !o.Staged
+			}) {
+				return ErrScopeDenied
 			}
 		}
 		if stage {
@@ -232,7 +247,11 @@ func resendCommand(msg *IncomingMessage) string {
 	if msg == nil || msg.Platform != platformOcto || msg.FileKey != "" || msg.MessageType != MessageTypeText {
 		return ""
 	}
-	text := strings.Trim(strings.TrimSpace(imQuestionText(msg)), "。！!?？")
+	text := strings.TrimSpace(imQuestionText(msg))
+	if isOutputEdit(text) {
+		return text // punctuation can be part of the requested text
+	}
+	text = strings.Trim(text, "。！!?？")
 	if selection, selected := parseOutputSelection(text); selected &&
 		(selection.number >= 0 || msg.Quote != nil || strings.ContainsAny(text, "0123456789+- \t")) {
 		return text
@@ -277,6 +296,10 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	}
 	selection, selected := parseOutputSelection(text)
 	if selected && (req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
+		if isOutputEdit(text) {
+			reply(outputEditHelp)
+			return true
+		}
 		reply("请引用自己的原提问，回复「查看文件」或「重发文件 2」。每次只能选择一个序号。")
 		return true
 	}
