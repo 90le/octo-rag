@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 UPSTREAM = "Tencent/WeKnora"
 GUARD = f"github.repository == '{UPSTREAM}'"
-TITLE = "业问 Octo · 秒针"
+TITLE = "业问 · Octo RAG · 秒针"
 LOCAL_NAMES = {"zh-CN": "业问", "zh-TW": "業問"}
 
 # Preserve both previous floors for translated copy. Japanese and Korean
