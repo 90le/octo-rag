@@ -79,7 +79,7 @@ test('refreshes Wiki pages, selected content and statistics for its own KB only'
   const page = { id: 'page', slug: 'page', title: 'Updated title', content: '', version: 2 }
   const getWikiPage = t.mock.fn(async (_id: string, _slug: string) => ({ data: page }))
   const getWikiIndex = t.mock.fn(async () => ({ groups: [] }))
-  const getWikiStats = t.mock.fn(async () => ({}))
+  const requestStats = t.mock.fn()
   const { vm } = f.component(new URL('./wiki/WikiBrowser.vue', import.meta.url), {
     marked,
     './entityGraphSource': {},
@@ -90,17 +90,17 @@ test('refreshes Wiki pages, selected content and statistics for its own KB only'
     '@/composables/useAssistantPageContext': { useAssistantPageContext() {} },
     '@/stores/settings': { useSettingsStore: () => ({}) },
     '@/api/wiki': {
-      getWikiPage, getWikiIndex, getWikiStats,
+      getWikiPage, getWikiIndex,
       listWikiIssues: async () => [], listWikiPages: async () => ({ pages: [], total: 0 }),
       listWikiFolders: async () => ({ folders: [] }),
     },
     '@/utils/security': { sanitizeMarkdownHTML: (html: string) => html, hydrateProtectedFileImages: async () => {} },
     '@/utils/markedLiteralTilde': literalTilde,
     'vue-virtual-scroller': {}, '@/api/knowledge-base': {}, '@/api/chat': {},
-  }, { knowledgeBaseId: 'kb' })
+  }, { knowledgeBaseId: 'kb', onRefreshStats: requestStats })
   await flush()
   vm.selectedPage = { ...page, title: 'Old title' }
-  const reloads = [getWikiPage, getWikiIndex, getWikiStats]
+  const reloads = [getWikiPage, getWikiIndex, requestStats]
   reloads.forEach(reload => reload.mock.resetCalls())
   f.emit(change('wiki.revert', { knowledge_base_id: ['other'] }))
   f.emit(change('agent.create', { knowledge_base_id: ['kb'] }))
