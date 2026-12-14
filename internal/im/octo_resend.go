@@ -275,9 +275,10 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	confirmedCheckpoint := item.Staged && item.Uncertain && confirm && source != "" && item.Version != ""
 	msg, err := s.messageService.GetMessage(callCtx, b.sessionID, item.Message)
 	if err != nil || msg == nil || msg.ID != item.Message || msg.SessionID != b.sessionID || msg.Role != "assistant" ||
-		msg.DeletedAt.Valid || (!msg.IsCompleted && !(item.Staged && item.Uncertain && confirm && source != "" && item.Version != "")) || msg.IsFallback || len(msg.Artifacts) != 1 ||
+		msg.DeletedAt.Valid || (!msg.IsCompleted && !confirmedCheckpoint) || msg.IsFallback || len(msg.Artifacts) != 1 ||
 		(item.Version != "" && item.Version != outputVersion(msg.Artifacts)) ||
 		msg.Artifacts[0].Deleted() || msg.Artifacts[0].ContentHash != item.Hashes[0] {
 		reply(unavailable)
