@@ -37,6 +37,8 @@ type relayFlow struct {
 	creates, asks, replies atomic.Int32
 	changed                atomic.Bool
 	loseReceipt            atomic.Bool
+	plainReplies           atomic.Bool
+	plainReads             atomic.Int32
 	recipients             sync.Map
 }
 
@@ -206,6 +208,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
 			case testRelayChannel, testRelayGroup + "____" + alternate:
 				f.asks.Add(1)
+				if strings.Contains(p.Content, relayDone) {
+					t.Error("outbound question requires a protocol marker")
+				}
 				if len(p.Mention.UIDs) != 1 || !strings.HasPrefix(p.Content, "@"+p.Mention.UIDs[0]+" ") || !strings.HasSuffix(p.Content, relayInstruction) {
 					t.Error("missing directed native mention or protocol")
 					w.WriteHeader(400)
@@ -213,6 +218,14 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				}
 				recipient := p.Mention.UIDs[0]
 				if p.Content == "@expert_bot 还有哪些选项"+relayInstruction {
+					if f.plainReplies.Load() {
+						if request.Channel == testRelayChannel {
+							t.Error("unquoted followup reused the prior child")
+						}
+						f.recipients.Store(request.Channel, recipient)
+						writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":1}`)
+						return
+					}
 					if request.Channel != testRelayChannel {
 						t.Error("followup escaped its original thread")
 					}
@@ -235,6 +248,20 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(400)
 			}
 		case "/v1/bot/messages/sync":
+			if f.plainReplies.Load() {
+				if request.Channel != testRelayChannel {
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":2,"from_uid":"expert_bot","payload":{"type":1,"content":"补充说明"}}]}`, request.Channel)
+					return
+				}
+				extra := ""
+				if f.plainReads.Add(1) > 1 {
+					extra = `,{"channel_id":"` + request.Channel + `","channel_type":5,"message_id":503,"message_seq":4,"from_uid":"expert_bot","payload":{"type":1,"content":"第二段"}}`
+				}
+				writeRelayFixture(t, w, `{"messages":[
+				{"channel_id":"%[1]s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"expert_bot","payload":{"type":1,"content":"正在查询，请稍候。"}},
+				{"channel_id":"%[1]s","channel_type":5,"message_id":502,"message_seq":3,"from_uid":"expert_bot","payload":{"type":1,"content":"参考设置说明"}}%[2]s]}`, request.Channel, extra)
+				return
+			}
 			recipient, ok := f.recipients.Load(request.Channel)
 			if !ok {
 				t.Error("poll before question")
@@ -382,6 +409,28 @@ func TestRelayChannelQuotedFollowup(t *testing.T) {
 	require.True(t, handled)
 	require.Contains(t, inboxRow(t, f.a, in.Message.MessageID).Reply, "补充说明")
 	require.EqualValues(t, 1, f.creates.Load())
+	require.EqualValues(t, 2, f.asks.Load())
+	require.EqualValues(t, 2, f.replies.Load())
+}
+
+func TestRelayChannelPlainAnswerAndFollowup(t *testing.T) {
+	f := newRelayFlow(t)
+	f.plainReplies.Store(true)
+	f.activate(t, "Example", "expert_bot")
+	first := f.question(t, "42", "alice", "Example 如何配置")
+	handled, err := f.run(t, first)
+	require.NoError(t, err)
+	require.True(t, handled)
+	reply := inboxRow(t, f.a, first.Message.MessageID).Reply
+	require.Contains(t, reply, "参考设置说明")
+	require.Contains(t, reply, "第二段")
+	require.NotContains(t, reply, "请稍候")
+	next := f.question(t, "44", "alice", "还有哪些选项", "900")
+	handled, err = f.run(t, next)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Contains(t, inboxRow(t, f.a, next.Message.MessageID).Reply, "补充说明")
+	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 2, f.replies.Load())
 }

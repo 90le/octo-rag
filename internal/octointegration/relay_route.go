@@ -25,13 +25,15 @@ type RelayRouteAuthority interface {
 // an explicit user choice by name, FollowupTurnID a trusted, unexpired reply
 // reference. LocalInsufficient requires a verified local miss, not a failure.
 type RelayRouteInput struct {
-	Origin            RelayOrigin
-	AgentID           string
-	Question          string
-	Product           string
-	FollowupTurnID    string
-	LocalOnly         bool
-	LocalInsufficient bool
+	Origin         RelayOrigin
+	AgentID        string
+	Question       string
+	Product        string
+	FollowupTurnID string
+	// Only a trusted receipt may carry context across dedicated generations.
+	FollowupGeneration int64
+	LocalOnly          bool
+	LocalInsufficient  bool
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)
@@ -184,7 +186,14 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	case len(matches) > 0 && in.FollowupTurnID == "":
 		reason = "mention"
 	case in.FollowupTurnID != "":
-		row, thread, lookupErr := s.lookup(ctx, tenant, o, in.FollowupTurnID)
+		prior := o
+		if in.FollowupGeneration > 0 {
+			if in.FollowupGeneration >= o.Generation {
+				return localRelay("unavailable"), nil
+			}
+			prior.Generation = in.FollowupGeneration
+		}
+		row, thread, lookupErr := s.lookup(ctx, tenant, prior, in.FollowupTurnID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, ErrRelayDenied) || errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 				return localRelay("unavailable"), nil

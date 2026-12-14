@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +14,7 @@ import (
 // RelayReply is a normalized, authenticated platform event. VerifiedQuestionID
 // is an out-of-band correlation from the transport, never inferred from text,
 // proximity, a quiet period, or a client-supplied ID. An explicit quote wins.
-// Only a verified final response or completion signal can set Final or "end".
+// A reader can also finalize a stable body after checking its association.
 type RelayReply struct {
 	Seq                              uint32
 	ID, GroupID, SubareaID, SenderID string
@@ -217,7 +218,7 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 		case "progress":
 			continue
 		case "text", "card", "clarification":
-			if (m.Kind == "card" && !m.Final) || m.Text == "" || isRelayWait(m.Text) {
+			if (m.Kind == "card" && !m.Final) || m.Text == "" || RelayWaitingText(m.Text) {
 				continue
 			}
 		case "file", "end":
@@ -237,12 +238,12 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 	return span, nil
 }
 
-func isRelayWait(s string) bool {
-	switch strings.TrimRight(s, "。！.!… ") {
-	case "请稍候", "请稍等", "正在查询", "正在查询，请稍候", "正在查询，请稍等", "正在处理", "正在处理，请稍候":
-		return true
-	}
-	return false
+var relayWaiting = regexp.MustCompile(`^(?:(?:收到|好的|我来查一下|正在(?:查询|检索|搜索|处理|分析|生成|思考|整理)(?:中|资料)?|(?:查询|检索|搜索|处理|分析|生成|思考|整理)中|请稍(?:候|后|等)(?:一下)?|稍等(?:一下)?|please wait|searching|processing|thinking)[\s，,。！.!…~～：:]*)+$`)
+
+// RelayWaitingText excludes standalone acknowledgements, never a substantive
+// answer that merely starts with a progress phrase.
+func RelayWaitingText(s string) bool {
+	return relayWaiting.MatchString(strings.ToLower(strings.TrimSpace(s)))
 }
 
 func (span replySpan) result() RelayReplyResult {
