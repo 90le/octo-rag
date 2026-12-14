@@ -41,6 +41,9 @@ jobs:
       - run: python3 scripts/test_octo_port.py
       - run: python3 scripts/test_octo_replay.py
       - run: python3 scripts/test_check_docs.py
+      - name: Verify Git hook test coverage
+        run: bash ./scripts/test-git-hooks.sh
+      - run: python3 scripts/test_ci_layers.py
       - run: python3 scripts/test_ai_tools.py
       - run: python3 scripts/test_octo_finish.py
       - run: python3 scripts/check_docs.py
