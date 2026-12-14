@@ -224,7 +224,6 @@ func TestInternalExpertCreatorCannotSelfPublishOrGrant(t *testing.T) {
 func TestInternalExpertDynamicDepartmentShareAndRealHTTPFlow(t *testing.T) {
 	s, _, d := newInternalExpertFixture(t)
 	ctx := t.Context()
-	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id) VALUES ('kb-a',1)").Error)
 	h := NewHandler(s.db)
 	actor := "admin"
 	r := gin.New()
@@ -267,7 +266,7 @@ func TestInternalExpertDynamicDepartmentShareAndRealHTTPFlow(t *testing.T) {
 		req.Header.Set("X-Test-User", user)
 		resp, err := srv.Client().Do(req)
 		require.NoError(t, err)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var env struct {
 			Data json.RawMessage `json:"data"`
 		}

@@ -383,7 +383,7 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := srv.Client().Do(req)
 		require.NoError(t, err)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var env struct {
 			Data json.RawMessage `json:"data"`
 		}

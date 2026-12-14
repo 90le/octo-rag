@@ -130,7 +130,7 @@ func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	s, r, expert, d := teamTemplateFixture(t)
 	ctx := t.Context()
 	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}))
-	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id) VALUES ('kb-a',1)").Error)
+	require.NoError(t, s.db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS active_parent ON agent_collaborations(tenant_id,user_id,session_id) WHERE status IN ('active','cancelling')").Error)
 	v := publishInternalExpertFixture(t, r, expert)
 	d.Shared = true
 	d.Config.Members[0].AgentID = expert.AgentID
