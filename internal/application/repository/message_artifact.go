@@ -309,6 +309,12 @@ func (r *messageRepository) GetChannelArtifactMessage(
 func (r *messageRepository) ListArtifactLibrary(
 	ctx context.Context, q *types.ArtifactLibraryQuery,
 ) ([]*types.ArtifactLibraryItem, int64, error) {
+	return r.listArtifacts(ctx, q, nil)
+}
+
+func (r *messageRepository) listArtifacts(
+	ctx context.Context, q *types.ArtifactLibraryQuery, exact *types.ArtifactCoordinate,
+) ([]*types.ArtifactLibraryItem, int64, error) {
 	var (
 		where []string
 		args  []any
@@ -375,6 +381,9 @@ func (r *messageRepository) ListArtifactLibrary(
 	if len(q.FileTypes) > 0 {
 		where = append(where, "LOWER(ma.file_type) IN ?")
 		args = append(args, q.FileTypes)
+	}
+	if q.Center != nil {
+		return r.listArtifactCenter(ctx, q, exact, where, args)
 	}
 
 	grouped := `SELECT ma.session_id, ma.message_id, ma.position, ma.url, ma.file_name,

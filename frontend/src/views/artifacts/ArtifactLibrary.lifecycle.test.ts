@@ -31,10 +31,13 @@ function fixture() {
   const deletions: Array<ReturnType<typeof deferred<{ success: boolean }>>> = []
   const channelDeletions: typeof deletions = []
   const exports: any = {}
+  const auth = ref({ effectiveTenantId: 1, user: { id: 'a' } })
+  let favorites = 0
   runInNewContext(compiled, {
     exports,
     require(name: string) {
       if (name === 'vue') return require(name)
+      if (name === '@/stores/auth') return { useAuthStore: () => auth.value }
       if (name === 'vue-router') return { useRoute: () => ({ query: {} }), useRouter: () => ({ replace() {} }) }
       if (name === 'vue-i18n') return { useI18n: () => ({ t: (key: string) => key }) }
       if (name === 'tdesign-vue-next') return { MessagePlugin: { error() {}, success() {} } }
@@ -43,6 +46,10 @@ function fixture() {
       if (name === '@/components/settings/useConfirmDelete') return { useConfirmDelete: () => () => {} }
       if (name === '@/api/artifacts') return {
         listArtifactLibrary(options: { page: number }) { const result = deferred<any>(); requests.push({ page: options.page, result }); return result.promise },
+        async favoriteArtifact(_item: unknown, favorite: boolean) {
+          favorites++
+          return { success: true, data: { favorite } }
+        },
         async getArtifactUsage() { return { success: true, data: { logical_bytes: 0, file_count: 0 } } },
         deleteChannelArtifact() { const result = deferred<{ success: boolean }>(); channelDeletions.push(result); return result.promise },
         deleteArtifactLibraryItem() { const result = deferred<{ success: boolean }>(); deletions.push(result); return result.promise },
@@ -61,7 +68,7 @@ function fixture() {
   const instance = ref<any>()
   const app = renderer.createApp({ render: () => h(component, { ref: instance }) })
   app.mount({})
-  return { vm: instance.value, requests, deletions, channelDeletions, close: () => app.unmount() }
+  return { vm: instance.value, auth, favoriteCalls: () => favorites, requests, deletions, channelDeletions, close: () => app.unmount() }
 }
 
 test('successful deletion cannot be resurrected by a pending first-page response', async () => {
@@ -208,5 +215,41 @@ test('channel deletion invalidates only confirmed snapshots and keeps the corres
     assert.equal(f.vm.items[0].im_channel_artifact, undefined)
     f.requests[3]!.result.resolve({ success: true, data: [row(0)], total: 1 }); await settle()
     assert.equal(f.vm.loading, false)
+  } finally { f.close() }
+})
+
+test('version preview rejects another session and discards a stale result after a tenant switch', async () => {
+  const f = fixture()
+  try {
+    const file = { ...row(0), version_count: 2, session_id: 's', favorite: false }
+    f.requests[0]!.result.resolve({ success: true, data: [file], total: 1 }); await settle()
+    f.vm.openPreview(file)
+    f.requests[1]!.result.resolve({ success: true, data: [{ ...file, session_id: 'other' }], total: 1 }); await settle()
+    assert.equal(f.vm.historyError, true)
+    f.vm.openPreview(file)
+    f.auth.value.effectiveTenantId = 2
+    f.requests[2]!.result.resolve({ success: true, data: [file], total: 1 }); await settle()
+    assert.equal(f.vm.versions.length, 0)
+    assert.equal(f.vm.previewItem, null)
+    assert.equal(f.vm.items.length, 0)
+  } finally { f.close() }
+})
+
+test('favorite is version-specific and duplicate clicks submit only one update', async () => {
+  const f = fixture()
+  try {
+    const file = { ...row(0), version_count: 2, session_id: 's', favorite: false }
+    const old = { ...file, message_id: 'older' }
+    f.requests[0]!.result.resolve({ success: true, data: [file], total: 1 }); await settle()
+    f.vm.openPreview(file)
+    f.requests[1]!.result.resolve({ success: true, data: [file, old], total: 2 }); await settle()
+    f.vm.chooseVersion(f.vm.itemKey(old))
+    await Promise.all([f.vm.toggleFavorite(old), f.vm.toggleFavorite(old)])
+    assert.equal(f.favoriteCalls(), 1)
+    assert.equal(f.vm.previewItem.favorite, true)
+    assert.equal(f.vm.items[0].favorite, false)
+    f.vm.filters.favorite = true
+    await settle()
+    assert.equal(f.vm.restrictDelete, true)
   } finally { f.close() }
 })

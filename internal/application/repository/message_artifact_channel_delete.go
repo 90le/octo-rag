@@ -111,6 +111,10 @@ func (r *messageRepository) DeleteChannelArtifact(
 				return err
 			}
 		}
+		// The mapping was locked above, serializing this check with IM staging.
+		if err := protectStagedArtifacts(tx, mappings[0].ID, rows); err != nil {
+			return err
+		}
 		// Recheck wall-clock expiry immediately before claiming any rows.
 		if !expiry.After(time.Now()) || !token.ExpiresAt.After(time.Now()) {
 			return gorm.ErrRecordNotFound

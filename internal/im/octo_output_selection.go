@@ -65,7 +65,8 @@ func (s *Service) handleOutputSelection(
 		live, err := b.findOutput(checkCtx, item.Input)
 		if err != nil || live.Message != item.Message || live.Version != item.Version ||
 			live.Expires != item.Expires || live.Uncertain != item.Uncertain || live.Staged != item.Staged ||
-			!slices.Equal(live.Hashes, item.Hashes) {
+			!slices.Equal(live.Hashes, item.Hashes) || !slices.Equal(live.States, item.States) ||
+			!slices.Equal(live.Origins, item.Origins) {
 			return ErrScopeDenied
 		}
 		msg, err := s.messageService.GetMessage(checkCtx, b.sessionID, item.Message)
@@ -93,7 +94,7 @@ func (s *Service) handleOutputSelection(
 		return
 	}
 	if n == 0 {
-		reply(originalArtifactList(files, item.Expires, item.Uncertain || item.Staged))
+		reply(originalArtifactList(files, item.Expires, item.Uncertain || item.Staged, item.States...))
 		return
 	}
 	if selection.edit != nil {
@@ -104,7 +105,11 @@ func (s *Service) handleOutputSelection(
 		s.editSelectedOutput(callCtx, req, sender, item, selection, files[n-1], reply)
 		return
 	}
-	if (item.Uncertain || item.Staged) && !selection.confirm {
+	uncertain := item.Uncertain
+	if len(item.States) == len(files) {
+		uncertain = item.States[n-1] != "sent" && item.States[n-1] != "failed"
+	}
+	if (uncertain || item.Staged) && !selection.confirm {
 		reply(fmt.Sprintf("发送结果待核实，重复发送可能产生多份附件。请先检查会话，仍需原件时引用原提问回复「确认重发文件 %d」。", n))
 		return
 	}
@@ -113,7 +118,7 @@ func (s *Service) handleOutputSelection(
 
 // Keep original numbering across deletions, never expose a storage path or
 // turn untrusted generated names into links, mentions or extra entries.
-func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain bool) string {
+func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain bool, states ...string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "原任务文件（有效期至 %s UTC）", time.Unix(expires, 0).UTC().Format("2006-01-02 15:04"))
 	for i, file := range files {
@@ -131,6 +136,9 @@ func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain
 			}, file.FileName)
 		}
 		fmt.Fprintf(&out, "\n%d. %.48s（%d 字节）", i+1, name, file.FileSize)
+		if len(states) == len(files) {
+			out.WriteString(" · 首次投递" + teamReceiptLabel(states[i]))
+		}
 	}
 	if uncertain {
 		out.WriteString("\n上次发送结果待核实，请先检查会话。")

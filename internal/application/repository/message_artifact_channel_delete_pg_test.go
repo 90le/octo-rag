@@ -100,6 +100,7 @@ func TestPostgresDeleteChannelArtifact(t *testing.T) {
 	require.NoError(t, tx.Exec(string(migration)).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO im_channel_web_owners(id,tenant_id,im_channel_id,web_`+
 		`user_id) VALUES ('owner',7,'channel','alice')`).Error)
+	testPostgresArtifactCenter(t, tx)
 
 	repo := NewMessageRepository(tx)
 	deleter := repo.(interface {

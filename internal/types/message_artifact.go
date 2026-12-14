@@ -111,6 +111,7 @@ func (r MessageArtifactRecord) Artifact() MessageArtifact {
 // ArtifactLibraryQuery lists the artifacts across every session the caller can
 // see. TenantID and UserID are filled by the service from the request context.
 type ArtifactLibraryQuery struct {
+	Center     *ArtifactCenterFilter
 	TenantID   uint64
 	UserID     string
 	WebOwnerID string // authenticated Web principal eligible for channel grants
@@ -139,6 +140,15 @@ type ArtifactSourceOption struct {
 // Versions are the artifacts that share a session and sandbox source path:
 // regenerating report.pptx three times is one item with VersionCount 3.
 type ArtifactLibraryItem struct {
+	Favorite       *bool      `json:"favorite,omitempty" gorm:"column:favorite"`
+	AgentID        string     `json:"agent_id,omitempty" gorm:"column:agent_id"`
+	RequestID      string     `json:"request_id,omitempty" gorm:"column:request_id"`
+	DeliveryState  string     `json:"delivery_state,omitempty" gorm:"column:delivery_state"`
+	RetainUntil    *time.Time `json:"retain_until,omitempty" gorm:"-"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty" gorm:"-"`
+	ResendDeadline int64      `json:"-" gorm:"column:resend_deadline"`
+	VersionHash    string     `json:"-" gorm:"column:version_hash"`
+
 	Source            string    `json:"source" gorm:"column:source"`
 	ChannelID         string    `json:"channel_id,omitempty" gorm:"column:channel_id"`
 	ChannelPlatform   string    `json:"channel_platform,omitempty" gorm:"column:channel_platform"`

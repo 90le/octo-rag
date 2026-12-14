@@ -68,6 +68,10 @@ func (h *Handler) ListArtifactLibrary(c *gin.Context) {
 		PageSize:  pagination.PageSize,
 		Source:    source, ChannelID: channelID, IncludeSourceOptions: true,
 	}
+	if err := parseArtifactCenter(c, query); err != nil {
+		_ = c.Error(errors.NewBadRequestError("invalid artifact filters"))
+		return
+	}
 	result, err := h.messageService.ListArtifactLibrary(ctx, query)
 	if err != nil {
 		logger.Errorf(ctx, "list artifact library failed: %v", err)

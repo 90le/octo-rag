@@ -134,6 +134,7 @@ func (s *AgentCollaboration) executeChannelWorker(
 	s.trackProgress(b, bus)
 	var mu sync.Mutex
 	var completed, failed bool
+	var references types.MessageArtifacts
 	result := collaboration.Result{ModelID: saved.modelID()}
 	bus.On(event.EventError, func(context.Context, event.Event) error {
 		mu.Lock()
@@ -152,6 +153,13 @@ func (s *AgentCollaboration) executeChannelWorker(
 			return nil
 		}
 		completed = true
+		if files, ok := data.Artifacts.(types.MessageArtifacts); ok && len(files) > 0 {
+			if data.SessionID != session.ID || len(files) > 5 {
+				failed = true
+			} else {
+				references = append(types.MessageArtifacts(nil), files...)
+			}
+		}
 		if suspension, ok := data.Suspended.(*types.PromptSuspension); ok && suspension != nil {
 			failed = true
 		}
@@ -180,6 +188,14 @@ func (s *AgentCollaboration) executeChannelWorker(
 		return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, errChannelWorker
 	}
 	result.ConsumedSequence = b.Seen
+	if len(references) != 0 {
+		files, err := verifiedChannelFiles(ctx, s.db, w.Scope, session.ID, w.Run.ID, references)
+		if err != nil {
+			return collaboration.Result{}, err
+		}
+		result.Artifacts = files
+		result.MessageID = w.Run.ID
+	}
 	return result, nil
 }
 

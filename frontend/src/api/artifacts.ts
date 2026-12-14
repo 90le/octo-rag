@@ -1,4 +1,12 @@
-import { del, get, getDown } from '@/utils/request'
+import { del, get, getDown, put } from '@/utils/request'
+
+export type DeliveryState = 'saved' | 'sent' | 'staged' | 'failed' | 'unknown'
+type Coordinate = Pick<ArtifactLibraryItem, 'session_id' | 'message_id' | 'index'>
+
+export function favoriteArtifact({ session_id, message_id, index }: Coordinate, favorite: boolean) {
+  return put<{ success: boolean; data: { favorite: boolean } }>('/api/v1/artifacts/favorite',
+    { session_id, message_id, index, favorite })
+}
 
 /**
  * One file in the artifact library: the latest version of a file a skill
@@ -7,6 +15,12 @@ import { del, get, getDown } from '@/utils/request'
  * re-checks session ownership server side.
  */
 export interface ArtifactLibraryItem {
+  favorite?: boolean
+  agent_id?: string
+  request_id?: string
+  delivery_state?: DeliveryState
+  retain_until?: string
+  expires_at?: string
   source?: 'web' | 'channel'
   channel_id?: string
   channel_platform?: string
@@ -27,6 +41,14 @@ export interface ArtifactLibraryItem {
 }
 
 export interface ArtifactLibraryParams {
+  center?: boolean
+  favorite?: boolean
+  task?: string
+  agentId?: string
+  from?: string
+  to?: string
+  deliveryState?: DeliveryState | ''
+  anchor?: Coordinate
   keyword?: string
   source?: 'web' | 'channel'
   channelId?: string
@@ -49,6 +71,17 @@ export interface ArtifactLibraryPage {
 
 export function listArtifactLibrary(params: ArtifactLibraryParams = {}) {
   const query: Record<string, string | number> = {}
+  if (params.center) query.center = 'true'
+  if (params.favorite) query.favorite = 'true'
+  if (params.agentId?.trim()) query.agent_id = params.agentId.trim()
+  if (params.task?.trim()) query.task = params.task.trim()
+  if (params.from) query.from = params.from
+  if (params.to) query.to = params.to
+  if (params.deliveryState) query.delivery_state = params.deliveryState
+  if (params.anchor) {
+    const { session_id, message_id, index } = params.anchor
+    Object.assign(query, { session_id, message_id, index })
+  }
   const keyword = params.keyword?.trim()
   if (keyword) query.keyword = keyword
   if (params.source) query.source = params.source
