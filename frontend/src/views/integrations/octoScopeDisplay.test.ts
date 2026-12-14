@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { OctoScope } from '@/api/octo'
-import { filterScopeKnowledgeRows, groupScopes, scopeKnowledgeRows } from './octoScopeDisplay'
+import { filterScopeKnowledgeRows, groupScopes, scopeKnowledgeRows, scopeQueryNote } from './octoScopeDisplay'
 
 const scope = (id:string, group_id:string, subarea_id='', account_id='bot', display_name=id):OctoScope => ({id,group_id,subarea_id,account_id,display_name,name_source:'octo',sync_status:'verified',sync_error:'',checked_at:null,verified_at:null,inherit_parent:false,allow_knowledge_creation:false,aggregate_child_issues:false,allow_public_web:false})
 
@@ -37,4 +37,11 @@ test('scope knowledge filtering searches names and IDs while keeping a stable na
   assert.deepEqual(sorted.map(row=>row.name),['产品丙','产品甲','产品乙'])
   assert.deepEqual(filterScopeKnowledgeRows(rows,'kb-z').map(row=>row.knowledgeBaseId),['kb-z'])
   assert.deepEqual(filterScopeKnowledgeRows(rows,'产品甲').map(row=>row.knowledgeBaseId),['kb-a'])
+})
+
+test('show a source breakdown only for mixed grants outside edit mode', () => {
+  assert.equal(scopeQueryNote(['a', 'a'], 3, false), '本区直接绑定 1 个知识库，另有 2 个来自主群。')
+  for (const [ids, total, editing] of [[[], 2, false], [['a'], 1, false], [['a'], 3, true]] as const) {
+    assert.equal(scopeQueryNote(ids, total, editing), '直接绑定优先显示。')
+  }
 })

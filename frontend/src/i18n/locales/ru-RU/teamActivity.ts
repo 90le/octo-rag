@@ -1,7 +1,7 @@
 export default {
   teamActivity: {
     title: 'Работа команды',
-    finished: 'Готово {finished}/{total}',
+    finished: 'Подзадач выполнено: {finished}/{total}',
     pending: 'Нужно проверить {count}',
     failed: 'Без результата {count}',
     parent: 'Ведущий агент',

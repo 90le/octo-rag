@@ -1,7 +1,7 @@
 export default {
   teamActivity: {
     title: '协作进度',
-    finished: '已完成 {finished}/{total}',
+    finished: '子任务已完成 {finished}/{total}',
     pending: '{count} 项待处理',
     failed: '{count} 项未成功',
     parent: '主智能体',

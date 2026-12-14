@@ -1,7 +1,7 @@
 export default {
   teamActivity: {
     title: 'チームの進捗',
-    finished: '{finished}/{total} 件完了',
+    finished: 'サブタスク {finished}/{total} 件完了',
     pending: '要対応 {count} 件',
     failed: '未成功 {count} 件',
     parent: '主担当エージェント',

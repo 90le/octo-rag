@@ -23,7 +23,7 @@
       <div v-if="shown && snapshot.scope.subarea_id" class="inherit-box">
         <label v-if="draft"><input v-model="draft.inherit_parent" type="checkbox" :disabled="busy"> 继承此 Bot 的主群查询</label>
         <strong v-else>{{ shown.inherit_parent ? '继承主群查询' : '子区独立配置' }}</strong>
-        <p>直接绑定优先显示。维护授权、公网搜索和其他区域开关不继承。</p>
+        <p>{{ scopeQueryNote(shown.query_ids, queryCount, !!draft) }}维护授权、公网搜索和其他区域开关不继承。</p>
       </div>
 
       <div class="section-heading">
@@ -102,6 +102,7 @@
 </template>
 
 <script setup lang="ts">
+import { scopeQueryNote } from './octoScopeDisplay'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listKnowledgeBases } from '@/api/knowledge-base'
