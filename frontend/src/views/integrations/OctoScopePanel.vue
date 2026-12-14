@@ -70,7 +70,10 @@
     <template v-else-if="screen === 'group' && activeGroup">
       <div class="heading">
         <div><h2>{{ activeGroup.display_name }}</h2><p>{{ activeGroup.group_id }} · 在同一区域对照不同 Bot 的配置</p></div>
-        <t-button @click="startAdd()">＋ 接入 Bot 或子区</t-button>
+        <div class="actions">
+          <t-button variant="outline" :disabled="loading || (attachedComparisonCount < 2 && activeGroup.subarea_count < 1)" @click="openBatch">批量配置</t-button>
+          <t-button @click="startAdd()">＋ 接入 Bot 或子区</t-button>
+        </div>
       </div>
       <div class="area-layout" :class="{ 'choose-area': choosingArea }">
         <aside class="area-tree" aria-label="群内区域">
@@ -124,6 +127,13 @@
 
     <OctoScopeCreateDialog v-model:visible="addOpen" :initial="addTarget" @saved="onAttached" />
     <OctoConnectionDialog v-model:visible="connectOpen" @saved="refresh" />
+    <OctoScopeBatchDialog
+      v-model:visible="batchOpen"
+      :scopes="batchScopes"
+      :kbs="batchKBs"
+      :source-scope-id="batchSourceScopeId"
+      @done="refresh"
+    />
   </section>
 </template>
 
@@ -132,11 +142,13 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import {
-  directoryAreas, directoryBots, directoryComparison, directoryGroups, readOctoConfiguration,
+  directoryAreas, directoryBots, directoryComparison, directoryGroups, listScopes, readOctoConfiguration,
   type OctoAreaEntry, type OctoBotEntry, type OctoComparison, type OctoGroupEntry, type OctoScope,
 } from '@/api/octo'
+import { listKnowledgeBases } from '@/api/knowledge-base'
 import OctoConnectionDialog from './OctoConnectionDialog.vue'
 import OctoScopeCreateDialog from './OctoScopeCreateDialog.vue'
+import OctoScopeBatchDialog from './OctoScopeBatchDialog.vue'
 import OctoScopeEditor from './OctoScopeEditor.vue'
 
 const props = defineProps<{ initialScopeId?: string; initialAccount?: string }>()
@@ -173,7 +185,11 @@ onBeforeRouteLeave(to => {
   return confirmLeave()
 })
 onBeforeRouteUpdate((to, from) => to.query.scope === from.query.scope && to.query.view === from.query.view || confirmLeave())
-const addOpen = ref(false), connectOpen = ref(false)
+const addOpen = ref(false), connectOpen = ref(false), batchOpen = ref(false)
+const batchScopes = ref<Array<{ id: string; label: string }>>([])
+const batchKBs = ref<Array<{ id: string; name: string }>>([])
+const batchSourceScopeId = ref('')
+const attachedComparisonCount = computed(() => comparison.value.filter(r => Boolean(r.scope)).length)
 const addTarget = ref<{ account_id?: string; group_id?: string; subarea_id?: string }>({})
 const showBots = computed(() => screen.value === 'directory' && mode.value === 'bot')
 const selectedArea = computed(() => areas.value.find(a => a.subarea_id === areaId.value) || (keptArea.value?.subarea_id === areaId.value ? keptArea.value : null))
@@ -225,6 +241,45 @@ function startAdd(account?: string) {
     subarea_id: screen.value === 'group' ? areaId.value : undefined,
   }
   addOpen.value = true
+}
+let batchLoadSeq = 0
+async function openBatch() {
+  if (!activeGroup.value) return
+  const groupId = activeGroup.value.group_id
+  const seq = ++batchLoadSeq
+  const attached = comparison.value.filter(r => Boolean(r.scope))
+  batchSourceScopeId.value = attached[0]?.scope?.id || ''
+  batchScopes.value = attached.map(r => ({
+    id: r.scope!.id,
+    label: (r.scope!.subarea_id ? '子区 · ' + r.scope!.display_name : '主群') + ' · ' + (r.bot.name || r.scope!.account_id),
+  }))
+  batchOpen.value = true
+  try {
+    const [kbsRes, firstScopes] = await Promise.all([listKnowledgeBases(), listScopes(0)])
+    if (seq !== batchLoadSeq) return
+    const currentTenant = tenantId.value
+    batchKBs.value = ((kbsRes.data || []) as Array<{ id: string; name: string; tenant_id?: string | number }>)
+      .filter(kb => String(kb.tenant_id ?? currentTenant) === currentTenant)
+      .map(kb => ({ id: kb.id, name: kb.name }))
+    const allScopes: OctoScope[] = [...(firstScopes.data || [])]
+    let nextOffset = firstScopes.data?.length || 0
+    while (firstScopes.data && firstScopes.data.length >= 100 && nextOffset < 1000 && seq === batchLoadSeq) {
+      const page = await listScopes(nextOffset)
+      if (!page.data?.length) break
+      allScopes.push(...page.data)
+      if (page.data.length < 100) break
+      nextOffset += page.data.length
+    }
+    const groupScopes = allScopes.filter(s => s.group_id === groupId)
+    if (groupScopes.length) {
+      batchScopes.value = groupScopes.map(s => ({
+        id: s.id,
+        label: (s.subarea_id ? '子区 · ' + s.display_name : '主群') + ' · ' + s.account_id,
+      }))
+    }
+  } catch {
+    // Keep comparison-derived scope targets if metadata lookup fails.
+  }
 }
 function onAttached(scope: OctoScope) {
   if (screen.value === 'directory') remember()
@@ -324,7 +379,7 @@ watch(() => props.initialScopeId, async (id) => {
     openScope(s, '')
   } catch { if (version === deepLinkRequest) error.value = '无法打开此区域，可能已移除或不在当前工作区。' }
 }, { immediate: true })
-onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; clearTimeout(searchTimer); clearTimeout(areaTimer) })
+onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; ++batchLoadSeq; clearTimeout(searchTimer); clearTimeout(areaTimer) })
 </script>
 
 <style scoped>

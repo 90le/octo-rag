@@ -1051,6 +1051,8 @@ async function load(preferredNextId = '') {
   }
 }
 
+let scanRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
 async function triggerScanNow() {
   if (runningNow.value) return
   runningNow.value = true
@@ -1062,7 +1064,8 @@ async function triggerScanNow() {
         ? `已启动 AI 立即扫描（含群与私聊${res.data.retried ? `，已重排 ${res.data.retried} 条失败样本` : ''}）`
         : '后台 AI 扫描正在运行中，请稍候刷新结果',
     )
-    setTimeout(() => void load(), 3000)
+    clearTimeout(scanRefreshTimer)
+    scanRefreshTimer = setTimeout(() => void load(), 3000)
   } catch {
     MessagePlugin.error('启动 AI 扫描失败，请检查复核模型设置')
   } finally {
@@ -1517,7 +1520,10 @@ onMounted(() => {
   if (route.query.triage === '1') void openAgentTriage()
   window.addEventListener('keydown', onKeydown)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  clearTimeout(scanRefreshTimer)
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <style scoped lang="less">

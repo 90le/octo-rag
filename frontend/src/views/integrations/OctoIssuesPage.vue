@@ -234,12 +234,15 @@ function reloadActiveView() {
 
 async function refreshCounts() {
   const version = generation
+  // Mounted OctoWorkbenchView already fetches workbenchSummary for 'overview'
+  // and keeps parent counts/coverage updated via @counts-updated / @coverage-updated.
+  const needSummary = activeView.value !== 'overview'
   const [wbRes, runsRes] = await Promise.allSettled([
-    workbenchSummary(resolveScopeQuery(opsScope)),
+    needSummary ? workbenchSummary(resolveScopeQuery(opsScope)) : Promise.resolve(null),
     listAllReportRuns(),
   ])
   if (version !== generation) return
-  if (wbRes.status === 'fulfilled' && wbRes.value.data) {
+  if (wbRes.status === 'fulfilled' && wbRes.value && wbRes.value.data) {
     const d = wbRes.value.data
     counts.pendingQA = d.pending_qa || 0
     counts.openIssues = d.open_issues || 0

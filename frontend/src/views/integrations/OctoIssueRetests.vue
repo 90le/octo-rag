@@ -118,7 +118,7 @@ async function review() {
 onMounted(load)
 watch(activeRun, (active, _, cleanup) => {
   if (!active) return
-  const timer=window.setInterval(()=>{if(!loading.value) void load()},5000)
+  const timer=window.setInterval(()=>{if(!document.hidden && !loading.value) void load()},5000)
   cleanup(()=>window.clearInterval(timer))
 })
 onBeforeUnmount(()=>{ revision++ })

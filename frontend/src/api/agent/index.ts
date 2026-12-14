@@ -1,4 +1,5 @@
 import { get, post, put, del } from "../../utils/request";
+import { taskReader } from "../../utils/taskPresentation";
 import type { AssistantAccessLevel } from "../assistant";
 import type { CollaborationConfig } from "../chat/collaboration";
 
@@ -420,8 +421,29 @@ export interface IMChannelOverview {
   updated_at: string;
 }
 
+const allIMChannelsReader = taskReader<{ data: IMChannelOverview[] }>();
+
+function imChannelsScopeKey(): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    return [
+      localStorage.getItem('weknora_token') || '',
+      localStorage.getItem('weknora_selected_tenant_id') || '',
+      localStorage.getItem('weknora_tenant') || '',
+    ].join('|');
+  } catch {
+    return '';
+  }
+}
+
+export function invalidateIMChannelsReader() {
+  allIMChannelsReader.invalidate();
+}
+
 export function listAllIMChannels() {
-  return get<{ data: IMChannelOverview[] }>('/api/v1/im-channels');
+  return allIMChannelsReader.read(imChannelsScopeKey(), () =>
+    get<{ data: IMChannelOverview[] }>('/api/v1/im-channels'),
+  );
 }
 
 export interface OctoPrivateTools {
