@@ -34,7 +34,7 @@ func (g EmployeeRetrievalBinding) ValidExpertGrants() bool {
 	for _, grant := range g.ExpertGrants {
 		key := grant.Kind + ":" + grant.ID
 		if seen[key] || (grant.Kind != "expert" && grant.Kind != "team") || !ValidEmployeeExpertID(grant.ID) ||
-			grant.Revision < 1 || grant.DailyLimit < 1 || grant.DailyLimit > 100 || !(grant.Invoke || grant.Query || grant.Download) {
+			grant.Revision < 1 || grant.DailyLimit < 1 || grant.DailyLimit > 100 || (!grant.Invoke && !grant.Query && !grant.Download) {
 			return false
 		}
 		seen[key] = true

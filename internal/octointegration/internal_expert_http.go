@@ -180,7 +180,7 @@ func loadInternalExpert(tx *gorm.DB, caller types.Caller, id string, revision in
 		return r, d, access.ErrForbidden
 	}
 	allowed := r.permissions(tx, d, caller)
-	if !slices.Contains(allowed, permission) && !(permission == "preview" && (slices.Contains(allowed, "edit") || slices.Contains(allowed, "publish"))) {
+	if !slices.Contains(allowed, permission) && (permission != "preview" || (!slices.Contains(allowed, "edit") && !slices.Contains(allowed, "publish"))) {
 		return r, d, access.ErrForbidden
 	}
 	if revision != r.Revision && revision != -1 {

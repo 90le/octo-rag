@@ -92,7 +92,7 @@ func employeeRead(ctx context.Context, cli *sdk.Client, method, path string, bod
 	if err != nil {
 		return nil, NewError(CodeNetworkError, "employee request failed; reuse the original idempotency key if retrying")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, NewError(ClassifyHTTPStatus(resp.StatusCode), fmt.Sprintf("employee operation failed (HTTP %d)", resp.StatusCode))
 	}

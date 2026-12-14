@@ -140,7 +140,7 @@ func (e *employeeCall) claim(ctx context.Context, limit int) (bool, int) {
 	return false, 429
 }
 
-func (e *employeeCall) begin(c *gin.Context, ctx context.Context) (string, int) {
+func (e *employeeCall) begin(ctx context.Context, c *gin.Context) (string, int) {
 	if e.action == "query" || e.action == "download" {
 		if !types.ValidEmployeeExpertID(c.Param("id")) || (e.action == "download" && c.Param("artifact_id") != "report") ||
 			e.owner(e.store.db.WithContext(ctx)).Where("id=?", c.Param("id")).Take(&e.task).Error != nil {
@@ -204,7 +204,7 @@ func (h *Handler) EmployeeExpert(action string) gin.HandlerFunc {
 			logger.Infof(ctx, "[employee-expert] tenant=%d app=%d actor=%.16s action=%s target=%.16s task=%.16s status=%d",
 				caller.TenantID, scope.KeyID, e.task.Actor, action, relayDigest(e.task.Target), relayDigest(e.task.ID), c.Writer.Status())
 		}()
-		question, status := e.begin(c, ctx)
+		question, status := e.begin(ctx, c)
 		if status != 200 {
 			reject(status)
 			return
