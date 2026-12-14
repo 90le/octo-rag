@@ -23,6 +23,20 @@
 
 `./scripts/start_all.sh` 和根目录 Compose 使用上游镜像。Octo 的交付镜像和运行配置见[构建与部署](../ops/deploy.md)。
 
+### 统一工程入口
+
+`python scripts/octo.py` 无参数只显示帮助。以下子命令复用原脚本和退出码，避免重复配置。上下文、影响、模式和清理预览均不写业务配置。
+
+| 子命令 | 用途 |
+|---|---|
+| `context --task T0001`、`impact`、`doctor` | 按任务查看规则与未验项，定位变更涉及的测试并核对本机工具。查询远端 PR 时加 `--online`，离线不得推断合并 |
+| `roadmap audit`、`verify`、`acceptance` | 分开核对账本、静态检查和隔离回放。保留原始测试证据 |
+| `brand check`、`brand fix` | 对照 `config/octo_brand.json` 中的产品目标与兼容例外。预览后只修展示文案，检查差异并重复预览。不得覆盖旧命令、模块路径、许可证或真实第三方名称 |
+| `modes --tree HEAD` | 核对 Git 可执行位及构建资源。用 `--root` 指向完整 POSIX 解包目录检查实际权限，或 `--export` 输出新 tar，保留 Git 权限，不收录工作区未提交内容 |
+| `cleanup preview` | 只列清理候选。实际清理仍须核实提交、占用和本地资料 |
+
+上下文发现未提交改动先确定归属。有冲突先检查合并状态，CI 失败先读日志，账本与主线不一致时核对完整合并提交和验收证据再续做。不要将诊断命令作为重试外部操作的依据。
+
 ### 企业知识主线隔离验收
 
 在仓库根目录运行 `python scripts/octo_acceptance.py`。先缓存 Go 依赖并配置本机 CGO 编译器，必要时用 `--go` 指定 Go 可执行文件或 PowerShell 包装脚本。脚本使用临时 SQLite、回环模型服务和模拟 IM 传输，不需要业务凭据。默认串行构建，每包超时 600 秒，可用 `--timeout` 调整。

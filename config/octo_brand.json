@@ -1,0 +1,46 @@
+{
+  "target": {
+    "name": "Octo RAG",
+    "name_zh": "业问",
+    "name_zh_tw": "業問",
+    "vendor": "Miaozhen",
+    "vendor_zh": "秒针",
+    "vendor_zh_tw": "秒針",
+    "cli": "octo-rag",
+    "repository": "90le/octo-rag",
+    "env_prefix": "OCTO_RAG_",
+    "config_dir": "~/.octo-rag/",
+    "mcp_server": "octo-rag-mcp",
+    "mcp_tool_prefix": "octo_rag_",
+    "image_prefix": "octo-rag-",
+    "compose_project": "octo-rag",
+    "skill_prefix": "octo-rag-",
+    "assistant_zh": "业问助手"
+  },
+  "compatibility": {
+    "name": "Octo",
+    "cli": "octo",
+    "legacy_cli": "weknora",
+    "legacy_env_prefix": "WEKNORA_",
+    "repository": "90le/octo-weknora",
+    "go_module": "github.com/Tencent/WeKnora",
+    "config_paths": ["$XDG_CONFIG_HOME/weknora/config.yaml", ".weknora/project.yaml"],
+    "image_prefix": "local/octo-weknora-"
+  },
+  "exceptions": {
+    "product_services": ["Cloud", "云", "雲", "managed models"],
+    "vendor_services": [
+      "Cloud", "COS", "TKE", "LKEAP", "LKE", "元宝", "元寶", "Yuanbao", "Hunyuan", "IMA",
+      "DB", "VectorDB", "QQ", "WeChat", "Docs", "WeMM", "BrowserSkill", "Open Source",
+      "AI Lab", "Meeting", "Maps", "Music", "开源", "開源", "云", "雲", "混元", "微云",
+      "微雲", "文档", "文檔", "会议", "會議", "视频", "視頻", "地图", "地圖", "翻译",
+      "翻譯", "音乐", "音樂", "向量数据库", "企业邮", "企业微信", "WeCom", "TAPD", "元器",
+      "TCB", "SCF", "OCR", "TI Platform", "CoDesign", "CodeBuddy", "WorkBuddy"
+    ],
+    "technical_fields": [
+      "slug", "key", "id", "path", "url", "type", "module", "namespace", "protocol", "header",
+      "model", "provider", "value", "service_name", "serviceName", "userAgent", "user_agent",
+      "env", "command", "binary", "executable", "alias", "author", "license", "publisher_id"
+    ]
+  }
+}
