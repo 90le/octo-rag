@@ -145,10 +145,10 @@ func workspaceScriptsDisabled(ctx context.Context, policy WorkspaceSandboxPolicy
 	}
 	disabled, err := policy.WorkspaceScriptsDisabled(ctx, tenantID)
 	if err != nil {
-		logger.Warnf(ctx,
-			"[sandbox] failed to read workspace sandbox policy for %d: %v",
-			tenantID, err)
-		return false
+		// A lookup failure cannot prove the workspace kill switch is off.
+		// Disable execution for this resolution without changing the pin.
+		logger.Warnf(ctx, "[sandbox] workspace sandbox policy unavailable; execution disabled")
+		return true
 	}
 	return disabled
 }
