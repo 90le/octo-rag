@@ -3,10 +3,12 @@
     <template #navigation>
       <nav class="operations-navigation" aria-label="渠道管理">
         <router-link :to="{name:'knowledgeChannels'}" :aria-current="!isGroups?'page':undefined">Bot 与私聊</router-link>
-        <router-link :to="{name:'octoGroups'}" :aria-current="isGroups?'page':undefined">Octo 群与 Bot</router-link>
+        <router-link :to="{name:'octoGroups'}" :aria-current="isGroups && !isExperts ? 'page' : undefined">Octo 群与 Bot</router-link>
+        <router-link :to="{ name: 'octoGroups', query: { view: 'experts' } }" :aria-current="isExperts ? 'page' : undefined">{{ $t('octoWorkspace.center.title') }}</router-link>
       </nav>
     </template>
-    <OctoScopePanel v-if="workspaceKey && isGroups" :key="workspaceKey" :initial-scope-id="initialScopeId" />
+    <OctoExpertCenter v-if="workspaceKey && isExperts" :key="workspaceKey" />
+    <OctoScopePanel v-else-if="workspaceKey && isGroups" :key="workspaceKey" :initial-scope-id="initialScopeId" />
     <template v-else-if="workspaceKey">
       <div class="channel-intro">
         <h2>已连接的 Bot</h2>
@@ -28,6 +30,7 @@ import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
 import { useAuthStore } from '@/stores/auth'
 import { docsUrl } from '@/utils/docsUrl'
 import IMChannelPanel from '@/components/IMChannelPanel.vue'
+import OctoExpertCenter from './OctoExpertCenter.vue'
 import OctoScopePanel from './OctoScopePanel.vue'
 import KnowledgeOperationsLayout from './KnowledgeOperationsLayout.vue'
 
@@ -37,6 +40,7 @@ const auth = useAuthStore()
 const filterAgentId = ref('')
 const initialScopeId = ref('')
 const isGroups = computed(() => route.name === 'octoGroups')
+const isExperts = computed(() => isGroups.value && route.query.view === 'experts' && !route.query.scope)
 const workspaceKey = computed(() => String(auth.effectiveTenantId || ''))
 useAssistantPageContext(() => workspaceKey.value
   ? { page: 'settings', section: isGroups.value ? 'integration-octo' : 'integration-im' }

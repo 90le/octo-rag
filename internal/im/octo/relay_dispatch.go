@@ -55,13 +55,26 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err != nil {
 		return false, nil
 	}
-	f.candidates, err = f.store.RelayBindings(ctx, a.tenantID, o.ScopeID, role)
-	if err != nil || len(f.candidates) == 0 {
+	permit, strategy, err := f.store.ExpertRestrictions(ctx, a.tenantID, in.AgentID, o.ScopeID)
+	if err != nil || strategy == "local_only" {
 		return false, nil
 	}
+	f.strategy = strategy
 	input, err := f.LoadRelayInput(ctx, a.tenantID, o, f.original)
 	if err != nil {
 		return false, nil
+	}
+	f.candidates, err = f.store.ExpertBindings(ctx, a.tenantID, o.ScopeID, role, permit, input.Question)
+	if err != nil || len(f.candidates) == 0 {
+		return false, nil
+	}
+	if strategy == "local_first" {
+		local, e := f.ReadRelayLocal(ctx, a.tenantID, o, f.original)
+		if e != nil || local != "" {
+			return false, nil
+		}
+		f.localMiss = true
+		input.LocalInsufficient = true
 	}
 	if in.Message.Quote != nil || oi.IsRelayContinuation(input.Question) {
 		if err := f.continueTopic(ctx, receipt.CreatedAt, ""); err != nil {
@@ -73,6 +86,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)
 	if err != nil || d.Action == "local" {
+		return false, nil
+	}
+	if len(oi.ExpertComparison(input.Question)) == 2 && d.Action != "clarify" {
+		// No partial forwarding when only one of two names was authorized.
 		return false, nil
 	}
 	if d.Action == "local_first" {

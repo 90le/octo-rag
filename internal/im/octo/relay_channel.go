@@ -25,6 +25,7 @@ type relayChannel struct {
 	history            oi.RelayHistory
 	previousQuestion   string
 	localMiss          bool
+	strategy           string
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
@@ -52,8 +53,16 @@ func (f *relayChannel) AllowedRelayTargets(ctx context.Context, tenant uint64, o
 	if err != nil {
 		return "", nil, err
 	}
-	return role, slices.Sorted(maps.Keys(f.candidates)), nil
+	allowed, strategy, err := f.store.ExpertRestrictions(ctx, tenant, agent, o.ScopeID)
+	if err != nil || strategy != f.strategy {
+		return "", nil, oi.ErrRelayDenied
+	}
+	ids := slices.Sorted(maps.Keys(f.candidates))
+	return role, slices.DeleteFunc(ids, func(id string) bool { return !allowed(id) }), nil
 }
+
+// RelayStrategy is pinned to this receipt and verified again before each send.
+func (f *relayChannel) RelayStrategy() string { return f.strategy }
 
 // Compare the live roster with the audience approved in the Web console, not
 // with any in-band claims from the worker or the text of the source message.
@@ -81,6 +90,10 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		allowed, err := f.store.RelayBindings(ctx, t.TenantID, f.origin.ScopeID, role)
 		if err != nil || allowed[t.ID] != t {
+			return oi.ErrRelayDenied
+		}
+		permit, strategy, err := f.store.ExpertRestrictions(ctx, t.TenantID, f.in.AgentID, f.origin.ScopeID)
+		if err != nil || strategy != f.strategy || !permit(t.ID) {
 			return oi.ErrRelayDenied
 		}
 		roster, err := a.PreflightRelay(ctx, uid, t.GroupID, t.BotUID)
@@ -126,21 +139,42 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 	return n.ResolveRelayThread(ctx, t, key, current)
 }
 
+// Check the final question size and disclosure policy before allocating a child.
+func (f *relayChannel) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string) error {
+	if err := f.relaySource.CheckRelayText(ctx, t, o, original, direction, text); err != nil || direction != "question" {
+		return err
+	}
+	_, err := f.prepareExpertQuestion(ctx, t, text)
+	return err
+}
+
+func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarget, text string) (string, error) {
+	if f.previousQuestion != "" {
+		if t.ID != f.history.TargetID || t.Revision != f.history.Revision {
+			return "", oi.ErrRelayDenied
+		}
+		text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
+	}
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	return expert.PrepareQuestion(text)
+}
+
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return "", err
 	}
-	if f.previousQuestion != "" {
-		if t.ID != f.history.TargetID || t.Revision != f.history.Revision || child == f.history.SubareaID {
-			return "", oi.ErrRelayDenied
-		}
-		text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
-		if !relayDisclosureSafe(text, true) {
-			return "", oi.ErrRelayDenied
-		}
+	if f.previousQuestion != "" && child == f.history.SubareaID {
+		return "", oi.ErrRelayDenied
 	}
-	return n.AskRelayProduct(ctx, t, child, key, text)
+	prompt, err := f.prepareExpertQuestion(ctx, t, text)
+	if err != nil {
+		return "", err
+	}
+	return n.AskRelayProduct(ctx, t, child, key, prompt)
 }
 
 func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child, q string, after uint32) (oi.RelayReplyPage, error) {

@@ -42,12 +42,67 @@ func relayNormalized(text string) string {
 }
 
 var (
-	relayTopicPrefix    = regexp.MustCompile("^(?:(?:请问|请介绍一下|请介绍|请说明|帮我了解一下|我想了解|我想知道|介绍一下|什么是|负责解答|负责|解答|支持查询|关于)[ ,]*)+")
+	relayTopicPrefix    = regexp.MustCompile("^(?:(?:请问一下|请问|请介绍一下|请介绍|请说明|帮我了解一下|我想了解|我想知道|想请教一下|介绍一下|什么是|负责解答|负责|解答|支持查询|关于)[ ,]*)+")
 	relayTopicSuffix    = regexp.MustCompile("(?:是什么|有哪些|的含义|是啥|是指什么|吗|呢)$")
 	relayTopicPrompt    = strings.NewReplacer("怎么", "", "如何", "", "怎样", "")
-	relayGenericTopic   = regexp.MustCompile("^(?:配置|介绍|产品|使用|功能|咨询|知识|问题|方法|指南|设置|操作|支持|说明|管理|帮助|业务|数据|查询|以及|与|和|的|及| )+$")
+	relayShortQuery     = regexp.MustCompile(`(?:怎么|如何|怎样)查$`)
+	relayShortCalc      = regexp.MustCompile(`(?:怎么|如何|怎样)算(?:的)?$`)
+	relayGenericTopic   = regexp.MustCompile("^(?:配置|介绍|产品|使用|功能|咨询|知识|问题|方法|指南|设置|操作|支持|说明|管理|帮助|业务|数据|查询|主要|用途|作用|流程|步骤|原理|以及|与|和|的|及| )+$")
 	relayTopicSeparator = regexp.MustCompile("[,、;。|:]+")
+	relaySecondRequest  = regexp.MustCompile(`\?[^?]*[\p{L}\p{N}][^?]*\?|(?:[.,。?!] *| +)(?:另外|还有一个问题|顺便|再问|另一个问题|再帮|也请|同时帮)|(?:顺便问|另外问|再问一下)`)
 )
+
+// Match a small, closed vocabulary of intents, not a fuzzy similarity score.
+// The complete subject must survive unchanged. Only equivalent verbs can
+// move around it ("怎么配置同步任务" and "同步任务怎么设置").
+var relayTopicIntents = []struct {
+	intent string
+	suffix *regexp.Regexp
+	prefix *regexp.Regexp
+}{
+	{"用途", regexp.MustCompile(`(?:的)?(?:主要|具体)?(?:用途|作用|用处|有什么用途|有什么用处|有什么用|有什么作用|有何用途|有何作用|是做什么的|是干什么的|用来做什么|用来干什么)$`), nil},
+	{"原理", regexp.MustCompile(`(?:的)?(?:工作原理|基本原理|原理|是?工作的|是?运作的)$`), nil},
+	{"配置", regexp.MustCompile(`(?:的)?(?:配置|设置)(?:方法|步骤|流程)?$`), regexp.MustCompile(`^(?:配置|设置) *`)},
+	{"查询", regexp.MustCompile(`(?:的)?(?:查询|查找|在哪里查|在哪查|查看)(?:方法|步骤)?$`), regexp.MustCompile(`^(?:查询|查找|查看) *`)},
+	{"计算", regexp.MustCompile(`(?:的)?(?:计算方式|计算方法|计算)(?:的)?$`), regexp.MustCompile(`^计算 *`)},
+}
+
+func relayTopicIntent(topic string) (string, string) {
+	for _, pattern := range relayTopicIntents {
+		if suffix := pattern.suffix.FindStringIndex(topic); suffix != nil {
+			return strings.TrimSpace(topic[:suffix[0]]), pattern.intent
+		}
+		if pattern.prefix != nil {
+			if prefix := pattern.prefix.FindStringIndex(topic); prefix != nil {
+				return strings.TrimSpace(topic[prefix[1]:]), pattern.intent
+			}
+		}
+	}
+	return topic, ""
+}
+
+func relayEquivalentTopic(a, b string) bool {
+	if a == b {
+		return true
+	}
+	subject, intent := relayTopicIntent(a)
+	if intent == "" || utf8.RuneCountInString(subject) < 2 || relayGenericTopic.MatchString(subject) {
+		return false
+	}
+	other, want := relayTopicIntent(b)
+	return subject == other && intent == want
+}
+
+func (rule RelayRule) relayUnprefixedTopic(topic string) string {
+	best := topic
+	for _, name := range append([]string{rule.Name}, rule.Aliases...) {
+		suffix, ok := strings.CutPrefix(topic, relayNormalized(name))
+		if ok && len(suffix) < len(best) {
+			best = suffix
+		}
+	}
+	return strings.TrimLeft(best, " ,:的")
+}
 
 // Preserve the whole subject. A shared word, an arbitrary substring, or a
 // sentence containing a second question must not authorize a new disclosure.
@@ -55,6 +110,9 @@ func relayTopicPhrase(text string) string {
 	topic := strings.TrimRight(relayNormalized(text), "?!。 .")
 	topic = relayTopicPrefix.ReplaceAllString(topic, "")
 	topic = relayTopicSuffix.ReplaceAllString(topic, "")
+	// Never parse the final character of nouns like 预算 or 调查 as a verb.
+	topic = relayShortQuery.ReplaceAllString(topic, "查询")
+	topic = relayShortCalc.ReplaceAllString(topic, "计算")
 	return strings.TrimSpace(relayTopicPrompt.Replace(topic))
 }
 
@@ -63,12 +121,12 @@ func (rule RelayRule) coversRelayTopic(topic string) bool {
 		return false
 	}
 	if slices.ContainsFunc(rule.PositiveExamples, func(example string) bool {
-		return topic == relayTopicPhrase(example)
+		return relayEquivalentTopic(topic, relayTopicPhrase(example))
 	}) {
 		return true
 	}
 	for _, phrase := range relayTopicSeparator.Split(relayNormalized(rule.Responsibility), -1) {
-		if topic == relayTopicPhrase(phrase) {
+		if relayEquivalentTopic(topic, relayTopicPhrase(phrase)) {
 			return true
 		}
 	}

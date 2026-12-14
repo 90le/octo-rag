@@ -88,6 +88,7 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		Confirmation string `json:"confirmation_token"`
 		Readonly     bool   `json:"confirm_readonly"`
 		Audience     bool   `json:"confirm_audience"`
+		Context      bool   `json:"confirm_context"`
 	}
 	if !relayBody(c, &req) {
 		return
@@ -99,6 +100,17 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	if relayConfirmationExpiry(req.Confirmation) == 0 {
 		respond(c, 0, nil, errStalePreview)
 		return
+	}
+	if !req.Context {
+		view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
+		if err != nil {
+			respond(c, 0, nil, err)
+			return
+		}
+		if view.Rule != nil && view.Rule.BusinessContext != "" {
+			respond(c, 0, nil, ErrInvalid)
+			return
+		}
 	}
 	data, err := h.probeTarget(ctx, workspace, id, req.Revision, req.Confirmation)
 	respond(c, http.StatusOK, data, err)

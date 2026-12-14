@@ -15,6 +15,19 @@ import (
 // RelayBindings resolves eligible registrations by exact source and human
 // role. This is a candidate list, never a substitute for live membership.
 func (s *Store) RelayBindings(ctx context.Context, tenant uint64, scope, role string) (map[string]RelayTarget, error) {
+	return s.expertBindings(ctx, tenant, scope, role, nil, "")
+}
+
+// ExpertBindings never routes a mixed question naming a restricted peer to
+// the remaining expert. No blocked identity or rule is exposed to the caller.
+func (s *Store) ExpertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
+	if permit == nil || question == "" {
+		return nil, ErrRelayDenied
+	}
+	return s.expertBindings(ctx, tenant, scope, role, permit, question)
+}
+
+func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
 	out := map[string]RelayTarget{}
 	if !relayRole(role) || !validID(scope) || tenant == 0 {
 		return nil, ErrRelayDenied
@@ -32,9 +45,13 @@ func (s *Store) RelayBindings(ctx context.Context, tenant uint64, scope, role st
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
 			return nil, ErrRelayDenied
 		}
-		if slices.Contains(rule.ScopeIDs, scope) && slices.Contains(rule.Roles, role) && rule.Strategy != "local_only" {
-			out[t.ID] = t.RelayTarget
+		if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
+			if question != "" && relayMentionKind(&rule, question) != "" {
+				return nil, ErrRelayDenied
+			}
+			continue
 		}
+		out[t.ID] = t.RelayTarget
 	}
 	return out, nil
 }
@@ -123,6 +140,9 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	}
 	parts := []string{in.Question}
 	if decision.Action == "clarify" {
+		if pair := ExpertComparison(in.Question); len(pair) == 2 {
+			return s.comparisonParts(ctx, tenant, in, pair)
+		}
 		parts = strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' })
 		if len(parts) < 2 || len(parts) > 3 {
 			return nil, ErrRelayDenied

@@ -39,7 +39,11 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 	if row.State == "ready" && row.AnswerRef == digest {
 		return r, digest, nil
 	}
-	if oi.RelayEvidenceNeed(r) == "" {
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
+		return r, digest, err
+	}
+	if expert.Assess(r) == "" {
 		return r, digest, nil
 	}
 	in, err := f.LoadRelayInput(ctx, t.TenantID, f.origin, f.original)
@@ -58,15 +62,19 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		if f.CheckRelayText(ctx, t, f.origin, f.original, "answer", r.Text) != nil {
 			return r, digest, oi.ErrRelayDenied
 		}
-		switch oi.RelayEvidenceNeed(r) {
+		need := expert.Assess(r)
+		switch need {
 		case "employee":
 			r.Status = "clarification"
 			return r, relayKey(digest, "clarification"), nil
-		case "evidence":
+		case "evidence", "off_topic":
 		default:
 			return r, digest, nil
 		}
-		if round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1800 || strings.Contains(question, "不要追问") || strings.Contains(question, "只问一次") {
+		if round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1750 || strings.Contains(question, "不要追问") || strings.Contains(question, "只问一次") {
+			if need == "off_topic" {
+				return offTopicResult(r, digest)
+			}
 			r.Text = "仍缺少可核实的依据。" + r.Text
 			r.Insufficient = true
 			return r, relayKey(digest, "insufficient"), nil
@@ -75,11 +83,22 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 			return r, digest, oi.ErrRelayDenied
 		}
 		previous := r.Text
-		r, digest, err = f.reviewRound(ctx, t, row, round, question, digest)
+		instruction := evidencePrompts[round]
+		if need == "off_topic" {
+			instruction = "此前答复与业务范围不符。请重新核实产品含义，不要按同名的其他产品回答。原问题："
+		}
+		prompt, e := expert.PrepareQuestion(instruction + question)
+		if e != nil {
+			return r, digest, e
+		}
+		r, digest, err = f.reviewRound(ctx, t, row, round, prompt, digest)
 		if err != nil {
 			return r, digest, err
 		}
 		if r.Text == previous {
+			if need == "off_topic" {
+				return offTopicResult(r, digest)
+			}
 			r.Text = "补充核实后仍无新依据。" + r.Text
 			r.Insufficient = true
 			return r, digest, nil
@@ -87,10 +106,17 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 	}
 }
 
-func (f *relayChannel) reviewRound(ctx context.Context, t oi.RelayTarget, row oi.RelayTurn, round int, question, digest string) (oi.RelayReplyResult, string, error) {
+func offTopicResult(r oi.RelayReplyResult, digest string) (oi.RelayReplyResult, string, error) {
+	r.Text = "产品助手的答复可能涉及同名的其他产品。请补充所属业务线和产品全称后再核实。"
+	r.Status = "clarification"
+	r.Insufficient = true
+	r.Files = nil
+	return r, relayKey(digest, "off_topic"), nil
+}
+
+func (f *relayChannel) reviewRound(ctx context.Context, t oi.RelayTarget, row oi.RelayTurn, round int, prompt, digest string) (oi.RelayReplyResult, string, error) {
 	var empty oi.RelayReplyResult
 	key := relayKey("evidence", row.ID, strconv.Itoa(round))
-	prompt := evidencePrompts[round] + question
 	pin := relayClaim{TenantID: t.TenantID, Kind: "evidence", RequestKey: key, TargetID: t.ID, Revision: t.Revision, Child: relayKey(digest, prompt)}
 	db := f.source.db.WithContext(ctx)
 	// Pin the exact preceding span and approved excerpt before any write.

@@ -1,0 +1,213 @@
+package octo
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func activateExpert(t *testing.T, f *relayFlow, policy string) string {
+	t.Helper()
+	target := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": testRelayGroup, "bot_uid": "expert_bot"})
+	path := "/targets/" + target["id"].(string)
+	rule := oi.RelayRule{Name: "Example", Responsibility: "服务范围仅内部可见", ScopeIDs: []string{"scope"}, Roles: []string{"member"}, Strategy: "auto", BusinessContext: "企业广告监测的数据标准库", AnswerExclusions: []string{"编译器"}, ReusePolicy: policy}
+	f.adminRequest(t, "PUT", path+"/rule", gin.H{"revision": 1, "rule": rule})
+	check := f.adminRequest(t, "POST", path+"/preflight", gin.H{"revision": 2})
+	body := gin.H{"revision": 2, "confirmation_token": check["confirmation_token"], "confirm_readonly": true, "confirm_audience": true}
+	body["confirm_context"] = true
+	active := f.adminRequest(t, "POST", path+"/enable", body)
+	require.Equal(t, true, active["enabled"])
+	return path
+}
+
+// Inspect only the simulated platform boundary. Never replace the production
+// grant checks or pass a product response back into a correction prompt.
+func observeExpert(t *testing.T, f *relayFlow, clarification bool) func() []string {
+	t.Helper()
+	platform := f.platform(t)
+	var mu sync.Mutex
+	var sent []string
+	server := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/bot/sendMessage" {
+			raw, err := io.ReadAll(r.Body)
+			var req struct {
+				Channel string `json:"channel_id"`
+				Payload struct {
+					Content string `json:"content"`
+				} `json:"payload"`
+			}
+			if err != nil || json.Unmarshal(raw, &req) != nil {
+				t.Error("invalid send")
+				w.WriteHeader(400)
+				return
+			}
+			mu.Lock()
+			sent = append(sent, req.Payload.Content)
+			mu.Unlock()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			if clarification && req.Channel == flowOrigin {
+				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
+				f.replies.Add(1)
+				return
+			}
+		}
+		platform(w, r)
+	})
+	f.a.api.base = server.api.base
+	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), sent...) }
+}
+
+func TestRelayExpertCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		name, second, suffix string
+		asks                 int32
+		clarify              bool
+	}{
+		{"corrected", "", "", 2, false},
+		{"repeated", "同名编译器", "", 2, true},
+		{"one only", "", "，只问一次", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelayFlow(t)
+			activateExpert(t, f, "auto")
+			observe := observeExpert(t, f, tc.clarify)
+			f.firstAnswer = "同名编译器"
+			f.secondAnswer = tc.second
+			in := f.question(t, "42", "alice", "Example 如何配置"+tc.suffix)
+			handled, err := f.run(t, in)
+			require.NoError(t, err)
+			require.True(t, handled)
+			messages := observe()
+			require.Equal(t, tc.asks, f.asks.Load())
+			require.Len(t, messages, int(tc.asks)+1)
+			for _, msg := range messages[:len(messages)-1] {
+				require.Contains(t, msg, "业务范围：企业广告监测的数据标准库")
+				require.Contains(t, msg, "Example 如何配置")
+				require.NotContains(t, msg, "仅内部可见")
+				require.NotContains(t, msg, "编译器")
+			}
+			if tc.asks > 1 {
+				require.Contains(t, messages[1], "重新核实")
+			}
+			answer := messages[len(messages)-1]
+			require.NotContains(t, answer, "编译器")
+			require.NotContains(t, answer, "业务范围：")
+			if tc.clarify {
+				require.Contains(t, answer, "请补充所属业务线")
+			} else {
+				require.Contains(t, answer, "参考设置说明")
+			}
+			require.EqualValues(t, 1, f.replies.Load())
+			_, _ = f.run(t, in)
+			require.Equal(t, messages, observe())
+		})
+	}
+}
+
+func TestRelayExpertMetricComparison(t *testing.T) {
+	f := newRelayFlow(t)
+	activateExpert(t, f, "auto")
+	f.activate(t, "Sample", "second_bot")
+	observe := observeExpert(t, f, false)
+	in := f.question(t, "42", "alice", "Example 和 Sample 的曝光量为什么不一致？")
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
+	messages := observe()
+	require.Len(t, messages, 3)
+	for _, msg := range messages[:2] {
+		require.Contains(t, msg, "曝光量")
+		require.NotEqual(t, strings.Contains(msg, "Example"), strings.Contains(msg, "Sample"))
+		require.Equal(t, strings.Contains(msg, "Example"), strings.Contains(msg, "企业广告监测"))
+	}
+	require.Contains(t, messages[2], "第二份资料")
+	require.Contains(t, messages[2], "本地参考")
+	require.EqualValues(t, 1, f.replies.Load())
+}
+
+func TestRelayExpertMissingPeerStaysLocal(t *testing.T) {
+	f := newRelayFlow(t)
+	activateExpert(t, f, "auto")
+	_, _ = f.run(t, f.question(t, "42", "alice", "Example 和 Sample 的曝光量为什么不一致？"))
+	require.Zero(t, f.creates.Load())
+	require.Zero(t, f.asks.Load())
+}
+
+func TestRelayExpertScopeIntersection(t *testing.T) {
+	for _, tc := range []struct {
+		name, strategy, question string
+		send                     bool
+	}{
+		{"inherited", "inherit", "Example 如何配置", true},
+		{"explicit required", "explicit", "Example 如何配置", false},
+		{"explicit request", "explicit", "请咨询 Example 如何配置", true},
+		{"local hit", "local_first", "Example 如何配置", false},
+		{"local miss", "local_first", "Example 如何配置", true},
+		{"disabled", "local_only", "Example 如何配置", false},
+		{"mixed restricted peer", "auto", "Example 和 Sample 哪个更好", false},
+		{"restricted peer", "auto", "Sample 如何配置", false},
+		{"joint", "joint", "Example 如何配置", true},
+		{"revoked after plan", "inherit", "Example 如何配置", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelayFlow(t)
+			first := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+			second := strings.TrimPrefix(f.activate(t, "Sample", "second_bot"), "/targets/")
+			set := func(kind, strategy string, targets ...string) {
+				ids, err := json.Marshal(targets)
+				require.NoError(t, err)
+				require.NoError(t, f.a.db.Exec("INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,?,?,'selected',?,?,1)", kind, kind, string(ids), strategy).Error)
+			}
+			set("agent", tc.strategy, first, second)
+			set("scope", "inherit", first)
+			in := f.question(t, "42", "alice", tc.question)
+			if tc.name == "local miss" {
+				in.Local = func(context.Context) (string, error) { return "", nil }
+			}
+			if tc.name == "revoked after plan" {
+				in.Progress = func() {
+					require.NoError(t, f.a.db.Exec("UPDATE octo_expert_policies SET mode='disabled', target_ids='[]',revision=2 WHERE kind='scope'").Error)
+				}
+			}
+			handled, err := f.run(t, in)
+			if tc.send {
+				require.NoError(t, err)
+				require.True(t, handled)
+				require.EqualValues(t, 1, f.asks.Load())
+				require.EqualValues(t, 1, f.replies.Load())
+			} else {
+				require.Zero(t, f.creates.Load())
+				require.Zero(t, f.asks.Load())
+				if tc.name == "revoked after plan" {
+					require.True(t, handled)
+					require.Error(t, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRelayExpertFreshAndBudget(t *testing.T) {
+	f := newRelayFlow(t)
+	activateExpert(t, f, "fresh")
+	observeExpert(t, f, true)
+	for _, id := range []string{"42", "44"} {
+		handled, err := f.run(t, f.question(t, id, "alice", "Example 如何配置"))
+		require.NoError(t, err)
+		require.True(t, handled)
+	}
+	require.EqualValues(t, 2, f.creates.Load())
+	require.EqualValues(t, 2, f.asks.Load())
+	_, _ = f.run(t, f.question(t, "46", "bob", "Example "+strings.Repeat("甲", 1940)))
+	require.EqualValues(t, 2, f.creates.Load())
+	require.EqualValues(t, 2, f.asks.Load())
+}

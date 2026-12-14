@@ -101,6 +101,28 @@ func relayProductMatches(rule *RelayRule, product string) bool {
 	return strings.EqualFold(product, rule.Name) || slices.ContainsFunc(rule.Aliases, func(a string) bool { return strings.EqualFold(a, product) })
 }
 
+var explicitExpertRequest = regexp.MustCompile(`(?i)^(?:请|麻烦)?(?:帮我|代我)?(?:问问|问一下|问|咨询|转询|询问|联系|请教|找|ask +|consult +)`)
+
+func requestedExpert(rule *RelayRule, question string) bool {
+	text := relayNormalized(question)
+	prefix := explicitExpertRequest.FindString(text)
+	if prefix == "" {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
+	for _, name := range append([]string{rule.Name}, rule.Aliases...) {
+		n := relayNormalized(name)
+		if n != "" && strings.HasPrefix(rest, n) && relayMentionKind(&RelayRule{Name: n}, rest) == "name" {
+			tail := rest[len(n):]
+			if tail != "" && (tail[0] >= 'a' && tail[0] <= 'z' || tail[0] >= '0' && tail[0] <= '9' || tail[0] == '_') {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // Route resolves a single destination. Ambiguous or multi-product requests
 // require clarification here, never speculative fan-out. No question,
 // candidate, thread or delivery record is created. A verified revocation can
@@ -133,6 +155,13 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	if err != nil {
 		return localRelay("unavailable"), err
 	}
+	var strategy string
+	if a, ok := auth.(interface{ RelayStrategy() string }); ok {
+		strategy = a.RelayStrategy()
+	}
+	if strategy == "local_only" {
+		return localRelay("local_only"), nil
+	}
 	var eligible, direct, examples, capabilities []relayRuleView
 	for _, entry := range catalog {
 		candidate, err := entry.view()
@@ -147,6 +176,12 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			continue
 		}
 		named := in.Product != "" || relayMentionKind(rule, in.Question) != ""
+		if strategy == "explicit" && !requestedExpert(rule, in.Question) {
+			if named {
+				return localRelay("explicit_required"), nil
+			}
+			continue
+		}
 		if !candidate.Enabled {
 			if named {
 				return localRelay("unavailable"), nil
@@ -155,6 +190,8 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		}
 		_, why := rule.preview(in.Question, o.ScopeID, role, false)
 		switch why {
+		case "mixed_question":
+			return localRelay(why), nil
 		case "local_only", "outside_rule", "excluded", "negative_example":
 			if named {
 				return localRelay("unavailable"), nil
@@ -271,6 +308,14 @@ func (s *RelayStore) authorizeRelayHistory(ctx context.Context, thread relayThre
 
 func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayRouteInput, candidate relayRuleView, role, reason string) (RelayDecision, error) {
 	action := candidate.Rule.Strategy
+	if a, ok := s.auth.(interface{ RelayStrategy() string }); ok && action != "local_first" && action != "local_only" {
+		switch a.RelayStrategy() {
+		case "joint":
+			action = "joint"
+		case "auto":
+			action = "auto"
+		}
+	}
 	switch action {
 	case "local_first":
 		if !in.LocalInsufficient {

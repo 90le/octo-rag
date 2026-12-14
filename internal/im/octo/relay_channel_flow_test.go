@@ -54,7 +54,7 @@ func newRelayFlow(t *testing.T) *relayFlow {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&Inbox{}, &oi.Scope{}, &oi.Connection{}, &oi.Binding{}, &oi.KnowledgeManagementGrant{}, &types.AuditLog{}, &collaboration.Record{}))
-	for _, name := range []string{"000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime"} {
+	for _, name := range []string{"000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies"} {
 		script, err := os.ReadFile("../../../migrations/sqlite/" + name + ".up.sql")
 		require.NoError(t, err)
 		require.NoError(t, db.Exec(string(script)).Error)
