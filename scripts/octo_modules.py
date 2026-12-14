@@ -131,6 +131,11 @@ def references(path, text, catalog):
                 r"\b(?:npm|pnpm|npx|yarn|wails|dsh|go|cd|make)\s+", line):
             continue
         value = line.strip().lower()
+        # Same GitHub repository, owner and resource path after the rename.
+        # Keep path changes and references from other repositories visible.
+        if path.endswith((".md", ".mdx")):
+            value = re.sub(r"https://github\.com/90le/octo-weknora(?=[/)#?]|$)",
+                           "https://github.com/90le/octo-rag", value)
         for module, markers in catalog["retired_references"].items():
             if any(marker in value for marker in markers):
                 refs.add((module, value))
