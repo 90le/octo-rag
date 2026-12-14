@@ -65,7 +65,7 @@ func (f *multiFixture) AskRelayProduct(_ context.Context, t RelayTarget, child, 
 }
 
 func (f *multiFixture) SyncReplies(ctx context.Context, t RelayTarget, child, q string, after uint32) (RelayReplyPage, error) {
-	return f.ReplayReplies(ctx, t, child, q, 0)
+	return f.ReplayReplies(ctx, t, child, q, after)
 }
 
 func (f *multiFixture) ReplayReplies(_ context.Context, t RelayTarget, child, q string, _ uint32) (RelayReplyPage, error) {
