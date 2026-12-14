@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import octo_port as port  # noqa: E402
+import octo_brand as brand  # noqa: E402
 
 
 class Decisions(unittest.TestCase):
@@ -80,7 +81,7 @@ class Decisions(unittest.TestCase):
                 self.assertTrue(result["review_reasons"])
 
 
-class OfflinePlan(unittest.TestCase):
+class OfflineRepo(unittest.TestCase):
     @classmethod
     def git(cls, *args):
         return subprocess.run(["git", *args], cwd=cls.repo, env=cls.env, text=True,
@@ -108,6 +109,71 @@ class OfflinePlan(unittest.TestCase):
                        GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
         cls.git("init", "--quiet", "--template=")
         cls.base = cls.commit("fork", "internal/types/a.go")
+
+    def setUp(self):
+        # Existing Git probes share one throwaway repository, never a checkout of the product.
+        for ctx in (patch.object(port.touch, "ROOT", self.repo),
+                    patch.object(port.gap, "git", port.touch.git)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+
+class MixedReplay(OfflineRepo):
+    def test_extract_shared_changes_normalize_brand_and_replay(self):
+        # T0702: four source commits, including a shared fix and retired UI
+        # in the same commit. Exercise the real planner, brand and module guards.
+        feature = self.commit("feat: knowledge (#1)", "internal/types/knowledge.go")
+        shared, retired = "internal/types/a.go", "misc/intro-video/render.mjs"
+        fix = self.commit("fix: shared (#2)", shared, retired)
+        title = "frontend/index.html"
+        branding = self.commit("<title>WeKnora - Tencent</title>", title)
+        legacy = self.commit("chore: website (#3)", "website-docs/homepage/app/page.tsx")
+        self.git("checkout", "-qb", "octo", self.base)
+        window = dict(base=self.base, since=self.base, through=legacy, local=self.base)
+        first = port.plan(window, {}, {})
+        self.assertEqual(first, port.plan(window, {}, {}))
+        rows = {r["sha"]: r for r in first["commits"]}
+        self.assertEqual(set(rows), {feature, fix, branding, legacy})
+        self.assertEqual(rows[fix]["status"], "review")
+        self.assertEqual(rows[fix]["keep"], [shared])
+        self.assertEqual(rows[fix]["retired"], [retired])
+        self.assertEqual(rows[legacy]["status"], "excluded")
+        self.assertEqual(first["counts"]["remaining"], 3)
+        self.git("checkout", "-qb", "adapt")
+        for source in (feature, fix, branding):
+            self.git("checkout", source, "--", *rows[source]["keep"])
+        with patch.object(brand, "ROOT", self.repo.resolve()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(brand.main(["--base", self.base]), 1)
+            self.assertEqual(brand.main(["--base", self.base, "--write"]), 0)
+            self.assertEqual(brand.main(["--base", self.base]), 0)
+        modules = port.octo_modules
+        check = modules.inspect(self.repo, self.base, modules.load_catalog())
+        self.assertFalse(check["violations"])
+        self.assertEqual(set(check["paths"]), {shared, title, "internal/types/knowledge.go"})
+        self.git("add", title)
+        self.git("commit", "-qm", "adapt selected paths")
+        self.git("checkout", "-q", "octo")
+        self.git("merge", "--no-ff", "adapt", "-qm", "Merge pull request #80 from demo/adapt")
+        self.assertEqual(self.git("show", "HEAD:" + shared), self.git("show", fix + ":" + shared))
+        self.assertEqual(self.git("show", "HEAD:" + title), "<title>Octo RAG - Miaozhen</title>")
+        window["local"] = self.git("rev-parse", "HEAD")
+        decisions = port.parse_records([
+            dict(sha=source, status="adapted", reason="selected shared work", octo_prs=[80],
+                 evidence=window["local"], recheck="scope changes")
+            for source in (feature, fix, branding)
+        ])
+        completed = port.plan(window, decisions, {})
+        self.assertEqual(completed, port.plan(window, decisions, {}))
+        self.assertEqual(completed["counts"]["by_status"], {"adapted": 3, "excluded": 1})
+        self.assertEqual(completed["counts"]["remaining"], 0)
+        self.assertFalse(completed["batches"])
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+
+class OfflinePlan(OfflineRepo):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
         cls.first = cls.commit("types (#1)", "internal/types/b.go")
         cls.second = cls.commit("cli (#1)", "cli/cmd/search/kb.go")
         cls.third = cls.commit("schema (#2)", "migrations/sqlite/000089_sample.sql")
@@ -126,13 +192,6 @@ class OfflinePlan(unittest.TestCase):
         cls.git("merge", "--no-ff", "topic", "-qm", "Merge pull request #52 from demo/local")
         cls.local = cls.git("rev-parse", "HEAD")
         cls.window = dict(base=cls.base, since=cls.base, through=cls.tip, local=cls.local)
-
-    def setUp(self):
-        # Existing Git probes share one throwaway repository, never a checkout of the product.
-        for ctx in (patch.object(port.touch, "ROOT", self.repo),
-                    patch.object(port.gap, "git", port.touch.git)):
-            ctx.start()
-            self.addCleanup(ctx.stop)
 
     def test_fixed_window_conflict_split_hotspots_and_parallel_batches(self):
         before = self.git("status", "--porcelain")

@@ -253,7 +253,7 @@
     "marketing-website": {
       "status": "retired",
       "owner": "产品文档",
-      "paths": ["website-docs/homepage/", ".github/workflows/homepage.yml"],
+      "paths": ["website-docs/homepage/", ".github/workflows/homepage.yml", "misc/intro-video/", "misc/pr-assets/adopter-card-layout.png"],
       "depends_on": [],
       "alternative": "仓库首页",
       "test": "python scripts/check_docs.py",
@@ -271,7 +271,7 @@
     "ops": {
       "status": "core",
       "owner": "构建与部署",
-      "paths": ["deploy/octo/", "docker/", "patches/", "docker-compose.yml", "docker-compose.dev.yml", ".dockerignore", ".env.example", ".air.toml", "go.mod", "go.sum", "Makefile", "config/", "third_party/"],
+      "paths": ["deploy/octo/", "docker/", "patches/", "docker-compose.yml", "docker-compose.dev.yml", "misc/dex-config.yaml", "dataset/samples/", ".dockerignore", ".env.example", ".air.toml", "go.mod", "go.sum", "Makefile", "config/", "third_party/"],
       "depends_on": ["api", "web", "parser"],
       "alternative": "保留正式服务构建链",
       "test": "python scripts/test_octo_build_recipe.py",
@@ -343,7 +343,7 @@
     "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],
     "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],
     "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh", "@deepseek-ai/dsh"],
-    "marketing-website": ["website-docs/homepage"],
+    "marketing-website": ["website-docs/homepage", "misc/intro-video", "misc/pr-assets/adopter-card-layout.png"],
     "standalone-docs-site": ["vitepress", "website-docs/deploy", "website-docs/package.json", "website-docs/scripts"]
   }
 }

@@ -76,7 +76,7 @@ SKIP_PREFIX = (
     "docs/guides/07-releases/", "docs/guides/screenshots/", "examples/mcp-demo/sample-data/",
     "website-docs/public/", "website-docs/07-releases/", "website-docs/sample-data/",
     "scripts/cloud-image/", "internal/models/providers/", "internal/models/catalog/",
-    "internal/models/parity/", "misc/intro-video/", "docreader/proto/", "scripts/test_", "scripts/test-",
+    "internal/models/parity/", "docreader/proto/", "scripts/test_", "scripts/test-",
     "scripts/check_", "scripts/octo_brand.", "scripts/upstream_", "scripts/ai_",
 )
 TYPES = {".md", ".mdx", ".vue", ".svelte", ".html", ".tsx", ".jsx", ".ts", ".js", ".mjs", ".go",
