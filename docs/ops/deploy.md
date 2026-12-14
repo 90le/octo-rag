@@ -85,6 +85,14 @@ docker build --network=host \
 - 容器内解析器以非 root 用户（`uid 10001`）运行、只能写临时目录，浏览器位于 `/opt/ms-playwright`。旧版 Office 转换在隔离下执行，要求容器运行环境允许进程加载 seccomp 过滤；不支持时会报 `converter isolation` 失败而不退回无保护转换。进入容器排查默认是 `10001`，需 root 权限请显式加 `-u root`。
 - 启用 WPS 解析时，从应用的同一提交重建 DocReader 镜像并替换容器。gRPC 健康检查通过后，用 `ListEngines` 确认支持 `wps`、`et`、`dps`。在隔离环境分别用三种格式的样本核对 `Read` 和 `ReadStream` 提取的正文。另用需要转换的旧版文件验证隔离转换，不能只测改名的 OOXML 文件。
 
+### 隔离构建证据
+
+应用镜像的 migrate 工具版本跟随根模块的直接依赖，Go 默认启用校验数据库。解析镜像与 CI 使用相同版本的 uv，更新时须一并核对锁文件和构建配方测试。
+
+从同一完整提交运行 `python scripts/octo.py modes --tree <提交> --json`。用 `--export <新归档>` 导出，解入空目录，在 POSIX 构建机用同一提交和 `--root <解包目录>` 核对文件模式。保存版本、完整提交、配方摘要、基础镜像摘要、工具版本及产物 ID。复用缓存时核对依赖层命中、源码层刷新和镜像内的提交标识。锁文件校验不覆盖独立下载的编译工具和基础镜像。
+
+在隔离环境按实际进程身份验证。应用以 `appuser` 读取配置和提示词，前端由实际工作进程返回首页及其引用的静态资源，解析器以 `10001` 读取合成样本并核对正文与图片。记录通过与失败项。配方检查、容器启动或健康响应不能代替这些验证。
+
 ## 3. 替换与持久存储边界
 
 应用容器可设置 `WEKNORA_AGENT_MCP_DIRECTORY_MAX_AGE` 指定 MCP 工具目录的刷新间隔，默认 1 小时，接受 Go 时长或秒数。负数关闭按时长刷新。服务版本、说明或工具定义变化仍可触发刷新。
@@ -127,14 +135,20 @@ docker build --network=host \
 
 可用 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_MB` 和 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_GB` 设置新空间配额。MB 为正数时优先，各项以系统设置中已保存的值为准。详见[新空间的存储配额](../product/configuration.md#新空间的存储配额)。
 
-执行顺序（先初始化数据库与迁移，再起全套服务）：
+### 启动前核对环境和旧卷
+
+开发、测试和生产分别指定项目名、变量文件、凭据、网络及数据卷。检查当前终端导出的变量是否覆盖环境文件。先以 `docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> config --quiet` 校验，再在本地核对实际镜像、端口、卷与挂载目标。不要把解析出的密钥和完整配置写入日志。每条后续命令沿用同一项目名和文件。
+
+已有环境沿用原项目名，不能根据仓库或检出目录名推断。对照原容器挂载与新配置，逐项核实数据库、文件、缓存、向量库、图库和自定义绑定。卷缺失、项目名变化、挂载不一致或已有库意外为空时停止，不启动、不初始化、不迁移。模板会按项目名创建新卷，语法检查无法发现数据错位。
+
+以下顺序只用于确认的新环境。已有环境升级按[上线流程](release-procedure.md)处理。
 
 ```sh
-docker compose -f deploy/octo/compose.yaml --env-file <你的变量文件> up -d postgres
-docker compose -f deploy/octo/compose.yaml --env-file <你的变量文件> --profile migrate run --rm migrate
-docker compose -f deploy/octo/compose.yaml --env-file <你的变量文件> exec postgres \
+docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> up -d postgres
+docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> --profile migrate run --rm migrate
+docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> exec postgres \
   psql -U <DB_USER> -d <DB_NAME> -c "SELECT * FROM schema_migrations"
-docker compose -f deploy/octo/compose.yaml --env-file <你的变量文件> up -d
+docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> up -d
 ```
 
 CI 验证范围：`Octo compose config` 验证模板解析；`Octo compose smoke` 拉起公共镜像服务（PostgreSQL、Redis、Milvus、Neo4j、Embedding 适配器）并在空库上跑通全部 PostgreSQL 迁移。尚未在 CI 验证的是：`app`、`frontend`、`docreader` 三个自建镜像联动启动、模板内 `migrate` 一次性服务与真实检索/解析；首次用于新环境时按 [上线流程](release-procedure.md) 逐项验收。

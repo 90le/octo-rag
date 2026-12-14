@@ -8,6 +8,7 @@ PR, instead of in the middle of a release: `python3 scripts/test_octo_build_reci
 """
 
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -99,6 +100,86 @@ class Render(unittest.TestCase):
         ]
         positions = [rendered.index(item) for item in order]
         self.assertEqual(positions, sorted(positions))
+
+
+class BuildContracts(unittest.TestCase):
+    """Static checks only. Runtime identity and cache hits need isolated images."""
+
+    def assert_order(self, source, *steps):
+        body = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+        for step in steps:
+            self.assertIn(step, body, step)
+            body = body.split(step, 1)[1]
+
+    def test_migrate_tracks_the_go_module_and_checksum_database(self):
+        module = "github.com/golang-migrate/migrate/v4"
+        manifest = (ROOT / "go.mod").read_text(encoding="utf-8")
+        pins = re.findall(r"(?m)^[ \t]*(?:require\s+)?" + re.escape(module) + r"\s+(v\S+)", manifest)
+        self.assertEqual(len(pins), 1)
+        hint = (ROOT / "scripts/migrate.sh").read_text(encoding="utf-8")
+        self.assertIn(module + "/cmd/migrate@" + pins[0] + '"', hint)
+        build = (ROOT / "scripts/build_images.sh").read_text(encoding="utf-8")
+        self.assertIn('--build-arg GOSUMDB_ARG=${GOSUMDB:-"sum.golang.org"}', build)
+        app = DOCKERFILE.read_text(encoding="utf-8")
+        for cache in (False, True):
+            with self.subTest(cache_parser=cache):
+                named, _ = split_stages(recipe.render(app, cache_parser=cache))
+                builder = "\n".join(s for s in named["builder"] if not s.lstrip().startswith("#"))
+                self.assert_order(builder, "ARG GOSUMDB_ARG=sum.golang.org", "ENV GOSUMDB=${GOSUMDB_ARG}",
+                                  "go install", module + "/cmd/migrate@" + pins[0], "go mod download")
+                self.assertEqual(re.findall(re.escape(module) + r"""/cmd/migrate@([^\s"'\\]+)""", builder), pins)
+
+    def test_reader_pins_uv_before_sync(self):
+        source = (ROOT / "docker/Dockerfile.docreader").read_text(encoding="utf-8")
+        named, _ = split_stages(source)
+        builder = "\n".join(s for s in named["builder"] if not s.lstrip().startswith("#"))
+        workflow = (ROOT / ".github/workflows/docreader.yml").read_text(encoding="utf-8")
+        pins = re.findall(r"""uses:\s*astral-sh/setup-uv@\S+\s+with:\s+version:\s*["']?(\d+\.\d+\.\d+)["']?\s""",
+                          workflow)
+        self.assertEqual(len(pins), 1)
+        version = pins[0]
+        if "${UV_VERSION}" in builder:
+            self.assert_order(builder, "ARG UV_VERSION=" + version, "uv==${UV_VERSION}")
+            builder = builder.replace("${UV_VERSION}", version)
+        self.assert_order(builder, "pip install", "uv==" + version, "uv sync --locked")
+        self.assertEqual(re.findall(r"""uv==([^\s"'\\]+)""", builder), [version])
+
+    def test_lock_inputs_precede_source_and_commit_arguments(self):
+        for cache in (False, True):
+            with self.subTest(cache_parser=cache):
+                app = recipe.render(DOCKERFILE.read_text(encoding="utf-8"), cache_parser=cache)
+                self.assert_order(app, "COPY go.mod go.sum", "COPY third_party/anydoc-go/go.mod",
+                                  "target=/go/pkg/mod go mod download", "COPY . .", "ARG VERSION_ARG",
+                                  "ARG COMMIT_ID_ARG", "make build-prod", "COPY --from=builder /app/config",
+                                  "COPY --from=builder /app/migrations")
+        ui = (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8")
+        self.assert_order(ui, "COPY package.json package-lock.json", "npm ci", "COPY . .",
+                          "ARG VITE_FRONTEND_COMMIT", "npm run build", "/usr/share/nginx/html")
+        reader = (ROOT / "docker/Dockerfile.docreader").read_text(encoding="utf-8")
+        self.assert_order(reader, "COPY docreader/pyproject.toml docreader/uv.lock", "uv sync --locked",
+                          "COPY docreader docreader", "ARG VERSION_ARG", "ARG COMMIT_ID_ARG",
+                          "COPY --from=builder /app/docreader", "USER 10001:10001")
+
+    def test_migration_is_opt_in_and_uses_the_app_image(self):
+        # Check the source template, never an operator's resolved credentials.
+        services, current = {}, None
+        for line in (ROOT / "deploy/octo/compose.yaml").read_text(encoding="utf-8").splitlines():
+            if line == "services:":
+                current = None
+            elif line.startswith(("networks:", "volumes:")):
+                break
+            elif line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+                current = services.setdefault(line.strip()[:-1], [])
+            elif line.startswith("    ") and current is not None:
+                current.append(line.strip())
+        app, migrate = services["app"], services["migrate"]
+        image = [line for line in app if line.startswith("image:")]
+        self.assertEqual(len(image), 1)
+        self.assertIn("OCTO_APP_IMAGE", image[0])
+        self.assertEqual(image, [line for line in migrate if line.startswith("image:")])
+        self.assertIn('profiles: ["migrate"]', migrate)
+        for key in ("AUTO_MIGRATE", "AUTO_RECOVER_DIRTY"):
+            self.assertEqual([s for s in app if s.startswith(f"- {key}=")], [f"- {key}=${{{key}:-false}}"])
 
 
 class Anchors(unittest.TestCase):

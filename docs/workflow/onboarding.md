@@ -96,6 +96,10 @@ python3 scripts/check_docs.py && python3 scripts/check_octo_identity.py
 
 交接给人或 AI 都用下面的任务模板。完成时逐条回答后面的问题；答不上来的写“未验证”并给出核验方法，不用猜测填满。
 
+### 新环境接手演练
+
+由未参与原改动的接手者在干净检出中独立执行。先运行 `python scripts/octo.py context`、`python scripts/octo.py impact` 和 `python scripts/octo.py doctor`，对照固定提交、任务账本和已合并内容。按分配的范围完成一个小改动、聚焦测试和自检，记录同一提交的实际 CI 结果，按[隔离演练](../ops/release-procedure.md#隔离演练与失败续跑)验证交接。记录每处需人工补充的工具、配置、权限和恢复步骤。无法获取 CI 或缺少隔离环境时保留待验，不能从生产复制凭据或借用生产卷。
+
 ### 结束一个任务之前
 
 - 分支已提交，PR 已开或已合并；仓库里没有留下临时文件（临时内容只在 `.scratch/`）。
