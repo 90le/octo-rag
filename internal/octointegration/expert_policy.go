@@ -27,6 +27,7 @@ type ExpertPolicy struct {
 	Revision  int64
 }
 
+// TableName binds both policy kinds to the versioned Octo restriction table.
 func (ExpertPolicy) TableName() string { return "octo_expert_policies" }
 
 type expertPolicyView struct {

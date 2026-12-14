@@ -64,6 +64,19 @@ func (f *relayChannel) AllowedRelayTargets(ctx context.Context, tenant uint64, o
 // RelayStrategy is pinned to this receipt and verified again before each send.
 func (f *relayChannel) RelayStrategy() string { return f.strategy }
 
+func (f *relayChannel) verifyExpertAccess(ctx context.Context, t oi.RelayTarget) error {
+	permit, strategy, err := f.store.ExpertRestrictions(ctx, t.TenantID, f.in.AgentID, f.origin.ScopeID)
+	if err != nil || strategy != f.strategy || !permit(t.ID) {
+		return oi.ErrRelayDenied
+	}
+	for _, part := range f.selected {
+		if !permit(part.ID) {
+			return oi.ErrRelayDenied
+		}
+	}
+	return nil
+}
+
 // Compare the live roster with the audience approved in the Web console, not
 // with any in-band claims from the worker or the text of the source message.
 func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNative, error) {
@@ -92,15 +105,17 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		if err != nil || allowed[t.ID] != t {
 			return oi.ErrRelayDenied
 		}
-		permit, strategy, err := f.store.ExpertRestrictions(ctx, t.TenantID, f.in.AgentID, f.origin.ScopeID)
-		if err != nil || strategy != f.strategy || !permit(t.ID) {
+		if f.verifyExpertAccess(ctx, t) != nil {
 			return oi.ErrRelayDenied
 		}
 		roster, err := a.PreflightRelay(ctx, uid, t.GroupID, t.BotUID)
 		if err != nil {
 			return oi.ErrRelayDenied
 		}
-		return f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest)
+		if err := f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest); err != nil {
+			return err
+		}
+		return f.verifyExpertAccess(ctx, t)
 	}
 	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
@@ -229,6 +244,9 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 	prior, _, fresh, err := f.claims.Claim(ctx, target, "answer", key, "")
 	if err != nil || !fresh {
 		return prior, err
+	}
+	if err := f.verifyExpertAccess(ctx, target); err != nil {
+		return "", err
 	}
 	send, id := relayReceiptContext(ctx)
 	if err = f.in.Reply(send, text); err != nil || *id == "" {

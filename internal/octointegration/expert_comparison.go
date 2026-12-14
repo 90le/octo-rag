@@ -35,7 +35,7 @@ func (s *RelayStore) comparisonParts(ctx context.Context, tenant uint64, in Rela
 		sub := in
 		sub.Product, sub.Question = part.Product, part.Question
 		d, err := s.Route(ctx, tenant, sub)
-		if err != nil || seen[d.TargetID] || (d.Action != "product" && d.Action != "joint") {
+		if err != nil || seen[d.TargetID] || !d.allowsProductPart() {
 			return nil, ErrRelayDenied
 		}
 		view, err := s.readRule(ctx, tenant, d.TargetID)

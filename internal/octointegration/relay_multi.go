@@ -93,7 +93,7 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 	}
 	tenant := b.input.Parent.TenantID
 	d, err := b.store.Route(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent, Product: q.Product, Question: text})
-	if err != nil || (d.Action != "product" && d.Action != "joint") {
+	if err != nil || !d.allowsProductPart() {
 		return job, ErrRelayDenied
 	}
 	t, err := b.store.Target(ctx, tenant, d.TargetID)

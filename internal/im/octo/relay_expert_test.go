@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -19,7 +20,7 @@ func activateExpert(t *testing.T, f *relayFlow, policy string) string {
 	t.Helper()
 	target := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": testRelayGroup, "bot_uid": "expert_bot"})
 	path := "/targets/" + target["id"].(string)
-	rule := oi.RelayRule{Name: "Example", Responsibility: "服务范围仅内部可见", ScopeIDs: []string{"scope"}, Roles: []string{"member"}, Strategy: "auto", BusinessContext: "企业广告监测的数据标准库", AnswerExclusions: []string{"编译器"}, ReusePolicy: policy}
+	rule := oi.RelayRule{Name: "Example", Aliases: []string{"同名产品"}, Responsibility: "服务范围仅内部可见", ScopeIDs: []string{"scope"}, Roles: []string{"member"}, Strategy: "product_first", BusinessContext: "企业广告监测的数据标准库", AnswerExclusions: []string{"编译器"}, ReusePolicy: policy}
 	f.adminRequest(t, "PUT", path+"/rule", gin.H{"revision": 1, "rule": rule})
 	check := f.adminRequest(t, "POST", path+"/preflight", gin.H{"revision": 2})
 	body := gin.H{"revision": 2, "confirmation_token": check["confirmation_token"], "confirm_readonly": true, "confirm_audience": true}
@@ -134,6 +135,20 @@ func TestRelayExpertMetricComparison(t *testing.T) {
 	require.EqualValues(t, 1, f.replies.Load())
 }
 
+func TestRelayExpertPausedPeerStaysLocal(t *testing.T) {
+	f := newRelayFlow(t)
+	path := activateExpert(t, f, "auto")
+	f.activate(t, "Sample", "second_bot")
+	f.adminRequest(t, "POST", path+"/pause", gin.H{"revision": 3})
+	for id, q := range map[string]string{"42": "Example 和 Sample 哪个更好", "43": "Sample 和同名产品有何差异"} {
+		handled, err := f.run(t, f.question(t, id, "alice", q))
+		require.NoError(t, err)
+		require.False(t, handled)
+	}
+	require.Zero(t, f.creates.Load())
+	require.Zero(t, f.asks.Load())
+}
+
 func TestRelayExpertMissingPeerStaysLocal(t *testing.T) {
 	f := newRelayFlow(t)
 	activateExpert(t, f, "auto")
@@ -207,7 +222,47 @@ func TestRelayExpertFreshAndBudget(t *testing.T) {
 	}
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
-	_, _ = f.run(t, f.question(t, "46", "bob", "Example "+strings.Repeat("甲", 1940)))
+	_, _ = f.run(t, f.question(t, "46", "alice", "Example "+strings.Repeat("甲", 1940)))
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
+}
+
+func TestRelayExpertSplitPunctuation(t *testing.T) {
+	for _, q := range []string{"Example 如何配置？；Sample 如何使用？", "Example 如何配置？\nSample 如何使用？"} {
+		f := newRelayFlow(t)
+		f.activate(t, "Example", "expert_bot")
+		f.activate(t, "Sample", "second_bot")
+		handled, err := f.run(t, f.question(t, "42", "alice", q))
+		require.NoError(t, err)
+		require.True(t, handled)
+		require.EqualValues(t, 2, f.asks.Load())
+		require.EqualValues(t, 1, f.replies.Load())
+	}
+}
+
+func TestRelayExpertRevokeDuringPreflight(t *testing.T) {
+	f := newRelayFlow(t)
+	f.activate(t, "Example", "expert_bot")
+	platform := f.platform(t)
+	var revoked atomic.Bool
+	server := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/bot/groups/"+testRelayGroup+"/members" && !revoked.Load() {
+			var claims int64
+			if err := f.a.db.Model(&relayClaim{}).Where("kind='thread'").Count(&claims).Error; err != nil {
+				t.Error(err)
+			}
+			if claims > 0 && revoked.CompareAndSwap(false, true) {
+				if err := f.a.db.Exec("INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,'scope','scope','disabled','[]','inherit',1)").Error; err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		platform(w, r)
+	})
+	f.a.api.base = server.api.base
+	_, _ = f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
+	require.True(t, revoked.Load())
+	require.Zero(t, f.creates.Load())
+	require.Zero(t, f.asks.Load())
+	require.Zero(t, f.replies.Load())
 }

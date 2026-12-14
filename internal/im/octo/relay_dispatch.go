@@ -85,6 +85,15 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)
+	// Multiple question marks are unsafe inside one request, but explicit
+	// boundaries can be validated independently without sending the whole text.
+	splitQuestion := err == nil && d.Reason == "mixed_question" || errors.Is(err, oi.ErrInvalid) && strings.Contains(input.Question, "\n")
+	if splitQuestion && f.followup == "" && strings.ContainsAny(input.Question, ";；\n") {
+		split := oi.RelayDecision{Action: "clarify"}
+		if _, e := s.ProductParts(ctx, a.tenantID, input, split); e == nil {
+			d, err = split, nil
+		}
+	}
 	if err != nil || d.Action == "local" {
 		return false, nil
 	}

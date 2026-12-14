@@ -37,15 +37,22 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 		RuleJSON *string
 	}
 	db := s.db.WithContext(ctx)
-	if err := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND enabled = ?", tenant, true).Find(&targets).Error; err != nil {
+	query := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant)
+	if question == "" {
+		query = query.Where("enabled = ?", true)
+	}
+	if err := query.Find(&targets).Error; err != nil {
 		return nil, err
 	}
 	for _, t := range targets {
+		if !t.Enabled && t.RuleJSON == nil {
+			continue
+		}
 		var rule RelayRule
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
 			return nil, ErrRelayDenied
 		}
-		if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
+		if !t.Enabled || !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
 			if question != "" && relayMentionKind(&rule, question) != "" {
 				return nil, ErrRelayDenied
 			}
@@ -54,6 +61,10 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 		out[t.ID] = t.RelayTarget
 	}
 	return out, nil
+}
+
+func (d RelayDecision) allowsProductPart() bool {
+	return d.Action == "product" || d.Action == "joint" || d.Action == "product_first"
 }
 
 // RelaySender returns only the sending account pinned to the enabled revision.
@@ -155,7 +166,7 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	for _, part := range parts {
 		in.Question = strings.TrimSpace(part)
 		d, err := s.Route(ctx, tenant, in)
-		if err != nil || seen[d.TargetID] || (d.Action != "joint" && d.Action != "product") {
+		if err != nil || seen[d.TargetID] || !d.allowsProductPart() {
 			return nil, ErrRelayDenied
 		}
 		v, err := s.readRule(ctx, tenant, d.TargetID)
