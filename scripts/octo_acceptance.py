@@ -22,7 +22,17 @@ SCENARIOS = {
             "employee_retrieval/same_query_scope", "employee_retrieval/owner_after_revocation",
         ),
     },
+    "internal/agent/collaboration": {
+        "TestGroupLimitAndQueuedPauseAcrossSchedulers": (),
+        "TestRunningPauseRetainsLeaseAndRevalidatesTool": (),
+        "TestRetryAndTakeoverFenceOldExecutors": (),
+        "TestConcurrentRetriesConsumeExactlyOneTurnAndRespectBudget": (),
+        "TestNoRetryAfterToolPanicOrPendingApproval": (),
+    },
     "internal/application/service": {
+        "TestCollaborationControlsConcurrentTakeoverPublishesOnce": (),
+        "TestCollaborationControlsRejectForeignAndRevokedScopes": (),
+        "TestCollaborationControlsDoNotSupersedeApprovalsOrReplayTools": (),
         "TestOctoKnowledgeReplay": ("granted", "restricted", "absent", "outage"),
         "TestOctoAcceptanceExpiry": (),
         "TestManagedKnowledgeFileAliasesAndBindings": (),
@@ -82,6 +92,15 @@ SCENARIOS = {
         "TestOctoOutputEditFailureBoundaries": (),
     },
     "internal/im/octo": {
+        "TestOctoTeamE2E": (
+            "auto_group", "explicit_subarea_without_card_support", "required_group",
+            "stop_running_and_queued", "simple_auto", "single_document_auto",
+            "required_user_opt_out", "admin_disabled",
+        ),
+        "TestOctoTeamE2EApproval": ("confirm", "expired", "asset_changed", "grant_revoked"),
+        "TestOctoReplyPartsQuoteAndRecover": ("group", "subarea", "private"),
+        "TestOctoReplyPartsReauthorizeAndBind": (),
+        "TestOctoReplyPartsCancelBetweenResults": (),
         "TestOriginalArtifactInput": ("user", "group", "group____7"),
         "TestFileDeliveryCrashWindowsAndRecovery": (),
         "TestFileDeliveryRevocationAfterUploadIsNotSentOrReplayed": (),
