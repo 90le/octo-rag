@@ -14,6 +14,7 @@ import (
 // RelayBotDirectory returns only eligible user bots in a verified parent group.
 type RelayBotDirectory func(ctx context.Context, token, expectedUID, groupID string) (map[string]string, error)
 
+// WithRelayBots installs the read-only member directory.
 func (h *Handler) WithRelayBots(list RelayBotDirectory) *Handler {
 	h.relayBots = list
 	return h
@@ -31,6 +32,7 @@ func (h *Handler) checkProbeConnection(ctx context.Context, conn *Connection) er
 	return nil
 }
 
+// RelayBots lists eligible bots without disclosing other group members.
 func (h *Handler) RelayBots(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	account, group := c.Query("account_id"), c.Query("group_id")
@@ -72,6 +74,7 @@ func (h *Handler) RelayBots(c *gin.Context) {
 // Its arguments come exclusively from tenant records, never from the HTTP body.
 type RelayProbe func(ctx context.Context, token, expectedUID, groupID, targetUID string) (members, bots int, digest string, err error)
 
+// WithRelayProbe installs the read-only membership check.
 func (h *Handler) WithRelayProbe(probe RelayProbe) *Handler {
 	h.relayProbe = probe
 	return h

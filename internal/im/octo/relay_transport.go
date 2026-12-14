@@ -21,17 +21,19 @@ import (
 var (
 	// ErrRelayWriteUnknown means the caller must keep its durable reservation.
 	// A missing receipt is never permission to retry a create or send.
-	ErrRelayWriteUnknown = errors.New("Octo relay write receipt unconfirmed")
+	ErrRelayWriteUnknown = errors.New("unconfirmed Octo relay write receipt")
 	errRelayProtocol     = errors.New("invalid Octo relay channel or response")
 	relayGroup           = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	relayBot             = regexp.MustCompile(`^[A-Za-z0-9_-]{1,124}_bot$`)
 )
 
+// RelayThreadInfo describes a verified child in its parent group.
 type RelayThreadInfo struct {
 	GroupID, SubareaID string
 	Writable, Archived bool
 }
 
+// RelayReceipt binds the question ID to its sequence in the target child.
 type RelayReceipt struct {
 	ID  string
 	Seq uint32
@@ -58,6 +60,7 @@ func (a *Adapter) CreateRelayThread(ctx context.Context, group, key string) (Rel
 	return a.relayThread(ctx, group, "", key)
 }
 
+// InspectRelayThread checks ownership and status without reopening the thread.
 func (a *Adapter) InspectRelayThread(ctx context.Context, group, child string) (RelayThreadInfo, error) {
 	if !relayChild(child) {
 		return RelayThreadInfo{}, errRelayProtocol

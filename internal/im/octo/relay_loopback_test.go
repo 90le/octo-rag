@@ -2,7 +2,6 @@ package octo
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,17 +102,17 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 	a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case groupPath:
-			fmt.Fprintf(w, `{"group_no":"%s","status":1}`, testRelayGroup)
+			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
 		case groupPath + "/members":
-			fmt.Fprint(w, `[{"uid":"source_bot","role":2,"robot":1,"owner_uid":"one"},{"uid":"other_bot","role":0,"robot":1,"owner_uid":"two"}]`)
+			writeRelayFixture(t, w, "%s", `[{"uid":"source_bot","role":2,"robot":1,"owner_uid":"one"},{"uid":"other_bot","role":0,"robot":1,"owner_uid":"two"}]`)
 		case groupPath + "/threads":
 			creates.Add(1)
-			fmt.Fprintf(w, `{"group_no":"%s","short_id":"%s","channel_type":5,"channel_id":"%s","creator_uid":"source_bot","status":1}`, testRelayGroup, testRelayChild, testRelayChannel)
+			writeRelayFixture(t, w, `{"group_no":"%s","short_id":"%s","channel_type":5,"channel_id":"%s","creator_uid":"source_bot","status":1}`, testRelayGroup, testRelayChild, testRelayChannel)
 		case "/v1/bot/sendMessage":
 			sends.Add(1)
-			fmt.Fprint(w, `{"message_id":"81","message_seq":1}`)
+			writeRelayFixture(t, w, "%s", `{"message_id":"81","message_seq":1}`)
 		case "/v1/bot/messages/sync":
-			fmt.Fprintf(w, `{"messages":[
+			writeRelayFixture(t, w, `{"messages":[
  {"channel_id":"%[1]s","channel_type":5,"message_id":"82","message_seq":2,"from_uid":"other_bot","payload":{"type":1,"content":"旧答案","reply":{"message_id":"80"}}},
  {"channel_id":"%[1]s","channel_type":5,"message_id":"83","message_seq":3,"from_uid":"other_bot","payload":{"type":1,"content":"请稍候","reply":{"message_id":"81"}}},
  {"channel_id":"%[1]s","channel_type":5,"message_id":"84","message_seq":4,"from_uid":"other_bot","payload":{"type":1,"content":"参考设置说明","reply":{"message_id":"81"}}}]}`, testRelayChannel)
@@ -126,7 +125,7 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := db.DB()
 	require.NoError(t, err)
-	defer raw.Close()
+	defer func() { require.NoError(t, raw.Close()) }()
 	require.NoError(t, db.AutoMigrate(&oi.Connection{}, &oi.Scope{}, &types.AuditLog{}))
 	for _, name := range []string{"000084_octo_relay", "000085_octo_relay_rule"} {
 		sql, err := os.ReadFile("../../../migrations/sqlite/" + name + ".up.sql")

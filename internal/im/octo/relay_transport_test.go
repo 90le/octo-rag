@@ -42,7 +42,7 @@ func TestRelayTransportThread(t *testing.T) {
 		default:
 			t.Error("wrong thread route")
 		}
-		fmt.Fprintf(w, `{"data":{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"source_bot","status":%d}}`, testRelayGroup, testRelayChild, testRelayChannel, status)
+		writeRelayFixture(t, w, `{"data":{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"source_bot","status":%d}}`, testRelayGroup, testRelayChild, testRelayChannel, status)
 	})
 	ctx := context.Background()
 	info, err := a.CreateRelayThread(ctx, testRelayGroup, "private")
@@ -65,7 +65,7 @@ func TestRelayTransportThreadMismatch(t *testing.T) {
 		strings.Replace(base, `"status":1`, `"status":3`, 1),
 	} {
 		a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, item)
+			writeRelayFixture(t, w, "%s", item)
 		})
 		ctx := context.Background()
 		if _, err := a.InspectRelayThread(ctx, testRelayGroup, testRelayChild); err == nil {
@@ -89,13 +89,13 @@ func TestRelayTransportSendAndSync(t *testing.T) {
 			if len(b) != 3 || string(payload) != `{"content":"@expert_bot ask","mention":{"entities":[{"length":11,"offset":0,"uid":"expert_bot"}],"uids":["expert_bot"]},"type":1}` {
 				t.Errorf("unexpected mention: %s", payload)
 			}
-			fmt.Fprint(w, `{"message_id":9007199254740993,"message_seq":42}`)
+			writeRelayFixture(t, w, "%s", `{"message_id":9007199254740993,"message_seq":42}`)
 		case "/v1/bot/messages/sync":
 			if b["start_message_seq"] != float64(43) || b["pull_mode"] != float64(1) || b["limit"] != float64(25) {
 				t.Error("wrong cursor")
 			}
 			payload := base64.StdEncoding.EncodeToString([]byte(`{"type":1,"content":"answer","reply":{"message_id":"9007199254740993"}}`))
-			fmt.Fprintf(w, `{"messages":[
+			writeRelayFixture(t, w, `{"messages":[
 				{"channel_id":"%s","channel_type":5,"message_id":52,"message_seq":44,"from_uid":"expert_bot","payload":"%s"},
 				{"channel_id":"%s","channel_type":5,"message_id":"51","message_seq":43,"from_uid":"other_bot","payload":{"type":14,"plain":"other"}}
 			]}`, testRelayChannel, payload, testRelayChannel)
@@ -118,10 +118,10 @@ func TestRelayTransportSendAndSync(t *testing.T) {
 func TestRelayTransportNoWriteRetry(t *testing.T) {
 	for _, status := range []int{200, 403, 503} {
 		var writes atomic.Int32
-		a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+		a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
 			writes.Add(1)
 			w.WriteHeader(status)
-			fmt.Fprint(w, `{"message_id":1,"error":"private detail"}`)
+			writeRelayFixture(t, w, "%s", `{"message_id":1,"error":"private detail"}`)
 		})
 		ctx := context.Background()
 		_, createErr := a.CreateRelayThread(ctx, testRelayGroup, "reserve")
@@ -159,10 +159,17 @@ func TestRelayTransportRejectsMixedOrMissingHistory(t *testing.T) {
 			if !strings.Contains(string(body), `"start_message_seq":1`) {
 				t.Error("cursor zero must read from seq 1")
 			}
-			fmt.Fprintf(w, `{"messages":[%s]}`, item)
+			writeRelayFixture(t, w, `{"messages":[%s]}`, item)
 		})
 		if got, err := a.ReadRelayPage(context.Background(), testRelayGroup, testRelayChild, 0); err == nil || len(got) != 0 {
 			t.Fatal("accepted incomplete history")
 		}
+	}
+}
+
+func writeRelayFixture(t *testing.T, w http.ResponseWriter, format string, args ...any) {
+	t.Helper()
+	if _, err := fmt.Fprintf(w, format, args...); err != nil {
+		t.Errorf("writing mock IM response: %v", err)
 	}
 }
