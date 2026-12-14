@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -27,6 +28,10 @@ func (a *Adapter) updateInboxSnapshot(ctx context.Context, id string, saved Inbo
 }
 
 func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string) (bool, error) {
+	return a.preparePlannedReply(ctx, in, saved, text, evidence, 0)
+}
+
+func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int) (bool, error) {
 	originalState, attempts, authority := saved.State, saved.Attempts, saved.Authority
 	for range 4 {
 		if saved.State == "delivered" {
@@ -37,7 +42,7 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage
-			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[teamClaimKey] != "" &&
+			if json.Unmarshal([]byte(saved.Input), &source) == nil && (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "") &&
 				(saved.State != "reply_pending" || saved.Attempts >= 3 || text != saved.Reply ||
 					(saved.ErrorCode == "" && time.Since(saved.UpdatedAt) < 25*time.Second)) {
 				// A late worker cannot reopen an interrupted turn, replace a
@@ -49,14 +54,23 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 			"state": "reply_pending", "reply": text, "error_code": "",
 			"attempts": gorm.Expr("attempts + 1"), "updated_at": time.Now(),
 		}
-		if evidence != "" && in.ChatType == im.ChatTypeGroup && in.MessageType == im.MessageTypeText {
+		quality := evidence != "" && in.ChatType == im.ChatTypeGroup && in.MessageType == im.MessageTypeText
+		if quality || cut > 0 {
 			var original im.IncomingMessage
 			if json.Unmarshal([]byte(saved.Input), &original) == nil && original.Extra != nil {
-				original.Extra[octobusiness.QualityTurnKey] = evidence
+				if quality {
+					original.Extra[octobusiness.QualityTurnKey] = evidence
+				}
+				if cut > 0 {
+					original.Extra[replyCutKey] = strconv.Itoa(cut)
+				}
 				if encoded, err := json.Marshal(&original); err == nil {
 					fields["input"] = string(encoded)
 				}
 			}
+		}
+		if cut > 0 && fields["input"] == nil {
+			return false, im.ErrScopeDenied
 		}
 		if ok, err := a.updateInboxSnapshot(ctx, in.MessageID, saved, fields); err != nil || ok {
 			return ok, err

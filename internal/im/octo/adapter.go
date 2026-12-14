@@ -277,12 +277,17 @@ func leadingNativeCommandText(text string, entities []wire.Entity, uid string) (
 }
 
 func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage) error {
+	return a.sendReply(ctx, in, reply, 0)
+}
+
+func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
 	if a.ignoresGroupMessage(in) {
 		return a.ignoreUnmentionedInbox(ctx, in)
 	}
 	receiptScope := a.deletionReceipt(ctx, in)
 	if receiptScope != nil {
 		reply = &im.ReplyMessage{Content: deletionReceiptText, IsFinal: true}
+		cut = 0
 	}
 	if reply != nil && strings.TrimSpace(reply.Content) == "NO_REPLY" {
 		a.finishNoReply(ctx, in)
@@ -295,6 +300,7 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	if reply.IsStreaming && !reply.IsFinal {
 		return nil
 	}
+	var parts replyParts
 	if a.db != nil {
 		scope := receiptScope
 		var scopeErr error
@@ -307,46 +313,22 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			_ = a.inboxQuery(ctx, in.MessageID).Where("state <> ?", "delivered").Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed"}).Error
 			return im.ErrScopeDenied
 		}
-		send, err := a.preparePendingReply(ctx, in, saved, reply.Content, octobusiness.EncodedQualityTurn(ctx))
+		var err error
+		parts, err = a.replyPlan(in, saved, reply.Content, cut)
+		if err != nil {
+			return err
+		}
+		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, octobusiness.EncodedQualityTurn(ctx), parts.cut)
 		if err != nil || !send {
 			return err
 		}
 	}
-	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
-	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
-		return errors.New("missing Octo reply target")
-	}
-	target := in.Extra["octo_channel_id"]
-	if kind == 1 {
-		target = in.UserID
-	}
-	if _, err = wire.ParseScope(target, byte(kind)); err != nil {
-		return err
-	}
-	id := in.Extra["octo_message_id"]
-	if !wire.DecimalID(id) {
-		return errors.New("missing original Octo message ID")
-	}
-	text := reply.Content
-	payload, text := nativeReplyPayload(in, kind, text)
-	if receiptScope == nil {
-		a.contactEntities(ctx, in, text, payload)
-	}
-	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
-	var result struct {
-		ID json.RawMessage `json:"message_id"`
-	}
-	if err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{"channel_id": target, "channel_type": kind, "client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+":reply")).String(), "payload": payload}, &result); err != nil {
-		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+	if parts.cut > 0 {
+		if err := a.deliverParts(ctx, parts, reply.Content); err != nil {
+			return err
 		}
+	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
 		return err
-	}
-	if wire.ReadID(result.ID) == "" {
-		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
-		}
-		return errors.New("Octo delivery was not acknowledged")
 	}
 	if a.db != nil {
 		if err := a.inboxQuery(ctx, in.MessageID).Updates(
@@ -366,6 +348,46 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			}
 			go a.sendConfirmationCards(ctx, &copyMsg)
 		}
+	}
+	return nil
+}
+
+func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) error {
+	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
+	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
+		return errors.New("missing Octo reply target")
+	}
+	target := in.Extra["octo_channel_id"]
+	if kind == 1 {
+		target = in.UserID
+	}
+	if _, err = wire.ParseScope(target, byte(kind)); err != nil {
+		return err
+	}
+	id := in.Extra["octo_message_id"]
+	if !wire.DecimalID(id) {
+		return errors.New("missing original Octo message ID")
+	}
+
+	payload, text := nativeReplyPayload(in, kind, text)
+	if contacts {
+		a.contactEntities(ctx, in, text, payload)
+	}
+	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
+	var result struct {
+		ID json.RawMessage `json:"message_id"`
+	}
+	if err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{"channel_id": target, "channel_type": kind, "client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+suffix)).String(), "payload": payload}, &result); err != nil {
+		if a.db != nil {
+			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+		}
+		return err
+	}
+	if wire.ReadID(result.ID) == "" {
+		if a.db != nil {
+			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
+		}
+		return errors.New("Octo delivery was not acknowledged")
 	}
 	return nil
 }
