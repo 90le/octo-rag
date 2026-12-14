@@ -137,11 +137,14 @@ def summary(tasks):
     ordered = sorted(tasks.values(), key=lambda t: (t["priority"], t["phase"], t["id"]))
     active = [t["id"] for t in ordered if t["status"] in ACTIVE]
     ready = [t["id"] for t in ordered if t["status"] == "ready"]
+    # Priority wins across work states. Within a priority, resume before starting.
+    queue = [t["id"] for t in ordered if t["status"] in (*ACTIVE, "ready")]
+    queue.sort(key=lambda k: (tasks[k]["priority"], tasks[k]["status"] == "ready"))
     return {
         "total": len(tasks), "completed": counts["completed"], "counts": dict(counts),
         "active": active, "ready": ready,
         "paused": [t["id"] for t in ordered if t["status"] in PAUSED],
-        "next": (active or ready or [None])[0],
+        "queue": queue, "next": queue[0] if queue else None,
         "phases": {
             str(phase): dict(Counter(t["status"] for t in ordered if t["phase"] == phase))
             for phase in sorted({t["phase"] for t in ordered})
@@ -164,7 +167,7 @@ def main():
             require(args.task in tasks, f"未知任务 {args.task}")
             result = tasks[args.task]
         elif args.action == "next":
-            result = [tasks[k] for k in report["active"] + report["ready"]]
+            result = [tasks[k] for k in report["queue"]]
         else:
             result = report
     except (OSError, ValueError) as error:

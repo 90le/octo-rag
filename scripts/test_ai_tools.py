@@ -240,6 +240,20 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(self.roadmap.summary(self.read())["ready"], ["T0001"])
         self.assertEqual(self.read()["T0201"]["waiting_on"], ["T0101"])
 
+    def test_ready_p0_precedes_active_p1_but_does_not_unlock_blocked_work(self):
+        self.plan = self.plan.replace("T0001 | P0", "T0001 | P1").replace("G2 | T0001", "G2 | -")
+        self.first.update(status="in_progress", branch="codex/open", next_action="继续")
+        report = self.roadmap.summary(self.read())
+        self.assertEqual(report["next"], "T0101")
+        self.assertEqual(report["queue"], ["T0101", "T0001"])
+        self.records["T0101"].update(status="blocked", reason="待授权", next_action="等待")
+        self.assertEqual(self.roadmap.summary(self.read())["queue"], ["T0001"])
+        self.records["T0101"] = {"status": "pending"}
+        self.records["T0001"] = {"status": "pending"}
+        self.records["T0101"].update(status="in_progress", branch="codex/other", next_action="继续")
+        self.plan = self.plan.replace("T0001 | P1", "T0001 | P0")
+        self.assertEqual(self.roadmap.summary(self.read())["queue"], ["T0101", "T0001"])
+
     def test_real_evidence_and_commit_required(self):
         self.first.update(status="completed", pr=1, evidence=self.proof)
         with self.assertRaisesRegex(ValueError, "SHA"):
