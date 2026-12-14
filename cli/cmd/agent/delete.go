@@ -51,11 +51,11 @@ and writes input.confirmation_required to stderr. NEVER auto-pass -y
 without the user's explicit go-ahead — the exit-10 protocol exists
 exactly to guard against unintended deletes.`
 
-const agentDeleteExample = `  octo agent delete ag_abc           # interactive confirm
-  octo agent delete ag_abc -y        # no prompt
-  octo agent delete ag_abc -y --format json # bare {id, deleted:true} JSON`
+const agentDeleteExample = `  octo-rag agent delete ag_abc           # interactive confirm
+  octo-rag agent delete ag_abc -y        # no prompt
+  octo-rag agent delete ag_abc -y --format json # bare {id, deleted:true} JSON`
 
-// NewCmdDelete builds `octo agent delete <agent-id>`.
+// NewCmdDelete builds `octo-rag agent delete <agent-id>`.
 func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 	opts := &DeleteOptions{}
 	cmd := &cobra.Command{
@@ -95,8 +95,8 @@ func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 		RequiredFlags: []string{"<agent-id> (positional)"},
 		Output:        "envelope.data is {id, deleted:true}",
 		Examples: []string{
-			"octo agent delete ag_abc -y",
-			"octo agent delete ag_abc -y --format json",
+			"octo-rag agent delete ag_abc -y",
+			"octo-rag agent delete ag_abc -y --format json",
 		},
 		Warnings: []string{
 			"Requires explicit user approval (exit 10 / input.confirmation_required); never auto-add -y.",
@@ -107,7 +107,7 @@ func NewCmdDelete(f *cmdutil.Factory) *cobra.Command {
 }
 
 func runDelete(ctx context.Context, opts *DeleteOptions, fopts *cmdutil.FormatOptions, svc DeleteService, p prompt.Prompter) error {
-	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "agent", opts.AgentID, "agent.delete", []string{"octo", "agent", "delete", opts.AgentID, "-y"}); err != nil {
+	if err := cmdutil.ConfirmDestructive(p, opts.Yes, fopts.WantsJSON(), "delete", "agent", opts.AgentID, "agent.delete", []string{"octo-rag", "agent", "delete", opts.AgentID, "-y"}); err != nil {
 		return err
 	}
 	if err := svc.DeleteAgent(ctx, opts.AgentID); err != nil {

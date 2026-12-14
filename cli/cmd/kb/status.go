@@ -40,7 +40,7 @@ var kbStatusFields = []string{
 	"is_processing", "processing_count",
 }
 
-// NewCmdStatus builds `octo kb status <id>`.
+// NewCmdStatus builds `octo-rag kb status <id>`.
 func NewCmdStatus(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status <kb-id>",
@@ -50,12 +50,12 @@ func NewCmdStatus(f *cmdutil.Factory) *cobra.Command {
 1 HTTP call:
   reachable / knowledge_count / chunk_count / is_processing / processing_count
 
-For deep verification including failed_count, use 'octo kb check <id>'
+For deep verification including failed_count, use 'octo-rag kb check <id>'
 (1 + N HTTP, pages the doc list with parse_status=failed).
 
-For full metadata (config / pinned / tenant), use 'octo kb view <id>'.`,
-		Example: `  octo kb status kb_abc
-  octo kb status kb_abc --format json`,
+For full metadata (config / pinned / tenant), use 'octo-rag kb view <id>'.`,
+		Example: `  octo-rag kb status kb_abc
+  octo-rag kb status kb_abc --format json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -78,7 +78,7 @@ For full metadata (config / pinned / tenant), use 'octo kb view <id>'.`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "shallow health probe of a knowledge base (one HTTP call): reachability, no failed-doc aggregation",
 		RequiredFlags: []string{"<kb-id> (positional)"},
-		Examples:      []string{"octo kb status kb_abc"},
+		Examples:      []string{"octo-rag kb status kb_abc"},
 		Output:        "envelope.data is {id, reachable, retrieval_ready, ...}; retrieval_ready=false means no embedding model is bound (run `kb config set`), so the KB cannot index/retrieve; use `kb check` for deep failed-doc aggregation",
 	})
 	return cmd
@@ -137,7 +137,7 @@ func retrievalHint(ready bool) string {
 	if ready {
 		return ""
 	}
-	return identity.Text("  ← no embedding model bound; run `octo kb config set <id>`")
+	return identity.Text("  ← no embedding model bound; run `octo-rag kb config set <id>`")
 }
 
 // compile-time check: SDK client satisfies StatusService.

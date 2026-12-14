@@ -1,8 +1,8 @@
-// Package mcpcmd holds the `octo mcp` command tree.
+// Package mcpcmd holds the `octo-rag mcp` command tree.
 //
 // MCP (Model Context Protocol; https://spec.modelcontextprotocol.io/) is
 // the JSON-RPC 2.0 wire protocol agentic IDEs use to call external tools.
-// `octo mcp serve` exposes a curated subset of the CLI as MCP tools so
+// `octo-rag mcp serve` exposes a curated subset of the CLI as MCP tools so
 // an IDE-side agent can list / view / search / chat against the user's
 // active Octo profile without shelling out to the CLI per call. Most
 // tools are read-only; chat and session_ask create conversation/message
@@ -19,12 +19,12 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 )
 
-// NewCmd builds the `octo mcp` parent. Called from cli/cmd/root.go.
+// NewCmd builds the `octo-rag mcp` parent. Called from cli/cmd/root.go.
 func NewCmd(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Run octo as a Model Context Protocol server",
-		Long: `Exposes octo's tool surface as MCP tools so any
+		Short: "Run octo-rag as a Model Context Protocol server",
+		Long: `Exposes octo-rag's tool surface as MCP tools so any
 MCP-compatible client can call them over JSON-RPC.
 
 Curated 10-tool surface: kb_list / kb_view / doc_list / doc_view /

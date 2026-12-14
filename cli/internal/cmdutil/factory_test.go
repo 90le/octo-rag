@@ -55,7 +55,7 @@ func TestFactory_Lazy(t *testing.T) {
 
 // TestNew_FoundationDefaults verifies the production New() returns a usable
 // Factory and that Client surfaces auth.unauthenticated when no current
-// profile is configured (the precondition for `octo auth login`).
+// profile is configured (the precondition for `octo-rag auth login`).
 func TestNew_FoundationDefaults(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // empty config → no current profile
 	f := New()
@@ -178,7 +178,7 @@ func TestBuildClient_NoCurrentProfile(t *testing.T) {
 	// fails with no profile → an agent execing retry_argv would loop); it must
 	// point at profile creation instead.
 	detail := ErrorToDetail(err)
-	assert.NotEqual(t, []string{"octo", "auth", "login"}, detail.RetryArgv,
+	assert.NotEqual(t, []string{"octo-rag", "auth", "login"}, detail.RetryArgv,
 		"zero-state retry_argv must not loop back to auth login")
 	assert.Contains(t, detail.RetryArgv, "profile", "zero-state retry_argv should point at profile setup")
 }

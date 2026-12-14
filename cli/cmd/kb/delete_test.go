@@ -167,7 +167,7 @@ func TestDelete_JSONOut_WithYes_Proceeds(t *testing.T) {
 
 func TestKbDelete_NoYes_JSONMode_AttachesRiskAndRetry(t *testing.T) {
 	// Non-TTY + JSON mode without -y must return CodeInputConfirmationRequired
-	// with risk.action == "kb.delete" and retry_argv == [octo kb delete kb_x -y].
+	// with risk.action == "kb.delete" and retry_argv == [octo-rag kb delete kb_x -y].
 	// Regression test for H1: ConfirmDestructive must attach risk + retry_argv.
 	iostreams.SetForTest(t)
 	svc := &fakeDeleteSvc{}
@@ -185,5 +185,5 @@ func TestKbDelete_NoYes_JSONMode_AttachesRiskAndRetry(t *testing.T) {
 	require.NotNil(t, ce.Risk, "expected risk metadata on confirmation_required error")
 	assert.Equal(t, "kb.delete", ce.Risk.Action, "expected risk.action == kb.delete")
 	assert.Equal(t, "destructive", ce.Risk.Level, "expected risk.level == destructive")
-	assert.Equal(t, []string{"octo", "kb", "delete", "kb_x", "-y"}, ce.RetryArgv, "expected retry_argv")
+	assert.Equal(t, []string{"octo-rag", "kb", "delete", "kb_x", "-y"}, ce.RetryArgv, "expected retry_argv")
 }

@@ -1,4 +1,4 @@
-// Command octo is a CLI for 业问 Octo knowledge bases.
+// Command octo-rag is a CLI for 业问 · Octo RAG knowledge bases.
 package main
 
 import (

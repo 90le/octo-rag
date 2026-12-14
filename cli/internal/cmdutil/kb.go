@@ -68,6 +68,6 @@ func ResolveKBNameToID(ctx context.Context, lister KBLister, name string) (strin
 		msg := fmt.Sprintf("knowledge base name %q matches %d knowledge bases — pass the kb id instead",
 			name, len(matches))
 		return "", NewError(CodeInputInvalidArgument, msg).
-			WithHint(identity.Text("`octo kb list` shows the ids"))
+			WithHint(identity.Text("`octo-rag kb list` shows the ids"))
 	}
 }

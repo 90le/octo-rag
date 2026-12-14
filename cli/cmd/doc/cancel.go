@@ -14,7 +14,7 @@ func newCmdCancelParse(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "cancel-parse <doc-id>",
 		Short:   "Cancel parsing for a pending or processing document, including finalization",
-		Example: "  octo doc cancel-parse doc_abc",
+		Example: "  octo-rag doc cancel-parse doc_abc",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			format, err := cmdutil.CheckFormatFlag(c)

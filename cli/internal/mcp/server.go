@@ -1,6 +1,6 @@
-// Package mcp wires the curated octo tool set to an
+// Package mcp wires the curated octo-rag tool set to an
 // modelcontextprotocol/go-sdk server. RunStdio is the entry point invoked
-// by `octo mcp serve`.
+// by `octo-rag mcp serve`.
 //
 // Design notes:
 //

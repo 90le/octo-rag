@@ -34,7 +34,7 @@ type ViewService interface {
 	GetAgent(ctx context.Context, agentID string) (*sdk.Agent, error)
 }
 
-// NewCmdView builds `octo agent view <agent-id>`.
+// NewCmdView builds `octo-rag agent view <agent-id>`.
 func NewCmdView(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "view <agent-id>",
@@ -46,9 +46,9 @@ fields are omitted; sections with no set fields are suppressed entirely.
 
 Pass --format json for the bare SDK Agent object (config nested, not flattened).
 Use --jq to project specific fields or reach into nested config.`,
-		Example: `  octo agent view ag_abc
-  octo agent view ag_abc --format json --jq '{id, name, config}'   # top-level projection
-  octo agent view ag_abc --format json --jq '.config.system_prompt'`,
+		Example: `  octo-rag agent view ag_abc
+  octo-rag agent view ag_abc --format json --jq '{id, name, config}'   # top-level projection
+  octo-rag agent view ag_abc --format json --jq '.config.system_prompt'`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -67,7 +67,7 @@ Use --jq to project specific fields or reach into nested config.`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "fetch one custom agent's full configuration by id",
 		RequiredFlags: []string{"<agent-id> (positional)"},
-		Examples:      []string{"octo agent view agent_abc"},
+		Examples:      []string{"octo-rag agent view agent_abc"},
 		Output:        "envelope.data is the custom agent (id, name, description, is_builtin, and a nested config object holding model/kb_scope/...)",
 	})
 	return cmd

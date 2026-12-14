@@ -33,7 +33,7 @@ type stopResult struct {
 	Stopped   bool   `json:"stopped"`
 }
 
-// NewCmdStop builds `octo session stop <session-id> --message <id>`.
+// NewCmdStop builds `octo-rag session stop <session-id> --message <id>`.
 // This cancels server-side generation for one assistant message.
 //
 // Unlike Ctrl-C (which only drops the local connection while the server keeps
@@ -52,7 +52,7 @@ session. Unlike Ctrl-C (which only drops the local connection while the server
 keeps generating and billing tokens), this tells the server to stop.
 
 Symmetric with 'session resume': both key on (session_id, message_id).`,
-		Example: `  octo session stop sess_xyz --message msg_abc`,
+		Example: `  octo-rag session stop sess_xyz --message msg_abc`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.SessionID = args[0]
@@ -82,7 +82,7 @@ Symmetric with 'session resume': both key on (session_id, message_id).`,
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor:       "Stop server-side generation for an in-flight assistant message (counterpart to resume). The message_id comes from the init event of the chat / session ask / resume stream you're stopping.",
 		RequiredFlags: []string{"<session-id> (positional)", "--message (message_id from the init event of the stream you're stopping)"},
-		Examples:      []string{"octo session stop sess_xyz --message msg_abc"},
+		Examples:      []string{"octo-rag session stop sess_xyz --message msg_abc"},
 		Output:        "envelope {session_id, message_id, stopped:true}",
 	})
 	return cmd

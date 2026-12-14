@@ -113,14 +113,14 @@ class Rule:
 def cli_rules():
     """Keep CLI names and agent entry points aligned with the shared command tree."""
     yield Rule("identity", "业问 CLI 与兼容命令", "cli/internal/identity/identity.go", "contains",
-               ['Primary = "octo"', 'Alternate = "octo-rag"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
+               ['Primary = "octo-rag"', 'Alternate = "octo"', 'Legacy = "weknora"', '"OCTO_RAG_"', '"WEKNORA_"'])
     yield Rule("identity", "业问 CLI 命令入口", "cli/cmd/root.go", "contains",
-               ["identity.Command()", "业问 Octo CLI", "octo kb list"])
+               ["identity.Command()", "业问 · Octo RAG CLI", "octo-rag kb list"])
     yield Rule("identity", "业问 CLI 构建产物", "cli/Makefile", "contains",
-               ["octo$(GOEXE)", "octo-rag$(GOEXE)", "weknora$(GOEXE)"])
+               ["BINARY      := octo-rag$(GOEXE)", "install: build", "compat: build", "octo$(GOEXE) weknora$(GOEXE)"])
     for name in ("octo-shared", "octo-rag-search"):
         yield Rule("identity", f"CLI 技能 {name}", f"cli/skills/{name}/SKILL.md",
-                   "contains", [f"name: {name}", "`octo`"])
+                   "contains", [f"name: {name}", "`octo-rag`"])
 
 
 def kernel_brand_rules():
@@ -459,7 +459,7 @@ def builtin_skill_rules():
     agent_prompt = "config/prompt_templates/agent_system_prompt.yaml"
     yield Rule("identity", "工作区助手身份与命令", agent_prompt, "contains", [
         "You are the 业问 Octo assistant from 秒针 (Miaozhen).",
-        "For new Octo CLI examples, use octo.", "octo-rag",
+        "For new Octo CLI examples, use octo-rag.", "octo-rag",
         "notifies them in Octo", "Results arrive as Octo notifications",
     ])
     for name in ("agent_system_prompt", "system_prompt", "intent_prompts", "fallback"):

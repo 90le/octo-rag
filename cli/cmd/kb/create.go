@@ -46,7 +46,7 @@ type CreateService interface {
 	CreateKnowledgeBase(ctx context.Context, kb *sdk.KnowledgeBase) (*sdk.KnowledgeBase, error)
 }
 
-// NewCmdCreate builds `octo kb create <name>`. Positional <name> only,
+// NewCmdCreate builds `octo-rag kb create <name>`. Positional <name> only,
 // consistent with `agent create <name>`.
 func NewCmdCreate(f *cmdutil.Factory) *cobra.Command {
 	opts := &CreateOptions{}
@@ -87,14 +87,14 @@ func NewCmdCreate(f *cmdutil.Factory) *cobra.Command {
 			}
 			// --embedding-model accepts a model id or name (a UUID passes
 			// through; a name resolves among Embedding models). Configuring a
-			// KB's models fully is `octo kb config set`; this just pre-sets the
+			// KB's models fully is `octo-rag kb config set`; this just pre-sets the
 			// embedding model at creation.
 			if opts.EmbeddingModel, err = cmdutil.ResolveModelRef(c.Context(), cli, opts.EmbeddingModel, "Embedding"); err != nil {
 				return err
 			}
 			// --chat-model (id or name) pre-sets the KB's LLM at creation, so a
 			// KB can be born retrieval-ready in one step. Full model config
-			// (rerank / multimodal) is still `octo kb config set`.
+			// (rerank / multimodal) is still `octo-rag kb config set`.
 			if opts.ChatModel, err = cmdutil.ResolveModelRef(c.Context(), cli, opts.ChatModel, "KnowledgeQA"); err != nil {
 				return err
 			}
@@ -112,9 +112,9 @@ func NewCmdCreate(f *cmdutil.Factory) *cobra.Command {
 		UsedFor:       "Create a new knowledge base with the given name. Emits the created KB object with its id.",
 		RequiredFlags: []string{"<name> (positional)"},
 		Examples: []string{
-			`octo kb create "Eng Docs"`,
-			`octo kb create "Eng Docs" --embedding-model text-embedding-3-small --chat-model gpt-4o-mini  # retrieval-ready in one step`,
-			`octo kb create "Eng Docs" --jq .data.id   # capture id to chain into doc upload --kb`,
+			`octo-rag kb create "Eng Docs"`,
+			`octo-rag kb create "Eng Docs" --embedding-model text-embedding-3-small --chat-model gpt-4o-mini  # retrieval-ready in one step`,
+			`octo-rag kb create "Eng Docs" --jq .data.id   # capture id to chain into doc upload --kb`,
 		},
 		Output: "envelope.data is the created KnowledgeBase object with id, name, type, embedding_model_id, summary_model_id",
 	})
@@ -156,7 +156,7 @@ func runCreate(ctx context.Context, opts *CreateOptions, fopts *cmdutil.FormatOp
 	// the agent to discover a silent-draft KB via a later empty search.
 	var meta *output.Meta
 	if created.EmbeddingModelID == "" {
-		meta = &output.Meta{Hint: identity.Text("retrieval_ready=false: no embedding model bound. Uploaded docs will not be searchable until you run `octo kb config set ") + created.ID + " --embedding-model <id> --chat-model <id>` (create the KB with --embedding-model/--chat-model to skip this step)."}
+		meta = &output.Meta{Hint: identity.Text("retrieval_ready=false: no embedding model bound. Uploaded docs will not be searchable until you run `octo-rag kb config set ") + created.ID + " --embedding-model <id> --chat-model <id>` (create the KB with --embedding-model/--chat-model to skip this step)."}
 	}
 
 	if fopts.WantsJSON() {

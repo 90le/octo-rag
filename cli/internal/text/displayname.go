@@ -3,8 +3,8 @@ package text
 // KnowledgeDisplayName picks the most informative human label for a
 // knowledge entry. File-uploads use FileName; URL / text entries fall
 // back to Title; the ID is the last-resort placeholder so a table cell
-// is never empty. Single source for the ordering - `octo doc list`
-// and `octo search docs` both call this so a Knowledge renders
+// is never empty. Single source for the ordering - `octo-rag doc list`
+// and `octo-rag search docs` both call this so a Knowledge renders
 // identically in either command.
 //
 // Takes the three fields directly rather than `sdk.Knowledge` so this
