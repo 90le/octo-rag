@@ -16,6 +16,8 @@ import (
 func TestOctoRelayOperationsRBAC(t *testing.T) {
 	for _, entry := range []struct{ method, path string }{
 		{http.MethodGet, "targets/:target_id/operations"},
+		{http.MethodGet, "policies/:kind/:owner_id"},
+		{http.MethodPut, "policies/:kind/:owner_id"},
 		{http.MethodPost, "targets/:target_id/pause"},
 		{http.MethodPost, "targets/:target_id/preflight"},
 		{http.MethodPost, "targets/:target_id/enable"},

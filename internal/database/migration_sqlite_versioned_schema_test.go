@@ -28,6 +28,7 @@ var versionedSQLiteTables = []string{
 	"octo_scopes",
 	"octo_connections",
 	"octo_relay_targets", "octo_relay_threads", "octo_relay_turns",
+	"octo_expert_policies",
 	"octo_scope_bindings",
 	"memory_extraction_sessions",
 	"task_pending_ops",
@@ -119,7 +120,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 87
+const expectedSQLiteMigrationVersion = 88
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -354,6 +355,54 @@ func TestSQLiteMigrationsUpgradeV16AddsSessionForkColumns(t *testing.T) {
 		)
 	}
 	require.True(t, sqliteColumnExists(t, db, "messages", "sandbox_checkpoint"))
+}
+
+func TestSQLiteMigrationsUpgradeExpertPolicies(t *testing.T) {
+	chdirAndRestore(t, sqliteRepoRoot(t))
+	db := openSQLiteDB(t, filepath.Join(t.TempDir(), "experts.db"))
+	driver, err := sqlite3migrate.WithInstance(db, &sqlite3migrate.Config{})
+	require.NoError(t, err)
+	m, err := migrate.NewWithDatabaseInstance("file://migrations/sqlite", "sqlite3", driver)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = m.Close() })
+
+	require.NoError(t, m.Migrate(87))
+	_, err = db.Exec(`INSERT INTO octo_relay_claims
+		(tenant_id, kind, request_key, target_id, revision, child, receipt)
+		VALUES (1, 'question', 'request', 'expert', 3, 'thread', 'sent')`)
+	require.NoError(t, err)
+	require.NoError(t, m.Steps(1))
+	version, dirty := sqliteMigrationState(t, db)
+	require.Equal(t, 88, version)
+	require.False(t, dirty)
+	var count int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM octo_expert_policies").Scan(&count))
+	require.Zero(t, count)
+
+	const insert = `INSERT INTO octo_expert_policies (tenant_id,kind,owner_id,mode,target_ids,strategy,revision)
+		VALUES (?, ?, 'same-id', 'selected', ?, ?, 1)`
+	for _, row := range [][]any{
+		{1, "agent", `["expert"]`, "explicit"},
+		{1, "scope", `["expert"]`, "inherit"},
+		{2, "agent", `["expert"]`, "local_first"},
+	} {
+		_, err = db.Exec(insert, row...)
+		require.NoError(t, err)
+	}
+	for _, row := range [][]any{
+		{1, "agent", `["other"]`, "joint"},
+		{2, "scope", `["expert"]`, "joint"},
+		{2, "scope", `{}`, "inherit"},
+	} {
+		_, err = db.Exec(insert, row...)
+		require.Error(t, err)
+	}
+
+	require.NoError(t, m.Steps(-1))
+	require.False(t, sqliteTableExists(t, db, "octo_expert_policies"))
+	require.NoError(t, m.Steps(1))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM octo_relay_claims WHERE receipt = 'sent'").Scan(&count))
+	require.Equal(t, 1, count)
 }
 
 // The allocation migration must come back off cleanly: both tables disappear,

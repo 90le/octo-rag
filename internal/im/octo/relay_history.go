@@ -34,6 +34,10 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if !ok || selected != "" && selected != t.ID || t.Revision != h.Revision || h.Generation <= 0 || h.Generation >= f.origin.Generation {
 		return oi.ErrRelayDenied
 	}
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil || !expert.CanReuse() {
+		return oi.ErrRelayTopicClosed
+	}
 	var row Inbox
 	var prior im.IncomingMessage
 	var grant im.ExecutionScope

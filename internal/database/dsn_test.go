@@ -244,6 +244,8 @@ func TestVerifyCATLSHandshakeParityBetweenPGXAndLibPQ(t *testing.T) {
 		t.Fatalf("write root.crt: %v", err)
 	}
 	t.Setenv("HOME", fakeHome)
+	// os.UserHomeDir uses USERPROFILE on Windows for both migration drivers.
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("PGSSLROOTCERT", "")
 	t.Setenv("PGSSLSNI", "")
 

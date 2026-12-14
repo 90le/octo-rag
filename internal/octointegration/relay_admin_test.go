@@ -94,6 +94,19 @@ func TestRelayAdminConfiguration(t *testing.T) {
 	require.Contains(t, list, target.ID)
 	require.Contains(t, list, `"name":"Example"`)
 	require.NotContains(t, list, "responsibility")
+	script, err := os.ReadFile("../../migrations/sqlite/000088_octo_expert_policies.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec(string(script)).Error)
+	ids, err := json.Marshal([]string{target.ID})
+	require.NoError(t, err)
+	for _, workspace := range []int{1, 2} {
+		require.NoError(t, s.db.Exec("INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (?, 'agent','agent','selected',?,'inherit',1)", workspace, string(ids)).Error)
+	}
+	catalog := relayRequest(t, r, http.MethodGet, "/targets?catalog=1", nil, false, 200)
+	require.Contains(t, catalog, `"agent_count":1`)
+	require.Contains(t, catalog, rule.Responsibility)
+	require.Contains(t, catalog, rule.ScopeIDs[0])
+	require.NotContains(t, catalog, rule.NegativeExamples[0])
 	reg := gin.H{"account_id": "relay", "group_id": "other", "bot_uid": "different"}
 	relayRequest(t, r, http.MethodPost, "/targets", reg, true, 404)
 	created := relayRequest(t, r, http.MethodPost, "/targets", reg, false, 201)

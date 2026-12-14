@@ -15,6 +15,19 @@ import (
 // RelayBindings resolves eligible registrations by exact source and human
 // role. This is a candidate list, never a substitute for live membership.
 func (s *Store) RelayBindings(ctx context.Context, tenant uint64, scope, role string) (map[string]RelayTarget, error) {
+	return s.expertBindings(ctx, tenant, scope, role, nil, "")
+}
+
+// ExpertBindings never routes a mixed question naming a restricted peer to
+// the remaining expert. No blocked identity or rule is exposed to the caller.
+func (s *Store) ExpertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
+	if permit == nil || question == "" {
+		return nil, ErrRelayDenied
+	}
+	return s.expertBindings(ctx, tenant, scope, role, permit, question)
+}
+
+func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
 	out := map[string]RelayTarget{}
 	if !relayRole(role) || !validID(scope) || tenant == 0 {
 		return nil, ErrRelayDenied
@@ -24,19 +37,34 @@ func (s *Store) RelayBindings(ctx context.Context, tenant uint64, scope, role st
 		RuleJSON *string
 	}
 	db := s.db.WithContext(ctx)
-	if err := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND enabled = ?", tenant, true).Find(&targets).Error; err != nil {
+	query := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant)
+	if question == "" {
+		query = query.Where("enabled = ?", true)
+	}
+	if err := query.Find(&targets).Error; err != nil {
 		return nil, err
 	}
 	for _, t := range targets {
+		if !t.Enabled && t.RuleJSON == nil {
+			continue
+		}
 		var rule RelayRule
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
 			return nil, ErrRelayDenied
 		}
-		if slices.Contains(rule.ScopeIDs, scope) && slices.Contains(rule.Roles, role) && rule.Strategy != "local_only" {
-			out[t.ID] = t.RelayTarget
+		if !t.Enabled || !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
+			if question != "" && relayMentionKind(&rule, question) != "" {
+				return nil, ErrRelayDenied
+			}
+			continue
 		}
+		out[t.ID] = t.RelayTarget
 	}
 	return out, nil
+}
+
+func (d RelayDecision) allowsProductPart() bool {
+	return d.Action == "product" || d.Action == "joint" || d.Action == "product_first"
 }
 
 // RelaySender returns only the sending account pinned to the enabled revision.
@@ -123,6 +151,9 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	}
 	parts := []string{in.Question}
 	if decision.Action == "clarify" {
+		if pair := ExpertComparison(in.Question); len(pair) == 2 {
+			return s.comparisonParts(ctx, tenant, in, pair)
+		}
 		parts = strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' })
 		if len(parts) < 2 || len(parts) > 3 {
 			return nil, ErrRelayDenied
@@ -135,7 +166,7 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	for _, part := range parts {
 		in.Question = strings.TrimSpace(part)
 		d, err := s.Route(ctx, tenant, in)
-		if err != nil || seen[d.TargetID] || (d.Action != "joint" && d.Action != "product") {
+		if err != nil || seen[d.TargetID] || !d.allowsProductPart() {
 			return nil, ErrRelayDenied
 		}
 		v, err := s.readRule(ctx, tenant, d.TargetID)

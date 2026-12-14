@@ -29,6 +29,9 @@ type RelayRule struct {
 	ScopeIDs         []string `json:"scope_ids"`
 	Roles            []string `json:"roles"`
 	Strategy         string   `json:"strategy"`
+	BusinessContext  string   `json:"business_context,omitempty"`
+	AnswerExclusions []string `json:"answer_exclusions,omitempty"`
+	ReusePolicy      string   `json:"reuse_policy,omitempty"`
 }
 
 type relayDestination struct {
@@ -81,6 +84,9 @@ func relayRole(role string) bool {
 }
 
 func (rule RelayRule) valid() bool {
+	if !rule.validExpert() {
+		return false
+	}
 	switch rule.Strategy {
 	case "auto", "local_first", "product_first", "joint", "local_only":
 	default:
@@ -211,16 +217,43 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 		RuleJSON *string
 	}
 	err = h.store.db.WithContext(c.Request.Context()).Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
+	catalog := c.Query("catalog") == "1"
+	counts := map[string]int{}
+	if err == nil && catalog {
+		var policies []string
+		err = h.store.db.WithContext(c.Request.Context()).Table("octo_expert_policies").Where("tenant_id = ? AND kind = ? AND mode = ? AND strategy <> ?", tenant(c), "agent", "selected", "local_only").Pluck("target_ids", &policies).Error
+		for _, raw := range policies {
+			var ids []string
+			if json.Unmarshal([]byte(raw), &ids) != nil {
+				err = ErrInvalid
+				break
+			}
+			for _, id := range ids {
+				counts[id]++
+			}
+		}
+	}
 	type item struct {
 		relaySummary
-		Name string `json:"name,omitempty"`
+		ScopeIDs       []string `json:"scope_ids,omitempty"`
+		Responsibility string   `json:"responsibility,omitempty"`
+		AgentCount     *int     `json:"agent_count,omitempty"`
+		Name           string   `json:"name,omitempty"`
 	}
 	data := make([]item, 0, len(rows))
 	for _, row := range rows {
 		entry := item{relaySummary: targetSummary(row.RelayTarget)}
-		var label struct{ Name string }
+		var label RelayRule
 		if row.RuleJSON != nil && json.Unmarshal([]byte(*row.RuleJSON), &label) == nil && relayText(label.Name, 80) {
 			entry.Name = label.Name
+			if catalog && label.valid() {
+				entry.ScopeIDs = label.ScopeIDs
+				entry.Responsibility = label.Responsibility
+			}
+		}
+		if catalog {
+			count := counts[row.ID]
+			entry.AgentCount = &count
 		}
 		data = append(data, entry)
 	}
@@ -277,14 +310,20 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 		return false, "outside_rule"
 	}
 	lower := relayNormalized(question)
+	topic := relayTopicPhrase(question)
+	if relaySecondRequest.MatchString(lower) {
+		return false, "mixed_question"
+	}
+	// An explicit product prefix must not bypass a blocked capability or
+	// negative example. Never strip this prefix for positive discovery.
+	withoutName := rule.relayUnprefixedTopic(topic)
 	for _, s := range rule.Exclusions {
-		if strings.Contains(lower, relayNormalized(s)) {
+		if strings.Contains(lower, relayNormalized(s)) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
 			return false, "excluded"
 		}
 	}
-	topic := relayTopicPhrase(question)
 	for _, s := range rule.NegativeExamples {
-		if strings.EqualFold(question, s) || topic == relayTopicPhrase(s) {
+		if strings.EqualFold(question, s) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
 			return false, "negative_example"
 		}
 	}

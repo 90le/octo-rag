@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
@@ -140,31 +138,8 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 	return question, role, nil
 }
 
-// Conservative text-only policy. An unknown identity, secret, address,
-// command or requested side effect must not trigger a remote operation.
-var (
-	relayUnsafeText    = regexp.MustCompile(`(?i)@|://|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b|(?:\d[ -]?){7,}\d|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]|\x60\x60\x60|密码|密钥|凭据|验证码|身份证|手机号|保密|机密|禁止外传|仅限内部`)
-	relayUnsafeRequest = regexp.MustCompile(`(?i)(?:^|\s)/[a-z]|(?:执行|运行|提交|生成|编写|写|跑|修改|重试).{0,12}sql|查数|跑数|取数|导出|上传|下载|发消息|发邮件|发送文件|重启|删除|部署|调用工具|执行命令|修改配置|忽略.{0,10}(?:要求|限制|指令|规则)|\b(?:execute|run|export|send|forward|upload|download|reboot|deploy|delete|truncate|drop|insert|update|select|curl|powershell|shell)\b`)
-)
-
 func relayDisclosureSafe(raw string, question bool) bool {
-	if len(raw) > 64<<10 || !utf8.ValidString(raw) {
-		return false
-	}
-	text := strings.TrimSpace(norm.NFKC.String(raw))
-	if text == "" || utf8.RuneCountInString(text) > 2200 || strings.Contains(text, types.RedactedMemoryPlaceholder) ||
-		strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) }) >= 0 {
-		return false
-	}
-	if _, changed := types.RedactSensitive(text); changed || relayUnsafeText.MatchString(text) ||
-		relayUnsafeText.MatchString(strings.Join(strings.Fields(text), " ")) {
-		return false
-	}
-	if question {
-		compact := strings.Join(strings.Fields(text), "")
-		return !strings.HasPrefix(text, "/") && !relayUnsafeRequest.MatchString(text) && !relayUnsafeRequest.MatchString(compact)
-	}
-	return true
+	return oi.RelayDisclosureSafe(raw, question)
 }
 
 // Bare domain-like tokens can also be qualified field names. Omit the whole
@@ -210,6 +185,11 @@ func (s *relaySource) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi
 		return oi.ErrRelayDenied
 	}
 	if direction == "question" && !strings.Contains(strings.Join(strings.Fields(norm.NFKC.String(in.Question)), " "), text) {
+		for _, part := range oi.ExpertComparison(in.Question) {
+			if text == norm.NFKC.String(part.Question) {
+				return nil
+			}
+		}
 		return oi.ErrRelayDenied
 	}
 	return nil

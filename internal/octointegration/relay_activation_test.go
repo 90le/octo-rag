@@ -40,7 +40,9 @@ func TestRelayActivationFences(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(migration)).Error)
 	require.NoError(t, store.putConnection(ctx, 1, target.AccountID, "bf_fixture", &ConnectionIdentity{BotUID: "sender"}))
-	_, err = s.saveRule(ctx, 1, target.ID, 1, sampleRelayRule(scope.ID))
+	rule := sampleRelayRule(scope.ID)
+	rule.BusinessContext = "广告监测"
+	_, err = s.saveRule(ctx, 1, target.ID, 1, rule)
 	require.NoError(t, err)
 	actor, role, digest := "actor", types.TenantRoleAdmin, "private-digest"
 	credential := "bf_fixture"
@@ -87,6 +89,8 @@ func TestRelayActivationFences(t *testing.T) {
 	body["confirm_audience"] = false
 	enable(400)
 	body["confirm_audience"] = true
+	enable(400)
+	body["confirm_context"] = true
 	body["obo"] = "other"
 	enable(400)
 	delete(body, "obo")

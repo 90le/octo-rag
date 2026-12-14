@@ -51,9 +51,13 @@
 
       <div class="section-heading">
         <h3>区域规则</h3>
-        <t-button v-if="!draft" variant="text" theme="primary" :disabled="busy || stale || loading" @click="relayOpen = true">
-          {{ $t('octoWorkspace.relay.title') }} ›
-        </t-button>
+        <div v-if="!draft" class="actions">
+          <ExpertPolicyButton kind="scope" :owner-id="scopeId" :tenant-id="tenantId"
+            :label="targetLabel || scopeId" :disabled="busy || stale || loading" />
+          <t-button variant="text" theme="primary" :disabled="busy || stale || loading" @click="relayOpen = true">
+            {{ $t('octoWorkspace.relay.title') }} ›
+          </t-button>
+        </div>
       </div>
       <OctoRelayDialog v-if="relayOpen" :scope="snapshot.scope" :source="targetLabel || scopeId"
         :key="scopeId" @close="relayOpen = false" />
@@ -111,6 +115,7 @@
 <script setup lang="ts">
 import { scopeQueryNote } from './octoScopeDisplay'
 import OctoRelayDialog from './OctoRelayDialog.vue'
+import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listKnowledgeBases } from '@/api/knowledge-base'

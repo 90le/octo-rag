@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,102 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+type relayComparisonSource struct {
+	label string
+	body  string // empty for missing, unverified or clarification-only replies
+}
+
+// Match complete, explicit field/value lines only. Never infer a cause or a
+// numeric relationship from free prose, headings, units or neighboring fields.
+var relayComparisonField = regexp.MustCompile(
+	`^(?:[-*] |[0-9]{1,2}[.、] *)?(?:\*\*)?([\p{Han}A-Za-z][\p{Han}A-Za-z0-9 ]{1,19})(?:\*\*)? *[:：] *(?:\*\*)? *([\p{Han}A-Za-z0-9][\p{Han}A-Za-z0-9 .%/、，,（）()_-]{0,47})(?:\*\*)?。?$`,
+)
+
+// Return a bounded, deterministic index into the attributed originals below.
+// Keep conflicting wordings side by side. Do not turn a missing field into
+// agreement, or treat one source giving multiple values as a single value.
+func relayComparison(sources []relayComparisonSource) string {
+	type value struct{ label, text string }
+	fields := map[string][]value{}
+	var keys []string
+	missing := false
+	for _, src := range sources {
+		if src.body == "" || relayStopEvidence.MatchString(src.body) || RelayEvidenceNeed(RelayReplyResult{Status: "ready", Text: src.body}) != "" {
+			missing = true
+			continue
+		}
+		if strings.Contains(src.body, "```") || strings.Contains(src.body, "~~~") {
+			continue
+		}
+		seen := map[string]string{}
+		var order []string
+		for raw := range strings.SplitSeq(src.body, "\n") {
+			// Local snippets carry their document title. Retain it unmodified
+			// in the source section, not as part of a comparable field.
+			if src.label == "本地知识" && strings.HasPrefix(raw, "《") {
+				_, raw, _ = strings.Cut(raw, "》")
+			}
+			m := relayComparisonField.FindStringSubmatch(strings.TrimSpace(raw))
+			if m == nil {
+				continue
+			}
+			key, text := strings.TrimSpace(m[1]), strings.TrimSpace(m[2])
+			if prior, ok := seen[key]; !ok {
+				order = append(order, key)
+				seen[key] = text
+			} else if prior != text {
+				seen[key] = ""
+			}
+		}
+		for _, key := range order {
+			if seen[key] != "" {
+				if _, exists := fields[key]; !exists {
+					keys = append(keys, key)
+				}
+				fields[key] = append(fields[key], value{src.label, seen[key]})
+			}
+		}
+	}
+	var different, same []string
+	for _, key := range keys {
+		items := fields[key]
+		if len(items) < 2 {
+			continue
+		}
+		var parts []string
+		diff := false
+		for _, v := range items {
+			diff = diff || v.text != items[0].text
+			parts = append(parts, v.label+"「"+v.text+"」")
+		}
+		if diff {
+			different = append(different, "- "+key+"表述不同。"+strings.Join(parts, "，"))
+		} else {
+			same = append(same, "- "+key+"表述相同。"+strings.Join(parts, "，"))
+		}
+	}
+	out := "【来源对照】"
+	if missing {
+		out += "\n\n部分来源缺少可比答复，详见下方各来源。"
+	}
+	if len(different) > 0 {
+		out += "\n\n同名字段存在不同表述，请先核对统计范围、时间和版本。"
+	}
+	// At most four source sections plus this introduction share 2,000
+	// characters. Fit whole comparisons so the last source is never cut off.
+	count := 0
+	for _, line := range append(different, same...) {
+		if count < 3 && utf8.RuneCountInString(out)+2+utf8.RuneCountInString(line) <= 330 {
+			out += "\n\n" + line
+			count++
+		}
+	}
+	if count == 0 {
+		out += "\n\n现有材料不足以直接对照，请先确认要比较的指标和适用条件。"
+	}
+	return out
+}
 
 // Progress uses the original channel's coalescing callback, never a new card.
 func (b *RelayBatch) Progress(ctx context.Context) (bool, error) {
@@ -113,11 +210,13 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithDeadline(ctx, time.Unix(b.jobs[0].turn.Deadline, 0))
 	defer cancel()
 	lines := []string{"【本地知识】\n\n未取得可核实内容"}
+	sources := []relayComparisonSource{{label: "本地知识"}}
 	b.mu.Lock()
 	local := b.local
 	b.mu.Unlock()
 	if states["relay_local"] == "succeeded" && local != "" {
 		lines[0] = "【本地知识】\n\n" + local
+		sources[0].body = local
 	}
 	var accepted []int
 	requests := b.requests()
@@ -126,6 +225,7 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			return "", ErrRelayDenied
 		}
 		line := "【产品助手 · " + j.name + "】\n\n未取得可核实内容"
+		src := relayComparisonSource{label: "产品助手 · " + j.name}
 		if states[requests[i+1].Name] == "succeeded" {
 			result, err := b.store.PollReplies(ctx, tenant, b.origin, j.turn.ID, b.adapter)
 			if err != nil {
@@ -135,6 +235,8 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			if err == nil && (result.Status == "ready" || result.Status == "clarification") {
 				if result.Status == "clarification" {
 					text = "需要补充信息\n\n" + text
+				} else if !result.Insufficient {
+					src.body = text
 				}
 				line = "【产品助手 · " + j.name + "】\n\n" + text
 				if b.adapter.CheckRelayText(ctx, j.target, b.origin, b.original, "answer", line) != nil {
@@ -144,6 +246,10 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			}
 		}
 		lines = append(lines, line)
+		sources = append(sources, src)
+	}
+	if b.compare {
+		lines = append([]string{relayComparison(sources)}, lines...)
 	}
 	answer, err := b.budgetRelaySummary(ctx, lines)
 	if err != nil {

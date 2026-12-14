@@ -9,6 +9,9 @@ export interface RelayDestination {
 export interface RelayTarget extends RelayDestination {
   id: string
   name?: string
+  responsibility?: string
+  scope_ids?: string[]
+  agent_count?: number
   enabled: boolean
   revision: number
 }
@@ -16,6 +19,9 @@ export interface RelayTarget extends RelayDestination {
 export interface RelayRule {
   name: string
   responsibility: string
+  business_context?: string
+  answer_exclusions?: string[]
+  reuse_policy?: 'auto' | 'fresh'
   aliases: string[]
   exclusions: string[]
   positive_examples: string[]
@@ -26,6 +32,7 @@ export interface RelayRule {
 }
 
 export type RelayView = RelayTarget & { rule: RelayRule | null }
+export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
 export type RelayBot = { bot_uid: string; name: string }
 export interface RelayMembership {
   membership: 'verified'
@@ -46,6 +53,7 @@ interface RelayConfirmation {
   confirmation_token: string
   confirm_readonly: boolean
   confirm_audience: boolean
+  confirm_context?: boolean
 }
 type RelayState = Pick<RelayTarget, 'enabled' | 'revision'>
 
@@ -53,10 +61,12 @@ type Response<T> = { success: boolean; data: T }
 const root = '/api/v1/octo/relay'
 const endpoint = (id: string) => root + '/targets/' + encodeURIComponent(id)
 
+export const previewRelayProfile = (document: string) =>
+  post<Response<{ draft: RelayProfile; saved: false; sent: false }>>(root + '/profile/preview', { document })
 export const relayBots = (account_id: string, group_id: string) =>
   get<Response<RelayBot[]>>(root + '/bots?' + new URLSearchParams({ account_id, group_id }))
 export const relayTargets = (offset: number) =>
-  get<Response<RelayTarget[]>>(root + '/targets?offset=' + offset)
+  get<Response<RelayTarget[]>>(root + '/targets?offset=' + offset + '&catalog=1')
 export const registerRelay = ({ account_id, group_id, bot_uid }: RelayDestination) =>
   post<Response<RelayTarget>>(root + '/targets', { account_id, group_id, bot_uid })
 export const readRelayRule = (id: string) => get<Response<RelayView>>(endpoint(id) + '/rule')
@@ -68,3 +78,22 @@ export const enableRelay = (id: string, confirmation: RelayConfirmation) =>
   post<Response<RelayState>>(endpoint(id) + '/enable', confirmation)
 export const pauseRelay = (id: string, revision: number) =>
   post<Response<RelayState>>(endpoint(id) + '/pause', { revision })
+
+export interface RelayOperations {
+  revision: number
+  enabled: boolean
+  active: number
+  limit: number
+  pending: number
+  submitted: number
+  delivered: number
+  unknown: number
+  expired: number
+  insufficient: number
+  answer_rate: number | null
+  last_delivered_at: string | null
+}
+
+export const relayOperations = (id: string) => get<Response<RelayOperations>>(endpoint(id) + '/operations')
+export const simulateRelay = (id: string, input: { scope_id: string; role: string; question: string }) =>
+  post<Response<{ candidate: boolean; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)

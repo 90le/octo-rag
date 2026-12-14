@@ -23,10 +23,12 @@ func (h *Handler) PreviewRelayProfile(c *gin.Context) {
 }
 
 type relayProfileDraft struct {
-	Name           string   `json:"name"`
-	Responsibility string   `json:"responsibility"`
-	Positive       []string `json:"positive_examples"`
-	Negative       []string `json:"negative_examples"`
+	Name             string   `json:"name"`
+	Responsibility   string   `json:"responsibility"`
+	Positive         []string `json:"positive_examples"`
+	Negative         []string `json:"negative_examples"`
+	BusinessContext  string   `json:"business_context,omitempty"`
+	AnswerExclusions []string `json:"answer_exclusions,omitempty"`
 }
 
 func relayProfile(raw string) (relayProfileDraft, error) {
@@ -76,6 +78,13 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 		}
 		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 		switch section {
+		case "业务背景", "Business context":
+			if draft.BusinessContext != "" {
+				return relayProfileDraft{}, ErrInvalid
+			}
+			draft.BusinessContext = value
+		case "答偏关键词", "Off-topic terms":
+			draft.AnswerExclusions = append(draft.AnswerExclusions, value)
 		case "职责", "能力范围", "Capabilities":
 			if draft.Responsibility != "" {
 				draft.Responsibility += "、"
@@ -90,6 +99,7 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// Validate suggestions with the same limits as an ordinary rule. Synthetic
 	// validation inputs are never part of the returned draft.
 	rule := RelayRule{Name: draft.Name, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
+	rule.BusinessContext, rule.AnswerExclusions = draft.BusinessContext, draft.AnswerExclusions
 	if header || !rule.valid() || draft.Responsibility == "|" || draft.Responsibility == ">" {
 		return relayProfileDraft{}, ErrInvalid
 	}

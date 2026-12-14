@@ -1,5 +1,5 @@
 <template>
-  <t-dialog :visible="true" attach="body" placement="center" :header="tr('title')" width="min(674px, 94vw)"
+  <t-dialog :visible="true" attach="body" placement="center" :header="scope ? tr('title') : center(targetId ? 'edit' : 'add')" width="min(674px, 94vw)"
     :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="close">
     <div v-if="decision && current?.rule" class="relay decision">
       <small>{{ tr(current.enabled ? 'enabled' : 'disabled') }}</small>
@@ -13,8 +13,10 @@
         <legend>{{ tr('grant') }}</legend>
         <p>{{ tr('ownIdentity') }}</p>
         <p class="notice">{{ tr('terminal') }}</p>
+        <p v-if="current.rule.business_context" class="notice"><strong>{{ tr('outbound') }}</strong><br>{{ current.rule.business_context }}</p>
+        <p>{{ tr('reuse') }} · {{ tr(current.rule.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto') }}</p>
         <label><input type="checkbox" v-model="readonlyConfirmed"> {{ tr('readonly') }}</label>
-        <label><input type="checkbox" v-model="audienceConfirmed"> {{ tr('audience', { members: preview.member_count, bots: preview.bot_count }) }}</label>
+        <label><input type="checkbox" v-model="audienceConfirmed"> {{ tr(current.rule.business_context ? 'audienceContext' : 'audience', { members: preview.member_count, bots: preview.bot_count }) }}</label>
       </fieldset>
       <template v-else>
         <p><strong>{{ tr('pauseTitle') }}</strong></p>
@@ -26,7 +28,8 @@
         {{ error }}
         <t-button v-if="stale" variant="text" size="small" :disabled="busy" @click="reload">{{ tr('reload') }}</t-button>
       </t-alert>
-      <small v-if="!targets.length">{{ tr('disabled') }}</small>
+      <p v-if="!scope && current">{{ current.rule?.name || current.bot_uid }} · {{ tr(current.enabled ? 'enabled' : 'disabled') }}</p>
+      <small v-else-if="!targets.length || !scope">{{ tr('disabled') }}</small>
       <div v-else class="row">
         <label>{{ tr('destination') }}
           <select v-model="selected" :disabled="busy || stale" @change="choose">
@@ -40,14 +43,22 @@
       </div>
       <fieldset :disabled="busy || stale">
         <legend>{{ tr('source') }}</legend>
-        <p>{{ source }}</p>
+        <p v-if="scope">{{ source }}</p>
+        <template v-else>
+          <p><small>{{ center('sourcesHint') }}</small></p>
+          <t-select v-model="rule.scope_ids" multiple filterable clearable :max="100" :disabled="busy || stale"
+            :options="sourceOptions" :placeholder="center('choose')" :aria-label="center('choose')" />
+        </template>
         <div class="roles">
           <label v-for="role in roles" :key="role"><input type="checkbox" v-model="rule.roles" :value="role"> {{ tr(role) }}</label>
         </div>
         <label v-if="otherSources" class="notice">
           <input type="checkbox" v-model="reviewed"> {{ tr(adding ? 'attach' : 'shared', { count: otherSources }) }}
         </label>
-        <p v-if="!sourceReady" class="notice">{{ tr('sourceUnavailable') }}</p>
+        <label v-if="!scope && current?.rule" class="notice">
+          <input type="checkbox" v-model="reviewed"> {{ center('review') }}
+        </label>
+        <p v-if="!sourceReady" class="notice">{{ scope ? tr('sourceUnavailable') : center('invalid') }}</p>
       </fieldset>
       <fieldset :disabled="busy || stale || !!current">
         <legend>{{ tr('recipient') }}</legend>
@@ -87,11 +98,32 @@
           </label>
         </div>
         <label>{{ tr('responsibility') }}<input v-model="rule.responsibility" maxlength="1000"></label>
+        <label>{{ tr('business_context') }}<input v-model="rule.business_context" maxlength="160"></label>
+        <small>{{ tr('contextHint') }}</small>
         <label>{{ tr('exclusions') }}<textarea v-model="lists.exclusions" rows="1" :placeholder="tr('lines')" /></label>
+        <label>{{ tr('answer_exclusions') }}<textarea v-model="lists.answer_exclusions" rows="1" /></label>
+        <small :class="{ invalid: !validTerms }">{{ tr('termsHint') }}</small>
+        <label>{{ tr('reuse') }}
+          <select v-model="rule.reuse_policy">
+            <option value="auto">{{ tr('reuseAuto') }}</option>
+            <option value="fresh">{{ tr('fresh') }}</option>
+          </select>
+        </label>
         <p v-if="!validLists" role="alert">{{ tr('invalidList') }}</p>
         <details>
           <summary>{{ tr('examples') }}</summary>
           <label v-for="key in exampleKeys" :key="key">{{ tr(key) }}<textarea v-model="lists[key]" rows="2" :placeholder="tr('lines')" /></label>
+        </details>
+        <details ref="importer">
+          <summary>{{ tr('importProfile') }}</summary>
+          <label><small>{{ tr('profileHint') }}</small><textarea v-model="documentText" rows="5" @input="clearSuggestions" /></label>
+          <t-button variant="outline" :disabled="busy || stale || !documentText.trim()" @click="previewDocument">{{ tr('previewProfile') }}</t-button>
+          <p v-if="profileFailed" class="invalid" role="alert">{{ tr('profileFailed') }}</p>
+          <div v-if="suggestions" class="notice profile">
+            <p v-for="key in profileKeys" :key="key"><strong>{{ tr(key) }}</strong>　{{ profileValue(key) || '—' }}</p>
+            <p><small>{{ tr('fillHint') }}</small></p>
+            <t-button variant="outline" :disabled="busy || stale" @click="fillEmpty">{{ tr('fillEmpty') }}</t-button>
+          </div>
         </details>
       </fieldset>
     </div>
@@ -119,38 +151,52 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { availableScopes, directoryBots, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
 import {
-  enableRelay, pauseRelay, preflightRelay, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
-  type RelayBot, type RelayDestination, type RelayMembership, type RelayRule, type RelayTarget, type RelayView,
+  enableRelay, pauseRelay, preflightRelay, previewRelayProfile, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
+  type RelayBot, type RelayDestination, type RelayMembership, type RelayProfile, type RelayRule, type RelayTarget, type RelayView,
 } from '@/api/octoRelay'
 
-const props = defineProps<{ scope: OctoScope; source: string }>()
+const props = defineProps<{ scope?: OctoScope; source?: string; targetId?: string; sources?: OctoScope[] }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const tr = (key: string, params: Record<string, number | string> = {}) => t('octoWorkspace.relay.' + key, params)
+const center = (key: string) => t('octoWorkspace.center.' + key)
 const roles = ['owner', 'admin', 'member'] as const
 const strategies = ['auto', 'local_first', 'product_first', 'joint', 'local_only'] as const
 const exampleKeys = ['aliases', 'positive_examples', 'negative_examples'] as const
 const emptyRule = (): RelayRule => ({
   name: '', responsibility: '', aliases: [], exclusions: [], positive_examples: [], negative_examples: [],
-  scope_ids: [props.scope.id], roles: ['owner', 'admin'], strategy: 'auto',
+  scope_ids: props.scope ? [props.scope.id] : [], roles: ['owner', 'admin'], strategy: 'auto', business_context: '', reuse_policy: 'auto',
 })
 const rule = ref(emptyRule())
-const lists = ref({ aliases: '', exclusions: '', positive_examples: '', negative_examples: '' })
+const lists = ref({ aliases: '', exclusions: '', positive_examples: '', negative_examples: '', answer_exclusions: '' })
 const destination = ref<RelayDestination>({ account_id: '', group_id: '', bot_uid: '' })
 const targets = ref<RelayTarget[]>([]), current = ref<RelayView | null>(null), selected = ref('')
 const connections = ref<OctoBotEntry[]>([]), groups = ref<AvailableOctoScope[]>([]), bots = ref<RelayBot[]>([])
 const busy = ref(false), stale = ref(false), reviewed = ref(false)
 const notice = ref(''), error = ref(''), baseline = ref('')
-const sourceReady = computed(() => props.scope.name_source === 'octo' && props.scope.sync_status === 'verified'
-  && !!props.scope.verified_at && props.scope.member_questions_enabled === true)
-const adding = computed(() => !!current.value?.rule && !current.value.rule.scope_ids.includes(props.scope.id))
-const otherSources = computed(() => rule.value.scope_ids.filter(id => id !== props.scope.id).length)
+function verified(s: OctoScope) {
+  return s.name_source === 'octo' && s.sync_status === 'verified' && !!s.verified_at && s.member_questions_enabled === true
+}
+const available = computed(() => new Map((props.sources || []).filter(s => verified(s) && s.group_id !== destination.value.group_id)
+  .map(s => [s.id, [s.display_name, s.account_id, s.group_id, s.subarea_id].filter(Boolean).join(' · ')])))
+const sourceOptions = computed(() => [...new Set([...available.value.keys(), ...rule.value.scope_ids])]
+  .map(id => ({ value: id, label: available.value.get(id) || id + ' · ' + center('unavailable') })))
+const sourceReady = computed(() => props.scope ? verified(props.scope)
+  : rule.value.scope_ids.length > 0 && rule.value.scope_ids.every(id => available.value.has(id)))
+const adding = computed(() => !!props.scope && !!current.value?.rule && !current.value.rule.scope_ids.includes(props.scope.id))
+const otherSources = computed(() => props.scope ? rule.value.scope_ids.filter(id => id !== props.scope?.id).length : 0)
 const lines = (value: string) => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const payload = computed<RelayRule>(() => ({
   ...rule.value, name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim(),
+  business_context: rule.value.business_context?.trim(), answer_exclusions: lines(lists.value.answer_exclusions),
   exclusions: lines(lists.value.exclusions), aliases: lines(lists.value.aliases),
   positive_examples: lines(lists.value.positive_examples), negative_examples: lines(lists.value.negative_examples),
 }))
+const validTerms = computed(() => {
+  const terms = payload.value.answer_exclusions || []
+  return terms.length <= 10 && new Set(terms.map(s => s.toLowerCase())).size === terms.length &&
+    terms.every(s => [...s].length >= 2 && [...s].length <= 40 && !/\p{Cc}/u.test(s))
+})
 const validLists = computed(() => {
   const data = payload.value
   const negative = new Set(data.negative_examples.map(s => s.toLowerCase()))
@@ -162,9 +208,10 @@ const validLists = computed(() => {
   })
 })
 const dirty = computed(() => baseline.value !== JSON.stringify(payload.value))
-const canSave = computed(() => sourceReady.value && validLists.value && destination.value.bot_uid && payload.value.name &&
+const canSave = computed(() => sourceReady.value && validLists.value && validTerms.value && destination.value.bot_uid && payload.value.name &&
   payload.value.responsibility && payload.value.roles.length && (dirty.value || adding.value) &&
-  (!otherSources.value || reviewed.value) && (current.value || bots.value.some(b => b.bot_uid === destination.value.bot_uid)))
+  (reviewed.value || (props.scope ? !otherSources.value : !current.value?.rule)) && (current.value || bots.value.some(b => b.bot_uid === destination.value.bot_uid)))
+watch(() => rule.value.scope_ids, () => { reviewed.value = false }, { deep: true, flush: 'sync' })
 watch([payload, destination], () => { notice.value = '' }, { deep: true, flush: 'sync' })
 
 // Mounted per scope within the tenant-keyed panel. Do not chain a second request
@@ -178,6 +225,7 @@ function same(a: RelayDestination, b: RelayDestination) {
 }
 function edit(view: RelayView | null) {
   clearDecision()
+  resetImport()
   scopeNames.value.clear()
   const entry = targets.value.find(item => item.id === view?.id)
   if (entry && view) Object.assign(entry, { name: view.rule?.name, revision: view.revision, enabled: view.enabled })
@@ -186,9 +234,49 @@ function edit(view: RelayView | null) {
   destination.value = { account_id: view?.account_id || '', group_id: view?.group_id || '', bot_uid: view?.bot_uid || '' }
   groups.value = []; bots.value = []; reviewed.value = false
   const data = view?.rule
-  rule.value = data ? { ...data, roles: [...data.roles], scope_ids: [...data.scope_ids] } : emptyRule()
-  for (const key of ['exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
+  rule.value = data ? { ...emptyRule(), ...data, roles: [...data.roles], scope_ids: [...data.scope_ids] } : emptyRule()
+  for (const key of ['exclusions', 'answer_exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
   baseline.value = JSON.stringify(payload.value)
+}
+const profileKeys = ['name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
+const importer = ref<HTMLDetailsElement>()
+const documentText = ref(''), profileFailed = ref(false)
+const suggestions = ref<RelayProfile>()
+function clearSuggestions() {
+  suggestions.value = undefined
+  profileFailed.value = false
+}
+function resetImport() {
+  clearSuggestions()
+  documentText.value = ''
+  if (importer.value) importer.value.open = false
+}
+async function previewDocument() {
+  if (busy.value || stale.value || !documentText.value.trim()) return
+  clearSuggestions()
+  busy.value = true
+  try {
+    const { data } = await previewRelayProfile(documentText.value)
+    if (!active) return
+    if (!data.draft || data.saved !== false || data.sent !== false) throw new Error()
+    suggestions.value = data.draft
+  } catch {
+    if (active) profileFailed.value = true
+  } finally { if (active) busy.value = false }
+}
+function profileValue(key: keyof RelayProfile) {
+  const value = suggestions.value?.[key]
+  return Array.isArray(value) ? value.join('\n') : value || ''
+}
+function fillEmpty() {
+  if (!suggestions.value || busy.value || stale.value) return
+  // Never merge untrusted document fields into a rule or its grants.
+  for (const key of profileKeys) {
+    if (key === 'name' || key === 'responsibility' || key === 'business_context') {
+      if (!rule.value[key]?.trim()) rule.value[key] = profileValue(key)
+    } else if (!lists.value[key].trim()) lists.value[key] = profileValue(key)
+  }
+  resetImport()
 }
 async function run(fn: () => Promise<void>, write = false) {
   if (busy.value) return
@@ -210,7 +298,7 @@ async function loadTarget(target: RelayTarget) {
   edit(data)
 }
 function reload() {
-  const id = selected.value
+  const id = selected.value || props.targetId
   void run(async () => {
     stale.value = true
     const entries: RelayTarget[] = [], accounts: OctoBotEntry[] = []
@@ -226,8 +314,9 @@ function reload() {
     }
     if (!active) return
     connections.value = accounts.filter(b => b.verified && b.connected)
-    targets.value = entries.filter(entry => entry.group_id !== props.scope.group_id)
+    targets.value = entries.filter(entry => entry.group_id !== props.scope?.group_id)
     const previous = targets.value.find(entry => entry.id === id || same(entry, destination.value))
+    if (id && !previous && !props.scope) throw new Error()
     if (previous) await loadTarget(previous)
     else edit(null)
     stale.value = false
@@ -247,7 +336,7 @@ function loadGroups() {
   dest.group_id = ''; dest.bot_uid = ''; groups.value = []; bots.value = []
   void run(async () => {
     const { data } = await availableScopes(dest.account_id)
-    if (active) groups.value = data.filter(g => g.group_id !== props.scope.group_id && !g.subarea_id)
+    if (active) groups.value = data.filter(g => g.group_id !== props.scope?.group_id && !g.subarea_id)
   })
 }
 function loadBots() {
@@ -264,7 +353,7 @@ function save() {
     let target = current.value
     const dest = destination.value
     const body = { ...payload.value }
-    if (adding.value) body.scope_ids = [...body.scope_ids, props.scope.id]
+    if (adding.value && props.scope) body.scope_ids = [...body.scope_ids, props.scope.id]
     if (!target) {
       const { data } = await registerRelay(dest)
       if (!active) return
@@ -298,7 +387,7 @@ function clearDecision() {
   readonlyConfirmed.value = audienceConfirmed.value = expired.value = false
 }
 function scopeLabel(id: string) {
-  const name = id === props.scope.id ? props.source : scopeNames.value.get(id)
+  const name = id === props.scope?.id ? props.source : scopeNames.value.get(id) || available.value.get(id)
   return name && name !== id ? name + ' · ' + id : id
 }
 function confirmDecision() {
@@ -315,6 +404,7 @@ function confirmDecision() {
       data = (await enableRelay(target.id, {
         revision: target.revision, confirmation_token: proof.confirmation_token,
         confirm_readonly: readonlyConfirmed.value, confirm_audience: audienceConfirmed.value,
+        ...(target.rule?.business_context ? { confirm_context: true } : {}),
       })).data
     } else {
       data = (await pauseRelay(target.id, target.revision)).data
@@ -370,6 +460,10 @@ legend { font-weight: 600; padding: 0; }
 label,p,summary { display: block; margin: 8px 0 0; }
 select,input:not([type=checkbox]),textarea { display: block; box-sizing: border-box; width: 100%; height: 34px; margin-top: 4px; border: 1px solid var(--td-component-border); border-radius: var(--td-radius-default); padding: 4px 8px; background: var(--td-bg-color-container); color: inherit; font: inherit; }
 textarea { min-height: 34px; resize: vertical; }
+textarea[rows="5"] { height: 124px; }
+.profile { overflow-wrap: anywhere; white-space: pre-wrap; }
+details .t-button { margin: 8px 0; }
+.invalid { color: var(--td-error-color); }
 input[type=checkbox] { accent-color: var(--td-brand-color); }
 .roles,.row,.footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .row label { flex: 1 1 200px; min-width: 0; }
@@ -377,5 +471,6 @@ input[type=checkbox] { accent-color: var(--td-brand-color); }
 small { color: var(--td-text-color-secondary); font-size: 13px; }
 .footer small { margin-right: auto; text-align: left; flex: 1 1 180px; white-space: normal; }
 .notice { padding: 8px 12px; background: var(--td-brand-color-light); border-radius: var(--td-radius-default); }
+.relay :deep(.t-select__wrap) { margin-top: 8px; }
 summary { color: var(--td-brand-color); cursor: pointer; }
 </style>

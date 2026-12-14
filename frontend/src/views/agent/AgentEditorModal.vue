@@ -1646,6 +1646,17 @@
             </div>
           </div>
 
+          <div v-if="expertOwner" class="setting-row">
+            <div class="setting-info">
+              <label>{{ t('agentEditor.experts.title') }}</label>
+              <p class="desc">{{ t('agentEditor.experts.agentHint') }}</p>
+            </div>
+            <div class="setting-control">
+              <ExpertPolicyButton kind="agent" :owner-id="expertOwner.id" :label="expertOwner.name"
+                :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -1923,6 +1934,7 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router';
 import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.vue';
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
+import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue';
 import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
   AGENT_EDITOR_FOCUS_SECTION_EVENT,
@@ -2048,6 +2060,12 @@ const emit = defineEmits<{
 const savedAgent = ref<CustomAgent | null>(null);
 const editorMode = computed(() => (savedAgent.value ? 'edit' : props.mode));
 const editorAgent = computed(() => savedAgent.value ?? props.agent ?? null);
+const expertOwner = computed(() => {
+  const agent = editorAgent.value;
+  if (!props.visible || props.readOnly || editorMode.value !== 'edit' || editorInitializing.value ||
+    !agent?.id || !authStore.hasRole('admin') || !deploymentCapabilities.isSupported('integrations.im')) return null;
+  return agent.tenant_id === authStore.effectiveTenantId || (!agent.tenant_id && agent.is_builtin) ? agent : null;
+});
 const isPostCreateSession = computed(() => !!savedAgent.value);
 
 useAssistantDataChange((changes) => {

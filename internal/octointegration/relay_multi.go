@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,15 @@ type relayJob struct {
 	child, question, name string
 }
 
+var (
+	relayCompareIntent  = regexp.MustCompile(`(?i)对比|比较|差异|异同|不同|区别|不一致|冲突|共同点|对照|\b(?:compare|comparison|differences?|vs)\b`)
+	relaySkipComparison = regexp.MustCompile(`(?i)(?:不用|无需|不必|不要|别|不需要) *(?:进行)?(?:对比|比较|对照)|\b(?:do not|don't|no need to) compare\b`)
+)
+
+func relayWantsComparison(question string) bool {
+	return relayCompareIntent.MatchString(question) && !relaySkipComparison.MatchString(question)
+}
+
 // RelayBatch is a parent-local capability. The scheduler persists only opaque
 // request keys and generic outcomes, never source material or destinations.
 type RelayBatch struct {
@@ -51,6 +61,7 @@ type RelayBatch struct {
 	original string
 	input    RelayBatchInput
 	agent    string
+	compare  bool
 	jobs     []relayJob
 	mu       sync.Mutex
 	local    string
@@ -63,7 +74,8 @@ func (b *RelayBatch) verify(ctx context.Context) error {
 	}
 	tenant := p.Scope.TenantID
 	source, err := b.adapter.LoadRelayInput(ctx, tenant, b.origin, b.original)
-	if err != nil || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) {
+	if err != nil || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) ||
+		relayWantsComparison(source.Question) != b.compare {
 		return ErrRelayDenied
 	}
 	live, err := b.adapter.LoadRelayBatch(ctx, tenant, b.origin, b.original)
@@ -81,7 +93,7 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 	}
 	tenant := b.input.Parent.TenantID
 	d, err := b.store.Route(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent, Product: q.Product, Question: text})
-	if err != nil || (d.Action != "product" && d.Action != "joint") {
+	if err != nil || !d.allowsProductPart() {
 		return job, ErrRelayDenied
 	}
 	t, err := b.store.Target(ctx, tenant, d.TargetID)
@@ -137,6 +149,7 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	}
 	in.Products = slices.Clone(in.Products)
 	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID}
+	b.compare = relayWantsComparison(source.Question)
 	if err = b.verify(ctx); err != nil {
 		return nil, err
 	}
