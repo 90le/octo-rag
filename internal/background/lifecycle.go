@@ -29,7 +29,7 @@ func (l *Lifecycle) keepAlive(ctx context.Context, s interfaces.SessionRef) {
 		return
 	}
 	if err := l.KeepAlive.KeepAlive(ctx, s); err != nil {
-		l.logf(ctx, "[Background] keep-alive failed session=%s: %v", s.SessionID, err)
+		l.logf(ctx, "[Background] keep-alive failed tenant=%d session=%q error_type=%T", s.TenantID, s.SessionID, err)
 	}
 }
 
@@ -46,7 +46,7 @@ func (l *Lifecycle) Begin(
 	}
 	if err := start(ctx); err != nil {
 		if rmErr := l.Registry.Remove(context.WithoutCancel(ctx), s, a.ID); rmErr != nil {
-			l.logf(ctx, "[Background] remove after failed start session=%s id=%s: %v", s.SessionID, a.ID, rmErr)
+			l.logf(ctx, "[Background] remove after failed start tenant=%d session=%q id=%q error_type=%T", s.TenantID, s.SessionID, a.ID, rmErr)
 		}
 		return err
 	}
@@ -79,13 +79,18 @@ func (l *Lifecycle) Finish(
 	ctx context.Context, s interfaces.SessionRef, n interfaces.BackgroundNotice,
 	r interfaces.WorkResult, parentMessageID string,
 ) error {
+	// A late reporter must not complete one task while removing another.
+	if n.ID == "" || n.ID != r.ID {
+		l.logf(ctx, "[Background] inconsistent completion tenant=%d session=%q id=%q", s.TenantID, s.SessionID, n.ID)
+		return interfaces.ErrWorkNotFound
+	}
 	first, err := l.Inbox.Push(ctx, s, n)
 	if err != nil {
 		return fmt.Errorf("push background notice: %w", err)
 	}
 	if first && l.Events != nil {
 		if err := l.Events.EmitWorkFinished(ctx, s, parentMessageID, r); err != nil {
-			l.logf(ctx, "[Background] emit work_finished failed session=%s id=%s: %v", s.SessionID, n.ID, err)
+			l.logf(ctx, "[Background] emit work_finished failed tenant=%d session=%q id=%q error_type=%T", s.TenantID, s.SessionID, n.ID, err)
 		}
 	}
 	return l.Registry.Remove(ctx, s, n.ID)

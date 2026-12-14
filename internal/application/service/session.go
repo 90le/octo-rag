@@ -549,7 +549,7 @@ func (s *sessionService) UpdateSessionLastRequestState(
 }
 
 // DeleteSession removes a session by its ID
-func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteErr error) {
+func (s *sessionService) DeleteSession(ctx context.Context, id string) error {
 	// Validate session ID
 	if id == "" {
 		logger.Error(ctx, "Failed to delete session: session ID cannot be empty")
@@ -570,11 +570,11 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 		return fmt.Errorf("read sandbox workspace: %w", err)
 	}
 
-	finishBackgroundDelete, err := s.beginBackgroundDelete(ctx, []*types.Session{session})
+	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, []*types.Session{session})
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
+	defer abortWork()
 
 	// Cleanup chat history knowledge entries for this session (async, best-effort).
 	// Use WithoutCancel so the goroutine survives after the HTTP request context is done.
@@ -636,6 +636,7 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 		return apperrors.ErrSessionNotFound
 	}
 
+	commitWork([]string{id}, rows)
 	s.releaseForkSnapshot(ctx, session)
 	s.notifyDeletedSessions(ctx, tenantID, session.UserID, []string{id})
 	s.runUserWorkspaceCleanups(ctx, handled)
@@ -654,7 +655,7 @@ func (s *sessionService) notifyDeletedSessions(ctx context.Context, tenantID uin
 }
 
 // BatchDeleteSessions deletes multiple sessions by IDs
-func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) (deleteErr error) {
+func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		logger.Error(ctx, "Failed to batch delete sessions: IDs list is empty")
 		return stderrors.New("session ids are required")
@@ -686,11 +687,11 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 		return fmt.Errorf("read sandbox workspace: %w", err)
 	}
 
-	finishBackgroundDelete, err := s.beginBackgroundDelete(ctx, visible)
+	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, visible)
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
+	defer abortWork()
 
 	// Cleanup associated resources for each session
 	bgCtx := context.WithoutCancel(ctx)
@@ -727,7 +728,7 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	}
 
 	// Batch delete sessions from repository
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork)
 	if err != nil {
 		return err
 	}
@@ -748,7 +749,7 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 }
 
 // DeleteAllSessions deletes all sessions for the current tenant
-func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error) {
+func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
 	logger.Infof(ctx, "Deleting all sessions for tenant %d", tenantID)
@@ -772,11 +773,11 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 	if err != nil {
 		return fmt.Errorf("read sandbox workspace: %w", err)
 	}
-	finishBackgroundDelete, err := s.beginBackgroundDelete(ctx, sessions)
+	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, sessions)
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
+	defer abortWork()
 	bgCtx := context.WithoutCancel(ctx)
 	for _, session := range sessions {
 		if session == nil || session.ID == "" {
@@ -816,7 +817,7 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 
 	// Retire and delete only the listed ids. A session inserted after the list
 	// stays, instead of DeleteAllByTenantID removing every current row.
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork)
 	if err != nil {
 		return err
 	}
@@ -882,16 +883,26 @@ func (s *sessionService) userWorkspaceSessions(ctx context.Context, ids []string
 // deleteSessionBatch commits every listed owner's deletion and retirement
 // together. Lite/host retain their existing repository-only deletion path.
 func (s *sessionService) deleteSessionBatch(
-	ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
+	ctx context.Context, tenantID uint64, idsByOwner map[string][]string, commitWork func([]string, int64),
 ) (map[string]bool, error) {
 	if s.workspaceCleaner != nil {
-		handled, _, err := s.workspaceCleaner.DeleteSessions(ctx, tenantID, idsByOwner)
+		handled, count, err := s.workspaceCleaner.DeleteSessions(ctx, tenantID, idsByOwner)
+		if err == nil {
+			var all []string
+			for _, ids := range idsByOwner {
+				all = append(all, ids...)
+			}
+			commitWork(all, int64(count))
+		}
 		return handled, err
 	}
 	for ownerID, ids := range idsByOwner {
-		if _, err := s.sessionRepo.BatchDelete(ctx, tenantID, ownerID, ids); err != nil {
+		rows, err := s.sessionRepo.BatchDelete(ctx, tenantID, ownerID, ids)
+		if err != nil {
 			return nil, err
 		}
+		// Each owner commits separately. A later failure must not reopen it.
+		commitWork(ids, rows)
 	}
 	return nil, nil
 }
@@ -911,43 +922,65 @@ func (s *sessionService) runUserWorkspaceCleanups(ctx context.Context, handled m
 	go s.workspaceCleaner.RunCleanups(bg, ids)
 }
 
-// beginBackgroundDelete closes feature submission gates while rows and pins
-// remain readable. Any failed stop or repository deletion must reopen all
-// attempted sessions, including earlier members of a failed batch.
-func (s *sessionService) beginBackgroundDelete(ctx context.Context, sessions []*types.Session) (func(bool), error) {
-	var attempted []*types.Session
-	finish := func(deleted bool) {
-		if deleted || s.background == nil || s.background.Listeners == nil {
-			return
-		}
-		for _, session := range attempted {
-			s.background.Listeners.NotifyDeleteAborted(context.WithoutCancel(ctx),
-				interfaces.SessionRef{TenantID: session.TenantID, SessionID: session.ID})
+// beginBackgroundDelete stops work before the sandbox disappears. Keep the
+// original tenant and session IDs, not the identity of the deleting admin.
+// Callers defer abort, then commit only the rows that actually disappeared.
+func (s *sessionService) beginBackgroundDelete(
+	ctx context.Context, sessions []*types.Session,
+) (commit func([]string, int64), abort func(), err error) {
+	if s.background == nil || s.background.Listeners == nil {
+		return func([]string, int64) {}, func() {}, nil
+	}
+	listeners := s.background.Listeners
+	tenantID := types.MustTenantIDFromContext(ctx)
+	ctx = context.WithoutCancel(ctx)
+	pending := make(map[string]interfaces.SessionRef, len(sessions))
+	var attempted []string
+	abort = func() {
+		for _, id := range attempted {
+			if ref, ok := pending[id]; ok {
+				delete(pending, id)
+				listeners.NotifyDeleteAborted(ctx, ref)
+			}
 		}
 	}
 	for _, session := range sessions {
-		if session == nil {
+		if session == nil || session.ID == "" {
 			continue
 		}
-		attempted = append(attempted, session)
-		if err := s.notifyBackgroundDelete(ctx, session); err != nil {
-			finish(false)
-			return nil, err
+		if session.TenantID != tenantID {
+			abort()
+			return nil, nil, apperrors.ErrSessionNotFound
+		}
+		if _, exists := pending[session.ID]; exists {
+			continue
+		}
+		ref := interfaces.SessionRef{TenantID: session.TenantID, SessionID: session.ID}
+		pending[session.ID] = ref
+		attempted = append(attempted, ref.SessionID)
+		if err := listeners.PrepareDelete(ctx, ref); err != nil {
+			abort()
+			return nil, nil, err
 		}
 	}
-	return finish, nil
-}
-
-// notifyBackgroundDelete lets background features stop their work for a
-// session about to be deleted, then clears its activity items and notices.
-// Call it before destroyBoundSandbox, while features can still reach the
-// sandbox, and while the session row is still readable.
-func (s *sessionService) notifyBackgroundDelete(ctx context.Context, session *types.Session) error {
-	if s.background == nil || s.background.Listeners == nil || session == nil {
-		return nil
+	commit = func(ids []string, rows int64) {
+		for _, id := range ids {
+			ref, ok := pending[id]
+			if !ok {
+				continue
+			}
+			// A short count gives no per-ID outcome. Only an authoritative
+			// not-found result permits discarding this session's notices.
+			if rows != int64(len(ids)) {
+				if _, err := s.sessionRepo.GetByID(ctx, tenantID, id); !stderrors.Is(err, apperrors.ErrSessionNotFound) {
+					continue
+				}
+			}
+			delete(pending, id)
+			listeners.CommitDelete(ctx, ref)
+		}
 	}
-	return s.background.Listeners.NotifyDelete(context.WithoutCancel(ctx),
-		interfaces.SessionRef{TenantID: session.TenantID, SessionID: session.ID})
+	return commit, abort, nil
 }
 
 // destroyBoundSandbox tears down the sandbox MicroVM bound to sessionID, if
