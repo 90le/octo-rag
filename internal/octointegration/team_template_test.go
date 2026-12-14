@@ -180,7 +180,8 @@ func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	require.Equal(t, "worker:agent-a", <-ran)
 	require.Len(t, g.Members, 1)
 	require.Equal(t, "succeeded", g.Members[0].Runs[0].State)
-	require.Equal(t, "verified from template", g.Members[0].Runs[0].Result.Answer)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "verified from template")
 
 	// Unshare immediately blocks editor reuse; pausing the expert blocks even admin reuse.
 	internalExpertRequest(t, r, "admin", "POST", "/teams/"+saved.ID+"/unshare", gin.H{"revision": saved.Revision}, 200)
