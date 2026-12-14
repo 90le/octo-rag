@@ -16,13 +16,13 @@ Viewer+；API Key 可读。返回 `{code:0,data:{edition,capabilities}}`，每�
 curl "$BASE/api/v1/system/capabilities" -H "Authorization: Bearer $TOKEN"
 ```
 
-`capabilities` 中的 `settings.sandbox.host` 表示当前部署能否使用本机操作系统沙箱，目前仅 macOS 原生桌面应用可能为 supported。
+`capabilities` 中的 `settings.sandbox.host` 表示当前部署能否使用本机操作系统沙箱。标准服务和 Lite Web 均不启用。
 
 ### POST /api/v1/system/host-project-dir <a id="post-api-v1-system-host-project-dir"></a>
 
-用途：在运行业问的本机弹出系统文件夹选择框，供新会话绑定本机项目目录（v0.8.2 起，仅原生桌面应用）。权限：Viewer+，仅 JWT，API Key 一律拒绝。无请求体。
+用途：保留旧客户端的请求路径。权限：Viewer+，仅 JWT，不允许 API Key。
 
-响应：200 `{"code":0,"msg":"success","data":{"dir":"/Users/me/project"}}`，用户取消选择时 `dir` 为空字符串；非桌面部署返回 404。
+标准服务和 Lite Web 未注册本机目录选择器，通过鉴权的请求返回 404，不会弹窗或授予本机目录访问权。
 
 ### GET /api/v1/system/info <a id="get-api-v1-system-info"></a>
 

@@ -58,7 +58,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | 位置 | 内容 | 与上游的关系 |
 |---|---|---|
 | `internal/im/execution_scope.go` | 对照原智能体的内置工具选择与渠道允许范围。仅未设置列表时继承渠道默认值，显式空列表和无交集均保持关闭，旧检索名先规范化 | Octo 的渠道适配 |
-| `internal/application/service/shell_job_service.go`、`internal/container/background_shell_*.go` | 网页端使用现有授权沙箱和 Redis 索引，桌面端使用本地沙箱。按会话权限查看，取消要求本人。删除先停止后台任务，停止失败保留会话。IM 不注册异步执行工具 | 上游任务实现，Octo 限制 IM |
+| `internal/application/service/shell_job_service.go`、`internal/container/background_shell_*.go` | 服务端只使用现有授权沙箱和 Redis 索引。按会话权限查看，取消要求本人。删除先停止后台任务，停止失败保留会话。IM 不注册异步执行工具 | 上游任务实现，Octo 限制 IM |
 | `internal/sandbox/activity_registry_*.go`、`internal/sandbox/keepalive.go` | 活动登记复用沙箱绑定存储。回退期间禁止新增活动，活动有效时阻止回退。保活仅查询已有绑定，IM 上下文跳过保活 | 上游沙箱租约，Octo 限制 IM |
 | `internal/background/`、`internal/types/interfaces/background.go`、`internal/stream/notice_inbox_redis.go` | 后台任务登记、按租户和会话隔离的通知及生命周期回调。任务提供方实现 `WorkHandler`，按需注册停止、删除回调。通知由持久化消息确认，停止失败时保留任务供重试。接口本身不启动命令或授予沙箱权限 | 上游基础接口，Octo 补充租户隔离 |
 | `internal/application/service/agent_service_background.go`、`internal/handler/session/background.go` | 按每次运行绑定后台任务。需要活动注册表、处理器与实际可绑定的提交工具，同时排除 IM 范围。会话暂停与恢复保留通知位置，消息持久化后按会话所属租户确认 | Octo 在上游会话路径增加 IM 限制 |
@@ -68,7 +68,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `internal/application/service/`、`internal/application/repository/` | 上游的业务层。Octo 的渠道运行时、沙箱会话和知识业务接入大多落在这里，是改动文件最多的目录 | 上游已有，Octo 大量修改 |
 | `internal/automation/`、`frontend/src/utils/automationSchedule.ts` | 定时与单次触发规则。后端以指定时区计算，输出 UTC，前端保留原始时刻。时间计算和指令模板替换不执行任务，不改变报告订阅与沙箱权限 | 上游规则与本仓时区校验 |
 | `internal/application/service/credential/` | 账号别名按工作区和 Web 用户隔离，保存前加密，禁止代理调用，不接收密码字段。API 不接受外部传入的所有者 | 上游移植，默认关闭 |
-| `internal/localsandbox/` | Lite 本机沙箱按会话保存临时授权，限制工作区、应用私有目录和受保护的项目元数据。删除会话只释放授权，不删除本机工作区。内置只读目录按当前平台的绝对路径规则筛选，外部指定路径仍须完整校验。IM 不使用 Lite 后备。仅在本人登录并参与的交互会话中注册本机审批卡片和审核模型。API 密钥、代理身份和嵌入页无权切换本机审批模式 | 上游已有 |
+| `internal/localsandbox/` | 仅保留跨平台兼容代码与隔离测试。标准和 Lite 服务端不链接该包，不会默认使用本机目录或执行宿主命令。旧凭据和历史文件不迁移 | 兼容维护 |
 | `internal/sandbox/` | 沙箱执行。`im_policy.go`、`im_docker_budget.go` 约束资源。`im_binding.go` 与 `im_session.go` 将容器绑定和授权会话分开，见 [IM 沙箱](im-sandbox.md) | 上游已有，Octo 增加 |
 | `internal/datasource/connector/feishu/` | 飞书与 Lark 知识库、云盘的目录解析与同步。旧来源的升级标记由独立服务和仓库方法处理 | 沿用原生流式连接器接口 |
 | `internal/datasource/` | 数据源连接器、服务器文件夹资料空间、源码快照与 Git 缓存，见 [数据源与来源读取](datasources.md) | 上游已有，Octo 增加 |
@@ -241,7 +241,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 - **自动化任务**：调度器按所有者身份和当前工作区权限运行任务，使用独立的自动化会话。审批、恢复和通知都限于对应用户与自动化任务。后台运行状态不明确时保留待检查记录，避免重复处理。
 
 - **会话内人工确认**：网页会话通过 `internal/agent/hitl/` 持久化工具审批、授权与问题。恢复时重新核对会话与助手权限，保留已完成步骤的证据，已执行的调用不再重放。独立的 Octo 群内维护确认仍校验原发起人、操作编号、资源版本和有效期。
-- **Lite 桌面客户端** 通过 `cmd/desktop/identity.go` 管理展示名称与仓库信息。更新检查按目标版本、平台、架构与桌面包格式选取唯一产物，无法确认时引导用户到发布页手动选择。已有安装与数据路径保持兼容。
+- **Lite 与标准服务端** 共用 `cmd/server`。服务端不链接本机宿主沙箱或原生窗口，仍可按现有授权使用独立沙箱、网页终端和远端桌面。退出原生客户端不自动移动用户数据，旧安装保留说明见 [Lite](../LITE.md)。
 - **远端桌面**：桌面能力取决于沙箱配置和后端能力。共享机器只接受按会话隔离的屏幕，旧镜像的共用屏幕仅允许在独占机器上使用。IM 不注入桌面环境、不开放远端桌面。
 - **技能目录** `internal/sandbox/skill_paths.go` 统一绑定当前已授权的技能目录。校验、安装、运行和 IM 脚本共用约定。目录变量名由运行时保留，旧名指向同一位置。
 - **沙箱来源**　`application/service/sandbox_origin.go` 按会话所有权、创建来源和历史渠道映射限制普通沙箱入口。Web 阅读 Octo 历史沿用原有消息与产物授权。续聊、工作区分叉、签票、桌面、主机与后台文件操作不能借用 IM 工作区。IM 无法确认旧绑定归属时不操作该容器。
@@ -274,7 +274,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 | 对象 | 权威存储／职责 |
 |---|---|
 | Bot 凭据 | `octo_connections` 原生 AES-GCM 加密；浏览器只得到配置状态和已验证身份 |
-| 渠道凭据 | `im_channels.credentials`：设置了 `SYSTEM_AES_KEY` 时每个字符串值 AES-GCM 加密，服务端与桌面端启动时拒绝无法解码为 32 字节的非空配置；读取接口只返回是否已配置，不回显凭据 |
+| 渠道凭据 | `im_channels.credentials`：设置了 `SYSTEM_AES_KEY` 时每个字符串值 AES-GCM 加密，服务端启动时拒绝无法解码为 32 字节的非空配置；读取接口只返回是否已配置，不回显凭据 |
 | 渠道／Agent | 原生 `im_channels`、`custom_agents`，负责启停、私聊许可、模型与工具 |
 | 群／子区 | `octo_scopes`：工作区、账号、原生群 ID、子区 ID、真实名称、继承／汇总策略 |
 | 查询绑定 | `octo_scope_bindings` 引用原生 KB；同工作区多对多，解绑不删库 |

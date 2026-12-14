@@ -71,7 +71,6 @@ help:
 	@echo "  build-lite        构建 Lite 版本（先构建前端到 web/，再构建 Go；SKIP_FRONTEND=1 跳过前端）"
 	@echo "  run-lite          构建并启动 Lite 版本"
 	@echo "  package-lite      构建并打包 Lite 发行包（tarball）"
-	@echo "  package-mac-app   构建并打包 macOS 桌面应用 (.app)"
 
 # Go related variables
 BINARY_NAME=WeKnora
@@ -255,7 +254,7 @@ migrate-goto:
 # Generate API documentation (Swagger)
 #
 # internal/localsandbox is excluded because cmd/server does not depend on it
-# (its importers are behind the `desktop` build tag). Without the exclude,
+# and it is not part of API registration. Without the exclude,
 # swag walks into the directory, follows its `const X = core.X` aliases and
 # loads internal/localsandbox/core a second time through go/loader; that
 # second load re-registers every model under its short name without enum
@@ -334,11 +333,7 @@ run-lite: build-lite
 package-lite:
 	./scripts/package-lite.sh
 
-# Package Mac App
-.PHONY: package-mac-app download_spatial clean-db
-package-mac-app:
-	./scripts/package-mac-app.sh
-
+.PHONY: download_spatial clean-db
 download_spatial:
 	go run cmd/download/duckdb/duckdb.go
 

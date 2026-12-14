@@ -37,6 +37,15 @@ class CatalogTests(unittest.TestCase):
             "website-docs/homepage/app/page.tsx": "retired",
             "website-docs/.vitepress/config.mts": "retired",
             "cmd/desktop/main.go": "retired",
+            "internal/container/background_shell_desktop.go": "retired",
+            "internal/container/sandbox_host.go": "retired",
+            "internal/container/sandbox_host_stub.go": "core",
+            "internal/container/nolocalsandbox_test.go": "core",
+            "internal/application/service/local_shell_job_service.go": "retired",
+            "internal/application/service/shell_job_service.go": "core",
+            "scripts/package-mac-app.sh": "retired",
+            "frontend/src/views/settings/components/HostApprovalDefaultSetting.vue": "retired",
+            "docs/guides/05-clients/05-desktop.md": "core",
             "frontend/src/wailsjs/go/main/App.js": "retired",
             "internal/handler/session/sandbox_desktop_ws.go": "core",
             "internal/sandbox/desktop.go": "core",
@@ -76,6 +85,7 @@ class CatalogTests(unittest.TestCase):
     def test_new_workflows_dependencies_and_documented_links(self):
         for path, content in [
             (".github/workflows/dsh-plugin.yml", ""),
+            (".github/workflows/legacy.yml", "needs: build-desktop-app"),
             (".github/workflows/custom.yml", "run: npm install --prefix packages/dsh-weknora"),
             ("go.mod", "require github.com/wailsapp/wails/v2 v2.13.0"),
             ("frontend/package.json", '{"dependencies":{"vitepress":"latest"}}'),

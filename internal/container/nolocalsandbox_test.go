@@ -1,5 +1,3 @@
-//go:build !desktop
-
 package container
 
 import (
@@ -32,15 +30,17 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// The host OS sandbox is a desktop-only compile. cmd/server (standard and
-// make build-lite) must not even link the package.
+// Neither the Lite nor the standard server may pull in a native desktop,
+// even if an older build script still passes the desktop tag.
 func TestCmdServerDoesNotDependOnLocalSandbox(t *testing.T) {
-	cmd := exec.Command("go", "list", "-deps", "github.com/Tencent/WeKnora/cmd/server")
-	cmd.Dir = moduleRoot(t)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	require.NotContains(t, string(out), "internal/localsandbox",
-		"localsandbox must stay behind the desktop build tag")
+	for _, tags := range []string{"", "sqlite_fts5", "desktop,sqlite_fts5"} {
+		cmd := exec.Command("go", "list", "-tags="+tags, "-deps", "github.com/Tencent/WeKnora/cmd/server")
+		cmd.Dir = moduleRoot(t)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		require.NotContains(t, string(out), "internal/localsandbox")
+		require.NotContains(t, string(out), "github.com/wailsapp")
+	}
 }
 
 func TestStubHostWiringRegistersWithoutLocalSandbox(t *testing.T) {

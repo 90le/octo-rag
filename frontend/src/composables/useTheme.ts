@@ -24,8 +24,7 @@ function getSystemTheme(): 'light' | 'dark' {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-/** Wails：与原生窗口底色 / 系统深浅色一致，减轻 Ctrl+R 整窗白闪（与 --td-bg-color-page 对齐） */
-function syncWailsNativeChrome(effective: 'light' | 'dark') {
+function syncPageChrome(effective: 'light' | 'dark') {
   const bg = effective === 'dark' ? '#0f172a' : '#f8fafc'
   document.documentElement.style.background = bg
   document.documentElement.style.minHeight = '100%'
@@ -39,25 +38,6 @@ function syncWailsNativeChrome(effective: 'light' | 'dark') {
     appEl.style.background = bg
     appEl.style.minHeight = '100%'
   }
-  const w = (window as unknown as {
-    runtime?: {
-      WindowSetDarkTheme?: () => void
-      WindowSetLightTheme?: () => void
-      WindowSetBackgroundColour?: (r: number, g: number, b: number, a: number) => void
-    }
-  }).runtime
-  if (!w?.WindowSetBackgroundColour) return
-  try {
-    if (effective === 'dark') {
-      w.WindowSetDarkTheme?.()
-      w.WindowSetBackgroundColour(15, 23, 42, 255)
-    } else {
-      w.WindowSetLightTheme?.()
-      w.WindowSetBackgroundColour(248, 250, 252, 255)
-    }
-  } catch {
-    /* 非桌面壳或未注入 runtime */
-  }
 }
 
 function applyTheme(mode: ThemeMode) {
@@ -65,7 +45,7 @@ function applyTheme(mode: ThemeMode) {
   if (lastEffective === effective) return
   lastEffective = effective
   document.documentElement.setAttribute('theme-mode', effective)
-  syncWailsNativeChrome(effective)
+  syncPageChrome(effective)
 }
 
 export function useTheme() {

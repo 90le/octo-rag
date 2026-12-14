@@ -179,8 +179,8 @@ func LogStartupEnv(ctx context.Context) {
 //
 // An unset SYSTEM_AES_KEY is still allowed (fresh installs and
 // deployments that intentionally run without at-rest encryption keep
-// today's behaviour); only a set-but-invalid value is fatal. Callers in
-// cmd/server and cmd/desktop run this right after LogStartupEnv and exit
+// today's behaviour); only a set-but-invalid value is fatal.
+// cmd/server runs this right after LogStartupEnv and exits
 // non-zero on error, before any credential is written.
 func ValidateStartupEnv() error {
 	if raw := os.Getenv("SYSTEM_AES_KEY"); raw != "" && utils.GetAESKey() == nil {

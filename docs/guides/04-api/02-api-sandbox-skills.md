@@ -196,13 +196,9 @@ WebSocket 握手，不走普通认证中间件：
 
 连接后，二进制帧双向传输终端输入输出；文本帧为 JSON 控制消息：服务端发送 `ready`（含 `pty_id`、`backend`、`reattachable`）、`exited`（含 `exit_code`）和 `error`，客户端可发送 `{"type":"resize","cols":..,"rows":..}`。`reattachable` 为 `false`（Docker）时没有 `pty_id`，断开即结束 Shell，客户端不应自动重连。错误码包括 `SANDBOX_NOT_BOUND`、`SANDBOX_PAUSED`、`SANDBOX_STOPPED`（不会暂停的 Docker 后端：容器已停止或已被空闲回收）、`TERMINAL_UNSUPPORTED`、`IDLE_DISCONNECTED`、`AUTH_REVOKED`、`INTERNAL`。每个会话最多同时 5 个终端，超出返回 429。
 
-## Lite 本机项目目录
+## 本机项目目录兼容接口 <a id="lite-本机项目目录"></a>
 
-仅 Lite 桌面版提供，其他部署返回 404。它在运行 Lite 的电脑上弹出系统目录选择框，用户选定的目录会加入已批准列表；随后创建会话时把返回的 `dir` 作为 `project_dir` 传入，即可让该会话在[本机沙箱](../03-features/22-skills-sandbox.md#lite-host)中使用这个目录。`project_dir` 字段见[会话 API](02-api-chat.md)。
-
-| 方法 | 路径 | 请求 / 响应 |
-| --- | --- | --- |
-| POST | `/system/host-project-dir` | 无请求体；200 `{"code":0,"msg":"success","data":{"dir":"/Users/me/project"}}`，取消选择时 `dir` 为空。仅接受登录 JWT，Viewer+，API Key 被拒绝 |
+标准服务和 Lite Web 不提供本机目录选择。已登录且通过路由鉴权的请求访问 [旧路径](02-api-system.md#post-api-v1-system-host-project-dir) 时返回 404。创建会话时请省略 `project_dir`，见[会话 API](02-api-chat.md)。
 
 ## 个人环境变量
 

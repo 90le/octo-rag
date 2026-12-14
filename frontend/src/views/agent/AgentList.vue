@@ -1,19 +1,19 @@
 <template>
   <div class="agent-list-container" :class="{ 'is-lite': authStore.isLiteMode }">
     <div class="agent-list-content">
-      <div class="header" style="--wails-draggable: drag">
-        <div class="header-title" style="--wails-draggable: drag">
-          <div class="title-row" style="--wails-draggable: drag">
-            <h2 style="--wails-draggable: drag">
+      <div class="header">
+        <div class="header-title">
+          <div class="title-row">
+            <h2>
               <ResourceIcon type="agent" :size="24" />
               {{ $t('agent.title') }}
             </h2>
-            <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }" style="--wails-draggable: no-drag">
+            <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }">
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('agent.createAgent')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
-                  data-guide="agent-list-create" style="--wails-draggable: no-drag" @click="handleCreateAgent">
+                  data-guide="agent-list-create" @click="handleCreateAgent">
                   <template #icon>
                     <t-icon name="add" size="18px" />
                   </template>
@@ -23,7 +23,7 @@
               <t-tooltip v-if="canCreateWithAssistant"
                 :content="$t('assistant.create.agentHint')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
-                  style="--wails-draggable: no-drag" @click="assistantCreateVisible = true">
+                  @click="assistantCreateVisible = true">
                   <template #icon>
                     <ResourceIcon type="assistant" :size="16" />
                   </template>
@@ -32,7 +32,7 @@
               </t-tooltip>
             </div>
           </div>
-          <p class="header-subtitle" style="--wails-draggable: drag">{{ $t('agent.subtitle') }}</p>
+          <p class="header-subtitle">{{ $t('agent.subtitle') }}</p>
         </div>
       </div>
       <ResourceListToolbar v-if="!authStore.isLiteMode" v-model="spaceSelection" v-model:query="keyword" :count-all="allAgentsCount"

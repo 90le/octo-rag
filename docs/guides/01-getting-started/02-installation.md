@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 本地开发、评估功能 | [在本机运行源码](#local-development) | Docker Compose、Bash、Go、CGO、Node.js 和 npm |
 | 团队部署 | [使用业问编排模板](#octo-deployment) | 本仓库构建的镜像，独立的数据库、存储、网络和模型配置 |
-| 个人使用、本地验证 | [Lite 与桌面应用](#lite) | 本机构建，使用 SQLite 和内存队列 |
+| 个人使用、本地验证 | [Lite Web 服务](#lite) | 本机构建，使用 SQLite 和内存队列 |
 | 已有服务，只需命令行或工具接入 | [Octo CLI](../05-clients/02-cli.md) 或 [MCP](../03-features/08-mcp.md) | 现有工作区的访问权限 |
 
 > **先确认镜像来源**
@@ -107,9 +107,9 @@ docker compose --env-file "${OCTO_ENV_FILE:?请设置私有配置文件路径}" 
 
 从[更新日志](https://github.com/90le/octo-rag/blob/main/CHANGELOG.md)确认已发布版本与未发布改动，按[上线流程](https://github.com/90le/octo-rag/blob/main/docs/ops/release-procedure.md)准备目标提交和恢复演练。有历史 PostgreSQL 数据时，还需确认数据库镜像与 `pg_search` 扩展的版本，见 [ParadeDB 升级说明](06-paradedb-upgrade.md)。
 
-## Lite 与桌面应用 <a id="lite"></a>
+## Lite Web 服务 <a id="lite"></a>
 
-桌面端面向本机与低资源环境，底层都是同一套 Lite 运行时（单进程 + SQLite + 内存队列），只是分发与启动方式不同：**单二进制**（命令行启动，也可作为后台服务）、**桌面应用**（图形界面，双击启动）。知识库与问答能力一致；免注册登录、本机沙箱与绑定本机项目目录只在桌面应用中提供。
+Lite Web 在单个进程中运行，使用 SQLite 和内存队列，适合个人使用和本地验证。使用浏览器访问，按部署策略进行注册和登录。
 
 ### Lite 运行时 <a id="_7-1-lite-运行时-零外部依赖"></a>
 
@@ -120,7 +120,7 @@ Lite 模式通过编译期 `EDITION=lite` 与运行期 `.env.lite` 环境实现�
 - **队列/流**：`STREAM_MANAGER_TYPE=memory`（`internal/stream/factory.go`），不需要 Redis，Asynq 分布式队列在 Lite 模式下为内存/no-op；
 - **前端**：`make build-lite` 会把 `frontend/dist` 复制为仓库根的 `web/`，二进制直接内嵌托管静态资源（`WEKNORA_WEB_DIR` 可指定目录，router 的 `serveFrontendStatic` 提供服务）；
 - **文档解析**：仍可选连本地 docreader（`DOCREADER_ADDR=127.0.0.1:50051`）；
-- **沙箱**：单二进制启动时不预置后端，可在设置页按空间配置 Docker、CubeSandbox 或 E2B；桌面应用的会话在未指定远程沙箱时使用本机操作系统沙箱，见[桌面客户端](../05-clients/05-desktop.md)。
+- **沙箱**：启动时不预置执行环境。根据管理员授权选择 Docker、CubeSandbox 或 E2B，不使用本机操作系统沙箱。
 
 ```bash
 test -f .env.lite || cp .env.lite.example .env.lite      # 填写 SYSTEM_AES_KEY（openssl rand -hex 16）与 JWT_SECRET
@@ -128,19 +128,9 @@ make run-lite                       # 使用 .env.lite 构建并启动 Lite
 make package-lite                   # 打包发行 tarball（scripts/package-lite.sh）
 ```
 
-单二进制通过浏览器访问时，与标准版一样需要注册和登录。桌面应用启动时通过原生桥接取得每进程随机凭据，调用 `POST /auth/auto-setup` 自动创建本地账号并登录；该接口不接受匿名 HTTP 请求。
+### 旧版迁移 <a id="_7-2-桌面应用-cmd-desktop-wails-v2"></a>
 
-### 桌面应用（cmd/desktop，Wails v2） <a id="_7-2-桌面应用-cmd-desktop-wails-v2"></a>
-
-桌面应用提供图形界面的本机使用方式：双击启动，进程内自带后端与 SQLite，数据落在系统的应用数据目录；另有端口设置、局域网绑定与更新检查等桌面特有能力。运行时能力与 [Lite 运行时](#_7-1-lite-运行时-零外部依赖) 相同。
-
-本页使用源码构建方式。可下载的产物以[业问发布记录](https://github.com/90le/octo-rag/releases)为准。
-
-macOS 需要 Wails v2 及其构建依赖。`scripts/package-mac-app.sh` 会构建前端和桌面应用，打包所需配置与 SQLite 迁移。入口位于 `cmd/desktop/`，数据目录、启动和更新行为见[桌面客户端](../05-clients/05-desktop.md)。
-
-```bash
-make package-mac-app
-```
+原生桌面安装包不再分发。已有安装请先按[迁移指南](../05-clients/05-desktop.md)备份原始目录，核对工作区和文件，再切换到 Web。旧客户端专用的自动登录凭据不能用于浏览器登录。
 
 ## 标准版可选托管前端
 

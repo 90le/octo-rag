@@ -1329,11 +1329,6 @@ const resizeSidebar = (delta: number, keyboard: boolean) => {
     transition: width 0.25s ease, min-width 0.25s ease;
     position: relative;
 
-    // macOS Wails 桌面：红绿灯位于 HiddenInset 标题栏区域，需让出顶部空间
-    html.wails-desktop & {
-        padding-top: 30px;
-    }
-
     &--resizing {
         transition: none;
     }

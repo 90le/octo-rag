@@ -1,18 +1,18 @@
 <template>
   <main class="toolbox-page">
-    <header class="toolbox-header" style="--wails-draggable: drag">
-      <div class="toolbox-title-row" style="--wails-draggable: drag">
-        <h2 style="--wails-draggable: drag">
+    <header class="toolbox-header">
+      <div class="toolbox-title-row">
+        <h2>
           <ResourceIcon type="toolbox" :size="24" />
           {{ t('toolbox.title') }}
         </h2>
         <t-button v-if="selectedItem && 'action' in selectedItem" variant="text" theme="default" size="small"
-          class="toolbox-action" style="--wails-draggable: no-drag" @click="panel?.openAdd?.()">
+          class="toolbox-action" @click="panel?.openAdd?.()">
           <template #icon><t-icon :name="selectedItem.icon" size="16px" /></template>
           {{ t(selectedItem.action) }}
         </t-button>
       </div>
-      <p class="toolbox-subtitle" style="--wails-draggable: drag">
+      <p class="toolbox-subtitle">
         {{ t(selectedItem?.description ?? 'toolbox.description') }}
         <t-tooltip v-if="selectedItem && 'help' in selectedItem" :content="t(selectedItem.help)" placement="bottom"
           overlay-class-name="skill-settings__help-tooltip">

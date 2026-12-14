@@ -15,7 +15,7 @@
 | `title` | string | 否 | 标题 |
 | `kind` | string | 否 | 空值（默认）为普通会话；`assistant` 为 业问助手会话；其他值返回 400 |
 | `description` | string | 否 | 描述 |
-| `project_dir` | string | 否 | 仅桌面版：把会话绑定到用户已批准的本机项目目录（绝对路径，须与批准列表完全一致），否则返回 400 |
+| `project_dir` | string | 否 | 旧客户端兼容字段。标准服务和 Lite Web 应省略，传入非空本机目录会被拒绝，不会据此授权文件访问 |
 
 响应：201 `{"success":true,"data":{Session}}`（`id,kind,title,description,tenant_id,user_id,is_pinned,last_request_state,created_at,...`）
 

@@ -14,7 +14,7 @@ var (
 	hostProjectPicker   func() (string, error)
 )
 
-// SetHostProjectPicker is called by cmd/desktop. Standard servers leave it nil.
+// SetHostProjectPicker is retained for compatibility tests. Server and Lite do not register it.
 func SetHostProjectPicker(fn func() (string, error)) {
 	hostProjectPickerMu.Lock()
 	hostProjectPicker = fn
@@ -27,9 +27,8 @@ func currentHostProjectPicker() func() (string, error) {
 	return hostProjectPicker
 }
 
-// PickHostProjectDir opens the system folder picker. The SPA talks HTTP to
-// this process; Wails JS bindings are not injected through the
-// reverse-proxied frontend, so this is the working authorization path.
+// PickHostProjectDir returns 404 in the server. Retaining the route avoids
+// falling back to an unrelated SPA response for requests from legacy clients.
 func (*SystemHandler) PickHostProjectDir(c *gin.Context) {
 	picker := currentHostProjectPicker()
 	if picker == nil {

@@ -175,9 +175,6 @@ export const useSettingsStore = defineStore("settings", {
     isLocalBrowserEnabled: (state) => state.settings.localBrowserEnabled === true,
     isWebSearchEnabled: (state) => state.settings.webSearchEnabled || false,
     
-    // 是否自动检查并下载更新
-    isAutoCheckUpdateEnabled: (state) => state.settings.autoCheckUpdate ?? true,
-
     // 当前选中的智能体ID
     selectedAgentId: (state) => state.settings.selectedAgentId || BUILTIN_QUICK_ANSWER_ID,
     // 共享智能体来源空间 ID（可选）
@@ -338,12 +335,6 @@ export const useSettingsStore = defineStore("settings", {
 
     toggleWebSearch(enabled: boolean) {
       this.settings.webSearchEnabled = enabled;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
-    },
-
-    // 启用/禁用自动检查更新
-    toggleAutoCheckUpdate(enabled: boolean) {
-      this.settings.autoCheckUpdate = enabled;
       localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
     },
 

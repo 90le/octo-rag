@@ -84,7 +84,7 @@ migrations/
 | 000106 | messages `(session_id, created_at DESC, id DESC)` 索引 `idx_messages_session_created_id`，以 `CREATE INDEX CONCURRENTLY` 创建，不阻塞写入；构建中断会留下 INVALID 索引，需先 `DROP INDEX` 再重跑迁移 |
 | 000107 | message_artifacts.deleted_at，用户删除的文件保留为墓碑行 |
 | 000108 | sessions.sandbox_config_tenant_id（BIGINT，默认 0），记录会话所用沙箱配置属于哪个空间；按沙箱配置回填使用共享 Agent 的会话 |
-| 000109 | sessions.host_workspace_dir（VARCHAR(1024)），Lite 桌面版主机沙箱的项目目录，创建后不再修改 |
+| 000109 | sessions.host_workspace_dir（VARCHAR(1024)），历史本机项目目录，保留原值，不作为新会话的授权依据 |
 | 000110 | im_channels.locale（VARCHAR(16)，默认空串），IM 渠道固定回复语言，空串使用部署默认值 |
 | 000111 | `model_catalog_configs`，管理员目录覆盖与最近版本历史 |
 | 000112 | embeddings 的 knowledge_id、chunk_id 索引；普通建索引，大表升级前可先同名 CONCURRENTLY 建立以降低阻塞 |
@@ -164,7 +164,7 @@ PostgreSQL 的 000099、000112、000115、000118 没有 SQLite 对应版本。
 
 | 表 | 用途 | 关键字段 |
 | --- | --- | --- |
-| `sessions` | 会话（对话上下文与检索参数快照） | `id`、`tenant_id`、`title`、`knowledge_base_id`、`agent_id`（FK→custom_agents）、`user_id`、`max_rounds`、`enable_rewrite`、`fallback_strategy`/`fallback_response`、`keyword_threshold`/`vector_threshold`、`embedding_top_k`/`rerank_top_k`/`rerank_threshold`、`rerank_model_id`/`summary_model_id`、`agent_config`/`context_config`（JSONB）、`sandbox_config_id`/`sandbox_config_tenant_id`（沙箱配置及其所属空间，0 表示会话自身空间，000108）、`parent_session_id`/`forked_from_message_id`/`fork_bootstrap`（会话分叉，000097；不设外键）、`host_workspace_dir`（Lite 桌面版项目目录，000109） |
+| `sessions` | 会话（对话上下文与检索参数快照） | `id`、`tenant_id`、`title`、`knowledge_base_id`、`agent_id`（FK→custom_agents）、`user_id`、`max_rounds`、`enable_rewrite`、`fallback_strategy`/`fallback_response`、`keyword_threshold`/`vector_threshold`、`embedding_top_k`/`rerank_top_k`/`rerank_threshold`、`rerank_model_id`/`summary_model_id`、`agent_config`/`context_config`（JSONB）、`sandbox_config_id`/`sandbox_config_tenant_id`（沙箱配置及其所属空间，0 表示会话自身空间，000108）、`parent_session_id`/`forked_from_message_id`/`fork_bootstrap`（会话分叉，000097；不设外键）、`host_workspace_dir`（历史本机目录，000109） |
 | `messages` | 消息 | `id`、`request_id`、`session_id`（FK）、`role`、`content`/`rendered_content`、`knowledge_references`（JSONB 引用）、`agent_steps`（JSONB，Agent 推理轨迹）、`mentioned_items`/`images`（JSONB）、`is_completed`/`is_fallback`、`channel`（web/IM 渠道）、`agent_id`+`agent_tenant_id`、`model_id`、`knowledge_id`、`agent_duration_ms`、`execution_context`、`attachments`、`used_memories`/`usage`（JSONB）、`sandbox_checkpoint`（分叉点的沙箱检查点，000097）、`context_checkpoint`（Agent 上下文压缩摘要，000105）。`artifacts` 列自 000103 起不再读写且已清空（仅为回滚与滚动升级保留），生成文件见 `message_artifacts` |
 | `message_artifacts` | 技能生成的文件，一行一个（000103） | `session_id`、`message_id`、`position`（消息内序号，即下载接口的 index；与 `message_id` 唯一）、`url`（存储或 resource:// 引用，不返回客户端）、`file_name`/`file_type`/`file_size`、`content_hash`、`source_path`（同会话同路径视为同一文件的多个版本）、`mod_time`（RFC 3339 文本，保留纳秒精度供采集器比对）、`created_at`、`deleted_at`（000107，用户删除文件后保留墓碑行，保持 `position` 稳定且不被重新采集）。消息被软删除时其文件一并隐藏 |
 | `message_suggestion_sets` | 建议问题集（000067） | `tenant_id`、`session_id`、`assistant_message_id`、`placement`（starter/follow_up）、`config_hash`+`locale`（缓存键，唯一）、`status`、`questions`（JSONB）、token/延迟统计、`lease_until` |

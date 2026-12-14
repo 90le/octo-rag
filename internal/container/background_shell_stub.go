@@ -1,5 +1,3 @@
-//go:build !desktop
-
 package container
 
 import (
@@ -9,9 +7,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
-// newShellJobService is the web constructor dig provides. Host wiring and the
-// local-job cleaner are desktop-only, so this build ignores them and forwards
-// to the remote service.
+// Server and Lite sessions always use the remote shell service.
 func newShellJobService(
 	rdb *redis.Client,
 	pinned *service.PinnedSessionSandbox,
