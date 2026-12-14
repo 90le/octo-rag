@@ -20,3 +20,23 @@ func IsPublishedKnowledgeForAnswer(k *Knowledge) bool {
 	}
 	return true
 }
+
+// IsCurrentReferenceDocument checks publication and removal, not read access.
+func IsCurrentReferenceDocument(k *Knowledge) bool {
+	return IsPublishedKnowledgeForAnswer(k) && !k.DeletedAt.Valid &&
+		k.ParseStatus != ParseStatusDeleting && k.ParseStatus != ParseStatusCancelled
+}
+
+// MatchesReferenceChunk assumes a currently published, authorized document.
+// Stored references omit ContentRevision, so compare the body even at revision
+// zero. A merged or media reference cannot be verified from a single chunk.
+func MatchesReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
+	return k != nil && c != nil && r != nil && k.TenantID != 0 && c.TenantID == k.TenantID &&
+		k.ID != "" && r.KnowledgeID == k.ID && c.KnowledgeID == k.ID &&
+		k.KnowledgeBaseID != "" && c.KnowledgeBaseID == k.KnowledgeBaseID &&
+		(r.KnowledgeBaseID == "" || r.KnowledgeBaseID == k.KnowledgeBaseID) &&
+		r.ID != "" && c.ID == r.ID && !c.DeletedAt.Valid && c.IsEnabled &&
+		(c.IndexStatus == "" || c.IndexStatus == "ready") &&
+		c.Content != "" && c.Content == r.Content && c.ContentRevision == r.ContentRevision &&
+		len(r.SubChunkID) == 0 && len(r.MatchedImages) == 0 && len(r.EvidenceHandles) == 0
+}

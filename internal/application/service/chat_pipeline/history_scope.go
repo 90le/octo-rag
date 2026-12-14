@@ -76,8 +76,7 @@ func (v historyScope) current(ctx context.Context, cm *types.ChatManage, history
 	docs := map[string]*types.Knowledge{}
 	byTenant := map[uint64][]string{}
 	for _, k := range rows {
-		if k == nil || !types.IsPublishedKnowledgeForAnswer(k) || k.DeletedAt.Valid ||
-			k.ParseStatus == types.ParseStatusDeleting || k.ParseStatus == types.ParseStatusCancelled {
+		if !types.IsCurrentReferenceDocument(k) {
 			continue
 		}
 		for _, r := range refs[k.ID] {
@@ -123,13 +122,7 @@ rounds:
 				continue rounds
 			}
 			k, c := docs[r.KnowledgeID], chunks[r.ID]
-			// Stored SearchResult JSON omits ContentRevision. Check the body even
-			// when both revisions are zero. Never trust a merged body as a single hit.
-			if k == nil || c == nil || !permitsHistoryRef(ctx, cm.SearchTargets, r, c) ||
-				k.TenantID != c.TenantID || k.KnowledgeBaseID != r.KnowledgeBaseID || c.KnowledgeBaseID != k.KnowledgeBaseID ||
-				c.KnowledgeID != k.ID || c.DeletedAt.Valid || !c.IsEnabled || (c.IndexStatus != "" && c.IndexStatus != "ready") ||
-				c.Content == "" || c.Content != r.Content || c.ContentRevision != r.ContentRevision ||
-				len(r.SubChunkID) > 0 || len(r.MatchedImages) > 0 || len(r.EvidenceHandles) > 0 {
+			if !types.MatchesReferenceChunk(k, c, r) || !permitsHistoryRef(ctx, cm.SearchTargets, r, c) {
 				continue rounds
 			}
 			// Never replay stale filenames, sources, implicit links or metadata.

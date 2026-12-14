@@ -82,20 +82,23 @@ func (h *Handler) filterChannelChatReferences(ctx context.Context, messages []*t
 	lookup, ok := h.messageService.(interface {
 		ChannelChatKnowledge(context.Context, string) (*types.Knowledge, error)
 	})
+	chunks, canRead := h.knowledgebaseService.(interface {
+		ChannelChatChunks(context.Context, uint64, []string) ([]*types.Chunk, error)
+	})
+	byTenant := make(map[uint64][]string)
 	caller := types.CallerFromContext(ctx)
 	allowed := make(map[string]*types.Knowledge)
 	checked := make(map[string]bool)
 	for _, message := range messages {
-		var safe types.References
-		if ok && h.knowledgebaseService != nil && message.Role == "assistant" && caller.UserID != "" {
+		if ok && canRead && message.Role == "assistant" && caller.UserID != "" {
 			for _, ref := range message.KnowledgeReferences {
-				if ref == nil || ref.KnowledgeID == "" {
+				if ref == nil || ref.KnowledgeID == "" || ref.ID == "" {
 					continue
 				}
 				if !checked[ref.KnowledgeID] {
 					checked[ref.KnowledgeID] = true
 					knowledge, err := lookup.ChannelChatKnowledge(ctx, ref.KnowledgeID)
-					if err == nil && knowledge != nil && knowledge.ID == ref.KnowledgeID &&
+					if err == nil && types.IsCurrentReferenceDocument(knowledge) && knowledge.ID == ref.KnowledgeID &&
 						knowledge.KnowledgeBaseID != "" {
 						kb, err := h.knowledgebaseService.GetKnowledgeBaseByIDOnly(ctx, knowledge.KnowledgeBaseID)
 						if err == nil && kb != nil && kb.ID == knowledge.KnowledgeBaseID &&
@@ -114,14 +117,39 @@ func (h *Handler) filterChannelChatReferences(ctx context.Context, messages []*t
 				if knowledge == nil || (ref.KnowledgeBaseID != "" && ref.KnowledgeBaseID != knowledge.KnowledgeBaseID) {
 					continue
 				}
-				// Return only fields used for citation display and navigation.
-				// Arbitrary metadata, embedded image handles and source URLs are
-				// not a grant to fetch additional resources.
+				byTenant[knowledge.TenantID] = append(byTenant[knowledge.TenantID], ref.ID)
+			}
+		}
+	}
+	live := make(map[string]*types.Chunk)
+	for owner, ids := range byTenant {
+		rows, err := chunks.ChannelChatChunks(ctx, owner, ids)
+		if err != nil {
+			continue
+		}
+		for _, c := range rows {
+			if c != nil && c.TenantID == owner {
+				live[c.ID] = c
+			}
+		}
+	}
+	for _, message := range messages {
+		var safe types.References
+		if message.Role == "assistant" {
+			for _, ref := range message.KnowledgeReferences {
+				if ref == nil {
+					continue
+				}
+				k, c := allowed[ref.KnowledgeID], live[ref.ID]
+				if !types.MatchesReferenceChunk(k, c, ref) {
+					continue
+				}
+				// Keep the original citation number, never the stored snippet or metadata.
 				safe = append(safe, &types.SearchResult{
-					ID: ref.ID, KnowledgeID: knowledge.ID, KnowledgeBaseID: knowledge.KnowledgeBaseID,
-					KnowledgeTitle: ref.KnowledgeTitle, KnowledgeFilename: ref.KnowledgeFilename,
-					Content: ref.Content, ChunkIndex: ref.ChunkIndex, Seq: ref.Seq,
-					StartAt: ref.StartAt, EndAt: ref.EndAt, Score: ref.Score, ChunkType: ref.ChunkType,
+					ID: c.ID, KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID,
+					KnowledgeTitle: k.Title, KnowledgeFilename: k.FileName,
+					Content: c.Content, ChunkIndex: c.ChunkIndex, Seq: ref.Seq,
+					StartAt: c.StartAt, EndAt: c.EndAt, Score: ref.Score, ChunkType: string(c.ChunkType),
 				})
 			}
 		}

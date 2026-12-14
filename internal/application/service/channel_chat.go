@@ -44,3 +44,12 @@ func (s *messageService) ChannelChatKnowledge(ctx context.Context, id string) (*
 	}
 	return s.knowService.GetKnowledgeByIDOnly(ctx, id)
 }
+
+// ChannelChatChunks is used after the Web adapter authorizes each document's
+// KB. Verify chunk membership before returning any fields to the user.
+func (s *knowledgeBaseService) ChannelChatChunks(ctx context.Context, owner uint64, ids []string) ([]*types.Chunk, error) {
+	if types.CallerFromContext(ctx).UserID == "" || s.chunkRepo == nil || owner == 0 || len(ids) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return s.chunkRepo.ListChunksByID(ctx, owner, ids)
+}
