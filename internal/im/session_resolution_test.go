@@ -7,9 +7,10 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	sqlitemigrate "github.com/golang-migrate/migrate/v4/database/sqlite3"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -42,9 +43,9 @@ func newResolutionService(t *testing.T) *Service {
 	require.NoError(t, err)
 	driver, err := sqlitemigrate.WithInstance(sqlDB, &sqlitemigrate.Config{})
 	require.NoError(t, err)
-	root, err := filepath.Abs(filepath.Join("..", "..", "migrations", "sqlite"))
+	source, err := iofs.New(migrations.SQLiteFS, "sqlite")
 	require.NoError(t, err)
-	m, err := migrate.NewWithDatabaseInstance("file://"+root, "sqlite3", driver)
+	m, err := migrate.NewWithInstance("iofs", source, "sqlite3", driver)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = m.Close() })
 	require.NoError(t, m.Up())

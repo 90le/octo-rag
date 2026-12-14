@@ -99,6 +99,16 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 		msg.Artifacts = append(msg.Artifacts, artifact)
 		persisted = append(persisted, artifact)
 	}
+	// Text tools already have a delivery receipt. Checkpoint standalone text
+	// exports before the normal assistant update so losing that update does not
+	// also lose the only link to the delivered file.
+	if len(persisted) > 0 && len(persisted) == len(msg.Artifacts) && !msg.IsFallback && msg.Role == "assistant" {
+		if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
+			if err := binding.commitOutputs(ctx, msg, persisted, true, true); err != nil {
+				logger.Warnf(ctx, "[IM] Text output checkpoint unavailable; falling back to final message persistence")
+			}
+		}
+	}
 	return persisted
 }
 
@@ -351,6 +361,30 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if err != nil {
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前会话的授权已变化。"
 	}
+	var single []byte
+	// Before the first network send, checkpoint a verified version together
+	// with its original question. A crash leaves a confirmation-only pointer.
+	if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
+		const failed = "\n\n原件保存未确认，本次未发送沙箱附件。"
+		verified := make(types.MessageArtifacts, 0, len(artifacts))
+		for _, file := range artifacts {
+			data, readErr := s.readIMArtifact(callCtx, file)
+			if readErr != nil {
+				collectErr = readErr
+				continue
+			}
+			if len(artifacts) == 1 {
+				single = data
+			}
+			verified = append(verified, file)
+		}
+		artifacts = verified
+		if len(artifacts) == 0 || len(msg.Artifacts) != 0 || msg.IsFallback || msg.Role != "assistant" ||
+			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
+			binding.commitOutputs(callCtx, msg, artifacts, true, true) != nil {
+			return imUnconfirmedArtifactAnswer(answer) + failed
+		}
+	}
 	if len(artifacts) > 0 {
 		msg.Artifacts = append(msg.Artifacts, artifacts...)
 		t.outputs = artifacts
@@ -403,10 +437,14 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				failed = append(failed, artifact.FileName)
 				continue
 			}
-			data, err := s.readIMArtifact(callCtx, artifact)
-			if err != nil {
-				failed = append(failed, artifact.FileName)
-				continue
+			data := single
+			if data == nil {
+				var readErr error
+				data, readErr = s.readIMArtifact(callCtx, artifact)
+				if readErr != nil {
+					failed = append(failed, artifact.FileName)
+					continue
+				}
 			}
 			contentType := mime.TypeByExtension(strings.ToLower(path.Ext(artifact.FileName)))
 			if contentType == "" {
