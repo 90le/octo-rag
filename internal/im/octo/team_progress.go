@@ -129,12 +129,16 @@ func (p *progressCard) frame(id, state string, history []string, waiting bool) m
 	if !p.started.IsZero() {
 		elapsed = time.Since(p.started)
 	}
-	if p.team == nil {
-		return progressData(id, state, history, waiting, elapsed)
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.team.frame(id, state, waiting, p.message.ChatType == im.ChatTypeGroup)
+	var data map[string]any
+	if p.team == nil {
+		data = progressData(id, state, history, waiting, elapsed)
+	} else {
+		data = p.team.frame(id, state, waiting, p.message.ChatType == im.ChatTypeGroup)
+	}
+	appendOutput(data, p.output)
+	return data
 }
 
 func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]any {

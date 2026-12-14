@@ -353,6 +353,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			return renderConfirmedTextDelivery(ctx, answer)
 		}
 		if collectErr != nil {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
 			if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
 				return answer
 			}
@@ -399,8 +400,10 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if len(artifacts) == 0 || len(msg.Artifacts) != 0 || msg.IsFallback || msg.Role != "assistant" ||
 			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
 			binding.commitOutputBatch(callCtx, msg, append(textFiles, artifacts...), true, true, len(textFiles)) != nil {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
 			return imUnconfirmedArtifactAnswer(answer) + failed
 		}
+		reportOutput(ctx, OutputProgress{Saved: len(artifacts), SaveFailed: collectErr != nil})
 	}
 	if len(artifacts) > 0 {
 		// Never replace the durable text prefix with the sandbox suffix
@@ -489,6 +492,14 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			}
 		}
 	}
+	failedCount, unknownCount := len(failed), len(unknown)
+	if bundled && failedCount > 0 {
+		failedCount = len(artifacts)
+	}
+	if bundled && unknownCount > 0 {
+		unknownCount = len(artifacts)
+	}
+	reportOutput(ctx, OutputProgress{Sent: len(sent), Failed: failedCount, Uncertain: unknownCount})
 	if len(failed) > 0 || len(unknown) > 0 || collectErr != nil {
 		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	}

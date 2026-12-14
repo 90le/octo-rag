@@ -31,6 +31,7 @@ type progressCard struct {
 	history []string
 	started time.Time
 	team    *teamProgress
+	output  im.OutputProgress
 	visible atomic.Bool
 	seq     int64
 }
@@ -289,6 +290,13 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 			return errors.New("progress card changed or closed")
 		}
 		stored.Extra["octo_progress_message_id"] = id
+		p.mu.Lock()
+		output := p.output
+		p.mu.Unlock()
+		if output != (im.OutputProgress{}) {
+			encoded, _ := json.Marshal(output)
+			stored.Extra[outputProgressKey] = string(encoded)
+		}
 		if p.team != nil {
 			p.mu.Lock()
 			encoded, err := json.Marshal(p.team)
@@ -713,7 +721,7 @@ func (a *Adapter) recoverProgressRow(ctx context.Context, row Inbox) {
 		return
 	}
 	defer a.progressOwners.CompareAndDelete(cardID, owner)
-	p := &progressCard{adapter: a, message: &msg}
+	p := &progressCard{adapter: a, message: &msg, output: readOutput(msg.Extra[outputProgressKey])}
 	if raw := msg.Extra[teamProgressKey]; raw != "" {
 		p.team = readTeamProgress(raw)
 		if p.team == nil {
