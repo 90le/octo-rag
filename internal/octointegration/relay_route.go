@@ -1,0 +1,320 @@
+package octointegration
+
+import (
+	"context"
+	"errors"
+	"math"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
+)
+
+// RelayRouteAuthority resolves current source membership, caller, application,
+// agent, audience and delegation grants without receiving the question.
+// Its result limits candidate discovery; it cannot authorize a send.
+type RelayRouteAuthority interface {
+	RelayAuthority
+	AllowedRelayTargets(ctx context.Context, tenant uint64, origin RelayOrigin, agentID string) (role string, ids []string, err error)
+}
+
+// RelayRouteInput is internal, never a model tool or HTTP request. Product is
+// an explicit user choice by name, FollowupTurnID a trusted, unexpired reply
+// reference. LocalInsufficient requires a verified local miss, not a failure.
+type RelayRouteInput struct {
+	Origin            RelayOrigin
+	AgentID           string
+	Question          string
+	Product           string
+	FollowupTurnID    string
+	LocalOnly         bool
+	LocalInsufficient bool
+	// Supply only a local, approved embedder. No model output is an address.
+	Embedder interface {
+		BatchEmbed(context.Context, []string) ([][]float32, error)
+	}
+}
+
+// RelayDecision carries only an opaque, revision-bound candidate. BeginTurn
+// and Advance still enforce current authorization before any external I/O.
+type RelayDecision struct {
+	Action   string
+	Reason   string
+	TargetID string
+	Revision int64
+}
+
+func localRelay(reason string) RelayDecision { return RelayDecision{Action: "local", Reason: reason} }
+
+func relayLocalOnly(q string) bool {
+	text := strings.Map(func(c rune) rune {
+		if unicode.IsSpace(c) || unicode.IsPunct(c) || unicode.Is(unicode.Cf, c) {
+			return -1
+		}
+		return unicode.ToLower(c)
+	}, q)
+	for _, token := range []string{
+		"只查本地", "仅查本地", "只查询本地", "仅查询本地", "仅本地", "只用本地", "仅用本地", "只看本地", "只搜本地", "仅限本地", "只在本地", "仅在本地",
+		"不要转询", "不转询", "禁止转询", "请勿转询", "不要转发", "不外发", "不要外发", "禁止外发", "请勿外发",
+		"不要问其他", "不要询问其他", "不要调用外部", "localonly", "onlylocal",
+	} {
+		if strings.Contains(text, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// Treat short Latin names as tokens. For example "AI" cannot route "mail".
+// A name may still be adjacent to Chinese text without spaces.
+func relayMentionKind(rule *RelayRule, question string) string {
+	lower := strings.ToLower(question)
+	word := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
+	contains := func(name string) bool {
+		needle := strings.ToLower(name)
+		if needle == "" {
+			return false
+		}
+		for start := 0; start < len(lower); {
+			at := strings.Index(lower[start:], needle)
+			if at < 0 {
+				return false
+			}
+			at += start
+			end := at + len(needle)
+			if (at == 0 || !word(needle[0]) || !word(lower[at-1])) &&
+				(end == len(lower) || !word(needle[len(needle)-1]) || !word(lower[end])) {
+				return true
+			}
+			start = end
+		}
+		return false
+	}
+	if contains(rule.Name) {
+		return "name"
+	}
+	if slices.ContainsFunc(rule.Aliases, contains) {
+		return "alias"
+	}
+	return ""
+}
+
+func relayProductMatches(rule *RelayRule, product string) bool {
+	return strings.EqualFold(product, rule.Name) || slices.ContainsFunc(rule.Aliases, func(a string) bool { return strings.EqualFold(a, product) })
+}
+
+// Route resolves a single destination. Ambiguous or multi-product requests
+// require clarification here, never speculative fan-out. No question,
+// candidate, thread or delivery record is created. A verified revocation can
+// disable an existing target during follow-up reauthorization.
+func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInput) (RelayDecision, error) {
+	if in.LocalOnly || relayLocalOnly(in.Question) {
+		return localRelay("local_only"), nil
+	}
+	o := in.Origin
+	if tenant == 0 || !validID(o.ChannelID) || !validID(o.ScopeID) || !validID(o.SessionID) || !validID(o.UserID) || o.Generation <= 0 ||
+		!validID(in.AgentID) || !relayText(in.Question, 2000) || (in.FollowupTurnID != "" && !validID(in.FollowupTurnID)) || (in.Product != "" && !relayText(in.Product, 80)) {
+		return localRelay("invalid"), ErrInvalid
+	}
+	auth, ok := s.auth.(RelayRouteAuthority)
+	if !ok {
+		return localRelay("unavailable"), ErrRelayDenied
+	}
+	role, ids, err := auth.AllowedRelayTargets(ctx, tenant, o, in.AgentID)
+	if err != nil {
+		return localRelay("unavailable"), err
+	}
+	if !relayRole(role) || len(ids) == 0 {
+		return localRelay("unavailable"), nil
+	}
+	if !validRelayList(ids, len(ids), 128) {
+		return localRelay("invalid"), ErrRelayDenied
+	}
+
+	var eligible, direct, examples []relayRuleView
+	for _, id := range ids {
+		candidate, err := s.readRule(ctx, tenant, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return localRelay("unavailable"), err
+		}
+		rule := candidate.Rule
+		if rule == nil {
+			continue
+		}
+		if in.Product != "" && !relayProductMatches(rule, in.Product) {
+			continue
+		}
+		named := in.Product != "" || relayMentionKind(rule, in.Question) != ""
+		if !candidate.Enabled {
+			if named {
+				return localRelay("unavailable"), nil
+			}
+			continue
+		}
+		_, why := rule.preview(in.Question, o.ScopeID, role, false)
+		switch why {
+		case "local_only", "outside_rule", "excluded", "negative_example":
+			if named {
+				return localRelay("unavailable"), nil
+			}
+			continue
+		case "no_match", "name", "alias", "positive_example":
+		default:
+			return localRelay("invalid"), ErrRelayDenied
+		}
+		if err = validateRelayScopes(s.db.WithContext(ctx), RelayTarget{TenantID: tenant, GroupID: candidate.GroupID}, []string{o.ScopeID}); err != nil {
+			if errors.Is(err, ErrInvalid) && !named {
+				continue
+			}
+			return localRelay("unavailable"), err
+		}
+		eligible = append(eligible, candidate)
+		switch {
+		case named:
+			direct = append(direct, candidate)
+		case why == "positive_example":
+			examples = append(examples, candidate)
+		}
+	}
+	matches, reason := direct, "product"
+	switch {
+	case in.Product != "":
+		if len(matches) == 0 {
+			return localRelay("unavailable"), nil
+		}
+	case len(matches) > 0:
+		reason = "mention"
+	case in.FollowupTurnID != "":
+		row, thread, lookupErr := s.lookup(ctx, tenant, o, in.FollowupTurnID)
+		if lookupErr != nil {
+			if errors.Is(lookupErr, ErrRelayDenied) || errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				return localRelay("unavailable"), nil
+			}
+			return localRelay("unavailable"), lookupErr
+		}
+		if row.State != "delivered" || row.ReceiptID == "" {
+			return localRelay("unavailable"), nil
+		}
+		for _, candidate := range eligible {
+			if candidate.ID == thread.TargetID && candidate.Revision == thread.TargetRevision {
+				if err = s.authorize(ctx, thread); err != nil {
+					return localRelay("unavailable"), err
+				}
+				matches = append(matches, candidate)
+			}
+		}
+		reason = "followup"
+	case len(examples) > 0:
+		matches, reason = examples, "example"
+	case len(eligible) > 0 && in.Embedder != nil:
+		matches, err = semanticRelayCandidates(ctx, in, eligible)
+		if err != nil {
+			return localRelay("unavailable"), err
+		}
+		reason = "semantic"
+	}
+	if len(matches) == 0 {
+		return localRelay("no_match"), nil
+	}
+	if len(matches) > 1 {
+		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
+	}
+	return s.routeDecision(ctx, tenant, in, matches[0], role, reason)
+}
+
+func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayRouteInput, candidate relayRuleView, role, reason string) (RelayDecision, error) {
+	action := candidate.Rule.Strategy
+	switch action {
+	case "local_first":
+		if !in.LocalInsufficient {
+			return RelayDecision{Action: "local_first", Reason: reason}, nil
+		}
+		action = "product"
+	case "auto":
+		action = "product"
+	case "product_first", "joint":
+	default:
+		return localRelay("local_only"), nil
+	}
+	// A rule can be edited or a connection replaced during a model call.
+	auth, ok := s.auth.(RelayRouteAuthority)
+	if !ok {
+		return localRelay("unavailable"), ErrRelayDenied
+	}
+	current, ids, err := auth.AllowedRelayTargets(ctx, tenant, in.Origin, in.AgentID)
+	if err != nil {
+		return localRelay("unavailable"), err
+	}
+	if current != role || !slices.Contains(ids, candidate.ID) {
+		return localRelay("unavailable"), ErrRelayDenied
+	}
+	t, err := s.Target(ctx, tenant, candidate.ID)
+	if err != nil {
+		return localRelay("unavailable"), err
+	}
+	if !t.Enabled || t.Revision != candidate.Revision {
+		return localRelay("stale"), ErrRelayDenied
+	}
+	db := s.db.WithContext(ctx)
+	if err = validateRelayScopes(db, t, []string{in.Origin.ScopeID}); err != nil {
+		return localRelay("unavailable"), err
+	}
+	revision, err := connectionRevision(db, t)
+	if err != nil {
+		return localRelay("unavailable"), err
+	}
+	if revision != t.ConnectionRevision {
+		return localRelay("stale"), ErrRelayDenied
+	}
+	return RelayDecision{Action: action, TargetID: t.ID, Revision: t.Revision, Reason: reason}, nil
+}
+
+// Compare the responsibility and examples within one embedding space.
+// Fail closed on malformed vectors or missing results. Multiple plausible
+// candidates require clarification instead of a guessed top result.
+func semanticRelayCandidates(ctx context.Context, in RelayRouteInput, eligible []relayRuleView) ([]relayRuleView, error) {
+	const minimum = 0.8
+	var matches []relayRuleView
+	for _, candidate := range eligible {
+		rule := candidate.Rule
+		inputs := []string{in.Question, rule.Responsibility}
+		inputs = append(inputs, rule.PositiveExamples...)
+		positiveEnd := len(inputs)
+		inputs = append(inputs, rule.NegativeExamples...)
+		inputs = append(inputs, rule.Exclusions...)
+		vectors, err := in.Embedder.BatchEmbed(ctx, inputs)
+		if err != nil {
+			return nil, err
+		}
+		if len(vectors) != len(inputs) {
+			return nil, ErrInvalid
+		}
+		positive, negative := -1.0, -1.0
+		for i, v := range vectors {
+			if len(v) != len(vectors[0]) || types.CosineSimilarity(v, v) < 0.99 {
+				return nil, ErrInvalid
+			}
+			score := types.CosineSimilarity(vectors[0], v)
+			if math.IsNaN(score) || math.IsInf(score, 0) {
+				return nil, ErrInvalid
+			}
+			if i == 0 {
+				continue
+			}
+			if i < positiveEnd {
+				positive = max(positive, score)
+			} else {
+				negative = max(negative, score)
+			}
+		}
+		if positive >= minimum && negative < minimum {
+			matches = append(matches, candidate)
+		}
+	}
+	return matches, nil
+}
