@@ -158,6 +158,10 @@ test('skills and sandbox share one editor section', () => {
   assert.match(source, /:disabled="!canEnableSkills"/)
   assert.match(source, /sandbox-option/)
   assert.doesNotMatch(source, /skill-info-box/)
+  assert.match(source, /SkillGrantDialog/)
+  assert.match(source, /SkillGrantCopyDialog/)
+  assert.match(source, /SkillCollectionDialog/)
+  assert.match(source, /hasPromptGrant/)
 })
 
 test('agent skill picker uses the catalog and only enables ready installs', () => {

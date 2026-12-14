@@ -26,6 +26,9 @@
 
     <template v-else>
       <Teleport to="#toolbox-toolbar" defer>
+        <t-button size="small" variant="outline" @click="showCollections = true">
+          {{ $t('settings.skills.center.collections') }}
+        </t-button>
         <t-input v-if="catalog.length > 0" v-model="query" class="list-search" :placeholder="$t('menu.search')"
           :aria-label="$t('menu.search')" clearable>
           <template #prefix-icon><t-icon name="search" size="16px" /></template>
@@ -190,6 +193,8 @@
 
     <SkillGrantDialog v-if="grantDialog" :item="grantDialog.item" :mode="grantDialog.mode" :agent-id="agentId"
       @changed="loadCatalog(true)" @close="closeGrant" />
+    <SkillCollectionDialog v-if="showCollections" :agent-id="agentId"
+      @changed="loadCatalog(true)" @close="showCollections = false" />
 
     <SettingDrawer v-model:visible="showAdd" :title="$t('settings.skills.addSkill')" :description="addStepDescription"
       :icon="SKILL_ICON" width="680px" :min-width="560" :max-width="920"
@@ -414,6 +419,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, DeleteIcon, FolderIcon } from 'tdesign-icons-vue-next'
 import { useI18n } from 'vue-i18n'
 import SandboxSkillsPanel from '@/components/SandboxSkillsPanel.vue'
+import SkillCollectionDialog from './SkillCollectionDialog.vue'
 import SkillGrantDialog from './SkillGrantDialog.vue'
 import SkillFilesDrawer from '@/components/SkillFilesDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
@@ -485,6 +491,7 @@ const filteredCatalog = computed(() => catalog.value.filter((item) => matchesRes
 const focusedCatalogId = ref('')
 const deletingId = ref('')
 const showAdd = ref(false)
+const showCollections = ref(false)
 const showInstall = ref(false)
 const showManage = ref(false)
 const addStep = ref(0)

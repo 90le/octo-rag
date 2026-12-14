@@ -642,7 +642,10 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 	// not block an unrelated change such as a rename.
 	if patch.SkillsSelectionMode != nil || patch.SelectedSkills != nil {
 		prompts := map[string]bool{}
-		if svc, ok := h.usableSkills.(*service.TenantSkillService); ok && svc != nil {
+		type skillGrantLister interface {
+			SkillGrants(ctx context.Context, tenant uint64, id, agent string) ([]service.SkillGrantView, error)
+		}
+		if svc, ok := h.usableSkills.(skillGrantLister); ok && svc != nil {
 			tenant, _ := types.TenantIDFromContext(ctx)
 			grants, err := svc.SkillGrants(ctx, tenant, "", id)
 			if err != nil {

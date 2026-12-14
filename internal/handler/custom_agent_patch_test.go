@@ -251,6 +251,47 @@ func TestPatchAgentSkillsRequireSandbox(t *testing.T) {
 	}
 }
 
+func (f *fakeUsableSkillListerWithGrants) SkillGrants(
+	_ context.Context, tenant uint64, _, agent string,
+) ([]service.SkillGrantView, error) {
+	f.grantTenant = tenant
+	f.grantAgent = agent
+	return f.grants, f.grantErr
+}
+
+type fakeUsableSkillListerWithGrants struct {
+	fakeUsableSkillLister
+	grants      []service.SkillGrantView
+	grantErr    error
+	grantTenant uint64
+	grantAgent  string
+}
+
+func TestPatchAgentAllowsPromptGrantsWithoutSandbox(t *testing.T) {
+	agent := patchTestAgent()
+	agent.Config.AgentMode = types.AgentModeSmartReasoning
+	repo := &agentAvatarRepository{agent: agent}
+	lister := &fakeUsableSkillListerWithGrants{
+		grants: []service.SkillGrantView{
+			{Name: "brief", Execution: "prompt"},
+			{Name: "script-only", Execution: "sandbox"},
+		},
+	}
+
+	rec := servePatchWithSkills(t, repo, `{"skills_selection_mode":"selected","selected_skills":["brief"]}`, lister)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, repo.writes)
+	require.Equal(t, uint64(1), lister.grantTenant)
+	require.Equal(t, "custom-1", lister.grantAgent)
+	require.Empty(t, repo.agent.Config.SandboxConfigID)
+	require.Equal(t, []string{"brief"}, repo.agent.Config.SelectedSkills)
+
+	// Selecting an ungranted or sandbox-only skill without a sandbox still fails.
+	rec = servePatchWithSkills(t, repo, `{"skills_selection_mode":"selected","selected_skills":["script-only"]}`, lister)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, 1, repo.writes)
+}
+
 func TestPatchAgentRejectsInvalidSkillsInput(t *testing.T) {
 	tooMany, err := json.Marshal(map[string]any{"selected_skills": make([]string, 51)})
 	require.NoError(t, err)

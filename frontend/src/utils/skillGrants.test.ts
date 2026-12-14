@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { SkillGrant, SkillVersion } from '../api/skill'
-import { canRollbackSkill, skillAgentBatch, skillGrantSnapshot } from './skillGrants'
+import type { SkillCollection, SkillGrant, SkillVersion } from '../api/skill'
+import {
+  buildSkillCollectionApplyPayload,
+  buildSkillCollectionSavePayload,
+  canRollbackSkill,
+  skillAgentBatch,
+  skillGrantSnapshot,
+} from './skillGrants'
 
 const first = 'a'.repeat(64)
 const second = 'b'.repeat(64)
@@ -48,4 +54,39 @@ test('only another verified archive can be selected for rollback', () => {
   assert.equal(canRollbackSkill({ ...version, current: true }, first), false)
   assert.equal(canRollbackSkill(version, second), false)
   assert.equal(canRollbackSkill(version, ''), false)
+})
+
+test('skill collection save and apply payloads pin finite snapshots and revisions', () => {
+  const pins = [{ id: 'faq', bundle_sha256: first }]
+  const created = buildSkillCollectionSavePayload(' Ops Pack ', ' Reviewed ', pins)
+  assert.deepEqual(created, {
+    name: 'Ops Pack',
+    description: 'Reviewed',
+    items: [{ id: 'faq', bundle_sha256: first }],
+  })
+  assert.equal(buildSkillCollectionSavePayload('  ', '', pins), null)
+  assert.equal(buildSkillCollectionSavePayload('Ops', '', []), null)
+  assert.equal(buildSkillCollectionSavePayload('Ops', '', [pins[0], { id: 'faq', bundle_sha256: second }]), null)
+
+  const col: SkillCollection = {
+    id: 'col-1',
+    name: 'Ops Pack',
+    items: pins,
+    revision: 2,
+    updated_at: '',
+  }
+  assert.deepEqual(buildSkillCollectionSavePayload('Ops Pack', '', pins, col), {
+    id: 'col-1',
+    name: 'Ops Pack',
+    description: undefined,
+    items: pins,
+    expected_revision: 2,
+  })
+  assert.deepEqual(buildSkillCollectionApplyPayload(col, ['one', 'two']), {
+    agent_ids: ['one', 'two'],
+    expected_revision: 2,
+  })
+  assert.equal(buildSkillCollectionApplyPayload({ ...col, revision: 0 }, ['one']), null)
+  assert.equal(buildSkillCollectionApplyPayload(col, ['one', 'one']), null)
+  assert.equal(buildSkillCollectionApplyPayload(col, []), null)
 })
