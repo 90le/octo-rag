@@ -126,7 +126,7 @@ def add_topic(text, version, category, topic, message, pr=None):
         raise ValueError("PR 号应为正整数")
     record = f"- **{topic.strip()}**　{message.strip()}"
     if pr:
-        record += f" [#{pr}](https://github.com/90le/octo-weknora/pull/{pr})"
+        record += f" [#{pr}](https://github.com/90le/octo-rag/pull/{pr})"
     rows = text.splitlines(keepends=True)
     found, pending = False, False
     for no, line in lines(text):

@@ -12,7 +12,7 @@
 4. 普通绑定只允许查询。子区可继承同一个 Bot 的主群查询范围，维护授权须单独授予。私聊默认关闭，开启时需要分别指定准入人员和可查询的知识库。
 5. 在隔离测试环境，用已授权身份核对引用来源，再用未获授权的身份验证范围。发送附件不会自动发布到知识库。保存文字草稿、确认发布和处理问题是不同操作。
 
-管理员可查阅[完整配置与权限说明](https://github.com/90le/octo-weknora/blob/main/docs/product/configuration.md)。运营人员可在[知识运营工作台](https://github.com/90le/octo-weknora/blob/main/docs/product/knowledge-ops.md)定位原会话、复核回答与跟进问题。
+管理员可查阅[完整配置与权限说明](https://github.com/90le/octo-rag/blob/main/docs/product/configuration.md)。运营人员可在[知识运营工作台](https://github.com/90le/octo-rag/blob/main/docs/product/knowledge-ops.md)定位原会话、复核回答与跟进问题。
 
 ## 其他平台接入
 

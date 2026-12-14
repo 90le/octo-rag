@@ -33,7 +33,7 @@ func TestDesktopIdentityAndUpgradePaths(t *testing.T) {
 		t.Fatal("installer branding and desktop menu disagree")
 	}
 	message := desktopAboutMessage("v1.2.3")
-	for _, text := range []string{"业问 Octo Lite", "秒针 Miaozhen", "v1.2.3", "https://github.com/90le/octo-weknora", "Tencent/WeKnora"} {
+	for _, text := range []string{"业问 Octo Lite", "秒针 Miaozhen", "v1.2.3", "https://github.com/90le/octo-rag", "Tencent/WeKnora"} {
 		if !strings.Contains(message, text) {
 			t.Errorf("missing About information %q", text)
 		}

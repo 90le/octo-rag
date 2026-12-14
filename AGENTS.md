@@ -1,6 +1,6 @@
 # AGENTS.md
 
-业问（Octo）：基于 Tencent/WeKnora v0.8.3 的公开 fork `90le/octo-weknora`，Go 模块路径保持 `github.com/Tencent/WeKnora`，处于维护期。
+业问（Octo）：基于 Tencent/WeKnora v0.8.3 的公开 fork `90le/octo-rag`，Go 模块路径保持 `github.com/Tencent/WeKnora`，处于维护期。
 
 ## 1. 标准 AI 闭环（先查状态，再动手，最后一键验）
 

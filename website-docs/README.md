@@ -1,14 +1,14 @@
 # 业问 Octo 首页与技术站
 
-本目录由秒针维护，包含产品首页、技术文档和静态站点构建工具。可单独复制 `website-docs/` 进行构建。工作区管理、运维、开发规范与上游迁移以主仓库的[项目文档](https://github.com/90le/octo-weknora/blob/main/docs/README.md)为准。
+本目录由秒针维护，包含产品首页、技术文档和静态站点构建工具。可单独复制 `website-docs/` 进行构建。工作区管理、运维、开发规范与上游迁移以主仓库的[项目文档](https://github.com/90le/octo-rag/blob/main/docs/README.md)为准。
 
 | 入口 | 内容 |
 | --- | --- |
 | `/` | 业问产品首页，提供群聊接入、回答复核、知识助理配置和私有部署入口 |
 | `/docs/` | [快速上手](01-getting-started/03-quickstart.md)，含已有工作区和本地开发两种路径 |
 | `/docs/models` | 上游历史评测数据，供模型初选参考 |
-| [发布记录](https://github.com/90le/octo-weknora/releases) | 已发布的业问版本和可下载产物 |
-| [更新日志](https://github.com/90le/octo-weknora/blob/main/CHANGELOG.md) | 「未发布」及各版本用户可见变化 |
+| [发布记录](https://github.com/90le/octo-rag/releases) | 已发布的业问版本和可下载产物 |
+| [更新日志](https://github.com/90le/octo-rag/blob/main/CHANGELOG.md) | 「未发布」及各版本用户可见变化 |
 
 ## 修改和验证
 
@@ -101,4 +101,4 @@ npm run test:docker -- octo-site:local
 
 镜像入口为 `docker-entrypoint.sh`，默认 Nginx 监听 80。需要调整容器内部监听端口时使用 `WEBSITE_NGINX_PORT`。若平台跳过容器入口，构建时用 `--build-arg WEBSITE_NGINX_PORT=<端口>` 设置镜像内默认值。
 
-上线前在独立目录验证首页、快速上手、文档直达、搜索、深浅色及 404，保留前一份可用静态站点以便回退。实际切换按[上线流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/release-procedure.md)执行。
+上线前在独立目录验证首页、快速上手、文档直达、搜索、深浅色及 404，保留前一份可用静态站点以便回退。实际切换按[上线流程](https://github.com/90le/octo-rag/blob/main/docs/ops/release-procedure.md)执行。

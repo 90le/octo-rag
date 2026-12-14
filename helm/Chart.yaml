@@ -7,10 +7,10 @@ type: application
 version: 1.0.2
 appVersion: "v1.0.2"
 kubeVersion: ">=1.25.0-0"
-home: https://github.com/90le/octo-weknora
-icon: https://raw.githubusercontent.com/90le/octo-weknora/main/frontend/public/brand/yewen-favicon.svg
+home: https://github.com/90le/octo-rag
+icon: https://raw.githubusercontent.com/90le/octo-rag/main/frontend/public/brand/yewen-favicon.svg
 sources:
-  - https://github.com/90le/octo-weknora
+  - https://github.com/90le/octo-rag
   - https://github.com/Tencent/WeKnora
 keywords:
   - octo
@@ -23,6 +23,6 @@ keywords:
   - chatbot
 maintainers:
   - name: 秒针
-    url: https://github.com/90le/octo-weknora
+    url: https://github.com/90le/octo-rag
 annotations:
   artifacthub.io/license: MIT

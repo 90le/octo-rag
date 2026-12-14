@@ -48,8 +48,8 @@ For contributing to the CLI source, see [AGENTS.md](AGENTS.md).
 Build from this repository with Go 1.26+. The Makefile uses a POSIX shell.
 
 ```bash
-git clone https://github.com/90le/octo-weknora.git
-cd octo-weknora/cli
+git clone https://github.com/90le/octo-rag.git
+cd octo-rag/cli
 make build
 ./bin/octo --help
 ```
@@ -490,7 +490,7 @@ CI (`.github/workflows/cli.yml`) builds and tests the CLI with Go 1.26 on Linux 
 
 ## Contributing / Reporting issues
 
-- **Bugs and feature requests**: this fork (`90le/octo-weknora`) does not
+- **Bugs and feature requests**: this fork (`90le/octo-rag`) does not
   track issues on GitHub; contact the repository maintainers directly.
 - **Security disclosures**: see the repository-level
   [SECURITY.md](../SECURITY.md). Do not file public issues for

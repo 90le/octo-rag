@@ -339,7 +339,7 @@ func TestFetchSkillArchiveFromSkillsShInstallResolver(t *testing.T) {
 			validSkillMD, "name: pdf-tools", "name: other-skill", 1),
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.UserAgent(); got != "Octo-SkillInstaller (+https://github.com/90le/octo-weknora)" {
+		if got := r.UserAgent(); got != "Octo-SkillInstaller (+https://github.com/90le/octo-rag)" {
 			t.Errorf("unexpected installer client %q", got)
 		}
 		switch r.URL.Path {

@@ -1,6 +1,6 @@
 # 上游技术站的文档迁移记录
 
-> 本文记录 Tencent/WeKnora 当时的文档搬迁。业问 Octo 的工程、产品和运维指引持续维护在[项目文档](https://github.com/90le/octo-weknora/blob/main/docs/README.md)，当前技术站构建说明见[站点指南](README.md)。
+> 本文记录 Tencent/WeKnora 当时的文档搬迁。业问 Octo 的工程、产品和运维指引持续维护在[项目文档](https://github.com/90le/octo-rag/blob/main/docs/README.md)，当前技术站构建说明见[站点指南](README.md)。
 
 后续产品、部署、API 和开发文档统一维护在 `website-docs/`。本记录用于维护者审查迁移范围，不发布到文档站。本次删除 87 篇已迁移、重复或过时的旧手写文档，不保留第二套正文。旧内容可从 Git 历史追溯；`docs/` 仅保留下文列出的工程资源。
 

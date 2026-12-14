@@ -1,4 +1,4 @@
-# 业问 Octo（octo-weknora）
+# 业问 Octo（octo-rag）
 
 业问 Octo 把团队知识库接到 Octo IM 和网页。成员可以在群里提问、查阅依据，运营人员可以从网页接手同一条对话，把未解决的问题整理成可复用的知识。
 
@@ -39,4 +39,4 @@ go test ./internal/...
 
 ## 许可与上游
 
-[90le/octo-weknora](https://github.com/90le/octo-weknora) 是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的公开 fork，继承上游 MIT 许可。第三方组件及相应条款见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。报告安全问题请参考 [SECURITY.md](SECURITY.md)。
+[90le/octo-rag](https://github.com/90le/octo-rag) 是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的公开 fork，继承上游 MIT 许可。第三方组件及相应条款见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。报告安全问题请参考 [SECURITY.md](SECURITY.md)。

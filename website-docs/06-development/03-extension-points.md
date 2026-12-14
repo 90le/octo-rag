@@ -13,7 +13,7 @@
 | 业务工具 | `internal/octobusiness/` | 工具可见性、当前范围、草稿隔离、预览与确认分离 |
 | 界面与接入示例 | `frontend/AGENTS.md`、`website-docs/shared/header.ts` 和对应客户端章节 | 新入口、旧链接、可用命令、六种语言的显示与权限 |
 
-涉及上游变更时按[迁移指南](https://github.com/90le/octo-weknora/blob/main/docs/workflow/upstream.md)记录来源和差异。保留真实模块路径、协议字段、数据键、第三方服务和许可证。面向用户的入口统一使用业问 Octo，并运行[开发检查](./01-dev-guide.md#_5-2-ci-与提交流程)。
+涉及上游变更时按[迁移指南](https://github.com/90le/octo-rag/blob/main/docs/workflow/upstream.md)记录来源和差异。保留真实模块路径、协议字段、数据键、第三方服务和许可证。面向用户的入口统一使用业问 Octo，并运行[开发检查](./01-dev-guide.md#_5-2-ci-与提交流程)。
 
 ## 扩展点总览 {#_0-扩展点总览}
 

@@ -10,7 +10,7 @@ const (
 	Vendor        = "Miaozhen"
 	ChineseVendor = "秒针"
 	Lite          = Name + " Lite"
-	RepositoryURL = "https://github.com/90le/octo-weknora"
+	RepositoryURL = "https://github.com/90le/octo-rag"
 
 	// UserAgent keeps the existing integration version independent of releases.
 	UserAgent = Name + "/1.0"

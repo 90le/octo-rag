@@ -1,6 +1,6 @@
 # 开发流程（维护期）
 
-> 适用范围：octo-weknora fork 的日常开发与发布。向 Tencent/WeKnora 上游贡献不适用本文。
+> 适用范围：octo-rag fork 的日常开发与发布。向 Tencent/WeKnora 上游贡献不适用本文。
 
 ## 0. 一个任务从头到尾
 
@@ -100,7 +100,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ### 检查失败、冲突和撤销
 
-- **必需检查失败**：打开失败作业的日志，在分支上修好再推，等检查重新跑完。确认是运行环境或网络抖动时，用 `gh run rerun <run-id> -R 90le/octo-weknora` 重跑。不要为了变绿去削弱检查，也不要绕过 PR 直接推 `main`。
+- **必需检查失败**：打开失败作业的日志，在分支上修好再推，等检查重新跑完。确认是运行环境或网络抖动时，用 `gh run rerun <run-id> -R 90le/octo-rag` 重跑。不要为了变绿去削弱检查，也不要绕过 PR 直接推 `main`。
 - 解析器镜像测试先在容器内等待 gRPC 健康检查通过，再从宿主机通过映射的 IPv4 回环地址运行 Go 客户端测试。启用 `DOCREADER_TEST_OFFICE_IMAGE=true`，用包含两张工作表的合成 .xls 文件验证 gRPC 隔离转换和转换后的内容。仅运行 Python 单元测试时不会调用真实的 LibreOffice。
 - 解析器的 `test_large_pdf_buffers_are_released_after_rpc` 偶发失败，固定在 `concurrent ReadStream` 一步（并发两个大请求后占用略超 32 MiB）。这是上游测试自身的不稳定：上游自己的 CI 里也有同样的失败，出现在与 PDF 无关的分支上。整次运行只有这一个测试失败时，按上一条重跑；不要改阈值，也不要跳过解析器测试。
 - **与 `main` 冲突**：在分支上 `git merge origin/main`，解决冲突后推送。用合并，不用 rebase：仓库只用 merge commit，rebase 会改写已经推送的历史。Dependabot 的 PR 不自己改，评论 `@dependabot rebase`。

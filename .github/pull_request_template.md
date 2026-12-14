@@ -27,7 +27,7 @@
 - 真实环境验收：
 
 ## 检查清单
-- [ ] 已阅读[开发流程](https://github.com/90le/octo-weknora/blob/main/docs/workflow/development.md)，确认问题可复现或需求有依据，并复核了自动生成的改动
+- [ ] 已阅读[开发流程](https://github.com/90le/octo-rag/blob/main/docs/workflow/development.md)，确认问题可复现或需求有依据，并复核了自动生成的改动
 - [ ] 分支从最新的 `origin/main` 切出，命名为 `<type>/<主题>`（type 的取值见 `docs/workflow/development.md` 第 1 节；Dependabot 自己建的分支除外）
 - [ ] 已运行 `python3 scripts/ai_verify.py`，全部本地门禁通过，并已列明交由 CI 验证的项
 - [ ] `git diff --check origin/main...HEAD` 通过

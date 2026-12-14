@@ -116,12 +116,12 @@ test("URL import helper posts the selected URL payload", async () => {
     }
   };
 
-  await createKnowledgeFromURL("kb-1", "https://github.com/90le/octo-weknora", true);
+  await createKnowledgeFromURL("kb-1", "https://github.com/90le/octo-rag", true);
 
   assert.equal(capturedRequest.method, "POST");
   assert.equal(capturedRequest.url, "https://octo.example.com/api/v1/knowledge-bases/kb-1/knowledge/url");
   assert.deepEqual(capturedRequest.data, {
-    url: "https://github.com/90le/octo-weknora",
+    url: "https://github.com/90le/octo-rag",
     enable_multimodel: true
   });
 });
@@ -284,7 +284,7 @@ test("Octo page defaults, runtime language switch and native navigation stay in 
     const manifest = require("../../miniprogram/app.json");
     assert.equal(manifest.window.navigationBarTitleText, "业问 Octo");
     assert.deepEqual(Object.keys(MESSAGES.zh).sort(), Object.keys(MESSAGES.en).sort());
-    assert.equal(MESSAGES.zh.urlPlaceholder, "https://github.com/90le/octo-weknora");
+    assert.equal(MESSAGES.zh.urlPlaceholder, "https://github.com/90le/octo-rag");
     assert.equal(MESSAGES.en.urlPlaceholder, MESSAGES.zh.urlPlaceholder);
     assert.equal(MESSAGES.en.apiBaseUrlPlaceholder, "https://octo.example.com");
 

@@ -1,6 +1,6 @@
 # 业问 Octo Helm deployment reference
 
-[Octo source](https://github.com/90le/octo-weknora) · [Build guide](../docs/ops/deploy.md) · [Upstream project](https://github.com/Tencent/WeKnora)
+[Octo source](https://github.com/90le/octo-rag) · [Build guide](../docs/ops/deploy.md) · [Upstream project](https://github.com/Tencent/WeKnora)
 
 **This chart still defaults to upstream `wechatopenai/weknora-*` image repositories.** A chart version or tag alone cannot select Octo code or guarantee an upstream tag exists. To deploy Octo, build the app, frontend and DocReader from the same checkout, then set all three image repositories and tags explicitly.
 

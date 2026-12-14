@@ -13,7 +13,7 @@
 
 ## 桌面版
 
-窗口和关于菜单显示业问 Octo Lite，英文产品名为 Octo Lite。关于窗口和更新检查指向 [90le/octo-weknora](https://github.com/90le/octo-weknora)。客户端基于 Tencent/WeKnora，保留原许可和来源信息。
+窗口和关于菜单显示业问 Octo Lite，英文产品名为 Octo Lite。关于窗口和更新检查指向 [90le/octo-rag](https://github.com/90le/octo-rag)。客户端基于 Tencent/WeKnora，保留原许可和来源信息。
 
 为兼容已有安装和升级脚本，安装包前缀 `WeKnora-Lite-App_`、可执行文件名 `WeKnora Lite` 与 macOS 应用包名 `WeKnora Lite.app` 沿用旧名称。请保留应用包名和原数据目录。升级不要求手工重命名文件。
 
