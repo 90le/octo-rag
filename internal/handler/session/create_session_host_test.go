@@ -3,8 +3,10 @@ package session
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -63,44 +65,57 @@ func postSession(t *testing.T, h *hostCreateHandler, body string) *httptest.Resp
 	return w
 }
 
+func postSessionDir(t *testing.T, h *hostCreateHandler, dir string) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{"project_dir": dir})
+	require.NoError(t, err)
+	return postSession(t, h, string(data))
+}
+
 // The workspace directory must come from the user-approved list. Accepting an
 // arbitrary path would let anything that can reach this endpoint point the
 // sandbox at the filesystem root.
 func TestCreateSessionRejectsUnapprovedProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
-	w := postSession(t, h, `{"project_dir":"/"}`)
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
+	w := postSessionDir(t, h, filepath.VolumeName(dir)+string(filepath.Separator))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestCreateSessionRejectsProjectDirWhenNoneApproved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "My Project")
 	h := handlerWithApprovedDirs()
-	w := postSession(t, h, `{"project_dir":"/Users/dev/My Project"}`)
+	w := postSessionDir(t, h, dir)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestCreateSessionStoresApprovedProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
-	w := postSession(t, h, `{"project_dir":"/Users/dev/My Project"}`)
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
+	w := postSessionDir(t, h, dir)
 	require.Equal(t, http.StatusCreated, w.Code)
-	require.Equal(t, "/Users/dev/My Project", h.created.HostWorkspaceDir)
+	require.Equal(t, dir, h.created.HostWorkspaceDir)
 }
 
 func TestCreateSessionStoresCleanedApprovedProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
-	w := postSession(t, h, `{"project_dir":"/Users/dev/My Project/"}`)
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
+	w := postSessionDir(t, h, dir+string(filepath.Separator))
 	require.Equal(t, http.StatusCreated, w.Code)
-	require.Equal(t, "/Users/dev/My Project", h.created.HostWorkspaceDir)
+	require.Equal(t, dir, h.created.HostWorkspaceDir)
 }
 
 func TestCreateSessionRejectsRelativeProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
 	w := postSession(t, h, `{"project_dir":"My Project"}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 // Omitting it is the normal path: the session gets an auto workspace.
 func TestCreateSessionWithoutProjectDirLeavesItEmpty(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
 	w := postSession(t, h, `{"title":"hello"}`)
 	require.Equal(t, http.StatusCreated, w.Code)
 	require.NotNil(t, h.created)
