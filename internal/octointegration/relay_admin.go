@@ -197,11 +197,23 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
-	rows := []RelayTarget{}
-	err = h.store.db.WithContext(c.Request.Context()).Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
-	data := make([]relaySummary, 0, len(rows))
+	var rows []struct {
+		RelayTarget
+		RuleJSON *string
+	}
+	err = h.store.db.WithContext(c.Request.Context()).Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
+	type item struct {
+		relaySummary
+		Name string `json:"name,omitempty"`
+	}
+	data := make([]item, 0, len(rows))
 	for _, row := range rows {
-		data = append(data, targetSummary(row))
+		entry := item{relaySummary: targetSummary(row.RelayTarget)}
+		var label struct{ Name string }
+		if row.RuleJSON != nil && json.Unmarshal([]byte(*row.RuleJSON), &label) == nil && relayText(label.Name, 80) {
+			entry.Name = label.Name
+		}
+		data = append(data, entry)
 	}
 	respond(c, http.StatusOK, data, err)
 }

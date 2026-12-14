@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoScopePanel|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -53,6 +53,7 @@ const modules = {
     export const useChatResourcesStore = () => ({
       agents: [], rawKnowledgeBases: [], prefetchChatInput() {}, ensureAgents() {}, ensureKnowledgeBases() {},
     })
+    let target
     export async function get(path) {
       calls.push(path)
       let data = []
@@ -60,7 +61,18 @@ const modules = {
       if (path.includes('/report?')) data = { total: 0, counts: {}, items: [] }
       if (path.endsWith('/report-schedules')) data = [{ id: 'weekly', name: 'Weekly', period: 'previous_week' }]
       if (path.includes('/directory/')) data = { items: [], total: 0 }
-      if (path.endsWith('/configuration')) data = { scope: { id: 'area', group_id: 'group', display_name: 'Fixture' } }
+      if (path.endsWith('/configuration')) data = {
+        scope: { id: 'area', group_id: 'group', display_name: 'Fixture', account_id: 'account',
+          name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true },
+        query_ids: [], manage_ids: [], parent_query_ids: [], child_areas: [],
+      }
+      if (path.includes('/directory/bots?filter=verified')) data = {
+        items: [{ name: 'Sender', account_id: 'account', verified: true, connected: true }], total: 1,
+      }
+      if (path.includes('/available-scopes?')) data = [{ group_id: 'group' }, { group_id: 'dedicated', name: 'Relay' }]
+      if (path.includes('/relay/bots?account_id=account&group_id=dedicated')) data = [{ bot_uid: 'expert', name: 'Expert' }]
+      if (path.includes('/relay/targets?')) data = target ? [target] : []
+      if (path.endsWith('/relay/targets/key/rule')) data = target
       if (path.endsWith('/knowledge-bases/kb')) data = { id: 'kb', name: 'Fixture KB' }
       if (path.includes('/contacts?')) data = [{
         id: 'c1', name: 'Contact ' + auth.effectiveTenantId, uid: 'fixture', knowledge_base_id: 'kb',
@@ -69,6 +81,22 @@ const modules = {
     }
     export async function post(path, body) {
       calls.push({ path, body })
+      if (path === '/api/v1/octo/relay/targets') {
+        target = { ...body, id: 'key', revision: 1, enabled: false }
+        return { data: target }
+      }
+      if (path.endsWith('/relay/targets/key/rule')) {
+        if (body.revision === 2) {
+          target = { ...target, revision: 3, rule: { ...target.rule, scope_ids: ['other', 'area'] } }
+          throw { status: 409 }
+        }
+        target = { ...target, revision: body.revision + 1, rule: body.rule }
+        return { data: target }
+      }
+      if (path.endsWith('/preflight')) return { data: {
+        revision: 2, enabled: false, membership: 'verified', member_count: 4, bot_count: 2,
+        delegation: 'not_checked', delivery: 'not_checked',
+      } }
       if (path !== '/api/v1/octo/business/report-schedules/weekly/runs') throw new Error('unexpected fixture write')
       return { success: true, data: { status: 'pending' } }
     }
@@ -148,6 +176,46 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await expectWorkspace('/platform/channels/octo?scope=area', 'text=区域配置')
     await page.reload()
     await expectWorkspace('/platform/channels/octo?scope=area', 'text=区域配置')
+    await page.getByText('产品助手转询 ›').click()
+    const relay = page.locator('.relay')
+    await relay.getByLabel('发问连接').selectOption('account')
+    assert.equal(await relay.getByLabel('转询专用群').locator('option[value=group]').count(), 0)
+    await relay.getByLabel('转询专用群').selectOption('dedicated')
+    await relay.getByLabel('群内产品 Bot').selectOption('expert')
+    await relay.getByLabel('产品名称').fill('Example')
+    await relay.getByLabel('负责范围').fill('Example dashboard')
+    const save = page.getByRole('button', { name: '保存草稿' })
+    const check = page.getByRole('button', { name: '预检', exact: true })
+    assert.equal(await check.isDisabled(), true)
+    await save.click()
+    await page.getByText('草稿已保存，未启用。').waitFor()
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await relay.getByLabel('发问连接').isDisabled(), true)
+    await check.click()
+    await page.getByText(/已核验群成员/).waitFor()
+    await relay.getByLabel('产品名称').fill('Local')
+    assert.equal(await check.isDisabled(), true)
+    await save.click()
+    await relay.getByText(/配置或身份已变化/).waitFor()
+    assert.equal(await save.isDisabled(), true)
+    await relay.getByText('重新读取').click()
+    await relay.getByLabel(/其他 1 个区域/).waitFor()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Example')
+    await relay.getByLabel('产品名称').fill('Edited')
+    assert.equal(await save.isDisabled(), true)
+    await relay.getByLabel(/其他 1 个区域/).check()
+    await save.click()
+    await page.getByText('草稿已保存，未启用。').waitFor()
+    const relayWrites = await page.evaluate(() => window.workspaceFixture.calls.filter(call => call.path))
+    const targets = '/api/v1/octo/relay/targets'
+    assert.deepEqual(relayWrites.map(r => r.path), [targets, targets + '/key/rule', targets + '/key/preflight',
+      targets + '/key/rule', targets + '/key/rule'])
+    assert.deepEqual(relayWrites[0].body, { account_id: 'account', group_id: 'dedicated', bot_uid: 'expert' })
+    assert.deepEqual(relayWrites[2].body, { revision: 2 })
+    assert.deepEqual(relayWrites[4].body.rule.scope_ids, ['other', 'area'])
+    assert.equal(relayWrites[4].body.revision, 3)
+    await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
+    await relay.waitFor({ state: 'detached' })
     await page.evaluate(() => window.workspaceFixture.ui.openSettings())
     await modal.getByText('IM 集成', { exact: true }).click()
     await expectWorkspace('/platform/channels', '.im-panel')
