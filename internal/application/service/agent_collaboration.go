@@ -263,6 +263,22 @@ func (s *AgentCollaboration) delegatedAgent(ctx context.Context, id string) (*ty
 	return a, nil
 }
 
+// A retrieval or chat application has no team delegation grant. Recheck
+// before attaching even a restored binding or rebuilding a worker identity.
+// Internal schedulers may have no auth middleware and use a pinned owner.
+func applicationDelegationDenied(ctx context.Context) bool {
+	if _, scoped := types.TenantAPIKeyScopeFromContext(ctx); scoped {
+		return true
+	}
+	switch types.PrincipalAuthSourceFromContext(ctx) {
+	case "", types.AuthSourceInternal, types.AuthSourceWeb, types.AuthSourceIM:
+		p, ok := ctx.Value(types.PrincipalContextKey).(types.Principal)
+		return ok && (!p.Valid() || (p.Type != types.PrincipalWebUser && p.Type != types.PrincipalIMUser))
+	default:
+		return true
+	}
+}
+
 func (s *AgentCollaboration) attach(
 	ctx context.Context,
 	engine *agent.AgentEngine,
@@ -270,6 +286,13 @@ func (s *AgentCollaboration) attach(
 	cfg *types.AgentConfig,
 	sessionID, messageID string,
 ) error {
+	if applicationDelegationDenied(ctx) {
+		if collaboration.FromContext(ctx) != nil || types.ChannelCollaborationFromContext(ctx) != nil ||
+			(cfg != nil && cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeRequired) {
+			return collaboration.ErrScope
+		}
+		return nil
+	}
 	if handled, err := s.attachChannel(ctx, engine, registry, cfg, sessionID, messageID); handled || err != nil {
 		return err
 	}
@@ -278,14 +301,19 @@ func (s *AgentCollaboration) attach(
 		if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeOff {
 			return nil
 		}
-		if _, ok := tools.OperationIdentityFromContext(ctx); !ok || cfg.SharedAgentReadOnly || cfg.SkillInstallMode() {
+		// PrincipalFromContext has a legacy user-ID fallback. A storage ID
+		// alone is not a delegation credential.
+		_, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
+		if _, ok := tools.OperationIdentityFromContext(ctx); !explicit || !ok || cfg.SharedAgentReadOnly || cfg.SkillInstallMode() {
 			if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeRequired {
 				return errors.New("required collaboration is not available for this execution")
 			}
 			return nil
 		}
 		caller := types.CallerFromContext(ctx)
-		if tenantID, ok := types.TenantIDFromContext(ctx); !ok || tenantID != caller.TenantID {
+		uid, _ := types.UserIDFromContext(ctx)
+		if tenantID, ok := types.TenantIDFromContext(ctx); !ok || tenantID != caller.TenantID || uid != caller.UserID ||
+			types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceIM {
 			return collaboration.ErrScope
 		}
 		scope := collaboration.Scope{
@@ -389,6 +417,13 @@ func (s *AgentCollaboration) attach(
 }
 
 func (s *AgentCollaboration) workerContext(ctx context.Context, scope collaboration.Scope) (context.Context, error) {
+	if applicationDelegationDenied(ctx) || types.HasIMKnowledgeScope(ctx) ||
+		types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceIM {
+		return nil, collaboration.ErrScope
+	}
+	if p, ok := ctx.Value(types.PrincipalContextKey).(types.Principal); ok && p.Type != types.PrincipalWebUser {
+		return nil, collaboration.ErrScope
+	}
 	user, err := s.users.GetUserByID(ctx, scope.UserID)
 	if err != nil {
 		return nil, err
@@ -449,6 +484,9 @@ func delegatedUsage(usage *types.TokenUsage) *collaboration.Usage {
 }
 
 func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+	if applicationDelegationDenied(ctx) {
+		return collaboration.Result{}, collaboration.ErrScope
+	}
 	if result, handled, err := s.runChannel(ctx, w); handled || err != nil {
 		return result, err
 	}

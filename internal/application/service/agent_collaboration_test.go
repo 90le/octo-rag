@@ -399,3 +399,66 @@ func TestWorkerAppliesAssistantCeilingOnlyUnderAssistantParent(t *testing.T) {
 		})
 	}
 }
+
+func TestCollaborationApplicationCannotBorrowDelegation(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
+	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "turn"}
+	binding := &collaboration.Binding{Runtime: s.Runtime, Scope: scope}
+	for name, untrusted := range map[string]context.Context{
+		"retrieval":       types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{KeyID: 9, KnowledgeBaseIDs: types.StringArray{"kb"}}),
+		"empty_app":       types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{}),
+		"full_key":        types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{KeyID: 10, FullAccess: true}),
+		"signed_employee": types.WithPrincipalAuthSource(ctx, types.AuthSourceAPISignedToken),
+		"mcp":             types.WithPrincipalAuthSource(ctx, types.AuthSourceMCPEndpoint),
+		"embed":           types.WithPrincipalAuthSource(ctx, types.AuthSourceEmbed),
+		"external":        types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalAPIExternalUser, ID: "u"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, registry := &agent.AgentEngine{}, tools.NewToolRegistry()
+			cfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeAuto}}
+			require.NoError(t, s.attach(untrusted, engine, registry, cfg, "parent", "turn"))
+			require.ErrorIs(t, s.attach(collaboration.WithBinding(untrusted, binding), engine, registry, cfg, "parent", "turn"), collaboration.ErrScope)
+			cfg.Collaboration.Mode = types.CollaborationModeRequired
+			require.ErrorIs(t, s.attach(untrusted, engine, registry, cfg, "parent", "turn"), collaboration.ErrScope)
+			require.False(t, engine.HasCollaboration())
+			require.Empty(t, registry.ListTools())
+			_, err := s.workerContext(untrusted, scope)
+			require.ErrorIs(t, err, collaboration.ErrScope)
+			_, err = s.run(untrusted, collaboration.Work{Scope: scope})
+			require.ErrorIs(t, err, collaboration.ErrScope)
+		})
+	}
+	var count int64
+	require.NoError(t, s.db.Model(&collaboration.Record{}).Count(&count).Error)
+	require.Zero(t, count)
+	// Recovery by the internal scheduler still revalidates the saved owner.
+	recovered, err := s.workerContext(context.Background(), scope)
+	require.NoError(t, err)
+	require.Equal(t, scope.UserID, types.CallerFromContext(recovered).UserID)
+}
+
+func TestCollaborationRejectsStorageOnlyAndMixedIdentities(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	storage := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	storage = context.WithValue(storage, types.UserIDContextKey, "u")
+	storage = types.WithCaller(storage, types.CallerFromContext(ctx))
+	for _, bad := range []context.Context{
+		storage,
+		context.WithValue(ctx, types.UserIDContextKey, "other"),
+		types.WithPrincipalAuthSource(ctx, types.AuthSourceIM),
+	} {
+		engine, registry := &agent.AgentEngine{}, tools.NewToolRegistry()
+		cfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeRequired}}
+		require.Error(t, s.attach(bad, engine, registry, cfg, "parent", "turn"))
+		require.False(t, engine.HasCollaboration())
+		require.Empty(t, registry.ListTools())
+	}
+	var count int64
+	require.NoError(t, s.db.Model(&collaboration.Record{}).Count(&count).Error)
+	require.Zero(t, count)
+	native := newChannelTestTurn(t)
+	mixed := types.WithTenantAPIKeyScope(native.ctx, types.TenantAPIKeyScope{KeyID: 9, FullAccess: true})
+	require.ErrorIs(t, native.service.attach(mixed, &agent.AgentEngine{}, tools.NewToolRegistry(), native.cfg, "parent", "message"), collaboration.ErrScope)
+	require.Nil(t, native.service.channelTurn(native.scope))
+}
