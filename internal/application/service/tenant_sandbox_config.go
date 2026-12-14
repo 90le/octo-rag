@@ -584,6 +584,9 @@ func validateNamedSandboxBackend(cfg *types.TenantSandboxConfig) error {
 	if cfg == nil || strings.TrimSpace(cfg.SandboxType) == "" {
 		return apperrors.NewBadRequestError("sandbox backend type is required")
 	}
+	if cfg.ManagedProfile != "" && !types.ValidManagedSandboxProfile(cfg.ManagedProfile) {
+		return apperrors.NewBadRequestError("invalid managed sandbox profile")
+	}
 	if !sandbox.IsNamedSandboxBackendType(cfg.SandboxType) {
 		return fmt.Errorf("%w", ErrNamedSandboxBackendUnsupported)
 	}

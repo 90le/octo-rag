@@ -1294,7 +1294,9 @@ func (s *sessionService) holdSandboxTurn(
 	if err != nil {
 		return ctx, noop, err
 	}
-	// The process-wide manager is tried before the per-session resolver.
+	// Managed turns must lease the selected backend. A process-wide lease
+	// cannot vouch for the winning pin or for the target's admission.
+	managed := managedTurnFor(ctx, sessionID)
 	if agentSandboxBlocked(ctx) || !canUseWebSandbox(ctx, s.sandboxPinner, sessionID) {
 		return ctx, releaseGate, nil
 	}
@@ -1309,7 +1311,7 @@ func (s *sessionService) holdSandboxTurn(
 		turnCtx, end, err := holder.BeginSessionTurn(ctx, sessionID)
 		if err != nil {
 			logger.Warnf(ctx, "[sandbox] begin turn for session %s failed: %v", sessionID, err)
-			if stderrors.Is(err, sandbox.ErrSessionRewindLocked) {
+			if managed != nil || stderrors.Is(err, sandbox.ErrSessionRewindLocked) {
 				return ctx, nil, err
 			}
 			return ctx, nil, nil
@@ -1323,7 +1325,18 @@ func (s *sessionService) holdSandboxTurn(
 		return turnCtx, end, nil
 	}
 
-	turnCtx, end, err := begin(s.sandboxMgr)
+	initial := s.sandboxMgr
+	if managed != nil {
+		if !hasNamedSandboxConfig(managed.id) {
+			return ctx, releaseGate, nil
+		}
+		if s.sandboxResolver == nil || managed.id != configID {
+			releaseGate()
+			return ctx, noop, errManagedSandboxUnavailable
+		}
+		initial = nil
+	}
+	turnCtx, end, err := begin(initial)
 	if err != nil {
 		releaseGate()
 		return ctx, noop, err
@@ -1345,9 +1358,17 @@ func (s *sessionService) holdSandboxTurn(
 		withLiteHostSandbox(s.hostSandbox), withLiteDesktop(s.hostDesktop),
 	)
 	if err != nil {
+		if managed != nil {
+			releaseGate()
+			return ctx, noop, err
+		}
 		logger.Warnf(ctx, "[sandbox] resolve config %s to begin turn of session %s failed: %v",
 			configID, sessionID, err)
 		return ctx, releaseGate, nil
+	}
+	if managed != nil && (mgr == nil || !sandbox.IsNamedSandboxBackendType(string(mgr.GetType()))) {
+		releaseGate()
+		return ctx, noop, errManagedSandboxUnavailable
 	}
 	turnCtx, end, err = begin(mgr)
 	if err != nil {

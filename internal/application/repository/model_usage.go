@@ -116,7 +116,9 @@ func scopeCustomAgentsByModelID(db *gorm.DB, modelID string) *gorm.DB {
 
 func scopeCustomAgentsBySandboxConfigID(db *gorm.DB, configID string) *gorm.DB {
 	if dialect.IsPostgres(db) {
-		return db.Where("config->>'sandbox_config_id' = ?", configID)
+		return db.Where(`(config->>'sandbox_config_id' = ? OR jsonb_exists((config->'managed_sandbox'->'candidate_ids')::jsonb, ?))`, configID, configID)
 	}
-	return db.Where("json_extract(config, '$.sandbox_config_id') = ?", configID)
+	return db.Where(`(json_extract(config, '$.sandbox_config_id') = ? OR EXISTS (
+		SELECT 1 FROM json_each(config, '$.managed_sandbox.candidate_ids') WHERE value = ?
+	))`, configID, configID)
 }

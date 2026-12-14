@@ -94,12 +94,17 @@ func (s *sessionService) AgentQA(
 	}
 	ctx = withAgentSandboxOrigin(ctx, s.sandboxPinner, sessionID, req.Session)
 
+	ctx, turnConfigID, turnErr := s.prepareManagedTurn(ctx, req)
+	if turnErr != nil {
+		return turnErr
+	}
+
 	if answer, ok := productIdentityReply(ctx, req); ok {
 		if !req.TurnLeaseHeld {
 			if err := s.RejectSendIfRewinding(ctx, sessionID); err != nil {
 				return err
 			}
-			turnCtx, release, err := s.holdSandboxTurn(ctx, sessionID, req.CustomAgent.Config.SandboxConfigID)
+			turnCtx, release, err := s.holdSandboxTurn(ctx, sessionID, turnConfigID)
 			if err != nil {
 				return err
 			}
@@ -664,6 +669,13 @@ func (s *sessionService) buildAgentConfig(
 		if s.hostDesktop {
 			skillConfigID, tenantSkills = hostSkillsForRun(ctx, s.tenantSkillRepo, s.hostSkillTree, sandboxTenantID)
 		} else {
+			if customAgent.Config.ManagedSandbox != nil {
+				selected, err := s.managedSandboxForAgent(ctx, req, agentTenantID)
+				if err != nil {
+					return nil, err
+				}
+				agentConfig.SandboxConfigID = selected
+			}
 			skillConfigID, tenantSkills = skillsForRun(
 				ctx, s.sandboxPinner, s.sandboxConfigRepo, s.tenantSkillRepo,
 				sandboxTenantID, req.Session.ID, agentConfig.SandboxConfigID,

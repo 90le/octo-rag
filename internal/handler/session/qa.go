@@ -1422,7 +1422,25 @@ func (h *Handler) holdQATurn(ctx context.Context, reqCtx *qaRequestContext) (con
 	if reqCtx.customAgent != nil {
 		configID = reqCtx.customAgent.Config.SandboxConfigID
 	}
-	turnCtx, release, err := holder.HoldSandboxTurn(ctx, reqCtx.sessionID, configID)
+	var (
+		turnCtx context.Context
+		release func()
+		err     error
+	)
+	if reqCtx.customAgent != nil && reqCtx.customAgent.Config.ManagedSandbox != nil {
+		managed, supported := h.sessionService.(interface {
+			HoldManagedSandboxTurn(context.Context, *types.QARequest) (context.Context, func(), error)
+		})
+		if !supported || reqCtx.session == nil || reqCtx.session.ID != reqCtx.sessionID {
+			err = stderrors.New("managed sandbox turn unavailable")
+		} else {
+			turnCtx, release, err = managed.HoldManagedSandboxTurn(ctx, &types.QARequest{
+				Session: reqCtx.session, CustomAgent: reqCtx.customAgent, SharedAgentReadOnly: reqCtx.sharedAgentReadOnly,
+			})
+		}
+	} else {
+		turnCtx, release, err = holder.HoldSandboxTurn(ctx, reqCtx.sessionID, configID)
+	}
 	if err == nil {
 		// The QA service reads this off the built request and skips its own
 		// hold, so the send path opens and closes the lease exactly once.
