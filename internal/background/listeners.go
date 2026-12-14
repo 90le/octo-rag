@@ -45,47 +45,73 @@ func (l *Listeners) snapshot() []interfaces.SessionLifecycleListener {
 	return append([]interfaces.SessionLifecycleListener(nil), l.listeners...)
 }
 
+// invoke isolates extension failures. A panic is a failed stop, never a signal
+// to clear work. Neither panic values nor arbitrary provider errors are logged.
+func (l *Listeners) invoke(
+	ctx context.Context, s interfaces.SessionRef, phase string,
+	listener interfaces.SessionLifecycleListener, call func() error,
+) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = errors.New("background: lifecycle listener panicked")
+			l.logf(ctx, "[Background] %s panic tenant=%d session=%q listener=%T panic_type=%T",
+				phase, s.TenantID, s.SessionID, listener, recovered)
+		} else if err != nil {
+			l.logf(ctx, "[Background] %s failed tenant=%d session=%q listener=%T error_type=%T",
+				phase, s.TenantID, s.SessionID, listener, err)
+		}
+	}()
+	return call()
+}
+
 // NotifyStop calls OnStop on every listener. Errors are logged, never returned.
 func (l *Listeners) NotifyStop(ctx context.Context, s interfaces.SessionRef) {
 	for _, listener := range l.snapshot() {
-		if err := listener.OnStop(ctx, s); err != nil {
-			l.logf(ctx, "[Background] OnStop listener failed session=%s: %v", s.SessionID, err)
-		}
+		_ = l.invoke(ctx, s, "OnStop", listener, func() error { return listener.OnStop(ctx, s) })
 	}
 }
 
-// NotifyDelete calls OnDelete on every listener, then clears the session's
-// activity items and notices. A failed stop preserves shared state and keeps
-// the session available for a retry, especially on a retained shared machine.
+// NotifyDelete is the one-step API for callers without a repository transaction.
 func (l *Listeners) NotifyDelete(ctx context.Context, s interfaces.SessionRef) error {
+	if err := l.PrepareDelete(ctx, s); err != nil {
+		return err
+	}
+	l.CommitDelete(ctx, s)
+	return nil
+}
+
+// PrepareDelete stops producers while leaving activity and pending notices
+// intact until the caller knows whether deletion was committed.
+func (l *Listeners) PrepareDelete(ctx context.Context, s interfaces.SessionRef) error {
 	var failures []error
 	for _, listener := range l.snapshot() {
-		if err := listener.OnDelete(ctx, s); err != nil {
-			l.logf(ctx, "[Background] OnDelete listener failed session=%s: %v", s.SessionID, err)
+		if err := l.invoke(ctx, s, "OnDelete", listener, func() error { return listener.OnDelete(ctx, s) }); err != nil {
 			failures = append(failures, err)
 		}
 	}
-	if err := errors.Join(failures...); err != nil {
-		return err
-	}
+	return errors.Join(failures...)
+}
+
+// CommitDelete clears shared state only for a confirmed deleted session.
+// A cleanup failure cannot undo the repository commit; leases and notices expire.
+func (l *Listeners) CommitDelete(ctx context.Context, s interfaces.SessionRef) {
 	if l.registry != nil {
 		items, err := l.registry.List(ctx, s)
 		if err != nil {
-			l.logf(ctx, "[Background] list activity on delete failed session=%s: %v", s.SessionID, err)
+			l.logf(ctx, "[Background] list activity on delete failed tenant=%d session=%q error_type=%T", s.TenantID, s.SessionID, err)
 		}
 		for _, it := range items {
 			if err := l.registry.Remove(ctx, s, it.ID); err != nil {
-				l.logf(ctx, "[Background] remove activity on delete failed session=%s id=%s: %v",
-					s.SessionID, it.ID, err)
+				l.logf(ctx, "[Background] remove activity on delete failed tenant=%d session=%q id=%q error_type=%T",
+					s.TenantID, s.SessionID, it.ID, err)
 			}
 		}
 	}
 	if l.inbox != nil {
 		if err := l.inbox.Clear(ctx, s); err != nil {
-			l.logf(ctx, "[Background] clear inbox on delete failed session=%s: %v", s.SessionID, err)
+			l.logf(ctx, "[Background] clear inbox on delete failed tenant=%d session=%q error_type=%T", s.TenantID, s.SessionID, err)
 		}
 	}
-	return nil
 }
 
 // NotifyDeleteAborted reopens submission gates when a listener or the session
@@ -95,9 +121,9 @@ func (l *Listeners) NotifyDeleteAborted(ctx context.Context, s interfaces.Sessio
 		if rollback, ok := listener.(interface {
 			OnDeleteAborted(context.Context, interfaces.SessionRef) error
 		}); ok {
-			if err := rollback.OnDeleteAborted(ctx, s); err != nil {
-				l.logf(ctx, "[Background] reopen session after failed deletion session=%s: %v", s.SessionID, err)
-			}
+			_ = l.invoke(ctx, s, "OnDeleteAborted", listener, func() error {
+				return rollback.OnDeleteAborted(ctx, s)
+			})
 		}
 	}
 }
