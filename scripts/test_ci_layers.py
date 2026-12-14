@@ -48,6 +48,7 @@ class CILayerTests(unittest.TestCase):
             "internal/assets/asr_test.wav", "internal/sandbox/desktopscripts/ensure.sh",
             "internal/localsandbox/seatbelt/base.sbpl", "internal/agent/tool.go",
             "scripts/docker-entrypoint.sh", "skills/preloaded/skill/SKILL.md",
+            "skills/executive-pptx/assets/lucide-icons.json", "skills/executive-pptx/SKILL.md",
         ):
             for event in ("pr", "main"):
                 with self.subTest(event=event, path=path):
