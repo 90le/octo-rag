@@ -12,6 +12,8 @@ CI 对比合并预览第一父提交。Go 和前端直接导入违反分层时�
 
 ### 迁移账本和批次
 
+统一入口为 `python scripts/octo.py upstream`，后接 `status`、`plan`、`preview`、`verify`、`report` 或 `duplicates`。例如 `python scripts/octo.py upstream preview --local origin/main --json <提交或范围>`。预演发现冲突、验证仍有未决项时均返回 1，必须读取结果核对冲突或未决原因。明确写入须使用 `plan --write`。
+
 `config/octo_port.json` 固定比较窗口和人工决策，按完整上游 SHA 去重。首次获取所需 Git 对象后在仓库根目录执行。日常只读，换批次时显式传入新边界。三个命令使用相同的审计、模块归类和三方预演。默认查看账本保存的窗口，历史窗口不代表上游现况。
 
 ```bash
