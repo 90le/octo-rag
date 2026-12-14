@@ -1,10 +1,5 @@
 {
-  "$comment": [
-    "The exact Octo API calls this plugin makes, and the response fields it reads.",
-    "test/contract.test.mjs asserts the plugin still emits these calls;",
-    "contract/contract_test.go asserts the Octo server still accepts them and still",
-    "serves those response fields, so a rename on either side fails CI instead of a user's agent."
-  ],
+  "$comment": "Recorded knowledge API client requests. Keep legacy operation names and raw request bodies for compatibility tests.",
   "calls": [
     {
       "tool": "octo_list_knowledge_bases",

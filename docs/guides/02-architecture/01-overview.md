@@ -208,7 +208,6 @@ sequenceDiagram
 | `scripts/` | 构建/启动/迁移辅助脚本（如 `dev.sh`、`octo_build_recipe.py`。`build_frontend_dist.sh` 供 Lite / 桌面打包，UI 镜像由 `frontend/Dockerfile` 多阶段构建） |
 | `tests/`、`testdata/` | 集成测试与测试数据 |
 | `misc/` | 杂项（如 `dex-config.yaml` OIDC 测试配置） |
-| `packages/` | 集成包源码，如 DeepSeek Harness 插件 `packages/dsh-weknora`，见 [DeepSeek Harness](../05-clients/08-deepseek-harness.md) |
 | `docs/` | [产品、运维与开发文档](https://github.com/90le/octo-rag/blob/main/docs/README.md)，以及 Swagger 生成包 |
 | `docs/guides/` | 仓库与内置助手可检索的产品参考资料 |
 

@@ -34,7 +34,7 @@ COMPARISONS = (
         "frontend/src/views/knowledge/wiki/WikiDocumentRecovery.vue")),
     ("search", "multi-entry", "核对员工、应用、知识库授权与引用，不合并不同协议的入口", (
         "cli/cmd/search/*", "cli/internal/mcp/tools.go", "internal/mcpserver/tools_retrieve.go",
-        "packages/dsh-weknora/src/tools.ts", "internal/agent/tools/search_knowledge.go")),
+        "tests/knowledge_contract/contract_test.go", "internal/agent/tools/search_knowledge.go")),
     ("cli-identity", "compatibility", "核对旧入口、配置优先级、输出协议与写确认", (
         "cli/cmd/root.go", "cli/internal/identity/*", "internal/brand/identity.go")),
     ("file-delivery", "complementary", "区分成果登记、发送与重发，核对原会话授权和未知回执", (

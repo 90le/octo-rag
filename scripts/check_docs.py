@@ -226,8 +226,6 @@ UPSTREAM_MARKDOWN = {
     "migrations/mysql/README.md",
     "miniprogram/README.md",
     "misc/intro-video/README.md",
-    "packages/dsh-weknora/README.md",
-    "packages/dsh-weknora/README_CN.md",
     "scripts/browserskill.md",
     "scripts/cloud-image/README.md",
     "skills/executive-pptx/SKILL.md",
