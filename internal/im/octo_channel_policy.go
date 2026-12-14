@@ -84,11 +84,23 @@ func (msg *IncomingMessage) platformEmptyHint(rawType string) (string, bool) {
 
 // Both streaming and blocking replies must withhold unconfirmed file claims.
 func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, answer string, completed bool) string {
+	var notice string
+	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+		stage.mu.Lock()
+		stage.closed = true
+		if stage.saveFailed {
+			notice = "\n\n部分文本附件未能确认保存，未发送这些附件。"
+		}
+		if stage.uncertain {
+			notice += "\n\n文本附件发送状态待核实，请先检查会话。"
+		}
+		stage.mu.Unlock()
+	}
 	if completed {
-		return s.finishIMArtifactTurn(ctx, msg, answer)
+		return s.finishIMArtifactTurn(ctx, msg, answer) + notice
 	}
 	if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded {
-		return imUnconfirmedArtifactAnswer(answer)
+		return imUnconfirmedArtifactAnswer(answer) + notice
 	}
 	return answer
 }
