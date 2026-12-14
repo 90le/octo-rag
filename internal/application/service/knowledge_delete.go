@@ -359,9 +359,16 @@ func (s *knowledgeService) cleanupWikiReferences(
 				deletedSlugs = append(deletedSlugs, page.Slug)
 			}
 		} else {
+			// Removing a citation does not remove its contribution from the
+			// synthesized body. Keep the page private until the queued retract
+			// rewrites it. Fence this change against concurrent manual edits.
+			writeCtx := types.WithWikiPageWriteSnapshot(ctx, page)
+			if page.Status == types.WikiPageStatusPublished {
+				page.Status = types.WikiPageStatusDraft
+			}
 			page.SourceRefs = remaining
 			page.ChunkRefs = removeChunkRefs(page.ChunkRefs, sourceChunkRefs)
-			if err := s.wikiService.UpdatePageMeta(ctx, page); err != nil {
+			if err := s.wikiService.UpdatePageMeta(writeCtx, page); err != nil {
 				logger.Warnf(ctx, "wiki cleanup: failed to update source refs for page %s: %v", page.Slug, err)
 				cleanupErr = errors.Join(cleanupErr, err)
 			}

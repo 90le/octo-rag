@@ -119,12 +119,17 @@ const activeKbTab = ref<KbTab>(initTab);
 
 // Wiki 状态用于面包屑上的索引中指示。父组件自行拉取，避免依赖 WikiBrowser 挂载状态
 // （用户切到"文档" tab 时 WikiBrowser 会卸载，这里仍需持续反映后台索引进度）。
+const wikiViewer = computed(() => JSON.stringify([
+  authStore.effectiveTenantId, authStore.user?.id, authStore.currentTenantRole,
+  orgStore.getKBPermission(kbId.value) || kbInfo.value?.my_permission,
+]))
 const { stats: wikiStats, fetchWikiStatusOnce, scheduleWikiStatusProbes } = useWikiStats(
   () => isWiki.value && kbInfo.value?.id === kbId.value ? kbId.value : '',
   async (id, signal) => {
     const result = await getWikiStats(id, signal)
     return 'data' in result ? result.data : result
   },
+  () => wikiViewer.value,
 )
 const wikiIsIndexing = computed(() => !!wikiStats.value && (wikiStats.value.is_active || wikiStats.value.pending_tasks > 0))
 const wikiIndexingTip = computed(() => {
@@ -161,7 +166,7 @@ const kbViewTabs = computed(() => {
     )
   }
   if (isWiki.value || hasEntityGraph.value) {
-    tabs.push({ key: 'graph', icon: 'relation', label: t(`${w}.tabGraph`), tip: t(`${w}.tabGraphTip`), indexing: isWiki.value && wikiIsIndexing.value })
+    tabs.push({ key: 'graph', icon: 'relation', label: t(`${w}.tabGraph`), tip: t(`${w}.tabGraphTip`) })
   }
   tabs.push({ key: 'gallery', icon: 'image', label: t(`${w}.tabGallery`), tip: t(`${w}.tabGalleryTip`) })
   return tabs
@@ -2568,7 +2573,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
           <t-button size="small" :variant="graphView === 'wiki' ? 'base' : 'outline'" @click="graphView = 'wiki'">Wiki 页面链接</t-button>
           <t-button size="small" :variant="graphView === 'entities' ? 'base' : 'outline'" @click="graphView = 'entities'">实体关系</t-button>
         </div>
-        <WikiBrowser v-if="kbId" :key="`${kbId}:${shownKbTab === 'graph' ? graphView : 'wiki'}`"
+        <WikiBrowser v-if="kbId" :key="`${wikiViewer}:${kbId}:${shownKbTab === 'graph' ? graphView : 'wiki'}`"
           :knowledge-base-id="kbId" :view="shownKbTab === 'graph' ? 'graph' : 'browser'"
           :graph-source="shownKbTab === 'graph' ? graphView : 'wiki'"
           :can-edit="canEdit" @open-source-doc="openSourceDoc" :wiki-stats="wikiStats" @refresh-stats="fetchWikiStatusOnce"

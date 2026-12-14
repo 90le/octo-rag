@@ -49,13 +49,13 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 		return nil, err
 	}
 
-	// Cancellation preserves partial index data for a later retry. Exclude
-	// those hits before they can take a result slot or supply enrichment.
+	// Index deletion may lag a sync or publication change. Apply the live
+	// source gate before stale hits can consume a slot or supply enrichment.
 	candidates := make([]*types.IndexWithScore, 0, len(chunks))
 	chunkIDs := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
 		knowledge := knowledgeMap[chunk.KnowledgeID]
-		if knowledge == nil || knowledge.ParseStatus == types.ParseStatusCancelled {
+		if !isPublishedSearchKnowledge(knowledge) {
 			continue
 		}
 		candidates = append(candidates, chunk)
@@ -449,5 +449,5 @@ func (s *knowledgeBaseService) isSearchableChunk(chunk *types.Chunk) bool {
 // The database document state is authoritative even when an external index
 // still contains old chunks during draft/unpublish or asynchronous cleanup.
 func isPublishedSearchKnowledge(k *types.Knowledge) bool {
-	return types.IsPublishedKnowledgeForAnswer(k)
+	return types.IsCurrentReferenceDocument(k)
 }

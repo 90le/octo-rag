@@ -287,6 +287,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
+import { taskPhase, taskReader } from '../../utils/taskPresentation'
 import {
   getDocumentProgress, listDocumentProgress, startDocumentWiki,
   type DocumentProgress, type DocumentProgressDetail, type DocumentProgressStatus, type WikiStartResult,
@@ -330,6 +331,24 @@ const detailError = ref('')
 let listVersion = 0
 let detailVersion = 0
 let alive = true
+const listReader = taskReader<Awaited<ReturnType<typeof listDocumentProgress>>>()
+const detailReader = taskReader<Awaited<ReturnType<typeof getDocumentProgress>>>()
+
+function invalidateDeniedProgress(cause: unknown) {
+  if (![401, 403].includes((cause as { status?: number })?.status ?? 0)) return
+  listVersion++
+  detailVersion++
+  listReader.invalidate()
+  detailReader.invalidate()
+  documents.value = []
+  total.value = 0
+  detail.value = undefined
+  detailVisible.value = false
+  if (loading.value) {
+    loading.value = false
+    emit('loading-change', false)
+  }
+}
 
 const batchDisabled = computed(() =>
   starting.value || !batchStatusAllowed.value || !validCount.value || (loadedOnce.value && total.value === 0),
@@ -377,19 +396,18 @@ function stateLabel(state: string) {
 }
 
 function stateTone(state: string): string {
-  switch (state) {
+  if (state === 'retrying') return 'attention'
+  if (state === 'not_started') return 'idle'
+  switch (taskPhase(state)) {
     case 'completed':
-    case 'done':
-    case 'ready':
       return 'success'
-    case 'processing':
     case 'running':
-    case 'finalizing':
       return 'working'
-    case 'queued':
-    case 'pending':
+    case 'waiting':
       return 'waiting'
-    case 'retrying':
+    case 'partial':
+    case 'paused':
+    case 'needs_input':
       return 'attention'
     case 'failed':
       return 'danger'
@@ -429,7 +447,8 @@ async function reload(showSpinner = true) {
     emit('loading-change', true)
   }
   try {
-    const response = await listDocumentProgress({ page: page.value, page_size: pageSize, status: status.value, search: search.value })
+    const query = { page: page.value, page_size: pageSize, status: status.value, search: search.value }
+    const response = await listReader.read(JSON.stringify(query), () => listDocumentProgress(query))
     if (!alive || version !== listVersion) return
     const lastPage = Math.max(1, Math.ceil(response.data.total / pageSize))
     if (page.value > lastPage) {
@@ -441,10 +460,13 @@ async function reload(showSpinner = true) {
     total.value = response.data.total
     loadedOnce.value = true
     error.value = ''
-  } catch {
-    if (alive && version === listVersion) error.value = t('documentProgress.loadError')
+  } catch (cause) {
+    if (alive && version === listVersion) {
+      invalidateDeniedProgress(cause)
+      error.value = t('documentProgress.loadError')
+    }
   } finally {
-    if (alive && version === listVersion && showSpinner) {
+    if (alive && version === listVersion && loading.value) {
       loading.value = false
       emit('loading-change', false)
     }
@@ -469,10 +491,13 @@ async function openDetail(id: string) {
   detailError.value = ''
   detail.value = undefined
   try {
-    const response = await getDocumentProgress(id)
+    const response = await detailReader.read(id, () => getDocumentProgress(id))
     if (alive && version === detailVersion) detail.value = response.data
-  } catch {
-    if (alive && version === detailVersion) detailError.value = t('documentProgress.loadError')
+  } catch (cause) {
+    if (alive && version === detailVersion) {
+      invalidateDeniedProgress(cause)
+      detailError.value = t('documentProgress.loadError')
+    }
   } finally {
     if (alive && version === detailVersion) detailLoading.value = false
   }
@@ -494,6 +519,7 @@ async function startWiki(id?: string) {
     if (alive) {
       starting.value = false
       startingID.value = ''
+      listReader.invalidate()
       await reload(false)
     }
   }
@@ -504,7 +530,7 @@ watch(status, () => { if (page.value === 1) void reload(true); else page.value =
 watch(() => props.refreshToken, () => { void reload(false) })
 watch(() => props.refreshSeq, (seq) => { if (seq > 0) void reload(true) })
 watch(() => props.silentRefreshSeq, (seq) => { if (seq > 0) void reload(false) })
-watch(detailVisible, visible => { if (!visible) { detailVersion++; detailLoading.value = false } })
+watch(detailVisible, visible => { if (!visible) { detailVersion++; detailReader.invalidate(); detailLoading.value = false } })
 onMounted(() => { void reload(true) })
 onUnmounted(() => { alive = false; listVersion++; detailVersion++ })
 </script>
