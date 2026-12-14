@@ -240,7 +240,7 @@ export default {
       scopeCount: '{roles}可在以下 {count} 個區域發起轉詢',
       grant: '確認啟用範圍',
       ownIdentity: '僅由提問 Bot 以自身身分提問，不代表員工操作。建立子區時，專用群組可能收到系統通知。',
-      terminal: '已核對群組成員，尚未確認實際送達。產品 Bot 須引用原問題，並在回答末尾單獨一行標記 [RELAY_DONE]。缺少結束標記將逾時，進度訊息不會作為答案。',
+      terminal: '已核對群組成員，尚未驗證實際送達。產品 Bot 可直接回覆正文，無需 [RELAY_DONE]。系統會合併短時間內的分段回覆，過濾等候提示。',
       readonly: '只轉詢去識別化後的唯讀知識問題，不查詢業務資料或執行操作。',
       audience: '我已確認專用群組全部 {members} 名成員（含 {bots} 個 Bot）都可以看到問答。',
       expiry: '請在 {time} 前確認。',

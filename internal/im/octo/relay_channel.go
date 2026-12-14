@@ -8,20 +8,22 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"gorm.io/gorm/clause"
 )
 
 // relayChannel lives for one immutable source receipt. A target can use a
 // different sending account from the one on which the employee asked.
 type relayChannel struct {
 	*relaySource
-	in         im.ProductRelayInput
-	store      *oi.Store
-	claims     relayClaims
-	candidates map[string]oi.RelayTarget
-	selected   []oi.RelayTarget
-	products   []oi.RelayProductQuestion
-	followup   string
-	localMiss  bool
+	in                 im.ProductRelayInput
+	store              *oi.Store
+	claims             relayClaims
+	candidates         map[string]oi.RelayTarget
+	selected           []oi.RelayTarget
+	products           []oi.RelayProductQuestion
+	followup           string
+	previousGeneration int64
+	localMiss          bool
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
@@ -36,6 +38,7 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	}
 	in, err := f.load(ctx)
 	in.FollowupTurnID = f.followup
+	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
 	return in, err
 }
@@ -85,7 +88,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest)
 	}
-	return &RelayNative{Adapter: a, Claims: f.claims, Check: check}, nil
+	return &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}, nil
 }
 
 func (f *relayChannel) CheckRelayOrigin(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin) error {
@@ -100,7 +103,9 @@ func (f *relayChannel) CheckRelayOrigin(ctx context.Context, t oi.RelayTarget, o
 }
 
 func (f *relayChannel) CheckRelay(ctx context.Context, t oi.RelayTarget, o *oi.RelayOrigin, child string) error {
-	if o == nil || *o != f.origin || child == "" {
+	previous := f.origin
+	previous.Generation = f.previousGeneration
+	if o == nil || (*o != f.origin && (f.followup == "" || f.previousGeneration <= 0 || *o != previous)) || child == "" {
 		return oi.ErrRelayDenied
 	}
 	n, err := f.native(ctx, t)
@@ -139,7 +144,23 @@ func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, chil
 	if err != nil {
 		return oi.RelayReplyPage{}, err
 	}
-	return n.ReplayReplies(ctx, t, child, q, through)
+	page, err := n.ReplayReplies(ctx, t, child, q, through)
+	if err != nil {
+		return oi.RelayReplyPage{}, err
+	}
+	for _, m := range page.Messages {
+		if m.VerifiedQuestionID != q || m.Kind == "progress" {
+			continue
+		}
+		// This product answered without a native quote. Pin this fact before
+		// delivery so a late message can never enter a follow-up after restart.
+		mark := relayClaim{TenantID: t.TenantID, Kind: "unquoted", RequestKey: relayKey(t.ID, child, q), TargetID: t.ID, Revision: t.Revision, Child: child, Receipt: q}
+		if err := f.source.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&mark).Error; err != nil {
+			return oi.RelayReplyPage{}, err
+		}
+		break
+	}
+	return page, nil
 }
 
 func (f *relayChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayBatchInput, error) {

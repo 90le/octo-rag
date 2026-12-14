@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -43,6 +44,7 @@ type RelayReceipt struct {
 // proximity to a question nor arrival order proves correlation or finality.
 type RelayMessage struct {
 	ID, SenderID, QuoteID, Text string
+	MentionUID                  string
 	Seq                         uint32
 	Type                        int
 }
@@ -127,18 +129,52 @@ func (a *Adapter) SendRelayQuestion(ctx context.Context, group, child, botUID, t
 		},
 	}
 	var result struct {
-		ID  json.RawMessage `json:"message_id"`
-		Seq uint32          `json:"message_seq"`
+		ID    json.RawMessage `json:"message_id"`
+		Seq   json.RawMessage `json:"message_seq"`
+		Error json.RawMessage `json:"error"`
 	}
 	if err := a.api.post(ctx, "/v1/bot/sendMessage", req, &result); err != nil {
 		return RelayReceipt{}, errors.Join(ErrRelayWriteUnknown, err)
 	}
 	id := wire.ReadID(result.ID)
-	if id == "" || result.Seq == 0 {
+	if id == "" || len(result.Error) != 0 && string(result.Error) != "null" {
 		return RelayReceipt{}, ErrRelayWriteUnknown
 	}
-	return RelayReceipt{ID: id, Seq: result.Seq}, nil
+	switch string(result.Seq) {
+	case "", "null", "0", `"0"`:
+		// No usable sequence. Reconcile against the original message ID below.
+	default:
+		seq, err := strconv.ParseUint(wire.ReadID(result.Seq), 10, 32)
+		if err != nil || seq == 0 {
+			return RelayReceipt{}, ErrRelayWriteUnknown
+		}
+		return RelayReceipt{ID: id, Seq: uint32(seq)}, nil
+	}
+	// Some deployments acknowledge the message ID before assigning its
+	// sequence. Inspect only this child; never retry the outbound write.
+	var cursor uint32
+	for range 10 {
+		page, err := a.ReadRelayPage(ctx, group, child, cursor)
+		if err != nil || len(page) == 0 {
+			break
+		}
+		for _, m := range page {
+			if m.ID == id {
+				if m.SenderID != a.uid || m.Type != 1 || m.MentionUID != botUID || m.Text != label+" "+text {
+					return RelayReceipt{}, ErrRelayWriteUnknown
+				}
+				return RelayReceipt{ID: id, Seq: m.Seq}, nil
+			}
+			cursor = m.Seq
+		}
+		if len(page) < relayPageSize {
+			break
+		}
+	}
+	return RelayReceipt{}, ErrRelayWriteUnknown
 }
+
+const relayPageSize = 25
 
 // ReadRelayPage reads forward from an exclusive cursor. Never ask for start=0
 // (the latest page), skip a gap or advance past an unverifiable event.
@@ -146,7 +182,7 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 	if !relayGroup.MatchString(group) || !relayChild(child) || after == math.MaxUint32 || a.api == nil || a.uid == "" {
 		return nil, errRelayProtocol
 	}
-	const limit = 25
+	const limit = relayPageSize
 	channel := group + "____" + child
 	req := map[string]any{"channel_id": channel, "channel_type": 5, "start_message_seq": after + 1, "end_message_seq": 0, "limit": limit, "pull_mode": 1}
 	var page struct {
@@ -203,6 +239,9 @@ func decodeRelayMessage(entry syncedGroupMessage) (RelayMessage, error) {
 		return RelayMessage{}, errRelayProtocol
 	}
 	msg.Type = p.Type
+	if len(p.Mention.UIDs) == 1 {
+		msg.MentionUID = p.Mention.UIDs[0]
+	}
 	if p.Type == 1 || p.Type == 14 {
 		msg.Text = p.Text()
 	}

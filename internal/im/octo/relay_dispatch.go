@@ -63,9 +63,14 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		if q.SenderID != a.uid {
 			return false, nil
 		}
-		o.Generation, f.followup, err = f.store.RelayTopic(ctx, a.tenantID, o, q.MessageID)
+		var unquoted bool
+		o.Generation, f.followup, unquoted, err = f.store.RelayTopic(ctx, a.tenantID, o, q.MessageID)
 		if err != nil {
 			return false, nil
+		}
+		if unquoted {
+			f.previousGeneration = o.Generation
+			o.Generation = receipt.CreatedAt.UnixNano()
 		}
 		f.origin = o
 	}

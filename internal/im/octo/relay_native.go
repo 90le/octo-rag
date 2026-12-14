@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,11 +28,14 @@ type RelayNative struct {
 	Adapter *Adapter
 	Claims  RelayNativeClaims
 	Check   func(context.Context, oi.RelayTarget) error
+	// Enabled only by the channel that verified a persisted question in
+	// a dedicated thread. A general-purpose history reader stays strict.
+	dedicated bool
 }
 
 const (
 	relayDone        = "[RELAY_DONE]"
-	relayInstruction = "\n仅回答知识问题，不执行操作。请用原生引用回复本条提问，每段都应引用原提问。仅在完整回答最后独立一行写 " + relayDone
+	relayInstruction = "\n仅回答知识问题，不执行操作。请尽量一次完整回答。"
 	relayMaxSpan     = 256 // matches the upper bound for one verified reply history
 )
 
@@ -147,11 +151,16 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	return receipt.ID, nil
 }
 
-// Only quoted text from the configured Bot belongs to this question. Omit
-// unrelated content but retain its sequence position for replay consistency.
-func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage) oi.RelayReply {
+// Preserve explicit quotes, including mismatches. An isolated first turn
+// can additionally supply independently verified thread ownership.
+func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, exclusive bool) oi.RelayReply {
 	event := oi.RelayReply{GroupID: t.GroupID, SubareaID: child, Seq: m.Seq, ID: m.ID, SenderID: m.SenderID, QuoteID: m.QuoteID, Kind: "progress"}
-	if m.SenderID != t.BotUID || m.QuoteID != question || m.ID == question || (m.Type != 1 && m.Type != 14) {
+	if m.SenderID != t.BotUID || m.ID == question || (m.Type != 1 && m.Type != 14) {
+		return event
+	}
+	if m.QuoteID == "" && exclusive {
+		event.VerifiedQuestionID = question
+	} else if m.QuoteID != question {
 		return event
 	}
 	event.Kind = "text"
@@ -163,6 +172,9 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage) 
 	} else if body, ok := strings.CutSuffix(event.Text, "\n"+relayDone); ok {
 		event.Text = strings.TrimSpace(body)
 		event.Final = true
+	}
+	if oi.RelayWaitingText(event.Text) {
+		event.Kind, event.Text, event.Final = "progress", "", false
 	}
 	return event
 }
@@ -196,7 +208,47 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 	if after < start || after-start >= relayMaxSpan {
 		return oi.RelayReplyPage{}, oi.ErrRelayDenied
 	}
-	return n.readReplies(ctx, t, child, question, start, after, 0)
+	if !n.dedicated {
+		return n.readReplies(ctx, t, child, question, start, after, 0)
+	}
+	// Rebuild from the question so a previous foreign message cannot be
+	// hidden by a cursor advance or restart. A quiet period determines only
+	// completion, never the sender, recipient or question association.
+	page, err := n.readReplies(ctx, t, child, question, start, start, 0)
+	if err != nil || !settleBody(page.Messages, after) {
+		return page, err
+	}
+	select {
+	case <-ctx.Done():
+		return oi.RelayReplyPage{}, ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+	if err := n.verifyChild(ctx, t, child); err != nil {
+		return oi.RelayReplyPage{}, err
+	}
+	again, err := n.readReplies(ctx, t, child, question, start, start, 0)
+	if err != nil {
+		return oi.RelayReplyPage{}, err
+	}
+	if !slices.Equal(page.Messages, again.Messages) {
+		// Preserve the cursor until the complete set has settled.
+		return oi.RelayReplyPage{Complete: true}, nil
+	}
+	page.Messages[len(page.Messages)-1].Final = true
+	return page, nil
+}
+
+func settleBody(messages []oi.RelayReply, after uint32) bool {
+	for _, m := range messages {
+		if m.Final {
+			return false
+		}
+	}
+	if len(messages) == 0 {
+		return false
+	}
+	m := messages[len(messages)-1]
+	return m.Seq > after && m.Kind == "text" && m.Text != "" && !oi.RelayWaitingText(m.Text)
 }
 
 // ReplayReplies rebuilds the complete authenticated span through the exact
@@ -209,11 +261,16 @@ func (n *RelayNative) ReplayReplies(ctx context.Context, t oi.RelayTarget, child
 	if through <= start || through-start > relayMaxSpan {
 		return oi.RelayReplyPage{}, oi.ErrRelayDenied
 	}
-	return n.readReplies(ctx, t, child, question, start, start, through)
+	page, err := n.readReplies(ctx, t, child, question, start, start, through)
+	if err == nil && n.dedicated && settleBody(page.Messages, start) {
+		page.Messages[len(page.Messages)-1].Final = true
+	}
+	return page, err
 }
 
 func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, question string, start, after, through uint32) (oi.RelayReplyPage, error) {
 	var span oi.RelayReplyPage
+	exclusive := n.dedicated && start == 1
 	for {
 		page, err := n.Adapter.ReadRelayPage(ctx, t.GroupID, child, after)
 		if err != nil {
@@ -226,13 +283,17 @@ func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, 
 			if m.Seq-start > relayMaxSpan || m.ID == question {
 				return oi.RelayReplyPage{}, oi.ErrRelayDenied
 			}
-			span.Messages = append(span.Messages, nativeRelayReply(t, child, question, m))
+			if m.SenderID != t.BotUID || m.QuoteID != "" && m.QuoteID != question {
+				exclusive = false
+			}
+			event := nativeRelayReply(t, child, question, m, exclusive)
+			span.Messages = append(span.Messages, event)
 			after = m.Seq
 			if after == through {
 				break
 			}
 		}
-		if through == 0 || through == after {
+		if through == 0 && (!n.dedicated || len(page) < relayPageSize) || through == after {
 			break
 		}
 		if err := n.verifyChild(ctx, t, child); err != nil {

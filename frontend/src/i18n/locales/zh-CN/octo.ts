@@ -240,7 +240,7 @@ export default {
       scopeCount: '{roles}可在以下 {count} 个区域发起转询',
       grant: '确认启用范围',
       ownIdentity: '仅由发问 Bot 以自身身份提问，不代表员工操作。新建子区时，专用群可能收到系统通知。',
-      terminal: '已核验群成员，尚未验证实际送达。产品 Bot 须引用原问题，并在回答末尾单独一行标记 [RELAY_DONE]。缺少结束标记将超时，进度消息不会作为答案。',
+      terminal: '已核验群成员，尚未验证实际送达。产品 Bot 可直接回复正文。系统会合并短时间内的分段回复，过滤等待提示。',
       readonly: '只转询脱敏后的只读知识问题，不查询业务数据或执行操作。',
       audience: '我已确认专用群全部 {members} 名成员（含 {bots} 个 Bot）都可以看到问答。',
       expiry: '请在 {time} 前确认。',

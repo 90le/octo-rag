@@ -173,3 +173,57 @@ func writeRelayFixture(t *testing.T, w http.ResponseWriter, format string, args 
 		t.Errorf("writing mock IM response: %v", err)
 	}
 }
+
+func TestRelayRecoverSequenceByNativeIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, change, replace, seq string
+		ok                         bool
+	}{
+		{"zero", "", "", "0", true},
+		{"absent", "", "", "", true},
+		{"null", "", "", "null", true},
+		{"string", "", "", `"1"`, true},
+		{"sender", "source_bot", "another_bot", "0", false},
+		{"target", "expert_bot", "wrong_bot", "0", false},
+		{"text", "ask", "other", "0", false},
+		{"id", "9007199254740993", "9007199254740994", "0", false},
+		{"missing mention", "uids", "ignored", "0", false},
+		{"invalid", "", "", "-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes, reads atomic.Int32
+			a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/bot/sendMessage":
+					writes.Add(1)
+					field := ""
+					if tc.seq != "" {
+						field = `,"message_seq":` + tc.seq
+					}
+					writeRelayFixture(t, w, `{"message_id":9007199254740993%s}`, field)
+				case "/v1/bot/messages/sync":
+					reads.Add(1)
+					raw := `{"messages":[{"channel_type":5,"channel_id":"` + testRelayChannel + `","message_id":"9007199254740993","message_seq":1,"from_uid":"source_bot","payload":{"type":1,"content":"@expert_bot ask","mention":{"uids":["expert_bot"]}}}]}`
+					if tc.change != "" {
+						raw = strings.ReplaceAll(raw, tc.change, tc.replace)
+					}
+					writeRelayFixture(t, w, "%s", raw)
+				default:
+					t.Error("unexpected operation")
+					w.WriteHeader(400)
+				}
+			})
+			receipt, err := a.SendRelayQuestion(t.Context(), testRelayGroup, testRelayChild, "expert_bot", "ask")
+			if writes.Load() != 1 || reads.Load() > 1 {
+				t.Fatal("unexpected repeat")
+			}
+			if tc.ok {
+				if err != nil || receipt.ID != "9007199254740993" || receipt.Seq != 1 {
+					t.Fatalf("receipt mismatch: %+v %v", receipt, err)
+				}
+			} else if !errors.Is(err, ErrRelayWriteUnknown) {
+				t.Fatal("uncertain delivery accepted")
+			}
+		})
+	}
+}

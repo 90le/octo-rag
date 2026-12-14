@@ -62,20 +62,23 @@ func (s *Store) RelaySender(ctx context.Context, t RelayTarget) (string, string,
 
 // RelayTopic looks up an explicit quote only in the requester's exact session.
 // An ambiguous quote (including a joint summary) cannot pick a prior product.
-func (s *Store) RelayTopic(ctx context.Context, tenant uint64, o RelayOrigin, quote string) (int64, string, error) {
+func (s *Store) RelayTopic(ctx context.Context, tenant uint64, o RelayOrigin, quote string) (int64, string, bool, error) {
 	if !wire.DecimalID(quote) {
-		return 0, "", ErrRelayDenied
+		return 0, "", false, ErrRelayDenied
 	}
 	var rows []struct {
 		Generation int64
 		ID         string
+		Unquoted   bool
 	}
-	err := s.originTurns(ctx, tenant, o).Select("h.generation, r.id").
+	err := s.originTurns(ctx, tenant, o).Select(`h.generation, r.id,
+		EXISTS (SELECT 1 FROM octo_relay_claims c WHERE c.kind='unquoted' AND c.tenant_id=h.tenant_id
+		AND c.target_id=h.target_id AND c.revision=h.target_revision AND c.child=h.subarea_id AND c.receipt=r.question_id) AS unquoted`).
 		Where("r.receipt_id = ? AND r.state = 'delivered' AND r.deadline >= ?", quote, time.Now().Add(-30*time.Minute).Unix()).Limit(2).Scan(&rows).Error
 	if err != nil || len(rows) != 1 {
-		return 0, "", ErrRelayDenied
+		return 0, "", false, ErrRelayDenied
 	}
-	return rows[0].Generation, rows[0].ID, nil
+	return rows[0].Generation, rows[0].ID, rows[0].Unquoted, nil
 }
 
 func (s *Store) originTurns(ctx context.Context, tenant uint64, o RelayOrigin) *gorm.DB {

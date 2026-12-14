@@ -240,7 +240,7 @@ export default {
       scopeCount: '{roles} can request a relay from these {count} areas',
       grant: 'Confirm relay access',
       ownIdentity: 'The sending bot acts only as itself. Creating a thread may notify the dedicated group.',
-      terminal: 'Membership verified. Delivery is untested. The product bot must quote the question and end with [RELAY_DONE] on a separate line. Missing markers cause a timeout. Progress messages never count as answers.',
+      terminal: 'Membership verified. Delivery is untested. Product bots can reply in plain text. Briefly spaced replies are combined and waiting notices ignored.',
       readonly: 'Relay only redacted, read-only knowledge questions. Do not query business data or perform actions.',
       audience: 'I confirm that all {members} group members (including {bots} bots) may see the questions and answers.',
       expiry: 'Confirm before {time}.',

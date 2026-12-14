@@ -185,10 +185,40 @@ func TestRelayNativeRequiresQuotedTerminal(t *testing.T) {
 		{Type: 1, SenderID: target.BotUID, QuoteID: "499", Text: relayDone},
 		{Type: 9, SenderID: target.BotUID, QuoteID: "500", Text: relayDone},
 	} {
-		require.False(t, nativeRelayReply(target, testRelayChild, "500", msg).Final)
+		require.False(t, nativeRelayReply(target, testRelayChild, "500", msg, false).Final)
 	}
-	end := nativeRelayReply(target, testRelayChild, "500", RelayMessage{Type: 1, SenderID: target.BotUID, QuoteID: "500", Text: relayDone})
+	end := nativeRelayReply(target, testRelayChild, "500", RelayMessage{Type: 1, SenderID: target.BotUID, QuoteID: "500", Text: relayDone}, false)
 	require.True(t, end.Final)
 	require.Equal(t, "end", end.Kind)
 	require.Empty(t, end.Text)
+}
+
+func TestRelayPlainAssociation(t *testing.T) {
+	target := oi.RelayTarget{BotUID: "expert_bot"}
+	m := RelayMessage{ID: "501", Seq: 2, SenderID: target.BotUID, Type: 1, Text: "常规答复"}
+	read := func(m RelayMessage, exclusive bool) oi.RelayReply {
+		return nativeRelayReply(target, testRelayChild, "500", m, exclusive)
+	}
+	plain := read(m, true)
+	require.Equal(t, "500", plain.VerifiedQuestionID)
+	require.Empty(t, plain.QuoteID)
+	require.False(t, plain.Final)
+	require.True(t, settleBody([]oi.RelayReply{plain}, 1))
+	require.Empty(t, read(m, false).Text)
+	m.QuoteID = "499"
+	require.Empty(t, read(m, true).Text)
+	m.QuoteID = "500"
+	require.True(t, settleBody([]oi.RelayReply{read(m, false)}, 1))
+	m.SenderID = "observer"
+	require.Empty(t, read(m, true).Text)
+	m.SenderID = target.BotUID
+	m.QuoteID = ""
+	for _, body := range []string{"正在查询，请稍候。", "请稍后", "好的，我来查一下…", "正在处理中\n" + relayDone} {
+		m.Text = body
+		event := read(m, true)
+		require.False(t, event.Final)
+		require.False(t, settleBody([]oi.RelayReply{event}, 1))
+	}
+	m.Text = "常规答复\n" + relayDone
+	require.True(t, read(m, true).Final)
 }
