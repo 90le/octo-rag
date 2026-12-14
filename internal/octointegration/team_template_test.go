@@ -129,8 +129,16 @@ func TestTeamTemplateRefusesUnknownResources(t *testing.T) {
 func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	s, r, expert, d := teamTemplateFixture(t)
 	ctx := t.Context()
+	rawDB, err := s.db.DB()
+	require.NoError(t, err)
+	rawDB.SetMaxOpenConns(1)
 	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}))
 	require.NoError(t, s.db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS active_parent ON agent_collaborations(tenant_id,user_id,session_id) WHERE status IN ('active','cancelling')").Error)
+	for i := range expert.Grants {
+		if expert.Grants[i].UserID == "editor" {
+			expert.Grants[i].Permissions = []string{"discover", "invoke", "edit"}
+		}
+	}
 	v := publishInternalExpertFixture(t, r, expert)
 	d.Shared = true
 	d.Config.Members[0].AgentID = expert.AgentID
@@ -150,9 +158,9 @@ func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	collabStore := collaboration.NewStore(s.db)
 	scope := collaboration.Scope{TenantID: 1, UserID: "editor", SessionID: "web-session-1", ID: "msg-1"}
 	require.NoError(t, collabStore.Ensure(ctx, scope))
-	var ran []string
+	ran := make(chan string, 1)
 	rt := collaboration.New(collabStore, func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
-		ran = append(ran, w.Member.Name+":"+w.Member.AgentID)
+		ran <- w.Member.Name + ":" + w.Member.AgentID
 		return collaboration.Result{Answer: "verified from template"}, nil
 	})
 	binding, err := rt.AcquireParent(ctx, scope)
@@ -169,7 +177,7 @@ func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	require.True(t, woke)
 	g, err := collabStore.Read(ctx, scope)
 	require.NoError(t, err)
-	require.Equal(t, []string{"worker:agent-a"}, ran)
+	require.Equal(t, "worker:agent-a", <-ran)
 	require.Len(t, g.Members, 1)
 	require.Equal(t, "succeeded", g.Members[0].Runs[0].State)
 	require.Equal(t, "verified from template", g.Members[0].Runs[0].Result.Answer)
