@@ -13,8 +13,10 @@ import (
 )
 
 type Handler struct {
-	store    *Store
-	platform *platformClient
+	store      *Store
+	platform   *platformClient
+	relayProbe RelayProbe
+	relayBots  RelayBotDirectory
 }
 
 func NewHandler(db *gorm.DB) *Handler {

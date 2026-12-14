@@ -22,7 +22,9 @@ import (
 func registerProductExtensions(c *dig.Container) {
 	must(c.Provide(service.NewOctoAgentToolExtensions))
 	must(c.Decorate(service.WithAgentToolExtensions))
-	must(c.Provide(octointegration.NewHandler))
+	must(c.Provide(func(db *gorm.DB) *octointegration.Handler {
+		return octointegration.NewHandler(db).WithRelayProbe(octoIM.ProbeRelay).WithRelayBots(octoIM.ListRelayBots)
+	}))
 	must(c.Provide(service.NewOctoBusiness))
 	must(c.Provide(octobusiness.NewHandler))
 	workspace := dig.Group("workspaceRoutes")

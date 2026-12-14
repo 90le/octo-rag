@@ -49,7 +49,14 @@
       </div>
       <p v-else class="muted">{{ draft ? '没有符合条件的知识库。' : '当前区域没有知识库查询绑定或维护授权。' }}</p>
 
-      <div class="section-heading"><h3>区域规则</h3></div>
+      <div class="section-heading">
+        <h3>区域规则</h3>
+        <t-button v-if="!draft" variant="text" theme="primary" :disabled="busy || stale || loading" @click="relayOpen = true">
+          {{ $t('octoWorkspace.relay.title') }} ›
+        </t-button>
+      </div>
+      <OctoRelayDialog v-if="relayOpen" :scope="snapshot.scope" :source="targetLabel || scopeId"
+        :key="scopeId" @close="relayOpen = false" />
       <div v-if="shown" class="rules">
         <div class="member-questions">
           <label><input type="checkbox" :checked="shown.member_questions_enabled" :disabled="!draft || busy" @change="togglePolicy('member_questions_enabled')"> 本区成员可提问</label>
@@ -103,6 +110,7 @@
 
 <script setup lang="ts">
 import { scopeQueryNote } from './octoScopeDisplay'
+import OctoRelayDialog from './OctoRelayDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listKnowledgeBases } from '@/api/knowledge-base'
@@ -116,6 +124,7 @@ const props = defineProps<{ scopeId: string; groupName?: string; botName?: strin
 const emit = defineEmits<{ editing: [boolean]; removed: [OctoScope] }>()
 const snapshot = ref<OctoConfigurationSnapshot | null>(null)
 const draft = ref<OctoScopeConfiguration | null>(null)
+const relayOpen = ref(false)
 const preview = ref<OctoConfigurationPreview | null>(null)
 const previewOpen = ref(false), removeOpen = ref(false), loading = ref(false), busy = ref(false), stale = ref(false)
 const error = ref(''), kbSearch = ref(''), roleUID = ref(''), roleResult = ref(''), checkingRole = ref(false)

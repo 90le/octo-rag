@@ -90,7 +90,10 @@ func TestRelayAdminConfiguration(t *testing.T) {
 	relayRequest(t, r, http.MethodPut, path, payload, true, 404)
 	relayRequest(t, r, http.MethodGet, path, nil, true, 404)
 	require.NotContains(t, relayRequest(t, r, http.MethodGet, "/targets", nil, true, 200), target.ID)
-	require.Contains(t, relayRequest(t, r, http.MethodGet, "/targets", nil, false, 200), target.ID)
+	list := relayRequest(t, r, http.MethodGet, "/targets", nil, false, 200)
+	require.Contains(t, list, target.ID)
+	require.Contains(t, list, `"name":"Example"`)
+	require.NotContains(t, list, "responsibility")
 	reg := gin.H{"account_id": "relay", "group_id": "other", "bot_uid": "different"}
 	relayRequest(t, r, http.MethodPost, "/targets", reg, true, 404)
 	created := relayRequest(t, r, http.MethodPost, "/targets", reg, false, 201)

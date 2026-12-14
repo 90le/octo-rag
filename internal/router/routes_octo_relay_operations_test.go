@@ -15,8 +15,10 @@ import (
 
 func TestOctoRelayOperationsRBAC(t *testing.T) {
 	for _, entry := range []struct{ method, path string }{
-		{http.MethodGet, "operations"},
-		{http.MethodPost, "pause"},
+		{http.MethodGet, "targets/:target_id/operations"},
+		{http.MethodPost, "targets/:target_id/pause"},
+		{http.MethodPost, "targets/:target_id/preflight"},
+		{http.MethodGet, "bots"},
 	} {
 		for _, tc := range []struct {
 			role   types.TenantRole
@@ -34,11 +36,11 @@ func TestOctoRelayOperationsRBAC(t *testing.T) {
 				c.Set(types.TenantIDContextKey.String(), tc.tenant)
 			})
 			RegisterOctoRoutes(r.Group("/api/v1"), &octointegration.Handler{}, g)
-			const root = "/api/v1/octo/relay/targets/"
-			_, registered := g.apiKeyAuthorizer.Lookup(entry.method, root+":target_id/"+entry.path)
+			const root = "/api/v1/octo/relay/"
+			_, registered := g.apiKeyAuthorizer.Lookup(entry.method, root+entry.path)
 			require.False(t, registered)
 			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest(entry.method, root+"id/"+entry.path, nil))
+			r.ServeHTTP(w, httptest.NewRequest(entry.method, root+entry.path, nil))
 			require.Equal(t, tc.status, w.Code)
 		}
 	}
