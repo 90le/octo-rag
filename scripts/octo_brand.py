@@ -80,7 +80,7 @@ SKIP_PREFIX = (
     "scripts/check_", "scripts/octo_brand.", "scripts/upstream_", "scripts/ai_",
 )
 TYPES = {".md", ".mdx", ".vue", ".svelte", ".html", ".tsx", ".jsx", ".ts", ".js", ".mjs", ".go",
-         ".py", ".json", ".yaml", ".yml", ".sh", ".ps1", ".wxml", ".toml", ".rb"}
+         ".py", ".json", ".yaml", ".yml", ".sh", ".ps1", ".toml", ".rb"}
 # Preserve provenance and operations on previous versions, including bilingual
 # compatibility tables. The displayed name of a real provider is not our brand.
 HISTORICAL = re.compile(
@@ -109,7 +109,7 @@ COMMAND = re.compile(
     r"(?:cli|agent|api|auth|chat|chunk|config|doc|doctor|kb|knowledge|link|login|mcp|message|model|profile|search|session|skills?|ask|wiki|version|update|completion|help|tenant)"
     r"(?=[\s'\"`]|$)))"
 )
-MARKUP = (".html", ".vue", ".svelte", ".jsx", ".tsx", ".wxml")
+MARKUP = (".html", ".vue", ".svelte", ".jsx", ".tsx")
 STATIC_ATTRIBUTE = re.compile(
     r"""(?:^|\s)(?:alt|title|aria-label|aria-description|placeholder|label|tooltip)\s*=\s*(?:"[^"]*|'[^']*)$""",
     re.I,
@@ -153,7 +153,7 @@ def display_line(name: str, line: str) -> bool:
         return not clean.startswith(("//", "/*", "*"))
     if name.endswith(MARKUP) and re.search(r"""(?:^|\s)(?:alt|title|aria-label|aria-description|placeholder|label|tooltip)\s*=""", line, re.I):
         return True
-    if name.endswith((".md", ".mdx", ".html", ".wxml")):
+    if name.endswith((".md", ".mdx", ".html")):
         return not clean.startswith(("git remote ", "git fetch ", "git checkout ", "git clone ", "docker "))
     if name.startswith(("frontend/src/i18n/", "config/prompt_templates/", "config/builtin_agents.")):
         return not re.match(r"""["']?(?:id|key|name_id|path|url|slug|category|model|provider|type)["']?\s*:""", clean)

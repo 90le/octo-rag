@@ -78,7 +78,7 @@
 - [Web 前端（frontend/）](05-clients/01-frontend.md)
 - [业问 Octo CLI](05-clients/02-cli.md)
 - [Go SDK](05-clients/03-go-sdk.md)
-- [微信小程序客户端](05-clients/04-miniprogram.md)
+- [微信小程序迁移说明](05-clients/04-miniprogram.md)
 - [业问 Octo 桌面客户端（Lite）](05-clients/05-desktop.md)
 - [Chrome 插件（知识管理助手）](05-clients/06-chrome-extension.md)
 - [OpenClaw 第三方技能](05-clients/07-claw-skill.md)

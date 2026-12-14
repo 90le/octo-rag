@@ -347,12 +347,6 @@ def native_client_rules():
                    r'^\s*Title:\s+desktopWindowTitle,')
     yield Rule("identity", "Lite 发布标题", ".github/workflows/release-lite.yml",
                "contains", ['--title "业问 Octo Lite ', 'hdiutil create -volname "Octo Lite"'])
-    yield Rule("identity", "微信小程序启动标题", "miniprogram/app.json", "contains",
-               ['"navigationBarTitleText": "业问 Octo"'])
-    yield Rule("identity", "微信小程序中英文入口", "miniprogram/utils/i18n.js", "contains",
-               ["业问 Octo 知识库", "Octo Knowledge Bases", "https://github.com/90le/octo-rag"])
-    yield Rule("identity", "小程序旧版配置兼容", "miniprogram/utils/config.js", "contains",
-               ['STORAGE_KEY = "weknora_settings"'])
 
 
 def read_text(path: Path):
