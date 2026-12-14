@@ -24,4 +24,11 @@ export default {
   upload: '点击选择或拖入 ZIP 或 SKILL.md',
   description: '纯提示词授权后即可选用，无需沙箱。脚本仍需在获准的环境中运行。',
   register: '选择内置技能、粘贴来源，或上传 ZIP、SKILL.md 文件。',
+  copy: '从其他智能体复制授权',
+  destination: '授权给',
+  source: '选择来源智能体',
+  copyHint: '仅复制勾选的版本，最多 50 个。不会修改选用设置或跟随来源变化。已选用的技能可能立即生效。',
+  skipped: '已跳过',
+  obsolete: '旧版本',
+  copyConflict: '来源授权已失效，或目标已有授权或撤销记录。未复制，请重新核对。',
 }
