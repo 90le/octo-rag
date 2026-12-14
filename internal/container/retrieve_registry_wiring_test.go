@@ -25,6 +25,7 @@ import (
 // dependencies still satisfies the interface and still serves lookups, so it
 // would pass every other test while silently never rebuilding anything.
 func TestRetrieveEngineRegistryWiring(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", " ,not-installed, ")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open in-mem db: %v", err)
@@ -49,11 +50,30 @@ func TestRetrieveEngineRegistryWiring(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected *retriever.RetrieveEngineRegistry, got %T", registry)
 		}
+		if len(registry.GetAllRetrieveEngineServices()) != 0 {
+			t.Error("retrieval extension registered without configuration")
+		}
 		if !concrete.CanRebuildStores() {
 			t.Error("registry was built without the dependencies it needs to rebuild a store engine")
 		}
 	})
 	if err != nil {
 		t.Fatalf("container could not build the registry: %v", err)
+	}
+}
+
+// No external service or credentials are required for the storage default.
+// Explicit broken storage must never silently redirect files to another service.
+func TestOptionalStorageSelection(t *testing.T) {
+	t.Setenv("STORAGE_TYPE", "")
+	t.Setenv("LOCAL_STORAGE_BASE_DIR", t.TempDir())
+	cfg := &config.Config{}
+	if storage, err := initRawFileService(cfg); err != nil || storage == nil {
+		t.Fatalf("local storage not available: %v", err)
+	}
+	t.Setenv("STORAGE_TYPE", "minio")
+	t.Setenv("MINIO_ENDPOINT", "")
+	if storage, err := initRawFileService(cfg); err == nil || storage != nil {
+		t.Fatal("explicitly misconfigured storage must fail")
 	}
 }

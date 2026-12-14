@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -252,5 +253,34 @@ func TestDataSource_GetSyncLogs_NegativeLimitRejected(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for negative limit, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type installedCatalogConnector struct{ datasource.Connector }
+
+func (installedCatalogConnector) Type() string { return types.ConnectorTypeFeishu }
+
+func TestConnectorTypesUseRuntimeRegistry(t *testing.T) {
+	registry := datasource.NewConnectorRegistry()
+	h := NewDataSourceHandlerWithRegistry(nil, nil, registry)
+	list := func() []datasource.ConnectorMetadata {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		h.GetAvailableConnectors(c)
+		var entries []datasource.ConnectorMetadata
+		if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil || rec.Code != http.StatusOK || entries == nil {
+			t.Fatalf("invalid connector response %d: %v", rec.Code, err)
+		}
+		return entries
+	}
+	if got := list(); len(got) != 0 {
+		t.Fatalf("unregistered connectors visible: %v", got)
+	}
+	if err := registry.Register(installedCatalogConnector{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].Type != types.ConnectorTypeFeishu {
+		t.Fatalf("registered connector missing: %v", got)
 	}
 }

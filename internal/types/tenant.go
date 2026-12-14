@@ -67,8 +67,7 @@ func GetDefaultRetrieverEngines() []RetrieverEngineParams {
 	result := []RetrieverEngineParams{}
 	seen := make(map[string]bool)
 
-	for _, driver := range strings.Split(os.Getenv("RETRIEVE_DRIVER"), ",") {
-		driver = strings.TrimSpace(driver)
+	for _, driver := range ParseRetrieveDrivers(os.Getenv("RETRIEVE_DRIVER")) {
 		if params, ok := retrieverEngineMapping[driver]; ok {
 			for _, p := range params {
 				key := string(p.RetrieverType) + ":" + string(p.RetrieverEngineType)

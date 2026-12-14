@@ -15,8 +15,9 @@ import (
 
 // DataSourceHandler handles HTTP requests for data source management
 type DataSourceHandler struct {
-	service   interfaces.DataSourceService
-	kbService interfaces.KnowledgeBaseService
+	connectors *datasource.ConnectorRegistry
+	service    interfaces.DataSourceService
+	kbService  interfaces.KnowledgeBaseService
 }
 
 // NewDataSourceHandler creates a new data source handler
@@ -28,6 +29,17 @@ func NewDataSourceHandler(
 		service:   service,
 		kbService: kbService,
 	}
+}
+
+// NewDataSourceHandlerWithRegistry binds the catalog to the same decorated
+// registry the synchronization service uses.
+func NewDataSourceHandlerWithRegistry(
+	service interfaces.DataSourceService, kbService interfaces.KnowledgeBaseService,
+	connectors *datasource.ConnectorRegistry,
+) *DataSourceHandler {
+	h := NewDataSourceHandler(service, kbService)
+	h.connectors = connectors
+	return h
 }
 
 // getTenantID safely extracts and validates tenant ID from context
@@ -788,6 +800,6 @@ func (h *DataSourceHandler) GetSyncLog(c *gin.Context) {
 // @Success 200 {object} []datasource.ConnectorMetadata
 // @Router /datasource/types [get]
 func (h *DataSourceHandler) GetAvailableConnectors(c *gin.Context) {
-	connectors := datasource.ListAvailableConnectors()
+	connectors := h.connectors.AvailableConnectors()
 	c.JSON(http.StatusOK, connectors)
 }
