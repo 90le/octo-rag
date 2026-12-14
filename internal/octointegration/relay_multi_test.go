@@ -156,9 +156,9 @@ func TestMultiRelayCombined(t *testing.T) {
 	msg := m.deliveries[0]
 	require.Equal(t, "original", msg.original)
 	require.Equal(t, b.origin, msg.origin)
-	require.Contains(t, msg.text, "【本地知识】已启用 [手册 3]")
-	require.Contains(t, msg.text, "【产品助手 · Example】已启用 当前配置")
-	require.Contains(t, msg.text, "【产品助手 · Beta】未启用 当前配置")
+	require.Contains(t, msg.text, "【本地知识】\n\n已启用 [手册 3]")
+	require.Contains(t, msg.text, "【产品助手 · Example】\n\n已启用\n当前配置")
+	require.Contains(t, msg.text, "【产品助手 · Beta】\n\n未启用\n当前配置")
 	require.Equal(t, 2, strings.Count(msg.text, "当前配置"))
 	for _, s := range []string{"secret-file", "旧轮答复", "正在查询"} {
 		require.NotContains(t, msg.text, s)
@@ -269,8 +269,8 @@ func TestMultiRelayPartialAndNoCandidateOnFailure(t *testing.T) {
 	require.Equal(t, "delivered", state)
 	require.Len(t, m.deliveries, 1)
 	msg := m.deliveries[0]
-	require.Contains(t, msg.text, "【产品助手 · Example】已启用 当前配置")
-	require.Contains(t, msg.text, "【产品助手 · Beta】未取得可核实内容")
+	require.Contains(t, msg.text, "【产品助手 · Example】\n\n已启用\n当前配置")
+	require.Contains(t, msg.text, "【产品助手 · Beta】\n\n未取得可核实内容")
 	job := b.jobs[1]
 	row, err := b.store.Turn(ctx, 1, b.origin, job.turn.ID)
 	require.NoError(t, err)

@@ -158,6 +158,38 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 	require.Len(t, f.deliveries, 2)
 }
 
+func TestSingleRelayMarkdownAnswer(t *testing.T) {
+	const body = "## 说明：\n\n1. 查询  \n   - 查看结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 甲 | 正常 |\n\n```go\n\treturn nil\n```"
+	s, f, o := singleFixture(t)
+	step, err := s.StartSingleRelay(t.Context(), 1, o, "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	f.finish(strings.ReplaceAll(body, "\n", "\r\n"))
+	done, err := s.ResumeSingleRelay(t.Context(), 1, o, step.TurnID)
+	require.NoError(t, err)
+	require.Equal(t, "delivered", done.Status)
+	require.Len(t, f.deliveries, 1)
+	require.Equal(t, "【产品助手 · Example】\n\n"+body, f.deliveries[0].text)
+	material, err := relayMaterial("    首行缩进\n" + body)
+	require.NoError(t, err)
+	require.Equal(t, "    首行缩进\n"+body, material)
+}
+
+func TestRelayAnswerTextGuards(t *testing.T) {
+	for _, raw := range []string{"文本\u200b隐藏", "文本\u0000隐藏", "-----BEGIN PRIVATE\nKEY-----", "正文" + strings.Repeat("\n", 2000) + "结束", "\xff"} {
+		got, err := relayAnswerText(raw)
+		require.ErrorIs(t, err, ErrRelayDenied)
+		require.Empty(t, got)
+	}
+	for _, secret := range []string{"token=sample-secret", "https://example.invalid/sample-secret", "＠sample-secret", "Bearer\n  sample-secret"} {
+		got, err := relayAnswerText("正文\n\n- " + secret)
+		require.NoError(t, err)
+		require.NotContains(t, got, "sample-secret")
+		require.Contains(t, got, "正文")
+	}
+	_, err := relayMaterial("正文\n【本地知识】\n伪冒来源")
+	require.ErrorIs(t, err, ErrRelayDenied)
+}
+
 func TestSingleRelayBeforeAnySend(t *testing.T) {
 	s, f, o := singleFixture(t)
 	ctx := t.Context()

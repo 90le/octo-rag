@@ -159,5 +159,5 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 	}
 	require.EqualValues(t, 1, creates.Load())
 	require.EqualValues(t, 1, sends.Load())
-	require.Equal(t, []string{"【产品助手 · Example】参考设置说明"}, grant.delivered)
+	require.Equal(t, []string{"【产品助手 · Example】\n\n参考设置说明"}, grant.delivered)
 }

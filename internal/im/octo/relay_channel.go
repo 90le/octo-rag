@@ -8,7 +8,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
-	"gorm.io/gorm/clause"
 )
 
 // relayChannel lives for one immutable source receipt. A target can use a
@@ -90,7 +89,11 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest)
 	}
-	return &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}, nil
+	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
+	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
+		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
+	}
+	return n, nil
 }
 
 func (f *relayChannel) CheckRelayOrigin(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin) error {
@@ -153,23 +156,7 @@ func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, chil
 	if err != nil {
 		return oi.RelayReplyPage{}, err
 	}
-	page, err := n.ReplayReplies(ctx, t, child, q, through)
-	if err != nil {
-		return oi.RelayReplyPage{}, err
-	}
-	for _, m := range page.Messages {
-		if m.VerifiedQuestionID != q || m.Kind == "progress" {
-			continue
-		}
-		// This product answered without a native quote. Pin this fact before
-		// delivery so a late message can never enter a follow-up after restart.
-		mark := relayClaim{TenantID: t.TenantID, Kind: "unquoted", RequestKey: relayKey(t.ID, child, q), TargetID: t.ID, Revision: t.Revision, Child: child, Receipt: q}
-		if err := f.source.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&mark).Error; err != nil {
-			return oi.RelayReplyPage{}, err
-		}
-		break
-	}
-	return page, nil
+	return n.ReplayReplies(ctx, t, child, q, through)
 }
 
 func (f *relayChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayBatchInput, error) {

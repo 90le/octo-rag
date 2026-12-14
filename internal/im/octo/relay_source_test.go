@@ -146,3 +146,15 @@ func TestRelaySourceRejectsSensitiveOrActionableText(t *testing.T) {
 	}
 	require.True(t, relayDisclosureSafe("Example 的 SQL 语法是什么？", true))
 }
+
+func TestRelayAnswerBodyPreservesMarkdown(t *testing.T) {
+	raw := "## 配置说明\n\n1. 指标\n2. example.invalid/path?q=value\n\n   - 下一步"
+	safe := relayAnswerBody(raw)
+	require.Equal(t, "## 配置说明\n\n1. 指标\n2. 〔已隐藏疑似地址〕\n\n   - 下一步", safe)
+	require.True(t, relayDisclosureSafe(safe, false))
+	require.Equal(t, "示例 〔长数字已隐藏〕\n- 〔长数字已隐藏〕", relayAnswerBody("示例 1234567890\n- １２３４５６７８"))
+	require.False(t, relayDisclosureSafe(relayAnswerBody("密码：1234567890"), false))
+	for _, unsafe := range []string{"https://example.invalid/path", "actor@example.invalid", "private\nkey example.invalid", "密码：example.invalid", "验证码 example.invalid"} {
+		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
+	}
+}

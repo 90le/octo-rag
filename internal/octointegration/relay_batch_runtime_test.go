@@ -46,10 +46,10 @@ func TestRelayBatchRuntime(t *testing.T) {
 			}
 			require.Len(t, m.keys, 2)
 			require.Len(t, m.deliveries, 1)
-			require.Contains(t, m.deliveries[0].text, "【本地知识】已启用")
-			require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】已启用")
+			require.Contains(t, m.deliveries[0].text, "【本地知识】\n\n已启用")
+			require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】\n\n已启用")
 			if tc == "partial" {
-				require.Contains(t, m.deliveries[0].text, "【产品助手 · Beta】未取得可核实内容")
+				require.Contains(t, m.deliveries[0].text, "【产品助手 · Beta】\n\n未取得可核实内容")
 			}
 			require.NotEmpty(t, m.progress)
 			for _, p := range m.progress {
@@ -104,7 +104,7 @@ func TestRelayBatchRuntimeRecovery(t *testing.T) {
 				require.Len(t, m.deliveries, 1)
 				require.Len(t, m.keys, 2)
 				if tc == "unknown" {
-					require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】未取得可核实内容")
+					require.Contains(t, m.deliveries[0].text, "【产品助手 · Example】\n\n未取得可核实内容")
 				} else {
 					require.Equal(t, 2, strings.Count(m.deliveries[0].text, "当前配置"))
 				}
@@ -281,7 +281,7 @@ func TestRelayBatchRuntimeLongSummary(t *testing.T) {
 			answer := m.deliveries[0].text
 			require.Len(t, []rune(answer), 2000)
 			require.Equal(t, 3, strings.Count(answer, "…（已截断）"))
-			for _, prefix := range []string{"【本地知识】本", "【产品助手 · Example】甲", "【产品助手 · Beta】乙"} {
+			for _, prefix := range []string{"【本地知识】\n\n本", "【产品助手 · Example】\n\n甲", "【产品助手 · Beta】\n\n乙"} {
 				require.Contains(t, answer, prefix)
 			}
 			for _, token := range []string{"本", "甲", "乙"} {
