@@ -10,7 +10,7 @@
 
 ## 快速开始
 
-- [业问 Octo 产品介绍](01-getting-started/01-introduction.md)
+- [业问 · Octo RAG 产品介绍](01-getting-started/01-introduction.md)
 - [安装部署](01-getting-started/02-installation.md)
 - [快速上手](01-getting-started/03-quickstart.md)
 - [配置详解](01-getting-started/04-configuration.md)
@@ -76,7 +76,7 @@
 ## 客户端
 
 - [Web 前端（frontend/）](05-clients/01-frontend.md)
-- [业问 Octo CLI](05-clients/02-cli.md)
+- [Octo RAG CLI](05-clients/02-cli.md)
 - [Go SDK](05-clients/03-go-sdk.md)
 - [微信小程序迁移说明](05-clients/04-miniprogram.md)
 - [旧桌面客户端迁移指南](05-clients/05-desktop.md)

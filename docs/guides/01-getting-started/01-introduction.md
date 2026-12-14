@@ -1,13 +1,13 @@
-# 业问 Octo 产品介绍
+# 业问 · Octo RAG 产品介绍
 
-业问 Octo 是秒针基于 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 开发的企业知识问答与运营平台。把团队的 PDF、Word、网页和协作文档放入知识库后，成员可以在工作台或群聊里提问，核对回答引用的原文。
+业问 · Octo RAG 是秒针基于 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 开发的企业知识问答与运营平台。把团队的 PDF、Word、网页和协作文档放入知识库后，成员可以在工作台或群聊里提问，核对回答引用的原文。
 
 遇到资料不足或需要人工判断的问题，运营同事可以查看原会话、分配负责人、跟进处理，并把确认后的回复送回原会话。知识库的检索范围、机器人可进入的群聊和人工回复权限分别配置。
 
 - **已有账号**可按[快速上手](./03-quickstart.md)完成一次带引用的问答。
 - **管理员**可先读[安装部署](./02-installation.md)和[群聊接入](../03-features/12-im-integration.md)，再按[业问配置指南](https://github.com/90le/octo-rag/blob/main/docs/product/configuration.md)绑定业务范围。
 - **运营人员**可按[知识运营工作台指南](https://github.com/90le/octo-rag/blob/main/docs/product/knowledge-ops.md)复核回答、跟进问题。
-- **开发者**可选用 [Octo CLI](../05-clients/02-cli.md)、[HTTP API](../04-api/01-api-overview.md) 或 [MCP](../03-features/08-mcp.md)。
+- **开发者**可选用 [Octo RAG CLI](../05-clients/02-cli.md)、[HTTP API](../04-api/01-api-overview.md) 或 [MCP](../03-features/08-mcp.md)。
 
 本文档以当前源码为准。产品截图和演示包含上游参考界面，正式版本请查[业问发布记录](https://github.com/90le/octo-rag/releases)。
 

@@ -233,15 +233,22 @@ def rules():
         yield Rule("identity", f"本机目录授权品牌（{language}）", locale, "contains", [f"titleDenied: '{name}"])
         yield Rule("identity", f"登录产品名（{language}）", locale, "count", (rf"firstTime: '[^\n']*{name}", 1))
         yield Rule("identity", f"CLI 入口（{language}）", locale, "contains", [f"title: '{cli_title}'", "octo-rag"])
+        ima_vendor = {"zh-CN": "腾讯", "zh-TW": "騰訊"}.get(language, "Tencent")
+        yield Rule("identity", f"第三方服务与签名协议（{language}）", locale, "contains",
+                   [f"ima: '{ima_vendor} IMA'", "X-WeKnora-Signature"])
         pattern = name if language in LOCAL_NAMES else r"(?<![A-Za-z0-9_])Octo(?![A-Za-z0-9_])"
         minimum = floor if language in LOCAL_NAMES else floor + 4
         yield Rule("identity", f"界面文案里的产品名（{language}）", locale, "count", (pattern, minimum))
         yield Rule("identity", f"界面文案里的 Octo 字样（{language}）", locale, "count", (r"\bOcto\b", 4))
         yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
     yield from kernel_brand_rules()
-    yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 Octo（octo-rag）")
+    yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 · Octo RAG")
     yield Rule("identity", "README 产品与仓库入口", "README.md", "contains",
-               ["Octo IM", "docs/product/knowledge-ops.md", "https://github.com/90le/octo-rag"])
+               ["秒针", "Octo IM", "`octo-rag`", "docs/product/knowledge-ops.md", "https://github.com/90le/octo-rag",
+                "[Tencent/WeKnora](https://github.com/Tencent/WeKnora)"])
+    yield Rule("identity", "文档索引品牌", "docs/README.md", "contains", ["业问 · Octo RAG"])
+    yield Rule("identity", "产品介绍与开源署名", "docs/guides/01-getting-started/01-introduction.md", "contains",
+               ["# 业问 · Octo RAG 产品介绍", "秒针", "[Tencent/WeKnora](https://github.com/Tencent/WeKnora)"])
 
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
