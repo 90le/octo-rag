@@ -211,16 +211,21 @@ func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (o
 	if source == "" && len(list) != 1 {
 		return outputPointer{}, ErrScopeDenied
 	}
+	var match outputPointer
 	for _, item := range list {
 		if source != "" && source != item.Input {
 			continue
 		}
-		if item.Owner != b.ownerDigest() || item.Expires <= time.Now().Unix() || item.Message == "" {
+		if match.Input != "" || item.Input == "" || item.Owner != b.ownerDigest() ||
+			item.Expires <= time.Now().Unix() || item.Message == "" {
 			return outputPointer{}, ErrScopeDenied
 		}
-		return item, nil
+		match = item
 	}
-	return outputPointer{}, ErrScopeDenied
+	if match.Input == "" {
+		return outputPointer{}, ErrScopeDenied
+	}
+	return match, nil
 }
 
 func resendCommand(msg *IncomingMessage) string {
@@ -228,6 +233,10 @@ func resendCommand(msg *IncomingMessage) string {
 		return ""
 	}
 	text := strings.Trim(strings.TrimSpace(imQuestionText(msg)), "。！!?？")
+	if selection, selected := parseOutputSelection(text); selected &&
+		(selection.number >= 0 || msg.Quote != nil || strings.ContainsAny(text, "0123456789+- \t")) {
+		return text
+	}
 	switch text {
 	case "重发文件", "再发一次文件", "重新发送文件", "文件没收到", "刚才的报告没收到", "确认重发文件":
 		return text
@@ -266,6 +275,11 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	selection, selected := parseOutputSelection(text)
+	if selected && (req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
+		reply("请引用自己的原提问，回复「查看文件」或「重发文件 2」。每次只能选择一个序号。")
+		return true
+	}
 	source := ""
 	if quote := req.msg.Quote; quote != nil {
 		reader, ok := req.adapter.(originalArtifactReader)
@@ -285,8 +299,12 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	if selected {
+		s.handleOutputSelection(ctx, req, sender, item, selection, reply)
+		return true
+	}
 	if len(item.Hashes) != 1 {
-		reply("原任务包含多个文件，无法确定要重发的版本，未发送或重新生成。")
+		reply("原任务包含多个文件，请引用原提问回复「查看文件」，再按序号选择。未发送或重新生成。")
 		return true
 	}
 	if strings.Contains(text, "没收到") || (item.Uncertain && !confirm) || (confirm && source == "") {
@@ -313,17 +331,24 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
-	file := msg.Artifacts[0]
+	s.sendOriginalArtifact(callCtx, req.msg, sender, msg.Artifacts[0], reply)
+	return true
+}
+
+func (s *Service) sendOriginalArtifact(
+	callCtx context.Context, incoming *IncomingMessage, sender generatedFileSender,
+	file types.MessageArtifact, reply func(string),
+) {
 	data, err := s.readIMArtifact(callCtx, file)
 	if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
-		reply(unavailable)
-		return true
+		reply("原件当前不可用，未发送或重新生成。")
+		return
 	}
 	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	if err = sender.SendGeneratedFile(callCtx, req.msg, file.FileName, data, contentType); err != nil {
+	if err = sender.SendGeneratedFile(callCtx, incoming, file.FileName, data, contentType); err != nil {
 		var outcome interface{ DeliveryOutcome() string }
 		if errors.As(err, &outcome) && outcome.DeliveryOutcome() == "failed" {
 			reply("原件重发失败，未重新生成。")
@@ -333,7 +358,6 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	} else {
 		reply("已重新发送原件，未重新生成。")
 	}
-	return true
 }
 
 // Index only outputs actually collected by this turn, after the assistant
