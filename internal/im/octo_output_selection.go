@@ -18,9 +18,13 @@ import (
 type outputSelection struct {
 	number  int
 	confirm bool
+	edit    *outputEdit
 }
 
 func parseOutputSelection(text string) (outputSelection, bool) {
+	if isOutputEdit(text) {
+		return parseOutputEdit(text), true
+	}
 	switch text {
 	case "查看文件", "查看文件清单":
 		return outputSelection{}, true
@@ -92,6 +96,14 @@ func (s *Service) handleOutputSelection(
 		reply(originalArtifactList(files, item.Expires, item.Uncertain || item.Staged))
 		return
 	}
+	if selection.edit != nil {
+		if item.Staged || item.Uncertain {
+			reply("原任务保存或发送结果待核实，未修改、重发或重新生成。")
+			return
+		}
+		s.editSelectedOutput(callCtx, req, sender, item, selection, files[n-1], reply)
+		return
+	}
 	if (item.Uncertain || item.Staged) && !selection.confirm {
 		reply(fmt.Sprintf("发送结果待核实，重复发送可能产生多份附件。请先检查会话，仍需原件时引用原提问回复「确认重发文件 %d」。", n))
 		return
@@ -124,5 +136,6 @@ func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain
 		out.WriteString("\n上次发送结果待核实，请先检查会话。")
 	}
 	out.WriteString("\n请引用原提问回复「重发文件 序号」，每次只发一份。")
+	out.WriteString("\n修改文本可回复「修改文件 1 追加 内容」，另存新版并发送。")
 	return out.String()
 }
