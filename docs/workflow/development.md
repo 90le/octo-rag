@@ -113,7 +113,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
   - **Octo identity guard**：每个 PR 都运行 `python3 scripts/check_octo_identity.py`，检查产品名、标志、界面文案和 fork 专属的配置没有被改回上游的样子
   - **Octo compose config**、**Octo compose smoke**：改动 `deploy/octo/compose*`、`deploy/octo/*.py`、`deploy/octo/*.sh` 或 `migrations/versioned/**` 时运行（前者执行 `deploy/octo` 离线单元测试与 `test-release-clean.sh` 并校验模板解析；`Octo compose smoke` 仅在 PR 与手动触发时运行，拉起公共镜像服务并在空库从零应用迁移）
   - **Client SDK tests**：改动 `client/` 的 PR 上运行。`client/` 是独立的 Go 模块，仅主应用测试（`app.yml`）排除它，`go-lint.yml` 会对其运行 lint
-  - 其余路径过滤检查：`helm/**`、`cli/**`（及打标签触发的 `cli-e2e.yml`）、`docreader/**`（构建并启动非 root 解析器镜像，以自带用户跑隔离 LibreOffice 转换并跑 Go 客户端测试）、`anydoc`、`mcp-server/**`、`packages/dsh-weknora/**`（`Octo DSH plugin` 仅校验本地包、工具契约与打包清单）以及推送主干时预热缓存的 `go-lint-cache.yml`
+  - 其余路径过滤检查：`helm/**`、`cli/**`（及打标签触发的 `cli-e2e.yml`）、`docreader/**`（构建并启动非 root 解析器镜像，以自带用户跑隔离 LibreOffice 转换并跑 Go 客户端测试）、`anydoc`、`mcp-server/**`、`tests/knowledge_contract/**`（同时校验 Go 接口和内置 MCP 契约）以及推送主干时预热缓存的 `go-lint-cache.yml`
 - golangci-lint 只检查相对合并基线新增的行（`--new-from-merge-base=<base>`）。**注意 CI 输出按每类问题 3 条、每个 linter 50 条截断**：显示 3 条同类问题往往意味着更多。修完显示的条目后，先在本地复查再推送，命令与 CI 相同：
   ```bash
   golangci-lint run --new-from-merge-base=<base> ./...

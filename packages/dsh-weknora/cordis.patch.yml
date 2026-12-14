@@ -1,8 +1,0 @@
-# Keep the original row id so existing profile overrides still apply.
-# A profile can replace config entirely. The shipped row opts into a single
-# environment namespace without copying the connection into the Cordis tree.
-- insert:
-    - id: weknora
-      name: "@90le/dsh-octo"
-      config:
-        fromEnvironment: true

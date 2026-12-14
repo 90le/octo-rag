@@ -82,7 +82,7 @@
 - [业问 Octo 桌面客户端（Lite）](05-clients/05-desktop.md)
 - [Chrome 插件（知识管理助手）](05-clients/06-chrome-extension.md)
 - [OpenClaw 第三方技能](05-clients/07-claw-skill.md)
-- [业问 Octo 的 DeepSeek Harness 插件](05-clients/08-deepseek-harness.md)
+- [从 DeepSeek Harness 插件迁移到知识接口](05-clients/08-deepseek-harness.md)
 - [本机浏览器接入与部署](05-clients/09-local-browser.md)
 
 ## 开发指南

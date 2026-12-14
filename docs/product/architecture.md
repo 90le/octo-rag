@@ -224,7 +224,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 
 ### 已落地核心机制
 
-- **DeepSeek Harness** 从 `packages/dsh-weknora/` 打包本地插件 `@90le/dsh-octo`，复用知识库、检索、文档与问答接口。默认连接与旧连接整组选择，手写配置保留原工具前缀。
+- **外部知识接口** 统一使用 CLI、内置 MCP 或 REST 提供列库、检索、阅读和带引用问答。DeepSeek Harness 专用插件已退出主仓维护，已有安装和凭据由原宿主管理。
 
 - **MCP 演示客户端与服务** 仅用于本机接入验证。`examples/mcp-demo` 使用独立的演示令牌，示例不会代替工作区的权限配置。Go 客户端保留原模块路径，部署与镜像来源按[构建指南](../ops/deploy.md)区分。
 

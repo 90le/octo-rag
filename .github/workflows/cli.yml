@@ -9,11 +9,13 @@ on:
     paths:
       - 'cli/**'
       - 'client/**'
+      - 'tests/knowledge_contract/**'
       - '.github/workflows/cli.yml'
   pull_request:
     paths:
       - 'cli/**'
       - 'client/**'
+      - 'tests/knowledge_contract/**'
       - '.github/workflows/cli.yml'
   workflow_dispatch:
 
