@@ -1474,3 +1474,13 @@ func TestOpenSearchRetrieverEngineType_DistinctFromExisting(t *testing.T) {
 			"OpenSearch wire value must not collide with %s", e)
 	}
 }
+
+func TestRetrieveDriverNormalization(t *testing.T) {
+	drivers := " , postgres, sqlite , ,postgres,unavailable "
+	assert.Equal(t, []string{"postgres", "sqlite", "unavailable"}, ParseRetrieveDrivers(drivers))
+	stores := BuildEnvVectorStores(drivers, mockEnvLookup(nil))
+	require.Len(t, stores, 2)
+	assert.Equal(t, "__env_postgres__", stores[0].ID)
+	assert.Equal(t, "__env_sqlite__", stores[1].ID)
+	assert.Empty(t, ParseRetrieveDrivers("  , "))
+}

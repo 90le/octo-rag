@@ -3,6 +3,8 @@ package docparser
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -100,9 +102,18 @@ func remoteReader(deps ReaderDeps) (interfaces.DocReader, error) {
 func ListAllEngines(
 	docreaderConnected bool, overrides map[string]string, remoteEngines []types.ParserEngineInfo,
 ) []types.ParserEngineInfo {
+	// A disconnected reader may still have a cached discovery response.
+	if !docreaderConnected {
+		remoteEngines = nil
+	}
 	remoteMap := make(map[string]types.ParserEngineInfo, len(remoteEngines))
 	for _, re := range remoteEngines {
-		remoteMap[re.Name] = re
+		if re.Name == "" || strings.TrimSpace(re.Name) != re.Name {
+			continue
+		}
+		if _, duplicate := remoteMap[re.Name]; !duplicate {
+			remoteMap[re.Name] = re
+		}
 	}
 
 	seen := make(map[string]bool, len(localEngines))
@@ -110,6 +121,10 @@ func ListAllEngines(
 
 	for _, e := range localEngines {
 		name := e.Name()
+		// Match lookupEngine: the first registration owns the ID.
+		if seen[name] {
+			continue
+		}
 		seen[name] = true
 
 		fileTypes := e.FileTypes(docreaderConnected)
@@ -128,16 +143,18 @@ func ListAllEngines(
 		result = append(result, types.ParserEngineInfo{
 			Name:              name,
 			Description:       description,
-			FileTypes:         fileTypes,
+			FileTypes:         slices.Clone(fileTypes),
 			Available:         available,
 			UnavailableReason: reason,
 		})
 	}
 
 	for _, re := range remoteEngines {
-		if seen[re.Name] {
+		if _, valid := remoteMap[re.Name]; !valid || seen[re.Name] {
 			continue
 		}
+		seen[re.Name] = true
+		re.FileTypes = slices.Clone(re.FileTypes)
 		result = append(result, re)
 	}
 

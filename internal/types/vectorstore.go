@@ -790,6 +790,21 @@ func floatPtr(v float64) *float64 { return &v }
 // BuildEnvVectorStores — virtual stores from RETRIEVE_DRIVER env var
 // ---------------------------------------------------------------------------
 
+// ParseRetrieveDrivers preserves configured order while removing whitespace,
+// duplicate IDs and empty slots before registration and capability discovery.
+func ParseRetrieveDrivers(value string) []string {
+	seen := map[string]bool{}
+	var drivers []string
+	for _, raw := range strings.Split(value, ",") {
+		driver := strings.TrimSpace(raw)
+		if driver != "" && !seen[driver] {
+			seen[driver] = true
+			drivers = append(drivers, driver)
+		}
+	}
+	return drivers
+}
+
 // BuildEnvVectorStores builds virtual VectorStore entries from RETRIEVE_DRIVER.
 // Returns []VectorStore (not VectorStoreResponse) so that business logic (e.g.,
 // duplicate checking) can use them directly. API responses should wrap them
@@ -801,19 +816,8 @@ func floatPtr(v float64) *float64 { return &v }
 //
 //	types.BuildEnvVectorStores(os.Getenv("RETRIEVE_DRIVER"), os.Getenv)
 func BuildEnvVectorStores(retrieveDriver string, envLookup EnvLookupFunc) []VectorStore {
-	if retrieveDriver == "" {
-		return nil
-	}
-
-	drivers := strings.Split(retrieveDriver, ",")
 	var stores []VectorStore
-
-	for _, driver := range drivers {
-		driver = strings.TrimSpace(driver)
-		if driver == "" {
-			continue
-		}
-
+	for _, driver := range ParseRetrieveDrivers(retrieveDriver) {
 		store := buildEnvStoreForDriver(driver, envLookup)
 		if store != nil {
 			stores = append(stores, *store)

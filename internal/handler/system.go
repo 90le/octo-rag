@@ -667,11 +667,10 @@ func (h *SystemHandler) getKeywordIndexEngine() string {
 		return "未配置"
 	}
 
-	drivers := strings.Split(retrieveDriver, ",")
+	drivers := types.ParseRetrieveDrivers(retrieveDriver)
 	// Filter out engines that support keyword retrieval
 	keywordEngines := []string{}
 	for _, driver := range drivers {
-		driver = strings.TrimSpace(driver)
 		if h.supportsRetrieverType(driver, types.KeywordsRetrieverType) {
 			keywordEngines = append(keywordEngines, driver)
 		}
@@ -696,11 +695,10 @@ func (h *SystemHandler) getVectorStoreEngine() string {
 		return "未配置"
 	}
 
-	drivers := strings.Split(retrieveDriver, ",")
+	drivers := types.ParseRetrieveDrivers(retrieveDriver)
 	// Filter out engines that support vector retrieval
 	vectorEngines := []string{}
 	for _, driver := range drivers {
-		driver = strings.TrimSpace(driver)
 		if h.supportsRetrieverType(driver, types.VectorRetrieverType) {
 			vectorEngines = append(vectorEngines, driver)
 		}

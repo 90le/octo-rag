@@ -809,7 +809,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewAutomationHandler))
 
 	// Data source handler
-	must(container.Provide(handler.NewDataSourceHandler))
+	must(container.Provide(handler.NewDataSourceHandlerWithRegistry))
 	// Wiki page handler
 	must(container.Provide(service.NewWikiGenerationService))
 	must(container.Invoke(func(svc *service.WikiGenerationService, rdb *redis.Client) {
@@ -1078,7 +1078,7 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		}
 
 		// Check if postgres is in RETRIEVE_DRIVER to determine skip_embedding
-		retrieveDriver := strings.Split(os.Getenv("RETRIEVE_DRIVER"), ",")
+		retrieveDriver := types.ParseRetrieveDrivers(os.Getenv("RETRIEVE_DRIVER"))
 		skipEmbedding := "true"
 		if slices.Contains(retrieveDriver, "postgres") {
 			skipEmbedding = "false"
@@ -1590,7 +1590,7 @@ func initRetrieveEngineRegistry(
 	// is absent from this process, which happens when startup skipped it after
 	// a construction failure or when another instance registered it.
 	registry := retriever.NewRetrieveEngineRegistry(storeRepo, engineFactory)
-	retrieveDriver := strings.Split(os.Getenv("RETRIEVE_DRIVER"), ",")
+	retrieveDriver := types.ParseRetrieveDrivers(os.Getenv("RETRIEVE_DRIVER"))
 	log := logger.GetLogger(context.Background())
 	// Audit sink for OpenSearch driver events (index created / reindex). Driver
 	// events fire under a tenant-scoped ctx at indexing time; the env-path

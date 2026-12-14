@@ -138,3 +138,51 @@ func TestMinerUEngineAdvertisesXlsxOnly(t *testing.T) {
 		t.Fatal("mineru engine not found")
 	}
 }
+
+func TestEngineDiscoveryCompatibility(t *testing.T) {
+	remote := []types.ParserEngineInfo{
+		{Name: BuiltinEngineName, Description: "remote", FileTypes: []string{"one"}},
+		{Name: BuiltinEngineName, Description: "duplicate", FileTypes: []string{"two"}},
+		{Name: "future", Available: true, FileTypes: []string{"future"}},
+		{Name: "future", Description: "duplicate"},
+		{Name: ""},
+		{Name: " future "},
+	}
+	local := ListAllEngines(true, nil, nil)
+	merged := ListAllEngines(true, nil, remote)
+	if len(merged) != len(local)+1 || merged[len(local)].Name != "future" {
+		t.Fatalf("duplicate or missing remote extension: %v", merged)
+	}
+	for i, item := range local {
+		if merged[i].Name != item.Name {
+			t.Fatalf("registration order changed: %v", merged)
+		}
+		if item.Name == BuiltinEngineName {
+			got := merged[i]
+			if got.Description != "remote" || !got.Available || len(got.FileTypes) != 1 || got.FileTypes[0] != "one" {
+				t.Fatalf("local availability or remote metadata lost: %v", got)
+			}
+			got.FileTypes[0] = "mutated"
+		}
+	}
+	merged[len(local)].FileTypes[0] = "mutated"
+	if remote[0].FileTypes[0] != "one" || remote[2].FileTypes[0] != "future" {
+		t.Fatal("discovery mutated shared RPC metadata")
+	}
+	offline := ListAllEngines(false, nil, remote)
+	if len(offline) != len(local) {
+		t.Fatal("retained disconnected remote-only engines")
+	}
+	for _, item := range offline {
+		if item.Name == BuiltinEngineName && (item.Available || item.Description == "remote") {
+			t.Fatalf("stale connected state: %v", item)
+		}
+	}
+	// Older readers omit optional descriptions and file-type lists.
+	older := ListAllEngines(true, nil, []types.ParserEngineInfo{{Name: BuiltinEngineName}})
+	for i, item := range local {
+		if item.Name == BuiltinEngineName && (older[i].Description != item.Description || len(older[i].FileTypes) != len(item.FileTypes)) {
+			t.Fatalf("old discovery response erased local capabilities: %v", older[i])
+		}
+	}
+}

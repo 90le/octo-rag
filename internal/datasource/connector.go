@@ -2,6 +2,8 @@ package datasource
 
 import (
 	"context"
+	"slices"
+	"sort"
 
 	"github.com/Tencent/WeKnora/internal/datasource/snapshot"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -400,24 +402,24 @@ var ConnectorMetadataRegistry = map[string]ConnectorMetadata{
 	},
 }
 
-// ListAvailableConnectors returns all available connector metadata
-// sorted by priority
-func ListAvailableConnectors() []ConnectorMetadata {
-	metadata := make([]ConnectorMetadata, 0, len(ConnectorMetadataRegistry))
-	for _, meta := range ConnectorMetadataRegistry {
-		metadata = append(metadata, meta)
+// AvailableConnectors joins static descriptions with the connectors installed in
+// this process. A missing extension must not appear as a configuration option.
+func (r *ConnectorRegistry) AvailableConnectors() []ConnectorMetadata {
+	metadata := []ConnectorMetadata{}
+	if r == nil {
+		return metadata
 	}
-
-	// Sort by priority (insertion sort for simplicity)
-	for i := 1; i < len(metadata); i++ {
-		key := metadata[i]
-		j := i - 1
-		for j >= 0 && metadata[j].Priority > key.Priority {
-			metadata[j+1] = metadata[j]
-			j--
+	for id := range r.connectors {
+		if meta, ok := ConnectorMetadataRegistry[id]; ok {
+			meta.Capabilities = slices.Clone(meta.Capabilities)
+			metadata = append(metadata, meta)
 		}
-		metadata[j+1] = key
 	}
-
+	sort.Slice(metadata, func(i, j int) bool {
+		if metadata[i].Priority != metadata[j].Priority {
+			return metadata[i].Priority < metadata[j].Priority
+		}
+		return metadata[i].Type < metadata[j].Type
+	})
 	return metadata
 }
