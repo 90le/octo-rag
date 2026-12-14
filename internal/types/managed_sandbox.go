@@ -8,6 +8,7 @@ type ManagedSandboxSelection struct {
 	CandidateIDs []string `json:"candidate_ids" yaml:"candidate_ids"`
 }
 
+// ValidManagedSandboxProfile reports whether the named profile is supported.
 func ValidManagedSandboxProfile(name string) bool {
 	switch name {
 	case "office", "data", "browser", "custom":
@@ -16,6 +17,7 @@ func ValidManagedSandboxProfile(name string) bool {
 	return false
 }
 
+// Valid checks the profile and candidate IDs before tenant authorization.
 func (s *ManagedSandboxSelection) Valid() bool {
 	if s == nil || !ValidManagedSandboxProfile(s.Profile) || len(s.CandidateIDs) == 0 || len(s.CandidateIDs) > 8 {
 		return false
