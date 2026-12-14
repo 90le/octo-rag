@@ -154,6 +154,17 @@ type pageContextKnowledgeService struct {
 	err  error
 }
 
+func (s *pageContextKnowledgeService) GetKnowledgeBatch(_ context.Context, tenantID uint64, ids []string) ([]*types.Knowledge, error) {
+	if tenantID != 7 {
+		return nil, nil
+	}
+	var docs []*types.Knowledge
+	for _, id := range ids {
+		docs = append(docs, &types.Knowledge{ID: id, TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled", ParseStatus: types.ParseStatusCompleted})
+	}
+	return docs, nil
+}
+
 func (s *pageContextKnowledgeService) GetKnowledgeTags(
 	context.Context, []string,
 ) (map[string][]*types.KnowledgeTag, error) {
@@ -202,7 +213,7 @@ func TestResolvePageContextWikiScope(t *testing.T) {
 		{name: "issue only outside scope", targets: types.SearchTargets{document}, source: "other", issueOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page := &types.WikiPage{KnowledgeBaseID: "kb", Slug: "entity/acme", Title: "Acme", PageType: tc.pageType}
+			page := &types.WikiPage{TenantID: 7, KnowledgeBaseID: "kb", Slug: "entity/acme", Title: "Acme", PageType: tc.pageType}
 			if tc.source != "" {
 				page.SourceRefs = types.StringArray{tc.source + "|Source"}
 			}

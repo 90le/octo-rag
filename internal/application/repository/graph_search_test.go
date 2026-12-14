@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -127,4 +128,46 @@ func TestGraphSearchRequiresPublishedEvidence(t *testing.T) {
 		}
 		require.Equal(t, []string{"a-published", "a-synced", "b-published", "b-synced"}, got)
 	}
+}
+
+func TestGraphAnswerLifecycleUsesLiveDocumentFingerprint(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &types.Chunk{}))
+	stamp := time.Now().UTC().Truncate(time.Second)
+	doc := types.Knowledge{ID: "source", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled", FileHash: "hash", UpdatedAt: stamp}
+	require.NoError(t, db.Create(&doc).Error)
+	doc.OctoContentRevision = 4
+	v := types.KnowledgeLifecycle{
+		Revision: 1, State: "approved", Owner: "owner", Product: "sample", Version: "1", SourceRef: "manual",
+		SubmittedBy: "author", ReviewedBy: "reviewer", ReviewedAt: stamp, ValidFrom: stamp, ValidUntil: stamp.Add(time.Hour), Fingerprint: types.KnowledgeFingerprint(&doc),
+	}
+	set := func() {
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NoError(t, db.Exec("UPDATE knowledges SET octo_content_revision = 4, octo_lifecycle = ? WHERE id = ?", string(raw), doc.ID).Error)
+	}
+	set()
+	ids := []string{"a", "b"}
+	for _, id := range ids {
+		require.NoError(t, db.Create(&types.Chunk{ID: id, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: doc.ID, Content: "secret", IsEnabled: true, IndexStatus: "ready"}).Error)
+	}
+	repo := NewGraphSearchEvidenceRepository(db)
+	check := func(n int) {
+		t.Helper()
+		for _, read := range []func(context.Context, uint64, string, []string) ([]types.GraphSearchSourceChunk, error){repo.GetGraphSourceChunks, repo.GetGraphSourceMetadata} {
+			rows, err := read(t.Context(), 7, "kb", ids)
+			require.NoError(t, err)
+			require.Len(t, rows, n)
+		}
+	}
+	check(2)
+	require.NoError(t, db.Exec("UPDATE knowledges SET octo_content_revision = 5 WHERE id = ?", doc.ID).Error)
+	check(0)
+	v.ValidUntil = stamp
+	set()
+	check(0)
 }

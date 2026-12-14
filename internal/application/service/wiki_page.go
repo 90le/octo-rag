@@ -709,9 +709,10 @@ func (s *wikiPageService) GetIndexView(
 	}
 
 	return &types.WikiIndexResponse{
-		Intro:   intro,
-		Version: indexPage.Version,
-		Groups:  groups,
+		Intro:       intro,
+		IntroSource: indexPage,
+		Version:     indexPage.Version,
+		Groups:      groups,
 	}, nil
 }
 

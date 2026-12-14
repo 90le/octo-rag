@@ -54,9 +54,16 @@ func (r *resourceRepository) isBoundToLiveKnowledge(
 	if kbID != "" {
 		query = query.Where("k.knowledge_base_id = ?", kbID)
 	}
-	var count int64
-	err := query.Count(&count).Error
-	return count > 0, err
+	var docs []*types.Knowledge
+	if err := query.Select("k.*").Scan(&docs).Error; err != nil {
+		return false, err
+	}
+	for _, doc := range docs {
+		if doc.OctoLifecycle == nil || types.IsCurrentReferenceDocument(doc) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *resourceRepository) GetMessageFileBindings(
@@ -75,9 +82,17 @@ func (r *resourceRepository) GetMessageFileBindings(
 	if types.HasIMKnowledgeScope(ctx) {
 		q = q.Where("k.enable_status = ? AND k.parse_status = ?", "enabled", types.ParseStatusCompleted)
 	}
-	err := q.Distinct("k.knowledge_base_id").Pluck("k.knowledge_base_id", &result.KnowledgeBaseIDs).Error
+	var docs []*types.Knowledge
+	err := q.Select("k.*").Scan(&docs).Error
 	if err != nil {
 		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, doc := range docs {
+		if !seen[doc.KnowledgeBaseID] && (doc.OctoLifecycle == nil || types.IsCurrentReferenceDocument(doc)) {
+			result.KnowledgeBaseIDs = append(result.KnowledgeBaseIDs, doc.KnowledgeBaseID)
+			seen[doc.KnowledgeBaseID] = true
+		}
 	}
 	if messageID != "" {
 		var count int64
@@ -91,4 +106,27 @@ func (r *resourceRepository) GetMessageFileBindings(
 		result.MessageArtifact = count > 0
 	}
 	return result, nil
+}
+
+// ManagedKnowledgeFile checks current document state for generic resource URLs.
+// Unlike an exact KB route, a raw URL cannot identify which alias authorized
+// the request, so one stale managed source blocks that ambiguous URL.
+func (r *resourceRepository) ManagedKnowledgeFile(ctx context.Context, tenant uint64, refs, ids []string) (bool, bool, error) {
+	q := r.db.WithContext(ctx).Table("knowledges AS k").Where("k.tenant_id = ? AND k.octo_lifecycle IS NOT NULL", tenant)
+	if len(ids) > 0 {
+		owners := r.db.WithContext(ctx).Table("resource_bindings").Select("owner_id").Where("tenant_id = ? AND owner_type = ? AND resource_id IN ?", tenant, types.ResourceOwnerKnowledge, ids)
+		q = q.Where("(k.file_path IN ? OR k.id IN (?))", refs, owners)
+	} else {
+		q = q.Where("k.file_path IN ?", refs)
+	}
+	var docs []*types.Knowledge
+	if err := q.Select("k.*").Scan(&docs).Error; err != nil {
+		return false, false, err
+	}
+	for _, doc := range docs {
+		if !types.IsCurrentReferenceDocument(doc) {
+			return true, false, nil
+		}
+	}
+	return len(docs) > 0, true, nil
 }

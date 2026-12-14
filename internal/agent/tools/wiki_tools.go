@@ -277,6 +277,10 @@ func WikiPageInScope(
 	if page == nil || (page.KnowledgeBaseID != "" && page.KnowledgeBaseID != scope.KnowledgeBaseID) {
 		return false, nil
 	}
+	current, err := currentWikiPages(ctx, scope.KnowledgeBaseID, knowledgeService, []*types.WikiPage{page})
+	if err != nil || !current[page] {
+		return false, err
+	}
 	var fetchTags knowledgeTagsFetcher
 	if knowledgeService != nil {
 		fetchTags = knowledgeService.GetKnowledgeTags
@@ -924,6 +928,18 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 				descs = append(descs, fmt.Sprintf("[[%s]]", s))
 				continue
 			}
+			var allowed bool
+			for _, scope := range t.scopes {
+				if scope.KnowledgeBaseID == kbID {
+					allowed, err = WikiPageInScope(ctx, linkPage, scope, t.knowledgeService)
+					if err != nil || allowed {
+						break
+					}
+				}
+			}
+			if !allowed {
+				continue
+			}
 			descs = append(descs, fmt.Sprintf("[[%s]] (%s)", s, truncateRunes(linkPage.Summary, wikiLinkSummaryMaxRunes)))
 			inlined++
 			t.mu.Lock()
@@ -969,7 +985,13 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 		// without overflowing its context window — the explicit hint
 		// steers the model to wiki_search for deeper exploration.
 		if page.PageType == types.WikiPageTypeIndex {
-			if overview, err := t.wikiService.GetIndexView(ctx, kbID, nil, wikiIndexAgentTopK, ""); err == nil && overview != nil {
+			// Never fall back to legacy directory markdown on a validation error.
+			resolved.body = ""
+			overview, err := t.wikiService.GetIndexView(ctx, kbID, nil, wikiIndexAgentTopK, "")
+			if err == nil {
+				overview, err = WikiAnswerIndex(ctx, kbID, t.knowledgeService, overview)
+			}
+			if err == nil && overview != nil {
 				resolved.body = renderIndexOverviewForAgent(overview)
 				for _, group := range overview.Groups {
 					for _, item := range group.Items {
@@ -986,10 +1008,6 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	// knowledge_ids whitelist, so we can surface a clearer error.
 	filteredOut := make(map[string][]string) // slug -> list of KB IDs where filtered
 	lookupFailed := make(map[string]bool)
-	var fetchTags knowledgeTagsFetcher
-	if t.knowledgeService != nil {
-		fetchTags = t.knowledgeService.GetKnowledgeTags
-	}
 	for _, slug := range slugsToFetch {
 		var hits []struct {
 			page *types.WikiPage
@@ -1033,7 +1051,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 				// Apply server-enforced source-document / tag scope (silent; never
 				// exposed to the model as a tool argument).
-				passesScope, scopeErr := pagePassesWikiScope(ctx, page, sc, fetchTags)
+				passesScope, scopeErr := WikiPageInScope(ctx, page, sc, t.knowledgeService)
 				if scopeErr != nil {
 					errs = append(errs, fmt.Sprintf("Failed to validate wiki scope for '%s' in KB %s: %v", slug, actualKBID, scopeErr))
 					continue
@@ -1306,9 +1324,24 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 				searchErrors = append(searchErrors, fmt.Sprintf("Wiki search %q failed in KB %s: %v", query, kbID, err))
 				continue
 			}
+			current, err := currentWikiPages(ctx, kbID, t.knowledgeService, pages)
+			if err != nil {
+				searchErrors = append(searchErrors, err.Error())
+				continue
+			}
 			successfulSearchCalls++
 			for _, p := range pages {
 				if p == nil || kept >= params.Limit {
+					continue
+				}
+				if p.KnowledgeBaseID != "" && p.KnowledgeBaseID != kbID {
+					searchErrors = append(searchErrors, fmt.Sprintf(
+						"Wiki search result %q returned KB %s while resolving allowed KB %s",
+						p.Slug, p.KnowledgeBaseID, kbID,
+					))
+					continue
+				}
+				if !current[p] {
 					continue
 				}
 				passesScope, scopeErr := pagePassesWikiScope(ctx, p, sc, fetchTags)
@@ -1320,13 +1353,6 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 				}
 				if !passesScope {
 					filteredCount++
-					continue
-				}
-				if p.KnowledgeBaseID != "" && p.KnowledgeBaseID != kbID {
-					searchErrors = append(searchErrors, fmt.Sprintf(
-						"Wiki search result %q returned KB %s while resolving allowed KB %s",
-						p.Slug, p.KnowledgeBaseID, kbID,
-					))
 					continue
 				}
 				actualKBID := kbID

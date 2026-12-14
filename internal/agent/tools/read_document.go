@@ -204,25 +204,11 @@ func (t *ReadDocumentTool) resolveTarget(ctx context.Context, id string) (*types
 		}
 		return authorized, nil, nil
 	}
-	chunk, err := t.chunkService.GetChunkByIDOnly(ctx, id)
-	if err != nil || chunk == nil {
-		return nil, nil, fmt.Errorf(
-			"id %s is neither a document (doc://N) nor a chunk (chunk://N) in the current scope", id)
-	}
-	authorizedChunk, authErr := authorizeChunkInSearchTargets(
+	knowledge, authorizedChunk, authErr := authorizeChunkInSearchTargets(
 		ctx, t.searchTargets, id, t.chunkService, t.knowledgeService,
 	)
 	if authErr != nil {
 		return nil, nil, fmt.Errorf("chunk is not accessible: %w", authErr)
-	}
-	knowledge, err := t.knowledgeService.GetKnowledgeByIDOnly(ctx, authorizedChunk.KnowledgeID)
-	if err != nil || knowledge == nil {
-		// The chunk is authorized; a missing parent row only costs the header.
-		knowledge = &types.Knowledge{
-			ID:              authorizedChunk.KnowledgeID,
-			TenantID:        authorizedChunk.TenantID,
-			KnowledgeBaseID: authorizedChunk.KnowledgeBaseID,
-		}
 	}
 	return knowledge, authorizedChunk, nil
 }

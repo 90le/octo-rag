@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+var errForeignResource = fmt.Errorf("foreign resource: %w", access.ErrForbidden)
 
 type octoArtifactRepository interface {
 	OctoArtifactChannels(context.Context, uint64, *types.StoredResource) ([]string, error)
@@ -27,70 +30,14 @@ func (s *resourceCatalog) CheckOctoArtifactAccess(
 	if !ok {
 		return false, false, errors.New("artifact origin lookup unavailable")
 	}
-	canonical, local, err := access.CanonicalLocalLocator(tenantID, ref)
-	if err != nil {
-		return false, false, err
-	}
-	_, resource, err := s.ResolvePath(ctx, ref)
-	if err != nil {
-		return false, false, err
-	}
-	if resource == nil {
-		resource, err = s.repo.GetByTenantLocation(ctx, tenantID, resourceLocationHash(ref))
-		if err != nil {
-			return false, false, err
-		}
-	}
-	if resource == nil && local && canonical != ref {
-		resource, err = s.repo.GetByTenantLocation(ctx, tenantID, resourceLocationHash(canonical))
-		if err != nil {
-			return false, false, err
-		}
-	}
-	if resource != nil && resource.TenantID != tenantID {
+	candidates, localPath, err := s.fileOriginCandidates(ctx, repo, tenantID, ref)
+	// Foreign handles have no local channel match. The resource resolver
+	// enforces ownership separately. Never suppress a raw path denial.
+	if errors.Is(err, errForeignResource) {
 		return false, false, nil
 	}
-	var candidates []*types.StoredResource
-	seen := map[string]bool{}
-	add := func(item *types.StoredResource) {
-		if item != nil && item.TenantID == tenantID && !seen[item.ID] {
-			seen[item.ID] = true
-			candidates = append(candidates, item)
-		}
-	}
-	add(resource)
-	// A handle's registered physical path, or a raw path after cleaning,
-	// must also be compared to other local backend registrations.
-	localPath := canonical
-	if resource != nil {
-		localPath, local, err = access.CanonicalLocalLocator(tenantID, resource.PhysicalPath)
-		if err != nil {
-			return false, false, err
-		}
-	}
-	if local {
-		if _, inner, scoped := types.ParseStorageBackendPath(localPath); scoped {
-			localPath = inner
-		}
-		equivalent, err := repo.LocalResourcesAtLocator(ctx, tenantID, localPath)
-		if err != nil {
-			return false, false, err
-		}
-		for _, item := range equivalent {
-			add(item)
-		}
-	} else {
-		providerPath := ref
-		if resource != nil {
-			providerPath = resource.PhysicalPath
-		}
-		equivalent, err := repo.ProviderResourcesAtLocator(ctx, tenantID, providerPath)
-		if err != nil {
-			return false, false, err
-		}
-		for _, item := range equivalent {
-			add(item)
-		}
+	if err != nil {
+		return false, false, err
 	}
 	caller := types.CallerFromContext(ctx)
 	principal, principalOK := ctx.Value(types.PrincipalContextKey).(types.Principal)
@@ -99,9 +46,7 @@ func (s *resourceCatalog) CheckOctoArtifactAccess(
 	for _, item := range candidates {
 		references = append(references, types.BuildResourcePath(item.Handle), item.PhysicalPath)
 	}
-	if !local {
-		localPath = ""
-	}
+
 	origins, err := repo.OctoArtifactReferences(ctx, tenantID, references, localPath)
 	if err != nil {
 		return false, false, err
@@ -168,4 +113,114 @@ func (s *resourceCatalog) CheckOctoArtifactAccess(
 		}
 	}
 	return matched, matched, nil
+}
+
+func (s *resourceCatalog) fileOriginCandidates(ctx context.Context, repo octoArtifactRepository, tenantID uint64, ref string) ([]*types.StoredResource, string, error) {
+	canonical, local, err := access.CanonicalLocalLocator(tenantID, ref)
+	if err != nil {
+		return nil, "", err
+	}
+	_, resource, err := s.ResolvePath(ctx, ref)
+	if err != nil {
+		return nil, "", err
+	}
+	if resource == nil {
+		resource, err = s.repo.GetByTenantLocation(ctx, tenantID, resourceLocationHash(ref))
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if resource == nil && local && canonical != ref {
+		resource, err = s.repo.GetByTenantLocation(ctx, tenantID, resourceLocationHash(canonical))
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if resource != nil && resource.TenantID != tenantID {
+		return nil, "", errForeignResource
+	}
+	var candidates []*types.StoredResource
+	seen := map[string]bool{}
+	add := func(item *types.StoredResource) {
+		if item != nil && item.TenantID == tenantID && !seen[item.ID] {
+			seen[item.ID] = true
+			candidates = append(candidates, item)
+		}
+	}
+	add(resource)
+	// A handle's registered physical path, or a raw path after cleaning,
+	// must also be compared to other local backend registrations.
+	localPath := canonical
+	if resource != nil {
+		localPath, local, err = access.CanonicalLocalLocator(tenantID, resource.PhysicalPath)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if local {
+		if _, inner, scoped := types.ParseStorageBackendPath(localPath); scoped {
+			localPath = inner
+		}
+		equivalent, err := repo.LocalResourcesAtLocator(ctx, tenantID, localPath)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, item := range equivalent {
+			add(item)
+		}
+	} else {
+		providerPath := ref
+		if resource != nil {
+			providerPath = resource.PhysicalPath
+		}
+		equivalent, err := repo.ProviderResourcesAtLocator(ctx, tenantID, providerPath)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, item := range equivalent {
+			add(item)
+		}
+	}
+	if !local {
+		localPath = ""
+	}
+	return candidates, localPath, nil
+}
+
+type managedFileRepository interface {
+	ManagedKnowledgeFile(context.Context, uint64, []string, []string) (bool, bool, error)
+}
+
+// CheckKnowledgeFile checks managed sources using both resource handles and
+// equivalent storage locations. A non-knowledge artifact has no matching row.
+func (s *resourceCatalog) CheckKnowledgeFile(ctx context.Context, tenantID uint64, ref string) (bool, error) {
+	repo, ok := s.repo.(managedFileRepository)
+	if !ok {
+		return false, nil
+	}
+	origins, ok := s.repo.(octoArtifactRepository)
+	if !ok {
+		return false, access.ErrForbidden
+	}
+	candidates, canonical, err := s.fileOriginCandidates(ctx, origins, tenantID, ref)
+	if err != nil {
+		return false, err
+	}
+	refs := []string{ref}
+	if canonical != "" {
+		refs = append(refs, canonical)
+	}
+	ids := make([]string, 0, len(candidates))
+	for _, resource := range candidates {
+		ids = append(ids, resource.ID)
+		refs = append(refs, types.BuildResourcePath(resource.Handle), resource.PhysicalPath)
+	}
+	managed, allowed, err := repo.ManagedKnowledgeFile(ctx, tenantID, refs, ids)
+	if err != nil {
+		return false, err
+	}
+	if managed && !allowed {
+		return true, access.ErrForbidden
+	}
+	return managed, nil
 }

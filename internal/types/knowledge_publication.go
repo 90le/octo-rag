@@ -1,11 +1,14 @@
 package types
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // IsPublishedKnowledgeForAnswer is shared by retrieval and public IM tools.
 // Preparing repository candidates and manual drafts must not become answers.
 func IsPublishedKnowledgeForAnswer(k *Knowledge) bool {
-	if k == nil || k.EnableStatus != "enabled" {
+	if k == nil || k.EnableStatus != "enabled" || !KnowledgeLifecycleAllows(k, time.Now()) {
 		return false
 	}
 	if k.Channel == ConnectorTypeGitHub || k.Channel == "local_folder" {

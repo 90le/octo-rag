@@ -37,6 +37,20 @@ import (
 // object, but share the same storage plumbing — the helpers directly below
 // are that shared plumbing.
 
+type managedKnowledgeFileCatalog interface {
+	CheckKnowledgeFile(context.Context, uint64, string) (bool, error)
+}
+
+// Recheck at use time, including URLs issued before a document was retired.
+func checkKnowledgeFile(c *gin.Context, catalog interfaces.ResourceCatalog, tenant uint64, ref string) (bool, bool) {
+	checker, ok := catalog.(managedKnowledgeFileCatalog)
+	if !ok {
+		return false, true
+	}
+	managed, err := checker.CheckKnowledgeFile(c.Request.Context(), tenant, ref)
+	return managed, !fileAccessError(c, err)
+}
+
 // getRouteRegistrar is the minimal registration surface serveFiles* needs;
 // both *gin.Engine and *gin.RouterGroup satisfy it, which keeps the file
 // routes testable without building a full engine.
@@ -201,6 +215,10 @@ func newFileServeHandler(
 		if fileAccessError(c, err) {
 			return
 		}
+		managed, ok := checkKnowledgeFile(c, resourceCatalog, tenant.ID, filePath)
+		if !ok {
+			return
+		}
 		filePath, resourceResolved, ok := resolveCatalogResource(c, resourceCatalog, filePath, tenant.ID)
 		if !ok {
 			return
@@ -237,7 +255,7 @@ func newFileServeHandler(
 
 		contentType, inline := secutils.SafeContentTypeByFilename(filePath)
 		cacheControl := "public, max-age=86400"
-		if octoArtifact {
+		if octoArtifact || managed {
 			cacheControl = "private, no-store"
 		}
 		streamStoredFile(c, reader, contentType, inline, cacheControl, "/files", filePath)
@@ -382,6 +400,10 @@ func serveResourceGrants(
 			c.Status(http.StatusNotFound)
 			return
 		}
+		managed, ok := checkKnowledgeFile(c, resourceCatalog, resource.TenantID, types.BuildResourcePath(resource.Handle))
+		if !ok {
+			return
+		}
 		tenant, err := tenantService.GetTenantByID(ctx, resource.TenantID)
 		if err != nil || tenant == nil {
 			c.Status(http.StatusNotFound)
@@ -414,7 +436,11 @@ func serveResourceGrants(
 			fileName = resource.PhysicalPath
 		}
 		contentType, inline := secutils.SafeContentTypeByFilename(fileName)
-		streamStoredFile(c, reader, contentType, inline, "private, max-age=300",
+		cache := "private, max-age=300"
+		if managed {
+			cache = "private, no-store"
+		}
+		streamStoredFile(c, reader, contentType, inline, cache,
 			"resource grant (resource_id="+resource.ID+")", fileName)
 	}
 	r.GET("/r/:token", handler)
@@ -639,8 +665,8 @@ func serveMessageScopedFiles(
 // Without this it is otherwise impossible to tell whether a "broken image" is
 // caused by an expired signature, a stale URL cached by the platform, the
 // platform's IP being blocked, or the URL simply never reaching us.
-func servePresignedFiles(r *gin.Engine, tenantService interfaces.TenantService, storageResolver interfaces.StorageBackendResolver) {
-	handler := presignedFileHandler(tenantService, localStorageAbsDir(), storageResolver)
+func servePresignedFiles(r *gin.Engine, tenantService interfaces.TenantService, storageResolver interfaces.StorageBackendResolver, catalog interfaces.ResourceCatalog) {
+	handler := presignedFileHandlerWithCatalog(tenantService, localStorageAbsDir(), storageResolver, catalog)
 	r.GET("/api/v1/files/presigned", handler)
 	r.HEAD("/api/v1/files/presigned", handler)
 }
@@ -654,6 +680,10 @@ func presignedFileHandler(tenantService interfaces.TenantService, absDir string,
 	if len(resolvers) > 0 {
 		storageResolver = resolvers[0]
 	}
+	return presignedFileHandlerWithCatalog(tenantService, absDir, storageResolver, nil)
+}
+
+func presignedFileHandlerWithCatalog(tenantService interfaces.TenantService, absDir string, storageResolver interfaces.StorageBackendResolver, catalog interfaces.ResourceCatalog) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		clientIP := c.ClientIP()
@@ -694,6 +724,10 @@ func presignedFileHandler(tenantService interfaces.TenantService, absDir string,
 			return
 		}
 
+		managed, ok := checkKnowledgeFile(c, catalog, tenantID, filePath)
+		if !ok {
+			return
+		}
 		tenant, err := tenantService.GetTenantByID(ctx, tenantID)
 		if err != nil {
 			logger.Warnf(ctx, "[Router] /files/presigned tenant lookup failed: client_ip=%s tenant_id=%d err=%v", clientIP, tenantID, err)
@@ -724,7 +758,11 @@ func presignedFileHandler(tenantService interfaces.TenantService, absDir string,
 		}
 
 		contentType, inline := secutils.SafeContentTypeByFilename(filePath)
-		streamStoredFile(c, reader, contentType, inline, "public, max-age=86400", "/files/presigned")
+		cache := "public, max-age=86400"
+		if managed {
+			cache = "private, no-store"
+		}
+		streamStoredFile(c, reader, contentType, inline, cache, "/files/presigned")
 	}
 }
 
@@ -772,7 +810,11 @@ func servePresignedPreview(
 			if fileAccessError(c, checkErr) {
 				return
 			}
-			if matched {
+			managed, allowed := checkKnowledgeFile(c, resourceCatalog, tenant.ID, filePath)
+			if !allowed {
+				return
+			}
+			if matched || managed {
 				c.Status(http.StatusForbidden)
 				return
 			}

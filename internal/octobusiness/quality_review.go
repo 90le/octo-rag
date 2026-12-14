@@ -242,14 +242,19 @@ func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint
 		}
 	}
 	if len(chunkIDs) > 0 {
-		var chunks []struct{ KnowledgeBaseID, ID string }
-		err := s.readableQualityChunks(ctx, tenant).Select("c.knowledge_base_id, c.id").
+		var chunks []struct {
+			types.Knowledge
+			CurrentChunkID string
+		}
+		err := s.readableQualityChunks(ctx, tenant).Select("k.*, c.id AS current_chunk_id").
 			Where("c.id IN ?", chunkIDs).Find(&chunks).Error
 		if err != nil {
 			return err
 		}
 		for _, chunk := range chunks {
-			available[QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.ID}] = true
+			if types.KnowledgeLifecycleAllows(&chunk.Knowledge, time.Now()) {
+				available[QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.CurrentChunkID}] = true
+			}
 		}
 	}
 	for i := range rows {

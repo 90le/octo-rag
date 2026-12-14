@@ -144,16 +144,19 @@ func (s *Service) qualitySource(ctx context.Context, tenant uint64, src QualityS
 		return item, nil
 	}
 	item := qualityExcerpt{Label: "文档分块 " + src.ChunkID, Status: "unavailable"}
-	var chunk struct{ Content, Title, Path, Version string }
+	var chunk struct {
+		types.Knowledge
+		Content, Path, Version string
+	}
 	err := s.readableQualityChunks(ctx, tenant).
-		Select("c.content, k.title, k.metadata->>'source_path' AS path, k.metadata->>'source_version' AS version").
+		Select("k.*, c.content, k.metadata->>'source_path' AS path, k.metadata->>'source_version' AS version").
 		Where("c.id = ? AND c.knowledge_base_id = ?", src.ChunkID, src.Library).
 		Take(&chunk).
 		Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return item, nil
 	}
-	if err == nil {
+	if err == nil && types.KnowledgeLifecycleAllows(&chunk.Knowledge, time.Now()) {
 		item.Label, item.Status, item.Text = chunk.Title, "current", limitQualityText(chunk.Content, 2000)
 		item.Path, item.Version = chunk.Path, chunk.Version
 	}

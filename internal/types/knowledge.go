@@ -166,6 +166,10 @@ func (order KnowledgeListSortOrder) Valid() bool {
 // It contains metadata about the knowledge source, its processing status,
 // and references to the physical file if applicable.
 type Knowledge struct {
+	// Managed exclusively by the lifecycle service and database revision fence.
+	OctoLifecycle       *string `json:"-" gorm:"column:octo_lifecycle;type:text;->"`
+	OctoContentRevision int64   `json:"-" gorm:"column:octo_content_revision;not null;default:0;->"`
+
 	// Unique identifier of the knowledge
 	ID string `json:"id"                 gorm:"type:varchar(36);primaryKey" extensions:"x-agent=knowledge_id"`
 	// Workspace ID

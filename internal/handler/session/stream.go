@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -154,6 +155,15 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 		len(events), sessionID, messageID,
 	)
 
+	// Validate the entire replay before sending even the first answer delta:
+	// its references may occur after the answer in a cached segment.
+	evidence := streamEvidence{refs: message.KnowledgeReferences, retrieval: agent.HasKnowledgeHistory(message.AgentSteps)}
+	events, valid := h.currentStreamEvents(ctx, &evidence, events)
+	if !valid {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+
 	// Set headers for SSE
 	setSSEHeaders(c)
 
@@ -215,6 +225,12 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 				return
 			}
 
+			if len(newEvents) != 0 {
+				newEvents, valid = h.currentStreamEvents(ctx, &evidence, newEvents)
+				if !valid {
+					return
+				}
+			}
 			// Send new events
 			streamCompletedNow := false
 			for _, evt := range newEvents {

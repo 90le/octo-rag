@@ -202,3 +202,38 @@ func TestFAQWritesBindSameWorkspaceAnswerResourcesAndSkipCrossWorkspaceEditors(t
 	require.NoError(t, err)
 	require.False(t, ok, "cross-workspace editor must not bind owner-tenant handles")
 }
+
+func TestManagedKnowledgeFileAliasesAndBindings(t *testing.T) {
+	catalog, db := newResourceCatalogForTest(t)
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}))
+	ctx := context.Background()
+	path := "local://7/exports/original.pdf"
+	ref, err := catalog.Register(ctx, 7, path, interfaces.ResourceRegistration{})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7}).Error)
+	k := &types.Knowledge{ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", Type: "file", FilePath: ref, EnableStatus: "enabled"}
+	require.NoError(t, db.Create(k).Error)
+	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerKnowledge, k.ID, types.ResourceRelationSourceFile))
+	checker := catalog.(*resourceCatalog)
+	managed, err := checker.CheckKnowledgeFile(ctx, 7, ref)
+	require.NoError(t, err)
+	require.False(t, managed)
+	require.NoError(t, db.Exec("UPDATE knowledges SET octo_lifecycle=? WHERE id=?", `{"state":"pending"}`, k.ID).Error)
+	for _, alias := range []string{ref, path, "local://7/exports/./original.pdf"} {
+		managed, err = checker.CheckKnowledgeFile(ctx, 7, alias)
+		require.ErrorIs(t, err, access.ErrForbidden)
+		require.True(t, managed)
+	}
+	bound, err := checker.IsReferencedByKnowledgeBase(ctx, 7, "kb", ref)
+	require.NoError(t, err)
+	require.False(t, bound)
+	origins, err := checker.GetMessageFileBindings(ctx, 7, ref, "")
+	require.NoError(t, err)
+	require.Empty(t, origins.KnowledgeBaseIDs)
+	other, err := catalog.Register(ctx, 7, "local://7/exports/report.pdf", interfaces.ResourceRegistration{})
+	require.NoError(t, err)
+	require.NoError(t, catalog.Bind(ctx, other, types.ResourceOwnerMessage, "message", types.ResourceRelationArtifact))
+	managed, err = checker.CheckKnowledgeFile(ctx, 7, other)
+	require.NoError(t, err)
+	require.False(t, managed)
+}

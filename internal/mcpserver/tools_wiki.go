@@ -176,6 +176,9 @@ func (s *Server) handleWikiIndex(ctx context.Context, req mcp.CallToolRequest) (
 		limit = maxWikiIndexLimit
 	}
 	view, err := s.wikiService.GetIndexView(ctx, kbs[0].ID, nil, limit, "")
+	if err == nil {
+		view, err = tools.WikiAnswerIndex(ctx, kbs[0].ID, s.knowledgeService, view)
+	}
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("failed to load wiki index", err), nil
 	}

@@ -682,7 +682,8 @@ func (r *wikiPageRepository) ListByTypeLight(
 
 	var entries []types.WikiIndexEntry
 	if err := base.
-		Select("slug", "title", "summary", "parent_slug", "category_path", "wiki_path", "depth", "sort_order").
+		Select("slug", "title", "summary", "parent_slug", "category_path", "wiki_path", "depth", "sort_order",
+			"tenant_id", "status", "source_refs", "updated_at").
 		Order(r.wikiCategoryRankOrder()).
 		Order("wiki_path ASC").
 		Order("sort_order ASC").

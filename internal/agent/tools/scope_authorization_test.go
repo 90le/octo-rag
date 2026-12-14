@@ -72,8 +72,8 @@ func TestKnowledgeIDsMatchingAnyTag(t *testing.T) {
 		[]string{"tag-a"},
 		func(_ context.Context, ids []string) (map[string][]*types.KnowledgeTag, error) {
 			return map[string][]*types.KnowledgeTag{
-				"doc-1": []*types.KnowledgeTag{testKnowledgeTag("tag-z")},
-				"doc-2": []*types.KnowledgeTag{testKnowledgeTag("tag-a")},
+				"doc-1": {testKnowledgeTag("tag-z")},
+				"doc-2": {testKnowledgeTag("tag-a")},
 			}, nil
 		},
 	)
@@ -124,7 +124,7 @@ func TestAuthorizeChunkInSearchTargetsRejectsDisabledFAQ(t *testing.T) {
 		Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb-1",
 	}}
 
-	if _, err := authorizeChunkInSearchTargets(
+	if _, _, err := authorizeChunkInSearchTargets(
 		context.Background(), targets, "faq-1", chunkService, knowledgeService,
 	); err == nil {
 		t.Fatal("disabled FAQ chunk must not be authorized for Agent tools")
@@ -221,8 +221,8 @@ func TestPagePassesWikiScope_TagScope(t *testing.T) {
 		WikiScope{KnowledgeBaseID: "kb-1", TagIDs: []string{"tag-a"}},
 		func(_ context.Context, ids []string) (map[string][]*types.KnowledgeTag, error) {
 			return map[string][]*types.KnowledgeTag{
-				"doc-1": []*types.KnowledgeTag{testKnowledgeTag("tag-z")},
-				"doc-2": []*types.KnowledgeTag{testKnowledgeTag("tag-a")},
+				"doc-1": {testKnowledgeTag("tag-z")},
+				"doc-2": {testKnowledgeTag("tag-a")},
 			}, nil
 		},
 	)
@@ -239,8 +239,8 @@ func TestPagePassesWikiScope_TagScope(t *testing.T) {
 		WikiScope{KnowledgeBaseID: "kb-1", TagIDs: []string{"tag-missing"}},
 		func(_ context.Context, ids []string) (map[string][]*types.KnowledgeTag, error) {
 			return map[string][]*types.KnowledgeTag{
-				"doc-1": []*types.KnowledgeTag{testKnowledgeTag("tag-z")},
-				"doc-2": []*types.KnowledgeTag{testKnowledgeTag("tag-a")},
+				"doc-1": {testKnowledgeTag("tag-z")},
+				"doc-2": {testKnowledgeTag("tag-a")},
 			}, nil
 		},
 	)
@@ -335,5 +335,36 @@ func TestFilterGraphResultsHonorsDocumentScope(t *testing.T) {
 	}
 	if len(filtered) != 1 || filtered[0].KnowledgeID != "doc-allowed" {
 		t.Fatalf("graph result scope leaked: %+v", filtered)
+	}
+}
+
+func TestManagedDocumentHandlesRequireCurrentParent(t *testing.T) {
+	targets := types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb"}}
+	ctx := context.Background()
+	pending := `{"state":"pending"}`
+	doc := &types.Knowledge{ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled", OctoLifecycle: &pending}
+	docs := &scopeKnowledgeService{knowledge: doc}
+	chunks := &scopeChunkService{chunk: &types.Chunk{ID: "chunk", TenantID: 7, KnowledgeID: "doc", KnowledgeBaseID: "kb", IsEnabled: true}}
+	if _, err := authorizeKnowledgeInSearchTargets(ctx, targets, "doc", docs); err == nil {
+		t.Fatal("pending document visible via stale handle")
+	}
+	read := func() error {
+		_, _, err := authorizeChunkInSearchTargets(ctx, targets, "chunk", chunks, docs)
+		return err
+	}
+	if read() == nil {
+		t.Fatal("pending document visible via chunk handle")
+	}
+	doc.OctoLifecycle = nil
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	doc.TenantID = 8
+	if read() == nil {
+		t.Fatal("wrong tenant parent accepted")
+	}
+	docs.knowledge = nil
+	if read() == nil {
+		t.Fatal("orphaned chunk accepted")
 	}
 }

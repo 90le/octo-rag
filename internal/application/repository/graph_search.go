@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -52,7 +53,7 @@ func (r *graphSearchEvidenceRepository) getGraphSourceChunks(
 	// Manual metadata can contain the entire document. Fetch it once per
 	// document in this same snapshot and keep it out of the public projection.
 	const fields = `c.id, c.tenant_id, c.knowledge_base_id, c.knowledge_id, SUBSTR(k.title, 1, 513) AS title,
-		k.type, k.channel, k.enable_status,
+		k.type, k.channel, k.enable_status, k.file_hash, k.updated_at, k.octo_content_revision, k.octo_lifecycle,
 		CASE WHEN ROW_NUMBER() OVER (PARTITION BY c.knowledge_id ORDER BY c.id) = 1
 			THEN k.metadata END AS metadata`
 	if metadataOnly {
@@ -77,10 +78,14 @@ func (r *graphSearchEvidenceRepository) getGraphSourceChunks(
 	for records.Next() {
 		var row struct {
 			types.GraphSearchSourceChunk
-			Type         string
-			Channel      string
-			EnableStatus string
-			Metadata     []byte
+			Type                string
+			Channel             string
+			EnableStatus        string
+			Metadata            []byte
+			FileHash            string
+			UpdatedAt           time.Time
+			OctoContentRevision int64
+			OctoLifecycle       *string
 		}
 		if err := r.db.ScanRows(records, &row); err != nil {
 			return nil, err
@@ -89,6 +94,9 @@ func (r *graphSearchEvidenceRepository) getGraphSourceChunks(
 		if _, seen := published[row.KnowledgeID]; !seen {
 			published[row.KnowledgeID] = types.IsPublishedKnowledgeForAnswer(&types.Knowledge{
 				Type: row.Type, Channel: row.Channel, EnableStatus: row.EnableStatus, Metadata: row.Metadata,
+				ID: row.KnowledgeID, TenantID: row.TenantID, KnowledgeBaseID: row.KnowledgeBaseID,
+				FileHash: row.FileHash, UpdatedAt: row.UpdatedAt,
+				OctoContentRevision: row.OctoContentRevision, OctoLifecycle: row.OctoLifecycle,
 			})
 		}
 		if published[row.KnowledgeID] {

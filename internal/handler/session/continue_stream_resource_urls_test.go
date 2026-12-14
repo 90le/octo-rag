@@ -116,6 +116,7 @@ func completedAnswerStream() []interfaces.StreamEvent {
 		{ID: "answer-1", Type: types.ResponseTypeAnswer, Content: "", Done: true},
 		{ID: "refs-1", Type: types.ResponseTypeReferences, Data: map[string]interface{}{
 			"references": types.References{{
+				KnowledgeID: "doc", KnowledgeBaseID: "kb",
 				ID:        "chunk-1",
 				Content:   "figure ![f](" + testResourceHandle + ")",
 				ImageInfo: `[{"url":"` + testResourceHandle + `"}]`,
@@ -131,7 +132,7 @@ func newContinueStreamRouter(t *testing.T) *gin.Engine {
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
 	h := &Handler{
-		sessionService: &stubSessionService{},
+		sessionService: &streamHistorySession{},
 		messageService: &stubMessageServiceForStream{},
 		streamManager:  &stubStreamManager{events: completedAnswerStream()},
 		fileService:    &stubResourceFileService{},
