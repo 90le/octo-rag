@@ -992,6 +992,7 @@ export default {
       rebuildSkip: 'You can manually trigger a rebuild later from Data Sources'
     },
     wikiRecovery: {
+      title: 'Wiki build',
       partial: 'Partially completed',
       pages: 'Pages completed {done}/{total}',
       progress: 'Document retries {retries} · Page retries {pageRetries}',

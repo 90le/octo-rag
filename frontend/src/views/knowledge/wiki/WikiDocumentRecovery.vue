@@ -4,9 +4,15 @@
     <span>{{ t('knowledgeEditor.wikiRecovery.documents') }}</span>
     <span v-if="failedTotal > 0" class="recovery-trigger-count">{{ failedTotal }}</span>
   </t-button>
-  <t-drawer v-model:visible="visible" :header="t('knowledgeEditor.wikiRecovery.documents')" size="min(900px, 95vw)"
+  <t-drawer v-model:visible="visible" :header="t('knowledgeEditor.wikiRecovery.title')" size="min(900px, 95vw)"
     :footer="false" class="wiki-recovery-drawer">
-    <section class="recovery-panel">
+    <t-tabs v-if="canEdit" v-model="view">
+      <t-tab-panel value="documents" :label="t('knowledgeEditor.wikiRecovery.documents')" />
+      <t-tab-panel value="tasks" :label="t('knowledgeEditor.wikiBrowser.generation.title')" />
+    </t-tabs>
+    <WikiGenerationDrawer v-if="canEdit && view === 'tasks'" :visible="visible" :kb-id="knowledgeBaseId"
+      @queued="emit('retried')" @published="emit('published')" />
+    <section v-else class="recovery-panel">
       <div class="recovery-intro">
         <t-icon name="info-circle" size="16px" />
         <p>{{ t('knowledgeEditor.wikiRecovery.description') }} {{ t('knowledgeEditor.wikiRecovery.accounting') }}</p>
@@ -93,9 +99,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { taskReader, taskTag } from '../../../utils/taskPresentation'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
+import WikiGenerationDrawer from './WikiGenerationDrawer.vue'
 import { listWikiDocuments, retryWikiDocuments, listWikiPages, type WikiDocument, type WikiPage } from '@/api/wiki'
 
 const props = defineProps<{ knowledgeBaseId: string; canEdit?: boolean }>()
@@ -103,9 +111,11 @@ const emit = defineEmits<{
   (event: 'open-source-doc', id: string): void
   (event: 'open-page', slug: string): void
   (event: 'retried'): void
+  (event: 'published'): void
 }>()
 const { t, locale } = useI18n()
 const visible = ref(false)
+const view = ref<'documents' | 'tasks'>('documents')
 const status = ref('')
 const page = ref(1)
 const total = ref(0)
@@ -118,11 +128,7 @@ const loading = ref(false)
 const retrying = ref(false)
 const error = ref('')
 function wikiStatusTheme(value: WikiDocument['wiki_status']): 'danger' | 'warning' | 'success' | 'primary' | 'default' {
-  if (value === 'partial') return 'warning'
-  if (value === 'failed') return 'danger'
-  if (value === 'completed') return 'success'
-  if (value === 'pending' || value === 'running') return 'primary'
-  return 'default'
+  return value === 'pending' ? 'primary' : taskTag(value)
 }
 function sourceStatusLabel(value: string): string {
   const labels: Record<string, string> = {
@@ -145,43 +151,58 @@ const filters = computed(() => [
   { value: 'completed', label: t('knowledgeEditor.wikiRecovery.completed') },
 ])
 let generation = 0
+let scopeVersion = 0
+const reader = taskReader<Awaited<ReturnType<typeof listWikiDocuments>>>()
 async function load() {
   const request = ++generation
   const kbId = props.knowledgeBaseId
   loading.value = true
   error.value = ''
   try {
-    const result = await listWikiDocuments(kbId, { status: status.value, page: page.value, page_size: 20 })
+    const query = { status: status.value, page: page.value, page_size: 20 }
+    const result = await reader.read(JSON.stringify([kbId, query]), () => listWikiDocuments(kbId, query))
     if (request !== generation || kbId !== props.knowledgeBaseId) return
     documents.value = result.documents
     total.value = result.total
     failedTotal.value = result.failed_total
     selected.value = selected.value.filter(id => result.documents.some(doc => doc.knowledge_id === id && canRetry(doc)))
   } catch (e: any) {
-    if (request === generation && kbId === props.knowledgeBaseId) error.value = e?.message || t('knowledgeEditor.wikiRecovery.loadFailed')
+    if (request !== generation || kbId !== props.knowledgeBaseId) return
+    if ([401, 403, 404].includes(e?.status)) resetScope()
+    error.value = e?.message || t('knowledgeEditor.wikiRecovery.loadFailed')
   } finally {
     if (request === generation) loading.value = false
   }
 }
-function open() { visible.value = true; void load() }
+function open() {
+  view.value = 'documents'
+  visible.value = true
+  void load()
+}
+watch(view, (next, previous) => {
+  if (visible.value && next === 'documents' && previous === 'tasks') void load()
+})
 function changeFilter() { page.value = 1; void load() }
 function select(id: string, checked: boolean) {
   selected.value = checked ? [...selected.value, id] : selected.value.filter(value => value !== id)
 }
 async function retry(ids: string[]) {
-  if (retrying.value) return
+  if (!props.canEdit || retrying.value || loading.value || !ids.length ||
+    ids.some(id => !failedIds.value.includes(id))) return
   const kbId = props.knowledgeBaseId
+  const version = scopeVersion
   retrying.value = true
   error.value = ''
   try {
     const result = await retryWikiDocuments(kbId, ids)
-    if (kbId !== props.knowledgeBaseId) return
+    if (version !== scopeVersion || kbId !== props.knowledgeBaseId || !props.canEdit) return
+    reader.invalidate()
     MessagePlugin.success(t('knowledgeEditor.wikiRecovery.queued', { count: result.requeued }))
     emit('retried')
     await load()
   } catch (e: any) {
-    if (kbId === props.knowledgeBaseId) error.value = e?.message || t('knowledgeEditor.wikiRecovery.retryFailed')
-  } finally { retrying.value = false }
+    if (version === scopeVersion && kbId === props.knowledgeBaseId) error.value = e?.message || t('knowledgeEditor.wikiRecovery.retryFailed')
+  } finally { if (version === scopeVersion) retrying.value = false }
 }
 
 const pagesVisible = ref(false)
@@ -210,12 +231,24 @@ function showPages(id: string) {
   sourceId.value = id; pagesPage.value = 1; relatedPages.value = []; pagesVisible.value = true; void loadPages()
 }
 function openPage(slug: string) { pagesVisible.value = false; visible.value = false; emit('open-page', slug) }
-watch(() => props.knowledgeBaseId, () => {
-  generation++; pagesGeneration++; documents.value = []; selected.value = []; failedTotal.value = 0
-  pagesVisible.value = false; page.value = 1; void load()
+function resetScope() {
+  scopeVersion++; generation++; pagesGeneration++; reader.invalidate()
+  documents.value = []; selected.value = []; failedTotal.value = total.value = 0
+  relatedPages.value = []; pagesTotal.value = 0; sourceId.value = ''
+  pagesVisible.value = pagesLoading.value = loading.value = retrying.value = false
+  page.value = 1
+}
+watch([() => props.knowledgeBaseId, () => props.canEdit], () => {
+  resetScope()
+  visible.value = false
+  view.value = 'documents'
+  void load()
 })
 onMounted(load)
-defineExpose({ refresh: (finished = false) => { if (visible.value || finished) void load() } })
+onUnmounted(() => { scopeVersion++; generation++; pagesGeneration++ })
+defineExpose({ refresh: (finished = false) => {
+  if (finished || (visible.value && view.value === 'documents')) void load()
+} })
 </script>
 
 <style scoped>

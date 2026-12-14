@@ -6,12 +6,13 @@ import type { WikiStats } from '@/api/wiki'
 export function useWikiStats(
   currentKB: () => string,
   read: (id: string, signal: AbortSignal) => Promise<WikiStats>,
+  viewer: () => string = () => '',
 ) {
   const stats = shallowRef<WikiStats | null>(null)
   let refresh: (() => void) | undefined
   let scheduleProbes: (() => void) | undefined
 
-  watch(currentKB, (id, _, onCleanup) => {
+  watch([currentKB, viewer], ([id], _, onCleanup) => {
     stats.value = null
     if (!id) return
     const controller = new AbortController()
@@ -37,7 +38,12 @@ export function useWikiStats(
       try {
         const result = await read(id, signal)
         if (!signal.aborted && currentKB() === id && result) stats.value = result
-      } catch {
+      } catch (error) {
+        if (!signal.aborted && [401, 403, 404].includes((error as { status?: number })?.status ?? 0)) {
+          stats.value = null
+          clearProbes()
+          controller.abort()
+        }
         // Keep the last valid snapshot. An active queue must survive a failed poll.
       } finally {
         loading = false
@@ -66,7 +72,7 @@ export function useWikiStats(
       refresh = scheduleProbes = undefined
     })
     void fetchStats()
-  }, { immediate: true })
+  }, { immediate: true, flush: 'sync' })
 
   return {
     stats,

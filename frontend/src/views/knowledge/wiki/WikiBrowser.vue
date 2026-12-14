@@ -31,8 +31,9 @@
         <!-- Graph Search Overlay -->
         <div v-if="graphControlsVisible" class="wiki-graph-search-container">
           <div class="wiki-graph-search-row">
-            <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
-              @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats" />
+            <WikiDocumentRecovery v-if="!entityGraph" ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
+              @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats"
+              @published="refreshPublishedWiki" />
 
             <div class="wiki-graph-search">
               <t-select v-model="graphSearchValue" filterable :options="graphSearchEffectiveOptions"
@@ -296,7 +297,8 @@
       <aside class="wiki-sidebar">
         <div class="wiki-sidebar-header">
           <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
-            @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats" />
+            @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats"
+            @published="refreshPublishedWiki" />
 
           <!-- Global Issues -->
           <div v-if="stats && stats.pending_issues > 0" class="wiki-global-issues-status"
@@ -311,10 +313,6 @@
             @enter="doSearch" @clear="searchResults = null">
             <template #prefixIcon><t-icon name="search" /></template>
           </t-input>
-          <t-button v-if="props.canEdit" block variant="outline" @click="showGenerationDrawer = true">
-            <template #icon><t-icon name="time" /></template>
-            {{ $t('knowledgeEditor.wikiBrowser.generation.title') }}
-          </t-button>
         </div>
 
         <div class="wiki-page-list" ref="pageListRef">
@@ -848,9 +846,6 @@
     <WikiRevisionDrawer v-model:visible="showRevisionDrawer" :kb-id="props.knowledgeBaseId"
       :slug="selectedPage?.slug || ''" :current-page="selectedPage" :can-edit="props.canEdit"
       @reverted="onPageReverted" />
-    <WikiGenerationDrawer v-if="props.canEdit" v-model:visible="showGenerationDrawer"
-      :kb-id="props.knowledgeBaseId" @queued="loadStats"
-      @published="() => { loadPages(); refreshSelectedPage() }" />
 
     <!-- Create page dialog -->
     <t-dialog v-model:visible="showCreatePageDialog" :header="$t('knowledgeEditor.wikiBrowser.newPageTitle')"
@@ -928,7 +923,6 @@ import type { ProtectedFileAccessContext } from '@/utils/protectedFileAccess'
 import picturePreview from '@/components/picture-preview.vue'
 import WikiFolderActions from './WikiFolderActions.vue'
 import WikiRevisionDrawer from './WikiRevisionDrawer.vue'
-import WikiGenerationDrawer from './WikiGenerationDrawer.vue'
 import {
   expandedWikiDirectoryPaths,
   expandWikiDirectoryPath,
@@ -3206,16 +3200,18 @@ function loadStats() {
   emit('refresh-stats')
 }
 
+function refreshPublishedWiki() {
+  void loadPages()
+  void refreshSelectedPage()
+  if (props.view === 'graph') void loadGraph()
+}
+
 watch(stats, (next, previous) => {
   if (!next || entityGraph.value) return
   const finished = !!previous && (previous.is_active || previous.pending_tasks > 0)
     && !next.is_active && !next.pending_tasks
   recoveryPanel.value?.refresh(finished)
-  if (finished) {
-    void loadPages()
-    void refreshSelectedPage()
-    if (props.view === 'graph') void loadGraph()
-  }
+  if (finished) refreshPublishedWiki()
 })
 
 // --- Manual page editing / version management ---------------------------
@@ -3237,7 +3233,6 @@ const editBaseVersion = ref(0)
 const editConflictVersion = ref<number | null>(null)
 
 const showRevisionDrawer = ref(false)
-const showGenerationDrawer = ref(false)
 
 const showCreatePageDialog = ref(false)
 const creatingPage = ref(false)

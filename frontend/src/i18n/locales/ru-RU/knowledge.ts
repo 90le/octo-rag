@@ -507,6 +507,7 @@ export default {
       followUpDesc: 'Настройте источники данных слева или опубликуйте базу в пространствах через «Управление общим доступом»'
     },
     wikiRecovery: {
+      title: 'Сборка Wiki',
       partial: 'Частично завершено',
       pages: 'Готово страниц {done}/{total}',
       progress: 'Повторов документа {retries} · Повторов страниц {pageRetries}',

@@ -507,6 +507,7 @@ export default {
       followUpDesc: '왼쪽에서 데이터 소스를 구성하거나 "공유 관리"에서 스페이스에 게시할 수 있습니다'
     },
     wikiRecovery: {
+      title: 'Wiki 빌드',
       partial: '부분 완료',
       pages: '완료 {done}/{total}페이지',
       progress: '문서 재시도 {retries}회 · 페이지 재시도 {pageRetries}회',

@@ -160,7 +160,7 @@ func (s *AutomationService) record(ctx context.Context, run *types.AutomationRun
 
 func (s *AutomationService) automationOf(ctx context.Context, run *types.AutomationRun) (*types.Automation, error) {
 	var a types.Automation
-	err := s.db.WithContext(ctx).Unscoped().Where("id = ?", run.AutomationID).First(&a).Error
+	err := s.db.WithContext(ctx).Unscoped().Where("id = ? AND tenant_id = ?", run.AutomationID, run.TenantID).First(&a).Error
 	return &a, err
 }
 
@@ -335,13 +335,48 @@ func (s *AutomationService) runQuery(ctx context.Context, a *types.Automation, r
 	last := ""
 	if a.SessionMode == types.AutomationSessionPerRun && a.CarryLastResult {
 		var prev types.AutomationRun
-		if err := s.db.WithContext(ctx).Select("answer").
-			Where("automation_id = ? AND status = ? AND id <> ?", a.ID, types.AutomationRunSucceeded, run.ID).
+		if err := s.db.WithContext(ctx).Select("id", "session_id", "assistant_message_id", "answer").
+			Where("tenant_id = ? AND automation_id = ? AND status = ? AND id <> ?", a.TenantID, a.ID, types.AutomationRunSucceeded, run.ID).
 			Order("finished_at DESC").Take(&prev).Error; err == nil {
-			last = prev.Answer
+			last = s.carryableResult(ctx, a, &prev)
 		}
 	}
 	return automation.RunQuery(a.Instruction, vars, last)
+}
+
+// CarryLastResult crosses a session boundary. Check the immutable owner and
+// original message, then use the same live evidence gate as a reconnected
+// answer stream. Missing or unverifiable evidence never becomes a new prompt.
+func (s *AutomationService) carryableResult(ctx context.Context, a *types.Automation, prev *types.AutomationRun) string {
+	caller := types.CallerFromContext(ctx)
+	if caller.UserID != a.OwnerUserID || caller.TenantID != a.TenantID || prev.SessionID == "" || prev.AssistantMessageID == "" || s.messages == nil || s.sessions == nil {
+		return ""
+	}
+	session, err := s.sessions.GetSession(ctx, prev.SessionID)
+	if err != nil || session == nil || session.ID != prev.SessionID || session.UserID != caller.UserID || session.TenantID != caller.TenantID || session.Kind != types.SessionKindAutomation {
+		return ""
+	}
+	m, err := s.messages.GetMessage(ctx, prev.SessionID, prev.AssistantMessageID)
+	if err != nil || m == nil || m.SessionID != prev.SessionID || m.ID != prev.AssistantMessageID || m.RequestID != prev.ID ||
+		m.Role != "assistant" || !m.IsCompleted || clipRunes(m.Content, maxStoredAnswerRunes) != prev.Answer {
+		return ""
+	}
+	if len(m.KnowledgeReferences) == 0 {
+		if agent.HasKnowledgeHistory(m.AgentSteps) {
+			return ""
+		}
+		return prev.Answer
+	}
+	checker, ok := s.sessions.(interface {
+		CurrentStreamReferences(context.Context, types.References) (types.References, bool)
+	})
+	if !ok {
+		return ""
+	}
+	if refs, current := checker.CurrentStreamReferences(ctx, m.KnowledgeReferences); !current || len(refs) != len(m.KnowledgeReferences) {
+		return ""
+	}
+	return prev.Answer
 }
 
 // runSession is the conversation a new run writes to: a new one per run, or
@@ -513,6 +548,19 @@ func (s *AutomationService) agentQA(
 		if finishStream == nil {
 			answer.Content = data.FinalAnswer
 			answer.AgentDurationMs = data.TotalDurationMs
+			// Without a stream handler the runner owns evidence persistence.
+			// A malformed citation must not turn a sourced answer into plain text.
+			if len(data.KnowledgeRefs) > 0 {
+				answer.KnowledgeReferences = make(types.References, 0, len(data.KnowledgeRefs))
+				for _, ref := range data.KnowledgeRefs {
+					result, ok := ref.(*types.SearchResult)
+					if !ok || result == nil {
+						runErr = errors.New("invalid automation knowledge reference")
+						break
+					}
+					answer.KnowledgeReferences = append(answer.KnowledgeReferences, result)
+				}
+			}
 			if steps, ok := data.AgentSteps.([]types.AgentStep); ok {
 				answer.AgentSteps = tools.SanitizeAgentStepsForStorage(steps)
 			}

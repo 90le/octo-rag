@@ -992,6 +992,7 @@ export default {
       rebuildSkip: '再構築は後からデータソース画面で手動で実行できます'
     },
     wikiRecovery: {
+      title: 'Wiki 構築',
       partial: '一部完了',
       pages: '完了 {done}/{total} ページ',
       progress: '文書の再試行 {retries} 回 · ページの再試行 {pageRetries} 回',
