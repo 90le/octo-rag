@@ -1159,6 +1159,7 @@ func IsKnowledgeHistoryTool(name string) bool {
 	return kbToolNames[name]
 }
 
+// HasKnowledgeHistory checks both direct and delegated calls for knowledge reads.
 func HasKnowledgeHistory(steps []types.AgentStep) bool {
 	for _, step := range steps {
 		for _, call := range step.ToolCalls {
