@@ -32,12 +32,12 @@ type addResult struct {
 	Current bool   `json:"current"`
 }
 
-// NewCmdAdd builds `octo profile add`. Registers a *credentialless*
+// NewCmdAdd builds `octo-rag profile add`. Registers a *credentialless*
 // connection target - host + optional user only. Credentials for the new
 // profile are attached separately by making it active and running
-// `octo auth login`, separating "where" the CLI talks to (the host) and
+// `octo-rag auth login`, separating "where" the CLI talks to (the host) and
 // "how" it authenticates (the credential). Pass --use to switch to the new
-// profile immediately, then run `octo auth login`.
+// profile immediately, then run `octo-rag auth login`.
 func NewCmdAdd(f *cmdutil.Factory) *cobra.Command {
 	opts := &AddOptions{}
 	cmd := &cobra.Command{
@@ -45,14 +45,14 @@ func NewCmdAdd(f *cmdutil.Factory) *cobra.Command {
 		Short: "Register a new profile (host without credentials)",
 		Long: `Add a new profile entry to config.yaml. Stores host (and optionally
 user) but does NOT prompt for credentials. To attach credentials, make the
-profile active (` + "`octo profile use <n>`" + `, or ` + "`profile add <n> --use`" + `) and run
-` + "`octo auth login`" + `.
+profile active (` + "`octo-rag profile use <n>`" + `, or ` + "`profile add <n> --use`" + `) and run
+` + "`octo-rag auth login`" + `.
 
 The first profile added is auto-selected as the current profile. Subsequent
 adds leave the current profile untouched unless --use is passed.`,
-		Example: `  octo profile add staging --host https://staging.example.com
-  octo profile add prod    --host https://prod.example.com --user alice@example.com
-  octo profile add prod    --host https://prod.example.com --use   # switch to it now`,
+		Example: `  octo-rag profile add staging --host https://staging.example.com
+  octo-rag profile add prod    --host https://prod.example.com --user alice@example.com
+  octo-rag profile add prod    --host https://prod.example.com --use   # switch to it now`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -79,7 +79,7 @@ adds leave the current profile untouched unless --use is passed.`,
 				return &cmdutil.Error{
 					Code:    cmdutil.CodeResourceAlreadyExists,
 					Message: fmt.Sprintf("profile %q already exists", name),
-					Hint:    fmt.Sprintf(identity.Text("use a different name, or run `octo profile remove %s` first"), name),
+					Hint:    fmt.Sprintf(identity.Text("use a different name, or run `octo-rag profile remove %s` first"), name),
 				}
 			}
 			if handled, err := cmdutil.HandleDryRun(c, opts.DryRun, cmdutil.DryRunPlan{
@@ -105,7 +105,7 @@ adds leave the current profile untouched unless --use is passed.`,
 		RequiredFlags: []string{"<name> (positional)", "--host"},
 		Output:        "envelope.data has name, host, user, current",
 		Examples: []string{
-			"octo profile add prod --host https://kb.example.com --use",
+			"octo-rag profile add prod --host https://kb.example.com --use",
 		},
 	})
 	return cmd
@@ -131,7 +131,7 @@ func runAdd(opts *AddOptions, fopts *cmdutil.FormatOptions, name string) error {
 		return &cmdutil.Error{
 			Code:    cmdutil.CodeResourceAlreadyExists,
 			Message: fmt.Sprintf("profile %q already exists", name),
-			Hint:    fmt.Sprintf(identity.Text("use a different name, or run `octo profile remove %s` first"), name),
+			Hint:    fmt.Sprintf(identity.Text("use a different name, or run `octo-rag profile remove %s` first"), name),
 		}
 	}
 	return runAddWithConfig(opts, fopts, name, host, cfg)
@@ -160,9 +160,9 @@ func runAddWithConfig(opts *AddOptions, fopts *cmdutil.FormatOptions, name, host
 	}
 	var err error
 	if current {
-		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s (now current). Run `octo auth login` to attach credentials.\n"), name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s (now current). Run `octo-rag auth login` to attach credentials.\n"), name)
 	} else {
-		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s. Run `octo profile use %s` then `octo auth login` to attach credentials.\n"), name, name)
+		_, err = fmt.Fprintf(iostreams.IO.Out, identity.Text("✓ Added profile %s. Run `octo-rag profile use %s` then `octo-rag auth login` to attach credentials.\n"), name, name)
 	}
 	return err
 }

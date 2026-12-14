@@ -17,9 +17,9 @@ func executable(t *testing.T, name string) {
 
 func TestCommandUsesOnlyKnownNames(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
-		{"octo", Primary},
-		{"octo-rag", Alternate},
-		{"OCTO-RAG.EXE", Alternate},
+		{"octo", Alternate},
+		{"octo-rag", Primary},
+		{"OCTO-RAG.EXE", Primary},
 		{"weknora.exe", Legacy},
 		{"unsafe --args", Primary},
 		{"weknora-wrapper", Primary},

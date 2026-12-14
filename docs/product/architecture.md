@@ -79,7 +79,7 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `internal/skills/skillarchive/` | 管理端预览与智能体资源共用只读 ZIP 索引实现，按租户和版本区分，服务与每轮执行独立缓存 | Octo 新增 |
 | `skills/executive-pptx/` | PPT 生成技能 | Octo 新增 |
 | `tests/octo-agent-eval/` | Agent 问答评测的用例与评分脚本 | Octo 新增 |
-| `cli/internal/identity/` | `octo`、`octo-rag` 和旧命令共用命令树、配置与确认流程。环境连接按命名空间选择，避免跨部署混用 | Octo 扩展 |
+| `cli/internal/identity/` | 默认命令 `octo-rag` 与可选兼容入口 `octo`、`weknora` 共用命令树、配置与确认流程。环境连接按命名空间选择，避免跨部署混用 | Octo 扩展 |
 | `patches/octo/` | 草稿可见性的补丁与测试 | Octo 新增 |
 
 数据源在调度器和同步清理任务启动前接入产品扩展。`internal/container/datasource_extensions.go` 先为通用注册表追加 GitHub 和本地目录连接器，同时注册目录授权管理与 GitHub 计划恢复。目录连接器和管理入口共用必需的授权注册表，初始化失败会阻止依赖解析。`datasource_local_files.go` 只给服务器目录文档流附加逐文件状态接口。目录授权对文档和快照都生效。GitHub 的文档计划和源码快照共用同一缓存范围检查。

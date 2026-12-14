@@ -134,7 +134,7 @@ func TestServe_AgentHelp(t *testing.T) {
 	require.True(t, ok, "serve must carry an AgentHelp blob (root coverage test enforces this for leaves)")
 	assert.Contains(t, ah.UsedFor, "MCP")
 	assert.Contains(t, ah.Output, "JSON-RPC")
-	assert.Contains(t, ah.Examples, "octo mcp serve")
+	assert.Contains(t, ah.Examples, "octo-rag mcp serve")
 	require.Len(t, ah.Warnings, 2)
 	assert.Contains(t, ah.Warnings[0], "long-running")
 	assert.Contains(t, ah.Warnings[1], "auth.unauthenticated")
@@ -159,7 +159,7 @@ func TestServe_AgentHelpJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &ah), "agent help must be valid JSON, got: %q", buf.String())
 	assert.NotEmpty(t, ah.UsedFor)
 	assert.NotEmpty(t, ah.Output)
-	assert.Contains(t, ah.Examples, "octo mcp serve")
+	assert.Contains(t, ah.Examples, "octo-rag mcp serve")
 	assert.NotEmpty(t, ah.Warnings)
 }
 
@@ -185,7 +185,7 @@ func TestServe_LongDocumentsRegistration(t *testing.T) {
 	serve := NewCmd(cmdutil.New()).Commands()[0]
 
 	assert.Contains(t, serve.Long, "mcpServers")
-	assert.Contains(t, serve.Long, `"command": "octo"`)
+	assert.Contains(t, serve.Long, `"command": "octo-rag"`)
 	assert.Contains(t, serve.Long, `"mcp", "serve"`)
 	assert.Contains(t, serve.Long, "auth.unauthenticated")
 }

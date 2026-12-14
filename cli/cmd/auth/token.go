@@ -22,10 +22,10 @@ type tokenResult struct {
 	Profile string `json:"profile"`
 }
 
-// NewCmdToken builds `octo auth token`. Prints the active profile's
+// NewCmdToken builds `octo-rag auth token`. Prints the active profile's
 // credential to stdout for use in shell pipelines, e.g.
 //
-//	OCTO_RAG_TOKEN=$(octo auth token)
+//	OCTO_RAG_TOKEN=$(octo-rag auth token)
 //	curl -H "Authorization: Bearer $OCTO_RAG_TOKEN" ...     # JWT mode
 //	curl -H "X-API-Key: $OCTO_RAG_TOKEN" ...                # api-key mode
 //
@@ -42,16 +42,16 @@ func NewCmdToken(f *cmdutil.Factory) *cobra.Command {
 newline, suitable for shell command substitution.
 
 The credential is the long-lived API key (mode: api-key) or the access JWT
-(mode: bearer), depending on how the profile was created. Run ` + "`octo auth list`" + `
+(mode: bearer), depending on how the profile was created. Run ` + "`octo-rag auth list`" + `
 to see which mode each profile uses, and construct the matching HTTP header:
 
   Authorization: Bearer <token>    # bearer mode
   X-API-Key: <token>               # api-key mode
 
 ` + "`--profile <name>`" + ` (global flag) selects a non-active profile to read from.`,
-		Example: `  OCTO_RAG_TOKEN=$(octo auth token)
-  octo auth token --profile staging
-  octo auth token --format json`,
+		Example: `  OCTO_RAG_TOKEN=$(octo-rag auth token)
+  octo-rag auth token --profile staging
+  octo-rag auth token --format json`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			fopts, err := cmdutil.CheckFormatFlag(c)
@@ -80,9 +80,9 @@ to see which mode each profile uses, and construct the matching HTTP header:
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
 		UsedFor: "print the active profile's raw credential to stdout for shell capture",
 		Examples: []string{
-			"OCTO_RAG_TOKEN=$(octo auth token)",
-			"octo auth token --profile staging",
-			"octo auth token --format json",
+			"OCTO_RAG_TOKEN=$(octo-rag auth token)",
+			"octo-rag auth token --profile staging",
+			"octo-rag auth token --format json",
 		},
 		Output: "raw token on stdout (no envelope, no trailing newline) by default; --format json emits {token, mode, profile}",
 		Warnings: []string{
@@ -104,7 +104,7 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 		// EnvCredential gates on the trimmed value and buildClientFromEnv
 		// trims before authenticating - emit the same trimmed credential, or
 		// stray padding/newlines (common in CI secret stores) only break the
-		// captured $(octo auth token) output, not the CLI's own calls.
+		// captured $(octo-rag auth token) output, not the CLI's own calls.
 		return emitToken(fopts, strings.TrimSpace(os.Getenv(kind)), mode, "(env)")
 	}
 	cfg, err := f.Config()
@@ -149,12 +149,12 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 		token, mode = v, ModeAPIKey
 	default:
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-			fmt.Sprintf(identity.Text("profile %q has no stored credential; run `octo auth login`"), profileName))
+			fmt.Sprintf(identity.Text("profile %q has no stored credential; run `octo-rag auth login`"), profileName))
 	}
 
 	if token == "" {
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated,
-			fmt.Sprintf(identity.Text("profile %q credential is empty in keyring; run `octo auth login`"), profileName))
+			fmt.Sprintf(identity.Text("profile %q credential is empty in keyring; run `octo-rag auth login`"), profileName))
 	}
 
 	return emitToken(fopts, token, mode, profileName)
@@ -162,7 +162,7 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 
 // emitToken renders a resolved credential: the {token, mode, profile} envelope
 // under --format json, else the raw token on stdout (no trailing newline, for
-// clean $(octo auth token) capture) with a TTY-only leak hint on stderr.
+// clean $(octo-rag auth token) capture) with a TTY-only leak hint on stderr.
 func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error {
 	if token == "" {
 		return cmdutil.NewError(cmdutil.CodeAuthUnauthenticated, "active credential is empty")
@@ -171,7 +171,7 @@ func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error 
 		return fopts.Emit(iostreams.IO.Out, tokenResult{Token: token, Mode: mode, Profile: profile}, nil)
 	}
 
-	// No trailing newline - clean $(octo auth token) substitution.
+	// No trailing newline - clean $(octo-rag auth token) substitution.
 	_, err := fmt.Fprint(iostreams.IO.Out, token)
 	// Defensive hint to stderr when stdout is an interactive terminal:
 	// the user likely didn't mean to display the secret on screen.
@@ -180,7 +180,7 @@ func emitToken(fopts *cmdutil.FormatOptions, token, mode, profile string) error 
 	// recourse on leak - bearer tokens self-expire via refresh.
 	if iostreams.IO.IsStdoutTTY() {
 		_, _ = fmt.Fprintln(iostreams.IO.Err)
-		_, _ = fmt.Fprintln(iostreams.IO.Err, identity.Text("hint: pipe to $(octo auth token) to capture; this terminal scrollback now contains the secret"))
+		_, _ = fmt.Fprintln(iostreams.IO.Err, identity.Text("hint: pipe to $(octo-rag auth token) to capture; this terminal scrollback now contains the secret"))
 		if mode == ModeAPIKey {
 			_, _ = fmt.Fprintln(iostreams.IO.Err, "note: api-key credentials are long-lived - rotate via your auth provider if exposed (no `auth refresh` path)")
 		}

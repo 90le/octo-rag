@@ -45,7 +45,7 @@ type EditService interface {
 	UpdateKnowledgeBase(ctx context.Context, id string, req *sdk.UpdateKnowledgeBaseRequest) (*sdk.KnowledgeBase, error)
 }
 
-// NewCmdEdit builds `octo kb update <id>`. At least one of --name /
+// NewCmdEdit builds `octo-rag kb update <id>`. At least one of --name /
 // --description must be provided.
 func NewCmdEdit(f *cmdutil.Factory) *cobra.Command {
 	opts := &EditOptions{}
@@ -105,7 +105,7 @@ to the user first.`,
 			}
 			// Build a retry command from the flags the user actually passed so
 			// agents can re-invoke with -y after explicit human approval.
-			retryCmd := cmdutil.BuildRetryArgv(c, []string{"octo", "kb", "update", id}, "name", "description", "format")
+			retryCmd := cmdutil.BuildRetryArgv(c, []string{"octo-rag", "kb", "update", id}, "name", "description", "format")
 			if err := cmdutil.ConfirmWrite(f.Prompter(), opts.Yes, fopts.WantsJSON(), "update", "knowledge base", id, "kb.update", retryCmd); err != nil {
 				return err
 			}
@@ -122,8 +122,8 @@ to the user first.`,
 		RequiredFlags: []string{"<kb-id> (positional)", "--name or --description (at least one)"},
 		Output:        "envelope.data is the updated KnowledgeBase object (id, name, description)",
 		Examples: []string{
-			"octo kb update kb_abc --name \"New Name\" -y",
-			"octo kb update kb_abc --description \"Updated desc\" --format json -y",
+			"octo-rag kb update kb_abc --name \"New Name\" -y",
+			"octo-rag kb update kb_abc --description \"Updated desc\" --format json -y",
 		},
 		Warnings: []string{
 			"Requires explicit user approval (exit 10 / input.confirmation_required); never auto-add -y.",

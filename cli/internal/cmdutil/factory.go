@@ -22,7 +22,7 @@ import (
 )
 
 // Factory is the dependency container injected at command construction. Each
-// closure is lazy: --help / completion / `octo version` must NOT trigger
+// closure is lazy: --help / completion / `octo-rag version` must NOT trigger
 // HTTP, keyring access, or filesystem I/O beyond the bare minimum.
 //
 // Four closures:
@@ -115,7 +115,7 @@ func New() *Factory {
 // buildClient resolves the active profile, loads the credentials from secrets,
 // and constructs a *sdk.Client. Returns CodeAuthUnauthenticated when no
 // credentials are available so the user gets the right hint to run
-// `octo auth login`.
+// `octo-rag auth login`.
 func buildClient(f *Factory) (*sdk.Client, error) {
 	// Env-credential injection: OCTO_RAG_TOKEN (bearer) or OCTO_RAG_API_KEY, with
 	// OCTO_RAG_HOST (or the active profile's host), builds an ephemeral client
@@ -135,8 +135,8 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 		// an active profile) — an agent that execs retry_argv would loop. Point
 		// hint + retry_argv at the real first step: create a profile.
 		return nil, NewError(CodeAuthUnauthenticated, "no profile configured").
-			WithHint(identity.Text("add one first: `octo profile add <name> --host <url> --use`, then `octo auth login` (or set OCTO_RAG_API_KEY + OCTO_RAG_HOST for headless use)")).
-			WithRetryArgv([]string{"octo", "profile", "add", "--help"})
+			WithHint(identity.Text("add one first: `octo-rag profile add <name> --host <url> --use`, then `octo-rag auth login` (or set OCTO_RAG_API_KEY + OCTO_RAG_HOST for headless use)")).
+			WithRetryArgv([]string{"octo-rag", "profile", "add", "--help"})
 	}
 	prof, ok := cfg.Profiles[profileName]
 	if !ok {
@@ -146,8 +146,8 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 		if f.ProfileOverride != "" {
 			return nil, NewError(CodeInputInvalidArgument,
 				fmt.Sprintf("profile %q not configured", profileName)).
-				WithHint(identity.Text("list available profiles with `octo profile list`")).
-				WithRetryArgv([]string{"octo", "profile", "list"})
+				WithHint(identity.Text("list available profiles with `octo-rag profile list`")).
+				WithRetryArgv([]string{"octo-rag", "profile", "list"})
 		}
 		// ProfileOverride is empty: config.CurrentProfile points at a missing entry.
 		// That's a genuinely corrupt config file.
