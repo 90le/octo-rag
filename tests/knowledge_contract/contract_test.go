@@ -1,12 +1,4 @@
-// Package contract asserts that the Octo API surface the dsh-octo plugin
-// speaks still exists on this server: the request bodies it sends must decode
-// into the real handler request structs with no unknown fields, and the response
-// fields it reads must still be produced by the real response types.
-//
-// The fixture is shared with the plugin's own JavaScript tests
-// (packages/dsh-weknora/test/contract.test.mjs), which assert that the plugin
-// still emits exactly these calls. Together the two sides catch a rename on
-// either side at CI time instead of inside a user's agent.
+// Package contract protects knowledge discovery, reading, search and chat wire compatibility.
 package contract
 
 import (
@@ -14,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/handler/session"
@@ -37,7 +31,7 @@ type contractFixture struct {
 
 func loadFixture(t *testing.T) contractFixture {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "test", "fixtures", "api-contract.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "api-contract.json"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
@@ -70,9 +64,9 @@ func newRequestTarget(t *testing.T, name string) any {
 	}
 }
 
-// TestPluginRequestBodiesDecodeIntoHandlerTypes: every body the plugin sends is
+// TestKnowledgeRequestBodiesDecodeIntoHandlerTypes: every body the client sends is
 // accepted by the struct its handler binds, with no field the server would drop.
-func TestPluginRequestBodiesDecodeIntoHandlerTypes(t *testing.T) {
+func TestKnowledgeRequestBodiesDecodeIntoHandlerTypes(t *testing.T) {
 	fixture := loadFixture(t)
 	decoded := 0
 	for _, call := range fixture.Calls {
@@ -95,7 +89,7 @@ func TestPluginRequestBodiesDecodeIntoHandlerTypes(t *testing.T) {
 }
 
 // TestRetrievalRequestCarriesRequiredFields: the search body binds the fields
-// the handler validates, so the plugin cannot send a request the handler rejects
+// the handler validates, so the client cannot send a request the handler rejects
 // with 400 at runtime.
 func TestRetrievalRequestCarriesRequiredFields(t *testing.T) {
 	fixture := loadFixture(t)
@@ -108,10 +102,10 @@ func TestRetrievalRequestCarriesRequiredFields(t *testing.T) {
 			t.Fatalf("decode search body: %v", err)
 		}
 		if request.Query == "" {
-			t.Error("the plugin must always send a non-empty query; the handler rejects an empty one")
+			t.Error("the client must always send a non-empty query; the handler rejects an empty one")
 		}
 		if len(request.KnowledgeBaseIDs) == 0 && len(request.KnowledgeIDs) == 0 {
-			t.Error("the plugin must scope retrieval; the handler rejects a request with no target")
+			t.Error("the client must scope retrieval; the handler rejects a request with no target")
 		}
 		return
 	}
@@ -153,10 +147,10 @@ func TestChatRequestSelectsThePipeline(t *testing.T) {
 	}
 }
 
-// TestResponseFieldsThePluginReadsStillExist: marshal the real response types and
-// confirm every JSON key the plugin depends on is present, so a renamed or
+// TestKnowledgeResponseFields: marshal the real response types and
+// confirm every JSON key the client depends on is present, so a renamed or
 // dropped json tag fails here.
-func TestResponseFieldsThePluginReadsStillExist(t *testing.T) {
+func TestKnowledgeResponseFields(t *testing.T) {
 	fixture := loadFixture(t)
 	samples := map[string]any{
 		"types.SearchResult": types.SearchResult{
@@ -215,15 +209,15 @@ func TestResponseFieldsThePluginReadsStillExist(t *testing.T) {
 		}
 		for _, field := range fields {
 			if _, ok := asMap[field]; !ok {
-				t.Errorf("%s no longer serializes %q, which dsh-weknora reads", typeName, field)
+				t.Errorf("%s no longer serializes %q, which clients read", typeName, field)
 			}
 		}
 	}
 }
 
-// TestStreamResponseTypesThePluginHandlesStillExist: the SSE event names the
-// plugin switches on must still be the server's constants.
-func TestStreamResponseTypesThePluginHandlesStillExist(t *testing.T) {
+// TestKnowledgeStreamResponseTypes: the SSE event names the
+// client switches on must still be the server's constants.
+func TestKnowledgeStreamResponseTypes(t *testing.T) {
 	fixture := loadFixture(t)
 	known := map[string]types.ResponseType{
 		"answer":     types.ResponseTypeAnswer,
@@ -241,5 +235,37 @@ func TestStreamResponseTypesThePluginHandlesStillExist(t *testing.T) {
 		if string(constant) != name {
 			t.Errorf("stream event %q is now spelled %q on the server", name, string(constant))
 		}
+	}
+}
+
+// These recorded requests cover both title and content search. Losing an
+// operation from the shared fixture must fail even if all remaining rows bind.
+func TestKnowledgeClientCoverage(t *testing.T) {
+	f := loadFixture(t)
+	var calls []string
+	for _, c := range f.Calls {
+		calls = append(calls, c.Method+" "+c.Path)
+		if c.Query["resource_urls"] != "public" {
+			t.Fatalf("lost explicit resource URL mode for %s", c.Path)
+		}
+		if c.GoRequestType != nil && *c.GoRequestType == "types.Pagination" {
+			if c.Query["page"] != "1" || c.Query["page_size"] != "5" {
+				t.Fatal("chunk paging changed")
+			}
+		}
+	}
+	sort.Strings(calls)
+	expected := []string{
+		"GET /api/v1/chunks/doc-retrieval-pipeline",
+		"GET /api/v1/knowledge-bases",
+		"GET /api/v1/knowledge/doc-retrieval-pipeline",
+		"GET /api/v1/knowledge/search",
+		"POST /api/v1/agent-chat/s1",
+		"POST /api/v1/knowledge-chat/session-mock-1",
+		"POST /api/v1/knowledge-search",
+		"POST /api/v1/sessions",
+	}
+	if !reflect.DeepEqual(calls, expected) || len(f.ResponseFieldsRead) != 6 || len(f.StreamResponseTypes) != 5 {
+		t.Fatal("incomplete knowledge API contract")
 	}
 }

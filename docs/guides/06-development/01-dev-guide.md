@@ -209,7 +209,7 @@ go vet ./...
 
 ### tests/ 目录与前端测试 <a id="_4-4-tests-目录与前端测试"></a>
 
-- `tests/miniprogram/miniprogram.test.js` — 小程序客户端的集成测试（Node 测试脚本），是 `tests/` 目前唯一内容；
+- `tests/octo-agent-eval/` — 智能体评测样例与说明。
 - 前端：`cd frontend && npm run type-check`（vue-tsc）与 `npm test`（`tsx --test`，Node test runner）。
 
 ## 代码规范与提交流程 <a id="_5-代码规范与提交流程"></a>

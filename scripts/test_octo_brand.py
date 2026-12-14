@@ -27,7 +27,7 @@ class CopyTests(unittest.TestCase):
             ("cli/skills/new/SKILL.md", "Run `weknora kb list` or `weknora --help`.", "Run `octo-rag kb list` or `octo-rag --help`."),
             ("config/prompt_templates/demo.yaml", "  You are WeKnora from Tencent.", "  You are Octo RAG from Miaozhen."),
             ("website-docs/help.md", "Connect WeKnora to Tencent Cloud.", "Connect Octo RAG to Tencent Cloud."),
-            ("miniprogram/app.json", '"navigationBarTitleText": "WeKnora"', '"navigationBarTitleText": "Octo RAG"'),
+            ("frontend/app.json", '"navigationBarTitleText": "WeKnora"', '"navigationBarTitleText": "Octo RAG"'),
             ("docs/product/intro.md", "业问 WeKnora 集成腾讯云", "业问 Octo RAG 集成腾讯云"),
             ("cli/main.go", 'Title: "WeKnora", ID: "WeKnora",', 'Title: "Octo RAG", ID: "WeKnora",'),
         ):
@@ -70,7 +70,7 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(brand.rewrite("help.md", mixed), mixed.replace("WeKnora connects", "Octo RAG connects"))
 
     def test_static_markup_copy_only(self):
-        for name in ("frontend/src/X.vue", "page.html", "view.tsx", "miniprogram/view.wxml"):
+        for name in ("frontend/src/X.vue", "page.html", "view.tsx"):
             for source, expected in (
                 ('<img src="@/assets/img/weknora.png" alt="WeKnora" />',
                  '<img src="@/assets/img/weknora.png" alt="Octo RAG" />'),

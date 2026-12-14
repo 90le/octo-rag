@@ -11,7 +11,6 @@ Usage (pure Python stdlib, read-only):
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -46,7 +45,7 @@ SUBSYSTEM_GUIDES = [
     ("octo-im", "internal/im/octo/AGENTS.md"),
 ]
 
-UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml", "go-lint-cache.yml", "release-lite.yml"}
+UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml", "release-lite.yml"}
 
 
 def _git(*args: str, required: bool = False) -> str:
@@ -148,26 +147,11 @@ def _match_glob(path: str, pattern: str) -> bool:
     pat = pattern.strip().lstrip("/")
     if not pat:
         return False
-    # Exact directory / wildcard equivalence for '**' in GitHub Actions
-    # e.g. 'frontend/**' matches 'frontend/a' and 'frontend/a/b'; '**/*.go' matches 'a.go' and 'x/y.go'
-    parts = [re.escape(seg) for seg in pat.split("/")]
-    regex_parts = []
-    for i, seg in enumerate(pat.split("/")):
-        if seg == "**":
-            if i == 0:
-                regex_parts.append("(?:.*/)?")
-            else:
-                regex_parts.append("/.*")
-        else:
-            sub = re.escape(seg).replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
-            regex_parts.append(("/" if regex_parts and not regex_parts[-1].endswith("/") else "") + sub)
-    regex = "^" + "".join(regex_parts) + "$"
-    # Collapse '//' if any
-    regex = regex.replace("(?:.*/)?/", "(?:.*/)?")
-    if re.match(regex, path):
-        return True
-    # Fallback fnmatch for simple patterns without '**'
-    return "**" not in pat and fnmatch.fnmatchcase(path, pat)
+    # A single * cannot cross a directory boundary. **/ also allows zero
+    # components, so the module patterns match both go.mod and cli/go.mod.
+    pieces = re.split(r"(\*\*/|\*\*|\*|\?)", pat)
+    syntax = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    return re.fullmatch("".join(syntax.get(s, re.escape(s)) for s in pieces), path) is not None
 
 
 def _matches_pr_paths(paths: list[str], patterns: list[str], ignore_patterns: list[str]) -> bool:
@@ -193,66 +177,52 @@ def _matches_pr_paths(paths: list[str], patterns: list[str], ignore_patterns: li
     return False
 
 
-def parse_workflow_pr_trigger(text: str) -> dict | None:
-    """Extract workflow name and pull_request path filters using stdlib line parsing."""
-    name_m = re.search(r"^name:\s*(.+?)\s*$", text, re.M)
-    wf_name = name_m.group(1).strip("'\"") if name_m else ""
-    lines = text.splitlines()
-    in_on = False
-    in_pr = False
-    in_paths = False
-    in_ignore = False
-    pr_paths: list[str] = []
-    pr_ignore: list[str] = []
-    has_pr = False
-
-    for line in lines:
-        stripped = line.strip()
+def parse_workflow_trigger(text: str, event: str) -> dict | None:
+    """Read the repository's block-style workflow triggers, not job-level conditions."""
+    name = re.search(r"^name:\s*(.+?)\s*$", text, re.M)
+    trigger = {"pr": "pull_request", "main": "push", "release": "push", "schedule": "schedule"}[event]
+    in_on = selected = found = False
+    filters = {}
+    key = None
+    for line in text.splitlines():
+        stripped = line.split(" #", 1)[0].strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
-            if re.match(r"^on:\s*(#.*)?$", line):
-                in_on = True
-                in_pr = in_paths = in_ignore = False
-            else:
-                if in_on:
-                    break
-            continue
-        if not in_on:
-            continue
-        if indent == 2:
-            in_paths = in_ignore = False
-            if re.match(r"^pull_request:\s*(#.*)?$", stripped):
-                has_pr = True
-                in_pr = True
-            else:
-                in_pr = False
-            continue
-        if not in_pr:
-            continue
-        if indent == 4:
-            if re.match(r"^paths:\s*\[.*\]", stripped):
-                inner = stripped.split("[", 1)[1].rsplit("]", 1)[0]
-                pr_paths.extend(s.strip().strip("'\"") for s in inner.split(",") if s.strip())
-                in_paths = in_ignore = False
-            elif re.match(r"^paths:\s*(#.*)?$", stripped):
-                in_paths, in_ignore = True, False
-            elif re.match(r"^paths-ignore:\s*(#.*)?$", stripped):
-                in_ignore, in_paths = True, False
-            else:
-                in_paths = in_ignore = False
-            continue
-        if indent >= 6 and stripped.startswith("-"):
-            val = stripped[1:].strip().split(" #", 1)[0].strip().strip("'\"")
-            if in_paths:
-                pr_paths.append(val)
-            elif in_ignore:
-                pr_ignore.append(val)
-
-    if not has_pr:
+            if in_on:
+                break
+            in_on = stripped == "on:"
+        elif in_on and indent == 2:
+            selected = stripped == trigger + ":"
+            found |= selected
+            key = None
+        elif selected and indent == 4:
+            key, _, value = stripped.partition(":")
+            if key not in ("paths", "paths-ignore", "branches", "tags"):
+                key = None
+                continue
+            filters[key] = [s.strip().strip("'\"") for s in value.strip().strip("[]").split(",") if s.strip()]
+        elif selected and key and indent >= 6 and stripped.startswith("-"):
+            filters[key].append(stripped[1:].strip().strip("'\""))
+    if not found:
         return None
-    return {"name": wf_name, "paths": pr_paths, "paths_ignore": pr_ignore}
+    if event in ("main", "release") and ("tags" in filters or "branches" in filters):
+        ref, group = ("main", "branches") if event == "main" else ("v1.0.0", "tags")
+        if not filters.get(group) or not _matches_pr_paths([ref], filters[group], []):
+            return None
+    # Tag pushes ignore path filters. A scheduled run is independent of a diff.
+    if event in ("release", "schedule"):
+        filters = {}
+    return {
+        "name": name[1].strip("'\"") if name else "",
+        "paths": filters.get("paths", []),
+        "paths_ignore": filters.get("paths-ignore", []),
+    }
+
+
+def parse_workflow_pr_trigger(text: str) -> dict | None:
+    return parse_workflow_trigger(text, "pr")
 
 
 def detect_changed_paths(base: str = "origin/main") -> list[str]:
@@ -268,13 +238,13 @@ def detect_changed_paths(base: str = "origin/main") -> list[str]:
     return sorted(paths)
 
 
-def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
+def collect_impact(paths: list[str], root: Path = ROOT, *, event: str = "pr") -> dict:
     paths = list(dict.fromkeys(p.replace("\\", "/").removeprefix("./") for p in paths if p.strip()))
     workflows = []
     for wf_path in sorted((root / ".github/workflows").glob("*.yml")):
         if wf_path.name in UPSTREAM_ONLY_WORKFLOWS:
             continue
-        info = parse_workflow_pr_trigger(_read_text(wf_path))
+        info = parse_workflow_trigger(_read_text(wf_path), event)
         if info is None:
             continue
         always = not info["paths"] and not info["paths_ignore"]
@@ -283,7 +253,7 @@ def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
                 {
                     "file": wf_path.name,
                     "name": info["name"] or wf_path.stem,
-                    "reason": "always-on PR check" if always else "matched path filter",
+                    "reason": f"{event} trigger" if always else "matched path filter",
                 }
             )
 
@@ -298,6 +268,10 @@ def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
             if item not in lst:
                 lst.append(item)
 
+    if event == "release":
+        add_unique(guides, "docs/ops/release-procedure.md", "docs/ops/rollback.md")
+        add_unique(tests, "python scripts/octo.py modes", "python scripts/octo_acceptance.py")
+        add_unique(invariants, "版本标签不授权发布。另行核实完整镜像、隔离演练、双库升级及回切证据")
     for p in paths:
         if p.startswith("scripts/") and p.endswith(".py"):
             candidate = p if p.startswith("scripts/test_") else "scripts/test_" + p[8:]
@@ -366,6 +340,7 @@ def collect_impact(paths: list[str], root: Path = ROOT) -> dict:
             add_unique(guides, "docs/workflow/upstream.md")
 
     return {
+        "event": event,
         "changed_paths": paths,
         "triggered_workflows": workflows,
         "recommended_skills": skills,
@@ -412,7 +387,7 @@ def _print_impact(data: dict) -> None:
         print(f"  - {p}")
     if len(paths) > 25:
         print(f"  ... +{len(paths) - 25} more")
-    print("Triggered PR CI workflows:")
+    print(f"Matching CI workflows ({data['event']}):")
     for wf in data["triggered_workflows"]:
         print(f"  - {wf['name']} ({wf['file']}, {wf['reason']})")
     print("Recommended skills : " + ", ".join(data["recommended_skills"]))
@@ -570,12 +545,16 @@ def main() -> int:
     group.add_argument("--migrations", action="store_true", help="Print exact next migration numbers and sync targets")
     group.add_argument("--impact", nargs="*", metavar="PATH", help="Analyze impact for given paths or current git changes")
     group.add_argument("--handoff", action="store_true", help="只读接手建议、模块规则、测试和未验项")
+    parser.add_argument("--event", choices=("pr", "main", "release", "schedule"),
+                        help="--impact 的事件类型，release 只模拟 v* 标签，默认 pr")
     parser.add_argument("--online", action="store_true", help="显式查询 origin 对应 GitHub 的 PR 和 CI")
     parser.add_argument("--task", help="核对指定任务，默认按账本选择")
     parser.add_argument("--base", default="origin/main", help="Base ref when falling back to branch diff (default: origin/main)")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
 
+    if args.event and args.impact is None:
+        parser.error("--event 需配合 --impact")
     if (args.online or args.task) and not args.handoff:
         parser.error("--online 和 --task 需配合 --handoff")
     if args.handoff:
@@ -610,8 +589,10 @@ def main() -> int:
         else:
             _print_migrations(data)
     elif args.impact is not None:
-        paths = args.impact if args.impact else detect_changed_paths(args.base)
-        data = collect_impact(paths)
+        paths = args.impact
+        if not paths and args.event not in ("release", "schedule"):
+            paths = detect_changed_paths(args.base)
+        data = collect_impact(paths, event=args.event or "pr")
         if args.json:
             print(json.dumps(data, ensure_ascii=False, indent=2))
         else:

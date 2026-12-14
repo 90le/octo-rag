@@ -54,7 +54,6 @@ BRAND_ASSETS = [
 GUARDED_JOBS = {
     ".github/workflows/docker-image.yml": ["build-ui", "build-docreader", "build-sandbox", "build-app", "merge"],
     ".github/workflows/mcp-server.yml": ["publish"],
-    ".github/workflows/dsh-plugin.yml": ["e2e", "drift", "publish"],
     ".github/workflows/release-lite.yml": ["update-homebrew"],
 }
 
@@ -300,20 +299,6 @@ def rules():
     for anchor in MIGRATION_ANCHORS:
         yield Rule("fork", f"Octo 迁移起点 {anchor}", anchor, "exists", None)
     yield from mcp_rules()
-    yield from dsh_rules()
-
-
-def dsh_rules():
-    plugin = "packages/dsh-weknora"
-    yield Rule("identity", "业问 DSH 本地包", f"{plugin}/package.json", "contains", [
-        '"name": "@90le/dsh-octo"', '"private": true', "github.com/90le/octo-rag",
-    ])
-    yield Rule("identity", "业问 DSH 插件入口", f"{plugin}/cordis.patch.yml", "contains", [
-        'name: "@90le/dsh-octo"', "fromEnvironment: true",
-    ])
-    yield Rule("identity", "业问 DSH 工具与兼容配置", f"{plugin}/src/config.ts", "contains", [
-        "'OCTO_DSH_'", "'WEKNORA_'", "'octo'", "'weknora'",
-    ])
 
 
 def mcp_rules():
@@ -335,12 +320,6 @@ def native_client_rules():
     """Separate public branding from identifiers used by existing installs."""
     yield Rule("identity", "Lite 发布标题", ".github/workflows/release-lite.yml",
                "contains", ['--title "业问 Octo Lite ', 'needs: build-binary', 'pattern: release-*'])
-    yield Rule("identity", "微信小程序启动标题", "miniprogram/app.json", "contains",
-               ['"navigationBarTitleText": "业问 Octo"'])
-    yield Rule("identity", "微信小程序中英文入口", "miniprogram/utils/i18n.js", "contains",
-               ["业问 Octo 知识库", "Octo Knowledge Bases", "https://github.com/90le/octo-rag"])
-    yield Rule("identity", "小程序旧版配置兼容", "miniprogram/utils/config.js", "contains",
-               ['STORAGE_KEY = "weknora_settings"'])
 
 
 def read_text(path: Path):

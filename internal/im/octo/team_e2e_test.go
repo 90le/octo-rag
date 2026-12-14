@@ -61,6 +61,9 @@ func TestOctoTeamE2E(t *testing.T) {
 			name: "stop_running_and_queued", mode: "required", question: explicit, cards: true, stop: true,
 			members: []string{"analyst_1", "analyst_2", "analyst_3"},
 		},
+		{name: "simple_auto", mode: "auto", question: "你好"},
+		{name: "single_document_auto", mode: "auto", question: "总结这篇文档的产品数据与客户反馈"},
+		{name: "required_user_opt_out", mode: "required", question: "不要使用多智能体，请比较三份报告"},
 		{name: "admin_disabled", mode: "off", question: explicit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

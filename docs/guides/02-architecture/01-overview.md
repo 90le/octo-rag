@@ -97,7 +97,6 @@
 graph LR
     subgraph Clients["客户端"]
         Browser["浏览器 (Vue3 SPA)"]
-        Mini["微信小程序 (miniprogram/)"]
         CLI["CLI / Go SDK (cli/, client/)"]
         MCPC["MCP 客户端 (内置端点 / mcp-server/)"]
         EXTN["Chrome 扩展 (本机浏览器)"]
@@ -124,7 +123,6 @@ graph LR
     EXT["外部服务: LLM API / Elasticsearch / OpenSearch / COS / S3 / OSS ..."]
 
     Browser -->|"HTTP / SSE"| FE
-    Mini -->|"HTTP"| APP
     CLI -->|"HTTP"| APP
     MCPC -->|"Streamable HTTP / HTTP (X-API-Key)"| APP
     EXTN -->|"WebSocket"| APP
@@ -195,7 +193,6 @@ sequenceDiagram
 | `cli/` | `octo` 命令行工具：知识库、文档、检索、会话、智能体、模型、MCP、技能等资源操作，以及 `doctor` 诊断，见 [CLI](../05-clients/02-cli.md) |
 | `client/` | Go SDK：以 HTTP 客户端形式封装业问 API，供二次开发集成 |
 | `mcp-server/` | Python 实现的 MCP Server（`weknora_mcp_server.py`），把业问 API 暴露为 MCP 工具给 Claude 等 MCP 客户端 |
-| `miniprogram/` | 微信小程序客户端（WXML/WXSS/JS） |
 | `migrations/` | golang-migrate 数据库迁移：`versioned/`（Postgres 主线 `NNNNNN_*.up/down.sql`）、`sqlite/`（Lite 模式）、`paradedb/`、`mysql/` |
 | `config/` | 运行配置：`config.yaml` 主配置、`builtin_agents.yaml` 内置 Agent、`agent_type_presets.yaml` Agent 预设、`builtin_models.yaml.example` 声明式内置模型、`models.json.example` 模型厂商目录叠加、`prompt_templates/` 提示词模板 |
 | `docker/` | 各镜像 Dockerfile（app/docreader/sandbox/odl-hybrid）与 searxng 配置 |
@@ -206,7 +203,6 @@ sequenceDiagram
 | `scripts/` | 构建/启动/迁移辅助脚本（如 `dev.sh`、`octo_build_recipe.py`。`build_frontend_dist.sh` 供 Lite / 桌面打包，UI 镜像由 `frontend/Dockerfile` 多阶段构建） |
 | `tests/`、`testdata/` | 集成测试与测试数据 |
 | `misc/` | 杂项（如 `dex-config.yaml` OIDC 测试配置） |
-| `packages/` | 集成包源码，如 DeepSeek Harness 插件 `packages/dsh-weknora`，见 [DeepSeek Harness](../05-clients/08-deepseek-harness.md) |
 | `docs/` | [产品、运维与开发文档](https://github.com/90le/octo-rag/blob/main/docs/README.md)，以及 Swagger 生成包 |
 | `docs/guides/` | 仓库与内置助手可检索的产品参考资料 |
 

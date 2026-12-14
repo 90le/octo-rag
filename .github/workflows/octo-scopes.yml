@@ -3,19 +3,29 @@ on:
   pull_request:
     paths:
       - internal/octointegration/**
-      - internal/router/routes_octo*.go
-      - internal/router/workspace_extensions*.go
-      - internal/router/routes_local_source_roots*.go
-      - internal/application/service/agent_service.go
-      - internal/application/service/agent_tool*.go
-      - internal/application/service/agent_local_source_test.go
-      - internal/application/service/octo_agent_tools*.go
-      - internal/agent/retrieval/**
       - internal/octobusiness/**
-      - internal/container/product_extensions*.go
-      - internal/router/router.go
-      - internal/container/container.go
+      - internal/im/**
+      - internal/sandbox/**
+      - internal/localsandbox/**
+      - internal/agent/**
+      - internal/types/**
+      - internal/application/access/**
+      - internal/application/service/agent*.go
+      - internal/application/service/octo_agent_tools*.go
+      - internal/application/service/im_*.go
+      - internal/application/service/*scope*.go
+      - internal/application/service/session_agent*.go
+      - internal/application/service/resource*.go
+      - internal/application/service/tenant_skill*
+      - internal/application/service/chat_pipeline/**
+      - internal/middleware/**
+      - internal/handler/**
+      - internal/router/**
+      - internal/container/**
+      - internal/database/**
       - migrations/**
+      - go.mod
+      - go.sum
       - .github/workflows/octo-scopes.yml
   workflow_dispatch:
 concurrency:

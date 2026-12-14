@@ -170,7 +170,7 @@ class AiContextTests(unittest.TestCase):
                 ai_context.detect_changed_paths("no-such-base")
 
     def test_product_entries_and_workflow_guidance(self):
-        for path in ["mcp-server/main.py", "packages/dsh-weknora/index.ts", "skills/tool/SKILL.md", "CHANGELOG.md"]:
+        for path in ["mcp-server/main.py", "packages/example/index.ts", "skills/tool/SKILL.md", "CHANGELOG.md"]:
             with self.subTest(path=path):
                 impact = ai_context.collect_impact([path])
                 self.assertIn("CHANGELOG.md", impact["sync_targets"])

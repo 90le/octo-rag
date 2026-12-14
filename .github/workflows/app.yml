@@ -16,6 +16,16 @@ on:
       - "go.sum"
       - "Makefile"
       - "config/**"
+      # Only these developer manifests are excluded. Runtime settings and
+      # prompt templates must still exercise the server and integrations.
+      - "!config/octo_modules.json"
+      - "!config/octo_brand.json"
+      - "!config/octo_port.json"
+      - "internal/assets/**"
+      - "internal/localsandbox/**"
+      - "internal/sandbox/**"
+      - "internal/im/octo/plugin-skills/**"
+      - "internal/application/service/tenant_skill_verify.py"
       - "docs/swagger.json"
       - "docs/swagger.yaml"
       - "docs/swag.overrides"
@@ -36,11 +46,11 @@ on:
       - "internal/models/catalog/data/**"
       - "internal/models/parity/testdata/**"
       - "internal/models/providers/assets/**"
+      - "!docs/product/architecture.md"
       - "scripts/model-catalog/**"
       - "scripts/*license*.sh"
-      - "scripts/git-hooks/**"
-      - "scripts/test-git-hooks.sh"
       - ".github/workflows/app.yml"
+      - "scripts/octo_acceptance.py"
   pull_request:
     paths:
       - "**/*.go"
@@ -52,6 +62,16 @@ on:
       - "go.sum"
       - "Makefile"
       - "config/**"
+      # Only these developer manifests are excluded. Runtime settings and
+      # prompt templates must still exercise the server and integrations.
+      - "!config/octo_modules.json"
+      - "!config/octo_brand.json"
+      - "!config/octo_port.json"
+      - "internal/assets/**"
+      - "internal/localsandbox/**"
+      - "internal/sandbox/**"
+      - "internal/im/octo/plugin-skills/**"
+      - "internal/application/service/tenant_skill_verify.py"
       - "docs/swagger.json"
       - "docs/swagger.yaml"
       - "docs/swag.overrides"
@@ -72,15 +92,16 @@ on:
       - "internal/models/catalog/data/**"
       - "internal/models/parity/testdata/**"
       - "internal/models/providers/assets/**"
+      - "!docs/product/architecture.md"
       - "scripts/model-catalog/**"
       - "scripts/*license*.sh"
-      - "scripts/git-hooks/**"
-      - "scripts/test-git-hooks.sh"
       - ".github/workflows/app.yml"
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -126,6 +147,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-go@v6
         with:
@@ -169,9 +191,6 @@ jobs:
 
       - name: Verify generated model catalog
         run: python3 scripts/model-catalog/generate.py --check
-
-      - name: Verify Git hook test coverage
-        run: bash ./scripts/test-git-hooks.sh
 
       - name: Prepare PostgreSQL test databases
         shell: bash
@@ -249,3 +268,9 @@ jobs:
           go build ./cmd/server
           go build -tags sqlite_fts5 -o /tmp/weknora-lite ./cmd/server
           rm -f /tmp/weknora-lite
+
+      # Reuse the warmed dependency cache. The runner disables downloads and
+      # external credentials, rejects skipped cases and uses synthetic fixtures.
+      - name: Replay isolated enterprise knowledge scenarios
+        if: github.event_name != 'pull_request'
+        run: python3 scripts/octo_acceptance.py

@@ -247,7 +247,7 @@
       "paths": ["packages/dsh-weknora/", "packages/dsh-octo/", ".github/workflows/dsh-plugin.yml"],
       "depends_on": ["api"],
       "alternative": "CLI、MCP 与 REST",
-      "test": "cd cli && go test ./...",
+      "test": "go test ./tests/knowledge_contract && (cd cli && go test ./...)",
       "review": "有明确原生插件接入需求"
     },
     "marketing-website": {
@@ -342,7 +342,7 @@
   "retired_references": {
     "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],
     "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],
-    "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh"],
+    "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh", "@deepseek-ai/dsh"],
     "marketing-website": ["website-docs/homepage"],
     "standalone-docs-site": ["vitepress", "website-docs/deploy", "website-docs/package.json", "website-docs/scripts"]
   }
