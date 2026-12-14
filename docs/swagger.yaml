@@ -3764,8 +3764,29 @@ definitions:
       truncate_prompt_tokens:
         type: integer
     type: object
+  github_com_Tencent_WeKnora_internal_types.EmployeeExpertGrant:
+    properties:
+      daily_limit:
+        type: integer
+      download:
+        type: boolean
+      id:
+        type: string
+      invoke:
+        type: boolean
+      kind:
+        type: string
+      query:
+        type: boolean
+      revision:
+        type: integer
+    type: object
   github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding:
     properties:
+      expert_grants:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeExpertGrant'
+        type: array
       knowledge_base_ids:
         items:
           type: string

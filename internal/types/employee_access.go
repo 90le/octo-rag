@@ -11,6 +11,8 @@ type EmployeeRetrievalBinding struct {
 	ExpertGrants     []EmployeeExpertGrant `json:"expert_grants,omitempty"`
 }
 
+// EmployeeExpertGrant grants one signed employee app bounded invoke, query,
+// or artifact download access to one reviewed expert or team revision.
 type EmployeeExpertGrant struct {
 	Kind       string `json:"kind"`
 	ID         string `json:"id"`
@@ -23,8 +25,10 @@ type EmployeeExpertGrant struct {
 
 var employeeExpertID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
+// ValidEmployeeExpertID reports whether id is safe for expert, team, and task identifiers.
 func ValidEmployeeExpertID(id string) bool { return employeeExpertID.MatchString(id) }
 
+// ValidExpertGrants checks uniqueness, target kind, revision, permissions, and daily quotas.
 func (g EmployeeRetrievalBinding) ValidExpertGrants() bool {
 	seen := make(map[string]bool)
 	for _, grant := range g.ExpertGrants {
@@ -45,4 +49,5 @@ type EmployeeExpertIdentity struct {
 	Validate func(*Tenant, *TenantAPIKey) bool
 }
 
+// EmployeeExpertIdentityKey is the Gin context key holding the verified EmployeeExpertIdentity.
 const EmployeeExpertIdentityKey = "octo.employee.expert.identity"
