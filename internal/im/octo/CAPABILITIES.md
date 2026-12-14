@@ -1,6 +1,6 @@
 # 业问 Octo 原生 IM 渠道能力清单
 
-本清单记录[业问 Octo 原生渠道](README.md)的实现范围，部署版本、Bot 策略与客户端体验需另行验收。平台协议可参考[官方 OpenClaw 渠道](https://github.com/Mininglamp-OSS/openclaw-channel-octo) 和 [官方适配器目录](https://github.com/Mininglamp-OSS/octo-adapters)。实际问答与授权由业问 Octo 处理，无需 OpenClaw 运行时。
+本清单记录[业问 Octo 原生渠道](README.md)的实现范围，部署版本、Bot 策略与客户端体验需另行验收。平台协议和渠道技能的核对入口见[官方仓库与更新流程](README.md#官方仓库与更新流程)。实际问答与授权由业问 Octo 处理，无需 OpenClaw 运行时。
 
 | 能力 | 当前实现和边界 |
 | --- | --- |
