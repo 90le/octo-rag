@@ -46,27 +46,34 @@ func outputVersion(files types.MessageArtifacts) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Insert only into a new assistant message. Never replace an existing attachment
-// or a deletion tombstone when a request is replayed.
-func stageOutputRows(tx *gorm.DB, msg *types.Message, files types.MessageArtifacts) error {
+// Extend only the exact live prefix staged by this execution. A duplicate
+// preflight has no prior prefix and cannot reuse another run's attachment.
+func stageOutputRows(tx *gorm.DB, msg *types.Message, files types.MessageArtifacts, prior int) error {
 	var parent types.Message
 	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("id = ? AND session_id = ? AND role = ? AND (is_fallback IS NULL OR is_fallback = ?)", msg.ID, msg.SessionID, "assistant", false).First(&parent).Error; err != nil {
 		return err
 	}
-	var count int64
-	if err := tx.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", msg.ID).Count(&count).Error; err != nil {
+	var saved []types.MessageArtifactRecord
+	if err := tx.Where("message_id = ?", msg.ID).Order("position").Limit(prior + 1).Find(&saved).Error; err != nil {
 		return err
 	}
-	if count != 0 {
+	if len(saved) != prior {
 		return ErrScopeDenied
 	}
-	rows := types.NewMessageArtifactRecords(msg.SessionID, msg.ID, files)
+	for i, row := range saved {
+		if row.Position != i || row.SessionID != msg.SessionID || row.DeletedAt != nil ||
+			row.URL != files[i].URL || row.FileName != files[i].FileName ||
+			row.FileSize != files[i].FileSize || row.ContentHash != files[i].ContentHash {
+			return ErrScopeDenied
+		}
+	}
+	rows := types.NewMessageArtifactRecords(msg.SessionID, msg.ID, files)[prior:]
 	result := tx.Create(&rows)
 	if result.Error != nil {
 		return result.Error
 	}
-	if result.RowsAffected != int64(len(files)) {
+	if result.RowsAffected != int64(len(rows)) {
 		return ErrScopeDenied
 	}
 	return nil
@@ -97,6 +104,15 @@ func (b *octoExecutionBinding) rememberOutputs(ctx context.Context, msg *types.M
 }
 
 func (b *octoExecutionBinding) commitOutputs(ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain, stage bool) error {
+	return b.commitOutputBatch(ctx, msg, files, uncertain, stage, 0)
+}
+
+func (b *octoExecutionBinding) commitOutputBatch(
+	ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain, stage bool, prior int,
+) error {
+	if prior < 0 || prior >= len(files) || (prior > 0 && !stage) {
+		return ErrScopeDenied
+	}
 	if !b.teamOrigin() || msg == nil || msg.SessionID != b.sessionID || msg.ID == "" || len(files) == 0 || len(files) > 50 {
 		return ErrScopeDenied
 	}
@@ -121,12 +137,22 @@ func (b *octoExecutionBinding) commitOutputs(ctx context.Context, msg *types.Mes
 			return err
 		}
 		list := []outputPointer{record}
+		matched := false
 		for _, o := range old {
 			if o.Input == record.Input {
-				// Only the original finalizer may seal a staged version. Never
-				// repeat external delivery on a duplicate preflight.
-				if stage || o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() ||
-					(o.Version != "" && o.Version != record.Version) || !slices.Equal(o.Hashes, record.Hashes) {
+				if matched || o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() {
+					return ErrScopeDenied
+				}
+				matched = true
+				if stage {
+					if prior == 0 || !o.Staged || !o.Uncertain || o.Version != outputVersion(files[:prior]) ||
+						!slices.Equal(o.Hashes, record.Hashes[:prior]) {
+						return ErrScopeDenied
+					}
+					list[0].Expires = o.Expires
+					continue
+				}
+				if (o.Version != "" && o.Version != record.Version) || !slices.Equal(o.Hashes, record.Hashes) {
 					return ErrScopeDenied
 				}
 				if !o.Staged {
@@ -146,7 +172,10 @@ func (b *octoExecutionBinding) commitOutputs(ctx context.Context, msg *types.Mes
 			}
 		}
 		if stage {
-			if err := stageOutputRows(tx, msg, files); err != nil {
+			if prior != 0 && !matched {
+				return ErrScopeDenied
+			}
+			if err := stageOutputRows(tx, msg, files, prior); err != nil {
 				return err
 			}
 		}
@@ -318,11 +347,10 @@ func recordOctoOutputs(ctx context.Context, msg *types.Message, textFiles []type
 	if binding == nil {
 		return
 	}
-	var outputs types.MessageArtifacts
-	uncertain := false
+	outputs, uncertain := textOutputSnapshot(ctx)
 	if turn != nil {
 		outputs = append(outputs, turn.outputs...)
-		uncertain = turn.uncertain
+		uncertain = uncertain || turn.uncertain
 	}
 	outputs = append(outputs, textFiles...)
 	if len(outputs) == 0 {

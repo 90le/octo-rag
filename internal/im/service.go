@@ -2329,6 +2329,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	}
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills) {
 		preparer, ok := s.sessionService.(interface {
@@ -3324,6 +3325,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	if err != nil {
 		return fmt.Errorf("create assistant message: %w", err)
 	}
+	bindTextOutput(ctx, assistantMsg)
 
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
@@ -3675,6 +3677,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	if err != nil {
 		return "", fmt.Errorf("create assistant message: %w", err)
 	}
+	bindTextOutput(ctx, assistantMsg)
 
 	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)

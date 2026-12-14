@@ -113,7 +113,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				}
 				return nil
 			}
-			ctx = octobusiness.WithFileDeliverySink(ctx, sink, validate)
+			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
 		}
 	}
 	return ctx

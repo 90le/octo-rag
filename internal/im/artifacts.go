@@ -58,6 +58,15 @@ type imDeliveredTextCollector interface {
 // Save only files actually delivered in this turn, after rechecking the same
 // principal and scope. Text delivery also works when the sandbox is unavailable.
 func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message) []types.MessageArtifact {
+	if _, staged := ctx.Value(textOutputKey{}).(*textOutputStage); staged {
+		// The text sink already persisted the original bytes. A nil return
+		// keeps post-send cleanup from reclaiming committed objects.
+		if files, _ := textOutputSnapshot(ctx); len(files) > 0 && msg != nil {
+			// Even an empty non-nil slice would delete all checkpointed rows.
+			msg.Artifacts = nil
+		}
+		return nil
+	}
 	if msg == nil || msg.ID == "" || msg.SessionID == "" {
 		return nil
 	}
@@ -262,7 +271,15 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 		return answer
 	}
+	textFiles, _ := textOutputSnapshot(ctx)
 	alreadyDeliveredText := map[string]bool{}
+	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+		stage.mu.Lock()
+		for _, name := range stage.attempted {
+			alreadyDeliveredText[name] = true
+		}
+		stage.mu.Unlock()
+	}
 	if octobusiness.HasDeliveredFile(ctx) {
 		if deliveredFiles, err := octobusiness.DeliveredTextFiles(ctx); err == nil {
 			for _, f := range deliveredFiles {
@@ -381,12 +398,16 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		artifacts = verified
 		if len(artifacts) == 0 || len(msg.Artifacts) != 0 || msg.IsFallback || msg.Role != "assistant" ||
 			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
-			binding.commitOutputs(callCtx, msg, artifacts, true, true) != nil {
+			binding.commitOutputBatch(callCtx, msg, append(textFiles, artifacts...), true, true, len(textFiles)) != nil {
 			return imUnconfirmedArtifactAnswer(answer) + failed
 		}
 	}
 	if len(artifacts) > 0 {
-		msg.Artifacts = append(msg.Artifacts, artifacts...)
+		// Never replace the durable text prefix with the sandbox suffix
+		// during the normal assistant update. Nil skips attachment writes.
+		if len(textFiles) == 0 {
+			msg.Artifacts = append(msg.Artifacts, artifacts...)
+		}
 		t.outputs = artifacts
 	}
 	sender, ok := t.req.adapter.(generatedFileSender)
