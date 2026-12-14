@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
+
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -841,4 +843,29 @@ func TestCanceledPanickingRunCannotQueueFollowup(t *testing.T) {
 	require.Len(t, g.Members[0].Runs, 1)
 	require.Equal(t, "cancelled", g.Members[0].Runs[0].State)
 	require.Nil(t, g.ParentWait)
+}
+
+func TestPublishOnlyDeliversSuccessfulArtifacts(t *testing.T) {
+	for _, tc := range []struct {
+		state                            string
+		cancel, partial, suspended, want bool
+	}{
+		{"succeeded", false, false, false, true},
+		{"succeeded", true, false, false, false},
+		{"succeeded", false, true, false, false},
+		{"succeeded", false, false, true, false},
+		{"failed", false, false, false, false},
+		{"interrupted", false, false, false, false},
+	} {
+		g := &Group{}
+		r := &Run{State: tc.state, CancelRequested: tc.cancel, Result: Result{
+			Truncated: tc.partial, Suspended: tc.suspended,
+			Artifacts: types.MessageArtifacts{{FileName: "report.md"}},
+		}}
+		publish(g, &Member{SessionID: "child"}, r)
+		require.Len(t, g.Events, 1)
+		require.Equal(t, tc.state, g.Events[0].Kind)
+		require.Equal(t, tc.want, strings.Contains(g.Events[0].Content, "report.md"), "%+v", tc)
+		require.Len(t, r.Result.Artifacts, 1, "transcript records stay intact")
+	}
 }

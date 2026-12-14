@@ -930,7 +930,10 @@ func TestCollaborationArtifactsSurviveRecoveryAndKeepChildOrigins(t *testing.T) 
 	spoofed.Kind = "message" // Model prose can never manufacture an attachment.
 	engine := &AgentEngine{}
 	var messages []chat.Message
-	engine.deliverCollaborationEvents(&messages, []collaboration.Event{a, b, a, spoofed}, 0, false)
+	partial := makeEvent("child-partial", "resource://"+strings.Repeat("p", 22))
+	partial.Kind = "failed"
+	require.NotContains(t, formatCollaborationEvent(partial), "File: ", "partial replies do not grant files")
+	engine.deliverCollaborationEvents(&messages, []collaboration.Event{a, b, a, spoofed, partial}, 0, false)
 	require.Contains(t, messages[0].Content, `File: "report.md" Reference: resource://`)
 	before := engine.collaborationArtifacts()
 	require.Len(t, before, 2)

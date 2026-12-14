@@ -186,3 +186,29 @@ func TestOctoOutputSelectionLeavesGeneralQuestionsAlone(t *testing.T) {
 		}))
 	}
 }
+
+func TestOctoOutputSelectionOnlyResendsConfirmedVersionOfThree(t *testing.T) {
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "请生成并发送三份文件", "")
+	defer req.cancel()
+	msg := &types.Message{ID: "original", SessionID: req.session.ID, Role: "assistant", IsCompleted: true}
+	for _, version := range []string{"first", "second", "third"} {
+		file := makeTestArtifact("report.pdf", []byte(version))
+		file.URL = "version-" + version
+		f.files.files[file.URL] = []byte(version)
+		msg.Artifacts = append(msg.Artifacts, file)
+	}
+	require.NoError(t, req.octoBinding.rememberOutputs(req.ctx, msg, msg.Artifacts, true))
+	f.messages.saved = msg
+
+	retry := f.admit(t, "owner", "group", "重发文件 2", "1")
+	f.service.executeQARequest(retry)
+	require.Empty(t, f.transport.sent)
+	require.Zero(t, f.files.reads)
+	require.Contains(t, f.reply(t, retry.msg), "确认重发文件 2")
+	confirmed := f.admit(t, "owner", "group", "确认重发文件 2", "1")
+	f.service.executeQARequest(confirmed)
+	require.Equal(t, [][]byte{[]byte("second")}, f.transport.sent)
+	require.Equal(t, []string{confirmed.msg.MessageID + "/report.pdf"}, f.transport.target)
+	require.Equal(t, 1, f.files.reads)
+}
