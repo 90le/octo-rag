@@ -57,7 +57,22 @@ export const connectionIdentity = (account: string) => get(`${root}/connections/
 export const saveConnection = (account: string, token: string, expected_bot_uid?: string) => put(`${root}/connections/${encodeURIComponent(account)}/credentials`, { token, expected_bot_uid }) as unknown as Promise<Envelope<OctoIdentity>>
 export const syncScopeName = (id: string) => post(`${root}/scopes/${encodeURIComponent(id)}/sync`, {}) as unknown as Promise<Envelope<OctoScope>>
 export const inspectMemberRole = (scope: string, uid: string) => get(`${root}/scopes/${encodeURIComponent(scope)}/members/${encodeURIComponent(uid)}/role`) as unknown as Promise<Envelope<{ uid: string; kind: string; role: string; can_manage_group: boolean; reason: string }>>
-export interface OctoChannelEvent {message_id:string;state:string;attempts:number;error_code:string;created_at:string;updated_at:string}
+type PermissionDecision = 'allowed' | 'denied' | 'unknown'
+export interface OctoPermissions {
+  decision: PermissionDecision
+  reason: string
+  capabilities: Record<string, PermissionDecision>
+  checked_at?: string
+  restrictions?: Record<string, string[]>
+  knowledge_count: number
+}
+export function inspectOctoPermissions(input: { scope_id: string; uid: string } | { channel_id: string; uid: string }) {
+  const channel = 'scope_id' in input ? 'by-scope' : input.channel_id
+  const body = 'scope_id' in input ? input : { private: true, uid: input.uid }
+  return post<Envelope<OctoPermissions>>('/api/v1/im-channels/' + encodeURIComponent(channel) + '/octo-permissions', body)
+}
+
+export interface OctoChannelEvent {message_id:string;session_id?:string;state:string;attempts:number;error_code:string;created_at:string;updated_at:string}
 export const channelEvents=(id:string)=>get(`/api/v1/im-channels/${encodeURIComponent(id)}/events`) as unknown as Promise<Envelope<OctoChannelEvent[]>>
 
 export interface OctoPage<T> { items: T[]; total: number }
