@@ -45,6 +45,8 @@ type SkillGrantBatch struct {
 	AgentIDs []string         `json:"agent_ids"`
 	Skills   []SkillGrantItem `json:"skills"`
 	Action   string           `json:"action"`
+	// CopyFromAgentID turns a grant into an insert-only copy of a reviewed subset.
+	CopyFromAgentID string `json:"copy_from_agent_id,omitempty"`
 }
 
 // SkillGrants lists non-revoked approvals for a catalog entry or an agent in this workspace.
@@ -115,6 +117,9 @@ func (b SkillGrantBatch) valid() bool {
 		}
 		seen[id] = true
 	}
+	if source := b.CopyFromAgentID; source != "" && (b.Action != "grant" || !valid(source) || seen[source]) {
+		return false
+	}
 	clear(seen)
 	for _, item := range b.Skills {
 		_, err := hex.DecodeString(item.BundleSHA256)
@@ -155,6 +160,7 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 			kinds[c.ID], _ = skillRequirements(bundle)
 		}
 	}
+	b.Skills = slices.Clone(b.Skills)
 	slices.SortFunc(b.Skills, func(a, b SkillGrantItem) int { return strings.Compare(a.ID, b.ID) })
 	return db.Transaction(func(tx *gorm.DB) error {
 		if b.Action == "revoke" {
@@ -172,16 +178,34 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 			return nil
 		}
 		var agents []types.CustomAgent
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id IN ?", tenant, b.AgentIDs).Order("id").Find(&agents).Error; err != nil {
+		ids := b.AgentIDs
+		if b.CopyFromAgentID != "" {
+			ids = append(slices.Clone(ids), b.CopyFromAgentID)
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id IN ?", tenant, ids).Order("id").Find(&agents).Error; err != nil {
 			return err
 		}
-		if len(agents) != len(b.AgentIDs) {
+		if len(agents) != len(ids) {
 			return apperrors.NewNotFoundError("agent not found")
+		}
+		var source types.CustomAgent
+		if b.CopyFromAgentID != "" {
+			index := slices.IndexFunc(agents, func(a types.CustomAgent) bool { return a.ID == b.CopyFromAgentID })
+			if index < 0 {
+				return apperrors.NewNotFoundError("agent not found")
+			}
+			source = agents[index]
+			agents = slices.Delete(agents, index, index+1)
 		}
 		for _, item := range b.Skills {
 			c, err := lockedSkill(tx, tenant, item.ID, item.BundleSHA256)
 			if err != nil {
 				return err
+			}
+			if source.ID != "" {
+				if err = s.checkSkillCopySource(ctx, tx, source, c, kinds[c.ID]); err != nil {
+					return err
+				}
 			}
 			if err = skillSnapshot(c).save(tx); err != nil {
 				return err
@@ -194,6 +218,18 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 					return apperrors.NewConflictError("script requires a sandbox with the verified installation")
 				}
 				row := skillGrant{TenantID: tenant, AgentID: a.ID, CatalogID: c.ID, BundleSHA256: c.BundleSHA256, Execution: kinds[c.ID], Name: c.Name, UpdatedAt: s.now()}
+				if source.ID != "" {
+					// Only a successful insert can win the race. A previous grant,
+					// including a revocation tombstone, aborts the entire batch.
+					res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected != 1 {
+						return apperrors.NewConflictError("target already has a grant or revocation for this skill")
+					}
+					continue
+				}
 				if err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "agent_id"}, {Name: "catalog_id"}}, DoUpdates: clause.AssignmentColumns([]string{"bundle_sha256", "execution", "updated_at", "name"})}).Create(&row).Error; err != nil {
 					return err
 				}
@@ -201,6 +237,24 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 		}
 		return nil
 	})
+}
+
+func (s *TenantSkillService) checkSkillCopySource(ctx context.Context, tx *gorm.DB, source types.CustomAgent, c *types.TenantSkillCatalogEntity, kind string) error {
+	var grants []skillGrant
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ? AND agent_id = ? AND catalog_id = ?", c.TenantID, source.ID, c.ID).
+		Find(&grants).Error
+	if err != nil {
+		return err
+	}
+	// A prompt may be explicitly approved as a template before selection.
+	// Scripts additionally require a selected, usable source installation.
+	if source.Config.AgentMode != "smart-reasoning" || source.ID == types.BuiltinSkillInstallerID ||
+		len(grants) != 1 || grants[0].Execution != kind || grants[0].Name != c.Name || grants[0].BundleSHA256 != c.BundleSHA256 ||
+		(kind == "sandbox" && (!selectedSkill(source.Config, c.Name) || !s.installedSkillApproved(ctx, tx, source, c))) {
+		return apperrors.NewConflictError("source skill is no longer active at the reviewed version")
+	}
+	return nil
 }
 
 func (s *TenantSkillService) installedSkillApproved(ctx context.Context, tx *gorm.DB, a types.CustomAgent, c *types.TenantSkillCatalogEntity) bool {
