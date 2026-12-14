@@ -26,6 +26,7 @@ CLI history before v0.3 is recorded in the project root
   (a directly-executable argv array — no shell-splitting or quoting).
 
 ### Added
+- A trusted launcher can supply a signed employee identity for read-only knowledge discovery and retrieval through the CLI and stdio MCP.
 - `session list --assistant` lists assistant history with the usual pagination and time filters. Ordinary chats remain the default.
 - `chat` / `session ask --reference` includes indexed citations, while
   `--verbose` includes reasoning, tools, and lifecycle events. MCP `chat` /

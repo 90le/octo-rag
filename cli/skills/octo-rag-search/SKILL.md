@@ -13,6 +13,16 @@ resolution, the JSON envelope, exit codes, streaming/NDJSON output).
 Octo gives you several ways to "ask about a knowledge base." Picking the wrong
 one wastes turns or returns the wrong shape. Use the decision table.
 
+## Employee retrieval
+
+When a trusted launcher supplies `OCTO_RAG_EXTERNAL_USER_TOKEN`, use only
+`octo kb list` and `octo search chunks "<question>" --kb <id>`. The matching
+stdio MCP tools are `kb_list` and `search_chunks`. Keep document and chunk IDs
+with the evidence. Attribute any summary to those excerpts and say when they
+are insufficient. Do not call chat, download, write, or send tools. On denial
+stop and request renewed access through the launcher. Never print credentials,
+ask the user for a token, or retry with a different identity.
+
 ## Pick the command by your goal
 
 | Your goal | Command | LLM synthesis? | Returns |

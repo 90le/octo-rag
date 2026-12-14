@@ -137,6 +137,10 @@ type sessionAskService interface {
 // corresponding *Output struct.
 func registerTools(server *mcpsdk.Server, svc ServiceClient) {
 	addKBList(server, svc)
+	if cmdutil.EmployeeMode() {
+		addSearchChunks(server, svc)
+		return
+	}
 	addKBView(server, svc)
 	addDocList(server, svc)
 	addDocView(server, svc)
@@ -426,7 +430,7 @@ func addSearchChunks(server *mcpsdk.Server, svc knowledgeService) {
 		if limit > 1000 {
 			return toolErrorResult(cmdutil.NewError(cmdutil.CodeInputInvalidArgument, "limit must be in 1..1000")), nil, nil
 		}
-		results, err := svc.HybridSearch(ctx, in.KBID, &sdk.SearchParams{
+		results, err := cmdutil.SearchChunks(ctx, svc, in.KBID, &sdk.SearchParams{
 			QueryText:        in.Query,
 			MatchCount:       limit,
 			VectorThreshold:  in.VectorThreshold,

@@ -243,6 +243,10 @@ func buildClientFromEnv(f *Factory) (client *sdk.Client, handled bool, err error
 	if err := CheckConnectionEnv(); err != nil {
 		return nil, true, err
 	}
+	if EmployeeMode() {
+		c, err := employeeClient()
+		return c, true, err
+	}
 	token := strings.TrimSpace(identity.Env("TOKEN"))
 	apiKey := strings.TrimSpace(identity.Env("API_KEY"))
 	if token == "" && apiKey == "" {

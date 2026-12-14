@@ -269,6 +269,10 @@ GitHub 手动／定时同步后显示最后成功时间和固定提交；失败�
 
 ## 员工代理检索（可选）
 
+可信启动器为单个 CLI 或 stdio MCP 进程同时注入 `OCTO_RAG_HOST`、`OCTO_RAG_API_KEY` 和 `OCTO_RAG_EXTERNAL_USER_TOKEN`。地址必须是明确的 HTTPS 站点根地址，只有本地测试可用数字回环 HTTP。员工令牌由签发方提供，不能把签名密钥交给模型。不要混用配置档、登录令牌或不同前缀。
+
+员工模式仅支持 `octo-rag kb list`、`octo-rag search chunks "问题" --kb <id>`，以及 `octo-rag mcp serve` 提供的 `kb_list`、`search_chunks`。一次检索一个库，最多 200 个结果。保留资料和片段编号以便核查。无权时停止，不得改用其他身份重试。此模式不授予对话、下载、写入或外发权限。
+
 工作区所有者可在 `/api/v1/tenants/:id/api-principal-config` 的现有 GET、PUT 配置中按工作区应用设置 `employee_access`。仅限 `signed_token` 模式。配置前核实签名主体、在职员工、有效成员关系和获准知识库。映射只适合可按整个知识库授权的资料，尚不适用于需要逐文档分级的资料。集团目录变更须同步更新成员关系和授权，当前未接入自动同步。
 
 - 映射以工作区应用密钥的数字 ID 为键，值为绑定列表。每项包含签名主体 `subject`、用户 `user_id` 和非空 `knowledge_base_ids`。同一应用不能重复映射一个主体。旧客户端省略字段时保留原绑定，提交某键的空列表会拒绝该应用的所有员工请求。
