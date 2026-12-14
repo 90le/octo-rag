@@ -121,3 +121,9 @@ test('install step shows parsed skill and sandbox backend details', () => {
 test('install status names the version still running while an upgrade is pending or failed', () => {
   assert.match(source, /const served = servedPreviousText\(t, inst\)\n  if \(served\) return served/)
 })
+
+test('skill settings supports dual-entry agent grants and snapshot collections', () => {
+  assert.match(source, /SkillGrantDialog/)
+  assert.match(source, /SkillCollectionDialog/)
+  assert.match(source, /settings\.skills\.center\.collections/)
+})

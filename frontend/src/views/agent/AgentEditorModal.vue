@@ -1420,6 +1420,8 @@
                   @click="showSkillAdd = true">{{ $t('settings.skills.addSkill') }}</t-button>
                 <t-button v-if="grantAgentId && !props.readOnly" size="small" variant="text" theme="primary"
                   @click="showGrantCopy = true">{{ $t('settings.skills.center.copy') }}</t-button>
+                <t-button v-if="grantAgentId && !props.readOnly" size="small" variant="text" theme="primary"
+                  @click="showSkillCollections = true">{{ $t('settings.skills.center.collections') }}</t-button>
               </label>
               <p class="desc">{{ skillsSelectionHint }}</p>
             </div>
@@ -1922,6 +1924,8 @@
     :item="grantItem" mode="agents" :agent-id="grantAgentId" @close="closeSkillAction" />
   <SkillGrantCopyDialog v-if="showGrantCopy && grantAgentId && !props.readOnly"
     :agent-id="grantAgentId" @close="showGrantCopy = false" @changed="syncInstalledSkills(true, true)" />
+  <SkillCollectionDialog v-if="showSkillCollections && grantAgentId && !props.readOnly"
+    :agent-id="grantAgentId" @close="showSkillCollections = false" @changed="syncInstalledSkills(true, true)" />
 
   <SettingDrawer
     v-model:visible="showSkillProgress"
@@ -1988,6 +1992,7 @@ import { normalizeLegacyToolNames } from '@/utils/legacy-tool-names';
 import { installSkillCatalog, listAgentSkillGrants, type SkillCatalogItem, type SkillGrant } from '@/api/skill';
 import SkillGrantDialog from '@/views/settings/SkillGrantDialog.vue';
 import SkillGrantCopyDialog from '@/views/settings/SkillGrantCopyDialog.vue';
+import SkillCollectionDialog from '@/views/settings/SkillCollectionDialog.vue';
 import SkillSettings from '@/views/settings/SkillSettings.vue';
 import { installUpgradable, servedPreviousText, upgradeVersions } from '@/utils/skillUpgrade';
 import { type WebSearchProviderEntity } from '@/api/web-search-provider';
@@ -2281,6 +2286,7 @@ const skillTargetId = computed(() =>
 const hasSandboxSelected = computed(() => !!skillTargetId.value);
 const showSkillAdd = ref(false)
 const showGrantCopy = ref(false)
+const showSkillCollections = ref(false)
 const grantItem = ref<SkillCatalogItem | null>(null)
 const skillGrants = ref<SkillGrant[]>([])
 const grantAgentId = computed(() => props.visible && authStore.hasRole('admin') && editorMode.value === 'edit'
@@ -2295,6 +2301,7 @@ let skillRequest = 0
 watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], () => {
   skillRequest++
   showGrantCopy.value = false
+  showSkillCollections.value = false
   skillGrants.value = []
   showSkillAdd.value = false
   grantItem.value = null

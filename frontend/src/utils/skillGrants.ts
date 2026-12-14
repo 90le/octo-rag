@@ -1,4 +1,11 @@
-import type { SkillGrant, SkillGrantBatch, SkillVersion } from '../api/skill'
+import type {
+  SkillCollection,
+  SkillCollectionApplyInput,
+  SkillCollectionInput,
+  SkillGrant,
+  SkillGrantBatch,
+  SkillVersion,
+} from '../api/skill'
 
 type SkillPin = SkillGrantBatch['skills'][number]
 
@@ -33,4 +40,39 @@ export function canRollbackSkill(version: SkillVersion, current: string) {
   return !version.current && (version.execution === 'prompt' || version.execution === 'sandbox')
     && /^[a-f0-9]{64}$/i.test(current) && /^[a-f0-9]{64}$/i.test(version.bundle_sha256)
     && version.bundle_sha256 !== current
+}
+
+export function buildSkillCollectionSavePayload(
+  name: string,
+  description: string,
+  pins: readonly SkillPin[],
+  existing?: Pick<SkillCollection, 'id' | 'revision'> | null,
+): SkillCollectionInput | null {
+  const trimmedName = name.trim()
+  const trimmedDesc = description.trim()
+  if (!trimmedName || [...trimmedName].length > 120 || [...trimmedDesc].length > 500) return null
+  if (!pins.length || pins.length > 50 || !pins.every(validPin) || new Set(pins.map(p => p.id)).size !== pins.length) return null
+  const items = pins.map(({ id, bundle_sha256 }) => ({ id, bundle_sha256: bundle_sha256.toLowerCase() }))
+  if (!existing) {
+    return { name: trimmedName, description: trimmedDesc || undefined, items }
+  }
+  if (!validId(existing.id) || existing.revision < 1) return null
+  return {
+    id: existing.id,
+    name: trimmedName,
+    description: trimmedDesc || undefined,
+    items,
+    expected_revision: existing.revision,
+  }
+}
+
+export function buildSkillCollectionApplyPayload(
+  collection: Pick<SkillCollection, 'revision' | 'items'> | null | undefined,
+  agentIds: readonly string[],
+): SkillCollectionApplyInput | null {
+  if (!collection || collection.revision < 1) return null
+  if (!collection.items?.length || collection.items.length > 50 || !collection.items.every(validPin)) return null
+  if (!agentIds.length || agentIds.length > 50 || !agentIds.every(validId) || new Set(agentIds).size !== agentIds.length) return null
+  if (agentIds.length * collection.items.length > 250) return null
+  return { agent_ids: [...agentIds], expected_revision: collection.revision }
 }

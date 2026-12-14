@@ -62,6 +62,28 @@ export interface SkillGrantBatch {
   copy_from_agent_id?: string;
 }
 
+export interface SkillCollection {
+  id: string;
+  name: string;
+  description?: string;
+  items: { id: string; bundle_sha256: string }[];
+  revision: number;
+  updated_at: string;
+}
+
+export interface SkillCollectionInput {
+  id?: string;
+  name: string;
+  description?: string;
+  items: { id: string; bundle_sha256: string }[];
+  expected_revision?: number;
+}
+
+export interface SkillCollectionApplyInput {
+  agent_ids: string[];
+  expected_revision: number;
+}
+
 export interface SkillCatalogRegisterResult {
   id: string;
   name: string;
@@ -118,6 +140,22 @@ export function listAgentSkillGrants(agentId: string) {
 
 export function changeSkillGrants(snapshot: SkillGrantBatch) {
   return post('/api/v1/skills/catalog/grants', snapshot);
+}
+
+export function listSkillCollections() {
+  return get<{ data: SkillCollection[] }>('/api/v1/skills/catalog/collections');
+}
+
+export function saveSkillCollection(input: SkillCollectionInput) {
+  return post<{ data: SkillCollection }>('/api/v1/skills/catalog/collections', input);
+}
+
+export function deleteSkillCollection(id: string) {
+  return del(`/api/v1/skills/catalog/collections/${encodeURIComponent(id)}`);
+}
+
+export function applySkillCollection(id: string, input: SkillCollectionApplyInput) {
+  return post(`/api/v1/skills/catalog/collections/${encodeURIComponent(id)}/apply`, input);
 }
 
 export function registerSkillCatalogFromSource(source: string) {
