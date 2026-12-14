@@ -105,7 +105,7 @@ func authorizeLoadedKnowledge(
 	if !searchTargets.ContainsKB(knowledge.KnowledgeBaseID) {
 		return nil, fmt.Errorf("knowledge base %s is not within the current Agent scope", knowledge.KnowledgeBaseID)
 	}
-	if types.HasIMKnowledgeScope(ctx) && !types.IsPublishedKnowledgeForAnswer(knowledge) {
+	if (types.HasIMKnowledgeScope(ctx) || knowledge.OctoLifecycle != nil) && !types.IsCurrentReferenceDocument(knowledge) {
 		return nil, fmt.Errorf("document is not available in the current answer scope")
 	}
 	allowed, err := searchTargetsAllowKnowledgeID(
@@ -130,37 +130,32 @@ func authorizeChunkInSearchTargets(
 	chunkID string,
 	chunkService interfaces.ChunkService,
 	knowledgeService interfaces.KnowledgeService,
-) (*types.Chunk, error) {
+) (*types.Knowledge, *types.Chunk, error) {
 	chunkID = strings.TrimSpace(chunkID)
 	if chunkID == "" {
-		return nil, fmt.Errorf("chunk_id is required")
+		return nil, nil, fmt.Errorf("chunk_id is required")
 	}
 	if chunkService == nil {
-		return nil, fmt.Errorf("chunk service is unavailable")
+		return nil, nil, fmt.Errorf("chunk service is unavailable")
 	}
 	chunk, err := chunkService.GetChunkByIDOnly(ctx, chunkID)
 	if err != nil || chunk == nil {
-		if err == nil {
-			err = fmt.Errorf("empty result")
-		}
-		return nil, fmt.Errorf("chunk %s not found: %w", chunkID, err)
+		return nil, nil, fmt.Errorf("id %s is neither a document (doc://N) nor a chunk (chunk://N) in the current scope", chunkID)
 	}
 	if !chunk.IsEnabled {
-		return nil, fmt.Errorf("chunk %s is disabled", chunk.ID)
+		return nil, nil, fmt.Errorf("chunk %s is disabled", chunk.ID)
 	}
 	if !searchTargets.ContainsKB(chunk.KnowledgeBaseID) {
-		return nil, fmt.Errorf("knowledge base %s is not within the current Agent scope", chunk.KnowledgeBaseID)
+		return nil, nil, fmt.Errorf("knowledge base %s is not within the current Agent scope", chunk.KnowledgeBaseID)
 	}
-	allowed, err := searchTargetsAllowKnowledgeID(
-		ctx, searchTargets, chunk.KnowledgeID, chunk.KnowledgeBaseID, knowledgeService,
-	)
+	knowledge, err := authorizeKnowledgeInSearchTargets(ctx, searchTargets, chunk.KnowledgeID, knowledgeService)
 	if err != nil {
-		return nil, fmt.Errorf("failed to validate chunk scope: %w", err)
+		return nil, nil, err
 	}
-	if !allowed {
-		return nil, fmt.Errorf("chunk %s is not within the current @mention scope", chunk.ID)
+	if chunk.ID != chunkID || chunk.DeletedAt.Valid || knowledge.ID != chunk.KnowledgeID || knowledge.KnowledgeBaseID != chunk.KnowledgeBaseID || knowledge.TenantID != chunk.TenantID {
+		return nil, nil, fmt.Errorf("chunk is not part of the authorized document")
 	}
-	return chunk, nil
+	return knowledge, chunk, nil
 }
 
 // validateKnowledgeBaseIDsInSearchTargets rejects hallucinated, stale, or

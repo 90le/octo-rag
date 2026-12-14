@@ -327,11 +327,20 @@ func (s *sessionService) AgentQA(
 	// Ordinary Agent sessions replay prior tool steps. Scoped IM knowledge
 	// sessions retain the conversation but omit prior tool transcripts so each
 	// new turn retrieves evidence from its current authorized source scope.
+	history := &agentHistoryEvidence{
+		MessageRepository: s.messageRepo, documents: s.knowledgeService,
+		chunks: s.chunkService, targets: agentConfig.SearchTargets,
+	}
+	if req.Resume != nil {
+		if err := history.validateResume(ctx, req.Resume.Snapshot); err != nil {
+			return err
+		}
+	}
 	var llmContext []chat.Message
 	if agentConfig.MultiTurnEnabled {
 		budget := agent.HistoryTokenBudget(agentConfig)
 		llmContext, agentConfig.ContextTokenScale, err = LoadAgentHistory(
-			ctx, s.messageRepo, sessionID, budget, agentConfig.RetainRetrievalHistory,
+			ctx, history, sessionID, budget, agentConfig.RetainRetrievalHistory,
 		)
 		if err != nil {
 			logger.Warnf(ctx, "Failed to load agent history from DB: %v, continuing without history", err)

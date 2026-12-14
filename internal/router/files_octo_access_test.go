@@ -27,7 +27,7 @@ type octoRouterCatalog struct {
 func TestOctoFilesProxyUnregisteredArtifact(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:router_unregistered_octo?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}, &types.ResourceAccessGrant{}))
+	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}, &types.ResourceAccessGrant{}, &types.Knowledge{}))
 	for _, sql := range []string{
 		`CREATE TABLE sessions (id text, tenant_id integer)`,
 		`CREATE TABLE messages (id text, session_id text)`,
@@ -72,6 +72,11 @@ func TestOctoFilesProxyUnregisteredArtifact(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Equal(t, "secret", response.Body.String())
 	require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
+
+	// Recheck old links even when the same file has a message artifact alias.
+	require.NoError(t, db.Exec(`INSERT INTO knowledges (id,tenant_id,file_path,custom_metadata,octo_lifecycle) VALUES ('d',7,'local://7/exports/private.pdf','{}','{"state":"pending"}')`).Error)
+	require.Equal(t, http.StatusForbidden, request("alice").Code)
+	require.Equal(t, 1, opens)
 }
 
 func (s *octoRouterCatalog) CheckOctoArtifactAccess(context.Context, uint64, string) (bool, bool, error) {

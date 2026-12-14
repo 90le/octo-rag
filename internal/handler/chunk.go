@@ -78,6 +78,13 @@ func (h *ChunkHandler) GetChunkByIDOnly(c *gin.Context) {
 		return
 	}
 
+	if chunk == nil {
+		_ = c.Error(errors.NewNotFoundError("Chunk not found"))
+		return
+	}
+	if !h.checkChunkDocument(c, chunk.KnowledgeID, chunk) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    chunk,
@@ -142,6 +149,9 @@ func (h *ChunkHandler) ListKnowledgeChunks(c *gin.Context) {
 
 	// The route-level guard has rewritten the request's tenant context
 	// to the effective tenant for shared KBs.
+	if !h.checkChunkDocument(c, knowledgeID, nil) {
+		return
+	}
 	result, err := h.service.ListPagedChunksByKnowledgeID(ctx, knowledgeID, &pagination, chunkType)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
@@ -283,6 +293,9 @@ func (h *ChunkHandler) ListChunkRevisions(c *gin.Context) {
 	chunk, _, err := h.fetchChunkAndVerifyOwnership(c)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if !h.checkChunkDocument(c, chunk.KnowledgeID, chunk) {
 		return
 	}
 	items, err := h.service.ListChunkRevisions(c.Request.Context(), chunk.ID)

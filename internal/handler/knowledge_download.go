@@ -95,7 +95,7 @@ func (h *KnowledgeHandler) BatchDownloadKnowledge(c *gin.Context) {
 	// 在读取任何文件之前检查整批文档，防止混入其他知识库或租户的 ID。
 	for _, id := range ids {
 		item := byID[id]
-		if item == nil {
+		if item == nil || !canReadManagedKnowledge(c, item, h.kgService) {
 			_ = c.Error(errors.NewNotFoundError("部分文档不存在或不属于当前知识库，请刷新列表后重试"))
 			return
 		}

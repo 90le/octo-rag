@@ -15,10 +15,10 @@ type historyScope struct {
 	chunks    interfaces.ChunkRepository
 }
 
-// permitsHistoryRef uses only this turn's resolved targets. A missing target
+// PermitsHistoryRef uses only this turn's resolved targets. A missing target
 // must not fall back to raw request IDs. Tag-scoped FAQ references cannot be
 // reused without checking their current chunk tag.
-func permitsHistoryRef(ctx context.Context, targets types.SearchTargets, ref *types.SearchResult, c *types.Chunk) bool {
+func PermitsHistoryRef(ctx context.Context, targets types.SearchTargets, ref *types.SearchResult, c *types.Chunk) bool {
 	if ref == nil || ref.KnowledgeBaseID == "" || ref.KnowledgeID == "" || ref.ID == "" ||
 		!types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
 		return false
@@ -58,7 +58,7 @@ func (v historyScope) current(ctx context.Context, cm *types.ChatManage, history
 			continue
 		}
 		for _, r := range h.KnowledgeReferences {
-			if permitsHistoryRef(ctx, cm.SearchTargets, r, nil) {
+			if PermitsHistoryRef(ctx, cm.SearchTargets, r, nil) {
 				if len(refs[r.KnowledgeID]) == 0 {
 					ids = append(ids, r.KnowledgeID)
 				}
@@ -122,7 +122,7 @@ rounds:
 				continue rounds
 			}
 			k, c := docs[r.KnowledgeID], chunks[r.ID]
-			if !types.MatchesReferenceChunk(k, c, r) || !permitsHistoryRef(ctx, cm.SearchTargets, r, c) {
+			if !types.MatchesReferenceChunk(k, c, r) || !PermitsHistoryRef(ctx, cm.SearchTargets, r, c) {
 				continue rounds
 			}
 			// Never replay stale filenames, sources, implicit links or metadata.

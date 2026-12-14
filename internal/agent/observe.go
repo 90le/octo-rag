@@ -1136,6 +1136,9 @@ func countTotalToolCalls(steps []types.AgentStep) int {
 // may become stale across turns (KB can be switched, updated, or deleted).
 // Historical results from these tools are redacted to force fresh retrieval.
 var kbToolNames = map[string]bool{
+	agenttools.ToolSourceBrowse:        true,
+	agenttools.ToolGitHubReleaseLookup: true,
+	agenttools.ToolWikiReadIssue:       true,
 	agenttools.ToolSearchKnowledge:     true,
 	agenttools.ToolReadDocument:        true,
 	agenttools.ToolListDocuments:       true,
@@ -1148,6 +1151,24 @@ var kbToolNames = map[string]bool{
 	agenttools.LegacyToolListKnowledgeChunks: true,
 	agenttools.LegacyToolGetDocumentInfo:     true,
 	agenttools.LegacyToolWikiReadSourceDoc:   true,
+}
+
+// IsKnowledgeHistoryTool identifies calls whose output cannot be replayed
+// solely on the authority of an earlier session.
+func IsKnowledgeHistoryTool(name string) bool {
+	return kbToolNames[name]
+}
+
+func HasKnowledgeHistory(steps []types.AgentStep) bool {
+	for _, step := range steps {
+		for _, call := range step.ToolCalls {
+			if IsKnowledgeHistoryTool(call.Name) ||
+				(call.Target != nil && (IsKnowledgeHistoryTool(call.Target.Name) || IsKnowledgeHistoryTool(call.Target.ToolName))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // redactHistoryKBResults replaces full KB tool results in historical context

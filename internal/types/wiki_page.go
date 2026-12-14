@@ -810,6 +810,11 @@ func (WikiPageIssue) TableName() string {
 // carried — the backend projects SELECT slug, title, summary so a 40k-
 // page KB does not pay for TEXT content transport on every index open.
 type WikiIndexEntry struct {
+	// Internal evidence for answer-time checks. Never publish source IDs or lifecycle data in the directory.
+	TenantID     uint64      `json:"-"`
+	Status       string      `json:"-"`
+	SourceRefs   StringArray `json:"-" gorm:"type:json"`
+	UpdatedAt    time.Time   `json:"-"`
 	Slug         string      `json:"slug"`
 	Title        string      `json:"title"`
 	Summary      string      `json:"summary"`
@@ -837,9 +842,10 @@ type WikiIndexGroup struct {
 // from the index repo's light-column projection, keeping index reads
 // O(page_size) regardless of KB size.
 type WikiIndexResponse struct {
-	Intro   string           `json:"intro"`
-	Version int              `json:"version"`
-	Groups  []WikiIndexGroup `json:"groups"`
+	IntroSource *WikiPage        `json:"-"`
+	Intro       string           `json:"intro"`
+	Version     int              `json:"version"`
+	Groups      []WikiIndexGroup `json:"groups"`
 }
 
 // WikiPageLite is a slim projection of WikiPage carrying only the fields

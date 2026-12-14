@@ -719,6 +719,10 @@ func (h *KnowledgeHandler) GetKnowledge(c *gin.Context) {
 		c.Error(errors.NewNotFoundError("Knowledge not found"))
 		return
 	}
+	if !canReadManagedKnowledge(c, knowledge, h.kgService) {
+		_ = c.Error(errors.NewNotFoundError("Knowledge not found"))
+		return
+	}
 
 	logger.Infof(ctx, "Knowledge retrieved successfully, ID: %s, title: %s",
 		secutils.SanitizeForLog(knowledge.ID), secutils.SanitizeForLog(knowledge.Title))
@@ -763,6 +767,10 @@ func (h *KnowledgeHandler) GetKnowledgeSpans(c *gin.Context) {
 	knowledge, _, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if !canReadManagedKnowledge(c, knowledge, h.kgService) {
+		_ = c.Error(errors.NewNotFoundError("Knowledge not found"))
 		return
 	}
 
@@ -1225,6 +1233,9 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 		return
 	}
 
+	if rows, ok := result.Data.([]*types.Knowledge); ok {
+		result.Data = filterManagedKnowledge(c, rows, h.kgService)
+	}
 	logger.Infof(
 		ctx,
 		"Knowledge list retrieved successfully, knowledge base ID: %s, total: %d",
@@ -2116,9 +2127,13 @@ func (h *KnowledgeHandler) DownloadKnowledgeFile(c *gin.Context) {
 	// Keep a handler-level Editor check in addition to the route guard. The
 	// original file is more sensitive than parsed-content reads and must not
 	// be downloadable through a read-only organization share.
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	knowledge, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if !canReadManagedKnowledge(c, knowledge, h.kgService) {
+		_ = c.Error(errors.NewNotFoundError("Knowledge not found"))
 		return
 	}
 	logger.Infof(ctx, "Retrieving knowledge file, ID: %s", secutils.SanitizeForLog(id))
@@ -2160,9 +2175,13 @@ func (h *KnowledgeHandler) PreviewKnowledgeFile(c *gin.Context) {
 		return
 	}
 
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
+	knowledge, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if !canReadManagedKnowledge(c, knowledge, h.kgService) {
+		_ = c.Error(errors.NewNotFoundError("Knowledge not found"))
 		return
 	}
 
@@ -2295,6 +2314,7 @@ func (h *KnowledgeHandler) GetKnowledgeBatch(c *gin.Context) {
 		knowledges = filterKnowledgesByKBAllowSet(knowledges, allowedKBSet)
 	}
 
+	knowledges = filterManagedKnowledge(c, knowledges, h.kgService)
 	h.attachLastActivity(ctx, knowledges)
 
 	logger.Infof(ctx, "Batch knowledge retrieval successful, requested count: %d, returned count: %d",
@@ -3033,7 +3053,7 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"success":  true,
-			"data":     knowledges,
+			"data":     filterManagedKnowledge(c, knowledges, h.kgService),
 			"has_more": hasMore,
 			"total":    total,
 		})
@@ -3058,7 +3078,7 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"success":  true,
-			"data":     knowledges,
+			"data":     filterManagedKnowledge(c, knowledges, h.kgService),
 			"has_more": hasMore,
 			"total":    total,
 		})
@@ -3075,7 +3095,7 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":  true,
-		"data":     knowledges,
+		"data":     filterManagedKnowledge(c, knowledges, h.kgService),
 		"has_more": hasMore,
 		"total":    total,
 	})

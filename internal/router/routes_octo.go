@@ -56,6 +56,8 @@ func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacG
 	admin.DELETE("/scopes/:scope_id/managed-knowledge-bases/:id", g.KBAccessWrite("id"), h.RevokeKnowledgeManagement)
 	admin.PUT("/scopes/:scope_id/knowledge-bases/:id", g.KBAccessWrite("id"), h.Bind)
 	admin.DELETE("/scopes/:scope_id/knowledge-bases/:id", g.KBAccessWrite("id"), h.Unbind)
+	admin.GET("/knowledge-bases/:id/documents/:knowledge_id/lifecycle", g.KBAccessWrite("id"), h.KnowledgeLifecycle)
+	admin.PUT("/knowledge-bases/:id/documents/:knowledge_id/lifecycle", g.KBAccessWrite("id"), h.KnowledgeLifecycle)
 	admin.GET("/knowledge-bases/:id/scopes", g.KBAccessRead("id"), h.Uses)
 	admin.GET("/knowledge-bases/:id/effective-scopes", g.KBAccessRead("id"), h.EffectiveUses)
 }
