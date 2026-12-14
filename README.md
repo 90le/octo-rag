@@ -1,6 +1,6 @@
-# 业问 Octo（octo-rag）
+# 业问 · Octo RAG
 
-业问 Octo 把团队知识库接到 Octo IM 和网页。成员可以在群里提问、查阅依据，运营人员可以从网页接手同一条对话，把未解决的问题整理成可复用的知识。
+业问 · Octo RAG 是秒针面向业务团队的企业知识问答平台，支持通过 Octo IM 和网页使用团队知识库。成员可以在群里提问、查阅依据，运营人员可以从网页接手同一条对话，把未解决的问题整理成可复用的知识。
 
 ## 从哪里开始
 
@@ -9,6 +9,7 @@
 | 建立知识库，接入文档或代码，配置问答模型 | [配置指南](docs/product/configuration.md) · [数据源](docs/product/datasources.md) |
 | 让机器人在授权会话中回答，查清工具和文件的访问范围 | [IM 沙箱](docs/product/im-sandbox.md) · [渠道能力](internal/im/octo/CAPABILITIES.md) |
 | 复核回答、处理反馈、安排报告 | [知识运营工作台](docs/product/knowledge-ops.md) |
+| 让脚本或个人智能助手按权限检索知识 | [`octo-rag` 命令行](cli/README.md) · [MCP](docs/guides/03-features/08-mcp.md) · [HTTP API](docs/guides/04-api/01-api-overview.md) |
 | 本地开发、了解扩展边界、同步上游 | [上手指南](docs/workflow/onboarding.md) · [架构](docs/product/architecture.md) · [上游移植](docs/workflow/upstream.md) |
 | 构建、升级或排障 | [构建与部署](docs/ops/deploy.md) · [上线流程](docs/ops/release-procedure.md) · [运维手册](docs/ops/runbook.md) |
 
