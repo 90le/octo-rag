@@ -146,210 +146,9 @@ jobs:
             WeKnora-lite_*.tar.gz.sha256
           retention-days: 3
 
-  # ── 2b. Build Desktop APP per platform (Wails) ──
-  build-desktop-app:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-14
-            platform: darwin/universal
-            arch_label: macOS_universal
-            artifact_name: desktop-macos-universal
-          - os: macos-14
-            platform: darwin/amd64
-            arch_label: macOS_amd64
-            artifact_name: desktop-macos-amd64
-          - os: macos-14
-            platform: darwin/arm64
-            arch_label: macOS_arm64
-            artifact_name: desktop-macos-arm64
-          - os: ubuntu-latest
-            platform: linux/amd64
-            arch_label: linux_amd64
-            artifact_name: desktop-linux-amd64
-          - os: windows-latest
-            platform: windows/amd64
-            arch_label: windows_amd64
-            artifact_name: desktop-windows-amd64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    env:
-      CGO_ENABLED: 1
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
-
-      - name: Install NSIS (Windows)
-        if: runner.os == 'Windows'
-        run: choco install nsis -y
-
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Pre-compile Go packages (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
-          cd cmd/desktop
-          go build -p 1 -buildvcs=false -tags "desktop,sqlite_fts5,production" -o _prebuild_tmp.exe . || true
-          rm -f _prebuild_tmp.exe
-
-      - name: Build desktop app
-        shell: bash
-        run: |
-          export EDITION=lite
-          export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
-          eval "$(./scripts/get_version.sh env)"
-          LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
-
-          BUILD_TAGS="sqlite_fts5"
-          NSIS_FLAG=""
-
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            BUILD_TAGS="sqlite_fts5 webkit2_41"
-          fi
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
-          fi
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            NSIS_FLAG="-nsis"
-            bash ./scripts/copy-licenses.sh cmd/desktop/build/windows/installer/.license-bundle
-          fi
-
-          bash ./scripts/check-license-bundle.sh
-          cd cmd/desktop
-          wails build -clean \
-            -tags "${BUILD_TAGS}" \
-            -platform "${{ matrix.platform }}" \
-            ${NSIS_FLAG} \
-            -ldflags="${LDFLAGS}" \
-            -o "WeKnora Lite"
-
-      # ── macOS: bundle .app with resources, then create DMG ──
-      - name: Package macOS app
-        if: runner.os == 'macOS'
-        run: |
-          APP_BUNDLE="WeKnora Lite.app"
-          SRC="cmd/desktop/build/bin/${APP_BUNDLE}"
-          RESOURCES="${SRC}/Contents/Resources"
-
-          mkdir -p "${RESOURCES}/config"
-          mkdir -p "${RESOURCES}/migrations/sqlite"
-          bash ./scripts/copy-licenses.sh "${RESOURCES}"
-
-          if [ -f .env.lite.example ]; then
-            cp .env.lite.example "${RESOURCES}/.env"
-          fi
-          if [ -d migrations/sqlite ]; then
-            cp -r migrations/sqlite/* "${RESOURCES}/migrations/sqlite/"
-          fi
-          if [ -d config ]; then
-            cp -r config/* "${RESOURCES}/config/"
-          fi
-
-          DMG_NAME="WeKnora-Lite-App_${{ steps.ver.outputs.version }}_${{ matrix.arch_label }}"
-
-          DMG_SRC="dmg_staging"
-          mkdir -p "${DMG_SRC}"
-          cp -R "cmd/desktop/build/bin/${APP_BUNDLE}" "${DMG_SRC}/"
-          ln -s /Applications "${DMG_SRC}/Applications"
-
-          hdiutil create -volname "Octo Lite" \
-            -srcfolder "${DMG_SRC}" \
-            -ov -format UDZO \
-            "${DMG_NAME}.dmg"
-
-          LICENSE_CHECK_MOUNT="$(mktemp -d)"
-          hdiutil attach -readonly -nobrowse -mountpoint "${LICENSE_CHECK_MOUNT}" "${DMG_NAME}.dmg"
-          trap 'hdiutil detach "${LICENSE_CHECK_MOUNT}"' EXIT
-          bash ./scripts/check-license-bundle.sh --bundle "${LICENSE_CHECK_MOUNT}/${APP_BUNDLE}/Contents/Resources"
-
-          shasum -a 256 "${DMG_NAME}.dmg" > "${DMG_NAME}.dmg.sha256"
-
-      # ── Linux: package tarball ──
-      - name: Package Linux app
-        if: runner.os == 'Linux'
-        run: |
-          ARCHIVE="WeKnora-Lite-App_${{ steps.ver.outputs.version }}_${{ matrix.arch_label }}"
-          mkdir -p "${ARCHIVE}"
-          cp "cmd/desktop/build/bin/WeKnora Lite" "${ARCHIVE}/"
-          bash ./scripts/copy-licenses.sh "${ARCHIVE}"
-          if [ -f .env.lite.example ]; then
-            cp .env.lite.example "${ARCHIVE}/"
-          fi
-          cp docs/LITE.md "${ARCHIVE}/README.md"
-          if [ -d config ]; then
-            cp -r config "${ARCHIVE}/config"
-          fi
-          if [ -d migrations/sqlite ]; then
-            mkdir -p "${ARCHIVE}/migrations/sqlite"
-            cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"
-          fi
-          tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
-          LICENSE_CHECK_DIR="$(mktemp -d)"
-          tar -xzf "${ARCHIVE}.tar.gz" -C "${LICENSE_CHECK_DIR}" \
-            "${ARCHIVE}/LICENSE" "${ARCHIVE}/THIRD_PARTY_NOTICES.md" "${ARCHIVE}/licenses"
-          bash ./scripts/check-license-bundle.sh --bundle "${LICENSE_CHECK_DIR}/${ARCHIVE}"
-          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
-
-      # ── Windows: NSIS installer includes licenses and corresponding source ──
-      - name: Package Windows app
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          ARCHIVE="WeKnora-Lite-App_${{ steps.ver.outputs.version }}_${{ matrix.arch_label }}"
-          INSTALLER="cmd/desktop/build/bin/WeKnora Lite-amd64-installer.exe"
-          # Do not publish a bare executable if NSIS was unavailable: the
-          # installer also carries the notices/source and supports auto-update.
-          test -f "$INSTALLER"
-          LICENSE_CHECK_DIR="$(mktemp -d)"
-          SEVEN_ZIP="$(cygpath -u "$PROGRAMFILES")/7-Zip/7z.exe"
-          "${SEVEN_ZIP}" x -y "-o$(cygpath -w "${LICENSE_CHECK_DIR}")" "${INSTALLER}"
-          bash ./scripts/check-license-bundle.sh --bundle "${LICENSE_CHECK_DIR}"
-          cp "$INSTALLER" "${ARCHIVE}_setup.exe"
-          sha256sum "${ARCHIVE}_setup.exe" > "${ARCHIVE}_setup.exe.sha256"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: |
-            WeKnora-Lite-App_*
-          retention-days: 3
-
   # ── 3. Create GitHub Release ──
   release:
-    needs: [build-binary, build-desktop-app]
+    needs: build-binary
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -358,11 +157,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*
-          merge-multiple: true
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: desktop-*
           merge-multiple: true
 
       - name: Resolve version
@@ -414,20 +208,6 @@ jobs:
           | `WeKnora-lite_*_darwin_amd64.tar.gz` | macOS Intel |
           | `WeKnora-lite_*_darwin_arm64.tar.gz` | macOS Apple Silicon |
 
-          ---
-
-          ### 桌面 APP 版（开箱即用，无需命令行）
-
-          原生桌面应用，内置 Web 服务，双击即可运行。
-
-          | 文件 | 平台 |
-          |------|------|
-          | `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |
-          | `WeKnora-Lite-App_*_macOS_amd64.dmg` | macOS Intel |
-          | `WeKnora-Lite-App_*_macOS_arm64.dmg` | macOS Apple Silicon |
-          | `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |
-          | `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |
-
           详细文档见 [LITE.md](docs/LITE.md)。
           NOTES
 
@@ -439,8 +219,7 @@ jobs:
             --title "业问 Octo Lite ${{ steps.ver.outputs.version }}" \
             --notes-file notes.md \
             WeKnora-lite_*.tar.gz \
-            WeKnora-lite_*.tar.gz.sha256 \
-            WeKnora-Lite-App_* || true
+            WeKnora-lite_*.tar.gz.sha256
 
   # ── 4. Update Homebrew Formula ──
   # Upstream only: the formula downloads from Tencent/WeKnora releases, and this

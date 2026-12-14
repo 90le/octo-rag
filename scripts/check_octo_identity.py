@@ -333,20 +333,8 @@ def mcp_rules():
 
 def native_client_rules():
     """Separate public branding from identifiers used by existing installs."""
-    yield Rule("fork", "桌面版关于框的仓库地址", "cmd/desktop/identity.go", "line",
-               r'^\s*desktopGitHubRepo\s*=\s*"90le/octo-rag"\s*$')
-    yield Rule("fork", "桌面版更新检查的仓库地址", "cmd/desktop/update.go", "contains",
-               ['https://api.github.com/repos/"+desktopGitHubRepo+"/releases/latest',
-                'desktopGitHubRepoURL+"/releases/latest"'])
-    yield Rule("identity", "桌面产品与开发者", "cmd/desktop/wails.json", "contains",
-               ['"productName": "Octo Lite"', '"companyName": "Miaozhen"'])
-    yield Rule("identity", "桌面启动和绑定窗口", "cmd/desktop/identity.go", "contains",
-               ['"Octo Lite"', '"业问 " + desktopProductName', "秒针 Miaozhen"])
-    for entry in ("main.go", "main_bindings.go"):
-        yield Rule("identity", f"桌面标题 {entry}", f"cmd/desktop/{entry}", "line",
-                   r'^\s*Title:\s+desktopWindowTitle,')
     yield Rule("identity", "Lite 发布标题", ".github/workflows/release-lite.yml",
-               "contains", ['--title "业问 Octo Lite ', 'hdiutil create -volname "Octo Lite"'])
+               "contains", ['--title "业问 Octo Lite ', 'needs: build-binary', 'pattern: release-*'])
     yield Rule("identity", "微信小程序启动标题", "miniprogram/app.json", "contains",
                ['"navigationBarTitleText": "业问 Octo"'])
     yield Rule("identity", "微信小程序中英文入口", "miniprogram/utils/i18n.js", "contains",

@@ -10,7 +10,7 @@
 4. 打开智能体编辑器的「技能」分区，选择沙箱，设置技能范围为全部、指定技能或禁用。技能执行用于智能推理模式。
 5. 进入对话提问，或用 `@技能` 提示智能体优先使用该技能。需要文件时上传附件，生成的交付文件在对话右侧「沙箱可视化」面板的「产物」标签中预览、下载。
 
-`@技能` 不会取消智能体对其他已授权技能的访问。未选沙箱（macOS 上的 Lite 桌面版会改用[本机沙箱](#lite-host)）、空间关闭脚本或所需后端能力不可用时，执行工具不会注册；提示词无法绕过这些条件。
+`@技能` 不会取消智能体对其他已授权技能的访问。未选沙箱、空间关闭脚本或所需后端能力不可用时，执行工具不会注册；提示词无法绕过这些条件。
 
 ![空间技能目录：查看技能与各沙箱安装状态](../screenshots/skill-catalog.png)
 
@@ -74,9 +74,8 @@
 | Docker | 镜像；可选 daemon 地址、TLS 证书目录、CPU/内存/PID 限制、网络模式、runtime、空闲 TTL | 一个会话一个长驻容器 |
 | CubeSandbox | 控制面地址、数据面代理、沙箱域名、模板；按集群配置 API Key | 会话级远端沙箱 |
 | E2B | API Key、模板；自托管时补 API 地址、沙箱域名和数据面代理 | E2B Cloud 或 E2B 兼容控制面 |
-| host | 不用填写。仅 Lite 桌面版，当前仅 macOS | 智能体未选沙箱配置时，在本机项目目录内执行，越界由操作系统拦截 |
 
-`local` 宿主机进程后端已移除：它在本机裸跑，没有任何隔离。Lite 的 `host` 不属于上述空间命名配置，也不是 `local` 的替代项。当前配置的完整字段见[沙箱与技能 API](../04-api/02-api-sandbox-skills.md)。
+`local` 宿主机进程后端已移除：它在本机裸跑，没有任何隔离。当前配置的完整字段见[沙箱与技能 API](../04-api/02-api-sandbox-skills.md)。
 
 Docker 后端默认关闭。系统管理员在「系统设置 → 网络安全」启用，或用 `WEKNORA_SANDBOX_DOCKER_ENABLED=true` 作为未落库时的回退。本机连接还需要把实际 Docker socket 挂给 app；这授予 app 控制宿主机 Docker 的能力。远端 TCP daemon 要配置 TLS 证书目录，其中包括 `ca.pem`、`cert.pem`、`key.pem`。Docker 网络仅接受 `bridge` 或 `none`，可选 `runsc` 等已安装 OCI runtime。
 
@@ -96,20 +95,10 @@ Cube/E2B 的 `config.network` 同时用于对话沙箱、技能安装和完整�
 
 已有实例不会因为修改策略自动获得新配置，应在新建/重建沙箱后验证。修改后端身份或删除配置前，系统会查询运行中/暂停的实例和关联智能体；存在占用时拒绝操作，设置页会展示占用信息。
 
-### Lite 本机沙箱（host） <a id="lite-host"></a>
+### 旧版技能迁移 <a id="lite-host"></a>
 
-自 v0.8.2 起，[Lite 桌面版](../05-clients/05-desktop.md)在 macOS 上用系统 Seatbelt 隔离运行智能体的命令和文件工具。智能体选了 Docker、E2B 或 Cube 配置时仍走远程沙箱；没有选沙箱配置时才使用本机沙箱。Windows 和 Linux 暂不提供该能力，此时未选配置的智能体不能执行命令。
-
-- **工作目录**：在新对话页点「选择项目」，通过系统目录选择框选定项目文件夹，对话标题栏会显示项目名。不选时显示「临时工作区」，自动在 `~/Documents/WeKnoraLite/<日期>/session-*` 下创建会话目录。不能选择主目录本身、包含主目录的目录或 `~/Library` 下的目录。
-- **路径**：工作区是真实的本机路径，没有 `/workspace`、`/workspace/input` 和 `/workspace/output`。智能体直接在项目中修改文件，这些文件不会进入对话的产物列表；删除对话也不会删除本机目录。
-- **限制**：命令默认不能联网，只能写入项目目录，项目内的 `.git` 为只读。主目录中除常用开发工具链（如 `.nvm`、`.pyenv`、`.cargo`）外的内容不可读，`.ssh`、`.aws`、钥匙串等凭据位置始终不可读。
-- **回退**：对话回退不会还原本机项目文件，需要时请自行用 Git 管理。
-
-### 在 Lite 桌面版安装本机技能
-
-macOS 桌面版可在「工具箱 → 技能管理」将技能安装到「本机」，智能体只能选择已安装且启用的本机技能。技能目录保存可复用的包，本机安装在 `~/.weknora/skills` 下维护版本目录；安装和校验成功后才切换生效版本，失败不替换正在使用的旧版本。本机安装不生成 Docker/E2B/Cube 快照。
-
-技能执行继续使用本机沙箱，项目文件不会自动进入远程沙箱产物列表。桌面版的本机技能与标准部署的远程沙箱安装目标不同；不要把远程安装路径直接复制成本机路径。
+<a id="在-lite-桌面版安装本机技能"></a>
+已有的本机技能目录仍归原用户所有。向管理员核对技能来源和授权后，用原始包在目标空间重新安装和校验，按智能体重新授权。不要复制整个用户目录，也不要把旧凭据或本机审批设置带入共享环境。文件和会话的处理见[迁移指南](../05-clients/05-desktop.md)。
 
 ## 环境变量与凭据
 
@@ -152,7 +141,7 @@ macOS 桌面版可在「工具箱 → 技能管理」将技能安装到「本机
 
 ## 沙箱分配方式
 
-远程沙箱（Docker、CubeSandbox、E2B）有两种分配方式。Lite 的本机沙箱不受影响。
+远程沙箱（Docker、CubeSandbox、E2B）有两种分配方式。
 
 | 方式 | 何时使用 | 会话看到什么 |
 | --- | --- | --- |
@@ -193,7 +182,7 @@ SELECT count(*) FROM session_sandbox_assignments WHERE machine_digest <> '' AND 
 
 ## 部署与排障
 
-Docker socket/TLS、模板版本、远端网关、多副本 Redis、技能快照磁盘占用、终端与桌面中继以及 Lite 本机沙箱的构建要求见[沙箱部署与排障](../06-development/04-sandbox-deployment.md)。
+Docker socket/TLS、模板版本、远端网关、多副本 Redis、技能快照磁盘占用、终端与桌面中继见[沙箱部署与排障](../06-development/04-sandbox-deployment.md)。
 
 ## 实现参考
 
@@ -201,4 +190,3 @@ Docker socket/TLS、模板版本、远端网关、多副本 Redis、技能快照
 - `internal/application/service/tenant_skill_install.go`、`tenant_skill_runtime_verify.go`、`tenant_skill_steer.go`、`user_env_resolver.go`
 - `internal/types/tenant.go`、`sandbox_network_policy.go`
 - `internal/sandbox/remote_client.go`、`docker_remote_client.go`、`gateway_transport.go`、`terminal.go`
-- `internal/localsandbox/`（Lite 本机沙箱：`core/policy_builder.go`、`seatbelt/`、`adapter/`）

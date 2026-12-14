@@ -53,7 +53,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 	}
 	// Dotenv loading happens after the logger package initialized, so
-	// re-apply file-based LOG_LEVEL / LOG_PATH (mirrors cmd/desktop).
+	// re-apply file-based LOG_LEVEL / LOG_PATH.
 	logger.ConfigureFromEnv()
 	// Set Gin mode
 	if os.Getenv("GIN_MODE") == "release" {

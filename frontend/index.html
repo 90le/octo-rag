@@ -30,18 +30,6 @@
   document.documentElement.style.colorScheme=t==='dark'?'dark':'light';
   document.body.style.background=bg;
   document.body.style.minHeight='100%';
-  try{
-    var w=window.runtime;
-    if(w){
-      if(t==='dark'){
-        if(w.WindowSetDarkTheme)w.WindowSetDarkTheme();
-        if(w.WindowSetBackgroundColour)w.WindowSetBackgroundColour(15,23,42,255);
-      }else{
-        if(w.WindowSetLightTheme)w.WindowSetLightTheme();
-        if(w.WindowSetBackgroundColour)w.WindowSetBackgroundColour(248,250,252,255);
-      }
-    }
-  }catch(_){}
 })();
 </script>
 <script>

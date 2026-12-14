@@ -4,18 +4,16 @@ import test from 'node:test'
 
 const source = readFileSync(new URL('./creatChat.vue', import.meta.url), 'utf8')
 
-test('new-session createSessions includes project_dir only through withOptionalProjectDir', () => {
-  assert.match(source, /withOptionalProjectDir/)
-  assert.match(source, /createSessions\(withOptionalProjectDir/)
-  assert.match(source, /selectedProjectDir/)
-  assert.match(source, /hostSandboxEnabled/)
+test('new-session never grants a host project from the browser', () => {
+  assert.match(source, /createSessions\(sessionData\)/)
+  assert.doesNotMatch(source, /project_dir|withOptionalProjectDir|selectedProjectDir|hostSandboxEnabled/)
   assert.doesNotMatch(source, /approvalMode|GetApprovalMode|SetApprovalMode/)
 })
 
-test('new-session page has a single project button flush above the composer', () => {
-  assert.match(source, /pickHostProjectDir/)
+test('new-session composer does not use native bridge or host selectors', () => {
+  assert.doesNotMatch(source, /pickHostProjectDir|host-project-dir/)
   assert.match(source, /create-chat-composer/)
-  assert.match(source, /createChat\.openProject/)
+  assert.doesNotMatch(source, /createChat\.openProject/)
   assert.doesNotMatch(source, /wailsjs\/go\/main\/App/)
   assert.doesNotMatch(source, /PickProjectFile/)
   assert.doesNotMatch(source, /createChat\.openFile/)
@@ -34,8 +32,8 @@ test('a team first send binds to one newly created session and ignores a stale r
   const create = runInNewContext(ts.transpile(`${block}\ncreateNewSession`), {
     createRequest: 0, creatingSession: { value: false }, authStore, matchesTeamSend,
     settingsStore: { settings: {}, agentConfig: {}, selectedAgentId: 'research', isAgentStreamMode: true },
-    selectedProjectDir: { value: '' }, withOptionalProjectDir: value => value,
-    createSessions: () => {
+    createSessions: request => {
+      assert.equal(Object.hasOwn(request, 'project_dir'), false)
       requests++
       return new Promise(yes => { resolve = yes })
     },

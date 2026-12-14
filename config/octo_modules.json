@@ -94,11 +94,11 @@
     "local-sandbox": {
       "status": "review",
       "owner": "本地执行",
-      "paths": ["internal/localsandbox/", "internal/container/background_shell_desktop.go", "internal/container/background_shell_desktop_test.go"],
+      "paths": ["internal/localsandbox/"],
       "depends_on": ["sandbox"],
-      "alternative": "先拆分共享接口再评估退出",
+      "alternative": "独立沙箱执行，保留跨平台兼容与隔离测试",
       "test": "go test ./internal/localsandbox/...",
-      "review": "桌面解耦或宿主权限变化"
+      "review": "宿主权限或跨平台隔离边界变化"
     },
     "channels": {
       "status": "core",
@@ -202,7 +202,31 @@
     "desktop": {
       "status": "retired",
       "owner": "客户端",
-      "paths": ["cmd/desktop/", "frontend/src/wailsjs/", "frontend/src/utils/desktopProjectDir.ts", "frontend/src/utils/desktopProjectDir.test.ts", ".github/workflows/desktop.yml", ".github/workflows/release-desktop.yml"],
+      "paths": [
+        "cmd/desktop/",
+        "frontend/src/views/settings/components/HostApprovalDefaultSetting.vue",
+        "internal/application/service/local_shell_job_drain_test.go",
+        "internal/application/service/local_shell_job_followup_test.go",
+        "internal/application/service/local_shell_job_identity_darwin.go",
+        "internal/application/service/local_shell_job_identity_darwin_test.go",
+        "internal/application/service/local_shell_job_identity_other.go",
+        "internal/application/service/local_shell_job_recovery.go",
+        "internal/application/service/local_shell_job_recovery_test.go",
+        "internal/application/service/local_shell_job_service.go",
+        "internal/application/service/local_shell_job_service_test.go",
+        "internal/container/background_shell_desktop.go",
+        "internal/container/background_shell_desktop_test.go",
+        "internal/container/host_project_lookup.go",
+        "internal/container/host_project_lookup_test.go",
+        "internal/container/sandbox_host.go",
+        "internal/container/sandbox_host_test.go",
+        "scripts/package-mac-app.sh",
+        "frontend/src/wailsjs/",
+        "frontend/src/utils/desktopProjectDir.ts",
+        "frontend/src/utils/desktopProjectDir.test.ts",
+        ".github/workflows/desktop.yml",
+        ".github/workflows/release-desktop.yml"
+      ],
       "depends_on": ["web", "api"],
       "alternative": "迁移到 Web，保留历史与服务端沙箱",
       "test": "go test -tags sqlite_fts5 ./internal/handler/session",
@@ -316,7 +340,7 @@
     "frontend/src/utils/markdownPreviewImages.ts": ["frontend/src/views/knowledge/folderTree.ts"]
   },
   "retired_references": {
-    "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev"],
+    "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],
     "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],
     "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh"],
     "marketing-website": ["website-docs/homepage"],

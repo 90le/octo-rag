@@ -53,7 +53,7 @@ MCP 服务需要 OAuth 授权时，可在当前对话中完成授权，成功后
 
 ## 使用技能、附件和记忆 <a id="使用技能、附件和记忆"></a>
 
-智能推理无需沙箱即可按需读取会话附件；绑定沙箱后还可以运行脚本并生成文件。可下载的产物应写入 `/workspace/output`，回答完成后可在会话中预览和下载。每轮回答结束后，系统为 `/workspace` 记录一个 git 检查点，分叉和回滚会话时据此恢复对应轮次的工作区；桌面版直接使用本机目录的会话不记录检查点，分叉和回滚只作用于对话。安装与变量配置见[技能目录与沙箱](22-skills-sandbox.md)，附件操作见[会话与对话体验](18-chat-experience.md)。
+智能推理无需沙箱即可按需读取会话附件；绑定沙箱后还可以运行脚本并生成文件。可下载的产物应写入 `/workspace/output`，回答完成后可在会话中预览和下载。每轮回答结束后，系统为 `/workspace` 记录一个 git 检查点，分叉和回滚会话时据此恢复对应轮次的工作区。安装与变量配置见[技能目录与沙箱](22-skills-sandbox.md)，附件操作见[会话与对话体验](18-chat-experience.md)。
 
 长期记忆按空间和调用者隔离，智能体可单独关闭记忆读写；完整说明见[跨会话长期记忆](23-memory.md)。
 
@@ -543,7 +543,7 @@ var ToolCapabilityRequirements = map[string]ToolRequirement{
 
 `skills_selection_mode` 为 all/selected/none；selected 由 selected_skills 指定。运行时仅暴露所选沙箱中已安装且可用的技能。`@技能` 只把已授权的提及记录为本轮优先项，不收窄原白名单，也不会授权一个原本不可用的技能。
 
-统一入口为 `read_file` 和 `shell_exec(skill_name=..., command=...)`；旧 `read_skill`、`execute_skill_script` 不再注册。技能文件 URI 不是 shell 路径；执行包内脚本使用读取结果给出的目录或 `$OCTO_SKILL_DIR`。兼容别名为 `$YEWEN_SKILL_DIR` 和 `$WEKNORA_SKILL_DIR`。未选择空间沙箱配置时，脚本执行不可用；macOS 上的 Lite 桌面版改用[本机沙箱](22-skills-sandbox.md#lite-host)。
+统一入口为 `read_file` 和 `shell_exec(skill_name=..., command=...)`；旧 `read_skill`、`execute_skill_script` 不再注册。技能文件 URI 不是 shell 路径；执行包内脚本使用读取结果给出的目录或 `$OCTO_SKILL_DIR`。兼容别名为 `$YEWEN_SKILL_DIR` 和 `$WEKNORA_SKILL_DIR`。未选择空间沙箱配置时，脚本执行不可用，也不会回退到本机。
 
 #### 会话环境与文件 <a id="_5-2-会话环境与文件"></a>
 

@@ -533,12 +533,12 @@ MinerU Cloud 与自建 V1 共用结果 ZIP 的解压图片预算，默认每个�
 
 Cloud 模式使用 qpdf 对 PDF 按顺序拆分，每片最多 100 页；超过 10 MiB 的分片继续按页二分，单页无法再拆分，因此单个超大页面仍可能触发供应商大小限制。合并结果保留原 PDF 页号及独立图片引用。不栅格化 PDF，不改变原文页序。
 
-Docker app 镜像包含 qpdf。独立部署和桌面应用必须在运行后端的机器安装 qpdf，并确保该进程的 PATH 可以找到它：
+Docker app 镜像包含 qpdf。独立部署和 Lite Web必须在运行后端的机器安装 qpdf，并确保该进程的 PATH 可以找到它：
 
 - Debian / Ubuntu：`sudo apt-get update && sudo apt-get install -y qpdf`。
 - Fedora / RHEL：`sudo dnf install qpdf`。
 - macOS：`brew install qpdf`。
-- Windows：从 [qpdf 官方发布页](https://github.com/qpdf/qpdf/releases) 下载适合系统的 Windows 二进制 ZIP，解压，将其中 `bin` 目录加入用户 PATH，重新打开终端并重新启动桌面应用。
+- Windows：从 [qpdf 官方发布页](https://github.com/qpdf/qpdf/releases) 下载适合系统的 Windows 二进制 ZIP，解压，将其中 `bin` 目录加入用户 PATH，重新打开终端并重新启动服务。
 
 运行 `qpdf --version` 验证安装。若后端通过 systemd 启动，检查服务进程的 PATH；修改服务环境后重启 app。qpdf 未安装时仍尝试原来的整文件 Cloud 解析；小文件可正常使用，大文件可能被 Cloud 页数/大小上限拒绝，并提示安装 qpdf。
 

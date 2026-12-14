@@ -1,12 +1,12 @@
 <template>
   <main class="automation-page">
-    <header class="automation-page__header" style="--wails-draggable: drag">
-      <div class="automation-page__title-row" style="--wails-draggable: drag">
-        <h2 style="--wails-draggable: drag">
+    <header class="automation-page__header">
+      <div class="automation-page__title-row">
+        <h2>
           <ResourceIcon type="automation" :size="24" />
           {{ t('automation.title') }}
         </h2>
-        <div class="automation-page__tools" style="--wails-draggable: no-drag">
+        <div class="automation-page__tools">
           <t-input v-if="automations.length > 0" v-model="query" class="automation-page__search"
             :placeholder="t('menu.search')" :aria-label="t('menu.search')" clearable>
             <template #prefix-icon><t-icon name="search" size="16px" /></template>
@@ -17,7 +17,7 @@
           </t-button>
         </div>
       </div>
-      <p class="automation-page__subtitle" style="--wails-draggable: drag">{{ t('automation.description') }}</p>
+      <p class="automation-page__subtitle">{{ t('automation.description') }}</p>
     </header>
 
     <div v-if="loading" class="loading-container">

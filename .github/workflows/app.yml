@@ -40,7 +40,6 @@ on:
       - "scripts/*license*.sh"
       - "scripts/git-hooks/**"
       - "scripts/test-git-hooks.sh"
-      - "cmd/desktop/build/windows/installer/project.nsi"
       - ".github/workflows/app.yml"
   pull_request:
     paths:
@@ -77,7 +76,6 @@ on:
       - "scripts/*license*.sh"
       - "scripts/git-hooks/**"
       - "scripts/test-git-hooks.sh"
-      - "cmd/desktop/build/windows/installer/project.nsi"
       - ".github/workflows/app.yml"
   workflow_dispatch:
 
@@ -227,14 +225,10 @@ jobs:
             ./internal/agent/... \
             ./internal/im/...
 
-      - name: Desktop and cross-platform sandbox checks
+      - name: Server separation and cross-platform sandbox checks
         shell: bash
         run: |
-          go vet -tags "desktop,sqlite_fts5" ./internal/container ./internal/application/service ./cmd/desktop
-          go test -tags "desktop,sqlite_fts5" ./internal/container ./internal/application/service ./cmd/desktop
-          go build -tags "desktop,sqlite_fts5" -o /tmp/weknora-desktop ./cmd/desktop
-          rm -f /tmp/weknora-desktop
-
+          go test -tags "desktop,sqlite_fts5" -run 'Test(CmdServerDoesNotDependOnLocalSandbox|StubHostWiringRegistersWithoutLocalSandbox|ContainerPackageImportListOmitsLocalSandbox)$' ./internal/container
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./internal/localsandbox/...
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./internal/localsandbox/...
           for pkg in $(GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go list ./internal/localsandbox/...); do

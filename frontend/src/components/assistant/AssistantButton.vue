@@ -20,7 +20,6 @@ defineProps<{
 
 <style lang="less" scoped>
 .assistant-button {
-  --wails-draggable: no-drag;
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;

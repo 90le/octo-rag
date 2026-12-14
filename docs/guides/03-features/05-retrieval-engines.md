@@ -24,7 +24,7 @@
 | 引擎 | RETRIEVE_DRIVER 值 | 向量检索 | 关键词/全文 | 关键词打分 | 中文分词 | 维度管理 | 阈值下推 | 部署复杂度 | 适用场景 |
 |------|-------------------|----------|------------|-----------|---------|----------|---------|-----------|----------|
 | PostgreSQL | `postgres` | pgvector halfvec + HNSW 表达式索引 | pg_search BM25（`\|\|\|`） | BM25（优先 `paradedb.score`，兼容 `pgsearch.score`） | pg_search tokenizer | 单表混维，表达式索引按维 cast | 距离阈值 SQL 内 | 低（默认镜像内置） | 默认选择；与业务同库，事务一致 |
-| SQLite | `sqlite` | sqlite-vec vec0（cosine） | FTS5 contentless | FTS5 | 应用侧 bigram | 每维一张 vec0 虚表 | 应用侧 | 极低（内嵌） | 桌面版 / 开发 / 微型部署 |
+| SQLite | `sqlite` | sqlite-vec vec0（cosine） | FTS5 contentless | FTS5 | 应用侧 bigram | 每维一张 vec0 虚表 | 应用侧 | 极低（内嵌） | Lite Web / 开发 / 微型部署 |
 | Elasticsearch v8 | `elasticsearch_v8` | script_score cosineSimilarity | match（BM25） | BM25 | ES analyzer | dense_vector 单索引 | 应用侧 | 中 | 已有 ES 8 集群 |
 | Elasticsearch v7 | `elasticsearch_v7` | 不支持（Support 仅 keywords） | match（BM25） | BM25 | ES analyzer | — | — | 中 | 存量 ES 7，仅作关键词引擎，需与其他向量引擎组合 |
 | OpenSearch | `opensearch` | k-NN 插件 knn（HNSW） | match（BM25） | BM25 | OS analyzer | knn_vector 声明式 mapping + 指纹校验 | k-NN 原生 | 中 | 需审计/别名/reindex 的生产 ES 系方案；版本 2.11+/3.x |
@@ -188,7 +188,7 @@ flowchart TD
 - **过滤**：知识库、文档、标签和启停条件作用于 `lite_embeddings` 主表。向量路径使用 `v.rowid IN (SELECT ... FROM lite_embeddings filtered WHERE ...)`，在 top-k 选择前完成过滤。若先取全局 top-k 再过滤，范围内的有效匹配可能无法召回；
 - **错误传播**：任一检索路径失败即返回错误，避免上层将失败误判为检索成功但无匹配；
 - **阈值**：向量阈值为 0 时视为不过滤，而不是把所有结果都滤掉。
-- 适合桌面版 / 开发环境 / 极小规模部署。
+- 适合Lite Web / 开发环境 / 极小规模部署。
 
 #### Elasticsearch v8 <a id="_2-3-elasticsearch-v8"></a>
 
