@@ -23,6 +23,12 @@
 
 `./scripts/start_all.sh` 和根目录 Compose 使用上游镜像。Octo 的交付镜像和运行配置见[构建与部署](../ops/deploy.md)。
 
+### 企业知识主线隔离验收
+
+在仓库根目录运行 `python scripts/octo_acceptance.py`。先缓存 Go 依赖并配置本机 CGO 编译器，必要时用 `--go` 指定 Go 可执行文件或 PowerShell 包装脚本。脚本使用临时 SQLite、回环模型服务和模拟 IM 传输，不需要业务凭据。默认串行构建，每包超时 600 秒，可用 `--timeout` 调整。
+
+验收覆盖关闭扩展时的基础问答、员工授权差异、文档失效与恢复、图谱和 Wiki 来源、文件代理、运营闭环、转询及原件重发。缺少必测用例、跳过或失败均会返回非零。定位失败时在相同环境用 `go test -tags sqlite_fts5 -count=1 -run '^测试名$' ./包路径` 复跑，不要公开含临时凭据的原始日志。Windows 只核对进程回收，信号退出由 Linux 测试验证。真实客户端、真实群消息和生产性能单独验收。
+
 ## 1. 分支
 
 - 从最新 `origin/main` 切出。

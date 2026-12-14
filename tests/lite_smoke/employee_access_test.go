@@ -84,6 +84,29 @@ func exerciseEmployeeRetrieval(t *testing.T, client *http.Client, baseURL, owner
 	}
 	require.Contains(t, string(call(http.MethodGet, "/knowledge-bases", nil, http.StatusOK)), kbID)
 	require.Contains(t, search(http.StatusOK), "Helios-7492")
+	// The same indexed document must be visible to a signed-in owner and a
+	// delegated employee application when their scopes overlap.
+	type searchHits struct {
+		Data []struct {
+			KnowledgeID string `json:"knowledge_id"`
+			Content     string `json:"content"`
+		} `json:"data"`
+	}
+	ownerHit := func(t *testing.T) string {
+		t.Helper()
+		var hits searchHits
+		doJSON(t, client, http.MethodPost, api+"/knowledge-search", owner, payload, http.StatusOK, &hits)
+		require.NotEmpty(t, hits.Data)
+		require.Contains(t, hits.Data[0].Content, "Helios-7492")
+		require.Equal(t, knowledgeID, hits.Data[0].KnowledgeID)
+		return hits.Data[0].KnowledgeID
+	}
+	var delegated searchHits
+	require.NoError(t, json.Unmarshal([]byte(search(http.StatusOK)), &delegated))
+	t.Run("same_query_scope", func(t *testing.T) {
+		require.NotEmpty(t, delegated.Data)
+		require.Equal(t, ownerHit(t), delegated.Data[0].KnowledgeID)
+	})
 	call(http.MethodGet, "/messages/"+sessionID+"/load", nil, http.StatusForbidden)
 	call(http.MethodGet, "/knowledge/"+knowledgeID+"/download", nil, http.StatusForbidden)
 	call(http.MethodPost, "/knowledge-search", map[string]any{"query": "query", "knowledge_ids": []string{knowledgeID}}, http.StatusForbidden)
@@ -114,6 +137,9 @@ func exerciseEmployeeRetrieval(t *testing.T, client *http.Client, baseURL, owner
 	require.Contains(t, search(http.StatusOK), "Helios-7492")
 	bind([]map[string]any{})
 	search(http.StatusForbidden)
+	t.Run("owner_after_revocation", func(t *testing.T) {
+		ownerHit(t)
+	})
 	doJSON(t, client, http.MethodDelete, workspace+"/api-keys/"+appID, owner, nil, http.StatusOK, nil)
 	search(http.StatusUnauthorized)
 }

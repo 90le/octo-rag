@@ -283,31 +283,76 @@ func TestLiteEditionEndToEndSmoke(t *testing.T) {
 	sessionID := sessResp.Data.ID
 	require.NotEmpty(t, sessionID)
 
-	answer := streamKnowledgeQA(t, client, baseURL, token, sessionID, map[string]any{
-		"query":              "What codename configures the Lite retrieval engine?",
-		"knowledge_base_ids": []string{kbID},
-		"summary_model_id":   chatModelID,
-		"disable_title":      true,
-	})
-	require.Contains(t, answer, "Helios-7492")
+	t.Run("basic_knowledge_without_extensions", func(t *testing.T) {
+		// Basic QA bypasses the reasoning Agent and its team. The server runs
+		// with sandbox mode disabled and no per-request skill or MCP selection.
+		answer := streamKnowledgeQA(t, client, baseURL, token, sessionID, map[string]any{
+			"query":              "What codename configures the Lite retrieval engine?",
+			"knowledge_base_ids": []string{kbID},
+			"summary_model_id":   chatModelID,
+			"disable_title":      true,
+			"agent_enabled":      false,
+			"skill_names":        []string{},
+			"mcp_service_ids":    []string{},
+		})
+		require.Contains(t, answer, "Helios-7492")
 
-	// 7. Verify assistant reply was persisted to SQLite message history.
-	var msgResp struct {
-		Success bool `json:"success"`
-		Data    []struct {
-			Role        string `json:"role"`
-			Content     string `json:"content"`
-			IsCompleted bool   `json:"is_completed"`
-		} `json:"data"`
-	}
-	messagesURL := baseURL + "/api/v1/messages/" + sessionID + "/load?limit=10"
-	doJSON(t, client, http.MethodGet, messagesURL, token, nil, http.StatusOK, &msgResp)
-	require.GreaterOrEqual(t, len(msgResp.Data), 2, "expected user + assistant messages persisted")
+		// 7. Verify assistant reply was persisted to SQLite message history.
+		var msgResp struct {
+			Success bool `json:"success"`
+			Data    []struct {
+				Role        string `json:"role"`
+				Content     string `json:"content"`
+				IsCompleted bool   `json:"is_completed"`
+				AgentSteps  []struct {
+					Calls []struct {
+						Name string `json:"name"`
+					} `json:"tool_calls"`
+				} `json:"agent_steps"`
+				Collaboration any `json:"collaboration_status"`
+			} `json:"data"`
+		}
+		messagesURL := baseURL + "/api/v1/messages/" + sessionID + "/load?limit=10"
+		doJSON(t, client, http.MethodGet, messagesURL, token, nil, http.StatusOK, &msgResp)
+		require.GreaterOrEqual(t, len(msgResp.Data), 2, "expected user + assistant messages persisted")
+		for _, message := range msgResp.Data {
+			if message.Role == "assistant" {
+				require.True(t, message.IsCompleted)
+				require.Contains(t, message.Content, "Helios-7492")
+				// Basic RAG records its own progress as tool calls too.
+				var tools []string
+				for _, step := range message.AgentSteps {
+					for _, call := range step.Calls {
+						require.Contains(t, []string{"query_understand", "knowledge_search"}, call.Name)
+						tools = append(tools, call.Name)
+					}
+				}
+				require.Contains(t, tools, "knowledge_search")
+				require.Nil(t, message.Collaboration)
+				return
+			}
+		}
+		t.Fatal("no assistant reply in history")
+	})
 
 	t.Run("employee_retrieval", func(t *testing.T) {
 		exerciseEmployeeRetrieval(t, client, baseURL, token, loginResp.ActiveTenant.ID, loginResp.User.ID, kbID, knowledgeID, sessionID, workDir)
 	})
 
+	// Windows cannot signal SIGTERM. Check that our own child was reaped;
+	// graceful SIGTERM remains a separate assertion on supported platforms.
+	if runtime.GOOS == "windows" {
+		require.NoError(t, srvCmd.Process.Kill())
+		select {
+		case <-done:
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, waitErr, &exitErr)
+			t.Log("Windows: child reaped after Kill; SIGTERM not exercised")
+		case <-time.After(15 * time.Second):
+			t.Fatal("Lite process did not exit after Kill")
+		}
+		return
+	}
 	// 8. Graceful shutdown on SIGTERM must exit cleanly (code 0).
 	require.NoError(t, srvCmd.Process.Signal(syscall.SIGTERM))
 	select {
