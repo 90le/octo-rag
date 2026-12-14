@@ -50,3 +50,11 @@ export function filterScopeKnowledgeRows(rows: ScopeKnowledgeRow[], search = '')
   return rows.filter(row => !query || (row.name + ' ' + row.knowledgeBaseId).toLocaleLowerCase().includes(query))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.knowledgeBaseId.localeCompare(b.knowledgeBaseId))
 }
+
+// queryCount already includes the union of direct and inherited query grants.
+export function scopeQueryNote(ids: readonly string[], queryCount: number, editing: boolean): string {
+  const direct = new Set(ids).size
+  return !editing && direct > 0 && queryCount > direct
+    ? `本区直接绑定 ${direct} 个知识库，另有 ${queryCount - direct} 个来自主群。`
+    : '直接绑定优先显示。'
+}

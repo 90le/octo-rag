@@ -1,7 +1,7 @@
 export default {
   teamActivity: {
     title: '협업 진행 상황',
-    finished: '{finished}/{total}개 완료',
+    finished: '하위 작업 {finished}/{total}개 완료',
     pending: '처리 필요 {count}개',
     failed: '완료하지 못한 작업 {count}개',
     parent: '주 에이전트',

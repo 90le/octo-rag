@@ -1,7 +1,7 @@
 export default {
   teamActivity: {
     title: 'Team progress',
-    finished: '{finished}/{total} complete',
+    finished: '{finished}/{total} subtasks complete',
     pending: '{count} need attention',
     failed: '{count} unsuccessful',
     parent: 'Lead agent',
