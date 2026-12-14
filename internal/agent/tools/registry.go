@@ -189,6 +189,15 @@ func (r *ToolRegistry) ExecuteTool(
 	tool, err := r.GetTool(name)
 	if err != nil {
 		if msg := RetiredToolReplacement(name); msg != "" {
+			// IM script-only grants do not imply general shell access.
+			// Direct callers to the registered capability, never auto-run it.
+			if name == LegacyToolExecuteSkillScript && types.HasIMKnowledgeScope(ctx) {
+				msg = "execute_skill_script is unavailable in this conversation"
+				if _, err := r.GetTool(ToolExecuteApprovedSkill); err == nil {
+					msg += "; use execute_approved_skill(skill_name=..., script=..., args=...) for an approved script"
+				}
+			}
+
 			common.PipelineWarn(ctx, "AgentTool", "retired_tool", map[string]interface{}{
 				"tool":  name,
 				"error": msg,
@@ -335,6 +344,11 @@ func executeRecovered(
 			result = &types.ToolResult{Success: false, Error: err.Error()}
 		}
 	}()
+	// Authorization and argument preparation may have waited for I/O.
+	// Recheck here so a tool ignoring ctx cannot start after cancellation.
+	if err := ctx.Err(); err != nil {
+		return &types.ToolResult{Success: false, Error: err.Error()}, err
+	}
 	return tool.Execute(ctx, args)
 }
 

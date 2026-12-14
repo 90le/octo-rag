@@ -324,7 +324,11 @@ func TestOctoCollaborationGroupControlsAndFollowup(t *testing.T) {
 		denied := f.input(t, from[0], from[1], "查看详情 "+id)
 		f.send(t, denied)
 		require.Equal(t, teamUnavailable, f.reply(t, denied))
+		denied = f.input(t, from[0], from[1], "补充指令 "+id+" 更改任务")
+		f.send(t, denied)
+		require.Equal(t, teamUnavailable, f.reply(t, denied))
 	}
+	require.Empty(t, additions)
 	add := f.input(t, "owner", "group", "补充指令 "+id+" 只分析最新一季")
 	f.send(t, add)
 	f.send(t, add)
