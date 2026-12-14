@@ -12,6 +12,21 @@ Octo IM 服务端、CLI、渠道插件和内置技能的对接依据见[官方�
 
 CI 对比合并预览第一父提交。Go 和前端直接导入违反分层时报告文件、归属和目标。已登记例外只允许原文件保留基础版本已有的目标，消除后不能重新引入。动态注册、别名、脚本生成依赖仍需人工核对。新增产品模块须同时给出维护责任、依赖、替代与复查条件，并用 `python scripts/test_octo_modules.py` 验证。
 
+### 选择性保留与复查
+
+下表记录 T0311、T0313 和 T0701 的取舍。清单中的“待复查”表示仍需检查调用方，不能自动跳过。
+
+| 范围 | 取舍、依据与复查条件 |
+|---|---|
+| 宣传视频、官网素材 | 退出 `misc/intro-video/` 与 `misc/pr-assets/adopter-card-layout.png`。视频工程自带渲染脚本和包配置，示意图仅供已退官网使用。清理范围为 40 个 Git 文件共 468,962 字节，其中 1,064 字节的 LobeHub 许可原样保留在 `licenses/LOBE-ICONS-LICENSE`。按检出内容净减少 39 个文件、467,898 字节，不计规则与文档改动，不代表历史对象库或镜像缩小。恢复独立官网时再评估 |
+| 测试配置、示例与数据 | 两套 Compose 均挂载 `misc/dex-config.yaml`，应用镜像复制 `dataset/samples/` 供评估服务读取，均纳入构建清单。保留 `internal/agent/skills/integration_test.go` 使用的示例及 `examples/mcp-demo/` 本机验证流程。其他演示和脚本逐项复核，不能按父目录删除 |
+| Homebrew、Helm、Lite | 保留待复查。Lite 发布流程仍引用 Formula 更新脚本，更新作业受上游仓库条件限制。Helm 工作流执行 Chart 检查。先核实安装方、现有部署和升级替代方案，再退出分发 |
+| SQLite、关系库、向量与检索后端 | SQLite 迁移、Lite 和数据库测试继续维护。保留 PostgreSQL 及 `internal/container/container.go` 注册的可选检索驱动。下线前核对存量数据、索引重建、权限与回退 |
+| 六种语言、嵌入页、其他 IM | 保留 `frontend/src/i18n/index.ts` 的语言加载与 `frontend/vite.config.ts` 的嵌入构建入口。第三方渠道仍由服务端注册，核实宿主链接、渠道绑定、历史会话后再评估。小程序退出不影响微信和企业微信渠道 |
+| SDK、独立 MCP、CLI 与内置帮助 | 客户端与 MCP 各有独立 CI，替换前对照鉴权及调用契约。CLI 默认 `octo-rag`，保留旧名称和配置兼容。上游帮助正文迁到 `docs/guides/`，由 `embed.go` 和 `internal/productdocs` 提供检索，旧指南链接保留。不能恢复独立站点、桌面客户端或 DSH 构建 |
+
+核对变更时运行 `python scripts/check_octo_identity.py`、`python scripts/test_octo_brand.py`、`python scripts/test_octo_modules.py`、`go test ./internal/productdocs`，并在 `cli/` 中运行 `go test ./internal/identity`。保留第三方署名、模块路径、协议名、上游工作流条件与历史配置。
+
 ### 迁移账本和批次
 
 统一入口为 `python scripts/octo.py upstream`，后接 `status`、`plan`、`preview`、`verify`、`report` 或 `duplicates`。例如 `python scripts/octo.py upstream preview --local origin/main --json <提交或范围>`。预演发现冲突、验证仍有未决项时均返回 1，必须读取结果核对冲突或未决原因。明确写入须使用 `plan --write`。
@@ -32,6 +47,8 @@ python scripts/octo_port.py duplicates frontend/src/views/knowledge/wiki/WikiBro
 `verify --json` 返回 0 表示窗口已闭合，1 表示仍有待决，2 表示输入或 Git 处理失败。`remaining` 统计未闭合提交，不能当作缺失功能数。功能数只含已人工归组的条目，未归组数、上游 PR 和关联 Octo PR 分开列出。工具不会自动生成补丁、创建 PR 或验证真实业务。
 
 ### 历史回放和双库迁移
+
+T0702 用两组互补样本。运行 `python scripts/test_octo_port.py MixedReplay` 在独立临时仓库创建四笔变更，覆盖新功能、混合修复、品牌和纯退出项。只提取保留路径，检查品牌修正、模块守卫与合入记录，重复规划应无待办。设置下述历史开关后，运行 `python scripts/test_octo_replay.py HistoricalReplay.test_mixed_product_boundary`，核对冻结的六笔上游变更。加密修复须保留共用代码并排除桌面入口，MCP 指南须规范产品名并保留协议字段。真实历史仅生成两次只读计划，冲突和部分适配保持待核，不回写现行账本。
 
 `python scripts/octo_replay.py hotspots` 对照两个已冻结批次的冲突热点，`python scripts/octo_replay.py replay` 复演增量窗口并检查重复、误跳和遗漏，`python scripts/octo_replay.py migration dacb9c2643 --local v1.0.1` 预览双库编号映射。命令输出 JSON，不直接改工作区或执行数据库操作。混合提交和缺失配对须人工拆分，禁止改写已发布迁移。
 
@@ -112,7 +129,7 @@ git cherry-pick -x <提交>
 
 跨多个主题检查合并结果时，`python3 scripts/ai_verify.py --all --base <起始提交>` 会按命令行长度分批运行 `gofmt -l`。每批单独报告，任意一批出现未格式化文件都会导致校验失败。
 
-解决冲突后运行 `python3 scripts/octo_brand.py --base origin/main` 查看文件和行号。加 `--write` 可规范新增的界面文字、命令示例和产品说明。中文产品名使用业问 Octo，厂商使用秒针，英文入口使用 Octo 和 Miaozhen。检查 `git diff` 后再暂存，提交时也可启用[自动处理](development.md#3-本地检查提交前)。
+解决冲突后运行 `python3 scripts/octo_brand.py --base origin/main` 查看文件和行号。加 `--write` 可规范新增的界面文字、命令示例和产品说明。中文产品名使用业问 · Octo RAG，厂商使用秒针，英文入口使用 Octo RAG 和 Miaozhen。检查 `git diff` 后再暂存，提交时也可启用[自动处理](development.md#3-本地检查提交前)。
 
 脚本按常见展示位置、命令和上下文匹配，不能判断每个专名的归属。必须保留 `github.com/Tencent/WeKnora` 模块路径、上游版权与来源、服务商产品名、协议字段、既有数据标识和兼容命令。新增例外要用具体片段补充正反向测试。
 

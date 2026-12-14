@@ -36,6 +36,19 @@ class CatalogTests(unittest.TestCase):
             "website-docs/embed.go": "core",
             "website-docs/homepage/app/page.tsx": "retired",
             "website-docs/.vitepress/config.mts": "retired",
+            "misc/intro-video/render.mjs": "retired",
+            "misc/pr-assets/adopter-card-layout.png": "retired",
+            "misc/pr-assets/new-review.png": "review",
+            "misc/dex-config.yaml": "core",
+            "dataset/samples/questions.parquet": "core",
+            "examples/skills/pdf-processing/SKILL.md": "review",
+            "Formula/weknora-lite.rb": "review",
+            "helm/Chart.yaml": "review",
+            "frontend/embed.html": "optional",
+            "internal/application/repository/retriever/sqlite/engine.go": "optional",
+            "migrations/sqlite/000088_example.up.sql": "core",
+            "client/go.mod": "optional",
+            "frontend/src/i18n/locales/zh-CN.ts": "core",
             "cmd/desktop/main.go": "retired",
             "internal/container/background_shell_desktop.go": "retired",
             "internal/container/sandbox_host.go": "retired",
@@ -92,6 +105,8 @@ class CatalogTests(unittest.TestCase):
             ("frontend/src/utils/a.ts", "import {B} from '../wailsjs/go/main/App'"),
             ("docs/product/example.md", "[plugin](../../packages/dsh-weknora/README.md)"),
             ("Makefile", "cd miniprogram/ && npm ci"),
+            (".github/workflows/release.yml", "run: npm --prefix misc/intro-video run render"),
+            ("docs/example.md", "![old](../misc/pr-assets/adopter-card-layout.png)"),
         ]:
             with self.subTest(path=path):
                 self.assertTrue(self.check(path, content))
