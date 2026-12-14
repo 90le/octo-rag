@@ -141,6 +141,17 @@ docker build --network=host \
 
 已有环境沿用原项目名，不能根据仓库或检出目录名推断。对照原容器挂载与新配置，逐项核实数据库、文件、缓存、向量库、图库和自定义绑定。卷缺失、项目名变化、挂载不一致或已有库意外为空时停止，不启动、不初始化、不迁移。模板会按项目名创建新卷，语法检查无法发现数据错位。
 
+已有 Compose 项目可用 [离线检查](../../deploy/octo/compose_guard.py) 比对快照。先在受限目录设置 `umask 077`，将旧环境和候选环境的 `docker compose … config --format json` 分别保存为独立文件。再取旧项目各容器的 `docker inspect` 数组，以及旧库中 `SELECT version,dirty,(SELECT count(*) FROM tenants) FROM schema_migrations` 的 `psql -At` 结果。所有原始输入留在本机，禁止写入仓库、工单或 CI 日志。
+
+```sh
+python3 deploy/octo/compose_guard.py --project "$PROJECT" \
+  --before "$OLD_CONFIG" --candidate "$NEW_CONFIG" \
+  --containers "$LIVE_INSPECT" --database "$OLD_STATE" \
+  --other "$DEV_CONFIG" --other "$TEST_CONFIG"
+```
+
+每个 `--other` 代表另一套独立环境。工具只读文件，拒绝项目、数据库身份、关键密钥、网络或持久化挂载漂移，拒绝空租户表、dirty 或缺失的旧库结果。密钥轮换、卷重命名和非标准挂载应单独审查。没有提供的其他环境无法比对，陈旧快照也不能证明当前状态。仍须人工核对库版本、实际数据量、文件内容、绑定目录、端口和凭据来源。
+
 以下顺序只用于确认的新环境。已有环境升级按[上线流程](release-procedure.md)处理。
 
 ```sh
@@ -151,7 +162,13 @@ docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境�
 docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> up -d
 ```
 
-CI 验证范围：`Octo compose config` 验证模板解析；`Octo compose smoke` 拉起公共镜像服务（PostgreSQL、Redis、Milvus、Neo4j、Embedding 适配器）并在空库上跑通全部 PostgreSQL 迁移。尚未在 CI 验证的是：`app`、`frontend`、`docreader` 三个自建镜像联动启动、模板内 `migrate` 一次性服务与真实检索/解析；首次用于新环境时按 [上线流程](release-procedure.md) 逐项验收。
+### 隔离验证与交接
+
+- [Compose 工作流](../../.github/workflows/octo-compose.yml) 中的 `Octo compose config` 检查模板、环境快照负例和模拟清理清单。`Octo compose smoke` 启动 PostgreSQL、Redis、Milvus、Neo4j、Embedding 适配器，独立迁移空库并回读版本，收尾只停止本项目服务，保留卷。
+- `Octo release recovery drill` 使用系统 PostgreSQL 和合成数据。非管理员用户准备 Go 与 PostgreSQL 工具（含 `initdb`、`pg_ctl`、`pg_dump`、`pg_restore` 和 `createdb`），在仓库根目录运行 `OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill`。临时实例只监听回环地址，不接收外部库地址。核对四项排空查询、上一版备份摘要、独立恢复、失败保留 dirty、重新恢复后升级、重复执行无变化、模拟读者回切和候选库新增写入。此项跳过嵌入扩展，未切换应用容器。
+- [镜像演练](../../.github/workflows/octo-image-drill.yml) 在构建文件相关 PR 自动运行，也可以用 `gh workflow run octo-image-drill.yml --ref <已核对的分支>` 单独触发。三个 `Octo image drill` 作业从同一提交的独立检出开始，先检查工程上下文、Git 文件模式、配方与依赖锁文件，再分别构建两次，核对缓存命中、镜像 ID 和来源。运行阶段禁用外部网络。应用检查入口降权、提示词、迁移目录、样本与 PDF 工具，前端以 Nginx 工作用户读取静态资源并核对首页，解析器以实际身份通过 gRPC 解析合成 Markdown。镜像只留在临时执行器。
+
+按同一提交汇总各作业、镜像 ID、数据库版本和恢复点摘要。人工步骤包括确认演练分支、复核失败与跳过项、交接证据和核实真实部署环境。单镜像检查不覆盖三镜像联动、模板内 `migrate` 服务、真实业务检索、外部渠道、持久卷快照或生产流量回切。首次用于新环境时按[上线流程](release-procedure.md)逐项验收。
 
 ## 6. 不属于 Octo 交付路径的部分
 

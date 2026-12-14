@@ -14,6 +14,7 @@ on:
       - "deploy/octo/compose*"
       - "deploy/octo/*.py"
       - "deploy/octo/*.sh"
+      - "deploy/octo/drill/**"
       - "deploy/octo/testdata-*/**"
       - "migrations/**"
       - ".github/workflows/octo-compose.yml"
@@ -23,6 +24,7 @@ on:
       - "deploy/octo/compose*"
       - "deploy/octo/*.py"
       - "deploy/octo/*.sh"
+      - "deploy/octo/drill/**"
       - "deploy/octo/testdata-*/**"
       - "migrations/**"
       - ".github/workflows/octo-compose.yml"
@@ -42,13 +44,33 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Run the deployment folder's offline tests
         run: |
-          python -B -m unittest -v test_embedding_adapter test_sandbox_limit
+          python -B -m unittest -v test_embedding_adapter test_sandbox_limit test_compose_guard
           bash test-release-clean.sh
         working-directory: deploy/octo
       - name: Validate compose template
         run: docker compose -f deploy/octo/compose.yaml --env-file deploy/octo/compose.env.example config --quiet
+
+  release-drill:
+    name: Octo release recovery drill
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise recovery on a new loopback-only PostgreSQL cluster
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill
 
   compose-smoke:
     name: Octo compose smoke
@@ -59,6 +81,8 @@ jobs:
       COMPOSE: docker compose -p octo-smoke -f deploy/octo/compose.yaml --env-file deploy/octo/compose.env.example
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Start the services that use public images
         run: $COMPOSE up -d --wait --wait-timeout 600 postgres redis milvus neo4j embedding-adapter
@@ -82,4 +106,4 @@ jobs:
 
       - name: Stop the services
         if: always()
-        run: $COMPOSE down -v --remove-orphans
+        run: $COMPOSE stop

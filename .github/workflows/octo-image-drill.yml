@@ -1,0 +1,52 @@
+name: Octo image drill
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/octo-image-drill.yml"
+      - "deploy/octo/test-images.sh"
+      - "docker/Dockerfile.app"
+      - "docker/Dockerfile.docreader"
+      - "frontend/Dockerfile"
+      - "frontend/docker-entrypoint.sh"
+      - "scripts/docker-entrypoint.sh"
+      - "scripts/octo_build_recipe.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image-drill:
+    name: Octo image drill (${{ matrix.component }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [app, frontend, docreader]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check clean checkout and handoff
+        run: |
+          test -z "$(git status --porcelain)"
+          python3 -B scripts/octo.py context --base HEAD^ --task T0704
+          python3 -B scripts/octo.py impact --base HEAD^
+          python3 -B scripts/octo.py modes --root .
+          python3 -B scripts/check_docs.py
+          python3 -B scripts/check_octo_identity.py
+          python3 -B scripts/test_octo_build_recipe.py
+      - name: Build locally twice and run the image without external networking
+        run: bash deploy/octo/test-images.sh "${{ matrix.component }}"
+      - name: Record reproducible handoff
+        if: always()
+        run: |
+          echo "Commit $(git rev-parse HEAD) / ${{ matrix.component }} / ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Local images only. No registry push, deployment or production data." >> "$GITHUB_STEP_SUMMARY"
