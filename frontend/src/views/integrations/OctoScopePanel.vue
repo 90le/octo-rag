@@ -1,7 +1,7 @@
 <template>
   <section class="octo-management">
     <nav v-if="screen !== 'directory'" class="breadcrumbs" aria-label="当前位置">
-      <t-button variant="text" :disabled="editing" @click="home">‹ 群与 Bot 管理</t-button>
+      <t-button variant="text" :disabled="editing" @click="home">‹ 群与子区</t-button>
       <template v-if="focusBot && screen !== 'bot'">
         <span>/</span><t-button variant="text" :disabled="editing" @click="openBot(focusBot)">{{ focusBot.name }}</t-button>
       </template>
@@ -15,7 +15,7 @@
 
     <template v-if="screen === 'directory' || screen === 'bot'">
       <div class="heading">
-        <div><h2>{{ screen === 'bot' ? focusBot?.name : '群与 Bot 管理' }}</h2>
+        <div><h2>{{ screen === 'bot' ? focusBot?.name : '群与子区' }}</h2>
           <p v-if="screen === 'bot'">{{ focusBot?.account_id }} · {{ botStatus(focusBot) }} · {{ focusBot?.group_count }} 个群</p>
           <p v-else>查找已接入的群或 Bot，管理主群和子区的知识权限。</p>
         </div>
@@ -72,50 +72,55 @@
         <div><h2>{{ activeGroup.display_name }}</h2><p>{{ activeGroup.group_id }} · 在同一区域对照不同 Bot 的配置</p></div>
         <t-button @click="startAdd()">＋ 接入 Bot 或子区</t-button>
       </div>
-      <div class="area-picker">
-        <h3>选择区域</h3>
-        <div class="toolbar">
-          <select v-model="areaId" aria-label="群内区域">
-            <option value="">主群</option>
-            <option v-for="item in areaOptions" :key="item.subarea_id" :value="item.subarea_id">{{ item.display_name }}</option>
-          </select>
-          <t-input v-model="areaQuery" clearable placeholder="搜索已接入子区" aria-label="搜索子区" :maxlength="80" />
+      <div class="area-layout" :class="{ 'choose-area': choosingArea }">
+        <aside class="area-tree" aria-label="群内区域">
+          <t-input v-model="areaQuery" clearable placeholder="搜索子区" aria-label="搜索子区" :maxlength="80" />
+          <button type="button" :aria-pressed="!areaId" @click="selectArea('')">主群</button>
+          <button v-for="item in areaOptions" :key="item.subarea_id" type="button"
+            :aria-pressed="item.subarea_id === areaId" @click="selectArea(item.subarea_id)">{{ item.display_name }}</button>
           <t-button v-if="areas.length < areasTotal" variant="outline" :loading="areaLoading" @click="loadMoreAreas">更多子区</t-button>
+          <small v-if="areaQuery && !areaLoading && !areas.length">没有匹配的子区。</small>
+        </aside>
+        <div class="area-content">
+          <t-button class="compact" variant="text" @click="choosingArea = true">‹ 选择其他区域</t-button>
+          <label v-if="focusBot"><input v-model="onlyFocusedBot" type="checkbox"> 只看 {{ focusBot.name }}</label>
+          <h3 class="section-title">{{ areaId ? selectedArea?.display_name || areaId : '主群' }} · Bot 配置对照</h3>
+          <t-loading :loading="loading">
+            <div class="table-wrap">
+              <table v-if="comparison.length" aria-label="同区域 Bot 配置">
+                <thead><tr><th>Bot</th><th>区域配置</th><th>身份状态</th><th>操作</th></tr></thead>
+                <tbody><tr v-for="row in comparison" :key="row.bot.account_id">
+                  <td>
+                    <strong>{{ row.bot.name }}</strong><small>{{ row.bot.account_id }}</small>
+                    <small class="compact">{{ botStatus(row.bot) }}</small>
+                  </td>
+                  <td>
+                    <template v-if="row.scope">
+                      {{ !row.scope.subarea_id ? '主群配置' : row.scope.inherit_parent ? '继承主群查询' : '子区独立配置' }}
+                      <small>{{ row.query_count }} 可查询 · {{ row.manage_count }} 已授权维护</small>
+                    </template>
+                    <span v-else>此子区未接入</span>
+                  </td>
+                  <td>{{ botStatus(row.bot) }}</td>
+                  <td><t-button v-if="row.scope" variant="text" @click="openScope(row.scope, row.bot.name)">配置 ›</t-button>
+                    <t-button v-else variant="text" :disabled="!row.bot.connected" @click="startAdd(row.bot.account_id)">接入…</t-button></td>
+                </tr></tbody>
+              </table>
+              <p v-else-if="!loading && !error" class="empty">没有已接入的 Bot。</p>
+            </div>
+          </t-loading>
+          <div class="pagination" aria-label="Bot 配置分页">
+            <span>共 {{ total }} 个 Bot</span>
+            <t-button size="small" variant="outline" :disabled="!offset || loading" @click="offset -= pageSize">上一页</t-button>
+            <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">下一页</t-button>
+          </div>
         </div>
-        <label v-if="focusBot"><input v-model="onlyFocusedBot" type="checkbox"> 只看 {{ focusBot.name }}</label>
-      </div>
-      <h3 class="section-title">{{ areaId ? selectedArea?.display_name || areaId : '主群' }} · Bot 配置对照</h3>
-      <t-loading :loading="loading">
-        <div class="table-wrap">
-          <table v-if="comparison.length" aria-label="同区域 Bot 配置">
-            <thead><tr><th>Bot</th><th>区域配置</th><th>身份状态</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="row in comparison" :key="row.bot.account_id">
-              <td><strong>{{ row.bot.name }}</strong><small>{{ row.bot.account_id }}</small></td>
-              <td>
-                <template v-if="row.scope">
-                  {{ !row.scope.subarea_id ? '主群配置' : row.scope.inherit_parent ? '继承主群查询' : '子区独立配置' }}
-                  <small>{{ row.query_count }} 可查询 · {{ row.manage_count }} 已授权维护</small>
-                </template>
-                <span v-else>此子区未接入</span>
-              </td>
-              <td>{{ botStatus(row.bot) }}</td>
-              <td><t-button v-if="row.scope" variant="text" @click="openScope(row.scope, row.bot.name)">配置 ›</t-button>
-                <t-button v-else variant="text" :disabled="!row.bot.connected" @click="startAdd(row.bot.account_id)">接入…</t-button></td>
-            </tr></tbody>
-          </table>
-          <p v-else-if="!loading && !error" class="empty">没有已接入的 Bot。</p>
-        </div>
-      </t-loading>
-      <div class="pagination" aria-label="Bot 配置分页">
-        <span>共 {{ total }} 个 Bot</span>
-        <t-button size="small" variant="outline" :disabled="!offset || loading" @click="offset -= pageSize">上一页</t-button>
-        <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">下一页</t-button>
       </div>
     </template>
 
     <OctoScopeEditor v-else-if="screen === 'scope' && scopeId" :key="scopeId" :scope-id="scopeId"
       :tenant-id="tenantId" :group-name="activeGroup?.display_name" :bot-name="scopeBotName"
-      @editing="editing = $event" @removed="onRemoved" />
+      :allow-switch="true" @switch-bot="switchBot" @editing="editing = $event" @removed="onRemoved" />
 
     <OctoScopeCreateDialog v-model:visible="addOpen" :initial="addTarget" @saved="onAttached" />
     <OctoConnectionDialog v-model:visible="connectOpen" @saved="refresh" />
@@ -124,7 +129,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import {
   directoryAreas, directoryBots, directoryComparison, directoryGroups, readOctoConfiguration,
@@ -134,7 +139,7 @@ import OctoConnectionDialog from './OctoConnectionDialog.vue'
 import OctoScopeCreateDialog from './OctoScopeCreateDialog.vue'
 import OctoScopeEditor from './OctoScopeEditor.vue'
 
-const props = defineProps<{ initialScopeId?: string }>()
+const props = defineProps<{ initialScopeId?: string; initialAccount?: string }>()
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
 const tenantId = computed(() => String(auth.effectiveTenantId || ''))
 const screen = ref<'directory' | 'group' | 'bot' | 'scope'>('directory')
@@ -143,10 +148,31 @@ const query = ref(''), filter = ref(''), offset = ref(0), total = ref(0), pageSi
 const groups = ref<OctoGroupEntry[]>([]), bots = ref<OctoBotEntry[]>([]), comparison = ref<OctoComparison[]>([])
 const focusBot = ref<OctoBotEntry | null>(null), activeGroup = ref<OctoGroupEntry | null>(null)
 const onlyFocusedBot = ref(false)
+const choosingArea = ref(false)
+function selectArea(id: string) {
+  areaId.value = id
+  choosingArea.value = false
+}
+function switchBot() {
+  if (editing.value) return
+  onlyFocusedBot.value = false
+  backToGroup()
+}
 const areaId = ref(''), areaQuery = ref(''), areas = ref<OctoAreaEntry[]>([]), areasTotal = ref(0)
 const keptArea = ref<OctoAreaEntry | null>(null), areaLoading = ref(false)
 const loading = ref(false), error = ref(''), editing = ref(false)
 const scopeId = ref(''), scopeBotName = ref('')
+const initialTenant = tenantId.value
+function confirmLeave() {
+  return !editing.value || tenantId.value !== initialTenant || !auth.hasRole('admin') ||
+    window.confirm('区域配置尚未保存。确定放弃本次编辑并离开吗？')
+}
+onBeforeRouteLeave(to => {
+  // A redirect after access is revoked must always be able to unmount this panel.
+  if (to.name === 'knowledgeBaseList' || to.path.endsWith('/knowledge-bases')) return true
+  return confirmLeave()
+})
+onBeforeRouteUpdate((to, from) => to.query.scope === from.query.scope && to.query.view === from.query.view || confirmLeave())
 const addOpen = ref(false), connectOpen = ref(false)
 const addTarget = ref<{ account_id?: string; group_id?: string; subarea_id?: string }>({})
 const showBots = computed(() => screen.value === 'directory' && mode.value === 'bot')
@@ -167,7 +193,13 @@ function clearDeepLink() {
   if (route.query.scope) { const next = { ...route.query }; delete next.scope; void router.replace({ query: next }) }
 }
 function home() {
-  deepLinkRequest++; clearDeepLink(); screen.value = 'directory'; focusBot.value = null; activeGroup.value = null
+  if (route.query.account) {
+    const next = { ...route.query }
+    delete next.account
+    delete next.scope
+    void router.replace({ query: next })
+  } else clearDeepLink()
+  deepLinkRequest++; screen.value = 'directory'; focusBot.value = null; activeGroup.value = null
   restore()
 }
 function openBot(bot: OctoBotEntry) {
@@ -175,13 +207,15 @@ function openBot(bot: OctoBotEntry) {
   clearDeepLink(); focusBot.value = bot; screen.value = 'bot'; query.value = ''; filter.value = ''; offset.value = 0
 }
 function openGroup(group: OctoGroupEntry) {
+  ++deepLinkRequest
   if (screen.value === 'directory') { remember(); focusBot.value = null }
   clearDeepLink(); activeGroup.value = group; onlyFocusedBot.value = !!focusBot.value; keptArea.value = null
-  screen.value = 'group'; areaId.value = ''; areaQuery.value = ''; offset.value = 0
+  screen.value = 'group'; selectArea(''); areaQuery.value = ''; offset.value = 0
 }
-function backToGroup() { clearDeepLink(); screen.value = 'group'; offset.value = 0 }
+function backToGroup() { choosingArea.value = false; clearDeepLink(); screen.value = 'group'; offset.value = 0 }
 function openScope(scope: OctoScope, bot: string) {
   if (scope.subarea_id) keptArea.value = { subarea_id: scope.subarea_id, display_name: scope.display_name }
+  if (route.query.scope !== scope.id) void router.replace({ query: { ...route.query, scope: scope.id } })
   scopeId.value = scope.id; scopeBotName.value = bot; areaId.value = scope.subarea_id; editing.value = false; screen.value = 'scope'
 }
 function startAdd(account?: string) {
@@ -250,13 +284,42 @@ watch(query, () => {
 watch([screen, activeGroup], () => { clearTimeout(areaTimer); void loadAreas() })
 watch(areaQuery, () => { ++areaRequest; clearTimeout(areaTimer); areaTimer = setTimeout(() => void loadAreas(), 220) })
 watch(selectedArea, value => { if (value) keptArea.value = value })
-watch(() => props.initialScopeId, async (id) => {
+watch(() => props.initialAccount, async account => {
+  if (!account || props.initialScopeId) {
+    if (!account && !props.initialScopeId && screen.value === 'bot') home()
+    return
+  }
   const version = ++deepLinkRequest
-  if (typeof id !== 'string' || !id) return
+  try {
+    let offset = 0
+    while (version === deepLinkRequest) {
+      const { data } = await directoryBots({ q: account, limit: 100, offset })
+      if (version !== deepLinkRequest) return
+      const bot = data.items.find(item => item.account_id === account)
+      if (bot) { openBot(bot); return }
+      if (!data.items.length || offset + data.items.length >= data.total) break
+      offset += data.items.length
+    }
+    if (version === deepLinkRequest) error.value = '该 Bot 未接入当前工作区。'
+  } catch {
+    if (version === deepLinkRequest) error.value = '无法读取 Bot 服务范围，请核对工作区权限。'
+  }
+}, { immediate: true })
+watch(() => props.initialScopeId, async (id) => {
+  if (!id) {
+    if (screen.value === 'scope') {
+      editing.value = false
+      home()
+    }
+    return
+  }
+  if (screen.value === 'scope' && scopeId.value === id) return
+  const version = ++deepLinkRequest
   try {
     const { data } = await readOctoConfiguration(id)
     if (version !== deepLinkRequest) return
     const s = data.scope
+    if (s.id !== id) throw new Error()
     activeGroup.value = { group_id: s.group_id, display_name: s.subarea_id ? s.group_id : s.display_name, bot_count: 0, subarea_count: 0, pending: 0 }
     openScope(s, '')
   } catch { if (version === deepLinkRequest) error.value = '无法打开此区域，可能已移除或不在当前工作区。' }
@@ -268,7 +331,7 @@ onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; clearTimeou
 .octo-management { min-width: 0; color: var(--td-text-color-primary); }
 .heading,.toolbar,.actions,.breadcrumbs,.pagination,.mode { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .heading { justify-content: space-between; margin-bottom: 18px; }
-.heading h2,.area-picker h3 { margin: 0; }
+.heading h2 { margin: 0; }
 .heading p { margin: 5px 0 0; }
 .heading p,small,.pagination,.empty,.breadcrumbs { color: var(--td-text-color-secondary); }
 .breadcrumbs { margin-bottom: 12px; }
@@ -278,8 +341,14 @@ onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; clearTimeou
 .toolbar { margin: 12px 0; }
 .toolbar :deep(.t-input__wrap) { flex: 1 1 210px; max-width: 540px; }
 select { max-width: min(100%, 280px); min-height: 32px; font: inherit; color: inherit; padding: 4px 8px; border: 1px solid var(--td-component-border); border-radius: var(--app-radius-sm); background: var(--td-bg-color-container); }
-.area-picker { background: var(--td-bg-color-secondarycontainer); border-radius: var(--app-radius-md); padding: 12px 14px; }
-.section-title { margin: 16px 0 8px; }
+.area-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 24px; }
+.area-content { min-width: 0; }
+.area-tree { border-right: 1px solid var(--td-component-border); padding-right: 16px; display: flex; flex-direction: column; gap: 4px; }
+.area-tree button[aria-pressed] { color: inherit; border: 0; cursor: pointer; text-align: left; padding: 9px 24px; border-radius: var(--td-radius-default); font: inherit; background: transparent; overflow-wrap: anywhere; }
+.area-tree button:first-of-type { font-weight: 600; padding-left: 10px; margin-top: 8px; }
+.area-tree button[aria-pressed=true] { color: var(--td-brand-color); background: var(--td-brand-color-light); }
+.section-title { margin: 3px 0 14px; }
+.compact { display: none; }
 .table-wrap { border: 1px solid var(--td-component-border); border-radius: var(--app-radius-md); overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th,td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--td-component-border); overflow-wrap: anywhere; }
@@ -290,4 +359,14 @@ small { display: block; }
 .pagination { justify-content: flex-end; margin-top: 10px; }
 .empty { padding: 14px; margin: 0; }
 @media (max-width: 650px) { th,td { padding: 8px 6px; } .heading { align-items: flex-start; } }
+@media (max-width: 650px) {
+  .area-layout { display: block; }
+  .compact { display: inline-flex; margin-bottom: 8px; }
+  .choose-area .area-content, .area-layout:not(.choose-area) .area-tree,
+  .area-content th:nth-child(3), .area-content td:nth-child(3) { display: none; }
+  .area-tree { border: 0; padding-right: 0; }
+  .area-content td:last-child { min-width: 66px; }
+  .area-content td:first-child { width: 33%; }
+  .pagination { font-size: 12px; gap: 5px; }
+}
 </style>

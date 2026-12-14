@@ -24,4 +24,11 @@ export default {
   upload: '點擊選擇或拖入 ZIP 或 SKILL.md',
   description: '純提示詞授權後即可選用，無需沙箱。指令碼仍需在獲准的環境中執行。',
   register: '選擇內建技能、貼上來源，或上傳 ZIP、SKILL.md 檔案。',
+  copy: '從其他智慧代理複製授權',
+  destination: '授權給',
+  source: '選擇來源智慧代理',
+  copyHint: '僅複製勾選的版本，最多 50 個。不會修改選用設定或跟隨來源變化。已選用的技能可能立即生效。',
+  skipped: '已略過',
+  obsolete: '舊版本',
+  copyConflict: '來源授權已失效，或目標已有授權或撤銷紀錄。未複製，請重新核對。',
 }

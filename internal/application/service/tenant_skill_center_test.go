@@ -160,6 +160,17 @@ func TestSkillCenterScriptGateAndAtomicSnapshot(t *testing.T) {
 	require.Empty(t, rows)
 	batch.AgentIDs = []string{"alpha"}
 	require.NoError(t, s.ChangeSkillGrants(ctx, 7, batch))
+	copyBatch := SkillGrantBatch{Action: "grant", CopyFromAgentID: "alpha", AgentIDs: []string{"beta"}, Skills: batch.Skills}
+	require.Error(t, s.ChangeSkillGrants(ctx, 7, copyBatch), "target lacks the verified image")
+	unselected := types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg", SkillsSelectionMode: "none"}
+	require.NoError(t, db.Model(&types.CustomAgent{}).Where("tenant_id = ?", 7).Update("config", unselected).Error)
+	require.Error(t, s.ChangeSkillGrants(ctx, 7, copyBatch), "source script must still be selected")
+	require.NoError(t, db.Model(&types.CustomAgent{}).Where("id = ?", "alpha").Update("config", config).Error)
+	require.NoError(t, s.ChangeSkillGrants(ctx, 7, copyBatch))
+	rows, err = s.SkillGrants(ctx, 7, "", "beta")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.False(t, rows[0].Selected || rows[0].Active, "copy must not enable the target")
 	svc := sessionService{tenantSkillRepo: s.skills}
 	grant := types.IMSandboxGrant{AgentID: "alpha", TenantID: 7, ConfigID: "cfg"}
 	svc.sandboxConfigRepo = repository.NewTenantSandboxConfigRepository(db)
@@ -181,4 +192,101 @@ func TestSkillCenterScriptGateAndAtomicSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, untouched.Enabled)
 	require.Empty(t, fx.sessionCalls)
+}
+
+func TestSkillCenterCopyAtomicAndTenantBound(t *testing.T) {
+	fx, db, ctx := skillCenterFixture(t)
+	svc := fx.svc
+	first, err := svc.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
+	require.NoError(t, err)
+	other, err := svc.RegisterCatalogFromArchive(ctx, 7, []byte(strings.Replace(string(skillCenterManifest("1.0")), "summarize", "another", 1)))
+	require.NoError(t, err)
+	items := []SkillGrantItem{{first.ID, first.BundleSHA256}, {other.ID, other.BundleSHA256}}
+	if items[0].ID > items[1].ID {
+		items[0], items[1] = items[1], items[0]
+	}
+	grant := SkillGrantBatch{Action: "grant", AgentIDs: []string{"alpha"}, Skills: items[:1]}
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, grant))
+	batch := SkillGrantBatch{Action: "grant", CopyFromAgentID: "alpha", AgentIDs: []string{"beta"}, Skills: items}
+	// The second unapproved item fails after the first would have been inserted.
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, batch))
+	rows, err := svc.SkillGrants(ctx, 7, "", "beta")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	grant.Skills = items
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, grant))
+	require.NoError(t, db.Create(&types.CustomAgent{TenantID: 8, ID: "foreign", Name: "foreign", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning"}}).Error)
+	foreign := batch
+	foreign.CopyFromAgentID = "foreign"
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, foreign))
+	foreign = batch
+	foreign.AgentIDs = []string{"foreign"}
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, foreign))
+	require.Error(t, svc.ChangeSkillGrants(ctx, 8, batch))
+	invalid := batch
+	invalid.Action = "revoke"
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, invalid))
+	invalid = batch
+	invalid.AgentIDs = []string{"alpha"}
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, invalid))
+	// A reviewed subset may copy a prompt without selecting it on either side.
+	batch.Skills = items[:1]
+	batch.AgentIDs = []string{"gamma"}
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, batch))
+	rows, err = svc.SkillGrants(ctx, 7, "", "gamma")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.False(t, rows[0].Selected)
+	require.False(t, rows[0].Active)
+	batch.AgentIDs = []string{"beta", "gamma"}
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, batch))
+	rows, err = svc.SkillGrants(ctx, 7, "", "beta")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	// Revoking does not make the destination empty for an insert-only copy.
+	revoke := SkillGrantBatch{Action: "revoke", AgentIDs: []string{"gamma"}, Skills: items[:1]}
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, revoke))
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, batch))
+	var tombstone skillGrant
+	require.NoError(t, db.Where("tenant_id=? AND agent_id=?", 7, "gamma").Take(&tombstone).Error)
+	require.Equal(t, "revoked", tombstone.Execution)
+	revoke.AgentIDs = []string{"alpha"}
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, revoke))
+	batch.AgentIDs = []string{"beta"}
+	require.Error(t, svc.ChangeSkillGrants(ctx, 7, batch))
+	rows, err = svc.SkillGrants(ctx, 7, "", "beta")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestSkillCenterCopyConcurrentOneWinner(t *testing.T) {
+	fx, db, ctx := skillCenterFixture(t)
+	svc := fx.svc
+	c, err := svc.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
+	require.NoError(t, err)
+	b := SkillGrantBatch{Action: "grant", AgentIDs: []string{"alpha"}, Skills: []SkillGrantItem{{c.ID, c.BundleSHA256}}}
+	require.NoError(t, svc.ChangeSkillGrants(ctx, 7, b))
+	b.CopyFromAgentID = "alpha"
+	b.AgentIDs = []string{"beta"}
+	// SQLite serializes the two writers. The losing transaction must observe
+	// the collision rather than report an upsert as another successful copy.
+	conn, err := db.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { <-start; results <- svc.ChangeSkillGrants(ctx, 7, b) }()
+	}
+	close(start)
+	x, y := <-results, <-results
+	if x != nil {
+		x, y = y, x
+	}
+	require.NoError(t, x)
+	require.ErrorContains(t, y, "target already has a grant")
+	rows, err := svc.SkillGrants(ctx, 7, "", "beta")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, c.BundleSHA256, rows[0].BundleSHA256)
 }
