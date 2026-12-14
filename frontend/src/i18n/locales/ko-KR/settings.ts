@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   credential: {
     configured: '구성됨',
@@ -1013,8 +1015,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: '스킬 관리',
-      description: '스킬은 워크스페이스 카탈로그에 속합니다. 먼저 등록한 뒤 하나 이상의 샌드박스에 설치할 수 있습니다. 에이전트는 현재 샌드박스에서 준비된 스킬만 사용할 수 있습니다.',
+      description: skillCenter.description,
       helpTooltip: '카탈로그 스킬은 아무 샌드박스에도 설치하지 않아도 됩니다. 스크립트를 실행하려면 에이전트가 쓰는 샌드박스 이미지에 설치해야 합니다. Docker, Cube, E2B 이미지는 호환되지 않으므로 샌드박스마다 따로 설치합니다.',
       hostTarget: '이 컴퓨터',
       host: {
@@ -1047,7 +1050,7 @@ export default {
       addProgress: '추가 진행',
       addStepRegister: '등록',
       addStepInstall: '설치',
-      addStepRegisterDesc: '소스를 붙여넣거나 zip을 업로드해 먼저 워크스페이스 카탈로그에 등록합니다.',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: '파싱된 스킬을 확인한 뒤 설치할 샌드박스를 선택하세요. 건너뛰고 나중에 목록에서 설치할 수도 있습니다.',
       addFinish: '완료',
       addRegisteredAs: '「{name}」으로 등록됨',

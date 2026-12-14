@@ -1,0 +1,207 @@
+package service
+
+import (
+	"context"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type skillGrant struct {
+	TenantID                                          uint64
+	AgentID, CatalogID, BundleSHA256, Execution, Name string
+	UpdatedAt                                         time.Time
+}
+
+func (skillGrant) TableName() string { return "octo_skill_grants" }
+
+type SkillGrantView struct {
+	Name         string `json:"name"`
+	Selected     bool   `json:"selected"`
+	Active       bool   `json:"active"`
+	CatalogID    string `json:"catalog_id"`
+	AgentID      string `json:"agent_id"`
+	BundleSHA256 string `json:"bundle_sha256"`
+	Execution    string `json:"execution"`
+}
+
+type SkillGrantItem struct {
+	ID           string `json:"id"`
+	BundleSHA256 string `json:"bundle_sha256"`
+}
+
+// SkillGrantBatch contains a concrete snapshot, never a dynamic template
+// or a reference whose membership could expand after review.
+type SkillGrantBatch struct {
+	AgentIDs []string         `json:"agent_ids"`
+	Skills   []SkillGrantItem `json:"skills"`
+	Action   string           `json:"action"`
+}
+
+func (s *TenantSkillService) SkillGrants(ctx context.Context, tenant uint64, id, agent string) ([]SkillGrantView, error) {
+	db := skillCenterDB(ctx, s.skills)
+	if db == nil {
+		return nil, apperrors.NewInternalServerError("skill grants unavailable")
+	}
+	out := []SkillGrantView{}
+	if id != "" {
+		db = db.Where("catalog_id = ?", id)
+	} else if agent != "" {
+		db = db.Where("agent_id = ?", agent)
+	} else {
+		return nil, apperrors.NewBadRequestError("agent_id required")
+	}
+	err := db.Model(&skillGrant{}).Select("name,agent_id,catalog_id,bundle_sha256,execution").Where("tenant_id = ? AND execution <> ?", tenant, "revoked").Order("agent_id,catalog_id").Find(&out).Error
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	var agents []types.CustomAgent
+	db = skillCenterDB(ctx, s.skills)
+	q := db.Where("tenant_id = ?", tenant)
+	if agent != "" && id == "" {
+		q = q.Where("id = ?", agent)
+	}
+	if err = q.Select("id,config").Find(&agents).Error; err != nil {
+		return nil, err
+	}
+	configs := map[string]types.CustomAgentConfig{}
+	for _, a := range agents {
+		configs[a.ID] = a.Config
+	}
+	images := map[string][]*types.TenantSkillEntity{}
+	for i, row := range out {
+		cfg := configs[row.AgentID]
+		out[i].Selected = selectedSkill(cfg, row.Name)
+		if !out[i].Selected || cfg.AgentMode != "smart-reasoning" {
+			continue
+		}
+		if row.Execution == "prompt" {
+			out[i].Active = true
+			continue
+		}
+		if _, ok := images[cfg.SandboxConfigID]; !ok {
+			images[cfg.SandboxConfigID] = effectiveTenantSkills(ctx, repository.NewTenantSandboxConfigRepository(db), s.skills, tenant, cfg.SandboxConfigID)
+		}
+		out[i].Active = slices.ContainsFunc(images[cfg.SandboxConfigID], func(r *types.TenantSkillEntity) bool {
+			return r.CatalogID == row.CatalogID && r.BundleSHA256 == row.BundleSHA256
+		})
+	}
+	return out, nil
+}
+
+func selectedSkill(cfg types.CustomAgentConfig, name string) bool {
+	return cfg.SkillsSelectionMode == "all" || cfg.SkillsSelectionMode == "selected" && slices.Contains(cfg.SelectedSkills, name)
+}
+
+func (b SkillGrantBatch) valid() bool {
+	if b.Action != "grant" && b.Action != "revoke" || len(b.AgentIDs) == 0 || len(b.AgentIDs) > 50 || len(b.Skills) == 0 || len(b.Skills) > 50 || len(b.AgentIDs)*len(b.Skills) > 250 {
+		return false
+	}
+	valid := func(id string) bool { return id != "" && len(id) <= 36 && strings.TrimSpace(id) == id }
+	seen := map[string]bool{}
+	for _, id := range b.AgentIDs {
+		if !valid(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	clear(seen)
+	for _, item := range b.Skills {
+		_, err := hex.DecodeString(item.BundleSHA256)
+		if !valid(item.ID) || seen[item.ID] || err != nil || len(item.BundleSHA256) != 64 {
+			return false
+		}
+		seen[item.ID] = true
+	}
+	return true
+}
+
+func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint64, b SkillGrantBatch) error {
+	if !b.valid() || tenant == 0 {
+		return apperrors.NewBadRequestError("invalid skill approval snapshot")
+	}
+	db := skillCenterDB(ctx, s.skills)
+	if db == nil {
+		return apperrors.NewInternalServerError("skill grants unavailable")
+	}
+	// Validate actual stored bytes before taking locks; recheck the catalog
+	// identity under the lock. Never execute a script or install dependencies.
+	kinds := map[string]string{}
+	if b.Action == "grant" {
+		for _, item := range b.Skills {
+			c, err := s.skills.GetCatalog(ctx, tenant, item.ID)
+			if err != nil {
+				return err
+			}
+			if c == nil || c.BundleSHA256 != item.BundleSHA256 {
+				return apperrors.NewConflictError("review the current skill version")
+			}
+			bundle, err := s.checkedSkillArchive(ctx, c.Name, skillSnapshot(c))
+			if err != nil {
+				return err
+			}
+			kinds[c.ID], _ = skillRequirements(bundle)
+		}
+	}
+	slices.SortFunc(b.Skills, func(a, b SkillGrantItem) int { return strings.Compare(a.ID, b.ID) })
+	return db.Transaction(func(tx *gorm.DB) error {
+		if b.Action == "revoke" {
+			for _, item := range b.Skills {
+				// A tombstone prevents a legacy "all" selection from undoing a
+				// revocation and allows repeated identical revokes to be idempotent.
+				res := tx.Model(&skillGrant{}).Where("tenant_id = ? AND agent_id IN ? AND catalog_id = ? AND bundle_sha256 = ?", tenant, b.AgentIDs, item.ID, item.BundleSHA256).Updates(map[string]any{"execution": "revoked", "updated_at": s.now()})
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected != int64(len(b.AgentIDs)) {
+					return apperrors.NewConflictError("skill grants changed")
+				}
+			}
+			return nil
+		}
+		var agents []types.CustomAgent
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id IN ?", tenant, b.AgentIDs).Order("id").Find(&agents).Error; err != nil {
+			return err
+		}
+		if len(agents) != len(b.AgentIDs) {
+			return apperrors.NewNotFoundError("agent not found")
+		}
+		for _, item := range b.Skills {
+			c, err := lockedSkill(tx, tenant, item.ID, item.BundleSHA256)
+			if err != nil {
+				return err
+			}
+			if err = skillSnapshot(c).save(tx); err != nil {
+				return err
+			}
+			for _, a := range agents {
+				if a.Config.AgentMode != "smart-reasoning" || a.ID == types.BuiltinSkillInstallerID {
+					return apperrors.NewBadRequestError("select a reasoning agent")
+				}
+				if kinds[c.ID] == "sandbox" && !s.installedSkillApproved(ctx, tx, a, c) {
+					return apperrors.NewConflictError("script requires a sandbox with the verified installation")
+				}
+				row := skillGrant{TenantID: tenant, AgentID: a.ID, CatalogID: c.ID, BundleSHA256: c.BundleSHA256, Execution: kinds[c.ID], Name: c.Name, UpdatedAt: s.now()}
+				if err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "agent_id"}, {Name: "catalog_id"}}, DoUpdates: clause.AssignmentColumns([]string{"bundle_sha256", "execution", "updated_at", "name"})}).Create(&row).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *TenantSkillService) installedSkillApproved(ctx context.Context, tx *gorm.DB, a types.CustomAgent, c *types.TenantSkillCatalogEntity) bool {
+	cfg := a.Config
+	rows := effectiveTenantSkills(ctx, repository.NewTenantSandboxConfigRepository(tx), repository.NewTenantSkillRepository(tx), a.TenantID, cfg.SandboxConfigID)
+	return slices.ContainsFunc(rows, func(row *types.TenantSkillEntity) bool {
+		return row.CatalogID == c.ID && row.Name == c.Name && row.BundleSHA256 == c.BundleSHA256
+	})
+}

@@ -12,6 +12,7 @@ import (
 // channel session, Agent and explicitly selected sandbox. It is not a file
 // delivery grant. Every operation must call Revalidate and verify the pin.
 type IMSandboxGrant struct {
+	AgentID             string
 	SessionID           string
 	TenantID            uint64
 	ConfigID            string

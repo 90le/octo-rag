@@ -997,13 +997,18 @@ func (s *agentService) initializeSkillsManager(
 	toolRegistry *tools.ToolRegistry,
 ) (*skills.Manager, error) {
 	tenantID, _ := types.TenantIDFromContext(ctx)
-	sandboxMgr, pin, err := resolveSandboxForExecution(
-		ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-		tenantID, sessionID, config.SandboxConfigID, s.sandboxPolicy,
-		s.resolveOpts(config)...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
+	var sandboxMgr sandbox.Manager
+	var pin SandboxPin
+	if config.SkillsEnabled {
+		var err error
+		sandboxMgr, pin, err = resolveSandboxForExecution(
+			ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
+			tenantID, sessionID, config.SandboxConfigID, s.sandboxPolicy,
+			s.resolveOpts(config)...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
+		}
 	}
 	if sandboxMgr == nil {
 		sandboxMgr = sandbox.NewDisabledManager()
@@ -1015,7 +1020,7 @@ func (s *agentService) initializeSkillsManager(
 	// Preserve the native channel's instruction-only Skills while the Agent's
 	// selected installed Skills stay separately checked at execution time.
 	allowedSkills := append([]string(nil), config.AllowedSkills...)
-	if types.HasIMKnowledgeScope(ctx) && config.SkillsEnabled && len(allowedSkills) > 0 {
+	if config.SkillsEnabled && len(allowedSkills) > 0 {
 		if source := skills.InstructionSourceFromContext(ctx); source != nil {
 			metadata, err := source.DiscoverSkills()
 			if err != nil {
@@ -1037,10 +1042,13 @@ func (s *agentService) initializeSkillsManager(
 	}
 
 	skillsManager := skills.NewManager(skillsConfig, sandboxMgr)
+	if guard, ok := ctx.Value(skillTurnGuardKey{}).(skillTurnGuard); ok {
+		skillsManager.WithApprovalCheck(guard)
+	}
 	if s.hostDesktop && s.hostSkillsRoot != "" {
 		skillsManager.WithSkillsRoot(s.hostSkillsRoot)
 	}
-	if source := s.tenantSkillSource(ctx, config); source != nil {
+	if source := s.tenantSkillSource(ctx, config); config.SkillsEnabled && source != nil {
 		if types.HasIMKnowledgeScope(ctx) {
 			check := func() error { return s.authorizeIMSkillSource(ctx, sessionID) }
 			skillsManager.WithTenantVisibilityGuard(check)
@@ -1096,6 +1104,12 @@ func (s *agentService) initializeSkillsManager(
 				toolRegistry.RegisterTool(tools.NewIMSkillExecTool(skillsManager, runtime, authorize))
 			}
 			reader.WithIMSkillAccess(func(callCtx context.Context, name string) error {
+				if source, ok := skills.InstructionSourceFromContext(ctx).(*approvedInstructions); ok {
+					if _, exists := source.byName[name]; exists {
+						_, err := source.lookup(name)
+						return err
+					}
+				}
 				return s.authorizeIMSkillResource(callCtx, sessionID, config, name)
 			}, tools.ToolExecuteApprovedSkill)
 		}

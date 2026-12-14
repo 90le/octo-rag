@@ -641,12 +641,26 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 	// Skills already saved are not re-checked: a skill uninstalled since must
 	// not block an unrelated change such as a rename.
 	if patch.SkillsSelectionMode != nil || patch.SelectedSkills != nil {
+		prompts := map[string]bool{}
+		if svc, ok := h.usableSkills.(*service.TenantSkillService); ok && svc != nil {
+			tenant, _ := types.TenantIDFromContext(ctx)
+			grants, err := svc.SkillGrants(ctx, tenant, "", id)
+			if err != nil {
+				_ = c.Error(err)
+				return
+			}
+			for _, grant := range grants {
+				if grant.Execution == "prompt" {
+					prompts[grant.Name] = true
+				}
+			}
+		}
 		if (req.Config.SkillsSelectionMode == "all" || req.Config.SkillsSelectionMode == "selected") &&
-			skillTarget == "" {
+			skillTarget == "" && len(prompts) == 0 {
 			_ = c.Error(errors.NewBadRequestError("Choose a sandbox in the agent editor before selecting skills"))
 			return
 		}
-		if err := h.validateAgentSkillNames(ctx, req.Config, skillTarget); err != nil {
+		if err := h.validateAgentSkillNames(ctx, req.Config, skillTarget, prompts); err != nil {
 			_ = c.Error(err)
 			return
 		}
@@ -655,7 +669,7 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 }
 
 func (h *CustomAgentHandler) validateAgentSkillNames(
-	ctx context.Context, cfg types.CustomAgentConfig, skillTarget string,
+	ctx context.Context, cfg types.CustomAgentConfig, skillTarget string, usable map[string]bool,
 ) error {
 	if cfg.SkillsSelectionMode != "selected" || len(cfg.SelectedSkills) == 0 {
 		return nil
@@ -667,7 +681,6 @@ func (h *CustomAgentHandler) validateAgentSkillNames(
 	if !ok {
 		return errors.NewUnauthorizedError("Missing workspace context")
 	}
-	usable := map[string]bool{}
 	for _, skill := range h.usableSkills.ListUsableSkills(ctx, tenantID, skillTarget) {
 		if skill != nil {
 			usable[skill.Name] = true

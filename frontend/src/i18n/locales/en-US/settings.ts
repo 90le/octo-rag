@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   settings: {
     modelManagement: 'Model Management',
@@ -436,8 +438,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: 'Skill Management',
-      description: 'Skills live in the workspace catalog. Register them first, then install onto one or more sandboxes. An agent can only enable skills that are ready on its sandbox.',
+      description: skillCenter.description,
       helpTooltip: 'A catalog skill does not have to be installed anywhere. Scripts only run after the skill is installed into the sandbox image the agent uses. Docker, Cube, and E2B images are not interchangeable — install once per sandbox.',
       hostTarget: 'This computer',
       host: {
@@ -470,7 +473,7 @@ export default {
       addProgress: 'Add progress',
       addStepRegister: 'Register',
       addStepInstall: 'Install',
-      addStepRegisterDesc: 'Paste a source or upload a zip to add the skill to the workspace catalog.',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: 'Confirm the parsed skill, then choose which sandboxes to install into. You can skip this and install later from the list.',
       addFinish: 'Done',
       addRegisteredAs: 'Registered as “{name}”',

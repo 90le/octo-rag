@@ -26,12 +26,39 @@ export interface SkillCatalogInstall {
 export interface SkillCatalogItem {
   id: string;
   name: string;
+  execution?: SkillExecution;
   version?: string;
   description?: string;
   bundle_sha256?: string;
   created_at: string;
   updated_at: string;
   installations: SkillCatalogInstall[];
+}
+
+export type SkillExecution = "prompt" | "sandbox" | "unavailable";
+
+export interface SkillVersion {
+  version: string;
+  bundle_sha256: string;
+  current: boolean;
+  execution: SkillExecution;
+  dependencies: string[];
+}
+
+export interface SkillGrant {
+  name: string;
+  selected: boolean;
+  active: boolean;
+  agent_id: string;
+  catalog_id: string;
+  bundle_sha256: string;
+  execution: SkillExecution;
+}
+
+export interface SkillGrantBatch {
+  agent_ids: string[];
+  skills: { id: string; bundle_sha256: string }[];
+  action: "grant" | "revoke";
 }
 
 export interface SkillCatalogRegisterResult {
@@ -67,6 +94,29 @@ export function listSkills(sandboxConfigId?: string, agent?: AgentScope) {
 
 export function listSkillCatalog() {
   return get<{ data: SkillCatalogItem[] }>('/api/v1/skills/catalog');
+}
+
+export function listSkillVersions(catalogId: string) {
+  return get<{ data: SkillVersion[] }>(`/api/v1/skills/catalog/${encodeURIComponent(catalogId)}/versions`);
+}
+
+export function rollbackSkillVersion(catalogId: string, digest: string, expected: string) {
+  return post(`/api/v1/skills/catalog/${encodeURIComponent(catalogId)}/rollback`, {
+    bundle_sha256: digest,
+    expected_sha256: expected,
+  });
+}
+
+export function listSkillGrants(catalogId: string) {
+  return get<{ data: SkillGrant[] }>(`/api/v1/skills/catalog/${encodeURIComponent(catalogId)}/grants`);
+}
+
+export function listAgentSkillGrants(agentId: string) {
+  return get<{ data: SkillGrant[] }>('/api/v1/skills/catalog/grants', { params: { agent_id: agentId } });
+}
+
+export function changeSkillGrants(snapshot: SkillGrantBatch) {
+  return post('/api/v1/skills/catalog/grants', snapshot);
 }
 
 export function registerSkillCatalogFromSource(source: string) {

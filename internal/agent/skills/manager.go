@@ -99,6 +99,8 @@ type Manager struct {
 	instructionSource     SkillSource
 	instructionNames      map[string]bool
 	tenantVisibilityGuard func() error
+	approvalCheck         func() bool
+	refreshInstructions   bool
 
 	// Configuration
 	skillDirs             []string
@@ -167,8 +169,16 @@ func (m *Manager) WithTenantVisibilityGuard(check func() error) *Manager {
 // Same-name collisions fail initialization rather than silently shadowing them.
 func (m *Manager) WithInstructionSource(source SkillSource) *Manager {
 	if source != nil {
+		_, m.refreshInstructions = source.(interface{ LiveInstructionGrants() })
 		m.instructionSource = readOnlySkillSource{source}
 	}
+	return m
+}
+
+// WithApprovalCheck protects cached sandbox capabilities after an agent's
+// explicit grant changes. Native channel instructions remain independent.
+func (m *Manager) WithApprovalCheck(check func() bool) *Manager {
+	m.approvalCheck = check
 	return m
 }
 
@@ -298,8 +308,22 @@ func (m *Manager) GetAllMetadata() []*SkillMetadata {
 	// A revoked tenant Skill may remain cached for the rest of a turn; do
 	// not advertise it again. Native instruction-only sources are separate.
 	tenantAllowed := m.tenantVisibilityGuard == nil || m.tenantVisibilityGuard() == nil
+	tenantAllowed = tenantAllowed && (m.approvalCheck == nil || m.approvalCheck())
+	visible := map[string]bool{}
+	if m.refreshInstructions {
+		if rows, err := m.instructionSource.DiscoverSkills(); err == nil {
+			for _, row := range rows {
+				if row != nil {
+					visible[row.Name] = true
+				}
+			}
+		}
+	}
 	result := make([]*SkillMetadata, 0, len(m.metadataCache))
 	for _, item := range m.metadataCache {
+		if item != nil && m.instructionNames[item.Name] && m.refreshInstructions && !visible[item.Name] {
+			continue
+		}
 		if tenantAllowed || (item != nil && m.instructionNames[item.Name]) {
 			result = append(result, item)
 		}
@@ -323,6 +347,14 @@ func (m *Manager) LoadSkill(ctx context.Context, skillName string) (*Skill, erro
 
 // isSkillAllowed checks if a skill is in the allowed list
 func (m *Manager) isSkillAllowed(skillName string) bool {
+	if m.approvalCheck != nil {
+		m.mu.RLock()
+		instruction := m.instructionNames[skillName]
+		m.mu.RUnlock()
+		if !instruction && !m.approvalCheck() {
+			return false
+		}
+	}
 	if len(m.allowedSkills) == 0 {
 		return true
 	}

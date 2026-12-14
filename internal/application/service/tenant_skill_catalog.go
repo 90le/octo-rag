@@ -55,6 +55,7 @@ func ServedInfoOf(row *types.TenantSkillEntity) *SkillServedInfo {
 
 // SkillCatalogView is a tenant skill definition plus its sandbox installations.
 type SkillCatalogView struct {
+	Execution     string                    `json:"execution,omitempty"`
 	ID            string                    `json:"id" extensions:"x-agent=catalog_skill_id"`
 	Name          string                    `json:"name" extensions:"x-agent"`
 	Version       string                    `json:"version,omitempty" extensions:"x-agent"`
@@ -155,6 +156,18 @@ func (s *TenantSkillService) ListCatalog(
 		for _, install := range out[i].Installations {
 			if !slices.Contains(out[i].InstalledOn, install.SandboxConfigID) {
 				out[i].InstalledOn = append(out[i].InstalledOn, install.SandboxConfigID)
+			}
+		}
+	}
+	if db := skillCenterDB(ctx, s.skills); db != nil && len(out) > 0 {
+		var known []skillVersion
+		if err := db.Model(&skillVersion{}).Select("catalog_id,bundle_sha256,execution").Where("tenant_id = ?", tenantID).Find(&known).Error; err == nil {
+			modes := map[[2]string]string{}
+			for _, v := range known {
+				modes[[2]string{v.CatalogID, v.BundleSHA256}] = v.Execution
+			}
+			for i, c := range out {
+				out[i].Execution = modes[[2]string{c.ID, c.BundleSHA256}]
 			}
 		}
 	}
@@ -311,8 +324,14 @@ func (s *TenantSkillService) DeleteCatalog(
 			"remove this skill from every sandbox before deleting it from the catalog")
 	}
 	ref := strings.TrimSpace(catalog.BundleRef)
-	if err := s.skills.DeleteCatalog(ctx, tenantID, catalogID); err != nil {
+	refs, err := s.removeSkillDefinition(ctx, catalog)
+	if err != nil {
 		return err
+	}
+	for _, old := range refs {
+		if old != ref {
+			s.releaseInstallBundle(ctx, tenantID, old)
+		}
 	}
 	if ref != "" {
 		s.deleteBundleBestEffort(ctx, tenantID, ref)
@@ -329,6 +348,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 	}
 	now := s.now()
 	if existing != nil {
+		before := *existing
 		stored, replaced, err := s.storeCatalogBundle(ctx, tenantID, existing, archive, requireStore)
 		if err != nil {
 			return nil, err
@@ -345,7 +365,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 		existing.Instructions = bundle.Instructions
 		existing.BundleSHA256 = bundle.SHA256
 		existing.UpdatedAt = now
-		if err := s.skills.UpdateCatalog(ctx, existing); err != nil {
+		if err := s.replaceSkillDefinition(ctx, before, existing, bundle); err != nil {
 			// The stored definition still names the old archive, so leave that
 			// archive alone. The object just written is the leak, and it is the
 			// harmless one: the next re-register overwrites that same key.
@@ -353,7 +373,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 			// is also what the uncommitted definition names.
 			return nil, err
 		}
-		if replaced.oldRef != "" && !replaced.sameDigest && !keepOld {
+		if replaced.oldRef != "" && !replaced.sameDigest && !keepOld && !s.retainedSkillArchive(ctx, tenantID, replaced.oldRef) {
 			s.deleteBundleBestEffort(ctx, tenantID, replaced.oldRef)
 		}
 		return existing, nil
@@ -372,7 +392,7 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 	if stored {
 		row.BundleSHA256 = bundle.SHA256
 	}
-	if err := s.skills.CreateCatalog(ctx, row); err != nil {
+	if err := s.createSkillDefinition(ctx, row, bundle); err != nil {
 		if !isSkillNameConflict(err) {
 			return nil, err
 		}
@@ -425,6 +445,16 @@ func (s *TenantSkillService) storeCatalogBundle(
 		// sandbox must not mint a second object.
 		return true, catalogBundleReplacement{unchanged: true}, nil
 	}
+	if oldRef != "" && digest != oldSHA {
+		ref, err := s.retainedSkillRef(ctx, catalog, digest)
+		if err != nil {
+			return false, none, err
+		}
+		if ref != "" {
+			catalog.BundleRef = ref
+			return true, catalogBundleReplacement{oldRef: oldRef, oldSHA: oldSHA}, nil
+		}
+	}
 	fs, err := s.fileServiceForTenant(ctx, tenantID)
 	if err != nil {
 		if requireStore {
@@ -434,7 +464,7 @@ func (s *TenantSkillService) storeCatalogBundle(
 		return false, none, nil
 	}
 	ref, err := fs.SaveBytes(ctx, archive, tenantID,
-		fmt.Sprintf("tenant-skills/catalog/%s.zip", catalog.ID), false)
+		fmt.Sprintf("tenant-skills/catalog/%s/%s.zip", catalog.ID, digest), false)
 	if err != nil {
 		if requireStore {
 			return false, none, fmt.Errorf("store catalog bundle: %w", err)

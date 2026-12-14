@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   credential: {
     configured: 'Настроено',
@@ -1013,8 +1015,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: 'Управление навыками',
-      description: 'Навыки живут в каталоге пространства. Их можно только зарегистрировать или установить в одну или несколько песочниц. Агент включает только навыки, которые готовы в выбранной песочнице.',
+      description: skillCenter.description,
       helpTooltip: 'Навык из каталога можно не устанавливать никуда. Скрипты запускаются только после установки в образ песочницы агента. Образы Docker, Cube и E2B несовместимы — устанавливайте отдельно в каждую песочницу.',
       hostTarget: 'Этот компьютер',
       host: {
@@ -1047,7 +1050,7 @@ export default {
       addProgress: 'Ход добавления',
       addStepRegister: 'Регистрация',
       addStepInstall: 'Установка',
-      addStepRegisterDesc: 'Вставьте источник или загрузите zip, чтобы сначала добавить навык в каталог пространства.',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: 'Проверьте разобранный навык, затем выберите песочницы. Можно пропустить и установить позже из списка.',
       addFinish: 'Готово',
       addRegisteredAs: 'Зарегистрирован как «{name}»',

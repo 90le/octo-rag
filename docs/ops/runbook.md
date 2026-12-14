@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **172**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **173**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 整页重写的输入上限：`WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（`0` 表示不启用），取值见 [发布记录](releases.md)；超限直接报错不调用模型，原页面保持不变。
 - 迁移由独立 `migrate` 工具执行，绕过应用启动守卫，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 88。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 89。
+- PostgreSQL 173 与 SQLite 89 登记技能历史版本与授权。先升级数据库，回退应用前暂停受影响的智能体，保留授权和版本表，避免旧代码忽略撤权。
 - PostgreSQL 172 与 SQLite 88 只新增外部专家限制表，不改写原授权。先迁移再启用新代码。旧应用可读写原表，但不会执行新限制，回退前必须暂停全部转询、排空并核对在途回执，未恢复权限检查前保持暂停。保留新表，不用 down.sql 回退生产。
 - PostgreSQL 171 与 SQLite 87 新增转询授权、发送占用和联合任务表，不预置授权。先迁移再升级，回退前暂停转询并核实在途回执，保留占用记录，禁止重发未确认操作。
 - PostgreSQL 170 与 SQLite 86 新增可空的知识治理记录、内容修订号和分块变更触发器，不改存量资料的发布权限。先迁移再部署，所有读取实例升级前不要启用治理。旧应用不执行有效期检查，启用后不能直接切回旧应用，需暂停相关访问并恢复一致性恢复点。生产禁用 down。

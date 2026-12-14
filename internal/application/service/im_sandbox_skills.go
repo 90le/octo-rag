@@ -67,7 +67,7 @@ func (s *sessionService) approvedIMSkills(
 		out = append(out, &safe)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return filterSkillGrants(ctx, s.tenantSkillRepo, grant.TenantID, grant.AgentID, out)
 }
 
 func imSkillFingerprint(rows []*types.TenantSkillEntity) ([32]byte, error) {

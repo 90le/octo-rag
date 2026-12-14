@@ -553,6 +553,9 @@ func (s *TenantSkillService) releaseInstallBundle(
 			return
 		}
 	}
+	if s.retainedSkillArchive(ctx, tenantID, ref) {
+		return
+	}
 	s.deleteBundleBestEffort(ctx, tenantID, ref)
 }
 

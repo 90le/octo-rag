@@ -1,3 +1,5 @@
+import skillCenter from './skillCenter'
+
 export default {
   settings: {
     modelManagement: 'モデル管理',
@@ -436,8 +438,9 @@ export default {
       }
     },
     skills: {
+      center: skillCenter,
       title: 'スキル管理',
-      description: 'スキルはワークスペースのカタログに登録されます。まず登録し、その後1つ以上のサンドボックスにインストールしてください。エージェントは、自身のサンドボックスで準備完了しているスキルのみ有効化できます。',
+      description: skillCenter.description,
       helpTooltip: 'カタログのスキルは、どこかにインストールされている必要はありません。スクリプトは、エージェントが使用するサンドボックスイメージにスキルがインストールされて初めて実行されます。Docker、Cube、E2Bのイメージには互換性がないため、サンドボックスごとにインストールしてください。',
       hostTarget: 'このコンピューター',
       host: {
@@ -470,7 +473,7 @@ export default {
       addProgress: 'スキル追加の進捗',
       addStepRegister: '登録',
       addStepInstall: 'インストール',
-      addStepRegisterDesc: 'ソースを貼り付けるかzipをアップロードして、ワークスペースのカタログにスキルを追加します。',
+      addStepRegisterDesc: skillCenter.register,
       addStepInstallDesc: '解析されたスキルを確認し、インストール先のサンドボックスを選択します。ここをスキップして、後から一覧でインストールすることもできます。',
       addFinish: '完了',
       addRegisteredAs: '「{name}」として登録しました',
