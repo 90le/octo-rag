@@ -131,14 +131,14 @@ def kernel_brand_rules():
         ("Vendor", '"Miaozhen"'),
         ("ChineseVendor", '"秒针"'),
         ("Lite", 'Name + " Lite"'),
-        ("RepositoryURL", '"https://github.com/90le/octo-weknora"'),
+        ("RepositoryURL", '"https://github.com/90le/octo-rag"'),
         ("UserAgent", 'Name + "/1.0"'),
     ):
         yield Rule("identity", f"后端品牌 {key}", "internal/brand/identity.go", "line",
                    rf"^\s*{key}\s*=\s*{re.escape(value)}\s*$")
 
     yield Rule("identity", "服务端 API 标题和项目地址", "cmd/server/main.go", "contains",
-               ["Octo API", "业问 Octo 知识库管理系统 API 文档", "https://github.com/90le/octo-weknora"])
+               ["Octo API", "业问 Octo 知识库管理系统 API 文档", "https://github.com/90le/octo-rag"])
     for path in ("application/service/workspace_reset.go", "sandbox/session_manager.go"):
         yield Rule("identity", "工作区提交显示名和兼容标识", f"internal/{path}", "contains",
                    ["config user.name 'Octo Agent'", "config user.email agent@weknora.local"])
@@ -181,7 +181,7 @@ def rules():
         ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'],
     )
     yield Rule("identity", "产品首页与文档站", "website-docs/shared/header.ts", "contains",
-               ["productName = '业问 Octo'", "publisher = '秒针'", "https://github.com/90le/octo-weknora",
+               ["productName = '业问 Octo'", "publisher = '秒针'", "https://github.com/90le/octo-rag",
                 "/docs/brand/yewen-horizontal.svg", "/docs/brand/yewen-horizontal-dark.svg", "/docs/brand/yewen-favicon.svg"])
     yield Rule("fork", "业问渠道与运营入口", "frontend/src/config/octoWorkspace.ts", "contains",
                ["渠道接入", "知识运营", "integrations.im"])
@@ -236,9 +236,9 @@ def rules():
         yield Rule("identity", f"界面文案里的 Octo 字样（{language}）", locale, "count", (r"\bOcto\b", 4))
         yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
     yield from kernel_brand_rules()
-    yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 Octo（octo-weknora）")
+    yield Rule("identity", "README 标题", "README.md", "first-line", "# 业问 Octo（octo-rag）")
     yield Rule("identity", "README 产品与仓库入口", "README.md", "contains",
-               ["Octo IM", "docs/product/knowledge-ops.md", "https://github.com/90le/octo-weknora"])
+               ["Octo IM", "docs/product/knowledge-ops.md", "https://github.com/90le/octo-rag"])
 
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
@@ -302,7 +302,7 @@ def rules():
 def dsh_rules():
     plugin = "packages/dsh-weknora"
     yield Rule("identity", "业问 DSH 本地包", f"{plugin}/package.json", "contains", [
-        '"name": "@90le/dsh-octo"', '"private": true', "github.com/90le/octo-weknora",
+        '"name": "@90le/dsh-octo"', '"private": true', "github.com/90le/octo-rag",
     ])
     yield Rule("identity", "业问 DSH 插件入口", f"{plugin}/cordis.patch.yml", "contains", [
         'name: "@90le/dsh-octo"', "fromEnvironment: true",
@@ -330,7 +330,7 @@ def mcp_rules():
 def native_client_rules():
     """Separate public branding from identifiers used by existing installs."""
     yield Rule("fork", "桌面版关于框的仓库地址", "cmd/desktop/identity.go", "line",
-               r'^\s*desktopGitHubRepo\s*=\s*"90le/octo-weknora"\s*$')
+               r'^\s*desktopGitHubRepo\s*=\s*"90le/octo-rag"\s*$')
     yield Rule("fork", "桌面版更新检查的仓库地址", "cmd/desktop/update.go", "contains",
                ['https://api.github.com/repos/"+desktopGitHubRepo+"/releases/latest',
                 'desktopGitHubRepoURL+"/releases/latest"'])
@@ -346,7 +346,7 @@ def native_client_rules():
     yield Rule("identity", "微信小程序启动标题", "miniprogram/app.json", "contains",
                ['"navigationBarTitleText": "业问 Octo"'])
     yield Rule("identity", "微信小程序中英文入口", "miniprogram/utils/i18n.js", "contains",
-               ["业问 Octo 知识库", "Octo Knowledge Bases", "https://github.com/90le/octo-weknora"])
+               ["业问 Octo 知识库", "Octo Knowledge Bases", "https://github.com/90le/octo-rag"])
     yield Rule("identity", "小程序旧版配置兼容", "miniprogram/utils/config.js", "contains",
                ['STORAGE_KEY = "weknora_settings"'])
 
@@ -371,7 +371,7 @@ def client_doc_rules():
                r"^module github\.com/Tencent/WeKnora/client$")
     for path in ("client/README.md", "client/README_EN.md"):
         yield Rule("fork", f"{path} 使用本地客户端源码", path, "contains",
-                   ["90le/octo-weknora", "-replace=github.com/Tencent/WeKnora/client=../octo-weknora/client"])
+                   ["90le/octo-rag", "-replace=github.com/Tencent/WeKnora/client=../octo-rag/client"])
     yield Rule("identity", "MCP 演示服务名称", "examples/mcp-demo/server.py", "contains",
                ['MCPServer("octo-mcp-demo"'])
     yield Rule("identity", "MCP 演示入口", "examples/mcp-demo/start.sh", "contains",
@@ -379,10 +379,10 @@ def client_doc_rules():
     yield Rule("fork", "文档解析服务构建入口", "docreader/README.md", "contains",
                ["OCTO_DOCREADER_IMAGE", "deploy/octo/compose.yaml"])
     yield Rule("identity", "Helm 首页与维护者", "helm/Chart.yaml", "contains",
-               ["业问 Octo", "home: https://github.com/90le/octo-weknora", "name: 秒针"])
+               ["业问 Octo", "home: https://github.com/90le/octo-rag", "name: 秒针"])
     yield Rule("fork", "Helm 兼容名称", "helm/Chart.yaml", "line", r"^name: weknora$")
     yield Rule("identity", "Helm 安装提示", "helm/templates/NOTES.txt", "contains",
-               ["业问 Octo", "90le/octo-weknora/blob/main/helm/README.md"])
+               ["业问 Octo", "90le/octo-rag/blob/main/helm/README.md"])
 
 
 def job_if(path: Path, job):

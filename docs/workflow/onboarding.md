@@ -22,8 +22,8 @@
 | golangci-lint（可选） | 版本以 `.github/workflows/go-lint.yml` 为准 |
 
 ```bash
-git clone https://github.com/90le/octo-weknora.git
-cd octo-weknora
+git clone https://github.com/90le/octo-rag.git
+cd octo-rag
 gh auth login
 python3 scripts/check_docs.py && python3 scripts/check_octo_identity.py
 ```
@@ -126,3 +126,7 @@ python3 scripts/check_docs.py && python3 scripts/check_octo_identity.py
 4. 跑了哪些命令和 CI？哪些是代码测试，哪些是隔离环境，哪些是真实生产和用户验收？
 5. 恢复点覆盖哪些存储，何时生成，哈希是否核验，是否真的在隔离环境恢复过？切换后的写入如何保留？
 6. 还有哪些失败、未验证的业务和下一步？文档、提交、PR、镜像和运行对象分别在哪里？
+
+## 仓库更名后的已有克隆
+
+新仓库为 [90le/octo-rag](https://github.com/90le/octo-rag)。在原目录运行 `git remote -v`，确认 origin 所有者和协议后，仅将仓库名改为 `octo-rag`。HTTPS 可执行 `git remote set-url origin https://github.com/90le/octo-rag.git`，SSH 使用 `git@github.com:90le/octo-rag.git`。另设 push URL 时一并核对。再用 `git fetch origin main` 验证，关联工作区共用远端。保留 upstream、原工作目录、模块名及部署数据路径，切勿因目录名改变而启动新卷。

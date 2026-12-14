@@ -464,7 +464,7 @@ make build-anydoc                  # 构建静态库 + 带 anydoc 标签的二�
 scripts/build-anydoc-lib.sh && go build -tags anydoc ./cmd/server
 ```
 
-业问部署保留 `WITH_ANYDOC=1`。需复用 Rust 编译缓存时可参考[构建配方](https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md)。
+业问部署保留 `WITH_ANYDOC=1`。需复用 Rust 编译缓存时可参考[构建配方](https://github.com/90le/octo-rag/blob/main/docs/ops/deploy.md)。
 
 显式解析规则优先。未配置规则时，已链接 anydoc 且它支持的复杂格式默认优先走 anydoc；PDF 除外，默认仍走 builtin（anydoc 只抽取 PDF 文字层，会丢失图片、表格和版面，而 builtin 能逐页识别扫描页并交给 OCR）。简单格式继续用 Go SimpleFormatReader。未链接 anydoc 的 PPT/PPTX 默认回退 markitdown。需要固定引擎时，可在知识库解析设置中显式指定（包括把 `pdf` 指定给 anydoc），而不依赖部署的编译选项。
 

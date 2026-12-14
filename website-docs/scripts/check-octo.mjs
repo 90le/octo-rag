@@ -21,7 +21,7 @@ export function checkOctoSources(root) {
     if (badLine !== -1) assert.fail(`${file}:${badLine + 1}: ${message}`)
   }
 
-  const repository = 'https://github.com/90le/octo-weknora'
+  const repository = 'https://github.com/90le/octo-rag'
   const header = expect('shared/header.ts', '业问 Octo', '秒针', repository)
   const version = read('VERSION').trim()
   assert.equal(JSON.parse(read('package.json')).version, version, 'Site and homepage versions differ')

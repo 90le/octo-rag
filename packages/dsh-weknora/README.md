@@ -2,7 +2,7 @@
 
 English · [简体中文](./README_CN.md)
 
-This [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin connects to [Octo](https://github.com/90le/octo-weknora), the enterprise knowledge assistant maintained by Miaozhen (秒针). Search sources, read documents or ask Octo for a cited answer. The plugin calls the REST and streaming APIs directly and requires no Octo CLI.
+This [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin connects to [Octo](https://github.com/90le/octo-rag), the enterprise knowledge assistant maintained by Miaozhen (秒针). Search sources, read documents or ask Octo for a cited answer. The plugin calls the REST and streaming APIs directly and requires no Octo CLI.
 
 ## Install and check your first search
 

@@ -4,12 +4,12 @@
 
 ## 系统组成 {#_1-系统组成}
 
-团队部署使用 [`deploy/octo/compose.yaml`](https://github.com/90le/octo-weknora/blob/main/deploy/octo/compose.yaml)。在同一套工作区、知识库和智能体上，业问加入 Octo 消息接入、群与子区权限、知识运营和人工回传。服务之间的约束和各模块职责见[业问架构](https://github.com/90le/octo-weknora/blob/main/docs/product/architecture.md)。
+团队部署使用 [`deploy/octo/compose.yaml`](https://github.com/90le/octo-rag/blob/main/deploy/octo/compose.yaml)。在同一套工作区、知识库和智能体上，业问加入 Octo 消息接入、群与子区权限、知识运营和人工回传。服务之间的约束和各模块职责见[业问架构](https://github.com/90le/octo-rag/blob/main/docs/product/architecture.md)。
 
 - `internal/im/octo/` 处理 IM 消息接收、去重、附件和回传。
 - `internal/octointegration/` 解析工作区的连接、群与子区绑定、私聊准入和维护授权。
 - `internal/octobusiness/` 提供知识业务工具与文件投递。查询、保存草稿与发布各自检查权限和确认条件。
-- 工作台通过现有会话和知识库查看来源、跟踪待处理问题。操作入口见[知识运营工作台](https://github.com/90le/octo-weknora/blob/main/docs/product/knowledge-ops.md)。
+- 工作台通过现有会话和知识库查看来源、跟踪待处理问题。操作入口见[知识运营工作台](https://github.com/90le/octo-rag/blob/main/docs/product/knowledge-ops.md)。
 
 ### 服务与镜像来源 {#_1-1-核心服务-默认启动}
 
@@ -209,7 +209,7 @@ sequenceDiagram
 | `tests/`、`testdata/` | 集成测试与测试数据 |
 | `misc/` | 杂项（如 `dex-config.yaml` OIDC 测试配置） |
 | `packages/` | 集成包源码，如 DeepSeek Harness 插件 `packages/dsh-weknora`，见 [DeepSeek Harness](../05-clients/08-deepseek-harness.md) |
-| `docs/` | [产品、运维与开发文档](https://github.com/90le/octo-weknora/blob/main/docs/README.md)，以及 Swagger 生成包 |
+| `docs/` | [产品、运维与开发文档](https://github.com/90le/octo-rag/blob/main/docs/README.md)，以及 Swagger 生成包 |
 | `website-docs/` | 技术站与内置助手可检索的产品参考资料 |
 
 > 说明：Go 模块路径为 `github.com/Tencent/WeKnora`；根目录还包含 `docker-compose.yml`（上游编排）与 `docker-compose.dev.yml`（开发编排）、`Makefile`、`VERSION` 等。

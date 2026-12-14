@@ -130,7 +130,7 @@ Octo RAG 可以独立部署和运行，同时与 Octo IM 深度融合。
 
 #### T0007 核心回归基准
 
-[App 49126726339](https://github.com/90le/octo-weknora/actions/runs/49126726339) 的 `TestLiteEditionEndToEndSmoke` 具名通过。临时 SQLite、本地模拟模型与真实服务子进程覆盖合成中英文 Markdown 上传、索引、检索、流式答复和历史读取。权限范围见[隔离作业](https://github.com/90le/octo-weknora/actions/runs/49126726335)。应用服务、IM、Octo 与范围包非缓存通过，含受限文件收集、临时库和模拟上传回执测试。包级日志不等同于每例都有独立记录，也不证明真实平台收件。
+[App 49126726339](https://github.com/90le/octo-rag/actions/runs/49126726339) 的 `TestLiteEditionEndToEndSmoke` 具名通过。临时 SQLite、本地模拟模型与真实服务子进程覆盖合成中英文 Markdown 上传、索引、检索、流式答复和历史读取。权限范围见[隔离作业](https://github.com/90le/octo-rag/actions/runs/49126726335)。应用服务、IM、Octo 与范围包非缓存通过，含受限文件收集、临时库和模拟上传回执测试。包级日志不等同于每例都有独立记录，也不证明真实平台收件。
 
 隔离 Linux 环境可在具备 CGO 与 FTS5 时执行 `go test -tags sqlite_fts5 -count=1 -v ./tests/lite_smoke/...`，再对 `./internal/octointegration ./internal/im ./internal/im/octo ./internal/application/service` 用相同参数加 `-run 'Test(ScopeIsolationAndInheritance|IMCapture|IMArtifact|FileDelivery|SandboxOrigin)'`。检索样本及计分口径见[离线评测](../../../tests/octo-agent-eval/README.md)。示例故意包含错误，实际服务须单独采样。
 
@@ -172,7 +172,7 @@ Octo RAG 可以独立部署和运行，同时与 Octo IM 深度融合。
 | 专属技能前缀 | `octo-rag-` |
 | 产品助手 | 业问助手 |
 
-阶段 0 调查后为更名单独安排窗口，不阻断知识服务。先清点 Git 远端、活动工作区、Codex 项目关联、CI、文档、外部集成、发布与部署引用，核对名称可用性、权限及回退。完成后验证新地址克隆、旧链接、主线 CI 和发布引用。原地址 `90le/octo-weknora` 在实际切换前继续使用。本地目录待活动工作区与工具关联核对后另移。保留 Go 模块路径、生产数据目录、数据库、卷及旧配置兼容性，禁止因更名切换到空数据环境。
+阶段 0 调查后为更名单独安排窗口，不阻断知识服务。先清点 Git 远端、活动工作区、Codex 项目关联、CI、文档、外部集成、发布与部署引用，核对名称可用性、权限及回退。完成后验证新地址克隆、旧链接、主线 CI 和发布引用。仓库已更名为 `90le/octo-rag`，旧地址仅供重定向兼容。本地目录待活动工作区与工具关联核对后另移。保留 Go 模块路径、生产数据目录、数据库、卷及旧配置兼容性，禁止因更名切换到空数据环境。
 
 ### 3.2 CLI 命令体系
 

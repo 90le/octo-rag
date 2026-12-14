@@ -14,7 +14,7 @@
       "args": [
         "run",
         "--project",
-        "/path/to/octo-weknora/mcp-server",
+        "/path/to/octo-rag/mcp-server",
         "--locked",
         "octo-mcp-server"
       ],

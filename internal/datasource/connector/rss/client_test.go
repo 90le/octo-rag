@@ -13,7 +13,7 @@ import (
 )
 
 func TestFeedUserAgentUsesOctoUnlessOverridden(t *testing.T) {
-	const expected = "Mozilla/5.0 (compatible; Octo-RSS/1.0; +https://github.com/90le/octo-weknora)"
+	const expected = "Mozilla/5.0 (compatible; Octo-RSS/1.0; +https://github.com/90le/octo-rag)"
 	for _, tc := range []struct {
 		custom string
 		feed   bool

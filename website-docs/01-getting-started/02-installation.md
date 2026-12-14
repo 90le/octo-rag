@@ -17,7 +17,7 @@
 
 ## 硬件与依赖要求
 
-- 源码构建需要 Go 1.26、可用的 C 工具链和前端依赖。Node.js 版本与[前端 CI](https://github.com/90le/octo-weknora/blob/main/.github/workflows/frontend.yml)对齐。单独开发文档解析服务还需 Python 3.13 和 uv。
+- 源码构建需要 Go 1.26、可用的 C 工具链和前端依赖。Node.js 版本与[前端 CI](https://github.com/90le/octo-rag/blob/main/.github/workflows/frontend.yml)对齐。单独开发文档解析服务还需 Python 3.13 和 uv。
 - 预留数据库、上传文件与索引空间。解析涉及 LibreOffice、浏览器组件或扫描件时，按代表性文件的实测峰值规划内存和并发。本地推理还需单独计算模型开销。
 - 准备一个对话模型和一个向量模型。可接入本地 Ollama 或[模型服务](../03-features/06-models.md)。服务地址须从实际调用模型的后端进程可达。
 
@@ -28,12 +28,12 @@
 ### 1. 获取源码，启动开发依赖
 
 ```bash
-git clone https://github.com/90le/octo-weknora.git
-cd octo-weknora
+git clone https://github.com/90le/octo-rag.git
+cd octo-rag
 test -f .env || cp .env.example .env
 ```
 
-检查并填写本地配置，保留自己的密钥和密码，不要提交这些文件。已检出仓库时跳过克隆步骤。需要复现已发布版本时，在准备环境前检出[业问发布记录](https://github.com/90le/octo-weknora/releases)中的对应标签。
+检查并填写本地配置，保留自己的密钥和密码，不要提交这些文件。已检出仓库时跳过克隆步骤。需要复现已发布版本时，在准备环境前检出[业问发布记录](https://github.com/90le/octo-rag/releases)中的对应标签。
 
 ```bash
 ./scripts/dev.sh start
@@ -68,7 +68,7 @@ npm run dev
 
 ## 使用业问编排模板 {#octo-deployment}
 
-[部署模板](https://github.com/90le/octo-weknora/tree/main/deploy/octo)编排应用、前端、解析器、PostgreSQL、Redis、Milvus、Neo4j 和向量适配服务。模板仅将前端入口发布到宿主机。外部入口、对象存储和独立沙箱按环境另行配置。
+[部署模板](https://github.com/90le/octo-rag/tree/main/deploy/octo)编排应用、前端、解析器、PostgreSQL、Redis、Milvus、Neo4j 和向量适配服务。模板仅将前端入口发布到宿主机。外部入口、对象存储和独立沙箱按环境另行配置。
 
 ```mermaid
 flowchart LR
@@ -84,7 +84,7 @@ flowchart LR
 
 ### 镜像构建
 
-从同一个经过验证的干净提交构建镜像。以下为首次部署时的镜像来源，完整构建参数、子路径设置和存储边界见[构建与部署](https://github.com/90le/octo-weknora/blob/main/docs/ops/deploy.md)。
+从同一个经过验证的干净提交构建镜像。以下为首次部署时的镜像来源，完整构建参数、子路径设置和存储边界见[构建与部署](https://github.com/90le/octo-rag/blob/main/docs/ops/deploy.md)。
 
 | 配置项 | 构建入口 | 核对项 |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ flowchart LR
 
 1. 复制 `deploy/octo/compose.env.example` 到未跟踪的私有配置文件，填入上述镜像标识、访问地址、存储和独立凭据。
 2. 将 `OCTO_ENV_FILE` 设置为该文件的实际路径，运行下方命令检查解析结果。`--quiet` 让检查不会把完整环境配置打印到日志。
-3. 按[上线流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/release-procedure.md)核对依赖、迁移、备份和回滚条件，在隔离环境验证后再安排获批的切换。模板默认 `AUTO_MIGRATE=false`，单独的 `migrate` 服务只在显式选择时执行。
+3. 按[上线流程](https://github.com/90le/octo-rag/blob/main/docs/ops/release-procedure.md)核对依赖、迁移、备份和回滚条件，在隔离环境验证后再安排获批的切换。模板默认 `AUTO_MIGRATE=false`，单独的 `migrate` 服务只在显式选择时执行。
 4. 核对应用和前端显示的提交、登录与权限、文档解析、搜索和问答引用。模板解析通过只说明配置可读取。
 
 ```bash
@@ -105,7 +105,7 @@ docker compose --env-file "${OCTO_ENV_FILE:?请设置私有配置文件路径}" 
 
 ### 版本升级
 
-从[更新日志](https://github.com/90le/octo-weknora/blob/main/CHANGELOG.md)确认已发布版本与未发布改动，按[上线流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/release-procedure.md)准备目标提交和恢复演练。有历史 PostgreSQL 数据时，还需确认数据库镜像与 `pg_search` 扩展的版本，见 [ParadeDB 升级说明](06-paradedb-upgrade.md)。
+从[更新日志](https://github.com/90le/octo-rag/blob/main/CHANGELOG.md)确认已发布版本与未发布改动，按[上线流程](https://github.com/90le/octo-rag/blob/main/docs/ops/release-procedure.md)准备目标提交和恢复演练。有历史 PostgreSQL 数据时，还需确认数据库镜像与 `pg_search` 扩展的版本，见 [ParadeDB 升级说明](06-paradedb-upgrade.md)。
 
 ## Lite 与桌面应用 {#lite}
 
@@ -134,7 +134,7 @@ make package-lite                   # 打包发行 tarball（scripts/package-lit
 
 桌面应用提供图形界面的本机使用方式：双击启动，进程内自带后端与 SQLite，数据落在系统的应用数据目录；另有端口设置、局域网绑定与更新检查等桌面特有能力。运行时能力与 [Lite 运行时](#_7-1-lite-运行时-零外部依赖) 相同。
 
-本页使用源码构建方式。可下载的产物以[业问发布记录](https://github.com/90le/octo-weknora/releases)为准。
+本页使用源码构建方式。可下载的产物以[业问发布记录](https://github.com/90le/octo-rag/releases)为准。
 
 macOS 需要 Wails v2 及其构建依赖。`scripts/package-mac-app.sh` 会构建前端和桌面应用，打包所需配置与 SQLite 迁移。入口位于 `cmd/desktop/`，数据目录、启动和更新行为见[桌面客户端](../05-clients/05-desktop.md)。
 

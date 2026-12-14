@@ -9,7 +9,7 @@
 
 ## 升级步骤
 
-下方示例用于**已获授权的隔离恢复演练**。确认旧镜像版本、数据库主版本、卷和备份可以恢复后再执行。线上操作先按[上线流程](https://github.com/90le/octo-weknora/blob/main/docs/ops/release-procedure.md)准备备份、排空与回滚，取得本次迁移授权。保留原数据卷。
+下方示例用于**已获授权的隔离恢复演练**。确认旧镜像版本、数据库主版本、卷和备份可以恢复后再执行。线上操作先按[上线流程](https://github.com/90le/octo-rag/blob/main/docs/ops/release-procedure.md)准备备份、排空与回滚，取得本次迁移授权。保留原数据卷。
 
 在仓库根目录的同一 Bash 终端中设置私有配置文件路径 `OCTO_ENV_FILE`，核对 Compose 项目名与恢复目标。使用开发编排时，请改用 `compose=(docker compose -f docker-compose.dev.yml)`，手动停止宿主机上的后端。
 

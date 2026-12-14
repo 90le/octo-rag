@@ -4,7 +4,7 @@
 
 ## 安装与连接
 
-准备 Node.js 24 和 pnpm 10。在 [Octo 源码仓库](https://github.com/90le/octo-weknora) 根目录安装本地插件。`@90le/dsh-octo` 是本地包名，未发布到 npm。
+准备 Node.js 24 和 pnpm 10。在 [Octo 源码仓库](https://github.com/90le/octo-rag) 根目录安装本地插件。`@90le/dsh-octo` 是本地包名，未发布到 npm。
 
 ```sh
 npm ci --prefix packages/dsh-weknora
@@ -53,7 +53,7 @@ dsh web
 
 - `id: weknora` 用于匹配已有 profile。覆盖时会替换整个 `config`。如果手写 `baseUrl`、`apiKey` 或 `tenantId`，应移除 `fromEnvironment`，并在同一行保留所需配置。
 - 只配置旧版 `WEKNORA_*` 变量或使用未指定工具前缀的手写行时，沿用 `weknora_*`。显式 `toolPrefix` 优先，单个实例只注册一套工具。启用任一支持的 `OCTO_DSH_*` 变量后，连接、授权和默认范围全部从新变量组获取。
-- 如果已安装上游插件，请先保留原 profile，在单独的 profile 验证，或先移除旧包再安装本地包。安装与回退步骤见[插件说明](https://github.com/90le/octo-weknora/blob/main/packages/dsh-weknora/README_CN.md)。
+- 如果已安装上游插件，请先保留原 profile，在单独的 profile 验证，或先移除旧包再安装本地包。安装与回退步骤见[插件说明](https://github.com/90le/octo-rag/blob/main/packages/dsh-weknora/README_CN.md)。
 
 ## 引用图片与排查
 

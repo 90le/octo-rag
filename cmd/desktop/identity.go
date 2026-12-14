@@ -7,7 +7,7 @@ import "fmt"
 const (
 	desktopProductName   = "Octo Lite"
 	desktopWindowTitle   = "业问 " + desktopProductName
-	desktopGitHubRepo    = "90le/octo-weknora"
+	desktopGitHubRepo    = "90le/octo-rag"
 	desktopGitHubRepoURL = "https://github.com/" + desktopGitHubRepo
 )
 

@@ -15492,7 +15492,7 @@ definitions:
 info:
   contact:
     name: Octo GitHub
-    url: https://github.com/90le/octo-weknora
+    url: https://github.com/90le/octo-rag
   description: 业问 Octo 知识库管理系统 API 文档
   termsOfService: http://swagger.io/terms/
   title: Octo API

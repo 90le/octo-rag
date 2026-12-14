@@ -26,7 +26,7 @@
 | `allow_sandbox_skills` | 使用智能体已选择、已安装、已启用且可核验的技能包 |
 | `allow_file_delivery` | 将符合渠道要求的文件发送到原会话 |
 
-需要执行时，智能体还要选择同一工作区的 Docker 沙箱。旧配置 `allow_generated_files` 只保留原有 Markdown 文件授权。IM 的临时工作区不保证跨轮保留，收发限制与隔离要求见 [IM 沙箱说明](https://github.com/90le/octo-weknora/blob/main/docs/product/im-sandbox.md)。
+需要执行时，智能体还要选择同一工作区的 Docker 沙箱。旧配置 `allow_generated_files` 只保留原有 Markdown 文件授权。IM 的临时工作区不保证跨轮保留，收发限制与隔离要求见 [IM 沙箱说明](https://github.com/90le/octo-rag/blob/main/docs/product/im-sandbox.md)。
 
 ## 管理安装与更新 {#目录、安装和更新}
 
