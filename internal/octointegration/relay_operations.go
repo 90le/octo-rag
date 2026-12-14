@@ -20,7 +20,7 @@ var ErrRelayCapacity = errors.New("product relay is at capacity")
 
 // Only stable target IDs, state changes and versions go to the audit log.
 // Do not log transport errors, contacts, native IDs, prompts or answers.
-func relayEvent(tx *gorm.DB, ctx context.Context, tenant uint64, target string, revision int64, event string) error {
+func relayEvent(ctx context.Context, tx *gorm.DB, tenant uint64, target string, revision int64, event string) error {
 	actor, _ := types.UserIDFromContext(ctx)
 	details, err := json.Marshal(map[string]int64{"revision": revision})
 	if err != nil {

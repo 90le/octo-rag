@@ -179,7 +179,7 @@ func (s *RelayStore) setRelayEnabled(ctx context.Context, tenant uint64, id stri
 			Where("tenant_id = ? AND id = ? AND revision = ? AND enabled <> ?", tenant, id, revision, enable).Updates(updates)); err != nil {
 			return err
 		}
-		return relayEvent(tx, ctx, tenant, id, revision+1, event)
+		return relayEvent(ctx, tx, tenant, id, revision+1, event)
 	})
 }
 
@@ -360,7 +360,7 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 			event = next
 		}
 		if event != "" {
-			return relayEvent(tx, ctx, tenant, thread.TargetID, thread.TargetRevision, event)
+			return relayEvent(ctx, tx, tenant, thread.TargetID, thread.TargetRevision, event)
 		}
 		return nil
 	}
