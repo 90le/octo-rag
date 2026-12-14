@@ -21,6 +21,7 @@ func NewOctoChannelRoutes(h *handler.IMHandler) (WorkspaceRoutes, error) {
 		channels.GET("/:id/events", g.Admin(), h.IMChannelEvents)
 		channels.GET("/:id/runtime-events", g.Viewer(), h.IMChannelRuntimeEvents)
 
+		v1.POST("/im-channels/:id/octo-permissions", g.Admin(), h.PreviewOctoPermissions)
 		v1.GET("/im-channels/:id/web-owner", g.Viewer(), h.GetWebOwner)
 		v1.PUT("/im-channels/:id/web-owner", g.Admin(), h.BindWebOwner)
 		v1.DELETE("/im-channels/:id/web-owner", g.Admin(), h.UnbindWebOwner)

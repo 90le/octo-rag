@@ -15,7 +15,8 @@
         </div>
 
         <div v-else-if="!loading" class="channel-grid">
-          <button v-for="channel in channels" :key="channel.id" type="button"
+          <div v-for="channel in channels" :key="channel.id" role="button" tabindex="0"
+            @keydown.enter.self="openDrawer(channel)" @keydown.space.self.prevent="openDrawer(channel)"
             class="channel-card channel-card--clickable" @click="openDrawer(channel)">
             <div class="channel-card__badge" :class="`channel-card__badge--${channel.platform}`">
               <img v-if="platformLogo(channel.platform)" :src="platformLogo(channel.platform)"
@@ -25,10 +26,11 @@
             <div class="channel-card__body">
               <div class="channel-card__header">
                 <h3 class="channel-card__title">{{ channel.name || $t('agentEditor.im.unnamed') }}</h3>
-                <t-tag size="small" variant="light" :theme="imRuntimeDisplay(channel.enabled,channel.runtime_status).theme">{{ imRuntimeDisplay(channel.enabled,channel.runtime_status).label }}</t-tag>
+                <t-tag v-if="channel.platform === 'octo' && channel.enabled" size="small" variant="light">已启用</t-tag>
+                <t-tag v-if="channel.platform !== 'octo' || !channel.enabled || imRuntimeDisplay(channel.enabled,channel.runtime_status).label !== '已启用'" size="small" variant="light" :theme="imRuntimeDisplay(channel.enabled,channel.runtime_status).theme">{{ imRuntimeDisplay(channel.enabled,channel.runtime_status).label }}</t-tag>
               </div>
               <span v-if="agentDisplayName(channel)" class="channel-card__agent-name">
-                {{ agentDisplayName(channel) }}
+                {{ channel.platform === 'octo' ? '默认智能体 · ' : '' }}{{ agentDisplayName(channel) }}
               </span>
               <span v-if="'private_access' in channel && channel.private_access" class="channel-card__agent-name">
                 {{ privateAccessSummary(channel.private_access) }}
@@ -36,6 +38,10 @@
               <p v-if="channel.enabled && ['stopped','unavailable','reconnecting'].includes(channel.runtime_status?.state || '')" class="channel-runtime-message">{{ channel.runtime_status?.message || '请打开详情核对连接。' }}</p>
               <p v-else-if="channel.enabled && (channel.runtime_status?.recent_kick_count || 0) >= 3" class="channel-runtime-message channel-runtime-message--warn">存在高频抢占（近 10 分钟 {{ channel.runtime_status?.recent_kick_count }} 次，自动恢复中）</p>
               <p v-else-if="channel.enabled && channel.runtime_status?.state === 'online' && (channel.runtime_status?.recover_count_24h || 0) > 0" class="channel-runtime-hint">近 24h 自动恢复 {{ channel.runtime_status?.recover_count_24h }} 次</p>
+              <div v-if="channel.platform === 'octo' && authStore.hasRole('admin')" class="channel-shortcuts" @click.stop>
+                <button type="button" @click="showServiceAreas(channel)">服务范围</button>
+                <button type="button" @click="emit('records', channel.id)">运行记录</button>
+              </div>
             </div>
             <div v-if="authStore.hasRole('admin')" class="channel-card__actions" @click.stop>
               <t-dropdown trigger="click" placement="bottom-right" attach="body" :options="channelMenuOptions(channel)"
@@ -57,7 +63,7 @@
                 </t-tooltip>
               </t-popconfirm>
             </div>
-          </button>
+          </div>
 
           <button v-if="authStore.hasRole('admin')" type="button" class="channel-card channel-card--add"
             @click="openCreate">
@@ -323,6 +329,8 @@
       </div>
 
       <div v-else-if="wizardStep === 2" class="im-step-body">
+        <OctoPermissionCheck v-if="quickOctoEdit && editingChannel && authStore.hasRole('admin')"
+          :channel-id="editingChannel.id" :label="editingChannel.name + ' · 私聊'" />
         <OctoPrivateAccess v-if="formData.platform === 'octo' && authStore.hasRole('admin')" v-model="octoPrivateDraft" :knowledge-bases="octoKnowledgeBases"
           :preview="currentOctoPreview" :busy="octoPreviewLoading" @preview="reviewOctoPrivate" />
         <p v-else-if="formData.platform === 'octo'" class="form-desc">由工作区管理员管理私聊权限。</p>
@@ -757,6 +765,7 @@ import type { IMChannel } from '@/api/agent';
 import { useAuthStore } from '@/stores/auth';
 import { listConnections as listOctoConnections, connectionIdentity, type OctoIdentity } from '@/api/octo';
 import OctoConnectionDialog from '@/views/integrations/OctoConnectionDialog.vue';
+import OctoPermissionCheck from '@/views/integrations/OctoPermissionCheck.vue';
 import OctoChannelEvents from '@/views/integrations/OctoChannelEvents.vue';
 import OctoPrivateAccess from '@/components/OctoPrivateAccess.vue';
 import OctoChannelTeam from './OctoChannelTeam.vue';
@@ -801,6 +810,7 @@ const tenantId = authStore.effectiveTenantId;
 let disposed = false;
 const currentWorkspace = () => !disposed && tenantId === authStore.effectiveTenantId;
 
+const emit = defineEmits<{ scope: [account: string]; records: [channel: string] }>();
 const filterAgentId = defineModel<string>('filterAgentId', { default: '' });
 
 const agents = ref<CustomAgent[]>([]);
@@ -1348,6 +1358,21 @@ function openCreate() {
   showCreateDialog.value = true;
 }
 
+async function showServiceAreas(channel: IMChannel | IMChannelOverview) {
+  if (channel.platform !== 'octo' || !currentWorkspace() || !authStore.hasRole('admin')) return;
+  const version = ++channelEditVersion;
+  try {
+    const { data } = await listIMChannels(channel.agent_id);
+    if (version !== channelEditVersion || !currentWorkspace() || !authStore.hasRole('admin')) return;
+    const match = data.find(c => c.id === channel.id && c.platform === 'octo' && c.agent_id === channel.agent_id);
+    const account = match?.public_config?.account_id;
+    if (typeof account !== 'string' || !account.trim()) throw new Error();
+    emit('scope', account);
+  } catch {
+    if (version === channelEditVersion && currentWorkspace()) MessagePlugin.error('未能定位服务范围，请核对连接。');
+  }
+}
+
 function openDrawer(channel: IMChannel | IMChannelOverview) {
   void editChannel(channel);
 }
@@ -1629,6 +1654,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less">
+.channel-shortcuts { display: flex; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
+.channel-shortcuts button { border: 0; background: transparent; padding: 0; color: var(--td-brand-color); font: inherit; cursor: pointer; }
+.channel-shortcuts button:hover { text-decoration: underline; }
 @import './css/channel-panel-list.less';
 
 .im-panel {

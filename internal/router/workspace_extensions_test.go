@@ -193,7 +193,8 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 	for _, route := range r.Routes() {
 		path := strings.TrimPrefix(route.Path, "/api/v1")
 		policy, declared := g.apiKeyAuthorizer.Lookup(route.Method, route.Path)
-		if strings.HasPrefix(path, "/system/admin/") || strings.HasSuffix(path, "/web-owner") {
+		if strings.HasPrefix(path, "/system/admin/") || strings.HasSuffix(path, "/web-owner") ||
+			path == "/im-channels/:id/octo-permissions" {
 			require.False(t, declared, path)
 			continue
 		}
@@ -212,7 +213,7 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 	// A viewer cannot reach the administrative handlers, even on paths
 	// containing a static segment next to the native /:id routes.
 	for _, path := range []string{
-		"/im-channels/octo-private-preview", "/datasource/github/discover",
+		"/im-channels/octo-private-preview", "/im-channels/id/octo-permissions", "/datasource/github/discover",
 		"/datasource/id/delete", "/datasource/id/restart-recovery",
 	} {
 		rec := httptest.NewRecorder()

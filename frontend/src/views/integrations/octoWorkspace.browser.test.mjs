@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -53,7 +53,7 @@ const modules = {
     export const useChatResourcesStore = () => ({
       agents: [], rawKnowledgeBases: [], prefetchChatInput() {}, ensureAgents() {}, ensureKnowledgeBases() {},
     })
-    let target, preflightCount = 0
+    let target, preflightCount = 0, staleArea = false
     export async function get(path) {
       calls.push(path)
       let data = []
@@ -65,6 +65,34 @@ const modules = {
         scope: { id: 'area', group_id: 'group', display_name: 'Fixture', account_id: 'account',
           name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true },
         query_ids: [], manage_ids: [], parent_query_ids: [], child_areas: [],
+      }
+      const bot = { name: 'Sender', account_id: 'account', verified: true, connected: true, group_count: 1 }
+      const main = { id: 'area', display_name: 'Demo', group_id: 'group', subarea_id: '', account_id: 'account' }
+      if (path === '/api/v1/im-channels') data = [{
+        id: 'channel', name: 'Sender', platform: 'octo', agent_id: 'agent', agent_name: 'Expert',
+        enabled: true, runtime_status: { state: 'reconnecting' },
+      }]
+      if (path === '/api/v1/agents/agent/im-channels') data = [{
+        id: 'channel', platform: 'octo', agent_id: 'agent', public_config: { account_id: 'account' },
+      }]
+      if (path === '/api/v1/im-channels/channel/events') data = [
+        {message_id: 'm1', state: 'delivered', session_id: 'permitted', attempts: 1, updated_at: '2026-12-14'},
+        {message_id: 'm2', state: 'ignored', attempts: 0, updated_at: '2026-12-14'},
+      ]
+      if (path.includes('/directory/bots?')) data = { items: [bot], total: 1 }
+      if (path.includes('/directory/groups?')) data = { items: [{ group_id: 'group', display_name: 'Demo', bot_count: 2, subarea_count: 1 }], total: 1 }
+      if (path.includes('/directory/areas?')) data = { items: [{ subarea_id: 'sub', display_name: 'Support' }], total: 1 }
+      if (path.includes('/directory/comparison?')) {
+        const sub = new URL(path, 'https://example.invalid').searchParams.get('subarea_id')
+        const scope = sub ? { ...main, id: 'child', subarea_id: 'sub', display_name: 'Support', inherit_parent: true } : main
+        const items = [{ bot, scope, query_count: 3, manage_count: 0 }]
+        if (!path.includes('account_id=')) items.push({ bot: { ...bot, name: 'Other', account_id: 'peer' }, scope: null })
+        data = { items, total: items.length }
+      }
+      if (path.endsWith('/child/configuration')) data = {
+        ...data, scope: { ...data.scope, id: 'child', subarea_id: 'sub', display_name: 'Support', inherit_parent: true },
+        parent_query_ids: ['kb1','kb2'], query_ids: ['kb3'], manage_ids: staleArea ? ['kb1'] : [],
+        revision: staleArea ? 'fresh' : 'initial',
       }
       if (path.includes('/directory/bots?filter=verified')) data = {
         items: [{ name: 'Sender', account_id: 'account', verified: true, connected: true }], total: 1,
@@ -89,6 +117,15 @@ const modules = {
     }
     export async function post(path, body) {
       calls.push({ path, body })
+      if (path.endsWith('/child/configuration/preview')) {
+        if (!staleArea) { staleArea = true; throw { status: 409 } }
+        return { data: { token: 'review', impacts: [{ scope_id: 'child', display_name: 'Support', changes: [{
+          knowledge_base_id: 'kb3', before: { query_mode: 'direct' }, after: { query_mode: 'none' },
+        }] }] } }
+      }
+      if (path.endsWith('/octo-permissions')) return { data: {
+        decision: 'allowed', reason: 'authorized', knowledge_count: 3, capabilities: { knowledge: 'allowed', files: 'denied', mcp: 'unknown' },
+      } }
       if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?' } }
       if (path.endsWith('/relay/profile/preview')) {
         if (body.document === 'invalid') throw { status: 400 }
@@ -381,7 +418,57 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await modal.getByText('IM 集成', { exact: true }).click()
     await expectWorkspace('/platform/channels', '.im-panel')
     await page.evaluate(() => window.workspaceFixture.ui.openSettings('octo'))
-    await expectWorkspace('/platform/channels/octo', 'text=群与 Bot 管理')
+    await expectWorkspace('/platform/channels/octo', 'text=查找已接入的群或 Bot')
+    await page.getByRole('link', { name: '机器人', exact: true }).click()
+    const card = page.locator('.channel-card').filter({ hasText: 'Sender' })
+    await card.getByText('已启用').waitFor()
+    await card.getByText('正在重连').waitFor()
+    await card.getByText('运行记录').click()
+    await expectWorkspace('/platform/channels?view=records&channel=channel', '.channel-records')
+    const original = page.getByRole('link', { name: '查看原会话' })
+    await original.waitFor()
+    assert.equal(await original.count(), 1)
+    assert.match(await original.getAttribute('href'), /chat\/permitted/)
+    await page.reload()
+    await original.waitFor()
+    await page.getByRole('link', { name: '机器人', exact: true }).click()
+    await card.getByText('服务范围').click()
+    await expectWorkspace('/platform/channels/octo?account=account', 'text=查看群 ›')
+    await page.getByText('查看群 ›').click()
+    await page.getByRole('button', { name: 'Support' }).click()
+    await page.locator('td').filter({ hasText: '继承主群查询' }).waitFor()
+    await page.getByText('配置 ›', { exact: true }).click()
+    await page.getByText(/另有 2 个来自主群/).waitFor()
+    await page.getByText('平台信息与角色核对').click()
+    const userId = page.locator('.role-input input')
+    await userId.fill('member')
+    await page.getByText('查看实际权限').click()
+    await page.getByText(/可查询 3 个知识库/).waitFor()
+    assert.deepEqual((await expertWrites()).at(-1), { path: '/api/v1/im-channels/by-scope/octo-permissions',
+      body: { scope_id: 'child', uid: 'member' } })
+    await userId.fill('changed')
+    await page.getByText(/可查询 3 个知识库/).waitFor({ state: 'detached' })
+    await page.getByText('编辑配置').click()
+    await page.locator('tr').filter({ hasText: 'kb3' }).getByLabel('直接绑定').uncheck()
+    await page.getByRole('button', { name: '预览变更' }).click()
+    await page.getByText('重新读取并保留改动').click()
+    await page.locator('tr').filter({ hasText: 'kb1' }).locator('input[type=checkbox]:checked').waitFor()
+    await page.getByRole('button', { name: '预览变更' }).click()
+    await page.getByText(/本区直接绑定.*未开放查询/).waitFor()
+    const refreshed = (await expertWrites()).at(-1).body
+    assert.equal(refreshed.revision, 'fresh')
+    assert.deepEqual(refreshed.configuration.manage_ids, ['kb1'])
+    assert.deepEqual(refreshed.configuration.query_ids, [])
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await page.getByText('取消编辑').click()
+    await page.getByText('切换 Bot').click()
+    await page.getByText('Other', { exact: true }).waitFor()
+    await page.getByText('Support · Bot 配置对照').waitFor()
+    await page.setViewportSize({ width: 390, height: 820 })
+    await page.getByText(/选择其他区域/).click()
+    await page.getByRole('button', { name: '主群', exact: true }).click()
+    await page.getByText('主群 · Bot 配置对照').waitFor()
+    await page.setViewportSize({ width: 1400, height: 900 })
     await page.evaluate(() => {
       window.workspaceFixture.ui.openSettings()
       window.dispatchEvent(new CustomEvent('settings-nav', { detail: { section: 'im', agentId: 'selected' } }))
