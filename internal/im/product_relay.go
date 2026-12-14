@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -20,10 +21,25 @@ type ProductRelayInput struct {
 	Channel                                           *IMChannel
 	Scope                                             *ExecutionScope
 	Message                                           *IncomingMessage
+	AgentPolicy                                       *types.CollaborationConfig
+	expertPolicy                                      func() *types.CollaborationConfig
 	Recheck                                           func(context.Context) error
 	Progress                                          func()
 	Local                                             func(context.Context) (string, error)
 	Reply                                             func(context.Context, string) error
+}
+
+// JointPolicy never promotes an Agent or user opt-out to a required team.
+// A product target's separate single-route grant is not a team grant.
+func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
+	p := octoAgentPolicy(in.Channel, in.AgentPolicy)
+	if in.Message == nil || teamOptOut.MatchString(strings.ToLower(imQuestionText(in.Message))) {
+		p.Mode = types.CollaborationModeOff
+	}
+	if p.Mode != types.CollaborationModeOff && in.expertPolicy != nil {
+		p = octoAgentPolicy(in.Channel, in.AgentPolicy, in.expertPolicy())
+	}
+	return p
 }
 
 // ProductRelay is optional. Decline before starting work to continue regular
@@ -44,7 +60,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	if isOctoConfirmation(ctx) {
 		return false
 	}
-	if ctx.Err() != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||
+	if ctx.Err() != nil || collaboration.FromContext(ctx) != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||
 		req.session == nil || req.session.ID != b.sessionID || req.session.TenantID != b.tenantID ||
 		req.agent.ID != b.agentID || req.agent.TenantID != b.tenantID || req.channelID != b.channelID ||
 		scopeFingerprint(req.scope) != b.scopeDigest || !types.HasIMKnowledgeScope(ctx) {
@@ -77,7 +93,35 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	in := ProductRelayInput{
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
-		Recheck: turn.recheck, Progress: func() { turn.report("source") }, Reply: turn.reply, Local: turn.local,
+		AgentPolicy: req.agent.Config.Collaboration.Clone(),
+		Recheck:     turn.recheck, Progress: func() { turn.report("source") }, Reply: turn.reply, Local: turn.local,
+	}
+	if in.AgentPolicy != nil {
+		if in.AgentPolicy.Validate() != nil {
+			in.AgentPolicy.Mode = types.CollaborationModeOff
+		}
+		in.AgentPolicy.Members = nil
+	}
+	if req.agent.IsAgentMode() {
+		resolve := b.expertResolver(req, live, imQuestionText(&b.msg), scope.KnowledgeBaseIDs, nil)
+		// Do not scan the catalog for ordinary QA or a single-product reply.
+		in.expertPolicy = sync.OnceValue(func() *types.CollaborationConfig {
+			selection, e := resolve(turnCtx)
+			if e != nil {
+				return &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+			}
+			if selection == nil {
+				return nil
+			}
+			turn.mu.Lock()
+			defer turn.mu.Unlock()
+			turn.localKBs = selection.localScope()
+			turn.verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
+			if selection.team != nil {
+				return selection.team.Config.Clone()
+			}
+			return nil
+		})
 	}
 	dispatch := types.WithChannelCollaboration(turnCtx, &types.ChannelCollaboration{
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
@@ -109,6 +153,8 @@ type productRelayTurn struct {
 	progress                            ProcessingProgress
 	stopProgress                        context.CancelFunc
 	localRefs                           []*types.SearchResult
+	localKBs                            []string
+	verifyExperts                       func(context.Context) error
 }
 
 func (t *productRelayTurn) recheck(caller context.Context) error {
@@ -122,6 +168,12 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
 	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || OctoTeamPolicyFor(live) != t.policy {
+		return ErrScopeDenied
+	}
+	t.mu.Lock()
+	verify := t.verifyExperts
+	t.mu.Unlock()
+	if verify != nil && verify(check) != nil {
 		return ErrScopeDenied
 	}
 	return nil
@@ -246,13 +298,22 @@ func (t *productRelayTurn) local(caller context.Context) (string, error) {
 	defer cancel()
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
-	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(t.req.scope.KnowledgeBaseIDs), nil, nil, imQuestionText(&b.msg), nil)
+	t.mu.Lock()
+	kbs := t.req.scope.KnowledgeBaseIDs
+	if len(t.localKBs) > 0 {
+		kbs = t.localKBs
+	}
+	t.mu.Unlock()
+	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(kbs), nil, nil, imQuestionText(&b.msg), nil)
 	if err != nil || hits == nil || t.recheck(caller) != nil {
 		return "", ErrScopeDenied
 	}
 	var lines []string
 	var refs []*types.SearchResult
 	for _, ref := range hits.Results[:min(len(hits.Results), searchMaxResults)] {
+		if ref == nil || !slices.Contains(kbs, ref.KnowledgeBaseID) {
+			continue
+		}
 		title, ok := t.currentSource(ctx, ref)
 		if !ok {
 			continue

@@ -67,7 +67,7 @@ func prefixes() (string, string) {
 
 // Pick connection data as one unit. In particular, do not pair a credential
 // from one namespace with a host or KB supplied by the other.
-var connectionKeys = [...]string{"HOST", "PROFILE", "TOKEN", "API_KEY", "EXTERNAL_USER_TOKEN", "KB_ID", "BASE_URL"}
+var connectionKeys = [...]string{"HOST", "PROFILE", "TOKEN", "API_KEY", "EXTERNAL_USER_TOKEN", "EMPLOYEE_TOOLS", "KB_ID", "BASE_URL"}
 
 func hasConnection(p string) bool {
 	for _, k := range connectionKeys {

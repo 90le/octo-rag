@@ -205,10 +205,34 @@ assistant the signing secret.
 
 Use `octo-rag kb list` and `octo-rag search chunks "question" --kb <id>` (up to
 200 results). The stdio MCP server exposes only `kb_list` and `search_chunks`
-in this mode. The response contains evidence for the caller, not a generated
-answer. Downloads, chat, document filters, profile and bearer overrides, raw
+by default in this mode. These calls return evidence for the caller. Original
+document downloads, chat, document filters, profile and bearer overrides, raw
 API commands, redirects and mixed credential namespaces are unavailable.
 HTTP is accepted only for numeric loopback addresses during local tests.
+
+#### Employee expert and team tasks
+
+The trusted launcher can expose individual operations by supplying a comma-separated
+`OCTO_RAG_EMPLOYEE_TOOLS` list in the same credential namespace. Unknown names
+or wildcards disable all extra operations. Configure the minimum set, for
+example `task_get,artifact_download` for an employee reviewing an existing task.
+The list controls client discovery only. Each request still requires the server's
+matching `expert_grants` entry, employee identity, approved revision and permission.
+
+| Launcher name and stdio MCP tool | CLI invocation | Effect |
+|---|---|---|
+| `expert_ask` | `octo-rag employee ask <id> "<question>" --revision 2 --idempotency-key req_1` | Submit a task to an approved expert |
+| `team_delegate` | `octo-rag employee delegate <id> "<question>" --revision 2 --idempotency-key req_2` | Submit a task to an approved team |
+| `task_get` | `octo-rag employee task <task-id>` | Read status, answer and available artifact IDs |
+| `artifact_download` | `octo-rag employee download <task-id> <artifact-id> -O report.md` | Save Markdown to a new file in the current directory |
+
+Use the actual approved ID and revision. Submissions consume the server's
+budget and may create records. Use a new key per logical request. If the
+response is lost, retain the original key and exact payload. Do not switch
+identity or silently resubmit on denial, revision conflicts or quota errors.
+Use `task_get` for a running task. The MCP download returns a `markdown` field
+without writing files. Both clients accept only UTF-8 Markdown up to 1 MiB.
+The CLI ignores remote filenames and never overwrites existing files.
 
 ## Multi-profile
 

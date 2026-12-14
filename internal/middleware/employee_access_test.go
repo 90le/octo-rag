@@ -60,6 +60,7 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 		list     = "/api/v1/knowledge-bases"
 		download = "/api/v1/knowledge/d/download"
 		chat     = "/api/v1/knowledge-chat/s"
+		expert   = "/api/v1/employee/experts/ask"
 	)
 	tenantID := uint64(7)
 	cfg := &types.APIPrincipalConfig{
@@ -76,9 +77,21 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 	gate := NewAPIKeyRouteAuthorizer()
 	engine := gin.New()
 	engine.Use(ErrorHandler(), Auth(workspace, users, members, app, nil), gate.Middleware())
-	for path, method := range map[string]string{list: http.MethodGet, search: http.MethodPost, download: http.MethodGet, chat: http.MethodPost} {
+	for path, method := range map[string]string{list: http.MethodGet, search: http.MethodPost, download: http.MethodGet, chat: http.MethodPost, expert: http.MethodPost} {
 		gate.Register(method, path, APIKeyRoutePolicy{RequireFullAccess: true}.WithCapability(types.APIKeyCapabilityRetrieve))
 		engine.Handle(method, path, func(c *gin.Context) {
+			if path == expert {
+				raw, ok := c.Get(types.EmployeeExpertIdentityKey)
+				who, valid := raw.(types.EmployeeExpertIdentity)
+				if !ok || !valid || who.Subject != "alpha" || !who.Validate(workspace.tenant, app.key) {
+					t.Fatal("missing signed employee proof")
+				}
+				rotated := *cfg
+				rotated.HMACSecret = "new signing value"
+				if who.Validate(&types.Tenant{ID: tenantID, APIPrincipalConfig: &rotated}, app.key) {
+					t.Fatal("rotated signature still accepted")
+				}
+			}
 			ctx := logger.CloneContext(c.Request.Context())
 			scope, ok := types.TenantAPIKeyScopeFromContext(ctx)
 			caller := types.CallerFromContext(ctx)
@@ -146,6 +159,19 @@ func TestEmployeeRetrievalScopeRevalidated(t *testing.T) {
 	check(search, token("local-a"), 403)
 	check(download, alpha, 403)
 	check(chat, alpha, 403)
+	check(expert, alpha, 403)
+	app.key.KeyHash = "isolated-digest"
+	cfg.EmployeeAccess[17][0].ExpertGrants = []types.EmployeeExpertGrant{
+		{Kind: "expert", ID: "example", Revision: 1, Invoke: true, DailyLimit: 2},
+	}
+	check(expert, alpha, 200)
+	check(expert, "", 403)
+	check(expert+"?user=other", alpha, 403)
+	check(chat, alpha, 403)
+	check(download, alpha, 403)
+	cfg.EmployeeAccess[17][0].ExpertGrants[0].DailyLimit = 0
+	check(expert, alpha, 403)
+	cfg.EmployeeAccess[17][0].ExpertGrants = nil
 	check(search+"?resource_urls=public", alpha, 403)
 	app.key.FullAccess = true
 	check(search, alpha, 403)

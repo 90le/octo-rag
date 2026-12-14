@@ -8,7 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegisterOctoRoutes exposes workspace-admin configuration only. Public Agent
+// RegisterOctoRoutes exposes authenticated workspace configuration. Public Agent
 // tools must not use these routes: native Octo identity mapping is a separate
 // integration step. In particular, supplying a scope ID is not authentication.
 func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacGuards) {
@@ -24,6 +24,23 @@ func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacG
 	enforce := true
 	tenantConfig.EnableRBAC = &enforce
 	cfg.Tenant = &tenantConfig
+	registerEmployeeExpertRoutes(r, h, g)
+	// User-facing catalogs enforce their own live, resource-specific grants.
+	// No API-key policies are registered for these management endpoints.
+	experts := r.Group("/octo/experts", middleware.RequireRole(types.TenantRoleViewer, &cfg), octointegration.WorkspaceRequired)
+	experts.GET("", h.ListInternalExperts)
+	experts.POST("", h.CreateInternalExpert)
+	experts.PUT("/:id", h.UpdateInternalExpert)
+	experts.POST("/:id/simulate", h.SimulateInternalExpert)
+	experts.POST("/:id/publish", h.PublishInternalExpert)
+	experts.POST("/:id/pause", h.PauseInternalExpert)
+	experts.GET("/:id/dependencies", h.InternalExpertDependencies)
+	teams := r.Group("/octo/team-templates", middleware.RequireRole(types.TenantRoleContributor, &cfg), octointegration.WorkspaceRequired)
+	teams.GET("", h.TeamTemplates)
+	teams.POST("", h.SaveTeamTemplate)
+	teams.GET("/:id", h.TeamTemplate)
+	teams.POST("/:id/rollback", h.RollbackTeamTemplate)
+	teams.POST("/:id/unshare", h.UnshareTeamTemplate)
 	admin := r.Group("/octo", middleware.RequireRole(types.TenantRoleAdmin, &cfg), octointegration.WorkspaceRequired)
 	// No API-key route policy is registered: the native API-key gate denies
 	// these admin configuration endpoints, including for full-access keys.

@@ -41,11 +41,12 @@ func attachEmployeeRetrieval(
 	// Do not let a broad retrieve route capability enable those here.
 	discover := c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/knowledge-bases" && c.Request.URL.RawQuery == ""
 	search := c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/knowledge-search" && c.Request.URL.RawQuery == ""
+	expert := c.Request.URL.RawQuery == "" && employeeExpertRoute(c.Request.Method, c.FullPath())
 	scope := types.TenantAPIKeyScope{
 		KeyID: key.ID, Name: key.Name, ScopeType: key.ScopeType,
 		Capabilities: key.Capabilities, KnowledgeBaseIDs: key.KnowledgeBaseIDs,
 	}
-	if (!discover && !search) || key.FullAccess || !scope.HasCapability(types.APIKeyCapabilityRetrieve) || !scope.IsKnowledgeBaseRestricted() {
+	if (!discover && !search && !expert) || key.FullAccess || !scope.HasCapability(types.APIKeyCapabilityRetrieve) || !scope.IsKnowledgeBaseRestricted() {
 		deny("action_or_application_scope")
 		return
 	}
@@ -68,6 +69,20 @@ func attachEmployeeRetrieval(
 	if grant == nil || grant.UserID == "" {
 		deny("not_mapped")
 		return
+	}
+	if expert {
+		if key.IsPlatform() || len(grant.ExpertGrants) == 0 || !grant.ValidExpertGrants() {
+			deny("expert_grant_required")
+			return
+		}
+		headers := c.Request.Header.Clone()
+		c.Set(types.EmployeeExpertIdentityKey, types.EmployeeExpertIdentity{
+			Subject: subject, Validate: func(live *types.Tenant, app *types.TenantAPIKey) bool {
+				p, auth, e := resolveAPIPrincipal(ctx, live, headers)
+				return e == nil && auth == types.AuthSourceAPISignedToken && p.ID == principal.ID &&
+					app.ID == key.ID && app.KeyHash != "" && app.KeyHash == key.KeyHash
+			},
+		})
 	}
 	user, err := users.GetUserByID(ctx, grant.UserID)
 	if err != nil || user == nil || !user.IsActive || user.DeletedAt.Valid || user.ID != grant.UserID {
@@ -102,6 +117,16 @@ func attachEmployeeRetrieval(
 }
 
 const employeeAuditKey = "octo.employee.access.audit"
+
+func employeeExpertRoute(method, path string) bool {
+	switch method {
+	case http.MethodPost:
+		return path == "/api/v1/employee/experts/ask" || path == "/api/v1/employee/teams/delegate"
+	case http.MethodGet:
+		return path == "/api/v1/employee/tasks/:id" || path == "/api/v1/employee/tasks/:id/artifacts/:artifact_id"
+	}
+	return false
+}
 
 // A signed employee can pass the application gate and still be denied by
 // a resource check. ErrorHandler may render the error after Auth returns.

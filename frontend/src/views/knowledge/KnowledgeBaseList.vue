@@ -197,6 +197,10 @@
                           <t-icon class="menu-icon" name="setting" />
                           <span>{{ $t('knowledgeBase.settings') }}</span>
                         </div>
+                        <div v-if="!authStore.isLiteMode && authStore.hasRole('contributor')" class="popup-menu-item"
+                          @click.stop="setOpenKbMenu(kb.id, false); expertKB = kb.id">
+                          <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.fromKB') }}</span>
+                        </div>
                         <div class="popup-menu-item delete" @click.stop="handleDeleteById(kb.id)">
                           <t-icon class="menu-icon" name="delete" />
                           <span>{{ $t('common.delete') }}</span>
@@ -427,6 +431,10 @@
                         <div class="popup-menu-item" @click.stop="handleSettings(kb)">
                           <t-icon class="menu-icon" name="setting" />
                           <span>{{ $t('knowledgeBase.settings') }}</span>
+                        </div>
+                        <div v-if="!authStore.isLiteMode && authStore.hasRole('contributor')" class="popup-menu-item"
+                          @click.stop="setOpenKbMenu(kb.id, false); expertKB = kb.id">
+                          <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.fromKB') }}</span>
                         </div>
                         <div class="popup-menu-item delete" @click.stop="handleDelete(kb)">
                           <t-icon class="menu-icon" name="delete" />
@@ -746,11 +754,13 @@
       </Transition>
     </Teleport>
 
+    <InternalExpertDialog v-if="expertKB" :kb-id="expertKB" @close="expertKB = ''" />
     <ContextualGuide tour="kbList" :when="showKbListContextualGuide" />
   </div>
 </template>
 
 <script setup lang="ts">
+import InternalExpertDialog from '../agent/InternalExpertDialog.vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { onMounted, onUnmounted, ref, computed, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -795,6 +805,7 @@ import {
 const router = useRouter()
 const route = useRoute()
 const uiStore = useUIStore()
+const expertKB = ref('')
 const authStore = useAuthStore()
 const deployment = useDeploymentCapabilitiesStore()
 const canNavigateOcto = computed(() => canOpenOctoGroups(router, authStore, deployment))

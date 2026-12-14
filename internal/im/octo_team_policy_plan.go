@@ -9,6 +9,28 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+func octoAgentPolicy(channel *IMChannel, limits ...*types.CollaborationConfig) OctoTeamPolicy {
+	policy := OctoTeamPolicyFor(channel)
+	for _, cfg := range limits {
+		if cfg == nil {
+			continue
+		}
+		if cfg.Validate() != nil || cfg.Mode == types.CollaborationModeOff {
+			policy.Mode = types.CollaborationModeOff
+		}
+		if cfg.Mode == types.CollaborationModeRequired && policy.Mode != types.CollaborationModeOff {
+			policy.Mode = types.CollaborationModeRequired
+		}
+		if cfg.MaxConcurrency > 0 {
+			policy.MaxConcurrency = min(policy.MaxConcurrency, cfg.MaxConcurrency)
+		}
+		if cfg.TimeoutSeconds > 0 {
+			policy.TimeoutSeconds = min(policy.TimeoutSeconds, cfg.TimeoutSeconds)
+		}
+	}
+	return policy
+}
+
 // octoCollaborationPlan is called after transport authentication, membership
 // checks and @-mention routing. Text may choose work, never a resource, sender,
 // model, tool, cost policy or destination. A nil plan means a single-agent turn.
@@ -20,20 +42,9 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		(channel.AgentID != "" && channel.AgentID != agent.ID) {
 		return nil, ""
 	}
-	policy := OctoTeamPolicyFor(channel)
+	policy := octoAgentPolicy(channel, agent.Config.Collaboration)
 	preset := agent.Config.Collaboration
-	disabled := policy.Mode == types.CollaborationModeOff || (preset != nil && preset.Mode == types.CollaborationModeOff)
-	if preset != nil {
-		if preset.Mode == types.CollaborationModeRequired {
-			policy.Mode = types.CollaborationModeRequired
-		}
-		if preset.MaxConcurrency > 0 {
-			policy.MaxConcurrency = min(policy.MaxConcurrency, preset.MaxConcurrency)
-		}
-		if preset.TimeoutSeconds > 0 {
-			policy.TimeoutSeconds = min(policy.TimeoutSeconds, preset.TimeoutSeconds)
-		}
-	}
+	disabled := policy.Mode == types.CollaborationModeOff
 	// Ignore synthetic prompts for file-only messages and quoted attachments.
 	if q, addressed := types.OctoAddressedQuestion(msg.Extra); addressed && strings.TrimSpace(q) == "" {
 		return nil, ""

@@ -11,6 +11,11 @@
             <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }">
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
+              <t-button v-if="!authStore.isLiteMode" variant="text" theme="default" size="small" class="header-action-btn"
+                @click="expertEntry = { agentId: '' }">
+                <template #icon><t-icon name="usergroup" size="16px" /></template>
+                {{ $t('agentEditor.department.directory') }}
+              </t-button>
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('agent.createAgent')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
                   data-guide="agent-list-create" @click="handleCreateAgent">
@@ -184,6 +189,10 @@
                     <div class="popup-menu">
                       <div v-if="canManageAgent(agent)" class="popup-menu-item" @click="handleEdit(agent)"><t-icon
                           class="menu-icon" name="edit" /><span>{{ $t('common.edit') }}</span></div>
+                      <div v-if="!authStore.isLiteMode && !agent.is_builtin && canManageAgent(agent)" class="popup-menu-item"
+                        @click="openMoreAgentId = null; expertEntry = { agentId: agent.id }">
+                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.configure') }}</span>
+                      </div>
                       <div v-if="authStore.hasRole('contributor')" class="popup-menu-item" @click="handleCopy(agent)">
                         <t-icon class="menu-icon" name="file-copy" /><span>{{ $t('common.copy') }}</span>
                       </div>
@@ -361,6 +370,10 @@
                       <div v-if="canManageAgent(agent)" class="popup-menu-item" @click="handleEdit(agent)">
                         <t-icon class="menu-icon" name="edit" />
                         <span>{{ $t('common.edit') }}</span>
+                      </div>
+                      <div v-if="!authStore.isLiteMode && !agent.is_builtin && canManageAgent(agent)" class="popup-menu-item"
+                        @click="openMoreAgentId = null; expertEntry = { agentId: agent.id }">
+                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.configure') }}</span>
                       </div>
                       <div v-if="authStore.hasRole('contributor')" class="popup-menu-item" @click="handleCopy(agent)">
                         <t-icon class="menu-icon" name="file-copy" />
@@ -730,11 +743,13 @@
       @update:visible="editorVisible = $event" @success="handleEditorSuccess" />
 
     <TenantModelsGuide :when="showAgentTenantModelsGuide" variant="agent" />
+    <InternalExpertDialog v-if="expertEntry" :agent-id="expertEntry.agentId" @close="expertEntry = null" />
     <ContextualGuide tour="agentList" :when="showAgentListContextualGuide" />
   </div>
 </template>
 
 <script setup lang="ts">
+import InternalExpertDialog from './InternalExpertDialog.vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { agentUsesMcp } from '../../utils/agentMcp'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -781,6 +796,7 @@ import {
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const expertEntry = ref<{ agentId: string } | null>(null)
 const authStore = useAuthStore()
 const assistantStore = useAssistantStore()
 const canCreateWithAssistant = computed(() => authStore.hasRole('contributor') && assistantStore.pageAccess)

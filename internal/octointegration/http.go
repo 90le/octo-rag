@@ -13,6 +13,7 @@ import (
 )
 
 type Handler struct {
+	employee   employeeExpertServices
 	store      *Store
 	platform   *platformClient
 	relayProbe RelayProbe
@@ -119,6 +120,7 @@ func (h *Handler) Connections(c *gin.Context) {
 	rows, err := h.store.Connections(c.Request.Context(), tenant(c))
 	respond(c, http.StatusOK, rows, err)
 }
+
 func (h *Handler) PutConnection(c *gin.Context) {
 	var req struct {
 		Token          string `json:"token"`
@@ -177,10 +179,12 @@ func (h *Handler) AvailableScopes(c *gin.Context) {
 	rows, err := h.platform.availableScopes(c.Request.Context(), token, c.Query("group_id"), page)
 	respond(c, http.StatusOK, rows, err)
 }
+
 func (h *Handler) SyncName(c *gin.Context) {
 	row, err := h.store.SyncName(c.Request.Context(), tenant(c), c.Param("scope_id"), h.platform)
 	respond(c, http.StatusOK, row, err)
 }
+
 func (h *Handler) MemberRole(c *gin.Context) {
 	scope, err := h.store.Get(c.Request.Context(), tenant(c), c.Param("scope_id"))
 	if err != nil {

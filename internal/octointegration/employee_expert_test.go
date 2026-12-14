@@ -1,0 +1,232 @@
+package octointegration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+)
+
+type employeeSearchStub struct {
+	interfaces.SessionService
+}
+
+func (employeeSearchStub) SearchKnowledge(_ context.Context, kbs, docs []string, _ []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+	if len(kbs) != 1 || kbs[0] != "kb-a" || len(docs) != 0 || q == "" {
+		return nil, ErrInvalid
+	}
+	return &types.RetrievalResult{Results: []*types.SearchResult{
+		{ID: "hidden", KnowledgeBaseID: "kb-b", Content: "secret"},
+		{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb-a", Content: "secret"},
+	}}, nil
+}
+
+type employeeModelStub struct {
+	interfaces.ModelService
+	bot *employeeChatStub
+}
+
+func (s employeeModelStub) GetChatModel(_ context.Context, id string) (chat.Chat, error) {
+	if id != "model" {
+		return nil, ErrInvalid
+	}
+	return s.bot, nil
+}
+
+type (
+	employeeChatBase interface{ chat.Chat }
+	employeeChatStub struct {
+		employeeChatBase
+		calls  atomic.Int32
+		revoke func()
+	}
+)
+
+func (s *employeeChatStub) Chat(_ context.Context, msg []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+	s.calls.Add(1)
+	if len(msg) != 2 || strings.Contains(msg[1].Content, "secret") || !strings.Contains(msg[1].Content, "approved") {
+		return nil, ErrInvalid
+	}
+	if s.revoke != nil {
+		s.revoke()
+	}
+	return &types.ChatResponse{Content: "approved answer", ReasoningContent: "private"}, nil
+}
+
+func TestEmployeeExpertExecution(t *testing.T) {
+	s, r, d := newInternalExpertFixture(t)
+	db := s.db
+	ddl, err := os.ReadFile("../../migrations/sqlite/000093_octo_employee_expert_tasks.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}))
+	require.NoError(t, db.Exec(`
+ CREATE TABLE tenants(id INTEGER PRIMARY KEY,status TEXT,api_principal_config BLOB,deleted_at DATETIME);
+ CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,title TEXT,enable_status TEXT,deleted_at DATETIME);
+ CREATE TABLE chunks(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,knowledge_id TEXT,content TEXT,is_enabled BOOLEAN,deleted_at DATETIME);
+ INSERT INTO knowledges VALUES('doc',1,'kb-a','Manual','enabled',NULL);
+ INSERT INTO chunks VALUES('chunk',1,'kb-a','doc','approved',true,NULL);
+ `).Error)
+	require.NoError(t, db.Create(&types.Model{ID: "model", TenantID: 1, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive}).Error)
+	var a types.CustomAgent
+	require.NoError(t, db.Where("id=?", "agent-a").Take(&a).Error)
+	a.Config.ModelID = "model"
+	require.NoError(t, db.Save(&a).Error)
+	v := publishInternalExpertFixture(t, r, d)
+	lead := types.CustomAgent{ID: "lead", Name: "Lead", CreatedBy: "admin", TenantID: 1, Config: a.Config}
+	require.NoError(t, db.Create(&lead).Error)
+	admin := types.Caller{UserID: "admin", TenantID: 1, Role: types.TenantRoleAdmin}
+	team, err := s.writeTeam(types.WithCaller(t.Context(), admin), admin, teamDraft{Shared: true, Name: "shared", LeadAgentID: lead.ID, Config: &types.CollaborationConfig{
+		Mode: "required", MaxConcurrency: 2, Members: []types.CollaborationMember{{AgentID: a.ID, Name: "research", Role: "research"}, {AgentID: a.ID, Name: "review", Role: "review"}},
+	}}, "save")
+	require.NoError(t, err)
+	app := types.TenantAPIKey{ID: 5, TenantID: &admin.TenantID, KeyHash: "digest", KnowledgeBaseIDs: types.StringArray{"kb-a"}, Capabilities: types.StringArray{"retrieve"}}
+	require.NoError(t, db.Create(&app).Error)
+	grants := []types.EmployeeExpertGrant{
+		{Kind: "expert", ID: v.ID, Revision: v.Revision, Invoke: true, Query: true, Download: true, DailyLimit: 1},
+		{Kind: "team", ID: team.ID, Revision: team.Revision, Invoke: true, Query: true, Download: true, DailyLimit: 1},
+	}
+	bind := func() {
+		cfg := types.APIPrincipalConfig{Mode: types.APIPrincipalModeSignedToken, EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{5: {{UserID: "member", Subject: "alice", KnowledgeBaseIDs: []string{"kb-a"}, ExpertGrants: grants}}}}
+		require.NoError(t, db.Exec("INSERT OR REPLACE INTO tenants(id,status,api_principal_config) VALUES(1,'active',?)", &cfg).Error)
+	}
+	bind()
+	bot := &employeeChatStub{}
+	h := NewHandler(db).WithEmployeeExperts(employeeSearchStub{}, employeeModelStub{bot: bot})
+	identity := types.EmployeeExpertIdentity{Subject: "alice", Validate: func(*types.Tenant, *types.TenantAPIKey) bool { return true }}
+	scope := types.TenantAPIKeyScope{KeyID: app.ID, KnowledgeBaseIDs: app.KnowledgeBaseIDs, Capabilities: app.Capabilities}
+	e := gin.New()
+	e.Use(func(c *gin.Context) {
+		c.Set(types.EmployeeExpertIdentityKey, identity)
+		ctx := types.WithCaller(c.Request.Context(), types.Caller{TenantID: 1, UserID: "member", Role: types.TenantRoleViewer})
+		c.Request = c.Request.WithContext(types.WithTenantAPIKeyScope(ctx, scope))
+	})
+	e.POST("/ask", h.EmployeeExpert("expert"))
+	e.POST("/delegate", h.EmployeeExpert("team"))
+	e.GET("/tasks/:id", h.EmployeeExpert("query"))
+	e.GET("/tasks/:id/artifacts/:artifact_id", h.EmployeeExpert("download"))
+	request := func(path string, body any, want int) string {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		method := "POST"
+		if body == nil {
+			method = "GET"
+		}
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(raw)))
+		require.Equal(t, want, w.Code, path+" "+w.Body.String())
+		require.NotContains(t, w.Body.String(), "private")
+		return w.Body.String()
+	}
+	q := employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "how?", Key: "first"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	bot.revoke = func() {
+		if bot.calls.Load() == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	body, err := json.Marshal(q)
+	require.NoError(t, err)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest("POST", "/ask", bytes.NewReader(body)))
+		done <- w
+	}()
+	select {
+	case <-entered:
+	case w := <-done:
+		t.Fatalf("execution exited before generation: %d", w.Code)
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("generation did not start")
+	}
+	func() {
+		defer close(release)
+		require.Contains(t, request("/ask", q, 200), "running")
+		other := q
+		other.Key = "concurrent"
+		request("/ask", other, 429)
+	}()
+	w := <-done
+	bot.revoke = nil
+	require.Equal(t, 200, w.Code)
+	first := w.Body.String()
+	require.Contains(t, first, "approved answer")
+	require.Equal(t, first, request("/ask", q, 200))
+	require.Equal(t, int32(1), bot.calls.Load())
+	var response struct{ Data struct{ ID string } }
+	require.NoError(t, json.Unmarshal([]byte(first), &response))
+	path := "/tasks/" + response.Data.ID
+	file := path + "/artifacts/report"
+	require.Equal(t, first, request(path, nil, 200))
+	require.Contains(t, request(file, nil, 200), "Manual")
+	require.NoError(t, db.Exec("ALTER TABLE knowledges ADD COLUMN type TEXT DEFAULT 'manual'").Error)
+	request(file, nil, 403)
+	require.NoError(t, db.Exec("UPDATE knowledges SET type='file'").Error)
+	require.NoError(t, db.Exec("UPDATE chunks SET content='replacement'").Error)
+	request(path, nil, 403)
+	require.NoError(t, db.Exec("UPDATE chunks SET content='approved'").Error)
+	scope.KnowledgeBaseIDs = types.StringArray{"kb-b"}
+	request(path, nil, 403)
+	scope.KnowledgeBaseIDs = app.KnowledgeBaseIDs
+	request("/ask", gin.H{"session_id": "other", "id": v.ID, "revision": v.Revision, "question": "how?", "idempotency_key": "first"}, 400)
+	q.Question = "different"
+	request("/ask", q, 409)
+	q.Key = "next"
+	request("/ask", q, 429)
+	q.Revision++
+	request("/ask", q, 403)
+	identity.Subject = "bob"
+	request(path, nil, 403)
+	identity.Subject = "alice"
+	scope.KeyID++
+	request(file, nil, 403)
+	scope.KeyID--
+	grants[0].Query = false
+	bind()
+	receipt := request("/ask", employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "how?", Key: "first"}, 200)
+	require.Contains(t, receipt, response.Data.ID)
+	require.NotContains(t, receipt, "answer")
+	require.NotContains(t, receipt, "artifacts")
+	request(path, nil, 403)
+	request(file, nil, 200)
+	grants[0].Download = false
+	grants[0].Query = true
+	bind()
+	request(path, nil, 200)
+	request(file, nil, 403)
+	q = employeeExpertRequest{ID: team.ID, Revision: team.Revision, Question: "second?", Key: "team"}
+	require.Contains(t, request("/delegate", q, 200), "approved answer")
+	require.Equal(t, int32(4), bot.calls.Load())
+	require.NoError(t, db.Exec("UPDATE octo_team_templates SET shared=false").Error)
+	request("/delegate", q, 403)
+	require.NoError(t, db.Exec("UPDATE chunks SET is_enabled=false").Error)
+	request(path, nil, 403)
+	require.NoError(t, db.Exec("UPDATE chunks SET is_enabled=true").Error)
+	grants[0].DailyLimit = 2
+	bind()
+	bot.revoke = func() { require.NoError(t, db.Exec("UPDATE tenant_api_keys SET revoked_at=CURRENT_TIMESTAMP").Error) }
+	request("/ask", employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "again", Key: "revoke"}, 403)
+	request(path, nil, 403)
+	var stored []employeeExpertTask
+	require.NoError(t, db.Find(&stored).Error)
+	require.Len(t, stored, 3)
+	for _, row := range stored {
+		require.NotContains(t, row.Sealed, "approved")
+	}
+}

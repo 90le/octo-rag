@@ -30564,9 +30564,41 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.EmployeeExpertGrant": {
+            "type": "object",
+            "properties": {
+                "daily_limit": {
+                    "type": "integer"
+                },
+                "download": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "invoke": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "query": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.EmployeeRetrievalBinding": {
             "type": "object",
             "properties": {
+                "expert_grants": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.EmployeeExpertGrant"
+                    }
+                },
                 "knowledge_base_ids": {
                     "type": "array",
                     "items": {

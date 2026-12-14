@@ -54,6 +54,12 @@ func TestOctoWorkspaceRoutesKeepAllEndpoints(t *testing.T) {
 	got := map[string]string{}
 	for _, route := range r.Routes() {
 		got[route.Method+" "+route.Path] = route.Handler
+		if strings.HasPrefix(route.Path, "/api/v1/employee/") {
+			policy, ok := guards.apiKeyAuthorizer.Lookup(route.Method, route.Path)
+			require.True(t, ok && policy.RequireFullAccess)
+			require.Equal(t, []types.APIKeyCapability{types.APIKeyCapabilityRetrieve}, policy.Capabilities)
+			continue
+		}
 		if _, ok := guards.apiKeyAuthorizer.Lookup(route.Method, route.Path); ok {
 			t.Fatalf("unexpected API-key permission for %s", route.Path)
 		}

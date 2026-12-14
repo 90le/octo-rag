@@ -139,6 +139,9 @@ func registerTools(server *mcpsdk.Server, svc ServiceClient) {
 	addKBList(server, svc)
 	if cmdutil.EmployeeMode() {
 		addSearchChunks(server, svc)
+		if cli, ok := svc.(*sdk.Client); ok {
+			addEmployeeTools(server, cli)
+		}
 		return
 	}
 	addKBView(server, svc)
