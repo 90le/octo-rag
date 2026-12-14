@@ -42,4 +42,5 @@ type ArtifactFavorite struct {
 	ContentHash string `gorm:"primaryKey"`
 }
 
+// TableName returns the database table name for ArtifactFavorite.
 func (ArtifactFavorite) TableName() string { return "octo_artifact_favorites" }

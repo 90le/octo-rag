@@ -24,4 +24,11 @@ export default {
   upload: 'Select or drop a ZIP or SKILL.md file',
   description: 'Approved prompt skills need no sandbox. Scripts require an authorized runtime.',
   register: 'Choose a built-in skill, paste a source, or upload ZIP or SKILL.md.',
+  copy: 'Copy grants from another agent',
+  destination: 'Grant to',
+  source: 'Choose a source agent',
+  copyHint: 'Copy up to 50 checked versions. Selection stays unchanged and later source changes do not sync. Selected skills may activate immediately.',
+  skipped: 'Skipped',
+  obsolete: 'Older version',
+  copyConflict: 'The source changed or the destination has a grant or a revocation. Nothing was copied. Review again.',
 }

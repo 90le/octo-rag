@@ -59,6 +59,7 @@ export interface SkillGrantBatch {
   agent_ids: string[];
   skills: { id: string; bundle_sha256: string }[];
   action: "grant" | "revoke";
+  copy_from_agent_id?: string;
 }
 
 export interface SkillCatalogRegisterResult {

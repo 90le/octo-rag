@@ -51,14 +51,14 @@ const groups = computed(() => effectiveUseGroups(rows.value, scopes.value))
 const options = computed(() => scopes.value.filter(scope => !rows.value.some(row => row.scope_id === scope.id && row.query_mode === 'direct'))
   .map(scope => ({ value: scope.id, label: (scope.subarea_id ? '子区 · ' + parentName(scope) + ' / ' : '主群 · ') + scope.display_name + ' · ' + scope.account_id }))
   .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
-let version = 0
+let version = 0, writeVersion = 0
 
 watch(() => props.kbId, reset)
-watch(() => auth.currentTenantId, reset)
+watch(() => auth.effectiveTenantId, reset, { flush: 'sync' })
 watch(visible, open => { if (!open) version++ })
 onBeforeUnmount(() => { version++ })
 
-function reset() { version++; visible.value = false; rows.value = []; scopes.value = []; selectedScope.value = ''; error.value = '' }
+function reset() { writeVersion++; version++; saving.value = false; visible.value = false; rows.value = []; scopes.value = []; selectedScope.value = ''; error.value = '' }
 function nameVerified(row: Pick<OctoScope, 'name_source' | 'sync_status' | 'verified_at'>): boolean { return row.name_source === 'octo' && row.sync_status === 'verified' && Boolean(row.verified_at) }
 function parentName(scope: OctoScope): string { return scopes.value.find(parent => parent.account_id === scope.account_id && parent.group_id === scope.group_id && !parent.subarea_id)?.display_name || '主群名称暂不可用' }
 function sourceName(row: EffectiveScopeUse): string { return scopes.value.find(scope => scope.id === row.from_scope_id)?.display_name || '主群名称暂不可用' }
@@ -97,28 +97,30 @@ async function load() {
 }
 async function change(operation: () => Promise<unknown>) {
   if (saving.value) return
-  const tenant = auth.currentTenantId, kb = props.kbId
+  const tenant = auth.effectiveTenantId, kb = props.kbId, request = version, write = ++writeVersion
   saving.value = true
   try {
     await operation()
-    if (tenant !== auth.currentTenantId || kb !== props.kbId) return
-    selectedScope.value = ''; await load(); await MessagePlugin.success('使用范围已更新')
+    if (request !== version || tenant !== auth.effectiveTenantId || kb !== props.kbId) return
+    selectedScope.value = ''; await load()
+    if (write === writeVersion && visible.value) await MessagePlugin.success('使用范围已更新')
   } catch (e) {
-    if (tenant === auth.currentTenantId && kb === props.kbId) {
+    if (request === version && tenant === auth.effectiveTenantId && kb === props.kbId) {
       if (e instanceof Error && e.message === 'stale_scope_preview') {
         await load()
         await MessagePlugin.warning('使用范围已变化，请重新查看影响后再确认。')
       } else await MessagePlugin.error('操作结果未确认，请刷新使用范围后核对。')
     }
-  } finally { saving.value = false }
+  } finally { if (write === writeVersion) saving.value = false }
 }
 function add() { const id = selectedScope.value, kb = props.kbId; if (id) return change(() => bindKB(id, kb)) }
 function remove(id: string) {
   const kb = props.kbId, scope = scopes.value.find(item => item.id === id)
   if (!scope) { void MessagePlugin.error('区域资料已变化，请重新读取使用范围。'); return }
-  const expected = scopeUnbindFingerprint(scope, rows.value)
+  const expected = scopeUnbindFingerprint(scope, rows.value), request = version
   return change(async () => {
     const fresh = await effectiveKBUses(kb)
+    if (request !== version || props.kbId !== kb || !visible.value) return
     if (fresh.success !== true || !Array.isArray(fresh.data)) throw new Error('impact unavailable')
     if (scopeUnbindFingerprint(scope, fresh.data) !== expected) throw new Error('stale_scope_preview')
     await unbindKB(id, kb)
