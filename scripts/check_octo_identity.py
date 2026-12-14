@@ -175,6 +175,11 @@ def kernel_brand_rules():
 
 
 def rules():
+    yield Rule("identity", "产品文案目标与协议兼容边界", "config/octo_brand.json", "contains", [
+        '"name": "Octo RAG"', '"name_zh": "业问"', '"vendor_zh": "秒针"', '"cli": "octo-rag"',
+        '"repository": "90le/octo-rag"', '"env_prefix": "OCTO_RAG_"',
+        '"go_module": "github.com/Tencent/WeKnora"', '"legacy_env_prefix": "WEKNORA_"',
+    ])
     yield from cli_rules()
     yield Rule(
         "fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains",

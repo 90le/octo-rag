@@ -8,6 +8,7 @@ index even when the editor has other changes. No writes without --write.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path, PurePosixPath
 import os
 import re
@@ -16,12 +17,62 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+BRAND_FILE = "config/octo_brand.json"
+
+
+def load_brand() -> dict:
+    """Read the target copy policy. Never load or migrate a user's CLI profile."""
+    config = ROOT / BRAND_FILE
+    if config.resolve() != config:
+        raise ValueError(f"{BRAND_FILE} 不接受符号链接")
+    policy = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict) or not all(isinstance(policy.get(section), dict)
+                                               for section in ("target", "compatibility", "exceptions")):
+        raise ValueError(f"{BRAND_FILE} 缺少目标、兼容或例外配置")
+    for section, keys in (
+        ("target", "name name_zh name_zh_tw vendor vendor_zh vendor_zh_tw cli repository "
+                   "env_prefix config_dir mcp_server mcp_tool_prefix image_prefix compose_project skill_prefix"),
+        ("compatibility", "name cli legacy_cli legacy_env_prefix repository go_module image_prefix"),
+    ):
+        for key in keys.split():
+            value = policy[section].get(key)
+            if not isinstance(value, str) or not value.strip() or not re.fullmatch(r"[\w .~/-]+", value):
+                raise ValueError(f"{BRAND_FILE} 无效字段 {section}.{key}")
+    for section, key in (
+        ("compatibility", "config_paths"),
+        ("exceptions", "vendor_services"),
+        ("exceptions", "product_services"),
+        ("exceptions", "technical_fields"),
+    ):
+        values = policy[section].get(key)
+        if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
+            raise ValueError(f"{BRAND_FILE} 无效例外 {key}")
+    return policy
+
+
+try:
+    POLICY = load_brand()
+except (OSError, ValueError) as exc:
+    if __name__ != "__main__":
+        raise
+    print(f"品牌配置读取失败，{exc}", file=sys.stderr)
+    sys.exit(2)
+TARGET = POLICY["target"]
+
+
+def literals(key: str) -> str:
+    return "|".join(re.escape(item) for item in POLICY["exceptions"][key])
+
+
+TECHNICAL = re.compile(
+    rf"""(?:^|[\s{{,])["']?(?:{literals('technical_fields')})["']?\s*(?:=|:)\s*["']?""", re.I,
+)
 SKIP_PARTS = {
-    ".git", ".scratch", "graphify-out", "本地运维资料", "third_party", "licenses", "vendor", "node_modules", "testdata",
+    ".git", ".scratch", ".weknora", ".octo-rag", "graphify-out", "本地运维资料", "third_party", "licenses", "vendor", "node_modules", "testdata",
     "tests", "__tests__", "fixtures", "migrations", "dist", "generated", "dataset",
 }
 SKIP_PREFIX = (
-    "miniprogram/project.private.config.json", "docs/history/", "docs/swagger.", "docs/docs.go", "docs/ops/releases", "docs/ops/acceptance",
+    BRAND_FILE, "miniprogram/project.private.config.json", "docs/history/", "docs/swagger.", "docs/docs.go", "docs/ops/releases", "docs/ops/acceptance",
     "website-docs/public/", "website-docs/07-releases/", "website-docs/sample-data/",
     "scripts/cloud-image/", "internal/models/providers/", "internal/models/catalog/",
     "internal/models/parity/", "misc/intro-video/", "docreader/proto/", "scripts/test_", "scripts/test-",
@@ -32,16 +83,19 @@ TYPES = {".md", ".mdx", ".vue", ".svelte", ".html", ".tsx", ".jsx", ".ts", ".js"
 # Preserve provenance and operations on previous versions, including bilingual
 # compatibility tables. The displayed name of a real provider is not our brand.
 HISTORICAL = re.compile(
-    r"(?i)copyright|SPDX-|©|版权所有|沿用旧名称|上[游遊]|衍生自|源自|旧版|舊版|旧命令|历史兼容|仍兼容|兼容旧|"
+    r"(?i)copyright|SPDX-|©|版权所有|原作者|署名|授权方|著作权|许可协议|"
+    r"(?:作者|许可证|author(?:s)?|licen[sc]e)\s*[：:]|\b(?:authored|maintained|developed) by\b|"
+    r"沿用旧名称|上[游遊]|衍生自|源自|旧版|舊版|旧命令|历史兼容|仍兼容|兼容旧|"
     r"\b(?:legacy|formerly|upstream|backwards? compatible|derived from|originally|fork of)\b"
 )
 PROTECTED = re.compile(
     r"(?i)https?://[^\s<>\"'，。]+|(?:github\.com/)?Tencent/[\w.-]+|"
     r"\bWeKnora\b(?=\]\(https://github\.com/Tencent/WeKnora)|"
     r"(?:配置目录内的|可执行文件名|原文件名)[ \t]*`WeKnora Lite`|"
-    r"WeKnora[ \t]*(?:Cloud|云|雲|managed models)|"
-    r"(?:Tencent|腾讯|騰訊)[ \t]*(?:Cloud|COS|TKE|LKEAP|LKE|元宝|元寶|Yuanbao|Hunyuan|IMA|DB|VectorDB|QQ|WeChat|Docs|WeMM|BrowserSkill|Open Source|AI Lab|Meeting|Maps|Music|开源|開源|"
-    r"云|雲|混元|微云|微雲|文档|文檔|会议|會議|视频|視頻|地图|地圖|翻译|翻譯|音乐|音樂|向量数据库|企业邮|企业微信)|"
+    rf"WeKnora[ \t]*(?:{literals('product_services')})|"
+    rf"(?:Tencent|腾讯|騰訊)[ \t]*(?:{literals('vendor_services')})|"
+    r"(?:\b[a-z][a-z0-9+.-]{0,30}://|mailto:)[^\s<>\"'，。]+|"
+    r"(?:User-Agent|X-[\w-]+|Authorization)\s*:\s*[^\x60\r\n]+|"
     r"[\w-]+-(?:WeKnora|Tencent)[\w.-]*|(?:[/@.]|[A-Za-z]:\\)(?:WeKnora|Tencent)(?=$|[\s/\\.])"
 )
 # ASCII word boundaries also work in Chinese without surrounding spaces. Do
@@ -51,7 +105,7 @@ BRAND = re.compile(
 )
 COMMAND = re.compile(
     r"(?<![a-zA-Z0-9_./@\\-])weknora(?=[ \t]+(?:--?[a-zA-Z]|"
-    r"(?:cli|agent|api|auth|chat|chunk|config|doc|doctor|kb|knowledge|link|mcp|message|model|profile|search|session|skills?|ask|wiki|version|update|completion|help|tenant)"
+    r"(?:cli|agent|api|auth|chat|chunk|config|doc|doctor|kb|knowledge|link|login|mcp|message|model|profile|search|session|skills?|ask|wiki|version|update|completion|help|tenant)"
     r"(?=[\s'\"`]|$)))"
 )
 MARKUP = (".html", ".vue", ".svelte", ".jsx", ".tsx", ".wxml")
@@ -75,6 +129,8 @@ def eligible(name: str) -> bool:
     p = PurePosixPath(name)
     if p.is_absolute() or ".." in p.parts or SKIP_PARTS.intersection(p.parts):
         return False
+    if name.endswith("/weknora/config.yaml") or name == "weknora/config.yaml":
+        return False
     if name.startswith(SKIP_PREFIX) or p.name.startswith(("LICENSE", "NOTICE", "SECURITY", "CHANGELOG", "THIRD_PARTY")):
         return False
     if re.search(r"(?i)^(?:test_|package-lock\.|pnpm-lock\.|yarn\.lock)|(?:_test|\.test|\.spec|\.min|\.pb|\.gen)\.", p.name):
@@ -88,7 +144,7 @@ def display_line(name: str, line: str) -> bool:
         return False
     if name.startswith(".github/workflows/"):
         return clean.startswith("name:") or clean.startswith("- name:")
-    if re.match(r"""["']?(?:slug|key|id|path|url|type|module|namespace|protocol|header|model|provider|value|service_name)["']?\s*(?:=|:)""", clean, re.I):
+    if TECHNICAL.match(clean):
         return False
     if clean.startswith(("import ", "package ", "module ", "require(", "from ", "//go:", "go get ", "go install ")):
         return False
@@ -113,6 +169,12 @@ def rewrite(name: str, line: str) -> str:
     if not display_line(name, line):
         return line
     blocked = [m.span() for m in PROTECTED.finditer(line)]
+    # A display string may be adjacent to a protocol key or legacy setting.
+    for field in TECHNICAL.finditer(line):
+        quote = line[field.end() - 1]
+        if quote in ("'", '"'):
+            end = line.find(quote, field.end())
+            blocked.append((field.end(), end if end >= 0 else len(line)))
 
     def change(match):
         if any(start <= match.start() < end for start, end in blocked):
@@ -136,23 +198,24 @@ def rewrite(name: str, line: str) -> str:
             example = name.startswith("cli/cmd/") and match[0] == "weknora"
             if not (in_text or example) and not any(prefix.count(q) % 2 for q in ("'", '"', "`")):
                 return match[0]
-            if re.search(r"""(?i)(?:^|[\s{,])["']?(?:slug|key|id|path|url|type|module|namespace|protocol|header|model|provider|value|service_name)["']?\s*:\s*["']$""", prefix):
-                return match[0]
         if re.search(r"[$#]?\{\{?\s*$", prefix):
             return match[0]
         if match[0] == "weknora":
-            return "octo"
-        if match[0] in ("腾讯", "騰訊"):
-            return "秒針" if match[0] == "騰訊" else "秒针"
-        if match[0] == "Tencent":
-            return "秒针" if re.search(r"[\u4e00-\u9fff]", line) else "Miaozhen"
-        if re.search(r"(?:业问|業問)\s*$", prefix):
-            return "Octo"
-        if "zh-TW" in name or "zh-Hant" in name:
-            return "業問 Octo"
-        if "zh-CN" in name or re.search(r"[\u4e00-\u9fff]", line) and not re.search(r"[\u3040-\u30ff]", line):
-            return "业问 Octo"
-        return "Octo"
+            return TARGET["cli"]
+        traditional = "zh-TW" in name or "zh-Hant" in name
+        chinese = "zh-CN" in name or (
+            re.search(r"[\u4e00-\u9fff]", line) and not re.search(r"[\u3040-\u30ff]", line)
+        )
+        if match[0] in ("腾讯", "騰訊", "Tencent"):
+            if traditional or match[0] == "騰訊":
+                return TARGET["vendor_zh_tw"]
+            return TARGET["vendor_zh"] if chinese or match[0] == "腾讯" else TARGET["vendor"]
+        if re.search(r"(?:业问|業問)\s*(?:·\s*)?$", prefix):
+            return TARGET["name"]
+        if traditional or chinese:
+            zh = TARGET["name_zh_tw" if traditional else "name_zh"]
+            return f"{zh} · {TARGET['name']}"
+        return TARGET["name"]
 
     # One pass over the original offsets, including literal commands in guides.
     return TOKENS.sub(change, line)
@@ -235,6 +298,8 @@ def run(args) -> int:
     tracked, new, diff = plan(args)
     changed = {}
     dirty = paths("diff", "--no-renames", "--name-only", "-z", "--") if args.staged else set()
+    if BRAND_FILE in dirty:
+        raise RuntimeError("品牌配置存在未暂存更改，请先核对配置再检查暂存区")
     snapshot = git("ls-files", "-s", "-z") if args.staged and args.write else None
     if paths("diff", "--name-only", "--diff-filter=U", "-z"):
         raise RuntimeError("请先解决 Git 合并冲突")
