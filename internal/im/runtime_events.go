@@ -42,7 +42,7 @@ func (ChannelRuntimeEvent) TableName() string { return "im_channel_runtime_event
 // SQLite clocks can return the same timestamp across a disconnect and its
 // recovery. Use the insertion order for ties in both listing and retention.
 func runtimeEventOrder(db *gorm.DB) string {
-	if db.Dialector.Name() == "sqlite" {
+	if db.Name() == "sqlite" {
 		return "created_at DESC, rowid DESC"
 	}
 	return "created_at DESC"
