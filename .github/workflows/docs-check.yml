@@ -30,6 +30,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - run: python3 scripts/test_octo_baseline.py
       - run: python3 scripts/test_upstream_touch.py
       - run: python3 scripts/test_upstream_gap.py

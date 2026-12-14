@@ -78,11 +78,15 @@ class FinishTests(unittest.TestCase):
     def branches(self):
         return set(self.git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/").splitlines())
 
+    def batch(self):
+        preview = self.run_finish("--all-merged")
+        return ["--all-merged", "--apply", "--expect-plan", preview.split("--expect-plan ")[1].split()[0]]
+
     def test_preview_offline_and_require_explicit_scope(self):
         self.git("remote", "set-url", "origin", "missing")
         before = self.git("show-ref")
         self.assertIn(f"可清理 fix/landed {self.tip}", self.run_finish())
-        for args in (["--apply"], ["--branch", "fix/landed", "--apply"],
+        for args in (["--apply"], ["--all-merged", "--apply"], ["--branch", "fix/landed", "--apply"],
                      ["--branch", "fix/landed", "--expect", self.tip[:9], "--apply"],
                      ["--all-merged", "--branch", "fix/landed", "--apply"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -138,7 +142,7 @@ class FinishTests(unittest.TestCase):
         self.git("config", "branch.fix/hold.description", "keep")
         self.git("branch", "--set-upstream-to=origin/fix/open", "feat/custom")
         self.git("symbolic-ref", "refs/heads/fix/alias", "refs/heads/feat/custom")
-        output = self.run_finish("--all-merged", "--apply")
+        output = self.run_finish(*self.batch())
         self.assertIn("未合入", output)
         self.assertIn("符号引用", output)
         self.assertIn("自定义", output)
@@ -147,15 +151,26 @@ class FinishTests(unittest.TestCase):
         })
         self.assertEqual(self.git("config", "branch.fix/hold.description"), "keep")
         self.assertEqual(self.git("config", "branch.feat/custom.merge"), "refs/heads/fix/open")
-        self.assertIn("已清理 0 个", self.run_finish("--all-merged", "--apply"))
+        self.assertIn("已清理 0 个", self.run_finish(*self.batch()))
+
+    def test_batch_requires_preview_of_the_same_tips(self):
+        args = self.batch()
+        self.git("update-ref", "refs/heads/fix/landed", self.old, self.tip)
+        self.assertIn("重新预览", self.run_finish(*args, status=1))
+        self.assertIn("fix/landed", self.branches())
+        args = self.batch()
+        self.git("branch", "fix/extra", self.tip)
+        self.assertIn("重新预览", self.run_finish(*args, status=1))
+        self.assertEqual(self.branches(), {"main", "fix/landed", "fix/extra"})
 
     def test_batch_handles_packed_refs_without_per_branch_ancestry_calls(self):
         # Real migration batches can leave hundreds of local topic branches.
         payload = "".join(f"create refs/heads/feat/import-{i} {self.tip}\n" for i in range(164))
         subprocess.run(["git", "update-ref", "--stdin"], cwd=self.repo, input=payload.encode(), check=True)
         self.git("pack-refs", "--all")
+        args = self.batch()
         with patch.object(finish, "git", wraps=finish.git) as run:
-            self.assertIn("已清理 165 个", self.run_finish("--all-merged", "--apply"))
+            self.assertIn("已清理 165 个", self.run_finish(*args))
         self.assertEqual(self.branches(), {"main"})
         scans = [c for c in run.call_args_list if any(s.startswith("--merged=") for s in c.args)]
         self.assertEqual(len(scans), 1)
@@ -230,6 +245,54 @@ class FinishTests(unittest.TestCase):
             finish.retire(base, selected)
         self.assertEqual(self.git("rev-parse", "fix/landed"), self.tip)
         self.assertEqual((wt / "locked").read_text(), "keep")
+
+    def linked(self):
+        path = self.repo.parent / "linked area"
+        self.git("worktree", "add", "-q", str(path), "fix/landed")
+        return path, [*self.single[:-1], "--worktree", str(path)]
+
+    def test_worktree_explicit_idle_confirmation_and_exact_tip(self):
+        path, args = self.linked()
+        self.assertIn("同时移除", self.run_finish(*args))
+        self.assertIn("工作树占用", self.run_finish(*self.single, status=1))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            finish.main([*args, "--apply"])
+        apply = [*args, "--apply", "--confirm-idle"]
+        self.assertIn("提交号", self.run_finish(*[self.old if x == self.tip else x for x in apply], status=1))
+        self.assertTrue(path.is_dir())
+        self.assertIn("已移除指定工作树", self.run_finish(*apply))
+        self.assertFalse(path.exists())
+        self.assertEqual(self.branches(), {"main"})
+
+    def test_worktree_preserves_lock_current_local_and_ignored_files(self):
+        path, args = self.linked()
+        apply = [*args, "--apply", "--confirm-idle"]
+        self.git("worktree", "lock", str(path))
+        self.assertIn("锁定", self.run_finish(*apply, status=1))
+        self.git("worktree", "unlock", str(path))
+        with patch.object(Path, "cwd", return_value=path):
+            self.assertIn("当前", self.run_finish(*apply, status=1))
+        self.run_finish(*[str(self.repo) if x == str(path) else x for x in apply], status=1)
+        (self.repo / ".git/info/exclude").write_text("private/\n", encoding="ascii")
+        local = path / "private" / "memo"
+        local.parent.mkdir()
+        local.write_text("keep ignored notes", encoding="ascii")
+        self.assertIn("忽略文件", self.run_finish(*apply, status=1))
+        self.assertEqual(local.read_text(), "keep ignored notes")
+        self.assertIn("fix/landed", self.branches())
+
+    def test_worktree_rechecks_local_files_while_refs_locked(self):
+        path, args = self.linked()
+        with contextlib.redirect_stdout(io.StringIO()):
+            base, entries = finish.inventory("fix/landed", self.tip, worktree=path)
+        local = path / "memo"
+        local.write_text("keep", encoding="ascii")
+        with self.assertRaisesRegex(RuntimeError, "本地资料"):
+            finish.retire(base, entries, path)
+        git(path, "add", "memo")
+        self.run_finish(*args, "--apply", "--confirm-idle", status=1)
+        self.assertEqual(local.read_text(), "keep")
+        self.assertIn("fix/landed", self.branches())
 
     def test_detached_rebase_and_bisect_keep_reserved_branches(self):
         wt = self.locked_area()
