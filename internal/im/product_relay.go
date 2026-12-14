@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -42,10 +41,8 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 || req.agent == nil {
 		return false
 	}
-	if p, ok := octobusiness.PrincipalFromContext(ctx); ok {
-		if _, _, confirm := octobusiness.Confirmation(p.MessageText); confirm {
-			return false
-		}
+	if isOctoConfirmation(ctx) {
+		return false
 	}
 	if ctx.Err() != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||
 		req.session == nil || req.session.ID != b.sessionID || req.session.TenantID != b.tenantID ||

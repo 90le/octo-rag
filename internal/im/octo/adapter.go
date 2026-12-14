@@ -396,7 +396,7 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 		if a.db != nil {
 			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
 		}
-		return "", errors.New("Octo delivery was not acknowledged")
+		return "", errors.New("missing Octo delivery acknowledgement")
 	}
 	return receipt, nil
 }
