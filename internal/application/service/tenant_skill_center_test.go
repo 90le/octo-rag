@@ -450,17 +450,17 @@ func TestSkillCenterInstallToExecuteJourney(t *testing.T) {
 	}
 	require.NoError(t, db.Create(scriptRow).Error)
 
-	// Grant both skills to alpha and beta; gamma stays ungranted.
-	require.NoError(t, s.ChangeSkillGrants(ctx, 7, SkillGrantBatch{
-		Action: "grant", AgentIDs: []string{"alpha", "beta"},
-		Skills: []SkillGrantItem{{ID: promptPkg.ID, BundleSHA256: promptPkg.BundleSHA256}, {ID: scriptPkg.ID, BundleSHA256: scriptPkg.BundleSHA256}},
-	}))
 	for _, id := range []string{"alpha", "beta", "gamma"} {
 		require.NoError(t, db.Model(&types.CustomAgent{}).Where("id = ?", id).Update("config", types.CustomAgentConfig{
 			AgentMode: "smart-reasoning", SandboxConfigID: "cfg", SkillsSelectionMode: "selected",
 			SelectedSkills: []string{promptPkg.Name, scriptPkg.Name},
 		}).Error)
 	}
+	// Grant both skills to alpha and beta; gamma stays ungranted.
+	require.NoError(t, s.ChangeSkillGrants(ctx, 7, SkillGrantBatch{
+		Action: "grant", AgentIDs: []string{"alpha", "beta"},
+		Skills: []SkillGrantItem{{ID: promptPkg.ID, BundleSHA256: promptPkg.BundleSHA256}, {ID: scriptPkg.ID, BundleSHA256: scriptPkg.BundleSHA256}},
+	}))
 
 	svc := sessionService{tenantSkillRepo: s.skills, sandboxConfigRepo: repository.NewTenantSandboxConfigRepository(db)}
 	// Pure prompt selection on alpha executes with zero sandbox session calls.
