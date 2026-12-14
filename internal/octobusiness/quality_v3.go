@@ -3,6 +3,7 @@ package octobusiness
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -102,9 +103,6 @@ func (s *Service) convertQualityToIssue(ctx context.Context, messageID string, i
 		len(in.Note) > 4000 {
 		return nil, ErrInvalid
 	}
-	if _, err := s.checkKB(ctx, p, in.KnowledgeBaseID, false); err != nil {
-		return nil, err
-	}
 	kind := in.Kind
 	if !contains([]string{"missing", "bug", "suggestion"}, kind) {
 		kind = "suggestion"
@@ -141,13 +139,29 @@ func (s *Service) convertQualityToIssue(ctx context.Context, messageID string, i
 	if clean, ok := types.OctoAddressedQuestion(input.Extra); ok {
 		question = strings.TrimSpace(clean)
 	}
-	isDirect := input.ChatType == "direct" || in.IsDirect
+	// A console administrator may pick a library from the original scope,
+	// but must not turn a group question into a DM (or vice versa). Retests
+	// and replies rely on this identity to recheck the live group binding.
+	isDirect := input.ChatType == "direct" || (input.ChatType == "" && isDirectQualityScope(authority.ScopeID))
 	scopeID := authority.ScopeID
-	if scopeID == "" {
-		scopeID = in.ScopeID
-	}
-	if isDirect && scopeID == "" && input.UserID != "" {
+	if isDirect {
 		scopeID = "dm:" + input.UserID
+		if input.UserID == "" || (authority.ScopeID != "" && authority.ScopeID != scopeID) {
+			return nil, ErrDenied
+		}
+	} else if in.IsDirect || isDirectQualityScope(scopeID) {
+		return nil, ErrDenied
+	}
+	if in.ScopeID != "" && in.ScopeID != scopeID {
+		return nil, ErrDenied
+	}
+	// Check the snapshot before looking up the selected library. An unrelated
+	// ID and a nonexistent ID must produce the same actionable response.
+	if !contains(authority.KnowledgeBaseIDs, in.KnowledgeBaseID) {
+		return nil, fmt.Errorf("%w: select a knowledge base authorized for the original message", ErrDenied)
+	}
+	if _, err := s.checkKB(ctx, p, in.KnowledgeBaseID, false); err != nil {
+		return nil, err
 	}
 	scopeName := "Octo 私聊"
 	groupID, subareaID := input.Extra["octo_group_id"], input.Extra["octo_subarea_id"]
