@@ -129,6 +129,11 @@ export default {
         tier3: '項目を環境変数の管理下に戻すには、その行の「リセット」ボタンをクリックしてください。'
       },
       sections: {
+        wiki: {
+          title: 'Wiki 生成設定',
+          description: '出力と 10% の余裕を確保します。モデルの上限が不明な場合は 32768 トークンと仮定します。',
+          tab: 'Wiki 生成設定 {count}'
+        },
         access: {
           title: '登録とアクセス',
           description: '登録方法、パスワード要件、ワークスペース作成のルールを管理します。',
@@ -364,6 +369,10 @@ export default {
         }
       },
       keyLabels: {
+        wiki: {
+          rewrite_max_input_bytes: '書き換え入力上限（バイト）',
+          rewrite_auto_batch: '超過時に自動分割'
+        },
         auth: {
           registration_mode: '登録モード',
           default_tenant_mode: 'デフォルトのワークスペース作成方式',
@@ -396,6 +405,10 @@ export default {
         }
       },
       keyDescriptions: {
+        wiki: {
+          rewrite_max_input_bytes: '両方の制限が適用されます。0 はバイト制限のみ解除します。524288 バイトは 512 KiB。',
+          rewrite_auto_batch: '超過時は出典や本文を最大 32 回に分割し、全成功後に保存します。時間や費用が増える場合があります。'
+        },
         auth: {
           registration_mode: '登録モード。公開登録では誰でもアカウントを作成できます。招待登録には有効な招待リンクが必要です。登録禁止でも既存アカウントは招待を承諾できます。保存後すぐに反映されます。',
           default_tenant_mode: '公開登録後のワークスペース作成方式です。create_personalはオーナー権限のワークスペースを作成し、tenantlessはアカウントのみを作成して、ユーザが招待を承諾するかワークスペースを作成するまで待ちます。新規ユーザにのみ適用されます。',

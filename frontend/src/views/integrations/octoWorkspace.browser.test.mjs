@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -38,7 +38,7 @@ const modules = {
     export const calls = []
     export const auth = reactive({
       currentTenantId: 1, effectiveTenantId: 1, currentTenantRole: 'admin',
-      hasValidTenant: true, isLoggedIn: true, canAccessAllTenants: false,
+      isSystemAdmin: location.search.includes("system-global"), hasValidTenant: true, isLoggedIn: true, canAccessAllTenants: false,
       hasRole(min) { return min === 'viewer' || (this.currentTenantRole === 'admin' && min !== 'owner') },
     })
     export const deployment = reactive({
@@ -56,6 +56,10 @@ const modules = {
     let target, preflightCount = 0, staleArea = false
     export async function get(path) {
       calls.push(path)
+      if (path === '/api/v1/system/admin/settings') return [
+        { key: 'wiki.rewrite_max_input_bytes', value_type: 'int', value: 524288 },
+        { key: 'wiki.rewrite_auto_batch', value_type: 'bool', value: false },
+      ]
       let data = []
       if (path.includes('/workbench/summary')) data = { kpis: {} }
       if (path.includes('/report?')) data = { total: 0, counts: {}, items: [] }
@@ -116,6 +120,10 @@ const modules = {
       return { success: true, data }
     }
     export async function post(path, body) {
+      if (path.startsWith('/api/v1/system/admin/settings/wiki.')) {
+        calls.push({ path, body })
+        return { key: path.split('/').pop(), value: body.value, value_type: typeof body.value === 'boolean' ? 'bool' : 'int' }
+      }
       calls.push({ path, body })
       if (path.endsWith('/child/configuration/preview')) {
         if (!staleArea) { staleArea = true; throw { status: 409 } }
@@ -559,6 +567,23 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await page.waitForURL(origin + '/platform/knowledge-bases')
     await workspace.waitFor({ state: 'detached' })
     assert.deepEqual(await workspaceMenus(), ['issues'])
+    const wikiURL = '/platform/settings?section=system-global&panel=wiki'
+    await page.goto(origin + wikiURL)
+    const wiki = page.locator('.system-settings [data-section="wiki"][aria-selected="true"]')
+    await wiki.waitFor()
+    assert.equal(await wiki.count(), 1)
+    await page.reload()
+    await wiki.waitFor()
+    await page.locator('.system-settings [data-section="runtime"]').click()
+    await page.locator('.system-settings [data-section="wiki"]').click()
+    const limit = page.locator('.system-settings input').first()
+    await limit.fill('1048576')
+    await limit.press('Tab')
+    await page.waitForFunction(() => window.workspaceFixture.calls.some(c =>
+      c.path?.endsWith('/wiki.rewrite_max_input_bytes') && c.body.value === 1048576))
+    await page.locator('.system-settings .t-switch').first().click()
+    await page.waitForFunction(() => window.workspaceFixture.calls.some(c =>
+      c.path?.endsWith('/wiki.rewrite_auto_batch') && c.body.value === true))
     assert.deepEqual(errors, [])
   } finally {
     await browser?.close()

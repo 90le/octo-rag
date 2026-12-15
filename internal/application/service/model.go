@@ -716,10 +716,16 @@ func (s *modelService) GetRerankModel(ctx context.Context, modelId string) (rera
 // GetChatModel retrieves and initializes a chat model instance
 // Takes a model ID and returns a Chat interface implementation
 func (s *modelService) GetChatModel(ctx context.Context, modelId string) (chat.Chat, error) {
+	client, _, err := s.chatModelWithInfo(ctx, modelId)
+	return client, err
+}
+
+// Return the exact configuration used to construct the client without a second lookup.
+func (s *modelService) chatModelWithInfo(ctx context.Context, modelId string) (chat.Chat, *types.Model, error) {
 	// Check if model ID is empty
 	if modelId == "" {
 		logger.Error(ctx, "Model ID is empty")
-		return nil, errors.New("model ID cannot be empty")
+		return nil, nil, errors.New("model ID cannot be empty")
 	}
 
 	tenantID := types.MustTenantIDFromContext(ctx)
@@ -731,12 +737,12 @@ func (s *modelService) GetChatModel(ctx context.Context, modelId string) (chat.C
 			"model_id":  modelId,
 			"tenant_id": tenantID,
 		})
-		return nil, err
+		return nil, nil, err
 	}
 
 	if model == nil {
 		logger.Error(ctx, "Chat model not found")
-		return nil, ErrModelNotFound
+		return nil, nil, ErrModelNotFound
 	}
 
 	logger.Infof(ctx, "Getting chat model: %s, source: %s", model.Name, model.Source)
@@ -749,10 +755,10 @@ func (s *modelService) GetChatModel(ctx context.Context, modelId string) (chat.C
 			"model_id":   model.ID,
 			"model_name": model.Name,
 		})
-		return nil, err
+		return nil, nil, err
 	}
 
-	return chatModel, nil
+	return chatModel, model, nil
 }
 
 // GetVLMModel retrieves and initializes a vision language model instance.

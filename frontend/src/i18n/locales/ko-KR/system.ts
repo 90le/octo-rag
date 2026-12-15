@@ -335,6 +335,10 @@ export default {
         }
       },
       keyDescriptions: {
+        wiki: {
+          rewrite_max_input_bytes: '두 제한이 모두 적용됩니다. 0은 바이트 제한만 해제합니다. 524288바이트는 512 KiB입니다.',
+          rewrite_auto_batch: '한도 초과 시 출처나 본문을 최대 32회로 나누고 모두 성공하면 저장합니다. 시간과 비용이 늘어날 수 있습니다.'
+        },
         model: {
           max_concurrency: '백그라운드 작업(문서 색인/보강)이 단일 모델에 대해 갖는 기본 동시 호출 상한이며, 모델 ID 기준으로 모든 복제본이 공유합니다. 매 호출마다 실시간으로 읽고 재시작 없이 즉시 적용됩니다. 0 또는 음수는 기본 상한을 해제합니다(각 모델은 모델 관리에서 설정한 자체 상한을 계속 준수함). 백그라운드 작업에만 영향을 주며 대화형 채팅에는 영향을 주지 않습니다.'
         },
@@ -367,6 +371,10 @@ export default {
         }
       },
       keyLabels: {
+        wiki: {
+          rewrite_max_input_bytes: '재작성 입력 한도(바이트)',
+          rewrite_auto_batch: '한도 초과 시 자동 분할'
+        },
         model: {
           max_concurrency: '모델 기본 동시 처리 상한'
         },
@@ -606,6 +614,11 @@ export default {
         }
       },
       sections: {
+        wiki: {
+          title: 'Wiki 생성 설정',
+          description: '출력과 10% 여유를 확보합니다. 모델 한도를 모르면 32768 토큰으로 추정합니다.',
+          tab: 'Wiki 생성 설정 {count}'
+        },
         other: {
           title: '기타 설정',
           description: '표준 제품 그룹에 포함되지 않은 현재 배포의 설정입니다.',

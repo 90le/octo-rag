@@ -335,6 +335,10 @@ export default {
         }
       },
       keyDescriptions: {
+        wiki: {
+          rewrite_max_input_bytes: '两项限制同时生效。0 仅关闭字节限制。524288 字节为 512 KiB。',
+          rewrite_auto_batch: '任一超限时按来源或正文拆分，最多 32 批，全部成功后保存。可能增加耗时和模型费用。'
+        },
         model: {
           max_concurrency: '后台任务（文档入库/富化）对单个模型的默认并发上限，按模型 ID 全副本共享。每次调用实时读取，修改后立即生效、无需重启。0 或负数表示关闭默认限制（各模型仍会尊重自身在模型管理里配置的上限）。仅影响后台任务，不影响交互式对话。'
         },
@@ -367,6 +371,10 @@ export default {
         }
       },
       keyLabels: {
+        wiki: {
+          rewrite_max_input_bytes: '单次改写输入上限（字节）',
+          rewrite_auto_batch: '超限自动分批'
+        },
         model: {
           max_concurrency: '模型默认并发上限'
         },
@@ -606,6 +614,11 @@ export default {
         }
       },
       sections: {
+        wiki: {
+          title: 'Wiki 生成设置',
+          description: '每次改写自动预留输出和 10% 安全余量。模型窗口未知时按 32768 Token 估算。',
+          tab: 'Wiki 生成设置 {count}'
+        },
         other: {
           title: '其他配置',
           description: '当前部署中未归入标准分组的配置项。',

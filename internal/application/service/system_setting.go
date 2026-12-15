@@ -307,6 +307,14 @@ var registry = map[string]settingSpec{
 			"Wiki 生成以合成大模型调用为主，独立并发预算可避免上传高峰期被解析任务饿死，" +
 			"同时不会因 Wiki 洪峰拖慢用户面解析。修改后需重启服务进程方可生效。",
 	},
+	wikiLimitKey: {
+		Type: "int", EnvName: wikiLimitEnv, Default: int64(0), Category: "wiki",
+		Description: "Wiki 每次页面改写的输入上限（字节），包含提示词和续写前文。0 仅关闭字节限制，仍按模型窗口预留输出和安全余量。",
+	},
+	wikiBatchKey: {
+		Type: "bool", EnvName: wikiBatchEnv, Default: true, Category: "wiki",
+		Description: "输入超限时按来源分批改写，全部成功后保存。可能增加模型调用费用。",
+	},
 	// model.max_concurrency is the DEFAULT per-model cap on concurrent
 	// background (ingestion/enrichment) LLM/embedding/VLM calls, keyed by
 	// model ID and shared across replicas. Read at every gated call via the
@@ -1379,6 +1387,11 @@ func encodeForType(declared string, rawValue any) (types.JSON, error) {
 //     400 body verbatim).
 func validateRegistryEntry(key string, rawValue any) error {
 	switch key {
+	case wikiLimitKey:
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil || n < 0 || n > 2147483647 {
+			return errors.New("Wiki 输入上限必须是 0 到 2147483647 之间的整数字节数")
+		}
 	case "asynq.core_concurrency", "asynq.postprocess_concurrency",
 		"asynq.enrichment_concurrency", "asynq.maintenance_concurrency",
 		"asynq.shared_concurrency", "asynq.wiki_concurrency":

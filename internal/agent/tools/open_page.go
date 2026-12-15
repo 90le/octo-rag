@@ -95,6 +95,7 @@ var SystemSettingsPanels = map[string]openPageSection{
 	"access":   {"注册与访问", "Registration and access"},
 	"users":    {"用户管理", "User management"},
 	"tenant":   {"空间默认值", "Workspace defaults"},
+	"wiki":     {"Wiki 生成设置", "Wiki generation"},
 	"runtime":  {"运行与并发", "Runtime and concurrency"},
 	"security": {"网络安全", "Network security"},
 }
@@ -215,10 +216,10 @@ var openPageSchema = `{
     },
     "panel": {
       "type": "string",
-      "enum": ["access", "users", "tenant", "runtime", "security"],
+      "enum": ["access", "users", "tenant", "wiki", "runtime", "security"],
       "description": "settings with section system-global only: which tab to open. users is user management ` +
 	`(accounts, enable or disable, reset password — the user still confirms and types the password). ` +
-	`access is registration and access, the tab shown when panel is omitted. tenant, runtime, security ` +
+	`access is registration and access, the tab shown when panel is omitted. tenant, wiki, runtime, security ` +
 	`are the other tabs."
     },
     "model_id": {"type": "string", "description": "settings_models only: open this model for editing."},
