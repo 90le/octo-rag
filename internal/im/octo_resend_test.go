@@ -290,3 +290,28 @@ func TestOctoResendDetectsMissingOutputWrite(t *testing.T) {
 	require.Error(t, b.rememberOutputs(req.ctx, msg, files, false))
 	require.Empty(t, f.transport.sent)
 }
+
+func TestOctoSlashOriginals(t *testing.T) {
+	for _, tc := range []struct {
+		body, quote string
+		count       int
+	}{
+		{"/files", "", 0}, {"/send all", "", 0}, {"/send 2", "1", 1}, {"/send all", "1", 2}, {"/send 00", "1", 0},
+	} {
+		t.Run(tc.body+"-"+tc.quote, func(t *testing.T) {
+			f := newSelectionFixture(t, false)
+			req := f.admit(t, "owner", "group", tc.body, tc.quote)
+			f.service.executeQARequest(req)
+			require.Len(t, f.transport.sent, tc.count)
+			if tc.body == "/files" {
+				require.Contains(t, f.reply(t, req.msg), "2. report.pdf")
+			}
+			if tc.count == 1 {
+				require.Equal(t, []byte("second"), f.transport.sent[0])
+			}
+		})
+	}
+	for _, text := range []string{"/send", "/send all now", "/send 1,2", "/send -1", "/send confirm", "/files all", "请 /send all"} {
+		require.Empty(t, nativeFileCommand(text))
+	}
+}

@@ -51,6 +51,8 @@ type IncomingMessage struct {
 	// Identity of the adapter that accepted this Octo message.
 	octoIdentity           []byte
 	octoIdentityGeneration string
+	// Set on the private intake copy after native slash-command validation.
+	octoOutputCommand string
 	// Platform identifies which IM platform the message comes from.
 	Platform Platform
 	// MessageType is "text" (default) or "file".

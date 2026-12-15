@@ -262,6 +262,9 @@ func resendCommand(msg *IncomingMessage) string {
 	if msg == nil || msg.Platform != platformOcto || msg.FileKey != "" || msg.MessageType != MessageTypeText {
 		return ""
 	}
+	if msg.octoOutputCommand != "" {
+		return msg.octoOutputCommand
+	}
 	text := strings.TrimSpace(imQuestionText(msg))
 	if isOutputEdit(text) {
 		return text // punctuation can be part of the requested text
@@ -312,7 +315,8 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		return true
 	}
 	selection, selected := parseOutputSelection(text)
-	if selected && (req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
+	unquotedList := req.msg.Quote == nil && req.msg.octoOutputCommand == "查看文件"
+	if selected && !unquotedList && (req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
 		if isOutputEdit(text) {
 			reply(outputEditHelp)
 			return true

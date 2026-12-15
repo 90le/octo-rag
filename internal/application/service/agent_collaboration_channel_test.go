@@ -583,3 +583,36 @@ func TestChannelCollaborationCancellationFencesFastModel(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelCollaborationControlAtVersion(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.attach(t)
+	before := f.group(t).StatusView().Tasks[0]
+	apply := func(action string, version int64) error {
+		return f.control.Control(f.ctx, before.ID, before.RunID, action, version)
+	}
+	require.Error(t, apply("takeover", before.ControlVersion))
+	require.Error(t, apply("retry", before.ControlVersion))
+	require.NoError(t, apply("pause", before.ControlVersion))
+	paused := f.group(t).StatusView().Tasks[0]
+	require.Equal(t, "paused", paused.Status)
+	require.Eventually(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.progress) == 0 {
+			return false
+		}
+		for _, m := range f.progress[len(f.progress)-1].Tasks {
+			if m.ID == before.ID {
+				return m.ControlAction == "resume" && m.ControlVersion == paused.ControlVersion
+			}
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, apply("resume", paused.ControlVersion))
+	require.Error(t, apply("pause", before.ControlVersion))
+	current := f.group(t).StatusView().Tasks[0]
+	require.NotEqual(t, "paused", current.Status)
+	f.revoked.Store(true)
+	require.ErrorIs(t, apply("pause", current.ControlVersion), collaboration.ErrScope)
+}

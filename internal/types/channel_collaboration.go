@@ -23,7 +23,10 @@ type ChannelCollaboration struct {
 // ChannelCollaborationControl applies to exactly one admitted parent turn.
 // The channel must validate the actor, origin and replay key before dispatch.
 type ChannelCollaborationControl struct {
-	Stop       func(context.Context) error
+	Stop func(context.Context) error
+	// Control is bound to the admitted parent. The runtime validates the
+	// task, run, allowed action and version again inside a single update.
+	Control    func(ctx context.Context, taskID, runID, action string, version int64) error
 	Supplement func(ctx context.Context, requestID, content string) error
 }
 
@@ -39,6 +42,8 @@ type ChannelCollaborationStatus struct {
 type ChannelCollaborationTask struct {
 	ID, RunID, Name, Role, Status, Phase, ToolName string
 	Started                                        bool
+	ControlVersion                                 int64  `json:"-"`
+	ControlAction                                  string `json:"-"`
 }
 
 // Public drops model-generated names and descriptions. Resolve known planned

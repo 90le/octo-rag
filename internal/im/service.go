@@ -2006,6 +2006,15 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if len(contentRunes) > maxContentLength {
 		commandText = "" // Never execute a truncated instruction.
 	}
+	if channel.isOcto() && !teamCommand.fromCard {
+		if control, ok := nativeTaskCommand(commandText, msg.Quote != nil); ok {
+			teamCommand = control
+			commandText = ""
+		} else if cmd := nativeFileCommand(commandText); cmd != "" && msg.FileKey == "" && teamCommand.action == "" {
+			msg.octoOutputCommand = cmd
+			commandText = ""
+		}
+	}
 	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid())
 	if !isCommand {
 		rateLimitKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
