@@ -335,6 +335,10 @@ func TestLiteEditionEndToEndSmoke(t *testing.T) {
 		t.Fatal("no assistant reply in history")
 	})
 
+	t.Run("application_mcp_retrieval", func(t *testing.T) {
+		exerciseApplicationMCP(t, client, baseURL, token, kbID, knowledgeID, embedModelID, chatModelID)
+	})
+
 	t.Run("employee_retrieval", func(t *testing.T) {
 		exerciseEmployeeRetrieval(t, client, baseURL, token, loginResp.ActiveTenant.ID, loginResp.User.ID, kbID, knowledgeID, sessionID, workDir)
 	})
