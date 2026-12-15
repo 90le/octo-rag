@@ -24,16 +24,18 @@ import (
 
 type employeeSearchStub struct {
 	interfaces.SessionService
+	extra []*types.SearchResult
 }
 
-func (employeeSearchStub) SearchKnowledge(_ context.Context, kbs, docs []string, _ []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+func (s employeeSearchStub) SearchKnowledge(_ context.Context, kbs, docs []string, _ []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
 	if len(kbs) != 1 || kbs[0] != "kb-a" || len(docs) != 0 || q == "" {
 		return nil, ErrInvalid
 	}
-	return &types.RetrievalResult{Results: []*types.SearchResult{
+	hits := []*types.SearchResult{
 		{ID: "hidden", KnowledgeBaseID: "kb-b", Content: "secret"},
 		{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb-a", Content: "secret"},
-	}}, nil
+	}
+	return &types.RetrievalResult{Results: append(hits, s.extra...)}, nil
 }
 
 type employeeModelStub struct {
@@ -56,6 +58,7 @@ type (
 		revoke  func()
 		mu      sync.Mutex
 		systems []string
+		inputs  []string
 	}
 )
 
@@ -64,6 +67,9 @@ func (s *employeeChatStub) Chat(_ context.Context, msg []chat.Message, _ *chat.C
 	if len(msg) > 0 {
 		s.mu.Lock()
 		s.systems = append(s.systems, msg[0].Content)
+		if len(msg) == 2 {
+			s.inputs = append(s.inputs, msg[1].Content)
+		}
 		s.mu.Unlock()
 	}
 	if len(msg) != 2 || strings.Contains(msg[1].Content, "secret") || !strings.Contains(msg[1].Content, "approved") {
@@ -87,7 +93,10 @@ func TestEmployeeExpertExecution(t *testing.T) {
  CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,title TEXT,enable_status TEXT,deleted_at DATETIME);
  CREATE TABLE chunks(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,knowledge_id TEXT,content TEXT,is_enabled BOOLEAN,deleted_at DATETIME);
  INSERT INTO knowledges VALUES('doc',1,'kb-a','Manual','enabled',NULL);
+ INSERT INTO knowledges VALUES('other',1,'kb-a','Manual','enabled',NULL);
  INSERT INTO chunks VALUES('chunk',1,'kb-a','doc','approved',true,NULL);
+ INSERT INTO chunks VALUES('second',1,'kb-a','doc','second passage',true,NULL);
+ INSERT INTO chunks VALUES('third',1,'kb-a','other','another document',true,NULL);
  `).Error)
 	require.NoError(t, db.Create(&types.Model{ID: "model", TenantID: 1, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive}).Error)
 	var a types.CustomAgent
@@ -114,7 +123,11 @@ func TestEmployeeExpertExecution(t *testing.T) {
 	}
 	bind()
 	bot := &employeeChatStub{}
-	h := NewHandler(db).WithEmployeeExperts(employeeSearchStub{}, employeeModelStub{bot: bot})
+	search := employeeSearchStub{extra: []*types.SearchResult{
+		{ID: "second", KnowledgeID: "doc", KnowledgeBaseID: "kb-a"},
+		{ID: "third", KnowledgeID: "other", KnowledgeBaseID: "kb-a"},
+	}}
+	h := NewHandler(db).WithEmployeeExperts(search, employeeModelStub{bot: bot})
 	identity := types.EmployeeExpertIdentity{Subject: "alice", Validate: func(*types.Tenant, *types.TenantAPIKey) bool { return true }}
 	scope := types.TenantAPIKeyScope{KeyID: app.ID, KnowledgeBaseIDs: app.KnowledgeBaseIDs, Capabilities: app.Capabilities}
 	e := gin.New()
@@ -184,13 +197,19 @@ func TestEmployeeExpertExecution(t *testing.T) {
 	path := "/tasks/" + response.Data.ID
 	file := path + "/artifacts/report"
 	require.Equal(t, first, request(path, nil, 200))
-	require.Contains(t, request(file, nil, 200), "Manual")
+	require.Len(t, bot.inputs, 1)
+	require.Contains(t, bot.inputs[0], "second passage")
+	require.Contains(t, bot.inputs[0], "another document")
+	// Three chunks, two document identities with the same display title.
+	require.Equal(t, "approved answer\n\n参考资料：《Manual》、《Manual》", request(file, nil, 200))
 	require.NoError(t, db.Exec("ALTER TABLE knowledges ADD COLUMN type TEXT DEFAULT 'manual'").Error)
 	request(file, nil, 403)
 	require.NoError(t, db.Exec("UPDATE knowledges SET type='file'").Error)
-	require.NoError(t, db.Exec("UPDATE chunks SET content='replacement'").Error)
+	// The second chunk still invalidates the whole report when it changes.
+	require.NoError(t, db.Exec("UPDATE chunks SET content='replacement' WHERE id='second'").Error)
 	request(path, nil, 403)
-	require.NoError(t, db.Exec("UPDATE chunks SET content='approved'").Error)
+	request(file, nil, 403)
+	require.NoError(t, db.Exec("UPDATE chunks SET content='second passage' WHERE id='second'").Error)
 	scope.KnowledgeBaseIDs = types.StringArray{"kb-b"}
 	request(path, nil, 403)
 	scope.KnowledgeBaseIDs = app.KnowledgeBaseIDs
