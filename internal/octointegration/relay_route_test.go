@@ -239,3 +239,57 @@ func TestRelayRouteShortProductName(t *testing.T) {
 		require.Equal(t, want, why)
 	}
 }
+
+// Freeze legacy decisions without invoking an embedder or transport. Compare
+// new discovery against these inputs before retiring the old route.
+func TestRelayRouteLegacyBaseline(t *testing.T) {
+	ctx := t.Context()
+	s, grant, target, in := routeFixture(t, "auto")
+	rule := sampleRelayRule(in.Origin.ScopeID)
+	rule.Responsibility = "负责广告监测原理、地域编码映射（QXZ）"
+	saved, err := s.saveRule(ctx, 1, target.ID, target.Revision, rule)
+	require.NoError(t, err)
+	require.NoError(t, s.SetEnabled(ctx, 1, target.ID, saved.Revision, true))
+	current, err := s.Target(ctx, 1, target.ID)
+	require.NoError(t, err)
+	rule.Aliases = []string{"QXZ"}
+	_, err = s.saveRule(ctx, 1, target.ID, target.Revision, rule)
+	require.ErrorIs(t, err, errStalePreview)
+	rule.Aliases = []string{"QXZ", "QXZ"}
+	_, err = s.saveRule(ctx, 1, target.ID, current.Revision, rule)
+	require.ErrorIs(t, err, ErrInvalid)
+	for _, tc := range []struct{ id, question, action, reason string }{
+		{"short-in-description", "QXZ 是什么？", "local", "no_match"},
+		{"direct", "一加一是多少？", "local", "no_match"},
+		{"named", "请问 Demo 今天的更新有哪些？", "product", "mention"},
+		{"unnamed", "广告监测原理是什么？", "product", "capability"},
+		{"switch", "创建三个空白文件，先不要发送", "local", "local_only"},
+		{"restrict", "只查本地 Demo 如何同步", "local", "local_only"},
+		{"excluded", "Demo 合同", "local", "unavailable"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			q := in
+			q.Question = tc.question
+			got, err := s.Route(ctx, 1, q)
+			require.NoError(t, err)
+			want := RelayDecision{Action: tc.action, Reason: tc.reason}
+			if tc.action == "product" {
+				want.TargetID = target.ID
+				want.Revision = current.Revision
+			}
+			require.Equal(t, want, got)
+		})
+	}
+	other := in
+	other.Origin.ScopeID = "other"
+	got, err := s.Route(ctx, 1, other)
+	require.Empty(t, got.TargetID)
+	require.Equal(t, "local", got.Action)
+	if err != nil {
+		require.ErrorIs(t, err, ErrRelayDenied)
+	}
+	grant.ids = nil
+	got, err = s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, localRelay("unavailable"), got)
+}
