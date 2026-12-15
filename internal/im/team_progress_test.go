@@ -40,13 +40,16 @@ func TestTeamProgressViewDistinguishesFailuresAndHumanIntervention(t *testing.T)
 		tasks = append(tasks, types.ChannelCollaborationTask{Status: state, Started: true})
 	}
 	view := NewTeamProgressView(tasks, DefaultOctoTeamPolicy())
-	require.True(t, view.Summarizing())
+	require.True(t, view.ChildrenEnded())
 	require.Equal(t, 1, view.Succeeded)
 	require.Equal(t, 5, view.Ended)
+	require.Equal(t, 1, view.TakenOver)
+	require.Equal(t, 1, view.TimedOut)
+	require.Equal(t, 2, view.Failed)
 	for _, status := range []string{"queued", "running", "waiting", "paused", "cancelling", "needs_attention", "unexpected"} {
 		tasks[0].Status = status
 		view = NewTeamProgressView(tasks, DefaultOctoTeamPolicy())
-		require.False(t, view.Summarizing(), status)
+		require.False(t, view.ChildrenEnded(), status)
 		require.NotContains(t, view.Members[0].Stage, "unexpected")
 	}
 	require.Empty(t, NewTeamProgressView(make([]types.ChannelCollaborationTask, types.MaxCollaborationMembers+1), DefaultOctoTeamPolicy()).Members)

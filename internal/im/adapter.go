@@ -241,6 +241,12 @@ func safeProgressToolStage(name string) string {
 		return "contacts"
 	case "octo_issues":
 		return "issues"
+	case "shell_exec":
+		return "shell"
+	case "shell_exec_async":
+		return "shell_async"
+	case "write_sandbox_file", "edit_sandbox_file":
+		return "save"
 	case "octo_report":
 		return "report"
 	default:

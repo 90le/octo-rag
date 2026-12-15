@@ -94,7 +94,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
-		Recheck:     turn.recheck, Progress: func() { turn.report("source") }, Reply: turn.reply, Local: turn.local,
+		Recheck:     turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -186,7 +186,7 @@ func (t *productRelayTurn) batchProgress(status types.ChannelCollaborationStatus
 		switch task.Status {
 		case "succeeded", "failed", "timed_out", "cancelled", "interrupted":
 		default:
-			t.report("source")
+			t.report("relay")
 			return
 		}
 	}

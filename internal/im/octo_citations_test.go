@@ -55,6 +55,10 @@ func TestOctoCitationsOnlyLinkExplicitlyUsedAuthorizedReferences(t *testing.T) {
 	require.NotContains(t, unchanged, link)
 }
 
+type citationProgressProbe struct{ count int }
+
+func (p *citationProgressProbe) ReportVisibleSources(n int) { p.count = n }
+
 func TestOctoCitationsCollapseOnlyAdjacentSameAuthorizedSource(t *testing.T) {
 	knowledge := &octoCitationKnowledge{rows: map[string]*types.Knowledge{
 		"one":   {ID: "one", TenantID: 1, KnowledgeBaseID: "kb", Title: "同名文档", EnableStatus: "enabled"},
@@ -78,7 +82,16 @@ func TestOctoCitationsCollapseOnlyAdjacentSameAuthorizedSource(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := service.appendOctoSources(octoCitationContext(), tc.input, refs)
+			probe := &citationProgressProbe{}
+			ctx := context.WithValue(octoCitationContext(), processingProgressContextKey{}, probe)
+			answer := service.appendOctoSources(ctx, tc.input, refs)
+			want := 1
+			if tc.name == "different documents same title" {
+				want = 2
+			}
+			require.Equal(t, want, probe.count)
+			service.appendOctoSources(ctx, imRepositoryMismatchFallback, refs)
+			require.Zero(t, probe.count)
 			require.Equal(t, tc.body+"\n\n来源：\n- 同名文档（知识库资料，未配置公开来源链接）", answer)
 			require.NotContains(t, answer, "草稿")
 		})

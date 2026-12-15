@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"mime"
 	"path"
@@ -131,15 +130,18 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if occupied {
 		return "", false
 	}
-	const unavailable = "未找到可核验的协作成果，未发送子任务文件。"
+	unavailable := func() (string, bool) {
+		reportOutput(ctx, OutputProgress{SaveFailed: true})
+		return "未找到可核验的协作成果，未发送子任务文件。", true
+	}
 	collector, ok := s.artifactCollector.(*appservice.ArtifactCollector)
 	sender, canSend := b.adapter.(generatedFileSender)
 	if !ok || !canSend || team.authorize == nil {
-		return unavailable, true
+		return unavailable()
 	}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID)
 	if err != nil || len(outputs) == 0 {
-		return unavailable, true
+		return unavailable()
 	}
 	check := func(c context.Context) error {
 		if !team.mayExport(c) {
@@ -160,7 +162,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	}
 	call, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
 	if err != nil {
-		return unavailable, true
+		return unavailable()
 	}
 	var files types.MessageArtifacts
 	var origins []string
@@ -211,7 +213,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		}
 	}
 	if len(files) == 0 {
-		return unavailable, true
+		return unavailable()
 	}
 	if validate(call) != nil || b.commitOutputBatch(context.WithValue(call, teamOutputOriginsKey{}, origins), msg, files, true, true, 0) != nil {
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
@@ -221,6 +223,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	stage.files = slices.Clone(files)
 	stage.mu.Unlock()
 	reportOutput(ctx, OutputProgress{Saved: len(files), SaveFailed: missing})
+	receipt := outputReceipts(ctx, len(files))
 	notes := []string{"协作成果已保存。"}
 	for i, file := range files {
 		state := "failed"
@@ -228,22 +231,16 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		if readErr == nil && validate(call) == nil {
 			kind := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))
 			sendErr := sender.SendGeneratedFile(call, &b.msg, file.FileName, data, kind)
-			var outcome interface{ DeliveryOutcome() string }
-			switch {
-			case sendErr == nil:
-				state = "sent"
+			state = outputDeliveryState(sendErr)
+			if state == "sent" {
 				recordTeamFile(ctx)
-				reportOutput(ctx, OutputProgress{Sent: 1})
-			case errors.As(sendErr, &outcome) && outcome.DeliveryOutcome() == "failed":
-			default:
-				state = "unknown"
-				reportOutput(ctx, OutputProgress{Uncertain: 1})
 			}
 		}
-		if state == "failed" {
-			reportOutput(ctx, OutputProgress{Failed: 1})
-		}
+		receipt(i, state)
 		if b.noteTeamReceipt(ctx, msg.ID, files, i, state) != nil {
+			for j := i + 1; j < len(files); j++ {
+				receipt(j, "failed")
+			}
 			notes = append(notes, "回执保存未确认，已停止后续发送。")
 			break
 		}

@@ -107,6 +107,10 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 	prev := t.Tasks
 	t.Tasks = slices.Clone(status.Tasks)
 	t.sanitize()
+	// A draft emitted before delegation or a new run cannot prove synthesis.
+	if len(prev) == 0 || !im.NewTeamProgressView(t.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
+		p.history = slices.DeleteFunc(p.history, func(stage string) bool { return stage == "answer" })
+	}
 	if slices.Equal(prev, t.Tasks) {
 		return false
 	}
@@ -135,9 +139,26 @@ func (p *progressCard) frame(id, state string, history []string, waiting bool) m
 	if p.team == nil {
 		data = progressData(id, state, history, waiting, elapsed)
 	} else {
-		data = p.team.frame(id, state, waiting, p.message.ChatType == im.ChatTypeGroup)
+		group := p.message.ChatType == im.ChatTypeGroup
+		if len(p.team.Tasks) == 0 && !p.team.interrupted {
+			if !p.team.ShowTools {
+				history = nil
+			}
+			if !p.team.FinishedAt.IsZero() {
+				elapsed = p.team.FinishedAt.Sub(p.team.StartedAt)
+			}
+			data = progressData(id, state, history, waiting, elapsed)
+			phases, _ := data["phases"].([]any)
+			if len(phases) > 5 {
+				phases = phases[len(phases)-5:]
+			}
+			data["phases"] = append(phases, p.team.commandPhase(state, group))
+		} else {
+			data = p.team.frame(id, state, waiting, group)
+		}
 	}
-	appendOutput(data, p.output)
+	p.appendEvidence(data)
+	appendOutput(data, p.output, waiting || data["statusLabel"] == "有子任务等待审批或答复")
 	return data
 }
 
@@ -148,49 +169,38 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 	}
 	view := im.NewTeamProgressView(t.Tasks, im.OctoTeamPolicy{ShowNames: t.ShowNames, ShowTools: t.ShowTools})
 	active := state == "reasoning" || state == "answering"
-	if active && view.Summarizing() {
-		state = "answering"
-	}
+
 	data := progressData(id, state, nil, waiting, elapsed)
 	if state == "error" && t.interrupted {
 		data["statusLabel"], data["errorTitle"] = "协作已中断", "协作已中断"
 		data["errorMessage"] = "未重复执行任务。若有待确认的变更，请按原预览核实状态。"
 	}
 	data["title"] = t.title() + " · " + t.TaskID
-	heading := "正在分配任务"
 	total := len(view.Members)
-	detail := "等待任务进度"
-	if total > 0 {
-		heading = "协作进行中"
-		filled := view.Ended * 8 / total
-		detail = "子任务 " + strings.Repeat("▰", filled) + strings.Repeat("▱", 8-filled) + " · " + view.Counts()
-	}
-	if view.Summarizing() {
-		heading = "主智能体正在汇总"
-	}
+	heading, tone := teamStage(view, state)
+	detail := teamCounts(view, active)
 	if active {
-		data["statusLabel"], data["progressText"] = heading, detail
-	} else {
-		heading, _ = data["statusLabel"].(string)
-		detail = fmt.Sprintf("参与 %d 个智能体 · 已完成 %d/%d", view.Started, view.Succeeded, total)
-		if total == 0 {
-			detail = "未收到成员进度"
+		data["statusLabel"], data["statusTone"], data["progressText"] = heading, tone, detail
+	} else if state == "completed" {
+		switch {
+		case waiting:
+			data["statusLabel"], data["statusTone"] = "等待发起人确认", "Warning"
+			detail = "请查看确认卡或最新回复 · " + detail
+		case view.Succeeded+view.TakenOver < total:
+			data["statusLabel"], data["statusTone"] = "已回复，部分子任务未确认完成", "Warning"
+		case view.TakenOver > 0:
+			data["statusLabel"] = "已回复，部分子任务已接管"
+		default:
+			data["statusLabel"] = "协作已回复"
 		}
-		if state == "completed" {
-			if t.References >= 0 {
-				detail += fmt.Sprintf(" · 引用 %d 条", t.References)
-			}
-			if t.Attachments >= 0 {
-				detail += fmt.Sprintf(" · 附件 %d 个", t.Attachments)
-			}
-			if waiting {
-				detail += " · 请查看确认卡或最新回复"
-			} else {
-				detail += " · 发现与建议见本会话答复"
-			}
+		if t.References >= 0 {
+			detail += fmt.Sprintf(" · 引用 %d 条", t.References)
+		}
+		if t.Attachments >= 0 {
+			detail += fmt.Sprintf(" · 附件 %d 个", t.Attachments)
 		}
 	}
-	data["collapsedSummary"] = detail
+	data["collapsedSummary"] = detail + fmt.Sprintf(" · 用时 %d 秒", max(0, int(elapsed.Seconds())))
 
 	// Reserve one of the template's 12 rendered actions for commands.
 	// Pair adjacent members for larger teams without omitting their status.
@@ -215,11 +225,78 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 			}
 			actions = append(actions, progressAction(label, stage, tone))
 		}
-		phases = append(phases, map[string]any{"thought": heading, "actions": actions})
+		if total <= 5 {
+			for i, action := range actions {
+				label, stage, _ := teamMemberAction(view.Members[i], state, active)
+				phases = append(phases, map[string]any{"thought": label + " · " + stage, "actions": []any{action}})
+			}
+		} else {
+			phases = append(phases, map[string]any{"thought": "查看成员分工与状态", "actions": actions})
+		}
 	}
-	hint := "在当前会话发送"
+	data["phases"] = append(phases, t.commandPhase(state, group))
+	return data
+}
+
+func teamCounts(v im.TeamProgressView, active bool) string {
+	if len(v.Members) == 0 {
+		return "未收到成员进度"
+	}
+	var parts []string
+	if active {
+		parts = append(parts, v.Counts())
+	} else {
+		parts = append(parts, fmt.Sprintf("参与 %d 个智能体 · 已完成 %d/%d", v.Started, v.Succeeded, len(v.Members)))
+	}
+	add := func(n int, label string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%d 项%s", n, label))
+		}
+	}
+	add(v.TimedOut, "超时")
+	add(v.Failed, "失败或中断")
+	add(v.TakenOver, "接管")
+	add(v.Stopped, "停止")
+	if active {
+		add(v.Waiting, "待回应")
+		add(v.Paused, "暂停")
+		add(v.Stopping, "停止中")
+		add(v.Attention, "待核实")
+		add(v.Queued, "排队")
+		add(v.Running, "处理中")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func teamStage(v im.TeamProgressView, state string) (string, string) {
+	switch {
+	case v.Stopping > 0:
+		return "正在停止子任务", "Warning"
+	case v.Waiting > 0:
+		return "有子任务等待审批或答复", "Warning"
+	case v.Attention > 0:
+		return "子任务状态待核实", "Warning"
+	case v.Paused > 0:
+		return "有子任务已暂停", "Warning"
+	case v.ChildrenEnded():
+		if state == "answering" {
+			return "主智能体正在汇总", "Accent"
+		}
+		return "子任务已结束，等待主智能体处理", "Accent"
+	case v.TimedOut+v.Failed+v.Stopped > 0:
+		return "部分子任务未完成，其余任务继续", "Warning"
+	case v.Started == 0:
+		return "正在分配任务", "Accent"
+	default:
+		return "子任务处理中", "Accent"
+	}
+}
+
+func (t *teamProgress) commandPhase(state string, group bool) map[string]any {
+	active := state == "reasoning" || state == "answering"
+	hint := "任务操作 · 在当前会话发送"
 	if group {
-		hint = "在本群或子区 @机器人 发送"
+		hint = "任务操作 · 在本群或子区 @机器人 发送"
 	}
 	commands := "查看详情 " + t.TaskID
 	if active {
@@ -227,12 +304,10 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 	} else if state == "completed" {
 		commands += "\n继续追问 " + t.TaskID + " 内容"
 	}
-	phases = append(phases, map[string]any{
+	return map[string]any{
 		"thought": hint,
 		"actions": []any{progressAction("任务指令", commands, "Accent")},
-	})
-	data["phases"] = phases
-	return data
+	}
 }
 
 func teamMemberAction(member im.TeamProgressMember, state string, active bool) (string, string, string) {
