@@ -118,13 +118,17 @@ func wikiStopReason(err error) string {
 	case errors.Is(err, types.ErrWikiPageBudget):
 		return "Page retry limit reached"
 	case errors.Is(err, ErrWikiWriteDroppedTableRows):
-		return "Rewrite still removed table rows. Original page preserved"
+		return "Wiki 改写丢失表格行，已保留原页，请检查表格后重试。"
 	case errors.Is(err, errWikiRewriteQuality):
-		return "Rewrite still failed quality checks. Original page preserved"
+		return "Wiki 改写未通过质量检查，已保留原页，请检查来源后重试。"
 	case errors.Is(err, errWikiPageRewriteTruncated):
-		return "Rewrite exceeded the model output limit"
+		return "Wiki 改写超过模型输出上限，未保存，请拆分页面后重试。"
 	case errors.Is(err, errWikiInputLimit):
-		return "Rewrite exceeds WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES"
+		var limit *wikiInputError
+		if errors.As(err, &limit) {
+			return limit.message()
+		}
+		return "Wiki 改写输入超限，请联系管理员检查 Wiki 生成设置。"
 	case errors.Is(err, errWikiModelStopped):
 		if wikiAuthorizationDenied(err) {
 			return "Model authorization failed. Check credentials and permissions"
@@ -133,7 +137,7 @@ func wikiStopReason(err error) string {
 			(wikiProviderStatus(err) == http.StatusForbidden && wikiGatewayThrottled(err)) {
 			return "Model rate limit persisted after retries"
 		}
-		return "Model request failed. Check provider availability and configuration"
+		return "模型请求失败，未保存，请检查模型服务和配置。"
 	}
 	return ""
 }

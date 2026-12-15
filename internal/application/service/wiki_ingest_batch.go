@@ -438,7 +438,7 @@ func (s *wikiIngestService) ProcessWikiIngest(ctx context.Context, t *asynq.Task
 	if synthesisModelID == "" {
 		modelErr = ErrModelNotFound
 	} else {
-		chatModel, modelErr = s.modelService.GetChatModel(ctx, synthesisModelID)
+		chatModel, modelErr = s.wikiChatModel(ctx, synthesisModelID)
 	}
 	if modelErr != nil && s.progressRepo == nil {
 		exitStatus = "get_chat_model_failed"
@@ -2501,6 +2501,7 @@ func (s *wikiIngestService) reduceSlugUpdatesOnce(
 	var remainingSourceCount int
 	var deletedContent strings.Builder
 	var relatedSlugs strings.Builder
+	var evidence []wikiEvidence
 	var newContentBuilder strings.Builder
 	var sharedSourceContexts strings.Builder
 	var docTitles []string
@@ -2573,28 +2574,27 @@ func (s *wikiIngestService) reduceSlugUpdatesOnce(
 			// source documents, and calibrating tone (self-reported vs
 			// third-party authoritative) benefits from the richer context.
 			sourceCtx := strings.TrimSpace(add.DocSummary)
+			contextKey := add.SourceRef
+			if contextKey == "" {
+				contextKey = add.KnowledgeID + "\x00" + add.DocTitle
+			}
 			if sourceCtx != "" {
-				contextKey := add.SourceRef
-				if contextKey == "" {
-					contextKey = add.KnowledgeID + "\x00" + add.DocTitle
-				}
 				sourceContextByRef[contextKey] = fmt.Sprintf(
 					"<document>\n<title>%s</title>\n<context>\n%s\n</context>\n</document>\n",
 					add.DocTitle, sourceCtx,
 				)
 			}
-			if cited != "" {
-				fmt.Fprintf(&newContentBuilder,
-					"<document>\n<title>%s</title>\n<content>\n**%s**: %s\n\n%s\n</content>\n</document>\n\n",
-					add.DocTitle, add.Item.Name, add.Item.Description, cited)
-			} else {
-				// Fallback: no citations available (legacy path, citation pass
-				// failed, or bad chunk IDs were filtered out) — stick with
-				// the short Details summary so the page still gets real text.
-				fmt.Fprintf(&newContentBuilder,
-					"<document>\n<title>%s</title>\n<content>\n**%s**: %s\n\n%s\n</content>\n</document>\n\n",
-					add.DocTitle, add.Item.Name, add.Item.Description, add.Item.Details)
+			if cited == "" {
+				cited = add.Item.Details
 			}
+			part := wikiEvidence{
+				header: fmt.Sprintf("<document>\n<title>%s</title>\n<content>\n**%s**: %s\n\n",
+					add.DocTitle, add.Item.Name, add.Item.Description),
+				body:    cited,
+				context: sourceContextByRef[contextKey],
+			}
+			evidence = append(evidence, part)
+			newContentBuilder.WriteString(part.render())
 			docTitles = appendUnique(docTitles, add.DocTitle)
 
 			for _, alias := range add.Item.Aliases {
@@ -2683,7 +2683,7 @@ func (s *wikiIngestService) reduceSlugUpdatesOnce(
 		pageAliases := strings.Join(page.Aliases, ", ")
 
 		var updatedContent string
-		updatedContent, err = s.generateWithTemplate(ctx, chatModel, agent.WikiPageModifyUserPrompt, map[string]string{
+		updatedContent, err = s.rewriteWikiPage(ctx, chatModel, evidence, map[string]string{
 			"HasAdditions":            hasAdditionsStr,
 			"HasRetractions":          hasRetractionsStr,
 			"HasRemainingSources":     hasRemainingSourcesStr,

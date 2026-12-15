@@ -153,7 +153,7 @@ test('channel workspaces reuse settings guidance without including a tenant, gro
 test('assistant follows the displayed system panel, including modal tab changes', () => {
   const system = readFileSync(new URL('../system/SystemSettings.vue', import.meta.url), 'utf8')
   const file = ts.createSourceFile('SystemSettings.ts', system.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)![1]!, ts.ScriptTarget.Latest, true)
-  for (const panel of ['access', 'users', 'tenant', 'runtime', 'security', 'other']) {
+  for (const panel of ['access', 'users', 'tenant', 'wiki', 'runtime', 'security', 'other']) {
     const current = getPageContext(file, { activeSettingsSection: { value: panel } })
     assert.deepEqual({ ...current }, { page: 'settings', section: `system-global-${panel}` })
   }
@@ -164,7 +164,7 @@ test('all six locales cover every settings entry and three distinct starter ques
   const sections = Array.from(sidebar.matchAll(/\{ key: '([^']+)'/g), match => match[1]!)
   assert.ok(sections.includes('members'))
   const expected = new Set([...sections, ...integrationKeys, 'defaults', 'fallback',
-    ...['access', 'users', 'tenant', 'runtime', 'security', 'other'].map(panel => `system-global-${panel}`),
+    ...['access', 'users', 'tenant', 'wiki', 'runtime', 'security', 'other'].map(panel => `system-global-${panel}`),
   ])
   expected.delete('models') // The model editor already supplies its own model-specific context.
   for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {

@@ -690,6 +690,12 @@ export default {
         q2: 'How do I limit how many workspaces one person can create?',
         q3: 'What is the default storage quota for a workspace?',
       },
+      'system-global-wiki': {
+        description: 'Each rewrite reserves output and a 10% margin. Unknown model windows use 32768 tokens.',
+        q1: 'How is input estimated?',
+        q2: 'What does zero mean?',
+        q3: 'Why might batching fail?',
+      },
       'system-global-runtime': {
         description: 'I can explain how runtime, task and resource options affect background work.',
         q1: 'Which background tasks do these runtime settings affect?',
