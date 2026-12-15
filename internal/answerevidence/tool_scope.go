@@ -65,6 +65,7 @@ func unavailableReply(ctx context.Context, missing evidenceNeeds) string {
 func scopedGuidance(ctx context.Context) string {
 	if DocumentLookup(ctx) {
 		return "Use authorized documents or visible citations. " +
+			"Answer only the current request. Use prior turns to resolve references, not as a backlog of questions. " +
 			"For attribution, search the original spelling first and respect explicit exclusions. " +
 			"Lead with the exact file name and a verified page or section when available. " +
 			"Quote a short matching passage. " +
