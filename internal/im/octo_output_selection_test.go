@@ -212,3 +212,75 @@ func TestOctoOutputSelectionOnlyResendsConfirmedVersionOfThree(t *testing.T) {
 	require.Equal(t, []string{confirmed.msg.MessageID + "/report.pdf"}, f.transport.target)
 	require.Equal(t, 1, f.files.reads)
 }
+
+func TestOctoFileRequestUsesOriginals(t *testing.T) {
+	for _, text := range []string{"文件发我？", "把文件发给我", "请把刚才的文件发给我。"} {
+		t.Run(text, func(t *testing.T) {
+			f := newResendFixture(t)
+			f.save(t, false)
+			req := f.admit(t, "owner", "group", text, "")
+			f.service.executeQARequest(req)
+			require.Equal(t, [][]byte{f.data}, f.transport.sent)
+		})
+	}
+	for _, text := range []string{"不要把文件发我", "怎么把文件发我", "文件发我后再调整", "把新文件发给我同事"} {
+		require.Empty(t, resendCommand(&IncomingMessage{Platform: platformOcto, MessageType: MessageTypeText, Content: text}))
+	}
+}
+
+func TestOctoFileBatchOriginals(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, quote string
+		unknown           bool
+		count             int
+	}{
+		{"list before sending", "文件发我？", "", false, 0},
+		{"explicit batch", "把文件全部发给我", "1", false, 2},
+		{"unknown", "把文件全部发给我", "1", true, 0},
+		{"wrong reference", "把文件全部发给我", "98", false, 0},
+		{"missing reference", "把文件全部发给我", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSelectionFixture(t, tc.unknown)
+			req := f.admit(t, "owner", "group", tc.text, tc.quote)
+			f.service.executeQARequest(req)
+			require.Len(t, f.transport.sent, tc.count)
+			require.Equal(t, tc.count, f.files.reads)
+			if tc.count == 2 {
+				require.Equal(t, [][]byte{f.data, []byte("second")}, f.transport.sent)
+				require.Contains(t, f.reply(t, req.msg), "2/2")
+			}
+		})
+	}
+}
+
+func TestOctoBatchStopsAtFirstUnverifiedOriginal(t *testing.T) {
+	for _, change := range []string{"revoked", "wrong-content", "deleted"} {
+		t.Run(change, func(t *testing.T) {
+			f := newSelectionFixture(t, false)
+			req := f.admit(t, "owner", "group", "把文件全部发给我", "1")
+			switch change {
+			case "revoked":
+				f.files.onRead = func() {
+					if f.files.reads == 2 {
+						f.adapter.revoked.Store(true)
+					}
+				}
+			case "wrong-content":
+				f.files.files["other-version"] = []byte("broken")
+			case "deleted":
+				now := time.Now()
+				f.messages.saved.Artifacts[1].DeletedAt = &now
+			}
+			f.service.executeQARequest(req)
+			if change == "deleted" {
+				require.Empty(t, f.transport.sent)
+				return
+			}
+			require.Equal(t, [][]byte{f.data}, f.transport.sent)
+			if change == "wrong-content" {
+				require.Contains(t, f.reply(t, req.msg), "1/2")
+			}
+		})
+	}
+}

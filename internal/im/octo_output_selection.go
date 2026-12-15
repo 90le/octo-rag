@@ -17,6 +17,7 @@ import (
 // they must not fall through to the model or accidentally send the first file.
 type outputSelection struct {
 	number  int
+	all     bool
 	confirm bool
 	edit    *outputEdit
 }
@@ -26,6 +27,8 @@ func parseOutputSelection(text string) (outputSelection, bool) {
 		return parseOutputEdit(text), true
 	}
 	switch text {
+	case "把文件全部发给我", "全部重发文件", "重发全部文件":
+		return outputSelection{all: true}, true
 	case "查看文件", "查看文件清单":
 		return outputSelection{}, true
 	}
@@ -77,7 +80,7 @@ func (s *Service) handleOutputSelection(
 		}
 		for i, file := range msg.Artifacts {
 			if file.ContentHash == "" || file.ContentHash != item.Hashes[i] ||
-				(n == i+1 && file.Deleted()) {
+				((selection.all || n == i+1) && file.Deleted()) {
 				return ErrScopeDenied
 			}
 		}
@@ -91,6 +94,32 @@ func (s *Service) handleOutputSelection(
 	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
 	if err != nil || len(files) == 0 {
 		reply(unavailable)
+		return
+	}
+	if selection.all {
+		if item.Staged || item.Uncertain || (len(item.States) > 0 && len(item.States) != len(files)) {
+			reply("原件保存或发送结果待核实，未整批重发。请先查看文件清单。")
+			return
+		}
+		for _, status := range item.States {
+			if status != "sent" && status != "failed" {
+				reply("部分投递结果待核实，未整批重发。请先查看文件清单。")
+				return
+			}
+		}
+		// The original manifest is immutable. Stop at the first unresolved
+		// outcome so the caller can recover by number without replaying a batch.
+		for i, file := range files {
+			if octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+				return
+			}
+			result := s.deliverOriginal(callCtx, req.msg, sender, file)
+			if result != originalSent {
+				reply(fmt.Sprintf("渠道已接受 %d/%d。第 %d 件：%s 后续文件未发送，请按序号核对。", i, len(files), i+1, originalDeliveryText(result)))
+				return
+			}
+		}
+		reply(fmt.Sprintf("渠道已接受 %d/%d 份原件，未重新生成。", len(files), len(files)))
 		return
 	}
 	if n == 0 {
@@ -143,7 +172,7 @@ func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain
 	if uncertain {
 		out.WriteString("\n上次发送结果待核实，请先检查会话。")
 	}
-	out.WriteString("\n请引用原提问回复「重发文件 序号」，每次只发一份。")
+	out.WriteString("\n请引用原提问回复「重发文件 序号」，或「把文件全部发给我」取回本批原件。")
 	out.WriteString("\n修改文本可回复「修改文件 1 追加 内容」，另存新版并发送。")
 	return out.String()
 }

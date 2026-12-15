@@ -272,6 +272,8 @@ func resendCommand(msg *IncomingMessage) string {
 		return text
 	}
 	switch text {
+	case "文件发我", "文件发给我", "把文件发我", "把文件发给我", "请把文件发给我", "把刚才的文件发给我", "请把刚才的文件发给我":
+		return "重发文件"
 	case "重发文件", "再发一次文件", "重新发送文件", "文件没收到", "刚才的报告没收到", "确认重发文件":
 		return text
 	case "再发一下", "再发一次", "重发一下", "重发", "再发":
@@ -315,7 +317,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 			reply(outputEditHelp)
 			return true
 		}
-		reply("请引用自己的原提问，回复「查看文件」或「重发文件 2」。每次只能选择一个序号。")
+		reply("请引用自己的原提问，回复「查看文件」或「重发文件 2」。整批取回请引用原提问回复「把文件全部发给我」。")
 		return true
 	}
 	source := ""
@@ -377,10 +379,35 @@ func (s *Service) sendOriginalArtifact(
 	callCtx context.Context, incoming *IncomingMessage, sender generatedFileSender,
 	file types.MessageArtifact, reply func(string),
 ) {
+	reply(originalDeliveryText(s.deliverOriginal(callCtx, incoming, sender, file)))
+}
+
+type originalDelivery int
+
+const (
+	originalUnavailable originalDelivery = iota
+	originalSent
+	originalFailed
+	originalUnknown
+)
+
+func originalDeliveryText(result originalDelivery) string {
+	switch result {
+	case originalSent:
+		return "已重新发送原件，未重新生成。"
+	case originalFailed:
+		return "原件重发失败，未重新生成。"
+	case originalUnknown:
+		return "原件发送结果待核实，请先检查会话，未自动重试。"
+	default:
+		return "原件当前不可用，未发送或重新生成。"
+	}
+}
+
+func (s *Service) deliverOriginal(callCtx context.Context, incoming *IncomingMessage, sender generatedFileSender, file types.MessageArtifact) originalDelivery {
 	data, err := s.readIMArtifact(callCtx, file)
 	if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
-		reply("原件当前不可用，未发送或重新生成。")
-		return
+		return originalUnavailable
 	}
 	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))
 	if contentType == "" {
@@ -389,13 +416,11 @@ func (s *Service) sendOriginalArtifact(
 	if err = sender.SendGeneratedFile(callCtx, incoming, file.FileName, data, contentType); err != nil {
 		var outcome interface{ DeliveryOutcome() string }
 		if errors.As(err, &outcome) && outcome.DeliveryOutcome() == "failed" {
-			reply("原件重发失败，未重新生成。")
-		} else {
-			reply("原件发送结果待核实，请先检查会话，未自动重试。")
+			return originalFailed
 		}
-	} else {
-		reply("已重新发送原件，未重新生成。")
+		return originalUnknown
 	}
+	return originalSent
 }
 
 // Index only outputs actually collected by this turn, after the assistant
