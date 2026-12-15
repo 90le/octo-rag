@@ -296,6 +296,10 @@ IM、嵌入会话、共享 API 密钥、MCP 端点和代理操作创建的会话
 
 新接入优先使用工作区内置端点，选择允许访问的知识库和工具。只需本机只读查询时可使用 [CLI](../../cli/README.md)。保留 stdio 进程或原有 HTTP、SSE 路径时，可运行[独立 MCP 服务](../../mcp-server/README.md)，它包含写工具。
 
+为仅需检索的应用创建专用端点时，显式选择获准的知识库和 `list_knowledge_bases`、`search_knowledge` 两项工具。将端点返回的 `path` 与服务的 HTTPS 站点根地址组合，在客户端选择 Streamable HTTP。使用宿主凭据管理功能注入 Bearer 令牌，勿写入技能、提示词、群消息或共享配置。仅绑定单个受众，绝不能将未限定范围的端点当作空授权。
+
+接入时先用 `list_knowledge_bases` 核对可见范围，再用 `search_knowledge` 指定 `knowledge_base_ids` 和 `query` 检索已索引的文档。支持关键词索引时可设置 `mode` 为 `keyword`。校验返回的正文、`knowledge_id` 和 `chunk_id`，再验证未授权库不可读。停用测试端点后，用原客户端复查拒绝结果。员工授权另见[员工代理检索](#员工代理检索可选)。
+
 独立服务的命令和握手名称为 `octo-mcp-server`。旧启动命令仍可使用，按服务名匹配的宿主需同步调整。请在宿主中整组设置 `OCTO_MCP_BASE_URL`、`OCTO_MCP_API_KEY` 等参数。未设置新组的任何连接变量时才读取原 `WEKNORA_*` 组。上传目录默认为服务进程的工作目录，可用 `MCP_ALLOWED_UPLOAD_DIRS` 显式限定。
 
 ## MCP 授权回调
