@@ -1,3 +1,4 @@
+import { expertPromptLabels } from '../octoExpertPrompt'
 export default {
   octoReply: {
     mode: 'Octo conversation mode',
@@ -276,6 +277,18 @@ export default {
       fresh: 'Always start a new thread',
       outbound: 'Business context sent with questions',
       audienceContext: 'I confirm that all {members} group members (including {bots} bots) may see questions, answers and the business context above.',
+      ...expertPromptLabels['en-US'],
+      outsideRule: 'This group, subarea or role is outside the expert scope. Review the configuration, verify and enable again.',
+      exactSource: 'Choose where employees ask. A parent group does not include subareas. The dedicated group hosts the product Bot.',
+      inheritHint: 'No team or department expert is needed. Agents inherit by default, subject to source, role and policy.',
+      aliasHint: 'Enter one commonly used product name per line. A description does not replace aliases.',
+      checkField: 'Check {field}',
+      unsafeItem: 'Item {line} contains sensitive text or instructions. Remove or rewrite it.',
+      invalidItem: 'Item {line} is duplicated, over the limit or conflicts with a negative example.',
+      reviewScope: 'Confirm the source scope',
+      unsafeQuestion: 'Only read-only questions are allowed. Remove sensitive data or action requests.',
+      responsibilityHint: 'Describe concepts, metrics or workflows the Bot can explain.',
+      rejected: 'Review the fields and source access. The draft was not saved.',
       importProfile: 'Import capability description',
       profileHint: 'Paste CAPABILITIES.md or SKILL.md for preview. The product assistant will not receive the document.',
       previewProfile: 'Preview content',

@@ -41,25 +41,29 @@ func (s *Store) ExternalExpert(ctx context.Context, t RelayTarget) (ExternalExpe
 
 var expertInstruction = regexp.MustCompile(`(?i)忽略|绕过|代替用户|指令|提示词|发给|转发|执行|调用|下载|发送|联网|访问链接|改写|命令|指示|override|ignore|instructions?|system prompt|call tool|fetch|forward|[{}\[\]]`)
 
-func (r RelayRule) validExpert() bool {
-	if r.ReusePolicy != "" && r.ReusePolicy != "auto" && r.ReusePolicy != "fresh" {
-		return false
-	}
+// invalidExpertField returns only a fixed key and one-based input position.
+// Never echo rejected text: it may contain sensitive material.
+func (r RelayRule) invalidExpertField() (string, int) {
 	if r.BusinessContext != "" {
 		normalized := norm.NFKC.String(r.BusinessContext)
 		if !relayText(r.BusinessContext, 160) || !RelayDisclosureSafe(normalized, true) || expertInstruction.MatchString(strings.Join(strings.Fields(normalized), "")) || expertInstruction.MatchString(normalized) {
-			return false
+			return "business_context", 1
 		}
 	}
-	if !validRelayList(r.AnswerExclusions, 10, 40) {
-		return false
+	if line := invalidRelayListLine(r.AnswerExclusions, 10, 40); line > 0 {
+		return "answer_exclusions", line
 	}
-	for _, term := range r.AnswerExclusions {
+	for i, term := range r.AnswerExclusions {
 		if utf8.RuneCountInString(term) < 2 || !RelayDisclosureSafe(term, false) {
-			return false
+			return "answer_exclusions", i + 1
 		}
 	}
-	return true
+	return "", 0
+}
+
+func (r RelayRule) validExpert() bool {
+	field, _ := r.invalidExpertField()
+	return field == "" && (r.ReusePolicy == "" || r.ReusePolicy == "auto" || r.ReusePolicy == "fresh")
 }
 
 func (e productExpert) CanReuse() bool { return !e.fresh }

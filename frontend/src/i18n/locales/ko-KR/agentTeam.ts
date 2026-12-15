@@ -1,5 +1,17 @@
 export default {
   agentTeam: {
+    guidance: {
+      division: "팀원은 주 에이전트의 작업을 분담합니다. 제품 Bot 문의는 채널의 외부 전문가에서 설정하세요.",
+      teamExample: "예를 들어 reviewer에게 보고서 출처 확인을 맡기세요. 비워 두면 자동으로 분담합니다.",
+      internal: "부서 전문가는 기존 에이전트와 지식 기반을 사용합니다. 제품 Bot은 채널의 외부 전문가에서 설정하세요.",
+      roleSample: "예시: 보고서 내보내기 안내. 비용 정산은 제외.",
+      yesSample: "월간 보고서를 내보내는 방법은?",
+      noSample: "비용 정산 방법은?",
+      required: "{field} 입력 내용을 확인하세요",
+      examples: "목록당 최대 20개, 각각 300자까지. 대소문자 구분 없이 중복 불가.",
+      grantCheck: "부서 및 권한을 선택하세요. 편집 또는 게시에는 구성원 지정이 필요합니다. 중복 권한은 삭제하세요.",
+      imCheck: "Octo 계정 및 사용자 UID를 확인하고 중복 항목을 삭제하세요.",
+    },
     server: {
       manage: "템플릿 관리",
       new: "새 개인 템플릿",

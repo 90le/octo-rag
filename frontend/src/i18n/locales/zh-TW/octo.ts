@@ -1,3 +1,4 @@
+import { expertPromptLabels } from '../octoExpertPrompt'
 export default {
   octoReply: {
     mode: 'Octo 對話模式',
@@ -276,6 +277,18 @@ export default {
       fresh: '每次開啟新話題',
       outbound: '隨問題傳送的業務背景',
       audienceContext: '我已確認專用群組全部 {members} 名成員（含 {bots} 個 Bot）都可以看到問答及上述業務背景。',
+      ...expertPromptLabels['zh-TW'],
+      outsideRule: '此群組、子區或角色未獲授權，請核對設定並重新預檢啟用。',
+      exactSource: '選擇員工提問的群組或子區。主群不自動包含子區。專用群用於聯絡產品 Bot。',
+      inheritHint: '無須設定部門專家或團隊成員。未指定時預設繼承，仍受來源、角色及策略限制。',
+      aliasHint: '每行填一個常用產品簡稱。職責說明不能取代別名。',
+      checkField: '請檢查「{field}」',
+      unsafeItem: '第 {line} 項含敏感內容或操作指令，請移除或改寫。',
+      invalidItem: '第 {line} 項重複、超限或與反例衝突。',
+      reviewScope: '請確認來源範圍',
+      unsafeQuestion: '僅限唯讀知識問題，請移除敏感內容或操作要求。',
+      responsibilityHint: '僅描述能解釋的概念、指標或流程。',
+      rejected: '請檢查內容與來源授權，草稿尚未儲存。',
       importProfile: '從能力說明匯入',
       profileHint: '貼上 CAPABILITIES.md 或 SKILL.md 內容。僅供預覽，不會傳送給產品助手。',
       previewProfile: '預覽內容',

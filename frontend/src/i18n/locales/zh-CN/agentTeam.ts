@@ -1,5 +1,17 @@
 export default {
   agentTeam: {
+    guidance: {
+      division: "团队成员是主智能体的助手，可按任务分工。要咨询产品 Bot，请到「渠道接入 → 外部专家」配置。",
+      teamExample: "例如添加 reviewer，职责填“核对报告中的数据来源”。留空则由主智能体自动分工。",
+      internal: "部门专家由现有智能体和知识库组成。要咨询其他产品 Bot，请到「渠道接入 → 外部专家」配置。",
+      roleSample: "例如解答报表生成和导出问题，不处理财务报销。",
+      yesSample: "如何导出月报？",
+      noSample: "如何申请报销？",
+      required: "请填写或检查 {field}",
+      examples: "正反例各最多 20 条，每条最多 300 字，忽略大小写后不可重复。",
+      grantCheck: "检查共享权限。每项需选部门和权限，维护或发布需指定成员，不可重复授权。",
+      imCheck: "请核对 Octo 授权。填写账号和真人 UID，同一范围不可重复。",
+    },
     server: {
       manage: "管理模板",
       new: "新建个人模板",

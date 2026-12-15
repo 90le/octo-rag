@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -130,7 +130,7 @@ const modules = {
       if (path.endsWith('/relay/profile/preview')) {
         if (body.document === 'invalid') throw { status: 400 }
         return { data: { saved: false, sent: false, draft: {
-          name: 'Other', responsibility: 'Other scope', business_context: 'Advertising reports',
+          aliases: ['Dashboard'], exclusions: ['Shipping'], name: 'Other', responsibility: 'Other scope', business_context: 'Advertising reports',
           answer_exclusions: ['Project board'], positive_examples: ['Filter by date?'], negative_examples: null,
           roles: ['member'], scope_ids: ['unauthorized'], strategy: 'joint', reuse_policy: 'auto', enabled: true,
         } } }
@@ -140,6 +140,7 @@ const modules = {
         return { data: target }
       }
       if (path.endsWith('/relay/targets/key/rule')) {
+        if (body.rule.business_context === 'blocked') throw { status: 400, code: 'octo_relay_invalid_field', field: 'business_context', line: 1 }
         if (body.revision === 2) {
           target = { ...target, revision: 3, rule: { ...target.rule, scope_ids: ['other', 'area'] } }
           throw { status: 409 }
@@ -332,6 +333,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await reuse.inputValue(), 'auto')
     await reuse.selectOption('fresh')
     await relay.getByText('从能力说明导入').click()
+    await relay.getByRole('button', { name: '复制采集提示词' }).waitFor()
     const documentText = relay.getByLabel(/粘贴 CAPABILITIES/)
     const previewProfile = relay.getByRole('button', { name: '预览内容' })
     const applyProfile = relay.getByRole('button', { name: '填入空白项' })
@@ -344,6 +346,10 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await documentText.fill('# Other product')
     assert.equal(await applyProfile.count(), 0)
     await previewProfile.click()
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) {
+      await relay.locator('summary').first().evaluate(el => el.scrollIntoView({ block: 'start' }))
+      await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'import.png') })
+    }
     await applyProfile.click()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Edited')
     assert.equal(await relay.getByLabel('负责范围').inputValue(), 'Example dashboard')
@@ -357,13 +363,22 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       await terms.fill(bad)
       assert.equal(await save.isDisabled(), true)
     }
+    await terms.fill('Project board\n账号密码')
+    await page.getByText(/第 2 项含敏感内容/).waitFor()
+    assert.equal(await save.isDisabled(), true)
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'external.png') })
     await terms.fill('Project board\nTask list')
+    await relay.getByLabel(/业务背景/).fill('blocked')
+    await save.click()
+    await page.getByText(/第 1 项含敏感内容/).waitFor()
+    assert.equal(await relay.getByLabel('产品别名').inputValue(), 'Dashboard')
+    await relay.getByLabel(/业务背景/).fill('Advertising reports')
     await save.click()
     await page.getByText('草稿已保存，未启用。').waitFor()
     const lastRule = await page.evaluate(() => window.workspaceFixture.calls.at(-1).body.rule)
     assert.deepEqual(lastRule, { ...relayWrites[4].body.rule, reuse_policy: 'fresh',
       business_context: 'Advertising reports', answer_exclusions: ['Project board', 'Task list'],
-      positive_examples: ['Filter by date?'] })
+      aliases: ['Dashboard'], exclusions: ['Shipping'], positive_examples: ['Filter by date?'] })
     await check.click()
     await relay.getByText(/Advertising reports/).waitFor()
     await relay.getByLabel(/只转询脱敏/).check()
@@ -391,6 +406,11 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await row.getByText('模拟匹配').click()
     const simulation = page.locator('.simulation')
     await simulation.getByPlaceholder('输入模拟问题').fill('Example?')
+    const areaSelect = simulation.locator('select').first()
+    await areaSelect.selectOption('extra')
+    await simulation.getByText(/不在专家的来源范围/).waitFor()
+    assert.equal(await simulation.getByRole('button', { name: '模拟匹配' }).isDisabled(), true)
+    await areaSelect.selectOption('other')
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText('匹配此规则', { exact: true }).waitFor()
     assert.deepEqual((await expertWrites()).slice(count), [{ path: targets + '/key/preview',
