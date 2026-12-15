@@ -2984,7 +2984,6 @@ func (s *wikiIngestService) generateWikiTemplate(ctx context.Context, chatModel 
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		}
-
 	} else {
 		messages[0].Content = types.AppendCustomPromptInstructions(
 			prompt, maskedData["CustomInstructions"], maskedData["InstructionScope"],

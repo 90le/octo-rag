@@ -20,8 +20,11 @@ type wikiTokenBudget struct {
 	fallback      bool
 }
 
+// Use an alias so the embedded field does not shadow the Chat method.
+type wikiChatClient = chat.Chat
+
 type wikiBudgetChat struct {
-	chat.Chat
+	wikiChatClient
 	budget wikiTokenBudget
 }
 

@@ -51,6 +51,14 @@ func TestWikiModelBudget(t *testing.T) {
 	require.ErrorIs(t, err, errWikiInputLimit)
 	require.Contains(t, wikiStopReason(err), "续写")
 	require.Contains(t, wikiStopReason(err), "Token")
+
+	// Constrain the actual provider option as well as the preflight estimate.
+	t.Setenv(wikiLimitEnv, "0")
+	model := &templateCaptureChatModel{response: "SUMMARY: Test\n# Test"}
+	svc := &wikiIngestService{}
+	_, err = svc.rewriteWikiPage(t.Context(), &wikiBudgetChat{model, wikiModelBudget(m)}, nil, modifyTemplateData())
+	require.NoError(t, err)
+	require.Equal(t, 4096, model.options.MaxTokens)
 }
 
 func TestWikiRewriteBatches(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -130,15 +131,16 @@ func TestWikiIngestProgressPublishStillPublishesMatchingDraft(t *testing.T) {
 // progressBoundaryModel 替身只控制本次回答，不连接模型供应商。
 type progressBoundaryModel struct {
 	templateCaptureChatModel
-	err   error
-	calls atomic.Int32
+	err    error
+	failOn int32
+	calls  atomic.Int32
 }
 
 func (m *progressBoundaryModel) Chat(
 	ctx context.Context, messages []chat.Message, opts *chat.ChatOptions,
 ) (*types.ChatResponse, error) {
-	m.calls.Add(1)
-	if m.err != nil {
+	n := m.calls.Add(1)
+	if m.err != nil && (m.failOn == 0 || n == m.failOn) {
 		return nil, m.err
 	}
 	return m.templateCaptureChatModel.Chat(ctx, messages, opts)
@@ -165,7 +167,11 @@ func progressBoundaryEntityUpdate(knowledgeID, slug string) SlugUpdate {
 func TestWikiIngestProgressModelFailureDoesNotCompleteOrPersistPartialState(t *testing.T) {
 	for _, operation := range []string{"addition", "retraction"} {
 		t.Run(operation, func(t *testing.T) {
-			for _, answer := range []string{"error", "empty", "whitespace"} {
+			answers := []string{"error", "empty", "whitespace"}
+			if operation == "addition" {
+				answers = append(answers, "second-batch")
+			}
+			for _, answer := range answers {
 				t.Run(answer, func(t *testing.T) {
 					forWikiIngestProgressDBs(t, func(t *testing.T, db *gorm.DB) {
 						service := newWikiIngestProgressService(t, db)
@@ -180,8 +186,18 @@ func TestWikiIngestProgressModelFailureDoesNotCompleteOrPersistPartialState(t *t
 						if operation == "retraction" {
 							update.Type, update.RetractDocContent = "retract", "待撤回的合成内容"
 						}
-						pending := prepareWikiIngestProgress(t, service, batch, ops, update)
 						model := &progressBoundaryModel{}
+						wantCalls := int32(1)
+						if answer == "second-batch" {
+							t.Setenv(wikiLimitEnv, "26000")
+							t.Setenv(wikiBatchEnv, "true")
+							update.Item.Details = strings.Repeat("synthetic evidence line\n", 1400)
+							model.response = "SUMMARY: intermediate\n# 中间结果"
+							model.failOn = 2
+							model.err = errors.New("synthetic invalid second batch")
+							wantCalls = 2
+						}
+						pending := prepareWikiIngestProgress(t, service, batch, ops, update)
 						if answer == "error" {
 							model.err = errors.New("synthetic invalid model response")
 						}
@@ -207,7 +223,7 @@ func TestWikiIngestProgressModelFailureDoesNotCompleteOrPersistPartialState(t *t
 						require.False(t, changed)
 						require.False(t, deferred)
 						require.Equal(t, operation == "addition", additionFailed)
-						require.Equal(t, int32(1), model.calls.Load())
+						require.Equal(t, wantCalls, model.calls.Load())
 						current, err := service.wikiService.GetPageBySlug(
 							context.Background(), wikiIngestProgressTestKB, page.Slug)
 						require.NoError(t, err)
