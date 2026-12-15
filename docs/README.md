@@ -18,7 +18,7 @@
 
 ## Octo RAG 重构
 
-本轮聚焦企业知识服务与统一智能体协作。先核对[会话控制与话题切换](roadmap/octo-rag/PRD.md#会话控制与话题切换)和[先保存后发送](roadmap/octo-rag/skills-and-delivery.md#先保存后发送)。先读[PRD v2.1 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。
+本轮聚焦企业知识服务与统一智能体协作。先核对[会话控制与话题切换](roadmap/octo-rag/PRD.md#会话控制与话题切换)和[先保存后发送](roadmap/octo-rag/skills-and-delivery.md#先保存后发送)。先读[PRD v2.1.1 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。实施统一智能体前核对[协作执行规则](roadmap/octo-rag/experts-and-access.md#协作执行规则)与[验收矩阵](roadmap/octo-rag/PLAN.md#统一协作验收矩阵)。
 
 - [维护基线](roadmap/octo-rag/maintenance-baseline.md)记录入口和依赖、上游差异、重复能力、退出及更名风险。
 - [企业专家与知识开放平台](roadmap/octo-rag/experts-and-access.md)说明专家、团队、外部助手接入和维护边界。
