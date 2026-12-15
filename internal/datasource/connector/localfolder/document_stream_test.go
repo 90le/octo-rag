@@ -47,7 +47,9 @@ func TestDocumentStreamAcceptsAnydocFormats(t *testing.T) {
 
 func (h *localStreamRecorder) Emit(ctx context.Context, item types.FetchedItem) error {
 	if item.Metadata["local_unchanged"] == "true" {
+		h.mu.Lock()
 		h.items = append(h.items, item)
+		h.mu.Unlock()
 		return nil
 	}
 	_, _, err := h.EmitWithOutcome(ctx, item)
@@ -362,10 +364,24 @@ func TestDocumentStreamConcurrentIngestBoundedAndRaceFree(t *testing.T) {
 	for _, name := range names {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("payload-"+name), 0o600))
 	}
+	// Exercise the walker's ignored and unchanged paths while other files
+	// finish indexing and publish their cursor entries.
+	for _, name := range []string{"d2a.txt", "d3a.unsupported", "~$d4.docx"} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("old"), 0o600))
+	}
+	info, err := os.Stat(filepath.Join(root, "d2a.txt"))
+	require.NoError(t, err)
 
 	var inFlight, maxInFlight atomic.Int32
 	h := &localStreamRecorder{
-		afterEmit: func(types.FetchedItem) {
+		known: []types.LocalSourceFileState{{
+			Selection: snapshot.Selection(cfg), Path: "d2a.txt", Status: "indexed",
+			SourceSize: info.Size(), SourceModTime: info.ModTime(), SyncedVersion: "previous",
+		}},
+		afterEmit: func(item types.FetchedItem) {
+			if item.Metadata["local_unsupported"] == "true" {
+				return
+			}
 			cur := inFlight.Add(1)
 			for {
 				prev := maxInFlight.Load()
@@ -384,6 +400,9 @@ func TestDocumentStreamConcurrentIngestBoundedAndRaceFree(t *testing.T) {
 	for _, name := range names {
 		require.Contains(t, versions, name)
 	}
+	require.Equal(t, "previous", versions["d2a.txt"])
+	require.NotContains(t, versions, "d3a.unsupported")
+	require.NotContains(t, versions, "~$d4.docx")
 	require.GreaterOrEqual(t, maxInFlight.Load(), int32(2), "expected concurrent document ingestion")
 	require.LessOrEqual(t, maxInFlight.Load(), int32(3), "concurrency must respect LOCAL_FOLDER_SYNC_CONCURRENCY")
 }

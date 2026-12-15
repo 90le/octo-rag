@@ -429,8 +429,14 @@ func (c *Connector) streamDocuments(
 				continue
 			}
 			seen[p] = true
+			// Each path is walked once, but workers can publish other paths to
+			// the same map while we inspect this file. Snapshot before any
+			// fast path, then release the lock before I/O and callbacks.
+			stateMu.Lock()
+			knownVersion := files[p]
+			stateMu.Unlock()
 			if officeLock {
-				if err := record(p, "ignored", "office_lock_file", before.Size(), "", files[p] != ""); err != nil {
+				if err := record(p, "ignored", "office_lock_file", before.Size(), "", knownVersion != ""); err != nil {
 					return err
 				}
 				continue
@@ -444,7 +450,7 @@ func (c *Connector) streamDocuments(
 				}); err != nil {
 					return err
 				}
-				if err := record(p, "ignored", "unsupported_file_type", before.Size(), "", files[p] != ""); err != nil {
+				if err := record(p, "ignored", "unsupported_file_type", before.Size(), "", knownVersion != ""); err != nil {
 					return err
 				}
 				continue
@@ -477,7 +483,7 @@ func (c *Connector) streamDocuments(
 			if !full {
 				if prev, ok := observations[p]; ok &&
 					prev.size == before.Size() && sameModTime(prev.modTime, before.ModTime()) &&
-					files[p] != "" {
+					knownVersion != "" {
 					if err := h.Emit(ctx, types.FetchedItem{
 						Title: p, Metadata: map[string]string{"local_unchanged": "true"},
 					}); err != nil {
@@ -485,7 +491,7 @@ func (c *Connector) streamDocuments(
 					}
 					// Keep the stored version and the observation timestamp: the
 					// file did not change, so the fast path stays valid next pass.
-					if err := recordObserved(p, storedModTime(before.ModTime()), before.Size(), files[p]); err != nil {
+					if err := recordObserved(p, storedModTime(before.ModTime()), before.Size(), knownVersion); err != nil {
 						return err
 					}
 					continue
@@ -563,9 +569,6 @@ func (c *Connector) streamDocuments(
 					continue
 				}
 				version = hex.EncodeToString(digest.Sum(nil))
-				stateMu.Lock()
-				knownVersion := files[p]
-				stateMu.Unlock()
 				if !full && knownVersion == version {
 					current, err := outcomes.IsCurrent(ctx, "local:"+s.RootID+":"+p, version)
 					if err != nil {
