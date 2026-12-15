@@ -190,7 +190,10 @@ func (q *qaQueue) Enqueue(req *qaRequest) (position int, err error) {
 func (q *qaQueue) Remove(userKey string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.removeLocked(userKey)
+}
 
+func (q *qaQueue) removeLocked(userKey string) bool {
 	for i, req := range q.queue {
 		if req.userKey == userKey {
 			req.cancel()

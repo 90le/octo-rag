@@ -2,6 +2,29 @@ package im
 
 import "strings"
 
+// Use only the authenticated adapter's leading mention span. A question
+// rewrite, quoted text or a file caption cannot become a slash command.
+func slashCommandText(channel *IMChannel, msg *IncomingMessage) string {
+	if msg.MessageType != MessageTypeText && msg.MessageType != "" {
+		return ""
+	}
+	if !channel.isOcto() {
+		return msg.Content
+	}
+	if msg.Platform != platformOcto || msg.MessageType != MessageTypeText {
+		return ""
+	}
+	if msg.Extra["octo_addressed"] == "true" {
+		if body, ok := msg.Extra["octo_command_text"]; ok && (msg.Content == body || (strings.HasPrefix(msg.Content, "@") && strings.HasSuffix(strings.TrimSpace(msg.Content), body))) {
+			return body
+		}
+	}
+	if msg.ChatType == ChatTypeDirect {
+		return msg.Content
+	}
+	return ""
+}
+
 // CommandRegistry maps slash-command names to their handlers.
 type CommandRegistry struct {
 	commands map[string]Command
