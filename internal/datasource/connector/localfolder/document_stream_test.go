@@ -384,7 +384,7 @@ func TestDocumentStreamCorruptArchiveRetries(t *testing.T) {
 	require.NoError(t, err)
 	bad := first.states[len(first.states)-1]
 	require.Equal(t, "failed", bad.Status)
-	bad.Reason = "local_archive_corrupt"
+	bad.Reason = archiveFailureReason(name)
 	bad.SyncedVersion = "old"
 	bad.HasPrevious = true
 	missing := types.LocalSourceFileState{Path: "absent.pdf", Status: "indexed", SyncedVersion: "preserve"}
@@ -393,6 +393,7 @@ func TestDocumentStreamCorruptArchiveRetries(t *testing.T) {
 		manual, full, transient, changed bool
 	}{
 		{name: "unchanged"},
+		{name: "before PPTX recovery"},
 		{name: "manual", manual: true},
 		{name: "full", full: true},
 		{name: "transient", transient: true},
@@ -400,6 +401,9 @@ func TestDocumentStreamCorruptArchiveRetries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			previous := bad
+			if tc.name == "before PPTX recovery" {
+				previous.Reason = CorruptArchive
+			}
 			if tc.transient {
 				previous.Reason = "document_parse_failed"
 			}

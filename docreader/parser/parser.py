@@ -15,14 +15,18 @@ from docreader.parser.web_parser import WebParser
 logger = logging.getLogger(__name__)
 
 
-def _validated_file_type(file_type: str, content: bytes) -> str:
+def _validated_input(file_type: str, content: bytes) -> tuple[str, bytes]:
     """Apply the same archive budgets to unary and streaming requests."""
     normalized = file_type.lower().lstrip(".")
+    if normalized == "pptx" and is_zip_openxml(content):
+        from docreader.parser.pptx_integrity import validated_pptx
+
+        return normalized, validated_pptx(content)
     entry = KINGSOFT_OOXML_ENTRY.get(normalized)
     if entry and not (is_ole_compound(content) or is_zip_openxml(content)):
         raise ValueError(f"Unrecognized .{normalized} document: expected OLE or OOXML")
     validate_archive(content, required_entry=entry if is_zip_openxml(content) else None)
-    return detect_effective_file_type(normalized, content)
+    return detect_effective_file_type(normalized, content), content
 
 
 def detect_effective_file_type(file_type: str, content: bytes) -> str:
@@ -80,7 +84,7 @@ class Parser:
             engine or "builtin",
         )
 
-        effective_file_type = _validated_file_type(file_type, content)
+        effective_file_type, content = _validated_input(file_type, content)
         cls = self.registry.get_parser_class(engine, effective_file_type)
         logger.info(
             "Creating %s parser instance for %s file",
@@ -112,7 +116,7 @@ class Parser:
         """Parse a file for ReadStream, using a parser's lazy image path when available."""
         engine = parser_engine or ""
         overrides = engine_overrides or {}
-        effective_file_type = _validated_file_type(file_type, content)
+        effective_file_type, content = _validated_input(file_type, content)
         cls = self.registry.get_parser_class(engine, effective_file_type)
         parser = cls(
             file_name=file_name,

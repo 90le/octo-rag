@@ -25,6 +25,15 @@ import (
 // CorruptArchive marks a failed parser integrity check for the observed file hash.
 const CorruptArchive = "local_archive_corrupt"
 
+// Only the PPTX reader gained bounded recovery. Invalidate old negative
+// observations for that format without changing source hashes or cursors.
+func archiveFailureReason(name string) string {
+	if strings.EqualFold(path.Ext(name), ".pptx") {
+		return "local_archive_corrupt_pptx_v2"
+	}
+	return CorruptArchive
+}
+
 // Only a scheduled sync can acknowledge a previously failed archive without
 // retrying. A handler without this capability always retries the document.
 type archiveFailureHandler interface {
@@ -191,7 +200,7 @@ func (c *Connector) streamDocuments(
 		return nil, err
 	}
 	for _, state := range known {
-		if !full && archiveHandler != nil && state.Status == "failed" && state.Reason == CorruptArchive {
+		if !full && archiveHandler != nil && state.Status == "failed" && state.Reason == archiveFailureReason(state.Path) {
 			unreadable[state.Path] = state.SourceVersion
 		}
 		if state.SyncedVersion != "" {

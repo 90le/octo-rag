@@ -62,6 +62,50 @@ func TestFileStatesTrackUpdatesAndAreScopedToSourceAndSelection(t *testing.T) {
 	require.Empty(t, page.Items)
 }
 
+func TestPPTXArchiveFailureGenerationIsInternalAndScoped(t *testing.T) {
+	r := registryWithSpace(t, t.TempDir())
+	for _, name := range []string{
+		"000049_local_source_file_states.up.sql",
+		"000060_local_source_file_mod_time.up.sql",
+	} {
+		migration, err := os.ReadFile("../../../../migrations/sqlite/" + name)
+		require.NoError(t, err)
+		require.NoError(t, r.db.Exec(string(migration)).Error)
+	}
+	ctx := t.Context()
+	c := NewConnector(r)
+	selection := strings.Repeat("a", 64)
+	for _, name := range []string{"nested/slides.PPTX", "slides.pptx.docx"} {
+		state := types.LocalSourceFileState{
+			Selection: selection, Path: name, Status: "failed", Reason: CorruptArchive,
+			SourceVersion: strings.Repeat("b", 64), SyncedVersion: strings.Repeat("c", 64),
+		}
+		require.NoError(t, c.RecordFileState(ctx, 7, "source", state))
+	}
+	known, err := c.KnownFileStates(ctx, 7, "source", selection)
+	require.NoError(t, err)
+	require.Len(t, known, 2)
+	for _, s := range known {
+		if s.Path == "nested/slides.PPTX" {
+			require.NotEqual(t, CorruptArchive, s.Reason)
+			require.Equal(t, archiveFailureReason(s.Path), s.Reason)
+		} else {
+			require.Equal(t, CorruptArchive, s.Reason)
+		}
+		require.Equal(t, strings.Repeat("b", 64), s.SourceVersion)
+		require.Equal(t, strings.Repeat("c", 64), s.SyncedVersion)
+	}
+	page, err := c.ListFileStates(ctx, 7, "source", selection, "failed", 0)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	for _, s := range page.Items {
+		require.Equal(t, CorruptArchive, s.Reason)
+	}
+	other, err := c.KnownFileStates(ctx, 7, "source", strings.Repeat("d", 64))
+	require.NoError(t, err)
+	require.Empty(t, other)
+}
+
 func TestFileStateOCRWarningsUseLatestCanonicalScopedDocument(t *testing.T) {
 	r := registryWithSpace(t, t.TempDir())
 	createOCRWarningTables(t, r.db)
