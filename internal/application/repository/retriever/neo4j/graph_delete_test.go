@@ -38,6 +38,27 @@ func TestDelGraphReadsBatchOutcomes(t *testing.T) {
 	}
 }
 
+func TestDelGraphVisitsEachRelationshipOnceWithinDocument(t *testing.T) {
+	tx := &deleteGraphTx{results: make([]deleteBatchResult, 4)}
+	repo := NewNeo4jRepository(deleteGraphDriver{tx: tx})
+	scopes := []types.NameSpace{
+		{KnowledgeBase: "kb-a", Knowledge: "doc-a"},
+		{KnowledgeBase: "kb-b", Knowledge: "doc-b"},
+	}
+	require.NoError(t, repo.DelGraph(context.Background(), scopes))
+	require.Len(t, tx.queries, 4)
+	for i, label := range []string{"ENTITYkb_a:ENTITYdoc_a", "ENTITYkb_b:ENTITYdoc_b"} {
+		nodes := ":" + label + " {kg: $knowledge_id}"
+		require.Contains(t, tx.queries[2*i], "MATCH (n"+nodes+")-[r]->(m"+nodes+") RETURN r")
+		require.Contains(t, tx.queries[2*i+1], "MATCH (n"+nodes+") RETURN n")
+		for j := 2 * i; j < 2*i+2; j++ {
+			require.Equal(t, scopes[i].Knowledge, tx.params[j]["knowledge_id"])
+			require.Contains(t, tx.queries[j], "parallel: false")
+			require.NotContains(t, tx.queries[j], "DETACH DELETE")
+		}
+	}
+}
+
 type deleteGraphDriver struct {
 	neo4j.Driver
 	tx *deleteGraphTx
@@ -64,9 +85,13 @@ type deleteGraphTx struct {
 	neo4j.ManagedTransaction
 	results []deleteBatchResult
 	runs    int
+	queries []string
+	params  []map[string]any
 }
 
-func (tx *deleteGraphTx) Run(context.Context, string, map[string]any) (neo4j.Result, error) {
+func (tx *deleteGraphTx) Run(_ context.Context, query string, params map[string]any) (neo4j.Result, error) {
+	tx.queries = append(tx.queries, query)
+	tx.params = append(tx.params, params)
 	result := tx.results[tx.runs]
 	tx.runs++
 	return result, nil

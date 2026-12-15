@@ -219,11 +219,14 @@ func (n *Neo4jRepository) DelGraph(ctx context.Context, namespaces []types.NameS
 		for _, namespace := range namespaces {
 			labelExpr := n.Label(namespace)
 
+			// Both endpoints have the same scope. An undirected match can
+			// schedule the same edge twice, even across different batches.
+			// Walk stored directions once and serialize batches sharing nodes.
 			deleteRelsQuery := `
 				CALL apoc.periodic.iterate(
-					"MATCH (n:` + labelExpr + ` {kg: $knowledge_id})-[r]-(m:` + labelExpr + ` {kg: $knowledge_id}) RETURN r",
+					"MATCH (n:` + labelExpr + ` {kg: $knowledge_id})-[r]->(m:` + labelExpr + ` {kg: $knowledge_id}) RETURN r",
 					"DELETE r",
-					{batchSize: 1000, parallel: true, params: {knowledge_id: $knowledge_id}}
+					{batchSize: 1000, parallel: false, params: {knowledge_id: $knowledge_id}}
 				) YIELD failedBatches, failedOperations, wasTerminated
 				RETURN failedBatches, failedOperations, wasTerminated
         	`
@@ -236,7 +239,7 @@ func (n *Neo4jRepository) DelGraph(ctx context.Context, namespaces []types.NameS
 				CALL apoc.periodic.iterate(
 					"MATCH (n:` + labelExpr + ` {kg: $knowledge_id}) RETURN n",
 					"DELETE n",
-					{batchSize: 1000, parallel: true, params: {knowledge_id: $knowledge_id}}
+					{batchSize: 1000, parallel: false, params: {knowledge_id: $knowledge_id}}
 				) YIELD failedBatches, failedOperations, wasTerminated
 				RETURN failedBatches, failedOperations, wasTerminated
         	`
