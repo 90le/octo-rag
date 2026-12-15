@@ -18,6 +18,8 @@
 
 ## Octo RAG 重构
 
+设计评审先看[六个项目的协作调研](roadmap/octo-rag/agent-research.md)、[智能体和专家团方案](roadmap/octo-rag/experts-and-access.md#方案总览)及[草稿差距与恢复条件](roadmap/octo-rag/PLAN.md#草稿差距与恢复条件)。以下文档记录目标和验收范围，线上使用以产品文档为准。
+
 本轮聚焦企业知识服务与统一智能体协作。先核对[会话控制与话题切换](roadmap/octo-rag/PRD.md#会话控制与话题切换)和[先保存后发送](roadmap/octo-rag/skills-and-delivery.md#先保存后发送)。先读[PRD v2.1.1 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。实施统一智能体前核对[协作执行规则](roadmap/octo-rag/experts-and-access.md#协作执行规则)与[验收矩阵](roadmap/octo-rag/PLAN.md#统一协作验收矩阵)。
 
 - [维护基线](roadmap/octo-rag/maintenance-baseline.md)记录入口和依赖、上游差异、重复能力、退出及更名风险。
