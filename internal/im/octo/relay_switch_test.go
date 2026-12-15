@@ -60,3 +60,50 @@ func TestRelayExplicitProductsOnly(t *testing.T) {
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 1, f.replies.Load())
 }
+
+// Explicit persisted product permissions are independent of the current
+// internal collaboration preference. Exercise actual admission and delivery.
+func TestRelayPersistedExternalSwitchMatrix(t *testing.T) {
+	for _, mode := range []string{types.CollaborationModeOff, types.CollaborationModeAuto, types.CollaborationModeRequired} {
+		for _, external := range []string{"disabled", "selected"} {
+			t.Run(mode+"/"+external, func(t *testing.T) {
+				f := newRelayFlow(t)
+				id := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+				observeExpert(t, f, false)
+				ids := []string{}
+				if external == "selected" {
+					ids = append(ids, id)
+				}
+				encoded, err := json.Marshal(ids)
+				require.NoError(t, err)
+				require.NoError(t, f.a.db.Exec("INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,'agent','agent',?,?,'auto',1)", external, string(encoded)).Error)
+				in := f.question(t, "42", "alice", "请咨询 Example 如何配置")
+				in.AgentPolicy = &types.CollaborationConfig{Mode: mode}
+				var local bool
+				in.Local = func(context.Context) (string, error) { local = true; return "本地资料", nil }
+				handled, err := f.run(t, in)
+				require.NoError(t, err)
+				if external == "disabled" {
+					require.False(t, handled)
+					require.Zero(t, f.creates.Load())
+					require.Zero(t, f.asks.Load())
+					require.Zero(t, f.replies.Load())
+					return
+				}
+				require.True(t, handled)
+				require.Equal(t, mode == types.CollaborationModeRequired, local)
+				require.EqualValues(t, 1, f.asks.Load())
+				require.EqualValues(t, 1, f.replies.Load())
+				require.NoError(t, f.a.db.Exec("UPDATE octo_expert_policies SET mode='disabled', target_ids='[]',revision=revision+1 WHERE tenant_id=1 AND kind='agent' AND owner_id='agent'").Error)
+				follow := f.question(t, "43", "alice", "请咨询 Example 如何配置")
+				follow.AgentPolicy = in.AgentPolicy
+				follow.Local = in.Local
+				handled, err = f.run(t, follow)
+				require.NoError(t, err)
+				require.False(t, handled)
+				require.EqualValues(t, 1, f.asks.Load())
+				require.EqualValues(t, 1, f.replies.Load())
+			})
+		}
+	}
+}

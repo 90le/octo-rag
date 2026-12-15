@@ -386,5 +386,10 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 			match, reason, err = false, "scope_unavailable", nil
 		}
 	}
-	respond(c, http.StatusOK, gin.H{"candidate": match, "reason": reason, "strategy": view.Rule.Strategy, "revision": view.Revision, "dry_run": true, "sent": false}, err)
+	if err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	comparison := h.store.compareRelayRules(ctx, workspace, view, req.ScopeID, req.Role, req.Question, req.LocalOnly)
+	respond(c, http.StatusOK, gin.H{"candidate": match, "reason": reason, "strategy": view.Rule.Strategy, "revision": view.Revision, "dry_run": true, "sent": false, "comparison": comparison}, nil)
 }

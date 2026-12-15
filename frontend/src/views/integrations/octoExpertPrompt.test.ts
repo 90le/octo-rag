@@ -3,11 +3,11 @@ import { test } from 'node:test'
 import { expertProfilePrompt, unwrapProfileReply } from './octoExpertPrompt.ts'
 import { expertPromptLabels } from '../../i18n/locales/octoExpertPrompt.ts'
 
-test('collection prompt covers the read-only profile without asking for routing or credentials', () => {
+test('collection prompt covers the capability profile without asking for routing or credentials', () => {
   const fields = Array.from(expertProfilePrompt.matchAll(/^## (.+)$/gm), match => match[1])
   assert.deepEqual(fields, ['职责', '产品别名', '业务背景', '排除项', '示例问题', '反例', '答偏关键词'])
   assert.match(expertProfilePrompt, /^# <必填，产品/m)
-  assert.match(expertProfilePrompt, /只读/)
+  assert.match(expertProfilePrompt, /仅收集能力说明/)
   assert.doesNotMatch(expertProfilePrompt, /account_id|group_id|bot_uid|roles|scope_ids|strategy|reuse_policy/)
   assert.equal(Object.keys(expertPromptLabels).length, 6)
   for (const labels of Object.values(expertPromptLabels)) {

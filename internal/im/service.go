@@ -2537,7 +2537,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if team != nil {
 		stopped, failed := team.seal(ctx)
 		if err == nil && !stopped {
-			answer = team.checkedAnswer(answer)
+			answer = team.checkedAnswerAt(ctx, req.octoBinding, answer)
 		}
 		teamFailed = failed
 		if stopped || errors.Is(err, context.Canceled) {

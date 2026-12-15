@@ -56,6 +56,7 @@ func IMMemberSkillSnapshot(db *gorm.DB, tenant uint64, sandbox string, names []s
 
 type imMemberSkillKey struct{}
 
+// WithIMMemberSkillGrants pins the allowed member instructions for this turn.
 func WithIMMemberSkillGrants(ctx context.Context, grants []IMMemberSkillGrant) context.Context {
 	frozen := slices.Clone(grants)
 	for i := range frozen {

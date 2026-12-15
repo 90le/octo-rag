@@ -221,8 +221,8 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				if strings.Contains(p.Content, relayDone) {
 					t.Error("outbound question requires a protocol marker")
 				}
-				if len(p.Mention.UIDs) != 1 || !strings.HasPrefix(p.Content, "@"+p.Mention.UIDs[0]+" ") || !strings.HasSuffix(p.Content, relayInstruction) {
-					t.Error("missing directed native mention or protocol")
+				if len(p.Mention.UIDs) != 1 || !strings.HasPrefix(p.Content, "@"+p.Mention.UIDs[0]+" ") {
+					t.Error("missing directed native mention")
 					w.WriteHeader(400)
 					return
 				}
@@ -230,9 +230,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				if strings.Contains(p.Content, "原问题：") && (strings.Contains(p.Content, "Sample") || strings.Contains(p.Content, "依据不足")) {
 					t.Error("supplement copied the wrong product or a prior reply")
 				}
-				if p.Content == "@expert_bot Example 如何配置"+relayInstruction && f.asks.Load() > 1 && f.plainReplies.Load() ||
-					p.Content == "@expert_bot 还有哪些选项"+relayInstruction || p.Content == "@expert_bot 那下一步呢"+relayInstruction ||
-					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项"+relayInstruction {
+				if p.Content == "@expert_bot Example 如何配置" && f.asks.Load() > 1 && f.plainReplies.Load() ||
+					p.Content == "@expert_bot 还有哪些选项" || p.Content == "@expert_bot 那下一步呢" ||
+					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项" {
 					if f.plainReplies.Load() {
 						if request.Channel == testRelayChannel {
 							if strings.Contains(p.Content, "上个问题：") {

@@ -68,3 +68,22 @@ func TestGoalChangeKeepsOneVersionedExecution(t *testing.T) {
 	require.NoError(t, r.Supplement(ctx, s, "new", "请使用清晰文字"))
 	require.Equal(t, tasks[0].RunID, read(t, store, s).Changes[1].RetainedRun)
 }
+
+func TestGoalChangeReusesOnlyVerifiedEvidence(t *testing.T) {
+	g := &Group{Revision: 4, Members: []*Member{
+		{ID: "first", Name: "alpha", SessionID: "session", Runs: []*Run{{ID: "run", State: "succeeded", Result: Result{Answer: "done"}}}},
+		{ID: "second", Name: "beta", SessionID: "session2", Runs: []*Run{{ID: "other", State: "queued"}}},
+	}}
+	ctx := WithoutGoalFiles(WithRetainedRun(t.Context(), 4, "first", "run"))
+	require.ErrorIs(t, g.revise(ctx), ErrConflict)
+	require.False(t, current(g.Members[1]).CancelRequested)
+	publish(g, g.Members[0], current(g.Members[0]))
+	require.NoError(t, g.revise(ctx))
+	require.Len(t, g.Changes, 1)
+	require.Equal(t, int64(1), g.Changes[0].ReusedEvidence)
+	require.True(t, g.Changes[0].NoFiles)
+	require.Equal(t, []string{"other"}, g.Changes[0].Invalidated)
+	require.NoError(t, g.revise(t.Context()))
+	require.True(t, g.Changes[1].NoFiles)
+	require.Equal(t, int64(1), g.Changes[1].ReusedEvidence)
+}

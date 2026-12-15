@@ -62,6 +62,29 @@ func (s *octoExpertSelection) withMemberSkills(ctx context.Context, scope *Execu
 	if s == nil || s.plan == nil {
 		return ctx, nil
 	}
+	if s.team != nil && s.team.Policy.CoordinatorAgentID != "" && s.team.Policy.CoordinatorAgentID != s.team.LeadAgentID {
+		if b == nil || scope == nil || scopeFingerprint(scope) != b.scopeDigest || b.agentID != s.team.LeadAgentID || !s.team.Shared || len(s.experts) != len(s.plan.Members) || len(s.experts) < 2 {
+			return ctx, ErrScopeDenied
+		}
+		coord := types.IMMemberCoordinator{TenantID: b.tenantID, SessionID: b.sessionID, LeadID: b.agentID, TeamID: s.team.ID, TeamRevision: s.team.Revision, Prices: s.team.CoordinatorPrices, Plan: s.plan}
+		for i, e := range s.experts {
+			m := s.plan.Members[i]
+			if e.AgentID == b.agentID {
+				return ctx, ErrScopeDenied
+			}
+			if e.AgentID != s.team.Policy.CoordinatorAgentID {
+				continue
+			}
+			if coord.Name != "" || !e.AllowLeadership || !e.AllowDelegation || e.AgentID != m.AgentID || e.ModelID != m.ModelID || s.team.Experts[m.Name] != (oi.TeamExpertRef{ID: e.ID, Revision: e.Revision}) {
+				return ctx, ErrScopeDenied
+			}
+			coord.Name, coord.AgentID, coord.ModelID, coord.AgentVersion = m.Name, e.AgentID, e.ModelID, e.AgentVersion
+		}
+		if coord.Name == "" {
+			return ctx, ErrScopeDenied
+		}
+		ctx = types.WithIMMemberCoordinator(ctx, coord)
+	}
 	var grants []types.IMMemberSkillGrant
 	for i, m := range s.plan.Members {
 		if len(m.SkillNames) == 0 {

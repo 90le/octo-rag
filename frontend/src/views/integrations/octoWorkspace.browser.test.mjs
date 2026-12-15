@@ -137,7 +137,10 @@ const modules = {
       if (path.endsWith('/octo-permissions')) return { data: {
         decision: 'allowed', reason: 'authorized', knowledge_count: 3, capabilities: { knowledge: 'allowed', files: 'denied', mcp: 'unknown' },
       } }
-      if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?', reason: body.question === 'Example?' ? 'alias' : 'mixed_question' } }
+      if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?',
+        comparison: body.question === 'Example?' ? { action: 'product', reason: 'mention', strategy: 'auto',
+          candidates: [{ name: 'Edited', revision: 8, reason: 'alias', selected: true }], authorization: 'unknown', health: 'unknown' } : undefined,
+        reason: body.question === 'Example?' ? 'alias' : 'mixed_question' } }
       if (path.endsWith('/relay/profile/preview')) {
         if (body.document === 'invalid') throw { status: 400 }
         return { data: { saved: false, sent: false, draft: {
@@ -266,7 +269,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByLabel('产品名称').fill('Example')
     await relay.getByLabel('负责范围').fill('Example dashboard')
     const save = page.getByRole('button', { name: '保存草稿' })
-    const check = page.getByRole('button', { name: '预检', exact: true })
+    const check = page.getByRole('button', { name: '核对范围', exact: true })
     if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'step2.png') })
     await page.getByRole('button', { name: '返回', exact: true }).click()
     await page.getByRole('button', { name: '填写能力' }).click()
@@ -276,12 +279,14 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await save.isDisabled(), true)
     assert.equal(await relay.getByLabel('发问连接').isDisabled(), true)
     await check.click()
-    await page.getByText(/已核验群成员/).waitFor()
-    const activate = page.getByRole('button', { name: '确认启用', exact: true })
+    await relay.getByText(/专用群内全体成员/).waitFor()
+    const activate = page.getByRole('button', { name: '开启转询', exact: true })
     const back = page.getByRole('button', { name: '返回', exact: true })
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/只转询脱敏/).check()
-    assert.equal(await activate.isDisabled(), true)
+    assert.equal(await activate.isDisabled(), false)
+    assert.equal(await relay.getByRole('checkbox').count(), 0)
+    assert.equal(await relay.getByText(/已核验群成员/).isVisible(), false)
+    await relay.getByText('查看详情').click()
+    await relay.getByText(/已核验群成员/).waitFor()
     await back.click()
     await relay.getByLabel('产品名称').fill('Local')
     assert.equal(await check.isDisabled(), true)
@@ -313,31 +318,23 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await activate.count(), 0)
     await check.click()
     await relay.getByText(/其他区域/).waitFor()
-    await relay.getByText(/可直接回复正文/).waitFor()
+    await relay.getByText(/由产品侧判断/).waitFor()
     assert.equal(await relay.getByText(/RELAY_DONE/).count(), 0)
-    await relay.getByLabel(/全部 4 名成员/).check()
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/只转询脱敏/).check()
+    assert.equal(await activate.isDisabled(), false)
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
-    const pause = page.getByRole('button', { name: '暂停转询', exact: true })
+    const pause = page.getByRole('button', { name: '关闭转询', exact: true })
     await pause.click()
-    await relay.getByText(/已发出的提问无法撤回/).waitFor()
-    await back.click()
-    await pause.click()
-    await page.getByRole('button', { name: '确认暂停', exact: true }).click()
     await page.getByText(/已暂停全部来源/).waitFor()
     const changes = await page.evaluate(() => window.workspaceFixture.calls.filter(call => /\/(enable|pause)$/.test(call.path)))
     assert.deepEqual(changes, [
       { path: targets + '/key/enable', body: {
-        revision: 4, confirmation_token: 'preview-4', confirm_readonly: true, confirm_audience: true,
+        revision: 4, confirmation_token: 'preview-4', enable: true,
       } },
       { path: targets + '/key/pause', body: { revision: 5 } },
     ])
     // A membership change between preview and activation must invalidate the grant.
     await check.click()
-    await relay.getByLabel(/全部 4 名成员/).check()
-    await relay.getByLabel(/只转询脱敏/).check()
     await activate.click()
     await relay.getByText(/配置或身份已变化/).waitFor()
     assert.equal(await activate.count(), 0)
@@ -399,13 +396,11 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       aliases: ['Dashboard'], exclusions: ['Shipping'], positive_examples: ['Filter by date?'] })
     await check.click()
     await relay.getByText(/Advertising reports/).waitFor()
-    await relay.getByLabel(/只转询脱敏/).check()
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/都可以看到问答和上述业务背景/).check()
+    assert.equal(await activate.isDisabled(), false)
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
     assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.at(-1).body), {
-      revision: 7, confirmation_token: 'preview-6', confirm_readonly: true, confirm_audience: true, confirm_context: true,
+      revision: 7, confirmation_token: 'preview-6', enable: true,
     })
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await relay.waitFor({ state: 'detached' })
@@ -431,10 +426,14 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await areaSelect.selectOption('other')
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText(/匹配此规则 · 产品别名/).waitFor()
+    await simulation.getByText(/拟选用 · Edited v8/).waitFor()
+    await simulation.getByText(/未核实实际调用权限/).waitFor()
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'comparison.png') })
     assert.deepEqual((await expertWrites()).slice(count), [{ path: targets + '/key/preview',
       body: { scope_id: 'other', role: 'member', question: 'Example?' } }])
     await simulation.getByPlaceholder('输入模拟问题').fill('Two questions')
     assert.equal(await simulation.getByText(/匹配此规则 · 产品别名/).count(), 0)
+    assert.equal(await simulation.getByText(/拟选用/).count(), 0)
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText('问题包含多个请求，请拆开后分别模拟。').waitFor()
     assert.deepEqual((await expertWrites()).slice(count).map(v => v.path), [targets + '/key/preview', targets + '/key/preview'])
@@ -460,8 +459,6 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByText(/确认启用前/).waitFor()
     const candidate = (await expertWrites()).at(-1).body.candidate_rule
     assert.deepEqual(candidate.scope_ids, ['other', 'area', 'extra'])
-    await relay.getByLabel(/只转询脱敏/).check()
-    await relay.getByLabel(/全部 4 名成员/).check()
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body.candidate_rule, candidate)
@@ -481,7 +478,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByLabel('负责范围').fill('Report examples')
     await relay.getByText('高级设置（可选）').click()
     await relay.getByLabel(/业务背景/).fill('blocked')
-    const saveAndCheck = page.getByRole('button', { name: '保存并预检' })
+    const saveAndCheck = page.getByRole('button', { name: '保存并核对范围' })
     const start = (await expertWrites()).length
     await saveAndCheck.click()
     await page.getByText(/第 1 项含敏感内容/).waitFor()
@@ -489,7 +486,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByLabel(/业务背景/).fill('Reporting')
     await saveAndCheck.click()
     await activate.waitFor()
-    assert.equal(await activate.isDisabled(), true)
+    assert.equal(await activate.isDisabled(), false)
     assert.deepEqual((await expertWrites()).slice(start).map(v => v.path),
       [targets, targets + '/key/rule', targets + '/key/rule', targets + '/key/preflight'])
     if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'step3.png') })

@@ -103,6 +103,7 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
   const script = compileScript(parse(source).descriptor, { id: 'picker-lifecycle' }).content
     .replace('__expose();', '').replace('return __returned__', '__expose(__returned__); return __returned__')
   let items = [
+    { id: 'coordinated', revision: 1, lead_agent_id: 'lead', name: 'Coordinated', shared: true, owned: true, available: true, bound: false },
     { id: 'v2', revision: 2, lead_agent_id: 'lead', name: 'ServerTeam', shared: true, owned: true, available: true, bound: false },
     { id: 'bound-team', revision: 3, lead_agent_id: 'lead', name: 'BoundTeam', shared: true, owned: true, available: true, bound: true },
   ]
@@ -154,7 +155,7 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
   const ref = vue.ref<any>()
   const app = renderer.createApp({ render: () => vue.h(exports.default, {
     ref, lead: 'lead', draft: config, busy: false,
-    resources: { models: [], agents: [], skills: [], knowledgeBases: [] },
+    resources: { models: [], agents: [{ label: 'specialist', value: 'internal' }], skills: [], knowledgeBases: [] },
     local: [{ name: 'local-only', config }],
   }) })
   app.mount({})
@@ -174,14 +175,35 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
   assert.ok(vm.policyError)
   config.members.push({ name: 'other', agent_id: 'internal' } as any)
   vm.setPolicy({ roster: 'fixed', coordinator_agent_id: 'internal' })
-  vm.choice = 'team:v2'
+  vm.choice = 'team:coordinated'
   await settle()
   assert.equal(vm.roster, 'fixed')
   assert.equal(vm.leaders.length, 1)
   vm.coordinator = 'internal'
-  assert.ok(vm.policyError)
-  vm.shared = false
+  assert.equal(vm.policyError, 'agentTeam.server.coordScope')
+  vm.imGrants = [{ ...imGrant }]
   assert.equal(vm.policyError, '')
+  const owner = config.members[1] as any
+  owner.skill_names = ['skill']
+  assert.equal(vm.policyError, 'agentTeam.server.coordMembers')
+  owner.skill_names = []
+  assert.equal(vm.policyError, '')
+  const worker = config.members.shift()!
+  assert.equal(vm.policyError, 'agentTeam.server.coordMembers')
+  config.members.unshift({ ...worker, model_id: 'override' } as any)
+  assert.equal(vm.policyError, 'agentTeam.server.coordMembers')
+  config.members[0] = worker
+  config.members.push({ name: 'duplicate', agent_id: 'internal' } as any)
+  assert.equal(vm.policyError, 'agentTeam.server.invalidRole')
+  config.members.pop()
+  assert.equal(vm.canSave, true)
+  vm.save()
+  await settle()
+  const saved = calls.pop()!
+  assert.equal(saved.payload.shared, true)
+  assert.equal(saved.payload.policy.coordinator_agent_id, 'internal')
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.payload.im_grants)), [imGrant])
+  assert.equal(vm.canSave, false)
   config.members.pop()
 
   // 1. Import local template with shared IM binding (rejects *_bot, accepts valid grant).

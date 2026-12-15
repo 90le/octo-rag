@@ -13,6 +13,7 @@ import (
 // relayChannel lives for one immutable source receipt. A target can use a
 // different sending account from the one on which the employee asked.
 type relayChannel struct {
+	health map[string]*relayHealth
 	*relaySource
 	in                 im.ProductRelayInput
 	store              *oi.Store
@@ -112,6 +113,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			return oi.ErrRelayDenied
 		}
 		roster, err := a.PreflightRelay(ctx, uid, t.GroupID, t.BotUID)
+		f.health[t.ID].observe(ctx, err, false)
 		if err != nil {
 			return oi.ErrRelayDenied
 		}
@@ -123,7 +125,9 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
 	if f.window != nil {
 		n.Claims = windowClaims{f.claims, f.window}
-		n.beforeWrite = f.window.canAsk
+		n.beforeWrite = func(ctx context.Context) bool {
+			return f.health[t.ID].current(ctx) && f.window.canAsk(ctx)
+		}
 	}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
@@ -161,7 +165,9 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 	if current == "" && f.window != nil && !f.window.canAsk(ctx) {
 		return oi.RelayThreadStatus{}, oi.ErrRelayDenied
 	}
-	return n.ResolveRelayThread(ctx, t, key, current)
+	status, err := n.ResolveRelayThread(ctx, t, key, current)
+	f.health[t.ID].observe(ctx, err, false)
+	return status, err
 }
 
 // Check the final question size and disclosure policy before allocating a child.
@@ -210,7 +216,12 @@ func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child,
 	if err != nil {
 		return oi.RelayReplyPage{}, err
 	}
-	return n.SyncReplies(ctx, t, child, q, after)
+	page, err := n.SyncReplies(ctx, t, child, q, after)
+	answered := slices.ContainsFunc(page.Messages, func(m oi.RelayReply) bool {
+		return m.SenderID == t.BotUID && (m.QuoteID == q || m.VerifiedQuestionID == q) && m.Final
+	})
+	f.health[t.ID].observe(ctx, err, answered)
+	return page, err
 }
 
 func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, child, q string, through uint32) (oi.RelayReplyPage, error) {

@@ -95,8 +95,8 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		if team.LeadAgentID != b.agentID || team.ID == "" || team.Revision <= 0 || team.Config.Validate() != nil {
 			return nil, ErrScopeDenied
 		}
-		// A two-level coordinator cannot silently become an ordinary worker.
-		if team.Policy.CoordinatorAgentID != "" && team.Policy.CoordinatorAgentID != b.agentID {
+		independent := team.Policy.CoordinatorAgentID != "" && team.Policy.CoordinatorAgentID != b.agentID
+		if independent && (revision != "" || !team.Shared) {
 			return nil, ErrScopeDenied
 		}
 		policy = octoAgentPolicy(channel, preset, &team.Config)
@@ -117,6 +117,14 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			if err != nil || expert.ID != ref.ID || expert.Revision != ref.Revision ||
 				(m.AgentID != "" && m.AgentID != expert.AgentID) || (len(m.SkillNames) > 0 && !team.Policy.AllowMemberSkills) || m.ModelID != "" {
 				return nil, ErrScopeDenied
+			}
+			if independent && m.AgentID == team.Policy.CoordinatorAgentID {
+				if !expert.AllowLeadership || !expert.AllowDelegation || expert.ModelID == "" || expert.AgentVersion == "" || len(m.SkillNames) > 0 || expert.Excludes(text) {
+					return nil, ErrScopeDenied
+				}
+				out.experts = append(out.experts, expert)
+				members = append(members, m)
+				continue
 			}
 			if revision != "" && (m.Name != revision || len(m.SkillNames) == 0) {
 				continue
@@ -148,6 +156,9 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			if err := b.supplementTeam(ctx, catalog, out, &members, subjects, matched); err != nil {
 				return nil, err
 			}
+		}
+		if independent && len(members) < 2 {
+			return out, nil
 		}
 		if slices.Contains(matched, false) {
 			return out, nil
@@ -247,6 +258,12 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		member := types.CollaborationMember{
 			Name: m.Name, Role: strings.TrimSpace(e.Responsibility + " " + m.Role),
 			KnowledgeBaseIDs: allowed, SkillNames: []string{},
+		}
+		if team != nil && e.AgentID == team.Policy.CoordinatorAgentID {
+			// A planner sees the current request and approved task labels only.
+			member.AgentID = e.AgentID
+			member.ModelID = e.ModelID
+			member.KnowledgeBaseIDs = []string{}
 		}
 		if len(m.SkillNames) > 0 {
 			if team == nil || !team.Policy.AllowMemberSkills || e.SandboxConfigID == "" || e.AgentVersion == "" || m.AgentID != e.AgentID {

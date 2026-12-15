@@ -102,7 +102,14 @@ func channelMemberGrant(
 		}
 		specialist = &memberInstructionGrant{scope: g}
 	}
-	if (specialist == nil && member.AgentID != "" && member.AgentID != source.Agent.ID) ||
+	coord, has := types.IMMemberCoordinatorFromContext(ctx)
+	planner := has && coord.Name == member.Name
+	if planner {
+		if coord.AgentID != member.AgentID || member.ModelID != coord.ModelID || member.AgentID == source.Agent.ID || specialist != nil || member.KnowledgeBaseIDs == nil || len(member.KnowledgeBaseIDs) > 0 {
+			return channelWorkerGrant{}, collaboration.ErrScope
+		}
+		registered = nil
+	} else if (specialist == nil && member.AgentID != "" && member.AgentID != source.Agent.ID) ||
 		!channelModelAllowed(source, member) {
 		return channelWorkerGrant{}, collaboration.ErrScope
 	}
@@ -169,6 +176,12 @@ func channelMemberGrant(
 		Inherited: &inheritedAgentConfig{
 			Config: child, ToolNames: allowed, ModelID: modelID, SearchTargets: targets,
 		},
+	}
+	if planner {
+		saved.Agent.ID = member.AgentID
+		saved.Inherited.Config.SystemPrompt = plannerNote
+		saved.Inherited.Config.UseCustomSystemPrompt = true
+		saved.Inherited.Config.MaxIterations = 1
 	}
 	data, err := json.Marshal(saved)
 	if err != nil {

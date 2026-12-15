@@ -9,6 +9,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// Roster policies restrict dynamic selection to approved members.
 const (
 	TeamFixed    = "fixed"
 	TeamFlexible = "flexible"
@@ -65,7 +66,14 @@ func (s *Store) validateTeamPolicy(ctx context.Context, c types.Caller, r TeamTe
 		return ErrInvalid
 	}
 	if p.CoordinatorAgentID != "" && p.CoordinatorAgentID != r.LeadAgentID && r.Shared {
-		return errCoordinatorUnavailable
+		if len(d.IMGrants) == 0 || len(d.Config.Members) < 2 || d.Config.Mode == types.CollaborationModeOff {
+			return errCoordinatorUnavailable
+		}
+		for _, m := range d.Config.Members {
+			if m.ModelID != "" || (m.AgentID == p.CoordinatorAgentID && len(m.SkillNames) != 0) {
+				return errCoordinatorUnavailable
+			}
+		}
 	}
 	for _, ref := range p.Supplements {
 		if !validID(ref.ID) || ref.Revision <= 0 {

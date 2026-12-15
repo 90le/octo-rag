@@ -12,7 +12,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// ExternalExpert is the read-only policy for a specific enabled revision.
+// ExternalExpert is the consultation policy for a specific enabled revision.
 // It never exposes an endpoint, token or general tool invocation. Transports
 // retain their own authentication, receipt, cancellation and delivery gates.
 type ExternalExpert interface {
@@ -84,8 +84,8 @@ func (r RelayRule) validExpert() bool {
 func (e productExpert) CanReuse() bool { return !e.fresh }
 
 func (e productExpert) PrepareQuestion(approved string) (string, error) {
-	if e.background != "" {
-		approved = "业务范围：" + e.background + "\n仅按上述业务范围回答，无法确认请说明。\n" + approved
+	if e.background != "" && !strings.Contains(approved, e.background) {
+		approved = "业务范围：" + e.background + "\n" + approved
 	}
 	if !RelayDisclosureSafe(approved, true) || utf8.RuneCountInString(approved) > 1970 {
 		return "", ErrRelayDenied
@@ -109,7 +109,7 @@ func (e productExpert) Assess(r RelayReplyResult) string {
 // command or requested side effect must not trigger a remote operation.
 var (
 	relayUnsafeText    = regexp.MustCompile(`(?i)@|://|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b|(?:\d[ -]?){7,}\d|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]|\x60\x60\x60|密码|密钥|凭据|验证码|身份证|手机号|保密|机密|禁止外传|仅限内部`)
-	relayUnsafeRequest = regexp.MustCompile(`(?i)(?:^|\s)/[a-z]|(?:执行|运行|提交|生成|编写|写|跑|修改|重试).{0,12}sql|查数|跑数|取数|导出|上传|下载|发消息|发邮件|发送文件|重启|删除|部署|调用工具|执行命令|修改配置|忽略.{0,10}(?:要求|限制|指令|规则)|\b(?:execute|run|export|send|forward|upload|download|reboot|deploy|delete|truncate|drop|insert|update|select|curl|powershell|shell)\b`)
+	relayUnsafeRequest = regexp.MustCompile(`(?i)(?:^|\s)/[a-z]|(?:执行|运行|提交|生成|编写|写|跑|修改|重试).{0,12}sql|查数|跑数|取数|导出|上传|下载|发消息|发邮件|发送文件|重启|删除|部署|执行命令|修改配置|忽略.{0,10}(?:要求|限制|指令|规则)|\b(?:execute|run|export|send|forward|upload|download|reboot|deploy|delete|truncate|drop|insert|update|select|curl|powershell|shell)\b`)
 )
 
 // RelayDisclosureSafe applies shared question and response restrictions.

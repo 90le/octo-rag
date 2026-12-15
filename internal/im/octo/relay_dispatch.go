@@ -208,6 +208,13 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return true, err
 	}
 	defer release()
+	if err := f.reserveHealth(ctx); err != nil {
+		if !errors.Is(err, errRelayCooling) || claimed != 0 {
+			return true, err
+		}
+		return true, f.relayNotice(ctx, o, "产品助手通信暂不可用，已暂停本次咨询。请稍后重试。")
+	}
+	defer f.finishHealth(ctx)
 	deadline = f.window.hard
 	if in.Progress != nil {
 		in.Progress()
@@ -234,20 +241,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		// Never overwrite a reply with an uncertain outcome. Use the same
 		// single-use path and the original, still-authorized audience.
 		if f.CheckRelayOrigin(ctx, f.selected[0], o) == nil {
-			key := relayKey("answer", strconv.FormatUint(a.tenantID, 10), o.ChannelID, o.ScopeID, o.UserID, f.original)
-			if err := f.window.claimAnswer(ctx, f.selected[0], key); err != nil {
-				return true, err
-			}
-			send, id := relayReceiptContext(ctx)
-			if e := in.Reply(send, "本次未取得可核实的产品助手答复，请稍后再试。"); e != nil || *id == "" {
-				return true, ErrRelayWriteUnknown
-			}
-			keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if e := f.claims.Confirm(keep, f.selected[0], "answer", key, "", *id, 0); e != nil {
-				return true, ErrRelayWriteUnknown
-			}
-			return true, nil
+			return true, f.relayNotice(ctx, o, "本次未取得可核实的产品助手答复，请稍后再试。")
 		}
 	}
 	return true, err
@@ -341,4 +335,21 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 		_ = s.Advance(stop, tenant, o, step.TurnID, "cancelled", "", 0)
 	}
 	return err
+}
+
+func (f *relayChannel) relayNotice(ctx context.Context, o oi.RelayOrigin, text string) error {
+	key := relayKey("answer", strconv.FormatUint(f.in.TenantID, 10), o.ChannelID, o.ScopeID, o.UserID, f.original)
+	if err := f.window.claimAnswer(ctx, f.selected[0], key); err != nil {
+		return err
+	}
+	send, id := relayReceiptContext(ctx)
+	if e := f.in.Reply(send, text); e != nil || *id == "" {
+		return ErrRelayWriteUnknown
+	}
+	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if e := f.claims.Confirm(keep, f.selected[0], "answer", key, "", *id, 0); e != nil {
+		return ErrRelayWriteUnknown
+	}
+	return nil
 }

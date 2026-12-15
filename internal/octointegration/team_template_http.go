@@ -136,7 +136,7 @@ func (h *Handler) changeTeam(c *gin.Context, op string) {
 		return e
 	})
 	if errors.Is(err, errCoordinatorUnavailable) {
-		c.JSON(http.StatusConflict, gin.H{"code": "team_coordinator_unavailable", "error": "Independent coordinators require nested delegation support. Save privately or use the entry agent."})
+		c.JSON(http.StatusConflict, gin.H{"code": "team_coordinator_unavailable", "error": "An independent coordinator requires a published model, a separate worker, an explicit IM binding and no model overrides or coordinator skills."})
 		return
 	}
 	respond(c, http.StatusOK, out, err)

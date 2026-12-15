@@ -145,6 +145,8 @@ func TestRelaySourceRejectsSensitiveOrActionableText(t *testing.T) {
 		require.False(t, relayDisclosureSafe(text, true), text)
 	}
 	require.True(t, relayDisclosureSafe("Example 的 SQL 语法是什么？", true))
+	require.True(t, relayDisclosureSafe("Example 请调用工具核对指标定义", true))
+	require.False(t, relayDisclosureSafe("Example 调用工具发送文件", true))
 }
 
 func TestRelayAnswerBodyPreservesMarkdown(t *testing.T) {

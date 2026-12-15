@@ -5,11 +5,15 @@ import "time"
 // RelayQualityWindow is provided by a trusted reviewer integration, never
 // decoded from a question or model output. It may only break a semantic tie:
 // explicit requests and homonyms always retain their clarification rules.
+// octo_quality_reviews contains moderation dispositions and model findings
+// for a whole answer, not attributed human judgments of a product subquestion.
+// Never synthesize votes from those, receipt counts or document retests.
 type RelayQualityWindow struct {
 	Category string
 	Samples  []RelayQualitySample
 }
 
+// RelayQualitySample records one versioned assessment for a subquestion.
 type RelayQualitySample struct {
 	TenantID                                   uint64
 	ScopeID, TargetID, Category, SubquestionID string
@@ -37,11 +41,11 @@ func (w RelayQualityWindow) ratings(tenant uint64, scope string, now time.Time, 
 	}
 	seen := map[string]votes{}
 	for _, s := range w.Samples {
-		if s.TenantID != tenant || s.ScopeID != scope || s.Category != w.Category || s.TargetID != c.ID || s.Revision != c.Revision || s.SubquestionID == "" || !s.Real || s.Cancelled || s.Observed.Before(now.Add(-30*24*time.Hour)) || s.Observed.After(now) {
+		if s.TenantID != tenant || s.ScopeID != scope || s.Category != w.Category || s.TargetID != c.ID || s.Revision != c.Revision || s.SubquestionID == "" || !s.Real || s.Observed.Before(now.Add(-30*24*time.Hour)) || s.Observed.After(now) {
 			continue
 		}
 		v := seen[s.SubquestionID]
-		if s.Disputed {
+		if s.Disputed || s.Cancelled {
 			v = votes{vote{true, true}, vote{true, true}}
 		}
 		record(&v.useful, s.Useful)

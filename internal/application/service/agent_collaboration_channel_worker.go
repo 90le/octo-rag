@@ -105,6 +105,14 @@ func (s *AgentCollaboration) runChannel(
 	if err := s.authorizeChannel(worker, t); err != nil {
 		return collaboration.Result{}, true, err
 	}
+	if t.coordinator != nil && w.Member.Name == t.coordinator.Name {
+		planErr := t.coordinator.dispatch(worker, t, w, result)
+		result.Answer = ""
+		if planErr != nil {
+			return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, true, planErr
+		}
+		result.Answer = "负责人已完成分工，等待成员核实。"
+	}
 	if revision := grant.revision; revision != nil {
 		if len(result.Artifacts) > 0 {
 			return collaboration.Result{}, true, collaboration.ErrScope

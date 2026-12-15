@@ -134,7 +134,7 @@ func TestRelayDiscoveryReauthorizesBeforeNextModel(t *testing.T) {
 	require.NoError(t, err)
 	in.Question = "不同平台的数据如何对接"
 	calls := 0
-	embed := func(v []string) ([][]float32, error) {
+	embed := func(_ []string) ([][]float32, error) {
 		calls++
 		return [][]float32{{1, 0}, {1, 0}, {0, 1}, {0, 1}, {0, 1}}, nil
 	}

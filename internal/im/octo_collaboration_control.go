@@ -209,6 +209,7 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 			summary += teamControlHints(t.id, status)
 		}
 		if !closing && control.Supplement != nil && len(status.Tasks) > 1 && status.Revision > 0 {
+			summary += "\n复制保留指令会停止其他分支。可在末尾加空格和「只给三点结论，不发附件」。"
 			for i, task := range status.Tasks {
 				if retentionEligible(task) {
 					summary += fmt.Sprintf("\n补充指令 %s 只保留第%d项 %s", t.id, i+1, keepTaskSelector(t.id, status, i))
@@ -234,10 +235,26 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 				return teamUnavailable
 			}
 			t.noFiles = true
+			ctx = collaboration.WithoutGoalFiles(ctx)
 			t.mu.Unlock()
 		}
-		instruction, selector := cutTeamField(c.content)
+		instruction, remainder := cutTeamField(c.content)
+		selector, amendment := cutTeamField(remainder)
 		if index, explicit := keepTaskIndex(instruction); explicit {
+			// A retained run can support a smaller summary of the same evidence.
+			// Do not apply arbitrary new actions to an old snapshot.
+			switch amendment {
+			case "", "只给三点结论":
+			case "不发附件", "只给三点结论，不发附件":
+				if !hold {
+					return teamUnavailable
+				}
+			default:
+				if hold {
+					return "已禁止继续发送附件，未修改分工。请复制详情中的完整保留指令。"
+				}
+				return "未修改任务。请复制详情中的完整保留指令，或在完成后另行提问。"
+			}
 			if index < 0 || index >= len(status.Tasks) || status.Revision <= 0 || selector == "" || selector != keepTaskSelector(t.id, status, index) {
 				if hold {
 					return "已禁止继续发送附件。请另行查看详情并复制完整保留指令，尚未修改分工。"
@@ -248,6 +265,9 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 			if !retentionEligible(task) {
 				return teamUnavailable
 			}
+			if amendment != "" {
+				instruction += "，" + amendment
+			}
 			change := collaboration.WithRetainedRun(ctx, status.Revision, task.ID, task.RunID)
 			if err := control.Supplement(change, b.msg.MessageID, instruction); err != nil {
 				return "任务状态已变化或无法确认修订，请重新查看详情。"
@@ -255,9 +275,16 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 			t.mu.Lock()
 			t.retainedRun = task.RunID
 			t.mu.Unlock()
-			return fmt.Sprintf("仅保留成员 %d。已请求停止其他分支，已发出的消息无法撤回。", index+1)
+			summary := fmt.Sprintf("仅保留成员 %d。已请求停止其他分支，已发出的消息无法撤回。", index+1)
+			if hold {
+				summary += " 已禁止后续附件发送。"
+			}
+			return summary
 		}
-		if !hold && strings.Contains(c.content, "只保留") {
+		if hold && strings.Contains(c.content, "只保留") {
+			return "已禁止继续发送附件，未修改分工。请复制详情中的完整保留指令。"
+		}
+		if strings.Contains(c.content, "只保留") {
 			return "未修改分工，请查看详情并复制完整保留指令。"
 		}
 		if err := control.Supplement(ctx, b.msg.MessageID, c.content); err != nil {

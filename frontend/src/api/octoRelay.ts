@@ -62,9 +62,7 @@ interface RelayConfirmation {
   candidate_rule?: RelayRule
   revision: number
   confirmation_token: string
-  confirm_readonly: boolean
-  confirm_audience: boolean
-  confirm_context?: boolean
+  enable: true
 }
 type RelayState = Pick<RelayTarget, 'enabled' | 'revision'>
 
@@ -107,5 +105,14 @@ export interface RelayOperations {
 }
 
 export const relayOperations = (id: string) => get<Response<RelayOperations>>(endpoint(id) + '/operations')
+export interface RelayComparison {
+  action: string
+  reason: string
+  strategy: string
+  candidates: { name: string; revision: number; reason: string; selected: boolean }[]
+  authorization: 'unknown'
+  health: 'unknown'
+}
+
 export const simulateRelay = (id: string, input: { scope_id: string; role: string; question: string }) =>
-  post<Response<{ candidate: boolean; reason?: string; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)
+  post<Response<{ candidate: boolean; comparison?: RelayComparison; reason?: string; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)

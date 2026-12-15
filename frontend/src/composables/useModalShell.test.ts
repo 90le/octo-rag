@@ -56,6 +56,11 @@ function fixture() {
     '@/api/agent': { listIMChannels: async () => ({ data: [] }) },
     '@/api/assistant': { ASSISTANT_ACCESS_LEVELS: ['read_only', 'confirm', 'auto_write'] },
     '@/api/embed': { listEmbedChannels: async () => ({ data: [] }) },
+    '@/api/expertPolicy': {
+      readExpertPolicy: async () => ({
+        success: true, data: { mode: 'inherit', strategy: 'inherit', target_ids: [], revision: 0 },
+      }),
+    },
     '@/api/skill': {},
     '@/api/initialization': {},
     '@/api/knowledge-base': { mergeImageActions: () => ({ ocr: { on: [], on_unobserved: true } }) },
@@ -151,6 +156,26 @@ test('KB defaults prefill only a new form and leave image parsing and transcript
     vm.formData.asrConfig.modelId = ''
     vm.applyDefaultModelsIfEmpty()
     assert.equal(vm.formData.asrConfig.modelId, '', 'do not apply new defaults to an existing knowledge base')
+  } finally { unmount() }
+})
+
+test('loading and saving a separate agent policy leaves the editor clean and resets on close', async () => {
+  const f = fixture()
+  const props = vue.reactive({
+    visible: true, mode: 'edit',
+    agent: { id: 'agent', tenant_id: 7, name: 'Original', config: { model_id: 'model' } },
+  })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  try {
+    await settle()
+    assert.equal(vm.expertPolicy.mode, 'inherit')
+    vm.policySaved({ mode: 'disabled', strategy: 'inherit', target_ids: [], revision: 1 })
+    await settle()
+    assert.equal(vm.expertPolicy.mode, 'disabled')
+    assert.equal(vm.modalShell.isDirty(), false)
+    props.visible = false
+    await settle()
+    assert.equal(vm.expertPolicy, undefined)
   } finally { unmount() }
 })
 

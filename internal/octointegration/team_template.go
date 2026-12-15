@@ -37,17 +37,18 @@ type TeamIMGrant = expertIMGrant
 
 // TeamTemplate is a checked projection for the requesting actor, not a grant.
 type TeamTemplate struct {
-	SkillDigests map[string]string         `json:"-"`
-	Policy       TeamPolicy                `json:"policy"`
-	ID           string                    `json:"id"`
-	Revision     int64                     `json:"revision"`
-	Name         string                    `json:"name"`
-	LeadAgentID  string                    `json:"lead_agent_id"`
-	Shared       bool                      `json:"shared"`
-	Owned        bool                      `json:"owned"`
-	Config       types.CollaborationConfig `json:"config"`
-	Experts      map[string]TeamExpertRef  `json:"experts"`
-	IMGrants     []TeamIMGrant             `json:"im_grants,omitempty"`
+	CoordinatorPrices map[string]*types.CollaborationPricing `json:"-"`
+	SkillDigests      map[string]string                      `json:"-"`
+	Policy            TeamPolicy                             `json:"policy"`
+	ID                string                                 `json:"id"`
+	Revision          int64                                  `json:"revision"`
+	Name              string                                 `json:"name"`
+	LeadAgentID       string                                 `json:"lead_agent_id"`
+	Shared            bool                                   `json:"shared"`
+	Owned             bool                                   `json:"owned"`
+	Config            types.CollaborationConfig              `json:"config"`
+	Experts           map[string]TeamExpertRef               `json:"experts"`
+	IMGrants          []TeamIMGrant                          `json:"im_grants,omitempty"`
 }
 
 type teamDefinition struct {
@@ -214,6 +215,9 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 				if err != nil || e.AgentID != m.AgentID || (m.AgentID == d.Policy.CoordinatorAgentID && !e.AllowLeadership) || !e.AllowDelegation || !teamSubset(e.KnowledgeBaseIDs, m.KnowledgeBaseIDs) || !teamSubset(e.Skills, m.SkillNames) {
 					return access.ErrForbidden
 				}
+				if r.Shared && m.AgentID == d.Policy.CoordinatorAgentID && e.ModelID == "" {
+					return errCoordinatorUnavailable
+				}
 				if creating {
 					for _, g := range d.IMGrants {
 						if _, err := s.ResolveIMExpert(ctx, r.TenantID, g.AccountID, g.ScopeID, g.UserID, ref.ID, ref.Revision); err != nil {
@@ -225,7 +229,7 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 				return access.ErrForbidden
 			}
 		}
-		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) || (!(d.Policy.AllowMemberSkills && r.Shared && len(d.IMGrants) > 0) && !teamSkillsAllowed(db, &lead, m.SkillNames)) || !teamSkillsAllowed(db, &member, m.SkillNames) {
+		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) || ((!d.Policy.AllowMemberSkills || !r.Shared || len(d.IMGrants) == 0) && !teamSkillsAllowed(db, &lead, m.SkillNames)) || !teamSkillsAllowed(db, &member, m.SkillNames) {
 			return access.ErrForbidden
 		}
 		if d.Policy.AllowMemberSkills && len(m.SkillNames) > 0 {
@@ -273,12 +277,21 @@ func (s *Store) projectTeam(ctx context.Context, c types.Caller, r TeamTemplateR
 	if im != nil || !owned {
 		d.IMGrants = nil
 	}
+	var prices map[string]*types.CollaborationPricing
+	if im != nil && d.Policy.CoordinatorAgentID != "" && d.Policy.CoordinatorAgentID != r.LeadAgentID {
+		prices = make(map[string]*types.CollaborationPricing)
+		for _, m := range d.Config.Members {
+			if m.Pricing != nil {
+				prices[m.Name] = m.Pricing
+			}
+		}
+	}
 	if im != nil || !c.Role.HasPermission(types.TenantRoleAdmin) {
 		for i := range d.Config.Members {
 			d.Config.Members[i].Pricing = nil
 		}
 	}
-	return TeamTemplate{SkillDigests: d.SkillDigests, Policy: d.Policy, ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants}, nil
+	return TeamTemplate{CoordinatorPrices: prices, SkillDigests: d.SkillDigests, Policy: d.Policy, ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants}, nil
 }
 
 // ResolveTeamTemplate checks only a live version. Historical data cannot restore revoked rights.

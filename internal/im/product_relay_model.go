@@ -14,6 +14,7 @@ type relayModelService interface {
 	LocalRelayEmbedder(context.Context, []string) (func(context.Context, []string) ([][]float32, error), error)
 }
 
+// ConfigureRelayModels installs the local ranking model resolver.
 func (s *Service) ConfigureRelayModels(models interfaces.ModelService) {
 	s.relayModels, _ = models.(relayModelService)
 }

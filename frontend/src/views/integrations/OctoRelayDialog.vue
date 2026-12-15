@@ -1,34 +1,27 @@
 <template>
   <t-dialog :visible="true" attach="body" placement="center" :header="scope ? tr('title') : center(targetId ? 'edit' : 'add')" width="min(674px, 94vw)"
     :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="close">
-    <div v-if="decision && current && summary" class="relay decision">
+    <div v-if="preview && current && summary" class="relay decision">
       <strong v-if="creating">3 / 3 · {{ tr('grant') }}</strong>
       <small v-else>{{ tr(current.enabled ? 'enabled' : 'disabled') }}</small>
       <p><strong>{{ summary.name }} · {{ tr(summary.strategy) }}</strong></p>
       <p>{{ destinationLabel }}</p>
-      <template v-if="decision === 'enable'">
-        <p>{{ summary.responsibility }}</p>
-        <p v-if="summary.aliases.length">{{ tr('aliases') }} · {{ summary.aliases.join(' / ') }}</p>
-        <p v-for="key in dates.filter(d => summary?.[d])" :key="key">{{ tr(key) }} · {{ summary[key] }}</p>
-        <p v-if="candidate" class="notice">{{ tr('liveHint') }} · v{{ current.revision }} → v{{ current.revision + 1 }}</p>
-      </template>
+      <p v-if="candidate" class="notice">{{ tr('liveHint') }} · v{{ current.revision }} → v{{ current.revision + 1 }}</p>
       <p>{{ tr('scopeCount', { roles: summary.roles.map(role => tr(role)).join(' / '), count: summary.scope_ids.length }) }}</p>
       <ul>
         <li v-for="id in summary.scope_ids" :key="id">{{ scopeLabel(id) }}</li>
       </ul>
-      <fieldset v-if="decision === 'enable' && preview" :disabled="busy || expired">
-        <legend>{{ tr('grant') }}</legend>
-        <p>{{ tr('ownIdentity') }}</p>
-        <p class="notice">{{ tr('terminal') }}</p>
-        <p v-if="summary.business_context" class="notice"><strong>{{ tr('outbound') }}</strong><br>{{ summary.business_context }}</p>
+      <p class="notice">{{ tr('audience') }}</p>
+      <p v-if="summary.business_context" class="notice"><strong>{{ tr('outbound') }}</strong><br>{{ summary.business_context }}</p>
+      <p>{{ tr('ownIdentity') }}</p>
+      <details>
+        <summary>{{ tr('audienceDetails') }}</summary>
+        <p>{{ tr('checked', { members: preview.member_count, bots: preview.bot_count }) }}</p>
+        <p>{{ summary.responsibility }}</p>
+        <p v-if="summary.aliases.length">{{ tr('aliases') }} · {{ summary.aliases.join(' / ') }}</p>
+        <p v-for="key in dates.filter(d => summary?.[d])" :key="key">{{ tr(key) }} · {{ summary[key] }}</p>
         <p>{{ tr('reuse') }} · {{ tr(summary.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto') }}</p>
-        <label><input type="checkbox" v-model="readonlyConfirmed"> {{ tr('readonly') }}</label>
-        <label><input type="checkbox" v-model="audienceConfirmed"> {{ tr(summary.business_context ? 'audienceContext' : 'audience', { members: preview.member_count, bots: preview.bot_count }) }}</label>
-      </fieldset>
-      <template v-else>
-        <p><strong>{{ tr('pauseTitle') }}</strong></p>
-        <p>{{ tr('pauseImpact') }}</p>
-      </template>
+      </details>
     </div>
     <div v-else ref="panel" class="relay">
       <strong v-if="creating">{{ step }} / 3 · {{ tr(step === 1 ? 'recipient' : 'topic') }}</strong>
@@ -178,11 +171,11 @@
       </fieldset>
     </div>
     <template #footer>
-      <div v-if="decision" class="footer">
-        <small v-if="decision === 'enable'" role="status">{{ expired ? tr('expired') : tr('expiry', { time: expiryLabel }) }}</small>
+      <div v-if="preview" class="footer">
+        <small role="status">{{ expired ? tr('expired') : tr('expiry', { time: expiryLabel }) }}</small>
         <t-button variant="outline" :disabled="busy" @click="clearDecision">{{ tr('back') }}</t-button>
-        <t-button :theme="decision === 'enable' ? 'primary' : 'danger'" :disabled="busy || !canConfirm" @click="confirmDecision">
-          {{ tr(decision === 'enable' ? 'enable' : 'pauseConfirm') }}
+        <t-button :disabled="busy || !canConfirm" @click="setEnabled(true)">
+          {{ tr('enable') }}
         </t-button>
       </div>
       <div v-else-if="creating" class="footer">
@@ -197,7 +190,7 @@
       <div v-else class="footer">
         <small role="status" :class="{ invalid: !!blocked }">{{ blocked || notice || tr(current?.enabled ? 'liveHint' : 'hint') }}</small>
         <t-button variant="outline" :disabled="busy" @click="close">{{ tr('cancel') }}</t-button>
-        <t-button v-if="current?.enabled && current.rule" variant="outline" theme="danger" :disabled="busy || stale" @click="decision = 'pause'">{{ tr('pause') }}</t-button>
+        <t-button v-if="current?.enabled && current.rule" variant="outline" theme="danger" :disabled="busy || stale" @click="setEnabled(false)">{{ tr('pause') }}</t-button>
         <t-button variant="outline" :disabled="busy || stale || dirty || !current?.rule || adding || !sourceReady" @click="preflight()">{{ tr('check') }}</t-button>
         <t-button v-if="current?.enabled" :disabled="busy || stale || !canSave" @click="preflight(candidatePayload())">{{ tr('checkChange') }}</t-button>
         <t-button v-else :disabled="busy || stale || !canSave" @click="save()">{{ tr('save') }}</t-button>
@@ -441,7 +434,7 @@ async function run(fn: () => Promise<void>, write = false) {
   try { await fn() }
   catch (e) {
     if (!active) return
-    const editingRule = !decision.value
+    const editingRule = !preview.value
     clearDecision()
     notice.value = ''
     const issue = e as { status?: number; field?: string; code?: string; line?: number }
@@ -560,30 +553,27 @@ async function save(keepStep = false) {
   }, true)
 }
 const scopeNames = ref(new Map<string, string>())
-const decision = ref<'enable' | 'pause' | null>(null)
 const candidate = ref<RelayRule>()
 const summary = computed(() => candidate.value ?? current.value?.rule)
 const preview = ref<RelayMembership>()
-const readonlyConfirmed = ref(false), audienceConfirmed = ref(false), expired = ref(false)
+const expired = ref(false)
 const expiryLabel = computed(() => new Date((preview.value?.expires_at || 0) * 1000).toLocaleTimeString())
-const canConfirm = computed(() => !stale.value && (decision.value === 'pause'
-  ? current.value?.enabled
-  : !!preview.value && !expired.value && readonlyConfirmed.value && audienceConfirmed.value && (candidate.value ? JSON.stringify(candidate.value) === JSON.stringify(candidatePayload()) : !dirty.value) && sourceReady.value))
+const canConfirm = computed(() => !stale.value && !!preview.value && !expired.value && sourceReady.value &&
+  (candidate.value ? JSON.stringify(candidate.value) === JSON.stringify(candidatePayload()) : !dirty.value))
 let expiryTimer: number | undefined
 function clearDecision() {
   window.clearTimeout(expiryTimer)
   candidate.value = undefined
-  decision.value = null
   preview.value = undefined
-  readonlyConfirmed.value = audienceConfirmed.value = expired.value = false
+  expired.value = false
 }
 function scopeLabel(id: string) {
   const name = id === props.scope?.id ? props.source : scopeNames.value.get(id) || available.value.get(id)
   return name && name !== id ? name + ' · ' + id : id
 }
-function confirmDecision() {
-  const target = current.value, enabling = decision.value === 'enable', proof = preview.value
-  if (!target?.rule || busy.value || !canConfirm.value || (target.enabled === enabling && !candidate.value)) return
+function setEnabled(enabling: boolean) {
+  const target = current.value, proof = preview.value
+  if (!target?.rule || busy.value || stale.value || (enabling ? !canConfirm.value || (target.enabled && !candidate.value) : !target.enabled)) return
   void run(async () => {
     let data: Pick<RelayTarget, 'revision' | 'enabled'>
     if (enabling) {
@@ -594,9 +584,8 @@ function confirmDecision() {
       }
       data = (await enableRelay(target.id, {
         revision: target.revision, confirmation_token: proof.confirmation_token,
-        confirm_readonly: readonlyConfirmed.value, confirm_audience: audienceConfirmed.value,
+        enable: true,
         ...(candidate.value ? { candidate_rule: candidate.value } : {}),
-        ...(summary.value?.business_context ? { confirm_context: true } : {}),
       })).data
     } else {
       data = (await pauseRelay(target.id, target.revision)).data
@@ -627,7 +616,7 @@ function preflight(change?: RelayRule) {
       notice.value = tr(data.blocked_reason)
       return
     }
-    notice.value = tr('checked', { members: data.member_count, bots: data.bot_count })
+    notice.value = tr('verifiedOnly')
     if (!data.affected_scopes) return
     const names = new Map(data.affected_scopes.map(scope => [scope.id, scope.display_name]))
     if (names.size !== ids.length || ids.some(id => !names.has(id)) ||
@@ -641,7 +630,6 @@ function preflight(change?: RelayRule) {
     expired.value = remaining <= 0
     expiryTimer = window.setTimeout(() => { expired.value = true }, Math.max(0, remaining))
     preview.value = data
-    decision.value = 'enable'
   })
 }
 </script>

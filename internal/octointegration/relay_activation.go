@@ -72,8 +72,8 @@ func relayConfirmationExpiry(token string) int64 {
 	return expiry
 }
 
-// EnableRelayTarget requires a fresh administrator preflight followed by an
-// explicit read-only grant for the full target audience. No OBO is possible.
+// EnableRelayTarget binds a single admin action to the current preflight.
+// Legacy clients still submit separate acknowledgements. Never mix protocols.
 func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -86,15 +86,20 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	var req struct {
 		Revision     int64      `json:"revision"`
 		Confirmation string     `json:"confirmation_token"`
-		Readonly     bool       `json:"confirm_readonly"`
-		Audience     bool       `json:"confirm_audience"`
-		Context      bool       `json:"confirm_context"`
+		Enable       *bool      `json:"enable"`
+		Readonly     *bool      `json:"confirm_readonly"`
+		Audience     *bool      `json:"confirm_audience"`
+		Context      *bool      `json:"confirm_context"`
 		Candidate    *RelayRule `json:"candidate_rule"`
 	}
 	if !relayBody(c, &req) {
 		return
 	}
-	if !validID(id) || req.Revision < 1 || !req.Readonly || !req.Audience || req.Confirmation == "" {
+	valid := req.Readonly != nil && *req.Readonly && req.Audience != nil && *req.Audience
+	if req.Enable != nil {
+		valid = *req.Enable && req.Readonly == nil && req.Audience == nil && req.Context == nil
+	}
+	if !validID(id) || req.Revision < 1 || !valid || req.Confirmation == "" {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
@@ -102,7 +107,7 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		respond(c, 0, nil, errStalePreview)
 		return
 	}
-	if !req.Context {
+	if req.Enable == nil && (req.Context == nil || !*req.Context) {
 		view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
 		if err != nil {
 			respond(c, 0, nil, err)
@@ -133,10 +138,26 @@ type relaySnapshot struct {
 	blocked            string
 }
 
+type relaySourceBinding struct {
+	channel, agent, digest string
+}
+
+func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]string, error) {
+	b, err := verifiedSourceBindings(db, tenant, scopes, lock)
+	if err != nil {
+		return nil, err
+	}
+	var digests []string
+	for _, v := range b {
+		digests = append(digests, v.digest)
+	}
+	return digests, nil
+}
+
 // IM credentials are normally decoded by im.Credentials.Scan. Avoid importing
 // the IM service here (it consumes this package) and read only its two Octo
 // references with the same strict secret decoder. Never return credentials.
-func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]string, error) {
+func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]relaySourceBinding, error) {
 	var rows []struct {
 		ID          string
 		AgentID     string
@@ -150,9 +171,9 @@ func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) 
 	if err := query.Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	accounts := map[string]string{}
+	accounts := map[string]relaySourceBinding{}
 	for _, scope := range scopes {
-		accounts[scope.AccountID] = ""
+		accounts[scope.AccountID] = relaySourceBinding{}
 	}
 	// Shared rules can cover many areas. Load each account once even if
 	// multiple groups and subareas use the same channel.
@@ -186,7 +207,7 @@ func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) 
 			continue
 		}
 		bot, err := utils.DecryptStoredSecret(ref.Bot)
-		if err != nil || previous != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) {
+		if err != nil || previous.digest != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) {
 			return nil, ErrIdentityUnverified
 		}
 		conn := byAccount[account]
@@ -197,11 +218,11 @@ func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) 
 		if identity == nil || identity.BotUID != bot || !strings.HasPrefix(conn.Token, utils.EncPrefix) {
 			return nil, ErrIdentityUnverified
 		}
-		accounts[account] = relayDigest(row.ID, row.AgentID, account, bot, identity.OwnerUID, conn.Token)
+		accounts[account] = relaySourceBinding{row.ID, row.AgentID, relayDigest(row.ID, row.AgentID, account, bot, identity.OwnerUID, conn.Token)}
 	}
-	var sources []string
+	var sources []relaySourceBinding
 	for _, scope := range scopes {
-		if accounts[scope.AccountID] == "" {
+		if accounts[scope.AccountID].digest == "" {
 			return nil, ErrIdentityUnverified
 		}
 		sources = append(sources, accounts[scope.AccountID])

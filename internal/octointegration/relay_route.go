@@ -37,7 +37,7 @@ type RelayRouteInput struct {
 	LocalInsufficient  bool
 	// Optional, sourced only from local, authorized human review records.
 	// Missing labels never count as negative feedback.
-	Quality *RelayQualityWindow
+	Quality *RelayQualityWindow `json:"-" yaml:"-"`
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)

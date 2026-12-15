@@ -148,6 +148,17 @@ func TestRelayActivationFences(t *testing.T) {
 	body["revision"] = 4
 	enable(409)
 	body["confirmation_token"] = preflight(4)["confirmation_token"]
+	body["enable"] = true
+	enable(400)
+	delete(body, "confirm_context")
+	delete(body, "confirm_readonly")
+	delete(body, "confirm_audience")
+	body["enable"] = false
+	enable(400)
+	body["enable"] = true
+	role = types.TenantRoleViewer
+	enable(403)
+	role = types.TenantRoleAdmin
 	enable(200)
 	current, err = s.Target(ctx, 1, target.ID)
 	require.NoError(t, err)
@@ -197,7 +208,7 @@ func TestRelayActivationFences(t *testing.T) {
 	body["candidate_rule"] = candidate
 	body["confirm_context"] = false
 	enable(400)
-	body["confirm_context"] = true
+	delete(body, "confirm_context")
 	require.NoError(t, db.Exec("CREATE TRIGGER fail_replace BEFORE INSERT ON octo_relay_grants BEGIN SELECT RAISE(ABORT, 'simulated failure'); END").Error)
 	enable(500)
 	require.NoError(t, store.CheckRelayGrant(ctx, live, digest))

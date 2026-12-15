@@ -90,6 +90,7 @@ func TestRelayExpertCorrection(t *testing.T) {
 			messages := observe()
 			require.Equal(t, tc.asks, f.asks.Load())
 			require.Len(t, messages, int(tc.asks)+1)
+			require.Equal(t, "@expert_bot 业务范围：企业广告监测的数据标准库\nExample 如何配置"+strings.ReplaceAll(tc.suffix, "，", ","), messages[0])
 			for _, msg := range messages[:len(messages)-1] {
 				require.Contains(t, msg, "业务范围：企业广告监测的数据标准库")
 				require.Contains(t, msg, "Example 如何配置")
@@ -97,7 +98,7 @@ func TestRelayExpertCorrection(t *testing.T) {
 				require.NotContains(t, msg, "编译器")
 			}
 			if tc.asks > 1 {
-				require.Contains(t, messages[1], "重新核实")
+				require.Contains(t, messages[1], "核对一下产品含义")
 			}
 			answer := messages[len(messages)-1]
 			require.NotContains(t, answer, "编译器")
@@ -222,7 +223,7 @@ func TestRelayExpertFreshAndBudget(t *testing.T) {
 	}
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
-	_, _ = f.run(t, f.question(t, "46", "alice", "Example "+strings.Repeat("甲", 1940)))
+	_, _ = f.run(t, f.question(t, "46", "alice", "Example "+strings.Repeat("甲", 1960)))
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
 }

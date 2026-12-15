@@ -26,15 +26,16 @@ const (
 // A durable worker record is not a channel credential. Only the process which
 // admitted this particular message can look up these immutable worker grants.
 type channelCollaborationTurn struct {
-	capability *types.ChannelCollaboration
-	principal  types.Principal
-	language   string
-	workers    map[string]channelWorkerGrant
-	parent     *collaboration.Binding
-	live       context.Context
-	cancel     context.CancelFunc
-	released   chan struct{}
-	revision   atomic.Int64
+	coordinator *channelCoordinator
+	capability  *types.ChannelCollaboration
+	principal   types.Principal
+	language    string
+	workers     map[string]channelWorkerGrant
+	parent      *collaboration.Binding
+	live        context.Context
+	cancel      context.CancelFunc
+	released    chan struct{}
+	revision    atomic.Int64
 }
 
 func isChannelCollaborationScope(scope collaboration.Scope) bool {
@@ -161,6 +162,10 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, collaboration.ErrScope
 	}
+	coord, err := checkCoordinator(ctx, cfg)
+	if err != nil {
+		return true, err
+	}
 	workers, err := channelWorkerGrants(ctx, cfg, registry.ListTools())
 	if err != nil {
 		return true, err
@@ -177,7 +182,7 @@ func (s *AgentCollaboration) attachChannel(
 	live, cancel := context.WithCancel(context.Background())
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
-		workers: workers, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
+		coordinator: coord, workers: workers, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
 	}
 	if _, loaded := s.channelTurns.LoadOrStore(scope, t); loaded {
 		cancel()
@@ -196,17 +201,24 @@ func (s *AgentCollaboration) attachChannel(
 		}
 		return grant.ticket, nil
 	}
-	err = configureCollaboration(ctx, b, cfg, types.CollaborationQueryFromContext(ctx), true,
-		func(ctx context.Context, m types.CollaborationMember) (string, error) {
-			return resolve(ctx, m.Name, m.AgentID)
-		})
+	if coord != nil {
+		err = coord.start(ctx, t)
+	} else {
+		err = configureCollaboration(ctx, b, cfg, types.CollaborationQueryFromContext(ctx), true,
+			func(ctx context.Context, m types.CollaborationMember) (string, error) {
+				return resolve(ctx, m.Name, m.AgentID)
+			})
+	}
 	if err != nil {
 		b.End(false)
 		return true, err
 	}
 	engine.SetCollaboration(b)
-	for _, tool := range tools.NewTeamCollaborationTools(b, resolve, cfg.Collaboration.Members...) {
-		registry.RegisterTool(tool)
+	// An independent coordinator is the sole source of the initial dispatch.
+	if coord == nil {
+		for _, tool := range tools.NewTeamCollaborationTools(b, resolve, cfg.Collaboration.Members...) {
+			registry.RegisterTool(tool)
+		}
 	}
 	registry.SetExecutionGuard(func(ctx context.Context, _ types.Tool) error {
 		if err := b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
@@ -247,6 +259,16 @@ func (s *AgentCollaboration) attachChannelWorker(
 	}
 	if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
 		return err
+	}
+	if t.coordinator != nil && b.Child.Member.Name == t.coordinator.Name {
+		if s.authorizeChannel(ctx, t) != nil {
+			return collaboration.ErrScope
+		}
+		engine.SetRunNote(plannerNote)
+		engine.SetCollaboration(b)
+		registry.RestrictTools([]string{})
+		registry.SetExecutionGuard(func(context.Context, types.Tool) error { return collaboration.ErrScope })
+		return nil
 	}
 	if grant.specialist != nil {
 		if err := s.authorizeChannel(ctx, t); err != nil {

@@ -42,7 +42,7 @@
             <t-select v-model="coordinator" clearable :placeholder="tr('entry')" :aria-label="tr('coordinator')"
               :options="leaders" :disabled="loading || fetching" />
           </label>
-          <p v-if="coordinator && !shared">{{ tr('coordHint') }}</p>
+          <p v-if="coordinator">{{ tr('coordHint') }}</p>
           <label v-if="roster === 'flexible'">{{ tr('supplements') }}
             <t-select v-model="extras" multiple clearable filterable :max="16" :min-collapsed-num="2"
               :placeholder="t('agentTeam.none')" :aria-label="tr('supplements')" :options="candidates"
@@ -169,7 +169,7 @@ const savedPolicy = ref<TeamPolicy>({ roster: 'fixed' })
 const expertKey = (e: {id: string; revision: number}) => e.id + ':' + e.revision
 const memberIDs = computed(() => new Set(saveConfig.value.members?.map(m => m.agent_id).filter(Boolean)))
 const leaders = computed(() => directory.value
-  .filter(e => e.allow_leadership && memberIDs.value.has(e.agent_id))
+  .filter(e => e.allow_leadership && saveConfig.value.members?.filter(m => m.agent_id === e.agent_id).length === 1)
   .map(e => ({ label: e.name, value: e.agent_id })))
 const candidates = computed(() => directory.value
   .filter(e => !memberIDs.value.has(e.agent_id))
@@ -186,7 +186,13 @@ const coordinatorName = computed(() => {
 })
 const policyError = computed(() => {
   if (shared.value && !saveConfig.value.members?.length) return tr('needsMember')
-  if (coordinator.value && shared.value) return tr('coordHint')
+  if (coordinator.value && shared.value) {
+    if (!imGrants.value.length || !imGrantsValid.value) return tr('coordScope')
+    const members = saveConfig.value.members || []
+    if (members.length < 2 || members.some(m => m.model_id || (m.agent_id === coordinator.value && m.skill_names?.length))) {
+      return tr('coordMembers')
+    }
+  }
   if (memberSkills.value && shared.value && !imGrants.value.length) return tr('skillsNeedScope')
   if (fetching.value) return ''
   if (coordinator.value && !leaders.value.some(e => e.value === coordinator.value)) return tr('invalidRole')
