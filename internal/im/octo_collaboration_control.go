@@ -126,8 +126,8 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		reply = "请先用 /tasks 查看任务号，再发送 /status 任务号。暂停、恢复或重试请复制详情中的完整指令。"
 	case !c.valid():
 		reply = "请按进度卡中的格式发送指令，例如「查看详情 任务号」或「继续追问 任务号 问题」。"
-	case c.action == teamList && policy.Mode != types.CollaborationModeOff:
-		reply = s.listLiveTeams(ctx, b)
+	case c.nativeSlash && (c.action == teamList || c.action == teamDetails || c.action == teamStop):
+		reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
 	case c.action == teamStop || policy.Mode != types.CollaborationModeOff:
 		// A user can see the delivered answer while SendReply is still
 		// returning. Only a follow-up may consult the receipt ahead of the
