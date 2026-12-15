@@ -715,15 +715,15 @@ func (s *modelService) GetRerankModel(ctx context.Context, modelId string) (rera
 
 // GetChatModel retrieves and initializes a chat model instance
 // Takes a model ID and returns a Chat interface implementation
-func (s *modelService) GetChatModel(ctx context.Context, modelId string) (chat.Chat, error) {
-	client, _, err := s.chatModelWithInfo(ctx, modelId)
+func (s *modelService) GetChatModel(ctx context.Context, modelID string) (chat.Chat, error) {
+	client, _, err := s.chatModelWithInfo(ctx, modelID)
 	return client, err
 }
 
 // Return the exact configuration used to construct the client without a second lookup.
-func (s *modelService) chatModelWithInfo(ctx context.Context, modelId string) (chat.Chat, *types.Model, error) {
+func (s *modelService) chatModelWithInfo(ctx context.Context, modelID string) (chat.Chat, *types.Model, error) {
 	// Check if model ID is empty
-	if modelId == "" {
+	if modelID == "" {
 		logger.Error(ctx, "Model ID is empty")
 		return nil, nil, errors.New("model ID cannot be empty")
 	}
@@ -731,10 +731,10 @@ func (s *modelService) chatModelWithInfo(ctx context.Context, modelId string) (c
 	tenantID := types.MustTenantIDFromContext(ctx)
 
 	// Get the model directly from repository to avoid status checks
-	model, err := s.repo.GetByID(ctx, tenantID, modelId)
+	model, err := s.repo.GetByID(ctx, tenantID, modelID)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"model_id":  modelId,
+			"model_id":  modelID,
 			"tenant_id": tenantID,
 		})
 		return nil, nil, err

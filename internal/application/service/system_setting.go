@@ -1390,7 +1390,7 @@ func validateRegistryEntry(key string, rawValue any) error {
 	case wikiLimitKey:
 		n, err := coerceToPositiveInt64(rawValue)
 		if err != nil || n < 0 || n > 2147483647 {
-			return errors.New("Wiki 输入上限必须是 0 到 2147483647 之间的整数字节数")
+			return errors.New("输入上限必须是 0 到 2147483647 之间的整数字节数")
 		}
 	case "asynq.core_concurrency", "asynq.postprocess_concurrency",
 		"asynq.enrichment_concurrency", "asynq.maintenance_concurrency",
