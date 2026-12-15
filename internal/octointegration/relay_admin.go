@@ -321,36 +321,7 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 	if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) {
 		return false, "outside_rule"
 	}
-	lower := relayNormalized(question)
-	topic := relayTopicPhrase(question)
-	if relaySecondRequest.MatchString(lower) {
-		return false, "mixed_question"
-	}
-	// An explicit product prefix must not bypass a blocked capability or
-	// negative example. Never strip this prefix for positive discovery.
-	withoutName := rule.relayUnprefixedTopic(topic)
-	for _, s := range rule.Exclusions {
-		if strings.Contains(lower, relayNormalized(s)) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
-			return false, "excluded"
-		}
-	}
-	for _, s := range rule.NegativeExamples {
-		if strings.EqualFold(question, s) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
-			return false, "negative_example"
-		}
-	}
-	for _, s := range rule.PositiveExamples {
-		if strings.EqualFold(question, s) {
-			return true, "positive_example"
-		}
-	}
-	if kind := relayMentionKind(&rule, question); kind != "" {
-		return true, kind
-	}
-	if rule.coversRelayTopic(topic) {
-		return true, "capability"
-	}
-	return false, "no_match"
+	return rule.capability().match(question)
 }
 
 // PreviewRelayRule is a local dry run over simulated input. A match never
