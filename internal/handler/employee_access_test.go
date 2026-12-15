@@ -59,3 +59,54 @@ func TestEmployeeBindingAdministration(t *testing.T) {
 		t.Fatal("demoted member may not access existing mappings")
 	}
 }
+
+func TestEmployeeBindingsExpertGrantsValidation(t *testing.T) {
+	validExpert := types.EmployeeExpertGrant{Kind: "expert", ID: "exp-1", Revision: 1, Invoke: true, Query: true, DailyLimit: 5}
+	validTeam := types.EmployeeExpertGrant{Kind: "team", ID: "team-1", Revision: 2, Invoke: true, Query: true, Download: true, DailyLimit: 10}
+	binding := types.EmployeeRetrievalBinding{
+		Subject: "external", UserID: "local", KnowledgeBaseIDs: []string{"kb-a"},
+		ExpertGrants: []types.EmployeeExpertGrant{validExpert, validTeam},
+	}
+	old := &types.APIPrincipalConfig{Mode: types.APIPrincipalModeSignedToken, EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{1: {binding}}}
+	got, err := employeeRetrievalBindings(old, apiPrincipalConfigRequest{Mode: types.APIPrincipalModeSignedToken})
+	if err != nil || len(got[1]) != 1 || len(got[1][0].ExpertGrants) != 2 {
+		t.Fatalf("legacy save must preserve expert_grants: %+v, err=%v", got, err)
+	}
+
+	for _, bad := range []types.EmployeeExpertGrant{
+		{Kind: "other", ID: "exp-1", Revision: 1, Invoke: true, DailyLimit: 1},
+		{Kind: "expert", ID: "bad/id", Revision: 1, Invoke: true, DailyLimit: 1},
+		{Kind: "expert", ID: "exp-1", Revision: 0, Invoke: true, DailyLimit: 1},
+		{Kind: "expert", ID: "exp-1", Revision: 1, DailyLimit: 1},
+		{Kind: "expert", ID: "exp-1", Revision: 1, Invoke: true, DailyLimit: 0},
+		{Kind: "expert", ID: "exp-1", Revision: 1, Invoke: true, DailyLimit: 101},
+	} {
+		invalid := binding
+		invalid.ExpertGrants = []types.EmployeeExpertGrant{bad}
+		if _, err := employeeRetrievalBindings(nil, apiPrincipalConfigRequest{
+			Mode:           types.APIPrincipalModeSignedToken,
+			EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{1: {invalid}},
+		}); err == nil {
+			t.Fatalf("expected error for invalid grant %+v", bad)
+		}
+	}
+
+	dup := binding
+	dup.ExpertGrants = []types.EmployeeExpertGrant{validExpert, validExpert}
+	if _, err := employeeRetrievalBindings(nil, apiPrincipalConfigRequest{
+		Mode:           types.APIPrincipalModeSignedToken,
+		EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{1: {dup}},
+	}); err == nil {
+		t.Fatal("duplicate expert grant must fail")
+	}
+
+	cleared := binding
+	cleared.ExpertGrants = nil
+	got, err = employeeRetrievalBindings(old, apiPrincipalConfigRequest{
+		Mode:           types.APIPrincipalModeSignedToken,
+		EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{1: {cleared}},
+	})
+	if err != nil || len(got[1][0].ExpertGrants) != 0 {
+		t.Fatalf("explicit clear must remove expert grants: %+v, err=%v", got, err)
+	}
+}

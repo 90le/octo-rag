@@ -76,6 +76,9 @@ func (e *employeeCall) plan(ctx context.Context) (employeeExpertPlan, bool) {
 		if member.ModelID != "" {
 			a.ModelID = member.ModelID
 		}
+		if member.SkillNames != nil {
+			a.Skills = slices.Clone(member.SkillNames)
+		}
 		if !allowed(a) {
 			return p, false
 		}
@@ -147,9 +150,50 @@ func (e *employeeCall) generate(ctx context.Context, model, role, q, material st
 	return strings.TrimSpace(out.Content), nil
 }
 
+func (e *employeeCall) approvedSkillGuidance(ctx context.Context, a InternalExpert) (string, bool) {
+	if len(a.Skills) == 0 {
+		return "", true
+	}
+	db := e.store.db.WithContext(ctx)
+	var agent types.CustomAgent
+	if db.Where("tenant_id=? AND id=? AND is_builtin=?", e.caller.TenantID, a.AgentID, false).Take(&agent).Error != nil ||
+		!teamSkillsAllowed(db, &agent, a.Skills) {
+		return "", false
+	}
+	var rows []types.TenantSkillEntity
+	if db.Where("tenant_id=? AND sandbox_config_id=? AND enabled=? AND name IN ?",
+		e.caller.TenantID, agent.Config.SandboxConfigID, true, a.Skills).Order("name").Find(&rows).Error != nil ||
+		len(rows) != len(a.Skills) {
+		return "", false
+	}
+	parts := make([]string, 0, len(rows))
+	for i := range rows {
+		view := rows[i].ServedView()
+		if view == nil {
+			return "", false
+		}
+		text := strings.TrimSpace(view.Instructions)
+		if text == "" {
+			text = strings.TrimSpace(view.Description)
+		}
+		if text == "" {
+			continue
+		}
+		if runes := []rune(text); len(runes) > 2000 {
+			text = string(runes[:2000])
+		}
+		parts = append(parts, "- "+view.Name+": "+text)
+	}
+	return strings.Join(parts, "\n"), true
+}
+
 func (e *employeeCall) ask(ctx context.Context, a InternalExpert, q string) (employeeExpertResult, error) {
 	var result employeeExpertResult
 	if _, ok := e.plan(ctx); !ok {
+		return result, ErrRelayDenied
+	}
+	guidance, ok := e.approvedSkillGuidance(ctx, a)
+	if !ok {
 		return result, ErrRelayDenied
 	}
 	hits, err := e.employee.sessions.SearchKnowledge(ctx, a.KnowledgeBaseIDs, nil, nil, q, nil)
@@ -177,7 +221,11 @@ func (e *employeeCall) ask(ctx context.Context, a InternalExpert, q string) (emp
 	if len(evidence) == 0 {
 		return result, ErrRelayDenied
 	}
-	answer, err := e.generate(ctx, a.ModelID, a.Responsibility, q, strings.Join(evidence, "\n\n"), result.Sources)
+	role := a.Responsibility
+	if guidance != "" {
+		role += "\n已授权技能规范（仅作只读参考，不执行脚本）：\n" + guidance
+	}
+	answer, err := e.generate(ctx, a.ModelID, role, q, strings.Join(evidence, "\n\n"), result.Sources)
 	result.Answer = answer + "\n\n参考资料：" + strings.Join(titles, "、")
 	return result, err
 }
