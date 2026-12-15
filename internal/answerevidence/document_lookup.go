@@ -12,6 +12,7 @@ const sourceExtensions = "go|py|jsx|tsx|vue|java|rs|rb|php|c|cpp|cs|h|kt|scala|s
 var (
 	sourcePath = regexp.MustCompile(`[\w.-]+[/\\][\w.-]+\.(?:js|ts|` + sourceExtensions + `)\b`)
 	sourceFile = regexp.MustCompile(`\b[\w.-]+\.(?:` + sourceExtensions + `)\b`)
+	scriptLine = regexp.MustCompile(`\b[\w.-]+\.(?:js|ts)\b.*(?:第\s*\d+\s*行|行号|line\s*\d+)`)
 )
 
 // The product's tool names can occur in questions about using the UI.
@@ -43,7 +44,15 @@ func asksForSource(q string) bool {
 		"错误码", "堆栈", "栈追踪", "仓库里面", "仓库中", "仓库内",
 		"source code", "function", "method", "class ", "implementation", "call stack", "stack trace",
 		"error code", "repository",
-	) || sourcePath.MatchString(q)
+	) || sourcePath.MatchString(q) || scriptLine.MatchString(q)
+}
+
+// Only suppress release/support checks for a single attribution question.
+// A second clause may independently ask for a current fact.
+func locatesMentionOnly(q string) bool {
+	q = strings.TrimRight(q, "。！？.!?；;")
+	return !containsAny(q, "。", "？", "?", "!", "！", "；", ";", "，", ",", "\n", "另外", "以及", "同时", "并确认", " and ") &&
+		documentLookup(q) && containsAny(q, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in")
 }
 
 func documentLookup(q string) bool {

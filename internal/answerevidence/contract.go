@@ -139,8 +139,7 @@ func classifyNeeds(query string) evidenceNeeds {
 	}
 	// Locating a mention does not assert support or release status.
 	// Keep proof obligations for a status question that also asks for a citation.
-	if needs != 0 && !needs.has(IntentSource) && documentLookup(q) &&
-		containsAny(q, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in") {
+	if needs != 0 && !needs.has(IntentSource) && locatesMentionOnly(q) {
 		return 0
 	}
 	return needs

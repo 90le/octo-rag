@@ -1110,6 +1110,9 @@ func (e *AgentEngine) runReActIteration(
 			}
 			if len(response.ToolCalls) > 0 {
 				e.failTruncatedToolCalls(ctx, response, &step, state.CurrentRound, sessionID)
+			} else if !e.collaborationOwnsFailure(ctx) && answerevidence.NeedsEvidenceRetry(ctx, response.Content) {
+				e.completeWithEvidenceFallback(ctx, state, step, sessionID)
+				return iterOutcomeBreak, nil
 			}
 			state.RoundSteps = append(state.RoundSteps, step)
 			if e.collaborationOwnsFailure(ctx) {
@@ -1234,6 +1237,13 @@ func (e *AgentEngine) runReActIteration(
 	// user. Give the model one explicit chance to retrieve evidence; if it
 	// ignores that request again, finish with a deterministic uncertainty reply
 	// rather than spending the whole iteration budget on the same claim.
+	// These paths also finalize text, without another retrieval round. Never
+	// retry a filtered response or publish buttons with an unverified answer.
+	if ((response.FinishReason == "content_filter" && len(response.ToolCalls) == 0) || answersWithPageButtons(response)) &&
+		answerevidence.NeedsEvidenceRetry(ctx, response.Content) {
+		e.completeWithEvidenceFallback(ctx, state, step, sessionID)
+		return iterOutcomeBreak, nil
+	}
 	if (isNaturalStopFinishReason(response.FinishReason) || isLengthFinishReason(response.FinishReason)) &&
 		len(response.ToolCalls) == 0 &&
 		answerevidence.NeedsEvidenceRetry(ctx, response.Content) {

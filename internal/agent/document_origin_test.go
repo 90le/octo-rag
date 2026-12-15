@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -113,6 +114,29 @@ func TestUnavailableReaderCannotReplayOldEvidence(t *testing.T) {
 	require.False(t, answerevidence.AllowsMissingIssue(parent))
 }
 
+func TestResumeHidesDisabledEvidenceFromModel(t *testing.T) {
+	snap, err := DecodeRunSnapshot(suspendedSnapshot(t))
+	require.NoError(t, err)
+	snap.Query = "上面的内容出自哪个文件？"
+	first := &snap.PendingRound.Step.ToolCalls[0]
+	first.Name = agenttools.ToolSourceBrowse
+	first.Args = map[string]interface{}{"path": "private-old-path"}
+	first.Result = &types.ToolResult{Success: true, Output: "private-old-body"}
+	snapshot, err := json.Marshal(snap)
+	require.NoError(t, err)
+	f := newSuspendFixture(t, "first_tool", false)
+	model := f.engine.chatModel.(*mockChat)
+	model.responses = []mockResponse{answerResponse("done")}
+	state, err := f.engine.Resume(context.Background(), "sess-1", "msg-1", nil, snapshot, answeredPrompt("call-b"))
+	require.NoError(t, err)
+	require.True(t, state.IsComplete)
+	require.Equal(t, "private-old-body", state.RoundSteps[0].ToolCalls[0].Result.Output)
+	transcript, err := json.Marshal(model.calls)
+	require.NoError(t, err)
+	require.NotContains(t, string(transcript), "private-old-")
+	require.Contains(t, string(transcript), "call-a")
+}
+
 func TestDisabledProofToolDoesNotRetryOrStreamUnverifiedClaims(t *testing.T) {
 	for _, test := range []struct{ query, missing, finish string }{
 		{"这个函数在源码里如何实现？", "源码", "stop"},
@@ -137,6 +161,40 @@ func TestDisabledProofToolDoesNotRetryOrStreamUnverifiedClaims(t *testing.T) {
 			prompt := systemMessage(t, model.calls[0])
 			require.NotContains(t, prompt, "source_browse")
 			require.NotContains(t, prompt, "github_release_lookup")
+		})
+	}
+}
+
+func TestEvidenceGuardsOtherTerminalReplies(t *testing.T) {
+	const invented = "made-up release"
+	cut := mockResponse{chunks: []types.StreamResponse{{
+		ResponseType: types.ResponseTypeAnswer, Content: invented, Done: true, FinishReason: "length",
+	}}}
+	for name, responses := range map[string][]mockResponse{
+		"length limit": {cut, cut, cut},
+		"page button":  {pageToolResponse(invented, agenttools.ToolOpenPage)},
+		"filtered": {{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer, Content: invented, Done: true, FinishReason: "content_filter",
+		}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			model := &mockChat{responses: responses}
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolGitHubReleaseLookup))
+			button := newCountingTool(agenttools.ToolOpenPage)
+			engine.toolRegistry.RegisterTool(button)
+			var delivered string
+			engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, ev event.Event) error {
+				delivered += ev.Data.(event.AgentFinalAnswerData).Content
+				return nil
+			})
+			state, err := engine.Execute(context.Background(), "session", "message", "项目的最新版本是什么？", nil)
+			require.NoError(t, err)
+			require.Zero(t, button.calls)
+			require.Len(t, state.RoundSteps, len(responses))
+			require.NotContains(t, delivered, invented)
+			require.Contains(t, state.FinalAnswer, "发布")
 		})
 	}
 }

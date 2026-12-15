@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/retrieval"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -12,17 +14,43 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// TurnTools applies the same upper bound to the coordinator and its workers.
+func TurnTools(ctx context.Context, registry *tools.ToolRegistry) *tools.ToolRegistry {
+	if registry != nil && answerevidence.DocumentLookup(ctx) {
+		return registry.WithoutTools(retrieval.ToolSourceBrowse, retrieval.ToolGitHubReleaseLookup)
+	}
+	return registry
+}
+
 // bindEvidenceTools runs after ingress classified the user's own text, before
 // building the system prompt or replaying a checkpoint. Scope is per engine
 // invocation, so the next question can still ask for implementation details.
 func (e *AgentEngine) bindEvidenceTools(ctx context.Context) (context.Context, func()) {
 	original := e.toolRegistry
-	if original != nil && answerevidence.DocumentLookup(ctx) {
-		e.toolRegistry = original.WithoutTools(retrieval.ToolSourceBrowse, retrieval.ToolGitHubReleaseLookup)
-	}
+	e.toolRegistry = TurnTools(ctx, original)
 	ctx = answerevidence.WithToolScope(ctx, hasRegisteredTool(e, retrieval.ToolSourceBrowse),
 		hasRegisteredTool(e, retrieval.ToolGitHubReleaseLookup))
 	return ctx, func() { e.toolRegistry = original }
+}
+
+// Keep call/result pairing when restoring a checkpoint, without reintroducing
+// disabled tool inputs, outputs or images into the model's transcript.
+func scopedReplayStep(ctx context.Context, step types.AgentStep) types.AgentStep {
+	cloned := false
+	for i, call := range step.ToolCalls {
+		if (call.Name == retrieval.ToolSourceBrowse && answerevidence.ToolUnavailable(ctx, answerevidence.IntentSource)) ||
+			(call.Name == retrieval.ToolGitHubReleaseLookup && answerevidence.ToolUnavailable(ctx, answerevidence.IntentRelease)) {
+			if !cloned {
+				step.ToolCalls = slices.Clone(step.ToolCalls)
+				cloned = true
+			}
+			step.ToolCalls[i] = types.ToolCall{
+				ID: call.ID, Name: call.Name, Args: map[string]interface{}{},
+				Result: &types.ToolResult{Error: "Tool unavailable for this turn."},
+			}
+		}
+	}
+	return step
 }
 
 // recordAnswerEvidenceFromStep promotes only trusted, completed tool outcomes

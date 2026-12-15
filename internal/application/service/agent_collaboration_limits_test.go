@@ -8,6 +8,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -99,7 +100,12 @@ func TestCollaborationMemberLimitsSurviveSelectionAndLiveReauthorization(t *test
 				SkillNames: []string{"review"}, KnowledgeBaseIDs: []string{"limited"},
 				Pricing: &types.CollaborationPricing{Currency: "CNY", InputPerMillion: 3},
 			}
-			raw, err := s.snapshotMember(ctx, parent, []string{"search_knowledge"}, member)
+			registry := tools.NewToolRegistry()
+			for _, name := range []string{"search_knowledge", tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup} {
+				registry.RegisterTool(&collaborationWriteTool{BaseTool: tools.NewBaseTool(name, name, nil)})
+			}
+			turn := answerevidence.WithContract(ctx, "上述资料来自哪个文件？")
+			raw, err := s.snapshotMember(ctx, parent, agent.TurnTools(turn, registry).ListTools(), member)
 			require.NoError(t, err)
 			require.NotContains(t, raw, "private skill body")
 			require.NotContains(t, raw, "other_member")
@@ -115,6 +121,7 @@ func TestCollaborationMemberLimitsSurviveSelectionAndLiveReauthorization(t *test
 			live := teamParentScope()
 			if id == "" {
 				require.NotNil(t, saved.Inherited)
+				require.Equal(t, []string{"search_knowledge"}, saved.Inherited.ToolNames)
 				require.Equal(t, []string{"review"}, saved.Inherited.SkillNames)
 				require.Equal(t, []string{"review"}, saved.Inherited.PinnedSkillNames)
 				live, err = session.restoreInheritedConfig(ctx, &saved, &types.Tenant{ID: 7})

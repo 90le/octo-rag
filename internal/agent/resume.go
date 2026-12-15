@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -60,6 +61,7 @@ func (e *AgentEngine) Resume(
 			return "collaboration"
 		}(), snap.CurrentRound+1)
 	defer e.toolRegistry.Cleanup(ctx)
+	ctx = answerevidence.WithContract(ctx, snap.Query)
 	ctx, restoreTools := e.bindEvidenceTools(ctx)
 	defer restoreTools()
 
@@ -100,6 +102,7 @@ func (e *AgentEngine) Resume(
 		}
 		e.replayCollaborationDeliveries(&messages, i, false)
 		appendBackground(step)
+		step = scopedReplayStep(ctx, step)
 		recordAnswerEvidenceFromStep(ctx, step)
 		messages = e.appendToolResults(messages, step)
 		messages = e.appendToolImages(ctx, messages, step)
@@ -139,8 +142,9 @@ func (e *AgentEngine) Resume(
 			e.emitCompletionEvent(context.WithoutCancel(ctx), state, sessionID, messageID, startTime)
 			return state, nil
 		}
-		recordAnswerEvidenceFromStep(ctx, step)
 		state.RoundSteps = append(state.RoundSteps, step)
+		step = scopedReplayStep(ctx, step)
+		recordAnswerEvidenceFromStep(ctx, step)
 		messages = e.appendToolResults(messages, step)
 		messages = e.appendToolImages(ctx, messages, step)
 		state.CurrentRound++
