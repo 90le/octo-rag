@@ -563,7 +563,7 @@ func TestFeishuGateDelayedWaiter(t *testing.T) {
 		if err := g.wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if gap := time.Now().Sub(<-first); gap < g.interval {
+		if gap := time.Since(<-first); gap < g.interval {
 			t.Fatalf("grants too close: %s", gap)
 		}
 	})
