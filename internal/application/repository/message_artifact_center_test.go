@@ -105,12 +105,18 @@ func TestArtifactCenterChannelReceipt(t *testing.T) {
 	q := &types.ArtifactLibraryQuery{TenantID: 7, UserID: "alice", WebOwnerID: "alice", Source: "channel", Center: &types.ArtifactCenterFilter{}}
 	rows := []types.MessageArtifactRecord{{MessageID: msg.ID}}
 	for _, tc := range []struct {
-		staged     bool
-		hash, want string
+		staged            bool
+		hash, state, want string
 	}{
-		{true, "hash", "staged"}, {false, "hash", "sent"}, {false, "changed", "unknown"},
+		{true, "hash", "sent", "staged"},
+		{false, "hash", "sent", "sent"},
+		{false, "changed", "sent", "unknown"},
+		{false, "hash", "saved", "saved"},
+		{false, "changed", "saved", "unknown"},
+		{true, "hash", "saved", "staged"},
+		{false, "hash", "unexpected", "unknown"},
 	} {
-		data, err := json.Marshal([]any{map[string]any{"Staged": tc.staged, "Message": msg.ID, "States": []string{"sent"}, "Hashes": []string{tc.hash}, "Expires": 42424242}})
+		data, err := json.Marshal([]any{map[string]any{"Staged": tc.staged, "Message": msg.ID, "States": []string{tc.state}, "Hashes": []string{tc.hash}, "Expires": 42424242}})
 		require.NoError(t, err)
 		meta, err := json.Marshal(map[string]string{"octo_output_pointers_v1": string(data)})
 		require.NoError(t, err)
@@ -126,6 +132,15 @@ func TestArtifactCenterChannelReceipt(t *testing.T) {
 		} else {
 			require.Nil(t, items[0].ExpiresAt)
 		}
+	}
+	for _, hold := range []time.Duration{-time.Minute, time.Minute} {
+		receipts := []any{map[string]any{"State": "pending", "Until": time.Now().Add(hold).Unix()}}
+		payload, err := json.Marshal([]any{map[string]any{"Message": msg.ID, "Resends": receipts}})
+		require.NoError(t, err)
+		meta, err := json.Marshal(map[string]string{"octo_output_pointers_v1": string(payload)})
+		require.NoError(t, err)
+		require.NoError(t, db.Exec("UPDATE im_channel_sessions SET metadata=?", string(meta)).Error)
+		require.Equal(t, hold > 0, protectStagedArtifacts(db, "mapping", rows) != nil)
 	}
 	require.NoError(t, r.SetArtifactFavorite(ctx, 7, "alice", addr, true))
 	require.NoError(t, db.Exec("UPDATE im_channel_web_owners SET deleted_at=CURRENT_TIMESTAMP").Error)

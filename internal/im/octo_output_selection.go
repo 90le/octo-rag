@@ -69,7 +69,7 @@ func (s *Service) handleOutputSelection(
 		if err != nil || live.Message != item.Message || live.Version != item.Version ||
 			live.Expires != item.Expires || live.Uncertain != item.Uncertain || live.Staged != item.Staged ||
 			!slices.Equal(live.Hashes, item.Hashes) || !slices.Equal(live.States, item.States) ||
-			!slices.Equal(live.Origins, item.Origins) {
+			!slices.Equal(live.Resends, item.Resends) || !slices.Equal(live.Origins, item.Origins) {
 			return ErrScopeDenied
 		}
 		msg, err := s.messageService.GetMessage(checkCtx, b.sessionID, item.Message)
@@ -96,53 +96,68 @@ func (s *Service) handleOutputSelection(
 		reply(unavailable)
 		return
 	}
+	states := item.deliveryStates()
 	if selection.all {
-		if item.Staged || item.Uncertain || (len(item.States) > 0 && len(item.States) != len(files)) {
+		if item.Staged || (len(item.States) > 0 && len(item.States) != len(files)) {
 			reply("原件保存或发送结果待核实，未整批重发。请先查看文件清单。")
 			return
 		}
-		for _, status := range item.States {
-			if status != "sent" && status != "failed" {
+		for _, status := range states {
+			if !knownOutputState(status) {
 				reply("部分投递结果待核实，未整批重发。请先查看文件清单。")
 				return
 			}
 		}
 		// The original manifest is immutable. Stop at the first unresolved
 		// outcome so the caller can recover by number without replaying a batch.
+		partial := slices.Contains(states, "failed") || slices.Contains(states, "saved")
+		accepted := 0
+		if partial {
+			for _, state := range states {
+				if state == "sent" {
+					accepted++
+				}
+			}
+		}
 		for i, file := range files {
+			if partial && states[i] == "sent" {
+				continue
+			}
 			if octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
 				return
 			}
-			result := s.deliverOriginal(callCtx, req.msg, sender, file)
+			result := s.resendOne(callCtx, req, sender, &item, i, file)
 			if result != originalSent {
-				reply(fmt.Sprintf("渠道已接受 %d/%d。第 %d 件：%s 后续文件未发送，请按序号核对。", i, len(files), i+1, originalDeliveryText(result)))
+				reply(fmt.Sprintf("渠道已接受 %d/%d。第 %d 件：%s 已停止本次补发，请按序号核对。", accepted, len(files), i+1, originalDeliveryText(result)))
 				return
 			}
+			accepted++
 		}
 		reply(fmt.Sprintf("渠道已接受 %d/%d 份原件，未重新生成。", len(files), len(files)))
 		return
 	}
 	if n == 0 {
-		reply(originalArtifactList(files, item.Expires, item.Uncertain || item.Staged, item.States...))
+		uncertain := item.Staged || slices.ContainsFunc(states, func(status string) bool { return !knownOutputState(status) })
+		if len(item.States) == 0 && len(item.Resends) == 0 {
+			states = nil
+		}
+		reply(originalArtifactList(files, item.Expires, uncertain, states...))
 		return
 	}
 	if selection.edit != nil {
-		if item.Staged || item.Uncertain {
+		if item.Staged || item.Uncertain || !knownOutputState(states[n-1]) {
 			reply("原任务保存或发送结果待核实，未修改、重发或重新生成。")
 			return
 		}
 		s.editSelectedOutput(callCtx, req, sender, item, selection, files[n-1], reply)
 		return
 	}
-	uncertain := item.Uncertain
-	if len(item.States) == len(files) {
-		uncertain = item.States[n-1] != "sent" && item.States[n-1] != "failed"
-	}
+	uncertain := !knownOutputState(states[n-1])
 	if (uncertain || item.Staged) && !selection.confirm {
 		reply(fmt.Sprintf("发送结果待核实，重复发送可能产生多份附件。请先检查会话，仍需原件时引用原提问回复「确认重发文件 %d」。", n))
 		return
 	}
-	s.sendOriginalArtifact(callCtx, req.msg, sender, files[n-1], reply)
+	reply(originalDeliveryText(s.resendOne(callCtx, req, sender, &item, n-1, files[n-1])))
 }
 
 // The display name comes from untrusted sandbox output. Never expose paths,
@@ -164,6 +179,9 @@ func safeIMOutputName(name string) string {
 func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain bool, states ...string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "原任务文件（有效期至 %s UTC）", time.Unix(expires, 0).UTC().Format("2006-01-02 15:04"))
+	if remaining := time.Until(time.Unix(expires, 0)); remaining > 0 && remaining <= time.Duration(types.ArtifactExpiryNoticeDays())*24*time.Hour {
+		out.WriteString("\n原件即将到期，请及时取回。")
+	}
 	for i, file := range files {
 		if file.Deleted() {
 			fmt.Fprintf(&out, "\n%d. 已删除", i+1)
@@ -171,7 +189,7 @@ func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain
 		}
 		fmt.Fprintf(&out, "\n%d. %s（%d 字节）", i+1, safeIMOutputName(file.FileName), file.FileSize)
 		if len(states) == len(files) {
-			out.WriteString(" · 首次投递" + teamReceiptLabel(states[i]))
+			out.WriteString(" · 当前状态：" + teamReceiptLabel(states[i]))
 		}
 	}
 	if uncertain {
