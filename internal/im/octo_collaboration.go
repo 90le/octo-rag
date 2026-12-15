@@ -57,7 +57,11 @@ func (b *octoExecutionBinding) ownerDigest() string {
 }
 
 func (b *octoExecutionBinding) teamID() string {
-	sum := sha256.Sum256([]byte(b.ownerDigest() + ":" + b.msg.MessageID))
+	return b.teamIDForInput(b.msg.MessageID)
+}
+
+func (b *octoExecutionBinding) teamIDForInput(input string) string {
+	sum := sha256.Sum256([]byte(b.ownerDigest() + ":" + input))
 	return hex.EncodeToString(sum[:6])
 }
 

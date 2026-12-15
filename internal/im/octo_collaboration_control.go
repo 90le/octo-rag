@@ -28,6 +28,7 @@ const (
 type octoTeamCommand struct {
 	action, id, content string
 	fromCard            bool
+	nativeSlash         bool
 }
 
 func cutTeamField(s string) (string, string) {
@@ -68,6 +69,10 @@ func (c octoTeamCommand) valid() bool {
 		return false
 	}
 	switch c.action {
+	case teamList:
+		return c.id == "" && c.content == ""
+	case "pause", "resume", "retry":
+		return c.id != "" && teamProgressID.MatchString(c.content)
 	case teamDetails, teamStop:
 		return c.content == ""
 	case teamAdd, teamAsk:
@@ -111,10 +116,18 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		return nil, err
 	}
 	var reply string
+	id, matched := b.quotedTeamID(c)
+	c.id = id
 	policy := OctoTeamPolicyFor(channel)
 	switch {
+	case !matched:
+		reply = teamUnavailable
+	case !c.valid() && c.nativeSlash:
+		reply = "请先用 /tasks 查看任务号，再发送 /status 任务号。暂停、恢复或重试请复制详情中的完整指令。"
 	case !c.valid():
 		reply = "请按进度卡中的格式发送指令，例如「查看详情 任务号」或「继续追问 任务号 问题」。"
+	case c.action == teamList && policy.Mode != types.CollaborationModeOff:
+		reply = s.listLiveTeams(ctx, b)
 	case c.action == teamStop || policy.Mode != types.CollaborationModeOff:
 		// A user can see the delivered answer while SendReply is still
 		// returning. Only a follow-up may consult the receipt ahead of the
@@ -187,7 +200,16 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	case teamDetails:
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames
 		policy.ShowTools = policy.ShowTools && t.policy.ShowTools
-		return TeamProgressSummary(t.id, status, policy)
+		summary := TeamProgressSummary(t.id, status, policy)
+		if !closing && control.Control != nil {
+			summary += teamControlHints(t.id, status)
+		}
+		return summary
+	case "pause", "resume", "retry":
+		if closing || control.Control == nil {
+			return teamUnavailable
+		}
+		return controlMember(ctx, t.id, c, status, control)
 	case teamAdd:
 		if closing || control.Supplement == nil {
 			return "任务暂时无法接收补充，请查看详情或在完成后继续追问。"

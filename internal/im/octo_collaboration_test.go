@@ -759,3 +759,61 @@ func TestOctoCollaborationQueuedIdentityIsFrozen(t *testing.T) {
 		require.Equal(t, "原始引用", m.Quote.Content)
 	}
 }
+
+func TestOctoLiveTeamCommands(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "area", "用两个智能体分别调研报告")
+	call := f.run(t, msg)
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	id := f.adapter.progress.id
+	hits := 0
+	capability.Bind(types.ChannelCollaborationControl{Control: func(_ context.Context, taskID, runID, action string, version int64) error {
+		require.Equal(t, "member-secret", taskID)
+		require.Equal(t, "run-secret", runID)
+		require.Equal(t, "pause", action)
+		require.Equal(t, int64(2), version)
+		hits++
+		return nil
+	}})
+	status := types.ChannelCollaborationStatus{GroupID: "internal-group", Revision: 1, Tasks: []types.ChannelCollaborationTask{{ID: "member-secret", RunID: "run-secret", Status: "running", ControlAction: "pause", ControlVersion: 2}}}
+	capability.Progress(status)
+	send := func(user, room, text string) string {
+		q := f.input(t, user, room, text)
+		f.send(t, q)
+		return f.reply(t, q)
+	}
+	require.Contains(t, send("owner", "area", "/tasks"), id)
+	require.NotContains(t, send("owner", "group", "/tasks"), id)
+	require.NotContains(t, send("other", "area", "/tasks"), id)
+	cmd := "/pause " + id + " " + memberSelector(id, status.Tasks[0])
+	detail := send("owner", "area", "/status "+id)
+	require.Contains(t, detail, cmd)
+	q := f.input(t, "owner", "area", "/status")
+	q.Quote = &QuotedMessage{MessageID: "1", SenderID: "owner"}
+	f.send(t, q)
+	require.Contains(t, f.reply(t, q), cmd)
+	wrong := f.input(t, "owner", "area", "/stop "+id)
+	wrong.Quote = &QuotedMessage{MessageID: "2", SenderID: "owner"}
+	f.send(t, wrong)
+	require.Equal(t, teamUnavailable, f.reply(t, wrong))
+	require.NotContains(t, detail, "secret")
+	require.Equal(t, teamUnavailable, send("other", "area", cmd))
+	require.Equal(t, teamUnavailable, send("owner", "group", cmd))
+	require.Zero(t, hits)
+	require.Contains(t, send("owner", "area", cmd), "已请求暂停")
+	status.Revision++
+	status.Tasks[0].ControlVersion++
+	status.Tasks[0].ControlAction = "resume"
+	capability.Progress(status)
+	require.Contains(t, send("owner", "area", cmd), "失效")
+	require.Contains(t, send("owner", "area", "/status "+id), "/resume "+id+" ")
+	require.Contains(t, send("owner", "area", "/retry "+id+" "+memberSelector(id, status.Tasks[0])), "失效")
+	require.Contains(t, send("owner", "area", "/pause"), "/tasks")
+	require.Equal(t, 1, hits)
+	require.Empty(t, f.service.qaQueue.queue)
+	stop := f.input(t, "owner", "area", "/stop "+id)
+	f.send(t, stop)
+	call.wait(t)
+	require.NotContains(t, send("owner", "area", "/tasks"), id)
+}

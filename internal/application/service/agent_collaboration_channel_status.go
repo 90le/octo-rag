@@ -15,6 +15,16 @@ import (
 // target a new one in the same chat.
 func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.ChannelCollaborationControl {
 	return types.ChannelCollaborationControl{
+		Control: func(ctx context.Context, taskID, runID, action string, version int64) error {
+			if action != "pause" && action != "resume" && action != "retry" {
+				return collaboration.ErrInvalidControl
+			}
+			t := s.channelTurn(scope)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			return s.Runtime.ControlAtVersion(t.parent.Context(ctx), scope, taskID, runID, action, "", version)
+		},
 		Stop: func(ctx context.Context) error {
 			t := s.channelTurn(scope)
 			if err := s.authorizeChannel(ctx, t); err != nil {
@@ -69,6 +79,13 @@ func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collabor
 	for _, task := range g.StatusView().Tasks {
 		item := types.ChannelCollaborationTask{
 			ID: task.ID, RunID: task.RunID, Name: task.Name, Started: started[task.ID], Status: task.Status,
+		}
+		for _, action := range task.Actions {
+			if action == "pause" || action == "resume" || action == "retry" {
+				item.ControlVersion = task.ControlVersion
+				item.ControlAction = action
+				break
+			}
 		}
 		if task.Progress != nil {
 			item.Phase = task.Progress.Phase

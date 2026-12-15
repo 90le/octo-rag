@@ -21,7 +21,19 @@ func (c *HelpCommand) Description() string {
 	return "显示可用指令列表，或查看某个指令的详细用法"
 }
 
-func (c *HelpCommand) Execute(_ context.Context, _ *CommandContext, args []string) (*CommandResult, error) {
+// Execute lists the commands available through the current transport.
+func (c *HelpCommand) Execute(_ context.Context, command *CommandContext, args []string) (*CommandResult, error) {
+	const controls = "用 /tasks 列出本会话的在途协作。用 /status 任务号 查看分工，复制详情中可用的 /pause、/resume、/retry 指令。用 /stop 任务号 停止。"
+	const files = "用 /files 查看原件。引用本人原提问，发 /send 2 取第二件，或 /send all 取回整批。"
+	octo := command != nil && command.Incoming != nil && command.Incoming.Platform == platformOcto
+	if octo && len(args) == 1 {
+		switch strings.ToLower(strings.TrimPrefix(args[0], "/")) {
+		case "tasks", "pause", "resume", "retry":
+			return &CommandResult{Content: controls}, nil
+		case "files", "send":
+			return &CommandResult{Content: files}, nil
+		}
+	}
 	// /help <command> — show detailed usage for a specific command
 	if len(args) > 0 {
 		name := strings.ToLower(args[0])
@@ -44,6 +56,9 @@ func (c *HelpCommand) Execute(_ context.Context, _ *CommandContext, args []strin
 	sb.WriteString("**可用指令**\n\n")
 	for _, cmd := range cmds {
 		sb.WriteString(fmt.Sprintf("· `/%s` — %s\n", cmd.Name(), cmd.Description()))
+	}
+	if octo {
+		sb.WriteString("\n" + controls + "\n" + files + "\n")
 	}
 	sb.WriteString("\n私聊直接发送 /help，群聊请先原生 @机器人 再输入指令。\n发送 `/help <指令名>` 查看详细用法")
 	return &CommandResult{Content: sb.String()}, nil
