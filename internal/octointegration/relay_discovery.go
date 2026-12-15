@@ -93,7 +93,7 @@ func relayEquivalentTopic(a, b string) bool {
 	return subject == other && intent == want
 }
 
-func (rule RelayRule) relayUnprefixedTopic(topic string) string {
+func (rule expertCapability) relayUnprefixedTopic(topic string) string {
 	best := topic
 	for _, name := range append([]string{rule.Name}, rule.Aliases...) {
 		suffix, ok := strings.CutPrefix(topic, relayNormalized(name))
@@ -116,7 +116,7 @@ func relayTopicPhrase(text string) string {
 	return strings.TrimSpace(relayTopicPrompt.Replace(topic))
 }
 
-func (rule RelayRule) coversRelayTopic(topic string) bool {
+func (rule expertCapability) coversRelayTopic(topic string) bool {
 	if utf8.RuneCountInString(topic) < 4 || relayGenericTopic.MatchString(topic) {
 		return false
 	}

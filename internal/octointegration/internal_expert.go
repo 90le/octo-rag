@@ -43,8 +43,10 @@ func (e InternalExpert) Excludes(question string) bool {
 }
 
 func (e InternalExpert) preview(question string) (bool, string) {
-	rule := RelayRule{Name: e.Name, Responsibility: e.Responsibility, PositiveExamples: e.PositiveExamples, NegativeExamples: e.NegativeExamples, ScopeIDs: []string{"internal"}, Roles: []string{"member"}, Strategy: "auto"}
-	return rule.preview(question, "internal", "member", false)
+	if relayLocalOnly(question) {
+		return false, "local_only"
+	}
+	return e.capability().match(question)
 }
 
 type internalExpertRecord struct {

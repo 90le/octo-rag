@@ -66,6 +66,10 @@ func relayLocalOnly(q string) bool {
 // Treat short Latin names as tokens. For example "AI" cannot route "mail".
 // A name may still be adjacent to Chinese text without spaces.
 func relayMentionKind(rule *RelayRule, question string) string {
+	return rule.capability().mention(question)
+}
+
+func (rule expertCapability) mention(question string) string {
 	lower := relayNormalized(question)
 	word := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
 	contains := func(name string) bool {
@@ -368,7 +372,7 @@ func semanticRelayCandidates(ctx context.Context, in RelayRouteInput, eligible [
 	const minimum = 0.8
 	var matches []relayRuleView
 	for _, candidate := range eligible {
-		rule := candidate.Rule
+		rule := candidate.Rule.capability()
 		inputs := []string{in.Question, rule.Responsibility}
 		inputs = append(inputs, rule.PositiveExamples...)
 		positiveEnd := len(inputs)
