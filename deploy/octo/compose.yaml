@@ -115,6 +115,7 @@ services:
       # 注意：自定义本变量会覆盖默认值，需重新包含这两个名字。
       - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-milvus,embedding-adapter}
       - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
+      - OCTO_RAG_IM_CDN_IP=${OCTO_RAG_IM_CDN_IP:-}
       # ---- 限额（app / frontend / docreader 三处保持一致）----
       - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-50}
       - MAX_SKILL_BUNDLE_SIZE_MB=${MAX_SKILL_BUNDLE_SIZE_MB:-256}

@@ -112,7 +112,7 @@ func validFileURL(raw string, storage bool) bool {
 	if storage {
 		return octoCOSHost.MatchString(host)
 	}
-	return host == "cdn.deepminer.com.cn"
+	return host == attachmentCDN
 }
 
 func validGeneratedFilename(name string) bool {
