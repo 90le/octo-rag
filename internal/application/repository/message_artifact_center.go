@@ -33,12 +33,23 @@ func protectStagedArtifacts(tx *gorm.DB, mapping string, rows []types.MessageArt
 	var pointers []struct {
 		Message string
 		Staged  bool
+		Resends []struct {
+			State string
+			Until int64
+		}
 	}
 	if json.Unmarshal([]byte(metadata.Outputs), &pointers) != nil {
 		return gorm.ErrRecordNotFound
 	}
 	for _, pointer := range pointers {
-		if pointer.Staged {
+		active := pointer.Staged
+		for _, r := range pointer.Resends {
+			if r.State == "pending" && r.Until > time.Now().Unix() {
+				active = true
+				break
+			}
+		}
+		if active {
 			for _, row := range rows {
 				if row.MessageID == pointer.Message {
 					return gorm.ErrRecordNotFound
@@ -130,7 +141,7 @@ func (r *messageRepository) listArtifactCenter(
         WHERE ` + strings.Join(where, " AND ") + `
     ), versions AS (
         SELECT visible.*, CASE WHEN source='web' THEN 'saved'
-            WHEN initial_state IN ('staged','sent','failed') THEN initial_state ELSE 'unknown' END AS delivery_state,
+            WHEN initial_state IN ('saved','staged','sent','failed') THEN initial_state ELSE 'unknown' END AS delivery_state,
             ROW_NUMBER() OVER (PARTITION BY session_id,version_key,url ORDER BY favorite DESC,created_at DESC,message_time DESC,position DESC,id DESC) AS occurrence
         FROM visible
     ), ranked AS (
@@ -162,7 +173,8 @@ func (r *messageRepository) listArtifactCenter(
 		return nil, 0, err
 	}
 	days := types.ArtifactRetentionDays()
-	noticeHorizon := time.Now().UTC().AddDate(0, 0, types.ArtifactExpiryNoticeDays())
+	now := time.Now().UTC()
+	noticeHorizon := now.AddDate(0, 0, types.ArtifactExpiryNoticeDays())
 	for _, item := range items {
 		if item.ResendDeadline > 0 {
 			deadline := time.Unix(item.ResendDeadline, 0).UTC()
@@ -171,7 +183,7 @@ func (r *messageRepository) listArtifactCenter(
 		if !cutoff.StartsAt.IsZero() && item.CreatedAt.After(cutoff.StartsAt) && item.Favorite != nil && !*item.Favorite && item.DeliveryState != "staged" {
 			until := item.CreatedAt.UTC().AddDate(0, 0, days)
 			item.RetainUntil = &until
-			item.ExpiringSoon = !until.After(noticeHorizon)
+			item.ExpiringSoon = until.After(now) && !until.After(noticeHorizon)
 		}
 	}
 	return items, total, nil

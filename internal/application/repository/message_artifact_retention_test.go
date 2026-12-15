@@ -107,6 +107,8 @@ func TestPurgeExpiredArtifactsRespectsProtectionAndNotice(t *testing.T) {
 		byMsg[row.MessageID] = row
 	}
 	require.True(t, byMsg[expiringSoon.MessageID].ExpiringSoon)
+	require.NotNil(t, byMsg[expired.MessageID].RetainUntil)
+	require.False(t, byMsg[expired.MessageID].ExpiringSoon)
 	require.False(t, byMsg[fresh.MessageID].ExpiringSoon)
 	require.False(t, byMsg[fav.MessageID].ExpiringSoon)
 	require.False(t, byMsg[legacy.MessageID].ExpiringSoon)

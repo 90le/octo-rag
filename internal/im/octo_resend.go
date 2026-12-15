@@ -29,8 +29,9 @@ type outputPointer struct {
 	Input     string
 	Message   string
 	Hashes    []string
-	States    []string `json:",omitempty"`
-	Origins   []string `json:",omitempty"`
+	States    []string        `json:",omitempty"`
+	Resends   []resendReceipt `json:",omitempty"`
+	Origins   []string        `json:",omitempty"`
 	Expires   int64
 	Uncertain bool
 	Staged    bool   `json:",omitempty"`
@@ -177,6 +178,12 @@ func (b *octoExecutionBinding) commitOutputBatch(
 					return ErrScopeDenied
 				}
 				list[0].States, list[0].Origins = o.States, o.Origins
+				list[0].Resends = o.Resends
+				if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly && !uncertain && len(o.States) == 0 && len(o.Origins) == 0 {
+					for range files {
+						list[0].States = append(list[0].States, "saved")
+					}
+				}
 				if slices.Contains(o.States, "unknown") {
 					list[0].Uncertain = true
 				}
@@ -351,13 +358,17 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply("原任务包含多个文件，请引用原提问回复「查看文件」，再按序号选择。未发送或重新生成。")
 		return true
 	}
-	if strings.Contains(text, "没收到") || (item.Uncertain && !confirm) || (confirm && source == "") {
+	if strings.Contains(text, "没收到") || ((item.Staged || !knownOutputState(item.deliveryStates()[0])) && !confirm) || (confirm && source == "") {
 		reply("请先检查会话，重复发送可能产生多份附件。如需原件，请引用原提问并回复「确认重发文件」。")
 		return true
 	}
 	check := func(checkCtx context.Context) error {
 		if _, err := b.recheck(checkCtx); err != nil {
 			return err
+		}
+		live, err := b.findOutput(checkCtx, item.Input)
+		if err != nil || live.Version != item.Version || live.Message != item.Message || !slices.Equal(item.Resends, live.Resends) || !slices.Equal(item.Hashes, live.Hashes) {
+			return ErrScopeDenied
 		}
 		return nil
 	}
@@ -375,15 +386,8 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
-	s.sendOriginalArtifact(callCtx, req.msg, sender, msg.Artifacts[0], reply)
+	reply(originalDeliveryText(s.resendOne(callCtx, req, sender, &item, 0, msg.Artifacts[0])))
 	return true
-}
-
-func (s *Service) sendOriginalArtifact(
-	callCtx context.Context, incoming *IncomingMessage, sender generatedFileSender,
-	file types.MessageArtifact, reply func(string),
-) {
-	reply(originalDeliveryText(s.deliverOriginal(callCtx, incoming, sender, file)))
 }
 
 type originalDelivery int

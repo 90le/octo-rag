@@ -25,6 +25,8 @@ type teamOutputOriginsKey struct{}
 
 func teamReceiptLabel(state string) string {
 	switch state {
+	case "saved":
+		return "已保存未发送"
 	case "sent":
 		return "已确认"
 	case "failed":
