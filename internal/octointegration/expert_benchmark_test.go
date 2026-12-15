@@ -312,7 +312,7 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 			case "report_task":
 				if arm == "expert_team" {
 					cs := collaboration.NewStore(db)
-					sc := collaboration.Scope{TenantID: 1, UserID: "member", SessionID: fmt.Sprintf("bench-%s-%v", sample.ID, includePricing), ID: "r1"}
+					sc := collaboration.Scope{TenantID: 1, UserID: "member", SessionID: fmt.Sprintf("bench-%s-%v", sample.ID, includePricing), ID: fmt.Sprintf("r-%s-%v", sample.ID, includePricing)}
 					require.NoError(t, cs.Ensure(ctx, sc))
 					rt := collaboration.New(cs, func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
 						k := "kb-prod-a"
@@ -550,7 +550,10 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 		<-started
 		require.NoError(t, cRT.Cancel(ctx, cScope))
 		close(releaseLate)
-		_, _ = cRT.Wait(ctx, cScope, 0, 2*time.Second)
+		require.Eventually(t, func() bool {
+			g, readErr := cs.Read(ctx, cScope)
+			return readErr == nil && g.Status == "cancelled"
+		}, 3*time.Second, 20*time.Millisecond)
 		g, err := cs.Read(ctx, cScope)
 		require.NoError(t, err)
 		require.Equal(t, "cancelled", g.Status)
