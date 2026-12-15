@@ -25,10 +25,20 @@ type sqliteDataSourceDeleteFixture struct {
 	runningLog  *types.SyncLog
 }
 
+// Close the pool before TempDir removes the database file on Windows.
+func openDataSourceTestDB(t *testing.T, filename string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), filename)), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	return db
+}
+
 func newSQLiteDataSourceDeleteFixture(t *testing.T) *sqliteDataSourceDeleteFixture {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "weknora.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openDataSourceTestDB(t, "weknora.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}))
 
 	dsRepo := repository.NewDataSourceRepository(db)

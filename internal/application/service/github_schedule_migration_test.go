@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,8 +11,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 type failingMigrationScheduler struct{}
@@ -41,8 +38,7 @@ type migrationFixture struct {
 
 func newMigrationFixture(t *testing.T) migrationFixture {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "schedule.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openDataSourceTestDB(t, "schedule.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}))
 	repo := repository.NewDataSourceRepository(db)
 	logs := repository.NewSyncLogRepository(db)

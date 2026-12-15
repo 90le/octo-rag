@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +16,6 @@ import (
 	githubconnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func reviewedBatchContext() context.Context {
@@ -80,8 +77,7 @@ func reviewedBatchFixtureWithFiles(t *testing.T, truncated bool, files []map[str
 	}))
 	registry := datasource.NewConnectorRegistry()
 	require.NoError(t, registry.Register(githubconnector.NewConnectorWithHTTPClient(server.Client(), server.URL)))
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "reviewed-batch.db")), &gorm.Config{})
-	require.NoError(t, err)
+	db := openDataSourceTestDB(t, "reviewed-batch.db")
 	require.NoError(t, db.AutoMigrate(&types.DataSource{}))
 	return &DataSourceService{connectorRegistry: registry, dsRepo: repository.NewDataSourceRepository(db),
 		kbService: migrationKBService{knowledgeBases: map[string]*types.KnowledgeBase{
