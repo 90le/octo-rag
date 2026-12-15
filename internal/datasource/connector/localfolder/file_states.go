@@ -30,6 +30,9 @@ func (c *Connector) RecordFileState(
 	sum := sha256.Sum256([]byte(state.Path))
 	state.TenantID, state.DataSourceID, state.PathHash = tenant, source, hex.EncodeToString(sum[:])
 	state.ObservedAt = time.Now().UTC()
+	if state.Status == "failed" && state.Reason == CorruptArchive {
+		state.Reason = archiveFailureReason(state.Path)
+	}
 	return c.registry.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "tenant_id"},
@@ -108,6 +111,12 @@ func (c *Connector) ListFileStates(
 	more := len(items) > 100
 	if more {
 		items = items[:100]
+	}
+	// Keep the parser generation private to the sync cache.
+	for i := range items {
+		if items[i].Reason == archiveFailureReason(items[i].Path) {
+			items[i].Reason = CorruptArchive
+		}
 	}
 	// File ingestion can succeed while individual image OCR output is rejected.
 	// Surface that partial result without changing the indexed document or its
