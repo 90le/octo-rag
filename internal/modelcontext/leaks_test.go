@@ -66,8 +66,8 @@ func TestLeakedIdentifiersClassifiesRegisteredAndUnregistered(t *testing.T) {
 
 	summary := SummarizeLeaks(leaks)
 	for _, want := range []string{
-		"message[1] tool/shell_exec content: 0 registered [], 1 unregistered [" + leakRawID + "]",
-		"message[2] assistant content: 1 registered [" + leakDocID + "], 0 unregistered []",
+		"message[1] tool/shell_exec content: 0 registered, 1 unregistered",
+		"message[2] assistant content: 1 registered, 0 unregistered",
 		"message[2] assistant/wiki_write_page tool_call_arguments",
 	} {
 		if !strings.Contains(summary, want) {
@@ -91,8 +91,15 @@ func TestLeakedIdentifiersDoesNotMatchHandlesOrPartialUUIDs(t *testing.T) {
 	if SummarizeLeaks(nil) != "" {
 		t.Fatal("empty leak list must summarize to an empty string")
 	}
-	if got := sampleIDs([]string{"a", "b", "c", "d"}); got != "[a b c ...]" {
-		t.Fatalf("sample truncation = %q", got)
+}
+
+func TestLeakSummaryOmitsIdentifiersIncludingToolNames(t *testing.T) {
+	summary := SummarizeLeaks([]IdentifierLeak{{
+		Role: "tool", ToolName: "external-" + leakChunkID,
+		Registered: []string{leakDocID}, Unregistered: []string{leakRawID},
+	}})
+	if uuidShapeRE.MatchString(summary) || !strings.Contains(summary, "1 registered, 1 unregistered") {
+		t.Fatal("expected counts only and a redacted origin")
 	}
 }
 
