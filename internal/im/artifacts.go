@@ -46,6 +46,7 @@ type (
 	imArtifactTurnKey      struct{}
 	imOctoArtifactGuardKey struct{}
 	imFileRequestKey       struct{}
+	imSaveOnlyKey          struct{}
 )
 
 type imDeliveredTextCollector interface {
@@ -175,6 +176,7 @@ type imArtifactTurn struct {
 	req             *qaRequest
 	fingerprint     string
 	explicitRequest bool
+	saveOnly        bool
 	startErr        error
 }
 
@@ -194,12 +196,14 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 	if req.msg == nil {
 		return ctx
 	}
-	requestText := imPPTRequest.ReplaceAllString(req.msg.Content, "pptx")
+	requestText := imPPTRequest.ReplaceAllString(imQuestionText(req.msg), "pptx")
 	prohibited := octobusiness.ExplicitlyProhibitsFileDelivery(requestText)
-	explicitRequest := !prohibited && octobusiness.WantsFileDelivery(requestText)
+	saveOnly := octobusiness.WantsFileSaveOnly(requestText)
+	explicitRequest := saveOnly || octobusiness.WantsFileDelivery(requestText)
+	ctx = context.WithValue(ctx, imSaveOnlyKey{}, saveOnly)
 	ctx = context.WithValue(ctx, imFileRequestKey{}, explicitRequest)
 	if req.scope == nil || !req.scope.AllowFileDelivery || req.session == nil ||
-		req.agent == nil || prohibited {
+		req.agent == nil || (prohibited && !saveOnly) {
 		return ctx
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
@@ -215,6 +219,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 			"若需要生成多个文件或复杂文档（如 HTML + PPTX），优先编写生成脚本通过 shell_exec 一次性产出，并在结束前核对 /workspace/output/ 中每个成品均存在且非空。" +
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +
 			"不得把计划、命令或未确认的投递说成成功；如生成失败请说明实际工具结果。"
+		if saveOnly {
+			instruction = "文件请求：按本轮要求生成成品，全部放入 /workspace/output/ 并核对文件非空。系统将按授权暂存。禁止发送、上传分享或生成下载链接，勿宣称已保存。"
+		}
 		prior, _ := ctx.Value(executionContextKey{}).(string)
 		ctx = context.WithValue(ctx, executionContextKey{}, strings.TrimSpace(prior+"\n\n"+instruction))
 	}
@@ -223,6 +230,7 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		req:             req,
 		fingerprint:     scopeFingerprint(req.scope),
 		explicitRequest: explicitRequest,
+		saveOnly:        saveOnly,
 	}
 	if t.collector == nil {
 		t.startErr = errors.New("artifact collection unavailable")
@@ -257,6 +265,14 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if ctx.Err() != nil {
 		return answer
 	}
+	const saveFailed = "未能确认本轮成品已安全保存，未发送附件。"
+	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly {
+		binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+		if !ok || t == nil || msg == nil || binding == nil {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			return saveFailed
+		}
+	}
 	if !ok || t == nil || msg == nil {
 		if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); !guarded {
 			return answer
@@ -289,6 +305,11 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 	}
 	if t.startErr != nil || t.authorize(ctx) != nil {
+		if t.saveOnly {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			return saveFailed
+		}
+
 		if octobusiness.HasDeliveredFile(ctx) {
 			return renderConfirmedTextDelivery(ctx, answer)
 		}
@@ -351,6 +372,11 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	// unpinned case separately; the strict extra check is for actual delivery.
 	artifacts, collectErr := t.collector.CollectIM(ctx, t.snapshot, msg.ID, selected)
 	if len(artifacts) == 0 {
+		if t.saveOnly {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			return saveFailed
+		}
+
 		if octobusiness.HasDeliveredFile(ctx) {
 			return renderConfirmedTextDelivery(ctx, answer)
 		}
@@ -376,6 +402,11 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(callCtx, true)
 	if err != nil {
+		if t.saveOnly {
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			return saveFailed
+		}
+
 		reportMissingSandboxOutput(ctx)
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前会话的授权已变化。"
 	}
@@ -401,6 +432,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
 			binding.commitOutputBatch(callCtx, msg, append(textFiles, artifacts...), true, true, len(textFiles)) != nil {
 			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			if t.saveOnly {
+				return saveFailed
+			}
 			return imUnconfirmedArtifactAnswer(answer) + failed
 		}
 		reportOutput(ctx, OutputProgress{Saved: len(artifacts), SaveFailed: collectErr != nil})
@@ -412,6 +446,22 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			msg.Artifacts = append(msg.Artifacts, artifacts...)
 		}
 		t.outputs = artifacts
+	}
+	if t.saveOnly {
+		names := make([]string, 0, len(artifacts))
+		for _, file := range artifacts {
+			names = append(names, file.FileName)
+		}
+		result := "已保存以下原件，按要求未发送附件：" + strings.Join(names, "、") + "。"
+		if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
+			if item, err := binding.findOutput(callCtx, binding.msg.MessageID); err == nil && item.Message == msg.ID {
+				result += "原会话取件期限至" + time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC") + "。"
+			}
+		}
+		if collectErr != nil {
+			result += "部分成品未能确认保存。"
+		}
+		return result
 	}
 	sender, ok := t.req.adapter.(generatedFileSender)
 	if !ok {

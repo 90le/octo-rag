@@ -81,7 +81,11 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	ctx = octobusiness.WithPrincipal(ctx, p)
 	ctx = octobusiness.WithRetrievalTrace(ctx)
 	if sender, ok := req.adapter.(generatedFileSender); ok {
+		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(imQuestionText(req.msg))
 		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
+			if prohibitSend {
+				return octobusiness.ErrDenied
+			}
 			if reporting, ok := sender.(interface {
 				SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
 			}); ok {
