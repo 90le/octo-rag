@@ -12,6 +12,19 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// bindEvidenceTools runs after ingress classified the user's own text, before
+// building the system prompt or replaying a checkpoint. Scope is per engine
+// invocation, so the next question can still ask for implementation details.
+func (e *AgentEngine) bindEvidenceTools(ctx context.Context) (context.Context, func()) {
+	original := e.toolRegistry
+	if original != nil && answerevidence.DocumentLookup(ctx) {
+		e.toolRegistry = original.WithoutTools(retrieval.ToolSourceBrowse, retrieval.ToolGitHubReleaseLookup)
+	}
+	ctx = answerevidence.WithToolScope(ctx, hasRegisteredTool(e, retrieval.ToolSourceBrowse),
+		hasRegisteredTool(e, retrieval.ToolGitHubReleaseLookup))
+	return ctx, func() { e.toolRegistry = original }
+}
+
 // recordAnswerEvidenceFromStep promotes only trusted, completed tool outcomes
 // into the turn-local evidence contract. The model never controls these flags:
 // source search/read and release lookup each need private markers attached by
@@ -23,6 +36,9 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 			continue
 		}
 		if call.Name == retrieval.ToolGitHubReleaseLookup {
+			if answerevidence.ToolUnavailable(ctx, answerevidence.IntentRelease) {
+				continue
+			}
 			recordReleaseListResolutions(ctx, call)
 			if audit, ok := githubReleaseLookupAudit(call.Result); ok {
 				answerevidence.RecordReleaseLookup(ctx, audit.Repository)
@@ -38,6 +54,9 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 			continue
 		}
 		if call.Name == retrieval.ToolSourceBrowse {
+			if answerevidence.ToolUnavailable(ctx, answerevidence.IntentSource) {
+				continue
+			}
 			if search, ok := sourceBrowseSearchAudit(call.Result); ok {
 				if search.Global {
 					answerevidence.RecordSourceSearch(ctx, search.Complete, search.Matched)

@@ -402,6 +402,8 @@ func (e *AgentEngine) Execute(
 		sessionID, messageID, len(query), len(llmContext))
 	// Ensure tools are cleaned up after execution
 	defer e.toolRegistry.Cleanup(ctx)
+	ctx, restoreTools := e.bindEvidenceTools(ctx)
+	defer restoreTools()
 
 	common.PipelineInfo(ctx, "Agent", "execute_start", map[string]interface{}{
 		"session_id":   sessionID,
@@ -1232,7 +1234,8 @@ func (e *AgentEngine) runReActIteration(
 	// user. Give the model one explicit chance to retrieve evidence; if it
 	// ignores that request again, finish with a deterministic uncertainty reply
 	// rather than spending the whole iteration budget on the same claim.
-	if isNaturalStopFinishReason(response.FinishReason) && len(response.ToolCalls) == 0 &&
+	if (isNaturalStopFinishReason(response.FinishReason) || isLengthFinishReason(response.FinishReason)) &&
+		len(response.ToolCalls) == 0 &&
 		answerevidence.NeedsEvidenceRetry(ctx, response.Content) {
 		if answerevidence.CanRetryEvidence(ctx) {
 			step.IntermediateAnswer = true
