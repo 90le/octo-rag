@@ -346,7 +346,7 @@ func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
 	t.Run("original_file_resend", func(t *testing.T) {
 		rf := newResendFixture(t)
 		reportBytes := []byte("# 联合交付报告\n\n- 内部专家：《调研摘要》本地专家校准口径\n- 外部助手：已核实新版口径\n")
-		rf.files.memoryIMArtifactFiles.files["joint-report.md"] = reportBytes
+		rf.files.files["joint-report.md"] = reportBytes
 		saveReq := rf.admit(t, "owner", "group", "生成并发送报告", "")
 		artifact := types.MessageArtifact{
 			URL: "joint-report.md", FileName: "joint-report.md", FileType: ".md",

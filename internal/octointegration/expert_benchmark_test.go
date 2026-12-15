@@ -312,7 +312,7 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 			case "report_task":
 				if arm == "expert_team" {
 					cs := collaboration.NewStore(db)
-					sc := collaboration.Scope{TenantID: 1, UserID: "member", SessionID: fmt.Sprintf("bench-%s", sample.ID), ID: "r1"}
+					sc := collaboration.Scope{TenantID: 1, UserID: "member", SessionID: fmt.Sprintf("bench-%s-%v", sample.ID, includePricing), ID: "r1"}
 					require.NoError(t, cs.Ensure(ctx, sc))
 					rt := collaboration.New(cs, func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
 						k := "kb-prod-a"
