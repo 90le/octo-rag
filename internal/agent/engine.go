@@ -256,6 +256,9 @@ func (e *AgentEngine) buildSystemPrompt(ctx context.Context) string {
 	if principal, ok := octobusiness.PrincipalFromContext(ctx); ok && !principal.Console {
 		prompt += "\n\n" + octobusiness.DialogueGuidance
 	}
+	if types.HasIMKnowledgeScope(ctx) {
+		prompt += "\n\n" + octobusiness.IMCurrentTurnGuidance
+	}
 	if e.runNote != "" {
 		prompt += "\n\n" + e.runNote
 	}

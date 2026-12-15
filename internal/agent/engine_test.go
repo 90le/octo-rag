@@ -1707,3 +1707,39 @@ func TestWebFetchUnknownReferenceIsAnItemError(t *testing.T) {
 	result = engine.runToolCall(t.Context(), calls[0], 0, 0, 1, "session", "message")
 	require.Contains(t, result.Result.Error, "unresolved model handles")
 }
+
+func TestScopedIMActiveTurn(t *testing.T) {
+	history := []chat.Message{
+		compaction.SummaryMessage("## Next Steps\nResearch legacy-topic"),
+		{Role: "user", Content: "What is legacy-topic?"},
+		{Role: "assistant", Content: "Earlier explanation"},
+	}
+	for _, tc := range []struct {
+		name, query string
+		scoped      bool
+	}{
+		{"new task", "创建三个测试文件，先不要发送", true},
+		{"follow up", "继续解释刚才的概念", true},
+		{"web", "创建三个测试文件，先不要发送", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.scoped {
+				ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+			}
+			model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: "OK", Done: true, FinishReason: "stop"}}}}}
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			_, err := engine.Execute(ctx, "test-session", "test-turn", tc.query, history)
+			require.NoError(t, err)
+			require.Len(t, model.calls, 1)
+			sent := model.calls[0]
+			prompt := systemMessage(t, sent)
+			require.Equal(t, tc.scoped, strings.Contains(prompt, "<im_current_turn>"))
+			require.Contains(t, sent[len(sent)-1].Content, tc.query)
+			require.NotContains(t, sent[len(sent)-1].Content, "legacy-topic")
+			require.Equal(t, "user", sent[len(sent)-1].Role)
+			require.Contains(t, sent[len(sent)-2].Content, "Earlier explanation")
+		})
+	}
+}

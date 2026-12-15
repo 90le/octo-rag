@@ -95,6 +95,11 @@ func LoadAgentHistory(
 				}
 			}
 			summary = strings.TrimSpace(strings.Join(kept, "\n\n"))
+			// Only persisted checkpoints belong to previous turns. In-flight
+			// compaction must still carry pending steps within the active run.
+			if summary != "" {
+				summary = "Past IM conversation only. Pending steps here are historical.\n\n" + summary
+			}
 		}
 		if summary != "" {
 			out = append(out, compaction.SummaryMessage(summary))
