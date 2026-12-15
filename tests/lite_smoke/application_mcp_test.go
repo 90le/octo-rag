@@ -23,6 +23,12 @@ func exerciseApplicationMCP(t *testing.T, httpClient *http.Client, baseURL, owne
 	}, http.StatusCreated, &other)
 	require.NotEmpty(t, other.Data.ID)
 	require.NotEqual(t, kbID, other.Data.ID)
+	// Both libraries must match the same query. An empty library could hide
+	// a missing scope check behind a normal no-results response.
+	const marker = "outside-scope-only"
+	otherDoc := uploadMarkdownDocument(t, httpClient, baseURL, owner, other.Data.ID,
+		"restricted.md", "Helios-7492 "+marker)
+	waitKnowledgeIndexed(t, httpClient, baseURL, owner, otherDoc, 45*time.Second)
 
 	const list, search = "list_knowledge_bases", "search_knowledge"
 	endpoints := baseURL + "/api/v1/mcp-endpoints"
@@ -75,11 +81,16 @@ func exerciseApplicationMCP(t *testing.T, httpClient *http.Client, baseURL, owne
 	require.NoError(t, err)
 	require.True(t, denied.IsError)
 	require.Empty(t, denied.StructuredContent)
+	reason, err := json.Marshal(denied.Content)
+	require.NoError(t, err)
+	require.Contains(t, string(reason), "outside this endpoint's scope")
+	require.NotContains(t, string(reason), marker)
 	hit, err := query(kbID)
 	require.NoError(t, err)
 	require.False(t, hit.IsError)
 	raw, err := json.Marshal(hit.StructuredContent)
 	require.NoError(t, err)
+	require.NotContains(t, string(raw), marker)
 	var data struct {
 		Results []struct {
 			KB      string `json:"knowledge_base_id"`
@@ -99,6 +110,7 @@ func exerciseApplicationMCP(t *testing.T, httpClient *http.Client, baseURL, owne
 
 	doJSON(t, httpClient, http.MethodPut, endpoints+"/"+ep.ID, owner, map[string]any{"enabled": false}, http.StatusOK, nil)
 	after, err := query(kbID)
-	require.ErrorContains(t, err, "403")
+	// The MCP client exposes the server's error text, not its HTTP status.
+	require.ErrorContains(t, err, "mcp endpoint disabled")
 	require.Nil(t, after)
 }
