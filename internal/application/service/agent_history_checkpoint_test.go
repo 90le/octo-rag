@@ -363,3 +363,21 @@ func TestMessageCheckpointSinkWritesThroughTheSession(t *testing.T) {
 		&types.ContextCheckpoint{Summary: "sum"}))
 	assert.Equal(t, []string{"s1/a2/sum"}, repo.updates)
 }
+
+func TestLoadAgentHistoryScopedIMCheckpointIsPastContext(t *testing.T) {
+	rows := storedTurns(2)
+	const summary = "## Next Steps\nResearch legacy-topic"
+	repo := &historyRepo{rows: rows, checkpoint: checkpointOn(rows[3], summary)}
+	ctx := types.WithIMKnowledgeScope(t.Context(), []string{})
+	got, _, err := LoadAgentHistory(ctx, repo, "s1", unlimitedBudget, false)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, chat.MessageKindCompactionSummary, got[0].Kind)
+	require.Contains(t, got[0].Content, "Past IM conversation only")
+	require.Contains(t, got[0].Content, summary)
+	require.Equal(t, summary, repo.checkpoint.ContextCheckpoint.Summary)
+	web, _, err := LoadAgentHistory(t.Context(), repo, "s1", unlimitedBudget, false)
+	require.NoError(t, err)
+	require.Len(t, web, 1)
+	require.NotContains(t, web[0].Content, "Past IM conversation only")
+}
