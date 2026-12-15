@@ -13,6 +13,7 @@ func newStopCommand() *StopCommand { return &StopCommand{} }
 func (c *StopCommand) Name() string        { return "stop" }
 func (c *StopCommand) Description() string { return "中止当前正在进行的回答" }
 
+// Execute requests cancellation without guessing a target from free text.
 func (c *StopCommand) Execute(_ context.Context, _ *CommandContext, args []string) (*CommandResult, error) {
 	if len(args) != 0 {
 		return &CommandResult{Content: "请单独发送 /stop，未停止任何任务。"}, nil
