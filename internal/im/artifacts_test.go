@@ -578,6 +578,14 @@ func TestIMUnconfirmedFileClaimsAndLinks(t *testing.T) {
 	require.Contains(t, answer, "文件未确认生成或发送")
 }
 
+func TestIMSaveOnlyLeavesOtherPlatformsAlone(t *testing.T) {
+	s := &Service{}
+	req := &qaRequest{channel: &IMChannel{Platform: "feishu"}, msg: &IncomingMessage{Content: "创建三个文件，暂不发"}}
+	ctx := s.beginIMArtifactTurn(context.Background(), req)
+	require.Nil(t, ctx.Value(imSaveOnlyKey{}))
+	require.Equal(t, "正常答复", s.finishIMArtifactTurn(ctx, &types.Message{}, "正常答复"))
+}
+
 func TestIMPPTGroupAdmissionKeepsSendAndPermissionBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		text    string
@@ -585,7 +593,14 @@ func TestIMPPTGroupAdmissionKeepsSendAndPermissionBoundaries(t *testing.T) {
 		want    int
 	}{
 		{"生成PPT给我", true, 1},
-		{"生成PPT，不要发送", true, 0},
+		{"生成PPT，不要发送", true, 1},
+		{"分别生成三个文件，先不发", true, 1},
+		{"创建3个文件先不要发我", true, 1},
+		{"先创建文件，暂不发", true, 1},
+		{"创建文件，先不发", true, 1},
+		{"创建文件，先不要发我", false, 0},
+		{"不要创建文件，也不要发", true, 0},
+		{"生成文件，只在沙箱保存", true, 0},
 		{"生成幻灯片", true, 1},
 		{"生成PPT给我", false, 0},
 	} {
