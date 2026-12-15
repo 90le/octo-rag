@@ -8,7 +8,7 @@ Octo 原生 IM 渠道、知识业务工具与 IM 沙箱核心边界指引。改�
 
 | 目录 / 文件 | 职责 |
 |---|---|
-| `internal/im/octo/` | Wukong v4 WebSocket 接入、收件账本 `inbox.go`、进度卡 `progress.go`、附件下载 `adapter.go`（单文件上限 20 MiB）、渠道内置技能 `plugin-skills/` |
+| `internal/im/octo/` | Wukong v4 WebSocket 接入、收件账本 `inbox.go`、进度卡 `progress.go`、附件下载 `attachment_download.go`（单文件上限 20 MiB）、渠道内置技能 `plugin-skills/` |
 | `internal/im/service.go`、`internal/im/octo_recovery.go` | IM 调度、附件总量 32 MiB / 视觉 8 MiB 校验、被踢自愈与运行事件记录 |
 | `internal/octobusiness/` | 7 个专用知识业务工具（`focused_tools.go`：`octo_configuration`、`octo_contacts`、`octo_knowledge_documents`、`octo_issues`、`octo_knowledge_preview`、`octo_knowledge_confirm`、`octo_report`）与统一投递（`file_delivery.go`） |
 | `internal/octointegration/` | 群/子区范围绑定、维护授权、Bot 白名单与好友实时校验、隔离测试 |

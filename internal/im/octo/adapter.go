@@ -4,14 +4,9 @@
 package octo
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -23,7 +18,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
-	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -425,37 +419,4 @@ func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[stri
 		payload["reply"] = quote
 	}
 	return payload, text
-}
-
-func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io.ReadCloser, string, error) {
-	if msg == nil {
-		return nil, "", errors.New("missing Octo file")
-	}
-	u, err := url.Parse(msg.FileKey)
-	if err != nil || u.Scheme != "https" || u.Hostname() != "cdn.deepminer.com.cn" || (u.Port() != "" && u.Port() != "443") || u.User != nil {
-		return nil, "", errors.New("untrusted Octo attachment URL")
-	}
-	config := utils.DefaultSSRFSafeHTTPClientConfig()
-	config.Timeout = 30 * time.Second
-	client := utils.NewSSRFSafeHTTPClient(config)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, "", errors.New("Octo attachment unavailable")
-	}
-	const maxFile = 20 << 20
-	if resp.StatusCode != 200 || resp.ContentLength > maxFile {
-		resp.Body.Close()
-		return nil, "", fmt.Errorf("Octo attachment rejected (HTTP %d)", resp.StatusCode)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFile+1))
-	if err != nil || len(data) > maxFile {
-		return nil, "", errors.New("Octo attachment exceeds limit or download failed")
-	}
-	return io.NopCloser(bytes.NewReader(data)), msg.FileName, nil
 }
