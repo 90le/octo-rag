@@ -850,7 +850,7 @@ func TestNativeExactQueueAndLegacyPointer(t *testing.T) {
 	s := f.service
 	server := miniredis.RunT(t)
 	s.redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
-	defer s.redis.Close()
+	t.Cleanup(func() { require.NoError(t, s.redis.Close()) })
 	send := func(text string) string {
 		m := f.input(t, "owner", "group", text)
 		f.send(t, m)
