@@ -117,18 +117,18 @@ func classifyNeeds(query string) evidenceNeeds {
 	if q == "" {
 		return 0
 	}
+	needs := claimNeeds(q)
+	// Locating a mention does not assert support or release status.
+	// Keep proof obligations for a status question that also asks for a citation.
+	if needs != 0 && !needs.has(IntentSource) && locatesMentionOnly(q) {
+		return 0
+	}
+	return needs
+}
+
+func claimNeeds(q string) evidenceNeeds {
 	var needs evidenceNeeds
-	if containsAny(q,
-		"源码", "源代码", "代码", "函数", "接口实现", "具体实现", "实现细节", "调用链", "字段", "变量",
-		"类定义", "类名", "方法名", "方法实现", "调用方法",
-		"错误码", "堆栈", "栈追踪", "哪个文件", "文件里", "文件中", "行号", "仓库里面", "仓库中", "仓库内",
-		"source code", "function", "method", "class ", "implementation", "call stack", "stack trace",
-		"error code", "repository",
-	) {
-		// A file suffix alone is not a source-code request: Node.js, Vue.js
-		// and similar product names previously forced ordinary knowledge-base
-		// questions into the source-read fallback. Explicit file/code wording
-		// above keeps source questions protected without that false positive.
+	if asksForSource(q) {
 		needs |= needSource
 	}
 	if containsAny(q,
@@ -153,7 +153,10 @@ func classifyNeeds(query string) evidenceNeeds {
 // Classify preserves the primary route for callers that display one intent.
 // The turn-local contract uses the full set returned by classifyNeeds instead.
 func Classify(query string) Intent {
-	needs := classifyNeeds(query)
+	return primaryIntent(classifyNeeds(query))
+}
+
+func primaryIntent(needs evidenceNeeds) Intent {
 	switch {
 	case needs.has(IntentSource):
 		return IntentSource
@@ -319,10 +322,12 @@ func WithContract(ctx context.Context, query string) context.Context {
 		return ctx
 	}
 	needs := classifyNeeds(query)
-	intent := Classify(query)
+	intent := primaryIntent(needs)
 	ctx = context.WithValue(ctx, streamingReadsKey{}, &streamingReads{repositories: make(map[string]bool)})
 	if intent == IntentNone {
-		return context.WithValue(ctx, classifiedNoneKey{}, true)
+		// A source request cannot reach this branch. Retain only the route,
+		// never the user's text or retrieved data.
+		return context.WithValue(ctx, classifiedNoneKey{}, documentLookup(strings.ToLower(query)))
 	}
 	return context.WithValue(ctx, stateKey{}, &State{
 		intent:           intent,
@@ -830,6 +835,9 @@ func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 // turn to request the concrete release or file body. The bound prevents loops
 // while allowing that normal two-step protocol to complete.
 func CanRetryEvidence(ctx context.Context) bool {
+	if unavailableProof(ctx) != 0 {
+		return false
+	}
 	state := stateFrom(ctx)
 	if state == nil {
 		return false
@@ -1158,6 +1166,9 @@ func isApprovedUncertaintyAnswer(answer string, approved ...string) bool {
 // source hard gate below is still authoritative; this prompt helps the model
 // choose the right tool before the gate needs to intervene.
 func Prompt(ctx context.Context) string {
+	if guidance := scopedGuidance(ctx); guidance != "" {
+		return "<answer_evidence_contract>\n" + guidance + "\n</answer_evidence_contract>"
+	}
 	if multipleNeeds(ctx) {
 		if isChinese(ctx) {
 			var rules []string
@@ -1234,6 +1245,9 @@ This turn asks about support, integration, or compatibility. Both affirmative an
 }
 
 func RetryNudge(ctx context.Context) string {
+	if guidance := scopedGuidance(ctx); guidance != "" {
+		return guidance
+	}
 	if multipleNeeds(ctx) {
 		missing := missingEvidenceLabels(ctx, isChinese(ctx))
 		if Requires(ctx, IntentRelease) && ReleaseLookupObserved(ctx) && !ReleaseEvidenceObserved(ctx) {
@@ -1275,6 +1289,9 @@ func RetryNudge(ctx context.Context) string {
 func FallbackReply(ctx context.Context) string {
 	if partial := partialReleaseReply(ctx); partial != "" {
 		return partial
+	}
+	if missing := unavailableProof(ctx); missing != 0 {
+		return unavailableReply(ctx, missing)
 	}
 	if Requires(ctx, IntentRelease) {
 		missing := MissingReleaseRepositories(ctx)

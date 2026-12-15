@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -95,6 +96,19 @@ func (r *ToolRegistry) RestrictTools(names []string) {
 			delete(r.deferred, name)
 		}
 	}
+}
+
+// WithoutTools narrows discovery and execution together for a single turn.
+// Keep the original registry intact for cleanup and subsequent turns.
+func (r *ToolRegistry) WithoutTools(names ...string) *ToolRegistry {
+	view := *r
+	view.tools = maps.Clone(r.tools)
+	view.deferred = maps.Clone(r.deferred)
+	for _, name := range names {
+		delete(view.tools, name)
+		delete(view.deferred, name)
+	}
+	return &view
 }
 
 // GetTool retrieves a tool by name

@@ -1,0 +1,79 @@
+package answerevidence
+
+import "context"
+
+type unavailableToolsKey struct{}
+
+// DocumentLookup uses the original turn, never attachments or a quoted answer.
+func DocumentLookup(ctx context.Context) bool {
+	lookup, _ := ctx.Value(classifiedNoneKey{}).(bool)
+	return lookup
+}
+
+// WithToolScope narrows the available proof paths for this execution without
+// changing the original obligations observed by the IM and streaming layers.
+func WithToolScope(ctx context.Context, source, release bool) context.Context {
+	disabled, _ := ctx.Value(unavailableToolsKey{}).(evidenceNeeds)
+	if !source {
+		disabled |= needSource
+	}
+	if !release {
+		disabled |= needRelease
+	}
+	return context.WithValue(ctx, unavailableToolsKey{}, disabled)
+}
+
+// ToolUnavailable also guards evidence replayed from a suspended run.
+func ToolUnavailable(ctx context.Context, intent Intent) bool {
+	disabled, _ := ctx.Value(unavailableToolsKey{}).(evidenceNeeds)
+	return disabled.has(intent)
+}
+
+func unavailableProof(ctx context.Context) evidenceNeeds {
+	var missing evidenceNeeds
+	if ToolUnavailable(ctx, IntentSource) && (Requires(ctx, IntentSource) ||
+		(Requires(ctx, IntentIntegration) && len(RequiredRepositories(ctx)) > 0)) {
+		missing |= needSource
+	}
+	if ToolUnavailable(ctx, IntentRelease) && Requires(ctx, IntentRelease) {
+		missing |= needRelease
+	}
+	return missing
+}
+
+func unavailableReply(ctx context.Context, missing evidenceNeeds) string {
+	if isChinese(ctx) {
+		switch missing {
+		case needSource:
+			return "当前对话无法查阅源码，不能核实具体实现。"
+		case needRelease:
+			return "当前对话无法查询官方发布记录，不能核实最新版本。"
+		default:
+			return "当前对话无法查阅源码和官方发布记录，不能核实最新版本的实现。"
+		}
+	}
+	switch missing {
+	case needSource:
+		return "Source access is unavailable in this conversation. I cannot verify the implementation."
+	case needRelease:
+		return "Official release records are unavailable in this conversation. I cannot verify the latest version."
+	default:
+		return "I cannot verify the latest implementation without access to source and official release records."
+	}
+}
+
+func scopedGuidance(ctx context.Context) string {
+	if DocumentLookup(ctx) {
+		return "Use authorized documents or visible citations. For attribution, give the exact file name and page or section when available. For settings, explain the relevant controls. If the source cannot be verified, explain what is missing. Do not infer a file name or request repository access."
+	}
+	if missing := unavailableProof(ctx); missing != 0 {
+		return unavailableReply(ctx, missing)
+	}
+	if Requires(ctx, IntentIntegration) && ToolUnavailable(ctx, IntentSource) && !Requires(ctx, IntentRelease) {
+		if isChinese(ctx) {
+			return "请依据当前授权的文档或 Wiki 正文确认支持或兼容性。目录、标题和检索未命中不能证明结论，证据不足时请说明无法确认。"
+		}
+		return "Verify support or compatibility with an authorized document or wiki passage. Titles and missing results prove neither support nor lack of support."
+	}
+	return ""
+}

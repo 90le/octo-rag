@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -124,7 +126,8 @@ func (s *AgentCollaboration) attachWebTeam(
 	}
 	// Capture native tools before registration. Do not let child tasks acquire
 	// management commands, integrations or future tools by inheriting names.
-	toolNames := registry.ListTools()
+	turn := answerevidence.WithContract(ctx, types.CollaborationQueryFromContext(ctx))
+	toolNames := agent.TurnTools(turn, registry).ListTools()
 	resolve := func(ctx context.Context, m types.CollaborationMember) (string, error) {
 		return s.snapshotMember(ctx, cfg, toolNames, m)
 	}
