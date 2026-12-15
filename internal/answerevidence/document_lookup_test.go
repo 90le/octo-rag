@@ -33,6 +33,22 @@ func TestDocumentLookupDoesNotRequireSourceEvidence(t *testing.T) {
 	}
 }
 
+func TestDocumentLookupPreservesOriginalTermAndExclusions(t *testing.T) {
+	for _, query := range []string{
+		"提到旧版 QXR（不是 QXR²）的是哪个文件？",
+		"Which file mentions QXR rather than QRX?",
+	} {
+		ctx := WithContract(context.Background(), query)
+		require.True(t, DocumentLookup(ctx))
+		prompt := Prompt(ctx)
+		require.Contains(t, prompt, "original spelling first")
+		require.Contains(t, prompt, "respect explicit exclusions")
+		require.Contains(t, prompt, "Keep near matches separate")
+		require.Contains(t, prompt, "verified page or section")
+		require.NotContains(t, prompt, "source_browse")
+	}
+}
+
 func TestDocumentLookupKeepsDistinctProofObligations(t *testing.T) {
 	require.Equal(t, IntentRelease, Classify("最新版更新了什么？标明文件名"))
 	require.Equal(t, IntentIntegration, Classify("产品是否支持导出，列出文件名"))

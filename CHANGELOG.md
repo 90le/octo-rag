@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 改进
+
+- **资料出处**　查找文件时优先核对提问中的原词及排除条件，区分近似拼写，减少无关文件和重复说明。
+
 ## [1.1.0] - 2026-12-15
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.1.0) · [与 1.0.2 对比](https://github.com/90le/octo-rag/compare/v1.0.2...v1.1.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.1.0)

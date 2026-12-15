@@ -64,7 +64,7 @@ func unavailableReply(ctx context.Context, missing evidenceNeeds) string {
 
 func scopedGuidance(ctx context.Context) string {
 	if DocumentLookup(ctx) {
-		return "Use authorized documents or visible citations. For attribution, give the exact file name and page or section when available. For settings, explain the relevant controls. If the source cannot be verified, explain what is missing. Do not infer a file name or request repository access."
+		return "Use authorized documents or visible citations. For attribution, search the original spelling first and respect explicit exclusions. Lead with the exact file name and a verified page or section when available. Quote a short matching passage. Keep near matches separate. Never silently correct a term or infer equivalence or version from similar spelling. If only a near match exists, say the exact term is unverified and ask for clarification. For a simple lookup, stop once the requested evidence is verified. Omit unrelated files and repeated titles while retaining required citations. For settings, explain the relevant controls. If the source cannot be verified, explain what is missing. Do not infer a file name or request repository access."
 	}
 	if missing := unavailableProof(ctx); missing != 0 {
 		return unavailableReply(ctx, missing)
