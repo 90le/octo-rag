@@ -130,6 +130,27 @@ func (h *localDocumentHandler) IsCurrent(ctx context.Context, externalID, versio
 
 func (h *localDocumentHandler) DeletionsEnabled() bool { return h.ds.SyncDeletions }
 
+const corruptArchiveMessage = "Incomplete archive or CRC mismatch. Replace the file or run a manual sync."
+
+// RetainArchiveFailure reports an unchanged bad archive as a failure without
+// re-uploading it. Keep the failed observation separate from the indexed hash.
+func (h *localDocumentHandler) RetainArchiveFailure(ctx context.Context, path string) (bool, error) {
+	if !h.scheduledIncremental {
+		return false, nil
+	}
+	if err := h.checkAccess(ctx); err != nil {
+		return false, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.result.Total++
+	h.result.Failed++
+	recordDeterministicSyncError(h.result, types.SyncItemError{
+		Title: path, Code: localfolder.CorruptArchive, Message: corruptArchiveMessage,
+	})
+	return true, nil
+}
+
 func (h *localDocumentHandler) EmitWithOutcome(ctx context.Context, item types.FetchedItem) (bool, string, error) {
 	reason, itemResult, err := h.emit(ctx, item, false)
 	if err != nil {

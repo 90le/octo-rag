@@ -353,6 +353,88 @@ func TestDocumentStreamRetriesFailedChangedVersion(t *testing.T) {
 	require.True(t, strings.HasPrefix(retry.items[0].ExternalID, "local:"))
 }
 
+type archiveFailureRecorder struct {
+	*localStreamRecorder
+	scheduled bool
+	failed    []string
+}
+
+func (h *archiveFailureRecorder) RetainArchiveFailure(_ context.Context, p string) (bool, error) {
+	if h.scheduled {
+		h.failed = append(h.failed, p)
+	}
+	return h.scheduled, nil
+}
+
+func TestDocumentStreamCorruptArchiveRetries(t *testing.T) {
+	ctx, root, cfg, connector := localFixture(t)
+	cfg.Settings["mode"] = "documents"
+	name := "guide.pptx"
+	p := filepath.Join(root, name)
+	write := func(content string) {
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		stamp := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(p, stamp, stamp))
+	}
+	write("damaged")
+	first := &localStreamRecorder{failTitle: name}
+	cursor, err := connector.FetchStream(ctx, cfg, nil, first)
+	require.NoError(t, err)
+	bad := first.states[len(first.states)-1]
+	require.Equal(t, "failed", bad.Status)
+	bad.Reason = "local_archive_corrupt"
+	bad.SyncedVersion = "old"
+	bad.HasPrevious = true
+	missing := types.LocalSourceFileState{Path: "absent.pdf", Status: "indexed", SyncedVersion: "preserve"}
+	for _, tc := range []struct {
+		name                             string
+		manual, full, transient, changed bool
+	}{
+		{name: "unchanged"},
+		{name: "manual", manual: true},
+		{name: "full", full: true},
+		{name: "transient", transient: true},
+		{name: "changed", changed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := bad
+			if tc.transient {
+				previous.Reason = "document_parse_failed"
+			}
+			if tc.changed {
+				write("repaired")
+			}
+			h := &archiveFailureRecorder{localStreamRecorder: &localStreamRecorder{
+				known: []types.LocalSourceFileState{previous, missing}, allowDeletions: true,
+			}, scheduled: !tc.manual}
+			run := connector.FetchStream
+			if tc.full {
+				run = connector.FetchFullStream
+			}
+			next, err := run(ctx, cfg, cursor, h)
+			require.NoError(t, err)
+			files := next.ConnectorCursor["files"].(map[string]string)
+			if tc.name == "unchanged" {
+				require.Equal(t, []string{name}, h.failed)
+				require.Empty(t, h.items)
+				require.Equal(t, "old", files[name])
+				require.Equal(t, "preserve", files[missing.Path])
+				require.Len(t, h.states, 1)
+				retained := h.states[0]
+				require.Equal(t, "failed", retained.Status)
+				require.Equal(t, bad.SourceVersion, retained.SourceVersion)
+				require.Equal(t, bad.SyncedVersion, retained.SyncedVersion)
+				require.True(t, retained.HasPrevious)
+				return
+			}
+			require.Empty(t, h.failed)
+			require.NotEmpty(t, h.items)
+			require.Equal(t, name, h.items[0].Title)
+			require.NotEqual(t, "old", files[name])
+		})
+	}
+}
+
 func TestDocumentStreamConcurrentIngestBoundedAndRaceFree(t *testing.T) {
 	ctx, root, cfg, connector := localFixture(t)
 	cfg.Settings["mode"] = "documents"

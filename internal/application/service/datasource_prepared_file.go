@@ -186,6 +186,15 @@ func (s *DataSourceService) ingestPreparedFile(ctx context.Context, ds *types.Da
 			if err := s.deletePreparedCandidate(ctx, ds.TenantID, candidate.ID); err != nil {
 				return old != nil, errors.Join(failure, err)
 			}
+			// Only a parser-reported integrity failure after successful cleanup
+			// is reusable. Timeouts, cancellations and storage failures must retry.
+			if ds.Type == localfolder.Type && ctx.Err() == nil && candidate.ParseStatus == types.ParseStatusFailed &&
+				(candidate.ErrorMessage == "Incomplete ZIP archive" ||
+					strings.HasPrefix(candidate.ErrorMessage, "Bad CRC-32 for ")) {
+				return old != nil, &sourceIngestFailure{
+					code: localfolder.CorruptArchive, message: corruptArchiveMessage, cause: failure,
+				}
+			}
 			return old != nil, failure
 		}
 		if indexedForSync(candidate) {

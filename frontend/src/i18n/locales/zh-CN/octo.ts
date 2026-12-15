@@ -57,6 +57,7 @@ export default {
       office_lock_file: 'Office 临时锁文件，无需入库。',
       vector_index_failed: '向量索引写入失败。请检查向量库健康状态后重试。',
       embedding_failed: '文档向量化失败。请检查向量模型配置或限流状态后重试。',
+      local_archive_corrupt: '文件包不完整或 CRC 校验失败。请更换文件或手动同步重试。',
       document_parse_failed: '文档解析或分块失败。请检查文件和解析服务后重试。',
       indexing_timeout: '等待文档解析或向量索引超时（已保留旧版本）。请检查任务队列与向量库状态后重试。',
       conflict_preserved: '已按当前冲突策略保留旧版本。',
@@ -100,6 +101,7 @@ export default {
     syncErrors: {
       vector_index_failed: '向量索引写入失败。请检查向量库健康状态后重试。',
       embedding_failed: '文档向量化失败。请检查向量模型配置或限流状态后重试。',
+      local_archive_corrupt: '文件包不完整或 CRC 校验失败。请更换文件或手动同步重试。',
       document_parse_failed: '文档解析或分块失败。请检查文件和解析服务后重试。',
       indexing_timeout: '等待文档解析或向量索引超时（已保留旧版本）。请检查任务队列与向量库状态后重试。',
       local_deletion_guard: '检测到目录内容大量消失，已暂停删除。请先检查挂载，再审核待删除项目。',
