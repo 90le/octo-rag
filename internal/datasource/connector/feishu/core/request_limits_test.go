@@ -532,3 +532,72 @@ func TestFeishuGateGrantsInArrivalOrder(t *testing.T) {
 		}
 	})
 }
+
+// A stalled waiter must not be followed by a second grant at the next nominal
+// slot when the actual grants would be too close together.
+type delayedGateContext struct {
+	context.Context
+	once sync.Once
+}
+
+func (c *delayedGateContext) Done() <-chan struct{} {
+	c.once.Do(func() { time.Sleep(1800 * time.Millisecond) })
+	return c.Context.Done()
+}
+
+func TestFeishuGateDelayedWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &feishuRequestGate{interval: time.Second}
+		if err := g.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		first := make(chan time.Time, 1)
+		go func() {
+			if err := g.wait(&delayedGateContext{Context: t.Context()}); err != nil {
+				t.Error(err)
+			}
+			first <- time.Now()
+		}()
+		// The delayed caller reaches the gate just before the next nominal slot.
+		time.Sleep(1850 * time.Millisecond)
+		if err := g.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if gap := time.Since(<-first); gap < g.interval {
+			t.Fatalf("grants too close: %s", gap)
+		}
+	})
+}
+
+func TestFeishuPacedQueueCancellationAndExtendedCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := &feishuRequestGate{interval: time.Second}
+		if err := gate.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		granted := make(chan time.Time, 1)
+		go func() {
+			if err := gate.wait(t.Context()); err != nil {
+				t.Error(err)
+			}
+			granted <- time.Now()
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := gate.wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("queued cancellation: %v", err)
+		}
+		gate.cooldown(2 * time.Second)
+		if got := (<-granted).Sub(start); got != 2100*time.Millisecond {
+			t.Fatalf("grant time %s", got)
+		}
+		if err := gate.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := time.Since(start); got != 3100*time.Millisecond {
+			t.Fatalf("after cancellation: %s", got)
+		}
+	})
+}
