@@ -29,6 +29,11 @@ from docreader.parser.xlsx_repair import (
 logger = logging.getLogger(__name__)
 
 
+# Avoid building a single Markdown string with hundreds of inline images.
+# Large decks use the existing slide/shape-aware media attachment path.
+_PPTX_EXTERNAL_MEDIA_THRESHOLD = 32 << 20
+
+
 def _prepare_xlsx(content: bytes) -> bytes:
     # MarkItDown reads spreadsheets through pandas/openpyxl, so the
     # ranges openpyxl cannot parse (#3599) and the non-conforming
@@ -110,37 +115,37 @@ class StdMarkitdownParser(BaseParser):
         if ext and not ext.startswith("."):
             ext = "." + ext
 
-        # Embedded data URIs can make spreadsheet output and the chunking that
-        # follows disproportionately expensive, so a workbook starts without
-        # them. Every other format keeps the historical image-first behaviour
-        # and its single bounded fallback.
+        large_deck = pptx_bytes is not None and len(pptx_bytes) >= _PPTX_EXTERNAL_MEDIA_THRESHOLD
         first_keep_data_uris = not (xlsx or legacy_et)
         with parser_worker_limit("markitdown", CONFIG.markitdown_max_workers):
-            started = time.monotonic()
-            try:
-                result = self._convert_markitdown(
-                    content, ext, keep_data_uris=first_keep_data_uris
-                )
-            except MemoryError:
-                raise
-            except Exception:
-                if not legacy_et:
+            result = None
+            if not large_deck:
+                started = time.monotonic()
+                try:
+                    result = self._convert_markitdown(
+                        content, ext, keep_data_uris=first_keep_data_uris
+                    )
+                except MemoryError:
                     raise
-                content = _prepare_xlsx(convert_legacy_et(content))
-                result = self._convert_markitdown(content, ".xlsx", keep_data_uris=False)
-            logger.info(
-                "MarkItDown conversion completed in %.3fs (format=%s bytes=%d text=%d keep_data_uris=%s)",
-                time.monotonic() - started,
-                ft or ext,
-                len(content),
-                len(result.text_content) if result is not None else 0,
-                first_keep_data_uris,
-            )
-            if result is None and first_keep_data_uris:
-                logger.warning(
-                    "MarkItDown failed with embedded images for %s; retrying without data URIs",
+                except Exception:
+                    if not legacy_et:
+                        raise
+                    content = _prepare_xlsx(convert_legacy_et(content))
+                    result = self._convert_markitdown(content, ".xlsx", keep_data_uris=False)
+                logger.info(
+                    "MarkItDown conversion completed in %.3fs (format=%s bytes=%d text=%d keep_data_uris=%s)",
+                    time.monotonic() - started,
                     ft or ext,
+                    len(content),
+                    len(result.text_content) if result is not None else 0,
+                    first_keep_data_uris,
                 )
+                if result is None and first_keep_data_uris:
+                    logger.warning(
+                        "MarkItDown failed with embedded images for %s; retrying without data URIs",
+                        ft or ext,
+                    )
+            if result is None and first_keep_data_uris:
                 try:
                     result = self._convert_markitdown(content, ext, keep_data_uris=False)
                 except Exception as exc:

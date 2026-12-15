@@ -91,6 +91,15 @@ def image_colors(markdown, images):
 
 
 class TestPptxMediaAssociation(unittest.TestCase):
+    @patch("docreader.parser.markitdown_parser._PPTX_EXTERNAL_MEDIA_THRESHOLD", 1)
+    def test_large_deck_skips_inline_images_and_preserves_slide_order(self):
+        data = deck([RED, BLUE, RED], names=["same"] * 3)
+        parser = StdMarkitdownParser(file_type="pptx")
+        with patch.object(parser, "_convert_markitdown", wraps=parser._convert_markitdown) as convert:
+            doc = parser.parse_into_text(data)
+        convert.assert_called_once_with(data, ".pptx", keep_data_uris=False)
+        self.assertEqual(image_colors(doc.content, doc.images), [RED, BLUE, RED])
+
     def test_document_order_control(self):
         markdown, images = fallback(deck([RED, BLUE]))
         self.assertEqual(image_colors(markdown, images), [RED, BLUE])

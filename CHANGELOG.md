@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 修复
+
+- **知识入库**　部分演示文稿因目录尾部缺失、单张图片损坏或图片过多而解析失败。现在仅在能完整复验时恢复，保留原件，并修正知识库画像标签读取时的字段映射告警。
+
 ## [1.1.0] - 2026-12-15
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.1.0) · [与 1.0.2 对比](https://github.com/90le/octo-rag/compare/v1.0.2...v1.1.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.1.0)

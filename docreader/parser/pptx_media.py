@@ -182,7 +182,7 @@ def attach_pptx_media_to_markdown(
         return markdown, {}
 
     images: Dict[str, str] = {}
-    converted: dict[str, bytes | None] = {}
+    converted: dict[str, str | None] = {}
 
     def repl(match: re.Match[str]) -> str:
         alt, url = match.group(1), match.group(2)
@@ -196,14 +196,15 @@ def attach_pptx_media_to_markdown(
             return match.group(0)
         name, raw = source
         if name not in converted:
-            converted[name] = rasterize_media_bytes(name, raw)
+            raster = rasterize_media_bytes(name, raw)
+            converted[name] = base64.b64encode(raster).decode() if raster else None
             if converted[name] is None:
                 logger.warning("Failed to rasterize pptx media %s", name)
         png = converted[name]
         if not png:
             return match.group(0)
         ref = f"images/{uuid.uuid4()}.png"
-        images[ref] = base64.b64encode(png).decode()
+        images[ref] = png
         return f"![{alt}]({ref})"
 
     return _MARKDOWN_IMAGE.sub(repl, markdown), images

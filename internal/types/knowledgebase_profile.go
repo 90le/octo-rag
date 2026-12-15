@@ -203,7 +203,7 @@ type KnowledgeProfileRow struct {
 	CreatedAt  time.Time         `json:"created_at"`
 	Profile    *KnowledgeProfile `json:"profile,omitempty"`
 	// Tags is populated by the aggregation from the tag relation table.
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitempty" gorm:"-"`
 }
 
 // DisplayTitle returns the title, falling back to the file name.
