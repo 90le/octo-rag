@@ -112,9 +112,6 @@ func (r *Registry) knowsDurable(value string) bool {
 	return ok
 }
 
-// maxLeakSamples bounds how many identifiers one summary line quotes.
-const maxLeakSamples = 3
-
 // SummarizeLeaks renders leaks as one log line per message field so the
 // producing tool or role can be identified without dumping the context.
 func SummarizeLeaks(leaks []IdentifierLeak) string {
@@ -128,21 +125,11 @@ func SummarizeLeaks(leaks []IdentifierLeak) string {
 			origin += "/" + leak.ToolName
 		}
 		lines = append(lines, fmt.Sprintf(
-			"message[%d] %s %s: %d registered %s, %d unregistered %s",
+			"message[%d] %s %s: %d registered, %d unregistered",
 			leak.MessageIndex, origin, leak.Field,
-			len(leak.Registered), sampleIDs(leak.Registered),
-			len(leak.Unregistered), sampleIDs(leak.Unregistered),
+			len(leak.Registered),
+			len(leak.Unregistered),
 		))
 	}
-	return strings.Join(lines, "; ")
-}
-
-func sampleIDs(ids []string) string {
-	if len(ids) == 0 {
-		return "[]"
-	}
-	if len(ids) > maxLeakSamples {
-		return "[" + strings.Join(ids[:maxLeakSamples], " ") + " ...]"
-	}
-	return "[" + strings.Join(ids, " ") + "]"
+	return uuidShapeRE.ReplaceAllString(strings.Join(lines, "; "), "[redacted]")
 }
