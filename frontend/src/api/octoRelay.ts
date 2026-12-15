@@ -33,6 +33,7 @@ export interface RelayRule {
 
 export type RelayView = RelayTarget & { rule: RelayRule | null }
 export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
+  & Partial<Pick<RelayRule, 'aliases' | 'exclusions'>>
 export type RelayBot = { bot_uid: string; name: string }
 export interface RelayMembership {
   membership: 'verified'
@@ -96,4 +97,4 @@ export interface RelayOperations {
 
 export const relayOperations = (id: string) => get<Response<RelayOperations>>(endpoint(id) + '/operations')
 export const simulateRelay = (id: string, input: { scope_id: string; role: string; question: string }) =>
-  post<Response<{ candidate: boolean; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)
+  post<Response<{ candidate: boolean; reason?: string; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)

@@ -1,7 +1,7 @@
 <template>
   <section class="experts">
     <div class="heading">
-      <div><h2>{{ tr('title') }}</h2><p>{{ tr('description') }}</p></div>
+      <div><h2>{{ tr('title') }}</h2><p>{{ tr('description') }}</p><small>{{ relay('inheritHint') }}</small></div>
       <t-button :disabled="loading || failed" @click="open('edit')">＋ {{ tr('add') }}</t-button>
     </div>
     <t-input v-model="query" clearable :maxlength="80" :placeholder="tr('search')" :aria-label="tr('search')" />
@@ -21,7 +21,7 @@
               <small>{{ item.account_id }} → {{ item.group_id }} → {{ item.bot_uid }}</small>
             </td>
             <td>{{ item.responsibility || '—' }}</td>
-            <td>{{ tr('counts', { scopes: item.scope_ids?.length ?? 0, agents: item.agent_count ?? 0 }) }}</td>
+            <td><small v-for="id in item.scope_ids?.slice(0, 3)" :key="id">{{ sourceName(id) }}</small>{{ tr('counts', { scopes: item.scope_ids?.length ?? 0, agents: item.agent_count ?? 0 }) }}</td>
             <td><t-tag :theme="item.enabled ? 'success' : 'default'" variant="light">{{ relay(item.enabled ? 'enabled' : 'disabled') }}</t-tag></td>
             <td>
               <t-button variant="text" size="small" @click="open('edit', item)">{{ tr('edit') }}</t-button>
@@ -38,20 +38,21 @@
       :header="tr(mode) + ' · ' + (selected.name || selected.bot_uid)" @close="close">
       <template #footer><t-button variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
       <div v-if="mode === 'simulate'" class="simulation">
-        <p>{{ tr('dryRun') }}</p>
+        <p>{{ tr('dryRun') }} {{ relay('exactSource') }} {{ relay('aliasHint') }}</p>
         <label>{{ tr('scope') }}
           <select v-model="scope" :disabled="pending">
-            <option v-for="id in selected.scope_ids" :key="id" :value="id">{{ sourceName(id) }}</option>
+            <option v-for="id in simulationSources" :key="id" :value="id">{{ sourceName(id) }}</option>
           </select>
         </label>
+        <small v-if="outsideSource" role="status">{{ relay('outsideRule') }}</small>
         <label>{{ relay('source') }}
           <select v-model="role" :disabled="pending">
             <option v-for="value in ['member', 'admin', 'owner']" :key="value" :value="value">{{ relay(value) }}</option>
           </select>
         </label>
         <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" />
-        <t-button :loading="pending" :disabled="!scope || !question.trim()" @click="simulate">{{ tr('simulate') }}</t-button>
-        <span v-if="result" role="status">{{ tr(result) }}</span>
+        <t-button :loading="pending" :disabled="outsideSource || !scope || !question.trim()" @click="simulate">{{ tr('simulate') }}</t-button>
+        <span v-if="result" role="status">{{ resultHint }}</span>
       </div>
       <template v-else-if="operations">
         <dl>
@@ -84,6 +85,21 @@ const selected = ref<RelayTarget>(), operations = ref<RelayOperations>()
 const query = ref(''), loading = ref(false), failed = ref(false)
 const question = ref(''), scope = ref(''), role = ref('member')
 const result = ref(''), problem = ref(''), pending = ref(false)
+const simulationSources = computed(() => [...new Set([...(selected.value?.scope_ids || []), ...sources.value.map(s => s.id)])])
+const outsideSource = computed(() => !!scope.value && !selected.value?.scope_ids?.includes(scope.value))
+const resultHint = computed(() => {
+  switch (result.value) {
+    case 'unsafe_question': return relay('unsafeQuestion')
+    case 'outside_rule': return relay('outsideRule')
+    case 'scope_unavailable': return relay('sourceUnavailable')
+    case 'local_only': return relay('local_only')
+    case 'excluded': return relay('exclusions')
+    case 'negative_example': return relay('negative_examples')
+    case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
+    case 'match': return tr('match')
+    default: return tr('miss')
+  }
+})
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   return targets.value.filter(item => [item.name, item.bot_uid, item.responsibility, item.account_id, item.group_id]
@@ -143,13 +159,13 @@ function open(view: Mode, item?: RelayTarget) {
 }
 function simulate() {
   const item = selected.value
-  if (!item || pending.value || !scope.value || !question.value.trim()) return
+  if (!item || outsideSource.value || pending.value || !scope.value || !question.value.trim()) return
   result.value = ''
   void read(item, async () => (await simulateRelay(item.id, {
     scope_id: scope.value, role: role.value, question: question.value.trim(),
   })).data, data => {
     if (data.dry_run !== true || data.sent !== false || typeof data.candidate !== 'boolean') throw new Error()
-    result.value = data.candidate ? 'match' : 'miss'
+    result.value = data.candidate ? 'match' : data.reason && data.reason !== 'match' ? data.reason : 'miss'
   })
 }
 async function read<T extends { revision: number }>(item: RelayTarget, fetch: () => Promise<T>, show: (data: T) => void) {

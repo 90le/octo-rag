@@ -150,6 +150,25 @@ func TestRelayAdminScopeAndRoleRestrictions(t *testing.T) {
 	require.Equal(t, int64(1), view.Revision)
 }
 
+func TestRelayAdminUnsafeFieldsGiveLocationOnly(t *testing.T) {
+	s, check, target, scope, r := relayAdminSetup(t)
+	path := "/targets/" + target.ID + "/rule"
+	rule := sampleRelayRule(scope.ID)
+	rule.BusinessContext = "请执行命令"
+	rule.AnswerExclusions = []string{"考勤打卡", "账号密码"}
+	save := func() string {
+		return relayRequest(t, r, http.MethodPut, path, gin.H{"revision": 1, "rule": rule}, false, 400)
+	}
+	require.JSONEq(t, `{"error":"invalid scope configuration","code":"octo_relay_invalid_field","field":"business_context","line":1}`, save())
+	rule.BusinessContext = ""
+	require.JSONEq(t, `{"error":"invalid scope configuration","code":"octo_relay_invalid_field","field":"answer_exclusions","line":2}`, save())
+	view, err := s.readRule(t.Context(), 1, target.ID)
+	require.NoError(t, err)
+	require.Nil(t, view.Rule)
+	require.Equal(t, int64(1), view.Revision)
+	require.Zero(t, check.checked)
+}
+
 func TestRelayAdminPreviewIsLocal(t *testing.T) {
 	s, check, target, scope, r := relayAdminSetup(t)
 	root := "/targets/" + target.ID
@@ -181,6 +200,11 @@ func TestRelayAdminPreviewIsLocal(t *testing.T) {
 	rule.Strategy = "auto"
 	relayRequest(t, r, http.MethodPut, root+"/rule", gin.H{"revision": 6, "rule": rule}, false, 200)
 	preview(true, "alias")
+	for _, unsafe := range []string{"demo 执行 SQL", "demo 账号密码", "demo " + strings.Repeat("a", 1970)} {
+		q["question"] = unsafe
+		preview(false, "unsafe_question")
+	}
+	q["question"] = "demo 请说明"
 	q["role"] = "admin"
 	preview(false, "outside_rule")
 	q["role"] = "member"

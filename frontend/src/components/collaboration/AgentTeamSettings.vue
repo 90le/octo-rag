@@ -10,6 +10,7 @@
     placement="center" width="min(680px, calc(100vw - 24px))" :close-on-overlay-click="false" @opened="focusMode">
     <div ref="panel" class="team-content" data-assistant-redact>
       <p>{{ t(composer ? 'agentTeam.thisTurn' : 'agentTeam.defaults') }}</p>
+      <p v-if="editMembers">{{ t('agentTeam.guidance.division') }}</p>
       <CollaborationLimits v-model:mode="draft.mode" v-model:max-concurrency="draft.max_concurrency"
         v-model:timeout-seconds="draft.timeout_seconds" :max-concurrency-limit="limits.maxConcurrency"
         :max-seconds-limit="limits.maxSeconds" />
@@ -26,7 +27,7 @@
               {{ t('agentTeam.addMember') }}
             </t-button>
           </div>
-          <p>{{ t(draft.members.length ? 'agentTeam.memberScope' : 'agentTeam.autoTeam') }}</p>
+          <p>{{ t(draft.members.length ? 'agentTeam.memberScope' : 'agentTeam.guidance.teamExample') }}</p>
         </div>
         <div v-if="draft.members.length" class="member-box">
           <div class="row members">

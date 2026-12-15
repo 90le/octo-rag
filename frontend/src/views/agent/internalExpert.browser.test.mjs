@@ -27,12 +27,15 @@ const fixture = {
       import 'tdesign-vue-next/dist/tdesign.css'
       import '/src/assets/theme/theme.css'
       import messages from '/src/i18n/locales/zh-CN.ts'
+      import Team from '/src/components/collaboration/AgentTeamSettings.vue'
       import Expert from '/src/views/agent/InternalExpertDialog.vue'
       import Library from '/src/views/artifacts/ArtifactLibrary.vue'
       const router = createRouter({history:createMemoryHistory(), routes:[{path:'/',component:Library}]})
       const params = new URLSearchParams(location.search)
       const props = params.has('kb') ? { kbId: 'kb' } : params.has('agent') ? { agentId: 'a' } : {}
-      createApp({render: () => h(params.has('files') ? Library : Expert, props)})
+      const team = {scope:'9:a',leadAgentId:'a',editMembers:true, loadResources:async()=>{},
+        resources:{agents:[],skills:[],models:[],knowledgeBases:[]}}
+      createApp({render: () => params.has('team') ? h(Team,team) : h(params.has('files') ? Library : Expert, props)})
         .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':messages}})).use(TDesign).use(router).mount('#app')
     `
     if (id === '\0services') return `
@@ -55,6 +58,7 @@ const fixture = {
       const old = {...file,message_id:'old',delivery_state:'sent'}
       const ok = data => ({success:true,data})
       export async function get(path, options) {
+        if(path==='/api/v1/octo/team-templates?lead_agent_id=a') return ok({items:[],can_share:false})
         if(path===expert) return ok(rows.slice())
         if(path===expert+'/e/dependencies') return ok({revision:2,teams:1,channels:2})
         if(path===artifacts+'/usage') return ok({file_count:2,logical_bytes:2048,scope:'accessible_artifact_versions'})
@@ -128,10 +132,19 @@ test('internal expert simulation gates publishing and artifact history selects t
     assert.deepEqual(errors, [])
     await button('保存草稿').waitFor()
     assert.equal(await button('保存草稿').isDisabled(), true)
+    await page.getByText(/渠道接入 → 外部专家/).waitFor()
+    await page.getByText(/请填写或检查 知识库/).waitFor()
+    await shot('expert-required')
     await page.goto(origin + '/?kb')
     await page.getByText('产品使用手册', {exact:true}).first().waitFor()
     const areas = page.locator('.expert-fields textarea')
-    await areas.nth(0).fill('解答产品配置、报表生成及导出问题。')
+    await page.getByText(/请填写或检查 负责范围/).waitFor()
+    await areas.nth(0).fill('解答产品配置、\n报表生成及导出问题。')
+    assert.equal(await button('保存草稿').isDisabled(), false)
+    await areas.nth(1).fill('ABC如何导出？')
+    await areas.nth(2).fill('abc如何导出？')
+    await page.getByText(/忽略大小写后不可重复/).waitFor()
+    assert.equal(await button('保存草稿').isDisabled(), true)
     await areas.nth(1).fill('如何导出报表？')
     await areas.nth(2).fill('怎样申请财务报销？')
     await shot('expert-draft')
@@ -149,6 +162,7 @@ test('internal expert simulation gates publishing and artifact history selects t
     await page.getByText('成员', {exact:true}).last().click()
     await shot('expert-grants')
     await button('保存草稿').click()
+    assert.equal(await page.evaluate(() => window.writes[0][1].draft.responsibility), '解答产品配置、 报表生成及导出问题。')
     await button('怎样申请财务报销？').click()
     await button('模拟匹配').click()
     await page.getByText(/未匹配/).waitFor()
@@ -178,6 +192,12 @@ test('internal expert simulation gates publishing and artifact history selects t
     await page.goto(origin + '/?viewer&kb')
     await page.getByText('运营流程专家').waitFor()
     assert.equal(await page.locator('.expert-fields').count(), 0)
+    await page.goto(origin + '/?team')
+    await page.locator('.team-trigger').click()
+    await page.getByText(/渠道接入 → 外部专家/).waitFor()
+    await page.getByText(/例如添加 reviewer/).waitFor()
+    await shot('team-help')
+    assert.deepEqual(await page.evaluate(() => window.writes), [])
     await page.goto(origin + '/?files')
     await page.locator('.artifact-open').click()
     await page.getByLabel('历史版本').selectOption({index:1})

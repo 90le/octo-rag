@@ -1,3 +1,4 @@
+import { expertPromptLabels } from '../octoExpertPrompt'
 export default {
   octoReply: {
     mode: 'Octo 대화 모드',
@@ -276,6 +277,18 @@ export default {
       fresh: '항상 새 스레드 시작',
       outbound: '질문과 함께 보내는 업무 배경',
       audienceContext: '전용 그룹의 전체 구성원 {members}명(Bot {bots}개 포함)이 질문과 답변 및 위 업무 배경을 볼 수 있음을 확인합니다.',
+      ...expertPromptLabels['ko-KR'],
+      outsideRule: '이 그룹, 하위 영역 또는 역할은 범위 밖입니다. 설정을 검토하고 다시 확인한 뒤 활성화하세요.',
+      exactSource: '직원이 질문하는 그룹이나 하위 영역을 선택하세요. 상위 그룹은 하위 영역을 포함하지 않습니다. 전용 그룹은 제품 Bot용입니다.',
+      inheritHint: '부서 전문가와 팀은 필요 없습니다. 기본 상속되며 출처, 역할 및 정책에 따라 제한됩니다.',
+      aliasHint: '자주 쓰는 제품명을 한 줄에 하나씩 입력하세요. 설명은 별칭을 대체하지 않습니다.',
+      checkField: '{field} 확인 필요',
+      unsafeItem: '항목 {line}의 민감한 내용이나 명령을 삭제하세요.',
+      invalidItem: '항목 {line} 중복, 한도 초과 또는 반례와 충돌합니다.',
+      reviewScope: '출처 범위를 확인하세요',
+      unsafeQuestion: '읽기 전용 질문만 허용합니다. 민감한 내용과 작업 요청을 삭제하세요.',
+      responsibilityHint: '설명할 수 있는 개념, 지표, 절차를 적으세요.',
+      rejected: '입력과 권한을 확인하세요. 초안이 저장되지 않았습니다.',
       importProfile: '기능 설명에서 가져오기',
       profileHint: 'CAPABILITIES.md 또는 SKILL.md 내용을 붙여 넣으세요. 미리보기에만 사용하며 제품 도우미에게 보내지 않습니다.',
       previewProfile: '내용 미리보기',

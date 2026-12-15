@@ -43,6 +43,7 @@
       </div>
       <fieldset :disabled="busy || stale">
         <legend>{{ tr('source') }}</legend>
+        <small>{{ tr('exactSource') }}</small>
         <p v-if="scope">{{ source }}</p>
         <template v-else>
           <p><small>{{ center('sourcesHint') }}</small></p>
@@ -89,33 +90,9 @@
       </fieldset>
       <fieldset :disabled="busy || stale">
         <legend>{{ tr('topic') }}</legend>
-        <div class="row">
-          <label>{{ tr('name') }}<input v-model="rule.name" maxlength="80"></label>
-          <label>{{ tr('strategy') }}
-            <select v-model="rule.strategy">
-              <option v-for="s in strategies" :key="s" :value="s">{{ tr(s) }}</option>
-            </select>
-          </label>
-        </div>
-        <label>{{ tr('responsibility') }}<input v-model="rule.responsibility" maxlength="1000"></label>
-        <label>{{ tr('business_context') }}<input v-model="rule.business_context" maxlength="160"></label>
-        <small>{{ tr('contextHint') }}</small>
-        <label>{{ tr('exclusions') }}<textarea v-model="lists.exclusions" rows="1" :placeholder="tr('lines')" /></label>
-        <label>{{ tr('answer_exclusions') }}<textarea v-model="lists.answer_exclusions" rows="1" /></label>
-        <small :class="{ invalid: !validTerms }">{{ tr('termsHint') }}</small>
-        <label>{{ tr('reuse') }}
-          <select v-model="rule.reuse_policy">
-            <option value="auto">{{ tr('reuseAuto') }}</option>
-            <option value="fresh">{{ tr('fresh') }}</option>
-          </select>
-        </label>
-        <p v-if="!validLists" role="alert">{{ tr('invalidList') }}</p>
-        <details>
-          <summary>{{ tr('examples') }}</summary>
-          <label v-for="key in exampleKeys" :key="key">{{ tr(key) }}<textarea v-model="lists[key]" rows="2" :placeholder="tr('lines')" /></label>
-        </details>
         <details ref="importer">
           <summary>{{ tr('importProfile') }}</summary>
+          <OctoExpertImport :disabled="busy || stale" />
           <label><small>{{ tr('profileHint') }}</small><textarea v-model="documentText" rows="5" @input="clearSuggestions" /></label>
           <t-button variant="outline" :disabled="busy || stale || !documentText.trim()" @click="previewDocument">{{ tr('previewProfile') }}</t-button>
           <p v-if="profileFailed" class="invalid" role="alert">{{ tr('profileFailed') }}</p>
@@ -124,6 +101,33 @@
             <p><small>{{ tr('fillHint') }}</small></p>
             <t-button variant="outline" :disabled="busy || stale" @click="fillEmpty">{{ tr('fillEmpty') }}</t-button>
           </div>
+        </details>
+        <div class="row">
+          <label>{{ tr('name') }}<input v-model="rule.name" maxlength="80"></label>
+          <label>{{ tr('strategy') }}
+            <select v-model="rule.strategy">
+              <option v-for="s in strategies" :key="s" :value="s">{{ tr(s) }}</option>
+            </select>
+          </label>
+        </div>
+        <label>{{ tr('responsibility') }}<textarea v-model="rule.responsibility" rows="3" :placeholder="tr('responsibilityHint')" maxlength="1000" /></label>
+        <label>{{ tr('aliases') }}<textarea v-model="lists.aliases" rows="2" :placeholder="tr('lines')" /></label>
+        <small>{{ tr('aliasHint') }}</small>
+        <label>{{ tr('business_context') }}<input v-model="rule.business_context" maxlength="160"></label>
+        <small>{{ tr('contextHint') }}</small>
+        <label>{{ tr('exclusions') }}<textarea v-model="lists.exclusions" rows="1" :placeholder="tr('lines')" /></label>
+        <label>{{ tr('answer_exclusions') }}<textarea v-model="lists.answer_exclusions" rows="2" /></label>
+        <small :class="{ invalid: !validTerms }">{{ tr('termsHint') }}</small>
+        <label>{{ tr('reuse') }}
+          <select v-model="rule.reuse_policy">
+            <option value="auto">{{ tr('reuseAuto') }}</option>
+            <option value="fresh">{{ tr('fresh') }}</option>
+          </select>
+        </label>
+
+        <details :open="listProblem?.example || undefined">
+          <summary>{{ tr('positive_examples') }} / {{ tr('negative_examples') }}</summary>
+          <label v-for="key in exampleKeys.slice(1)" :key="key">{{ tr(key) }}<textarea v-model="lists[key]" rows="2" :placeholder="tr('lines')" /></label>
         </details>
       </fieldset>
     </div>
@@ -136,7 +140,7 @@
         </t-button>
       </div>
       <div v-else class="footer">
-        <small role="status">{{ notice || tr(current?.enabled ? 'willPause' : 'hint') }}</small>
+        <small role="status" :class="{ invalid: !!blocked }">{{ blocked || notice || tr(current?.enabled ? 'willPause' : 'hint') }}</small>
         <t-button variant="outline" :disabled="busy" @click="close">{{ tr('cancel') }}</t-button>
         <t-button v-if="current?.enabled && current.rule" variant="outline" theme="danger" :disabled="busy || stale" @click="decision = 'pause'">{{ tr('pause') }}</t-button>
         <t-button variant="outline" :disabled="busy || stale || dirty || !current?.rule || adding || !sourceReady" @click="preflight">{{ tr('check') }}</t-button>
@@ -149,6 +153,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import OctoExpertImport from './OctoExpertImport.vue'
+import { unwrapProfileReply } from './octoExpertPrompt'
 import { availableScopes, directoryBots, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
 import {
   enableRelay, pauseRelay, preflightRelay, previewRelayProfile, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
@@ -187,32 +193,54 @@ const adding = computed(() => !!props.scope && !!current.value?.rule && !current
 const otherSources = computed(() => props.scope ? rule.value.scope_ids.filter(id => id !== props.scope?.id).length : 0)
 const lines = (value: string) => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const payload = computed<RelayRule>(() => ({
-  ...rule.value, name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim(),
+  ...rule.value, name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
   business_context: rule.value.business_context?.trim(), answer_exclusions: lines(lists.value.answer_exclusions),
   exclusions: lines(lists.value.exclusions), aliases: lines(lists.value.aliases),
   positive_examples: lines(lists.value.positive_examples), negative_examples: lines(lists.value.negative_examples),
 }))
-const validTerms = computed(() => {
-  const terms = payload.value.answer_exclusions || []
-  return terms.length <= 10 && new Set(terms.map(s => s.toLowerCase())).size === terms.length &&
-    terms.every(s => [...s].length >= 2 && [...s].length <= 40 && !/\p{Cc}/u.test(s))
-})
-const validLists = computed(() => {
+const listProblem = computed(() => {
   const data = payload.value
   const negative = new Set(data.negative_examples.map(s => s.toLowerCase()))
-  if (data.positive_examples.some(s => negative.has(s.toLowerCase()))) return false
-  return (['exclusions', ...exampleKeys] as const).every(key => {
-    const values = data[key], limit = key === 'aliases' ? 80 : key === 'exclusions' ? 300 : 500
-    return values.length <= 20 && new Set(values.map(s => s.toLowerCase())).size === values.length &&
-      values.every(s => [...s].length <= limit && !/\p{Cc}/u.test(s))
-  })
+  for (const key of ['answer_exclusions', 'exclusions', ...exampleKeys] as const) {
+    const values = data[key] || [], terms = key === 'answer_exclusions'
+    const limit = terms ? 40 : key === 'aliases' ? 80 : key === 'exclusions' ? 300 : 500
+    const seen = new Set<string>()
+    for (const [i, value] of values.entries()) {
+      const lower = value.toLowerCase()
+      const unsafe = terms && /密码|密钥|凭据|验证码|手机号|身份证|@|:\/\//u.test(value.normalize('NFKC'))
+      if (unsafe || i >= (terms ? 10 : 20) || [...value].length > limit || (terms && [...value].length < 2) ||
+          seen.has(lower) || /\p{Cc}/u.test(value) || (key === 'positive_examples' && negative.has(lower))) {
+        return { key, example: key === 'positive_examples' || key === 'negative_examples',
+          message: tr('checkField', { field: tr(key) }) + ' ' + tr(unsafe ? 'unsafeItem' : 'invalidItem', { line: i + 1 }) }
+      }
+      seen.add(lower)
+    }
+  }
+  return undefined
 })
+const validTerms = computed(() => listProblem.value?.key !== 'answer_exclusions')
 const dirty = computed(() => baseline.value !== JSON.stringify(payload.value))
-const canSave = computed(() => sourceReady.value && validLists.value && validTerms.value && destination.value.bot_uid && payload.value.name &&
-  payload.value.responsibility && payload.value.roles.length && (dirty.value || adding.value) &&
-  (reviewed.value || (props.scope ? !otherSources.value : !current.value?.rule)) && (current.value || bots.value.some(b => b.bot_uid === destination.value.bot_uid)))
+const serverProblem = ref('')
+const blocked = computed(() => {
+  if (busy.value) return ''
+  if (stale.value) return error.value
+  if (serverProblem.value) return serverProblem.value
+  if (listProblem.value) return listProblem.value.message
+  if (!sourceReady.value) return props.scope ? tr('sourceUnavailable') : center('invalid')
+  const check = (field: string) => tr('checkField', { field: tr(field) })
+  if (!payload.value.roles.length) return check('source')
+  const dest = destination.value
+  if (!dest.account_id) return check('account')
+  if (!dest.group_id) return check('group')
+  if (!dest.bot_uid || (!current.value && !bots.value.some(b => b.bot_uid === dest.bot_uid))) return check('bot')
+  if (!payload.value.name) return check('name')
+  if (!payload.value.responsibility) return check('responsibility')
+  if ((dirty.value || adding.value) && !reviewed.value && (props.scope ? otherSources.value : current.value?.rule)) return tr('reviewScope')
+  return ''
+})
+const canSave = computed(() => !blocked.value && (dirty.value || adding.value))
 watch(() => rule.value.scope_ids, () => { reviewed.value = false }, { deep: true, flush: 'sync' })
-watch([payload, destination], () => { notice.value = '' }, { deep: true, flush: 'sync' })
+watch([payload, destination], () => { notice.value = ''; serverProblem.value = '' }, { deep: true, flush: 'sync' })
 
 // Mounted per scope within the tenant-keyed panel. Do not chain a second request
 // after a workspace switch, including registration followed by a rule update.
@@ -238,7 +266,7 @@ function edit(view: RelayView | null) {
   for (const key of ['exclusions', 'answer_exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
   baseline.value = JSON.stringify(payload.value)
 }
-const profileKeys = ['name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
+const profileKeys = ['aliases', 'exclusions', 'name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
 const importer = ref<HTMLDetailsElement>()
 const documentText = ref(''), profileFailed = ref(false)
 const suggestions = ref<RelayProfile>()
@@ -256,7 +284,7 @@ async function previewDocument() {
   clearSuggestions()
   busy.value = true
   try {
-    const { data } = await previewRelayProfile(documentText.value)
+    const { data } = await previewRelayProfile(unwrapProfileReply(documentText.value))
     if (!active) return
     if (!data.draft || data.saved !== false || data.sent !== false) throw new Error()
     suggestions.value = data.draft
@@ -284,9 +312,20 @@ async function run(fn: () => Promise<void>, write = false) {
   try { await fn() }
   catch (e) {
     if (!active) return
+    const editingRule = !decision.value
     clearDecision()
     notice.value = ''
-    const conflict = (e as { status?: number })?.status === 409
+    const issue = e as { status?: number; field?: string; code?: string; line?: number }
+    if (write && issue?.status === 400 && issue.code === 'octo_relay_invalid_field' &&
+        (issue.field === 'answer_exclusions' || issue.field === 'business_context')) {
+      serverProblem.value = tr('checkField', { field: tr(issue.field) }) + ' ' + tr('unsafeItem', { line: issue.line || 1 })
+      return
+    }
+    if (write && issue?.status === 400 && editingRule) {
+      serverProblem.value = tr('rejected')
+      return
+    }
+    const conflict = issue?.status === 409
     stale.value = true
     error.value = tr(conflict ? 'conflict' : write ? 'uncertain' : 'failed')
   } finally { if (active) busy.value = false }
@@ -459,7 +498,9 @@ fieldset:last-child { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 600; padding: 0; }
 label,p,summary { display: block; margin: 8px 0 0; }
 select,input:not([type=checkbox]),textarea { display: block; box-sizing: border-box; width: 100%; height: 34px; margin-top: 4px; border: 1px solid var(--td-component-border); border-radius: var(--td-radius-default); padding: 4px 8px; background: var(--td-bg-color-container); color: inherit; font: inherit; }
-textarea { min-height: 34px; resize: vertical; }
+textarea { min-height: 34px; height: auto; resize: vertical; }
+textarea[rows="3"] { height: 78px; }
+textarea[rows="2"] { height: 56px; }
 textarea[rows="5"] { height: 124px; }
 .profile { overflow-wrap: anywhere; white-space: pre-wrap; }
 details .t-button { margin: 8px 0; }

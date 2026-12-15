@@ -25,6 +25,8 @@ func (h *Handler) PreviewRelayProfile(c *gin.Context) {
 type relayProfileDraft struct {
 	Name             string   `json:"name"`
 	Responsibility   string   `json:"responsibility"`
+	Aliases          []string `json:"aliases,omitempty"`
+	Exclusions       []string `json:"exclusions,omitempty"`
 	Positive         []string `json:"positive_examples"`
 	Negative         []string `json:"negative_examples"`
 	BusinessContext  string   `json:"business_context,omitempty"`
@@ -78,6 +80,10 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 		}
 		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 		switch section {
+		case "产品别名", "Aliases", "Product aliases":
+			draft.Aliases = append(draft.Aliases, value)
+		case "排除项", "Exclusions":
+			draft.Exclusions = append(draft.Exclusions, value)
 		case "业务背景", "Business context":
 			if draft.BusinessContext != "" {
 				return relayProfileDraft{}, ErrInvalid
@@ -100,6 +106,7 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// validation inputs are never part of the returned draft.
 	rule := RelayRule{Name: draft.Name, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
 	rule.BusinessContext, rule.AnswerExclusions = draft.BusinessContext, draft.AnswerExclusions
+	rule.Aliases, rule.Exclusions = draft.Aliases, draft.Exclusions
 	if header || !rule.valid() || draft.Responsibility == "|" || draft.Responsibility == ">" {
 		return relayProfileDraft{}, ErrInvalid
 	}

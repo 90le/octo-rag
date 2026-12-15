@@ -7,6 +7,7 @@
           {{ tr('error') }}
           <t-button size="small" variant="text" :disabled="busy" @click="refresh">{{ tr('reload') }}</t-button>
         </t-alert>
+        <p v-if="page === 'directory' || page === 'configure'">{{ t('agentTeam.guidance.internal') }}</p>
         <template v-if="page === 'directory'">
           <p v-if="!rows.length && !busy && !failed">{{ tr('empty') }}</p>
           <div v-for="row in rows" :key="row.id" class="expert-entry">
@@ -21,7 +22,6 @@
           </div>
         </template>
         <template v-else-if="page === 'configure'">
-          <p>{{ tr('reuse') }}</p>
           <t-alert v-if="current?.status === 'published'" theme="warning">{{ tr('unpublish') }}</t-alert>
           <div class="expert-fields">
             <label>{{ t('agent.title') }}
@@ -33,10 +33,11 @@
               <t-select v-model="form.knowledge_base_ids" multiple filterable :max="20" :options="kbOptions" />
             </label>
             <p v-if="!agentOptions.length || (form.agent_id && !kbOptions.length)" class="full">{{ tr('noResource') }}</p>
-            <label class="full">{{ tr('role') }}<t-textarea v-model="form.responsibility" :maxlength="1000" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
-            <label>{{ tr('positive') }}<t-textarea v-model="positive" :placeholder="tr('lines')" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
-            <label>{{ tr('negative') }}<t-textarea v-model="negative" :placeholder="tr('lines')" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
+            <label class="full">{{ tr('role') }}<t-textarea v-model="form.responsibility" :placeholder="t('agentTeam.guidance.roleSample')" :maxlength="1000" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
+            <label>{{ tr('positive') }}<t-textarea v-model="positive" :placeholder="t('agentTeam.guidance.yesSample')" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
+            <label>{{ tr('negative') }}<t-textarea v-model="negative" :placeholder="t('agentTeam.guidance.noSample')" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
           </div>
+          <small>{{ tr('lines') }}</small>
           <t-checkbox v-model="form.allow_delegation">{{ tr('delegate') }}</t-checkbox>
           <details v-if="admin" @toggle="loadGrants">
             <summary>{{ tr('sharing') }}</summary>
@@ -80,9 +81,10 @@
     </t-loading>
     <template #footer>
       <div class="expert-actions">
+        <small v-if="page === 'configure' && !busy && !failed" role="status">{{ problem || tr('reuse') }}</small>
         <t-button v-if="page !== 'directory'" variant="outline" :disabled="busy" @click="refresh">{{ tr('directory') }}</t-button>
         <t-button v-if="page === 'directory' && auth.hasRole('contributor')" :disabled="busy || failed" @click="edit()">{{ tr('create') }}</t-button>
-        <t-button v-if="page === 'configure'" :disabled="busy || failed || !valid" @click="save">{{ tr('save') }}</t-button>
+        <t-button v-if="page === 'configure'" :disabled="busy || failed || !!problem" @click="save">{{ tr('save') }}</t-button>
         <t-button v-if="page === 'simulate' && current && can(current, 'publish')" :disabled="busy || failed || !simulation?.simulation_token"
           @click="transition(true)">{{ tr('publish') }}</t-button>
         <t-button v-if="page === 'pause'" theme="danger" :disabled="busy || failed || !dependencies" @click="transition(false)">{{ tr('pause') }}</t-button>
@@ -206,20 +208,34 @@ function loadGrants(event: Event) {
 }
 function addGrant() { form.value.grants.push({ organization_id: '', user_id: '', permissions: [] }) }
 function addIMGrant() { form.value.im_grants?.push({ account_id: '', scope_id: '', user_id: '' }) }
-const lines = (value: string) => value.split('\n').map(q => q.trim()).filter(Boolean)
-const valid = computed(() => {
+// The service accepts single-line text only, including for a pasted multi-line description.
+const singleLine = (value: string) => value.replace(/\p{Cc}+/gu, ' ').trim()
+const lines = (value: string) => value.split('\n').map(singleLine).filter(Boolean)
+const problem = computed(() => {
   const draft = form.value
+  const check = (field: string) => t('agentTeam.guidance.required', { field })
+  if (!agentOptions.value.some(a => a.value === draft.agent_id)) return check(t('agent.title'))
+  if (!singleLine(draft.name)) return check(tr('name'))
+  if (!draft.knowledge_base_ids.length || draft.knowledge_base_ids.some(id => !kbOptions.value.some(k => k.value === id))) {
+    return check(t('knowledgeBase.title'))
+  }
+  if (!singleLine(draft.responsibility)) return check(tr('role'))
   const pos = lines(positive.value), neg = lines(negative.value), examples = [...pos, ...neg]
-  return agentOptions.value.some(a => a.value === draft.agent_id) && !!draft.name.trim() && !!draft.responsibility.trim()
-    && draft.knowledge_base_ids.length > 0 && draft.knowledge_base_ids.every(id => kbOptions.value.some(k => k.value === id))
-    && pos.length <= 20 && neg.length <= 20 && examples.every(q => [...q].length <= 300) && new Set(examples).size === examples.length
-    && draft.grants.every(g => g.organization_id && g.permissions.length && (g.user_id || g.permissions.every(p => p === 'discover' || p === 'invoke')))
-    && (draft.im_grants || []).every(g => g.account_id && g.user_id && !g.user_id.endsWith('_bot'))
+  if (pos.length > 20 || neg.length > 20 || examples.some(q => [...q].length > 300)
+    || new Set(examples.map(q => q.toLowerCase())).size !== examples.length) return t('agentTeam.guidance.examples')
+  const orgs = new Set(draft.grants.map(g => JSON.stringify([g.organization_id, g.user_id || ''])))
+  if (orgs.size !== draft.grants.length || draft.grants.some(g => !g.organization_id || !g.permissions.length
+    || (!g.user_id && g.permissions.some(p => p !== 'discover' && p !== 'invoke')))) return t('agentTeam.guidance.grantCheck')
+  const im = draft.im_grants || []
+  const validID = (s: string) => s && s === s.trim() && !/[\r\n\t]/.test(s) && new TextEncoder().encode(s).length <= 128
+  if (new Set(im.map(g => JSON.stringify([g.account_id, g.user_id, g.scope_id || '']))).size !== im.length
+    || im.some(g => !validID(g.account_id) || !validID(g.user_id) || g.user_id.endsWith('_bot')
+      || (g.scope_id && !validID(g.scope_id)))) return t('agentTeam.guidance.imCheck')
 })
 function save() {
-  if (!valid.value || failed.value) return
+  if (problem.value || failed.value) return
   void run(async () => {
-    const draft = { ...form.value, name: form.value.name.trim(), responsibility: form.value.responsibility.trim(),
+    const draft = { ...form.value, name: singleLine(form.value.name), responsibility: singleLine(form.value.responsibility),
       positive_examples: lines(positive.value), negative_examples: lines(negative.value) }
     const row = current.value
     const result = row ? await updateInternalExpert(row.id, row.revision, draft) : await createInternalExpert(draft)
@@ -285,5 +301,6 @@ summary { cursor: pointer; margin-bottom: 10px; }
 .grant { padding: 8px 0; }
 .grant > :deep(.t-select__wrap), .grant > :deep(.t-input__wrap), .line > :deep(.t-input__wrap) { flex: 1; min-width: 135px; }
 .expert-actions { justify-content: flex-end; }
+.expert-actions small { flex: 1 1 200px; text-align: start; }
 @media (max-width: 620px) { .expert-fields { grid-template-columns: 1fr; } }
 </style>

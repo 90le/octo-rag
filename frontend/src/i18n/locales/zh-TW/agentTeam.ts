@@ -1,5 +1,17 @@
 export default {
   agentTeam: {
+    guidance: {
+      division: "團隊成員協助主智慧體分工。要諮詢產品 Bot，請到「渠道接入 → 外部專家」設定。",
+      teamExample: "例如新增 reviewer，職責填「核對報告中的資料來源」。留空時由主智慧體自動分工。",
+      internal: "部門專家使用現有智慧體和知識庫。其他產品 Bot 請到「渠道接入 → 外部專家」設定。",
+      roleSample: "例如解答報表產生與匯出問題，不處理財務報銷。",
+      yesSample: "如何匯出月報？",
+      noSample: "如何申請報銷？",
+      required: "請填寫或檢查 {field}",
+      examples: "正反例各最多 20 條，每條最多 300 字，不分大小寫且不可重複。",
+      grantCheck: "檢查共享權限。每項需選部門和權限，維護或發布需指定成員，不可重複授權。",
+      imCheck: "請核對 Octo 授權。填寫帳號與真人 UID，同一範圍不可重複。",
+    },
     server: {
       manage: "管理範本",
       new: "新增個人範本",

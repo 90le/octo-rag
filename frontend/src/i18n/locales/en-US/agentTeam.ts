@@ -1,5 +1,17 @@
 export default {
   agentTeam: {
+    guidance: {
+      division: "Team members assist the lead agent. Set up product Bots under Channels → External experts.",
+      teamExample: "For example, add reviewer to verify report sources. Leave the team empty for automatic delegation.",
+      internal: "Department experts use existing agents and knowledge bases. Set up other product Bots under Channels → External experts.",
+      roleSample: "Help with report exports. Exclude expense claims.",
+      yesSample: "How do I export monthly reports?",
+      noSample: "How do I claim expenses?",
+      required: "Complete or check {field}",
+      examples: "Up to 20 examples per list, 300 characters each. No duplicates across lists, ignoring case.",
+      grantCheck: "Choose a department and permissions. Editing or publishing requires a named member. Remove duplicate grants.",
+      imCheck: "Check Octo grants. Enter an account and a human UID. Do not duplicate scopes for the same user and account.",
+    },
     server: {
       manage: "Manage templates",
       new: "New personal template",

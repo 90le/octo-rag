@@ -65,18 +65,22 @@ func relayText(s string, limit int) bool {
 }
 
 func validRelayList(list []string, maxCount, maxLength int) bool {
+	return invalidRelayListLine(list, maxCount, maxLength) == 0
+}
+
+func invalidRelayListLine(list []string, maxCount, maxLength int) int {
 	if len(list) > maxCount {
-		return false
+		return maxCount + 1
 	}
 	seen := map[string]bool{}
-	for _, s := range list {
+	for i, s := range list {
 		key := strings.ToLower(s)
 		if !relayText(s, maxLength) || seen[key] {
-			return false
+			return i + 1
 		}
 		seen[key] = true
 	}
-	return true
+	return 0
 }
 
 func relayRole(role string) bool {
@@ -299,6 +303,14 @@ func (h *Handler) SaveRelayRule(c *gin.Context) {
 		return
 	}
 	view, err := h.store.Relay(nil).saveRule(c.Request.Context(), tenant(c), c.Param("target_id"), req.Revision, req.Rule)
+	if errors.Is(err, ErrInvalid) {
+		if field, line := req.Rule.invalidExpertField(); field != "" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "invalid scope configuration", "code": "octo_relay_invalid_field", "field": field, "line": line,
+			})
+			return
+		}
+	}
 	respond(c, http.StatusOK, view, err)
 }
 
@@ -368,6 +380,14 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 		return
 	}
 	match, reason := view.Rule.preview(req.Question, req.ScopeID, req.Role, req.LocalOnly)
+	if match {
+		// Exercise the same disclosure and final length checks as delivery,
+		// without resolving credentials or opening a transport.
+		expert := productExpert{background: view.Rule.BusinessContext}
+		if _, prepareErr := expert.PrepareQuestion(req.Question); prepareErr != nil {
+			match, reason = false, "unsafe_question"
+		}
+	}
 	if match {
 		err = validateRelayScopes(h.store.db.WithContext(ctx), RelayTarget{TenantID: workspace, GroupID: view.GroupID}, []string{req.ScopeID})
 		if errors.Is(err, ErrInvalid) {

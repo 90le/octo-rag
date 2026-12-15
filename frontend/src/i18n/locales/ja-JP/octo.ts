@@ -1,3 +1,4 @@
+import { expertPromptLabels } from '../octoExpertPrompt'
 export default {
   octoReply: {
     mode: 'Octo の会話モード',
@@ -276,6 +277,18 @@ export default {
       fresh: '毎回新しいスレッドを開始',
       outbound: '質問と一緒に送信する業務背景',
       audienceContext: '専用グループの全 {members} 名（Bot {bots} 体を含む）が質問、回答および上記の業務背景を閲覧できることを確認しました。',
+      ...expertPromptLabels['ja-JP'],
+      outsideRule: 'このグループ、サブエリアまたは役割は対象外です。設定を確認し、再検証して有効にしてください。',
+      exactSource: '社員が質問するグループまたはサブエリアを選択します。親グループにサブエリアは含まれません。専用グループは製品 Bot 用です。',
+      inheritHint: '部門専門家やチームは不要です。既定で継承され、送信元、役割、ポリシーで制限されます。',
+      aliasHint: 'よく使う製品名を1行に1つ入力します。説明は別名の代わりになりません。',
+      checkField: '{field} を確認してください',
+      unsafeItem: '項目 {line} の機密情報や指示を削除してください。',
+      invalidItem: '項目 {line} が重複、上限超過、または反例と矛盾しています。',
+      reviewScope: '送信元の範囲を確認してください',
+      unsafeQuestion: '読み取り専用です。機密情報や操作依頼を削除してください。',
+      responsibilityHint: '説明できる概念、指標、手順を記入します。',
+      rejected: '入力内容と権限を確認してください。下書きは未保存です。',
       importProfile: '機能説明からインポート',
       profileHint: 'CAPABILITIES.md または SKILL.md の内容を貼り付けます。プレビュー専用で、製品アシスタントには送信されません。',
       previewProfile: '内容をプレビュー',
