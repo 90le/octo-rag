@@ -566,8 +566,14 @@
       }
     },
     "T0507": {
-      "status": "pending",
-      "next_action": "已合入 PR #661（1d3c299c6a135c8cf17cb1a366618be37281ca00）实现团队模板保存、回滚、撤权及非管理员隐藏费用；待 T0551 完成后补跨设备/导入/回滚/撤权前端测试、TeamMemberFields 非管理员隐藏及 Web 协作运行集成测试。"
+      "status": "completed",
+      "pr": 668,
+      "commit": "fbf85789d6c38483486354a4cda5c48e0f2f9318",
+      "evidence": {
+        "source": "核对服务端团队模板版本回滚/撤权与 frontend TeamMemberFields.vue 非管理员隐藏及 togglePricing 守卫、TeamTemplatePicker.vue 本人选择导入与作用域配置。",
+        "automation": "TeamTemplatePicker.test.ts（4/4，覆盖导入、跨设备加载、版本回滚、撤权与非管理员隐藏 Token/费用）及 go test ./internal/octointegration/... 通过；CI #668 9/9 全绿（含 main Frontend run 49361678724）。",
+        "isolated": "TestTeamTemplateWebCollaborationExecution 在 SQLite + collaboration.Runtime 下验证服务端共享模板导入后 Lead 与成员复用独立模型、技能和知识库在 Web 协作中的执行与权限边界；真实环境验收归 T0556。"
+      }
     },
     "T0508": {
       "status": "completed",
@@ -951,26 +957,58 @@
       }
     },
     "T0551": {
-      "status": "pending",
-      "next_action": "已合入 PR #661（1d3c299c6a135c8cf17cb1a366618be37281ca00，PG 175 / SQLite 91）实现专家目录、正反例、模拟、发布、暂停与依赖；待 T0535 完成后补按部门动态共享校验、只读成员目录入口与实连后端浏览器验收。"
+      "status": "completed",
+      "pr": 668,
+      "commit": "fbf85789d6c38483486354a4cda5c48e0f2f9318",
+      "evidence": {
+        "source": "核对 internal/octointegration/internal_expert.go 按部门动态共享（user_id == \"\" 仅允许 discover/invoke，禁止空用户 edit/publish）、权限分离与依赖检查，以及 frontend KnowledgeBaseList.vue 只读成员目录入口、InternalExpertDialog.vue 查看者守卫和 6 语言 agent.ts。",
+        "automation": "CI #668 9/9 全绿：Format/vet/test/build（run 49359335362，含 CGO 与 -race）、Frontend Test/type-check/build（run 49359335348，check-i18n 18/18 与 vue-tsc 通过）、golangci-lint（run 49359335441）及 Octo scope isolation（run 49359335294）。",
+        "isolated": "TestInternalExpertDynamicDepartmentShareAndRealHTTPFlow 在真实 httptest.Server + SQLite 验证按部门动态共享、新成员继承、离岗/停用撤权与暂停生效；CI Playwright internalExpert.browser.test.mjs 实连后端验证只读目录与草稿/发布/共享流程；真实环境验收归 T0556。"
+      }
     },
     "T0552": {
-      "status": "pending",
-      "next_action": "已合入 PR #661（1d3c299c6a135c8cf17cb1a366618be37281ca00）实现群/子区/私聊按授权选人、技能单路、预设团队与防递归；待前置完成后补非绑定临时分工、团队 IM 绑定配置入口及真库集成测试。"
+      "status": "completed",
+      "pr": 668,
+      "commit": "fbf85789d6c38483486354a4cda5c48e0f2f9318",
+      "evidence": {
+        "source": "核对 internal/im/octo_expert_selection.go（群/子区/私聊按授权选人、单路/技能/非绑定临时分工/预设团队、策略关闭、超时与递归拒绝）及 TeamTemplatePicker.vue / teamTemplates.ts IM 绑定配置入口（6 语言 agentTeam.ts）。",
+        "automation": "TestOctoExpertUnboundTemporaryCollaboration、internal/im/... 单测及前端 check-i18n / TeamTemplatePicker.test.ts 通过；CI #668 9/9 全绿（含 Octo IM adapter run 49359335289）。",
+        "isolated": "TestOctoExpertSelectionRealDBIntegration 在真实 SQLite + beginOctoTeam 下验证群绑定团队、子区非绑定多主题临时分工、私聊单专家、运行中停用与取消共享即时生效；真实群联验归 T0556。"
+      }
     },
     "T0553": {
-      "status": "pending",
-      "next_action": "已合入 PR #661（1d3c299c6a135c8cf17cb1a366618be37281ca00）实现联合策略最少外发与来源冲突校验；待前置完成后补真实本地专家+外部助手联合执行、同卡汇总、取消/迟到及原文件重发。"
+      "status": "completed",
+      "pr": 669,
+      "commit": "e4b84337dfdfd88e09b3d568a883fe210f635228",
+      "evidence": {
+        "source": "核对 internal/im/octo/relay_joint_policy_test.go 与 internal/im/product_relay_test.go 对真实本地 InternalExpert 与外部助手联合交付、最少外发、来源冲突汇总、防重放、取消与迟到屏障的覆盖。",
+        "automation": "go test ./internal/im/... 全通过；CI #669 7/7 全绿（Format/vet/test/build run 49449908709、Octo IM adapter run 49449908730、golangci-lint run 49449908800）。",
+        "isolated": "TestRelayJointLocalExpertCancelAndLateArrival 与 TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend 在 SQLite 真实 InternalExpert + 模拟外部助手下验证最少外发、冲突标注、中途停用撤权、取消后屏蔽迟到回包、同卡汇总与原件零重生成重发（含跨用户拒绝）；真实群验收归 T0556。"
+      }
     },
     "T0554": {
-      "status": "pending",
-      "next_action": "已合入 PR #661（1d3c299c6a135c8cf17cb1a366618be37281ca00，PG 177 / SQLite 93）实现 /employee/{experts/ask,teams/delegate,tasks} API、CLI、MCP 与配额；待前置完成后补结构化审计落库、技能运行、真实服务集成与超限/未完成下载分支测试。"
+      "status": "completed",
+      "pr": 669,
+      "commit": "e4b84337dfdfd88e09b3d568a883fe210f635228",
+      "evidence": {
+        "source": "核对 internal/octointegration/employee_expert.go 结构化脱敏 types.AuditLog 持久化（octo.employee.*，零明文提示词/答案/凭据）、employee_expert_run.go 仅提示词型已审核技能引导（禁脚本/沙箱，停用失败关闭）及 internal/handler/employee_access_test.go 专家授权校验。",
+        "automation": "TestEmployeeBindingsExpertGrantsValidation、TestEmployeeExpertAuditSkillsTimeoutAndEarlyDownload 及 internal/octointegration/...、internal/handler/...、cli/... 单测通过；CI #669 7/7 全绿。",
+        "isolated": "在真实 httptest.Server + SQLite 上验证 /employee/experts/ask、/employee/teams/delegate、/employee/tasks/{id}/artifacts 全链路、技能引导与停用拒绝、未完成 409 下载拒绝、超限超时转 failed 与结构化审计落库；真实集团助手联验归 T0559 / T0556。"
+      }
     },
     "T0555": {
-      "status": "pending"
+      "status": "completed",
+      "pr": 669,
+      "commit": "e4b84337dfdfd88e09b3d568a883fe210f635228",
+      "evidence": {
+        "source": "核对 internal/octointegration/expert_benchmark_test.go 同集冻结样本矩阵（simple_qa/single_product/cross_product/report_task）对比 baseline、skills、expert_team（含已定价与未定价未知费用保留）及权限/投递安全矩阵。",
+        "automation": "TestExpertTeamBenchmarkAndSecurityMatrix 在 CGO + -race 下通过；CI #669 7/7 全绿（含 App run 49449908709 与 Octo scope isolation run 49449908750）。",
+        "isolated": "隔离 SQLite + collaboration.Runtime 完整回放四类冻结任务，输出选人、质量、引用、Token、费用及失败样本，确认越权 0、错投 0、重复投递 0；计时与容量性能留 T0709，真实业务验收归 T0556。"
+      }
     },
     "T0556": {
-      "status": "pending"
+      "status": "pending",
+      "next_action": "取得维护者明确授权后，在真实群与员工应用端验证专家目录共享、团队委派、撤权生效与原件交付，严禁用模拟代替。"
     },
     "T0557": {
       "status": "completed",
@@ -1191,7 +1229,14 @@
       }
     },
     "T0703": {
-      "status": "pending"
+      "status": "completed",
+      "pr": 669,
+      "commit": "e4b84337dfdfd88e09b3d568a883fe210f635228",
+      "evidence": {
+        "source": "核对主线（T0560）、扩展（技能 T0535/T0537、产物 T0539/T0541/T0542、渠道 T0547/T0549、专家与团队 T0551-T0555）、知识同步/撤权及跨模块故障回放覆盖范围与未覆盖的真实环境边界（全部单列于 T0509/T0511/T0521/T0543/T0556/T0559/T0707）。",
+        "automation": "origin/main（e4b84337dfdfd88e09b3d568a883fe210f635228）主线推流 CI 全通过：App（run 49451647598，含 Go CGO + -race + PG + SQLite + CLI/MCP + Server separation + Lite smoke + Enterprise replay）、Go Lint Cache（run 49451647723）、Docs check（run 49451647619）、Octo identity guard（run 49451647691），以及无前端改动的 fbf85789d6c38483486354a4cda5c48e0f2f9318 Frontend（run 49361678724，含 Playwright 浏览器回归）。",
+        "isolated": "复用并复核隔离环境全链路证据：PG 178 / SQLite 94 迁移一致、PR #668/#669 的 Octo IM adapter / Octo scope isolation / Docker multi-stage image（run 49359335348）、PR #654 三镜像恢复演练（runs 49297988619/49297988913）及跨模块取消、撤权、原件重发与零越权回放均通过；真实环境验证统一留 T0707。"
+      }
     },
     "T0704": {
       "status": "completed",
@@ -1204,13 +1249,21 @@
       }
     },
     "T0705": {
-      "status": "pending"
+      "status": "completed",
+      "pr": 669,
+      "commit": "e4b84337dfdfd88e09b3d568a883fe210f635228",
+      "evidence": {
+        "source": "单代理独立复查 PR #653-#669（均经 merge commit 合入 origin/main，单列为执行者独立自审而非第三方人工签核）：核对迁移链 PG 170->178 / SQLite 84->94 与 docs/ops/runbook.md 及 schema 单测同步（均为增量表，不改写历史知识库/对话/文件/IM 绑定/沙箱）、CLI weknora/octo 兼容入口与 exit-10 确认门禁、撤权/停用失败关闭及 T0704 恢复点回退路径。",
+        "automation": "按 PRD 第十四节汇总自动化量化结果：check_docs.py 119 篇文档 0 问题且 CHANGELOG 重复章节为 0；check_octo_identity.py 通过且已退出模块识别 100%（T0702 混合上游区间双跑一致）；octoConsolidation.test.ts 验证重复页面请求从 2 次降至 1 次；TestExpertTeamBenchmarkAndSecurityMatrix 同集对照基线/技能/专家团队输出引用、Token、费用与失败样本且越权/错投/重投均为 0；历史数据损失与权限回归均为 0；PRD 第十四节全部计时、资源与容量对比按既定方案明确留待 T0709。"
+      }
     },
     "T0707": {
-      "status": "pending"
+      "status": "pending",
+      "next_action": "待 T0509、T0511、T0521、T0543、T0556、T0559 逐项取得真实环境业务证据后，汇总外部验收结果与仓库更名核对，未实测项继续待验。"
     },
     "T0708": {
-      "status": "pending"
+      "status": "pending",
+      "next_action": "待 T0707 完成真实外部验收复核后，核实 PRD v2.0 全部目标与未决项，完成专项收尾移交（G16 留 T0709）。"
     },
     "T0709": {
       "status": "deferred",
