@@ -21,19 +21,21 @@ import (
 // leave the process; raw thoughts, tool arguments and retrieval results do not.
 // Groups require an explicit native mention of this Bot.
 type progressCard struct {
-	adapter *Adapter
-	message *im.IncomingMessage
-	updates chan struct{}
-	finish  chan im.ProcessingResult
-	done    chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	history []string
-	started time.Time
-	team    *teamProgress
-	output  im.OutputProgress
-	visible atomic.Bool
-	seq     int64
+	adapter   *Adapter
+	message   *im.IncomingMessage
+	updates   chan struct{}
+	finish    chan im.ProcessingResult
+	done      chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	history   []string
+	hideTools bool
+	started   time.Time
+	team      *teamProgress
+	output    im.OutputProgress
+	evidence  progressEvidence
+	visible   atomic.Bool
+	seq       int64
 }
 
 type cardTemplateRef struct {
@@ -184,17 +186,28 @@ func (a *Adapter) StartProcessingProgress(
 }
 
 func (p *progressCard) Report(stage string) {
-	if p.team != nil {
-		// Team cards use one coalesced child snapshot. Parent tool events must
-		// not reveal hidden tool activity or cause redundant edits.
-		return
-	}
-	if _, _, ok := progressStageText(stage); !ok {
-		return
-	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if stage == "answer:retract" {
+		if n := len(p.history); n > 0 && p.history[n-1] == "answer" {
+			p.history = p.history[:n-1]
+			p.notify()
+		}
+		return
+	}
+	// Auto mode can answer without delegating. Keep the parent's safe stages
+	// until delegation. A draft before children finish is not a summary.
+	if stage != "answer" && (p.hideTools || (p.team != nil && (!p.team.ShowTools || len(p.team.Tasks) > 0))) {
+		return
+	}
+	if p.team != nil && stage == "answer" && len(p.team.Tasks) > 0 &&
+		!im.NewTeamProgressView(p.team.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
+		return
+	}
+	if _, _, ok := publicStep(stage); !ok {
+		return
+	}
 	p.history = compactProgressStage(p.history, stage)
-	p.mu.Unlock()
 	p.notify()
 }
 
@@ -206,9 +219,9 @@ func (p *progressCard) notify() {
 }
 
 // Keep one entry per invocation rather than displaying its start and finish as
-// separate steps. A retry of the same failed step is retained as one entry.
+// separate steps. A second invocation of the same tool is not proof of a retry.
 func compactProgressStage(history []string, stage string) []string {
-	if _, _, ok := progressStageText(stage); !ok {
+	if _, _, ok := publicStep(stage); !ok {
 		return history
 	}
 	if len(history) > 0 {
@@ -223,7 +236,7 @@ func compactProgressStage(history []string, stage string) []string {
 			case previousOutcome == "" && (outcome == "done" || outcome == "failed"):
 				history[len(history)-1] = stage
 				return history
-			case previousOutcome == "failed" && outcome == "":
+			case previousOutcome == "failed" && outcome == "retry":
 				history[len(history)-1] = base + ":retry"
 				return history
 			case previousOutcome == "retry" && (outcome == "done" || outcome == "failed"):
@@ -261,9 +274,29 @@ func (p *progressCard) Finish(result im.ProcessingResult) {
 }
 
 func (p *progressCard) authorized(ctx context.Context) bool {
+	// Independent confirmation cards share the reply check only.
+	return p.checkAuthorization(ctx, false)
+}
+
+func (p *progressCard) checkAuthorization(ctx context.Context, progress bool) bool {
 	scope, err := p.adapter.AuthorizeExecution(ctx, nil, p.message)
 	if err != nil || scope == nil || !p.refreshTeamPolicy(scope.TeamPolicy) {
 		return false
+	}
+	if policy := scope.TeamPolicy; progress && policy != nil {
+		if !policy.ProgressCard {
+			return false
+		}
+		if !policy.ShowTools {
+			p.mu.Lock()
+			p.hideTools = true
+			if len(p.history) > 0 && p.history[len(p.history)-1] == "answer" {
+				p.history = []string{"answer"}
+			} else {
+				p.history = nil
+			}
+			p.mu.Unlock()
+		}
 	}
 	var saved Inbox
 	err = p.adapter.inboxQuery(ctx, p.message.MessageID).Select("authority", "state").First(&saved).Error
@@ -331,100 +364,137 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 	return errors.New("progress metadata changed repeatedly")
 }
 
-// progressStageText returns only fixed, public descriptions. A result describes
-// one completed tool invocation, never the quality or quantity of its output.
-func progressStageText(stage string) (string, string, bool) {
-	if stage == "earlier" {
-		return "较早的处理步骤已省略", "Accent", true
-	}
-	labels := map[string]string{
-		"knowledge": "检索已授权的知识库", "documents": "查阅已授权的文档",
-		"source": "查阅已授权的资料", "configuration": "核对当前区域配置",
-		"preview": "准备知识变更预览", "confirmation": "处理知识变更确认",
-		"contacts": "查找资料负责人", "issues": "处理知识反馈", "report": "生成知识报告",
-		"answer": "整理答复",
-	}
-	base, outcome, _ := strings.Cut(stage, ":")
-	label, ok := labels[base]
-	if !ok {
-		return "", "", false
+// The labels below describe observed actions, never model text or inferred
+// results. A successful lookup need not have returned any matching records.
+type publicProgressStep struct {
+	task, action, done, hint string
+}
+
+var progressSteps = map[string]publicProgressStep{
+	"earlier":       {"", "较早步骤", "已省略", "仅保留最近的处理记录"},
+	"knowledge":     {"检索资料", "检索知识库", "已检索当前可用的知识库", "仅查询当前会话可访问的资料"},
+	"documents":     {"核对原文", "核对文档原文", "已完成文档查询", "核对原文与问题的关联"},
+	"source":        {"查阅资料", "查阅授权资料", "已完成资料查询", "仅查询当前允许访问的来源"},
+	"configuration": {"区域配置", "核对当前区域配置", "已完成配置查询", "核对本会话可用的配置"},
+	"preview":       {"知识变更", "准备知识变更预览", "已完成预览请求", "预览不代表变更已生效"},
+	"confirmation":  {"知识变更", "处理知识变更确认", "确认请求已返回", "变更结果以最新回执为准"},
+	"contacts":      {"资料负责人", "查找资料负责人", "已完成负责人查询", "仅查询授权范围内的负责人"},
+	"issues":        {"知识反馈", "处理知识反馈", "已完成反馈请求", "反馈状态以答复为准"},
+	"report":        {"知识报告", "生成知识报告", "报告生成请求已返回", "报告与附件的投递状态分别核实"},
+	"sandbox":       {"准备工作区", "准备独立工作区", "工作区已就绪", "为本次任务准备隔离环境"},
+	"attachment":    {"读取附件", "读取本轮附件", "附件读取步骤已结束", "仅处理本轮可用附件"},
+	"shell":         {"处理数据", "在工作区执行任务", "执行请求已返回", "执行结束后还需核实输出"},
+	"shell_async":   {"后台任务", "提交后台任务", "后台任务已提交", "提交成功不代表后台任务已完成"},
+	"save":          {"文件交付", "保存文件原件", "保存请求已返回", "文件保存与发送分别核实"},
+	"relay":         {"产品转询", "等待产品助手答复", "转询请求已返回", "仅采用与本轮提问相关的正式答复"},
+	"answer":        {"整理答复", "整理答复", "答复已整理", "最终答复将在本会话中显示"},
+}
+
+func publicStep(stage string) (publicProgressStep, string, bool) {
+	base, outcome, hasOutcome := strings.Cut(stage, ":")
+	step, ok := progressSteps[base]
+	if !hasOutcome {
+		return step, "", ok
 	}
 	switch outcome {
-	case "":
-		return "正在" + label, "Accent", true
-	case "done":
-		return label + "步骤已返回", "Good", true
-	case "failed":
-		return label + "步骤未成功", "Attention", true
-	case "retry":
-		return "正在重试" + label, "Accent", true
-	case "retried":
-		return label + "步骤已返回（重试后）", "Good", true
-	default:
-		return "", "", false
+	case "done", "failed", "retry", "retried":
+		return step, outcome, ok && base != "earlier"
 	}
+	return publicProgressStep{}, "", false
 }
 
 func progressData(id, state string, history []string, waiting bool, elapsed time.Duration) map[string]any {
-	title, detail, tone := "处理中", "已收到请求，正在处理", "Accent"
+	task, title, detail, tone := "处理进度", "已收到问题", "正在准备回答", "Accent"
+	active := state == "reasoning" || state == "answering"
 	var compact []string
 	for _, stage := range history {
 		compact = compactProgressStage(compact, stage)
 	}
 	phases := make([]any, 0, 6)
-	for _, stage := range compact {
-		text, stepTone, ok := progressStageText(stage)
-		if !ok {
+	lastResult, failure := "", ""
+	for i, stage := range compact {
+		step, outcome, _ := publicStep(stage)
+		if stage == "earlier" {
+			phases = append(phases, map[string]any{"thought": "较早步骤已省略", "actions": []any{
+				progressAction(step.action, step.hint, "Accent"),
+			}})
 			continue
 		}
-		detail = text
-		hint := "处理仍在进行"
-		switch {
-		case stage == "earlier":
-			hint = "仅显示最近的处理步骤"
-		case strings.HasSuffix(stage, ":retried"):
-			hint = "已自动重试，结果以最终答复为准"
-		case strings.HasSuffix(stage, ":done"):
-			hint = "调用已返回，结果以最终答复为准"
-		case strings.HasSuffix(stage, ":failed"):
-			hint = "本步骤未成功，详情以最终答复为准"
-		case strings.HasSuffix(stage, ":retry"):
-			hint = "正在自动重试"
+		if stage != "answer" || task == "处理进度" {
+			task = step.task
 		}
 		if stage == "answer" && state == "completed" {
-			text, stepTone, hint = "答复已整理", "Good", "最终答复已发送"
+			outcome = "done"
 		}
-		phases = append(phases, map[string]any{"thought": text, "actions": []any{
-			map[string]any{"tool": "说明", "detail": hint, "statusGlyph": "●", "statusTone": stepTone},
+		label, stepTone := step.action+" · 已开始", "Accent"
+		switch outcome {
+		case "done", "retried":
+			label, stepTone = step.action+" · 已结束", "Good"
+			if outcome == "retried" {
+				label += "（重试后）"
+			}
+			title, detail, tone = step.done, step.hint, "Accent"
+			if stage != "answer" {
+				lastResult = step.done
+			}
+		case "failed":
+			label, stepTone = step.action+" · 未成功", "Attention"
+			failure = step.action + "未成功"
+			title, detail, tone = failure, "等待后续处理结果", "Warning"
+			step.hint = "此步骤没有确认成功"
+		case "retry":
+			label = step.action + " · 重试"
+			title, detail, tone = "正在重试"+step.action, "无需重复提交问题", "Warning"
+		default:
+			if active && i == len(compact)-1 {
+				label = step.action + " · 进行中"
+			}
+			title, detail, tone = "正在"+step.action, step.hint, "Accent"
+			if lastResult != "" {
+				detail = lastResult
+			}
+		}
+		phases = append(phases, map[string]any{"thought": label, "actions": []any{
+			progressAction(step.action, step.hint, stepTone),
 		}})
 	}
 	if len(phases) == 0 {
-		phases = []any{map[string]any{"thought": "已收到请求", "actions": []any{
-			map[string]any{"tool": "说明", "detail": "正在准备处理", "statusGlyph": "●", "statusTone": "Accent"},
+		phases = []any{map[string]any{"thought": "已收到问题", "actions": []any{
+			progressAction("接收问题", "已进入本会话的处理流程", "Good"),
 		}}}
 	}
 	switch state {
 	case "answering":
-		title = "正在回答"
+		title = "正在整理答复"
 	case "completed":
-		title, detail, tone = "答复已发送", "本次答复已发送", "Good"
-		if waiting {
-			title, detail = "预览已生成", "操作状态以确认卡或最新回复为准"
+		title, detail, tone = "答复已发送", "请查看本会话中的回复", "Good"
+		if lastResult != "" {
+			detail = lastResult
 		}
-		if elapsed >= time.Second {
-			detail += fmt.Sprintf(" · 用时 %d 秒", int(elapsed.Seconds()))
+		if failure != "" {
+			title, detail, tone = "已回复，部分步骤未成功", failure, "Warning"
+		}
+		if waiting {
+			title, detail, tone = "等待发起人确认", "请查看确认卡，操作状态以最新回复为准", "Warning"
 		}
 	case "stopped":
-		title, detail, tone = "已停止", "本次处理已停止", "Attention"
+		title, detail, tone = "任务已停止", "已提交的操作请核对原回执", "Warning"
 	case "error":
-		title, detail, tone = "未完成", "处理未能正常完成", "Attention"
+		title, detail, tone = "未能完成任务", "请先核对会话中的回复和附件", "Attention"
+		if failure != "" {
+			detail = failure
+		}
 	}
-	active := state == "reasoning" || state == "answering"
+	timer := fmt.Sprintf("用时 %d 秒", max(0, int(elapsed.Seconds())))
+	summary := detail
+	if elapsed >= time.Second {
+		summary += " · " + timer
+	}
 	data := map[string]any{
-		"reasoningId": id, "state": state, "title": "处理进度", "statusLabel": title,
-		"timerText":  fmt.Sprintf("用时 %d 秒", max(0, int(elapsed.Seconds()))),
-		"statusTone": tone, "traceExpanded": active, "traceCollapsed": !active,
-		"collapsedSummary": detail, "phases": phases,
+		"reasoningId": id, "state": state, "title": task, "statusLabel": title,
+		"timerText":  timer,
+		"statusTone": tone, "traceExpanded": false, "traceCollapsed": true,
+		"collapsedSummary": summary, "phases": phases,
 	}
 	if active {
 		data["progressText"] = detail
@@ -469,7 +539,7 @@ func (p *progressCard) run(ctx context.Context) {
 	var profile progressProfile
 	err := p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile)
 	supported, stop := profile.supportsProgress(p.team != nil)
-	if err != nil || !supported || !p.authorized(callCtx) {
+	if err != nil || !supported || !p.checkAuthorization(callCtx, true) {
 		cancel()
 		return
 	}
@@ -570,10 +640,12 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 	}()
 	p.visible.Store(p.team != nil)
+	lastChange := time.Now()
+	reminded := false
 	edit := func(state string, transient bool) bool {
 		outCtx, outCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer outCancel()
-		if !p.authorized(outCtx) {
+		if !p.checkAuthorization(outCtx, true) {
 			return false
 		}
 		history := p.progressHistory()
@@ -592,10 +664,15 @@ func (p *progressCard) run(ctx context.Context) {
 		if pendingDelivery && state == "error" {
 			data["statusLabel"], data["errorTitle"] = "投递待确认", "投递待确认"
 			data["errorMessage"] = "正在核对原答复的送达状态，请勿重复提交任务。"
+		} else if state == "error" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			data["statusLabel"], data["errorTitle"] = "本次处理超时", "处理超时"
+			data["errorMessage"] = "未确认本轮结果，请先核对会话里的答复和附件。"
 		}
 		frame := progressFrameKey(data)
 		if transient && frame == lastFrame {
-			return true
+			if reminded || !markProgressQuiet(data, time.Since(lastChange)) {
+				return true
+			}
 		}
 		if !profile.fits(data) || p.saveProgress(outCtx, messageID, false, history) != nil {
 			return false
@@ -611,7 +688,11 @@ func (p *progressCard) run(ctx context.Context) {
 		if p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil) != nil {
 			return false
 		}
-		lastFrame = frame
+		if frame != lastFrame {
+			lastFrame, lastChange, reminded = frame, time.Now(), false
+		} else {
+			reminded = true
+		}
 		if !transient && !pendingDelivery {
 			var row Inbox
 			// A failed final send can still be retried. Keep its card eligible
@@ -633,13 +714,18 @@ func (p *progressCard) run(ctx context.Context) {
 			dirty = true
 			retries = 0
 		case <-ticker.C:
-			if dirty {
+			// Wake once per unchanged stage, even if the best-effort edit fails.
+			quiet := !reminded && time.Since(lastChange) >= progressQuietDelay
+			if dirty || quiet {
 				state := "reasoning"
 				history := p.progressHistory()
 				if len(history) > 0 && history[len(history)-1] == "answer" {
 					state = "answering"
 				}
 				dirty = !edit(state, true) && retries < 2
+				if quiet && !dirty && time.Since(lastChange) >= progressQuietDelay {
+					reminded = true
+				}
 				retries++
 			}
 		case result := <-p.finish:
@@ -654,9 +740,33 @@ func (p *progressCard) run(ctx context.Context) {
 	}
 }
 
+const progressQuietDelay = 45 * time.Second
+
+// Unchanged progress is not evidence of an active worker, a timeout, or a
+// failed job. Only annotate ordinary activity, never overwrite warnings.
+func markProgressQuiet(data map[string]any, quiet time.Duration) bool {
+	if quiet < progressQuietDelay || data["statusTone"] != "Accent" {
+		return false
+	}
+	label, _ := data["statusLabel"].(string)
+	if len([]rune(label)) > 25 {
+		return false
+	}
+	data["statusLabel"], data["statusTone"] = "上次更新 · "+label, "Warning"
+	for _, key := range []string{"progressText", "collapsedSummary"} {
+		detail, _ := data[key].(string)
+		text := []rune("暂无新进度 · " + detail)
+		if len(text) > 160 {
+			text = append(text[:159], '…')
+		}
+		data[key] = string(text)
+	}
+	return true
+}
+
 // Elapsed time alone is not a reason to push another edit.
 func progressFrameKey(data map[string]any) string {
-	key, _ := json.Marshal([]any{data["state"], data["statusLabel"], data["progressText"], data["phases"]})
+	key, _ := json.Marshal([]any{data["state"], data["title"], data["statusLabel"], data["statusTone"], data["progressText"], data["phases"]})
 	return string(key)
 }
 
@@ -742,7 +852,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
 		return
 	}
-	if ok, _ := profile.supportsProgress(p.team != nil); !ok || !p.authorized(callCtx) {
+	if ok, _ := profile.supportsProgress(p.team != nil); !ok || !p.checkAuthorization(callCtx, true) {
 		return
 	}
 	target, kind, ok := p.adapter.typingTarget(p.message)
@@ -771,7 +881,9 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(p.message.MessageID+":progress")).String()
 	cardID := p.message.Extra["octo_progress_message_id"]
 	var history []string
-	_ = json.Unmarshal([]byte(p.message.Extra["octo_progress_history"]), &history)
+	if !p.hideTools {
+		_ = json.Unmarshal([]byte(p.message.Extra["octo_progress_history"]), &history)
+	}
 	if len(history) > 6 {
 		history = history[len(history)-6:]
 	}

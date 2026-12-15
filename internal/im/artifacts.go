@@ -267,6 +267,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		requested, _ := ctx.Value(imFileRequestKey{}).(bool)
 		if imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
 			(requested && (imDeliveryClaim.MatchString(answer) || imGenerationClaim.MatchString(answer))) {
+			reportMissingSandboxOutput(ctx)
 			return imUnconfirmedArtifactAnswer(answer) + "\n\n文件未确认生成或发送，请检查工具执行结果后重试。"
 		}
 		return answer
@@ -294,6 +295,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
 			return answer
 		}
+		reportMissingSandboxOutput(ctx)
 		return imUnconfirmedArtifactAnswer(answer) + "\n\n文件发送未完成：无法安全读取本次会话的产物。"
 	}
 	callCtx := octobusiness.WithFileDeliveryExtraCheck(ctx, func(checkCtx context.Context) error {
@@ -352,15 +354,12 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if octobusiness.HasDeliveredFile(ctx) {
 			return renderConfirmedTextDelivery(ctx, answer)
 		}
-		if collectErr != nil {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
-				return answer
-			}
-			return imUnconfirmedArtifactAnswer(answer) + "\n\n文件未能收集，请检查文件大小或沙箱状态后重试。"
-		}
 		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
 			return answer
+		}
+		reportMissingSandboxOutput(ctx)
+		if collectErr != nil {
+			return imUnconfirmedArtifactAnswer(answer) + "\n\n文件未能收集，请检查文件大小或沙箱状态后重试。"
 		}
 		var names []string
 		for name := range candidates {
@@ -377,6 +376,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(callCtx, true)
 	if err != nil {
+		reportMissingSandboxOutput(ctx)
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前会话的授权已变化。"
 	}
 	var single []byte
@@ -415,6 +415,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	sender, ok := t.req.adapter.(generatedFileSender)
 	if !ok {
+		reportOutput(ctx, OutputProgress{Failed: len(artifacts)})
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前渠道不支持附件投递。"
 	}
 	sendOne := func(fileName string, data []byte, contentType string) (string, error) {
@@ -426,14 +427,18 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		return fileName, sender.SendGeneratedFile(callCtx, t.req.msg, fileName, data, contentType)
 	}
 	var sent, sentDisplay, failed, unknown []string
+	receipt := outputReceipts(ctx, len(artifacts))
 	bundled := false
 	if len(artifacts) > maxDirectIMArtifactFiles {
 		if zipData, memberNames, bundleErr := s.buildIMArtifactBundleZip(callCtx, t, artifacts); bundleErr == nil {
 			bundled = true
 			deliveredName, deliveryErr := sendOne("outputs-bundle.zip", zipData, "application/zip")
+			state := outputDeliveryState(deliveryErr)
+			for i := range artifacts {
+				receipt(i, state)
+			}
 			if deliveryErr != nil {
-				if outcome, ok := deliveryErr.(interface{ DeliveryOutcome() string }); ok &&
-					outcome.DeliveryOutcome() == "failed" {
+				if state == "failed" {
 					failed = append(failed, "outputs-bundle.zip")
 				} else {
 					unknown = append(unknown, "outputs-bundle.zip")
@@ -454,10 +459,12 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if !bundled {
 		for idx, artifact := range artifacts {
 			if idx >= maxDirectIMArtifactFiles {
+				receipt(idx, "failed")
 				failed = append(failed, artifact.FileName+"（超出单次直发上限）")
 				continue
 			}
 			if t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+				receipt(idx, "failed")
 				failed = append(failed, artifact.FileName)
 				continue
 			}
@@ -466,6 +473,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				var readErr error
 				data, readErr = s.readIMArtifact(callCtx, artifact)
 				if readErr != nil {
+					receipt(idx, "failed")
 					failed = append(failed, artifact.FileName)
 					continue
 				}
@@ -475,9 +483,10 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				contentType = "application/octet-stream"
 			}
 			deliveredName, deliveryErr := sendOne(artifact.FileName, data, contentType)
-			if err := deliveryErr; err != nil {
-				if outcome, ok := err.(interface{ DeliveryOutcome() string }); ok &&
-					outcome.DeliveryOutcome() == "failed" {
+			state := outputDeliveryState(deliveryErr)
+			receipt(idx, state)
+			if deliveryErr != nil {
+				if state == "failed" {
 					failed = append(failed, artifact.FileName)
 				} else {
 					unknown = append(unknown, artifact.FileName)
@@ -492,14 +501,6 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			}
 		}
 	}
-	failedCount, unknownCount := len(failed), len(unknown)
-	if bundled && failedCount > 0 {
-		failedCount = len(artifacts)
-	}
-	if bundled && unknownCount > 0 {
-		unknownCount = len(artifacts)
-	}
-	reportOutput(ctx, OutputProgress{Sent: len(sent), Failed: failedCount, Uncertain: unknownCount})
 	if len(failed) > 0 || len(unknown) > 0 || collectErr != nil {
 		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	}
@@ -688,4 +689,48 @@ func (s *Service) readIMArtifact(ctx context.Context, artifact types.MessageArti
 		return nil, fmt.Errorf("captured artifact hash mismatch")
 	}
 	return data, nil
+}
+
+// Each saved batch is delivered serially. Publish each position at most once,
+// including when one ZIP acknowledgement covers several saved originals.
+// Unknown outcomes stay uncertain. There is no asynchronous receipt stream.
+func outputReceipts(ctx context.Context, count int) func(int, string) {
+	seen := make([]bool, count)
+	return func(index int, state string) {
+		if index < 0 || index >= len(seen) || seen[index] {
+			return
+		}
+		seen[index] = true
+		switch state {
+		case "sent":
+			reportOutput(ctx, OutputProgress{Sent: 1})
+		case "failed":
+			reportOutput(ctx, OutputProgress{Failed: 1})
+		default:
+			reportOutput(ctx, OutputProgress{Uncertain: 1})
+		}
+	}
+}
+
+func outputDeliveryState(err error) string {
+	if err == nil {
+		return "sent"
+	}
+	var outcome interface{ DeliveryOutcome() string }
+	if errors.As(err, &outcome) && outcome.DeliveryOutcome() == "failed" {
+		return "failed"
+	}
+	return "unknown"
+}
+
+// A missing parent output is expected when child originals are selected
+// during the following team handoff.
+func reportMissingSandboxOutput(ctx context.Context) {
+	if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil {
+		b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+		if b != nil && wantsTeamOutputs(imQuestionText(&b.msg)) && team.mayExport(ctx) {
+			return
+		}
+	}
+	reportOutput(ctx, OutputProgress{SaveFailed: true})
 }

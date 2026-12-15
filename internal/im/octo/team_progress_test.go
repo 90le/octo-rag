@@ -258,7 +258,7 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	require.Equal(t, first.ChannelType, second.ChannelType)
 	require.True(t, second.Transient)
 	require.Positive(t, second.Sequence)
-	for _, label := range []string{first.ClientID, "正在检索知识库", "等待审批", "已启动 3/4", "已完成 1/4", "▰▰▱▱▱▱▱▱"} {
+	for _, label := range []string{first.ClientID, "正在检索知识库", "等待审批", "已启动 3/4", "已完成 1/4", "1 项待回应"} {
 		require.Contains(t, string(second.Data), label)
 	}
 	require.NotContains(t, string(second.Data), "private")
@@ -271,6 +271,11 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 		status.Tasks[i].Status = "succeeded"
 	}
 	require.True(t, card.ReportTeamProgress(teamCardTaskID, status))
+	collected := teamCardRead(t, fixture.edits)
+	require.Equal(t, "reasoning", collected.State)
+	require.Contains(t, string(collected.Data), "子任务已结束")
+	require.NotContains(t, string(collected.Data), "正在汇总")
+	card.Report("answer")
 	third := teamCardRead(t, fixture.edits)
 	require.Equal(t, "answering", third.State)
 	require.Equal(t, second.MessageID, third.MessageID)
@@ -532,4 +537,33 @@ func TestTeamProgressNativeStopBoundToLiveCardAndOperator(t *testing.T) {
 	fixture.events.Store(`{"results":[` + makeEvent(15, "123456", msg.ChatID, "manager") + `]}`)
 	a.pollConfirmationEvents(ctx, handler)
 	require.Len(t, calls, 2)
+}
+
+func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
+	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
+	card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, team: newTeamProgress(cfg, time.Now())}
+	for _, allowed := range []bool{true, false} {
+		card.team.ShowTools = allowed
+		data := card.frame("stable", "reasoning", []string{"knowledge"}, false)
+		raw, err := json.Marshal(data)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "停止任务 "+teamCardTaskID)
+		require.NotContains(t, string(raw), "分配任务")
+		require.Equal(t, allowed, strings.Contains(string(raw), "检索知识库"))
+	}
+}
+
+func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
+	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
+	team := newTeamProgress(cfg, time.Now())
+	for _, status := range []string{"timed_out", "taken_over", "succeeded", "cancelled"} {
+		team.Tasks = append(team.Tasks, types.ChannelCollaborationTask{Status: status, Started: true})
+	}
+	data := team.frame("stable", "completed", false, true)
+	require.Equal(t, "Warning", data["statusTone"])
+	for _, part := range []string{"已完成 1/4", "1 项超时", "1 项接管", "1 项停止"} {
+		require.Contains(t, data["collapsedSummary"], part)
+	}
+	require.Equal(t, "等待发起人确认", team.frame("stable", "completed", true, true)["statusLabel"])
+	require.NotContains(t, team.frame("stable", "reasoning", false, true)["statusLabel"], "正在汇总")
 }

@@ -333,10 +333,16 @@ func (t *octoTeamTurn) stageFollowup(ctx context.Context, b *octoExecutionBindin
 	}, t.policy)
 }
 
-func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, result ProcessingResult, pending bool) {
+func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, result ProcessingResult, pending bool) ProcessingResult {
 	defer b.service.octoTeams.CompareAndDelete(t.id, t)
 	t.mu.Lock()
 	t.sending = true
+	// An authorized stop can now arrive during workspace preparation,
+	// before the ordinary delivery path calls seal. A deadline alone is
+	// not a stop request. Keep the receipt and the card in agreement.
+	if t.stopping && result == ProcessingFailed && !pending {
+		result = ProcessingStopped
+	}
 	t.control = types.ChannelCollaborationControl{}
 	t.reportAttachments = nil
 	refs, files, status := t.references, t.files, t.status
@@ -349,6 +355,7 @@ func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, resu
 		Pending: pending, Status: status, FinishedAt: time.Now().Unix(),
 	}
 	b.rememberTeam(ctx, receipt, t.policy)
+	return result
 }
 
 type octoTeamFollowup struct {

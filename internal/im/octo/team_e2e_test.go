@@ -106,7 +106,7 @@ func TestOctoTeamE2E(t *testing.T) {
 			close(bot.model.releaseChildren)
 			if tc.cards {
 				bot.await("all children delivered to the parent before its last model call", bot.model.synthesizing)
-				bot.await("active synthesis edit", func() bool { return bot.platform.hasStage("answering", "主智能体正在汇总") })
+				bot.await("parent awaiting first answer token", func() bool { return bot.platform.hasStage("reasoning", "子任务已结束") })
 			}
 			close(bot.model.releaseParent)
 			bot.await("delivered reply", func() bool { return bot.inputState("101") == "delivered" })

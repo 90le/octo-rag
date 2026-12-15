@@ -79,8 +79,10 @@ func ReportTeamResult(ctx context.Context, references, attachments int) {
 // TeamProgressView is the same public projection for cards and authorized
 // detail requests. It cannot contain raw tool calls, IDs, prompts or model text.
 type TeamProgressView struct {
-	Members                   []TeamProgressMember
-	Started, Succeeded, Ended int
+	Members                                               []TeamProgressMember
+	Started, Succeeded, Ended                             int
+	Queued, Running, Waiting, Paused, Stopping, Attention int
+	Failed, TimedOut, Stopped, TakenOver                  int
 }
 
 // TeamProgressMember is the public projection of a single child task.
@@ -89,8 +91,8 @@ type TeamProgressMember struct {
 	Attention, Succeeded bool
 }
 
-// Summarizing indicates that all children ended but the parent still owes an answer.
-func (v TeamProgressView) Summarizing() bool {
+// ChildrenEnded does not imply the parent has begun summarizing.
+func (v TeamProgressView) ChildrenEnded() bool {
 	return len(v.Members) > 0 && v.Ended == len(v.Members)
 }
 
@@ -113,16 +115,29 @@ func NewTeamProgressView(tasks []types.ChannelCollaborationTask, policy OctoTeam
 		}
 		switch task.Status {
 		case "queued":
+			view.Queued++
 			member.Stage = "排队中"
 		case "running":
+			view.Running++
 			member.Stage = "分析中"
 		case "waiting":
+			view.Waiting++
 			member.Stage = "等待审批或答复"
 		case "succeeded":
 			member.Stage, member.Succeeded = "已完成", true
 			view.Succeeded++
 			view.Ended++
 		case "failed", "timed_out", "cancelled", "interrupted", "taken_over":
+			switch task.Status {
+			case "timed_out":
+				view.TimedOut++
+			case "cancelled":
+				view.Stopped++
+			case "taken_over":
+				view.TakenOver++
+			default:
+				view.Failed++
+			}
 			member.Stage = map[string]string{
 				"failed": "执行失败", "timed_out": "已超时", "cancelled": "已停止",
 				"interrupted": "已中断", "taken_over": "已接管",
@@ -130,13 +145,19 @@ func NewTeamProgressView(tasks []types.ChannelCollaborationTask, policy OctoTeam
 			member.Attention = true
 			view.Ended++
 		case "cancelling":
+			view.Stopping++
 			member.Stage = "正在停止"
 		case "needs_attention", "paused":
 			member.Attention = true
 			member.Stage = "状态待核实"
 			if task.Status == "paused" {
+				view.Paused++
 				member.Stage = "已暂停"
+			} else {
+				view.Attention++
 			}
+		default:
+			view.Attention++
 		}
 		if task.Started {
 			view.Started++

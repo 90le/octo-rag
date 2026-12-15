@@ -120,7 +120,7 @@ func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
 			}
 			require.Equal(t, 1, a.cards)
 			require.Equal(t, msg.MessageID, a.progress.id)
-			require.Equal(t, []string{"source", "source", "answer"}, a.status)
+			require.Equal(t, []string{"relay", "relay", "answer"}, a.status)
 			if tc == "success" {
 				require.Equal(t, ProcessingCompleted, a.progress.terminal)
 			} else {
@@ -338,7 +338,7 @@ func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
 	}
 	relayDispatch(t, f, msg)
 	require.Equal(t, 1, a.cards)
-	require.Equal(t, []string{"source", "answer"}, a.status)
+	require.Equal(t, []string{"relay", "answer"}, a.status)
 	reply := f.reply(t, msg)
 	require.Contains(t, reply, "本地专家校准口径")
 	require.Contains(t, reply, "以新口径为准")

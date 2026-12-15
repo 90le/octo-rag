@@ -330,6 +330,11 @@ func inlineOctoSource(source octoCitedSource) string {
 // resolved only in an explicit source section or Chinese book-title marks,
 // against actual retrieved references and only when unambiguous.
 func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*types.SearchResult) string {
+	// A replacement answer can lose its sources after reauthorization.
+	display, _ := ctx.Value(processingProgressContextKey{}).(interface{ ReportVisibleSources(int) })
+	if display != nil {
+		display.ReportVisibleSources(0)
+	}
 	if _, ok := octobusiness.PrincipalFromContext(ctx); !ok {
 		return answer
 	}
@@ -474,7 +479,7 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 	// Use the same identities as inline rendering. Two chunks of a document
 	// count once, but different cited documents may have the same title.
 	var displayed map[string]bool
-	if _, team := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team {
+	if _, team := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team || display != nil {
 		displayed = make(map[string]bool)
 	}
 	lastEnd := 0
@@ -530,6 +535,9 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 		}
 	}
 	recordTeamSources(ctx, len(displayed))
+	if display != nil {
+		display.ReportVisibleSources(len(displayed))
+	}
 	if len(lines) == 0 {
 		return answer
 	}

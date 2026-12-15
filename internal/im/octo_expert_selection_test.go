@@ -167,7 +167,7 @@ func TestOctoExpertParentPolicy(t *testing.T) {
 	relayDispatch(t, f, msg)
 	require.Equal(t, 1, a.cards)
 	require.Equal(t, "按来源汇总", f.reply(t, msg))
-	require.Equal(t, []string{"source", "source", "answer"}, a.status)
+	require.Equal(t, []string{"relay", "relay", "answer"}, a.status)
 	next := f.input(t, "owner", "group", "用两个智能体调查")
 	f.send(t, next)
 	req := f.service.qaQueue.dequeue()

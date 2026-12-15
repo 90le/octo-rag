@@ -39,31 +39,62 @@ func readOutput(raw string) im.OutputProgress {
 	return im.OutputProgress{}
 }
 
-func appendOutput(data map[string]any, o im.OutputProgress) {
-	if o.Saved == 0 && !o.SaveFailed {
+// Surface file issues without overriding approval, task failure or stop.
+func appendOutput(data map[string]any, o im.OutputProgress, waiting bool) {
+	if !validOutput(o) || (o.Saved == 0 && !o.SaveFailed) {
 		return
 	}
-	label := fmt.Sprintf("文件已保存 %d 份 · 已发送 %d 份", o.Saved, o.Sent)
+	active := data["state"] == "reasoning" || data["state"] == "answering"
+	pending := o.Saved - o.Sent - o.Failed
+	unknown := o.Uncertain
+	if !active {
+		unknown = pending
+	}
+	label := fmt.Sprintf("原件已保存 %d 份 · 平台已确认 %d 份", o.Saved, o.Sent)
 	if o.Failed > 0 {
 		label += fmt.Sprintf(" · 发送失败 %d 份", o.Failed)
 	}
-	if pending := o.Saved - o.Sent - o.Failed; pending > 0 {
-		if data["state"] == "reasoning" || data["state"] == "answering" {
-			if sending := pending - o.Uncertain; sending > 0 {
-				label += fmt.Sprintf(" · 发送中 %d 份", sending)
-			}
-			pending = o.Uncertain
-		}
-		if pending > 0 {
-			label += fmt.Sprintf(" · 发送待核实 %d 份", pending)
-		}
+	if unknown > 0 {
+		label += fmt.Sprintf(" · 发送待核实 %d 份", unknown)
+	}
+	if sending := pending - unknown; sending > 0 {
+		label += fmt.Sprintf(" · 发送中 %d 份", sending)
 	}
 	if o.SaveFailed {
-		label += " · 部分原件未确认保存"
+		if o.Saved == 0 {
+			label = "原件保存未确认，未发送附件"
+		} else {
+			label += " · 部分原件保存未确认"
+		}
+	}
+
+	if !waiting && (active || data["state"] == "completed") {
+		original, _ := data["statusLabel"].(string)
+		switch {
+		case o.Failed > 0:
+			data["statusLabel"], data["statusTone"] = fmt.Sprintf("%d 份文件未发出", o.Failed), "Attention"
+		case o.SaveFailed:
+			data["statusLabel"], data["statusTone"] = "有原件未确认保存", "Warning"
+		case unknown > 0:
+			data["statusLabel"], data["statusTone"] = fmt.Sprintf("%d 份文件发送待确认", unknown), "Warning"
+		case pending > 0:
+			data["statusLabel"], data["statusTone"] = "文件已保存，正在发送", "Accent"
+		}
+		if !active && original != "" && original != data["statusLabel"] {
+			label = original + " · " + label
+		}
 	}
 	for _, k := range []string{"progressText", "collapsedSummary", "errorMessage"} {
 		if text, ok := data[k].(string); ok {
-			data[k] = text + " · " + label
+			limit := 160
+			if k == "errorMessage" {
+				limit = 121
+			}
+			summary := []rune(label + " · " + text)
+			if len(summary) > limit {
+				summary = append(summary[:limit-1], '…')
+			}
+			data[k] = string(summary)
 		}
 	}
 }

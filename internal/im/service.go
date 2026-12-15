@@ -2345,6 +2345,39 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	}
+	var team *octoTeamTurn
+	// Terminal delivery must not wait on the potentially unbounded sandbox
+	// drain. The outer turn lock still covers the full drain as before.
+	var sandboxTurn context.Context
+	defer func() {
+		if sandboxTurn != nil {
+			waitForIMSandboxQuiescence(sandboxTurn)
+		}
+	}()
+	var display turnProgress
+	progressResult := ProcessingFailed
+	pendingTeamReply := false
+	defer func() {
+		if team != nil {
+			progressResult = team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
+		}
+		display.finish(progressResult)
+	}()
+	admit := func(files ...types.MessageAttachment) bool {
+		var admissionErr error
+		ctx, team, admissionErr = s.beginOctoTeam(ctx, req, kbIDs, files...)
+		if admissionErr != nil {
+			logger.Warnf(ctx, "[IM] Collaboration was not admitted")
+		}
+		return admissionErr == nil && !req.replayed
+	}
+	early, singleFile, hasFiles := octoPreparationRoute(req)
+	if early && !admit() {
+		return
+	}
+	if early || singleFile {
+		display.start(&ctx, req, team)
+	}
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills) {
 		preparer, ok := s.sessionService.(interface {
 			PrepareIMSandboxTurn(context.Context) (context.Context, error)
@@ -2353,6 +2386,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		if ok {
 			prepare = preparer.PrepareIMSandboxTurn
 		}
+		display.report("sandbox")
 		prepared, active, err := prepareSandboxOrContinue(ctx, prepare)
 		if err != nil {
 			logger.Warnf(ctx, "[IM] sandbox fallback authorization failed: %v", err)
@@ -2360,8 +2394,10 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		}
 		ctx = prepared
 		if active {
-			defer waitForIMSandboxQuiescence(ctx)
+			display.report("sandbox:done")
+			sandboxTurn = ctx
 		} else {
+			display.report("sandbox:failed")
 			logger.Warnf(ctx, "[IM] sandbox unavailable; continuing without execution")
 		}
 	} else if req.scope != nil && req.agent != nil {
@@ -2370,7 +2406,17 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		ctx = missingSandboxFallback(ctx, strings.TrimSpace(req.agent.Config.SandboxConfigID) == "")
 	}
 	ctx = s.beginIMArtifactTurn(ctx, req)
+	if hasFiles {
+		display.report("attachment")
+	}
 	attachments, imageURLs, downloaded, err := s.prepareIMAttachments(ctx, req.msg, req.adapter)
+	if hasFiles {
+		if err != nil || len(attachments) == 0 || (req.msg.Quote != nil && req.msg.Quote.AttachmentError != "") {
+			display.report("attachment:failed")
+		} else {
+			display.report("attachment:done")
+		}
+	}
 	if err != nil {
 		logger.Warnf(ctx, "[IM] attachment preparation failed: %v", err)
 		if sendErr := req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: "❌ 无法读取此附件，请重试或改用文字描述。", IsFinal: true}); sendErr != nil {
@@ -2394,39 +2440,11 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		}
 	}
 
-	ctx, team, err := s.beginOctoTeam(ctx, req, kbIDs, attachments...)
-	if req.replayed {
+	if !early && !admit(attachments...) {
 		return
 	}
-	if err != nil {
-		logger.Warnf(ctx, "[IM] Collaboration was not admitted")
-		return
-	}
-	var progress ProcessingProgress
-	progressResult := ProcessingFailed
-	pendingTeamReply := false
-	progressCtx := ctx
-	if team != nil {
-		// Stop cancels the parent immediately. Keep the card alive until its
-		// authorized terminal edit has been handed off to the adapter.
-		var cancelProgress context.CancelFunc
-		progressCtx, cancelProgress = context.WithCancel(context.WithoutCancel(ctx))
-		defer cancelProgress()
-	}
-	defer func() {
-		if team != nil {
-			team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
-		}
-		if progress != nil {
-			progress.Finish(progressResult)
-		}
-	}()
-	if notifier, ok := req.adapter.(ProcessingProgressNotifier); ok && (team == nil || team.policy.ProgressCard) {
-		progress = notifier.StartProcessingProgress(progressCtx, req.msg)
-		if progress != nil {
-			ctx = context.WithValue(ctx, processingProgressContextKey{}, progress)
-		}
-	}
+	display.start(&ctx, req, team)
+	progress := display.card
 	if team != nil {
 		ctx = team.attach(ctx, req.octoBinding)
 	}
@@ -3550,69 +3568,11 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	eventBus := event.NewEventBus()
 
-	if progress, ok := ctx.Value(processingProgressContextKey{}).(ProcessingProgress); ok && types.ChannelCollaborationFromContext(ctx) == nil {
-		var stageMu sync.Mutex
-		activeStage := ""
-		heartbeatStop := make(chan struct{})
-		defer close(heartbeatStop)
-		go func() {
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ticker.C:
-					stageMu.Lock()
-					st := activeStage
-					stageMu.Unlock()
-					if st != "" {
-						progress.Report(st)
-					}
-				case <-heartbeatStop:
-					return
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-		eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
-			data, ok := evt.Data.(event.AgentToolCallData)
-			if !ok {
-				return nil
-			}
-			if stage := safeProgressToolStage(data.ToolName); stage != "" {
-				stageMu.Lock()
-				activeStage = stage
-				stageMu.Unlock()
-				progress.Report(stage)
-			}
-			return nil
-		})
-		eventBus.On(event.EventAgentToolResult, func(_ context.Context, evt event.Event) error {
-			data, ok := evt.Data.(event.AgentToolResultData)
-			if !ok {
-				return nil
-			}
-			if stage := safeProgressToolStage(data.ToolName); stage != "" {
-				stageMu.Lock()
-				activeStage = ""
-				stageMu.Unlock()
-				if data.Success {
-					progress.Report(stage + ":done")
-				} else {
-					progress.Report(stage + ":failed")
-				}
-			}
-			return nil
-		})
-		eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
-			if data, ok := evt.Data.(event.AgentFinalAnswerData); ok && data.Content != "" {
-				stageMu.Lock()
-				activeStage = ""
-				stageMu.Unlock()
-				progress.Report("answer")
-			}
-			return nil
-		})
+	if progress, ok := ctx.Value(processingProgressContextKey{}).(ProcessingProgress); ok {
+		cfg, planned := TeamProgressConfigFromContext(ctx)
+		hidden, _ := ctx.Value(progressToolsHiddenKey{}).(bool)
+		show := types.ChannelCollaborationFromContext(ctx) == nil || (planned && cfg.Enabled() && cfg.Policy.ShowTools)
+		watchToolProgress(eventBus, progress, !hidden && show)
 	}
 
 	// Thread-safe answer collection
