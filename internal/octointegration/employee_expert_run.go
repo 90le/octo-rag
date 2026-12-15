@@ -201,6 +201,8 @@ func (e *employeeCall) ask(ctx context.Context, a InternalExpert, q string) (emp
 		return result, ErrInvalid
 	}
 	var evidence, titles []string
+	type documentKey struct{ kb, id string }
+	cited := make(map[documentKey]bool)
 	for _, hit := range hits.Results {
 		if hit == nil || !slices.Contains(a.KnowledgeBaseIDs, hit.KnowledgeBaseID) {
 			continue
@@ -213,7 +215,13 @@ func (e *employeeCall) ask(ctx context.Context, a InternalExpert, q string) (emp
 		ref.Digest = digest
 		result.Sources = append(result.Sources, ref)
 		evidence = append(evidence, fmt.Sprintf("《%.160s》\n%.1500s", title, body))
-		titles = append(titles, fmt.Sprintf("《%.160s》", title))
+		// Only the display list is per document. Every chunk remains part of
+		// the model input and must pass authorization and freshness checks.
+		key := documentKey{ref.KB, ref.Document}
+		if !cited[key] {
+			titles = append(titles, fmt.Sprintf("《%.160s》", title))
+			cited[key] = true
+		}
 		if len(evidence) == 4 {
 			break
 		}
