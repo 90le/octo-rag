@@ -29,6 +29,7 @@ func (r *preparedRepo) FindByDataSourceExternalID(_ context.Context, t uint64, k
 	}
 	return nil, nil
 }
+
 func (r *preparedRepo) GetKnowledgeByID(ctx context.Context, _ uint64, id string) (*types.Knowledge, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -36,6 +37,7 @@ func (r *preparedRepo) GetKnowledgeByID(ctx context.Context, _ uint64, id string
 	r.events = append(r.events, "read:"+id)
 	return r.rows[id], nil
 }
+
 func (r *preparedRepo) UpdateKnowledgeColumn(_ context.Context, id, col string, value interface{}) error {
 	if col == "source" {
 		r.rows[id].Source = value.(string)
@@ -45,6 +47,7 @@ func (r *preparedRepo) UpdateKnowledgeColumn(_ context.Context, id, col string, 
 	r.rows[id].Metadata = value.(types.JSON)
 	return nil
 }
+
 func (r *preparedRepo) HardDeleteKnowledge(_ context.Context, _ uint64, id string) error {
 	delete(r.rows, id)
 	return nil
@@ -52,10 +55,11 @@ func (r *preparedRepo) HardDeleteKnowledge(_ context.Context, _ uint64, id strin
 
 type preparedService struct {
 	interfaces.KnowledgeService
-	r         *preparedRepo
-	createErr error
-	failed    bool
-	pending   bool
+	r          *preparedRepo
+	createErr  error
+	failed     bool
+	parseError string
+	pending    bool
 }
 
 func (s *preparedService) GetRepository() interfaces.KnowledgeRepository { return s.r }
@@ -68,6 +72,7 @@ func (s *preparedService) CreateKnowledgeFromFile(_ context.Context, kb string, 
 	now := time.Now()
 	k := &types.Knowledge{ID: "new", TenantID: 7, KnowledgeBaseID: kb, Metadata: b, ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled", ProcessedAt: &now}
 	if s.failed {
+		k.ErrorMessage = s.parseError
 		k.ParseStatus = types.ParseStatusFailed
 		k.EnableStatus = "disabled"
 	}
@@ -78,11 +83,13 @@ func (s *preparedService) CreateKnowledgeFromFile(_ context.Context, kb string, 
 	s.r.rows[k.ID] = k
 	return k, nil
 }
+
 func (s *preparedService) DeleteKnowledge(_ context.Context, id string) error {
 	s.r.events = append(s.r.events, "delete:"+id)
 	delete(s.r.rows, id)
 	return nil
 }
+
 func preparedFixture() (*DataSourceService, *preparedService, *types.DataSource, *types.FetchedItem) {
 	now := time.Now()
 	m, _ := json.Marshal(map[string]string{"external_id": "doc", "datasource_id": "ds", "github_blob_sha": "old"})
@@ -90,6 +97,7 @@ func preparedFixture() (*DataSourceService, *preparedService, *types.DataSource,
 	ks := &preparedService{r: r}
 	return &DataSourceService{knowledgeService: ks}, ks, &types.DataSource{ID: "ds", TenantID: 7, KnowledgeBaseID: "kb", Type: types.ConnectorTypeGitHub}, &types.FetchedItem{ExternalID: "doc", FileName: "guide.md", Content: []byte("updated"), Metadata: map[string]string{"github_blob_sha": "new"}}
 }
+
 func TestPreparedSyncKeepsOldOnCreateFailure(t *testing.T) {
 	s, ks, ds, item := preparedFixture()
 	ks.createErr = errors.New("storage failed")
@@ -109,6 +117,7 @@ func TestPreparedSyncNeverAdoptsCrossSourceDuplicate(t *testing.T) {
 	require.NotContains(t, ks.r.events, "delete:old")
 	require.NotContains(t, ks.r.rows, "foreign", "foreign source must not be adopted")
 }
+
 func TestPreparedSyncKeepsOldOnParseFailure(t *testing.T) {
 	s, ks, ds, item := preparedFixture()
 	ks.failed = true
@@ -117,6 +126,40 @@ func TestPreparedSyncKeepsOldOnParseFailure(t *testing.T) {
 	require.Contains(t, ks.r.rows, "old")
 	require.NotContains(t, ks.r.rows, "new")
 }
+
+func TestPreparedSyncOnlyRetainsConfirmedLocalArchiveFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, status, message string
+		corrupt                     bool
+	}{
+		{"zip", "local_folder", "failed", "Incomplete ZIP archive", true},
+		{"crc", "local_folder", "failed", "Bad CRC-32 for 'media/image.png'", true},
+		{"remote", "github", "failed", "Incomplete ZIP archive", false},
+		{"transient", "local_folder", "failed", "parser timeout", false},
+		{"transport", "local_folder", "failed", "connection reset: Incomplete ZIP archive", false},
+		{"cancelled", "local_folder", types.ParseStatusCancelled, "Incomplete ZIP archive", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ks, ds, item := preparedFixture()
+			ds.Type = tc.kind
+			meta, err := json.Marshal(map[string]string{"datasource_id": "ds", "external_id": "doc:pending:new"})
+			require.NoError(t, err)
+			ks.r.rows["staged"] = &types.Knowledge{
+				ID: "staged", TenantID: ds.TenantID, KnowledgeBaseID: ds.KnowledgeBaseID,
+				Metadata: meta, ParseStatus: tc.status, ErrorMessage: tc.message,
+			}
+			result := &types.SyncResult{}
+			code, _ := s.ingestFetchedItem(context.Background(), ds, item, nil, result, false)
+			require.Contains(t, ks.r.rows, "old")
+			require.NotContains(t, ks.r.rows, "staged")
+			require.Equal(t, 1, result.Failed)
+			require.Equal(t, tc.corrupt, code == "local_archive_corrupt")
+			require.Equal(t, !tc.corrupt, hasRetryableSyncFailures(result))
+			require.NotContains(t, result.Errors[0].Message, "media/image.png")
+		})
+	}
+}
+
 func TestPreparedSyncRetiresOnlyAfterReady(t *testing.T) {
 	s, ks, ds, item := preparedFixture()
 	item.Metadata["github_url"] = "https://github.com/test/docs/blob/commit/guide.md"
@@ -157,6 +200,7 @@ func TestPreparedSyncCancellationKeepsOld(t *testing.T) {
 	require.Contains(t, ks.r.rows, "old")
 	require.NotContains(t, ks.r.events, "delete:old")
 }
+
 func TestPreparedSyncSkipsUnchangedContent(t *testing.T) {
 	s, ks, ds, item := preparedFixture()
 	item.Metadata["github_blob_sha"] = "old"

@@ -57,6 +57,7 @@ export default {
       office_lock_file: 'Temporary Office lock file.',
       vector_index_failed: 'Vector index unavailable or write failed. Retry when the vector store is healthy.',
       embedding_failed: 'Embedding failed. Check the configured model and retry.',
+      local_archive_corrupt: 'Incomplete archive or CRC mismatch. Replace the file or run a manual sync.',
       document_parse_failed: 'Parsing or chunking failed. Check the document and parser, then retry.',
       indexing_timeout: 'Timed out waiting for document parsing or vector indexing; previous version preserved. Check the task queue and vector store, then retry.',
       conflict_preserved: 'The previous version was retained by the conflict policy.',
@@ -100,6 +101,7 @@ export default {
     syncErrors: {
       vector_index_failed: 'Vector index unavailable or write failed. Retry when the vector store is healthy.',
       embedding_failed: 'Embedding failed. Check the configured model and retry.',
+      local_archive_corrupt: 'Incomplete archive or CRC mismatch. Replace the file or run a manual sync.',
       document_parse_failed: 'Parsing or chunking failed. Check the document and parser, then retry.',
       indexing_timeout: 'Timed out waiting for document parsing or vector indexing; previous version preserved. Check the task queue and vector store, then retry.',
       local_deletion_guard: 'Many indexed files are missing. Deletion was stopped; check the mount and review the missing items.',

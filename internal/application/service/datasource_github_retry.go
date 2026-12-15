@@ -6,6 +6,7 @@ import (
 	"time"
 
 	githubconnector "github.com/Tencent/WeKnora/internal/datasource/connector/github"
+	"github.com/Tencent/WeKnora/internal/datasource/connector/localfolder"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/hibiken/asynq"
 )
@@ -89,6 +90,7 @@ func githubDeferredRetryNotBefore(sourceType string, cause error) *time.Time {
 // it will never accept this item. Every other failure keeps the cursor where it
 // is so the next run retries the item.
 var permanentSyncFailureCodes = map[string]bool{
+	localfolder.CorruptArchive:    true,
 	"invalid_json_content":        true,
 	"invalid_url":                 true,
 	"invalid_item_name":           true,

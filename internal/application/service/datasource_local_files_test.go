@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/localfolder"
@@ -71,6 +74,50 @@ func newLocalDocumentStream(t *testing.T) (*syncGuardFixture, datasource.Outcome
 	local, ok := sink.(datasource.OutcomeStreamHandler)
 	require.True(t, ok)
 	return f, local
+}
+
+func TestLocalArchiveSyncRechecksOnlyOnExplicitRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger string
+		full, retry   bool
+	}{
+		{"incremental", "schedule", false, false},
+		{"manual", "manual", false, true},
+		{"full", "schedule", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := newLocalDocumentStream(t)
+			f.ds.SyncMode = types.SyncModeIncremental
+			path := strings.TrimSuffix(f.filename, "README.md") + "report.pptx"
+			require.NoError(t, os.Rename(f.filename, path))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			stamp := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(path, stamp, stamp))
+			sum := sha256.Sum256(data)
+			hash := hex.EncodeToString(sum[:])
+			require.NoError(t, h.RecordState(f.ctx, types.LocalSourceFileState{
+				Path: "report.pptx", Selection: snapshot.Selection(f.cfg), Status: "failed",
+				Reason: localfolder.CorruptArchive, SourceVersion: hash,
+			}))
+			_, ks, _, _ := preparedFixture()
+			ks.failed = true
+			ks.parseError = "Incomplete ZIP archive"
+			f.svc.knowledgeService = ks
+			f.svc.tenantRepo = &processSyncTenantRepo{tenant: &types.Tenant{ID: f.ds.TenantID}}
+			f.svc.tagService = &processSyncTagService{}
+			err = f.svc.processSyncStreaming(f.ctx, f.local, f.ds, f.log, f.cfg,
+				types.DataSourceSyncPayload{Trigger: tc.trigger, ForceFull: tc.full}, false, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.retry, len(ks.r.events) > 0)
+			require.Equal(t, types.SyncLogStatusPartial, f.log.Status)
+			require.Equal(t, types.DataSourceStatusActive, f.ds.Status)
+			require.Equal(t, 1, f.log.ItemsTotal)
+			require.Equal(t, 1, f.log.ItemsFailed)
+			require.Zero(t, f.log.ItemsSkipped)
+			require.Contains(t, string(f.log.Result), localfolder.CorruptArchive)
+		})
+	}
 }
 
 func TestLocalDocumentHandlerRechecksScope(t *testing.T) {

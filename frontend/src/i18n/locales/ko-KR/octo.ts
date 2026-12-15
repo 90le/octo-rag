@@ -57,6 +57,7 @@ export default {
       office_lock_file: 'Office 임시 잠금 파일입니다.',
       vector_index_failed: '벡터 인덱스에 연결할 수 없거나 쓰기에 실패했습니다. 벡터 저장소를 확인한 후 다시 시도하세요.',
       embedding_failed: '임베딩 생성에 실패했습니다. 모델 설정 또는 요청 제한을 확인하세요.',
+      local_archive_corrupt: '압축 파일이 불완전하거나 CRC가 일치하지 않습니다. 파일을 교체하거나 수동으로 동기화하세요.',
       document_parse_failed: '문서 구문 분석 또는 분할에 실패했습니다. 파일과 분석 서비스를 확인하세요.',
       indexing_timeout: '문서 구문 분석 또는 벡터 인덱싱 대기 시간이 초과되었습니다(이전 버전 유지). 작업 큐와 벡터 저장소 상태를 확인한 후 다시 시도하세요.',
       conflict_preserved: '충돌 정책에 따라 이전 버전을 유지했습니다.',
@@ -100,6 +101,7 @@ export default {
     syncErrors: {
       vector_index_failed: '벡터 인덱스에 연결할 수 없거나 쓰기에 실패했습니다. 벡터 저장소를 확인한 후 다시 시도하세요.',
       embedding_failed: '임베딩 생성에 실패했습니다. 모델 설정 또는 요청 제한을 확인하세요.',
+      local_archive_corrupt: '압축 파일이 불완전하거나 CRC가 일치하지 않습니다. 파일을 교체하거나 수동으로 동기화하세요.',
       document_parse_failed: '문서 구문 분석 또는 분할에 실패했습니다. 파일과 분석 서비스를 확인하세요.',
       indexing_timeout: '문서 구문 분석 또는 벡터 인덱싱 대기 시간이 초과되었습니다(이전 버전 유지). 작업 큐와 벡터 저장소 상태를 확인한 후 다시 시도하세요.',
       local_deletion_guard: 'Many indexed files are missing. Deletion was stopped; check the mount and review the missing items.',

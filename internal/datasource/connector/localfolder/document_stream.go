@@ -22,6 +22,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
+// CorruptArchive marks a failed parser integrity check for the observed file hash.
+const CorruptArchive = "local_archive_corrupt"
+
+// Only a scheduled sync can acknowledge a previously failed archive without
+// retrying. A handler without this capability always retries the document.
+type archiveFailureHandler interface {
+	RetainArchiveFailure(context.Context, string) (bool, error)
+}
+
 const (
 	defaultLocalFolderSyncConcurrency = 1
 	maxLocalFolderSyncConcurrency     = 8
@@ -175,11 +184,16 @@ func (c *Connector) streamDocuments(
 	// hashes it. Rows written before source_mod_time existed carry a zero time
 	// and never match, so they take the slow path once and then fill it in.
 	observations := map[string]recentlyWrittenSample{}
+	unreadable := map[string]string{}
+	archiveHandler, _ := h.(archiveFailureHandler)
 	known, err := outcomes.KnownStates(ctx, selection)
 	if err != nil {
 		return nil, err
 	}
 	for _, state := range known {
+		if !full && archiveHandler != nil && state.Status == "failed" && state.Reason == CorruptArchive {
+			unreadable[state.Path] = state.SourceVersion
+		}
 		if state.SyncedVersion != "" {
 			files[state.Path] = state.SyncedVersion
 			if state.SourceSize > 0 && !state.SourceModTime.IsZero() && state.Status == "indexed" {
@@ -383,6 +397,7 @@ func (c *Connector) streamDocuments(
 		if err != nil {
 			return errors.New("source directory read failed")
 		}
+	nextEntry:
 		for _, entry := range entries {
 			p := path.Join(prefix, entry.Name())
 			if snapshot.Excluded(p, snapshot.Excludes(cfg)) {
@@ -576,6 +591,25 @@ func (c *Connector) streamDocuments(
 						_ = f.Close()
 						unchanged = true
 						break
+					}
+				}
+				// A recent write can have the same size and mtime as the failed
+				// observation. Only reuse the failure after verifying every byte.
+				if archiveHandler != nil && unreadable[p] == version {
+					retain, err := archiveHandler.RetainArchiveFailure(ctx, p)
+					if err != nil {
+						_ = f.Close()
+						return err
+					}
+					if retain {
+						_ = f.Close()
+						stateMu.Lock()
+						complete = false
+						stateMu.Unlock()
+						if err := record(p, "failed", CorruptArchive, n, version, knownVersion != ""); err != nil {
+							return err
+						}
+						continue nextEntry
 					}
 				}
 				if _, err := f.Seek(0, io.SeekStart); err != nil {

@@ -59,6 +59,8 @@
 
 - **扩展列表**　数据源只展示已注册的连接器，解析服务断开后不再列出已下线的远端引擎。
 
+- **服务器目录同步**　定时增量同步不再重复解析内容未变、已确认文件包不完整或 CRC 校验失败的文档。保留失败提示和可用旧版，更换文件或手动同步后重试。
+
 ## [1.0.2] - 2026-12-13
 
 [正式发布](https://github.com/90le/octo-weknora/releases/tag/v1.0.2) · [与 1.0.1 对比](https://github.com/90le/octo-weknora/compare/v1.0.1...v1.0.2) · [代码基线](https://github.com/90le/octo-weknora/commit/v1.0.2)

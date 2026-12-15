@@ -57,6 +57,7 @@ export default {
       office_lock_file: 'Office 暫存鎖定檔，無須匯入。',
       vector_index_failed: '向量索引無法使用或寫入失敗。請確認向量資料庫正常後重試。',
       embedding_failed: '文件向量化失敗。請檢查向量模型設定或限流狀態。',
+      local_archive_corrupt: '檔案不完整或 CRC 驗證失敗。請更換檔案或手動同步重試。',
       document_parse_failed: '文件解析或分段失敗。請檢查檔案和解析服務後重試。',
       indexing_timeout: '等待文件解析或向量索引逾時（已保留舊版本）。請檢查任務佇列與向量資料庫狀態後重試。',
       conflict_preserved: '已依目前的衝突策略保留舊版本。',
@@ -100,6 +101,7 @@ export default {
     syncErrors: {
       vector_index_failed: '向量索引無法使用或寫入失敗。請確認向量資料庫正常後重試。',
       embedding_failed: '文件向量化失敗。請檢查向量模型設定或限流狀態。',
+      local_archive_corrupt: '檔案不完整或 CRC 驗證失敗。請更換檔案或手動同步重試。',
       document_parse_failed: '文件解析或分段失敗。請檢查檔案和解析服務後重試。',
       indexing_timeout: '等待文件解析或向量索引逾時（已保留舊版本）。請檢查任務佇列與向量資料庫狀態後重試。',
       local_deletion_guard: 'Many indexed files are missing. Deletion was stopped; check the mount and review the missing items.',

@@ -1502,7 +1502,11 @@ func (s *DataSourceService) ingestFetchedItem(
 			} else if errors.As(err, &stageFailure) {
 				failure.Code, failure.Message = stageFailure.code, stageFailure.message
 			}
-			recordSyncError(result, failure)
+			if ds.Type == localfolder.Type && failure.Code == localfolder.CorruptArchive {
+				recordDeterministicSyncError(result, failure)
+			} else {
+				recordSyncError(result, failure)
+			}
 			return failure.Code, &dataSourceIngestError{cause: err}
 		}
 	} else if isUpdate {
@@ -1532,6 +1536,7 @@ const maxConsecutiveIsolatedIngestFailures = 10
 // Emit ingests each item as it arrives (bounding memory) and Checkpoint persists
 // the connector cursor plus live progress counts at page boundaries.
 type streamSyncHandler struct {
+	scheduledIncremental      bool
 	unchangedItems            int
 	isolateItemFailures       bool
 	consecutiveIngestFailures int
@@ -1785,13 +1790,14 @@ func (s *DataSourceService) processSyncStreaming(
 	result := &types.SyncResult{}
 	guard := &syncAccessGuard{svc: s, ds: ds, config: config, allowPaused: wasPaused && payload.Trigger == "manual"}
 	handler := &streamSyncHandler{
-		svc:      s,
-		ds:       ds,
-		tagIDs:   autoTagIDs,
-		result:   result,
-		syncLog:  syncLog,
-		guard:    guard,
-		runGuard: runGuard,
+		scheduledIncremental: payload.Trigger == "schedule" && !forceFull,
+		svc:                  s,
+		ds:                   ds,
+		tagIDs:               autoTagIDs,
+		result:               result,
+		syncLog:              syncLog,
+		guard:                guard,
+		runGuard:             runGuard,
 	}
 
 	if iso, ok := sc.(datasource.ItemFailureIsolatingConnector); ok {
@@ -1855,7 +1861,11 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 
 	resultJSON, _ := result.ToJSON()
-	if err := allFetchedItemsFailedError(result); err != nil &&
+	// A damaged archive alone should neither trigger queue retries nor disable
+	// future scans for repaired files. Count it as a partial run even if alone.
+	archivesOnly := ds.Type == localfolder.Type && result.Failed > 0 &&
+		result.FailureCodes[localfolder.CorruptArchive] == result.Failed
+	if err := allFetchedItemsFailedError(result); err != nil && !archivesOnly &&
 		handler.unchangedItems == 0 && (ds.Type == localfolder.Type || hasRetryableSyncFailures(result)) {
 		logger.Errorf(ctx, "streaming sync failed while processing fetched items: %v", err)
 		retryable := allFetchedItemsRetryable(ds.Type, result)
