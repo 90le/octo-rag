@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,13 +52,20 @@ type (
 	employeeChatBase interface{ chat.Chat }
 	employeeChatStub struct {
 		employeeChatBase
-		calls  atomic.Int32
-		revoke func()
+		calls   atomic.Int32
+		revoke  func()
+		mu      sync.Mutex
+		systems []string
 	}
 )
 
 func (s *employeeChatStub) Chat(_ context.Context, msg []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
 	s.calls.Add(1)
+	if len(msg) > 0 {
+		s.mu.Lock()
+		s.systems = append(s.systems, msg[0].Content)
+		s.mu.Unlock()
+	}
 	if len(msg) != 2 || strings.Contains(msg[1].Content, "secret") || !strings.Contains(msg[1].Content, "approved") {
 		return nil, ErrInvalid
 	}
@@ -229,4 +239,143 @@ func TestEmployeeExpertExecution(t *testing.T) {
 	for _, row := range stored {
 		require.NotContains(t, row.Sealed, "approved")
 	}
+}
+
+func TestEmployeeExpertAuditSkillsTimeoutAndEarlyDownload(t *testing.T) {
+	s, r, d := newInternalExpertFixture(t)
+	db := s.db
+	rawDB, err := db.DB()
+	require.NoError(t, err)
+	rawDB.SetMaxOpenConns(1)
+	ddl, err := os.ReadFile("../../migrations/sqlite/000093_octo_employee_expert_tasks.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}))
+	require.NoError(t, db.Exec(`
+		CREATE TABLE tenants(id INTEGER PRIMARY KEY,status TEXT,api_principal_config BLOB,deleted_at DATETIME);
+		CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,title TEXT,enable_status TEXT,deleted_at DATETIME);
+		CREATE TABLE chunks(id TEXT PRIMARY KEY,tenant_id INTEGER,knowledge_base_id TEXT,knowledge_id TEXT,content TEXT,is_enabled BOOLEAN,deleted_at DATETIME);
+		INSERT INTO knowledges VALUES('doc',1,'kb-a','Manual','enabled',NULL);
+		INSERT INTO chunks VALUES('chunk',1,'kb-a','doc','approved',true,NULL);
+	`).Error)
+	require.NoError(t, db.Create(&types.Model{ID: "model", TenantID: 1, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive}).Error)
+	require.NoError(t, db.Exec(`INSERT INTO tenant_skills(id,tenant_id,name,status,enabled,sandbox_config_id,instructions) VALUES ('sk-1',1,'guide','ready',TRUE,'box','使用三段式结论并标明适用版本')`).Error)
+	var a types.CustomAgent
+	require.NoError(t, db.Where("id=?", "agent-a").Take(&a).Error)
+	a.Config.ModelID = "model"
+	a.Config.SandboxConfigID = "box"
+	a.Config.SkillsSelectionMode = "selected"
+	a.Config.SelectedSkills = []string{"guide"}
+	require.NoError(t, db.Save(&a).Error)
+	v := publishInternalExpertFixture(t, r, d)
+
+	app := types.TenantAPIKey{ID: 6, TenantID: &[]uint64{1}[0], KeyHash: "digest-2", KnowledgeBaseIDs: types.StringArray{"kb-a"}, Capabilities: types.StringArray{"retrieve"}}
+	require.NoError(t, db.Create(&app).Error)
+	cfg := types.APIPrincipalConfig{
+		Mode: types.APIPrincipalModeSignedToken,
+		EmployeeAccess: map[uint64][]types.EmployeeRetrievalBinding{
+			6: {{
+				UserID: "member", Subject: "alice", KnowledgeBaseIDs: []string{"kb-a"},
+				ExpertGrants: []types.EmployeeExpertGrant{{Kind: "expert", ID: v.ID, Revision: v.Revision, Invoke: true, Query: true, Download: true, DailyLimit: 3}},
+			}},
+		},
+	}
+	require.NoError(t, db.Exec("INSERT OR REPLACE INTO tenants(id,status,api_principal_config) VALUES(1,'active',?)", &cfg).Error)
+
+	bot := &employeeChatStub{}
+	h := NewHandler(db).WithEmployeeExperts(employeeSearchStub{}, employeeModelStub{bot: bot})
+	identity := types.EmployeeExpertIdentity{Subject: "alice", Validate: func(*types.Tenant, *types.TenantAPIKey) bool { return true }}
+	scope := types.TenantAPIKeyScope{KeyID: app.ID, KnowledgeBaseIDs: app.KnowledgeBaseIDs, Capabilities: app.Capabilities}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(types.EmployeeExpertIdentityKey, identity)
+		ctx := types.WithCaller(c.Request.Context(), types.Caller{TenantID: 1, UserID: "member", Role: types.TenantRoleViewer})
+		c.Request = c.Request.WithContext(types.WithTenantAPIKeyScope(ctx, scope))
+	})
+	router.POST("/ask", h.EmployeeExpert("expert"))
+	router.GET("/tasks/:id", h.EmployeeExpert("query"))
+	router.GET("/tasks/:id/artifacts/:artifact_id", h.EmployeeExpert("download"))
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any, wantCode int) (string, http.Header) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		payload, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, wantCode, resp.StatusCode, string(payload))
+		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		return string(payload), resp.Header
+	}
+
+	// 1. Approved prompt-only skill guidance reaches model prompt without touching any sandbox.
+	entered, release := make(chan struct{}), make(chan struct{})
+	bot.revoke = func() {
+		if bot.calls.Load() == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	askDone := make(chan string, 1)
+	go func() {
+		body, _ := doReq(http.MethodPost, "/ask", employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "confidential question?", Key: "k-skill"}, http.StatusOK)
+		askDone <- body
+	}()
+	<-entered
+	bot.mu.Lock()
+	require.Contains(t, bot.systems[0], "使用三段式结论并标明适用版本")
+	bot.mu.Unlock()
+
+	// 2. Downloading while task is still running returns 409, then 200 once finished.
+	replayBody, _ := doReq(http.MethodPost, "/ask", employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "confidential question?", Key: "k-skill"}, http.StatusOK)
+	var runningResp struct{ Data struct{ ID, Status string } }
+	require.NoError(t, json.Unmarshal([]byte(replayBody), &runningResp))
+	require.Equal(t, "running", runningResp.Data.Status)
+	doReq(http.MethodGet, "/tasks/"+runningResp.Data.ID+"/artifacts/report", nil, http.StatusConflict)
+	close(release)
+	require.Contains(t, <-askDone, "approved answer")
+	bot.revoke = nil
+	dlBody, dlHeader := doReq(http.MethodGet, "/tasks/"+runningResp.Data.ID+"/artifacts/report", nil, http.StatusOK)
+	require.Contains(t, dlBody, "approved answer")
+	require.Equal(t, `attachment; filename="report.md"`, dlHeader.Get("Content-Disposition"))
+	require.Equal(t, "nosniff", dlHeader.Get("X-Content-Type-Options"))
+
+	// 3. Stale running task (>100s) transitions to failed on query and rejects download with 409.
+	require.NoError(t, db.Exec(`INSERT INTO octo_employee_expert_tasks (id,tenant_id,application,actor,idem,fingerprint,kind,target,revision,day,slot,started,status,sealed)
+		VALUES ('stale-task',1,6,?,'idem-stale','fp-stale','expert',?,?,'2026-01-01',2,?,'running','')`,
+		relayDigest("alice", "member"), v.ID, v.Revision, time.Now().UTC().Unix()-120).Error)
+	queryBody, _ := doReq(http.MethodGet, "/tasks/stale-task", nil, http.StatusOK)
+	require.Contains(t, queryBody, `"status":"failed"`)
+	doReq(http.MethodGet, "/tasks/stale-task/artifacts/report", nil, http.StatusConflict)
+
+	// 4. Disabling the skill immediately fails closed on new invocations.
+	require.NoError(t, db.Exec("UPDATE tenant_skills SET enabled=false WHERE name='guide'").Error)
+	doReq(http.MethodPost, "/ask", employeeExpertRequest{ID: v.ID, Revision: v.Revision, Question: "confidential question?", Key: "k-disabled"}, http.StatusForbidden)
+
+	// 5. Verify sanitized structured audit_logs entries without leaking raw prompts/answers/external subject.
+	var logs []types.AuditLog
+	require.NoError(t, db.Where("tenant_id=? AND scope_type=?", 1, "employee_expert").Find(&logs).Error)
+	require.GreaterOrEqual(t, len(logs), 5)
+	var actions []string
+	for _, entry := range logs {
+		actions = append(actions, string(entry.Action))
+		raw := string(entry.Details)
+		require.NotContains(t, raw, "confidential question")
+		require.NotContains(t, raw, "approved answer")
+		require.NotContains(t, raw, "alice")
+	}
+	require.Contains(t, actions, "octo.employee.expert")
+	require.Contains(t, actions, "octo.employee.query")
+	require.Contains(t, actions, "octo.employee.download")
 }

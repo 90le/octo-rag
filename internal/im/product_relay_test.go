@@ -1,12 +1,22 @@
 package im
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -218,4 +228,147 @@ func TestOctoProductRelayLocalSourceChange(t *testing.T) {
 	}
 	relayDispatch(t, f, msg)
 	require.Empty(t, a.replies)
+}
+
+type jointRelaySearch struct {
+	*bridgeSessions
+	hit *types.SearchResult
+}
+
+func (s *jointRelaySearch) SearchKnowledge(_ context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+	if len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example 如何配置" {
+		return nil, errors.New("wrong search scope")
+	}
+	return &types.RetrievalResult{Results: []*types.SearchResult{s.hit}}, nil
+}
+
+func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
+	f, a := relayFixture(t)
+	db := f.service.db
+	ctx := t.Context()
+	require.NoError(t, db.AutoMigrate(&types.AuditLog{}, &types.CustomAgent{}, &types.TenantMember{}, &types.Model{}, &types.TenantSkillEntity{}))
+	for _, script := range []string{
+		"000037_octo_scopes", "000038_octo_connections", "000043_octo_knowledge_grants",
+		"000045_octo_verified_identity", "000048_octo_scope_public_web", "000056_octo_member_questions",
+		"000091_octo_internal_experts", "000092_octo_team_templates",
+	} {
+		raw, err := os.ReadFile("../../migrations/sqlite/" + script + ".up.sql")
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(string(raw)).Error)
+	}
+	require.NoError(t, db.Exec(`
+		CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME);
+		CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
+		CREATE TABLE organizations (id TEXT PRIMARY KEY, deleted_at DATETIME);
+		CREATE TABLE organization_tenant_members (organization_id TEXT, tenant_id INTEGER, role TEXT);
+		CREATE TABLE chunks (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT, knowledge_id TEXT, content TEXT, is_enabled BOOLEAN, deleted_at DATETIME);
+		INSERT INTO knowledge_bases VALUES ('kb', 7, NULL);
+		INSERT INTO users VALUES ('admin', true, NULL);
+		INSERT INTO chunks VALUES ('part', 7, 'kb', 'used', '本地专家校准口径', true, NULL);
+	`).Error)
+	require.NoError(t, db.Create(&types.TenantMember{UserID: "admin", TenantID: 7, Role: types.TenantRoleAdmin, Status: types.TenantMemberStatusActive}).Error)
+	require.NoError(t, db.Create(&types.CustomAgent{ID: "agent-local", TenantID: 7, CreatedBy: "admin", Name: "口径专家", Config: types.CustomAgentConfig{
+		AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
+	}}).Error)
+	now := time.Now().UTC()
+	require.NoError(t, db.Exec(`INSERT INTO octo_connections (tenant_id, account_id, token, verified_identity, updated_at) VALUES (7, 'account', 'enc', '{"bot_uid":"bot"}', ?)`, now).Error)
+	require.NoError(t, db.Exec(`INSERT INTO octo_scopes (id, tenant_id, account_id, group_id, subarea_id, display_name, name_source, sync_status, verified_at, member_questions_enabled, created_at, updated_at) VALUES
+		('scope:group', 7, 'account', 'group', '', '主群', 'octo', 'verified', ?, true, ?, ?)`, now, now, now).Error)
+
+	// Publish a real SQLite InternalExpert authorized for owner in scope:group.
+	h := oi.NewHandler(db)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		reqCtx := types.WithCaller(context.WithValue(c.Request.Context(), types.UserIDContextKey, "admin"), types.Caller{TenantID: 7, UserID: "admin", Role: types.TenantRoleAdmin})
+		c.Request = c.Request.WithContext(reqCtx)
+		c.Set(types.TenantIDContextKey.String(), uint64(7))
+		c.Next()
+	})
+	router.POST("/experts", h.CreateInternalExpert)
+	router.POST("/experts/:id/simulate", h.SimulateInternalExpert)
+	router.POST("/experts/:id/publish", h.PublishInternalExpert)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	postJSON := func(path string, body any) map[string]any {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&env))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return env.Data
+	}
+	created := postJSON("/experts", map[string]any{"draft": map[string]any{
+		"agent_id": "agent-local", "name": "口径专家", "responsibility": "核对口径差异",
+		"allow_delegation": true, "positive_examples": []string{"Example 如何配置"},
+		"negative_examples": []string{"删除账户"}, "knowledge_base_ids": []string{"kb"},
+		"im_grants": []map[string]string{{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"}},
+	}})
+	expertID := created["id"].(string)
+	sim := postJSON("/experts/"+expertID+"/simulate", map[string]any{"revision": 1, "question": "Example 如何配置"})
+	postJSON("/experts/"+expertID+"/publish", map[string]any{"revision": 1, "simulation_token": sim["simulation_token"]})
+
+	f.service.agentService.(*stubIMAgentService).agent.Config.AllowedTools = []string{tools.ToolSearchKnowledge}
+	f.service.sessionService = &jointRelaySearch{
+		bridgeSessions: f.sessions,
+		hit:            &types.SearchResult{ID: "part", KnowledgeID: "used", KnowledgeBaseID: "kb", Content: "本地专家校准口径"},
+	}
+
+	msg := f.input(t, "owner", "group", "Example 如何配置")
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		require.Equal(t, types.CollaborationModeAuto, in.JointPolicy().Mode)
+		local, err := in.Local(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "《调研摘要》本地专家校准口径", local)
+		in.Progress()
+		cb := types.ChannelCollaborationFromContext(ctx)
+		cb.Progress(types.ChannelCollaborationStatus{Tasks: []types.ChannelCollaborationTask{{Name: "local", Status: "succeeded"}}})
+		require.NoError(t, in.Reply(ctx, "汇总结果：\n- 内部结论："+local+"\n- 外部反馈：以新口径为准（已标注差异）"))
+		require.ErrorIs(t, in.Reply(ctx, "重复提交"), ErrScopeDenied)
+		return true, nil
+	}
+	relayDispatch(t, f, msg)
+	require.Equal(t, 1, a.cards)
+	require.Equal(t, []string{"source", "answer"}, a.status)
+	reply := f.reply(t, msg)
+	require.Contains(t, reply, "本地专家校准口径")
+	require.Contains(t, reply, "以新口径为准")
+
+	t.Run("original_file_resend", func(t *testing.T) {
+		rf := newResendFixture(t)
+		reportBytes := []byte("# 联合交付报告\n\n- 内部专家：《调研摘要》本地专家校准口径\n- 外部助手：已核实新版口径\n")
+		rf.files.memoryIMArtifactFiles.files["joint-report.md"] = reportBytes
+		saveReq := rf.admit(t, "owner", "group", "生成并发送报告", "")
+		artifact := types.MessageArtifact{
+			URL: "joint-report.md", FileName: "joint-report.md", FileType: ".md",
+			FileSize: int64(len(reportBytes)), ContentHash: func() string { sum := sha256.Sum256(reportBytes); return fmt.Sprintf("%x", sum) }(),
+			CreatedAt: time.Now(),
+		}
+		savedMsg := &types.Message{
+			ID: "joint-msg-1", SessionID: saveReq.session.ID, Role: "assistant", IsCompleted: true,
+			Artifacts: types.MessageArtifacts{artifact}, CreatedAt: time.Now(),
+		}
+		rf.messages.saved = savedMsg
+		require.NoError(t, saveReq.octoBinding.rememberOutputs(saveReq.ctx, savedMsg, savedMsg.Artifacts, false))
+		saveReq.cancel()
+
+		otherReq := rf.admit(t, "other", "group", "重发文件", "1")
+		rf.service.executeQARequest(otherReq)
+		require.Empty(t, rf.transport.sent)
+
+		ownerReq := rf.admit(t, "owner", "group", "重发文件", "1")
+		rf.service.executeQARequest(ownerReq)
+		require.Len(t, rf.transport.sent, 1)
+		require.Equal(t, sha256.Sum256(reportBytes), sha256.Sum256(rf.transport.sent[0]))
+		require.Contains(t, rf.reply(t, ownerReq.msg), "原件")
+	})
 }

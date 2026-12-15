@@ -201,8 +201,41 @@ func (h *Handler) EmployeeExpert(action string) gin.HandlerFunc {
 			TenantID: caller.TenantID, Application: scope.KeyID, Actor: relayDigest(identity.Subject, caller.UserID),
 		}}
 		defer func() {
+			statusCode := c.Writer.Status()
+			targetDigest := ""
+			if e.task.Target != "" {
+				targetDigest = relayDigest(e.task.Target)[:16]
+			}
+			actorDigest := e.task.Actor
+			if len(actorDigest) > 16 {
+				actorDigest = actorDigest[:16]
+			}
 			logger.Infof(ctx, "[employee-expert] tenant=%d app=%d actor=%.16s action=%s target=%.16s task=%.16s status=%d",
-				caller.TenantID, scope.KeyID, e.task.Actor, action, relayDigest(e.task.Target), relayDigest(e.task.ID), c.Writer.Status())
+				caller.TenantID, scope.KeyID, e.task.Actor, action, targetDigest, relayDigest(e.task.ID), statusCode)
+			auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer auditCancel()
+			rawDetails, _ := json.Marshal(map[string]any{
+				"application_id": scope.KeyID,
+				"actor_digest":   actorDigest,
+				"action":         action,
+				"target_kind":    e.task.Kind,
+				"target_digest":  targetDigest,
+				"task_id":        e.task.ID,
+				"task_status":    e.task.Status,
+				"http_status":    statusCode,
+			})
+			if err := h.store.db.WithContext(auditCtx).Create(&types.AuditLog{
+				TenantID:    caller.TenantID,
+				ActorUserID: caller.UserID,
+				ActorRole:   string(caller.Role),
+				Action:      "octo.employee." + types.AuditAction(action),
+				ScopeType:   "employee_expert",
+				ScopeID:     e.task.ID,
+				Details:     types.JSON(rawDetails),
+				CreatedAt:   time.Now().UTC(),
+			}).Error; err != nil {
+				logger.Warnf(auditCtx, "[employee-expert] audit write failed: %v", err)
+			}
 		}()
 		question, status := e.begin(ctx, c)
 		if status != 200 {
