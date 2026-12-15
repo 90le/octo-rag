@@ -578,6 +578,14 @@ func TestIMUnconfirmedFileClaimsAndLinks(t *testing.T) {
 	require.Contains(t, answer, "文件未确认生成或发送")
 }
 
+func TestIMSaveOnlyLeavesOtherPlatformsAlone(t *testing.T) {
+	s := &Service{}
+	req := &qaRequest{channel: &IMChannel{Platform: "feishu"}, msg: &IncomingMessage{Content: "创建三个文件，暂不发"}}
+	ctx := s.beginIMArtifactTurn(context.Background(), req)
+	require.Nil(t, ctx.Value(imSaveOnlyKey{}))
+	require.Equal(t, "正常答复", s.finishIMArtifactTurn(ctx, &types.Message{}, "正常答复"))
+}
+
 func TestIMPPTGroupAdmissionKeepsSendAndPermissionBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		text    string

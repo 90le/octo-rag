@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +122,7 @@ func TestIMSaveOnly(t *testing.T) {
 	t.Setenv("OCTO_RAG_ARTIFACT_RETENTION_DAYS", "3")
 	t.Setenv("OCTO_RAG_ARTIFACT_EXPIRY_NOTICE_DAYS", "7")
 	require.Equal(t, 3, types.ArtifactExpiryNoticeDays())
-	for _, mode := range []string{"complete", "write_failure", "missing_binding", "revoked", "empty", "over_limit"} {
+	for _, mode := range []string{"complete", "write_failure", "missing_binding", "revoked", "empty", "over_limit", "unsafe_names"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newResendFixture(t)
 			req := f.admit(t, "owner", "group", "在沙箱创建3个文件先不要发我。好了告诉我。", "")
@@ -138,6 +139,13 @@ func TestIMSaveOnly(t *testing.T) {
 					data := []byte(name)
 					f.files.files[name] = data
 					collector.artifacts = append(collector.artifacts, makeTestArtifact(name, data))
+				}
+			}
+			if mode == "unsafe_names" {
+				collector.artifacts = nil
+				for _, name := range []string{"a\n@all.md", "https://example.com/file", "[x](target)", "www.example.com", "C:\\private.txt", strings.Repeat("长", 55)} {
+					f.files.files[name] = []byte(name)
+					collector.artifacts = append(collector.artifacts, makeTestArtifact(name, []byte(name)))
 				}
 			}
 			if mode == "over_limit" {
@@ -163,6 +171,14 @@ func TestIMSaveOnly(t *testing.T) {
 			require.NotContains(t, answer, "sandbox:")
 			var rows []types.MessageArtifactRecord
 			require.NoError(t, db.Find(&rows).Error)
+			if mode == "unsafe_names" {
+				require.Len(t, rows, 6)
+				require.Contains(t, answer, strings.Repeat("长", 48))
+				for _, forbidden := range []string{"\n", "@", "https:", "example.com", "target", "private", strings.Repeat("长", 49)} {
+					require.NotContains(t, answer, forbidden)
+				}
+				return
+			}
 			if mode != "complete" {
 				require.Empty(t, rows)
 				require.NotContains(t, answer, "已保存")

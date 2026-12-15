@@ -116,8 +116,22 @@ func (s *Service) handleOutputSelection(
 	s.sendOriginalArtifact(callCtx, req.msg, sender, files[n-1], reply)
 }
 
-// Keep original numbering across deletions, never expose a storage path or
-// turn untrusted generated names into links, mentions or extra entries.
+// The display name comes from untrusted sandbox output. Never expose paths,
+// links or active mentions, and keep the stored name unchanged for downloads.
+func safeIMOutputName(name string) string {
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\:\r\n@[]") || strings.Contains(strings.ToLower(name), "www.") {
+		return "文件"
+	}
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(" ._-（）()", r) {
+			return r
+		}
+		return '_'
+	}, name)
+	return fmt.Sprintf("%.48s", clean)
+}
+
+// Keep original numbering across deletions.
 func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain bool, states ...string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "原任务文件（有效期至 %s UTC）", time.Unix(expires, 0).UTC().Format("2006-01-02 15:04"))
@@ -126,16 +140,7 @@ func originalArtifactList(files types.MessageArtifacts, expires int64, uncertain
 			fmt.Fprintf(&out, "\n%d. 已删除", i+1)
 			continue
 		}
-		name := "文件"
-		if file.FileName != "" && !strings.ContainsAny(file.FileName, "/\\:") {
-			name = strings.Map(func(r rune) rune {
-				if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(" ._-（）()", r) {
-					return r
-				}
-				return '_'
-			}, file.FileName)
-		}
-		fmt.Fprintf(&out, "\n%d. %.48s（%d 字节）", i+1, name, file.FileSize)
+		fmt.Fprintf(&out, "\n%d. %s（%d 字节）", i+1, safeIMOutputName(file.FileName), file.FileSize)
 		if len(states) == len(files) {
 			out.WriteString(" · 首次投递" + teamReceiptLabel(states[i]))
 		}

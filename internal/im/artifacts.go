@@ -450,7 +450,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if t.saveOnly {
 		names := make([]string, 0, len(artifacts))
 		for _, file := range artifacts {
-			names = append(names, file.FileName)
+			names = append(names, safeIMOutputName(file.FileName))
 		}
 		result := "已保存以下原件，按要求未发送附件：" + strings.Join(names, "、") + "。"
 		if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
