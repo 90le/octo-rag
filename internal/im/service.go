@@ -313,6 +313,7 @@ type AdapterFactory func(ctx context.Context, channel *IMChannel, msgHandler fun
 
 // inflightEntry tracks a running QA request, keyed by userKey in the inflight map.
 type inflightEntry struct {
+	native    *nativeRun
 	sessionID string
 	cancel    context.CancelFunc
 	target    atomic.Pointer[inflightTarget]
@@ -1721,6 +1722,10 @@ func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, 
 	// may not install its target on a newer turn's cancel handle.
 	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok {
 		entry.target.Store(&inflightTarget{sessionID, messageID})
+		if entry.native != nil {
+			s.publishNativeRun(ctx, *entry.native, messageID)
+			return
+		}
 		if current, _ := s.inflight.Load(userKey); current != entry {
 			return
 		}
@@ -1747,6 +1752,10 @@ func (s *Service) clearInflightMapping(ctx context.Context, userKey, sessionID, 
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
+	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok && entry.native != nil {
+		s.redis.ZRem(cleanup, entry.native.key(), entry.native.member(messageID))
+		return
+	}
 	if err := releaseInflightTarget.Run(cleanup, s.redis, []string{RedisKeyInflight + userKey}, sessionID+":"+messageID).Err(); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to release inflight mapping: %v", err)
 	}
@@ -2007,7 +2016,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		commandText = "" // Never execute a truncated instruction.
 	}
 	if channel.isOcto() && !teamCommand.fromCard {
-		if control, ok := nativeTaskCommand(commandText, msg.Quote != nil); ok {
+		if control, ok := nativeTaskCommand(commandText, msg.Quote != nil || (channel.AgentID != "" && scope != nil)); ok {
 			teamCommand = control
 			commandText = ""
 		} else if cmd := nativeFileCommand(commandText); cmd != "" && msg.FileKey == "" && teamCommand.action == "" {
@@ -2316,12 +2325,20 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if req.session != nil {
 		entry.sessionID = req.session.ID
 	}
-	s.inflight.Store(req.userKey, entry)
-	defer s.inflight.CompareAndDelete(req.userKey, entry)
+	if req.octoBinding.teamOrigin() {
+		entry.native = &nativeRun{owner: req.octoBinding.ownerDigest(), id: req.octoBinding.teamID()}
+		if _, duplicate := s.inflight.LoadOrStore(*entry.native, entry); duplicate {
+			return
+		}
+		defer s.inflight.CompareAndDelete(*entry.native, entry)
+	} else {
+		s.inflight.Store(req.userKey, entry)
+		defer s.inflight.CompareAndDelete(req.userKey, entry)
+	}
 	ctx = context.WithValue(ctx, inflightContextKey{}, entry)
 
 	// Check if a pre-execution /stop was issued while this request was queued.
-	if s.checkAndClearStopMarker(ctx, req.userKey) {
+	if entry.native == nil && s.checkAndClearStopMarker(ctx, req.userKey) {
 		logger.Infof(ctx, "[IM] Request cancelled by remote /stop before execution: %s", req.userKey)
 		return
 	}

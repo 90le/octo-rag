@@ -23,7 +23,7 @@ func (c *HelpCommand) Description() string {
 
 // Execute lists the commands available through the current transport.
 func (c *HelpCommand) Execute(_ context.Context, command *CommandContext, args []string) (*CommandResult, error) {
-	const controls = "用 /tasks 列出本会话的在途协作。用 /status 任务号 查看分工，复制详情中可用的 /pause、/resume、/retry 指令。用 /stop 任务号 停止。"
+	const controls = "用 /tasks 列出本机排队和已登记的在途问答、协作。用 /status 任务号 查看分工，复制详情中可用的 /pause、/resume、/retry 指令。用 /stop 任务号 停止。"
 	const files = "用 /files 查看原件。引用本人原提问，发 /send 2 取第二件，或 /send all 取回整批。"
 	octo := command != nil && command.Incoming != nil && command.Incoming.Platform == platformOcto
 	if octo && len(args) == 1 {

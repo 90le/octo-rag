@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -32,15 +31,15 @@ func nativeFileCommand(text string) string {
 }
 
 // Only called with the command body validated by the native adapter.
-// Unqualified status/stop stay on the ordinary question path.
-func nativeTaskCommand(text string, quoted bool) (octoTeamCommand, bool) {
+// Unbound channels retain the original status and stop path.
+func nativeTaskCommand(text string, scoped bool) (octoTeamCommand, bool) {
 	action, tail := cutTeamField(strings.TrimSpace(text))
 	cmd := octoTeamCommand{nativeSlash: true}
 	switch strings.ToLower(action) {
 	case "/tasks":
 		cmd.action = teamList
 	case "/status", "/stop":
-		if tail == "" && !quoted {
+		if tail == "" && !scoped {
 			return cmd, false
 		}
 		cmd.action = teamDetails
@@ -69,28 +68,6 @@ func (b *octoExecutionBinding) quotedTeamID(c octoTeamCommand) (string, bool) {
 	}
 	id := b.teamIDForInput(b.msg.MessageID[:i+1] + q.MessageID)
 	return id, c.id == "" || id == c.id
-}
-
-func (s *Service) listLiveTeams(ctx context.Context, b *octoExecutionBinding) string {
-	owner := b.ownerDigest()
-	var rows []string
-	s.octoTeams.Range(func(_, v any) bool {
-		t := v.(*octoTeamTurn)
-		if t.owner == owner && t.room == b.room() && t.authorize(ctx) == nil {
-			t.mu.Lock()
-			status, closing := t.status, t.sending || t.stopping
-			t.mu.Unlock()
-			if !closing {
-				rows = append(rows, fmt.Sprintf("%s · %s", t.id, NewTeamProgressView(status.Tasks, t.policy).Counts()))
-			}
-		}
-		return true
-	})
-	if len(rows) == 0 {
-		return "当前会话未找到本人正在执行的协作任务。"
-	}
-	slices.Sort(rows)
-	return "本会话中我发起的协作任务（当前执行实例）\n" + strings.Join(rows, "\n") + "\n查看 /status 任务号，停止 /stop 任务号"
 }
 
 // A short selector binds the displayed command to one run and revision.

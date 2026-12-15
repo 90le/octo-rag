@@ -194,8 +194,12 @@ func (q *qaQueue) Remove(userKey string) bool {
 }
 
 func (q *qaQueue) removeLocked(userKey string) bool {
+	return q.removeMatchingLocked(userKey, nil)
+}
+
+func (q *qaQueue) removeMatchingLocked(userKey string, match *qaRequest) bool {
 	for i, req := range q.queue {
-		if req.userKey == userKey {
+		if req.userKey == userKey && (match == nil || match == req) {
 			req.cancel()
 			q.queue = append(q.queue[:i], q.queue[i+1:]...)
 			if q.redis == nil {

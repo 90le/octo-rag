@@ -817,3 +817,59 @@ func TestOctoLiveTeamCommands(t *testing.T) {
 	call.wait(t)
 	require.NotContains(t, send("owner", "area", "/tasks"), id)
 }
+
+func TestNativeOverlappingQuestions(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.setPolicy(t, `{"progress_card":false}`)
+	x := f.run(t, f.input(t, "owner", "group", "第一个普通问答"))
+	y := f.run(t, f.input(t, "owner", "group", "第二个普通问答"))
+	send := func(body, quote string) string {
+		m := f.input(t, "owner", "group", body)
+		if quote != "" {
+			m.Quote = &QuotedMessage{SenderID: "owner", MessageID: quote}
+		}
+		f.send(t, m)
+		return f.reply(t, m)
+	}
+	require.Contains(t, send("/stop", ""), "多个任务")
+	list := send("/tasks", "")
+	require.Equal(t, 2, strings.Count(list, "运行中"))
+	require.NoError(t, x.ctx.Err())
+	require.NoError(t, y.ctx.Err())
+	require.Contains(t, send("/stop", "2"), "已请求中止")
+	y.wait(t)
+	require.NoError(t, x.ctx.Err())
+	require.Contains(t, send("/status", "1"), "执行")
+	require.Contains(t, send("/stop", ""), "已请求中止")
+	x.wait(t)
+	require.Contains(t, send("/status", ""), "没有找到")
+}
+
+func TestNativeExactQueueAndLegacyPointer(t *testing.T) {
+	f := newBridgeFixture(t)
+	s := f.service
+	server := miniredis.RunT(t)
+	s.redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, s.redis.Close()) })
+	send := func(text string) string {
+		m := f.input(t, "owner", "group", text)
+		f.send(t, m)
+		return f.reply(t, m)
+	}
+	f.send(t, f.input(t, "owner", "group", "第一个普通问答"))
+	f.send(t, f.input(t, "owner", "group", "第二个普通问答"))
+	q := s.qaQueue
+	first, second := q.queue[0], q.queue[1]
+	t.Cleanup(first.cancel)
+	t.Cleanup(second.cancel)
+	id := second.octoBinding.teamID()
+	require.Contains(t, send("/tasks"), id)
+	require.Contains(t, send("/stop "+id), "取消排队")
+	require.Len(t, q.queue, 1)
+	require.Same(t, first, q.queue[0])
+	require.NoError(t, s.redis.Set(t.Context(), RedisKeyInflight+first.userKey, "stale:old", time.Minute).Err())
+	require.Contains(t, send("/stop"), "多个任务")
+	require.NoError(t, first.ctx.Err())
+	require.Contains(t, send("/stop "+first.octoBinding.teamID()), "取消排队")
+	require.Empty(t, q.queue)
+}
