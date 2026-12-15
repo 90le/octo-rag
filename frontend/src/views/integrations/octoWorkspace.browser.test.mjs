@@ -134,7 +134,7 @@ const modules = {
       if (path.endsWith('/octo-permissions')) return { data: {
         decision: 'allowed', reason: 'authorized', knowledge_count: 3, capabilities: { knowledge: 'allowed', files: 'denied', mcp: 'unknown' },
       } }
-      if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?' } }
+      if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?', reason: body.question === 'Example?' ? 'alias' : 'mixed_question' } }
       if (path.endsWith('/relay/profile/preview')) {
         if (body.document === 'invalid') throw { status: 400 }
         return { data: { saved: false, sent: false, draft: {
@@ -420,9 +420,14 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await simulation.getByRole('button', { name: '模拟匹配' }).isDisabled(), true)
     await areaSelect.selectOption('other')
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
-    await simulation.getByText('匹配此规则', { exact: true }).waitFor()
+    await simulation.getByText(/匹配此规则 · 产品别名/).waitFor()
     assert.deepEqual((await expertWrites()).slice(count), [{ path: targets + '/key/preview',
       body: { scope_id: 'other', role: 'member', question: 'Example?' } }])
+    await simulation.getByPlaceholder('输入模拟问题').fill('Two questions')
+    assert.equal(await simulation.getByText(/匹配此规则 · 产品别名/).count(), 0)
+    await simulation.getByRole('button', { name: '模拟匹配' }).click()
+    await simulation.getByText('问题包含多个请求，请拆开后分别模拟。').waitFor()
+    assert.deepEqual((await expertWrites()).slice(count).map(v => v.path), [targets + '/key/preview', targets + '/key/preview'])
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await row.getByText('配置', { exact: true }).click()
     await relay.getByLabel(/确认变更将影响/).waitFor()

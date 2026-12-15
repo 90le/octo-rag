@@ -88,15 +88,23 @@ const result = ref(''), problem = ref(''), pending = ref(false)
 const simulationSources = computed(() => [...new Set([...(selected.value?.scope_ids || []), ...sources.value.map(s => s.id)])])
 const outsideSource = computed(() => !!scope.value && !selected.value?.scope_ids?.includes(scope.value))
 const resultHint = computed(() => {
+  const hit = (reason?: string) => [
+    tr('match'), reason, !selected.value?.enabled && tr('inactiveMatch'),
+  ].filter(Boolean).join(' · ')
   switch (result.value) {
+    case 'match:name': return hit(relay('name'))
+    case 'match:alias': return hit(relay('aliases'))
+    case 'match:positive_example': return hit(tr('exampleMatch'))
+    case 'match:capability': return hit(relay('responsibility'))
+    case 'mixed_question': return tr('splitQuestion')
     case 'unsafe_question': return relay('unsafeQuestion')
     case 'outside_rule': return relay('outsideRule')
     case 'scope_unavailable': return relay('sourceUnavailable')
     case 'local_only': return relay('local_only')
-    case 'excluded': return relay('exclusions')
-    case 'negative_example': return relay('negative_examples')
+    case 'excluded': return tr('excludedMatch')
+    case 'negative_example': return tr('negativeMatch')
     case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
-    case 'match': return tr('match')
+    case 'match': return hit()
     default: return tr('miss')
   }
 })
@@ -165,7 +173,12 @@ function simulate() {
     scope_id: scope.value, role: role.value, question: question.value.trim(),
   })).data, data => {
     if (data.dry_run !== true || data.sent !== false || typeof data.candidate !== 'boolean') throw new Error()
-    result.value = data.candidate ? 'match' : data.reason && data.reason !== 'match' ? data.reason : 'miss'
+    const reason = data.reason ?? ''
+    if (data.candidate) {
+      result.value = ['name', 'alias', 'capability', 'positive_example'].includes(reason) ? 'match:' + reason : 'match'
+    } else {
+      result.value = reason.startsWith('match') ? 'miss' : reason || 'miss'
+    }
   })
 }
 async function read<T extends { revision: number }>(item: RelayTarget, fetch: () => Promise<T>, show: (data: T) => void) {
