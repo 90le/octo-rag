@@ -441,19 +441,24 @@ func buildHistoricalTurnMessages(ctx context.Context, users []*types.Message, as
 	return append(out, buildTurnBodyMessages(assistant, users[1:])...)
 }
 
+// Scoped IM keeps the question for explicit follow-ups but hides failed or
+// obsolete replies. Leaving the user message alone makes a later unrelated
+// question look like another instruction in that same unfinished turn.
+const scopedIMClosedTurn = "[Historical turn closed without a reusable answer. Do not resume it unless the current user explicitly asks to retry or follow up.]"
+
 func buildScopedIMTurnMessages(users []*types.Message, assistant *types.Message) []chat.Message {
 	out := make([]chat.Message, 0, len(users)+1)
 	for _, user := range users {
 		out = append(out, buildUserHistoryMessage(user))
 	}
-	if octobusiness.HasHistoricalPreviewCommand(assistant.Content) ||
-		(assistant.Channel == "im" && (assistant.IsFallback || types.IsIMFallbackAnswer(assistant.Content))) {
-		return out
+	hidden := octobusiness.HasHistoricalPreviewCommand(assistant.Content) ||
+		(assistant.Channel == "im" && (assistant.IsFallback || types.IsIMFallbackAnswer(assistant.Content)))
+	if !hidden {
+		if final := finalAnswerHistoryMessage(assistant); final != nil {
+			return append(out, *final)
+		}
 	}
-	if final := finalAnswerHistoryMessage(assistant); final != nil {
-		out = append(out, *final)
-	}
-	return out
+	return append(out, chat.Message{Role: "assistant", Content: scopedIMClosedTurn})
 }
 
 // buildTurnBodyMessages replays one turn's assistant work with any mid-run

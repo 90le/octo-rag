@@ -52,21 +52,46 @@ func TestBuildHistoricalTurnMessagesScopedIMKeepsConversationWithoutPriorTools(t
 	assert.Equal(t, "assistant", unscoped[4].Role)
 }
 
+func TestLoadAgentHistoryScopedIMClosesEarlierFailedQuestion(t *testing.T) {
+	rows := storedTurns(3)
+	rows[0].Content = "What is the dashboard?"
+	rows[1].Channel, rows[1].IsFallback, rows[1].Content = "im", true, "private failure"
+	rows[2].Content = "Please retry the previous question"
+	rows[3].Content = "Dashboard overview"
+	rows[4].Content = "Which file mentions the comparison?"
+	ctx := types.WithIMKnowledgeScope(context.Background(), []string{"kb-current"})
+	got, _, err := LoadAgentHistory(ctx, &historyRepo{rows: rows}, "s1", unlimitedBudget, false)
+	require.NoError(t, err)
+	require.Len(t, got, 6)
+	require.Equal(t, "assistant", got[1].Role)
+	require.Equal(t, got[0].TurnID, got[1].TurnID)
+	require.Contains(t, got[1].Content, "closed")
+	require.NotContains(t, got[1].Content, "private failure")
+	require.Equal(t, []string{rows[0].Content, rows[2].Content, rows[4].Content}, questions(got))
+	require.Equal(t, "Dashboard overview", got[3].Content)
+	require.Equal(t, "private failure", rows[1].Content)
+}
+
 func TestBuildHistoricalTurnMessagesScopedIMSkipsEmptyFinalAnswer(t *testing.T) {
 	ctx := types.WithIMKnowledgeScope(context.Background(), []string{})
 	got := buildHistoricalTurnMessages(ctx,
 		[]*types.Message{{Content: "What changed?"}},
 		&types.Message{Content: "<think>incomplete</think>", AgentSteps: types.AgentSteps{{Thought: "unfinished tool step"}}},
 	)
-	require.Equal(t, []chat.Message{{Role: "user", Content: "What changed?"}}, got)
+	require.Equal(t, []chat.Message{
+		{Role: "user", Content: "What changed?"},
+		{Role: "assistant", Content: scopedIMClosedTurn},
+	}, got)
 }
 
 func TestScopedIMHistoryKeepsQuestionWithoutStaleConfirmation(t *testing.T) {
 	ctx := types.WithIMKnowledgeScope(context.Background(), []string{"kb-current"})
 	user := []*types.Message{{Content: "这项资料缺口需要处理"}}
 	old := &types.Message{Channel: "im", Content: "待确认。请发送 确认 OP-5972ba24-8e67-43a5-9e26-99e547d4de0f"}
-	require.Equal(t, []chat.Message{{Role: "user", Content: user[0].Content}},
-		buildHistoricalTurnMessages(ctx, user, old))
+	require.Equal(t, []chat.Message{
+		{Role: "user", Content: user[0].Content},
+		{Role: "assistant", Content: scopedIMClosedTurn},
+	}, buildHistoricalTurnMessages(ctx, user, old))
 	require.Contains(t, buildHistoricalTurnMessages(context.Background(), user, old)[1].Content, "OP-5972ba24")
 }
 
@@ -78,8 +103,10 @@ func TestBuildHistoricalTurnMessagesScopedIMDoesNotReplayFailureAsAnswer(t *test
 		{Channel: "im", Content: types.IMCancelledFallback},
 		{Channel: "im", Content: "A future error notice", IsFallback: true},
 	} {
-		require.Equal(t, []chat.Message{{Role: "user", Content: "How does Octo CLI work?"}},
-			buildHistoricalTurnMessages(ctx, user, assistant))
+		require.Equal(t, []chat.Message{
+			{Role: "user", Content: "How does Octo CLI work?"},
+			{Role: "assistant", Content: scopedIMClosedTurn},
+		}, buildHistoricalTurnMessages(ctx, user, assistant))
 	}
 	require.Equal(t, []chat.Message{
 		{Role: "user", Content: "How does Octo CLI work?"},

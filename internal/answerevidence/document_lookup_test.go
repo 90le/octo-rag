@@ -41,6 +41,7 @@ func TestDocumentLookupPreservesOriginalTermAndExclusions(t *testing.T) {
 		ctx := WithContract(context.Background(), query)
 		require.True(t, DocumentLookup(ctx))
 		prompt := Prompt(ctx)
+		require.Contains(t, prompt, "Answer only the current request")
 		require.Contains(t, prompt, "original spelling first")
 		require.Contains(t, prompt, "respect explicit exclusions")
 		require.Contains(t, prompt, "Keep near matches separate")
