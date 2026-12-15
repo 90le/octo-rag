@@ -47,12 +47,23 @@ func asksForSource(q string) bool {
 	) || sourcePath.MatchString(q) || scriptLine.MatchString(q)
 }
 
-// Only suppress release/support checks for a single attribution question.
-// A second clause may independently ask for a current fact.
+var clauseBoundary = regexp.MustCompile(`[。？?!！；;，,\n]|另外|以及|同时|并确认| and `)
+
+// A follow-up asking for the file name or page number is still attribution.
+// A separate clause asking for a current fact retains its proof obligations.
 func locatesMentionOnly(q string) bool {
-	q = strings.TrimRight(q, "。！？.!?；;")
-	return !containsAny(q, "。", "？", "?", "!", "！", "；", ";", "，", ",", "\n", "另外", "以及", "同时", "并确认", " and ") &&
-		documentLookup(q) && containsAny(q, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in")
+	if !documentLookup(q) {
+		return false
+	}
+	for _, clause := range clauseBoundary.Split(q, -1) {
+		if claimNeeds(clause) == 0 {
+			continue
+		}
+		if !documentLookup(clause) || !containsAny(clause, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in") {
+			return false
+		}
+	}
+	return true
 }
 
 func documentLookup(q string) bool {

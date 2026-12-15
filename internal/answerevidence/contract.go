@@ -117,6 +117,16 @@ func classifyNeeds(query string) evidenceNeeds {
 	if q == "" {
 		return 0
 	}
+	needs := claimNeeds(q)
+	// Locating a mention does not assert support or release status.
+	// Keep proof obligations for a status question that also asks for a citation.
+	if needs != 0 && !needs.has(IntentSource) && locatesMentionOnly(q) {
+		return 0
+	}
+	return needs
+}
+
+func claimNeeds(q string) evidenceNeeds {
 	var needs evidenceNeeds
 	if asksForSource(q) {
 		needs |= needSource
@@ -136,11 +146,6 @@ func classifyNeeds(query string) evidenceNeeds {
 		// support claim the user did not request. A channel repository's name
 		// alone likewise does not add an integration claim to a release question.
 		needs |= needIntegration
-	}
-	// Locating a mention does not assert support or release status.
-	// Keep proof obligations for a status question that also asks for a citation.
-	if needs != 0 && !needs.has(IntentSource) && locatesMentionOnly(q) {
-		return 0
 	}
 	return needs
 }
