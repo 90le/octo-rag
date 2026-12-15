@@ -129,6 +129,11 @@ export default {
         tier3: 'To put an item back under environment-variable control, click the "Reset" button on its row.'
       },
       sections: {
+        wiki: {
+          title: 'Wiki generation',
+          description: 'Each rewrite reserves output and a 10% margin. Unknown model windows use 32768 tokens.',
+          tab: 'Wiki generation {count}'
+        },
         access: {
           title: 'Registration & access',
           description: 'Manage registration, password requirements, and workspace-creation rules.',
@@ -364,6 +369,10 @@ export default {
         }
       },
       keyLabels: {
+        wiki: {
+          rewrite_max_input_bytes: 'Rewrite input limit (bytes)',
+          rewrite_auto_batch: 'Batch oversized inputs'
+        },
         auth: {
           registration_mode: 'Registration mode',
           default_tenant_mode: 'Default workspace provisioning',
@@ -396,6 +405,10 @@ export default {
         }
       },
       keyDescriptions: {
+        wiki: {
+          rewrite_max_input_bytes: 'Both limits apply. 0 disables only the byte cap. 524288 bytes = 512 KiB.',
+          rewrite_auto_batch: 'If either limit is exceeded, split sources or text into up to 32 batches. Saves only after all succeed. May increase time and cost.'
+        },
         auth: {
           registration_mode: 'Registration mode. Open registration allows anyone to create an account; invitation registration requires a valid invitation link; disabled registration prevents account creation while existing accounts can still accept invitations. Changes take effect immediately.',
           default_tenant_mode: 'Workspace provisioning after public registration. create_personal creates an Owner workspace; tenantless creates only the account until the user accepts an invitation or creates a workspace. Applies to new users only.',

@@ -335,6 +335,10 @@ export default {
         }
       },
       keyDescriptions: {
+        wiki: {
+          rewrite_max_input_bytes: '兩項限制同時生效。0 僅關閉位元組限制。524288 位元組為 512 KiB。',
+          rewrite_auto_batch: '超限時按來源或內文拆分，最多 32 批，全部成功後儲存。可能增加時間和費用。'
+        },
         model: {
           max_concurrency: '後台任務（文件入庫/富化）對單個模型的預設併發上限，按模型 ID 全副本共享。每次呼叫實時讀取，修改後立即生效、無需重啟。0 或負數表示關閉預設限制（各模型仍會尊重自身在模型管理裡設定的上限）。僅影響後台任務，不影響交互式對話。'
         },
@@ -367,6 +371,10 @@ export default {
         }
       },
       keyLabels: {
+        wiki: {
+          rewrite_max_input_bytes: '單次改寫輸入上限（位元組）',
+          rewrite_auto_batch: '超限自動分批'
+        },
         model: {
           max_concurrency: '模型預設併發上限'
         },
@@ -606,6 +614,11 @@ export default {
         }
       },
       sections: {
+        wiki: {
+          title: 'Wiki 生成設定',
+          description: '每次改寫自動預留輸出和 10% 安全餘量。模型視窗未知時按 32768 Token 估算。',
+          tab: 'Wiki 生成設定 {count}'
+        },
         other: {
           title: '其他設定',
           description: '當前部署中未歸入標準分組的設定項。',

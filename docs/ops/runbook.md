@@ -25,7 +25,7 @@
 - 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **178**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
-- Wiki 整页重写的输入上限：`WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（`0` 表示不启用），取值见 [发布记录](releases.md)；超限直接报错不调用模型，原页面保持不变。
+- Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 生成设置](../guides/03-features/14-wiki.md)。
 - 迁移由独立 `migrate` 工具执行，绕过应用启动守卫，详见 [构建与部署](deploy.md)。
 - SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 94。
 - PostgreSQL 178 和 SQLite 94 仅新增技能集合元数据表 `octo_skill_collections`，不改写既有技能授权或撤销记录；回退前停止技能集合写入即可，保留原授权表，不在生产执行 down。

@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"text/template"
@@ -437,6 +435,7 @@ type WikiPendingOp struct {
 // both of which are correctness-critical short-lived flags rather
 // than data the system should survive without.
 type wikiIngestService struct {
+	settings      interfaces.SystemSettingService
 	wikiService   interfaces.WikiPageService
 	kbService     interfaces.KnowledgeBaseService
 	knowledgeSvc  interfaces.KnowledgeService
@@ -479,6 +478,7 @@ type wikiPromptWarmup struct {
 
 // NewWikiIngestService creates a new wiki ingest service
 func NewWikiIngestService(
+	settings interfaces.SystemSettingService,
 	wikiService interfaces.WikiPageService,
 	kbService interfaces.KnowledgeBaseService,
 	knowledgeSvc interfaces.KnowledgeService,
@@ -493,6 +493,7 @@ func NewWikiIngestService(
 	spanTracker SpanTracker,
 ) interfaces.TaskHandler {
 	svc := &wikiIngestService{
+		settings:       settings,
 		wikiService:    wikiService,
 		kbService:      kbService,
 		knowledgeSvc:   knowledgeSvc,
@@ -2944,6 +2945,14 @@ func (s *wikiIngestService) generateWithTemplateResult(
 	promptTpl string,
 	data map[string]string,
 ) (wikiTemplateResult, error) {
+	var limit int64
+	if promptTpl == agent.WikiPageModifyUserPrompt {
+		limit, _ = s.wikiPolicy(ctx)
+	}
+	return s.generateWikiTemplate(ctx, chatModel, promptTpl, data, limit)
+}
+
+func (s *wikiIngestService) generateWikiTemplate(ctx context.Context, chatModel chat.Chat, promptTpl string, data map[string]string, rewriteLimit int64) (wikiTemplateResult, error) {
 	tmpl, err := template.New("wiki").Parse(promptTpl)
 	if err != nil {
 		return wikiTemplateResult{}, fmt.Errorf("parse template: %w", err)
@@ -2965,7 +2974,6 @@ func (s *wikiIngestService) generateWithTemplateResult(
 	}
 	purpose := wikiPromptPurpose(promptTpl)
 	messages := []chat.Message{{Role: "user", Content: prompt}}
-	var rewriteLimit int
 	if promptTpl == agent.WikiPageModifyUserPrompt {
 		systemPrompt := types.AppendCustomPromptInstructions(
 			agent.WikiPageModifySystemPrompt,
@@ -2976,7 +2984,6 @@ func (s *wikiIngestService) generateWithTemplateResult(
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		}
-		rewriteLimit, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES")))
 	} else {
 		messages[0].Content = types.AppendCustomPromptInstructions(
 			prompt, maskedData["CustomInstructions"], maskedData["InstructionScope"],
@@ -2984,6 +2991,14 @@ func (s *wikiIngestService) generateWithTemplateResult(
 	}
 	thinking := false
 	opts := &chat.ChatOptions{Temperature: 0.3, Thinking: &thinking, MaxTokens: wikiLLMMaxTokens}
+	var budget wikiTokenBudget
+	if promptTpl == agent.WikiPageModifyUserPrompt {
+		budget = wikiBudgetFor(chatModel)
+		opts.MaxTokens = budget.output
+		if err := budget.check(messages, rewriteLimit, false); err != nil {
+			return wikiTemplateResult{}, err
+		}
+	}
 	prefixFingerprint := chat.PromptPrefixFingerprint(messages, opts)
 	warmupKey := ""
 	if promptTpl == agent.WikiPageModifyUserPrompt {
@@ -3004,7 +3019,9 @@ func (s *wikiIngestService) generateWithTemplateResult(
 		Messages    []chat.Message    `json:"messages"`
 		Options     *chat.ChatOptions `json:"options"`
 		RetryStream bool              `json:"retry_stream,omitempty"`
-	}{Messages: messages, Options: opts, RetryStream: retryStream})
+		Limit       int64             `json:"byte_limit,omitempty"`
+		Input       int               `json:"token_limit,omitempty"`
+	}{Messages: messages, Options: opts, RetryStream: retryStream, Limit: rewriteLimit, Input: budget.input})
 	requestKey := chat.BuildPromptCacheKey(
 		tenantID, chatModel.GetModelID(), "wiki_exact_request",
 		chat.FingerprintPromptPrefix(string(requestJSON)),
@@ -3027,15 +3044,9 @@ func (s *wikiIngestService) generateWithTemplateResult(
 		// FinishReason, which the old signature threw away).
 		call := func(msgs []chat.Message) (*types.ChatResponse, error) {
 			// Continuations carry the partial answer as additional input.
-			if rewriteLimit > 0 {
-				size := 0
-				for _, msg := range msgs {
-					size += len(msg.Content)
-				}
-				if size > rewriteLimit {
-					return nil, fmt.Errorf(
-						"%w: wiki rewrite input is %d bytes, exceeding WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES (%d)",
-						errWikiInputLimit, size, rewriteLimit)
+			if len(msgs) > len(messages) {
+				if err := budget.check(msgs, rewriteLimit, true); err != nil {
+					return nil, err
 				}
 			}
 			var lastErr error
