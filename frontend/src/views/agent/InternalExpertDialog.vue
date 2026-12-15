@@ -13,9 +13,10 @@
           <div v-for="row in rows" :key="row.id" class="expert-entry">
             <div><strong>{{ row.name }}</strong><p>{{ row.responsibility }}</p>
               <small>{{ row.permissions.map(permission => tr(permission)).join(' · ') }}</small>
+              <p v-if="row.allow_leadership && !admin">{{ tr('leadershipAdmin') }}</p>
             </div>
             <t-tag size="small" :theme="row.status === 'published' ? 'success' : 'default'" variant="light">{{ tr(row.status) }}</t-tag>
-            <t-button v-if="can(row, 'edit')" :disabled="busy" size="small" variant="text" @click="edit(row)">{{ t('common.edit') }}</t-button>
+            <t-button v-if="can(row, 'edit') && canManageRole(row)" :disabled="busy" size="small" variant="text" @click="edit(row)">{{ t('common.edit') }}</t-button>
             <t-button v-if="can(row, 'publish') || can(row, 'edit')" :disabled="busy" size="small" variant="text" @click="review(row)">{{ tr('simulate') }}</t-button>
             <t-button v-if="can(row, 'publish') && ['published', 'stale'].includes(row.status)"
               :disabled="busy" size="small" variant="text" theme="danger" @click="pause(row)">{{ tr('pause') }}</t-button>
@@ -38,7 +39,9 @@
             <label>{{ tr('negative') }}<t-textarea v-model="negative" :placeholder="t('agentTeam.guidance.noSample')" :autosize="{ minRows: 2, maxRows: 4 }" /></label>
           </div>
           <small>{{ tr('lines') }}</small>
-          <t-checkbox v-model="form.allow_delegation">{{ tr('delegate') }}</t-checkbox>
+          <t-checkbox v-model="form.allow_delegation" :disabled="busy">{{ tr('delegate') }}</t-checkbox>
+          <t-checkbox v-if="admin" v-model="form.allow_leadership"
+            :disabled="busy || !form.allow_delegation">{{ tr('leadership') }}</t-checkbox>
           <details v-if="admin" @toggle="loadGrants">
             <summary>{{ tr('sharing') }}</summary>
             <p>{{ tr('grantHint') }}</p>
@@ -85,7 +88,7 @@
         <t-button v-if="page !== 'directory'" variant="outline" :disabled="busy" @click="refresh">{{ tr('directory') }}</t-button>
         <t-button v-if="page === 'directory' && auth.hasRole('contributor')" :disabled="busy || failed" @click="edit()">{{ tr('create') }}</t-button>
         <t-button v-if="page === 'configure'" :disabled="busy || failed || !!problem" @click="save">{{ tr('save') }}</t-button>
-        <t-button v-if="page === 'simulate' && current && can(current, 'publish')" :disabled="busy || failed || !simulation?.simulation_token"
+        <t-button v-if="page === 'simulate' && current && can(current, 'publish') && canManageRole(current)" :disabled="busy || failed || !simulation?.simulation_token"
           @click="transition(true)">{{ tr('publish') }}</t-button>
         <t-button v-if="page === 'pause'" theme="danger" :disabled="busy || failed || !dependencies" @click="transition(false)">{{ tr('pause') }}</t-button>
       </div>
@@ -114,6 +117,7 @@ const { t } = useI18n()
 const tr = (key: string) => t('agentEditor.department.' + key)
 const page = ref<'directory' | 'configure' | 'simulate' | 'pause'>('directory')
 const admin = computed(() => auth.hasRole('admin'))
+const canManageRole = (row?: InternalExpert) => admin.value || !row?.allow_leadership
 const can = (row: InternalExpert, permission: ExpertPermission) => row.permissions.includes(permission)
 const busy = ref(false), failed = ref(false)
 const current = ref<InternalExpert>()
@@ -128,9 +132,12 @@ const positive = ref(''), negative = ref(''), question = ref('')
 const permissions = computed(() => ['discover', 'invoke', 'edit', 'publish'].map(value => ({ label: tr(value), value })))
 function blank(): InternalExpertDraft {
   return { agent_id: '', name: '', responsibility: '', positive_examples: [], negative_examples: [],
-    knowledge_base_ids: [], grants: [], im_grants: [], allow_delegation: false }
+    knowledge_base_ids: [], grants: [], im_grants: [], allow_delegation: false, allow_leadership: false }
 }
 const form = ref(blank())
+watch(() => form.value.allow_delegation, allowed => {
+  if (!allowed) form.value.allow_leadership = false
+}, { flush: 'sync' })
 let active = true
 function exit() { active = false; emit('close') }
 watch(() => [auth.effectiveTenantId, auth.user?.id, auth.currentTenantRole], exit, { flush: 'sync' })
@@ -156,7 +163,7 @@ onMounted(() => run(async () => {
   await load()
   if (!active || (!props.agentId && !props.kbId)) return
   const row = rows.value.find(item => item.agent_id === props.agentId)
-  if ((row && can(row, 'edit')) || (!row && auth.hasRole('contributor'))) await prepare(row)
+  if ((row && can(row, 'edit') && canManageRole(row)) || (!row && auth.hasRole('contributor'))) await prepare(row)
 }))
 
 function allows(agent: CustomAgent, id: string) {
@@ -190,6 +197,7 @@ async function prepare(row?: InternalExpert) {
   if (row) {
     const { agent_id, name, responsibility, knowledge_base_ids, allow_delegation, grants, im_grants } = row
     Object.assign(form.value, { agent_id, name, responsibility, knowledge_base_ids: [...knowledge_base_ids], allow_delegation,
+      allow_leadership: row.allow_leadership === true,
       grants: JSON.parse(JSON.stringify(grants || [])), im_grants: JSON.parse(JSON.stringify(im_grants || [])) })
   } else {
     form.value.agent_id = props.agentId || agentOptions.value[0]?.value || ''
@@ -233,10 +241,11 @@ const problem = computed(() => {
       || (g.scope_id && !validID(g.scope_id)))) return t('agentTeam.guidance.imCheck')
 })
 function save() {
-  if (problem.value || failed.value) return
+  if (problem.value || failed.value || !canManageRole(current.value)) return
   void run(async () => {
     const draft = { ...form.value, name: singleLine(form.value.name), responsibility: singleLine(form.value.responsibility),
-      positive_examples: lines(positive.value), negative_examples: lines(negative.value) }
+      positive_examples: lines(positive.value), negative_examples: lines(negative.value),
+      allow_leadership: admin.value && form.value.allow_delegation && form.value.allow_leadership === true }
     const row = current.value
     const result = row ? await updateInternalExpert(row.id, row.revision, draft) : await createInternalExpert(draft)
     if (!active) return
@@ -278,7 +287,7 @@ function transition(publish: boolean) {
   const proof = simulation.value
   if (!row || !can(row, 'publish') || failed.value || dependencies.value?.revision !== row.revision) return
   void run(async () => {
-    if (publish && (!proof?.matched || !proof.simulation_token)) return
+    if (publish && (!canManageRole(row) || !proof?.matched || !proof.simulation_token)) return
     const result = publish ? await publishInternalExpert(row.id, row.revision, proof!.simulation_token)
       : await pauseInternalExpert(row.id, row.revision)
     if (!active) return

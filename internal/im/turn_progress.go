@@ -19,7 +19,7 @@ func octoPreparationRoute(req *qaRequest) (early, singleFile, hasFiles bool) {
 	standalone := msg.MessageType == MessageTypeFile || msg.MessageType == MessageTypeImage
 	quoted := quotedAttachmentMessage(msg) != nil
 	if standalone || quoted {
-		return false, standalone && !quoted && req.teamFollowup == nil, true
+		return false, standalone && !quoted && req.teamFollowup == nil && revisionMember(msg) == "", true
 	}
 	if provider, ok := req.adapter.(InlineImageProvider); ok {
 		items, err := provider.InlineImages(msg)

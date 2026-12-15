@@ -148,6 +148,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			if err := r.admission(g); err != nil {
 				return err
 			}
+			if g.narrowed() {
+				return ErrConflict
+			}
 			if g.Config != nil && len(g.Config.Members) > 0 {
 				profile := g.profile(req.Name)
 				if profile.Name != req.Name || profile.AgentID != req.AgentID {
@@ -210,6 +213,9 @@ func (r *Runtime) Send(
 			return err
 		}
 		run := current(m)
+		if g.narrowed() && (!g.retained(run.ID) || followup) {
+			return ErrConflict
+		}
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}

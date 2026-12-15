@@ -17,6 +17,8 @@ import (
 type channelWorkerGrant struct {
 	ticket, agentID, snapshot string
 	tools                     []string
+	specialist                *memberInstructionGrant
+	revision                  *channelRevision
 }
 
 func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGrant, bool) {
@@ -60,6 +62,15 @@ func channelWorkerGrants(
 		}
 		grants[member.Name] = grant
 	}
+	if revision := revisionFrom(ctx); revision != nil {
+		g, exists := grants[revision.Member]
+		channel := types.ChannelCollaborationFromContext(ctx)
+		if !exists || g.specialist == nil || channel == nil || revision.collector == nil || revision.TenantID != tenant || revision.SessionID != channel.SessionID || revision.AgentID != g.agentID || revision.RevisionInput == nil || len(revision.InputHash) != 64 {
+			return nil, collaboration.ErrScope
+		}
+		g.revision = revision
+		grants[revision.Member] = g
+	}
 	return grants, nil
 }
 
@@ -83,8 +94,16 @@ func channelMemberGrant(
 	ctx context.Context, cfg *types.AgentConfig, source childSource,
 	registered []string, member types.CollaborationMember,
 ) (channelWorkerGrant, error) {
-	if (member.AgentID != "" && member.AgentID != source.Agent.ID) ||
-		len(member.SkillNames) != 0 || !channelModelAllowed(source, member) {
+	var specialist *memberInstructionGrant
+	if len(member.SkillNames) > 0 {
+		g, ok := types.IMMemberSkillGrantFor(ctx, source.Agent.ID, member)
+		if !ok || agentSandboxBlocked(ctx) {
+			return channelWorkerGrant{}, collaboration.ErrScope
+		}
+		specialist = &memberInstructionGrant{scope: g}
+	}
+	if (specialist == nil && member.AgentID != "" && member.AgentID != source.Agent.ID) ||
+		!channelModelAllowed(source, member) {
 		return channelWorkerGrant{}, collaboration.ErrScope
 	}
 	modelID := source.ModelID
@@ -156,6 +175,6 @@ func channelMemberGrant(
 		return channelWorkerGrant{}, err
 	}
 	return channelWorkerGrant{
-		ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
+		specialist: specialist, ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
 	}, nil
 }

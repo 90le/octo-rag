@@ -135,13 +135,7 @@ var (
 	// Disregard quoted examples, pasted code and Markdown replies. The parent
 	// still receives the original question; only routing uses this projection.
 	teamQuotedText = regexp.MustCompile(`(?m)^\s*>[^\n]*|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|\x60[^\x60]*\x60`)
-	teamOptOut     = regexp.MustCompile(
-		`(?:不要|不用|不需(?:要)?|不使用|不启用|禁止|拒绝|关闭|禁用|别|无需|取消|不想|不允许)\s*` +
-			`(?:再|请|让|启动|开启|调用|启用|使用|用|做|进行|任何|\s)*` +
-			`(?:(?:多|子|多个|[一二两三四五六七八九十\d]+个?)?\s*智能体|多代理|协作|并行|分工|委派|拆分)` +
-			`|单个?智能体|(?:只|仅)(?:用|需|让)?(?:一个|一名|1个)智能体` +
-			`|(?:no|without|do not|don't|disable|never)\s+(?:use\s+)?(?:multiple\s+|multi[- ]?)?(?:agents?|collaboration)|single[- ]agent`)
-	teamCount = regexp.MustCompile(
+	teamCount      = regexp.MustCompile(
 		`([0-9]+|[零一二两三四五六七八九十]+|one|two|three|four|five|six|seven|eight|nine|ten)\s*` +
 			`(?:个|位|名)?\s*(?:子?智能体|代理|agents?\b|路并行)`)
 	teamCountPrefix = regexp.MustCompile(`(?:用|启动|开启|召集|请|让|派|叫|需要|组织|开|安排|分配|use|launch|ask|start|assign)\s*$`)
@@ -194,7 +188,7 @@ func octoTeamCount(text string) int {
 func octoTeamIntentFor(query string, kbCount, fileCount int, required bool) octoTeamIntent {
 	text := strings.ToLower(strings.TrimSpace(teamQuotedText.ReplaceAllString(query, " ")))
 	var intent octoTeamIntent
-	if text == "" || teamOptOut.MatchString(text) || (!required && teamConcept.MatchString(text)) {
+	if text == "" || turnRestrictions(text).noInternal || (!required && teamConcept.MatchString(text)) {
 		return intent
 	}
 	// A mention of a number alone is not an instruction to spend that many

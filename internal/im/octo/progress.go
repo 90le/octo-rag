@@ -29,6 +29,7 @@ type progressCard struct {
 	once      sync.Once
 	mu        sync.Mutex
 	history   []string
+	relayWait relayWaitFrame
 	hideTools bool
 	started   time.Time
 	team      *teamProgress
@@ -206,6 +207,9 @@ func (p *progressCard) Report(stage string) {
 	}
 	if _, _, ok := publicStep(stage); !ok {
 		return
+	}
+	if stage == "answer" {
+		p.relayWait = relayWaitFrame{}
 	}
 	p.history = compactProgressStage(p.history, stage)
 	p.notify()
@@ -661,6 +665,9 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 		waiting := state == "completed" && p.hasPendingPreview(outCtx)
 		data := p.frame(id, state, history, waiting)
+		if transient {
+			p.applyRelayWait(data, time.Now())
+		}
 		if pendingDelivery && state == "error" {
 			data["statusLabel"], data["errorTitle"] = "投递待确认", "投递待确认"
 			data["errorMessage"] = "正在核对原答复的送达状态，请勿重复提交任务。"

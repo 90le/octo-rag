@@ -102,7 +102,7 @@ const modules = {
         items: [{ name: 'Sender', account_id: 'account', verified: true, connected: true }], total: 1,
       }
       if (path.includes('/available-scopes?')) data = [{ group_id: 'group' }, { group_id: 'dedicated', name: 'Relay' }]
-      if (path.includes('/relay/bots?account_id=account&group_id=dedicated')) data = [{ bot_uid: 'expert', name: 'Expert' }]
+      if (path.includes('/relay/bots?account_id=account&group_id=dedicated')) data = [{ bot_uid: 'expert', name: 'Expert' }, { bot_uid: 'alternate', name: 'Alt' }]
       if (path.includes('/octo/scopes?')) data = ['area', 'other', 'extra'].map(id => ({
         id, group_id: 'group', display_name: 'Fixture ' + id, account_id: 'account',
         name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true,
@@ -112,7 +112,10 @@ const modules = {
         { id: 'second', name: 'Another', revision: 1, bot_uid: 'peer', group_id: 'dedicated', account_id: 'account', enabled: false },
       ] : []
       if (path.endsWith('/key/operations')) data = { revision: target.revision, submitted: 8, delivered: 5, answer_rate: 0.75 }
-      if (path.endsWith('/relay/targets/key/rule')) data = target
+      if (path.endsWith('/relay/targets/key/rule')) data = { ...target, history_revisions: [4] }
+      if (path.endsWith('/relay/targets/key/rule?history_revision=4')) data = { ...target, history_revisions: [4],
+        historical_rule: { ...target.rule, responsibility: 'Report examples', scope_ids: ['forbidden'], strategy: 'joint', roles: ['member'] },
+      }
       if (path.endsWith('/knowledge-bases/kb')) data = { id: 'kb', name: 'Fixture KB' }
       if (path.includes('/contacts?')) data = [{
         id: 'c1', name: 'Contact ' + auth.effectiveTenantId, uid: 'fixture', knowledge_base_id: 'kb',
@@ -161,7 +164,7 @@ const modules = {
         return { data: {
           revision: target.revision, enabled: target.enabled, membership: 'verified', member_count: 4, bot_count: 2,
           delegation: 'not_checked', delivery: 'not_checked',
-          affected_scopes: target.rule.scope_ids.map(id => ({ id, display_name: id === 'other' ? '其他区域' : '当前区域' })),
+          affected_scopes: (body.candidate_rule || target.rule).scope_ids.map(id => ({ id, display_name: id === 'other' ? '其他区域' : '当前区域' })),
           confirmation_token: 'preview-' + preflightCount,
           expires_at: Math.floor(Date.now()/1000) + (preflightCount === 2 ? -10 : 300),
           blocked_reason: preflightCount === 3 ? 'source_unavailable' : undefined,
@@ -169,7 +172,7 @@ const modules = {
       }
       if (path.endsWith('/enable') || path.endsWith('/pause')) {
         if (body.revision !== target.revision || body.confirmation_token === 'preview-5') throw { status: 409 }
-        target = { ...target, revision: target.revision + 1, enabled: path.endsWith('/enable') }
+        target = { ...target, rule: body.candidate_rule || target.rule, revision: target.revision + 1, enabled: path.endsWith('/enable') }
         return { data: { revision: target.revision, enabled: target.enabled } }
       }
       if (path !== '/api/v1/octo/business/report-schedules/weekly/runs') throw new Error('unexpected fixture write')
@@ -253,15 +256,21 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await expectWorkspace('/platform/channels/octo?scope=area', 'text=区域配置')
     await page.getByText('产品助手转询 ›').click()
     const relay = page.locator('.relay')
-    await relay.getByLabel('发问连接').selectOption('account')
+    await relay.getByLabel('转询专用群').locator('option[value=dedicated]').waitFor({ state: 'attached' })
+    assert.equal(await relay.getByLabel('发问连接').inputValue(), 'account')
     assert.equal(await relay.getByLabel('转询专用群').locator('option[value=group]').count(), 0)
     await relay.getByLabel('转询专用群').selectOption('dedicated')
     await relay.getByLabel('群内产品 Bot').selectOption('expert')
+    await page.getByRole('button', { name: '填写能力' }).click()
+    await relay.getByRole('button', { name: '复制采集提示词' }).waitFor()
     await relay.getByLabel('产品名称').fill('Example')
     await relay.getByLabel('负责范围').fill('Example dashboard')
     const save = page.getByRole('button', { name: '保存草稿' })
     const check = page.getByRole('button', { name: '预检', exact: true })
-    assert.equal(await check.isDisabled(), true)
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'step2.png') })
+    await page.getByRole('button', { name: '返回', exact: true }).click()
+    await page.getByRole('button', { name: '填写能力' }).click()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Example')
     await save.click()
     await page.getByText('草稿已保存，未启用。').waitFor()
     assert.equal(await save.isDisabled(), true)
@@ -358,6 +367,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       await relay.locator('summary').first().evaluate(el => el.scrollIntoView({ block: 'start' }))
       await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'import.png') })
     }
+    await relay.getByText('采用此项', { exact: true }).first().waitFor()
     await applyProfile.click()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Edited')
     assert.equal(await relay.getByLabel('负责范围').inputValue(), 'Example dashboard')
@@ -431,19 +441,58 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await row.getByText('配置', { exact: true }).click()
     await relay.getByLabel(/确认变更将影响/).waitFor()
+    await relay.getByText(/历史版本/).click()
+    await relay.getByLabel('选择已批准版本').selectOption('4')
+    await relay.getByText(/Example dashboard → Report examples/).waitFor()
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'history.png') })
+    await relay.getByText('填入草稿').click()
+    assert.equal(await relay.getByLabel('负责范围').inputValue(), 'Report examples')
+    assert.equal(await relay.getByLabel('普通成员').isChecked(), false)
+    assert.equal(await relay.getByLabel('转询策略').inputValue(), 'auto')
+    assert.equal((await expertWrites()).length, count + 2)
     await relay.locator('.t-select__wrap').click()
     await page.locator('.t-select-option').filter({ hasText: 'Fixture extra' }).click()
     await relay.getByText('哪些人可以发起转询').click()
-    assert.equal(await page.getByText('保存草稿').isDisabled(), true)
+    const replace = page.getByRole('button', { name: '核对变更' })
+    assert.equal(await replace.isDisabled(), true)
     await relay.getByLabel(/确认变更将影响/).check()
-    await page.getByText('保存草稿').click()
-    await page.getByText(/草稿已保存/).waitFor()
-    assert.deepEqual((await expertWrites()).at(-1).body.rule.scope_ids, ['other', 'area', 'extra'])
+    await replace.click()
+    await relay.getByText(/确认启用前/).waitFor()
+    const candidate = (await expertWrites()).at(-1).body.candidate_rule
+    assert.deepEqual(candidate.scope_ids, ['other', 'area', 'extra'])
+    await relay.getByLabel(/只转询脱敏/).check()
+    await relay.getByLabel(/全部 4 名成员/).check()
+    await activate.click()
+    await page.getByText(/已启用转询/).waitFor()
+    assert.deepEqual((await expertWrites()).at(-1).body.candidate_rule, candidate)
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await row.getByText(/3 个区域/).waitFor()
     await center.getByText(/新增专家/).click()
     await relay.getByLabel('发问连接').waitFor()
+    await relay.locator('.t-select__wrap').click()
+    await page.locator('.t-select-option').filter({ hasText: 'Fixture extra' }).click()
+    await relay.getByText('哪些人可以发起转询').click()
+    await relay.getByLabel('转询专用群').selectOption('dedicated')
+    await relay.getByLabel('群内产品 Bot').selectOption('alternate')
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'step1.png') })
+    await page.getByRole('button', { name: '填写能力' }).click()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), '')
+    await relay.getByLabel('产品名称').fill('Synthetic')
+    await relay.getByLabel('负责范围').fill('Report examples')
+    await relay.getByText('高级设置（可选）').click()
+    await relay.getByLabel(/业务背景/).fill('blocked')
+    const saveAndCheck = page.getByRole('button', { name: '保存并预检' })
+    const start = (await expertWrites()).length
+    await saveAndCheck.click()
+    await page.getByText(/第 1 项含敏感内容/).waitFor()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Synthetic')
+    await relay.getByLabel(/业务背景/).fill('Reporting')
+    await saveAndCheck.click()
+    await activate.waitFor()
+    assert.equal(await activate.isDisabled(), true)
+    assert.deepEqual((await expertWrites()).slice(start).map(v => v.path),
+      [targets, targets + '/key/rule', targets + '/key/rule', targets + '/key/preflight'])
+    if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'step3.png') })
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 2 })
     await relay.waitFor({ state: 'detached' })
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 1 })

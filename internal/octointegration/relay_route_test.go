@@ -277,6 +277,11 @@ func TestRelayRouteLegacyBaseline(t *testing.T) {
 				want.TargetID = target.ID
 				want.Revision = current.Revision
 			}
+			// Preserve the original regression corpus and assert the approved delta.
+			if tc.id == "short-in-description" {
+				require.Equal(t, localRelay("no_match"), want)
+				want = RelayDecision{Action: "product", Reason: "capability", TargetID: target.ID, Revision: current.Revision}
+			}
 			require.Equal(t, want, got)
 		})
 	}

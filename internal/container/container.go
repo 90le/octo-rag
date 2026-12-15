@@ -2190,7 +2190,9 @@ func registerIMService(
 	imService *imPkg.Service, cleaner interfaces.ResourceCleaner,
 	artifacts *service.ArtifactCollector, systemHandler *handler.SystemHandler,
 	extensions imExtensions,
+	models interfaces.ModelService,
 ) {
+	imService.ConfigureRelayModels(models)
 	systemHandler.SetIMRuntime(imService)
 	imService.ConfigureArtifactCollector(artifacts)
 	imService.RegisterAdapterFactory("wecom", wecom.NewFactory())

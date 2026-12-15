@@ -613,6 +613,8 @@
             <div class="setting-info">
               <label>{{ t('agentTeam.title') }}</label>
               <p class="desc">{{ t('agentTeam.defaults') }}</p>
+              <p class="desc">{{ t('agent.editor.internalMode.' + (formData.config.collaboration?.mode || 'auto')) }}</p>
+              <p v-if="expertOwner" class="desc" role="status">{{ expertSummary }}</p>
             </div>
             <div class="setting-control">
               <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
@@ -1424,6 +1426,7 @@
                   @click="showSkillCollections = true">{{ $t('settings.skills.center.collections') }}</t-button>
               </label>
               <p class="desc">{{ skillsSelectionHint }}</p>
+              <p v-if="isAgentMode" class="desc">{{ t('agent.editor.skillBoundary') }}</p>
             </div>
             <div class="setting-control sandbox-select-control">
               <t-radio-group v-model="skillsSelectionMode">
@@ -1665,10 +1668,11 @@
             <div class="setting-info">
               <label>{{ t('agentEditor.experts.title') }}</label>
               <p class="desc">{{ t('agentEditor.experts.agentHint') }}</p>
+              <p class="desc">{{ expertSummary }}</p>
             </div>
             <div class="setting-control">
               <ExpertPolicyButton kind="agent" :owner-id="expertOwner.id" :label="expertOwner.name"
-                :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
+                :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" @saved="policySaved" />
             </div>
           </div>
 
@@ -1959,6 +1963,7 @@ import { useRouter } from 'vue-router';
 import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.vue';
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue';
+import { readExpertPolicy, type ExpertPolicy } from '@/api/expertPolicy';
 import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
   AGENT_EDITOR_FOCUS_SECTION_EVENT,
@@ -2088,6 +2093,7 @@ const emit = defineEmits<{
 const savedAgent = ref<CustomAgent | null>(null);
 const editorMode = computed(() => (savedAgent.value ? 'edit' : props.mode));
 const editorAgent = computed(() => savedAgent.value ?? props.agent ?? null);
+const editorInitializing = ref(false);
 const expertOwner = computed(() => {
   const agent = editorAgent.value;
   if (!props.visible || props.readOnly || editorMode.value !== 'edit' || editorInitializing.value ||
@@ -2095,6 +2101,39 @@ const expertOwner = computed(() => {
   return agent.tenant_id === authStore.effectiveTenantId || (!agent.tenant_id && agent.is_builtin) ? agent : null;
 });
 const isPostCreateSession = computed(() => !!savedAgent.value);
+
+// Only the agent restriction is known here. The source and the caller are resolved per request.
+const expertPolicy = ref<ExpertPolicy>();
+const policyFailed = ref(false);
+function policySaved(policy: ExpertPolicy) {
+  expertPolicy.value = policy;
+  policyFailed.value = false;
+}
+watch([() => expertOwner.value?.id, () => authStore.effectiveTenantId, () => authStore.user?.id],
+  async ([id], _, onCleanup) => {
+    let stale = false;
+    onCleanup(() => { stale = true });
+    expertPolicy.value = undefined;
+    policyFailed.value = false;
+    if (!id) return;
+    try {
+      const result = await readExpertPolicy('agent', id);
+      if (!result.success || !result.data) throw new Error();
+      if (!stale && !expertPolicy.value) policySaved(result.data);
+    } catch {
+      if (!stale && !expertPolicy.value) policyFailed.value = true;
+    }
+  }, { immediate: true, flush: 'sync' });
+
+const expertSummary = computed(() => {
+  const label = (key: string) => t('agentEditor.experts.' + key);
+  const policy = expertPolicy.value;
+  if (!policy) return policyFailed.value ? label('failed') : t('common.loading');
+  const mode = policy.mode === 'selected' && !policy.target_ids?.length ? 'disabled' : policy.mode;
+  const detail = mode === 'disabled' ? label('disabled') : policy.strategy === 'local_only'
+    ? label('local_only') : [label(mode), label(policy.strategy === 'inherit' ? 'defaultStrategy' : policy.strategy)].join(' · ');
+  return [label('title'), detail].join(' · ');
+});
 
 useAssistantDataChange((changes) => {
   const agentId = editorAgent.value?.id;
@@ -2209,7 +2248,6 @@ onBeforeUnmount(() => {
 })
 
 const saving = ref(false);
-const editorInitializing = ref(false);
 const canAssistEditor = computed(() => {
   if (!props.visible || props.readOnly || !authStore.hasRole('contributor')) return false;
   if (editorMode.value === 'create') return true;

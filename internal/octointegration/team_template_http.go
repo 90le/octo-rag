@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 )
 
 type teamDraft struct {
+	Policy       *TeamPolicy                `json:"policy,omitempty"`
 	ID           string                     `json:"id"`
 	Revision     int64                      `json:"revision"`
 	Name         string                     `json:"name"`
@@ -27,6 +29,7 @@ type teamDraft struct {
 }
 
 type teamHeader struct {
+	Protected bool   `json:"protected"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Revision  int64  `json:"revision"`
@@ -69,7 +72,7 @@ func (h *Handler) TeamTemplates(c *gin.Context) {
 			continue
 		}
 		d, _ := r.decode()
-		rows = append(rows, teamHeader{ID: r.ID, Name: r.Name, Revision: r.Revision, Shared: r.Shared, Owned: owned, Available: check == nil, Bound: owned && len(d.IMGrants) > 0})
+		rows = append(rows, teamHeader{ID: r.ID, Name: r.Name, Revision: r.Revision, Shared: r.Shared, Owned: owned, Available: check == nil, Bound: owned && len(d.IMGrants) > 0, Protected: d.Policy.protected(r.LeadAgentID)})
 	}
 	respond(c, http.StatusOK, gin.H{"items": rows, "can_share": caller.Role.HasPermission(types.TenantRoleAdmin)}, err)
 }
@@ -87,6 +90,10 @@ func (h *Handler) TeamTemplate(c *gin.Context) {
 		return
 	}
 	t, err := h.store.ResolveTeamTemplate(c.Request.Context(), caller, c.Param("id"), revision)
+	if err == nil && t.Policy.protected(t.LeadAgentID) && c.Query("purpose") != "manage" {
+		c.JSON(http.StatusConflict, gin.H{"code": "team_policy_required", "error": "A protected team cannot be copied as a flat member list."})
+		return
+	}
 	respond(c, http.StatusOK, t, err)
 }
 
@@ -110,7 +117,7 @@ func (h *Handler) changeTeam(c *gin.Context, op string) {
 		return
 	}
 	if op != "save" {
-		if draft.ID != "" || draft.Config != nil || draft.Name != "" || draft.LeadAgentID != "" || draft.Shared || draft.IMGrants != nil || !validID(c.Param("id")) {
+		if draft.Policy != nil || draft.ID != "" || draft.Config != nil || draft.Name != "" || draft.LeadAgentID != "" || draft.Shared || draft.IMGrants != nil || !validID(c.Param("id")) {
 			respond(c, 0, nil, ErrInvalid)
 			return
 		}
@@ -128,6 +135,10 @@ func (h *Handler) changeTeam(c *gin.Context, op string) {
 		out, e = NewStore(tx).writeTeam(ctx, caller, draft, op)
 		return e
 	})
+	if errors.Is(err, errCoordinatorUnavailable) {
+		c.JSON(http.StatusConflict, gin.H{"code": "team_coordinator_unavailable", "error": "Independent coordinators require nested delegation support. Save privately or use the entry agent."})
+		return
+	}
 	respond(c, http.StatusOK, out, err)
 }
 
@@ -191,6 +202,22 @@ func (s *Store) writeTeam(ctx context.Context, c types.Caller, d teamDraft, op s
 				}
 			}
 		}
+		switch {
+		case d.Policy != nil:
+			def.Policy = *d.Policy
+			if def.Policy.Roster == "" {
+				return empty, ErrInvalid
+			}
+		case d.ID == "":
+			def.Policy.Roster = TeamFlexible
+		default:
+			// A legacy editor must not erase a lock or an explicit coordinator.
+			old, err := r.decode()
+			if err != nil {
+				return empty, err
+			}
+			def.Policy = old.Policy
+		}
 		r.Name, r.Shared = d.Name, d.Shared
 		def.Config, def.IMGrants = *d.Config.Clone(), d.IMGrants
 		if err := s.validateTeam(ctx, c, r, &def, true, nil); err != nil {
@@ -198,6 +225,9 @@ func (s *Store) writeTeam(ctx context.Context, c types.Caller, d teamDraft, op s
 		}
 	default:
 		return empty, ErrInvalid
+	}
+	if def.Policy.protected(r.LeadAgentID) {
+		def.PolicyMode, def.Config.Mode = def.Config.Mode, protectedTeamMode
 	}
 	encoded, err := json.Marshal(def)
 	if err != nil {
@@ -219,5 +249,5 @@ func (s *Store) writeTeam(ctx context.Context, c types.Caller, d teamDraft, op s
 		return empty, errStalePreview
 	}
 	err = audit(db, ctx, c.TenantID, "", "octo.team."+types.AuditAction(op), map[string]any{"team_id": r.ID, "revision": r.Revision, "from_revision": d.FromRevision, "shared": r.Shared})
-	return teamHeader{ID: r.ID, Name: r.Name, Revision: r.Revision, Owned: true, Shared: r.Shared, Bound: len(def.IMGrants) > 0, Available: op != "unshare"}, err
+	return teamHeader{ID: r.ID, Name: r.Name, Revision: r.Revision, Owned: true, Shared: r.Shared, Bound: len(def.IMGrants) > 0, Available: op != "unshare", Protected: def.Policy.protected(r.LeadAgentID)}, err
 }

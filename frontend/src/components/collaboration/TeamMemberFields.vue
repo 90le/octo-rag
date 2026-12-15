@@ -1,5 +1,11 @@
 <template>
   <div class="member-fields">
+    <div class="role-summary">
+      <strong>{{ t(member.agent_id ? 'agentTeam.server.assigned' : 'agentTeam.server.temporary') }}</strong>
+      <span v-for="field in multiFields" :key="field.key">
+        {{ t(`agentTeam.${field.label}`) }} · {{ permissionSummary(member[field.key]) }}
+      </span>
+    </div>
     <label class="field">
       <span>{{ t('agentTeam.memberName') }}</span>
       <t-input v-model="member.name" :maxlength="48" :aria-label="t('agentTeam.memberName')" />
@@ -8,6 +14,7 @@
       <span>{{ t('agentTeam.role') }}</span>
       <t-textarea v-model="member.role" :maxlength="500" :autosize="{ minRows: 1, maxRows: 4 }"
         :placeholder="t('agentTeam.roleExample')" />
+      <small>{{ t('agentTeam.server.completion') }}</small>
     </label>
     <label v-for="field in singleFields" :key="field.key" class="field"
       :class="{ invalid: missing(member[field.key], resources[field.label]) }">
@@ -66,6 +73,9 @@ const auth = useAuthStore()
 const canEditPricing = computed(() => auth.hasRole('admin'))
 const member = defineModel<CollaborationMember>({ required: true })
 defineProps<{ resources: TeamResources }>()
+function permissionSummary(values?: string[]) {
+  return values == null ? t('agentTeam.inherit') : values.length || t('agentTeam.none')
+}
 const singleFields = [
   { key: 'agent_id', label: 'agents' },
   { key: 'model_id', label: 'models' },
@@ -101,6 +111,16 @@ function setRate(key: Rate, value: unknown) {
 </script>
 
 <style scoped lang="less">
+.role-summary {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+}
+.role-summary strong { color: var(--td-text-color-primary); }
+.field small { color: var(--td-text-color-secondary); }
 .member-fields, .rates {
   display: grid;
   gap: 12px;

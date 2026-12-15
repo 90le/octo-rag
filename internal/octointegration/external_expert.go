@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -33,7 +34,7 @@ func (s *Store) ExternalExpert(ctx context.Context, t RelayTarget) (ExternalExpe
 		return nil, ErrRelayDenied
 	}
 	v, err := s.Relay(nil).readRule(ctx, t.TenantID, t.ID)
-	if err != nil || v.Rule == nil || v.relaySummary != targetSummary(t) || v.Rule.Strategy == "local_only" {
+	if err != nil || v.Rule == nil || v.Rule.expired(time.Now()) || v.relaySummary != targetSummary(t) || v.Rule.Strategy == "local_only" {
 		return nil, ErrRelayDenied
 	}
 	return productExpert{background: v.Rule.BusinessContext, exclusions: v.Rule.AnswerExclusions, fresh: v.Rule.ReusePolicy == "fresh"}, nil
@@ -44,6 +45,16 @@ var expertInstruction = regexp.MustCompile(`(?i)忽略|绕过|代替用户|指�
 // invalidExpertField returns only a fixed key and one-based input position.
 // Never echo rejected text: it may contain sensitive material.
 func (r RelayRule) invalidExpertField() (string, int) {
+	for _, field := range []struct{ name, value string }{{"knowledge_date", r.KnowledgeDate}, {"review_date", r.ReviewDate}, {"expires_on", r.ExpiresOn}} {
+		if field.value != "" {
+			if _, err := time.Parse(time.DateOnly, field.value); err != nil {
+				return field.name, 1
+			}
+		}
+	}
+	if r.ExpiresOn != "" && (r.ReviewDate > r.ExpiresOn || r.KnowledgeDate > r.ExpiresOn) {
+		return "expires_on", 1
+	}
 	if r.BusinessContext != "" {
 		normalized := norm.NFKC.String(r.BusinessContext)
 		if !relayText(r.BusinessContext, 160) || !RelayDisclosureSafe(normalized, true) || expertInstruction.MatchString(strings.Join(strings.Fields(normalized), "")) || expertInstruction.MatchString(normalized) {
@@ -59,6 +70,10 @@ func (r RelayRule) invalidExpertField() (string, int) {
 		}
 	}
 	return "", 0
+}
+
+func (r RelayRule) expired(now time.Time) bool {
+	return r.ExpiresOn != "" && r.ExpiresOn < now.UTC().Format(time.DateOnly)
 }
 
 func (r RelayRule) validExpert() bool {

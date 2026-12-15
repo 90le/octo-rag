@@ -32,6 +32,9 @@ func (relayBatchRecord) TableName() string { return "octo_relay_batches" }
 
 func (b *RelayBatch) planDigest() string {
 	values := []string{RelayBatchParent(b.channel.TenantID, b.origin, b.original).ID, b.agent, b.channel.AccountID, b.channel.ChatID, b.channel.ThreadID}
+	if b.input.ProductsOnly {
+		values = append(values, "products-only")
+	}
 	for _, job := range b.jobs {
 		values = append(values, job.target.ID, strconv.FormatInt(job.target.Revision, 10), job.target.ConnectionRevision, job.question)
 	}
@@ -182,9 +185,17 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	scoped := &RelayStore{db: s.db, auth: attempt}
 	var batch *RelayBatch
 	var workDeadline time.Time
+	var partial context.Context
 	rt := collaboration.New(collaboration.NewStore(s.db), func(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 		ctx, cancel := context.WithDeadline(ctx, workDeadline)
 		defer cancel()
+		if partial != nil {
+			stop := context.AfterFunc(partial, cancel)
+			defer stop()
+			if partial.Err() != nil {
+				return collaboration.Result{}, context.Canceled
+			}
+		}
 		return batch.Run(ctx, w)
 	})
 	binding, err := rt.AcquireLocalParent(ctx, local)
@@ -213,6 +224,15 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	// Reserve time to reread native evidence, reauthorize and deliver a partial
 	// answer even when the local retriever or a product misses its deadline.
 	workDeadline = deadline.Add(-max(time.Second, time.Until(deadline)/10))
+	if window, ok := adapter.(interface {
+		RelayCollectionWindow() (time.Time, context.Context)
+	}); ok {
+		cutoff, closeEarly := window.RelayCollectionWindow()
+		if !cutoff.IsZero() && cutoff.Before(workDeadline) {
+			workDeadline = cutoff
+		}
+		partial = closeEarly
+	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if channel.Bind != nil {

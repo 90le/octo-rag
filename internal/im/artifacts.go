@@ -469,6 +469,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前渠道不支持附件投递。"
 	}
 	sendOne := func(fileName string, data []byte, contentType string) (string, error) {
+		if teamFilesBlocked(callCtx) {
+			return "", octobusiness.ErrDenied
+		}
 		if reporting, ok := sender.(interface {
 			SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
 		}); ok {

@@ -83,7 +83,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	if sender, ok := req.adapter.(generatedFileSender); ok {
 		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(imQuestionText(req.msg))
 		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
-			if prohibitSend {
+			if prohibitSend || teamFilesBlocked(callCtx) {
 				return octobusiness.ErrDenied
 			}
 			if reporting, ok := sender.(interface {

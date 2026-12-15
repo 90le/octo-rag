@@ -12,6 +12,8 @@ export interface RelayTarget extends RelayDestination {
   responsibility?: string
   scope_ids?: string[]
   agent_count?: number
+  review_due?: boolean
+  expired?: boolean
   enabled: boolean
   revision: number
 }
@@ -19,6 +21,9 @@ export interface RelayTarget extends RelayDestination {
 export interface RelayRule {
   name: string
   responsibility: string
+  knowledge_date?: string
+  review_date?: string
+  expires_on?: string
   business_context?: string
   answer_exclusions?: string[]
   reuse_policy?: 'auto' | 'fresh'
@@ -31,9 +36,13 @@ export interface RelayRule {
   strategy: 'auto' | 'local_first' | 'product_first' | 'joint' | 'local_only'
 }
 
-export type RelayView = RelayTarget & { rule: RelayRule | null }
+export type RelayView = RelayTarget & {
+  rule: RelayRule | null
+  history_revisions?: number[]
+  historical_rule?: RelayRule
+}
 export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
-  & Partial<Pick<RelayRule, 'aliases' | 'exclusions'>>
+  & Partial<Pick<RelayRule, 'aliases' | 'exclusions' | 'knowledge_date'>>
 export type RelayBot = { bot_uid: string; name: string }
 export interface RelayMembership {
   membership: 'verified'
@@ -50,6 +59,7 @@ export interface RelayMembership {
 }
 
 interface RelayConfirmation {
+  candidate_rule?: RelayRule
   revision: number
   confirmation_token: string
   confirm_readonly: boolean
@@ -70,11 +80,12 @@ export const relayTargets = (offset: number) =>
   get<Response<RelayTarget[]>>(root + '/targets?offset=' + offset + '&catalog=1')
 export const registerRelay = ({ account_id, group_id, bot_uid }: RelayDestination) =>
   post<Response<RelayTarget>>(root + '/targets', { account_id, group_id, bot_uid })
-export const readRelayRule = (id: string) => get<Response<RelayView>>(endpoint(id) + '/rule')
+export const readRelayRule = (id: string, revision?: number) =>
+  get<Response<RelayView>>(endpoint(id) + '/rule' + (revision === undefined ? '' : '?history_revision=' + revision))
 export const saveRelayRule = (id: string, revision: number, rule: RelayRule) =>
   put<Response<RelayView>>(endpoint(id) + '/rule', { revision, rule })
-export const preflightRelay = (id: string, revision: number) =>
-  post<Response<RelayMembership>>(endpoint(id) + '/preflight', { revision })
+export const preflightRelay = (id: string, revision: number, candidate_rule?: RelayRule) =>
+  post<Response<RelayMembership>>(endpoint(id) + '/preflight', { revision, ...(candidate_rule ? { candidate_rule } : {}) })
 export const enableRelay = (id: string, confirmation: RelayConfirmation) =>
   post<Response<RelayState>>(endpoint(id) + '/enable', confirmation)
 export const pauseRelay = (id: string, revision: number) =>

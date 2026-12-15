@@ -16,6 +16,10 @@ import (
 // Recheck before every external operation. Local searches only the original
 // question. Reply is single-use, including when the receipt is unknown.
 type ProductRelayInput struct {
+	Embedder interface {
+		BatchEmbed(context.Context, []string) ([][]float32, error)
+	}
+	Wait                                              func(start, cutoff time.Time, choose func(context.Context, string) bool) func()
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
 	Channel                                           *IMChannel
@@ -33,7 +37,7 @@ type ProductRelayInput struct {
 // A product target's separate single-route grant is not a team grant.
 func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
 	p := octoAgentPolicy(in.Channel, in.AgentPolicy)
-	if in.Message == nil || teamOptOut.MatchString(strings.ToLower(imQuestionText(in.Message))) {
+	if in.Message == nil || turnRestrictions(imQuestionText(in.Message)).noInternal {
 		p.Mode = types.CollaborationModeOff
 	}
 	if p.Mode != types.CollaborationModeOff && in.expertPolicy != nil {
@@ -94,7 +98,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
-		Recheck:     turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
+		Wait:        turn.beginWait, Recheck: turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -131,6 +135,9 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	})
 	result := ProcessingFailed
 	defer func() { turn.finish(result) }()
+	if s.relayModels != nil && slices.Contains(req.agent.Config.AllowedTools, tools.ToolSearchKnowledge) {
+		in.Embedder = turn.relayEmbedder(dispatch, s.relayModels, scope.KnowledgeBaseIDs)
+	}
 	handled, err := relay.RunProductRelay(dispatch, in)
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
@@ -151,6 +158,7 @@ type productRelayTurn struct {
 	mu                                  sync.Mutex
 	started, claimed, delivered, closed bool
 	progress                            ProcessingProgress
+	completed, total                    int
 	stopProgress                        context.CancelFunc
 	localRefs                           []*types.SearchResult
 	localKBs                            []string
@@ -180,6 +188,15 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 }
 
 func (t *productRelayTurn) batchProgress(status types.ChannelCollaborationStatus) {
+	completed := 0
+	for _, task := range status.Tasks {
+		if task.Status == "succeeded" {
+			completed++
+		}
+	}
+	t.mu.Lock()
+	t.completed, t.total = completed, len(status.Tasks)
+	t.mu.Unlock()
 	// Keep product names, child messages, identifiers and tool arguments off
 	// the public progress card. Only use the channel's existing fixed stages.
 	for _, task := range status.Tasks {

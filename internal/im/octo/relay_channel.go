@@ -26,6 +26,8 @@ type relayChannel struct {
 	previousQuestion   string
 	localMiss          bool
 	strategy           string
+	window             *relayWindow
+	productsOnly       bool
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
@@ -42,6 +44,7 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
+	in.Embedder = f.in.Embedder
 	return in, err
 }
 
@@ -118,6 +121,10 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		return f.verifyExpertAccess(ctx, t)
 	}
 	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
+	if f.window != nil {
+		n.Claims = windowClaims{f.claims, f.window}
+		n.beforeWrite = f.window.canAsk
+	}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}
@@ -150,6 +157,9 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return oi.RelayThreadStatus{}, err
+	}
+	if current == "" && f.window != nil && !f.window.canAsk(ctx) {
+		return oi.RelayThreadStatus{}, oi.ErrRelayDenied
 	}
 	return n.ResolveRelayThread(ctx, t, key, current)
 }
@@ -185,6 +195,9 @@ func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, ch
 	if f.previousQuestion != "" && child == f.history.SubareaID {
 		return "", oi.ErrRelayDenied
 	}
+	if f.window != nil && !f.window.canAsk(ctx) {
+		return "", oi.ErrRelayDenied
+	}
 	prompt, err := f.prepareExpertQuestion(ctx, t, text)
 	if err != nil {
 		return "", err
@@ -212,7 +225,7 @@ func (f *relayChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o oi.R
 	if !f.valid(tenant, o, original) || f.in.Recheck(ctx) != nil {
 		return oi.RelayBatchInput{}, oi.ErrRelayDenied
 	}
-	return oi.RelayBatchInput{Parent: oi.RelayBatchParent(tenant, o, original), Products: slices.Clone(f.products)}, nil
+	return oi.RelayBatchInput{Parent: oi.RelayBatchParent(tenant, o, original), Products: slices.Clone(f.products), ProductsOnly: f.productsOnly}, nil
 }
 
 func (f *relayChannel) ReadRelayLocal(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (string, error) {
@@ -238,23 +251,27 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 			return "", err
 		}
 	}
-	// A single key spans every plan for the original message. An unknown
-	// platform result must not be retried as a normal inbox reply.
 	target := f.selected[0]
-	prior, _, fresh, err := f.claims.Claim(ctx, target, "answer", key, "")
-	if err != nil || !fresh {
-		return prior, err
-	}
 	if err := f.verifyExpertAccess(ctx, target); err != nil {
 		return "", err
 	}
+	if f.window != nil {
+		if err := f.window.claimAnswer(ctx, target, key); err != nil {
+			return "", err
+		}
+	} else {
+		prior, _, fresh, err := f.claims.Claim(ctx, target, "answer", key, "")
+		if err != nil || !fresh {
+			return prior, err
+		}
+	}
 	send, id := relayReceiptContext(ctx)
-	if err = f.in.Reply(send, text); err != nil || *id == "" {
+	if err := f.in.Reply(send, text); err != nil || *id == "" {
 		return "", ErrRelayWriteUnknown
 	}
 	keep, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	if err = f.claims.Confirm(keep, target, "answer", key, "", *id, 0); err != nil {
+	if err := f.claims.Confirm(keep, target, "answer", key, "", *id, 0); err != nil {
 		return "", ErrRelayWriteUnknown
 	}
 	return *id, nil

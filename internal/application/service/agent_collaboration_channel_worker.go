@@ -84,6 +84,17 @@ func (s *AgentCollaboration) runChannel(
 	if err != nil {
 		return result, true, err
 	}
+	if revision := grant.revision; revision != nil {
+		if len(reports) != 0 || !revision.claim.CompareAndSwap(nil, &revisionClaim{scope: w.Scope, child: w.Member.SessionID, run: w.Run.ID}) {
+			return result, true, collaboration.ErrScope
+		}
+		input, err := revision.read(worker)
+		if err != nil {
+			return result, true, err
+		}
+		reports = types.MessageAttachments{input}
+		worker = context.WithValue(worker, channelRevisionKey{}, revision)
+	}
 	result, err = s.executeChannelWorker(worker, b, &saved, reports)
 	if err != nil {
 		return result, true, err
@@ -93,6 +104,21 @@ func (s *AgentCollaboration) runChannel(
 	}
 	if err := s.authorizeChannel(worker, t); err != nil {
 		return collaboration.Result{}, true, err
+	}
+	if revision := grant.revision; revision != nil {
+		if len(result.Artifacts) > 0 {
+			return collaboration.Result{}, true, collaboration.ErrScope
+		}
+		body, valid := revisedText(result.Answer)
+		if !valid {
+			return collaboration.Result{}, true, errChannelWorker
+		}
+		files, err := s.saveChannelRevision(worker, t, w, revision, body)
+		if err != nil {
+			return collaboration.Result{}, true, err
+		}
+		result.Artifacts, result.MessageID = files, w.Run.ID
+		result.Answer = "修订版已保存，尚未交付。"
 	}
 	return result, true, nil
 }

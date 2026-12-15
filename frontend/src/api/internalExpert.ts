@@ -19,6 +19,7 @@ export interface InternalExpertDraft {
   negative_examples: string[]
   knowledge_base_ids: string[]
   allow_delegation: boolean
+  allow_leadership?: boolean
   grants: ExpertGrant[]
   im_grants?: ExpertIMGrant[]
 }

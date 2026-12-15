@@ -81,6 +81,9 @@ type octoTeamTurn struct {
 	status                    types.ChannelCollaborationStatus
 	reportAttachments         func(string) types.MessageAttachments
 	stopping, sending, failed bool
+	retainedRun               string
+	noFiles                   bool
+	deliveryGap               string
 	references, files         int
 }
 
@@ -230,8 +233,10 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		intent.Extra[OctoQuestionTextKey] = intent.Content
 	}
 	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
+	var selectedExperts *octoExpertSelection
 	var verifyExperts func(context.Context) error
-	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
+	revision := revisionMember(&intent)
+	if (len(attachments) == 0 || revision != "") && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
 		temporary := plan
 		resolve := b.expertResolver(req, live, imQuestionText(&intent), kbIDs, temporary)
 		selection, e := resolve(ctx)
@@ -240,11 +245,15 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 			notice = "暂时无法核实专家授权，本次由主智能体单独回答。"
 		} else if selection != nil {
 			plan = selection.plan.Clone()
+			selectedExperts = selection
 			if plan == nil && temporary != nil {
 				notice = "当前没有可用的明确分工，本次由主智能体单独回答。"
 			}
 			verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
 		}
+	}
+	if revision != "" && (plan == nil || selectedExperts == nil || selectedExperts.team == nil) {
+		return ctx, nil, ErrScopeDenied
 	}
 	req.teamNotice = notice
 	if plan != nil || req.teamFollowup != nil {
@@ -281,6 +290,18 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	if err := t.authorize(ctx); err != nil {
 		return ctx, nil, err
+	}
+	if selectedExperts != nil {
+		ctx, err = selectedExperts.withMemberSkills(ctx, req.scope, b)
+		if err != nil {
+			return ctx, nil, err
+		}
+	}
+	if revision != "" {
+		ctx, err = s.grantRevision(ctx, req, t, plan)
+		if err != nil {
+			return ctx, nil, err
+		}
 	}
 	names := make([]string, 0, len(plan.Members))
 	for _, member := range plan.Members {

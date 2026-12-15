@@ -9,10 +9,13 @@
     <div v-if="preview" class="preview">
       <div class="row">
         <strong class="grow">{{ label }}</strong>
-        <t-button variant="outline" :disabled="loading || !!invalid || busy" @click="apply">{{ t('agentTeam.reuse') }}</t-button>
+        <t-button variant="outline" :disabled="loading || !!invalid || busy || protectedTemplate" @click="apply">{{ t('agentTeam.reuse') }}</t-button>
       </div>
       <p>{{ members }}</p>
-      <p>{{ impact }}</p>
+      <p v-if="!protectedTemplate">{{ impact }}</p>
+      <p v-if="item">{{ tr(savedPolicy.roster) }} · {{ tr('coordinator') }} · {{ coordinatorName }}</p>
+      <p v-if="protectedTemplate" role="alert">{{ tr('protected') }}</p>
+      <p v-else-if="item">{{ tr('copyScope') }}</p>
       <p v-if="invalid" role="alert">{{ invalid }}</p>
     </div>
   </div>
@@ -22,11 +25,38 @@
       <t-select v-model="choice" :aria-label="t('agentTeam.templates')" :placeholder="tr('new')"
         :disabled="loading" :options="choices" clearable filterable />
       <p v-if="error" role="alert">{{ error }} <t-button variant="text" @click="reload()">{{ t('common.retry') }}</t-button></p>
-      <p v-if="preview">{{ members }} · {{ impact }}</p>
+      <p v-if="preview">{{ members }} · {{ protectedTemplate ? tr('protected') : impact }}</p>
+      <p v-if="item && preview">{{ tr(savedPolicy.roster) }} · {{ tr('coordinator') }} · {{ coordinatorName }}</p>
       <p v-if="invalid" role="alert">{{ invalid }}</p>
       <p v-if="item?.bound" role="alert">{{ tr('bound') }}</p>
       <template v-if="!item || (item.owned && !item.bound)">
         <t-input v-model="name" :aria-label="t('agentTeam.templateName')" :placeholder="t('agentTeam.templateName')" :maxlength="60" />
+        <section v-if="lead && online" class="policy-box">
+          <strong>{{ tr('roster') }}</strong>
+          <t-radio-group v-model="roster" :disabled="loading" @change="changeRoster">
+            <t-radio value="fixed">{{ tr('fixed') }}</t-radio>
+            <t-radio value="flexible">{{ tr('flexible') }}</t-radio>
+          </t-radio-group>
+          <p>{{ tr(roster === 'fixed' ? 'lockedHint' : 'flexHint') }}</p>
+          <label>{{ tr('coordinator') }}
+            <t-select v-model="coordinator" clearable :placeholder="tr('entry')" :aria-label="tr('coordinator')"
+              :options="leaders" :disabled="loading || fetching" />
+          </label>
+          <p v-if="coordinator && !shared">{{ tr('coordHint') }}</p>
+          <label v-if="roster === 'flexible'">{{ tr('supplements') }}
+            <t-select v-model="extras" multiple clearable filterable :max="16" :min-collapsed-num="2"
+              :placeholder="t('agentTeam.none')" :aria-label="tr('supplements')" :options="candidates"
+              :disabled="loading || fetching" />
+          </label>
+          <t-checkbox v-if="canShare || memberSkills" v-model="memberSkills" :disabled="loading || !canShare">
+            {{ tr('memberSkills') }}
+          </t-checkbox>
+          <p>{{ tr('authority') }}</p>
+          <p v-if="directoryError" role="alert">{{ tr('failed') }}
+            <t-button variant="text" @click="loadDirectory">{{ t('common.retry') }}</t-button>
+          </p>
+          <p v-if="policyError" role="alert">{{ policyError }}</p>
+        </section>
         <div v-if="lead && online" class="row">
           <t-checkbox v-if="canShare" v-model="shared" :disabled="loading" @change="onShareChange">{{ tr('share') }}</t-checkbox>
           <t-popconfirm :content="shared ? tr('shareNotice') : tr('privateNotice')" @confirm="save">
@@ -88,8 +118,9 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
 import {
   listTeamTemplates, readTeamTemplate, restoreTeamTemplate, saveTeamTemplate, unshareTeamTemplate,
-  type TeamHeader, type TeamIMGrant,
+  type TeamHeader, type TeamIMGrant, type TeamPolicy,
 } from '@/api/teamTemplates'
+import { listInternalExperts, type InternalExpert } from '@/api/internalExpert'
 import { copyTeam, teamDraft, teamError, teamLimits, type TeamResources } from '@/utils/agentTeam'
 import type { TeamTemplate } from '@/utils/teamTemplates'
 
@@ -130,7 +161,63 @@ const imGrantsValid = computed(() => imGrants.value.length <= 100 && imGrants.va
   const userId = g.user_id.trim()
   return !!g.account_id.trim() && !!userId && !userId.endsWith('_bot')
 }))
-const canSave = computed(() => !props.busy && !loading.value && !!name.value.trim() && !!props.lead && online.value &&
+const directory = ref<InternalExpert[]>([])
+const fetching = ref(false), directoryError = ref(false)
+const roster = ref<TeamPolicy['roster']>('flexible')
+const coordinator = ref(''), extras = ref<string[]>([]), memberSkills = ref(false)
+const savedPolicy = ref<TeamPolicy>({ roster: 'fixed' })
+const expertKey = (e: {id: string; revision: number}) => e.id + ':' + e.revision
+const memberIDs = computed(() => new Set(saveConfig.value.members?.map(m => m.agent_id).filter(Boolean)))
+const leaders = computed(() => directory.value
+  .filter(e => e.allow_leadership && memberIDs.value.has(e.agent_id))
+  .map(e => ({ label: e.name, value: e.agent_id })))
+const candidates = computed(() => directory.value
+  .filter(e => !memberIDs.value.has(e.agent_id))
+  .map(e => ({ label: e.name, value: expertKey(e) })))
+function requiresPolicy(policy: TeamPolicy) {
+  return !!(policy.allow_member_skills || policy.supplements?.length ||
+    (policy.coordinator_agent_id && policy.coordinator_agent_id !== props.lead))
+}
+const protectedTemplate = computed(() => !!item.value && (item.value.protected || requiresPolicy(savedPolicy.value)))
+const coordinatorName = computed(() => {
+  const id = savedPolicy.value.coordinator_agent_id
+  return !id || id === props.lead ? tr('entry') :
+    preview.value?.members?.find(m => m.agent_id === id)?.name || t('agentTeam.unavailable')
+})
+const policyError = computed(() => {
+  if (shared.value && !saveConfig.value.members?.length) return tr('needsMember')
+  if (coordinator.value && shared.value) return tr('coordHint')
+  if (memberSkills.value && shared.value && !imGrants.value.length) return tr('skillsNeedScope')
+  if (fetching.value) return ''
+  if (coordinator.value && !leaders.value.some(e => e.value === coordinator.value)) return tr('invalidRole')
+  if (roster.value === 'fixed' && extras.value.length) return tr('invalidRole')
+  if (extras.value.some(id => !candidates.value.some(e => e.value === id))) return tr('invalidRole')
+  return ''
+})
+async function loadDirectory() {
+  if (fetching.value || !props.lead) return
+  fetching.value = true
+  directoryError.value = false
+  directory.value = []
+  try {
+    const { data } = await listInternalExperts()
+    if (active) directory.value = data.filter(e => e.status === 'published' && e.allow_delegation &&
+      e.permissions.includes('invoke') && e.agent_id && e.agent_id !== props.lead)
+  } catch { if (active) directoryError.value = true }
+  finally { fetching.value = false }
+}
+watch(manage, open => { if (open) void loadDirectory() })
+function changeRoster(value: unknown) {
+  if (value === 'fixed') extras.value = []
+}
+function setPolicy(policy: TeamPolicy) {
+  savedPolicy.value = policy
+  roster.value = policy.roster
+  coordinator.value = policy.coordinator_agent_id === props.lead ? '' : policy.coordinator_agent_id || ''
+  extras.value = (policy.supplements || []).map(expertKey)
+  memberSkills.value = !!policy.allow_member_skills
+}
+const canSave = computed(() => !policyError.value && !fetching.value && !props.busy && !loading.value && !!name.value.trim() && !!props.lead && online.value &&
   (!choice.value || (!!preview.value && !invalid.value)) && (!item.value || (item.value.owned && !item.value.bound)) &&
   (!imGrants.value.length || (canBindIM.value && imGrantsValid.value)))
 
@@ -138,10 +225,11 @@ let active = true
 onBeforeUnmount(() => { active = false })
 onMounted(() => reload())
 watch(choice, () => { if (!loading.value) void inspect() })
-async function read(row: TeamHeader) {
-  const { data } = await readTeamTemplate(row)
+async function read(row: TeamHeader, purpose: 'manage' | 'apply') {
+  const { data } = await readTeamTemplate(row, purpose)
   if (data.id !== row.id || data.revision !== row.revision || data.lead_agent_id !== props.lead) throw new Error()
   return {
+    policy: data.policy ?? { roster: 'fixed' as const },
     config: copyTeam(data.config),
     imGrants: JSON.parse(JSON.stringify(data.im_grants || [])) as TeamIMGrant[],
   }
@@ -157,6 +245,7 @@ async function inspect() {
   imGrants.value = []
   error.value = ''
   const row = item.value
+  setPolicy({ roster: row || localItem.value ? 'fixed' : 'flexible' })
   name.value = row?.name ?? localItem.value?.name ?? ''
   shared.value = row?.shared ?? false
   version.value = Math.max(1, (row?.revision ?? 1) - 1)
@@ -167,8 +256,9 @@ async function inspect() {
   if (!row.available) { error.value = t('agentTeam.unavailable'); return }
   loading.value = true
   try {
-    const detail = await read(row)
+    const detail = await read(row, 'manage')
     if (active && item.value === row) {
+      setPolicy(detail.policy)
       preview.value = detail.config
       imGrants.value = row.owned ? detail.imGrants : []
     }
@@ -193,14 +283,19 @@ async function reload(id = item.value?.id) {
   finally { loading.value = false }
 }
 async function apply() {
-  if (!preview.value || invalid.value || props.busy || loading.value) return
+  if (!preview.value || protectedTemplate.value || invalid.value || props.busy || loading.value) return
   if (localItem.value) { emit('local', localItem.value.name, 'reuse'); return }
   const row = item.value
   if (!row) return
   loading.value = true
   try {
-    const detail = await read(row)
-    if (active && item.value === row && !props.busy && !teamError(detail.config, props.resources, props.policy)) emit('apply', detail.config)
+    const detail = await read(row, 'apply')
+    if (!active || item.value !== row) return
+    if (requiresPolicy(detail.policy)) {
+      setPolicy(detail.policy)
+      return
+    }
+    if (!props.busy && !teamError(detail.config, props.resources, props.policy)) emit('apply', detail.config)
   } catch { preview.value = undefined; error.value = tr('failed') }
   finally { loading.value = false }
 }
@@ -220,7 +315,15 @@ function save() {
   const normalizedGrants = canBindIM.value && imGrants.value.length
     ? imGrants.value.map(g => ({ account_id: g.account_id.trim(), scope_id: g.scope_id.trim(), user_id: g.user_id.trim() }))
     : undefined
-  const body = { id: row?.id ?? '', revision: row?.revision ?? 0, name: name.value.trim(),
+  const policy: TeamPolicy = {
+    roster: roster.value, coordinator_agent_id: coordinator.value || undefined,
+    allow_member_skills: memberSkills.value,
+    supplements: extras.value.map(id => {
+      const expert = directory.value.find(e => expertKey(e) === id)!
+      return { id: expert.id, revision: expert.revision }
+    }),
+  }
+  const body = { policy, id: row?.id ?? '', revision: row?.revision ?? 0, name: name.value.trim(),
     lead_agent_id: props.lead, shared: shared.value, config: copyTeam(saveConfig.value), im_grants: normalizedGrants }
   void write(() => saveTeamTemplate(body))
 }
@@ -241,6 +344,9 @@ function removeLocal() {
 
 <style scoped>
 .picker, .management, .preview { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.policy-box { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--td-component-border); border-radius: var(--app-radius-lg); }
+.policy-box label { display: grid; min-width: 0; gap: 4px; }
+.policy-box [role="alert"] { color: var(--td-error-color); }
 .management { max-height: 65dvh; overflow: auto; padding: 2px; }
 .preview { border: 1px solid var(--td-component-border); border-radius: var(--app-radius-lg); padding: 12px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

@@ -66,7 +66,17 @@ func wantsTeamOutputs(text string) bool {
 func (t *octoTeamTurn) mayExport(ctx context.Context) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return ctx.Err() == nil && !t.stopping && !t.sending && !t.failed
+	return ctx.Err() == nil && !t.stopping && !t.sending && !t.failed && !t.noFiles
+}
+
+func teamFilesBlocked(ctx context.Context) bool {
+	team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
+	if team == nil {
+		return false
+	}
+	team.mu.Lock()
+	defer team.mu.Unlock()
+	return team.noFiles
 }
 
 // Only persisted child references and the final, redacted text are eligible.
@@ -123,7 +133,8 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		return "", false
 	}
 	question := imQuestionText(&b.msg)
-	if !wantsTeamOutputs(question) {
+	revision := revisionMember(&b.msg) != ""
+	if !revision && !wantsTeamOutputs(question) {
 		return "", false
 	}
 	stage.mu.Lock()
@@ -132,6 +143,10 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if occupied {
 		return "", false
 	}
+	// The final summary must account for incomplete staging and every stored
+	// receipt, even when an intermediate persistence call fails.
+	gap := "协作文件未确认交付"
+	defer func() { team.mu.Lock(); team.deliveryGap = gap; team.mu.Unlock() }()
 	unavailable := func() (string, bool) {
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
 		return "未找到可核验的协作成果，未发送子任务文件。", true
@@ -142,7 +157,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		return unavailable()
 	}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID)
-	if err != nil || len(outputs) == 0 {
+	if err != nil || len(outputs) == 0 || (revision && (len(outputs) != 1 || len(outputs[0].Files) != 1)) {
 		return unavailable()
 	}
 	check := func(c context.Context) error {
@@ -227,6 +242,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	reportOutput(ctx, OutputProgress{Saved: len(files), SaveFailed: missing})
 	receipt := outputReceipts(ctx, len(files))
 	notes := []string{"协作成果已保存。"}
+	accepted := 0
 	for i, file := range files {
 		state := "failed"
 		data, readErr := s.readIMArtifact(call, file)
@@ -246,9 +262,20 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 			notes = append(notes, "回执保存未确认，已停止后续发送。")
 			break
 		}
-		notes = append(notes, fmt.Sprintf("%d. %s（%s）", i+1, file.FileName, teamReceiptLabel(state)))
+		if state == "sent" {
+			accepted++
+		}
+		notes = append(notes, fmt.Sprintf("%d. %s（%s）", i+1, safeIMOutputName(file.FileName), teamReceiptLabel(state)))
+	}
+	gap = ""
+	if accepted < len(files) {
+		gap = fmt.Sprintf("已保存 %d 份文件，渠道确认接受 %d 份，其余请按清单核对", len(files), accepted)
 	}
 	if missing {
+		if gap != "" {
+			gap += "，"
+		}
+		gap += "部分原件未确认保存"
 		notes = append(notes, "部分成果不可用或超出交付范围，未发送。")
 	}
 	notes = append(notes, "如需补发，请引用原提问回复「重发文件 序号」。")

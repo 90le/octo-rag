@@ -121,7 +121,7 @@ func (s *AgentCollaboration) authorizeChannel(ctx context.Context, t *channelCol
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := t.capability.Reauthorize(ctx); err != nil {
+	if err := t.capability.Reauthorize(ctx); err != nil || !s.checkMemberInstructions(ctx, t.workers, false) {
 		if ctx.Err() == nil {
 			_ = s.releaseChannel(t, true)
 		}
@@ -167,7 +167,7 @@ func (s *AgentCollaboration) attachChannel(
 	}
 	// One admission covers the atomic initial batch. Subsequent assignments
 	// are reauthorized by the execution guard on the parent tool call.
-	if c.Reauthorize(ctx) != nil {
+	if c.Reauthorize(ctx) != nil || !s.checkMemberInstructions(ctx, workers, true) {
 		return true, collaboration.ErrScope
 	}
 	b, err = s.Runtime.AcquireLocalParent(ctx, scope)
@@ -247,6 +247,19 @@ func (s *AgentCollaboration) attachChannelWorker(
 	}
 	if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
 		return err
+	}
+	if grant.specialist != nil {
+		if err := s.authorizeChannel(ctx, t); err != nil {
+			return err
+		}
+		note := grant.specialist.note
+		if grant.revision != nil {
+			if !grant.revision.matches(b.Scope, sessionID, b.Child.Run.ID) {
+				return collaboration.ErrScope
+			}
+			note += revisionNote
+		}
+		engine.SetRunNote(note)
 	}
 	engine.SetCollaboration(b)
 	registry.RestrictTools(grant.tools)

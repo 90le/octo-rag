@@ -69,8 +69,9 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	preset := agent.Config.Collaboration
 	policy := octoAgentPolicy(channel, preset)
 	text := strings.TrimSpace(teamQuotedText.ReplaceAllString(question, " "))
-	if policy.Mode == types.CollaborationModeOff || text == "" || teamOptOut.MatchString(strings.ToLower(text)) ||
-		teamFileReference.MatchString(text) || b.msg.FileKey != "" || b.msg.Quote != nil {
+	revision := revisionMember(&b.msg)
+	if policy.Mode == types.CollaborationModeOff || text == "" || turnRestrictions(text).noInternal ||
+		(revision == "" && (teamFileReference.MatchString(text) || b.msg.FileKey != "")) || b.msg.Quote != nil {
 		return nil, nil
 	}
 	scope := b.expertScope()
@@ -85,10 +86,17 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		}
 		return nil, nil
 	}
+	if revision != "" && team == nil {
+		return nil, ErrScopeDenied
+	}
 	out := &octoExpertSelection{team: team}
 	var members []types.CollaborationMember
 	if team != nil {
 		if team.LeadAgentID != b.agentID || team.ID == "" || team.Revision <= 0 || team.Config.Validate() != nil {
+			return nil, ErrScopeDenied
+		}
+		// A two-level coordinator cannot silently become an ordinary worker.
+		if team.Policy.CoordinatorAgentID != "" && team.Policy.CoordinatorAgentID != b.agentID {
 			return nil, ErrScopeDenied
 		}
 		policy = octoAgentPolicy(channel, preset, &team.Config)
@@ -96,7 +104,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return out, nil
 		}
 		subjects := octoReportSubjects(text)
-		if len(subjects) == 0 && temporary == nil && policy.Mode != types.CollaborationModeRequired && teamSingleDocument.MatchString(text) {
+		if revision == "" && len(subjects) == 0 && temporary == nil && policy.Mode != types.CollaborationModeRequired && teamSingleDocument.MatchString(text) {
 			return out, nil
 		}
 		matched := make([]bool, len(subjects))
@@ -107,8 +115,11 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			}
 			expert, err := catalog.ResolveIMExpert(ctx, b.tenantID, b.accountID, scope, b.msg.UserID, ref.ID, ref.Revision)
 			if err != nil || expert.ID != ref.ID || expert.Revision != ref.Revision ||
-				(m.AgentID != "" && m.AgentID != expert.AgentID) || len(m.SkillNames) > 0 || m.ModelID != "" {
+				(m.AgentID != "" && m.AgentID != expert.AgentID) || (len(m.SkillNames) > 0 && !team.Policy.AllowMemberSkills) || m.ModelID != "" {
 				return nil, ErrScopeDenied
+			}
+			if revision != "" && (m.Name != revision || len(m.SkillNames) == 0) {
+				continue
 			}
 			if expert.Excludes(text) {
 				continue
@@ -127,11 +138,16 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				if !selected {
 					continue
 				}
-			} else if !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
+			} else if revision == "" && !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
 				continue
 			}
 			out.experts = append(out.experts, expert)
 			members = append(members, m)
+		}
+		if slices.Contains(matched, false) && team.Policy.Roster == oi.TeamFlexible {
+			if err := b.supplementTeam(ctx, catalog, out, &members, subjects, matched); err != nil {
+				return nil, err
+			}
 		}
 		if slices.Contains(matched, false) {
 			return out, nil
@@ -228,10 +244,23 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		if len(allowed) == 0 {
 			return nil, ErrScopeDenied
 		}
-		plan.Members = append(plan.Members, types.CollaborationMember{
+		member := types.CollaborationMember{
 			Name: m.Name, Role: strings.TrimSpace(e.Responsibility + " " + m.Role),
 			KnowledgeBaseIDs: allowed, SkillNames: []string{},
-		})
+		}
+		if len(m.SkillNames) > 0 {
+			if team == nil || !team.Policy.AllowMemberSkills || e.SandboxConfigID == "" || e.AgentVersion == "" || m.AgentID != e.AgentID {
+				return nil, ErrScopeDenied
+			}
+			for _, skill := range m.SkillNames {
+				if !slices.Contains(e.Skills, skill) {
+					return nil, ErrScopeDenied
+				}
+			}
+			member.SkillNames = slices.Clone(m.SkillNames)
+			member.AgentID = e.AgentID
+		}
+		plan.Members = append(plan.Members, member)
 	}
 	if plan.Validate() != nil {
 		return nil, ErrScopeDenied

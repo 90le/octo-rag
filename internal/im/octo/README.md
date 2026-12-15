@@ -136,3 +136,7 @@ Octo 专属表与字段从 [PostgreSQL 000119](../../../migrations/versioned/000
 模板字段和可声明的操作参考[官方进度卡契约](https://github.com/Mininglamp-OSS/openclaw-channel-octo/blob/3cdb7e794ba40ae617fb0215177d1493dd26460a/src/reasoning-process.ts)和[操作事件格式](https://github.com/Mininglamp-OSS/openclaw-channel-octo/blob/3cdb7e794ba40ae617fb0215177d1493dd26460a/src/card-action-handler.ts)。实际可用模板由当前 Bot 的 `/v1/bot/card/profile` 决定，业问自行绑定任务并复核点击者权限。
 
 [官方渠道源码](https://github.com/Mininglamp-OSS/openclaw-channel-octo/tree/6b5b3f14457df72ab95d2159ad50214faed793e4) 的 socket、types、api-fetch、group-md（Apache-2.0）用于核对协议。对接时以平台的实际响应和接口定义为准，保留官方域名限制。禁止提交凭据、私有配置或真实对话内容。
+
+## 转询等待
+
+等待较久时更新同一张进度卡。发起人在原会话引用原题，按提示发送「继续等到收答截止」「用已有结果回答」或「停止」。继续等待不会重发，也不能延长收答截止时间。保留汇总时间。控制消息未到执行实例时提示未执行，投递状态不明时先核对回执。

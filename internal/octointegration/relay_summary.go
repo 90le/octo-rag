@@ -220,13 +220,19 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	}
 	var accepted []int
 	requests := b.requests()
+	if b.input.ProductsOnly {
+		lines = nil
+		sources = nil
+	} else {
+		requests = requests[1:]
+	}
 	for i, j := range b.jobs {
 		if b.current(ctx, i) != nil {
 			return "", ErrRelayDenied
 		}
 		line := "【产品助手 · " + j.name + "】\n\n未取得可核实内容"
 		src := relayComparisonSource{label: "产品助手 · " + j.name}
-		if states[requests[i+1].Name] == "succeeded" {
+		if states[requests[i].Name] == "succeeded" {
 			result, err := b.store.PollReplies(ctx, tenant, b.origin, j.turn.ID, b.adapter)
 			if err != nil {
 				return "", ErrRelayDenied

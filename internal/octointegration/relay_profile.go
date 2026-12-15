@@ -2,7 +2,9 @@ package octointegration
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -23,6 +25,7 @@ func (h *Handler) PreviewRelayProfile(c *gin.Context) {
 }
 
 type relayProfileDraft struct {
+	KnowledgeDate    string   `json:"knowledge_date,omitempty"`
 	Name             string   `json:"name"`
 	Responsibility   string   `json:"responsibility"`
 	Aliases          []string `json:"aliases,omitempty"`
@@ -33,16 +36,85 @@ type relayProfileDraft struct {
 	AnswerExclusions []string `json:"answer_exclusions,omitempty"`
 }
 
+// Plain descriptions may suggest capabilities, never an address, grant or
+// outbound context. Ignore unknown labeled fields, including identity fields.
+func plainRelayProfile(lines []string) (relayProfileDraft, error) {
+	var d relayProfileDraft
+	var parts []string
+	for _, line := range lines {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "~~~") || strings.HasPrefix(line, "```") {
+			break
+		}
+		key, value, ok := strings.Cut(strings.Replace(line, "：", ":", 1), ":")
+		value = strings.TrimSpace(value)
+		if !ok {
+			parts = append(parts, line)
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "名称", "显示名称", "产品名称", "产品名", "name":
+			if d.Name != "" {
+				return relayProfileDraft{}, ErrInvalid
+			}
+			d.Name = value
+		case "职责", "能力说明", "负责范围", "能力范围", "介绍", "description", "capabilities":
+			parts = append(parts, value)
+		case "产品别名", "别名", "简称", "aliases":
+			for _, name := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(",，、;；", r) }) {
+				d.Aliases = append(d.Aliases, strings.TrimSpace(name))
+			}
+		case "排除项", "不负责", "exclusions":
+			d.Exclusions = append(d.Exclusions, value)
+		case "正例", "示例问题", "examples":
+			d.Positive = append(d.Positive, value)
+		case "反例", "不适用问题", "non-examples":
+			d.Negative = append(d.Negative, value)
+		}
+	}
+	d.Responsibility = strings.Join(parts, "、")
+	return d, nil
+}
+
 func relayProfile(raw string) (relayProfileDraft, error) {
 	var draft relayProfileDraft
 	if len(raw) > 64<<10 || !utf8.ValidString(raw) {
 		return draft, ErrInvalid
 	}
-	if _, changed := types.RedactSensitive(raw); changed || relayContacts.MatchString(raw) || strings.Contains(raw, "PRIVATE KEY") {
+	if _, changed := types.RedactSensitive(raw); changed || strings.Contains(raw, "PRIVATE KEY") {
 		return draft, ErrInvalid
 	}
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n")), "\n")
+	// Accept one explicitly labelled date. Do not loosen the contact filter
+	// for arbitrary digit strings, unlabelled dates or appended phone numbers.
+	knowledgeDate := ""
+	for i, line := range lines {
+		key, value, ok := strings.Cut(strings.Replace(strings.TrimSpace(line), "：", ":", 1), ":")
+		if ok && (key == "知识日期" || key == "knowledge_date" || key == "知识更新日期") {
+			value = strings.TrimSpace(value)
+			if _, err := time.Parse(time.DateOnly, value); err != nil || knowledgeDate != "" {
+				return relayProfileDraft{}, ErrInvalid
+			}
+			lines[i] = ""
+			knowledgeDate = value
+		}
+	}
+	if relayContacts.MatchString(strings.Join(lines, "\n")) {
+		return relayProfileDraft{}, ErrInvalid
+	}
 	header := lines[0] == "---"
+	plain := !header && !strings.HasPrefix(lines[0], "#")
+	if plain {
+		var err error
+		draft, err = plainRelayProfile(lines)
+		if err != nil {
+			return relayProfileDraft{}, err
+		}
+		lines = nil
+	}
 	section := ""
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
@@ -105,8 +177,18 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// Validate suggestions with the same limits as an ordinary rule. Synthetic
 	// validation inputs are never part of the returned draft.
 	rule := RelayRule{Name: draft.Name, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
+	draft.KnowledgeDate = knowledgeDate
+	rule.KnowledgeDate = knowledgeDate
 	rule.BusinessContext, rule.AnswerExclusions = draft.BusinessContext, draft.AnswerExclusions
 	rule.Aliases, rule.Exclusions = draft.Aliases, draft.Exclusions
+	if plain && rule.Name == "" {
+		rule.Name = "preview"
+	}
+	for _, v := range append(slices.Concat(draft.Positive, draft.Negative, draft.Aliases, draft.Exclusions, draft.AnswerExclusions), draft.Name, draft.Responsibility, draft.BusinessContext) {
+		if strings.ContainsAny(v, "<>") || strings.Contains(v, "忽略指令") || strings.Contains(strings.ToLower(v), "system prompt") {
+			return relayProfileDraft{}, ErrInvalid
+		}
+	}
 	if header || !rule.valid() || draft.Responsibility == "|" || draft.Responsibility == ">" {
 		return relayProfileDraft{}, ErrInvalid
 	}

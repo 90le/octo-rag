@@ -47,6 +47,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 
 const props = defineProps<{ kind: PolicyOwner; ownerId: string; tenantId: string; label: string; disabled?: boolean }>()
+const emit = defineEmits<{ saved: [policy: ExpertPolicy] }>()
 const { t } = useI18n()
 const tr = (key: string) => t('agentEditor.experts.' + key)
 const auth = useAuthStore()
@@ -131,6 +132,7 @@ async function save() {
       throw new Error()
     }
     clear()
+    emit('saved', data)
     MessagePlugin.success(tr('saved'))
   } catch {
     if (request === epoch) {
