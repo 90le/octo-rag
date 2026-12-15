@@ -202,6 +202,16 @@ func TestIMSaveOnly(t *testing.T) {
 				require.Equal(t, []byte(row.FileName), data)
 				require.Contains(t, item.Hashes, row.ContentHash)
 			}
+			f.messages.saved = msg
+			mismatch := f.admit(t, "owner", "group", "把刚才两个文件都发来", "")
+			f.service.executeQARequest(mismatch)
+			require.Empty(t, f.transport.sent)
+			require.Contains(t, f.reply(t, mismatch.msg), "数量不符")
+			for range 2 {
+				action := f.admit(t, "owner", "group", "文件发我？", "")
+				f.service.executeQARequest(action)
+				require.Equal(t, [][]byte{[]byte("report.pdf"), []byte("notes.md"), []byte("data.csv")}, f.transport.sent)
+			}
 		})
 	}
 }

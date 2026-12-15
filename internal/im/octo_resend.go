@@ -8,7 +8,9 @@ import (
 	"errors"
 	"mime"
 	"path"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -265,6 +267,31 @@ func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (o
 	return match, nil
 }
 
+var batchRequest = regexp.MustCompile(`^把刚才([0-9]+|[一二两三四五六七八九十])个(?:文件)?都发来$`)
+
+func requestedBatchSize(text string) (int, bool) {
+	m := batchRequest.FindStringSubmatch(text)
+	if m == nil {
+		return 0, false
+	}
+	if n, err := strconv.Atoi(m[1]); err == nil {
+		return n, true
+	}
+	for i, r := range []rune("一二三四五六七八九十") {
+		if string(r) == strings.ReplaceAll(m[1], "两", "二") {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
+
+func (p outputPointer) savedBatch() bool {
+	if p.Staged || p.Uncertain || len(p.Resends) != 0 || len(p.States) != len(p.Hashes) || len(p.Hashes) < 2 {
+		return false
+	}
+	return !slices.ContainsFunc(p.States, func(state string) bool { return state != "saved" })
+}
+
 func resendCommand(msg *IncomingMessage) string {
 	if msg == nil || msg.Platform != platformOcto || msg.FileKey != "" || msg.MessageType != MessageTypeText {
 		return ""
@@ -279,6 +306,9 @@ func resendCommand(msg *IncomingMessage) string {
 	text = strings.Trim(text, "。！!?？")
 	if selection, selected := parseOutputSelection(text); selected &&
 		(selection.number >= 0 || msg.Quote != nil || strings.ContainsAny(text, "0123456789+- \t")) {
+		return text
+	}
+	if batchRequest.MatchString(text) {
 		return text
 	}
 	switch text {
@@ -352,6 +382,15 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	}
 	if selected {
 		s.handleOutputSelection(ctx, req, sender, item, selection, reply)
+		return true
+	}
+	count, counted := requestedBatchSize(text)
+	if counted && (count == 0 || len(item.Hashes) != count) {
+		reply("原任务的文件数量不符，请引用原提问查看文件清单。未发送。")
+		return true
+	}
+	if (text == "重发文件" || counted) && item.savedBatch() {
+		s.handleOutputSelection(ctx, req, sender, item, outputSelection{all: true, firstDelivery: true}, reply)
 		return true
 	}
 	if len(item.Hashes) != 1 {

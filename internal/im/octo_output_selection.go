@@ -16,10 +16,11 @@ import (
 // Zero lists the original batch. Invalid numbered commands stay on this path:
 // they must not fall through to the model or accidentally send the first file.
 type outputSelection struct {
-	number  int
-	all     bool
-	confirm bool
-	edit    *outputEdit
+	number        int
+	all           bool
+	firstDelivery bool
+	confirm       bool
+	edit          *outputEdit
 }
 
 func parseOutputSelection(text string) (outputSelection, bool) {
@@ -95,6 +96,18 @@ func (s *Service) handleOutputSelection(
 	if err != nil || len(files) == 0 {
 		reply(unavailable)
 		return
+	}
+	// An implicit first delivery must not guess between indistinguishable versions.
+	if selection.firstDelivery {
+		seen := make(map[string]bool, len(files))
+		for _, file := range files {
+			name := strings.ToLower(strings.TrimSpace(safeIMOutputName(file.FileName)))
+			if name == "" || name == "文件" || seen[name] {
+				reply("文件名无法唯一识别，请引用原提问查看清单，再按序号选择。未发送。")
+				return
+			}
+			seen[name] = true
+		}
 	}
 	states := item.deliveryStates()
 	if selection.all {
