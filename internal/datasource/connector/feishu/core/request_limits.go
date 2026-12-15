@@ -44,6 +44,7 @@ type feishuRequestGate struct {
 	api          string
 	mu           sync.Mutex
 	interval     time.Duration
+	waiter       chan struct{}
 	nextRequest  time.Time
 	blockedUntil time.Time
 }
@@ -137,39 +138,42 @@ func (c *Client) requestGate(method, path string) *feishuRequestGate {
 	return actual.(*feishuRequestGate)
 }
 
-// wait reserves the next free slot before sleeping, so callers are granted in
-// arrival order instead of racing for each slot after a shared wake-up. A
-// cooldown imposed while sleeping invalidates the reservation; the caller waits
-// it out and reserves again. Cancelled reservations are not reused, which only
-// errs towards sending fewer requests.
+// Only the head of a paced queue waits on a timer. Grant from the actual
+// wake-up time: a late timer must not compress the next caller's interval.
+// Release the queue before network I/O, and keep cooldown updates independent.
 func (g *feishuRequestGate) wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.interval > 0 {
+		g.mu.Lock()
+		if g.waiter == nil {
+			g.waiter = make(chan struct{}, 1)
+		}
+		queue := g.waiter
+		g.mu.Unlock()
+		select {
+		case queue <- struct{}{}:
+			defer func() { <-queue }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		g.mu.Lock()
 		now := time.Now()
-		if blocked := g.blockedUntil.Sub(now); blocked > 0 {
+		delay := max(g.blockedUntil.Sub(now), g.nextRequest.Sub(now))
+		if delay <= 0 {
+			g.nextRequest = now.Add(g.interval)
 			g.mu.Unlock()
-			if err := sleepCtx(ctx, blocked); err != nil {
-				return err
-			}
-			continue
-		}
-		slot := now
-		if g.nextRequest.After(slot) {
-			slot = g.nextRequest
-		}
-		g.nextRequest = slot.Add(g.interval)
-		g.mu.Unlock()
-		if err := sleepCtx(ctx, slot.Sub(now)); err != nil {
-			return err
-		}
-		g.mu.Lock()
-		blocked := g.blockedUntil.After(time.Now())
-		g.mu.Unlock()
-		if !blocked {
 			return nil
+		}
+		g.mu.Unlock()
+		if err := sleepCtx(ctx, delay); err != nil {
+			return err
 		}
 	}
 }
