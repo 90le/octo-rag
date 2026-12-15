@@ -29,14 +29,14 @@ func attachmentClient(raw, pin string) (*http.Client, error) {
 		return nil, errors.New("untrusted Octo attachment URL")
 	}
 	if err := utils.CheckSSRFWhitelistOnly(attachmentCDN); err != nil {
-		return nil, errors.New("Octo attachment CDN blocked by outbound policy")
+		return nil, errors.New("octo attachment CDN blocked by outbound policy")
 	}
 	cfg := utils.DefaultSSRFSafeHTTPClientConfig()
 	cfg.DisableKeepAlives = true
 	tr := utils.NewSSRFSafeTransport(cfg)
 	if pin == "" {
 		if err := utils.ValidateURLForSSRF(raw); err != nil {
-			return nil, errors.New("Octo attachment CDN resolution or outbound policy rejected")
+			return nil, errors.New("octo attachment CDN resolution or outbound policy rejected")
 		}
 	} else {
 		ip := net.ParseIP(pin)
@@ -70,7 +70,7 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 		return nil, "", errors.New("missing Octo file")
 	}
 	if msg.FileSize > maxAttachmentBytes {
-		return nil, "", errors.New("Octo attachment exceeds limit")
+		return nil, "", errors.New("octo attachment exceeds limit")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -89,24 +89,24 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 			return nil, "", ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, "", errors.New("Octo attachment download timed out")
+			return nil, "", errors.New("octo attachment download timed out")
 		}
-		return nil, "", errors.New("Octo attachment connection unavailable")
+		return nil, "", errors.New("octo attachment connection unavailable")
 	}
 	return readAttachment(resp, msg.FileName)
 }
 
 func readAttachment(resp *http.Response, name string) (io.ReadCloser, string, error) {
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("Octo attachment rejected (HTTP %d)", resp.StatusCode)
+		return nil, "", fmt.Errorf("octo attachment rejected (HTTP %d)", resp.StatusCode)
 	}
 	if resp.ContentLength > maxAttachmentBytes {
-		return nil, "", errors.New("Octo attachment exceeds limit")
+		return nil, "", errors.New("octo attachment exceeds limit")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentBytes+1))
 	if err != nil || len(data) > maxAttachmentBytes {
-		return nil, "", errors.New("Octo attachment exceeds limit or download failed")
+		return nil, "", errors.New("octo attachment exceeds limit or download failed")
 	}
 	return io.NopCloser(bytes.NewReader(data)), name, nil
 }
