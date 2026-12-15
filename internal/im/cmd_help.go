@@ -45,6 +45,6 @@ func (c *HelpCommand) Execute(_ context.Context, _ *CommandContext, args []strin
 	for _, cmd := range cmds {
 		sb.WriteString(fmt.Sprintf("· `/%s` — %s\n", cmd.Name(), cmd.Description()))
 	}
-	sb.WriteString("\n发送 `/help <指令名>` 查看详细用法")
+	sb.WriteString("\n私聊直接发送 /help，群聊请先原生 @机器人 再输入指令。\n发送 `/help <指令名>` 查看详细用法")
 	return &CommandResult{Content: sb.String()}, nil
 }

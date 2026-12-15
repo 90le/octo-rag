@@ -19,6 +19,7 @@ const (
 	ActionClear
 	// ActionStop cancels the in-flight QA request for this user+chat.
 	ActionStop
+	actionStatus
 )
 
 // CommandResult is the output produced by a Command.Execute call.

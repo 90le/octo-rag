@@ -313,8 +313,9 @@ type AdapterFactory func(ctx context.Context, channel *IMChannel, msgHandler fun
 
 // inflightEntry tracks a running QA request, keyed by userKey in the inflight map.
 type inflightEntry struct {
-	cancel context.CancelFunc
-	target atomic.Pointer[inflightTarget]
+	sessionID string
+	cancel    context.CancelFunc
+	target    atomic.Pointer[inflightTarget]
 }
 
 type inflightTarget struct {
@@ -1067,7 +1068,9 @@ func NewService(
 	registry.Register(newInfoCommand(kbService))
 	registry.Register(newSearchCommand(sessionService, kbService))
 	registry.Register(newStopCommand())
+	registry.Register(statusCommand{})
 	registry.Register(newClearCommand())
+	registry.Register(&NewSessionCommand{})
 
 	instanceID := uuid.New().String()
 	s := &Service{
@@ -1767,7 +1770,7 @@ func (s *Service) loadInflightMapping(ctx context.Context, userKey string) (sess
 
 // writeStopEvent writes a stop event to StreamManager, matching the web
 // StopSession pattern. The QA watcher goroutine detects it and cancels.
-func (s *Service) writeStopEvent(ctx context.Context, sessionID, messageID string) {
+func (s *Service) writeStopEvent(ctx context.Context, sessionID, messageID string) error {
 	stopEvt := interfaces.StreamEvent{
 		ID:        fmt.Sprintf("stop-%d", time.Now().UnixNano()),
 		Type:      types.ResponseType(event.EventStop),
@@ -1783,7 +1786,9 @@ func (s *Service) writeStopEvent(ctx context.Context, sessionID, messageID strin
 	}
 	if err := s.streamManager.AppendEvent(ctx, sessionID, messageID, stopEvt); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to write stop event to StreamManager: %v", err)
+		return err
 	}
+	return nil
 }
 
 // watchStreamManagerStop polls StreamManager for stop events and cancels the
@@ -1997,7 +2002,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// Rate limit: enforce per-user sliding window to prevent abuse.
 	// Slash-commands (/stop, /clear, etc.) bypass rate limiting so the user
 	// always retains control over the bot even under heavy messaging.
-	isCommand := s.cmdRegistry.IsRegistered(msg.Content) || (teamCommand.action == teamStop && teamCommand.valid())
+	commandText := slashCommandText(channel, msg)
+	if len(contentRunes) > maxContentLength {
+		commandText = "" // Never execute a truncated instruction.
+	}
+	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid())
 	if !isCommand {
 		rateLimitKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 		if !s.rateLimiter.Allow(ctx, rateLimitKey, s.rateLimitMax) {
@@ -2091,11 +2100,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if err != nil {
 		return err
 	}
-	if cmd, args, ok := s.cmdRegistry.Parse(msg.Content); ok {
+	if cmd, args, ok := s.cmdRegistry.Parse(commandText); ok {
 		return s.handleCommand(sessionCtx, cmd, args, msg, adapter, channel, channelSession, customAgent)
 	}
 	// Unrecognised slash-word: show help hint instead of sending to QA.
-	if LooksLikeCommand(msg.Content) {
+	if LooksLikeCommand(commandText) {
 		_ = adapter.SendReply(ctx, msg, &ReplyMessage{
 			Content: "未知指令，发送 `/help` 查看所有可用指令。",
 			IsFinal: true,
@@ -2295,6 +2304,9 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
+	if req.session != nil {
+		entry.sessionID = req.session.ID
+	}
 	s.inflight.Store(req.userKey, entry)
 	defer s.inflight.CompareAndDelete(req.userKey, entry)
 	ctx = context.WithValue(ctx, inflightContextKey{}, entry)
@@ -2647,12 +2659,21 @@ func (s *Service) handleCommand(
 		// starts a completely fresh WeKnora session. Conversation history
 		// is keyed by session ID and rebuilt from DB on demand, so no
 		// separate cache invalidation step is needed.
-		if err := s.db.Model(&ChannelSession{}).
-			Where("id = ?", channelSession.ID).
-			Update("deleted_at", time.Now()).Error; err != nil {
-			logger.Warnf(ctx, "[IM] Failed to soft-delete channel session: %v", err)
+		if channelSession == nil || channelSession.UserID != msg.UserID || channelSession.ThreadID != "" {
+			result.Content = "无法切换共享会话，请在个人会话中使用该指令。"
+			break
 		}
-	case ActionStop:
+		q := s.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND session_id = ? AND user_id = ? AND chat_id = ? AND platform = ?",
+			channelSession.ID, channel.TenantID, channelSession.SessionID, msg.UserID, msg.ChatID, string(msg.Platform))
+		if channel.isOcto() {
+			q = q.Where("im_channel_id = ?", channel.ID)
+		}
+		updated := q.Delete(&ChannelSession{})
+		if updated.Error != nil || updated.RowsAffected != 1 {
+			logger.Warnf(ctx, "[IM] Cannot confirm channel session reset: rows=%d error=%v", updated.RowsAffected, updated.Error)
+			result.Content = "未能确认会话切换成功，请稍后核实。"
+		}
+	case ActionStop, actionStatus:
 		stopThreadID := ""
 		if channel.SessionMode == string(SessionModeThread) {
 			stopThreadID = msg.ThreadID
@@ -2661,6 +2682,11 @@ func (s *Service) handleCommand(
 
 		// 1. Try local cancel: remove from queue or cancel in-flight.
 		var localSessionID, localMessageID string
+		if channel.isOcto() || result.Action == actionStatus {
+			state := s.commandTask(ctx, inflightKey, channelSession, result.Action == ActionStop)
+			result.Content = state
+			break
+		}
 		localStopped := s.qaQueue.Remove(inflightKey)
 		if localStopped {
 			logger.Infof(ctx, "[IM] Cancelled queued QA: key=%s", inflightKey)
@@ -2684,7 +2710,7 @@ func (s *Service) handleCommand(
 			sessionID, messageID, _ = s.loadInflightMapping(ctx, inflightKey)
 		}
 		if sessionID != "" && messageID != "" {
-			s.writeStopEvent(ctx, sessionID, messageID)
+			_ = s.writeStopEvent(ctx, sessionID, messageID)
 			logger.Infof(ctx, "[IM] Wrote stop event to StreamManager: session=%s message=%s", sessionID, messageID)
 		}
 
