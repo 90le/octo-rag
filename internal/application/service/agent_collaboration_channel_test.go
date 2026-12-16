@@ -15,13 +15,16 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type channelTestSecret struct{}
 
 type channelTestTurn struct {
+	webCtx     context.Context
 	service    *AgentCollaboration
 	ctx        context.Context
 	cfg        *types.AgentConfig
@@ -35,9 +38,9 @@ type channelTestTurn struct {
 
 func newChannelTestTurn(t *testing.T) *channelTestTurn {
 	t.Helper()
-	s, agents, _, _ := collaborationService(t)
+	s, agents, _, webCtx := collaborationService(t)
 	s.Runtime.Store.OnStatus = s.publishStatus
-	f := &channelTestTurn{service: s}
+	f := &channelTestTurn{service: s, webCtx: webCtx}
 	f.capability = &types.ChannelCollaboration{
 		TenantID: 7, Platform: "native", ChannelID: "channel", AccountID: "bot",
 		SenderID: "sender", ChatID: "room", ThreadID: "thread", ScopeID: "subarea",
@@ -689,4 +692,133 @@ func TestChannelCollaborationControlAtVersion(t *testing.T) {
 	require.NotEqual(t, "paused", current.Status)
 	f.revoked.Store(true)
 	require.ErrorIs(t, apply("pause", current.ControlVersion), collaboration.ErrScope)
+}
+
+func TestSameLocalMemberAcrossWebAndIM(t *testing.T) {
+	f := newChannelTestTurn(t)
+	s := f.service
+	ctx := f.webCtx
+	observed := make(chan channelWorkerObservation, 4)
+	s.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+		observed <- channelWorkerObservation{ctx: ctx, req: req}
+		return bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{FinalAnswer: "verified", MessageID: req.AssistantMessageID}})
+	}})
+	web := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "s", ID: "m"}
+	require.NoError(t, s.Runtime.Store.Ensure(ctx, web))
+	snapshot, err := s.resolve(ctx, "a", types.AssistantAccessReadOnly)
+	require.NoError(t, err)
+	_, err = s.Runtime.Spawn(ctx, web, "spawn", "research", "a", snapshot, "compare two reports")
+	require.NoError(t, err)
+	f.cfg.Collaboration.Members = f.cfg.Collaboration.Members[:1]
+	f.cfg.Collaboration.Members[0].AgentID = "a"
+	f.attach(t)
+	s.Runtime.Tick(ctx)
+	s.Runtime.TickLocal(f.ctx, f.scope)
+	seen := map[string]bool{}
+	channels := map[bool]int{}
+	for range 2 {
+		got := receiveChannelWorker(t, observed)
+		require.NotNil(t, got.req.CustomAgent)
+		require.Equal(t, "a", got.req.CustomAgent.ID)
+		require.NotNil(t, got.req.Session)
+		require.False(t, seen[got.req.Session.ID])
+		seen[got.req.Session.ID] = true
+		p, ok := types.PrincipalFromContext(got.ctx)
+		require.True(t, ok)
+		channels[types.HasIMKnowledgeScope(got.ctx)]++
+		if types.HasIMKnowledgeScope(got.ctx) {
+			require.Equal(t, types.PrincipalIMUser, p.Type)
+			require.Equal(t, types.RunModeUnattended, got.req.Mode)
+			require.False(t, types.IMKnowledgeScopeAllows(got.ctx, "other"))
+			require.True(t, types.IMKnowledgeScopeAllows(got.ctx, "kb"))
+		} else {
+			require.Equal(t, types.PrincipalWebUser, p.Type)
+			require.Equal(t, types.RunModeAttended, got.req.Mode)
+		}
+		require.Nil(t, types.ChannelCollaborationFromContext(got.ctx))
+	}
+	require.Equal(t, map[bool]int{true: 1, false: 1}, channels)
+	for _, scope := range []collaboration.Scope{web, f.scope} {
+		require.Eventually(t, func() bool {
+			g, err := s.Runtime.Store.Read(ctx, scope)
+			return err == nil && len(g.Members) == 1 && len(g.Members[0].Runs) == 1 && g.Members[0].Runs[0].State == "succeeded"
+		}, 5*time.Second, 20*time.Millisecond)
+	}
+	require.Empty(t, observed)
+}
+
+type sameMemberModel struct {
+	fakeAgentChatModel
+	input  string
+	answer string
+}
+
+func (m *sameMemberModel) ChatStream(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	for _, msg := range msgs {
+		m.input += msg.Content
+	}
+	out := make(chan types.StreamResponse, 1)
+	out <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Content: m.answer, Done: true, FinishReason: "stop"}
+	close(out)
+	return out, nil
+}
+
+func TestMemberDirectWhileDelegated(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.cfg.Collaboration.Members = f.cfg.Collaboration.Members[:1]
+	f.cfg.Collaboration.Members[0].AgentID = "a"
+	f.capability.ReportAttachments = func(string) types.MessageAttachments {
+		return types.MessageAttachments{{FileName: "im-only.txt", Content: "im-only"}}
+	}
+	f.ctx = types.WithChannelCollaboration(f.ctx, f.capability)
+	workers := make(chan channelWorkerObservation, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	f.service.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+		workers <- channelWorkerObservation{ctx: ctx, req: req}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+		}
+		return bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{FinalAnswer: "im-only-result", MessageID: req.AssistantMessageID}})
+	}})
+	turn := f.attach(t)
+	f.service.Runtime.TickLocal(f.ctx, f.scope)
+	got := receiveChannelWorker(t, workers)
+	require.Equal(t, "a", got.req.CustomAgent.ID)
+	require.Len(t, got.req.Attachments, 1)
+	require.Equal(t, "im-only.txt", got.req.Attachments[0].FileName)
+	source := f.ctx.Value(childSourceKey{}).(childSource)
+	require.Equal(t, source.Agent.ID, got.req.CustomAgent.ID)
+	require.True(t, source.Agent.Config.EntryEnabled())
+	req := &types.QARequest{CustomAgent: source.Agent, Query: "compare two reports", Session: &types.Session{ID: "web-direct", TenantID: 7, UserID: "u"}}
+	require.NotEqual(t, got.req.Session.ID, req.Session.ID)
+	require.Contains(t, got.req.Query, req.Query)
+	svc := &sessionService{cfg: &config.Config{}, webSearchProviderRepo: &sharedAgentWebSearchRepo{}}
+	cfg, err := svc.buildAgentConfig(f.webCtx, req, &types.Tenant{ID: 7}, 7)
+	require.NoError(t, err)
+	model := &sameMemberModel{answer: "web-only-result"}
+	engine, err := (&agentService{}).CreateAgentEngine(f.webCtx, cfg, model, nil, nil, req.Session.ID, "direct")
+	require.NoError(t, err)
+	state, err := engine.Execute(f.webCtx, req.Session.ID, "direct", req.Query, []chat.Message{{Role: "user", Content: "web-only.txt"}, {Role: "assistant", Content: "noted"}})
+	require.NoError(t, err)
+	require.Contains(t, model.input, req.Query)
+	require.Contains(t, model.input, "web-only.txt")
+	require.NotContains(t, model.input, "im-only")
+	require.Equal(t, model.answer, state.FinalAnswer)
+	require.NotContains(t, got.req.Query, "web-only")
+	unblock()
+	require.Eventually(t, func() bool {
+		g, e := f.service.Runtime.Store.Read(f.ctx, f.scope)
+		return e == nil && len(g.Events) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, "succeeded", f.group(t).Members[0].Runs[0].State)
+	events, err := turn.parent.Poll(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].Content, "im-only-result")
+	require.NotContains(t, events[0].Content, "web-only")
 }

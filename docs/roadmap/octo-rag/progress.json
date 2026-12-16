@@ -1202,9 +1202,14 @@
       "next_action": "T0574 后对照 T0566～T0568，验证授权过滤、紧凑名片、入口判断与派发前复核。短名、无名、同名、点名、排除、多团队和强制例外均留正反例，无权候选不进模型。比较新旧本地优先遇到过期与检索失败时的外询边界。A11 排序、三日期及大目录向量留 P2 评估。按场景 04～07 核对不依赖向量的入口决策，同职责更名对照。"
     },
     "T0574": {
-      "status": "in_progress",
-      "next_action": "按场景 10～12 复查 #726 接管与本批修订、旧审批、并发停止及逐件回执。Web 与 IM 同一内部成员待联合核对。Web 仍不得借群身份外询。",
-      "branch": "feat/t0574-goal-revisions"
+      "status": "completed",
+      "pr": 729,
+      "commit": "4b8bb587b84c00db4b9d015420d9754ff0e9d44c",
+      "evidence": {
+        "source": "#726 与 #729 统一内部与产品成员调度，Web 不获得群身份。目标修订后撤销项、旧审批及迟到事件不得交付。",
+        "automation": "TestRemoteMemberEarlyReplyAndDuplicateCallback、TestRemoteMemberUncertainNeverReplays、TestRemoteMemberPauseDuringLookup、TestGoalRevisionFencesLateChildAndOldApproval 与逐件回执回归通过。#729 七项 CI 通过。",
+        "isolated": "临时 SQLite 与合成模型。TestSameLocalMemberAcrossWebAndIM 核对同一成员的 Web 和 IM 委派、知识范围与会话隔离。TestMemberDirectWhileDelegated 在 IM 委派等待时用同一智能体直接回答 Web 同题，核对各自输入、附件范围与结果归属。原题与同卡改目标、接管、部分失败补发另见 #726、#729。真实外发与收件仍待 T0578、T0583。"
+      }
     },
     "T0575": {
       "status": "pending",
