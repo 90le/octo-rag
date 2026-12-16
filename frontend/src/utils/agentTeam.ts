@@ -9,6 +9,7 @@ export type TeamOption = { value: string; label: string }
 export interface TeamResources {
   models: TeamOption[]
   agents: TeamOption[]
+  coordinators?: string[]
   skills: TeamOption[]
   knowledgeBases: TeamOption[]
 }

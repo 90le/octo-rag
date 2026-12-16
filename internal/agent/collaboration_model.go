@@ -1,0 +1,99 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/models/api"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// SetModelBudget binds only the model selected and approved by the server.
+// A planner shares the budget but is not itself the entry.
+func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
+	if b != nil && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
+		// Do not mutate a stored or inherited configuration.
+		cfg := *e.config
+		cfg.MaxIterations = collaboration.MaxTeamModelCalls
+		e.config = &cfg
+	}
+	e.modelBudget = b
+	e.modelBudgetEntry = entry
+}
+
+func retryableModelStart(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var status *api.HTTPError
+	if errors.As(err, &status) {
+		return status.StatusCode == http.StatusTooManyRequests || status.StatusCode == http.StatusServiceUnavailable || status.StatusCode == http.StatusRequestTimeout
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// TeamFallback resolves a pinned alternate only after a fresh authorization check.
+type TeamFallback func(context.Context) (chat.Chat, error)
+
+// SetTeamFallbacks sets the ordered server-approved alternates before the first model call.
+func (e *AgentEngine) SetTeamFallbacks(candidates []TeamFallback) {
+	if e.modelBudget != nil && e.modelCalls == 0 && len(candidates) <= 2 {
+		e.modelFallbacks = candidates
+	}
+}
+
+// Only the first stream can retry, and only before accepting a channel.
+// Once a stream has opened, output or a tool action may have escaped.
+func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, int, error) {
+	if e.modelBudget == nil {
+		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		return ch, 0, err
+	}
+	initial := e.modelCalls == 0 && ctx.Value(recoveryAnswerHoldKey{}) == nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if e.config == nil || e.modelCalls >= e.config.MaxIterations {
+			return nil, 0, collaboration.ErrModelBudget
+		}
+		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), e.modelBudgetEntry)
+		if err != nil {
+			return nil, 0, err
+		}
+		e.modelCalls++
+		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		if err == nil && ch != nil {
+			return ch, id, nil
+		}
+		e.modelBudget.Settle(id, nil)
+		if err == nil {
+			return nil, 0, errors.New("model returned no stream")
+		}
+		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= e.config.MaxIterations {
+			return nil, 0, err
+		}
+		if e.modelCalls >= 2 {
+			if len(e.modelFallbacks) == 0 {
+				return nil, 0, err
+			}
+			resolve := e.modelFallbacks[0]
+			e.modelFallbacks = e.modelFallbacks[1:]
+			model, checkErr := resolve(ctx)
+			if checkErr != nil || model == nil {
+				return nil, 0, collaboration.ErrScope
+			}
+			e.chatModel = model
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(llmRetryDelay(err, 1)):
+		}
+	}
+}

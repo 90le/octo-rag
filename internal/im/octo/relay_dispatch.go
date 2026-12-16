@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 	"gorm.io/gorm/clause"
 )
 
@@ -43,6 +44,14 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if !in.AllowsProductInquiry() {
 		return false, nil
 	}
+	if in.Fixed != nil && claimed != 0 {
+		return true, oi.ErrRelayDenied
+	}
+	if in.Fixed == nil && claimed == 0 && in.UseFixedTeam != nil && in.UseFixedTeam(ctx) {
+		// The admitted team owns this receipt. Do not answer or send a
+		// product question before the coordinator has selected a seat.
+		return false, nil
+	}
 	var enabled int64
 	if err := db.Model(&oi.RelayTarget{}).Where("tenant_id = ? AND enabled = ?", a.tenantID, true).Count(&enabled).Error; err != nil || enabled == 0 {
 		return false, nil
@@ -55,7 +64,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	f := &relayChannel{relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
+	f := &relayChannel{healthOwner: uuid.NewString(), relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
 	if !f.consultationEnabled(ctx) {
 		return false, nil
 	}
@@ -76,6 +85,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	f.candidates, err = f.store.ExpertBindings(ctx, a.tenantID, o.ScopeID, role, permit, input.Question)
+	if err == nil && in.Fixed != nil {
+		in.Fixed.Filter(f.candidates)
+	}
 	if err != nil || len(f.candidates) == 0 {
 		return false, nil
 	}
@@ -105,6 +117,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			d, err = split, nil
 		}
 	}
+	if err == nil && d.Reason == "cooldown" && claimed == 0 && in.Recheck(ctx) == nil {
+		if in.Fixed != nil {
+			return true, oi.ErrRelayDenied
+		}
+		return true, in.Reply(ctx, "指定的产品助手暂时无法连接，请稍后再试。")
+	}
 	if err != nil || d.Action == "local" {
 		return false, nil
 	}
@@ -117,8 +135,8 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// An external-only relay must not satisfy a mandatory internal review.
 	// Let the main agent schedule that work; an existing claim cannot start
 	// a second answer. Clarifications above need no internal assignment.
-	if (in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired) ||
-		im.OctoTeamPolicyFor(in.Channel).Mode == types.CollaborationModeRequired {
+	if in.Fixed == nil && ((in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired) ||
+		im.OctoTeamPolicyFor(in.Channel).Mode == types.CollaborationModeRequired) {
 		return false, nil
 	}
 	if len(oi.ExpertComparison(input.Question)) == 2 && d.Action != "clarify" {
@@ -201,6 +219,27 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	default:
 		return false, nil
 	}
+	if claimed == 0 {
+		for _, target := range f.selected {
+			health := relayHealth{f.claims, target, f.healthOwner}
+			ok, e := health.available(ctx, time.Now(), false)
+			if e != nil {
+				return true, e
+			}
+			if !ok {
+				if in.Recheck(ctx) != nil || f.verifyExpertAccess(ctx, target) != nil {
+					return true, oi.ErrRelayDenied
+				}
+				if in.Fixed != nil {
+					return true, oi.ErrRelayDenied
+				}
+				return true, in.Reply(ctx, "指定的产品助手暂时无法连接，请稍后再试。")
+			}
+		}
+	}
+	if in.Fixed != nil {
+		return true, f.bindFixedProducts(ctx, deadline)
+	}
 	durable, err := f.pinPlan(ctx)
 	if err != nil {
 		return true, err
@@ -263,7 +302,9 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	// process seeing a new plan cannot fall back to the legacy sender.
 	legacy := row
 	durable := f.source.productExecutor != nil && len(f.products) == 0
-	if durable {
+	if fixed := f.in.Fixed; fixed != nil {
+		row.Child = relayKey("fixed", fixed.Team.ID, strconv.FormatInt(fixed.Team.Revision, 10), fixed.Parent.Scope.ID, row.Child)
+	} else if durable {
 		row.Child = relayKey("member", row.Child)
 	}
 	db := f.source.db.WithContext(ctx)
@@ -273,6 +314,9 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	}
 	var stored relayClaim
 	if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&stored).Error != nil {
+		return false, oi.ErrRelayDenied
+	}
+	if f.in.Fixed != nil {
 		return false, oi.ErrRelayDenied
 	}
 	if stored == legacy {

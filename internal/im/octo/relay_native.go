@@ -34,7 +34,8 @@ type RelayNative struct {
 	// a dedicated thread. A general-purpose history reader stays strict.
 	dedicated bool
 	// Loaded from the active target revision, never a native message.
-	purpose string
+	purpose             string
+	onQuestionConfirmed func() error
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
 	previousChild string
@@ -170,6 +171,11 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	}
 	if err := n.record(ctx, t, "question", key, child, receipt.ID, receipt.Seq); err != nil {
 		return "", err
+	}
+	if n.onQuestionConfirmed != nil {
+		if err := n.onQuestionConfirmed(); err != nil {
+			return "", err
+		}
 	}
 	return receipt.ID, nil
 }

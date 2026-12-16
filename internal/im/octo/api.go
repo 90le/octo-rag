@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 )
+
+var errRelayConnection = errors.New("octo connection failed")
 
 const apiBase = "https://im.deepminer.com.cn/api"
 
@@ -49,6 +52,10 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
+		var op *net.OpError
+		if ctx.Err() == nil && errors.As(err, &op) && !op.Timeout() && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			return errors.Join(errAPIUnavailable, errRelayConnection)
+		}
 		return errAPIUnavailable
 	}
 	defer resp.Body.Close()

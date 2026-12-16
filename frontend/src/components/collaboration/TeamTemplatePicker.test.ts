@@ -6,6 +6,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as team from '../../utils/agentTeam'
+import * as fixedTeam from '../../utils/fixedTeam'
 
 const renderer = vue.createRenderer<any, any>({
   createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
@@ -81,15 +82,18 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
     { id: 'v2', revision: 2, lead_agent_id: 'lead', name: 'ServerTeam', shared: true, owned: true, available: true, bound: false },
     { id: 'bound-team', revision: 3, lead_agent_id: 'lead', name: 'BoundTeam', shared: true, owned: true, available: true, bound: true },
   ]
+  const fixed = { seats: [{ name: 'bot', kind: 'octo_product', ref: 'target', revision: 4, role: 'Check' }] }
   const imGrant = { account_id: 'acc-1', scope_id: 'scope-1', user_id: 'alice' }
   const config = { mode: 'required', max_concurrency: 2, timeout_seconds: 60, members: [{ name: 'worker', skill_names: [] }] }
+  let useFixed = false
   const calls: Array<{ op: string; payload: any }> = []
   const modules: Record<string, unknown> = {
-    vue, '@/utils/agentTeam': team, 'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    vue, '@/utils/agentTeam': team, '@/utils/fixedTeam': fixedTeam,
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
     '@/api/teamTemplates': {
       listTeamTemplates: async () => ({ data: { items: items.slice(), can_share: true } }),
-      readTeamTemplate: async (row: any) => ({ data: { ...row, config, im_grants: row.bound ? [imGrant] : [] } }),
+      readTeamTemplate: async (row: any) => ({ data: { ...row, config, fixed_team: useFixed ? fixed : undefined, im_grants: row.bound ? [imGrant] : [] } }),
       saveTeamTemplate: async (body: any) => {
         calls.push({ op: 'save', payload: body })
         const created = { id: body.id || 'imported', revision: (body.revision || 0) + 1, lead_agent_id: 'lead', name: body.name, shared: body.shared, owned: true, available: true, bound: !!(body.im_grants?.length) }
@@ -159,6 +163,26 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
   vm.unshare()
   await settle()
   assert.deepEqual(calls[2], { op: 'unshare', payload: { id: 'bound-team', revision: 3 } })
+  useFixed = true
+  vm.manage = true
+  vm.choice = 'team:v2'
+  await settle()
+  vm.fixed.seats[0].role = 'Edited'
+  vm.manage = false
+  await settle()
+  assert.equal(vm.fixed.seats[0].role, 'Check')
+  vm.manage = true
+  vm.editor = { valid: true }
+  vm.shared = true
+  vm.addIMGrant()
+  vm.imGrants[0] = { ...imGrant, scope_id: '' }
+  assert.equal(vm.canSave, false)
+  vm.imGrants[0].scope_id = 'scope-1'
+  vm.save()
+  await settle()
+  assert.equal(calls[3].payload.revision, 3)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[3].payload.fixed_team)), fixed)
+  assert.equal(calls[3].payload.config.members.length, 0)
   app.unmount()
 
   // 4. TeamMemberFields hides pricing UI and blocks togglePricing for non-admin users.

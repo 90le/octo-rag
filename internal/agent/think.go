@@ -73,7 +73,7 @@ func (e *AgentEngine) streamLLMToEventBus(
 	stallTimeout := e.getLLMStallTimeout()
 	stalled, stopWatchdog := watchStreamStall(ctx, llmCancel, stallTimeout, &lastChunkAt)
 	defer stopWatchdog()
-	stream, err := e.chatModel.ChatStream(llmCtx, messages, opts)
+	stream, callID, err := e.startModelStream(llmCtx, messages, opts)
 	if err != nil {
 		if ctx.Err() == nil && stalled.Load() {
 			return nil, fmt.Errorf("LLM stream stalled: no output for %s", stallTimeout)
@@ -83,6 +83,9 @@ func (e *AgentEngine) streamLLMToEventBus(
 	}
 
 	result := &streamLLMResult{}
+	if callID != 0 {
+		defer func() { e.modelBudget.Settle(callID, result.Usage) }()
+	}
 	// Keep incremental answer snapshots without copying the accumulated text on each chunk.
 	var answerText, reasoningText strings.Builder
 	chunkCount := 0
@@ -124,6 +127,9 @@ streamLoop:
 		// assembled when the stream broke; keeping them lets the caller log and
 		// reason about a partial call instead of seeing a clean empty response.
 		if chunk.ResponseType == types.ResponseTypeError {
+			if chunk.Usage != nil {
+				result.Usage = chunk.Usage
+			}
 			result.StreamError = chunk.Content
 			if len(chunk.ToolCalls) > 0 {
 				result.ToolCalls = chunk.ToolCalls
@@ -611,6 +617,9 @@ func (e *AgentEngine) callLLMWithRetry(
 	state *types.AgentState, query string, iteration int, sessionID string, singleAttempt bool,
 	runtimeNotices ...string,
 ) (*types.ChatResponse, error) {
+	// The task budget owns retries. Never replay an opened stream or
+	// start another synthesis call on a failed attempt.
+	budgeted := e.modelBudget != nil
 	if singleAttempt {
 		ctx = context.WithValue(ctx, recoveryAnswerHoldKey{}, struct{}{})
 	}
@@ -651,6 +660,10 @@ func (e *AgentEngine) callLLMWithRetry(
 
 	response, err := e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
 
+	if budgeted && err != nil {
+		return nil, fmt.Errorf("LLM call failed: %w", err)
+	}
+
 	// A rejected-for-size request is neither transient nor fatal, and reading
 	// it as either is wrong in a specific way: retried unchanged it fails
 	// identically every time, and surfaced as an error it ends a turn that a
@@ -674,7 +687,7 @@ func (e *AgentEngine) callLLMWithRetry(
 
 	// Invalid protocol text is not an answer or executable tool request. Retry
 	// the model once using the already-collected evidence; do not replay tools.
-	if errors.Is(err, agenttools.ErrProtocolArtifact) && ctx.Err() == nil {
+	if !singleAttempt && errors.Is(err, agenttools.ErrProtocolArtifact) && ctx.Err() == nil {
 		logger.Warnf(ctx, "[Agent][Round-%d] Invalid provider protocol output; retrying once", round)
 		notice := "<runtime_event>{\"source\":\"runtime\",\"type\":\"invalid_response_retry\",\"message\":\"Th" +
 			"e previous model response was invalid provider protocol data, not an answer. " +

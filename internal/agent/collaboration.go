@@ -17,6 +17,9 @@ import (
 // SetCollaboration attaches runtime-owned collaboration state to the engine.
 func (e *AgentEngine) SetCollaboration(b *collaboration.Binding) {
 	e.collaboration = b
+	if b != nil && b.ModelBudget != nil {
+		e.SetModelBudget(b.ModelBudget, b.Child == nil)
+	}
 	if b != nil && b.Child != nil && e.childRunHandles == nil {
 		e.childRunHandles = modelcontext.NewHandleTable("run-", 0, 1)
 	}

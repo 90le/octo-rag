@@ -77,6 +77,7 @@ type Group struct {
 	// ParentClosePending keeps interrupted/expired parents recoverable until their transcript and stream are closed.
 	ParentClosePending bool
 	RootQuery          string
+	FixedTeam          *FixedTeamState `json:"fixed_team,omitempty"`
 	Scope              Scope
 	Status             string
 	Members            []*Member

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
@@ -24,6 +25,7 @@ type teamDraft struct {
 	Config       *types.CollaborationConfig `json:"config"`
 	IMGrants     []TeamIMGrant              `json:"im_grants"`
 	FromRevision int64                      `json:"from_revision"`
+	FixedTeam    *FixedTeam                 `json:"fixed_team,omitempty"`
 }
 
 type teamHeader struct {
@@ -110,7 +112,7 @@ func (h *Handler) changeTeam(c *gin.Context, op string) {
 		return
 	}
 	if op != "save" {
-		if draft.ID != "" || draft.Config != nil || draft.Name != "" || draft.LeadAgentID != "" || draft.Shared || draft.IMGrants != nil || !validID(c.Param("id")) {
+		if draft.ID != "" || draft.Config != nil || draft.Name != "" || draft.LeadAgentID != "" || draft.Shared || draft.IMGrants != nil || draft.FixedTeam != nil || !validID(c.Param("id")) {
 			respond(c, 0, nil, ErrInvalid)
 			return
 		}
@@ -193,11 +195,37 @@ func (s *Store) writeTeam(ctx context.Context, c types.Caller, d teamDraft, op s
 		}
 		r.Name, r.Shared = d.Name, d.Shared
 		def.Config, def.IMGrants = *d.Config.Clone(), d.IMGrants
+		if d.FixedTeam != nil {
+			fixed := *d.FixedTeam
+			fixed.Seats = slices.Clone(fixed.Seats)
+			def.FixedTeam = &fixed
+			if len(def.Config.Members) == 0 {
+				for _, seat := range fixed.Seats {
+					if seat.Kind == TeamLocal {
+						def.Config.Members = append(def.Config.Members, types.CollaborationMember{
+							Name: seat.Name, Role: seat.Role, AgentID: seat.Ref, SkillNames: []string{},
+						})
+					}
+				}
+			}
+		}
+		if d.ID != "" {
+			prior, err := r.decode()
+			if err != nil || prior.FixedTeam != nil && d.FixedTeam == nil {
+				return empty, ErrInvalid
+			}
+		}
+		if len(def.Config.Members) == 0 && (r.Shared || len(def.IMGrants) != 0) && def.FixedTeam == nil {
+			return empty, ErrInvalid
+		}
 		if err := s.validateTeam(ctx, c, r, &def, true, nil); err != nil {
 			return empty, err
 		}
 	default:
 		return empty, ErrInvalid
+	}
+	if def.FixedTeam != nil {
+		def.FixedVersions, def.Versions = def.Versions, nil
 	}
 	encoded, err := json.Marshal(def)
 	if err != nil {
