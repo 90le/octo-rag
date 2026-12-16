@@ -694,8 +694,8 @@ func (a *CustomAgent) EnsureDefaults() {
 	}
 }
 
-// EntryEnabled, SubagentEnabled and TeamLeadEnabled check role restrictions.
-// They never replace the tenant, caller, channel, team or resource grant.
+// EntryEnabled checks whether the agent may receive a question directly.
+// It never replaces the tenant, caller, channel, team or resource grant.
 func (c *CustomAgentConfig) EntryEnabled() bool { return c.AllowAsEntry == nil || *c.AllowAsEntry }
 
 // SubagentEnabled only identifies eligibility for a separately authorized assignment.

@@ -3155,6 +3155,15 @@ definitions:
           Ignored for quick-answer mode.
         type: string
         x-agent: true
+      allow_as_entry:
+        description: |-
+          Role switches can only narrow existing authorization. An omitted switch on
+          a legacy object never creates a new grant or a team membership.
+        type: boolean
+      allow_as_subagent:
+        type: boolean
+      allow_as_team_lead:
+        type: boolean
       allowed_tools:
         description: Allowed tools (only for agent type)
         items:
@@ -3231,6 +3240,8 @@ definitions:
           DeepTaskModelID optionally overrides ModelID for heavy analytical reports,
           PPTX/document generation, or pinned authoring skills. Empty (default) always
           follows ModelID so ordinary Q&A and deep tasks share the agent's default model.
+        type: string
+      department_tag:
         type: string
       embedding_top_k:
         description: |-
