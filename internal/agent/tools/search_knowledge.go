@@ -993,8 +993,15 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 						return
 					}
 					stVectorThreshold, stKeywordThreshold := st.RecallThresholds(vectorThreshold, keywordThreshold)
+					// Scoped readers use the positional library ID plus their document
+					// or tag filters. Never signal a whole-library fanout for that path.
+					var wholeLibraries []string
+					if st.Type == types.SearchTargetTypeKnowledgeBase && len(tags) == 0 &&
+						len(st.ScopeTagIDs) == 0 && len(st.KnowledgeIDs) == 0 {
+						wholeLibraries = []string{id}
+					}
 					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, id, types.SearchParams{
-						KnowledgeBaseIDs:     []string{id},
+						KnowledgeBaseIDs:     wholeLibraries,
 						QueryText:            query,
 						QueryEmbedding:       queryEmbedding,
 						MatchCount:           topK,

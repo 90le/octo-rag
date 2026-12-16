@@ -138,6 +138,8 @@ func TestSearchScopedTargetPreservesDocumentFilter(t *testing.T) {
 	out, err := tool.Execute(t.Context(), json.RawMessage(`{"query":"terms","mode":"keyword"}`))
 	require.NoError(t, err)
 	require.Empty(t, svc.embeddings)
+	require.Empty(t, svc.requests["one"].KnowledgeBaseIDs)
+	require.Empty(t, svc.requests["two"].KnowledgeBaseIDs)
 	require.Equal(t, []string{"document"}, svc.requests["one"].KnowledgeIDs)
 	require.Equal(t, []string{"tag"}, svc.requests["one"].ScopeTagIDs)
 	require.Equal(t, []string{"other-tag"}, svc.requests["two"].TagIDs)
