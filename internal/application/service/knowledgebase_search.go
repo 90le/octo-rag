@@ -29,6 +29,15 @@ func (s *knowledgeBaseService) GetQueryEmbedding(ctx context.Context, kbID strin
 		return nil, err
 	}
 
+	// Embedding can run before HybridSearch. Recheck the caller's grant
+	// before sending a question to a selected library's model provider.
+	if kb == nil {
+		return nil, apperrors.NewNotFoundError("knowledge base not found")
+	}
+	if err := s.authorizeKBAccess(ctx, []*types.KnowledgeBase{kb}); err != nil {
+		return nil, err
+	}
+
 	currentTenantID := types.MustTenantIDFromContext(ctx)
 	var embeddingModel embedding.Embedder
 

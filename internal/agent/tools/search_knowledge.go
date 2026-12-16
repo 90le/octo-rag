@@ -35,8 +35,9 @@ const (
 )
 
 const (
-	searchKnowledgeDefaultLimit = 10
-	searchKnowledgeMaxLimit     = 30
+	searchKnowledgeDefaultLimit    = 10
+	searchKnowledgeMaxLimit        = 30
+	searchKnowledgeParallelTargets = 4
 )
 
 // errSearchPanicked reports a retrieval adapter that panicked. The barrier
@@ -145,8 +146,7 @@ type SearchKnowledgeTool struct {
 	imageMetaLookup ImageResourceMetaLookup
 	// Set only on the per-Execute copy. Parallel searches write under the
 	// collector lock. Formatting takes a snapshot for each candidate prefix.
-	statuses     map[string]string
-	imageSources map[string]*types.SearchResult
+	statuses map[string]string
 }
 
 // WithContextImages attaches to the result the images of the results that
@@ -415,9 +415,11 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 }
 
 func searchFailureStatus(err error) string {
+	// The service masks revoked cross-tenant grants as not found. A
+	// missing source must not be retried through a less restricted path.
 	var appErr *apperrors.AppError
 	if errors.Is(err, access.ErrForbidden) || (errors.As(err, &appErr) &&
-		(appErr.Code == apperrors.ErrForbidden || appErr.Code == apperrors.ErrUnauthorized)) {
+		(appErr.Code == apperrors.ErrForbidden || appErr.Code == apperrors.ErrUnauthorized || appErr.Code == apperrors.ErrNotFound)) {
 		return "denied"
 	}
 	return "error"
@@ -456,43 +458,6 @@ func (t *SearchKnowledgeTool) resultStatuses(ids []string, counts map[string]int
 	return statuses
 }
 
-// Gallery lookup is a second retrieval path. Its caller normally ignores
-// lookup failures and totals, so capture both at the repository boundary.
-type searchGalleryService struct {
-	interfaces.ChunkService
-	statuses map[string]string
-}
-
-func (s searchGalleryService) GetRepository() interfaces.ChunkRepository {
-	repo := s.ChunkService.GetRepository()
-	if repo == nil {
-		return nil
-	}
-	return searchGalleryRepository{repo, s.statuses}
-}
-
-type searchGalleryRepository struct {
-	interfaces.ChunkRepository
-	statuses map[string]string
-}
-
-func (r searchGalleryRepository) ListImageAssets(
-	ctx context.Context, tenant uint64, id string, query *types.ImageAssetQuery,
-) ([]types.ImageAssetRow, int64, error) {
-	if r.statuses[id] == "denied" {
-		return nil, 0, nil
-	}
-	rows, total, err := r.ChunkRepository.ListImageAssets(ctx, tenant, id, query)
-	if err != nil {
-		r.statuses[id] = searchFailureStatus(err)
-		return nil, 0, errors.New("image lookup failed")
-	}
-	if int64(len(rows)) < total {
-		markTruncated(r.statuses, id)
-	}
-	return rows, total, nil
-}
-
 // The image search merges gallery and index hits before applying its own
 // limit. Ask for that merged set so each omitted asset can be attributed.
 func (t *SearchKnowledgeTool) searchImagesWithStatus(
@@ -500,10 +465,6 @@ func (t *SearchKnowledgeTool) searchImagesWithStatus(
 	modes map[string]kbSearchMode, kbs []*types.KnowledgeBase, kbTypes map[string]string,
 ) (*types.ToolResult, error) {
 	ids := targets.GetAllKnowledgeBaseIDs()
-	t.imageSources = make(map[string]*types.SearchResult)
-	if t.chunkService != nil {
-		t.chunkService = searchGalleryService{t.chunkService, t.statuses}
-	}
 	result, err := t.executeImageAssetSearch(ctx, query, mode, math.MaxInt32, targets, modes, kbs, kbTypes)
 	if err != nil || result == nil || !result.Success {
 		return t.failedSearch(ctx, ids, query, mode, "Knowledge image asset search failed.", nil), err
@@ -526,13 +487,6 @@ func (t *SearchKnowledgeTool) searchImagesWithStatus(
 			markTruncated(t.statuses, id)
 			continue
 		}
-		chunkID, _ := row["chunk_id"].(string)
-		source := t.imageSources[chunkID]
-		if source == nil || source.KnowledgeBaseID != id || source.KnowledgeID != row["knowledge_id"] {
-			meta, _ := row["knowledge_metadata"].(string)
-			source = &types.SearchResult{KnowledgeCustomMetadata: meta}
-		}
-		addSearchProvenance(row, source)
 		part := "<chunk " + strings.Replace(chunk, ">\n", modelcontext.SearchProvenanceAttrs(row)+">\n", 1) + "</chunk>\n"
 		remaining -= utf8.RuneCountInString(part)
 		if len(shown) > 0 && remaining < 0 {
@@ -810,8 +764,9 @@ func (t *SearchKnowledgeTool) retrievalParams(limit int) (topK int, vectorThresh
 
 // concurrentSearchByTargets executes retrieval using pre-computed search targets.
 // Targets sharing the same model name, endpoint and configured vector dimension
-// are grouped so each group computes one query embedding and combines all
-// full-KB targets into a single retrieval call.
+// share a query embedding. Each target has its own authorization check and
+// candidate window: a shared top-k cannot distinguish an empty KB from one
+// crowded out by higher-scoring results in another KB.
 func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 	ctx context.Context,
 	query string,
@@ -913,7 +868,9 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 		if embedFallbacks == nil {
 			embedFallbacks = make(map[string]string)
 		}
-		t.statuses[kbID] = "error"
+		if t.statuses[kbID] != "denied" {
+			t.statuses[kbID] = "error"
+		}
 		embedFallbacks[kbID] = "query embedding failed, semantic search skipped"
 	}
 	collect := func(rows []*types.SearchResult, usedMode string, ids, documents []string) {
@@ -943,6 +900,9 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 		}
 	}
 
+	// Bound the number of in-flight index calls per tool invocation, even
+	// when the selected KBs use different models and many shared stores.
+	slots := make(chan struct{}, searchKnowledgeParallelTargets)
 	for modelKey, targets := range groups {
 		wg.Add(1)
 		go func(modelKey string, targets []*types.SearchTarget) {
@@ -960,116 +920,95 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 				fail(ids, errSearchPanicked)
 			})
 
-			needsEmbedding := false
-			for _, st := range targets {
-				if m, _ := modeFor(st.KnowledgeBaseID); m != SearchModeKeyword {
-					needsEmbedding = true
-					break
-				}
-			}
-			// Compute embedding once for this (model, query) pair
+			// Only vector-capable targets can supply the shared embedding.
+			// A denied representative is a local authorization failure. Do not
+			// suppress a sibling's valid grant, or reuse its vector for that KB.
 			var queryEmbedding []float32
 			var embedErr error
-			if modelKey != "" && needsEmbedding {
-				emb, err := t.knowledgeBaseService.GetQueryEmbedding(ctx, targets[0].KnowledgeBaseID, query)
-				if err != nil {
-					logger.Warnf(ctx, "[Tool][SearchKnowledge] Failed to pre-compute query embedding")
-					embedErr = err
-				} else {
-					queryEmbedding = emb
+			denied := make(map[string]bool)
+			if modelKey != "" {
+				for _, st := range targets {
+					id := st.KnowledgeBaseID
+					if m, _ := modeFor(id); m == SearchModeKeyword || denied[id] {
+						continue
+					}
+					queryEmbedding, embedErr = t.knowledgeBaseService.GetQueryEmbedding(ctx, id, query)
+					if embedErr != nil {
+						queryEmbedding = nil
+					}
+					if embedErr != nil && searchFailureStatus(embedErr) == "denied" {
+						denied[id] = true
+						attempt()
+						fail([]string{id}, embedErr)
+						continue
+					}
+					break
 				}
 			}
 			// Without a query embedding every vector search would re-embed
 			// (with retries) and fail again. Hybrid targets fall back to
 			// keyword search, as the chat pipeline does; vector-only targets
 			// cannot run and are reported as failed.
-			groupModeFor := func(kbID string) (string, bool) {
-				m, ok := modeFor(kbID)
-				if embedErr != nil && m == SearchModeHybrid {
-					return SearchModeKeyword, ok
-				}
-				return m, ok
-			}
-			runnable := targets[:0:0]
+			var innerWg sync.WaitGroup
 			for _, st := range targets {
-				if m, _ := groupModeFor(st.KnowledgeBaseID); embedErr != nil &&
-					(m == SearchModeSemantic || searchFailureStatus(embedErr) == "denied") {
-					attempt()
-					fail([]string{st.KnowledgeBaseID}, fmt.Errorf("query embedding failed: %w", embedErr))
+				id := st.KnowledgeBaseID
+				if denied[id] {
 					continue
 				}
-				if m, _ := modeFor(st.KnowledgeBaseID); embedErr != nil && m == SearchModeHybrid {
-					fallBack(st.KnowledgeBaseID)
+				attempt()
+				usedMode, _ := modeFor(id)
+				if embedErr != nil && usedMode == SearchModeSemantic {
+					fail([]string{id}, fmt.Errorf("query embedding failed: %w", embedErr))
+					continue
 				}
-				runnable = append(runnable, st)
-			}
-			targets = runnable
-
-			// Separate full-KB targets (combinable per retrieval mode) from
-			// specific-knowledge targets.
-			fullKBIDsByMode := make(map[string][]string)
-			var knowledgeTargets []*types.SearchTarget
-			for _, st := range targets {
-				if st.Type == types.SearchTargetTypeKnowledgeBase && len(st.TagIDs) == 0 {
-					m, _ := groupModeFor(st.KnowledgeBaseID)
-					fullKBIDsByMode[m] = append(fullKBIDsByMode[m], st.KnowledgeBaseID)
-				} else {
-					knowledgeTargets = append(knowledgeTargets, st)
+				if embedErr != nil && usedMode == SearchModeHybrid {
+					fallBack(id)
+					usedMode = SearchModeKeyword
 				}
-			}
-
-			var innerWg sync.WaitGroup
-			for usedMode, fullKBIDs := range fullKBIDsByMode {
-				innerWg.Add(1)
-				go func(usedMode string, fullKBIDs []string) {
-					defer innerWg.Done()
-					defer RecoverGoroutine(ctx, "search knowledge combined retrieval", func() {
-						fail(fullKBIDs, errSearchPanicked)
-					})
-					attempt()
-					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, fullKBIDs[0], types.SearchParams{
-						QueryText:            query,
-						QueryEmbedding:       queryEmbedding,
-						KnowledgeBaseIDs:     fullKBIDs,
-						MatchCount:           topK,
-						VectorThreshold:      vectorThreshold,
-						KeywordThreshold:     keywordThreshold,
-						DisableVectorMatch:   usedMode == SearchModeKeyword,
-						DisableKeywordsMatch: usedMode == SearchModeSemantic,
-						// Neighbor, parent and related chunks came back as
-						// extra rows that were never retrieved, tripling the
-						// rerank input; read_document(chunk://N, context=k) serves
-						// surrounding text on demand.
-						SkipContextEnrichment: true,
-					})
-					if err != nil {
-						logger.Warnf(ctx, "[Tool][SearchKnowledge] Combined search failed for %d KBs", len(fullKBIDs))
-						fail(fullKBIDs, err)
-						return
-					}
-					collect(kbResults, usedMode, fullKBIDs, nil)
-				}(usedMode, fullKBIDs)
-			}
-
-			for _, target := range knowledgeTargets {
-				st := target
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					fail([]string{id}, ctx.Err())
+					continue
+				}
 				innerWg.Add(1)
 				go func() {
 					defer innerWg.Done()
+					defer func() { <-slots }()
 					defer RecoverGoroutine(ctx, "search knowledge retrieval", func() {
-						fail([]string{st.KnowledgeBaseID}, errSearchPanicked)
+						fail([]string{id}, errSearchPanicked)
 					})
-					attempt()
-					usedMode, _ := groupModeFor(st.KnowledgeBaseID)
+					if err := ctx.Err(); err != nil {
+						fail([]string{id}, err)
+						return
+					}
+					tags := st.TagIDs
+					if len(tags) == 0 && len(st.KnowledgeIDs) == 0 {
+						// Logical tags without a resolved whitelist must not
+						// silently become a whole-library search.
+						tags = st.ScopeTagIDs
+					}
+					if st.Type == types.SearchTargetTypeKnowledge && len(tags) == 0 && len(st.KnowledgeIDs) == 0 {
+						fail([]string{id}, access.ErrForbidden)
+						return
+					}
 					stVectorThreshold, stKeywordThreshold := st.RecallThresholds(vectorThreshold, keywordThreshold)
-					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, st.KnowledgeBaseID, types.SearchParams{
+					// Scoped readers use the positional library ID plus their document
+					// or tag filters. Never signal a whole-library fanout for that path.
+					var wholeLibraries []string
+					if st.Type == types.SearchTargetTypeKnowledgeBase && len(tags) == 0 &&
+						len(st.ScopeTagIDs) == 0 && len(st.KnowledgeIDs) == 0 {
+						wholeLibraries = []string{id}
+					}
+					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, id, types.SearchParams{
+						KnowledgeBaseIDs:     wholeLibraries,
 						QueryText:            query,
 						QueryEmbedding:       queryEmbedding,
 						MatchCount:           topK,
 						VectorThreshold:      stVectorThreshold,
 						KeywordThreshold:     stKeywordThreshold,
 						KnowledgeIDs:         st.KnowledgeIDs,
-						TagIDs:               st.TagIDs,
+						TagIDs:               tags,
 						ScopeTagIDs:          st.ScopeTagIDs,
 						DisableVectorMatch:   usedMode == SearchModeKeyword,
 						DisableKeywordsMatch: usedMode == SearchModeSemantic,
@@ -1081,10 +1020,10 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 					})
 					if err != nil {
 						logger.Warnf(ctx, "[Tool][SearchKnowledge] Scoped search failed")
-						fail([]string{st.KnowledgeBaseID}, err)
+						fail([]string{id}, err)
 						return
 					}
-					collect(kbResults, usedMode, []string{st.KnowledgeBaseID}, st.KnowledgeIDs)
+					collect(kbResults, usedMode, []string{id}, st.KnowledgeIDs)
 				}()
 			}
 			innerWg.Wait()
@@ -1094,11 +1033,6 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 	allResults = slices.DeleteFunc(allResults, func(row *searchResultWithMeta) bool {
 		return t.statuses[row.KnowledgeBaseID] == "denied"
 	})
-	if t.imageSources != nil {
-		for _, row := range allResults {
-			t.imageSources[row.ID] = row.SearchResult
-		}
-	}
 	return allResults, failures, calls, embedFallbacks
 }
 
@@ -1221,11 +1155,36 @@ func (t *SearchKnowledgeTool) deduplicateResultsForRerank(results []*searchResul
 	return t.deduplicateResultsWithImageCandidates(results, true)
 }
 
+// A matching caption or passage is not evidence that two documents (or
+// two versions of the same document) have the same authority or validity.
+type searchDocument struct {
+	kbID, docID string
+	revision    int
+	searchVersion
+}
+
+func (r *searchResultWithMeta) documentKey() searchDocument {
+	kbID := r.KnowledgeBaseID
+	if kbID == "" {
+		kbID = r.SearchResult.KnowledgeBaseID
+	}
+	return searchDocument{kbID, r.KnowledgeID, r.ContentRevision, documentVersion(r.SearchResult)}
+}
+
 func (t *SearchKnowledgeTool) deduplicateResultsWithImageCandidates(
 	results []*searchResultWithMeta, beforeRerank bool,
 ) []*searchResultWithMeta {
-	seen := make(map[string]bool)
-	contentSig := make(map[string]*searchResultWithMeta)
+	type chunkKey struct {
+		searchDocument
+		id string
+	}
+	type textKey struct {
+		searchDocument
+		index int
+	}
+	seen := make(map[chunkKey]bool)
+	positions := make(map[textKey]bool)
+	contentSig := make(map[chunkKey]*searchResultWithMeta)
 	uniqueResults := make([]*searchResultWithMeta, 0, len(results))
 
 	ordered := make([]*searchResultWithMeta, 0, len(results))
@@ -1237,19 +1196,11 @@ func (t *SearchKnowledgeTool) deduplicateResultsWithImageCandidates(
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Score > ordered[j].Score })
 
 	for _, r := range ordered {
-		keys := []string{r.ID}
-		isText := r.ChunkType == "" || r.ChunkType == string(types.ChunkTypeText)
-		if r.KnowledgeID != "" && isText {
-			keys = append(keys, fmt.Sprintf("kb:%s#%d", r.KnowledgeID, r.ChunkIndex))
-		}
-		dup := false
-		for _, k := range keys {
-			if seen[k] {
-				dup = true
-				break
-			}
-		}
-		if dup {
+		doc := r.documentKey()
+		key := chunkKey{doc, r.ID}
+		pos := textKey{doc, r.ChunkIndex}
+		positioned := r.KnowledgeID != "" && (r.ChunkType == "" || r.ChunkType == string(types.ChunkTypeText))
+		if (r.ID != "" && seen[key]) || (positioned && positions[pos]) {
 			continue
 		}
 		sig := searchutil.BuildContentSignature(r.Content)
@@ -1259,16 +1210,25 @@ func (t *SearchKnowledgeTool) deduplicateResultsWithImageCandidates(
 			sig = ""
 		}
 		if sig != "" {
-			if kept, ok := contentSig[sig]; ok {
+			// Unscoped legacy hits carry no library provenance and
+			// retain their previous content-only coalescing.
+			if doc.kbID == "" {
+				doc.docID = ""
+			}
+			signature := chunkKey{doc, sig}
+			if kept, ok := contentSig[signature]; ok {
 				// An image hit and its caption hit read the same once merged;
 				// the image goes with whichever copy stays.
 				searchutil.InheritImageEvidence(kept.SearchResult, r.SearchResult)
 				continue
 			}
-			contentSig[sig] = r
+			contentSig[signature] = r
 		}
-		for _, k := range keys {
-			seen[k] = true
+		if r.ID != "" {
+			seen[key] = true
+		}
+		if positioned {
+			positions[pos] = true
 		}
 		uniqueResults = append(uniqueResults, r)
 	}
@@ -1279,7 +1239,7 @@ func (t *SearchKnowledgeTool) deduplicateResultsWithImageCandidates(
 // knowledge item. Chunk entries keep only chunk-specific content so repeated
 // results from the same document do not waste context.
 func writeKnowledgeMetadataHeader(ob *strings.Builder, results []*searchResultWithMeta) {
-	seen := make(map[string]struct{}, len(results))
+	seen := make(map[searchDocument]struct{}, len(results))
 	hasMetadata := false
 	var documents strings.Builder
 	for _, result := range results {
@@ -1287,10 +1247,11 @@ func writeKnowledgeMetadataHeader(ob *strings.Builder, results []*searchResultWi
 			result.KnowledgeCustomMetadata == "" {
 			continue
 		}
-		if _, ok := seen[result.KnowledgeID]; ok {
+		doc := result.documentKey()
+		if _, ok := seen[doc]; ok {
 			continue
 		}
-		seen[result.KnowledgeID] = struct{}{}
+		seen[doc] = struct{}{}
 		hasMetadata = true
 		fmt.Fprintf(&documents,
 			"<document knowledge_id=\"%s\" knowledge_base_id=\"%s\" title=\"%s\">\n",
@@ -1309,9 +1270,24 @@ func writeKnowledgeMetadataHeader(ob *strings.Builder, results []*searchResultWi
 	ob.WriteString("</documents>\n")
 }
 
+type searchVersion struct {
+	version, updated, status string
+}
+
+func addSearchProvenance(row map[string]any, source *types.SearchResult) {
+	v := documentVersion(source)
+	row["version"], row["updated_at"], row["effective_status"] = v.version, v.updated, v.status
+	if source.KnowledgeFilename != "" {
+		row["knowledge_filename"] = source.KnowledgeFilename
+	}
+	if len(source.SourceLocators) > 0 {
+		row["source_locators"] = source.SourceLocators
+	}
+}
+
 // CustomMetadataText emits one key: value per line. Some adapters still
 // provide JSON. Only document fields are used, never an ingestion timestamp.
-func addSearchProvenance(row map[string]any, source *types.SearchResult) {
+func documentVersion(source *types.SearchResult) searchVersion {
 	fields := make(map[string]string)
 	for key, value := range source.Metadata {
 		fields[strings.ToLower(key)] = strings.TrimSpace(value)
@@ -1336,17 +1312,12 @@ func addSearchProvenance(row map[string]any, source *types.SearchResult) {
 			}
 		}
 	}
-	for _, key := range []string{"version", "updated_at"} {
-		row[key] = "unknown"
-		if fields[key] != "" {
-			row[key] = fields[key]
-		}
+	version, updated := fields["version"], fields["updated_at"]
+	if version == "" {
+		version = "unknown"
 	}
-	if source.KnowledgeFilename != "" {
-		row["knowledge_filename"] = source.KnowledgeFilename
-	}
-	if len(source.SourceLocators) > 0 {
-		row["source_locators"] = source.SourceLocators
+	if updated == "" {
+		updated = "unknown"
 	}
 	status := "unknown"
 	for _, key := range []string{"effective_status", "status"} {
@@ -1373,7 +1344,7 @@ func addSearchProvenance(row map[string]any, source *types.SearchResult) {
 			status = "expired"
 		}
 	}
-	row["effective_status"] = status
+	return searchVersion{version, updated, status}
 }
 
 // formatOutput builds the structured Data (the source of truth for the UI and
