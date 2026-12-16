@@ -115,6 +115,9 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     await page.getByText('仅明确指定时调用',{exact:true}).click()
     await save.click()
     await save.waitFor({state:'hidden'})
+    // The saved summary belongs to the button. No duplicate policy state or
+    // separate dirty flag is needed in the enclosing agent form.
+    await page.locator('.policy-summary').filter({ hasText: '仅明确指定时调用' }).waitFor()
     await scope.click()
     await page.getByText('禁止使用').click()
     assert.equal(await page.getByText('调用策略').count(),0)

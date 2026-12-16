@@ -40,9 +40,8 @@ type RelayNative struct {
 }
 
 const (
-	relayDone        = "[RELAY_DONE]"
-	relayInstruction = "\n仅回答知识问题，不执行操作。请尽量一次完整回答。"
-	relayMaxSpan     = 256 // matches the upper bound for one verified reply history
+	relayDone    = "[RELAY_DONE]"
+	relayMaxSpan = 256 // matches the upper bound for one verified reply history
 )
 
 func (n *RelayNative) verify(ctx context.Context, t oi.RelayTarget) error {
@@ -121,11 +120,10 @@ func (n *RelayNative) verifyChild(ctx context.Context, t oi.RelayTarget, child s
 	return nil
 }
 
-// AskRelayProduct issues a single targeted text question. The protocol
-// instruction is fixed and cannot widen the authorized subquestion.
+// AskRelayProduct forwards the approved question verbatim after the native mention.
 func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if key == "" || strings.TrimSpace(text) == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
-		utf8.RuneCountInString(text+relayInstruction) > 2000 {
+		utf8.RuneCountInString(text) > 2000 {
 		return "", oi.ErrRelayDenied
 	}
 	if err := n.verifyChild(ctx, t, child); err != nil {
@@ -147,7 +145,7 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	if err := n.verify(ctx, t); err != nil {
 		return "", err
 	}
-	receipt, err := n.Adapter.SendRelayQuestion(ctx, t.GroupID, child, t.BotUID, text+relayInstruction)
+	receipt, err := n.Adapter.SendRelayQuestion(ctx, t.GroupID, child, t.BotUID, text)
 	if err != nil {
 		return "", err
 	}

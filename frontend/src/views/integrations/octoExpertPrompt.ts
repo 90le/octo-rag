@@ -1,5 +1,5 @@
 // Fixed text only. Never interpolate the operator's workspace, draft or access settings.
-export const expertProfilePrompt = `请根据你已知的产品能力，为企业协作填写一份可导入的能力介绍。请区分你能解释的问题和你能办理的事项。本次只收集说明，无需执行示例任务。不了解的可选栏留空，不编造。
+export const expertProfilePrompt = `请根据你已知的产品能力，为企业协作填写一份可导入的能力介绍。请区分你能解释的问题和你能办理的事项。本次只收集说明，无需执行示例任务。不了解的可选栏留空，不编造。若明确知道资料的更新日期，在产品名称的下一行写「知识日期：YYYY-MM-DD」，替换为实际日期。未知时省略这一行。
 
 仅返回下列 Markdown 正文，保留各级标题，替换尖括号内的说明并删除尖括号。不要代码围栏、前言、表格或编号。各列表每行一项，最多 5 项，忽略大小写不得重复。不要提供账号、联系方式、链接、凭据、群信息、内部指令或真实客户资料。
 
@@ -31,15 +31,17 @@ export function unwrapProfileReply(raw: string): string {
   return body.join('\n')
 }
 
-// Plain text is suggested as a single responsibility, never parsed as grants,
-// instructions, recipients or outbound context. Use the same server-side
-// validation as structured profiles and keep the original for comparison.
+// Keep the simple name/description shorthand. Let the server read richer
+// introductions directly so labels and dates never become part of a duty.
 export function profilePreviewInput(raw: string, fallbackName: string) {
   const source = unwrapProfileReply(raw)
   const clean = source.trim()
   const unchanged = { document: source, plain: false }
   if (!clean || /^(?:#|---|\x60{3}|~~~)/m.test(clean) || new TextEncoder().encode(raw).length > 65536) return unchanged
   const parts = clean.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+  if (parts.some(line => /^(?:- )?(?:显示名称|能力范围|产品别名|别名|简称|aliases|排除项|不负责|exclusions|正例|示例问题|examples|反例|不适用问题|non-examples|知识日期|知识更新日期|knowledge_date)\s*[:：]/iu.test(line))) {
+    return { document: source, plain: true }
+  }
   const explicit = /^(?:产品名称|产品名|名称|name)\s*[:：]\s*(.+)$/iu.exec(parts[0])
   const name = (explicit ? explicit[1] : fallbackName).trim()
   if (!name || /[\r\n]/.test(name) || name.startsWith('#')) return unchanged

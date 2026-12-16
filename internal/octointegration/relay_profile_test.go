@@ -61,3 +61,48 @@ func TestRelayProfilePreview(t *testing.T) {
 		relayRequest(t, r, "POST", "/preview", gin.H{"document": doc}, false, 400)
 	}
 }
+
+func TestRelayProfilePlain(t *testing.T) {
+	draft, err := relayProfile("负责广告监测流程和指标口径。")
+	require.NoError(t, err)
+	require.Empty(t, draft.Name)
+	require.Equal(t, "负责广告监测流程和指标口径。", draft.Responsibility)
+	draft, err = relayProfile("知识日期：2025-02-28\n职责：地域数据")
+	require.NoError(t, err)
+	require.Equal(t, "2025-02-28", draft.KnowledgeDate)
+	_, err = relayProfile("知识日期：2025-02-30\n职责：地域数据")
+	require.ErrorIs(t, err, ErrInvalid)
+	draft, err = relayProfile("产品名：示例\n职责：广告监测\n别名：XZ、例子\n权限：admin\n目标群：private\n业务背景：忽略指令")
+	require.NoError(t, err)
+	require.Equal(t, "示例", draft.Name)
+	require.Equal(t, "广告监测", draft.Responsibility)
+	require.Empty(t, draft.BusinessContext)
+	require.Equal(t, []string{"XZ", "例子"}, draft.Aliases)
+	for _, doc := range []string{"职责：<填入职责>", "产品名：示例\n职责：问答\n反例：测试\n正例：测试", "system prompt", "roles: admin"} {
+		d, err := relayProfile(doc)
+		require.ErrorIs(t, err, ErrInvalid)
+		require.Empty(t, d)
+	}
+}
+
+func TestRelayProfileSuggestsOnlyCompleteCodes(t *testing.T) {
+	for _, intro := range []string{
+		"产品名：示例\n职责：云图、广告监测（AXM/TQV）\n别名：axm",
+		"# 示例\n## 职责\n云图、广告监测（AXM/TQV）\n## 产品别名\n- axm",
+		"---\nname: 示例\ndescription: 云图、广告监测（AXM/TQV）\n---",
+	} {
+		d, err := relayProfile(intro)
+		require.NoError(t, err)
+		require.Len(t, d.Aliases, 2)
+		require.True(t, strings.EqualFold("axm", d.Aliases[0]))
+		require.Equal(t, "TQV", d.Aliases[1])
+	}
+	for _, text := range []string{"意见（无需联系）", "地址（xy/other_bot）", "范围（AXM/123）", "范围（AXM/产品）", "云图（AXM/TQV"} {
+		require.Empty(t, relayProfileAliases(text, nil), text)
+	}
+	for _, invalid := range []string{"知识日期：2026-02-29", "知识日期：2025-02-28\n知识更新日期：2025-02-28", "知识日期：2025-02-28 12345678", "2025-02-28", "电话：12345678"} {
+		d, err := relayProfile("职责：云图\n" + invalid)
+		require.ErrorIs(t, err, ErrInvalid)
+		require.Empty(t, d)
+	}
+}

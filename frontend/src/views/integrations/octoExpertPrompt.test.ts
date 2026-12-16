@@ -41,3 +41,12 @@ test('plain introductions use only a name and responsibility, preserving structu
   assert.equal(hasUnknownProfileSections(doc), false)
   assert.equal(hasUnknownProfileSections(doc + '\n## 身份\n示例'), true)
 })
+
+test('rich introductions preserve aliases, explicit dates and examples for the preview endpoint', () => {
+  assert.match(expertProfilePrompt, /知识日期：YYYY-MM-DD/)
+  for (const text of ['名称：报表\n职责：指标说明\n别名：日报、周报\n知识日期：2025-01-02',
+    'description: Report filters\naliases: Demo\nknowledge_date: 2025-01-02']) {
+    assert.deepEqual(profilePreviewInput(text, 'Other'), { document: text, plain: true })
+  }
+  for (const labels of Object.values(expertPromptLabels)) assert.match(labels.knowledgeDatePreview, /\{date\}/)
+})

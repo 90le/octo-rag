@@ -38,6 +38,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			}
 		}()
 	}
+	// Check the whole turn before splitting or resolving a quoted follow-up.
+	// Previously claimed questions must still fail closed on replay.
+	if !in.AllowsProductInquiry() {
+		return false, nil
+	}
 	var enabled int64
 	if err := db.Model(&oi.RelayTarget{}).Where("tenant_id = ? AND enabled = ?", a.tenantID, true).Count(&enabled).Error; err != nil || enabled == 0 {
 		return false, nil

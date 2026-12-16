@@ -69,8 +69,8 @@ func (r RelayRule) validExpert() bool {
 func (e productExpert) CanReuse() bool { return !e.fresh }
 
 func (e productExpert) PrepareQuestion(approved string) (string, error) {
-	if e.background != "" {
-		approved = "业务范围：" + e.background + "\n仅按上述业务范围回答，无法确认请说明。\n" + approved
+	if e.background != "" && !strings.Contains(approved, e.background) {
+		approved = "业务范围：" + e.background + "\n" + approved
 	}
 	if !RelayDisclosureSafe(approved, true) || utf8.RuneCountInString(approved) > 1970 {
 		return "", ErrRelayDenied

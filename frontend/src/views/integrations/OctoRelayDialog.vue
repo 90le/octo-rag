@@ -118,6 +118,7 @@
           <t-button variant="outline" :disabled="busy || stale || !documentText.trim()" @click="previewDocument">{{ tr('previewProfile') }}</t-button>
           <p v-if="profileFailed" class="invalid" role="alert">{{ tr('profileFailed') }}</p>
           <div v-if="suggestions" class="notice profile">
+            <p v-if="suggestions.knowledge_date">{{ tr('knowledgeDatePreview', { date: suggestions.knowledge_date }) }}</p>
             <p v-if="plainProfile">{{ tr('plainReview') }}</p>
             <p v-if="unknownSections" class="invalid">{{ tr('ignored') }}</p>
             <div v-for="key in profileKeys" :key="key" class="preview-row">
@@ -206,7 +207,7 @@ import { hasUnknownProfileSections, profilePreviewInput } from './octoExpertProm
 import { availableScopes, directoryBots, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
 import {
   enableRelay, pauseRelay, preflightRelay, previewRelayProfile, readRelayRule, registerRelay, relayBots, relayTargets, saveRelayRule,
-  type RelayBot, type RelayDestination, type RelayMembership, type RelayProfile, type RelayRule, type RelayTarget, type RelayView,
+  type RelayBot, type RelayDestination, type RelayMembership, type RelayProfilePreview, type RelayRule, type RelayTarget, type RelayView,
 } from '@/api/octoRelay'
 
 const props = defineProps<{ scope?: OctoScope; source?: string; targetId?: string; sources?: OctoScope[] }>()
@@ -376,7 +377,7 @@ function edit(view: RelayView | null) {
 const profileKeys = ['aliases', 'exclusions', 'name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
 const importer = ref<HTMLDetailsElement>()
 const documentText = ref(''), profileFailed = ref(false)
-const suggestions = ref<RelayProfile>()
+const suggestions = ref<RelayProfilePreview>()
 const plainProfile = ref(false), unknownSections = ref(false)
 function clearSuggestions() {
   suggestions.value = undefined
@@ -396,8 +397,11 @@ async function previewDocument() {
     const input = profilePreviewInput(documentText.value, rule.value.name.trim() || name || '')
     const { data } = await previewRelayProfile(input.document)
     if (!active) return
-    if (!data.draft || data.saved !== false || data.sent !== false || profileKeys.some(key => {
+    if (!data.draft || data.saved !== false || data.sent !== false ||
+        (data.draft.knowledge_date != null && (typeof data.draft.knowledge_date !== 'string' ||
+          !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(data.draft.knowledge_date))) || profileKeys.some(key => {
       const value = data.draft[key]
+      if (key === 'name' && input.plain) return typeof value !== 'string'
       if (key === 'name' || key === 'responsibility') return typeof value !== 'string' || !value.trim()
       if (value == null) return false
       return key === 'business_context' ? typeof value !== 'string' : !Array.isArray(value) || value.some(item => typeof item !== 'string')
@@ -417,7 +421,7 @@ async function previewDocument() {
     }
   }
 }
-function profileValue(key: keyof RelayProfile) {
+function profileValue(key: ProfileKey) {
   const value = suggestions.value?.[key]
   return Array.isArray(value) ? value.join('\n') : value || ''
 }

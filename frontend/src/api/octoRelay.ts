@@ -34,6 +34,7 @@ export interface RelayRule {
 export type RelayView = RelayTarget & { rule: RelayRule | null }
 export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
   & Partial<Pick<RelayRule, 'aliases' | 'exclusions'>>
+export type RelayProfilePreview = RelayProfile & { knowledge_date?: string }
 export type RelayBot = { bot_uid: string; name: string }
 export interface RelayMembership {
   membership: 'verified'
@@ -63,7 +64,7 @@ const root = '/api/v1/octo/relay'
 const endpoint = (id: string) => root + '/targets/' + encodeURIComponent(id)
 
 export const previewRelayProfile = (document: string) =>
-  post<Response<{ draft: RelayProfile; saved: false; sent: false }>>(root + '/profile/preview', { document })
+  post<Response<{ draft: RelayProfilePreview; saved: false; sent: false }>>(root + '/profile/preview', { document })
 export const relayBots = (account_id: string, group_id: string) =>
   get<Response<RelayBot[]>>(root + '/bots?' + new URLSearchParams({ account_id, group_id }))
 export const relayTargets = (offset: number) =>

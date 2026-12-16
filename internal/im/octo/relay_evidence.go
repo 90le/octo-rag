@@ -25,8 +25,8 @@ func evidenceBudget(count, index int) int {
 }
 
 var evidencePrompts = [...]string{
-	"请仅根据已有知识补充可核实的依据、适用版本和时间。无法核实时请明确说明。原问题：",
-	"请区分能够证实的事实和仍未知的部分，给出已有资料名称。不要推测。原问题：",
+	"这个结论的依据和适用版本是什么？原问题：",
+	"有对应的资料名称吗？原问题：",
 }
 
 // ReviewRelayEvidence runs before the active slot is released. The external
@@ -85,7 +85,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		previous := r.Text
 		instruction := evidencePrompts[round]
 		if need == "off_topic" {
-			instruction = "此前答复与业务范围不符。请重新核实产品含义，不要按同名的其他产品回答。原问题："
+			instruction = "能结合业务背景再核对一下产品含义吗？原问题："
 		}
 		prompt, e := expert.PrepareQuestion(instruction + question)
 		if e != nil {

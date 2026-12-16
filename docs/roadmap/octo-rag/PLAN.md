@@ -71,7 +71,7 @@ T0571 在[现有页面](experience-and-consolidation.md#局部评审清单)核�
 
 ### 草稿差距与恢复条件
 
-对照[主线](https://github.com/90le/octo-rag/commit/2c47392e826f57fb52c2dd9fa3b4fe2ab6962f1f)和 [#711 草稿](https://github.com/90le/octo-rag/pull/711) 的 [476ce4f7d4](https://github.com/90le/octo-rag/commit/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3)。保留原草稿作证据，不整包合并，也不在该分支继续扩写。恢复时先核对各自最新提交，从最新主线逐主题提取，带上相关测试，逐项记录去向后再处理旧草稿。
+对照[主线](https://github.com/90le/octo-rag/commit/2c47392e826f57fb52c2dd9fa3b4fe2ab6962f1f)和 [#711 草稿](https://github.com/90le/octo-rag/pull/711) 的 [476ce4f7d4](https://github.com/90le/octo-rag/commit/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3)。维护者已要求优先解决原 PR 冲突。原提交保留作对照。按下表取舍，#711 承接能力资料预览、当轮收窄、自然提问与逐件交付核对。内部角色和成员技能以 #718 为准，三步接入和保存反馈沿用 #719。目标修订、语义选择、等待、配置回退和混编分别由 T0574、T0573、T0575、T0577 和 T0576 接续，沿用各自验收条件。
 
 | 处理 | 后端 | 前端与验证 |
 |---|---|---|

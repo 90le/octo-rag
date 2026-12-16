@@ -33,7 +33,7 @@ type ProductRelayInput struct {
 // A product target's separate single-route grant is not a team grant.
 func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
 	p := octoAgentPolicy(in.Channel, in.AgentPolicy)
-	if in.Message == nil || teamOptOut.MatchString(strings.ToLower(imQuestionText(in.Message))) {
+	if in.Message == nil || turnRestrictions(imQuestionText(in.Message)).noInternal {
 		p.Mode = types.CollaborationModeOff
 	}
 	if p.Mode != types.CollaborationModeOff && in.expertPolicy != nil {

@@ -83,6 +83,7 @@ type octoTeamTurn struct {
 	memberPrompts             func(string) (string, []string)
 	stopping, sending, failed bool
 	references, files         int
+	deliveryGap               string
 }
 
 func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {

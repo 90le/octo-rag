@@ -70,7 +70,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	preset := agent.Config.Collaboration
 	policy := octoAgentPolicy(channel, preset)
 	text := strings.TrimSpace(teamQuotedText.ReplaceAllString(question, " "))
-	if policy.Mode == types.CollaborationModeOff || text == "" || teamOptOut.MatchString(strings.ToLower(text)) ||
+	if policy.Mode == types.CollaborationModeOff || text == "" || turnRestrictions(text).noInternal ||
 		teamFileReference.MatchString(text) || b.msg.FileKey != "" || b.msg.Quote != nil {
 		return nil, nil
 	}

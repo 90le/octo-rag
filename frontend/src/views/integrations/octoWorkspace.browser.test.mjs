@@ -158,7 +158,7 @@ const modules = {
       if (path.endsWith('/relay/profile/preview')) {
         if (body.document === '# invalid') throw { status: 400 }
         return { data: { saved: false, sent: false, draft: {
-          aliases: ['Dashboard'], exclusions: ['Shipping'], name: 'Other', responsibility: 'Other scope', business_context: 'Advertising reports',
+          knowledge_date: '2025-01-02', aliases: ['Dashboard'], exclusions: ['Shipping'], name: 'Other', responsibility: 'Other scope', business_context: 'Advertising reports',
           answer_exclusions: ['Project board'], positive_examples: ['Filter by date?'], negative_examples: null,
           roles: ['member'], scope_ids: ['unauthorized'], strategy: 'joint', reuse_policy: 'auto', enabled: true,
         } } }
@@ -471,9 +471,12 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await documentText.fill('# invalid')
     await previewProfile.click()
     await relay.getByText(/无法预览/).waitFor()
-    await documentText.fill('# Other')
+    const plainIntroduction = '名称：表格\n职责：指标说明\n别名：日报、周报\n知识日期：2025-01-02'
+    await documentText.fill(plainIntroduction)
     await previewProfile.click()
     await applyProfile.waitFor()
+    assert.equal(await page.evaluate(() => window.workspaceFixture.calls.at(-1).body.document), plainIntroduction)
+    await relay.getByText(/知识更新日期 2025-01-02/).waitFor()
     await documentText.fill('名称：New example\n职责：说明产品范围')
     assert.equal(await applyProfile.count(), 0)
     await previewProfile.click()
@@ -523,6 +526,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await save.click()
     await page.getByText('草稿已保存，未启用。').waitFor()
     const lastRule = await page.evaluate(() => window.workspaceFixture.calls.at(-1).body.rule)
+    assert.equal(Object.hasOwn(lastRule, 'knowledge_date'), false)
     assert.deepEqual(lastRule, { ...relayWrites[4].body.rule, reuse_policy: 'fresh',
       business_context: 'Advertising reports', answer_exclusions: ['Project board', 'Task list'],
       aliases: ['Dashboard'], exclusions: ['Shipping'], positive_examples: ['Filter by date?'] })

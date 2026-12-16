@@ -132,6 +132,10 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if occupied {
 		return "", false
 	}
+	// The final summary must account for incomplete staging and every stored
+	// receipt, even when an intermediate persistence call fails.
+	gap := "协作文件未确认交付"
+	defer func() { team.mu.Lock(); team.deliveryGap = gap; team.mu.Unlock() }()
 	unavailable := func() (string, bool) {
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
 		return "未找到可核验的协作成果，未发送子任务文件。", true
@@ -227,6 +231,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	reportOutput(ctx, OutputProgress{Saved: len(files), SaveFailed: missing})
 	receipt := outputReceipts(ctx, len(files))
 	notes := []string{"协作成果已保存。"}
+	accepted := 0
 	for i, file := range files {
 		state := "failed"
 		data, readErr := s.readIMArtifact(call, file)
@@ -246,9 +251,20 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 			notes = append(notes, "回执保存未确认，已停止后续发送。")
 			break
 		}
-		notes = append(notes, fmt.Sprintf("%d. %s（%s）", i+1, file.FileName, teamReceiptLabel(state)))
+		if state == "sent" {
+			accepted++
+		}
+		notes = append(notes, fmt.Sprintf("%d. %s（%s）", i+1, safeIMOutputName(file.FileName), teamReceiptLabel(state)))
+	}
+	gap = ""
+	if accepted < len(files) {
+		gap = fmt.Sprintf("已保存 %d 份文件，渠道确认接受 %d 份，其余请按清单核对", len(files), accepted)
 	}
 	if missing {
+		if gap != "" {
+			gap += "，"
+		}
+		gap += "部分原件未确认保存"
 		notes = append(notes, "部分成果不可用或超出交付范围，未发送。")
 	}
 	notes = append(notes, "如需补发，请引用原提问回复「重发文件 序号」。")

@@ -150,3 +150,35 @@ func IsRelayContinuation(text string) bool {
 	}
 	return relayContinuation.MatchString(relayNormalized(text))
 }
+
+var (
+	relayProfileLabel         = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,31}$`)
+	relayProfileParenthetical = regexp.MustCompile(`[^()[:space:]]\(([^()]+)\)`)
+)
+
+// relayProfileAliases suggests complete product codes, never free-form
+// substrings, instructions or addresses. Explicit aliases keep priority.
+// This is a preview aid, not a change to active matching or disclosure.
+func relayProfileAliases(description string, explicit []string) []string {
+	names := slices.Clone(explicit)
+	for _, pair := range relayProfileParenthetical.FindAllStringSubmatch(norm.NFKC.String(description), -1) {
+		parts := strings.Split(pair[1], "/")
+		if !slices.Contains(parts, "") && len(parts) <= 20 {
+			var inferred []string
+			for _, raw := range parts {
+				code := strings.TrimSpace(raw)
+				if !relayProfileLabel.MatchString(code) || strings.HasSuffix(strings.ToLower(code), "_bot") {
+					inferred = nil
+					break
+				}
+				if !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, code) }) && !slices.ContainsFunc(inferred, func(name string) bool { return strings.EqualFold(name, code) }) {
+					inferred = append(inferred, code)
+				}
+			}
+			if len(names)+len(inferred) <= 20 {
+				names = append(names, inferred...)
+			}
+		}
+	}
+	return names
+}

@@ -57,7 +57,7 @@ func nativeFixture(t *testing.T) (*RelayNative, oi.RelayTarget, *atomic.Int32) {
 					Content string `json:"content"`
 				} `json:"payload"`
 			}
-			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Payload.Content != "@expert_bot query"+relayInstruction {
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Payload.Content != "@expert_bot query" {
 				t.Error("wrong question or protocol")
 			}
 			writeRelayFixture(t, w, "%s", `{"message_id":"500","message_seq":50}`)

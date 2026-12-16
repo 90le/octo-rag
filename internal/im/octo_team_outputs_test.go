@@ -338,6 +338,8 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		ptr, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
 		require.NoError(t, err)
 		require.Equal(t, []string{"unknown", "sent"}, ptr.States)
+		team := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
+		require.Contains(t, team.checkedAnswer(answer), "渠道确认接受 1 份")
 
 		// Unconfirmed resend of uncertain #1 refuses to resend blindly.
 		unconfirmed := f.admit(t, "owner", "group", "重发文件 1", "1")

@@ -78,6 +78,9 @@ func TestRelayRouteNoExternalIntent(t *testing.T) {
 	in.Product = "demo"
 	for _, text := range []string{
 		"只查本地：demo", "Demo 请勿转询，只 查 本 地", "Demo，禁止外发", "LOCAL ONLY: demo", "仅限本地 demo", "请勿外发 Demo",
+		"不要使用多智能体，Demo 如何配置", "只由你回答 Demo", "/stop Demo",
+		"不要问其他人 Demo", "不要外询 Demo", "Demo without multi-agent collaboration",
+		"Demo 如何配置，不要把这个问题转给产品助手", "Demo 如何配置，别转问其他人",
 		"只查本库 Demo", "仅查询本知识库 Demo", "Demo 不要发给其他机器人", "Demo 不要转给其他产品",
 	} {
 		in.Question = text
@@ -292,4 +295,16 @@ func TestRelayRouteLegacyBaseline(t *testing.T) {
 	got, err = s.Route(ctx, 1, in)
 	require.NoError(t, err)
 	require.Equal(t, localRelay("unavailable"), got)
+}
+
+func TestRelayRouteTurnRestrictionsDoNotGrantAccess(t *testing.T) {
+	s, g, target, in := routeFixture(t, "auto")
+	in.Question = "不用内部协作，但可以咨询产品 Demo 如何配置"
+	d, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Equal(t, target.ID, d.TargetID)
+	g.ids = nil
+	d, err = s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Empty(t, d.TargetID)
 }
