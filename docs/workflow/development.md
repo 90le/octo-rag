@@ -91,6 +91,9 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ## 4. PR 与 CI
 
+IM 技能暂存助手与 Go 调用方共用 Sandbox isolation 检查。变更后核对两种访问顺序下的大包分批写入、校验、生成、局部修改及篡改拒绝。
+
+
 用 `python scripts/octo.py impact` 检查 PR 路径，另可指定 `--event main`、`--event schedule` 或 `--event release` 预览不同场景。预测用于选择本地回归，实际结论查看同一提交的 Actions 作业。
 
 - 每个 PR 检查身份、模块、文档和 Git 钩子。仅变更三份开发清单时无需编译整个应用。运行时配置、嵌入资源、共享权限和迁移仍触发相关服务检查。

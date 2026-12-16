@@ -116,6 +116,7 @@ type Manager struct {
 	mu            sync.RWMutex
 	stageMu       sync.Mutex
 	stagedSkills  map[string]string
+	imStages      map[string]imStage
 }
 
 // ManagerConfig holds configuration for the skill manager

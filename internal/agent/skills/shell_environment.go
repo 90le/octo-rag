@@ -7,6 +7,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 )
 
+// IsInstructionOnly distinguishes skills that may never run scripts,
+// even when another skill has enabled execution in the same turn.
+func (m *Manager) IsInstructionOnly(skillName string) bool {
+	_, ok := m.resolveSource(skillName).(readOnlySkillSource)
+	return ok
+}
+
 // PrepareShellEnvironment attaches an allowed, installed skill's runtime to
 // the same shell primitive used for ordinary commands. Credentials remain the
 // caller's responsibility and are resolved per tool call, never persisted here.
@@ -17,7 +24,7 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	if m == nil || !m.enabled || !m.isSkillAllowed(skillName) {
 		return "", nil, fmt.Errorf("skill %q is not available to this agent", skillName)
 	}
-	if _, ok := m.resolveSource(skillName).(readOnlySkillSource); ok {
+	if m.IsInstructionOnly(skillName) {
 		return "", nil, fmt.Errorf("skill %q is instruction-only", skillName)
 	}
 	dir, ok := m.SandboxSkillDir(skillName)
@@ -34,7 +41,15 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	for k, v := range env {
 		runtimeEnv[k] = v
 	}
-	applySkillNodePath(runtimeEnv, dir)
+	if m.strictStagedIntegrity {
+		// Imports must not populate the verified package with bytecode.
+		runtimeEnv["PYTHONDONTWRITEBYTECODE"] = "1"
+		// IM never stages node_modules. Keep the inspected image's NODE_PATH
+		// instead of replacing it with a directory that cannot exist.
+		delete(runtimeEnv, nodePathEnvVar)
+	} else {
+		applySkillNodePath(runtimeEnv, dir)
+	}
 	sandbox.SetSkillDirEnv(runtimeEnv, dir)
 	outputDir, inputDir := ArtifactOutputDir(), sandbox.SessionInputRoot
 	if layout, ok := m.sessionLayout(ctx, sessionID); ok {

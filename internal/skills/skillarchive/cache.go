@@ -98,7 +98,14 @@ func ReadFile(entry *zip.File) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %q: %w", entry.Name, err)
 	}
-	content, err := io.ReadAll(io.LimitReader(rc, MaxFileBytes+1))
+	// A validated upper bound avoids repeatedly growing and copying large
+	// resources. Read through EOF so the ZIP reader also checks length and CRC.
+	var buf bytes.Buffer
+	if entry.UncompressedSize64 <= MaxFileBytes {
+		buf.Grow(int(entry.UncompressedSize64) + bytes.MinRead)
+	}
+	_, err = buf.ReadFrom(io.LimitReader(rc, MaxFileBytes+1))
+	content := buf.Bytes()
 	_ = rc.Close()
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %q: %w", entry.Name, err)

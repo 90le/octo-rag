@@ -10,6 +10,8 @@ on:
       - "internal/sandbox/docker_im_isolation_integration_test.go"
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
+      - "internal/sandbox/im_skill.py"
+      - "internal/agent/skills/im_staging*.go"
       - "internal/sandbox/docker_remote_client.go"
       - "internal/sandbox/session_manager.go"
       - "internal/application/service/sandbox_origin*.go"
@@ -43,8 +45,8 @@ jobs:
       - name: Check session origin, terminal authorization and stored history
         run: |
           go test -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
-            -run '^Test(SandboxOrigin|IMHistoryWebAgent|CheckSandboxTerminalAuthRechecksSessionOrigin|IMBinding)' \
-            ./internal/application/service ./internal/handler/session ./internal/sandbox
+            -run '^Test(SandboxOrigin|IMHistoryWebAgent|CheckSandboxTerminalAuthRechecksSessionOrigin|IMBinding|IMSkillHelper|IMStage)' \
+            ./internal/application/service ./internal/handler/session ./internal/sandbox ./internal/agent/skills
       - name: Build the isolated runtime without publishing
         run: |
           docker build --target runtime -f docker/Dockerfile.sandbox -t "$DOCKER_INTEGRATION_IMAGE" .

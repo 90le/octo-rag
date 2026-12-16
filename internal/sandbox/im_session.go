@@ -294,6 +294,16 @@ func (m *SessionBoundManager) ExecIMShell(
 	timeout time.Duration,
 	env map[string]string,
 ) (*ExecuteResult, error) {
+	return m.execIMRequest(ctx, sessionID, sandboxID, RemoteExecRequest{
+		Command: command, Shell: true, WorkDir: workDir, Timeout: timeout, Env: env,
+	})
+}
+
+// Both shell commands and fixed Skill file helpers require the same inspected
+// binding, bounded output, timeout and exact-container stop on interruption.
+func (m *SessionBoundManager) execIMRequest(
+	ctx context.Context, sessionID, sandboxID string, request RemoteExecRequest,
+) (*ExecuteResult, error) {
 	expected, err := expectedIMSandbox(ctx, sessionID)
 	if err != nil || expected != sandboxID {
 		return nil, errors.New("octo sandbox: binding changed")
@@ -302,21 +312,14 @@ func (m *SessionBoundManager) ExecIMShell(
 	if err != nil {
 		return nil, errors.New("octo sandbox: inspected binding unavailable")
 	}
-	workDir, err = cleanSessionWorkDir(workDir, false)
+	request.WorkDir, err = cleanSessionWorkDir(request.WorkDir, false)
 	if err != nil {
 		return nil, err
 	}
-	if timeout <= 0 || timeout > IMMaxCommandTime {
-		timeout = IMMaxCommandTime
+	if request.Timeout <= 0 || request.Timeout > IMMaxCommandTime {
+		request.Timeout = IMMaxCommandTime
 	}
-	request := RemoteExecRequest{
-		Command: command,
-		Shell:   true,
-		WorkDir: workDir,
-		Timeout: timeout,
-		Env:     env,
-		User:    DefaultSandboxExecUser,
-	}
+	request.User = DefaultSandboxExecUser
 	if err = setIMOutputLimit(&request, IMMaxOutputBytes/2); err != nil {
 		return nil, err
 	}
@@ -324,7 +327,7 @@ func (m *SessionBoundManager) ExecIMShell(
 	// from outside the container and stop this exact container on abnormal
 	// completion, including a modified in-container timeout binary or stream
 	// overflow. Retain the pin and report any failed stop explicitly.
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithTimeout(ctx, request.Timeout)
 	defer cancel()
 	fail := func(cause error) (*ExecuteResult, error) {
 		if stopErr := m.StopIMSession(ctx, sessionID, sandboxID); stopErr != nil {
@@ -335,10 +338,14 @@ func (m *SessionBoundManager) ExecIMShell(
 	// No live output may escape while a grant can be revoked mid-command.
 	// The guarded caller revalidates again before returning captured output.
 	request.OnOutput = nil
-	if err = m.prepareSessionDirs(
-		runCtx, handle, DefaultSandboxExecUser, SessionInputRoot, SessionOutputRoot, workDir,
-	); err != nil {
-		return fail(err)
+	// The fixed file helper operates directly on the inspected tmpfs root
+	// and opens every directory itself. Only shell commands need bootstrap.
+	if request.Shell {
+		if err = m.prepareSessionDirs(
+			runCtx, handle, request.User, SessionInputRoot, SessionOutputRoot, request.WorkDir,
+		); err != nil {
+			return fail(err)
+		}
 	}
 	started := time.Now()
 	result, err := m.client.Exec(runCtx, handle, request)

@@ -32,7 +32,7 @@ type ReadFileTool struct {
 
 type ReadFileInput struct {
 	Path       string `json:"path" jsonschema:"Path inside the current session sandbox (relative to /workspace), skill:// resource, saved web:// page, attachment://<handle> (attachment images use attachment://<handle>/images/N), or resource://<handle> for generated files and authorized knowledge-base resources"` //nolint:lll // JSON schema tags must remain on one line.
-	LineOffset int    `json:"line_offset,omitempty" jsonschema:"Web, artifacts and attachments: character offset within a long line; continue at next_line_offset"`                                                                                                                                                       //nolint:lll // JSON schema tags must remain on one line.
+	LineOffset int    `json:"line_offset,omitempty" jsonschema:"Web, skills, artifacts and attachments: character offset within a long line; continue at next_line_offset"`                                                                                                                                               //nolint:lll // JSON schema tags must remain on one line.
 	Offset     int    `json:"offset,omitempty" jsonschema:"1-based line number; continue at next_offset"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"Text lines (default 2000); attachment images (default 1, max 4; full always 1)"` //nolint:lll // JSON schema tags must remain on one line.
 	MaxBytes   int64  `json:"max_bytes,omitempty" jsonschema:"Text byte budget; at most 65536 (web: 51200)"`
@@ -148,14 +148,12 @@ func (t *ReadFileTool) updateDescription() {
 		}
 	}
 	if t.skills != nil && t.skills.IsEnabled() {
-		scopes = append(scopes, "Skill resources: skill://<name>/SKILL.md loads the allowed skill's "+
-			"instructions, file list and execution guidance; "+
-			"skill://<name>/<relative-file> reads a bundled resource. "+
-			"These are package resources, not shell paths or arbitrary host files.")
+		scopes = append(scopes, "Allowed skill packages only: skill://<name>/SKILL.md for instructions and usage, "+
+			"skill://<name>/ for paths (query or offset), skill://<name>/<file> for resources. No host access.")
 	}
 	t.description = "Read files from the available sources.\n" + strings.Join(scopes, "\n") +
 		"\nText: offset is a 1-based line; limit defaults to 2000; max_bytes is capped at 65536. " +
-		"Continue with next_offset and next_line_offset (web/attachments). " +
+		"Continue with next_offset and next_line_offset (web/skills/artifacts/attachments). " +
 		"query finds lines containing all words, case-insensitively; regex=true matches one expression. " +
 		"Read around a match with offset and no query. Other binary content is suppressed. " +
 		"Image descriptions: use brief + focus for an overview. For exact chart/table values, comparisons or " +
@@ -210,9 +208,12 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			return result, err
 		}
 	}
+	if strings.HasPrefix(input.Path, "skill://") {
+		return t.readSkillResource(ctx, input), nil
+	}
 	if input.LineOffset != 0 {
 		return &types.ToolResult{
-			Success: false, Error: "line_offset is supported only for web:// and attachment:// files",
+			Success: false, Error: "line_offset is supported only for web://, skill:// and attachment:// files",
 		}, nil
 	}
 	if strings.HasPrefix(input.Path, types.ResourceScheme) {
@@ -223,9 +224,6 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			}, nil
 		}
 		return t.readKnowledgeResource(ctx, input)
-	}
-	if strings.HasPrefix(input.Path, "skill://") {
-		return t.readSkillResource(ctx, input), nil
 	}
 	if t.workspace == nil {
 		return &types.ToolResult{
@@ -250,13 +248,16 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 		return fail(fmt.Errorf("skills are not enabled for this reader"))
 	}
 	name, rel, ok := strings.Cut(strings.TrimPrefix(input.Path, "skill://"), "/")
-	if !ok || name == "" || rel == "" {
+	if input.LineOffset < 0 || (input.LineOffset != 0 && strings.TrimSpace(input.Query) != "") {
+		return fail(fmt.Errorf("line_offset must be non-negative and cannot be combined with query"))
+	}
+	if !ok || name == "" {
 		return fail(fmt.Errorf("use skill://<name>/SKILL.md or skill://<name>/<relative-file>"))
 	}
 	// Reject traversal before normalization; resolving one skill must never
 	// authorize another skill or an absolute host path.
-	for _, segment := range strings.Split(rel, "/") {
-		if segment == ".." || segment == "." || segment == "" {
+	for segment := range strings.SplitSeq(rel, "/") {
+		if segment == ".." || segment == "." || (rel != "" && segment == "") {
 			return fail(fmt.Errorf("skill resource must have a canonical relative file path without traversal"))
 		}
 	}
@@ -279,7 +280,15 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 		return fail(fmt.Errorf("skill %q is not available to this agent", name))
 	}
 	var content string
-	if rel == skills.SkillFileName {
+	var files []string
+	switch rel {
+	case "":
+		var err error
+		files, err = t.skills.ListSkillFiles(ctx, name)
+		if err != nil {
+			return fail(err)
+		}
+	case skills.SkillFileName:
 		skill, err := t.skills.LoadSkill(ctx, name)
 		if err != nil {
 			return fail(err)
@@ -288,7 +297,9 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 		fmt.Fprintf(&b, "# %s\n\n%s\n\n", skill.Name, skill.Description)
 		// Keep execution guidance before potentially long instructions so the
 		// first page identifies the correct runtime even for large skills.
-		if t.shell {
+		if t.skills.IsInstructionOnly(name) {
+			b.WriteString("Instruction-only skill. No sandbox or script execution is required or granted.\n\n")
+		} else if t.shell {
 			dir, installed := t.skills.SandboxSkillDir(name)
 			if !installed {
 				dir = "a session directory prepared automatically from this skill package"
@@ -316,7 +327,7 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 			fmt.Fprintf(&b, "\n\n## Bundled files\nRead these relative paths under skill://%s/:\n\n%s", name, tree)
 		}
 		content = b.String()
-	} else {
+	default:
 		var err error
 		content, err = t.skills.ReadSkillFile(ctx, name, rel)
 		if err != nil {
@@ -332,7 +343,13 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 		return fail(fmt.Errorf("skill resource exceeds the %d-byte read limit; "+
 			"split the package resource into smaller files", maxReadSandboxDownloadBytes))
 	}
-	result := renderFilePage(ctx, input, []byte(content), resolveSessionID(ctx), input.Path, "skill://"+name)
+	var result *types.ToolResult
+	if rel == "" {
+		paths, size := listedSkillPaths(files)
+		result = renderFileLines(ctx, input, paths, resolveSessionID(ctx), input.Path, "skill://"+name, size, false)
+	} else {
+		result = renderFilePage(ctx, input, []byte(content), resolveSessionID(ctx), input.Path, "skill://"+name)
+	}
 	if result.Data != nil {
 		result.Data["skill_name"] = name
 		result.Data["file_path"] = rel

@@ -768,7 +768,15 @@ func (c *DockerRemoteClient) streamExec(
 	defer closeStream()
 
 	if stdin != "" {
-		if _, err := attached.Conn.Write([]byte(stdin)); err != nil {
+		// A large upload can block before the output cancellation loop starts.
+		// Close the hijacked connection on cancellation even during that write.
+		stop := context.AfterFunc(ctx, closeStream)
+		_, err := io.WriteString(attached.Conn, stdin)
+		stop()
+		if ctx.Err() != nil {
+			return "", "", dockerError("Exec", ctx.Err())
+		}
+		if err != nil {
 			return "", "", dockerError("Exec", fmt.Errorf("write stdin: %w", err))
 		}
 	}

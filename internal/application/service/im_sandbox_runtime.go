@@ -378,6 +378,8 @@ func withIMSkillRevalidator(ctx context.Context, check imSkillRevalidator) conte
 }
 
 type imSandboxBackend interface {
+	StageIMSkillBatch(context.Context, string, string, string, []sandbox.SessionWorkspaceFile, bool) error
+	VerifyIMSkill(context.Context, string, string, string, string) (bool, error)
 	sandbox.SessionFileStore
 	EnsureIMSession(context.Context, string, bool) (string, error)
 	StopIMSession(context.Context, string, string) error
@@ -603,6 +605,42 @@ func (m *imGuardedSandbox) ExecApprovedSkill(
 	return m.execWatched(safe, sid, id, command, workDir, timeout, env)
 }
 
+// Hold the turn barrier and watch grant, binding and version throughout I/O.
+func (m *imGuardedSandbox) withSkillStage(
+	ctx context.Context, sid string, run func(context.Context, string) error,
+) error {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	if !ok || !grant.AllowSkills || !sandbox.IsIMSkillStaging(ctx) {
+		return types.ErrIMSandboxDenied
+	}
+	safe, id, done, err := m.guard(ctx, sid)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return m.withAuthorizationWatch(safe, sid, id, true, func(call context.Context) error {
+		return run(call, id)
+	})
+}
+
+func (m *imGuardedSandbox) StageIMSkillBatch(
+	ctx context.Context, sid, dir string, files []sandbox.SessionWorkspaceFile, first bool,
+) error {
+	return m.withSkillStage(ctx, sid, func(call context.Context, id string) error {
+		return m.backend.StageIMSkillBatch(call, sid, id, dir, files, first)
+	})
+}
+
+func (m *imGuardedSandbox) VerifyIMSkill(ctx context.Context, sid, dir, digest string) (bool, error) {
+	var intact bool
+	err := m.withSkillStage(ctx, sid, func(call context.Context, id string) error {
+		var err error
+		intact, err = m.backend.VerifyIMSkill(call, sid, id, dir, digest)
+		return err
+	})
+	return intact && err == nil, err
+}
+
 func (m *imGuardedSandbox) EnsureSessionDir(ctx context.Context, sid, p string) error {
 	safe, _, done, err := m.guard(ctx, sid)
 	if err != nil {
@@ -653,7 +691,7 @@ func (m *imGuardedSandbox) StatSessionFile(ctx context.Context, sid, p string) (
 
 const imMaxSandboxReadFileBytes int64 = 4 << 20
 
-// ReadSessionFile serves tools and bounded Skill integrity checks.
+// ReadSessionFile serves tools. Approved packages use separate digest checks.
 // Images (e.g. visual QA sheets and generated charts) routinely exceed the 256 KiB
 // shell stdout cap, so read_file permits up to 4 MiB while shell output stays 256 KiB.
 func (m *imGuardedSandbox) ReadSessionFile(ctx context.Context, sid, p string) ([]byte, error) {
