@@ -1,6 +1,6 @@
 # 六个项目怎样组织智能体协作
 
-[产品要求](PRD.md#72-多智能体协作) · [业问方案](experts-and-access.md#方案总览) · [产品子智能体](knowledge-relay.md#产品子智能体如何接任务) · [实施与验收](PLAN.md#产品子智能体修订与恢复顺序)
+[配置与界面研究](#配置和操作体验) · [产品要求](PRD.md#72-多智能体协作) · [业问方案](experts-and-access.md#方案总览) · [产品子智能体](knowledge-relay.md#产品子智能体如何接任务) · [实施与验收](PLAN.md#产品子智能体修订与恢复顺序)
 
 **第一轮研究，2026-12-15。** 研究问题是员工只找业问时，谁理解需求、谁处理子问题、谁判断做完、谁对员工交付。下文按公开文档和固定提交阅读源码，链接中的提交号用于复查，未安装这六套产品或做横向性能、准确率测试。OMP 在本次指 oh-my-pi，Orca 指 Stably 的开发工具。开源实现只证明该快照存在相应路径，不能证明商业版开通、具体部署可用或 Octo IM 已验收。
 
@@ -59,6 +59,25 @@
 | OMP 的持续协作 | Vibe 模式支持继续使用工作者，运行中纠偏和空闲后继续采用不同路径，按本轮作业等待。见 [协作模式](https://github.com/can1357/oh-my-pi/blob/0ba1ad185a1dc7a8950b5afb99832c53c71d184b/docs/vibe-mode.md#L22-L65)、[工作轮次](https://github.com/can1357/oh-my-pi/blob/0ba1ad185a1dc7a8950b5afb99832c53c71d184b/packages/coding-agent/src/vibe/runtime.ts#L910-L1074)、[任务观察](https://github.com/can1357/oh-my-pi/blob/0ba1ad185a1dc7a8950b5afb99832c53c71d184b/docs/agent-hub.md#L24-L82) | 可续问同一成员，不复用旧任务身份。强制模式要检查实际工作，不能只提示模型尽量并行 |
 | OpenCode 的双重角色 | 同一智能体可用作主智能体、成员或两者。新建子会话传入具体任务，续派校验父会话。见[角色文档](https://opencode.ai/docs/agents/#modes)、[委派与接续](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/core/src/tool/plugin/subagent.ts#L34-L258)、[深度检查](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/core/src/session/subagent-depth.ts#L7-L22) | 一份档案按任务选择角色。业问还要校验入口、组织团队和接受委派三项资格，分别处理 |
 | OpenCode 的终态与界面 | 子执行先保存报告再通知父会话，桌面时间线保留入口，详情呈现执行过程。见 [回报](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/core/src/session/execution/subagent-report.ts#L90-L229)、[桌面卡片](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/desktop/crates/session-view/src/subagent_card.rs#L1-L53)、[任务控制](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/tui/src/routes/session/composer/subagents-tab.tsx#L123-L201) | 用户看业务进度，有权人员展开诊断。面板隐藏成员不构成服务端权限控制 |
+
+## 配置和操作体验
+
+2026-12-16 按第一轮的六个提交复核前端组件。Multica、Orca 和 T3 Code 重点看表单、权限和恢复。Codex、OpenCode、OMP 取自终端界面，只借鉴信息优先级和动作归属。下表左列为可复查的源码行为，右列是业问的设计选择。未安装运行第三方应用，未将这些页面作为业问的视觉稿。
+
+| 参考项目与交互证据 | 在业问什么地方采用 |
+|---|---|
+| Multica 在创建后继续处理入队，重名定位名称，入队失败可单独提示。普通编辑和授权使用不同提交方式。见 [创建与局部失败](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/agents/create/use-create-agent-submit.ts#L26-L140)、[保存资料](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/agents/components/agent-detail-inspector.tsx#L128-L150)、[权限编辑](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/agents/components/inspector/access-picker.tsx#L352-L385) | 资料沿用原表单的保存按钮。明确哪些只保留在表单、哪些已独立保存。已建对象的后续操作失败时只补该步 |
+| Multica 将未绑定、无权查看、运行环境离线、加载失败、不支持等状态分开。见 [技能状态](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/agents/components/tabs/skills-tab.tsx#L261-L343) | 技能中心和智能体编辑器都显示同一绑定及限制原因。未知不能覆写为空，不能让用户为看列表先进入沙箱 |
+| Multica 切换负责人时消除重复选择。管理员可切换查看各成员简报。见 [组队操作](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/modals/create-squad.tsx#L77-L141)、[成员简报](https://github.com/multica-ai/multica/blob/9fd6afeb7b6666e88dd52cfc752f053fc34eb424/packages/views/squads/components/squad-handoff-sections.tsx#L149-L198) | 原团队弹窗只留一个负责人选择。按成员预览本轮分工和必要材料，外部成员显示拟发正文。业问允许负责人留空 |
+| Orca 创建失败定位问题，选人时可检索并说明不可选原因，保存包含版本信息。见 [创建校验](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/renderer/src/components/bots/NewBotDialog.tsx#L196-L266)、[成员搜索](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/renderer/src/components/bots/BotGroupMembersDialog.tsx#L57-L174) | 来源、成员用业务名称选择。冲突时保留当前输入并核对版本。已失效的负责人需要重新选择，不能悄悄替换 |
+| Orca 保留刷新失败前的待办并提示已过期，支持按范围停止并标注未确认项。见 [待办与断连](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/renderer/src/components/bots/BotGroupItemsPanel.tsx#L322-L374)、[停止范围](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/renderer/src/components/bots/BotGroupChat.tsx#L179-L216) | 在仍有查看权时保留只读旧状态。停止当前分支、停止整项、停止等待远端分别说明后果。权限失效立即收起受限内容 |
+| T3 Code 检查选定环境能否用某个模型，另行设置子任务打开方式和展开偏好。见 [模型与环境](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/settings/useScopedModelAvailability.ts#L29-L78)、[打开位置](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/settings/SettingsPanels.tsx#L1468-L1517)、[自动展开偏好](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/settings/SettingsPanels.tsx#L1884-L1909) | 显示当前入口下模型不可用的原因。个人展开详情的偏好不写回共享协作策略。首期复用已有时间线，不增设布局开关 |
+| T3 Code 区分审批、待输入和运行状态。审批关联具体请求，恢复和普通发送互斥。见 [子任务状态](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/chat/ThreadSubagentsPanel.tsx#L456-L516)、[审批归属](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/chat/ChildThreadApprovals.tsx#L21-L90)、[恢复与发送](https://github.com/pingdotgg/t3code/blob/b73163302f54f0b9182704918f68719e16addeb5/apps/web/src/components/chat/useComposerResume.ts#L89-L147) | 待处理动作优先展示，标明请求来自哪个成员。恢复中防重复提交，未知回执先核对，不能靠前端按钮禁用保证幂等 |
+| Codex 在有限空间列出需要审批的来源，可进入对应线程。见 [待审批摘要](https://github.com/openai/codex/blob/8c0af20cc066e44b6848e69ea228fedc28db984c/codex-rs/tui/src/bottom_pane/pending_thread_approvals.rs#L40-L69)、[查看来源](https://github.com/openai/codex/blob/8c0af20cc066e44b6848e69ea228fedc28db984c/codex-rs/tui/src/bottom_pane/approval_overlay.rs#L571-L603) | 在原协作摘要显示待办总数和最先需要处理的一项。用户能回到对应成员和原问题，不必逐个展开寻找 |
+| OpenCode 选择器展示描述与当前选项，活跃列表支持筛选、跳转和中断。见 [成员选择器](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/tui/src/component/dialog-agent.tsx#L6-L33)、[筛选与定位](https://github.com/anomalyco/opencode/blob/dc4ba4223f5798f938e705fb236d14caf71a4e5f/packages/tui/src/routes/session/composer/subagents-tab.tsx#L128-L199) | 选择智能体时同时看职责和来源。同名按维护方或产品区分。查看详情返回时保留原题、筛选和滚动位置 |
+| OMP 分开处理任务摘要、当前活动、状态和父子层级。见 [任务与活动](https://github.com/can1357/oh-my-pi/blob/0ba1ad185a1dc7a8950b5afb99832c53c71d184b/packages/coding-agent/src/ui/overlays/pickers/agent-hub-model.ts#L20-L82)、[时长与树形结构](https://github.com/can1357/oh-my-pi/blob/0ba1ad185a1dc7a8950b5afb99832c53c71d184b/packages/coding-agent/src/ui/overlays/pickers/agent-hub-model.ts#L154-L260) | 先说明成员负责什么，再说目前做到哪一步。详情显示依赖关系，群内省略工具参数、成本和内部工作记录 |
+
+[转到业问局部设计与交互验收](experience-and-consolidation.md#配置和交互细化)。
 
 ## 三种方案的取舍
 
