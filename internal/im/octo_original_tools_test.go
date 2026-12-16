@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func listNativeOriginals(t *testing.T, ctx context.Context) ([]types.Tool, octobusiness.SessionArtifactResult) {
+func listNativeOriginals(ctx context.Context, t *testing.T) ([]types.Tool, octobusiness.SessionArtifactResult) {
 	t.Helper()
 	tools := octobusiness.SessionArtifactTools(ctx)
 	require.Len(t, tools, 2)
@@ -41,7 +41,7 @@ func TestOctoSessionArtifactToolsSelectedOriginal(t *testing.T) {
 	item := f.saveDrafts(t, 2, 1, "")
 	req := f.admit(t, "owner", "group", "请把刚才那三份中的第二份发来", "")
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
-	tools, listed := listNativeOriginals(t, ctx)
+	tools, listed := listNativeOriginals(ctx, t)
 	require.NotEmpty(t, listed.Selection)
 	require.Equal(t, item.Expires, listed.ExpiresAt)
 	require.LessOrEqual(t, listed.SelectionUntil, item.Expires)
@@ -83,7 +83,7 @@ func TestOctoSessionArtifactToolsNoSendIntent(t *testing.T) {
 	for _, text := range []string{"查看文件", "只看清单，先不要发我", "文件没收到", "不要把上一轮的文件发给我", "修改后把文件发给我", "怎样重发文件？", "请把上次0个文件发给我", "把之前一一份文件发给我", "把之前三份文件发我"} {
 		req := f.admit(t, "owner", "group", text, "")
 		ctx := f.service.businessContext(req.ctx, req, req.scope)
-		tools, listed := listNativeOriginals(t, ctx)
+		tools, listed := listNativeOriginals(ctx, t)
 		require.Empty(t, listed.Selection, text)
 		result, err := tools[1].Execute(ctx, originalSelectionArgs(t, "forged"))
 		require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestOctoSessionArtifactToolsRecheck(t *testing.T) {
 			f.save(t, false)
 			req := f.admit(t, "owner", "group", "把上次的文件发给我", "1")
 			ctx := f.service.businessContext(req.ctx, req, req.scope)
-			tools, listed := listNativeOriginals(t, ctx)
+			tools, listed := listNativeOriginals(ctx, t)
 			require.NotEmpty(t, listed.Selection)
 			switch scenario {
 			case "stopped":
@@ -122,7 +122,7 @@ func TestOctoSessionArtifactToolsRecheck(t *testing.T) {
 				p.TenantID++
 				ctx = octobusiness.WithPrincipal(ctx, p)
 			case "new-selection":
-				_, newer := listNativeOriginals(t, ctx)
+				_, newer := listNativeOriginals(ctx, t)
 				require.NotEqual(t, listed.Selection, newer.Selection)
 			case "revoked-on-read":
 				f.files.onRead = func() { f.adapter.revoked.Store(true) }
@@ -162,7 +162,7 @@ func TestOctoSessionArtifactToolsFailClosed(t *testing.T) {
 			case "disabled":
 				require.Empty(t, tools)
 			case "unknown":
-				_, listed := listNativeOriginals(t, ctx)
+				_, listed := listNativeOriginals(ctx, t)
 				require.Empty(t, listed.Selection)
 				require.Equal(t, "unknown", listed.Files[0].State)
 			default:
@@ -204,7 +204,7 @@ func TestOctoSessionArtifactToolsSameName(t *testing.T) {
 	f := newSelectionFixture(t, false)
 	req := f.admit(t, "owner", "group", "把上次的两份文件都发给我", "1")
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
-	_, listed := listNativeOriginals(t, ctx)
+	_, listed := listNativeOriginals(ctx, t)
 	require.Len(t, listed.Files, 2)
 	require.Empty(t, listed.Selection)
 	require.Empty(t, f.transport.sent)
