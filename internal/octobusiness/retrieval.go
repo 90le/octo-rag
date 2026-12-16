@@ -201,6 +201,22 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 // A search can return useful passages from some targets while others failed.
 // Preserve its successful result for the caller, but latch the trace failure.
 func hasPartialFailures(data map[string]any) bool {
+	// Older tools omit this field. Once supplied, only a non-empty set of
+	// completed searches can support an absence claim, including after JSON replay.
+	if raw, exists := data["retrieval_status"]; exists {
+		switch statuses := raw.(type) {
+		case map[string]string:
+			if !completeSources(statuses) {
+				return true
+			}
+		case map[string]any:
+			if !completeSources(statuses) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
 	// An embedding outage can degrade hybrid retrieval to keyword-only.
 	// Explicit keyword/semantic requests on single-index KBs are normal.
 	if data["requested_mode"] == "hybrid" && data["mode_fallbacks"] != nil {
@@ -240,6 +256,16 @@ func hasPartialFailures(data map[string]any) bool {
 	default:
 		return true
 	}
+}
+
+func completeSources[T any](statuses map[string]T) bool {
+	for id, value := range statuses {
+		status, _ := any(value).(string)
+		if id == "" || (status != "ok" && status != "empty") {
+			return false
+		}
+	}
+	return len(statuses) > 0
 }
 
 func (t *trackedRetrieval) countsAsCompletedSearch(result *types.ToolResult) bool {
