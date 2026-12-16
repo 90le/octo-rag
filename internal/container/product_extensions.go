@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/router"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -23,7 +24,12 @@ func registerProductExtensions(c *dig.Container) {
 	must(c.Provide(service.NewOctoAgentToolExtensions))
 	must(c.Decorate(service.WithAgentToolExtensions))
 	must(c.Provide(func(db *gorm.DB, sessions interfaces.SessionService, models interfaces.ModelService) *octointegration.Handler {
-		return octointegration.NewHandler(db).WithEmployeeExperts(sessions, models).WithRelayProbe(octoIM.ProbeRelay).WithRelayBots(octoIM.ListRelayBots)
+		return octointegration.NewHandler(db).WithEmployeeExperts(sessions, models).
+			WithRelayProbe(octoIM.ProbeRelay).WithRelayBots(octoIM.ListRelayBots).
+			WithRelayChannelPolicy(func(cfg map[string]any) bool {
+				policy, err := im.ReadOctoTeamPolicy(cfg)
+				return err == nil && policy.Mode != types.CollaborationModeOff
+			})
 	}))
 	must(c.Provide(service.NewOctoBusiness))
 	must(c.Provide(octobusiness.NewHandler))
@@ -79,6 +85,7 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 	must(collab.Runtime.RegisterExecutor(executor))
 	return imExtension{
 		register: func(s *im.Service) {
+			s.ConfigureProductRelayModels(models)
 			sessions.SetOctoSessionBridge(s.OctoSessionBridge())
 			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutor(db, executor, business))
 		},

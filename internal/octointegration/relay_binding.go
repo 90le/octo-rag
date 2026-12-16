@@ -53,7 +53,7 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 			return nil, ErrRelayDenied
 		}
 		if !t.Enabled || !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
-			if question != "" && relayMentionKind(&rule, question) != "" {
+			if question != "" && discoveryCapability(&rule).mention(question) != "" {
 				return nil, ErrRelayDenied
 			}
 			continue
@@ -149,6 +149,9 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	if in.LocalOnly || relayLocalOnly(in.Question) || in.FollowupTurnID != "" {
 		return nil, ErrRelayDenied
 	}
+	if decision.Reason == "compare" {
+		return s.plannedParts(ctx, tenant, in, decision)
+	}
 	parts := []string{in.Question}
 	if decision.Action == "clarify" {
 		if pair := ExpertComparison(in.Question); len(pair) == 2 {
@@ -174,7 +177,11 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 			return nil, ErrRelayDenied
 		}
 		seen[d.TargetID] = true
-		out = append(out, RelayProductQuestion{Product: v.Rule.Name, Question: in.Question})
+		part := RelayProductQuestion{Product: v.Rule.Name, Question: in.Question}
+		if in.Planner != nil {
+			part.pin = relaySelectionPin{d.TargetID, d.Revision}
+		}
+		out = append(out, part)
 	}
 	return out, nil
 }

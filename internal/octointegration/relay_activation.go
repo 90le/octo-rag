@@ -101,16 +101,16 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		respond(c, 0, nil, errStalePreview)
 		return
 	}
-	if !req.Context {
-		view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
-		if err != nil {
-			respond(c, 0, nil, err)
-			return
-		}
-		if view.Rule != nil && view.Rule.BusinessContext != "" {
-			respond(c, 0, nil, ErrInvalid)
-			return
-		}
+	view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
+	if err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	// Legacy read-only confirmation cannot opt into additional reasons
+	// for disclosure. A newer grant must explicitly approve that choice.
+	if view.Rule == nil || view.Rule.ConsultExpired || !req.Context && view.Rule.BusinessContext != "" {
+		respond(c, 0, nil, ErrInvalid)
+		return
 	}
 	data, err := h.probeTarget(ctx, workspace, id, req.Revision, req.Confirmation)
 	respond(c, http.StatusOK, data, err)
@@ -133,6 +133,10 @@ type relaySnapshot struct {
 // the IM service here (it consumes this package) and read only its two Octo
 // references with the same strict secret decoder. Never return credentials.
 func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]string, error) {
+	return relaySourceAgentBindings(db, tenant, scopes, lock, "", nil)
+}
+
+func relaySourceAgentBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool, agent string, policy func(map[string]any) bool) ([]string, error) {
 	var rows []struct {
 		ID          string
 		AgentID     string
@@ -182,8 +186,16 @@ func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) 
 			continue
 		}
 		bot, err := utils.DecryptStoredSecret(ref.Bot)
-		if err != nil || previous != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) {
+		if err != nil || previous != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) || (agent != "" && row.AgentID != agent) {
 			return nil, ErrIdentityUnverified
+		}
+		if agent != "" {
+			// Share the native IM policy decoder. A malformed or disabled
+			// channel must not become usable just because this is a dry run.
+			var cfg map[string]any
+			if policy == nil || json.Unmarshal(row.Credentials, &cfg) != nil || !policy(cfg) {
+				return nil, ErrIdentityUnverified
+			}
 		}
 		conn := byAccount[account]
 		if conn == nil {

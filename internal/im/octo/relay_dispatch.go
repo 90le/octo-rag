@@ -56,6 +56,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
 	f := &relayChannel{relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
+	if !f.consultationEnabled(ctx) {
+		return false, nil
+	}
+	// Pin one bounded decision cache to the receipt. Missing models fail
+	// closed inside the planner and cannot reactivate legacy rule dispatch.
+	f.planner = oi.NewRelayPlanner(in.Model)
 	role, err := f.role(ctx)
 	if err != nil {
 		return false, nil
@@ -75,7 +81,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	if strategy == "local_first" {
 		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
-		if e != nil || local != "" {
+		if e != nil || (local != "" && !f.allowLocalGap(ctx)) {
 			return false, nil
 		}
 		f.localMiss = true
@@ -94,12 +100,25 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// boundaries can be validated independently without sending the whole text.
 	splitQuestion := err == nil && d.Reason == "mixed_question" || errors.Is(err, oi.ErrInvalid) && strings.Contains(input.Question, "\n")
 	if splitQuestion && f.followup == "" && strings.ContainsAny(input.Question, ";；\n") {
-		split := oi.RelayDecision{Action: "clarify"}
+		split := oi.RelayDecision{Action: "clarify", Reason: "mixed_question"}
 		if _, e := s.ProductParts(ctx, a.tenantID, input, split); e == nil {
 			d, err = split, nil
 		}
 	}
 	if err != nil || d.Action == "local" {
+		return false, nil
+	}
+	if d.Action == "clarify" && d.Reason != "compare" && d.Reason != "mixed_question" {
+		if claimed != 0 || in.Recheck(ctx) != nil {
+			return true, oi.ErrRelayDenied
+		}
+		return true, in.Reply(ctx, "请补充产品名称或业务场景，方便确认要核实的问题。")
+	}
+	// An external-only relay must not satisfy a mandatory internal review.
+	// Let the main agent schedule that work; an existing claim cannot start
+	// a second answer. Clarifications above need no internal assignment.
+	if (in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired) ||
+		im.OctoTeamPolicyFor(in.Channel).Mode == types.CollaborationModeRequired {
 		return false, nil
 	}
 	if len(oi.ExpertComparison(input.Question)) == 2 && d.Action != "clarify" {
@@ -108,7 +127,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	if d.Action == "local_first" {
 		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
-		if e != nil || local != "" {
+		if e != nil || (local != "" && !f.allowLocalGap(ctx)) {
 			return false, nil
 		}
 		f.localMiss = true
@@ -132,7 +151,14 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 	}
 	policy := im.OctoTeamPolicyFor(in.Channel)
-	if d.Action == "joint" || d.Action == "clarify" {
+	if d.Action == "clarify" && in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeOff {
+		// Only after a verified, independent external grant. Compare the
+		// requested products directly without resolving any internal team.
+		policy.MaxConcurrency = 1
+		if in.AgentPolicy.TimeoutSeconds > 0 {
+			policy.TimeoutSeconds = min(policy.TimeoutSeconds, in.AgentPolicy.TimeoutSeconds)
+		}
+	} else if d.Action == "joint" || d.Action == "clarify" {
 		policy = in.JointPolicy()
 		if policy.Mode == types.CollaborationModeOff {
 			return false, nil
@@ -162,9 +188,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			return true, in.Reply(ctx, "请按产品分别说明要核实的问题，每个产品单独写一句。")
 		}
 		for _, part := range f.products {
-			sub := input
-			sub.Product, sub.Question = part.Product, part.Question
-			selected, e := s.Route(ctx, a.tenantID, sub)
+			selected, e := s.RoutePart(ctx, a.tenantID, input, part)
 			if e != nil || !f.selectTarget(selected) {
 				return true, oi.ErrRelayDenied
 			}

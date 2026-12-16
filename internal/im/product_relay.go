@@ -8,9 +8,18 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
+
+// ConfigureProductRelayModels is called once when the Octo extension is registered.
+func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
+	s.relayModels = models
+}
 
 // ProductRelayInput is a capability for one authenticated text question.
 // Recheck before every external operation. Local searches only the original
@@ -24,8 +33,10 @@ type ProductRelayInput struct {
 	AgentPolicy                                       *types.CollaborationConfig
 	expertPolicy                                      func() *types.CollaborationConfig
 	Recheck                                           func(context.Context) error
+	Model                                             func(context.Context) (chat.Chat, error)
 	Progress                                          func()
 	Local                                             func(context.Context) (string, error)
+	LocalGap                                          func(context.Context) bool
 	Reply                                             func(context.Context, string) error
 }
 
@@ -57,7 +68,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 || req.agent == nil {
 		return false
 	}
-	if isOctoConfirmation(ctx) {
+	if isOctoConfirmation(ctx) || octobusiness.WantsFileSaveOnly(imQuestionText(&b.msg)) {
 		return false
 	}
 	if ctx.Err() != nil || collaboration.FromContext(ctx) != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||
@@ -94,7 +105,8 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
-		Recheck:     turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
+		Recheck:     turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
+		Reply: turn.reply, Local: turn.local, LocalGap: turn.localGap,
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -153,6 +165,8 @@ type productRelayTurn struct {
 	progress                            ProcessingProgress
 	stopProgress                        context.CancelFunc
 	localRefs                           []*types.SearchResult
+	gapRefs                             []*types.SearchResult
+	recheckGap                          func(context.Context) bool
 	localKBs                            []string
 	verifyExperts                       func(context.Context) error
 }
@@ -172,11 +186,29 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	}
 	t.mu.Lock()
 	verify := t.verifyExperts
+	recheckGap := t.recheckGap
 	t.mu.Unlock()
-	if verify != nil && verify(check) != nil {
+	if (verify != nil && verify(check) != nil) || (recheckGap != nil && !recheckGap(check)) {
 		return ErrScopeDenied
 	}
 	return nil
+}
+
+// Model resolution must use the admitted tenant and entry agent, even when the
+// runtime worker passes a detached context. No candidate means no model lookup.
+func (t *productRelayTurn) model(caller context.Context) (chat.Chat, error) {
+	if t.recheck(caller) != nil {
+		return nil, ErrScopeDenied
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(caller, cancel)
+	defer stop()
+	model, err := relayplanner.AgentModel(ctx, t.binding.service.relayModels, t.req.agent)
+	if err != nil || model == nil || ctx.Err() != nil || t.recheck(caller) != nil {
+		return nil, ErrScopeDenied
+	}
+	return model, nil
 }
 
 func (t *productRelayTurn) batchProgress(status types.ChannelCollaborationStatus) {
@@ -271,20 +303,28 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 }
 
 func (t *productRelayTurn) currentSource(ctx context.Context, ref *types.SearchResult) (string, bool) {
-	b := t.binding
-	if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || !slices.Contains(t.req.scope.KnowledgeBaseIDs, ref.KnowledgeBaseID) ||
-		!types.IMKnowledgeScopeAllows(t.ctx, ref.KnowledgeBaseID) {
-		return "", false
-	}
-	k, err := b.service.knowledgeService.GetKnowledgeByID(ctx, ref.KnowledgeID)
-	if err != nil || !types.IsCurrentReferenceDocument(k) || k.TenantID != b.tenantID {
-		return "", false
-	}
-	var chunk types.Chunk
-	if err := b.service.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?", ref.ID, b.tenantID, ref.KnowledgeID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil || !types.MatchesReferenceChunk(k, &chunk, ref) {
+	k := t.currentDocument(ctx, ref)
+	if k == nil {
 		return "", false
 	}
 	return markdownSourceTitle(safeOctoSourceTitle(k.Title)), true
+}
+
+func (t *productRelayTurn) currentDocument(ctx context.Context, ref *types.SearchResult) *types.Knowledge {
+	b := t.binding
+	if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || !slices.Contains(t.req.scope.KnowledgeBaseIDs, ref.KnowledgeBaseID) ||
+		!types.IMKnowledgeScopeAllows(t.ctx, ref.KnowledgeBaseID) {
+		return nil
+	}
+	k, err := b.service.knowledgeService.GetKnowledgeByID(ctx, ref.KnowledgeID)
+	if err != nil || !types.IsCurrentReferenceDocument(k) || k.TenantID != b.tenantID {
+		return nil
+	}
+	var chunk types.Chunk
+	if err := b.service.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?", ref.ID, b.tenantID, ref.KnowledgeID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil || !types.MatchesReferenceChunk(k, &chunk, ref) {
+		return nil
+	}
+	return k
 }
 
 // Retrieval never invokes the Agent, stores an intermediate answer, or sends
@@ -345,5 +385,9 @@ func (t *productRelayTurn) local(caller context.Context) (string, error) {
 		return "", ErrScopeDenied
 	}
 	t.localRefs = append(t.localRefs, refs...)
+	t.gapRefs = nil
+	if types.RequiresCompleteRetrieval(caller) && len(refs) == len(hits.Results) {
+		t.gapRefs = refs
+	}
 	return strings.Join(lines, "\n"), nil
 }

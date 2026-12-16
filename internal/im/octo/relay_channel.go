@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // relayChannel lives for one immutable source receipt. A target can use a
@@ -25,7 +26,9 @@ type relayChannel struct {
 	history            oi.RelayHistory
 	previousQuestion   string
 	localMiss          bool
+	localGap           bool
 	strategy           string
+	planner            oi.RelayPlanner
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
@@ -42,11 +45,35 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
+	in.Planner = f.planner
 	return in, err
 }
 
+// A legacy all-off configuration is not permission to consult a product.
+// ExternalChoiceAllowed verifies whether an independent choice exists.
+// ExpertRestrictions still intersects that policy with the source and role.
+func (f *relayChannel) consultationEnabled(ctx context.Context) bool {
+	return im.OctoTeamPolicyFor(f.in.Channel).Mode != types.CollaborationModeOff && f.in.AgentPolicy.Validate() == nil &&
+		f.store.ExternalChoiceAllowed(ctx, f.in.TenantID, f.in.AgentID, f.in.AgentPolicy)
+}
+
+// Only the approved revisions can use the broader "verified gap" meaning.
+// Never let a different eligible target inherit an opt-in from a peer.
+func (f *relayChannel) allowLocalGap(ctx context.Context) bool {
+	if f.in.LocalGap == nil || f.in.Recheck(ctx) != nil {
+		return false
+	}
+	for _, target := range f.candidates {
+		if f.store.ConsultExpired(ctx, target) && f.CheckRelayOrigin(ctx, target, f.origin) == nil {
+			f.localGap = f.in.LocalGap(ctx)
+			return f.localGap
+		}
+	}
+	return false
+}
+
 func (f *relayChannel) AllowedRelayTargets(ctx context.Context, tenant uint64, o oi.RelayOrigin, agent string) (string, []string, error) {
-	if !f.valid(tenant, o, f.original) || agent != f.in.AgentID || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, f.original) || agent != f.in.AgentID || f.in.Recheck(ctx) != nil || !f.consultationEnabled(ctx) {
 		return "", nil, oi.ErrRelayDenied
 	}
 	role, err := f.role(ctx)
@@ -66,7 +93,8 @@ func (f *relayChannel) RelayStrategy() string { return f.strategy }
 
 func (f *relayChannel) verifyExpertAccess(ctx context.Context, t oi.RelayTarget) error {
 	permit, strategy, err := f.store.ExpertRestrictions(ctx, t.TenantID, f.in.AgentID, f.origin.ScopeID)
-	if err != nil || strategy != f.strategy || !permit(t.ID) {
+	if err != nil || strategy != f.strategy || !permit(t.ID) || !f.consultationEnabled(ctx) ||
+		(f.localGap && !f.store.ConsultExpired(ctx, t)) {
 		return oi.ErrRelayDenied
 	}
 	for _, part := range f.selected {
