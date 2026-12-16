@@ -1342,8 +1342,9 @@ func addSearchProvenance(row map[string]any, source *types.SearchResult) {
 			row[key] = fields[key]
 		}
 	}
-	row["knowledge_filename"] = source.KnowledgeFilename
-	row["source_locators"] = "unknown"
+	if source.KnowledgeFilename != "" {
+		row["knowledge_filename"] = source.KnowledgeFilename
+	}
 	if len(source.SourceLocators) > 0 {
 		row["source_locators"] = source.SourceLocators
 	}

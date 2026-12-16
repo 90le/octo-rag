@@ -213,7 +213,8 @@ func TestSearchDocumentProvenance(t *testing.T) {
 				require.Contains(t, result.Output, "page")
 				require.NotContains(t, result.Output, "internal-block")
 			} else {
-				require.Equal(t, "unknown", row["source_locators"])
+				require.NotContains(t, row, "source_locators")
+				require.Contains(t, result.Output, `source_locators="unknown"`)
 				require.NotContains(t, result.Output, "page")
 			}
 		})
