@@ -108,8 +108,17 @@ const modules = {
       if (path.includes('/directory/bots?filter=verified')) data = {
         items: [{ name: 'Sender', account_id: 'account', verified: true, connected: true }], total: 1,
       }
-      if (path.includes('/available-scopes?')) data = [{ group_id: 'group' }, { group_id: 'dedicated', name: 'Relay' }]
-      if (path.includes('/relay/bots?account_id=account&group_id=dedicated')) data = [{ bot_uid: 'expert', name: 'Expert' }]
+      if (path.includes('/available-scopes?')) {
+        if (window.failGroups) { window.failGroups = false; throw { status: 503 } }
+        data = [{ group_id: 'group' }, { group_id: 'dedicated', name: 'Relay' }]
+        if (window.temporaryGroup) data.push({ group_id: 'temporary', name: 'Temporary' })
+      }
+      if (path.includes('/relay/bots?account_id=account&group_id=')) {
+        if (window.failBots) { window.failBots = false; throw { status: 503 } }
+        if (window.delayBots) await new Promise(resolve => { window.resumeBots = resolve })
+        data = [{ bot_uid: 'expert', name: 'Expert' }]
+        if (window.temporaryBot) data.push({ bot_uid: 'temporary', name: 'Temporary' })
+      }
       if (path.includes('/octo/scopes?')) data = ['area', 'other', 'extra'].map(id => ({
         id, group_id: 'group', display_name: 'Fixture ' + id, account_id: 'account',
         name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true,
@@ -155,6 +164,7 @@ const modules = {
         } } }
       }
       if (path === '/api/v1/octo/relay/targets') {
+        if (body.bot_uid === 'temporary') throw { status: 503 }
         target = { ...body, id: 'key', revision: 1, enabled: false }
         return { data: target }
       }
@@ -359,14 +369,57 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(relayWrites[4].body.revision, 3)
     assert.equal(await activate.isDisabled(), true)
     await back.click()
+    await relay.getByLabel('产品名称').fill('Unsaved replacement')
     await back.click()
+    // The only verified account is already selected. Reload must retry both
+    // dependent dropdowns without discarding text or repeating registration.
+    const group = relay.getByLabel('转询专用群')
+    const botPicker = relay.getByLabel('群内产品 Bot')
+    const retry = relay.getByText('重新读取', { exact: true })
+    const draftName = relay.getByLabel('产品名称')
+    await page.evaluate(() => { window.failGroups = true; window.temporaryGroup = true })
     await relay.getByRole('button', { name: /另选目标/ }).click()
-    assert.equal(await relay.getByLabel('群内产品 Bot').inputValue(), '')
+    await retry.click()
+    await group.locator('option[value=temporary]').waitFor({ state: 'attached' })
+    assert.equal(await draftName.inputValue(), 'Unsaved replacement')
+    // The failed group's authorization disappears before retry. Do not
+    // contact the stale group, even though the account itself is still valid.
+    await page.evaluate(() => { window.failBots = true })
+    await group.selectOption('temporary')
+    await retry.waitFor()
+    await page.evaluate(() => { window.temporaryGroup = false })
+    await retry.click()
+    await group.locator('option[value=temporary]').waitFor({ state: 'detached' })
+    assert.equal(await group.inputValue(), '')
+    assert.equal(await botPicker.inputValue(), '')
     assert.equal(await next.isDisabled(), true)
-    await relay.getByLabel('转询专用群').selectOption('dedicated')
-    await relay.getByLabel('群内产品 Bot').selectOption('expert')
+    assert.equal(await page.evaluate(() => window.workspaceFixture.calls.filter(path =>
+      typeof path === 'string' && path.endsWith('/relay/bots?account_id=account&group_id=temporary')).length), 1)
+    await page.evaluate(() => { window.failBots = true; window.temporaryBot = true })
+    await group.selectOption('dedicated')
+    await retry.click()
+    await botPicker.locator('option[value=temporary]').waitFor({ state: 'attached' })
+    assert.equal(await group.inputValue(), 'dedicated')
+    assert.equal(await draftName.inputValue(), 'Unsaved replacement')
+    assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.filter(call => call.path)), relayWrites)
+    await botPicker.selectOption('temporary')
+    await relay.getByLabel('普通成员').check()
+    await next.click()
+    await save.click()
+    await retry.waitFor()
+    await page.evaluate(() => { window.temporaryBot = false })
+    await retry.click()
+    await next.waitFor()
+    assert.equal(await group.inputValue(), 'dedicated')
+    assert.equal(await botPicker.inputValue(), '')
+    assert.equal(await next.isDisabled(), true)
+    assert.equal(await relay.getByLabel('普通成员').isChecked(), false)
+    assert.equal(await draftName.inputValue(), 'Unsaved replacement')
+    await botPicker.selectOption('expert')
     await next.click()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Edited')
+    assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.filter(call => call.path).map(call => call.path)),
+      [...relayWrites.map(call => call.path), targets])
     assert.equal(await save.isDisabled(), true)
     await check.click()
     await page.getByText(/每个来源/).waitFor()
@@ -537,8 +590,14 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await next.isDisabled(), true)
     await page.getByRole('button', { name: /定位填写项.*来源范围/ }).click()
     assert.equal(await relay.locator('.t-select__wrap').evaluate(el => el.contains(document.activeElement)), true)
+    const beforeSwitch = (await expertWrites()).length
+    await page.evaluate(() => { window.delayBots = true })
+    await group.selectOption('dedicated')
+    await page.waitForFunction(() => !!window.resumeBots)
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 2 })
     await relay.waitFor({ state: 'detached' })
+    await page.evaluate(() => { window.delayBots = false; window.resumeBots() })
+    assert.equal((await expertWrites()).length, beforeSwitch)
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 1 })
     await page.evaluate(() => window.workspaceFixture.ui.openSettings())
     await modal.getByText('IM 集成', { exact: true }).click()

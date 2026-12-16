@@ -498,7 +498,7 @@ function restoreProfile() {
 function reload() {
   const id = selected.value || (!detached && props.targetId)
   const previousDraft = stale.value && (dirty.value || documentText.value) ? captureProfile() : undefined
-  const dest = destination.value
+  const dest = { ...destination.value }
   void run(async () => {
     stale.value = true
     const entries: RelayTarget[] = [], accounts: OctoBotEntry[] = []
@@ -512,7 +512,7 @@ function reload() {
       accounts.push(...data.items)
       if (!data.items.length || accounts.length >= data.total) break
     }
-    if (!active) return
+    if (!active || !same(dest, destination.value)) return
     connections.value = accounts.filter(b => b.verified && b.connected)
     targets.value = entries.filter(entry => entry.group_id !== props.scope?.group_id)
     const previous = targets.value.find(entry => id ? entry.id === id : same(entry, dest))
@@ -520,40 +520,58 @@ function reload() {
     if (previous) {
       await loadTarget(previous)
       if (active && same(previous, dest)) previousProfile.value = previousDraft
-    } else if (!previousDraft || !dest.account_id) {
-      edit(null)
+    } else if (dest.account_id) {
+      // A single preselected account has no alternative to toggle to. On
+      // retry, rebuild both pickers from fresh reads, never replay a write.
+      groups.value = []
+      bots.value = []
+      if (!connections.value.some(b => b.account_id === dest.account_id)) {
+        stepBackToTarget()
+      } else {
+        await fetchGroups()
+        if (!active || !same(dest, destination.value)) return
+        if (dest.group_id && !groups.value.some(g => g.group_id === dest.group_id)) {
+          stepBackToTarget(dest.account_id)
+        } else if (dest.group_id) {
+          await fetchBots()
+          if (!active || !same(dest, destination.value)) return
+          if (dest.bot_uid && !bots.value.some(b => b.bot_uid === dest.bot_uid)) {
+            stepBackToTarget(dest.account_id, dest.group_id)
+          }
+        }
+      }
+    } else {
+      if (!previousDraft) edit(null)
       if (connections.value.length === 1) {
         destination.value.account_id = connections.value[0].account_id
         await fetchGroups()
-        if (!active) return
       }
-    } else if (!connections.value.some(b => b.account_id === dest.account_id)) {
-      // A vanished connection must not survive a failed registration.
-      stepBackToTarget()
     }
-    stale.value = false
+    if (active) stale.value = false
   })
 }
 let detached = false
-function stepBackToTarget() {
+function stepBackToTarget(account = '', group = '') {
   detached = true
   stage.value = 1
   clearDecision()
   current.value = null
   selected.value = ''
-  groups.value = []
-  bots.value = []
-  destination.value = { account_id: '', group_id: '', bot_uid: '' }
-}
-function newDestination() {
-  if (!current.value || current.value.enabled || busy.value || stale.value) return
-  // Never repoint a registered target or copy shared scope grants.
-  stepBackToTarget()
+  if (!account) groups.value = []
+  if (!group) bots.value = []
+  destination.value = { account_id: account, group_id: group, bot_uid: '' }
+  // Keep the profile and source document, not the previous recipient's
+  // permissions, preflight, strategy or disclosure context.
+  clearSuggestions()
   const defaults = emptyRule()
   Object.assign(rule.value, { roles: defaults.roles, scope_ids: defaults.scope_ids, strategy: defaults.strategy,
     reuse_policy: defaults.reuse_policy, business_context: '' })
   baseline.value = ''
   previousProfile.value = undefined
+}
+function newDestination() {
+  if (!current.value || current.value.enabled || busy.value || stale.value) return
+  stepBackToTarget()
   if (connections.value.length === 1) {
     destination.value.account_id = connections.value[0].account_id
     loadGroups()
@@ -579,21 +597,25 @@ function loadGroups() {
   void run(fetchGroups)
 }
 async function fetchGroups() {
-  const account = destination.value.account_id
+  const dest = destination.value
+  const account = dest.account_id
   const { data } = await availableScopes(account)
-  if (!active || destination.value.account_id !== account) return
+  if (!active || dest !== destination.value || dest.account_id !== account) return
   groups.value = data.filter(g => g.group_id !== props.scope?.group_id && !g.subarea_id)
   for (const g of groups.value) if (g.name) groupNames.set(JSON.stringify([account, g.group_id]), g.name + ' · ' + g.group_id)
 }
 function loadBots() {
   const dest = destination.value
   dest.bot_uid = ''; bots.value = []
-  void run(async () => {
-    const { data } = await relayBots(dest.account_id, dest.group_id)
-    if (!active || dest !== destination.value) return
-    bots.value = data
-    for (const b of data) if (b.name) botNames.set(JSON.stringify([dest.account_id, dest.group_id, b.bot_uid]), b.name + ' · ' + b.bot_uid)
-  })
+  void run(fetchBots)
+}
+async function fetchBots() {
+  const dest = destination.value
+  const { account_id: account, group_id: group } = dest
+  const { data } = await relayBots(account, group)
+  if (!active || dest !== destination.value || dest.account_id !== account || dest.group_id !== group) return
+  bots.value = data
+  for (const b of data) if (b.name) botNames.set(JSON.stringify([account, group, b.bot_uid]), b.name + ' · ' + b.bot_uid)
 }
 async function save(andCheck: boolean) {
   if (stage.value !== 2 || !canSave.value || stale.value || busy.value) return
