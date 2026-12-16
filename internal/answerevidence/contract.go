@@ -336,7 +336,7 @@ func WithContract(ctx context.Context, query string) context.Context {
 		needs:  needs,
 		documentAlternative: (intent == IntentSource || intent == IntentRelease) &&
 			!explicitSource(q) && !explicitRelease(q) && !repositoryTarget(q) &&
-			!(needs.has(IntentSource) && needs.has(IntentRelease)),
+			(!needs.has(IntentSource) || !needs.has(IntentRelease)),
 		chinese:          containsHan(query),
 		requiredReleases: namedReleaseRepositories(query),
 		requiredRepos:    namedChannelRepositories(query),
