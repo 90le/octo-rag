@@ -39,6 +39,7 @@ async function fixture(initial: SkillCatalogItem[], host = false) {
     'vue': require('vue'),
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key, te: () => false }) },
     'tdesign-vue-next': { MessagePlugin: { error: assert.fail } },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 1 }) },
     '@/stores/ui': { useUIStore: () => ({}) },
     '@/stores/deploymentCapabilities': {
       useDeploymentCapabilitiesStore: () => ({
