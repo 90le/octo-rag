@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -73,7 +74,7 @@ func canContinueDelegation(previous, next string) bool {
 		return false
 	}
 	from, to := old.Agent.Config, fresh.Agent.Config
-	return from.SandboxConfigID == to.SandboxConfigID &&
+	return a.ParentAgentID == b.ParentAgentID && maps.Equal(a.SkillRefs, b.SkillRefs) && from.SandboxConfigID == to.SandboxConfigID &&
 		(!from.WebSearchEnabled || (to.WebSearchEnabled && from.WebSearchProviderID == to.WebSearchProviderID)) &&
 		memberSubset(from.MCPServices, to.MCPServices) && memberSubset(from.SelectedSkills, to.SelectedSkills) &&
 		memberSubset(a.ToolNames, b.ToolNames) && memberSubset(a.WritableKBIDs, b.WritableKBIDs) &&

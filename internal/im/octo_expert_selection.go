@@ -24,6 +24,7 @@ type octoExpertSelection struct {
 	team    *oi.TeamTemplate
 	experts []oi.InternalExpert
 	plan    *types.CollaborationConfig
+	prompts map[string]types.CollaborationMember
 }
 
 // A single requested output is different from one source document. Only
@@ -63,7 +64,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	agent *types.CustomAgent, question string, kbIDs []string, temporary *types.CollaborationConfig,
 ) (*octoExpertSelection, error) {
 	if !b.teamOrigin() || ctx.Err() != nil || strings.HasSuffix(b.msg.UserID, "_bot") ||
-		agent == nil || agent.ID != b.agentID || agent.TenantID != b.tenantID || !agent.IsAgentMode() {
+		agent == nil || agent.ID != b.agentID || agent.TenantID != b.tenantID || !agent.IsAgentMode() || !agent.Config.EntryEnabled() || !agent.Config.TeamLeadEnabled() {
 		return nil, ErrScopeDenied
 	}
 	preset := agent.Config.Collaboration
@@ -107,8 +108,13 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			}
 			expert, err := catalog.ResolveIMExpert(ctx, b.tenantID, b.accountID, scope, b.msg.UserID, ref.ID, ref.Revision)
 			if err != nil || expert.ID != ref.ID || expert.Revision != ref.Revision ||
-				(m.AgentID != "" && m.AgentID != expert.AgentID) || len(m.SkillNames) > 0 || m.ModelID != "" {
+				(m.AgentID != "" && m.AgentID != expert.AgentID) || m.ModelID != "" {
 				return nil, ErrScopeDenied
+			}
+			for _, name := range m.SkillNames {
+				if !slices.Contains(expert.Skills, name) {
+					return nil, ErrScopeDenied
+				}
 			}
 			if expert.Excludes(text) {
 				continue
@@ -217,6 +223,12 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return nil, ErrScopeDenied
 		}
 		m := members[i]
+		if len(m.SkillNames) > 0 {
+			if out.prompts == nil {
+				out.prompts = make(map[string]types.CollaborationMember)
+			}
+			out.prompts[m.Name] = types.CollaborationMember{AgentID: e.AgentID, SkillNames: slices.Clone(m.SkillNames)}
+		}
 		// Only the specialist's role and intersected read scope enter the
 		// existing IM worker. No independent identity, tools or sandbox.
 		allowed := make([]string, 0)
@@ -225,7 +237,9 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				allowed = append(allowed, kb)
 			}
 		}
-		if len(allowed) == 0 {
+		// Only an explicitly published, input-only member may have no KB.
+		// Disjoint or revoked normal grants are still denied.
+		if len(allowed) == 0 && (e.KnowledgeBaseIDs == nil || len(e.KnowledgeBaseIDs) > 0 || len(m.KnowledgeBaseIDs) > 0) {
 			return nil, ErrScopeDenied
 		}
 		plan.Members = append(plan.Members, types.CollaborationMember{
@@ -264,6 +278,7 @@ func (b *octoExecutionBinding) expertResolver(req *qaRequest, channel *IMChannel
 func (s *octoExpertSelection) localScope() []string {
 	var ids []string
 	if s != nil && s.plan != nil {
+		ids = []string{}
 		for _, m := range s.plan.Members {
 			for _, kb := range m.KnowledgeBaseIDs {
 				if !slices.Contains(ids, kb) {

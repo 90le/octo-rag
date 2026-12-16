@@ -629,6 +629,7 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 	// PATCH does not expose team settings. Preserve the latest stored policy,
 	// including a concurrent change made after this initial read.
 	req.Config.Collaboration = nil
+	req.Config.AllowAsEntry, req.Config.AllowAsSubagent, req.Config.AllowAsTeamLead, req.Config.DepartmentTag = nil, nil, nil, nil
 	if patch.SelectedSkills != nil && len(*patch.SelectedSkills) > 50 {
 		_ = c.Error(errors.NewBadRequestError("selected_skills must contain at most 50 names"))
 		return
@@ -704,6 +705,28 @@ func (h *CustomAgentHandler) validateAgentSkillNames(
 func (h *CustomAgentHandler) validateAgentCollaboration(
 	ctx context.Context, config *types.CustomAgentConfig, existing *types.CustomAgent,
 ) error {
+	if err := config.ValidateDepartmentTag(); err != nil {
+		return errors.NewBadRequestError(err.Error())
+	}
+	if existing != nil {
+		// Echoed fields from an older form are not a request to undo a concurrent revocation.
+		if reflect.DeepEqual(config.AllowAsEntry, existing.Config.AllowAsEntry) {
+			config.AllowAsEntry = nil
+		}
+		if reflect.DeepEqual(config.AllowAsSubagent, existing.Config.AllowAsSubagent) {
+			config.AllowAsSubagent = nil
+		}
+		if reflect.DeepEqual(config.AllowAsTeamLead, existing.Config.AllowAsTeamLead) {
+			config.AllowAsTeamLead = nil
+		}
+		if reflect.DeepEqual(config.DepartmentTag, existing.Config.DepartmentTag) {
+			config.DepartmentTag = nil
+		}
+	}
+	if (config.AllowAsEntry != nil || config.AllowAsSubagent != nil || config.AllowAsTeamLead != nil ||
+		config.DepartmentTag != nil) && !service.CanEditCollaboration(ctx, existing) {
+		return errors.NewForbiddenError("Only an agent editor can configure agent roles")
+	}
 	cfg := config.Collaboration
 	if cfg == nil {
 		return nil

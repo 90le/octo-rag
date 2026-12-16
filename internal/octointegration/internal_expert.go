@@ -91,7 +91,7 @@ func (d internalExpertDraft) expert() InternalExpert {
 
 func (d internalExpertDraft) valid(ready bool) bool {
 	if !validID(d.AgentID) || !relayText(d.Name, 80) || !relayText(d.Responsibility, 1000) ||
-		len(d.KnowledgeBaseIDs) == 0 || !validRelayList(d.KnowledgeBaseIDs, 20, 36) ||
+		d.KnowledgeBaseIDs == nil || !validRelayList(d.KnowledgeBaseIDs, 20, 36) ||
 		len(d.Grants) > 100 || len(d.IMGrants) > 100 || len(d.PositiveExamples) > 20 ||
 		!validRelayList(slices.Concat(d.PositiveExamples, d.NegativeExamples), 40, 300) || len(d.NegativeExamples) > 20 {
 		return false
@@ -207,7 +207,13 @@ func (r internalExpertRecord) resolve(db *gorm.DB, d internalExpertDraft) (Inter
 		}
 	}
 	var n int64
-	if db.Model(&types.KnowledgeBase{}).Where("tenant_id=? AND id IN ?", r.TenantID, d.KnowledgeBaseIDs).Count(&n).Error != nil || n != int64(len(d.KnowledgeBaseIDs)) || n == 0 {
+	if len(d.KnowledgeBaseIDs) == 0 {
+		// Explicit input-only authorization, never a fallback after losing a KB.
+		if d.KnowledgeBaseIDs == nil || !d.AllowDelegation || a.Config.AllowAsSubagent == nil ||
+			!a.Config.SubagentEnabled() || !a.IsAgentMode() || a.Config.KBSelectionMode != "none" {
+			return InternalExpert{}, access.ErrForbidden
+		}
+	} else if db.Model(&types.KnowledgeBase{}).Where("tenant_id=? AND id IN ?", r.TenantID, d.KnowledgeBaseIDs).Count(&n).Error != nil || n != int64(len(d.KnowledgeBaseIDs)) {
 		return InternalExpert{}, access.ErrForbidden
 	}
 	config, err := json.Marshal(a.Config)
@@ -230,12 +236,20 @@ func (r internalExpertRecord) resolve(db *gorm.DB, d internalExpertDraft) (Inter
 		}
 	}
 	e := d.expert()
+	if !a.Config.SubagentEnabled() {
+		e.AllowDelegation = false
+	}
 	e.ID, e.Revision, e.AgentVersion, e.ModelID = r.ID, r.Revision, relayDigest(parts...), a.Config.ModelID
 	if a.Config.SkillsSelectionMode == "selected" {
 		e.Skills = slices.Clone(a.Config.SelectedSkills)
 	}
-	if !teamModelAllowed(db, r.TenantID, e.ModelID) || !teamSkillsAllowed(db, &a, e.Skills) {
+	if !teamModelAllowed(db, r.TenantID, e.ModelID) {
 		return InternalExpert{}, access.ErrForbidden
+	}
+	for _, name := range e.Skills {
+		if !teamSkillsAllowed(db, &a, []string{name}) && !approvedTeamInstructions(db, &a, []string{name}) {
+			return InternalExpert{}, access.ErrForbidden
+		}
 	}
 	return e, nil
 }

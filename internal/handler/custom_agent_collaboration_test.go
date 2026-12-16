@@ -90,6 +90,17 @@ func TestCollaborationAgentSettingsHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Nil(t, svc.updated.Config.Collaboration, "an unchanged policy should not overwrite a concurrent disable")
 
+	const roleBody = `{"name":"parent","config":{"agent_mode":"smart-reasoning","allow_as_entry":false,"allow_as_team_lead":false,"allow_as_subagent":true,"department_tag":"editor"}}`
+	rec = send(http.MethodPut, "/agents/parent", "other", roleBody)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	rec = send(http.MethodPut, "/agents/parent", "creator", strings.Replace(roleBody, "editor", strings.Repeat("a", 65), 1))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = send(http.MethodPut, "/agents/parent", "creator", roleBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.False(t, svc.updated.Config.EntryEnabled())
+	require.False(t, svc.updated.Config.TeamLeadEnabled())
+	require.True(t, svc.updated.Config.SubagentEnabled())
+
 	svc.existing.Config.Collaboration.Mode = types.CollaborationModeOff
 	lookup.model = nil
 	rec = send(http.MethodPut, "/agents/parent", "creator", `{"name":"team","config":{"collaboration":{"mode":"auto"}}}`)

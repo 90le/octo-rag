@@ -13,6 +13,10 @@ type ChannelCollaboration struct {
 	// RoleLabel recognizes only stable task identifiers from the channel's
 	// approved role catalogue. Unknown identifiers must return an empty label.
 	RoleLabel func(string) string
+	// MemberPrompts resolves only a named, already admitted specialist. The
+	// service checks the selected versions and grants separately. No script,
+	// sandbox, model or file privilege can pass through this capability.
+	MemberPrompts func(name string) (agentID string, names []string)
 	// ReportAttachments returns only the current member's authorized inline
 	// reports. It is never exposed to the model or persisted in the group.
 	ReportAttachments func(member string) MessageAttachments

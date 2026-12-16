@@ -25,9 +25,13 @@ import (
 type collaborationAgents struct {
 	interfaces.CustomAgentService
 	agent *types.CustomAgent
+	lead  *types.CustomAgent
 }
 
-func (f *collaborationAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, error) {
+func (f *collaborationAgents) GetAgentByID(_ context.Context, id string) (*types.CustomAgent, error) {
+	if f.lead != nil && id == f.lead.ID {
+		return f.lead, nil
+	}
 	return f.agent, nil
 }
 

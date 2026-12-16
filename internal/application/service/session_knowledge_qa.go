@@ -27,6 +27,9 @@ func (s *sessionService) KnowledgeQA(
 	req *types.QARequest,
 	eventBus *event.EventBus,
 ) error {
+	if req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
+		return apperrors.NewForbiddenError("This agent cannot accept direct conversations")
+	}
 	webSearchEnabled := resolveWebSearchEnabled(req)
 	logger.Infof(
 		ctx,

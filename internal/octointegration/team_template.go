@@ -90,6 +90,26 @@ func teamModelAllowed(db *gorm.DB, tenant uint64, id string) bool {
 	return db.Model(&types.Model{}).Where("id=? AND type=? AND status=? AND (tenant_id=? OR is_builtin=?)", id, types.ModelTypeKnowledgeQA, types.ModelStatusActive, tenant, true).Count(&n).Error == nil && n == 1
 }
 
+// approvedTeamInstructions requires explicit permission for this member and
+// version. A selected name, an old image install or another user's team does
+// not confer permission to use an instruction-only skill.
+func approvedTeamInstructions(db *gorm.DB, a *types.CustomAgent, names []string) bool {
+	return approvedMemberSkills(db, a, names, "prompt")
+}
+
+func approvedMemberSkills(db *gorm.DB, a *types.CustomAgent, names []string, execution string) bool {
+	if len(names) == 0 || a.Config.AllowAsSubagent == nil || !a.Config.SubagentEnabled() || !a.IsAgentMode() ||
+		a.Config.SkillsSelectionMode != "selected" || !teamSubset(a.Config.SelectedSkills, names) {
+		return false
+	}
+	var n int64
+	return db.Table("octo_skill_grants AS g").
+		Joins("JOIN octo_skill_versions AS v ON v.tenant_id=g.tenant_id AND v.catalog_id=g.catalog_id AND v.bundle_sha256=g.bundle_sha256 AND v.execution=g.execution").
+		Joins("JOIN tenant_skill_catalog AS c ON c.tenant_id=g.tenant_id AND c.id=g.catalog_id AND c.deleted_at IS NULL").
+		Where("g.tenant_id=? AND g.agent_id=? AND g.execution=? AND g.name IN ?", a.TenantID, a.ID, execution, names).
+		Distinct("g.name").Count(&n).Error == nil && n == int64(len(names))
+}
+
 func teamSkillsAllowed(db *gorm.DB, a *types.CustomAgent, names []string) bool {
 	if len(names) == 0 {
 		return true
@@ -137,7 +157,7 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 		return access.ErrForbidden
 	}
 	lead, version, err := teamMemberAgent(db, r.TenantID, r.LeadAgentID)
-	if err != nil || !teamModelAllowed(db, r.TenantID, lead.Config.ModelID) {
+	if err != nil || !lead.Config.TeamLeadEnabled() || !lead.Config.EntryEnabled() || !teamModelAllowed(db, r.TenantID, lead.Config.ModelID) {
 		return access.ErrForbidden
 	}
 	if creating {
@@ -166,8 +186,8 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 		member := lead
 		if m.AgentID != "" {
 			member, version, err = teamMemberAgent(db, r.TenantID, m.AgentID)
-			if err != nil {
-				return err
+			if err != nil || !member.Config.SubagentEnabled() {
+				return access.ErrForbidden
 			}
 			if creating {
 				d.Versions[m.AgentID] = version
@@ -203,8 +223,23 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 				return access.ErrForbidden
 			}
 		}
-		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) || !teamSkillsAllowed(db, &lead, m.SkillNames) || !teamSkillsAllowed(db, &member, m.SkillNames) {
+		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) {
 			return access.ErrForbidden
+		}
+		for _, skill := range m.SkillNames {
+			names := []string{skill}
+			if m.AgentID != "" && approvedTeamInstructions(db, &member, names) {
+				continue
+			}
+			// A script still needs a real, shared image configuration. Do not
+			// extend the legacy IM or employee pathways to a child shell.
+			independent := m.AgentID != "" && len(d.IMGrants) == 0 && im == nil &&
+				lead.Config.SandboxConfigID != "" && lead.Config.SandboxConfigID == member.Config.SandboxConfigID &&
+				(lead.Config.SkillsSelectionMode == "none" || lead.Config.SkillsSelectionMode == "selected" && len(lead.Config.SelectedSkills) == 0) &&
+				approvedMemberSkills(db, &member, names, "sandbox")
+			if !teamSkillsAllowed(db, &member, names) || (!independent && !teamSkillsAllowed(db, &lead, names)) {
+				return access.ErrForbidden
+			}
 		}
 		if len(m.KnowledgeBaseIDs) > 0 {
 			parentScope, scope := types.NewSharedAgentKBScope(&lead), types.NewSharedAgentKBScope(&member)
