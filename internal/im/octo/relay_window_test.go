@@ -1,0 +1,207 @@
+package octo
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/im"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRelayWindowClock(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w, err := relayWindowLimits(start, start.Add(10*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, start.Add(162*time.Second), w.CollectBy)
+	require.Equal(t, start.Add(180*time.Second), w.HardBy)
+	for sec, want := range map[int]string{0: "", 29: "", 30: "remind", 59: "remind", 60: "choose", 161: "choose", 162: "summarize", 179: "summarize"} {
+		require.Equal(t, want, w.phase(start.Add(time.Duration(sec)*time.Second)))
+	}
+	require.False(t, w.choose(start.Add(59*time.Second), "answer"))
+	require.False(t, w.choose(w.CollectBy, "continue"))
+	require.False(t, w.choose(start.Add(time.Minute), "approve"))
+	for _, choice := range []string{"continue", "answer", "stop"} {
+		at := start.Add(time.Minute)
+		copy := w
+		require.True(t, copy.choose(at, choice))
+		require.Equal(t, w.HardBy, copy.HardBy)
+		require.Equal(t, w.CollectBy, copy.CollectBy)
+		if choice == "continue" {
+			require.Equal(t, "continue", copy.phase(at))
+			require.True(t, copy.choose(at.Add(time.Second), "answer"))
+		}
+		require.False(t, copy.choose(at.Add(2*time.Second), "continue"))
+	}
+	short, err := relayWindowLimits(start, start.Add(10*time.Second), start.Add(6*time.Second), start.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, start.Add(5*time.Second), short.CollectBy)
+	require.Equal(t, "summarize", short.phase(start.Add(30*time.Second)))
+	_, err = relayWindowLimits(start, start.Add(time.Second))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestRelayWaitCardPreservesChoicesAndFiles(t *testing.T) {
+	p := &progressCard{updates: make(chan struct{}, 1)}
+	v := im.ProductWaitProgress{Phase: "choose", CollectBy: time.Now().Add(time.Minute), Total: 1}
+	p.ReportProductWait(v)
+	p.output = im.OutputProgress{Saved: 1, Sent: 1}
+	text := p.frame("one", "reasoning", nil, false)["collapsedSummary"].(string)
+	for _, want := range []string{"收答截止", "先答", "停止", "继续", "平台已确认"} {
+		require.Contains(t, text, want)
+	}
+	v.Phase = "summarize"
+	p.ReportProductWait(v)
+	v.Phase = "remind"
+	p.ReportProductWait(v)
+	require.Equal(t, "正在汇总", p.frame("one", "reasoning", nil, false)["statusLabel"])
+	require.Equal(t, "已部分回复", p.frame("one", "completed", nil, false)["statusLabel"])
+}
+
+func waitFixture(t *testing.T) (*relayFlow, *relayChannel, relayWindow) {
+	t.Helper()
+	ctx := t.Context()
+	flow := newRelayFlow(t)
+	id := strings.TrimPrefix(flow.activate(t, "Example", "expert_bot"), "/targets/")
+	in := flow.question(t, "42", "alice", "Example 如何配置")
+	in.WaitOwner = relayKey("bound-session")
+	store := oi.NewStore(flow.a.db)
+	target, err := store.Relay(nil).Target(ctx, in.TenantID, id)
+	require.NoError(t, err)
+	source := &relaySource{
+		source: flow.a, channel: in.Channel, msg: in.Message, scope: in.Scope, original: in.Message.MessageID,
+		origin: oi.RelayOrigin{ChannelID: in.ChannelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: 1},
+	}
+	_, strategy, err := store.ExpertRestrictions(ctx, in.TenantID, in.AgentID, in.ScopeID)
+	require.NoError(t, err)
+	f := &relayChannel{
+		relaySource: source, in: in, store: store, claims: relayClaims{flow.a.db},
+		strategy: strategy, selected: []oi.RelayTarget{target}, candidates: map[string]oi.RelayTarget{id: target},
+	}
+	pin := relayClaim{
+		TenantID: in.TenantID, Kind: "plan", RequestKey: relayKey(in.ChannelID, f.original),
+		TargetID: id, Revision: target.Revision, Child: relayKey("immutable"),
+	}
+	require.NoError(t, flow.a.db.Create(&pin).Error)
+	now := time.Now().Add(-65 * time.Second)
+	w, err := flow.a.changeRelayWindow(ctx, f.msg, in.WaitOwner, pin.Child, func(w *relayWindow) error {
+		var err error
+		*w, err = relayWindowLimits(now, now.Add(180*time.Second))
+		return err
+	})
+	require.NoError(t, err)
+	return flow, f, w
+}
+
+func waitMessage(t *testing.T, flow *relayFlow, id, user, text string) *im.IncomingMessage {
+	t.Helper()
+	in := flow.question(t, id, user, text, "42")
+	require.NotNil(t, in.Message.Quote)
+	in.Message.Quote.SenderID = "alice"
+	raw, err := json.Marshal(in.Message)
+	require.NoError(t, err)
+	require.NoError(t, flow.a.inboxQuery(t.Context(), in.Message.MessageID).UpdateColumn("input", string(raw)).Error)
+	return in.Message
+}
+
+func TestRelayWindowResumeAndSingleTerminal(t *testing.T) {
+	flow, f, w := waitFixture(t)
+	ctx := t.Context()
+	m := waitMessage(t, flow, "43", "alice", "继续")
+	ok, err := flow.a.ControlProductWait(ctx, m, w.Owner, f.origin.SessionID, f.channel)
+	require.True(t, ok)
+	require.NoError(t, err)
+	require.Equal(t, "finished", inboxRow(t, flow.a, m.MessageID).State)
+	restored, err := f.openRelayWindow(ctx, time.Now().Add(180*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, "continue", restored.Choice)
+	require.True(t, w.Started.Equal(restored.Started))
+	require.True(t, w.CollectBy.Equal(restored.CollectBy))
+	require.True(t, w.HardBy.Equal(restored.HardBy))
+	early, err := f.checkRelayWait(ctx, restored, 0, 1)
+	require.NoError(t, err)
+	require.False(t, early)
+	m = waitMessage(t, flow, "44", "alice", "先答")
+	ok, err = flow.a.ControlProductWait(ctx, m, w.Owner, f.origin.SessionID, f.channel)
+	require.True(t, ok)
+	require.NoError(t, err)
+	require.ErrorIs(t, f.checkRelaySupplement(ctx), context.DeadlineExceeded)
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if early, err := f.closeRelayWait(ctx, restored, 1, 1); err == nil && early {
+				won.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, won.Load())
+	_, err = f.openRelayWindow(ctx, time.Now().Add(time.Minute))
+	require.ErrorIs(t, err, oi.ErrRelayDenied)
+	require.Zero(t, flow.asks.Load())
+	require.Zero(t, flow.replies.Load())
+}
+
+func TestRelayWindowRejectsStaleAndWrongOwner(t *testing.T) {
+	for _, scenario := range []string{"other human", "new session", "plan changed", "premature", "revoked", "expired"} {
+		t.Run(scenario, func(t *testing.T) {
+			flow, f, w := waitFixture(t)
+			ctx := t.Context()
+			observeExpert(t, flow, true)
+			actor, owner := "alice", w.Owner
+			switch scenario {
+			case "other human":
+				actor = "bob"
+			case "new session":
+				owner = relayKey("other")
+			case "revoked":
+				flow.adminRequest(t, "POST", "/targets/"+f.selected[0].ID+"/pause", map[string]any{"revision": f.selected[0].Revision})
+			case "plan changed":
+				require.NoError(t, flow.a.db.Model(&relayClaim{}).Where("kind = 'plan'").UpdateColumn("child", relayKey("new-plan")).Error)
+			case "expired":
+				_, err := flow.a.changeRelayWindow(ctx, f.msg, owner, w.Plan, func(current *relayWindow) error {
+					current.CollectBy = time.Now().Add(-time.Second)
+					return nil
+				})
+				require.NoError(t, err)
+			}
+			m := waitMessage(t, flow, "44", actor, "先答")
+			if scenario == "premature" {
+				require.NoError(t, flow.a.inboxQuery(ctx, m.MessageID).UpdateColumn("created_at", w.Started.Add(time.Second)).Error)
+			}
+			handled, _ := flow.a.ControlProductWait(ctx, m, owner, f.origin.SessionID, f.channel)
+			require.True(t, handled)
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(inboxRow(t, flow.a, f.original).Input), &source))
+			current, ok := readRelayWindow(source.Extra[relayWindowKey])
+			require.True(t, ok)
+			require.Empty(t, current.Choice)
+			require.Zero(t, flow.asks.Load())
+		})
+	}
+}
+
+func TestRelayWindowStopsWithoutRemoteCancelClaim(t *testing.T) {
+	flow, f, w := waitFixture(t)
+	ctx := t.Context()
+	sent := observeExpert(t, flow, true)
+	m := waitMessage(t, flow, "44", "alice", "停止")
+	handled, err := flow.a.ControlProductWait(ctx, m, w.Owner, f.origin.SessionID, f.channel)
+	require.True(t, handled)
+	require.NoError(t, err)
+	require.Len(t, sent(), 1)
+	require.Contains(t, sent()[0], "对方执行状态未知")
+	_, err = f.closeRelayWait(ctx, w, 1, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, "finished", inboxRow(t, flow.a, f.original).State)
+	require.ErrorIs(t, f.checkRelaySupplement(ctx), oi.ErrRelayDenied)
+	require.Zero(t, flow.asks.Load())
+}

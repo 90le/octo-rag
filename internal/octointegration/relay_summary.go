@@ -211,12 +211,14 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	defer cancel()
 	lines := []string{"【本地知识】\n\n未取得可核实内容"}
 	sources := []relayComparisonSource{{label: "本地知识"}}
+	evidence := []RelaySummarySource{{DisplayName: "本地知识", Local: true}}
 	b.mu.Lock()
 	local := b.local
 	b.mu.Unlock()
 	if states["relay_local"] == "succeeded" && local != "" {
 		lines[0] = "【本地知识】\n\n" + local
 		sources[0].body = local
+		evidence[0].Text = local
 	}
 	var accepted []int
 	requests := b.requests()
@@ -226,12 +228,20 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 		}
 		line := "【产品助手 · " + j.name + "】\n\n未取得可核实内容"
 		src := relayComparisonSource{label: "产品助手 · " + j.name}
+		checked := RelaySummarySource{DisplayName: src.label, Question: j.question}
 		if states[requests[i+1].Name] == "succeeded" {
 			result, err := b.store.PollReplies(ctx, tenant, b.origin, j.turn.ID, b.adapter)
 			if err != nil {
 				return "", ErrRelayDenied
 			}
 			text, err := relayMaterial(result.Text)
+			if result.Status == "ready" || result.Status == "clarification" {
+				checked, err = relayAnswerSource(src.label, j.question, result)
+				if err != nil {
+					return "", err
+				}
+				text = checked.Text
+			}
 			if err == nil && (result.Status == "ready" || result.Status == "clarification") {
 				if result.Status == "clarification" {
 					text = "需要补充信息\n\n" + text
@@ -247,6 +257,7 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 		}
 		lines = append(lines, line)
 		sources = append(sources, src)
+		evidence = append(evidence, checked)
 	}
 	if b.compare {
 		lines = append([]string{relayComparison(sources)}, lines...)
@@ -254,6 +265,12 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	answer, err := b.budgetRelaySummary(ctx, lines)
 	if err != nil {
 		return "", err
+	}
+	if reviewer, ok := b.adapter.(RelayAnswerReviewer); ok {
+		answer, err = reviewer.ReviewRelayAnswer(ctx, evidence)
+		if err != nil || b.adapter.CheckRelaySummary(ctx, tenant, b.origin, b.original, answer) != nil {
+			return "", ErrRelayDenied
+		}
 	}
 	key := singleRelayKey("answer", tenant, b.origin, b.original)
 	// Fence even a local-only failure report. Store no body in the request map.

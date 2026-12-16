@@ -101,7 +101,9 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 	if !ok {
 		question = in.Content
 	}
-	if !relayDisclosureSafe(question, true) {
+	// This check precedes selection. Check the active purpose and its
+	// stricter legacy policy before opening a thread and before sending.
+	if oi.RelayQuestionIntent(question) == "" {
 		return "", "", oi.ErrRelayDenied
 	}
 
@@ -176,13 +178,23 @@ func relayAnswerBody(text string) string {
 // CheckRelayText rechecks the source authority and limits disclosure to an
 // actual excerpt of the inbound question or plain text returned to its origin.
 func (s *relaySource) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string) error {
+	return s.checkRelayText(ctx, t, o, original, direction, text, false)
+}
+
+func (s *relaySource) checkRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string, natural bool) error {
 	if s == nil || s.source == nil || o != s.origin || original != s.original || t.TenantID != s.source.tenantID || !t.Enabled ||
-		(direction != "question" && direction != "answer") || !relayDisclosureSafe(text, direction == "question") {
+		(direction != "question" && direction != "answer") || !relayDisclosureSafe(text, direction == "question" && !natural) {
 		return oi.ErrRelayDenied
 	}
 	in, err := s.load(ctx)
 	if err != nil || t.GroupID == s.msg.Extra["octo_group_id"] {
 		return oi.ErrRelayDenied
+	}
+	if direction == "question" && natural {
+		if _, ok := naturalRelayQuestion(in.Question, text); !ok {
+			return oi.ErrRelayDenied
+		}
+		return nil
 	}
 	if direction == "question" && !strings.Contains(strings.Join(strings.Fields(norm.NFKC.String(in.Question)), " "), text) {
 		for _, part := range oi.ExpertComparison(in.Question) {
@@ -193,4 +205,37 @@ func (s *relaySource) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi
 		return oi.ErrRelayDenied
 	}
 	return nil
+}
+
+// The route comparison form may fold punctuation, whitespace and superscript
+// digits. Transmit the native spelling, not that lossy matching key.
+func naturalRelayQuestion(original, proposed string) (string, bool) {
+	normalized := func(s string) string { return strings.Join(strings.Fields(norm.NFKC.String(s)), " ") }
+	if normalized(original) == proposed && proposed != "" {
+		return strings.TrimSpace(original), true
+	}
+	// An arbitrary substring could drop a negation, date or scope. Only
+	// complete product clauses or the server's comparison split are eligible.
+	if oi.RelayQuestionIntent(original) != oi.RelayConsult || oi.RelayQuestionIntent(proposed) != oi.RelayConsult {
+		return "", false
+	}
+	var match string
+	for _, part := range strings.FieldsFunc(original, func(r rune) bool { return r == ';' || r == '；' || r == '\n' }) {
+		if normalized(part) != proposed {
+			continue
+		}
+		if match != "" {
+			return "", false
+		}
+		match = strings.TrimSpace(part)
+	}
+	if match != "" {
+		return match, true
+	}
+	for _, part := range oi.ExpertComparison(original) {
+		if normalized(part.Question) == proposed {
+			return part.Question, true
+		}
+	}
+	return "", false
 }

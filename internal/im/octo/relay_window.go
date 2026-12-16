@@ -1,0 +1,261 @@
+package octo
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/im"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
+)
+
+const relayWindowKey = "octo_relay_window_v1"
+
+// The wait belongs to the original inbox item. A claim only identifies its
+// immutable plan. Neither a new worker nor a new child gets a fresh clock.
+type relayWindow struct {
+	Started, CollectBy, HardBy time.Time
+	Owner, Plan                string
+	Choice                     string
+	Closed                     bool
+}
+
+func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
+	hard := now.Add(180 * time.Second)
+	for _, t := range limits {
+		if !t.IsZero() && t.Before(hard) {
+			hard = t
+		}
+	}
+	until := hard.Add(-max(time.Second, hard.Sub(now)/10))
+	if !now.Before(until) {
+		return relayWindow{}, context.DeadlineExceeded
+	}
+	return relayWindow{Started: now, CollectBy: until, HardBy: hard}, nil
+}
+
+func readRelayWindow(raw string) (relayWindow, bool) {
+	var w relayWindow
+	if raw == "" || len(raw) > 1024 || json.Unmarshal([]byte(raw), &w) != nil ||
+		w.Started.IsZero() || w.Owner == "" || w.Plan == "" {
+		return relayWindow{}, false
+	}
+	switch w.Choice {
+	case "", "continue", "stop", "answer":
+	default:
+		return relayWindow{}, false
+	}
+	maximum, err := relayWindowLimits(w.Started, w.HardBy)
+	return w, err == nil && w.HardBy.Equal(maximum.HardBy) &&
+		w.Started.Before(w.CollectBy) && !w.CollectBy.After(maximum.CollectBy)
+}
+
+func (w relayWindow) phase(now time.Time) string {
+	switch {
+	case w.Choice == "stop":
+		return "stop"
+	case w.Closed || w.Choice == "answer" || !now.Before(w.CollectBy):
+		return "summarize"
+	case w.Choice == "continue":
+		return "continue"
+	case now.Sub(w.Started) >= 60*time.Second:
+		return "choose"
+	case now.Sub(w.Started) >= 30*time.Second:
+		return "remind"
+	}
+	return ""
+}
+
+func (w *relayWindow) choose(at time.Time, choice string) bool {
+	if w.Closed || !at.Before(w.CollectBy) || at.Before(w.Started) || w.Choice == "answer" || w.Choice == "stop" {
+		return false
+	}
+	switch choice {
+	case "stop":
+	case "continue", "answer":
+		if at.Sub(w.Started) < 60*time.Second {
+			return false
+		}
+	default:
+		return false
+	}
+	w.Choice = choice
+	return true
+}
+
+func (a *Adapter) relayPlan(ctx context.Context, original string) (relayClaim, error) {
+	var plan relayClaim
+	err := a.db.WithContext(ctx).Where("tenant_id = ? AND kind = 'plan' AND request_key = ?",
+		a.tenantID, relayKey(a.channelID, original)).Take(&plan).Error
+	if err != nil || plan.Child == "" || plan.TargetID == "" || plan.Revision < 1 {
+		return relayClaim{}, oi.ErrRelayDenied
+	}
+	return plan, nil
+}
+
+// Progress edits, terminal delivery and controls all compare the exact same
+// input bytes. On a metadata race we re-read and re-evaluate the operation.
+func (a *Adapter) changeRelayWindow(ctx context.Context, msg *im.IncomingMessage, owner, plan string,
+	change func(*relayWindow) error,
+) (relayWindow, error) {
+	for range 5 {
+		var row Inbox
+		var source im.IncomingMessage
+		if owner == "" || plan == "" || a.inboxQuery(ctx, msg.MessageID).Take(&row).Error != nil ||
+			row.State != "processing" || row.Attempts != 0 || json.Unmarshal([]byte(row.Input), &source) != nil ||
+			source.MessageID != msg.MessageID || !a.sameTeamConversation(&source, msg) ||
+			source.Extra["octo_message_id"] != msg.Extra["octo_message_id"] || source.Extra[relayReplyClaim] != "" {
+			return relayWindow{}, oi.ErrRelayDenied
+		}
+		raw := source.Extra[relayWindowKey]
+		w, valid := readRelayWindow(raw)
+		if raw != "" && (!valid || w.Owner != owner || w.Plan != plan) {
+			return relayWindow{}, oi.ErrRelayDenied
+		}
+		previous := w
+		if err := change(&w); err != nil {
+			return relayWindow{}, err
+		}
+		if previous == w {
+			return w, nil
+		}
+		w.Owner, w.Plan = owner, plan
+		encoded, err := json.Marshal(w)
+		if err != nil {
+			return relayWindow{}, err
+		}
+		source.Extra[relayWindowKey] = string(encoded)
+		body, err := json.Marshal(source)
+		if err != nil {
+			return relayWindow{}, err
+		}
+		ok, err := a.updateInboxSnapshot(ctx, row.MessageID, row, map[string]any{"input": string(body)})
+		if err != nil || ok {
+			return w, err
+		}
+	}
+	return relayWindow{}, oi.ErrRelayDenied
+}
+
+// Start once after plan admission and before allocating a thread. The caller
+// passes the earliest root, channel and member deadline, including any
+// restored parent lease's wait deadline. A lease itself is not a time budget.
+func (f *relayChannel) openRelayWindow(ctx context.Context, deadline time.Time) (relayWindow, error) {
+	if f.in.Recheck(ctx) != nil || len(f.selected) == 0 || deadline.IsZero() {
+		return relayWindow{}, oi.ErrRelayDenied
+	}
+	plan, err := f.source.relayPlan(ctx, f.original)
+	if err != nil || plan.TargetID != f.selected[0].ID || plan.Revision != f.selected[0].Revision {
+		return relayWindow{}, oi.ErrRelayDenied
+	}
+	owner := f.in.WaitOwner
+	if owner == "" {
+		// Adapters without a verified native owner may listen but cannot
+		// accept controls from a different capability.
+		owner = "unbound:" + relayKey(f.origin.SessionID, f.original)
+	}
+	limit, _ := ctx.Deadline()
+	return f.source.changeRelayWindow(ctx, f.msg, owner, plan.Child, func(w *relayWindow) error {
+		now := time.Now()
+		if w.Started.IsZero() {
+			initial, err := relayWindowLimits(now, deadline, limit)
+			if err != nil {
+				return err
+			}
+			*w = initial
+			return nil
+		}
+		if w.Closed {
+			return oi.ErrRelayDenied
+		}
+		if w.Choice == "stop" {
+			return context.Canceled
+		}
+		bounds, err := relayWindowLimits(w.Started, w.HardBy, deadline, limit)
+		if err != nil || !now.Before(bounds.HardBy) {
+			return context.DeadlineExceeded
+		}
+		if bounds.CollectBy.Before(w.CollectBy) {
+			w.CollectBy = bounds.CollectBy
+		}
+		w.HardBy = bounds.HardBy
+		return nil
+	})
+}
+
+// Called on the parent wait loop, even if there was no mailbox event. The
+// collection deadline ends remote work only. A partial answer still needs
+// its own authorization and the existing original-message receipt claim.
+func (f *relayChannel) checkRelayWait(ctx context.Context, initial relayWindow, received, total int) (bool, error) {
+	return f.relayWaitState(ctx, initial, received, total, false)
+}
+
+// Race the last result against an early answer, a stop and another owner.
+// Only the winner may start synthesis. true means collection was cut short.
+func (f *relayChannel) closeRelayWait(ctx context.Context, initial relayWindow, received, total int) (bool, error) {
+	return f.relayWaitState(ctx, initial, received, total, true)
+}
+
+func (f *relayChannel) relayWaitState(ctx context.Context, initial relayWindow, received, total int, closeWait bool) (bool, error) {
+	var early bool
+	var phase string
+	w, err := f.source.changeRelayWindow(ctx, f.msg, initial.Owner, initial.Plan, func(current *relayWindow) error {
+		if current.Closed || !current.Started.Equal(initial.Started) ||
+			!current.CollectBy.Equal(initial.CollectBy) || !current.HardBy.Equal(initial.HardBy) {
+			return oi.ErrRelayDenied
+		}
+		now := time.Now()
+		if !now.Before(current.HardBy) {
+			return context.DeadlineExceeded
+		}
+		phase = current.phase(now)
+		early = phase == "summarize"
+		if closeWait && phase != "stop" {
+			current.Closed = true
+			phase = "summarize"
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if early {
+		received = 0
+	}
+	if phase != "" && f.in.WaitProgress != nil {
+		f.in.WaitProgress(im.ProductWaitProgress{Phase: phase, CollectBy: w.CollectBy, Received: received, Total: total})
+	}
+	if phase == "stop" {
+		f.source.finishNoReply(ctx, f.msg)
+		return false, context.Canceled
+	}
+	return early, nil
+}
+
+// Legacy in-flight receipts have no window and retain their existing
+// durable turn deadline. A corrupt window can never downgrade to this case.
+func (f *relayChannel) checkRelaySupplement(ctx context.Context) error {
+	var row Inbox
+	var source im.IncomingMessage
+	if f.source.inboxQuery(ctx, f.original).Select("input", "state").Take(&row).Error != nil ||
+		row.State != "processing" || json.Unmarshal([]byte(row.Input), &source) != nil ||
+		source.MessageID != f.original || !f.source.sameTeamConversation(&source, f.msg) {
+		return oi.ErrRelayDenied
+	}
+	raw := source.Extra[relayWindowKey]
+	if raw == "" {
+		return nil
+	}
+	w, ok := readRelayWindow(raw)
+	if !ok || w.Closed || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+		return oi.ErrRelayDenied
+	}
+	early, err := f.checkRelayWait(ctx, w, 0, 1)
+	if err != nil {
+		return err
+	}
+	if early {
+		return context.DeadlineExceeded
+	}
+	return nil
+}

@@ -220,7 +220,8 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 			if old == m {
 				continue
 			}
-			if (old.Kind != "card" && old.Kind != "progress") || m.Kind != "card" {
+			if (old.Kind != "card" && old.Kind != "progress") || m.Kind != "card" ||
+				old.QuoteID != m.QuoteID || old.VerifiedQuestionID != m.VerifiedQuestionID {
 				return replySpan{}, ErrRelayDenied
 			}
 		}

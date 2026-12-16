@@ -33,6 +33,7 @@ type progressCard struct {
 	started   time.Time
 	team      *teamProgress
 	output    im.OutputProgress
+	product   im.ProductWaitProgress
 	evidence  progressEvidence
 	visible   atomic.Bool
 	seq       int64
@@ -325,7 +326,12 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 		stored.Extra["octo_progress_message_id"] = id
 		p.mu.Lock()
 		output := p.output
+		product := p.product
 		p.mu.Unlock()
+		if validProductWait(product) {
+			encoded, _ := json.Marshal(product)
+			stored.Extra[relayWaitProgressKey] = string(encoded)
+		}
 		if output != (im.OutputProgress{}) {
 			encoded, _ := json.Marshal(output)
 			stored.Extra[outputProgressKey] = string(encoded)
@@ -593,6 +599,10 @@ func (p *progressCard) run(ctx context.Context) {
 			cancel()
 			return
 		}
+		if !p.reserveProgressCard(callCtx) {
+			cancel()
+			return
+		}
 		lastFrame = progressFrameKey(data)
 		var sent struct {
 			ID json.RawMessage `json:"message_id"`
@@ -651,10 +661,10 @@ func (p *progressCard) run(ctx context.Context) {
 		history := p.progressHistory()
 		if !transient {
 			var row Inbox
-			if p.adapter.inboxQuery(outCtx, p.message.MessageID).Select("state").First(&row).Error != nil {
+			if p.adapter.inboxQuery(outCtx, p.message.MessageID).Select("state", "error_code").First(&row).Error != nil {
 				return false
 			}
-			pendingDelivery = row.State == "reply_pending"
+			pendingDelivery = row.State == "reply_pending" || row.ErrorCode == "relay_delivery_unknown"
 			if state == "completed" && row.State != "delivered" {
 				state = "error"
 			}
@@ -832,6 +842,10 @@ func (a *Adapter) recoverProgressRow(ctx context.Context, row Inbox) {
 	}
 	defer a.progressOwners.CompareAndDelete(cardID, owner)
 	p := &progressCard{adapter: a, message: &msg, output: readOutput(msg.Extra[outputProgressKey])}
+	p.product = readProductWait(msg.Extra[relayWaitProgressKey])
+	if row.ErrorCode == "relay_delivery_unknown" && validProductWait(p.product) {
+		p.product.Phase = "unknown"
+	}
 	if raw := msg.Extra[teamProgressKey]; raw != "" {
 		p.team = readTeamProgress(raw)
 		if p.team == nil {

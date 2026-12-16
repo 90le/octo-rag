@@ -2,10 +2,13 @@ package octo
 
 import (
 	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -41,9 +44,11 @@ func TestOctoProductBotExecutorChannelFlow(t *testing.T) {
 	var count int64
 	require.NoError(t, f.a.db.Model(&collaboration.Record{}).Count(&count).Error)
 	require.Zero(t, count)
+	f.wantReply = "暂时无法核实"
 	in := f.question(t, "42", "alice", "Example 如何配置")
 	// Use a neutral session key. The fixture's default includes the user name.
 	in.SessionID = "synthetic-session"
+	in.Model = scriptedRelayModel
 	handled, err := f.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
@@ -68,7 +73,11 @@ func TestOctoProductBotExecutorChannelFlow(t *testing.T) {
 	require.NoError(t, f.a.db.Where("id=?", run.Remote.TurnID).Take(&row).Error)
 	require.Equal(t, "delivered", row.State)
 	require.Equal(t, "900", row.ReceiptID)
-	require.Contains(t, inboxRow(t, f.a, in.Message.MessageID).Reply, "参考设置说明")
+	// No entry model is configured in this fixture. The fallback must
+	// explicitly signal missing verification and never forward worker text.
+	body := inboxRow(t, f.a, in.Message.MessageID).Reply
+	require.Contains(t, body, "暂时无法核实")
+	require.NotContains(t, body, "参考设置说明")
 	require.Error(t, rt.ResolveRemote(t.Context(), scope, *run.Remote, collaboration.Result{Answer: "late"}))
 	handled, err = f.run(t, in)
 	require.True(t, handled)
@@ -76,6 +85,62 @@ func TestOctoProductBotExecutorChannelFlow(t *testing.T) {
 	require.EqualValues(t, 1, f.creates.Load())
 	require.EqualValues(t, 1, f.asks.Load())
 	require.EqualValues(t, 1, f.replies.Load())
+}
+
+type relayEntryChat interface{ chat.Chat }
+
+type syntheticRelayReviewer struct {
+	relayEntryChat
+	calls atomic.Int32
+	input string
+}
+
+func (m *syntheticRelayReviewer) Chat(_ context.Context, msgs []chat.Message, opts *chat.ChatOptions) (*types.ChatResponse, error) {
+	if len(msgs) == 2 && strings.Contains(msgs[1].Content, `"candidates"`) {
+		return &types.ChatResponse{Content: chooseFixtureProducts(msgs[1].Content)}, nil
+	}
+	m.calls.Add(1)
+	if opts == nil || !opts.Isolated || len(msgs) != 2 {
+		return nil, oi.ErrRelayDenied
+	}
+	m.input = msgs[1].Content
+	return &types.ChatResponse{Content: `{"answer":"请查阅配置指南。","support":[{"source":1,"quote":"参考设置说明"}],"gap":"适用版本"}`}, nil
+}
+
+func TestOctoProductBotExecutorEntryChecksEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"supported", "参考设置说明", "请查阅配置指南"},
+		{"unrelated", "另一项业务的年度总结", "暂时无法核实"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelayFlow(t)
+			registerTestProductExecutor(t, f)
+			f.activate(t, "Example", "expert_bot")
+			f.firstAnswer, f.wantReply = tc.reply, tc.want
+			in := f.question(t, "42", "alice", "Example 如何配置")
+			model := &syntheticRelayReviewer{}
+			in.Model = func(context.Context) (chat.Chat, error) { return model, nil }
+			handled, err := f.run(t, in)
+			require.NoError(t, err)
+			require.True(t, handled)
+			require.EqualValues(t, 1, model.calls.Load())
+			require.Contains(t, model.input, "Example 如何配置")
+			require.Contains(t, model.input, tc.reply)
+			for _, hidden := range []string{flowOrigin, "expert_bot", "alice", "产品助手 · Example"} {
+				require.NotContains(t, model.input, hidden)
+			}
+			body := inboxRow(t, f.a, in.Message.MessageID).Reply
+			require.Contains(t, body, tc.want)
+			require.NotContains(t, body, tc.reply)
+			if tc.name == "supported" {
+				require.Contains(t, body, "适用版本")
+			} else {
+				require.NotContains(t, body, "请查阅配置指南")
+			}
+			require.EqualValues(t, 1, f.asks.Load())
+			require.EqualValues(t, 1, f.replies.Load())
+		})
+	}
 }
 
 func TestOctoProductBotExecutorLostReceiptNoReplay(t *testing.T) {
@@ -164,6 +229,9 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 		return nil
 	}))
 	replacement := registerTestProductExecutor(t, flow)
+	flow.wantReply = "请查阅配置指南"
+	model := &syntheticRelayReviewer{}
+	in.Model = func(context.Context) (chat.Chat, error) { return model, nil }
 	handled, err := flow.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
@@ -171,6 +239,8 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "completed", group.Status)
 	require.False(t, group.Rebinding)
+	require.EqualValues(t, 1, model.calls.Load())
+	require.NotContains(t, inboxRow(t, flow.a, in.Message.MessageID).Reply, "参考设置说明")
 	require.Len(t, group.Members, 1)
 	require.Equal(t, 1, group.Members[0].Runs[0].Attempt)
 	require.EqualValues(t, 1, flow.creates.Load())

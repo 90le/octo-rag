@@ -2167,6 +2167,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
+	if handled, controlErr := s.handleProductWaitControl(sessionCtx, binding, adapter, msg); handled {
+		return controlErr
+	}
 	var followup *octoTeamFollowup
 	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
 		teamCommand = s.quotedRevision(commandText, binding)

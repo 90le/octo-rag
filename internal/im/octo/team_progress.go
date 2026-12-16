@@ -175,6 +175,7 @@ func (p *progressCard) frame(id, state string, history []string, waiting bool) m
 		}
 	}
 	p.appendEvidence(data)
+	appendProductWait(data, p.product, waiting)
 	appendOutput(data, p.output, waiting || data["statusLabel"] == "有子任务等待审批或答复")
 	return data
 }
