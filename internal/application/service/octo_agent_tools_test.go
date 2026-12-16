@@ -112,6 +112,18 @@ func TestOctoAgentToolExtensionDeliveryIsTurnLocal(t *testing.T) {
 	require.Equal(t, "deliver_text_file", turn.visible[0].Name())
 	require.Len(t, turn.deferred, 1)
 	require.Equal(t, "octo_send_markdown", turn.deferred[0].Name())
+	originalTurn := &capturedAgentTools{}
+	ctx := octobusiness.WithFileDeliverySink(t.Context(), send, validate)
+	ctx = octobusiness.WithSessionArtifacts(ctx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+		t.Fatal("registration must not access saved files")
+		return octobusiness.SessionArtifactResult{}, nil
+	})
+	ext.registerTurnTools(ctx, originalTurn)
+	require.Len(t, originalTurn.visible, 3)
+	require.Equal(t, "list_session_artifacts", originalTurn.visible[1].Name())
+	require.Equal(t, "deliver_artifact", originalTurn.visible[2].Name())
+	require.Len(t, originalTurn.deferred, 1)
+
 	for _, ctx := range []context.Context{
 		t.Context(),
 		octobusiness.WithFileDeliverySink(t.Context(), send, nil),

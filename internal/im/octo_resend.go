@@ -246,6 +246,10 @@ func (b *octoExecutionBinding) commitOutputBatch(
 }
 
 func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (outputPointer, error) {
+	return b.findRequestedOutput(ctx, source, outputSelection{})
+}
+
+func (b *octoExecutionBinding) findRequestedOutput(ctx context.Context, source string, pick outputSelection) (outputPointer, error) {
 	var mapping ChannelSession
 	if err := b.outputMapping(b.service.db.WithContext(ctx)).First(&mapping).Error; err != nil {
 		return outputPointer{}, err
@@ -267,9 +271,13 @@ func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (o
 			}
 			continue
 		}
+		if source == "" && ((pick.failedOnly && !slices.Contains(item.deliveryStates(), "failed")) ||
+			(pick.unsentOnly && !hasUnsentOutputs(item.deliveryStates()))) {
+			continue
+		}
 		matches++
 		match = item
-		if source == "" && item.savedBatch() {
+		if source == "" && !pick.unsentOnly && item.savedBatch() {
 			unsent++
 			saved = item
 		}
@@ -297,8 +305,12 @@ func requestedBatchSize(text string) (int, bool) {
 	if m[1] == "那" {
 		return 1, true
 	}
-	if n, err := strconv.Atoi(m[1]); err == nil {
-		return n, true
+	return originalCount(m[1]), true
+}
+
+func originalCount(number string) int {
+	if n, err := strconv.Atoi(number); err == nil {
+		return n
 	}
 	digit := func(s string) int {
 		for i, r := range []rune("一二三四五六七八九") {
@@ -308,18 +320,18 @@ func requestedBatchSize(text string) (int, bool) {
 		}
 		return 0
 	}
-	left, right, tens := strings.Cut(strings.ReplaceAll(m[1], "两", "二"), "十")
+	left, right, tens := strings.Cut(strings.ReplaceAll(number, "两", "二"), "十")
 	if !tens {
-		return digit(left), true
+		return digit(left)
 	}
 	if left == "" {
 		left = "一"
 	}
 	tensDigit, units := digit(left), digit(right)
 	if tensDigit == 0 || (right != "" && units == 0) {
-		return 0, true // malformed counts fail the count check, never send all
+		return 0 // malformed counts fail the count check, never send all
 	}
-	return 10*tensDigit + units, true
+	return 10*tensDigit + units
 }
 
 func (p outputPointer) savedBatch() bool {
@@ -361,17 +373,46 @@ func resendCommand(msg *IncomingMessage) string {
 	return ""
 }
 
+func hasOutputBinding(req *qaRequest) bool {
+	if req == nil || req.msg == nil || req.octoBinding == nil {
+		return false
+	}
+	b := req.octoBinding
+	if (b.msg.Quote == nil) != (req.msg.Quote == nil) || (b.msg.Quote != nil &&
+		(b.msg.Quote.MessageID != req.msg.Quote.MessageID || b.msg.Quote.SenderID != req.msg.Quote.SenderID)) {
+		return false
+	}
+	return b.teamOrigin() && req.session != nil && req.session.ID == b.sessionID && req.channelID == b.channelID &&
+		b.msg.MessageID == req.msg.MessageID && b.msg.UserID == req.msg.UserID && b.msg.ChatType == req.msg.ChatType &&
+		b.msg.ChatID == req.msg.ChatID && b.msg.ThreadID == req.msg.ThreadID &&
+		req.scope != nil && scopeFingerprint(req.scope) == b.scopeDigest
+}
+
+// A supplied quote must resolve through the native transport. Never fall
+// back to the sole visible batch on a stale, foreign or invalid quote.
+func outputSource(ctx context.Context, req *qaRequest) (string, error) {
+	if req.msg.Quote == nil {
+		return "", nil
+	}
+	reader, ok := req.adapter.(originalArtifactReader)
+	if !ok || req.msg.Quote.MessageID == "" {
+		return "", ErrScopeDenied
+	}
+	id, err := reader.OriginalArtifactInput(ctx, req.msg, req.msg.Quote.MessageID)
+	if err != nil || id == "" {
+		return "", ErrScopeDenied
+	}
+	return id, nil
+}
+
 func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	text := resendCommand(req.msg)
-	if text == "" || req.teamFollowup != nil {
+	if req.teamFollowup != nil || (text == "" && !spokenOriginal(req.msg).requested) {
 		return false
 	}
 	confirm := text == "确认重发文件"
 	b := req.octoBinding
-	if !b.teamOrigin() || req.session == nil || req.session.ID != b.sessionID || req.channelID != b.channelID ||
-		b.msg.MessageID != req.msg.MessageID || b.msg.UserID != req.msg.UserID ||
-		b.msg.ChatID != req.msg.ChatID || b.msg.ThreadID != req.msg.ThreadID ||
-		req.scope == nil || scopeFingerprint(req.scope) != b.scopeDigest {
+	if !hasOutputBinding(req) {
 		return true
 	}
 	if _, err := b.recheck(ctx); err != nil {
@@ -388,6 +429,10 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	if text == "" {
+		handleSpokenOriginal(ctx, reply)
+		return true
+	}
 	selection, selected := parseOutputSelection(text)
 	// Keep numbered selections, edits and /send bound to the original quote.
 	unquotedDrafts := req.msg.Quote == nil && req.msg.octoOutputCommand == "" &&
@@ -402,19 +447,10 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply("请引用自己的原提问，回复「查看文件」或「重发文件 2」。整批取回请引用原提问回复「把文件全部发给我」。")
 		return true
 	}
-	source := ""
-	if quote := req.msg.Quote; quote != nil {
-		reader, ok := req.adapter.(originalArtifactReader)
-		if !ok || quote.MessageID == "" {
-			reply(unavailable)
-			return true
-		}
-		id, err := reader.OriginalArtifactInput(ctx, req.msg, quote.MessageID)
-		if err != nil || id == "" {
-			reply(unavailable)
-			return true
-		}
-		source = id
+	source, err := outputSource(ctx, req)
+	if err != nil {
+		reply(unavailable)
+		return true
 	}
 	item, err := b.findOutput(ctx, source)
 	if errors.Is(err, errAmbiguousOutput) {
@@ -433,7 +469,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 			}
 			selection.firstDelivery = selection.all && item.savedBatch()
 		}
-		s.handleOutputSelection(ctx, req, sender, item, selection, reply)
+		s.handleOutputSelection(ctx, req, sender, &item, selection, reply)
 		return true
 	}
 	count, counted := requestedBatchSize(text)
@@ -442,7 +478,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		return true
 	}
 	if (text == "重发文件" || batchRequest.MatchString(text)) && item.savedBatch() {
-		s.handleOutputSelection(ctx, req, sender, item, outputSelection{all: true, firstDelivery: true}, reply)
+		s.handleOutputSelection(ctx, req, sender, &item, outputSelection{all: true, firstDelivery: true}, reply)
 		return true
 	}
 	if len(item.Hashes) != 1 {
