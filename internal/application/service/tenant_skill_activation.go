@@ -215,7 +215,7 @@ func updateSkillSelection(ctx context.Context, tx *gorm.DB, a types.CustomAgent,
 		return err
 	}
 	expr := gorm.Expr("config::jsonb || ?::jsonb", string(patch))
-	if tx.Dialector.Name() == "sqlite" {
+	if tx.Name() == "sqlite" {
 		expr = gorm.Expr("json_patch(CAST(config AS TEXT), ?)", string(patch))
 	}
 	res := tx.Model(&types.CustomAgent{}).Where("tenant_id = ? AND id = ?", a.TenantID, a.ID).Update("config", expr)
