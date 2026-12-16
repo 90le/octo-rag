@@ -52,9 +52,12 @@ export function filterScopeKnowledgeRows(rows: ScopeKnowledgeRow[], search = '')
 }
 
 // queryCount already includes the union of direct and inherited query grants.
-export function scopeQueryNote(ids: readonly string[], queryCount: number, editing: boolean): string {
+export function scopeQueryNote(
+  ids: readonly string[], queryCount: number, editing: boolean,
+  translate: (key: string, params?: Record<string, number>) => string,
+): string {
   const direct = new Set(ids).size
   return !editing && direct > 0 && queryCount > direct
-    ? `本区直接绑定 ${direct} 个知识库，另有 ${queryCount - direct} 个来自主群。`
-    : '直接绑定优先显示。'
+    ? translate('mixed', { direct, inherited: queryCount - direct })
+    : translate('priority')
 }

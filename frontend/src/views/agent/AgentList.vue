@@ -12,7 +12,7 @@
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
               <t-button v-if="!authStore.isLiteMode" variant="text" theme="default" size="small" class="header-action-btn"
-                @click="expertEntry = { agentId: '' }">
+                @click="expertDirectoryVisible = true">
                 <template #icon><t-icon name="usergroup" size="16px" /></template>
                 {{ $t('agentEditor.department.directory') }}
               </t-button>
@@ -190,8 +190,10 @@
                       <div v-if="canManageAgent(agent)" class="popup-menu-item" @click="handleEdit(agent)"><t-icon
                           class="menu-icon" name="edit" /><span>{{ $t('common.edit') }}</span></div>
                       <div v-if="!authStore.isLiteMode && !agent.is_builtin && canManageAgent(agent)" class="popup-menu-item"
-                        @click="openMoreAgentId = null; expertEntry = { agentId: agent.id }">
-                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.configure') }}</span>
+                        role="button" tabindex="0" @click.stop="handleEdit(agent, 'collaboration')"
+                        @keydown.enter.prevent="handleEdit(agent, 'collaboration')"
+                        @keydown.space.prevent="handleEdit(agent, 'collaboration')">
+                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.roles.title') }}</span>
                       </div>
                       <div v-if="authStore.hasRole('contributor')" class="popup-menu-item" @click="handleCopy(agent)">
                         <t-icon class="menu-icon" name="file-copy" /><span>{{ $t('common.copy') }}</span>
@@ -372,8 +374,10 @@
                         <span>{{ $t('common.edit') }}</span>
                       </div>
                       <div v-if="!authStore.isLiteMode && !agent.is_builtin && canManageAgent(agent)" class="popup-menu-item"
-                        @click="openMoreAgentId = null; expertEntry = { agentId: agent.id }">
-                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.department.configure') }}</span>
+                        role="button" tabindex="0" @click.stop="handleEdit(agent, 'collaboration')"
+                        @keydown.enter.prevent="handleEdit(agent, 'collaboration')"
+                        @keydown.space.prevent="handleEdit(agent, 'collaboration')">
+                        <t-icon class="menu-icon" name="usergroup" /><span>{{ $t('agentEditor.roles.title') }}</span>
                       </div>
                       <div v-if="authStore.hasRole('contributor')" class="popup-menu-item" @click="handleCopy(agent)">
                         <t-icon class="menu-icon" name="file-copy" />
@@ -743,7 +747,7 @@
       @update:visible="editorVisible = $event" @success="handleEditorSuccess" />
 
     <TenantModelsGuide :when="showAgentTenantModelsGuide" variant="agent" />
-    <InternalExpertDialog v-if="expertEntry" :agent-id="expertEntry.agentId" @close="expertEntry = null" />
+    <InternalExpertDialog v-if="expertDirectoryVisible" @close="expertDirectoryVisible = false" />
     <ContextualGuide tour="agentList" :when="showAgentListContextualGuide" />
   </div>
 </template>
@@ -796,7 +800,7 @@ import {
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const expertEntry = ref<{ agentId: string } | null>(null)
+const expertDirectoryVisible = ref(false)
 const authStore = useAuthStore()
 const assistantStore = useAssistantStore()
 const canCreateWithAssistant = computed(() => authStore.hasRole('contributor') && assistantStore.pageAccess)
@@ -1324,11 +1328,11 @@ async function handleUseSharedAgentInChat(shared: SharedAgentInfo) {
   }
 }
 
-const handleEdit = (agent: AgentWithUI) => {
+const handleEdit = (agent: AgentWithUI, section = 'basic') => {
   openMoreAgentId.value = null
   editingAgent.value = agent
   editorMode.value = 'edit'
-  editorInitialSection.value = 'basic'
+  editorInitialSection.value = section
   editorInitialHighlightField.value = ''
   editorVisible.value = true
 }

@@ -80,6 +80,7 @@ type octoTeamTurn struct {
 	control                   types.ChannelCollaborationControl
 	status                    types.ChannelCollaborationStatus
 	reportAttachments         func(string) types.MessageAttachments
+	memberPrompts             func(string) (string, []string)
 	stopping, sending, failed bool
 	references, files         int
 }
@@ -122,7 +123,7 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
 		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
 		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
-		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel,
+		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel, MemberPrompts: t.memberPrompts,
 		Progress: func(update types.ChannelCollaborationStatus) { t.report(ctx, update) },
 	}
 	if t.reportAttachments != nil {
@@ -185,7 +186,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	ctx = types.WithChannelCollaboration(ctx, nil)
 	ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeOff})
 	b := req.octoBinding
-	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || len(kbIDs) == 0 {
+	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || !req.agent.Config.EntryEnabled() || !req.agent.Config.TeamLeadEnabled() || len(kbIDs) == 0 {
 		return ctx, nil, nil
 	}
 	// A native proposal confirmation belongs to the original operator. Even
@@ -231,6 +232,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
 	var verifyExperts func(context.Context) error
+	var memberPrompts func(string) (string, []string)
 	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
 		temporary := plan
 		resolve := b.expertResolver(req, live, imQuestionText(&intent), kbIDs, temporary)
@@ -242,6 +244,12 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 			plan = selection.plan.Clone()
 			if plan == nil && temporary != nil {
 				notice = "当前没有可用的明确分工，本次由主智能体单独回答。"
+			}
+			if len(selection.prompts) > 0 {
+				memberPrompts = func(name string) (string, []string) {
+					m := selection.prompts[name]
+					return m.AgentID, slices.Clone(m.SkillNames)
+				}
 			}
 			verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
 		}
@@ -268,7 +276,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	t := &octoTeamTurn{
 		id: b.teamID(), owner: b.ownerDigest(), room: b.room(), cancel: req.cancel,
 		policy: OctoTeamPolicyFor(live), authorize: b.teamAuthorizer(ctx, plan),
-		reportAttachments: octoTeamReportAttachments(plan, attachments),
+		reportAttachments: octoTeamReportAttachments(plan, attachments), memberPrompts: memberPrompts,
 	}
 	if verifyExperts != nil {
 		recheck := t.authorize

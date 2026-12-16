@@ -804,6 +804,19 @@ func ctxWithTenantForAuth(tenantID uint64) context.Context {
 	return context.WithValue(context.Background(), types.TenantIDContextKey, tenantID)
 }
 
+func TestSearchQueryEmbeddingRejectsRevokedOwner(t *testing.T) {
+	t.Parallel()
+	repo := newFakeKBRepo()
+	repo.rows["revoked"] = &types.KnowledgeBase{ID: "revoked", TenantID: 99}
+	// No model service: a revoked source must fail before any model call.
+	s := &knowledgeBaseService{repo: repo, kbShareService: &fakeKBShareForAuth{}}
+	vector, err := s.GetQueryEmbedding(ctxWithTenantForAuth(7), "revoked", "terms")
+	require.Empty(t, vector)
+	app, ok := apperrors.IsAppError(err)
+	require.True(t, ok)
+	require.Equal(t, apperrors.ErrNotFound, app.Code)
+}
+
 func TestAuthorizeKBAccess_SameTenantAllPass(t *testing.T) {
 	t.Parallel()
 	s := &knowledgeBaseService{kbShareService: &fakeKBShareForAuth{}}

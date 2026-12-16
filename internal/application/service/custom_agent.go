@@ -106,6 +106,9 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 
 	// Set defaults
 	agent.EnsureCreationDefaults()
+	if err := agent.Config.ValidateDepartmentTag(); err != nil {
+		return nil, err
+	}
 	if err := agent.Config.Collaboration.Validate(); err != nil {
 		return nil, err
 	}
@@ -274,6 +277,18 @@ func CollaborationForUpdate(current, next *types.CollaborationConfig) *types.Col
 
 func agentConfigForUpdate(stored, next types.CustomAgentConfig) types.CustomAgentConfig {
 	next.Collaboration = CollaborationForUpdate(stored.Collaboration, next.Collaboration)
+	if next.AllowAsEntry == nil {
+		next.AllowAsEntry = stored.AllowAsEntry
+	}
+	if next.AllowAsSubagent == nil {
+		next.AllowAsSubagent = stored.AllowAsSubagent
+	}
+	if next.AllowAsTeamLead == nil {
+		next.AllowAsTeamLead = stored.AllowAsTeamLead
+	}
+	if next.DepartmentTag == nil {
+		next.DepartmentTag = stored.DepartmentTag
+	}
 	return next
 }
 
@@ -297,6 +312,9 @@ func (s *customAgentService) UpdateAgent(
 		return nil, ErrInvalidTenantID
 	}
 
+	if err := agent.Config.ValidateDepartmentTag(); err != nil {
+		return nil, err
+	}
 	if err := agent.Config.Collaboration.Validate(); err != nil {
 		return nil, err
 	}

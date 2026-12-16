@@ -66,6 +66,9 @@ func TestRepositoryProofCannotBeReplacedByDocumentHit(t *testing.T) {
 		{"查看仓库代码中登录函数的实现", IntentSource},
 		{"检查仓库中的登录逻辑", IntentSource},
 		{"请核实 GitHub 最新发布", IntentRelease},
+		{"请核实项目的最新官方发布", IntentRelease},
+		{"请核实项目最新的官方发布", IntentRelease},
+		{"请检查源码中错误码 5002 怎么处理", IntentSource},
 		{"根据 API 文档并核对源码中的错误码", IntentSource},
 		{"请查 GitHub Release 确认 SDK 最新版本", IntentRelease},
 		{"根据文档核对 octo-android 最新版本", IntentRelease},
@@ -98,6 +101,11 @@ func TestDocumentLookupDoesNotRequireSourceEvidence(t *testing.T) {
 		"这段回复来自哪一份文件？",
 		"请给出资料出处和页码",
 		"表格里那个字段来自哪份报告？",
+		"错误码 5002 怎么处理",
+		"文档里的函数叫什么",
+		"最新合同版本在哪个文件",
+		"合同的最新版本在哪个文件",
+		"提到最新官方发布的是哪个文件",
 		"文件中哪一页提到了最新版本支持导出？",
 		"哪份文件提到了最新版本号？",
 		"哪个文档提到了接口实现、错误码和 SDK 函数？",
@@ -137,6 +145,8 @@ func TestDocumentLookupPreservesOriginalTermAndExclusions(t *testing.T) {
 
 func TestDocumentLookupKeepsDistinctProofObligations(t *testing.T) {
 	require.Equal(t, IntentRelease, Classify("哪个文档提到了这个产品？另外最新版本是什么？"))
+	require.Equal(t, IntentRelease, Classify("合同的最新版本在哪个文件？另外请核实项目的最新官方发布"))
+	require.Equal(t, IntentRelease, Classify("合同管理系统最新版本是什么？"))
 	require.Equal(t, IntentRelease, Classify("最新版更新了什么？标明文件名"))
 	require.Equal(t, IntentIntegration, Classify("产品是否支持导出，列出文件名"))
 	require.Equal(t, IntentIntegration, Classify("支持导出吗？列出文件名"))

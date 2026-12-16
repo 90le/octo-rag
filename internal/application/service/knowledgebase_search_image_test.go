@@ -495,6 +495,12 @@ func TestRetrieveFromStoresKeepsThePoolWhenARefillIsIncomplete(t *testing.T) {
 			assert.Equal(t, ids(rankedHits("kb", "text", 10, 0.5, types.ChunkSourceType)), ids(vector),
 				"the text hits of the complete first pool survive an incomplete refill")
 			assert.Equal(t, []int{50, 100}, engine.topKs[types.VectorRetrieverType])
+
+			engine.topKs = nil
+			res, err = (&knowledgeBaseService{}).retrieveFromStores(
+				types.WithRequireCompleteRetrieval(t.Context()), []*storeGroup{g}, nil)
+			require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+			require.Nil(t, res)
 		})
 	}
 }

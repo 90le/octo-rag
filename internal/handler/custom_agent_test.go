@@ -65,5 +65,9 @@ func TestGetAgentToolsServesTheToolCatalog(t *testing.T) {
 	require.True(t, body.Data.Tools[byName[tools.ToolWikiDeletePage]].Danger)
 	require.Equal(t, []string{"wiki"}, body.Data.Tools[byName[tools.ToolWikiSearch]].Requirement.AllOf)
 	require.Equal(t, tools.DefaultAllowedTools(), body.Data.DefaultTools)
+	for _, name := range []string{tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup} {
+		require.Contains(t, byName, name)
+		require.NotContains(t, body.Data.DefaultTools, name)
+	}
 	require.Equal(t, tools.SwitchManagedTools(), body.Data.SwitchManagedTools)
 }

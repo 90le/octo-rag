@@ -1,16 +1,30 @@
 <template>
-  <t-dialog visible attach="body" placement="center" width="min(640px,94vw)" :header="tr(page)"
-    :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="emit('close')">
+  <t-dialog :visible="visible" attach="body" placement="center" width="min(640px,94vw)" :header="tr(page)"
+    :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="close">
     <t-loading :loading="busy">
       <div class="expert-body">
         <t-alert v-if="failed" theme="error" role="alert">
           {{ tr('error') }}
           <t-button size="small" variant="text" :disabled="busy" @click="refresh">{{ tr('reload') }}</t-button>
         </t-alert>
-        <p v-if="page === 'directory' || page === 'configure'">{{ t('agentTeam.guidance.internal') }}</p>
         <template v-if="page === 'directory'">
-          <p v-if="!rows.length && !busy && !failed">{{ tr('empty') }}</p>
-          <div v-for="row in rows" :key="row.id" class="expert-entry">
+          <template v-if="auth.hasRole('contributor')">
+            <p>{{ roleText('description') }}</p>
+            <div v-if="editableAgents.length" class="agent-picker">
+              <t-select v-model="selectedAgent" :aria-label="t('agent.title')" :disabled="busy" filterable
+                :options="editableAgents.map(agent => ({ value: agent.id, label: agent.name }))" />
+              <t-button :disabled="busy || !selectedProfile" @click="openAgent">{{ roleText('title') }}</t-button>
+            </div>
+            <p v-else-if="!busy && !failed">{{ roleText('noAgent') }}</p>
+            <div v-if="selectedProfile" class="role-summary" role="status">
+              <span v-for="key in agentRoles" :key="key">
+                {{ roleText(key) }} · {{ roleText(roleState(selectedProfile.config?.[key])) }}
+              </span>
+            </div>
+          </template>
+          <strong v-if="visibleRows.length">{{ roleText('legacy') }}</strong>
+          <p v-if="!visibleRows.length && !busy && !failed && !editableAgents.length && !auth.hasRole('contributor')">{{ tr('empty') }}</p>
+          <div v-for="row in visibleRows" :key="row.id" class="expert-entry">
             <div><strong>{{ row.name }}</strong><p>{{ row.responsibility }}</p>
               <small>{{ row.permissions.map(permission => tr(permission)).join(' · ') }}</small>
             </div>
@@ -22,11 +36,11 @@
           </div>
         </template>
         <template v-else-if="page === 'configure'">
+          <p>{{ roleText('legacy') }}</p>
           <t-alert v-if="current?.status === 'published'" theme="warning">{{ tr('unpublish') }}</t-alert>
           <div class="expert-fields">
             <label>{{ t('agent.title') }}
-              <t-select v-model="form.agent_id" filterable :options="agentOptions" :disabled="!!current || busy || !!agentId"
-                @change="agentChanged" />
+              <t-select v-model="form.agent_id" filterable :options="agentOptions" disabled />
             </label>
             <label>{{ tr('name') }}<t-input v-model="form.name" :maxlength="80" /></label>
             <label class="full">{{ t('knowledgeBase.title') }}
@@ -83,7 +97,6 @@
       <div class="expert-actions">
         <small v-if="page === 'configure' && !busy && !failed" role="status">{{ problem || tr('reuse') }}</small>
         <t-button v-if="page !== 'directory'" variant="outline" :disabled="busy" @click="refresh">{{ tr('directory') }}</t-button>
-        <t-button v-if="page === 'directory' && auth.hasRole('contributor')" :disabled="busy || failed" @click="edit()">{{ tr('create') }}</t-button>
         <t-button v-if="page === 'configure'" :disabled="busy || failed || !!problem" @click="save">{{ tr('save') }}</t-button>
         <t-button v-if="page === 'simulate' && current && can(current, 'publish')" :disabled="busy || failed || !simulation?.simulation_token"
           @click="transition(true)">{{ tr('publish') }}</t-button>
@@ -94,15 +107,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { agentRoles, canOpenRoleEditor, roleState } from './agentRoles'
 import { useAuthStore } from '@/stores/auth'
 import { listAgents, type CustomAgent } from '@/api/agent'
 import { listKnowledgeBases } from '@/api/knowledge-base'
 import { listMyOrganizations } from '@/api/organization'
 import { fetchAllTenantMembers } from '@/api/tenant/members'
 import {
-  createInternalExpert, internalExpertDependencies, listInternalExperts, pauseInternalExpert,
+  internalExpertDependencies, listInternalExperts, pauseInternalExpert,
   publishInternalExpert, simulateInternalExpert, updateInternalExpert,
   type ExpertDependencies, type ExpertPermission, type ExpertSimulation, type InternalExpert, type InternalExpertDraft,
 } from '@/api/internalExpert'
@@ -110,7 +125,9 @@ import {
 const props = defineProps<{ agentId?: string; kbId?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const auth = useAuthStore()
+const router = useRouter()
 const { t } = useI18n()
+const roleText = (key: string) => t('agentEditor.roles.' + key)
 const tr = (key: string) => t('agentEditor.department.' + key)
 const page = ref<'directory' | 'configure' | 'simulate' | 'pause'>('directory')
 const admin = computed(() => auth.hasRole('admin'))
@@ -122,6 +139,22 @@ const rows = ref<InternalExpert[]>([])
 const dependencies = ref<ExpertDependencies>()
 const simulation = ref<ExpertSimulation>()
 const agents = ref<CustomAgent[]>([])
+const selectedAgent = ref('')
+const editableAgents = computed(() => auth.hasRole('contributor')
+  ? agents.value.filter(agent => canOpenRoleEditor(agent, auth.effectiveTenantId, auth.user?.id, admin.value, props.kbId))
+  : [])
+const selectedProfile = computed(() => editableAgents.value.find(agent => agent.id === selectedAgent.value))
+const visibleRows = computed(() => rows.value.filter(row => !props.kbId || row.knowledge_base_ids?.includes(props.kbId)))
+
+async function openAgent() {
+  const agent = selectedProfile.value
+  if (busy.value || !active || !agent) return
+  await run(async () => {
+    const failure = await router.push({ name: 'agentList', query: { edit: agent.id, section: 'collaboration' } })
+    if (failure) throw new Error()
+    if (active) exit()
+  })
+}
 type Option = { value: string; label: string }
 const kbs = ref<Option[]>([]), orgs = ref<Option[]>([]), members = ref<Option[]>([])
 const positive = ref(''), negative = ref(''), question = ref('')
@@ -132,7 +165,18 @@ function blank(): InternalExpertDraft {
 }
 const form = ref(blank())
 let active = true
-function exit() { active = false; emit('close') }
+const visible = ref(false)
+let trigger: HTMLElement | null = null
+function exit() {
+  visible.value = active = false
+  emit('close')
+}
+async function close() {
+  if (busy.value || !visible.value) return
+  exit()
+  await nextTick()
+  if (trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true })
+}
 watch(() => [auth.effectiveTenantId, auth.user?.id, auth.currentTenantRole], exit, { flush: 'sync' })
 onBeforeUnmount(() => { active = false })
 watch(question, () => { simulation.value = undefined }, { flush: 'sync' })
@@ -144,58 +188,59 @@ async function run(fn: () => Promise<void>) {
   try { await fn() } catch { if (active) failed.value = true } finally { busy.value = false }
 }
 async function load() {
-  const result = await listInternalExperts()
-  if (!active) return
-  if (!result.success || !Array.isArray(result.data)) throw new Error()
-  rows.value = result.data
   page.value = 'directory'
   current.value = simulation.value = dependencies.value = undefined
+  rows.value = []
+  agents.value = []
+  // A missing legacy directory must not prevent use of the agent editor.
+  const [legacy, profiles] = await Promise.allSettled([
+    listInternalExperts(), auth.hasRole('contributor') ? listAgents() : Promise.resolve({ data: [] }),
+  ])
+  if (!active) return
+  if (profiles.status === 'fulfilled' && Array.isArray(profiles.value.data)) {
+    agents.value = profiles.value.data.filter(agent => !agent.is_builtin && agent.tenant_id === auth.effectiveTenantId)
+    if (!selectedProfile.value) selectedAgent.value = props.agentId || editableAgents.value[0]?.id || ''
+  } else failed.value = true
+  if (legacy.status === 'fulfilled' && legacy.value.success && Array.isArray(legacy.value.data)) {
+    rows.value = legacy.value.data
+  } else failed.value = true
 }
 function refresh() { void run(load) }
-onMounted(() => run(async () => {
-  await load()
-  if (!active || (!props.agentId && !props.kbId)) return
-  const row = rows.value.find(item => item.agent_id === props.agentId)
-  if ((row && can(row, 'edit')) || (!row && auth.hasRole('contributor'))) await prepare(row)
-}))
+onMounted(() => {
+  trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  // TDesign installs its Escape listener when visibility changes after mount.
+  visible.value = true
+  refresh()
+})
 
 function allows(agent: CustomAgent, id: string) {
   return agent.config.kb_selection_mode === 'all' ||
     (agent.config.kb_selection_mode === 'selected' && !!agent.config.knowledge_bases?.includes(id))
 }
-const agentOptions = computed(() => agents.value.filter(agent => {
-  if (current.value) return current.value.agent_id === agent.id
-  return (admin.value || agent.created_by === auth.user?.id) && !rows.value.some(row => row.agent_id === agent.id)
-    && (!props.kbId || allows(agent, props.kbId))
-}).map(agent => ({ label: agent.name, value: agent.id })))
+const agentOptions = computed(() => agents.value.filter(agent => current.value?.agent_id === agent.id)
+  .map(agent => ({ label: agent.name, value: agent.id })))
 const kbOptions = computed(() => {
   const agent = agents.value.find(a => a.id === form.value.agent_id)
   return agent ? kbs.value.filter(kb => allows(agent, kb.value)) : []
 })
-function agentChanged() {
-  form.value.knowledge_base_ids = props.kbId && kbOptions.value.some(kb => kb.value === props.kbId) ? [props.kbId] : []
-  form.value.name = agentOptions.value.find(agent => agent.value === form.value.agent_id)?.label || ''
-}
-function edit(row?: InternalExpert) { void run(() => prepare(row)) }
-async function prepare(row?: InternalExpert) {
-  const [a, k] = await Promise.all([listAgents(), listKnowledgeBases()])
-  if (!active) return
-  agents.value = a.data.filter(agent => !agent.is_builtin && agent.tenant_id === auth.effectiveTenantId)
-  const catalog: { id: string; name: string; tenant_id: number }[] = k.data
-  kbs.value = catalog.filter(kb => Number(kb.tenant_id) === auth.effectiveTenantId).map(kb => ({ value: kb.id, label: kb.name }))
-  current.value = row
-  form.value = blank()
-  positive.value = row?.positive_examples.join('\n') || ''
-  negative.value = row?.negative_examples.join('\n') || ''
-  if (row) {
+// Existing records retain their own approvals, sharing and revocation controls.
+// New role settings are edited only in the linked agent profile.
+function edit(row: InternalExpert) {
+  if (!can(row, 'edit')) return
+  void run(async () => {
+    const [a, k] = await Promise.all([listAgents(), listKnowledgeBases()])
+    if (!active) return
+    agents.value = a.data.filter(agent => !agent.is_builtin && agent.tenant_id === auth.effectiveTenantId)
+    const catalog: { id: string; name: string; tenant_id: number }[] = k.data
+    kbs.value = catalog.filter(kb => Number(kb.tenant_id) === auth.effectiveTenantId).map(kb => ({ value: kb.id, label: kb.name }))
+    current.value = row
+    positive.value = row.positive_examples.join('\n')
+    negative.value = row.negative_examples.join('\n')
     const { agent_id, name, responsibility, knowledge_base_ids, allow_delegation, grants, im_grants } = row
-    Object.assign(form.value, { agent_id, name, responsibility, knowledge_base_ids: [...knowledge_base_ids], allow_delegation,
-      grants: JSON.parse(JSON.stringify(grants || [])), im_grants: JSON.parse(JSON.stringify(im_grants || [])) })
-  } else {
-    form.value.agent_id = props.agentId || agentOptions.value[0]?.value || ''
-    agentChanged()
-  }
-  page.value = 'configure'
+    form.value = { ...blank(), agent_id, name, responsibility, knowledge_base_ids: [...knowledge_base_ids], allow_delegation,
+      grants: JSON.parse(JSON.stringify(grants || [])), im_grants: JSON.parse(JSON.stringify(im_grants || [])) }
+    page.value = 'configure'
+  })
 }
 function loadGrants(event: Event) {
   if (!admin.value || !(event.target as HTMLDetailsElement).open || orgs.value.length) return
@@ -238,7 +283,8 @@ function save() {
     const draft = { ...form.value, name: singleLine(form.value.name), responsibility: singleLine(form.value.responsibility),
       positive_examples: lines(positive.value), negative_examples: lines(negative.value) }
     const row = current.value
-    const result = row ? await updateInternalExpert(row.id, row.revision, draft) : await createInternalExpert(draft)
+    if (!row || !can(row, 'edit') || row.agent_id !== draft.agent_id) return
+    const result = await updateInternalExpert(row.id, row.revision, draft)
     if (!active) return
     if (!result.success || result.data.status !== 'draft' || result.data.agent_id !== draft.agent_id) throw new Error()
     if (draft.positive_examples.length && draft.negative_examples.length) review(result.data)
@@ -292,6 +338,9 @@ function transition(publish: boolean) {
 .expert-body { display: grid; gap: 14px; max-height: 65vh; overflow-y: auto; padding: 2px; }
 .expert-body p, small { margin: 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
 .expert-entry, .line, .grant, .expert-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.agent-picker { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.agent-picker :deep(.t-select__wrap) { flex: 1 1 180px; min-width: 0; }
+.role-summary { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: var(--app-text-sm); }
 .expert-entry { border-bottom: 1px solid var(--td-component-stroke); padding: 12px 0; }
 .expert-entry > div { flex: 1; min-width: 160px; overflow-wrap: anywhere; }
 .expert-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

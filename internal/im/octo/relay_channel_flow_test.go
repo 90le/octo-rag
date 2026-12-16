@@ -126,9 +126,14 @@ func (f *relayFlow) adminRequest(t *testing.T, method, path string, payload any)
 
 func (f *relayFlow) activate(t *testing.T, product, bot string) string {
 	t.Helper()
+	return f.activateStrategy(t, product, bot, "auto")
+}
+
+func (f *relayFlow) activateStrategy(t *testing.T, product, bot, strategy string) string {
+	t.Helper()
 	target := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": testRelayGroup, "bot_uid": bot})
 	path := "/targets/" + target["id"].(string)
-	rule := oi.RelayRule{Name: product, Responsibility: "使用方法", ScopeIDs: []string{"scope"}, Roles: []string{"member"}, Strategy: "auto"}
+	rule := oi.RelayRule{Name: product, Responsibility: "使用方法", ScopeIDs: []string{"scope"}, Roles: []string{"member"}, Strategy: strategy}
 	draft := f.adminRequest(t, "PUT", path+"/rule", gin.H{"revision": 1, "rule": rule})
 	require.Equal(t, false, draft["enabled"])
 	preflight := f.adminRequest(t, "POST", path+"/preflight", gin.H{"revision": 2})

@@ -122,6 +122,10 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				return nil
 			}
 			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
+			if scope.AllowFileDelivery && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
+				turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend}
+				ctx = octobusiness.WithSessionArtifacts(ctx, turn.lookup)
+			}
 		}
 	}
 	return ctx

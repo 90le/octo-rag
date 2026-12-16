@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T0560: replay synthetic knowledge-service scenarios with no live IM client."""
+"""T0560 and T0570: replay synthetic knowledge-service scenarios with no live IM client."""
 from __future__ import annotations
 
 import argparse
@@ -109,6 +109,146 @@ SCENARIOS = {
 }
 
 
+# T0570 includes the real entry points with local transports. Run it in the
+# same gate so removing a generated variant cannot silently reduce coverage.
+def turn_scenarios():
+    surfaces = [
+        f"im={im}/source={source}/release={release}"
+        for im in ("false", "true")
+        for source in ("false", "true")
+        for release in ("false", "true")
+    ]
+    documents = (
+        "提到旧版指标对比的是哪个文件，文件叫什么名字？",
+        "错误码_5002_怎么处理",
+        "文档里的函数叫什么",
+        "最新合同版本在哪个文件",
+    )
+    originals = (
+        "文件发我？", "把刚才三个都发来", "把暂存的三个文件发给我",
+        "现在发我吧", "把暂存的那几个发出来",
+    )
+    return {
+        "internal/agent": {
+            "TestDocumentOriginKeepsRetrievedAnswer": tuple(
+                f"{q}/{surface}" for q in documents for surface in surfaces
+            ),
+            "TestExplicitProofRequiresEnabledReaderAndProvenance": tuple(
+                f"{tool}/{surface}/trusted={trusted}"
+                for tool, flag in (("source_browse", "source"), ("github_release_lookup", "release"))
+                for surface in surfaces for trusted in ("false", "true")
+                if trusted == "false" or f"{flag}=true" in surface
+            ),
+            "TestDisabledProofToolDoesNotRetryOrStreamUnverifiedClaims": (),
+            "TestDocumentOriginRefusesStaleRepositoryCall": (),
+            "TestUnavailableReaderCannotReplayOldEvidence": (),
+            "TestResumeHidesDisabledEvidenceFromModel": (),
+        },
+        "internal/agent/tools": {
+            "TestSearchPerSourceStatus": (
+                "ok_and_empty", "ok_and_error", "empty_and_error", "ok_and_denied",
+                "revoked", "limit_drops_source", "budget_drops_source", "limit_drops_part",
+            ),
+            "TestSearchDocumentProvenance": (),
+            "TestSearchImageStatusAndProvenance": (),
+            "TestSearchDeniedOnlyAndMisroutedRows": (),
+            "TestSearchSharedModelIsolation": (
+                "one_denied", "denied_embedding_owner", "partial", "same_wording", "shared_result_limit",
+            ),
+            "TestSearchScopedTargetPreservesDocumentFilter": (),
+            "TestSearchDenialSurvivesSiblingFallback": (),
+            "TestSearchCopiesRemainSeparateAcrossVersions": (),
+            "TestSearchGalleryDocumentLookup": ("timeout", "permission", "missing", "wrong_library", "draft"),
+            "TestSearchGalleryRequiresSuccessfulScope": (),
+        },
+        "internal/modelcontext": {
+            "TestSearchResultsScopeAndProvenance": (),
+            "TestSearchResultsNoRowsStateLimitations": (),
+        },
+        "internal/handler": {
+            "TestCollaborationAgentSettingsHTTP": (),
+        },
+        "internal/application/repository": {
+            "TestPurgeExpiredArtifactsRespectsProtectionAndNotice": (),
+        },
+        "internal/octointegration": {
+            "TestInternalExpertInputOnlyRequiresExplicitPublishedScope": (),
+            "TestInternalExpertDynamicDepartmentShareAndRealHTTPFlow": (),
+            "TestInternalExpertIMGrants": (),
+            "TestTeamTemplateExpertAndIM": (),
+        },
+        "internal/application/service": {
+            "TestRegisterProductToolsFiltersSourceReaders": (),
+            "TestCollaborationMemberCannotExpandTemplateOrParentScope": (),
+            "TestCollaborationMemberExplicitEmptyRevokesInsteadOfInheritingAll": (),
+            "TestCollaborationRecoveryDoesNotReinstateRemovedGrants": (),
+            "TestCollaborationLegacyFollowupRespectsCurrentTurnGrants": (),
+            "TestChannelCollaborationGroupRevocationIsLocalAndSharedWorkersStayReadOnly": (),
+            "TestOctoAgentToolExtensionDeliveryIsTurnLocal": (),
+            "TestOctoSharedModelSearchReplay": ("shared_wording", "revoked", "timeout"),
+            "TestSearchQueryEmbeddingRejectsRevokedOwner": (),
+            "TestLoadAgentHistoryAcrossChannels": (),
+            "TestCollaborationEmptyKBRoleReuse": ("unbound", "no_targets", "inherited"),
+            "TestCollaborationSpecialistSkillRevocationAndRegrant": (),
+            "TestCollaborationRoleRestrictionsSurviveLegacyUpdate": (),
+            "TestCollaborationMemberInstructionsWithoutSandbox": (),
+        },
+        "internal/octobusiness": {
+            "TestIncompletenessBlocksGapAfterAnotherSuccessfulSearch": (),
+            "TestRetrievalReadyRequiresEverySource": (
+                "ok", "empty", "complete_replay", "error", "denied", "truncated",
+                "mixed_denied", "mixed_truncated", "mixed_error", "unknown", "malformed", "no_sources",
+            ),
+            "TestSourceNavigationAndPartialSearchCannotRegisterKnowledgeGap": (),
+            "TestMissingIssueRequiresTrustedSearchAndRejectsLatchedFailure": (),
+        },
+        "internal/im": {
+            "TestScopedAgentDistinguishesMissingAndEmptyToolsAfterRoundTrip": (),
+            "TestScopedAgentPreservesExplicitNativeSourceReader": (),
+            "TestScopedAgentPreservesExplicitGitHubReleaseLookup": (),
+            "TestOctoStreamingFinalKeepsTrustedKBAndSourceLinksBesideTheirClaims": (),
+            "TestOctoSlashOriginals": (),
+            "TestOctoResendOralBoundaries": (),
+            "TestIMSaveOnlyNoStageNeverFallsBackToUpload": (),
+            "TestOctoResendOralPartialRetry": (),
+            "TestOctoResendDoesNotGuessBetweenTasks": (),
+            "TestOctoResendSavedAndExpiring": (),
+            "TestOctoCollaborationSameLeadIndependentGroupGrants": (),
+            "TestOctoCollaborationPinsOnlyExplicitMemberPrompt": (),
+            "TestNativeOverlappingQuestions": (),
+            "TestOctoCollaborationStopTargetCannotCrossTurns": (),
+            "TestOctoScopedQueueCommands": (),
+            "TestOctoLiveTeamCommands": (),
+            "TestNativeExactQueueAndLegacyPointer": (),
+            "TestOctoArtifactRestartSavedOriginals": tuple(
+                f"{kind}/{q}" for kind in ("text", "sandbox", "mixed", "single_text", "single_sandbox")
+                for q in originals + (("把刚才那个发来", "把暂存的那个文件发给我") if kind.startswith("single_") else ())
+            ),
+            "TestOctoSessionArtifactToolsSelectedOriginal": (),
+            "TestOctoSessionArtifactToolsPartialRetry": (),
+            "TestOctoSessionArtifactToolsNoSendIntent": (),
+            "TestOctoSessionArtifactToolsRecheck": (
+                "stopped", "revoked", "changed", "deleted", "closed", "different-turn", "different-tenant",
+                "new-selection", "revoked-on-read", "quote-changed",
+            ),
+            "TestOctoSessionArtifactToolsFailClosed": (
+                "other-owner", "other-room", "bad-quote", "disabled", "unknown",
+            ),
+            "TestOctoSessionArtifactToolsSameName": (),
+        },
+        "internal/im/octo": {
+            "TestOctoHistorySaveAndEvidence": ("stage_three", "document_reply"),
+            "TestOctoHistoryTurnReplay": ("web", "octo_scoped", "wecom", "wecom_scoped"),
+            "TestNativeLeadingMentionNormalizesCommandAfterBotRename": (),
+            "TestNativeCommandDoesNotStripOtherUserOrBrokenUTF16Entity": (),
+        },
+    }
+
+
+for _package, _tests in turn_scenarios().items():
+    SCENARIOS.setdefault(_package, {}).update(_tests)
+
+
 def expected_cases(scenarios):
     return {
         (f"{MODULE}/{package}", name)
@@ -198,14 +338,14 @@ def main(argv=None):
             capture_output=True, check=False, timeout=(len(SCENARIOS) + 1) * args.timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"T0560 could not finish: {type(exc).__name__}", file=sys.stderr)
+        print(f"T0560/T0570 could not finish: {type(exc).__name__}", file=sys.stderr)
         return 1
     failures = check_events(process.stdout.splitlines(), SCENARIOS, process.returncode)
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
     shutdown = "Windows child cleanup, no SIGTERM" if os.name == "nt" else "SIGTERM"
-    print(f"T0560 isolated PASS: {len(expected_cases(SCENARIOS))} required cases, "
+    print(f"T0560/T0570 isolated PASS: {len(expected_cases(SCENARIOS))} required cases, "
           f"{len(SCENARIOS)} packages; {shutdown}. No live client verification.")
     return 0
 

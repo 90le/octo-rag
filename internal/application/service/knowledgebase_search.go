@@ -29,6 +29,15 @@ func (s *knowledgeBaseService) GetQueryEmbedding(ctx context.Context, kbID strin
 		return nil, err
 	}
 
+	// Embedding can run before HybridSearch. Recheck the caller's grant
+	// before sending a question to a selected library's model provider.
+	if kb == nil {
+		return nil, apperrors.NewNotFoundError("knowledge base not found")
+	}
+	if err := s.authorizeKBAccess(ctx, []*types.KnowledgeBase{kb}); err != nil {
+		return nil, err
+	}
+
 	currentTenantID := types.MustTenantIDFromContext(ctx)
 	var embeddingModel embedding.Embedder
 
@@ -198,7 +207,12 @@ func (s *knowledgeBaseService) HybridSearch(ctx context.Context,
 	recordImageRecallDecision(ctx, "fusion.candidate_selection", "",
 		summarizeImageCandidateCut(chunks, params.MatchCount))
 
-	return s.processSearchResults(ctx, chunks, params.MatchCount, params.SkipContextEnrichment)
+	results, err := s.processSearchResults(ctx, chunks, params.MatchCount, params.SkipContextEnrichment)
+	if types.RequiresCompleteRetrieval(ctx) && err == nil && len(results) == 0 {
+		// Eligible hits vanished during the live document/chunk recheck.
+		return nil, types.ErrIncompleteRetrieval
+	}
+	return results, err
 }
 
 // hybridSearchCandidates runs retrieval, fusion and FAQ post-processing for
@@ -304,6 +318,9 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 		return nil, err
 	}
 	if len(groups) == 0 || allBaseParamsEmpty(groups) {
+		if types.RequiresCompleteRetrieval(ctx) {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		// Wiki-only / graph-only fan-out: every KB is non-retrievable.
 		// Preserve the existing "return empty rather than error" contract
 		// so agent tools that combine multiple KB scopes degrade gracefully.
@@ -385,9 +402,18 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 		}
 		eligible := make([]*types.IndexWithScore, 0, len(deduplicatedChunks))
 		for _, hit := range deduplicatedChunks {
+			if types.RequiresCompleteRetrieval(ctx) && metadata[hit.KnowledgeID] == nil {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			if isPublishedSearchKnowledge(metadata[hit.KnowledgeID]) {
 				eligible = append(eligible, hit)
 			}
+		}
+		// A full pool of stale index entries can hide later published hits.
+		// Do not authorize a handoff on that apparent miss.
+		if types.RequiresCompleteRetrieval(ctx) && len(eligible) == 0 &&
+			(len(vectorResults) >= matchCount || len(keywordResults) >= matchCount) {
+			return nil, types.ErrIncompleteRetrieval
 		}
 		deduplicatedChunks = eligible
 	}

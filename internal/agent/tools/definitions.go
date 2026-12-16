@@ -213,7 +213,6 @@ func SwitchManagedTools() []string {
 // DefaultAllowedTools returns the default allowed tools list.
 func DefaultAllowedTools() []string {
 	return []string{
-		ToolSourceBrowse,
 		ToolSearchKnowledge,
 		ToolReadDocument,
 		ToolListDocuments,
@@ -230,8 +229,8 @@ func DefaultAllowedTools() []string {
 		// user and the agent all allow memory, and strips it whenever they do
 		// not. Adding it here would let a stale allowlist decide something the
 		// memory switches already decide.
-		// Graph, SQL, data analysis and explicit planning are opt-in. Existing
-		// agents keep their explicit allowlists; domain presets select extras.
+		// Source browsing, GitHub releases, graph, SQL, data analysis and
+		// planning are opt-in through explicit allowlists or domain presets.
 	}
 }
 

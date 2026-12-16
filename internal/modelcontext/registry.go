@@ -331,7 +331,9 @@ func (r *Registry) ModelToolResultForTool(toolName string, result *types.ToolRes
 	copyResult.Output = r.resources.EncodeText(r.encodeToolPrivateResult(toolName, result.Output))
 	copyResult.Error = r.resources.EncodeText(r.encodeToolPrivateResult(toolName, result.Error))
 	var modelOutput string
-	if sourceOutputAllowed(toolName) {
+	if sourceOutputAllowed(toolName) && stringValue(result.Data, "display_type") == "search_results" {
+		modelOutput = r.sources.searchResultsOutput(&copyResult)
+	} else if sourceOutputAllowed(toolName) {
 		modelOutput = r.sources.ModelOutput(&copyResult)
 	} else if copyResult.Success {
 		modelOutput = copyResult.Output

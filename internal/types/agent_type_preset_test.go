@@ -19,7 +19,8 @@ func TestSourceQAPresetUsesSourceEvidenceBeforeDocumentation(t *testing.T) {
 	for index := range presetFile.Presets {
 		if presetFile.Presets[index].ID == AgentTypeSourceQA {
 			preset = &presetFile.Presets[index]
-			break
+		} else if cfg := presetFile.Presets[index].Config; cfg != nil {
+			require.NotContains(t, cfg.AllowedTools, "source_browse", presetFile.Presets[index].ID)
 		}
 	}
 	require.NotNil(t, preset)

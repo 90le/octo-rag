@@ -300,10 +300,18 @@ func (t *productRelayTurn) local(caller context.Context) (string, error) {
 	defer stop()
 	t.mu.Lock()
 	kbs := t.req.scope.KnowledgeBaseIDs
-	if len(t.localKBs) > 0 {
+	if t.localKBs != nil {
 		kbs = t.localKBs
 	}
 	t.mu.Unlock()
+	if len(kbs) == 0 {
+		return "", ErrScopeDenied
+	}
+	// An empty result can authorize a separate external question. Do not
+	// conflate an incomplete or revoked local search with a verified miss.
+	if types.RequiresCompleteRetrieval(caller) {
+		ctx = types.WithRequireCompleteRetrieval(ctx)
+	}
 	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(kbs), nil, nil, imQuestionText(&b.msg), nil)
 	if err != nil || hits == nil || t.recheck(caller) != nil {
 		return "", ErrScopeDenied

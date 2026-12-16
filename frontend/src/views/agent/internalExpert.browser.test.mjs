@@ -20,7 +20,7 @@ const fixture = {
   load(id) {
     if (id === '\0empty') return 'export default {render: () => null}'
     if (id === '\0entry') return `
-      import { createApp, h } from 'vue'
+      import { createApp, h, ref } from 'vue'
       import { createI18n } from 'vue-i18n'
       import { createRouter, createMemoryHistory } from 'vue-router'
       import TDesign from 'tdesign-vue-next'
@@ -29,13 +29,29 @@ const fixture = {
       import messages from '/src/i18n/locales/zh-CN.ts'
       import Team from '/src/components/collaboration/AgentTeamSettings.vue'
       import Expert from '/src/views/agent/InternalExpertDialog.vue'
+      import Roles from '/src/views/agent/AgentRoleSettings.vue'
+      import Shell from '/src/components/SettingsModalShell.vue'
+      import { useModalShell } from '/src/composables/useModalShell.ts'
       import Library from '/src/views/artifacts/ArtifactLibrary.vue'
-      const router = createRouter({history:createMemoryHistory(), routes:[{path:'/',component:Library}]})
+      const router = createRouter({history:createMemoryHistory(), routes:[{path:'/',component:Library},
+        {name:'agentList',path:'/agents',component:Expert}]})
+      router.afterEach(to => {window.opened = to.query})
+      const Editor = { setup() {
+        const visible = ref(false), section = ref('basic'), saved = {allow_as_subagent:false}
+        const config = ref({...saved})
+        const shell = useModalShell({visible:()=>visible.value, close:()=>{visible.value=false}})
+        const navGroups = [{key:'config',label:'设置',items:[{key:'basic',label:'基础信息'},{key:'collaboration',label:'协作与专家'}]}]
+        return () => [h('button',{id:'editor',onClick:()=>{visible.value=true}},'打开'),
+          h(Shell,{visible:visible.value, title:'编辑智能体', overlayClass:'agent-editor-shell',navGroups,
+            modelValue:section.value,'onUpdate:modelValue':s=>{section.value=s},onClose:shell.requestClose},
+            {default:()=> section.value==='collaboration' ? h('div',{class:'content-wrapper'},[h(Roles,{saved,modelValue:config.value,
+              'onUpdate:modelValue':value=>{config.value=value;window.draft=value}})]) : ''})]
+      } }
       const params = new URLSearchParams(location.search)
       const props = params.has('kb') ? { kbId: 'kb' } : params.has('agent') ? { agentId: 'a' } : {}
       const team = {scope:'9:a',leadAgentId:'a',editMembers:true, loadResources:async()=>{},
         resources:{agents:[],skills:[],models:[],knowledgeBases:[]}}
-      createApp({render: () => params.has('team') ? h(Team,team) : h(params.has('files') ? Library : Expert, props)})
+      createApp({render: () => params.has('roles') ? h(Editor) : params.has('team') ? h(Team,team) : h(params.has('files') ? Library : Expert, props)})
         .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':messages}})).use(TDesign).use(router).mount('#app')
     `
     if (id === '\0services') return `
@@ -50,7 +66,9 @@ const fixture = {
       export const fetchAllTenantMembers = async () => [{status:'active',user_id:'u',username:'成员'}]
       const expert = '/api/v1/octo/experts'
       const artifacts = '/api/v1/artifacts'
-      const rows = auth.admin ? [] : [{id:'e',name:'运营流程专家',status:'published',permissions:['discover']}]
+      const rows = [{id:'e',agent_id:'a',revision:1,name:'运营流程专家',responsibility:'',status:'draft',
+        knowledge_base_ids:location.search.includes('agent')?[]:['kb'],positive_examples:[],negative_examples:[],
+        permissions:auth.admin?['edit','publish']:['discover']}]
       const writes = window.writes = []
       const file = {session_id:'s',message_id:'m',index:0,file_name:'用户调研周报.md',file_size:1024,
         favorite:false,source_path:'report.md',version_count:2,im_channel_artifact:true,delivery_state:'failed',
@@ -60,7 +78,7 @@ const fixture = {
       export async function get(path, options) {
         if(path==='/api/v1/octo/team-templates?lead_agent_id=a') return ok({items:[],can_share:false})
         if(path===expert) return ok(rows.slice())
-        if(path===expert+'/e/dependencies') return ok({revision:2,teams:1,channels:2})
+        if(path===expert+'/e/dependencies') return ok({revision:3,teams:1,channels:2})
         if(path===artifacts+'/usage') return ok({file_count:2,logical_bytes:2048,scope:'accessible_artifact_versions'})
         if(path===artifacts && options.params.center==='true'){
           const history = options.params.session_id === 's' && options.params.index===0
@@ -70,20 +88,20 @@ const fixture = {
       }
       export async function post(path, body) {
         writes.push([path,body])
-        if(path===expert) {
+        if(path===expert+'/e' && body.revision===1) {
           if(body.draft.knowledge_base_ids.join()!=='kb'||body.draft.agent_id!=='a')throw Error('bad draft')
-          rows.push({...body.draft,id:'e',revision:1,status:'draft',permissions:['edit','publish']})
+          rows[0]={...rows[0],...body.draft,revision:2}
           return ok(rows[0])
         }
         if(path===expert+'/e/simulate') {
           const matched=body.question==='如何导出报表？'
-          return ok({revision:1,matched,sent:false,simulation_token:matched?'proof':'',teams:1,channels:2})
+          return ok({revision:2,matched,sent:false,simulation_token:matched?'proof':'',teams:1,channels:2})
         }
-        if(path===expert+'/e/publish' && body.revision===1 && body.simulation_token==='proof'){
-          rows[0]={...rows[0],revision:2,status:'published'};return ok(rows[0])
+        if(path===expert+'/e/publish' && body.revision===2 && body.simulation_token==='proof'){
+          rows[0]={...rows[0],revision:3,status:'published'};return ok(rows[0])
         }
-        if(path===expert+'/e/pause' && body.revision===2){
-          rows[0]={...rows[0],revision:3,status:'paused'};return ok(rows[0])
+        if(path===expert+'/e/pause' && body.revision===3){
+          rows[0]={...rows[0],revision:4,status:'paused'};return ok(rows[0])
         }
         if(path===artifacts+'/favorite')return ok({favorite:body.favorite})
         throw Error('unexpected write')
@@ -130,12 +148,24 @@ test('internal expert simulation gates publishing and artifact history selects t
     const button = name => page.getByRole('button', {name,exact:true})
     await page.goto(origin + '/?agent', {timeout:60000})
     assert.deepEqual(errors, [])
+    await button('协作与专家').waitFor()
+    assert.equal(await button('新建专家').count(), 0)
+    assert.equal(await button('保存草稿').count(), 0)
+    await page.getByText('接受委派 · 沿用原范围').waitFor()
+    await button('协作与专家').click()
+    await page.waitForFunction(() => window.opened?.section === 'collaboration')
+    assert.deepEqual(await page.evaluate(() => window.opened), {edit:'a',section:'collaboration'})
+    assert.deepEqual(await page.evaluate(() => window.writes), [])
+    await page.goto(origin + '/?agent')
+    await button('编辑').click()
     await button('保存草稿').waitFor()
     assert.equal(await button('保存草稿').isDisabled(), true)
-    await page.getByText(/渠道接入 → 外部专家/).waitFor()
+    await page.getByText('已有专家的共享与授权').waitFor()
     await page.getByText(/请填写或检查 知识库/).waitFor()
     await shot('expert-required')
     await page.goto(origin + '/?kb')
+    await button('协作与专家').waitFor()
+    await button('编辑').click()
     await page.getByText('产品使用手册', {exact:true}).first().waitFor()
     const areas = page.locator('.expert-fields textarea')
     await page.getByText(/请填写或检查 负责范围/).waitFor()
@@ -189,9 +219,35 @@ test('internal expert simulation gates publishing and artifact history selects t
     await page.goto(origin + '/?viewer')
     await page.getByText('运营流程专家').waitFor()
     for (const action of ['新建专家','编辑','模拟匹配','停用专家']) assert.equal(await button(action).count(), 0)
+    await page.keyboard.press('Escape')
+    await page.locator('.expert-body').waitFor({state:'hidden'})
+    assert.deepEqual(await page.evaluate(() => window.writes), [])
     await page.goto(origin + '/?viewer&kb')
     await page.getByText('运营流程专家').waitFor()
     assert.equal(await page.locator('.expert-fields').count(), 0)
+    await page.goto(origin + '/?roles')
+    await page.setViewportSize({width:375,height:760})
+    await page.locator('#editor').click()
+    await button('协作与专家').focus()
+    await page.keyboard.press('Space')
+    const roles = page.locator('.role-setting')
+    await roles.first().waitFor()
+    assert.equal(await roles.nth(1).getByText('沿用原范围').count(), 0)
+    await roles.first().getByText('禁用').click()
+    await page.waitForFunction(() => window.draft?.allow_as_entry === false)
+    assert.deepEqual(await page.evaluate(() => window.draft),{allow_as_entry:false,allow_as_subagent:false})
+    await roles.first().getByText('沿用原范围').click()
+    await page.waitForFunction(() => !('allow_as_entry' in window.draft))
+    await roles.nth(3).locator('input').fill('市场部')
+    await page.waitForFunction(() => window.draft.department_tag === '市场部')
+    assert.equal(await page.locator('.settings-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+    assert.ok(await page.locator('.agent-roles').evaluate(el =>
+      el.getBoundingClientRect().left - el.closest('.settings-modal').getBoundingClientRect().left >= 12))
+    await shot('agent-roles-narrow')
+    await page.keyboard.press('Escape')
+    await page.locator('.settings-modal').waitFor({state:'hidden'})
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'editor')
+    await page.setViewportSize({width:1120,height:860})
     await page.goto(origin + '/?team')
     await page.locator('.team-trigger').click()
     await page.getByText(/渠道接入 → 外部专家/).waitFor()

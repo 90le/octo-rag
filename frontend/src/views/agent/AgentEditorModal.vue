@@ -2,7 +2,7 @@
   <SettingsModalShell :visible="visible"
     :title="editorMode === 'create' ? $t('agent.editor.createTitle') : $t('agent.editor.editTitle')"
     v-model="currentSection" :nav-groups="navGroups" :loading="editorInitializing" :z-index="1000"
-    nav-guide="agent-editor-sidebar" nav-item-guide-prefix="agent-editor-nav" @close="modalShell.requestClose">
+    overlay-class="agent-editor-shell" nav-guide="agent-editor-sidebar" nav-item-guide-prefix="agent-editor-nav" @close="modalShell.requestClose">
     <div ref="contentWrapperRef" class="content-wrapper"
       :data-assistant-ignore="!canAssistEditor || editorInitializing ? '' : undefined"
       :class="{ 'content-wrapper--prompts': currentSection === 'prompts' }">
@@ -566,6 +566,48 @@
         </div>
       </div>
 
+      <div v-show="currentSection === 'collaboration'" class="section collaboration-section">
+        <div class="section-header">
+          <h2>{{ t('agentEditor.roles.title') }}</h2>
+          <p class="section-description">{{ t('agentEditor.roles.description') }}</p>
+        </div>
+        <div class="settings-group">
+          <div v-if="showTeamSettings" class="setting-row">
+            <div class="setting-info">
+              <label>{{ t('agentEditor.roles.internal') }}</label>
+              <p class="desc">{{ t('agentTeam.defaults') }}</p>
+              <p v-if="!canCoordinate" class="desc" role="status">{{ t('agentEditor.roles.cannotCoordinate') }}</p>
+            </div>
+            <div class="setting-control team-controls">
+              <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
+                :resources="teamResources" :load-resources="loadTeamResources" :disabled="saving || !canCoordinate" />
+            </div>
+          </div>
+
+          <div v-if="expertOwner && currentSection === 'collaboration'" class="setting-row">
+            <div class="setting-info">
+              <label>{{ t('agentEditor.roles.external') }}</label>
+              <p class="desc">{{ t('agentEditor.experts.boundary') }}</p>
+            </div>
+            <div class="setting-control team-controls">
+              <ExpertPolicyButton kind="agent" :owner-id="expertOwner.id" :label="expertOwner.name"
+                :internal-mode="showTeamSettings ? coordinationMode(formData.config) : undefined"
+                :saved-mode="coordinationMode(editorAgent?.config ?? {})"
+                :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
+            </div>
+          </div>
+
+          <div v-if="!expertOwner" class="setting-row">
+            <div class="setting-info full-width">
+              <label>{{ t('agentEditor.roles.external') }}</label>
+              <p class="desc">{{ t(editorMode === 'create' ? 'agentEditor.roles.afterSave' : 'agentEditor.roles.restricted') }}</p>
+            </div>
+          </div>
+          <AgentRoleSettings v-if="showRoleSettings" v-model="formData.config"
+            :saved="editorAgent?.config" :disabled="saving" />
+        </div>
+      </div>
+
       <!-- 模型配置 -->
       <div v-show="currentSection === 'model'" class="section">
         <div class="section-header">
@@ -606,17 +648,6 @@
                 @update:selected-model-id="(val: string) => formData.config.deep_task_model_id = val"
                 @add-model="handleAddModel('llm')"
                 :placeholder="$t('agent.editor.deepTaskModelPlaceholder')" />
-            </div>
-          </div>
-
-          <div v-if="showTeamSettings" class="setting-row">
-            <div class="setting-info">
-              <label>{{ t('agentTeam.title') }}</label>
-              <p class="desc">{{ t('agentTeam.defaults') }}</p>
-            </div>
-            <div class="setting-control">
-              <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
-                :resources="teamResources" :load-resources="loadTeamResources" :disabled="saving" />
             </div>
           </div>
 
@@ -1661,16 +1692,6 @@
             </div>
           </div>
 
-          <div v-if="expertOwner" class="setting-row">
-            <div class="setting-info">
-              <label>{{ t('agentEditor.experts.title') }}</label>
-              <p class="desc">{{ t('agentEditor.experts.agentHint') }}</p>
-            </div>
-            <div class="setting-control">
-              <ExpertPolicyButton kind="agent" :owner-id="expertOwner.id" :label="expertOwner.name"
-                :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
-            </div>
-          </div>
 
         </div>
       </div>
@@ -1958,6 +1979,8 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router';
 import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.vue';
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
+import AgentRoleSettings from './AgentRoleSettings.vue';
+import { changedCollaboration, coordinationMode, newAgentRoles } from '@/views/agent/agentRoles';
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue';
 import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
@@ -2119,6 +2142,9 @@ const copyAgentId = async () => {
 // 旧入口把技能沙箱拆成独立 tab；合并后仍接受 section=sandbox。
 const AGENT_EDITOR_SECTION_ALIASES: Record<string, string> = {
   sandbox: 'skills',
+  team: 'collaboration',
+  experts: 'collaboration',
+  department: 'collaboration',
 };
 
 function resolveEditorSection(section?: string | null): string {
@@ -3002,6 +3028,9 @@ const navItems = computed(() => {
     items.push({ key: 'mcp', icon: 'server', label: t('agentEditor.mcp.label') });
     items.push({ key: 'skills', icon: SKILL_ICON, label: t('agent.editor.skillsConfig') });
   }
+  if (showTeamSettings.value || showRoleSettings.value || expertOwner.value) {
+    items.push({ key: 'collaboration', icon: 'usergroup', label: t('agentEditor.roles.title') });
+  }
   // 发布（仅编辑模式）
   if (editorMode.value === 'edit' && editorAgent.value?.id && !editorAgent.value?.is_builtin && !authStore.isLiteMode) {
     items.push({ key: 'share', icon: 'share', label: t('knowledgeEditor.sidebar.share') });
@@ -3033,7 +3062,7 @@ const navGroups = computed(() => {
     {
       key: 'integration',
       label: t('agentEditor.navGroups.integration'),
-      items: pickItems(['share']),
+      items: pickItems(['collaboration', 'share']),
     },
   ].filter((group) => group.items.length > 0);
 });
@@ -3214,6 +3243,15 @@ const showTeamSettings = computed(() => {
   const agent = editorAgent.value;
   return !!agent && isTeamAgent(agent, authStore.effectiveTenantId, agentMode.value) && canEditTeam(agent, authStore);
 });
+
+// Role flags are editable on local custom agents only. An inherited permission
+// must remain absent when the user edits a different field.
+const showRoleSettings = computed(() => !isBuiltinAgent.value && !authStore.isLiteMode &&
+  !editorInitializing.value && canAssistEditor.value &&
+  (editorMode.value === 'create' || (!!editorAgent.value && canEditTeam(editorAgent.value, authStore))));
+
+const canCoordinate = computed(() => formData.value.config.allow_as_entry !== false &&
+  formData.value.config.allow_as_team_lead !== false);
 
 const teamResources = computed<TeamResources>(() => {
   const agents = chatResources.agents.filter(a => !chatResources.disabledOwnAgentIds.includes(a.id));
@@ -3804,6 +3842,7 @@ watch(() => props.visible, async (val) => {
     await loadDependencies();
     if (generation !== editorInitializationGeneration || !props.visible) return;
 
+    if (props.mode === 'edit' && !props.agent?.id) throw new Error('Agent not available');
     if (props.mode === 'edit' && props.agent) {
       // 深度复制对象以避免引用问题
       const agentData = JSON.parse(JSON.stringify(props.agent));
@@ -3900,6 +3939,7 @@ watch(() => props.visible, async (val) => {
       storedToolNames.value = [];
       keepAllowedToolsUnset.value = false;
       const newFormData = JSON.parse(JSON.stringify(defaultFormData));
+      if (!authStore.isLiteMode) Object.assign(newFormData.config, newAgentRoles());
       // 应用系统默认检索参数
       newFormData.config.embedding_top_k = defaultEmbeddingTopK.value;
       newFormData.config.keyword_threshold = defaultKeywordThreshold.value;
@@ -3972,7 +4012,10 @@ watch(() => props.visible, async (val) => {
       if (generation !== editorInitializationGeneration || !props.visible) return;
     }
     } catch (error) {
-      console.error('Failed to initialize agent editor', error);
+      if (generation !== editorInitializationGeneration || !props.visible) return;
+      MessagePlugin.error(t('agentEditor.roles.loadFailed'));
+      handleClose();
+      return;
     } finally {
       if (generation === editorInitializationGeneration && props.visible) {
         // Model normalization and queued form watchers belong to initialization,
@@ -4341,47 +4384,43 @@ const notifyAllowedToolsWarnings = (warnings?: AllowedToolsWarnings) => {
 
 // 加载依赖数据（复用空间级缓存，避免重复请求）
 const loadDependencies = async () => {
-  try {
-    await Promise.all([
-      chatResources.ensureModels(),
-      chatResources.ensureKnowledgeBases(),
-      chatResources.ensureWebSearchProviders(),
-      chatResources.ensureSandboxConfigs(),
-      editorResources.prefetchAgentEditorDeps(),
-    ]);
+  await Promise.all([
+    chatResources.ensureModels(),
+    chatResources.ensureKnowledgeBases(),
+    chatResources.ensureWebSearchProviders(),
+    chatResources.ensureSandboxConfigs(),
+    editorResources.prefetchAgentEditorDeps(),
+  ]);
 
-    if (chatResources.allModels.length > 0) {
-      allModels.value = chatResources.allModels;
-    }
-
-    const myKbs = chatResources.rawKnowledgeBases.map((kb: any) => mapKbToOption(kb, false));
-    const myKbIds = new Set(myKbs.map(kb => kb.value));
-    const sharedKbs = (orgStore.sharedKnowledgeBases || [])
-      .filter((shared: any) => shared.knowledge_base && !myKbIds.has(shared.knowledge_base.id))
-      .map((shared: any) => mapKbToOption(shared.knowledge_base, true, shared.org_name));
-    kbOptions.value = [...myKbs, ...sharedKbs];
-
-    agentTypePresets.value = editorResources.agentTypePresets as AgentTypePreset[];
-    agentToolCatalog.value = editorResources.agentTools as AgentToolCatalog | null;
-    applyPromptTemplateDefaults(editorResources.promptTemplates);
-
-    storageEngineStatus.value = editorResources.storageStatus;
-
-    webSearchProviderList.value = chatResources.webSearchProviders as WebSearchProviderEntity[];
-
-    if (editorResources.placeholders) {
-      placeholderData.value = editorResources.placeholders;
-    }
-
-    const rc = editorResources.tenantRetrievalConfig as Record<string, number> | null;
-    if (rc?.embedding_top_k) defaultEmbeddingTopK.value = rc.embedding_top_k;
-    if (rc?.keyword_threshold !== undefined) defaultKeywordThreshold.value = rc.keyword_threshold;
-    if (rc?.vector_threshold !== undefined) defaultVectorThreshold.value = rc.vector_threshold;
-    if (rc?.rerank_top_k) defaultRerankTopK.value = rc.rerank_top_k;
-    if (rc?.rerank_threshold !== undefined) defaultRerankThreshold.value = rc.rerank_threshold;
-  } catch (e) {
-    console.error('Failed to load dependencies', e);
+  if (chatResources.allModels.length > 0) {
+    allModels.value = chatResources.allModels;
   }
+
+  const myKbs = chatResources.rawKnowledgeBases.map((kb: any) => mapKbToOption(kb, false));
+  const myKbIds = new Set(myKbs.map(kb => kb.value));
+  const sharedKbs = (orgStore.sharedKnowledgeBases || [])
+    .filter((shared: any) => shared.knowledge_base && !myKbIds.has(shared.knowledge_base.id))
+    .map((shared: any) => mapKbToOption(shared.knowledge_base, true, shared.org_name));
+  kbOptions.value = [...myKbs, ...sharedKbs];
+
+  agentTypePresets.value = editorResources.agentTypePresets as AgentTypePreset[];
+  agentToolCatalog.value = editorResources.agentTools as AgentToolCatalog | null;
+  applyPromptTemplateDefaults(editorResources.promptTemplates);
+
+  storageEngineStatus.value = editorResources.storageStatus;
+
+  webSearchProviderList.value = chatResources.webSearchProviders as WebSearchProviderEntity[];
+
+  if (editorResources.placeholders) {
+    placeholderData.value = editorResources.placeholders;
+  }
+
+  const rc = editorResources.tenantRetrievalConfig as Record<string, number> | null;
+  if (rc?.embedding_top_k) defaultEmbeddingTopK.value = rc.embedding_top_k;
+  if (rc?.keyword_threshold !== undefined) defaultKeywordThreshold.value = rc.keyword_threshold;
+  if (rc?.vector_threshold !== undefined) defaultVectorThreshold.value = rc.vector_threshold;
+  if (rc?.rerank_top_k) defaultRerankTopK.value = rc.rerank_top_k;
+  if (rc?.rerank_threshold !== undefined) defaultRerankThreshold.value = rc.rerank_threshold;
 };
 
 // 跳转到模型管理页面添加模型
@@ -4398,6 +4437,12 @@ const handleClose = () => {
   fallbackPromptPopup.value.show = false;
   emit('update:visible', false);
 };
+
+watch([() => authStore.effectiveTenantId, () => authStore.user?.id, () => authStore.currentTenantRole], () => {
+  if (!props.visible) return;
+  ++editorInitializationGeneration;
+  handleClose();
+}, { flush: 'sync' });
 
 const modalShell = useModalShell({
   visible: () => props.visible,
@@ -5214,6 +5259,8 @@ const hasPlaceholder = (text: string | undefined, placeholder: string): boolean 
 };
 
 const handleSave = async () => {
+  if (editorInitializing.value || saving.value || props.readOnly || !props.visible) return;
+  const generation = editorInitializationGeneration;
   // 验证必填项（内置智能体不验证名称和系统提示词）
   if (!isBuiltinAgent.value) {
     if (!formData.value.name || !formData.value.name.trim()) {
@@ -5295,7 +5342,7 @@ const handleSave = async () => {
   if (team && showTeamSettings.value && team.mode !== 'off'
     && JSON.stringify(team) !== JSON.stringify(editorAgent.value?.config?.collaboration)
     && teamError(team, teamResources.value)) {
-    currentSection.value = 'model';
+    currentSection.value = 'collaboration';
     MessagePlugin.warning(t('agentTeam.changed'));
     return;
   }
@@ -5305,6 +5352,7 @@ const handleSave = async () => {
   try {
     if (editorMode.value === 'create') {
       const result: any = await createAgent(payload);
+      if (generation !== editorInitializationGeneration || !props.visible) return;
       const created = result?.data as CustomAgent | undefined;
       if (!created?.id) {
         throw new Error(result?.message || t('agent.messages.saveFailed'));
@@ -5326,14 +5374,19 @@ const handleSave = async () => {
       notifyAllowedToolsWarnings(result?.allowed_tools_warnings);
       emit('success', created);
     } else {
+      if (editorAgent.value?.id !== formData.value.id) return;
+      payload.config = changedCollaboration(payload.config, editorAgent.value?.config ?? {});
       const updated: any = await updateAgent(formData.value.id, payload);
+      if (generation !== editorInitializationGeneration || !props.visible) return;
       MessagePlugin.success(t('agent.messages.updated'));
       emit('success');
       handleClose();
       notifyAllowedToolsWarnings(updated?.allowed_tools_warnings);
     }
   } catch (e: any) {
-    MessagePlugin.error(e?.message || t('agent.messages.saveFailed'));
+    if (generation === editorInitializationGeneration && props.visible) {
+      MessagePlugin.error(e?.message || t('agent.messages.saveFailed'));
+    }
   } finally {
     saving.value = false;
   }
@@ -5382,6 +5435,20 @@ const handleSave = async () => {
 .prompts-panel__pane--stack {
   .setting-row:last-child {
     border-bottom: none;
+  }
+}
+
+.collaboration-section {
+  .team-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+    overflow: visible;
+  }
+
+  @media (max-width: 720px) {
+    .setting-row { flex-direction: column; gap: 10px; }
+    .setting-info, .setting-control { width: 100%; max-width: 100%; flex: auto; }
+    .setting-control { justify-content: flex-start; }
   }
 }
 

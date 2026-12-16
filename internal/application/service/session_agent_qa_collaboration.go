@@ -55,7 +55,7 @@ func WebCollaborationAllowed(ctx context.Context, agent *types.CustomAgent) bool
 	identity, ok := tools.OperationIdentityFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	return ok && !types.HasIMKnowledgeScope(ctx) && tenant == identity.TenantID &&
-		agent != nil && agent.TenantID == tenant && agent.IsAgentMode() && agent.ID != types.BuiltinSkillInstallerID
+		agent != nil && agent.TenantID == tenant && agent.IsAgentMode() && agent.Config.EntryEnabled() && agent.Config.TeamLeadEnabled() && agent.ID != types.BuiltinSkillInstallerID
 }
 
 func validateCollaborationModel(ctx context.Context, id string, models collaborationModelLookup) error {
@@ -76,7 +76,7 @@ func validateCollaborationModel(ctx context.Context, id string, models collabora
 // as members, both when editing the team and when authorizing a dispatch.
 func collaborationMemberAllowed(tenant uint64, id string, a *types.CustomAgent) bool {
 	return tenant != 0 && id != "" && id != types.BuiltinWikiFixerID && id != types.BuiltinSkillInstallerID &&
-		a != nil && a.ID == id && a.TenantID == tenant && a.IsAgentMode() && !types.GrantsOperationCatalog(a)
+		a != nil && a.ID == id && a.TenantID == tenant && a.IsAgentMode() && a.Config.SubagentEnabled() && !types.GrantsOperationCatalog(a)
 }
 
 // ValidateCollaborationSelection checks an explicit choice before saving or
@@ -116,7 +116,7 @@ func ValidateCollaborationSelection(
 func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types.CollaborationConfig, error) {
 	off := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 	agent := req.CustomAgent
-	if agent == nil || !agent.IsAgentMode() || agent.ID == types.BuiltinSkillInstallerID {
+	if agent == nil || !agent.IsAgentMode() || !agent.Config.EntryEnabled() || !agent.Config.TeamLeadEnabled() || agent.ID == types.BuiltinSkillInstallerID {
 		return off, nil
 	}
 	turn := req.Collaboration

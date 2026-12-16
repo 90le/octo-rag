@@ -170,6 +170,9 @@ func (s *AgentCollaboration) attachChannel(
 	if c.Reauthorize(ctx) != nil {
 		return true, collaboration.ErrScope
 	}
+	if err := s.bindChannelInstructions(ctx, c, workers); err != nil {
+		return true, err
+	}
 	b, err = s.Runtime.AcquireLocalParent(ctx, scope)
 	if err != nil {
 		return true, err
@@ -250,6 +253,14 @@ func (s *AgentCollaboration) attachChannelWorker(
 	}
 	engine.SetCollaboration(b)
 	registry.RestrictTools(grant.tools)
+	var reader types.Tool
+	if len(grant.prompts) > 0 {
+		if engine.GetSkillsManager() == nil {
+			return errDelegatedSkill
+		}
+		reader = tools.NewReadFileTool(nil).WithSkills(engine.GetSkillsManager(), false)
+		registry.RegisterTool(reader)
+	}
 	// This is the runtime's internal child-to-parent mailbox only. Restrict
 	// first so even a same-named channel delivery tool cannot be inherited.
 	var mailbox types.Tool
@@ -260,11 +271,14 @@ func (s *AgentCollaboration) attachChannelWorker(
 		}
 	}
 	registry.SetExecutionGuard(func(ctx context.Context, tool types.Tool) error {
-		if tool != mailbox && !slices.Contains(grant.tools, tool.Name()) {
+		if tool != mailbox && tool != reader && !slices.Contains(grant.tools, tool.Name()) {
 			return collaboration.ErrScope
 		}
 		return b.Runtime.GuardTool(ctx, *b.Child, func(ctx context.Context) error {
-			return s.authorizeChannel(ctx, t)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			return s.checkChannelInstructions(ctx, grant)
 		})
 	})
 	return nil

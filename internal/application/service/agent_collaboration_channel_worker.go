@@ -80,6 +80,20 @@ func (s *AgentCollaboration) runChannel(
 	}
 	worker, cancel := t.workerContext(ctx, b, saved.Inherited.Config.KnowledgeBases)
 	defer cancel()
+	if len(grant.prompts) > 0 {
+		if err := s.checkChannelInstructions(worker, grant); err != nil {
+			return result, true, err
+		}
+		session, ok := s.sessions.(*sessionService)
+		if !ok {
+			return result, true, errDelegatedSkill
+		}
+		var loadErr error
+		worker, loadErr = session.memberInstructions(worker, w.Scope.TenantID, grant.specialist, grant.prompts)
+		if loadErr != nil {
+			return result, true, loadErr
+		}
+	}
 	reports, err := t.reportAttachments(w.Member.Name)
 	if err != nil {
 		return result, true, err
@@ -92,6 +106,9 @@ func (s *AgentCollaboration) runChannel(
 		return collaboration.Result{}, true, err
 	}
 	if err := s.authorizeChannel(worker, t); err != nil {
+		return collaboration.Result{}, true, err
+	}
+	if err := s.checkChannelInstructions(worker, grant); err != nil {
 		return collaboration.Result{}, true, err
 	}
 	return result, true, nil

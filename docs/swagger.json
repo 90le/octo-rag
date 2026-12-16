@@ -29918,6 +29918,16 @@
                     "type": "string",
                     "x-agent": true
                 },
+                "allow_as_entry": {
+                    "description": "Role switches can only narrow existing authorization. An omitted switch on\na legacy object never creates a new grant or a team membership.",
+                    "type": "boolean"
+                },
+                "allow_as_subagent": {
+                    "type": "boolean"
+                },
+                "allow_as_team_lead": {
+                    "type": "boolean"
+                },
                 "allowed_tools": {
                     "description": "Allowed tools (only for agent type)",
                     "type": "array",
@@ -29980,6 +29990,9 @@
                 },
                 "deep_task_model_id": {
                     "description": "DeepTaskModelID optionally overrides ModelID for heavy analytical reports,\nPPTX/document generation, or pinned authoring skills. Empty (default) always\nfollows ModelID so ordinary Q\u0026A and deep tasks share the agent's default model.",
+                    "type": "string"
+                },
+                "department_tag": {
                     "type": "string"
                 },
                 "embedding_top_k": {
