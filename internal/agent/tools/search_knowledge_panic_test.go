@@ -77,6 +77,16 @@ func TestSearchKnowledgeCountsEmbeddingGroupPanics(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.Equal(t, tt.wantSuccess, result.Success)
+			statuses := result.Data["retrieval_status"].(map[string]string)
+			for _, id := range tt.kbIDs {
+				want := "empty"
+				if id == "broken" {
+					want = "error"
+				} else if tt.withHit {
+					want = "ok"
+				}
+				require.Equal(t, want, statuses[id])
+			}
 			if !tt.wantSuccess {
 				require.Contains(t, result.Error, "Knowledge search failed")
 				require.NotContains(t, result.Output, "No matching chunks")
