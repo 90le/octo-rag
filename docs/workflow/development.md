@@ -39,7 +39,7 @@
 
 ### 企业知识主线隔离验收
 
-在仓库根目录运行 `python scripts/octo_acceptance.py`。先缓存 Go 依赖并配置本机 CGO 编译器，必要时用 `--go` 指定 Go 可执行文件或 PowerShell 包装脚本。回放覆盖群与子区的协作策略、审批和分段回复恢复，同时核对暂停、重试、接管的权限与重复执行。缺少指定子场景或出现跳过均不能算通过。脚本使用临时 SQLite、回环模型服务和模拟 IM 传输，不需要业务凭据。默认串行构建，每包超时 600 秒，可用 `--timeout` 调整。
+在仓库根目录运行 `python scripts/octo_acceptance.py`。先缓存 Go 依赖并配置本机 CGO 编译器，必要时用 `--go` 指定 Go 可执行文件或 PowerShell 包装脚本。回放覆盖群与子区的协作策略、审批和分段回复恢复，同时核对暂停、重试、接管的权限与重复执行。单会话回归另验 Web、Octo 和其他 IM 换题、文档证据开关、多库隔离与成员授权。暂存用例在重启后按原批次核对字节、部分失败与权限变化。缺少指定子场景或出现跳过均不能算通过。脚本使用临时 SQLite、回环模型服务和模拟 IM 传输，不需要业务凭据。默认串行构建，每包超时 600 秒，可用 `--timeout` 调整。
 
 验收覆盖关闭扩展时的基础问答、员工授权差异、文档失效与恢复、图谱和 Wiki 来源、文件代理、运营闭环、转询及原件重发。缺少必测用例、跳过或失败均会返回非零。定位失败时在相同环境用 `go test -tags sqlite_fts5 -count=1 -run '^测试名$' ./包路径` 复跑，不要公开含临时凭据的原始日志。Windows 只核对进程回收，信号退出由 Linux 测试验证。真实客户端、真实群消息和生产性能单独验收。
 
@@ -90,6 +90,9 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 修改接口注解、请求或响应类型、`docs/swag.overrides` 后，运行 `make docs` 更新 JSON 和 YAML。生成器使用 `go.mod` 锁定的版本，`docs/docs.go` 直接嵌入 JSON。用 `make docs-check` 对照代码注解检查两份产物和运行时接口契约。仅修改规范或覆盖规则也会触发 App CI。
 
 ## 4. PR 与 CI
+
+IM 技能暂存助手与 Go 调用方共用 Sandbox isolation 检查。变更后核对两种访问顺序下的大包分批写入、校验、生成、局部修改及篡改拒绝。
+
 
 用 `python scripts/octo.py impact` 检查 PR 路径，另可指定 `--event main`、`--event schedule` 或 `--event release` 预览不同场景。预测用于选择本地回归，实际结论查看同一提交的 Actions 作业。
 

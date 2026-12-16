@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -138,11 +139,18 @@ func (s *knowledgeBaseService) retrieveFromStores(
 func retrieveGroup(ctx context.Context, g *storeGroup) ([]*types.RetrieveResult, error) {
 	params := paramsWithTopK(g)
 	res, err := retrieveObservedImagePool(ctx, g, params, "initial")
+	if types.RequiresCompleteRetrieval(ctx) && (err != nil || !completeStoreReply(params, res)) {
+		// CompositeRetrieveEngine can return both a result set (even an
+		// empty one) and an error from a different collection or index.
+		return nil, types.ErrIncompleteRetrieval
+	}
 	res, err = retainPartialResults(ctx, g, res, err)
 	if err != nil {
 		return nil, err
 	}
-	refillPastDroppedImages(ctx, g, params, res)
+	if err := refillPastDroppedImages(ctx, g, params, res); err != nil {
+		return nil, err
+	}
 	for _, rr := range res {
 		if rr != nil {
 			out := summarizeImagePool(rr, g)
@@ -152,6 +160,19 @@ func retrieveGroup(ctx context.Context, g *storeGroup) ([]*types.RetrieveResult,
 	}
 	filterImageHits(res, g)
 	return res, nil
+}
+
+// PostgreSQL and SQLite may return nil, nil for a legitimate miss, so
+// counting sets cannot prove coverage. Validate every set actually returned,
+// including adapters reporting a failure only inside RetrieveResult.
+func completeStoreReply(params []types.RetrieveParams, res []*types.RetrieveResult) bool {
+	for _, rr := range res {
+		if rr == nil || rr.Error != nil || slices.Contains(rr.Results, nil) ||
+			!slices.ContainsFunc(params, func(p types.RetrieveParams) bool { return p.RetrieverType == rr.RetrieverType }) {
+			return false
+		}
+	}
+	return true
 }
 
 // retainPartialResults keeps results that arrive together with an error.

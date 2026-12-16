@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +70,20 @@ func (b *imTestBackend) WriteSessionWorkspaceFiles(
 	}
 	b.writes.Add(1)
 	return nil
+}
+
+func (b *imTestBackend) StageIMSkillBatch(ctx context.Context, sid, id, dir string, files []sandbox.SessionWorkspaceFile, first bool) error {
+	if id != "container" || !sandbox.IsIMSkillStaging(ctx) || !first || dir == "" {
+		return types.ErrIMSandboxDenied
+	}
+	return b.WriteSessionWorkspaceFiles(ctx, sid, files)
+}
+
+func (b *imTestBackend) VerifyIMSkill(ctx context.Context, sid, id, dir, digest string) (bool, error) {
+	if id != "container" || !sandbox.IsIMSkillStaging(ctx) || sid != "s-1" || dir == "" || len(digest) != 64 {
+		return false, types.ErrIMSandboxDenied
+	}
+	return true, nil
 }
 
 func (*imTestBackend) ListIMSessionFiles(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
@@ -407,17 +419,13 @@ func TestIMApprovedSkillToolStagesAndExecutesOnlySelected(t *testing.T) {
 	require.NoError(t, err)
 	backend := &imTestBackend{}
 	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: hash}
-	root := t.TempDir()
-	dir := filepath.Join(root, "alpha")
-	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, "SKILL.md"),
-		[]byte("---\nname: alpha\ndescription: Test approved skill\n---\n# Instructions\nRun the script.\n"),
-		0o600,
-	))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "run.py"), []byte("print('ok')"), 0o600))
+	archive := zipBundle(t, map[string]string{"SKILL.md": validSkillMD, "run.py": "print('ok')", "assets/image.bin": strings.Repeat("x", 1<<20)})
 	svc := &agentService{sandboxPinner: pinner}
-	config := &types.AgentConfig{TenantSkills: []*types.TenantSkillEntity{{Name: "alpha"}}}
+	config := &types.AgentConfig{TenantSkills: []*types.TenantSkillEntity{{
+		ID: "installed", Name: "alpha", TenantID: 7, Enabled: true, Status: types.SkillStatusReady, BundleSHA256: skillArchiveSHA256(archive),
+	}}}
+	installed := skills.NewTenantSkillSource(config.TenantSkills, func(*types.TenantSkillEntity) ([]byte, error) { return archive, nil })
+	require.ErrorIs(t, guard.StageIMSkillBatch(ctx, "s-1", "dir", nil, true), types.ErrIMSandboxDenied)
 	check := func() error { return svc.authorizeIMSkillSource(ctx, "s-1") }
 	require.ErrorIs(
 		t,
@@ -436,7 +444,7 @@ func TestIMApprovedSkillToolStagesAndExecutesOnlySelected(t *testing.T) {
 	manager := skills.NewManager(
 		&skills.ManagerConfig{Enabled: true, AllowedSkills: []string{"alpha"}, StrictStagedIntegrity: true}, guard,
 	).
-		WithTenantSource(imStagedSkillSource{SkillSource: skills.NewLoader([]string{root}), authorize: check}).
+		WithTenantSource(imStagedSkillSource{SkillSource: installed, authorize: check}).
 		WithTenantVisibilityGuard(check)
 	require.NoError(t, manager.Initialize(ctx))
 	require.Len(t, manager.GetAllMetadata(), 1)

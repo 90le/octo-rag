@@ -6,7 +6,9 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -73,6 +75,145 @@ func (f *fakeKBStageStore) WriteSessionInputFile(_ context.Context, _, filePath 
 	}
 	f.written[filePath] = append([]byte(nil), content...)
 	return nil
+}
+
+type blockedKBStageStore struct {
+	sandbox.SessionFileStore
+	release chan struct{}
+	writes  atomic.Int32
+	bytes   atomic.Int64
+	fail    bool
+}
+
+func (s *blockedKBStageStore) WriteSessionInputFile(ctx context.Context, _, _ string, data []byte) error {
+	s.writes.Add(1)
+	s.bytes.Add(int64(len(data)))
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.release:
+		if s.fail {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+}
+
+func TestKBResourceConcurrentStaging(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockedKBStageStore{release: make(chan struct{})}
+		data := make([]byte, 512<<10)
+		size := int64(len(data))
+		reader := &kbResourceReader{
+			sessionID: "s", sandboxStore: store, inputDir: sandbox.SessionInputRoot,
+			totalStagedBytes: maxSessionKBStagedBytes - 2*size,
+		}
+		type result struct {
+			file string
+			err  error
+		}
+		start := func(handle string) <-chan result {
+			ch := make(chan result, 1)
+			go func() {
+				file, err := reader.stageIntoSandbox(t.Context(), handle, "a.png", "image/png", true, data)
+				ch <- result{file, err}
+			}()
+			return ch
+		}
+		var same [8]<-chan result
+		for i := range same {
+			same[i] = start("a")
+		}
+		synctest.Wait()
+		t.Logf("same resource: callers=%d writes=%d bytes=%d", len(same), store.writes.Load(), store.bytes.Load())
+		other := start("b")
+		synctest.Wait()
+		overQuota := start("c")
+		synctest.Wait()
+		close(store.release)
+		for _, ch := range same {
+			got := <-ch
+			require.NoError(t, got.err)
+			require.Equal(t, sandbox.SessionInputRoot+"/kb/a.png", got.file)
+		}
+		require.NoError(t, (<-other).err)
+		excess := <-overQuota
+		t.Logf("including two other resources: writes=%d bytes=%d", store.writes.Load(), store.bytes.Load())
+		require.ErrorContains(t, excess.err, "quota exceeded")
+		require.Empty(t, excess.file)
+		require.Equal(t, int32(2), store.writes.Load())
+		require.Equal(t, 2*size, store.bytes.Load())
+		require.Equal(t, maxSessionKBStagedBytes, reader.totalStagedBytes)
+	})
+}
+
+func TestKBResourceStagingFailureAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockedKBStageStore{release: make(chan struct{}), fail: true}
+		reader := &kbResourceReader{
+			sessionID: "s", sandboxStore: store, inputDir: sandbox.SessionInputRoot,
+			totalStagedBytes: maxSessionKBStagedBytes - 1,
+		}
+		stage := func(ctx context.Context) error {
+			_, err := reader.stageIntoSandbox(ctx, "a", "a.png", "image/png", true, []byte{1})
+			return err
+		}
+		done := make(chan error, 2)
+		go func() { done <- stage(t.Context()) }()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() { done <- stage(ctx) }()
+		go func() { done <- stage(t.Context()) }()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		close(store.release)
+		require.ErrorIs(t, <-done, io.ErrShortWrite)
+		require.ErrorIs(t, <-done, io.ErrShortWrite)
+		require.Equal(t, maxSessionKBStagedBytes-1, reader.totalStagedBytes)
+		store.fail = false
+		require.NoError(t, stage(t.Context()))
+		require.Equal(t, int32(2), store.writes.Load())
+		require.Equal(t, maxSessionKBStagedBytes, reader.totalStagedBytes)
+	})
+}
+
+func TestKBResourceStagingRevalidatesIMWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockedKBStageStore{release: make(chan struct{})}
+		reader := &kbResourceReader{sessionID: "s", sandboxStore: store, inputDir: sandbox.SessionInputRoot}
+		scope := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+		var revoked atomic.Bool
+		grant := types.IMSandboxGrant{
+			SessionID: "s", TenantID: 10000, ConfigID: "cfg", AllowSkills: true,
+			Revalidate: func(context.Context) error {
+				if revoked.Load() {
+					return types.ErrIMSandboxDenied
+				}
+				return nil
+			},
+		}
+		ctx := types.WithIMSandboxGrant(scope, grant)
+		stage := func(ctx context.Context) error {
+			_, err := reader.stageIntoSandbox(ctx, "a", "a.png", "image/png", true, []byte{1})
+			return err
+		}
+		done := make(chan error, 2)
+		for range 2 {
+			go func() { done <- stage(ctx) }()
+		}
+		synctest.Wait()
+		revoked.Store(true)
+		close(store.release)
+		require.ErrorIs(t, <-done, types.ErrIMSandboxDenied)
+		require.ErrorIs(t, <-done, types.ErrIMSandboxDenied)
+		require.ErrorIs(t, stage(ctx), types.ErrIMSandboxDenied)
+		require.ErrorContains(t, stage(scope), "not authorized")
+		revoked.Store(false)
+		grant.SessionID = "other"
+		require.ErrorContains(t, stage(types.WithIMSandboxGrant(scope, grant)), "not authorized")
+		require.Equal(t, int32(1), store.writes.Load())
+	})
 }
 
 func makeTinyTIFF(t *testing.T) []byte {

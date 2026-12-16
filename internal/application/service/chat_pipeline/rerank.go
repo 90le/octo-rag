@@ -3,6 +3,8 @@ package chatpipeline
 import (
 	"context"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/reranking"
@@ -89,6 +91,9 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	// misconfigured) degrades to retrieval order like a failed rerank call,
 	// as the search APIs do, rather than failing every turn of the session.
 	rerankModel, err := p.modelService.GetRerankModel(ctx, chatManage.RerankModelID)
+	if types.RequiresCompleteRetrieval(ctx) && (err != nil || rerankModel == nil) {
+		return ErrRerank.WithError(types.ErrIncompleteRetrieval)
+	}
 	if err != nil {
 		diag.Outcome = types.RerankOutcomeModelUnavailable
 		diag.Error = err.Error()
@@ -164,6 +169,21 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	rerankSpan.Finish(buildRerankSpanOutput(res, chatManage), nil, nil)
 
 	if len(chatManage.RerankResult) == 0 {
+		if types.RequiresCompleteRetrieval(ctx) {
+			// An incomplete provider response cannot attest that *all*
+			// candidates were below threshold, even with a 200 response.
+			scored := make([]bool, len(chatManage.SearchResult))
+			for _, score := range res.ModelScores {
+				if score.Index < 0 || score.Index >= len(scored) || scored[score.Index] ||
+					math.IsNaN(score.RelevanceScore) || math.IsInf(score.RelevanceScore, 0) {
+					return ErrRerank.WithError(types.ErrIncompleteRetrieval)
+				}
+				scored[score.Index] = true
+			}
+			if slices.Contains(scored, false) {
+				return ErrRerank.WithError(types.ErrIncompleteRetrieval)
+			}
+		}
 		pipelineWarn(ctx, "Rerank", "output", map[string]interface{}{
 			"filtered_cnt": 0,
 			"outcome":      diag.Outcome,

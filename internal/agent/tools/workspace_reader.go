@@ -257,7 +257,7 @@ const (
 // grepFilePage lists the numbered lines of content that match input.Query,
 // starting at input.Offset and bounded by both the byte and registry rune budgets.
 func grepFilePage(
-	ctx context.Context, input ReadFileInput, content, clean string, resultData map[string]interface{},
+	ctx context.Context, input ReadFileInput, lines []string, clean string, resultData map[string]interface{},
 	maxBytes int64,
 ) *types.ToolResult {
 	query := strings.TrimSpace(input.Query)
@@ -272,10 +272,6 @@ func grepFilePage(
 		for _, term := range strings.Fields(query) {
 			matchers = append(matchers, regexp.MustCompile("(?i)"+regexp.QuoteMeta(term)))
 		}
-	}
-	lines := strings.Split(content, "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1]
 	}
 	start := max(input.Offset, 1)
 	maxMatches := readFileMaxMatches
@@ -392,13 +388,25 @@ func renderFilePage(ctx context.Context, input ReadFileInput, data []byte, sessi
 func renderFileContent(
 	ctx context.Context, input ReadFileInput, data []byte, sessionID, clean, rootDir string,
 ) *types.ToolResult {
+	content := string(data)
+	binary := isBinaryShellOutput(content)
+	var lines []string
+	if !binary {
+		lines = splitFileLines(content)
+	}
+	return renderFileLines(ctx, input, lines, sessionID, clean, rootDir, int64(len(data)), binary)
+}
+
+// renderFileLines accepts an existing index as well as text. A directory
+// query can scan names without joining and splitting the entire archive.
+func renderFileLines(
+	ctx context.Context, input ReadFileInput, lines []string, sessionID, clean, rootDir string, total int64, binary bool,
+) *types.ToolResult {
 	maxBytes := input.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = defaultReadSandboxMaxBytes
 	}
 	maxBytes = min(maxBytes, maxReadSandboxMaxBytes)
-	total := int64(len(data))
-	binary := isBinaryShellOutput(string(data))
 
 	resultData := map[string]interface{}{
 		"session_id": sessionID,
@@ -426,7 +434,7 @@ func renderFileContent(
 		return &types.ToolResult{Success: true, Output: b.String(), Data: resultData}
 	}
 	if strings.TrimSpace(input.Query) != "" {
-		return grepFilePage(ctx, input, string(data), clean, resultData, maxBytes)
+		return grepFilePage(ctx, input, lines, clean, resultData, maxBytes)
 	}
 
 	// The registry truncates any output past its rune ceiling by deleting the
@@ -447,18 +455,16 @@ func renderFileContent(
 			Data:    resultData,
 		}
 	}
-	page := paginateSandboxFile(string(data), input.Offset, input.Limit, maxBytes, maxRunes)
+	page := paginateFileLines(lines, input.Offset, input.Limit, maxBytes, maxRunes)
 	if (page.lineTooLarge || input.LineOffset != 0) &&
-		(rootDir == types.AttachmentPathScheme || rootDir == "web://" || rootDir == types.ResourceScheme) {
-		return renderFileLinePage(input, string(data), clean, resultData, maxBytes, maxRunes)
+		(rootDir == types.AttachmentPathScheme || rootDir == "web://" || rootDir == types.ResourceScheme ||
+			strings.HasPrefix(rootDir, "skill://")) {
+		return renderFileLinePage(input, lines, clean, resultData, maxBytes, maxRunes)
 	}
 
 	// A line wider than the whole byte budget cannot be paged around: every
 	// retry would land on the same line and return the same nothing. Name the
 	// escape hatch instead of letting the model rediscover the wall.
-	if page.lineTooLarge && strings.HasPrefix(clean, "skill://") {
-		return &types.ToolResult{Success: false, Error: fmt.Sprintf("Line %d exceeds this read's output budget. Increase max_bytes up to 65536 if lower; otherwise use a smaller skill resource. A skill:// address is not a shell path.", page.startLine), Data: resultData}
-	}
 	if page.lineTooLarge {
 		fmt.Fprintf(&b,
 			"size=%d bytes, returned=0 bytes\n\n"+
@@ -513,9 +519,8 @@ func renderFileContent(
 // renderFileLinePage uses a rune cursor so stored text can be read completely
 // even when a single line exceeds either the byte or tool-output budget.
 func renderFileLinePage(
-	input ReadFileInput, content, clean string, data map[string]interface{}, maxBytes int64, maxRunes int,
+	input ReadFileInput, lines []string, clean string, data map[string]interface{}, maxBytes int64, maxRunes int,
 ) *types.ToolResult {
-	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 	lineNumber := max(1, input.Offset)
 	if lineNumber > len(lines) {
 		return &types.ToolResult{Success: false, Error: "line offset is beyond the file"}
@@ -575,6 +580,21 @@ type sandboxFilePage struct {
 // 0x0A cannot occur inside a multi-byte sequence, so splitting on newlines can
 // never cut a rune in half no matter where the byte budget lands.
 func paginateSandboxFile(content string, offset, limit int, maxBytes int64, maxRunes int) sandboxFilePage {
+	return paginateFileLines(splitFileLines(content), offset, limit, maxBytes, maxRunes)
+}
+
+func splitFileLines(content string) []string {
+	lines := strings.Split(content, "\n")
+	// A trailing newline terminates the last line; it does not begin an empty
+	// one. Without this a file of N lines reports N+1 and the final page is
+	// always blank.
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	return lines
+}
+
+func paginateFileLines(lines []string, offset, limit int, maxBytes int64, maxRunes int) sandboxFilePage {
 	if offset <= 0 {
 		offset = 1
 	}
@@ -585,13 +605,6 @@ func paginateSandboxFile(content string, offset, limit int, maxBytes int64, maxR
 		maxRunes = int(maxBytes)
 	}
 
-	lines := strings.Split(content, "\n")
-	// A trailing newline terminates the last line; it does not begin an empty
-	// one. Without this a file of N lines reports N+1 and the final page is
-	// always blank.
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1]
-	}
 	total := len(lines)
 
 	if offset > total {
