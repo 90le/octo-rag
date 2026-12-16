@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,10 @@ func normalizeSearchAssetType(assetType string) (string, error) {
 	default:
 		return "", fmt.Errorf("asset_type must be one of all, image (got %q)", assetType)
 	}
+}
+
+type imageDocument struct {
+	kbID, docID string
 }
 
 type imageAssetCandidate struct {
@@ -128,12 +133,18 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 		}
 	}
 
-	candidates := make(map[string]*imageAssetCandidate)
+	// Resource URLs can be identical across documents. Never move metadata,
+	// captions or OCR from a different source onto the selected evidence.
+	type imageKey struct {
+		imageDocument
+		url string
+	}
+	candidates := make(map[imageKey]*imageAssetCandidate)
 	mergeCandidate := func(c *imageAssetCandidate) {
 		if c == nil || strings.TrimSpace(c.URL) == "" {
 			return
 		}
-		key := strings.TrimSpace(c.URL)
+		key := imageKey{imageDocument{c.KnowledgeBaseID, c.KnowledgeID}, strings.TrimSpace(c.URL)}
 		existing, ok := candidates[key]
 		if !ok {
 			candidates[key] = c
@@ -212,7 +223,11 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 	// Path 2: Direct authorized chunk_images gallery search (caption + ocr_text) so
 	// exact product names, chart labels, or OCR metrics surface even when text chunks
 	// outrank image chunks in global top-K.
-	t.collectGalleryImageCandidates(ctx, query, searchTargets, mergeCandidate)
+	blocked := t.collectGalleryImageCandidates(ctx, query, searchTargets, mergeCandidate)
+	// A gallery check can invalidate a stale image hit from the index.
+	maps.DeleteFunc(candidates, func(key imageKey, _ *imageAssetCandidate) bool {
+		return blocked[key.imageDocument] || t.statuses[key.kbID] == "denied"
+	})
 
 	if len(candidates) == 0 && searchCalls > 0 && len(searchFailures) >= searchCalls {
 		msg := "Knowledge image asset search failed: " + strings.Join(searchFailures, "; ") +
@@ -275,7 +290,13 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 			if list[i].SizeBytes != list[j].SizeBytes {
 				return list[i].SizeBytes > list[j].SizeBytes
 			}
-			return list[i].URL < list[j].URL
+			if list[i].URL != list[j].URL {
+				return list[i].URL < list[j].URL
+			}
+			if list[i].KnowledgeBaseID != list[j].KnowledgeBaseID {
+				return list[i].KnowledgeBaseID < list[j].KnowledgeBaseID
+			}
+			return list[i].KnowledgeID < list[j].KnowledgeID
 		})
 	}
 	sortCandidates(nonIcons)
@@ -313,18 +334,18 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 	query string,
 	searchTargets types.SearchTargets,
 	merge func(*imageAssetCandidate),
-) {
+) map[imageDocument]bool {
 	if t.chunkService == nil || t.knowledgeService == nil {
-		return
+		return nil
 	}
 	chunkRepo := t.chunkService.GetRepository()
 	if chunkRepo == nil {
-		return
+		return nil
 	}
 
 	keywords := extractImageSearchKeywords(query)
 	if len(keywords) == 0 {
-		return
+		return nil
 	}
 	enabled := true
 	searchFields := []types.ImageAssetField{
@@ -332,43 +353,67 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 		{Builtin: "ocr_text"},
 	}
 
-	// Cache per-knowledge authorization & titles so each document is verified at most once.
-	type docAuth struct {
-		allowed bool
-		title   string
-		kbID    string
+	// Check each (tenant, library, document) once. Treat an unpublished
+	// document as invisible. Missing rows and lookup failures are different:
+	// they cannot justify an absence claim or a knowledge-gap report.
+	type docKey struct {
+		tenantID uint64
+		imageDocument
 	}
-	authCache := make(map[string]docAuth)
-	authorizeDoc := func(tenantID uint64, knowledgeID string) docAuth {
-		cacheKey := fmt.Sprintf("%d:%s", tenantID, knowledgeID)
-		if cached, ok := authCache[cacheKey]; ok {
-			return cached
+	titles := make(map[docKey]string)
+	blocked := make(map[imageDocument]bool)
+	markFailure := func(id, status string) {
+		if t.statuses[id] != "denied" {
+			t.statuses[id] = status
 		}
-		ownerCtx := context.WithValue(ctx, types.TenantIDContextKey, tenantID)
-		k, err := t.knowledgeService.GetKnowledgeByIDOnly(ownerCtx, knowledgeID)
-		if err != nil || k == nil || k.TenantID != tenantID || strings.EqualFold(k.EnableStatus, "disabled") {
-			authCache[cacheKey] = docAuth{allowed: false}
-			return authCache[cacheKey]
+	}
+	authorizeDoc := func(key docKey) (string, bool) {
+		if blocked[key.imageDocument] || t.statuses[key.kbID] == "denied" {
+			return "", false
 		}
-		if _, authErr := AuthorizeLoadedKnowledge(ownerCtx, searchTargets, k, t.knowledgeService); authErr != nil {
-			authCache[cacheKey] = docAuth{allowed: false}
-			return authCache[cacheKey]
+		if title, ok := titles[key]; ok {
+			return title, true
 		}
-		res := docAuth{
-			allowed: true,
-			title:   strings.TrimSpace(k.Title),
-			kbID:    k.KnowledgeBaseID,
+		ownerCtx := context.WithValue(ctx, types.TenantIDContextKey, key.tenantID)
+		k, err := t.knowledgeService.GetKnowledgeByIDOnly(ownerCtx, key.docID)
+		switch {
+		case err != nil:
+			markFailure(key.kbID, searchFailureStatus(err))
+		case k == nil || k.TenantID != key.tenantID || k.KnowledgeBaseID != key.kbID || k.ID != key.docID:
+			markFailure(key.kbID, "error")
+		case !types.IsCurrentReferenceDocument(k):
+			// Ordinary publication filtering must not reveal a draft.
+		default:
+			// Gallery queries cannot filter on tags. Exclude out-of-scope
+			// rows normally, but never turn a failed tag lookup into a miss.
+			allowed, authErr := searchTargetsAllowKnowledgeID(ownerCtx, searchTargets, k.ID, k.KnowledgeBaseID, t.knowledgeService)
+			if authErr != nil {
+				markFailure(key.kbID, searchFailureStatus(authErr))
+			} else if allowed {
+				titles[key] = strings.TrimSpace(k.Title)
+				return titles[key], true
+			}
 		}
-		authCache[cacheKey] = res
-		return res
+		blocked[key.imageDocument] = true
+		return "", false
 	}
 
 	for _, target := range searchTargets {
 		if target == nil || target.KnowledgeBaseID == "" || target.TenantID == 0 {
 			continue
 		}
+		// Direct gallery reads use the owner's tenant. They are allowed
+		// only after HybridSearch has verified the caller's current grant.
+		// At this point successful index calls still have status "empty"
+		// because counts are assigned only after both paths are merged.
+		if t.statuses[target.KnowledgeBaseID] != "empty" {
+			continue
+		}
 		for kwIdx, kw := range keywords {
-			rows, _, err := chunkRepo.ListImageAssets(ctx, target.TenantID, target.KnowledgeBaseID,
+			if t.statuses[target.KnowledgeBaseID] == "denied" {
+				break
+			}
+			rows, total, err := chunkRepo.ListImageAssets(ctx, target.TenantID, target.KnowledgeBaseID,
 				&types.ImageAssetQuery{
 					Keyword:      kw,
 					SearchFields: searchFields,
@@ -379,9 +424,12 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 					Limit:        15,
 				})
 			if err != nil {
-				logger.Warnf(ctx, "[Tool][SearchKnowledge] Gallery image lookup failed for KB %s: %v",
-					target.KnowledgeBaseID, err)
+				markFailure(target.KnowledgeBaseID, searchFailureStatus(err))
+				logger.Warnf(ctx, "[Tool][SearchKnowledge] Gallery image lookup failed")
 				continue
+			}
+			if int64(len(rows)) < total {
+				markTruncated(t.statuses, target.KnowledgeBaseID)
 			}
 			// Higher base score for full-query match than sub-token match.
 			baseScore := 0.72 - float64(kwIdx)*0.08
@@ -390,8 +438,8 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 				if u == "" {
 					continue
 				}
-				doc := authorizeDoc(target.TenantID, row.KnowledgeID)
-				if !doc.allowed {
+				title, allowed := authorizeDoc(docKey{target.TenantID, imageDocument{target.KnowledgeBaseID, row.KnowledgeID}})
+				if !allowed {
 					continue
 				}
 				handle, _ := types.ParseResourcePath(u)
@@ -413,7 +461,7 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 					ChunkType:       row.ChunkType,
 					KnowledgeID:     row.KnowledgeID,
 					KnowledgeBaseID: target.KnowledgeBaseID,
-					KnowledgeTitle:  doc.title,
+					KnowledgeTitle:  title,
 					Score:           score,
 					SourceQuery:     query,
 					QueryType:       "image_gallery",
@@ -421,6 +469,7 @@ func (t *SearchKnowledgeTool) collectGalleryImageCandidates(
 			}
 		}
 	}
+	return blocked
 }
 
 // extractImageSearchKeywords returns the trimmed query (when concise) plus up to
@@ -581,6 +630,11 @@ func (t *SearchKnowledgeTool) formatImageAssetOutput(
 			"query_type":         c.QueryType,
 			"images":             []map[string]string{imgEntry},
 		}
+		source := c.SearchResult
+		if source == nil {
+			source = &types.SearchResult{KnowledgeCustomMetadata: c.KnowledgeMeta}
+		}
+		addSearchProvenance(row, source)
 		formattedResults = append(formattedResults, row)
 	}
 	ob.WriteString("</search_results>")
