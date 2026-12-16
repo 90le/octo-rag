@@ -13,14 +13,17 @@ import (
 type MemberKind string
 
 const (
-	// The zero value keeps existing assignments on their original Runner.
-	MemberLocal       MemberKind = ""
+	// MemberLocal keeps existing assignments on their original runner.
+	MemberLocal MemberKind = ""
+	// MemberOctoProduct routes to the authorized Octo channel executor.
 	MemberOctoProduct MemberKind = "octo_product"
 )
 
 var (
+	// ErrCancelUnsupported means the adapter cannot retract a remote request.
 	ErrCancelUnsupported = errors.New("remote cancellation is unavailable")
-	ErrRemoteUnknown     = errors.New("remote outcome requires reconciliation")
+	// ErrRemoteUnknown requires reconciliation before any further action.
+	ErrRemoteUnknown = errors.New("remote outcome requires reconciliation")
 )
 
 // MemberRef pins the authorized destination; AgentID remains the local template.
@@ -78,8 +81,10 @@ type MemberExecutor interface {
 // existing runtime guards and durable broker approval flow.
 type LocalAgentExecutor struct{ Run Runner }
 
+// Kind identifies internal agent work.
 func (LocalAgentExecutor) Kind() MemberKind { return MemberLocal }
 
+// Capabilities rejects remote handles and missing internal runners.
 func (l LocalAgentExecutor) Capabilities(_ context.Context, w Work) error {
 	if l.Run == nil {
 		return errors.New("executor is unavailable")
@@ -90,15 +95,20 @@ func (l LocalAgentExecutor) Capabilities(_ context.Context, w Work) error {
 	return nil
 }
 
+// Execute runs the existing local worker under its lease.
 func (l LocalAgentExecutor) Execute(ctx context.Context, w Work) (Result, error) {
 	return l.Run(ctx, w)
 }
 
+// Followup delegates a subsequent turn to the same worker path.
 func (l LocalAgentExecutor) Followup(ctx context.Context, _ ExecutionHandle, w Work) (Result, error) {
 	return l.Execute(ctx, w)
 }
 
-func (LocalAgentExecutor) Cancel(context.Context, Work) error           { return ErrCancelUnsupported }
+// Cancel leaves local cancellation to the scheduler and its context.
+func (LocalAgentExecutor) Cancel(context.Context, Work) error { return ErrCancelUnsupported }
+
+// Lookup rejects remote receipt lookup for a local agent.
 func (LocalAgentExecutor) Lookup(context.Context, Work) (Result, error) { return Result{}, ErrScope }
 
 // RegisterExecutor never replaces a live adapter or overrides local workers.

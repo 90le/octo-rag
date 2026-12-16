@@ -27,7 +27,7 @@ func NewFactory(db *gorm.DB, services ...*octobusiness.Service) im.AdapterFactor
 
 // NewFactoryWithProductExecutor gives admitted questions access to the shared
 // scheduler. An unregistered adapter cannot claim a durable product member.
-func NewFactoryWithProductExecutor(db *gorm.DB, executor *OctoProductBotExecutor, services ...*octobusiness.Service) im.AdapterFactory {
+func NewFactoryWithProductExecutor(db *gorm.DB, executor *ProductBotExecutor, services ...*octobusiness.Service) im.AdapterFactory {
 	return func(ctx context.Context, channel *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error) (im.Adapter, context.CancelFunc, error) {
 		if db == nil || channel.SessionMode == string(im.SessionModeThread) || im.ResolveMode(channel, "websocket") != "websocket" {
 			return nil, nil, errors.New("Octo requires database, websocket and per-user sessions")

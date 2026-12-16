@@ -46,7 +46,7 @@ type Adapter struct {
 	tenantID        uint64
 	api             *apiClient
 	business        *octobusiness.Service
-	productExecutor *OctoProductBotExecutor
+	productExecutor *ProductBotExecutor
 	uid             string
 	policy          func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
 	receiptPolicy   func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)

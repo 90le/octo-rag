@@ -12,10 +12,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// OctoProductBotExecutor runs only on a freshly admitted native turn. The
+// ProductBotExecutor runs only on a freshly admitted native turn. The
 // scheduler owns work and leases; this map holds non-serializable capabilities,
 // never the state of a task. Endpoint IDs alone do not authorize any work.
-type OctoProductBotExecutor struct {
+type ProductBotExecutor struct {
 	rt     *collaboration.Runtime
 	grants sync.Map // productSlot -> *productGrant
 }
@@ -33,15 +33,16 @@ type productGrant struct {
 }
 
 // NewOctoProductBotExecutor binds the native channel to the shared scheduler.
-func NewOctoProductBotExecutor(rt *collaboration.Runtime) *OctoProductBotExecutor {
-	return &OctoProductBotExecutor{rt: rt}
+func NewOctoProductBotExecutor(rt *collaboration.Runtime) *ProductBotExecutor {
+	return &ProductBotExecutor{rt: rt}
 }
 
-func (*OctoProductBotExecutor) Kind() collaboration.MemberKind {
+// Kind identifies the Octo product channel.
+func (*ProductBotExecutor) Kind() collaboration.MemberKind {
 	return collaboration.MemberOctoProduct
 }
 
-func (e *OctoProductBotExecutor) grant(w collaboration.Work) (*productGrant, error) {
+func (e *ProductBotExecutor) grant(w collaboration.Work) (*productGrant, error) {
 	raw, ok := e.grants.Load(productSlot{w.Scope, w.Member.Target})
 	h := w.Run.Remote
 	if !ok || h == nil || h.MemberID != w.Member.ID || h.RunID != w.Run.ID || h.Attempt != w.Run.Attempt || h.RequestID == "" {
@@ -54,9 +55,9 @@ func (e *OctoProductBotExecutor) grant(w collaboration.Work) (*productGrant, err
 	return g, nil
 }
 
-// Never authorize a send from a Web session, a replayed model argument,
+// Capabilities rejects a Web session, a replayed model argument,
 // an old channel role, or a grant that no longer owns the original parent.
-func (e *OctoProductBotExecutor) Capabilities(ctx context.Context, w collaboration.Work) error {
+func (e *ProductBotExecutor) Capabilities(ctx context.Context, w collaboration.Work) error {
 	g, err := e.grant(w)
 	if err != nil {
 		return err
@@ -67,7 +68,8 @@ func (e *OctoProductBotExecutor) Capabilities(ctx context.Context, w collaborati
 	return nil
 }
 
-func (e *OctoProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+// Execute sends an admitted question and returns its native receipt.
+func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 	g, err := e.grant(w)
 	if err != nil || w.Run.Remote.TurnID != "" || w.Run.Remote.Receipt != "" || w.Run.PreviousRemote != nil {
 		return collaboration.Result{}, collaboration.ErrScope
@@ -99,13 +101,14 @@ func (e *OctoProductBotExecutor) Execute(ctx context.Context, w collaboration.Wo
 	return collaboration.Result{Remote: &h}, nil
 }
 
-// A new employee follow-up must enter via a new native receipt and the
+// Followup requires a new employee question with a native receipt and the
 // target/history checks. Mail or agent output cannot generate a second ask.
-func (*OctoProductBotExecutor) Followup(context.Context, collaboration.ExecutionHandle, collaboration.Work) (collaboration.Result, error) {
+func (*ProductBotExecutor) Followup(context.Context, collaboration.ExecutionHandle, collaboration.Work) (collaboration.Result, error) {
 	return collaboration.Result{}, collaboration.ErrScope
 }
 
-func (*OctoProductBotExecutor) Cancel(context.Context, collaboration.Work) error {
+// Cancel reports that stopping local work cannot undo a sent question.
+func (*ProductBotExecutor) Cancel(context.Context, collaboration.Work) error {
 	return collaboration.ErrCancelUnsupported
 }
 
@@ -116,7 +119,8 @@ func (g *productGrant) receipt(h collaboration.ExecutionHandle) oi.RelayMemberRe
 	}
 }
 
-func (e *OctoProductBotExecutor) Lookup(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+// Lookup checks the bound request without repeating a write.
+func (e *ProductBotExecutor) Lookup(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 	g, err := e.grant(w)
 	if err != nil {
 		return collaboration.Result{}, err
@@ -164,7 +168,7 @@ func (f *relayChannel) memberSource(ctx context.Context) (productSlot, string, e
 // Inbox recovery can run before the old process's last heartbeat expires.
 // Wait for that exact outstanding lease once. ResumeLocalParent performs
 // another CAS and a fresh admission, so a live owner cannot be displaced.
-func (e *OctoProductBotExecutor) awaitLease(ctx context.Context, slot productSlot, digest string, deadline time.Time) error {
+func (e *ProductBotExecutor) awaitLease(ctx context.Context, slot productSlot, digest string, deadline time.Time) error {
 	group, err := e.rt.Store.Read(ctx, slot.scope)
 	if err != nil {
 		return err
@@ -191,7 +195,7 @@ func (e *OctoProductBotExecutor) awaitLease(ctx context.Context, slot productSlo
 	return nil
 }
 
-func (e *OctoProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, deadline time.Time) error {
+func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, deadline time.Time) error {
 	if e.rt == nil || !time.Now().Before(deadline) {
 		return collaboration.ErrScope
 	}
