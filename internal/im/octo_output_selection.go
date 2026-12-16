@@ -23,6 +23,10 @@ type outputSelection struct {
 	edit          *outputEdit
 }
 
+func hasUnsentOutputs(states []string) bool {
+	return slices.Contains(states, "failed") || slices.Contains(states, "saved")
+}
+
 func parseOutputSelection(text string) (outputSelection, bool) {
 	if isOutputEdit(text) {
 		return parseOutputEdit(text), true
@@ -123,7 +127,7 @@ func (s *Service) handleOutputSelection(
 		}
 		// The original manifest is immutable. Stop at the first unresolved
 		// outcome so the caller can recover by number without replaying a batch.
-		partial := slices.Contains(states, "failed") || slices.Contains(states, "saved")
+		partial := hasUnsentOutputs(states)
 		accepted := 0
 		if partial {
 			for _, state := range states {
