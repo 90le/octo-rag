@@ -119,19 +119,6 @@ func (r *Runtime) Spawn(ctx context.Context, s Scope, key, name, agentID, config
 // SpawnBatch atomically admits a team. A failed preset never leaves runnable
 // siblings behind. Retried requests reuse the committed member IDs in order.
 func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnRequest) ([]string, error) {
-	return r.spawnBatch(ctx, s, requests, nil, "")
-}
-
-// SpawnCoordinatedBatch atomically fences the native parent and the sole
-// planning worker. It never grants ordinary workers delegation rights.
-func (r *Runtime) SpawnCoordinatedBatch(ctx context.Context, w Work, owner string, requests []SpawnRequest) ([]string, error) {
-	if owner == "" {
-		return nil, ErrScope
-	}
-	return r.spawnBatch(ctx, w.Scope, requests, &w, owner)
-}
-
-func (r *Runtime) spawnBatch(ctx context.Context, s Scope, requests []SpawnRequest, leader *Work, owner string) ([]string, error) {
 	if len(requests) == 0 || len(requests) > types.MaxCollaborationMembers {
 		return nil, errors.New("expected 1 to 16 child agents")
 	}
@@ -149,17 +136,6 @@ func (r *Runtime) spawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 		if !r.canAccess(g) {
 			return ErrScope
 		}
-		if leader != nil {
-			planner, err := r.ownedMember(g, *leader)
-			if err != nil || current(planner).Paused || len(g.Changes) > 0 || g.LocalOwner == "" || g.ParentOwner != owner || g.Config == nil || g.Config.Mode != types.CollaborationModeRequired || len(g.Members) != 1 || planner.AgentID == "" || planner.ID != g.Members[0].ID || len(g.Config.Members) != len(requests)+1 || g.Requests["required:"+planner.Name] != planner.ID {
-				return ErrScope
-			}
-			for _, req := range requests {
-				if req.Key != "required:"+req.Name || req.Name == planner.Name || req.AgentID == planner.AgentID || g.Requests[req.Key] != "" {
-					return ErrScope
-				}
-			}
-		}
 		for i, req := range requests {
 			if id := g.Requests[req.Key]; id != "" {
 				previous, err := member(g, id)
@@ -171,9 +147,6 @@ func (r *Runtime) spawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			}
 			if err := r.admission(g); err != nil {
 				return err
-			}
-			if g.narrowed() {
-				return ErrConflict
 			}
 			if g.Config != nil && len(g.Config.Members) > 0 {
 				profile := g.profile(req.Name)
@@ -237,9 +210,6 @@ func (r *Runtime) Send(
 			return err
 		}
 		run := current(m)
-		if g.narrowed() && (!g.retained(run.ID) || followup) {
-			return ErrConflict
-		}
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}

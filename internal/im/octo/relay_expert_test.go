@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -167,7 +169,12 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 		{"explicit required", "explicit", "Example 如何配置", false},
 		{"explicit request", "explicit", "请咨询 Example 如何配置", true},
 		{"local hit", "local_first", "Example 如何配置", false},
+		{"local rule error", "inherit", "Example 如何配置", false},
+		{"local rule miss", "inherit", "Example 如何配置", true},
 		{"local miss", "local_first", "Example 如何配置", true},
+		{"local denied", "local_first", "Example 如何配置", false},
+		{"local unavailable", "local_first", "Example 如何配置", false},
+		{"local incomplete", "local_first", "Example 如何配置", false},
 		{"disabled", "local_only", "Example 如何配置", false},
 		{"mixed restricted peer", "auto", "Example 和 Sample 哪个更好", false},
 		{"restricted peer", "auto", "Sample 如何配置", false},
@@ -176,7 +183,11 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRelayFlow(t)
-			first := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+			strategy := "auto"
+			if strings.HasPrefix(tc.name, "local rule ") {
+				strategy = "local_first"
+			}
+			first := strings.TrimPrefix(f.activateStrategy(t, "Example", "expert_bot", strategy), "/targets/")
 			second := strings.TrimPrefix(f.activate(t, "Sample", "second_bot"), "/targets/")
 			set := func(kind, strategy string, targets ...string) {
 				ids, err := json.Marshal(targets)
@@ -186,8 +197,25 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 			set("agent", tc.strategy, first, second)
 			set("scope", "inherit", first)
 			in := f.question(t, "42", "alice", tc.question)
-			if tc.name == "local miss" {
-				in.Local = func(context.Context) (string, error) { return "", nil }
+			var checked atomic.Bool
+			switch tc.name {
+			case "local miss", "local rule miss":
+				in.Local = func(ctx context.Context) (string, error) {
+					checked.Store(types.RequiresCompleteRetrieval(ctx))
+					return "", nil
+				}
+			case "local denied", "local unavailable", "local incomplete", "local rule error":
+				in.Local = func(ctx context.Context) (string, error) {
+					checked.Store(types.RequiresCompleteRetrieval(ctx))
+					switch tc.name {
+					case "local denied":
+						return "", im.ErrScopeDenied
+					case "local incomplete":
+						return "partial", context.Canceled
+					default:
+						return "", context.DeadlineExceeded
+					}
+				}
 			}
 			if tc.name == "revoked after plan" {
 				in.Progress = func() {
@@ -195,6 +223,14 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 				}
 			}
 			handled, err := f.run(t, in)
+			if strings.HasPrefix(tc.name, "local ") && tc.name != "local hit" {
+				require.True(t, checked.Load())
+				if !tc.send {
+					require.NoError(t, err)
+					require.False(t, handled)
+					require.Zero(t, f.replies.Load())
+				}
+			}
 			if tc.send {
 				require.NoError(t, err)
 				require.True(t, handled)

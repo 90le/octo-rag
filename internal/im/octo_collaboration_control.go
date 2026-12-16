@@ -4,16 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -208,14 +204,6 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		if !closing && control.Control != nil {
 			summary += teamControlHints(t.id, status)
 		}
-		if !closing && control.Supplement != nil && len(status.Tasks) > 1 && status.Revision > 0 {
-			summary += "\n复制保留指令会停止其他分支。可在末尾加空格和「只给三点结论，不发附件」。"
-			for i, task := range status.Tasks {
-				if retentionEligible(task) {
-					summary += fmt.Sprintf("\n补充指令 %s 只保留第%d项 %s", t.id, i+1, keepTaskSelector(t.id, status, i))
-				}
-			}
-		}
 		return summary
 	case "pause", "resume", "retry":
 		if closing || control.Control == nil {
@@ -226,121 +214,14 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		if closing || control.Supplement == nil {
 			return "任务暂时无法接收补充，请查看详情或在完成后继续追问。"
 		}
-		hold := octobusiness.ExplicitlyProhibitsFileDelivery(c.content)
-		if hold {
-			// A failed or uncertain amendment must never reopen the old permission.
-			t.mu.Lock()
-			if t.stopping || t.sending {
-				t.mu.Unlock()
-				return teamUnavailable
-			}
-			t.noFiles = true
-			ctx = collaboration.WithoutGoalFiles(ctx)
-			t.mu.Unlock()
-		}
-		instruction, remainder := cutTeamField(c.content)
-		selector, amendment := cutTeamField(remainder)
-		if index, explicit := keepTaskIndex(instruction); explicit {
-			// A retained run can support a smaller summary of the same evidence.
-			// Do not apply arbitrary new actions to an old snapshot.
-			switch amendment {
-			case "", "只给三点结论":
-			case "不发附件", "只给三点结论，不发附件":
-				if !hold {
-					return teamUnavailable
-				}
-			default:
-				if hold {
-					return "已禁止继续发送附件，未修改分工。请复制详情中的完整保留指令。"
-				}
-				return "未修改任务。请复制详情中的完整保留指令，或在完成后另行提问。"
-			}
-			if index < 0 || index >= len(status.Tasks) || status.Revision <= 0 || selector == "" || selector != keepTaskSelector(t.id, status, index) {
-				if hold {
-					return "已禁止继续发送附件。请另行查看详情并复制完整保留指令，尚未修改分工。"
-				}
-				return "请先核对当前执行，发送「查看详情 " + t.id + "」并复制完整的保留指令。未修改任务。"
-			}
-			task := status.Tasks[index]
-			if !retentionEligible(task) {
-				return teamUnavailable
-			}
-			if amendment != "" {
-				instruction += "，" + amendment
-			}
-			change := collaboration.WithRetainedRun(ctx, status.Revision, task.ID, task.RunID)
-			if err := control.Supplement(change, b.msg.MessageID, instruction); err != nil {
-				return "任务状态已变化或无法确认修订，请重新查看详情。"
-			}
-			t.mu.Lock()
-			t.retainedRun = task.RunID
-			t.mu.Unlock()
-			summary := fmt.Sprintf("仅保留成员 %d。已请求停止其他分支，已发出的消息无法撤回。", index+1)
-			if hold {
-				summary += " 已禁止后续附件发送。"
-			}
-			return summary
-		}
-		if hold && strings.Contains(c.content, "只保留") {
-			return "已禁止继续发送附件，未修改分工。请复制详情中的完整保留指令。"
-		}
-		if strings.Contains(c.content, "只保留") {
-			return "未修改分工，请查看详情并复制完整保留指令。"
-		}
 		if err := control.Supplement(ctx, b.msg.MessageID, c.content); err != nil {
-			if hold {
-				return "已禁止继续发送附件，其他补充未确认。已提交的投递无法撤回。"
-			}
 			return "未能确认补充指令已接收，请查看详情。"
 		}
-		if hold {
-			return "已禁止继续发送附件，已提交的投递无法撤回。其他要求仅补充给主智能体。"
-		}
-		return "已将补充指令交给主智能体。未自动修改成员分工和投递范围。"
+		return "已将补充指令交给主智能体。"
 	case teamAsk:
 		return "任务仍在进行，请用「补充指令 " + t.id + " 内容」，或在完成后继续追问。"
 	}
 	return ""
-}
-
-func retentionEligible(task types.ChannelCollaborationTask) bool {
-	if task.ID == "" || task.RunID == "" {
-		return false
-	}
-	switch task.Status {
-	case "succeeded", "running", "waiting", "queued", "paused":
-		return true
-	}
-	return false
-}
-
-// Bind both the displayed ordinal and underlying execution to the exact
-// snapshot. The opaque handle never exposes internal task or run IDs.
-func keepTaskSelector(id string, status types.ChannelCollaborationStatus, index int) string {
-	return memberSelector(fmt.Sprintf("keep:%s:%s:%d:%d", id, status.GroupID, status.Revision, index), status.Tasks[index])
-}
-
-// Only a complete native instruction can discard work. Never extract an
-// ordinal from a broader change request or an explanation of a command.
-func keepTaskIndex(content string) (int, bool) {
-	value, ok := strings.CutPrefix(strings.TrimSuffix(strings.TrimSpace(content), "。"), "只保留第")
-	if !ok {
-		return -1, false
-	}
-	n, ok := strings.CutSuffix(value, "项")
-	if !ok {
-		return -1, true
-	}
-	for i, c := range []rune("一二三四五六七八九十") {
-		if n == string(c) {
-			return i, true
-		}
-	}
-	i, err := strconv.Atoi(n)
-	if err != nil || i < 1 || strconv.Itoa(i) != n {
-		return -1, true
-	}
-	return i - 1, true
 }
 
 // The inbox retains the actual outbound answer. Never keep model text, raw

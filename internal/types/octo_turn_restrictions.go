@@ -18,7 +18,10 @@ var (
 	leadAlone                = regexp.MustCompile(`(?:只|仅)(?:由|让|要|需)?你(?:自己|独自|单独|一个人)?(?:回答|处理|完成|答复)|不要问其他人|别问其他人|onlyyou(?:answer|reply)`)
 	internalOptOut           = regexp.MustCompile(`(?:关闭|禁用|不用|禁止|无需|不要|别)(?:使用|启动|调用|开启)?内部(?:协作|委派|成员|团队|智能体)`)
 	allowProductAfterRefusal = regexp.MustCompile(`^(?:请)?(?:不要|禁用|关闭|不用|禁止|无需)(?:使用|启用)?(?:多智能体|内部协作|协作)[ ，,]*(?:但|不过|仍然|仍)(?:可以|允许|可)(?:直接)?(?:咨询|询问|转询|问)(?:外部)?产品`)
-	forbidProduct            = regexp.MustCompile(`(?:仅|只)(?:查|用|看|在|从|使用|查询|根据|参考)*(?:本地|本库|内部知识库|当前知识库)|(?:禁止|禁用|关闭|不允许|不要|不能|不用|不需要|请勿|不可|别|无需|不)(?:再|向|使用|进行|发起|调用)*(?:对外|外部|产品助手|产品bot|外询|咨询|转询|问其他|发给|外发|询问|联系|转发)|localonly|onlylocal|(?:donot|dont|never)(?:consult|ask|contact|relay|forward|send)`)
+	// Preserve clause boundaries when the object comes before the verb.
+	// An unrelated instruction about the format of a report is not a veto.
+	forbidForwarding = regexp.MustCompile(`(?:不要|不用|请勿|禁止|不许|不能|不允许|别|无需|不可|不得)(?:再|帮我|直接|去)*(?:把|将)[^。！？；，,;!?\n]*(?:转给|转问|转发|转询|发给|发送|外发|外传|交给|对外|询问|咨询|问其他|问产品)`)
+	forbidProduct    = regexp.MustCompile(`(?:仅|只)(?:查|用|看|在|从|使用|查询|根据|参考)*(?:本地|本库|内部知识库|当前知识库)|(?:禁止|禁用|关闭|不允许|不要|不能|不用|不需要|请勿|不可|别|无需|不)(?:再|向|使用|进行|发起|调用|去|帮我|直接)*(?:对外|外部|产品助手|产品bot|外询|咨询|转询|转问|问其他|发给|转给|外发|询问|联系|转发|外传|发送到)|localonly|onlylocal|(?:donot|dont|never)(?:consult|ask|contact|relay|forward|send)`)
 )
 
 // OctoTurnRestrictions is shared by IM admission and rule preview.
@@ -37,5 +40,11 @@ func OctoTurnRestrictions(question string) (noInternal, noExternal bool) {
 		return true, true
 	}
 	general := teamOptOut.MatchString(q) || teamOptOut.MatchString(compact)
-	return general || internalOptOut.MatchString(compact), forbidProduct.MatchString(compact) || (general && !allowProductAfterRefusal.MatchString(q))
+	clause := strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
+			return -1
+		}
+		return r
+	}, q)
+	return general || internalOptOut.MatchString(compact), forbidProduct.MatchString(compact) || forbidForwarding.MatchString(clause) || (general && !allowProductAfterRefusal.MatchString(q))
 }

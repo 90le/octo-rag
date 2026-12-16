@@ -34,9 +34,9 @@
       </div>
     </t-loading>
     <OctoRelayDialog v-if="mode === 'edit'" :sources="sources" :target-id="selected?.id" @close="close" />
-    <t-dialog v-else-if="mode && selected" :visible="true" attach="body" width="min(500px, 94vw)"
-      :header="tr(mode) + ' · ' + (selected.name || selected.bot_uid)" @close="close">
-      <template #footer><t-button variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
+    <t-dialog :visible="mode === 'simulate' || mode === 'records'" destroy-on-close attach="body" width="min(500px, 94vw)"
+      :header="mode && selected ? tr(mode) + ' · ' + (selected.name || selected.bot_uid) : ''" @close="close">
+      <template #footer><t-button v-if="mode && mode !== 'edit'" variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
       <div v-if="mode === 'simulate'" class="simulation">
         <p>{{ tr('dryRun') }} {{ relay('exactSource') }} {{ relay('aliasHint') }}</p>
         <label>{{ tr('scope') }}
@@ -52,16 +52,10 @@
         </label>
         <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" />
         <t-button :loading="pending" :disabled="outsideSource || !scope || !question.trim()" @click="simulate">{{ tr('simulate') }}</t-button>
-        <span v-if="result" role="status">{{ resultHint }}</span>
-        <div v-if="result && comparison" class="comparison">
-          <strong>{{ tr('simulatedPath') }} · {{ pathLabel(comparison.action) }}</strong>
-          <p>{{ relay('strategy') }} · {{ pathLabel(comparison.strategy) }}</p>
-          <p v-if="reasonLabel(comparison.reason)">{{ reasonLabel(comparison.reason) }}</p>
-          <p v-for="(item, index) in comparison.candidates" :key="index">
-            {{ tr(item.selected ? 'chosen' : 'notChosen') }} · {{ item.name }} v{{ item.revision }}
-            <span v-if="reasonLabel(item.reason)"> · {{ reasonLabel(item.reason) }}</span>
-          </p>
-          <small>{{ tr('simulationLimit') }}</small>
+        <div v-if="result" role="status">
+          <strong>{{ tr('notSent') }}</strong>
+          <p v-if="selected">{{ t('octoWorkspace.relay.revision', { revision: selected.revision }) }}</p>
+          <p>{{ resultHint }}</p>
         </div>
       </div>
       <template v-else-if="operations">
@@ -78,10 +72,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listScopes, type OctoScope } from '@/api/octo'
-import { relayTargets, relayOperations, simulateRelay, type RelayComparison, type RelayTarget, type RelayOperations } from '@/api/octoRelay'
+import { relayTargets, relayOperations, simulateRelay, type RelayTarget, type RelayOperations } from '@/api/octoRelay'
 import OctoRelayDialog from './OctoRelayDialog.vue'
 
 const { t } = useI18n()
@@ -95,39 +89,6 @@ const selected = ref<RelayTarget>(), operations = ref<RelayOperations>()
 const query = ref(''), loading = ref(false), failed = ref(false)
 const question = ref(''), scope = ref(''), role = ref('member')
 const result = ref(''), problem = ref(''), pending = ref(false)
-const comparison = ref<RelayComparison>()
-function pathLabel(key: string) {
-  switch (key) {
-    case 'joint':
-    case 'auto':
-    case 'local_first':
-    case 'product_first': return relay(key)
-    case 'local':
-    case 'local_only': return relay('local_only')
-    case 'explicit': return tr('byName')
-    case 'inherit': return tr('inheritPolicy')
-    case 'product': return relay('title')
-    case 'clarify': return tr('clarify')
-    default: return tr('unknown')
-  }
-}
-function reasonLabel(key: string) {
-  switch (key) {
-    case 'alias': return relay('aliases')
-    case 'name': return relay('name')
-    case 'mention': return tr('byName')
-    case 'capability': return relay('responsibility')
-    case 'example':
-    case 'positive_example': return tr('exampleMatch')
-    case 'explicit_required': return tr('byName')
-    case 'ambiguous': return tr('clarify')
-    case 'no_match': return tr('miss')
-    case 'unavailable': return tr('unavailable')
-    case 'local_only': return relay('local_only')
-    case 'unsafe_question': return relay('unsafeQuestion')
-    default: return ''
-  }
-}
 const simulationSources = computed(() => [...new Set([...(selected.value?.scope_ids || []), ...sources.value.map(s => s.id)])])
 const outsideSource = computed(() => !!scope.value && !selected.value?.scope_ids?.includes(scope.value))
 const resultHint = computed(() => {
@@ -148,7 +109,7 @@ const resultHint = computed(() => {
     case 'negative_example': return tr('negativeMatch')
     case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
     case 'match': return hit()
-    default: return tr('miss')
+    default: return tr('unknownResult')
   }
 })
 const filtered = computed(() => {
@@ -189,7 +150,10 @@ async function load() {
     if (version === generation) loading.value = false
   }
 }
+let opener: HTMLElement | null = null
 function close() {
+  const trigger = opener
+  opener = null
   const refresh = mode.value === 'edit' || !!problem.value
   ++generation
   mode.value = undefined
@@ -198,9 +162,13 @@ function close() {
   question.value = scope.value = result.value = problem.value = ''
   role.value = 'member'
   if (refresh) void load()
+  void nextTick(() => {
+    if (!mode.value && trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true })
+  })
 }
-watch([question, scope, role], () => { result.value = ''; comparison.value = undefined }, { flush: 'sync' })
+watch([question, scope, role], () => { result.value = problem.value = '' }, { flush: 'sync' })
 function open(view: Mode, item?: RelayTarget) {
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   mode.value = view
   selected.value = item
   scope.value = item?.scope_ids?.[0] || ''
@@ -212,18 +180,15 @@ function simulate() {
   const item = selected.value
   if (!item || outsideSource.value || pending.value || !scope.value || !question.value.trim()) return
   result.value = ''
-  comparison.value = undefined
   void read(item, async () => (await simulateRelay(item.id, {
     scope_id: scope.value, role: role.value, question: question.value.trim(),
   })).data, data => {
     if (data.dry_run !== true || data.sent !== false || typeof data.candidate !== 'boolean') throw new Error()
-    comparison.value = data.comparison?.authorization === 'unknown' && data.comparison.health === 'unknown'
-      ? data.comparison : undefined
     const reason = data.reason ?? ''
     if (data.candidate) {
       result.value = ['name', 'alias', 'capability', 'positive_example'].includes(reason) ? 'match:' + reason : 'match'
     } else {
-      result.value = reason.startsWith('match') ? 'miss' : reason || 'miss'
+      result.value = reason.startsWith('match') ? 'unknown' : reason || 'unknown'
     }
   })
 }
@@ -260,9 +225,6 @@ td:last-child, th:last-child { text-align: right; }
 tr:last-child td { border-bottom: 0; }
 .simulation, .simulation label { display: grid; gap: 12px; }
 .simulation label { gap: 4px; }
-.comparison { background: var(--td-bg-color-secondarycontainer); padding: 12px; border-radius: var(--td-radius-default); overflow-wrap: anywhere; max-height: 26vh; overflow: auto; }
-.comparison p { margin: 4px 0; }
-.comparison small { color: var(--td-text-color-secondary); }
 select { width: 100%; padding: 6px; font: inherit; color: inherit; border: 1px solid var(--td-component-border); background: var(--td-bg-color-container); border-radius: var(--app-radius-sm); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 dd { text-align: right; }

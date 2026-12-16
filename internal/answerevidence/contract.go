@@ -70,6 +70,7 @@ type State struct {
 	// repository from pairing with another owner's read or release evidence.
 	sourceReadIdentities map[string]bool
 	documentEvidence     bool
+	documentAlternative  bool // implementation or version without an explicit repository proof request
 	releaseLookup        bool
 	releaseLookups       map[string]bool
 	releaseEvidence      bool
@@ -94,9 +95,11 @@ type State struct {
 	nudgeCount                         int
 }
 
-type stateKey struct{}
-type classifiedNoneKey struct{}
-type streamingReadsKey struct{}
+type (
+	stateKey          struct{}
+	classifiedNoneKey struct{}
+	streamingReadsKey struct{}
+)
 
 // Keep streaming protection separate from the evidence contract: an ordinary
 // question still has IntentNone, but a turn that actually reads two distinct
@@ -131,9 +134,7 @@ func claimNeeds(q string) evidenceNeeds {
 	if asksForSource(q) {
 		needs |= needSource
 	}
-	if containsAny(q,
-		"最新版本", "最新版", "当前版本", "版本号", "版本是什么", "版本是多少", "哪个版本", "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本", "版本发布", "发布记录", "发布说明", "发布日志", "发布了什么", "发行版本", "release", "changelog", "release note",
-	) {
+	if asksForRelease(q, needs.has(IntentSource)) {
 		needs |= needRelease
 	}
 	if containsAny(q,
@@ -329,9 +330,13 @@ func WithContract(ctx context.Context, query string) context.Context {
 		// never the user's text or retrieved data.
 		return context.WithValue(ctx, classifiedNoneKey{}, documentLookup(strings.ToLower(query)))
 	}
+	q := strings.ToLower(query)
 	return context.WithValue(ctx, stateKey{}, &State{
-		intent:           intent,
-		needs:            needs,
+		intent: intent,
+		needs:  needs,
+		documentAlternative: (intent == IntentSource || intent == IntentRelease) &&
+			!explicitSource(q) && !explicitRelease(q) && !repositoryTarget(q) &&
+			(!needs.has(IntentSource) || !needs.has(IntentRelease)),
 		chinese:          containsHan(query),
 		requiredReleases: namedReleaseRepositories(query),
 		requiredRepos:    namedChannelRepositories(query),
@@ -814,19 +819,7 @@ func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 			return true
 		}
 	}
-	if multipleNeeds(ctx) {
-		return !allRequiredEvidenceObserved(ctx)
-	}
-	switch IntentFromContext(ctx) {
-	case IntentSource:
-		return !SourceReadObserved(ctx)
-	case IntentRelease:
-		return !ReleaseEvidenceObserved(ctx)
-	case IntentIntegration:
-		return !IntegrationEvidenceObserved(ctx)
-	default:
-		return false
-	}
+	return NeedsSynthesisFallback(ctx)
 }
 
 // CanRetryEvidence grants a small, intent-specific number of explicit evidence
@@ -835,7 +828,7 @@ func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 // turn to request the concrete release or file body. The bound prevents loops
 // while allowing that normal two-step protocol to complete.
 func CanRetryEvidence(ctx context.Context) bool {
-	if unavailableProof(ctx) != 0 {
+	if documentOnlyScope(ctx) || unavailableProof(ctx) != 0 {
 		return false
 	}
 	state := stateFrom(ctx)
@@ -898,7 +891,7 @@ func isChinese(ctx context.Context) bool {
 // negative conclusion hidden behind short wording such as "yes" or a tag.
 func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 	answer = strings.TrimSpace(answer)
-	if answer == "" {
+	if answer == "" || documentedAnswer(ctx) {
 		return false
 	}
 	if multipleNeeds(ctx) {
@@ -949,19 +942,7 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 // NeedsSynthesisFallback prevents max-iteration synthesis from inventing a
 // conclusion after the run has already failed to obtain the required evidence.
 func NeedsSynthesisFallback(ctx context.Context) bool {
-	if multipleNeeds(ctx) {
-		return !allRequiredEvidenceObserved(ctx)
-	}
-	switch IntentFromContext(ctx) {
-	case IntentSource:
-		return !SourceReadObserved(ctx)
-	case IntentRelease:
-		return !ReleaseEvidenceObserved(ctx)
-	case IntentIntegration:
-		return !IntegrationEvidenceObserved(ctx)
-	default:
-		return false
-	}
+	return !documentedAnswer(ctx) && !allRequiredEvidenceObserved(ctx)
 }
 
 // AllowsMissingIssue is the persistence-side gate for an automatic “missing
@@ -1287,6 +1268,9 @@ func RetryNudge(ctx context.Context) string {
 }
 
 func FallbackReply(ctx context.Context) string {
+	if documentedAnswer(ctx) {
+		return ""
+	}
 	if partial := partialReleaseReply(ctx); partial != "" {
 		return partial
 	}

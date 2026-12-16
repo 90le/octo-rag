@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -35,9 +34,6 @@ type RelayRouteInput struct {
 	FollowupGeneration int64
 	LocalOnly          bool
 	LocalInsufficient  bool
-	// Optional, sourced only from local, authorized human review records.
-	// Missing labels never count as negative feedback.
-	Quality *RelayQualityWindow `json:"-" yaml:"-"`
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)
@@ -58,6 +54,12 @@ func localRelay(reason string) RelayDecision { return RelayDecision{Action: "loc
 var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:转给|转发|转询|发给|外发|外传|询问|问|联系|调用外部|调用产品|找其他|找产品|向外|对外|发到|发送)|(?:donot|dont|never)(?:ask|contact|send|relay|forward)`)
 
 func relayLocalOnly(q string) bool {
+	// Evaluate only the current question. A refusal narrows this turn;
+	// an internal-only opt-out neither grants nor denies a product.
+	_, noExternal := types.OctoTurnRestrictions(q)
+	if noExternal || strings.HasPrefix(strings.TrimSpace(q), "/") {
+		return true
+	}
 	text := strings.Map(func(c rune) rune {
 		if unicode.IsSpace(c) || unicode.IsPunct(c) || unicode.Is(unicode.Cf, c) {
 			return -1
@@ -109,13 +111,6 @@ func relayProductMatches(rule *RelayRule, product string) bool {
 	return strings.EqualFold(product, rule.Name) || slices.ContainsFunc(rule.Aliases, func(a string) bool { return strings.EqualFold(a, product) })
 }
 
-// Do not silently substitute another product for a missing named recipient.
-// Plain "请问" is a polite question prefix and not a recipient designation.
-var (
-	relayDirected    = regexp.MustCompile(`^(?:请|麻烦)?(?:帮我|代我)?(?:咨询|转询|询问|联系|找|ask +|consult +)`)
-	relayNeedCurrent = regexp.MustCompile(`最新|当前口径|现行|今天|实时|现网|截至|current version|latest`)
-)
-
 var explicitExpertRequest = regexp.MustCompile(`(?i)^(?:请|麻烦)?(?:帮我|代我)?(?:问问|问一下|问|咨询|转询|询问|联系|请教|找|ask +|consult +)`)
 
 func requestedExpert(rule *RelayRule, question string) bool {
@@ -143,8 +138,7 @@ func requestedExpert(rule *RelayRule, question string) bool {
 // candidate, thread or delivery record is created. A verified revocation can
 // disable an existing target during follow-up reauthorization.
 func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInput) (RelayDecision, error) {
-	_, noExternal := types.OctoTurnRestrictions(in.Question)
-	if in.LocalOnly || noExternal || relayLocalOnly(in.Question) || strings.HasPrefix(strings.TrimSpace(in.Question), "/") {
+	if in.LocalOnly || relayLocalOnly(in.Question) {
 		return localRelay("local_only"), nil
 	}
 	o := in.Origin
@@ -198,7 +192,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			}
 			continue
 		}
-		if !candidate.Enabled || rule.expired(time.Now()) {
+		if !candidate.Enabled {
 			if named {
 				return localRelay("unavailable"), nil
 			}
@@ -208,7 +202,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		switch why {
 		case "mixed_question":
 			return localRelay(why), nil
-		case "local_only", "outside_rule", "excluded", "negative_example", "expired":
+		case "local_only", "outside_rule", "excluded", "negative_example":
 			if named {
 				return localRelay("unavailable"), nil
 			}
@@ -223,9 +217,6 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			}
 			continue
 		}
-		if relayDirected.MatchString(relayNormalized(in.Question)) && !requestedExpert(rule, in.Question) {
-			continue
-		}
 		eligible = append(eligible, candidate)
 		switch {
 		case named:
@@ -237,16 +228,12 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		}
 	}
 	matches, reason := direct, "product"
-	equalFit := true
 	switch {
 	case in.Product != "" && in.FollowupTurnID == "":
 		if len(matches) == 0 {
 			return localRelay("unavailable"), nil
 		}
 	case len(matches) > 0 && in.FollowupTurnID == "":
-		if !requestedExpert(direct[0].Rule, in.Question) && len(capabilities) > 0 && slices.ContainsFunc(capabilities, func(c relayRuleView) bool { return c.Rule.capability().describesLabel(relayTopicPhrase(in.Question)) }) {
-			return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
-		}
 		reason = "mention"
 	case in.FollowupTurnID != "":
 		prior := o
@@ -291,37 +278,14 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			reason = "example"
 		}
 	case len(eligible) > 0 && in.Embedder != nil:
-		if !RelayDisclosureSafe(in.Question, true) {
-			return localRelay("unsafe_question"), nil
-		}
-		// Recheck the live grant for each candidate, since an earlier model
-		// call may have crossed an authorization or revision boundary.
-		firstScore := 0.0
-		for _, candidate := range eligible {
-			_, e := s.authorizeRelayCandidate(ctx, tenant, in, candidate, role)
-			if e != nil {
-				return localRelay("unavailable"), e
-			}
-			score, e := semanticRelayScore(ctx, in, candidate)
-			if e != nil {
-				return localRelay("unavailable"), e
-			}
-			if score > 0 {
-				if len(matches) == 0 {
-					firstScore = score
-				} else if score != firstScore || candidate.Rule.KnowledgeDate != matches[0].Rule.KnowledgeDate {
-					equalFit = false
-				}
-				matches = append(matches, candidate)
-			}
+		matches, err = semanticRelayCandidates(ctx, in, eligible)
+		if err != nil {
+			return localRelay("unavailable"), err
 		}
 		reason = "semantic"
 	}
 	if len(matches) == 0 {
 		return localRelay("no_match"), nil
-	}
-	if len(matches) > 1 && reason == "semantic" && equalFit && in.Quality != nil {
-		matches = in.Quality.prefer(tenant, o.ScopeID, time.Now(), matches)
 	}
 	if len(matches) > 1 {
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
@@ -360,9 +324,6 @@ func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayR
 			action = "joint"
 		case "auto":
 			action = "auto"
-			if in.Product == "" && in.FollowupTurnID == "" && !requestedExpert(candidate.Rule, in.Question) && !relayNeedCurrent.MatchString(relayNormalized(in.Question)) {
-				action = "local_first"
-			}
 		}
 	}
 	switch action {
@@ -377,15 +338,7 @@ func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayR
 	default:
 		return localRelay("local_only"), nil
 	}
-	decision, err := s.authorizeRelayCandidate(ctx, tenant, in, candidate, role)
-	if err != nil {
-		return decision, err
-	}
-	return RelayDecision{Action: action, TargetID: candidate.ID, Revision: candidate.Revision, Reason: reason}, nil
-}
-
-// A rule can be edited or a connection replaced during a model call.
-func (s *RelayStore) authorizeRelayCandidate(ctx context.Context, tenant uint64, in RelayRouteInput, candidate relayRuleView, role string) (RelayDecision, error) {
+	// A rule can be edited or a connection replaced during a model call.
 	auth, ok := s.auth.(RelayRouteAuthority)
 	if !ok {
 		return localRelay("unavailable"), ErrRelayDenied
@@ -401,7 +354,7 @@ func (s *RelayStore) authorizeRelayCandidate(ctx context.Context, tenant uint64,
 	if err != nil {
 		return localRelay("unavailable"), err
 	}
-	if !t.Enabled || t.Revision != candidate.Revision || candidate.Rule.expired(time.Now()) {
+	if !t.Enabled || t.Revision != candidate.Revision {
 		return localRelay("stale"), ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
@@ -415,47 +368,50 @@ func (s *RelayStore) authorizeRelayCandidate(ctx context.Context, tenant uint64,
 	if revision != t.ConnectionRevision {
 		return localRelay("stale"), ErrRelayDenied
 	}
-	return RelayDecision{}, nil
+	return RelayDecision{Action: action, TargetID: t.ID, Revision: t.Revision, Reason: reason}, nil
 }
 
 // Compare the responsibility and examples within one embedding space.
 // Fail closed on malformed vectors or missing results. Multiple plausible
 // candidates require clarification instead of a guessed top result.
-func semanticRelayScore(ctx context.Context, in RelayRouteInput, candidate relayRuleView) (float64, error) {
+func semanticRelayCandidates(ctx context.Context, in RelayRouteInput, eligible []relayRuleView) ([]relayRuleView, error) {
 	const minimum = 0.8
-	rule := candidate.Rule.capability()
-	inputs := []string{in.Question, rule.Responsibility}
-	inputs = append(inputs, rule.PositiveExamples...)
-	positiveEnd := len(inputs)
-	inputs = append(inputs, rule.NegativeExamples...)
-	inputs = append(inputs, rule.Exclusions...)
-	vectors, err := in.Embedder.BatchEmbed(ctx, inputs)
-	if err != nil {
-		return 0, err
-	}
-	if len(vectors) != len(inputs) {
-		return 0, ErrInvalid
-	}
-	positive, negative := -1.0, -1.0
-	for i, v := range vectors {
-		if len(v) != len(vectors[0]) || types.CosineSimilarity(v, v) < 0.99 {
-			return 0, ErrInvalid
+	var matches []relayRuleView
+	for _, candidate := range eligible {
+		rule := candidate.Rule.capability()
+		inputs := []string{in.Question, rule.Responsibility}
+		inputs = append(inputs, rule.PositiveExamples...)
+		positiveEnd := len(inputs)
+		inputs = append(inputs, rule.NegativeExamples...)
+		inputs = append(inputs, rule.Exclusions...)
+		vectors, err := in.Embedder.BatchEmbed(ctx, inputs)
+		if err != nil {
+			return nil, err
 		}
-		score := types.CosineSimilarity(vectors[0], v)
-		if math.IsNaN(score) || math.IsInf(score, 0) {
-			return 0, ErrInvalid
+		if len(vectors) != len(inputs) {
+			return nil, ErrInvalid
 		}
-		if i == 0 {
-			continue
+		positive, negative := -1.0, -1.0
+		for i, v := range vectors {
+			if len(v) != len(vectors[0]) || types.CosineSimilarity(v, v) < 0.99 {
+				return nil, ErrInvalid
+			}
+			score := types.CosineSimilarity(vectors[0], v)
+			if math.IsNaN(score) || math.IsInf(score, 0) {
+				return nil, ErrInvalid
+			}
+			if i == 0 {
+				continue
+			}
+			if i < positiveEnd {
+				positive = max(positive, score)
+			} else {
+				negative = max(negative, score)
+			}
 		}
-		if i < positiveEnd {
-			positive = max(positive, score)
-		} else {
-			negative = max(negative, score)
+		if positive >= minimum && negative < minimum {
+			matches = append(matches, candidate)
 		}
 	}
-	if positive >= minimum && negative < minimum {
-		return positive, nil
-	}
-	return 0, nil
+	return matches, nil
 }

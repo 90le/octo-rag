@@ -18,9 +18,8 @@ import (
 // receipt. Never accept a model-generated roster or expose this as a send API.
 // Each entry is an explicitly selected product and its own minimal question.
 type RelayBatchInput struct {
-	Parent       collaboration.Scope
-	Products     []RelayProductQuestion
-	ProductsOnly bool
+	Parent   collaboration.Scope
+	Products []RelayProductQuestion
 }
 
 // RelayProductQuestion limits one external lookup to the selected product.
@@ -80,7 +79,7 @@ func (b *RelayBatch) verify(ctx context.Context) error {
 		return ErrRelayDenied
 	}
 	live, err := b.adapter.LoadRelayBatch(ctx, tenant, b.origin, b.original)
-	if err != nil || live.Parent != p.Scope || live.ProductsOnly != b.input.ProductsOnly || !slices.Equal(live.Products, b.input.Products) {
+	if err != nil || live.Parent != p.Scope || !slices.Equal(live.Products, b.input.Products) {
 		return ErrRelayDenied
 	}
 	return nil
@@ -179,10 +178,7 @@ func (b *RelayBatch) Close(ctx context.Context) {
 
 func (b *RelayBatch) requests() []collaboration.SpawnRequest {
 	key := singleRelayKey("local", b.input.Parent.TenantID, b.origin, b.original)
-	var out []collaboration.SpawnRequest
-	if !b.input.ProductsOnly {
-		out = append(out, collaboration.SpawnRequest{Key: key, Name: "relay_local", Query: key})
-	}
+	out := []collaboration.SpawnRequest{{Key: key, Name: "relay_local", Query: key}}
 	for i, j := range b.jobs {
 		out = append(out, collaboration.SpawnRequest{Key: j.turn.RequestKey, Name: "relay_product_" + strconv.Itoa(i+1), Query: j.turn.RequestKey})
 	}
@@ -225,9 +221,6 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 	for i, r := range b.requests() {
 		if r.Name != w.Member.Name || r.Query != w.Run.Query {
 			continue
-		}
-		if b.input.ProductsOnly {
-			i++
 		}
 		if i == 0 {
 			raw, err := b.adapter.ReadRelayLocal(ctx, w.Scope.TenantID, b.origin, b.original)

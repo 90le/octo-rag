@@ -19,6 +19,16 @@ func TestEffectiveAllowedToolsSeparatesUnsetFromEmpty(t *testing.T) {
 		"retired names map to their successors without duplicates")
 }
 
+func TestAllowedToolsRequireExplicitSourceSelection(t *testing.T) {
+	defaults := []string{ToolSearchKnowledge, ToolReadDocument, ToolListDocuments, ToolSearchConversations, ToolAskUser}
+	require.ElementsMatch(t, defaults, DefaultAllowedTools())
+	require.ElementsMatch(t, defaults, EffectiveAllowedTools(nil))
+
+	selected := []string{ToolSourceBrowse, ToolGitHubReleaseLookup}
+	require.Equal(t, selected, EffectiveAllowedTools(selected))
+	require.Equal(t, AllowedToolsCheck{Tools: selected}, CheckAllowedTools(nil, selected))
+}
+
 func TestCheckAllowedTools(t *testing.T) {
 	t.Run("an unset list stays unset", func(t *testing.T) {
 		require.Equal(t, AllowedToolsCheck{}, CheckAllowedTools([]string{"none"}, nil))

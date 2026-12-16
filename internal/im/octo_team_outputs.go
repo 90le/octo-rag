@@ -66,17 +66,7 @@ func wantsTeamOutputs(text string) bool {
 func (t *octoTeamTurn) mayExport(ctx context.Context) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return ctx.Err() == nil && !t.stopping && !t.sending && !t.failed && !t.noFiles
-}
-
-func teamFilesBlocked(ctx context.Context) bool {
-	team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-	if team == nil {
-		return false
-	}
-	team.mu.Lock()
-	defer team.mu.Unlock()
-	return team.noFiles
+	return ctx.Err() == nil && !t.stopping && !t.sending && !t.failed
 }
 
 // Only persisted child references and the final, redacted text are eligible.
@@ -133,8 +123,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		return "", false
 	}
 	question := imQuestionText(&b.msg)
-	revision := revisionMember(&b.msg) != ""
-	if !revision && !wantsTeamOutputs(question) {
+	if !wantsTeamOutputs(question) {
 		return "", false
 	}
 	stage.mu.Lock()
@@ -157,7 +146,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		return unavailable()
 	}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID)
-	if err != nil || len(outputs) == 0 || (revision && (len(outputs) != 1 || len(outputs[0].Files) != 1)) {
+	if err != nil || len(outputs) == 0 {
 		return unavailable()
 	}
 	check := func(c context.Context) error {

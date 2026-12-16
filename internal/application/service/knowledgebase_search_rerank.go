@@ -43,6 +43,9 @@ func resolveRerankModelID(
 	}
 	models, err := modelService.ListModels(ctx)
 	if err != nil {
+		if types.RequiresCompleteRetrieval(ctx) {
+			return "", "", types.ErrIncompleteRetrieval
+		}
 		// Auto-detection is best effort: without a model the search still
 		// answers, in retrieval order, and the diagnostics say why.
 		logger.Warnf(ctx, "Rerank model auto-detection failed: %v", err)

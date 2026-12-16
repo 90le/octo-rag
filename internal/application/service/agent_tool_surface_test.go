@@ -250,6 +250,7 @@ func TestRegisterProductToolsPreservesCoreApprovalAndScope(t *testing.T) {
 
 func TestRegisterProductToolsFiltersSourceReaders(t *testing.T) {
 	kb := &types.KnowledgeBase{ID: "kb", TenantID: 7}
+	kb.IndexingStrategy.VectorEnabled = true
 	svc := newOctoToolSurfaceService(t, kb)
 	names := []string{tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup}
 	register := func(s *agentService, cfg *types.AgentConfig) []string {
@@ -257,6 +258,14 @@ func TestRegisterProductToolsFiltersSourceReaders(t *testing.T) {
 		registry := tools.NewToolRegistry()
 		require.NoError(t, s.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
 		return registry.ListTools()
+	}
+	// The product extension is installed and has a readable target. Neither
+	// the default nor a document-only selection grants a repository tool.
+	for _, selection := range [][]string{nil, {tools.ToolSearchKnowledge}} {
+		offered := register(svc, toolSurfaceConfig(selection...))
+		require.Contains(t, offered, tools.ToolSearchKnowledge)
+		require.NotContains(t, offered, tools.ToolSourceBrowse)
+		require.NotContains(t, offered, tools.ToolGitHubReleaseLookup)
 	}
 	require.Empty(t, register(newToolSurfaceService(kb), toolSurfaceConfig(names...)))
 	noScope := toolSurfaceConfig(names...)

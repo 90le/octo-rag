@@ -37,48 +37,28 @@ type TeamIMGrant = expertIMGrant
 
 // TeamTemplate is a checked projection for the requesting actor, not a grant.
 type TeamTemplate struct {
-	CoordinatorPrices map[string]*types.CollaborationPricing `json:"-"`
-	SkillDigests      map[string]string                      `json:"-"`
-	Policy            TeamPolicy                             `json:"policy"`
-	ID                string                                 `json:"id"`
-	Revision          int64                                  `json:"revision"`
-	Name              string                                 `json:"name"`
-	LeadAgentID       string                                 `json:"lead_agent_id"`
-	Shared            bool                                   `json:"shared"`
-	Owned             bool                                   `json:"owned"`
-	Config            types.CollaborationConfig              `json:"config"`
-	Experts           map[string]TeamExpertRef               `json:"experts"`
-	IMGrants          []TeamIMGrant                          `json:"im_grants,omitempty"`
+	ID          string                    `json:"id"`
+	Revision    int64                     `json:"revision"`
+	Name        string                    `json:"name"`
+	LeadAgentID string                    `json:"lead_agent_id"`
+	Shared      bool                      `json:"shared"`
+	Owned       bool                      `json:"owned"`
+	Config      types.CollaborationConfig `json:"config"`
+	Experts     map[string]TeamExpertRef  `json:"experts"`
+	IMGrants    []TeamIMGrant             `json:"im_grants,omitempty"`
 }
 
 type teamDefinition struct {
-	SkillDigests map[string]string         `json:"skill_digests,omitempty"`
-	PolicyMode   string                    `json:"policy_mode,omitempty"`
-	Policy       TeamPolicy                `json:"policy"`
-	Config       types.CollaborationConfig `json:"config"`
-	Experts      map[string]TeamExpertRef  `json:"experts"`
-	Versions     map[string]string         `json:"agent_versions"`
-	IMGrants     []TeamIMGrant             `json:"im_grants,omitempty"`
+	Config   types.CollaborationConfig `json:"config"`
+	Experts  map[string]TeamExpertRef  `json:"experts"`
+	Versions map[string]string         `json:"agent_versions"`
+	IMGrants []TeamIMGrant             `json:"im_grants,omitempty"`
 }
 
 func (r TeamTemplateRecord) decode() (teamDefinition, error) {
 	var d teamDefinition
-	if json.Unmarshal([]byte(r.Definition), &d) != nil || d.Versions == nil || d.Experts == nil {
+	if json.Unmarshal([]byte(r.Definition), &d) != nil || d.Config.Validate() != nil || d.Versions == nil || d.Experts == nil {
 		return teamDefinition{}, ErrInvalid
-	}
-	if d.Policy.protected(r.LeadAgentID) {
-		if d.Config.Mode != protectedTeamMode || d.PolicyMode == "" || d.Policy.Roster == "" {
-			return teamDefinition{}, ErrInvalid
-		}
-		d.Config.Mode, d.PolicyMode = d.PolicyMode, ""
-	} else if d.PolicyMode != "" {
-		return teamDefinition{}, ErrInvalid
-	}
-	if d.Config.Validate() != nil {
-		return teamDefinition{}, ErrInvalid
-	}
-	if d.Policy.Roster == "" {
-		d.Policy.Roster = TeamFixed
 	}
 	return d, nil
 }
@@ -108,6 +88,26 @@ func teamModelAllowed(db *gorm.DB, tenant uint64, id string) bool {
 	}
 	var n int64
 	return db.Model(&types.Model{}).Where("id=? AND type=? AND status=? AND (tenant_id=? OR is_builtin=?)", id, types.ModelTypeKnowledgeQA, types.ModelStatusActive, tenant, true).Count(&n).Error == nil && n == 1
+}
+
+// approvedTeamInstructions requires explicit permission for this member and
+// version. A selected name, an old image install or another user's team does
+// not confer permission to use an instruction-only skill.
+func approvedTeamInstructions(db *gorm.DB, a *types.CustomAgent, names []string) bool {
+	return approvedMemberSkills(db, a, names, "prompt")
+}
+
+func approvedMemberSkills(db *gorm.DB, a *types.CustomAgent, names []string, execution string) bool {
+	if len(names) == 0 || a.Config.AllowAsSubagent == nil || !a.Config.SubagentEnabled() || !a.IsAgentMode() ||
+		a.Config.SkillsSelectionMode != "selected" || !teamSubset(a.Config.SelectedSkills, names) {
+		return false
+	}
+	var n int64
+	return db.Table("octo_skill_grants AS g").
+		Joins("JOIN octo_skill_versions AS v ON v.tenant_id=g.tenant_id AND v.catalog_id=g.catalog_id AND v.bundle_sha256=g.bundle_sha256 AND v.execution=g.execution").
+		Joins("JOIN tenant_skill_catalog AS c ON c.tenant_id=g.tenant_id AND c.id=g.catalog_id AND c.deleted_at IS NULL").
+		Where("g.tenant_id=? AND g.agent_id=? AND g.execution=? AND g.name IN ?", a.TenantID, a.ID, execution, names).
+		Distinct("g.name").Count(&n).Error == nil && n == int64(len(names))
 }
 
 func teamSkillsAllowed(db *gorm.DB, a *types.CustomAgent, names []string) bool {
@@ -157,7 +157,7 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 		return access.ErrForbidden
 	}
 	lead, version, err := teamMemberAgent(db, r.TenantID, r.LeadAgentID)
-	if err != nil || !teamModelAllowed(db, r.TenantID, lead.Config.ModelID) {
+	if err != nil || !lead.Config.TeamLeadEnabled() || !lead.Config.EntryEnabled() || !teamModelAllowed(db, r.TenantID, lead.Config.ModelID) {
 		return access.ErrForbidden
 	}
 	if creating {
@@ -171,9 +171,6 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 	}
 	if len(d.IMGrants) > 0 && (!r.Shared || len(d.Config.Members) == 0 || d.Config.Mode == types.CollaborationModeOff) {
 		return ErrInvalid
-	}
-	if err := s.validateTeamPolicy(ctx, caller, r, d, im); err != nil {
-		return err
 	}
 	seen := map[TeamIMGrant]bool{}
 	for _, grant := range d.IMGrants {
@@ -189,8 +186,8 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 		member := lead
 		if m.AgentID != "" {
 			member, version, err = teamMemberAgent(db, r.TenantID, m.AgentID)
-			if err != nil {
-				return err
+			if err != nil || !member.Config.SubagentEnabled() {
+				return access.ErrForbidden
 			}
 			if creating {
 				d.Versions[m.AgentID] = version
@@ -212,11 +209,8 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 				} else {
 					e, err = s.ResolveIMExpert(ctx, r.TenantID, im.AccountID, im.ScopeID, im.UserID, ref.ID, ref.Revision)
 				}
-				if err != nil || e.AgentID != m.AgentID || (m.AgentID == d.Policy.CoordinatorAgentID && !e.AllowLeadership) || !e.AllowDelegation || !teamSubset(e.KnowledgeBaseIDs, m.KnowledgeBaseIDs) || !teamSubset(e.Skills, m.SkillNames) {
+				if err != nil || e.AgentID != m.AgentID || !e.AllowDelegation || !teamSubset(e.KnowledgeBaseIDs, m.KnowledgeBaseIDs) || !teamSubset(e.Skills, m.SkillNames) {
 					return access.ErrForbidden
-				}
-				if r.Shared && m.AgentID == d.Policy.CoordinatorAgentID && e.ModelID == "" {
-					return errCoordinatorUnavailable
 				}
 				if creating {
 					for _, g := range d.IMGrants {
@@ -225,24 +219,25 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 						}
 					}
 				}
-			} else if r.Shared || im != nil || m.AgentID == d.Policy.CoordinatorAgentID {
+			} else if r.Shared || im != nil {
 				return access.ErrForbidden
 			}
 		}
-		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) || ((!d.Policy.AllowMemberSkills || !r.Shared || len(d.IMGrants) == 0) && !teamSkillsAllowed(db, &lead, m.SkillNames)) || !teamSkillsAllowed(db, &member, m.SkillNames) {
+		if !teamModelAllowed(db, r.TenantID, member.Config.ModelID) || !teamModelAllowed(db, r.TenantID, m.ModelID) {
 			return access.ErrForbidden
 		}
-		if d.Policy.AllowMemberSkills && len(m.SkillNames) > 0 {
-			_, digest := types.IMMemberSkillSnapshot(db, r.TenantID, member.Config.SandboxConfigID, m.SkillNames)
-			if digest == "" {
-				return access.ErrForbidden
+		for _, skill := range m.SkillNames {
+			names := []string{skill}
+			if m.AgentID != "" && approvedTeamInstructions(db, &member, names) {
+				continue
 			}
-			if creating {
-				if d.SkillDigests == nil {
-					d.SkillDigests = make(map[string]string)
-				}
-				d.SkillDigests[m.Name] = digest
-			} else if d.SkillDigests[m.Name] != digest {
+			// A script still needs a real, shared image configuration. Do not
+			// extend the legacy IM or employee pathways to a child shell.
+			independent := m.AgentID != "" && len(d.IMGrants) == 0 && im == nil &&
+				lead.Config.SandboxConfigID != "" && lead.Config.SandboxConfigID == member.Config.SandboxConfigID &&
+				(lead.Config.SkillsSelectionMode == "none" || lead.Config.SkillsSelectionMode == "selected" && len(lead.Config.SelectedSkills) == 0) &&
+				approvedMemberSkills(db, &member, names, "sandbox")
+			if !teamSkillsAllowed(db, &member, names) || (!independent && !teamSkillsAllowed(db, &lead, names)) {
 				return access.ErrForbidden
 			}
 		}
@@ -277,21 +272,12 @@ func (s *Store) projectTeam(ctx context.Context, c types.Caller, r TeamTemplateR
 	if im != nil || !owned {
 		d.IMGrants = nil
 	}
-	var prices map[string]*types.CollaborationPricing
-	if im != nil && d.Policy.CoordinatorAgentID != "" && d.Policy.CoordinatorAgentID != r.LeadAgentID {
-		prices = make(map[string]*types.CollaborationPricing)
-		for _, m := range d.Config.Members {
-			if m.Pricing != nil {
-				prices[m.Name] = m.Pricing
-			}
-		}
-	}
 	if im != nil || !c.Role.HasPermission(types.TenantRoleAdmin) {
 		for i := range d.Config.Members {
 			d.Config.Members[i].Pricing = nil
 		}
 	}
-	return TeamTemplate{CoordinatorPrices: prices, SkillDigests: d.SkillDigests, Policy: d.Policy, ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants}, nil
+	return TeamTemplate{ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants}, nil
 }
 
 // ResolveTeamTemplate checks only a live version. Historical data cannot restore revoked rights.
@@ -356,10 +342,6 @@ func (s *Store) CountExpertTeams(ctx context.Context, tenant uint64, expertID st
 		if err != nil {
 			return 0, err
 		}
-		if slices.ContainsFunc(d.Policy.Supplements, func(e TeamExpertRef) bool { return e.ID == expertID }) {
-			n++
-			continue
-		}
 		for _, e := range d.Experts {
 			if e.ID == expertID {
 				n++
@@ -382,12 +364,6 @@ func (s *Store) ResolveEmployeeTeamTemplate(ctx context.Context, c types.Caller,
 		return TeamTemplate{}, err
 	}
 	out, err := s.projectTeam(ctx, c, r, nil)
-	if err != nil {
-		return TeamTemplate{}, err
-	}
-	if out.Policy.protected(out.LeadAgentID) {
-		return TeamTemplate{}, access.ErrForbidden
-	}
 	out.IMGrants = nil
 	for i := range out.Config.Members {
 		out.Config.Members[i].Pricing = nil

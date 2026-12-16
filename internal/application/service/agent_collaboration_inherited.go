@@ -91,6 +91,15 @@ func inheritedChildConfig(
 		Inherited: inherited,
 	}
 	saved.Agent.Config.Collaboration = nil
+	// Rerank readiness uses the template, while retrieval uses the resolved
+	// turn. A worker without targets must have neither a rerank requirement
+	// nor stale KB/document IDs from the parent.
+	if len(inherited.SearchTargets) == 0 {
+		saved.Agent.Config.KBSelectionMode = "none"
+		saved.Agent.Config.KnowledgeBases = nil
+		applyMemberTargets(&inherited.Config, nil, nil)
+		inherited.WritableKBIDs = nil
+	}
 	saved.captureExecution(ctx)
 	return &saved, nil
 }
@@ -133,6 +142,9 @@ func (s *sessionService) restoreInheritedConfig(
 	cfg.WritableKBIDs = nil
 	cfg.TenantSkills = nil
 	cfg.SearchTargets = snapshot.SearchTargets
+	if len(cfg.SearchTargets) == 0 {
+		applyMemberTargets(&cfg, nil, nil)
+	}
 	cfg.SandboxConfigID = snapshot.SandboxConfigID
 	cfg.OperationsAgentID = snapshot.OperationsAgentID
 	cfg.AssistantName = snapshot.AssistantName

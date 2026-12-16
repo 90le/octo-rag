@@ -453,6 +453,80 @@ func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 	}
 }
 
+func TestChannelCollaborationGroupRevocationIsLocalAndSharedWorkersStayReadOnly(t *testing.T) {
+	first, second := newChannelTestTurn(t), newChannelTestTurn(t)
+	second.service = first.service
+	second.capability.ChatID, second.capability.ScopeID = "room-2", "scope-2"
+	second.capability.SessionID = "parent-2"
+	second.ctx = types.WithChannelCollaboration(second.ctx, second.capability)
+	second.ctx = context.WithValue(second.ctx, childSourceKey{}, first.ctx.Value(childSourceKey{}))
+	var err error
+	second.scope, err = channelCollaborationScope(second.ctx, second.capability, "parent-2", "turn-2")
+	require.NoError(t, err)
+	s := first.service
+	observations := make(chan channelWorkerObservation, 2)
+	s.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, _ *event.EventBus) error {
+		ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+		saved, err := inheritedConfigFromBinding(ctx)
+		if err != nil || saved == nil {
+			return collaboration.ErrScope
+		}
+		registry := tools.NewToolRegistry()
+		for _, name := range []string{tools.ToolReadDocument, tools.ToolWriteSandboxFile, "upload_file", "spawn_agent"} {
+			registry.RegisterTool(&collaborationWriteTool{BaseTool: tools.NewBaseTool(name, name, nil)})
+		}
+		cfg := saved.Inherited.Config
+		cfg.SearchTargets, cfg.AssistantAccess = saved.Inherited.SearchTargets, saved.Access
+		err = s.attach(ctx, &agent.AgentEngine{}, registry, types.RestrictIMAgentConfig(ctx, &cfg),
+			req.Session.ID, req.AssistantMessageID)
+		observations <- channelWorkerObservation{ctx: ctx, req: req, registry: registry, err: err}
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	parents := map[collaboration.Scope]*tools.ToolRegistry{}
+	for _, f := range []*channelTestTurn{first, second} {
+		f.cfg.Collaboration.Members = f.cfg.Collaboration.Members[:1]
+		registry := tools.NewToolRegistry()
+		for _, name := range []string{tools.ToolReadDocument, tools.ToolWriteSandboxFile, "upload_file"} {
+			registry.RegisterTool(&collaborationWriteTool{BaseTool: tools.NewBaseTool(name, name, nil)})
+		}
+		require.NoError(t, s.attach(f.ctx, &agent.AgentEngine{}, registry, f.cfg, f.scope.SessionID, f.scope.ID))
+		turn := s.channelTurn(f.scope)
+		require.NotNil(t, turn)
+		t.Cleanup(func() { turn.parent.End(false) })
+		parents[f.scope] = registry
+	}
+	s.Runtime.Tick(first.ctx)
+	workers := map[collaboration.Scope]channelWorkerObservation{}
+	for range 2 {
+		w := receiveChannelWorker(t, observations)
+		workers[collaboration.FromContext(w.ctx).Scope] = w
+		require.True(t, w.req.SharedAgentReadOnly)
+		require.Nil(t, w.req.CustomAgent.Config.Collaboration)
+		require.ElementsMatch(t, []string{tools.ToolReadDocument, "send_message"}, w.registry.ListTools())
+		require.False(t, types.IMKnowledgeScopeAllows(w.ctx, "other"))
+		_, err = w.registry.ExecuteTool(w.ctx, tools.ToolReadDocument, json.RawMessage("{}"))
+		require.NoError(t, err)
+	}
+	require.Len(t, workers, 2)
+	first.revoked.Store(true)
+	w := workers[first.scope]
+	_, err = w.registry.ExecuteTool(w.ctx, tools.ToolReadDocument, json.RawMessage("{}"))
+	require.ErrorIs(t, err, collaboration.ErrScope)
+	_, err = parents[first.scope].ExecuteTool(first.ctx, "spawn_agent", json.RawMessage("{}"))
+	require.Error(t, err)
+	require.ErrorIs(t, first.control.Supplement(first.ctx, "new", "read again"), collaboration.ErrScope)
+	require.Nil(t, s.channelTurn(first.scope))
+	w = workers[second.scope]
+	_, err = w.registry.ExecuteTool(w.ctx, tools.ToolReadDocument, json.RawMessage("{}"))
+	require.NoError(t, err)
+	require.NoError(t, second.control.Supplement(second.ctx, "new", "read again"))
+	require.NoError(t, second.control.Stop(second.ctx))
+	require.Eventually(t, func() bool {
+		return first.group(t).Status == "cancelled" && second.group(t).Status == "cancelled"
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestChannelCollaborationNoCardFailureAndSourceLoss(t *testing.T) {
 	f := newChannelTestTurn(t)
 	f.capability.Progress = nil

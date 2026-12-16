@@ -34,13 +34,9 @@ func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, message
 	if err != nil || g.Scope != scope || g.Status != "completed" || g.LocalOwner == "" || len(g.Members) > types.MaxCollaborationMembers {
 		return nil, collaboration.ErrScope
 	}
-	revision := revisionFrom(ctx)
 	var out []ChannelTaskOutput
 	for _, m := range g.Members {
 		if m == nil || m.Inherited || len(m.Runs) == 0 || m.SessionID == "" || m.SessionID == sessionID {
-			continue
-		}
-		if revision != nil && (m.Name != revision.Member || m.AgentID != revision.AgentID) {
 			continue
 		}
 		run := m.Runs[len(m.Runs)-1]
@@ -68,9 +64,6 @@ func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, message
 		if !found {
 			continue
 		}
-		if revision != nil && (!revision.matches(scope, m.SessionID, run.ID) || len(result.Artifacts) != 1) {
-			return nil, collaboration.ErrScope
-		}
 		item := ChannelTaskOutput{RunID: run.ID, Answer: result.Answer}
 		if !slices.EqualFunc(run.Result.Artifacts, result.Artifacts, sameChannelFile) {
 			return nil, collaboration.ErrScope
@@ -82,14 +75,6 @@ func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, message
 			files, err := verifiedChannelFiles(ctx, db, scope, m.SessionID, run.ID, result.Artifacts)
 			if err != nil {
 				return nil, err
-			}
-			// Recheck after resolving the committed child version. Never call
-			// the channel (which may need its own DB connection) inside the
-			// transaction which inserts a new delegated file.
-			if revision != nil {
-				if _, err := revision.read(ctx); err != nil {
-					return nil, err
-				}
 			}
 			item.Files = files
 		}
@@ -127,12 +112,6 @@ func verifiedChannelFiles(ctx context.Context, db *gorm.DB, scope collaboration.
 			file.FileSize <= 0 || file.FileSize > 20<<20 || len(file.ContentHash) != 64 || file.CreatedAt.IsZero() ||
 			!file.CreatedAt.Add(time.Duration(types.ArtifactRetentionDays())*24*time.Hour).After(time.Now()) {
 			return nil, collaboration.ErrScope
-		}
-		revision := revisionFrom(ctx)
-		if strings.HasPrefix(file.SourcePath, revisionPrefix) || revision != nil {
-			if revision == nil || !revision.matches(scope, child, id) || file.SourcePath != revisionPrefix+revision.InputHash || file.FileName != revision.OutputName {
-				return nil, collaboration.ErrScope
-			}
 		}
 		file.SourcePath = ""
 		files[i] = file

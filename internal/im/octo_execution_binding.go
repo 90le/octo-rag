@@ -43,7 +43,7 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 ) *octoExecutionBinding {
 	if s == nil || s.db == nil || s.agentService == nil || channel == nil || msg == nil ||
 		mapping == nil || session == nil || agent == nil || scope == nil ||
-		!channel.isOcto() || msg.Platform != platformOcto || agent.ID == "" || agent.ID != channel.AgentID ||
+		!agent.Config.EntryEnabled() || !channel.isOcto() || msg.Platform != platformOcto || agent.ID == "" || agent.ID != channel.AgentID ||
 		agent.TenantID == 0 || agent.TenantID != channel.TenantID ||
 		mapping.SessionID != session.ID || session.TenantID != channel.TenantID {
 		return nil
@@ -121,7 +121,7 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		return nil, ErrScopeDenied
 	}
 	agent, err := b.service.agentService.GetAgentByID(ctx, b.agentID)
-	if err != nil || agent == nil || agent.ID != b.agentID || agent.TenantID != b.tenantID {
+	if err != nil || agent == nil || !agent.Config.EntryEnabled() || agent.ID != b.agentID || agent.TenantID != b.tenantID {
 		return nil, ErrScopeDenied
 	}
 	data, err := json.Marshal(agent.Config)

@@ -84,8 +84,7 @@ func (h *Handler) WithRelayProbe(probe RelayProbe) *Handler {
 // create a thread, start a listener or use the target's own credentials.
 func (h *Handler) PreflightRelayTarget(c *gin.Context) {
 	var req struct {
-		Revision  int64      `json:"revision"`
-		Candidate *RelayRule `json:"candidate_rule"`
+		Revision int64 `json:"revision"`
 	}
 	if !relayBody(c, &req) {
 		return
@@ -97,18 +96,18 @@ func (h *Handler) PreflightRelayTarget(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 	defer cancel()
-	result, err := h.probeTarget(ctx, workspace, id, req.Revision, "", req.Candidate)
+	result, err := h.probeTarget(ctx, workspace, id, req.Revision, "")
 	c.Header("Cache-Control", "no-store")
 	respond(c, http.StatusOK, result, err)
 }
 
-func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, revision int64, confirmation string, candidate *RelayRule) (gin.H, error) {
+func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, revision int64, confirmation string) (gin.H, error) {
 	store := h.store.Relay(nil)
 	target, err := store.Target(ctx, workspace, id)
 	if err != nil {
 		return nil, err
 	}
-	if target.Revision != revision || (confirmation != "" && target.Enabled && candidate == nil) || (candidate != nil && !target.Enabled) {
+	if target.Revision != revision || (confirmation != "" && target.Enabled) {
 		return nil, errStalePreview
 	}
 	view, err := store.readRule(ctx, workspace, id)
@@ -118,13 +117,7 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 	if view.Revision != revision {
 		return nil, errStalePreview
 	}
-	if candidate != nil {
-		if relayAdmin(ctx, workspace) == "" || !candidate.valid() {
-			return nil, ErrInvalid
-		}
-		view.Rule = candidate
-	}
-	if view.Rule == nil || view.Rule.expired(time.Now()) {
+	if view.Rule == nil {
 		return nil, ErrInvalid
 	}
 	db := store.db.WithContext(ctx)
@@ -150,5 +143,5 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 		"revision": revision, "membership": "verified", "member_count": members, "bot_count": bots,
 		"delegation": "not_checked", "delivery": "not_checked", "enabled": target.Enabled,
 	}
-	return h.finishRelayProbe(ctx, target, conn, digest, confirmation, result, candidate)
+	return h.finishRelayProbe(ctx, target, conn, digest, confirmation, result)
 }

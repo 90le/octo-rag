@@ -66,6 +66,14 @@ func TestRetrieveFromStores_LogsPartialFailureAndKeepsResults(t *testing.T) {
 	assert.ErrorIs(t, res[0].Error, cause, "the result set must keep its partial failure")
 	assert.Contains(t, logs.String(), "retrieve returned partial results")
 	assert.Contains(t, logs.String(), "1 of 2 matched collections")
+
+	// A degraded empty set is particularly unsafe for a local-first
+	// caller: it would cause a question to leave the local scope.
+	fake.canned = nil
+	res, err = (&knowledgeBaseService{}).retrieveFromStores(
+		types.WithRequireCompleteRetrieval(ctx), []*storeGroup{g}, retriever.EngineAwareNormalizer{})
+	require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+	require.Nil(t, res)
 }
 
 // The multi-store path must keep partial results too, instead of cancelling
@@ -161,4 +169,19 @@ func TestRetrieveFromStores_EngineLevelErrorStillFails(t *testing.T) {
 	require.ErrorIs(t, err, cause)
 	assert.Nil(t, res, "an engine-level failure still returns no results")
 	assert.NotContains(t, logs.String(), "partial")
+}
+
+func TestRetrieveFromStores_StrictResultSetValidation(t *testing.T) {
+	params := vectorParams("q")
+	// Some adapters legitimately omit a result set for a completed miss.
+	require.True(t, completeStoreReply(params, nil))
+	require.True(t, completeStoreReply(params, []*types.RetrieveResult{{RetrieverType: types.VectorRetrieverType}}))
+	for _, set := range []*types.RetrieveResult{
+		nil,
+		{RetrieverType: types.VectorRetrieverType, Error: context.DeadlineExceeded},
+		{RetrieverType: types.KeywordsRetrieverType},
+		{RetrieverType: types.VectorRetrieverType, Results: []*types.IndexWithScore{nil}},
+	} {
+		require.False(t, completeStoreReply(params, []*types.RetrieveResult{set}))
+	}
 }

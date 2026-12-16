@@ -81,9 +81,13 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	ctx = octobusiness.WithPrincipal(ctx, p)
 	ctx = octobusiness.WithRetrievalTrace(ctx)
 	if sender, ok := req.adapter.(generatedFileSender); ok {
-		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(imQuestionText(req.msg))
+		question := imQuestionText(req.msg)
+		// The report sink and any unstaged fallback must never upload a draft.
+		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(question) ||
+			octobusiness.ExplicitlyProhibitsFileDelivery(p.MessageText)
+		ctx = context.WithValue(ctx, imSaveOnlyKey{}, octobusiness.WantsFileSaveOnly(question))
 		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
-			if prohibitSend || teamFilesBlocked(callCtx) {
+			if prohibitSend {
 				return octobusiness.ErrDenied
 			}
 			if reporting, ok := sender.(interface {
@@ -118,6 +122,10 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				return nil
 			}
 			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
+			if scope.AllowFileDelivery && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
+				turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend}
+				ctx = octobusiness.WithSessionArtifacts(ctx, turn.lookup)
+			}
 		}
 	}
 	return ctx

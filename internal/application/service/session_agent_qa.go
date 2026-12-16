@@ -73,6 +73,9 @@ func (s *sessionService) AgentQA(
 	eventBus *event.EventBus,
 ) error {
 	sessionID := req.Session.ID
+	if req.Session.Kind != types.SessionKindAgentDelegated && req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
+		return collaboration.ErrScope
+	}
 	if req.Session.Kind == types.SessionKindAgentDelegated {
 		b := collaboration.FromContext(ctx)
 		if b == nil || b.Child == nil || b.Child.Member.SessionID != sessionID {
@@ -154,6 +157,12 @@ func (s *sessionService) AgentQA(
 		}
 		if err := s.applyDelegatedLimits(ctx, delegated, agentConfig); err != nil {
 			return err
+		}
+		if delegated.Limits != nil && len(delegated.Limits.SkillRefs) != 0 {
+			ctx, err = s.memberInstructions(ctx, delegated.Agent.TenantID, delegated.Agent.ID, delegated.Limits.SkillRefs)
+			if err != nil {
+				return err
+			}
 		}
 		// Workers use their scheduler binding. Never activate a member's own team.
 		agentConfig.Collaboration = nil

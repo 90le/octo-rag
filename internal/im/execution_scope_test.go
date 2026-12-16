@@ -228,14 +228,22 @@ func TestScopedAgentPreservesConfiguredKnowledgeTools(t *testing.T) {
 
 func TestScopedAgentDistinguishesMissingAndEmptyToolsAfterRoundTrip(t *testing.T) {
 	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, AllowPublicWeb: true}
+	defaults := []string{
+		tools.ToolSearchKnowledge, tools.ToolReadDocument, tools.ToolListDocuments,
+		tools.ToolWikiSearch, tools.ToolWikiReadPage, tools.ToolThinking, tools.ToolTodoWrite,
+		"octo_knowledge_operations", tools.ToolWebSearch, tools.ToolWebFetch,
+	}
 	for _, tc := range []struct {
-		name        string
-		data        string
-		useDefaults bool
+		name string
+		data string
+		want []string
 	}{
-		{"old config", `{}`, true},
-		{"null", `{"allowed_tools":null}`, true},
-		{"empty", `{"allowed_tools":[]}`, false},
+		{"old config", `{}`, defaults},
+		{"null", `{"allowed_tools":null}`, defaults},
+		{"empty", `{"allowed_tools":[]}`, []string{"__no_scoped_tools__"}},
+		{"documents only", `{"allowed_tools":["knowledge_search"]}`, []string{tools.ToolSearchKnowledge}},
+		{"source only", `{"allowed_tools":["source_browse"]}`, []string{tools.ToolSourceBrowse}},
+		{"releases only", `{"allowed_tools":["github_release_lookup"]}`, []string{tools.ToolGitHubReleaseLookup}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &types.CustomAgent{}
@@ -248,14 +256,8 @@ func TestScopedAgentDistinguishesMissingAndEmptyToolsAfterRoundTrip(t *testing.T
 				t.Fatal(err)
 			}
 			enabled := tools.EffectiveAllowedTools(out.Config.AllowedTools)
-			if tc.useDefaults {
-				for _, name := range []string{tools.ToolSearchKnowledge, tools.ToolReadDocument, "octo_knowledge_operations", "web_search"} {
-					if !slices.Contains(enabled, name) {
-						t.Fatalf("missing default tool %q in %v", name, enabled)
-					}
-				}
-			} else if !slices.Equal(enabled, []string{"__no_scoped_tools__"}) {
-				t.Fatalf("explicitly empty selection became %v", enabled)
+			if !slices.Equal(enabled, tc.want) {
+				t.Fatalf("scoped tools = %v, want %v", enabled, tc.want)
 			}
 			if !out.Config.WebSearchEnabled || !out.Config.WebFetchEnabled {
 				t.Fatal("independent web search switches changed")
@@ -273,7 +275,10 @@ func TestScopedAgentPreservesExplicitGitHubReleaseLookup(t *testing.T) {
 }
 
 func TestScopedAgentPublicWebNeedsExactScopeAndAgentEnablement(t *testing.T) {
-	agent := &types.CustomAgent{Config: types.CustomAgentConfig{WebSearchEnabled: true}}
+	selected := []string{tools.ToolWebSearch, tools.ToolWebFetch, "shell_exec"}
+	agent := &types.CustomAgent{Config: types.CustomAgentConfig{
+		WebSearchEnabled: true, AllowedTools: slices.Clone(selected),
+	}}
 	closed, err := scopeAgent(agent, &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, Revision: "r"})
 	if err != nil || closed.Config.WebSearchEnabled || closed.Config.WebFetchEnabled {
 		t.Fatalf("default scoped web was not closed: %+v %v", closed, err)
@@ -294,7 +299,7 @@ func TestScopedAgentPublicWebNeedsExactScopeAndAgentEnablement(t *testing.T) {
 	if !seen["web_search"] || !seen["web_fetch"] || seen["shell_exec"] {
 		t.Fatalf("unexpected public tool allowlist: %v", opened.Config.AllowedTools)
 	}
-	if agent.Config.WebFetchEnabled || len(agent.Config.AllowedTools) != 0 {
+	if agent.Config.WebFetchEnabled || !slices.Equal(agent.Config.AllowedTools, selected) {
 		t.Fatal("shared Agent was mutated")
 	}
 	agent.Config.WebSearchEnabled = false

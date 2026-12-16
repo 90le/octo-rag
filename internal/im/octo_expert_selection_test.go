@@ -320,11 +320,6 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 }
 
 func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
-	t.Run("entry", func(t *testing.T) { runTeamSelection(t, false) })
-	t.Run("coordinator", func(t *testing.T) { runTeamSelection(t, true) })
-}
-
-func runTeamSelection(t *testing.T, independent bool) {
 	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
 	f := newBridgeFixture(t)
 	db := f.service.db
@@ -351,14 +346,8 @@ func runTeamSelection(t *testing.T, independent bool) {
 	require.NoError(t, db.Create(&types.CustomAgent{ID: "agent", TenantID: 7, CreatedBy: "admin", Name: "主助手", Config: types.CustomAgentConfig{
 		AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
 	}}).Error)
-	model := ""
-	if independent {
-		model = "planner"
-		require.NoError(t, db.Create(&types.Model{ID: model, TenantID: 7, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive}).Error)
-	}
 	for _, id := range []string{"worker-media", "worker-feedback"} {
 		require.NoError(t, db.Create(&types.CustomAgent{ID: id, TenantID: 7, CreatedBy: "admin", Name: id, Config: types.CustomAgentConfig{
-			ModelID:   model,
 			AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
 		}}).Error)
 	}
@@ -408,7 +397,7 @@ func runTeamSelection(t *testing.T, independent bool) {
 			Revision int64  `json:"revision"`
 		}
 		require.NoError(t, json.Unmarshal(postJSON("/experts", map[string]any{"draft": map[string]any{
-			"agent_id": agentID, "name": name, "responsibility": resp, "allow_delegation": true, "allow_leadership": independent && agentID == "worker-media",
+			"agent_id": agentID, "name": name, "responsibility": resp, "allow_delegation": true,
 			"positive_examples": []string{pos}, "negative_examples": []string{"禁止删除操作"},
 			"knowledge_base_ids": []string{"kb"}, "im_grants": imGrants,
 		}}), &created))
@@ -433,7 +422,7 @@ func runTeamSelection(t *testing.T, independent bool) {
 		Revision int64  `json:"revision"`
 	}
 	require.NoError(t, json.Unmarshal(postJSON("/teams", map[string]any{
-		"name": "主群固定团队", "lead_agent_id": "agent", "shared": true, "policy": oi.TeamPolicy{Roster: oi.TeamFixed, CoordinatorAgentID: map[bool]string{true: "worker-media"}[independent]},
+		"name": "主群固定团队", "lead_agent_id": "agent", "shared": true,
 		"im_grants": []map[string]string{{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"}},
 		"config": map[string]any{
 			"mode": "required", "max_concurrency": 2, "timeout_seconds": 60,
@@ -454,18 +443,10 @@ func runTeamSelection(t *testing.T, independent bool) {
 
 	// 1. Group matches the bound SQLite team template and re-verifies authorization.
 	groupReq := admit("group", "渠道投放怎么算")
-	groupCtx, groupTurn, err := f.service.beginOctoTeam(groupReq.ctx, groupReq, groupReq.scope.KnowledgeBaseIDs)
+	_, groupTurn, err := f.service.beginOctoTeam(groupReq.ctx, groupReq, groupReq.scope.KnowledgeBaseIDs)
 	require.NoError(t, err)
 	require.NotNil(t, groupTurn)
 	require.NoError(t, groupTurn.authorize(groupReq.ctx))
-	coord, ok := types.IMMemberCoordinatorFromContext(groupCtx)
-	require.Equal(t, independent, ok)
-	if independent {
-		require.Equal(t, "worker-media", coord.AgentID)
-		require.Equal(t, model, coord.ModelID)
-		require.Len(t, coord.Plan.Members, 2)
-		require.Equal(t, []string{}, coord.Plan.Members[0].KnowledgeBaseIDs)
-	}
 
 	// 2. Subarea has no bound team, so unbound multi-subject collaboration resolves both SQLite experts.
 	subReq := admit("subarea", "分别汇总渠道投放与客户反馈，生成一份报告。")

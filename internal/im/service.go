@@ -334,7 +334,6 @@ type inflightContextKey struct{}
 type Service struct {
 	db             *gorm.DB
 	sessionService interfaces.SessionService
-	relayModels    relayModelService
 	messageService interfaces.MessageService
 	tenantService  interfaces.TenantService
 	agentService   interfaces.CustomAgentService
@@ -386,7 +385,6 @@ type Service struct {
 	// inflight tracks in-progress QA requests, keyed by userKey
 	// ("channelID:userID:chatID"). Allows /stop to abort a running request
 	// on this instance and look up (sessionID, messageID) for StreamManager.
-	relayWaits     sync.Map // nativeRun -> *relayWaitChoice, live on this instance
 	inflight       sync.Map // userKey -> *inflightEntry
 	octoTeams      sync.Map // opaque handle -> *octoTeamTurn, live only
 	localTurnLocks imTurnLocks
@@ -2163,9 +2161,6 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
-	if s.handleRelayWaitChoice(sessionCtx, binding, msg) {
-		return nil
-	}
 	var followup *octoTeamFollowup
 	if teamCommand.action != "" {
 		followup, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
@@ -2175,13 +2170,19 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 	sessionCtx = withBoundIMSandboxGrant(sessionCtx, binding, savedAgent, scope)
 
-	// Title an untitled IM session from its first text message, like web chats.
-	// GenerateTitleAsync self-guards on a non-empty title and persists to the DB;
-	// nil eventBus is fine (IM has no live stream — the sidebar reloads it).
 	query := imQuestionText(msg)
 	if followup != nil {
 		query = followup.question
 	}
+	// The history filter needs the admitted question even when no team runs.
+	// Keep quoted text, channel instructions and uploads out of retry detection.
+	if scope != nil {
+		sessionCtx = types.WithCollaborationQuery(sessionCtx, query)
+	}
+
+	// Title an untitled IM session from its first text message, like web chats.
+	// GenerateTitleAsync self-guards on a non-empty title and persists to the DB;
+	// nil eventBus is fine (IM has no live stream — the sidebar reloads it).
 	if session.Title == "" && strings.TrimSpace(query) != "" && resendCommand(msg) == "" {
 		// Copy the session: the async title goroutine writes Title while the QA
 		// worker below shares the same *session.
@@ -2483,13 +2484,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		}
 	}
 
-	ctx = withRevisionInput(ctx, req.msg, downloaded, attachments)
 	if !early && !admit(attachments...) {
-		if revisionMember(req.msg) != "" && !req.replayed && ctx.Err() == nil && req.octoBinding != nil {
-			if _, accessErr := req.octoBinding.recheck(ctx); accessErr == nil {
-				_ = req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: "无法核实成员权限或本轮完整文本附件，未开始修订。请检查团队授权，使用单个 TXT 或 Markdown 附件。", IsFinal: true})
-			}
-		}
 		return
 	}
 	display.start(&ctx, req, team)

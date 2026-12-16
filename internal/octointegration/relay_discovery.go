@@ -60,7 +60,6 @@ var relayTopicIntents = []struct {
 	suffix *regexp.Regexp
 	prefix *regexp.Regexp
 }{
-	{"去重", regexp.MustCompile(`(?:的)?去重(?:方式|方法|策略|规则)?$`), regexp.MustCompile(`^去重 *`)},
 	{"用途", regexp.MustCompile(`(?:的)?(?:主要|具体)?(?:用途|作用|用处|有什么用途|有什么用处|有什么用|有什么作用|有何用途|有何作用|是做什么的|是干什么的|用来做什么|用来干什么)$`), nil},
 	{"原理", regexp.MustCompile(`(?:的)?(?:工作原理|基本原理|原理|是?工作的|是?运作的)$`), nil},
 	{"配置", regexp.MustCompile(`(?:的)?(?:配置|设置)(?:方法|步骤|流程)?$`), regexp.MustCompile(`^(?:配置|设置) *`)},
@@ -82,17 +81,6 @@ func relayTopicIntent(topic string) (string, string) {
 	return topic, ""
 }
 
-// Normalize equivalent cross-source phrasing only when the operation and
-// both parts of the subject agree. Never remove exclusions or version tokens.
-var relayCrossSource = regexp.MustCompile(`^(?:不同|跨|多个|各)(媒体|渠道|平台)的?(.+)$`)
-
-func relaySubject(s string) string {
-	if m := relayCrossSource.FindStringSubmatch(s); m != nil {
-		return "跨" + m[1] + m[2]
-	}
-	return s
-}
-
 func relayEquivalentTopic(a, b string) bool {
 	if a == b {
 		return true
@@ -102,7 +90,7 @@ func relayEquivalentTopic(a, b string) bool {
 		return false
 	}
 	other, want := relayTopicIntent(b)
-	return relaySubject(subject) == relaySubject(other) && intent == want
+	return subject == other && intent == want
 }
 
 func (rule expertCapability) relayUnprefixedTopic(topic string) string {
@@ -128,45 +116,7 @@ func relayTopicPhrase(text string) string {
 	return strings.TrimSpace(relayTopicPrompt.Replace(topic))
 }
 
-var (
-	// Parenthesized aliases must be complete labels. Do not infer names from
-	// arbitrary substrings, executable examples, URLs or unrelated sentences.
-	relayLabel         = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
-	relayParenthetical = regexp.MustCompile(`^([^()]+)\(([^()]+)\)(?:的?(?:咨询|问题|相关问题|相关咨询|使用说明|知识))?$`)
-	relayBriefQuestion = regexp.MustCompile(`(?:是做什么的|做什么|有什么用|是干什么的|的用途|的作用|用来做什么)$`)
-	relayBareName      = regexp.MustCompile(`^[\p{Han}]{2,16}$`)
-)
-
-// A declared label with no other context only supports a definition or
-// purpose question. It is never added to persistent aliases or permissions.
-func (rule expertCapability) describesLabel(topic string) bool {
-	name := strings.TrimSpace(relayBriefQuestion.ReplaceAllString(topic, ""))
-	if relayGenericTopic.MatchString(name) || (!relayLabel.MatchString(name) && !relayBareName.MatchString(name)) {
-		return false
-	}
-	parts := relayTopicSeparator.Split(relayNormalized(rule.Responsibility), -1)
-	for _, p := range parts {
-		title := strings.TrimSpace(p)
-		pair := relayParenthetical.FindStringSubmatch(title)
-		if pair != nil {
-			title = strings.TrimSpace(pair[1])
-			for _, short := range strings.Split(pair[2], "/") {
-				if relayLabel.MatchString(name) && strings.TrimSpace(short) == name {
-					return true
-				}
-			}
-		}
-		if name == title && (len(parts) > 1 || pair != nil || relayLabel.MatchString(name)) {
-			return true
-		}
-	}
-	return false
-}
-
 func (rule expertCapability) coversRelayTopic(topic string) bool {
-	if rule.describesLabel(topic) {
-		return true
-	}
 	if utf8.RuneCountInString(topic) < 4 || relayGenericTopic.MatchString(topic) {
 		return false
 	}
@@ -199,4 +149,36 @@ func IsRelayContinuation(text string) bool {
 		return false
 	}
 	return relayContinuation.MatchString(relayNormalized(text))
+}
+
+var (
+	relayProfileLabel         = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,31}$`)
+	relayProfileParenthetical = regexp.MustCompile(`[^()[:space:]]\(([^()]+)\)`)
+)
+
+// relayProfileAliases suggests complete product codes, never free-form
+// substrings, instructions or addresses. Explicit aliases keep priority.
+// This is a preview aid, not a change to active matching or disclosure.
+func relayProfileAliases(description string, explicit []string) []string {
+	names := slices.Clone(explicit)
+	for _, pair := range relayProfileParenthetical.FindAllStringSubmatch(norm.NFKC.String(description), -1) {
+		parts := strings.Split(pair[1], "/")
+		if !slices.Contains(parts, "") && len(parts) <= 20 {
+			var inferred []string
+			for _, raw := range parts {
+				code := strings.TrimSpace(raw)
+				if !relayProfileLabel.MatchString(code) || strings.HasSuffix(strings.ToLower(code), "_bot") {
+					inferred = nil
+					break
+				}
+				if !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, code) }) && !slices.ContainsFunc(inferred, func(name string) bool { return strings.EqualFold(name, code) }) {
+					inferred = append(inferred, code)
+				}
+			}
+			if len(names)+len(inferred) <= 20 {
+				names = append(names, inferred...)
+			}
+		}
+	}
+	return names
 }

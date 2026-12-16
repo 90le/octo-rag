@@ -52,7 +52,8 @@ func NewOctoAgentToolExtensions(
 			if !octobusiness.HasFileDeliverySink(ctx) {
 				return nil, nil
 			}
-			return []types.Tool{octobusiness.NewFileDeliveryTool()},
+			visible = append([]types.Tool{octobusiness.NewFileDeliveryTool()}, octobusiness.SessionArtifactTools(ctx)...)
+			return visible,
 				[]types.Tool{octobusiness.NewLegacyMarkdownFileTool()}
 		},
 	}, nil

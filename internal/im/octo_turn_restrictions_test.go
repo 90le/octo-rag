@@ -21,6 +21,10 @@ func TestTurnNarrowing(t *testing.T) {
 		{"不要多智能体，但可以咨询产品", true, false},
 		{"不要多智能体，但可以咨询产品。仅本地", true, true},
 		{"禁止对外咨询", false, true},
+		{"Example 如何配置，不要把这个问题转给产品助手", false, true},
+		{"Example 如何配置，别转问其他人", false, true},
+		{"请勿将上述问题发送到外部群", false, true},
+		{"不要把报告做成长图，可以咨询产品", false, false},
 		{"不要使用多智能体，Example 是什么", true, true},
 		{"do not use multiple agents", true, true},
 	} {

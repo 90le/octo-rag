@@ -38,8 +38,8 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			}
 		}()
 	}
-	// Preserve the persisted claim above even when the current message
-	// explicitly narrows the set of permitted destinations.
+	// Check the whole turn before splitting or resolving a quoted follow-up.
+	// Previously claimed questions must still fail closed on replay.
 	if !in.AllowsProductInquiry() {
 		return false, nil
 	}
@@ -74,7 +74,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if strategy == "local_first" {
-		local, e := f.ReadRelayLocal(ctx, a.tenantID, o, f.original)
+		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
 		if e != nil || local != "" {
 			return false, nil
 		}
@@ -107,7 +107,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if d.Action == "local_first" {
-		local, e := f.ReadRelayLocal(ctx, a.tenantID, o, f.original)
+		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
 		if e != nil || local != "" {
 			return false, nil
 		}
@@ -132,27 +132,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 	}
 	policy := im.OctoTeamPolicyFor(in.Channel)
-	// A required internal check cannot be fulfilled by sending only an
-	// external question. Use the existing local evidence worker for new
-	// questions; don't create a new external thread for a pinned follow-up.
-	if (d.Action == "product" || d.Action == "product_first") && (policy.Mode == types.CollaborationModeRequired || (in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired)) {
-		joint := in.JointPolicy()
-		if joint.Mode == types.CollaborationModeRequired {
-			if input.FollowupTurnID != "" || in.Local == nil {
-				return false, nil
-			}
-			d.Action = "joint"
-		}
-	}
 	if d.Action == "joint" || d.Action == "clarify" {
 		policy = in.JointPolicy()
 		if policy.Mode == types.CollaborationModeOff {
-			// Existing implicit grants stay single-product when internal work
-			// is off. Only explicit product policy may schedule multiple queries.
-			if strategy != "joint" || !in.ProductOnlyAllowed() {
-				return false, nil
-			}
-			f.productsOnly = true
+			return false, nil
 		}
 	}
 	// Separate clauses may include unrelated local material. They must all
@@ -186,13 +169,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 				return true, oi.ErrRelayDenied
 			}
 		}
-		schedulerMode := policy.Mode
-		if f.productsOnly {
-			// Only the private relay transport scheduler receives this capacity.
-			// No internal member, local retrieval or LLM can enter this roster.
-			schedulerMode = types.CollaborationModeAuto
-		}
-		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: schedulerMode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds})
+		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds})
 	case "product", "product_first":
 		if !f.selectTarget(d) {
 			return true, oi.ErrRelayDenied
@@ -203,19 +180,6 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err = f.pinPlan(ctx); err != nil {
 		return true, err
 	}
-	ctx, release, err := f.bindRelayWindow(ctx, deadline)
-	if err != nil {
-		return true, err
-	}
-	defer release()
-	if err := f.reserveHealth(ctx); err != nil {
-		if !errors.Is(err, errRelayCooling) || claimed != 0 {
-			return true, err
-		}
-		return true, f.relayNotice(ctx, o, "产品助手通信暂不可用，已暂停本次咨询。请稍后重试。")
-	}
-	defer f.finishHealth(ctx)
-	deadline = f.window.hard
 	if in.Progress != nil {
 		in.Progress()
 	}
@@ -226,22 +190,13 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, e
 	}
-	work, stop := context.WithDeadline(ctx, f.window.cutoff)
-	defer stop()
-	detach := context.AfterFunc(f.window.partial, stop)
-	defer detach()
-	if f.window.partial.Err() != nil {
-		stop()
-	}
-	err = f.single(work, s, f.window.cutoff)
-	if ctx.Err() == nil && f.window.partial.Err() != nil && errors.Is(err, context.Canceled) {
-		err = context.DeadlineExceeded
-	}
+	err = f.single(ctx, s, deadline)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		// Never overwrite a reply with an uncertain outcome. Use the same
 		// single-use path and the original, still-authorized audience.
 		if f.CheckRelayOrigin(ctx, f.selected[0], o) == nil {
-			return true, f.relayNotice(ctx, o, "本次未取得可核实的产品助手答复，请稍后再试。")
+			send, _ := relayReceiptContext(ctx)
+			return true, in.Reply(send, "未能在时限内核实产品助手的完整答复，请稍后再试。")
 		}
 	}
 	return true, err
@@ -268,9 +223,6 @@ func (f *relayChannel) selectTarget(d oi.RelayDecision) bool {
 // silently switch from one product to another or fan out after a rule edit.
 func (f *relayChannel) pinPlan(ctx context.Context) error {
 	parts := []string{f.origin.UserID, f.origin.ScopeID, f.origin.SessionID, strconv.FormatInt(f.origin.Generation, 10), strconv.Itoa(len(f.products))}
-	if f.productsOnly {
-		parts = append(parts, "products-only")
-	}
 	if f.followup != "" {
 		parts = append(parts, f.followup, f.previousQuestion)
 	}
@@ -335,21 +287,4 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 		_ = s.Advance(stop, tenant, o, step.TurnID, "cancelled", "", 0)
 	}
 	return err
-}
-
-func (f *relayChannel) relayNotice(ctx context.Context, o oi.RelayOrigin, text string) error {
-	key := relayKey("answer", strconv.FormatUint(f.in.TenantID, 10), o.ChannelID, o.ScopeID, o.UserID, f.original)
-	if err := f.window.claimAnswer(ctx, f.selected[0], key); err != nil {
-		return err
-	}
-	send, id := relayReceiptContext(ctx)
-	if e := f.in.Reply(send, text); e != nil || *id == "" {
-		return ErrRelayWriteUnknown
-	}
-	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if e := f.claims.Confirm(keep, f.selected[0], "answer", key, "", *id, 0); e != nil {
-		return ErrRelayWriteUnknown
-	}
-	return nil
 }

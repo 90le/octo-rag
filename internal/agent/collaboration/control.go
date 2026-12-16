@@ -99,7 +99,7 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 func (g *Group) actions(m *Member, v *Run) []string {
 	out := []string{}
 	now := time.Now()
-	if (g.narrowed() && !active(v)) || !g.retained(v.ID) || g.Status != "active" || m.Inherited || v.Inherited || v.PromptID != "" || v.DrainingOwner != "" ||
+	if g.Status != "active" || m.Inherited || v.Inherited || v.PromptID != "" || v.DrainingOwner != "" ||
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) ||
 		localParentExpired(g, now) || (active(v) && (v.CancelRequested || v.expired(now))) ||
 		(v.State == "running" && !now.Before(v.Lease)) {
@@ -157,7 +157,7 @@ func (r *Runtime) Supplement(ctx context.Context, s Scope, key, content string) 
 	}
 	key = "supplement:" + key
 	return r.Store.Change(ctx, s, func(g *Group) error {
-		if !r.IsLocal(g) || g.ParentOwner != owner {
+		if !r.IsLocal(g) {
 			return ErrScope
 		}
 		if err := r.admission(g); err != nil {
@@ -171,9 +171,6 @@ func (r *Runtime) Supplement(ctx context.Context, s Scope, key, content string) 
 		}
 		if err := reserveInput(g, len(content)); err != nil {
 			return ErrHistoryLimit
-		}
-		if err := g.revise(ctx); err != nil {
-			return err
 		}
 		g.NextSequence++
 		g.Events = append(g.Events, Event{Sequence: g.NextSequence, From: "user", Kind: "supplement", Content: content})

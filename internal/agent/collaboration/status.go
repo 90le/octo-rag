@@ -64,15 +64,6 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 			ControlVersion: r.ControlVersion,
 			Actions:        g.actions(m, r),
 		}
-		if !g.retained(r.ID) {
-			task.Status = "cancelled"
-			task.PromptID = ""
-			if includeUsage {
-				task.Usage = taskUsage(m, g.profile(m.Name))
-			}
-			out.Tasks = append(out.Tasks, task)
-			continue
-		}
 		profile := g.profile(m.Name)
 		task.Role, task.ModelID = profile.Role, profile.ModelID
 		if r.Result.ModelID != "" {

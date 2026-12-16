@@ -24,6 +24,7 @@ type octoExpertSelection struct {
 	team    *oi.TeamTemplate
 	experts []oi.InternalExpert
 	plan    *types.CollaborationConfig
+	prompts map[string]types.CollaborationMember
 }
 
 // A single requested output is different from one source document. Only
@@ -63,15 +64,14 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	agent *types.CustomAgent, question string, kbIDs []string, temporary *types.CollaborationConfig,
 ) (*octoExpertSelection, error) {
 	if !b.teamOrigin() || ctx.Err() != nil || strings.HasSuffix(b.msg.UserID, "_bot") ||
-		agent == nil || agent.ID != b.agentID || agent.TenantID != b.tenantID || !agent.IsAgentMode() {
+		agent == nil || agent.ID != b.agentID || agent.TenantID != b.tenantID || !agent.IsAgentMode() || !agent.Config.EntryEnabled() || !agent.Config.TeamLeadEnabled() {
 		return nil, ErrScopeDenied
 	}
 	preset := agent.Config.Collaboration
 	policy := octoAgentPolicy(channel, preset)
 	text := strings.TrimSpace(teamQuotedText.ReplaceAllString(question, " "))
-	revision := revisionMember(&b.msg)
 	if policy.Mode == types.CollaborationModeOff || text == "" || turnRestrictions(text).noInternal ||
-		(revision == "" && (teamFileReference.MatchString(text) || b.msg.FileKey != "")) || b.msg.Quote != nil {
+		teamFileReference.MatchString(text) || b.msg.FileKey != "" || b.msg.Quote != nil {
 		return nil, nil
 	}
 	scope := b.expertScope()
@@ -86,17 +86,10 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		}
 		return nil, nil
 	}
-	if revision != "" && team == nil {
-		return nil, ErrScopeDenied
-	}
 	out := &octoExpertSelection{team: team}
 	var members []types.CollaborationMember
 	if team != nil {
 		if team.LeadAgentID != b.agentID || team.ID == "" || team.Revision <= 0 || team.Config.Validate() != nil {
-			return nil, ErrScopeDenied
-		}
-		independent := team.Policy.CoordinatorAgentID != "" && team.Policy.CoordinatorAgentID != b.agentID
-		if independent && (revision != "" || !team.Shared) {
 			return nil, ErrScopeDenied
 		}
 		policy = octoAgentPolicy(channel, preset, &team.Config)
@@ -104,7 +97,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return out, nil
 		}
 		subjects := octoReportSubjects(text)
-		if revision == "" && len(subjects) == 0 && temporary == nil && policy.Mode != types.CollaborationModeRequired && teamSingleDocument.MatchString(text) {
+		if len(subjects) == 0 && temporary == nil && policy.Mode != types.CollaborationModeRequired && teamSingleDocument.MatchString(text) {
 			return out, nil
 		}
 		matched := make([]bool, len(subjects))
@@ -115,19 +108,13 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			}
 			expert, err := catalog.ResolveIMExpert(ctx, b.tenantID, b.accountID, scope, b.msg.UserID, ref.ID, ref.Revision)
 			if err != nil || expert.ID != ref.ID || expert.Revision != ref.Revision ||
-				(m.AgentID != "" && m.AgentID != expert.AgentID) || (len(m.SkillNames) > 0 && !team.Policy.AllowMemberSkills) || m.ModelID != "" {
+				(m.AgentID != "" && m.AgentID != expert.AgentID) || m.ModelID != "" {
 				return nil, ErrScopeDenied
 			}
-			if independent && m.AgentID == team.Policy.CoordinatorAgentID {
-				if !expert.AllowLeadership || !expert.AllowDelegation || expert.ModelID == "" || expert.AgentVersion == "" || len(m.SkillNames) > 0 || expert.Excludes(text) {
+			for _, name := range m.SkillNames {
+				if !slices.Contains(expert.Skills, name) {
 					return nil, ErrScopeDenied
 				}
-				out.experts = append(out.experts, expert)
-				members = append(members, m)
-				continue
-			}
-			if revision != "" && (m.Name != revision || len(m.SkillNames) == 0) {
-				continue
 			}
 			if expert.Excludes(text) {
 				continue
@@ -146,19 +133,11 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				if !selected {
 					continue
 				}
-			} else if revision == "" && !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
+			} else if !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
 				continue
 			}
 			out.experts = append(out.experts, expert)
 			members = append(members, m)
-		}
-		if slices.Contains(matched, false) && team.Policy.Roster == oi.TeamFlexible {
-			if err := b.supplementTeam(ctx, catalog, out, &members, subjects, matched); err != nil {
-				return nil, err
-			}
-		}
-		if independent && len(members) < 2 {
-			return out, nil
 		}
 		if slices.Contains(matched, false) {
 			return out, nil
@@ -244,6 +223,12 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return nil, ErrScopeDenied
 		}
 		m := members[i]
+		if len(m.SkillNames) > 0 {
+			if out.prompts == nil {
+				out.prompts = make(map[string]types.CollaborationMember)
+			}
+			out.prompts[m.Name] = types.CollaborationMember{AgentID: e.AgentID, SkillNames: slices.Clone(m.SkillNames)}
+		}
 		// Only the specialist's role and intersected read scope enter the
 		// existing IM worker. No independent identity, tools or sandbox.
 		allowed := make([]string, 0)
@@ -252,32 +237,15 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				allowed = append(allowed, kb)
 			}
 		}
-		if len(allowed) == 0 {
+		// Only an explicitly published, input-only member may have no KB.
+		// Disjoint or revoked normal grants are still denied.
+		if len(allowed) == 0 && (e.KnowledgeBaseIDs == nil || len(e.KnowledgeBaseIDs) > 0 || len(m.KnowledgeBaseIDs) > 0) {
 			return nil, ErrScopeDenied
 		}
-		member := types.CollaborationMember{
+		plan.Members = append(plan.Members, types.CollaborationMember{
 			Name: m.Name, Role: strings.TrimSpace(e.Responsibility + " " + m.Role),
 			KnowledgeBaseIDs: allowed, SkillNames: []string{},
-		}
-		if team != nil && e.AgentID == team.Policy.CoordinatorAgentID {
-			// A planner sees the current request and approved task labels only.
-			member.AgentID = e.AgentID
-			member.ModelID = e.ModelID
-			member.KnowledgeBaseIDs = []string{}
-		}
-		if len(m.SkillNames) > 0 {
-			if team == nil || !team.Policy.AllowMemberSkills || e.SandboxConfigID == "" || e.AgentVersion == "" || m.AgentID != e.AgentID {
-				return nil, ErrScopeDenied
-			}
-			for _, skill := range m.SkillNames {
-				if !slices.Contains(e.Skills, skill) {
-					return nil, ErrScopeDenied
-				}
-			}
-			member.SkillNames = slices.Clone(m.SkillNames)
-			member.AgentID = e.AgentID
-		}
-		plan.Members = append(plan.Members, member)
+		})
 	}
 	if plan.Validate() != nil {
 		return nil, ErrScopeDenied
@@ -310,6 +278,7 @@ func (b *octoExecutionBinding) expertResolver(req *qaRequest, channel *IMChannel
 func (s *octoExpertSelection) localScope() []string {
 	var ids []string
 	if s != nil && s.plan != nil {
+		ids = []string{}
 		for _, m := range s.plan.Members {
 			for _, kb := range m.KnowledgeBaseIDs {
 				if !slices.Contains(ids, kb) {

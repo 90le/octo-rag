@@ -22,13 +22,14 @@ const fixture = {
       import 'tdesign-vue-next/dist/tdesign.css'
       import zh from '/src/i18n/locales/zh-CN/agent.ts'
       import Button from '/src/components/ExpertPolicyButton.vue'
+      import octo from '/src/i18n/locales/zh-CN/octo.ts'
       createApp({render: () => ['agent', 'scope'].map(kind => h(Button,
-        {kind, tenantId: '9', ownerId: kind + '1', label: kind}))})
-        .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':zh}})).use(TDesign).mount('#app')
+        {kind, tenantId: '9', ownerId: kind + '1', label: kind, internalMode: kind === 'agent' ? window.auth.internalMode : undefined, savedMode: 'off'}))})
+        .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':{...zh,...octo}}})).use(TDesign).mount('#app')
     `
     if (id === '\0services') return `
       import { reactive } from 'vue'
-      const auth = window.auth = reactive({admin:true, effectiveTenantId:9, hasRole(){return this.admin}})
+      const auth = window.auth = reactive({admin:true, internalMode:"off", effectiveTenantId:9, hasRole(){return this.admin}})
       export const useAuthStore = () => auth
       export const useDeploymentCapabilitiesStore = () => ({ isSupported:()=>true })
       window.writes = []
@@ -87,7 +88,22 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     const agent = page.getByRole('button',{name:/配置授权/})
     const scope = page.getByRole('button',{name:/外部专家权限/})
     const save = page.getByRole('button',{name:'保存授权'})
+    await page.getByText(/仍可咨询已授权的产品助手/).waitFor()
     await agent.click()
+    const draft = page.locator('.draft-summary')
+    await draft.getByText(/当前选择预览/).waitFor()
+    for (const [mode, on, off] of [
+      ['auto', '可按需内部协作或咨询', '按需内部协作，外部咨询关闭'],
+      ['required', '产品咨询不能替代内部委派', '须内部分工，外部咨询关闭'],
+      ['off', '仍可咨询已授权的产品助手', '两项均已关闭'],
+    ]) {
+      await page.evaluate(mode => { window.auth.internalMode = mode }, mode)
+      await page.locator('.expert-policy').getByText('继承现有授权', { exact: true }).click()
+      await draft.filter({ hasText: on }).waitFor()
+      await page.locator('.expert-policy').getByText('禁止使用', { exact: true }).click()
+      await draft.filter({ hasText: off }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.writes), [])
+    }
     await page.getByText('仅限指定专家').click()
     assert.equal(await save.isDisabled(),true)
     const search = page.locator('.expert-policy .t-select').first()
@@ -99,6 +115,9 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     await page.getByText('仅明确指定时调用',{exact:true}).click()
     await save.click()
     await save.waitFor({state:'hidden'})
+    // The saved summary belongs to the button. No duplicate policy state or
+    // separate dirty flag is needed in the enclosing agent form.
+    await page.locator('.policy-summary').filter({ hasText: '仅明确指定时调用' }).waitFor()
     await scope.click()
     await page.getByText('禁止使用').click()
     assert.equal(await page.getByText('调用策略').count(),0)
@@ -113,6 +132,7 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     await page.getByText('禁止使用').click()
     await save.click()
     await page.getByText('重新读取').waitFor()
+    await page.locator('.expert-policy').getByText('禁止使用').waitFor()
     assert.equal(await save.isDisabled(),true)
     await page.evaluate(() => {window.wait = true})
     await page.getByText('重新读取').click()

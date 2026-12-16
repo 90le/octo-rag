@@ -302,6 +302,10 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 }
 
 type teamScenario struct {
+	files                         interfaces.FileService
+	index                         interfaces.KnowledgeBaseService
+	documents                     interfaces.KnowledgeService
+	chatOverride                  chat.Chat
 	name, mode, question          string
 	members                       []string
 	thread, cards, stop, approval bool
@@ -309,6 +313,8 @@ type teamScenario struct {
 }
 
 type teamBot struct {
+	bridge   *im.Service
+	sessions interfaces.SessionService
 	t        *testing.T
 	ctx      context.Context
 	adapter  *Adapter
@@ -618,6 +624,7 @@ func (p *teamPlatform) hasStage(state, label string) bool {
 // draft is deliberately wrong. Only genuine child mailbox deliveries in its
 // model input allow it to produce the final text.
 type teamModel struct {
+	chatOverride chat.Chat
 	interfaces.ModelService
 	t                                     *testing.T
 	members                               []string
@@ -642,7 +649,13 @@ func (m *teamModel) synthesizing() bool {
 	return m.finalAnswers > 0
 }
 
-func (m *teamModel) GetChatModel(context.Context, string) (chat.Chat, error) { return m, nil }
+func (m *teamModel) GetChatModel(context.Context, string) (chat.Chat, error) {
+	if m.chatOverride != nil {
+		return m.chatOverride, nil
+	}
+	return m, nil
+}
+
 func (m *teamModel) GetModelByID(context.Context, string) (*types.Model, error) {
 	return &types.Model{
 		ID: m.GetModelID(), TenantID: 1, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
@@ -793,11 +806,16 @@ func previewBindingChange() <-chan types.StreamResponse {
 
 type teamAgents struct {
 	interfaces.CustomAgentService
-	approval bool
+	approval, search bool
 }
 
 func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, error) {
 	allowed := []string{"thinking"}
+	rerankID := ""
+	if a.search {
+		rerankID = "local-model"
+		allowed = append(allowed, "search_knowledge")
+	}
 	if a.approval {
 		allowed = append(allowed, "octo_knowledge_operations")
 	}
@@ -805,7 +823,7 @@ func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, e
 		ID: "agent", TenantID: 1, Name: "Octo",
 		Config: types.CustomAgentConfig{
 			AgentMode: types.AgentModeSmartReasoning, ModelID: "local-model",
-			AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
+			RerankModelID: rerankID, AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
 		},
 	}, nil
 }
@@ -846,7 +864,11 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	db := newTeamDB(t)
 	team := im.DefaultOctoTeamPolicy()
 	team.Mode, team.MaxConcurrency, team.TimeoutSeconds = tc.mode, 2, 60
-	raw, err := json.Marshal(map[string]any{"account_id": "account", "bot_uid": "bot", "collaboration": team})
+	settings := map[string]any{"account_id": "account", "bot_uid": "bot", "collaboration": team}
+	if tc.files != nil {
+		settings["allow_file_delivery"] = true
+	}
+	raw, err := json.Marshal(settings)
 	require.NoError(t, err)
 	channel := &im.IMChannel{
 		ID: "channel", TenantID: 1, AgentID: "agent", Platform: "octo", Enabled: true,
@@ -883,13 +905,13 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		PromptTemplates: &config.PromptTemplatesConfig{},
 	}
 	b.model = &teamModel{
-		t: t, members: tc.members, releaseChildren: make(chan struct{}), releaseParent: make(chan struct{}),
+		t: t, members: tc.members, chatOverride: tc.chatOverride, releaseChildren: make(chan struct{}), releaseParent: make(chan struct{}),
 	}
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants, docs := teamAgents{approval: tc.approval}, teamTenants{}, teamDocuments{}
-	kbs := teamKBs{repo: repository.NewKnowledgeBaseRepository(db)}
+	agents, tenants, docs := teamAgents{approval: tc.approval, search: tc.index != nil}, teamTenants{}, teamDocuments{KnowledgeService: tc.documents}
+	kbs := teamKBs{KnowledgeBaseService: tc.index, repo: repository.NewKnowledgeBaseRepository(db)}
 	if tc.approval {
 		require.NoError(t, db.Exec(`INSERT INTO tenants(id,name,business) VALUES (1,'sandbox','research')`).Error)
 		require.NoError(t, db.Create(&octointegration.KnowledgeManagementGrant{
@@ -922,7 +944,8 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	teams.Bind(sessions)
 	teams.BindRecovery(nil, nil, streams)
 	service := im.NewService(db, sessions, messages, tenants, agents, docs, kbs, streams,
-		nil, nil, nil, nil, cfg, nil, nil, nil)
+		tc.files, nil, nil, nil, cfg, nil, nil, nil)
+	b.bridge, b.sessions = service, sessions
 	service.RegisterAdapterFactory("octo", func(
 		_ context.Context, _ *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error,
 	) (im.Adapter, context.CancelFunc, error) {

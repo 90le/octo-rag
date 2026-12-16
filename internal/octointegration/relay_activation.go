@@ -72,8 +72,8 @@ func relayConfirmationExpiry(token string) int64 {
 	return expiry
 }
 
-// EnableRelayTarget binds a single admin action to the current preflight.
-// Legacy clients still submit separate acknowledgements. Never mix protocols.
+// EnableRelayTarget requires a fresh administrator preflight followed by an
+// explicit read-only grant for the full target audience. No OBO is possible.
 func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -84,22 +84,16 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Revision     int64      `json:"revision"`
-		Confirmation string     `json:"confirmation_token"`
-		Enable       *bool      `json:"enable"`
-		Readonly     *bool      `json:"confirm_readonly"`
-		Audience     *bool      `json:"confirm_audience"`
-		Context      *bool      `json:"confirm_context"`
-		Candidate    *RelayRule `json:"candidate_rule"`
+		Revision     int64  `json:"revision"`
+		Confirmation string `json:"confirmation_token"`
+		Readonly     bool   `json:"confirm_readonly"`
+		Audience     bool   `json:"confirm_audience"`
+		Context      bool   `json:"confirm_context"`
 	}
 	if !relayBody(c, &req) {
 		return
 	}
-	valid := req.Readonly != nil && *req.Readonly && req.Audience != nil && *req.Audience
-	if req.Enable != nil {
-		valid = *req.Enable && req.Readonly == nil && req.Audience == nil && req.Context == nil
-	}
-	if !validID(id) || req.Revision < 1 || !valid || req.Confirmation == "" {
+	if !validID(id) || req.Revision < 1 || !req.Readonly || !req.Audience || req.Confirmation == "" {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
@@ -107,21 +101,18 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		respond(c, 0, nil, errStalePreview)
 		return
 	}
-	if req.Enable == nil && (req.Context == nil || !*req.Context) {
+	if !req.Context {
 		view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
 		if err != nil {
 			respond(c, 0, nil, err)
 			return
-		}
-		if req.Candidate != nil {
-			view.Rule = req.Candidate
 		}
 		if view.Rule != nil && view.Rule.BusinessContext != "" {
 			respond(c, 0, nil, ErrInvalid)
 			return
 		}
 	}
-	data, err := h.probeTarget(ctx, workspace, id, req.Revision, req.Confirmation, req.Candidate)
+	data, err := h.probeTarget(ctx, workspace, id, req.Revision, req.Confirmation)
 	respond(c, http.StatusOK, data, err)
 }
 
@@ -138,26 +129,10 @@ type relaySnapshot struct {
 	blocked            string
 }
 
-type relaySourceBinding struct {
-	channel, agent, digest string
-}
-
-func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]string, error) {
-	b, err := verifiedSourceBindings(db, tenant, scopes, lock)
-	if err != nil {
-		return nil, err
-	}
-	var digests []string
-	for _, v := range b {
-		digests = append(digests, v.digest)
-	}
-	return digests, nil
-}
-
 // IM credentials are normally decoded by im.Credentials.Scan. Avoid importing
 // the IM service here (it consumes this package) and read only its two Octo
 // references with the same strict secret decoder. Never return credentials.
-func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]relaySourceBinding, error) {
+func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) ([]string, error) {
 	var rows []struct {
 		ID          string
 		AgentID     string
@@ -171,9 +146,9 @@ func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock boo
 	if err := query.Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	accounts := map[string]relaySourceBinding{}
+	accounts := map[string]string{}
 	for _, scope := range scopes {
-		accounts[scope.AccountID] = relaySourceBinding{}
+		accounts[scope.AccountID] = ""
 	}
 	// Shared rules can cover many areas. Load each account once even if
 	// multiple groups and subareas use the same channel.
@@ -207,7 +182,7 @@ func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock boo
 			continue
 		}
 		bot, err := utils.DecryptStoredSecret(ref.Bot)
-		if err != nil || previous.digest != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) {
+		if err != nil || previous != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) {
 			return nil, ErrIdentityUnverified
 		}
 		conn := byAccount[account]
@@ -218,11 +193,11 @@ func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock boo
 		if identity == nil || identity.BotUID != bot || !strings.HasPrefix(conn.Token, utils.EncPrefix) {
 			return nil, ErrIdentityUnverified
 		}
-		accounts[account] = relaySourceBinding{row.ID, row.AgentID, relayDigest(row.ID, row.AgentID, account, bot, identity.OwnerUID, conn.Token)}
+		accounts[account] = relayDigest(row.ID, row.AgentID, account, bot, identity.OwnerUID, conn.Token)
 	}
-	var sources []relaySourceBinding
+	var sources []string
 	for _, scope := range scopes {
-		if accounts[scope.AccountID].digest == "" {
+		if accounts[scope.AccountID] == "" {
 			return nil, ErrIdentityUnverified
 		}
 		sources = append(sources, accounts[scope.AccountID])
@@ -232,7 +207,7 @@ func verifiedSourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock boo
 
 // Read all authorization inputs again after the platform request. Lock local
 // rows only while committing a change, never across remote I/O.
-func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience string, lock bool, candidate *RelayRule) (relaySnapshot, error) {
+func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience string, lock bool) (relaySnapshot, error) {
 	var out relaySnapshot
 	query := func() *gorm.DB {
 		if lock {
@@ -253,15 +228,6 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	}
 	if view.Revision != t.Revision || view.Rule == nil {
 		return out, errStalePreview
-	}
-	if candidate != nil {
-		if !t.Enabled || !candidate.valid() {
-			return out, ErrInvalid
-		}
-		view.Rule = candidate
-	}
-	if view.Rule.expired(time.Now()) {
-		return out, ErrInvalid
 	}
 	if err := query().Where("tenant_id = ? AND account_id = ?", t.TenantID, t.AccountID).Take(&out.connection).Error; err != nil {
 		return out, err
@@ -307,10 +273,10 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	return out, nil
 }
 
-func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Connection, audience, confirmation string, result gin.H, candidate *RelayRule) (gin.H, error) {
+func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Connection, audience, confirmation string, result gin.H) (gin.H, error) {
 	actor := relayAdmin(ctx, t.TenantID)
 	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		snap, err := loadRelaySnapshot(ctx, tx, t, audience, confirmation != "", candidate)
+		snap, err := loadRelaySnapshot(ctx, tx, t, audience, confirmation != "")
 		if err != nil {
 			return err
 		}
@@ -322,7 +288,7 @@ func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Con
 				result["affected_scopes"] = snap.scopes
 				if snap.blocked != "" {
 					result["blocked_reason"] = snap.blocked
-				} else if !t.Enabled || candidate != nil {
+				} else if !t.Enabled {
 					expiry := time.Now().Add(relayConfirmationTTL).Unix()
 					result["confirmation_token"] = relayConfirmation(actor, snap.digest, t.Revision, expiry)
 					result["expires_at"] = expiry
@@ -333,19 +299,12 @@ func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Con
 			return relayEvent(ctx, tx, t.TenantID, t.ID, t.Revision, "preflight")
 		}
 		expiry := relayConfirmationExpiry(confirmation)
-		if expiry == 0 || t.Enabled != (candidate != nil) || snap.digest == "" || !hmac.Equal([]byte(confirmation), []byte(relayConfirmation(actor, snap.digest, t.Revision, expiry))) {
+		if expiry == 0 || t.Enabled || snap.digest == "" || !hmac.Equal([]byte(confirmation), []byte(relayConfirmation(actor, snap.digest, t.Revision, expiry))) {
 			return errStalePreview
 		}
 		next := t.Revision + 1
-		values := map[string]any{"enabled": true, "revision": next, "connection_revision": snap.connectionRevision}
-		// Keep the approved revision live until confirmation and grant insertion succeed atomically.
-		encoded, err := encodeRelayRule(tx, t, candidate, true)
-		if err != nil {
-			return err
-		}
-		values["rule_json"] = encoded
-		changed := tx.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ? AND revision = ? AND enabled = ?", t.TenantID, t.ID, t.Revision, t.Enabled).
-			Updates(values)
+		changed := tx.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ? AND revision = ? AND enabled = ?", t.TenantID, t.ID, t.Revision, false).
+			Updates(map[string]any{"enabled": true, "revision": next, "connection_revision": snap.connectionRevision})
 		if changed.Error != nil {
 			return changed.Error
 		}
@@ -368,7 +327,7 @@ func (s *Store) CheckRelayGrant(ctx context.Context, t RelayTarget, audienceDige
 		return ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
-	snap, err := loadRelaySnapshot(ctx, db, t, audienceDigest, false, nil)
+	snap, err := loadRelaySnapshot(ctx, db, t, audienceDigest, false)
 	if errors.Is(err, errStalePreview) {
 		return ErrRelayDenied
 	}

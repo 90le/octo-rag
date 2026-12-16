@@ -57,7 +57,6 @@ func TestRelayActivationFences(t *testing.T) {
 		req = types.WithCaller(req, types.Caller{TenantID: tenant(c), UserID: actor, Role: role})
 		c.Request = c.Request.WithContext(req)
 	})
-	r.GET("/targets/:target_id/history", h.RelayRule)
 	r.POST("/targets/:target_id/preflight", h.PreflightRelayTarget)
 	r.POST("/targets/:target_id/enable", h.EnableRelayTarget)
 	r.POST("/targets/:target_id/pause", h.PauseRelayTarget)
@@ -148,17 +147,6 @@ func TestRelayActivationFences(t *testing.T) {
 	body["revision"] = 4
 	enable(409)
 	body["confirmation_token"] = preflight(4)["confirmation_token"]
-	body["enable"] = true
-	enable(400)
-	delete(body, "confirm_context")
-	delete(body, "confirm_readonly")
-	delete(body, "confirm_audience")
-	body["enable"] = false
-	enable(400)
-	body["enable"] = true
-	role = types.TenantRoleViewer
-	enable(403)
-	role = types.TenantRoleAdmin
 	enable(200)
 	current, err = s.Target(ctx, 1, target.ID)
 	require.NoError(t, err)
@@ -183,87 +171,4 @@ func TestRelayActivationFences(t *testing.T) {
 		require.False(t, strings.Contains(string(event.Details), "private-digest"))
 		require.NotContains(t, string(event.Details), token)
 	}
-	// Replace an active rule without invalidating the live grant on a failed preview or write.
-	_, err = s.saveRule(ctx, 1, target.ID, 6, rule)
-	require.NoError(t, err)
-	body["revision"] = 7
-	body["confirmation_token"] = preflight(7)["confirmation_token"]
-	enable(200)
-	live, err := s.Target(ctx, 1, target.ID)
-	require.NoError(t, err)
-	candidate := rule
-	candidate.Name = "Updated"
-	proposed := gin.H{"revision": 8, "candidate_rule": candidate}
-	var proposal struct {
-		Data gin.H `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(relayRequest(t, r, "POST", path+"/preflight", proposed, false, 200)), &proposal))
-	require.Equal(t, true, proposal.Data["enabled"])
-	require.NotEmpty(t, proposal.Data["confirmation_token"])
-	require.NoError(t, store.CheckRelayGrant(ctx, live, digest))
-	body["confirmation_token"] = proposal.Data["confirmation_token"]
-	body["revision"] = 8
-	body["candidate_rule"] = rule
-	enable(409)
-	body["candidate_rule"] = candidate
-	body["confirm_context"] = false
-	enable(400)
-	delete(body, "confirm_context")
-	require.NoError(t, db.Exec("CREATE TRIGGER fail_replace BEFORE INSERT ON octo_relay_grants BEGIN SELECT RAISE(ABORT, 'simulated failure'); END").Error)
-	enable(500)
-	require.NoError(t, store.CheckRelayGrant(ctx, live, digest))
-	require.NoError(t, db.Exec("DROP TRIGGER fail_replace").Error)
-	enable(200)
-	enable(409)
-	require.ErrorIs(t, store.CheckRelayGrant(ctx, live, digest), ErrRelayDenied)
-	now, err := s.Target(ctx, 1, target.ID)
-	require.NoError(t, err)
-	require.EqualValues(t, 9, now.Revision)
-	require.NoError(t, store.CheckRelayGrant(ctx, now, digest))
-	updated, err := s.readRule(ctx, 1, target.ID)
-	require.NoError(t, err)
-	require.Equal(t, candidate.Name, updated.Rule.Name)
-	historyPath := path + "/history?history_revision=8"
-	role = types.TenantRoleViewer
-	relayRequest(t, r, "GET", historyPath, nil, false, 403)
-	role = types.TenantRoleAdmin
-	relayRequest(t, r, "GET", historyPath, nil, true, 404)
-	relayRequest(t, r, "GET", path+"/history?history_revision=9", nil, false, 400)
-	getHistory := func() relayRuleView {
-		out := relayRequest(t, r, "GET", historyPath, nil, false, 200)
-		require.NotContains(t, out, "enc:v1:")
-		require.NotContains(t, out, "_approved_history")
-		var reply struct {
-			Data relayRuleView `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out), &reply))
-		return reply.Data
-	}
-	prior := getHistory()
-	require.Equal(t, []int64{8, 5, 3}, prior.HistoryRevisions)
-	require.Equal(t, rule.Name, prior.HistoricalRule.Name)
-	require.Equal(t, "Updated", prior.Rule.Name)
-	require.EqualValues(t, 9, prior.Revision)
-	candidate.ExpiresOn = "2020-01-01"
-	relayRequest(t, r, "POST", path+"/preflight", gin.H{"revision": 9, "candidate_rule": candidate}, false, 400)
-	require.NoError(t, store.CheckRelayGrant(ctx, now, digest))
-	relayRequest(t, r, "POST", path+"/pause", gin.H{"revision": 9}, false, 200)
-	candidate.ExpiresOn = ""
-	candidate.Roles = []string{"admin"}
-	candidate.Strategy = "local_only"
-	_, err = s.saveRule(ctx, 1, target.ID, 10, candidate)
-	require.NoError(t, err)
-	paused := getHistory()
-	require.False(t, paused.Enabled)
-	require.Equal(t, []string{"admin"}, paused.HistoricalRule.Roles)
-	require.Equal(t, "local_only", paused.HistoricalRule.Strategy)
-	var storage relayRuleRow
-	require.NoError(t, db.Model(&RelayTarget{}).Select("*").Where("tenant_id=? AND id=?", 1, target.ID).Take(&storage).Error)
-	var snapshot storedRelayRule
-	require.NoError(t, json.Unmarshal([]byte(*storage.RuleJSON), &snapshot))
-	snapshot.History[8] = snapshot.History[5]
-	wrong, err := json.Marshal(snapshot)
-	require.NoError(t, err)
-	require.NoError(t, db.Model(&RelayTarget{}).Where("tenant_id=? AND id=?", 1, target.ID).UpdateColumn("rule_json", string(wrong)).Error)
-	relayRequest(t, r, "GET", historyPath, nil, false, 400)
 }

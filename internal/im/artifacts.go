@@ -207,7 +207,8 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		return ctx
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || grant.SessionID != req.session.ID || grant.TenantID != req.session.TenantID {
+	hasSandbox := ok && grant.SessionID == req.session.ID && grant.TenantID == req.session.TenantID
+	if !hasSandbox && !saveOnly {
 		// Text delivery does not require a sandbox; do not turn a successful
 		// text export into a misleading sandbox error when no grant exists.
 		return ctx
@@ -220,7 +221,10 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +
 			"不得把计划、命令或未确认的投递说成成功；如生成失败请说明实际工具结果。"
 		if saveOnly {
-			instruction = "文件请求：按本轮要求生成成品，全部放入 /workspace/output/ 并核对文件非空。系统将按授权暂存。禁止发送、上传分享或生成下载链接，勿宣称已保存。"
+			instruction = "文件请求：用 deliver_text_file 逐个暂存文本文件。本轮禁止发送、上传分享或生成下载链接，保存结果由系统确认。"
+			if hasSandbox {
+				instruction += "沙箱生成的成品放入 /workspace/output/ 并核对文件非空，不要重复生成已暂存的文件。"
+			}
 		}
 		prior, _ := ctx.Value(executionContextKey{}).(string)
 		ctx = context.WithValue(ctx, executionContextKey{}, strings.TrimSpace(prior+"\n\n"+instruction))
@@ -231,6 +235,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		fingerprint:     scopeFingerprint(req.scope),
 		explicitRequest: explicitRequest,
 		saveOnly:        saveOnly,
+	}
+	if !hasSandbox {
+		return context.WithValue(ctx, imArtifactTurnKey{}, t)
 	}
 	if t.collector == nil {
 		t.startErr = errors.New("artifact collection unavailable")
@@ -259,18 +266,59 @@ func (t *imArtifactTurn) authorize(ctx context.Context) error {
 	return nil
 }
 
+// Report the same verified prefix and suffix that recordOctoOutputs will finalize.
+// Never derive a saved name, count or expiry from the model's answer.
+func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, unverified ...string) string {
+	failed := func() string {
+		reportOutput(ctx, OutputProgress{SaveFailed: true})
+		return "未能确认本轮成品已安全保存，未发送附件。"
+	}
+	b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	files, uncertain := currentOctoOutputs(ctx)
+	if b == nil || msg == nil || msg.SessionID != b.sessionID || msg.IsFallback || msg.Role != "assistant" ||
+		uncertain || len(files) == 0 {
+		return failed()
+	}
+	item, err := b.findOutput(ctx, b.msg.MessageID)
+	if err != nil || item.Message != msg.ID || item.Version != outputVersion(files) || !item.Staged {
+		return failed()
+	}
+	if _, err := b.recheck(ctx); err != nil {
+		return failed()
+	}
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, safeIMOutputName(file.FileName))
+	}
+	result := fmt.Sprintf("已保存 %d 份原件，按要求未发送附件：%s。原会话取件期限至%s。",
+		len(files), strings.Join(names, "、"), time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
+	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+		stage.mu.Lock()
+		unverified = append(unverified, stage.unverified...)
+		stage.mu.Unlock()
+	}
+	if partial {
+		reportOutput(ctx, OutputProgress{SaveFailed: true})
+	}
+	if len(unverified) > 0 {
+		result += "未能确认保存：" + strings.Join(unverified, "、") + "。"
+	} else if partial {
+		result += "部分成品未能确认保存。"
+	}
+	return result
+}
+
 // finishIMArtifactTurn delivers selected files verified as changed during this turn.
 func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, answer string) string {
 	t, ok := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
-	if ctx.Err() != nil {
+	saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
+	if ctx.Err() != nil && !saveOnly {
 		return answer
 	}
-	const saveFailed = "未能确认本轮成品已安全保存，未发送附件。"
-	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly {
+	if saveOnly {
 		binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
-		if !ok || t == nil || msg == nil || binding == nil {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return saveFailed
+		if ctx.Err() != nil || t == nil || t.snapshot == nil || msg == nil || binding == nil {
+			return savedOutputAnswer(ctx, msg, t != nil && t.startErr != nil)
 		}
 	}
 	if !ok || t == nil || msg == nil {
@@ -306,8 +354,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	if t.startErr != nil || t.authorize(ctx) != nil {
 		if t.saveOnly {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return saveFailed
+			return savedOutputAnswer(ctx, msg, true)
 		}
 
 		if octobusiness.HasDeliveredFile(ctx) {
@@ -373,8 +420,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	artifacts, collectErr := t.collector.CollectIM(ctx, t.snapshot, msg.ID, selected)
 	if len(artifacts) == 0 {
 		if t.saveOnly {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return saveFailed
+			return savedOutputAnswer(ctx, msg, collectErr != nil)
 		}
 
 		if octobusiness.HasDeliveredFile(ctx) {
@@ -403,14 +449,14 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(callCtx, true)
 	if err != nil {
 		if t.saveOnly {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return saveFailed
+			return savedOutputAnswer(ctx, msg, true)
 		}
 
 		reportMissingSandboxOutput(ctx)
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前会话的授权已变化。"
 	}
 	var single []byte
+	var unverified []string
 	// Before the first network send, checkpoint a verified version together
 	// with its original question. A crash leaves a confirmation-only pointer.
 	if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
@@ -420,6 +466,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			data, readErr := s.readIMArtifact(callCtx, file)
 			if readErr != nil {
 				collectErr = readErr
+				if t.saveOnly {
+					unverified = append(unverified, safeIMOutputName(file.FileName))
+				}
 				continue
 			}
 			if len(artifacts) == 1 {
@@ -431,13 +480,13 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if len(artifacts) == 0 || len(msg.Artifacts) != 0 || msg.IsFallback || msg.Role != "assistant" ||
 			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
 			binding.commitOutputBatch(callCtx, msg, append(textFiles, artifacts...), true, true, len(textFiles)) != nil {
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
 			if t.saveOnly {
-				return saveFailed
+				return savedOutputAnswer(ctx, msg, true, unverified...)
 			}
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
 			return imUnconfirmedArtifactAnswer(answer) + failed
 		}
-		reportOutput(ctx, OutputProgress{Saved: len(artifacts), SaveFailed: collectErr != nil})
+		reportOutput(ctx, OutputProgress{Saved: len(artifacts), SaveFailed: !t.saveOnly && collectErr != nil})
 	}
 	if len(artifacts) > 0 {
 		// Never replace the durable text prefix with the sandbox suffix
@@ -448,20 +497,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		t.outputs = artifacts
 	}
 	if t.saveOnly {
-		names := make([]string, 0, len(artifacts))
-		for _, file := range artifacts {
-			names = append(names, safeIMOutputName(file.FileName))
-		}
-		result := "已保存以下原件，按要求未发送附件：" + strings.Join(names, "、") + "。"
-		if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
-			if item, err := binding.findOutput(callCtx, binding.msg.MessageID); err == nil && item.Message == msg.ID {
-				result += "原会话取件期限至" + time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC") + "。"
-			}
-		}
-		if collectErr != nil {
-			result += "部分成品未能确认保存。"
-		}
-		return result
+		return savedOutputAnswer(ctx, msg, collectErr != nil, unverified...)
 	}
 	sender, ok := t.req.adapter.(generatedFileSender)
 	if !ok {
@@ -469,9 +505,6 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前渠道不支持附件投递。"
 	}
 	sendOne := func(fileName string, data []byte, contentType string) (string, error) {
-		if teamFilesBlocked(callCtx) {
-			return "", octobusiness.ErrDenied
-		}
 		if reporting, ok := sender.(interface {
 			SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
 		}); ok {

@@ -123,7 +123,7 @@ func (h *Handler) saveInternalExpert(c *gin.Context, create bool) {
 		}
 		d := req.Draft
 		admin := actor.Role.HasPermission(types.TenantRoleAdmin)
-		if !admin && (d.AllowLeadership || len(d.Grants) > 0 || len(d.IMGrants) > 0) {
+		if !admin && (len(d.Grants) > 0 || len(d.IMGrants) > 0) {
 			return access.ErrForbidden
 		}
 		r := internalExpertRecord{TenantID: actor.TenantID, ID: uuid.NewString(), OwnerID: actor.UserID, AgentID: d.AgentID}
@@ -150,11 +150,6 @@ func (h *Handler) saveInternalExpert(c *gin.Context, create bool) {
 				return ErrInvalid
 			}
 			if !admin {
-				// An editor cannot replace or implicitly revoke an administrator's
-				// coordinator grant by omitting the new field in an older client.
-				if old.AllowLeadership {
-					return access.ErrForbidden
-				}
 				d.Grants, d.IMGrants = old.Grants, old.IMGrants
 			}
 		}
@@ -285,9 +280,6 @@ func (h *Handler) expertTransition(c *gin.Context, next string) {
 		r, d, err := loadInternalExpert(tx, actor, c.Param("id"), req.Revision, permission)
 		if err != nil {
 			return err
-		}
-		if next == "published" && d.AllowLeadership && !actor.Role.HasPermission(types.TenantRoleAdmin) {
-			return access.ErrForbidden
 		}
 		if next == "paused" {
 			// Revocation must remain possible after a dependency disappears.

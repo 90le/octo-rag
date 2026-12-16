@@ -14,6 +14,61 @@ import (
 
 func allowMarkdownScope(context.Context) error { return nil }
 
+func TestFileDeliverySaveOnly(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		save   bool
+	}{
+		{"创建三个测试文件，先不要发我", true},
+		{"先创建几个文件先不要发给我", true},
+		{"生成文件，只保存", true},
+		{"不要生成", false},
+		{"文件不要生成，也不要发送", false},
+		{"创建文件，不要生成", false},
+		{"创建文件，只在沙箱操作", false},
+		{"只在沙箱操作", false},
+		{"创建文件，不要保存，先不要发我", false},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			require.True(t, ExplicitlyProhibitsFileDelivery(tc.prompt))
+			require.Equal(t, tc.save, WantsFileSaveOnly(tc.prompt))
+			require.False(t, WantsFileDelivery(tc.prompt))
+			p := testPrincipal()
+			p.AllowFileDelivery, p.MessageText = true, tc.prompt
+			calls := 0
+			sink := func(ctx context.Context, file *ReportArtifact) error {
+				calls++
+				require.NoError(t, ValidateFileDeliveryAuthority(ctx))
+				require.Equal(t, "draft.txt", file.Name)
+				return nil
+			}
+			ctx := WithFileDeliverySink(principalContext(p), sink, allowMarkdownScope)
+			args := json.RawMessage(`{"name":"draft.txt","content":"draft"}`)
+			tool := NewFileDeliveryTool()
+			result, err := tool.Execute(ctx, args)
+			require.NoError(t, err)
+			require.Equal(t, tc.save, result.Success, result.Error)
+			require.False(t, HasDeliveredFile(ctx))
+			files, err := DeliveredTextFiles(ctx)
+			require.NoError(t, err)
+			require.Empty(t, files)
+			if !tc.save {
+				require.Zero(t, calls)
+				return
+			}
+			require.JSONEq(t, `{"name":"draft.txt","saved":true,"delivered":false}`, result.Output)
+			noSink := principalContext(p)
+			p.AllowFileDelivery = false
+			for _, denied := range []context.Context{noSink, WithFileDeliverySink(principalContext(p), sink, allowMarkdownScope)} {
+				result, err = tool.Execute(denied, args)
+				require.NoError(t, err)
+				require.False(t, result.Success)
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestDeliveredTextSnapshotRequiresConfirmedLiveAuthority(t *testing.T) {
 	p := testPrincipal()
 	p.IsDirect, p.AllowFileDelivery = true, true
@@ -210,6 +265,30 @@ func TestExplicitDoNotSendStopsTheLegacyTool(t *testing.T) {
 	result, err := NewLegacyMarkdownFileTool().Execute(ctx, json.RawMessage(`{"content":"draft"}`))
 	require.NoError(t, err)
 	require.False(t, result.Success)
+}
+
+func TestSaveOnlyPreservesMarkdownGrantLimits(t *testing.T) {
+	p := testPrincipal()
+	p.AllowGeneratedFiles = true
+	p.MessageText = "生成 Markdown 文件，先不要发我"
+	calls := 0
+	ctx := WithFileDeliverySink(principalContext(p), func(ctx context.Context, file *ReportArtifact) error {
+		calls++
+		require.NoError(t, ValidateFileDeliveryAuthority(ctx))
+		require.Equal(t, "knowledge-summary.md", file.Name)
+		return nil
+	}, allowMarkdownScope)
+	for i, input := range []string{
+		`{"name":"other.txt","content":"text"}`,
+		`{"name":"draft.md","content":"draft"}`,
+		`{"name":"another.md","content":"another"}`,
+	} {
+		result, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(input))
+		require.NoError(t, err)
+		require.Equal(t, i == 1, result.Success)
+	}
+	require.Equal(t, 1, calls)
+	require.False(t, HasDeliveredFile(ctx))
 }
 
 func TestFileDeliveryRechecksCompleteScope(t *testing.T) {

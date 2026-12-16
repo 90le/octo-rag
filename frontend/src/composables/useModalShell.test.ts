@@ -18,6 +18,12 @@ function fixture() {
   const dialogs: any[] = []
   const warnings: string[] = []
   const window = Object.assign(new EventTarget(), { setInterval, clearInterval })
+  class HTMLElement {
+    isConnected = true
+    focus() { document.activeElement = this }
+  }
+  const overlays: { style: { display: string }; getClientRects(): number[] }[] = []
+  const document = { activeElement: new HTMLElement(), querySelectorAll: () => overlays }
   const errors: unknown[][] = []
   const ui = vue.reactive({ showSettingsModal: false })
   const resources = {
@@ -56,11 +62,6 @@ function fixture() {
     '@/api/agent': { listIMChannels: async () => ({ data: [] }) },
     '@/api/assistant': { ASSISTANT_ACCESS_LEVELS: ['read_only', 'confirm', 'auto_write'] },
     '@/api/embed': { listEmbedChannels: async () => ({ data: [] }) },
-    '@/api/expertPolicy': {
-      readExpertPolicy: async () => ({
-        success: true, data: { mode: 'inherit', strategy: 'inherit', target_ids: [], revision: 0 },
-      }),
-    },
     '@/api/skill': {},
     '@/api/initialization': {},
     '@/api/knowledge-base': { mergeImageActions: () => ({ ocr: { on: [], on_unobserved: true } }) },
@@ -75,7 +76,7 @@ function fixture() {
     runInNewContext(compiled, {
       exports, setTimeout, clearTimeout, CustomEvent,
       console: { ...console, error: (...args: unknown[]) => errors.push(args) },
-      window,
+      window, document, HTMLElement,
       require(name: string) {
         if (modules[name]) return modules[name]
         if (name.endsWith('.vue')) return { default: {} }
@@ -100,8 +101,71 @@ function fixture() {
     app.mount({})
     return { vm: instance.value, unmount: () => { app.unmount(); assert.deepEqual(errors, []) } }
   }
-  return { mount, dialogs, resources, chat, ui, warnings, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
+  function shell(visible: vue.Ref<boolean>, ignoreEscape?: () => boolean) {
+    const app = renderer.createApp({
+      setup() {
+        modules['@/composables/useModalShell'].useModalShell({
+          visible: () => visible.value, close: () => { visible.value = false }, ignoreEscape,
+        })
+        return () => null
+      },
+    })
+    app.mount({})
+    return () => app.unmount()
+  }
+  function escape(flags = {}) {
+    window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', ...flags }))
+  }
+  return { shell, escape, document, HTMLElement, overlays, mount, dialogs, resources, chat, ui, warnings, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
 }
+
+test('Escape follows opening order and restores each trigger after the DOM update', async t => {
+  const f = fixture()
+  const inner = vue.ref(false), outer = vue.ref(false)
+  const trigger = f.document.activeElement, nestedTrigger = new f.HTMLElement()
+  t.after(f.shell(inner))
+  t.after(f.shell(outer))
+  outer.value = true
+  nestedTrigger.focus()
+  inner.value = true
+  new f.HTMLElement().focus()
+  f.escape()
+  f.escape({ repeat: true })
+  assert.equal(inner.value, false)
+  assert.equal(outer.value, true)
+  await vue.nextTick()
+  assert.equal(f.document.activeElement, nestedTrigger)
+  f.escape()
+  await vue.nextTick()
+  assert.equal(outer.value, false)
+  assert.equal(f.document.activeElement, trigger)
+})
+
+test('an ignored or overlaid Escape never falls through and unmount skips a detached trigger', async t => {
+  const f = fixture()
+  const outer = vue.ref(true), inner = vue.ref(true)
+  t.after(f.shell(outer))
+  const trigger = new f.HTMLElement()
+  trigger.focus()
+  let ignore = true
+  const unmount = f.shell(inner, () => ignore)
+  f.escape()
+  ignore = false
+  assert.ok(inner.value && outer.value)
+  f.overlays.push({ style: { display: 'none' }, getClientRects: () => [] },
+    { style: { display: '' }, getClientRects: () => [1] })
+  f.escape()
+  assert.ok(inner.value && outer.value)
+  f.overlays.pop()
+  trigger.isConnected = false
+  const active = new f.HTMLElement()
+  active.focus()
+  unmount()
+  await vue.nextTick()
+  assert.equal(f.document.activeElement, active)
+  f.escape()
+  assert.equal(outer.value, false)
+})
 
 async function settle() {
   // Drain asynchronous resource loading plus the Vue watchers it triggers.
@@ -156,26 +220,6 @@ test('KB defaults prefill only a new form and leave image parsing and transcript
     vm.formData.asrConfig.modelId = ''
     vm.applyDefaultModelsIfEmpty()
     assert.equal(vm.formData.asrConfig.modelId, '', 'do not apply new defaults to an existing knowledge base')
-  } finally { unmount() }
-})
-
-test('loading and saving a separate agent policy leaves the editor clean and resets on close', async () => {
-  const f = fixture()
-  const props = vue.reactive({
-    visible: true, mode: 'edit',
-    agent: { id: 'agent', tenant_id: 7, name: 'Original', config: { model_id: 'model' } },
-  })
-  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
-  try {
-    await settle()
-    assert.equal(vm.expertPolicy.mode, 'inherit')
-    vm.policySaved({ mode: 'disabled', strategy: 'inherit', target_ids: [], revision: 1 })
-    await settle()
-    assert.equal(vm.expertPolicy.mode, 'disabled')
-    assert.equal(vm.modalShell.isDirty(), false)
-    props.visible = false
-    await settle()
-    assert.equal(vm.expertPolicy, undefined)
   } finally { unmount() }
 })
 

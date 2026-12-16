@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -26,6 +28,154 @@ type fakeIMArtifactCollector struct {
 }
 
 type deliveredIMArtifactCollector struct{ fakeIMArtifactCollector }
+
+// Exercise the tool and the same checkpoint -> assistant update -> pointer
+// sequence used by both reply modes. Rebuild the reader only from stored rows.
+func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt string) outputPointer {
+	t.Helper()
+	prompt := fmt.Sprintf("创建%d个测试文件，先不要发我", texts+binaries)
+	req := f.admit(t, "owner", "group", prompt, "")
+	defer req.cancel()
+	db := f.service.db
+	require.NoError(t, db.AutoMigrate(&types.MessageArtifactRecord{}))
+	require.NoError(t, db.Exec("CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, is_fallback BOOLEAN, deleted_at DATETIME)").Error)
+	msg := &types.Message{ID: "answer-" + req.msg.MessageID, SessionID: req.session.ID, Role: "assistant"}
+	require.NoError(t, db.Exec("INSERT INTO messages VALUES (?,?,'assistant',false,NULL)", msg.ID, msg.SessionID).Error)
+	collector := &deliveredIMArtifactCollector{}
+	f.service.artifactCollector = collector
+	ctx := req.ctx
+	if binaries == 0 {
+		ctx = types.WithoutIMSandboxExecution(ctx)
+	}
+	log := &receiptProgressLog{}
+	ctx = context.WithValue(ctx, processingProgressContextKey{}, log)
+	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx = f.service.businessContext(ctx, req, req.scope)
+	ctx = f.service.beginIMArtifactTurn(ctx, req)
+	instruction, _ := ctx.Value(executionContextKey{}).(string)
+	require.Contains(t, instruction, "暂存")
+	require.Contains(t, instruction, "禁止发送")
+	bindTextOutput(ctx, msg)
+	var expected []string
+	for i := range texts + binaries {
+		name := fmt.Sprintf("draft%d.txt", i)
+		data := []byte("正文-" + name)
+		if i >= texts {
+			name = fmt.Sprintf("draft%d.pdf", i)
+			data = []byte{0, byte(i), 255}
+			collector.artifacts = append(collector.artifacts, makeTestArtifact(name, data))
+		}
+		if name == corrupt {
+			f.files.files[name] = []byte("damaged")
+		} else {
+			f.files.files[name] = data
+			expected = append(expected, name)
+		}
+		if i < texts {
+			args, err := json.Marshal(map[string]string{"name": name, "content": string(data)})
+			require.NoError(t, err)
+			result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, args)
+			require.NoError(t, err)
+			require.Equal(t, name != corrupt, result.Success, result.Error)
+		}
+	}
+	answer := f.service.finalizeIMArtifacts(ctx, msg, "已发送附件 [下载](sandbox:fake.pdf)", true)
+	require.NotContains(t, answer, "已发送")
+	require.NotContains(t, answer, "sandbox:")
+	require.Empty(t, f.transport.sent)
+	require.False(t, octobusiness.HasDeliveredFile(ctx))
+	if binaries == 0 {
+		require.Zero(t, collector.snapshots)
+		require.Zero(t, collector.collects)
+		require.NotContains(t, instruction, "/workspace")
+	} else {
+		require.Equal(t, 1, collector.collects)
+	}
+	saved, failed := 0, false
+	for _, event := range log.events {
+		require.Zero(t, event.Sent+event.Uncertain+event.Failed)
+		saved += event.Saved
+		failed = failed || event.SaveFailed
+	}
+	require.Equal(t, len(expected), saved)
+	require.Equal(t, corrupt != "" || len(expected) == 0, failed)
+	msg.IsCompleted = true
+	text := f.service.persistIMDeliveredText(ctx, msg)
+	require.Nil(t, text)
+	if texts > 0 && corrupt == "" {
+		require.Nil(t, msg.Artifacts)
+	}
+	recordOctoOutputs(ctx, msg, text)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	var rows []types.MessageArtifactRecord
+	require.NoError(t, db.Where("message_id = ?", msg.ID).Order("position").Find(&rows).Error)
+	require.Len(t, rows, len(expected))
+	if len(expected) == 0 {
+		require.Error(t, err)
+		require.Contains(t, answer, "未能确认")
+		require.NotContains(t, answer, "已保存")
+		return outputPointer{}
+	}
+	require.NoError(t, err)
+	require.True(t, item.savedBatch())
+	require.Len(t, item.Hashes, len(expected))
+	require.Contains(t, answer, fmt.Sprintf("已保存 %d 份", len(expected)))
+	require.Contains(t, answer, strings.Join(expected, "、"))
+	require.Contains(t, answer, time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
+	require.Contains(t, answer, "未发送附件")
+	if corrupt != "" {
+		require.Contains(t, answer, "未能确认保存："+corrupt)
+	}
+	msg.Artifacts = nil
+	for i, row := range rows {
+		require.Equal(t, expected[i], row.FileName)
+		require.Equal(t, row.ContentHash, item.Hashes[i])
+		require.Equal(t, "saved", item.States[i])
+		msg.Artifacts = append(msg.Artifacts, row.Artifact())
+	}
+	require.Equal(t, outputVersion(msg.Artifacts), item.Version)
+	f.messages.saved = msg
+	f.files.reads = 0
+	f.service.artifactCollector = nil
+	return item
+}
+
+func TestIMSaveOnlyVerifiedSubset(t *testing.T) {
+	for _, tc := range []struct {
+		texts, binaries int
+		corrupt         string
+	}{
+		{0, 0, ""},
+		{1, 0, "draft0.txt"},
+		{3, 0, "draft1.txt"},
+		{1, 2, "draft1.pdf"},
+		{1, 1, "draft1.pdf"},
+		{0, 2, "draft0.pdf"},
+	} {
+		t.Run(fmt.Sprintf("%d-%d-%s", tc.texts, tc.binaries, tc.corrupt), func(t *testing.T) {
+			f := newResendFixture(t)
+			item := f.saveDrafts(t, tc.texts, tc.binaries, tc.corrupt)
+			if len(item.Hashes) > 0 {
+				req := f.admit(t, "owner", "group", "文件发我", "")
+				f.service.executeQARequest(req)
+				require.Len(t, f.transport.sent, len(item.Hashes))
+			}
+		})
+	}
+}
+
+func TestIMSaveOnlyNoStageNeverFallsBackToUpload(t *testing.T) {
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "创建一个文件，先不要发我", "")
+	ctx := f.service.businessContext(types.WithoutIMSandboxExecution(req.ctx), req, req.scope)
+	ctx = f.service.beginIMArtifactTurn(ctx, req)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"draft"}`))
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, f.transport.sent)
+	require.False(t, octobusiness.HasDeliveredFile(ctx))
+}
 
 func (*deliveredIMArtifactCollector) DiscardDeliveredText(context.Context, string, types.MessageArtifact) error {
 	return nil

@@ -92,6 +92,9 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// for arbitrary digit strings, unlabelled dates or appended phone numbers.
 	knowledgeDate := ""
 	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") || strings.HasPrefix(strings.TrimSpace(line), "~~~") {
+			break
+		}
 		key, value, ok := strings.Cut(strings.Replace(strings.TrimSpace(line), "：", ":", 1), ":")
 		if ok && (key == "知识日期" || key == "knowledge_date" || key == "知识更新日期") {
 			value = strings.TrimSpace(value)
@@ -178,7 +181,9 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// validation inputs are never part of the returned draft.
 	rule := RelayRule{Name: draft.Name, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
 	draft.KnowledgeDate = knowledgeDate
-	rule.KnowledgeDate = knowledgeDate
+	// Dates and inferred aliases are suggestions only. Nothing in this
+	// preview can change a live target, strategy or authorization.
+	draft.Aliases = relayProfileAliases(draft.Responsibility, draft.Aliases)
 	rule.BusinessContext, rule.AnswerExclusions = draft.BusinessContext, draft.AnswerExclusions
 	rule.Aliases, rule.Exclusions = draft.Aliases, draft.Exclusions
 	if plain && rule.Name == "" {

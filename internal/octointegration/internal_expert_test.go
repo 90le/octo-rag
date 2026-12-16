@@ -97,6 +97,26 @@ func publishInternalExpertFixture(t *testing.T, r *gin.Engine, d internalExpertD
 	return v
 }
 
+func TestInternalExpertInputOnlyRequiresExplicitPublishedScope(t *testing.T) {
+	s, r, d := newInternalExpertFixture(t)
+	d.KnowledgeBaseIDs = nil
+	require.False(t, d.valid(true))
+	d.KnowledgeBaseIDs = []string{}
+	internalExpertRequest(t, r, "admin", "POST", "/experts", gin.H{"draft": d}, 403)
+	yes := true
+	cfg := types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "none", AllowAsSubagent: &yes}
+	require.NoError(t, s.db.Model(&types.CustomAgent{}).Where("tenant_id=? AND id=?", 1, d.AgentID).Update("config", cfg).Error)
+	v := publishInternalExpertFixture(t, r, d)
+	caller := types.Caller{TenantID: 1, UserID: "admin", Role: types.TenantRoleAdmin}
+	e, err := s.ResolveInternalExpert(t.Context(), caller, v.ID, v.Revision)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, e.KnowledgeBaseIDs)
+	yes = false
+	require.NoError(t, s.db.Model(&types.CustomAgent{}).Where("tenant_id=? AND id=?", 1, d.AgentID).Update("config", cfg).Error)
+	_, err = s.ResolveInternalExpert(t.Context(), caller, v.ID, v.Revision)
+	require.Error(t, err)
+}
+
 func TestInternalExpertLifecycle(t *testing.T) {
 	s, r, d := newInternalExpertFixture(t)
 	ctx := t.Context()

@@ -19,8 +19,14 @@ type outputSelection struct {
 	number        int
 	all           bool
 	firstDelivery bool
+	failedOnly    bool
+	unsentOnly    bool
 	confirm       bool
 	edit          *outputEdit
+}
+
+func hasUnsentOutputs(states []string) bool {
+	return slices.Contains(states, "failed") || slices.Contains(states, "saved")
 }
 
 func parseOutputSelection(text string) (outputSelection, bool) {
@@ -48,15 +54,14 @@ func parseOutputSelection(text string) (outputSelection, bool) {
 	return outputSelection{}, false
 }
 
-func (s *Service) handleOutputSelection(
-	ctx context.Context, req *qaRequest, sender generatedFileSender, item outputPointer,
-	selection outputSelection, reply func(string),
-) {
-	const unavailable = "原件当前不可用，未发送或重新生成。"
+// outputManifest pins the exact original and validates it again at each upload
+// and send boundary, including receipt changes made by this request.
+func (s *Service) outputManifest(
+	ctx context.Context, req *qaRequest, item *outputPointer, selection outputSelection,
+) (context.Context, types.MessageArtifacts, error) {
 	n := selection.number
 	if item.Version == "" || len(item.Hashes) == 0 || len(item.Hashes) > 50 || n < 0 || n > len(item.Hashes) {
-		reply(unavailable)
-		return
+		return ctx, nil, ErrScopeDenied
 	}
 	b := req.octoBinding
 	// Re-read the current manifest at every disclosure boundary. A stop,
@@ -93,37 +98,44 @@ func (s *Service) handleOutputSelection(
 		return nil
 	}
 	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
-	if err != nil || len(files) == 0 {
+	if err != nil || len(files) == 0 || callCtx.Err() != nil {
+		return ctx, nil, ErrScopeDenied
+	}
+	return callCtx, files, nil
+}
+
+// The return value indicates channel acceptance of the entire selected subset.
+func (s *Service) handleOutputSelection(
+	ctx context.Context, req *qaRequest, sender generatedFileSender, item *outputPointer,
+	selection outputSelection, reply func(string),
+) bool {
+	const unavailable = "原件当前不可用，未发送或重新生成。"
+	n := selection.number
+	callCtx, files, err := s.outputManifest(ctx, req, item, selection)
+	if err != nil {
 		reply(unavailable)
-		return
+		return false
 	}
 	// An implicit first delivery must not guess between indistinguishable versions.
-	if selection.firstDelivery {
-		seen := make(map[string]bool, len(files))
-		for _, file := range files {
-			name := strings.ToLower(strings.TrimSpace(safeIMOutputName(file.FileName)))
-			if name == "" || name == "文件" || seen[name] {
-				reply("文件名无法唯一识别，请引用原提问查看清单，再按序号选择。未发送。")
-				return
-			}
-			seen[name] = true
-		}
+	if selection.firstDelivery && !distinctOriginalNames(files) {
+		reply("文件名无法唯一识别，请引用原提问查看清单，再按序号选择。未发送。")
+		return false
 	}
 	states := item.deliveryStates()
 	if selection.all {
 		if item.Staged || (len(item.States) > 0 && len(item.States) != len(files)) {
 			reply("原件保存或发送结果待核实，未整批重发。请先查看文件清单。")
-			return
+			return false
 		}
 		for _, status := range states {
 			if !knownOutputState(status) {
 				reply("部分投递结果待核实，未整批重发。请先查看文件清单。")
-				return
+				return false
 			}
 		}
 		// The original manifest is immutable. Stop at the first unresolved
 		// outcome so the caller can recover by number without replaying a batch.
-		partial := slices.Contains(states, "failed") || slices.Contains(states, "saved")
+		partial := hasUnsentOutputs(states)
 		accepted := 0
 		if partial {
 			for _, state := range states {
@@ -133,21 +145,25 @@ func (s *Service) handleOutputSelection(
 			}
 		}
 		for i, file := range files {
-			if partial && states[i] == "sent" {
+			if (selection.failedOnly && states[i] != "failed") || ((partial || selection.unsentOnly) && states[i] == "sent") {
 				continue
 			}
 			if octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
-				return
+				return false
 			}
-			result := s.resendOne(callCtx, req, sender, &item, i, file)
+			result := s.resendOne(callCtx, req, sender, item, i, file)
 			if result != originalSent {
 				reply(fmt.Sprintf("渠道已接受 %d/%d。第 %d 件：%s 已停止本次补发，请按序号核对。", accepted, len(files), i+1, originalDeliveryText(result)))
-				return
+				return false
 			}
 			accepted++
 		}
-		reply(fmt.Sprintf("渠道已接受 %d/%d 份原件，未重新生成。", len(files), len(files)))
-		return
+		if selection.failedOnly && accepted < len(files) {
+			reply(fmt.Sprintf("渠道已接受 %d/%d 份原件，其余 %d 份仍为暂存，未发送。", accepted, len(files), len(files)-accepted))
+			return true
+		}
+		reply(fmt.Sprintf("渠道已接受 %d/%d 份原件，未重新生成。", accepted, len(files)))
+		return true
 	}
 	if n == 0 {
 		uncertain := item.Staged || slices.ContainsFunc(states, func(status string) bool { return !knownOutputState(status) })
@@ -155,22 +171,36 @@ func (s *Service) handleOutputSelection(
 			states = nil
 		}
 		reply(originalArtifactList(files, item.Expires, uncertain, states...))
-		return
+		return false
 	}
 	if selection.edit != nil {
 		if item.Staged || item.Uncertain || !knownOutputState(states[n-1]) {
 			reply("原任务保存或发送结果待核实，未修改、重发或重新生成。")
-			return
+			return false
 		}
-		s.editSelectedOutput(callCtx, req, sender, item, selection, files[n-1], reply)
-		return
+		s.editSelectedOutput(callCtx, req, sender, *item, selection, files[n-1], reply)
+		return false
 	}
 	uncertain := !knownOutputState(states[n-1])
 	if (uncertain || item.Staged) && !selection.confirm {
 		reply(fmt.Sprintf("发送结果待核实，重复发送可能产生多份附件。请先检查会话，仍需原件时引用原提问回复「确认重发文件 %d」。", n))
-		return
+		return false
 	}
-	reply(originalDeliveryText(s.resendOne(callCtx, req, sender, &item, n-1, files[n-1])))
+	result := s.resendOne(callCtx, req, sender, item, n-1, files[n-1])
+	reply(originalDeliveryText(result))
+	return result == originalSent
+}
+
+func distinctOriginalNames(files types.MessageArtifacts) bool {
+	seen := make(map[string]bool, len(files))
+	for _, file := range files {
+		name := strings.ToLower(strings.TrimSpace(safeIMOutputName(file.FileName)))
+		if name == "" || name == "文件" || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 // The display name comes from untrusted sandbox output. Never expose paths,

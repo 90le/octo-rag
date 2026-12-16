@@ -37,6 +37,11 @@ export interface QuestionSuggestionConfig {
 
 export interface CustomAgentConfig {
   collaboration?: CollaborationConfig;
+  // Missing role flags preserve existing grants. Eligibility alone never grants access.
+  allow_as_entry?: boolean;
+  allow_as_subagent?: boolean;
+  allow_as_team_lead?: boolean;
+  department_tag?: string;
   // ===== 基础设置 =====
   agent_mode?: 'quick-answer' | 'smart-reasoning';  // 运行模式：quick-answer=RAG模式, smart-reasoning=ReAct Agent模式
   // 智能推理模式下的类型预设，用于一键应用"系统提示词 + 工具 + KB 兼容性"组合

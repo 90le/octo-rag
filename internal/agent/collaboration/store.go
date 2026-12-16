@@ -76,8 +76,6 @@ type Group struct {
 	// ParentClosePending keeps interrupted/expired parents recoverable until their transcript and stream are closed.
 	ParentClosePending bool
 	RootQuery          string
-	GoalFence          int64        `json:"goal_fence,omitempty"`
-	Changes            []GoalChange `json:"goal_changes,omitempty"`
 	Scope              Scope
 	Status             string
 	Members            []*Member
@@ -313,7 +311,6 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 			before := g.StatusView()
 			previousEvents := len(g.Events)
 			parentMessageID := g.ParentMessageID
-			priorChanges := len(g.Changes)
 			if forceClose {
 				closeForHistoryLimit(g)
 			} else {
@@ -324,12 +321,6 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 				if err = fn(g); err != nil {
 					return err
 				}
-			}
-			// A heartbeat advances the database revision but does not change the
-			// displayed plan. Fence only actor-visible changes and accepted amendments.
-			decisionChanged := g.LocalOwner != "" && (len(g.Changes) != priorChanges || !reflect.DeepEqual(before, g.StatusView()))
-			if decisionChanged {
-				g.GoalFence = row.Version + 1
 			}
 			var b []byte
 			b, err = json.Marshal(g)
@@ -366,7 +357,7 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 					after := g.StatusView()
 					after.Revision = before.Revision
 					if s.OnStatus != nil &&
-						(decisionChanged || parentMessageID != g.ParentMessageID || !reflect.DeepEqual(before, after)) {
+						(parentMessageID != g.ParentMessageID || !reflect.DeepEqual(before, after)) {
 						s.OnStatus(context.WithoutCancel(ctx), g)
 					}
 					if forceClose {

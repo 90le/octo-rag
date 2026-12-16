@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"regexp"
 	"sort"
 	"strings"
@@ -36,8 +37,9 @@ var agentHistoryThinkTagRegex = regexp.MustCompile(`(?s)<think>.*?</think>`)
 // chronologically ordered list of chat.Message entries suitable for prepending
 // to the current turn (without system prompt; the engine adds that itself).
 //
-// For each historical turn it emits the user's messages and the canonical
-// final answer. Ordinary Agent sessions also replay intermediate answers and
+// For each reusable turn it emits the user's messages and the canonical
+// final answer. Closed turns carry no answer or tool output. Ordinary
+// Agent sessions also replay intermediate answers and
 // OpenAI-shaped tool calls/results. In a scoped IM knowledge session, previous
 // tool calls/results are omitted: a new turn must retrieve from its currently
 // authorized knowledge scope rather than inherit an old tool transcript.
@@ -85,22 +87,7 @@ func LoadAgentHistory(
 	checkpoint := loadContextCheckpoint(ctx, messageRepo, sessionID)
 	out := []chat.Message{}
 	if checkpoint != nil {
-		summary := checkpoint.ContextCheckpoint.Summary
-		if types.HasIMKnowledgeScope(ctx) {
-			paragraphs := strings.Split(summary, "\n\n")
-			kept := paragraphs[:0]
-			for _, paragraph := range paragraphs {
-				if !octobusiness.HasHistoricalPreviewCommand(paragraph) {
-					kept = append(kept, paragraph)
-				}
-			}
-			summary = strings.TrimSpace(strings.Join(kept, "\n\n"))
-			// Only persisted checkpoints belong to previous turns. In-flight
-			// compaction must still carry pending steps within the active run.
-			if summary != "" {
-				summary = "Past IM conversation only. Pending steps here are historical.\n\n" + summary
-			}
-		}
+		summary := historicalCheckpointSummary(checkpoint.ContextCheckpoint.Summary)
 		if summary != "" {
 			out = append(out, compaction.SummaryMessage(summary))
 		}
@@ -120,8 +107,7 @@ func LoadAgentHistory(
 		used         int
 		replay       = newHistoryReplay(estimator, 0, retainRetrievalHistory)
 	)
-	replay.locale = types.LanguageFromContextOrDefault(ctx)
-	replay.scopedIM = types.HasIMKnowledgeScope(ctx)
+	replay.policy = historyPolicyFromContext(ctx)
 	for len(rows) < agentHistoryMaxRows {
 		page, err := messageRepo.ListMessagesBySessionBeforeCursorForLLM(
 			ctx, sessionID, before, beforeID, agentHistoryPageSize,
@@ -277,8 +263,7 @@ type historyReplay struct {
 	estimator              *agenttoken.Estimator
 	budget                 int
 	retainRetrievalHistory bool
-	scopedIM               bool
-	locale                 string
+	policy                 historyPolicy
 	built                  map[string][]chat.Message
 	tokens                 map[string]int
 	// full holds stored rows by ID until their turn is replayed.
@@ -326,13 +311,13 @@ func (r *historyReplay) messages(t *agentHistoryTurn) []chat.Message {
 		users[i] = r.stored(u)
 	}
 	assistant := r.stored(t.assistant)
-	var msgs []chat.Message
-	if r.scopedIM {
-		msgs = buildScopedIMTurnMessages(users, assistant)
-		msgs[0] = r.openingUserMessage(users[0])
-	} else {
-		msgs = append([]chat.Message{r.openingUserMessage(users[0])}, buildTurnBodyMessages(assistant, users[1:])...)
+	policy := r.policy
+	// The backwards walk prices the newest turn first. An explicit retry
+	// refers to that turn, not to every failure in the session.
+	if policy.retry && len(r.built) > 0 {
+		policy.retry = false
 	}
+	msgs := policy.turnMessages(users, assistant)
 	for i := range msgs {
 		msgs[i].TurnID = id
 	}
@@ -361,7 +346,7 @@ func (r *historyReplay) stored(msg *types.Message) *types.Message {
 
 // newestWithin keeps the newest turns that fit the budget and reports whether
 // an older one had to be left out. It stops at the first turn that does not
-// fit, so what is kept stays contiguous. The newest turn is kept regardless:
+// fit, so what is kept stays contiguous. The newest visible turn is kept regardless:
 // it is what the next message most likely refers to, and compaction can split
 // a turn too large to fit on its own.
 func (r *historyReplay) newestWithin(turns []*agentHistoryTurn) ([]*agentHistoryTurn, bool) {
@@ -369,7 +354,7 @@ func (r *historyReplay) newestWithin(turns []*agentHistoryTurn) ([]*agentHistory
 	for i := len(turns) - 1; i >= 0; i-- {
 		r.messages(turns[i])
 		cost := r.tokens[turns[i].assistant.ID]
-		if used+cost > r.budget && i < len(turns)-1 {
+		if cost > 0 && used > 0 && used+cost > r.budget {
 			return turns[i+1:], true
 		}
 		used += cost
@@ -390,6 +375,12 @@ func loadContextCheckpoint(
 		return nil
 	}
 	if msg == nil || msg.ContextCheckpoint == nil || strings.TrimSpace(msg.ContextCheckpoint.Summary) == "" {
+		return nil
+	}
+	// Legacy upload prompts can span several paragraphs with no reliable end
+	// marker for captions. Rebuild from the original rows and their manifests.
+	summary := msg.ContextCheckpoint.Summary
+	if strings.Contains(summary, "<attachments") || strings.Contains(summary, "[用户上传图片内容]") {
 		return nil
 	}
 	return msg
@@ -435,35 +426,90 @@ func (s messageCheckpointSink) SaveContextCheckpoint(
 	return s.repo.UpdateMessageContextCheckpoint(ctx, s.sessionID, turnMessageID, checkpoint)
 }
 
+// Only persisted checkpoints belong to previous turns. In-flight compaction
+// still needs the pending steps of the active run.
+func historicalCheckpointSummary(summary string) string {
+	paragraphs := strings.Split(summary, "\n\n")
+	kept := paragraphs[:0]
+	for _, paragraph := range paragraphs {
+		if !octobusiness.HasHistoricalPreviewCommand(paragraph) && !types.IsIMFallbackAnswer(paragraph) {
+			kept = append(kept, paragraph)
+		}
+	}
+	summary = strings.TrimSpace(strings.Join(kept, "\n\n"))
+	if summary == "" {
+		return ""
+	}
+	return "Past conversation only. Pending steps here are historical. Resume only on explicit follow-up.\n\n" + summary
+}
+
+const historicalClosedTurn = "[Historical turn closed without a reusable answer. Do not resume it unless the current user explicitly asks to retry or follow up.]"
+
+type historyPolicy struct {
+	scopedIM     bool
+	locale       string
+	unknownQuery bool
+	retry        bool
+}
+
+var historicalFollowUp = regexp.MustCompile(
+	`(?i)^(?:请|帮我)?(?:重试|重新回答|再试一次|再试试|继续上次|继续刚才)|上一个问题|刚才的问题|` +
+		`^(?:please )?(?:retry|try again|follow up)\b|\bprevious question\b`)
+
+func historyPolicyFromContext(ctx context.Context) historyPolicy {
+	// This is the user's request before quoted text and uploads are appended.
+	// Some callers have no current query. Keep the question paired with a
+	// closure marker in that case so an explicit retry can still refer to it.
+	query := strings.TrimSpace(types.CollaborationQueryFromContext(ctx))
+	return historyPolicy{
+		scopedIM:     types.HasIMKnowledgeScope(ctx),
+		locale:       types.LanguageFromContextOrDefault(ctx),
+		unknownQuery: query == "",
+		retry:        historicalFollowUp.MatchString(query),
+	}
+}
+
 func buildHistoricalTurnMessages(ctx context.Context, users []*types.Message, assistant *types.Message) []chat.Message {
+	return historyPolicyFromContext(ctx).turnMessages(users, assistant)
+}
+
+func (p historyPolicy) turnMessages(users []*types.Message, assistant *types.Message) []chat.Message {
 	if len(users) == 0 || assistant == nil {
 		return nil
 	}
-	if types.HasIMKnowledgeScope(ctx) {
-		return buildScopedIMTurnMessages(users, assistant)
-	}
-	out := []chat.Message{buildUserHistoryMessage(users[0])}
-	return append(out, buildTurnBodyMessages(assistant, users[1:])...)
-}
-
-// Scoped IM keeps the question for explicit follow-ups but hides failed or
-// obsolete replies. Leaving the user message alone makes a later unrelated
-// question look like another instruction in that same unfinished turn.
-const scopedIMClosedTurn = "[Historical turn closed without a reusable answer. Do not resume it unless the current user explicitly asks to retry or follow up.]"
-
-func buildScopedIMTurnMessages(users []*types.Message, assistant *types.Message) []chat.Message {
-	out := make([]chat.Message, 0, len(users)+1)
 	for _, user := range users {
-		out = append(out, buildUserHistoryMessage(user))
-	}
-	hidden := octobusiness.HasHistoricalPreviewCommand(assistant.Content) ||
-		(assistant.Channel == "im" && (assistant.IsFallback || types.IsIMFallbackAnswer(assistant.Content)))
-	if !hidden {
-		if final := finalAnswerHistoryMessage(assistant); final != nil {
-			return append(out, *final)
+		if octobusiness.HasHistoricalPreviewCommand(user.Content) {
+			return nil
 		}
 	}
-	return append(out, chat.Message{Role: "assistant", Content: scopedIMClosedTurn})
+	final := finalAnswerHistoryMessage(assistant)
+	if assistant.IsFallback || final == nil || types.IsIMFallbackAnswer(final.Content) ||
+		octobusiness.HasHistoricalPreviewCommand(final.Content) {
+		if !p.retry && !p.unknownQuery {
+			return nil
+		}
+		first := *users[0]
+		if !p.retry {
+			// No active request to refer to an upload. Keep only a short
+			// question, never a pasted multi-line body or attachment manifest.
+			first.Content, _, _ = strings.Cut(first.Content, "\n")
+			if strings.TrimSpace(first.Content) == "" || len(first.Content) > 512 {
+				return nil
+			}
+			first.Attachments = nil
+		}
+		question := p.openingUserMessage(&first)
+		return []chat.Message{question, {Role: "assistant", Content: historicalClosedTurn}}
+	}
+	out := []chat.Message{p.openingUserMessage(users[0])}
+	if !p.scopedIM {
+		return append(out, buildTurnBodyMessages(assistant, users[1:])...)
+	}
+	// Scoped IM must retrieve from the current scope, never replay prior tools.
+	for _, user := range users[1:] {
+		out = append(out, buildUserHistoryMessage(user))
+	}
+	return append(out, *final)
 }
 
 // buildTurnBodyMessages replays one turn's assistant work with any mid-run
@@ -525,32 +571,34 @@ func buildTurnBodyMessages(assistant *types.Message, midRunUsers []*types.Messag
 // openingUserMessage replays the message that started a turn. One sent as only
 // an image or file has no stored text; replayed empty, the sanitizer would drop
 // it and merge the answers on either side.
-func (r *historyReplay) openingUserMessage(m *types.Message) chat.Message {
+func (p historyPolicy) openingUserMessage(m *types.Message) chat.Message {
 	if strings.TrimSpace(m.Content) == "" && (len(m.Images) > 0 || len(m.Attachments) > 0) {
 		asked := *m
-		asked.Content = types.UploadOnlyQuestion(r.locale)
+		asked.Content = types.UploadOnlyQuestion(p.locale)
 		return buildUserHistoryMessage(&asked)
 	}
 	return buildUserHistoryMessage(m)
 }
 
-// buildUserHistoryMessage converts a stored user message into the chat.Message
-// form that should appear in LLM history. It deliberately ignores
-// RenderedContent: that field is a snapshot of the old prompt and retrieval
-// context format, which must not be mixed into the current request protocol.
-// Image captions and attachments are reconstructed from their canonical DB
-// columns so useful user-provided context is retained without stale RAG data.
-// Stored documents replay as manifest entries the agent can read again, so
-// excerpts chosen for an earlier question do not ride along in every turn.
+// Keep stable read_file references for follow-ups, without copying old
+// prompts, image captions or inline bodies into every subsequent request.
+// Legacy inline-only uploads have a name but no readable attachment path.
 func buildUserHistoryMessage(m *types.Message) chat.Message {
-	content := m.Content
-	if captions := extractImageCaptionsFromMessage(m.Images); captions != "" {
-		content += "\n\n[用户上传图片内容]\n" + captions
+	if len(m.Attachments) == 0 {
+		return chat.Message{Role: "user", Content: m.Content}
 	}
-	if len(m.Attachments) > 0 {
-		content += m.Attachments.BuildAgentPrompt()
+	var content strings.Builder
+	content.WriteString(m.Content)
+	content.WriteString("\n\n<attachments>\n")
+	for _, att := range m.Attachments {
+		fmt.Fprintf(&content, "<attachment name=%q", html.EscapeString(att.FileName))
+		if path := types.AttachmentPath(att.ID); path != "" {
+			fmt.Fprintf(&content, " path=%q", path)
+		}
+		content.WriteString(" />\n")
 	}
-	return chat.Message{Role: "user", Content: content}
+	content.WriteString("</attachments>")
+	return chat.Message{Role: "user", Content: content.String()}
 }
 
 // buildAssistantHistoryMessages reconstructs the assistant side of one
@@ -723,18 +771,11 @@ func toolCallOutput(tc types.ToolCall) string {
 	if tc.Result == nil {
 		return ""
 	}
-	return agenttools.CompactToolOutputForHistory(tc.Name, tc.Result)
-}
-
-// extractImageCaptionsFromMessage concatenates non-empty Caption fields from
-// stored message images. Mirrors the helper used in chat_pipeline so both
-// modes surface previous-turn image descriptions identically.
-func extractImageCaptionsFromMessage(images types.MessageImages) string {
-	var parts []string
-	for _, img := range images {
-		if img.Caption != "" {
-			parts = append(parts, img.Caption)
+	if tc.ExecutionName() == agenttools.ToolReadFile {
+		path, _ := tc.ExecutionArgs()["path"].(string)
+		if strings.HasPrefix(strings.TrimSpace(path), types.AttachmentPathScheme) {
+			return "[Historical attachment output omitted. Read again only if needed for the current request.]"
 		}
 	}
-	return strings.Join(parts, "\n")
+	return agenttools.CompactToolOutputForHistory(tc.Name, tc.Result)
 }

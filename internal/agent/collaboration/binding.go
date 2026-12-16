@@ -77,7 +77,7 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 		b.Recovered = false
 	}
 	for _, e := range g.Events {
-		if e.Sequence > b.Seen && g.retained(e.RunID) {
+		if e.Sequence > b.Seen {
 			out = append(out, e)
 		}
 	}
@@ -228,9 +228,6 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 			continue
 		}
 		r := current(m)
-		if !g.retained(r.ID) {
-			continue
-		}
 		out = append(
 			out,
 			MemberView{
@@ -308,7 +305,7 @@ func (b *Binding) DeliveredEvents(ctx context.Context) ([]Event, error) {
 	}
 	var events []Event
 	for _, event := range g.Events {
-		if event.Sequence <= b.Seen && g.retained(event.RunID) {
+		if event.Sequence <= b.Seen {
 			events = append(events, event)
 		}
 	}

@@ -71,7 +71,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		default:
 			return r, digest, nil
 		}
-		if (f.window != nil && !f.window.canAsk(ctx) && row.State == "waiting") || round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1750 || strings.Contains(question, "不要追问") || strings.Contains(question, "只问一次") {
+		if round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1750 || strings.Contains(question, "不要追问") || strings.Contains(question, "只问一次") {
 			if need == "off_topic" {
 				return offTopicResult(r, digest)
 			}
@@ -156,17 +156,11 @@ func (f *relayChannel) reviewRound(ctx context.Context, t oi.RelayTarget, row oi
 	if !errors.Is(err, gorm.ErrRecordNotFound) || row.State != "waiting" {
 		return empty, "", oi.ErrRelayDenied
 	}
-	if f.window != nil && !f.window.canAsk(ctx) {
-		return empty, "", oi.ErrRelayDenied
-	}
 	child, err := n.ResolveRelayThread(ctx, t, key, "")
 	if err != nil {
 		return empty, "", err
 	}
 	if child.GroupID != t.GroupID || !child.Writable || child.Archived {
-		return empty, "", oi.ErrRelayDenied
-	}
-	if f.window != nil && !f.window.canAsk(ctx) {
 		return empty, "", oi.ErrRelayDenied
 	}
 	id, err := n.AskRelayProduct(ctx, t, child.SubareaID, key, prompt)

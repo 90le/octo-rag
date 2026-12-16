@@ -1,22 +1,22 @@
 <template>
   <div class="permission-check">
     <div class="check-actions">
-      <t-input v-if="!scopeId" v-model="privateUser" placeholder="输入 Octo 用户 ID" aria-label="核验私聊用户" :maxlength="128" />
-      <t-button variant="outline" :disabled="!user || !target || !canRead" :loading="pending" @click="check">查看实际权限</t-button>
+      <t-input v-if="!scopeId" v-model="privateUser" :placeholder="tr('uid')" :aria-label="tr('verifyPrivate')" :maxlength="128" />
+      <t-button variant="outline" :disabled="!user || !target || !canRead" :loading="pending" @click="check">{{ tr('verify') }}</t-button>
     </div>
-    <p v-if="failure" role="alert">暂时无法核实，请检查当前工作区权限和连接状态。</p>
+    <p v-if="failure" role="alert">{{ tr('verifyFailed') }}</p>
     <section v-if="result && canRead" role="status">
       <strong>{{ label }} · {{ user }}</strong>
-      <p>{{ checkedAt ? '核验时间 ' + checkedAt : '核验时间未返回' }} · {{ reason }}
-        <template v-if="result.decision === 'allowed'"> · 可查询 {{ result.knowledge_count }} 个知识库</template>
+      <p>{{ checkedAt ? tr('checkedAt', { time: checkedAt }) : tr('unknownTime') }} · {{ reason }}
+        <template v-if="result.decision === 'allowed'"> · {{ tr('searchable', { count: result.knowledge_count }) }}</template>
       </p>
-      <p>仅核对已保存的配置。不会运行工具或发送消息，执行时仍会重新校验。</p>
+      <p>{{ tr('verifyHint') }}</p>
       <div v-for="row in rows" :key="row.state" class="check-row">
         <t-tag variant="light" :theme="row.theme">{{ row.caption }}</t-tag>
-        <span>{{ row.names.join('、') }}</span>
+        <span>{{ row.names.join(' · ') }}</span>
       </div>
-      <ul v-if="restrictions.length" aria-label="限制原因">
-        <li v-for="item in restrictions" :key="item.reason">{{ item.names.join('、') }} · {{ item.reason }}</li>
+      <ul v-if="restrictions.length" :aria-label="tr('restrictions')">
+        <li v-for="item in restrictions" :key="item.reason">{{ item.names.join(' · ') }} · {{ item.reason }}</li>
       </ul>
     </section>
   </div>
@@ -24,9 +24,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { inspectOctoPermissions, type OctoPermissions } from '@/api/octo'
 
+const { t, locale } = useI18n()
+const tr = (key: string, params: Record<string, string | number> = {}) => t('channelTeam.area.' + key, params)
 const props = defineProps<{ label: string; scopeId?: string; channelId?: string; uid?: string }>()
 const auth = useAuthStore()
 const privateUser = ref('')
@@ -39,54 +42,44 @@ const checkedAt = computed(() => {
   const stamp = result.value?.checked_at
   if (!stamp || typeof stamp !== 'string') return ''
   const time = Date.parse(stamp)
-  return Number.isFinite(time) ? new Date(time).toLocaleString() : ''
+  return Number.isFinite(time) ? new Date(time).toLocaleString(locale.value) : ''
 })
-const captions = {
-  allowed: { caption: '可用', theme: 'success' },
-  denied: { caption: '被限制', theme: 'warning' },
-  unknown: { caption: '暂时无法核实', theme: 'default' },
-} as const
-const names = {
-  knowledge: '知识检索', files: '文件投递', legacy_files: '旧版文件投递',
-  sandbox: '沙箱脚本', skills: '技能', public_web: '公网搜索', collaboration: '多智能体', mcp: 'MCP 工具', relay: '产品转询',
-}
-const reasons: Record<string, string> = {
-  offline: '连接未就绪', unverified: '身份或成员关系未核实', forbidden: '访问受限', authorized: '允许提问',
-}
+const themes = { allowed: 'success', denied: 'warning', unknown: 'default' } as const
+const capabilities = [
+  'knowledge', 'files', 'legacy_files', 'sandbox', 'skills', 'public_web', 'collaboration', 'mcp', 'relay',
+] as const
+const reasons = ['offline', 'unverified', 'forbidden', 'authorized']
 const reason = computed(() => {
   const key = result.value?.reason || ''
-  return Object.hasOwn(reasons, key) ? reasons[key] : '暂时无法核实'
+  return tr(reasons.includes(key) ? key : 'unknown')
 })
-const restrictionLabels: Record<string, string> = {
-  channel_disabled: '渠道未启用', scope_disabled: '当前区域未开放提问', private_denied: '私聊访问受限',
-  no_knowledge: '没有可查询的知识库', agent_disabled: '智能体未启用此能力', not_configured: '尚未配置',
-  adapter_unavailable: '渠道适配器不可用', session_required: '需要在实际会话中核实',
-  runtime_required: '需要在任务执行时核实', policy_disabled: '当前策略未允许', unsupported: '当前渠道不支持',
-  unverified: '身份或成员关系未核实', offline: '连接未就绪', forbidden: '访问受限',
-}
+const restrictionCodes = new Set([
+  'channel_disabled', 'scope_disabled', 'private_denied', 'no_knowledge', 'agent_disabled', 'not_configured',
+  'adapter_unavailable', 'session_required', 'runtime_required', 'policy_disabled', 'unsupported',
+  'unverified', 'offline', 'forbidden',
+])
 // One cause can block several capabilities. Keep all distinct causes and
 // never echo unrecognized server fields, error strings or internal IDs.
 const restrictions = computed(() => {
   const grouped = new Map<string, Set<string>>()
-  for (const [key, name] of Object.entries(names)) {
+  for (const key of capabilities) {
     const codes = result.value?.restrictions?.[key]
     if (!Array.isArray(codes) || result.value?.capabilities?.[key] === 'allowed') continue
     for (const code of codes) {
-      const label = typeof code === 'string' && Object.hasOwn(restrictionLabels, code)
-        ? restrictionLabels[code] : '其他限制原因暂时无法核实'
+      const label = tr(restrictionCodes.has(code) ? code : 'otherRestriction')
       if (!grouped.has(label)) grouped.set(label, new Set())
-      grouped.get(label)!.add(name)
+      grouped.get(label)!.add(tr(key))
     }
   }
   return Array.from(grouped, ([reason, items]) => ({ reason, names: Array.from(items) }))
 })
 const rows = computed(() => (['allowed', 'denied', 'unknown'] as const).map(state => ({
-  state, ...captions[state],
-  names: Object.entries(names).filter(([key]) => {
+  state, caption: tr(state), theme: themes[state],
+  names: capabilities.filter(key => {
     const value = result.value?.capabilities?.[key]
     if (value === 'allowed' && result.value?.decision !== 'allowed') return state === 'unknown'
     return (value === 'allowed' || value === 'denied' ? value : 'unknown') === state
-  }).map(([, name]) => name),
+  }).map(key => tr(key)),
 })).filter(row => row.names.length))
 let generation = 0
 function reset() {
@@ -122,6 +115,8 @@ async function check() {
 </script>
 <style scoped>
 .permission-check { margin: 8px 0; }
+.check-actions :deep(.t-button) { max-width: 100%; height: auto; min-height: 32px; white-space: normal; }
+.check-actions :deep(.t-button__text) { white-space: normal; overflow-wrap: anywhere; }
 .check-actions, .check-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .check-actions :deep(.t-input__wrap) { flex: 1 1 190px; }
 section { margin-top: 12px; padding: 14px; background: var(--td-bg-color-secondarycontainer); border-radius: var(--app-radius-md); overflow-wrap: anywhere; }

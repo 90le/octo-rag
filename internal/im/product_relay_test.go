@@ -203,8 +203,8 @@ type readOnlyRelaySearch struct {
 	hit *types.SearchResult
 }
 
-func (s *readOnlyRelaySearch) SearchKnowledge(_ context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
-	if len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example" {
+func (s *readOnlyRelaySearch) SearchKnowledge(ctx context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+	if !types.RequiresCompleteRetrieval(ctx) || len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example" {
 		return nil, errors.New("wrong search scope")
 	}
 	return &types.RetrievalResult{Results: []*types.SearchResult{s.hit}}, nil
@@ -219,7 +219,7 @@ func TestOctoProductRelayLocalSourceChange(t *testing.T) {
 	require.NoError(t, db.Exec("CREATE TABLE chunks (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT, knowledge_id TEXT, content TEXT, is_enabled BOOLEAN, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Exec("INSERT INTO chunks VALUES ('part',7,'kb','used','authorized',true,null)").Error)
 	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		local, err := in.Local(ctx)
+		local, err := in.Local(types.WithRequireCompleteRetrieval(ctx))
 		require.NoError(t, err)
 		require.Equal(t, "《调研摘要》authorized", local)
 		require.NoError(t, db.Exec("UPDATE chunks SET is_enabled=false").Error)
@@ -235,8 +235,8 @@ type jointRelaySearch struct {
 	hit *types.SearchResult
 }
 
-func (s *jointRelaySearch) SearchKnowledge(_ context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
-	if len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example 如何配置" {
+func (s *jointRelaySearch) SearchKnowledge(ctx context.Context, kbs, ids []string, tags []types.TagScope, q string, _ *types.KnowledgeSearchOptions) (*types.RetrievalResult, error) {
+	if types.RequiresCompleteRetrieval(ctx) || len(kbs) != 1 || kbs[0] != "kb" || len(ids) != 0 || len(tags) != 0 || q != "Example 如何配置" {
 		return nil, errors.New("wrong search scope")
 	}
 	return &types.RetrievalResult{Results: []*types.SearchResult{s.hit}}, nil

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -86,17 +85,24 @@ func TestRelayProfilePlain(t *testing.T) {
 	}
 }
 
-func TestRelayProfileValidity(t *testing.T) {
-	rule := sampleRelayRule("area")
-	rule.KnowledgeDate = "2026-02-29"
-	require.False(t, rule.valid())
-	rule.KnowledgeDate = "2026-02-28"
-	rule.ExpiresOn = "2026-03-01"
-	rule.ReviewDate = "2026-03-02"
-	require.False(t, rule.valid())
-	rule.ReviewDate = "2026-03-01"
-	require.True(t, rule.valid())
-	now := time.Date(2026, 3, 1, 23, 59, 59, 0, time.UTC)
-	require.False(t, rule.expired(now))
-	require.True(t, rule.expired(now.Add(time.Second)))
+func TestRelayProfileSuggestsOnlyCompleteCodes(t *testing.T) {
+	for _, intro := range []string{
+		"产品名：示例\n职责：云图、广告监测（AXM/TQV）\n别名：axm",
+		"# 示例\n## 职责\n云图、广告监测（AXM/TQV）\n## 产品别名\n- axm",
+		"---\nname: 示例\ndescription: 云图、广告监测（AXM/TQV）\n---",
+	} {
+		d, err := relayProfile(intro)
+		require.NoError(t, err)
+		require.Len(t, d.Aliases, 2)
+		require.True(t, strings.EqualFold("axm", d.Aliases[0]))
+		require.Equal(t, "TQV", d.Aliases[1])
+	}
+	for _, text := range []string{"意见（无需联系）", "地址（xy/other_bot）", "范围（AXM/123）", "范围（AXM/产品）", "云图（AXM/TQV"} {
+		require.Empty(t, relayProfileAliases(text, nil), text)
+	}
+	for _, invalid := range []string{"知识日期：2026-02-29", "知识日期：2025-02-28\n知识更新日期：2025-02-28", "知识日期：2025-02-28 12345678", "2025-02-28", "电话：12345678"} {
+		d, err := relayProfile("职责：云图\n" + invalid)
+		require.ErrorIs(t, err, ErrInvalid)
+		require.Empty(t, d)
+	}
 }

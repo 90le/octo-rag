@@ -32,8 +32,7 @@ type RelayNative struct {
 	Check   func(context.Context, oi.RelayTarget) error
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
-	dedicated   bool
-	beforeWrite func(context.Context) bool
+	dedicated bool
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
 	previousChild string
@@ -88,9 +87,6 @@ func (n *RelayNative) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, 
 			}
 			if err := n.verify(ctx, t); err != nil {
 				return empty, err
-			}
-			if n.beforeWrite != nil && !n.beforeWrite(ctx) {
-				return empty, oi.ErrRelayDenied
 			}
 			info, err := n.Adapter.CreateRelayThread(ctx, t.GroupID, key)
 			if err != nil {
@@ -148,9 +144,6 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	}
 	if err := n.verify(ctx, t); err != nil {
 		return "", err
-	}
-	if n.beforeWrite != nil && !n.beforeWrite(ctx) {
-		return "", oi.ErrRelayDenied
 	}
 	receipt, err := n.Adapter.SendRelayQuestion(ctx, t.GroupID, child, t.BotUID, text)
 	if err != nil {

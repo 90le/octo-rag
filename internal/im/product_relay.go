@@ -16,10 +16,6 @@ import (
 // Recheck before every external operation. Local searches only the original
 // question. Reply is single-use, including when the receipt is unknown.
 type ProductRelayInput struct {
-	Embedder interface {
-		BatchEmbed(context.Context, []string) ([][]float32, error)
-	}
-	Wait                                              func(start, cutoff time.Time, choose func(context.Context, string) bool) func()
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
 	Channel                                           *IMChannel
@@ -98,7 +94,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
-		Wait:        turn.beginWait, Recheck: turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
+		Recheck:     turn.recheck, Progress: func() { turn.report("relay") }, Reply: turn.reply, Local: turn.local,
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -135,9 +131,6 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	})
 	result := ProcessingFailed
 	defer func() { turn.finish(result) }()
-	if s.relayModels != nil && slices.Contains(req.agent.Config.AllowedTools, tools.ToolSearchKnowledge) {
-		in.Embedder = turn.relayEmbedder(dispatch, s.relayModels, scope.KnowledgeBaseIDs)
-	}
 	handled, err := relay.RunProductRelay(dispatch, in)
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
@@ -158,7 +151,6 @@ type productRelayTurn struct {
 	mu                                  sync.Mutex
 	started, claimed, delivered, closed bool
 	progress                            ProcessingProgress
-	completed, total                    int
 	stopProgress                        context.CancelFunc
 	localRefs                           []*types.SearchResult
 	localKBs                            []string
@@ -188,15 +180,6 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 }
 
 func (t *productRelayTurn) batchProgress(status types.ChannelCollaborationStatus) {
-	completed := 0
-	for _, task := range status.Tasks {
-		if task.Status == "succeeded" {
-			completed++
-		}
-	}
-	t.mu.Lock()
-	t.completed, t.total = completed, len(status.Tasks)
-	t.mu.Unlock()
 	// Keep product names, child messages, identifiers and tool arguments off
 	// the public progress card. Only use the channel's existing fixed stages.
 	for _, task := range status.Tasks {
@@ -317,10 +300,18 @@ func (t *productRelayTurn) local(caller context.Context) (string, error) {
 	defer stop()
 	t.mu.Lock()
 	kbs := t.req.scope.KnowledgeBaseIDs
-	if len(t.localKBs) > 0 {
+	if t.localKBs != nil {
 		kbs = t.localKBs
 	}
 	t.mu.Unlock()
+	if len(kbs) == 0 {
+		return "", ErrScopeDenied
+	}
+	// An empty result can authorize a separate external question. Do not
+	// conflate an incomplete or revoked local search with a verified miss.
+	if types.RequiresCompleteRetrieval(caller) {
+		ctx = types.WithRequireCompleteRetrieval(ctx)
+	}
 	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(kbs), nil, nil, imQuestionText(&b.msg), nil)
 	if err != nil || hits == nil || t.recheck(caller) != nil {
 		return "", ErrScopeDenied

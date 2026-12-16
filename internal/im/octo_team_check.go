@@ -15,7 +15,7 @@ import (
 // mutex over a database query or an authorization callback.
 func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBinding, answer string) string {
 	t.mu.Lock()
-	group, blocked, skip := t.status.GroupID, t.noFiles, t.stopping || t.failed
+	group, skip := t.status.GroupID, t.stopping || t.failed
 	t.mu.Unlock()
 	if skip || strings.TrimSpace(answer) == "NO_REPLY" {
 		return answer
@@ -23,7 +23,8 @@ func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBind
 	if group == "" || b == nil || b.service == nil {
 		return t.checkedAnswer(answer)
 	}
-	review := &teamEvidence{group: group, files: !blocked && wantsTeamOutputs(imQuestionText(&b.msg))}
+	question := imQuestionText(&b.msg)
+	review := &teamEvidence{group: group, files: wantsTeamOutputs(question), question: question}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, b.service.db, b.sessionID, group)
 	if err == nil {
 		review.results = make(map[string]appservice.ChannelTaskOutput, len(outputs))
@@ -44,22 +45,22 @@ func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBind
 }
 
 type teamEvidence struct {
-	group   string
-	results map[string]appservice.ChannelTaskOutput
-	files   bool
-	batch   outputPointer
+	group, question string
+	results         map[string]appservice.ChannelTaskOutput
+	files           bool
+	batch           outputPointer
 }
 
 // Match the exact parent message, child execution, child ordinal and saved
 // hash. A receipt for a sibling or a previous execution is never sufficient.
-func (e *teamEvidence) receipt(run string, ordinal int) string {
+func (e *teamEvidence) receipt(run string, ordinal int, digest string) string {
 	p := e.batch
 	if p.Message != e.group || p.Staged || p.Uncertain || len(p.Origins) != len(p.Hashes) || len(p.States) != len(p.Hashes) {
 		return "待核实"
 	}
 	found := -1
 	for i, h := range p.Hashes {
-		if h == "" {
+		if h == "" || h != digest {
 			continue
 		}
 		expected := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d/%s", e.group, run, ordinal, h)))
@@ -121,7 +122,13 @@ func (e *teamEvidence) gap(task types.ChannelCollaborationTask) string {
 	}
 	var missing []string
 	for i := 0; i < max(1, len(output.Files)); i++ {
-		if state := e.receipt(task.RunID, i); state != "" {
+		var digest string
+		if len(output.Files) > 0 {
+			digest = output.Files[i].ContentHash
+		} else if _, data := teamTextResult(e.question, output.Answer); len(data) > 0 {
+			digest = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if state := e.receipt(task.RunID, i, digest); state != "" {
 			missing = append(missing, fmt.Sprintf("第 %d 件%s", i+1, state))
 		}
 	}
@@ -138,17 +145,12 @@ func (t *octoTeamTurn) checkedGoals(answer string, e *teamEvidence) string {
 	}
 	var gaps []string
 	if t.status.GroupID != "" {
-		found := false
 		for i, task := range t.status.Tasks {
-			if t.retainedRun != "" && t.retainedRun != task.RunID {
-				continue
-			}
-			found = true
 			if issue := e.gap(task); issue != "" {
 				gaps = append(gaps, fmt.Sprintf("成员 %d %s", i+1, issue))
 			}
 		}
-		if !found {
+		if len(t.status.Tasks) == 0 {
 			gaps = append(gaps, "当前计划的执行记录待核实")
 		}
 	}

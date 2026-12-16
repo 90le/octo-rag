@@ -101,6 +101,37 @@ func replayRetrieval(ctx context.Context, t *testing.T, name string, result *typ
 	require.Same(t, result, got)
 }
 
+func TestRetrievalReadyRequiresEverySource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses any
+		ready    bool
+	}{
+		{"ok", map[string]string{"a": "ok"}, true},
+		{"empty", map[string]string{"a": "empty"}, true},
+		{"complete replay", map[string]any{"a": "ok", "b": "empty"}, true},
+		{"error", map[string]string{"a": "error"}, false},
+		{"denied", map[string]string{"a": "denied"}, false},
+		{"truncated", map[string]string{"a": "truncated"}, false},
+		{"mixed denied", map[string]string{"a": "ok", "b": "denied"}, false},
+		{"mixed truncated", map[string]any{"a": "ok", "b": "truncated"}, false},
+		{"mixed error", map[string]any{"a": "empty", "b": "error"}, false},
+		{"unknown", map[string]string{"a": "pending"}, false},
+		{"malformed", map[string]any{"a": nil}, false},
+		{"no sources", map[string]string{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithRetrievalTrace(context.Background())
+			replayRetrieval(ctx, t, "search_knowledge", &types.ToolResult{Success: true, Data: map[string]any{
+				"retrieval_status": tc.statuses,
+			}})
+			require.Equal(t, tc.ready, retrievalReady(ctx))
+			replayRetrieval(ctx, t, "wiki_search", &types.ToolResult{Success: true})
+			require.Equal(t, tc.ready, retrievalReady(ctx), "a later search cannot erase an incomplete source")
+		})
+	}
+}
+
 func TestOctoSearchCompletionAndStickyFailures(t *testing.T) {
 	empty := &types.ToolResult{Success: true, Data: map[string]any{"count": 0, "partial_failures": []string{}}}
 	for _, name := range []string{"search_knowledge", "knowledge_search", "grep_chunks"} {
@@ -184,6 +215,15 @@ func TestOctoSearchPreservesCallerScope(t *testing.T) {
 
 func TestMissingIssueRequiresTrustedSearchAndRejectsLatchedFailure(t *testing.T) {
 	service := testService(t)
+	for _, status := range []string{"error", "denied", "truncated"} {
+		partial := WithRetrievalTrace(principalContext(testPrincipal()))
+		replayRetrieval(partial, t, "search_knowledge", &types.ToolResult{Success: true, Data: map[string]any{
+			"retrieval_status": map[string]string{"kb-a": "ok", "kb-b": status},
+		}})
+		proposal, err := service.ProposeIssue(partial, gapInput())
+		require.ErrorIs(t, err, ErrInvalid, status)
+		require.Nil(t, proposal)
+	}
 	ctx := WithRetrievalTrace(principalContext(testPrincipal()))
 	_, err := service.CreateIssue(ctx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid, "no model claim can replace an actual search")

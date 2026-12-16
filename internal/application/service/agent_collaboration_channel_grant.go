@@ -17,8 +17,8 @@ import (
 type channelWorkerGrant struct {
 	ticket, agentID, snapshot string
 	tools                     []string
-	specialist                *memberInstructionGrant
-	revision                  *channelRevision
+	specialist                string
+	prompts                   map[string]delegatedSkillRef
 }
 
 func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGrant, bool) {
@@ -37,7 +37,7 @@ func channelWorkerGrants(
 	source, ok := ctx.Value(childSourceKey{}).(childSource)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !ok || source.Agent == nil || source.Agent.TenantID != tenant || source.ModelID == "" ||
-		!source.Agent.IsAgentMode() || !types.HasIMKnowledgeScope(ctx) || cfg.SkillInstallMode() ||
+		!source.Agent.IsAgentMode() || !source.Agent.Config.EntryEnabled() || !source.Agent.Config.TeamLeadEnabled() || !types.HasIMKnowledgeScope(ctx) || cfg.SkillInstallMode() ||
 		source.Agent.ID == types.BuiltinSkillInstallerID || source.Agent.ID == types.BuiltinWikiFixerID {
 		return nil, collaboration.ErrScope
 	}
@@ -62,15 +62,6 @@ func channelWorkerGrants(
 		}
 		grants[member.Name] = grant
 	}
-	if revision := revisionFrom(ctx); revision != nil {
-		g, exists := grants[revision.Member]
-		channel := types.ChannelCollaborationFromContext(ctx)
-		if !exists || g.specialist == nil || channel == nil || revision.collector == nil || revision.TenantID != tenant || revision.SessionID != channel.SessionID || revision.AgentID != g.agentID || revision.RevisionInput == nil || len(revision.InputHash) != 64 {
-			return nil, collaboration.ErrScope
-		}
-		g.revision = revision
-		grants[revision.Member] = g
-	}
 	return grants, nil
 }
 
@@ -94,23 +85,8 @@ func channelMemberGrant(
 	ctx context.Context, cfg *types.AgentConfig, source childSource,
 	registered []string, member types.CollaborationMember,
 ) (channelWorkerGrant, error) {
-	var specialist *memberInstructionGrant
-	if len(member.SkillNames) > 0 {
-		g, ok := types.IMMemberSkillGrantFor(ctx, source.Agent.ID, member)
-		if !ok || agentSandboxBlocked(ctx) {
-			return channelWorkerGrant{}, collaboration.ErrScope
-		}
-		specialist = &memberInstructionGrant{scope: g}
-	}
-	coord, has := types.IMMemberCoordinatorFromContext(ctx)
-	planner := has && coord.Name == member.Name
-	if planner {
-		if coord.AgentID != member.AgentID || member.ModelID != coord.ModelID || member.AgentID == source.Agent.ID || specialist != nil || member.KnowledgeBaseIDs == nil || len(member.KnowledgeBaseIDs) > 0 {
-			return channelWorkerGrant{}, collaboration.ErrScope
-		}
-		registered = nil
-	} else if (specialist == nil && member.AgentID != "" && member.AgentID != source.Agent.ID) ||
-		!channelModelAllowed(source, member) {
+	if (member.AgentID != "" && member.AgentID != source.Agent.ID) ||
+		len(member.SkillNames) != 0 || !channelModelAllowed(source, member) {
 		return channelWorkerGrant{}, collaboration.ErrScope
 	}
 	modelID := source.ModelID
@@ -177,17 +153,11 @@ func channelMemberGrant(
 			Config: child, ToolNames: allowed, ModelID: modelID, SearchTargets: targets,
 		},
 	}
-	if planner {
-		saved.Agent.ID = member.AgentID
-		saved.Inherited.Config.SystemPrompt = plannerNote
-		saved.Inherited.Config.UseCustomSystemPrompt = true
-		saved.Inherited.Config.MaxIterations = 1
-	}
 	data, err := json.Marshal(saved)
 	if err != nil {
 		return channelWorkerGrant{}, err
 	}
 	return channelWorkerGrant{
-		specialist: specialist, ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
+		ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
 	}, nil
 }

@@ -63,8 +63,12 @@ func requireAgentToolListsUpgraded(t *testing.T, db *sql.DB, query string) {
 		if id == "reasoning-empty" {
 			before = legacyDefaults
 		}
-		require.ElementsMatch(t, before, tools.EffectiveAllowedTools(config.AllowedTools),
-			"%s must keep its effective tools", id)
+		effective := tools.EffectiveAllowedTools(config.AllowedTools)
+		require.ElementsMatch(t, before, effective, "%s must keep its effective tools", id)
+		if config.AllowedTools == nil {
+			require.NotContains(t, effective, tools.ToolSourceBrowse, id)
+			require.NotContains(t, effective, tools.ToolGitHubReleaseLookup, id)
+		}
 	}
 }
 

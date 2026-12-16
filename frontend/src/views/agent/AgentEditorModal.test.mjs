@@ -7,34 +7,6 @@ import { agentRequiresRerankModel } from '../../utils/agent-readiness.ts'
 
 const source = readFileSync(new URL('./AgentEditorModal.vue', import.meta.url), 'utf8')
 
-test('agent policy summary distinguishes local-only and empty selections without assuming channel access', () => {
-  const declaration = source.match(/^const expertSummary = computed\(\(\) => \{[\s\S]*?^\}\);/m)?.[0]
-  assert.ok(declaration)
-  const summary = (policy, failed = false) => runInNewContext(
-    declaration.replace('key: string', 'key') + '\nexpertSummary',
-    { computed: evaluate => evaluate(), expertPolicy: { value: policy }, policyFailed: { value: failed },
-      t: key => key.split('.').at(-1) })
-  assert.equal(summary(undefined, true), 'failed')
-  assert.equal(summary({ mode: 'disabled', strategy: 'auto' }), 'title · disabled')
-  assert.equal(summary({ mode: 'selected', target_ids: [], strategy: 'auto' }), 'title · disabled')
-  assert.equal(summary({ mode: 'inherit', strategy: 'local_only' }), 'title · local_only')
-  assert.equal(summary({ mode: 'inherit', strategy: 'inherit' }), 'title · inherit · defaultStrategy')
-  assert.equal(summary({ mode: 'selected', target_ids: ['a'], strategy: 'explicit' }), 'title · selected · explicit')
-})
-
-test('only admins can grant leadership and only to delegable agents', () => {
-  const dialog = readFileSync(new URL('./InternalExpertDialog.vue', import.meta.url), 'utf8')
-  const canManage = dialog.match(/^const canManageRole = .*$/m)?.[0]
-  const leadership = dialog.match(/allow_leadership: (admin\.value .*?) \}/)?.[1]
-  assert.ok(canManage && leadership)
-  for (const admin of [false, true]) for (const delegation of [false, true]) for (const leadershipChecked of [false, true]) {
-    const context = { admin: { value: admin }, form: { value: { allow_delegation: delegation, allow_leadership: leadershipChecked } } }
-    assert.equal(runInNewContext(leadership, context), admin && delegation && leadershipChecked)
-    assert.equal(runInNewContext(canManage.replace('row?: InternalExpert', 'row') +
-      '\ncanManageRole({allow_leadership:true})', context), admin)
-  }
-})
-
 test('prompt actions are inline outside the editor text', () => {
   const selectors = source.match(/<PromptTemplateSelector\b[^>]*>/g)
   assert.ok(selectors?.length)
@@ -67,7 +39,7 @@ test('the agent editor marks rerank required only for the built-in knowledge sea
 test('editing an agent closes the editor after a successful save', () => {
   assert.match(
     source,
-    /await updateAgent\(formData\.value\.id, payload\);\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
+    /await updateAgent\(formData\.value\.id, payload\);\s*if \(generation !== editorInitializationGeneration \|\| !props\.visible\) return;\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
   )
 })
 

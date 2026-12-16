@@ -80,20 +80,23 @@ func (s *AgentCollaboration) runChannel(
 	}
 	worker, cancel := t.workerContext(ctx, b, saved.Inherited.Config.KnowledgeBases)
 	defer cancel()
+	if len(grant.prompts) > 0 {
+		if err := s.checkChannelInstructions(worker, grant); err != nil {
+			return result, true, err
+		}
+		session, ok := s.sessions.(*sessionService)
+		if !ok {
+			return result, true, errDelegatedSkill
+		}
+		var loadErr error
+		worker, loadErr = session.memberInstructions(worker, w.Scope.TenantID, grant.specialist, grant.prompts)
+		if loadErr != nil {
+			return result, true, loadErr
+		}
+	}
 	reports, err := t.reportAttachments(w.Member.Name)
 	if err != nil {
 		return result, true, err
-	}
-	if revision := grant.revision; revision != nil {
-		if len(reports) != 0 || !revision.claim.CompareAndSwap(nil, &revisionClaim{scope: w.Scope, child: w.Member.SessionID, run: w.Run.ID}) {
-			return result, true, collaboration.ErrScope
-		}
-		input, err := revision.read(worker)
-		if err != nil {
-			return result, true, err
-		}
-		reports = types.MessageAttachments{input}
-		worker = context.WithValue(worker, channelRevisionKey{}, revision)
 	}
 	result, err = s.executeChannelWorker(worker, b, &saved, reports)
 	if err != nil {
@@ -105,28 +108,8 @@ func (s *AgentCollaboration) runChannel(
 	if err := s.authorizeChannel(worker, t); err != nil {
 		return collaboration.Result{}, true, err
 	}
-	if t.coordinator != nil && w.Member.Name == t.coordinator.Name {
-		planErr := t.coordinator.dispatch(worker, t, w, result)
-		result.Answer = ""
-		if planErr != nil {
-			return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, true, planErr
-		}
-		result.Answer = "负责人已完成分工，等待成员核实。"
-	}
-	if revision := grant.revision; revision != nil {
-		if len(result.Artifacts) > 0 {
-			return collaboration.Result{}, true, collaboration.ErrScope
-		}
-		body, valid := revisedText(result.Answer)
-		if !valid {
-			return collaboration.Result{}, true, errChannelWorker
-		}
-		files, err := s.saveChannelRevision(worker, t, w, revision, body)
-		if err != nil {
-			return collaboration.Result{}, true, err
-		}
-		result.Artifacts, result.MessageID = files, w.Run.ID
-		result.Answer = "修订版已保存，尚未交付。"
+	if err := s.checkChannelInstructions(worker, grant); err != nil {
+		return collaboration.Result{}, true, err
 	}
 	return result, true, nil
 }

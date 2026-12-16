@@ -26,16 +26,15 @@ const (
 // A durable worker record is not a channel credential. Only the process which
 // admitted this particular message can look up these immutable worker grants.
 type channelCollaborationTurn struct {
-	coordinator *channelCoordinator
-	capability  *types.ChannelCollaboration
-	principal   types.Principal
-	language    string
-	workers     map[string]channelWorkerGrant
-	parent      *collaboration.Binding
-	live        context.Context
-	cancel      context.CancelFunc
-	released    chan struct{}
-	revision    atomic.Int64
+	capability *types.ChannelCollaboration
+	principal  types.Principal
+	language   string
+	workers    map[string]channelWorkerGrant
+	parent     *collaboration.Binding
+	live       context.Context
+	cancel     context.CancelFunc
+	released   chan struct{}
+	revision   atomic.Int64
 }
 
 func isChannelCollaborationScope(scope collaboration.Scope) bool {
@@ -122,7 +121,7 @@ func (s *AgentCollaboration) authorizeChannel(ctx context.Context, t *channelCol
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := t.capability.Reauthorize(ctx); err != nil || !s.checkMemberInstructions(ctx, t.workers, false) {
+	if err := t.capability.Reauthorize(ctx); err != nil {
 		if ctx.Err() == nil {
 			_ = s.releaseChannel(t, true)
 		}
@@ -162,18 +161,17 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, collaboration.ErrScope
 	}
-	coord, err := checkCoordinator(ctx, cfg)
-	if err != nil {
-		return true, err
-	}
 	workers, err := channelWorkerGrants(ctx, cfg, registry.ListTools())
 	if err != nil {
 		return true, err
 	}
 	// One admission covers the atomic initial batch. Subsequent assignments
 	// are reauthorized by the execution guard on the parent tool call.
-	if c.Reauthorize(ctx) != nil || !s.checkMemberInstructions(ctx, workers, true) {
+	if c.Reauthorize(ctx) != nil {
 		return true, collaboration.ErrScope
+	}
+	if err := s.bindChannelInstructions(ctx, c, workers); err != nil {
+		return true, err
 	}
 	b, err = s.Runtime.AcquireLocalParent(ctx, scope)
 	if err != nil {
@@ -182,7 +180,7 @@ func (s *AgentCollaboration) attachChannel(
 	live, cancel := context.WithCancel(context.Background())
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
-		coordinator: coord, workers: workers, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
+		workers: workers, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
 	}
 	if _, loaded := s.channelTurns.LoadOrStore(scope, t); loaded {
 		cancel()
@@ -201,24 +199,17 @@ func (s *AgentCollaboration) attachChannel(
 		}
 		return grant.ticket, nil
 	}
-	if coord != nil {
-		err = coord.start(ctx, t)
-	} else {
-		err = configureCollaboration(ctx, b, cfg, types.CollaborationQueryFromContext(ctx), true,
-			func(ctx context.Context, m types.CollaborationMember) (string, error) {
-				return resolve(ctx, m.Name, m.AgentID)
-			})
-	}
+	err = configureCollaboration(ctx, b, cfg, types.CollaborationQueryFromContext(ctx), true,
+		func(ctx context.Context, m types.CollaborationMember) (string, error) {
+			return resolve(ctx, m.Name, m.AgentID)
+		})
 	if err != nil {
 		b.End(false)
 		return true, err
 	}
 	engine.SetCollaboration(b)
-	// An independent coordinator is the sole source of the initial dispatch.
-	if coord == nil {
-		for _, tool := range tools.NewTeamCollaborationTools(b, resolve, cfg.Collaboration.Members...) {
-			registry.RegisterTool(tool)
-		}
+	for _, tool := range tools.NewTeamCollaborationTools(b, resolve, cfg.Collaboration.Members...) {
+		registry.RegisterTool(tool)
 	}
 	registry.SetExecutionGuard(func(ctx context.Context, _ types.Tool) error {
 		if err := b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
@@ -260,31 +251,16 @@ func (s *AgentCollaboration) attachChannelWorker(
 	if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
 		return err
 	}
-	if t.coordinator != nil && b.Child.Member.Name == t.coordinator.Name {
-		if s.authorizeChannel(ctx, t) != nil {
-			return collaboration.ErrScope
-		}
-		engine.SetRunNote(plannerNote)
-		engine.SetCollaboration(b)
-		registry.RestrictTools([]string{})
-		registry.SetExecutionGuard(func(context.Context, types.Tool) error { return collaboration.ErrScope })
-		return nil
-	}
-	if grant.specialist != nil {
-		if err := s.authorizeChannel(ctx, t); err != nil {
-			return err
-		}
-		note := grant.specialist.note
-		if grant.revision != nil {
-			if !grant.revision.matches(b.Scope, sessionID, b.Child.Run.ID) {
-				return collaboration.ErrScope
-			}
-			note += revisionNote
-		}
-		engine.SetRunNote(note)
-	}
 	engine.SetCollaboration(b)
 	registry.RestrictTools(grant.tools)
+	var reader types.Tool
+	if len(grant.prompts) > 0 {
+		if engine.GetSkillsManager() == nil {
+			return errDelegatedSkill
+		}
+		reader = tools.NewReadFileTool(nil).WithSkills(engine.GetSkillsManager(), false)
+		registry.RegisterTool(reader)
+	}
 	// This is the runtime's internal child-to-parent mailbox only. Restrict
 	// first so even a same-named channel delivery tool cannot be inherited.
 	var mailbox types.Tool
@@ -295,11 +271,14 @@ func (s *AgentCollaboration) attachChannelWorker(
 		}
 	}
 	registry.SetExecutionGuard(func(ctx context.Context, tool types.Tool) error {
-		if tool != mailbox && !slices.Contains(grant.tools, tool.Name()) {
+		if tool != mailbox && tool != reader && !slices.Contains(grant.tools, tool.Name()) {
 			return collaboration.ErrScope
 		}
 		return b.Runtime.GuardTool(ctx, *b.Child, func(ctx context.Context) error {
-			return s.authorizeChannel(ctx, t)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			return s.checkChannelInstructions(ctx, grant)
 		})
 	})
 	return nil
