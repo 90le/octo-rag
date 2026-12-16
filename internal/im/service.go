@@ -2170,13 +2170,19 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 	sessionCtx = withBoundIMSandboxGrant(sessionCtx, binding, savedAgent, scope)
 
-	// Title an untitled IM session from its first text message, like web chats.
-	// GenerateTitleAsync self-guards on a non-empty title and persists to the DB;
-	// nil eventBus is fine (IM has no live stream — the sidebar reloads it).
 	query := imQuestionText(msg)
 	if followup != nil {
 		query = followup.question
 	}
+	// The history filter needs the admitted question even when no team runs.
+	// Keep quoted text, channel instructions and uploads out of retry detection.
+	if scope != nil {
+		sessionCtx = types.WithCollaborationQuery(sessionCtx, query)
+	}
+
+	// Title an untitled IM session from its first text message, like web chats.
+	// GenerateTitleAsync self-guards on a non-empty title and persists to the DB;
+	// nil eventBus is fine (IM has no live stream — the sidebar reloads it).
 	if session.Title == "" && strings.TrimSpace(query) != "" && resendCommand(msg) == "" {
 		// Copy the session: the async title goroutine writes Title while the QA
 		// worker below shares the same *session.
