@@ -631,6 +631,12 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       assert.doesNotMatch(await simulation.innerText(), /octoWorkspace\./)
       assert.equal(await simulation.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
     }
+    const actionInView = await simulation.getByRole('button', { name: '模拟匹配' }).evaluate(btn => {
+      const panel = btn.closest('.simulation').getBoundingClientRect()
+      const rect = btn.getBoundingClientRect()
+      return rect.top >= panel.top && rect.bottom <= Math.min(panel.bottom, window.innerHeight)
+    })
+    assert.equal(actionInView, true)
     await capture('simulation-narrow')
     await page.setViewportSize({ width: 1400, height: 900 })
     await question.fill('Ambiguous')

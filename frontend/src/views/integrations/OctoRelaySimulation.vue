@@ -29,8 +29,8 @@
     </label>
     <small v-if="version" :data-version="version">{{ relay(agentId ? 'effectiveSimulation' : 'savedSimulation', { revision: version }) }}</small>
     <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" :aria-label="tr('question')" />
-    <t-button :loading="pending" :disabled="!ready" @click="simulate">{{ tr('simulate') }}</t-button>
-    <div v-if="result" role="status" :data-result="result">
+    <t-button class="simulation-action" :loading="pending" :disabled="!ready" @click="simulate">{{ tr('simulate') }}</t-button>
+    <div v-if="result" ref="feedback" role="status" :data-result="result">
       <strong>{{ tr('notSent') }}</strong>
       <p>{{ resultHint }}</p>
       <template v-if="proposed">
@@ -63,6 +63,10 @@ const editing = ref(props.editing)
 const scope = ref(editing.value?.rule?.scope_ids[0] || props.target.scope_ids?.[0] || '')
 const role = ref('member'), question = ref(''), result = ref(''), proposed = ref('')
 const problem = ref(''), pending = ref(false), stale = ref(false)
+const feedback = ref<HTMLElement>()
+watch(result, value => {
+  if (value) feedback.value?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 const liveRevision = props.target.active_revision || props.target.revision
 const version = computed(() => agentId.value ? liveRevision : editing.value?.revision || props.target.revision)
 const liveSources = computed(() => editing.value?.active_rule?.scope_ids || props.target.scope_ids || editing.value?.rule?.scope_ids || [])
@@ -196,6 +200,12 @@ async function simulate() {
 .simulation, .simulation label { display: grid; min-width: 0; gap: 10px; overflow-wrap: anywhere; }
 .simulation { max-height: min(62vh, calc(100dvh - 250px)); overflow: auto; padding: 2px; }
 .simulation label { gap: 4px; }
+.simulation-action { position: sticky; bottom: 0; z-index: 1; }
+@media (max-width: 480px) {
+  .simulation { gap: 6px; scroll-padding-bottom: 40px; }
+  .simulation label { gap: 2px; }
+  .simulation select { padding: 4px; }
+}
 p { margin: 0; white-space: pre-wrap; }
 small { color: var(--td-text-color-secondary); }
 select { width: 100%; min-width: 0; padding: 6px; font: inherit; color: inherit; border: 1px solid var(--td-component-border); background: var(--td-bg-color-container); border-radius: var(--app-radius-sm); }
