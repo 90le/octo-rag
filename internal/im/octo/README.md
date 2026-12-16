@@ -65,7 +65,7 @@
 
 报告有独立业务授权，支持文本、HTML、Markdown 和 CSV。上传使用平台签发的预签名地址，校验内容类型、处置头和长度。Bot 凭据只发给平台。联系人展示不会主动通知负责人。
 
-终端、授权 Skill 和通用文件投递分别由 `allow_sandbox_shell`、`allow_sandbox_skills` 和 `allow_file_delivery` 控制，默认关闭。任一开关启用时，本轮处理需持有会话锁。原生渠道不向模型开放宿主机命令、本机浏览器、任意 MCP 或跨会话记忆。文件收集和发送的不同限额见[能力清单](CAPABILITIES.md)。
+终端、授权 Skill 和通用文件投递分别由 `allow_sandbox_shell`、`allow_sandbox_skills` 和 `allow_file_delivery` 控制，默认关闭。任一开关启用时，本轮处理需持有会话锁。原生渠道不向模型开放宿主机命令、本机浏览器、任意 MCP 或跨会话记忆。技能资源按每批最多 16 MiB 暂存，总量最多 128 MiB。该预算与命令输出、普通文件读取和投递独立。文件收集和发送的不同限额见[能力清单](CAPABILITIES.md)。
 
 ## 验证与兼容
 

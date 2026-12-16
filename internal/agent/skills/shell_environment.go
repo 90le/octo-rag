@@ -34,6 +34,10 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	for k, v := range env {
 		runtimeEnv[k] = v
 	}
+	if m.strictStagedIntegrity {
+		// Imports must not populate the verified package with bytecode.
+		runtimeEnv["PYTHONDONTWRITEBYTECODE"] = "1"
+	}
 	applySkillNodePath(runtimeEnv, dir)
 	sandbox.SetSkillDirEnv(runtimeEnv, dir)
 	outputDir, inputDir := ArtifactOutputDir(), sandbox.SessionInputRoot

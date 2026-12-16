@@ -10,6 +10,7 @@ on:
       - "internal/sandbox/docker_im_isolation_integration_test.go"
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
+      - "internal/sandbox/im_skill.py"
       - "internal/sandbox/docker_remote_client.go"
       - "internal/sandbox/session_manager.go"
       - "internal/application/service/sandbox_origin*.go"

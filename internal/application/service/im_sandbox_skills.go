@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -241,6 +242,19 @@ func (s imStagedSkillSource) ListSkillFiles(name string) ([]string, error) {
 		return nil, err
 	}
 	return s.SkillSource.ListSkillFiles(name)
+}
+
+// Every batch crossing the sandbox boundary and every integrity check is
+// independently revalidated against this immutable package's authorization.
+func (s imStagedSkillSource) StagingIndex(name string) (*skillarchive.Index, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	installed, ok := s.SkillSource.(*skills.TenantSkillSource)
+	if !ok {
+		return nil, types.ErrIMSandboxDenied
+	}
+	return installed.StagingIndex(name)
 }
 
 func (s imStagedSkillSource) GetSkillBasePath(string) (string, error) {

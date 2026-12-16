@@ -43,7 +43,7 @@ type TenantSkillSource struct {
 	loadBundle func(row *types.TenantSkillEntity) ([]byte, error)
 
 	// Indexed compressed archives live for this run only. A cache hit does
-	// not replace the IM source's per-file authorization check.
+	// not replace authorization on file access or staging batches.
 	cache *skillarchive.Cache
 }
 
@@ -177,6 +177,15 @@ func (s *TenantSkillSource) LoadSkillFile(name, relativePath string) (*SkillFile
 		Content:  string(content),
 		IsScript: IsScript(clean),
 	}, nil
+}
+
+// StagingIndex exposes a version-bound archive for guarded execution.
+func (s *TenantSkillSource) StagingIndex(name string) (*skillarchive.Index, error) {
+	row, err := s.row(name)
+	if err != nil {
+		return nil, err
+	}
+	return s.bundleIndex(row)
 }
 
 // ListSkillFiles lists the archive contents of one skill, sorted so repeated

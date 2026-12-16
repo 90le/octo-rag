@@ -45,6 +45,11 @@ func (m *Manager) stageShellSkill(ctx context.Context, sessionID, name string) (
 	m.stageMu.Lock()
 	defer m.stageMu.Unlock()
 	key := sessionID + "\x00" + name
+	if m.strictStagedIntegrity {
+		if guarded, ok := store.(imStageStore); ok {
+			return m.prepareIMStage(ctx, guarded, key, sessionID, name)
+		}
+	}
 	if dir := m.stagedSkills[key]; dir != "" {
 		intact, err := m.stagedSkillStillIntact(ctx, store, sessionID, name, dir)
 		if err != nil {

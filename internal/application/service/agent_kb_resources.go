@@ -240,8 +240,14 @@ type kbResourceReader struct {
 	inputDir         string
 
 	mu               sync.Mutex
-	staged           map[string]string
-	totalStagedBytes int64
+	staged           map[string]*kbStage
+	totalStagedBytes int64 // Includes reservations for writes still in progress.
+}
+
+type kbStage struct {
+	ready chan struct{} // Closed after the write publishes its path or error.
+	path  string
+	err   error
 }
 
 func (r *kbResourceReader) allowedResourceTenant(tenantID uint64) bool {
@@ -409,53 +415,81 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	return out, nil
 }
 
+func (r *kbResourceReader) authorizeKBStage(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if types.IsIMSandboxTurn(ctx) {
+		grant, ok := types.IMSandboxGrantFromContext(ctx)
+		if !ok || grant.SessionID != r.sessionID || (!grant.AllowShell && !grant.AllowSkills) {
+			return errors.New("sandbox staging is not authorized for this channel")
+		}
+		if err := grant.Revalidate(ctx); err != nil {
+			return fmt.Errorf("sandbox authorization revalidation failed: %w", err)
+		}
+	}
+	return nil
+}
+
 func (r *kbResourceReader) stageIntoSandbox(
 	ctx context.Context,
 	handle, origName, mimeType string,
 	isImage bool,
 	data []byte,
 ) (string, error) {
-	// For Octo IM turns, require explicit shell or skill sandbox authorization and live revalidation.
-	if types.HasIMKnowledgeScope(ctx) {
-		grant, ok := types.IMSandboxGrantFromContext(ctx)
-		if !ok || (!grant.AllowShell && !grant.AllowSkills) {
-			return "", errors.New("sandbox staging is not authorized for this channel")
-		}
-		if grant.Revalidate != nil {
-			if err := grant.Revalidate(ctx); err != nil {
-				return "", fmt.Errorf("sandbox authorization revalidation failed: %w", err)
-			}
-		}
+	if err := r.authorizeKBStage(ctx); err != nil {
+		return "", err
 	}
 
+	size := int64(len(data))
 	r.mu.Lock()
-	if existing, ok := r.staged[handle]; ok {
+	entry := r.staged[handle]
+	if entry != nil {
+		if entry.path != "" {
+			r.mu.Unlock()
+			return entry.path, nil
+		}
 		r.mu.Unlock()
-		return existing, nil
-	}
-	if r.totalStagedBytes+int64(len(data)) > maxSessionKBStagedBytes {
-		used := r.totalStagedBytes
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-entry.ready:
+		}
+	} else {
+		total := r.totalStagedBytes + size
+		if total > maxSessionKBStagedBytes {
+			r.mu.Unlock()
+			return "", fmt.Errorf("session KB staging quota exceeded (%d/%d bytes); reuse already staged files",
+				total, maxSessionKBStagedBytes)
+		}
+		// Reserve once per handle, leaving other handles free to upload in parallel.
+		if r.staged == nil {
+			r.staged = make(map[string]*kbStage)
+		}
+		entry = &kbStage{ready: make(chan struct{})}
+		r.staged[handle] = entry
+		r.totalStagedBytes = total
 		r.mu.Unlock()
-		return "", fmt.Errorf("session KB staging quota exceeded (%d/%d bytes); reuse already staged files",
-			used+int64(len(data)), maxSessionKBStagedBytes)
-	}
-	r.mu.Unlock()
 
-	targetPath := buildKBStagePath(r.inputDir, handle, origName, mimeType, isImage)
-	if err := r.sandboxStore.WriteSessionInputFile(ctx, r.sessionID, targetPath, data); err != nil {
-		return "", fmt.Errorf("stage into sandbox: %w", err)
+		targetPath := buildKBStagePath(r.inputDir, handle, origName, mimeType, isImage)
+		err := r.sandboxStore.WriteSessionInputFile(ctx, r.sessionID, targetPath, data)
+		r.mu.Lock()
+		if err != nil {
+			entry.err = fmt.Errorf("stage into sandbox: %w", err)
+			delete(r.staged, handle)
+			r.totalStagedBytes -= size
+		} else {
+			entry.path = targetPath
+		}
+		close(entry.ready)
+		r.mu.Unlock()
 	}
 
-	r.mu.Lock()
-	if r.staged == nil {
-		r.staged = make(map[string]string)
+	// The caller's permission may have changed during the write or wait.
+	if err := r.authorizeKBStage(ctx); err != nil {
+		return "", err
 	}
-	if _, already := r.staged[handle]; !already {
-		r.staged[handle] = targetPath
-		r.totalStagedBytes += int64(len(data))
-	}
-	r.mu.Unlock()
-	return targetPath, nil
+	return entry.path, entry.err
 }
 
 func buildKBStagePath(inputDir, handle, origName, mimeType string, isImage bool) string {

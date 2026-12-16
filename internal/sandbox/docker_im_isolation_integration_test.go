@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -74,7 +75,7 @@ func TestDockerIMIsolationIntegration(t *testing.T) {
 			imCtx := types.WithIMKnowledgeScope(types.WithSessionID(ctx, sid), []string{"test-kb"})
 			imCtx = types.WithIMSandboxPolicy(imCtx, strings.Repeat("a", 64))
 			imCtx = types.WithIMSandboxGrant(imCtx, types.IMSandboxGrant{
-				TenantID: key.TenantID, SessionID: sid, ConfigID: configID, AllowShell: true,
+				TenantID: key.TenantID, SessionID: sid, ConfigID: configID, AllowShell: true, AllowSkills: true,
 				Revalidate: func(context.Context) error { return nil },
 			})
 			resolver, err := NewTenantSandboxResolver(TenantSandboxResolverDeps{
@@ -129,6 +130,7 @@ func TestDockerIMIsolationIntegration(t *testing.T) {
 			}
 			require.NotEqual(t, webID, imID)
 			require.NotEqual(t, history, imID)
+			checkDockerIMSkillReport(t, safe, im, sid, imID)
 			wrong := WithIMExpectedSandbox(prepared, sid, webID)
 			_, err = im.ReadSessionFileBounded(wrong, sid, filename, 1024)
 			require.Error(t, err)
@@ -166,4 +168,85 @@ func TestDockerIMIsolationIntegration(t *testing.T) {
 			checkWeb(otherID, history, "other user history")
 		})
 	}
+}
+
+// Three uncompressed palette images exceed the old 32 MiB staging ceiling.
+// The synthetic package reads its own assets, computes a report from CSV and
+// edits only the saved title. No user package or external service is involved.
+func checkDockerIMSkillReport(t *testing.T, ctx context.Context, im *SessionBoundManager, sid, id string) {
+	t.Helper()
+	const script = `import csv, sys
+from pathlib import Path
+root = Path(__file__).parent
+report = Path("output/sales.html")
+if sys.argv[1] == "edit":
+    report.with_name("revision.html").write_text(report.read_text().replace("Sales", "Net sales", 1))
+else:
+    rows = []
+    total = 0
+    for name, units, price in csv.reader((root / "data.csv").read_text().splitlines()):
+        with (root / "assets" / (name + ".ppm")).open("rb") as image:
+            for _ in range(3):
+                image.readline()
+            color = image.read(3).hex()
+        amount = int(units) * int(price)
+        total += amount
+        rows.append(f'<tr><th style="color:#{color}">{name}</th><td>{amount}</td></tr>')
+    report.write_text("<table><caption>Sales</caption>" + "".join(rows) +
+                      f"<tr><th>Total</th><td>{total}</td></tr></table>")
+`
+	dir := SessionWorkspaceRoot + "/.skills/sales/" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	files := []SessionWorkspaceFile{{Path: dir + "/SKILL.md", Content: []byte("# Sales")}}
+	for i, name := range []string{"A", "B", "C"} {
+		pixels := bytes.Repeat([]byte{0, 64, byte(128 + i)}, 2048*2048)
+		files = append(files, SessionWorkspaceFile{
+			Path:    dir + "/assets/" + name + ".ppm",
+			Content: append([]byte("P6\n2048 2048\n255\n"), pixels...),
+		})
+	}
+	files = append(files,
+		SessionWorkspaceFile{Path: dir + "/data.csv", Content: []byte("A,2,5\nB,3,4\nC,4,7\n")},
+		SessionWorkspaceFile{Path: dir + "/report.py", Content: []byte(script)},
+	)
+	h := sha256.New()
+	for _, file := range files {
+		rel := strings.TrimPrefix(file.Path, dir+"/")
+		fmt.Fprintf(h, "%d:%s:%d:", len(rel), rel, len(file.Content))
+		h.Write(file.Content)
+	}
+	staging := WithIMSkillStaging(ctx)
+	for i, batch := range [][]SessionWorkspaceFile{files[:2], files[2:3], files[3:]} {
+		require.NoError(t, im.StageIMSkillBatch(staging, sid, id, dir, batch, i == 0))
+	}
+	check := func(expected bool) {
+		t.Helper()
+		intact, err := im.VerifyIMSkill(staging, sid, id, dir, fmt.Sprintf("%x", h.Sum(nil)))
+		require.NoError(t, err)
+		require.Equal(t, expected, intact)
+	}
+	run := func(command string) {
+		t.Helper()
+		result, err := im.ExecIMShell(ctx, sid, id, command, SessionWorkspaceRoot, time.Minute, map[string]string{SkillDirEnv: dir})
+		require.NoError(t, err)
+		require.True(t, result.IsSuccess(), result.Stderr)
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := im.ReadSessionFileBounded(ctx, sid, SessionOutputRoot+"/"+name, 4096)
+		require.NoError(t, err)
+		return string(data)
+	}
+	const expected = `<table><caption>Sales</caption><tr><th style="color:#004080">A</th><td>10</td></tr>` +
+		`<tr><th style="color:#004081">B</th><td>12</td></tr><tr><th style="color:#004082">C</th><td>28</td></tr>` +
+		`<tr><th>Total</th><td>50</td></tr></table>`
+	check(true)
+	run(`python3 -I -S "$OCTO_SKILL_DIR/report.py" create`)
+	require.Equal(t, expected, read("sales.html"))
+	check(true)
+	run(`python3 -I -S "$OCTO_SKILL_DIR/report.py" edit`)
+	require.Equal(t, strings.Replace(expected, "Sales", "Net sales", 1), read("revision.html"))
+	require.Equal(t, expected, read("sales.html"))
+	check(true)
+	run(`printf 'A,2,6\nB,3,4\nC,4,7\n' > "$OCTO_SKILL_DIR/data.csv"`)
+	check(false)
 }

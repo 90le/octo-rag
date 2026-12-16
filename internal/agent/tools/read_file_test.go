@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -125,4 +127,116 @@ func TestReadFileInstalledSkillSelectsShellAndDisabledSkillsStayHidden(t *testin
 	result, err = NewReadFileTool(nil).Execute(context.Background(), json.RawMessage(`{"path":"skill://pdf-tools/SKILL.md"}`))
 	require.NoError(t, err)
 	require.False(t, result.Success)
+}
+
+func TestReadFileSkillIndexKeepsEntryPointsVisibleAndSearchable(t *testing.T) {
+	files := []string{"scripts/report.py", "notes/overview.md"}
+	for i := range 997 {
+		files = append(files, fmt.Sprintf("assets/illustration-%04d-placeholder-for-catalog.svg", i))
+	}
+	var buf bytes.Buffer
+	archive := zip.NewWriter(&buf)
+	for _, file := range append(files, "SKILL.md", "node_modules/package/script.js") {
+		_, err := archive.CreateHeader(&zip.FileHeader{Name: file, Method: zip.Store})
+		require.NoError(t, err)
+	}
+	require.NoError(t, archive.Close())
+	loads := 0
+	source := skills.NewTenantSkillSource([]*types.TenantSkillEntity{
+		{
+			ID: "installation", Name: "report", Enabled: true, Status: types.SkillStatusReady,
+			Instructions: "Keep all required sections.",
+		},
+	}, func(*types.TenantSkillEntity) ([]byte, error) {
+		loads++
+		return buf.Bytes(), nil
+	})
+	manager := skills.NewManager(&skills.ManagerConfig{Enabled: true}, nil).WithTenantSource(source)
+	require.NoError(t, manager.Initialize(t.Context()))
+	reader := NewReadFileTool(nil).WithSkills(manager, false)
+	checks, denyAt := 0, 0
+	reader.WithIMSkillAccess(func(_ context.Context, name string) error {
+		checks++
+		if checks == denyAt {
+			return fmt.Errorf("revoked")
+		}
+		return nil
+	}, ToolExecuteApprovedSkill)
+	read := func(input ReadFileInput) *types.ToolResult {
+		t.Helper()
+		args, err := json.Marshal(input)
+		require.NoError(t, err)
+		result, err := reader.Execute(t.Context(), args)
+		require.NoError(t, err)
+		return result
+	}
+	const root = "skill://report/"
+	instructions := read(ReadFileInput{Path: root + "SKILL.md"})
+	require.True(t, instructions.Success, instructions.Error)
+	require.Contains(t, instructions.Output, "Keep all required sections.")
+	require.Contains(t, instructions.Output, "scripts/report.py")
+	require.Contains(t, instructions.Output, ToolExecuteApprovedSkill)
+	require.Contains(t, instructions.Output, root)
+	require.NotContains(t, instructions.Output, "illustration-0000")
+	require.Equal(t, false, instructions.Data["truncated"])
+	// The original tree is still used for small skills. Compare just the
+	// directory portion, in bytes, independently of tool headers or tokens.
+	before, after := skillFileTree(files), formatSkillFileTree(files)
+	t.Logf("999 listed paths: full directory=%d B, preview=%d B", len(before), len(after))
+	require.Greater(t, len(before), DefaultMaxToolOutput)
+	require.Less(t, len(after), 2048)
+	search := read(ReadFileInput{Path: root, Query: "ASSETS 0996"})
+	require.True(t, search.Success, search.Error)
+	require.Contains(t, search.Output, "assets/illustration-0996-placeholder-for-catalog.svg")
+	require.Equal(t, 1, search.Data["match_count"])
+	require.Equal(t, len(files), search.Data["total_lines"])
+	var listed []string
+	for offset := 1; ; {
+		page := read(ReadFileInput{Path: root, Offset: offset, Limit: 137})
+		require.True(t, page.Success, page.Error)
+		body := strings.Split(page.Output, "```\n")[1]
+		listed = append(listed, strings.Split(strings.TrimSuffix(body, "\n"), "\n")...)
+		next, more := page.Data["next_offset"].(int)
+		if !more {
+			break
+		}
+		require.Greater(t, next, offset)
+		offset = next
+	}
+	require.ElementsMatch(t, files, listed)
+	require.Equal(t, 1, loads)
+	for _, invalid := range []string{root + "/", root + "../", "skill://unknown/"} {
+		require.False(t, read(ReadFileInput{Path: invalid}).Success)
+	}
+	denyAt = checks + 2 // Revoked after the authorized listing but before disclosure.
+	denied := read(ReadFileInput{Path: root})
+	require.False(t, denied.Success)
+	require.Empty(t, denied.Output)
+	require.Contains(t, denied.Error, "revoked")
+}
+
+func TestReadFileSkillLongLineResumesOnRuneBoundaries(t *testing.T) {
+	mgr, dir := readFileSkills(t)
+	body := strings.Repeat("甲乙🙂", 12)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "reference.txt"), []byte(body), 0o644))
+	reader := NewReadFileTool(nil).WithSkills(mgr, false)
+	input := ReadFileInput{Path: "skill://allowed/reference.txt", MaxBytes: 17}
+	var got strings.Builder
+	for {
+		result := reader.readSkillResource(t.Context(), input)
+		require.True(t, result.Success, result.Error)
+		got.WriteString(strings.TrimSuffix(strings.Split(result.Output, "```\n")[1], "\n"))
+		next, more := result.Data["next_line_offset"].(int)
+		if !more {
+			break
+		}
+		require.Greater(t, next, input.LineOffset)
+		input.LineOffset = next
+		input.Offset = result.Data["next_offset"].(int)
+	}
+	require.Equal(t, body, got.String())
+	input.LineOffset = -1
+	require.False(t, reader.readSkillResource(t.Context(), input).Success)
+	input.LineOffset, input.Query = 3, "甲"
+	require.False(t, reader.readSkillResource(t.Context(), input).Success)
 }
