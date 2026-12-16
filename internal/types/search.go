@@ -19,6 +19,7 @@ func WithRequireCompleteRetrieval(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requireCompleteRetrievalKey{}, true)
 }
 
+// RequiresCompleteRetrieval reports whether a partial local search must fail.
 func RequiresCompleteRetrieval(ctx context.Context) bool {
 	required, _ := ctx.Value(requireCompleteRetrievalKey{}).(bool)
 	return required
