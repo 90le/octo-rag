@@ -17,6 +17,8 @@ import (
 type channelWorkerGrant struct {
 	ticket, agentID, snapshot string
 	tools                     []string
+	specialist                string
+	prompts                   map[string]delegatedSkillRef
 }
 
 func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGrant, bool) {
@@ -35,7 +37,7 @@ func channelWorkerGrants(
 	source, ok := ctx.Value(childSourceKey{}).(childSource)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !ok || source.Agent == nil || source.Agent.TenantID != tenant || source.ModelID == "" ||
-		!source.Agent.IsAgentMode() || !types.HasIMKnowledgeScope(ctx) || cfg.SkillInstallMode() ||
+		!source.Agent.IsAgentMode() || !source.Agent.Config.EntryEnabled() || !source.Agent.Config.TeamLeadEnabled() || !types.HasIMKnowledgeScope(ctx) || cfg.SkillInstallMode() ||
 		source.Agent.ID == types.BuiltinSkillInstallerID || source.Agent.ID == types.BuiltinWikiFixerID {
 		return nil, collaboration.ErrScope
 	}

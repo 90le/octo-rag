@@ -373,6 +373,11 @@ func (s *AgentCollaboration) attach(
 		} else if pinned.Limits != nil {
 			registry.RestrictTools(append(pinned.Limits.ToolNames, "send_message"))
 		}
+		if pinned.Limits != nil && len(pinned.Limits.SkillRefs) > 0 {
+			if _, err := registry.GetTool(tools.ToolReadFile); err != nil && engine.GetSkillsManager() != nil {
+				registry.RegisterTool(tools.NewReadFileTool(nil).WithSkills(engine.GetSkillsManager(), false))
+			}
+		}
 		for name, risk := range assistantWriteToolRisk {
 			if _, err := registry.GetTool(name); err == nil {
 				access := operations.Access{Level: cfg.AssistantAccess}
@@ -402,6 +407,11 @@ func (s *AgentCollaboration) attach(
 				}
 				if !types.CallerFromContext(currentCtx).Role.HasPermission(types.CallerFromContext(ctx).Role) {
 					return errors.New("delegating user's role was reduced; start a newly authorized turn")
+				}
+				if pinned.Limits != nil {
+					if err := s.recheckMember(currentCtx, &pinned); err != nil {
+						return err
+					}
 				}
 				currentTenant, _ := currentCtx.Value(types.TenantInfoContextKey).(*types.Tenant)
 				if tool.Name() != "send_message" && !tools.CanRunConcurrently(tool.Name()) &&
@@ -514,6 +524,9 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 			return result, err
 		}
 	}
+	if err = s.checkDelegatingAgent(ctx, &saved); err != nil {
+		return result, err
+	}
 	// Both modes pin configuration, but reauthorize the source before each turn.
 	if saved.Inherited == nil {
 		current, err := s.delegatedAgent(ctx, w.Member.AgentID)
@@ -528,7 +541,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		if getErr != nil {
 			return result, getErr
 		}
-		if current == nil || current.ID != saved.Agent.ID || current.TenantID != w.Scope.TenantID ||
+		if current == nil || !current.Config.EntryEnabled() || !current.Config.TeamLeadEnabled() || current.ID != saved.Agent.ID || current.TenantID != w.Scope.TenantID ||
 			!current.IsAgentMode() {
 			return result, errors.New("inherited agent is no longer available in this workspace")
 		}
@@ -755,6 +768,12 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		)
 	}()
 
+	if err == nil && saved.Limits != nil {
+		err = s.recheckMember(ctx, &saved)
+		if err != nil {
+			return collaboration.Result{}, err
+		}
+	}
 	mu.Lock()
 	if err == nil {
 		err = runErr

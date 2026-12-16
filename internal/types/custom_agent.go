@@ -161,6 +161,12 @@ type CustomAgentConfig struct {
 	// ===== Basic Settings =====
 	// Agent mode: "quick-answer" for RAG mode, "smart-reasoning" for ReAct agent mode
 	AgentMode string `yaml:"agent_mode" json:"agent_mode" extensions:"x-agent"`
+	// Role switches can only narrow existing authorization. An omitted switch on
+	// a legacy object never creates a new grant or a team membership.
+	AllowAsEntry    *bool   `yaml:"allow_as_entry,omitempty" json:"allow_as_entry,omitempty"`
+	AllowAsSubagent *bool   `yaml:"allow_as_subagent,omitempty" json:"allow_as_subagent,omitempty"`
+	AllowAsTeamLead *bool   `yaml:"allow_as_team_lead,omitempty" json:"allow_as_team_lead,omitempty"`
+	DepartmentTag   *string `yaml:"department_tag,omitempty" json:"department_tag,omitempty"`
 	// Collaboration sets the default team and resource ceilings for parent runs.
 	Collaboration *CollaborationConfig `yaml:"collaboration,omitempty" json:"collaboration,omitempty"`
 	// AgentType is a preset category under smart-reasoning mode that pre-fills
@@ -686,6 +692,28 @@ func (a *CustomAgent) EnsureDefaults() {
 		enabled := true
 		a.Config.CitationEnabled = &enabled
 	}
+}
+
+// EntryEnabled checks whether the agent may receive a question directly.
+// It never replaces the tenant, caller, channel, team or resource grant.
+func (c *CustomAgentConfig) EntryEnabled() bool { return c.AllowAsEntry == nil || *c.AllowAsEntry }
+
+// SubagentEnabled only identifies eligibility for a separately authorized assignment.
+func (c *CustomAgentConfig) SubagentEnabled() bool {
+	return c.AllowAsSubagent == nil || *c.AllowAsSubagent
+}
+
+// TeamLeadEnabled controls eligibility to coordinate a team.
+func (c *CustomAgentConfig) TeamLeadEnabled() bool {
+	return c.AllowAsTeamLead == nil || *c.AllowAsTeamLead
+}
+
+// ValidateDepartmentTag limits a display-only label. It is never an ACL.
+func (c *CustomAgentConfig) ValidateDepartmentTag() error {
+	if c.DepartmentTag != nil && (len([]rune(*c.DepartmentTag)) > 64 || strings.ContainsAny(*c.DepartmentTag, "\r\n\x00")) {
+		return fmt.Errorf("department_tag must be a single line of at most 64 characters")
+	}
+	return nil
 }
 
 // IsAgentMode returns true if this agent uses ReAct agent mode

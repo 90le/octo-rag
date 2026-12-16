@@ -136,6 +136,9 @@ func sessionScopeMatches(session *ChannelSession, scope *ExecutionScope) bool {
 // Public scoped channels initially expose audited read-only knowledge tools.
 // Additional tools require an explicit capability policy before being enabled.
 func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomAgent, error) {
+	if agent != nil && !agent.Config.EntryEnabled() {
+		return nil, ErrScopeDenied
+	}
 	if scope == nil {
 		return agent, nil
 	}

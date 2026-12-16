@@ -300,10 +300,13 @@ func (t *productRelayTurn) local(caller context.Context) (string, error) {
 	defer stop()
 	t.mu.Lock()
 	kbs := t.req.scope.KnowledgeBaseIDs
-	if len(t.localKBs) > 0 {
+	if t.localKBs != nil {
 		kbs = t.localKBs
 	}
 	t.mu.Unlock()
+	if len(kbs) == 0 {
+		return "", ErrScopeDenied
+	}
 	hits, err := b.service.sessionService.SearchKnowledge(ctx, slices.Clone(kbs), nil, nil, imQuestionText(&b.msg), nil)
 	if err != nil || hits == nil || t.recheck(caller) != nil {
 		return "", ErrScopeDenied
