@@ -227,6 +227,11 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	ctx, stop := b.Start(ctx)
 	defer stop()
 	defer b.End(false)
+	window, err := f.openRelayWindow(ctx, deadline)
+	if err != nil {
+		return err
+	}
+	ctx = withRelayWindow(ctx, window)
 	member := *f
 	member.in.Recheck = func(check context.Context) error {
 		if ctx.Err() != nil || f.in.Recheck(check) != nil {
@@ -270,7 +275,7 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	if err != nil {
 		return err
 	}
-	err = g.waitSingle(ctx, slot)
+	err = g.waitSingle(ctx, slot, window)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, oi.ErrRelayDenied) {
 		// Close only an acknowledged local wait. Never recast an ambiguous
 		// question or entry delivery as cancelled, nor claim remote recall.
@@ -286,7 +291,7 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	return err
 }
 
-func (g *productGrant) waitSingle(ctx context.Context, slot productSlot) error {
+func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window relayWindow) error {
 	b := g.parent
 	for {
 		group, err := b.Runtime.Store.Read(ctx, b.Scope)
@@ -301,6 +306,17 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot) error {
 		v := group.Members[0].Runs[0]
 		switch v.State {
 		case "queued", "running", "waiting":
+			early, checkErr := g.f.checkRelayWait(ctx, window, 0, 1)
+			if checkErr != nil {
+				return checkErr
+			}
+			if early {
+				if v.State == "waiting" && v.Remote != nil && v.Remote.Receipt != "" && v.Remote.TurnID != "" {
+					return g.f.finishRelayGap(ctx, window, v.Remote.TurnID)
+				}
+				// A send may be in flight. Do not infer cancellation or retry it.
+				return context.DeadlineExceeded
+			}
 			if _, err = b.Wait(ctx, group.NextSequence, time.Second); err != nil {
 				return err
 			}

@@ -20,6 +20,7 @@ import (
 // RelayRule is a routing draft, never proof of membership or permission.
 // Roles are native human group roles, not workspace administration roles.
 type RelayRule struct {
+	Purpose          string   `json:"purpose,omitempty"`
 	Name             string   `json:"name"`
 	Aliases          []string `json:"aliases"`
 	Responsibility   string   `json:"responsibility"`
@@ -361,7 +362,7 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 	if match {
 		// Exercise the same disclosure and final length checks as delivery,
 		// without resolving credentials or opening a transport.
-		expert := productExpert{background: view.Rule.BusinessContext}
+		expert := productExpert{background: view.Rule.BusinessContext, purpose: view.Rule.Purpose}
 		if _, prepareErr := expert.PrepareQuestion(req.Question); prepareErr != nil {
 			match, reason = false, "unsafe_question"
 		}

@@ -64,7 +64,7 @@ func TestRelayEvidenceFlow(t *testing.T) {
 		asks                   int32
 	}{
 		{"依据不足", "Example 如何配置", "参考设置说明", 2},
-		{"请补充版本，参考设置说明", "Example 如何配置", "需补充信息", 1},
+		{"请补充版本，参考设置说明", "Example 如何配置", "需要补充信息", 1},
 		{"资料不足，参考设置说明", "Example 如何配置，只问一次", "仍缺少", 1},
 	} {
 		t.Run(tc.answer, func(t *testing.T) {

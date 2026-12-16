@@ -1,0 +1,112 @@
+package octointegration
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type relayChatBackend interface{ chat.Chat }
+
+type relayReviewModel struct {
+	relayChatBackend
+	t        *testing.T
+	result   string
+	question string
+	input    *string
+}
+
+func (m relayReviewModel) Chat(_ context.Context, msgs []chat.Message, opts *chat.ChatOptions) (*types.ChatResponse, error) {
+	require.Len(m.t, msgs, 2)
+	require.True(m.t, opts.Isolated)
+	require.NotContains(m.t, msgs[0].Content, "覆盖人数")
+	require.Contains(m.t, msgs[1].Content, m.question)
+	if m.input != nil {
+		*m.input = msgs[1].Content
+	}
+	require.NotContains(m.t, msgs[1].Content, "file-secret")
+	return &types.ChatResponse{Content: m.result}, nil
+}
+
+func TestRelayReviewRequiresAttributableEvidence(t *testing.T) {
+	one, err := relayAnswerSource("产品甲", "甲的周期", RelayReplyResult{Status: "ready", Text: "按自然月去重", Files: []string{"file-secret"}})
+	require.NoError(t, err)
+	two := RelaySummarySource{DisplayName: "产品乙", Text: "按自然日去重"}
+	sources := []RelaySummarySource{one, two}
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`{"answer":"统计周期不同且人群可能重叠，不能直接相加。","support":[{"source":1,"quote":"自然月"},{"source":2,"quote":"自然日"}],"gap":"去重范围"}`, true},
+		{`{"answer":"已发送文件","support":[{"source":1,"quote":"自然月"},{"source":2,"quote":"自然日"}]}`, false},
+		{`{"answer":"相加为 123","support":[{"source":1,"quote":"自然月"},{"source":2,"quote":"自然日"}]}`, false},
+		{`{"answer":"已核对","support":[{"source":1,"quote":"自然日"},{"source":2,"quote":"自然月"}]}`, false},
+		{`{"answer":"已核对","support":[{"source":1,"quote":"自然月"}]}`, false},
+	} {
+		answer, partial, err := SynthesizeRelayAnswer(t.Context(), relayReviewModel{t: t, result: tc.raw, question: "两种覆盖人数能相加吗？"}, "两种覆盖人数能相加吗？", sources)
+		require.NoError(t, err)
+		require.True(t, partial)
+		if tc.ok {
+			require.Contains(t, answer, "不能直接相加")
+			require.Contains(t, answer, "产品甲、产品乙")
+			require.Contains(t, answer, "未转发")
+		} else {
+			require.Contains(t, answer, "暂时无法核实")
+		}
+	}
+}
+
+func TestRelayReviewActionDoesNotClaimReceipt(t *testing.T) {
+	for text, want := range map[string]string{"已受理": "尚未确认办理完成", "等待本人确认": "本人确认或审批", "已导出": "尚未独立核实", "结果未知": "不要重复提交", "权限不足": "未受理"} {
+		answer, partial, err := SynthesizeRelayAnswer(t.Context(), nil, "帮我导出项目甲上周报表", []RelaySummarySource{{DisplayName: "产品甲", Text: text, Files: 1}})
+		require.NoError(t, err)
+		require.True(t, partial)
+		require.Contains(t, answer, want)
+		require.Contains(t, answer, "未转发")
+	}
+}
+
+func TestRelayReviewDisplayNameIsOnlyAttribution(t *testing.T) {
+	const question = "这份材料能给客户看吗？"
+	var first string
+	for _, name := range []string{"资料助手", "合规小组"} {
+		var input string
+		model := relayReviewModel{t: t, question: question, input: &input, result: `{"answer":"查询入口不能证明材料可对外使用。","support":[{"source":1,"quote":"目录查询"}],"gap":"对外授权"}`}
+		answer, partial, err := SynthesizeRelayAnswer(t.Context(), model, question, []RelaySummarySource{{DisplayName: name, Text: "可在目录查询。"}})
+		require.NoError(t, err)
+		require.True(t, partial)
+		require.NotContains(t, input, name)
+		require.Contains(t, input, `"local":false`)
+		require.Contains(t, answer, "对外授权")
+		require.Contains(t, answer, name)
+		if first == "" {
+			first = input
+		} else {
+			require.Equal(t, first, input)
+		}
+	}
+}
+
+func TestRelayReviewUnrelatedOrInvalidMaterial(t *testing.T) {
+	const question = "这份材料能给客户看吗？"
+	const response = `{"answer":"","support":[],"gap":""}`
+	src := RelaySummarySource{DisplayName: "资料助手", Text: "查询年度报表请查看统计目录。"}
+	var input string
+	m := relayReviewModel{t: t, result: response, question: question, input: &input}
+	answer, partial, err := SynthesizeRelayAnswer(t.Context(), m, question, []RelaySummarySource{src})
+	require.NoError(t, err)
+	require.True(t, partial)
+	require.Contains(t, answer, "未能回答当前问题")
+	require.NotContains(t, answer, "年度报表")
+	require.NotEmpty(t, input)
+	for _, bad := range []string{"https://example.invalid", "私有凭据", "```"} {
+		src.Text = bad
+		input = ""
+		_, _, err = SynthesizeRelayAnswer(t.Context(), m, question, []RelaySummarySource{src})
+		require.ErrorIs(t, err, ErrRelayDenied)
+		require.Empty(t, input)
+	}
+}

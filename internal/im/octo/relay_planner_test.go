@@ -101,9 +101,16 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 			case "roster_changed":
 				f.changed.Store(true)
 			}
-			var calls int
+			var calls, reviews int
 			in.Model = func(context.Context) (chat.Chat, error) {
 				return relayDecisionChat{choose: func(raw string) string {
+					if strings.Contains(raw, `"sources"`) {
+						reviews++
+						require.Equal(t, "authorized", scenario)
+						require.Contains(t, raw, "参考设置说明")
+						require.NotContains(t, raw, "expert_bot")
+						return `{"answer":"可参考设置说明核对配置。","support":[{"source":1,"quote":"参考设置说明"}],"gap":""}`
+					}
 					calls++
 					require.Contains(t, raw, "Example")
 					for _, private := range []string{"Sample", "expert_bot", "source_bot", testRelayGroup, "alice", id} {
@@ -134,6 +141,7 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 			switch scenario {
 			case "authorized":
 				require.True(t, handled)
+				require.Equal(t, 1, reviews)
 				require.Equal(t, 1, calls, "permission rechecks must not repeat the decision")
 				require.EqualValues(t, 1, f.asks.Load())
 				require.EqualValues(t, 1, f.replies.Load())

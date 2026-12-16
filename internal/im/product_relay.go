@@ -34,6 +34,8 @@ type ProductRelayInput struct {
 	Recheck                                           func(context.Context) error
 	Model                                             func(context.Context) (chat.Chat, error)
 	Progress                                          func()
+	WaitOwner                                         string
+	WaitProgress                                      func(ProductWaitProgress)
 	Local                                             func(context.Context) (string, error)
 	LocalGap                                          func(context.Context) bool
 	Reply                                             func(context.Context, string) error
@@ -104,7 +106,8 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
-		Recheck:     turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
+		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
+		Recheck: turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
 		Reply: turn.reply, Local: turn.local, LocalGap: turn.localGap,
 	}
 	if in.AgentPolicy != nil {
@@ -147,7 +150,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	defer turn.mu.Unlock()
 	if err == nil && turn.delivered {
 		result = ProcessingCompleted
-	} else if turnCtx.Err() != nil {
+	} else if turnCtx.Err() != nil || turn.stopped {
 		result = ProcessingStopped
 	}
 	return handled || err != nil || turn.started || turn.claimed || turnCtx.Err() != nil
@@ -161,6 +164,7 @@ type productRelayTurn struct {
 	policy                              OctoTeamPolicy
 	mu                                  sync.Mutex
 	started, claimed, delivered, closed bool
+	stopped                             bool
 	progress                            ProcessingProgress
 	stopProgress                        context.CancelFunc
 	localRefs                           []*types.SearchResult
