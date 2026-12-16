@@ -69,7 +69,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if strategy == "local_first" {
-		local, e := f.ReadRelayLocal(ctx, a.tenantID, o, f.original)
+		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
 		if e != nil || local != "" {
 			return false, nil
 		}
@@ -102,7 +102,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if d.Action == "local_first" {
-		local, e := f.ReadRelayLocal(ctx, a.tenantID, o, f.original)
+		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
 		if e != nil || local != "" {
 			return false, nil
 		}

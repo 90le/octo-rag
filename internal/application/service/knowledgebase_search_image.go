@@ -224,17 +224,20 @@ func countDroppedImages(hits []*types.IndexWithScore, retriever types.RetrieverT
 // The FAQ search never needs this, since its index holds no images.
 func refillPastDroppedImages(ctx context.Context, g *storeGroup,
 	params []types.RetrieveParams, res []*types.RetrieveResult,
-) {
+) error {
 	for _, retriever := range []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType} {
-		refillPool(ctx, g, retriever, params, res)
+		if err := refillPool(ctx, g, retriever, params, res); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // refillPool refills, in res, the document pool of one retriever type, as
 // refillPastDroppedImages describes.
 func refillPool(ctx context.Context, g *storeGroup, retriever types.RetrieverType,
 	params []types.RetrieveParams, res []*types.RetrieveResult,
-) {
+) error {
 	set := slices.IndexFunc(res, func(rr *types.RetrieveResult) bool {
 		return rr != nil && rr.RetrieverType == retriever && countDroppedImages(rr.Results, retriever, g) > 0
 	})
@@ -242,7 +245,7 @@ func refillPool(ctx context.Context, g *storeGroup, retriever types.RetrieverTyp
 		return p.RetrieverType == retriever && p.KnowledgeType == ""
 	})
 	if set < 0 || param < 0 {
-		return
+		return nil
 	}
 	p := params[param]
 	want := p.TopK
@@ -250,13 +253,31 @@ func refillPool(ctx context.Context, g *storeGroup, retriever types.RetrieverTyp
 	for {
 		hits := res[set].Results
 		dropped := countDroppedImages(hits, retriever, g)
-		if len(hits) < p.TopK || len(hits)-dropped >= want || p.TopK >= maxRetrievalPoolSize {
+		if len(hits) < p.TopK || len(hits)-dropped >= want {
+			break
+		}
+		if p.TopK >= maxRetrievalPoolSize {
+			// At the cap, a full pool of discarded images cannot certify
+			// that the requested text search had no matches.
+			if types.RequiresCompleteRetrieval(ctx) && dropped == len(hits) {
+				return types.ErrIncompleteRetrieval
+			}
 			break
 		}
 		p.TopK = min(2*p.TopK, maxRetrievalPoolSize)
 		more, ok := refillSearch(ctx, g, p)
 		if !ok {
+			if types.RequiresCompleteRetrieval(ctx) {
+				return types.ErrIncompleteRetrieval
+			}
 			break
+		}
+		if types.RequiresCompleteRetrieval(ctx) {
+			// A deeper refill must not erase hits from the smaller pool.
+			kept := len(more.Results) - countDroppedImages(more.Results, retriever, g)
+			if len(more.Results) < len(hits) || kept < len(hits)-dropped {
+				return types.ErrIncompleteRetrieval
+			}
 		}
 		res[set] = more
 		refilled = true
@@ -264,12 +285,16 @@ func refillPool(ctx context.Context, g *storeGroup, retriever types.RetrieverTyp
 	if refilled {
 		res[set].Results = keepFirstKept(res[set].Results, want, retriever, g)
 	}
+	return nil
 }
 
 // refillSearch runs one refill search and reports whether its answer is
 // complete; refillPool keeps the pool it has otherwise.
 func refillSearch(ctx context.Context, g *storeGroup, p types.RetrieveParams) (*types.RetrieveResult, bool) {
 	more, err := retrieveObservedImagePool(ctx, g, []types.RetrieveParams{p}, "refill")
+	if types.RequiresCompleteRetrieval(ctx) && !completeStoreReply([]types.RetrieveParams{p}, more) {
+		return nil, false
+	}
 	if err == nil && len(more) == 1 && more[0] != nil && more[0].Error != nil {
 		err = more[0].Error
 	}

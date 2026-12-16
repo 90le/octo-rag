@@ -487,6 +487,9 @@ func (s *sessionService) buildSearchTargets(
 	if len(kbIDsToFetch) > 0 {
 		kbs, kbFetchErr := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, kbIDsToFetch)
 		if kbFetchErr != nil {
+			if types.RequiresCompleteRetrieval(ctx) {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			logger.Warnf(ctx, "Failed to fetch knowledge bases for search targets: %v", kbFetchErr)
 		}
 		for _, kb := range kbs {
@@ -500,6 +503,9 @@ func (s *sessionService) buildSearchTargets(
 			return kbTenantMap[kbID]
 		}
 		kb := kbByID[kbID]
+		if kb == nil && types.RequiresCompleteRetrieval(ctx) {
+			return 0
+		}
 		kbTenantMap[kbID] = caller.TenantID
 		if kb != nil {
 			kbTenantMap[kbID] = 0
@@ -534,6 +540,9 @@ func (s *sessionService) buildSearchTargets(
 	if len(knowledgeIDs) > 0 {
 		knowledgeList, err := s.knowledgeService.GetKnowledgeBatchWithSharedAccess(ctx, tenantID, knowledgeIDs)
 		if err != nil {
+			if types.RequiresCompleteRetrieval(ctx) {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			logger.Warnf(ctx, "Failed to get knowledge batch for search targets: %v", err)
 			return targets, nil // Return what we have, don't fail
 		}
@@ -851,10 +860,27 @@ func (s *sessionService) SearchKnowledge(ctx context.Context,
 		return nil, fmt.Errorf("workspace ID not found in context")
 	}
 
+	strict := types.RequiresCompleteRetrieval(ctx)
+	if strict {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(query) == "" {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		for _, id := range knowledgeBaseIDs {
+			if id == "" || !types.IMKnowledgeScopeAllows(ctx, id) {
+				return nil, types.ErrIncompleteRetrieval
+			}
+		}
+	}
+
 	// Load tenant-level retrieval config (nil is safe — GetEffective* methods handle nil receiver)
 	var rc *types.RetrievalConfig
-	if tenant, err2 := s.tenantService.GetTenantByID(ctx, tenantID); err2 == nil {
+	if tenant, err2 := s.tenantService.GetTenantByID(ctx, tenantID); err2 == nil && tenant != nil {
 		rc = tenant.RetrievalConfig
+	} else if strict {
+		return nil, types.ErrIncompleteRetrieval
 	}
 
 	// Resolve the rerank model before retrieving so a bad model_id costs
@@ -877,7 +903,11 @@ func (s *sessionService) SearchKnowledge(ctx context.Context,
 	// hybrid-search, instead of failing the search in the rerank stage.
 	var unavailable *types.RerankDiagnostics
 	if rerankModelID != "" {
-		if _, err := s.modelService.GetRerankModel(ctx, rerankModelID); err != nil {
+		model, err := s.modelService.GetRerankModel(ctx, rerankModelID)
+		if strict && (err != nil || model == nil) {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		if err != nil {
 			logger.Warnf(ctx, "Rerank model %s unavailable, searching without rerank: %v", rerankModelID, err)
 			unavailable = &types.RerankDiagnostics{
 				Outcome: types.RerankOutcomeModelUnavailable,
@@ -892,6 +922,15 @@ func (s *sessionService) SearchKnowledge(ctx context.Context,
 	searchTargets, err := s.buildSearchTargets(ctx, tenantID, knowledgeBaseIDs, knowledgeIDs, tagScopes)
 	if err != nil {
 		return nil, fmt.Errorf("build search targets: %w", err)
+	}
+	if strict {
+		// buildSearchTargets normally omits denied KBs. A partial scope
+		// cannot justify consulting another product on a local miss.
+		for _, id := range knowledgeBaseIDs {
+			if !searchTargets.ContainsKB(id) {
+				return nil, types.ErrIncompleteRetrieval
+			}
+		}
 	}
 
 	chatManage := &types.ChatManage{
@@ -999,7 +1038,11 @@ func (s *sessionService) runKnowledgeSearchPipeline(
 	chatManage *types.ChatManage,
 	targetCount int,
 ) ([]*types.SearchResult, error) {
+	strict := types.RequiresCompleteRetrieval(ctx)
 	if targetCount == 0 {
+		if strict {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		logger.Warn(ctx, "No search targets available, returning empty results")
 		return []*types.SearchResult{}, nil
 	}
@@ -1030,6 +1073,14 @@ func (s *sessionService) runKnowledgeSearchPipeline(
 		}
 		stageSpan.Finish(nil, nil, spanErr)
 
+		if strict {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if !completeRetrievalStage(event, chatManage, err) {
+				return nil, types.ErrIncompleteRetrieval
+			}
+		}
 		if err == chatpipeline.ErrSearchNothing {
 			logger.Warnf(ctx, "Event %v triggered, search result is empty", event)
 			return []*types.SearchResult{}, nil
@@ -1043,6 +1094,39 @@ func (s *sessionService) runKnowledgeSearchPipeline(
 		logger.Infof(ctx, "Event %v triggered successfully", event)
 	}
 	return chatManage.MergeResult, nil
+}
+
+// Only a successful empty search or a complete relevance rejection is a
+// local miss. A missing stage, an unscored candidate pool or losing all
+// matches during merge/budget filtering must not authorize a handoff.
+func completeRetrievalStage(event types.EventType, cm *types.ChatManage, err *chatpipeline.PluginError) bool {
+	if err != nil && err != chatpipeline.ErrSearchNothing {
+		return false
+	}
+	empty := err == chatpipeline.ErrSearchNothing
+	if empty && cm.Truncation != nil {
+		return false
+	}
+	switch event {
+	case types.CHUNK_SEARCH:
+		return empty == (len(cm.SearchResult) == 0)
+	case types.CHUNK_RERANK:
+		d := cm.RerankDiagnostics
+		if d == nil || d.Error != "" {
+			return false
+		}
+		switch d.Outcome {
+		case types.RerankOutcomeAllBelowThreshold:
+			return empty && d.Applied && d.CandidateCount == len(cm.SearchResult)
+		case types.RerankOutcomeNoModel, types.RerankOutcomeDisabled:
+			return !empty && cm.RerankModelID == ""
+		case types.RerankOutcomeOK, types.RerankOutcomeThresholdDegraded, types.RerankOutcomeFallbackTop1:
+			return !empty && len(cm.RerankResult) > 0
+		}
+	case types.CHUNK_MERGE, types.FILTER_TOP_K:
+		return !empty && len(cm.MergeResult) > 0
+	}
+	return false
 }
 
 // handleFallbackResponse handles fallback response based on strategy

@@ -1,9 +1,28 @@
 package types
 
 import (
+	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 )
+
+// ErrIncompleteRetrieval is deliberately free of source names and supplier
+// errors. A failed search must not trigger a local-first handoff.
+var ErrIncompleteRetrieval = errors.New("knowledge retrieval incomplete")
+
+type requireCompleteRetrievalKey struct{}
+
+// WithRequireCompleteRetrieval scopes fail-closed retrieval to one trusted
+// server call. Never derive this policy from transport or tool parameters.
+func WithRequireCompleteRetrieval(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireCompleteRetrievalKey{}, true)
+}
+
+func RequiresCompleteRetrieval(ctx context.Context) bool {
+	required, _ := ctx.Value(requireCompleteRetrievalKey{}).(bool)
+	return required
+}
 
 // SearchTargetType represents the type of search target
 type SearchTargetType string
