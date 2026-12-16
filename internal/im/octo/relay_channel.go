@@ -18,6 +18,7 @@ type relayChannel struct {
 	in                 im.ProductRelayInput
 	store              *oi.Store
 	claims             relayClaims
+	healthOwner        string
 	candidates         map[string]oi.RelayTarget
 	selected           []oi.RelayTarget
 	products           []oi.RelayProductQuestion
@@ -138,8 +139,15 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		if f.verifyExpertAccess(ctx, t) != nil {
 			return oi.ErrRelayDenied
 		}
+		health := relayHealth{f.claims, t, f.healthOwner}
+		if ok, e := health.available(ctx, time.Now(), true); e != nil || !ok {
+			return oi.ErrRelayDenied
+		}
 		roster, err := a.PreflightRelay(ctx, uid, t.GroupID, t.BotUID)
 		if err != nil {
+			if e := health.record(ctx, time.Now(), err); e != nil {
+				return e
+			}
 			return oi.ErrRelayDenied
 		}
 		if err := f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest); err != nil {
@@ -177,7 +185,7 @@ func (f *relayChannel) CheckRelay(ctx context.Context, t oi.RelayTarget, o *oi.R
 	if err != nil {
 		return err
 	}
-	return n.verifyChild(ctx, t, child)
+	return f.noteRelayFailure(ctx, t, n.verifyChild(ctx, t, child))
 }
 
 func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, key, current string) (oi.RelayThreadStatus, error) {
@@ -193,7 +201,8 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 			return oi.RelayThreadStatus{}, err
 		}
 	}
-	return n.ResolveRelayThread(ctx, t, key, current)
+	result, err := n.ResolveRelayThread(ctx, t, key, current)
+	return result, f.noteRelayFailure(ctx, t, err)
 }
 
 // Check the final question size and disclosure policy before allocating a child.
@@ -259,7 +268,12 @@ func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, ch
 	if err != nil {
 		return "", err
 	}
-	return n.AskRelayProduct(ctx, t, child, key, prompt)
+	// A replay of a previously confirmed receipt is not a new success.
+	n.onQuestionConfirmed = func() error {
+		return (relayHealth{f.claims, t, f.healthOwner}).record(ctx, time.Now(), nil)
+	}
+	id, err := n.AskRelayProduct(ctx, t, child, key, prompt)
+	return id, f.noteRelayFailure(ctx, t, err)
 }
 
 func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child, q string, after uint32) (oi.RelayReplyPage, error) {
@@ -267,7 +281,8 @@ func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child,
 	if err != nil {
 		return oi.RelayReplyPage{}, err
 	}
-	return n.SyncReplies(ctx, t, child, q, after)
+	result, err := n.SyncReplies(ctx, t, child, q, after)
+	return result, f.noteRelayFailure(ctx, t, err)
 }
 
 func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, child, q string, through uint32) (oi.RelayReplyPage, error) {
@@ -275,9 +290,11 @@ func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, chil
 	if err != nil {
 		return oi.RelayReplyPage{}, err
 	}
-	return n.ReplayReplies(ctx, t, child, q, through)
+	result, err := n.ReplayReplies(ctx, t, child, q, through)
+	return result, f.noteRelayFailure(ctx, t, err)
 }
 
+// LoadRelayBatch loads only the fixed assignment for this parent.
 func (f *relayChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayBatchInput, error) {
 	if !f.valid(tenant, o, original) || f.in.Recheck(ctx) != nil {
 		return oi.RelayBatchInput{}, oi.ErrRelayDenied

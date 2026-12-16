@@ -97,6 +97,11 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return out, nil
 		}
 		subjects := octoReportSubjects(text)
+		if team.FixedTeam != nil {
+			// A bound team lets its entry or coordinator decide which seats
+			// are needed. Lexical matching cannot silently change the roster.
+			subjects = nil
+		}
 		if len(subjects) == 0 && temporary == nil && policy.Mode != types.CollaborationModeRequired && teamSingleDocument.MatchString(text) {
 			return out, nil
 		}
@@ -133,7 +138,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				if !selected {
 					continue
 				}
-			} else if !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
+			} else if team.FixedTeam == nil && !expert.Matches(text) && temporary == nil && policy.Mode != types.CollaborationModeRequired {
 				continue
 			}
 			out.experts = append(out.experts, expert)
@@ -211,10 +216,11 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			members = []types.CollaborationMember{{Name: "expert_1"}}
 		}
 	}
-	if len(members) == 0 {
+	fixed := team != nil && team.FixedTeam != nil
+	if len(members) == 0 && !fixed {
 		return out, nil
 	}
-	if temporary != nil && len(temporary.Members) < len(members) {
+	if !fixed && temporary != nil && len(temporary.Members) < len(members) {
 		return out, nil
 	}
 	plan := &types.CollaborationConfig{Mode: types.CollaborationModeRequired, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds}
@@ -246,6 +252,20 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			Name: m.Name, Role: strings.TrimSpace(e.Responsibility + " " + m.Role),
 			KnowledgeBaseIDs: allowed, SkillNames: []string{},
 		})
+	}
+	if fixed {
+		if len(members) != len(team.Config.Members) {
+			return nil, ErrScopeDenied
+		}
+		for _, seat := range team.FixedTeam.Seats {
+			if seat.Kind == oi.TeamProduct {
+				// Expose only a slot. Native authorization and the disclosed
+				// question are bound later, inside the admitted parent.
+				plan.Members = append(plan.Members, types.CollaborationMember{
+					Name: seat.Name, KnowledgeBaseIDs: []string{}, SkillNames: []string{},
+				})
+			}
+		}
 	}
 	if plan.Validate() != nil {
 		return nil, ErrScopeDenied

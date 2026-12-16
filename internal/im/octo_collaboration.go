@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/sync/singleflight"
 )
@@ -192,6 +193,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	attachments ...types.MessageAttachment,
 ) (context.Context, *octoTeamTurn, error) {
 	ctx = types.WithChannelCollaboration(ctx, nil)
+	ctx = collaboration.WithFixedTeam(ctx, nil)
 	ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeOff})
 	b := req.octoBinding
 	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || !req.agent.Config.EntryEnabled() || !req.agent.Config.TeamLeadEnabled() || len(kbIDs) == 0 {
@@ -240,6 +242,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
 	var verifyExperts func(context.Context) error
+	var fixed *oi.TeamTemplate
 	var memberPrompts func(string) (string, []string)
 	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
 		temporary := plan
@@ -250,6 +253,9 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 			notice = "暂时无法核实专家授权，本次由主智能体单独回答。"
 		} else if selection != nil {
 			plan = selection.plan.Clone()
+			if selection.team != nil && selection.team.FixedTeam != nil {
+				fixed = selection.team
+			}
 			if plan == nil && temporary != nil {
 				notice = "当前没有可用的明确分工，本次由主智能体单独回答。"
 			}
@@ -319,6 +325,9 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		return ctx, nil, ErrScopeDenied
 	}
 	ctx = types.WithCollaborationConfig(ctx, plan)
+	if fixed != nil {
+		ctx = collaboration.WithFixedTeam(ctx, s.fixedTeamAdmission(ctx, req, live, t, fixed))
+	}
 	ctx = types.WithCollaborationQuery(ctx, imQuestionText(&intent))
 	if len(attachments) == 0 && req.teamFollowup == nil {
 		ctx = withTeamCheckpoint(ctx, b)

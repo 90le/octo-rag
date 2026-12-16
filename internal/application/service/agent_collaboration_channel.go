@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -198,6 +199,25 @@ func (s *AgentCollaboration) attachChannel(
 			return true, err
 		}
 	}
+	if fixed := collaboration.FixedTeamFromContext(ctx); fixed != nil {
+		if c.Bind != nil {
+			c.Bind(s.channelControl(scope))
+		}
+		if err := s.coordinateChannelTeam(ctx, t, fixed, cfg); err != nil {
+			b.End(false)
+			return true, err
+		}
+		// Only the entry may finish and deliver. Its registry receives no
+		// generic spawning tools that could bypass a fixed seat or dependency.
+		engine.SetCollaboration(b)
+		registry.SetExecutionGuard(func(ctx context.Context, _ types.Tool) error {
+			if err := b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
+				return err
+			}
+			return s.authorizeChannel(ctx, t)
+		})
+		return true, nil
+	}
 	resolve := func(ctx context.Context, name, id string) (string, error) {
 		grant, ok := t.worker(name, id)
 		if !ok || ctx.Err() != nil || t.live.Err() != nil {
@@ -256,6 +276,9 @@ func (s *AgentCollaboration) attachChannelWorker(
 	}
 	if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
 		return err
+	}
+	if t.parent != nil {
+		b.ModelBudget = t.parent.ModelBudget
 	}
 	engine.SetCollaboration(b)
 	registry.RestrictTools(grant.tools)

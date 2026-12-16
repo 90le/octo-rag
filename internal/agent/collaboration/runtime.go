@@ -143,6 +143,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 		if !r.canAccess(g) {
 			return ErrScope
 		}
+		if err := g.guardFixedBatch(ctx, requests); err != nil {
+			return err
+		}
 		for i, req := range requests {
 			if req.Target.Kind != MemberLocal && (!r.IsLocal(g) || g.Rebinding || r.executor(req.Target.Kind) == nil) {
 				return ErrScope
@@ -213,6 +216,9 @@ func (r *Runtime) Send(
 		id = newRunID
 		if !r.canAccess(g) {
 			return ErrScope
+		}
+		if err := g.guardFixedFollowup(ctx, key, target, expected, query, followup); err != nil {
+			return err
 		}
 		if v := g.Requests[key]; v != "" {
 			id = v

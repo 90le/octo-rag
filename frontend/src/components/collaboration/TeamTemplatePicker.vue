@@ -9,10 +9,11 @@
     <div v-if="preview" class="preview">
       <div class="row">
         <strong class="grow">{{ label }}</strong>
-        <t-button variant="outline" :disabled="loading || !!invalid || busy" @click="apply">{{ t('agentTeam.reuse') }}</t-button>
+        <t-button v-if="!savedFixed" variant="outline" :disabled="loading || !!invalid || busy" @click="apply">{{ t('agentTeam.reuse') }}</t-button>
       </div>
       <p>{{ members }}</p>
-      <p>{{ impact }}</p>
+      <p v-if="!savedFixed">{{ impact }}</p>
+      <p v-else>{{ coordinator }} · {{ savedFixed.scenario }} · {{ t('agentTeam.fixed.notice') }}</p>
       <p v-if="invalid" role="alert">{{ invalid }}</p>
     </div>
   </div>
@@ -22,31 +23,43 @@
       <t-select v-model="choice" :aria-label="t('agentTeam.templates')" :placeholder="tr('new')"
         :disabled="loading" :options="choices" clearable filterable />
       <p v-if="error" role="alert">{{ error }} <t-button variant="text" @click="reload()">{{ t('common.retry') }}</t-button></p>
-      <p v-if="preview">{{ members }} · {{ impact }}</p>
+      <p v-if="preview">{{ members }} {{ savedFixed ? savedFixed.scenario : impact }}</p>
       <p v-if="invalid" role="alert">{{ invalid }}</p>
+      <template v-if="savedFixed && (item?.bound || !item?.owned)">
+        <p>{{ coordinator }}</p>
+        <p>{{ savedFixed.instructions }}</p>
+      </template>
       <p v-if="item?.bound" role="alert">{{ tr('bound') }}</p>
       <template v-if="!item || (item.owned && !item.bound)">
+        <t-checkbox v-if="lead && online && !choice" :checked="!!fixed" :disabled="loading" @change="toggleFixed">
+          {{ t('agentTeam.fixed.title') }}
+        </t-checkbox>
         <t-input v-model="name" :aria-label="t('agentTeam.templateName')" :placeholder="t('agentTeam.templateName')" :maxlength="60" />
+        <template v-if="fixed && lead">
+          <p>{{ t('agentTeam.fixed.notice') }}</p>
+          <p v-if="duplicate" role="alert">{{ t('agentTeam.fixed.duplicate') }}</p>
+          <FixedTeamFields v-model="fixed" ref="editor" :lead="lead" :products="canShare" :resources="resources" />
+        </template>
         <div v-if="lead && online" class="row">
           <t-checkbox v-if="canShare" v-model="shared" :disabled="loading" @change="onShareChange">{{ tr('share') }}</t-checkbox>
           <t-popconfirm :content="shared ? tr('shareNotice') : tr('privateNotice')" @confirm="save">
-            <t-button class="save" :disabled="!canSave">{{ tr(localItem ? 'import' : item ? 'update' : 'cloud') }}</t-button>
+            <t-button class="save" :disabled="!canSave">{{ fixed ? t('agentTeam.fixed.save') : tr(localItem ? 'import' : item ? 'update' : 'cloud') }}</t-button>
           </t-popconfirm>
         </div>
         <details v-if="lead && online && canBindIM" class="im-grants">
           <summary>{{ tr('imBinding') }}</summary>
-          <p>{{ tr('imBindingHint') }}</p>
+          <p>{{ fixed?.seats.some(s => s.kind === 'octo_product') ? t('agentTeam.fixed.scope') : tr('imBindingHint') }}</p>
           <div v-for="(grant, index) in imGrants" :key="'im' + index" class="row im-row">
             <t-input v-model="grant.account_id" placeholder="Octo account_id" />
             <t-input v-model="grant.user_id" placeholder="Octo UID" />
-            <t-input v-model="grant.scope_id" :placeholder="tr('imScope')" />
+            <t-input v-model="grant.scope_id" :placeholder="fixed?.seats.some(s => s.kind === 'octo_product') ? 'Octo scope_id' : tr('imScope')" />
             <t-button size="small" variant="text" @click="imGrants.splice(index, 1)">{{ t('common.delete') }}</t-button>
           </div>
           <t-button variant="text" size="small" :disabled="imGrants.length >= 100" @click="addIMGrant">+ {{ tr('addIMBinding') }}</t-button>
         </details>
         <p v-if="lead">{{ tr('permissions') }}</p>
       </template>
-      <div v-if="!item">
+      <div v-if="!item && !fixed">
         <div class="row">
           <t-popconfirm :content="t('agentTeam.replaceTemplate')" @confirm="emit('local', name.trim(), 'save')">
             <t-button v-if="exists" variant="outline" :disabled="busy || loading">{{ t('agentTeam.replace') }}</t-button>
@@ -88,9 +101,11 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
 import {
   listTeamTemplates, readTeamTemplate, restoreTeamTemplate, saveTeamTemplate, unshareTeamTemplate,
-  type TeamHeader, type TeamIMGrant,
+  type TeamHeader, type TeamIMGrant, type FixedTeam,
 } from '@/api/teamTemplates'
 import { copyTeam, teamDraft, teamError, teamLimits, type TeamResources } from '@/utils/agentTeam'
+import FixedTeamFields from './FixedTeamFields.vue'
+import { fixedConfig } from '@/utils/fixedTeam'
 import type { TeamTemplate } from '@/utils/teamTemplates'
 
 const props = defineProps<{
@@ -106,6 +121,24 @@ const choice = ref(''), name = ref(''), version = ref(1)
 const manage = ref(false), loading = ref(false), online = ref(false), canShare = ref(false), shared = ref(false)
 const rows = ref<TeamHeader[]>([]), error = ref('')
 const preview = ref<CollaborationConfig>()
+const savedFixed = ref<FixedTeam>()
+const fixed = ref<FixedTeam>()
+const editor = ref<InstanceType<typeof FixedTeamFields>>()
+function toggleFixed(on: boolean) {
+  if (!choice.value && !loading.value) fixed.value = on ? { seats: [] } : undefined
+}
+function resetFixed() {
+  fixed.value = savedFixed.value ? JSON.parse(JSON.stringify(savedFixed.value)) : undefined
+  if (fixed.value && fixed.value.coordinator_agent_id === props.lead) delete fixed.value.coordinator_agent_id
+}
+watch(manage, open => {
+  if (!open && !loading.value && (fixed.value || savedFixed.value)) {
+    resetFixed()
+    name.value = item.value?.name ?? ''
+    shared.value = item.value?.shared ?? false
+    imGrants.value = []
+  }
+})
 const imGrants = ref<TeamIMGrant[]>([])
 const localItem = computed(() => props.local.find(x => choice.value === 'local:' + x.name))
 const item = computed(() => rows.value.find(x => choice.value === 'team:' + x.id))
@@ -115,7 +148,14 @@ const choices = computed(() => [
   ...rows.value.map(row => ({ value: 'team:' + row.id, label: row.name + ' · v' + row.revision + ' · ' + tr(row.shared ? 'workspace' : 'personal') })),
 ])
 const label = computed(() => choices.value.find(x => x.value === choice.value)?.label)
-const members = computed(() => preview.value?.members?.map(m => [m.name, m.role].filter(Boolean).join(' · ')).join(' / ') || t('agentTeam.autoTeam'))
+const coordinator = computed(() => {
+  const id = savedFixed.value?.coordinator_agent_id
+  if (!id || id === props.lead) return t('agentTeam.fixed.entry')
+  const selected = props.resources.agents.find(agent => agent.value === id)
+  return t('agentTeam.fixed.coordinator') + ' · ' + (selected?.label || t('agentTeam.unavailable'))
+})
+const members = computed(() => savedFixed.value?.seats.map(s =>
+  [t('agentTeam.fixed.' + s.kind), s.display_name || s.ref, 'v' + s.revision, s.role].join(' · ')).join(' / ') || preview.value?.members?.map(m => [m.name, m.role].filter(Boolean).join(' · ')).join(' / ') || t('agentTeam.autoTeam'))
 const impact = computed(() => {
   const next = teamDraft(preview.value, props.policy)
   return t('agentTeam.server.impact', { mode: t('channelTeam.' + next.mode), count: next.max_concurrency, seconds: next.timeout_seconds })
@@ -124,13 +164,20 @@ const invalid = computed(() => {
   const problem = preview.value && teamError(preview.value, props.resources, props.policy)
   return problem ? t('agentTeam.' + problem, teamLimits(props.policy)) : ''
 })
-const saveConfig = computed(() => localItem.value?.config ?? props.draft)
-const canBindIM = computed(() => canShare.value && shared.value && saveConfig.value.mode !== 'off' && (saveConfig.value.members?.length ?? 0) > 0)
+const saveConfig = computed(() => fixed.value
+  ? fixedConfig(preview.value ?? { ...props.draft, members: [] }, fixed.value)
+  : localItem.value?.config ?? props.draft)
+const canBindIM = computed(() => canShare.value && shared.value && saveConfig.value.mode !== 'off' && (fixed.value?.seats.length ?? saveConfig.value.members?.length ?? 0) > 0)
 const imGrantsValid = computed(() => imGrants.value.length <= 100 && imGrants.value.every(g => {
   const userId = g.user_id.trim()
+  if (fixed.value?.seats.some(s => s.kind === 'octo_product') && !g.scope_id.trim()) return false
   return !!g.account_id.trim() && !!userId && !userId.endsWith('_bot')
 }))
+const duplicate = computed(() => rows.value.some(r => r.owned && r.id !== item.value?.id &&
+  r.name.toLowerCase() === name.value.trim().toLowerCase()))
 const canSave = computed(() => !props.busy && !loading.value && !!name.value.trim() && !!props.lead && online.value &&
+  (!fixed.value || (manage.value && saveConfig.value.mode !== 'off' && editor.value?.valid === true && !teamError(saveConfig.value, props.resources, props.policy)
+    && !duplicate.value)) &&
   (!choice.value || (!!preview.value && !invalid.value)) && (!item.value || (item.value.owned && !item.value.bound)) &&
   (!imGrants.value.length || (canBindIM.value && imGrantsValid.value)))
 
@@ -142,6 +189,7 @@ async function read(row: TeamHeader) {
   const { data } = await readTeamTemplate(row)
   if (data.id !== row.id || data.revision !== row.revision || data.lead_agent_id !== props.lead) throw new Error()
   return {
+    fixed: data.fixed_team,
     config: copyTeam(data.config),
     imGrants: JSON.parse(JSON.stringify(data.im_grants || [])) as TeamIMGrant[],
   }
@@ -153,6 +201,7 @@ function addIMGrant() {
   imGrants.value.push({ account_id: '', scope_id: '', user_id: '' })
 }
 async function inspect() {
+  fixed.value = savedFixed.value = undefined
   preview.value = undefined
   imGrants.value = []
   error.value = ''
@@ -169,6 +218,8 @@ async function inspect() {
   try {
     const detail = await read(row)
     if (active && item.value === row) {
+      savedFixed.value = detail.fixed
+      resetFixed()
       preview.value = detail.config
       imGrants.value = row.owned ? detail.imGrants : []
     }
@@ -193,14 +244,14 @@ async function reload(id = item.value?.id) {
   finally { loading.value = false }
 }
 async function apply() {
-  if (!preview.value || invalid.value || props.busy || loading.value) return
+  if (savedFixed.value || !preview.value || invalid.value || props.busy || loading.value) return
   if (localItem.value) { emit('local', localItem.value.name, 'reuse'); return }
   const row = item.value
   if (!row) return
   loading.value = true
   try {
     const detail = await read(row)
-    if (active && item.value === row && !props.busy && !teamError(detail.config, props.resources, props.policy)) emit('apply', detail.config)
+    if (!detail.fixed && active && item.value === row && !props.busy && !teamError(detail.config, props.resources, props.policy)) emit('apply', detail.config)
   } catch { preview.value = undefined; error.value = tr('failed') }
   finally { loading.value = false }
 }
@@ -221,7 +272,8 @@ function save() {
     ? imGrants.value.map(g => ({ account_id: g.account_id.trim(), scope_id: g.scope_id.trim(), user_id: g.user_id.trim() }))
     : undefined
   const body = { id: row?.id ?? '', revision: row?.revision ?? 0, name: name.value.trim(),
-    lead_agent_id: props.lead, shared: shared.value, config: copyTeam(saveConfig.value), im_grants: normalizedGrants }
+    lead_agent_id: props.lead, shared: shared.value, fixed_team: fixed.value ? JSON.parse(JSON.stringify(fixed.value)) as FixedTeam : undefined,
+    config: copyTeam(saveConfig.value), im_grants: normalizedGrants }
   void write(() => saveTeamTemplate(body))
 }
 function unshare() {

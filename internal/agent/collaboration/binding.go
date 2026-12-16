@@ -12,6 +12,7 @@ import (
 // Parent event cursors advance only when the engine puts the event into a model
 // input. wait_agent has its own cursor and cannot acknowledge model processing.
 type Binding struct {
+	ModelBudget *ModelBudget
 	ParentOwner string
 	plan        *Group
 	// Closing only authorizes transcript finalization, never model/tool execution.

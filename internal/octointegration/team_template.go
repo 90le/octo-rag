@@ -46,18 +46,31 @@ type TeamTemplate struct {
 	Config      types.CollaborationConfig `json:"config"`
 	Experts     map[string]TeamExpertRef  `json:"experts"`
 	IMGrants    []TeamIMGrant             `json:"im_grants,omitempty"`
+	FixedTeam   *FixedTeam                `json:"fixed_team,omitempty"`
 }
 
 type teamDefinition struct {
-	Config   types.CollaborationConfig `json:"config"`
-	Experts  map[string]TeamExpertRef  `json:"experts"`
-	Versions map[string]string         `json:"agent_versions"`
-	IMGrants []TeamIMGrant             `json:"im_grants,omitempty"`
+	Config    types.CollaborationConfig `json:"config"`
+	Experts   map[string]TeamExpertRef  `json:"experts"`
+	Versions  map[string]string         `json:"agent_versions,omitempty"`
+	IMGrants  []TeamIMGrant             `json:"im_grants,omitempty"`
+	FixedTeam *FixedTeam                `json:"fixed_team,omitempty"`
+	// An older binary must reject this revision, not silently run the
+	// internal subset without the coordinator or mandatory dependencies.
+	FixedVersions map[string]string `json:"fixed_agent_versions,omitempty"`
 }
 
 func (r TeamTemplateRecord) decode() (teamDefinition, error) {
 	var d teamDefinition
-	if json.Unmarshal([]byte(r.Definition), &d) != nil || d.Config.Validate() != nil || d.Versions == nil || d.Experts == nil {
+	if json.Unmarshal([]byte(r.Definition), &d) != nil || d.Config.Validate() != nil || d.Experts == nil {
+		return teamDefinition{}, ErrInvalid
+	}
+	if d.FixedTeam != nil {
+		if d.Versions != nil || d.FixedVersions == nil || d.FixedTeam.validate(r.LeadAgentID, &d.Config) != nil {
+			return teamDefinition{}, ErrInvalid
+		}
+		d.Versions, d.FixedVersions = d.FixedVersions, nil
+	} else if d.Versions == nil || d.FixedVersions != nil {
 		return teamDefinition{}, ErrInvalid
 	}
 	return d, nil
@@ -169,7 +182,7 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 	} else if d.Versions[lead.ID] != version {
 		return access.ErrForbidden
 	}
-	if len(d.IMGrants) > 0 && (!r.Shared || len(d.Config.Members) == 0 || d.Config.Mode == types.CollaborationModeOff) {
+	if len(d.IMGrants) > 0 && (!r.Shared || len(d.Config.Members) == 0 && d.FixedTeam == nil || d.Config.Mode == types.CollaborationModeOff) {
 		return ErrInvalid
 	}
 	seen := map[TeamIMGrant]bool{}
@@ -179,7 +192,21 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 		}
 		seen[grant] = true
 	}
-	for _, m := range d.Config.Members {
+	members := d.Config.Members
+	if team := d.FixedTeam; team != nil {
+		if err := team.validate(lead.ID, &d.Config); err != nil {
+			return err
+		}
+		if err := s.validateTeamProducts(ctx, caller, r, d, im); err != nil {
+			return err
+		}
+		if team.HasCoordinator(lead.ID) {
+			members = append(slices.Clone(members), types.CollaborationMember{
+				Name: CoordinatorSeat, AgentID: team.CoordinatorAgentID, KnowledgeBaseIDs: []string{}, SkillNames: []string{},
+			})
+		}
+	}
+	for _, m := range members {
 		if m.AgentID == lead.ID || len(d.IMGrants) > 0 && m.AgentID == "" {
 			return ErrInvalid
 		}
@@ -189,13 +216,17 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 			if err != nil || !member.Config.SubagentEnabled() {
 				return access.ErrForbidden
 			}
+			if d.FixedTeam != nil && m.Name == CoordinatorSeat && (member.Config.AllowAsTeamLead == nil ||
+				!member.Config.TeamLeadEnabled() || member.Config.ModelID == "") {
+				return access.ErrForbidden
+			}
 			if creating {
 				d.Versions[m.AgentID] = version
 				var e internalExpertRecord
 				err = db.Where("tenant_id=? AND agent_id=?", r.TenantID, m.AgentID).Take(&e).Error
 				if err == nil {
 					d.Experts[m.Name] = TeamExpertRef{ID: e.ID, Revision: e.Revision}
-				} else if r.Shared || !errors.Is(err, gorm.ErrRecordNotFound) {
+				} else if d.FixedTeam != nil || r.Shared || !errors.Is(err, gorm.ErrRecordNotFound) {
 					return access.ErrForbidden
 				}
 			} else if d.Versions[m.AgentID] != version {
@@ -219,7 +250,7 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 						}
 					}
 				}
-			} else if r.Shared || im != nil {
+			} else if d.FixedTeam != nil || r.Shared || im != nil {
 				return access.ErrForbidden
 			}
 		}
@@ -257,6 +288,18 @@ func (s *Store) validateTeam(ctx context.Context, caller types.Caller, r TeamTem
 			}
 		}
 	}
+	if d.FixedTeam != nil {
+		for i, seat := range d.FixedTeam.Seats {
+			if seat.Kind != TeamLocal {
+				continue
+			}
+			version := d.Experts[seat.Name].Revision
+			if version < 1 || (seat.Revision != version && (!creating || seat.Revision != 0)) {
+				return access.ErrForbidden
+			}
+			d.FixedTeam.Seats[i].Revision = version
+		}
+	}
 	return nil
 }
 
@@ -277,7 +320,7 @@ func (s *Store) projectTeam(ctx context.Context, c types.Caller, r TeamTemplateR
 			d.Config.Members[i].Pricing = nil
 		}
 	}
-	return TeamTemplate{ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants}, nil
+	return TeamTemplate{ID: r.ID, Revision: r.Revision, Name: r.Name, LeadAgentID: r.LeadAgentID, Shared: r.Shared, Owned: owned, Config: d.Config, Experts: d.Experts, IMGrants: d.IMGrants, FixedTeam: d.FixedTeam}, nil
 }
 
 // ResolveTeamTemplate checks only a live version. Historical data cannot restore revoked rights.
@@ -364,6 +407,10 @@ func (s *Store) ResolveEmployeeTeamTemplate(ctx context.Context, c types.Caller,
 		return TeamTemplate{}, err
 	}
 	out, err := s.projectTeam(ctx, c, r, nil)
+	if out.FixedTeam != nil {
+		// The employee compatibility API does not execute typed assignments.
+		return TeamTemplate{}, access.ErrForbidden
+	}
 	out.IMGrants = nil
 	for i := range out.Config.Members {
 		out.Config.Members[i].Pricing = nil

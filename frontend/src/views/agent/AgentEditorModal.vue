@@ -3261,6 +3261,7 @@ const teamResources = computed<TeamResources>(() => {
   return {
     models: teamModelOptions(allModels.value, authStore.effectiveTenantId),
     agents: teamAgentOptions(agents, authStore.effectiveTenantId),
+    coordinators: agents.filter(a => a.config?.allow_as_team_lead && a.config.allow_as_subagent !== false && a.config.model_id).map(a => a.id),
     knowledgeBases: teamKnowledgeOptions(kbsInScope.value, filteredKbOptionsForPreset.value),
     skills: skills.map(s => ({ label: s.name, value: s.name })),
   };

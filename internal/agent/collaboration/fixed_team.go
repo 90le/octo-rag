@@ -1,0 +1,277 @@
+package collaboration
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+// FixedTeamPlan is frozen under the parent lease. Only the current coordinator
+// can admit work. An ordinary member never receives a parent binding.
+type FixedTeamPlan struct {
+	ID                  string
+	Revision            int64
+	Entry               string
+	Coordinator         string
+	CoordinatorRevision int64
+	Seats               map[string]FixedSeat
+}
+
+// FixedSeat pins a member and its prerequisite assignments.
+type FixedSeat struct {
+	Target       MemberRef
+	Dependencies []string
+	Optional     bool
+}
+
+// FixedTeamState records the effective parent, budget and handoff in the same
+// aggregate as the child runs. A coordinating model uses the parent loop, so
+// it holds no child execution slot while waiting for an answer.
+type FixedTeamState struct {
+	ModelLimit      int
+	Attempts        []ModelAttempt
+	Plan            FixedTeamPlan
+	Used            int
+	Questions       int
+	HandoffRevision int64
+	Handoff         string
+}
+
+// FixedTeamTaskLimit bounds coordinator, child and follow-up assignments per turn.
+const FixedTeamTaskLimit = 12
+
+func (p FixedTeamPlan) independent() bool {
+	return p.Coordinator != "" && p.Coordinator != p.Entry
+}
+
+func (p FixedTeamPlan) valid() bool {
+	if !boundedRef(p.ID) || !boundedRef(p.Entry) || p.Revision <= 0 || len(p.Seats) == 0 ||
+		p.independent() && (!boundedRef(p.Coordinator) || p.CoordinatorRevision <= 0) {
+		return false
+	}
+	used := map[MemberKind]map[string]bool{
+		MemberLocal:       {p.Entry: true, p.Coordinator: true},
+		MemberOctoProduct: {},
+	}
+	required := 0
+	if p.independent() {
+		required++
+	}
+	for name, seat := range p.Seats {
+		t := seat.Target
+		if !taskName.MatchString(name) || !t.valid() || t.Ref == "" || used[t.Kind][t.Ref] {
+			return false
+		}
+		used[t.Kind][t.Ref] = true
+		if !seat.Optional {
+			required++
+		}
+		for _, dep := range seat.Dependencies {
+			if _, ok := p.Seats[dep]; !ok || dep == name || t.Kind == MemberOctoProduct {
+				return false
+			}
+		}
+	}
+	return required <= FixedTeamTaskLimit
+}
+
+// BindFixedTeam never overwrites the plan or resets the cumulative budget.
+func (b *Binding) BindFixedTeam(ctx context.Context, plan FixedTeamPlan) error {
+	if b.Child != nil || b.ParentOwner == "" || !plan.valid() {
+		return ErrScope
+	}
+	return b.Runtime.Store.Change(b.Context(ctx), b.Scope, func(g *Group) error {
+		if !g.Configured || g.Config == nil || b.Runtime.admission(g) != nil || len(plan.Seats) != len(g.Config.Members) {
+			return ErrScope
+		}
+		for _, m := range g.Config.Members {
+			if _, ok := plan.Seats[m.Name]; !ok {
+				return ErrScope
+			}
+		}
+		if g.FixedTeam != nil {
+			if !reflect.DeepEqual(g.FixedTeam.Plan, plan) {
+				return ErrConflict
+			}
+			return nil
+		}
+		if currentTurnMemberCount(g) != 0 {
+			return ErrConflict
+		}
+		g.FixedTeam = &FixedTeamState{Plan: plan}
+		if plan.independent() {
+			g.FixedTeam.Used = 1
+		}
+		return nil
+	})
+}
+
+// FixedDecision ties a call to the model's observed plan and exact predecessor
+// runs. The channel builds it from authenticated state, never tool arguments.
+type FixedDecision struct {
+	Actor    string
+	Revision int64
+	Inputs   map[string]string
+}
+
+type fixedDecisionKey struct{}
+
+// FixedContext authorizes a single plan revision under the live parent lease.
+func (b *Binding) FixedContext(ctx context.Context, d FixedDecision) context.Context {
+	if b.Child != nil || b.ParentOwner == "" {
+		return ctx
+	}
+	return context.WithValue(b.Context(ctx), fixedDecisionKey{}, d)
+}
+
+func (g *Group) checkFixedDecision(ctx context.Context) (FixedDecision, error) {
+	d, ok := ctx.Value(fixedDecisionKey{}).(FixedDecision)
+	owner, _ := ctx.Value(parentOwnerKey{}).(string)
+	if !ok || owner == "" || g.ParentOwner != owner || !time.Now().Before(g.ParentLease) ||
+		d.Revision != g.PlanRevision || g.FixedTeam == nil || g.Status != "active" ||
+		g.FixedTeam.Handoff != "" && g.FixedTeam.HandoffRevision == g.PlanRevision {
+		return d, ErrConflict
+	}
+	plan := g.FixedTeam.Plan
+	if d.Actor != plan.Entry && !plan.independent() || plan.independent() && d.Actor != plan.Coordinator {
+		return d, ErrScope
+	}
+	return d, nil
+}
+
+// FixedEvidence reads only the current successful, persisted event. A new
+// run invalidates the old answer even if the task name did not change.
+func (g *Group) FixedEvidence(name string) (string, Result, bool) {
+	if g.FixedTeam == nil {
+		return "", Result{}, false
+	}
+	m, err := member(g, name)
+	seat, ok := g.FixedTeam.Plan.Seats[name]
+	if err != nil || !ok || m.Name != name || seat.Target != m.Target || m.Inherited {
+		return "", Result{}, false
+	}
+	run := current(m)
+	if run == nil || run.CancelRequested || !run.Result.CanDeliverArtifacts(run.State) ||
+		g.PlanRevision > 1 && run.AcceptedPlanRevision != g.PlanRevision {
+		return "", Result{}, false
+	}
+	for i := len(g.Events) - 1; i >= 0; i-- {
+		e := g.Events[i]
+		if e.From != name || e.RunID != run.ID || e.Kind != "succeeded" {
+			continue
+		}
+		var payload struct{ Result Result }
+		if json.Unmarshal([]byte(e.Content), &payload) != nil || strings.TrimSpace(payload.Result.Answer) == "" ||
+			!payload.Result.CanDeliverArtifacts(run.State) {
+			break
+		}
+		return run.ID, payload.Result, true
+	}
+	return "", Result{}, false
+}
+
+func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) error {
+	if g.FixedTeam == nil {
+		return nil
+	}
+	d, err := g.checkFixedDecision(ctx)
+	if err != nil {
+		return err
+	}
+	f := g.FixedTeam
+	for _, req := range requests {
+		seat, ok := f.Plan.Seats[req.Name]
+		if !ok || seat.Target != req.Target {
+			return ErrScope
+		}
+		if id := g.Requests[req.Key]; id != "" {
+			prev, err := member(g, id)
+			if err != nil || len(prev.Runs) == 0 || prev.Runs[0].Query != req.Query || prev.ConfigJSON != req.Config {
+				return ErrConflict
+			}
+			continue
+		}
+		for _, name := range seat.Dependencies {
+			id, _, ok := g.FixedEvidence(name)
+			if !ok || id != d.Inputs[name] {
+				return ErrConflict
+			}
+		}
+		f.Used++
+		if seat.Target.Kind == MemberOctoProduct {
+			f.Questions++
+		}
+	}
+	if f.Used > FixedTeamTaskLimit || f.Questions > 5 {
+		return ErrScope
+	}
+	return nil
+}
+
+func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, query string, followup bool) error {
+	if g.FixedTeam == nil {
+		return nil
+	}
+	if _, err := g.checkFixedDecision(ctx); err != nil {
+		return err
+	}
+	m, err := member(g, name)
+	if err != nil || m.Name != name || !followup || expected == "" {
+		return ErrScope
+	}
+	if id := g.Requests[key]; id != "" {
+		for i, v := range m.Runs {
+			if i > 0 && v.ID == id && v.Query == query && m.Runs[i-1].ID == expected {
+				return nil
+			}
+		}
+		return ErrConflict
+	}
+	if id, _, ok := g.FixedEvidence(name); !ok || id != expected {
+		return ErrConflict
+	}
+	// A consumed version may not change underneath a report or review.
+	for _, other := range g.Members {
+		if slices.Contains(g.FixedTeam.Plan.Seats[other.Name].Dependencies, name) {
+			return ErrConflict
+		}
+	}
+	for _, v := range m.Runs {
+		if strings.TrimSpace(v.Query) == strings.TrimSpace(query) {
+			return ErrConflict
+		}
+	}
+	if m.Target.Kind == MemberOctoProduct {
+		if len(m.Runs) >= 3 || g.FixedTeam.Questions >= 5 {
+			return ErrScope
+		}
+		g.FixedTeam.Questions++
+	}
+	return nil
+}
+
+// ReturnFixedTeam publishes one conclusion to the entry's mailbox, never to
+// the conversation. Any newly accepted result requires a fresh synthesis.
+func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed int64, conclusion string) error {
+	if b.Child != nil || b.ParentOwner == "" || strings.TrimSpace(conclusion) == "" || len(conclusion) > 64<<10 {
+		return ErrScope
+	}
+	ctx = b.FixedContext(ctx, d)
+	return b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
+		if _, err := g.checkFixedDecision(ctx); err != nil || observed != g.NextSequence || b.Runtime.admission(g) != nil {
+			return ErrConflict
+		}
+		for _, m := range g.Members {
+			if active(current(m)) {
+				return ErrConflict
+			}
+		}
+		g.FixedTeam.HandoffRevision, g.FixedTeam.Handoff = g.PlanRevision, conclusion
+		g.NextSequence++
+		g.Events = append(g.Events, Event{Sequence: g.NextSequence, From: "team_coordinator", Kind: "message", Content: conclusion})
+		return nil
+	})
+}

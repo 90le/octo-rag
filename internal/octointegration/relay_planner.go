@@ -82,6 +82,10 @@ type relaySelectionPin struct {
 	revision int64
 }
 
+type relayHealthAuthority interface {
+	RelayAvailable(context.Context, RelayTarget) (bool, error)
+}
+
 type relayDiscoveryAuthority interface {
 	RelayRouteAuthority
 	CheckRelayOrigin(context.Context, RelayTarget, RelayOrigin) error
@@ -106,8 +110,25 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	for _, candidate := range candidates {
 		target := candidate.target
 		revision, err := connectionRevision(s.db.WithContext(ctx), target)
-		if err != nil || revision != target.ConnectionRevision ||
-			auth.CheckRelayOrigin(ctx, target, in.Origin) != nil {
+		if err != nil || revision != target.ConnectionRevision {
+			if candidate.named {
+				return localRelay("unavailable"), nil
+			}
+			continue
+		}
+		if health, ok := auth.(relayHealthAuthority); ok {
+			available, e := health.RelayAvailable(ctx, target)
+			if e != nil {
+				return localRelay("unavailable"), e
+			}
+			if !available {
+				if candidate.named {
+					return localRelay("cooldown"), nil
+				}
+				continue
+			}
+		}
+		if auth.CheckRelayOrigin(ctx, target, in.Origin) != nil {
 			if candidate.named {
 				return localRelay("unavailable"), nil
 			}

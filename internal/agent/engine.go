@@ -40,6 +40,10 @@ const langfuseQueryPreview = 2000
 // engine therefore does not maintain its own cache, system-prompt store, or
 // cross-turn buffer.
 type AgentEngine struct {
+	modelFallbacks       []TeamFallback
+	modelBudget          *collaboration.ModelBudget
+	modelBudgetEntry     bool
+	modelCalls           int
 	collaboration        *collaboration.Binding
 	childRunHandles      *modelcontext.HandleTable
 	config               *types.AgentConfig

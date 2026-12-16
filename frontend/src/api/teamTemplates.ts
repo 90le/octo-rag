@@ -7,7 +7,25 @@ export interface TeamIMGrant {
 export interface TeamHeader {
   id: string; name: string; revision: number; shared: boolean; owned: boolean; available: boolean; bound: boolean
 }
+export interface TeamSeat {
+  name: string
+  display_name?: string
+  kind: 'local' | 'octo_product'
+  ref: string
+  revision: number
+  role: string
+  depends_on?: string[]
+  review_of?: string
+  optional?: boolean
+}
+export interface FixedTeam {
+  coordinator_agent_id?: string
+  scenario?: string
+  instructions?: string
+  seats: TeamSeat[]
+}
 interface TeamVersion {
+  fixed_team?: FixedTeam
   id: string; name: string; lead_agent_id: string; revision: number; shared: boolean; config: CollaborationConfig
   im_grants?: TeamIMGrant[]
 }

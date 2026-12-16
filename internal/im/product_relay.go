@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
+
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -30,6 +31,8 @@ type ProductRelayInput struct {
 	Scope                                             *ExecutionScope
 	Message                                           *IncomingMessage
 	AgentPolicy                                       *types.CollaborationConfig
+	Fixed                                             *FixedProductPlan
+	UseFixedTeam                                      func(context.Context) bool
 	expertPolicy                                      func() *types.CollaborationConfig
 	Recheck                                           func(context.Context) error
 	Model                                             func(context.Context) (chat.Chat, error)
@@ -117,6 +120,12 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		in.AgentPolicy.Members = nil
 	}
 	if req.agent.IsAgentMode() {
+		in.UseFixedTeam = func(check context.Context) bool {
+			if octoAgentPolicy(live, in.AgentPolicy).Mode == types.CollaborationModeOff {
+				return false
+			}
+			return s.useFixedTeam(check, b)
+		}
 		resolve := b.expertResolver(req, live, imQuestionText(&b.msg), scope.KnowledgeBaseIDs, nil)
 		// Do not scan the catalog for ordinary QA or a single-product reply.
 		in.expertPolicy = sync.OnceValue(func() *types.CollaborationConfig {

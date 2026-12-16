@@ -26,6 +26,7 @@ type productSlot struct {
 }
 
 type productGrant struct {
+	batch    *oi.RelayBatch
 	f        *relayChannel
 	parent   *collaboration.Binding
 	digest   string
@@ -90,7 +91,12 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		}
 		return e.rt.CheckOwner(ctx, w)
 	}
-	ref, err := f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
+	var ref oi.RelayMemberReceipt
+	if g.batch != nil {
+		ref, err = g.batch.StartFixedProduct(ctx, f.selected[0], h.Deadline, &f)
+	} else {
+		ref, err = f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
+	}
 	if errors.Is(err, oi.ErrRelayInFlight) || errors.Is(err, ErrRelayWriteUnknown) {
 		return collaboration.Result{}, collaboration.ErrRemoteUnknown
 	}
