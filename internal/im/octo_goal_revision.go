@@ -16,9 +16,9 @@ import (
 // binds displayed ordinals to exact member runs, not to mutable task names.
 func revisionToken(id string, status types.ChannelCollaborationStatus) string {
 	hash := sha256.New()
-	fmt.Fprintf(hash, "%s/%s/%d", id, status.GroupID, status.PlanRevision)
+	_, _ = fmt.Fprintf(hash, "%s/%s/%d", id, status.GroupID, status.PlanRevision)
 	for _, task := range status.Tasks {
-		fmt.Fprintf(hash, "/%s/%s", task.ID, task.RunID)
+		_, _ = fmt.Fprintf(hash, "/%s/%s", task.ID, task.RunID)
 	}
 	return fmt.Sprintf("v%d-%x", status.PlanRevision, hash.Sum(nil)[:4])
 }
