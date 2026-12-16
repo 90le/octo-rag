@@ -34,6 +34,10 @@ type RelayRouteInput struct {
 	FollowupGeneration int64
 	LocalOnly          bool
 	LocalInsufficient  bool
+	// Planner is bound once per trusted receipt. A failed or unavailable
+	// decision never falls back to the legacy lexical dispatcher.
+	Planner RelayPlanner
+	pin     relaySelectionPin
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)
@@ -47,11 +51,13 @@ type RelayDecision struct {
 	Reason   string
 	TargetID string
 	Revision int64
+	// Only the route that selected a comparison can release its exact parts.
+	comparison [3]relaySelectionPin
 }
 
 func localRelay(reason string) RelayDecision { return RelayDecision{Action: "local", Reason: reason} }
 
-var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:转给|转发|转询|发给|外发|外传|询问|问|联系|调用外部|调用产品|找其他|找产品|向外|对外|发到|发送)|(?:donot|dont|never)(?:ask|contact|send|relay|forward)`)
+var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:只由你回答|你自己回答|只问你|仅由你回答)|(?:不许|不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:使用多智能体|多智能体|委派|外询|委托|咨询其他|转给|转发|转询|发给|外发|外传|询问|问|联系|调用外部|调用产品|找其他|找产品|向外|对外|发到|发送)|(?:donot|dont|never)(?:ask|contact|send|relay|forward)`)
 
 func relayLocalOnly(q string) bool {
 	// Evaluate only the current question. A refusal narrows this turn;
@@ -172,6 +178,11 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	if strategy == "local_only" {
 		return localRelay("local_only"), nil
 	}
+	// A receipt-bound continuation is restricted to its prior target below.
+	// It must not be interpreted as a fresh request to consult a new member.
+	if in.Planner != nil && in.FollowupTurnID == "" {
+		return s.planRelay(ctx, tenant, in, role, strategy, catalog, sourceGroup)
+	}
 	var eligible, direct, examples, capabilities []relayRuleView
 	for _, entry := range catalog {
 		candidate, err := entry.view()
@@ -186,6 +197,16 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			continue
 		}
 		named := in.Product != "" || relayMentionKind(rule, in.Question) != ""
+		if in.Planner != nil {
+			// A verified reply is still bound to its original product. A
+			// newly mentioned short code must not silently reuse that audience.
+			capability := discoveryCapability(rule)
+			mentioned, excluded := capability.named(in.Question)
+			if excluded {
+				continue
+			}
+			named = named || mentioned
+		}
 		if strategy == "explicit" && !requestedExpert(rule, in.Question) {
 			if named {
 				return localRelay("explicit_required"), nil
@@ -267,6 +288,17 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			if candidate.ID == thread.TargetID && candidate.Revision == thread.TargetRevision {
 				if err = s.authorizeRelayHistory(ctx, thread, in.FollowupGeneration > 0); err != nil {
 					return localRelay("unavailable"), err
+				}
+				// Reuse authorizes one destination, never a new disclosure.
+				// Ask the same planner whether this is a continuation; only
+				// the current question is shared, not the quoted answer.
+				if in.Planner != nil {
+					for _, entry := range catalog {
+						if entry.ID == candidate.ID && entry.Revision == candidate.Revision {
+							return s.planRelay(ctx, tenant, in, role, strategy, []relayRuleRow{entry}, sourceGroup)
+						}
+					}
+					return localRelay("unavailable"), nil
 				}
 				matches = append(matches, candidate)
 			}

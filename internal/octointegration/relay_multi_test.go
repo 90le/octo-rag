@@ -101,7 +101,7 @@ func makeBatch(t *testing.T) (context.Context, *RelayStore, *multiFixture, Relay
 	require.NoError(t, base.SetEnabled(ctx, 1, second.ID, view.Revision, true))
 	f.grant.ids = append(f.grant.ids, second.ID)
 	scope := collaboration.Scope{TenantID: 1, UserID: "imc:fixture", SessionID: o.SessionID, ID: uuid.NewString()}
-	m := &multiFixture{singleTransport: f, input: RelayBatchInput{Parent: scope, Products: []RelayProductQuestion{{"Example", "查询例一"}, {"Beta", "查询例二"}}}, keys: map[string]string{}}
+	m := &multiFixture{singleTransport: f, input: RelayBatchInput{Parent: scope, Products: []RelayProductQuestion{{Product: "Example", Question: "查询例一"}, {Product: "Beta", Question: "查询例二"}}}, keys: map[string]string{}}
 	s := NewStore(base.db).Relay(m)
 	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}))
 	sql, err := s.db.DB()

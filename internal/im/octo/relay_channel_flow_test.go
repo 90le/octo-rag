@@ -345,7 +345,7 @@ func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...s
 	require.NoError(t, f.a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Input: string(data), Authority: encodeAuthority(scope)}).Error)
 	return im.ProductRelayInput{
 		TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
-		Channel: &f.channel, Scope: scope, Message: msg,
+		Channel: &f.channel, Scope: scope, Message: msg, Model: scriptedRelayModel,
 		Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
 		Progress: func() {}, Local: func(context.Context) (string, error) { return "本地参考", nil },
 		Reply: func(ctx context.Context, text string) error {

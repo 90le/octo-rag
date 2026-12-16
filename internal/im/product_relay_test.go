@@ -131,7 +131,7 @@ func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
 }
 
 func TestOctoProductRelayDeclineAndBypass(t *testing.T) {
-	for _, tc := range []string{"unconfigured", "private", "confirmation", "bot"} {
+	for _, tc := range []string{"unconfigured", "private", "confirmation", "bot", "save_only"} {
 		t.Run(tc, func(t *testing.T) {
 			f, a := relayFixture(t)
 			called := false
@@ -142,6 +142,8 @@ func TestOctoProductRelayDeclineAndBypass(t *testing.T) {
 				room = ""
 			case "confirmation":
 				text = "确认 OP-11111111-1111-1111-1111-111111111111"
+			case "save_only":
+				text = "创建三个测试文件，先不要发我，好了告诉我"
 			case "bot":
 				user = "other_bot"
 			}

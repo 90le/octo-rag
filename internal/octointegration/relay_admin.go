@@ -32,6 +32,7 @@ type RelayRule struct {
 	BusinessContext  string   `json:"business_context,omitempty"`
 	AnswerExclusions []string `json:"answer_exclusions,omitempty"`
 	ReusePolicy      string   `json:"reuse_policy,omitempty"`
+	ConsultExpired   bool     `json:"consult_expired,omitempty"`
 }
 
 type relayDestination struct {
@@ -324,14 +325,16 @@ func (rule RelayRule) preview(question, scope, role string, localOnly bool) (boo
 	return rule.capability().match(question)
 }
 
-// PreviewRelayRule is a local dry run over simulated input. A match never
-// authorizes a caller or returns the question, any credentials or message body.
+// PreviewRelayRule checks a draft locally or simulates an active entry
+// through its decision model. Neither path has a delivery adapter.
 func (h *Handler) PreviewRelayRule(c *gin.Context) {
 	var req struct {
-		ScopeID   string `json:"scope_id"`
-		Role      string `json:"role"`
-		Question  string `json:"question"`
-		LocalOnly bool   `json:"local_only"`
+		ScopeID      string `json:"scope_id"`
+		Role         string `json:"role"`
+		Question     string `json:"question"`
+		LocalOnly    bool   `json:"local_only"`
+		AgentID      string `json:"agent_id"`
+		NoDelegation bool   `json:"no_delegation"`
 	}
 	if !relayBody(c, &req) {
 		return
@@ -350,7 +353,11 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
-	match, reason := view.Rule.preview(req.Question, req.ScopeID, req.Role, req.LocalOnly)
+	if req.AgentID != "" {
+		h.previewAgentRelay(c, view, req.AgentID, req.ScopeID, req.Role, req.Question, req.LocalOnly || req.NoDelegation)
+		return
+	}
+	match, reason := view.Rule.preview(req.Question, req.ScopeID, req.Role, req.LocalOnly || req.NoDelegation)
 	if match {
 		// Exercise the same disclosure and final length checks as delivery,
 		// without resolving credentials or opening a transport.

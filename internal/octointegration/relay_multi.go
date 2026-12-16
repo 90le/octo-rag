@@ -23,7 +23,25 @@ type RelayBatchInput struct {
 }
 
 // RelayProductQuestion limits one external lookup to the selected product.
-type RelayProductQuestion struct{ Product, Question string }
+type RelayProductQuestion struct {
+	Product, Question string
+	pin               relaySelectionPin
+}
+
+// RoutePart repeats current authorization for the approved destination.
+// A later check cannot silently choose another product with the same name.
+func (s *RelayStore) RoutePart(ctx context.Context, tenant uint64, in RelayRouteInput, q RelayProductQuestion) (RelayDecision, error) {
+	in.Product, in.Question = q.Product, q.Question
+	if q.pin.id != "" {
+		in.pin = q.pin
+		in.Planner = NewRelayPlanner(nil)
+	}
+	d, err := s.Route(ctx, tenant, in)
+	if q.pin.id != "" && (d.TargetID != q.pin.id || d.Revision != q.pin.revision) {
+		return RelayDecision{}, ErrRelayDenied
+	}
+	return d, err
+}
 
 // MultiRelayAdapter supplies read-only local retrieval (including authorized
 // citation labels), validates audience access to the combined response, and
@@ -92,7 +110,8 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 		return job, ErrRelayDenied
 	}
 	tenant := b.input.Parent.TenantID
-	d, err := b.store.Route(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent, Product: q.Product, Question: text})
+	q.Question = text
+	d, err := b.store.RoutePart(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent}, q)
 	if err != nil || !d.allowsProductPart() {
 		return job, ErrRelayDenied
 	}

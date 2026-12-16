@@ -1,0 +1,212 @@
+package octointegration
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+)
+
+// RelayPlanner is bound to one initiating receipt, not a tenant-wide cache.
+// Inputs contain only approved capability cards. No model selects a channel.
+type RelayPlanner func(context.Context, string, []RelayCandidateCard) (RelayChoice, error)
+
+// RelayCandidateCard is a minimal projection for one authorized, versioned candidate.
+type RelayCandidateCard = relayplanner.Card
+
+// RelayChoice identifies a business decision without specifying a transport address.
+type RelayChoice struct {
+	Action string   `json:"action"`
+	Refs   []string `json:"refs"`
+}
+
+// NewRelayPlanner keeps retries, local-first probes and permission checks
+// from re-running a model. The receipt owner supplies a lazy model resolver.
+// Even a missing resolver returns a non-nil, fail-closed planner.
+func NewRelayPlanner(model func(context.Context) (chat.Chat, error)) RelayPlanner {
+	type result struct {
+		choice RelayChoice
+		err    error
+	}
+	var mu sync.Mutex
+	cache := make(map[string]result)
+	confirmed := make(map[string]RelayChoice)
+	return func(ctx context.Context, question string, cards []RelayCandidateCard) (RelayChoice, error) {
+		if model == nil || ctx.Err() != nil || len(cards) == 0 || len(cards) > maxRelayCards {
+			return RelayChoice{}, ErrRelayDenied
+		}
+		raw, err := json.Marshal(cards)
+		if err != nil {
+			return RelayChoice{}, err
+		}
+		key := relayDigest(question, string(raw))
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			return RelayChoice{}, ctx.Err()
+		}
+		if prior, ok := cache[key]; ok {
+			return prior.choice, prior.err
+		}
+		// The adapter may discover a reusable thread after the initial
+		// decision. Rechecking that exact, revision-bound destination must
+		// not cause a second model call. A different receipt has a new planner.
+		if len(cards) == 1 && cards[0].Continuation {
+			if choice, ok := confirmed[relayDigest(question, cards[0].Ref)]; ok {
+				return choice, nil
+			}
+		}
+		// One original decision and at most three independent clauses.
+		if len(cache) >= 4 {
+			return RelayChoice{}, ErrRelayDenied
+		}
+		var choice RelayChoice
+		llm, err := model(ctx)
+		if err == nil {
+			choice.Action, choice.Refs, err = relayplanner.Choose(ctx, llm, question, cards)
+		}
+		if err == nil && choice.Action == "delegate" && len(choice.Refs) == 1 {
+			confirmed[relayDigest(question, choice.Refs[0])] = choice
+		}
+		cache[key] = result{choice, err}
+		return choice, err
+	}
+}
+
+type relaySelectionPin struct {
+	id       string
+	revision int64
+}
+
+type relayDiscoveryAuthority interface {
+	RelayRouteAuthority
+	CheckRelayOrigin(context.Context, RelayTarget, RelayOrigin) error
+}
+
+// planRelay is reached only after the source authority, role and candidate
+// intersection have been checked. Ranking cannot grant permission or send.
+func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRouteInput, role, strategy string, catalog []relayRuleRow, group string) (RelayDecision, error) {
+	auth, ok := s.auth.(relayDiscoveryAuthority)
+	if !ok || group == "" || ctx.Err() != nil {
+		return localRelay("unavailable"), nil
+	}
+	if strings.HasPrefix(in.Question, "/") || !RelayDisclosureSafe(in.Question, false) {
+		return localRelay("unsafe_question"), nil
+	}
+	candidates, stop, err := recallRelay(in, role, strategy, group, catalog)
+	if err != nil || stop.Action != "" {
+		return stop, err
+	}
+	var cards []RelayCandidateCard
+	byRef := map[string]relayCandidate{}
+	for _, candidate := range candidates {
+		target := candidate.target
+		revision, err := connectionRevision(s.db.WithContext(ctx), target)
+		if err != nil || revision != target.ConnectionRevision ||
+			auth.CheckRelayOrigin(ctx, target, in.Origin) != nil {
+			if candidate.named {
+				return localRelay("unavailable"), nil
+			}
+			continue
+		}
+		card := candidate.card(in)
+		cards = append(cards, card)
+		byRef[card.Ref] = candidate
+	}
+	if len(cards) == 0 || ctx.Err() != nil {
+		return localRelay("unavailable"), nil
+	}
+	if in.pin.id != "" {
+		for _, candidate := range byRef {
+			if candidate.target.ID == in.pin.id && candidate.target.Revision == in.pin.revision {
+				return s.routeDecision(ctx, tenant, in, candidate.view, role, "model_choice")
+			}
+		}
+		return localRelay("unavailable"), nil
+	}
+	choice, err := in.Planner(ctx, in.Question, cards)
+	if err != nil || ctx.Err() != nil {
+		return localRelay("model_unavailable"), nil
+	}
+	if len(choice.Refs) == 0 {
+		switch choice.Action {
+		case "local":
+			return localRelay("no_match"), nil
+		case "refuse":
+			return localRelay("refused"), nil
+		case "clarify":
+			return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
+		}
+	}
+	single := choice.Action == "delegate" && len(choice.Refs) == 1
+	comparison := choice.Action == "compare" && len(choice.Refs) >= 2 && len(choice.Refs) <= 3
+	if !single && !comparison {
+		return localRelay("invalid_choice"), nil
+	}
+	if choice.Action == "delegate" && (len(ExpertComparison(in.Question)) > 0 || strings.ContainsAny(in.Question, "；;")) {
+		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
+	}
+	decision := RelayDecision{Action: "clarify", Reason: "compare"}
+	for i, ref := range choice.Refs {
+		candidate, exists := byRef[ref]
+		if !exists || slices.Contains(choice.Refs[:i], ref) || (choice.Action == "compare" && !candidate.named) {
+			return localRelay("invalid_choice"), nil
+		}
+		if err := auth.CheckRelayOrigin(ctx, candidate.target, in.Origin); err != nil {
+			return localRelay("unavailable"), err
+		}
+		d, err := s.routeDecision(ctx, tenant, in, candidate.view, role, "model_choice")
+		if err != nil || !d.allowsProductPart() || choice.Action == "delegate" {
+			return d, err
+		}
+		decision.comparison[i] = relaySelectionPin{d.TargetID, d.Revision}
+	}
+	if _, err := s.plannedParts(ctx, tenant, in, decision); err != nil {
+		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
+	}
+	return decision, nil
+}
+
+// Only deterministic, per-product text derived from the human request may
+// pass. A model cannot create a forwarding instruction or a new recipient.
+func (s *RelayStore) plannedParts(ctx context.Context, tenant uint64, in RelayRouteInput, decision RelayDecision) ([]RelayProductQuestion, error) {
+	parts := ExpertComparison(in.Question)
+	if len(parts) == 0 {
+		for _, text := range strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' }) {
+			parts = append(parts, RelayProductQuestion{Question: strings.TrimSpace(text)})
+		}
+	}
+	if len(parts) < 2 || len(parts) > len(decision.comparison) ||
+		(len(parts) == 2 && decision.comparison[2].id != "") {
+		return nil, ErrRelayDenied
+	}
+	for i, p := range parts {
+		pin := decision.comparison[i]
+		if pin.id == "" || relayLocalOnly(p.Question) {
+			return nil, ErrRelayDenied
+		}
+		view, err := s.readRule(ctx, tenant, pin.id)
+		if err != nil || !view.Enabled || view.Rule == nil || view.Revision != pin.revision {
+			return nil, ErrRelayDenied
+		}
+		capability := discoveryCapability(view.Rule)
+		if p.Product != "" && !capability.namesProduct(p.Product) || capability.mention(p.Question) == "" {
+			return nil, ErrRelayDenied
+		}
+		for j, other := range parts {
+			if i != j && capability.mention(other.Question) != "" {
+				return nil, ErrRelayDenied
+			}
+		}
+		if ok, _ := capability.match(p.Question); !ok {
+			return nil, ErrRelayDenied
+		}
+		parts[i].Product = view.Rule.Name
+		parts[i].pin = pin
+	}
+	return parts, nil
+}

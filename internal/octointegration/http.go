@@ -13,11 +13,12 @@ import (
 )
 
 type Handler struct {
-	employee   employeeExpertServices
-	store      *Store
-	platform   *platformClient
-	relayProbe RelayProbe
-	relayBots  RelayBotDirectory
+	employee           employeeExpertServices
+	store              *Store
+	platform           *platformClient
+	relayProbe         RelayProbe
+	relayBots          RelayBotDirectory
+	relayChannelPolicy func(map[string]any) bool
 }
 
 func NewHandler(db *gorm.DB) *Handler {
