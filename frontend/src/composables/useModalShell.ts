@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { DialogPlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
 import { registerUnsavedChanges } from '@/utils/unsavedChanges'
@@ -41,14 +41,23 @@ function serialize(value: unknown): string {
 /** 页面上是否有 TDesign 的弹窗 / 抽屉 / 弹层处于打开状态 */
 function hasOpenTDesignOverlay(): boolean {
   if (typeof document === 'undefined') return false
-  const dialogCtx = document.querySelector<HTMLElement>('.t-dialog__ctx')
-  if (dialogCtx && dialogCtx.style.display !== 'none') return true
-  if (document.querySelector('.t-drawer--open')) return true
-  const popups = document.querySelectorAll<HTMLElement>('.t-popup')
-  for (const popup of popups) {
-    if (popup.style.display !== 'none') return true
+  return Array.from(document.querySelectorAll<HTMLElement>('.t-dialog__ctx, .t-drawer--open, .t-popup'))
+    .some(el => el.style.display !== 'none' && el.getClientRects().length > 0)
+}
+
+type Shell = { trigger: HTMLElement | null; escape: () => void }
+const stack: Shell[] = []
+// TDesign can remove a dialog at document level before the event reaches window.
+const escapeOwners = new WeakMap<KeyboardEvent, Shell>()
+function captureEscape(event: KeyboardEvent) {
+  const top = stack.at(-1)
+  if (top && event.key === 'Escape' && !event.repeat && !event.isComposing && !hasOpenTDesignOverlay()) {
+    escapeOwners.set(event, top)
   }
-  return false
+}
+function handleEscape(event: KeyboardEvent) {
+  const owner = escapeOwners.get(event)
+  if (owner && owner === stack.at(-1) && !event.defaultPrevented) owner.escape()
 }
 
 export function useModalShell(options: ModalShellOptions) {
@@ -96,20 +105,46 @@ export function useModalShell(options: ModalShellOptions) {
     })
   }
 
-  const onKeydown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || !options.visible()) return
-    if (options.ignoreEscape?.()) return
-    if (hasOpenTDesignOverlay()) return
-    requestClose()
+  const shell: Shell = {
+    trigger: null,
+    escape() {
+      if (!options.ignoreEscape?.()) requestClose()
+    },
   }
+  function leave() {
+    const index = stack.indexOf(shell)
+    if (index < 0) return
+    const trigger = shell.trigger
+    shell.trigger = null
+    stack.splice(index, 1)
+    if (!stack.length) {
+      window.removeEventListener('keydown', captureEscape, true)
+      window.removeEventListener('keydown', handleEscape)
+    }
+    if (index !== stack.length) return
+    const parent = stack.at(-1)
+    void nextTick(() => {
+      if (trigger?.isConnected && stack.at(-1) === parent) trigger.focus({ preventScroll: true })
+    })
+  }
+  watch(options.visible, visible => {
+    if (!visible) return leave()
+    if (typeof window === 'undefined') return
+    shell.trigger = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement : null
+    if (!stack.length) {
+      window.addEventListener('keydown', captureEscape, true)
+      window.addEventListener('keydown', handleEscape)
+    }
+    stack.push(shell)
+  }, { immediate: true, flush: 'sync' })
 
   let unregister: (() => void) | null = null
   onMounted(() => {
-    window.addEventListener('keydown', onKeydown)
     unregister = registerUnsavedChanges(() => options.visible() && isDirty())
   })
   onBeforeUnmount(() => {
-    window.removeEventListener('keydown', onKeydown)
+    leave()
     unregister?.()
   })
 

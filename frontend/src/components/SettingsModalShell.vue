@@ -24,7 +24,8 @@
                 <slot name="nav">
                   <template v-for="group in navGroups" :key="group.key">
                     <div class="nav-group-title">{{ group.label }}</div>
-                    <div v-for="item in group.items" :key="item.key" :class="['nav-item', { active: modelValue === item.key }]"
+                    <button v-for="item in group.items" :key="item.key" type="button" :disabled="loading"
+                      :aria-current="modelValue === item.key ? 'page' : undefined" :class="['nav-item', { active: modelValue === item.key }]"
                       :data-guide="navItemGuidePrefix ? `${navItemGuidePrefix}-${item.key}` : undefined"
                       @click="emit('update:modelValue', item.key)">
                       <slot name="nav-icon" :item="item" :active="modelValue === item.key">
@@ -32,7 +33,7 @@
                       </slot>
                       <span class="nav-label">{{ item.label }}</span>
                       <span v-if="showBadge(item)" :class="['nav-badge', item.badgeClass]">{{ item.badge }}</span>
-                    </div>
+                    </button>
                   </template>
                 </slot>
               </nav>
@@ -249,6 +250,18 @@ function showBadge(item: SettingsModalNavItem): boolean {
     padding-top: 2px;
   }
 
+  button.nav-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    box-sizing: border-box;
+    font-family: inherit;
+    line-height: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    &:focus-visible { outline: 2px solid var(--td-brand-color); outline-offset: -2px; }
+  }
+
   .nav-item {
     display: flex;
     align-items: center;
@@ -392,6 +405,22 @@ function showBadge(item: SettingsModalNavItem): boolean {
     display: flex;
     gap: 12px;
     flex-shrink: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .settings-modal-shell.agent-editor-shell {
+    padding: 8px;
+    .settings-container { flex-direction: column; }
+    .settings-sidebar { width: 100%; border: 0; }
+    .sidebar-header { padding: 14px 54px 10px 14px; }
+    .settings-nav { display: flex; flex: none; overflow-x: auto; padding: 8px; }
+    .nav-group-title { display: none; }
+    button.nav-item { width: auto; flex: none; white-space: nowrap; }
+    .settings-body > .content-wrapper { padding: 14px; }
+    .settings-footer { padding: 10px 14px; flex-wrap: wrap; gap: 10px; }
+    .settings-footer-note { flex-basis: 100%; max-height: 16vh; overflow-y: auto; }
+    .settings-footer-actions { flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
   }
 }
 

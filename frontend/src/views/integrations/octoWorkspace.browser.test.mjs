@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|ExpertPolicyButton|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -26,7 +26,7 @@ const modules = {
     const app = createApp({ render: () => h(RouterView) })
     app.use(createPinia()).use(i18n).use(TDesign).use(router)
     await router.isReady()
-    window.workspaceFixture = { router, ui: useUIStore(), menu: useMenuStore(), auth, deployment, calls }
+    window.workspaceFixture = { router, i18n: i18n.global, ui: useUIStore(), menu: useMenuStore(), auth, deployment, calls }
     app.mount('#app')
   `,
   empty: 'export default { render: () => null }',
@@ -34,7 +34,14 @@ const modules = {
     import { reactive } from 'vue'
     import { createI18n } from 'vue-i18n'
     import zh from '/src/i18n/locales/zh-CN.ts'
-    export default createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zh } })
+    import tw from '/src/i18n/locales/zh-TW.ts'
+    import en from '/src/i18n/locales/en-US.ts'
+    import ja from '/src/i18n/locales/ja-JP.ts'
+    import ko from '/src/i18n/locales/ko-KR.ts'
+    import ru from '/src/i18n/locales/ru-RU.ts'
+    export default createI18n({ legacy: false, locale: 'zh-CN', messages: {
+      'zh-CN': zh, 'zh-TW': tw, 'en-US': en, 'ja-JP': ja, 'ko-KR': ko, 'ru-RU': ru,
+    } })
     export const calls = []
     export const auth = reactive({
       currentTenantId: 1, effectiveTenantId: 1, currentTenantRole: 'admin',
@@ -107,6 +114,7 @@ const modules = {
         id, group_id: 'group', display_name: 'Fixture ' + id, account_id: 'account',
         name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true,
       }))
+      if (path.endsWith('/relay/policies/scope/area')) data = { revision: 0, mode: 'disabled', strategy: 'inherit', target_ids: [] }
       if (path.includes('/relay/targets?')) data = target ? [
         { ...target, name: target.rule.name, scope_ids: target.rule.scope_ids, responsibility: target.rule.responsibility, agent_count: 2 },
         { id: 'second', name: 'Another', revision: 1, bot_uid: 'peer', group_id: 'dedicated', account_id: 'account', enabled: false },
@@ -134,9 +142,12 @@ const modules = {
       if (path.endsWith('/octo-permissions')) return { data: {
         decision: 'allowed', reason: 'authorized', knowledge_count: 3, capabilities: { knowledge: 'allowed', files: 'denied', mcp: 'unknown' },
       } }
+      if (path.endsWith('/key/preview') && body.question === 'Unknown') return { data: {
+        revision: target.revision, dry_run: true, sent: false, candidate: false, reason: 'unrecognized_reason'
+      } }
       if (path.endsWith('/key/preview')) return { data: { revision: target.revision, dry_run: true, sent: false, candidate: body.question === 'Example?', reason: body.question === 'Example?' ? 'alias' : 'mixed_question' } }
       if (path.endsWith('/relay/profile/preview')) {
-        if (body.document === 'invalid') throw { status: 400 }
+        if (body.document === '# invalid') throw { status: 400 }
         return { data: { saved: false, sent: false, draft: {
           aliases: ['Dashboard'], exclusions: ['Shipping'], name: 'Other', responsibility: 'Other scope', business_context: 'Advertising reports',
           answer_exclusions: ['Project board'], positive_examples: ['Filter by date?'], negative_examples: null,
@@ -251,23 +262,73 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await expectWorkspace('/platform/channels/octo?scope=area', 'text=区域配置')
     await page.reload()
     await expectWorkspace('/platform/channels/octo?scope=area', 'text=区域配置')
-    await page.getByText('产品助手转询 ›').click()
+    // One scope entry, two independent dialogs. Inspecting a local restriction must not edit the shared target.
+    const products = page.locator('.scope-editor .product-bots')
+    const summary = products.locator('summary')
+    await summary.focus()
+    await page.keyboard.press('Enter')
+    await products.getByText('本区限制', { exact: true }).waitFor()
+    await products.getByText('共享目标', { exact: true }).waitFor()
+    await page.setViewportSize({ width: 390, height: 820 })
+    for (const [language, heading] of [
+      ['en-US', 'Product bots for this area'], ['zh-TW', '本區域可用的產品 Bot'], ['ja-JP', 'このエリアの製品 Bot'],
+      ['ko-KR', '이 영역의 제품 Bot'], ['ru-RU', 'Боты продуктов для этой области'], ['zh-CN', '本区域可用产品 Bot'],
+    ]) {
+      await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
+      await products.getByText(heading, { exact: true }).waitFor()
+      assert.equal(await products.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
+      assert.doesNotMatch(await products.innerText(), /channelTeam\.|octoWorkspace\.|agentEditor\./)
+    }
+    await page.setViewportSize({ width: 1400, height: 900 })
+    await products.getByText('外部专家权限 ›').click()
+    await page.locator('.expert-policy').getByText('此处仅限制当前群或子区，不影响其他区域。').waitFor()
+    await page.locator('.expert-policy').getByText('禁止使用', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.expert-policy').waitFor({ state: 'detached' })
+    assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.filter(call => call.path)), [])
+    await products.getByText('产品助手转询 ›').click()
     const relay = page.locator('.relay')
-    await relay.getByLabel('发问连接').selectOption('account')
+    const next = page.getByRole('button', { name: '下一步', exact: true })
+    const capture = async name => {
+      if (!process.env.OCTO_REVIEW_SCREENSHOTS) return
+      await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, name + '.png') })
+    }
+    await page.waitForFunction(() => document.querySelector('.relay [data-field="account"]')?.value === 'account')
+    assert.equal(await next.isDisabled(), true)
+    assert.equal(await relay.getByLabel('产品名称').isVisible(), false)
     assert.equal(await relay.getByLabel('转询专用群').locator('option[value=group]').count(), 0)
     await relay.getByLabel('转询专用群').selectOption('dedicated')
     await relay.getByLabel('群内产品 Bot').selectOption('expert')
+    await capture('product-target')
+    await next.click()
+    await page.getByText(/2 \/ 3 · 什么问题/).waitFor()
+    await page.setViewportSize({ width: 375, height: 812 })
+    for (const language of ['en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'ru-RU', 'zh-CN']) {
+      await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
+      await page.waitForFunction(() => document.querySelector('.relay')?.clientWidth < 375)
+      assert.doesNotMatch(await relay.innerText(), /octoWorkspace\.|agentEditor\./)
+      assert.equal(await relay.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
+    }
+    await capture('product-profile-narrow')
+    await page.setViewportSize({ width: 1400, height: 900 })
+    await page.getByRole('button', { name: /定位填写项.*产品名称/ }).click()
+    assert.equal(await relay.getByLabel('产品名称').evaluate(el => el === document.activeElement), true)
     await relay.getByLabel('产品名称').fill('Example')
     await relay.getByLabel('负责范围').fill('Example dashboard')
-    const save = page.getByRole('button', { name: '保存草稿' })
+    const save = page.getByRole('button', { name: '保存草稿', exact: true })
+    const saveAndCheck = page.getByRole('button', { name: '保存后预检', exact: true })
     const check = page.getByRole('button', { name: '预检', exact: true })
-    assert.equal(await check.isDisabled(), true)
+    assert.equal(await check.count(), 0)
     await save.click()
     await page.getByText('草稿已保存，未启用。').waitFor()
     assert.equal(await save.isDisabled(), true)
+    await page.getByRole('button', { name: '返回', exact: true }).click()
     assert.equal(await relay.getByLabel('发问连接').isDisabled(), true)
+    await relay.getByRole('button', { name: /另选目标/ }).waitFor()
+    await next.click()
     await check.click()
     await page.getByText(/已核验群成员/).waitFor()
+    await capture('product-activation')
     const activate = page.getByRole('button', { name: '确认启用', exact: true })
     const back = page.getByRole('button', { name: '返回', exact: true })
     assert.equal(await activate.isDisabled(), true)
@@ -275,30 +336,38 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await activate.isDisabled(), true)
     await back.click()
     await relay.getByLabel('产品名称').fill('Local')
-    assert.equal(await check.isDisabled(), true)
+    assert.equal(await check.count(), 0)
     await save.click()
     await relay.getByText(/配置或身份已变化/).waitFor()
     assert.equal(await save.isDisabled(), true)
     await relay.getByText('重新读取').click()
-    await relay.getByLabel(/其他 1 个区域/).waitFor()
+    await relay.getByText(/其他 1 个区域/).waitFor()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Example')
+    await relay.getByRole('button', { name: /恢复上次填写/ }).click()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Local')
     await relay.getByLabel('产品名称').fill('Edited')
-    assert.equal(await save.isDisabled(), true)
-    await relay.getByLabel(/其他 1 个区域/).check()
-    await save.click()
-    await page.getByText('草稿已保存，未启用。').waitFor()
+    assert.equal(await save.isEnabled(), true)
+    await saveAndCheck.click()
+    await page.getByText(/预检已过期/).waitFor()
     const relayWrites = await page.evaluate(() => window.workspaceFixture.calls.filter(call => call.path))
     const targets = '/api/v1/octo/relay/targets'
     assert.deepEqual(relayWrites.map(r => r.path), [targets, targets + '/key/rule', targets + '/key/preflight',
-      targets + '/key/rule', targets + '/key/rule'])
+      targets + '/key/rule', targets + '/key/rule', targets + '/key/preflight'])
     assert.deepEqual(relayWrites[0].body, { account_id: 'account', group_id: 'dedicated', bot_uid: 'expert' })
     assert.deepEqual(relayWrites[2].body, { revision: 2 })
     assert.deepEqual(relayWrites[4].body.rule.scope_ids, ['other', 'area'])
     assert.equal(relayWrites[4].body.revision, 3)
-    await check.click()
-    await page.getByText(/预检已过期/).waitFor()
     assert.equal(await activate.isDisabled(), true)
     await back.click()
+    await back.click()
+    await relay.getByRole('button', { name: /另选目标/ }).click()
+    assert.equal(await relay.getByLabel('群内产品 Bot').inputValue(), '')
+    assert.equal(await next.isDisabled(), true)
+    await relay.getByLabel('转询专用群').selectOption('dedicated')
+    await relay.getByLabel('群内产品 Bot').selectOption('expert')
+    await next.click()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Edited')
+    assert.equal(await save.isDisabled(), true)
     await check.click()
     await page.getByText(/每个来源/).waitFor()
     assert.equal(await activate.count(), 0)
@@ -337,23 +406,29 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByText('重新读取').click()
     await check.waitFor()
     assert.equal(await activate.count(), 0)
+    await relay.getByText('策略、别名、业务背景与示例').click()
     const reuse = relay.getByLabel('子区复用')
     assert.equal(await reuse.inputValue(), 'auto')
     await reuse.selectOption('fresh')
-    await relay.getByText('从能力说明导入').click()
+    if (!await relay.getByRole('button', { name: '复制采集提示词' }).isVisible()) await relay.getByText('从能力说明导入').click()
     await relay.getByRole('button', { name: '复制采集提示词' }).waitFor()
     const documentText = relay.getByLabel(/粘贴 CAPABILITIES/)
     const previewProfile = relay.getByRole('button', { name: '预览内容' })
     const applyProfile = relay.getByRole('button', { name: '填入空白项' })
-    await documentText.fill('invalid')
+    await documentText.fill('# invalid')
     await previewProfile.click()
     await relay.getByText(/无法预览/).waitFor()
     await documentText.fill('# Other')
     await previewProfile.click()
     await applyProfile.waitFor()
-    await documentText.fill('# Other product')
+    await documentText.fill('名称：New example\n职责：说明产品范围')
     assert.equal(await applyProfile.count(), 0)
     await previewProfile.click()
+    await relay.getByText(/已按普通介绍/).waitFor()
+    assert.equal(await page.evaluate(() => window.workspaceFixture.calls.at(-1).body.document), '# New example\n## 职责\n说明产品范围')
+    await relay.getByRole('button', { name: '采用新产品名称' }).click()
+    assert.equal(await relay.getByLabel('产品名称').inputValue(), 'Other')
+    await relay.getByLabel('产品名称').fill('Edited')
     if (process.env.OCTO_REVIEW_SCREENSHOTS) {
       await relay.locator('summary').first().evaluate(el => el.scrollIntoView({ block: 'start' }))
       await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'import.png') })
@@ -363,8 +438,18 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await relay.getByLabel('负责范围').inputValue(), 'Example dashboard')
     assert.equal(await relay.getByLabel(/业务背景/).inputValue(), 'Advertising reports')
     assert.equal(await reuse.inputValue(), 'fresh')
-    assert.equal(await check.isDisabled(), true)
-    await relay.getByLabel(/其他 1 个区域/).check()
+    assert.equal(await check.count(), 0)
+    await relay.getByText(/其他 1 个区域/).waitFor()
+    const aliases = relay.getByLabel('产品别名')
+    await aliases.fill('Alpha\n\nBeta\nalpha')
+    await relay.getByText('第 4 行与第 1 行重复，请保留一行。').waitFor()
+    await page.getByRole('button', { name: /定位填写项.*产品别名/ }).click()
+    assert.equal(await aliases.evaluate(el => el === document.activeElement), true)
+    await aliases.fill('Dashboard')
+    await relay.getByLabel(/业务背景/).fill('x'.repeat(161))
+    await relay.getByText(/请检查.*最多 160 字/).waitFor()
+    assert.equal(await save.isDisabled(), true)
+    await relay.getByLabel(/业务背景/).fill('Advertising reports')
     const terms = relay.getByLabel(/答偏关键词/)
     assert.equal(await terms.inputValue(), 'Project board')
     for (const bad of ['A', 'AA\naa', 'x'.repeat(41), Array.from({ length: 11 }, (_, i) => 'X' + i).join('\n')]) {
@@ -379,6 +464,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByLabel(/业务背景/).fill('blocked')
     await save.click()
     await page.getByText(/第 1 项含敏感内容/).waitFor()
+    assert.equal(await relay.getByLabel(/业务背景/).evaluate(el => el === document.activeElement && el.getAttribute('aria-invalid') === 'true'), true)
     assert.equal(await relay.getByLabel('产品别名').inputValue(), 'Dashboard')
     await relay.getByLabel(/业务背景/).fill('Advertising reports')
     await save.click()
@@ -421,21 +507,25 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await areaSelect.selectOption('other')
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText(/匹配此规则 · 产品别名/).waitFor()
+    await simulation.getByText('模拟完成，未发送。').waitFor()
     assert.deepEqual((await expertWrites()).slice(count), [{ path: targets + '/key/preview',
       body: { scope_id: 'other', role: 'member', question: 'Example?' } }])
     await simulation.getByPlaceholder('输入模拟问题').fill('Two questions')
     assert.equal(await simulation.getByText(/匹配此规则 · 产品别名/).count(), 0)
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText('问题包含多个请求，请拆开后分别模拟。').waitFor()
-    assert.deepEqual((await expertWrites()).slice(count).map(v => v.path), [targets + '/key/preview', targets + '/key/preview'])
+    await simulation.getByPlaceholder('输入模拟问题').fill('Unknown')
+    await simulation.getByRole('button', { name: '模拟匹配' }).click()
+    await simulation.getByText('暂时无法判断是否匹配。').waitFor()
+    assert.deepEqual((await expertWrites()).slice(count).map(v => v.path), Array(3).fill(targets + '/key/preview'))
     await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
     await row.getByText('配置', { exact: true }).click()
-    await relay.getByLabel(/确认变更将影响/).waitFor()
+    await next.waitFor()
     await relay.locator('.t-select__wrap').click()
     await page.locator('.t-select-option').filter({ hasText: 'Fixture extra' }).click()
     await relay.getByText('哪些人可以发起转询').click()
-    assert.equal(await page.getByText('保存草稿').isDisabled(), true)
-    await relay.getByLabel(/确认变更将影响/).check()
+    await next.click()
+    await relay.getByText(/变更将影响/).waitFor()
     await page.getByText('保存草稿').click()
     await page.getByText(/草稿已保存/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body.rule.scope_ids, ['other', 'area', 'extra'])
@@ -444,6 +534,9 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await center.getByText(/新增专家/).click()
     await relay.getByLabel('发问连接').waitFor()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), '')
+    assert.equal(await next.isDisabled(), true)
+    await page.getByRole('button', { name: /定位填写项.*来源范围/ }).click()
+    assert.equal(await relay.locator('.t-select__wrap').evaluate(el => el.contains(document.activeElement)), true)
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 2 })
     await relay.waitFor({ state: 'detached' })
     await page.evaluate(() => { window.workspaceFixture.auth.effectiveTenantId = 1 })

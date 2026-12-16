@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { expertProfilePrompt, unwrapProfileReply } from './octoExpertPrompt.ts'
+import { expertProfilePrompt, unwrapProfileReply, profilePreviewInput, hasUnknownProfileSections } from './octoExpertPrompt.ts'
 import { expertPromptLabels } from '../../i18n/locales/octoExpertPrompt.ts'
 
-test('collection prompt covers the read-only profile without asking for routing or credentials', () => {
+test('collection prompt covers the member profile without asking for routing or credentials', () => {
   const fields = Array.from(expertProfilePrompt.matchAll(/^## (.+)$/gm), match => match[1])
   assert.deepEqual(fields, ['职责', '产品别名', '业务背景', '排除项', '示例问题', '反例', '答偏关键词'])
   assert.match(expertProfilePrompt, /^# <必填，产品/m)
-  assert.match(expertProfilePrompt, /只读/)
+  assert.match(expertProfilePrompt, /办理的事项/)
+  assert.doesNotMatch(expertProfilePrompt, /只读|不调用工具|不代办操作/)
   assert.doesNotMatch(expertProfilePrompt, /account_id|group_id|bot_uid|roles|scope_ids|strategy|reuse_policy/)
   assert.equal(Object.keys(expertPromptLabels).length, 6)
   for (const labels of Object.values(expertPromptLabels)) {
@@ -27,4 +28,16 @@ test('only unwrap a single Markdown block before server preview', () => {
     '---\nname: Product\n---\n' + doc, '~~~\n' + '名'.repeat(22000) + '\n~~~']) {
     assert.equal(unwrapProfileReply(raw), raw)
   }
+})
+
+test('plain introductions use only a name and responsibility, preserving structured profiles and unknown fields for review', () => {
+  const doc = '# 云图\n## 职责\n解释报表和归因。'
+  assert.deepEqual(profilePreviewInput('解释报表和归因。', '云图'), { document: doc, plain: true })
+  assert.deepEqual(profilePreviewInput('名称：云图\n职责：解释报表和归因。', '其他'), { document: doc, plain: true })
+  for (const text of [doc, '名称：云图\nscope_ids: example', 'roles: member', '名称：云图\n职责：## 业务背景\n示例', 'a'.repeat(65537)]) {
+    assert.deepEqual(profilePreviewInput(text, '云图'), { document: text, plain: false })
+  }
+  assert.equal(profilePreviewInput('介绍：示例', '# 标题\n## 排除项').plain, false)
+  assert.equal(hasUnknownProfileSections(doc), false)
+  assert.equal(hasUnknownProfileSections(doc + '\n## 身份\n示例'), true)
 })

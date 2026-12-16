@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createI18n } from 'vue-i18n'
+import zh from '../../i18n/locales/zh-CN/channelTeam'
+import en from '../../i18n/locales/en-US/channelTeam'
 import type { OctoScope } from '@/api/octo'
 import { filterScopeKnowledgeRows, groupScopes, scopeKnowledgeRows, scopeQueryNote } from './octoScopeDisplay'
 
@@ -40,8 +43,12 @@ test('scope knowledge filtering searches names and IDs while keeping a stable na
 })
 
 test('show a source breakdown only for mixed grants outside edit mode', () => {
-  assert.equal(scopeQueryNote(['a', 'a'], 3, false), '本区直接绑定 1 个知识库，另有 2 个来自主群。')
+  const { global } = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zh, 'en-US': en } })
+  const translate = (key: string, params: Record<string, number> = {}) => global.t('channelTeam.area.' + key, params)
+  assert.equal(scopeQueryNote(['a', 'a'], 3, false, translate), '本区直接绑定 1 个知识库，另有 2 个来自主群。')
   for (const [ids, total, editing] of [[[], 2, false], [['a'], 1, false], [['a'], 3, true]] as const) {
-    assert.equal(scopeQueryNote(ids, total, editing), '直接绑定优先显示。')
+    assert.equal(scopeQueryNote(ids, total, editing, translate), '直接绑定优先显示。')
   }
+  global.locale.value = 'en-US'
+  assert.equal(scopeQueryNote(['a', 'a'], 3, false, translate), 'Direct knowledge bases: 1. From the parent group: 2.')
 })

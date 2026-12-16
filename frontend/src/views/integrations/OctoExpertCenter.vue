@@ -34,9 +34,9 @@
       </div>
     </t-loading>
     <OctoRelayDialog v-if="mode === 'edit'" :sources="sources" :target-id="selected?.id" @close="close" />
-    <t-dialog v-else-if="mode && selected" :visible="true" attach="body" width="min(500px, 94vw)"
-      :header="tr(mode) + ' · ' + (selected.name || selected.bot_uid)" @close="close">
-      <template #footer><t-button variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
+    <t-dialog :visible="mode === 'simulate' || mode === 'records'" destroy-on-close attach="body" width="min(500px, 94vw)"
+      :header="mode && selected ? tr(mode) + ' · ' + (selected.name || selected.bot_uid) : ''" @close="close">
+      <template #footer><t-button v-if="mode && mode !== 'edit'" variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
       <div v-if="mode === 'simulate'" class="simulation">
         <p>{{ tr('dryRun') }} {{ relay('exactSource') }} {{ relay('aliasHint') }}</p>
         <label>{{ tr('scope') }}
@@ -52,7 +52,11 @@
         </label>
         <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" />
         <t-button :loading="pending" :disabled="outsideSource || !scope || !question.trim()" @click="simulate">{{ tr('simulate') }}</t-button>
-        <span v-if="result" role="status">{{ resultHint }}</span>
+        <div v-if="result" role="status">
+          <strong>{{ tr('notSent') }}</strong>
+          <p v-if="selected">{{ t('octoWorkspace.relay.revision', { revision: selected.revision }) }}</p>
+          <p>{{ resultHint }}</p>
+        </div>
       </div>
       <template v-else-if="operations">
         <dl>
@@ -68,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listScopes, type OctoScope } from '@/api/octo'
 import { relayTargets, relayOperations, simulateRelay, type RelayTarget, type RelayOperations } from '@/api/octoRelay'
@@ -105,7 +109,7 @@ const resultHint = computed(() => {
     case 'negative_example': return tr('negativeMatch')
     case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
     case 'match': return hit()
-    default: return tr('miss')
+    default: return tr('unknownResult')
   }
 })
 const filtered = computed(() => {
@@ -146,7 +150,10 @@ async function load() {
     if (version === generation) loading.value = false
   }
 }
+let opener: HTMLElement | null = null
 function close() {
+  const trigger = opener
+  opener = null
   const refresh = mode.value === 'edit' || !!problem.value
   ++generation
   mode.value = undefined
@@ -155,9 +162,13 @@ function close() {
   question.value = scope.value = result.value = problem.value = ''
   role.value = 'member'
   if (refresh) void load()
+  void nextTick(() => {
+    if (!mode.value && trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true })
+  })
 }
-watch([question, scope, role], () => { result.value = '' }, { flush: 'sync' })
+watch([question, scope, role], () => { result.value = problem.value = '' }, { flush: 'sync' })
 function open(view: Mode, item?: RelayTarget) {
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   mode.value = view
   selected.value = item
   scope.value = item?.scope_ids?.[0] || ''
@@ -177,7 +188,7 @@ function simulate() {
     if (data.candidate) {
       result.value = ['name', 'alias', 'capability', 'positive_example'].includes(reason) ? 'match:' + reason : 'match'
     } else {
-      result.value = reason.startsWith('match') ? 'miss' : reason || 'miss'
+      result.value = reason.startsWith('match') ? 'unknown' : reason || 'unknown'
     }
   })
 }
