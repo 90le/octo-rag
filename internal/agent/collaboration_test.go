@@ -913,6 +913,65 @@ func TestRuntimeEventEnvelopePreservesCorrelationWithoutInventingApproval(t *tes
 	require.NotContains(t, body, "succeeded")
 }
 
+func TestGoalRevisionRemovesPreviousAnswersAndFilesFromReplay(t *testing.T) {
+	ctx := t.Context()
+	runtime, b := engineCollaboration(t)
+	_, err := runtime.SpawnBatch(ctx, b.Scope, []collaboration.SpawnRequest{
+		{Key: "keep", Name: "keep", Query: "keep report"},
+		{Key: "drop", Name: "drop", Query: "drop report"},
+	})
+	require.NoError(t, err)
+	var keep collaboration.RunRef
+	require.NoError(t, runtime.Store.Change(ctx, b.Scope, func(g *collaboration.Group) error {
+		for i, m := range g.Members {
+			run := m.Runs[0]
+			run.State = "succeeded"
+			run.Result = collaboration.Result{MessageID: run.ID, Answer: "evidence for " + m.Name, Artifacts: types.MessageArtifacts{{
+				URL: "resource://" + strings.Repeat(m.Name[:1], 22), FileName: m.Name + ".md", FileSize: 42, ContentHash: strings.Repeat("a", 64),
+			}}}
+			raw, err := json.Marshal(map[string]any{"session_id": m.SessionID, "result": run.Result})
+			if err != nil {
+				return err
+			}
+			run.Result.Answer = ""
+			g.NextSequence++
+			g.Events = append(g.Events, collaboration.Event{Sequence: g.NextSequence, Kind: "succeeded", RunID: run.ID, From: m.Name, Content: string(raw)})
+			if i == 0 {
+				keep = collaboration.RunRef{TaskID: m.ID, RunID: run.ID}
+			}
+		}
+		return nil
+	}))
+	e := &AgentEngine{}
+	e.SetCollaboration(b)
+	var messages []chat.Message
+	events, err := b.Poll(ctx)
+	require.NoError(t, err)
+	e.deliverCollaborationEvents(&messages, events, 0, false)
+	require.Len(t, e.collaborationArtifacts(), 2)
+	snap := RunSnapshot{CollaborationCursor: e.collaborationCursor(), CollaborationDeliveries: e.progress.collaborationDeliveries}
+	require.NoError(t, runtime.ReviseGoals(ctx, b.Scope, collaboration.GoalRevision{
+		RequestID: "change", Goal: "keep only", NoFiles: true, Keep: []collaboration.RunRef{keep},
+	}))
+	events, err = b.Poll(ctx)
+	require.NoError(t, err)
+	e.deliverCollaborationEvents(&messages, events, 0, false)
+	require.Empty(t, e.collaborationArtifacts())
+	require.Contains(t, messages[0].Content, "evidence for keep")
+	for _, m := range messages {
+		require.NotContains(t, m.Content, "evidence for drop")
+		require.NotContains(t, m.Content, "Reference: resource://")
+	}
+	restarted := &AgentEngine{}
+	restarted.SetCollaboration(&collaboration.Binding{Runtime: runtime, Scope: b.Scope})
+	require.NoError(t, restarted.restoreCollaborationDeliveries(ctx, &snap))
+	messages = nil
+	restarted.replayCollaborationDeliveries(&messages, 0, false)
+	require.Len(t, messages, 1)
+	require.Contains(t, messages[0].Content, "evidence for keep")
+	require.Empty(t, restarted.collaborationArtifacts())
+}
+
 func TestCollaborationArtifactsSurviveRecoveryAndKeepChildOrigins(t *testing.T) {
 	makeEvent := func(session, ref string) collaboration.Event {
 		payload, err := json.Marshal(map[string]any{

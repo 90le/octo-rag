@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -13,7 +14,7 @@ import (
 // checkedAnswerAt rechecks the parent-only projection, which verifies current
 // authority, terminal child events and artifact records. Never hold the turn
 // mutex over a database query or an authorization callback.
-func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBinding, answer string) string {
+func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBinding, answer string, plan *collaboration.Group) string {
 	t.mu.Lock()
 	group, skip := t.status.GroupID, t.stopping || t.failed
 	t.mu.Unlock()
@@ -25,6 +26,9 @@ func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBind
 	}
 	question := imQuestionText(&b.msg)
 	review := &teamEvidence{group: group, files: wantsTeamOutputs(question), question: question}
+	if plan != nil && plan.PlanRevision > 0 {
+		review.onlyCurrent(plan.ReviewGoals(nil), plan.FilesAllowed())
+	}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, b.service.db, b.sessionID, group)
 	if err == nil {
 		review.results = make(map[string]appservice.ChannelTaskOutput, len(outputs))
@@ -49,6 +53,17 @@ type teamEvidence struct {
 	results         map[string]appservice.ChannelTaskOutput
 	files           bool
 	batch           outputPointer
+	retained        map[string]string
+}
+
+// A progress snapshot can include retired runs. Never count them as failed
+// deliveries or accept an older attempt for the same retained assignment.
+func (e *teamEvidence) onlyCurrent(review collaboration.GoalReview, allowFiles bool) {
+	e.files = e.files && allowFiles
+	e.retained = make(map[string]string, len(review.Items))
+	for _, item := range review.Items {
+		e.retained[item.TaskID] = item.RunID
+	}
 }
 
 // Match the exact parent message, child execution, child ordinal and saved
@@ -145,12 +160,21 @@ func (t *octoTeamTurn) checkedGoals(answer string, e *teamEvidence) string {
 	}
 	var gaps []string
 	if t.status.GroupID != "" {
+		revised := e != nil && e.retained != nil
+		seen := make(map[string]bool)
 		for i, task := range t.status.Tasks {
+			if revised {
+				run, kept := e.retained[task.ID]
+				if !kept || task.RunID != run || run == "" || seen[task.ID] {
+					continue
+				}
+				seen[task.ID] = true
+			}
 			if issue := e.gap(task); issue != "" {
 				gaps = append(gaps, fmt.Sprintf("成员 %d %s", i+1, issue))
 			}
 		}
-		if len(t.status.Tasks) == 0 {
+		if (revised && len(seen) != len(e.retained)) || (!revised && len(t.status.Tasks) == 0) {
 			gaps = append(gaps, "当前计划的执行记录待核实")
 		}
 	}
@@ -160,5 +184,5 @@ func (t *octoTeamTurn) checkedGoals(answer string, e *teamEvidence) string {
 	if len(gaps) == 0 {
 		return answer
 	}
-	return "任务未全部完成。" + strings.Join(gaps, "，") + "。\n\n" + answer
+	return "部分完成。" + strings.Join(gaps, "，") + "。\n\n" + answer
 }

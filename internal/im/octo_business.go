@@ -90,6 +90,11 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			if prohibitSend {
 				return octobusiness.ErrDenied
 			}
+			if plan, err := currentTeamPlan(callCtx); err != nil || plan != nil {
+				// The immediate report sink has no versioned original. A
+				// collaboration must use the staged file tool instead.
+				return octobusiness.ErrDenied
+			}
 			if reporting, ok := sender.(interface {
 				SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
 			}); ok {

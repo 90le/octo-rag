@@ -29,17 +29,19 @@ var errAmbiguousOutput = errors.New("multiple matching output batches")
 
 // The mapping stores only version references, never file contents or storage URLs.
 type outputPointer struct {
-	Owner     string
-	Input     string
-	Message   string
-	Hashes    []string
-	States    []string        `json:",omitempty"`
-	Resends   []resendReceipt `json:",omitempty"`
-	Origins   []string        `json:",omitempty"`
-	Expires   int64
-	Uncertain bool
-	Staged    bool   `json:",omitempty"`
-	Version   string `json:",omitempty"`
+	Owner        string
+	Input        string
+	Message      string
+	Hashes       []string
+	States       []string        `json:",omitempty"`
+	Resends      []resendReceipt `json:",omitempty"`
+	Origins      []string        `json:",omitempty"`
+	Expires      int64
+	Uncertain    bool
+	GoalVersion  int64  `json:",omitempty"`
+	GoalDelivery bool   `json:",omitempty"`
+	Staged       bool   `json:",omitempty"`
+	Version      string `json:",omitempty"`
 }
 
 // Include the exact object and display name, not only the content. Never put
@@ -128,12 +130,28 @@ func (b *octoExecutionBinding) commitOutputBatch(
 	}
 	now := time.Now()
 	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(time.Duration(types.ArtifactRetentionDays()) * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
+	plan, e := currentTeamPlan(ctx)
+	if e != nil {
+		return e
+	}
+	if plan != nil && stage {
+		if plan.message != msg.ID {
+			return ErrScopeDenied
+		}
+		record.GoalDelivery = true
+		record.GoalVersion = plan.revision
+	}
 	if origins, ok := ctx.Value(teamOutputOriginsKey{}).([]string); ok {
 		if !stage || prior != 0 || len(origins) != len(files) {
 			return ErrScopeDenied
 		}
 		record.Origins = origins
 		for range origins {
+			record.States = append(record.States, "unknown")
+		}
+	}
+	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); record.GoalDelivery && !saveOnly && len(record.Origins) == 0 {
+		for range files {
 			record.States = append(record.States, "unknown")
 		}
 	}
@@ -166,6 +184,15 @@ func (b *octoExecutionBinding) commitOutputBatch(
 						!slices.Equal(o.Hashes, record.Hashes[:prior]) {
 						return ErrScopeDenied
 					}
+					if o.GoalDelivery != record.GoalDelivery {
+						return ErrScopeDenied
+					}
+					if o.GoalDelivery && len(o.States) > 0 {
+						if len(o.States) != prior || len(record.States) < prior {
+							return ErrScopeDenied
+						}
+						copy(list[0].States, o.States)
+					}
 					list[0].Expires = o.Expires
 					continue
 				}
@@ -182,6 +209,8 @@ func (b *octoExecutionBinding) commitOutputBatch(
 					return ErrScopeDenied
 				}
 				list[0].States, list[0].Origins = o.States, o.Origins
+				list[0].GoalDelivery = o.GoalDelivery
+				list[0].GoalVersion = o.GoalVersion
 				list[0].Resends = o.Resends
 				if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly && !uncertain && len(o.States) == 0 && len(o.Origins) == 0 {
 					for range files {

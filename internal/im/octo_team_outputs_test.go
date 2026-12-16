@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -179,9 +180,9 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
 	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
-	bindTextOutput(ctx, msg)
-	team := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
+	team := &octoTeamTurn{guarded: true, authorize: func(context.Context) error { return nil }}
 	ctx = team.attach(ctx, req.octoBinding)
+	bindTextOutput(ctx, msg)
 
 	c := types.ChannelCollaborationFromContext(ctx)
 	p, ok := types.PrincipalFromContext(ctx)
@@ -197,6 +198,7 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 		[]byte("PK\x03\x04worker-3-xlsx"),
 	}
 	g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
+	team.status.GroupID = msg.ID
 	for i, body := range payloads {
 		childSess := &types.Session{TenantID: 7, UserID: scope.UserID, Kind: types.SessionKindAgentDelegated}
 		require.NoError(t, db.Create(childSess).Error)
@@ -218,7 +220,9 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 		require.NoError(t, err)
 		run := &collaboration.Run{ID: childMsg.ID, State: "succeeded", Result: result}
 		g.Members = append(g.Members, &collaboration.Member{ID: fmt.Sprint(i + 1), Name: fmt.Sprint(i + 1), SessionID: childSess.ID, Runs: []*collaboration.Run{run}})
-		g.Events = append(g.Events, collaboration.Event{From: fmt.Sprint(i + 1), RunID: childMsg.ID, Kind: "succeeded", Content: string(evtPayload)})
+		team.status.Tasks = append(team.status.Tasks, types.ChannelCollaborationTask{ID: fmt.Sprint(i + 1), RunID: run.ID, Status: run.State})
+		g.NextSequence++
+		g.Events = append(g.Events, collaboration.Event{Sequence: g.NextSequence, From: fmt.Sprint(i + 1), RunID: childMsg.ID, Kind: "succeeded", Content: string(evtPayload)})
 	}
 	raw, err := json.Marshal(g)
 	require.NoError(t, err)
@@ -233,10 +237,30 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	require.Equal(t, 3, files.writes)
 	require.Equal(t, [][]byte{payloads[0], payloads[2]}, f.transport.sent)
 
+	plan, err := currentTeamPlan(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	stored, err := collaboration.NewStore(db).Read(ctx, scope)
+	require.NoError(t, err)
+	require.False(t, stored.ReviewGoals(nil).Complete)
+	require.Len(t, stored.DeliveryReceipts(), 3)
+	// Mirror runQA: the batch is still staged until persistence succeeds.
 	msg.Content, msg.IsCompleted = answer, true
-	f.service.persistIMDeliveredText(ctx, msg)
+	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
 	require.NoError(t, msgs.UpdateMessage(ctx, msg))
-	recordOctoOutputs(ctx, msg, nil)
+	recordOctoOutputs(ctx, msg, textArtifacts)
+	reply := &ReplyMessage{Content: answer}
+	require.NoError(t, plan.review(ctx, reply))
+	require.Equal(t, 1, strings.Count(reply.Content, "部分完成"))
+	require.Contains(t, reply.Content, "成员 2 第 1 件发送失败")
+	require.NotContains(t, reply.Content, "成员 1 第")
+	require.NotContains(t, reply.Content, "成员 3 第")
+	finish, err := plan.claim(ctx, bodyReceipt(reply.Content))
+	require.NoError(t, err)
+	require.NoError(t, finish("sent"))
+	_, err = plan.claim(ctx, bodyReceipt("stale answer"))
+	require.Error(t, err)
+
 	pointer, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
 	require.NoError(t, err)
 	require.Equal(t, []string{"sent", "failed", "sent"}, pointer.States)
@@ -266,6 +290,9 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	require.Len(t, f2.transport.sent, 1)
 	require.Equal(t, sha256.Sum256(payloads[1]), sha256.Sum256(f2.transport.sent[0]))
 	require.Equal(t, 3, files.writes)
+	stored, err = collaboration.NewStore(reopened).Read(t.Context(), scope)
+	require.NoError(t, err)
+	require.True(t, stored.ReviewGoals(nil).Complete, stored.DeliveryReceipts())
 }
 
 // TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining verifies:

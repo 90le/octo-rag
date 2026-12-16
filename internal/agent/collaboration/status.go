@@ -5,10 +5,11 @@ import "encoding/json"
 // StatusSnapshot is the public projection of a durable collaboration. It never
 // includes assignment text, provider configuration, leases or raw tool results.
 type StatusSnapshot struct {
-	GroupID  string       `json:"group_id"`
-	Revision int64        `json:"revision"`
-	Status   string       `json:"status"`
-	Tasks    []TaskStatus `json:"tasks"`
+	GroupID      string       `json:"group_id"`
+	Revision     int64        `json:"revision"`
+	PlanRevision int64        `json:"plan_revision"`
+	Status       string       `json:"status"`
+	Tasks        []TaskStatus `json:"tasks"`
 }
 
 // TaskStatus is the public current-run status of one child task.
@@ -22,6 +23,7 @@ type TaskStatus struct {
 	Status         string    `json:"status"`
 	Progress       *Progress `json:"progress,omitempty"`
 	PromptID       string    `json:"prompt_id,omitempty"`
+	WaitReason     string    `json:"wait_reason,omitempty"`
 	LatestMessage  string    `json:"latest_message,omitempty"`
 	ControlVersion int64     `json:"control_version"`
 	Actions        []string  `json:"actions"`
@@ -43,7 +45,7 @@ func (g *Group) StatusViewForAdmin() StatusSnapshot {
 
 func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 	out := StatusSnapshot{
-		GroupID: g.Scope.ID, Revision: g.Revision, Status: g.Status, Tasks: make([]TaskStatus, 0, len(g.Members)),
+		GroupID: g.Scope.ID, Revision: g.Revision, PlanRevision: g.PlanRevision, Status: g.Status, Tasks: make([]TaskStatus, 0, len(g.Members)),
 	}
 	for _, m := range g.Members {
 		if m.Inherited {
@@ -81,6 +83,19 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 			if e.From == m.Name && e.RunID == r.ID && e.Kind == "message" {
 				task.LatestMessage = e.Content
 				break
+			}
+		}
+		if g.PlanRevision > 0 && !g.AcceptsRun(m.ID, r.ID) {
+			task.Status, task.PromptID, task.LatestMessage, task.Progress = "cancelled", "", "", nil
+		} else if task.Status == "waiting" && g.Status == "active" {
+			if r.Remote != nil && r.Remote.RunID == r.ID && r.Remote.MemberID == m.ID && r.Remote.Attempt == r.Attempt &&
+				r.Remote.Receipt != "" && validRemotePlan(g, r) {
+				task.WaitReason = "product_reply"
+			} else if r.Prompt != nil && r.PromptID != "" && r.Prompt.ID == r.PromptID {
+				switch r.Prompt.Kind {
+				case "ask_user", "tool_approval", "mcp_oauth":
+					task.WaitReason = r.Prompt.Kind
+				}
 			}
 		}
 		out.Tasks = append(out.Tasks, task)

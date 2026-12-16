@@ -68,7 +68,8 @@ type Group struct {
 	// Revision is the database CAS version, never a caller-provided JSON field.
 	Revision        int64 `json:"-"`
 	InputBytes      int
-	SuccessorID     string // durable admission for a subsequent human turn
+	Goals           *GoalPlan `json:"goals,omitempty"`
+	SuccessorID     string    // durable admission for a subsequent human turn
 	ParentMessageID string
 	ParentOwner     string
 	ParentLease     time.Time
@@ -134,6 +135,9 @@ type Run struct {
 	Attempt         int          `json:"attempt"`
 	CancelRequested bool         `json:"cancel_requested"`
 	Result          Result       `json:"result"`
+	// InputRuns conservatively records other published results available to
+	// the delegating parent when this work was created.
+	InputRuns []string `json:"input_runs,omitempty"`
 	// DeliveredSequence fences automatic followups even when the executor cannot return a result.
 	DeliveredSequence int64  `json:"delivered_sequence,omitempty"`
 	PromptID          string `json:"prompt_id,omitempty"`

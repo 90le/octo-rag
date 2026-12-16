@@ -127,3 +127,14 @@ func (a *Adapter) acceptProgressStop(
 	a.finishNoReply(ctx, msg)
 	return complete()
 }
+
+// ActiveProgressInput accepts a native reply to a live card only. The IM
+// service still verifies task ownership, room and policy. Never read the
+// quoted display text as an identifier.
+func (a *Adapter) ActiveProgressInput(cardID string) string {
+	value, _ := a.progressOwners.Load(cardID)
+	if owner, ok := value.(*progressOwner); ok && owner != nil {
+		return owner.sourceID
+	}
+	return ""
+}

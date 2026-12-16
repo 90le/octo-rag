@@ -73,7 +73,7 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			if err := reserveInput(g, len(v.Query)); err != nil {
 				return ErrHistoryLimit
 			}
-			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: v.Query})
+			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns})
 		case "takeover":
 			if err := reserveInput(g, len(content)); err != nil {
 				return ErrHistoryLimit
@@ -103,6 +103,9 @@ func (g *Group) actions(m *Member, v *Run) []string {
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) ||
 		localParentExpired(g, now) || (active(v) && (v.CancelRequested || v.expired(now))) ||
 		(v.State == "running" && !now.Before(v.Lease)) {
+		return out
+	}
+	if g.PlanRevision > 0 && (!g.AcceptsRun(m.ID, v.ID) || !active(v)) {
 		return out
 	}
 	switch v.State {

@@ -198,7 +198,7 @@ func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member
 	var members []*Member
 	for _, original := range g.Members {
 		last := current(original)
-		if last == nil || active(last) || last.State == "taken_over" || last.State == "timed_out" {
+		if last == nil || last.CancelRequested || active(last) || last.State == "taken_over" || last.State == "timed_out" {
 			continue
 		}
 		m, run := *original, *last

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -504,6 +505,10 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		reportOutput(ctx, OutputProgress{Failed: len(artifacts)})
 		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前渠道不支持附件投递。"
 	}
+	plan, planErr := currentTeamPlan(ctx)
+	if planErr != nil || (plan != nil && (plan.revision != 0 || msg.ID != plan.message)) {
+		return imUnconfirmedArtifactAnswer(answer)
+	}
 	sendOne := func(fileName string, data []byte, contentType string) (string, error) {
 		if reporting, ok := sender.(interface {
 			SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
@@ -513,12 +518,36 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		return fileName, sender.SendGeneratedFile(callCtx, t.req.msg, fileName, data, contentType)
 	}
 	var sent, sentDisplay, failed, unknown []string
-	receipt := outputReceipts(ctx, len(artifacts))
+	report := outputReceipts(ctx, len(artifacts))
+	receipt := func(i int, state string) {
+		report(i, state)
+		if plan != nil {
+			if state != "sent" {
+				plan.markPartial()
+			}
+			if plan.binding.noteTeamReceipt(ctx, msg.ID, append(slices.Clone(textFiles), artifacts...), len(textFiles)+i, state) != nil {
+				t.uncertain = true
+				plan.markPartial()
+			}
+		}
+	}
+	deliver := func(i int, files types.MessageArtifacts, name string, data []byte, contentType string) (string, error) {
+		var display string
+		err := plan.sendFiles(callCtx, originalReceipts(len(textFiles)+i, files), func() error {
+			if plan != nil && (t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil) {
+				return ErrScopeDenied
+			}
+			var err error
+			display, err = sendOne(name, data, contentType)
+			return err
+		})
+		return display, err
+	}
 	bundled := false
 	if len(artifacts) > maxDirectIMArtifactFiles {
 		if zipData, memberNames, bundleErr := s.buildIMArtifactBundleZip(callCtx, t, artifacts); bundleErr == nil {
 			bundled = true
-			deliveredName, deliveryErr := sendOne("outputs-bundle.zip", zipData, "application/zip")
+			deliveredName, deliveryErr := deliver(0, artifacts, "outputs-bundle.zip", zipData, "application/zip")
 			state := outputDeliveryState(deliveryErr)
 			for i := range artifacts {
 				receipt(i, state)
@@ -568,7 +597,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-			deliveredName, deliveryErr := sendOne(artifact.FileName, data, contentType)
+			deliveredName, deliveryErr := deliver(idx, artifacts[idx:idx+1], artifact.FileName, data, contentType)
 			state := outputDeliveryState(deliveryErr)
 			receipt(idx, state)
 			if deliveryErr != nil {

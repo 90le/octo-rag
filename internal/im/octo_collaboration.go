@@ -76,14 +76,17 @@ type octoTeamTurn struct {
 	authorize func(context.Context) error
 	cancel    context.CancelFunc
 
-	mu                        sync.Mutex
-	control                   types.ChannelCollaborationControl
-	status                    types.ChannelCollaborationStatus
-	reportAttachments         func(string) types.MessageAttachments
-	memberPrompts             func(string) (string, []string)
-	stopping, sending, failed bool
-	references, files         int
-	deliveryGap               string
+	mu                         sync.Mutex
+	control                    types.ChannelCollaborationControl
+	status                     types.ChannelCollaborationStatus
+	reportAttachments          func(string) types.MessageAttachments
+	memberPrompts              func(string) (string, []string)
+	stopping, sending, failed  bool
+	references, files          int
+	guarded, revising, partial bool
+	assistantID                string
+	binding                    *octoExecutionBinding
+	deliveryGap                string
 }
 
 func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
@@ -91,6 +94,7 @@ func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 	defer t.mu.Unlock()
 	if !t.stopping && !t.sending {
 		t.control = control
+		t.guarded = t.guarded || control.Revise != nil
 	}
 }
 
@@ -104,7 +108,7 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 		next.Tasks[i] = task.Public(types.OctoTeamRoleLabel)
 	}
 	t.mu.Lock()
-	if t.stopping || t.sending || (t.status.GroupID != "" &&
+	if t.stopping || t.sending || next.PlanRevision < t.status.PlanRevision || (t.status.GroupID != "" &&
 		(t.status.GroupID != next.GroupID || t.status.Revision >= next.Revision)) {
 		t.mu.Unlock()
 		return
@@ -119,6 +123,9 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 }
 
 func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) context.Context {
+	t.mu.Lock()
+	t.binding = b
+	t.mu.Unlock()
 	ctx = context.WithValue(ctx, octoTeamTurnKey{}, t)
 	capability := &types.ChannelCollaboration{
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
@@ -352,11 +359,11 @@ func recordTeamFile(ctx context.Context) {
 // caller. It also survives a restart between acknowledgement and finish.
 func (t *octoTeamTurn) stageFollowup(ctx context.Context, b *octoExecutionBinding) {
 	t.mu.Lock()
-	status := t.status
+	status, partial := t.status, t.partial
 	t.mu.Unlock()
 	b.rememberTeam(ctx, octoTeamReceipt{
 		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID,
-		Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(),
+		Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(), Partial: partial,
 	}, t.policy)
 }
 
@@ -372,14 +379,14 @@ func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, resu
 	}
 	t.control = types.ChannelCollaborationControl{}
 	t.reportAttachments = nil
-	refs, files, status := t.references, t.files, t.status
+	refs, files, status, partial := t.references, t.files, t.status, t.partial
 	t.mu.Unlock()
 	if result == ProcessingCompleted || pending {
 		ReportTeamResult(ctx, refs, files)
 	}
 	receipt := octoTeamReceipt{
 		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID, Result: result,
-		Pending: pending, Status: status, FinishedAt: time.Now().Unix(),
+		Pending: pending, Status: status, FinishedAt: time.Now().Unix(), Partial: partial,
 	}
 	b.rememberTeam(ctx, receipt, t.policy)
 	return result

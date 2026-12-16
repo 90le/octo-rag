@@ -25,15 +25,14 @@ type ChannelTaskOutput struct {
 // ReadChannelTaskOutputs reconstructs the IM scope from this turn's trusted
 // capability. The worker leases have already ended by the time QA returns.
 func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, messageID string) ([]ChannelTaskOutput, error) {
-	chCap := types.ChannelCollaborationFromContext(ctx)
-	scope, err := channelCollaborationScope(ctx, chCap, sessionID, messageID)
-	if err != nil || db == nil || chCap.Reauthorize(ctx) != nil {
+	g, err := ReadChannelGoals(ctx, db, sessionID, messageID)
+	if err != nil || g.Status != "completed" {
 		return nil, collaboration.ErrScope
 	}
-	g, err := collaboration.NewStore(db).Read(ctx, scope)
-	if err != nil || g.Scope != scope || g.Status != "completed" || g.LocalOwner == "" || len(g.Members) > types.MaxCollaborationMembers {
-		return nil, collaboration.ErrScope
+	if !g.FilesAllowed() {
+		return nil, nil
 	}
+	scope := g.Scope
 	var out []ChannelTaskOutput
 	for _, m := range g.Members {
 		if m == nil || m.Inherited || len(m.Runs) == 0 || m.SessionID == "" || m.SessionID == sessionID {
@@ -41,6 +40,9 @@ func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, message
 		}
 		run := m.Runs[len(m.Runs)-1]
 		if run == nil || run.ID == "" || run.CancelRequested || run.Inherited || !run.Result.CanDeliverArtifacts(run.State) {
+			continue
+		}
+		if g.PlanRevision > 0 && !g.AcceptsRun(m.ID, run.ID) {
 			continue
 		}
 		// Finish publishes the answer into the mailbox and clears the duplicate in

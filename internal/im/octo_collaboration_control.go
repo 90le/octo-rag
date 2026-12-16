@@ -19,6 +19,7 @@ const (
 	teamDetails      = "查看详情"
 	teamStop         = "停止任务"
 	teamAdd          = "补充指令"
+	teamRevise       = "修改目标"
 	teamAsk          = "继续追问"
 	teamUnavailable  = "当前会话没有可操作的协作任务，请核对任务号。"
 	teamReceiptKey   = "octo_recent_teams"
@@ -29,6 +30,7 @@ type octoTeamCommand struct {
 	action, id, content string
 	fromCard            bool
 	nativeSlash         bool
+	nativeRevision      bool
 }
 
 func cutTeamField(s string) (string, string) {
@@ -75,6 +77,8 @@ func (c octoTeamCommand) valid() bool {
 		return c.id != "" && teamProgressID.MatchString(c.content)
 	case teamDetails, teamStop:
 		return c.content == ""
+	case teamRevise:
+		return c.nativeSlash && c.id != "" && c.content != ""
 	case teamAdd, teamAsk:
 		return c.id != "" && c.content != ""
 	}
@@ -122,6 +126,8 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	switch {
 	case !matched:
 		reply = teamUnavailable
+	case !c.valid() && c.action == teamRevise:
+		reply = "请引用原题或原卡，并复制 /status 任务号 中的修改目标指令。未修改任务。"
 	case !c.valid() && c.nativeSlash:
 		reply = "请先用 /tasks 查看任务号，再发送 /status 任务号。暂停、恢复或重试请复制详情中的完整指令。"
 	case !c.valid():
@@ -204,7 +210,12 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		if !closing && control.Control != nil {
 			summary += teamControlHints(t.id, status)
 		}
+		if !closing && control.Revise != nil && status.GroupID != "" {
+			summary += revisionHint(t.id, status)
+		}
 		return summary
+	case teamRevise:
+		return t.revise(ctx, c, b)
 	case "pause", "resume", "retry":
 		if closing || control.Control == nil {
 			return teamUnavailable
@@ -229,7 +240,7 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 type octoTeamReceipt struct {
 	ID, Owner, InputID string
 	Result             ProcessingResult
-	Pending            bool
+	Pending, Partial   bool
 	Status             types.ChannelCollaborationStatus
 	FinishedAt         int64
 }
@@ -344,6 +355,9 @@ func (r octoTeamReceipt) continueTurn(ctx context.Context, c octoTeamCommand, b 
 		switch result {
 		case ProcessingCompleted:
 			end = "已完成，汇总见原回复"
+			if r.Partial {
+				end = "部分完成，具体以原回复及最新文件回执为准"
+			}
 		case ProcessingStopped:
 			end = "已停止"
 		}

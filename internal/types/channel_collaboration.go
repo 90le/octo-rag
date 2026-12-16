@@ -24,6 +24,21 @@ type ChannelCollaboration struct {
 	Progress          func(ChannelCollaborationStatus)
 }
 
+// ChannelGoalRevision narrows an active turn. Only native, authenticated
+// replies may carry these references. The model is never given this handle.
+type ChannelGoalRevision struct {
+	RequestID string
+	Expected  int64
+	Goal      string
+	Keep      []ChannelRunRef
+	NoFiles   bool
+}
+
+// ChannelRunRef binds a task selection to the execution the user saw.
+type ChannelRunRef struct {
+	TaskID, RunID string
+}
+
 // ChannelCollaborationControl applies to exactly one admitted parent turn.
 // The channel must validate the actor, origin and replay key before dispatch.
 type ChannelCollaborationControl struct {
@@ -31,15 +46,17 @@ type ChannelCollaborationControl struct {
 	// Control is bound to the admitted parent. The runtime validates the
 	// task, run, allowed action and version again inside a single update.
 	Control    func(ctx context.Context, taskID, runID, action string, version int64) error
+	Revise     func(ctx context.Context, cmd ChannelGoalRevision) error
 	Supplement func(ctx context.Context, requestID, content string) error
 }
 
 // ChannelCollaborationStatus is the bounded public projection sent to channel
 // adapters. In particular it carries no model text, pricing or tool arguments.
 type ChannelCollaborationStatus struct {
-	GroupID  string
-	Revision int64
-	Tasks    []ChannelCollaborationTask
+	GroupID      string
+	Revision     int64
+	PlanRevision int64
+	Tasks        []ChannelCollaborationTask
 }
 
 // ChannelCollaborationTask IDs are for coalescing updates, not for display.

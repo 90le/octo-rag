@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -55,4 +56,27 @@ func TestOctoTeamEvidenceAndReceiptCoverage(t *testing.T) {
 	require.Contains(t, team.checkedGoals("answer", e), "第 2 件未核实保存")
 	team.status.Tasks = nil
 	require.Contains(t, team.checkedGoals("answer", e), "当前计划的执行记录待核实")
+}
+
+func TestOctoTeamGoalReviewIgnoresWithdrawnWorkOnly(t *testing.T) {
+	turn := &octoTeamTurn{status: types.ChannelCollaborationStatus{GroupID: "turn", PlanRevision: 1, Tasks: []types.ChannelCollaborationTask{
+		{ID: "a", RunID: "removed", Status: "cancelled"},
+		{ID: "b", RunID: "kept", Status: "succeeded"},
+	}}}
+	e := &teamEvidence{group: "turn", files: true, results: map[string]appservice.ChannelTaskOutput{
+		"kept": {RunID: "kept", Answer: "done"},
+	}}
+	current := collaboration.GoalReview{Items: []collaboration.GoalItem{{TaskID: "b", RunID: "kept"}}}
+	e.onlyCurrent(current, false)
+	require.Equal(t, "done", turn.checkedGoals("done", e))
+	e.files = true
+	e.onlyCurrent(current, true)
+	detail := turn.checkedGoals("done", e)
+	require.Contains(t, detail, "成员 2 第 1 件待核实")
+	require.NotContains(t, detail, "成员 1")
+	e.files = false
+	turn.status.Tasks[1].RunID = "stale"
+	require.Contains(t, turn.checkedGoals("done", e), "执行记录待核实")
+	e.onlyCurrent(collaboration.GoalReview{}, false)
+	require.Equal(t, "done", turn.checkedGoals("done", e))
 }

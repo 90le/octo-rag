@@ -165,6 +165,11 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 		return result, err
 	}
 	if token != "" {
+		// Resends are separate user operations. A member or the active
+		// parent cannot substitute an older task's original for a new file.
+		if plan, e := currentTeamPlan(ctx); e != nil || plan != nil {
+			return result, ErrScopeDenied
+		}
 		if t.consumed || token != t.token || !time.Now().Before(t.until) || t.blockSend || item.Input != t.item.Input {
 			return result, ErrScopeDenied
 		}

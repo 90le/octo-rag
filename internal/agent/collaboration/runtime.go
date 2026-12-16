@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,6 +160,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			if err := r.admission(g); err != nil {
 				return err
 			}
+			if g.PlanRevision > 0 {
+				return ErrConflict
+			} // A narrowing control cannot authorize a fresh delegation.
 			if g.Config != nil && len(g.Config.Members) > 0 {
 				profile := g.profile(req.Name)
 				if profile.Name != req.Name || profile.AgentID != req.AgentID {
@@ -182,6 +186,7 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 				ID: ids[i], Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(), Target: req.Target,
 				ConfigJSON: req.Config, Runs: []*Run{{ID: uuid.NewString(), State: "queued", Query: req.Query}},
 			})
+			current(g.Members[len(g.Members)-1]).InputRuns = g.publishedInputs("")
 			g.Requests[req.Key] = ids[i]
 		}
 		return nil
@@ -229,6 +234,9 @@ func (r *Runtime) Send(
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}
+		if g.PlanRevision > 0 {
+			return ErrConflict
+		}
 		if run.State == "needs_attention" || run.State == "taken_over" ||
 			(run.State == "timed_out" && (run.ToolStarted || run.PromptID != "" || !run.RetrySafe)) {
 			return errors.New("execution outcome is uncertain; create a new task only after checking its effects")
@@ -259,6 +267,12 @@ func (r *Runtime) Send(
 			}
 			m.Mail = append(m.Mail, Event{g.NextSequence, "root", run.ID, kind, query})
 			id = run.ID
+		}
+		next := current(m)
+		for _, input := range g.publishedInputs(next.ID) {
+			if !slices.Contains(next.InputRuns, input) {
+				next.InputRuns = append(next.InputRuns, input)
+			}
 		}
 		g.Requests[key] = id
 		return nil
@@ -920,7 +934,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			}
 		}
 		if len(followups) > 0 && g.Status == "active" && !v.CancelRequested && len(m.Runs) < 8 {
-			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n")})
+			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns})
 		}
 		// Plain messages remain available to subsequent turns. Followup messages
 		// have now been converted into work and must not create another turn.

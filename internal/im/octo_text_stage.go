@@ -20,11 +20,17 @@ type textOutputStage struct {
 	message                       types.Message
 	files                         types.MessageArtifacts
 	attempted                     []string
+	pendingVersions               []int64
 	unverified                    []string
 	closed, uncertain, saveFailed bool
 }
 
 func bindTextOutput(ctx context.Context, msg *types.Message) {
+	if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil && msg != nil && msg.Role == "assistant" {
+		team.mu.Lock()
+		team.assistantID = msg.ID
+		team.mu.Unlock()
+	}
 	stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
 	if stage == nil || msg == nil || msg.Role != "assistant" || msg.IsFallback || len(msg.Artifacts) != 0 {
 		return
@@ -52,8 +58,12 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 	return func(ctx context.Context, file *octobusiness.ReportArtifact) error {
 		stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
 		saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
+		plan, planErr := currentTeamPlan(ctx)
+		if planErr != nil {
+			return planErr
+		}
 		if stage == nil {
-			if saveOnly {
+			if saveOnly || plan != nil {
 				return ErrScopeDenied
 			}
 			return send(ctx, file)
@@ -113,6 +123,10 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		reportOutput(ctx, OutputProgress{Saved: 1})
 		if saveOnly {
 			return nil
+		}
+		if plan != nil {
+			stage.pendingVersions = append(stage.pendingVersions, plan.revision)
+			return teamFileDeferred{}
 		}
 		if err := validate(ctx); err != nil {
 			stage.uncertain = true
