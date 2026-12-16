@@ -58,7 +58,8 @@ func explicitRelease(q string) bool {
 	// A documented API call such as release() is not a publication.
 	q = strings.ReplaceAll(q, "release(", "(")
 	return containsAny(q, "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本", "版本发布",
-		"发布记录", "发布说明", "发布日志", "发布了什么", "发行版本", "最新发布", "release", "changelog")
+		"发布记录", "发布说明", "发布日志", "发布了什么", "发行版本", "最新发布",
+		"最新官方发布", "最新的官方发布", "release", "changelog")
 }
 
 func repositoryTarget(q string) bool {
@@ -77,8 +78,11 @@ func asksForRelease(q string, source bool) bool {
 			"latest version", "current version") {
 			continue
 		}
-		if source || repositoryTarget(q) || !containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
-			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base") {
+		// A request to locate a contract revision does not ask about the
+		// latest software release. Do not exempt a contract management app.
+		contractFile := documentLookup(clause) && containsAny(clause, "合同最新版", "合同的最新版", "合同版本号")
+		if source || repositoryTarget(q) || (!contractFile && !containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
+			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base")) {
 			return true
 		}
 	}
@@ -111,6 +115,11 @@ func documentLookup(q string) bool {
 		"版本是什么", "版本是多少", "更新了什么", "发布了什么", "是否支持", "是否兼容",
 		"是否真的支持", "真正支持", "核实是否支持", "what is the latest version", "does it support") {
 		return false
+	}
+	// Troubleshooting an error code uses the manual. An explicit request
+	// for the code path is still checked first by classifyNeeds.
+	if containsAny(q, "错误码", "错误代码") && containsAny(q, "怎么处理", "如何处理", "怎么解决", "如何解决", "是什么意思") {
+		return true
 	}
 	return sourceToolSetting(q) || containsAny(q, "哪个文件", "哪份文件", "哪些文件", "哪个文档", "哪份文档", "哪些文档",
 		"哪一个文件", "哪一份文件", "哪篇文档", "哪篇报告", "哪份报告", "哪个附件",

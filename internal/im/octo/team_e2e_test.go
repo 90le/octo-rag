@@ -302,6 +302,7 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 }
 
 type teamScenario struct {
+	chatOverride                  chat.Chat
 	name, mode, question          string
 	members                       []string
 	thread, cards, stop, approval bool
@@ -309,6 +310,8 @@ type teamScenario struct {
 }
 
 type teamBot struct {
+	bridge   *im.Service
+	sessions interfaces.SessionService
 	t        *testing.T
 	ctx      context.Context
 	adapter  *Adapter
@@ -618,6 +621,7 @@ func (p *teamPlatform) hasStage(state, label string) bool {
 // draft is deliberately wrong. Only genuine child mailbox deliveries in its
 // model input allow it to produce the final text.
 type teamModel struct {
+	chatOverride chat.Chat
 	interfaces.ModelService
 	t                                     *testing.T
 	members                               []string
@@ -642,7 +646,13 @@ func (m *teamModel) synthesizing() bool {
 	return m.finalAnswers > 0
 }
 
-func (m *teamModel) GetChatModel(context.Context, string) (chat.Chat, error) { return m, nil }
+func (m *teamModel) GetChatModel(context.Context, string) (chat.Chat, error) {
+	if m.chatOverride != nil {
+		return m.chatOverride, nil
+	}
+	return m, nil
+}
+
 func (m *teamModel) GetModelByID(context.Context, string) (*types.Model, error) {
 	return &types.Model{
 		ID: m.GetModelID(), TenantID: 1, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
@@ -883,7 +893,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		PromptTemplates: &config.PromptTemplatesConfig{},
 	}
 	b.model = &teamModel{
-		t: t, members: tc.members, releaseChildren: make(chan struct{}), releaseParent: make(chan struct{}),
+		t: t, members: tc.members, chatOverride: tc.chatOverride, releaseChildren: make(chan struct{}), releaseParent: make(chan struct{}),
 	}
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
@@ -923,6 +933,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	teams.BindRecovery(nil, nil, streams)
 	service := im.NewService(db, sessions, messages, tenants, agents, docs, kbs, streams,
 		nil, nil, nil, nil, cfg, nil, nil, nil)
+	b.bridge, b.sessions = service, sessions
 	service.RegisterAdapterFactory("octo", func(
 		_ context.Context, _ *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error,
 	) (im.Adapter, context.CancelFunc, error) {
