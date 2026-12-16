@@ -3,6 +3,7 @@ package chatpipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -62,6 +63,11 @@ func (p *PluginSearch) ActivationEvents() []types.EventType {
 func (p *PluginSearch) OnEvent(ctx context.Context,
 	eventType types.EventType, chatManage *types.ChatManage, next func() *PluginError,
 ) *PluginError {
+	strict := types.RequiresCompleteRetrieval(ctx)
+	if strict && (len(chatManage.SearchTargets) == 0 || ctx.Err() != nil) {
+		return ErrSearch.WithError(types.ErrIncompleteRetrieval)
+	}
+
 	// Check if we have search targets or web search enabled
 	hasKBTargets := types.HasKnowledgeRetrievalScope(
 		chatManage.SearchTargets,
@@ -120,6 +126,9 @@ func (p *PluginSearch) OnEvent(ctx context.Context,
 	}()
 
 	wg.Wait()
+	if strict && (kbSearchErr != nil || ctx.Err() != nil) {
+		return ErrSearch.WithError(types.ErrIncompleteRetrieval)
+	}
 	if kbSearchErr != nil && len(allResults) == 0 {
 		pipelineError(ctx, "Search", "kb_search_failed", map[string]interface{}{
 			"error": kbSearchErr.Error(),
@@ -437,8 +446,12 @@ func (p *PluginSearch) searchByTargets(
 	// Batch-fetch KB records to determine embedding model grouping.
 	// On failure, all targets fall into an empty-key group and HybridSearch
 	// computes the embedding per-KB (graceful degradation).
+	strict := types.RequiresCompleteRetrieval(ctx)
 	kbIDs := make([]string, 0, len(chatManage.SearchTargets))
 	for _, t := range chatManage.SearchTargets {
+		if strict && (t == nil || t.KnowledgeBaseID == "" || !types.IMKnowledgeScopeAllows(ctx, t.KnowledgeBaseID)) {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		kbIDs = append(kbIDs, t.KnowledgeBaseID)
 	}
 	var kbList []*types.KnowledgeBase
@@ -448,9 +461,14 @@ func (p *PluginSearch) searchByTargets(
 		for _, kb := range kbs {
 			if kb != nil {
 				kbMap[kb.ID] = kb
+			} else if strict {
+				return nil, types.ErrIncompleteRetrieval
 			}
 		}
 	} else {
+		if strict {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		pipelineWarn(ctx, "Search", "batch_kb_fetch_error", map[string]interface{}{
 			"error": err.Error(),
 		})
@@ -464,6 +482,20 @@ func (p *PluginSearch) searchByTargets(
 	groups := make(map[string][]*types.SearchTarget)
 	for _, t := range chatManage.SearchTargets {
 		key := modelKeyMap[t.KnowledgeBaseID] // empty string if unresolved
+		if strict {
+			kb := kbMap[t.KnowledgeBaseID]
+			if kb == nil || t.TenantID != kb.TenantID {
+				return nil, types.ErrIncompleteRetrieval
+			}
+			if !kb.IsVectorEnabled() || chatManage.DisableVectorMatch {
+				if !kb.IsKeywordEnabled() || kb.Type == types.KnowledgeBaseTypeFAQ || chatManage.DisableKeywordsMatch {
+					return nil, types.ErrIncompleteRetrieval
+				}
+				key = "" // Keyword-only targets do not need a vector.
+			} else if key == "" {
+				return nil, types.ErrIncompleteRetrieval
+			}
+		}
 		groups[key] = append(groups[key], t)
 	}
 
@@ -525,6 +557,10 @@ func (p *PluginSearch) searchByTargets(
 			searchableTargets := targets
 			if modelKey != "" && !disableVector {
 				emb, err := p.queryVector(ctx, targets[0].KnowledgeBaseID, queryText, chatManage.QueryImage)
+				if strict && (err != nil || len(emb) == 0) {
+					recordError(types.ErrIncompleteRetrieval)
+					return
+				}
 				if err != nil {
 					if len(chatManage.QueryImage) > 0 {
 						for _, target := range targets {
@@ -561,6 +597,18 @@ func (p *PluginSearch) searchByTargets(
 				} else {
 					queryEmbedding = emb
 				}
+			}
+
+			if strict {
+				// A combined call cannot prove coverage of each source. Reuse
+				// the vector but query one target at a time within each group.
+				for _, target := range searchableTargets {
+					if ctx.Err() != nil || p.searchSingleTarget(ctx, chatManage, target, queryText, queryEmbedding, disableVector, &mu, &results) != nil {
+						recordError(types.ErrIncompleteRetrieval)
+						return
+					}
+				}
+				return
 			}
 
 			// Separate full-KB targets (can be combined into one retrieval)
@@ -654,7 +702,11 @@ func (p *PluginSearch) searchSingleTarget(
 	mu *sync.Mutex,
 	results *[]*types.SearchResult,
 ) error {
+	strict := types.RequiresCompleteRetrieval(ctx)
 	if t.Type == types.SearchTargetTypeKnowledge && len(t.KnowledgeIDs) == 0 {
+		if strict {
+			return types.ErrIncompleteRetrieval
+		}
 		return nil
 	}
 
@@ -684,7 +736,25 @@ func (p *PluginSearch) searchSingleTarget(
 	if t.Type == types.SearchTargetTypeKnowledge {
 		params.KnowledgeIDs = t.KnowledgeIDs
 	}
+	if strict {
+		params.KnowledgeBaseIDs = []string{t.KnowledgeBaseID}
+		params.KnowledgeIDs = t.KnowledgeIDs
+		if len(params.KnowledgeIDs) == 0 && len(params.TagIDs) == 0 {
+			params.TagIDs = t.ScopeTagIDs
+		}
+	}
 	res, err := p.knowledgeBaseService.HybridSearch(ctx, t.KnowledgeBaseID, params)
+	if strict {
+		if err != nil {
+			return types.ErrIncompleteRetrieval
+		}
+		for _, row := range res {
+			if row == nil || row.KnowledgeBaseID != t.KnowledgeBaseID || row.KnowledgeID == "" ||
+				(len(t.KnowledgeIDs) > 0 && !slices.Contains(t.KnowledgeIDs, row.KnowledgeID)) {
+				return types.ErrIncompleteRetrieval
+			}
+		}
+	}
 	if err != nil {
 		pipelineWarn(ctx, "Search", "kb_search_error", map[string]interface{}{
 			"kb_id":       t.KnowledgeBaseID,

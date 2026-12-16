@@ -2,13 +2,13 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
-	"slices"
 )
 
 // applyFAQPostProcessing handles FAQ-specific post-processing: iterative retrieval
@@ -67,7 +67,14 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 			faqKBIDs[k.ID] = true
 		}
 	}
-	result := s.filterByNegativeQuestions(ctx, chunks, params.QueryText, faqKBIDs)
+	result, err := s.filterByNegativeQuestions(ctx, chunks, params.QueryText, faqKBIDs)
+	if err != nil {
+		return nil, err
+	}
+	if types.RequiresCompleteRetrieval(ctx) && listFull && len(chunks) > 0 && len(result) == 0 {
+		// Every visible candidate was filtered, but the requested pool was full.
+		return nil, types.ErrIncompleteRetrieval
+	}
 	logger.Infof(ctx, "Result count after negative question filtering: %d", len(result))
 	return result, nil
 }
@@ -93,13 +100,15 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 // instead of a silently truncated result set. Non-AppError failures
 // continue to break the loop with a warning and return whatever partial
 // uniqueChunks have been accumulated — preserving the existing behavior
-// for transient retrieve errors.
+// for transient retrieve errors. Strict local-first callers cannot use a
+// partial or failed iteration to justify an external handoff.
 func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Context,
 	groups []*storeGroup,
 	matchCount int,
 	queryText string,
 	initialDepth int,
 ) ([]*types.IndexWithScore, error) {
+	strict := types.RequiresCompleteRetrieval(ctx)
 	maxIterations := 5
 	// matchCount is caller-supplied, so both the seed and the per-iteration
 	// doubling are bounded by maxRetrievalPoolSize — otherwise a single request
@@ -130,6 +139,9 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 		retrieveResults, err := s.retrieveFromStores(
 			ctx, groups, retriever.EngineAwareNormalizer{})
 		if err != nil {
+			if strict {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			// Typed AppErrors must surface to HybridSearch so the user
 			// sees the failure rather than a silently truncated chunk
 			// list. Non-AppError failures (e.g. transient infra hiccups)
@@ -148,6 +160,10 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 
 		vectorLists, keywordLists := classifyRetrievalResults(ctx, retrieveResults)
 		if len(vectorLists) == 0 && len(keywordLists) == 0 {
+			if strict {
+				// The preceding shallower search returned a full list.
+				return nil, types.ErrIncompleteRetrieval
+			}
 			logger.Infof(ctx, "No results found at iteration %d", i+1)
 			break
 		}
@@ -171,6 +187,9 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 		if len(newChunkIDs) > 0 {
 			newChunks, err := s.listChunksByIDWithShared(ctx, tenantID, newChunkIDs)
 			if err != nil {
+				if strict {
+					return nil, types.ErrIncompleteRetrieval
+				}
 				logger.Warnf(ctx, "Failed to fetch chunks at iteration %d: %v", i+1, err)
 			} else {
 				for _, chunk := range newChunks {
@@ -185,9 +204,16 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 			if _, filtered := filteredOutChunks[result.ChunkID]; filtered {
 				continue
 			}
-			if chunkData, ok := chunkDataCache[result.ChunkID]; ok && chunkData.ChunkType == types.ChunkTypeFAQ {
-				if meta, err := chunkData.FAQMetadata(); err == nil && meta != nil &&
-					s.matchesNegativeQuestions(queryTextLower, meta.NegativeQuestions) {
+			chunkData := chunkDataCache[result.ChunkID]
+			if strict && chunkData == nil {
+				return nil, types.ErrIncompleteRetrieval
+			}
+			if chunkData != nil && chunkData.ChunkType == types.ChunkTypeFAQ {
+				meta, err := chunkData.FAQMetadata()
+				if strict && (err != nil || meta == nil) {
+					return nil, types.ErrIncompleteRetrieval
+				}
+				if err == nil && meta != nil && s.matchesNegativeQuestions(queryTextLower, meta.NegativeQuestions) {
 					filteredOutChunks[result.ChunkID] = struct{}{}
 					continue
 				}
@@ -218,6 +244,9 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 
 		// Increase TopK for next iteration. Once the cap is reached, another
 		// round would re-issue an identical query, so stop instead.
+		if strict && len(uniqueChunks) == 0 && (currentTopK >= maxRetrievalPoolSize || i+1 == maxIterations) {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		if currentTopK >= maxRetrievalPoolSize {
 			logger.Infof(ctx, "Retrieval depth cap %d reached, stopping iteration", maxRetrievalPoolSize)
 			break
@@ -237,14 +266,15 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 	chunks []*types.IndexWithScore,
 	queryText string,
 	faqKBIDs map[string]bool,
-) []*types.IndexWithScore {
+) ([]*types.IndexWithScore, error) {
+	strict := types.RequiresCompleteRetrieval(ctx)
 	if len(chunks) == 0 {
-		return chunks
+		return chunks, nil
 	}
 
 	queryTextLower := strings.ToLower(strings.TrimSpace(queryText))
 	if queryTextLower == "" {
-		return chunks
+		return chunks, nil
 	}
 
 	tenantID := types.MustTenantIDFromContext(ctx)
@@ -257,7 +287,7 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 		}
 	}
 	if len(chunkIDs) == 0 {
-		return chunks
+		return chunks, nil
 	}
 
 	// Batch fetch chunks to get negative questions. Shared-KB chunks belong to
@@ -265,9 +295,12 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 	// "not found, keep it" branch below let them bypass the filter.
 	allChunks, err := s.listChunksByIDWithShared(ctx, tenantID, chunkIDs)
 	if err != nil {
+		if strict {
+			return nil, types.ErrIncompleteRetrieval
+		}
 		logger.Warnf(ctx, "Failed to fetch chunks for negative question filtering: %v", err)
 		// If we can't fetch chunks, return original results
-		return chunks
+		return chunks, nil
 	}
 
 	// Build chunk map for quick lookup
@@ -281,6 +314,9 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 	for _, chunk := range chunks {
 		chunkData, ok := chunkMap[chunk.ChunkID]
 		if !ok {
+			if strict && (chunk.KnowledgeBaseID == "" || faqKBIDs[chunk.KnowledgeBaseID]) {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			// Not an FAQ candidate (not looked up), or not found: keep it
 			filteredChunks = append(filteredChunks, chunk)
 			continue
@@ -295,6 +331,9 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 		// Get FAQ metadata and check negative questions
 		meta, err := chunkData.FAQMetadata()
 		if err != nil || meta == nil {
+			if strict {
+				return nil, types.ErrIncompleteRetrieval
+			}
 			// If we can't parse metadata, keep the chunk
 			filteredChunks = append(filteredChunks, chunk)
 			continue
@@ -310,7 +349,7 @@ func (s *knowledgeBaseService) filterByNegativeQuestions(ctx context.Context,
 		filteredChunks = append(filteredChunks, chunk)
 	}
 
-	return filteredChunks
+	return filteredChunks, nil
 }
 
 // matchesNegativeQuestions checks if the query text matches any negative questions.

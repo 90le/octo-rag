@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,8 @@ import (
 
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/config"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/Tencent/WeKnora/internal/reranking"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -178,4 +181,176 @@ func TestSearchKnowledge_rejectsUnknownRequestedModel(t *testing.T) {
 	_, err := svc.SearchKnowledge(searchKnowledgeCtx(), []string{"kb-1"}, nil, nil, "q",
 		&types.KnowledgeSearchOptions{Rerank: &types.RerankOptions{ModelID: "missing"}})
 	require.Error(t, err)
+}
+
+// Exercise SearchKnowledge and its actual pipeline, replacing only the stores
+// and models. The two libraries deliberately share a vector space.
+type guardedKBSearch struct {
+	searchKBService
+	fault string
+}
+
+func (s *guardedKBSearch) GetKnowledgeBasesByIDsOnly(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error) {
+	rows, _ := s.searchKBService.GetKnowledgeBasesByIDsOnly(ctx, ids)
+	for _, kb := range rows {
+		kb.EmbeddingModelID = "shared"
+		kb.IndexingStrategy = types.DefaultIndexingStrategy()
+		if kb.ID == "second" {
+			switch s.fault {
+			case "partial metadata":
+				return rows, context.DeadlineExceeded
+			case "missing":
+				return rows[:1], nil
+			case "revoked":
+				kb.TenantID = 2
+			case "wiki only":
+				kb.IndexingStrategy = types.IndexingStrategy{WikiEnabled: true}
+			}
+		}
+	}
+	return rows, nil
+}
+
+func (s *guardedKBSearch) ResolveEmbeddingModelKeys(context.Context, []*types.KnowledgeBase) map[string]string {
+	return map[string]string{"first": "shared", "second": "shared"}
+}
+
+func (s *guardedKBSearch) GetQueryEmbedding(context.Context, string, string) ([]float32, error) {
+	if s.fault == "embedding" {
+		return nil, context.DeadlineExceeded
+	}
+	return []float32{1}, nil
+}
+
+func (s *guardedKBSearch) HybridSearch(ctx context.Context, id string, p types.SearchParams) ([]*types.SearchResult, error) {
+	if types.RequiresCompleteRetrieval(ctx) && !slices.Equal(p.KnowledgeBaseIDs, []string{id}) {
+		return nil, errors.New("cannot attest to combined coverage")
+	}
+	if id == "second" && s.fault == "partial hits" {
+		return nil, errors.New("private endpoint details")
+	}
+	if id == "first" && (s.fault == "hit" || s.fault == "wrong source" || s.fault == "partial hits") {
+		if s.fault == "wrong source" {
+			id = "other"
+		}
+		return []*types.SearchResult{{ID: "chunk", KnowledgeBaseID: id, KnowledgeID: "doc", Content: "current guidance", Score: 0.9}}, nil
+	}
+	return nil, nil
+}
+
+func TestSearchKnowledgeRequiresCompleteRetrieval(t *testing.T) {
+	ids := []string{"first", "second"}
+	base := types.WithIMKnowledgeScope(searchKnowledgeCtx(), ids)
+	strict := types.WithRequireCompleteRetrieval(base)
+	require.False(t, types.RequiresCompleteRetrieval(base))
+	for _, tc := range []struct {
+		fault string
+		want  int
+	}{
+		{"empty", 0},
+		{"hit", 1},
+		{"partial metadata", -1},
+		{"missing", -1},
+		{"revoked", -1},
+		{"wiki only", -1},
+		{"embedding", -1},
+		{"partial hits", -1},
+		{"wrong source", -1},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			models := newRerankModelService()
+			models.availableModels = nil // No configured model is a valid setup.
+			kbs := &guardedKBSearch{fault: tc.fault}
+			svc := newSearchKnowledgeService(t, nil, models, &fakeRetrieval{})
+			svc.knowledgeBaseService = kbs
+			svc.kbShareService = &fakeKBShareForAuth{}
+			events := chatpipeline.NewEventManager()
+			chatpipeline.NewPluginSearch(events, kbs, nil, nil, nil, nil, nil, nil, nil, nil)
+			chatpipeline.NewPluginRerank(events, models, nil)
+			chatpipeline.NewPluginMerge(events, nil, nil)
+			chatpipeline.NewPluginFilterTopK(events)
+			svc.eventManager = events
+			result, err := svc.SearchKnowledge(strict, ids, nil, nil, "guide", nil)
+			if tc.want < 0 {
+				require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+				require.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, result.Results, tc.want)
+			}
+			if tc.fault == "embedding" {
+				// Normal session search still degrades after the same failure.
+				result, err = svc.SearchKnowledge(base, ids, nil, nil, "guide", nil)
+				require.NoError(t, err)
+				require.Empty(t, result.Results)
+			}
+		})
+	}
+}
+
+type incompleteRanking struct {
+	scoredReranker
+	indices []int
+}
+
+func (r *incompleteRanking) Rerank(context.Context, string, []string) ([]rerank.RankResult, error) {
+	rows := make([]rerank.RankResult, len(r.indices))
+	for i, idx := range r.indices {
+		rows[i] = rerank.RankResult{Index: idx, RelevanceScore: .01}
+	}
+	return rows, nil
+}
+
+func TestSearchKnowledgeStrictRerank(t *testing.T) {
+	ctx := types.WithRequireCompleteRetrieval(searchKnowledgeCtx())
+	for _, tc := range []struct {
+		name    string
+		model   rerank.Reranker
+		loadErr error
+		pass    bool
+	}{
+		{"unavailable", nil, errors.New("private error"), false},
+		{"provider failure", &scoredReranker{err: context.DeadlineExceeded}, nil, false},
+		{"unscored results", &incompleteRanking{indices: []int{0}}, nil, false},
+		{"duplicate index", &incompleteRanking{indices: []int{0, 0, 2}}, nil, false},
+		{"invalid index", &incompleteRanking{indices: []int{0, 1, 3}}, nil, false},
+		{"all below threshold", &scoredReranker{scores: []float64{.01, .02, .03}}, nil, true},
+		{"candidate budget", &scoredReranker{scores: make([]float64, reranking.DefaultMaxCandidates)}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			models := newRerankModelService()
+			models.reranker, models.loadErr = tc.model, tc.loadErr
+			hits := threeHits()
+			if tc.name == "candidate budget" {
+				hits = slices.Repeat(hits, reranking.DefaultMaxCandidates/len(hits)+1)
+			}
+			svc := newSearchKnowledgeService(t, nil, models, &fakeRetrieval{results: hits})
+			got, err := svc.SearchKnowledge(ctx, []string{"kb-1"}, nil, nil, "guide", nil)
+			if tc.pass {
+				require.NoError(t, err)
+				require.Empty(t, got.Results)
+				require.Equal(t, types.RerankOutcomeAllBelowThreshold, got.Meta.Rerank.Outcome)
+			} else {
+				require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+				require.Nil(t, got)
+			}
+		})
+	}
+}
+
+func TestSearchKnowledgeStrictScopeAndCancellation(t *testing.T) {
+	ctx := types.WithRequireCompleteRetrieval(types.WithIMKnowledgeScope(searchKnowledgeCtx(), []string{"allowed"}))
+	models := newRerankModelService()
+	models.availableModels = nil
+	svc := newSearchKnowledgeService(t, nil, models, &fakeRetrieval{})
+	for _, ids := range [][]string{nil, {"allowed", "other"}} {
+		got, err := svc.SearchKnowledge(ctx, ids, nil, nil, "guide", nil)
+		require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+		require.Nil(t, got)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	got, err := svc.SearchKnowledge(ctx, []string{"allowed"}, nil, nil, "guide", nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, got)
 }

@@ -94,3 +94,49 @@ func TestApplyFAQPostProcessingSkipsScopeWithoutFAQ(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, chunks, out)
 }
+
+type failingFAQChunkRepo struct{ tenantScopedFAQChunkRepo }
+
+func (*failingFAQChunkRepo) ListChunksByID(context.Context, uint64, []string) ([]*types.Chunk, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestApplyFAQPostProcessingStrictCoverage(t *testing.T) {
+	kb := &types.KnowledgeBase{ID: "faq", TenantID: 1, Type: types.KnowledgeBaseTypeFAQ}
+	hits := []*types.IndexWithScore{{ChunkID: "c", KnowledgeBaseID: "faq", Score: .8}}
+	params := types.SearchParams{QueryText: "question", MatchCount: 2}
+	for _, tc := range []struct {
+		name        string
+		depth       int
+		retrieveErr error
+		repo        interfaces.ChunkRepository
+	}{
+		{"single store plain error", 1, context.DeadlineExceeded, nil},
+		{"deeper chunk read failed", 1, nil, &failingFAQChunkRepo{}},
+		{"initial chunk read failed", 2, nil, &failingFAQChunkRepo{}},
+		{"deeper chunk disappeared", 1, nil, &tenantScopedFAQChunkRepo{}},
+		{"initial chunk disappeared", 2, nil, &tenantScopedFAQChunkRepo{}},
+		{"malformed metadata", 1, nil, &tenantScopedFAQChunkRepo{chunks: map[string]*types.Chunk{
+			"c": {ID: "c", TenantID: 1, KnowledgeBaseID: "faq", ChunkType: types.ChunkTypeFAQ, Metadata: types.JSON("{")},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &fakeRetrieveEngineService{engineType: types.PostgresRetrieverEngineType, support: []types.RetrieverType{types.VectorRetrieverType}, canned: hits, cannedErr: tc.retrieveErr}
+			groups := []*storeGroup{{KBIDs: []string{kb.ID}, BaseParams: vectorParams("question"), Engine: buildBoundComposite(t, engine)}}
+			s := &knowledgeBaseService{chunkRepo: tc.repo}
+			ctx := newSharedAccessContext()
+			lookup := func(ctx context.Context) ([]*types.IndexWithScore, error) {
+				return s.applyFAQPostProcessing(ctx, kb, []*types.KnowledgeBase{kb}, hits, [][]*types.IndexWithScore{hits}, groups, params, tc.depth)
+			}
+			result, err := lookup(types.WithRequireCompleteRetrieval(ctx))
+			require.ErrorIs(t, err, types.ErrIncompleteRetrieval)
+			require.Nil(t, result)
+			// A regular search keeps its existing best-effort semantics.
+			result, err = lookup(ctx)
+			require.NoError(t, err)
+			if tc.retrieveErr == nil {
+				require.Len(t, result, 1)
+			}
+		})
+	}
+}
