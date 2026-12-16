@@ -68,6 +68,13 @@ func (f *relayLoopback) AskRelayProduct(ctx context.Context, t oi.RelayTarget, c
 	return receipt.ID, err
 }
 
+func (f *relayLoopback) ReviewRelayAnswer(_ context.Context, evidence []oi.RelaySummarySource) (string, error) {
+	if len(evidence) != 1 || evidence[0].Text != "参考设置说明" {
+		return "", oi.ErrRelayDenied
+	}
+	return "请查看配置指南。", nil
+}
+
 func (f *relayLoopback) ReplyRelayOrigin(_ context.Context, _ uint64, o oi.RelayOrigin, id, _, text string) (string, error) {
 	if o != f.source || id != "original" {
 		return "", oi.ErrRelayDenied
@@ -159,5 +166,5 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 	}
 	require.EqualValues(t, 1, creates.Load())
 	require.EqualValues(t, 1, sends.Load())
-	require.Equal(t, []string{"【产品助手 · Example】\n\n参考设置说明"}, grant.delivered)
+	require.Equal(t, []string{"请查看配置指南。"}, grant.delivered)
 }

@@ -14,6 +14,7 @@ import (
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/text/unicode/norm"
+	"gorm.io/gorm/clause"
 )
 
 // continueTopic runs before reserving a plan. Never migrate a sent or
@@ -50,6 +51,30 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if quote == "" && (row.UpdatedAt.After(before) || !f.uninterruptedTopic(ctx, row.CreatedAt, before, h.OriginalID)) {
 		return oi.ErrRelayDenied
 	}
+	if expert.Purpose() != "" {
+		current, e := f.load(ctx)
+		if e != nil {
+			return e
+		}
+		previous, ok := types.OctoAddressedQuestion(prior.Extra)
+		if !ok {
+			previous = prior.Content
+		}
+		// A new question about the same product does not necessarily refer
+		// to the preceding task. A new operation always needs its own turn.
+		if oi.RelayQuestionIntent(current.Question) != oi.RelayConsult ||
+			(quote == "" && !oi.IsRelayContinuation(current.Question) && !sameRelayQuestion(previous, current.Question)) {
+			return oi.ErrRelayTopicClosed
+		}
+	}
+	// Failure while inspecting an otherwise matching topic is not permission
+	// to silently send the same question via a new child.
+	linked := false
+	defer func() {
+		if !linked {
+			f.continuityBlocked = true
+		}
+	}()
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return err
@@ -57,11 +82,11 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if err = n.verify(ctx, t); err != nil {
 		return err
 	}
-	deleted, err := n.Adapter.relayThreadMissing(ctx, t.GroupID, h.SubareaID)
+	reason, err := n.Adapter.relayThreadReason(ctx, t.GroupID, h.SubareaID)
 	if err != nil {
 		return err
 	}
-	if !deleted {
+	if reason == "" {
 		// Do not send into a room with intervening traffic. A recovered
 		// receipt may already have sent this question, so leave reconciliation
 		// to the pinned plan and its exact question sequence.
@@ -77,6 +102,7 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 		}
 		f.followup, f.history = h.ID, h
 		f.origin.Generation = h.Generation
+		linked = true
 		return nil
 	}
 	// Keep the subject even when the immediately preceding input was only
@@ -98,16 +124,58 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if !ok {
 		q = prior.Content
 	}
-	if strings.ContainsAny(q, ";；\n\r") || !relayDisclosureSafe(q, true) {
+	if strings.ContainsAny(q, ";；\n\r") || (expert.Purpose() == "" && !relayDisclosureSafe(q, true)) ||
+		(expert.Purpose() != "" && oi.RelayQuestionIntent(q) != oi.RelayConsult) {
 		return oi.ErrRelayDenied
 	}
 	f.previousQuestion = strings.Join(strings.Fields(norm.NFKC.String(q)), " ")
+	if expert.Purpose() != "" {
+		f.previousQuestion = strings.TrimSpace(q)
+	}
 	if utf8.RuneCountInString(f.previousQuestion) > 240 {
+		if expert.Purpose() != "" {
+			return oi.ErrRelayDenied
+		}
 		f.previousQuestion = string([]rune(f.previousQuestion)[:240]) + "…（节选）"
 	}
 	f.followup, f.history = h.ID, h
 	f.previousGeneration = h.Generation
 	f.origin.Generation = h.Generation + 1
+	f.rebuildReason = reason
+	linked = true
+	return nil
+}
+
+func sameRelayQuestion(a, b string) bool {
+	normalized := func(s string) string {
+		return strings.TrimRight(strings.Join(strings.Fields(norm.NFKC.String(s)), " "), "。?!")
+	}
+	return strings.EqualFold(normalized(a), normalized(b))
+}
+
+// Persist the basis for replacement without copying prior messages. The
+// native thread claim remains the single write fence across processes.
+func (f *relayChannel) pinRebuild(ctx context.Context, t oi.RelayTarget, key string) error {
+	if key == "" || f.history.SubareaID == "" || t.ID != f.history.TargetID || t.Revision != f.history.Revision ||
+		f.origin.Generation != f.history.Generation+1 || (f.rebuildReason != "deleted" && f.rebuildReason != "inferred_unavailable") {
+		return oi.ErrRelayDenied
+	}
+	turns, err := f.store.ExistingRelayTurns(ctx, t.TenantID, f.origin, f.original)
+	if err != nil || len(turns) != 0 {
+		return oi.ErrRelayInFlight
+	}
+	pin := relayClaim{
+		TenantID: t.TenantID, Kind: "topic_rebuild", RequestKey: relayKey(key), TargetID: t.ID, Revision: t.Revision,
+		Child: relayKey(f.history.SubareaID), Receipt: f.rebuildReason,
+	}
+	db := f.source.db.WithContext(ctx)
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&pin).Error; err != nil {
+		return err
+	}
+	var saved relayClaim
+	if db.Where("tenant_id=? AND kind=? AND request_key=?", pin.TenantID, pin.Kind, pin.RequestKey).Take(&saved).Error != nil || saved != pin {
+		return oi.ErrRelayDenied
+	}
 	return nil
 }
 
@@ -146,25 +214,33 @@ func (f *relayChannel) CheckRelayPrevious(ctx context.Context, t oi.RelayTarget,
 // around a complete, consistent active roster. Archive, network, auth, bare
 // HTTP errors and malformed or changing pages never imply deletion.
 func (a *Adapter) relayThreadMissing(ctx context.Context, group, child string) (bool, error) {
+	reason, err := a.relayThreadReason(ctx, group, child)
+	return reason != "", err
+}
+
+func (a *Adapter) relayThreadReason(ctx context.Context, group, child string) (string, error) {
 	info, err := a.InspectRelayThread(ctx, group, child)
 	switch {
 	case errors.Is(err, errRelayDeleted):
-		return true, nil
+		return "deleted", nil
 	case errors.Is(err, errRelayQueryFailed):
 		if !a.relayChildAbsent(ctx, group, child) {
-			return false, err
+			return "", err
 		}
 		_, second := a.InspectRelayThread(ctx, group, child)
-		if errors.Is(second, errRelayQueryFailed) || errors.Is(second, errRelayDeleted) {
-			return true, nil
+		if errors.Is(second, errRelayDeleted) {
+			return "deleted", nil
 		}
-		return false, err
+		if errors.Is(second, errRelayQueryFailed) {
+			return "inferred_unavailable", nil
+		}
+		return "", err
 	case err != nil:
-		return false, err
+		return "", err
 	case info.Archived || !info.Writable:
-		return false, oi.ErrRelayTopicClosed
+		return "", oi.ErrRelayTopicClosed
 	default:
-		return false, nil
+		return "", nil
 	}
 }
 

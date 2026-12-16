@@ -81,6 +81,15 @@ func (f *singleTransport) finish(text string) {
 	f.syncPage.Messages = append(f.syncPage.Messages, answer)
 }
 
+type reviewedTransport struct{ *singleTransport }
+
+func (f reviewedTransport) ReviewRelayAnswer(_ context.Context, evidence []RelaySummarySource) (string, error) {
+	if len(evidence) != 1 || evidence[0].Question == "" {
+		return "", ErrRelayDenied
+	}
+	return "核对结果：" + evidence[0].DisplayName + "\n\n" + evidence[0].Text, nil
+}
+
 func singleFixture(t *testing.T) (*RelayStore, *singleTransport, RelayOrigin) {
 	t.Helper()
 	s, g, _, in := routeFixture(t, "auto")
@@ -89,7 +98,7 @@ func singleFixture(t *testing.T) (*RelayStore, *singleTransport, RelayOrigin) {
 		threadFixture:      &threadFixture{byKey: map[string]string{}, status: map[string]RelayThreadStatus{}},
 		replyReaderFixture: &replyReaderFixture{}, grant: g, inputs: map[string]RelayRouteInput{"original": in},
 	}
-	return NewStore(s.db).Relay(adapter), adapter, in.Origin
+	return NewStore(s.db).Relay(reviewedTransport{adapter}), adapter, in.Origin
 }
 
 // Re-open the persisted fixture through an independent SQLite connection.
@@ -104,7 +113,7 @@ func restartSingle(t *testing.T, s *RelayStore, adapter *singleTransport) *Relay
 	raw, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
-	return NewStore(db).Relay(adapter)
+	return NewStore(db).Relay(reviewedTransport{adapter})
 }
 
 func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
@@ -126,7 +135,7 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 	s = restartSingle(t, s, f)
 	_, err = s.StartSingleRelay(ctx, 1, o, "original", deadline)
 	require.ErrorIs(t, err, ErrRelayInFlight)
-	f.finish("设置页选择同步。token=reply-secret")
+	f.finish("设置页选择同步。")
 	complete, err := s.ResumeSingleRelay(ctx, 1, o, first.TurnID)
 	require.NoError(t, err)
 	require.Equal(t, "delivered", complete.Status)
@@ -137,7 +146,7 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 	require.NotEmpty(t, sent.key)
 	require.Contains(t, sent.text, "产品助手 · Example")
 	require.Contains(t, sent.text, "设置页选择同步")
-	require.NotContains(t, sent.text, "reply-secret")
+	require.Contains(t, sent.text, "核对结果")
 	require.NotContains(t, sent.text, "dedicated")
 	next := f.inputs["original"]
 	next.Question = "之后怎么办"
@@ -158,6 +167,27 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 	require.Len(t, f.deliveries, 2)
 }
 
+func TestSingleRelayNoUnreviewedAnswer(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{"no_reviewer", "设置页选择同步。"},
+		{"secret", "设置页选择同步。token=reply-secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			step, err := s.StartSingleRelay(t.Context(), 1, o, "original", time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			f.finish(tc.text)
+			if tc.name == "no_reviewer" {
+				s = NewStore(s.db).Relay(f)
+			}
+			_, err = s.ResumeSingleRelay(t.Context(), 1, o, step.TurnID)
+			require.ErrorIs(t, err, ErrRelayDenied)
+			require.Empty(t, f.deliveries)
+			require.Len(t, f.questions, 1)
+		})
+	}
+}
+
 func TestSingleRelayMarkdownAnswer(t *testing.T) {
 	const body = "## 说明：\n\n1. 查询  \n   - 查看结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 甲 | 正常 |\n\n```go\n\treturn nil\n```"
 	s, f, o := singleFixture(t)
@@ -168,7 +198,7 @@ func TestSingleRelayMarkdownAnswer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "delivered", done.Status)
 	require.Len(t, f.deliveries, 1)
-	require.Equal(t, "【产品助手 · Example】\n\n"+body, f.deliveries[0].text)
+	require.Equal(t, "核对结果：产品助手 · Example\n\n"+body, f.deliveries[0].text)
 	material, err := relayMaterial("    首行缩进\n" + body)
 	require.NoError(t, err)
 	require.Equal(t, "    首行缩进\n"+body, material)

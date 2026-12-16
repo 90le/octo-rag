@@ -12,7 +12,16 @@ import (
 // restart, must not invoke it or take delivery ownership.
 type memberReviewFixture struct {
 	*singleTransport
-	calls int
+	calls   int
+	reviews int
+}
+
+func (f *memberReviewFixture) ReviewRelayAnswer(_ context.Context, sources []RelaySummarySource) (string, error) {
+	f.reviews++
+	if len(sources) != 1 || sources[0].Question == "" || sources[0].Text != "依据需要核对" || sources[0].Local {
+		return "", ErrRelayDenied
+	}
+	return "缺少适用版本，请补充版本。", nil
 }
 
 func (f *memberReviewFixture) ReviewRelayEvidence(_ context.Context, _ RelayTarget, _ RelayTurn, result RelayReplyResult, digest string) (RelayReplyResult, string, error) {
@@ -71,6 +80,8 @@ func TestRelayMemberReadOnlyUntilEntryDelivery(t *testing.T) {
 		require.Equal(t, "delivered", step.Status)
 	}
 	require.Equal(t, 1, reviewer.calls)
+	require.Equal(t, 1, reviewer.reviews)
+	require.Equal(t, "缺少适用版本，请补充版本。", f.deliveries[0].text)
 	require.Len(t, f.deliveries, 1)
 	require.Len(t, f.questions, 1)
 }

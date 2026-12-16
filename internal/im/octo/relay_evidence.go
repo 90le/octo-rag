@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +44,14 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 	if err != nil {
 		return r, digest, err
 	}
-	if expert.Assess(r) == "" {
+	if r.Text == "" && len(r.Files) > 0 {
+		// A file ID can only be passed to the lead as an unverified candidate.
+		if err := f.CheckRelayOrigin(ctx, t, f.origin); err != nil {
+			return r, digest, err
+		}
+		return r, digest, nil
+	}
+	if expert.Purpose() == "" && expert.Assess(r) == "" {
 		return r, digest, nil
 	}
 	in, err := f.LoadRelayInput(ctx, t.TenantID, f.origin, f.original)
@@ -58,11 +66,25 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		question = f.products[index].Question
 	}
 	question = strings.Join(strings.Fields(norm.NFKC.String(question)), " ")
+	if expert.Purpose() != "" {
+		// Repeating a request for action to obtain evidence could perform it
+		// twice. A product's status is evidence, never an instruction.
+		if oi.RelayQuestionIntent(question) == oi.RelayRequest || oi.RelayActionResult(r.Text) != "unknown" {
+			if f.CheckRelayText(ctx, t, f.origin, f.original, "answer", r.Text) != nil {
+				return r, digest, oi.ErrRelayDenied
+			}
+			return r, digest, nil
+		}
+	}
+	seen := map[string]bool{}
 	for round := 0; ; round++ {
 		if f.CheckRelayText(ctx, t, f.origin, f.original, "answer", r.Text) != nil {
 			return r, digest, oi.ErrRelayDenied
 		}
 		need := expert.Assess(r)
+		if expert.Purpose() != "" && need == "" && oi.RelayNeedsCurrentEvidence(question, r.Text) {
+			need = "evidence"
+		}
 		switch need {
 		case "employee":
 			r.Status = "clarification"
@@ -71,7 +93,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		default:
 			return r, digest, nil
 		}
-		if round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1750 || strings.Contains(question, "不要追问") || strings.Contains(question, "只问一次") {
+		if round >= evidenceBudget(len(f.selected), index) || utf8.RuneCountInString(question) > 1750 || stopRelayFollowup.MatchString(question) {
 			if need == "off_topic" {
 				return offTopicResult(r, digest)
 			}
@@ -82,12 +104,16 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		if f.CheckRelayText(ctx, t, f.origin, f.original, "question", question) != nil {
 			return r, digest, oi.ErrRelayDenied
 		}
-		previous := r.Text
-		instruction := evidencePrompts[round]
-		if need == "off_topic" {
-			instruction = "能结合业务背景再核对一下产品含义吗？原问题："
+		seen[normalizedEvidence(r.Text)] = true
+		approved := question
+		if expert.Purpose() != "" {
+			trusted, ok := naturalRelayQuestion(in.Question, question)
+			if !ok {
+				return r, digest, oi.ErrRelayDenied
+			}
+			approved = trusted
 		}
-		prompt, e := expert.PrepareQuestion(instruction + question)
+		prompt, e := relaySupplement(expert, approved, need, round)
 		if e != nil {
 			return r, digest, e
 		}
@@ -95,7 +121,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		if err != nil {
 			return r, digest, err
 		}
-		if r.Text == previous {
+		if seen[normalizedEvidence(r.Text)] {
 			if need == "off_topic" {
 				return offTopicResult(r, digest)
 			}
@@ -104,6 +130,36 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 			return r, digest, nil
 		}
 	}
+}
+
+var stopRelayFollowup = regexp.MustCompile(`(?i)只问一次|只[需能]?问一[遍次]|(?:不要|别|无需|不必|不用|不能|请勿)(?:再)?(?:追问|补问|问第二次|联系)|ask only once|no follow[- ]?up`)
+
+func normalizedEvidence(text string) string {
+	return strings.ToLower(strings.TrimRight(strings.Join(strings.Fields(norm.NFKC.String(text)), ""), "。!?.,"))
+}
+
+func relaySupplement(expert oi.ExternalExpert, question, need string, round int) (string, error) {
+	if round < 0 || round >= len(evidencePrompts) {
+		return "", oi.ErrRelayDenied
+	}
+	if expert.Purpose() != "" {
+		if oi.RelayQuestionIntent(question) != oi.RelayConsult {
+			return "", oi.ErrRelayDenied
+		}
+		followup := "这个结论的依据是什么，适用于哪个版本和时间？"
+		if round == 1 {
+			followup = "能补充对应的资料名称和适用范围吗？"
+		}
+		if need == "off_topic" {
+			followup = "能核对一下这里指的具体产品和业务含义吗？"
+		}
+		return expert.PrepareQuestion(question + "\n" + followup)
+	}
+	instruction := evidencePrompts[round]
+	if need == "off_topic" {
+		instruction = "能结合业务背景再核对一下产品含义吗？原问题："
+	}
+	return expert.PrepareQuestion(instruction + question)
 }
 
 func offTopicResult(r oi.RelayReplyResult, digest string) (oi.RelayReplyResult, string, error) {
@@ -121,6 +177,9 @@ func (f *relayChannel) reviewRound(ctx context.Context, t oi.RelayTarget, row oi
 	db := f.source.db.WithContext(ctx)
 	// Pin the exact preceding span and approved excerpt before any write.
 	if row.State == "waiting" {
+		if err := f.checkRelaySupplement(ctx); err != nil {
+			return empty, "", err
+		}
 		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&pin).Error; err != nil {
 			return empty, "", err
 		}
@@ -155,6 +214,15 @@ func (f *relayChannel) reviewRound(ctx context.Context, t oi.RelayTarget, row oi
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) || row.State != "waiting" {
 		return empty, "", oi.ErrRelayDenied
+	}
+	// Apply the same wait decision at every prospective platform write.
+	// A previously committed answer above remains available for replay.
+	live := n.Check
+	n.Check = func(ctx context.Context, target oi.RelayTarget) error {
+		if err := f.checkRelaySupplement(ctx); err != nil {
+			return err
+		}
+		return live(ctx, target)
 	}
 	child, err := n.ResolveRelayThread(ctx, t, key, "")
 	if err != nil {

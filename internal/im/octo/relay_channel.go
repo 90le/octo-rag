@@ -25,6 +25,8 @@ type relayChannel struct {
 	previousGeneration int64
 	history            oi.RelayHistory
 	previousQuestion   string
+	rebuildReason      string
+	continuityBlocked  bool
 	localMiss          bool
 	localGap           bool
 	strategy           string
@@ -108,7 +110,7 @@ func (f *relayChannel) verifyExpertAccess(ctx context.Context, t oi.RelayTarget)
 // Compare the live roster with the audience approved in the Web console, not
 // with any in-band claims from the worker or the text of the source message.
 func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNative, error) {
-	if !t.Enabled || f.candidates[t.ID] != t || t.TenantID != f.in.TenantID || t.GroupID == f.msg.Extra["octo_group_id"] {
+	if f.continuityBlocked || !t.Enabled || f.candidates[t.ID] != t || t.TenantID != f.in.TenantID || t.GroupID == f.msg.Extra["octo_group_id"] {
 		return nil, oi.ErrRelayDenied
 	}
 	token, uid, err := f.store.RelaySender(ctx, t)
@@ -145,7 +147,11 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.verifyExpertAccess(ctx, t)
 	}
-	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true, purpose: expert.Purpose()}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}
@@ -179,33 +185,69 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 	if err != nil {
 		return oi.RelayThreadStatus{}, err
 	}
+	if f.rebuildReason != "" {
+		if current != "" || f.previousQuestion == "" || n.verify(ctx, t) != nil {
+			return oi.RelayThreadStatus{}, oi.ErrRelayDenied
+		}
+		if err := f.pinRebuild(ctx, t, key); err != nil {
+			return oi.RelayThreadStatus{}, err
+		}
+	}
 	return n.ResolveRelayThread(ctx, t, key, current)
 }
 
 // Check the final question size and disclosure policy before allocating a child.
 func (f *relayChannel) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string) error {
-	if err := f.relaySource.CheckRelayText(ctx, t, o, original, direction, text); err != nil || direction != "question" {
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
 		return err
 	}
-	_, err := f.prepareExpertQuestion(ctx, t, text)
+	if err := f.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != ""); err != nil || direction != "question" {
+		return err
+	}
+	_, err = f.prepareExpertQuestion(ctx, t, text)
 	return err
 }
 
 func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarget, text string) (string, error) {
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	if expert.Purpose() != "" {
+		in, e := f.load(ctx)
+		if e != nil {
+			return "", e
+		}
+		original, ok := naturalRelayQuestion(in.Question, text)
+		if !ok {
+			return "", oi.ErrRelayDenied
+		}
+		text = original
+	}
 	if f.previousQuestion != "" {
 		if t.ID != f.history.TargetID || t.Revision != f.history.Revision {
 			return "", oi.ErrRelayDenied
 		}
-		text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
-	}
-	expert, err := f.store.ExternalExpert(ctx, t)
-	if err != nil {
-		return "", err
+		if expert.Purpose() != "" {
+			// Never replay an action when recreating a missing child.
+			if oi.RelayQuestionIntent(f.previousQuestion) != oi.RelayConsult || oi.RelayQuestionIntent(text) != oi.RelayConsult {
+				return "", oi.ErrRelayDenied
+			}
+			if f.previousQuestion != text {
+				text = f.previousQuestion + "\n" + text
+			}
+		} else {
+			text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
+		}
 	}
 	return expert.PrepareQuestion(text)
 }
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
+	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
+		return "", err
+	}
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return "", err

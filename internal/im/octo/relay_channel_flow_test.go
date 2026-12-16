@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -39,6 +40,7 @@ type relayFlow struct {
 	loseReceipt            atomic.Bool
 	plainReplies           atomic.Bool
 	plainReads             atomic.Int32
+	wantReply              string
 	firstAnswer            string
 	secondAnswer           string
 	recipients             sync.Map
@@ -217,7 +219,11 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 					writeRelayFixture(t, w, "%s", `{"message_id":901}`)
 					return
 				}
-				if p.Reply.ID != "42" || !strings.Contains(p.Content, "参考设置说明") || strings.Contains(p.Content, relayDone) || strings.Contains(p.Content, "旧答案") {
+				want := f.wantReply
+				if want == "" {
+					want = "参考设置说明"
+				}
+				if p.Reply.ID != "42" || !strings.Contains(p.Content, want) || strings.Contains(p.Content, relayDone) || strings.Contains(p.Content, "旧答案") {
 					t.Error("invalid original reply")
 				}
 				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
@@ -345,13 +351,43 @@ func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...s
 	require.NoError(t, f.a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Input: string(data), Authority: encodeAuthority(scope)}).Error)
 	return im.ProductRelayInput{
 		TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
-		Channel: &f.channel, Scope: scope, Message: msg, Model: scriptedRelayModel,
+		Channel: &f.channel, Scope: scope, Message: msg,
 		Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
+		Model:    func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
 		Progress: func() {}, Local: func(context.Context) (string, error) { return "本地参考", nil },
 		Reply: func(ctx context.Context, text string) error {
 			return f.a.SendReply(ctx, msg, &im.ReplyMessage{Content: text, IsFinal: true})
 		},
 	}
+}
+
+// A deterministic entry model for transport tests. Keep the evidence visible
+// to verify which excerpts survive scheduling, replay and scope checks.
+type fixtureEvidenceModel struct{ relayEntryChat }
+
+func (fixtureEvidenceModel) Chat(_ context.Context, msgs []chat.Message, opts *chat.ChatOptions) (*types.ChatResponse, error) {
+	if len(msgs) == 2 && strings.Contains(msgs[1].Content, `"candidates"`) {
+		return &types.ChatResponse{Content: chooseFixtureProducts(msgs[1].Content)}, nil
+	}
+	var input struct {
+		Sources []oi.RelaySummarySource `json:"sources"`
+	}
+	if !opts.Isolated || len(msgs) != 2 || json.Unmarshal([]byte(msgs[1].Content), &input) != nil {
+		return nil, oi.ErrRelayDenied
+	}
+	var support []map[string]any
+	var excerpts []string
+	for i, source := range input.Sources {
+		if source.Text == "" {
+			continue
+		}
+		excerpt := []rune(source.Text)
+		text := string(excerpt[:min(len(excerpt), 100)])
+		excerpts = append(excerpts, text)
+		support = append(support, map[string]any{"source": i + 1, "quote": text})
+	}
+	content, err := json.Marshal(map[string]any{"answer": "已核对以下依据，请留意适用范围及可能的冲突。\n" + strings.Join(excerpts, "\n"), "support": support})
+	return &types.ChatResponse{Content: string(content)}, err
 }
 
 func (f *relayFlow) run(t *testing.T, in im.ProductRelayInput) (bool, error) {

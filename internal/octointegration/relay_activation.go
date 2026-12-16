@@ -108,7 +108,7 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	}
 	// Legacy read-only confirmation cannot opt into additional reasons
 	// for disclosure. A newer grant must explicitly approve that choice.
-	if view.Rule == nil || view.Rule.ConsultExpired || !req.Context && view.Rule.BusinessContext != "" {
+	if view.Rule == nil || view.Rule.ConsultExpired || view.Rule.Purpose != "" || !req.Context && view.Rule.BusinessContext != "" {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}

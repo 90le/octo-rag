@@ -33,6 +33,8 @@ type RelayNative struct {
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
 	dedicated bool
+	// Loaded from the active target revision, never a native message.
+	purpose string
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
 	previousChild string
@@ -120,9 +122,26 @@ func (n *RelayNative) verifyChild(ctx context.Context, t oi.RelayTarget, child s
 	return nil
 }
 
-// AskRelayProduct forwards the approved question verbatim after the native mention.
+// AskRelayProduct sends only the approved question with a native mention.
+// Enforce the narrower legacy policy here, never by appending instructions.
 func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
-	if key == "" || strings.TrimSpace(text) == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
+	if n == nil || strings.TrimSpace(text) == "" {
+		return "", oi.ErrRelayDenied
+	}
+	switch n.purpose {
+	case "":
+		if !oi.RelayDisclosureSafe(text, true) {
+			return "", oi.ErrRelayDenied
+		}
+	case oi.RelayConsult, oi.RelayRequest:
+		intent := oi.RelayQuestionIntent(text)
+		if intent != oi.RelayConsult && (n.purpose != oi.RelayRequest || intent != oi.RelayRequest) {
+			return "", oi.ErrRelayDenied
+		}
+	default:
+		return "", oi.ErrRelayDenied
+	}
+	if key == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
 		utf8.RuneCountInString(text) > 2000 {
 		return "", oi.ErrRelayDenied
 	}
@@ -290,8 +309,17 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 	// hidden by a cursor advance or restart. A quiet period determines only
 	// completion, never the sender, recipient or question association.
 	page, err := n.readReplies(ctx, t, child, question, start, start, 0)
-	if err != nil || !settleBody(page.Messages, after) {
+	if err != nil {
 		return page, err
+	}
+	if !settleBody(page.Messages, after) {
+		// An in-place card update may keep its original sequence. Do not
+		// advance a dedicated reader past an unresolved progress event.
+		if !slices.ContainsFunc(page.Messages, func(m oi.RelayReply) bool { return m.Final }) &&
+			slices.ContainsFunc(page.Messages, func(m oi.RelayReply) bool { return m.Kind == "progress" && m.SenderID == t.BotUID }) {
+			return oi.RelayReplyPage{Complete: true}, nil
+		}
+		return page, nil
 	}
 	select {
 	case <-ctx.Done():

@@ -246,21 +246,27 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if err != nil || source.Rule == nil || source.Revision != target.Revision || !source.Enabled {
 		return step, ErrRelayDenied
 	}
-	// File IDs remain untrusted candidates. Only the separate artifact pipeline
-	// may deliver them. Do not claim delivery for a file-only answer.
-	text, err := relayAnswerText(result.Text)
-	if err != nil {
-		return step, err
-	}
-	label := "产品助手"
-	if result.Status == "clarification" {
-		label = "产品助手需补充信息"
-	}
 	name, err := relayPlainText(source.Rule.Name)
 	if err != nil || strings.Contains(name, types.RedactedMemoryPlaceholder) || strings.ContainsAny(name, "【】") {
 		return step, ErrRelayDenied
 	}
-	answer := "【" + label + " · " + name + "】\n\n" + text
+	// An older plan keeps its original delivery key, never a bypass around
+	// the entry agent. A worker reply and a clarification both need review.
+	reviewer, ok := adapter.(RelayAnswerReviewer)
+	if !ok {
+		return step, ErrRelayDenied
+	}
+	evidence, err := relayAnswerSource("产品助手 · "+name, question, result)
+	if err != nil || (evidence.Text != "" && adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", evidence.Text) != nil) {
+		return step, ErrRelayDenied
+	}
+	answer, err := reviewer.ReviewRelayAnswer(ctx, []RelaySummarySource{evidence})
+	if err != nil || strings.TrimSpace(answer) == "" {
+		return step, ErrRelayDenied
+	}
+	if live, err := verify(); err != nil || live != question {
+		return step, ErrRelayDenied
+	}
 	if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", answer) != nil {
 		return step, ErrRelayDenied
 	}

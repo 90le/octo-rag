@@ -205,16 +205,25 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 	}
 	slices.SortFunc(page.Messages, func(a, b syncedGroupMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	out := make([]RelayMessage, 0, len(page.Messages))
-	seen := make(map[string]bool, len(page.Messages))
+	seen := make(map[string]RelayMessage, len(page.Messages))
 	for _, entry := range page.Messages {
 		if entry.Channel != channel || entry.Kind != 5 || entry.Sequence == 0 || entry.Sequence != after+1 {
 			return nil, errRelayProtocol
 		}
 		msg, err := decodeRelayMessage(entry)
-		if err != nil || seen[msg.ID] {
+		if err != nil {
 			return nil, errRelayProtocol
 		}
-		seen[msg.ID] = true
+		if prior, ok := seen[msg.ID]; ok {
+			// A progress card may be edited in place. A duplicated ID cannot
+			// change the sender, quote, native recipient or a final answer.
+			if prior.Type != 17 || msg.Type != 17 || prior.Text != "" || prior.SenderID != msg.SenderID ||
+				prior.QuoteID != msg.QuoteID || prior.quoteSender != msg.quoteSender ||
+				prior.MentionUID != msg.MentionUID || prior.ambiguousRecipient || msg.ambiguousRecipient {
+				return nil, errRelayProtocol
+			}
+		}
+		seen[msg.ID] = msg
 		out = append(out, msg)
 		after = entry.Sequence
 	}
