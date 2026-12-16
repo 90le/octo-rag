@@ -3,7 +3,9 @@ package im
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -173,6 +175,145 @@ func TestOctoResendOriginalWithoutGeneration(t *testing.T) {
 	require.Len(t, f.transport.sent, 1)
 	require.Equal(t, sha256.Sum256(f.data), sha256.Sum256(f.transport.sent[0]))
 	require.Contains(t, f.reply(t, req.msg), "原件")
+}
+
+func TestOctoResendOralSavedTimeline(t *testing.T) {
+	for _, batch := range []struct{ texts, binaries int }{{3, 0}, {0, 3}, {1, 2}, {1, 0}} {
+		for _, text := range []string{"文件发我？", "把刚才三个都发来", "把暂存的三个文件发给我", "现在发我吧", "把暂存的那几个发出来"} {
+			if _, counted := requestedBatchSize(text); counted && batch.texts+batch.binaries == 1 {
+				continue
+			}
+			t.Run(fmt.Sprintf("%d-%d-%s", batch.texts, batch.binaries, text), func(t *testing.T) {
+				f := newResendFixture(t)
+				f.save(t, false)
+				for _, question := range []string{"创建文件失败", "产品有哪些功能？"} {
+					req := f.admit(t, "owner", "group", question, "")
+					ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
+					recordOctoOutputs(ctx, &types.Message{
+						ID: req.msg.MessageID, SessionID: req.session.ID,
+						Role: "assistant", IsCompleted: true, IsFallback: question == "创建文件失败",
+					}, nil)
+					req.cancel()
+				}
+				item := f.saveDrafts(t, batch.texts, batch.binaries, "")
+				req := f.admit(t, "owner", "group", text, "")
+				old, err := req.octoBinding.findOutput(req.ctx, "octo:bot:1")
+				require.NoError(t, err)
+				require.Equal(t, "original-answer", old.Message)
+				f.service.executeQARequest(req)
+				require.Zero(t, f.transport.lookups)
+				require.Len(t, f.transport.sent, len(item.Hashes))
+				require.Equal(t, len(item.Hashes), f.files.reads)
+				for i, file := range f.messages.saved.Artifacts {
+					require.Equal(t, req.msg.MessageID+"/"+file.FileName, f.transport.target[i])
+					require.Equal(t, f.files.files[file.URL], f.transport.sent[i])
+				}
+			})
+		}
+	}
+}
+
+func TestOctoResendOralCommands(t *testing.T) {
+	command := func(text string) string {
+		return resendCommand(&IncomingMessage{Platform: platformOcto, MessageType: MessageTypeText, Content: text})
+	}
+	for text, count := range map[string]int{
+		"文件发我": 0, "文件发给我！ ": 0, "现在发给我吧": 0, "把刚才几个都发来": 0,
+		"把暂存的几个文件发出来": 0, "把暂存的文件发出来": 0, "把刚才暂存的发出来": 0, "把暂存的文件发给我": 0,
+		"把刚才那个发来": 1, "把暂存的那个文件发给我": 1, "把刚才两个文件都发来": 2,
+		"把暂存的3个文件发给我 ？ ": 3, "把刚才十一个都发来": 11, "把暂存的二十个文件发给我": 20,
+	} {
+		cmd := command(text)
+		require.NotEmpty(t, cmd, text)
+		n, counted := requestedBatchSize(cmd)
+		require.Equal(t, count != 0, counted, text)
+		require.Equal(t, count, n, text)
+	}
+	for _, text := range []string{"重新生成文件发我", "重做并把文件发给我", "新建三个文件现在发我", "修改后把暂存的文件发出来", "追加内容后文件发我", "覆盖文件发我", "不要把刚才三个都发来"} {
+		require.Empty(t, command(text), text)
+	}
+	edit := "修改文件 2 追加 文件发我？"
+	require.Equal(t, edit, command(edit))
+}
+
+func TestOctoResendOralBoundaries(t *testing.T) {
+	for _, scenario := range []string{"ambiguous", "count", "expired", "deleted", "revoked", "user", "chat", "thread"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newResendFixture(t)
+			f.saveDrafts(t, 2, 0, "")
+			user, chat, text := "owner", "group", "文件发我？"
+			switch scenario {
+			case "ambiguous":
+				f.saveDrafts(t, 1, 0, "")
+			case "count":
+				text = "把刚才三个都发来"
+			case "user":
+				user = "other"
+			case "chat":
+				chat = "subarea"
+			}
+			req := f.admit(t, user, chat, text, "")
+			b := req.octoBinding
+			switch scenario {
+			case "ambiguous":
+				_, err := b.findOutput(req.ctx, "")
+				require.ErrorIs(t, err, errAmbiguousOutput)
+			case "expired":
+				var row ChannelSession
+				require.NoError(t, b.outputMapping(f.service.db).First(&row).Error)
+				meta, list, err := outputPointers(row, b.scopeDigest)
+				require.NoError(t, err)
+				list[0].Expires = time.Now().Add(-time.Minute).Unix()
+				data, err := json.Marshal(list)
+				require.NoError(t, err)
+				meta[outputPointersKey] = string(data)
+				data, err = json.Marshal(meta)
+				require.NoError(t, err)
+				require.NoError(t, f.service.db.Model(&row).UpdateColumn("metadata", types.JSON(data)).Error)
+			case "deleted":
+				now := time.Now()
+				f.messages.saved.Artifacts[1].DeletedAt = &now
+			case "revoked":
+				f.files.onRead = func() { f.adapter.revoked.Store(true) }
+			case "thread":
+				b.msg.ThreadID, req.msg.ThreadID = "other-thread", "other-thread"
+			}
+			f.service.executeQARequest(req)
+			require.Empty(t, f.transport.sent)
+			if scenario == "revoked" {
+				require.Equal(t, 1, f.files.reads)
+			} else {
+				require.Zero(t, f.files.reads)
+			}
+			if scenario == "ambiguous" {
+				answer := f.reply(t, req.msg)
+				require.Contains(t, answer, "引用原提问")
+				require.Contains(t, answer, "查看文件")
+			}
+			if scenario == "count" {
+				require.Contains(t, f.reply(t, req.msg), "数量不符")
+			}
+		})
+	}
+}
+
+func TestOctoResendOralPartialRetry(t *testing.T) {
+	f := newResendFixture(t)
+	item := f.saveDrafts(t, 2, 1, "")
+	a := &retryProbe{resendTestAdapter: f.transport, failure: teamFileFailure{}, failAt: 1}
+	f.service.channels["channel"].Adapter = a
+	first := f.admit(t, "owner", "group", "现在发我吧", "")
+	f.service.executeQARequest(first)
+	require.Len(t, a.sent, 1)
+	retry := f.admit(t, "owner", "group", "把文件全部发给我", "")
+	partial, err := retry.octoBinding.findOutput(retry.ctx, item.Input)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sent", "failed", "saved"}, partial.deliveryStates())
+	f.service.executeQARequest(retry)
+	require.Len(t, a.sent, 3)
+	for i, file := range f.messages.saved.Artifacts {
+		require.Equal(t, f.files.files[file.URL], a.sent[i])
+	}
 }
 
 func TestOctoResendUncertainNeedsExplicitQuotedConfirmation(t *testing.T) {

@@ -25,6 +25,8 @@ type outputBindingKey struct{}
 
 const outputPointersKey = "octo_output_pointers_v1"
 
+var errAmbiguousOutput = errors.New("multiple matching output batches")
+
 // The mapping stores only version references, never file contents or storage URLs.
 type outputPointer struct {
 	Owner     string
@@ -210,6 +212,11 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				return ErrScopeDenied
 			}
 		}
+		// A save-only completion must finalize the exact checkpoint. Never
+		// recreate an evicted pointer from a stale in-memory snapshot.
+		if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly && !stage && !matched {
+			return ErrScopeDenied
+		}
 		if stage {
 			if prior != 0 && !matched {
 				return ErrScopeDenied
@@ -247,46 +254,76 @@ func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (o
 	if err != nil {
 		return outputPointer{}, err
 	}
-	if source == "" && len(list) != 1 {
-		return outputPointer{}, ErrScopeDenied
-	}
-	var match outputPointer
+	owner, now := b.ownerDigest(), time.Now().Unix()
+	var match, saved outputPointer
+	var matches, unsent int
 	for _, item := range list {
 		if source != "" && source != item.Input {
 			continue
 		}
-		if match.Input != "" || item.Input == "" || item.Owner != b.ownerDigest() ||
-			item.Expires <= time.Now().Unix() || item.Message == "" {
-			return outputPointer{}, ErrScopeDenied
+		if item.Input == "" || item.Owner != owner || item.Expires <= now || item.Message == "" {
+			if source != "" {
+				return outputPointer{}, ErrScopeDenied
+			}
+			continue
 		}
+		matches++
 		match = item
+		if source == "" && item.savedBatch() {
+			unsent++
+			saved = item
+		}
 	}
-	if match.Input == "" {
+	switch {
+	case unsent == 1:
+		return saved, nil
+	case source == "" && matches > 1:
+		return outputPointer{}, errAmbiguousOutput
+	case matches != 1:
 		return outputPointer{}, ErrScopeDenied
 	}
 	return match, nil
 }
 
-var batchRequest = regexp.MustCompile(`^把刚才([0-9]+|[一二两三四五六七八九十])个(?:文件)?都发来$`)
+// Match the whole utterance. A creation or revision followed by a send
+// instruction must never be interpreted as retrieval of an old original.
+var batchRequest = regexp.MustCompile(`^把(?:刚才(?:暂存的|的)?|暂存的)(?:([0-9]+|[一二两三四五六七八九十]+|那|那?几)个(?:文件)?|文件)?(?:都)?(?:发来|发给我|发出来)$`)
 
 func requestedBatchSize(text string) (int, bool) {
 	m := batchRequest.FindStringSubmatch(text)
-	if m == nil {
+	if m == nil || m[1] == "" || strings.HasSuffix(m[1], "几") {
 		return 0, false
+	}
+	if m[1] == "那" {
+		return 1, true
 	}
 	if n, err := strconv.Atoi(m[1]); err == nil {
 		return n, true
 	}
-	for i, r := range []rune("一二三四五六七八九十") {
-		if string(r) == strings.ReplaceAll(m[1], "两", "二") {
-			return i + 1, true
+	digit := func(s string) int {
+		for i, r := range []rune("一二三四五六七八九") {
+			if string(r) == s {
+				return i + 1
+			}
 		}
+		return 0
 	}
-	return 0, true
+	left, right, tens := strings.Cut(strings.ReplaceAll(m[1], "两", "二"), "十")
+	if !tens {
+		return digit(left), true
+	}
+	if left == "" {
+		left = "一"
+	}
+	tensDigit, units := digit(left), digit(right)
+	if tensDigit == 0 || (right != "" && units == 0) {
+		return 0, true // malformed counts fail the count check, never send all
+	}
+	return 10*tensDigit + units, true
 }
 
 func (p outputPointer) savedBatch() bool {
-	if p.Staged || p.Uncertain || len(p.Resends) != 0 || len(p.States) != len(p.Hashes) || len(p.Hashes) < 2 {
+	if p.Staged || p.Uncertain || len(p.Resends) != 0 || len(p.States) != len(p.Hashes) || len(p.Hashes) == 0 {
 		return false
 	}
 	return !slices.ContainsFunc(p.States, func(state string) bool { return state != "saved" })
@@ -303,7 +340,7 @@ func resendCommand(msg *IncomingMessage) string {
 	if isOutputEdit(text) {
 		return text // punctuation can be part of the requested text
 	}
-	text = strings.Trim(text, "。！!?？")
+	text = strings.TrimRight(text, "。！!?？.，,、… \t\r\n")
 	if selection, selected := parseOutputSelection(text); selected &&
 		(selection.number >= 0 || msg.Quote != nil || strings.ContainsAny(text, "0123456789+- \t")) {
 		return text
@@ -312,7 +349,7 @@ func resendCommand(msg *IncomingMessage) string {
 		return text
 	}
 	switch text {
-	case "文件发我", "文件发给我", "把文件发我", "把文件发给我", "请把文件发给我", "把刚才的文件发给我", "请把刚才的文件发给我":
+	case "文件发我", "文件发给我", "把文件发我", "把文件发给我", "请把文件发给我", "请把刚才的文件发给我", "现在发我吧", "现在发给我吧":
 		return "重发文件"
 	case "重发文件", "再发一次文件", "重新发送文件", "文件没收到", "刚才的报告没收到", "确认重发文件":
 		return text
@@ -352,8 +389,12 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		return true
 	}
 	selection, selected := parseOutputSelection(text)
+	// Keep numbered selections, edits and /send bound to the original quote.
+	unquotedDrafts := req.msg.Quote == nil && req.msg.octoOutputCommand == "" &&
+		(text == "把文件全部发给我" || text == "查看文件")
 	unquotedList := req.msg.Quote == nil && req.msg.octoOutputCommand == "查看文件"
-	if selected && !unquotedList && (req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
+	if selected && !unquotedDrafts && !unquotedList &&
+		(req.msg.Quote == nil || req.msg.Quote.SenderID != req.msg.UserID || selection.number < 0) {
 		if isOutputEdit(text) {
 			reply(outputEditHelp)
 			return true
@@ -376,11 +417,22 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		source = id
 	}
 	item, err := b.findOutput(ctx, source)
+	if errors.Is(err, errAmbiguousOutput) {
+		reply("有多批文件可选，请引用原提问并回复「查看文件」确认清单。未发送附件。")
+		return true
+	}
 	if err != nil {
 		reply(unavailable)
 		return true
 	}
 	if selected {
+		if unquotedDrafts {
+			if !hasUnsentOutputs(item.deliveryStates()) {
+				reply("请引用原提问回复「查看文件」确认清单。未发送附件。")
+				return true
+			}
+			selection.firstDelivery = selection.all && item.savedBatch()
+		}
 		s.handleOutputSelection(ctx, req, sender, item, selection, reply)
 		return true
 	}
@@ -389,7 +441,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply("原任务的文件数量不符，请引用原提问查看文件清单。未发送。")
 		return true
 	}
-	if (text == "重发文件" || counted) && item.savedBatch() {
+	if (text == "重发文件" || batchRequest.MatchString(text)) && item.savedBatch() {
 		s.handleOutputSelection(ctx, req, sender, item, outputSelection{all: true, firstDelivery: true}, reply)
 		return true
 	}
@@ -470,10 +522,19 @@ func (s *Service) deliverOriginal(callCtx context.Context, incoming *IncomingMes
 	return originalSent
 }
 
+func currentOctoOutputs(ctx context.Context) (types.MessageArtifacts, bool) {
+	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	outputs, uncertain := textOutputSnapshot(ctx)
+	if turn != nil {
+		outputs = append(outputs, turn.outputs...)
+		uncertain = uncertain || turn.uncertain
+	}
+	return outputs, uncertain
+}
+
 // Index only outputs actually collected by this turn, after the assistant
 // message was saved. A previous session artifact in model text is never a grant.
 func recordOctoOutputs(ctx context.Context, msg *types.Message, textFiles []types.MessageArtifact) {
-	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
 	if msg == nil || msg.IsFallback || !msg.IsCompleted {
 		return
 	}
@@ -481,11 +542,7 @@ func recordOctoOutputs(ctx context.Context, msg *types.Message, textFiles []type
 	if binding == nil {
 		return
 	}
-	outputs, uncertain := textOutputSnapshot(ctx)
-	if turn != nil {
-		outputs = append(outputs, turn.outputs...)
-		uncertain = uncertain || turn.uncertain
-	}
+	outputs, uncertain := currentOctoOutputs(ctx)
 	outputs = append(outputs, textFiles...)
 	if len(outputs) == 0 {
 		return

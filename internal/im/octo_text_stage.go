@@ -20,6 +20,7 @@ type textOutputStage struct {
 	message                       types.Message
 	files                         types.MessageArtifacts
 	attempted                     []string
+	unverified                    []string
 	closed, uncertain, saveFailed bool
 }
 
@@ -50,7 +51,11 @@ func textOutputSnapshot(ctx context.Context) (types.MessageArtifacts, bool) {
 func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.ReportSink {
 	return func(ctx context.Context, file *octobusiness.ReportArtifact) error {
 		stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+		saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
 		if stage == nil {
+			if saveOnly {
+				return ErrScopeDenied
+			}
 			return send(ctx, file)
 		}
 		stage.mu.Lock()
@@ -60,6 +65,13 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		if stage.closed || !ok || file == nil || b == nil || stage.message.ID == "" ||
 			stage.message.SessionID != b.sessionID || ctx.Err() != nil {
 			return ErrScopeDenied
+		}
+		if saveOnly {
+			p, ok := octobusiness.PrincipalFromContext(ctx)
+			if !ok || p.TenantID != b.tenantID || p.UserID != b.msg.UserID || p.MessageID != b.msg.MessageID ||
+				!octobusiness.WantsFileSaveOnly(p.MessageText) {
+				return ErrScopeDenied
+			}
 		}
 		validate := func(check context.Context) error {
 			if check.Err() != nil || octobusiness.ValidateFileDeliveryAuthority(check) != nil {
@@ -74,27 +86,34 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		// A failed text request must not select a different sandbox file
 		// with the same name during finalization.
 		stage.attempted = append(stage.attempted, file.Name)
+		fail := func(reason string) error {
+			if saveOnly {
+				// The save-only receipt lists failures separately from saved files.
+				stage.unverified = append(stage.unverified, safeIMOutputName(file.Name))
+			} else {
+				stage.saveFailed = true
+			}
+			reportOutput(ctx, OutputProgress{SaveFailed: true})
+			return errors.New(reason)
+		}
 		data := []byte(file.Content)
 		artifact, err := collector.PersistDeliveredText(ctx, b.sessionID, stage.message.ID, b.tenantID, file.Name, data, validate)
 		if err != nil {
-			stage.saveFailed = true
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return errors.New("原件未保存，本次未发送文本附件")
+			return fail("原件未保存，本次未发送文本附件")
 		}
 		saved, err := s.readIMArtifact(ctx, artifact)
 		if err != nil || !bytes.Equal(saved, data) || artifact.FileName != file.Name || validate(ctx) != nil {
-			stage.saveFailed = true
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return errors.New("原件校验未完成，本次未发送文本附件")
+			return fail("原件校验未完成，本次未发送文本附件")
 		}
 		batch := append(slices.Clone(stage.files), artifact)
 		if b.commitOutputBatch(ctx, &stage.message, batch, true, true, len(stage.files)) != nil {
-			stage.saveFailed = true
-			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return errors.New("原件登记未确认，本次未发送文本附件")
+			return fail("原件登记未确认，本次未发送文本附件")
 		}
 		stage.files = batch
 		reportOutput(ctx, OutputProgress{Saved: 1})
+		if saveOnly {
+			return nil
+		}
 		if err := validate(ctx); err != nil {
 			stage.uncertain = true
 			reportOutput(ctx, OutputProgress{Uncertain: 1})

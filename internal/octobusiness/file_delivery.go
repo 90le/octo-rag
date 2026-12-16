@@ -197,7 +197,7 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 			"不要发文件", "不要发附件", "不用发文件", "不用发附件", "不发文件", "不发附件",
 			"不要文件", "不用文件", "不需要文件", "无需文件",
 			"不要附件", "不用附件", "不需要附件", "无需附件",
-			"不要生成文件", "不用生成文件", "不需要生成文件", "无需生成文件",
+			"不要生成", "不用生成文件", "不需要生成文件", "无需生成文件",
 			"不要输出文件", "不用输出文件", "禁止外发",
 			"only save in sandbox", "keep in sandbox", "no file attachment",
 		} {
@@ -576,7 +576,7 @@ func NewFileDeliveryTool() types.Tool { return &fileDeliveryTool{} }
 func (*fileDeliveryTool) Name() string { return "deliver_text_file" }
 
 func (*fileDeliveryTool) Description() string {
-	return "Deliver a small UTF-8 text file to the current conversation only when explicitly requested. " +
+	return "Create a small UTF-8 text file only when explicitly requested. A save-only request stages it without sending. " +
 		"Use the requested filename and complete text with relevant source references. For binary files, " +
 		"generate them in the session sandbox output directory instead. Do not choose a recipient or " +
 		"read a server path. Only claim delivery after success."
@@ -643,7 +643,9 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if err != nil || (!p.AllowGeneratedFiles && !p.AllowFileDelivery) || !HasFileDeliverySink(ctx) {
 		return toolResult(nil, ErrDenied)
 	}
-	if !explicitlyRequestsFile(p.MessageText) {
+	legacyCall, _ := ctx.Value(legacyMarkdownCallKey{}).(bool)
+	saveOnly := !legacyCall && WantsFileSaveOnly(p.MessageText)
+	if !saveOnly && !explicitlyRequestsFile(p.MessageText) {
 		return toolResult(nil, argumentError("The user must explicitly request a file or attachment."))
 	}
 	var input struct {
@@ -666,16 +668,15 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			argumentError("Use a plain file name with extension and nonempty UTF-8 content up to 1 MiB."),
 		)
 	}
-	legacyCall, _ := ctx.Value(legacyMarkdownCallKey{}).(bool)
 	legacyMode := p.AllowGeneratedFiles && strings.EqualFold(path.Ext(name), ".md") &&
-		(!p.AllowFileDelivery || legacyCall || (!p.IsDirect && !MentionsArtifactName(p.MessageText, name) &&
+		(!p.AllowFileDelivery || legacyCall || (!saveOnly && !p.IsDirect && !MentionsArtifactName(p.MessageText, name) &&
 			!namedArtifactInText.MatchString(p.MessageText)))
 	if legacyMode {
 		// The old grant allowed one fixed-name Markdown file per message.
 		name = "knowledge-summary.md"
 	} else if !p.AllowFileDelivery {
 		return toolResult(nil, ErrDenied)
-	} else if !p.IsDirect && (!WantsExplicitFileSend(p.MessageText) || (HasNamedArtifact(p.MessageText) &&
+	} else if !p.IsDirect && ((!saveOnly && !WantsExplicitFileSend(p.MessageText)) || (HasNamedArtifact(p.MessageText) &&
 		!MentionsArtifactName(p.MessageText, name)) || !MatchesRequestedArtifactType(p.MessageText, name)) {
 		return toolResult(nil, argumentError("In a group, request the file to send."))
 	}
@@ -723,6 +724,10 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if ctx.Err() != nil || ValidateFileDeliveryAuthority(ctx) != nil {
 		state.unknown[name] = true
 		return toolResult(nil, ErrDenied)
+	}
+	if saveOnly {
+		// The IM stage owns these bytes. Keep the confirmed delivery ledger empty.
+		return toolResult(map[string]any{"saved": true, "delivered": false, "name": file.Name}, nil)
 	}
 	authority := ctx.Value(fileDeliveryAuthorityKey{}).(fileDeliveryAuthority)
 	check, _ := ctx.Value(fileDeliveryExtraCheckKey{}).(func(context.Context) error)
