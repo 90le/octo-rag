@@ -106,6 +106,14 @@ func (g *Group) actions(m *Member, v *Run) []string {
 		return out
 	}
 	switch v.State {
+	case "waiting":
+		if v.Remote == nil {
+			return out
+		}
+		if v.Paused {
+			return []string{"resume"}
+		}
+		return []string{"pause"}
 	case "queued", "running":
 		if v.Paused {
 			out = append(out, "resume")
@@ -114,10 +122,13 @@ func (g *Group) actions(m *Member, v *Run) []string {
 		}
 		// A started tool may already be creating a prompt or performing an
 		// operation. A manual answer must not imply that it was revoked.
-		if v.ToolStarted {
+		if v.ToolStarted || m.Target.Kind != MemberLocal {
 			return out
 		}
 	case "failed", "timed_out":
+		if m.Target.Kind != MemberLocal {
+			return out
+		}
 		if len(m.Runs) >= 8 {
 			return out
 		}

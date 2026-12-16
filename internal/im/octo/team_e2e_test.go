@@ -307,6 +307,8 @@ type teamScenario struct {
 	members                       []string
 	thread, cards, stop, approval bool
 	repeatDrafts                  bool
+	deferScheduling               bool
+	restored                      *gorm.DB
 }
 
 type teamBot struct {
@@ -853,7 +855,10 @@ func (teamDocuments) ListPagedKnowledgeByKnowledgeBaseID(
 
 func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	t.Helper()
-	db := newTeamDB(t)
+	db := tc.restored
+	if db == nil {
+		db = newTeamDB(t)
+	}
 	team := im.DefaultOctoTeamPolicy()
 	team.Mode, team.MaxConcurrency, team.TimeoutSeconds = tc.mode, 2, 60
 	raw, err := json.Marshal(map[string]any{"account_id": "account", "bot_uid": "bot", "collaboration": team})
@@ -862,12 +867,14 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		ID: "channel", TenantID: 1, AgentID: "agent", Platform: "octo", Enabled: true,
 		Mode: "websocket", SessionMode: "user", Credentials: im.Credentials(raw),
 	}
-	require.NoError(t, db.Create(channel).Error)
+	if tc.restored == nil {
+		require.NoError(t, db.Create(channel).Error)
+		require.NoError(t, db.Create(&octointegration.Connection{
+			TenantID: 1, AccountID: "account", Token: "snapshot",
+			VerifiedIdentity: types.JSON(`{"bot_uid":"bot"}`),
+		}).Error)
+	}
 	require.NoError(t, db.First(channel).Error)
-	require.NoError(t, db.Create(&octointegration.Connection{
-		TenantID: 1, AccountID: "account", Token: "snapshot",
-		VerifiedIdentity: types.JSON(`{"bot_uid":"bot"}`),
-	}).Error)
 	now := time.Now()
 	scope := octointegration.Scope{
 		ID: "scope", TenantID: 1, AccountID: "account", GroupID: "group", DisplayName: "group",
@@ -878,8 +885,10 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		scope.SubareaID = "123"
 		b.channel, b.kind = "group____123", 5
 	}
-	require.NoError(t, db.Create(&scope).Error)
-	require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: "scope", KnowledgeBaseID: "kb"}).Error)
+	if tc.restored == nil {
+		require.NoError(t, db.Create(&scope).Error)
+		require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: "scope", KnowledgeBaseID: "kb"}).Error)
+	}
 	b.adapter, err = NewAdapter("bf_test", "bot")
 	require.NoError(t, err)
 	b.adapter.channelID, b.adapter.db, b.adapter.tenantID = channel.ID, db, channel.TenantID
@@ -943,7 +952,9 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	b.ctx = ctx
 	teams.Runtime.Poll = 50 * time.Millisecond
-	teams.Runtime.Start(ctx)
+	if !tc.deferScheduling {
+		teams.Runtime.Start(ctx)
+	}
 	t.Cleanup(func() {
 		cancel()
 		service.Stop()

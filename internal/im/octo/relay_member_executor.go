@@ -1,0 +1,335 @@
+package octo
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// OctoProductBotExecutor runs only on a freshly admitted native turn. The
+// scheduler owns work and leases; this map holds non-serializable capabilities,
+// never the state of a task. Endpoint IDs alone do not authorize any work.
+type OctoProductBotExecutor struct {
+	rt     *collaboration.Runtime
+	grants sync.Map // productSlot -> *productGrant
+}
+
+type productSlot struct {
+	scope  collaboration.Scope
+	target collaboration.MemberRef
+}
+
+type productGrant struct {
+	f        *relayChannel
+	parent   *collaboration.Binding
+	digest   string
+	deadline time.Time
+}
+
+// NewOctoProductBotExecutor binds the native channel to the shared scheduler.
+func NewOctoProductBotExecutor(rt *collaboration.Runtime) *OctoProductBotExecutor {
+	return &OctoProductBotExecutor{rt: rt}
+}
+
+func (*OctoProductBotExecutor) Kind() collaboration.MemberKind {
+	return collaboration.MemberOctoProduct
+}
+
+func (e *OctoProductBotExecutor) grant(w collaboration.Work) (*productGrant, error) {
+	raw, ok := e.grants.Load(productSlot{w.Scope, w.Member.Target})
+	h := w.Run.Remote
+	if !ok || h == nil || h.MemberID != w.Member.ID || h.RunID != w.Run.ID || h.Attempt != w.Run.Attempt || h.RequestID == "" {
+		return nil, collaboration.ErrScope
+	}
+	g := raw.(*productGrant)
+	if w.Member.ConfigJSON != g.digest || w.Run.Query != g.digest || !time.Now().Before(g.deadline) {
+		return nil, collaboration.ErrScope
+	}
+	return g, nil
+}
+
+// Never authorize a send from a Web session, a replayed model argument,
+// an old channel role, or a grant that no longer owns the original parent.
+func (e *OctoProductBotExecutor) Capabilities(ctx context.Context, w collaboration.Work) error {
+	g, err := e.grant(w)
+	if err != nil {
+		return err
+	}
+	if g.f.in.Recheck(ctx) != nil || g.f.verifyExpertAccess(ctx, g.f.selected[0]) != nil {
+		return collaboration.ErrScope
+	}
+	return nil
+}
+
+func (e *OctoProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+	g, err := e.grant(w)
+	if err != nil || w.Run.Remote.TurnID != "" || w.Run.Remote.Receipt != "" || w.Run.PreviousRemote != nil {
+		return collaboration.Result{}, collaboration.ErrScope
+	}
+	h := *w.Run.Remote
+	if g.deadline.Before(h.Deadline) {
+		h.Deadline = g.deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, h.Deadline)
+	defer cancel()
+	f := *g.f
+	// Every native operation rechecks the current lease, not only the
+	// admission preceding a possibly slow directory or membership lookup.
+	f.in.Reply = nil
+	f.in.Recheck = func(ctx context.Context) error {
+		if err := g.f.in.Recheck(ctx); err != nil {
+			return err
+		}
+		return e.rt.CheckOwner(ctx, w)
+	}
+	ref, err := f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
+	if errors.Is(err, oi.ErrRelayInFlight) || errors.Is(err, ErrRelayWriteUnknown) {
+		return collaboration.Result{}, collaboration.ErrRemoteUnknown
+	}
+	if err != nil {
+		return collaboration.Result{}, err
+	}
+	h.TurnID, h.Receipt = ref.TurnID, ref.QuestionID
+	return collaboration.Result{Remote: &h}, nil
+}
+
+// A new employee follow-up must enter via a new native receipt and the
+// target/history checks. Mail or agent output cannot generate a second ask.
+func (*OctoProductBotExecutor) Followup(context.Context, collaboration.ExecutionHandle, collaboration.Work) (collaboration.Result, error) {
+	return collaboration.Result{}, collaboration.ErrScope
+}
+
+func (*OctoProductBotExecutor) Cancel(context.Context, collaboration.Work) error {
+	return collaboration.ErrCancelUnsupported
+}
+
+func (g *productGrant) receipt(h collaboration.ExecutionHandle) oi.RelayMemberReceipt {
+	return oi.RelayMemberReceipt{
+		Target: g.f.selected[0], Original: g.f.original, TurnID: h.TurnID,
+		QuestionID: h.Receipt, Cursor: h.Cursor, Digest: h.Digest,
+	}
+}
+
+func (e *OctoProductBotExecutor) Lookup(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
+	g, err := e.grant(w)
+	if err != nil {
+		return collaboration.Result{}, err
+	}
+	h := *w.Run.Remote
+	ref, err := g.f.store.Relay(g.f).ReadRelayMember(ctx, g.f.origin, g.receipt(h))
+	if errors.Is(err, oi.ErrRelayDenied) || errors.Is(err, oi.ErrRelayRevoked) {
+		return collaboration.Result{}, collaboration.ErrScope
+	}
+	if err != nil {
+		return collaboration.Result{}, err
+	}
+	h.Cursor, h.Digest = ref.Cursor, ref.Digest
+	result := collaboration.Result{Remote: &h}
+	if ref.Digest != "" {
+		// Keep the private reply in its native history. Only the entry owner
+		// may replay that exact digest, review it and send the final answer.
+		result.Answer = "已定位产品答复，等待入口核对。"
+	}
+	return result, nil
+}
+
+func (f *relayChannel) memberSource(ctx context.Context) (productSlot, string, error) {
+	authority := types.ChannelCollaborationFromContext(ctx)
+	if authority == nil || authority.Platform != string(Platform) || authority.Reauthorize == nil ||
+		authority.TenantID != f.in.TenantID || authority.ChannelID != f.origin.ChannelID ||
+		authority.ScopeID != f.origin.ScopeID || authority.SenderID != f.origin.UserID ||
+		authority.ChatID != f.msg.ChatID || authority.ThreadID != f.msg.ThreadID ||
+		authority.AccountID != f.in.AccountID || authority.SessionID != f.origin.SessionID ||
+		len(f.selected) != 1 || len(f.products) != 0 || authority.Reauthorize(ctx) != nil {
+		return productSlot{}, "", collaboration.ErrScope
+	}
+	t := f.selected[0]
+	in, err := f.LoadRelayInput(ctx, t.TenantID, f.origin, f.original)
+	if err != nil || f.CheckRelayOrigin(ctx, t, f.origin) != nil {
+		return productSlot{}, "", collaboration.ErrScope
+	}
+	scope := oi.RelayBatchParent(t.TenantID, f.origin, f.original)
+	target := collaboration.MemberRef{Kind: collaboration.MemberOctoProduct, Ref: t.ID, Version: t.Revision}
+	digest := relayKey(scope.ID, scope.UserID, scope.SessionID, f.original, relayScopeKey(*f.scope), f.in.AgentID,
+		f.in.AccountID, t.ID, strconv.FormatInt(t.Revision, 10), t.ConnectionRevision, f.strategy, f.followup, in.Question)
+	return productSlot{scope, target}, digest, nil
+}
+
+// Inbox recovery can run before the old process's last heartbeat expires.
+// Wait for that exact outstanding lease once. ResumeLocalParent performs
+// another CAS and a fresh admission, so a live owner cannot be displaced.
+func (e *OctoProductBotExecutor) awaitLease(ctx context.Context, slot productSlot, digest string, deadline time.Time) error {
+	group, err := e.rt.Store.Read(ctx, slot.scope)
+	if err != nil {
+		return err
+	}
+	if group.Status != "active" || group.OriginDigest != digest || group.ParentWait == nil ||
+		len(group.Members) != 1 || group.Members[0].Target != slot.target || len(group.Members[0].Runs) != 1 {
+		return collaboration.ErrConflict
+	}
+	lease := group.ParentLease
+	run := group.Members[0].Runs[0]
+	if run.Owner != "" && run.Lease.After(lease) {
+		lease = run.Lease
+	}
+	if !lease.Before(deadline) || !lease.Before(group.ParentWait.Until) {
+		return collaboration.ErrConflict
+	}
+	if delay := time.Until(lease); delay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}
+
+func (e *OctoProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, deadline time.Time) error {
+	if e.rt == nil || !time.Now().Before(deadline) {
+		return collaboration.ErrScope
+	}
+	slot, digest, err := f.memberSource(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := e.rt.AcquireRecoverableParent(ctx, slot.scope, digest)
+	if errors.Is(err, collaboration.ErrConflict) {
+		if err := e.awaitLease(ctx, slot, digest, deadline); err != nil {
+			return err
+		}
+		b, err = e.rt.ResumeLocalParent(ctx, slot.scope, digest, func(check context.Context) error {
+			current, proof, checkErr := f.memberSource(check)
+			if checkErr != nil || current != slot || proof != digest {
+				return collaboration.ErrScope
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if b.Recovered && b.WaitUntil.Before(deadline) {
+		deadline = b.WaitUntil
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	ctx, stop := b.Start(ctx)
+	defer stop()
+	defer b.End(false)
+	member := *f
+	member.in.Recheck = func(check context.Context) error {
+		if ctx.Err() != nil || f.in.Recheck(check) != nil {
+			return collaboration.ErrScope
+		}
+		return e.rt.CheckParent(check, b.Scope, b.ParentOwner)
+	}
+	g := &productGrant{f: &member, parent: b, digest: digest, deadline: deadline}
+	if _, loaded := e.grants.LoadOrStore(slot, g); loaded {
+		return collaboration.ErrConflict
+	}
+	defer e.grants.CompareAndDelete(slot, g)
+	if b.Recovered {
+		// Reattach to the original read checkpoint only. Never spawn work
+		// on a recovered receipt, even if no native acknowledgement exists.
+		err = e.rt.Store.Change(b.Context(ctx), b.Scope, func(group *collaboration.Group) error {
+			if !group.Rebinding || group.OriginDigest != digest || group.ParentWait == nil ||
+				string(group.ParentWait.Snapshot) != digest || len(group.Members) != 1 ||
+				group.Members[0].Target != slot.target || len(group.Members[0].Runs) != 1 {
+				return collaboration.ErrScope
+			}
+			v := group.Members[0].Runs[0]
+			if v.State != "waiting" && v.State != "succeeded" || v.Remote == nil ||
+				v.Remote.TurnID == "" || v.Remote.Receipt == "" {
+				return collaboration.ErrRemoteUnknown
+			}
+			group.Rebinding = false
+			return nil
+		})
+	} else {
+		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, nil); err != nil {
+			return err
+		}
+		if err = b.SaveWait(ctx, []byte(digest), deadline); err != nil {
+			return err
+		}
+		_, err = e.rt.SpawnBatch(b.Context(ctx), b.Scope, []collaboration.SpawnRequest{
+			{Key: digest, Name: "product", Target: slot.target, Config: digest, Query: digest},
+		})
+	}
+	if err != nil {
+		return err
+	}
+	err = g.waitSingle(ctx, slot)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, oi.ErrRelayDenied) {
+		// Close only an acknowledged local wait. Never recast an ambiguous
+		// question or entry delivery as cancelled, nor claim remote recall.
+		record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if e.rt.CheckParent(record, b.Scope, b.ParentOwner) == nil {
+			rows, lookupErr := f.store.ExistingRelayTurns(record, f.in.TenantID, f.origin, f.original)
+			if lookupErr == nil && len(rows) == 1 && (rows[0].State == "waiting" || rows[0].State == "ready") {
+				_ = f.store.Relay(f).Advance(record, f.in.TenantID, f.origin, rows[0].ID, "cancelled", "", 0)
+			}
+		}
+	}
+	return err
+}
+
+func (g *productGrant) waitSingle(ctx context.Context, slot productSlot) error {
+	b := g.parent
+	for {
+		group, err := b.Runtime.Store.Read(ctx, b.Scope)
+		if err != nil {
+			return err
+		}
+		if !b.Runtime.IsLocal(group) || group.ParentOwner != b.ParentOwner || !time.Now().Before(group.ParentLease) ||
+			group.Rebinding || group.Status != "active" || group.OriginDigest != g.digest ||
+			len(group.Members) != 1 || group.Members[0].Target != slot.target || len(group.Members[0].Runs) != 1 {
+			return collaboration.ErrScope
+		}
+		v := group.Members[0].Runs[0]
+		switch v.State {
+		case "queued", "running", "waiting":
+			if _, err = b.Wait(ctx, group.NextSequence, time.Second); err != nil {
+				return err
+			}
+		case "succeeded":
+			h := v.Remote
+			if v.CancelRequested || h == nil || h.Digest == "" || h.PlanRevision != group.PlanRevision ||
+				h.MemberID != group.Members[0].ID || h.RunID != v.ID || h.Attempt != v.Attempt {
+				return collaboration.ErrConflict
+			}
+			step, err := g.f.store.Relay(g.f).DeliverRelayMember(ctx, g.f.origin, g.receipt(*h))
+			if err != nil {
+				return err
+			}
+			if step.Status == "unknown" {
+				return ErrRelayWriteUnknown
+			}
+			if step.Status != "delivered" {
+				return oi.ErrRelayDenied
+			}
+			done, err := b.Runtime.Finish(b.Context(ctx), b.Scope, group.NextSequence)
+			if err != nil {
+				return err
+			}
+			if !done {
+				return collaboration.ErrConflict
+			}
+			return nil
+		case "needs_attention":
+			return ErrRelayWriteUnknown
+		case "timed_out":
+			return context.DeadlineExceeded
+		default:
+			return oi.ErrRelayDenied
+		}
+	}
+}

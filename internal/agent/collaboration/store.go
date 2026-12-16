@@ -88,17 +88,23 @@ type Group struct {
 	Configured bool                       `json:"configured,omitempty"`
 	Config     *types.CollaborationConfig `json:"team_config,omitempty"`
 	LocalOwner string                     `json:"local_owner,omitempty"`
+	// Only an authenticated native receiver can replace a lost parent. The
+	// digest is a correlation fence, never a grant or a credential.
+	OriginDigest string `json:"origin_digest,omitempty"`
+	Rebinding    bool   `json:"rebinding,omitempty"`
+	PlanRevision int64  `json:"plan_revision,omitempty"`
 }
 
 // Member is a named child task with its execution history and incoming mailbox.
 type Member struct {
 	// Inherited instances remain addressable across parent turns but are not
 	// current-turn UI tasks until explicitly continued.
-	Inherited bool   `json:"inherited,omitempty"`
-	ID        string `json:"member_id"`
-	Name      string `json:"task_name"`
-	AgentID   string `json:"agent_id"`
-	SessionID string `json:"session_id"`
+	Inherited bool      `json:"inherited,omitempty"`
+	ID        string    `json:"member_id"`
+	Name      string    `json:"task_name"`
+	AgentID   string    `json:"agent_id"`
+	Target    MemberRef `json:"target,omitzero"`
+	SessionID string    `json:"session_id"`
 	// ConfigJSON is stored separately from the model-visible projection.
 	ConfigJSON string  `json:"config_snapshot"`
 	Runs       []*Run  `json:"runs"`
@@ -145,7 +151,12 @@ type Run struct {
 	DrainingOwner string `json:"draining_owner,omitempty"`
 	// RetrySafe is affirmative evidence from a known executor outcome. Older
 	// aggregates, lost leases and unfinished approvals never opt into retry.
-	RetrySafe bool `json:"retry_safe,omitempty"`
+	RetrySafe            bool             `json:"retry_safe,omitempty"`
+	Remote               *ExecutionHandle `json:"remote,omitempty"`
+	PreviousRemote       *ExecutionHandle `json:"previous_remote,omitempty"`
+	PendingRemote        *remoteEnvelope  `json:"pending_remote,omitempty"`
+	RemoteCancel         string           `json:"remote_cancel,omitempty"`
+	AcceptedPlanRevision int64            `json:"accepted_plan_revision,omitempty"`
 }
 
 // MarshalJSON preserves private ownership for persistence; model projections omit it.
@@ -173,6 +184,9 @@ func (r *Run) UnmarshalJSON(b []byte) error {
 
 // Result records a child’s answer, evidence and execution outcome.
 type Result struct {
+	// Remote is a private transport signal. The persisted handle lives on Run;
+	// publish must never include it in a model-visible mailbox event.
+	Remote *ExecutionHandle `json:"-"`
 	// Uncertain flags recovered adapter failures that must never be retried.
 	// Only the resulting retry decision is persisted.
 	Uncertain bool `json:"-"`
@@ -216,10 +230,10 @@ func (s *Store) Ensure(ctx context.Context, scope Scope) error {
 }
 
 func (s *Store) ensure(ctx context.Context, scope Scope, members []*Member) error {
-	return s.insert(ctx, scope, members, "", "", time.Time{})
+	return s.insert(ctx, scope, members, "", "", "", time.Time{})
 }
 
-func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, localOwner, parentOwner string, lease time.Time) error {
+func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, localOwner, parentOwner, origin string, lease time.Time) error {
 	if scope.ID == "" || scope.SessionID == "" || scope.UserID == "" || scope.TenantID == 0 {
 		return ErrScope
 	}
@@ -227,6 +241,7 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 		Scope: scope, Status: "active", Members: members,
 		Requests: map[string]string{}, Deadline: time.Now().Add(collaborationHorizon),
 		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
+		OriginDigest: origin,
 	}
 	if localOwner != "" {
 		g.ParentMessageID = scope.ID

@@ -494,14 +494,17 @@ func (s *sessionService) AgentQA(
 		collaborating = bound.HasCollaboration()
 	}
 	promptSuspend := s.cfg != nil && s.cfg.Agent.PromptSuspend()
-	if req.Suspendable && (promptSuspend || collaborating) {
+	// Only an admitted receiver may persist IM parent waits. An IM
+	// checkpoint never opens the Web prompt/approval recovery path.
+	channelWait := collaborating && channelCheckpointFrom(ctx) != nil && types.ChannelCollaborationFromContext(ctx) != nil
+	if channelWait || (req.Suspendable && (promptSuspend || collaborating)) {
 		if request, err := json.Marshal(resumableAgentRequest(ctx, req)); err != nil {
 			logger.Warnf(ctx, "Run cannot be suspended, encoding its request failed: %v", err)
 		} else {
 			engine.EnableSuspension(request)
 			// Scheduler-owned children always suspend on prompts: their approvals
 			// are forwarded to the parent and resumed by the scheduler.
-			if b := collaboration.FromContext(ctx); !promptSuspend && (b == nil || b.Child == nil) {
+			if b := collaboration.FromContext(ctx); channelWait || (!promptSuspend && (b == nil || b.Child == nil)) {
 				if restricted, ok := engine.(interface{ RestrictSuspensionToCollaboration() }); ok {
 					restricted.RestrictSuspensionToCollaboration()
 				}

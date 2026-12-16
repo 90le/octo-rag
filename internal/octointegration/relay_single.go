@@ -113,6 +113,10 @@ func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter
 // and local-first checks remain with the caller. No external request is
 // attempted for a replay, even if the route has changed since first use.
 func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time) (SingleRelayStep, error) {
+	return s.startSingleRelay(ctx, tenant, o, original, deadline, nil)
+}
+
+func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, pinned *RelayTarget) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok || !validID(original) || tenant == 0 {
 		return SingleRelayStep{}, ErrRelayDenied
@@ -137,12 +141,18 @@ func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o Rela
 	if err != nil {
 		return SingleRelayStep{}, err
 	}
-	if !target.Enabled || target.Revision != decision.Revision || adapter.CheckRelayText(ctx, target, o, original, "question", text) != nil {
+	if !target.Enabled || target.Revision != decision.Revision || pinned != nil && *pinned != target ||
+		adapter.CheckRelayText(ctx, target, o, original, "question", text) != nil {
 		return SingleRelayStep{}, ErrRelayDenied
 	}
-	turn, _, err := s.OpenRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline)
+	turn, subarea, err := s.OpenRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline)
 	if err != nil {
 		return SingleRelayStep{}, err
+	}
+	if pinned != nil {
+		// A member owns the question, never the final answer. Even if a peer
+		// advanced this row concurrently, do not resume it as the entry agent.
+		return s.askSingleRelay(ctx, adapter, o, turn, target, subarea, text)
 	}
 	return s.ResumeSingleRelay(ctx, tenant, o, turn.ID)
 }
@@ -151,6 +161,10 @@ func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o Rela
 // uncertain result. Explicit stops use the existing cancelled transition;
 // transport shutdown alone does not clear the durable waiting turn.
 func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, id string) (SingleRelayStep, error) {
+	return s.resumeSingleRelay(ctx, tenant, o, id, nil)
+}
+
+func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, id string, member *RelayMemberReceipt) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok {
 		return SingleRelayStep{}, ErrRelayDenied
@@ -160,6 +174,9 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 		return SingleRelayStep{}, err
 	}
 	step := SingleRelayStep{TurnID: id, Status: turn.State}
+	if member != nil && (!member.matches(turn, thread) || turn.State == "pending") {
+		return step, ErrRelayDenied
+	}
 	switch turn.State {
 	case "cancelled", "delivered", "unknown":
 		if err := s.authorize(ctx, thread); err != nil {
@@ -208,17 +225,13 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 		if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "question", question) != nil {
 			return step, ErrRelayDenied
 		}
-		if err = s.Advance(ctx, tenant, o, id, "asking", "", 0); err != nil {
-			if errors.Is(err, ErrRelayCapacity) {
-				step.Status = "queued"
-				return step, nil
-			}
-			return step, err
-		}
-		ack, sendErr := adapter.AskRelayProduct(ctx, target, thread.SubareaID, singleRelayKey("question", tenant, o, turn.OriginalID), question)
-		return s.singleReceipt(ctx, tenant, o, id, "waiting", ack, sendErr)
+		return s.askSingleRelay(ctx, adapter, o, turn, target, thread.SubareaID, question)
 	}
-	result, err := s.PollReplies(ctx, tenant, o, id, adapter)
+	var reader RelayReplyReader = adapter
+	if member != nil {
+		reader = &memberReplyReader{RelayReplyReader: adapter, expected: member.Digest, cursor: member.Cursor}
+	}
+	result, err := s.PollReplies(ctx, tenant, o, id, reader)
 	if err != nil {
 		return step, err
 	}
@@ -257,6 +270,19 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	key := singleRelayKey("answer", tenant, o, turn.OriginalID)
 	ack, sendErr := adapter.ReplyRelayOrigin(ctx, tenant, o, turn.OriginalID, key, answer)
 	return s.singleReceipt(ctx, tenant, o, id, "delivered", ack, sendErr)
+}
+
+func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdapter, o RelayOrigin, turn RelayTurn, target RelayTarget, child, question string) (SingleRelayStep, error) {
+	step := SingleRelayStep{TurnID: turn.ID, Status: turn.State}
+	if err := s.Advance(ctx, turn.TenantID, o, turn.ID, "asking", "", 0); err != nil {
+		if errors.Is(err, ErrRelayCapacity) {
+			step.Status = "queued"
+			return step, nil
+		}
+		return step, err
+	}
+	ack, sendErr := adapter.AskRelayProduct(ctx, target, child, singleRelayKey("question", turn.TenantID, o, turn.OriginalID), question)
+	return s.singleReceipt(ctx, turn.TenantID, o, turn.ID, "waiting", ack, sendErr)
 }
 
 // Preserve the outcome even if the caller disappeared during transport.

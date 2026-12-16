@@ -1,0 +1,315 @@
+package collaboration
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+// A receipt can arrive between native submission and the worker's wait CAS.
+// Keep it private until the sender confirms the exact same turn and receipt.
+type remoteEnvelope struct {
+	Handle ExecutionHandle
+	Result Result
+}
+
+func remoteWork(g *Group, m *Member, v *Run) Work {
+	memberCopy := *m
+	memberCopy.Runs, memberCopy.Mail = nil, nil
+	run := *v
+	run.PendingRemote = nil
+	if v.Remote != nil {
+		h := *v.Remote
+		run.Remote = &h
+	}
+	return Work{Scope: g.Scope, Member: memberCopy, Run: run}
+}
+
+func validRemotePlan(g *Group, v *Run) bool {
+	return v.Remote != nil && (g.PlanRevision == v.Remote.PlanRevision ||
+		g.PlanRevision > 0 && v.AcceptedPlanRevision == g.PlanRevision)
+}
+
+// A transport can supply a receipt and shorten the deadline but cannot
+// replace a previously confirmed destination, attempt, question or cursor.
+func (h ExecutionHandle) matches(base *ExecutionHandle) bool {
+	return base != nil && h.RequestID == base.RequestID && h.MemberID == base.MemberID && h.RunID == base.RunID &&
+		h.Attempt == base.Attempt && h.PlanRevision == base.PlanRevision && h.Cursor >= base.Cursor &&
+		!h.Deadline.IsZero() && !h.Deadline.After(base.Deadline) && boundedRef(h.TurnID) && boundedRef(h.Receipt) &&
+		(h.Digest == "" || boundedRef(h.Digest)) &&
+		(base.Receipt == "" || (h.TurnID == base.TurnID && h.Receipt == base.Receipt && (base.Digest == "" || base.Digest == h.Digest)))
+}
+
+// An adapter can return text and evidence. It has no artifact, prompt,
+// approval, accounting or final-delivery authority.
+func remoteAnswer(value Result) Result {
+	return Result{
+		Answer: truncate(value.Answer, 64<<10), Evidence: truncate(value.Evidence, 16<<10),
+		Truncated: value.Truncated || len(value.Answer) > 64<<10 || len(value.Evidence) > 16<<10,
+	}
+}
+
+func finishRemote(g *Group, m *Member, v *Run, status string, reply Result, reason string) {
+	v.State, v.Owner, v.RetrySafe, v.PendingRemote = status, "", false, nil
+	v.Result = remoteAnswer(reply)
+	v.Result.Error = reason
+	publish(g, m, v)
+	v.Result.Answer = ""
+	settle(g)
+}
+
+func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now time.Time) error {
+	if v.CancelRequested || g.Status != "active" || !validRemotePlan(g, v) {
+		status := "interrupted"
+		if g.Status != "active" {
+			status = "cancelled"
+		}
+		finishRemote(g, m, v, status, Result{}, "")
+		return nil
+	}
+	if v.expired(now) {
+		timeoutRun(g, m, v)
+		return nil
+	}
+	if result.Uncertain || errors.Is(err, ErrRemoteUnknown) {
+		finishRemote(g, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
+		return nil
+	}
+	if err != nil {
+		finishRemote(g, m, v, "failed", Result{}, "product delegation unavailable")
+		return nil
+	}
+	if result.Remote == nil || !result.Remote.matches(v.Remote) || result.Suspended || result.Error != "" {
+		finishRemote(g, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
+		return nil
+	}
+	h := *result.Remote
+	v.Remote = &h
+	if v.Deadline == nil || h.Deadline.Before(*v.Deadline) {
+		v.Deadline = &h.Deadline
+	}
+	if v.expired(now) {
+		timeoutRun(g, m, v)
+		return nil
+	}
+	v.State, v.Owner, v.Lease = "waiting", "", time.Time{}
+	if early := v.PendingRemote; early != nil && !early.Handle.matches(&h) {
+		v.PendingRemote = nil
+	}
+	if strings.TrimSpace(result.Answer) != "" {
+		v.PendingRemote = &remoteEnvelope{h, remoteAnswer(result)}
+	}
+	return nil
+}
+
+func (r *Runtime) remoteRun(g *Group, h ExecutionHandle) (*Member, *Run, error) {
+	m, err := member(g, h.MemberID)
+	if err != nil || m.ID != h.MemberID || m.Target.Kind != MemberOctoProduct ||
+		!r.IsLocal(g) || g.Rebinding || g.Status != "active" || localParentExpired(g, time.Now()) {
+		return nil, nil, ErrScope
+	}
+	v := current(m)
+	if v == nil || v.ID != h.RunID || v.Attempt != h.Attempt || !validRemotePlan(g, v) ||
+		(v.State != "waiting" && v.State != "running") || v.CancelRequested || v.expired(time.Now()) ||
+		!h.matches(v.Remote) || !time.Now().Before(h.Deadline) {
+		return nil, nil, ErrConflict
+	}
+	return m, v, nil
+}
+
+// ResolveRemote accepts an authenticated, normalized native result. Late
+// callbacks cannot create a follow-up, change a plan or replace an earlier
+// completion. A paused result is checked again on resume.
+func (r *Runtime) ResolveRemote(ctx context.Context, s Scope, h ExecutionHandle, reply Result) error {
+	if reply.Suspended || reply.Uncertain || reply.Error != "" || strings.TrimSpace(reply.Answer) == "" {
+		return ErrScope
+	}
+	g, err := r.Store.Read(ctx, s)
+	if err != nil {
+		return err
+	}
+	m, v, err := r.remoteRun(g, h)
+	if err != nil {
+		return err
+	}
+	ex := r.executor(m.Target.Kind)
+	if ex == nil || ex.Capabilities(ctx, remoteWork(g, m, v)) != nil || ctx.Err() != nil {
+		return ErrScope
+	}
+	return r.storeReply(ctx, s, g.ParentOwner, g.PlanRevision, h, reply, "")
+}
+
+func (r *Runtime) storeReply(ctx context.Context, s Scope, parent string, plan int64, h ExecutionHandle, reply Result, lookupOwner string) error {
+	return r.Store.Change(ctx, s, func(g *Group) error {
+		m, v, err := r.remoteRun(g, h)
+		if err != nil {
+			return err
+		}
+		if g.ParentOwner != parent || g.PlanRevision != plan || (lookupOwner != "" &&
+			(v.Owner != lookupOwner || !time.Now().Before(v.Lease))) {
+			return ErrConflict
+		}
+		if v.State == "running" || v.Paused {
+			if v.State == "running" && !time.Now().Before(v.Lease) {
+				return ErrConflict
+			}
+			if v.PendingRemote == nil {
+				v.PendingRemote = &remoteEnvelope{h, remoteAnswer(reply)}
+			}
+			if v.State == "waiting" {
+				v.Owner, v.Lease = "", time.Time{}
+			}
+			return nil
+		}
+		if queued := v.PendingRemote; queued != nil {
+			h, reply = queued.Handle, queued.Result
+			if !h.matches(v.Remote) || !time.Now().Before(h.Deadline) {
+				return ErrConflict
+			}
+		}
+		v.Remote = &h
+		if remoteAnswer(reply).Truncated {
+			finishRemote(g, m, v, "failed", Result{}, "incomplete product response")
+		} else {
+			finishRemote(g, m, v, "succeeded", reply, "")
+		}
+		return nil
+	})
+}
+
+// Lookup has its own short read lease; a waiting child never occupies an
+// execution slot. A failed read can be repeated, a send never can.
+func (r *Runtime) lookup(ctx context.Context, w Work) {
+	if w.Run.Remote == nil {
+		return
+	}
+	h := *w.Run.Remote
+	ctx, cancel := context.WithDeadline(ctx, minDeadline(h.Deadline, w.Run.Lease))
+	defer cancel()
+	g, err := r.Store.Read(ctx, w.Scope)
+	if err != nil {
+		return
+	}
+	m, v, err := r.remoteRun(g, h)
+	if err != nil || v.State != "waiting" || v.Owner != w.Run.Owner || ctx.Err() != nil {
+		return
+	}
+	if v.Paused {
+		_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
+			_, run, check := r.remoteRun(now, h)
+			if check != nil || now.ParentOwner != g.ParentOwner || run.Owner != w.Run.Owner {
+				return ErrConflict
+			}
+			run.Owner, run.Lease = "", time.Time{}
+			return nil
+		})
+		return
+	}
+	ex := r.executor(m.Target.Kind)
+	result, err := lookupResult(ctx, ex, w, v.PendingRemote)
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil && !result.Uncertain && strings.TrimSpace(result.Answer) != "" && result.Error == "" && !result.Suspended {
+		if result.Remote != nil {
+			h = *result.Remote
+		}
+		_ = r.storeReply(ctx, w.Scope, g.ParentOwner, g.PlanRevision, h, result, w.Run.Owner)
+		return
+	}
+	_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
+		m, v, e := r.remoteRun(now, h)
+		if e != nil {
+			return e
+		}
+		if now.ParentOwner != g.ParentOwner || now.PlanRevision != g.PlanRevision || v.Owner != w.Run.Owner ||
+			v.State != "waiting" || !time.Now().Before(v.Lease) {
+			return ErrConflict
+		}
+		v.Owner, v.Lease = "", time.Now().Add(r.Poll)
+		switch {
+		case v.Paused:
+			v.Lease = time.Time{}
+			return nil
+		case errors.Is(err, ErrScope):
+			finishRemote(now, m, v, "failed", Result{}, "product authorization no longer valid")
+		case result.Uncertain || errors.Is(err, ErrRemoteUnknown):
+			finishRemote(now, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
+		case err != nil: // transient read errors retain the confirmed cursor.
+			return nil
+		case result.Remote == nil || !result.Remote.matches(v.Remote) || result.Suspended || result.Error != "":
+			finishRemote(now, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
+		default:
+			if v.PendingRemote == nil {
+				v.Remote = result.Remote
+				if v.Deadline == nil || v.Remote.Deadline.Before(*v.Deadline) {
+					v.Deadline = &v.Remote.Deadline
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func minDeadline(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func lookupResult(ctx context.Context, ex MemberExecutor, w Work, early *remoteEnvelope) (reply Result, err error) {
+	defer func() {
+		if recover() != nil {
+			reply, err = Result{}, ErrRemoteUnknown
+		}
+	}()
+	if ex == nil || ex.Capabilities(ctx, w) != nil {
+		return Result{}, ErrScope
+	}
+	if early != nil {
+		reply = early.Result
+		reply.Remote = &early.Handle
+		return reply, nil
+	}
+	reply, err = ex.Lookup(ctx, w)
+	if err == nil && ex.Capabilities(ctx, w) != nil {
+		return Result{}, ErrScope
+	}
+	return reply, err
+}
+
+// Never report a remote recall merely because a local run was stopped.
+func (r *Runtime) cancelRemote(ctx context.Context, w Work) {
+	if w.Run.Remote == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	g, err := r.Store.Read(ctx, w.Scope)
+	if err != nil || !r.IsLocal(g) || g.Rebinding || localParentExpired(g, time.Now()) {
+		return
+	}
+	outcome := "unknown"
+	ex := r.executor(w.Member.Target.Kind)
+	if ex != nil && ex.Capabilities(ctx, w) == nil {
+		if err := ex.Cancel(ctx, w); err == nil {
+			outcome = "cancelled"
+		} else if errors.Is(err, ErrCancelUnsupported) {
+			outcome = "local_only"
+		}
+	}
+	_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
+		m, err := member(now, w.Member.ID)
+		if err != nil || now.ParentOwner != g.ParentOwner {
+			return ErrConflict
+		}
+		v := current(m)
+		if v == nil || v.ID != w.Run.ID || !v.CancelRequested || v.RemoteCancel != "" {
+			return ErrConflict
+		}
+		v.RemoteCancel = outcome
+		return nil
+	})
+}
