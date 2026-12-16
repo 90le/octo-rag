@@ -47,6 +47,7 @@ type SkillGrantBatch struct {
 	Action   string           `json:"action"`
 	// CopyFromAgentID turns a grant into an insert-only copy of a reviewed subset.
 	CopyFromAgentID string `json:"copy_from_agent_id,omitempty"`
+	fromCollection  bool
 }
 
 // SkillGrants lists non-revoked approvals for a catalog entry or an agent in this workspace.
@@ -81,6 +82,7 @@ func (s *TenantSkillService) SkillGrants(ctx context.Context, tenant uint64, id,
 		configs[a.ID] = a.Config
 	}
 	images := map[string][]*types.TenantSkillEntity{}
+	var scriptsChecked, scriptsDisabled bool
 	for i, row := range out {
 		cfg := configs[row.AgentID]
 		out[i].Selected = selectedSkill(cfg, row.Name)
@@ -91,11 +93,18 @@ func (s *TenantSkillService) SkillGrants(ctx context.Context, tenant uint64, id,
 			out[i].Active = true
 			continue
 		}
+		if !scriptsChecked {
+			scriptsDisabled = workspaceScriptsDisabled(ctx, s.sandboxPolicy, tenant)
+			scriptsChecked = true
+		}
+		if scriptsDisabled || !hasNamedSandboxConfig(cfg.SandboxConfigID) {
+			continue
+		}
 		if _, ok := images[cfg.SandboxConfigID]; !ok {
 			images[cfg.SandboxConfigID] = effectiveTenantSkills(ctx, repository.NewTenantSandboxConfigRepository(db), s.skills, tenant, cfg.SandboxConfigID)
 		}
 		out[i].Active = slices.ContainsFunc(images[cfg.SandboxConfigID], func(r *types.TenantSkillEntity) bool {
-			return r.CatalogID == row.CatalogID && r.BundleSHA256 == row.BundleSHA256
+			return r.CatalogID == row.CatalogID && r.BundleSHA256 == row.BundleSHA256 && r.Name == row.Name && skillEnvironmentReady(r)
 		})
 	}
 	return out, nil
@@ -106,7 +115,10 @@ func selectedSkill(cfg types.CustomAgentConfig, name string) bool {
 }
 
 func (b SkillGrantBatch) valid() bool {
-	if b.Action != "grant" && b.Action != "revoke" || len(b.AgentIDs) == 0 || len(b.AgentIDs) > 50 || len(b.Skills) == 0 || len(b.Skills) > 50 || len(b.AgentIDs)*len(b.Skills) > 250 {
+	if b.Action != "grant" && b.Action != "revoke" && !b.changesSelection() {
+		return false
+	}
+	if len(b.AgentIDs) == 0 || len(b.AgentIDs) > 50 || len(b.Skills) == 0 || len(b.Skills) > 50 || len(b.AgentIDs)*len(b.Skills) > 250 {
 		return false
 	}
 	valid := func(id string) bool { return id != "" && len(id) <= 36 && strings.TrimSpace(id) == id }
@@ -131,11 +143,14 @@ func (b SkillGrantBatch) valid() bool {
 	return true
 }
 
-// ChangeSkillGrants applies an approval or revocation batch atomically without
-// modifying agent selections or installing packages in sandbox images.
+// ChangeSkillGrants applies the reviewed batch atomically. Legacy grant/revoke
+// leave selections untouched. No action installs or runs a package.
 func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint64, b SkillGrantBatch) error {
 	if !b.valid() || tenant == 0 {
 		return apperrors.NewBadRequestError("invalid skill approval snapshot")
+	}
+	if b.changesSelection() && !canActivateSkills(ctx, tenant) {
+		return apperrors.NewForbiddenError("skill activation requires workspace administration")
 	}
 	db := skillCenterDB(ctx, s.skills)
 	if db == nil {
@@ -144,20 +159,34 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 	// Validate actual stored bytes before taking locks; recheck the catalog
 	// identity under the lock. Never execute a script or install dependencies.
 	kinds := map[string]string{}
-	if b.Action == "grant" {
+	if b.Action == "grant" || b.Action == "enable" || b.Action == "select" {
 		for _, item := range b.Skills {
 			c, err := s.skills.GetCatalog(ctx, tenant, item.ID)
 			if err != nil {
 				return err
 			}
-			if c == nil || c.BundleSHA256 != item.BundleSHA256 {
+			if c == nil || c.BundleSHA256 != item.BundleSHA256 && b.Action != "select" {
 				return apperrors.NewConflictError("review the current skill version")
 			}
-			bundle, err := s.checkedSkillArchive(ctx, c.Name, skillSnapshot(c))
+			v := skillSnapshot(c)
+			if c.BundleSHA256 != item.BundleSHA256 {
+				// Only an existing grant can select an archived version.
+				v = skillVersion{}
+				if err = db.Where("tenant_id = ? AND catalog_id = ? AND bundle_sha256 = ?", tenant, item.ID, item.BundleSHA256).Find(&v).Error; err != nil {
+					return err
+				}
+				if v.BundleSHA256 != item.BundleSHA256 {
+					return apperrors.NewConflictError("review the approved skill version")
+				}
+			}
+			bundle, err := s.checkedSkillArchive(ctx, c.Name, v)
 			if err != nil {
 				return err
 			}
 			kinds[c.ID], _ = skillRequirements(bundle)
+			if b.changesSelection() && kinds[c.ID] == "sandbox" && workspaceScriptsDisabled(ctx, s.sandboxPolicy, tenant) {
+				return apperrors.NewForbiddenError("workspace scripts disabled").WithDetails(map[string]string{"reason": "skill_scripts_disabled"})
+			}
 		}
 	}
 	b.Skills = slices.Clone(b.Skills)
@@ -187,6 +216,9 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 		}
 		if len(agents) != len(ids) {
 			return apperrors.NewNotFoundError("agent not found")
+		}
+		if b.changesSelection() {
+			return s.applySkillActivation(ctx, tx, tenant, agents, b, kinds)
 		}
 		var source types.CustomAgent
 		if b.CopyFromAgentID != "" {
@@ -218,6 +250,12 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 					return apperrors.NewConflictError("script requires a sandbox with the verified installation")
 				}
 				row := skillGrant{TenantID: tenant, AgentID: a.ID, CatalogID: c.ID, BundleSHA256: c.BundleSHA256, Execution: kinds[c.ID], Name: c.Name, UpdatedAt: s.now()}
+				if b.fromCollection {
+					if err := insertReviewedSkillGrant(tx, row); err != nil {
+						return err
+					}
+					continue
+				}
 				if source.ID != "" {
 					// Only a successful insert can win the race. A previous grant,
 					// including a revocation tombstone, aborts the entire batch.
@@ -261,6 +299,6 @@ func (s *TenantSkillService) installedSkillApproved(ctx context.Context, tx *gor
 	cfg := a.Config
 	rows := effectiveTenantSkills(ctx, repository.NewTenantSandboxConfigRepository(tx), repository.NewTenantSkillRepository(tx), a.TenantID, cfg.SandboxConfigID)
 	return slices.ContainsFunc(rows, func(row *types.TenantSkillEntity) bool {
-		return row.CatalogID == c.ID && row.Name == c.Name && row.BundleSHA256 == c.BundleSHA256
+		return row.CatalogID == c.ID && row.Name == c.Name && row.BundleSHA256 == c.BundleSHA256 && skillEnvironmentReady(row)
 	})
 }

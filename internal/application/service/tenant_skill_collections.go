@@ -272,8 +272,9 @@ func (s *TenantSkillService) ApplySkillCollection(
 		return err
 	}
 	return s.ChangeSkillGrants(ctx, tenant, SkillGrantBatch{
-		Action:   "grant",
-		AgentIDs: in.AgentIDs,
-		Skills:   col.Items,
+		fromCollection: true,
+		Action:         "grant",
+		AgentIDs:       in.AgentIDs,
+		Skills:         col.Items,
 	})
 }

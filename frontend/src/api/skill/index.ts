@@ -62,6 +62,11 @@ export interface SkillGrantBatch {
   copy_from_agent_id?: string;
 }
 
+export type SkillActivationAction = "enable" | "select" | "disable" | "deselect";
+export interface SkillActivationBatch extends Pick<SkillGrantBatch, "agent_ids" | "skills"> {
+  action: SkillActivationAction;
+}
+
 export interface SkillCollection {
   id: string;
   name: string;
@@ -138,7 +143,7 @@ export function listAgentSkillGrants(agentId: string) {
   return get<{ data: SkillGrant[] }>('/api/v1/skills/catalog/grants', { params: { agent_id: agentId } });
 }
 
-export function changeSkillGrants(snapshot: SkillGrantBatch) {
+export function changeSkillGrants(snapshot: SkillGrantBatch | SkillActivationBatch) {
   return post('/api/v1/skills/catalog/grants', snapshot);
 }
 
