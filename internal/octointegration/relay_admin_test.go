@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +17,6 @@ import (
 func relayAdminSetup(t *testing.T) (*RelayStore, *relayCheck, RelayTarget, *Scope, *gin.Engine) {
 	t.Helper()
 	store, checker, target, _ := setupRelay(t)
-	sql, err := os.ReadFile("../../migrations/sqlite/000085_octo_relay_rule.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, store.db.Exec(string(sql)).Error)
 	parent := createScope(t, NewStore(store.db), 1, "channel", "source", "", false)
 	require.NoError(t, store.db.Model(parent).Updates(map[string]any{"name_source": "octo", "verified_at": time.Now(), "sync_status": "verified", "member_questions_enabled": true}).Error)
 	h := NewHandler(store.db)
@@ -94,9 +90,6 @@ func TestRelayAdminConfiguration(t *testing.T) {
 	require.Contains(t, list, target.ID)
 	require.Contains(t, list, `"name":"Example"`)
 	require.NotContains(t, list, "responsibility")
-	script, err := os.ReadFile("../../migrations/sqlite/000088_octo_expert_policies.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, s.db.Exec(string(script)).Error)
 	ids, err := json.Marshal([]string{target.ID})
 	require.NoError(t, err)
 	for _, workspace := range []int{1, 2} {

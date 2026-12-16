@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -18,9 +17,6 @@ func setupExpertPolicy(t *testing.T) (*Store, *gin.Engine, string, string, strin
 	relay, _, target, scope, r := relayAdminSetup(t)
 	second, err := relay.RegisterTarget(t.Context(), 1, "relay", "dedicated", "other-bot")
 	require.NoError(t, err)
-	sql, err := os.ReadFile("../../migrations/sqlite/000088_octo_expert_policies.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, relay.db.Exec(string(sql)).Error)
 	require.NoError(t, relay.db.AutoMigrate(&types.CustomAgent{}))
 	require.NoError(t, relay.db.Create(&types.CustomAgent{TenantID: 1, ID: "custom", Name: "Sample"}).Error)
 	h := NewHandler(relay.db)
@@ -42,7 +38,7 @@ func TestRelayExpertPolicyIntersection(t *testing.T) {
 		require.Equal(t, b, allowed(second))
 	}
 	expect(scope, "inherit", true, true)
-	require.JSONEq(t, `{"success":true,"data":{"mode":"inherit","target_ids":[],"strategy":"inherit","revision":0}}`,
+	require.JSONEq(t, `{"success":true,"data":{"mode":"inherit","target_ids":[],"strategy":"inherit","revision":0,"external_enabled":true}}`,
 		relayRequest(t, r, http.MethodGet, agentPath, nil, false, 200))
 	agent := expertPolicyView{Mode: "selected", TargetIDs: []string{first, second}, Strategy: "explicit"}
 	put := func(path string, p expertPolicyView) {
@@ -64,6 +60,7 @@ func TestRelayExpertPolicyIntersection(t *testing.T) {
 	put(scopePath, expertPolicyView{Mode: "disabled", TargetIDs: []string{}, Strategy: "inherit", Revision: 1})
 	expect(scope, "local_only", false, false)
 	expect("sibling", "explicit", true, false)
+	require.NoError(t, s.db.Create(&types.CustomAgent{TenantID: 2, ID: "custom", Name: "Sample"}).Error)
 	allowed, strategy, err := s.ExpertRestrictions(t.Context(), 2, "custom", scope)
 	require.NoError(t, err)
 	require.True(t, allowed(second))
@@ -153,4 +150,52 @@ func TestRelayExpertPolicyFailsClosed(t *testing.T) {
 	check()
 	require.NoError(t, s.db.Migrator().DropTable(&ExpertPolicy{}))
 	check()
+}
+
+func TestRelayExpertLegacyOffAndIndependentConsultation(t *testing.T) {
+	s, r, scope, first, second := setupExpertPolicy(t)
+	ctx := t.Context()
+	const path = "/policies/agent/custom"
+	config := types.CustomAgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeOff}}
+	require.NoError(t, s.db.Model(&types.CustomAgent{}).Where("tenant_id=1 AND id='custom'").UpdateColumn("config", config).Error)
+	ids, err := json.Marshal([]string{first})
+	require.NoError(t, err)
+	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: "custom", Mode: "selected", TargetIDs: string(ids), Strategy: "auto", Revision: 2}).Error)
+	check := func(allow bool) {
+		t.Helper()
+		permit, strategy, err := s.ExpertRestrictions(ctx, 1, "custom", scope)
+		require.NoError(t, err)
+		require.Equal(t, allow, permit(first))
+		require.False(t, permit(second))
+		require.Equal(t, !allow, strategy == "local_only")
+	}
+	check(false)
+	loaded := relayRequest(t, r, "GET", path, nil, false, 200)
+	require.Contains(t, loaded, first)
+	require.Contains(t, loaded, `"external_enabled":false`)
+	body := gin.H{"revision": 2, "mode": "selected", "strategy": "auto", "target_ids": []string{first}}
+	relayRequest(t, r, "PUT", path, body, false, 400)
+	body["external_enabled"] = true
+	relayRequest(t, r, "PUT", path, body, false, 200)
+	check(true)
+	// The independent opt-in belongs to exactly one revision. A previous
+	// client cannot reuse that bit after changing a policy.
+	require.NoError(t, s.db.Exec("UPDATE octo_expert_policies SET revision=revision+1 WHERE tenant_id=1 AND owner_id='custom' AND kind='agent'").Error)
+	check(false)
+	body["revision"] = 4
+	relayRequest(t, r, "PUT", path, body, false, 200)
+	check(true)
+	relayRequest(t, r, "PUT", "/policies/scope/"+scope, gin.H{"revision": 0, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}}, false, 200)
+	check(false)
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 5, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}, "external_enabled": false}, false, 200)
+	relayRequest(t, r, "PUT", path, body, false, 409)
+	relayRequest(t, r, "PUT", "/policies/scope/"+scope, gin.H{"revision": 1, "mode": "inherit", "strategy": "inherit", "target_ids": []string{}}, false, 200)
+	check(false)
+	body["revision"] = 6
+	delete(body, "external_enabled")
+	relayRequest(t, r, "PUT", path, body, false, 400)
+	check(false)
+	permit, _, err := s.ExpertRestrictions(ctx, 2, "custom", scope)
+	require.Error(t, err)
+	require.False(t, permit(first))
 }

@@ -2,7 +2,6 @@ package octointegration
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +14,6 @@ import (
 func batchRuntimeFixture(t *testing.T) (context.Context, *RelayStore, *multiFixture, RelayOrigin) {
 	t.Helper()
 	ctx, s, m, o, _, _ := makeBatch(t)
-	migration, err := os.ReadFile("../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, s.db.Exec(string(migration)).Error)
 	return ctx, s, m, o
 }
 

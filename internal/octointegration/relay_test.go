@@ -27,9 +27,11 @@ func (a *relayCheck) CheckRelay(_ context.Context, t RelayTarget, source *RelayO
 func setupRelay(t *testing.T) (*RelayStore, *relayCheck, RelayTarget, RelayOrigin) {
 	t.Helper()
 	store := testStore(t)
-	migration, err := os.ReadFile("../../migrations/sqlite/000084_octo_relay.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, store.db.Exec(string(migration)).Error)
+	for _, name := range []string{"000051_octo_file_deliveries", "000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies", "000095_octo_relay_target_revisions"} {
+		sql, err := os.ReadFile("../../migrations/sqlite/" + name + ".up.sql")
+		require.NoError(t, err)
+		require.NoError(t, store.db.Exec(string(sql)).Error)
+	}
 	require.NoError(t, store.db.Exec("INSERT INTO octo_connections (tenant_id,account_id,token,verified_identity,updated_at) VALUES (?,?,?,?,?)", 1, "relay", "unusable", `{"bot_uid":"sender"}`, time.Now().UTC()).Error)
 	checker := &relayCheck{}
 	relay := store.Relay(checker)

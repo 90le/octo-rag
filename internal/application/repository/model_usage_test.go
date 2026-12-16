@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,7 @@ func setupModelUsageTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := setupKBTestDB(t)
 	require.NoError(t, db.Exec(customAgentsTestDDL).Error)
+	require.NoError(t, db.AutoMigrate(&octointegration.ExpertPolicy{}))
 	return db
 }
 

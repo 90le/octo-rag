@@ -74,6 +74,24 @@ func (h *Handler) RelayBots(c *gin.Context) {
 // Its arguments come exclusively from tenant records, never from the HTTP body.
 type RelayProbe func(ctx context.Context, token, expectedUID, groupID, targetUID string) (members, bots int, digest string, err error)
 
+// RelayAudience is produced by a trusted directory, never an HTTP parameter.
+// GroupDigest is set only after verifying every member against a trusted
+// admission and visibility policy. It must bind that policy, privileged roles,
+// group and bot identities, but not transient approved ordinary membership.
+type RelayAudience struct {
+	Digest      string
+	GroupDigest string
+}
+
+// RelayAudienceProbe obtains the verified audience for one target without sending messages.
+type RelayAudienceProbe func(ctx context.Context, token, expectedUID, groupID, targetUID string) (members, bots int, audience RelayAudience, err error)
+
+// WithRelayAudienceProbe installs the membership check for product activation.
+func (h *Handler) WithRelayAudienceProbe(probe RelayAudienceProbe) *Handler {
+	h.relayAudienceProbe = probe
+	return h
+}
+
 // WithRelayProbe installs the read-only membership check.
 func (h *Handler) WithRelayProbe(probe RelayProbe) *Handler {
 	h.relayProbe = probe
@@ -107,14 +125,11 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 	if err != nil {
 		return nil, err
 	}
-	if target.Revision != revision || (confirmation != "" && target.Enabled) {
-		return nil, errStalePreview
-	}
-	view, err := store.readRule(ctx, workspace, id)
+	view, err := store.editableRule(ctx, workspace, id)
 	if err != nil {
 		return nil, err
 	}
-	if view.Revision != revision {
+	if view.Revision != revision || (confirmation != "" && target.Enabled && !view.Pending) {
 		return nil, errStalePreview
 	}
 	if view.Rule == nil {
@@ -124,7 +139,7 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 	if err := validateRelayScopes(db, target, view.Rule.ScopeIDs); err != nil {
 		return nil, err
 	}
-	if h.relayProbe == nil {
+	if h.relayProbe == nil && h.relayAudienceProbe == nil {
 		return nil, ErrPlatform
 	}
 	conn, token, err := h.store.connection(ctx, workspace, target.AccountID)
@@ -135,13 +150,19 @@ func (h *Handler) probeTarget(ctx context.Context, workspace uint64, id string, 
 	if identity == nil || identity.BotUID == target.BotUID || conn.UpdatedAt.IsZero() {
 		return nil, ErrIdentityUnverified
 	}
-	members, bots, digest, err := h.relayProbe(ctx, token, identity.BotUID, target.GroupID, target.BotUID)
-	if err != nil || bots < 2 || members < bots || digest == "" {
+	var members, bots int
+	var audience RelayAudience
+	if h.relayAudienceProbe != nil {
+		members, bots, audience, err = h.relayAudienceProbe(ctx, token, identity.BotUID, target.GroupID, target.BotUID)
+	} else {
+		members, bots, audience.Digest, err = h.relayProbe(ctx, token, identity.BotUID, target.GroupID, target.BotUID)
+	}
+	if err != nil || bots < 2 || members < bots || audience.Digest == "" {
 		return nil, ErrPlatform
 	}
 	result := gin.H{
 		"revision": revision, "membership": "verified", "member_count": members, "bot_count": bots,
 		"delegation": "not_checked", "delivery": "not_checked", "enabled": target.Enabled,
 	}
-	return h.finishRelayProbe(ctx, target, conn, digest, confirmation, result)
+	return h.finishRelayProbe(ctx, target, conn, audience, revision, confirmation, result)
 }

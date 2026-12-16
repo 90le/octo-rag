@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -72,8 +73,8 @@ func relayConfirmationExpiry(token string) int64 {
 	return expiry
 }
 
-// EnableRelayTarget requires a fresh administrator preflight followed by an
-// explicit read-only grant for the full target audience. No OBO is possible.
+// EnableRelayTarget binds the reviewed purpose and audience to a fresh
+// administrator preflight. Old clients can authorize only the old policy.
 func (h *Handler) EnableRelayTarget(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -84,16 +85,19 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Revision     int64  `json:"revision"`
-		Confirmation string `json:"confirmation_token"`
-		Readonly     bool   `json:"confirm_readonly"`
-		Audience     bool   `json:"confirm_audience"`
-		Context      bool   `json:"confirm_context"`
+		Revision       int64   `json:"revision"`
+		Confirmation   string  `json:"confirmation_token"`
+		ConsultExpired bool    `json:"consult_expired"`
+		Purpose        *string `json:"purpose"`
+		AudiencePolicy *string `json:"audience_policy"`
+		Readonly       *bool   `json:"confirm_readonly"`
+		Audience       *bool   `json:"confirm_audience"`
+		Context        *bool   `json:"confirm_context"`
 	}
 	if !relayBody(c, &req) {
 		return
 	}
-	if !validID(id) || req.Revision < 1 || !req.Readonly || !req.Audience || req.Confirmation == "" {
+	if !validID(id) || req.Revision < 1 || req.Revision == math.MaxInt64 || req.Confirmation == "" {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
@@ -101,14 +105,24 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 		respond(c, 0, nil, errStalePreview)
 		return
 	}
-	view, err := h.store.Relay(nil).readRule(ctx, workspace, id)
+	view, err := h.store.Relay(nil).editableRule(ctx, workspace, id)
 	if err != nil {
 		respond(c, 0, nil, err)
 		return
 	}
-	// Legacy read-only confirmation cannot opt into additional reasons
-	// for disclosure. A newer grant must explicitly approve that choice.
-	if view.Rule == nil || view.Rule.ConsultExpired || view.Rule.Purpose != "" || !req.Context && view.Rule.BusinessContext != "" {
+	if view.Revision != req.Revision || view.Rule == nil || (view.Enabled && !view.Pending) {
+		respond(c, 0, nil, errStalePreview)
+		return
+	}
+	rule := view.Rule
+	if req.Purpose == nil && req.AudiencePolicy == nil {
+		if req.ConsultExpired || rule.ConsultExpired || rule.Purpose != "" || rule.AudiencePolicy == "group" || req.Readonly == nil || !*req.Readonly ||
+			req.Audience == nil || !*req.Audience || (rule.BusinessContext != "" && (req.Context == nil || !*req.Context)) {
+			respond(c, 0, nil, ErrInvalid)
+			return
+		}
+	} else if req.Readonly != nil || req.Audience != nil || req.Context != nil ||
+		req.ConsultExpired != rule.ConsultExpired || req.Purpose == nil || *req.Purpose != rule.Purpose || req.AudiencePolicy == nil || *req.AudiencePolicy != rule.audience() {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
@@ -121,7 +135,16 @@ type relayAffectedScope struct {
 	DisplayName string `json:"display_name"`
 }
 
+func (r RelayRule) audience() string {
+	if r.AudiencePolicy == "group" {
+		return "group"
+	}
+	return "strict"
+}
+
 type relaySnapshot struct {
+	rule               *RelayRule
+	pending            bool
 	connection         Connection
 	connectionRevision string
 	scopes             []relayAffectedScope
@@ -219,7 +242,7 @@ func relaySourceAgentBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock b
 
 // Read all authorization inputs again after the platform request. Lock local
 // rows only while committing a change, never across remote I/O.
-func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience string, lock bool) (relaySnapshot, error) {
+func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience RelayAudience, editRevision int64, lock bool) (relaySnapshot, error) {
 	var out relaySnapshot
 	query := func() *gorm.DB {
 		if lock {
@@ -234,15 +257,39 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	if latest != t {
 		return out, errStalePreview
 	}
-	view, err := NewStore(db).Relay(nil).readRule(ctx, t.TenantID, t.ID)
+	store := NewStore(db).Relay(nil)
+	var view relayRuleView
+	var err error
+	if editRevision > 0 {
+		view, err = store.editableRule(ctx, t.TenantID, t.ID)
+	} else {
+		view, err = store.readRule(ctx, t.TenantID, t.ID)
+	}
 	if err != nil {
 		return out, err
 	}
-	if view.Revision != t.Revision || view.Rule == nil {
+	if view.Rule == nil || (editRevision > 0 && view.Revision != editRevision) || (editRevision == 0 && view.Revision != t.Revision) {
 		return out, errStalePreview
+	}
+	out.rule, out.pending = view.Rule, view.Pending
+	digest := audience.Digest
+	if out.rule.audience() == "group" {
+		switch {
+		case audience.GroupDigest != "":
+			digest = relayDigest("managed-group/v1", audience.GroupDigest)
+		case editRevision > 0 && (!t.Enabled || view.Pending):
+			// Only a new authorization may choose the stricter policy.
+			// Show this to the administrator before issuing the token.
+			out.rule.AudiencePolicy = "strict"
+		default:
+			out.blocked = "audience_unverified"
+		}
 	}
 	if err := query().Where("tenant_id = ? AND account_id = ?", t.TenantID, t.AccountID).Take(&out.connection).Error; err != nil {
 		return out, err
+	}
+	if out.blocked != "" {
+		return out, nil
 	}
 	out.connectionRevision, err = connectionRevision(db, t)
 	if err != nil {
@@ -259,11 +306,15 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	if err != nil {
 		return out, err
 	}
-	// The decision grants Bot-authored knowledge questions only. Any future
-	// expansion of the disclosure policy needs a distinct policy version.
+	// Preserve the exact historical digest. Older applications cannot validate
+	// the new grant using their read-only serializer, even after a rollback.
+	version := "bot-only/read-only/v1"
+	if view.Rule.Purpose != "" || view.Rule.AudiencePolicy != "" {
+		version = "bot-only/reviewed-purpose/v2"
+	}
 	fields := []string{
-		"bot-only/read-only/v1", strconv.FormatUint(t.TenantID, 10), t.ID, t.AccountID, t.GroupID, t.BotUID,
-		out.connectionRevision, relayDigest(out.connection.Token), audience, string(rule),
+		version, strconv.FormatUint(t.TenantID, 10), t.ID, t.AccountID, t.GroupID, t.BotUID,
+		out.connectionRevision, relayDigest(out.connection.Token), digest, string(rule),
 	}
 	for _, scope := range scopes {
 		fields = append(fields, scope.ID, scope.AccountID, scope.GroupID, scope.SubareaID, scope.DisplayName)
@@ -285,45 +336,73 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	return out, nil
 }
 
-func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Connection, audience, confirmation string, result gin.H) (gin.H, error) {
+func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Connection, audience RelayAudience, revision int64, confirmation string, result gin.H) (gin.H, error) {
 	actor := relayAdmin(ctx, t.TenantID)
 	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		snap, err := loadRelaySnapshot(ctx, tx, t, audience, confirmation != "")
+		snap, err := loadRelaySnapshot(ctx, tx, t, audience, revision, confirmation != "")
 		if err != nil {
 			return err
 		}
 		if snap.connection.Token != conn.Token || !snap.connection.UpdatedAt.Equal(conn.UpdatedAt) || !bytes.Equal(snap.connection.VerifiedIdentity, conn.VerifiedIdentity) {
 			return errStalePreview
 		}
+		canEnable := !t.Enabled || snap.pending
+		if canEnable && snap.blocked == "" {
+			pending, err := relayNeedsReconciliation(tx, t)
+			if err != nil {
+				return err
+			}
+			if pending {
+				snap.blocked = "pending_delivery"
+			}
+		}
+		// A rolled-back writer may reuse a candidate's revision number.
+		// Its new paused head must not accept a token issued against the old head.
+		review := relayDigest(snap.digest, strconv.FormatInt(t.Revision, 10), strconv.FormatBool(t.Enabled))
 		if confirmation == "" {
 			if actor != "" {
 				result["affected_scopes"] = snap.scopes
+				result["effective_audience_policy"] = snap.rule.audience()
 				if snap.blocked != "" {
 					result["blocked_reason"] = snap.blocked
-				} else if !t.Enabled {
+				} else if canEnable {
 					expiry := time.Now().Add(relayConfirmationTTL).Unix()
-					result["confirmation_token"] = relayConfirmation(actor, snap.digest, t.Revision, expiry)
+					result["confirmation_token"] = relayConfirmation(actor, review, revision, expiry)
 					result["expires_at"] = expiry
 				}
 			} else {
 				result["blocked_reason"] = "admin_required"
 			}
-			return relayEvent(ctx, tx, t.TenantID, t.ID, t.Revision, "preflight")
+			return relayEvent(ctx, tx, t.TenantID, t.ID, revision, "preflight")
 		}
 		expiry := relayConfirmationExpiry(confirmation)
-		if expiry == 0 || t.Enabled || snap.digest == "" || !hmac.Equal([]byte(confirmation), []byte(relayConfirmation(actor, snap.digest, t.Revision, expiry))) {
+		if expiry == 0 || !canEnable || snap.blocked != "" || snap.digest == "" || !hmac.Equal([]byte(confirmation), []byte(relayConfirmation(actor, review, revision, expiry))) {
 			return errStalePreview
 		}
-		next := t.Revision + 1
-		changed := tx.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ? AND revision = ? AND enabled = ?", t.TenantID, t.ID, t.Revision, false).
-			Updates(map[string]any{"enabled": true, "revision": next, "connection_revision": snap.connectionRevision})
+		raw, err := json.Marshal(snap.rule)
+		if err != nil {
+			return err
+		}
+		next, err := nextRelayRevision(tx, t, revision)
+		if err != nil {
+			return err
+		}
+		changed := tx.Model(&RelayTarget{}).Where("tenant_id=? AND id=? AND revision=? AND enabled=?", t.TenantID, t.ID, t.Revision, t.Enabled).
+			UpdateColumns(map[string]any{"enabled": true, "revision": next, "connection_revision": snap.connectionRevision, "rule_json": string(raw)})
 		if changed.Error != nil {
 			return changed.Error
 		}
 		if changed.RowsAffected != 1 {
 			return errStalePreview
 		}
-		if err := tx.Create(&relayGrant{t.TenantID, t.ID, next, snap.digest}).Error; err != nil {
+		if err = closeCandidate(tx, t); err != nil {
+			return err
+		}
+		record := relayRevision{TenantID: t.TenantID, TargetID: t.ID, Revision: next, BaseRevision: revision, State: "activated", RuleJSON: string(raw)}
+		if err = tx.Create(&record).Error; err != nil {
+			return err
+		}
+		if err = tx.Create(&relayGrant{t.TenantID, t.ID, next, snap.digest}).Error; err != nil {
 			return err
 		}
 		result = gin.H{"enabled": true, "revision": next}
@@ -335,11 +414,17 @@ func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Con
 // CheckRelayGrant compares the currently enabled revision with a fresh target
 // roster. The channel must independently check the caller, role and exact scope.
 func (s *Store) CheckRelayGrant(ctx context.Context, t RelayTarget, audienceDigest string) error {
-	if !t.Enabled || t.TenantID == 0 || t.Revision < 1 || !validID(t.ID) || audienceDigest == "" {
+	return s.CheckRelayAudience(ctx, t, RelayAudience{Digest: audienceDigest})
+}
+
+// CheckRelayAudience revalidates the active revision only. A managed audience
+// requires a fresh directory proof at every step, including after a restart.
+func (s *Store) CheckRelayAudience(ctx context.Context, t RelayTarget, audience RelayAudience) error {
+	if !t.Enabled || t.TenantID == 0 || t.Revision < 1 || !validID(t.ID) || audience.Digest == "" {
 		return ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
-	snap, err := loadRelaySnapshot(ctx, db, t, audienceDigest, false)
+	snap, err := loadRelaySnapshot(ctx, db, t, audience, 0, false)
 	if errors.Is(err, errStalePreview) {
 		return ErrRelayDenied
 	}

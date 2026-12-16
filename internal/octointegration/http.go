@@ -19,6 +19,7 @@ type Handler struct {
 	relayProbe         RelayProbe
 	relayBots          RelayBotDirectory
 	relayChannelPolicy func(map[string]any) bool
+	relayAudienceProbe RelayAudienceProbe
 }
 
 func NewHandler(db *gorm.DB) *Handler {

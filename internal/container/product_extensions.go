@@ -25,7 +25,7 @@ func registerProductExtensions(c *dig.Container) {
 	must(c.Decorate(service.WithAgentToolExtensions))
 	must(c.Provide(func(db *gorm.DB, sessions interfaces.SessionService, models interfaces.ModelService) *octointegration.Handler {
 		return octointegration.NewHandler(db).WithEmployeeExperts(sessions, models).
-			WithRelayProbe(octoIM.ProbeRelay).WithRelayBots(octoIM.ListRelayBots).
+			WithRelayAudienceProbe(octoIM.ProbeRelayAudience).WithRelayBots(octoIM.ListRelayBots).
 			WithRelayChannelPolicy(func(cfg map[string]any) bool {
 				policy, err := im.ReadOctoTeamPolicy(cfg)
 				return err == nil && policy.Mode != types.CollaborationModeOff

@@ -1218,17 +1218,23 @@
       }
     },
     "T0575": {
-      "status": "in_progress",
-      "next_action": "T0573 后隔离验证单产品。比较问方法与请求办理，核对原题、实际子问题、产品侧证据和入口终答。验证无附加限制、无标记正文、进度与终态卡、删除或兼容重建、换题、有限补问、收答截止、继续等待、未知回执与迟到零追加。按场景 06、14 检查已核实终答，禁署名直发和固定尾缀回流，含旧配置。",
-      "branch": "feat/t0575-product-delegation"
+      "status": "completed",
+      "pr": 733,
+      "commit": "a9138b413f311044fb8455c1d4d21a3b9a486363",
+      "evidence": {
+        "source": "#733 的产品成员执行器复用入口模型核对原题、来源及缺口。旧版不得绕过核对或扩大用途。",
+        "automation": "TestOctoProductBotExecutorEntryChecksEvidence、TestRelayReviewDisplayNameIsOnlyAttribution、TestRelayNaturalNativeQuestion 与 TestRelayWindow 系列验证引文不符、改名、无额外指令、等待和停止。",
+        "isolated": "临时 SQLite、模拟模型和渠道联合回放。产品侧仅收到对应问题，受理与确认完成分开。原始请求回执恢复后只交付一次，未知发送结果不重发。真实业务与收件另验。"
+      }
     },
     "T0576": {
       "status": "pending",
       "next_action": "T0577 与 T0572 通过后先对照六种组合的配置、摘要、模拟与隔离派发，再分四包留证。通过隔离混编派发完成 U5，补验 U8 的团队、卡片与技能。固定团队一内两外，空负责人直调或可选内部负责人实际分工。再验同卡与时间线、技能补选与分组撤权、MCP 待授权、模型切换与累计预算、资源分配中断和混编回退。B3 动态增员留 P2 评估。"
     },
     "T0577": {
-      "status": "pending",
-      "next_action": "T0575 后先做 P0 单产品隔离切换和回退。核对旧授权、成员版本、在途归属、单一投递权、停写排空、重启、旧版复读。撤权、原题、文件摘要与逐件回执必须保留，混编回退另由 T0576 验。"
+      "status": "in_progress",
+      "next_action": "T0575 后先做 P0 单产品隔离切换和回退。核对旧授权、成员版本、在途归属、单一投递权、停写排空、重启、旧版复读。撤权、原题、文件摘要与逐件回执必须保留，混编回退另由 T0576 验。",
+      "branch": "feat/t0577-product-compat"
     },
     "T0578": {
       "status": "pending",

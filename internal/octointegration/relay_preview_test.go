@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -81,11 +80,6 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	s, _, target, scope, r := relayAdminSetup(t)
 	store := NewStore(s.db)
 	relaySourceFixture(t, store, scope)
-	for _, migration := range []string{"000087_octo_relay_runtime", "000088_octo_expert_policies"} {
-		script, err := os.ReadFile("../../migrations/sqlite/" + migration + ".up.sql")
-		require.NoError(t, err)
-		require.NoError(t, s.db.Exec(string(script)).Error)
-	}
 	require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
 	agent := types.CustomAgent{TenantID: 1, ID: "agent", Name: "configured", Config: types.CustomAgentConfig{ModelID: "entry-model"}}
 	require.NoError(t, s.db.Create(&agent).Error)
@@ -138,10 +132,8 @@ func TestRelayPlannerExpiredEvidenceRequiresNewGrant(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
 	s, _, target, scope, r := relayAdminSetup(t)
 	store := NewStore(s.db)
-	script, err := os.ReadFile("../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, s.db.Exec(string(script)).Error)
 	rule := sampleRelayRule(scope.ID)
+	rule.Purpose = "consult"
 	rule.ConsultExpired = true
 	v, err := s.saveRule(t.Context(), 1, target.ID, target.Revision, rule)
 	require.NoError(t, err)
