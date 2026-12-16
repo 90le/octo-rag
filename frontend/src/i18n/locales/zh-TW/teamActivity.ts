@@ -12,12 +12,21 @@ export default {
     takeoverHint: '接管會結束目前的子任務。請填寫要交給主智慧體的結果。',
     bytes: '{used}/{max} 位元組',
     submit: '提交結果',
+    syncing: '同步中',
+    files: '可用檔案 {count} 份',
+    wait: {
+      ask_user: '待補充資訊',
+      tool_approval: '待審批',
+      mcp_oauth: '待驗證身分',
+      product_reply: '等待產品回覆'
+    },
     status: {
       paused: '已暫停',
       timed_out: '已逾時',
       taken_over: '已接管'
     },
     phase: {
+      partial: '部分子任務完成',
       active: '正在協調',
       summarizing: '主智慧體正在彙整',
       cancelling: '正在停止',

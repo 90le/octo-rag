@@ -75,6 +75,10 @@ test('child rows stay at spawn position and concurrent waits share one row', asy
   assert.equal(result.filter(e => e.type === 'child_wait').length, 0, 'live waiting belongs at the response tail')
   const restored = collaborationTimeline([{ type: 'answer', content: 'Result' }], snapshot, true)
   assert.deepEqual(restored.map(e => e.type), ['child_task', 'child_task', 'answer'])
+  // Panel ownership stays the same when toggled, including after a denied read.
+  assert.deepEqual(collaborationTimeline(events, snapshot, false, true).map(e => e.type), ['progress', 'progress'])
+  assert.deepEqual(collaborationTimeline([{ type: 'answer' }], snapshot, true, true), [{ type: 'answer' }])
+  assert.deepEqual(collaborationTimeline(events, snapshot, false, false), result)
 })
 
 

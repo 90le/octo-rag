@@ -12,12 +12,21 @@ export default {
     takeoverHint: '引き継ぐと、このサブタスクは終了します。主担当に渡す結果を入力してください。',
     bytes: '{used}/{max} バイト',
     submit: '結果を送信',
+    syncing: '同期中',
+    files: '利用可能なファイル {count} 件',
+    wait: {
+      ask_user: '追加情報待ち',
+      tool_approval: '承認待ち',
+      mcp_oauth: '認証待ち',
+      product_reply: '製品担当の回答待ち'
+    },
     status: {
       paused: '一時停止中',
       timed_out: 'タイムアウト',
       taken_over: '引き継ぎ済み'
     },
     phase: {
+      partial: '一部のサブタスクが完了',
       active: '調整中',
       summarizing: '主担当が結果をまとめています',
       cancelling: '停止中',

@@ -2,10 +2,10 @@
   <div ref="viewport" class="child-stream" @scroll="onScroll">
     <div class="child-stream-content">
       <p v-if="task.role" class="child-role">{{ task.role }}</p>
-      <p v-if="task.status === 'waiting' || task.status === 'needs_attention'" class="child-pending">
+      <p v-if="task.waitReason !== 'product_reply' && (task.status === 'waiting' || task.status === 'needs_attention')" class="child-pending">
         {{ t('teamActivity.pendingHint') }}
       </p>
-      <p v-if="!latestAssignment && !failure" role="status">{{ t(collaborationStatusKey(task.status)) }}</p>
+      <p v-if="!latestAssignment && !failure" role="status">{{ t(collaborationStatusKey(task.status, task.waitReason)) }}</p>
       <p v-if="loading && !messages.length">{{ t('common.loading') }}</p>
       <div v-if="failure" class="child-stream-error" role="alert">
         {{ failure }} <button type="button" @click="refresh">{{ t('common.retry') }}</button>
@@ -19,7 +19,7 @@
             </span>
             <span v-if="message === latestAssignment" class="child-assignment-status" :class="task.status" role="status">
               <span class="child-assignment-dot" aria-hidden="true" />
-              {{ t(collaborationStatusKey(task.status)) }}
+              {{ t(collaborationStatusKey(task.status, task.waitReason)) }}
             </span>
             <ChatTimelineIcon class="child-assignment-chevron" name="chevron-right" width="14" height="14" />
           </summary>

@@ -200,6 +200,7 @@ export interface CollaborationTaskStatus {
   status: string
   progress?: CollaborationProgress | null
   prompt_id?: string
+  wait_reason?: 'ask_user' | 'tool_approval' | 'mcp_oauth' | 'product_reply'
   role?: string
   model_id?: string
   control_version?: number

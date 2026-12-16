@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatTimelineEvent } from '@/api/chat/streamTypes'
+import type { ChatMessage, ChatTimelineEvent, CollaborationTaskStatus } from '@/api/chat/streamTypes'
 
 /** Presentation projection; never expose runtime IDs or raw tool payloads. */
 export interface CollaborationTaskView {
@@ -9,12 +9,17 @@ export interface CollaborationTaskView {
   displayName: string
   role?: string
   status: string
+  waitReason?: CollaborationTaskStatus['wait_reason']
   progress?: { phase?: string; tool_name?: string; iteration?: number }
   latestMessage: string
 }
 const statuses = new Set(['queued', 'running', 'waiting', 'succeeded', 'failed', 'interrupted', 'cancelled', 'cancelling', 'needs_attention', 'paused', 'timed_out', 'taken_over'])
 
-export function collaborationStatusKey(status: string): string {
+export function collaborationStatusKey(status: string, reason?: CollaborationTaskView['waitReason']): string {
+  if (reason && ['waiting', 'needs_attention', 'running'].includes(status)
+    && ['ask_user', 'tool_approval', 'mcp_oauth', 'product_reply'].includes(reason)) {
+    return `teamActivity.wait.${reason}`
+  }
   return ['paused', 'timed_out', 'taken_over'].includes(status)
     ? `teamActivity.status.${status}`
     : `agentStream.collaboration.status.${statuses.has(status) ? status : 'unknown'}`
@@ -58,6 +63,7 @@ export function collaborationTasks(snapshot: unknown): CollaborationTaskView[] {
       runId: String(task.run_id || ''),
       displayName: String(task.display_name || task.name || task.task_name || ''),
       role: typeof task.role === 'string' ? task.role : undefined,
+      waitReason: task.wait_reason,
       status: task.cancel_requested && ['queued', 'running', 'waiting', 'paused'].includes(task.status)
         ? 'cancelling' : statuses.has(task.status) ? task.status : 'unknown',
       progress: task.progress && typeof task.progress === 'object' ? {
@@ -77,7 +83,8 @@ export function collaborationWaitState(events: any[] = [], settled = false): 'wa
 export function collaborationActivity(events: any[], snapshot: unknown, settled = false): 'waiting' | 'approval' | undefined {
   if (settled || events.some(event => event?.type === 'stop' || event?.type === 'agent_complete')) return undefined
   if (collaborationWaitState(events) !== 'waiting') return undefined
-  return events.some(isUnresolvedCollaborationPrompt) || collaborationTasks(snapshot).some(task => task.status === 'waiting')
+  return events.some(isUnresolvedCollaborationPrompt) || collaborationTasks(snapshot).some(task =>
+    task.status === 'waiting' && task.waitReason !== 'product_reply')
     ? 'approval' : 'waiting'
 }
 /** All wait polls share the task panel; they must not multiply timeline rows. */
@@ -100,7 +107,7 @@ export function countToolCalls(events: any[]): number {
 }
 
 /** Keep child rows at their spawn/continuation location, including restored snapshots. */
-export function collaborationTimeline(events: any[], snapshot: unknown, settled = false): any[] {
+export function collaborationTimeline(events: any[], snapshot: unknown, settled = false, panelMounted = false): any[] {
   const tasks = collaborationTasks(snapshot)
   const seen = new Set<string>()
   const result: any[] = []
@@ -115,7 +122,7 @@ export function collaborationTimeline(events: any[], snapshot: unknown, settled 
         : t.id === event.tool_data?.member_id
           || t.name === event.arguments?.task_name || t.name === event.arguments?.name)
       if (task) {
-        if (!seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
+        if (!panelMounted && !seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
         seen.add(task.id)
         continue
       }
@@ -129,6 +136,8 @@ export function collaborationTimeline(events: any[], snapshot: unknown, settled 
     }
     result.push(event)
   }
+  // Both expanded and collapsed panels own the group, including after denial.
+  if (panelMounted) return result
   // A restored segment may lack the original spawn calls. Keep orphan rows in
   // the transcript before its answer, never in a separate top status panel.
   const missing = tasks.filter(t => !seen.has(t.id)).map(task => ({ type: 'child_task', event_id: `child-${task.id}`, task }))

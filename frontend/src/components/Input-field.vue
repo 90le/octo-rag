@@ -3362,14 +3362,14 @@ defineExpose({
           </div>
         </Teleport>
 
-        <!-- 右侧控制：回复中且输入为空是停止，一旦输入新内容同一位置变成发送 -->
+        <!-- 补充文字时保留独立的停止入口，不提交草稿。 -->
         <div class="control-right">
-          <t-tooltip v-if="isReplying && (!canSteer || !query.trim())" :content="$t('input.stopGeneration')" placement="top">
+          <t-tooltip v-if="isReplying" :content="$t('input.stopGeneration')" placement="top">
             <button type="button" @click="handleStop" class="control-btn stop-btn" :aria-label="$t('input.stopGeneration')">
               <t-icon name="stop" />
             </button>
           </t-tooltip>
-          <t-tooltip v-else :content="`${isReplying && canSteer ? $t('input.steerAfter') : $t('input.send')} · Enter`">
+          <t-tooltip v-if="!isReplying || (canSteer && query.trim())" :content="`${isReplying && canSteer ? $t('input.steerAfter') : $t('input.send')} · Enter`">
             <button type="button" @click="createSession(query)" class="control-btn send-btn" data-guide="chat-send"
               :disabled="!query.trim() || composerLocked" :class="{ 'disabled': !query.trim() || composerLocked }"
               :aria-label="isReplying && canSteer ? $t('input.steerAfter') : $t('input.send')">
@@ -4189,6 +4189,8 @@ const getImgSrc = (url: string) => {
 .control-right {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
+  margin-inline-start: auto;
   gap: 8px;
 }
 
