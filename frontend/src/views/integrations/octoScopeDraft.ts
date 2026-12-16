@@ -1,11 +1,10 @@
 import type { OctoConfigurationSnapshot, OctoScopeConfiguration } from '@/api/octo'
 
-export const scopeFlags = {
-  inherit_parent: '继承主群查询', allow_knowledge_creation: '允许本区管理者建库',
-  aggregate_child_issues: '汇总子区问题', allow_public_web: '允许本区公网搜索',
-  member_questions_enabled: '本区成员可提问',
-}
-export type ScopeFlag = keyof typeof scopeFlags
+export const scopeFlags = [
+  'inherit_parent', 'allow_knowledge_creation', 'aggregate_child_issues', 'allow_public_web',
+  'member_questions_enabled',
+] as const
+export type ScopeFlag = typeof scopeFlags[number]
 
 export function scopeDraft(s: OctoConfigurationSnapshot): OctoScopeConfiguration {
   return {
@@ -20,7 +19,7 @@ export function scopeDraft(s: OctoConfigurationSnapshot): OctoScopeConfiguration
 // grants must survive. The new revision always requires another server preview.
 export function restoreScopeDraft(before: OctoScopeConfiguration, draft: OctoScopeConfiguration, current: OctoConfigurationSnapshot) {
   const restored = scopeDraft(current)
-  for (const key of Object.keys(scopeFlags) as ScopeFlag[]) {
+  for (const key of scopeFlags) {
     if (before[key] !== draft[key]) restored[key] = draft[key]
   }
   for (const key of ['query_ids', 'manage_ids'] as const) {

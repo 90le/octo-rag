@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import zh from '../../i18n/locales/zh-CN/channelTeam'
 import * as octoScopeDisplay from './octoScopeDisplay'
 import * as octoScopeDraft from './octoScopeDraft'
 import * as octoKBUsesDisplay from './octoKBUsesDisplay'
@@ -170,6 +172,7 @@ test('OctoScopeEditor detects inherited fallback on direct revoke and emits save
   }
 
   const { vm } = f.component(new URL('./OctoScopeEditor.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zh } }).global },
     './octoScopeDraft': octoScopeDraft,
     './octoScopeDisplay': octoScopeDisplay,
     'tdesign-vue-next': { MessagePlugin: { info: async () => {}, success: async () => {} } },
@@ -186,6 +189,9 @@ test('OctoScopeEditor detects inherited fallback on direct revoke and emits save
 
   await flush()
   vm.startEdit()
+  vm.togglePolicy('member_questions_enabled')
+  assert.deepEqual(Array.from(vm.policyChanges), ['本区成员可提问 · 开启 → 关闭'])
+  vm.togglePolicy('member_questions_enabled')
   vm.toggle('query_ids', 'kb-1')
   assert.equal(vm.fallsBackToInherited('kb-1'), true)
   await vm.review()
