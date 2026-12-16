@@ -230,7 +230,7 @@ func TestRelayUpgradePreservesTenantScopedReferences(t *testing.T) {
 	db := store.db
 	driver := "sqlite"
 	files := []string{"000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies", "000095_octo_relay_target_revisions"}
-	if db.Dialector.Name() == "postgres" {
+	if db.Name() == "postgres" {
 		driver = "versioned"
 		files = []string{"000168_octo_relay", "000169_octo_relay_rule", "000171_octo_relay_runtime", "000172_octo_expert_policies", "000179_octo_relay_target_revisions"}
 	}

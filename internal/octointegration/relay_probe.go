@@ -86,6 +86,7 @@ type RelayAudience struct {
 // RelayAudienceProbe obtains the verified audience for one target without sending messages.
 type RelayAudienceProbe func(ctx context.Context, token, expectedUID, groupID, targetUID string) (members, bots int, audience RelayAudience, err error)
 
+// WithRelayAudienceProbe installs the membership check for product activation.
 func (h *Handler) WithRelayAudienceProbe(probe RelayAudienceProbe) *Handler {
 	h.relayAudienceProbe = probe
 	return h

@@ -18,6 +18,7 @@ import (
 // ExpertPolicy shares the storage contract with custom agent writes.
 type ExpertPolicy types.ExpertPolicy
 
+// TableName uses the same restriction table as transactional agent writes.
 func (ExpertPolicy) TableName() string { return types.ExpertPolicy{}.TableName() }
 
 type expertPolicyView struct {
@@ -89,7 +90,7 @@ func (p ExpertPolicy) approvedExternally() bool {
 	return p.Kind == "agent" && p.Revision > 0 && p.ExternalRevision != nil && *p.ExternalRevision == p.Revision
 }
 
-func (v expertPolicyView) enabled() bool { return v.Mode != "disabled" && v.Strategy != "local_only" }
+func (p expertPolicyView) enabled() bool { return p.Mode != "disabled" && p.Strategy != "local_only" }
 
 // An old total-off configuration has no independent opt-in. Only a matching,
 // explicitly reviewed policy revision can keep consultation on in this mode.
