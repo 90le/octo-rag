@@ -142,8 +142,9 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 			return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
 		}
 	}
-	if !(choice.Action == "delegate" && len(choice.Refs) == 1 ||
-		choice.Action == "compare" && len(choice.Refs) >= 2 && len(choice.Refs) <= 3) {
+	single := choice.Action == "delegate" && len(choice.Refs) == 1
+	comparison := choice.Action == "compare" && len(choice.Refs) >= 2 && len(choice.Refs) <= 3
+	if !single && !comparison {
 		return localRelay("invalid_choice"), nil
 	}
 	if choice.Action == "delegate" && (len(ExpertComparison(in.Question)) > 0 || strings.ContainsAny(in.Question, "；;")) {
