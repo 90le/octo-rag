@@ -79,6 +79,44 @@ func TestDocumentOriginKeepsRetrievedAnswer(t *testing.T) {
 	}
 }
 
+func TestDisabledProofToolsKeepKnowledgeAnswer(t *testing.T) {
+	for _, question := range []string{
+		"根据知识库解释 SDK 函数、错误码和接口实现",
+		"产品文档里写的最新版本号是多少？",
+		"产品 X 的最新版本是什么？",
+	} {
+		t.Run(question, func(t *testing.T) {
+			const answer = "手册 v2 中，登录函数返回的错误码 403 表示权限不足。"
+			search := toolCallChunk("tool_calls", `{"query":"产品 X"}`)
+			search.ToolCalls[0].Function.Name = agenttools.ToolSearchKnowledge
+			model := &mockChat{responses: []mockResponse{
+				{chunks: []types.StreamResponse{search}}, answerResponse(answer),
+			}}
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(newScriptedPreflightTool(agenttools.ToolSearchKnowledge,
+				func(map[string]interface{}) *types.ToolResult {
+					return &types.ToolResult{
+						Success: true, Output: "<content>" + answer + "</content>",
+						Data: map[string]interface{}{"count": 1},
+					}
+				}))
+			var delivered string
+			engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, ev event.Event) error {
+				data := ev.Data.(event.AgentFinalAnswerData)
+				require.False(t, data.IsFallback)
+				delivered += data.Content
+				return nil
+			})
+			state, err := engine.Execute(t.Context(), "session", "message", question, nil)
+			require.NoError(t, err)
+			require.Equal(t, answer, state.FinalAnswer)
+			require.Equal(t, answer, delivered)
+			require.Equal(t, 2, model.callCount)
+		})
+	}
+}
+
 func TestDocumentOriginRefusesStaleRepositoryCall(t *testing.T) {
 	engine := newTestEngine(t, &mockChat{})
 	engine.toolRegistry = agenttools.NewToolRegistry()

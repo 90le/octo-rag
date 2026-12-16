@@ -27,24 +27,62 @@ func sourceToolSetting(q string) bool {
 		containsAny(q, "界面", "设置", "开关", "关闭", "关掉", "开启", "禁用", "启用", "勾选")
 }
 
-func asksForSource(q string) bool {
-	if containsAny(q, "文件", "行号", "file ", "line number", "字段") &&
-		(containsAny(q, "仓库", "github.com/", "repo ", "source file") || sourceFile.MatchString(q)) {
-		return true
-	}
+func explicitSource(q string) bool {
 	if sourceToolSetting(q) {
 		q = sourceToolNames.Replace(q)
 	}
-	if containsAny(q, "如何实现", "怎么实现") && containsAny(q, "行号", "文件名", "哪个文件", "开关", "配置项") {
+	q = strings.ReplaceAll(q, "错误代码", "错误码")
+	if sourcePath.MatchString(q) || scriptLine.MatchString(q) || sourceFile.MatchString(q) ||
+		containsAny(q, "源码", "源代码", "代码查询", "source_browse", "source code", "source file",
+			"代码库", "代码中", "代码里", "看代码", "查代码", "查阅代码", "阅读代码", "读取代码", "检查代码",
+			"代码实现", "代码位置", "inspect code", "read the code", "codebase") {
 		return true
 	}
-	return containsAny(q,
-		"源码", "代码", "source_browse", "函数", "接口实现", "具体实现", "实现细节", "调用链", "变量",
-		"类定义", "类名", "方法名", "方法实现", "调用方法", "字段如何传递",
-		"错误码", "堆栈", "栈追踪", "仓库里面", "仓库中", "仓库内",
-		"source code", "function", "method", "class ", "implementation", "call stack", "stack trace",
-		"error code", "repository",
-	) || sourcePath.MatchString(q) || scriptLine.MatchString(q)
+	if containsAny(q, "行号", "文件名", "哪个文件", "哪一行", "which file", "line number", "开关", "配置项") &&
+		containsAny(q, "如何实现", "怎么实现", "哪里实现", "implemented", "implementation of") {
+		return true
+	}
+	return containsAny(q, "仓库", "github", "repo ", "repository") &&
+		containsAny(q, "文件", "行号", "字段", "实现", "代码", "逻辑", "调用链", "错误码", "函数", "方法", "变量", "类定义",
+			"file ", "implementation", "the code", "call stack", "function", "method", "class ", "logic", "inspect the repo")
+}
+
+func asksForSource(q string) bool {
+	// An SDK function, error code or implementation detail alone is also
+	// ordinary documentation vocabulary. Look for a request to inspect it.
+	return explicitSource(q) || (containsAny(q, "函数", "方法", "变量", "类定义", "function", "method", "class ") &&
+		containsAny(q, "如何实现", "怎么实现", "哪里实现", "在哪定义", "在哪里定义", "implemented", "implementation of"))
+}
+
+func explicitRelease(q string) bool {
+	// A documented API call such as release() is not a publication.
+	q = strings.ReplaceAll(q, "release(", "(")
+	return containsAny(q, "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本", "版本发布",
+		"发布记录", "发布说明", "发布日志", "发布了什么", "发行版本", "最新发布", "release", "changelog")
+}
+
+func repositoryTarget(q string) bool {
+	return containsAny(q, "github", "仓库", "repository", "repo ", "官方发布", "官方最新", "官方版本", "channel-octo", "octo-channel") ||
+		len(namedReleaseRepositories(q)) > 0
+}
+
+func asksForRelease(q string, source bool) bool {
+	if explicitRelease(q) {
+		return true
+	}
+	// A field in a manual is not a claim about the latest published build.
+	// A citation request in another clause cannot waive verification.
+	for _, clause := range clauseBoundary.Split(q, -1) {
+		if !containsAny(clause, "最新版", "当前版本", "版本号", "版本是什么", "版本是多少", "哪个版本",
+			"latest version", "current version") {
+			continue
+		}
+		if source || repositoryTarget(q) || !containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
+			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base") {
+			return true
+		}
+	}
+	return false
 }
 
 var clauseBoundary = regexp.MustCompile(`[。？?!！；;，,\n]|另外|以及|同时|并确认| and `)
@@ -70,7 +108,7 @@ func documentLookup(q string) bool {
 	// A source, release or integration claim can accompany a citation
 	// request. A document mention cannot substitute for that proof.
 	if containsAny(q, "仓库", "github.com/", "channel-octo", "octo-channel",
-		"版本是什么", "版本是多少", "最新版本号", "更新了什么", "发布了什么", "是否支持", "是否兼容",
+		"版本是什么", "版本是多少", "更新了什么", "发布了什么", "是否支持", "是否兼容",
 		"是否真的支持", "真正支持", "核实是否支持", "what is the latest version", "does it support") {
 		return false
 	}

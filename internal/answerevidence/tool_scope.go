@@ -29,7 +29,28 @@ func ToolUnavailable(ctx context.Context, intent Intent) bool {
 	return disabled.has(intent)
 }
 
+// An ambiguous product question may be answered as documented when its
+// specialized tool is absent. Never promote a document hit to repository
+// provenance or change the contract shared with other executions.
+func documentOnlyScope(ctx context.Context) bool {
+	state := stateFrom(ctx)
+	return state != nil && state.documentAlternative && ToolUnavailable(ctx, state.intent)
+}
+
+func documentedAnswer(ctx context.Context) bool {
+	if !documentOnlyScope(ctx) {
+		return false
+	}
+	state := stateFrom(ctx)
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return state.documentEvidence
+}
+
 func unavailableProof(ctx context.Context) evidenceNeeds {
+	if documentedAnswer(ctx) {
+		return 0
+	}
 	var missing evidenceNeeds
 	if ToolUnavailable(ctx, IntentSource) && (Requires(ctx, IntentSource) ||
 		(Requires(ctx, IntentIntegration) && len(RequiredRepositories(ctx)) > 0)) {
@@ -77,6 +98,10 @@ func scopedGuidance(ctx context.Context) string {
 			"For settings, explain the relevant controls. " +
 			"If the source cannot be verified, explain what is missing. " +
 			"Do not infer a file name or request repository access."
+	}
+	if documentOnlyScope(ctx) {
+		return "Use an authorized document passage and attribute the answer to that document. " +
+			"Do not claim to have inspected source code or verified the latest official release."
 	}
 	if missing := unavailableProof(ctx); missing != 0 {
 		return unavailableReply(ctx, missing)

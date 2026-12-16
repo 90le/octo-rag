@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestBuildHistoricalTurnMessagesScopedIMSkipsEmptyFinalAnswer(t *testing.T) 
 	)
 	require.Equal(t, []chat.Message{
 		{Role: "user", Content: "What changed?"},
-		{Role: "assistant", Content: scopedIMClosedTurn},
+		{Role: "assistant", Content: historicalClosedTurn},
 	}, got)
 }
 
@@ -90,9 +91,9 @@ func TestScopedIMHistoryKeepsQuestionWithoutStaleConfirmation(t *testing.T) {
 	old := &types.Message{Channel: "im", Content: "待确认。请发送 确认 OP-5972ba24-8e67-43a5-9e26-99e547d4de0f"}
 	require.Equal(t, []chat.Message{
 		{Role: "user", Content: user[0].Content},
-		{Role: "assistant", Content: scopedIMClosedTurn},
+		{Role: "assistant", Content: historicalClosedTurn},
 	}, buildHistoricalTurnMessages(ctx, user, old))
-	require.Contains(t, buildHistoricalTurnMessages(context.Background(), user, old)[1].Content, "OP-5972ba24")
+	require.Equal(t, historicalClosedTurn, buildHistoricalTurnMessages(context.Background(), user, old)[1].Content)
 }
 
 func TestBuildHistoricalTurnMessagesScopedIMDoesNotReplayFailureAsAnswer(t *testing.T) {
@@ -105,7 +106,7 @@ func TestBuildHistoricalTurnMessagesScopedIMDoesNotReplayFailureAsAnswer(t *test
 	} {
 		require.Equal(t, []chat.Message{
 			{Role: "user", Content: "How does Octo CLI work?"},
-			{Role: "assistant", Content: scopedIMClosedTurn},
+			{Role: "assistant", Content: historicalClosedTurn},
 		}, buildHistoricalTurnMessages(ctx, user, assistant))
 	}
 	require.Equal(t, []chat.Message{
@@ -114,78 +115,143 @@ func TestBuildHistoricalTurnMessagesScopedIMDoesNotReplayFailureAsAnswer(t *test
 	}, buildHistoricalTurnMessages(ctx, user, &types.Message{Channel: "im", Content: "Install it with npm."}))
 }
 
-// TestBuildUserHistoryMessage_IgnoresLegacyRenderedContent verifies that old
-// prompt/context snapshots never re-enter the current model context.
-func TestBuildUserHistoryMessage_IgnoresLegacyRenderedContent(t *testing.T) {
+func TestUserHistoryKeepsOnlyAttachmentReferences(t *testing.T) {
 	msg := &types.Message{
-		Role:            "user",
-		Content:         "what about the chart?",
-		RenderedContent: "what about the chart? [augmented]",
-		Images: types.MessageImages{
-			{Caption: "a bar chart"},
-		},
-	}
-	got := buildUserHistoryMessage(msg)
-	assert.Equal(t, "user", got.Role)
-	assert.Equal(t, "what about the chart?\n\n[用户上传图片内容]\na bar chart", got.Content)
-	assert.NotContains(t, got.Content, "[augmented]")
-}
-
-func TestBuildUserHistoryMessage_FallsBackToContentWithCaptions(t *testing.T) {
-	msg := &types.Message{
-		Role:    "user",
-		Content: "look at this",
-		Images: types.MessageImages{
-			{Caption: "a bar chart"},
-			{Caption: "a pie chart"},
-		},
-	}
-	got := buildUserHistoryMessage(msg)
-	assert.Equal(t, "user", got.Role)
-	assert.Equal(t, "look at this\n\n[用户上传图片内容]\na bar chart\na pie chart", got.Content)
-}
-
-// TestBuildUserHistoryMessage_AppendsAttachmentsWhenNoRenderedContent covers
-// the Agent-mode multi-turn path: AgentQA does not persist RenderedContent, so
-// the next turn's history must reconstruct the original attachment prompt from
-// the stored Attachments column. Otherwise, follow-up questions like "what is
-// in there?" lose all reference to the uploaded file.
-func TestBuildUserHistoryMessage_AppendsAttachmentsWhenNoRenderedContent(t *testing.T) {
-	msg := &types.Message{
-		Role:    "user",
-		Content: "summarize this",
+		Content: "summarize this", RenderedContent: "old prompt",
+		Images: types.MessageImages{{Caption: "old caption"}},
 		Attachments: types.MessageAttachments{
-			{
-				FileName: "report.pdf",
-				FileType: ".pdf",
-				FileSize: 2048,
-				Content:  "hello world",
-			},
+			{FileName: "inline.pdf", Content: "old inline body"},
+			{ID: "doc-id", FileName: "report.pdf", Content: "old body", Outline: "old outline", ContentMode: types.AttachmentContentModeFull},
 		},
 	}
 	got := buildUserHistoryMessage(msg)
-	assert.Equal(t, "user", got.Role)
-	assert.Contains(t, got.Content, "summarize this")
-	assert.Contains(t, got.Content, `<attachment index="1" name="report.pdf">`)
-	assert.Contains(t, got.Content, "hello world")
+	require.Equal(t, "user", got.Role)
+	require.Contains(t, got.Content, "summarize this")
+	require.Contains(t, got.Content, "inline.pdf")
+	require.Contains(t, got.Content, "report.pdf")
+	require.Contains(t, got.Content, types.AttachmentPath("doc-id"))
+	require.NotContains(t, got.Content, "old ")
+	require.NotContains(t, got.Content, "doc-id")
+	require.Equal(t, "old body", msg.Attachments[1].Content)
 }
 
-// TestBuildUserHistoryMessage_RenderedContentRebuildsAttachment verifies that
-// canonical attachment data is retained while the legacy rendered snapshot is
-// discarded.
-func TestBuildUserHistoryMessage_RenderedContentRebuildsAttachment(t *testing.T) {
-	msg := &types.Message{
-		Role:            "user",
-		Content:         "summarize this",
-		RenderedContent: "summarize this [with retrieval context already included]",
-		Attachments: types.MessageAttachments{
-			{FileName: "report.pdf", FileType: ".pdf", Content: "hello"},
-		},
+func TestHistoryAttachmentReadKeepsCallPairWithoutBody(t *testing.T) {
+	path := types.AttachmentPath("doc")
+	got := buildAgentStepMessages(types.AgentStep{ToolCalls: []types.ToolCall{{
+		ID: "call", Name: agenttools.ToolReadFile, Args: map[string]interface{}{"path": path},
+		Result: &types.ToolResult{Success: true, Output: "stale attachment body"},
+	}}})
+	require.Len(t, got, 2)
+	require.Contains(t, got[0].ToolCalls[0].Function.Arguments, path)
+	require.Equal(t, got[0].ToolCalls[0].ID, got[1].ToolCallID)
+	require.NotContains(t, got[1].Content, "stale attachment body")
+}
+
+func TestLoadAgentHistoryAcrossChannels(t *testing.T) {
+	const preview = "确认 OP-5972ba24-8e67-43a5-9e26-99e547d4de0f"
+	for _, channel := range []string{"web", "im", "scoped-im"} {
+		t.Run(channel, func(t *testing.T) {
+			ctx := t.Context()
+			storedChannel := channel
+			if channel == "scoped-im" {
+				ctx = types.WithIMKnowledgeScope(ctx, []string{"kb-current"})
+				storedChannel = "im"
+			}
+			load := func(t *testing.T, rows []*types.Message, query string) []chat.Message {
+				t.Helper()
+				for _, m := range rows {
+					m.Channel = storedChannel
+				}
+				got, _, err := LoadAgentHistory(types.WithCollaborationQuery(ctx, query),
+					&historyRepo{rows: rows}, "s1", unlimitedBudget, true)
+				require.NoError(t, err)
+				return got
+			}
+			for _, tc := range []struct {
+				name, answer string
+				fallback     bool
+			}{
+				{"failed", types.IMErrorFallback, false},
+				{"cancelled", types.IMCancelledFallback, false},
+				{"no-answer", types.IMNoAnswerFallback, false},
+				{"fallback", "stale error", true},
+				{"preview", preview, false},
+				{"empty", "<think>stale reasoning</think>", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					rows := storedTurns(2)
+					rows[0].Content = "什么是产品 X？"
+					rows[0].Attachments = types.MessageAttachments{{FileName: "old.txt", Content: "stale body"}}
+					rows[0].Images = types.MessageImages{{Caption: "stale caption"}}
+					rows[1].Content, rows[1].IsFallback = tc.answer, tc.fallback
+					rows[1].AgentSteps = types.AgentSteps{{Thought: "stale tool", IntermediateAnswer: true}}
+					got := load(t, rows, "创建 3 个文件")
+					require.Equal(t, []string{"question 2", "answer 2"}, contents(got))
+					require.Equal(t, tc.answer, rows[1].Content)
+				})
+			}
+			t.Run("retry", func(t *testing.T) {
+				rows := storedTurns(2)
+				rows[1].IsFallback = true
+				rows[2].Attachments = types.MessageAttachments{{ID: "doc", FileName: "report.pdf", Content: "stale body"}}
+				rows[2].Images = types.MessageImages{{Caption: "stale caption"}}
+				rows[3].IsFallback = true
+				got := load(t, rows, "请重试上一个问题")
+				require.Len(t, got, 2)
+				require.Contains(t, got[0].Content, "question 2")
+				require.Contains(t, got[0].Content, types.AttachmentPath("doc"))
+				require.NotContains(t, got[0].Content, "stale")
+				require.Equal(t, historicalClosedTurn, got[1].Content)
+			})
+			t.Run("no-query", func(t *testing.T) {
+				rows := storedTurns(1)
+				rows[0].Content = "question\nstale text"
+				rows[0].Attachments = types.MessageAttachments{{FileName: "old.txt", Content: "stale body"}}
+				rows[1].IsFallback = true
+				require.Equal(t, []string{"question", historicalClosedTurn}, contents(load(t, rows, "")))
+			})
+			t.Run("completed", func(t *testing.T) {
+				rows := storedTurns(2)
+				rows[0].Content, rows[1].Content = "什么是产品 X？", "产品 X 用于分析数据。"
+				rows[0].Images = types.MessageImages{{Caption: "stale caption"}}
+				rows[0].Attachments = types.MessageAttachments{{
+					ID: "doc", FileName: "report.pdf",
+					ContentMode: types.AttachmentContentModeFull, Content: "stale body",
+				}}
+				for _, query := range []string{"创建 3 个文件", "继续解释 report.pdf 里的产品 X"} {
+					got := load(t, rows, query)
+					require.Len(t, got, 4)
+					require.Contains(t, got[0].Content, rows[0].Content)
+					require.Contains(t, got[0].Content, types.AttachmentPath("doc"))
+					require.Contains(t, got[0].Content, "report.pdf")
+					require.NotContains(t, strings.Join(contents(got), " "), "stale")
+					require.Equal(t, []string{rows[1].Content, "question 2", "answer 2"}, contents(got[1:]))
+				}
+			})
+			t.Run("checkpoint", func(t *testing.T) {
+				rows := storedTurns(1)
+				summary := "product facts\n\n" + preview + "\n\n" + types.IMCancelledFallback
+				repo := &historyRepo{rows: rows, checkpoint: checkpointOn(rows[1], summary)}
+				got, _, err := LoadAgentHistory(ctx, repo, "s1", unlimitedBudget, false)
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				require.Contains(t, got[0].Content, "Pending steps here are historical")
+				require.Contains(t, got[0].Content, "product facts")
+				require.NotContains(t, got[0].Content, "OP-")
+				require.NotContains(t, got[0].Content, types.IMCancelledFallback)
+				require.Equal(t, summary, repo.checkpoint.ContextCheckpoint.Summary)
+			})
+			t.Run("legacy-upload-checkpoint", func(t *testing.T) {
+				rows := storedTurns(1)
+				for _, summary := range []string{"<attachments>stale\n\nbody</attachments>", "[用户上传图片内容]\nstale"} {
+					repo := &historyRepo{rows: rows, checkpoint: checkpointOn(rows[1], summary)}
+					got, _, err := LoadAgentHistory(ctx, repo, "s1", unlimitedBudget, false)
+					require.NoError(t, err)
+					require.Equal(t, []string{"question 1", "answer 1"}, contents(got))
+				}
+			})
+		})
 	}
-	got := buildUserHistoryMessage(msg)
-	assert.Contains(t, got.Content, "summarize this")
-	assert.NotContains(t, got.Content, "[with retrieval context already included]")
-	assert.Contains(t, got.Content, "<attachment")
 }
 
 // TestBuildAssistantHistoryMessages_NaturalFinishEmitsSingleAnswer covers the
