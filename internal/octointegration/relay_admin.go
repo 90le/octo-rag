@@ -14,7 +14,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // RelayRule is a routing draft, never proof of membership or permission.
@@ -34,6 +33,7 @@ type RelayRule struct {
 	AnswerExclusions []string `json:"answer_exclusions,omitempty"`
 	ReusePolicy      string   `json:"reuse_policy,omitempty"`
 	ConsultExpired   bool     `json:"consult_expired,omitempty"`
+	AudiencePolicy   string   `json:"audience_policy,omitempty"`
 }
 
 type relayDestination struct {
@@ -44,21 +44,29 @@ type relayDestination struct {
 
 type relaySummary struct {
 	relayDestination
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-	Enabled  bool   `json:"enabled"`
+	ID             string `json:"id"`
+	Revision       int64  `json:"revision"`
+	Enabled        bool   `json:"enabled"`
+	ActiveRevision int64  `json:"active_revision,omitempty"`
+	Pending        bool   `json:"pending,omitempty"`
 }
 
 type relayRuleView struct {
 	relaySummary
-	Rule *RelayRule `json:"rule"`
+	Rule       *RelayRule `json:"rule"`
+	ActiveRule *RelayRule `json:"active_rule,omitempty"`
+	History    []int64    `json:"history,omitempty"`
 }
 
 func targetSummary(t RelayTarget) relaySummary {
-	return relaySummary{
+	out := relaySummary{
 		relayDestination: relayDestination{AccountID: t.AccountID, GroupID: t.GroupID, BotUID: t.BotUID},
 		ID:               t.ID, Revision: t.Revision, Enabled: t.Enabled,
 	}
+	if t.Enabled {
+		out.ActiveRevision = t.Revision
+	}
+	return out
 }
 
 func relayText(s string, limit int) bool {
@@ -90,7 +98,8 @@ func relayRole(role string) bool {
 }
 
 func (rule RelayRule) valid() bool {
-	if !rule.validExpert() {
+	if !rule.validExpert() || !slices.Contains([]string{"", "consult", "request"}, rule.Purpose) ||
+		!slices.Contains([]string{"", "strict", "group"}, rule.AudiencePolicy) || (rule.Purpose == "" && (rule.AudiencePolicy == "group" || rule.ConsultExpired)) {
 		return false
 	}
 	switch rule.Strategy {
@@ -163,44 +172,6 @@ func (row relayRuleRow) view() (relayRuleView, error) {
 	return view, nil
 }
 
-func (s *RelayStore) saveRule(ctx context.Context, tenant uint64, id string, revision int64, rule RelayRule) (relayRuleView, error) {
-	if tenant == 0 || !validID(id) || revision < 1 || !rule.valid() {
-		return relayRuleView{}, ErrInvalid
-	}
-	encoded, err := json.Marshal(rule)
-	if err != nil {
-		return relayRuleView{}, err
-	}
-	var saved relayRuleView
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var t RelayTarget
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant, id).Take(&t).Error; err != nil {
-			return err
-		}
-		if t.Revision != revision {
-			return errStalePreview
-		}
-		if err := validateRelayScopes(tx, t, rule.ScopeIDs); err != nil {
-			return err
-		}
-		// Invalidate old turns on every edit. Only the separate verified grant
-		// path can enable a target again; there is no enable flag in this DTO.
-		updated := tx.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ? AND revision = ?", tenant, id, revision).
-			UpdateColumns(map[string]any{"rule_json": string(encoded), "revision": revision + 1, "enabled": false})
-		if updated.Error != nil {
-			return updated.Error
-		}
-		if updated.RowsAffected != 1 {
-			return errStalePreview
-		}
-		t.Revision++
-		t.Enabled = false
-		saved = relayRuleView{relaySummary: targetSummary(t), Rule: &rule}
-		return audit(tx, ctx, tenant, "", "octo.relay.rule.saved", map[string]any{"target_id": id, "revision": t.Revision})
-	})
-	return saved, err
-}
-
 func relayBody(c *gin.Context, dst any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10))
 	decoder.DisallowUnknownFields()
@@ -225,6 +196,20 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 	err = h.store.db.WithContext(c.Request.Context()).Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
 	catalog := c.Query("catalog") == "1"
 	counts := map[string]int{}
+	pending := map[string]bool{}
+	if err == nil && catalog && len(rows) > 0 {
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		var candidates []string
+		err = h.store.db.WithContext(c.Request.Context()).Table("octo_relay_target_revisions r").
+			Joins("JOIN octo_relay_targets t ON t.tenant_id=r.tenant_id AND t.id=r.target_id AND t.revision=r.base_revision").
+			Where("r.tenant_id=? AND r.state=? AND r.target_id IN ?", tenant(c), "candidate", ids).Pluck("r.target_id", &candidates).Error
+		for _, id := range candidates {
+			pending[id] = true
+		}
+	}
 	if err == nil && catalog {
 		var policies []string
 		err = h.store.db.WithContext(c.Request.Context()).Table("octo_expert_policies").Where("tenant_id = ? AND kind = ? AND mode = ? AND strategy <> ?", tenant(c), "agent", "selected", "local_only").Pluck("target_ids", &policies).Error
@@ -249,6 +234,7 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 	data := make([]item, 0, len(rows))
 	for _, row := range rows {
 		entry := item{relaySummary: targetSummary(row.RelayTarget)}
+		entry.Pending = pending[row.ID]
 		var label RelayRule
 		if row.RuleJSON != nil && json.Unmarshal([]byte(*row.RuleJSON), &label) == nil && relayText(label.Name, 80) {
 			entry.Name = label.Name
@@ -277,12 +263,16 @@ func (h *Handler) CreateRelayTarget(c *gin.Context) {
 	var target RelayTarget
 	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		target, err = NewStore(tx).Relay(nil).RegisterTarget(ctx, workspace, body.AccountID, body.GroupID, body.BotUID)
+		var created bool
+		target, created, err = NewStore(tx).Relay(nil).registerTarget(ctx, workspace, body.AccountID, body.GroupID, body.BotUID)
 		if errors.Is(err, ErrRelayRevoked) {
 			return ErrIdentityUnverified
 		}
 		if err != nil {
 			return err
+		}
+		if !created {
+			return nil
 		}
 		return audit(tx, ctx, workspace, "", "octo.relay.target.created", map[string]any{"target_id": target.ID})
 	})
@@ -291,11 +281,22 @@ func (h *Handler) CreateRelayTarget(c *gin.Context) {
 
 // RelayRule returns a routing draft without credential or connection metadata.
 func (h *Handler) RelayRule(c *gin.Context) {
-	view, err := h.store.Relay(nil).readRule(c.Request.Context(), tenant(c), c.Param("target_id"))
+	store := h.store.Relay(nil)
+	if raw, ok := c.GetQuery("revision"); ok {
+		revision, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || revision < 1 {
+			respond(c, 0, nil, ErrInvalid)
+			return
+		}
+		view, err := store.historicalRule(c.Request.Context(), tenant(c), c.Param("target_id"), revision)
+		respond(c, http.StatusOK, view, err)
+		return
+	}
+	view, err := store.editableRule(c.Request.Context(), tenant(c), c.Param("target_id"))
 	respond(c, http.StatusOK, view, err)
 }
 
-// SaveRelayRule saves an admin-reviewed draft and leaves the target disabled.
+// SaveRelayRule never publishes a draft. A local-only restriction takes effect immediately.
 func (h *Handler) SaveRelayRule(c *gin.Context) {
 	var req struct {
 		Revision int64     `json:"revision"`
@@ -345,7 +346,12 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 		return
 	}
 	ctx, workspace := c.Request.Context(), tenant(c)
-	view, err := h.store.Relay(nil).readRule(ctx, workspace, c.Param("target_id"))
+	store := h.store.Relay(nil)
+	load := store.editableRule
+	if req.AgentID != "" {
+		load = store.readRule
+	}
+	view, err := load(ctx, workspace, c.Param("target_id"))
 	if err != nil {
 		respond(c, 0, nil, err)
 		return

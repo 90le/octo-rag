@@ -15,26 +15,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ExpertPolicy restricts an agent or an exact Octo scope. A policy can never
-// grant a target that the source, role or live membership did not authorize.
-type ExpertPolicy struct {
-	TenantID  uint64 `gorm:"primaryKey;autoIncrement:false"`
-	Kind      string `gorm:"primaryKey"`
-	OwnerID   string `gorm:"primaryKey"`
-	Mode      string
-	TargetIDs string `gorm:"column:target_ids"`
-	Strategy  string
-	Revision  int64
-}
+// ExpertPolicy shares the storage contract with custom agent writes.
+type ExpertPolicy types.ExpertPolicy
 
-// TableName binds both policy kinds to the versioned Octo restriction table.
-func (ExpertPolicy) TableName() string { return "octo_expert_policies" }
+func (ExpertPolicy) TableName() string { return types.ExpertPolicy{}.TableName() }
 
 type expertPolicyView struct {
-	Mode      string   `json:"mode"`
-	TargetIDs []string `json:"target_ids"`
-	Strategy  string   `json:"strategy"`
-	Revision  int64    `json:"revision"`
+	Mode            string   `json:"mode"`
+	TargetIDs       []string `json:"target_ids"`
+	Strategy        string   `json:"strategy"`
+	Revision        int64    `json:"revision"`
+	ExternalEnabled *bool    `json:"external_enabled,omitempty"`
 }
 
 func (p expertPolicyView) valid(kind string) bool {
@@ -94,6 +85,63 @@ func checkExpertOwner(db *gorm.DB, tenantID uint64, kind, owner string) error {
 	return db.Select("id").Where("tenant_id = ? AND id = ?", tenantID, owner).Take(model).Error
 }
 
+func (p ExpertPolicy) approvedExternally() bool {
+	return p.Kind == "agent" && p.Revision > 0 && p.ExternalRevision != nil && *p.ExternalRevision == p.Revision
+}
+
+func (v expertPolicyView) enabled() bool { return v.Mode != "disabled" && v.Strategy != "local_only" }
+
+// An old total-off configuration has no independent opt-in. Only a matching,
+// explicitly reviewed policy revision can keep consultation on in this mode.
+func agentTotalOff(db *gorm.DB, tenant uint64, agentID string, lock bool) (bool, error) {
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var agent types.CustomAgent
+	err := db.Select("config").Where("tenant_id=? AND id=?", tenant, agentID).Take(&agent).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && slices.Contains(types.GetBuiltinAgentIDs(), agentID) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	if err := agent.Config.Collaboration.Validate(); err != nil {
+		return true, ErrRelayDenied
+	}
+	return agent.Config.Collaboration != nil && agent.Config.Collaboration.Mode == types.CollaborationModeOff, nil
+}
+
+func policyView(db *gorm.DB, tenant uint64, kind, owner string, lock bool) (expertPolicyView, error) {
+	off := false
+	var err error
+	if kind == "agent" {
+		off, err = agentTotalOff(db, tenant, owner, lock)
+		if err != nil {
+			return expertPolicyView{}, err
+		}
+	}
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var p ExpertPolicy
+	err = db.Where("tenant_id=? AND kind=? AND owner_id=?", tenant, kind, owner).Take(&p).Error
+	var view expertPolicyView
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		view, err = expertPolicyView{Mode: "inherit", TargetIDs: []string{}, Strategy: "inherit"}, nil
+	case err == nil:
+		view, err = p.view()
+	}
+	if err == nil && kind == "agent" {
+		if off && !p.approvedExternally() && view.enabled() {
+			view.Strategy = "local_only"
+		}
+		enabled := view.enabled()
+		view.ExternalEnabled = &enabled
+	}
+	return view, err
+}
+
 // GetExpertPolicy returns only this workspace's restrictions, not an effective grant.
 func (h *Handler) GetExpertPolicy(c *gin.Context) {
 	workspace, kind, owner := tenant(c), c.Param("kind"), c.Param("owner_id")
@@ -102,15 +150,7 @@ func (h *Handler) GetExpertPolicy(c *gin.Context) {
 		respond(c, 0, nil, err)
 		return
 	}
-	var p ExpertPolicy
-	err := db.Where("tenant_id = ? AND kind = ? AND owner_id = ?", workspace, kind, owner).Take(&p).Error
-	var view expertPolicyView
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		view, err = expertPolicyView{Mode: "inherit", TargetIDs: []string{}, Strategy: "inherit"}, nil
-	case err == nil:
-		view, err = p.view()
-	}
+	view, err := policyView(db, workspace, kind, owner, false)
 	respond(c, http.StatusOK, view, err)
 }
 
@@ -118,17 +158,19 @@ func (h *Handler) GetExpertPolicy(c *gin.Context) {
 // Even resetting to inherit retains a revision so stale forms cannot undo it.
 func (h *Handler) PutExpertPolicy(c *gin.Context) {
 	var body struct {
-		Mode      string   `json:"mode"`
-		TargetIDs []string `json:"target_ids"`
-		Strategy  string   `json:"strategy"`
-		Revision  *int64   `json:"revision"`
+		Mode            string   `json:"mode"`
+		TargetIDs       []string `json:"target_ids"`
+		Strategy        string   `json:"strategy"`
+		ExternalEnabled *bool    `json:"external_enabled"`
+		Revision        *int64   `json:"revision"`
 	}
 	if !relayBody(c, &body) {
 		return
 	}
 	workspace, kind, owner := tenant(c), c.Param("kind"), c.Param("owner_id")
 	view := expertPolicyView{Mode: body.Mode, TargetIDs: body.TargetIDs, Strategy: body.Strategy}
-	if body.Revision == nil || *body.Revision < 0 || *body.Revision == math.MaxInt64 || !view.valid(kind) {
+	if body.Revision == nil || *body.Revision < 0 || *body.Revision == math.MaxInt64 || !view.valid(kind) ||
+		(body.ExternalEnabled != nil && (kind != "agent" || *body.ExternalEnabled != view.enabled())) {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
@@ -137,6 +179,20 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := checkExpertOwner(tx, workspace, kind, owner); err != nil {
 			return err
+		}
+		if kind == "agent" {
+			previous, err := policyView(tx, workspace, kind, owner, true)
+			if err != nil {
+				return err
+			}
+			if previous.Revision != *body.Revision {
+				return errStalePreview
+			}
+			if view.enabled() && body.ExternalEnabled == nil && !previous.enabled() {
+				return ErrInvalid
+			}
+			enabled := view.enabled()
+			view.ExternalEnabled = &enabled
 		}
 		if len(view.TargetIDs) > 0 {
 			var n int64
@@ -155,11 +211,14 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 			TenantID: workspace, Kind: kind, OwnerID: owner, Mode: view.Mode,
 			Strategy: view.Strategy, TargetIDs: string(ids), Revision: view.Revision,
 		}
+		if body.ExternalEnabled != nil && *body.ExternalEnabled {
+			p.ExternalRevision = &view.Revision
+		}
 		var result *gorm.DB
 		if *body.Revision == 0 {
 			result = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&p)
 		} else {
-			result = tx.Model(&p).Where("revision = ?", *body.Revision).Select("mode", "target_ids", "strategy", "revision").Updates(&p)
+			result = tx.Model(&p).Where("revision = ?", *body.Revision).Select("mode", "target_ids", "strategy", "revision", "external_revision").Updates(&p)
 		}
 		if result.Error != nil {
 			return result.Error
@@ -178,7 +237,7 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 	respond(c, http.StatusOK, view, err)
 }
 
-// ExpertRestrictions intersects live agent and source restrictions in one read.
+// ExpertRestrictions intersects live agent and exact source restrictions.
 // Missing rows preserve legacy source grants. Missing schema, invalid JSON or
 // query failures must never fall back to that compatibility behavior.
 func (s *Store) ExpertRestrictions(ctx context.Context, tenant uint64, agentID, scopeID string) (func(string) bool, string, error) {
@@ -186,8 +245,12 @@ func (s *Store) ExpertRestrictions(ctx context.Context, tenant uint64, agentID, 
 	if tenant == 0 || !validID(agentID) || !validID(scopeID) {
 		return deny, "local_only", ErrRelayDenied
 	}
+	off, err := agentTotalOff(s.db.WithContext(ctx), tenant, agentID, false)
+	if err != nil {
+		return deny, "local_only", err
+	}
 	var policies []ExpertPolicy
-	err := s.db.WithContext(ctx).Where("tenant_id = ?", tenant).
+	err = s.db.WithContext(ctx).Where("tenant_id = ?", tenant).
 		Where("(kind = 'agent' AND owner_id = ?) OR (kind = 'scope' AND owner_id = ?)", agentID, scopeID).
 		Find(&policies).Error
 	if err != nil {
@@ -205,10 +268,16 @@ func (s *Store) ExpertRestrictions(ctx context.Context, tenant uint64, agentID, 
 		}
 		if p.Kind == "agent" {
 			strategy = v.Strategy
+			if p.approvedExternally() {
+				off = false
+			}
 		}
 		if v.Mode == "selected" {
 			selected = append(selected, v.TargetIDs)
 		}
+	}
+	if off {
+		return deny, "local_only", nil
 	}
 	return func(id string) bool {
 		for _, list := range selected {

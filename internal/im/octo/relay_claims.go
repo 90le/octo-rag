@@ -39,15 +39,26 @@ func (c relayClaims) Claim(ctx context.Context, t oi.RelayTarget, kind, key, chi
 	}
 	db := c.db.WithContext(ctx)
 	row := relayClaim{TenantID: t.TenantID, Kind: kind, RequestKey: relayKey(key), TargetID: t.ID, Revision: t.Revision, Child: child}
-	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-	if result.Error != nil {
-		return "", 0, false, result.Error
-	}
-	if result.RowsAffected == 1 {
-		return "", 0, true, nil
+	// Serialize admission with activation and pause. Neither lock extends
+	// over platform I/O. Confirmation remains possible after a revocation.
+	var fresh bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var live oi.RelayTarget
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=?", t.TenantID, t.ID).Take(&live).Error; err != nil {
+			return err
+		}
+		if live != t {
+			return oi.ErrRelayDenied
+		}
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		fresh = result.RowsAffected == 1
+		return result.Error
+	})
+	if err != nil || fresh {
+		return "", 0, err == nil && fresh, err
 	}
 	var saved relayClaim
-	err := db.Where("tenant_id = ? AND kind = ? AND request_key = ?", t.TenantID, kind, row.RequestKey).Take(&saved).Error
+	err = db.Where("tenant_id = ? AND kind = ? AND request_key = ?", t.TenantID, kind, row.RequestKey).Take(&saved).Error
 	if err != nil {
 		return "", 0, false, err
 	}

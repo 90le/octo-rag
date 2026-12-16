@@ -121,17 +121,37 @@ func connectionRevision(db *gorm.DB, t RelayTarget) (string, error) {
 
 // RegisterTarget stores a disabled reference to an existing verified account.
 func (s *RelayStore) RegisterTarget(ctx context.Context, tenant uint64, account, group, bot string) (RelayTarget, error) {
+	target, _, err := s.registerTarget(ctx, tenant, account, group, bot)
+	return target, err
+}
+
+func (s *RelayStore) registerTarget(ctx context.Context, tenant uint64, account, group, bot string) (RelayTarget, bool, error) {
 	if tenant == 0 || !validID(account) || !relayEndpointID(group) || !relayEndpointID(bot) {
-		return RelayTarget{}, ErrInvalid
+		return RelayTarget{}, false, ErrInvalid
 	}
 	db := s.db.WithContext(ctx)
 	t := RelayTarget{TenantID: tenant, ID: uuid.NewString(), AccountID: account, GroupID: group, BotUID: bot, Revision: 1}
 	revision, err := connectionRevision(db, t)
 	if err != nil {
-		return RelayTarget{}, err
+		return RelayTarget{}, false, err
 	}
 	t.ConnectionRevision = revision
-	return t, db.Create(&t).Error
+	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&t)
+	if result.Error != nil {
+		return RelayTarget{}, false, result.Error
+	}
+	if result.RowsAffected == 1 {
+		return t, true, nil
+	}
+	// A lost registration response may be retried. Never give an old form
+	// the current revision of an already configured or approved destination.
+	var prior RelayTarget
+	err = db.Where("tenant_id=? AND account_id=? AND group_id=? AND bot_uid=? AND revision=1 AND enabled=? AND rule_json IS NULL",
+		tenant, account, group, bot, false).Take(&prior).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return RelayTarget{}, false, errStalePreview
+	}
+	return prior, false, err
 }
 
 // Target loads a destination in its own workspace, including disabled entries.
@@ -151,29 +171,27 @@ func (s *RelayStore) setRelayEnabled(ctx context.Context, tenant uint64, id stri
 	if tenant == 0 || !validID(id) || revision <= 0 {
 		return ErrInvalid
 	}
-	event := "paused"
-	if revoked {
-		event = "revoked"
+	if !enable {
+		_, err := s.pauseRelay(ctx, tenant, id, revision, revoked)
+		return err
 	}
+	event := "enabled"
 	updates := map[string]any{"enabled": enable, "revision": gorm.Expr("revision + 1")}
-	if enable {
-		t, err := s.Target(ctx, tenant, id)
-		if err != nil {
-			return err
-		}
-		if t.Revision != revision || t.Enabled || s.auth == nil {
-			return ErrRelayDenied
-		}
-		t.ConnectionRevision, err = connectionRevision(s.db.WithContext(ctx), t)
-		if err != nil {
-			return err
-		}
-		if err = s.auth.CheckRelay(ctx, t, nil, ""); err != nil {
-			return err
-		}
-		updates["connection_revision"] = t.ConnectionRevision
-		event = "enabled"
+	t, err := s.Target(ctx, tenant, id)
+	if err != nil {
+		return err
 	}
+	if t.Revision != revision || t.Enabled || s.auth == nil {
+		return ErrRelayDenied
+	}
+	t.ConnectionRevision, err = connectionRevision(s.db.WithContext(ctx), t)
+	if err != nil {
+		return err
+	}
+	if err = s.auth.CheckRelay(ctx, t, nil, ""); err != nil {
+		return err
+	}
+	updates["connection_revision"] = t.ConnectionRevision
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := relayChanged(tx.Model(&RelayTarget{}).
 			Where("tenant_id = ? AND id = ? AND revision = ? AND enabled <> ?", tenant, id, revision, enable).Updates(updates)); err != nil {

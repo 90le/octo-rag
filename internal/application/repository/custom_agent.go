@@ -7,6 +7,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrCustomAgentNotFound is returned when a custom agent is not found
@@ -24,7 +25,18 @@ func NewCustomAgentRepository(db *gorm.DB) interfaces.CustomAgentRepository {
 
 // CreateAgent creates a new custom agent
 func (r *customAgentRepository) CreateAgent(ctx context.Context, agent *types.CustomAgent) error {
-	return r.db.WithContext(ctx).Create(agent).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(agent).Error; err != nil {
+			return err
+		}
+		if !agent.IsBuiltin {
+			return restrictAgentConsultation(tx, agent.TenantID, agent.ID, true)
+		}
+		if collaborationOff(agent) {
+			return restrictAgentConsultation(tx, agent.TenantID, agent.ID, false)
+		}
+		return nil
+	})
 }
 
 // GetAgentByID gets an agent by id and tenant
@@ -53,7 +65,27 @@ func (r *customAgentRepository) ListAgentsByTenantID(ctx context.Context, tenant
 
 // UpdateAgent updates an agent
 func (r *customAgentRepository) UpdateAgent(ctx context.Context, agent *types.CustomAgent) error {
-	return r.db.WithContext(ctx).Save(agent).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var previous types.CustomAgent
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("config").
+			Where("tenant_id=? AND id=?", agent.TenantID, agent.ID).Take(&previous).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrCustomAgentNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if collaborationOff(&previous) || collaborationOff(agent) {
+			if err = restrictAgentConsultation(tx, agent.TenantID, agent.ID, false); err != nil {
+				return err
+			}
+		}
+		return tx.Save(agent).Error
+	})
+}
+
+func collaborationOff(agent *types.CustomAgent) bool {
+	return agent.Config.Collaboration != nil && agent.Config.Collaboration.Mode == types.CollaborationModeOff
 }
 
 // DeleteAgent deletes an agent (soft delete)
@@ -136,4 +168,20 @@ func (r *customAgentRepository) ListNamesBySandboxConfigID(
 	query = scopeCustomAgentsBySandboxConfigID(query, configID)
 	err := query.Order("name ASC").Pluck("name", &names).Error
 	return names, err
+}
+
+// restrictAgentConsultation must run in the same transaction that creates a
+// custom agent or edits an old total-off config. Preserve the selected list,
+// the old revision fence and any independently approved consultation policy.
+func restrictAgentConsultation(tx *gorm.DB, tenant uint64, owner string, created bool) error {
+	disabled := types.ExpertPolicy{TenantID: tenant, Kind: "agent", OwnerID: owner, Mode: "disabled", Strategy: "inherit", TargetIDs: "[]", Revision: 1}
+	if created {
+		return tx.Create(&disabled).Error
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&disabled).Error; err != nil {
+		return err
+	}
+	return tx.Model(&types.ExpertPolicy{}).Where("tenant_id=? AND kind=? AND owner_id=?", tenant, "agent", owner).
+		Where("mode <> ? AND strategy <> ? AND (external_revision IS NULL OR external_revision <> revision)", "disabled", "local_only").
+		UpdateColumns(map[string]any{"strategy": "local_only", "revision": gorm.Expr("revision+1"), "external_revision": nil}).Error
 }

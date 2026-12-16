@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -36,13 +35,10 @@ func TestRelayActivationFences(t *testing.T) {
 	db := s.db
 	store := NewStore(db)
 	relaySourceFixture(t, store, scope)
-	migration, err := os.ReadFile("../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, db.Exec(string(migration)).Error)
 	require.NoError(t, store.putConnection(ctx, 1, target.AccountID, "bf_fixture", &ConnectionIdentity{BotUID: "sender"}))
 	rule := sampleRelayRule(scope.ID)
 	rule.BusinessContext = "广告监测"
-	_, err = s.saveRule(ctx, 1, target.ID, 1, rule)
+	_, err := s.saveRule(ctx, 1, target.ID, 1, rule)
 	require.NoError(t, err)
 	actor, role, digest := "actor", types.TenantRoleAdmin, "private-digest"
 	credential := "bf_fixture"

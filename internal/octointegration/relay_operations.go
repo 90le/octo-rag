@@ -172,9 +172,9 @@ func (h *Handler) PauseRelayTarget(c *gin.Context) {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
-	err := h.store.Relay(nil).SetEnabled(c.Request.Context(), tenant(c), c.Param("target_id"), req.Revision, false)
+	revision, err := h.store.Relay(nil).pauseRelay(c.Request.Context(), tenant(c), c.Param("target_id"), req.Revision, false)
 	if errors.Is(err, ErrRelayDenied) {
 		err = errStalePreview
 	}
-	respond(c, http.StatusOK, gin.H{"enabled": false, "revision": req.Revision + 1}, err)
+	respond(c, http.StatusOK, gin.H{"enabled": false, "revision": revision}, err)
 }

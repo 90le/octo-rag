@@ -22,7 +22,19 @@ func (h *Handler) WithRelayChannelPolicy(check func(map[string]any) bool) *Handl
 // product policy existed before the independent external switch. Its
 // presence alone cannot prove that an administrator opted in.
 func (s *Store) ExternalChoiceAllowed(ctx context.Context, tenant uint64, agentID string, policy *types.CollaborationConfig) bool {
-	return tenant != 0 && validID(agentID) && ctx.Err() == nil && (policy == nil || policy.Mode != types.CollaborationModeOff)
+	if tenant == 0 || !validID(agentID) || ctx.Err() != nil {
+		return false
+	}
+	if policy == nil || policy.Mode != types.CollaborationModeOff {
+		return true
+	}
+	var p ExpertPolicy
+	err := s.db.WithContext(ctx).Where("tenant_id=? AND kind=? AND owner_id=?", tenant, "agent", agentID).Take(&p).Error
+	if err != nil || !p.approvedExternally() {
+		return false
+	}
+	view, err := p.view()
+	return err == nil && view.enabled()
 }
 
 type previewAuthority struct {

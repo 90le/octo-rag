@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 )
 
 // RelayPreflight describes a group snapshot, not permission to disclose data.
@@ -30,6 +31,13 @@ func ProbeRelay(ctx context.Context, token, expectedUID, groupID, targetUID stri
 	}
 	p, err := a.PreflightRelay(ctx, expectedUID, groupID, targetUID)
 	return p.MemberCount, p.BotCount, p.AudienceDigest, err
+}
+
+// ProbeRelayAudience deliberately returns only a strict roster proof. The
+// native membership endpoint does not attest to an organizational boundary.
+func ProbeRelayAudience(ctx context.Context, token, expectedUID, groupID, targetUID string) (int, int, oi.RelayAudience, error) {
+	members, bots, digest, err := ProbeRelay(ctx, token, expectedUID, groupID, targetUID)
+	return members, bots, oi.RelayAudience{Digest: digest}, err
 }
 
 type relayAudienceMember struct {

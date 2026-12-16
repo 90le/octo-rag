@@ -91,6 +91,8 @@ func nativeFixture(t *testing.T) (*RelayNative, oi.RelayTarget, *atomic.Int32) {
 	migration, err := os.ReadFile("../../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, claims.db.Exec(string(migration)).Error)
+	require.NoError(t, claims.db.AutoMigrate(&oi.RelayTarget{}))
+	require.NoError(t, claims.db.Create(&target).Error)
 	n := &RelayNative{Adapter: a, Claims: claims, Check: func(_ context.Context, live oi.RelayTarget) error {
 		if live != target {
 			return oi.ErrRelayDenied
