@@ -93,7 +93,7 @@ type MemberExecutor interface {
 ```
 
 - **`LocalAgentExecutor`**　复用现有智能体引擎、授权后的工具注册和子任务执行。分别解析临时继承与预设内部成员，固定模型、技能、知识和工具限制。预设成员无法重建授权时返回受阻，禁止静默换成入口的只读副本。
-- **`OctoProductBotExecutor`**　通过[产品扩展注册](../../../internal/container/product_extensions.go)，复用[话题与子区](../../../internal/octointegration/relay_thread.go)、[原生收发](../../../internal/im/octo/relay_native.go)和[请求去重记录](../../../internal/im/octo/relay_claims.go)。仅按授权问题联系固定产品，跟踪原请求，回传进度或结果。没有向员工发终答的接口。Web、私聊若没有可核验的来源和回传授权，相关候选不可用，不能借群身份外询。
+- **`OctoProductBotExecutor`**　通过[产品扩展注册](../../../internal/container/product_extensions.go)，复用[话题与子区](../../../internal/octointegration/relay_thread.go)、[原生收发](../../../internal/im/octo/relay_native.go)和[请求去重记录](../../../internal/im/octo/relay_claims.go)。仅按授权问题联系固定产品，跟踪原请求，回传进度或结果。没有向员工发终答的接口。P0/P1 仅已核验的 Octo 群和子区可配置产品 Bot 来源授权并在回传授权有效时按范围外询。Web 与 Octo 私聊共用入口调度和鉴权流程，独立来源授权留待 P2 评估，此前不借群身份外询，无权候选不进名片，本地问答正常。
 - **异步结果**　`Execute` 或 `Followup` 可返回已完成、待补充、待审批、等待远端、受阻或结果未知。等待时保存仅服务端可解析的 `ExecutionHandle`、游标和期限，释放执行槽。重启通过原收件服务查状态和接收事件，按任务与尝试写回原邮箱。`Followup` 只用于获准的新问题，不能拿来轮询。`Cancel` 区分已撤回、只能停止本地等待和结果未知。
 - **草稿取舍**　[#711](https://github.com/90le/octo-rag/pull/711) 的[协调者](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/application/service/agent_collaboration_channel_coordinator.go#L14-L23)只要求给授权名单排序，[技能指导](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/application/service/agent_collaboration_channel_skills.go#L36-L49)只注入只读说明。二者不能作为负责人调度或脚本执行的验收证据。目标收窄、健康保护、等待窗口和交付核对按[分项差距](PLAN.md#草稿差距与恢复条件)重新验证后再取用。
 
