@@ -71,6 +71,12 @@
 
 ### 后端怎样复用当前实现
 
+**当前实现与验证边界**　员工在原会话说明目标。入口负责选择知识和成员、检查来源、说明缺口和交付。固定编组由[渠道接入层](../../../internal/im/octo_team_fixed.go)将已经核验的成员、职责和修订交给[调度负责人](../../../internal/application/service/agent_collaboration_channel_coordinator.go)。编辑权限、完整群设置和登录凭据不进入成员任务。负责人通过[分派工具](../../../internal/application/service/agent_collaboration_channel_coordinator_tools.go)按依赖交接结果，无权另选接收群。负责人和成员共用[调用预算](../../../internal/agent/collaboration/model_budget.go)。备选模型仅适用于调度模型首次响应流打开前，调用额度与实际返回用量分别记录。
+
+[固定团队回放](../../../internal/im/octo/relay_fixed_test.go)验证两产品与一名内部成员、重复派发和单独撤权。[负责人回放](../../../internal/application/service/agent_team_coordinator_test.go)验证调度工具及证据交回。两者使用隔离数据。产品办理的真实完成情况和原会话收件按 T0578、T0583 另验。
+
+**重构前对照**　以下表格和接口草案以原始评审提交为准。现行实现见[成员执行器](../../../internal/agent/collaboration/executor.go)与[固定席位](../../../internal/agent/collaboration/fixed_team.go)。
+
 **源码基线**　主线 [2c47392e82](https://github.com/90le/octo-rag/commit/2c47392e826f57fb52c2dd9fa3b4fe2ab6962f1f) 有四种执行路径。Web 和 IM 已经共用 [`collaboration.Runtime`](../../../internal/agent/collaboration/runtime.go) 和 [`agent_collaborations`](../../../internal/agent/collaboration/store.go)。需要统一的是可恢复的父任务、成员执行和交付归属。
 
 | 入口 | 已核对行为 | 目标改动 |
@@ -80,7 +86,7 @@
 | [产品转询](../../../internal/im/service.go) | `handleProductRelay` 先于 `beginOctoTeam` 与 `AgentQA`。[群消息分派](../../../internal/im/octo/relay_dispatch.go)可直接进入[单产品投递](../../../internal/octointegration/relay_single.go)或[多产品汇总](../../../internal/octointegration/relay_summary.go) | 新路径由主智能体判定是否咨询，产品 Bot 作为远程成员回传结果。切换范围内停用旧入口业务拦截及其终答。保留已有在途请求的收答与对账 |
 | [员工专家与团队 API](../../../internal/octointegration/employee_expert_run.go) | 现有 `errgroup` 与 `llm.Chat` 另行执行，有独立的授权与调用限制 | P2 再迁入统一调度，保留 T0554 的接口、状态、最小工具面、撤权与审计。检索请求继续直达知识服务 |
 
-**T0574 接口草案**　沿用模块化单体。`AgentEngine` 负责理解和决策，`collaboration.Runtime` 是 Web 和 IM 唯一的持久化协作调度器。沿用 `Store.Change` 的版本校验、`Group`、`Member`、`Run`、有序事件与执行租约。在现有 `Runner(ctx, Work)` 边界按成员类型选择执行器，不建第二套队列。下面是拟议服务契约，类型名用于说明边界，尚未实现。
+**T0574 接口草案**　沿用模块化单体。`AgentEngine` 负责理解和决策，`collaboration.Runtime` 是 Web 和 IM 唯一的持久化协作调度器。沿用 `Store.Change` 的版本校验、`Group`、`Member`、`Run`、有序事件与执行租约。在现有 `Runner(ctx, Work)` 边界按成员类型选择执行器，不建第二套队列。保留下列原始契约用于核对设计边界，具体方法名以执行器实现为准。
 
 ```go
 type MemberExecutor interface {
@@ -97,7 +103,7 @@ type MemberExecutor interface {
 - **异步结果**　`Execute` 或 `Followup` 可返回已完成、待补充、待审批、等待远端、受阻或结果未知。等待时保存仅服务端可解析的 `ExecutionHandle`、游标和期限，释放执行槽。重启通过原收件服务查状态和接收事件，按任务与尝试写回原邮箱。`Followup` 只用于获准的新问题，不能拿来轮询。`Cancel` 区分已撤回、只能停止本地等待和结果未知。
 - **草稿取舍**　[#711](https://github.com/90le/octo-rag/pull/711) 的[协调者](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/application/service/agent_collaboration_channel_coordinator.go#L14-L23)只要求给授权名单排序，[技能指导](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/application/service/agent_collaboration_channel_skills.go#L36-L49)只注入只读说明。二者不能作为负责人调度或脚本执行的验收证据。目标收窄、健康保护、等待窗口和交付核对按[分项差距](PLAN.md#草稿差距与恢复条件)重新验证后再取用。
 
-**远程等待不能沿用审批的成功分支。** [当前提交结果的逻辑](../../../internal/agent/collaboration/runtime.go)仅在挂起且有审批提示标识等条件成立时进入等待，无错误的普通结果可能被记为成功。[结果中的 Uncertain](../../../internal/agent/collaboration/store.go)不随结果序列化。T0574 必须在通用成功判断前区分下列状态，不伪造 `PromptID`。
+**远程等待不能沿用审批的成功分支。** [原基线通用提交逻辑](../../../internal/agent/collaboration/runtime.go)仅在挂起且有审批提示标识等条件成立时进入等待，无错误的普通结果可能被记为成功。[结果中的 Uncertain](../../../internal/agent/collaboration/store.go)不随结果序列化。T0574 要求在通用成功判断前区分下列状态，不伪造 `PromptID`。
 
 | 事件 | 持久记录和恢复动作 |
 |---|---|
