@@ -22,8 +22,18 @@ func filterSkillGrants(ctx context.Context, repo repository.TenantSkillRepositor
 		return nil, err
 	}
 	byName := map[string]skillGrant{}
+	var current types.CustomAgent
+	var checkSelection bool
 	for _, g := range grants {
 		byName[g.Name] = g
+		checkSelection = checkSelection || g.Execution == "sandbox"
+	}
+	// An administrator can withdraw selection while retaining the approval.
+	// The turn's cached list must not keep such a script executable.
+	if checkSelection {
+		if err := db.Select("config").Where("tenant_id = ? AND id = ?", tenant, agent).Find(&current).Error; err != nil {
+			return nil, err
+		}
 	}
 	// Before this migration, an image install and an agent selection were
 	// sufficient. Preserve exactly those images. Newly recorded packages
@@ -44,7 +54,8 @@ func filterSkillGrants(ctx context.Context, repo repository.TenantSkillRepositor
 		if !ok {
 			return managed[[2]string{row.CatalogID, row.BundleSHA256}]
 		}
-		return g.Execution != "sandbox" || g.CatalogID != row.CatalogID || g.BundleSHA256 != row.BundleSHA256
+		return g.Execution != "sandbox" || g.CatalogID != row.CatalogID || g.BundleSHA256 != row.BundleSHA256 ||
+			current.Config.AgentMode != "smart-reasoning" || !selectedSkill(current.Config, row.Name)
 	}), nil
 }
 

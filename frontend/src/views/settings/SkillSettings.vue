@@ -192,7 +192,7 @@
     </template>
 
     <SkillGrantDialog v-if="grantDialog" :item="grantDialog.item" :mode="grantDialog.mode" :agent-id="agentId"
-      @changed="loadCatalog(true)" @close="closeGrant" />
+      @changed="loadCatalog(true)" @sync="emit('sync', $event)" @close="closeGrant" />
     <SkillCollectionDialog v-if="showCollections" :agent-id="agentId"
       @changed="loadCatalog(true)" @close="showCollections = false" />
 
@@ -415,6 +415,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { CustomAgent } from '@/api/agent'
+import { useAuthStore } from '@/stores/auth'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, DeleteIcon, FolderIcon } from 'tdesign-icons-vue-next'
 import { useI18n } from 'vue-i18n'
@@ -463,7 +465,8 @@ const props = defineProps<{
   embedded?: boolean
   agentId?: string
 }>()
-const emit = defineEmits<{ count: [value: number]; close: [] }>()
+const emit = defineEmits<{ count: [value: number]; close: []; sync: [agent?: CustomAgent] }>()
+const auth = useAuthStore()
 
 const { t, te, locale } = useI18n()
 const uiStore = useUIStore()
@@ -1049,7 +1052,6 @@ function resetAddWizard() {
 
 async function openAdd() {
   resetAddWizard()
-  await loadInstallerModel()
   showAdd.value = true
 }
 
@@ -1184,6 +1186,7 @@ async function registerThenAdvance() {
     MessagePlugin.success(t('settings.skills.registerAccepted'))
     await loadCatalog()
     syncRegisteredFromCatalog()
+    if (registeredItem.value?.execution === 'sandbox') await loadInstallerModel()
     addTargetIds.value = defaultAddTargets()
     addStep.value = 1
   } catch (e: any) {
@@ -1322,8 +1325,10 @@ function ensurePoll() {
 }
 
 async function loadCatalog(silent = false) {
+  const tenant = auth.effectiveTenantId
   try {
     const res = await listSkillCatalog()
+    if (tenant !== auth.effectiveTenantId) return
     catalog.value = res?.data || []
     emit('count', catalog.value.length)
   } catch (e: any) {
@@ -1334,17 +1339,20 @@ async function loadCatalog(silent = false) {
 }
 
 async function load() {
+  const tenant = auth.effectiveTenantId
   loading.value = true
   try {
     await deploymentCapabilities.ensureLoaded()
+    if (tenant !== auth.effectiveTenantId) return
     // Lite lists no configs but still reports the workspace script policy.
     const [configRes] = await Promise.all([listSandboxConfigs(), loadCatalog()])
+    if (tenant !== auth.effectiveTenantId) return
     records.value = hostOnly.value ? [] : configRes?.data || []
     scriptsDisabled.value = configRes?.workspace_scripts_disabled === true
   } catch (e: any) {
     MessagePlugin.error(e?.message || t('settings.skills.loadFailed'))
   } finally {
-    loading.value = false
+    if (tenant === auth.effectiveTenantId) loading.value = false
   }
 }
 
@@ -1415,6 +1423,16 @@ const busyPickTargets = computed(() => {
 watch(busyPickTargets, (targets) => {
   syncInstallProgress(targets)
 }, { immediate: true })
+
+watch(() => auth.effectiveTenantId, () => {
+  grantDialog.value = null
+  showCollections.value = false
+  showAdd.value = false
+  catalog.value = []
+  records.value = []
+  query.value = ''
+  if (!props.embedded) void load()
+}, { flush: 'sync' })
 
 onMounted(async () => {
   await load()

@@ -1,4 +1,6 @@
 import type {
+  SkillActivationAction,
+  SkillActivationBatch,
   SkillCollection,
   SkillCollectionApplyInput,
   SkillCollectionInput,
@@ -34,6 +36,62 @@ export function skillAgentBatch(
   const digest = action === 'grant' ? current : byAgent.get(agentIds[0])?.bundle_sha256
   if (!digest || agentIds.some(id => (byAgent.get(id)?.bundle_sha256 === digest) !== (action === 'revoke'))) return null
   return skillGrantSnapshot(action, agentIds, [{ id: catalogId, bundle_sha256: digest }])
+}
+
+export type SkillToggle = Exclude<SkillActivationAction, 'select'>
+
+// A selection can span multiple pinned versions. Selecting an existing grant
+// must never re-grant it if it was revoked after the user opened the dialog.
+export function skillActivationBatches(
+  intent: SkillToggle, agentIds: readonly string[], catalogId: string, current: string, grants: readonly SkillGrant[],
+): SkillActivationBatch[] | null {
+  const byAgent = new Map(grants.map(row => [row.agent_id, row]))
+  if (byAgent.size !== grants.length || grants.some(row => row.catalog_id !== catalogId)
+    || !skillGrantSnapshot('grant', agentIds, [{ id: catalogId, bundle_sha256: current }])) return null
+  const groups = new Map<string, SkillActivationBatch>()
+  for (const id of agentIds) {
+    const grant = byAgent.get(id)
+    if (intent === 'enable' ? grant?.selected : !grant || (intent === 'deselect' && !grant.selected)) return null
+    const action = intent === 'enable' && grant ? 'select' : intent
+    const pin = { id: catalogId, bundle_sha256: grant ? grant.bundle_sha256 : current }
+    if (!validPin(pin)) return null
+    const key = action + pin.bundle_sha256
+    const group: SkillActivationBatch = groups.get(key) ?? { action, agent_ids: [], skills: [pin] }
+    group.agent_ids.push(id)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+}
+
+export function skillActivationError(error: unknown) {
+  const response = error as { status?: number; error?: { details?: { reason?: string } }; details?: { reason?: string } }
+  const reason = response?.error?.details?.reason ?? response?.details?.reason
+  if (reason === 'skill_environment_unavailable') return 'environmentUnavailable'
+  if (reason === 'skill_scripts_disabled') return 'scriptsDisabled'
+  if (response?.status === 403) return 'permissionDenied'
+  if (response?.status === 409) return 'conflict'
+  return 'unconfirmed'
+}
+
+// Each request is atomic. Recheck workspace and role between groups, including
+// when a request resolves after the user has switched workspaces.
+export async function applySkillActivations(
+  batches: readonly SkillActivationBatch[], valid: () => boolean,
+  write: (batch: SkillActivationBatch) => Promise<unknown>,
+) {
+  const results = new Map<string, ReturnType<typeof skillActivationError> | 'saved'>()
+  for (const batch of batches) {
+    if (!valid()) break
+    try {
+      await write(batch)
+      for (const id of batch.agent_ids) results.set(id, 'saved')
+    } catch (error) {
+      const reason = skillActivationError(error)
+      for (const id of batch.agent_ids) results.set(id, reason)
+      if (reason === 'permissionDenied') break
+    }
+  }
+  return results
 }
 
 export function canRollbackSkill(version: SkillVersion, current: string) {

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { SkillCollection, SkillGrant, SkillVersion } from '../api/skill'
 import {
+  applySkillActivations,
+  skillActivationBatches,
+  skillActivationError,
   buildSkillCollectionApplyPayload,
   buildSkillCollectionSavePayload,
   canRollbackSkill,
@@ -45,6 +48,52 @@ test('agent grants use explicit pins and only revoke the reviewed version', () =
   assert.equal(skillAgentBatch('grant', ['one'], 'other', second, grants), null)
   assert.equal(skillAgentBatch('revoke', ['other'], 'faq', second, grants), null)
   assert.ok(skillAgentBatch('grant', ['one', 'three'], 'faq', second, grants))
+})
+
+test('activation only grants new entries and selects old grants at the approved version', () => {
+  const batches = skillActivationBatches('enable', ['one', 'two'], 'faq', second, [prompt])
+  assert.deepEqual(batches, [
+    { action: 'select', agent_ids: ['one'], skills: [{ id: 'faq', bundle_sha256: first }] },
+    { action: 'enable', agent_ids: ['two'], skills: [{ id: 'faq', bundle_sha256: second }] },
+  ])
+  assert.equal(skillActivationBatches('enable', ['one'], 'faq', first, [{ ...prompt, selected: true }]), null)
+  assert.equal(skillActivationBatches('deselect', ['one'], 'faq', second, [prompt]), null)
+  assert.equal(skillActivationBatches('disable', ['one'], 'faq', second, []), null)
+  assert.equal(skillActivationBatches('disable', ['one'], 'faq', second, [{ ...prompt, bundle_sha256: '' }]), null)
+  assert.equal(skillActivationBatches('disable', ['one'], 'faq', first, [prompt, prompt]), null)
+  assert.equal(skillActivationBatches('disable', ['one'], 'other', first, [prompt]), null)
+  assert.equal(skillActivationBatches('enable', ['one', 'one'], 'faq', first, []), null)
+})
+
+test('mixed version changes report each result and stop on workspace switch', async () => {
+  const grants = [
+    { ...prompt, selected: true },
+    { ...prompt, selected: true, agent_id: 'two', bundle_sha256: second },
+    { ...prompt, selected: true, agent_id: 'three' },
+  ]
+  const ids = ['one', 'two', 'three']
+  for (const action of ['disable', 'deselect'] as const) {
+    const groups = skillActivationBatches(action, ids, 'faq', second, grants)
+    assert.deepEqual(groups, [
+      { action, agent_ids: ['one', 'three'], skills: [{ id: 'faq', bundle_sha256: first }] },
+      { action, agent_ids: ['two'], skills: [{ id: 'faq', bundle_sha256: second }] },
+    ])
+    assert.ok(groups)
+    const results = await applySkillActivations(groups, () => true, async group => {
+      if (group.skills[0].bundle_sha256 === second) throw { status: 409 }
+    })
+    assert.deepEqual(Object.fromEntries(results), { one: 'saved', three: 'saved', two: 'conflict' })
+    let writes = 0
+    await applySkillActivations(groups, () => writes === 0, async () => ++writes)
+    assert.equal(writes, 1)
+  }
+})
+
+test('disabled scripts and missing environments remain separate from permissions and unknown results', () => {
+  assert.equal(skillActivationError({ status: 403, error: { details: { reason: 'skill_scripts_disabled' } } }), 'scriptsDisabled')
+  assert.equal(skillActivationError({ status: 400, details: { reason: 'skill_environment_unavailable' } }), 'environmentUnavailable')
+  assert.equal(skillActivationError({ status: 403 }), 'permissionDenied')
+  assert.equal(skillActivationError(null), 'unconfirmed')
 })
 
 test('only another verified archive can be selected for rollback', () => {

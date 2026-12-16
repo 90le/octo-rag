@@ -1462,7 +1462,7 @@
                 <t-radio-button value="selected" :disabled="!canEnableSkills">{{ $t('agent.editor.skillsSelected') }}</t-radio-button>
                 <t-radio-button value="none">{{ $t('agent.editor.skillsNone') }}</t-radio-button>
               </t-radio-group>
-              <p v-if="!hasSandboxSelected && !hasPromptGrant && sandboxConfigOptions.length > 1" class="desc empty-hint">
+              <p v-if="!hasSandboxSelected && !hasPromptOption && sandboxConfigOptions.length > 1" class="desc empty-hint">
                 {{ $t('agent.editor.skillsNeedSandbox') }}
               </p>
               <p v-else-if="hasSandboxSelected && skillCatalog.length === 0" class="desc empty-hint">
@@ -1479,6 +1479,10 @@
             </div>
           </div>
 
+          <p v-if="skillSyncFailed || !catalogReady" class="desc" role="alert">
+            {{ $t('settings.skills.center.stale') }}
+            <t-button variant="text" @click="refreshBindings">{{ $t('common.retry') }}</t-button>
+          </p>
           <div v-if="showCatalogSkillList" class="setting-row setting-row-vertical">
             <div class="setting-control setting-control-full">
               <t-checkbox-group
@@ -1507,7 +1511,7 @@
                     }"
                   >
                     <t-checkbox
-                      v-if="skillsSelectionMode === 'selected'"
+                      v-if="skillsSelectionMode === 'selected' && !(grantAgentId && skill.bundle_sha256) && !canPreselect(skill)"
                       :value="skill.name"
                       :disabled="!skill.selectable"
                       class="skill-pick__check"
@@ -1518,9 +1522,16 @@
                     <div class="skill-pick__body">
                       <div class="skill-pick__title-row">
                         <span class="skill-name" :title="skill.name">{{ skill.name }}</span>
+                        <span v-if="skill.version" class="skill-pick__hint">{{ skill.version }}</span>
+                        <span v-if="pendingSkills[skill.id] && !skill.grant?.selected" class="skill-pick__hint skill-pick__hint--upgrade">
+                          {{ $t('settings.skills.center.' + (pendingSkills[skill.id] === skill.bundle_sha256 ? 'unconfirmed' : 'conflict')) }}
+                        </span>
                         <span v-if="skill.grant" class="skill-pick__hint">
                           {{ $t('settings.skills.center.granted') }} · {{ $t('settings.skills.center.' + skill.grant.execution) }}
-                          {{ skill.grant.bundle_sha256.slice(0, 10) }}
+                          · {{ $t('settings.skills.center.' + (skill.grant.selected ? 'selected' : 'idle')) }}
+                          <template v-if="skill.grant.bundle_sha256 !== skill.bundle_sha256">
+                            · {{ $t('settings.skills.center.obsolete') }}
+                          </template>
                         </span>
                         <span
                           v-if="!skill.selectable"
@@ -1552,9 +1563,14 @@
                         :title="skill.description"
                       >{{ skill.description }}</p>
                     </div>
-                    <t-button v-if="grantAgentId && skill.bundle_sha256 && !props.readOnly"
-                      size="small" variant="text" theme="primary" @click.stop="grantItem = skill">
-                      {{ $t(skill.grant ? 'settings.skills.center.revoke' : 'settings.skills.center.grant') }}
+                    <t-button v-if="canPreselect(skill)" size="small" variant="text" theme="primary"
+                      :disabled="saving" @click.stop="togglePreselection(skill)">
+                      {{ $t('settings.skills.center.' + (preselected[skill.id] ? 'preselected' : 'preselect')) }}
+                    </t-button>
+                    <t-button v-else-if="grantAgentId && skill.bundle_sha256 && !props.readOnly"
+                      size="small" variant="text" theme="primary" :disabled="saving || !catalogReady || skillSyncFailed"
+                      @click.stop="grantItem = skill">
+                      {{ $t('settings.skills.center.' + (!skill.grant ? 'enable' : skill.grant.selected ? 'disable' : 'select')) }}
                     </t-button>
                     <t-button
                       v-if="canInstallSkillRow(skill)"
@@ -1940,9 +1956,9 @@
   </SettingsModalShell>
 
   <SkillSettings v-if="visible && showSkillAdd && canInstallSkills && !props.readOnly" embedded
-    :agent-id="grantAgentId" :initial-sandbox-id="skillTargetId" @close="closeSkillAction" />
+    :agent-id="grantAgentId" :initial-sandbox-id="skillTargetId" @sync="syncSkillSelection" @close="closeSkillAction" />
   <SkillGrantDialog v-if="visible && grantItem && grantAgentId && !props.readOnly"
-    :item="grantItem" mode="agents" :agent-id="grantAgentId" @close="closeSkillAction" />
+    :item="grantItem" mode="agents" :agent-id="grantAgentId" @sync="syncSkillSelection" @close="closeSkillAction" />
   <SkillGrantCopyDialog v-if="showGrantCopy && grantAgentId && !props.readOnly"
     :agent-id="grantAgentId" @close="showGrantCopy = false" @changed="syncInstalledSkills(true, true)" />
   <SkillCollectionDialog v-if="showSkillCollections && grantAgentId && !props.readOnly"
@@ -2014,7 +2030,8 @@ import {
 import { type ModelConfig } from '@/api/model';
 import { type AgentNotReadyReasonKey, agentRequiresRerankModel } from '@/utils/agent-readiness';
 import { normalizeLegacyToolNames } from '@/utils/legacy-tool-names';
-import { installSkillCatalog, listAgentSkillGrants, type SkillCatalogItem, type SkillGrant } from '@/api/skill';
+import { changeSkillGrants, installSkillCatalog, listAgentSkillGrants, type SkillCatalogItem, type SkillGrant } from '@/api/skill';
+import { skillActivationError, skillGrantSnapshot } from '@/utils/skillGrants';
 import SkillGrantDialog from '@/views/settings/SkillGrantDialog.vue';
 import SkillGrantCopyDialog from '@/views/settings/SkillGrantCopyDialog.vue';
 import SkillCollectionDialog from '@/views/settings/SkillCollectionDialog.vue';
@@ -2320,6 +2337,47 @@ const skillGrants = ref<SkillGrant[]>([])
 const grantAgentId = computed(() => props.visible && authStore.hasRole('admin') && editorMode.value === 'edit'
   && editorAgent.value?.tenant_id === authStore.effectiveTenantId ? editorAgent.value?.id : undefined)
 const hasPromptGrant = computed(() => skillGrants.value.some(row => row.execution === 'prompt'))
+const hasPromptOption = computed(() => hasPromptGrant.value || skillCatalog.value.some(item => item.execution === 'prompt'))
+const preselected = ref<Record<string, string>>({})
+const pendingSkills = ref<Record<string, string>>({})
+const skillSyncFailed = ref(false)
+function canPreselect(skill: SkillCatalogItem) {
+  return editorMode.value === 'create' && canInstallSkills.value && !props.readOnly
+    && skill.execution === 'prompt' && !!skill.bundle_sha256
+}
+function togglePreselection(skill: SkillCatalogItem) {
+  if (!canPreselect(skill) || !skill.bundle_sha256 || saving.value) return
+  if (preselected.value[skill.id]) delete preselected.value[skill.id]
+  else {
+    if (Object.keys(preselected.value).length >= 50) return MessagePlugin.warning(t('settings.skills.center.batchHint'))
+    skillsSelectionMode.value = 'selected'
+    preselected.value[skill.id] = skill.bundle_sha256
+  }
+}
+function syncSkillSelection(agent?: CustomAgent) {
+  if (!agent || agent.id !== grantAgentId.value || agent.tenant_id !== authStore.effectiveTenantId || !agent.config) {
+    skillSyncFailed.value = true
+    return
+  }
+  const clean = !modalShell.isDirty()
+  skillSyncFailed.value = false
+  const mode = agent.config.skills_selection_mode ?? (agent.config.selected_skills?.length ? 'selected' : 'none')
+  skillsSelectionMode.value = mode
+  formData.value.config.skills_selection_mode = mode
+  formData.value.config.selected_skills = [...(agent.config.selected_skills ?? [])]
+  if (clean) modalShell.markClean()
+}
+async function refreshBindings() {
+  const owner = grantAgentId.value
+  if (owner && skillSyncFailed.value) {
+    try {
+      const agent = await getAgentById(owner)
+      if (owner !== grantAgentId.value) return
+      syncSkillSelection(agent.data)
+    } catch { return }
+  }
+  await syncInstalledSkills(true, true)
+}
 async function closeSkillAction() {
   showSkillAdd.value = false
   grantItem.value = null
@@ -2331,11 +2389,16 @@ watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], ()
   showGrantCopy.value = false
   showSkillCollections.value = false
   skillGrants.value = []
+  preselected.value = {}
+  pendingSkills.value = {}
+  skillSyncFailed.value = false
+  skillCatalog.value = []
+  catalogReady.value = false
   showSkillAdd.value = false
   grantItem.value = null
 }, { flush: 'sync' })
 const canEnableSkills = computed(() =>
-  hostOnly.value || hasPromptGrant.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1 || !!grantAgentId.value,
+  hostOnly.value || hasPromptOption.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1 || !!grantAgentId.value,
 );
 const canInstallSkills = computed(() => authStore.hasRole('admin'));
 
@@ -2376,8 +2439,8 @@ const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
 })
 
 const showCatalogSkillList = computed(() =>
-  skillsSelectionMode.value !== 'none'
-  && (hasSandboxSelected.value || hasPromptGrant.value || !!grantAgentId.value)
+  (skillsSelectionMode.value !== 'none' || !!grantAgentId.value || (canInstallSkills.value && hasPromptOption.value))
+  && (hasSandboxSelected.value || hasPromptOption.value || !!grantAgentId.value)
   && catalogSkillRows.value.length > 0,
 )
 
@@ -2415,6 +2478,7 @@ const catalogSkillGroups = computed(() => {
 })
 
 function skillStatusHint(skill: CatalogSkillRow): string {
+  if (canPreselect(skill)) return t('settings.skills.center.prompt')
   if (!skill.grant && skill.execution === 'prompt') return t('settings.skills.center.notGranted')
   if (!hasSandboxSelected.value) return t('settings.skills.center.sandboxHint')
   if (!skill.installed) return t('agent.editor.skillNotInstalled')
@@ -2469,7 +2533,7 @@ function namedSandboxConfigs(): SandboxConfigRecord[] {
 }
 
 function autoBindSoleSandbox() {
-  if (hasPromptGrant.value || grantAgentId.value) return
+  if (!catalogReady.value || hasPromptOption.value || grantAgentId.value) return
   if (hostOnly.value) return
   if (skillsSelectionMode.value === 'none') return
   if (formData.value.config.sandbox_config_id) return
@@ -2562,11 +2626,14 @@ async function syncInstalledSkills(force = false, preserveSelection = false) {
     const [_, rows] = await Promise.all([editorResources.ensureSkillCatalog(force), owner ? listAgentSkillGrants(owner) : null])
     if (generation !== skillRequest) return
     skillGrants.value = (rows?.data ?? []).filter(row => row.agent_id === owner)
+    for (const row of skillGrants.value) {
+      if (row.selected) delete pendingSkills.value[row.catalog_id]
+    }
     skillCatalog.value = [...editorResources.skillCatalog]
     catalogReady.value = true
+    autoBindSoleSandbox()
   } catch {
     if (generation !== skillRequest) return
-    skillGrants.value = []
     catalogReady.value = false
   }
   if (!preserveSelection) pruneSelectedSkills()
@@ -4189,6 +4256,7 @@ watch(
 
 // 监听 Skills 选择模式变化
 watch(skillsSelectionMode, (mode) => {
+  if (mode !== 'selected') preselected.value = {}
   formData.value.config.skills_selection_mode = mode;
   if (mode === 'none') {
     // 不使用 Skills，清空相关配置
@@ -4450,7 +4518,7 @@ const modalShell = useModalShell({
   visible: () => props.visible,
   loading: () => editorInitializing.value,
   close: handleClose,
-  snapshot: () => formData.value,
+  snapshot: () => [formData.value, preselected.value],
   ignoreEscape: () =>
     showPlaceholderPopup.value ||
     showContextPlaceholderPopup.value ||
@@ -5275,6 +5343,11 @@ async function verifyRoleChanges(id: string, submitted: CustomAgentConfig): Prom
 
 const handleSave = async () => {
   if (editorInitializing.value || saving.value || props.readOnly || !props.visible) return;
+  if (skillSyncFailed.value) {
+    currentSection.value = 'skills'
+    MessagePlugin.warning(t('settings.skills.center.stale'))
+    return
+  }
   const generation = editorInitializationGeneration;
   // 验证必填项（内置智能体不验证名称和系统提示词）
   if (!isBuiltinAgent.value) {
@@ -5366,6 +5439,7 @@ const handleSave = async () => {
   saving.value = true;
   try {
     if (editorMode.value === 'create') {
+      const pins = isAgentMode.value ? Object.entries(preselected.value).map(([id, bundle_sha256]) => ({ id, bundle_sha256 })) : []
       const result: any = await createAgent(payload);
       if (generation !== editorInitializationGeneration || !props.visible) return;
       const created = result?.data as CustomAgent | undefined;
@@ -5381,9 +5455,35 @@ const handleSave = async () => {
         storedToolNames.value = [...formData.value.config.allowed_tools];
         keepAllowedToolsUnset.value = false;
       }
+      // Creation and activation are separate transactions. Keep the saved ID
+      // even if activation fails so retrying cannot create a second agent.
+      let activationFailed = false
+      if (pins.length) {
+        pendingSkills.value = Object.fromEntries(pins.map(pin => [pin.id, pin.bundle_sha256]))
+        try {
+          const batch = skillGrantSnapshot('grant', [created.id], pins)
+          if (!batch || created.id !== grantAgentId.value) throw new Error('scope')
+          await changeSkillGrants({ ...batch, action: 'enable' })
+        } catch (error) {
+          if (generation !== editorInitializationGeneration || !props.visible) return
+          activationFailed = true
+          MessagePlugin.warning(t('settings.skills.center.' + skillActivationError(error)))
+        }
+        if (generation !== editorInitializationGeneration || !props.visible) return
+        skillSyncFailed.value = true
+      }
+      await refreshBindings()
+      if (generation !== editorInitializationGeneration || !props.visible) return
+      if (pins.length) {
+        activationFailed ||= Object.keys(pendingSkills.value).length > 0
+        if (!skillSyncFailed.value) {
+          created.config.skills_selection_mode = formData.value.config.skills_selection_mode
+          created.config.selected_skills = [...formData.value.config.selected_skills]
+        }
+      }
       modalShell.markClean();
       markContextualGuideDone('agentCreate')
-      currentSection.value = 'basic';
+      currentSection.value = activationFailed || skillSyncFailed.value ? 'skills' : 'basic';
       void loadAgentIntegrationCounts(created.id);
       // Bind the created ID before readback. A failed verification must never repeat POST.
       const verified = await verifyRoleChanges(created.id, payload.config);
@@ -6538,6 +6638,7 @@ const handleSave = async () => {
 
 .skill-pick {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -6578,12 +6679,13 @@ const handleSave = async () => {
 }
 
 .skill-pick__body {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
 }
 
 .skill-pick__title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -6603,7 +6705,7 @@ const handleSave = async () => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  overflow-wrap: anywhere;
   font-size: var(--app-text-sm);
   color: var(--td-text-color-placeholder);
 
