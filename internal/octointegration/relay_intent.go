@@ -89,8 +89,9 @@ var relayAsOf = regexp.MustCompile(`(?:资料|文档|证据|数据)(?:仅|只|�
 // RelayNeedsCurrentEvidence handles explicit snapshot caveats only. A year in
 // a comparison or a historical example is not a freshness verdict.
 func RelayNeedsCurrentEvidence(question, answer string) bool {
-	if relayStopEvidence.MatchString(answer) || !(strings.Contains(question, "当前") || strings.Contains(question, "最新") ||
-		strings.Contains(question, "现行") || strings.Contains(question, "今天")) {
+	requiresCurrent := strings.Contains(question, "当前") || strings.Contains(question, "最新") ||
+		strings.Contains(question, "现行") || strings.Contains(question, "今天")
+	if relayStopEvidence.MatchString(answer) || !requiresCurrent {
 		return false
 	}
 	match := relayAsOf.FindStringSubmatch(answer)

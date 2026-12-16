@@ -28,15 +28,15 @@ func TestRelayWindowClock(t *testing.T) {
 	require.False(t, w.choose(start.Add(time.Minute), "approve"))
 	for _, choice := range []string{"continue", "answer", "stop"} {
 		at := start.Add(time.Minute)
-		copy := w
-		require.True(t, copy.choose(at, choice))
-		require.Equal(t, w.HardBy, copy.HardBy)
-		require.Equal(t, w.CollectBy, copy.CollectBy)
+		candidate := w
+		require.True(t, candidate.choose(at, choice))
+		require.Equal(t, w.HardBy, candidate.HardBy)
+		require.Equal(t, w.CollectBy, candidate.CollectBy)
 		if choice == "continue" {
-			require.Equal(t, "continue", copy.phase(at))
-			require.True(t, copy.choose(at.Add(time.Second), "answer"))
+			require.Equal(t, "continue", candidate.phase(at))
+			require.True(t, candidate.choose(at.Add(time.Second), "answer"))
 		}
-		require.False(t, copy.choose(at.Add(2*time.Second), "continue"))
+		require.False(t, candidate.choose(at.Add(2*time.Second), "continue"))
 	}
 	short, err := relayWindowLimits(start, start.Add(10*time.Second), start.Add(6*time.Second), start.Add(time.Minute))
 	require.NoError(t, err)
@@ -204,4 +204,16 @@ func TestRelayWindowStopsWithoutRemoteCancelClaim(t *testing.T) {
 	require.Equal(t, "finished", inboxRow(t, flow.a, f.original).State)
 	require.ErrorIs(t, f.checkRelaySupplement(ctx), oi.ErrRelayDenied)
 	require.Zero(t, flow.asks.Load())
+}
+
+func TestRelayWindowPersistsWallClock(t *testing.T) {
+	now := time.Now()
+	w, err := relayWindowLimits(now, time.Now().Add(20*time.Second))
+	require.NoError(t, err)
+	w.Owner, w.Plan = "owner", "plan"
+	raw, err := json.Marshal(w)
+	require.NoError(t, err)
+	got, ok := readRelayWindow(string(raw))
+	require.True(t, ok)
+	require.Equal(t, w, got)
 }

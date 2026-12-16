@@ -129,7 +129,7 @@ func TestRelayNativeProgressEditsRequireSameIdentity(t *testing.T) {
 	const progress = `{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"expert_bot","payload":{"type":17,"reply":{"message_id":500}}}`
 	const final = `{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":3,"from_uid":"expert_bot","payload":{"type":17,"reply":{"message_id":500},"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"答复\n[RELAY_DONE]"}]}}}`
 	for _, second := range []string{final, strings.Replace(final, "expert_bot", "other_bot", 1), strings.Replace(final, "500", "499", 1)} {
-		a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+		a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
 			writeRelayFixture(t, w, `{"messages":[`+progress+","+second+`]}`, testRelayChannel, testRelayChannel)
 		})
 		page, err := a.ReadRelayPage(t.Context(), testRelayGroup, testRelayChild, 1)

@@ -202,7 +202,7 @@ func (f *relayChannel) CheckRelayText(ctx context.Context, t oi.RelayTarget, o o
 	if err != nil {
 		return err
 	}
-	if err := f.relaySource.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != ""); err != nil || direction != "question" {
+	if err := f.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != ""); err != nil || direction != "question" {
 		return err
 	}
 	_, err = f.prepareExpertQuestion(ctx, t, text)

@@ -135,7 +135,7 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 		}
 	case oi.RelayConsult, oi.RelayRequest:
 		intent := oi.RelayQuestionIntent(text)
-		if intent != oi.RelayConsult && !(n.purpose == oi.RelayRequest && intent == oi.RelayRequest) {
+		if intent != oi.RelayConsult && (n.purpose != oi.RelayRequest || intent != oi.RelayRequest) {
 			return "", oi.ErrRelayDenied
 		}
 	default:

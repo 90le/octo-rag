@@ -21,10 +21,13 @@ type relayWindow struct {
 }
 
 func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
+	// JSON persists wall time only. Compute the reserve in the same clock
+	// domain before and after a restart, including sub-second differences.
+	now = now.UTC()
 	hard := now.Add(180 * time.Second)
 	for _, t := range limits {
-		if !t.IsZero() && t.Before(hard) {
-			hard = t
+		if !t.IsZero() && t.UTC().Before(hard) {
+			hard = t.UTC()
 		}
 	}
 	until := hard.Add(-max(time.Second, hard.Sub(now)/10))
