@@ -46,3 +46,11 @@ export function coordinationMode(config: CustomAgentConfig) {
   if (config.allow_as_entry === false) return undefined
   return config.allow_as_team_lead === false ? 'off' : config.collaboration?.mode || 'auto'
 }
+
+// Only compare limits intentionally submitted by this editor. Changes in
+// unrelated fields (e.g. normalized templates) must not force a second write.
+export function roleChangesMatch(expected: CustomAgentConfig, saved: CustomAgentConfig): boolean {
+  return agentRoles.every(key => expected[key] == null || expected[key] === saved[key])
+    && (expected.department_tag == null || expected.department_tag === saved.department_tag)
+    && (expected.collaboration?.mode == null || expected.collaboration.mode === saved.collaboration?.mode)
+}

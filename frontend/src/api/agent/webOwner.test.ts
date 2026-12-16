@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ref } from 'vue';
+import { channelLabels } from '../../i18n/locales/channelLabels';
 import { useWebOwnerBinding } from './webOwner';
 
 test('bind and unbind require a verified status and confirm it with the server', async () => {
@@ -74,4 +76,18 @@ test('late responses cannot affect another channel or a closed drawer', async ()
   assert.equal(state.bound.value, false);
   state.reset();
   assert.equal(state.bound.value, null);
+});
+
+test('binding errors update when the locale changes without another read', async () => {
+  let requests = 0;
+  const locale = ref<keyof typeof channelLabels>('zh-CN');
+  const state = useWebOwnerBinding({
+    get: async () => { requests++; throw new Error('offline'); },
+    bind: async () => {}, unbind: async () => {},
+  }, key => channelLabels[locale.value][key]);
+  await state.load('channel');
+  assert.equal(state.error.value, '无法读取绑定状态，请重试。');
+  locale.value = 'en-US';
+  assert.equal(state.error.value, channelLabels['en-US'].ownerLoadFailed);
+  assert.equal(requests, 1);
 });

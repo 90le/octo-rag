@@ -20,36 +20,57 @@ const fixture = {
       import { createI18n } from 'vue-i18n'
       import TDesign from 'tdesign-vue-next'
       import 'tdesign-vue-next/dist/tdesign.css'
-      import zh from '/src/i18n/locales/zh-CN/agent.ts'
       import Button from '/src/components/ExpertPolicyButton.vue'
+      import zh from '/src/i18n/locales/zh-CN/agent.ts'
       import octo from '/src/i18n/locales/zh-CN/octo.ts'
+      import tw from '/src/i18n/locales/zh-TW/agent.ts'
+      import octoTW from '/src/i18n/locales/zh-TW/octo.ts'
+      import en from '/src/i18n/locales/en-US/agent.ts'
+      import octoEN from '/src/i18n/locales/en-US/octo.ts'
+      import ja from '/src/i18n/locales/ja-JP/agent.ts'
+      import octoJA from '/src/i18n/locales/ja-JP/octo.ts'
+      import ko from '/src/i18n/locales/ko-KR/agent.ts'
+      import octoKO from '/src/i18n/locales/ko-KR/octo.ts'
+      import ru from '/src/i18n/locales/ru-RU/agent.ts'
+      import octoRU from '/src/i18n/locales/ru-RU/octo.ts'
+      const i18n = window.lang = createI18n({ legacy:false, locale:'zh-CN', fallbackLocale:false, messages:{
+        'zh-CN':{...zh,...octo},'zh-TW':{...tw,...octoTW},'en-US':{...en,...octoEN},
+        'ja-JP':{...ja,...octoJA},'ko-KR':{...ko,...octoKO},'ru-RU':{...ru,...octoRU},
+      }})
       createApp({render: () => ['agent', 'scope'].map(kind => h(Button,
         {kind, tenantId: '9', ownerId: kind + '1', label: kind, internalMode: kind === 'agent' ? window.auth.internalMode : undefined, savedMode: 'off'}))})
-        .use(createI18n({legacy:false, locale:'zh-CN', messages:{'zh-CN':{...zh,...octo}}})).use(TDesign).mount('#app')
+        .use(i18n).use(TDesign).mount('#app')
     `
     if (id === '\0services') return `
       import { reactive } from 'vue'
-      const auth = window.auth = reactive({admin:true, internalMode:"off", effectiveTenantId:9, hasRole(){return this.admin}})
+      const auth = window.auth = reactive({user:{id:'admin'},currentTenantRole:'admin',admin:true, internalMode:"off", effectiveTenantId:9, hasRole(){return this.admin}})
       export const useAuthStore = () => auth
       export const useDeploymentCapabilitiesStore = () => ({ isSupported:()=>true })
       window.writes = []
+      window.policies = {}
+      window.policyReads = 0
       export const post = () => { throw Error() }
       export async function get(path) {
         if (path.includes('/policies/')) {
+          window.policyReads++
+          const data = window.policies[path] ?? {mode:'inherit',strategy:'inherit',target_ids:[],revision:7}
           if (window.wait) await new Promise(resolve => window.resume = resolve)
-          return {data:{mode:'inherit',strategy:'inherit',target_ids:[],revision:7}}
+          return {success:true,data}
         }
         if (!path.includes('/targets?')) throw Error()
         window.pages = (window.pages || 0) + 1
         const offset = Number(new URL(path, location.href).searchParams.get('offset'))
-        return {data:Array.from({length:offset ? 1 : 100}, (_,i) => ({
+        return {success:true,data:Array.from({length:offset ? 1 : 100}, (_,i) => ({
           id:'t'+(i+offset), bot_uid:'Expert'+(i+offset), group_id:'G', enabled:true, scope_ids:['scope1']
         }))}
       }
       export async function put(path, body) {
         window.writes.push([path,body])
         if (window.conflict) throw {status:409}
-        return {data:{...body,revision:body.revision+1}}
+        const data = {...body,revision:body.revision+1}
+        window.policies[path] = window.revoke ? {mode:'disabled',strategy:'inherit',
+          target_ids:[],revision:data.revision+1,external_enabled:false} : data
+        return {success:true,data}
       }
     `
   },
@@ -143,6 +164,95 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     assert.equal(await page.locator('.expert-policy').count(),0)
     assert.equal(await scope.count(),0)
     assert.equal(await page.evaluate(() => window.pages),6)
+
+    // New agents start disabled. A successful write needs a separate, identical GET.
+    await page.evaluate(() => {
+      window.conflict = window.wait = false
+      window.policies['/api/v1/octo/relay/policies/agent/agent1'] = {
+        mode:'disabled',strategy:'inherit',target_ids:[],revision:1,external_enabled:false,
+      }
+      window.auth.admin = true
+    })
+    await page.locator('.policy-summary').filter({ hasText:'两项均已关闭' }).waitFor()
+    await agent.click()
+    await page.locator('.expert-policy').getByText('继承现有授权', {exact:true}).click()
+    await draft.filter({ hasText:'仍可咨询已授权的产品助手' }).waitFor()
+    await page.locator('.catalog-preview').filter({hasText:'101'}).waitFor()
+    const reads = await page.evaluate(() => window.policyReads)
+    await save.click()
+    await save.waitFor({state:'hidden'})
+    assert.equal(await page.evaluate(() => window.policyReads), reads + 1)
+    assert.deepEqual(await page.evaluate(() => window.writes.at(-1)[1]), {
+      mode:'inherit',strategy:'inherit',target_ids:[],revision:1,external_enabled:true,
+    })
+    await page.evaluate(() => { window.revoke = true })
+    await agent.click()
+    await page.locator('.expert-policy').getByText('仅限指定专家').click()
+    await search.click()
+    await page.getByText('Expert0 / G',{exact:true}).click()
+    await page.locator('.expert-policy strong').first().click()
+    await save.click()
+    await page.getByText('重新读取').waitFor()
+    assert.equal(await save.isDisabled(), true)
+    const writes = await page.evaluate(() => window.writes.length)
+    await page.getByText('重新读取').click()
+    await page.getByText(/配置已更新/).waitFor()
+    await draft.filter({hasText:'两项均已关闭'}).waitFor()
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await page.evaluate(() => window.writes.length),writes)
+    await page.keyboard.press('Escape')
+    await page.locator('.expert-policy').waitFor({state:'hidden'})
+    await page.waitForFunction(() => document.activeElement?.innerText?.includes('配置授权'))
+
+    // Existing restricted lists remain in place until the strategy is explicitly changed.
+    await page.evaluate(() => {
+      window.revoke = false
+      window.policies['/api/v1/octo/relay/policies/agent/agent1'] = {
+        mode:'selected',strategy:'local_only',target_ids:['t0'],revision:12,external_enabled:false,
+      }
+    })
+    await agent.click()
+    await page.locator('.expert-policy').getByText(/仅查本地会阻止/).waitFor()
+    await draft.filter({hasText:'两项均已关闭'}).waitFor()
+    await page.locator('.expert-policy .t-select').last().click()
+    await page.getByText('智能判断',{exact:true}).click()
+    await save.click()
+    await save.waitFor({state:'hidden'})
+    assert.deepEqual(await page.evaluate(() => window.writes.at(-1)[1]), {
+      mode:'selected',strategy:'auto',target_ids:['t0'],revision:12,external_enabled:true,
+    })
+
+    // Changing admin identity inside the same workspace also invalidates a slow read.
+    await page.evaluate(() => {window.resume = null; window.wait = true})
+    await agent.click()
+    await page.waitForFunction(() => !!window.resume)
+    await page.evaluate(() => {
+      window.wait = false
+      window.policies['/api/v1/octo/relay/policies/agent/agent1'] = {
+        mode:'disabled',strategy:'inherit',target_ids:[],revision:14,external_enabled:false,
+      }
+      window.auth.user.id = 'other-admin'
+      window.resume()
+    })
+    await page.locator('.expert-policy').waitFor({state:'hidden'})
+    await page.locator('.policy-summary').filter({hasText:'两项均已关闭'}).waitFor()
+    await page.setViewportSize({width:375,height:720})
+    await agent.focus()
+    await page.keyboard.press('Enter')
+    await draft.waitFor()
+    const captions = new Set()
+    for (const locale of ['zh-CN','zh-TW','en-US','ja-JP','ko-KR','ru-RU']) {
+      await page.evaluate(locale => { window.lang.global.locale.value = locale }, locale)
+      const panel = page.locator('.expert-policy')
+      const content = await panel.innerText()
+      assert.doesNotMatch(content,/agentEditor\.|octoWorkspace\./)
+      assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1),true)
+      captions.add(await draft.innerText())
+    }
+    assert.equal(captions.size, 6)
+    await page.evaluate(() => { window.auth.admin = false })
+    await page.locator('.expert-policy').waitFor({state:'hidden'})
+    assert.equal(await page.evaluate(() => window.writes.length),writes + 1)
     assert.deepEqual(errors,[])
   } finally {
     await browser?.close()

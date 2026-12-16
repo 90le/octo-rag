@@ -1,9 +1,9 @@
 <template>
   <section class="channel-records">
-    <h2>运行记录</h2>
-    <p>选择机器人，查看消息处理与投递结果。仅在你有权访问原会话时提供链接。</p>
-    <t-alert v-if="error" role="alert" theme="error">无法读取机器人列表，请检查工作区权限。 <t-button variant="text" @click="load">重试</t-button></t-alert>
-    <t-select v-else v-model="selected" :loading="loading" :options="options" filterable :placeholder="loading || options.length ? '选择机器人' : '暂无 Octo 机器人'" />
+    <h2>{{ $t('octoWorkspace.channels.records') }}</h2>
+    <p>{{ $t('octoWorkspace.channels.recordsHint') }}</p>
+    <t-alert v-if="error" role="alert" theme="error">{{ $t('octoWorkspace.channels.botsFailed') }} <t-button variant="text" @click="load">{{ $t('common.retry') }}</t-button></t-alert>
+    <t-select v-else v-model="selected" :loading="loading" :options="options" filterable :placeholder="loading || options.length ? $t('octoWorkspace.channels.selectBot') : $t('octoWorkspace.channels.noBots')" />
     <OctoChannelEvents v-if="channel" :key="channel.id" inline :channel-id="channel.id" :channel-name="channel.name" />
   </section>
 </template>

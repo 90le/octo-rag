@@ -5,9 +5,9 @@
         <span class="channels-title">{{ $t('agentEditor.im.channelsTitle') }}</span>
         <IntegrationsAgentFilter v-model="filterAgentId" :agents="agents" />
         <span class="channels-count">{{ channels.length }}</span>
-        <t-button variant="text" :loading="loading" @click="loadChannels()">刷新状态</t-button>
+        <t-button variant="text" :loading="loading" @click="loadChannels()">{{ tr('refresh') }}</t-button>
       </div>
-      <t-alert v-if="loadError" theme="error" class="channel-runtime-notice">{{ loadError }} <t-button variant="text" @click="loadChannels()">重试</t-button></t-alert>
+      <t-alert v-if="loadError" theme="error" class="channel-runtime-notice">{{ tr(loadError) }} <t-button variant="text" @click="loadChannels()">{{ $t('common.retry') }}</t-button></t-alert>
 
       <t-loading :loading="loading" size="small" class="channels-loading-wrap">
         <div v-if="!loading && channels.length === 0 && !authStore.hasRole('admin')" class="channels-empty">
@@ -25,28 +25,28 @@
             </div>
             <div class="channel-card__body">
               <div class="channel-card__header">
-                <h3 class="channel-card__title">{{ channel.name || $t('agentEditor.im.unnamed') }}</h3>
-                <t-tag v-if="channel.platform === 'octo' && channel.enabled" size="small" variant="light">已启用</t-tag>
-                <t-tag v-if="channel.platform !== 'octo' || !channel.enabled || imRuntimeDisplay(channel.enabled,channel.runtime_status).label !== '已启用'" size="small" variant="light" :theme="imRuntimeDisplay(channel.enabled,channel.runtime_status).theme">{{ imRuntimeDisplay(channel.enabled,channel.runtime_status).label }}</t-tag>
+                <h3 class="channel-card__title" :title="channel.name || $t('agentEditor.im.unnamed')">{{ channel.name || $t('agentEditor.im.unnamed') }}</h3>
+                <t-tag v-if="channel.platform === 'octo' && channel.enabled" size="small" variant="light">{{ tr('enabled') }}</t-tag>
+                <t-tag v-if="channel.platform !== 'octo' || !channel.enabled || runtimeDisplay(channel).theme !== 'default'" size="small" variant="light" :theme="runtimeDisplay(channel).theme">{{ runtimeDisplay(channel).label }}</t-tag>
               </div>
               <span v-if="agentDisplayName(channel)" class="channel-card__agent-name">
-                {{ channel.platform === 'octo' ? '默认智能体 · ' : '' }}{{ agentDisplayName(channel) }}
+                {{ channel.platform === 'octo' ? tr('defaultAgent', { name: agentDisplayName(channel) }) : agentDisplayName(channel) }}
               </span>
               <span v-if="'private_access' in channel && channel.private_access" class="channel-card__agent-name">
                 {{ privateAccessSummary(channel.private_access) }}
               </span>
-              <p v-if="channel.enabled && ['stopped','unavailable','reconnecting'].includes(channel.runtime_status?.state || '')" class="channel-runtime-message">{{ channel.runtime_status?.message || '请打开详情核对连接。' }}</p>
-              <p v-else-if="channel.enabled && (channel.runtime_status?.recent_kick_count || 0) >= 3" class="channel-runtime-message channel-runtime-message--warn">存在高频抢占（近 10 分钟 {{ channel.runtime_status?.recent_kick_count }} 次，自动恢复中）</p>
-              <p v-else-if="channel.enabled && channel.runtime_status?.state === 'online' && (channel.runtime_status?.recover_count_24h || 0) > 0" class="channel-runtime-hint">近 24h 自动恢复 {{ channel.runtime_status?.recover_count_24h }} 次</p>
+              <p v-if="channel.enabled && ['stopped','unavailable','reconnecting'].includes(channel.runtime_status?.state || '')" class="channel-runtime-message">{{ (channel.runtime_status && imRuntimeReason(channel.runtime_status, tr, locale)) || tr('checkConnection') }}</p>
+              <p v-else-if="channel.enabled && (channel.runtime_status?.recent_kick_count || 0) >= 3" class="channel-runtime-message channel-runtime-message--warn">{{ tr('frequentKicks', { count: channel.runtime_status?.recent_kick_count ?? 0 }) }}</p>
+              <p v-else-if="channel.enabled && channel.runtime_status?.state === 'online' && (channel.runtime_status?.recover_count_24h || 0) > 0" class="channel-runtime-hint">{{ tr('recoveries', { count: channel.runtime_status?.recover_count_24h ?? 0 }) }}</p>
               <div v-if="channel.platform === 'octo' && authStore.hasRole('admin')" class="channel-shortcuts" @click.stop>
-                <button type="button" @click="showServiceAreas(channel)">服务范围</button>
-                <button type="button" @click="emit('records', channel.id)">运行记录</button>
+                <button type="button" @click="showServiceAreas(channel)">{{ tr('areas') }}</button>
+                <button type="button" @click="emit('records', channel.id)">{{ tr('records') }}</button>
               </div>
             </div>
             <div v-if="authStore.hasRole('admin')" class="channel-card__actions" @click.stop>
               <t-dropdown trigger="click" placement="bottom-right" attach="body" :options="channelMenuOptions(channel)"
                 @click="handleChannelMenuClick($event, channel)">
-                <t-button variant="text" shape="square" size="small" class="channel-card__action-btn channel-card__more"
+                <t-button variant="text" shape="square" size="small" class="channel-card__action-btn channel-card__more" :aria-label="tr('more')"
                   @click.stop>
                   <template #icon><t-icon name="ellipsis" /></template>
                 </t-button>
@@ -57,7 +57,7 @@
                 @confirm="() => handleDelete(channel.id)">
                 <t-tooltip :content="$t('common.delete')" placement="top">
                   <t-button theme="danger" shape="square" variant="text" size="small"
-                    class="channel-card__action-btn channel-card__delete" @click.stop>
+                    class="channel-card__action-btn channel-card__delete" :aria-label="$t('common.delete')" @click.stop>
                     <template #icon><t-icon name="delete" /></template>
                   </t-button>
                 </t-tooltip>
@@ -110,8 +110,8 @@
         </component>
       </div>
       <t-alert v-if="editingChannel?.runtime_status && ['stopped','unavailable','reconnecting'].includes(editingChannel.runtime_status.state)" theme="warning" class="channel-runtime-notice">
-        <template v-if="editingChannel.runtime_status.state === 'reconnecting'">{{ editingChannel.runtime_status.message || '连接暂时中断，正在自动恢复连接。' }}</template>
-        <template v-else>{{ editingChannel.runtime_status.message || '当前连接未就绪。' }} 配置启用不表示已经连接；修复后重新启用，再核对连接状态。</template>
+        <template v-if="editingChannel.runtime_status.state === 'reconnecting'">{{ imRuntimeReason(editingChannel.runtime_status, tr, locale) || tr('reconnectHint') }}</template>
+        <template v-else>{{ imRuntimeReason(editingChannel.runtime_status, tr, locale) || tr('notReady') }} {{ tr('enableHint') }}</template>
       </t-alert>
 
       <!-- Step 1: Basic -->
@@ -155,25 +155,25 @@
           <div v-if="(editingChannel || formData.platform === 'octo') && authStore.hasRole('admin')" class="setting-row setting-row--last">
             <div class="setting-info">
               <label>{{ $t('agentEditor.im.enabled') }}</label>
-              <p v-if="formData.platform === 'octo'" class="form-desc">启用后开始接收消息。新连接默认停用；请先停止同一 Bot 的其他接收端。</p>
+              <p v-if="formData.platform === 'octo'" class="form-desc">{{ tr('enable') }}</p>
             </div>
             <div class="setting-control">
-              <t-switch v-model="editingEnabled" size="small" />
+              <t-switch v-model="editingEnabled" :aria-label="$t('agentEditor.im.enabled')" size="small" />
             </div>
           </div>
         </section>
         <section v-if="editingChannel?.platform === 'octo'" class="setting-drawer__section im-drawer__section">
-          <h4 class="setting-drawer__section-title">当前登录账户的生成文件</h4>
-          <p class="form-desc">绑定后，本账户可查看此渠道所有私聊和群聊生成的文件。绑定仅针对当前登录账户。</p>
-          <p v-if="webOwnerLoading" class="form-desc" role="status">正在读取或核验绑定状态…</p>
-          <p v-else-if="webOwnerBound !== null" class="form-desc" role="status">{{ webOwnerBound ? '当前账户已绑定' : '当前账户未绑定' }}</p>
-          <t-alert v-if="webOwnerError" theme="error" role="alert">{{ webOwnerError }} <t-button variant="text" :disabled="webOwnerLoading" @click="loadWebOwner">重新读取</t-button></t-alert>
+          <h4 class="setting-drawer__section-title">{{ tr('ownerTitle') }}</h4>
+          <p class="form-desc">{{ tr('ownerHint') }}</p>
+          <p v-if="webOwnerLoading" class="form-desc" role="status">{{ tr('ownerLoading') }}</p>
+          <p v-else-if="webOwnerBound !== null" class="form-desc" role="status">{{ webOwnerBound ? tr('bound') : tr('unbound') }}</p>
+          <t-alert v-if="webOwnerError" theme="error" role="alert">{{ webOwnerError }} <t-button variant="text" :disabled="webOwnerLoading" @click="loadWebOwner">{{ tr('reload') }}</t-button></t-alert>
           <template v-if="authStore.hasRole('admin') && webOwnerBound !== null">
-            <t-button v-if="!webOwnerBound" theme="primary" :loading="webOwnerLoading" :disabled="webOwnerLoading" @click="changeWebOwner(true)">绑定当前账户</t-button>
-            <t-popconfirm v-else content="解绑后，本账户将失去通过此绑定查看该渠道生成文件的权限。确定解绑？"
-              :confirm-btn="{ content: '确认解绑', theme: 'danger' }" :cancel-btn="{ content: $t('common.cancel') }"
+            <t-button v-if="!webOwnerBound" theme="primary" :loading="webOwnerLoading" :disabled="webOwnerLoading" @click="changeWebOwner(true)">{{ tr('bind') }}</t-button>
+            <t-popconfirm v-else :content="tr('unbindQuestion')"
+              :confirm-btn="{ content: tr('confirmUnbind'), theme: 'danger' }" :cancel-btn="{ content: $t('common.cancel') }"
               @confirm="changeWebOwner(false)">
-              <t-button theme="danger" variant="outline" :loading="webOwnerLoading" :disabled="webOwnerLoading">解绑当前账户</t-button>
+              <t-button theme="danger" variant="outline" :loading="webOwnerLoading" :disabled="webOwnerLoading">{{ tr('unbind') }}</t-button>
             </t-popconfirm>
           </template>
         </section>
@@ -182,54 +182,55 @@
       <!-- Step 2: Connection -->
       <div v-else-if="wizardStep === 1" class="im-step-body">
         <section v-if="formData.platform === 'octo'" class="setting-drawer__section im-drawer__section">
-          <h4 class="setting-drawer__section-title">Bot 连接</h4>
+          <h4 class="setting-drawer__section-title">{{ tr('botConnection') }}</h4>
           <div class="drawer-form">
               <div class="form-item">
-                <label class="form-label required">Octo 连接标识</label>
-                <t-select v-model="formData.credentials.account_id" :loading="octoConnectionsLoading" placeholder="选择已配置的 Octo 连接" filterable @change="verifyOctoIdentity">
+                <label class="form-label required">{{ tr('connectionId') }}</label>
+                <t-select v-model="formData.credentials.account_id" :loading="octoConnectionsLoading" :placeholder="tr('selectConnection')" filterable @change="verifyOctoIdentity">
                   <t-option v-for="connection in octoConnections" :key="connection.account_id" :value="connection.account_id" :label="connection.account_id" />
                 </t-select>
-                <t-button variant="text" @click="showOctoConnection = true">新增或更新 Bot 连接</t-button>
-                <t-button variant="text" :loading="octoIdentityLoading" :disabled="!formData.credentials.account_id" @click="verifyOctoIdentity">重新核验身份</t-button>
-                <p class="form-desc">复用已保存的加密连接，无需重复填写 Token。添加连接后会自动选择。</p>
-                <p class="form-desc">连接密钥更换后，重新启用此渠道以加载新连接。启用前确认同一 Bot 没有同时连接其他接收服务。</p>
+                <t-button variant="text" @click="showOctoConnection = true">{{ tr('manageConnection') }}</t-button>
+                <t-button variant="text" :loading="octoIdentityLoading" :disabled="!formData.credentials.account_id" @click="verifyOctoIdentity">{{ tr('verify') }}</t-button>
+                <p class="form-desc">{{ tr('reuseHint') }}</p>
+                <p class="form-desc">{{ tr('rotateHint') }}</p>
               </div>
               <div class="form-item">
-                <label class="form-label required">已核验的 Bot</label>
-                <t-loading :loading="octoIdentityLoading"><t-input :value="octoIdentity ? `${octoIdentity.name || 'Octo Bot'} · ${octoIdentity.bot_uid}` : ''" readonly placeholder="选择连接后自动核验" /></t-loading>
-                <p v-if="octoIdentityError" class="form-desc" role="alert">{{ octoIdentityError }}</p>
+                <label class="form-label required">{{ tr('verifiedBot') }}</label>
+                <t-loading :loading="octoIdentityLoading"><t-input :value="octoIdentity ? `${octoIdentity.name || 'Octo Bot'} · ${octoIdentity.bot_uid}` : ''" readonly :placeholder="tr('automaticCheck')" /></t-loading>
+                <p v-if="octoIdentityError" class="form-desc" role="alert">{{ tr('verifyFailed') }}</p>
               </div>
           </div>
         </section>
 
         <section v-if="formData.platform === 'octo'" class="setting-drawer__section im-drawer__section">
-          <h4 class="setting-drawer__section-title">连接自愈设置</h4>
+          <h4 class="setting-drawer__section-title">{{ tr('recovery') }}</h4>
           <div class="drawer-form">
             <div class="setting-row">
               <div class="setting-info">
-                <label class="form-label">被踢后无限自动恢复</label>
-                <p class="form-desc">服务端因其他端点占用断开（原因码 12）时，优先保证知识库在线并持续自动重连；真正的鉴权失败仍会停止。</p>
+                <label class="form-label">{{ tr('retryForever') }}</label>
+                <p class="form-desc">{{ tr('retryHint') }}</p>
               </div>
-              <t-switch v-model="formData.credentials.auto_recover_on_kick" size="small" />
+              <t-switch v-model="formData.credentials.auto_recover_on_kick" :aria-label="tr('retryForever')" size="small" />
             </div>
             <div class="form-item">
-              <label class="form-label">自愈重连间隔（秒）</label>
+              <label class="form-label">{{ tr('interval') }}</label>
               <t-input-number v-model="formData.credentials.kick_recover_interval_sec" :min="5" :max="300" :step="1"
                 :disabled="!formData.credentials.auto_recover_on_kick" theme="normal" style="width: 160px" />
-              <p class="form-desc">默认 15 秒（范围 5–300 秒）。保存后即时生效，不会中断当前在线连接。</p>
+              <p class="form-desc">{{ tr('intervalHint') }}</p>
             </div>
           </div>
         </section>
 
         <section v-if="editingChannel && formData.platform === 'octo'" class="setting-drawer__section im-drawer__section">
           <div class="runtime-events-header">
-            <h4 class="setting-drawer__section-title">连接异常与恢复记录</h4>
+            <h4 class="setting-drawer__section-title">{{ tr('recoveryLog') }}</h4>
             <t-button variant="text" size="small" :loading="runtimeEventsLoading"
-              @click="editingChannel && loadRuntimeEvents(editingChannel.id)">刷新记录</t-button>
+              @click="editingChannel && loadRuntimeEvents(editingChannel.id)">{{ tr('refreshLog') }}</t-button>
           </div>
           <t-loading :loading="runtimeEventsLoading" size="small">
-            <p v-if="!runtimeEvents.length" class="form-desc">暂无连接异常或自愈记录。</p>
-            <div v-else class="runtime-events-list">
+            <p v-if="runtimeEventsError" class="form-desc" role="alert">{{ tr('logFailed') }}</p>
+            <p v-if="!runtimeEvents.length && !runtimeEventsError && !runtimeEventsLoading" class="form-desc">{{ tr('emptyLog') }}</p>
+            <div v-if="runtimeEvents.length" class="runtime-events-list">
               <div v-for="ev in runtimeEvents" :key="ev.id" class="runtime-event-row">
                 <div class="runtime-event-row__top">
                   <t-tag size="small" variant="light" :theme="runtimeEventMeta(ev.event_type).theme">
@@ -237,7 +238,7 @@
                   </t-tag>
                   <span class="runtime-event-row__time">{{ formatRuntimeEventTime(ev.created_at) }}</span>
                 </div>
-                <p class="runtime-event-row__msg">{{ ev.message || ev.reason_code || ev.event_type }}</p>
+                <p class="runtime-event-row__msg">{{ imRuntimeReason(ev, tr, locale) }}</p>
               </div>
             </div>
           </t-loading>
@@ -264,7 +265,7 @@
             <p class="form-desc">
               {{ formData.platform === 'mattermost' ? $t('agentEditor.im.mattermostModeHint') :
                 formData.platform === 'yunzhijia' ? $t('agentEditor.im.yunzhijiaModeHint') :
-                  formData.platform === 'octo' ? '通过 WebSocket 连接，无需开放公网回调地址。' : $t('agentEditor.im.modeHint') }}
+                  formData.platform === 'octo' ? tr('socketHint') : $t('agentEditor.im.modeHint') }}
             </p>
           </div>
 
@@ -302,7 +303,7 @@
                 {{ $t('agentEditor.im.sessionModeThread') }}
               </button>
             </div>
-            <p class="form-desc">{{ formData.platform === 'octo' ? '每位用户有独立对话，群和子区使用各自的知识库绑定。' : $t('agentEditor.im.sessionModeHint') }}</p>
+            <p class="form-desc">{{ formData.platform === 'octo' ? tr('sessionHint') : $t('agentEditor.im.sessionModeHint') }}</p>
           </div>
 
           <div class="form-item">
@@ -330,10 +331,10 @@
 
       <div v-else-if="wizardStep === 2" class="im-step-body">
         <OctoPermissionCheck v-if="quickOctoEdit && editingChannel && authStore.hasRole('admin')"
-          :channel-id="editingChannel.id" :label="editingChannel.name + ' · 私聊'" />
+          :channel-id="editingChannel.id" :label="editingChannel.name + ' · ' + tr('privateChat')" />
         <OctoPrivateAccess v-if="formData.platform === 'octo' && authStore.hasRole('admin')" v-model="octoPrivateDraft" :knowledge-bases="octoKnowledgeBases"
           :preview="currentOctoPreview" :busy="octoPreviewLoading" @preview="reviewOctoPrivate" />
-        <p v-else-if="formData.platform === 'octo'" class="form-desc">由工作区管理员管理私聊权限。</p>
+        <p v-else-if="formData.platform === 'octo'" class="form-desc">{{ tr('privateAdmin') }}</p>
         <section v-else class="setting-drawer__section im-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('agentEditor.im.sectionKnowledge') }}</h4>
           <div class="form-item">
@@ -352,53 +353,53 @@
         <section class="setting-drawer__section im-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('agentEditor.im.sectionCredentials') }}</h4>
           <p v-if="editingChannel && formData.platform !== 'octo' && editingChannel.credentials_configured" class="form-desc">
-            凭据已保存，出于安全不再回显。留空的字段保持不变，填写后覆盖原值。
+            {{ tr('credentials') }}
           </p>
           <div class="drawer-form">
             <!-- WeCom credentials -->
             <template v-if="formData.platform === 'octo'">
               <details class="octo-group-settings">
-                <summary>群和子区 · 高级设置</summary>
-                <p class="form-desc">这些能力只在群／子区权限允许时生效。私聊另有独立配置。</p>
+                <summary>{{ tr('advanced') }}</summary>
+                <p class="form-desc">{{ tr('advancedHint') }}</p>
               <div class="form-item">
-                <label class="form-label">群聊提问 Bot UID 白名单</label>
-                <t-tag-input v-model="formData.credentials.allowed_bot_uids" placeholder="可选；仍须属于对应群和子区" />
-                <p class="form-desc">群聊和子区内，所有提问的 Bot 都必须在此名单中，包括 Octo 管理员 Bot。知识维护使用单独的授权。</p>
+                <label class="form-label">{{ tr('botAllowlist') }}</label>
+                <t-tag-input v-model="formData.credentials.allowed_bot_uids" :placeholder="tr('botPlaceholder')" />
+                <p class="form-desc">{{ tr('botAllowlistHint') }}</p>
               </div>
               <div class="form-item">
-                <label class="form-label">允许维护的测试 Bot UID（可选）</label>
-                <t-tag-input v-model="formData.credentials.management_bot_uids" placeholder="默认不允许；必须同时在上方提问名单中" />
-                <p class="form-desc">仅用于明确授权的 Bot 联调。平台无法核验 Bot 管理员字段时，此名单可授权已核验的 Bot 成员维护本区已授权资产，不授予工作区权限。正式使用可留空。</p>
+                <label class="form-label">{{ tr('management') }}</label>
+                <t-tag-input v-model="formData.credentials.management_bot_uids" :placeholder="tr('managementPlaceholder')" />
+                <p class="form-desc">{{ tr('managementHint') }}</p>
               </div>
               <div class="setting-row">
                 <div class="setting-info">
-                  <label>发送生成的文件</label>
-                  <p class="form-desc">允许向已授权的原会话发送智能体生成的文件；沙箱终端和技能权限需单独配置。</p>
+                  <label>{{ tr('sendFiles') }}</label>
+                  <p class="form-desc">{{ tr('sendHint') }}</p>
                   <p v-if="formData.credentials.allow_generated_files" class="form-desc">
-                    此渠道仍保留旧版 Markdown 发送权限；关闭通用文件发送不会关闭该权限。
-                    <t-link theme="primary" @click="formData.credentials.allow_generated_files = false">关闭旧版权限</t-link>
+                    {{ tr('legacyHint') }}
+                    <t-link theme="primary" @click="formData.credentials.allow_generated_files = false">{{ tr('disableLegacy') }}</t-link>
                   </p>
                 </div>
                 <div class="setting-control">
-                  <t-switch v-model="formData.credentials.allow_file_delivery" size="small" />
+                  <t-switch v-model="formData.credentials.allow_file_delivery" :aria-label="tr('sendFiles')" size="small" />
                 </div>
               </div>
               <div class="setting-row">
                 <div class="setting-info">
-                  <label>沙箱终端</label>
-                  <p class="form-desc">允许已授权会话在隔离沙箱中运行命令；不连接网络，不挂载宿主机文件。临时工作区仅在本次任务内保留。</p>
+                  <label>{{ tr('shell') }}</label>
+                  <p class="form-desc">{{ tr('shellHint') }}</p>
                 </div>
                 <div class="setting-control">
-                  <t-switch v-model="formData.credentials.allow_sandbox_shell" size="small" />
+                  <t-switch v-model="formData.credentials.allow_sandbox_shell" :aria-label="tr('shell')" size="small" />
                 </div>
               </div>
               <div class="setting-row setting-row--last">
                 <div class="setting-info">
-                  <label>沙箱技能</label>
-                  <p class="form-desc">允许使用已安装并授权给智能体的技能。技能和终端权限独立；须先为智能体配置相应沙箱及技能。</p>
+                  <label>{{ tr('skills') }}</label>
+                  <p class="form-desc">{{ tr('skillsHint') }}</p>
                 </div>
                 <div class="setting-control">
-                  <t-switch v-model="formData.credentials.allow_sandbox_skills" size="small" />
+                  <t-switch v-model="formData.credentials.allow_sandbox_skills" :aria-label="tr('skills')" size="small" />
                 </div>
               </div>
               </details>
@@ -538,7 +539,7 @@
                 <div class="form-item">
                   <label class="form-label">Secret Token</label>
                   <t-input v-model="formData.credentials.secret_token" type="password"
-                    placeholder="Secret Token (optional)" />
+                    :placeholder="tr('optionalToken')" />
                 </div>
               </template>
             </template>
@@ -619,11 +620,11 @@
               <div class="form-item">
                 <label class="form-label">Outgoing Webhook Token</label>
                 <t-input v-model="formData.credentials.outgoing_token" type="password"
-                  placeholder="Token from Outgoing Webhook" />
+                  :placeholder="tr('outgoingToken')" />
               </div>
               <div class="form-item">
                 <label class="form-label">Bot User ID</label>
-                <t-input v-model="formData.credentials.bot_user_id" placeholder="Optional — filter bot self-messages" />
+                <t-input v-model="formData.credentials.bot_user_id" :placeholder="tr('filterSelf')" />
               </div>
               <div class="settings-group">
                 <div class="setting-row setting-row--last">
@@ -715,7 +716,7 @@
                 <!-- QR code displayed -->
                 <div v-else class="wechat-qr-display">
                   <div class="qr-container">
-                    <img :src="wechatQRImgUrl" alt="WeChat QR Code" class="qr-image" />
+                    <img :src="wechatQRImgUrl" :alt="$t('agentEditor.im.wechatScanBind')" class="qr-image" />
                     <div v-if="wechatQRStatus === 'expired'" class="qr-expired-overlay" @click="startWeChatBinding">
                       <t-icon name="refresh" class="refresh-icon" />
                       <span>{{ $t('agentEditor.im.wechatQRExpired') }}</span>
@@ -747,7 +748,8 @@
 
 <script setup lang="ts">
 import { ref, onBeforeUnmount, onMounted, watch, computed } from 'vue';
-import { imRuntimeDisplay } from './imRuntimeDisplay';
+import type { channelLabels } from '../i18n/locales/channelLabels';
+import { imRuntimeDisplay, imRuntimeReason } from './imRuntimeDisplay';
 import { useI18n } from 'vue-i18n';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { copyWithToast } from '@/utils/clipboard';
@@ -802,7 +804,11 @@ const PLATFORM_LOGO: Record<string, string> = {
 
 const platformLogo = (platform: string): string => (platform ? PLATFORM_LOGO[platform] || '' : '');
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const tr = (key: keyof typeof channelLabels['zh-CN'], params: Record<string, string | number> = {}) =>
+  t('octoWorkspace.channels.' + key, params);
+const runtimeDisplay = (channel: IMChannel | IMChannelOverview) =>
+  imRuntimeDisplay(channel.enabled, channel.runtime_status, tr);
 const authStore = useAuthStore();
 // OctoWorkspace keys this panel by effective tenant. A late response must not
 // reopen a drawer or trigger a follow-up request in the next workspace.
@@ -825,7 +831,7 @@ const channels = computed(() => {
   return allChannels.value.filter((channel) => channel.agent_id === filter);
 });
 const loading = ref(false);
-const loadError = ref('');
+const loadError = ref<'refreshFailed' | 'loadFailed' | ''>('');
 let runtimeRefreshTimer: ReturnType<typeof setInterval> | undefined;
 let channelLoadVersion = 0;
 let channelEditVersion = 0;
@@ -835,13 +841,13 @@ const editingChannel = ref<IMChannel | null>(null);
 const { bound: webOwnerBound, loading: webOwnerLoading, error: webOwnerError,
   reset: resetWebOwner, load: readWebOwner, change: setWebOwner } = useWebOwnerBinding({
   get: getIMChannelWebOwner, bind: bindIMChannelWebOwner, unbind: unbindIMChannelWebOwner,
-});
+}, tr);
 function loadWebOwner() {
   if (showCreateDialog.value && editingChannel.value?.platform === 'octo') void readWebOwner(editingChannel.value.id);
 }
 async function changeWebOwner(desired: boolean) {
   if (!showCreateDialog.value || !authStore.hasRole('admin') || editingChannel.value?.platform !== 'octo') return;
-  if (await setWebOwner(editingChannel.value.id, desired)) MessagePlugin.success(desired ? '当前账户绑定成功' : '当前账户已解绑');
+  if (await setWebOwner(editingChannel.value.id, desired)) MessagePlugin.success(desired ? tr('bindSuccess') : tr('unbindSuccess'));
 }
 watch(() => [showCreateDialog.value, editingChannel.value?.id, editingChannel.value?.platform], () => {
   resetWebOwner();
@@ -852,24 +858,27 @@ const wizardStep = ref(0);
 const channelNameTouched = ref(false);
 const octoConnections = ref<Array<{ account_id: string }>>([]);
 const octoConnectionsLoading = ref(false);
-const showOctoConnection = ref(false), octoIdentityLoading = ref(false), octoIdentityError = ref('');
+const showOctoConnection = ref(false), octoIdentityLoading = ref(false), octoIdentityError = ref(false);
 const octoIdentity = ref<OctoIdentity | null>(null);
 const showOctoEvents=ref(false),octoEventsChannel=ref({id:'',name:''});
 const runtimeEvents = ref<IMChannelRuntimeEvent[]>([]);
 const runtimeEventsLoading = ref(false);
+const runtimeEventsError = ref(false);
 let runtimeEventsVersion = 0;
 let octoIdentityVersion = 0;
 
 async function loadRuntimeEvents(channelId: string) {
   const version = ++runtimeEventsVersion;
   runtimeEventsLoading.value = true;
+  runtimeEventsError.value = false;
   try {
     const res = await listIMChannelRuntimeEvents(channelId);
     if (version === runtimeEventsVersion) {
       runtimeEvents.value = Array.isArray(res?.data) ? res.data : [];
     }
   } catch {
-    // Keep any snapshot events loaded from channel runtime_status.
+    // Keep the last snapshot visible when a refresh fails.
+    if (version === runtimeEventsVersion) runtimeEventsError.value = true;
   } finally {
     if (version === runtimeEventsVersion) runtimeEventsLoading.value = false;
   }
@@ -878,15 +887,15 @@ async function loadRuntimeEvents(channelId: string) {
 function runtimeEventMeta(eventType: string): { label: string; theme: 'success' | 'warning' | 'danger' | 'default' } {
   switch (eventType) {
     case 'recovered':
-      return { label: '已恢复', theme: 'success' };
+      return { label: tr('recovered'), theme: 'success' };
     case 'kicked':
-      return { label: '被踢断开', theme: 'warning' };
+      return { label: tr('kicked'), theme: 'warning' };
     case 'disconnected':
-      return { label: '连接中断', theme: 'warning' };
+      return { label: tr('disconnected'), theme: 'warning' };
     case 'auth_failed':
-      return { label: '鉴权失败', theme: 'danger' };
+      return { label: tr('authFailed'), theme: 'danger' };
     case 'stopped':
-      return { label: '已停止', theme: 'danger' };
+      return { label: tr('stopped'), theme: 'danger' };
     default:
       return { label: eventType, theme: 'default' };
   }
@@ -896,8 +905,7 @@ function formatRuntimeEventTime(value?: string) {
   if (!value) return '';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return d.toLocaleString(locale.value);
 }
 function readOctoPrivate(credentials: Record<string, any>, fallback = '', fresh = false): OctoPrivatePolicy {
   const tools = credentials.dm_tools || credentials;
@@ -933,11 +941,11 @@ const currentOctoPreview = computed(() =>
 const quickOctoEdit = computed(() => !!editingChannel.value && formData.value.platform === 'octo');
 
 function privateAccessSummary(summary: NonNullable<IMChannelOverview['private_access']>) {
-  const audience = summary.mode === 'disabled' ? '关闭私聊'
-    : summary.mode === 'creator_only' ? '仅创建者'
-    : summary.mode === 'creator_and_friends' ? '创建者和 Bot 好友'
-    : summary.allowed ? `白名单 ${summary.allowed} 个` : '白名单为空';
-  return `${audience} · 黑名单 ${summary.blocked} 个 · ${summary.knowledge} 个私聊知识库`;
+  const audience = summary.mode === 'disabled' ? tr('dmDisabled')
+    : summary.mode === 'creator_only' ? tr('dmCreator')
+    : summary.mode === 'creator_and_friends' ? tr('dmFriends')
+    : summary.allowed ? tr('allowCount', { count: summary.allowed }) : tr('allowEmpty');
+  return tr('summary', { audience, blocked: summary.blocked, knowledge: summary.knowledge });
 }
 
 function octoDraftCredentials() {
@@ -954,7 +962,7 @@ async function reviewOctoPrivate(uid = '') {
   octoPreview.value = undefined;
   octoPreviewLoading.value = false;
   if (!formData.value.credentials.account_id || !formData.value.credentials.bot_uid || octoIdentityLoading.value) {
-    MessagePlugin.warning('请先在「连接设置」选择并核验 Bot。');
+    MessagePlugin.warning(tr('verifyFirst'));
     return;
   }
   octoPreviewLoading.value = true;
@@ -965,7 +973,7 @@ async function reviewOctoPrivate(uid = '') {
     });
     if (version === octoPreviewVersion && key === octoDraftSignature()) octoPreview.value = { key, result: res.data };
   } catch {
-    if (version === octoPreviewVersion) MessagePlugin.error('无法预览权限，请核对连接后重试。');
+    if (version === octoPreviewVersion) MessagePlugin.error(tr('previewFailed'));
   } finally {
     if (version === octoPreviewVersion) octoPreviewLoading.value = false;
   }
@@ -975,17 +983,17 @@ async function verifyOctoIdentity() {
   const stored = editingChannel.value?.public_config;
   const savedUID = stored?.account_id === account ? stored?.bot_uid : '';
   octoIdentity.value = savedUID ? { bot_uid: savedUID, name: formData.value.name } : null;
-  octoIdentityError.value = ''; formData.value.credentials.bot_uid = savedUID || '';
+  octoIdentityError.value = false; formData.value.credentials.bot_uid = savedUID || '';
   if (!account) return;
   octoIdentityLoading.value = true;
   try { const result = await connectionIdentity(account); if (version === octoIdentityVersion) { octoIdentity.value = result.data; formData.value.credentials.bot_uid = result.data.bot_uid; } }
-  catch { if (version === octoIdentityVersion) octoIdentityError.value = '无法核验 Bot 身份，请检查连接凭据并重试。'; }
+  catch { if (version === octoIdentityVersion) octoIdentityError.value = true; }
   finally { if (version === octoIdentityVersion) octoIdentityLoading.value = false; }
 }
 async function onOctoConnectionSaved(account: string, identity: OctoIdentity) {
   if (!currentWorkspace()) return;
   const version = ++octoIdentityVersion;
-  octoIdentity.value = identity; octoIdentityError.value = '';
+  octoIdentity.value = identity; octoIdentityError.value = false;
   formData.value.credentials.account_id = account; formData.value.credentials.bot_uid = identity.bot_uid;
   const result = await listOctoConnections();
   if (version === octoIdentityVersion && currentWorkspace()) octoConnections.value = result.data || [];
@@ -999,8 +1007,8 @@ let octoFormBaseline = '';
 const stepTitles = computed(() => [
   t('agentEditor.im.stepBasic'),
   t('agentEditor.im.stepConnection'),
-  formData.value.platform === 'octo' ? '私聊权限' : t('agentEditor.im.stepKnowledge'),
-  formData.value.platform === 'octo' ? '群与子区' : t('agentEditor.im.stepCredentials'),
+  formData.value.platform === 'octo' ? tr('privateAccess') : t('agentEditor.im.stepKnowledge'),
+  formData.value.platform === 'octo' ? tr('groups') : t('agentEditor.im.stepCredentials'),
   ...(canConfigureTeam.value ? [t('channelTeam.tab')] : []),
 ]);
 
@@ -1008,7 +1016,7 @@ const drawerStepDescription = computed(() => stepTitles.value[wizardStep.value] 
 
 const drawerConfirmText = computed(() => {
   if (formData.value.platform === 'octo' && wizardStep.value === 2 &&
-      octoPrivateChanged.value && !currentOctoPreview.value?.token) return quickOctoEdit.value ? '先预览再保存' : '先预览再继续';
+      octoPrivateChanged.value && !currentOctoPreview.value?.token) return quickOctoEdit.value ? tr('previewSave') : tr('previewNext');
   return !quickOctoEdit.value && wizardStep.value < stepTitles.value.length - 1 ? t('common.next') : t('common.save');
 });
 
@@ -1111,7 +1119,7 @@ const channelMenuOptions = (channel: IMChannel | IMChannelOverview) => ([
     content: channel.enabled ? t('common.off') : t('common.on'),
     value: 'toggle',
   },
-  ...(channel.platform === 'octo' ? [{content:'消息处理记录',value:'events'}] : []),
+  ...(channel.platform === 'octo' ? [{content:tr('events'),value:'events'}] : []),
 ]);
 
 function handleChannelMenuClick(
@@ -1188,7 +1196,7 @@ watch(() => [formData.value.platform, showCreateDialog.value], async ([platform,
   const identityVersion = octoIdentityVersion;
   octoConnectionsLoading.value = true;
   try { const result = await listOctoConnections(); if (identityVersion === octoIdentityVersion) octoConnections.value = result.data || []; }
-  catch { if (identityVersion === octoIdentityVersion) { octoConnections.value = []; MessagePlugin.warning('暂时无法加载 Octo 连接，请稍后重试。'); } }
+  catch { if (identityVersion === octoIdentityVersion) { octoConnections.value = []; MessagePlugin.warning(tr('connectionsFailed')); } }
   finally { if (identityVersion === octoIdentityVersion) octoConnectionsLoading.value = false; }
   if (identityVersion === octoIdentityVersion && !editingChannel.value && formData.value.credentials.account_id
     && showCreateDialog.value && formData.value.platform === 'octo') await verifyOctoIdentity();
@@ -1265,7 +1273,7 @@ async function startWeChatBinding() {
     // Start long-polling for scan status
     startStatusPolling();
   } catch (e: any) {
-    if (editVersion === channelEditVersion && currentWorkspace()) MessagePlugin.error(e?.message || 'Failed to generate QR code');
+    if (editVersion === channelEditVersion && currentWorkspace()) MessagePlugin.error(e?.message || tr('qrError'));
   } finally {
     wechatLoading.value = false;
   }
@@ -1335,7 +1343,7 @@ async function loadChannels(quiet = false) {
       id: kb.id, name: kb.name, tenant_id: kb.tenant_id,
     }));
   } catch {
-    if (requestVersion === channelLoadVersion) loadError.value = allChannels.value.length ? '状态刷新失败，当前保留上次读取的结果。请重试。' : '渠道读取失败，请重试；这不表示没有配置 Bot。';
+    if (requestVersion === channelLoadVersion) loadError.value = allChannels.value.length ? 'refreshFailed' : 'loadFailed';
   } finally {
     if (requestVersion === channelLoadVersion) loading.value = false;
   }
@@ -1369,7 +1377,7 @@ async function showServiceAreas(channel: IMChannel | IMChannelOverview) {
     if (typeof account !== 'string' || !account.trim()) throw new Error();
     emit('scope', account);
   } catch {
-    if (version === channelEditVersion && currentWorkspace()) MessagePlugin.error('未能定位服务范围，请核对连接。');
+    if (version === channelEditVersion && currentWorkspace()) MessagePlugin.error(tr('areasFailed'));
   }
 }
 
@@ -1446,7 +1454,7 @@ function resetForm() {
   channelEditVersion++;
   octoTeamDraft.value = null;
   octoFormBaseline = '';
-  octoIdentityVersion++; octoIdentity.value = null; octoIdentityError.value = ''; octoIdentityLoading.value = false; showOctoConnection.value = false;
+  octoIdentityVersion++; octoIdentity.value = null; octoIdentityError.value = false; octoIdentityLoading.value = false; showOctoConnection.value = false;
   runtimeEventsVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
   octoPreviewVersion++; octoPreview.value = undefined; octoPreviewLoading.value = false; octoPrivateBaseline.value = '';
   octoPrivateDraft.value = readOctoPrivate({}, '', true);
@@ -1492,7 +1500,7 @@ async function handleSave() {
       const config = formData.value.credentials;
       if (octoIdentityLoading.value || !String(config.account_id || '').trim() || !String(config.bot_uid || '').trim()) {
         wizardStep.value = 1;
-        MessagePlugin.warning('请选择 Octo 连接并完成身份核验');
+        MessagePlugin.warning(tr('verifyConnection'));
         return;
       }
       if (octoPrivateChanged.value && !currentOctoPreview.value?.token) {
@@ -1501,13 +1509,13 @@ async function handleSave() {
         return;
       }
       if ((formData.value.credentials.management_bot_uids || []).some((uid: string) => !(formData.value.credentials.allowed_bot_uids || []).includes(uid))) {
-        MessagePlugin.warning('允许维护的测试 Bot 必须同时加入允许提问的 Bot 名单');
+        MessagePlugin.warning(tr('managementInvalid'));
         return;
       }
       const rawInterval = Number(formData.value.credentials.kick_recover_interval_sec ?? 15);
       if (!Number.isInteger(rawInterval) || rawInterval < 5 || rawInterval > 300) {
         wizardStep.value = 1;
-        MessagePlugin.warning('自愈重连间隔须为 5 到 300 之间的整数秒');
+        MessagePlugin.warning(tr('intervalInvalid'));
         return;
       }
       formData.value.credentials.auto_recover_on_kick = formData.value.credentials.auto_recover_on_kick !== false;
@@ -1596,7 +1604,7 @@ async function handleSave() {
       (e?.code === 'octo_private_preview_required' || /private policy changed/i.test(msg))) {
       wizardStep.value = 2;
       octoPreview.value = undefined;
-      MessagePlugin.warning('配置已变化，请重新预览私聊权限后再保存。');
+      MessagePlugin.warning(tr('previewStale'));
     } else {
       MessagePlugin.error(msg);
     }
@@ -1658,6 +1666,15 @@ onBeforeUnmount(() => {
 .channel-shortcuts button { border: 0; background: transparent; padding: 0; color: var(--td-brand-color); font: inherit; cursor: pointer; }
 .channel-shortcuts button:hover { text-decoration: underline; }
 @import './css/channel-panel-list.less';
+
+.channels-header, .channel-card__header, .runtime-events-header { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .channel-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.channel-card__title { flex-basis: 5em; }
+.channel-card__agent-name { white-space: normal; overflow-wrap: anywhere; }
+.channel-shortcuts button { overflow-wrap: anywhere; }
+.im-step-body :deep(.t-button--variant-text) { white-space: normal; height: auto; min-height: var(--td-comp-size-m); }
 
 .im-panel {
   display: flex;

@@ -22,7 +22,11 @@
             </td>
             <td>{{ item.responsibility || '—' }}</td>
             <td><small v-for="id in item.scope_ids?.slice(0, 3)" :key="id">{{ sourceName(id) }}</small>{{ tr('counts', { scopes: item.scope_ids?.length ?? 0, agents: item.agent_count ?? 0 }) }}</td>
-            <td><t-tag :theme="item.enabled ? 'success' : 'default'" variant="light">{{ relay(item.enabled ? 'enabled' : 'disabled') }}</t-tag></td>
+            <td>
+              <t-tag :theme="item.enabled ? 'success' : 'default'" variant="light">{{ relay(item.enabled ? 'enabled' : 'disabled') }}</t-tag>
+              <small>{{ t('octoWorkspace.relay.revision', { revision: item.revision }) }}</small>
+              <small v-if="item.pending">{{ relay('pendingEditTag') }}</small>
+            </td>
             <td>
               <t-button variant="text" size="small" @click="open('edit', item)">{{ tr('edit') }}</t-button>
               <t-button variant="text" size="small" :disabled="!item.scope_ids?.length" @click="open('simulate', item)">{{ tr('simulate') }}</t-button>
@@ -37,32 +41,12 @@
     <t-dialog :visible="mode === 'simulate' || mode === 'records'" destroy-on-close attach="body" width="min(500px, 94vw)"
       :header="mode && selected ? tr(mode) + ' · ' + (selected.name || selected.bot_uid) : ''" @close="close">
       <template #footer><t-button v-if="mode && mode !== 'edit'" variant="outline" @click="close">{{ relay('cancel') }}</t-button></template>
-      <div v-if="mode === 'simulate'" class="simulation">
-        <p>{{ tr('dryRun') }} {{ relay('exactSource') }} {{ relay('aliasHint') }}</p>
-        <label>{{ tr('scope') }}
-          <select v-model="scope" :disabled="pending">
-            <option v-for="id in simulationSources" :key="id" :value="id">{{ sourceName(id) }}</option>
-          </select>
-        </label>
-        <small v-if="outsideSource" role="status">{{ relay('outsideRule') }}</small>
-        <label>{{ relay('source') }}
-          <select v-model="role" :disabled="pending">
-            <option v-for="value in ['member', 'admin', 'owner']" :key="value" :value="value">{{ relay(value) }}</option>
-          </select>
-        </label>
-        <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" />
-        <t-button :loading="pending" :disabled="outsideSource || !scope || !question.trim()" @click="simulate">{{ tr('simulate') }}</t-button>
-        <div v-if="result" role="status">
-          <strong>{{ tr('notSent') }}</strong>
-          <p v-if="selected">{{ t('octoWorkspace.relay.revision', { revision: selected.revision }) }}</p>
-          <p>{{ resultHint }}</p>
-        </div>
-      </div>
+      <OctoRelaySimulation v-if="mode === 'simulate' && selected" :target="selected" :sources="sources" @stale="markStale" />
       <template v-else-if="operations">
         <dl>
           <template v-for="metric in metrics" :key="metric"><dt>{{ tr(metric) }}</dt><dd>{{ operations[metric] }}</dd></template>
           <dt>{{ tr('rate') }}</dt><dd>{{ operations.answer_rate == null ? '—' : (100 * operations.answer_rate).toFixed(1) + '%' }}</dd>
-          <dt>{{ tr('last') }}</dt><dd>{{ operations.last_delivered_at ? new Date(operations.last_delivered_at).toLocaleString() : '—' }}</dd>
+          <dt>{{ tr('last') }}</dt><dd>{{ operations.last_delivered_at ? new Date(operations.last_delivered_at).toLocaleString(locale) : '—' }}</dd>
         </dl>
       </template>
       <t-loading v-else-if="pending" />
@@ -72,13 +56,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import OctoRelaySimulation from './OctoRelaySimulation.vue'
 import { useI18n } from 'vue-i18n'
 import { listScopes, type OctoScope } from '@/api/octo'
-import { relayTargets, relayOperations, simulateRelay, type RelayTarget, type RelayOperations } from '@/api/octoRelay'
+import { relayTargets, relayOperations, type RelayTarget, type RelayOperations } from '@/api/octoRelay'
 import OctoRelayDialog from './OctoRelayDialog.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const tr = (key: string, args: Record<string, number> = {}) => t('octoWorkspace.center.' + key, args)
 const relay = (key: string) => t('octoWorkspace.relay.' + key)
 const metrics = ['active', 'pending', 'submitted', 'delivered', 'unknown', 'expired', 'insufficient'] as const
@@ -87,31 +72,8 @@ const mode = ref<Mode>()
 const targets = ref<RelayTarget[]>([]), sources = ref<OctoScope[]>([])
 const selected = ref<RelayTarget>(), operations = ref<RelayOperations>()
 const query = ref(''), loading = ref(false), failed = ref(false)
-const question = ref(''), scope = ref(''), role = ref('member')
-const result = ref(''), problem = ref(''), pending = ref(false)
-const simulationSources = computed(() => [...new Set([...(selected.value?.scope_ids || []), ...sources.value.map(s => s.id)])])
-const outsideSource = computed(() => !!scope.value && !selected.value?.scope_ids?.includes(scope.value))
-const resultHint = computed(() => {
-  const hit = (reason?: string) => [
-    tr('match'), reason, !selected.value?.enabled && tr('inactiveMatch'),
-  ].filter(Boolean).join(' · ')
-  switch (result.value) {
-    case 'match:name': return hit(relay('name'))
-    case 'match:alias': return hit(relay('aliases'))
-    case 'match:positive_example': return hit(tr('exampleMatch'))
-    case 'match:capability': return hit(relay('responsibility'))
-    case 'mixed_question': return tr('splitQuestion')
-    case 'unsafe_question': return relay('unsafeQuestion')
-    case 'outside_rule': return relay('outsideRule')
-    case 'scope_unavailable': return relay('sourceUnavailable')
-    case 'local_only': return relay('local_only')
-    case 'excluded': return tr('excludedMatch')
-    case 'negative_example': return tr('negativeMatch')
-    case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
-    case 'match': return hit()
-    default: return tr('unknownResult')
-  }
-})
+let refreshOnClose = false
+const problem = ref(''), pending = ref(false)
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   return targets.value.filter(item => [item.name, item.bot_uid, item.responsibility, item.account_id, item.group_id]
@@ -151,46 +113,32 @@ async function load() {
   }
 }
 let opener: HTMLElement | null = null
+function markStale() {
+  refreshOnClose = true
+}
+
 function close() {
   const trigger = opener
   opener = null
-  const refresh = mode.value === 'edit' || !!problem.value
+  const refresh = mode.value === 'edit' || !!problem.value || refreshOnClose
+  refreshOnClose = false
   ++generation
   mode.value = undefined
   selected.value = operations.value = undefined
   pending.value = false
-  question.value = scope.value = result.value = problem.value = ''
-  role.value = 'member'
+  problem.value = ''
   if (refresh) void load()
   void nextTick(() => {
     if (!mode.value && trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true })
   })
 }
-watch([question, scope, role], () => { result.value = problem.value = '' }, { flush: 'sync' })
 function open(view: Mode, item?: RelayTarget) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   mode.value = view
   selected.value = item
-  scope.value = item?.scope_ids?.[0] || ''
   if (view === 'records' && item) {
     void read(item, async () => (await relayOperations(item.id)).data, data => { operations.value = data })
   }
-}
-function simulate() {
-  const item = selected.value
-  if (!item || outsideSource.value || pending.value || !scope.value || !question.value.trim()) return
-  result.value = ''
-  void read(item, async () => (await simulateRelay(item.id, {
-    scope_id: scope.value, role: role.value, question: question.value.trim(),
-  })).data, data => {
-    if (data.dry_run !== true || data.sent !== false || typeof data.candidate !== 'boolean') throw new Error()
-    const reason = data.reason ?? ''
-    if (data.candidate) {
-      result.value = ['name', 'alias', 'capability', 'positive_example'].includes(reason) ? 'match:' + reason : 'match'
-    } else {
-      result.value = reason.startsWith('match') ? 'unknown' : reason || 'unknown'
-    }
-  })
 }
 async function read<T extends { revision: number }>(item: RelayTarget, fetch: () => Promise<T>, show: (data: T) => void) {
   const version = ++generation
@@ -223,9 +171,6 @@ td:first-child { width: 24%; }
 td:nth-child(2) { width: 30%; white-space: pre-wrap; }
 td:last-child, th:last-child { text-align: right; }
 tr:last-child td { border-bottom: 0; }
-.simulation, .simulation label { display: grid; gap: 12px; }
-.simulation label { gap: 4px; }
-select { width: 100%; padding: 6px; font: inherit; color: inherit; border: 1px solid var(--td-component-border); background: var(--td-bg-color-container); border-radius: var(--app-radius-sm); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 dd { text-align: right; }
 </style>

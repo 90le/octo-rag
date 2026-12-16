@@ -1,97 +1,97 @@
 <template>
   <section class="octo-management">
-    <nav v-if="screen !== 'directory'" class="breadcrumbs" aria-label="当前位置">
-      <t-button variant="text" :disabled="editing" @click="home">‹ 群与子区</t-button>
+    <nav v-if="screen !== 'directory'" class="breadcrumbs" :aria-label="tr('here')">
+      <t-button variant="text" :disabled="editing" @click="home">‹ {{ tr('groups') }}</t-button>
       <template v-if="focusBot && screen !== 'bot'">
         <span>/</span><t-button variant="text" :disabled="editing" @click="openBot(focusBot)">{{ focusBot.name }}</t-button>
       </template>
       <template v-if="screen === 'scope'">
-        <span>/</span><t-button variant="text" :disabled="editing" @click="backToGroup">{{ activeGroup?.display_name || '群详情' }}</t-button>
+        <span>/</span><t-button variant="text" :disabled="editing" @click="backToGroup">{{ activeGroup?.display_name || tr('groupDetails') }}</t-button>
       </template>
-      <span>/</span><span>{{ screen === 'scope' ? '区域配置' : screen === 'bot' ? focusBot?.name : activeGroup?.display_name }}</span>
+      <span>/</span><span>{{ screen === 'scope' ? tr('settings') : screen === 'bot' ? focusBot?.name : activeGroup?.display_name }}</span>
     </nav>
 
-    <t-alert v-if="error" theme="error" role="alert">{{ error }} <t-button variant="text" size="small" @click="refresh">重试</t-button></t-alert>
+    <t-alert v-if="error" theme="error" role="alert">{{ tr(error) }} <t-button variant="text" size="small" @click="refresh">{{ t('common.retry') }}</t-button></t-alert>
 
     <template v-if="screen === 'directory' || screen === 'bot'">
       <div class="heading">
-        <div><h2>{{ screen === 'bot' ? focusBot?.name : '群与子区' }}</h2>
-          <p v-if="screen === 'bot'">{{ focusBot?.account_id }} · {{ botStatus(focusBot) }} · {{ focusBot?.group_count }} 个群</p>
-          <p v-else>查找已接入的群或 Bot，管理主群和子区的知识权限。</p>
+        <div><h2>{{ screen === 'bot' ? focusBot?.name : tr('groups') }}</h2>
+          <p v-if="screen === 'bot'">{{ focusBot?.account_id }} · {{ botStatus(focusBot) }} · {{ tr('groupsCount', { count: focusBot?.group_count ?? 0 }) }}</p>
+          <p v-else>{{ tr('hint') }}</p>
         </div>
         <div class="actions">
-          <t-button v-if="screen === 'directory'" variant="text" @click="connectOpen = true">连接 Bot</t-button>
-          <t-button @click="startAdd()">＋ 接入群或子区</t-button>
+          <t-button v-if="screen === 'directory'" variant="text" @click="connectOpen = true">{{ tr('connect') }}</t-button>
+          <t-button @click="startAdd()">＋ {{ tr('add') }}</t-button>
         </div>
       </div>
-      <div v-if="screen === 'directory'" class="mode" role="group" aria-label="查看方式">
-        <button type="button" :aria-pressed="mode === 'group'" @click="setMode('group')">按群查看</button>
-        <button type="button" :aria-pressed="mode === 'bot'" @click="setMode('bot')">按 Bot 查看</button>
+      <div v-if="screen === 'directory'" class="mode" role="group" :aria-label="tr('view')">
+        <button type="button" :aria-pressed="mode === 'group'" @click="setMode('group')">{{ tr('byGroup') }}</button>
+        <button type="button" :aria-pressed="mode === 'bot'" @click="setMode('bot')">{{ tr('byBot') }}</button>
       </div>
       <div class="toolbar">
-        <t-input v-model="query" clearable :maxlength="80" :placeholder="showBots ? '搜索 Bot 名称或连接名' : '搜索群、子区或群 ID'" aria-label="搜索列表" />
-        <select v-if="screen === 'directory'" v-model="filter" aria-label="筛选状态">
-          <option value="">全部{{ showBots ? ' Bot' : '群' }}</option>
-          <option v-if="showBots" value="verified">身份已核验</option>
-          <option v-else value="multiple">多个 Bot</option>
-          <option value="pending">待核验</option>
+        <t-input v-model="query" clearable :maxlength="80" :placeholder="tr(showBots ? 'searchBot' : 'searchGroup')" :aria-label="tr('search')" />
+        <select v-if="screen === 'directory'" v-model="filter" :aria-label="tr('filter')">
+          <option value="">{{ tr(showBots ? 'allBots' : 'allGroups') }}</option>
+          <option v-if="showBots" value="verified">{{ tr('verifiedBot') }}</option>
+          <option v-else value="multiple">{{ tr('multiple') }}</option>
+          <option value="pending">{{ t('channelTeam.area.pending') }}</option>
         </select>
       </div>
       <t-loading :loading="loading">
         <div class="table-wrap">
-          <table v-if="showBots && bots.length" aria-label="Bot 列表">
-            <thead><tr><th>Bot</th><th>接入范围</th><th>身份状态</th><th>操作</th></tr></thead>
+          <table v-if="showBots && bots.length" :aria-label="tr('botList')">
+            <thead><tr><th>Bot</th><th>{{ tr('range') }}</th><th>{{ tr('identity') }}</th><th>{{ tr('actions') }}</th></tr></thead>
             <tbody><tr v-for="bot in bots" :key="bot.account_id">
               <td><strong>{{ bot.name }}</strong><small>{{ bot.account_id }}</small></td>
-              <td>{{ bot.group_count }} 个群</td><td>{{ botStatus(bot) }}</td>
-              <td><t-button variant="text" @click="openBot(bot)">查看 Bot ›</t-button></td>
+              <td>{{ tr('groupsCount', { count: bot.group_count }) }}</td><td>{{ botStatus(bot) }}</td>
+              <td><t-button variant="text" @click="openBot(bot)">{{ tr('viewBot') }} ›</t-button></td>
             </tr></tbody>
           </table>
-          <table v-else-if="!showBots && groups.length" aria-label="群列表">
-            <thead><tr><th>群</th><th>接入范围</th><th>区域核验</th><th>操作</th></tr></thead>
+          <table v-else-if="!showBots && groups.length" :aria-label="tr('groupList')">
+            <thead><tr><th>{{ tr('group') }}</th><th>{{ tr('range') }}</th><th>{{ tr('areaStatus') }}</th><th>{{ tr('actions') }}</th></tr></thead>
             <tbody><tr v-for="group in groups" :key="group.group_id">
               <td><strong>{{ group.display_name }}</strong><small>{{ group.group_id }}</small></td>
-              <td><template v-if="screen !== 'bot'">{{ group.bot_count }} 个 Bot · </template>{{ group.subarea_count }} 个子区</td>
-              <td>{{ group.pending ? group.pending + ' 个配置待核验' : '已核验' }}</td>
-              <td><t-button variant="text" @click="openGroup(group)">查看群 ›</t-button></td>
+              <td><template v-if="screen !== 'bot'">{{ tr('botsCount', { count: group.bot_count }) }} · </template>{{ tr('subCount', { count: group.subarea_count }) }}</td>
+              <td>{{ group.pending ? tr('pendingCount', { count: group.pending }) : tr('verified') }}</td>
+              <td><t-button variant="text" @click="openGroup(group)">{{ tr('viewGroup') }} ›</t-button></td>
             </tr></tbody>
           </table>
-          <p v-else-if="!loading && !error" class="empty">{{ query || filter ? '没有符合条件的结果。' : '暂无接入记录。' }}</p>
+          <p v-else-if="!loading && !error" class="empty">{{ tr(query || filter ? 'noMatch' : 'empty') }}</p>
         </div>
       </t-loading>
-      <div class="pagination" aria-label="列表分页">
-        <span>共 {{ total }} 项</span>
-        <t-button size="small" variant="outline" :disabled="offset === 0 || loading" @click="offset -= pageSize">上一页</t-button>
-        <span>第 {{ 1 + offset / pageSize }} 页</span>
-        <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">下一页</t-button>
+      <div class="pagination" :aria-label="tr('pages')">
+        <span>{{ tr('total', { count: total }) }}</span>
+        <t-button size="small" variant="outline" :disabled="offset === 0 || loading" @click="offset -= pageSize">{{ tr('prev') }}</t-button>
+        <span>{{ tr('page', { count: 1 + offset / pageSize }) }}</span>
+        <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">{{ tr('next') }}</t-button>
       </div>
     </template>
 
     <template v-else-if="screen === 'group' && activeGroup">
       <div class="heading">
-        <div><h2>{{ activeGroup.display_name }}</h2><p>{{ activeGroup.group_id }} · 在同一区域对照不同 Bot 的配置</p></div>
+        <div><h2>{{ activeGroup.display_name }}</h2><p>{{ activeGroup.group_id }} · {{ tr('compare') }}</p></div>
         <div class="actions">
-          <t-button variant="outline" :disabled="loading || (attachedComparisonCount < 2 && activeGroup.subarea_count < 1)" @click="openBatch">批量配置</t-button>
-          <t-button @click="startAdd()">＋ 接入 Bot 或子区</t-button>
+          <t-button variant="outline" :disabled="loading || (attachedComparisonCount < 2 && activeGroup.subarea_count < 1)" @click="openBatch">{{ tr('batch') }}</t-button>
+          <t-button @click="startAdd()">＋ {{ tr('addBot') }}</t-button>
         </div>
       </div>
       <div class="area-layout" :class="{ 'choose-area': choosingArea }">
-        <aside class="area-tree" aria-label="群内区域">
-          <t-input v-model="areaQuery" clearable placeholder="搜索子区" aria-label="搜索子区" :maxlength="80" />
-          <button type="button" :aria-pressed="!areaId" @click="selectArea('')">主群</button>
+        <aside class="area-tree" ref="tree" :aria-label="tr('areas')">
+          <t-input v-model="areaQuery" clearable :placeholder="tr('findArea')" :aria-label="tr('findArea')" :maxlength="80" />
+          <button type="button" :aria-pressed="!areaId" @click="selectArea('')">{{ t('channelTeam.area.main') }}</button>
           <button v-for="item in areaOptions" :key="item.subarea_id" type="button"
             :aria-pressed="item.subarea_id === areaId" @click="selectArea(item.subarea_id)">{{ item.display_name }}</button>
-          <t-button v-if="areas.length < areasTotal" variant="outline" :loading="areaLoading" @click="loadMoreAreas">更多子区</t-button>
-          <small v-if="areaQuery && !areaLoading && !areas.length">没有匹配的子区。</small>
+          <t-button v-if="areas.length < areasTotal" variant="outline" :loading="areaLoading" @click="loadMoreAreas">{{ tr('moreAreas') }}</t-button>
+          <small v-if="areaQuery && !areaLoading && !areas.length">{{ tr('emptyAreas') }}</small>
         </aside>
         <div class="area-content">
-          <t-button class="compact" variant="text" @click="choosingArea = true">‹ 选择其他区域</t-button>
-          <label v-if="focusBot"><input v-model="onlyFocusedBot" type="checkbox"> 只看 {{ focusBot.name }}</label>
-          <h3 class="section-title">{{ areaId ? selectedArea?.display_name || areaId : '主群' }} · Bot 配置对照</h3>
+          <t-button class="compact" variant="text" @click="chooseArea">‹ {{ tr('chooseArea') }}</t-button>
+          <label v-if="focusBot"><input v-model="onlyFocusedBot" type="checkbox"> {{ tr('onlyBot', { name: focusBot.name }) }}</label>
+          <h3 class="section-title" ref="areaHeading" tabindex="-1">{{ areaId ? selectedArea?.display_name || areaId : t('channelTeam.area.main') }} · {{ tr('comparison') }}</h3>
           <t-loading :loading="loading">
             <div class="table-wrap">
-              <table v-if="comparison.length" aria-label="同区域 Bot 配置">
-                <thead><tr><th>Bot</th><th>区域配置</th><th>身份状态</th><th>操作</th></tr></thead>
+              <table v-if="comparison.length" :aria-label="tr('areaBots')">
+                <thead><tr><th>Bot</th><th>{{ tr('settings') }}</th><th>{{ tr('identity') }}</th><th>{{ tr('actions') }}</th></tr></thead>
                 <tbody><tr v-for="row in comparison" :key="row.bot.account_id">
                   <td>
                     <strong>{{ row.bot.name }}</strong><small>{{ row.bot.account_id }}</small>
@@ -99,23 +99,23 @@
                   </td>
                   <td>
                     <template v-if="row.scope">
-                      {{ !row.scope.subarea_id ? '主群配置' : row.scope.inherit_parent ? '继承主群查询' : '子区独立配置' }}
-                      <small>{{ row.query_count }} 可查询 · {{ row.manage_count }} 已授权维护</small>
+                      {{ !row.scope.subarea_id ? tr('mainSettings') : t(row.scope.inherit_parent ? 'channelTeam.area.inherit_parent' : 'channelTeam.area.standalone') }}
+                      <small>{{ t('channelTeam.area.counts', { query: row.query_count, manage: row.manage_count }) }}</small>
                     </template>
-                    <span v-else>此子区未接入</span>
+                    <span v-else>{{ tr('notConnected') }}</span>
                   </td>
                   <td>{{ botStatus(row.bot) }}</td>
-                  <td><t-button v-if="row.scope" variant="text" @click="openScope(row.scope, row.bot.name)">配置 ›</t-button>
-                    <t-button v-else variant="text" :disabled="!row.bot.connected" @click="startAdd(row.bot.account_id)">接入…</t-button></td>
+                  <td><t-button v-if="row.scope" variant="text" @click="openScope(row.scope, row.bot.name)">{{ tr('configure') }} ›</t-button>
+                    <t-button v-else variant="text" :disabled="!row.bot.connected" @click="startAdd(row.bot.account_id)">{{ tr('attach') }}</t-button></td>
                 </tr></tbody>
               </table>
-              <p v-else-if="!loading && !error" class="empty">没有已接入的 Bot。</p>
+              <p v-else-if="!loading && !error" class="empty">{{ tr('noBots') }}</p>
             </div>
           </t-loading>
-          <div class="pagination" aria-label="Bot 配置分页">
-            <span>共 {{ total }} 个 Bot</span>
-            <t-button size="small" variant="outline" :disabled="!offset || loading" @click="offset -= pageSize">上一页</t-button>
-            <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">下一页</t-button>
+          <div class="pagination" :aria-label="tr('botPages')">
+            <span>{{ tr('totalBots', { count: total }) }}</span>
+            <t-button size="small" variant="outline" :disabled="!offset || loading" @click="offset -= pageSize">{{ tr('prev') }}</t-button>
+            <t-button size="small" variant="outline" :disabled="offset + pageSize >= total || loading" @click="offset += pageSize">{{ tr('next') }}</t-button>
           </div>
         </div>
       </div>
@@ -138,7 +138,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -151,6 +152,9 @@ import OctoScopeCreateDialog from './OctoScopeCreateDialog.vue'
 import OctoScopeBatchDialog from './OctoScopeBatchDialog.vue'
 import OctoScopeEditor from './OctoScopeEditor.vue'
 
+const { t } = useI18n()
+const tr = (key: string, values: Record<string, string | number> = {}) => t('channelTeam.directory.' + key, values)
+
 const props = defineProps<{ initialScopeId?: string; initialAccount?: string }>()
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
 const tenantId = computed(() => String(auth.effectiveTenantId || ''))
@@ -161,8 +165,16 @@ const groups = ref<OctoGroupEntry[]>([]), bots = ref<OctoBotEntry[]>([]), compar
 const focusBot = ref<OctoBotEntry | null>(null), activeGroup = ref<OctoGroupEntry | null>(null)
 const onlyFocusedBot = ref(false)
 const choosingArea = ref(false)
+const tree = ref<HTMLElement>()
+const areaHeading = ref<HTMLElement>()
+async function chooseArea() {
+  choosingArea.value = true
+  await nextTick()
+  tree.value?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus()
+}
 function selectArea(id: string) {
   areaId.value = id
+  if (choosingArea.value) void nextTick(() => areaHeading.value?.focus())
   choosingArea.value = false
 }
 function switchBot() {
@@ -177,7 +189,7 @@ const scopeId = ref(''), scopeBotName = ref('')
 const initialTenant = tenantId.value
 function confirmLeave() {
   return !editing.value || tenantId.value !== initialTenant || !auth.hasRole('admin') ||
-    window.confirm('区域配置尚未保存。确定放弃本次编辑并离开吗？')
+    window.confirm(tr('discard'))
 }
 onBeforeRouteLeave(to => {
   // A redirect after access is revoked must always be able to unmount this panel.
@@ -198,7 +210,7 @@ let request = 0, areaRequest = 0, deepLinkRequest = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined, areaTimer: ReturnType<typeof setTimeout> | undefined
 const listState = { group: { q: '', filter: '', offset: 0 }, bot: { q: '', filter: '', offset: 0 } }
 
-function botStatus(bot?: OctoBotEntry | null) { return !bot?.connected ? '未配置连接' : bot.verified ? '身份已核验' : '待核验' }
+function botStatus(bot?: OctoBotEntry | null) { return !bot?.connected ? tr('noConnection') : bot.verified ? tr('verifiedBot') : t('channelTeam.area.pending') }
 function setMode(next: 'group' | 'bot') {
   if (next === mode.value) return
   remember(); mode.value = next; restore()
@@ -219,6 +231,7 @@ function home() {
   restore()
 }
 function openBot(bot: OctoBotEntry) {
+  ++deepLinkRequest
   if (screen.value === 'directory') remember()
   clearDeepLink(); focusBot.value = bot; screen.value = 'bot'; query.value = ''; filter.value = ''; offset.value = 0
 }
@@ -230,6 +243,7 @@ function openGroup(group: OctoGroupEntry) {
 }
 function backToGroup() { choosingArea.value = false; clearDeepLink(); screen.value = 'group'; offset.value = 0 }
 function openScope(scope: OctoScope, bot: string) {
+  ++deepLinkRequest
   if (scope.subarea_id) keptArea.value = { subarea_id: scope.subarea_id, display_name: scope.display_name }
   if (route.query.scope !== scope.id) void router.replace({ query: { ...route.query, scope: scope.id } })
   scopeId.value = scope.id; scopeBotName.value = bot; areaId.value = scope.subarea_id; editing.value = false; screen.value = 'scope'
@@ -247,11 +261,12 @@ async function openBatch() {
   if (!activeGroup.value) return
   const groupId = activeGroup.value.group_id
   const seq = ++batchLoadSeq
+  batchKBs.value = []
   const attached = comparison.value.filter(r => Boolean(r.scope))
   batchSourceScopeId.value = attached[0]?.scope?.id || ''
   batchScopes.value = attached.map(r => ({
     id: r.scope!.id,
-    label: (r.scope!.subarea_id ? '子区 · ' + r.scope!.display_name : '主群') + ' · ' + (r.bot.name || r.scope!.account_id),
+    label: (r.scope!.subarea_id ? tr('sub') + ' · ' + r.scope!.display_name : t('channelTeam.area.main')) + ' · ' + (r.bot.name || r.scope!.account_id),
   }))
   batchOpen.value = true
   try {
@@ -270,11 +285,12 @@ async function openBatch() {
       if (page.data.length < 100) break
       nextOffset += page.data.length
     }
+    if (seq !== batchLoadSeq) return
     const groupScopes = allScopes.filter(s => s.group_id === groupId)
     if (groupScopes.length) {
       batchScopes.value = groupScopes.map(s => ({
         id: s.id,
-        label: (s.subarea_id ? '子区 · ' + s.display_name : '主群') + ' · ' + s.account_id,
+        label: (s.subarea_id ? tr('sub') + ' · ' + s.display_name : t('channelTeam.area.main')) + ' · ' + s.account_id,
       }))
     }
   } catch {
@@ -314,7 +330,7 @@ async function loadList() {
       const { data } = await directoryGroups({ ...params, account_id: screen.value === 'bot' ? focusBot.value?.account_id : undefined })
       if (version === request) { groups.value = data.items; total.value = data.total }
     }
-  } catch { if (version === request) { error.value = '无法读取管理列表，请检查工作区权限或稍后重试。'; total.value = 0 } }
+  } catch { if (version === request) { error.value = 'listFailed'; total.value = 0 } }
   finally { if (version === request) loading.value = false }
 }
 async function loadAreas(append = false) {
@@ -325,7 +341,7 @@ async function loadAreas(append = false) {
   try {
     const { data } = await directoryAreas({ group_id: group.group_id, q: areaQuery.value.trim(), offset: append ? areas.value.length : 0, limit: pageSize })
     if (version === areaRequest) { areas.value = append ? [...areas.value, ...data.items] : data.items; areasTotal.value = data.total }
-  } catch { if (version === areaRequest) error.value = '无法读取子区列表，请重试。' }
+  } catch { if (version === areaRequest) error.value = 'areaFailed' }
   finally { if (version === areaRequest) areaLoading.value = false }
 }
 function loadMoreAreas() { if (!areaLoading.value) void loadAreas(true) }
@@ -339,7 +355,11 @@ watch(query, () => {
 watch([screen, activeGroup], () => { clearTimeout(areaTimer); void loadAreas() })
 watch(areaQuery, () => { ++areaRequest; clearTimeout(areaTimer); areaTimer = setTimeout(() => void loadAreas(), 220) })
 watch(selectedArea, value => { if (value) keptArea.value = value })
-watch(() => props.initialAccount, async account => {
+// Invalidate an old bookmark even if the new URL has no account or area.
+watch([() => props.initialAccount, () => props.initialScopeId], () => { ++deepLinkRequest }, { flush: 'sync' })
+watch([() => props.initialAccount, () => props.initialScopeId], async ([account, id], previous) => {
+  // Removing an area while returning to the comparison must keep the selected area.
+  if (previous?.[0] === account && previous?.[1] && !id && screen.value === 'group') return
   if (!account || props.initialScopeId) {
     if (!account && !props.initialScopeId && screen.value === 'bot') home()
     return
@@ -355,35 +375,55 @@ watch(() => props.initialAccount, async account => {
       if (!data.items.length || offset + data.items.length >= data.total) break
       offset += data.items.length
     }
-    if (version === deepLinkRequest) error.value = '该 Bot 未接入当前工作区。'
+    if (version === deepLinkRequest) error.value = 'botMissing'
   } catch {
-    if (version === deepLinkRequest) error.value = '无法读取 Bot 服务范围，请核对工作区权限。'
+    if (version === deepLinkRequest) error.value = 'botFailed'
   }
 }, { immediate: true })
 watch(() => props.initialScopeId, async (id) => {
   if (!id) {
     if (screen.value === 'scope') {
       editing.value = false
-      home()
+      if (props.initialAccount) {
+        screen.value = 'directory'
+        focusBot.value = null
+      } else home()
     }
     return
   }
   if (screen.value === 'scope' && scopeId.value === id) return
   const version = ++deepLinkRequest
+  if (screen.value === 'scope') {
+    // Do not continue displaying or editing the old scope under a new URL.
+    editing.value = false
+    screen.value = 'directory'
+    scopeId.value = ''
+  }
   try {
     const { data } = await readOctoConfiguration(id)
     if (version !== deepLinkRequest) return
     const s = data.scope
     if (s.id !== id) throw new Error()
+    if (s.account_id !== focusBot.value?.account_id) {
+      focusBot.value = null
+      onlyFocusedBot.value = false
+    }
     activeGroup.value = { group_id: s.group_id, display_name: s.subarea_id ? s.group_id : s.display_name, bot_count: 0, subarea_count: 0, pending: 0 }
     openScope(s, '')
-  } catch { if (version === deepLinkRequest) error.value = '无法打开此区域，可能已移除或不在当前工作区。' }
+  } catch { if (version === deepLinkRequest) error.value = 'scopeFailed' }
 }, { immediate: true })
 onBeforeUnmount(() => { ++request; ++areaRequest; ++deepLinkRequest; ++batchLoadSeq; clearTimeout(searchTimer); clearTimeout(areaTimer) })
 </script>
 
 <style scoped>
-.octo-management { min-width: 0; color: var(--td-text-color-primary); }
+.octo-management > .heading > div, .breadcrumbs > *, .area-tree { min-width: 0; max-width: 100%; }
+.octo-management > :is(.heading, .breadcrumbs, .area-layout, .pagination, .table-wrap) :deep(.t-button) {
+  max-width: 100%; min-height: 30px; height: auto; white-space: normal;
+}
+.octo-management > :is(.heading, .breadcrumbs, .area-layout, .pagination, .table-wrap) :deep(.t-button__text) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+.octo-management { min-width: 0; overflow-wrap: anywhere; color: var(--td-text-color-primary); }
 .heading,.toolbar,.actions,.breadcrumbs,.pagination,.mode { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .heading { justify-content: space-between; margin-bottom: 18px; }
 .heading h2 { margin: 0; }

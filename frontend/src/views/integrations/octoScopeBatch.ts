@@ -45,6 +45,7 @@ export interface BatchOpsDeps {
   previewConfig: (scopeId: string, revision: string, configuration: OctoScopeConfiguration) => Promise<{ data: OctoConfigurationPreview }>
   saveConfig: (scopeId: string, revision: string, token: string, configuration: OctoScopeConfiguration) => Promise<{ data: OctoConfigurationPreview }>
   editableKBs?: ReadonlySet<string>
+  isCurrent?: () => boolean
 }
 
 function sameIDSet(a: readonly string[], b: readonly string[]): boolean {
@@ -157,12 +158,14 @@ export function summarizePreviewDiff(preview: OctoConfigurationPreview, targetSc
 export async function executeBatchPreview(
   targets: readonly BatchScopeTarget[],
   op: BatchGrantOperation,
-  deps: Pick<BatchOpsDeps, 'readConfig' | 'previewConfig' | 'editableKBs'>,
+  deps: Pick<BatchOpsDeps, 'readConfig' | 'previewConfig' | 'editableKBs' | 'isCurrent'>,
 ): Promise<BatchPreviewItem[]> {
   const results: BatchPreviewItem[] = []
   for (const target of targets) {
+    if (deps.isCurrent && !deps.isCurrent()) break
     try {
       const { data: snapshot } = await deps.readConfig(target.id)
+      if (deps.isCurrent && !deps.isCurrent()) break
       const baseline = scopeDraft(snapshot)
       const editable = new Set([
         ...(deps.editableKBs ?? []),
@@ -175,7 +178,7 @@ export async function executeBatchPreview(
           scopeId: target.id,
           label: target.label,
           status: 'skipped',
-          reason: skippedKBs.length ? '所选知识库不在可编辑范围或配置已一致' : '配置已一致，无需变更',
+          reason: skippedKBs.length ? 'outside' : 'unchanged',
           skippedKBs,
         })
         continue
@@ -197,7 +200,7 @@ export async function executeBatchPreview(
         scopeId: target.id,
         label: target.label,
         status: 'error',
-        reason: '无法读取或预览该区域，请检查权限或区域状态',
+        reason: 'invalid',
         skippedKBs: [],
       })
     }
@@ -207,16 +210,17 @@ export async function executeBatchPreview(
 
 export async function executeBatchSave(
   items: readonly BatchPreviewItem[],
-  deps: Pick<BatchOpsDeps, 'saveConfig'>,
+  deps: Pick<BatchOpsDeps, 'saveConfig' | 'isCurrent'>,
 ): Promise<BatchSaveItemResult[]> {
   const results: BatchSaveItemResult[] = []
   for (const item of items) {
+    if (deps.isCurrent && !deps.isCurrent()) break
     if (item.status !== 'ready' || !item.revision || !item.token || !item.draft) {
       results.push({
         scopeId: item.scopeId,
         label: item.label,
         status: item.status === 'skipped' ? 'skipped' : 'failed',
-        reason: item.reason || '未就绪，已跳过',
+        reason: item.reason || 'notReady',
       })
       continue
     }
@@ -230,7 +234,7 @@ export async function executeBatchSave(
         scopeId: item.scopeId,
         label: item.label,
         status: 'failed',
-        reason: conflict ? '配置已变化（409 冲突），未覆盖，请重新预览' : '保存失败，请核对最新权限后重试',
+        reason: conflict ? 'stale409' : 'failed',
       })
     }
   }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fixture, flush } from '../../test-utils/vueFixture.ts'
+import zh from '../../i18n/locales/zh-CN/channelTeam'
 import {
   applyBatchOperation,
   executeBatchPreview,
@@ -149,7 +151,64 @@ test('executeBatchPreview and executeBatchSave isolate skipped targets and 409 c
 
   assert.equal(saveResults[0]!.status, 'saved')
   assert.equal(saveResults[1]!.status, 'failed')
-  assert.match(saveResults[1]!.reason || '', /409/)
+  assert.equal(saveResults[1]!.reason, 'stale409')
+  assert.match(zh.channelTeam.directory.stale409, /409/)
   assert.equal(saveResults[2]!.status, 'skipped')
   assert.equal(saveResults[3]!.status, 'failed')
+})
+
+test('changing workspaces cancels outstanding batch reads before preview or subsequent saves', async () => {
+  const targets = ['a', 'b'].map(id => ({ id, label: id }))
+  const calls: string[] = []
+  let current = true
+  const preview = await executeBatchPreview(targets, { mode: 'grant', kbIds: ['kb-2'], query: true, manage: false }, {
+    isCurrent: () => current,
+    async readConfig(id) {
+      calls.push('read-' + id)
+      current = false
+      return { data: snapshotOf(id, 'rev', baseConfig()) }
+    },
+    async previewConfig(id) {
+      calls.push('preview-' + id)
+      return { data: { token: 'test', impacts: [] } }
+    },
+  })
+  assert.deepEqual(preview, [])
+  assert.deepEqual(calls, ['read-a'])
+  current = true
+  const result = await executeBatchSave(targets.map(target => ({
+    ...target, scopeId: target.id, status: 'ready' as const, skippedKBs: [], revision: 'rev', token: 'test', draft: baseConfig(),
+  })), {
+    isCurrent: () => current,
+    async saveConfig(id) {
+      calls.push('save-' + id)
+      current = false
+      return { data: { token: '', impacts: [] } }
+    },
+  })
+  assert.equal(result.length, 1)
+  assert.deepEqual(calls, ['read-a', 'save-a'])
+})
+
+test('batch dialog requires a fresh preview before submitting the same selection again', async t => {
+  let saves = 0
+  const { vm } = fixture(t).component(new URL('./OctoScopeBatchDialog.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '@/api/octo': {
+      readOctoConfiguration: async (id: string) => ({ data: snapshotOf(id, 'rev', baseConfig()) }),
+      previewOctoConfiguration: async () => ({ data: { token: 'test', impacts: [] } }),
+      saveOctoConfiguration: async () => { saves++; throw { status: 409 } },
+    },
+  }, { visible: true, scopes: [{ id: 'target', label: 'Demo' }], kbs: [], fixedKbId: 'kb-2' })
+  vm.selectAll()
+  await flush()
+  await vm.runPreview()
+  assert.equal(vm.readyCount, 1)
+  await vm.runSave()
+  await vm.runSave()
+  assert.equal(saves, 1)
+  assert.equal(vm.saveResults[0].reason, 'stale409')
+  await vm.runPreview()
+  await vm.runSave()
+  assert.equal(saves, 2)
 })

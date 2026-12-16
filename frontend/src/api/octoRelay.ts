@@ -14,9 +14,14 @@ export interface RelayTarget extends RelayDestination {
   agent_count?: number
   enabled: boolean
   revision: number
+  pending?: boolean
+  active_revision?: number
 }
 
 export interface RelayRule {
+  purpose?: '' | 'consult' | 'request'
+  consult_expired?: boolean
+  audience_policy?: 'strict' | 'group'
   name: string
   responsibility: string
   business_context?: string
@@ -31,7 +36,11 @@ export interface RelayRule {
   strategy: 'auto' | 'local_first' | 'product_first' | 'joint' | 'local_only'
 }
 
-export type RelayView = RelayTarget & { rule: RelayRule | null }
+export type RelayView = RelayTarget & {
+  rule: RelayRule | null
+  active_rule?: RelayRule
+  history?: number[]
+}
 export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
   & Partial<Pick<RelayRule, 'aliases' | 'exclusions'>>
 export type RelayProfilePreview = RelayProfile & { knowledge_date?: string }
@@ -45,7 +54,8 @@ export interface RelayMembership {
   delegation: 'not_checked'
   delivery: 'not_checked'
   affected_scopes?: { id: string; display_name: string }[]
-  blocked_reason?: 'local_only' | 'source_unavailable' | 'admin_required'
+  blocked_reason?: 'local_only' | 'source_unavailable' | 'admin_required' | 'audience_unverified'
+  effective_audience_policy?: 'strict' | 'group'
   confirmation_token?: string
   expires_at?: number
 }
@@ -53,9 +63,9 @@ export interface RelayMembership {
 interface RelayConfirmation {
   revision: number
   confirmation_token: string
-  confirm_readonly: boolean
-  confirm_audience: boolean
-  confirm_context?: boolean
+  consult_expired: boolean
+  purpose: NonNullable<RelayRule['purpose']>
+  audience_policy: NonNullable<RelayRule['audience_policy']>
 }
 type RelayState = Pick<RelayTarget, 'enabled' | 'revision'>
 
@@ -71,7 +81,8 @@ export const relayTargets = (offset: number) =>
   get<Response<RelayTarget[]>>(root + '/targets?offset=' + offset + '&catalog=1')
 export const registerRelay = ({ account_id, group_id, bot_uid }: RelayDestination) =>
   post<Response<RelayTarget>>(root + '/targets', { account_id, group_id, bot_uid })
-export const readRelayRule = (id: string) => get<Response<RelayView>>(endpoint(id) + '/rule')
+export const readRelayRule = (id: string, revision?: number) =>
+  get<Response<RelayView>>(endpoint(id) + '/rule' + (revision == null ? '' : '?revision=' + revision))
 export const saveRelayRule = (id: string, revision: number, rule: RelayRule) =>
   put<Response<RelayView>>(endpoint(id) + '/rule', { revision, rule })
 export const preflightRelay = (id: string, revision: number) =>
@@ -97,5 +108,15 @@ export interface RelayOperations {
 }
 
 export const relayOperations = (id: string) => get<Response<RelayOperations>>(endpoint(id) + '/operations')
-export const simulateRelay = (id: string, input: { scope_id: string; role: string; question: string }) =>
-  post<Response<{ candidate: boolean; reason?: string; revision: number; dry_run: true; sent: false }>>(endpoint(id) + '/preview', input)
+export interface RelaySimulation {
+  candidate: boolean
+  reason?: string
+  action?: 'local' | 'delegate' | 'clarify' | 'compare' | 'refuse' | 'local_first'
+  proposed_question?: string
+  revision: number
+  dry_run: true
+  sent: false
+}
+export const simulateRelay = (id: string, input: {
+  scope_id: string; role: string; question: string; agent_id?: string; local_only?: boolean; no_delegation?: boolean
+}) => post<Response<RelaySimulation>>(endpoint(id) + '/preview', input)

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import { reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import { LOCALE_BUNDLES, type LocaleName } from '../../i18n/localeKeyAudit'
+import { channelLabels } from '../../i18n/locales/channelLabels'
 import * as webOwner from '../../api/agent/webOwner'
 import * as deploymentCapabilities from '../../config/deploymentCapabilities'
 import * as integrations from '../../config/integrations'
@@ -224,4 +227,65 @@ test('operations clears cached filters, drafts, and stale metadata across select
   await flush()
   assert.equal(vm.kbs[0].id, 'kb-3')
   assert.deepEqual(notices, [])
+})
+
+test('channel records switch all six languages in place and discard late events from another workspace', async t => {
+  const f = fixture(t)
+  const auth = reactive({ effectiveTenantId: 1 })
+  const { global } = createI18n({ legacy: false, locale: 'zh-CN', fallbackLocale: false, messages: LOCALE_BUNDLES })
+  let requests = 0
+  let finish!: (result: unknown) => void
+  const { vm } = f.component(new URL('./OctoChannelEvents.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => global },
+    'tdesign-vue-next': { Drawer: {} },
+    '@/stores/auth': { useAuthStore: () => auth },
+    '@/api/octo': { channelEvents: () => {
+      requests++
+      return new Promise(resolve => { finish = resolve })
+    } },
+  }, { channelId: 'test', channelName: 'Bot', inline: true })
+  assert.equal(vm.eventLabel('ignored'), '权限变更，未发送')
+  assert.equal(vm.eventLabel('future_code'), 'future_code')
+  assert.equal(vm.eventLabel(), '—')
+  const timestamp = '2026-06-05T04:03:02Z'
+  for (const language of Object.keys(LOCALE_BUNDLES) as LocaleName[]) {
+    global.locale.value = language
+    const labels = channelLabels[language]
+    for (const key of Object.keys(labels)) assert.ok(global.te('octoWorkspace.channels.' + key, language))
+    assert.equal(vm.columns[0].title, labels.state)
+    assert.equal(vm.drawerProps.header, 'Bot · ' + labels.events)
+    assert.equal(vm.eventLabel('delivered'), labels.delivered)
+    assert.equal(vm.eventLabel('authorization_changed'), labels.authorization_changed)
+    assert.equal(vm.eventTime(timestamp), new Date(timestamp).toLocaleString(language))
+  }
+  assert.equal(requests, 1)
+  auth.effectiveTenantId = 2
+  await flush()
+  finish({ data: [{ message_id: 'old', session_id: 'previous' }] })
+  await flush()
+  assert.equal(vm.rows.length, 0)
+  assert.equal(vm.loading, false)
+})
+
+test('private access warnings and preview tools follow the current locale without changing the policy', t => {
+  const f = fixture(t)
+  const { global } = createI18n({ legacy: false, locale: 'zh-CN', fallbackLocale: false, messages: LOCALE_BUNDLES })
+  const policy = {
+    mode: 'allowlist', allowed_uids: ['one', 'two'], blocked_uids: ['two'], knowledge_base_ids: ['missing'],
+    tools: { allow_file_delivery: false, allow_sandbox_shell: true, allow_sandbox_skills: false, allow_generated_files: false },
+  }
+  const { vm } = f.component(new URL('../../components/OctoPrivateAccess.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => global },
+  }, { modelValue: policy, knowledgeBases: [], preview: { policy }, busy: false })
+  assert.equal(vm.summary(policy), '白名单 1 个可用 · 黑名单 1 个 · 1 个知识库')
+  for (const language of Object.keys(LOCALE_BUNDLES) as LocaleName[]) {
+    global.locale.value = language
+    const labels = channelLabels[language]
+    assert.equal(vm.modes[1].label, labels.dmCreator)
+    assert.equal(vm.reasons.friend_unavailable, labels.dmFriendFailed)
+    assert.equal(vm.shownTools[0], labels.shell)
+    assert.equal(vm.knowledgeOptions[0].label, labels.dmMissing.replace('{id}', 'missing'))
+    assert.equal(vm.overlap, 1)
+  }
+  assert.deepEqual(policy.knowledge_base_ids, ['missing'])
 })

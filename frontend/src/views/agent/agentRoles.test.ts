@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { CustomAgent, CustomAgentConfig } from '../../api/agent'
-import { agentRoles, coordinationMode, canOpenRoleEditor, changedCollaboration, newAgentRoles, roleState, withRole } from './agentRoles'
+import { agentRoles, coordinationMode, canOpenRoleEditor, changedCollaboration, newAgentRoles, roleChangesMatch, roleState, withRole } from './agentRoles'
 
 test('new role defaults only establish eligibility, with no bindings or team policy', () => {
   const config = newAgentRoles()
@@ -74,4 +74,16 @@ test('disabled role limits apply before the configured team mode', () => {
   assert.equal(coordinationMode({ ...base, allow_as_entry: false }), undefined)
   assert.equal(coordinationMode({ ...base, allow_as_team_lead: false }), 'off')
   assert.equal(coordinationMode({ ...base, allow_as_subagent: false }), 'required')
+})
+
+test('readback verifies each changed role and mode without requiring an unrelated field to match', () => {
+  const changes: CustomAgentConfig = { ...newAgentRoles(), collaboration: { mode: 'off' }, department_tag: '' }
+  assert.ok(roleChangesMatch(changes, { ...changes, model_id: 'other' }))
+  for (const key of agentRoles) {
+    assert.ok(!roleChangesMatch(changes, { ...changes, [key]: false }))
+    assert.ok(!roleChangesMatch(changes, { ...changes, [key]: undefined }))
+  }
+  assert.ok(!roleChangesMatch(changes, { ...changes, collaboration: { mode: 'auto' } }))
+  assert.ok(!roleChangesMatch(changes, { ...changes, department_tag: 'old' }))
+  assert.ok(roleChangesMatch({ allow_as_entry: false }, { allow_as_entry: false, allow_as_team_lead: false }))
 })
