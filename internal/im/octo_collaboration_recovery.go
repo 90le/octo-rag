@@ -1,0 +1,205 @@
+package im
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	app "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
+)
+
+// No ordinary message handler, model input or saved Web principal can request
+// adoption. Only the active receiver of a permanently claimed IM input can.
+type teamRecoveryReceiver interface {
+	SetTeamRecoveryHandler(func(context.Context, *IncomingMessage, string) error, ...func(context.Context, string) bool)
+	PinTeamCheckpoint(context.Context, *IncomingMessage, string, string) error
+	VerifyTeamCheckpoint(context.Context, *IncomingMessage, string, string) error
+}
+
+type resumingTeamKey struct{}
+
+// A stale inbox heartbeat alone does not revoke a live parent. This is only
+// a delay hint: adoption still requires a fresh identity and ownership CAS.
+func (s *Service) teamLeaseReady(ctx context.Context, tenant uint64, id string) bool {
+	var record collaboration.Record
+	err := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, id).First(&record).Error
+	if err != nil {
+		return errors.Is(err, gorm.ErrRecordNotFound)
+	}
+	var group collaboration.Group
+	if json.Unmarshal([]byte(record.Data), &group) != nil {
+		return true
+	}
+	now := time.Now()
+	if group.Status == "active" && group.ParentOwner != "" && now.Before(group.ParentLease) {
+		return false
+	}
+	for _, m := range group.Members {
+		if m == nil || len(m.Runs) == 0 {
+			continue
+		}
+		run := m.Runs[len(m.Runs)-1]
+		if run != nil && (run.State == "running" || run.DrainingOwner != "" || run.State == "waiting" && run.Owner != "") && now.Before(run.Lease) {
+			return false
+		}
+	}
+	return true
+}
+
+func withTeamCheckpoint(ctx context.Context, b *octoExecutionBinding) context.Context {
+	receiver, ok := b.adapter.(teamRecoveryReceiver)
+	q := imQuestionText(&b.msg)
+	if !ok || b.msg.MessageType != MessageTypeText || b.msg.Quote != nil || b.msg.FileKey != "" || strings.TrimSpace(q) == "" ||
+		octobusiness.WantsFileSaveOnly(q) || octobusiness.WantsFileDelivery(q) {
+		return ctx
+	}
+	// ownerDigest covers account, generation, sender, exact mapping, session,
+	// saved agent and scope revision. Include the full original native question.
+	data, _ := json.Marshal([]string{b.ownerDigest(), b.msg.MessageID, q})
+	sum := sha256.Sum256(data)
+	return app.WithChannelCheckpoint(ctx, hex.EncodeToString(sum[:]), func(check context.Context, id string) error {
+		return receiver.PinTeamCheckpoint(check, &b.msg, b.teamID(), id)
+	})
+}
+
+func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID string, msg *IncomingMessage, assistantID string) error {
+	adapter, channel, ok := s.GetChannelAdapter(channelID)
+	if !ok || channel == nil || !channel.isOcto() || source != adapter || msg == nil || msg.Platform != platformOcto || msg.MessageType != MessageTypeText || msg.FileKey != "" || msg.Quote != nil || assistantID == "" || s.stopped.Load() {
+		return ErrScopeDenied
+	}
+	receiver, ok := source.(teamRecoveryReceiver)
+	if !ok {
+		return ErrScopeDenied
+	}
+	scope, err := authorizeExecution(ctx, adapter, channel, msg)
+	if err != nil || scope == nil || channel.applyExecutionScope(msg, scope) != nil {
+		return ErrScopeDenied
+	}
+	ctx = withIMIdentity(ctx, channel, msg)
+	tenant, err := s.tenantService.GetTenantByID(ctx, channel.TenantID)
+	if err != nil || tenant == nil || tenant.ID != channel.TenantID {
+		return ErrScopeDenied
+	}
+	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	// Read an existing mapping only. resolveSession could retire it and create
+	// an unrelated conversation, which is never appropriate during recovery.
+	var mapping ChannelSession
+	db := s.db.WithContext(ctx)
+	if db.Where("im_channel_id = ? AND tenant_id = ? AND agent_id = ? AND platform = ? AND user_id = ? AND chat_id = ? AND status = ?",
+		channel.ID, channel.TenantID, channel.AgentID, "octo", msg.UserID, msg.ChatID, "active").First(&mapping).Error != nil || !sessionScopeMatches(&mapping, scope) {
+		return ErrScopeDenied
+	}
+	ctx = types.WithSessionID(ctx, mapping.SessionID)
+	session, err := s.sessionService.GetSession(ctx, mapping.SessionID)
+	if err != nil || session == nil || session.ID != mapping.SessionID || session.TenantID != tenant.ID {
+		return ErrScopeDenied
+	}
+	saved, err := s.agentService.GetAgentByID(ctx, channel.AgentID)
+	if err != nil || saved == nil || !saved.IsAgentMode() || !saved.Config.EntryEnabled() || !saved.Config.TeamLeadEnabled() {
+		return ErrScopeDenied
+	}
+	binding := s.bindOctoExecution(ctx, adapter, channel, msg, &mapping, session, saved, scope)
+	if !binding.teamOrigin() || receiver.VerifyTeamCheckpoint(ctx, msg, binding.teamID(), assistantID) != nil {
+		return ErrScopeDenied
+	}
+	if _, err = binding.recheck(ctx); err != nil {
+		return err
+	}
+	agent, err := scopeAgent(saved, scope)
+	if err != nil || agent == nil {
+		return ErrScopeDenied
+	}
+	// No sandbox is restored or recreated during a channel takeover.
+	var answer, question types.Message
+	if db.Where("id = ? AND session_id = ? AND role = ? AND channel = ? AND is_completed = ?", assistantID, session.ID, "assistant", "im", false).First(&answer).Error != nil ||
+		answer.RequestID == "" || answer.RunState != "" || answer.Content != "" || answer.IsFallback {
+		return ErrScopeDenied
+	}
+	if db.Where("session_id = ? AND request_id = ? AND role = ? AND channel = ?", session.ID, answer.RequestID, "user", "im").First(&question).Error != nil ||
+		question.Content != imQuestionText(msg) || len(question.Attachments) > 0 || len(question.Images) > 0 {
+		return ErrScopeDenied
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
+	req := &qaRequest{ctx: ctx, cancel: cancel, msg: msg, session: session, agent: agent, adapter: adapter, channel: channel, channelID: channelID, scope: scope, octoBinding: binding, tenant: tenant}
+	ctx = s.businessContext(ctx, req, scope)
+	defer octobusiness.ClearDeliveredTextFiles(ctx)
+	verify := func(check context.Context) error {
+		active, live, ok := s.GetChannelAdapter(channelID)
+		if !ok || live == nil || active != source || s.stopped.Load() {
+			return ErrScopeDenied
+		}
+		return receiver.VerifyTeamCheckpoint(check, msg, binding.teamID(), assistantID)
+	}
+	ctx = context.WithValue(ctx, resumingTeamKey{}, verify)
+	return s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
+		return s.resumeTeamAnswer(locked, req, &question, &answer)
+	})
+}
+
+func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question, answer *types.Message) error {
+	b := req.octoBinding
+	ids := req.scope.KnowledgeBaseIDs
+	ctx, team, err := s.beginOctoTeam(ctx, req, ids)
+	if err != nil || team == nil {
+		return ErrScopeDenied
+	}
+	defer s.octoTeams.CompareAndDelete(team.id, team)
+	ctx = team.attach(ctx, b)
+	qa := buildIMQARequest(req.session, question.Content, answer.ID, question.ID, req.agent, ids, nil)
+	ctx, err = app.ChannelWaitResume(ctx, s.db, qa)
+	if err != nil {
+		return err
+	}
+	bus := event.NewEventBus()
+	var result event.AgentCompleteData
+	bus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+		if data, ok := evt.Data.(event.AgentCompleteData); ok && data.MessageID == answer.ID && evt.SessionID == req.session.ID && (data.SessionID == "" || data.SessionID == evt.SessionID) {
+			result = data
+		}
+		return nil
+	})
+	if err = s.sessionService.AgentQA(ctx, qa, bus); err != nil {
+		return err
+	}
+	stopped, failed := team.seal(ctx)
+	if stopped || failed || !app.ChannelWaitCompleted(ctx) || result.Suspended != nil || strings.TrimSpace(result.FinalAnswer) == "" ||
+		strings.TrimSpace(result.FinalAnswer) == "NO_REPLY" || types.IsIMFallbackAnswer(result.FinalAnswer) || team.authorize(ctx) != nil {
+		return ErrScopeDenied
+	}
+	applyIMCompleteDataToMessage(answer, result)
+	answer.Content = sanitizeOctoGitHubLineLinks(ctx, octoGuardStoredAnswer(ctx, result.FinalAnswer, answer))
+	// This is the same original placeholder. Never insert another parent pair,
+	// replace a completed answer, or redeliver a previous pending receipt.
+	write := s.db.WithContext(ctx).Model(&types.Message{}).
+		Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = ''", answer.ID, answer.SessionID, answer.RequestID, "assistant", false).
+		Select("content", "is_completed", "knowledge_references", "agent_steps", "agent_duration_ms", "usage").Updates(answer)
+	if write.Error != nil || write.RowsAffected != 1 || team.authorize(ctx) != nil {
+		return ErrScopeDenied
+	}
+	refs := []*types.SearchResult(answer.KnowledgeReferences)
+	octobusiness.RecordQualityTurn(ctx, refs, false)
+	text := s.appendOctoSources(ctx, answer.Content, refs)
+	text = formatIMOutboundAnswerOrFallback(ctx, text, s.newOutboundFileServiceResolver(req.tenant, req.agent, ids))
+	if team.authorize(ctx) != nil {
+		return ErrScopeDenied
+	}
+	team.stageFollowup(ctx, b)
+	err = req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: text, IsFinal: true})
+	if err != nil {
+		team.finish(ctx, b, ProcessingFailed, true)
+		return err
+	}
+	team.finish(ctx, b, ProcessingCompleted, false)
+	return nil
+}

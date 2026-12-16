@@ -256,7 +256,8 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		}
 	}
 	req.teamNotice = notice
-	if plan != nil || req.teamFollowup != nil {
+	verifyReceiver, _ := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
+	if verifyReceiver == nil && (plan != nil || req.teamFollowup != nil) {
 		if claimer, ok := req.adapter.(teamTurnClaimer); ok {
 			claimed, err := claimer.ClaimTeamTurn(ctx, req.msg, b.teamID())
 			if err != nil {
@@ -288,6 +289,16 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 			return verifyExperts(caller)
 		}
 	}
+	// Install the native lease fence before publishing controls or workers.
+	if verifyReceiver != nil {
+		current := t.authorize
+		t.authorize = func(c context.Context) error {
+			if err := verifyReceiver(c); err != nil {
+				return err
+			}
+			return current(c)
+		}
+	}
 	if err := t.authorize(ctx); err != nil {
 		return ctx, nil, err
 	}
@@ -302,6 +313,9 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	ctx = types.WithCollaborationConfig(ctx, plan)
 	ctx = types.WithCollaborationQuery(ctx, imQuestionText(&intent))
+	if len(attachments) == 0 && req.teamFollowup == nil {
+		ctx = withTeamCheckpoint(ctx, b)
+	}
 	return WithTeamProgressConfig(ctx, t.id, t.policy, names...), t, nil
 }
 

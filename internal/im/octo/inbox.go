@@ -90,6 +90,9 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 			msg.UserName = name
 		}
 	}
+	// These references are minted by the receiver, never supplied by input.
+	delete(msg.Extra, teamEpochKey)
+	delete(msg.Extra, teamRecoveryKey)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -215,7 +218,7 @@ func (a *Adapter) ExecutionFinished(ctx context.Context, msg *im.IncomingMessage
 	if ctx.Err() != nil {
 		state, code = "failed", "execution_interrupted"
 	}
-	_ = a.inboxQuery(context.WithoutCancel(ctx), msg.MessageID).Where("state = ?", "processing").Updates(map[string]any{"state": state, "error_code": code, "updated_at": time.Now()}).Error
+	_ = a.ownedTeamInbox(context.WithoutCancel(ctx), msg.MessageID, msg.Extra[teamEpochKey]).Where("state = ?", "processing").Updates(map[string]any{"state": state, "error_code": code, "updated_at": time.Now()}).Error
 }
 
 // finishNoReply records the explicit no-reply contract separately from a
@@ -332,6 +335,7 @@ func (a *Adapter) retryDeliveries(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			a.expireTeamClaims(ctx)
 			a.markExhaustedReplies(ctx)
 			var rows []Inbox
 			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts < ? AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {

@@ -14,11 +14,15 @@ import (
 // this process only. A replay must never adopt an expired grant, child session
 // or a checkpoint originally belonging to a different channel message.
 func (r *Runtime) AcquireLocalParent(ctx context.Context, s Scope) (*Binding, error) {
+	return r.acquireLocal(ctx, s, "")
+}
+
+func (r *Runtime) acquireLocal(ctx context.Context, s Scope, origin string) (*Binding, error) {
 	if r.instanceID == "" {
 		return nil, ErrScope
 	}
 	owner := uuid.NewString()
-	if err := r.Store.insert(ctx, s, nil, r.instanceID, owner, time.Now().Add(r.Lease)); err != nil {
+	if err := r.Store.insert(ctx, s, nil, r.instanceID, owner, origin, time.Now().Add(r.Lease)); err != nil {
 		return nil, err
 	}
 	return &Binding{Runtime: r, Scope: s, ParentOwner: owner}, nil
@@ -141,7 +145,7 @@ func (g *Group) tightenLimits(cfg *types.CollaborationConfig) {
 }
 
 func (r *Runtime) admission(g *Group) error {
-	if !r.canAccess(g) || (g.LocalOwner != "" && !g.Configured) {
+	if !r.canAccess(g) || g.Rebinding || (g.LocalOwner != "" && !g.Configured) {
 		return ErrScope
 	}
 	if g.Status != "active" || localParentExpired(g, time.Now()) ||

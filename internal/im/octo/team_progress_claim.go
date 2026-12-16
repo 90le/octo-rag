@@ -50,7 +50,7 @@ func (a *Adapter) ClaimTeamTurn(ctx context.Context, msg *im.IncomingMessage, ta
 	if err != nil || !claimed {
 		return false, err
 	}
-	go a.keepTeamLease(ctx, msg.MessageID)
+	go a.keepTeamLease(ctx, msg.MessageID, "")
 	return true, nil
 }
 
@@ -69,9 +69,9 @@ func (a *Adapter) sameTeamConversation(source, caller *im.IncomingMessage) bool 
 	return true
 }
 
-// The claim is permanent. Heartbeats are only for deciding when a different
-// receiver may label a dead worker interrupted. They never allow a new run.
-func (a *Adapter) keepTeamLease(ctx context.Context, id string) {
+// A permanent intake claim is never dispatched again. A different receiver
+// may adopt a safe wait only after the inbox and scheduler leases expire.
+func (a *Adapter) keepTeamLease(ctx context.Context, id, epoch string) {
 	tick := time.NewTicker(teamLeaseDuration / 4)
 	defer tick.Stop()
 	for {
@@ -79,7 +79,7 @@ func (a *Adapter) keepTeamLease(ctx context.Context, id string) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			result := a.inboxQuery(ctx, id).Where("state = ?", "processing").UpdateColumn("updated_at", time.Now())
+			result := a.ownedTeamInbox(ctx, id, epoch).Where("state = ?", "processing").UpdateColumn("updated_at", time.Now())
 			if result.Error == nil && result.RowsAffected == 0 {
 				return
 			}
@@ -105,6 +105,9 @@ func (a *Adapter) expireTeamClaims(ctx context.Context) {
 		var msg im.IncomingMessage
 		if json.Unmarshal([]byte(row.Input), &msg) != nil || msg.MessageID != row.MessageID ||
 			!im.ValidTeamProgressID(msg.Extra[teamClaimKey]) || a.deletionReceipt(ctx, &msg) != nil {
+			continue
+		}
+		if a.recoverTeamClaim(ctx, row, &msg, before) {
 			continue
 		}
 		// A heartbeat or reply may have won the race since the scan.

@@ -53,7 +53,7 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !b.Runtime.canAccess(g) {
+	if !b.Runtime.canAccess(g) || g.Rebinding {
 		return nil, ErrScope
 	}
 	if g.Status != "active" || localParentExpired(g, time.Now()) {
@@ -136,6 +136,9 @@ func (b *Binding) End(suspended bool) {
 	defer cancel()
 	g, err := b.Runtime.Store.Read(ctx, b.Scope)
 	if err == nil && g.LocalOwner != "" {
+		if suspended && g.recoverableWait(time.Now()) {
+			return
+		}
 		if b.Runtime.IsLocal(g) && g.Status == "active" {
 			_ = b.Runtime.Cancel(b.Context(ctx), b.Scope)
 		}

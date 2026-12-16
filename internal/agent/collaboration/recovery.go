@@ -24,8 +24,11 @@ func (b *Binding) SaveWait(ctx context.Context, snapshot []byte, until time.Time
 		if g.Status != "active" {
 			return ErrClosed
 		}
-		if g.LocalOwner != "" {
+		if g.LocalOwner != "" && g.OriginDigest == "" {
 			return nil
+		}
+		if g.LocalOwner != "" && (!b.Runtime.IsLocal(g) || g.Rebinding || len(snapshot) == 0 || !time.Now().Before(until)) {
+			return ErrConflict
 		}
 		g.ParentWait = &ParentWait{Snapshot: snapshot, After: b.Seen, Until: until}
 		return nil

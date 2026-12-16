@@ -1427,6 +1427,11 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 	if replaced != nil {
 		s.finalizeChannelStop(channel.ID, replaced, false)
 	}
+	if r, ok := adapter.(teamRecoveryReceiver); ok && channel.isOcto() {
+		r.SetTeamRecoveryHandler(func(ctx context.Context, msg *IncomingMessage, id string) error {
+			return s.resumeOctoTeam(ctx, adapter, channel.ID, msg, id)
+		}, func(ctx context.Context, id string) bool { return s.teamLeaseReady(ctx, channel.TenantID, id) })
+	}
 
 	return nil
 }

@@ -73,12 +73,14 @@ func (e imExtensions) stop() {
 }
 
 func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue interfaces.TaskEnqueuer,
-	sessions *session.Handler, models interfaces.ModelService,
+	sessions *session.Handler, models interfaces.ModelService, collab *service.AgentCollaboration,
 ) imExtension {
+	executor := octoIM.NewOctoProductBotExecutor(collab.Runtime)
+	must(collab.Runtime.RegisterExecutor(executor))
 	return imExtension{
 		register: func(s *im.Service) {
 			sessions.SetOctoSessionBridge(s.OctoSessionBridge())
-			s.RegisterAdapterFactory("octo", octoIM.NewFactory(db, business))
+			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutor(db, executor, business))
 		},
 		start: func(s *im.Service) {
 			s.ConfigureOctoReports(business)

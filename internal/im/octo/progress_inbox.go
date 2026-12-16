@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -20,7 +21,7 @@ import (
 func (a *Adapter) updateInboxSnapshot(ctx context.Context, id string, saved Inbox, fields map[string]any) (bool, error) {
 	query := a.inboxQuery(ctx, id).Session(&gorm.Session{Logger: gormlogger.Discard}).
 		Where("state = ? AND attempts = ?", saved.State, saved.Attempts)
-	if _, writesInput := fields["input"]; writesInput {
+	if _, writesInput := fields["input"]; writesInput || saved.State == "processing" {
 		query = query.Where("input = ?", saved.Input)
 	}
 	res := query.UpdateColumns(fields)
@@ -39,6 +40,12 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 		}
 		if saved.State != originalState || saved.Attempts != attempts || saved.Authority != authority {
 			return false, errors.New("octo delivery state changed")
+		}
+		if saved.State == "processing" && (strings.Contains(saved.Input, teamEpochKey) || in.Extra[teamEpochKey] != "") {
+			var original im.IncomingMessage
+			if json.Unmarshal([]byte(saved.Input), &original) != nil || original.Extra[teamEpochKey] != in.Extra[teamEpochKey] {
+				return false, errTeamAlreadyClaimed
+			}
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage

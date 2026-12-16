@@ -22,6 +22,12 @@ import (
 // NewFactory reuses the workspace's encrypted Octo connection. IM credentials
 // contain references (account_id, bot_uid), not a second copy of its Bot Token.
 func NewFactory(db *gorm.DB, services ...*octobusiness.Service) im.AdapterFactory {
+	return NewFactoryWithProductExecutor(db, nil, services...)
+}
+
+// NewFactoryWithProductExecutor gives admitted questions access to the shared
+// scheduler. An unregistered adapter cannot claim a durable product member.
+func NewFactoryWithProductExecutor(db *gorm.DB, executor *ProductBotExecutor, services ...*octobusiness.Service) im.AdapterFactory {
 	return func(ctx context.Context, channel *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error) (im.Adapter, context.CancelFunc, error) {
 		if db == nil || channel.SessionMode == string(im.SessionModeThread) || im.ResolveMode(channel, "websocket") != "websocket" {
 			return nil, nil, errors.New("Octo requires database, websocket and per-user sessions")
@@ -68,6 +74,7 @@ func NewFactory(db *gorm.DB, services ...*octobusiness.Service) im.AdapterFactor
 		adapter.receiptPolicy = scopedRuntimePolicy(db, adapter, channel.ID, channel.TenantID, account, connection.Token, true)
 		adapter.recoveryPolicy = loadRecoveryPolicy(db, channel.ID, channel.TenantID)
 		adapter.db, adapter.channelID, adapter.tenantID = db, channel.ID, channel.TenantID
+		adapter.productExecutor = executor
 		runCtx, cancel := context.WithCancel(context.Background())
 		runDone := make(chan struct{})
 		stopFn := func() {

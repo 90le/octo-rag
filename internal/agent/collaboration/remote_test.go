@@ -1,0 +1,350 @@
+package collaboration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+type testProduct struct {
+	sends, checks, reads, cancels, followups atomic.Int32
+	revoked                                  atomic.Bool
+	send, read                               Runner
+}
+
+func (*testProduct) Kind() MemberKind { return MemberOctoProduct }
+
+func (p *testProduct) Capabilities(_ context.Context, w Work) error {
+	p.checks.Add(1)
+	if w.Member.Target.Ref != "private-target" || w.Member.Target.Version != 2 || p.revoked.Load() {
+		return ErrScope
+	}
+	return nil
+}
+
+func (p *testProduct) Execute(ctx context.Context, w Work) (Result, error) {
+	p.sends.Add(1)
+	if p.send != nil {
+		return p.send(ctx, w)
+	}
+	return testReceipt(w), nil
+}
+
+func testReceipt(w Work) Result {
+	h := *w.Run.Remote
+	h.TurnID, h.Receipt, h.Cursor = "private-turn", "private-receipt", 3
+	return Result{Remote: &h}
+}
+
+func (p *testProduct) Followup(_ context.Context, prior ExecutionHandle, w Work) (Result, error) {
+	if prior.RequestID == w.Run.Remote.RequestID || prior.TurnID != "private-turn" {
+		return Result{}, ErrScope
+	}
+	p.followups.Add(1)
+	return testReceipt(w), nil
+}
+
+func (p *testProduct) Lookup(ctx context.Context, w Work) (Result, error) {
+	p.reads.Add(1)
+	if p.read != nil {
+		return p.read(ctx, w)
+	}
+	return Result{Answer: "verified"}, nil
+}
+
+func (p *testProduct) Cancel(context.Context, Work) error {
+	p.cancels.Add(1)
+	return ErrCancelUnsupported
+}
+
+func productAssignment() SpawnRequest {
+	return SpawnRequest{Key: "request", Name: "product", Query: "private-input-ref", Target: MemberRef{Kind: MemberOctoProduct, Ref: "private-target", Version: 2}}
+}
+
+func productParent(t *testing.T, p *testProduct) (*Runtime, *Binding) {
+	t.Helper()
+	s, base := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	req := productAssignment()
+	require.NoError(t, r.RegisterExecutor(p))
+	require.ErrorIs(t, r.RegisterExecutor(p), ErrConflict)
+	_, err := r.SpawnBatch(ctx, base, []SpawnRequest{req})
+	require.ErrorIs(t, err, ErrScope)
+	scope := Scope{base.TenantID, "imc:validated", base.SessionID, uuid.NewString()}
+	b, err := r.AcquireRecoverableParent(ctx, scope, strings.Repeat("a", 64))
+	require.NoError(t, err)
+	require.NoError(t, r.ConfigureLocal(ctx, scope, b.ParentOwner, nil))
+	require.NoError(t, b.SaveWait(ctx, []byte("original-checkpoint"), time.Now().Add(time.Minute)))
+	_, err = r.SpawnBatch(b.Context(ctx), scope, []SpawnRequest{req})
+	require.NoError(t, err)
+	req.Target.Version++
+	_, err = r.SpawnBatch(b.Context(ctx), scope, []SpawnRequest{req})
+	require.ErrorIs(t, err, ErrConflict)
+	return r, b
+}
+
+func tickProduct(t *testing.T, r *Runtime, b *Binding) *Group {
+	t.Helper()
+	r.TickLocal(t.Context(), b.Scope)
+	r.workers.Wait()
+	return read(t, r.Store, b.Scope)
+}
+
+func TestRemoteMemberWaitCallbacksAndFollowup(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "waiting", v.State)
+	require.Empty(t, v.PromptID)
+	require.Empty(t, v.Owner)
+	require.Empty(t, g.Events)
+	require.Equal(t, int64(0), r.running.Load())
+	ctx := b.Context(t.Context())
+	h := *v.Remote
+	_, err := r.Send(ctx, b.Scope, "follow", h.MemberID, "ask again", h.RunID, true)
+	require.ErrorIs(t, err, ErrConflict)
+	report := Result{Answer: "accepted"}
+	for _, mutate := range []func(*ExecutionHandle){
+		func(other *ExecutionHandle) { other.Attempt++ },
+		func(other *ExecutionHandle) { other.RunID = "stale" },
+		func(other *ExecutionHandle) { other.RequestID = "stale" },
+		func(other *ExecutionHandle) { other.Cursor-- },
+		func(other *ExecutionHandle) { other.PlanRevision++ },
+		func(other *ExecutionHandle) { other.Receipt = "foreign" },
+		func(other *ExecutionHandle) { other.Deadline = time.Now().Add(-time.Second) },
+	} {
+		stale := h
+		mutate(&stale)
+		require.Error(t, r.ResolveRemote(ctx, b.Scope, stale, report))
+	}
+	foreign := b.Scope
+	foreign.TenantID++
+	require.Error(t, r.ResolveRemote(ctx, foreign, h, report))
+	p.revoked.Store(true)
+	require.ErrorIs(t, r.ResolveRemote(ctx, b.Scope, h, report), ErrScope)
+	p.revoked.Store(false)
+	require.NoError(t, r.ControlAtVersion(ctx, b.Scope, h.MemberID, h.RunID, "pause", "", 0))
+	require.NoError(t, r.ResolveRemote(ctx, b.Scope, h, report))
+	require.Empty(t, tickProduct(t, r, b).Events)
+	require.NoError(t, r.ControlAtVersion(ctx, b.Scope, h.MemberID, h.RunID, "resume", "", 1))
+	g = tickProduct(t, r, b)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "accepted")
+	require.Equal(t, "succeeded", current(g.Members[0]).State)
+	require.Equal(t, h.Receipt, current(g.Members[0]).Remote.Receipt)
+	require.Error(t, r.ResolveRemote(ctx, b.Scope, h, report))
+	data, err := json.Marshal([]any{g.Events, g.StatusView(), g.StatusViewForAdmin()})
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private-")
+	require.NotContains(t, string(data), h.RequestID)
+	_, err = r.Send(ctx, b.Scope, "follow", h.MemberID, "new authorized question", h.RunID, true)
+	require.NoError(t, err)
+	require.Equal(t, "waiting", current(tickProduct(t, r, b).Members[0]).State)
+	require.Error(t, r.ResolveRemote(ctx, b.Scope, h, report))
+	require.Equal(t, "succeeded", current(tickProduct(t, r, b).Members[0]).State)
+	require.Equal(t, int32(1), p.followups.Load())
+	require.Equal(t, int32(1), p.sends.Load())
+	require.Equal(t, int32(1), p.reads.Load())
+}
+
+func TestRemoteMemberEarlyReplyAndDuplicateCallback(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	p.send = func(ctx context.Context, w Work) (Result, error) {
+		ack := testReceipt(w)
+		if err := r.ResolveRemote(ctx, w.Scope, *ack.Remote, Result{Answer: "early"}); err != nil {
+			return Result{}, err
+		}
+		return ack, nil
+	}
+	require.Empty(t, tickProduct(t, r, b).Events)
+	g := tickProduct(t, r, b)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "early")
+	require.Zero(t, p.reads.Load())
+
+	p = &testProduct{}
+	r, b = productParent(t, p)
+	h := *current(tickProduct(t, r, b).Members[0]).Remote
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r.ResolveRemote(t.Context(), b.Scope, h, Result{Answer: "once"}) == nil {
+				wins.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), wins.Load())
+	require.Len(t, read(t, r.Store, b.Scope).Events, 1)
+}
+
+func TestRemoteMemberUncertainNeverReplays(t *testing.T) {
+	for name, send := range map[string]Runner{
+		"ambiguous":  func(context.Context, Work) (Result, error) { return Result{}, ErrRemoteUnknown },
+		"no receipt": func(context.Context, Work) (Result, error) { return Result{}, nil },
+		"panic":      func(context.Context, Work) (Result, error) { panic("secret-payload") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &testProduct{send: send}
+			r, b := productParent(t, p)
+			for range 3 {
+				tickProduct(t, r, b)
+			}
+			g := read(t, r.Store, b.Scope)
+			v := current(g.Members[0])
+			require.Equal(t, "needs_attention", v.State)
+			require.NotContains(t, v.Result.Error, "secret-payload")
+			require.False(t, v.RetrySafe)
+			require.Error(t, r.Control(b.Context(t.Context()), b.Scope, g.Members[0].ID, v.ID, "retry", ""))
+			require.Equal(t, int32(1), p.sends.Load())
+			require.Zero(t, p.reads.Load())
+		})
+	}
+}
+
+func TestRemoteMemberStopAndStaleLookup(t *testing.T) {
+	for _, revoke := range []bool{true, false} {
+		p := &testProduct{}
+		r, b := productParent(t, p)
+		ctx := b.Context(t.Context())
+		h := *current(tickProduct(t, r, b).Members[0]).Remote
+		p.read = func(context.Context, Work) (Result, error) {
+			if revoke {
+				p.revoked.Store(true)
+			} else if err := r.Cancel(ctx, b.Scope); err != nil {
+				return Result{}, err
+			}
+			return Result{Answer: "late"}, nil
+		}
+		g := tickProduct(t, r, b)
+		require.Len(t, g.Events, 1)
+		require.NotContains(t, g.Events[0].Content, "late")
+		require.Error(t, r.ResolveRemote(ctx, b.Scope, h, Result{Answer: "late"}))
+		v := current(g.Members[0])
+		if revoke {
+			require.Equal(t, "failed", v.State)
+			require.Zero(t, p.cancels.Load())
+		} else {
+			require.Equal(t, "cancelled", v.State)
+			require.Equal(t, "local_only", v.RemoteCancel)
+			require.NoError(t, r.Cancel(ctx, b.Scope))
+			require.Equal(t, int32(1), p.cancels.Load())
+		}
+	}
+}
+
+func TestRemoteMemberPauseDuringLookup(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	h := *current(tickProduct(t, r, b).Members[0]).Remote
+	ctx := b.Context(t.Context())
+	p.read = func(context.Context, Work) (Result, error) {
+		if err := r.ControlAtVersion(ctx, b.Scope, h.MemberID, h.RunID, "pause", "", 0); err != nil {
+			return Result{}, err
+		}
+		return Result{Answer: "paused in flight"}, nil
+	}
+	g := tickProduct(t, r, b)
+	require.Empty(t, g.Events)
+	require.Empty(t, current(g.Members[0]).Owner)
+	require.NoError(t, r.ControlAtVersion(ctx, b.Scope, h.MemberID, h.RunID, "resume", "", 1))
+	g = tickProduct(t, r, b)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "paused in flight")
+	require.Equal(t, int32(1), p.reads.Load())
+}
+
+func TestRemoteMemberCommitMustMatchCurrentPlan(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	h := *current(tickProduct(t, r, b).Members[0]).Remote
+	ctx := b.Context(t.Context())
+	require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *Group) error { g.PlanRevision++; return nil }))
+	require.ErrorIs(t, r.ResolveRemote(ctx, b.Scope, h, Result{Answer: "old plan"}), ErrConflict)
+	require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *Group) error {
+		current(g.Members[0]).AcceptedPlanRevision = g.PlanRevision
+		return nil
+	}))
+	require.NoError(t, r.ResolveRemote(ctx, b.Scope, h, Result{Answer: "retained member"}))
+	g := read(t, r.Store, b.Scope)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "retained member")
+}
+
+func TestRecoverableChannelRequiresLiveReauthorization(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	old := b.Context(t.Context())
+	g := tickProduct(t, r, b)
+	h := *current(g.Members[0]).Remote
+	ctx := t.Context()
+	other := New(NewStore(r.Store.db), nil)
+	require.NoError(t, other.RegisterExecutor(p))
+	allow := func(context.Context) error { return nil }
+	_, err := other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, allow)
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, r.Store.Change(old, b.Scope, func(g *Group) error { g.ParentLease = time.Now().Add(-time.Second); return nil }))
+	other.Tick(ctx)
+	other.workers.Wait()
+	require.Equal(t, "active", read(t, r.Store, b.Scope).Status)
+	require.Zero(t, p.reads.Load())
+	_, err = other.ResumeLocalParent(ctx, b.Scope, strings.Repeat("b", 64), allow)
+	require.ErrorIs(t, err, ErrScope)
+	_, err = other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, nil)
+	require.ErrorIs(t, err, ErrScope)
+	_, err = other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, func(context.Context) error { return errors.New("revoked") })
+	require.ErrorIs(t, err, ErrScope)
+	_, err = other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, func(context.Context) error {
+		return other.Store.Change(ctx, b.Scope, func(g *Group) error { g.ParentWait.Snapshot = []byte("changed"); return nil })
+	})
+	require.ErrorIs(t, err, ErrConflict)
+	fresh, err := other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, allow)
+	require.NoError(t, err)
+	require.NotEqual(t, b.ParentOwner, fresh.ParentOwner)
+	b.End(false)
+	require.Error(t, b.ClearWait(ctx))
+	require.Error(t, r.ResolveRemote(old, b.Scope, h, Result{Answer: "late"}))
+	require.Equal(t, "waiting", current(tickProduct(t, other, fresh).Members[0]).State)
+	require.Zero(t, p.reads.Load())
+	require.NoError(t, other.Store.Change(fresh.Context(ctx), b.Scope, func(g *Group) error { g.Rebinding = false; return nil }))
+	g = tickProduct(t, other, fresh)
+	require.Equal(t, "succeeded", current(g.Members[0]).State)
+	require.Equal(t, int32(1), p.reads.Load())
+	require.Equal(t, int32(1), p.sends.Load())
+	require.Len(t, g.Events, 1)
+}
+
+func TestRecoverableChannelExpiryWhileRebinding(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	g := tickProduct(t, r, b)
+	ctx := t.Context()
+	require.NoError(t, r.Store.Change(b.Context(ctx), b.Scope, func(g *Group) error {
+		g.ParentLease = time.Now().Add(-time.Second)
+		return nil
+	}))
+	other := New(NewStore(r.Store.db), nil)
+	require.NoError(t, other.RegisterExecutor(p))
+	fresh, err := other.ResumeLocalParent(ctx, b.Scope, g.OriginDigest, func(context.Context) error { return nil })
+	require.NoError(t, err)
+	require.NoError(t, other.Store.Change(fresh.Context(ctx), b.Scope, func(g *Group) error {
+		g.ParentWait.Until = time.Now().Add(-time.Second)
+		return nil
+	}))
+	require.Equal(t, "cancelled", tickProduct(t, other, fresh).Status)
+	require.Zero(t, p.reads.Load())
+}

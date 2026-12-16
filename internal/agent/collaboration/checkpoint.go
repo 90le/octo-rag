@@ -30,6 +30,9 @@ func (r *Runtime) GuardTool(ctx context.Context, w Work, authorize func(context.
 				return err
 			}
 			v := current(owned)
+			if owned.Target.Kind != MemberLocal && !validRemotePlan(g, v) {
+				return ErrConflict
+			}
 			if v.Paused || v.ControlVersion != version {
 				return errPaused
 			}
@@ -118,6 +121,7 @@ func (r *Runtime) changeRunnable(ctx context.Context, w Work, change func(*Group
 }
 
 func timeoutRun(g *Group, m *Member, v *Run) {
+	v.PendingRemote = nil
 	v.State, v.Owner, v.Paused, v.CancelRequested = "timed_out", "", false, true
 	v.Result = Result{
 		Error: "child execution reached its time limit", Usage: v.Result.Usage, ModelID: v.Result.ModelID,

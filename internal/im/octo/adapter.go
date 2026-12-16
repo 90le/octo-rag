@@ -31,23 +31,27 @@ type cachedOctoProfile struct {
 }
 
 type Adapter struct {
-	statusMu       sync.RWMutex
-	status         im.ChannelRuntimeStatus
-	cardDiagMu     sync.Mutex
-	cardDiagAt     map[string]time.Time
-	progressOwners sync.Map // platform card ID -> *progressOwner, only while a worker is alive
-	profileMu      sync.Mutex
-	profileCache   map[string]cachedOctoProfile
-	db             *gorm.DB
-	channelID      string
-	tenantID       uint64
-	api            *apiClient
-	business       *octobusiness.Service
-	uid            string
-	policy         func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
-	receiptPolicy  func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
-	recoveryPolicy func(context.Context) im.OctoRecoveryPolicy
-	fileJournal    fileDeliveryJournal // optional test seam; production uses the database
+	teamRecoveryMu  sync.RWMutex
+	teamLeaseReady  func(context.Context, string) bool
+	teamRecovery    func(context.Context, *im.IncomingMessage, string) error
+	statusMu        sync.RWMutex
+	status          im.ChannelRuntimeStatus
+	cardDiagMu      sync.Mutex
+	cardDiagAt      map[string]time.Time
+	progressOwners  sync.Map // platform card ID -> *progressOwner, only while a worker is alive
+	profileMu       sync.Mutex
+	profileCache    map[string]cachedOctoProfile
+	db              *gorm.DB
+	channelID       string
+	tenantID        uint64
+	api             *apiClient
+	business        *octobusiness.Service
+	productExecutor *ProductBotExecutor
+	uid             string
+	policy          func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
+	receiptPolicy   func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
+	recoveryPolicy  func(context.Context) im.OctoRecoveryPolicy
+	fileJournal     fileDeliveryJournal // optional test seam; production uses the database
 }
 
 func (a *Adapter) AuthorizeExecution(ctx context.Context, channel *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {

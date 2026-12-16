@@ -177,7 +177,8 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	default:
 		return false, nil
 	}
-	if err = f.pinPlan(ctx); err != nil {
+	durable, err := f.pinPlan(ctx)
+	if err != nil {
 		return true, err
 	}
 	if in.Progress != nil {
@@ -189,6 +190,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			e = oi.ErrRelayDenied
 		}
 		return true, e
+	}
+	if durable {
+		return true, a.productExecutor.runSingle(ctx, f, deadline)
 	}
 	err = f.single(ctx, s, deadline)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -221,7 +225,7 @@ func (f *relayChannel) selectTarget(d oi.RelayDecision) bool {
 
 // Reserve the whole selection before the first native write. A replay cannot
 // silently switch from one product to another or fan out after a rule edit.
-func (f *relayChannel) pinPlan(ctx context.Context) error {
+func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	parts := []string{f.origin.UserID, f.origin.ScopeID, f.origin.SessionID, strconv.FormatInt(f.origin.Generation, 10), strconv.Itoa(len(f.products))}
 	if f.followup != "" {
 		parts = append(parts, f.followup, f.previousQuestion)
@@ -231,16 +235,29 @@ func (f *relayChannel) pinPlan(ctx context.Context) error {
 	}
 	first := f.selected[0]
 	row := relayClaim{TenantID: first.TenantID, Kind: "plan", RequestKey: relayKey(f.origin.ChannelID, f.original), TargetID: first.ID, Revision: first.Revision, Child: relayKey(parts...)}
+	// An old in-flight request keeps its existing delivery owner. An older
+	// process seeing a new plan cannot fall back to the legacy sender.
+	legacy := row
+	durable := f.source.productExecutor != nil && len(f.products) == 0
+	if durable {
+		row.Child = relayKey("member", row.Child)
+	}
 	db := f.source.db.WithContext(ctx)
 	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil || result.RowsAffected == 1 {
-		return result.Error
+		return durable, result.Error
 	}
 	var stored relayClaim
-	if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&stored).Error != nil || stored != row {
-		return oi.ErrRelayDenied
+	if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&stored).Error != nil {
+		return false, oi.ErrRelayDenied
 	}
-	return nil
+	if stored == legacy {
+		return false, nil
+	}
+	if stored != row {
+		return false, oi.ErrRelayDenied
+	}
+	return durable, nil
 }
 
 func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline time.Time) error {

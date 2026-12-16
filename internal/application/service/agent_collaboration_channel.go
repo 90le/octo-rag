@@ -173,7 +173,7 @@ func (s *AgentCollaboration) attachChannel(
 	if err := s.bindChannelInstructions(ctx, c, workers); err != nil {
 		return true, err
 	}
-	b, err = s.Runtime.AcquireLocalParent(ctx, scope)
+	b, err = s.acquireChannelParent(ctx, scope, c, cfg.Collaboration, workers)
 	if err != nil {
 		return true, err
 	}
@@ -191,6 +191,12 @@ func (s *AgentCollaboration) attachChannel(
 	b.OnEnd = func() {
 		stop()
 		_ = s.releaseChannel(t, false)
+	}
+	if b.Recovered {
+		if err = s.rebindChannelWorkers(ctx, t); err != nil {
+			b.End(false)
+			return true, err
+		}
 	}
 	resolve := func(ctx context.Context, name, id string) (string, error) {
 		grant, ok := t.worker(name, id)

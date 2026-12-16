@@ -88,6 +88,8 @@ type Runtime struct {
 	workers     sync.WaitGroup
 	running     atomic.Int64
 	instanceID  string
+	executors   sync.Map // MemberKind -> MemberExecutor, registered once at startup
+	lookups     atomic.Int64
 }
 
 // New constructs a runtime with bounded concurrency and lease defaults.
@@ -103,6 +105,7 @@ func New(store *Store, run Runner) *Runtime {
 // private child snapshot, not the per-group scheduling policy.
 type SpawnRequest struct {
 	Key, Name, AgentID, Config, Query string
+	Target                            MemberRef
 }
 
 // Spawn idempotently enqueues a new child task in the parent group.
@@ -124,6 +127,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 	}
 	keys := make(map[string]bool, len(requests))
 	for _, req := range requests {
+		if !req.Target.valid() {
+			return nil, ErrScope
+		}
 		if req.Key == "" || len(req.Key) > 512 || keys[req.Key] || len(req.Config) > 65536 ||
 			len(req.AgentID) > 64 || !taskName.MatchString(req.Name) || strings.TrimSpace(req.Query) == "" ||
 			len(req.Query) > 16000 {
@@ -137,9 +143,14 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			return ErrScope
 		}
 		for i, req := range requests {
+			if req.Target.Kind != MemberLocal && (!r.IsLocal(g) || g.Rebinding || r.executor(req.Target.Kind) == nil) {
+				return ErrScope
+			}
 			if id := g.Requests[req.Key]; id != "" {
 				previous, err := member(g, id)
-				if err != nil || previous.ID != id || previous.Name != req.Name || previous.AgentID != req.AgentID {
+				if err != nil || previous.ID != id || previous.Name != req.Name || previous.AgentID != req.AgentID ||
+					previous.Target != req.Target || (req.Target.Kind != MemberLocal && (previous.ConfigJSON != req.Config ||
+					len(previous.Runs) == 0 || previous.Runs[0].Query != req.Query)) {
 					return ErrConflict
 				}
 				ids[i] = id
@@ -168,7 +179,7 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			}
 			ids[i] = uuid.NewString()
 			g.Members = append(g.Members, &Member{
-				ID: ids[i], Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(),
+				ID: ids[i], Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(), Target: req.Target,
 				ConfigJSON: req.Config, Runs: []*Run{{ID: uuid.NewString(), State: "queued", Query: req.Query}},
 			})
 			g.Requests[req.Key] = ids[i]
@@ -210,6 +221,11 @@ func (r *Runtime) Send(
 			return err
 		}
 		run := current(m)
+		// A product can only receive a newly authorized question after the
+		// previous request was verified. Its mailbox is not a polling queue.
+		if m.Target.Kind != MemberLocal && (!followup || run.State != "succeeded" || run.Remote == nil || run.ID != expected) {
+			return ErrConflict
+		}
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}
@@ -234,7 +250,7 @@ func (r *Runtime) Send(
 				return errors.New("maximum 16 child agents per task")
 			}
 			m.Inherited = false
-			m.Runs = append(m.Runs, &Run{ID: id, State: "queued", Query: query})
+			m.Runs = append(m.Runs, &Run{ID: id, State: "queued", Query: query, PreviousRemote: run.Remote})
 		} else {
 			g.NextSequence++
 			kind := "message"
@@ -252,7 +268,9 @@ func (r *Runtime) Send(
 
 // Interrupt requests cancellation of the selected child execution.
 func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected string) error {
-	return r.Store.Change(ctx, s, func(g *Group) error {
+	var stop *Work
+	err := r.Store.Change(ctx, s, func(g *Group) error {
+		stop = nil
 		if !r.canAccess(g) {
 			return ErrScope
 		}
@@ -268,12 +286,21 @@ func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected strin
 			return nil
 		}
 		run.CancelRequested = true
+		if run.Remote != nil && run.Remote.Receipt != "" && !g.Rebinding {
+			w := remoteWork(g, m, run)
+			stop = &w
+		}
 		if run.State == "queued" || run.State == "waiting" {
 			run.State = "interrupted"
+			run.PendingRemote = nil
 			publish(g, m, run)
 		}
 		return nil
 	})
+	if err == nil && stop != nil {
+		r.cancelRemote(ctx, *stop)
+	}
+	return err
 }
 
 // Cancel closes a group and cancels its unfinished child executions.
@@ -287,7 +314,9 @@ func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) 
 }
 
 func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string) error {
-	return r.Store.Change(ctx, s, func(g *Group) error {
+	var stops []Work
+	err := r.Store.Change(ctx, s, func(g *Group) error {
+		stops = nil
 		if !r.canAccess(g) {
 			return ErrScope
 		}
@@ -297,9 +326,20 @@ func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string) 
 		if g.Status == "completed" || g.Status == "cancelled" {
 			return nil
 		}
+		for _, m := range g.Members {
+			if v := current(m); active(v) && v.Remote != nil && v.Remote.Receipt != "" && !v.CancelRequested && !g.Rebinding {
+				stops = append(stops, remoteWork(g, m, v))
+			}
+		}
 		cancelGroup(g)
 		return nil
 	})
+	if err == nil {
+		for _, w := range stops {
+			r.cancelRemote(ctx, w)
+		}
+	}
+	return err
 }
 
 func cancelGroup(g *Group) {
@@ -309,6 +349,7 @@ func cancelGroup(g *Group) {
 		v := current(m)
 		if active(v) {
 			v.CancelRequested = true
+			v.PendingRemote = nil
 			if v.State == "queued" || v.State == "waiting" {
 				v.State = "cancelled"
 				publish(g, m, v)
@@ -390,7 +431,7 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 		if !r.canAccess(g) {
 			return ErrScope
 		}
-		if g.Status != "active" || localParentExpired(g, time.Now()) {
+		if g.Status != "active" || g.Rebinding || localParentExpired(g, time.Now()) {
 			return ErrClosed
 		}
 		if g.NextSequence != observed {
@@ -548,15 +589,20 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			capacity = max(r.MaxRunning-int(r.running.Load()), 0)
 		}
 		var work []Work
+		var lookups []Work
 		err := r.Store.Change(ctx, s, func(g *Group) error {
 			if localOnly && !r.IsLocal(g) {
 				return ErrScope
 			}
 			work = nil
+			lookups = nil
 			now := time.Now()
 			running := 0
 			if g.LocalOwner != "" {
-				if localParentExpired(g, now) || now.After(g.Deadline) {
+				if (localParentExpired(g, now) || g.Rebinding) && g.recoverableWait(now) {
+					return nil
+				}
+				if localParentExpired(g, now) || g.Rebinding || now.After(g.Deadline) {
 					if g.Status == "active" {
 						cancelGroup(g)
 					}
@@ -591,6 +637,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 				if v.State == "running" && now.After(v.Lease) {
 					v.State = "needs_attention"
+					v.PendingRemote = nil
 					v.Result.Error = "executor lease expired; execution was not replayed"
 					publish(g, m, v)
 				}
@@ -606,6 +653,12 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if v.State == "waiting" && (g.Status != "active" || v.CancelRequested) {
 					v.State = "cancelled"
 					publish(g, m, v)
+				}
+				if v.State == "waiting" && v.Remote != nil && !v.Paused && !now.Before(v.Lease) &&
+					len(lookups)+int(r.lookups.Load()) < max(1, r.MaxRunning) && r.admission(g) == nil {
+					v.Owner = uuid.NewString()
+					v.Lease = now.Add(r.Lease)
+					lookups = append(lookups, remoteWork(g, m, v))
 				}
 				if v.State != "queued" {
 					continue
@@ -624,6 +677,9 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				v.startTimeout(g, now)
 				touchDeadline(g, now)
 				v.Attempt++
+				if m.Target.Kind != MemberLocal {
+					v.Remote = newExecutionHandle(g, m, v)
+				}
 				running++
 				copyMember := *m
 				copyMember.Runs = nil
@@ -635,6 +691,15 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 		})
 		if err != nil {
 			continue
+		}
+		for _, w := range lookups {
+			r.workers.Add(1)
+			r.lookups.Add(1)
+			go func() {
+				defer r.workers.Done()
+				defer r.lookups.Add(-1)
+				r.lookup(ctx, w)
+			}()
 		}
 		for _, w := range work {
 			r.workers.Add(1)
@@ -717,15 +782,12 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 				out.Uncertain = true
 			}
 		}()
-		if r.Run == nil {
-			return out, errors.New("executor is unavailable")
-		}
 		// Cancellation may have committed after the claim but before this
 		// worker registered for hints. Do not enter the runner in that case.
 		if err := r.CheckOwner(ctx, w); err != nil {
 			return out, err
 		}
-		return r.Run(ctx, w)
+		return r.runMember(ctx, w)
 	}()
 	if result.Uncertain {
 		// Adapter panics may contain raw channel or provider data. Keep
@@ -788,7 +850,13 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			return ErrConflict
 		}
 		if localParentExpired(g, now) && g.Status == "active" {
+			if g.recoverableWait(now) {
+				return ErrConflict
+			}
 			cancelGroup(g)
+		}
+		if m.Target.Kind != MemberLocal {
+			return applyDispatch(g, m, v, result, err, now)
 		}
 		if result.Usage == nil && v.Result.Usage != nil {
 			// A failed continuation can end before the model reports its
@@ -889,7 +957,7 @@ func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 	}
 	v := current(m)
 	now := time.Now()
-	if g.Status != "active" || !r.canAccess(g) || localParentExpired(g, now) || m.ID != w.Member.ID ||
+	if g.Status != "active" || !r.canAccess(g) || g.Rebinding || localParentExpired(g, now) || m.ID != w.Member.ID ||
 		v == nil || v.State != "running" || v.Owner == "" ||
 		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || v.expired(now) {
 		return nil, ErrConflict
