@@ -175,6 +175,32 @@ os.mkdir = full
 	require.Zero(t, input.Len())
 }
 
+func TestIMSkillHelperRejectedPathDrainsBatch(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("IM Docker requires Linux directory descriptors")
+	}
+	python, err := exec.LookPath("python3")
+	require.NoError(t, err)
+	for _, rel := range []string{"existing/child", strings.Repeat("x", 256)} {
+		dir := t.TempDir()
+		existing := filepath.Join(dir, "existing")
+		require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
+		req := imSkillRequest(dir, "append", 1)
+		cmd := exec.CommandContext(t.Context(), python, req.Args...)
+		content := strings.Repeat("x", 4<<20)
+		input := strings.NewReader(fmt.Sprintf("%d %d\n%s%s", len(rel), len(content), rel, content))
+		cmd.Stdin = input
+		out, err := cmd.CombinedOutput()
+		require.Error(t, err)
+		require.Equal(t, 1, cmd.ProcessState.ExitCode())
+		require.Empty(t, out)
+		require.Zero(t, input.Len())
+		preserved, err := os.ReadFile(existing)
+		require.NoError(t, err)
+		require.Equal(t, "keep", string(preserved))
+	}
+}
+
 type blockedIMSkillUpload struct {
 	*fakeDockerEngine
 	conn net.Conn

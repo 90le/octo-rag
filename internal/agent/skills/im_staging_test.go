@@ -24,8 +24,9 @@ func (s stagedArchive) StagingIndex(name string) (*skillarchive.Index, error) {
 
 type verifiedStore struct {
 	*stagingStore
-	checks, bytes   int
-	denied, corrupt bool
+	checks, bytes    int
+	denied, corrupt  bool
+	revokeAfterFirst bool
 }
 
 type verifiedManager struct {
@@ -51,6 +52,9 @@ func (v *verifiedStore) StageIMSkillBatch(ctx context.Context, sid, dir string, 
 		return errors.New("unexpected batch sequence")
 	}
 	v.bytes += size
+	if first && v.revokeAfterFirst {
+		v.denied = true
+	}
 	return v.WriteSessionWorkspaceFiles(ctx, sid, files)
 }
 
@@ -124,6 +128,19 @@ func TestIMStageRoundTripAndRepair(t *testing.T) {
 	require.Equal(t, "original", string(v.files["s:"+repaired+"/run.py"]))
 }
 
+func TestIMStageGrantRevokedBetweenBatches(t *testing.T) {
+	m, v := newVerifiedStage(t, zipArchive(t, map[string]string{
+		"SKILL.md": "guide", "assets/first": strings.Repeat("x", 9<<20), "assets/second": strings.Repeat("y", 9<<20),
+	}))
+	v.revokeAfterFirst = true
+	_, env, err := m.PrepareShellEnvironment(t.Context(), "s", "demo", "true", nil)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	require.Nil(t, env)
+	require.Equal(t, 1, v.batches)
+	require.Zero(t, v.checks)
+	require.Empty(t, m.imStages)
+}
+
 func TestIMStageRejectsUnverifiedAndOversizedPackages(t *testing.T) {
 	m, v := newVerifiedStage(t, zipArchive(t, map[string]string{"SKILL.md": "body"}))
 	v.corrupt = true
@@ -146,6 +163,8 @@ func TestIMStageRejectsUnverifiedAndOversizedPackages(t *testing.T) {
 		want  string
 	}{
 		{files, "134217728"},
+		{map[string]string{"SKILL.md": "x", strings.Repeat("界", 86) + "/demo": "bad"}, "invalid IM Skill resource path"},
+		{map[string]string{"SKILL.md": "x", "a": "first", "a-1": "other", "a/b": "bad"}, "invalid IM Skill resource path"},
 		{map[string]string{"SKILL.md": "x", "asset": large + "x"}, "16777216"},
 	} {
 		m, v = newVerifiedStage(t, zipArchive(t, test.files))

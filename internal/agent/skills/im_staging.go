@@ -81,6 +81,7 @@ func imStageFiles(index *skillarchive.Index, dir string) ([]string, error) {
 		return nil, fmt.Errorf("IM Skill exceeds %d files", sandbox.IMMaxSkillFiles)
 	}
 	kept := files[:0]
+	entries := make(map[string]bool, len(files))
 	var total int64
 	manifest := false
 	for _, rel := range files {
@@ -91,6 +92,16 @@ func imStageFiles(index *skillarchive.Index, dir string) ([]string, error) {
 		if skipStagedSkillRel(rel) {
 			continue
 		}
+		// Linux limits each name by bytes. The index is sorted, so a file
+		// blocking a parent directory always precedes its descendants.
+		start := 0
+		for i, part := range strings.Split(rel, "/") {
+			if len(part) > 255 || (i > 0 && entries[rel[:start-1]]) {
+				return nil, errors.New("invalid IM Skill resource path")
+			}
+			start += len(part) + 1
+		}
+		entries[rel] = true
 		size := index.Size(rel)
 		if size < 0 || size > sandbox.IMMaxSkillFileBytes {
 			return nil, fmt.Errorf("IM Skill resource %q exceeds %d bytes", rel, sandbox.IMMaxSkillFileBytes)
