@@ -148,6 +148,33 @@ func TestIMSkillHelperPOSIX(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A full filesystem can reject mkdir before the first byte is consumed.
+// Inject that condition without filling the host's filesystem.
+func TestIMSkillHelperFullWorkspaceDrainsBoundedInput(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("IM Docker requires Linux directory descriptors")
+	}
+	python, err := exec.LookPath("python3")
+	require.NoError(t, err)
+	dir := filepath.Join(t.TempDir(), "skill")
+	req := imSkillRequest(dir, "create", 1)
+	const full = `import os, errno
+def full(*args, **kwargs):
+    raise OSError(errno.ENOSPC, "no space")
+os.mkdir = full
+`
+	req.Args[3] = full + imSkillHelper
+	cmd := exec.CommandContext(t.Context(), python, req.Args...)
+	data, err := imSkillBatchInput(dir, []SessionWorkspaceFile{{Path: dir + "/asset", Content: make([]byte, 4<<20)}})
+	require.NoError(t, err)
+	input := strings.NewReader(data)
+	cmd.Stdin = input
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Equal(t, 4, cmd.ProcessState.ExitCode(), string(out))
+	require.Zero(t, input.Len())
+}
+
 type blockedIMSkillUpload struct {
 	*fakeDockerEngine
 	conn net.Conn

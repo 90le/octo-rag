@@ -138,6 +138,14 @@ elif action in ("create", "append") and 0 < count <= max_files:
         stage()
     except OSError as error:
         if error.errno == errno.ENOSPC:
+            # Let Docker finish sending this batch before reporting a full
+            # workspace. An early broken pipe would force a container stop.
+            remaining = max_file_bytes + count * (4096 + 16)
+            while remaining:
+                chunk = sys.stdin.buffer.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
             sys.exit(4)
         raise
 else:

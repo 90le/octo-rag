@@ -30,7 +30,7 @@ IM 服务在渠道授权通过后应用 `internal/im/octo_channel_policy.go` 中
 
 实现创建只读 rootfs、256 MiB `/workspace` 和 256 MiB `/tmp` tmpfs，并核对实际容器配置。成功命令保持容器运行，同轮收集目标产物后停止；跨轮临时文件不保证保留。同一容器的连续命令共享工作区，容器停止后 tmpfs 清空。真实 Octo 会话里的收发验收见 [验收台账](../ops/acceptance.md)。
 
-在隔离 Docker 守护进程上准备并审计干净基础镜像：不得含未授权 Skill、用户或宿主凭据、知识库数据库或 Docker socket。必须具备 `bash`、`timeout`、`python3`，且 `/workspace` 可写。镜像摘要只能固定身份，不能证明文件内容安全。Python 文档库可放在基础镜像内，不等同于授权 Skill。
+在隔离 Docker 守护进程上准备并审计干净基础镜像：不得含未授权 Skill、用户或宿主凭据、知识库数据库或 Docker socket。必须具备 `bash`、`timeout`、`python3`，且 `/workspace` 可写。镜像摘要只能固定身份，不能证明文件内容安全。Python 文档库可放在基础镜像内，不等同于授权 Skill。IM 不复制包内的 `node_modules`，保留已核验镜像的 `NODE_PATH`。CommonJS 和 ES 模块需分别在目标环境核对实际入口和依赖。
 
 将镜像的本地不可变 ID 配置到 **WeKnora 进程环境**，并保留已有 Docker 后端总开关和管理员选择的 Docker 配置：
 

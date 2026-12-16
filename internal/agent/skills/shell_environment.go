@@ -44,8 +44,12 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	if m.strictStagedIntegrity {
 		// Imports must not populate the verified package with bytecode.
 		runtimeEnv["PYTHONDONTWRITEBYTECODE"] = "1"
+		// IM never stages node_modules. Keep the inspected image's NODE_PATH
+		// instead of replacing it with a directory that cannot exist.
+		delete(runtimeEnv, nodePathEnvVar)
+	} else {
+		applySkillNodePath(runtimeEnv, dir)
 	}
-	applySkillNodePath(runtimeEnv, dir)
 	sandbox.SetSkillDirEnv(runtimeEnv, dir)
 	outputDir, inputDir := ArtifactOutputDir(), sandbox.SessionInputRoot
 	if layout, ok := m.sessionLayout(ctx, sessionID); ok {

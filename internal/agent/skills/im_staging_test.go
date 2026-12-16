@@ -93,7 +93,13 @@ func TestIMStageRoundTripAndRepair(t *testing.T) {
 	}
 	m, v := newVerifiedStage(t, zipArchive(t, files))
 	prepare := func() (string, error) {
-		_, env, err := m.PrepareShellEnvironment(t.Context(), "s", "demo", "true", nil)
+		_, env, err := m.PrepareShellEnvironment(t.Context(), "s", "demo", "true", map[string]string{
+			nodePathEnvVar: "/untrusted",
+		})
+		if err == nil {
+			require.NotContains(t, env, nodePathEnvVar)
+			require.Equal(t, "1", env["PYTHONDONTWRITEBYTECODE"])
+		}
 		return env[sandbox.SkillDirEnv], err
 	}
 	dir, err := prepare()
