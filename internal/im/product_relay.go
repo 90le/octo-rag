@@ -11,7 +11,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -68,7 +67,7 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 || req.agent == nil {
 		return false
 	}
-	if isOctoConfirmation(ctx) || octobusiness.WantsFileSaveOnly(imQuestionText(&b.msg)) {
+	if isOctoConfirmation(ctx) || octoSaveOnly(ctx, imQuestionText(&b.msg)) {
 		return false
 	}
 	if ctx.Err() != nil || collaboration.FromContext(ctx) != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM ||

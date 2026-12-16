@@ -143,3 +143,9 @@ func GetStringFromChannel(channel *IMChannel, key string) string {
 	}
 	return GetString(config, key)
 }
+
+// An explicit save-only request must stay local even before artifact setup.
+func octoSaveOnly(ctx context.Context, question string) bool {
+	saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
+	return saveOnly || octobusiness.WantsFileSaveOnly(question)
+}
