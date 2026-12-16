@@ -128,7 +128,7 @@ func writeIMStage(
 			if int64(len(data)) != index.Size(rel) {
 				return "", errors.New("IM Skill resource size mismatch")
 			}
-			fmt.Fprintf(sum, "%d:%s:%d:", len(rel), rel, len(data))
+			_, _ = fmt.Fprintf(sum, "%d:%s:%d:", len(rel), rel, len(data))
 			sum.Write(data)
 			batch = append(batch, sandbox.SessionWorkspaceFile{Path: dir + "/" + rel, Content: data})
 			files = files[1:]

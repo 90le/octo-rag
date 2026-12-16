@@ -211,7 +211,7 @@ else:
 	h := sha256.New()
 	for _, file := range files {
 		rel := strings.TrimPrefix(file.Path, dir+"/")
-		fmt.Fprintf(h, "%d:%s:%d:", len(rel), rel, len(file.Content))
+		_, _ = fmt.Fprintf(h, "%d:%s:%d:", len(rel), rel, len(file.Content))
 		h.Write(file.Content)
 	}
 	staging := WithIMSkillStaging(ctx)

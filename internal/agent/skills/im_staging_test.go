@@ -70,7 +70,7 @@ func (v *verifiedStore) VerifyIMSkill(ctx context.Context, sid, dir, expected st
 	h := sha256.New()
 	for _, rel := range paths {
 		data := v.files[prefix+rel]
-		fmt.Fprintf(h, "%d:%s:%d:", len(rel), rel, len(data))
+		_, _ = fmt.Fprintf(h, "%d:%s:%d:", len(rel), rel, len(data))
 		h.Write(data)
 	}
 	return !v.corrupt && fmt.Sprintf("%x", h.Sum(nil)) == expected, nil

@@ -129,7 +129,7 @@ func TestIMSkillHelperPOSIX(t *testing.T) {
 	out, err = run("append", []SessionWorkspaceFile{file("SKILL.md", []byte("abc")), file("empty", nil)})
 	require.NoError(t, err, out)
 	h := sha256.New()
-	fmt.Fprintf(h, "8:SKILL.md:3:abc%d:%s:%d:", len(rel), rel, len(binary))
+	_, _ = fmt.Fprintf(h, "8:SKILL.md:3:abc%d:%s:%d:", len(rel), rel, len(binary))
 	h.Write(binary)
 	h.Write([]byte("5:empty:0:"))
 	expected := fmt.Sprintf("%x", h.Sum(nil))
@@ -163,7 +163,7 @@ func (e *blockedIMSkillUpload) ExecAttach(
 
 func TestIMSkillUploadCancellationInterruptsStdin(t *testing.T) {
 	conn, peer := net.Pipe()
-	defer peer.Close()
+	defer func() { _ = peer.Close() }()
 	engine := &blockedIMSkillUpload{fakeDockerEngine: newFakeDockerEngine(), conn: conn}
 	c := &DockerRemoteClient{api: engine}
 	ctx, cancel := context.WithCancel(t.Context())

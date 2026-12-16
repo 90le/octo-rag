@@ -148,11 +148,8 @@ func (t *ReadFileTool) updateDescription() {
 		}
 	}
 	if t.skills != nil && t.skills.IsEnabled() {
-		scopes = append(scopes, "Skill resources: skill://<name>/SKILL.md loads the allowed skill's "+
-			"instructions, file preview and execution guidance; "+
-			"skill://<name>/ lists bundled paths (use query or offset); "+
-			"skill://<name>/<relative-file> reads a bundled resource. "+
-			"These are package resources, not shell paths or arbitrary host files.")
+		scopes = append(scopes, "Allowed skill packages only: skill://<name>/SKILL.md for instructions and usage, "+
+			"skill://<name>/ for paths (query or offset), skill://<name>/<file> for resources. No host access.")
 	}
 	t.description = "Read files from the available sources.\n" + strings.Join(scopes, "\n") +
 		"\nText: offset is a 1-based line; limit defaults to 2000; max_bytes is capped at 65536. " +
@@ -300,7 +297,9 @@ func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInpu
 		fmt.Fprintf(&b, "# %s\n\n%s\n\n", skill.Name, skill.Description)
 		// Keep execution guidance before potentially long instructions so the
 		// first page identifies the correct runtime even for large skills.
-		if t.shell {
+		if t.skills.IsInstructionOnly(name) {
+			b.WriteString("Instruction-only skill. No sandbox or script execution is required or granted.\n\n")
+		} else if t.shell {
 			dir, installed := t.skills.SandboxSkillDir(name)
 			if !installed {
 				dir = "a session directory prepared automatically from this skill package"
