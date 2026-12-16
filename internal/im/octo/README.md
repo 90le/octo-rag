@@ -55,6 +55,8 @@
 
 ## 工具与沙箱
 
+未配置 `allowed_tools` 的智能体沿用原渠道知识查询能力，但不默认获得 `source_browse` 或 `github_release_lookup`。两者分别按智能体保存的选择和当轮授权范围生效。仅查询文档出处时不提供这两项工具。配置步骤见[只查资料，不查代码仓](../../../docs/product/configuration.md#只查资料不查代码仓)。
+
 [七个专用工具](../../octobusiness/focused_tools.go)共用服务端鉴权、幂等与确认逻辑。`octo_knowledge_operations` 保留为设置分组及兼容入口。
 
 | 用途 | 工具 |

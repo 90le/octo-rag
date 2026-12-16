@@ -29,7 +29,11 @@ func TestBuildAgentConfigSeparatesUnsetFromEmptyToolList(t *testing.T) {
 		return cfg.AllowedTools
 	}
 
-	require.Equal(t, tools.DefaultAllowedTools(), build(nil))
+	defaults := build(nil)
+	require.Equal(t, tools.DefaultAllowedTools(), defaults)
+	require.NotContains(t, defaults, tools.ToolSourceBrowse)
+	require.NotContains(t, defaults, tools.ToolGitHubReleaseLookup)
+	require.Equal(t, []string{tools.ToolSourceBrowse}, build([]string{tools.ToolSourceBrowse}))
 	empty := build([]string{})
 	require.NotNil(t, empty, "the empty list must reach tool registration as empty, not unset")
 	require.Empty(t, empty)
