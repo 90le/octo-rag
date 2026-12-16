@@ -69,6 +69,19 @@ class AcceptanceTests(unittest.TestCase):
                 patch("sys.stderr"):
             self.assertEqual(gate.main([]), 1)
 
+    def test_turn_matrix_requires_each_switch_and_restart_combination(self):
+        matrix = gate.turn_scenarios()
+        for package, tests in matrix.items():
+            for name, subtests in tests.items():
+                self.assertEqual(gate.SCENARIOS[package][name], subtests)
+        for package, name, count in (
+            ("internal/agent", "TestDocumentOriginKeepsRetrievedAnswer", 32),
+            ("internal/agent", "TestExplicitProofRequiresEnabledReaderAndProvenance", 24),
+            ("internal/im", "TestOctoArtifactRestartSavedOriginals", 29),
+            ("internal/im/octo", "TestOctoHistoryTurnReplay", 4),
+        ):
+            self.assertEqual(len(set(matrix[package][name])), count)
+
     def test_full_plan_checks_every_required_case_and_suppresses_logs(self):
         events = []
         for package, name in sorted(gate.expected_cases(gate.SCENARIOS)):
