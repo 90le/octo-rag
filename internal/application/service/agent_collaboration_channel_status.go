@@ -32,6 +32,23 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			}
 			return s.releaseChannel(t, true)
 		},
+		Revise: func(ctx context.Context, cmd types.ChannelGoalRevision) error {
+			if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || len(cmd.Keep) > types.MaxCollaborationMembers {
+				return collaboration.ErrInvalidControl
+			}
+			t := s.channelTurn(scope)
+			if err := s.authorizeChannel(ctx, t); err != nil {
+				return err
+			}
+			digest := sha256.Sum256([]byte(cmd.RequestID))
+			revision := collaboration.GoalRevision{
+				RequestID: hex.EncodeToString(digest[:]), Expected: cmd.Expected, Goal: cmd.Goal, NoFiles: cmd.NoFiles,
+			}
+			for _, ref := range cmd.Keep {
+				revision.Keep = append(revision.Keep, collaboration.RunRef{TaskID: ref.TaskID, RunID: ref.RunID})
+			}
+			return s.Runtime.ReviseGoals(t.parent.Context(ctx), scope, revision)
+		},
 		Supplement: func(ctx context.Context, requestID, content string) error {
 			if strings.TrimSpace(requestID) == "" {
 				return collaboration.ErrInvalidControl
@@ -66,7 +83,7 @@ func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collabor
 			break
 		}
 	}
-	status := types.ChannelCollaborationStatus{GroupID: g.Scope.ID, Revision: g.Revision}
+	status := types.ChannelCollaborationStatus{GroupID: g.Scope.ID, Revision: g.Revision, PlanRevision: g.PlanRevision}
 	started := make(map[string]bool, len(g.Members))
 	for _, member := range g.Members {
 		for _, run := range member.Runs {

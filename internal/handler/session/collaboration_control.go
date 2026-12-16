@@ -80,23 +80,76 @@ func (h *Handler) ControlCollaborationTask(c *gin.Context) {
 	writeCollaborationResponse(c, view, err)
 }
 
+// ReviseCollaborationGoals accepts a structured narrowing instruction only.
+// Missing keep and no_files are different from deliberate [] and false.
+func (h *Handler) ReviseCollaborationGoals(c *gin.Context) {
+	sessionID, groupID, ok := h.collaborationTarget(c)
+	if !ok {
+		return
+	}
+	controls, ok := h.collaborationControls.(interface {
+		ReviseCollaborationGoals(context.Context, string, string, collaboration.GoalRevision) (collaboration.StatusSnapshot, error)
+	})
+	if !ok {
+		_ = c.Error(errors.NewNotFoundError("Collaboration unavailable"))
+		return
+	}
+	var cmd collaboration.GoalRevision
+	if !decodeGoalRevision(c, &cmd) {
+		_ = c.Error(errors.NewBadRequestError("Invalid goal revision"))
+		return
+	}
+	view, err := controls.ReviseCollaborationGoals(c.Request.Context(), sessionID, groupID, cmd)
+	writeCollaborationResponse(c, view, err)
+}
+
+func decodeGoalRevision(c *gin.Context, cmd *collaboration.GoalRevision) bool {
+	var expected *int64
+	var noFiles *bool
+	var refs []json.RawMessage
+	if !decodeControlFields(controlBody(c), map[string]any{
+		"request_id": &cmd.RequestID, "expected": &expected, "goal": &cmd.Goal, "keep": &refs, "no_files": &noFiles,
+	}) || !collaborationID(cmd.RequestID) || expected == nil || *expected < 0 || noFiles == nil || refs == nil ||
+		len(refs) > types.MaxCollaborationMembers || collaboration.ValidateControl("takeover", cmd.Goal) != nil {
+		return false
+	}
+	cmd.Expected, cmd.NoFiles = *expected, *noFiles
+	for _, raw := range refs {
+		var ref collaboration.RunRef
+		if !decodeControlFields(raw, map[string]any{"task_id": &ref.TaskID, "run_id": &ref.RunID}) ||
+			!collaborationID(ref.TaskID) || !collaborationID(ref.RunID) {
+			return false
+		}
+		cmd.Keep = append(cmd.Keep, ref)
+	}
+	return true
+}
+
+func decodeCollaborationControl(c *gin.Context, cmd *service.CollaborationTaskControl) bool {
+	return decodeControlFields(controlBody(c), map[string]any{
+		"run_id": &cmd.RunID, "control_version": &cmd.ControlVersion, "action": &cmd.Action, "content": &cmd.Content,
+	}) && collaborationID(cmd.RunID) && cmd.ControlVersion != nil && *cmd.ControlVersion >= 0 &&
+		collaboration.ValidateControl(cmd.Action, cmd.Content) == nil
+}
+
 // Allow JSON escapes for the full 16,000-byte takeover, with a bounded body
 // even on chunked requests. Reject duplicate or unknown fields, including
 // attempts to provide the user, workspace or an approval decision.
-func decodeCollaborationControl(c *gin.Context, cmd *service.CollaborationTaskControl) bool {
+func controlBody(c *gin.Context) []byte {
 	if c.Request.Body == nil {
-		return false
+		return nil
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 100<<10))
 	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) {
-		return false
+		return nil
 	}
+	return raw
+}
+
+func decodeControlFields(raw []byte, fields map[string]any) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
 		return false
-	}
-	fields := map[string]any{
-		"run_id": &cmd.RunID, "control_version": &cmd.ControlVersion, "action": &cmd.Action, "content": &cmd.Content,
 	}
 	for dec.More() {
 		key, err := dec.Token()
@@ -106,8 +159,7 @@ func decodeCollaborationControl(c *gin.Context, cmd *service.CollaborationTaskCo
 		}
 		delete(fields, name)
 	}
-	return collaborationID(cmd.RunID) && cmd.ControlVersion != nil && *cmd.ControlVersion >= 0 &&
-		collaboration.ValidateControl(cmd.Action, cmd.Content) == nil
+	return true
 }
 
 func writeCollaborationResponse(c *gin.Context, view collaboration.StatusSnapshot, err error) {

@@ -539,3 +539,22 @@ func TestMatchesRequestedArtifactTypeSupportsHTMLAndMultiFormat(t *testing.T) {
 	require.True(t, MatchesRequestedArtifactType("帮我做一个网页介绍", "intro.html"))
 	require.True(t, MatchesRequestedArtifactType("导出 drawio 流程图", "flow.drawio"))
 }
+
+type deferredTeamFile struct{}
+
+func (deferredTeamFile) Error() string           { return "pending" }
+func (deferredTeamFile) DeliveryOutcome() string { return "deferred" }
+
+func TestFileDeliveryDeferredIsNotConfirmed(t *testing.T) {
+	p := testPrincipal()
+	p.AllowFileDelivery, p.IsDirect, p.MessageText = true, true, "请发送文件"
+	ctx := WithFileDeliverySink(principalContext(p), func(context.Context, *ReportArtifact) error { return deferredTeamFile{} }, allowMarkdownScope)
+	result, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"report.txt","content":"draft"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.JSONEq(t, `{"saved":true,"delivered":false,"name":"report.txt","pending_team_delivery":true}`, result.Output)
+	require.False(t, HasDeliveredFile(ctx))
+	files, err := DeliveredTextFiles(ctx)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}

@@ -900,3 +900,81 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 		_ = p.saveProgress(callCtx, cardID, true, history)
 	}
 }
+
+// ReconcileTeamFiles edits only the original closed card after an
+// authenticated, explicit resend of a previously failed attachment.
+// Neither a closed task nor its delivery/stop controls are reopened.
+func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMessage, inputID, taskID string, sent int, complete bool) {
+	if !im.ValidTeamProgressID(taskID) || sent <= 0 {
+		return
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := a.DeliveredTeamReply(call, inputID, caller); err != nil {
+		return
+	}
+	var row Inbox
+	var src im.IncomingMessage
+	if a.inboxQuery(call, inputID).Where("state = ?", "delivered").First(&row).Error != nil ||
+		json.Unmarshal([]byte(row.Input), &src) != nil || src.MessageID != inputID || !a.sameTeamConversation(&src, caller) ||
+		src.Extra[teamClaimKey] != taskID || src.Extra["octo_progress_closed"] != "true" {
+		return
+	}
+	cardID := src.Extra["octo_progress_message_id"]
+	team := readTeamProgress(src.Extra[teamProgressKey])
+	output := readOutput(src.Extra[outputProgressKey])
+	if !wire.DecimalID(cardID) || team == nil || team.TaskID != taskID || !team.Partial ||
+		team.FinishedAt.IsZero() || team.Outcome != im.ProcessingCompleted ||
+		sent <= output.Sent || sent-output.Sent > output.Failed || sent > output.Saved {
+		return
+	}
+	owner := &progressOwner{sourceID: inputID}
+	if _, busy := a.progressOwners.LoadOrStore(cardID, owner); busy {
+		return
+	}
+	defer a.progressOwners.CompareAndDelete(cardID, owner)
+	output.Failed -= sent - output.Sent
+	output.Sent = sent
+	team.Attachments = sent
+	team.Partial = !complete || output.Sent != output.Saved || output.SaveFailed
+	p := &progressCard{adapter: a, message: &src, team: team, output: output}
+	var profile progressProfile
+	if a.api.request(call, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
+		return
+	}
+	target, kind, ok := a.typingTarget(&src)
+	if supported, _ := profile.supportsProgress(true); !ok || !supported || !p.checkAuthorization(call, true) {
+		return
+	}
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(inputID+":progress")).String()
+	data := p.frame(id, "completed", nil, false)
+	if !profile.fits(data) {
+		return
+	}
+	// Reserve an edit sequence under the inbox CAS. The immutable original
+	// reply, routing data and the closed flag are not changed.
+	last, _ := strconv.ParseInt(src.Extra["octo_progress_seq"], 10, 64)
+	seq := max(time.Now().UnixMicro(), last+1)
+	src.Extra["octo_progress_seq"] = strconv.FormatInt(seq, 10)
+	raw, err := json.Marshal(&src)
+	if err != nil {
+		return
+	}
+	if reserved, e := a.updateInboxSnapshot(call, inputID, row, map[string]any{"input": string(raw)}); e != nil || !reserved {
+		return
+	}
+	if a.api.post(call, "/v1/bot/message/edit", map[string]any{
+		"message_id": cardID, "channel_id": target, "channel_type": kind,
+		"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
+	}, nil) != nil {
+		return
+	}
+	row.Input = string(raw)
+	card, _ := json.Marshal(team)
+	progress, _ := json.Marshal(output)
+	src.Extra[teamProgressKey] = string(card)
+	src.Extra[outputProgressKey] = string(progress)
+	if final, e := json.Marshal(&src); e == nil {
+		_, _ = a.updateInboxSnapshot(call, inputID, row, map[string]any{"input": string(final)})
+	}
+}

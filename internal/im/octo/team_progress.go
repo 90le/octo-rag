@@ -31,6 +31,8 @@ type teamProgress struct {
 	StartedAt, FinishedAt   time.Time
 	Outcome                 im.ProcessingResult
 	HasResult               bool
+	Partial                 bool
+	PlanRevision            int64
 
 	groupID     string
 	revision    int64
@@ -103,6 +105,11 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 		status.Revision <= t.revision || len(status.Tasks) == 0 || len(status.Tasks) > types.MaxCollaborationMembers {
 		return false
 	}
+	if status.PlanRevision < t.PlanRevision {
+		return false
+	}
+	revised := status.PlanRevision > t.PlanRevision
+	t.PlanRevision = status.PlanRevision
 	t.groupID, t.revision = status.GroupID, status.Revision
 	prev := t.Tasks
 	t.Tasks = slices.Clone(status.Tasks)
@@ -111,11 +118,21 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 	if len(prev) == 0 || !im.NewTeamProgressView(t.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
 		p.history = slices.DeleteFunc(p.history, func(stage string) bool { return stage == "answer" })
 	}
-	if slices.Equal(prev, t.Tasks) {
+	if !revised && slices.Equal(prev, t.Tasks) {
 		return false
 	}
 	p.notify()
 	return true
+}
+
+// ReportGoalReview updates the original card without exposing the plan.
+func (p *progressCard) ReportGoalReview(partial bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.team != nil && p.team.FinishedAt.IsZero() {
+		p.team.Partial = partial
+		p.notify()
+	}
 }
 
 // ReportTeamResult records delivery counts without copying the response text.
@@ -186,6 +203,8 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 		case waiting:
 			data["statusLabel"], data["statusTone"] = "等待发起人确认", "Warning"
 			detail = "请查看确认卡或最新回复 · " + detail
+		case t.Partial:
+			data["statusLabel"], data["statusTone"] = "部分完成，请核对任务和附件", "Warning"
 		case view.Succeeded+view.TakenOver < total:
 			data["statusLabel"], data["statusTone"] = "已回复，部分子任务未确认完成", "Warning"
 		case view.TakenOver > 0:
@@ -199,6 +218,9 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 		if t.Attachments >= 0 {
 			detail += fmt.Sprintf(" · 附件 %d 个", t.Attachments)
 		}
+	}
+	if t.PlanRevision > 0 {
+		detail = fmt.Sprintf("目标已更新 %d 次 · ", t.PlanRevision) + detail
 	}
 	data["collapsedSummary"] = detail + fmt.Sprintf(" · 用时 %d 秒", max(0, int(elapsed.Seconds())))
 

@@ -315,6 +315,7 @@ type teamScenario struct {
 }
 
 type teamBot struct {
+	finished sync.Map
 	bridge   *im.Service
 	sessions interfaces.SessionService
 	t        *testing.T
@@ -959,6 +960,9 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		_ context.Context, _ *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error,
 	) (im.Adapter, context.CancelFunc, error) {
 		b.handle = b.adapter.confirmationHandler(handler)
+		if tc.chatOverride != nil {
+			return &historyTurnAdapter{Adapter: b.adapter, done: &b.finished}, nil, nil
+		}
 		return b.adapter, nil, nil
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1000,4 +1004,51 @@ func newTeamDB(t *testing.T) *gorm.DB {
 			VALUES (?,1,?,'','local-model')`, id, id).Error)
 	}
 	return db
+}
+
+// Exercise the actual native decoder, inbox, collaboration controls and
+// persisted plan. The children are held at the model boundary until stop.
+func TestOctoTeamE2EGoalRevision(t *testing.T) {
+	for _, q := range []struct{ label, sender, source string }{
+		{"original", "user", "101"}, {"progress card", "bot", "555"},
+	} {
+		t.Run(q.label, func(t *testing.T) {
+			b := newTeamBot(t, teamScenario{mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"}})
+			b.input("101", "user", "用三个智能体分别调查市场、定价和渠道", true)
+			b.await("running children and card", func() bool { return b.model.running() == 2 && b.adapter.ActiveProgressInput("555") == "octo:bot:101" })
+			original := b.group()
+			revise := func(id, sender, text string) {
+				payload, err := json.Marshal(map[string]any{
+					"type": 1, "content": "@bot " + text,
+					"mention": wire.Mention{UIDs: []string{"bot"}, Entities: []wire.Entity{{UID: "bot", Length: 4}}},
+					"reply":   map[string]any{"message_id": q.source, "from_uid": q.sender, "payload": map[string]any{"type": 1, "content": "去掉第一项"}},
+				})
+				require.NoError(t, err)
+				msg, err := b.adapter.Normalize(&wire.Message{ID: id, Sender: sender, Channel: b.channel, ChannelType: b.kind, Payload: payload})
+				require.NoError(t, err)
+				require.NotNil(t, msg)
+				require.NoError(t, b.adapter.accept(b.ctx, msg, b.handle))
+			}
+			revise("102", "peer", "只要第一项，不发文件")
+			revise("103", "user", "只要第九项")
+			b.await("refusal and clarification", func() bool { return b.inputState("102") == "delivered" && b.inputState("103") == "delivered" })
+			require.EqualValues(t, 0, b.group().PlanRevision)
+			revise("104", "user", "只要第一项，不发文件")
+			revise("104", "user", "只要第一项，不发文件")
+			b.await("revision reply", func() bool { return b.inputState("104") == "delivered" })
+			g := b.group()
+			require.EqualValues(t, 1, g.PlanRevision)
+			require.False(t, g.FilesAllowed())
+			require.True(t, g.AcceptsRun(original.Members[0].ID, original.Members[0].Runs[0].ID))
+			for _, m := range original.Members[1:] {
+				require.False(t, g.AcceptsRun(m.ID, m.Runs[0].ID))
+			}
+			require.NotContains(t, g.CurrentGoal(), "去掉第一项")
+			b.input("105", "user", "停止任务 "+b.platform.taskID(), true)
+			b.await("closed original card", b.closed)
+			b.await("stopped workers", func() bool { return b.model.running() == 0 })
+			stopped := b.group()
+			require.Empty(t, stopped.DeliveryReceipts())
+		})
+	}
 }

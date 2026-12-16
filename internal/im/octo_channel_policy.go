@@ -97,6 +97,33 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		stage.mu.Unlock()
 	}
 	if completed {
+		plan, e := currentTeamPlan(ctx)
+		if e != nil {
+			return imUnconfirmedArtifactAnswer(answer)
+		}
+		if plan != nil {
+			group, readErr := plan.read(ctx)
+			if readErr != nil || msg == nil || plan.message != msg.ID {
+				return imUnconfirmedArtifactAnswer(answer)
+			}
+			stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+			if detail := s.flushGoalText(ctx, plan, stage, group.FilesAllowed()); detail != "" {
+				notice += detail
+				answer = imUnconfirmedArtifactAnswer(answer)
+			}
+			if !group.FilesAllowed() {
+				return imUnconfirmedArtifactAnswer(answer) + notice
+			}
+			if plan.revision > 0 {
+				// Sandbox files in the shared root workspace cannot prove
+				// which plan created them. Only retained child runs and
+				// versioned text originals are eligible after a revision.
+				if summary, ok := s.deliverTeamOutputs(ctx, msg); ok {
+					return imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary + notice
+				}
+				return imUnconfirmedArtifactAnswer(answer) + notice
+			}
+		}
 		result := s.finishIMArtifactTurn(ctx, msg, answer)
 		if summary, ok := s.deliverTeamOutputs(ctx, msg); ok {
 			return imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary + notice

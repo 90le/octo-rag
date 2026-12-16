@@ -80,6 +80,18 @@ func (b *teamBot) seedTurn(id, req, question, answer, file string, checkpoint *t
 	}).Error)
 }
 
+// A native receipt is visible before the worker releases the session lock.
+// A sequential history replay must wait for both events.
+type historyTurnAdapter struct {
+	*Adapter
+	done *sync.Map
+}
+
+func (a *historyTurnAdapter) ExecutionFinished(ctx context.Context, msg *im.IncomingMessage) {
+	a.Adapter.ExecutionFinished(ctx, msg)
+	a.done.Store(msg.MessageID, true)
+}
+
 func (b *teamBot) historyEntry(platform string, scoped bool) (string, func(string, string) string) {
 	t := b.t
 	if platform == "web" {
@@ -109,7 +121,10 @@ func (b *teamBot) historyEntry(platform string, scoped bool) (string, func(strin
 	}
 	ask := func(id, text string) string {
 		b.input(id, "user", text, true)
-		b.await("native answer", func() bool { return b.inputState(id) == "delivered" })
+		b.await("native answer and turn release", func() bool {
+			_, done := b.finished.Load("octo:bot:" + id)
+			return done && b.inputState(id) == "delivered"
+		})
 		for _, frame := range b.platform.snapshot() {
 			if frame.Payload.Type == 1 && frame.Payload.Reply.ID == id {
 				return strings.TrimPrefix(frame.Payload.Content, "@user ")

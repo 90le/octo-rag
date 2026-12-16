@@ -2167,6 +2167,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
 	var followup *octoTeamFollowup
+	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
+		teamCommand = s.quotedRevision(commandText, binding)
+	}
 	if teamCommand.action != "" {
 		followup, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
 		if err != nil || followup == nil {
@@ -2536,9 +2539,6 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	teamFailed := false
 	if team != nil {
 		stopped, failed := team.seal(ctx)
-		if err == nil && !stopped {
-			answer = team.checkedAnswerAt(ctx, req.octoBinding, answer)
-		}
 		teamFailed = failed
 		if stopped || errors.Is(err, context.Canceled) {
 			err = context.Canceled
@@ -2564,17 +2564,38 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			s.newOutboundFileServiceResolver(req.tenant, req.agent, kbIDs)),
 		IsFinal: true,
 	}
+	plan, planErr := currentTeamPlan(ctx)
+	if planErr != nil && err == nil {
+		return
+	}
+	var finishText func(string) error
 	if team != nil && !teamFailed && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
+		if plan == nil {
+			reply.Content = team.checkedAnswerAt(ctx, req.octoBinding, reply.Content, nil)
+		} else if plan.review(ctx, reply) != nil {
+			return
+		}
 		if !TeamProgressVisible(progress) || !team.policy.ProgressCard {
 			reply.Content += "\n\n如需追问，请发送「继续追问 " + team.id + " 问题」。"
+		}
+		if plan != nil {
+			finishText, planErr = plan.claim(ctx, bodyReceipt(reply.Content))
+			if planErr != nil {
+				return
+			}
 		}
 		pendingTeamReply = true
 		team.stageFollowup(ctx, req.octoBinding)
 	} else if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
 		reply.Content += "\n\n" + req.teamNotice
 	}
-	if err := req.adapter.SendReply(outCtx, req.msg, reply); err != nil {
-		logger.Errorf(ctx, "[IM] Send reply failed: %v", err)
+	sendErr := req.adapter.SendReply(outCtx, req.msg, reply)
+	if finishText != nil && finishText(outputDeliveryState(sendErr)) != nil {
+		logger.Warnf(ctx, "[IM] Team reply receipt unconfirmed")
+		return
+	}
+	if sendErr != nil {
+		logger.Errorf(ctx, "[IM] Send reply failed: %v", sendErr)
 		return
 	}
 	pendingTeamReply = false

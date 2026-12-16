@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -132,13 +133,24 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if occupied {
 		return "", false
 	}
+	plan, planErr := currentTeamPlan(ctx)
 	// The final summary must account for incomplete staging and every stored
 	// receipt, even when an intermediate persistence call fails.
 	gap := "协作文件未确认交付"
 	defer func() { team.mu.Lock(); team.deliveryGap = gap; team.mu.Unlock() }()
 	unavailable := func() (string, bool) {
+		plan.markPartial()
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
 		return "未找到可核验的协作成果，未发送子任务文件。", true
+	}
+	if planErr != nil {
+		return unavailable()
+	}
+	if plan != nil {
+		g, err := plan.read(ctx)
+		if err != nil || !g.FilesAllowed() || plan.message != msg.ID {
+			return unavailable()
+		}
 	}
 	collector, ok := s.artifactCollector.(*appservice.ArtifactCollector)
 	sender, canSend := b.adapter.(generatedFileSender)
@@ -172,6 +184,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	}
 	var files types.MessageArtifacts
 	var origins []string
+	var receipts []collaboration.GoalReceipt
 	var missing bool
 	var total int64
 	validate := octobusiness.ValidateFileDeliveryAuthority
@@ -215,6 +228,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 			total += file.FileSize
 			origin := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d/%s", msg.ID, output.RunID, j, file.ContentHash)))
 			origins = append(origins, hex.EncodeToString(origin[:]))
+			receipts = append(receipts, collaboration.GoalReceipt{RunID: output.RunID, Ordinal: j, Digest: file.ContentHash})
 			files = append(files, file)
 		}
 	}
@@ -237,17 +251,26 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		data, readErr := s.readIMArtifact(call, file)
 		if readErr == nil && validate(call) == nil {
 			kind := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))
-			sendErr := sender.SendGeneratedFile(call, &b.msg, file.FileName, data, kind)
+			sendErr := plan.sendFiles(call, receipts[i:i+1], func() error {
+				if validate(call) != nil {
+					return ErrScopeDenied
+				}
+				return sender.SendGeneratedFile(call, &b.msg, file.FileName, data, kind)
+			})
 			state = outputDeliveryState(sendErr)
 			if state == "sent" {
 				recordTeamFile(ctx)
 			}
 		}
 		receipt(i, state)
+		if state != "sent" {
+			plan.markPartial()
+		}
 		if b.noteTeamReceipt(ctx, msg.ID, files, i, state) != nil {
 			for j := i + 1; j < len(files); j++ {
 				receipt(j, "failed")
 			}
+			plan.markPartial()
 			notes = append(notes, "回执保存未确认，已停止后续发送。")
 			break
 		}
@@ -261,6 +284,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		gap = fmt.Sprintf("已保存 %d 份文件，渠道确认接受 %d 份，其余请按清单核对", len(files), accepted)
 	}
 	if missing {
+		plan.markPartial()
 		if gap != "" {
 			gap += "，"
 		}

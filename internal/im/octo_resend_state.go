@@ -126,6 +126,10 @@ func (b *octoExecutionBinding) changeResend(ctx context.Context, p *outputPointe
 
 func (s *Service) resendOne(ctx context.Context, req *qaRequest, sender generatedFileSender, p *outputPointer, index int, file types.MessageArtifact) originalDelivery {
 	b := req.octoBinding
+	check, ref, err := b.recoverGoalReceipt(ctx, p, index)
+	if err != nil {
+		return originalUnavailable
+	}
 	if b.changeResend(ctx, p, index, "") != nil {
 		return originalUnavailable
 	}
@@ -141,6 +145,9 @@ func (s *Service) resendOne(ctx context.Context, req *qaRequest, sender generate
 	defer cancel()
 	if b.changeResend(keep, p, index, state) != nil {
 		return originalUnknown
+	}
+	if result == originalSent && p.GoalDelivery {
+		b.reconcileGoalReceipt(check, p, ref)
 	}
 	return result
 }

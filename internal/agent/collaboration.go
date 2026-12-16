@@ -276,6 +276,50 @@ func (e *AgentEngine) appendCollaborationDeliveryBoundary(messages []chat.Messag
 	return append(messages, chat.Message{Role: "system", Content: collaborationDeliveryBoundary})
 }
 
+// Remove superseded runtime messages from both the live request and its
+// resumable delivery ledger. Never pattern-match arbitrary user commands or
+// edit signed reasoning/tool pairs. The same recorded evidence may remain
+// usable without its former attachment references.
+func (e *AgentEngine) narrowDeliveries(deliveries []CollaborationDelivery, messages *[]chat.Message) []CollaborationDelivery {
+	if !e.collaboration.HasRevisedPlan() {
+		return deliveries
+	}
+	out := make([]CollaborationDelivery, 0, len(deliveries))
+	for _, old := range deliveries {
+		next := old
+		next.Events = nil
+		for _, evt := range old.Events {
+			updated, ok := e.collaboration.PlanEvent(evt)
+			if ok {
+				next.Events = append(next.Events, updated)
+			}
+			if messages == nil || (ok && updated == evt) || evt.RunID == "" {
+				continue
+			}
+			var original, replacement []chat.Message
+			appendCollaborationEvents(&original, []collaboration.Event{evt})
+			if ok {
+				appendCollaborationEvents(&replacement, []collaboration.Event{updated})
+			}
+			for i, m := range *messages {
+				if m.Role != "user" || m.Content != original[0].Content {
+					continue
+				}
+				if ok {
+					(*messages)[i] = replacement[0]
+				} else {
+					(*messages)[i] = chat.Message{Role: "system", Content: "An earlier delegation was withdrawn. Ignore its result."}
+				}
+				break
+			}
+		}
+		if len(next.Events) > 0 {
+			out = append(out, next)
+		}
+	}
+	return out
+}
+
 // Record delivery before advancing to the next model round so both prompt and
 // between-round checkpoints retain the same input and execution-turn identity.
 func (e *AgentEngine) deliverCollaborationEvents(
@@ -285,6 +329,7 @@ func (e *AgentEngine) deliverCollaborationEvents(
 		return
 	}
 	e.progress.mu.Lock()
+	e.progress.collaborationDeliveries = e.narrowDeliveries(e.progress.collaborationDeliveries, messages)
 	e.progress.collaborationDeliveries = append(e.progress.collaborationDeliveries, CollaborationDelivery{
 		BeforeStep: beforeStep, BeforeUsers: beforeUsers, Events: append([]collaboration.Event(nil), events...),
 	})
@@ -303,6 +348,9 @@ func (e *AgentEngine) collaborationCursor() *int64 {
 func (e *AgentEngine) restoreCollaborationDeliveries(ctx context.Context, snap *RunSnapshot) error {
 	deliveries := snap.CollaborationDeliveries
 	if e.collaboration != nil {
+		if err := e.collaboration.RestorePlan(ctx); err != nil {
+			return err
+		}
 		if snap.CollaborationCursor != nil {
 			e.collaboration.Seen = *snap.CollaborationCursor
 		} else if e.collaboration.Child == nil && e.collaboration.Seen > 0 {
@@ -321,6 +369,7 @@ func (e *AgentEngine) restoreCollaborationDeliveries(ctx context.Context, snap *
 			return fmt.Errorf("invalid collaboration delivery boundary %d", delivery.BeforeStep)
 		}
 	}
+	deliveries = e.narrowDeliveries(deliveries, nil)
 	e.progress.collaborationDeliveries = append([]CollaborationDelivery(nil), deliveries...)
 	return nil
 }

@@ -44,12 +44,53 @@ func (s *webControlStub) ControlCollaborationTask(
 	return s.CollaborationSnapshot(ctx, sessionID, groupID)
 }
 
+type goalControlStub struct {
+	webControlStub
+	revision collaboration.GoalRevision
+}
+
+func (s *goalControlStub) ReviseCollaborationGoals(ctx context.Context, sessionID, groupID string, cmd collaboration.GoalRevision) (collaboration.StatusSnapshot, error) {
+	s.revision = cmd
+	return s.CollaborationSnapshot(ctx, sessionID, groupID)
+}
+
+func TestGoalRevisionHTTPStrictEnvelope(t *testing.T) {
+	stub := &goalControlStub{}
+	request := webControlHTTP(stub)
+	path := "/" + uuid.NewString() + "/collaboration/" + uuid.NewString() + "/goals"
+	ctx := webControlContext()
+	cmd := collaboration.GoalRevision{
+		RequestID: uuid.NewString(), Goal: "summary", NoFiles: true,
+		Keep: []collaboration.RunRef{{TaskID: uuid.NewString(), RunID: uuid.NewString()}},
+	}
+	data, err := json.Marshal(cmd)
+	require.NoError(t, err)
+	body := string(data)
+	w := request(ctx, http.MethodPost, path, body)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, cmd, stub.revision)
+	require.Equal(t, http.StatusForbidden, request(context.Background(), http.MethodPost, path, body).Code)
+	for _, bad := range []string{
+		strings.Replace(body, `"expected":0,`, "", 1),
+		strings.Replace(body, `"no_files":true`, `"no_files":null`, 1),
+		strings.Replace(body, `"expected":0`, `"expected":0,"expected":1`, 1),
+		strings.Replace(body, `"task_id"`, `"user_id":"other","task_id"`, 1),
+		strings.Replace(body, `"task_id"`, `"task_id":"spoof","task_id"`, 1),
+		strings.Replace(body, `"goal"`, `"target":"other","goal"`, 1),
+		body + "{}",
+	} {
+		require.Equal(t, http.StatusBadRequest, request(ctx, http.MethodPost, path, bad).Code)
+	}
+	require.Equal(t, 1, stub.calls)
+}
+
 func webControlHTTP(controls CollaborationControls) func(context.Context, string, string, string) *httptest.ResponseRecorder {
 	h := &Handler{}
 	h.SetCollaborationControls(controls)
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
 	r.GET("/:id/collaboration/:group_id", h.GetCollaboration)
+	r.POST("/:session_id/collaboration/:group_id/goals", h.ReviseCollaborationGoals)
 	r.POST("/:session_id/collaboration/:group_id/tasks/:task_id/control", h.ControlCollaborationTask)
 	return func(ctx context.Context, method, path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

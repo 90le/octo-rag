@@ -2,6 +2,7 @@ package collaboration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 // input. wait_agent has its own cursor and cannot acknowledge model processing.
 type Binding struct {
 	ParentOwner string
+	plan        *Group
 	// Closing only authorizes transcript finalization, never model/tool execution.
 	Closing    bool
 	Recovered  bool
@@ -36,6 +38,64 @@ func WithBinding(ctx context.Context, b *Binding) context.Context {
 
 // FromContext returns the collaboration authority associated with this execution.
 func FromContext(ctx context.Context) *Binding { b, _ := ctx.Value(bindingKey{}).(*Binding); return b }
+
+// RestorePlan refreshes the authenticated parent snapshot before replay.
+// Signed provider/tool history remains untouched. Only collaboration events
+// and their derived file references are projected through the latest plan.
+func (b *Binding) RestorePlan(ctx context.Context) error {
+	if b == nil || b.Child != nil || b.Runtime == nil || b.Runtime.Store == nil || b.Scope.ID == "" {
+		return nil
+	}
+	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	if err != nil {
+		return err
+	}
+	if !b.Runtime.canAccess(g) || g.Rebinding || (b.ParentOwner != "" && b.ParentOwner != g.ParentOwner) {
+		return ErrScope
+	}
+	if g.PlanRevision > 0 {
+		b.plan = g
+	}
+	return nil
+}
+
+// HasRevisedPlan reports whether replay uses a revised parent snapshot.
+func (b *Binding) HasRevisedPlan() bool { return b != nil && b.plan != nil }
+
+// PlanEvent never accepts a checkpoint's copy in preference to the durable
+// event. An old checkpoint may contain a superseded answer or file.
+func (b *Binding) PlanEvent(e Event) (Event, bool) {
+	if !b.HasRevisedPlan() {
+		return e, true
+	}
+	g := b.plan
+	if !g.visibleEvent(e) {
+		return Event{}, false
+	}
+	for _, recorded := range g.Events {
+		if recorded.Sequence != e.Sequence || recorded.RunID != e.RunID || recorded.Kind != e.Kind || recorded.From != e.From {
+			continue
+		}
+		if g.FilesAllowed() || e.Kind != "succeeded" {
+			return recorded, true
+		}
+		var data struct {
+			SessionID string `json:"session_id"`
+			Result    Result `json:"result"`
+		}
+		if json.Unmarshal([]byte(recorded.Content), &data) != nil {
+			return Event{}, false
+		}
+		data.Result.Artifacts = nil
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return Event{}, false
+		}
+		recorded.Content = string(raw)
+		return recorded, true
+	}
+	return Event{}, false
+}
 
 // Poll reads unseen mailbox events and advances the model-delivery cursor.
 func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
@@ -62,6 +122,9 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 	if b.ParentOwner != "" && (g.ParentOwner != b.ParentOwner || time.Now().After(g.ParentLease)) {
 		return nil, ErrConflict
 	}
+	if g.PlanRevision > 0 {
+		b.plan = g
+	}
 	var out []Event
 	if b.Recovered {
 		out = append(
@@ -69,7 +132,7 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 			Event{
 				From: "runtime",
 				Kind: "recovered",
-				Content: "Recovered an unfinished delegation. Original task: " + g.RootQuery +
+				Content: "Recovered an unfinished delegation. Original task: " + g.CurrentGoal() +
 					". Review its durable results and current states before continuing. Uncertain " +
 					"executions must be checked before repeating actions.",
 			},
@@ -78,7 +141,9 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 	}
 	for _, e := range g.Events {
 		if e.Sequence > b.Seen {
-			out = append(out, e)
+			if event, ok := b.PlanEvent(e); ok {
+				out = append(out, event)
+			}
 		}
 	}
 	b.Seen = g.NextSequence
@@ -231,6 +296,9 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 			continue
 		}
 		r := current(m)
+		if g.PlanRevision > 0 && (r == nil || !g.AcceptsRun(m.ID, r.ID)) {
+			continue
+		}
 		out = append(
 			out,
 			MemberView{
@@ -308,7 +376,7 @@ func (b *Binding) DeliveredEvents(ctx context.Context) ([]Event, error) {
 	}
 	var events []Event
 	for _, event := range g.Events {
-		if event.Sequence <= b.Seen {
+		if event.Sequence <= b.Seen && g.visibleEvent(event) {
 			events = append(events, event)
 		}
 	}

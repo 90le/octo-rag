@@ -109,6 +109,19 @@ func (w *WebCollaborationControls) CollaborationSnapshot(
 	return collaborationStatusView(g), nil
 }
 
+// ReviseCollaborationGoals never accepts scope, authority, delivery address
+// or new members from the caller. Recheck the owner again before returning.
+func (w *WebCollaborationControls) ReviseCollaborationGoals(ctx context.Context, sessionID, groupID string, cmd collaboration.GoalRevision) (collaboration.StatusSnapshot, error) {
+	g, _, err := w.load(ctx, sessionID, groupID)
+	if err != nil {
+		return collaboration.StatusSnapshot{}, err
+	}
+	if err := w.service.Runtime.ReviseGoals(ctx, g.Scope, cmd); err != nil {
+		return collaboration.StatusSnapshot{}, err
+	}
+	return w.CollaborationSnapshot(ctx, sessionID, groupID)
+}
+
 // ControlCollaborationTask cannot answer an approval or start a new group.
 // The runtime revalidates action, run and control version inside its CAS.
 func (w *WebCollaborationControls) ControlCollaborationTask(

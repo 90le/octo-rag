@@ -46,6 +46,14 @@ func nativeTaskCommand(text string, scoped bool) (octoTeamCommand, bool) {
 		if strings.EqualFold(action, "/stop") {
 			cmd.action = teamStop
 		}
+	case "/revise", "修改目标":
+		cmd.action = teamRevise
+		if strings.HasPrefix(tail, "v") {
+			// Omit only the task handle when replying to the native
+			// original question or a live card. Never infer the version.
+			cmd.content = tail
+			return cmd, true
+		}
 	case "/pause", "/resume", "/retry":
 		cmd.action = strings.ToLower(action[1:])
 	default:
@@ -63,10 +71,23 @@ func (b *octoExecutionBinding) quotedTeamID(c octoTeamCommand) (string, bool) {
 		return c.id, true
 	}
 	i := strings.LastIndexByte(b.msg.MessageID, ':')
-	if i < 0 || q.SenderID != b.msg.UserID || q.MessageID == "" || len(q.MessageID) > 20 || strings.Trim(q.MessageID, "0123456789") != "" {
+	if i < 0 || q.MessageID == "" || len(q.MessageID) > 20 || strings.Trim(q.MessageID, "0123456789") != "" {
 		return "", false
 	}
-	id := b.teamIDForInput(b.msg.MessageID[:i+1] + q.MessageID)
+	source := b.msg.MessageID[:i+1] + q.MessageID
+	if c.action == teamRevise && q.IsBotMessage {
+		resolver, ok := b.adapter.(interface{ ActiveProgressInput(string) string })
+		if !ok {
+			return "", false
+		}
+		source = resolver.ActiveProgressInput(q.MessageID)
+		if source == "" {
+			return "", false
+		}
+	} else if q.SenderID != b.msg.UserID {
+		return "", false
+	}
+	id := b.teamIDForInput(source)
 	return id, c.id == "" || id == c.id
 }
 

@@ -567,3 +567,42 @@ func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
 	require.Equal(t, "等待发起人确认", team.frame("stable", "completed", true, true)["statusLabel"])
 	require.NotContains(t, team.frame("stable", "reasoning", false, true)["statusLabel"], "正在汇总")
 }
+
+func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
+	f := newTeamCardFixture(t, supportedProgressProfile)
+	ctx := t.Context()
+	claimed, err := f.adapter.ClaimTeamTurn(ctx, f.msg, teamCardTaskID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	card := f.start(t)
+	teamCardRead(t, f.sends)
+	require.Eventually(t, func() bool { return card.TeamProgressVisible() }, 2*time.Second, 10*time.Millisecond)
+	card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{GroupID: "g", Revision: 1, Tasks: []types.ChannelCollaborationTask{
+		{Started: true, Status: "succeeded"}, {Started: true, Status: "succeeded"}, {Started: true, Status: "succeeded"},
+	}})
+	card.ReportOutput(im.OutputProgress{Saved: 2, Sent: 1, Failed: 1})
+	card.ReportGoalReview(true)
+	card.ReportTeamResult(0, 1)
+	require.NoError(t, f.adapter.SendReply(ctx, f.msg, &im.ReplyMessage{Content: "partial", IsFinal: true}))
+	teamCardRead(t, f.sends)
+	card.Finish(im.ProcessingCompleted)
+	awaitTeamCardDone(t, card)
+	var terminal teamCardFrame
+	for terminal.State != "completed" {
+		terminal = teamCardRead(t, f.edits)
+	}
+	require.Contains(t, string(terminal.Data), "未发出")
+	peer := *f.msg
+	peer.UserID = "other"
+	f.adapter.ReconcileTeamFiles(ctx, &peer, f.msg.MessageID, teamCardTaskID, 2, true)
+	require.Empty(t, f.edits)
+	f.adapter.ReconcileTeamFiles(ctx, f.msg, f.msg.MessageID, teamCardTaskID, 2, true)
+	updated := teamCardRead(t, f.edits)
+	require.Equal(t, terminal.MessageID, updated.MessageID)
+	require.Greater(t, updated.Sequence, terminal.Sequence)
+	require.Contains(t, string(updated.Data), "平台已确认 2 份")
+	require.NotContains(t, string(updated.Data), "未发出")
+	f.adapter.ReconcileTeamFiles(ctx, f.msg, f.msg.MessageID, teamCardTaskID, 2, true)
+	require.Empty(t, f.edits)
+	require.Empty(t, f.sends)
+}
