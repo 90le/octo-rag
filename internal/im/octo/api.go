@@ -14,7 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 )
 
-var errRelayConnection = errors.New("Octo connection failed")
+var errRelayConnection = errors.New("octo connection failed")
 
 const apiBase = "https://im.deepminer.com.cn/api"
 

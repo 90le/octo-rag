@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -182,6 +183,37 @@ func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
 	repeat, err := rt.SpawnBatch(decision, b.Scope, requests)
 	require.NoError(t, err)
 	require.Equal(t, results, repeat)
+	require.EqualValues(t, 2, f.asks.Load())
+	require.Zero(t, f.replies.Load())
+	// A rollback can only drain the original plan. Reopening the store must
+	// not hand these receipts to an unbound legacy caller or republish a
+	// withdrawn answer. The other product retains its own evidence.
+	restored := collaboration.NewStore(f.a.db)
+	before, err := restored.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.NotNil(t, before.FixedTeam)
+	require.Len(t, before.Members, 3)
+	_, err = rt.SpawnBatch(b.Context(ctx), b.Scope, requests)
+	require.ErrorIs(t, err, collaboration.ErrConflict)
+	f.adminRequest(t, "POST", "/targets/"+ids[0]+"/pause", gin.H{"revision": seats["first"].Target.Version})
+	after, err := restored.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Equal(t, before.Requests, after.Requests)
+	for _, m := range after.Members {
+		if m.Name == "local" {
+			continue
+		}
+		handle := m.Runs[0].Remote
+		require.NotNil(t, handle)
+		answer, err := in.Fixed.Grants[m.Name].Read(ctx, *handle)
+		if m.Name == "first" {
+			require.Error(t, err)
+			require.Empty(t, answer)
+		} else {
+			require.NoError(t, err)
+			require.Contains(t, answer, "第二份资料")
+		}
+	}
 	require.EqualValues(t, 2, f.asks.Load())
 	require.Zero(t, f.replies.Load())
 }

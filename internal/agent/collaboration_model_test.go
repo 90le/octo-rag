@@ -71,7 +71,8 @@ func TestTeamModelBudgetPinnedAlternateOnlyBeforeFirstStream(t *testing.T) {
 	e.SetTeamFallbacks([]TeamFallback{func(context.Context) (chat.Chat, error) { return alt, nil }})
 	ch, call, err := e.startModelStream(t.Context(), nil, nil)
 	require.NoError(t, err)
-	for range ch {
+	for item := range ch {
+		require.True(t, item.Done)
 	}
 	require.Equal(t, 3, call)
 	require.Equal(t, 2, m.attempts)

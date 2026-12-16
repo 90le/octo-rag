@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// Fixed team member kinds and the reserved coordinator seat.
 const (
 	TeamLocal       = "local"
 	TeamProduct     = "octo_product"

@@ -36,7 +36,7 @@ func FixedTeamFromContext(ctx context.Context) *FixedTeamAdmission {
 	return admission
 }
 
-// TeamSeat.Name is a stable machine key within this revision. DisplayName and
+// TeamSeat uses the name as a stable machine key within this revision. DisplayName and
 // Role are descriptive only. Products never occupy a local resource profile.
 type TeamSeat struct {
 	Name        string   `json:"name"`
