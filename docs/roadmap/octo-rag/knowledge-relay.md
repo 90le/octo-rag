@@ -10,12 +10,21 @@
 
 **执行路径。** Web、Octo IM 私聊、群和子区分别核验可信来源及可用范围，复用 `AgentEngine` 和唯一的持久化协作调度器 [`collaboration.Runtime`](../../../internal/agent/collaboration/runtime.go)。内部与产品成员共用 `MemberExecutor` 委派接口。内部执行器在本地运行获准成员，`OctoProductBotExecutor` 复用 Octo 连接、定向提及、子区、同步和回执，负责收发与恢复。产品 Bot 不能代替入口派新任务或直接答复员工。没有外部适配器或缺少外询授权时，入口仍能按原权限处理本地问题。
 
-| 主线 [#710](https://github.com/90le/octo-rag/pull/710) 与 [#711 草稿](https://github.com/90le/octo-rag/pull/711) 的差距 | 新路径如何替换 |
+**当前差距。** [#711 合入结果](https://github.com/90le/octo-rag/pull/711) 已取消提问末尾的固定指令。[#726](https://github.com/90le/octo-rag/pull/726) 已接入持久化成员等待。下表保留旧实现的对照。后续集成以[业务场景对照](PLAN.md#业务场景对照)复核，不从旧分支恢复已移除的行为。
+
+| 历史主线 [#710](https://github.com/90le/octo-rag/pull/710) 与 [#711 草稿](https://github.com/90le/octo-rag/pull/711) 的差距 | 新路径如何替换 |
 |---|---|
 | [IM 调度](../../../internal/im/service.go)在常规智能体之前调用 `handleProductRelay`。[`RunProductRelay`](../../../internal/im/octo/relay_dispatch.go)按群聊规则提前处理，草稿[仍保留该入口](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/im/octo/relay_dispatch.go#L145-L194) | 取消前置转询。渠道完成收件、鉴权和可信控制操作后交给主智能体。旧路径只在迁移期处理已归属的任务。每份原收件仅一条执行和投递路径 |
 | [职责匹配](../../../internal/octointegration/relay_discovery.go)仅支持有限句式，名称、别名与例题另有路径。草稿[向量接入](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/models/utils/ollama/relay_local.go#L26-L44)要求回环地址 | 淘汰五类动词正则作为派发条件，先过滤权限，再按需提供紧凑名片，由主智能体结合原题决策。普通目录无需向量服务 |
-| [问题检查](../../../internal/octointegration/external_expert.go)和[草稿](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/octointegration/external_expert.go#L107-L132)仍可按“导出”“下载”拒绝。[主线发送](../../../internal/im/octo/relay_native.go)会附加知识问答限制 | 取消 `relayUnsafeRequest` 对正常业务词的一律阻断。分别检查意图、授权、受众和可披露内容，产品方管理自身工具与审批 |
+| [问题检查](../../../internal/octointegration/external_expert.go)和[草稿](https://github.com/90le/octo-rag/blob/476ce4f7d49ece73b3b177c3bf1fd9e22972bba3/internal/octointegration/external_expert.go#L107-L132)仍可按“导出”“下载”拒绝。早期发送曾附加知识问答限制，现有[发送入口](../../../internal/im/octo/relay_native.go)已去除 | 取消 `relayUnsafeRequest` 对正常业务词的一律阻断。分别检查意图、授权、受众和可披露内容，产品方管理自身工具与审批 |
 | [单产品回传](../../../internal/octointegration/relay_single.go)可加署名直发，[多产品汇总](../../../internal/octointegration/relay_summary.go)偏重同名字段 | 两类结果都回到同一任务。入口按原题检查覆盖情况、来源、缺口和文件回执，默认只交付一次 |
+
+**从收答到终答。** [早期单产品交付](https://github.com/90le/octo-rag/commit/0cb9bd2530f1ff94d783fc52fb1d72ee770dfe18)用来源标题区分普通正文和澄清。新路径保留来源、原题引用和收件记录，移除按标题拼接正文直接发送的职责。按下面的反例检查行为，不能仅检查输出格式。
+
+- 员工问能否给客户使用，产品只说在哪里查询。入口说明尚无对外使用依据，按需核实适用范围。产品答复本身不能授予披露权限。
+- 员工问如何导出时只咨询方法。请求办理时另验用途、受众与身份。收到受理单只能说明已受理。旧知识用途不自动升级，限制在派发前执行。新旧配置都不得拼接固定限制、协议口令或虚构的业务背景。
+- 成员答偏、缺证或要求澄清时，先用本任务已有证据检查，必要时在预算内补问或只请员工补一个关键条件。复核失败时说明缺口，禁止透传未经核实的原文兜底。终答前重验权限和当前修订，停止、迟到、未知回执均不得另起发送。
+- 同一批脱敏输入分别替换产品名、领域和回复方式。只改显示名称且身份、职责和授权未变的对照中，无名业务问题应得到相同的调用与核实结论。不得把某个测试产品的名称、示例指标、固定答法写进通用决策条件。
 
 **实施顺序。** T0572 核对接入和开关。调度侧先由 T0574 接通持久化调度与 `MemberExecutor`，再由 T0573 验证发现和主智能体决策。T0575 验证单产品执行、补问和交付。单产品切换先经 T0577 隔离回退演练，P1 在 T0576 验证精简混编团队、卡片、运行管理和混编回退。T0578 真实验收另行授权。
 
