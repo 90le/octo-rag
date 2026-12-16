@@ -7,6 +7,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTechnicalDocumentVocabularyDoesNotRequireRepositoryTools(t *testing.T) {
+	for _, query := range []string{
+		"API 错误码 403 是什么意思？", "SDK 的登录函数和变量叫什么？", "示例代码怎么用？",
+		"SDK 文档中 release() 方法的错误代码是什么意思？",
+		"知识库里接口实现的具体实现细节和调用链是什么？", "Which SDK method returns this error code?",
+		"产品手册中的最新版本是什么？", "知识库里产品当前版本的版本号是多少？",
+		"在哪里查看版本号？", "API 文档的版本号字段怎么填？",
+	} {
+		t.Run(query, func(t *testing.T) {
+			require.Equal(t, IntentNone, Classify(query))
+			ctx := WithToolScope(WithContract(t.Context(), query), false, false)
+			RecordDocumentEvidence(ctx)
+			require.False(t, NeedsEvidenceRetry(ctx, "文档中的接口实现使用函数 F，最新版本号为 v2。"))
+			require.False(t, NeedsSynthesisFallback(ctx))
+			require.Empty(t, FallbackReply(ctx))
+		})
+	}
+}
+
+func TestDisabledLookupAllowsOnlyDocumentedProductAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		query, answer string
+		intent        Intent
+	}{
+		{"产品 X 的最新版本是什么？", "产品手册列出的版本号为 v2。", IntentRelease},
+		{"SDK 的登录函数如何实现？", "SDK 手册说该函数使用令牌登录。", IntentSource},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			parent := WithContract(t.Context(), tc.query)
+			ctx := WithToolScope(parent, tc.intent != IntentSource, tc.intent != IntentRelease)
+			require.True(t, NeedsEvidenceRetry(ctx, tc.answer))
+			require.NotEmpty(t, FallbackReply(ctx))
+			require.False(t, CanRetryEvidence(ctx))
+			RecordDocumentEvidence(ctx)
+			require.False(t, NeedsEvidenceRetry(ctx, tc.answer))
+			require.False(t, NeedsSynthesisFallback(ctx))
+			require.False(t, ShouldHoldStreamingAnswer(ctx))
+			require.Empty(t, FallbackReply(ctx))
+			require.False(t, ReleaseEvidenceObserved(ctx))
+			require.False(t, SourceReadObserved(ctx))
+
+			enabled := WithToolScope(parent, true, true)
+			require.True(t, NeedsEvidenceRetry(enabled, tc.answer))
+			require.True(t, CanRetryEvidence(enabled))
+			require.True(t, NeedsSynthesisFallback(enabled))
+			require.True(t, ShouldHoldStreamingAnswer(enabled))
+			require.NotEmpty(t, FallbackReply(enabled))
+		})
+	}
+}
+
+func TestRepositoryProofCannotBeReplacedByDocumentHit(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		intent Intent
+	}{
+		{"查看仓库代码中登录函数的实现", IntentSource},
+		{"检查仓库中的登录逻辑", IntentSource},
+		{"请核实 GitHub 最新发布", IntentRelease},
+		{"根据 API 文档并核对源码中的错误码", IntentSource},
+		{"请查 GitHub Release 确认 SDK 最新版本", IntentRelease},
+		{"根据文档核对 octo-android 最新版本", IntentRelease},
+		{"请核对 GitHub 上的最新版本号", IntentRelease},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			for _, enabled := range []bool{false, true} {
+				ctx := WithToolScope(WithContract(t.Context(), tc.query), enabled, enabled)
+				require.True(t, Requires(ctx, tc.intent))
+				require.True(t, NeedsEvidenceRetry(ctx, "未经验证"))
+				require.Equal(t, enabled, CanRetryEvidence(ctx))
+				RecordDocumentEvidence(ctx)
+				require.True(t, ShouldHoldStreamingAnswer(ctx))
+				require.True(t, NeedsEvidenceRetry(ctx, "未经验证"))
+				require.True(t, NeedsSynthesisFallback(ctx))
+				require.NotEmpty(t, FallbackReply(ctx))
+				if !enabled {
+					require.Contains(t, FallbackReply(ctx), "当前对话无法")
+				}
+			}
+		})
+	}
+}
+
 func TestDocumentLookupDoesNotRequireSourceEvidence(t *testing.T) {
 	for _, query := range []string{
 		"提到竞品对比的是哪个文件？文件叫什么名字",
@@ -16,6 +99,8 @@ func TestDocumentLookupDoesNotRequireSourceEvidence(t *testing.T) {
 		"请给出资料出处和页码",
 		"表格里那个字段来自哪份报告？",
 		"文件中哪一页提到了最新版本支持导出？",
+		"哪份文件提到了最新版本号？",
+		"哪个文档提到了接口实现、错误码和 SDK 函数？",
 		"提到最新版支持导出的是哪个文件？文件叫什么名字？",
 		"提到最新版支持导出的是哪个文件，能给出页码吗？",
 		"哪个文档提到了接入流程？",
@@ -51,6 +136,7 @@ func TestDocumentLookupPreservesOriginalTermAndExclusions(t *testing.T) {
 }
 
 func TestDocumentLookupKeepsDistinctProofObligations(t *testing.T) {
+	require.Equal(t, IntentRelease, Classify("哪个文档提到了这个产品？另外最新版本是什么？"))
 	require.Equal(t, IntentRelease, Classify("最新版更新了什么？标明文件名"))
 	require.Equal(t, IntentIntegration, Classify("产品是否支持导出，列出文件名"))
 	require.Equal(t, IntentIntegration, Classify("支持导出吗？列出文件名"))
