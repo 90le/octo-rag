@@ -1980,7 +1980,7 @@ import { useRouter } from 'vue-router';
 import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.vue';
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
 import AgentRoleSettings from './AgentRoleSettings.vue';
-import { changedCollaboration, coordinationMode, newAgentRoles } from '@/views/agent/agentRoles';
+import { agentRoles, changedCollaboration, coordinationMode, newAgentRoles, roleChangesMatch } from '@/views/agent/agentRoles';
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue';
 import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
@@ -1998,7 +1998,9 @@ import SettingsModalShell from '@/components/SettingsModalShell.vue'
 import AssistantActionButton from '@/components/assistant/AssistantActionButton.vue'
 import {
   createAgent,
+  getAgentById,
   updateAgent,
+  type CustomAgentConfig,
   listIMChannels,
   type CustomAgent,
   type PlaceholderDefinition,
@@ -5258,6 +5260,19 @@ const hasPlaceholder = (text: string | undefined, placeholder: string): boolean 
   return text.includes(`{{${placeholder}}}`);
 };
 
+async function verifyRoleChanges(id: string, submitted: CustomAgentConfig): Promise<boolean> {
+  if (submitted.collaboration?.mode == null && submitted.department_tag == null &&
+      !agentRoles.some(key => submitted[key] != null)) return true;
+  const tenant = authStore.effectiveTenantId;
+  try {
+    const { data } = await getAgentById(id);
+    return !!tenant && data?.id === id && (data.tenant_id === tenant || (!data.tenant_id && data.is_builtin)) &&
+      !!data.config && roleChangesMatch(submitted, data.config);
+  } catch {
+    return false;
+  }
+}
+
 const handleSave = async () => {
   if (editorInitializing.value || saving.value || props.readOnly || !props.visible) return;
   const generation = editorInitializationGeneration;
@@ -5370,7 +5385,11 @@ const handleSave = async () => {
       markContextualGuideDone('agentCreate')
       currentSection.value = 'basic';
       void loadAgentIntegrationCounts(created.id);
-      MessagePlugin.success(t('agent.messages.created'));
+      // Bind the created ID before readback. A failed verification must never repeat POST.
+      const verified = await verifyRoleChanges(created.id, payload.config);
+      if (generation !== editorInitializationGeneration || !props.visible) return;
+      if (verified) MessagePlugin.success(t('agent.messages.created'));
+      else MessagePlugin.warning(t('agentEditor.roles.verifyFailed'));
       notifyAllowedToolsWarnings(result?.allowed_tools_warnings);
       emit('success', created);
     } else {
@@ -5378,6 +5397,14 @@ const handleSave = async () => {
       payload.config = changedCollaboration(payload.config, editorAgent.value?.config ?? {});
       const updated: any = await updateAgent(formData.value.id, payload);
       if (generation !== editorInitializationGeneration || !props.visible) return;
+      const verified = await verifyRoleChanges(formData.value.id, payload.config);
+      if (generation !== editorInitializationGeneration || !props.visible) return;
+      if (!verified) {
+        // Refresh the list without replaying the write or closing over an unconfirmed change.
+        MessagePlugin.warning(t('agentEditor.roles.verifyFailed'));
+        emit('success');
+        return;
+      }
       MessagePlugin.success(t('agent.messages.updated'));
       emit('success');
       handleClose();

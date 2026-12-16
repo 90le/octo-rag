@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import { channelLabels } from '../i18n/locales/channelLabels'
 import * as webOwner from '../api/agent/webOwner'
 import { fixture, flush } from '../test-utils/vueFixture'
 import * as limits from './collaborationLimits'
@@ -69,7 +71,7 @@ function fullChannel(collaboration?: unknown) {
   }
 }
 
-function panel(t: TestContext, api: Record<string, unknown> = {}) {
+function panel(t: TestContext, api: Record<string, unknown> = {}, translation: object = i18n) {
   const f = fixture(t)
   const auth = reactive({ currentTenantId: 1, effectiveTenantId: 1, admin: true, hasRole() { return this.admin } })
   const writes: { id: string, credentials: Record<string, unknown>, private_preview?: string, enabled?: boolean }[] = []
@@ -78,7 +80,7 @@ function panel(t: TestContext, api: Record<string, unknown> = {}) {
   const notify = (msg: string) => notices.push(msg)
   const write = async (id: string, payload: object) => writes.push(JSON.parse(JSON.stringify({ id, ...payload })))
   const { vm } = f.component(new URL('./IMChannelPanel.vue', import.meta.url), {
-    'vue-i18n': i18n,
+    'vue-i18n': translation,
     'tdesign-vue-next': { MessagePlugin: { success: notify, warning: notify, error: notify } },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/stores/chatResources': { useChatResourcesStore: () => ({
@@ -253,4 +255,28 @@ test('dropping the admin role closes the editor and prevents writes even if conf
   await vm.handleSave()
   assert.equal(writes.length, 0)
   assert.equal(previews.length, 0)
+})
+
+test('changing channel language preserves draft policy, preview and separate runtime status', async t => {
+  const messages = Object.fromEntries(Object.entries(channelLabels).map(([language, channels]) => [
+    language, { octoWorkspace: { channels }, agentEditor: { im: { stepBasic: '1', stepConnection: '2' } }, channelTeam: { tab: '5' } },
+  ]))
+  const { global } = createI18n({ legacy: false, locale: 'zh-CN', fallbackLocale: false, messages })
+  const { vm, writes, previews } = panel(t, {}, { useI18n: () => global })
+  await vm.editChannel(fullChannel(defaults))
+  vm.octoPrivateDraft.mode = 'creator_only'
+  await vm.reviewOctoPrivate()
+  const draft = JSON.stringify(vm.octoPrivateDraft)
+  assert.equal(vm.stepTitles[2], '私聊权限')
+  for (const language of Object.keys(channelLabels) as Array<keyof typeof channelLabels>) {
+    global.locale.value = language
+    const labels = channelLabels[language]
+    assert.equal(vm.stepTitles[2], labels.privateAccess)
+    assert.equal(vm.runtimeDisplay({ enabled: true }).label, labels.enabled)
+    assert.equal(vm.runtimeDisplay({ enabled: true, runtime_status: { state: 'reconnecting' } }).label, labels.reconnecting)
+    assert.equal(vm.currentOctoPreview.token, 'fixture-preview')
+    assert.equal(JSON.stringify(vm.octoPrivateDraft), draft)
+  }
+  assert.equal(previews.length, 1)
+  assert.equal(writes.length, 0)
 })

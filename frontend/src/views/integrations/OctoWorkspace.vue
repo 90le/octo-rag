@@ -1,10 +1,10 @@
 <template>
-  <KnowledgeOperationsLayout title="渠道接入" description="连接 Bot，选择回复的智能体，再设置各群、子区和私聊可以使用的知识。">
+  <KnowledgeOperationsLayout :title="$t('octoWorkspace.channels.title')" :description="$t('octoWorkspace.channels.description')">
     <template #navigation>
-      <nav class="operations-navigation" aria-label="渠道管理">
-        <router-link :to="{name:'knowledgeChannels'}" :aria-current="!isGroups && !isRecords ?'page':undefined">机器人</router-link>
-        <router-link :to="{name:'octoGroups'}" :aria-current="isGroups && !isExperts ? 'page' : undefined">群与子区</router-link>
-        <router-link :to="{name:'knowledgeChannels',query:{view:'records'}}" :aria-current="isRecords ? 'page' : undefined">运行记录</router-link>
+      <nav class="operations-navigation" :aria-label="$t('octoWorkspace.channels.navigation')">
+        <router-link :to="{name:'knowledgeChannels'}" :aria-current="!isGroups && !isRecords ?'page':undefined">{{ $t('octoWorkspace.channels.bots') }}</router-link>
+        <router-link :to="{name:'octoGroups'}" :aria-current="isGroups && !isExperts ? 'page' : undefined">{{ $t('octoWorkspace.channels.groups') }}</router-link>
+        <router-link :to="{name:'knowledgeChannels',query:{view:'records'}}" :aria-current="isRecords ? 'page' : undefined">{{ $t('octoWorkspace.channels.records') }}</router-link>
         <router-link :to="{ name: 'octoGroups', query: { view: 'experts' } }" :aria-current="isExperts ? 'page' : undefined">{{ $t('octoWorkspace.center.title') }}</router-link>
       </nav>
     </template>
@@ -13,9 +13,9 @@
     <OctoScopePanel v-else-if="workspaceKey && isGroups" :key="workspaceKey" :initial-scope-id="initialScopeId" :initial-account="initialAccount" />
     <template v-else-if="workspaceKey">
       <div class="channel-intro">
-        <h2>已连接的 Bot</h2>
+        <h2>{{ $t('octoWorkspace.channels.connected') }}</h2>
         <p>
-          点击机器人管理连接和私聊权限。群与子区可单独设置知识范围。
+          {{ $t('octoWorkspace.channels.intro') }}
           <a :href="docsUrl('imIntegration')" target="_blank" rel="noopener noreferrer">
             {{ $t('agentEditor.im.docLink') }} <t-icon name="link" />
           </a>

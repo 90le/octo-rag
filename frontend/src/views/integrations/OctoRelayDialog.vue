@@ -1,25 +1,42 @@
 <template>
   <t-dialog :visible="visible" attach="body" placement="center" :header="scope ? tr('title') : center(targetId ? 'edit' : 'add')" width="min(674px, 94vw)"
     :close-on-overlay-click="false" :close-on-esc-keydown="!busy" :close-btn="!busy" @close="close">
-    <p v-if="decision !== 'pause'" class="step" role="status" aria-live="polite">
+    <p v-if="testing" class="step">{{ center('simulate') }}</p>
+    <p v-else-if="decision !== 'pause'" class="step" role="status" aria-live="polite">
       {{ decision ? '3 / 3' : stage === 1 ? '1 / 3' : '2 / 3' }} · {{ tr(decision ? 'grant' : stage === 1 ? 'recipient' : 'topic') }}
     </p>
-    <div v-if="decision && current?.rule" ref="decisionPanel" tabindex="-1" class="relay decision">
-      <small>{{ tr('revision', { revision: current.revision }) }} · {{ tr(current.enabled ? 'enabled' : 'disabled') }}</small>
-      <p><strong>{{ current.rule.name }} · {{ tr(current.rule.strategy) }}</strong></p>
+    <div v-if="testing && current?.rule" class="relay">
+      <OctoRelaySimulation :target="current" :editing="current" :sources="sources || (scope ? [scope] : [])"
+        @stale="invalidate" />
+    </div>
+    <div v-else-if="decision && current && reviewedRule" ref="decisionPanel" tabindex="-1" class="relay decision">
+      <small>{{ versionLabel }}</small>
+      <p><strong>{{ reviewedRule.name }} · {{ tr(reviewedRule.strategy) }}</strong></p>
       <p>{{ destinationLabel }}</p>
-      <p>{{ current.rule.responsibility }}</p>
-      <p>{{ tr('scopeCount', { roles: current.rule.roles.map(role => tr(role)).join(' / '), count: current.rule.scope_ids.length }) }}</p>
+      <p>{{ reviewedRule.responsibility }}</p>
+      <p>{{ tr('scopeCount', { roles: reviewedRule.roles.map(role => tr(role)).join(' / '), count: reviewedRule.scope_ids.length }) }}</p>
       <ul>
-        <li v-for="id in current.rule.scope_ids" :key="id">{{ scopeLabel(id) }}</li>
+        <li v-for="id in reviewedRule.scope_ids" :key="id">{{ scopeLabel(id) }}</li>
       </ul>
       <fieldset v-if="decision === 'enable' && preview" :disabled="busy || expired" :aria-label="tr('grant')">
+        <p class="notice"><strong>{{ grantLabel(reviewedRule) }}</strong><br>{{ tr('visibility') }}</p>
+        <p v-if="current.rule?.audience_policy === 'group' && reviewedRule.audience_policy === 'strict'">{{ tr('fallbackStrict') }}</p>
         <p>{{ tr('ownIdentity') }}</p>
-        <p class="notice">{{ tr('terminal') }}</p>
-        <p v-if="current.rule.business_context" class="notice"><strong>{{ tr('outbound') }}</strong><br>{{ current.rule.business_context }}</p>
-        <p>{{ tr('reuse') }} · {{ tr(current.rule.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto') }}</p>
-        <label><input type="checkbox" v-model="readonlyConfirmed"> {{ tr('readonly') }}</label>
-        <label><input type="checkbox" v-model="audienceConfirmed"> {{ tr(current.rule.business_context ? 'audienceContext' : 'audience', { members: preview.member_count, bots: preview.bot_count }) }}</label>
+        <p>{{ tr('consult_expired') }} · {{ describe(reviewedRule, 'consult_expired') }}</p>
+        <small>{{ tr('retrievalRequired') }}</small>
+        <p v-if="reviewedRule.business_context"><strong>{{ tr('outbound') }}</strong><br>{{ reviewedRule.business_context }}</p>
+        <p>{{ tr('reuse') }} · {{ tr(reviewedRule.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto') }}</p>
+        <div v-if="changes.length && current.active_rule" class="notice">
+          <strong>{{ tr('differences') }}</strong>
+          <p v-for="item in changes" :key="item">
+            {{ fieldName(item) }} · {{ describe(current.active_rule, item) }} → {{ describe(reviewedRule, item) }}
+          </p>
+        </div>
+        <details>
+          <summary>{{ tr('directory') }}</summary>
+          <p>{{ tr('audienceInfo', { members: preview.member_count, bots: preview.bot_count }) }}</p>
+          <p>{{ tr('terminal') }}</p>
+        </details>
       </fieldset>
       <template v-else>
         <p><strong>{{ tr('pauseTitle') }}</strong></p>
@@ -98,8 +115,21 @@
       </div>
       <fieldset v-show="stage === 2" :disabled="busy || stale" :aria-label="tr('topic')">
         <p>{{ destinationLabel }}</p>
-        <small v-if="current">{{ tr('revision', { revision: current.revision }) }} · {{ tr(current.enabled ? 'enabled' : 'disabled') }}</small>
-        <p v-if="current?.enabled" class="notice">{{ tr('willPause') }}</p>
+        <small v-if="current">{{ versionLabel }}</small>
+        <details v-if="current?.history?.length">
+          <summary>{{ tr('versions') }}</summary>
+          <t-button v-for="revision in current.history" :key="revision" size="small" variant="text" :disabled="busy || stale"
+            @click="inspect(revision)">{{ tr('viewHistory') }} · {{ tr('revision', { revision }) }}</t-button>
+          <p v-if="historyFailed" role="alert">{{ tr('failedHistory') }}</p>
+          <div v-if="history?.rule" class="notice">
+            <strong>{{ tr('revision', { revision: history.revision }) }} · {{ history.rule.name }}</strong>
+            <p>{{ history.rule.responsibility }}</p>
+            <p>{{ grantLabel(history.rule) }} · {{ tr(history.rule.strategy) }}</p>
+            <p>{{ history.rule.scope_ids.map(scopeLabel).join(' / ') }}</p>
+            <p v-for="field in historyChanges" :key="field">{{ fieldName(field) }} · {{ describe(history.rule, field) }}</p>
+          </div>
+        </details>
+        <p v-if="current?.enabled" class="notice">{{ tr('keepActive') }}</p>
         <p v-if="otherSources" class="notice">{{ tr(adding ? 'attach' : 'shared', { count: otherSources }) }}</p>
         <p v-if="!scope && current?.rule" class="notice">{{ center('review') }}</p>
         <div class="row">
@@ -139,6 +169,29 @@
         </details>
         <details ref="advanced">
           <summary>{{ tr('advanced') }}</summary>
+          <div class="row">
+            <label>{{ tr('purpose') }}
+              <select v-model="rule.purpose" data-field="purpose">
+                <option v-if="current?.rule && !current.rule.purpose" value="">{{ tr('legacy') }}</option>
+                <option value="consult">{{ tr('consult') }}</option>
+                <option value="request">{{ tr('request') }}</option>
+              </select>
+            </label>
+            <label>{{ tr('audience_policy') }}
+              <select v-model="rule.audience_policy" data-field="audience_policy" :disabled="!rule.purpose">
+                <option value="group">{{ tr('groupAudience') }}</option>
+                <option value="strict">{{ tr('strict') }}</option>
+              </select>
+            </label>
+          </div>
+          <small>{{ tr('productApproval') }}</small>
+          <label v-if="rule.purpose">{{ tr('consult_expired') }}
+            <select v-model="rule.consult_expired" data-field="consult_expired">
+              <option :value="false">{{ tr('expiredOnly') }}</option>
+              <option :value="true">{{ tr('expiredOrMissing') }}</option>
+            </select>
+            <small>{{ tr('retrievalRequired') }}</small>
+          </label>
           <label>{{ tr('strategy') }}
             <select v-model="rule.strategy">
               <option v-for="s in strategies" :key="s" :value="s">{{ tr(s) }}</option>
@@ -173,7 +226,10 @@
       </fieldset>
     </div>
     <template #footer>
-      <div v-if="decision" class="footer">
+      <div v-if="testing" class="footer">
+        <t-button variant="outline" @click="finishTest">{{ tr('back') }}</t-button>
+      </div>
+      <div v-else-if="decision" class="footer">
         <small v-if="decision === 'enable'" role="status">{{ expired ? tr('expired') : tr('expiry', { time: expiryLabel }) }}</small>
         <t-button variant="outline" :disabled="busy" @click="clearDecision">{{ tr('back') }}</t-button>
         <t-button :theme="decision === 'enable' ? 'primary' : 'danger'" :disabled="busy || !canConfirm" @click="confirmDecision">
@@ -184,13 +240,15 @@
         <button v-if="problem?.key && !(scope && problem.key === 'scope_ids')" class="locate" type="button" @click="focusProblem">
           {{ tr('locate') }} · {{ problem.key === 'scope_ids' ? center('scope') : tr(problem.key === 'roles' ? 'source' : problem.key) }}
         </button>
-        <small v-else-if="!stale" role="status" :class="{ invalid: !!blocked }">{{ blocked || notice || tr(current?.enabled ? 'willPause' : 'hint') }}</small>
+        <small v-else-if="!stale" role="status" :class="{ invalid: !!blocked }">{{ blocked || notice || tr(current?.enabled ? 'keepActive' : 'hint') }}</small>
         <t-button variant="outline" :disabled="busy" @click="close">{{ tr('cancel') }}</t-button>
         <t-button v-if="current?.enabled && current.rule" variant="outline" theme="danger" :disabled="busy || stale" @click="decision = 'pause'">{{ tr('pause') }}</t-button>
         <t-button v-if="stage === 1" :disabled="busy || stale || !!problem" @click="goTo(2)">{{ tr('next') }}</t-button>
         <template v-else>
           <t-button variant="outline" :disabled="busy" @click="goTo(1)">{{ tr('back') }}</t-button>
           <t-button variant="outline" :disabled="!canSave" @click="save(false)">{{ tr('save') }}</t-button>
+          <t-button v-if="current?.rule && !dirty && !adding" data-action="simulate" variant="outline"
+            :disabled="busy || stale || !!problem" @click="testing = true">{{ center('simulate') }}</t-button>
           <t-button v-if="dirty || adding" :disabled="!canSave" @click="save(true)">{{ tr('saveAndCheck') }}</t-button>
           <t-button v-else :disabled="busy || stale || !current?.rule || !!problem" @click="preflight">{{ tr('check') }}</t-button>
         </template>
@@ -203,6 +261,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import OctoExpertImport from './OctoExpertImport.vue'
+import OctoRelaySimulation from './OctoRelaySimulation.vue'
+import { changedFields, checkVersion, effectiveRule, grant } from './relayVersion'
 import { hasUnknownProfileSections, profilePreviewInput } from './octoExpertPrompt'
 import { availableScopes, directoryBots, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
 import {
@@ -212,23 +272,48 @@ import {
 
 const props = defineProps<{ scope?: OctoScope; source?: string; targetId?: string; sources?: OctoScope[] }>()
 const emit = defineEmits<{ close: [] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const tr = (key: string, params: Record<string, number | string> = {}) => t('octoWorkspace.relay.' + key, params)
 const center = (key: string) => t('octoWorkspace.center.' + key)
 const roles = ['owner', 'admin', 'member'] as const
 const strategies = ['auto', 'local_first', 'product_first', 'joint', 'local_only'] as const
 const exampleKeys = ['aliases', 'positive_examples', 'negative_examples'] as const
 const emptyRule = (): RelayRule => ({
+  purpose: 'consult', audience_policy: 'group', consult_expired: false,
   name: '', responsibility: '', aliases: [], exclusions: [], positive_examples: [], negative_examples: [],
   scope_ids: props.scope ? [props.scope.id] : [], roles: ['owner', 'admin'], strategy: 'auto', business_context: '', reuse_policy: 'auto',
 })
 const rule = ref(emptyRule())
+watch(() => rule.value.purpose, purpose => {
+  if (!purpose) {
+    rule.value.audience_policy = 'strict'
+    rule.value.consult_expired = false
+  }
+}, { flush: 'sync' })
 const lists = ref({ aliases: '', exclusions: '', positive_examples: '', negative_examples: '', answer_exclusions: '' })
 const destination = ref<RelayDestination>({ account_id: '', group_id: '', bot_uid: '' })
 const targets = ref<RelayTarget[]>([]), current = ref<RelayView | null>(null), selected = ref('')
 const connections = ref<OctoBotEntry[]>([]), groups = ref<AvailableOctoScope[]>([]), bots = ref<RelayBot[]>([])
 const busy = ref(false), stale = ref(false)
 const stage = ref<1 | 2>(1)
+const testing = ref(false)
+async function finishTest() {
+  testing.value = false
+  await nextTick()
+  const selector = stale.value ? '.relay [role=alert] button' : '[data-action="simulate"]'
+  form.value?.closest('.t-dialog')?.querySelector<HTMLElement>(selector)?.focus()
+}
+function invalidate() {
+  stale.value = true
+  error.value = tr('conflict')
+}
+const versionLabel = computed(() => {
+  const view = current.value
+  if (!view) return ''
+  return view.pending && view.active_revision
+    ? tr('pendingEdit', { active: view.active_revision, draft: view.revision })
+    : tr('revision', { revision: view.revision }) + ' · ' + tr(view.enabled ? 'enabled' : 'disabled')
+})
 const groupNames = new Map<string, string>(), botNames = new Map<string, string>()
 const groupLabel = computed(() => groupNames.get(JSON.stringify([destination.value.account_id, destination.value.group_id])) || destination.value.group_id)
 const botLabel = computed(() => botNames.get(JSON.stringify([destination.value.account_id, destination.value.group_id, destination.value.bot_uid])) || destination.value.bot_uid)
@@ -259,7 +344,8 @@ const adding = computed(() => !!props.scope && !!current.value?.rule && !current
 const otherSources = computed(() => props.scope ? rule.value.scope_ids.filter(id => id !== props.scope?.id).length : 0)
 const lines = (value: string) => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const payload = computed<RelayRule>(() => ({
-  ...rule.value, name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
+  ...rule.value, consult_expired: !!rule.value.purpose && rule.value.consult_expired === true,
+  name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
   business_context: rule.value.business_context?.trim(), answer_exclusions: lines(lists.value.answer_exclusions),
   exclusions: lines(lists.value.exclusions), aliases: lines(lists.value.aliases),
   positive_examples: lines(lists.value.positive_examples), negative_examples: lines(lists.value.negative_examples),
@@ -348,6 +434,7 @@ onMounted(() => {
 })
 async function close() {
   if (busy.value || !visible.value) return
+  if (testing.value) return finishTest()
   visible.value = false
   await nextTick()
   if (!active) return
@@ -358,7 +445,34 @@ async function close() {
 function same(a: RelayDestination, b: RelayDestination) {
   return a.account_id === b.account_id && a.group_id === b.group_id && a.bot_uid === b.bot_uid
 }
+const history = ref<RelayView>()
+const historyFailed = ref(false)
+const historyChanges = computed(() => history.value?.rule && current.value?.rule
+  ? changedFields(history.value.rule, current.value.rule).filter(key => !['name', 'responsibility', 'purpose', 'audience_policy', 'strategy', 'scope_ids'].includes(key)) : [])
+async function inspect(revision: number) {
+  const target = current.value
+  if (busy.value || stale.value || !target?.history?.includes(revision) || !Number.isSafeInteger(revision)) return
+  busy.value = true
+  historyFailed.value = false
+  history.value = undefined
+  try {
+    const { data } = await readRelayRule(target.id, revision)
+    if (!active || target !== current.value) return
+    if (data.id !== target.id || !same(data, target) || data.revision !== revision || data.enabled || !data.rule) throw new Error()
+    checkVersion(data)
+    history.value = data
+  } catch (e) {
+    if (!active) return
+    if ([403, 409].includes((e as { status?: number })?.status || 0)) invalidate()
+    else historyFailed.value = true
+  } finally {
+    if (active) busy.value = false
+  }
+}
 function edit(view: RelayView | null) {
+  history.value = undefined
+  historyFailed.value = false
+  if (view) checkVersion(view)
   clearDecision()
   previousProfile.value = undefined
   scopeNames.value.clear()
@@ -370,7 +484,7 @@ function edit(view: RelayView | null) {
   destination.value = { account_id: view?.account_id || '', group_id: view?.group_id || '', bot_uid: view?.bot_uid || '' }
   groups.value = []; bots.value = []
   const data = view?.rule
-  rule.value = data ? { ...emptyRule(), ...data, roles: [...data.roles], scope_ids: [...data.scope_ids] } : emptyRule()
+  rule.value = data ? { ...emptyRule(), ...data, ...grant(data), roles: [...data.roles], scope_ids: [...data.scope_ids] } : emptyRule()
   for (const key of ['exclusions', 'answer_exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
   baseline.value = JSON.stringify(payload.value)
 }
@@ -557,6 +671,8 @@ function reload() {
 let detached = false
 function stepBackToTarget(account = '', group = '') {
   detached = true
+  history.value = undefined
+  historyFailed.value = false
   stage.value = 1
   clearDecision()
   current.value = null
@@ -569,7 +685,7 @@ function stepBackToTarget(account = '', group = '') {
   clearSuggestions()
   const defaults = emptyRule()
   Object.assign(rule.value, { roles: defaults.roles, scope_ids: defaults.scope_ids, strategy: defaults.strategy,
-    reuse_policy: defaults.reuse_policy, business_context: '' })
+    ...grant(defaults), reuse_policy: defaults.reuse_policy, business_context: '' })
   baseline.value = ''
   previousProfile.value = undefined
 }
@@ -640,17 +756,53 @@ async function save(andCheck: boolean) {
     if (!same(target, dest) || target.id !== selected.value) throw new Error()
     const { data } = await saveRelayRule(target.id, target.revision, body)
     if (!active) return
-    if (!same(data, target) || data.id !== target.id || data.enabled || !data.rule || data.revision !== target.revision + 1) throw new Error()
+    if (!same(data, target) || data.id !== target.id || !data.rule || data.revision !== target.revision + 1 ||
+        data.enabled !== target.enabled || (target.enabled && (!data.pending ||
+          data.active_revision !== (target.active_revision || target.revision))) ||
+        (data.rule.purpose ?? '') !== body.purpose || (data.rule.consult_expired ?? false) !== body.consult_expired ||
+        (data.rule.audience_policy ?? 'strict') !== body.audience_policy) throw new Error()
     const original = documentText.value
     edit(data)
     documentText.value = original
-    notice.value = tr('saved')
+    notice.value = tr(data.pending ? 'pendingSaved' : 'saved')
   }, true)
   if (saved && andCheck && active) preflight()
 }
 const scopeNames = ref(new Map<string, string>())
 const decision = ref<'enable' | 'pause' | null>(null)
 const decisionPanel = ref<HTMLElement>()
+const reviewedRule = computed(() => {
+  const target = current.value
+  if (decision.value === 'pause') return target?.active_rule || target?.rule
+  return target?.rule && effectiveRule(target.rule, preview.value)
+})
+const changes = computed(() => {
+  const view = current.value
+  return view?.active_rule && view.pending && reviewedRule.value ? changedFields(view.active_rule, reviewedRule.value) : []
+})
+type Change = ReturnType<typeof changedFields>[number]
+function fieldName(key: Change) {
+  if (key === 'scope_ids') return center('scope')
+  return tr(key === 'roles' ? 'source' : key === 'reuse_policy' ? 'reuse' : key)
+}
+function grantLabel(data: RelayRule) {
+  return describe(data, 'audience_policy') + ' · ' + describe(data, 'purpose')
+}
+function describe(data: RelayRule, key: Change): string {
+  switch (key) {
+    case 'purpose': return tr(data.purpose || 'legacy')
+    case 'consult_expired': return tr(data.consult_expired ? 'expiredOrMissing' : 'expiredOnly')
+    case 'audience_policy': return tr(data.audience_policy === 'group' ? 'groupAudience' : 'strict')
+    case 'scope_ids': return data.scope_ids.map(scopeLabel).join(' / ')
+    case 'roles': return data.roles.map(role => tr(role)).join(' / ')
+    case 'strategy': return tr(data.strategy)
+    case 'reuse_policy': return tr(data.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto')
+    default: {
+      const value = data[key]
+      return (Array.isArray(value) ? value.join(' / ') : value) || '—'
+    }
+  }
+}
 watch(decision, async next => {
   await nextTick()
   if (!active) return
@@ -658,17 +810,17 @@ watch(decision, async next => {
   else form.value?.querySelector<HTMLElement>(stage.value === 2 ? '[data-field="name"]' : 'select:not(:disabled),input:not(:disabled)')?.focus({ preventScroll: true })
 })
 const preview = ref<RelayMembership>()
-const readonlyConfirmed = ref(false), audienceConfirmed = ref(false), expired = ref(false)
-const expiryLabel = computed(() => new Date((preview.value?.expires_at || 0) * 1000).toLocaleTimeString())
+const expired = ref(false)
+const expiryLabel = computed(() => new Date((preview.value?.expires_at || 0) * 1000).toLocaleTimeString(locale.value))
 const canConfirm = computed(() => !stale.value && (decision.value === 'pause'
   ? current.value?.enabled
-  : !!preview.value && !expired.value && readonlyConfirmed.value && audienceConfirmed.value && !dirty.value && sourceReady.value))
+  : !!preview.value && !expired.value && !dirty.value && sourceReady.value))
 let expiryTimer: number | undefined
 function clearDecision() {
   window.clearTimeout(expiryTimer)
   decision.value = null
   preview.value = undefined
-  readonlyConfirmed.value = audienceConfirmed.value = expired.value = false
+  expired.value = false
 }
 function scopeLabel(id: string) {
   const name = id === props.scope?.id ? props.source : scopeNames.value.get(id) || available.value.get(id)
@@ -676,7 +828,9 @@ function scopeLabel(id: string) {
 }
 function confirmDecision() {
   const target = current.value, enabling = decision.value === 'enable', proof = preview.value
-  if (!target?.rule || busy.value || !canConfirm.value || target.enabled === enabling) return
+  if (!target?.rule || busy.value || !canConfirm.value || (target.enabled === enabling && !(enabling && target.pending))) return
+  const confirmed = target.rule
+  const unsaved = dirty.value ? captureProfile() : undefined
   void run(async () => {
     let data: Pick<RelayTarget, 'revision' | 'enabled'>
     if (enabling) {
@@ -687,19 +841,22 @@ function confirmDecision() {
       }
       data = (await enableRelay(target.id, {
         revision: target.revision, confirmation_token: proof.confirmation_token,
-        confirm_readonly: readonlyConfirmed.value, confirm_audience: audienceConfirmed.value,
-        ...(target.rule?.business_context ? { confirm_context: true } : {}),
+        ...grant(confirmed),
       })).data
     } else {
       data = (await pauseRelay(target.id, target.revision)).data
     }
     if (!active) return
     if (data.enabled !== enabling || data.revision !== target.revision + 1) throw new Error()
-    target.enabled = data.enabled
-    target.revision = data.revision
-    const item = targets.value.find(item => item.id === target.id)
-    if (item) Object.assign(item, { enabled: data.enabled, revision: data.revision })
-    clearDecision()
+    const { data: updated } = await readRelayRule(target.id)
+    if (!active) return
+    if (!same(updated, target) || updated.id !== target.id || !updated.rule || updated.pending ||
+        updated.enabled !== enabling || updated.revision !== data.revision ||
+        changedFields(enabling ? effectiveRule(confirmed, proof) : confirmed, updated.rule).length) throw { status: 409 }
+    const original = documentText.value
+    edit(updated)
+    documentText.value = original
+    previousProfile.value = unsaved
     notice.value = tr(enabling ? 'activated' : 'paused')
   }, true)
 }
@@ -724,8 +881,9 @@ function preflight() {
       !Number.isSafeInteger(data.bot_count) || data.bot_count < 2 ||
       !Number.isSafeInteger(data.member_count) || data.member_count < data.bot_count) throw new Error()
     scopeNames.value = names
-    if (target.enabled || target.rule?.strategy === 'local_only' || !data.confirmation_token) return
+    if ((target.enabled && !target.pending) || target.rule?.strategy === 'local_only' || !data.confirmation_token) return
     if (!data.expires_at || !Number.isSafeInteger(data.expires_at)) throw new Error()
+    effectiveRule(target.rule!, data)
     const remaining = data.expires_at * 1000 - Date.now()
     expired.value = remaining <= 0
     expiryTimer = window.setTimeout(() => { expired.value = true }, Math.max(0, remaining))

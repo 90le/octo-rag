@@ -1,37 +1,46 @@
 <template>
-  <t-dialog v-model:visible="visible" header="接入群或子区" attach="body" :close-on-overlay-click="false"
-    :confirm-loading="busy" :confirm-btn="{ content: checked ? '确认接入' : '检查接入条件', disabled: !target || loading }" @confirm="next">
-    <template v-if="checked">
-      <p><strong>{{ botOptions.find(b => b.value === account)?.label || account }} / {{ groupOptions.find(g => g.value === group)?.label || group }} / {{ kind === 'main' ? '主群' : checked }}</strong></p>
-      <p class="hint">已核验目标区域。接入后查询绑定和维护授权为空，可到配置页分别设置。</p>
-      <t-button variant="text" :disabled="busy" @click="checked = ''">返回修改</t-button>
-    </template>
-    <template v-else>
-      <p class="hint">选择 Bot 在 Octo 已可访问的区域。接入子区前，先接入同一 Bot 的主群。</p>
-      <label>搜索 Bot<t-input v-model="botQuery" :maxlength="80" clearable placeholder="名称或连接名" :disabled="busy" /></label>
-      <label>Bot 连接<t-select v-model="account" :options="botOptions" :loading="botLoading" :disabled="busy" /></label>
-      <t-button v-if="botRows.length < botTotal" variant="text" :loading="botLoading" @click="loadBots(true)">更多 Bot</t-button>
-      <label>Octo 群<t-select v-model="group" :options="groupOptions" filterable :loading="loading" :disabled="!account || busy" /></label>
-      <label>区域类型
-        <t-radio-group v-model="kind" :disabled="busy">
-          <t-radio-button value="main">主群</t-radio-button><t-radio-button value="child">子区</t-radio-button>
-        </t-radio-group>
-      </label>
-      <label v-if="kind === 'child'">子区<t-select v-model="subarea" :options="areaOptions" filterable :loading="loading" :disabled="!group || busy" /></label>
-      <t-button v-if="kind === 'child' && moreAreas" variant="text" :loading="loading" @click="loadAreas(true)">更多子区</t-button>
-      <t-button v-if="account" variant="text" :disabled="busy || loading" @click="loadGroups">重新读取平台群</t-button>
-    </template>
-    <t-alert v-if="error" theme="error" role="alert">{{ error }}</t-alert>
+  <t-dialog v-model:visible="visible" :header="tr('add')" width="min(520px, 94vw)" :cancel-btn="{ content: t('common.cancel'), disabled: busy }"
+    :close-btn="!busy" :close-on-esc-keydown="!busy" attach="body" @opened="opened" @closed="closed" :close-on-overlay-click="false"
+    :confirm-loading="busy" :confirm-btn="{ content: tr(checked ? 'attachConfirm' : 'preflight'), disabled: !target || loading }" @confirm="next">
+    <div class="attach-form" tabindex="-1" ref="form">
+      <template v-if="checked">
+        <p><strong>{{ botOptions.find(b => b.value === account)?.label || account }} / {{ groupOptions.find(g => g.value === group)?.label || group }} / {{ kind === 'main' ? t('channelTeam.area.main') : checked }}</strong></p>
+        <p class="hint">{{ tr('checked') }}</p>
+        <t-button variant="text" :disabled="busy" @click="checked = ''">{{ tr('back') }}</t-button>
+      </template>
+      <template v-else>
+        <p class="hint">{{ tr('addHint') }}</p>
+        <label>{{ tr('findBot') }}<t-input v-model="botQuery" :maxlength="80" clearable :placeholder="tr('botName')" :disabled="busy" /></label>
+        <label>{{ tr('botConnection') }}<t-select v-model="account" :placeholder="tr('botConnection')" :aria-label="tr('botConnection')" :options="botOptions" :loading="botLoading" :disabled="busy" /></label>
+        <t-button v-if="botRows.length < botTotal" variant="text" :loading="botLoading" @click="loadBots(true)">{{ tr('moreBots') }}</t-button>
+        <label>{{ tr('octoGroup') }}<t-select v-model="group" :placeholder="tr('octoGroup')" :aria-label="tr('octoGroup')" :options="groupOptions" filterable :loading="loading" :disabled="!account || busy" /></label>
+        <label>{{ tr('kind') }}
+          <t-radio-group v-model="kind" :disabled="busy">
+            <t-radio-button value="main">{{ t('channelTeam.area.main') }}</t-radio-button><t-radio-button value="child">{{ tr('sub') }}</t-radio-button>
+          </t-radio-group>
+        </label>
+        <label v-if="kind === 'child'">{{ tr('sub') }}<t-select v-model="subarea" :placeholder="tr('sub')" :aria-label="tr('sub')" :options="areaOptions" filterable :loading="loading" :disabled="!group || busy" /></label>
+        <t-button v-if="kind === 'child' && moreAreas" variant="text" :loading="loading" @click="loadAreas(true)">{{ tr('moreAreas') }}</t-button>
+        <t-button v-if="account" variant="text" :disabled="busy || loading" @click="loadGroups">{{ tr('reloadGroups') }}</t-button>
+      </template>
+      <t-alert v-if="error" theme="error" role="alert">{{ tr(error) }}</t-alert>
+    </div>
   </t-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useScopeDialogFocus } from './octoScopeDialogFocus'
 import { availableScopes, createScope, directoryBots, previewOctoAttachment, type AvailableOctoScope, type OctoBotEntry, type OctoScope } from '@/api/octo'
+
+const { t } = useI18n()
+const tr = (key: string, values: Record<string, string | number> = {}) => t('channelTeam.directory.' + key, values)
 
 const visible = defineModel<boolean>('visible', { default: false })
 const props = defineProps<{ initial: { account_id?: string; group_id?: string; subarea_id?: string } }>()
 const emit = defineEmits<{ saved: [OctoScope] }>()
+const { form, opened, closed } = useScopeDialogFocus(() => visible.value)
 const account = ref(''), group = ref(''), subarea = ref(''), kind = ref('main'), botQuery = ref('')
 const loading = ref(false), botLoading = ref(false), busy = ref(false), error = ref(''), checked = ref('')
 const groups = ref<AvailableOctoScope[]>([]), areas = ref<AvailableOctoScope[]>([]), botRows = ref<OctoBotEntry[]>([])
@@ -70,6 +79,7 @@ onBeforeUnmount(() => { ++version; ++botVersion; ++operation; clearTimeout(timer
 async function loadBots(append = false) {
   const v = ++botVersion
   botLoading.value = true
+  if (error.value === 'loadBots') error.value = ''
   if (!append) { botRows.value = []; botTotal.value = 0 }
   try {
     const { data } = await directoryBots({ filter: 'connected', q: botQuery.value.trim(), limit: 20, offset: append ? botRows.value.length : 0 })
@@ -77,7 +87,7 @@ async function loadBots(append = false) {
       botRows.value = append ? [...botRows.value, ...data.items] : data.items; botTotal.value = data.total
       if (!account.value && data.total === 1 && !botQuery.value) account.value = data.items[0]?.account_id || ''
     }
-  } catch { if (v === botVersion) error.value = '无法读取 Bot 连接。' }
+  } catch { if (v === botVersion) error.value = 'loadBots' }
   finally { if (v === botVersion) botLoading.value = false }
 }
 async function loadGroups() {
@@ -89,7 +99,7 @@ async function loadGroups() {
     if (v !== version) return
     groups.value = data
     if (!data.some(g => g.group_id === group.value)) { group.value = ''; subarea.value = '' }
-  } catch { if (v === version) { group.value = ''; subarea.value = ''; error.value = '无法读取此 Bot 可访问的 Octo 群。' } }
+  } catch { if (v === version) { group.value = ''; subarea.value = ''; error.value = 'loadGroups' } }
   finally { if (v === version) loading.value = false }
   if (v === version) void loadAreas()
 }
@@ -108,7 +118,7 @@ async function loadAreas(append = false) {
   try {
     const { data } = await availableScopes(account.value, group.value, nextAreaPage)
     if (v === version) { areas.value = [...areas.value, ...data]; moreAreas.value = data.length === 100 && nextAreaPage < 100; nextAreaPage++ }
-  } catch { if (v === version) error.value = '无法读取此 Bot 可访问的子区。' }
+  } catch { if (v === version) error.value = 'loadAreas' }
   finally { if (v === version) loading.value = false }
 }
 async function next() {
@@ -128,14 +138,16 @@ async function next() {
     if (v === operation) {
       checked.value = ''
       const status = (e as { status?: number })?.status
-      error.value = status === 409 ? '此区域已接入，或 Bot 身份需要重新核验。' : status === 404 && kind.value === 'child'
-        ? '请先接入此 Bot 的主群，并核对 Bot 是否能访问子区。' : '未能核验或接入区域。请核对 Bot 的连接和平台权限。'
+      error.value = status === 409 ? 'conflict' : status === 404 && kind.value === 'child'
+        ? 'parentRequired' : 'attachFailed'
     }
   } finally { if (v === operation) busy.value = false }
 }
 </script>
 
 <style scoped>
-label { display: grid; gap: 5px; margin: 10px 0; }
+.attach-form { max-height: 56vh; overflow-y: auto; overflow-wrap: anywhere; padding: 2px; }
+.attach-form :deep(.t-radio-group) { display: flex; flex-wrap: wrap; height: auto; }
+label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 10px 0; }
 .hint { color: var(--td-text-color-secondary); line-height: 1.65; }
 </style>

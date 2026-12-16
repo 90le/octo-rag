@@ -5,6 +5,9 @@ export type ExpertPolicy = {
   mode: 'inherit' | 'selected' | 'disabled'
   target_ids: string[]
   revision: number
+  // New agent policies explicitly separate external consultation from team mode.
+  // Absent on scope records and on older servers.
+  external_enabled?: boolean
   strategy: 'inherit' | 'auto' | 'local_first' | 'joint' | 'explicit' | 'local_only'
 }
 

@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|ExpertPolicyButton|OctoRelayDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|ExpertPolicyButton|OctoRelayDialog|OctoRelaySimulation|OctoConnectionDialog|OctoScopeCreateDialog|OctoScopeBatchDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -61,6 +61,15 @@ const modules = {
       agents: [], rawKnowledgeBases: [], prefetchChatInput() {}, ensureAgents() {}, ensureKnowledgeBases() {},
     })
     let target, preflightCount = 0, staleArea = false
+    const history = new Map()
+    const legacy = { id: 'second', name: 'Another', revision: 1, bot_uid: 'peer', group_id: 'dedicated', account_id: 'account', enabled: false }
+    function catalog() {
+      const rule = target.active_rule || target.rule
+      return {
+        ...target, revision: target.active_revision || target.revision, name: rule?.name, scope_ids: rule?.scope_ids,
+        responsibility: rule?.responsibility, agent_count: 2,
+      }
+    }
     export async function get(path) {
       calls.push(path)
       if (path === '/api/v1/system/admin/settings') return [
@@ -80,7 +89,7 @@ const modules = {
       const bot = { name: 'Sender', account_id: 'account', verified: true, connected: true, group_count: 1 }
       const main = { id: 'area', display_name: 'Demo', group_id: 'group', subarea_id: '', account_id: 'account' }
       if (path === '/api/v1/im-channels') data = [{
-        id: 'channel', name: 'Sender', platform: 'octo', agent_id: 'agent', agent_name: 'Expert',
+        id: 'channel', name: 'Sender', tenant_id: 1, platform: 'octo', agent_id: 'agent', agent_name: 'Expert',
         enabled: true, runtime_status: { state: 'reconnecting' },
       }]
       if (path === '/api/v1/agents/agent/im-channels') data = [{
@@ -124,12 +133,16 @@ const modules = {
         name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true,
       }))
       if (path.endsWith('/relay/policies/scope/area')) data = { revision: 0, mode: 'disabled', strategy: 'inherit', target_ids: [] }
-      if (path.includes('/relay/targets?')) data = target ? [
-        { ...target, name: target.rule.name, scope_ids: target.rule.scope_ids, responsibility: target.rule.responsibility, agent_count: 2 },
-        { id: 'second', name: 'Another', revision: 1, bot_uid: 'peer', group_id: 'dedicated', account_id: 'account', enabled: false },
-      ] : []
-      if (path.endsWith('/key/operations')) data = { revision: target.revision, submitted: 8, delivered: 5, answer_rate: 0.75 }
-      if (path.endsWith('/relay/targets/key/rule')) data = target
+      if (path.includes('/relay/targets?')) data = target ? [catalog(), legacy] : []
+      if (path.endsWith('/key/operations')) data = { revision: catalog().revision, submitted: 8, delivered: 5, answer_rate: 0.75 }
+      if (path.endsWith('/relay/targets/key/rule')) data = { ...target, history: [...history.keys()] }
+      if (path.includes('/relay/targets/key/rule?revision=')) {
+        const revision = Number(path.split('=').at(-1))
+        data = { ...target, revision, rule: history.get(revision), enabled: false, pending: false, active_rule: undefined }
+      }
+      if (path.endsWith('/relay/targets/second/rule')) data = { ...legacy, rule: legacy.rule || {
+        ...target.rule, purpose: undefined, audience_policy: undefined, consult_expired: undefined, name: 'Another',
+      } }
       if (path.endsWith('/knowledge-bases/kb')) data = { id: 'kb', name: 'Fixture KB' }
       if (path.includes('/contacts?')) data = [{
         id: 'c1', name: 'Contact ' + auth.effectiveTenantId, uid: 'fixture', knowledge_base_id: 'kb',
@@ -151,6 +164,18 @@ const modules = {
       if (path.endsWith('/octo-permissions')) return { data: {
         decision: 'allowed', reason: 'authorized', knowledge_count: 3, capabilities: { knowledge: 'allowed', files: 'denied', mcp: 'unknown' },
       } }
+      if (path.endsWith('/key/preview') && body.agent_id) {
+        const blocked = body.no_delegation || body.local_only || window.externalOff || !target.enabled
+        const identified = body.agent_id === 'agent' && body.role !== 'unverified'
+        const ambiguous = body.question === 'Ambiguous'
+        const candidate = !blocked && identified && !ambiguous
+        return { data: {
+          revision: catalog().revision, dry_run: true, sent: false, candidate,
+          action: ambiguous ? 'clarify' : candidate ? 'delegate' : 'local',
+          reason: ambiguous ? 'ambiguous' : candidate ? 'model_choice' : body.local_only || body.no_delegation ? 'local_only' : 'unavailable',
+          proposed_question: candidate ? 'Example from the approved context?' : 'Do not disclose',
+        } }
+      }
       if (path.endsWith('/key/preview') && body.question === 'Unknown') return { data: {
         revision: target.revision, dry_run: true, sent: false, candidate: false, reason: 'unrecognized_reason'
       } }
@@ -168,13 +193,18 @@ const modules = {
         target = { ...body, id: 'key', revision: 1, enabled: false }
         return { data: target }
       }
+      if (path.endsWith('/relay/targets/second/rule')) {
+        Object.assign(legacy, { revision: body.revision + 1, rule: body.rule })
+        return { data: { ...legacy } }
+      }
       if (path.endsWith('/relay/targets/key/rule')) {
         if (body.rule.business_context === 'blocked') throw { status: 400, code: 'octo_relay_invalid_field', field: 'business_context', line: 1 }
         if (body.revision === 2) {
           target = { ...target, revision: 3, rule: { ...target.rule, scope_ids: ['other', 'area'] } }
           throw { status: 409 }
         }
-        target = { ...target, enabled: false, revision: body.revision + 1, rule: body.rule }
+        if (target.rule) history.set(target.revision, target.rule)
+        target = { ...target, pending: target.enabled, revision: body.revision + 1, rule: body.rule, history: [...history.keys()] }
         return { data: target }
       }
       if (path.endsWith('/preflight')) {
@@ -183,6 +213,7 @@ const modules = {
           revision: target.revision, enabled: target.enabled, membership: 'verified', member_count: 4, bot_count: 2,
           delegation: 'not_checked', delivery: 'not_checked',
           affected_scopes: target.rule.scope_ids.map(id => ({ id, display_name: id === 'other' ? '其他区域' : '当前区域' })),
+          effective_audience_policy: window.strictAudience ? 'strict' : target.rule.audience_policy || 'strict',
           confirmation_token: 'preview-' + preflightCount,
           expires_at: Math.floor(Date.now()/1000) + (preflightCount === 2 ? -10 : 300),
           blocked_reason: preflightCount === 3 ? 'source_unavailable' : undefined,
@@ -190,7 +221,12 @@ const modules = {
       }
       if (path.endsWith('/enable') || path.endsWith('/pause')) {
         if (body.revision !== target.revision || body.confirmation_token === 'preview-5') throw { status: 409 }
-        target = { ...target, revision: target.revision + 1, enabled: path.endsWith('/enable') }
+        const enabled = path.endsWith('/enable')
+        const rule = enabled && window.strictAudience ? { ...target.rule, audience_policy: 'strict' } : target.rule
+        history.set(target.revision, target.rule)
+        target = { ...target, revision: target.revision + 1, enabled, rule, pending: false,
+          active_revision: enabled ? target.revision + 1 : undefined, active_rule: enabled ? rule : undefined,
+        }
         return { data: { revision: target.revision, enabled: target.enabled } }
       }
       if (path !== '/api/v1/octo/business/report-schedules/weekly/runs') throw new Error('unexpected fixture write')
@@ -288,6 +324,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       await products.getByText(heading, { exact: true }).waitFor()
       assert.equal(await products.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
       assert.doesNotMatch(await products.innerText(), /channelTeam\.|octoWorkspace\.|agentEditor\./)
+      assert.doesNotMatch(await page.locator('.octo-management').innerText(), /channelTeam\.|octoWorkspace\./)
     }
     await page.setViewportSize({ width: 1400, height: 900 })
     await products.getByText('外部专家权限 ›').click()
@@ -341,9 +378,8 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await capture('product-activation')
     const activate = page.getByRole('button', { name: '确认启用', exact: true })
     const back = page.getByRole('button', { name: '返回', exact: true })
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/只转询脱敏/).check()
-    assert.equal(await activate.isDisabled(), true)
+    assert.equal(await activate.isEnabled(), true)
+    assert.equal(await relay.locator('input[type=checkbox]').count(), 0)
     await back.click()
     await relay.getByLabel('产品名称').fill('Local')
     assert.equal(await check.count(), 0)
@@ -426,11 +462,10 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await activate.count(), 0)
     await check.click()
     await relay.getByText(/其他区域/).waitFor()
+    await relay.locator('details > summary').click()
     await relay.getByText(/可直接回复正文/).waitFor()
     assert.equal(await relay.getByText(/RELAY_DONE/).count(), 0)
-    await relay.getByLabel(/全部 4 名成员/).check()
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/只转询脱敏/).check()
+    assert.equal(await relay.locator('input[type=checkbox]').count(), 0)
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
     const pause = page.getByRole('button', { name: '暂停转询', exact: true })
@@ -443,14 +478,13 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     const changes = await page.evaluate(() => window.workspaceFixture.calls.filter(call => /\/(enable|pause)$/.test(call.path)))
     assert.deepEqual(changes, [
       { path: targets + '/key/enable', body: {
-        revision: 4, confirmation_token: 'preview-4', confirm_readonly: true, confirm_audience: true,
+        revision: 4, confirmation_token: 'preview-4', purpose: 'consult', audience_policy: 'group', consult_expired: false,
       } },
       { path: targets + '/key/pause', body: { revision: 5 } },
     ])
     // A membership change between preview and activation must invalidate the grant.
     await check.click()
-    await relay.getByLabel(/全部 4 名成员/).check()
-    await relay.getByLabel(/只转询脱敏/).check()
+    await activate.waitFor()
     await activate.click()
     await relay.getByText(/配置或身份已变化/).waitFor()
     assert.equal(await activate.count(), 0)
@@ -532,15 +566,13 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
       aliases: ['Dashboard'], exclusions: ['Shipping'], positive_examples: ['Filter by date?'] })
     await check.click()
     await relay.getByText(/Advertising reports/).waitFor()
-    await relay.getByLabel(/只转询脱敏/).check()
-    assert.equal(await activate.isDisabled(), true)
-    await relay.getByLabel(/都可以看到问答和上述业务背景/).check()
+    assert.equal(await relay.locator('input[type=checkbox]').count(), 0)
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
-    assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.at(-1).body), {
-      revision: 7, confirmation_token: 'preview-6', confirm_readonly: true, confirm_audience: true, confirm_context: true,
+    assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.filter(c => c.path).at(-1).body), {
+      revision: 7, confirmation_token: 'preview-6', purpose: 'consult', audience_policy: 'group', consult_expired: false,
     })
-    await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
+    await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await relay.waitFor({ state: 'detached' })
     await page.getByRole('link', { name: '外部专家' }).click()
     await expectWorkspace('/platform/channels/octo?view=experts', '.experts')
@@ -553,7 +585,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     const count = (await expertWrites()).length
     await row.getByText('运行记录').click()
     await page.getByText('75.0%').waitFor()
-    await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
+    await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await row.getByText('模拟匹配').click()
     const simulation = page.locator('.simulation')
     await simulation.getByPlaceholder('输入模拟问题').fill('Example?')
@@ -575,7 +607,54 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText('暂时无法判断是否匹配。').waitFor()
     assert.deepEqual((await expertWrites()).slice(count).map(v => v.path), Array(3).fill(targets + '/key/preview'))
-    await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
+    const ask = simulation.getByRole('button', { name: '模拟匹配' })
+    const question = simulation.getByPlaceholder('输入模拟问题')
+    const agent = simulation.locator('[data-mode=agent]')
+    const role = simulation.locator('select').nth(1)
+    const turnLimit = simulation.locator('[data-mode=limit]')
+    await role.selectOption('unverified')
+    assert.equal(await ask.isDisabled(), true)
+    await simulation.getByText(/无法核验身份/).waitFor()
+    await role.selectOption('admin')
+    await agent.selectOption('agent')
+    await question.fill('Which report?')
+    await ask.click()
+    await simulation.getByText('拟转达的问题 · Example from the approved context?').waitFor()
+    await simulation.getByText('原问题 · Which report?').waitFor()
+    assert.deepEqual((await expertWrites()).at(-1).body, {
+      scope_id: 'other', role: 'admin', question: 'Which report?', agent_id: 'agent',
+    })
+    await capture('simulation')
+    await page.setViewportSize({ width: 375, height: 812 })
+    for (const language of ['en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'ru-RU', 'zh-CN']) {
+      await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
+      assert.doesNotMatch(await simulation.innerText(), /octoWorkspace\./)
+      assert.equal(await simulation.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
+    }
+    await capture('simulation-narrow')
+    await page.setViewportSize({ width: 1400, height: 900 })
+    await question.fill('Ambiguous')
+    await ask.click()
+    await simulation.locator('[data-result=ambiguous]').waitFor()
+    assert.doesNotMatch(await simulation.innerText(), /Do not disclose|approved context/)
+    await question.fill('Which report?')
+    await turnLimit.selectOption('lead')
+    await ask.click()
+    await simulation.getByText(/本轮只由入口智能体回答/).waitFor()
+    assert.equal((await expertWrites()).at(-1).body.no_delegation, true)
+    await turnLimit.selectOption('local')
+    await ask.click()
+    await simulation.locator('[data-result=local_only]').waitFor()
+    assert.equal((await expertWrites()).at(-1).body.local_only, true)
+    await turnLimit.selectOption('')
+    await page.evaluate(() => { window.externalOff = true })
+    await ask.click()
+    await simulation.locator('[data-result=unavailable]').waitFor()
+    assert.doesNotMatch(await simulation.innerText(), /Do not disclose|approved context/)
+    assert.equal((await expertWrites()).slice(count).every(call => call.path === targets + '/key/preview'), true)
+    await page.evaluate(() => { window.externalOff = false })
+    await page.keyboard.press('Escape')
+    await simulation.waitFor({ state: 'detached' })
     await row.getByText('配置', { exact: true }).click()
     await next.waitFor()
     await relay.locator('.t-select__wrap').click()
@@ -583,11 +662,72 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByText('哪些人可以发起转询').click()
     await next.click()
     await relay.getByText(/变更将影响/).waitFor()
-    await page.getByText('保存草稿').click()
-    await page.getByText(/草稿已保存/).waitFor()
+    await relay.getByText('策略、别名、业务背景与示例').click()
+    await relay.locator('[data-field=purpose]').selectOption('request')
+    await relay.locator('[data-field=consult_expired]').selectOption({ index: 1 })
+    await save.click()
+    await page.getByText(/新草稿已保存/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body.rule.scope_ids, ['other', 'area', 'extra'])
-    await page.locator('.t-dialog').getByText('关闭', { exact: true }).click()
+    await relay.getByText('生效版本 8 · 待启用版本 9').waitFor()
+    // A saved edit must not interrupt the running route. Simulating the draft
+    // cannot consult a new source with the running version's permission.
+    const testSaved = page.locator('[data-action=simulate]')
+    await testSaved.click()
+    await simulation.locator('[data-version="9"]').waitFor()
+    await areaSelect.selectOption('extra')
+    await question.fill('Example?')
+    await ask.click()
+    await simulation.locator('[data-result="match:alias"]').waitFor()
+    await agent.selectOption('agent')
+    await simulation.locator('[data-version="8"]').waitFor()
+    assert.equal(await ask.isDisabled(), true)
+    await areaSelect.selectOption('other')
+    await ask.click()
+    await simulation.locator('[data-result=model_choice]').waitFor()
+    await page.keyboard.press('Escape')
+    await simulation.waitFor({ state: 'detached' })
+    await testSaved.waitFor()
+    await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
+    await row.getByText(/2 个区域/).waitFor()
+    await row.getByText('有待启用的修改').waitFor()
+    await row.getByText('配置', { exact: true }).click()
+    await next.click()
+    await relay.getByText('生效版本 8 · 待启用版本 9').waitFor()
+    await relay.locator('details').filter({ has: page.locator('button') }).first().locator('summary').click()
+    await relay.getByRole('button', { name: /查看此版本.*版本 8/ }).click()
+    await relay.locator('.notice').getByText(/版本 8 · Edited/).waitFor()
+    await page.evaluate(() => { window.strictAudience = true })
+    await check.click()
+    await relay.getByText(/产品咨询 → 咨询与办理请求/).waitFor()
+    await relay.getByText(/严格名册核验/).waitFor()
+    await capture('product-revision')
+    await activate.click()
+    await page.getByText(/已启用转询/).waitFor()
+    assert.deepEqual((await expertWrites()).at(-1).body, {
+      revision: 9, confirmation_token: 'preview-7', purpose: 'request', audience_policy: 'group', consult_expired: true,
+    })
+    await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await row.getByText(/3 个区域/).waitFor()
+    // Legacy rows have no declared purpose. A name-only edit preserves
+    // strict visibility and never enables requests or wider lookup rights.
+    await center.locator('tr').filter({ hasText: 'Another' }).getByText('配置', { exact: true }).click()
+    await next.click()
+    await relay.getByText('策略、别名、业务背景与示例').click()
+    const audience = relay.locator('[data-field=audience_policy]')
+    assert.equal(await audience.isDisabled(), true)
+    await relay.locator('[data-field=purpose]').selectOption('request')
+    await audience.selectOption('group')
+    await relay.locator('[data-field=purpose]').selectOption('')
+    assert.equal(await audience.isDisabled(), true)
+    assert.equal(await audience.inputValue(), 'strict')
+    await relay.getByLabel('产品名称').fill('Renamed')
+    await save.click()
+    await page.getByText('草稿已保存，未启用。').waitFor()
+    const legacyRule = (await expertWrites()).at(-1).body.rule
+    assert.equal(legacyRule.purpose, '')
+    assert.equal(legacyRule.audience_policy, 'strict')
+    assert.equal(legacyRule.consult_expired, false)
+    await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await center.getByText(/新增专家/).click()
     await relay.getByLabel('发问连接').waitFor()
     assert.equal(await relay.getByLabel('产品名称').inputValue(), '')
@@ -657,6 +797,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await page.getByText(/选择其他区域/).click()
     await page.getByRole('button', { name: '主群', exact: true }).click()
     await page.getByText('主群 · Bot 配置对照').waitFor()
+    await page.waitForFunction(() => document.activeElement?.matches('.section-title'))
     await page.setViewportSize({ width: 1400, height: 900 })
     await page.evaluate(() => {
       window.workspaceFixture.ui.openSettings()

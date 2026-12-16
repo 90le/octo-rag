@@ -1,4 +1,5 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { channelLabels } from '../../i18n/locales/channelLabels';
 
 interface WebOwnerApi {
   get: (id: string) => Promise<{ bound: boolean }>;
@@ -6,17 +7,23 @@ interface WebOwnerApi {
   unbind: (id: string) => Promise<unknown>;
 }
 
-export function useWebOwnerBinding(api: WebOwnerApi) {
+type OwnerError = 'ownerLoadFailed' | 'ownerUnchanged' | 'ownerUnknown';
+
+export function useWebOwnerBinding(
+  api: WebOwnerApi,
+  translate: (key: OwnerError) => string = key => channelLabels['zh-CN'][key],
+) {
   const bound = ref<boolean | null>(null);
   const loading = ref(false);
-  const error = ref('');
+  const errorKey = ref<OwnerError | ''>('');
+  const error = computed(() => errorKey.value ? translate(errorKey.value) : '');
   let version = 0;
 
   function reset() {
     version++;
     bound.value = null;
     loading.value = false;
-    error.value = '';
+    errorKey.value = '';
   }
 
   async function read(id: string) {
@@ -28,13 +35,13 @@ export function useWebOwnerBinding(api: WebOwnerApi) {
   async function load(id: string) {
     const request = ++version;
     bound.value = null;
-    error.value = '';
+    errorKey.value = '';
     loading.value = true;
     try {
       const value = await read(id);
       if (request === version) bound.value = value;
     } catch {
-      if (request === version) error.value = '无法读取绑定状态，请重试。';
+      if (request === version) errorKey.value = 'ownerLoadFailed';
     } finally {
       if (request === version) loading.value = false;
     }
@@ -44,21 +51,21 @@ export function useWebOwnerBinding(api: WebOwnerApi) {
     if (loading.value || bound.value === null || bound.value === desired) return false;
     const request = ++version;
     loading.value = true;
-    error.value = '';
+    errorKey.value = '';
     try {
       await (desired ? api.bind(id) : api.unbind(id));
       const value = await read(id);
       if (request !== version) return false;
       bound.value = value;
       if (value !== desired) {
-        error.value = '操作后状态未改变，请重试。';
+        errorKey.value = 'ownerUnchanged';
         return false;
       }
       return true;
     } catch {
       if (request === version) {
         bound.value = null;
-        error.value = '操作或状态核验失败，结果未知，请重新读取状态。';
+        errorKey.value = 'ownerUnknown';
       }
       return false;
     } finally {

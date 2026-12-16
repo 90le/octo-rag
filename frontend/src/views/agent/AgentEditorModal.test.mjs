@@ -39,7 +39,7 @@ test('the agent editor marks rerank required only for the built-in knowledge sea
 test('editing an agent closes the editor after a successful save', () => {
   assert.match(
     source,
-    /await updateAgent\(formData\.value\.id, payload\);\s*if \(generation !== editorInitializationGeneration \|\| !props\.visible\) return;\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
+    /await updateAgent\(formData\.value\.id, payload\);\s*if \(generation !== editorInitializationGeneration \|\| !props\.visible\) return;\s*const verified = await verifyRoleChanges\(formData\.value\.id, payload\.config\);[\s\S]*?if \(!verified\) \{[^}]*return;\s*\}\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
   )
 })
 
@@ -50,7 +50,8 @@ test('the first successful create stays open for integration setup', () => {
 
   assert.ok(createBranch, 'expected to find the create branch')
   assert.doesNotMatch(createBranch, /handleClose\(\)/)
-  assert.match(createBranch, /savedAgent\.value = created;/)
+  assert.match(createBranch, /savedAgent\.value = created;[\s\S]*await verifyRoleChanges\(created\.id, payload\.config\)/)
+  assert.equal(createBranch.match(/await createAgent\(/g)?.length, 1)
 })
 
 test('save button labels distinguish create from save-and-close', () => {

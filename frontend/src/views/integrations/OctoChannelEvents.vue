@@ -1,39 +1,103 @@
 <template>
   <component :is="inline ? 'section' : Drawer" v-bind="inline ? {} : drawerProps" @update:visible="visible = $event">
-    <p>最近 100 条有效消息的处理状态。这里只显示投递信息，不显示聊天正文或密钥。</p><t-button variant="outline" :loading="loading" @click="load">刷新状态</t-button>
-    <t-alert v-if="error" theme="error">{{ error }}</t-alert>
-    <t-table :data="rows" :columns="columns" :loading="loading" row-key="message_id" :empty="error?'无法读取状态，请重试':'尚无有效消息处理记录'">
-      <template #state="{row}"><t-tag :theme="row.state==='failed'?'danger':row.state==='delivered'?'success':'default'">{{ states[row.state] || row.state }}</t-tag></template>
-      <template #error_code="{row}">{{ errors[row.error_code] || row.error_code || '—' }}</template>
-      <template #updated_at="{row}">{{ new Date(row.updated_at).toLocaleString() }}</template>
-      <template #source="{row}">
-        <router-link v-if="row.session_id" :to="{name:'chat',params:{chatid:row.session_id}}">查看原会话</router-link>
+    <p>{{ t('octoWorkspace.channels.eventsHint') }}</p>
+    <t-button variant="outline" :loading="loading" @click="load">{{ t('octoWorkspace.channels.refresh') }}</t-button>
+    <t-alert v-if="error" theme="error" role="alert">{{ t('octoWorkspace.channels.statusFailed') }}</t-alert>
+    <t-table :data="rows" :columns="columns" :loading="loading" row-key="message_id"
+      :empty="error ? t('octoWorkspace.channels.statusRetry') : t('octoWorkspace.channels.noEvents')">
+      <template #state="{ row }">
+        <t-tag :theme="row.state === 'failed' ? 'danger' : row.state === 'delivered' ? 'success' : 'default'">
+          {{ eventLabel(row.state) }}
+        </t-tag>
+      </template>
+      <template #error_code="{ row }">{{ eventLabel(row.error_code) }}</template>
+      <template #updated_at="{ row }">{{ eventTime(row.updated_at) }}</template>
+      <template #source="{ row }">
+        <router-link v-if="row.session_id" :to="{ name: 'chat', params: { chatid: row.session_id } }">
+          {{ t('octoWorkspace.channels.viewSource') }}
+        </router-link>
         <span v-else>—</span>
       </template>
-      <template #message_id="{row}"><small>{{ row.message_id }}</small></template>
-    </t-table><p>“无需回复”是正常结束；投递重试只发送已生成的答案，不会再次执行知识操作。</p>
+      <template #message_id="{ row }"><small>{{ row.message_id }}</small></template>
+    </t-table>
+    <p>{{ t('octoWorkspace.channels.deliveryHint') }}</p>
   </component>
 </template>
+
 <script setup lang="ts">
 import { Drawer } from 'tdesign-vue-next'
-import { computed, onBeforeUnmount,ref,watch } from 'vue'
-import { channelEvents,type OctoChannelEvent } from '@/api/octo'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { channelEvents, type OctoChannelEvent } from '@/api/octo'
 import { useAuthStore } from '@/stores/auth'
-const visible=defineModel<boolean>('visible',{default:false}),props=defineProps<{channelId:string;channelName:string;inline?:boolean}>(),auth=useAuthStore()
+
+const visible = defineModel<boolean>('visible', { default: false })
+const props = defineProps<{ channelId: string; channelName: string; inline?: boolean }>()
+const auth = useAuthStore()
+const { t, locale } = useI18n()
 const drawerProps = computed(() => ({
-  visible: visible.value, attach: 'body', header: (props.channelName || 'Octo 渠道') + ' · 消息处理记录',
+  visible: visible.value, attach: 'body',
+  header: (props.channelName || t('octoWorkspace.channels.channel')) + ' · ' + t('octoWorkspace.channels.events'),
   size: 'min(780px, 100vw)', footer: false, closeBtn: true, closeOnEscKeydown: true,
 }))
-const rows=ref<OctoChannelEvent[]>([]),loading=ref(false),error=ref('');let version=0
-const states:Record<string,string>={queued:'等待处理',processing:'处理中',reply_pending:'等待重试投递',delivered:'已回复',finished:'已结束（无需回复）',ignored:'权限变更，未发送',failed:'处理失败'}
-const errors:Record<string,string>={dispatch_failed:'消息未能进入处理队列',send_failed:'回复发送失败',delivery_not_acknowledged:'平台未确认收到回复',authorization_changed:'权限已变更',execution_interrupted:'处理被中断',delivery_retry_exhausted:'已达到投递重试上限',invalid_stored_input:'消息记录无法恢复'}
-const columns=[{colKey:'state',title:'状态',width:160},{colKey:'attempts',title:'投递次数',width:90},{colKey:'error_code',title:'说明',minWidth:200},{colKey:'updated_at',title:'最后更新',minWidth:180},{colKey:'source',title:'原会话',width:110},{colKey:'message_id',title:'消息编号',minWidth:230}]
-async function load(){const v=++version;if(!props.channelId)return;loading.value=true;error.value='';rows.value=[];try{const result=await channelEvents(props.channelId);if(v===version)rows.value=result.data}catch{if(v===version)error.value='消息状态读取失败，请检查当前工作区权限。'}finally{if(v===version)loading.value=false}}
-watch(() => [visible.value, props.channelId], () => {
+const rows = ref<OctoChannelEvent[]>([])
+const loading = ref(false)
+const error = ref(false)
+let version = 0
+const codes = new Set([
+  'queued', 'processing', 'reply_pending', 'delivered', 'finished', 'ignored', 'failed',
+  'dispatch_failed', 'send_failed', 'delivery_not_acknowledged', 'authorization_changed',
+  'execution_interrupted', 'delivery_retry_exhausted', 'invalid_stored_input',
+])
+function eventLabel(code?: string) {
+  return code && codes.has(code) ? t('octoWorkspace.channels.' + code) : code || '—'
+}
+function eventTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(locale.value)
+}
+const columns = computed(() => [
+  { colKey: 'state', title: t('octoWorkspace.channels.state'), minWidth: 180 },
+  { colKey: 'attempts', title: t('octoWorkspace.channels.attempts'), minWidth: 100 },
+  { colKey: 'error_code', title: t('octoWorkspace.channels.details'), minWidth: 200 },
+  { colKey: 'updated_at', title: t('octoWorkspace.channels.updated'), minWidth: 180 },
+  { colKey: 'source', title: t('octoWorkspace.channels.source'), minWidth: 110 },
+  { colKey: 'message_id', title: t('octoWorkspace.channels.messageId'), minWidth: 230 },
+])
+function reset() {
   version++
   rows.value = []
-  if ((props.inline || visible.value) && props.channelId) void load()
+  loading.value = false
+  error.value = false
+}
+async function load() {
+  reset()
+  if (!props.channelId) return
+  const request = version
+  loading.value = true
+  try {
+    const result = await channelEvents(props.channelId)
+    if (request === version) rows.value = result.data
+  } catch {
+    if (request === version) error.value = true
+  } finally {
+    if (request === version) loading.value = false
+  }
+}
+watch(() => [visible.value, props.channelId], () => {
+  if (props.inline || visible.value) void load()
+  else reset()
 }, { immediate: true })
-watch(()=>auth.effectiveTenantId,()=>{version++;rows.value=[];visible.value=false});onBeforeUnmount(()=>{version++})
+watch(() => auth.effectiveTenantId, () => {
+  reset()
+  visible.value = false
+})
+onBeforeUnmount(() => { version++ })
 </script>
-<style scoped>p{font-size:13px;color:var(--td-text-color-secondary);line-height:1.65}.t-table{margin-top:16px}small{overflow-wrap:anywhere}</style>
+
+<style scoped>
+p { font-size: 13px; color: var(--td-text-color-secondary); line-height: 1.65; }
+.t-table { margin-top: 16px; }
+.t-table :deep(.t-tag) { height: auto; white-space: normal; overflow-wrap: anywhere; }
+small { overflow-wrap: anywhere; }
+</style>
