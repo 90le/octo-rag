@@ -12,12 +12,21 @@ export default {
     takeoverHint: 'Taking over ends this subtask. Enter the result to send to the lead agent.',
     bytes: '{used}/{max} bytes',
     submit: 'Submit result',
+    syncing: 'Syncing',
+    files: 'Available files: {count}',
+    wait: {
+      ask_user: 'Needs input',
+      tool_approval: 'Awaiting approval',
+      mcp_oauth: 'Sign-in required',
+      product_reply: 'Waiting for a product reply'
+    },
     status: {
       paused: 'Paused',
       timed_out: 'Timed out',
       taken_over: 'Taken over'
     },
     phase: {
+      partial: 'Some subtasks completed',
       active: 'Coordinating',
       summarizing: 'Lead agent is summarizing',
       cancelling: 'Stopping',

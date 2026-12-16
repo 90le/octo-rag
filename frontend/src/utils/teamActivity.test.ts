@@ -41,6 +41,8 @@ test('private usage is bound to the correct group, task generation and administr
   assert.equal(taskDetails(status, undefined, true).size, 0)
   for (const stale of [{ ...remote, group_id: 'elsewhere' }, { ...remote, revision: 9 },
     { ...remote, tasks: [{ ...task, usage, run_id: 'other' }] },
+    { ...remote, tasks: [{ ...task, usage, session_id: 'other' }] },
+    { ...remote, tasks: [{ ...task, usage, prompt_id: 'other' }] },
     { ...remote, tasks: [{ ...task, usage, control_version: 1 }] }]) {
     assert.equal(taskDetails(status, stale, true).size, 0)
   }
@@ -61,7 +63,8 @@ test('estimates never combine currencies or invent usage and cost for missing en
 test('completed children do not finish the group, paused tasks require attention and timeouts count separately', () => {
   const group = { ...status, tasks: ['succeeded', 'taken_over', 'timed_out'].map(s => ({ ...task, status: s })) }
   assert.deepEqual(teamSummary(group, false), { total: 3, finished: 2, failed: 1, pending: 0, phase: 'summarizing' })
-  assert.equal(teamSummary(group, true).phase, 'completed')
+  assert.equal(teamSummary(group, true).phase, 'partial')
+  assert.equal(teamSummary({ ...group, tasks: group.tasks.slice(0, 2) }, true).phase, 'completed')
   assert.equal(teamSummary({ ...group, status: 'cancelled' }, true).phase, 'cancelled')
   group.tasks.push({ ...task, status: 'paused' })
   assert.equal(teamSummary(group, false).pending, 1)
@@ -69,6 +72,16 @@ test('completed children do not finish the group, paused tasks require attention
   for (const s of ['paused', 'timed_out', 'taken_over']) {
     assert.equal(collaborationStatusKey(s), 'teamActivity.status.' + s)
     assert.equal(collaborationTasks({ tasks: [{ ...task, status: s }] })[0].status, s)
+  }
+})
+
+test('a product reply is not a user action and an old reason cannot override a terminal state', () => {
+  const tasks = (['ask_user', 'tool_approval', 'mcp_oauth', 'product_reply'] as const)
+    .map(wait_reason => ({ ...task, status: 'waiting', wait_reason }))
+  assert.equal(teamSummary({ ...status, tasks }, false).pending, 3)
+  for (const view of collaborationTasks({ tasks })) {
+    assert.equal(collaborationStatusKey(view.status, view.waitReason), 'teamActivity.wait.' + view.waitReason)
+    assert.equal(collaborationStatusKey('cancelled', view.waitReason), 'agentStream.collaboration.status.cancelled')
   }
 })
 

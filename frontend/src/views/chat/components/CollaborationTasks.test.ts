@@ -45,6 +45,16 @@ test('controlled children show localized states without old tool progress or int
   }
 })
 
+test('wait reasons are localized and never display stale tool activity', async () => {
+  for (const [waitReason, label] of [['ask_user', '待补充信息'], ['tool_approval', '待审批'],
+    ['mcp_oauth', '待认证'], ['product_reply', '等待产品答复']]) {
+    const html = await render({ task: { displayName: '核查', status: 'running', waitReason,
+      progress: { tool_name: 'web_search' } } })
+    assert.ok(html.includes(label))
+    assert.doesNotMatch(html, /搜索网页|is-running|teamActivity\./)
+  }
+})
+
 test('slim visitor history never renders missing private team keys', async () => {
   const html = await render({ disabled: true, task: { displayName: '核查', status: 'paused' } }, embedZh)
   assert.match(html, /状态未知/)

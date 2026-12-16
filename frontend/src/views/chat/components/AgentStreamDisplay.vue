@@ -5,10 +5,11 @@
       <ChildAgentStream :key="selectedChild.id + ':' + selectedChild.runId" :task="selectedChild" />
     </t-drawer>
 
-    <TeamActivity v-if="canInspectTeam && hasCollaborationTasks && sessionId && session.collaborationStatus?.group_id"
+    <TeamActivity v-if="hasTeamPanel && sessionId && session.collaborationStatus"
       :key="teamScope" v-model:expanded="teamExpanded" :session-id="sessionId" :snapshot="session.collaborationStatus"
       :admin="authStore.hasRole('admin')" :parent-done="isConversationDone" :tool-label="getLocalizedToolName"
-      @open="openChildTask" @status="applyTeamStatus" />
+      :file-count="artifactCount" :collecting="artifactsCollecting"
+      @open="openChildTask" @status="applyTeamStatus" @denied="closeTeamDetails" />
 
     <!-- Collapsed intermediate steps (tree root) -->
     <div v-if="shouldShowCollapsedSteps" class="tree-container">
@@ -1730,12 +1731,21 @@ const openChildTask = (task: ReturnType<typeof collaborationTasks>[number]) => {
   else selectedChildId.value = task.id;
 };
 const selectedChildId = useChildAgentViewer();
+function closeTeamDetails() {
+  selectedChildId.value = '';
+  const tasks = collaborationTasks(props.session.collaborationStatus);
+  for (const tab of childAgentTabs?.tabs.value || []) {
+    if (tasks.some(task => task.id === tab.task.id && task.sessionId === tab.task.sessionId)) childAgentTabs?.close(tab.id);
+  }
+}
 watch(teamScope, () => {
   teamExpanded.value = false;
   selectedChildId.value = '';
 }, { flush: 'sync' });
 const selectedChild = computed(() => collaborationTasks(props.session.collaborationStatus).find(task => task.id === selectedChildId.value));
 const hasCollaborationTasks = computed(() => !props.ragMode && collaborationTasks(props.session.collaborationStatus).length > 0);
+const hasTeamPanel = computed(() => canInspectTeam.value && hasCollaborationTasks.value &&
+  !!props.sessionId && !!props.session.collaborationStatus?.group_id);
 
 // Expanded events tracking (for tool calls and thinking events)
 const expandedEvents = ref<Set<string>>(new Set());
@@ -1865,7 +1875,7 @@ const isConversationDone = computed(
 const timelineCompleted = useDeferredTimelineCompletion(isConversationDone, readingHistory);
 const isSegmentDone = computed(() => Boolean(props.session?.steerForked) || isConversationDone.value);
 const collaborationWait = computed(() => collaborationWaitState(eventStream.value, isSegmentDone.value));
-const childActivity = computed(() => props.ragMode ? undefined : collaborationActivity(eventStream.value, props.session.collaborationStatus, isSegmentDone.value));
+const childActivity = computed(() => props.ragMode || hasTeamPanel.value ? undefined : collaborationActivity(eventStream.value, props.session.collaborationStatus, isSegmentDone.value));
 
 const streamingMermaidSvgCache = ref<string[]>([]);
 useStreamingHeightFloor(rootElement, computed(() => !isSegmentDone.value));
@@ -2251,10 +2261,9 @@ const buildFullEventList = (stream: any[]) => {
 
   // Progress is the visible label; the preceding reasoning remains expandable.
   // This projection never changes the stored event types or final answers.
-  const folded = collaborationTimeline(foldProgressIntoThinking(result), props.session.collaborationStatus, isSegmentDone.value).filter(
-    (e: any) =>
-      !(teamExpanded.value && e.type === 'child_task') &&
-      !(e.type === 'tool_call' && askedCalls.has(e.tool_call_id)),
+  const folded = collaborationTimeline(foldProgressIntoThinking(result), props.session.collaborationStatus,
+    isSegmentDone.value, hasTeamPanel.value).filter(
+    (e: any) => !(e.type === 'tool_call' && askedCalls.has(e.tool_call_id)),
   );
 
   // Drop thinking cards that are entirely empty (no title and no body). Some

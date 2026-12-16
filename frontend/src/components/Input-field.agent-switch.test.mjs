@@ -67,16 +67,25 @@ test('shared-agent web search button waits for source readiness metadata', () =>
   assert.match(showWebSearchButton, /selectedSharedAgent\.value\?\.web_search_ready/)
 })
 
-test('one composer action switches between stop and send', () => {
+test('stop stays left of send for an agent draft and remains independent of submission', async () => {
   const controlsStart = inputField.indexOf('class="control-right"')
   const controls = inputField.slice(controlsStart, controlsStart + 2200)
   assert.notEqual(controlsStart, -1)
   assert.doesNotMatch(inputField, /steer-delivery-toggle/)
   assert.doesNotMatch(inputField, /setSteerDelivery/)
   assert.match(inputField, /emit\('steer-msg', val\.trim\(\), steerMentions, delivery\)/)
-  assert.match(controls, /v-if="isReplying && \(!canSteer \|\| !query\.trim\(\)\)"/)
-  assert.match(controls, /handleStop/)
-  assert.match(controls, /v-else[\s\S]*createSession\(query\)[\s\S]*send-btn/)
+  assert.match(controls, /v-if="isReplying"[\s\S]*handleStop[\s\S]*v-if="!isReplying \|\| \(canSteer && query\.trim\(\)\)"[\s\S]*createSession\(query\)[\s\S]*send-btn/)
+  const code = inputField.slice(inputField.indexOf('const handleStop ='), inputField.indexOf('onBeforeRouteUpdate((to'))
+  const calls = []
+  const query = ref('keep my draft')
+  const stop = vm.runInNewContext(ts.transpile(code + '\nhandleStop'), {
+    props: { sessionId: 'session', assistantMessageId: 'reply' }, query,
+    emit: name => calls.push(name), stopSession: async (...args) => calls.push(args),
+    t: key => key, MessagePlugin: { success() {} },
+  })
+  await stop()
+  assert.equal(query.value, 'keep my draft')
+  assert.deepEqual(calls, ['stop-generation', ['session', 'reply'], 'stop-confirmed'])
   assert.match(controls, /<t-icon name="arrow-up"/)
   assert.doesNotMatch(controls, /steer-inject-btn|<t-icon[^>]*'time'/)
 })

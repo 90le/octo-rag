@@ -9,8 +9,11 @@
           <span class="team-counter" role="status" aria-atomic="true">{{ t('teamActivity.finished', summary) }}</span>
           <span v-if="summary.pending" class="team-pending">{{ t('teamActivity.pending', { count: summary.pending }) }}</span>
           <span v-if="summary.failed" class="team-failed">{{ t('teamActivity.failed', { count: summary.failed }) }}</span>
-          <span v-if="!expanded && summary.phase === 'summarizing'">{{ phase }}</span>
+          <span v-if="!expanded">{{ phase }}</span>
+          <span v-if="collecting">{{ t('agent.artifactDrawer.collecting') }}</span>
+          <span v-if="fileCount">{{ t('teamActivity.files', { count: fileCount }) }}</span>
         </template>
+        <span v-else-if="!expanded" class="team-notice">{{ t('teamActivity.denied') }}</span>
       </span>
       <ChatTimelineIcon :name="expanded ? 'chevron-down' : 'chevron-right'" width="14" height="14" />
     </button>
@@ -23,23 +26,23 @@
         <strong>{{ t('teamActivity.parent') }}</strong>
         <span v-if="!denied" role="status">{{ phase }}</span>
         <button class="team-action team-refresh" type="button" :disabled="!!busy" @click="refresh">
-          {{ busy ? t('common.loading') : t('teamActivity.refresh') }}
+          {{ busy === 'read' ? t('teamActivity.syncing') : busy ? t('common.loading') : t('teamActivity.refresh') }}
         </button>
       </div>
       <p v-if="notice" role="alert" class="team-notice">{{ t('teamActivity.' + notice) }}</p>
       <ul v-if="!denied" class="team-branches" :aria-label="t('teamActivity.graph')" :aria-busy="!!busy">
         <li v-for="task in tasks" :key="task.id" class="team-node">
-          <CollaborationTasks :task="task" :motion-paused="parentDone"
+          <CollaborationTasks :task="task" :motion-paused="parentDone" :disabled="!details.has(task.id) || !!busy"
             :tool-label="toolLabel" @open="emit('open', $event)" />
           <p v-if="task.role" class="team-role">{{ task.role }}</p>
-          <p v-if="task.status === 'waiting' || task.status === 'needs_attention'" class="team-pending">
+          <p v-if="!parentDone && task.waitReason !== 'product_reply' && (task.status === 'waiting' || task.status === 'needs_attention')" class="team-pending">
             <button v-if="canFocus(task.id)" type="button" class="team-action" @click="focusPending(task.id)">
               {{ t('teamActivity.review') }}
             </button>
             <span v-else>{{ t('teamActivity.pendingHint') }}</span>
           </p>
           <p v-if="admin && usageByTask.has(task.id)" class="team-usage">{{ usageByTask.get(task.id) }}</p>
-          <div v-if="editing?.id === task.id" class="team-draft" @keydown.stop @keydown.esc="busy !== 'write' && cancelDraft()">
+          <div v-if="editing?.id === task.id" class="team-draft" @keydown.stop @keydown.esc="busy !== 'write' && dismissDraft()">
             <label>
               {{ t('teamActivity.takeoverHint') }}
               <textarea v-focus v-model="draft" rows="4"
@@ -49,7 +52,7 @@
               <span :class="{ 'team-failed': size > MAX_TAKEOVER_BYTES }">
                 {{ t('teamActivity.bytes', { used: size, max: MAX_TAKEOVER_BYTES }) }}
               </span>
-              <button type="button" class="team-action" :disabled="busy === 'write'" @click="cancelDraft">
+              <button type="button" class="team-action" :disabled="busy === 'write'" @click="dismissDraft">
                 {{ t('common.cancel') }}
               </button>
               <button type="button" class="team-action" :disabled="!canSubmit" @click="perform(task.id, 'takeover')">
@@ -59,6 +62,7 @@
           </div>
           <div v-else-if="actionsFor(task.id).length" class="team-controls">
             <button v-for="action in actionsFor(task.id)" :key="action" type="button" class="team-action"
+              :ref="el => { if (action === 'takeover') rememberButton(task.id, el) }"
               :aria-label="(task.displayName || t('agentStream.collaboration.unnamed')) + ' · ' + t('teamActivity.action.' + action)"
               :disabled="!!busy || !!editing" @click="action === 'takeover' ? startDraft(task.id) : perform(task.id, action)">
               {{ t('teamActivity.action.' + action) }}
@@ -75,7 +79,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, type Directive } from 'vue'
+import { computed, nextTick, watch, type Directive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CollaborationStatus } from '@/api/chat/streamTypes'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
@@ -85,10 +89,11 @@ import { collaborationTasks, type CollaborationTaskView } from '@/utils/collabor
 import { MAX_TAKEOVER_BYTES, teamSummary, usageTotals } from '@/utils/teamActivity'
 import CollaborationTasks from './CollaborationTasks.vue'
 
-const props = defineProps<TeamActivityScope & { toolLabel: (name: string) => string }>()
+const props = defineProps<TeamActivityScope & { toolLabel: (name: string) => string; fileCount?: number; collecting?: boolean }>()
 const emit = defineEmits<{
   open: [task: CollaborationTaskView]
   status: [snapshot: CollaborationStatus]
+  denied: []
   'update:expanded': [expanded: boolean]
 }>()
 const { t, locale } = useI18n()
@@ -98,14 +103,26 @@ const phase = computed(() => t('teamActivity.phase.' + summary.value.phase))
 const { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft, perform, refresh }
   = useTeamActivity(props, status => emit('status', status))
 const denied = computed(() => notice.value === 'denied')
+watch(denied, value => { if (value) emit('denied') }, { flush: 'sync' })
 const vFocus: Directive<HTMLTextAreaElement> = { mounted: element => element.focus() }
+const takeoverButtons = new Map<string, HTMLButtonElement>()
+function rememberButton(id: string, element: unknown) {
+  if (element instanceof HTMLButtonElement) takeoverButtons.set(id, element)
+  else takeoverButtons.delete(id)
+}
+async function dismissDraft() {
+  const id = editing.value?.id
+  cancelDraft()
+  await nextTick()
+  if (id) takeoverButtons.get(id)?.focus()
+}
 
 const dock = usePromptDock()
 function pendingId(id: string) {
   return props.snapshot.tasks.find(task => task.id === id)?.prompt_id || ''
 }
 function canFocus(id: string) {
-  return !props.parentDone && notice.value !== 'denied' && !!dock?.isDocked(pendingId(id))
+  return !props.parentDone && !busy.value && details.value.has(id) && !!dock?.isDocked(pendingId(id))
 }
 function focusPending(id: string) {
   if (canFocus(id)) dock?.focus(pendingId(id))

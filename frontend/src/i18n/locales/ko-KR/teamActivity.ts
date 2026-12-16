@@ -12,12 +12,21 @@ export default {
     takeoverHint: '직접 처리하면 현재 하위 작업이 종료됩니다. 주 에이전트에 전달할 결과를 입력하세요.',
     bytes: '{used}/{max}바이트',
     submit: '결과 제출',
+    syncing: '동기화 중',
+    files: '사용 가능한 파일 {count}개',
+    wait: {
+      ask_user: '추가 정보 필요',
+      tool_approval: '승인 대기 중',
+      mcp_oauth: '인증 필요',
+      product_reply: '제품 답변 대기 중'
+    },
     status: {
       paused: '일시 중지됨',
       timed_out: '시간 초과',
       taken_over: '직접 처리됨'
     },
     phase: {
+      partial: '일부 하위 작업 완료',
       active: '조율 중',
       summarizing: '주 에이전트가 결과를 종합하고 있습니다',
       cancelling: '중지 중',

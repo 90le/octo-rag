@@ -26,6 +26,7 @@ export function controlPayload(task: CollaborationTaskStatus, action: Collaborat
 
 export function sameControl(task?: CollaborationTaskStatus, other?: CollaborationTaskStatus) {
   return !!task?.id && !!task.run_id && !!other && task.id === other.id && task.run_id === other.run_id
+    && task.session_id === other.session_id && task.prompt_id === other.prompt_id
     && task.control_version === other.control_version
 }
 
@@ -34,12 +35,14 @@ export function teamSummary(snapshot: CollaborationStatus, parentDone: boolean) 
   const total = states.length
   const finished = states.filter(status => ['succeeded', 'taken_over'].includes(status)).length
   const failed = states.filter(status => ['failed', 'interrupted', 'timed_out', 'cancelled'].includes(status)).length
-  const pending = states.filter(status => ['waiting', 'needs_attention', 'paused'].includes(status)).length
+  const pending = snapshot.tasks.filter(task => task.wait_reason !== 'product_reply'
+    && ['waiting', 'needs_attention', 'paused'].includes(task.status)).length
   let phase: string = snapshot.status || 'active'
   if (phase === 'active') {
     if (parentDone) phase = 'completed'
     else if (total > 0 && finished + failed === total) phase = 'summarizing'
   }
+  if (phase === 'completed' && finished && failed) phase = 'partial'
   return { total, finished, failed, pending, phase }
 }
 

@@ -135,7 +135,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
   }, { immediate: true })
 
   watch(() => JSON.stringify([scope.snapshot.status, scope.parentDone, ...scope.snapshot.tasks.map(task =>
-    [task.id, task.run_id, task.status, task.control_version, task.actions])]), () => {
+    [task.id, task.run_id, task.session_id, task.prompt_id, task.status, task.control_version, task.actions])]), () => {
     if (!scope.expanded || closed) return
     if (editing.value && (scope.parentDone || !scope.snapshot.tasks.some(task =>
       sameControl(task, editing.value) && task.actions?.includes('takeover')))) cancelDraft()

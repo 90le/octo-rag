@@ -10,7 +10,7 @@
     <div class="child-agent-tabs-scroll">
     <div v-for="(tab, index) in tabs" :key="tab.id" class="child-agent-tab-entry" :class="{ 'is-active': activeId === tab.id }">
       <button type="button" role="tab" class="child-agent-tab" :aria-selected="activeId === tab.id"
-        :tabindex="activeId === tab.id ? 0 : -1" :title="`${tab.task.displayName} · ${t(collaborationStatusKey(tab.task.status))}`"
+        :tabindex="activeId === tab.id ? 0 : -1" :title="`${tab.task.displayName} · ${t(collaborationStatusKey(tab.task.status, tab.task.waitReason))}`"
         @click="$emit('select', tab.id)" @keydown="navigate($event, index + 1)">
         <span class="child-agent-tab-dot" :class="tab.task.status" aria-hidden="true" />
         <span class="child-agent-tab-name" :class="{ 'is-running': tab.task.status === 'running' }">{{ tab.task.displayName || t('agentStream.collaboration.unnamed') }}</span>

@@ -14,15 +14,15 @@ import { collaborationStatusKey, type CollaborationTaskView } from '@/utils/coll
 const props = defineProps<{ task: CollaborationTaskView; disabled?: boolean; motionPaused?: boolean; toolLabel: (name: string) => string }>()
 defineEmits<{ open: [task: CollaborationTaskView] }>()
 const { t, te } = useI18n()
-const active = computed(() => props.task.status === 'running' && !props.motionPaused)
+const active = computed(() => props.task.status === 'running' && !props.task.waitReason && !props.motionPaused)
 const activity = computed(() => {
-  if (props.task.status === 'running' && props.task.progress?.tool_name) {
+  if (props.task.status === 'running' && !props.task.waitReason && props.task.progress?.tool_name) {
     const phase = props.task.progress.phase
     const key = ['tool_running', 'tool_succeeded', 'tool_failed'].includes(phase || '') ? phase : 'tool_running'
     return `${t(`agentStream.collaboration.phase.${key}`)} · ${props.toolLabel(props.task.progress.tool_name)}`
   }
   // Slim visitor locales do not contain Web-only team controls or states.
-  const key = collaborationStatusKey(props.task.status)
+  const key = collaborationStatusKey(props.task.status, props.task.waitReason)
   return t(te(key) ? key : 'agentStream.collaboration.status.unknown')
 })
 </script>
@@ -111,6 +111,10 @@ const activity = computed(() => {
   transition: opacity var(--app-motion-fast), transform var(--app-motion-fast);
 }
 .child-task-row:disabled .child-task-chevron { display: none; }
+@media (max-width: 640px) {
+  .child-task-name, .child-task-activity { white-space: normal; overflow-wrap: anywhere; }
+  .child-task-row { min-height: 36px; gap: 8px; }
+}
 @keyframes child-task-shimmer {
   from { background-position: 100% 0; }
   to { background-position: 0 0; }
