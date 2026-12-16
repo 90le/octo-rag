@@ -184,10 +184,6 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 	// source_browse and github_release_lookup are supplied by native, read-only
 	// source capabilities. Each keeps its own full-KB grant validation; do not
 	// add a channel-specific file relay or repository identifier input.
-	// Normalize before intersecting: current Agents use search_knowledge and
-	// read_document while pre-0.8.3 configurations can still use legacy names.
-	// The scoped Agent must retain only capabilities enabled by the original
-	// Agent and must never turn an empty intersection into default tools.
 	readTools := []string{
 		tools.ToolSearchKnowledge, tools.ToolReadDocument, tools.ToolListDocuments,
 		tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup, tools.ToolWikiSearch,
@@ -198,10 +194,12 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 		readTools = append(readTools, "web_search", "web_fetch")
 	}
 	out.Config.AllowedTools = nil
-	// Only legacy, unset selections inherit the channel defaults. Check the
-	// original slice before normalization so an explicit [] stays empty.
+	// Preserve the channel's legacy defaults (including Wiki, knowledge
+	// operations and separately gated web access), but never infer repository
+	// access from a missing list. An explicit empty list inherits nothing.
 	for _, name := range readTools {
-		if agent.Config.AllowedTools == nil || slices.Contains(enabledTools, name) {
+		inherited := agent.Config.AllowedTools == nil && name != tools.ToolSourceBrowse && name != tools.ToolGitHubReleaseLookup
+		if inherited || slices.Contains(enabledTools, name) {
 			out.Config.AllowedTools = append(out.Config.AllowedTools, name)
 		}
 	}
