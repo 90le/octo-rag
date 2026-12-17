@@ -268,7 +268,7 @@ func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 	tool := tools.ProductConsultationFromContext(call.ctx, sid)
 	require.NotNil(t, tool)
 	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
-	for _, intent := range []string{"request", "consult"} {
+	for _, intent := range []string{"consult", "request", "consult"} {
 		res, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"A","intent":"`+intent+`","question":"请提交项目甲复核申请"}]}`))
 		require.NoError(t, err)
 		require.False(t, res.Success)

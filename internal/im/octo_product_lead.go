@@ -239,7 +239,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 			auth = l.original
 		}
 		q, valid := oi.AuthorizeLeadRelay(l.original, part.Question, part.Intent, auth)
-		if !valid && part.Intent == oi.RelayRequest {
+		if !valid && (part.Intent == oi.RelayRequest || oi.RequiresIntactMandate(l.original, part.Question)) {
 			l.clarify = true
 			return tools.MemberFailure("clarify", "none"), nil
 		}

@@ -2,8 +2,10 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -121,7 +123,7 @@ func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
 }
 
 func TestLeadReconcileCollectedMembers(t *testing.T) {
-	for _, mode := range []string{"recover", "edited", "missing", "expired", "unknown", "revoked"} {
+	for _, mode := range []string{"recover", "edited", "missing", "expired", "unknown", "revoked", "stop", "answer"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRelayFlow(t)
 			f.additionalFlow = true
@@ -159,6 +161,25 @@ func TestLeadReconcileCollectedMembers(t *testing.T) {
 			require.Zero(t, f.replies.Load())
 			db := f.a.db
 			switch mode {
+			case "stop", "answer":
+				row := inboxRow(t, f.a, in.Message.MessageID)
+				var source im.IncomingMessage
+				require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+				plan, e := f.a.relayPlan(t.Context(), in.Message.MessageID)
+				require.NoError(t, e)
+				w, e := relayWindowLimits(time.Now().Add(-70 * time.Second))
+				require.NoError(t, e)
+				w.Owner = "unbound:" + relayKey(in.SessionID, in.Message.MessageID)
+				w.Plan = plan.Child
+				w.Ready = 2
+				require.True(t, w.choose(time.Now(), mode))
+				w.Closed = mode == "answer"
+				data, e := json.Marshal(w)
+				require.NoError(t, e)
+				source.Extra[relayWindowKey] = string(data)
+				data, e = json.Marshal(source)
+				require.NoError(t, e)
+				require.NoError(t, f.a.inboxQuery(t.Context(), in.Message.MessageID).UpdateColumn("input", string(data)).Error)
 			case "edited":
 				f.editedQuestion.Store(true)
 			case "revoked":

@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -153,6 +154,43 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 	return task, oi.RelaySummarySource{External: true, Intent: task.Intent, DisplayName: name, Question: task.Question, Text: result.Text}, nil
 }
 
+// Recovery may only replay a settled selection. An interrupted "answer"
+// must not be recomputed from every ready row because some arrived late.
+// A still-open selection belongs to the live owner and needs reconciliation.
+func (f *relayChannel) recoveredSelection(ctx context.Context, plan relayClaim, snapshot relayClaim) (string, error) {
+	var row Inbox
+	var in im.IncomingMessage
+	if f.source.inboxQuery(ctx, f.original).Select("input", "state").Take(&row).Error != nil || row.State != "processing" || json.Unmarshal([]byte(row.Input), &in) != nil || in.MessageID != f.original || !f.source.sameTeamConversation(&in, f.msg) {
+		return "", errMemberReconcile
+	}
+	raw := in.Extra[relayWindowKey]
+	batch := strings.Count(plan.Child, ":") == 1
+	if raw == "" {
+		// Legacy records and non-durable single-member adapters did not
+		// install a batch window. A new batch must have its snapshot.
+		if batch && strings.Contains(snapshot.Receipt, ":") {
+			return "", errMemberReconcile
+		}
+		return "", nil
+	}
+	w, ok := readRelayWindow(raw)
+	owner := f.in.WaitOwner
+	if owner == "" {
+		owner = "unbound:" + relayKey(f.origin.SessionID, f.original)
+	}
+	if !ok || w.Owner != owner || w.Plan != plan.Child || !time.Now().Before(w.HardBy) || !w.Closed || w.Choice == "stop" || w.Choice == "answer" {
+		return "", errMemberReconcile
+	}
+	if batch {
+		// Sequence zero in the mask denotes optional local material. Without
+		// all initially selected external results we cannot replay a full batch.
+		if w.BatchSize < 1 || w.BatchSize > 3 || w.Ready>>1 != (uint32(1)<<w.BatchSize)-1 {
+			return "", errMemberReconcile
+		}
+	}
+	return raw, nil
+}
+
 func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayClaim, original string) error {
 	end, total, member, err := pinnedExternalBudget(snapshot.Receipt)
 	if err != nil || int(snapshot.Seq) > total || f.in.Model == nil || !time.Now().Before(time.Unix(0, end)) || f.in.Recheck(ctx) != nil {
@@ -166,6 +204,10 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 	var claims int64
 	if db.Model(&relayClaim{}).Where("tenant_id=? AND kind='answer' AND request_key=?", plan.TenantID, relayKey(key)).Count(&claims).Error != nil || claims != 0 {
 		return errMemberReconcile
+	}
+	selection, err := f.recoveredSelection(ctx, plan, snapshot)
+	if err != nil {
+		return err
 	}
 	turns, err := f.readMemberTurns(ctx)
 	if err != nil {
@@ -251,6 +293,9 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 	}
 	live, readErr := f.source.relayPlan(ctx, f.original)
 	if readErr != nil || live != plan || f.in.Recheck(ctx) != nil || ctx.Err() != nil {
+		return errMemberReconcile
+	}
+	if current, e := f.recoveredSelection(ctx, plan, snapshot); e != nil || current != selection {
 		return errMemberReconcile
 	}
 	lock := db.Model(&relayClaim{}).Where("tenant_id=? AND kind='lead_members' AND request_key=? AND seq=? AND child=? AND receipt=?", plan.TenantID, plan.RequestKey, snapshot.Seq, snapshot.Child, snapshot.Receipt).Update("child", "sealed:"+snapshot.Child)

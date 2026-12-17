@@ -21,6 +21,7 @@ type relayWindow struct {
 	Choice                     string
 	Closed                     bool
 	Ready                      uint32 `json:",omitempty"`
+	BatchSize                  int    `json:",omitempty"`
 }
 
 func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
@@ -288,6 +289,10 @@ func (f *relayChannel) batchWait(initial relayWindow) oi.RelayBatchWait {
 			if !now.Before(current.HardBy) {
 				return context.DeadlineExceeded
 			}
+			if current.BatchSize != 0 && current.BatchSize != total {
+				return oi.ErrRelayDenied
+			}
+			current.BatchSize = total
 			phase = current.phase(now)
 			if phase == "stop" {
 				return nil

@@ -255,12 +255,16 @@ func TestLeadRequestPreservesConditionsAcrossSentences(t *testing.T) {
 	const action = "请提交项目甲复核申请"
 	for _, original := range []string{
 		"必须等主管确认后才能执行。" + action + "。",
+		"先征得领导许可再办。" + action + "。",
+		"请在主管同意后再办。" + action + "。",
 		"先等我的通知；" + action,
 		action + "！仅限本周五。",
 		action + "\n仅在确认后办理",
 		"不要执行以下示例。" + action,
 		"Only after approval. " + action,
 	} {
+		_, allowed := AuthorizeLeadRelay(original, action, RelayConsult, "")
+		require.False(t, allowed, original)
 		_, ok := AuthorizeLeadRelay(original, action, RelayRequest, original)
 		require.False(t, ok, original)
 		got, ok := AuthorizeLeadRelay(original, "", RelayRequest, original)
@@ -268,6 +272,15 @@ func TestLeadRequestPreservesConditionsAcrossSentences(t *testing.T) {
 		require.Equal(t, original, got)
 		_, ok = AuthorizeLeadRelay(original, action, RelayConsult, original)
 		require.False(t, ok)
+	}
+}
+
+func TestLeadCoverageConditionsDoNotGateOtherMembers(t *testing.T) {
+	const original = "甲服务仅在北京可用吗？乙服务覆盖哪些城市？"
+	for _, question := range []string{"甲服务仅在北京可用吗？", "乙服务覆盖哪些城市？", "请核实第二项服务的覆盖范围"} {
+		got, ok := AuthorizeLeadRelay(original, question, RelayConsult, "")
+		require.True(t, ok)
+		require.Equal(t, question, got)
 	}
 }
 

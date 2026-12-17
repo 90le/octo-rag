@@ -109,6 +109,31 @@ func LeadRelayQuestion(original, proposed string) (string, bool) {
 	return AuthorizeLeadRelay(original, proposed, RelayConsult, "")
 }
 
+// Match only explicit constraints on authority. A product's coverage
+// (for example, "仅在北京可用") is not an authorization condition. Compare
+// the omitted text, so a preserved condition is not treated as a new one.
+var mandateBoundary = regexp.MustCompile(`(?i)(?:先等(?:我|通知)|(?:先|等待?|需|须|未|除非|仅在|征得|取得).{0,24}(?:批准|审批|同意|许可|授权|确认)(?:后|才|再|方可|之前|前|不得)|(?:确认|批准|审批|同意|许可|授权)(?:之后|后才|后再|方可)|(?:暂勿|暂不|不要|不得|禁止)(?:执行|办理|提交|操作)|onlyafterapproval|notuntilapproved|unlessapproved|waitforapproval|donotexecute)`)
+
+// A detached scope qualifier after an instruction cannot be discarded.
+// This check is for a literal cut, not for routing or topic classification.
+var detachedScope = regexp.MustCompile(`^(?:仅限|只限|限于|限期|不得晚于|不得早于)`)
+
+// RequiresIntactMandate prevents a change of tool label from silently
+// stripping the employee's precondition. It never grants permission.
+func RequiresIntactMandate(original, proposed string) bool {
+	full, part := leadDisclosureKey(original), leadDisclosureKey(proposed)
+	if part == "" || full == part {
+		return false
+	}
+	for _, condition := range mandateBoundary.FindAllString(full, -1) {
+		if !strings.Contains(part, condition) {
+			return true
+		}
+	}
+	rest, cut := strings.CutPrefix(full, part)
+	return cut && detachedScope.MatchString(rest)
+}
+
 // AuthorizeLeadRelay checks an explicit task envelope. The caller binds
 // authorization to the employee's immutable original, never the model's
 // proposal. Each action must preserve an independently verifiable employee instruction.
@@ -134,7 +159,7 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 		if strings.Join(strings.Fields(original), "") != strings.Join(strings.Fields(proposed), "") && claimsEmployeeVoice(original, proposed) {
 			return "", false
 		}
-		if authorization != "" || RelayQuestionIntent(proposed) == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+		if RequiresIntactMandate(original, proposed) || authorization != "" || RelayQuestionIntent(proposed) == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
 			return "", false
 		}
 		return proposed, true
