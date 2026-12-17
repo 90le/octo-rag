@@ -1192,3 +1192,27 @@ func TestTaskPendingOps_EnqueueBatchRejectsInvalidLanes(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, accepted)
 }
+
+// DECLARE fixes the snapshot. The other connection commits before FETCH
+// locks the rows, reproducing the interleaving without sleeps or retries.
+func TestTaskPendingOpsClaimCommittedAfterSnapshot(t *testing.T) {
+	db := wikiProgressTestDB(t, "postgres")
+	repo := NewTaskPendingOpsRepository(db)
+	ctx := t.Context()
+	for _, key := range []string{"first", "second"} {
+		require.NoError(t, repo.Enqueue(ctx, makePendingOp("wiki:ingest", "knowledge_base", "kb", "ingest", key, []byte("{}"))))
+	}
+	stale := time.Now().UTC().Add(-time.Hour)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	query, args := pendingAnchorQuery("wiki:ingest", "knowledge_base", "kb", "", stale, 1)
+	require.NoError(t, tx.Exec("DECLARE claim_snapshot CURSOR FOR "+query, args...).Error)
+	claimed, err := repo.ClaimBatch(ctx, "wiki:ingest", "knowledge_base", "kb", 1, stale)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.Equal(t, "first", claimed[0].DedupKey)
+	var keys []string
+	require.NoError(t, tx.Raw("FETCH ALL FROM claim_snapshot").Scan(&keys).Error)
+	require.Equal(t, []string{"second"}, keys)
+}
