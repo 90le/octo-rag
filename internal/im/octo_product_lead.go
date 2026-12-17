@@ -18,6 +18,21 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// ProductCapability keeps the destination server-side, pinned to the
+// revision the entry agent was permitted to see on this receipt.
+type ProductCapability struct {
+	Ref     string
+	Summary string
+	Target  oi.RelayTarget `json:"-"`
+}
+
+// ProductAssignment pins one verified member to its own task.
+type ProductAssignment struct {
+	Target        oi.RelayTarget `json:"-"`
+	Question      string
+	ContinueTopic bool
+}
+
 // The tool and final reply are two phases of the same native operation.
 // The agent round ends before IM delivery, so only the outer receipt owns
 // the worker lifetime. The worker keeps its original lease and never reports

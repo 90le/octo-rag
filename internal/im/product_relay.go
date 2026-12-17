@@ -11,7 +11,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -20,21 +19,6 @@ import (
 // ConfigureProductRelayModels is called once when the Octo extension is registered.
 func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 	s.relayModels = models
-}
-
-// ProductCapability keeps the destination server-side, pinned to the
-// revision the entry agent was permitted to see on this receipt.
-type ProductCapability struct {
-	Ref     string
-	Summary string
-	Target  oi.RelayTarget `json:"-"`
-}
-
-// ProductAssignment pins one verified member to its own task.
-type ProductAssignment struct {
-	Target        oi.RelayTarget `json:"-"`
-	Question      string
-	ContinueTopic bool
 }
 
 // ProductRelayInput is a capability for one authenticated text question.

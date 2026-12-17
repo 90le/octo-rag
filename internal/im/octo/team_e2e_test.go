@@ -306,6 +306,7 @@ type teamScenario struct {
 	index                         interfaces.KnowledgeBaseService
 	documents                     interfaces.KnowledgeService
 	chatOverride                  chat.Chat
+	leadProbe                     *nativeLeadProbe
 	name, mode, question          string
 	members                       []string
 	thread, cards, stop, approval bool
@@ -960,6 +961,9 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		_ context.Context, _ *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error,
 	) (im.Adapter, context.CancelFunc, error) {
 		b.handle = b.adapter.confirmationHandler(handler)
+		if tc.leadProbe != nil {
+			return &nativeLeadAdapter{&historyTurnAdapter{Adapter: b.adapter, done: &b.finished}, tc.leadProbe}, nil, nil
+		}
 		if tc.chatOverride != nil {
 			return &historyTurnAdapter{Adapter: b.adapter, done: &b.finished}, nil, nil
 		}
