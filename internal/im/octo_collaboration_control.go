@@ -193,13 +193,13 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		// Close admission for queued children before cancelling the parent.
 		// This works even while the runtime is still binding its callbacks.
 		defer t.cancel()
-		if len(status.Tasks) == 0 && c.nativeSlash {
-			return "已请求中止当前回答。已发出的消息无法撤回。"
-		}
 		if control.Stop != nil {
 			if err := control.Stop(ctx); err != nil {
 				logger.Warnf(ctx, "[IM] Child stop request failed, cancelling the parent turn")
 			}
+		}
+		if len(status.Tasks) == 0 && c.nativeSlash {
+			return "已请求中止当前回答。已发出的消息无法撤回。"
 		}
 		return "NO_REPLY"
 	}

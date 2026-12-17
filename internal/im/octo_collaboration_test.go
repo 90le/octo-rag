@@ -829,6 +829,10 @@ func TestNativeOverlappingQuestions(t *testing.T) {
 	f.setPolicy(t, `{"progress_card":false}`)
 	x := f.run(t, f.input(t, "owner", "group", "第一个普通问答"))
 	y := f.run(t, f.input(t, "owner", "group", "第二个普通问答"))
+	stops := 0
+	capY := types.ChannelCollaborationFromContext(y.ctx)
+	require.NotNil(t, capY)
+	capY.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stops++; return nil }})
 	send := func(body, quote string) string {
 		m := f.input(t, "owner", "group", body)
 		if quote != "" {
@@ -844,6 +848,7 @@ func TestNativeOverlappingQuestions(t *testing.T) {
 	require.NoError(t, y.ctx.Err())
 	require.Contains(t, send("/stop", "2"), "已请求中止")
 	y.wait(t)
+	require.Equal(t, 1, stops)
 	require.NoError(t, x.ctx.Err())
 	require.Contains(t, send("/status", "1"), "执行")
 	require.Contains(t, send("/stop", ""), "已请求中止")
