@@ -120,7 +120,7 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 			return fail("原件登记未确认，本次未发送文本附件")
 		}
 		stage.files = batch
-		reportOutput(ctx, OutputProgress{Saved: 1})
+		reportOutput(ctx, savedProgress(1, saveOnly, false))
 		if saveOnly {
 			return nil
 		}

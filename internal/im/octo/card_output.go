@@ -14,11 +14,12 @@ func (p *progressCard) ReportOutput(change im.OutputProgress) {
 	p.mu.Lock()
 	next := p.output
 	next.Saved += change.Saved
+	next.Staged += change.Staged
 	next.Sent += change.Sent
 	next.Failed += change.Failed
 	next.Uncertain += change.Uncertain
 	next.SaveFailed = next.SaveFailed || change.SaveFailed
-	if change.Saved < 0 || change.Sent < 0 || change.Failed < 0 || change.Uncertain < 0 || !validOutput(next) || next == p.output {
+	if change.Staged < 0 || change.Staged > change.Saved || change.Saved < 0 || change.Sent < 0 || change.Failed < 0 || change.Uncertain < 0 || !validOutput(next) || next == p.output {
 		p.mu.Unlock()
 		return
 	}
@@ -28,7 +29,7 @@ func (p *progressCard) ReportOutput(change im.OutputProgress) {
 }
 
 func validOutput(o im.OutputProgress) bool {
-	return o.Saved >= 0 && o.Saved <= 50 && o.Sent >= 0 && o.Failed >= 0 && o.Uncertain >= 0 && o.Sent <= o.Saved && o.Failed <= o.Saved && o.Uncertain <= o.Saved && o.Sent+o.Failed+o.Uncertain <= o.Saved
+	return o.Staged >= 0 && o.Staged <= o.Saved && o.Saved >= 0 && o.Saved <= 50 && o.Sent >= 0 && o.Failed >= 0 && o.Uncertain >= 0 && o.Sent <= o.Saved && o.Failed <= o.Saved && o.Uncertain <= o.Saved && o.Sent+o.Failed+o.Uncertain <= o.Saved-o.Staged
 }
 
 func readOutput(raw string) im.OutputProgress {
@@ -45,12 +46,19 @@ func appendOutput(data map[string]any, o im.OutputProgress, waiting bool) {
 		return
 	}
 	active := data["state"] == "reasoning" || data["state"] == "answering"
-	pending := o.Saved - o.Sent - o.Failed
+	pending := o.Saved - o.Staged - o.Sent - o.Failed
 	unknown := o.Uncertain
 	if !active {
 		unknown = pending
 	}
 	label := fmt.Sprintf("原件已保存 %d 份 · 平台已确认 %d 份", o.Saved, o.Sent)
+	if o.Staged > 0 {
+		if o.Staged == o.Saved {
+			label = fmt.Sprintf("已暂存 %d 份原件 · 按要求未发送", o.Staged)
+		} else {
+			label += fmt.Sprintf(" · 仅暂存 %d 份", o.Staged)
+		}
+	}
 	if o.Failed > 0 {
 		label += fmt.Sprintf(" · 发送失败 %d 份", o.Failed)
 	}
@@ -79,6 +87,8 @@ func appendOutput(data map[string]any, o im.OutputProgress, waiting bool) {
 			data["statusLabel"], data["statusTone"] = fmt.Sprintf("%d 份文件发送待确认", unknown), "Warning"
 		case pending > 0:
 			data["statusLabel"], data["statusTone"] = "文件已保存，正在发送", "Accent"
+		case o.Staged > 0 && o.Staged == o.Saved:
+			data["statusLabel"], data["statusTone"] = "文件已暂存，未发送", "Accent"
 		}
 		if !active && original != "" && original != data["statusLabel"] {
 			label = original + " · " + label

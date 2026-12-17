@@ -61,3 +61,20 @@ func TestOutputStatusPriority(t *testing.T) {
 		require.NotContains(t, data["collapsedSummary"], "已收到")
 	}
 }
+
+func TestOutputStagedIsNotPendingDelivery(t *testing.T) {
+	for _, state := range []string{"reasoning", "answering", "completed"} {
+		data := map[string]any{"state": state, "statusLabel": "原状态", "collapsedSummary": "进度"}
+		appendOutput(data, readOutput(`{"Saved":3,"Staged":3}`), false)
+		require.Equal(t, "文件已暂存，未发送", data["statusLabel"])
+		require.Contains(t, data["collapsedSummary"], "已暂存 3 份原件")
+		require.NotContains(t, data["collapsedSummary"], "发送中")
+		require.NotContains(t, data["collapsedSummary"], "发送待核实")
+	}
+	for _, raw := range []string{`{"Saved":1,"Staged":-1}`, `{"Saved":1,"Staged":2}`, `{"Saved":1,"Staged":1,"Sent":1}`} {
+		require.Equal(t, im.OutputProgress{}, readOutput(raw))
+	}
+	data := map[string]any{"state": "completed", "collapsedSummary": "进度"}
+	appendOutput(data, im.OutputProgress{Saved: 3, Staged: 1, Sent: 1}, false)
+	require.Equal(t, "1 份文件发送待确认", data["statusLabel"])
+}

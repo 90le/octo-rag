@@ -487,7 +487,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			reportOutput(ctx, OutputProgress{SaveFailed: true})
 			return imUnconfirmedArtifactAnswer(answer) + failed
 		}
-		reportOutput(ctx, OutputProgress{Saved: len(artifacts), SaveFailed: !t.saveOnly && collectErr != nil})
+		reportOutput(ctx, savedProgress(len(artifacts), t.saveOnly, collectErr != nil))
 	}
 	if len(artifacts) > 0 {
 		// Never replace the durable text prefix with the sandbox suffix
