@@ -12,6 +12,8 @@
 - 受众、权限、版本、预算、原题、文件摘要和幂等由程序验证。已有任务按原回执排空。恢复或重新鉴权不能创建第二次副作用。
 - 验收须记录首个决策者、实际工具调用、产品所见、返回证据与员工收件。单独运行路由器、手动选择候选或模拟模型均不能证明主智能体自主决策。
 
+需求描述保留目标态。查现状先看[实现对照与未决差异](PLAN.md#实现对照与未决差异)，任务状态以[进度账本](progress.json)为准，真实渠道证据以[验收台账](../../ops/acceptance.md)为准。
+
 ## 本阶段冻结基线
 
 **2026-12-16 独立评审修订**　员工只需要在原会话说明目标。管理员只维护一份能力资料。入口主智能体决定是否找人帮忙，对最终答复和每份文件负责。下表统一原 A1～A12、B1～B10，旧编号保留在[验收矩阵](PLAN.md#统一协作验收矩阵)供追溯。这是验收目标。按[业务场景对照](PLAN.md#业务场景对照)核对交付，按[任务账本](progress.json)统计完成数。已有统一执行器不代表入口已接管决策和终答。
@@ -726,12 +728,12 @@ Octo 对应 PR
 python scripts/octo.py upstream status
 python scripts/octo.py upstream analyze
 python scripts/octo.py upstream plan
-python scripts/octo.py upstream preview
+python scripts/octo.py upstream duplicates
 python scripts/octo.py upstream verify
 python scripts/octo.py upstream report
 ```
 
-这些是目标设计命令，尚未实现统一封装。
+以上列出现有子命令。先查看 `python scripts/octo.py upstream --help` 并按迁移窗口传参。`duplicates` 用于重复检查。拟议的 `preview` 尚未提供，冲突预演见[迁移流程](../../workflow/upstream.md)。
 
 尽量保留现有 `upstream_gap.py`、`upstream_touch.py`、`octo_brand.py` 等工具的有效能力。
 
@@ -766,7 +768,7 @@ Octo IM 应成为用户完成日常知识工作的主要入口。
 
 **问题与已知范围**　同一会话曾在新问题中重答旧题，连创建文件也检索了旧主题。[#691](https://github.com/90le/octo-rag/pull/691) 和 [#698](https://github.com/90le/octo-rag/pull/698) 已覆盖一部分失败回合、摘要和明确追问。[历史构造](../../../internal/application/service/agent_history.go)按是否存在 IM 知识范围走不同分支，受限分支仍保留旧问题以供追问。T0570 必须逐一捕获 Web、普通 IM、受限 IM 的实际输入、首个工具和最终答复，确认失败、取消和无答复时不再自动续做。历史隔离用例不能证明所有渠道均已解决，不能用清会话代替修复。
 
-**命令范围**　以下按主线 `2c47392e82` 的 [IM 注册与分发](../../../internal/im/service.go)、[Octo 控制](../../../internal/im/octo_collaboration_control.go)和[文件入口](../../../internal/im/octo_resend.go)记录。通用命令和 Octo 专用入口分别处理。T0580 已有隔离证据，T0583 仍须真实客户端复测，不能据此推断某个已部署版本已支持。
+**命令范围**　以下按 [IM 注册与分发](../../../internal/im/service.go)、[Octo 控制](../../../internal/im/octo_collaboration_control.go)和[文件入口](../../../internal/im/octo_resend.go)记录。通用命令和 Octo 专用入口分别处理。T0580 有隔离证据，T0583 已在专用私聊完成分场景复测。实测的命令及未覆盖边界见[收件记录](../../ops/acceptance.md#t0583-原渠道与文件收件)，不据此推断生产版本行为。
 
 | IM 命令 | 主线行为与后续必须保护的边界 |
 |---|---|
