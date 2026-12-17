@@ -64,3 +64,9 @@ func TestWorkWaitToolTimeoutCoversTheWait(t *testing.T) {
 	assert.Equal(t, 330*time.Second, toolExecutionTimeout("work_wait", `{"wait_sec":999}`))
 	assert.Equal(t, 90*time.Second, toolExecutionTimeout("work_wait"))
 }
+
+func TestCollaborationToolTimeoutPermitsLongTurn(t *testing.T) {
+	for _, name := range []string{"consult_product", "delegate_agent", "consult_team"} {
+		assert.Equal(t, types.MaxCollaborationTimeoutSeconds*time.Second, toolExecutionTimeout(name))
+	}
+}

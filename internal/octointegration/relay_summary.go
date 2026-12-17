@@ -210,6 +210,11 @@ func (b *RelayBatch) deliver(ctx, parent context.Context) (string, error) {
 	if !done {
 		return "waiting", nil
 	}
+	return b.deliverSelected(ctx, parent, states)
+}
+
+func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[string]string) (string, error) {
+	var err error
 	tenant := b.input.Parent.TenantID
 	ctx, cancel := context.WithDeadline(ctx, time.Unix(b.jobs[0].turn.Deadline, 0))
 	defer cancel()

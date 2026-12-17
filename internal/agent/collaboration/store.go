@@ -68,8 +68,9 @@ type Group struct {
 	// Revision is the database CAS version, never a caller-provided JSON field.
 	Revision        int64 `json:"-"`
 	InputBytes      int
-	Goals           *GoalPlan `json:"goals,omitempty"`
-	SuccessorID     string    // durable admission for a subsequent human turn
+	RootBudget      *taskBudget `json:"root_budget,omitempty"`
+	Goals           *GoalPlan   `json:"goals,omitempty"`
+	SuccessorID     string      // durable admission for a subsequent human turn
 	ParentMessageID string
 	ParentOwner     string
 	ParentLease     time.Time
@@ -250,6 +251,7 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 	}
 	if localOwner != "" {
 		g.ParentMessageID = scope.ID
+		g.RootBudget = &taskBudget{}
 	}
 	b, err := json.Marshal(g)
 	if err != nil {

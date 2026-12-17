@@ -3,10 +3,12 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"math/bits"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const relayWindowKey = "octo_relay_window_v1"
@@ -18,17 +20,26 @@ type relayWindow struct {
 	Owner, Plan                string
 	Choice                     string
 	Closed                     bool
+	Ready                      uint32 `json:",omitempty"`
 }
 
 func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
 	// JSON persists wall time only. Compute the reserve in the same clock
 	// domain before and after a restart, including sub-second differences.
 	now = now.UTC()
-	hard := now.Add(180 * time.Second)
+	hard := now.Add(types.MaxCollaborationTimeoutSeconds * time.Second)
+	bounded := false
 	for _, t := range limits {
-		if !t.IsZero() && t.UTC().Before(hard) {
+		if t.IsZero() {
+			continue
+		}
+		bounded = true
+		if t.UTC().Before(hard) {
 			hard = t.UTC()
 		}
+	}
+	if !bounded {
+		hard = now.Add(time.Duration(im.DefaultOctoTeamPolicy().TimeoutSeconds) * time.Second)
 	}
 	until := hard.Add(-max(time.Second, hard.Sub(now)/10))
 	if !now.Before(until) {
@@ -261,4 +272,75 @@ func (f *relayChannel) checkRelaySupplement(ctx context.Context) error {
 		return context.DeadlineExceeded
 	}
 	return nil
+}
+
+// Save only the verified completion bitmap in the original receipt. A
+// concurrent "answer" freezes it via the same CAS as the UI control.
+// Bit zero is local evidence and is not an external recipient.
+func (f *relayChannel) batchWait(initial relayWindow) oi.RelayBatchWait {
+	return func(ctx context.Context, ready uint32, total int, done bool) (uint32, bool, error) {
+		var phase string
+		w, err := f.source.changeRelayWindow(ctx, f.msg, initial.Owner, initial.Plan, func(current *relayWindow) error {
+			if current.Closed || !current.Started.Equal(initial.Started) || !current.CollectBy.Equal(initial.CollectBy) || !current.HardBy.Equal(initial.HardBy) || total != len(f.selected) || current.Ready&^ready != 0 {
+				return oi.ErrRelayDenied
+			}
+			now := time.Now()
+			if !now.Before(current.HardBy) {
+				return context.DeadlineExceeded
+			}
+			phase = current.phase(now)
+			if phase == "stop" {
+				return nil
+			}
+			if phase != "summarize" {
+				current.Ready = ready
+			}
+			if done || phase == "summarize" {
+				current.Closed = true
+				phase = "summarize"
+			}
+			return nil
+		})
+		if err != nil {
+			return 0, false, err
+		}
+		if phase != "" && f.in.WaitProgress != nil {
+			f.in.WaitProgress(im.ProductWaitProgress{Phase: phase, CollectBy: w.CollectBy, Received: bits.OnesCount32(w.Ready >> 1), Total: total})
+		}
+		if phase == "stop" {
+			f.source.finishNoReply(ctx, f.msg)
+			return 0, false, context.Canceled
+		}
+		return w.Ready, w.Closed, nil
+	}
+}
+
+// A naturally completed round may be followed by another task. An explicit
+// early summary or stop is terminal for every member of the same receipt.
+func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
+	var row Inbox
+	var source im.IncomingMessage
+	if f.source.inboxQuery(ctx, f.original).Select("input", "state").Take(&row).Error != nil || row.State != "processing" || json.Unmarshal([]byte(row.Input), &source) != nil || source.MessageID != f.original || !f.source.sameTeamConversation(&source, f.msg) {
+		return oi.ErrRelayDenied
+	}
+	raw := source.Extra[relayWindowKey]
+	if raw == "" {
+		return nil
+	}
+	w, ok := readRelayWindow(raw)
+	if !ok || w.Choice == "answer" || w.Choice == "stop" || !time.Now().Before(w.CollectBy) || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+		return oi.ErrRelayDenied
+	}
+	return nil
+}
+
+// A queued member can be released concurrently with an early answer. Check
+// the same inbox control again before crossing the transport boundary.
+type waitingBatchChannel struct{ *relayChannel }
+
+func (f waitingBatchChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
+	if err := f.checkRelayContinuation(ctx); err != nil {
+		return "", err
+	}
+	return f.relayChannel.AskRelayProduct(ctx, t, child, key, text)
 }

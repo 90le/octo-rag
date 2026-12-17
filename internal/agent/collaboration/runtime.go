@@ -173,6 +173,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 				}
 			}
 			if currentTurnMemberCount(g) >= types.MaxCollaborationMembers {
+				if g.RootBudget != nil {
+					return ErrBudgetExceeded
+				}
 				return errors.New("maximum 16 child agents per task")
 			}
 			if _, err := member(g, req.Name); err == nil {
@@ -182,6 +185,9 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 				return errors.New("message budget exhausted")
 			}
 			if err := reserveInput(g, len(req.Query)+len(req.Config)); err != nil {
+				return err
+			}
+			if err := g.reserveTasks(1); err != nil {
 				return err
 			}
 			ids[i] = uuid.NewString()
@@ -247,7 +253,7 @@ func (r *Runtime) Send(
 			(run.State == "timed_out" && (run.ToolStarted || run.PromptID != "" || !run.RetrySafe)) {
 			return errors.New("execution outcome is uncertain; create a new task only after checking its effects")
 		}
-		if followup && len(m.Runs) >= 8 {
+		if followup && g.RootBudget == nil && len(m.Runs) >= 8 {
 			return errors.New("maximum 8 turns per child")
 		}
 		if run.CancelRequested && active(run) {
@@ -259,8 +265,16 @@ func (r *Runtime) Send(
 		if err := reserveInput(g, len(query)); err != nil {
 			return err
 		}
+		if followup {
+			if err := g.reserveTasks(1); err != nil {
+				return err
+			}
+		}
 		if followup && !active(run) {
 			if m.Inherited && currentTurnMemberCount(g) >= 16 {
+				if g.RootBudget != nil {
+					return ErrBudgetExceeded
+				}
 				return errors.New("maximum 16 child agents per task")
 			}
 			m.Inherited = false
@@ -617,7 +631,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			work = nil
 			lookups = nil
 			now := time.Now()
-			running := 0
+			running := g.externalSlots()
 			if g.LocalOwner != "" {
 				if (localParentExpired(g, now) || g.Rebinding) && g.recoverableWait(now) {
 					return nil
@@ -939,7 +953,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				followups = append(followups, mail.Content)
 			}
 		}
-		if len(followups) > 0 && g.Status == "active" && !v.CancelRequested && len(m.Runs) < 8 {
+		if len(followups) > 0 && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
 			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns})
 		}
 		// Plain messages remain available to subsequent turns. Followup messages

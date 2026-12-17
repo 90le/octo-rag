@@ -55,8 +55,21 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 		}
 		desc += "外部成员用本轮名片 ref，assign 返回结果后可用 followup 补问。cite 用 refs 数组明确记录最终采用的 source_ref。附件用 read_file 预览一个 ref，deliver_files 交付或 save_files 暂存，均用 refs 数组。" + remote.Description()
 	}
+	// Do not invite the model to wait on a team or worker which is not
+	// registered in this turn.
+	actions := []string{"list", "assign", "followup"}
+	if team != nil {
+		actions = append(actions, "team")
+	}
+	if hasLocal {
+		actions = append(actions, "wait", "interrupt")
+	}
+	if remote != nil {
+		actions = append(actions, "cite", "read_file", "deliver_files", "save_files")
+	}
+	enum, _ := json.Marshal(actions)
 	schema := json.RawMessage(`{"type":"object","properties":{
- "action":{"type":"string","enum":["list","assign","followup","team","wait","interrupt","cite","read_file","deliver_files","save_files"]},
+ "action":{"type":"string","enum":` + string(enum) + `},
  "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"continue_topic":{"type":"boolean"},"intent":{"type":"string","enum":["consult","request"]}},"required":["ref"],"additionalProperties":false}},
  "target":{"type":"string"},"expected_run_id":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`)
 	r.RegisterTool(&memberDelegate{BaseTool: NewBaseTool(ToolDelegateAgent, desc, schema), registry: r, remote: remote, local: hasLocal, team: team != nil})
@@ -80,7 +93,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 	bad := func() (*types.ToolResult, error) {
-		return operationFailure("请使用当前可用的成员引用与相应操作。"), nil
+		return MemberFailure("invalid", "none"), nil
 	}
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF {
 		return bad()
@@ -90,13 +103,26 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		if err != nil {
 			return nil, err
 		}
-		return m.registry.ExecuteTool(ctx, name, raw)
+		result, err := m.registry.ExecuteTool(ctx, name, raw)
+		if err != nil && ctx.Err() == nil {
+			return MemberExecutionFailure(err), nil
+		}
+		if result != nil && !result.Success && result.Data["code"] == nil && result.Suspend == nil && err == nil {
+			if name == "consult_team" || name == ToolConsultProduct {
+				return MemberFailure("unknown", "unknown"), nil
+			}
+			return MemberFailure("invalid", "none"), nil
+		}
+		return result, err
 	}
 	if m.remote != nil {
 		meta, ok := ToolExecFromContext(ctx)
 		if !ok || meta == nil || ProductConsultationFromContext(ctx, meta.SessionID) != m.remote {
-			return bad()
+			return MemberFailure("denied", "none"), nil
 		}
+	}
+	if (op.Action == "list" || op.Action == "team" || op.Action == "wait" || op.Action == "interrupt") && (len(op.Assignments) > 0 || len(op.Refs) > 0) {
+		return bad()
 	}
 	switch op.Action {
 	case "list":
@@ -149,7 +175,10 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	default:
 		return bad()
 	}
-	if m.remote == nil || op.Target != "" || op.Expected != "" {
+	if m.remote == nil {
+		return MemberFailure("denied", "none"), nil
+	}
+	if op.Target != "" || op.Expected != "" {
 		return bad()
 	}
 	return call(ToolConsultProduct, op)

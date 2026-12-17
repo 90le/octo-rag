@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // RelaySummarySource contains only currently authorized, attributable
@@ -102,7 +103,7 @@ var (
 // turn a product assertion into proof of an operation or an attachment receipt.
 // The boolean records partial coverage for the same progress card.
 func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string, sources []RelaySummarySource) (string, bool, error) {
-	if ctx.Err() != nil || len(sources) == 0 || len(sources) > 4 || !RelayDisclosureSafe(question, false) {
+	if ctx.Err() != nil || len(sources) == 0 || len(sources) > types.MaxCollaborationMembers || !RelayDisclosureSafe(question, true) {
 		return "", false, ErrRelayDenied
 	}
 	var labels, missing []string
@@ -110,7 +111,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	var clarify, insufficient bool
 	for _, s := range sources {
 		if !RelayDisclosureSafe(s.DisplayName, false) || strings.ContainsAny(s.DisplayName, "【】\r\n") ||
-			(s.Text != "" && (!ValidRelayAnswerText(s.Text) || (s.Local && !RelayDisclosureSafe(s.Text, false)))) || (s.Question != "" && !RelayDisclosureSafe(s.Question, false)) ||
+			(s.Text != "" && (!ValidRelayAnswerText(s.Text) || (s.Local && !RelayDisclosureSafe(s.Text, false)))) || (s.Question != "" && !RelayDisclosureSafe(s.Question, true)) ||
 			s.Files < 0 || s.Files > 100 {
 			return "", false, ErrRelayDenied
 		}

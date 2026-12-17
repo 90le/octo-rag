@@ -1,7 +1,7 @@
 import type { CustomAgent } from '@/api/agent'
 import type { CollaborationConfig, CollaborationMember, CollaborationPricing } from '@/api/chat/collaboration'
 import type { ModelConfig } from '@/api/model'
-import { validCollaborationLimits } from '../components/collaborationLimits'
+import { defaultCollaborationSeconds, maxSubtaskSeconds, validCollaborationLimits } from '../components/collaborationLimits'
 
 export const MAX_TEAM_MEMBERS = 16
 export const teamModes = ['auto', 'required', 'off'] as const
@@ -77,7 +77,7 @@ export function matchesTeamSend(team: TeamSend, auth: TeamIdentity, agentId: str
 export function teamLimits(policy?: CollaborationConfig) {
   return {
     maxConcurrency: policy?.max_concurrency || 4,
-    maxSeconds: policy?.timeout_seconds || 3600,
+    maxSeconds: Math.min(policy?.timeout_seconds || maxSubtaskSeconds, maxSubtaskSeconds),
   }
 }
 
@@ -110,7 +110,7 @@ export function teamDraft(config?: CollaborationConfig, policy?: CollaborationCo
   return {
     mode: seed.mode,
     max_concurrency: seed.max_concurrency || policy?.max_concurrency || 3,
-    timeout_seconds: seed.timeout_seconds || policy?.timeout_seconds || 600,
+    timeout_seconds: seed.timeout_seconds || policy?.timeout_seconds || defaultCollaborationSeconds,
     members: seed.members ?? copyTeam(policy ?? { mode: 'auto' }).members ?? [],
   }
 }

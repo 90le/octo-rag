@@ -155,7 +155,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		f.recoverTurn = turns[0].ID
 		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
 		if strings.HasPrefix(snapshot.Child, "request:") {
-			if question != original {
+			if approved, ok := oi.AuthorizeLeadRelay(original, question, oi.RelayRequest, original); !ok || approved != question {
 				return true, oi.ErrRelayDenied
 			}
 			in.Assignments[0].Intent, in.Assignments[0].Authorization = oi.RelayRequest, original
@@ -338,6 +338,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 				return true, oi.ErrRelayDenied
 			}
 		}
+		if in.ExternalSlots > 0 {
+			policy.MaxConcurrency = min(policy.MaxConcurrency, in.ExternalSlots)
+		}
 		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds})
 	case "product", "product_first":
 		if !f.selectTarget(d) {
@@ -377,7 +380,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if in.Fixed != nil {
 		return true, f.bindFixedProducts(ctx, deadline)
 	}
-	durable, err := f.pinPlan(ctx, deadline)
+	// The bounded root survives the shorter remote collection phase only.
+	// Cancellation always comes from the authenticated parent.
+	ctx, stopRoot := context.WithDeadline(ctx, rootDeadline)
+	defer stopRoot()
+	durable, err := f.pinPlan(ctx, deadline, window.CollectBy)
 	if err != nil {
 		return true, err
 	}
@@ -385,10 +392,16 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		in.Progress()
 	}
 	if len(f.products) > 0 {
-		// A slow synthesis must still end at the original root deadline.
-		batchCtx, finishBatch := context.WithDeadline(ctx, rootDeadline)
-		defer finishBatch()
-		status, e := s.RunRelayBatch(batchCtx, o, f.original, deadline)
+		var wait oi.RelayBatchWait
+		if len(in.Assignments) > 0 && in.Review != nil {
+			initial, e := f.openRelayWindow(ctx, deadline)
+			if e != nil {
+				return true, e
+			}
+			wait = f.batchWait(initial)
+			s = f.store.Relay(waitingBatchChannel{f})
+		}
+		status, e := s.RunRelayBatchWithWait(ctx, o, f.original, deadline, wait)
 		if e == nil && status != "delivered" {
 			e = oi.ErrRelayDenied
 		}
@@ -468,8 +481,8 @@ func (f *relayChannel) pinPlan(ctx context.Context, deadlines ...time.Time) (boo
 		}
 		return durable, nil
 	}
-	if f.in.Fixed == nil && len(f.in.Assignments) > 0 && len(deadlines) == 1 {
-		return durable, f.pinLeadMembers(ctx, row, deadlines[0])
+	if f.in.Fixed == nil && len(f.in.Assignments) > 0 && len(deadlines) > 0 {
+		return durable, f.pinLeadMembers(ctx, row, deadlines[0], deadlines[1:]...)
 	}
 	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil || result.RowsAffected == 1 {

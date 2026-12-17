@@ -70,6 +70,17 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			v.Paused = action == "pause"
 			v.ControlVersion++
 		case "retry":
+			// Replaying the old control loses its run-ID check. A newly accepted
+			// retry is a new execution and consumes the original turn's allowance.
+			if err := g.reserveTasks(1); err != nil {
+				return err
+			}
+			if g.FixedTeam != nil && g.FixedTeam.SharedBudget {
+				if g.FixedTeam.Used >= FixedTeamTaskLimit {
+					return ErrBudgetExceeded
+				}
+				g.FixedTeam.Used++
+			}
 			if err := reserveInput(g, len(v.Query)); err != nil {
 				return ErrHistoryLimit
 			}
@@ -132,7 +143,8 @@ func (g *Group) actions(m *Member, v *Run) []string {
 		if m.Target.Kind != MemberLocal {
 			return out
 		}
-		if len(m.Runs) >= 8 {
+		if (g.RootBudget == nil && len(m.Runs) >= 8) || (g.RootBudget != nil && g.RootBudget.Used >= types.MaxCollaborationMembers) ||
+			(g.FixedTeam != nil && g.FixedTeam.SharedBudget && g.FixedTeam.Used >= FixedTeamTaskLimit) {
 			return out
 		}
 		if v.RetrySafe && !v.ToolStarted && v.Attempt == 1 && v.DeliveredSequence == 0 &&

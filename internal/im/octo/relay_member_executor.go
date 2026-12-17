@@ -298,7 +298,14 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 			return nil
 		})
 	} else {
-		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, nil); err != nil {
+		// Use the admitted remaining budget. The precise outer deadline
+		// still dominates the scheduler's integer-second granularity.
+		remaining := int((time.Until(window.HardBy) + time.Second - 1) / time.Second)
+		cfg := &types.CollaborationConfig{
+			Mode:           types.CollaborationModeAuto,
+			TimeoutSeconds: min(types.MaxCollaborationTimeoutSeconds, max(types.MinCollaborationTimeoutSeconds, remaining)),
+		}
+		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg); err != nil {
 			return err
 		}
 		if err = b.SaveWait(ctx, []byte(digest), deadline); err != nil {

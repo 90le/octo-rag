@@ -223,6 +223,7 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 		step.Status = "timeout"
 		return step, s.Advance(ctx, tenant, o, id, "cancelled", "", 0)
 	}
+	parent := ctx
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	target, err := s.Target(ctx, tenant, thread.TargetID)
@@ -285,6 +286,28 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if err != nil || (evidence.Text != "" && adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", evidence.Text) != nil) {
 		return step, ErrRelayDenied
 	}
+	// A live Lead can spend an existing root budget on synthesis once the
+	// remote evidence is sealed. A persisted or legacy receipt cannot
+	// acquire more time on restart. Unix-second truncation alone does not
+	// require an early delivery claim.
+	owner, liveLead := adapter.(interface{ LeadBatchReviewer() RelayAnswerReviewer })
+	root, bounded := parent.Deadline()
+	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded && root.Unix() > turn.Deadline
+	attempted := false
+	if sealed {
+		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
+			return step, err
+		}
+		defer func() {
+			if !attempted {
+				_, _ = s.singleReceipt(parent, tenant, o, id, "unknown", "", ErrRelayDenied)
+			}
+		}()
+		if ctx.Err() != nil {
+			return step, ctx.Err()
+		}
+		ctx = parent
+	}
 	answer, err := reviewer.ReviewRelayAnswer(ctx, []RelaySummarySource{evidence})
 	if err != nil || strings.TrimSpace(answer) == "" {
 		return step, ErrRelayDenied
@@ -295,9 +318,15 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", answer) != nil {
 		return step, ErrRelayDenied
 	}
-	if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
-		return step, err
+	if ctx.Err() != nil {
+		return step, ctx.Err()
 	}
+	if !sealed {
+		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
+			return step, err
+		}
+	}
+	attempted = true
 	key := singleRelayKey("answer", tenant, o, turn.OriginalID)
 	ack, sendErr := adapter.ReplyRelayOrigin(ctx, tenant, o, turn.OriginalID, key, answer)
 	return s.singleReceipt(ctx, tenant, o, id, "delivered", ack, sendErr)

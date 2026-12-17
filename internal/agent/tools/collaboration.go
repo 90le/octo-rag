@@ -329,6 +329,9 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		out = map[string]bool{"updated": updated, "timed_out": !updated && !interrupted, "interrupted": interrupted}
 	}
 	if err != nil {
+		if errors.Is(err, collaboration.ErrBudgetExceeded) || errors.Is(err, collaboration.ErrConcurrencyBusy) || errors.Is(err, collaboration.ErrScope) {
+			return MemberExecutionFailure(err), nil
+		}
 		return operationFailure(err.Error()), nil
 	}
 	data, err := json.Marshal(out)

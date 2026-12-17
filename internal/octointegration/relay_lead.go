@@ -111,7 +111,7 @@ func LeadRelayQuestion(original, proposed string) (string, bool) {
 
 // AuthorizeLeadRelay checks an explicit task envelope. The caller binds
 // authorization to the employee's immutable original, never the model's
-// proposal. A request always transmits that exact original to one recipient.
+// proposal. Each action must preserve an independently verifiable employee instruction.
 func AuthorizeLeadRelay(original, proposed, intent, authorization string) (string, bool) {
 	original, proposed = strings.TrimSpace(original), strings.TrimSpace(proposed)
 	if RelayQuestionIntent(original) == "" {
@@ -119,10 +119,14 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 	}
 	switch intent {
 	case RelayRequest:
-		if strings.TrimSpace(authorization) != original || (proposed != "" && !sameRequestText(original, proposed)) {
+		if strings.TrimSpace(authorization) != original {
 			return "", false
 		}
-		return original, true
+		if proposed == "" || sameRequestText(original, proposed) {
+			return original, true
+		}
+		// A sentence boundary cannot prove that surrounding conditions are unrelated.
+		return "", false
 	case "", RelayConsult:
 		// The Lead may compose a task in its own voice, but cannot introduce
 		// a new first-person delegation as if it were quoted from the employee.
@@ -148,21 +152,28 @@ func sameRequestText(original, echo string) bool {
 	return normalize(original) == normalize(echo)
 }
 
+// IndependentLeadTasks is also used for sequential additions. This text
+// receipt has no separate trusted grants for individual actions. A second
+// task cannot consume or share a request, even under a different intent.
+func IndependentLeadTasks(original, a, intentA, b, intentB string) bool {
+	if intentA == RelayRequest || intentB == RelayRequest {
+		return false
+	}
+	body, x, y := leadDisclosureKey(original), leadDisclosureKey(a), leadDisclosureKey(b)
+	return body != "" && x != "" && y != "" && !strings.Contains(y, body)
+}
+
 func claimsEmployeeVoice(original, text string) bool {
-	text = strings.ToLower(norm.NFKC.String(text))
-	compact := strings.Join(strings.Fields(text), "")
-	// Polite wording alone is not a grant of authority. Guard against
-	// introducing a different named account or project in the employee's voice.
-	if strings.Contains(compact, "帮我") {
-		provided := strings.ToLower(norm.NFKC.String(original))
-		for _, target := range relayScopeProject.FindAllString(compact, -1) {
-			if !strings.Contains(provided, target) {
-				return true
-			}
+	compact := strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(text))), "")
+	// Honor the actual scope, irrespective of politeness or sentence style.
+	provided := strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(original))), "")
+	for _, target := range relayScopeProject.FindAllString(compact, -1) {
+		if !strings.Contains(provided, target) {
+			return true
 		}
 	}
-	for _, claim := range []string{"替我", "代我", "我授权", "我批准", "我同意", "onmybehalf", "iauthorize", "iapprove"} {
-		if strings.Contains(compact, claim) {
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if employeeAssertion.MatchString(strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(line))), "")) {
 			return true
 		}
 	}
@@ -208,7 +219,7 @@ func (in *RelayRouteInput) BindLeadRelays(targets []RelayTarget, questions []str
 }
 
 // BindLeadTasks binds the Lead's declarations to the already-authorized
-// recipient snapshots. Requests cannot be split or broadcast.
+// recipient snapshots. A request must be separately authorized and cannot be broadcast.
 func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, intents, authorizations []string) error {
 	if len(intents) != len(targets) || len(authorizations) != len(targets) {
 		return ErrRelayDenied
@@ -218,9 +229,6 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 		return ErrRelayDenied
 	}
 	for i, t := range targets {
-		if intents[i] == RelayRequest && len(targets) != 1 {
-			return ErrRelayDenied
-		}
 		q, valid := AuthorizeLeadRelay(in.Question, questions[i], intents[i], authorizations[i])
 		if !t.Enabled || t.Revision < 1 || t.TenantID == 0 || !validID(t.ID) || !valid {
 			return ErrRelayDenied
@@ -232,7 +240,7 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 		// Shared context and overlapping phrases are legitimate. Reject
 		// duplicate work and whole-message broadcasts, not substring overlap.
 		for _, prev := range assignments[:i] {
-			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID || body == leadDisclosureKey(prev.question) {
+			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID || body == leadDisclosureKey(prev.question) || !IndependentLeadTasks(in.Question, q, intents[i], prev.question, prev.intent) {
 				return ErrRelayDenied
 			}
 		}

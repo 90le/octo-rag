@@ -124,7 +124,9 @@ func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
 	}
 	switch toolName {
 	case agenttools.ToolConsultProduct, agenttools.ToolDelegateAgent, "consult_team":
-		return 180 * time.Second
+		// The channel, agent and existing root deadline can impose a shorter
+		// bound. The tool wrapper must not cut a permitted long task short.
+		return types.MaxCollaborationTimeoutSeconds * time.Second
 	case "shell_exec":
 		return shellExecToolTimeout
 	case "try_agent":

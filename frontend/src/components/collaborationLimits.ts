@@ -2,6 +2,8 @@
 export const maxParallelSubtasks = 4
 export const minSubtaskSeconds = 10
 export const maxSubtaskSeconds = 3600
+export const defaultCollaborationSeconds = 600
+export const collaborationTimeoutPresets = [defaultCollaborationSeconds, 1800, maxSubtaskSeconds] as const
 
 export function validCollaborationLimits(
   concurrency: number,

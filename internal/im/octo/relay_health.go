@@ -8,6 +8,7 @@ import (
 	"time"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -16,8 +17,8 @@ const relayCooldown = 5 * time.Minute
 
 // The health namespace carries no platform receipts. Seq is the failure
 // streak, Child the next admission time and Receipt the half-open owner.
-// No lock spans network I/O. A lost trial expires after the maximum turn
-// duration (180s) plus margin, without a background probe.
+// No lock spans network I/O. A lost trial expires after the bounded turn
+// plus a short receipt margin, without a background probe.
 type relayHealth struct {
 	claims relayClaims
 	target oi.RelayTarget
@@ -60,8 +61,13 @@ func (h relayHealth) available(ctx context.Context, now time.Time, acquire bool)
 		return false, oi.ErrRelayDenied
 	}
 	// Competing instances must observe the same expired lease to replace it.
+	trialUntil := now.Add(types.MaxCollaborationTimeoutSeconds * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Before(trialUntil) {
+		trialUntil = end
+	}
+	trialUntil = trialUntil.Add(5 * time.Second)
 	res = h.query(ctx).Where("seq = 3 AND child = ? AND receipt = ?", row.Child, row.Receipt).
-		Updates(map[string]any{"receipt": h.owner, "child": strconv.FormatInt(now.Add(relayCooldown).UnixNano(), 10)})
+		Updates(map[string]any{"receipt": h.owner, "child": strconv.FormatInt(trialUntil.UnixNano(), 10)})
 	return res.RowsAffected == 1, res.Error
 }
 

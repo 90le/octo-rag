@@ -328,3 +328,62 @@ func TestSingleRelayRejectsUntrustedLabelAndStaleReceipt(t *testing.T) {
 	_, err = s.ResumeSingleRelay(ctx, 1, o, step.TurnID)
 	require.ErrorIs(t, err, ErrRelayDenied)
 }
+
+type singleLeadProbe struct {
+	reviewedTransport
+	review func(context.Context)
+}
+
+func (m *singleLeadProbe) LeadBatchReviewer() RelayAnswerReviewer { return m }
+func (m *singleLeadProbe) ReviewRelayAnswer(ctx context.Context, sources []RelaySummarySource) (string, error) {
+	m.review(ctx)
+	return m.reviewedTransport.ReviewRelayAnswer(ctx, sources)
+}
+
+func TestRelaySingleLeadDeliveryOwnsFinalBudget(t *testing.T) {
+	for _, mode := range []string{"delivered", "stop", "revoked", "restart"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			root := time.Now().Add(30 * time.Minute)
+			ctx, cancel := context.WithDeadline(t.Context(), root)
+			defer cancel()
+			cutoff := time.Now().Add(15 * time.Second)
+			first, err := s.StartSingleRelay(ctx, 1, o, "original", cutoff)
+			require.NoError(t, err)
+			f.finish("设置页选择同步。")
+			if mode == "restart" {
+				s = restartSingle(t, s, f)
+			} else {
+				s.auth = &singleLeadProbe{reviewedTransport{f}, func(c context.Context) {
+					end, ok := c.Deadline()
+					require.True(t, ok && end.Equal(root))
+					row, err := s.Turn(c, 1, o, first.TurnID)
+					require.NoError(t, err)
+					require.Equal(t, "delivering", row.State)
+					require.Equal(t, cutoff.Unix(), row.Deadline)
+					switch mode {
+					case "stop":
+						cancel()
+					case "revoked":
+						delete(f.inputs, "original")
+					}
+				}}
+			}
+			step, e := s.ResumeSingleRelay(ctx, 1, o, first.TurnID)
+			if mode == "stop" || mode == "revoked" {
+				require.Error(t, e)
+				require.Empty(t, f.deliveries)
+				row, e := s.Turn(t.Context(), 1, o, first.TurnID)
+				require.NoError(t, e)
+				require.Equal(t, "unknown", row.State)
+			} else {
+				require.NoError(t, e)
+				require.Equal(t, "delivered", step.Status)
+				require.Len(t, f.deliveries, 1)
+			}
+			_, _ = s.ResumeSingleRelay(t.Context(), 1, o, first.TurnID)
+			require.Len(t, f.questions, 1)
+			require.LessOrEqual(t, len(f.deliveries), 1)
+		})
+	}
+}

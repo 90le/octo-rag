@@ -173,7 +173,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.verifyExpertAccess(ctx, t)
 	}
-	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
+	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true, questionConfirmed: f.in.QuestionConfirmed}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}

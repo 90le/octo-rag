@@ -20,7 +20,7 @@ func (userReservationFailure) ProcessPipelineHook(next redis.ProcessPipelineHook
 
 func (userReservationFailure) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if cmd.Name() == "incr" {
+		if cmd.Name() == "evalsha" || cmd.Name() == "eval" {
 			return errors.New("fixture reservation failure")
 		}
 		return next(ctx, cmd)

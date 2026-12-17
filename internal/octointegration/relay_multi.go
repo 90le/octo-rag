@@ -162,7 +162,7 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	a, ok := s.auth.(MultiRelayAdapter)
 	if !ok || p == nil || p.Runtime == nil || p.Child != nil || p.Closing || c == nil || c.Reauthorize == nil ||
 		c.Platform != "octo" || c.ChannelID != o.ChannelID || c.ScopeID != o.ScopeID || c.SessionID != o.SessionID || c.SenderID != o.UserID ||
-		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(3*time.Minute)) {
+		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)) {
 		return nil, ErrRelayDenied
 	}
 	g, err := p.Runtime.Store.Read(ctx, p.Scope)

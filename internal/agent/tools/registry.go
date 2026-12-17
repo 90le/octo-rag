@@ -247,6 +247,9 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	if r.executionGuard != nil {
 		if err := r.executionGuard(ctx, tool); err != nil {
+			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolConsultProduct {
+				return MemberFailure("denied", "none"), nil
+			}
 			return &types.ToolResult{Success: false, Error: err.Error()}, err
 		}
 	}
@@ -266,6 +269,9 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 		validationErrs = ValidateParams(args, tool.Parameters())
 	}
 	if len(validationErrs) > 0 {
+		if name == ToolDelegateAgent || name == ToolConsultProduct {
+			return MemberFailure("invalid", "none"), nil
+		}
 		errMsg := FormatValidationErrors(validationErrs)
 		if name == ToolCallMCPTool {
 			errMsg += mcpCallArgumentsHint
@@ -296,6 +302,12 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	ctx = withMCPCallGuard(ctx, r.mcpCallGuard)
 	result, execErr := executeRecovered(WithOutputBudget(ctx, maxOutput), tool, args)
+	if (name == ToolDelegateAgent || name == ToolConsultProduct) && execErr != nil && ctx.Err() == nil {
+		if result == nil || result.Data["code"] == nil {
+			result = MemberExecutionFailure(execErr)
+		}
+		execErr = nil
+	}
 	if result == nil {
 		result = &types.ToolResult{Success: false, Error: "tool returned no result"}
 	}

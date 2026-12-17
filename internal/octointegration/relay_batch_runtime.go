@@ -162,6 +162,16 @@ func (a *relayBatchAttempt) LoadRelayBatch(ctx context.Context, tenant uint64, o
 // single channel parent. Re-entry by the trusted inbox uses the original ID,
 // a refreshed grant and the existing send claims. No polling daemon is started.
 func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (state string, err error) {
+	return s.RunRelayBatchWithWait(ctx, o, original, deadline, nil)
+}
+
+// RelayBatchWait receives a bitmap of verified task completions in plan
+// order, starting with the local retrieval. It may narrow, never expand,
+// the set eligible for delivery.
+type RelayBatchWait func(context.Context, uint32, int, bool) (uint32, bool, error)
+
+// RunRelayBatchWithWait supports native controls on a live entry-owned batch.
+func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, original string, deadline time.Time, wait RelayBatchWait) (state string, err error) {
 	channel := types.ChannelCollaborationFromContext(ctx)
 	adapter, ok := s.auth.(MultiRelayAdapter)
 	cfg := types.CollaborationConfigFromContext(ctx)
@@ -169,7 +179,7 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 		channel.ChannelID != o.ChannelID || channel.ScopeID != o.ScopeID || channel.SessionID != o.SessionID || channel.SenderID != o.UserID ||
 		collaboration.FromContext(ctx) != nil || !validID(original) || (cfg != nil && (cfg.Mode == types.CollaborationModeOff || len(cfg.Members) > 0)) ||
 		!validID(o.ChannelID) || !validID(o.ScopeID) || !validID(o.UserID) || !validID(o.SessionID) || o.Generation < 1 ||
-		deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(3*time.Minute)) ||
+		deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)) ||
 		ctx.Err() != nil || channel.Reauthorize(ctx) != nil {
 		return "", ErrRelayDenied
 	}
@@ -182,9 +192,16 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	scoped := &RelayStore{db: s.db, auth: attempt}
 	var batch *RelayBatch
 	var workDeadline time.Time
+	collection, stopCollection := context.WithCancel(ctx)
+	defer stopCollection()
 	rt := collaboration.New(collaboration.NewStore(s.db), func(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 		ctx, cancel := context.WithDeadline(ctx, workDeadline)
 		defer cancel()
+		if collection.Err() != nil {
+			return collaboration.Result{}, collection.Err()
+		}
+		detach := context.AfterFunc(collection, cancel)
+		defer detach()
 		return batch.Run(ctx, w)
 	})
 	binding, err := rt.AcquireLocalParent(ctx, local)
@@ -267,6 +284,10 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	ticker := time.NewTicker(rt.Poll)
 	defer ticker.Stop()
 	var revision int64
+	var states map[string]string
+	var selected map[string]string
+	var complete bool
+	requests := batch.requests()
 	for {
 		rt.TickLocal(ctx, local)
 		g, e := rt.Store.Read(ctx, local)
@@ -275,11 +296,39 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 		}
 		if g.Revision != revision {
 			revision = g.Revision
-			done, e := batch.Progress(ctx)
+			states, complete, e = batch.snapshot(ctx)
 			if e != nil {
 				return "", e
 			}
-			if done {
+			if complete && wait == nil {
+				break
+			}
+		}
+		if wait != nil {
+			var ready uint32
+			for i, req := range requests {
+				if states[req.Name] == "succeeded" {
+					ready |= 1 << i
+				}
+			}
+			mask, finish, e := wait(ctx, ready, len(batch.jobs), complete)
+			if e != nil {
+				if errors.Is(e, context.Canceled) {
+					stopParent()
+				}
+				return "", e
+			}
+			if mask&^ready != 0 {
+				return "", ErrRelayDenied
+			}
+			if finish {
+				stopCollection()
+				selected = make(map[string]string, len(requests))
+				for i, r := range requests {
+					if mask&(1<<i) != 0 {
+						selected[r.Name] = "succeeded"
+					}
+				}
 				break
 			}
 		}
@@ -296,7 +345,9 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	}
 	// The persisted sending claim is single-use. A takeover cannot enter
 	// this branch for a batch which has already begun final delivery.
-	if !recovering {
+	if selected != nil && !recovering {
+		state, err = batch.deliverSelected(ctx, deliveryParent, selected)
+	} else if !recovering {
 		state, err = batch.deliver(ctx, deliveryParent)
 	} else {
 		state, err = batch.Deliver(ctx)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 )
@@ -25,6 +26,9 @@ func (f *relayChannel) leadStep(plan relayClaim, end, original string, index int
 	var flags uint32
 	if a.ContinueTopic {
 		flags |= 1
+	}
+	if a.Intent == oi.RelayRequest {
+		flags |= 4
 	}
 	if a.Intent == oi.RelayConsult {
 		flags |= 2
@@ -50,8 +54,8 @@ func (f *relayChannel) readMemberTurns(ctx context.Context) (map[string]observed
 	err := f.source.db.WithContext(ctx).Table("octo_relay_turns AS r").Select("r.*,h.subarea_id,h.generation,h.target_id,h.target_revision").
 		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
 		Where("r.tenant_id=? AND r.original_id=? AND h.channel_id=? AND h.scope_id=? AND h.session_id=? AND h.user_id=?", f.in.TenantID, f.original, o.ChannelID, o.ScopeID, o.SessionID, o.UserID).
-		Limit(4).Find(&rows).Error
-	if err != nil || len(rows) < 1 || len(rows) > 3 {
+		Limit(types.MaxCollaborationMembers + 1).Find(&rows).Error
+	if err != nil || len(rows) < 1 || len(rows) > types.MaxCollaborationMembers {
 		return nil, errMemberReconcile
 	}
 	turns := map[string]observedMember{}
@@ -86,6 +90,10 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 	// question key and response are also pinned per step.
 	task.Target = t
 	task.ContinueTopic = step.Seq&1 != 0
+	if step.Seq&4 != 0 {
+		task.Intent = oi.RelayRequest
+		task.Authorization = original
+	}
 	if step.Seq&2 != 0 {
 		task.Intent = oi.RelayConsult
 	}
@@ -114,7 +122,7 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 	if !ok || step != f.leadStep(plan, snapshot.Receipt, original, len(tasks), task) {
 		return task, source, errMemberReconcile
 	}
-	if _, ok = oi.AuthorizeLeadRelay(original, task.Question, task.Intent, ""); !ok {
+	if approved, ok := oi.AuthorizeLeadRelay(original, task.Question, task.Intent, task.Authorization); !ok || approved != task.Question {
 		return task, source, errMemberReconcile
 	}
 	if previous != 0 {
@@ -142,7 +150,7 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 		name = "外部智能体"
 	}
 	cursors[t.ID] = cursor
-	return task, oi.RelaySummarySource{External: true, DisplayName: name, Question: task.Question, Text: result.Text}, nil
+	return task, oi.RelaySummarySource{External: true, Intent: task.Intent, DisplayName: name, Question: task.Question, Text: result.Text}, nil
 }
 
 func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayClaim, original string) error {
@@ -167,6 +175,8 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 	counts := map[string]int{}
 	var tasks []im.ProductAssignment
 	var sources []oi.RelaySummarySource
+	var receipts []string
+	consultation := map[string]int{}
 	for i := uint32(0); i < snapshot.Seq; i++ {
 		task, source, e := f.readMemberStep(ctx, plan, snapshot, original, turns, tasks, cursors)
 		if e != nil {
@@ -177,39 +187,50 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 			return errMemberReconcile
 		}
 		tasks = append(tasks, task)
-		found := false
-		for j, t := range f.selected {
-			if t == task.Target {
-				sources[j].Question += "\n" + source.Question
-				sources[j].Text += "\n" + source.Text
-				found = true
-				break
-			}
-		}
-		if !found {
+		if counts[task.Target.ID] == 1 {
 			f.selected = append(f.selected, task.Target)
+		}
+		if task.Intent == oi.RelayRequest {
+			receipts = append(receipts, source.DisplayName+"："+oi.RelayReceiptText(source))
+			continue
+		}
+		if j, ok := consultation[task.Target.ID]; ok {
+			sources[j].Question += "\n" + source.Question
+			sources[j].Text += "\n" + source.Text
+		} else {
+			consultation[task.Target.ID] = len(sources)
 			sources = append(sources, source)
 		}
 	}
-	if snapshot.Child != f.memberDigest(plan, tasks) || len(cursors) != len(turns) || ctx.Err() != nil {
+	if snapshot.Child != f.snapshotDigest(plan, tasks) || len(cursors) != len(turns) || ctx.Err() != nil {
 		return errMemberReconcile
 	}
-	model, e := f.in.Model(ctx)
-	if e != nil || model == nil {
-		return errMemberReconcile
-	}
-	answer, partial, e := oi.SynthesizeRelayAnswer(ctx, model, original, sources)
-	if e != nil || partial || !oi.ValidRelayAnswerText(answer) {
-		return errMemberReconcile
-	}
-	if len(sources) > 1 {
-		names := make([]string, 0, len(sources))
-		for _, s := range sources {
-			names = append(names, s.DisplayName)
+	var answer string
+	if len(sources) > 0 {
+		model, e := f.in.Model(ctx)
+		if e != nil || model == nil {
+			return errMemberReconcile
 		}
-		labels := strings.Join(names, "、")
-		if body, ok := strings.CutSuffix(answer, "\n\n依据："+labels+"。"); ok {
-			answer = body + "\n\n外部智能体来源：" + labels
+		var partial bool
+		answer, partial, e = oi.SynthesizeRelayAnswer(ctx, model, original, sources)
+		if e != nil || partial || !oi.ValidRelayAnswerText(answer) {
+			return errMemberReconcile
+		}
+		if len(sources) > 1 {
+			names := make([]string, 0, len(sources))
+			for _, s := range sources {
+				names = append(names, s.DisplayName)
+			}
+			labels := strings.Join(names, "、")
+			if body, ok := strings.CutSuffix(answer, "\n\n依据："+labels+"。"); ok {
+				answer = body + "\n\n外部智能体来源：" + labels
+			}
+		}
+	}
+	if len(receipts) > 0 {
+		answer = strings.TrimSpace(answer + "\n\n" + strings.Join(receipts, "\n\n"))
+		if !oi.ValidRelayAnswerText(answer) {
+			return errMemberReconcile
 		}
 	}
 	// Recheck the same immutable evidence after the model call.

@@ -103,7 +103,7 @@ func (s *externalSources) reserve(tasks []ProductAssignment) bool {
 	if s.targets == nil {
 		s.targets = map[string]bool{}
 	}
-	if len(tasks) == 0 || len(tasks)+len(s.targets) > 3 {
+	if len(tasks) == 0 || len(tasks)+len(s.targets) > types.MaxCollaborationMembers {
 		return false
 	}
 	seen := map[string]bool{}

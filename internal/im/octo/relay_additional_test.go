@@ -69,6 +69,7 @@ func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
 		f.activate(t, p[0], p[1])
 	}
 	in := f.question(t, "42", "alice", "请分别了解三个平台的使用说明。")
+	in.MaxIterations = 6 // five requests and one final synthesis
 	targets := map[string]oi.RelayTarget{}
 	in.Discover = func(cards []im.ProductCapability) {
 		for _, c := range cards {
@@ -193,14 +194,14 @@ func TestPinnedExternalBudgetCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		receipt       string
 		total, member int
-	}{{"1234", 5, 3}, {"1234/2", 1, 1}, {"1234/10", 9, 9}} {
+	}{{"1234", 5, 3}, {"1234/2", 1, 1}, {"1234/10", 9, 9}, {"1234/17", 16, 16}, {"1234/10:900", 9, 9}} {
 		end, total, member, err := pinnedExternalBudget(tc.receipt)
 		require.NoError(t, err)
 		require.EqualValues(t, 1234, end)
 		require.Equal(t, tc.total, total)
 		require.Equal(t, tc.member, member)
 	}
-	for _, bad := range []string{"", "1234/", "1234/0", "1234/-1", "1234/1", "1234/3/4"} {
+	for _, bad := range []string{"", "1234/", "1234/0", "1234/-1", "1234/1", "1234/3/4", "1234/10:", "1234/10:1234", "1234:1300"} {
 		_, _, _, err := pinnedExternalBudget(bad)
 		require.ErrorIs(t, err, oi.ErrRelayDenied)
 	}

@@ -140,3 +140,14 @@ test('team choices cannot resurrect a disabled, stale or out-of-scope knowledge 
   const resources = { models: [], skills: [], agents: [], knowledgeBases }
   assert.equal(teamError({ mode: 'auto', members: [{ name: 'review', knowledge_base_ids: ['two'] }] }, resources), 'unavailable')
 })
+
+test('agent settings preserve custom seconds and minute presets on save and reload', () => {
+  for (const timeout_seconds of [10, 137, 600, 1800, 3600]) {
+    const draft = teamDraft({ mode: 'auto', timeout_seconds })
+    assert.equal(teamError(draft), undefined)
+    const saved = teamChange(draft, false, true)
+    assert.equal(teamDraft(saved).timeout_seconds, timeout_seconds)
+  }
+  assert.equal(teamError(teamDraft({ mode: 'auto', timeout_seconds: 1800 }), undefined,
+    { mode: 'auto', timeout_seconds: 600 }), 'limitsError')
+})

@@ -25,6 +25,9 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	ExternalSlots int
+	// Report only confirmed native question writes, never child creation or progress.
+	QuestionConfirmed                                 func()
 	MaxIterations                                     int
 	RegisterFile                                      func(ExternalAgentFile) string
 	Track                                             func(string, func(context.Context) error)
@@ -135,6 +138,8 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 		}
 	} else {
 		turn.lead = lead
+		in.ExternalSlots = lead.slots
+		in.QuestionConfirmed = func() { lead.confirmed.Add(1) }
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
 		in.Cite = req.sources.register
 		in.RegisterFile = req.sources.registerFile
@@ -201,6 +206,13 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 	}
 	if lead != nil {
 		lead.delivered = turn.delivered && err == nil
+		if turn.stopped {
+			// Finish the native control receipt before cancelling the parent.
+			lead.stopped.Store(true)
+			if req.cancel != nil {
+				req.cancel()
+			}
+		}
 	}
 	return handled || err != nil || turn.started || turn.claimed || turnCtx.Err() != nil
 }

@@ -17,7 +17,7 @@ import (
 
 func TestRelayWindowClock(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	w, err := relayWindowLimits(start, start.Add(10*time.Minute))
+	w, err := relayWindowLimits(start, start.Add(180*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, start.Add(162*time.Second), w.CollectBy)
 	require.Equal(t, start.Add(180*time.Second), w.HardBy)
@@ -118,7 +118,7 @@ func TestRelayWindowResumeAndSingleTerminal(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, err)
 	require.Equal(t, "finished", inboxRow(t, flow.a, m.MessageID).State)
-	restored, err := f.openRelayWindow(ctx, time.Now().Add(180*time.Second))
+	restored, err := f.openRelayWindow(ctx, time.Now().Add(30*time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, "continue", restored.Choice)
 	require.True(t, w.Started.Equal(restored.Started))
@@ -248,6 +248,81 @@ func TestLeadExternalBudgetStartsAtConsultation(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 1, f.asks.Load())
 			require.EqualValues(t, 1, f.replies.Load())
+		})
+	}
+}
+
+func TestRelayWindowFollowsEarliestRoot(t *testing.T) {
+	start := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		seconds int
+		limits  []time.Time
+	}{
+		{"default", 600, nil},
+		{"long", 1800, []time.Time{start.Add(30 * time.Minute)}},
+		{"shorter", 420, []time.Time{start.Add(30 * time.Minute), start.Add(7 * time.Minute)}},
+		{"upper bound", 3600, []time.Time{start.Add(2 * time.Hour)}},
+		{"old cutoff", 180, []time.Time{start.Add(180 * time.Second), start.Add(30 * time.Minute)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := relayWindowLimits(start, tc.limits...)
+			require.NoError(t, err)
+			duration := time.Duration(tc.seconds) * time.Second
+			require.Equal(t, start.Add(duration), w.HardBy)
+			require.Equal(t, w.HardBy.Add(-duration/10), w.CollectBy)
+		})
+	}
+}
+
+func TestRelayBatchWaitChoices(t *testing.T) {
+	for _, command := range []string{"停止", "先答", "继续"} {
+		t.Run(command, func(t *testing.T) {
+			flow, f, w := waitFixture(t)
+			ctx := t.Context()
+			observeExpert(t, flow, true)
+			f.selected = append(f.selected, oi.RelayTarget{ID: "second"})
+			var seen im.ProductWaitProgress
+			f.in.WaitProgress = func(v im.ProductWaitProgress) { seen = v }
+			wait := f.batchWait(w)
+			mask, done, err := wait(ctx, 3, 2, false)
+			require.NoError(t, err)
+			require.False(t, done)
+			require.EqualValues(t, 3, mask)
+			require.Equal(t, "choose", seen.Phase)
+			require.Equal(t, 1, seen.Received)
+			require.Equal(t, 2, seen.Total)
+			m := waitMessage(t, flow, "43", "alice", command)
+			ok, err := flow.a.ControlProductWait(ctx, m, w.Owner, f.origin.SessionID, f.channel)
+			require.NoError(t, err)
+			require.True(t, ok)
+			mask, done, err = wait(ctx, 7, 2, false)
+			switch command {
+			case "停止":
+				require.ErrorIs(t, err, context.Canceled)
+				require.Equal(t, "stop", seen.Phase)
+				require.Error(t, f.checkRelayContinuation(ctx))
+			case "先答":
+				require.NoError(t, err)
+				require.True(t, done)
+				require.EqualValues(t, 3, mask)
+				require.Equal(t, 1, seen.Received)
+				require.Equal(t, "summarize", seen.Phase)
+				require.Error(t, f.checkRelayContinuation(ctx))
+				_, _, err = wait(ctx, 7, 2, true)
+				require.Error(t, err)
+			case "继续":
+				require.NoError(t, err)
+				require.False(t, done)
+				require.True(t, w.CollectBy.Equal(seen.CollectBy))
+				require.Equal(t, "continue", seen.Phase)
+				mask, done, err = wait(ctx, 7, 2, true)
+				require.NoError(t, err)
+				require.True(t, done)
+				require.EqualValues(t, 7, mask)
+				require.NoError(t, f.checkRelayContinuation(ctx))
+			}
+			require.Zero(t, flow.asks.Load())
 		})
 	}
 }

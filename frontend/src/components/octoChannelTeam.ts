@@ -1,5 +1,5 @@
 import type { CollaborationConfig } from '@/api/chat/collaboration'
-import { validCollaborationLimits } from './collaborationLimits'
+import { defaultCollaborationSeconds, validCollaborationLimits } from './collaborationLimits'
 
 export type ChannelTeam = Required<Pick<CollaborationConfig, 'mode' | 'max_concurrency' | 'timeout_seconds'>> & {
   progress_card: boolean
@@ -11,7 +11,7 @@ export type ChannelTeam = Required<Pick<CollaborationConfig, 'mode' | 'max_concu
 const defaults: ChannelTeam = {
   mode: 'auto',
   max_concurrency: 4,
-  timeout_seconds: 600,
+  timeout_seconds: defaultCollaborationSeconds,
   progress_card: true,
   show_names: true,
   show_tools: true,
