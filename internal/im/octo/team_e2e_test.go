@@ -307,6 +307,7 @@ type teamScenario struct {
 	documents                     interfaces.KnowledgeService
 	chatOverride                  chat.Chat
 	leadProbe                     *nativeLeadProbe
+	roster                        *types.CollaborationConfig
 	name, mode, question          string
 	members                       []string
 	thread, cards, stop, approval bool
@@ -809,6 +810,7 @@ func previewBindingChange() <-chan types.StreamResponse {
 }
 
 type teamAgents struct {
+	roster *types.CollaborationConfig
 	interfaces.CustomAgentService
 	approval, search bool
 }
@@ -826,7 +828,7 @@ func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, e
 	return &types.CustomAgent{
 		ID: "agent", TenantID: 1, Name: "Octo",
 		Config: types.CustomAgentConfig{
-			AgentMode: types.AgentModeSmartReasoning, ModelID: "local-model",
+			AgentMode: types.AgentModeSmartReasoning, ModelID: "local-model", Collaboration: a.roster.Clone(),
 			RerankModelID: rerankID, AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
 		},
 	}, nil
@@ -921,7 +923,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants, docs := teamAgents{approval: tc.approval, search: tc.index != nil}, teamTenants{}, teamDocuments{KnowledgeService: tc.documents}
+	agents, tenants, docs := teamAgents{approval: tc.approval, search: tc.index != nil, roster: tc.roster}, teamTenants{}, teamDocuments{KnowledgeService: tc.documents}
 	kbs := teamKBs{KnowledgeBaseService: tc.index, repo: repository.NewKnowledgeBaseRepository(db)}
 	if tc.approval {
 		require.NoError(t, db.Exec(`INSERT INTO tenants(id,name,business) VALUES (1,'sandbox','research')`).Error)

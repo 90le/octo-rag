@@ -87,6 +87,33 @@ func ResolveLeadRelayQuestion(original, folded string) (string, bool) {
 	return original[start:end], true
 }
 
+// LeadRelayExcerpt resolves a model selection to native text. A model may
+// punctuate an excerpt when turning it into a standalone question. Never
+// send its rewrite, or apply compatibility folding to business identifiers.
+func LeadRelayExcerpt(original, proposed string) (string, bool) {
+	proposed = strings.TrimSpace(proposed)
+	if proposed == "" {
+		return "", false
+	}
+	native := strings.TrimSpace(original)
+	const terminal = "。？！?!"
+	trim := func(s string) string { return strings.TrimSpace(strings.TrimRight(s, terminal)) }
+	core := trim(proposed)
+	if core == "" {
+		return "", false
+	}
+	if trim(native) == core && ValidLeadRelayQuestion(original, native) {
+		return native, true
+	}
+	if ValidLeadRelayQuestion(original, proposed) {
+		return proposed, true
+	}
+	if proposed != core && ValidLeadRelayQuestion(original, core) {
+		return core, true
+	}
+	return "", false
+}
+
 // ValidLeadRelayQuestion rejects even visually similar substitutions (e.g.
 // superscripts). Only the adapter, after validation, can use folded text.
 func ValidLeadRelayQuestion(original, proposed string) bool {

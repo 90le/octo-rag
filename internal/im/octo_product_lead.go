@@ -95,15 +95,15 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	seen := map[string]bool{}
 	var assignments []ProductAssignment
 	for _, part := range params.Assignments {
-		part.Question = strings.TrimSpace(part.Question)
-		if part.Ref == "" || seen[part.Ref] || (part.ContinueTopic && len(params.Assignments) != 1) || !oi.ValidLeadRelayQuestion(l.original, part.Question) {
+		native, valid := oi.LeadRelayExcerpt(l.original, part.Question)
+		if part.Ref == "" || seen[part.Ref] || (part.ContinueTopic && len(params.Assignments) != 1) || !valid {
 			l.mu.Unlock()
 			return nil, ErrScopeDenied
 		}
 		seen[part.Ref] = true
 		for _, card := range l.cards {
 			if card.Ref == part.Ref && card.Target.Enabled {
-				assignments = append(assignments, ProductAssignment{Target: card.Target, Question: part.Question, ContinueTopic: part.ContinueTopic})
+				assignments = append(assignments, ProductAssignment{Target: card.Target, Question: native, ContinueTopic: part.ContinueTopic})
 				break
 			}
 		}

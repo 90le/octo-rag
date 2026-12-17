@@ -49,7 +49,7 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 			require.Nil(t, tools.ProductConsultationFromContext(types.WithPrincipal(call.ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"}), sid))
 			if tc != "direct" {
 				ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
-				args := json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"标准维度如何配置？能举个例子吗？"}]}`)
+				args := json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"标准维度如何配置？能举个例子吗。"}]}`)
 				for _, bad := range []string{`{}`, `{"assignments":[{"ref":"old-ref","question":"test"}]}`, `{"assignments":[{"ref":"live-ref","question":"test","channel":"other"}]}`, `{"assignments":[{"ref":"live-ref","question":"test"},{"ref":"live-ref","question":"again"}]}`} {
 					_, err := tool.Execute(ctx, json.RawMessage(bad))
 					require.ErrorIs(t, err, ErrScopeDenied)

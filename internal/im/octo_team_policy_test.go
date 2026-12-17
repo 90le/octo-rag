@@ -298,3 +298,42 @@ func TestOctoTeamFallbackNotice(t *testing.T) {
 		})
 	}
 }
+
+func TestOctoTeamPresetOffersRolesWithoutForcingDispatch(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{
+		{Name: "audit", Role: "核对定义", KnowledgeBaseIDs: []string{"kb"}},
+		{Name: "editor", Role: "整理摘要", KnowledgeBaseIDs: []string{"kb"}},
+	}}
+	for _, q := range []string{"你好", "维度的例子呢？能核一下吗？", "客户反馈和竞品研究，分别比较产品策略", "对比三份报告"} {
+		msg.Content = q
+		plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
+		if plan == nil || plan.Mode != types.CollaborationModeAuto || !reflect.DeepEqual(plan.Members, agent.Config.Collaboration.Members) {
+			t.Fatalf("expected optional authorized roster for %q: %+v", q, plan)
+		}
+	}
+	msg.Content = "不要使用多智能体"
+	if octoPlanForTest(ch, msg, agent, []string{"kb"}) != nil {
+		t.Fatal("opt out ignored")
+	}
+	msg.Content = "核对定义"
+	if octoPlanForTest(ch, msg, agent, []string{"other"}) != nil {
+		t.Fatal("unavailable knowledge")
+	}
+}
+
+func TestOctoTeamAutomaticTemporaryWorkersRemainOptional(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 2}
+	for _, q := range []string{"核下结果", "对比三份报告", "客户反馈和竞品研究，分别比较产品策略"} {
+		msg.Content = q
+		plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
+		if plan == nil || plan.Mode != types.CollaborationModeAuto || len(plan.Members) != 0 || plan.MaxConcurrency != 2 {
+			t.Fatalf("unexpected automatic plan for %q: %+v", q, plan)
+		}
+	}
+	msg.Content = "请只用一个智能体"
+	if octoPlanForTest(ch, msg, agent, []string{"kb"}) != nil {
+		t.Fatal("opt out ignored")
+	}
+}

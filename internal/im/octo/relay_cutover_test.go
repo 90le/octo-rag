@@ -1,12 +1,15 @@
 package octo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Tencent/WeKnora/internal/im"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -17,6 +20,11 @@ import (
 // Exercise the real inbox, grant, turn and file ledgers. The only recipient
 // is relayFlow's in-process platform fixture. No runtime deployment is needed.
 func TestRelayCutoverDrainRestartAndReverse(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkDrainRestartAndReverse(t, false) })
+	t.Run("lead", func(t *testing.T) { checkDrainRestartAndReverse(t, true) })
+}
+
+func checkDrainRestartAndReverse(t *testing.T, lead bool) {
 	f := newRelayFlow(t)
 	ctx := t.Context()
 	db := f.a.db
@@ -41,6 +49,10 @@ func TestRelayCutoverDrainRestartAndReverse(t *testing.T) {
 	require.NotEmpty(t, preview(4)["confirmation_token"])
 	require.Zero(t, f.asks.Load())
 	in := f.question(t, "42", "alice", "Example 如何配置")
+	replay := in
+	if lead {
+		in = selectCutoverLead(t, f, in)
+	}
 	handled, err := f.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
@@ -104,7 +116,7 @@ func TestRelayCutoverDrainRestartAndReverse(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 7, back.Revision)
 	require.True(t, back.Enabled)
-	handled, err = f.run(t, in)
+	handled, err = f.run(t, replay)
 	require.True(t, handled)
 	require.Error(t, err)
 	after := inboxRow(t, f.a, in.Message.MessageID)
@@ -137,9 +149,18 @@ func TestRelayCutoverDrainRestartAndReverse(t *testing.T) {
 }
 
 func TestRelayCutoverUnknownSendRetainsOwnership(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkUnknownSendRetainsOwnership(t, false) })
+	t.Run("lead", func(t *testing.T) { checkUnknownSendRetainsOwnership(t, true) })
+}
+
+func checkUnknownSendRetainsOwnership(t *testing.T, lead bool) {
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	in := f.question(t, "42", "alice", "Example 如何配置")
+	replay := in
+	if lead {
+		in = selectCutoverLead(t, f, in)
+	}
 	f.loseReceipt.Store(true)
 	handled, err := f.run(t, in)
 	require.True(t, handled)
@@ -149,7 +170,7 @@ func TestRelayCutoverUnknownSendRetainsOwnership(t *testing.T) {
 	require.Equal(t, "pending_delivery", preview["blocked_reason"])
 	require.NotContains(t, preview, "confirmation_token")
 	f.loseReceipt.Store(false)
-	handled, err = f.run(t, in)
+	handled, err = f.run(t, replay)
 	require.True(t, handled)
 	require.Error(t, err)
 	require.EqualValues(t, 1, f.asks.Load())
@@ -171,4 +192,23 @@ func TestRelayCutoverIndependentExternalComparison(t *testing.T) {
 	require.True(t, handled)
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 1, f.replies.Load())
+}
+
+func selectCutoverLead(t *testing.T, f *relayFlow, in im.ProductRelayInput) im.ProductRelayInput {
+	t.Helper()
+	var cards []im.ProductCapability
+	in.Discover = func(v []im.ProductCapability) { cards = v }
+	owned, e := f.run(t, in)
+	require.NoError(t, e)
+	require.False(t, owned)
+	require.Len(t, cards, 1)
+	require.Zero(t, f.asks.Load())
+	in.Discover = nil
+	in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
+	in.Assess = func(context.Context, string, string) (string, error) { return "accepted", nil }
+	in.Review = func(_ context.Context, body string) (string, error) {
+		require.Contains(t, body, "参考设置说明")
+		return "参考设置说明", nil
+	}
+	return in
 }
