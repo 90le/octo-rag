@@ -75,7 +75,7 @@
 
 **当前实现与验证边界**　员工在原会话说明目标。入口负责选择知识和成员、检查来源、说明缺口和交付。固定编组由[渠道接入层](../../../internal/im/octo_team_fixed.go)将已经核验的成员、职责和修订交给[调度负责人](../../../internal/application/service/agent_collaboration_channel_coordinator.go)。编辑权限、完整群设置和登录凭据不进入成员任务。负责人通过[分派工具](../../../internal/application/service/agent_collaboration_channel_coordinator_tools.go)按依赖交接结果，无权另选接收群。负责人和成员共用[调用预算](../../../internal/agent/collaboration/model_budget.go)。备选模型仅适用于调度模型首次响应流打开前，调用额度与实际返回用量分别记录。
 
-[固定团队回放](../../../internal/im/octo/relay_fixed_test.go)验证两产品与一名内部成员、重复派发和单独撤权。[负责人回放](../../../internal/application/service/agent_team_coordinator_test.go)验证调度工具及证据交回。两者使用隔离数据。产品办理的真实完成情况和原会话收件按 T0578、T0583 另验。
+[固定团队回放](../../../internal/im/octo/relay_fixed_test.go)验证两产品与一名内部成员、重复派发和单独撤权。[负责人回放](../../../internal/application/service/agent_team_coordinator_test.go)验证调度工具及证据交回。两者使用隔离数据。T0583 已核实专用私聊原件收件。T0578 已核实一内一外协作，跨产品和实际业务办理仍待验证。
 
 **重构前对照**　以下表格和接口草案以原始评审提交为准。现行实现见[成员执行器](../../../internal/agent/collaboration/executor.go)与[固定席位](../../../internal/agent/collaboration/fixed_team.go)。
 
