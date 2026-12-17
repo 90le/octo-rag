@@ -1236,16 +1236,15 @@
       "decision": "按主入口复核后完成 I 级验收。真实渠道单列 T0578 和 T0583。"
     },
     "T0576": {
-      "status": "pending",
-      "pr": 738,
-      "commit": "08353a806b5eae5ab9eb4d903b011a6f23c6815f",
+      "status": "completed",
+      "pr": 741,
+      "commit": "bb805049246c094edfb2838cbbf569fecedbdd0e",
       "evidence": {
-        "source": "固定名单与版本由入口批准，内部负责人调度，产品和内部成员分别取证，只有入口可交付。",
-        "automation": "TestFixedTeamIndependentCoordinatorHandoff、TestFixedTeamLocalAndTwoProducts、TestModelBudgetRecoveredParentCannotResetOrRefund、TestSkillActivation 系列。",
-        "isolated": "临时 SQLite、合成渠道和模拟模型分段核对分工、复核、依赖、撤权、重开存储、成果交接与单次交付。真实群和外部业务判断另验。"
+        "source": "固定名单与版本由入口批准，内部负责人调度，产品和内部成员分别取证，只有入口可交付。 自动模式展示职责，固定团队先发现席位，再由负责人指明成员和子题；产品不能绕过主任务自行交付。",
+        "automation": "TestFixedTeamIndependentCoordinatorHandoff、TestFixedTeamLocalAndTwoProducts、TestModelBudgetRecoveredParentCannotResetOrRefund、TestSkillActivation 系列。 TestRelayLeadMixedAgentLoop、TestFixedTeamProductRosterPrecedesCoordinatorAssignment、TestFixedTeamLocalAndTwoProducts、TestChannelCollaborationRevocationAndStop 与 TestCollaborationRecoveryDoesNotReinstateRemovedGrants 通过。",
+        "isolated": "临时 SQLite、合成渠道和模拟模型分段核对分工、复核、依赖、撤权、重开存储、成果交接与单次交付。真实群和外部业务判断另验。 真实模型经测试桥选择内部校对员和产品，各自取证、统一答复。固定编组另用脚本驱动一内两外，真实调度、两份临时文件与摘要、磁盘库重开及同卡对账连续三轮通过。产品端、收件和成败回执模拟。"
       },
-      "next_action": "已有真实模型的内部校对与单产品汇总、隔离的固定成员调度和部分失败回归。继续在同一个固定团队任务核对三项调研、两份文件、部分失败与恢复后唯一交付。",
-      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
+      "decision": "保留 #738 的四包证据，按 #740、#741 的新入口补验。固定团队与自动选人分开回放，模型桥和渠道模拟仅计 I 级。"
     },
     "T0577": {
       "status": "completed",
@@ -1304,9 +1303,8 @@
       }
     },
     "T0583": {
-      "status": "in_progress",
-      "branch": "codex/relay-native-acceptance",
-      "next_action": "本次专用范围已授权。核实候选和成员后复测 B7、B8、换题、暂存零外发、并发停止与逐件下载，按原任务核对摘要。"
+      "status": "pending",
+      "next_action": "核实隔离客户端和专用机器人运行的候选，接通真实会话与沙箱后核实换题、并发停止及三件原件下载。旧程序只验证适配器。"
     },
     "T0601": {
       "status": "completed",
@@ -1591,8 +1589,8 @@
       },
       {
         "title": "团队负责人选择产品成员",
-        "stage": "开发中",
-        "note": "真实模型经 IM 同轮选择内部校对员和外部产品，核实两项结果并一次交付。模拟产品和收件，固定团队文件交付另验"
+        "stage": "隔离验收完成",
+        "note": "真实模型自动调用一内一外，固定团队另验一内两外、两份文件、失败后重开与同卡对账。成败回执为合成数据，未计真实收件"
       }
     ],
     "T0578": [

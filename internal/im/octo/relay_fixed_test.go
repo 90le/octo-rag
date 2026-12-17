@@ -2,6 +2,10 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -107,12 +111,29 @@ func TestFixedTeamOnlyAdmitsApprovedProductRevisions(t *testing.T) {
 }
 
 func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
+	t.Run("rollback", func(t *testing.T) { runMixedTeam(t, false) })
+	t.Run("partial_files", func(t *testing.T) { runMixedTeam(t, true) })
+}
+
+func runMixedTeam(t *testing.T, withFiles bool) {
+	dir := t.TempDir()
 	f := newRelayFlow(t)
 	rt := collaboration.New(collaboration.NewStore(f.a.db), func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
 		if w.Member.Name != "local" || w.Run.Query != "local question" {
 			return collaboration.Result{}, collaboration.ErrScope
 		}
-		return collaboration.Result{Answer: "local result"}, nil
+		result := collaboration.Result{Answer: "local result", MessageID: w.Run.ID}
+		if withFiles {
+			for _, name := range []string{"evidence.txt", "summary.txt"} {
+				body := []byte("synthetic " + name + " " + w.Run.ID)
+				if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+					return collaboration.Result{}, err
+				}
+				hash := fmt.Sprintf("%x", sha256.Sum256(body))
+				result.Artifacts = append(result.Artifacts, types.MessageArtifact{FileName: name, ContentHash: hash, FileSize: int64(len(body)), URL: "resource://" + hash[:22]})
+			}
+		}
+		return result, nil
 	})
 	rt.Poll = 25 * time.Millisecond
 	f.a.productExecutor = NewOctoProductBotExecutor(rt)
@@ -132,7 +153,7 @@ func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
 		TenantID: in.TenantID, Platform: "octo", ChannelID: in.ChannelID, SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
 		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck, Progress: func(types.ChannelCollaborationStatus) {},
 	})
-	b, err := rt.AcquireLocalParent(ctx, collaboration.Scope{TenantID: 1, UserID: "alice", SessionID: in.SessionID, ID: "fixed-42"})
+	b, err := rt.AcquireLocalParent(ctx, collaboration.Scope{TenantID: 1, UserID: "alice", SessionID: in.SessionID, ID: teamCardTaskID})
 	require.NoError(t, err)
 	defer b.End(false)
 	ctx, stop := b.Start(ctx)
@@ -211,6 +232,17 @@ func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
 	require.Equal(t, results, repeat)
 	require.EqualValues(t, 2, f.asks.Load())
 	require.Zero(t, f.replies.Load())
+	if withFiles {
+		g, e := rt.Store.Read(ctx, b.Scope)
+		require.NoError(t, e)
+		done, e := rt.Finish(b.Context(ctx), b.Scope, g.NextSequence)
+		require.NoError(t, e)
+		require.True(t, done)
+		verifyMixedReceipts(t, ctx, f, b.Scope, dir)
+		require.EqualValues(t, 2, f.asks.Load())
+		require.Zero(t, f.replies.Load())
+		return
+	}
 	// A rollback can only drain the original plan. Reopening the store must
 	// not hand these receipts to an unbound legacy caller or republish a
 	// withdrawn answer. The other product retains its own evidence.
@@ -242,4 +274,116 @@ func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
 	}
 	require.EqualValues(t, 2, f.asks.Load())
 	require.Zero(t, f.replies.Load())
+}
+
+// Exercise the real three-member run and persistent delivery ledger. Only
+// the two outbound attachment outcomes are injected, never an employee send.
+func verifyMixedReceipts(t *testing.T, ctx context.Context, f *relayFlow, scope collaboration.Scope, dir string) {
+	t.Helper()
+	store := collaboration.NewStore(f.a.db)
+	read := func() *collaboration.Group {
+		g, err := store.Read(ctx, scope)
+		require.NoError(t, err)
+		return g
+	}
+	g := read()
+	plan := g.ReviewGoals(nil)
+	require.False(t, plan.Complete)
+	require.Len(t, plan.Items, 3)
+	var refs []collaboration.GoalReceipt
+	for _, item := range plan.Items {
+		refs = append(refs, item.Requirements...)
+	}
+	require.Len(t, refs, 2)
+	require.NotEqual(t, refs[0].Digest, refs[1].Digest)
+	names := []string{"evidence.txt", "summary.txt"}
+	for i := range refs {
+		data, err := os.ReadFile(filepath.Join(dir, names[i]))
+		require.NoError(t, err)
+		require.Equal(t, refs[i].Digest, fmt.Sprintf("%x", sha256.Sum256(data)))
+		require.NoError(t, store.ClaimDelivery(ctx, scope, g.PlanRevision, refs[i]))
+		refs[i].State = []string{"sent", "failed"}[i]
+		require.NoError(t, store.CommitDelivery(ctx, scope, g.PlanRevision, refs[i], false))
+	}
+	// Reopen the database after the partial outcome. Reconciliation cannot
+	// replace bytes, repeat the first file or append another research run.
+	var db struct{ File string }
+	require.NoError(t, f.a.db.Raw("PRAGMA database_list").Scan(&db).Error)
+	require.NotEmpty(t, db.File)
+	restored := openNativeClaims(t, db.File).db
+	store = collaboration.NewStore(restored)
+	partial := read()
+	require.False(t, partial.ReviewGoals(nil).Complete)
+	require.Equal(t, refs, partial.DeliveryReceipts())
+	card, terminal := mixedReceiptCard(t, partial)
+	require.ErrorIs(t, store.ClaimDelivery(ctx, scope, g.PlanRevision, refs[0]), collaboration.ErrConflict)
+	second := refs[1]
+	second.State = "sent"
+	wrong := second
+	wrong.Digest = refs[0].Digest
+	require.ErrorIs(t, store.CommitDelivery(ctx, scope, g.PlanRevision, wrong, true), collaboration.ErrConflict)
+	body, err := os.ReadFile(filepath.Join(dir, names[1]))
+	require.NoError(t, err)
+	require.Equal(t, second.Digest, fmt.Sprintf("%x", sha256.Sum256(body)))
+	require.NoError(t, store.CommitDelivery(ctx, scope, g.PlanRevision, second, true))
+	require.NoError(t, store.CommitDelivery(ctx, scope, g.PlanRevision, second, true))
+	final := read()
+	require.True(t, final.ReviewGoals(nil).Complete)
+	require.Equal(t, []collaboration.GoalReceipt{refs[0], second}, final.DeliveryReceipts())
+	require.Equal(t, g.Members, final.Members)
+	require.Equal(t, g.NextSequence, final.NextSequence)
+	for range 2 {
+		card.adapter.ReconcileTeamFiles(ctx, card.msg, card.msg.MessageID, scope.ID, len(final.DeliveryReceipts()), final.ReviewGoals(nil).Complete)
+	}
+	updated := teamCardRead(t, card.edits)
+	require.Equal(t, terminal.MessageID, updated.MessageID)
+	require.Greater(t, updated.Sequence, terminal.Sequence)
+	require.Contains(t, string(updated.Data), "平台已确认 2 份")
+	require.NotContains(t, string(updated.Data), "未发出")
+	require.Empty(t, card.sends)
+	require.Empty(t, card.edits)
+}
+
+// The simulated card channel is separate from the product channels. Feed
+// it only the public counts from the reopened group, never product bodies.
+func mixedReceiptCard(t *testing.T, g *collaboration.Group) (*teamCardFixture, teamCardFrame) {
+	t.Helper()
+	ctx := t.Context()
+	fixture := newTeamCardFixture(t, supportedProgressProfile)
+	claimed, err := fixture.adapter.ClaimTeamTurn(ctx, fixture.msg, g.Scope.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	card := fixture.start(t)
+	teamCardRead(t, fixture.sends)
+	require.Eventually(t, card.TeamProgressVisible, 2*time.Second, 10*time.Millisecond)
+	status := types.ChannelCollaborationStatus{GroupID: g.Scope.ID, Revision: 1}
+	review := g.ReviewGoals(nil)
+	var files im.OutputProgress
+	for _, item := range review.Items {
+		status.Tasks = append(status.Tasks, types.ChannelCollaborationTask{Started: true, Status: item.State})
+		for _, file := range item.Requirements {
+			files.Saved++
+			switch file.State {
+			case "sent":
+				files.Sent++
+			case "failed":
+				files.Failed++
+			}
+		}
+	}
+	card.ReportTeamProgress(g.Scope.ID, status)
+	card.ReportOutput(files)
+	card.ReportGoalReview(!review.Complete)
+	card.ReportTeamResult(0, files.Sent)
+	require.NoError(t, fixture.adapter.SendReply(ctx, fixture.msg, &im.ReplyMessage{Content: "部分交付", IsFinal: true}))
+	teamCardRead(t, fixture.sends)
+	card.Finish(im.ProcessingCompleted)
+	awaitTeamCardDone(t, card)
+	for {
+		frame := teamCardRead(t, fixture.edits)
+		if frame.State == "completed" {
+			require.Contains(t, string(frame.Data), "未发出")
+			return fixture, frame
+		}
+	}
 }
