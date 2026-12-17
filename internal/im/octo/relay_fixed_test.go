@@ -238,7 +238,7 @@ func runMixedTeam(t *testing.T, withFiles bool) {
 		done, e := rt.Finish(b.Context(ctx), b.Scope, g.NextSequence)
 		require.NoError(t, e)
 		require.True(t, done)
-		verifyMixedReceipts(t, ctx, f, b.Scope, dir)
+		verifyMixedReceipts(ctx, t, f, b.Scope, dir)
 		require.EqualValues(t, 2, f.asks.Load())
 		require.Zero(t, f.replies.Load())
 		return
@@ -278,7 +278,7 @@ func runMixedTeam(t *testing.T, withFiles bool) {
 
 // Exercise the real three-member run and persistent delivery ledger. Only
 // the two outbound attachment outcomes are injected, never an employee send.
-func verifyMixedReceipts(t *testing.T, ctx context.Context, f *relayFlow, scope collaboration.Scope, dir string) {
+func verifyMixedReceipts(ctx context.Context, t *testing.T, f *relayFlow, scope collaboration.Scope, dir string) {
 	t.Helper()
 	store := collaboration.NewStore(f.a.db)
 	read := func() *collaboration.Group {
