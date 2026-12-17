@@ -79,7 +79,50 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 			answer, err := grant.Read(ctx, *r.Remote)
 			require.NoError(t, err)
 			require.Contains(t, answer, "参考设置说明")
+			require.EqualValues(t, 1, f.asks.Load())
+			require.NotNil(t, grant.Followup)
+			_, _, err = grant.Followup(ctx, *r.Remote, "Example 如何配置")
+			require.ErrorIs(t, err, collaboration.ErrScope)
+			ticket, finish, err := grant.Followup(ctx, *r.Remote, "还有哪些选项")
+			require.NoError(t, err)
+			require.NotEqual(t, grant.Ticket, ticket)
+			finish(false)
+			ticket, finish, err = grant.Followup(ctx, *r.Remote, "还有哪些选项")
+			require.NoError(t, err)
+			key := "fixed:followup:" + r.ID
+			run, err := rt.Send(decision, b.Scope, key, "product", ticket, r.ID, true)
+			finish(err == nil)
+			require.NoError(t, err)
+			again, err := rt.Send(decision, b.Scope, key, "product", ticket, r.ID, true)
+			require.NoError(t, err)
+			require.Equal(t, run, again)
+			for {
+				current, err := rt.Store.Read(ctx, b.Scope)
+				require.NoError(t, err)
+				m := current.Members[0]
+				require.Equal(t, grant.Ticket, m.ConfigJSON)
+				require.Len(t, m.Runs, 2)
+				next := m.Runs[1]
+				require.Equal(t, ticket, next.Query)
+				if next.State == "succeeded" {
+					require.NotNil(t, next.Remote)
+					require.Equal(t, r.Remote.TurnID, next.Remote.TurnID)
+					require.Equal(t, "600", next.Remote.Receipt)
+					require.Greater(t, next.Remote.Cursor, r.Remote.Cursor)
+					answer, err = grant.Read(ctx, *next.Remote)
+					require.NoError(t, err)
+					require.Equal(t, "补充说明", answer)
+					_, _, err = grant.Followup(ctx, *next.Remote, "还有哪些选项")
+					require.ErrorIs(t, err, collaboration.ErrConflict)
+					break
+				}
+				require.Contains(t, []string{"queued", "running", "waiting"}, next.State)
+				_, err = b.Wait(ctx, current.NextSequence, time.Second)
+				require.NoError(t, err)
+			}
 			grant.Close()
+			_, _, err = grant.Followup(ctx, *r.Remote, "撤销后不能再次补问")
+			require.ErrorIs(t, err, collaboration.ErrScope)
 			_, err = grant.Read(ctx, *r.Remote)
 			require.ErrorIs(t, err, collaboration.ErrScope)
 			break
@@ -88,7 +131,8 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 		_, err = b.Wait(ctx, g.NextSequence, time.Second)
 		require.NoError(t, err)
 	}
-	require.EqualValues(t, 1, f.asks.Load())
+	require.EqualValues(t, 2, f.asks.Load())
+	require.EqualValues(t, 1, f.creates.Load())
 	require.Zero(t, f.replies.Load())
 }
 

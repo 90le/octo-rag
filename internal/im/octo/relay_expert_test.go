@@ -70,46 +70,23 @@ func observeExpert(t *testing.T, f *relayFlow, clarification bool) func() []stri
 }
 
 func TestRelayExpertCorrection(t *testing.T) {
-	for _, tc := range []struct {
-		name, second, suffix string
-		asks                 int32
-		clarify              bool
-	}{
-		{"corrected", "", "", 2, false},
-		{"repeated", "同名编译器", "", 2, true},
-		{"one only", "", "，只问一次", 1, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, suffix := range []string{"", "，只问一次"} {
+		t.Run("original"+suffix, func(t *testing.T) {
 			f := newRelayFlow(t)
 			activateExpert(t, f, "auto")
-			observe := observeExpert(t, f, tc.clarify)
-			f.firstAnswer = "同名编译器"
-			f.secondAnswer = tc.second
-			in := f.question(t, "42", "alice", "Example 如何配置"+tc.suffix)
+			observe := observeExpert(t, f, false)
+			f.firstAnswer = "这里并非同名编译器，参考设置说明。"
+			question := "Example 如何配置" + suffix
+			in := f.question(t, "42", "alice", question)
 			handled, err := f.run(t, in)
 			require.NoError(t, err)
 			require.True(t, handled)
 			messages := observe()
-			require.Equal(t, tc.asks, f.asks.Load())
-			require.Len(t, messages, int(tc.asks)+1)
-			require.Equal(t, "@expert_bot 业务范围：企业广告监测的数据标准库\nExample 如何配置"+strings.ReplaceAll(tc.suffix, "，", ","), messages[0])
-			for _, msg := range messages[:len(messages)-1] {
-				require.Contains(t, msg, "业务范围：企业广告监测的数据标准库")
-				require.Contains(t, msg, "Example 如何配置")
-				require.NotContains(t, msg, "仅内部可见")
-				require.NotContains(t, msg, "编译器")
-			}
-			if tc.asks > 1 {
-				require.Contains(t, messages[1], "核对一下产品含义")
-			}
-			answer := messages[len(messages)-1]
-			require.NotContains(t, answer, "编译器")
-			require.NotContains(t, answer, "业务范围：")
-			if tc.clarify {
-				require.Contains(t, answer, "请补充所属业务线")
-			} else {
-				require.Contains(t, answer, "参考设置说明")
-			}
+			require.EqualValues(t, 1, f.asks.Load())
+			require.Len(t, messages, 2)
+			require.Equal(t, "@expert_bot "+question, messages[0])
+			require.Contains(t, messages[1], f.firstAnswer)
+			require.NotContains(t, messages[1], "业务范围：")
 			require.EqualValues(t, 1, f.replies.Load())
 			_, _ = f.run(t, in)
 			require.Equal(t, messages, observe())
@@ -131,7 +108,7 @@ func TestRelayExpertMetricComparison(t *testing.T) {
 	for _, msg := range messages[:2] {
 		require.Contains(t, msg, "曝光量")
 		require.NotEqual(t, strings.Contains(msg, "Example"), strings.Contains(msg, "Sample"))
-		require.Equal(t, strings.Contains(msg, "Example"), strings.Contains(msg, "企业广告监测"))
+		require.NotContains(t, msg, "企业广告监测")
 	}
 	require.Contains(t, messages[2], "第二份资料")
 	require.Contains(t, messages[2], "本地参考")
@@ -259,9 +236,16 @@ func TestRelayExpertFreshAndBudget(t *testing.T) {
 	}
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
-	_, _ = f.run(t, f.question(t, "46", "alice", "Example "+strings.Repeat("甲", 1960)))
-	require.EqualValues(t, 2, f.creates.Load())
-	require.EqualValues(t, 2, f.asks.Load())
+	// The business context is no longer appended. Measure the native
+	// assignment itself, including the prefix and no fixed suffix.
+	handled, err := f.run(t, f.question(t, "46", "alice", "Example "+strings.Repeat("甲", 1960)))
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.EqualValues(t, 3, f.creates.Load())
+	require.EqualValues(t, 3, f.asks.Load())
+	_, _ = f.run(t, f.question(t, "48", "alice", "Example "+strings.Repeat("甲", 2000)))
+	require.EqualValues(t, 3, f.creates.Load())
+	require.EqualValues(t, 3, f.asks.Load())
 }
 
 func TestRelayExpertSplitPunctuation(t *testing.T) {

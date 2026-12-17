@@ -217,6 +217,15 @@ func (e *AgentEngine) collaborationGuidance() string {
 			"/root/"+e.collaboration.Child.Member.Name,
 			e.childRunLabel()) + collaborationMessageGuidance
 	}
+	if e.toolRegistry != nil {
+		if _, err := e.toolRegistry.GetTool("consult_team"); err == nil {
+			return "\n<agent_coordination>\nYou own the final answer. The bound team is optional. Decide whether its expertise or independent review helps the employee's goal. Answer directly when appropriate. " +
+				"Use consult_team at most once to request coordination. Only its coordinator selects seats. Never assign seats or repeat an external request yourself. Reconcile the returned team evidence and gaps with other authorized material, preserving citation markers for evidence you use.\n</agent_coordination>"
+		}
+		if _, err := e.toolRegistry.GetTool("spawn_agent"); err != nil {
+			return "\n<agent_coordination>\nYou own the final answer. Use the authorized handoff and report unresolved gaps. Do not start additional workers. Preserve citation markers for evidence you use.\n</agent_coordination>"
+		}
+	}
 	return "\n<agent_coordination>\nYou are /root, responsible for the user's request through " +
 		"final delivery. Proactively delegate useful parallel work by default. Before starting substantive " +
 		"work, identify independent parts and what you should do locally. When two or more substantial " +

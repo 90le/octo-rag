@@ -6,13 +6,15 @@ import (
 )
 
 // FixedProductGrant is valid only for this native turn. The ticket refers to
-// a disclosure-checked question. A coordinator cannot provide outbound text,
-// a destination, a principal or an alternative channel.
+// a disclosure-checked question. The coordinator can supply a follow-up
+// task but cannot replace the recipient, principal or channel.
 type FixedProductGrant struct {
 	Ticket string
-	Read   func(context.Context, ExecutionHandle) (string, error)
-	Check  func(context.Context) error
-	Close  func()
+	// Followup reserves a run ticket. Its callback commits or releases only this reservation after Runtime.Send.
+	Followup func(context.Context, ExecutionHandle, string) (string, func(bool), error)
+	Read     func(context.Context, ExecutionHandle) (string, error)
+	Check    func(context.Context) error
+	Close    func()
 }
 
 // FixedTeamAdmission is constructed after the native account, sender,

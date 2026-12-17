@@ -5,7 +5,10 @@ import { expertPromptLabels } from '../../i18n/locales/octoExpertPrompt.ts'
 
 test('collection prompt covers the member profile without asking for routing or credentials', () => {
   const fields = Array.from(expertProfilePrompt.matchAll(/^## (.+)$/gm), match => match[1])
-  assert.deepEqual(fields, ['职责', '智能体简称', '别名', '业务背景', '排除项', '示例问题', '反例', '答偏关键词'])
+  assert.deepEqual(fields, ['职责', '智能体简称', '别名', '业务背景', '排除项', '示例问题', '反例'])
+  assert.equal(hasUnknownProfileSections(expertProfilePrompt), false)
+  assert.doesNotMatch(expertProfilePrompt, /答偏|跑题|answer_exclusions/)
+  assert.equal(profilePreviewInput('产品名称：示例\n职责：示例流程', '').document, '# 示例\n## 职责\n示例流程')
   assert.match(expertProfilePrompt, /^# <必填，智能体/m)
   assert.match(expertProfilePrompt, /办理的事项/)
   assert.doesNotMatch(expertProfilePrompt, /只读|不调用工具|不代办操作/)

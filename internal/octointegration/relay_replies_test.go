@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,4 +232,20 @@ func TestRelayRepliesDoNotAcceptPartialOrContradictoryReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "waiting", row.State)
 	require.Zero(t, row.CursorSeq)
+}
+
+func TestAuthenticatedRelayReplyRetainsBodyAndFile(t *testing.T) {
+	ctx := t.Context()
+	s, _, origin, id := waitingRelayReply(t)
+	body := "\r\n## 【操作说明】\r\n- <https://example.invalid/doc>\r\n\r\n邮箱 team@example.invalid\r\n" + strings.Repeat("指标编号 1234567890\n", 240)
+	page := RelayReplyPage{Complete: true, Messages: []RelayReply{replyEvent(1, "file-id", "file", "", false), replyEvent(2, "body", "text", body, true)}}
+	reader := &replyReaderFixture{syncPage: page, replayPage: &page}
+	got, err := s.PollReplies(ctx, 1, origin, id, reader)
+	require.NoError(t, err)
+	require.Equal(t, body, got.Text)
+	source, err := relayAnswerSource("顾问", "说明", got)
+	require.NoError(t, err)
+	require.Equal(t, body, source.Text)
+	require.Equal(t, 1, source.Files)
+	require.Equal(t, []string{"file-id"}, source.FileMessageIDs)
 }

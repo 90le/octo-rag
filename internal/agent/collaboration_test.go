@@ -1035,3 +1035,21 @@ func TestCollaborationFileMetadataDoesNotExposeStoragePaths(t *testing.T) {
 	e.progress.collaborationDeliveries = []CollaborationDelivery{{Events: []collaboration.Event{evt}}}
 	require.Len(t, e.collaborationArtifacts(), 1, "deleted files must not be reattached")
 }
+
+func TestFixedCoordinationGuidanceUsesOnlyAvailableTools(t *testing.T) {
+	registry := agenttools.NewToolRegistry()
+	e := &AgentEngine{toolRegistry: registry, collaboration: &collaboration.Binding{}}
+	require.NotContains(t, e.collaborationGuidance(), "spawn_agent")
+	require.NotContains(t, e.collaborationGuidance(), "consult_team")
+	registry.RegisterTool(&optionalTeamPromptTool{agenttools.NewBaseTool("consult_team", "team", json.RawMessage(`{}`))})
+	prompt := e.collaborationGuidance()
+	require.Contains(t, prompt, "consult_team")
+	require.Contains(t, prompt, "optional")
+	require.NotContains(t, prompt, "spawn_agent")
+}
+
+type optionalTeamPromptTool struct{ agenttools.BaseTool }
+
+func (*optionalTeamPromptTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
+	return nil, collaboration.ErrScope
+}

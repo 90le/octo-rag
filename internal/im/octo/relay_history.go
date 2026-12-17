@@ -52,7 +52,7 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if quote == "" && (row.UpdatedAt.After(before) || !f.uninterruptedTopic(ctx, row.CreatedAt, before, h.OriginalID)) {
 		return oi.ErrRelayDenied
 	}
-	if expert.Purpose() != "" || len(f.in.Assignments) > 0 {
+	if len(f.in.Assignments) > 0 {
 		current, e := f.load(ctx)
 		if e != nil {
 			return e
@@ -140,19 +140,12 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 			return oi.ErrRelayDenied
 		}
 	}
-	if (!lead && strings.ContainsAny(q, ";；\n\r")) || (expert.Purpose() == "" && !relayDisclosureSafe(q, true)) ||
-		(expert.Purpose() != "" && oi.RelayQuestionIntent(q) != oi.RelayConsult) {
+	if (!lead && strings.ContainsAny(q, ";；\n\r")) || oi.RelayQuestionIntent(q) != oi.RelayConsult {
 		return oi.ErrRelayDenied
 	}
-	f.previousQuestion = strings.Join(strings.Fields(norm.NFKC.String(q)), " ")
-	if expert.Purpose() != "" {
-		f.previousQuestion = strings.TrimSpace(q)
-	}
+	f.previousQuestion = strings.TrimSpace(q)
 	if utf8.RuneCountInString(f.previousQuestion) > 240 {
-		if expert.Purpose() != "" {
-			return oi.ErrRelayDenied
-		}
-		f.previousQuestion = string([]rune(f.previousQuestion)[:240]) + "…（节选）"
+		return oi.ErrRelayDenied
 	}
 	f.followup, f.history = h.ID, h
 	f.previousGeneration = h.Generation

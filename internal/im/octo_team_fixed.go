@@ -72,8 +72,8 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 		in := ProductRelayInput{
 			TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 			AccountID: b.accountID, ScopeID: b.scopeID, Channel: live, Message: &msg, Scope: &scope,
-			AgentPolicy: req.agent.Config.Collaboration.Clone(), Fixed: fixed, Recheck: local.recheck, Cite: req.sources.register,
-			Local: local.local, LocalGap: local.localGap, Assess: local.assessProductEvidence, Reply: func(context.Context, string) error { return ErrScopeDenied },
+			AgentPolicy: req.agent.Config.Collaboration.Clone(), Fixed: fixed, Recheck: local.recheck, Cite: req.sources.register, Track: req.sources.track,
+			Local: local.local, LocalGap: local.localGap, Reply: func(context.Context, string) error { return ErrScopeDenied },
 			expertPolicy: func() *types.CollaborationConfig { return team.Config.Clone() },
 		}
 		return in, nil
@@ -131,13 +131,16 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 				continue
 			}
 			target, ok := targets[seat.Name]
-			native, valid := oi.LeadRelayExcerpt(imQuestionText(&b.msg), question)
+			native, valid := oi.LeadRelayQuestion(imQuestionText(&b.msg), question)
 			if !ok || !valid {
 				return nil, ErrScopeDenied
 			}
 			in.Assignments = append(in.Assignments, ProductAssignment{Target: target, Question: native})
 		}
 		if len(in.Assignments) != len(tasks) {
+			return nil, ErrScopeDenied
+		}
+		if !req.sources.reserve(in.Assignments) {
 			return nil, ErrScopeDenied
 		}
 		for _, task := range in.Assignments {
@@ -158,7 +161,7 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 	return admission
 }
 
-func (s *Service) useFixedTeam(check context.Context, b *octoExecutionBinding) bool {
+func (s *Service) useFixedTeam(check context.Context, b *octoExecutionBinding, live *IMChannel, limits *types.CollaborationConfig) bool {
 	team, err := oi.NewStore(s.db).BoundIMTeam(check, b.tenantID, b.accountID, b.expertScope(), b.msg.UserID, b.agentID)
-	return err != nil || team != nil && team.FixedTeam != nil
+	return err != nil || team != nil && team.FixedTeam != nil && octoAgentPolicy(live, limits, &team.Config).Mode == types.CollaborationModeRequired
 }

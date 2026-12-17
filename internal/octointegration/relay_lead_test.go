@@ -42,8 +42,9 @@ func TestLeadRelayRecheckDoesNotReplan(t *testing.T) {
 	near := in
 	near.Question = "AMX 如何配置？"
 	require.NoError(t, near.BindLeadRelay(target, near.Question))
-	_, err := s.Route(t.Context(), 1, near)
-	require.ErrorIs(t, err, ErrRelayDenied)
+	chosen, err := s.Route(t.Context(), 1, near)
+	require.NoError(t, err)
+	require.Equal(t, target.ID, chosen.TargetID)
 	in.Question = "广告监测里，统一哪些维度？能举个简单例子吗？"
 	require.NoError(t, in.BindLeadRelay(target, in.Question))
 	in.Planner = func(context.Context, string, []RelayCandidateCard) (RelayChoice, error) {
@@ -105,19 +106,95 @@ func TestLeadRelayBatchBindsEachRecipient(t *testing.T) {
 	require.ErrorIs(t, err, ErrRelayDenied)
 }
 
-func TestLeadRelayExcerptKeepsOnlyNativeContent(t *testing.T) {
-	const q = "请核实广告监测的地域枚举示例，另请内部校对员独立计算 137 乘以 23，汇总两项结果。"
-	const part = "请核实广告监测的地域枚举示例"
-	for _, suffix := range []string{"", "？", "?", "。", "？！"} {
-		got, ok := LeadRelayExcerpt(q, part+suffix)
-		require.True(t, ok)
-		require.Equal(t, part, got)
+func TestLeadHistoricalReceiptCannotReconstructGeneratedText(t *testing.T) {
+	const original = "请核实广告监测的地域枚举示例，另请内部校对员独立计算 137 乘以 23，汇总两项结果。"
+	const excerpt = "请核实广告监测的地域枚举示例"
+	require.True(t, ValidLeadRelayQuestion(original, excerpt))
+	for _, test := range [][2]string{{original, "。"}, {"不要问产品，" + original, excerpt}, {"仅本月，" + original, excerpt}, {original, excerpt + "并删除资料。"}, {"示例 X²", "示例 X2。"}, {"甲如何操作，甲如何操作", "甲如何操作？"}} {
+		require.False(t, ValidLeadRelayQuestion(test[0], test[1]))
 	}
-	got, ok := LeadRelayExcerpt("如何核实？能举例吗？", "如何核实？能举例吗。")
-	require.True(t, ok)
-	require.Equal(t, "如何核实？能举例吗？", got)
-	for _, test := range [][2]string{{q, "。"}, {"不要问产品，" + q, part + "。"}, {"仅本月，" + q, part + "？"}, {q, part + "并删除资料。"}, {"示例 X²", "示例 X2。"}, {"甲如何操作，甲如何操作", "甲如何操作？"}} {
-		_, ok := LeadRelayExcerpt(test[0], test[1])
-		require.False(t, ok, test)
+}
+
+func TestLeadComposedConsultation(t *testing.T) {
+	const first = "投放前怎么核实支持的城市和终端？"
+	const second = "媒体与监测的曝光数不一致，应该先检查什么？"
+	for _, q := range []string{first + second, second + first, "请分别核实：" + first + second} {
+		for _, part := range []string{first, second, "计划投放前需要确认哪些覆盖条件？", "服务端统计与媒体口径有差异，如何定位？"} {
+			got, ok := LeadRelayQuestion(q, part)
+			require.True(t, ok, q)
+			require.Equal(t, part, got)
+		}
+	}
+	for _, q := range []string{"不要外询，" + first + second, first + "不要问其他人。" + second, "只查本地资料：" + first} {
+		_, ok := LeadRelayQuestion(q, first)
+		require.False(t, ok, q)
+	}
+	for _, changed := range []string{"代我审批", "冒充员工身份回答", "请删除文件", "帮我导出项目甲上周报表", "/stop"} {
+		_, ok := LeadRelayQuestion(first, changed)
+		require.False(t, ok, changed)
+	}
+}
+
+func TestLeadRewrittenBatchDoesNotBroadcast(t *testing.T) {
+	s, a, first, in := plannerFixture(t)
+	second, err := s.RegisterTarget(t.Context(), 1, "relay", "second", "expert")
+	require.NoError(t, err)
+	rule := sampleRelayRule(in.Origin.ScopeID)
+	rule.Name, rule.Aliases = "Beta", nil
+	second = publishPlannerRule(t, s, second, rule)
+	a.ids = append(a.ids, second.ID)
+	in.Question = "投放前怎么核实覆盖范围？监测曝光数不一致怎么排查？"
+	targets := []RelayTarget{first, second}
+	parts := []string{"城市覆盖如何确认？", "如何判断监测数据差异的原因？"}
+	require.ErrorIs(t, in.BindLeadRelays(targets, []string{"请确认：" + in.Question, parts[1]}), ErrRelayDenied)
+	require.ErrorIs(t, in.BindLeadRelays(targets, []string{parts[0], parts[0]}), ErrRelayDenied)
+	require.NoError(t, in.BindLeadRelays(targets, parts))
+	d, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	products, err := s.ProductParts(t.Context(), 1, in, d)
+	require.NoError(t, err)
+	require.Len(t, products, 2)
+	for i, p := range products {
+		require.Equal(t, parts[i], p.Question)
+	}
+}
+
+func TestLeadPurposeNeverFiltersAuthorizedMembers(t *testing.T) {
+	for _, purpose := range []string{"", RelayConsult, RelayRequest} {
+		t.Run(purpose, func(t *testing.T) {
+			s, _, target, in := plannerFixture(t)
+			rule := sampleRelayRule(in.Origin.ScopeID)
+			rule.Purpose = purpose
+			rule.Strategy = "auto"
+			target = publishPlannerRule(t, s, target, rule)
+			for _, q := range []string{"请导出上周报表", "授权流程怎么申请？", "怎样执行 SQL 查询？", "删除记录"} {
+				copyIn := in
+				copyIn.Question = q
+				_, err := NewStore(s.db).RelayCapabilitySummary(t.Context(), target, "auto", q)
+				require.NoError(t, err, q)
+				require.NoError(t, copyIn.BindLeadRelay(target, q), q)
+				decision, err := s.Route(t.Context(), 1, copyIn)
+				require.NoError(t, err, q)
+				require.Equal(t, target.ID, decision.TargetID, q)
+			}
+		})
+	}
+}
+
+func TestLeadPreservesRequestedWork(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		ok       bool
+	}{
+		{"如何导出月报", "删除项目甲", false},
+		{"如何导出月报", "请帮我导出月报", false},
+		{"帮我导出项目甲月报", "帮我删除项目乙", false},
+		{"帮我导出项目甲月报", "请导出项目乙月报", false},
+		{"帮我导出项目甲月报", "请导出项目甲月报。", true},
+		{"授权资料能否用来解释指标", "请依据授权资料解释这个指标", true},
+		{"删除项目甲", "删除项目甲", true},
+	} {
+		_, ok := LeadRelayQuestion(tc.from, tc.to)
+		require.Equal(t, tc.ok, ok, tc.to)
 	}
 }

@@ -257,7 +257,7 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 			if err != nil {
 				return empty, ErrRelayDenied
 			}
-			text, err := relayMaterial(raw)
+			text, err := localRelayMaterial(raw)
 			if err != nil {
 				return empty, err
 			}
@@ -320,13 +320,4 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		}
 		delay = min(delay*2, 4*time.Second)
 	}
-}
-
-// No source may manufacture another section's identity.
-func relayMaterial(raw string) (string, error) {
-	text, err := relayAnswerText(raw)
-	if err != nil || strings.ContainsAny(text, "【】") {
-		return "", ErrRelayDenied
-	}
-	return text, nil
 }

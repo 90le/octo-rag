@@ -226,7 +226,6 @@ func readReplySpan(page RelayReplyPage, target RelayTarget, child, question stri
 			}
 		}
 		seen[m.ID] = m
-		m.Text = strings.Trim(m.Text, "\r\n")
 		switch m.Kind {
 		case "progress":
 			continue

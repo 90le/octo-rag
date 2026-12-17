@@ -9,12 +9,15 @@ const legacy: RelayRule = {
 }
 
 test('legacy edits preserve their grant and a roster fallback may only narrow access', () => {
-  assert.deepEqual(grant(legacy), { purpose: '', audience_policy: 'strict', consult_expired: false })
+  assert.deepEqual(grant(legacy), { audience_policy: 'strict', consult_expired: false })
   assert.deepEqual(changedFields(legacy, { ...legacy, ...grant(legacy) }), [])
-  assert.throws(() => grant({ ...legacy, audience_policy: 'group' }))
-  assert.throws(() => grant({ ...legacy, consult_expired: true }))
+  assert.throws(() => grant({ ...legacy, audience_policy: 'other' } as unknown as RelayRule))
+  assert.throws(() => grant({ ...legacy, consult_expired: 1 } as unknown as RelayRule))
   const rule: RelayRule = { ...legacy, purpose: 'request', audience_policy: 'group', consult_expired: true }
-  assert.deepEqual(changedFields(legacy, rule), ['purpose', 'audience_policy', 'consult_expired'])
+  assert.deepEqual(changedFields(legacy, { ...legacy, answer_exclusions: ['Legacy'] }), [])
+  assert.deepEqual(grant(rule), { audience_policy: 'group', consult_expired: true })
+  assert.deepEqual(grant({ ...rule, purpose: undefined }), grant(rule))
+  assert.deepEqual(changedFields(legacy, { ...legacy, purpose: 'consult' }), [])
   assert.equal(effectiveRule(rule, { effective_audience_policy: 'strict' } as RelayMembership).audience_policy, 'strict')
   assert.throws(() => effectiveRule(legacy, { effective_audience_policy: 'group' } as RelayMembership))
 })

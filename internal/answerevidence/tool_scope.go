@@ -106,6 +106,12 @@ func scopedGuidance(ctx context.Context) string {
 	if missing := unavailableProof(ctx); missing != 0 {
 		return unavailableReply(ctx, missing)
 	}
+	if cited, _ := ctx.Value(externalSupportKey{}).(func(string) bool); cited != nil && IntentFromContext(ctx) == IntentIntegration && !multipleNeeds(ctx) && len(RequiredRepositories(ctx)) == 0 {
+		if isChinese(ctx) {
+			return "按员工目标自行选择获准资料或外部智能体。采纳成员答复时在对应结论末尾原样附上其 source_ref，保留适用范围和未知项。不要把内部取证要求附加给成员。"
+		}
+		return "Choose authorized materials or external agents for the user's goal. When using a member's evidence, include its exact source_ref. State limitations. Do not pass internal evidence instructions to the member."
+	}
 	if Requires(ctx, IntentIntegration) && ToolUnavailable(ctx, IntentSource) && !Requires(ctx, IntentRelease) {
 		if isChinese(ctx) {
 			return "请依据当前授权的文档或 Wiki 正文确认支持或兼容性。目录、标题和检索未命中不能证明结论，证据不足时请说明无法确认。"

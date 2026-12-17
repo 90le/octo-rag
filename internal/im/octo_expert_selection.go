@@ -45,8 +45,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	preset := agent.Config.Collaboration
 	policy := octoAgentPolicy(channel, preset)
 	text := strings.TrimSpace(question)
-	if policy.Mode == types.CollaborationModeOff || text == "" || turnRestrictions(text).noInternal ||
-		b.msg.FileKey != "" || b.msg.Quote != nil {
+	if policy.Mode == types.CollaborationModeOff || text == "" || turnRestrictions(text).noInternal {
 		return nil, nil
 	}
 	scope := b.expertScope()
@@ -56,7 +55,9 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	}
 	// A saved named roster is itself a restriction. Do not silently replace it.
 	if preset != nil && len(preset.Members) > 0 {
-		if team != nil {
+		// A conflicting template cannot add a seat to an explicit roster.
+		// A required or disabled binding must not fall back to that roster.
+		if team != nil && team.Config.Mode != types.CollaborationModeAuto {
 			return nil, ErrScopeDenied
 		}
 		return nil, nil
@@ -86,9 +87,6 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 					return nil, ErrScopeDenied
 				}
 			}
-			if expert.Excludes(text) {
-				continue
-			}
 			out.experts = append(out.experts, expert)
 			members = append(members, m)
 		}
@@ -100,7 +98,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		// This is a capability inventory, not a dispatch list. A positive
 		// example or a particular report phrasing is never required.
 		for _, expert := range available {
-			if !expert.AllowDelegation || expert.AgentID == b.agentID || expert.Excludes(text) {
+			if !expert.AllowDelegation || expert.AgentID == b.agentID {
 				continue
 			}
 			if len(expert.KnowledgeBaseIDs) > 0 && !slices.ContainsFunc(expert.KnowledgeBaseIDs, func(id string) bool {
@@ -123,7 +121,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		return out, nil
 	}
 	mode := types.CollaborationModeAuto
-	if fixed || policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired) {
+	if policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired) {
 		mode = types.CollaborationModeRequired
 	}
 	plan := &types.CollaborationConfig{Mode: mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds}

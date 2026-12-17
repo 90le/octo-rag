@@ -170,7 +170,7 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 func TestSingleRelayNoUnreviewedAnswer(t *testing.T) {
 	for _, tc := range []struct{ name, text string }{
 		{"no_reviewer", "设置页选择同步。"},
-		{"secret", "设置页选择同步。token=reply-secret"},
+		{"invalid", "设置页选择同步。\x00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, o := singleFixture(t)
@@ -198,26 +198,22 @@ func TestSingleRelayMarkdownAnswer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "delivered", done.Status)
 	require.Len(t, f.deliveries, 1)
-	require.Equal(t, "核对结果：产品助手 · Example\n\n"+body, f.deliveries[0].text)
+	require.Equal(t, "核对结果：产品助手 · Example\n\n"+strings.ReplaceAll(body, "\n", "\r\n"), f.deliveries[0].text)
 	material, err := relayMaterial("    首行缩进\n" + body)
 	require.NoError(t, err)
 	require.Equal(t, "    首行缩进\n"+body, material)
 }
 
 func TestRelayAnswerTextGuards(t *testing.T) {
-	for _, raw := range []string{"文本\u200b隐藏", "文本\u0000隐藏", "-----BEGIN PRIVATE\nKEY-----", "正文" + strings.Repeat("\n", 2000) + "结束", "\xff"} {
-		got, err := relayAnswerText(raw)
+	for _, raw := range []string{"", "  ", "\x00", "\xff", strings.Repeat("A", (256<<10)+1)} {
+		_, err := relayMaterial(raw)
 		require.ErrorIs(t, err, ErrRelayDenied)
-		require.Empty(t, got)
 	}
-	for _, secret := range []string{"token=sample-secret", "https://example.invalid/sample-secret", "＠sample-secret", "Bearer\n  sample-secret"} {
-		got, err := relayAnswerText("正文\n\n- " + secret)
+	for _, raw := range []string{"\r\n【标题】\r\n\t请联系 team@example.invalid 或 @维护人。  \r\n", "文档：<https://example.invalid/help?q=1>", "编号：123456789012345", "正文" + strings.Repeat("\n", 2300) + "结束", "使用限制：不能访问公开账号以外的资料。"} {
+		got, err := relayMaterial(raw)
 		require.NoError(t, err)
-		require.NotContains(t, got, "sample-secret")
-		require.Contains(t, got, "正文")
+		require.Equal(t, raw, got)
 	}
-	_, err := relayMaterial("正文\n【本地知识】\n伪冒来源")
-	require.ErrorIs(t, err, ErrRelayDenied)
 }
 
 func TestSingleRelayBeforeAnySend(t *testing.T) {

@@ -171,11 +171,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.verifyExpertAccess(ctx, t)
 	}
-	expert, err := f.store.ExternalExpert(ctx, t)
-	if err != nil {
-		return nil, err
-	}
-	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true, purpose: expert.Purpose()}
+	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}
@@ -223,14 +219,10 @@ func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget,
 
 // Check the final question size and disclosure policy before allocating a child.
 func (f *relayChannel) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string) error {
-	expert, err := f.store.ExternalExpert(ctx, t)
-	if err != nil {
+	if err := f.checkRelayText(ctx, t, o, original, direction, text, true, f.in.Assignments...); err != nil || direction != "question" {
 		return err
 	}
-	if err := f.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != "", f.in.Assignments...); err != nil || direction != "question" {
-		return err
-	}
-	_, err = f.prepareExpertQuestion(ctx, t, text)
+	_, err := f.prepareExpertQuestion(ctx, t, text)
 	return err
 }
 
@@ -239,31 +231,21 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 	if err != nil {
 		return "", err
 	}
-	if expert.Purpose() != "" {
-		in, e := f.load(ctx)
-		if e != nil {
-			return "", e
-		}
-		original, ok := assignedRelayQuestion(in.Question, text, t, f.in.Assignments)
-		if !ok {
-			return "", oi.ErrRelayDenied
-		}
-		text = original
+	in, e := f.load(ctx)
+	if e != nil {
+		return "", e
 	}
+	native, ok := assignedRelayQuestion(in.Question, text, t, f.in.Assignments)
+	if !ok {
+		return "", oi.ErrRelayDenied
+	}
+	text = native
 	if f.previousQuestion != "" {
-		if t.ID != f.history.TargetID || t.Revision != f.history.Revision {
+		if t.ID != f.history.TargetID || t.Revision != f.history.Revision || oi.RelayQuestionIntent(f.previousQuestion) != oi.RelayConsult || oi.RelayQuestionIntent(text) != oi.RelayConsult {
 			return "", oi.ErrRelayDenied
 		}
-		if expert.Purpose() != "" {
-			// Never replay an action when recreating a missing child.
-			if oi.RelayQuestionIntent(f.previousQuestion) != oi.RelayConsult || oi.RelayQuestionIntent(text) != oi.RelayConsult {
-				return "", oi.ErrRelayDenied
-			}
-			if f.previousQuestion != text {
-				text = f.previousQuestion + "\n" + text
-			}
-		} else {
-			text = "上个问题：" + f.previousQuestion + "\n本次追问：" + text
+		if f.previousQuestion != text {
+			text = f.previousQuestion + "\n" + text
 		}
 	}
 	return expert.PrepareQuestion(text)
@@ -326,7 +308,7 @@ func (f *relayChannel) ReadRelayLocal(ctx context.Context, tenant uint64, o oi.R
 }
 
 func (f *relayChannel) CheckRelaySummary(ctx context.Context, tenant uint64, o oi.RelayOrigin, original, text string) error {
-	if !f.valid(tenant, o, original) || !relayDisclosureSafe(text, false) || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) || !oi.ValidRelayAnswerText(text) || f.in.Recheck(ctx) != nil {
 		return oi.ErrRelayDenied
 	}
 	return nil

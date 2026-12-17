@@ -463,8 +463,8 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     assert.equal(await activate.count(), 0)
     await check.click()
     await relay.getByText(/其他区域/).waitFor()
-    await relay.locator('details > summary').click()
-    await relay.getByText(/可直接回复正文/).waitFor()
+    await relay.getByText(/专用群成员可能看到问题和答复/).waitFor()
+    assert.equal(await relay.locator('[data-field=purpose]').count(), 0)
     assert.equal(await relay.getByText(/RELAY_DONE/).count(), 0)
     assert.equal(await relay.locator('input[type=checkbox]').count(), 0)
     await activate.click()
@@ -479,7 +479,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     const changes = await page.evaluate(() => window.workspaceFixture.calls.filter(call => /\/(enable|pause)$/.test(call.path)))
     assert.deepEqual(changes, [
       { path: targets + '/key/enable', body: {
-        revision: 4, confirmation_token: 'preview-4', purpose: 'consult', audience_policy: 'group', consult_expired: false,
+        revision: 4, confirmation_token: 'preview-4', audience_policy: 'strict', consult_expired: false,
       } },
       { path: targets + '/key/pause', body: { revision: 5 } },
     ])
@@ -541,17 +541,9 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.getByText(/请检查.*最多 160 字/).waitFor()
     assert.equal(await save.isDisabled(), true)
     await relay.getByLabel(/业务背景/).fill('Advertising reports')
-    const terms = relay.getByLabel(/答偏关键词/)
-    assert.equal(await terms.inputValue(), 'Project board')
-    for (const bad of ['A', 'AA\naa', 'x'.repeat(41), Array.from({ length: 11 }, (_, i) => 'X' + i).join('\n')]) {
-      await terms.fill(bad)
-      assert.equal(await save.isDisabled(), true)
-    }
-    await terms.fill('Project board\n账号密码')
-    await page.getByText(/第 2 项含敏感内容/).waitFor()
-    assert.equal(await save.isDisabled(), true)
+    assert.equal(await relay.getByLabel(/答偏关键词/).count(), 0)
+    assert.equal(await relay.getByText(/Project board/).count(), 0)
     if (process.env.OCTO_REVIEW_SCREENSHOTS) await page.locator('.t-dialog:visible').last().screenshot({ path: resolve(process.env.OCTO_REVIEW_SCREENSHOTS, 'external.png') })
-    await terms.fill('Project board\nTask list')
     await relay.getByLabel(/业务背景/).fill('blocked')
     await save.click()
     await page.getByText(/第 1 项含敏感内容/).waitFor()
@@ -563,7 +555,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     const lastRule = await page.evaluate(() => window.workspaceFixture.calls.at(-1).body.rule)
     assert.equal(Object.hasOwn(lastRule, 'knowledge_date'), false)
     assert.deepEqual(lastRule, { ...relayWrites[4].body.rule, reuse_policy: 'fresh',
-      business_context: 'Advertising reports', answer_exclusions: ['Project board', 'Task list'],
+      business_context: 'Advertising reports',
       aliases: ['Dashboard'], exclusions: ['Shipping'], positive_examples: ['Filter by date?'] })
     await check.click()
     await relay.getByText(/Advertising reports/).waitFor()
@@ -571,7 +563,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
     assert.deepEqual(await page.evaluate(() => window.workspaceFixture.calls.filter(c => c.path).at(-1).body), {
-      revision: 7, confirmation_token: 'preview-6', purpose: 'consult', audience_policy: 'group', consult_expired: false,
+      revision: 7, confirmation_token: 'preview-6', audience_policy: 'strict', consult_expired: false,
     })
     await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await relay.waitFor({ state: 'detached' })
@@ -603,7 +595,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await simulation.getByPlaceholder('输入模拟问题').fill('Two questions')
     assert.equal(await simulation.getByText(/匹配此规则 · 其他别名/).count(), 0)
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
-    await simulation.getByText('问题包含多个请求，请拆开后分别模拟。').waitFor()
+    await simulation.getByText('此问题涉及多项需求，入口智能体可按需分工。').waitFor()
     await simulation.getByPlaceholder('输入模拟问题').fill('Unknown')
     await simulation.getByRole('button', { name: '模拟匹配' }).click()
     await simulation.getByText('暂时无法判断是否匹配。').waitFor()
@@ -612,7 +604,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     const question = simulation.getByPlaceholder('输入模拟问题')
     const agent = simulation.locator('[data-mode=agent]')
     const role = simulation.locator('select').nth(1)
-    const turnLimit = simulation.locator('[data-mode=limit]')
+    assert.equal(await simulation.locator('[data-mode=limit]').count(), 0)
     await role.selectOption('unverified')
     assert.equal(await ask.isDisabled(), true)
     await simulation.getByText(/无法核验身份/).waitFor()
@@ -645,15 +637,6 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await simulation.locator('[data-result=ambiguous]').waitFor()
     assert.doesNotMatch(await simulation.innerText(), /Do not disclose|approved context/)
     await question.fill('Which report?')
-    await turnLimit.selectOption('lead')
-    await ask.click()
-    await simulation.getByText(/本轮只由入口智能体回答/).waitFor()
-    assert.equal((await expertWrites()).at(-1).body.no_delegation, true)
-    await turnLimit.selectOption('local')
-    await ask.click()
-    await simulation.locator('[data-result=local_only]').waitFor()
-    assert.equal((await expertWrites()).at(-1).body.local_only, true)
-    await turnLimit.selectOption('')
     await page.evaluate(() => { window.externalOff = true })
     await ask.click()
     await simulation.locator('[data-result=unavailable]').waitFor()
@@ -670,8 +653,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await next.click()
     await relay.getByText(/变更将影响/).waitFor()
     await relay.getByText('策略、别名、业务背景与示例').click()
-    await relay.locator('[data-field=purpose]').selectOption('request')
-    await relay.locator('[data-field=consult_expired]').selectOption({ index: 1 })
+    assert.equal(await relay.locator('[data-field=purpose], [data-field=consult_expired], [data-field=audience_policy]').count(), 0)
     await save.click()
     await page.getByText(/新草稿已保存/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body.rule.scope_ids, ['other', 'area', 'extra'])
@@ -705,13 +687,13 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await relay.locator('.notice').getByText(/版本 8 · Edited/).waitFor()
     await page.evaluate(() => { window.strictAudience = true })
     await check.click()
-    await relay.getByText(/外部咨询 → 咨询与办理请求/).waitFor()
-    await relay.getByText(/严格名册核验/).waitFor()
+    await relay.getByText(/已核验群成员/).waitFor()
+    assert.doesNotMatch(await relay.innerText(), /名成员|个 Bot|转询用途/)
     await capture('product-revision')
     await activate.click()
     await page.getByText(/已启用转询/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body, {
-      revision: 9, confirmation_token: 'preview-7', purpose: 'request', audience_policy: 'group', consult_expired: true,
+      revision: 9, confirmation_token: 'preview-7', audience_policy: 'strict', consult_expired: false,
     })
     await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()
     await row.getByText(/3 个区域/).waitFor()
@@ -720,18 +702,12 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await center.locator('tr').filter({ hasText: 'Another' }).getByText('配置', { exact: true }).click()
     await next.click()
     await relay.getByText('策略、别名、业务背景与示例').click()
-    const audience = relay.locator('[data-field=audience_policy]')
-    assert.equal(await audience.isDisabled(), true)
-    await relay.locator('[data-field=purpose]').selectOption('request')
-    await audience.selectOption('group')
-    await relay.locator('[data-field=purpose]').selectOption('')
-    assert.equal(await audience.isDisabled(), true)
-    assert.equal(await audience.inputValue(), 'strict')
+    assert.equal(await relay.locator('[data-field=purpose], [data-field=audience_policy]').count(), 0)
     await relay.getByLabel('智能体名称').fill('Renamed')
     await save.click()
     await page.getByText('草稿已保存，未启用。').waitFor()
     const legacyRule = (await expertWrites()).at(-1).body.rule
-    assert.equal(legacyRule.purpose, '')
+    assert.equal(Object.hasOwn(legacyRule, 'purpose'), false)
     assert.equal(legacyRule.audience_policy, 'strict')
     assert.equal(legacyRule.consult_expired, false)
     await page.locator('.t-dialog:visible').getByText('关闭', { exact: true }).click()

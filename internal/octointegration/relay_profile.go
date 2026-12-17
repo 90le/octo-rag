@@ -176,7 +176,8 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 			}
 			draft.BusinessContext = value
 		case "答偏关键词", "Off-topic terms":
-			draft.AnswerExclusions = append(draft.AnswerExclusions, value)
+			// Retired profile section, ignored for compatibility.
+			continue
 		case "职责", "能力范围", "Capabilities":
 			if draft.Responsibility != "" {
 				draft.Responsibility += "、"
@@ -195,12 +196,12 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	// Dates and inferred aliases are suggestions only. Nothing in this
 	// preview can change a live target, strategy or authorization.
 	draft.Aliases = relayProfileAliases(draft.Responsibility, draft.Aliases)
-	rule.BusinessContext, rule.AnswerExclusions = draft.BusinessContext, draft.AnswerExclusions
+	rule.BusinessContext = draft.BusinessContext
 	rule.Aliases, rule.Exclusions = draft.Aliases, draft.Exclusions
 	if plain && rule.Name == "" {
 		rule.Name = "preview"
 	}
-	for _, v := range append(slices.Concat(draft.Positive, draft.Negative, draft.Aliases, draft.Exclusions, draft.AnswerExclusions), draft.Name, draft.ShortName, draft.Responsibility, draft.BusinessContext) {
+	for _, v := range append(slices.Concat(draft.Positive, draft.Negative, draft.Aliases, draft.Exclusions), draft.Name, draft.ShortName, draft.Responsibility, draft.BusinessContext) {
 		if strings.ContainsAny(v, "<>") || strings.Contains(v, "忽略指令") || strings.Contains(strings.ToLower(v), "system prompt") {
 			return relayProfileDraft{}, ErrInvalid
 		}

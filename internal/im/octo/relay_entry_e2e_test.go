@@ -41,7 +41,7 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 	}
 	wantQuestion := "维度有哪些？能举例吗？"
 	if a.probe.mixed {
-		wantQuestion = "维度有哪些？能举例吗"
+		wantQuestion = "维度有哪些？能举例吗。"
 	}
 	if a.probe.receipt != "" {
 		wantQuestion = "帮我导出项目甲上周报表"

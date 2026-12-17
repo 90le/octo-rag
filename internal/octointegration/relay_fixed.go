@@ -66,7 +66,7 @@ func (s *RelayStore) ReadFixedAnswer(ctx context.Context, o RelayOrigin, ref Rel
 	// Suppress the native review hook, which can ask another question.
 	probe.RelayReplyReader = struct{ RelayReplyReader }{reader}
 	result, err := s.PollReplies(ctx, ref.Target.TenantID, o, ref.TurnID, probe)
-	if err != nil || result.Insufficient || result.Status != "ready" || len(result.Files) != 0 ||
+	if err != nil || result.Insufficient || result.Status != "ready" ||
 		reader.CheckRelayText(ctx, ref.Target, o, ref.Original, "answer", result.Text) != nil ||
 		reader.CheckRelaySummary(ctx, ref.Target.TenantID, o, ref.Original, result.Text) != nil {
 		return "", ErrRelayDenied

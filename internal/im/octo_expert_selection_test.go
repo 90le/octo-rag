@@ -87,7 +87,13 @@ func TestOctoExpertScopedSelection(t *testing.T) {
 		require.Equal(t, []string{"kb"}, member.KnowledgeBaseIDs)
 		require.Empty(t, member.AgentID)
 		require.Equal(t, []string{}, member.SkillNames)
-		for _, q := range []string{"删除同步任务", "不要使用多智能体，" + question, "同步如何配置？删除同步任务？"} {
+		for _, q := range []string{"删除同步任务", "同步如何配置？删除同步任务？"} {
+			got, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, q, req.scope.KnowledgeBaseIDs, nil)
+			require.NoError(t, err)
+			require.Equal(t, sel, got)
+		}
+		{
+			q := "不要使用多智能体，" + question
 			got, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, q, req.scope.KnowledgeBaseIDs, nil)
 			require.NoError(t, err)
 			require.Nil(t, got)
@@ -263,8 +269,22 @@ func TestOctoExpertFixedTeamUsesGrantsWithoutQuestionShapeGate(t *testing.T) {
 	require.NotNil(t, selected.plan)
 	require.Len(t, selected.plan.Members, 1)
 	require.NoError(t, selected.current(resolve("算算两地分摊后的差额")))
-	_, err = resolve("成本是多少？删除成本记录！")
-	require.ErrorIs(t, err, ErrScopeDenied)
+	require.NoError(t, selected.current(resolve("成本是多少？删除成本记录！")))
+	require.Equal(t, types.CollaborationModeAuto, selected.plan.Mode)
+	req.octoBinding.msg.Quote = &QuotedMessage{MessageID: "previous"}
+	require.NoError(t, selected.current(resolve(question)))
+	req.octoBinding.msg.FileKey = "attachment"
+	require.NoError(t, selected.current(resolve(question)))
+	req.agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "saved"}}}
+	restricted, err := resolve(question)
+	require.NoError(t, err)
+	require.Nil(t, restricted)
+	req.agent.Config.Collaboration = nil
+	catalog.team.Config.Mode = types.CollaborationModeRequired
+	required, err := resolve(question)
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationModeRequired, required.plan.Mode)
+	catalog.team.Config.Mode = types.CollaborationModeAuto
 	catalog.grants["scope:group"][0].AllowDelegation = false
 	require.ErrorIs(t, selected.current(resolve(question)), ErrScopeDenied)
 }
@@ -483,6 +503,17 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, groupTurn)
 	require.NoError(t, groupTurn.authorize(groupReq.ctx))
+
+	// The current human text can select a team with attachments, without
+	// giving named seats inline report access or a quoted prompt.
+	withFile := admit("group", "核对发布口径")
+	withFile.octoBinding.msg.Quote = &QuotedMessage{MessageID: "previous", FileKey: "held"}
+	fileCtx, fileTurn, err := f.service.beginOctoTeam(withFile.ctx, withFile, withFile.scope.KnowledgeBaseIDs, types.MessageAttachment{Content: "untrusted file"})
+	require.NoError(t, err)
+	require.NotNil(t, fileTurn)
+	require.Nil(t, fileTurn.reportAttachments)
+	require.Len(t, types.CollaborationConfigFromContext(fileCtx).Members, 2)
+	require.Equal(t, "核对发布口径", types.CollaborationQueryFromContext(fileCtx))
 
 	// 2. Subarea has no bound team, so unbound multi-subject collaboration resolves both SQLite experts.
 	subReq := admit("subarea", "分别汇总渠道投放与客户反馈，生成一份报告。")

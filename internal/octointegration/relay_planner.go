@@ -98,12 +98,34 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	if !ok || group == "" || ctx.Err() != nil {
 		return localRelay("unavailable"), nil
 	}
-	if strings.HasPrefix(in.Question, "/") || !RelayDisclosureSafe(in.Question, false) {
+	if RelayQuestionIntent(in.Question) == "" {
 		return localRelay("unsafe_question"), nil
 	}
-	candidates, stop, err := recallRelay(in, role, strategy, group, catalog)
-	if err != nil || stop.Action != "" {
-		return stop, err
+	var candidates []relayCandidate
+	_, preview := auth.(*previewAuthority)
+	if preview {
+		// Selected-entry simulation receives exactly the authorized cards.
+		// It cannot transmit, recover a task or use legacy fragment matching.
+		for _, row := range catalog {
+			view, err := row.view()
+			if err != nil || view.Rule == nil {
+				return localRelay("unavailable"), ErrRelayDenied
+			}
+			c := discoveryCapability(view.Rule)
+			if !view.Enabled || view.GroupID == group || view.Rule.Strategy == "local_only" ||
+				!slices.Contains(view.Rule.ScopeIDs, in.Origin.ScopeID) || !slices.Contains(view.Rule.Roles, role) ||
+				!c.permitsLead(strategy, in.Question) {
+				continue
+			}
+			candidates = append(candidates, relayCandidate{view: view, target: row.RelayTarget, capability: c})
+		}
+	} else {
+		var stop RelayDecision
+		var err error
+		candidates, stop, err = recallRelay(in, role, strategy, group, catalog)
+		if err != nil || stop.Action != "" {
+			return stop, err
+		}
 	}
 	var cards []RelayCandidateCard
 	byRef := map[string]relayCandidate{}
@@ -170,13 +192,13 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	}
 	// Delegate describes a single business goal, not a single sentence.
 	// Never deliver a question naming multiple candidates to just one.
-	if single && (len(ExpertComparison(in.Question)) > 0 || len(candidates) > 1 && candidates[0].named) {
+	if !preview && single && (len(ExpertComparison(in.Question)) > 0 || len(candidates) > 1 && candidates[0].named) {
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
 	}
 	decision := RelayDecision{Action: "clarify", Reason: "compare"}
 	for i, ref := range choice.Refs {
 		candidate, exists := byRef[ref]
-		if !exists || slices.Contains(choice.Refs[:i], ref) || (choice.Action == "compare" && !candidate.named) {
+		if !exists || slices.Contains(choice.Refs[:i], ref) || (!preview && choice.Action == "compare" && !candidate.named) {
 			return localRelay("invalid_choice"), nil
 		}
 		if err := auth.CheckRelayOrigin(ctx, candidate.target, in.Origin); err != nil {
@@ -187,6 +209,9 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 			return d, err
 		}
 		decision.comparison[i] = relaySelectionPin{d.TargetID, d.Revision}
+	}
+	if preview {
+		return decision, nil
 	}
 	if _, err := s.plannedParts(ctx, tenant, in, decision); err != nil {
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil

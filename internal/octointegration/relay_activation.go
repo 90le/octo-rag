@@ -122,7 +122,7 @@ func (h *Handler) EnableRelayTarget(c *gin.Context) {
 			return
 		}
 	} else if req.Readonly != nil || req.Audience != nil || req.Context != nil ||
-		req.ConsultExpired != rule.ConsultExpired || req.Purpose == nil || *req.Purpose != rule.Purpose || req.AudiencePolicy == nil || *req.AudiencePolicy != rule.audience() {
+		req.ConsultExpired != rule.ConsultExpired || (req.Purpose != nil && *req.Purpose != rule.Purpose) || req.AudiencePolicy == nil || *req.AudiencePolicy != rule.audience() {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}

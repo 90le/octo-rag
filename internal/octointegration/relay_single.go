@@ -60,13 +60,24 @@ func relayPlainText(raw string) (string, error) {
 	return text, nil
 }
 
-// The folded form still guards against credentials or contacts hidden across
-// lines. Never restore the original after redaction. For clean answers retain
-// Markdown layout, including indentation, blank lines and hard line breaks.
-// Routing inputs, product names and outgoing questions stay single-line.
-func relayAnswerText(raw string) (string, error) {
+// ValidRelayAnswerText checks the aggregated transport envelope only.
+// Authenticated external bodies remain untrusted evidence, never instructions.
+func ValidRelayAnswerText(raw string) bool {
+	return len(raw) <= 256<<10 && utf8.ValidString(raw) && !strings.ContainsRune(raw, 0) && strings.TrimSpace(raw) != ""
+}
+
+func relayMaterial(raw string) (string, error) {
+	if !ValidRelayAnswerText(raw) {
+		return "", ErrRelayDenied
+	}
+	return raw, nil
+}
+
+// Private local snippets keep their existing disclosure gate. External
+// answers never pass through this function.
+func localRelayMaterial(raw string) (string, error) {
 	plain, err := relayPlainText(raw)
-	if err != nil || strings.Contains(plain, "PRIVATE KEY") {
+	if err != nil || strings.ContainsAny(raw, "【】") || strings.Contains(plain, "PRIVATE KEY") {
 		return "", ErrRelayDenied
 	}
 	if strings.Contains(plain, types.RedactedMemoryPlaceholder) {
@@ -121,16 +132,22 @@ func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter
 // and local-first checks remain with the caller. No external request is
 // attempted for a replay, even if the route has changed since first use.
 func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time) (SingleRelayStep, error) {
-	return s.startSingleRelay(ctx, tenant, o, original, deadline, nil)
+	return s.startSingleRelay(ctx, tenant, o, original, deadline, nil, false)
 }
 
-func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, pinned *RelayTarget) (SingleRelayStep, error) {
+func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, pinned *RelayTarget, additional bool) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok || !validID(original) || tenant == 0 {
 		return SingleRelayStep{}, ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
 	threads := db.Model(&relayThread{}).Select("id").Where("tenant_id = ? AND channel_id = ? AND scope_id = ? AND user_id = ?", tenant, o.ChannelID, o.ScopeID, o.UserID)
+	if additional {
+		if pinned == nil {
+			return SingleRelayStep{}, ErrRelayDenied
+		}
+		threads = threads.Where("target_id=?", pinned.ID)
+	}
 	var count int64
 	if err := db.Model(&RelayTurn{}).Where("tenant_id = ? AND original_id = ? AND thread_id IN (?)", tenant, original, threads).Count(&count).Error; err != nil {
 		return SingleRelayStep{}, err
@@ -160,7 +177,7 @@ func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o Rela
 	if pinned != nil {
 		// A member owns the question, never the final answer. Even if a peer
 		// advanced this row concurrently, do not resume it as the entry agent.
-		return s.askSingleRelay(ctx, adapter, o, turn, target, subarea, text)
+		return s.askSingleRelay(ctx, adapter, o, turn, target, subarea, text, additional)
 	}
 	return s.ResumeSingleRelay(ctx, tenant, o, turn.ID)
 }
@@ -233,7 +250,7 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 		if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "question", question) != nil {
 			return step, ErrRelayDenied
 		}
-		return s.askSingleRelay(ctx, adapter, o, turn, target, thread.SubareaID, question)
+		return s.askSingleRelay(ctx, adapter, o, turn, target, thread.SubareaID, question, false)
 	}
 	var reader RelayReplyReader = adapter
 	if member != nil {
@@ -286,7 +303,7 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	return s.singleReceipt(ctx, tenant, o, id, "delivered", ack, sendErr)
 }
 
-func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdapter, o RelayOrigin, turn RelayTurn, target RelayTarget, child, question string) (SingleRelayStep, error) {
+func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdapter, o RelayOrigin, turn RelayTurn, target RelayTarget, child, question string, additional bool) (SingleRelayStep, error) {
 	step := SingleRelayStep{TurnID: turn.ID, Status: turn.State}
 	if err := s.Advance(ctx, turn.TenantID, o, turn.ID, "asking", "", 0); err != nil {
 		if errors.Is(err, ErrRelayCapacity) {
@@ -295,7 +312,11 @@ func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdap
 		}
 		return step, err
 	}
-	ack, sendErr := adapter.AskRelayProduct(ctx, target, child, singleRelayKey("question", turn.TenantID, o, turn.OriginalID), question)
+	key := singleRelayKey("question", turn.TenantID, o, turn.OriginalID)
+	if additional {
+		key = turn.RequestKey
+	}
+	ack, sendErr := adapter.AskRelayProduct(ctx, target, child, key, question)
 	return s.singleReceipt(ctx, turn.TenantID, o, turn.ID, "waiting", ack, sendErr)
 }
 

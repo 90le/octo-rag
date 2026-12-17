@@ -163,12 +163,12 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 		result["action"] = "local_first"
 	case d.Reason == "compare":
 		result["action"] = "compare"
-		if parts, e := routes.plannedParts(ctx, workspace, in, d); e == nil {
-			for i, part := range parts {
-				if d.comparison[i] == (relaySelectionPin{view.ID, view.Revision}) {
-					previewRelayQuestion(result, view, part.Question)
-				}
-			}
+		// A comparison recommends members, not an exact outgoing prompt.
+		// Never present the entire multi-member question as one recipient's text.
+		if slices.Contains(d.comparison[:], relaySelectionPin{view.ID, view.Revision}) {
+			result["reason"], result["candidate"] = "model_choice", true
+		} else {
+			result["reason"] = "no_match"
 		}
 	case d.Action == "clarify":
 		result["action"] = "clarify"
@@ -181,8 +181,8 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 	respond(c, http.StatusOK, result, nil)
 }
 
-func previewRelayQuestion(result gin.H, view relayRuleView, question string) {
-	expert := productExpert{background: view.Rule.BusinessContext, purpose: view.Rule.Purpose}
+func previewRelayQuestion(result gin.H, _ relayRuleView, question string) {
+	expert := productExpert{}
 	approved, err := expert.PrepareQuestion(question)
 	if err != nil {
 		result["reason"], result["action"] = "unsafe_question", "refuse"

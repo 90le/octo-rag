@@ -5,25 +5,26 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // RelaySummarySource contains only currently authorized, attributable
 // evidence. Neither a product's file IDs nor its delivery address belong in
 // the entry model's context.
 type RelaySummarySource struct {
-	External     bool   `json:"-"` // Verified external attribution on a resumed Lead turn.
-	DisplayName  string `json:"-"` // For attribution only, never used to classify or rank a source.
-	Local        bool   `json:"local"`
-	Question     string `json:"question,omitempty"`
-	Text         string `json:"text"`
-	Clarify      bool   `json:"clarify,omitempty"`
-	Insufficient bool   `json:"insufficient,omitempty"`
-	Files        int    `json:"files,omitempty"`
+	External       bool     `json:"-"` // Verified external attribution on a resumed Lead turn.
+	DisplayName    string   `json:"-"` // For attribution only, never used to classify or rank a source.
+	Local          bool     `json:"local"`
+	Question       string   `json:"question,omitempty"`
+	Text           string   `json:"text"`
+	Clarify        bool     `json:"clarify,omitempty"`
+	Insufficient   bool     `json:"insufficient,omitempty"`
+	Files          int      `json:"files,omitempty"`
+	FileMessageIDs []string `json:"-"`
 }
 
 // RelayAnswerReviewer is implemented by the entry owner, never by a worker.
@@ -56,19 +57,19 @@ func (s *RelayStore) RelayGapAnswer(ctx context.Context, tenant uint64, origin R
 	return nil
 }
 
-// Preserve Markdown here. The receiving channel checks its disclosure
-// policy before review, and the model boundary validates the input again.
+// Keep authenticated replies verbatim. File message IDs stay server-side,
+// separate from the source text and the number of available files.
 func relayAnswerSource(displayName, question string, result RelayReplyResult) (RelaySummarySource, error) {
 	source := RelaySummarySource{
 		DisplayName: displayName, Question: question, Clarify: result.Status == "clarification",
-		Insufficient: result.Insufficient, Files: len(result.Files),
+		Insufficient: result.Insufficient, Files: len(result.Files), FileMessageIDs: slices.Clone(result.Files),
 	}
 	if result.Status != "ready" && !source.Clarify {
 		return source, ErrRelayDenied
 	}
 	if result.Text != "" {
 		text, err := relayMaterial(result.Text)
-		if err != nil || strings.Contains(text, types.RedactedMemoryPlaceholder) {
+		if err != nil {
 			return source, ErrRelayDenied
 		}
 		source.Text = text
@@ -107,7 +108,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	var clarify, insufficient bool
 	for _, s := range sources {
 		if !RelayDisclosureSafe(s.DisplayName, false) || strings.ContainsAny(s.DisplayName, "【】\r\n") ||
-			(s.Text != "" && !RelayDisclosureSafe(s.Text, false)) || (s.Question != "" && !RelayDisclosureSafe(s.Question, false)) ||
+			(s.Text != "" && (!ValidRelayAnswerText(s.Text) || (s.Local && !RelayDisclosureSafe(s.Text, false)))) || (s.Question != "" && !RelayDisclosureSafe(s.Question, false)) ||
 			s.Files < 0 || s.Files > 100 {
 			return "", false, ErrRelayDenied
 		}
@@ -187,7 +188,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	} else {
 		answer += "\n\n依据：" + strings.Join(labels, "、") + "。"
 	}
-	if !RelayDisclosureSafe(answer, false) || utf8.RuneCountInString(answer) > 2000 {
+	if !ValidRelayAnswerText(answer) {
 		return unavailable, true, nil
 	}
 	return answer, clarify || insufficient || draft.Gap != "" || len(missing) > 0 || files > 0, nil
@@ -198,8 +199,7 @@ func (d relayConclusion) supported(question string, sources []RelaySummarySource
 		return false
 	}
 	text := d.Answer + " " + d.Gap
-	if !RelayDisclosureSafe(text, false) || relayUnsupportedClaim.MatchString(text) ||
-		relayProhibited.MatchString(text) || strings.ContainsAny(text, "【】") || strings.HasPrefix(strings.TrimSpace(text), "/") {
+	if !ValidRelayAnswerText(text) || relayUnsupportedClaim.MatchString(text) || strings.HasPrefix(strings.TrimSpace(text), "/") {
 		return false
 	}
 	seen := map[int]bool{}

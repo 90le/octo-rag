@@ -177,8 +177,9 @@ func TestOctoProductBotExecutorLostReceiptNoReplay(t *testing.T) {
 // runtime must reconstruct authority from the original inbox, never resend
 // the question or reuse the first runtime's credentials.
 func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
-	for _, lead := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy", true: "lead"}[lead], func(t *testing.T) {
+	for _, mode := range []string{"legacy", "lead", "composed", "edited"} {
+		t.Run(mode, func(t *testing.T) {
+			lead := mode != "legacy"
 			flow := newRelayFlow(t)
 			path := flow.activate(t, "Example", "expert_bot")
 			in := flow.question(t, "42", "alice", "Example 如何配置")
@@ -205,7 +206,11 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 				candidates: map[string]oi.RelayTarget{target.ID: target}, selected: []oi.RelayTarget{target},
 			}
 			if lead {
-				f.in.Assignments = []im.ProductAssignment{{Target: target, Question: "Example 如何配置"}}
+				question := "Example 如何配置"
+				if mode == "composed" || mode == "edited" {
+					question = "Example 的设置步骤有哪些？"
+				}
+				f.in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
 				in.Discover = func([]im.ProductCapability) { t.Fatal("rediscovery on recovery") }
 			}
 			durable, err := f.pinPlan(ctx)
@@ -239,7 +244,16 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 			flow.wantReply = "请查阅配置指南"
 			model := &syntheticRelayReviewer{}
 			in.Model = func(context.Context) (chat.Chat, error) { return model, nil }
+			flow.editedQuestion.Store(mode == "edited")
 			handled, err := flow.run(t, in)
+			if mode == "edited" {
+				require.True(t, handled)
+				require.ErrorIs(t, err, oi.ErrRelayDenied)
+				require.EqualValues(t, 1, flow.asks.Load())
+				require.Zero(t, flow.replies.Load())
+				require.Zero(t, model.calls.Load())
+				return
+			}
 			require.NoError(t, err)
 			require.True(t, handled)
 			group, err := replacement.Store.Read(ctx, slot.scope)

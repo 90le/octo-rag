@@ -2514,7 +2514,11 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	// Never stream a child's output or an intermediate parent answer to IM.
 	streamDisabled := req.channel.OutputMode == "full"
 	var lead *leadConsultation
-	if len(req.productCapabilities) > 0 && collaboration.FixedTeamFromContext(ctx) == nil {
+	if req.sources != nil && (len(req.productCapabilities) > 0 || collaboration.FixedTeamFromContext(ctx) != nil) {
+		ctx = req.sources.bind(ctx)
+	}
+	planConfig := types.CollaborationConfigFromContext(ctx)
+	if len(req.productCapabilities) > 0 && (collaboration.FixedTeamFromContext(ctx) == nil || (planConfig != nil && planConfig.Mode == types.CollaborationModeAuto)) {
 		lead = s.newLeadConsultation(ctx, req)
 		defer lead.close()
 		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)
@@ -2579,8 +2583,15 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			s.newOutboundFileServiceResolver(req.tenant, req.agent, kbIDs)),
 		IsFinal: true,
 	}
+	// Never drop an external result silently when the parent could not
+	// synthesize it. A neutral terminal notice uses the same delivery owner,
+	// not the failed draft, its artifacts, or a second transport attempt.
+	externalFailure := lead != nil && teamFailed && err == nil && ctx.Err() == nil && strings.TrimSpace(answer) != "NO_REPLY"
+	if externalFailure {
+		reply.Content = "本次未能完成外部协作的核实与汇总。请先查看任务记录，避免重复提交。"
+	}
 	plan, planErr := currentTeamPlan(ctx)
-	if planErr != nil && err == nil {
+	if planErr != nil && err == nil && !externalFailure {
 		return
 	}
 	var finishText func(string) error
@@ -2608,12 +2619,16 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if lead != nil && lead.pending.Load() {
 		// Preserve the original transport owner, final reauthorization and
 		// receipt. Never fall back to a second send on an uncertain outcome.
-		if err != nil || ctx.Err() != nil || teamFailed || strings.TrimSpace(answer) == "NO_REPLY" {
+		if err != nil || ctx.Err() != nil || (teamFailed && !externalFailure) || strings.TrimSpace(answer) == "NO_REPLY" {
 			return
 		}
 		sendErr = lead.complete(reply.Content)
 	} else {
-		sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+		if req.sources.authorize(ctx) != nil {
+			sendErr = ErrScopeDenied
+		} else {
+			sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+		}
 	}
 	if finishText != nil && finishText(outputDeliveryState(sendErr)) != nil {
 		logger.Warnf(ctx, "[IM] Team reply receipt unconfirmed")

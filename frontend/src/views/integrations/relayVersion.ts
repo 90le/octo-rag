@@ -1,7 +1,7 @@
 import type { RelayMembership, RelayRule, RelaySimulation, RelayView } from '@/api/octoRelay'
 
-// Only new destinations use the new defaults. Missing fields on an existing
-// rule are the original, narrower grant, including when saving a renamed bot.
+// Legacy purposes are display-independent metadata. Never widen a stored
+// audience or local-retrieval policy when updating an existing connection.
 export function grant(rule: RelayRule) {
   const purpose = rule.purpose ?? ''
   const audience_policy = rule.audience_policy ?? 'strict'
@@ -9,8 +9,7 @@ export function grant(rule: RelayRule) {
     throw new Error('Unsupported grant')
   }
   if (rule.consult_expired != null && typeof rule.consult_expired !== 'boolean') throw new Error('Invalid policy')
-  if (!purpose && (audience_policy !== 'strict' || rule.consult_expired)) throw new Error('Invalid legacy grant')
-  return { purpose, audience_policy, consult_expired: rule.consult_expired === true }
+  return { audience_policy, consult_expired: rule.consult_expired === true }
 }
 
 export function checkVersion(view: RelayView) {
@@ -33,10 +32,10 @@ export function effectiveRule(rule: RelayRule, proof?: RelayMembership): RelayRu
 
 export function changedFields(before: RelayRule, after: RelayRule) {
   const normalize = (rule: RelayRule) => ({
-    ...grant(rule), name: rule.name, short_name: rule.short_name || '', responsibility: rule.responsibility, strategy: rule.strategy,
+    name: rule.name, short_name: rule.short_name || '', responsibility: rule.responsibility, strategy: rule.strategy,
     business_context: rule.business_context || '', reuse_policy: rule.reuse_policy || 'auto',
     scope_ids: [...rule.scope_ids].sort(), roles: [...rule.roles].sort(), aliases: rule.aliases || [],
-    exclusions: rule.exclusions || [], answer_exclusions: rule.answer_exclusions || [],
+    exclusions: rule.exclusions || [],
     positive_examples: rule.positive_examples || [], negative_examples: rule.negative_examples || [],
   })
   const left = normalize(before)

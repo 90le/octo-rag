@@ -44,6 +44,8 @@ type relayFlow struct {
 	firstAnswer            string
 	secondAnswer           string
 	recipients             sync.Map
+	sentQuestions          sync.Map
+	editedQuestion         atomic.Bool
 }
 
 func newRelayFlow(t *testing.T) *relayFlow {
@@ -244,16 +246,16 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				}
 				if p.Content == "@expert_bot Example 如何配置" && f.asks.Load() > 1 && f.plainReplies.Load() ||
 					p.Content == "@expert_bot 还有哪些选项" || p.Content == "@expert_bot 那下一步呢" ||
-					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项" {
+					p.Content == "@expert_bot Example 如何配置\n还有哪些选项" {
 					if f.plainReplies.Load() {
 						if request.Channel == testRelayChannel {
-							if strings.Contains(p.Content, "上个问题：") {
+							if strings.Contains(p.Content, "Example 如何配置\n") {
 								t.Error("prior question recopied in live child")
 							}
 							writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":5}`)
 							return
 						}
-						if !strings.Contains(p.Content, "上个问题：Example 如何配置") {
+						if p.Content != "@expert_bot Example 如何配置\n还有哪些选项" {
 							t.Error("replacement child missing the prior question")
 						}
 						f.recipients.Store(request.Channel, recipient)
@@ -272,6 +274,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				if _, exists := f.recipients.LoadOrStore(request.Channel, recipient); exists {
 					t.Error("repeated send to same thread")
 				}
+				f.sentQuestions.Store(request.Channel, p.Content)
 				if f.loseReceipt.Load() {
 					w.WriteHeader(http.StatusBadGateway)
 					return
@@ -282,6 +285,18 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(400)
 			}
 		case "/v1/bot/messages/sync":
+			if request.Start == 1 {
+				if v, ok := f.sentQuestions.Load(request.Channel); ok {
+					body := v.(string)
+					if f.editedQuestion.Load() {
+						body += " changed"
+					}
+					data, _ := json.Marshal(body)
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":500,"message_seq":1,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["expert_bot"]}}}]}`, request.Channel, data)
+					return
+				}
+			}
+
 			if request.Start == 4 || (request.Start == 5 && f.plainReplies.Load()) {
 				writeRelayFixture(t, w, "%s", `{"messages":[]}`)
 				return

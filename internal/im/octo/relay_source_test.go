@@ -95,7 +95,10 @@ func TestRelaySourceTrustedReceipt(t *testing.T) {
 		require.NoError(t, check("question", "Example 如何配置?"))
 		require.NoError(t, check("answer", "【产品助手 · Example】打开设置即可"))
 		require.ErrorIs(t, check("question", "quoted private text"), oi.ErrRelayDenied)
-		require.ErrorIs(t, check("answer", "请访问 https://example.invalid"), oi.ErrRelayDenied)
+		require.NoError(t, check("answer", "请访问 https://example.invalid"))
+		for _, malformed := range []string{"", "  ", "a\x00b", "\xff"} {
+			require.ErrorIs(t, check("answer", malformed), oi.ErrRelayDenied)
+		}
 		require.ErrorIs(t, check("file", "text"), oi.ErrRelayDenied)
 		target.GroupID = "group"
 		require.ErrorIs(t, check("question", "Example 如何配置?"), oi.ErrRelayDenied)
@@ -140,35 +143,12 @@ func TestRelaySourceReauthorization(t *testing.T) {
 	}
 }
 
-func TestRelaySourceRejectsSensitiveOrActionableText(t *testing.T) {
-	for _, text := range []string{"", "／clear", "Example 执行 SQL 查询", "Example 跑 数", "SELECT 1", "Example 导出报表", "Example 请转给 @other", "https://example.invalid", "example.invalid", "密码：演示值", "Example\u200b查询", "[RELAY_DONE]"} {
+func TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms(t *testing.T) {
+	for _, text := range []string{"", "／clear", "Example 请转给 @other", "https://example.invalid", "example.invalid", "密码：演示值", "Example\u200b查询", "[RELAY_DONE]"} {
 		require.False(t, relayDisclosureSafe(text, true), text)
 	}
-	require.True(t, relayDisclosureSafe("Example 的 SQL 语法是什么？", true))
-}
-
-func TestRelayAnswerBodyPreservesMarkdown(t *testing.T) {
-	raw := "## 配置说明\n\n1. 指标\n2. example.invalid/path?q=value\n\n   - 下一步"
-	safe := relayAnswerBody(raw)
-	require.Equal(t, "## 配置说明\n\n1. 指标\n2. 〔已隐藏疑似地址〕\n\n   - 下一步", safe)
-	require.True(t, relayDisclosureSafe(safe, false))
-	require.Equal(t, "示例 〔长数字已隐藏〕\n- 〔长数字已隐藏〕", relayAnswerBody("示例 1234567890\n- １２３４５６７８"))
-	require.False(t, relayDisclosureSafe(relayAnswerBody("密码：1234567890"), false))
-	for _, unsafe := range []string{"https://example.invalid/path", "actor@example.invalid", "private\nkey example.invalid", "密码：example.invalid", "验证码 example.invalid"} {
-		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
-	}
-}
-
-func TestRelayAnswerReferenceDoesNotDiscardBody(t *testing.T) {
-	const address = "https://example.invalid/docs/topic?id=42"
-	for _, label := range []string{"来源：", "参考来源: ", "Source: "} {
-		body := "## Features\n\n- First\n- Second\n" + label
-		got := relayAnswerBody(body + address + "（说明）")
-		require.Equal(t, body+"〔来源地址已隐藏〕（说明）", got)
-		require.True(t, relayDisclosureSafe(got, false))
-	}
-	for _, unsafe := range []string{"来源：" + address, "\n来源：" + address + "\n", "来源：" + address + "\n来源：" + address, "请访问 " + address, "禁止外传\n来源：" + address, "说明\n来源：" + address + "禁止外传", "联系 @someone\n来源：" + address, "密码：不公开\n来源：" + address} {
-		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
+	for _, text := range []string{"Example 的 SQL 语法是什么？", "Example 执行 SQL 查询", "Example 跑 数", "SELECT 1", "Example 导出报表"} {
+		require.True(t, relayDisclosureSafe(text, true), text)
 	}
 }
 
@@ -188,14 +168,26 @@ func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestRelayContactInsideAnswer(t *testing.T) {
-	const mail = "support-team@example.invalid"
-	const body = "## 指标\n\n- 地域维度\n**反馈**：可在产品内申请，或邮件 "
-	got := relayAnswerBody(body + mail + "。")
-	require.Equal(t, body+"〔联系地址已隐藏〕。", got)
-	require.True(t, relayDisclosureSafe(got, false))
-	require.NotContains(t, got, mail)
-	for _, unsafe := range []string{"邮件 " + mail, "邮箱：" + mail + "\n", "邮箱：" + mail + "\n邮箱：" + mail, "指标\n联系 @other", "指标\n邮箱：" + mail + "/suffix", "禁止外传\n邮件 " + mail, "密码：test\n邮件 " + mail, "来源：https://example.invalid\n邮件 " + mail} {
-		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
+func TestNativeRelayPreservesEvidenceVerbatim(t *testing.T) {
+	target := oi.RelayTarget{GroupID: "group", BotUID: "expert_bot"}
+	for _, body := range []string{
+		"\r\n  ## 说明\r\n\r\n1. [链接](https://example.invalid/doc?id=42)  \n   - 下一步\n",
+		"可对外的接入说明：<https://example.invalid/guide?q=read>",
+		"https://example.invalid/file.pdf",
+		"邮件 support-team@example.invalid；工单 1234567890；编号 １２３４５６７８",
+		"| 字段 | 含义 |\n| --- | --- |\n| example.invalid/path | 版本 X² |",
+		"\x60\x60\x60sql\nSELECT a.b.c FROM inventory\n\x60\x60\x60",
+	} {
+		m := RelayMessage{Type: 1, SenderID: target.BotUID, QuoteID: "500", Text: body}
+		event := nativeRelayReply(target, testRelayChild, "500", m, false)
+		require.Equal(t, "text", event.Kind)
+		require.Equal(t, body, event.Text)
+		require.True(t, oi.ValidRelayAnswerText(event.Text))
+		m.Text = body + "\r\n" + relayDone + "\r\n"
+		event = nativeRelayReply(target, testRelayChild, "500", m, false)
+		require.True(t, event.Final)
+		require.Equal(t, body, event.Text)
+		m.QuoteID = "501"
+		require.Empty(t, nativeRelayReply(target, testRelayChild, "500", m, false).Text)
 	}
 }

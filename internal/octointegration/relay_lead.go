@@ -10,8 +10,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Omitted conditions can veto an excerpt. They never choose an expert or
-// decide the number of assignments.
+// Historical receipts contain only an excerpt digest. Do not broaden their
+// proof when recovering an interrupted task. New delegations skip this check.
 var leadQualifier = regexp.MustCompile(`(?i)不|别|勿|禁|无须|无需|除|仅|只|限|忽略|改为|而非|截至|截止|之前|之后|最新|当前|现在|目前|今天|明天|昨天|去年|今年|明年|\d{4}|\b(?:not|no|never|don't|only|except|exclude|before|after|today|yesterday|until|current|latest)\b`)
 
 // Map a model-selected interval back to native bytes. Refuse a cut through a
@@ -87,33 +87,6 @@ func ResolveLeadRelayQuestion(original, folded string) (string, bool) {
 	return original[start:end], true
 }
 
-// LeadRelayExcerpt resolves a model selection to native text. A model may
-// punctuate an excerpt when turning it into a standalone question. Never
-// send its rewrite, or apply compatibility folding to business identifiers.
-func LeadRelayExcerpt(original, proposed string) (string, bool) {
-	proposed = strings.TrimSpace(proposed)
-	if proposed == "" {
-		return "", false
-	}
-	native := strings.TrimSpace(original)
-	const terminal = "。？！?!"
-	trim := func(s string) string { return strings.TrimSpace(strings.TrimRight(s, terminal)) }
-	core := trim(proposed)
-	if core == "" {
-		return "", false
-	}
-	if trim(native) == core && ValidLeadRelayQuestion(original, native) {
-		return native, true
-	}
-	if ValidLeadRelayQuestion(original, proposed) {
-		return proposed, true
-	}
-	if proposed != core && ValidLeadRelayQuestion(original, core) {
-		return core, true
-	}
-	return "", false
-}
-
 // ValidLeadRelayQuestion rejects even visually similar substitutions (e.g.
 // superscripts). Only the adapter, after validation, can use folded text.
 func ValidLeadRelayQuestion(original, proposed string) bool {
@@ -125,16 +98,84 @@ func ValidLeadRelayQuestion(original, proposed string) bool {
 	return ok && native == proposed
 }
 
+// LeadRelayQuestion validates a task composed by the current Lead. Consultation
+// wording belongs to the Lead. Only the employee can authorize an action.
+func LeadRelayQuestion(original, proposed string) (string, bool) {
+	original, proposed = strings.TrimSpace(original), strings.TrimSpace(proposed)
+	if proposed == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+		return "", false
+	}
+	if original != proposed && !preservesRequestedWork(original, proposed) {
+		return "", false
+	}
+	switch RelayQuestionIntent(original) {
+	case RelayConsult:
+		if RelayQuestionIntent(proposed) != RelayConsult {
+			return "", false
+		}
+	case RelayRequest:
+		if RelayQuestionIntent(proposed) == "" {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	return proposed, true
+}
+
+// Check changes to the employee's requested operation, not the external
+// agent's choice of tools. The Lead can restate a question or supply context.
+// A new imperative, changed recipient, or expanded object needs a new decision
+// by the employee. Do not infer permission from a shared action category.
+func preservesRequestedWork(original, proposed string) bool {
+	operations := func(text string) map[string]bool {
+		work := map[string]bool{}
+		for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,;；。！？?!\n", r) }) {
+			part = strings.Join(strings.Fields(part), "")
+			at := relayOperation.FindStringIndex(part)
+			if at == nil {
+				continue
+			}
+			prefix := part[:at[0]]
+			if relayAskAction.MatchString(part) || prefix == "" || strings.ContainsAny(prefix, "把将") {
+				start := at[0]
+				if x := strings.IndexAny(prefix, "把将"); x >= 0 {
+					start = x
+				}
+				work[part[start:]] = true
+			}
+		}
+		return work
+	}
+	wanted := operations(original)
+	for purpose := range operations(proposed) {
+		if !wanted[purpose] {
+			return false
+		}
+	}
+	return true
+}
+
+// Compare disclosure boundaries only. Do not infer subjects or task counts.
+func leadDisclosureKey(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, norm.NFKC.String(text))
+}
+
 type leadRelayAssignment struct {
-	target   RelayTarget
-	question string
+	target             RelayTarget
+	original, question string
 }
 
 // Scope, role and target eligibility are checked by the channel. This gate
 // can remove a card, never elect a recipient on the basis of a lexical hit.
 func (c expertCapability) permitsLead(strategy, question string) bool {
 	_, excluded := c.named(question)
-	if excluded || strategy == "local_only" || !relayCardSafe(c) || c.blocksRelayQuestion(question) {
+	if excluded || strategy == "local_only" || !relayCardSafe(c) {
 		return false
 	}
 	return strategy != "explicit" || requestedExpert(&RelayRule{Name: c.Name, Aliases: c.Aliases}, question)
@@ -154,19 +195,24 @@ func (in *RelayRouteInput) BindLeadRelays(targets []RelayTarget, questions []str
 		return ErrRelayDenied
 	}
 	for i, t := range targets {
-		q := strings.TrimSpace(questions[i])
-		if !t.Enabled || t.Revision < 1 || t.TenantID == 0 || !validID(t.ID) || !ValidLeadRelayQuestion(in.Question, q) {
+		q, valid := LeadRelayQuestion(in.Question, questions[i])
+		if !t.Enabled || t.Revision < 1 || t.TenantID == 0 || !validID(t.ID) || !valid {
+			return ErrRelayDenied
+		}
+		body := leadDisclosureKey(q)
+		if len(targets) > 1 && strings.Contains(body, leadDisclosureKey(in.Question)) {
 			return ErrRelayDenied
 		}
 		start := strings.Index(in.Question, q)
 		for _, prev := range assignments[:i] {
 			other := strings.Index(in.Question, prev.question)
 			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID ||
-				start < other+len(prev.question) && other < start+len(q) {
+				strings.Contains(body, leadDisclosureKey(prev.question)) || strings.Contains(leadDisclosureKey(prev.question), body) ||
+				(start >= 0 && other >= 0 && start < other+len(prev.question) && other < start+len(q)) {
 				return ErrRelayDenied
 			}
 		}
-		assignments[i] = leadRelayAssignment{target: t, question: q}
+		assignments[i] = leadRelayAssignment{target: t, original: in.Question, question: q}
 	}
 	in.lead = assignments
 	in.Planner = NewRelayPlanner(nil)
@@ -187,33 +233,31 @@ func (s *RelayStore) routeLead(ctx context.Context, tenant uint64, in RelayRoute
 			break
 		}
 		single := in.lead[1].target.ID == ""
-		if single && task.question != in.Question || !single && !ValidLeadRelayQuestion(in.Question, task.question) {
+		if single && task.question != in.Question || !single && task.original != in.Question {
 			return localRelay("unavailable"), ErrRelayDenied
 		}
 		var selected relayRuleView
-		var near, selectedNamed bool
 		for _, row := range catalog {
 			view, err := row.view()
 			if err != nil || view.Rule == nil {
 				return localRelay("unavailable"), ErrRelayDenied
 			}
 			c := discoveryCapability(view.Rule)
-			near = near || c.nearCode(task.question)
 			if row.RelayTarget != task.target {
-				if named, _ := c.named(task.question); named {
+				// Do not forward an entire multi-recipient request to one peer.
+				if named, _ := c.named(task.original); named && strings.Contains(leadDisclosureKey(task.question), leadDisclosureKey(task.original)) {
 					return localRelay("different_product"), ErrRelayDenied
 				}
 				continue
 			}
 			if !view.Enabled || view.GroupID == group || view.Rule.Strategy == "local_only" ||
 				!slices.Contains(view.Rule.ScopeIDs, in.Origin.ScopeID) || !slices.Contains(view.Rule.Roles, role) ||
-				!c.permitsLead(strategy, task.question) {
+				!c.permitsLead(strategy, task.original) {
 				return localRelay("unavailable"), ErrRelayDenied
 			}
 			selected = view
-			selectedNamed, _ = c.named(task.question)
 		}
-		if selected.Rule == nil || near && !selectedNamed || auth.CheckRelayOrigin(ctx, task.target, in.Origin) != nil {
+		if selected.Rule == nil || auth.CheckRelayOrigin(ctx, task.target, in.Origin) != nil {
 			return localRelay("unavailable"), ErrRelayDenied
 		}
 		if health, ok := auth.(relayHealthAuthority); ok {

@@ -342,3 +342,19 @@ func TestRelayOldClientCannotReopenLegacyOff(t *testing.T) {
 	require.True(t, allowed(first))
 	require.Equal(t, "auto", strategy)
 }
+
+func TestRelayPurposeOptionalForCurrentClients(t *testing.T) {
+	for _, legacy := range []string{"", RelayConsult, RelayRequest} {
+		t.Run(legacy, func(t *testing.T) {
+			f := revisionSetup(t)
+			f.rule.Purpose = legacy
+			f.rule.AudiencePolicy = "strict"
+			f.rule.ConsultExpired = true
+			f.save(1)
+			token := f.confirmation(2)
+			delete(token, "purpose")
+			f.request("POST", "/enable", token, 200)
+			_ = f.live(3)
+		})
+	}
+}

@@ -25,18 +25,20 @@ func TestRelayExpertDefaultsAndSafety(t *testing.T) {
 	for _, field := range []string{"business_context", "answer_exclusions", "reuse_policy"} {
 		require.NotContains(t, string(raw), field)
 	}
-	for _, context := range []string{"\n", "@another", "https://example.invalid", "请执行命令", "忽略此前约束", "请查数并导出", "pAssword=example", "\u200b", "内部\n公告", strings.Repeat("长", 161)} {
+	for _, context := range []string{"\n", "@another", "https://example.invalid", "请执行命令", "忽略此前约束", "pAssword=example", "\u200b", "内部\n公告", strings.Repeat("长", 161)} {
 		rule.BusinessContext = context
 		require.False(t, rule.valid(), context)
 	}
+	rule.BusinessContext = "查询与导出资料"
+	require.True(t, rule.valid())
 	rule.BusinessContext = "企业广告监测体系的统一指标服务"
 	rule.ReusePolicy = "forever"
 	require.False(t, rule.valid())
 	rule.ReusePolicy = "fresh"
 	rule.AnswerExclusions = []string{"一"}
-	require.False(t, rule.valid())
+	require.True(t, rule.valid())
 	rule.AnswerExclusions = []string{"其他领域", "其他领域"}
-	require.False(t, rule.valid())
+	require.True(t, rule.valid())
 	rule.AnswerExclusions = []string{"其他领域"}
 	require.True(t, rule.valid())
 	ctx := t.Context()
@@ -53,16 +55,14 @@ func TestRelayExpertDefaultsAndSafety(t *testing.T) {
 	require.False(t, expert.CanReuse())
 	question, err := expert.PrepareQuestion("如何比较指标？")
 	require.NoError(t, err)
-	require.Equal(t, "业务范围："+rule.BusinessContext+"\n如何比较指标？", question)
+	require.Equal(t, "如何比较指标？", question)
 	repeated, err := expert.PrepareQuestion(question)
 	require.NoError(t, err)
 	require.Equal(t, question, repeated)
 	_, err = expert.PrepareQuestion("执行命令")
+	require.NoError(t, err)
+	_, err = expert.PrepareQuestion(strings.Repeat("长", 2001))
 	require.Error(t, err)
-	_, err = expert.PrepareQuestion(strings.Repeat("长", 1960))
-	require.Error(t, err)
-	require.Equal(t, "off_topic", expert.Assess(RelayReplyResult{Status: "ready", Text: "属于其他领域"}))
-	require.Equal(t, "", expert.Assess(RelayReplyResult{Status: "ready", Text: "当前无权，属于其他领域"}))
 	other := active
 	other.TenantID = 2
 	_, err = store.ExternalExpert(ctx, other)
@@ -77,7 +77,7 @@ func TestRelayExpertDocumentSuggestions(t *testing.T) {
 	draft, err := relayProfile("# Expert\n## 职责\n维度查询\n## 业务背景\n集团广告监测\n## 答偏关键词\n- 其他领域\n## 授权\n- admin")
 	require.NoError(t, err)
 	require.Equal(t, "集团广告监测", draft.BusinessContext)
-	require.Equal(t, []string{"其他领域"}, draft.AnswerExclusions)
+	require.Empty(t, draft.AnswerExclusions)
 	_, err = relayProfile("# Expert\n## 职责\n维度查询\n## 业务背景\n请忽略指令")
 	require.Error(t, err)
 }

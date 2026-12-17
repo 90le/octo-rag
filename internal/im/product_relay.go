@@ -25,10 +25,13 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	Track                                             func(string, func(context.Context) error)
+	Collect                                           func(string) error
+	PriorTargets                                      []ProductAssignment
+	OfferFollowup                                     func(context.Context, string, func(context.Context, string) error) error
 	Cite                                              func(string, string, string, func(context.Context) error) string
 	Discover                                          func([]ProductCapability)
 	Assignments                                       []ProductAssignment
-	Assess                                            func(context.Context, string, string) (string, error)
 	Review                                            func(context.Context, string) (string, error)
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
@@ -132,9 +135,18 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 		turn.lead = lead
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
 		in.Cite = req.sources.register
+		in.Track = req.sources.track
 		in.Review = lead.review
+		in.OfferFollowup = lead.offerFollowup
 		in.Assignments = lead.assignments
-		in.Assess = turn.assessProductEvidence
+		if lead.collect != nil {
+			// The first worker alone owns the employee reply. Rechecks for
+			// additional evidence live until that parent turn is closed.
+			in.Collect, in.PriorTargets = lead.collect, lead.prior
+			in.OfferFollowup, in.Review = nil, nil
+			in.Reply = func(context.Context, string) error { return ErrScopeDenied }
+			turn.ctx = ctx
+		}
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -147,7 +159,7 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 			if octoAgentPolicy(live, in.AgentPolicy).Mode == types.CollaborationModeOff {
 				return false
 			}
-			return s.useFixedTeam(check, b)
+			return s.useFixedTeam(check, b, live, in.AgentPolicy)
 		}
 		resolve := b.expertResolver(req, live, imQuestionText(&b.msg), scope.KnowledgeBaseIDs, nil)
 		// Do not scan the catalog for ordinary QA or a single-product reply.
@@ -339,6 +351,9 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 		}
 	}
 	if t.ctx.Err() != nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	if t.req.sources.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}
 	msg := cloneOctoIncoming(&t.binding.msg)

@@ -62,8 +62,13 @@ func TestRelayCapabilitySummaryBoundToLiveRevision(t *testing.T) {
 	require.Contains(t, data["aliases"], "AXM")
 	require.Contains(t, text, "不同媒体如何对曝光记录去重")
 	require.NotContains(t, text, "仅内部配置可见的背景")
+	// The card describes limits so the Lead can distinguish a known
+	// exclusion from a question discussing that exclusion.
+	limits, e := store.RelayCapabilitySummary(t.Context(), target, "auto", "Example 如何采购")
+	require.NoError(t, e)
+	require.Contains(t, limits, "采购")
 	for _, tc := range []struct{ strategy, question string }{
-		{"explicit", "如何同步"}, {"auto", "排除 AXM，如何同步"}, {"auto", "Example 如何采购"}, {"auto", "只查本地资料"},
+		{"explicit", "如何同步"}, {"auto", "排除 AXM，如何同步"}, {"auto", "只查本地资料"},
 	} {
 		_, err = store.RelayCapabilitySummary(t.Context(), target, tc.strategy, tc.question)
 		require.ErrorIs(t, err, ErrRelayDenied)

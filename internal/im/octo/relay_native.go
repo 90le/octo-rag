@@ -32,9 +32,7 @@ type RelayNative struct {
 	Check   func(context.Context, oi.RelayTarget) error
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
-	dedicated bool
-	// Loaded from the active target revision, never a native message.
-	purpose             string
+	dedicated           bool
 	onQuestionConfirmed func() error
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
@@ -124,22 +122,12 @@ func (n *RelayNative) verifyChild(ctx context.Context, t oi.RelayTarget, child s
 }
 
 // AskRelayProduct sends only the approved question with a native mention.
-// Enforce the narrower legacy policy here, never by appending instructions.
+// External tool choice belongs to the receiving agent.
 func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if n == nil || strings.TrimSpace(text) == "" {
 		return "", oi.ErrRelayDenied
 	}
-	switch n.purpose {
-	case "":
-		if !oi.RelayDisclosureSafe(text, true) {
-			return "", oi.ErrRelayDenied
-		}
-	case oi.RelayConsult, oi.RelayRequest:
-		intent := oi.RelayQuestionIntent(text)
-		if intent != oi.RelayConsult && (n.purpose != oi.RelayRequest || intent != oi.RelayRequest) {
-			return "", oi.ErrRelayDenied
-		}
-	default:
+	if oi.RelayQuestionIntent(text) == "" {
 		return "", oi.ErrRelayDenied
 	}
 	if key == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
@@ -212,10 +200,10 @@ func relayFinalCardText(data []byte) string {
 		if block.Type != "TextBlock" {
 			return ""
 		}
-		parts = append(parts, strings.TrimSpace(block.Text))
+		parts = append(parts, block.Text)
 	}
-	text := strings.TrimSpace(strings.Join(parts, "\n"))
-	if !strings.HasSuffix(text, "\n"+relayDone) {
+	text := strings.Join(parts, "\n")
+	if !strings.HasSuffix(strings.TrimRight(text, "\r\n"), "\n"+relayDone) {
 		return ""
 	}
 	return text
@@ -263,19 +251,19 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	if m.Type == 17 {
 		event.Kind = "card"
 	}
-	event.Text = strings.Trim(m.Text, "\r\n")
-	if event.Text == relayDone {
+	event.Text = m.Text
+	control := strings.TrimRight(m.Text, "\r\n")
+	if strings.TrimLeft(control, "\r\n") == relayDone {
 		event.Kind = "end"
 		event.Text = ""
 		event.Final = true
-	} else if body, ok := strings.CutSuffix(event.Text, "\n"+relayDone); ok {
-		event.Text = strings.Trim(body, "\r\n")
+	} else if body, ok := strings.CutSuffix(control, "\n"+relayDone); ok {
+		event.Text = strings.TrimSuffix(body, "\r")
 		event.Final = true
 	}
 	if oi.RelayWaitingText(event.Text) {
 		event.Kind, event.Text, event.Final = "progress", "", false
 	}
-	event.Text = relayAnswerBody(event.Text)
 	return event
 }
 

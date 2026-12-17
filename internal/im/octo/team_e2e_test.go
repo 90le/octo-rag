@@ -1000,7 +1000,10 @@ func newTeamDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	t.Cleanup(func() {
+		require.NoError(t, sqlDB.Close())
+		require.Eventually(t, func() bool { return sqlDB.Stats().OpenConnections == 0 }, 5*time.Second, 10*time.Millisecond)
+	})
 	driver, err := sqlitemigrate.WithInstance(sqlDB, &sqlitemigrate.Config{})
 	require.NoError(t, err)
 	source, err := iofs.New(migrations.SQLiteFS, "sqlite")

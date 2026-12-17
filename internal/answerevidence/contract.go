@@ -884,6 +884,14 @@ func isChinese(ctx context.Context) bool {
 	return state.chinese
 }
 
+type externalSupportKey struct{}
+
+// WithExternalSupport binds a turn-local verifier, never model-supplied labels.
+// It applies only to generic support answers, not repository or release facts.
+func WithExternalSupport(ctx context.Context, cited func(string) bool) context.Context {
+	return context.WithValue(ctx, externalSupportKey{}, cited)
+}
+
 // NeedsEvidenceRetry reports whether a natural final answer is prohibited by
 // the active contract. Source facts always require a source read. Release and
 // integration turns allow only an explicit uncertainty reply without their
@@ -926,6 +934,9 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 			// Explicitly named channel projects are a repository-by-repository
 			// question. A source read from one project can never cover another.
 			return true
+		}
+		if cited, _ := ctx.Value(externalSupportKey{}).(func(string) bool); cited != nil && cited(answer) {
+			return false
 		}
 		// For a generic support question, a safe unknown is allowed only after
 		// a complete zero-hit source search. A timed-out/capped search is not

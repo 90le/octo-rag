@@ -91,6 +91,12 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
     vue, '@/utils/agentTeam': team, '@/utils/fixedTeam': fixedTeam,
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
+    '@/api/octo': {
+      listScopes: async (offset: number) => ({ data: offset === 0
+        ? Array.from({ length: 100 }, (_, i) => ({ id: 'unverified-' + i, sync_status: 'failed' }))
+        : [{ id: 'scope-1', account_id: 'acc-1', group_id: 'group', subarea_id: 'team', display_name: 'Support',
+            sync_status: 'verified', name_source: 'octo', verified_at: 'today', member_questions_enabled: true }] }),
+    },
     '@/api/teamTemplates': {
       listTeamTemplates: async () => ({ data: { items: items.slice(), can_share: true } }),
       readTeamTemplate: async (row: any) => ({ data: { ...row, config, fixed_team: useFixed ? fixed : undefined, im_grants: row.bound ? [imGrant] : [] } }),
@@ -177,7 +183,17 @@ test('team picker supports local import, IM bindings, rollback, unshare, bound l
   vm.addIMGrant()
   vm.imGrants[0] = { ...imGrant, scope_id: '' }
   assert.equal(vm.canSave, false)
-  vm.imGrants[0].scope_id = 'scope-1'
+  await settle()
+  assert.equal(vm.scopeOptions.length, 1)
+  assert.match(vm.scopeOptions[0].label, /Support.*team/)
+  vm.chooseScope(vm.imGrants[0], 'unverified-1')
+  assert.equal(vm.canSave, false)
+  vm.chooseScope(vm.imGrants[0], 'scope-1')
+  assert.equal(vm.imGrants[0].account_id, 'acc-1')
+  vm.imGrants[0].account_id = 'wrong'
+  assert.equal(vm.canSave, false)
+  vm.chooseScope(vm.imGrants[0], 'scope-1')
+  assert.equal(vm.canSave, true)
   vm.save()
   await settle()
   assert.equal(calls[3].payload.revision, 3)
