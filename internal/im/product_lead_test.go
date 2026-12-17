@@ -283,7 +283,7 @@ func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 
 func TestLeadStopSuppressesFallback(t *testing.T) {
 	f, a := relayFixture(t)
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
 		if in.Discover != nil {
 			in.Discover([]ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
 			return false, nil

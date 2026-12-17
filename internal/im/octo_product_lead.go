@@ -131,12 +131,11 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 // Reserve before a new side effect, under the same parent as internal
 // workers. The key binds a logical step, without storing business text.
 func (l *leadConsultation) reserve(ctx context.Context, step int, tasks []ProductAssignment) (func(), *types.ToolResult) {
-	h := sha256.New()
-	fmt.Fprintf(h, "%q:%d", l.receipt, step)
+	key := fmt.Appendf(nil, "%q:%d", l.receipt, step)
 	for _, a := range tasks {
-		fmt.Fprintf(h, ":%q:%d:%q:%q", a.Target.ID, a.Target.Revision, a.Question, a.Intent)
+		key = fmt.Appendf(key, ":%q:%d:%q:%q", a.Target.ID, a.Target.Revision, a.Question, a.Intent)
 	}
-	slots, release, err := collaboration.ReserveExternal(ctx, fmt.Sprintf("%x", h.Sum(nil)), len(tasks))
+	slots, release, err := collaboration.ReserveExternal(ctx, fmt.Sprintf("%x", sha256.Sum256(key)), len(tasks))
 	if err != nil {
 		return nil, tools.MemberExecutionFailure(err)
 	}

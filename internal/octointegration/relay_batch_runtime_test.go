@@ -355,7 +355,7 @@ func TestRelayBatchWaitAnswerRetainsOnlyConfirmed(t *testing.T) {
 			ctx, s, m, o := batchRuntimeFixture(t)
 			ctx = restartBatchContext(ctx, m, o)
 			s = NewStore(s.db).Relay(&waitingSecondMember{m})
-			wait := func(_ context.Context, ready uint32, total int, done bool) (uint32, bool, error) {
+			wait := func(_ context.Context, ready uint32, total int, _ bool) (uint32, bool, error) {
 				require.Equal(t, 2, total)
 				if ready&2 == 0 {
 					return ready, false, nil
