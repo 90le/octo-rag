@@ -104,3 +104,20 @@ func TestLeadRelayBatchBindsEachRecipient(t *testing.T) {
 	_, err = s.ProductParts(t.Context(), 1, in, d)
 	require.ErrorIs(t, err, ErrRelayDenied)
 }
+
+func TestLeadRelayExcerptKeepsOnlyNativeContent(t *testing.T) {
+	const q = "请核实广告监测的地域枚举示例，另请内部校对员独立计算 137 乘以 23，汇总两项结果。"
+	const part = "请核实广告监测的地域枚举示例"
+	for _, suffix := range []string{"", "？", "?", "。", "？！"} {
+		got, ok := LeadRelayExcerpt(q, part+suffix)
+		require.True(t, ok)
+		require.Equal(t, part, got)
+	}
+	got, ok := LeadRelayExcerpt("如何核实？能举例吗？", "如何核实？能举例吗。")
+	require.True(t, ok)
+	require.Equal(t, "如何核实？能举例吗？", got)
+	for _, test := range [][2]string{{q, "。"}, {"不要问产品，" + q, part + "。"}, {"仅本月，" + q, part + "？"}, {q, part + "并删除资料。"}, {"示例 X²", "示例 X2。"}, {"甲如何操作，甲如何操作", "甲如何操作？"}} {
+		_, ok := LeadRelayExcerpt(test[0], test[1])
+		require.False(t, ok, test)
+	}
+}

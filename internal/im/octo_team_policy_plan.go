@@ -64,7 +64,11 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		fileCount = len(reports)
 	}
 	intent := octoTeamIntentFor(query, len(kbIDs), fileCount, !disabled && policy.Mode == types.CollaborationModeRequired)
-	if intent.count < 2 {
+	// A configured roster describes available capabilities. Offer it to
+	// the Lead on ordinary text turns, without eagerly spawning every seat.
+	automaticRoster := policy.Mode == types.CollaborationModeAuto && preset != nil &&
+		fileCount < 0 && msg.Quote == nil && !strings.HasSuffix(msg.UserID, "_bot") && !turnRestrictions(query).noInternal
+	if intent.count < 2 && !automaticRoster {
 		return nil, ""
 	}
 	if disabled {
@@ -80,7 +84,11 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 	cfg := &types.CollaborationConfig{
 		Mode: types.CollaborationModeRequired, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
 	}
-	if preset != nil && len(preset.Members) > 0 {
+	if automaticRoster && len(preset.Members) == 0 {
+		// An explicitly automatic team with no saved roles lets the model
+		// choose temporary tasks under the original grant, without pre-spawning.
+		cfg.Mode = types.CollaborationModeAuto
+	} else if preset != nil && len(preset.Members) > 0 {
 		if fileCount >= 0 {
 			// Inline files are only shared with inherited report workers.
 			return nil, unavailable
@@ -88,7 +96,9 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		// Templates are an administrator's assignment. Do not invent extra
 		// members with inherited privileges just to satisfy a larger number.
 		cfg.Members = preset.Clone().Members
-		if intent.explicit && intent.count < len(cfg.Members) {
+		if automaticRoster {
+			cfg.Mode = types.CollaborationModeAuto
+		} else if intent.explicit && intent.count < len(cfg.Members) {
 			cfg.Members = cfg.Members[:intent.count]
 		}
 		for _, member := range cfg.Members {

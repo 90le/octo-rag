@@ -246,6 +246,11 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	var memberPrompts func(string) (string, []string)
 	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
 		temporary := plan
+		// Heuristic slots for anonymous workers cannot cap an authorized
+		// directory or promote its members to mandatory assignments.
+		if octoAgentPolicy(live, req.agent.Config.Collaboration).Mode == types.CollaborationModeAuto {
+			temporary = nil
+		}
 		resolve := b.expertResolver(req, live, imQuestionText(&intent), kbIDs, temporary)
 		selection, e := resolve(ctx)
 		if e != nil {

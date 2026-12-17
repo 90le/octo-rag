@@ -131,10 +131,11 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 				continue
 			}
 			target, ok := targets[seat.Name]
-			if !ok || !oi.ValidLeadRelayQuestion(imQuestionText(&b.msg), question) {
+			native, valid := oi.LeadRelayExcerpt(imQuestionText(&b.msg), question)
+			if !ok || !valid {
 				return nil, ErrScopeDenied
 			}
-			in.Assignments = append(in.Assignments, ProductAssignment{Target: target, Question: question})
+			in.Assignments = append(in.Assignments, ProductAssignment{Target: target, Question: native})
 		}
 		if len(in.Assignments) != len(tasks) {
 			return nil, ErrScopeDenied

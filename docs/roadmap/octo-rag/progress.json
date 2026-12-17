@@ -1205,16 +1205,16 @@
     },
     "T0573": {
       "status": "in_progress",
-      "pr": 731,
-      "commit": "b75cdcf3fcb7297bca48e5f77ef863b7f2a3aace",
+      "pr": 740,
+      "commit": "efd5a41e5b9746768f30c109d3b7e2edaafc5cac",
       "evidence": {
-        "source": "#731 按当前身份筛选名片，入口模型只返回动作和引用。比较问题逐项核对目标及修订，未知或撤权不得外询。",
+        "source": "#731 按当前身份筛选名片，入口模型只返回动作和引用。比较问题逐项核对目标及修订，未知或撤权不得外询。 #740 在主引擎按身份注入工具，凭本轮成员引用、职责与原题选人。",
         "automation": "TestRelayPlannerExcludedProducts 覆盖两名成员并列排除、重复提及与转折。TestRelayPlannerClarificationAndComparison 核对逐项修订，TestRelayPlannerRenamedMemberInAnotherDomain 对照更名和撤权。",
         "isolated": "临时 SQLite、模拟 IM 和可控模型。TestRelayPlannerAdmissionAndDispatch 逐项核对已授权、旧版关闭、拒绝、模型缺失、引用异常、强制协作和撤权。模拟名片不含无权成员，不发真实消息。真实语义效果另验。"
       },
-      "next_action": "验证主智能体先决策及同意图多句、无名称、权限变化。",
-      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。",
-      "branch": "codex/relay-native-acceptance"
+      "next_action": "复核真实模型短名、歧义与无名问题，对照管理模拟、实际权限和产品所见。",
+      "decision": "旧分类器仅作组件和兼容证据。按 #740 之后的主入口重新核对模拟、实际选择和交付。",
+      "branch": "codex/lead-model-verification"
     },
     "T0574": {
       "status": "completed",
@@ -1235,7 +1235,7 @@
         "automation": "TestOctoProductBotExecutorEntryChecksEvidence、TestRelayReviewDisplayNameIsOnlyAttribution、TestRelayNaturalNativeQuestion 与 TestRelayWindow 系列验证引文不符、改名、无额外指令、等待和停止。",
         "isolated": "临时 SQLite、模拟模型和渠道联合回放。产品侧仅收到对应问题，受理与确认完成分开。原始请求回执恢复后只交付一次，未知发送结果不重发。真实业务与收件另验。"
       },
-      "next_action": "验证普通新题退出前置派发，回传含来源链接的有效正文。",
+      "next_action": "复核来源地址、追问和新旧归属，补验对外请求的受理与完成区别。",
       "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0576": {
@@ -1247,7 +1247,7 @@
         "automation": "TestFixedTeamIndependentCoordinatorHandoff、TestFixedTeamLocalAndTwoProducts、TestModelBudgetRecoveredParentCannotResetOrRefund、TestSkillActivation 系列。",
         "isolated": "临时 SQLite、合成渠道和模拟模型分段核对分工、复核、依赖、撤权、重开存储、成果交接与单次交付。真实群和外部业务判断另验。"
       },
-      "next_action": "复验内部成员不依赖句式和混编交付。",
+      "next_action": "单个内部成员和产品混编已通过隔离模型复验。继续核对固定团队、真实产物和中断恢复。",
       "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0577": {
@@ -1259,12 +1259,12 @@
         "automation": "TestRelayCutoverDrainRestartAndReverse、TestRelayCutoverUnknownSendRetainsOwnership、TestCustomAgentConsultationDefaultsAndRollback。",
         "isolated": "临时数据库执行升级、双路径归属、停写排空、重启与回退。未知回执不重发。未操作生产库。"
       },
-      "next_action": "复核旧路径仅排空、同一请求单路径和撤权。",
+      "next_action": "已重跑双路径重启及回退测试。核对主入口覆盖及授权版本对照后按依赖收尾。",
       "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0578": {
       "status": "pending",
-      "next_action": "复验主智能体自动决策及完整回传。",
+      "next_action": "隔离模型实测不能替代真实群。核对指定模型和真实渠道，保留原收件和投递次数。",
       "decision": "真实渠道已观测到单次提问和产品答复，隔离程序人工选择候选，未完成回传。"
     },
     "T0579": {
@@ -1521,7 +1521,7 @@
       {
         "title": "主智能体选择与复核",
         "stage": "开发中",
-        "note": "脚本模型驱动真实引擎，工具按会话注入，成员和原文由入口选择，重复鉴权不二次选人。尚需候选模型业务对照"
+        "note": "真实模型在模拟 IM 选择成员。无名称、多句、双产品、用户拒绝、无授权及无关单题均符合预期。短名、同名和权限对照分开验"
       }
     ],
     "T0575": [
@@ -1532,8 +1532,8 @@
       },
       {
         "title": "单产品和批量证据回流",
-        "stage": "开发中",
-        "note": "隔离适配器验证连续追问、两成员分别接收子题、撤权与重复回放。来源地址隐藏后正文进入汇总，原渠道收件另验"
+        "stage": "隔离验收完成",
+        "note": "单产品续问、双产品最小子题、真实回复本地回放和撤权检查通过。仅限该子项，不代表真实交付"
       }
     ],
     "T0577": [
@@ -1549,8 +1549,8 @@
       },
       {
         "title": "新旧回执归属",
-        "stage": "开发中",
-        "note": "按原收件限制执行路径，历史子题恢复核对摘要和原文长度。新候选仍需独立回退演练"
+        "stage": "隔离验收完成",
+        "note": "TestRelayCutoverDrainRestartAndReverse 和 TestRelayCutoverUnknownSendRetainsOwnership 分别从旧入口和主智能体入口复测，未知回执未重发"
       }
     ],
     "T0571": [
@@ -1596,7 +1596,7 @@
       {
         "title": "团队负责人选择产品成员",
         "stage": "开发中",
-        "note": "先列获准席位，再按负责人提供的子题签发执行权限。尚需混编、文件交付及中断恢复综合回归"
+        "note": "真实模型经 IM 同轮选择内部校对员和外部产品，核实两项结果并一次交付。模拟产品和收件，固定团队文件交付另验"
       }
     ],
     "T0578": [
