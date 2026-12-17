@@ -192,7 +192,7 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 		for _, direct := range []string{
 			"先不发", "暂不发", "暂时不发", "不发给", "不发我", "做好再说", "做好了再说",
 			"不要创建文件", "不用创建文件", "不要保存文件", "不要持久化", "只留在沙箱", "仅留在沙箱", "仅限沙箱", "只存在沙箱", "只放在沙箱", "不保存", "不落盘",
-			"保存在沙箱", "只在沙箱", "仅在沙箱", "仅保存", "只保存",
+			"保存在沙箱", "只在沙箱", "仅在沙箱", "仅保存", "只保存", "仅暂存", "只暂存", "不要暂存", "不暂存",
 			"不要发到", "别发到", "不发送", "不导出", "不投递", "不上传", "不分享",
 			"不要发文件", "不要发附件", "不用发文件", "不用发附件", "不发文件", "不发附件",
 			"不要文件", "不用文件", "不需要文件", "无需文件",
@@ -255,13 +255,13 @@ func WantsFileSaveOnly(text string) bool {
 	}
 	text = strings.NewReplacer("分别", "", "区别", "", "特别", "").Replace(text)
 	for _, neg := range []string{"不", "不要", "不用", "不需要", "无需", "禁止", "别", "切勿", "请勿"} {
-		for _, verb := range []string{"生成", "创建", "输出", "保存", "制作", "文件", "附件", "存储", "留存"} {
+		for _, verb := range []string{"生成", "创建", "输出", "保存", "暂存", "制作", "文件", "附件", "存储", "留存"} {
 			if strings.Contains(text, neg+verb) {
 				return false
 			}
 		}
 	}
-	for _, verb := range []string{"创建", "生成", "制作", "保存", "写一份", "做一份", "做成", "整理成", "输出", "create", "generate", "save"} {
+	for _, verb := range []string{"创建", "生成", "制作", "保存", "暂存", "写一份", "做一份", "做成", "整理成", "输出", "create", "generate", "save"} {
 		if strings.Contains(text, verb) {
 			return true
 		}
