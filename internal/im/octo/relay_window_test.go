@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -216,4 +217,37 @@ func TestRelayWindowPersistsWallClock(t *testing.T) {
 	got, ok := readRelayWindow(string(raw))
 	require.True(t, ok)
 	require.Equal(t, w, got)
+}
+
+func TestLeadExternalBudgetStartsAtConsultation(t *testing.T) {
+	for _, tc := range []struct {
+		caseName string
+		age      int
+		limit    int
+		accepted bool
+	}{
+		{"late lead selection", 200, 600, true},
+		{"expired root", 200, 180, false},
+		{"no review reserve", 200, 201, false},
+	} {
+		t.Run(tc.caseName, func(t *testing.T) {
+			f := newRelayFlow(t)
+			f.activate(t, "Example", "expert_bot")
+			in := f.question(t, "42", "alice", "Example 如何配置")
+			in = selectCutoverLead(t, f, in)
+			in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, TimeoutSeconds: tc.limit}
+			require.NoError(t, f.a.inboxQuery(t.Context(), in.Message.MessageID).Update("created_at", time.Now().Add(-time.Duration(tc.age)*time.Second)).Error)
+			handled, err := f.run(t, in)
+			require.True(t, handled)
+			if !tc.accepted {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Zero(t, f.asks.Load())
+				require.Zero(t, f.creates.Load())
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, 1, f.asks.Load())
+			require.EqualValues(t, 1, f.replies.Load())
+		})
+	}
 }

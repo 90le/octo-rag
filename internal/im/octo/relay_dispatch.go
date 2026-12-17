@@ -18,6 +18,7 @@ import (
 // RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
+	started := time.Now()
 	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil || in.Message.ChatType != im.ChatTypeGroup ||
 		in.Recheck == nil || in.Reply == nil || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
 		return false, nil
@@ -239,8 +240,21 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, in.Reply(ctx, "请每次只询问一个产品，或为每个产品分别写出完整问题。")
 	}
-	deadline := receipt.CreatedAt.Add(time.Duration(min(180, policy.TimeoutSeconds)) * time.Second)
-	if !time.Now().Before(deadline) {
+	// The root budget started at receipt. Only a newly selected Lead task
+	// starts its external budget now. Keep historical plans on the older,
+	// stricter clock and never grant an extension on recovery.
+	if len(in.Assignments) == 0 || claimed != 0 {
+		started = receipt.CreatedAt
+	}
+	budget := policy.TimeoutSeconds
+	if in.AgentPolicy != nil && in.AgentPolicy.TimeoutSeconds > 0 {
+		budget = min(budget, in.AgentPolicy.TimeoutSeconds)
+	}
+	rootDeadline := receipt.CreatedAt.Add(time.Duration(budget) * time.Second)
+	outer, _ := ctx.Deadline()
+	window, windowErr := relayWindowLimits(started, rootDeadline, outer)
+	deadline := window.HardBy
+	if windowErr != nil || !time.Now().Before(window.CollectBy) {
 		return true, context.DeadlineExceeded
 	}
 	switch d.Action {
