@@ -385,7 +385,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		in.Progress()
 	}
 	if len(f.products) > 0 {
-		status, e := s.RunRelayBatch(ctx, o, f.original, deadline)
+		// A slow synthesis must still end at the original root deadline.
+		batchCtx, finishBatch := context.WithDeadline(ctx, rootDeadline)
+		defer finishBatch()
+		status, e := s.RunRelayBatch(batchCtx, o, f.original, deadline)
 		if e == nil && status != "delivered" {
 			e = oi.ErrRelayDenied
 		}

@@ -287,3 +287,55 @@ func TestRelayBatchRuntimeLongSummary(t *testing.T) {
 		})
 	}
 }
+
+type batchLeadProbe struct {
+	*multiFixture
+	review func(context.Context)
+}
+
+func (m *batchLeadProbe) LeadBatchReviewer() RelayAnswerReviewer { return m }
+func (m *batchLeadProbe) ReviewRelayAnswer(ctx context.Context, _ []RelaySummarySource) (string, error) {
+	m.review(ctx)
+	return "两方材料已核实", ctx.Err()
+}
+
+func TestRelayBatchLeadDeliveryOwnsFinalBudget(t *testing.T) {
+	for _, mode := range []string{"delivered", "stop", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			root := time.Now().Add(45 * time.Second)
+			ctx, stop := context.WithDeadline(restartBatchContext(ctx, m, o), root)
+			defer stop()
+			cutoff := time.Now().Add(15 * time.Second)
+			seen := false
+			s.auth = &batchLeadProbe{m, func(c context.Context) {
+				seen = true
+				end, ok := c.Deadline()
+				require.True(t, ok && end.Equal(root))
+				var turns []RelayTurn
+				require.NoError(t, s.db.Find(&turns).Error)
+				require.Len(t, turns, 2)
+				for _, turn := range turns {
+					require.Equal(t, cutoff.Unix(), turn.Deadline)
+					require.Equal(t, "delivering", turn.State)
+				}
+				switch mode {
+				case "stop":
+					stop()
+				case "revoked":
+					m.input.Products = nil
+				}
+			}}
+			state, err := s.RunRelayBatch(ctx, o, "original", cutoff)
+			require.True(t, seen)
+			if mode != "delivered" {
+				require.Error(t, err)
+				require.Empty(t, m.deliveries)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "delivered", state)
+			require.Len(t, m.deliveries, 1)
+		})
+	}
+}

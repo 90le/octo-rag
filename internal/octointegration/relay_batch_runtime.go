@@ -213,10 +213,13 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	// Reserve time to reread native evidence, reauthorize and deliver a partial
 	// answer even when the local retriever or a product misses its deadline.
 	workDeadline = deadline.Add(-max(time.Second, time.Until(deadline)/10))
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	// Stop cancels both the collection phase and any in-progress Lead delivery.
+	deliveryParent, stopParent := context.WithCancel(ctx)
+	defer stopParent()
+	ctx, cancel := context.WithDeadline(deliveryParent, deadline)
 	defer cancel()
 	if channel.Bind != nil {
-		channel.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { cancel(); return nil }})
+		channel.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stopParent(); return nil }})
 	}
 	monitor, halt := context.WithCancel(ctx)
 	stopped := make(chan struct{})
@@ -291,7 +294,13 @@ func (s *RelayStore) RunRelayBatch(ctx context.Context, o RelayOrigin, original 
 	if err = relayChanged(record.live(ctx, s.db).UpdateColumn("state", "sending")); err != nil {
 		return "", err
 	}
-	state, err = batch.Deliver(ctx)
+	// The persisted sending claim is single-use. A takeover cannot enter
+	// this branch for a batch which has already begun final delivery.
+	if !recovering {
+		state, err = batch.deliver(ctx, deliveryParent)
+	} else {
+		state, err = batch.Deliver(ctx)
+	}
 	if state == "delivered" {
 		if group, e := rt.Store.Read(ctx, local); e == nil {
 			_, _ = rt.Finish(ctx, local, group.NextSequence)

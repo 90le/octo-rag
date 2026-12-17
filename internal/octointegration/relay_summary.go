@@ -199,6 +199,10 @@ func (b *RelayBatch) budgetRelaySummary(ctx context.Context, lines []string) (st
 // Deliver is parent-only. Re-read verified replies and apply all current
 // disclosure checks. No attachment, raw reference or child reply is forwarded.
 func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
+	return b.deliver(ctx, nil)
+}
+
+func (b *RelayBatch) deliver(ctx, parent context.Context) (string, error) {
 	states, done, err := b.snapshot(ctx)
 	if err != nil {
 		return "", err
@@ -271,6 +275,42 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			reviewer = owner.LeadBatchReviewer()
 		}
 	}
+	// Seal only verified responses before the original external cutoff.
+	// Once sealed, no polling or additional questions can use the parent
+	// delivery budget. Preserve cancellation and recheck every grant after
+	// synthesis. Legacy rendering and recovered attempts keep their deadline.
+	sealed := reviewer != nil && parent != nil && len(accepted) > 0
+	if sealed {
+		_, sealed = parent.Deadline()
+	}
+	var pinned []string
+	attempted := false
+	defer func() {
+		if attempted {
+			return
+		}
+		for _, id := range pinned {
+			_, _ = b.store.singleReceipt(ctx, tenant, b.origin, id, "unknown", "", ErrRelayDenied)
+		}
+	}()
+	seal := func() error {
+		for _, i := range accepted {
+			if e := b.store.Advance(ctx, tenant, b.origin, b.jobs[i].turn.ID, "delivering", "", 0); e != nil {
+				return e
+			}
+			pinned = append(pinned, b.jobs[i].turn.ID)
+		}
+		return nil
+	}
+	if sealed {
+		if err = seal(); err != nil {
+			return "", err
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		ctx = parent
+	}
 	var answer string
 	if reviewer != nil {
 		answer, err = reviewer.ReviewRelayAnswer(ctx, evidence)
@@ -300,17 +340,15 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	// Advance performs a live check before taking the target lock. Never
-	// wrap all sources in a transaction across remote authorization calls.
-	// A failed claim leaves earlier claims fenced for reconciliation.
-	for _, i := range accepted {
-		if err = b.store.Advance(ctx, tenant, b.origin, b.jobs[i].turn.ID, "delivering", "", 0); err != nil {
+	if !sealed {
+		if err = seal(); err != nil {
 			return "", err
 		}
 	}
 	if err = b.verify(ctx); err != nil {
 		return "", err
 	}
+	attempted = true
 	ack, sendErr := b.adapter.ReplyRelayOrigin(ctx, tenant, b.origin, b.original, key, answer)
 	status := "delivered"
 	if sendErr != nil || !validID(ack) {

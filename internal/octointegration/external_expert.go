@@ -67,7 +67,35 @@ func (productExpert) PrepareQuestion(approved string) (string, error) {
 	return approved, nil
 }
 
-var relayUnsafeText = regexp.MustCompile(`(?i)@|://|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b|(?:\d[ -]?){7,}\d|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]|\x60\x60\x60|密码|密钥|凭据|验证码|身份证|手机号|保密|机密|禁止外传|仅限内部`)
+var relayUnsafeText = regexp.MustCompile(`(?i)@|://|www\.|(?:\d[ -]?){7,}\d|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]|\x60\x60\x60|密码|密钥|凭据|验证码|身份证|手机号|保密|机密|禁止外传|仅限内部`)
+
+var relayBareHost = regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b`)
+
+var relayAddressSuffix = regexp.MustCompile(`^(?:[/\\]|[:#?][a-zA-Z0-9_])`)
+
+// A filename in delivery instructions must not hide the external directory.
+// Exempt only plain file labels. Check protocols, credentials, and other
+// addresses separately on the complete text.
+func unsafeRelayText(text string, question bool) bool {
+	if relayUnsafeText.MatchString(text) {
+		return true
+	}
+	for _, span := range relayBareHost.FindAllStringIndex(text, -1) {
+		if !question {
+			return true
+		}
+		_, suffix, _ := strings.Cut(text[span[0]:span[1]], ".")
+		switch strings.ToLower(suffix) {
+		case "txt", "csv", "tsv", "json", "jsonl", "pdf", "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "webp":
+		default:
+			return true
+		}
+		if relayAddressSuffix.MatchString(text[span[1]:]) {
+			return true
+		}
+	}
+	return false
+}
 
 // RelayDisclosureSafe validates outbound questions and configuration fields.
 func RelayDisclosureSafe(raw string, question bool) bool {
@@ -79,8 +107,8 @@ func RelayDisclosureSafe(raw string, question bool) bool {
 		strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) }) >= 0 {
 		return false
 	}
-	if _, changed := types.RedactSensitive(text); changed || relayUnsafeText.MatchString(text) ||
-		relayUnsafeText.MatchString(strings.Join(strings.Fields(text), " ")) {
+	if _, changed := types.RedactSensitive(text); changed || unsafeRelayText(text, question) ||
+		unsafeRelayText(strings.Join(strings.Fields(text), " "), question) {
 		return false
 	}
 	if question {
