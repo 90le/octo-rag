@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -45,10 +46,10 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 		!slices.ContainsFunc(team.FixedTeam.Seats, func(seat oi.TeamSeat) bool { return seat.Kind == oi.TeamProduct }) {
 		return admission
 	}
-	admission.Products = func(ctx context.Context, binding *collaboration.Binding) (map[string]collaboration.FixedProductGrant, error) {
-		if parent.Err() != nil || turn.authorize(ctx) != nil || binding.Child != nil || binding.Scope.TenantID != b.tenantID ||
+	prepare := func(ctx context.Context, binding *collaboration.Binding) (ProductRelayInput, error) {
+		if parent.Err() != nil || turn.authorize(ctx) != nil || binding == nil || binding.Child != nil || binding.Scope.TenantID != b.tenantID ||
 			binding.Scope.SessionID != b.sessionID {
-			return nil, ErrScopeDenied
+			return ProductRelayInput{}, ErrScopeDenied
 		}
 		msg := cloneOctoIncoming(&b.msg)
 		scope := *req.scope
@@ -72,14 +73,79 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 			TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 			AccountID: b.accountID, ScopeID: b.scopeID, Channel: live, Message: &msg, Scope: &scope,
 			AgentPolicy: req.agent.Config.Collaboration.Clone(), Fixed: fixed, Recheck: local.recheck,
-			Local: local.local, Model: local.model, Reply: func(context.Context, string) error { return ErrScopeDenied },
+			Local: local.local, LocalGap: local.localGap, Assess: local.assessProductEvidence, Reply: func(context.Context, string) error { return ErrScopeDenied },
 			expertPolicy: func() *types.CollaborationConfig { return team.Config.Clone() },
 		}
-		if _, err := relay.RunProductRelay(ctx, in); err != nil {
+		return in, nil
+	}
+	// Discovery installs no grants. The coordinator can address only a seat
+	// present in this parent snapshot. Recheck every target on assignment.
+	var mu sync.Mutex
+	var owner *collaboration.Binding
+	var targets map[string]oi.RelayTarget
+	admission.ProductRoster = func(ctx context.Context, binding *collaboration.Binding) (map[string]string, error) {
+		in, err := prepare(ctx, binding)
+		if err != nil {
+			return nil, err
+		}
+		roster := map[string]string{}
+		available := map[string]oi.RelayTarget{}
+		in.Discover = func(cards []ProductCapability) {
+			for _, seat := range admitted.Seats {
+				if seat.Kind != oi.TeamProduct {
+					continue
+				}
+				for _, card := range cards {
+					if card.Target.ID == seat.Ref && card.Target.Enabled && card.Target.Revision == seat.Revision {
+						roster[seat.Name] = card.Summary
+						available[seat.Name] = card.Target
+						break
+					}
+				}
+			}
+		}
+		if handled, err := relay.RunProductRelay(ctx, in); err != nil || handled {
+			return nil, ErrScopeDenied
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if owner != nil {
+			return nil, ErrScopeDenied
+		}
+		owner, targets = binding, available
+		return roster, nil
+	}
+	admission.AssignProducts = func(ctx context.Context, binding *collaboration.Binding, tasks map[string]string) (map[string]collaboration.FixedProductGrant, error) {
+		in, err := prepare(ctx, binding)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if binding != owner || len(tasks) == 0 || len(tasks) > 3 {
+			return nil, ErrScopeDenied
+		}
+		for _, seat := range admitted.Seats {
+			question, chosen := tasks[seat.Name]
+			if !chosen {
+				continue
+			}
+			target, ok := targets[seat.Name]
+			if !ok || !oi.ValidLeadRelayQuestion(imQuestionText(&b.msg), question) {
+				return nil, ErrScopeDenied
+			}
+			in.Assignments = append(in.Assignments, ProductAssignment{Target: target, Question: question})
+		}
+		if len(in.Assignments) != len(tasks) {
+			return nil, ErrScopeDenied
+		}
+		fixed := in.Fixed
+		handled, err := relay.RunProductRelay(ctx, in)
+		if err != nil || !handled || len(fixed.Grants) != len(tasks) {
 			for _, grant := range fixed.Grants {
 				grant.Close()
 			}
-			return nil, err
+			return nil, ErrScopeDenied
 		}
 		return fixed.Grants, nil
 	}

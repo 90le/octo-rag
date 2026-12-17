@@ -152,6 +152,19 @@ func relayRelevance(question, text string) int {
 	return n
 }
 
+func (c expertCapability) blocksRelayQuestion(original string) bool {
+	check := relayNormalized(original)
+	if explicitExpertRequest.MatchString(check) && !strings.HasPrefix(check, "请问") {
+		check = strings.TrimSpace(explicitExpertRequest.ReplaceAllString(check, ""))
+	}
+	// Clause boundaries can narrow disclosure, never prove intent. Keep the
+	// entire original question for the model, including punctuation and examples.
+	clauses := strings.FieldsFunc(original, func(r rune) bool { return strings.ContainsRune("？！?!。;；\r\n", r) })
+	return c.exclusion(check) != "" || slices.ContainsFunc(clauses, func(part string) bool {
+		return c.exclusion(strings.TrimSpace(part)) != ""
+	})
+}
+
 func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []relayRuleRow) ([]relayCandidate, RelayDecision, error) {
 	var candidates []relayCandidate
 	question := relayNormalized(in.Question)
@@ -190,15 +203,7 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 			}
 			continue
 		}
-		check := question
-		if explicit {
-			check = strings.TrimSpace(explicitExpertRequest.ReplaceAllString(check, ""))
-		}
-		_, reason := capability.match(check)
-		switch reason {
-		case "mixed_question":
-			return nil, localRelay(reason), nil
-		case "excluded", "negative_example":
+		if capability.blocksRelayQuestion(in.Question) {
 			if mentioned {
 				return nil, localRelay("unavailable"), nil
 			}
@@ -233,7 +238,7 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 	}
 	if named > 0 {
 		candidates = slices.DeleteFunc(candidates, func(c relayCandidate) bool { return !c.named })
-		if named > 3 || named > 1 && len(ExpertComparison(in.Question)) == 0 && !strings.ContainsAny(in.Question, ";；") {
+		if named > 3 || named > 1 && len(ExpertComparison(in.Question)) == 0 && !strings.ContainsAny(in.Question, ";；\n") {
 			return nil, ambiguous, nil
 		}
 	}

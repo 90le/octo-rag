@@ -74,6 +74,15 @@ func relayText(s string, limit int) bool {
 		strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+// Model-backed preview and dispatch preserve line breaks for the planner.
+// Only validation uses a space in place of each permitted layout character.
+func validRelayQuestion(question string, planned bool) bool {
+	if planned {
+		question = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(question)
+	}
+	return relayText(question, 2000)
+}
+
 func validRelayList(list []string, maxCount, maxLength int) bool {
 	return invalidRelayListLine(list, maxCount, maxLength) == 0
 }
@@ -318,11 +327,18 @@ func (h *Handler) SaveRelayRule(c *gin.Context) {
 }
 
 func (rule RelayRule) preview(question, scope, role string, localOnly bool) (bool, string) {
+	return rule.screenQuestion(question, scope, role, localOnly, false)
+}
+
+func (rule RelayRule) screenQuestion(question, scope, role string, localOnly, planned bool) (bool, string) {
 	if localOnly || rule.Strategy == "local_only" || relayLocalOnly(question) {
 		return false, "local_only"
 	}
 	if !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) {
 		return false, "outside_rule"
+	}
+	if planned {
+		return rule.capability().matchTopic(question)
 	}
 	return rule.capability().match(question)
 }
@@ -341,7 +357,7 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 	if !relayBody(c, &req) {
 		return
 	}
-	if !validID(req.ScopeID) || !relayRole(req.Role) || !relayText(req.Question, 2000) {
+	if !validID(req.ScopeID) || !relayRole(req.Role) || !validRelayQuestion(req.Question, req.AgentID != "") {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}

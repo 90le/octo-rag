@@ -158,3 +158,32 @@ func TestRelayAnswerBodyPreservesMarkdown(t *testing.T) {
 		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
 	}
 }
+
+func TestRelayAnswerReferenceDoesNotDiscardBody(t *testing.T) {
+	const address = "https://example.invalid/docs/topic?id=42"
+	for _, label := range []string{"来源：", "参考来源: ", "Source: "} {
+		body := "## Features\n\n- First\n- Second\n" + label
+		got := relayAnswerBody(body + address + "（说明）")
+		require.Equal(t, body+"〔来源地址已隐藏〕（说明）", got)
+		require.True(t, relayDisclosureSafe(got, false))
+	}
+	for _, unsafe := range []string{"来源：" + address, "\n来源：" + address + "\n", "来源：" + address + "\n来源：" + address, "请访问 " + address, "禁止外传\n来源：" + address, "说明\n来源：" + address + "禁止外传", "联系 @someone\n来源：" + address, "密码：不公开\n来源：" + address} {
+		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
+	}
+}
+
+func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
+	original := "甲如何配置？乙如何使用？"
+	a := oi.RelayTarget{ID: "a", Revision: 1}
+	b := oi.RelayTarget{ID: "b", Revision: 1}
+	assigned := []im.ProductAssignment{{Target: a, Question: "甲如何配置？"}, {Target: b, Question: "乙如何使用？"}}
+	v, ok := assignedRelayQuestion(original, "甲如何配置?", a, assigned)
+	require.True(t, ok)
+	require.Equal(t, assigned[0].Question, v)
+	for _, question := range []string{"甲", "如何配置?", "乙如何使用?", "甲如何配置?乙如何使用?"} {
+		_, ok := assignedRelayQuestion(original, question, a, assigned)
+		require.False(t, ok)
+	}
+	_, ok = assignedRelayQuestion(original, "甲如何配置?", a, nil)
+	require.False(t, ok)
+}

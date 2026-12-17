@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -21,10 +22,29 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 	s.relayModels = models
 }
 
+// ProductCapability keeps the destination server-side, pinned to the
+// revision the entry agent was permitted to see on this receipt.
+type ProductCapability struct {
+	Ref     string
+	Summary string
+	Target  oi.RelayTarget `json:"-"`
+}
+
+// ProductAssignment pins one verified member to its own task.
+type ProductAssignment struct {
+	Target        oi.RelayTarget `json:"-"`
+	Question      string
+	ContinueTopic bool
+}
+
 // ProductRelayInput is a capability for one authenticated text question.
-// Recheck before every external operation. Local searches only the original
-// question. Reply is single-use, including when the receipt is unknown.
+// Recheck before every external operation. Reply is single-use, even on
+// uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	Discover                                          func([]ProductCapability)
+	Assignments                                       []ProductAssignment
+	Assess                                            func(context.Context, string, string) (string, error)
+	Review                                            func(context.Context, string) (string, error)
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
 	Channel                                           *IMChannel
@@ -64,6 +84,10 @@ type ProductRelay interface {
 }
 
 func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
+	return s.productRelay(ctx, req, nil)
+}
+
+func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadConsultation) bool {
 	relay, ok := req.adapter.(ProductRelay)
 	b := req.octoBinding
 	if !ok || !b.teamOrigin() || b.msg.ChatType != ChatTypeGroup || b.msg.MessageType != MessageTypeText ||
@@ -112,6 +136,19 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
 		Recheck: turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
 		Reply: turn.reply, Local: turn.local, LocalGap: turn.localGap,
+	}
+	if lead == nil {
+		in.Discover = func(cards []ProductCapability) {
+			if req.agent.IsAgentMode() && req.agent.Config.EntryEnabled() {
+				req.productCapabilities = slices.Clone(cards)
+			}
+		}
+	} else {
+		turn.lead = lead
+		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
+		in.Review = lead.review
+		in.Assignments = lead.assignments
+		in.Assess = turn.assessProductEvidence
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -162,10 +199,14 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	} else if turnCtx.Err() != nil || turn.stopped {
 		result = ProcessingStopped
 	}
+	if lead != nil {
+		lead.delivered = turn.delivered && err == nil
+	}
 	return handled || err != nil || turn.started || turn.claimed || turnCtx.Err() != nil
 }
 
 type productRelayTurn struct {
+	lead                                *leadConsultation
 	ctx                                 context.Context
 	cancel                              context.CancelFunc
 	binding                             *octoExecutionBinding
@@ -245,7 +286,7 @@ func (t *productRelayTurn) report(stage string) {
 	if t.closed || t.claimed || t.ctx.Err() != nil {
 		return
 	}
-	if !t.started {
+	if t.lead == nil && !t.started {
 		t.started = true
 		b := t.binding
 		if b.service.streamManager != nil {
@@ -295,6 +336,16 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 	t.mu.Unlock()
 	if strings.TrimSpace(text) == "" || strings.TrimSpace(text) == "NO_REPLY" || t.recheck(ctx) != nil {
 		return ErrScopeDenied
+	}
+	if t.lead != nil && t.lead.reviewed && (t.lead.approved == "" || text != t.lead.approved) {
+		return ErrScopeDenied
+	}
+	if t.lead != nil && !t.lead.reviewed {
+		// An availability notice or clarification has no evidence-review stage.
+		var err error
+		if text, err = t.lead.review(ctx, text); err != nil || t.recheck(ctx) != nil {
+			return ErrScopeDenied
+		}
 	}
 	for _, ref := range refs {
 		if _, ok := t.currentSource(ctx, ref); !ok {

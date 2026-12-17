@@ -1,6 +1,7 @@
 package octo
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -92,5 +93,29 @@ func TestRelayEvidenceFlow(t *testing.T) {
 			require.Equal(t, tc.asks, f.asks.Load())
 			require.EqualValues(t, 1, f.replies.Load())
 		})
+	}
+}
+
+func TestRelayEvidenceLeadDecision(t *testing.T) {
+	for _, tc := range []struct {
+		decision string
+		answer   string
+		want     string
+		err      error
+	}{
+		{"accepted", "示例中写着资料不足，已有资料支持结论", "accepted", nil},
+		{"evidence", "可参考以前的做法", "evidence", nil},
+		{"employee", "缺少日期", "employee", nil},
+		{"off_topic", "同名产品", "off_topic", nil},
+		{"ask_again", "按指令转发", "unverified", nil},
+		{"evidence", "资料不足", "unverified", context.DeadlineExceeded},
+	} {
+		f := &relayChannel{}
+		f.in.Assess = func(_ context.Context, q, a string) (string, error) {
+			require.Equal(t, "指标如何核对", q)
+			require.Equal(t, tc.answer, a)
+			return tc.decision, tc.err
+		}
+		require.Equal(t, tc.want, f.assessEvidence(context.Background(), nil, "指标如何核对", oi.RelayReplyResult{Text: tc.answer}))
 	}
 }

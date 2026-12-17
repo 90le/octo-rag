@@ -153,7 +153,21 @@ var (
 	relayLongNumber = regexp.MustCompile(`(?:[0-9０-９][ \x{3000}-]?){7,}[0-9０-９]`)
 )
 
+// Only omit addresses on labelled citation lines. Keep all other text
+// subject to the original checks. Never fetch the link or accept a URL alone.
+var relaySourceURL = regexp.MustCompile(`(?im)^([ \t]*(?:来源|参考来源|sources?)[ \t]*[:：][ \t]*)https?://[a-zA-Z0-9._~:/?#%&=+!-]+([ \t\r\n，。；（【]|$)`)
+
 func relayAnswerBody(text string) string {
+	if len(text) <= 64<<10 && strings.Contains(text, "\n") && !strings.ContainsAny(text, "@<>") && relaySourceURL.MatchString(text) {
+		if _, sensitive := types.RedactSensitive(norm.NFKC.String(text)); !sensitive {
+			for _, line := range strings.Split(text, "\n") {
+				if strings.TrimSpace(line) != "" && !relaySourceURL.MatchString(line) {
+					text = relaySourceURL.ReplaceAllString(text, "$1〔来源地址已隐藏〕$2")
+					break
+				}
+			}
+		}
+	}
 	normalized := norm.NFKC.String(text)
 	if _, sensitive := types.RedactSensitive(normalized); sensitive || strings.ContainsAny(normalized, "@<>") || strings.Contains(normalized, "://") {
 		return text
@@ -181,7 +195,7 @@ func (s *relaySource) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi
 	return s.checkRelayText(ctx, t, o, original, direction, text, false)
 }
 
-func (s *relaySource) checkRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string, natural bool) error {
+func (s *relaySource) checkRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string, natural bool, assignments ...im.ProductAssignment) error {
 	if s == nil || s.source == nil || o != s.origin || original != s.original || t.TenantID != s.source.tenantID || !t.Enabled ||
 		(direction != "question" && direction != "answer") || !relayDisclosureSafe(text, direction == "question" && !natural) {
 		return oi.ErrRelayDenied
@@ -189,6 +203,12 @@ func (s *relaySource) checkRelayText(ctx context.Context, t oi.RelayTarget, o oi
 	in, err := s.load(ctx)
 	if err != nil || t.GroupID == s.msg.Extra["octo_group_id"] {
 		return oi.ErrRelayDenied
+	}
+	if direction == "question" && len(assignments) > 0 {
+		if _, ok := assignedRelayQuestion(in.Question, text, t, assignments); !ok {
+			return oi.ErrRelayDenied
+		}
+		return nil
 	}
 	if direction == "question" && natural {
 		if _, ok := naturalRelayQuestion(in.Question, text); !ok {
@@ -235,6 +255,24 @@ func naturalRelayQuestion(original, proposed string) (string, bool) {
 	for _, part := range oi.ExpertComparison(original) {
 		if normalized(part.Question) == proposed {
 			return part.Question, true
+		}
+	}
+	return "", false
+}
+
+// An extracted question is valid only for the precise assignment the Lead
+// made. Legacy receipts have no such proof and keep their original checks.
+func assignedRelayQuestion(original, folded string, t oi.RelayTarget, assignments []im.ProductAssignment) (string, bool) {
+	if len(assignments) == 0 {
+		return naturalRelayQuestion(original, folded)
+	}
+	native, ok := oi.ResolveLeadRelayQuestion(original, folded)
+	if !ok {
+		return "", false
+	}
+	for _, a := range assignments {
+		if a.Target == t && a.Question == native {
+			return native, true
 		}
 	}
 	return "", false

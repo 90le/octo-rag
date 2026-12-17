@@ -67,6 +67,29 @@ func (d RelayDecision) allowsProductPart() bool {
 	return d.Action == "product" || d.Action == "joint" || d.Action == "product_first"
 }
 
+// RelayCapabilitySummary projects an already authorized binding for the entry
+// agent. It is untrusted descriptive data, never a grant or delivery address.
+func (s *Store) RelayCapabilitySummary(ctx context.Context, t RelayTarget, strategy, original string) (string, error) {
+	if !t.Enabled || t.TenantID == 0 || !validID(t.ID) || RelayQuestionIntent(original) == "" {
+		return "", ErrRelayDenied
+	}
+	view, err := s.Relay(nil).readRule(ctx, t.TenantID, t.ID)
+	if err != nil || !view.Enabled || view.Revision != t.Revision || view.Rule == nil ||
+		view.Rule.Strategy == "local_only" || view.AccountID != t.AccountID || view.GroupID != t.GroupID || view.BotUID != t.BotUID {
+		return "", ErrRelayDenied
+	}
+	c := discoveryCapability(view.Rule)
+	if !c.permitsLead(strategy, original) {
+		return "", ErrRelayDenied
+	}
+	data, err := json.Marshal(struct {
+		Name           string   `json:"name"`
+		Responsibility string   `json:"responsibility"`
+		Aliases        []string `json:"aliases,omitempty"`
+	}{c.Name, relayClip(c.Responsibility, 200), relayCardItems(relayNormalized(original), c.Aliases, 8)})
+	return string(data), err
+}
+
 // RelaySender returns only the sending account pinned to the enabled revision.
 // The target's own credential is neither requested nor used.
 func (s *Store) RelaySender(ctx context.Context, t RelayTarget) (string, string, error) {
@@ -148,6 +171,25 @@ func (s *Store) ExistingRelayTurns(ctx context.Context, tenant uint64, o RelayOr
 func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRouteInput, decision RelayDecision) ([]RelayProductQuestion, error) {
 	if in.LocalOnly || relayLocalOnly(in.Question) || in.FollowupTurnID != "" {
 		return nil, ErrRelayDenied
+	}
+	if in.lead[0].target.ID != "" {
+		live, err := s.Route(ctx, tenant, in)
+		if err != nil || live != decision || (live.Action != "joint" && live.Reason != "compare") {
+			return nil, ErrRelayDenied
+		}
+		var parts []RelayProductQuestion
+		for _, task := range in.lead {
+			t := task.target
+			if t.ID == "" {
+				break
+			}
+			view, err := s.readRule(ctx, tenant, t.ID)
+			if err != nil || view.Rule == nil || !view.Enabled || view.Revision != t.Revision {
+				return nil, ErrRelayDenied
+			}
+			parts = append(parts, RelayProductQuestion{Product: view.Rule.Name, Question: task.question, pin: relaySelectionPin{t.ID, t.Revision}, lead: task})
+		}
+		return parts, nil
 	}
 	if decision.Reason == "compare" {
 		return s.plannedParts(ctx, tenant, in, decision)

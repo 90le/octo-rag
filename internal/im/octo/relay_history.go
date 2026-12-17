@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,7 +52,7 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if quote == "" && (row.UpdatedAt.After(before) || !f.uninterruptedTopic(ctx, row.CreatedAt, before, h.OriginalID)) {
 		return oi.ErrRelayDenied
 	}
-	if expert.Purpose() != "" {
+	if expert.Purpose() != "" || len(f.in.Assignments) > 0 {
 		current, e := f.load(ctx)
 		if e != nil {
 			return e
@@ -62,8 +63,12 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 		}
 		// A new question about the same product does not necessarily refer
 		// to the preceding task. A new operation always needs its own turn.
+		continuation := len(f.in.Assignments) == 1 && f.in.Assignments[0].ContinueTopic
+		if len(f.in.Assignments) == 0 {
+			continuation = oi.IsRelayContinuation(current.Question)
+		}
 		if oi.RelayQuestionIntent(current.Question) != oi.RelayConsult ||
-			(quote == "" && !oi.IsRelayContinuation(current.Question) && !sameRelayQuestion(previous, current.Question)) {
+			(quote == "" && !continuation && !sameRelayQuestion(previous, current.Question)) {
 			return oi.ErrRelayTopicClosed
 		}
 	}
@@ -124,7 +129,18 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if !ok {
 		q = prior.Content
 	}
-	if strings.ContainsAny(q, ";；\n\r") || (expert.Purpose() == "" && !relayDisclosureSafe(q, true)) ||
+	plan, err := f.source.relayPlan(ctx, prior.MessageID)
+	if err != nil || plan.TargetID != t.ID || plan.Revision != t.Revision {
+		return oi.ErrRelayDenied
+	}
+	lead := strings.HasPrefix(plan.Child, "lead:")
+	if lead {
+		q, ok = previousLeadQuestion(q, plan.Child)
+		if !ok {
+			return oi.ErrRelayDenied
+		}
+	}
+	if (!lead && strings.ContainsAny(q, ";；\n\r")) || (expert.Purpose() == "" && !relayDisclosureSafe(q, true)) ||
 		(expert.Purpose() != "" && oi.RelayQuestionIntent(q) != oi.RelayConsult) {
 		return oi.ErrRelayDenied
 	}
@@ -276,4 +292,30 @@ func (a *Adapter) relayChildAbsent(ctx context.Context, group, child string) boo
 		}
 	}
 	return false
+}
+
+// The inbound message can include other tasks that were never disclosed.
+// Reconstruct only an exact, authorized match to the single-member digest.
+// A missing, malformed or multi-member proof cannot authorize a rebuild.
+func previousLeadQuestion(original, proof string) (string, bool) {
+	fields := strings.Split(proof, ":")
+	if len(fields) != 4 || fields[0] != "lead" || len(fields[1]) != 48 || len(fields[2]) != 64 || len(original) > 8000 {
+		return "", false
+	}
+	n, err := strconv.Atoi(fields[3])
+	if err != nil || n <= 0 || n > len(original) {
+		return "", false
+	}
+	// Reconstruct the exact disclosed bytes, including punctuation. The length
+	// bounds the search; compare the digest before validating the native span.
+	for start := range original {
+		if start+n > len(original) {
+			break
+		}
+		q := original[start : start+n]
+		if relayKey(q) == fields[2] && oi.ValidLeadRelayQuestion(original, q) {
+			return q, true
+		}
+	}
+	return "", false
 }

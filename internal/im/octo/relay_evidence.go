@@ -51,7 +51,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		}
 		return r, digest, nil
 	}
-	if expert.Purpose() == "" && expert.Assess(r) == "" {
+	if f.in.Assess == nil && f.in.Review == nil && expert.Purpose() == "" && expert.Assess(r) == "" {
 		return r, digest, nil
 	}
 	in, err := f.LoadRelayInput(ctx, t.TenantID, f.origin, f.original)
@@ -66,7 +66,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		question = f.products[index].Question
 	}
 	question = strings.Join(strings.Fields(norm.NFKC.String(question)), " ")
-	if expert.Purpose() != "" {
+	if f.in.Assess != nil || expert.Purpose() != "" {
 		// Repeating a request for action to obtain evidence could perform it
 		// twice. A product's status is evidence, never an instruction.
 		if oi.RelayQuestionIntent(question) == oi.RelayRequest || oi.RelayActionResult(r.Text) != "unknown" {
@@ -81,9 +81,10 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		if f.CheckRelayText(ctx, t, f.origin, f.original, "answer", r.Text) != nil {
 			return r, digest, oi.ErrRelayDenied
 		}
-		need := expert.Assess(r)
-		if expert.Purpose() != "" && need == "" && oi.RelayNeedsCurrentEvidence(question, r.Text) {
-			need = "evidence"
+		need := f.assessEvidence(ctx, expert, question, r)
+		if need == "unverified" {
+			r.Insufficient = true
+			return r, relayKey(digest, "unverified"), nil
 		}
 		switch need {
 		case "employee":
@@ -107,7 +108,7 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 		seen[normalizedEvidence(r.Text)] = true
 		approved := question
 		if expert.Purpose() != "" {
-			trusted, ok := naturalRelayQuestion(in.Question, question)
+			trusted, ok := assignedRelayQuestion(in.Question, question, t, f.in.Assignments)
 			if !ok {
 				return r, digest, oi.ErrRelayDenied
 			}
@@ -130,6 +131,29 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 			return r, digest, nil
 		}
 	}
+}
+
+// Only a verified decision can spend another external request. The older
+// heuristic is limited to receipts which do not have a Lead reviewer.
+func (f *relayChannel) assessEvidence(ctx context.Context, expert oi.ExternalExpert, question string, r oi.RelayReplyResult) string {
+	if f.in.Assess != nil {
+		decision, err := f.in.Assess(ctx, question, r.Text)
+		if err == nil && ctx.Err() == nil {
+			switch decision {
+			case "accepted", "employee", "evidence", "off_topic":
+				return decision
+			}
+		}
+		return "unverified"
+	}
+	if f.in.Review != nil {
+		return "unverified"
+	}
+	need := expert.Assess(r)
+	if expert.Purpose() != "" && need == "" && oi.RelayNeedsCurrentEvidence(question, r.Text) {
+		return "evidence"
+	}
+	return need
 }
 
 var stopRelayFollowup = regexp.MustCompile(`(?i)只问一次|只[需能]?问一[遍次]|(?:不要|别|无需|不必|不用|不能|请勿)(?:再)?(?:追问|补问|问第二次|联系)|ask only once|no follow[- ]?up`)

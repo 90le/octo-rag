@@ -1204,14 +1204,17 @@
       }
     },
     "T0573": {
-      "status": "completed",
+      "status": "in_progress",
       "pr": 731,
       "commit": "b75cdcf3fcb7297bca48e5f77ef863b7f2a3aace",
       "evidence": {
         "source": "#731 按当前身份筛选名片，入口模型只返回动作和引用。比较问题逐项核对目标及修订，未知或撤权不得外询。",
         "automation": "TestRelayPlannerExcludedProducts 覆盖两名成员并列排除、重复提及与转折。TestRelayPlannerClarificationAndComparison 核对逐项修订，TestRelayPlannerRenamedMemberInAnotherDomain 对照更名和撤权。",
         "isolated": "临时 SQLite、模拟 IM 和可控模型。TestRelayPlannerAdmissionAndDispatch 逐项核对已授权、旧版关闭、拒绝、模型缺失、引用异常、强制协作和撤权。模拟名片不含无权成员，不发真实消息。真实语义效果另验。"
-      }
+      },
+      "next_action": "验证主智能体先决策及同意图多句、无名称、权限变化。",
+      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。",
+      "branch": "codex/relay-native-acceptance"
     },
     "T0574": {
       "status": "completed",
@@ -1224,38 +1227,45 @@
       }
     },
     "T0575": {
-      "status": "completed",
+      "status": "pending",
       "pr": 733,
       "commit": "a9138b413f311044fb8455c1d4d21a3b9a486363",
       "evidence": {
         "source": "#733 的产品成员执行器复用入口模型核对原题、来源及缺口。旧版不得绕过核对或扩大用途。",
         "automation": "TestOctoProductBotExecutorEntryChecksEvidence、TestRelayReviewDisplayNameIsOnlyAttribution、TestRelayNaturalNativeQuestion 与 TestRelayWindow 系列验证引文不符、改名、无额外指令、等待和停止。",
         "isolated": "临时 SQLite、模拟模型和渠道联合回放。产品侧仅收到对应问题，受理与确认完成分开。原始请求回执恢复后只交付一次，未知发送结果不重发。真实业务与收件另验。"
-      }
+      },
+      "next_action": "验证普通新题退出前置派发，回传含来源链接的有效正文。",
+      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0576": {
-      "status": "completed",
+      "status": "pending",
       "pr": 738,
       "commit": "08353a806b5eae5ab9eb4d903b011a6f23c6815f",
       "evidence": {
         "source": "固定名单与版本由入口批准，内部负责人调度，产品和内部成员分别取证，只有入口可交付。",
         "automation": "TestFixedTeamIndependentCoordinatorHandoff、TestFixedTeamLocalAndTwoProducts、TestModelBudgetRecoveredParentCannotResetOrRefund、TestSkillActivation 系列。",
         "isolated": "临时 SQLite、合成渠道和模拟模型分段核对分工、复核、依赖、撤权、重开存储、成果交接与单次交付。真实群和外部业务判断另验。"
-      }
+      },
+      "next_action": "复验内部成员不依赖句式和混编交付。",
+      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0577": {
-      "status": "completed",
+      "status": "pending",
       "pr": 737,
       "commit": "fee70020320d69b22a0d2913011497de17b98799",
       "evidence": {
         "source": "生效产品配置与待审版本分离，旧客户端不能放宽历史授权。",
         "automation": "TestRelayCutoverDrainRestartAndReverse、TestRelayCutoverUnknownSendRetainsOwnership、TestCustomAgentConsultationDefaultsAndRollback。",
         "isolated": "临时数据库执行升级、双路径归属、停写排空、重启与回退。未知回执不重发。未操作生产库。"
-      }
+      },
+      "next_action": "复核旧路径仅排空、同一请求单路径和撤权。",
+      "decision": "保留原 PR 和分段证据，因入口一致性复审重新打开。"
     },
     "T0578": {
       "status": "pending",
-      "next_action": "T0576 后另获真实验收授权，逐项核对无名、单产品、跨产品及内部委派，原题与产品所见、拒绝、业务结论、等待、恢复、迟到和逐件下载摘要。单列未覆盖项，不替代 T0583 或 T0521。"
+      "next_action": "复验主智能体自动决策及完整回传。",
+      "decision": "真实渠道已观测到单次提问和产品答复，隔离程序人工选择候选，未完成回传。"
     },
     "T0579": {
       "status": "completed",
@@ -1298,9 +1308,9 @@
       }
     },
     "T0583": {
-      "status": "blocked",
-      "reason": "维护者明确保留待验，本阶段不向真实群或私聊外发。",
-      "next_action": "单独授权后核对原生提及与会话控制、切题、暂存零外发、跨轮三件原件下载和逐项摘要，不能以平台回执替代。未就绪不阻塞协作隔离开发。旧路径可单独留证。结项须待 T0570 单会话回归通过后，在该候选上复测 B7、B8 与逐件收件，核对原任务。"
+      "status": "in_progress",
+      "branch": "codex/relay-native-acceptance",
+      "next_action": "本次专用范围已授权。核实候选和成员后复测 B7、B8、换题、暂存零外发、并发停止与逐件下载，按原任务核对摘要。"
     },
     "T0601": {
       "status": "completed",
@@ -1506,26 +1516,41 @@
       {
         "title": "候选授权、语义召回、决策及模拟",
         "stage": "隔离验收完成",
-        "note": "#731，候选与委派引用、并列排除、跨业务更名、撤权及本地优先。真实模型另验"
+        "note": "原组件记录，主入口待复验。#731，候选与委派引用、并列排除、跨业务更名、撤权及本地优先。真实模型另验"
+      },
+      {
+        "title": "主智能体选择与复核",
+        "stage": "开发中",
+        "note": "脚本模型驱动真实引擎，工具按会话注入，成员和原文由入口选择，重复鉴权不二次选人。尚需候选模型业务对照"
       }
     ],
     "T0575": [
       {
         "title": "自然提问、续问、等待与核实",
         "stage": "隔离验收完成",
-        "note": "#733。入口以原题与授权证据核对结果，等待和停止按原请求处理。#737 核对新用途和旧约束"
+        "note": "原组件记录，主入口待复验。#733。入口以原题与授权证据核对结果，等待和停止按原请求处理。#737 核对新用途和旧约束"
+      },
+      {
+        "title": "单产品和批量证据回流",
+        "stage": "开发中",
+        "note": "隔离适配器验证连续追问、两成员分别接收子题、撤权与重复回放。来源地址隐藏后正文进入汇总，原渠道收件另验"
       }
     ],
     "T0577": [
       {
         "title": "配置版本和存量兼容",
         "stage": "隔离验收完成",
-        "note": "#737。旧客户端、独立确认、撤权保留、配置草稿和生效版本分离"
+        "note": "原组件记录，主入口待复验。#737。旧客户端、独立确认、撤权保留、配置草稿和生效版本分离"
       },
       {
         "title": "单产品反向回退验证",
         "stage": "隔离验收完成",
-        "note": "#737。隔离升级与回退演练覆盖排空、未知回执不重投和恢复候选重新授权"
+        "note": "原组件记录，主入口待复验。#737。隔离升级与回退演练覆盖排空、未知回执不重投和恢复候选重新授权"
+      },
+      {
+        "title": "新旧回执归属",
+        "stage": "开发中",
+        "note": "按原收件限制执行路径，历史子题恢复核对摘要和原文长度。新候选仍需独立回退演练"
       }
     ],
     "T0571": [
@@ -1551,22 +1576,27 @@
       {
         "title": "固定团队与真实分工",
         "stage": "隔离验收完成",
-        "note": "#738。独立负责人发起分工、读取结果并交回入口，内部成员和两个产品成员同轮回放"
+        "note": "原组件记录，主入口待复验。#738。独立负责人发起分工、读取结果并交回入口，内部成员和两个产品成员同轮回放"
       },
       {
         "title": "进度与时间线",
         "stage": "隔离验收完成",
-        "note": "#736。Web 时间线与 IM 单卡核对取消、部分成功、改目标和终态恢复"
+        "note": "原组件记录，主入口待复验。#736。Web 时间线与 IM 单卡核对取消、部分成功、改目标和终态恢复"
       },
       {
         "title": "技能、模型与预算",
         "stage": "隔离验收完成",
-        "note": "#735、#738。技能启用、版本和撤权，负责人备选模型、网关与工具等效准入，恢复后保留调用额度"
+        "note": "原组件记录，主入口待复验。#735、#738。技能启用、版本和撤权，负责人备选模型、网关与工具等效准入，恢复后保留调用额度"
       },
       {
         "title": "跨沙箱交付和混编恢复",
         "stage": "隔离验收完成",
-        "note": "#711、#738。隔离分段验证成员原件登记、按摘要补发、混编回退和重复派发保护。真实收件另验"
+        "note": "原组件记录，主入口待复验。#711、#738。隔离分段验证成员原件登记、按摘要补发、混编回退和重复派发保护。真实收件另验"
+      },
+      {
+        "title": "团队负责人选择产品成员",
+        "stage": "开发中",
+        "note": "先列获准席位，再按负责人提供的子题签发执行权限。尚需混编、文件交付及中断恢复综合回归"
       }
     ],
     "T0578": [
@@ -1578,21 +1608,21 @@
       {
         "title": "业务复核和客户端收件",
         "stage": "待真实业务验收",
-        "note": "未执行真实外发、切流或迁移"
+        "note": "专用环境已收到真实产品回复，原路径未完成交付。主入口、混编及三件收件仍待验，业务修订闭环另验"
       }
     ],
     "T0521": [
       {
         "title": "业务复核和客户端收件",
         "stage": "待真实业务验收",
-        "note": "未执行真实外发、切流或迁移"
+        "note": "专用环境已收到真实产品回复，原路径未完成交付。主入口、混编及三件收件仍待验，业务修订闭环另验"
       }
     ],
     "T0583": [
       {
         "title": "业务复核和客户端收件",
         "stage": "待真实业务验收",
-        "note": "未执行真实外发、切流或迁移"
+        "note": "专用环境已收到真实产品回复，原路径未完成交付。主入口、混编及三件收件仍待验，业务修订闭环另验"
       }
     ]
   }

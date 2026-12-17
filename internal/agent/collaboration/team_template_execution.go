@@ -20,6 +20,8 @@ type FixedProductGrant struct {
 type FixedTeamAdmission struct {
 	Team            AdmittedTeam
 	RequireInternal bool
+	ProductRoster   func(context.Context, *Binding) (map[string]string, error)
+	AssignProducts  func(context.Context, *Binding, map[string]string) (map[string]FixedProductGrant, error)
 	Products        func(context.Context, *Binding) (map[string]FixedProductGrant, error)
 }
 

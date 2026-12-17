@@ -34,19 +34,20 @@ const (
 
 // qaRequest represents a QA request waiting in the queue.
 type qaRequest struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	msg          *IncomingMessage
-	session      *types.Session
-	agent        *types.CustomAgent
-	adapter      Adapter
-	channel      *IMChannel
-	channelID    string
-	scope        *ExecutionScope
-	octoBinding  *octoExecutionBinding
-	teamFollowup *octoTeamFollowup
-	teamNotice   string // fixed channel notice when requested collaboration is unavailable
-	replayed     bool   // a different worker already owns the durable input
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	msg                 *IncomingMessage
+	session             *types.Session
+	agent               *types.CustomAgent
+	adapter             Adapter
+	channel             *IMChannel
+	channelID           string
+	scope               *ExecutionScope
+	octoBinding         *octoExecutionBinding
+	teamFollowup        *octoTeamFollowup
+	productCapabilities []ProductCapability
+	teamNotice          string // fixed channel notice when requested collaboration is unavailable
+	replayed            bool   // a different worker already owns the durable input
 
 	// tenant is used to resolve provider:// URLs in outbound replies (scheme-aware).
 	tenant *types.Tenant

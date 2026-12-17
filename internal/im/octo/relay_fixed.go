@@ -41,7 +41,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 	} else if len(f.selected) != 1 {
 		return collaboration.ErrScope
 	}
-	for _, t := range f.selected {
+	for i, t := range f.selected {
 		name := ""
 		for _, s := range p.Team.FixedTeam.Seats {
 			if s.Kind == oi.TeamProduct && s.Ref == t.ID && s.Revision == t.Revision {
@@ -55,6 +55,14 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		member := *f
 		member.selected = []oi.RelayTarget{t}
 		member.products = nil
+		// A follow-up or evidence check belongs to this seat alone. Never
+		// rebuild its question from the complete multi-product receipt.
+		if len(f.in.Assignments) > 0 {
+			if i >= len(f.in.Assignments) || f.in.Assignments[i].Target != t {
+				return collaboration.ErrScope
+			}
+			member.in.Assignments = f.in.Assignments[i : i+1 : i+1]
+		}
 		member.in.Recheck = func(check context.Context) error {
 			if ctx.Err() != nil || !time.Now().Before(deadline) || f.in.Recheck(check) != nil {
 				return collaboration.ErrScope

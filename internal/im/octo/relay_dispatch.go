@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RunProductRelay is called after IM admission, before the ordinary Agent.
+// RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
 	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil || in.Message.ChatType != im.ChatTypeGroup ||
@@ -24,15 +25,23 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	db := a.db.WithContext(ctx)
 	// A restart can race with a pause or a role change. Once claimed, the
 	// original receipt must never turn into an unrelated Agent execution.
-	var claimed int64
-	if err := db.Model(&relayClaim{}).Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", a.tenantID,
-		relayKey(in.ChannelID, in.Message.MessageID)).Count(&claimed).Error; err != nil {
+	var prior relayClaim
+	receiptQuery := db.Model(&relayClaim{}).Select("child").Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", a.tenantID,
+		relayKey(in.ChannelID, in.Message.MessageID)).Limit(1).Find(&prior)
+	claimed := receiptQuery.RowsAffected
+	if err := receiptQuery.Error; err != nil {
 		if relaySchemaAbsent(err) {
 			return false, nil
 		}
 		return true, err
 	}
 	if claimed != 0 {
+		// A Lead's interrupted receipt is not a legacy relay. Never invoke a
+		// fresh decision model or emit a second reply on this replay.
+		if strings.HasPrefix(prior.Child, "lead:") {
+			return true, oi.ErrRelayDenied
+		}
+		in.Discover = nil
 		defer func() {
 			if !handled {
 				handled, resultErr = true, oi.ErrRelayDenied
@@ -44,7 +53,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if !in.AllowsProductInquiry() {
 		return false, nil
 	}
-	if in.Fixed != nil && claimed != 0 {
+	if len(in.Assignments) > 0 && (claimed != 0 || in.Discover != nil || (in.Fixed == nil && in.Review == nil)) {
+		return true, oi.ErrRelayDenied
+	}
+	if in.Fixed != nil && (claimed != 0 || (in.Discover == nil && len(in.Assignments) == 0)) {
 		return true, oi.ErrRelayDenied
 	}
 	if in.Fixed == nil && claimed == 0 && in.UseFixedTeam != nil && in.UseFixedTeam(ctx) {
@@ -70,8 +82,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	// Pin one bounded decision cache to the receipt. Missing models fail
 	// closed inside the planner and cannot reactivate legacy rule dispatch.
-	f.planner = oi.NewRelayPlanner(in.Model)
-	role, err := f.role(ctx)
+	if in.Discover == nil && len(in.Assignments) == 0 {
+		f.planner = oi.NewRelayPlanner(in.Model)
+	}
+	original, role, err := f.inspect(ctx)
 	if err != nil {
 		return false, nil
 	}
@@ -84,12 +98,38 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err != nil {
 		return false, nil
 	}
-	f.candidates, err = f.store.ExpertBindings(ctx, a.tenantID, o.ScopeID, role, permit, input.Question)
+	f.candidates, err = f.store.ExpertBindings(ctx, a.tenantID, o.ScopeID, role, permit, original)
 	if err == nil && in.Fixed != nil {
 		in.Fixed.Filter(f.candidates)
 	}
 	if err != nil || len(f.candidates) == 0 {
 		return false, nil
+	}
+	if in.Discover != nil && claimed == 0 {
+		// No model, local retrieval, plan, thread or external question in discovery.
+		// Cards describe authorized responsibilities, never network destinations.
+		var cards []im.ProductCapability
+		for _, target := range f.candidates {
+			if target.GroupID == in.Message.Extra["octo_group_id"] {
+				continue
+			}
+			if usable, e := f.RelayAvailable(ctx, target); e != nil || !usable || f.CheckRelayOrigin(ctx, target, o) != nil {
+				continue
+			}
+			if summary, e := f.store.RelayCapabilitySummary(ctx, target, strategy, original); e == nil && summary != "" {
+				cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: target})
+			}
+		}
+		if len(cards) > 0 && in.Recheck(ctx) == nil {
+			slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
+			in.Discover(cards)
+		}
+		return false, nil
+	}
+	for _, choice := range in.Assignments {
+		if f.candidates[choice.Target.ID] != choice.Target {
+			return true, oi.ErrRelayDenied
+		}
 	}
 	if strategy == "local_first" {
 		local, e := f.ReadRelayLocal(types.WithRequireCompleteRetrieval(ctx), a.tenantID, o, f.original)
@@ -99,8 +139,17 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		f.localMiss = true
 		input.LocalInsufficient = true
 	}
-	if in.Message.Quote != nil || oi.IsRelayContinuation(input.Question) {
-		if err := f.continueTopic(ctx, receipt.CreatedAt, ""); err != nil {
+	newTopic := strings.Contains(original, "新话题") || strings.Contains(original, "重新开始")
+	// A newly delegated task cannot be blocked by legacy follow-up phrasing.
+	// Context is opt-in and cannot change the authorized recipient.
+	continuing := len(in.Assignments) == 1 && in.Assignments[0].ContinueTopic
+	legacyContinuation := len(in.Assignments) == 0 && oi.IsRelayContinuation(input.Question)
+	if !newTopic && (in.Message.Quote != nil || continuing || legacyContinuation) {
+		selected := ""
+		if len(in.Assignments) == 1 {
+			selected = in.Assignments[0].Target.ID
+		}
+		if err := f.continueTopic(ctx, receipt.CreatedAt, selected); err != nil {
 			return false, nil
 		}
 		o = f.origin
@@ -108,10 +157,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)
-	// Multiple question marks are unsafe inside one request, but explicit
-	// boundaries can be validated independently without sending the whole text.
-	splitQuestion := err == nil && d.Reason == "mixed_question" || errors.Is(err, oi.ErrInvalid) && strings.Contains(input.Question, "\n")
-	if splitQuestion && f.followup == "" && strings.ContainsAny(input.Question, ";；\n") {
+	// Only compatibility requests can take the historical split path.
+	splitQuestion := err == nil && d.Reason == "mixed_question" || input.Planner == nil && errors.Is(err, oi.ErrInvalid) && strings.Contains(input.Question, "\n")
+	if len(in.Assignments) == 0 && splitQuestion && f.followup == "" && strings.ContainsAny(input.Question, ";；\n") {
 		split := oi.RelayDecision{Action: "clarify", Reason: "mixed_question"}
 		if _, e := s.ProductParts(ctx, a.tenantID, input, split); e == nil {
 			d, err = split, nil
@@ -135,11 +183,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// An external-only relay must not satisfy a mandatory internal review.
 	// Let the main agent schedule that work; an existing claim cannot start
 	// a second answer. Clarifications above need no internal assignment.
-	if in.Fixed == nil && ((in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired) ||
+	if in.Fixed == nil && len(in.Assignments) == 0 && ((in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeRequired) ||
 		im.OctoTeamPolicyFor(in.Channel).Mode == types.CollaborationModeRequired) {
 		return false, nil
 	}
-	if len(oi.ExpertComparison(input.Question)) == 2 && d.Action != "clarify" {
+	if len(in.Assignments) == 0 && len(oi.ExpertComparison(input.Question)) == 2 && d.Action != "clarify" {
 		// No partial forwarding when only one of two names was authorized.
 		return false, nil
 	}
@@ -157,8 +205,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	// A freshly resolved, single-product question can resume the latest
 	// uninterrupted session. Never infer a destination from the prior turn.
-	if f.followup == "" && (d.Action == "product" || d.Action == "product_first") && !strings.ContainsAny(input.Question, ";；\n") &&
-		!strings.Contains(input.Question, "新话题") && !strings.Contains(input.Question, "重新开始") {
+	if f.followup == "" && (d.Action == "product" || d.Action == "product_first") && !newTopic && (len(in.Assignments) == 1 || !strings.ContainsAny(input.Question, ";；\n")) {
 		if f.continueTopic(ctx, receipt.CreatedAt, d.TargetID) == nil {
 			o = f.origin
 			input.Origin, input.FollowupTurnID, input.FollowupGeneration = o, f.followup, f.previousGeneration
@@ -184,7 +231,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	// Separate clauses may include unrelated local material. They must all
 	// resolve independently before any one product receives a question.
-	if d.Action != "clarify" && len(strings.FieldsFunc(input.Question, func(r rune) bool {
+	if len(in.Assignments) == 0 && d.Action != "clarify" && d.Reason != "model_choice" && len(strings.FieldsFunc(input.Question, func(r rune) bool {
 		return r == ';' || r == '；' || r == '\n'
 	})) > 1 {
 		if claimed != 0 {
@@ -218,6 +265,16 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 	default:
 		return false, nil
+	}
+	if len(in.Assignments) > 0 {
+		if len(f.selected) != len(in.Assignments) {
+			return true, oi.ErrRelayDenied
+		}
+		for i, choice := range in.Assignments {
+			if choice.Target != f.selected[i] {
+				return true, oi.ErrRelayDenied
+			}
+		}
 	}
 	if claimed == 0 {
 		for _, target := range f.selected {
@@ -302,7 +359,17 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	// process seeing a new plan cannot fall back to the legacy sender.
 	legacy := row
 	durable := f.source.productExecutor != nil && len(f.products) == 0
-	if fixed := f.in.Fixed; fixed != nil {
+	if len(f.in.Assignments) > 0 {
+		for _, part := range f.in.Assignments {
+			row.Child = relayKey("lead", part.Question, row.Child)
+		}
+		row.Child = "lead:" + row.Child[:48]
+		if len(f.in.Assignments) == 1 {
+			// Rebuild may later need to prove the exact disclosed subquestion.
+			q := strings.TrimSpace(f.in.Assignments[0].Question)
+			row.Child += ":" + relayKey(q) + ":" + strconv.Itoa(len(q))
+		}
+	} else if fixed := f.in.Fixed; fixed != nil {
 		row.Child = relayKey("fixed", fixed.Team.ID, strconv.FormatInt(fixed.Team.Revision, 10), fixed.Parent.Scope.ID, row.Child)
 	} else if durable {
 		row.Child = relayKey("member", row.Child)
@@ -316,7 +383,7 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&stored).Error != nil {
 		return false, oi.ErrRelayDenied
 	}
-	if f.in.Fixed != nil {
+	if f.in.Fixed != nil || len(f.in.Assignments) > 0 {
 		return false, oi.ErrRelayDenied
 	}
 	if stored == legacy {

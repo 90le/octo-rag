@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,6 +46,96 @@ func publishPlannerRule(t *testing.T, s *RelayStore, target RelayTarget, r Relay
 	live, e := s.Target(t.Context(), 1, target.ID)
 	require.NoError(t, e)
 	return live
+}
+
+func TestRelayCapabilitySummaryBoundToLiveRevision(t *testing.T) {
+	s, _, target, _ := plannerFixture(t)
+	store := NewStore(s.db)
+	text, err := store.RelayCapabilitySummary(t.Context(), target, "auto", "如何同步")
+	require.NoError(t, err)
+	var data map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &data))
+	require.Len(t, data, 3)
+	require.Equal(t, "Example", data["name"])
+	require.Contains(t, data["responsibility"], "广告监测")
+	require.Contains(t, data["aliases"], "AXM")
+	require.NotContains(t, text, "仅内部配置可见的背景")
+	for _, tc := range []struct{ strategy, question string }{
+		{"explicit", "如何同步"}, {"auto", "排除 AXM，如何同步"}, {"auto", "Example 如何采购"}, {"auto", "只查本地资料"},
+	} {
+		_, err = store.RelayCapabilitySummary(t.Context(), target, tc.strategy, tc.question)
+		require.ErrorIs(t, err, ErrRelayDenied)
+	}
+	require.NoError(t, s.SetEnabled(t.Context(), 1, target.ID, target.Revision, false))
+	_, err = store.RelayCapabilitySummary(t.Context(), target, "auto", "如何同步")
+	require.ErrorIs(t, err, ErrRelayDenied)
+}
+
+func TestRelayPlannerWholeGoalSurvivesReauthorization(t *testing.T) {
+	s, grant, target, in := plannerFixture(t)
+	for _, question := range []string{
+		"广告监测里，数据标准库主要用来统一哪些维度？能举个简单例子吗？",
+		"广告监测里,数据标准库统一哪些维度?能举个例子吗?",
+		"广告监测如何去重；顺便举个例子",
+		"曝光如何去重; 举两个例子",
+		"AXM 如何配置？\n能举一个例子吗？",
+		"Example 里 X² 和 X2 有何区别？",
+	} {
+		bot := &previewChat{}
+		in.Question = question
+		in.Planner = NewRelayPlanner(func(context.Context) (chat.Chat, error) { return bot, nil })
+		expected, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err, question)
+		require.Equal(t, target.ID, expected.TargetID, question)
+		require.Equal(t, "model_choice", expected.Reason)
+		transport := &singleTransport{inputs: map[string]RelayRouteInput{"original": in}}
+		calls := grant.calls
+		actual, _, err := s.singleInput(t.Context(), transport, 1, in.Origin, "original")
+		require.NoError(t, err)
+		require.Equal(t, expected, actual)
+		require.Greater(t, grant.calls, calls)
+		require.Equal(t, 1, bot.calls, question)
+	}
+}
+
+func TestRelayPlannerMultipleClausesDoNotExpandDisclosure(t *testing.T) {
+	s, a, _, in := plannerFixture(t)
+	in.Planner = func(context.Context, string, []RelayCandidateCard) (RelayChoice, error) {
+		t.Fatal("blocked question reached planner")
+		return RelayChoice{}, nil
+	}
+	for _, question := range []string{
+		"Demo 如何同步？如何采购？", "Demo 如何配置；Example 如何采购？", "AXM 如何设置？\n合同有哪些？",
+		"AXM 如何配置？只查本地？", "Demo 如何配置？密码是什么？",
+	} {
+		in.Question = question
+		d, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err, question)
+		require.Empty(t, d.TargetID, question)
+	}
+	in.Question = "Demo 如何配置？哪些员工在职？"
+	in.Planner = func(_ context.Context, question string, _ []RelayCandidateCard) (RelayChoice, error) {
+		require.Equal(t, in.Question, question)
+		return RelayChoice{Action: "clarify"}, nil
+	}
+	d, err := s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Equal(t, "clarify", d.Action)
+	require.Empty(t, d.TargetID)
+	second, err := s.RegisterTarget(t.Context(), 1, "relay", "another", "expert")
+	require.NoError(t, err)
+	r := sampleRelayRule(in.Origin.ScopeID)
+	r.Name, r.Aliases = "Beta", nil
+	second = publishPlannerRule(t, s, second, r)
+	a.ids = append(a.ids, second.ID)
+	in.Question = "Demo 如何同步；Beta 如何配置"
+	in.Planner = func(_ context.Context, _ string, cards []RelayCandidateCard) (RelayChoice, error) {
+		return RelayChoice{Action: "delegate", Refs: []string{cards[0].Ref}}, nil
+	}
+	d, err = s.Route(t.Context(), 1, in)
+	require.NoError(t, err)
+	require.Equal(t, "clarify", d.Action)
+	require.Empty(t, d.TargetID)
 }
 
 func TestRelayPlannerDiscoveryAndDisclosure(t *testing.T) {

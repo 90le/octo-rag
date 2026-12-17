@@ -36,7 +36,7 @@ func (c *teamCoordinator) tools() []types.Tool {
 	}
 	const empty = `{"type":"object","properties":{},"additionalProperties":false}`
 	add("team_roster", "查看本轮可用成员、职责、前置依赖和复核对象。", empty)
-	add("team_assign", "选择一个或多个席位执行已授权职责。产品席位仅接收渠道预先核实的子问题。", `{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["members"],"additionalProperties":false}`)
+	add("team_assign", "选择一个或多个席位执行已授权职责。请一次选齐需要的产品成员。questions 的键为产品席位名，值为该成员需要核对的完整原题或独立原文子题。", `{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"},"minItems":1},"questions":{"type":"object","additionalProperties":{"type":"string"}}},"required":["members"],"additionalProperties":false}`)
 	add("team_results", "等待本批工作结束，读取当前已核实的证据、原件名称和未完成项。", empty)
 	add("team_followup", "向同一内部成员补问尚缺的事实。", `{"type":"object","properties":{"member":{"type":"string"},"question":{"type":"string"}},"required":["member","question"],"additionalProperties":false}`)
 	return out
@@ -48,9 +48,10 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var a struct {
-		Members  []string `json:"members"`
-		Member   string   `json:"member"`
-		Question string   `json:"question"`
+		Questions map[string]string `json:"questions"`
+		Members   []string          `json:"members"`
+		Member    string            `json:"member"`
+		Question  string            `json:"question"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
@@ -67,7 +68,13 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 	case "team_roster":
 		var rows []collaboration.TeamSeat
 		for _, s := range c.team.Seats {
-			if s.Kind == "octo_product" {
+			if s.Kind == "octo_product" && c.assignProducts != nil {
+				summary, ok := c.roster[s.Name]
+				if !ok {
+					continue
+				}
+				s.Role += " · " + summary
+			} else if s.Kind == "octo_product" {
 				p, ok := c.products[s.Name]
 				if !ok || p.Check(ctx) != nil {
 					continue
@@ -78,6 +85,9 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 		}
 		data = rows
 	case "team_assign":
+		if err := c.bindSelectedProducts(ctx, a.Members, a.Questions); err != nil {
+			return nil, err
+		}
 		var batch []collaboration.SpawnRequest
 		for _, name := range a.Members {
 			s, ok := c.seat(name)
@@ -202,7 +212,9 @@ func (c *teamCoordinator) results(ctx context.Context, g *collaboration.Group) (
 		if s.Kind == "octo_product" {
 			p, ok := c.products[s.Name]
 			if !ok {
-				row.Status = "unavailable"
+				if _, available := c.roster[s.Name]; !available || len(c.products) > 0 {
+					row.Status = "unavailable"
+				}
 				out = append(out, row)
 				continue
 			}
@@ -247,4 +259,56 @@ func readFixedProduct(ctx context.Context, g *collaboration.Group, name, id stri
 		return p.Read(ctx, *r.Remote)
 	}
 	return "", collaboration.ErrScope
+}
+
+// bindSelectedProducts runs only after the coordinator selects the seats.
+// No router or model can substitute a different recipient during binding.
+func (c *teamCoordinator) bindSelectedProducts(ctx context.Context, names []string, questions map[string]string) error {
+	if c.assignProducts == nil {
+		if len(questions) > 0 {
+			return collaboration.ErrScope
+		}
+		return nil
+	}
+	seen := map[string]bool{}
+	count := 0
+	for _, name := range names {
+		seat, ok := c.seat(name)
+		if !ok || seen[name] {
+			return collaboration.ErrScope
+		}
+		seen[name] = true
+		if seat.Kind != "octo_product" {
+			continue
+		}
+		if _, ok := c.roster[name]; !ok || strings.TrimSpace(questions[name]) == "" {
+			return collaboration.ErrScope
+		}
+		count++
+	}
+	if count != len(questions) || count > 3 {
+		return collaboration.ErrScope
+	}
+	if count == 0 {
+		return nil
+	}
+	if len(c.products) != 0 {
+		return collaboration.ErrScope
+	}
+	grants, err := c.assignProducts(ctx, c.parent, questions)
+	valid := err == nil && len(grants) == count
+	for name := range questions {
+		g := grants[name]
+		valid = valid && g.Ticket != "" && g.Check != nil && g.Read != nil && g.Close != nil && g.Check(ctx) == nil
+	}
+	if !valid {
+		for _, g := range grants {
+			if g.Close != nil {
+				g.Close()
+			}
+		}
+		return collaboration.ErrScope
+	}
+	c.products = grants
+	return nil
 }

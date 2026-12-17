@@ -38,6 +38,7 @@ type RelayRouteInput struct {
 	// decision never falls back to the legacy lexical dispatcher.
 	Planner RelayPlanner
 	pin     relaySelectionPin
+	lead    [3]leadRelayAssignment
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)
@@ -149,7 +150,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	}
 	o := in.Origin
 	if tenant == 0 || !validID(o.ChannelID) || !validID(o.ScopeID) || !validID(o.SessionID) || !validID(o.UserID) || o.Generation <= 0 ||
-		!validID(in.AgentID) || !relayText(in.Question, 2000) || (in.FollowupTurnID != "" && !validID(in.FollowupTurnID)) || (in.Product != "" && !relayText(in.Product, 80)) {
+		!validID(in.AgentID) || !validRelayQuestion(in.Question, in.Planner != nil) || (in.FollowupTurnID != "" && !validID(in.FollowupTurnID)) || (in.Product != "" && !relayText(in.Product, 80)) {
 		return localRelay("invalid"), ErrInvalid
 	}
 	auth, ok := s.auth.(RelayRouteAuthority)
@@ -177,6 +178,24 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	}
 	if strategy == "local_only" {
 		return localRelay("local_only"), nil
+	}
+	if in.lead[0].target.ID != "" {
+		if in.FollowupTurnID != "" {
+			previous := o
+			if in.FollowupGeneration > 0 {
+				if in.FollowupGeneration >= o.Generation {
+					return localRelay("unavailable"), ErrRelayDenied
+				}
+				previous.Generation = in.FollowupGeneration
+			}
+			turn, thread, err := s.lookup(ctx, tenant, previous, in.FollowupTurnID)
+			t := in.lead[0].target
+			if err != nil || in.lead[1].target.ID != "" || turn.State != "delivered" || turn.ReceiptID == "" ||
+				thread.TargetID != t.ID || thread.TargetRevision != t.Revision || s.authorizeRelayHistory(ctx, thread, in.FollowupGeneration > 0) != nil {
+				return localRelay("unavailable"), ErrRelayDenied
+			}
+		}
+		return s.routeLead(ctx, tenant, in, role, strategy, catalog, sourceGroup)
 	}
 	// A receipt-bound continuation is restricted to its prior target below.
 	// It must not be interpreted as a fresh request to consult a new member.
@@ -219,7 +238,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			}
 			continue
 		}
-		_, why := rule.preview(in.Question, o.ScopeID, role, false)
+		_, why := rule.screenQuestion(in.Question, o.ScopeID, role, false, in.Planner != nil)
 		switch why {
 		case "mixed_question":
 			return localRelay(why), nil

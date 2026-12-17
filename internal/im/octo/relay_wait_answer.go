@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -16,6 +17,15 @@ type relayWindowContextKey struct{}
 // their read capability to construct an employee answer.
 func withRelayWindow(ctx context.Context, w relayWindow) context.Context {
 	return context.WithValue(ctx, relayWindowContextKey{}, w)
+}
+
+// LeadBatchReviewer allows a native runtime batch to return verified evidence
+// to the live entry. A legacy inbox recovery has no such in-process owner.
+func (f *relayChannel) LeadBatchReviewer() oi.RelayAnswerReviewer {
+	if f.in.Review == nil {
+		return nil
+	}
+	return f
 }
 
 // ReviewRelayAnswer is called only after replay of the observed digest and
@@ -52,6 +62,17 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 				sources[i].DisplayName = "产品助手"
 			}
 		}
+	}
+	if f.in.Review != nil {
+		raw, marshalErr := json.Marshal(sources)
+		if marshalErr != nil {
+			return "", oi.ErrRelayDenied
+		}
+		answer, reviewErr := f.in.Review(ctx, string(raw))
+		if reviewErr != nil || f.CheckRelaySummary(ctx, f.in.TenantID, f.origin, f.original, answer) != nil {
+			return "", oi.ErrRelayDenied
+		}
+		return answer, nil
 	}
 	var model chat.Chat
 	if f.in.Model != nil && oi.RelayQuestionIntent(input.Question) != oi.RelayRequest {
