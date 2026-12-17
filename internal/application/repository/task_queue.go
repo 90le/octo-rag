@@ -319,6 +319,34 @@ func (r *taskPendingOpsRepository) ClaimKnowledge(
 	return r.claimBatch(ctx, taskType, scope, scopeID, 1, staleBefore, knowledgeID)
 }
 
+// PostgreSQL READ COMMITTED can see a newer row when locking an anchor
+// chosen by the statement snapshot. Keep eligibility on the locking row
+// itself: SKIP LOCKED alone cannot skip a claim that already committed.
+// Otherwise that stale candidate consumes LIMIT and the next read is empty.
+func pendingAnchorQuery(taskType, scope, scopeID, knowledgeID string, staleBefore time.Time, limit int) (string, []any) {
+	const anchorSQL = `
+SELECT dedup_key FROM task_pending_ops
+WHERE (claimed_at IS NULL OR claimed_at < ?)
+AND id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY dedup_key ORDER BY fail_count ASC, id ASC) AS rn
+		FROM task_pending_ops
+		WHERE task_type = ? AND scope = ? AND scope_id = ?
+			AND (? = '' OR dedup_key = ?)
+			AND (claimed_at IS NULL OR claimed_at < ?)
+			AND dedup_key NOT IN (
+				SELECT dedup_key FROM task_pending_ops
+				WHERE task_type = ? AND scope = ? AND scope_id = ?
+					AND claimed_at IS NOT NULL AND claimed_at >= ?
+			)
+	) anchors WHERE anchors.rn = 1
+)
+ORDER BY fail_count ASC, id ASC
+LIMIT ?
+FOR UPDATE SKIP LOCKED`
+	return anchorSQL, []any{staleBefore, taskType, scope, scopeID, knowledgeID, knowledgeID, staleBefore, taskType, scope, scopeID, staleBefore, limit}
+}
+
 func (r *taskPendingOpsRepository) claimBatch(
 	ctx context.Context, taskType, scope, scopeID string, limit int, staleBefore time.Time, knowledgeID string,
 ) ([]*types.TaskPendingOp, error) {
@@ -347,30 +375,8 @@ func (r *taskPendingOpsRepository) claimBatch(
 			// sets, then map the locked anchors back to their dedup_keys. The
 			// NOT IN subquery drops any key that still has a fresh (non-stale)
 			// claim.
-			const anchorSQL = `
-SELECT dedup_key FROM task_pending_ops
-WHERE id IN (
-	SELECT id FROM (
-		SELECT id, ROW_NUMBER() OVER (PARTITION BY dedup_key ORDER BY fail_count ASC, id ASC) AS rn
-		FROM task_pending_ops
-		WHERE task_type = ? AND scope = ? AND scope_id = ?
-			AND (? = '' OR dedup_key = ?)
-			AND (claimed_at IS NULL OR claimed_at < ?)
-			AND dedup_key NOT IN (
-				SELECT dedup_key FROM task_pending_ops
-				WHERE task_type = ? AND scope = ? AND scope_id = ?
-					AND claimed_at IS NOT NULL AND claimed_at >= ?
-			)
-	) anchors WHERE anchors.rn = 1
-)
-ORDER BY fail_count ASC, id ASC
-LIMIT ?
-FOR UPDATE SKIP LOCKED`
-			if err := tx.Raw(anchorSQL,
-				taskType, scope, scopeID, knowledgeID, knowledgeID, staleBefore,
-				taskType, scope, scopeID, staleBefore,
-				limit).
-				Scan(&keys).Error; err != nil {
+			sql, args := pendingAnchorQuery(taskType, scope, scopeID, knowledgeID, staleBefore, limit)
+			if err := tx.Raw(sql, args...).Scan(&keys).Error; err != nil {
 				return err
 			}
 		} else {
