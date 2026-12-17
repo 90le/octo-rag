@@ -136,6 +136,9 @@
           <label>{{ tr('name') }}<input v-model="rule.name" v-bind="fieldAttrs('name')">
             <small v-if="problem?.key === 'name'" :id="errorId" class="invalid" role="alert">{{ problem.message }}</small>
           </label>
+          <label>{{ tr('short_name') }}<input v-model="rule.short_name" v-bind="fieldAttrs('short_name')">
+            <small v-if="problem?.key === 'short_name'" :id="errorId" class="invalid" role="alert">{{ problem.message }}</small>
+          </label>
         </div>
         <label>{{ tr('responsibility') }}<textarea v-model="rule.responsibility" v-bind="fieldAttrs('responsibility')" rows="3" :placeholder="tr('responsibilityHint')" />
           <small v-if="problem?.key === 'responsibility'" :id="errorId" class="invalid" role="alert">{{ problem.message }}</small>
@@ -280,7 +283,7 @@ const strategies = ['auto', 'local_first', 'product_first', 'joint', 'local_only
 const exampleKeys = ['aliases', 'positive_examples', 'negative_examples'] as const
 const emptyRule = (): RelayRule => ({
   purpose: 'consult', audience_policy: 'group', consult_expired: false,
-  name: '', responsibility: '', aliases: [], exclusions: [], positive_examples: [], negative_examples: [],
+  name: '', short_name: '', responsibility: '', aliases: [], exclusions: [], positive_examples: [], negative_examples: [],
   scope_ids: props.scope ? [props.scope.id] : [], roles: ['owner', 'admin'], strategy: 'auto', business_context: '', reuse_policy: 'auto',
 })
 const rule = ref(emptyRule())
@@ -345,7 +348,7 @@ const otherSources = computed(() => props.scope ? rule.value.scope_ids.filter(id
 const lines = (value: string) => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const payload = computed<RelayRule>(() => ({
   ...rule.value, consult_expired: !!rule.value.purpose && rule.value.consult_expired === true,
-  name: rule.value.name.trim(), responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
+  name: rule.value.name.trim(), short_name: rule.value.short_name?.trim() || undefined, responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
   business_context: rule.value.business_context?.trim(), answer_exclusions: lines(lists.value.answer_exclusions),
   exclusions: lines(lists.value.exclusions), aliases: lines(lists.value.aliases),
   positive_examples: lines(lists.value.positive_examples), negative_examples: lines(lists.value.negative_examples),
@@ -393,8 +396,9 @@ const problem = computed(() => {
   if (serverProblem.value) return serverProblem.value
   const { name, responsibility, business_context } = payload.value
   if (!name) return check('name')
+  if (/[【】〔〕[\]{}<>@*~|`]|_bot\b/iu.test(payload.value.short_name || '')) return check('short_name')
   if (!responsibility) return check('responsibility')
-  for (const [key, text, limit] of [['name', name, 80], ['responsibility', responsibility, 1000], ['business_context', business_context || '', 160]] as const) {
+  for (const [key, text, limit] of [['name', name, 80], ['short_name', payload.value.short_name || '', 24], ['responsibility', responsibility, 1000], ['business_context', business_context || '', 160]] as const) {
     if ([...text].length > limit || /\p{Cc}/u.test(text)) return { key, message: tr('limit', { field: tr(key), limit }) }
   }
   return listProblem.value
@@ -488,7 +492,7 @@ function edit(view: RelayView | null) {
   for (const key of ['exclusions', 'answer_exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
   baseline.value = JSON.stringify(payload.value)
 }
-const profileKeys = ['aliases', 'exclusions', 'name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
+const profileKeys = ['aliases', 'exclusions', 'name', 'short_name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
 const importer = ref<HTMLDetailsElement>()
 const documentText = ref(''), profileFailed = ref(false)
 const suggestions = ref<RelayProfilePreview>()
@@ -518,7 +522,7 @@ async function previewDocument() {
       if (key === 'name' && input.plain) return typeof value !== 'string'
       if (key === 'name' || key === 'responsibility') return typeof value !== 'string' || !value.trim()
       if (value == null) return false
-      return key === 'business_context' ? typeof value !== 'string' : !Array.isArray(value) || value.some(item => typeof item !== 'string')
+      return key === 'short_name' || key === 'business_context' ? typeof value !== 'string' : !Array.isArray(value) || value.some(item => typeof item !== 'string')
     })) throw new Error()
     plainProfile.value = input.plain
     unknownSections.value = hasUnknownProfileSections(input.document)
@@ -541,12 +545,12 @@ function profileValue(key: ProfileKey) {
 }
 type ProfileKey = typeof profileKeys[number]
 function fieldValue(key: ProfileKey) {
-  return (key === 'name' || key === 'responsibility' || key === 'business_context'
+  return (key === 'name' || key === 'responsibility' || key === 'short_name' || key === 'business_context'
     ? rule.value[key] || '' : lists.value[key]).trim()
 }
 function useSuggestion(key: ProfileKey) {
   if (!suggestions.value || busy.value || stale.value || !profileValue(key)) return
-  if (key === 'name' || key === 'responsibility' || key === 'business_context') {
+  if (key === 'name' || key === 'responsibility' || key === 'short_name' || key === 'business_context') {
     rule.value[key] = profileValue(key)
   } else lists.value[key] = profileValue(key)
 }
@@ -571,7 +575,7 @@ async function run(fn: () => Promise<void>, write = false) {
     if (write && editingRule && issue?.status === 400 && issue.code === 'octo_relay_invalid_field' &&
         issue.field && profileKeys.some(key => key === issue.field)) {
       const key = issue.field
-      const detail = key === 'answer_exclusions' || key === 'business_context' ? 'unsafeItem' : 'invalidItem'
+      const detail = key === 'answer_exclusions' || key === 'short_name' || key === 'business_context' ? 'unsafeItem' : 'invalidItem'
       serverProblem.value = { key, message: tr('checkField', { field: tr(key) }) + ' ' + tr(detail, { line: issue.line || 1 }) }
       return
     }
@@ -600,8 +604,8 @@ async function loadTarget(target: RelayTarget) {
 }
 // Keep typed text available after a conflict, but never replay access, strategy or confirmation.
 function captureProfile() {
-  const { name, responsibility, business_context } = rule.value
-  return { name, responsibility, business_context, lists: { ...lists.value }, document: documentText.value }
+  const { name, short_name, responsibility, business_context } = rule.value
+  return { name, short_name, responsibility, business_context, lists: { ...lists.value }, document: documentText.value }
 }
 const previousProfile = ref<ReturnType<typeof captureProfile>>()
 function restoreProfile() {

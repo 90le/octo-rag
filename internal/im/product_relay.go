@@ -25,6 +25,7 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	Cite                                              func(string, string, string, func(context.Context) error) string
 	Discover                                          func([]ProductCapability)
 	Assignments                                       []ProductAssignment
 	Assess                                            func(context.Context, string, string) (string, error)
@@ -130,6 +131,7 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 	} else {
 		turn.lead = lead
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
+		in.Cite = req.sources.register
 		in.Review = lead.review
 		in.Assignments = lead.assignments
 		in.Assess = turn.assessProductEvidence

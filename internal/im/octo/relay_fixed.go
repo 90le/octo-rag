@@ -92,7 +92,15 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 				if check(c) != nil {
 					return "", collaboration.ErrScope
 				}
-				return member.store.Relay(&member).ReadFixedAnswer(c, member.origin, grant.receipt(h))
+				body, e := member.store.Relay(&member).ReadFixedAnswer(c, member.origin, grant.receipt(h))
+				if e != nil || f.in.Cite == nil || len(member.in.Assignments) != 1 {
+					return body, e
+				}
+				marker, e := f.citation(c, t, oi.RelaySummarySource{Text: body, Question: member.in.Assignments[0].Question})
+				if e != nil {
+					return "", e
+				}
+				return body + "\n" + marker, nil
 			},
 		}
 	}

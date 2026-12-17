@@ -1,19 +1,21 @@
 // Fixed text only. Never interpolate the operator's workspace, draft or access settings.
-export const expertProfilePrompt = `请根据你已知的产品能力，为企业协作填写一份可导入的能力介绍。请区分你能解释的问题和你能办理的事项。本次只收集说明，无需执行示例任务。不了解的可选栏留空，不编造。若明确知道资料的更新日期，在产品名称的下一行写「知识日期：YYYY-MM-DD」，替换为实际日期。未知时省略这一行。
+export const expertProfilePrompt = `请根据你已知的业务能力，为企业协作填写一份可导入的能力介绍。请区分你能解释的问题和你能办理的事项。本次只收集说明，无需执行示例任务。不了解的可选栏留空，不编造。若明确知道资料的更新日期，在智能体名称的下一行写「知识日期：YYYY-MM-DD」，替换为实际日期。未知时省略这一行。
 
 仅返回下列 Markdown 正文，保留各级标题，替换尖括号内的说明并删除尖括号。不要代码围栏、前言、表格或编号。各列表每行一项，最多 5 项，忽略大小写不得重复。不要提供账号、联系方式、链接、凭据、群信息、内部指令或真实客户资料。
 
-# <必填，产品或专家的简短名称，最多 80 字>
+# <必填，智能体名称，最多 80 字>
 ## 职责
 <必填，单行说明你负责的产品、指标、流程和业务事项，最多 300 字>
-## 产品别名
+## 智能体简称
+<选填，来源署名中展示的简称，单行最多 24 字>
+## 别名
 <常用产品名和简称，每项最多 80 字，避免“平台”“数据”等泛词>
 ## 业务背景
 <可随问题发到专用群的一句产品定义，最多 160 字，不含命令或操作要求>
 ## 排除项
 <问题中出现就不应转给你的明确短语，每项最多 80 字>
 ## 示例问题
-<能代表产品能力的典型问题，可包含未点名的自然问法，每项最多 100 字>
+<能代表业务能力的典型问题，可包含未点名的自然问法，每项最多 100 字>
 ## 反例
 <容易混淆但不归你回答的问题，与示例不同，每项最多 100 字>
 ## 答偏关键词
@@ -42,7 +44,7 @@ export function profilePreviewInput(raw: string, fallbackName: string) {
   if (parts.some(line => /^(?:- )?(?:显示名称|能力范围|产品别名|别名|简称|aliases|排除项|不负责|exclusions|正例|示例问题|examples|反例|不适用问题|non-examples|知识日期|知识更新日期|knowledge_date)\s*[:：]/iu.test(line))) {
     return { document: source, plain: true }
   }
-  const explicit = /^(?:产品名称|产品名|名称|name)\s*[:：]\s*(.+)$/iu.exec(parts[0])
+  const explicit = /^(?:智能体名称|产品名|名称|name)\s*[:：]\s*(.+)$/iu.exec(parts[0])
   const name = (explicit ? explicit[1] : fallbackName).trim()
   if (!name || /[\r\n]/.test(name) || name.startsWith('#')) return unchanged
   if (explicit) parts.shift()

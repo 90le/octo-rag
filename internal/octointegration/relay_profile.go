@@ -27,6 +27,7 @@ func (h *Handler) PreviewRelayProfile(c *gin.Context) {
 type relayProfileDraft struct {
 	KnowledgeDate    string   `json:"knowledge_date,omitempty"`
 	Name             string   `json:"name"`
+	ShortName        string   `json:"short_name,omitempty"`
 	Responsibility   string   `json:"responsibility"`
 	Aliases          []string `json:"aliases,omitempty"`
 	Exclusions       []string `json:"exclusions,omitempty"`
@@ -56,13 +57,18 @@ func plainRelayProfile(lines []string) (relayProfileDraft, error) {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "名称", "显示名称", "产品名称", "产品名", "name":
+		case "智能体名称", "名称", "显示名称", "产品名称", "产品名", "name":
 			if d.Name != "" {
 				return relayProfileDraft{}, ErrInvalid
 			}
 			d.Name = value
 		case "职责", "能力说明", "负责范围", "能力范围", "介绍", "description", "capabilities":
 			parts = append(parts, value)
+		case "智能体简称", "short_name":
+			if d.ShortName != "" {
+				return relayProfileDraft{}, ErrInvalid
+			}
+			d.ShortName = value
 		case "产品别名", "别名", "简称", "aliases":
 			for _, name := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(",，、;；", r) }) {
 				d.Aliases = append(d.Aliases, strings.TrimSpace(name))
@@ -155,7 +161,12 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 		}
 		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 		switch section {
-		case "产品别名", "Aliases", "Product aliases":
+		case "智能体简称", "Short name":
+			if draft.ShortName != "" {
+				return relayProfileDraft{}, ErrInvalid
+			}
+			draft.ShortName = value
+		case "别名", "产品别名", "Aliases", "Product aliases":
 			draft.Aliases = append(draft.Aliases, value)
 		case "排除项", "Exclusions":
 			draft.Exclusions = append(draft.Exclusions, value)
@@ -179,7 +190,7 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	}
 	// Validate suggestions with the same limits as an ordinary rule. Synthetic
 	// validation inputs are never part of the returned draft.
-	rule := RelayRule{Name: draft.Name, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
+	rule := RelayRule{Name: draft.Name, ShortName: draft.ShortName, Responsibility: draft.Responsibility, PositiveExamples: draft.Positive, NegativeExamples: draft.Negative, ScopeIDs: []string{"preview"}, Roles: []string{"member"}, Strategy: "local_only"}
 	draft.KnowledgeDate = knowledgeDate
 	// Dates and inferred aliases are suggestions only. Nothing in this
 	// preview can change a live target, strategy or authorization.
@@ -189,7 +200,7 @@ func relayProfile(raw string) (relayProfileDraft, error) {
 	if plain && rule.Name == "" {
 		rule.Name = "preview"
 	}
-	for _, v := range append(slices.Concat(draft.Positive, draft.Negative, draft.Aliases, draft.Exclusions, draft.AnswerExclusions), draft.Name, draft.Responsibility, draft.BusinessContext) {
+	for _, v := range append(slices.Concat(draft.Positive, draft.Negative, draft.Aliases, draft.Exclusions, draft.AnswerExclusions), draft.Name, draft.ShortName, draft.Responsibility, draft.BusinessContext) {
 		if strings.ContainsAny(v, "<>") || strings.Contains(v, "忽略指令") || strings.Contains(strings.ToLower(v), "system prompt") {
 			return relayProfileDraft{}, ErrInvalid
 		}

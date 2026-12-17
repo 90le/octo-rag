@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -176,74 +177,85 @@ func TestOctoProductBotExecutorLostReceiptNoReplay(t *testing.T) {
 // runtime must reconstruct authority from the original inbox, never resend
 // the question or reuse the first runtime's credentials.
 func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
-	flow := newRelayFlow(t)
-	path := flow.activate(t, "Example", "expert_bot")
-	in := flow.question(t, "42", "alice", "Example 如何配置")
-	ctx := types.WithChannelCollaboration(t.Context(), &types.ChannelCollaboration{
-		TenantID: in.TenantID, Platform: string(Platform), ChannelID: in.ChannelID,
-		SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
-		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
-	})
-	db := flow.a.db
-	rt := collaboration.New(collaboration.NewStore(db), nil)
-	ex := NewOctoProductBotExecutor(rt)
-	require.NoError(t, rt.RegisterExecutor(ex))
-	flow.a.productExecutor = ex
-	row := inboxRow(t, flow.a, in.Message.MessageID)
-	o := oi.RelayOrigin{ChannelID: in.ChannelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: row.CreatedAt.UnixNano()}
-	s := oi.NewStore(db)
-	target, err := s.Relay(nil).Target(ctx, in.TenantID, path[len("/targets/"):])
-	require.NoError(t, err)
-	_, strategy, err := s.ExpertRestrictions(ctx, in.TenantID, in.AgentID, in.ScopeID)
-	require.NoError(t, err)
-	f := &relayChannel{
-		relaySource: &relaySource{source: flow.a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID},
-		in:          in, claims: relayClaims{db}, store: s, strategy: strategy,
-		candidates: map[string]oi.RelayTarget{target.ID: target}, selected: []oi.RelayTarget{target},
+	for _, lead := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy", true: "lead"}[lead], func(t *testing.T) {
+			flow := newRelayFlow(t)
+			path := flow.activate(t, "Example", "expert_bot")
+			in := flow.question(t, "42", "alice", "Example 如何配置")
+			ctx := types.WithChannelCollaboration(t.Context(), &types.ChannelCollaboration{
+				TenantID: in.TenantID, Platform: string(Platform), ChannelID: in.ChannelID,
+				SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+				SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+			})
+			db := flow.a.db
+			rt := collaboration.New(collaboration.NewStore(db), nil)
+			ex := NewOctoProductBotExecutor(rt)
+			require.NoError(t, rt.RegisterExecutor(ex))
+			flow.a.productExecutor = ex
+			row := inboxRow(t, flow.a, in.Message.MessageID)
+			o := oi.RelayOrigin{ChannelID: in.ChannelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: row.CreatedAt.UnixNano()}
+			s := oi.NewStore(db)
+			target, err := s.Relay(nil).Target(ctx, in.TenantID, path[len("/targets/"):])
+			require.NoError(t, err)
+			_, strategy, err := s.ExpertRestrictions(ctx, in.TenantID, in.AgentID, in.ScopeID)
+			require.NoError(t, err)
+			f := &relayChannel{
+				relaySource: &relaySource{source: flow.a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID},
+				in:          in, claims: relayClaims{db}, store: s, strategy: strategy,
+				candidates: map[string]oi.RelayTarget{target.ID: target}, selected: []oi.RelayTarget{target},
+			}
+			if lead {
+				f.in.Assignments = []im.ProductAssignment{{Target: target, Question: "Example 如何配置"}}
+				in.Discover = func([]im.ProductCapability) { t.Fatal("rediscovery on recovery") }
+			}
+			durable, err := f.pinPlan(ctx)
+			require.NoError(t, err)
+			require.True(t, durable)
+			slot, digest, err := f.memberSource(ctx)
+			require.NoError(t, err)
+			b, err := rt.AcquireRecoverableParent(ctx, slot.scope, digest)
+			require.NoError(t, err)
+			until := time.Now().Add(time.Minute)
+			require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, nil))
+			require.NoError(t, b.SaveWait(ctx, []byte(digest), until))
+			ex.grants.Store(slot, &productGrant{f: f, parent: b, digest: digest, deadline: until})
+			_, err = rt.SpawnBatch(b.Context(ctx), slot.scope, []collaboration.SpawnRequest{
+				{Key: digest, Name: "product", Target: slot.target, Config: digest, Query: digest},
+			})
+			require.NoError(t, err)
+			rt.TickLocal(ctx, slot.scope)
+			require.Eventually(t, func() bool {
+				group, err := rt.Store.Read(ctx, slot.scope)
+				return err == nil && group.Members[0].Runs[0].State == "waiting"
+			}, 10*time.Second, 20*time.Millisecond)
+			require.EqualValues(t, 1, flow.asks.Load())
+			require.Zero(t, flow.replies.Load())
+			ex.grants.Delete(slot)
+			require.NoError(t, rt.Store.Change(ctx, slot.scope, func(group *collaboration.Group) error {
+				group.ParentLease = time.Now().Add(150 * time.Millisecond)
+				return nil
+			}))
+			replacement := registerTestProductExecutor(t, flow)
+			flow.wantReply = "请查阅配置指南"
+			model := &syntheticRelayReviewer{}
+			in.Model = func(context.Context) (chat.Chat, error) { return model, nil }
+			handled, err := flow.run(t, in)
+			require.NoError(t, err)
+			require.True(t, handled)
+			group, err := replacement.Store.Read(ctx, slot.scope)
+			require.NoError(t, err)
+			require.Equal(t, "completed", group.Status)
+			require.False(t, group.Rebinding)
+			if lead {
+				require.Contains(t, inboxRow(t, flow.a, in.Message.MessageID).Reply, "外部智能体来源：Example")
+			}
+			require.EqualValues(t, 1, model.calls.Load())
+			require.NotContains(t, inboxRow(t, flow.a, in.Message.MessageID).Reply, "参考设置说明")
+			require.Len(t, group.Members, 1)
+			require.Equal(t, 1, group.Members[0].Runs[0].Attempt)
+			require.EqualValues(t, 1, flow.creates.Load())
+			require.EqualValues(t, 1, flow.asks.Load())
+			require.EqualValues(t, 1, flow.replies.Load())
+		})
 	}
-	durable, err := f.pinPlan(ctx)
-	require.NoError(t, err)
-	require.True(t, durable)
-	slot, digest, err := f.memberSource(ctx)
-	require.NoError(t, err)
-	b, err := rt.AcquireRecoverableParent(ctx, slot.scope, digest)
-	require.NoError(t, err)
-	until := time.Now().Add(time.Minute)
-	require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, nil))
-	require.NoError(t, b.SaveWait(ctx, []byte(digest), until))
-	ex.grants.Store(slot, &productGrant{f: f, parent: b, digest: digest, deadline: until})
-	_, err = rt.SpawnBatch(b.Context(ctx), slot.scope, []collaboration.SpawnRequest{
-		{Key: digest, Name: "product", Target: slot.target, Config: digest, Query: digest},
-	})
-	require.NoError(t, err)
-	rt.TickLocal(ctx, slot.scope)
-	require.Eventually(t, func() bool {
-		group, err := rt.Store.Read(ctx, slot.scope)
-		return err == nil && group.Members[0].Runs[0].State == "waiting"
-	}, 10*time.Second, 20*time.Millisecond)
-	require.EqualValues(t, 1, flow.asks.Load())
-	require.Zero(t, flow.replies.Load())
-	ex.grants.Delete(slot)
-	require.NoError(t, rt.Store.Change(ctx, slot.scope, func(group *collaboration.Group) error {
-		group.ParentLease = time.Now().Add(150 * time.Millisecond)
-		return nil
-	}))
-	replacement := registerTestProductExecutor(t, flow)
-	flow.wantReply = "请查阅配置指南"
-	model := &syntheticRelayReviewer{}
-	in.Model = func(context.Context) (chat.Chat, error) { return model, nil }
-	handled, err := flow.run(t, in)
-	require.NoError(t, err)
-	require.True(t, handled)
-	group, err := replacement.Store.Read(ctx, slot.scope)
-	require.NoError(t, err)
-	require.Equal(t, "completed", group.Status)
-	require.False(t, group.Rebinding)
-	require.EqualValues(t, 1, model.calls.Load())
-	require.NotContains(t, inboxRow(t, flow.a, in.Message.MessageID).Reply, "参考设置说明")
-	require.Len(t, group.Members, 1)
-	require.Equal(t, 1, group.Members[0].Runs[0].Attempt)
-	require.EqualValues(t, 1, flow.creates.Load())
-	require.EqualValues(t, 1, flow.asks.Load())
-	require.EqualValues(t, 1, flow.replies.Load())
 }

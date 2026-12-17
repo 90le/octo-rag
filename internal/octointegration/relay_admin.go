@@ -21,6 +21,7 @@ import (
 type RelayRule struct {
 	Purpose          string   `json:"purpose,omitempty"`
 	Name             string   `json:"name"`
+	ShortName        string   `json:"short_name,omitempty"`
 	Aliases          []string `json:"aliases"`
 	Responsibility   string   `json:"responsibility"`
 	Exclusions       []string `json:"exclusions"`
@@ -114,6 +115,9 @@ func (rule RelayRule) valid() bool {
 	switch rule.Strategy {
 	case "auto", "local_first", "product_first", "joint", "local_only":
 	default:
+		return false
+	}
+	if rule.ShortName != "" && (!relayText(rule.ShortName, 24) || !safeSourceName(rule.ShortName)) {
 		return false
 	}
 	if !relayText(rule.Name, 80) || !relayText(rule.Responsibility, 1000) ||

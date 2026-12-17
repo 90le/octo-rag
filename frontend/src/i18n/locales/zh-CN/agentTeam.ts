@@ -1,9 +1,9 @@
 export default {
   agentTeam: {
     guidance: {
-      division: "团队成员是主智能体的助手，可按任务分工。要咨询产品 Bot，请到「渠道接入 → 外部专家」配置。",
+      division: "团队成员是主智能体的助手，可按任务分工。要咨询外部 Bot，请到「渠道接入 → 外部智能体」配置。",
       teamExample: "例如添加 reviewer，职责填“核对报告中的数据来源”。留空则由主智能体自动分工。",
-      internal: "部门专家由现有智能体和知识库组成。要咨询其他产品 Bot，请到「渠道接入 → 外部专家」配置。",
+      internal: "部门专家由现有智能体和知识库组成。要咨询其他外部 Bot，请到「渠道接入 → 外部智能体」配置。",
       roleSample: "例如解答报表生成和导出问题，不处理财务报销。",
       yesSample: "如何导出月报？",
       noSample: "如何申请报销？",
@@ -20,7 +20,7 @@ export default {
       coordinator: "内部负责人（可选）",
       entry: "由入口直接调度",
       local: "内部专家",
-      octo_product: "产品 Bot",
+      octo_product: "外部 Bot",
       advanced: "高级设置",
       optional: "失败后允许继续",
       depends: "等待这些成员完成",
@@ -29,7 +29,7 @@ export default {
       preview: "分工预览",
       notice: "团队按版本独立保存。入口统一回复，保存不会修改当前智能体的分工。",
       save: "保存固定团队",
-      scope: "含产品 Bot 的团队须填写区域 ID。",
+      scope: "含外部 Bot 的团队须填写区域 ID。",
     },
     server: {
       manage: "管理模板",

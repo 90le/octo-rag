@@ -160,6 +160,12 @@ func TestOctoTeamAutoRouting(t *testing.T) {
 			msg.Extra[OctoQuestionTextKey] = tt.question
 			msg.Quote = &QuotedMessage{Content: "用三个智能体调查"}
 			plan := octoPlanForTest(ch, msg, agent, []string{"kb1", "kb2", "kb3"})
+			if plan != nil && plan.Mode == types.CollaborationModeAuto {
+				if len(plan.Members) != 0 || turnRestrictions(tt.question).noInternal || octoTeamIntentFor(tt.question, 3, -1, false).explicit {
+					t.Fatalf("invalid optional roster: %+v", plan)
+				}
+				return
+			}
 			if tt.count == 0 {
 				if plan != nil {
 					t.Fatalf("unexpected delegation: %+v", plan)
@@ -194,7 +200,7 @@ func TestOctoTeamRestrictedScope(t *testing.T) {
 		t.Fatalf("untrusted resource copied into plan: %s", raw)
 	}
 	msg.Content = "跨知识库调研"
-	if octoPlanForTest(ch, msg, agent, ids[:1]) != nil {
+	if got := octoPlanForTest(ch, msg, agent, ids[:1]); got != nil && len(got.Members) > 0 {
 		t.Fatal("one accessible KB must not imply multiple independent KBs")
 	}
 	msg.Content = "用三个智能体分别调查"
@@ -335,5 +341,19 @@ func TestOctoTeamAutomaticTemporaryWorkersRemainOptional(t *testing.T) {
 	msg.Content = "请只用一个智能体"
 	if octoPlanForTest(ch, msg, agent, []string{"kb"}) != nil {
 		t.Fatal("opt out ignored")
+	}
+}
+
+func TestAutomaticTeamDefaultsMatchExplicitAuto(t *testing.T) {
+	ch, msg, a := octoTeamFixture()
+	for _, q := range []string{"对比三份报告", "请分别研究欧洲、亚洲和北美市场", "帮我准备明天的会谈", "你好", "同一个指标？能举例吗？"} {
+		msg.Content = q
+		a.Config.Collaboration = nil
+		implicit := octoPlanForTest(ch, msg, a, []string{"kb"})
+		a.Config.Collaboration = &types.CollaborationConfig{Mode: "auto"}
+		explicit := octoPlanForTest(ch, msg, a, []string{"kb"})
+		if implicit == nil || implicit.Mode != "auto" || len(implicit.Members) != 0 || !reflect.DeepEqual(implicit, explicit) {
+			t.Fatalf("%q: default=%+v auto=%+v", q, implicit, explicit)
+		}
 	}
 }

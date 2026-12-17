@@ -11,6 +11,9 @@ type expertCapability struct {
 }
 
 func (rule RelayRule) capability() expertCapability {
+	if rule.ShortName != "" && !strings.EqualFold(rule.Name, rule.ShortName) {
+		rule.Aliases = append([]string{rule.ShortName}, rule.Aliases...)
+	}
 	return expertCapability{
 		Name: rule.Name, Responsibility: rule.Responsibility,
 		Aliases: rule.Aliases, Exclusions: rule.Exclusions,

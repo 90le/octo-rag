@@ -27,7 +27,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// A restart can race with a pause or a role change. Once claimed, the
 	// original receipt must never turn into an unrelated Agent execution.
 	var prior relayClaim
-	receiptQuery := db.Model(&relayClaim{}).Select("child").Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", a.tenantID,
+	receiptQuery := db.Model(&relayClaim{}).Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", a.tenantID,
 		relayKey(in.ChannelID, in.Message.MessageID)).Limit(1).Find(&prior)
 	claimed := receiptQuery.RowsAffected
 	if err := receiptQuery.Error; err != nil {
@@ -36,10 +36,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, err
 	}
+	recoverLead := claimed != 0 && strings.HasPrefix(prior.Child, "lead:")
 	if claimed != 0 {
 		// A Lead's interrupted receipt is not a legacy relay. Never invoke a
 		// fresh decision model or emit a second reply on this replay.
-		if strings.HasPrefix(prior.Child, "lead:") {
+		if recoverLead && (in.Discover == nil || in.Fixed != nil || len(in.Assignments) != 0) {
 			return true, oi.ErrRelayDenied
 		}
 		in.Discover = nil
@@ -83,7 +84,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	// Pin one bounded decision cache to the receipt. Missing models fail
 	// closed inside the planner and cannot reactivate legacy rule dispatch.
-	if in.Discover == nil && len(in.Assignments) == 0 {
+	if !recoverLead && in.Discover == nil && len(in.Assignments) == 0 {
 		f.planner = oi.NewRelayPlanner(in.Model)
 	}
 	original, role, err := f.inspect(ctx)
@@ -105,6 +106,25 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	if err != nil || len(f.candidates) == 0 {
 		return false, nil
+	}
+	if recoverLead {
+		target, ok := f.candidates[prior.TargetID]
+		question, valid := previousLeadQuestion(original, prior.Child)
+		if !ok || !valid || target.Revision != prior.Revision || in.Recheck(ctx) != nil {
+			return true, oi.ErrRelayDenied
+		}
+		turns, e := f.store.ExistingRelayTurns(ctx, a.tenantID, o, f.original)
+		if e != nil || len(turns) != 1 || turns[0].QuestionID == "" || turns[0].ReceiptID != "" ||
+			(turns[0].State != "ready" && turns[0].State != "waiting") || time.Now().Unix() >= turns[0].Deadline {
+			return true, oi.ErrRelayDenied
+		}
+		f.recoverTurn = turns[0].ID
+		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
+		f.in.Assignments = in.Assignments
+		input, err = f.LoadRelayInput(ctx, a.tenantID, o, f.original)
+		if err != nil {
+			return true, oi.ErrRelayDenied
+		}
 	}
 	if in.Discover != nil && claimed == 0 {
 		// No model, local retrieval, plan, thread or external question in discovery.
@@ -389,6 +409,13 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 		row.Child = relayKey("member", row.Child)
 	}
 	db := f.source.db.WithContext(ctx)
+	if f.recoverTurn != "" {
+		var current relayClaim
+		if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&current).Error != nil || current != row {
+			return false, oi.ErrRelayDenied
+		}
+		return durable, nil
+	}
 	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil || result.RowsAffected == 1 {
 		return durable, result.Error
@@ -416,6 +443,9 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 	existing, err := f.store.ExistingRelayTurns(ctx, tenant, o, f.original)
 	if err != nil {
 		return err
+	}
+	if f.recoverTurn != "" && (len(existing) != 1 || existing[0].ID != f.recoverTurn) {
+		return oi.ErrRelayDenied
 	}
 	var step oi.SingleRelayStep
 	switch len(existing) {

@@ -462,11 +462,17 @@ func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {
 				require.Equal(t, "dm:owner", capability.ScopeID)
 				require.Equal(t, 2, cfg.MaxConcurrency)
 				require.Equal(t, 45, cfg.TimeoutSeconds)
+			} else if tc.name == "simple" {
+				require.NotNil(t, capability)
+				require.Equal(t, types.CollaborationModeAuto, cfg.Mode)
+				require.Empty(t, cfg.Members)
 			} else {
 				require.Nil(t, capability)
 				require.Equal(t, types.CollaborationModeOff, cfg.Mode)
 			}
-			require.Nil(t, f.adapter.progress)
+			if tc.name != "simple" {
+				require.Nil(t, f.adapter.progress)
+			}
 			close(call.release)
 			call.wait(t)
 			reply := f.reply(t, msg)

@@ -2395,6 +2395,10 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if s.handleOctoResend(ctx, req) {
 		return
 	}
+	if req.octoBinding != nil {
+		req.sources = &externalSources{}
+		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
+	}
 	if s.handleProductRelay(ctx, req) {
 		return
 	}
@@ -2580,7 +2584,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		return
 	}
 	var finishText func(string) error
-	if team != nil && !teamFailed && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
+	if team != nil && team.hasMembers() && !teamFailed && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
 		if plan == nil {
 			reply.Content = team.checkedAnswerAt(ctx, req.octoBinding, reply.Content, nil)
 		} else if plan.review(ctx, reply) != nil {
@@ -3583,6 +3587,7 @@ loop:
 	}
 
 	outCtx := imOutboundContext(ctx)
+	answer = renderExternalSources(ctx, answer)
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
 	answer = s.finalizeIMArtifacts(ctx, assistantMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
@@ -3870,6 +3875,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		answer = appendIMAuthNotice(answer, notice)
 	}
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
+	answer = renderExternalSources(ctx, answer)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback)
 

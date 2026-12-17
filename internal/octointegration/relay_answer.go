@@ -16,6 +16,7 @@ import (
 // evidence. Neither a product's file IDs nor its delivery address belong in
 // the entry model's context.
 type RelaySummarySource struct {
+	External     bool   `json:"-"` // Verified external attribution on a resumed Lead turn.
 	DisplayName  string `json:"-"` // For attribution only, never used to classify or rank a source.
 	Local        bool   `json:"local"`
 	Question     string `json:"question,omitempty"`
@@ -179,7 +180,13 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	if files > 0 {
 		answer += "\n\n产品方附件尚未核实，未转发。"
 	}
-	answer += "\n\n依据：" + strings.Join(labels, "、") + "。"
+	if len(sources) == 1 && sources[0].External && !sources[0].Local {
+		if !clarify && !insufficient {
+			answer += "\n\n外部智能体来源：" + sources[0].DisplayName
+		}
+	} else {
+		answer += "\n\n依据：" + strings.Join(labels, "、") + "。"
+	}
 	if !RelayDisclosureSafe(answer, false) || utf8.RuneCountInString(answer) > 2000 {
 		return unavailable, true, nil
 	}
@@ -227,6 +234,15 @@ func (d relayConclusion) supported(question string, sources []RelaySummarySource
 }
 
 func relayActionAnswer(source RelaySummarySource) string {
+	if source.External && !source.Local {
+		return RelayReceiptStatus(source) + "\n\n外部智能体来源：" + source.DisplayName
+	}
+	return RelayReceiptStatus(source) + "\n\n来源：" + source.DisplayName + "。"
+}
+
+// RelayReceiptStatus reports only the remote party's acknowledgement.
+// Model prose and file references cannot prove successful execution.
+func RelayReceiptStatus(source RelaySummarySource) string {
 	var state string
 	switch RelayActionResult(source.Text) {
 	case "accepted":
@@ -243,5 +259,5 @@ func relayActionAnswer(source RelaySummarySource) string {
 	if source.Files > 0 {
 		state += "附件内容与投递权限尚未核实，未转发。"
 	}
-	return state + "\n\n来源：" + source.DisplayName + "。"
+	return state
 }

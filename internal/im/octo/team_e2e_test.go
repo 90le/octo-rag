@@ -492,7 +492,10 @@ func (b *teamBot) verify(members []string, cards bool) {
 	if len(members) == 0 {
 		var count int64
 		require.NoError(t, b.adapter.db.Model(&collaboration.Record{}).Count(&count).Error)
-		require.Zero(t, count)
+		require.LessOrEqual(t, count, int64(1))
+		if count == 1 {
+			require.Empty(t, b.group().Members)
+		}
 	} else {
 		require.Equal(t, "completed", b.group().Status)
 	}

@@ -209,7 +209,13 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	if err != nil {
 		return err
 	}
-	b, err := e.rt.AcquireRecoverableParent(ctx, slot.scope, digest)
+	var b *collaboration.Binding
+	if f.recoverTurn != "" {
+		// Never acquire a fresh parent when resuming an observed receipt.
+		err = collaboration.ErrConflict
+	} else {
+		b, err = e.rt.AcquireRecoverableParent(ctx, slot.scope, digest)
+	}
 	if errors.Is(err, collaboration.ErrConflict) {
 		if err := e.awaitLease(ctx, slot, digest, deadline); err != nil {
 			return err
@@ -261,7 +267,7 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 			}
 			v := group.Members[0].Runs[0]
 			if v.State != "waiting" && v.State != "succeeded" || v.Remote == nil ||
-				v.Remote.TurnID == "" || v.Remote.Receipt == "" {
+				v.Remote.TurnID == "" || v.Remote.Receipt == "" || (f.recoverTurn != "" && v.Remote.TurnID != f.recoverTurn) {
 				return collaboration.ErrRemoteUnknown
 			}
 			group.Rebinding = false

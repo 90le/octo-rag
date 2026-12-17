@@ -64,7 +64,31 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 		}
 	}
 	if f.in.Review != nil {
-		raw, marshalErr := json.Marshal(sources)
+		type evidence struct {
+			oi.RelaySummarySource
+			SourceRef string `json:"source_ref,omitempty"`
+		}
+		data := make([]evidence, 0, len(sources))
+		index := 0
+		for _, source := range sources {
+			item := evidence{RelaySummarySource: source}
+			if !source.Local {
+				if index >= len(f.selected) {
+					return "", oi.ErrRelayDenied
+				}
+				target := f.selected[index]
+				index++
+				if f.in.Cite != nil && source.Text != "" && (!source.Clarify || oi.RelayQuestionIntent(source.Question) == oi.RelayRequest) && !source.Insufficient {
+					marker, e := f.citation(ctx, target, source)
+					if e != nil {
+						return "", e
+					}
+					item.SourceRef = marker
+				}
+			}
+			data = append(data, item)
+		}
+		raw, marshalErr := json.Marshal(data)
 		if marshalErr != nil {
 			return "", oi.ErrRelayDenied
 		}
@@ -73,6 +97,16 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 			return "", oi.ErrRelayDenied
 		}
 		return answer, nil
+	}
+	if f.recoverTurn != "" && len(sources) == 1 {
+		name, e := f.store.RelaySourceName(ctx, f.selected[0])
+		if e != nil {
+			return "", e
+		}
+		if !im.OctoTeamPolicyFor(f.channel).ShowNames {
+			name = "外部智能体"
+		}
+		sources[0].DisplayName, sources[0].External = name, true
 	}
 	var model chat.Chat
 	if f.in.Model != nil && oi.RelayQuestionIntent(input.Question) != oi.RelayRequest {
@@ -117,4 +151,21 @@ func (f *relayChannel) finishRelayGap(ctx context.Context, window relayWindow, t
 		}
 	}
 	return store.RelayGapAnswer(ctx, f.in.TenantID, f.origin, f.original)
+}
+
+func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi.RelaySummarySource) (string, error) {
+	name, err := f.store.RelaySourceName(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	if !im.OctoTeamPolicyFor(f.channel).ShowNames {
+		name = "外部智能体"
+	}
+	status := ""
+	if oi.RelayQuestionIntent(source.Question) == oi.RelayRequest {
+		status = oi.RelayReceiptStatus(source)
+	}
+	return f.in.Cite(name, source.Text, status, func(c context.Context) error {
+		return f.CheckRelayOrigin(c, t, f.origin)
+	}), nil
 }

@@ -34,6 +34,7 @@ const (
 
 // qaRequest represents a QA request waiting in the queue.
 type qaRequest struct {
+	sources             *externalSources
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	msg                 *IncomingMessage

@@ -20,6 +20,7 @@ type nativeLeadProbe struct {
 	*teamModel
 	steps, dispatches atomic.Int32
 	mixed             bool
+	receipt           string
 	worker            atomic.Bool
 }
 
@@ -42,11 +43,25 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 	if a.probe.mixed {
 		wantQuestion = "维度有哪些？能举例吗"
 	}
+	if a.probe.receipt != "" {
+		wantQuestion = "帮我导出项目甲上周报表"
+	}
 	if a.probe.steps.Load() != wantStep || len(in.Assignments) != 1 || in.Assignments[0].Target != target || in.Assignments[0].Question != wantQuestion || in.Review == nil || in.Recheck(ctx) != nil {
 		return true, oi.ErrRelayDenied
 	}
 	a.probe.dispatches.Add(1)
-	text, err := in.Review(ctx, "verified-dimensions")
+	evidence := "verified-dimensions"
+	if !a.probe.mixed {
+		if in.Cite == nil {
+			return true, oi.ErrRelayDenied
+		}
+		if receipt := a.probe.receipt; receipt != "" {
+			evidence = receipt + in.Cite("流程助手", receipt, oi.RelayReceiptStatus(oi.RelaySummarySource{Text: receipt, Files: 1}), in.Recheck)
+		} else {
+			evidence += in.Cite("规范核验员（规范）", evidence, "", in.Recheck)
+		}
+	}
+	text, err := in.Review(ctx, evidence)
 	if err != nil {
 		return true, err
 	}
@@ -72,6 +87,16 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 		out <- r
 		return out, nil
 	}
+	if m.receipt != "" {
+		if m.steps.Add(1) == 1 {
+			r.Content, r.FinishReason = "", "tool_calls"
+			r.ToolCalls = []types.LLMToolCall{{ID: "request", Type: "function", Function: types.FunctionCall{Name: "consult_product", Arguments: `{"assignments":[{"ref":"current-ref","question":"帮我导出项目甲上周报表"}]}`}}}
+		} else {
+			r.Content = "办理成功，已发送全部文件。"
+		}
+		out <- r
+		return out, nil
+	}
 	switch m.steps.Add(1) {
 	case 1:
 		for _, tool := range opts.Tools {
@@ -83,12 +108,39 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 	case 2:
 		for _, msg := range msgs {
 			if strings.Contains(msg.Content, "verified-dimensions") {
-				r.Content = "已核对维度和示例。"
+				if _, ref, ok := strings.Cut(msg.Content, "〔外引-"); ok {
+					token, _, _ := strings.Cut(ref, "〕")
+					r.Content = "已核对维度和示例。〔外引-" + token + "〕"
+				}
 			}
 		}
 	}
 	out <- r
 	return out, nil
+}
+
+func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
+	for receipt, want := range map[string]string{"已受理": "尚未确认", "等待本人确认": "本人确认或审批", "状态未知": "不要重复提交", "已导出": "尚未独立核实", "权限不足": "未受理"} {
+		t.Run(receipt, func(t *testing.T) {
+			m := &nativeLeadProbe{teamModel: &teamModel{}, receipt: receipt}
+			b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
+			b.input("102", "user", "帮我导出项目甲上周报表", true)
+			b.await("receipt delivery", func() bool { _, done := b.finished.Load("octo:bot:102"); return done })
+			require.EqualValues(t, 1, m.dispatches.Load())
+			require.EqualValues(t, 2, m.steps.Load())
+			var replies []string
+			for _, frame := range b.platform.snapshot() {
+				if frame.Payload.Type == 1 && frame.Payload.Reply.ID == "102" {
+					replies = append(replies, frame.Payload.Content)
+				}
+			}
+			require.Len(t, replies, 1)
+			require.Contains(t, replies[0], want)
+			require.Contains(t, replies[0], "未转发")
+			require.Contains(t, replies[0], "外部智能体来源：流程助手")
+			require.NotContains(t, replies[0], "办理成功")
+		})
+	}
 }
 
 func TestRelayLeadNativeAgentLoop(t *testing.T) {
@@ -104,7 +156,7 @@ func TestRelayLeadNativeAgentLoop(t *testing.T) {
 			answers = append(answers, strings.TrimPrefix(frame.Payload.Content, "@user "))
 		}
 	}
-	require.Equal(t, []string{"已核对维度和示例。"}, answers)
+	require.Equal(t, []string{"已核对维度和示例。\n\n外部智能体来源：规范核验员（规范）"}, answers)
 	require.Equal(t, "delivered", b.inputState("102"))
 }
 

@@ -82,11 +82,7 @@ func (s *Store) RelayCapabilitySummary(ctx context.Context, t RelayTarget, strat
 	if !c.permitsLead(strategy, original) {
 		return "", ErrRelayDenied
 	}
-	data, err := json.Marshal(struct {
-		Name           string   `json:"name"`
-		Responsibility string   `json:"responsibility"`
-		Aliases        []string `json:"aliases,omitempty"`
-	}{c.Name, relayClip(c.Responsibility, 200), relayCardItems(relayNormalized(original), c.Aliases, 8)})
+	data, err := json.Marshal(c.brief(relayNormalized(original)))
 	return string(data), err
 }
 
@@ -226,4 +222,25 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 		out = append(out, part)
 	}
 	return out, nil
+}
+
+func safeSourceName(name string) bool {
+	return relayText(name, 80) && RelayDisclosureSafe(name, false) && !relayBotIdentifier.MatchString(name) && !strings.ContainsAny(name, "【】〔〕[]{}<>@*~|"+string(rune(96))) && !expertInstruction.MatchString(name)
+}
+
+// RelaySourceName resolves only the approved display name at the pinned
+// revision. Routing aliases and transport identifiers are not attribution.
+func (s *Store) RelaySourceName(ctx context.Context, t RelayTarget) (string, error) {
+	v, err := s.Relay(nil).readRule(ctx, t.TenantID, t.ID)
+	if err != nil || v.Rule == nil || !t.Enabled || v.relaySummary != targetSummary(t) {
+		return "", ErrRelayDenied
+	}
+	name := v.Rule.Name
+	if !safeSourceName(name) {
+		return "外部智能体", nil
+	}
+	if short := v.Rule.ShortName; short != "" && safeSourceName(short) && !strings.EqualFold(short, name) {
+		name += "（" + short + "）"
+	}
+	return name, nil
 }

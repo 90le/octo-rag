@@ -37,6 +37,14 @@ func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget
 	if index < 0 || row.OriginalID != f.original || row.TenantID != t.TenantID {
 		return r, digest, oi.ErrRelayDenied
 	}
+	if f.recoverTurn != "" {
+		// A recovery is read-only. Never supplement, switch turns or accept
+		// a different body once the original answer digest has been pinned.
+		if row.ID != f.recoverTurn || (row.State == "ready" && row.AnswerRef != digest) || f.CheckRelayOrigin(ctx, t, f.origin) != nil {
+			return r, digest, oi.ErrRelayDenied
+		}
+		return r, digest, nil
+	}
 	if row.State == "ready" && row.AnswerRef == digest {
 		return r, digest, nil
 	}

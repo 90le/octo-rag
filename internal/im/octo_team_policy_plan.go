@@ -66,8 +66,8 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 	intent := octoTeamIntentFor(query, len(kbIDs), fileCount, !disabled && policy.Mode == types.CollaborationModeRequired)
 	// A configured roster describes available capabilities. Offer it to
 	// the Lead on ordinary text turns, without eagerly spawning every seat.
-	automaticRoster := policy.Mode == types.CollaborationModeAuto && preset != nil &&
-		fileCount < 0 && msg.Quote == nil && !strings.HasSuffix(msg.UserID, "_bot") && !turnRestrictions(query).noInternal
+	automaticRoster := policy.Mode == types.CollaborationModeAuto && fileCount < 0 &&
+		!strings.HasSuffix(msg.UserID, "_bot") && !turnRestrictions(query).noInternal && !intent.explicit
 	if intent.count < 2 && !automaticRoster {
 		return nil, ""
 	}
@@ -84,8 +84,8 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 	cfg := &types.CollaborationConfig{
 		Mode: types.CollaborationModeRequired, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
 	}
-	if automaticRoster && len(preset.Members) == 0 {
-		// An explicitly automatic team with no saved roles lets the model
+	if automaticRoster && (preset == nil || len(preset.Members) == 0) {
+		// An automatic team with no saved roles lets the model
 		// choose temporary tasks under the original grant, without pre-spawning.
 		cfg.Mode = types.CollaborationModeAuto
 	} else if preset != nil && len(preset.Members) > 0 {
@@ -193,8 +193,8 @@ func octoTeamCount(text string) int {
 	return 4
 }
 
-// Auto runs only on concrete independent work. Length, number of available
-// KBs, role names in previous turns and user-supplied metadata never opt in.
+// Only explicit counts, attachment allocation and required mode need this projection.
+// Ordinary auto turns let the Lead choose without a prescribed headcount.
 func octoTeamIntentFor(query string, kbCount, fileCount int, required bool) octoTeamIntent {
 	text := strings.ToLower(strings.TrimSpace(teamQuotedText.ReplaceAllString(query, " ")))
 	var intent octoTeamIntent

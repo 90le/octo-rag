@@ -81,8 +81,11 @@ func (a *previewAuthority) AllowedRelayTargets(ctx context.Context, tenant uint6
 		return "", nil, err
 	}
 	ids := make([]string, 0, len(targets))
-	for id := range targets {
-		ids = append(ids, id)
+	for id, target := range targets {
+		// Preview the same authorized card. No probing of live destinations.
+		if _, e := s.RelayCapabilitySummary(ctx, target, strategy, a.question); e == nil {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return a.role, ids, nil
