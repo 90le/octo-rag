@@ -146,8 +146,8 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 }
 
 func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayClaim, original string) error {
-	end, err := strconv.ParseInt(snapshot.Receipt, 10, 64)
-	if err != nil || snapshot.Seq > 5 || f.in.Model == nil || !time.Now().Before(time.Unix(0, end)) || f.in.Recheck(ctx) != nil {
+	end, total, member, err := pinnedExternalBudget(snapshot.Receipt)
+	if err != nil || int(snapshot.Seq) > total || f.in.Model == nil || !time.Now().Before(time.Unix(0, end)) || f.in.Recheck(ctx) != nil {
 		return errMemberReconcile
 	}
 	ctx, stop := context.WithDeadline(ctx, time.Unix(0, end))
@@ -164,11 +164,16 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 		return err
 	}
 	cursors := map[string]uint32{}
+	counts := map[string]int{}
 	var tasks []im.ProductAssignment
 	var sources []oi.RelaySummarySource
 	for i := uint32(0); i < snapshot.Seq; i++ {
 		task, source, e := f.readMemberStep(ctx, plan, snapshot, original, turns, tasks, cursors)
 		if e != nil {
+			return errMemberReconcile
+		}
+		counts[task.Target.ID]++
+		if counts[task.Target.ID] > member {
 			return errMemberReconcile
 		}
 		tasks = append(tasks, task)

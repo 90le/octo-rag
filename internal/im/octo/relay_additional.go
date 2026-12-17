@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -12,6 +13,26 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// Older claims contain the cutoff alone and use the original defaults.
+// Bind a configured cap to the same receipt as the deadline, so changes to
+// the current policy can tighten a running turn but never extend it.
+func pinnedExternalBudget(receipt string) (int64, int, int, error) {
+	stamp, capText, configured := strings.Cut(receipt, "/")
+	end, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil {
+		return 0, 0, 0, oi.ErrRelayDenied
+	}
+	var iterations int
+	if configured {
+		iterations, err = strconv.Atoi(capText)
+		if err != nil || iterations <= 1 {
+			return 0, 0, 0, oi.ErrRelayDenied
+		}
+	}
+	total, member := im.ExternalTurnBudget(iterations)
+	return end, total, member, nil
+}
 
 // The first plan remains the sole owner of the employee reply. A separate
 // compare-and-swap fence binds later reads to its exact ordered assignments.
@@ -33,6 +54,13 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 		snapshot.Child = "request:" + snapshot.Child
 	}
 	snapshot.Receipt = strconv.FormatInt(end.UnixNano(), 10)
+	total, _ := im.ExternalTurnBudget(f.in.MaxIterations)
+	if len(f.in.Assignments) > total {
+		return oi.ErrRelayDenied
+	}
+	if f.in.MaxIterations > 0 {
+		snapshot.Receipt += "/" + strconv.Itoa(f.in.MaxIterations)
+	}
 	input, err := f.load(ctx)
 	if err != nil {
 		return err
@@ -69,7 +97,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	var targets []oi.RelayTarget
 	var questions []string
-	previous := -1
+	previous, turns := -1, 0
 	for i, a := range all {
 		if a.Intent == oi.RelayRequest || a.Authorization != "" || f.candidates[a.Target.ID] != a.Target {
 			return oi.ErrRelayDenied
@@ -79,6 +107,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 				return oi.ErrRelayDenied
 			}
 			if a.Target == task.Target {
+				turns++
 				previous = i
 			}
 		}
@@ -106,9 +135,13 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		current.Seq != uint32(len(prior)) || current.Child != f.memberDigest(plan, prior) {
 		return oi.ErrRelayDenied
 	}
-	nanos, err := strconv.ParseInt(current.Receipt, 10, 64)
+	nanos, total, member, err := pinnedExternalBudget(current.Receipt)
+	liveTotal, liveMember := im.ExternalTurnBudget(f.in.MaxIterations)
+	if err != nil || len(all) > min(total, liveTotal) || turns >= min(member, liveMember) {
+		return oi.ErrRelayDenied
+	}
 	deadline := time.Unix(0, nanos)
-	if err != nil || !deadline.After(time.Now()) {
+	if !deadline.After(time.Now()) {
 		return context.DeadlineExceeded
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)

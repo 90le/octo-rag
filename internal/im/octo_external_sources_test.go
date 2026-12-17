@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,4 +124,54 @@ func TestExternalReceiptPreservesParaphrasedContext(t *testing.T) {
 	require.Contains(t, got, "受理，未确认完成")
 	require.NotContains(t, got, "交付成功")
 	require.NotContains(t, got, "外引-")
+}
+
+func TestReceiptAdoptionDoesNotAuthorizeDraft(t *testing.T) {
+	s := &externalSources{}
+	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ok := func(context.Context) error { return nil }
+	s.expectReceipt()
+	a := s.register("流程", "待确认", "待确认", ok)
+	info := s.register("资料", "申请需准备项目编号与说明材料。", "", ok)
+	require.NoError(t, s.cite([]string{a, info}))
+	got := renderExternalSources(ctx, "所有业务均已成功。"+a+"\n其他申请也都已办妥。\n\n文件已发送，申请需准备项目编号与说明材料。")
+	require.NotContains(t, got, "均已成功")
+	require.NotContains(t, got, "已办妥")
+	require.NotContains(t, got, "文件已发送")
+	require.Contains(t, got, "申请需准备项目编号与说明材料。")
+	require.Contains(t, got, "流程：待确认")
+}
+
+func TestReceiptLocalKnowledgeIsBoundToCurrentScope(t *testing.T) {
+	s := &externalSources{}
+	s.expectReceipt()
+	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	principal := octobusiness.Principal{TenantID: 1, UserID: "user", ChannelID: "group", KnowledgeBaseIDs: []string{"kb"}}
+	fresh := principal
+	principal.Validate = func(context.Context) (octobusiness.Principal, error) { return fresh, nil }
+	ctx = octobusiness.WithPrincipal(ctx, principal)
+	ref := &types.SearchResult{ID: "fragment", KnowledgeBaseID: "kb", KnowledgeID: "doc", Content: "材料清单：申请表、回执编号。"}
+	hidden := &types.SearchResult{ID: "stale", KnowledgeBaseID: "other", KnowledgeID: "doc2", Content: "其他材料。"}
+	got := renderExternalSources(ctx, "办理已完成。\n材料清单：申请表、回执编号。\n请留存编号。<kb chunk_id=\"fragment\"/>\n虚构结果。<kb chunk_id=\"missing\"/>\n其他材料。\n越权。<kb chunk_id=\"stale\"/>", ref, hidden)
+	require.Contains(t, got, ref.Content)
+	fresh.KnowledgeBaseIDs = nil
+	require.NotContains(t, renderExternalSources(ctx, ref.Content, ref), ref.Content)
+	require.Contains(t, got, "请留存编号。")
+	require.Contains(t, got, "未取得可核实")
+	for _, bad := range []string{"办理已完成", "虚构结果", "越权", "其他材料"} {
+		require.NotContains(t, got, bad)
+	}
+}
+
+func TestExternalSameNameUsesVerifiedMember(t *testing.T) {
+	s := &externalSources{}
+	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	check := func(context.Context) error { return nil }
+	const body = "这次核实的两份说明具有相同内容。"
+	a := s.register("顾问", body, "", check, "unique-first")
+	b := s.register("顾问", body, "", check, "unique-second")
+	require.NotEqual(t, a, b)
+	require.Equal(t, a, s.register("顾问", body, "", check, "unique-first"))
+	require.Equal(t, body+"\n\n外部智能体来源：顾问", renderExternalSources(ctx, body+b))
+	require.Equal(t, body+"\n\n外部智能体来源：顾问、顾问（2）", renderExternalSources(ctx, body+a+b))
 }

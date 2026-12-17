@@ -49,7 +49,7 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 			}
 			var evidence string
 			cited := map[string]string{}
-			in.Cite = func(name, body, status string, recheck func(context.Context) error) string {
+			in.Cite = func(name, body, status string, recheck func(context.Context) error, _ ...string) string {
 				if status == "" && recheck(t.Context()) == nil {
 					cited[name] = body
 				}

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
@@ -15,8 +17,8 @@ import (
 type (
 	externalSourcesKey struct{}
 	externalSource     struct {
-		token, name, evidence, status string
-		check                         func(context.Context) error
+		token, name, evidence, status, member string
+		check                                 func(context.Context) error
 	}
 )
 
@@ -63,14 +65,18 @@ func (s *externalSources) authorize(ctx context.Context) error {
 	return nil
 }
 
-func (s *externalSources) register(name, body, status string, check func(context.Context) error) string {
+func (s *externalSources) register(name, body, status string, check func(context.Context) error, identity ...string) string {
 	if s == nil || name == "" || body == "" || check == nil {
 		return ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	member := name
+	if len(identity) == 1 && identity[0] != "" && name != "外部智能体" {
+		member = identity[0]
+	}
 	for i, item := range s.items {
-		if item.name == name && item.evidence == body && item.status == status {
+		if item.member == member && item.name == name && item.evidence == body && item.status == status {
 			prior := item.check
 			s.items[i].check = func(ctx context.Context) error {
 				if err := prior(ctx); err != nil {
@@ -82,7 +88,7 @@ func (s *externalSources) register(name, body, status string, check func(context
 		}
 	}
 	token := "〔外引-" + uuid.NewString()[:13] + "〕"
-	s.items = append(s.items, externalSource{token, name, body, status, check})
+	s.items = append(s.items, externalSource{token, name, body, status, member, check})
 	return token
 }
 
@@ -151,7 +157,7 @@ func (s *externalSources) cite(refs []string) error {
 	return nil
 }
 
-func renderExternalSources(ctx context.Context, answer string) string {
+func renderExternalSources(ctx context.Context, answer string, local ...*types.SearchResult) string {
 	s, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
 	if s == nil || strings.TrimSpace(answer) == "NO_REPLY" {
 		return answer
@@ -163,20 +169,36 @@ func renderExternalSources(ctx context.Context, answer string) string {
 	var names []string
 	seen := map[string]bool{}
 	var receipts []string
+	// Explicit adoption takes precedence over matching the same verbatim
+	// answer from a different member. Never expose a transport identifier.
+	citedBodies := map[string]bool{}
+	for _, it := range items {
+		if adopted[it.token] || strings.Contains(answer, it.token) {
+			citedBodies[it.evidence] = true
+		}
+	}
+	labels := map[string]string{}
+	counts := map[string]int{}
 	for _, it := range items {
 		// Revocation also invalidates paraphrases and unattributed excerpts.
 		if it.check(ctx) != nil {
 			return "外部资料的访问权限已变化，暂时无法交付，请重新核实。"
 		}
-		if it.status != "" {
-			receipts = append(receipts, it.name+"："+it.status)
-		}
-		if it.status == "" && !adopted[it.token] && !strings.Contains(answer, it.token) && !quotedExternal(answer, it.evidence) {
+		if it.status == "" && !adopted[it.token] && !strings.Contains(answer, it.token) && (citedBodies[it.evidence] || !quotedExternal(answer, it.evidence)) {
 			continue
 		}
-		if !seen[it.name] {
-			seen[it.name] = true
-			names = append(names, it.name)
+		if !seen[it.member] {
+			seen[it.member] = true
+			label := it.name
+			counts[label]++
+			if counts[label] > 1 {
+				label += "（" + strconv.Itoa(counts[label]) + "）"
+			}
+			labels[it.member] = label
+			names = append(names, label)
+		}
+		if it.status != "" {
+			receipts = append(receipts, labels[it.member]+"："+it.status)
 		}
 	}
 	body := strings.TrimSpace(externalMarker.ReplaceAllString(answer, ""))
@@ -187,7 +209,7 @@ func renderExternalSources(ctx context.Context, answer string) string {
 		// Execution is a separate provenance channel. An action response is
 		// its actual receipt, never a model-generated substitute. Preserve
 		// independently sourced knowledge and the complete external record.
-		body = receiptWithContext(answer, items, receipts, adopted)
+		body = receiptWithContext(ctx, answer, items, receipts, adopted, local)
 	}
 	if len(names) > 0 && body != "" {
 		body += "\n\n外部智能体来源：" + strings.Join(names, "、")
@@ -216,21 +238,78 @@ func quotedExternal(answer, body string) bool {
 	return false
 }
 
-// The authenticated receipt already includes the member's full text. Only
-// include additional notes grounded in independently returned material.
-// Never use a verb classifier to edit, grade or discard a member's reply.
-func receiptWithContext(draft string, items []externalSource, receipts []string, adopted map[string]bool) string {
-	var blocks []string
-	for _, paragraph := range strings.Split(draft, "\n\n") {
-		if strings.TrimSpace(paragraph) == "" {
-			continue
-		}
-		for _, it := range items {
-			if it.status == "" && (adopted[it.token] || strings.Contains(paragraph, it.token) || quotedExternal(paragraph, it.evidence)) {
-				blocks = append(blocks, strings.TrimSpace(externalMarker.ReplaceAllString(paragraph, "")))
-				break
+// A turn-level adoption proves the source was used, not which generated
+// sentence it supports. Never promote the entire draft to receipt evidence.
+func receiptWithContext(ctx context.Context, draft string, items []externalSource, receipts []string, adopted map[string]bool, local []*types.SearchResult) string {
+	var docs []*types.SearchResult
+	if len(local) > 0 {
+		if p, err := octobusiness.ValidatedPrincipal(ctx); err == nil {
+			for _, ref := range local {
+				if ref != nil && ref.KnowledgeID != "" && octoAllowedKB(p, ref.KnowledgeBaseID) {
+					docs = append(docs, ref)
+				}
 			}
 		}
 	}
+	var blocks []string
+	shown := map[string]bool{}
+	selected := map[string]bool{}
+	for _, line := range strings.Split(draft, "\n") {
+		visible := strings.TrimSpace(externalMarker.ReplaceAllString(line, ""))
+		if visible == "" {
+			continue
+		}
+		supported := false
+		receipt := false
+		var tokens []string
+		for _, it := range items {
+			if it.status != "" {
+				if strings.Contains(line, it.token) {
+					receipt = true
+				}
+				continue
+			}
+			if strings.Contains(line, it.token) || exactReceiptExcerpt(visible, it.evidence) {
+				selected[it.token] = true
+				supported = true
+				tokens = append(tokens, it.token)
+			}
+		}
+		if receipt || (!supported && !receiptLocalNote(visible, docs)) {
+			continue
+		}
+		for _, token := range tokens {
+			shown[token] = true
+		}
+		blocks = append(blocks, visible)
+	}
+	for _, it := range items {
+		if it.status == "" && (adopted[it.token] || selected[it.token]) && !shown[it.token] {
+			blocks = append(blocks, it.evidence)
+		}
+	}
 	return strings.Join(append(blocks, strings.Join(receipts, "\n")), "\n\n")
+}
+
+// A quoted excerpt must cover the entire note, not a substring of a longer
+// generated assertion. No timing, business verbs or completion phrases matter.
+func exactReceiptExcerpt(line, source string) bool {
+	return line != "" && strings.Contains(source, line)
+}
+
+func receiptLocalNote(line string, refs []*types.SearchResult) bool {
+	for _, tag := range octoSourceTagRE.FindAllStringSubmatch(line, -1) {
+		if tag[1] == "kb" {
+			a := octoCitationAttrs(tag[2])
+			if uniqueCitedKnowledge(refs, a["chunk_id"], a["kb_id"], a["doc"]) != nil {
+				return true
+			}
+		}
+	}
+	for _, ref := range refs {
+		if exactReceiptExcerpt(line, ref.Content) {
+			return true
+		}
+	}
+	return false
 }

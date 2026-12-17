@@ -119,7 +119,7 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 	}
 	switch intent {
 	case RelayRequest:
-		if strings.TrimSpace(authorization) != original || (proposed != "" && original != proposed) {
+		if strings.TrimSpace(authorization) != original || (proposed != "" && !sameRequestText(original, proposed)) {
 			return "", false
 		}
 		return original, true
@@ -127,7 +127,7 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 		// The Lead may compose a task in its own voice, but cannot introduce
 		// a new first-person delegation as if it were quoted from the employee.
 		// Check agency, not business verbs, tool selection or punctuation.
-		if strings.Join(strings.Fields(original), "") != strings.Join(strings.Fields(proposed), "") && claimsEmployeeVoice(proposed) {
+		if strings.Join(strings.Fields(original), "") != strings.Join(strings.Fields(proposed), "") && claimsEmployeeVoice(original, proposed) {
 			return "", false
 		}
 		if authorization != "" || RelayQuestionIntent(proposed) == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
@@ -139,10 +139,29 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 	}
 }
 
-func claimsEmployeeVoice(text string) bool {
+// A request is bound to the employee's actual message. Whitespace and
+// sentence endings in the model echo do not alter what is sent.
+func sameRequestText(original, echo string) bool {
+	normalize := func(s string) string {
+		return strings.TrimRight(strings.Join(strings.Fields(s), " "), "。！？!?")
+	}
+	return normalize(original) == normalize(echo)
+}
+
+func claimsEmployeeVoice(original, text string) bool {
 	text = strings.ToLower(norm.NFKC.String(text))
 	compact := strings.Join(strings.Fields(text), "")
-	for _, claim := range []string{"帮我", "替我", "代我", "我授权", "我批准", "我同意", "onmybehalf", "iauthorize", "iapprove"} {
+	// Polite wording alone is not a grant of authority. Guard against
+	// introducing a different named account or project in the employee's voice.
+	if strings.Contains(compact, "帮我") {
+		provided := strings.ToLower(norm.NFKC.String(original))
+		for _, target := range relayScopeProject.FindAllString(compact, -1) {
+			if !strings.Contains(provided, target) {
+				return true
+			}
+		}
+	}
+	for _, claim := range []string{"替我", "代我", "我授权", "我批准", "我同意", "onmybehalf", "iauthorize", "iapprove"} {
 		if strings.Contains(compact, claim) {
 			return true
 		}
@@ -210,12 +229,10 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 		if len(targets) > 1 && strings.Contains(body, leadDisclosureKey(in.Question)) {
 			return ErrRelayDenied
 		}
-		start := strings.Index(in.Question, q)
+		// Shared context and overlapping phrases are legitimate. Reject
+		// duplicate work and whole-message broadcasts, not substring overlap.
 		for _, prev := range assignments[:i] {
-			other := strings.Index(in.Question, prev.question)
-			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID ||
-				strings.Contains(body, leadDisclosureKey(prev.question)) || strings.Contains(leadDisclosureKey(prev.question), body) ||
-				(start >= 0 && other >= 0 && start < other+len(prev.question) && other < start+len(q)) {
+			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID || body == leadDisclosureKey(prev.question) {
 				return ErrRelayDenied
 			}
 		}

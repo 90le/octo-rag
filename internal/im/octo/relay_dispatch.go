@@ -45,9 +45,13 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		claimed = 0
 	}
 	recoverLead := claimed != 0 && strings.HasPrefix(prior.Child, "lead:")
+	total, _ := im.ExternalTurnBudget(in.MaxIterations)
+	if in.Fixed == nil && len(in.Assignments) > total {
+		return true, oi.ErrRelayDenied
+	}
 	additional := in.Collect != nil
 	if additional {
-		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) > 4 {
+		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) >= total {
 			return true, oi.ErrRelayDenied
 		}
 		recoverLead = false

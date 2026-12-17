@@ -25,11 +25,12 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	MaxIterations                                     int
 	RegisterFile                                      func(ExternalAgentFile) string
 	Track                                             func(string, func(context.Context) error)
 	Collect                                           func(string) error
 	PriorTargets                                      []ProductAssignment
-	Cite                                              func(string, string, string, func(context.Context) error) string
+	Cite                                              func(string, string, string, func(context.Context) error, ...string) string
 	Discover                                          func([]ProductCapability)
 	Assignments                                       []ProductAssignment
 	Review                                            func(context.Context, string) (string, error)
@@ -118,7 +119,8 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 	msg := cloneOctoIncoming(&b.msg)
 	msg.executionScope = &scope
 	in := ProductRelayInput{
-		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
+		MaxIterations: req.agent.Config.MaxIterations,
+		TenantID:      b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,

@@ -188,3 +188,20 @@ func TestLeadReconcileCollectedMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestPinnedExternalBudgetCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		receipt       string
+		total, member int
+	}{{"1234", 5, 3}, {"1234/2", 1, 1}, {"1234/10", 9, 9}} {
+		end, total, member, err := pinnedExternalBudget(tc.receipt)
+		require.NoError(t, err)
+		require.EqualValues(t, 1234, end)
+		require.Equal(t, tc.total, total)
+		require.Equal(t, tc.member, member)
+	}
+	for _, bad := range []string{"", "1234/", "1234/0", "1234/-1", "1234/1", "1234/3/4"} {
+		_, _, _, err := pinnedExternalBudget(bad)
+		require.ErrorIs(t, err, oi.ErrRelayDenied)
+	}
+}

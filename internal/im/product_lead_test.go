@@ -131,57 +131,65 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 }
 
 func TestLeadInterleavesMembersUntilBudget(t *testing.T) {
-	f, a := relayFixture(t)
-	msg := f.input(t, "owner", "group", "请调查三个业务方向的分工和依据")
-	var cards []ProductCapability
-	for _, ref := range []string{"A", "B", "C"} {
-		cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
+	for _, tc := range []struct {
+		name             string
+		iterations, want int
+	}{{"default", 0, 5}, {"unbounded", types.UnlimitedMaxIterations, 5}, {"final only", 1, 0}, {"constrained", 3, 2}, {"extended", 7, 6}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := relayFixture(t)
+			f.service.agentService.(*stubIMAgentService).agent.Config.MaxIterations = tc.iterations
+			msg := f.input(t, "owner", "group", "请调查三个业务方向的分工和依据")
+			var cards []ProductCapability
+			for _, ref := range []string{"A", "B", "C"} {
+				cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
+			}
+			var calls atomic.Int32
+			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+				if in.Discover != nil {
+					in.Discover(cards)
+					return false, nil
+				}
+				step := calls.Add(1)
+				if len(in.Assignments) != 1 || len(in.PriorTargets) != int(step)-1 {
+					return true, ErrScopeDenied
+				}
+				if step > 1 {
+					return true, in.Collect("补充结果")
+				}
+				text, err := in.Review(ctx, "首次结果")
+				if err != nil {
+					return true, err
+				}
+				return true, in.Reply(ctx, text)
+			}
+			call := f.run(t, msg)
+			sid := call.request.Session.ID
+			tool := tools.ProductConsultationFromContext(call.ctx, sid)
+			require.NotNil(t, tool)
+			ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+			registry := tools.NewToolRegistry()
+			registry.RegisterMemberDelegation(tool)
+			unified, e := registry.GetTool(tools.ToolDelegateAgent)
+			require.NoError(t, e)
+			for _, def := range registry.GetModelFunctionDefinitions() {
+				require.NotEqual(t, tools.ToolConsultProduct, def.Name)
+			}
+			for j, task := range []string{
+				`{"ref":"A","question":"先说明口径"}`, `{"ref":"B","question":"请查证时间范围"}`,
+				`{"ref":"A","question":"还缺哪些细节","continue_topic":true}`, `{"ref":"C","question":"需要哪些条件"}`,
+				`{"ref":"B","question":"能再举例吗","continue_topic":true}`, `{"ref":"C","question":"补充一个案例","continue_topic":true}`,
+			} {
+				res, e := unified.Execute(ctx, json.RawMessage(`{"assignments":[`+task+`]}`))
+				require.NoError(t, e)
+				require.Equal(t, j < tc.want, res.Success)
+			}
+			require.EqualValues(t, tc.want, calls.Load())
+			require.Empty(t, a.replies)
+			close(call.release)
+			call.wait(t)
+			require.Contains(t, f.reply(t, msg), "已汇总两份报告")
+		})
 	}
-	var calls atomic.Int32
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover(cards)
-			return false, nil
-		}
-		step := calls.Add(1)
-		if len(in.Assignments) != 1 || len(in.PriorTargets) != int(step)-1 {
-			return true, ErrScopeDenied
-		}
-		if step > 1 {
-			return true, in.Collect("补充结果")
-		}
-		text, err := in.Review(ctx, "首次结果")
-		if err != nil {
-			return true, err
-		}
-		return true, in.Reply(ctx, text)
-	}
-	call := f.run(t, msg)
-	sid := call.request.Session.ID
-	tool := tools.ProductConsultationFromContext(call.ctx, sid)
-	require.NotNil(t, tool)
-	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
-	registry := tools.NewToolRegistry()
-	registry.RegisterMemberDelegation(tool)
-	unified, e := registry.GetTool(tools.ToolDelegateAgent)
-	require.NoError(t, e)
-	for _, def := range registry.GetModelFunctionDefinitions() {
-		require.NotEqual(t, tools.ToolConsultProduct, def.Name)
-	}
-	for j, task := range []string{
-		`{"ref":"A","question":"先说明口径"}`, `{"ref":"B","question":"请查证时间范围"}`,
-		`{"ref":"A","question":"还缺哪些细节","continue_topic":true}`, `{"ref":"C","question":"需要哪些条件"}`,
-		`{"ref":"B","question":"能再举例吗","continue_topic":true}`, `{"ref":"C","question":"补充一个案例","continue_topic":true}`,
-	} {
-		res, e := unified.Execute(ctx, json.RawMessage(`{"assignments":[`+task+`]}`))
-		require.NoError(t, e)
-		require.Equal(t, j < 5, res.Success)
-	}
-	require.EqualValues(t, 5, calls.Load())
-	require.Empty(t, a.replies)
-	close(call.release)
-	call.wait(t)
-	require.Contains(t, f.reply(t, msg), "已汇总两份报告")
 }
 
 func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
@@ -231,4 +239,12 @@ func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
 	close(call.release)
 	call.wait(t)
 	require.Contains(t, f.reply(t, msg), "已汇总两份报告")
+}
+
+func TestExternalTurnBudget(t *testing.T) {
+	for _, tc := range []struct{ iterations, total, member int }{{0, 5, 3}, {types.UnlimitedMaxIterations, 5, 3}, {-5, 0, 0}, {1, 0, 0}, {2, 1, 1}, {9, 8, 8}, {1000, types.MaxCollaborationMembers, types.MaxCollaborationMembers}} {
+		total, member := ExternalTurnBudget(tc.iterations)
+		require.Equal(t, tc.total, total)
+		require.Equal(t, tc.member, member)
+	}
 }

@@ -155,7 +155,7 @@ func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi
 	}
 	return f.in.Cite(name, source.Text, status, func(c context.Context) error {
 		return f.CheckRelayOrigin(c, t, f.origin)
-	}), nil
+	}, t.ID), nil
 }
 
 func (f *relayChannel) leadEvidence(ctx context.Context, sources []oi.RelaySummarySource) (string, error) {

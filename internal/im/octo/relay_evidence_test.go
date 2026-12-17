@@ -30,7 +30,9 @@ func TestRelayEvidenceLeadDecision(t *testing.T) {
 	f.firstAnswer = "依据不足，详见 <https://example.invalid/reference>，联系 desk@example.invalid。"
 	f.activate(t, "Example", "expert_bot")
 	in := selectCutoverLead(t, f, f.question(t, "42", "alice", "Example 如何配置"))
-	in.Cite = func(string, string, string, func(context.Context) error) string { return "〔外引-test〕" }
+	in.Cite = func(string, string, string, func(context.Context) error, ...string) string {
+		return "〔外引-test〕"
+	}
 	in.Review = func(_ context.Context, raw string) (string, error) {
 		var src []struct {
 			Text string

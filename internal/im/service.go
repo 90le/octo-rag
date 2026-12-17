@@ -3609,7 +3609,7 @@ loop:
 	}
 
 	outCtx := imOutboundContext(ctx)
-	answer = renderExternalSources(ctx, answer)
+	answer = renderExternalSources(ctx, answer, assistantMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
 	answer = s.finalizeIMArtifacts(ctx, assistantMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
@@ -3897,7 +3897,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		answer = appendIMAuthNotice(answer, notice)
 	}
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
-	answer = renderExternalSources(ctx, answer)
+	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback)
 

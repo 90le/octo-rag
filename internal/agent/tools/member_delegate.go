@@ -34,7 +34,7 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	if _, err := r.GetTool(ToolDelegateAgent); err == nil {
 		return
 	}
-	desc := "按任务目标发现成员并委派。action=list 查看本轮可用能力。assign 或 followup 传 assignments 数组，每项提供 ref 和 question。"
+	desc := "按任务目标发现成员并委派。action=list 查看本轮可用能力。assign 或 followup 传 assignments 数组，每项提供 ref 和 question。只有员工明确要求外部成员办理时使用 intent=request，可省略 question，服务端绑定员工原题。不得更改请求、替员工增加授权或重办。"
 	if hasLocal {
 		desc += "内部成员用 internal:任务名，单项启动或追问。使用已有名单中的任务名，若未限定名单可自拟。wait 等待内部进展，interrupt 以 target 中的内部任务名停止。" + strings.NewReplacer("list_agents", "delegate_agent(action=list)", "spawn_agent", "delegate_agent(action=assign)", "followup_task", "delegate_agent(action=followup)").Replace(worker.Description())
 	}
@@ -57,7 +57,7 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	}
 	schema := json.RawMessage(`{"type":"object","properties":{
  "action":{"type":"string","enum":["list","assign","followup","team","wait","interrupt","cite","read_file","deliver_files","save_files"]},
- "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"continue_topic":{"type":"boolean"},"intent":{"type":"string","enum":["consult","request"]}},"required":["ref","question"],"additionalProperties":false}},
+ "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"continue_topic":{"type":"boolean"},"intent":{"type":"string","enum":["consult","request"]}},"required":["ref"],"additionalProperties":false}},
  "target":{"type":"string"},"expected_run_id":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`)
 	r.RegisterTool(&memberDelegate{BaseTool: NewBaseTool(ToolDelegateAgent, desc, schema), registry: r, remote: remote, local: hasLocal, team: team != nil})
 }
@@ -129,7 +129,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		for i, a := range op.Assignments {
 			if strings.HasPrefix(a.Ref, "internal:") {
 				name := strings.TrimPrefix(a.Ref, "internal:")
-				if !m.local || len(op.Assignments) != 1 || name == "" {
+				if !m.local || len(op.Assignments) != 1 || name == "" || strings.TrimSpace(a.Question) == "" || a.Intent == "request" {
 					return bad()
 				}
 				if op.Action == "followup" || a.Continue {

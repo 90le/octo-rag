@@ -79,7 +79,10 @@ func TestLeadRelayBatchBindsEachRecipient(t *testing.T) {
 	questions := []string{"Demo 如何同步？", "Beta 如何配置？"}
 	overlap := in
 	overlap.Question = "甲乙丙丁"
-	require.ErrorIs(t, overlap.BindLeadRelays([]RelayTarget{first, second}, []string{"甲乙丙", "丙丁"}), ErrRelayDenied)
+	require.NoError(t, overlap.BindLeadRelays([]RelayTarget{first, second}, []string{"甲乙丙", "丙丁"}))
+	shared := in
+	shared.Question = "核对本月覆盖口径和更新频率"
+	require.NoError(t, shared.BindLeadRelays([]RelayTarget{first, second}, []string{"本月覆盖口径", "本月覆盖口径的更新频率"}))
 	in.Question = questions[0] + questions[1]
 	combined := in
 	require.NoError(t, combined.BindLeadRelay(first, in.Question))
@@ -186,6 +189,9 @@ func TestLeadPreservesRequestedWork(t *testing.T) {
 	const op = "帮我导出项目甲月报"
 	for _, tc := range []struct{ original, proposed, intent, authorization, want string }{
 		{ask, "请说明如何使用导出工具？能否代为核验权限？", RelayConsult, "", "请说明如何使用导出工具？能否代为核验权限？"},
+		{ask, "帮我说明月报怎么导出？", RelayConsult, "", "帮我说明月报怎么导出？"},
+		{op, op + "。", RelayRequest, op, op},
+		{op, "帮我说明项目甲月报的字段", RelayConsult, "", "帮我说明项目甲月报的字段"},
 		{ask, op, RelayRequest, op, ""},
 		{ask, "帮我删除项目乙", RelayConsult, "", ""},
 		{op, "替我提交其他项目", "", "", ""},
