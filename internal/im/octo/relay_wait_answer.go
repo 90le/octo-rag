@@ -56,6 +56,9 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 			return "", oi.ErrRelayDenied
 		}
 	}
+	if len(f.in.Assignments) == 1 && len(sources) == 1 && !sources[0].Local {
+		sources[0].Intent = f.in.Assignments[0].Intent
+	}
 	if !im.OctoTeamPolicyFor(f.channel).ShowNames {
 		for i := range sources {
 			if !sources[i].Local {
@@ -85,7 +88,7 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 		sources[0].DisplayName, sources[0].External = name, true
 	}
 	var model chat.Chat
-	if f.in.Model != nil && oi.RelayQuestionIntent(input.Question) != oi.RelayRequest {
+	if f.in.Model != nil && (len(sources) != 1 || sources[0].Intent != oi.RelayRequest) {
 		model, err = f.in.Model(ctx)
 		if err != nil {
 			model = nil
@@ -129,6 +132,15 @@ func (f *relayChannel) finishRelayGap(ctx context.Context, window relayWindow, t
 	return store.RelayGapAnswer(ctx, f.in.TenantID, f.origin, f.original)
 }
 
+func (f *relayChannel) intentFor(t oi.RelayTarget) string {
+	for _, part := range f.in.Assignments {
+		if part.Target == t {
+			return part.Intent
+		}
+	}
+	return ""
+}
+
 func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi.RelaySummarySource) (string, error) {
 	name, err := f.store.RelaySourceName(ctx, t)
 	if err != nil {
@@ -138,8 +150,8 @@ func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi
 		name = "外部智能体"
 	}
 	status := ""
-	if oi.RelayQuestionIntent(source.Question) == oi.RelayRequest {
-		status = oi.RelayReceiptStatus(source)
+	if f.intentFor(t) == oi.RelayRequest {
+		status = oi.RelayReceiptText(source)
 	}
 	return f.in.Cite(name, source.Text, status, func(c context.Context) error {
 		return f.CheckRelayOrigin(c, t, f.origin)
@@ -149,7 +161,8 @@ func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi
 func (f *relayChannel) leadEvidence(ctx context.Context, sources []oi.RelaySummarySource) (string, error) {
 	type evidence struct {
 		oi.RelaySummarySource
-		SourceRef string `json:"source_ref,omitempty"`
+		FilesOffered []attachmentOffer `json:"attachments,omitempty"`
+		SourceRef    string            `json:"source_ref,omitempty"`
 	}
 	data := make([]evidence, 0, len(sources))
 	index := 0
@@ -160,11 +173,22 @@ func (f *relayChannel) leadEvidence(ctx context.Context, sources []oi.RelaySumma
 				return "", oi.ErrRelayDenied
 			}
 			target := f.selected[index]
+			source.Intent = f.intentFor(target)
+			item.Intent = source.Intent
+			item.FilesOffered = f.attachmentOffers(ctx, target, source.Attachments)
 			if f.in.Track != nil {
 				f.in.Track(target.ID, func(c context.Context) error { return f.CheckRelayOrigin(c, target, f.origin) })
 			}
 			index++
-			if f.in.Cite != nil && source.Text != "" && (!source.Clarify || oi.RelayQuestionIntent(source.Question) == oi.RelayRequest) && !source.Insufficient {
+			if f.in.Cite != nil && (source.Text != "" || len(item.FilesOffered) > 0) && (!source.Clarify || source.Intent == oi.RelayRequest) && !source.Insufficient {
+				// The transport does not assert delivery. The authorized output
+				// journal reports each selected file after the Lead finishes.
+				if len(item.FilesOffered) > 0 {
+					source.Files = 0
+					if source.Text == "" {
+						source.Text = "已收到外部原件：" + item.FilesOffered[0].Name
+					}
+				}
 				marker, e := f.citation(ctx, target, source)
 				if e != nil {
 					return "", e

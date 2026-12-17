@@ -278,7 +278,7 @@ func TestMissingIssueHonorsAnswerEvidenceContract(t *testing.T) {
 	// success cannot make absence of RAG material into a “missing” issue.
 	releasePrincipal := testPrincipal()
 	releasePrincipal.MessageID = "release-message"
-	releaseCtx := answerevidence.WithContract(principalContext(releasePrincipal), "Claude 支持接入 Octo IM 吗？")
+	releaseCtx := answerevidence.WithContract(principalContext(releasePrincipal), "https://github.com/example/plugin 支持接入 Octo IM 吗？")
 	_, err = service.CreateIssue(releaseCtx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid)
 	answerevidence.RecordDocumentEvidence(releaseCtx)

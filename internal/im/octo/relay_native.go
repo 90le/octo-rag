@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -238,6 +239,10 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	}
 	if m.Type == 8 {
 		event.Kind = "file"
+		resolved, err := resolveOctoCDNURL(m.fileURL)
+		if err == nil && len(resolved) <= 2048 && validFileURL(resolved, false) && validGeneratedFilename(m.fileName) && path.Ext(m.fileName) != "" && m.fileSize >= 0 && m.fileSize <= maxAttachmentBytes {
+			event.FileName, event.FileSize, event.FileProof = m.fileName, m.fileSize, relayKey(m.fileURL)
+		}
 		return event
 	}
 	if m.MentionUID != "" && len(m.mentionEntities) != 0 {
@@ -341,8 +346,7 @@ func settleBody(messages []oi.RelayReply, after uint32) bool {
 }
 
 // A trailing progress card is not an answer or part of its replay boundary.
-// Retain a candidate attachment after a real answer, never finalize a file
-// alone. The caller must still verify a stable span and file authorization.
+// A verified native attachment may complete the reply without a text caption.
 func relayBodyEnd(messages []oi.RelayReply) int {
 	end := -1
 	for i, m := range messages {
@@ -351,7 +355,7 @@ func relayBodyEnd(messages []oi.RelayReply) int {
 			return -1
 		case m.Kind == "text" && m.Text != "" && !oi.RelayWaitingText(m.Text):
 			end = i
-		case m.Kind == "file" && end >= 0:
+		case m.Kind == "file" && (end >= 0 || m.FileProof != ""):
 			end = i
 		}
 	}

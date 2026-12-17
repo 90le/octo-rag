@@ -20,20 +20,20 @@ func TestRelayNaturalPurpose(t *testing.T) {
 		{"请依据授权文档正文概括为一句话，并附来源。", RelayConsult},
 		{"投放计划支持的城市与终端覆盖范围怎么确认？请依据授权文档正文给出一句话说明，并附来源。", RelayConsult},
 		{"删除记录", RelayConsult},
-		{"请授权管理员", "request"},
-		{"帮我删除记录后概括结果", "request"},
+		{"请授权管理员", RelayConsult},
+		{"帮我删除记录后概括结果", RelayConsult},
 		{"把所有记录删除", RelayConsult},
 		{"请说明如何删除旧项目。", RelayConsult},
 		{"如何执行 SQL 查询？", RelayConsult},
 		{"只说明怎么下载月报，不需要办理。", RelayConsult},
 		{"怎么导出月报？不要真的导出。", RelayConsult},
-		{"帮我导出上周的项目报表", RelayRequest},
+		{"帮我导出上周的项目报表", RelayConsult},
 		{"项目甲的月报导出需要哪些权限？", RelayConsult},
-		{"请帮我导出项目甲上周的报表", RelayRequest},
-		{"帮我导出上周的月报", RelayRequest},
-		{"帮我导出项目甲的报表", RelayRequest},
-		{"帮我导出项目甲上周报表，然后说明如何下载。", RelayRequest},
-		{"如何下载？请导出项目甲上周报表", RelayRequest},
+		{"请帮我导出项目甲上周的报表", RelayConsult},
+		{"帮我导出上周的月报", RelayConsult},
+		{"帮我导出项目甲的报表", RelayConsult},
+		{"帮我导出项目甲上周报表，然后说明如何下载。", RelayConsult},
+		{"如何下载？请导出项目甲上周报表", RelayConsult},
 		{"只问甲，别让其他人看到", ""},
 		{"请代我审批并导出上周报表", ""},
 		{"请转发给 @someone", ""},
@@ -61,20 +61,9 @@ func TestRelayNaturalPurpose(t *testing.T) {
 }
 
 func TestRelayNaturalEvidence(t *testing.T) {
-	for answer, want := range map[string]string{
-		"已提交，等待处理":         "accepted",
-		"已受理，待本人确认":        "confirmation",
-		"需要本人认证":           "confirmation",
-		"导出成功，文件见附件":       "reported_complete",
-		"尚未完成":             "unknown",
-		"没有权限办理":           "refused",
-		"已完成部分步骤，无法确认最终结果": "unknown",
-	} {
-		require.Equal(t, want, RelayActionResult(answer), answer)
+	for _, body := range []string{"已受理，审批后将在原页面显示", "资料截至2020年。", "已完成第一步，尚未生成附件", "业务编号 123456789，详见 https://example.invalid/guide"} {
+		require.Equal(t, "外部智能体回执（未独立核实）\n\n"+body, RelayReceiptText(RelaySummarySource{Text: body}))
 	}
-	require.True(t, RelayNeedsCurrentEvidence("最新口径是什么", "资料截至2020年。"))
-	require.False(t, RelayNeedsCurrentEvidence("2020年口径是什么", "资料截至2020年。"))
-	require.False(t, RelayNeedsCurrentEvidence("当前口径是什么", "无权访问，资料截至2020年。"))
 }
 
 func TestRelayLegacyEnableCannotExpandPurpose(t *testing.T) {

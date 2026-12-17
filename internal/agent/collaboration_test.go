@@ -1053,3 +1053,19 @@ type optionalTeamPromptTool struct{ agenttools.BaseTool }
 func (*optionalTeamPromptTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
 	return nil, collaboration.ErrScope
 }
+
+func TestMemberResumeWaitOnly(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want bool
+	}{
+		{`{ "action": "wait" }`, true},
+		{`{"action":"assign"}`, false},
+		{`{"action":"wait","assignments":[]}`, false},
+		{`{"action":"assign","action":"wait"}`, false},
+	} {
+		if got := isMemberWait(PendingCall{Name: "delegate_agent", Arguments: tc.args}); got != tc.want {
+			t.Fatal(tc.args, got)
+		}
+	}
+}

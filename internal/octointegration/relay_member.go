@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -134,4 +135,15 @@ func (s *RelayStore) DeliverRelayMember(ctx context.Context, o RelayOrigin, ref 
 		return SingleRelayStep{}, ErrRelayDenied
 	}
 	return s.resumeSingleRelay(ctx, ref.Target.TenantID, o, ref.TurnID, &ref)
+}
+
+// MatchesRelayMemberEvidence authenticates the original observation before
+// a new question can reuse that remote subarea.
+func MatchesRelayMemberEvidence(t RelayTarget, turn RelayTurn, child string, page RelayReplyPage) bool {
+	span, err := readReplySpan(page, t, child, turn.QuestionID, 0)
+	if err != nil || span.terminal.Seq == 0 || span.terminal.Seq != turn.CursorSeq {
+		return false
+	}
+	raw, err := json.Marshal(span.parts)
+	return err == nil && turn.AnswerRef == relayDigest(turn.ID, turn.QuestionID, string(raw))
 }

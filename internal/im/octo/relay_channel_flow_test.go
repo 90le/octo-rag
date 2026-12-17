@@ -46,6 +46,7 @@ type relayFlow struct {
 	recipients             sync.Map
 	sentQuestions          sync.Map
 	editedQuestion         atomic.Bool
+	additionalFlow         bool
 }
 
 func newRelayFlow(t *testing.T) *relayFlow {
@@ -193,6 +194,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
 		case dest + "/members":
 			extra := ""
+			if f.additionalFlow {
+				extra = `,{"uid":"third_bot","role":0,"owner_uid":"four","robot":1}`
+			}
 			if f.changed.Load() {
 				extra = `,{"uid":"new","role":0,"robot":0}`
 			}
@@ -241,6 +245,15 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 					return
 				}
 				recipient := p.Mention.UIDs[0]
+				if f.additionalFlow && strings.Contains(p.Content, "进一步") {
+					bound, seen := f.recipients.Load(request.Channel)
+					if !seen || bound != recipient {
+						t.Error("followup did not reuse the authorized child")
+					}
+					f.sentQuestions.Store(request.Channel+"-4", p.Content)
+					writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":4}`)
+					return
+				}
 				if strings.Contains(p.Content, "原问题：") && (strings.Contains(p.Content, "Sample") || strings.Contains(p.Content, "依据不足")) {
 					t.Error("supplement copied the wrong product or a prior reply")
 				}
@@ -285,14 +298,20 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(400)
 			}
 		case "/v1/bot/messages/sync":
-			if request.Start == 1 {
-				if v, ok := f.sentQuestions.Load(request.Channel); ok {
+			if request.Start == 1 || request.Start == 4 {
+				key, id := request.Channel, 500
+				if request.Start == 4 {
+					key += "-4"
+					id = 600
+				}
+				if v, ok := f.sentQuestions.Load(key); ok {
 					body := v.(string)
 					if f.editedQuestion.Load() {
 						body += " changed"
 					}
 					data, _ := json.Marshal(body)
-					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":500,"message_seq":1,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["expert_bot"]}}}]}`, request.Channel, data)
+					recipient, _ := f.recipients.Load(request.Channel)
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":%d,"message_seq":%d,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["%s"]}}}]}`, request.Channel, id, request.Start, data, recipient)
 					return
 				}
 			}
@@ -323,6 +342,10 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			if !ok {
 				t.Error("poll before question")
 				w.WriteHeader(400)
+				return
+			}
+			if request.Start == 5 && f.additionalFlow {
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":5,"from_uid":"%s","payload":{"type":1,"content":"补充答复\n[RELAY_DONE]","reply":{"message_id":600}}}]}`, request.Channel, recipient)
 				return
 			}
 			if request.Start == 5 {

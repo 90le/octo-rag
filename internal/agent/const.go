@@ -123,7 +123,7 @@ func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
 		return time.Duration(agenttools.WorkWaitSeconds(raw))*time.Second + workWaitToolSlack
 	}
 	switch toolName {
-	case agenttools.ToolConsultProduct, "consult_team":
+	case agenttools.ToolConsultProduct, agenttools.ToolDelegateAgent, "consult_team":
 		return 180 * time.Second
 	case "shell_exec":
 		return shellExecToolTimeout

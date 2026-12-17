@@ -11,11 +11,22 @@ import (
 	"unicode/utf8"
 )
 
+// RelayFile binds an authenticated file event to its native question.
+// Only the proof of the URL is retained.
+type RelayFile struct {
+	ID, Child, Question, Name, Proof string
+	Seq                              uint32
+	Size                             int64
+}
+
 // RelayReply is a normalized, authenticated platform event. VerifiedQuestionID
 // is an out-of-band correlation from the transport, never inferred from text,
 // proximity, a quiet period, or a client-supplied ID. An explicit quote wins.
 // A reader can also finalize a stable body after checking its association.
 type RelayReply struct {
+	FileName                         string `json:"file_name,omitempty"`
+	FileSize                         int64  `json:"file_size,omitempty"`
+	FileProof                        string `json:"file_proof,omitempty"`
 	Seq                              uint32
 	ID, GroupID, SubareaID, SenderID string
 	QuoteID, VerifiedQuestionID      string
@@ -42,6 +53,7 @@ type RelayReplyReader interface {
 // RelayReplyResult contains untrusted answer material and candidate file message
 // IDs only. A caller must independently claim delivery and check file access.
 type RelayReplyResult struct {
+	Attachments  []RelayFile
 	Insufficient bool
 	Status       string // waiting, unverified, ready, clarification or timeout
 	Text         string
@@ -270,6 +282,13 @@ func (span replySpan) result() RelayReplyResult {
 		switch m.Kind {
 		case "file":
 			r.Files = append(r.Files, m.ID)
+			if m.FileProof != "" {
+				question := m.QuoteID
+				if question == "" {
+					question = m.VerifiedQuestionID
+				}
+				r.Attachments = append(r.Attachments, RelayFile{ID: m.ID, Child: m.SubareaID, Question: question, Seq: m.Seq, Name: m.FileName, Size: m.FileSize, Proof: m.FileProof})
+			}
 		case "text":
 			chunks = append(chunks, m.Text)
 		case "card":

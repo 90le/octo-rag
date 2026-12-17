@@ -2,12 +2,13 @@ package im
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
 	"unicode"
 
-	"github.com/Tencent/WeKnora/internal/answerevidence"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -20,6 +21,9 @@ type (
 )
 
 type externalSources struct {
+	parse    func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
+	files    externalFileSelection
+	adopted  map[string]bool
 	checks   map[string]func(context.Context) error
 	mu       sync.Mutex
 	items    []externalSource
@@ -123,15 +127,28 @@ var (
 	externalFooter = regexp.MustCompile(`(?m)^[ \t]*(?:\*\*)?外部智能体来源[：:][^\n]*`)
 )
 
-func (s *externalSources) bind(ctx context.Context) context.Context {
-	return answerevidence.WithExternalSupport(ctx, func(_ string) bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		// The presence of authenticated member material establishes a
-		// business evidence path. A formatting omission is not a reason
-		// to trigger a source-code lookup or repeat a remote request.
-		return len(s.items) > 0 || len(s.checks) > 0
-	})
+// cite records an explicit provenance decision by the Lead, independently
+// of any prose, formatting or numbers in the answer.
+func (s *externalSources) cite(refs []string) error {
+	if s == nil || len(refs) == 0 {
+		return errors.New("请选择本轮已收到的来源")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	resolved := map[string]bool{}
+	for _, ref := range refs {
+		for _, it := range s.items {
+			if ref == it.token {
+				resolved[it.token] = true
+				break
+			}
+		}
+		if !resolved[ref] {
+			return ErrScopeDenied
+		}
+	}
+	s.adopted = resolved
+	return nil
 }
 
 func renderExternalSources(ctx context.Context, answer string) string {
@@ -140,7 +157,7 @@ func renderExternalSources(ctx context.Context, answer string) string {
 		return answer
 	}
 	s.mu.Lock()
-	items, expected := append([]externalSource(nil), s.items...), s.expected
+	items, expected, adopted := append([]externalSource(nil), s.items...), s.expected, s.adopted
 	s.mu.Unlock()
 	answer = externalFooter.ReplaceAllString(answer, "")
 	var names []string
@@ -154,7 +171,7 @@ func renderExternalSources(ctx context.Context, answer string) string {
 		if it.status != "" {
 			receipts = append(receipts, it.name+"："+it.status)
 		}
-		if it.status == "" && !strings.Contains(answer, it.token) && !quotedExternal(answer, it.evidence) {
+		if it.status == "" && !adopted[it.token] && !strings.Contains(answer, it.token) && !quotedExternal(answer, it.evidence) {
 			continue
 		}
 		if !seen[it.name] {
@@ -167,11 +184,10 @@ func renderExternalSources(ctx context.Context, answer string) string {
 		if len(receipts) < expected {
 			receipts = append(receipts, "未取得可核实的办理结果，请核对原请求，勿重复提交。")
 		}
-		// Keep the Lead's explanation, links and other members' results.
-		// Only unsupported completion claims in the generated draft are
-		// qualified. Remote material itself was passed through unchanged.
-		body = qualifyLeadReceipt(body, items)
-		body = strings.TrimSpace(body + "\n\n" + strings.Join(receipts, "\n"))
+		// Execution is a separate provenance channel. An action response is
+		// its actual receipt, never a model-generated substitute. Preserve
+		// independently sourced knowledge and the complete external record.
+		body = receiptWithContext(answer, items, receipts, adopted)
 	}
 	if len(names) > 0 && body != "" {
 		body += "\n\n外部智能体来源：" + strings.Join(names, "、")
@@ -198,4 +214,23 @@ func quotedExternal(answer, body string) bool {
 		}
 	}
 	return false
+}
+
+// The authenticated receipt already includes the member's full text. Only
+// include additional notes grounded in independently returned material.
+// Never use a verb classifier to edit, grade or discard a member's reply.
+func receiptWithContext(draft string, items []externalSource, receipts []string, adopted map[string]bool) string {
+	var blocks []string
+	for _, paragraph := range strings.Split(draft, "\n\n") {
+		if strings.TrimSpace(paragraph) == "" {
+			continue
+		}
+		for _, it := range items {
+			if it.status == "" && (adopted[it.token] || strings.Contains(paragraph, it.token) || quotedExternal(paragraph, it.evidence)) {
+				blocks = append(blocks, strings.TrimSpace(externalMarker.ReplaceAllString(paragraph, "")))
+				break
+			}
+		}
+	}
+	return strings.Join(append(blocks, strings.Join(receipts, "\n")), "\n\n")
 }

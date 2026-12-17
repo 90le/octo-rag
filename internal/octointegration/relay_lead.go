@@ -12,6 +12,11 @@ import (
 
 // Historical receipts contain only an excerpt digest. Do not broaden their
 // proof when recovering an interrupted task. New delegations skip this check.
+var (
+	relayOperation    = regexp.MustCompile(`(?i)导出|下载|上传|查数|取数|跑数|执行|运行|重试|发邮件|发送|发消息|重启|部署|删除|新建|创建|下单|办理|开通|关闭|启用|停用|审批|更新|写入|修改|提交|授权|支付|转账|清空|转发|注销|重置|删掉|代办|打款|生成(?:一份|文件|报告|报表|月报)|\b(?:execute|run|export|send|forward|upload|download|reboot|deploy|delete|truncate|drop|insert|update|select|create|submit|approve)\b`)
+	relayScopeProject = regexp.MustCompile(`(?i)(?:项目|账户|账号|客户)(?:(?:名|名称)?[：:为是][a-z0-9一-龥_-]+|[a-z0-9甲乙丙丁])|[a-z0-9甲乙丙丁][a-z0-9_-]{0,31}(?:项目|账户|客户)|[《「【][^》」】]{1,40}[》」】](?:项目|账户|客户)|\bproject\s+[\w-]+`)
+	relayPeriod       = regexp.MustCompile(`(?:本|上|下|这|今|昨|前|近|过往|过去|最近|\d+)(?:一|个|周|天|日|月|季|年)|[0-9]{4}-[0-9]{1,2}|(?i)\b(?:this|last) (?:week|month|year)\b`)
+)
 var leadQualifier = regexp.MustCompile(`(?i)不|别|勿|禁|无须|无需|除|仅|只|限|忽略|改为|而非|截至|截止|之前|之后|最新|当前|现在|目前|今天|明天|昨天|去年|今年|明年|\d{4}|\b(?:not|no|never|don't|only|except|exclude|before|after|today|yesterday|until|current|latest)\b`)
 
 // Map a model-selected interval back to native bytes. Refuse a cut through a
@@ -98,62 +103,51 @@ func ValidLeadRelayQuestion(original, proposed string) bool {
 	return ok && native == proposed
 }
 
-// LeadRelayQuestion validates a task composed by the current Lead. Consultation
-// wording belongs to the Lead. Only the employee can authorize an action.
+// LeadRelayQuestion is the compatibility path for informational tasks.
+// A generated question never supplies authorization for a remote action.
 func LeadRelayQuestion(original, proposed string) (string, bool) {
+	return AuthorizeLeadRelay(original, proposed, RelayConsult, "")
+}
+
+// AuthorizeLeadRelay checks an explicit task envelope. The caller binds
+// authorization to the employee's immutable original, never the model's
+// proposal. A request always transmits that exact original to one recipient.
+func AuthorizeLeadRelay(original, proposed, intent, authorization string) (string, bool) {
 	original, proposed = strings.TrimSpace(original), strings.TrimSpace(proposed)
-	if proposed == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+	if RelayQuestionIntent(original) == "" {
 		return "", false
 	}
-	if original != proposed && !preservesRequestedWork(original, proposed) {
-		return "", false
-	}
-	switch RelayQuestionIntent(original) {
-	case RelayConsult:
-		if RelayQuestionIntent(proposed) != RelayConsult {
-			return "", false
-		}
+	switch intent {
 	case RelayRequest:
-		if RelayQuestionIntent(proposed) == "" {
+		if strings.TrimSpace(authorization) != original || (proposed != "" && original != proposed) {
 			return "", false
 		}
+		return original, true
+	case "", RelayConsult:
+		// The Lead may compose a task in its own voice, but cannot introduce
+		// a new first-person delegation as if it were quoted from the employee.
+		// Check agency, not business verbs, tool selection or punctuation.
+		if strings.Join(strings.Fields(original), "") != strings.Join(strings.Fields(proposed), "") && claimsEmployeeVoice(proposed) {
+			return "", false
+		}
+		if authorization != "" || RelayQuestionIntent(proposed) == "" || strings.IndexFunc(proposed, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+			return "", false
+		}
+		return proposed, true
 	default:
 		return "", false
 	}
-	return proposed, true
 }
 
-// Check changes to the employee's requested operation, not the external
-// agent's choice of tools. The Lead can restate a question or supply context.
-// A new imperative, changed recipient, or expanded object needs a new decision
-// by the employee. Do not infer permission from a shared action category.
-func preservesRequestedWork(original, proposed string) bool {
-	operations := func(text string) map[string]bool {
-		work := map[string]bool{}
-		for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,;；。！？?!\n", r) }) {
-			part = strings.Join(strings.Fields(part), "")
-			at := relayOperation.FindStringIndex(part)
-			if at == nil {
-				continue
-			}
-			prefix := part[:at[0]]
-			if relayAskAction.MatchString(part) || prefix == "" || strings.ContainsAny(prefix, "把将") {
-				start := at[0]
-				if x := strings.IndexAny(prefix, "把将"); x >= 0 {
-					start = x
-				}
-				work[part[start:]] = true
-			}
-		}
-		return work
-	}
-	wanted := operations(original)
-	for purpose := range operations(proposed) {
-		if !wanted[purpose] {
-			return false
+func claimsEmployeeVoice(text string) bool {
+	text = strings.ToLower(norm.NFKC.String(text))
+	compact := strings.Join(strings.Fields(text), "")
+	for _, claim := range []string{"帮我", "替我", "代我", "我授权", "我批准", "我同意", "onmybehalf", "iauthorize", "iapprove"} {
+		if strings.Contains(compact, claim) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // Compare disclosure boundaries only. Do not infer subjects or task counts.
@@ -169,6 +163,7 @@ func leadDisclosureKey(text string) string {
 type leadRelayAssignment struct {
 	target             RelayTarget
 	original, question string
+	intent             string
 }
 
 // Scope, role and target eligibility are checked by the channel. This gate
@@ -190,12 +185,24 @@ func (in *RelayRouteInput) BindLeadRelay(target RelayTarget, question string) er
 // to authorized target snapshots. A binding cannot choose another destination,
 // change the task, or cause the discovery model to run during reauthorization.
 func (in *RelayRouteInput) BindLeadRelays(targets []RelayTarget, questions []string) error {
+	return in.BindLeadTasks(targets, questions, make([]string, len(questions)), make([]string, len(questions)))
+}
+
+// BindLeadTasks binds the Lead's declarations to the already-authorized
+// recipient snapshots. Requests cannot be split or broadcast.
+func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, intents, authorizations []string) error {
+	if len(intents) != len(targets) || len(authorizations) != len(targets) {
+		return ErrRelayDenied
+	}
 	var assignments [3]leadRelayAssignment
 	if in.LocalOnly || len(targets) == 0 || len(targets) > len(assignments) || len(targets) != len(questions) || in.lead[0].target.ID != "" {
 		return ErrRelayDenied
 	}
 	for i, t := range targets {
-		q, valid := LeadRelayQuestion(in.Question, questions[i])
+		if intents[i] == RelayRequest && len(targets) != 1 {
+			return ErrRelayDenied
+		}
+		q, valid := AuthorizeLeadRelay(in.Question, questions[i], intents[i], authorizations[i])
 		if !t.Enabled || t.Revision < 1 || t.TenantID == 0 || !validID(t.ID) || !valid {
 			return ErrRelayDenied
 		}
@@ -212,7 +219,7 @@ func (in *RelayRouteInput) BindLeadRelays(targets []RelayTarget, questions []str
 				return ErrRelayDenied
 			}
 		}
-		assignments[i] = leadRelayAssignment{target: t, original: in.Question, question: q}
+		assignments[i] = leadRelayAssignment{target: t, original: in.Question, question: q, intent: intents[i]}
 	}
 	in.lead = assignments
 	in.Planner = NewRelayPlanner(nil)

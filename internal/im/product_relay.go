@@ -25,10 +25,10 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
+	RegisterFile                                      func(ExternalAgentFile) string
 	Track                                             func(string, func(context.Context) error)
 	Collect                                           func(string) error
 	PriorTargets                                      []ProductAssignment
-	OfferFollowup                                     func(context.Context, string, func(context.Context, string) error) error
 	Cite                                              func(string, string, string, func(context.Context) error) string
 	Discover                                          func([]ProductCapability)
 	Assignments                                       []ProductAssignment
@@ -135,15 +135,15 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 		turn.lead = lead
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
 		in.Cite = req.sources.register
+		in.RegisterFile = req.sources.registerFile
 		in.Track = req.sources.track
 		in.Review = lead.review
-		in.OfferFollowup = lead.offerFollowup
 		in.Assignments = lead.assignments
 		if lead.collect != nil {
 			// The first worker alone owns the employee reply. Rechecks for
 			// additional evidence live until that parent turn is closed.
 			in.Collect, in.PriorTargets = lead.collect, lead.prior
-			in.OfferFollowup, in.Review = nil, nil
+			in.Review = nil
 			in.Reply = func(context.Context, string) error { return ErrScopeDenied }
 			turn.ctx = ctx
 		}

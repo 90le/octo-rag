@@ -2397,6 +2397,9 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	}
 	if req.octoBinding != nil {
 		req.sources = &externalSources{}
+		if s.documentReader != nil {
+			req.sources.parse = s.documentReader.Read
+		}
 		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
 	}
 	if s.handleProductRelay(ctx, req) {
@@ -2514,11 +2517,15 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	// Never stream a child's output or an intermediate parent answer to IM.
 	streamDisabled := req.channel.OutputMode == "full"
 	var lead *leadConsultation
-	if req.sources != nil && (len(req.productCapabilities) > 0 || collaboration.FixedTeamFromContext(ctx) != nil) {
-		ctx = req.sources.bind(ctx)
-	}
+
 	planConfig := types.CollaborationConfigFromContext(ctx)
-	if len(req.productCapabilities) > 0 && (collaboration.FixedTeamFromContext(ctx) == nil || (planConfig != nil && planConfig.Mode == types.CollaborationModeAuto)) {
+	fixedTeam := collaboration.FixedTeamFromContext(ctx)
+	if fixedTeam != nil && (planConfig == nil || planConfig.Mode != types.CollaborationModeAuto) {
+		// Fixed membership cannot be bypassed. The entry still owns files
+		// and source attribution from members chosen by the coordinator.
+		req.productCapabilities = nil
+	}
+	if len(req.productCapabilities) > 0 || (fixedTeam != nil && req.sources != nil) {
 		lead = s.newLeadConsultation(ctx, req)
 		defer lead.close()
 		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)

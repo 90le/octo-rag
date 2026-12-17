@@ -72,7 +72,7 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 		in := ProductRelayInput{
 			TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 			AccountID: b.accountID, ScopeID: b.scopeID, Channel: live, Message: &msg, Scope: &scope,
-			AgentPolicy: req.agent.Config.Collaboration.Clone(), Fixed: fixed, Recheck: local.recheck, Cite: req.sources.register, Track: req.sources.track,
+			AgentPolicy: req.agent.Config.Collaboration.Clone(), Fixed: fixed, Recheck: local.recheck, Cite: req.sources.register, RegisterFile: req.sources.registerFile, Track: req.sources.track,
 			Local: local.local, LocalGap: local.localGap, Reply: func(context.Context, string) error { return ErrScopeDenied },
 			expertPolicy: func() *types.CollaborationConfig { return team.Config.Clone() },
 		}
@@ -142,11 +142,6 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 		}
 		if !req.sources.reserve(in.Assignments) {
 			return nil, ErrScopeDenied
-		}
-		for _, task := range in.Assignments {
-			if oi.RelayQuestionIntent(task.Question) == oi.RelayRequest {
-				req.sources.expectReceipt()
-			}
 		}
 		fixed := in.Fixed
 		handled, err := relay.RunProductRelay(ctx, in)

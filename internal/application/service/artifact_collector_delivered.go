@@ -80,3 +80,20 @@ func (c *ArtifactCollector) DiscardDeliveredText(
 	}
 	return c.fileService.DeleteFile(cleanupCtx, artifact.URL)
 }
+
+// PersistExternalOriginal stores authorized native bytes in a new parent-owned
+// object. Never preserve an external address in a message or resource record.
+func (c *ArtifactCollector) PersistExternalOriginal(ctx context.Context, sessionID, messageID string, tenant uint64, name string, data []byte, authorize func(context.Context) error) (types.MessageArtifact, error) {
+	sid, ok := types.SessionIDFromContext(ctx)
+	tid, valid := types.SessionTenantIDFromContext(ctx)
+	if !ok || !valid || sid != sessionID || tid != tenant || tenant == 0 || sessionID == "" || messageID == "" || c == nil || c.fileService == nil || authorize == nil ||
+		name == "" || name != path.Base(name) || name == "." || name == ".." || strings.ContainsAny(name, "\\\r\n\x00") || len(name) > 255 || !utf8.ValidString(name) ||
+		len(data) == 0 || len(data) > 20<<20 || ctx.Err() != nil || authorize(ctx) != nil {
+		return types.MessageArtifact{}, errors.New("invalid external original")
+	}
+	file, stored := c.persistBytes(ctx, sessionID, messageID, tenant, sandbox.RemoteDirEntry{Name: name}, data, artifactContentHash(data), authorize)
+	if !stored {
+		return types.MessageArtifact{}, errors.New("external original persistence failed")
+	}
+	return file, nil
+}

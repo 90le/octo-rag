@@ -47,7 +47,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	recoverLead := claimed != 0 && strings.HasPrefix(prior.Child, "lead:")
 	additional := in.Collect != nil
 	if additional {
-		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) > 2 {
+		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) > 4 {
 			return true, oi.ErrRelayDenied
 		}
 		recoverLead = false
@@ -125,9 +125,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if recoverLead {
-		var expanded int64
-		if db.Model(&relayClaim{}).Where("tenant_id=? AND kind='lead_members' AND request_key=? AND seq>1", a.tenantID, prior.RequestKey).Count(&expanded).Error != nil || expanded > 0 {
+		var snapshot relayClaim
+		if db.Where("tenant_id=? AND kind='lead_members' AND request_key=?", a.tenantID, prior.RequestKey).Limit(1).Find(&snapshot).Error != nil {
 			return true, oi.ErrRelayDenied
+		}
+		if snapshot.Seq > 1 {
+			return true, f.recoverMembers(ctx, prior, snapshot, original)
 		}
 		target, ok := f.candidates[prior.TargetID]
 		if !ok || target.Revision != prior.Revision || in.Recheck(ctx) != nil {
@@ -147,6 +150,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		f.recoverTurn = turns[0].ID
 		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
+		if strings.HasPrefix(snapshot.Child, "request:") {
+			if question != original {
+				return true, oi.ErrRelayDenied
+			}
+			in.Assignments[0].Intent, in.Assignments[0].Authorization = oi.RelayRequest, original
+		}
 		f.in.Assignments = in.Assignments
 		input, err = f.LoadRelayInput(ctx, a.tenantID, o, f.original)
 		if err != nil {
@@ -190,7 +199,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if additional {
 		return true, f.collectAdditional(ctx, prior)
 	}
-	newTopic := strings.Contains(original, "新话题") || strings.Contains(original, "重新开始")
+	newTopic := len(in.Assignments) == 0 && (strings.Contains(original, "新话题") || strings.Contains(original, "重新开始"))
+	if len(in.Assignments) == 1 && in.Assignments[0].Intent == oi.RelayRequest {
+		newTopic = true
+	}
 	// A newly delegated task cannot be blocked by legacy follow-up phrasing.
 	// Context is opt-in and cannot change the authorized recipient.
 	continuing := len(in.Assignments) == 1 && in.Assignments[0].ContinueTopic

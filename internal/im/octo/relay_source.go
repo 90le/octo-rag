@@ -225,7 +225,7 @@ func assignedRelayQuestion(original, folded string, t oi.RelayTarget, assignment
 		if a.Target != t {
 			continue
 		}
-		native, ok := oi.LeadRelayQuestion(original, a.Question)
+		native, ok := oi.AuthorizeLeadRelay(original, a.Question, a.Intent, a.Authorization)
 		if ok && strings.Join(strings.Fields(norm.NFKC.String(native)), " ") == folded {
 			return native, true
 		}

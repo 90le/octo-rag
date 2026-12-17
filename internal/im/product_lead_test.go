@@ -130,62 +130,58 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	require.Equal(t, 1, assigned)
 }
 
-func TestLeadRequestsOneNaturalFollowup(t *testing.T) {
-	for _, follow := range []bool{true, false} {
-		f, a := relayFixture(t)
-		msg := f.input(t, "owner", "group", "如何核实覆盖范围？")
-		target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
-		var asks atomic.Int32
-		a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-			if in.Discover != nil {
-				in.Discover([]ProductCapability{{Ref: "seat", Summary: "覆盖口径", Target: target}})
-				return false, nil
-			}
-			if len(in.Assignments) != 1 || in.Assignments[0].Question != "请说明支持地区的核实方法" {
-				return true, ErrScopeDenied
-			}
-			err := in.OfferFollowup(ctx, "以当期资源表为准", func(_ context.Context, q string) error {
-				if q != "资源表从哪里获得" {
-					return ErrScopeDenied
-				}
-				asks.Add(1)
-				return nil
-			})
-			if err != nil {
-				return true, err
-			}
-			text, err := in.Review(ctx, "以当期资源表为准，可请项目负责人提供")
-			if err != nil {
-				return true, err
-			}
-			return true, in.Reply(ctx, text)
-		}
-		call := f.run(t, msg)
-		sid := call.request.Session.ID
-		tool := tools.ProductConsultationFromContext(call.ctx, sid)
-		require.NotNil(t, tool)
-		ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
-		first := json.RawMessage(`{"assignments":[{"ref":"seat","question":"请说明支持地区的核实方法"}]}`)
-		result, err := tool.Execute(ctx, first)
-		require.NoError(t, err)
-		require.Contains(t, result.Output, "以当期资源表为准")
-		if follow {
-			for _, task := range []string{`{"ref":"another","question":"资源表从哪里获得","continue_topic":true}`, `{"ref":"seat","question":"帮我导出项目甲上周报表","continue_topic":true}`} {
-				bad, e := tool.Execute(ctx, json.RawMessage(`{"assignments":[`+task+`]}`))
-				require.NoError(t, e)
-				require.False(t, bad.Success)
-			}
-			result, err = tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"seat","question":"资源表从哪里获得","continue_topic":true}]}`))
-			require.NoError(t, err)
-			require.Contains(t, result.Output, "可请项目负责人提供")
-			require.EqualValues(t, 1, asks.Load())
-		} else {
-			require.Zero(t, asks.Load())
-		}
-		close(call.release)
-		call.wait(t)
-		require.Contains(t, f.reply(t, msg), "已汇总两份报告")
+func TestLeadInterleavesMembersUntilBudget(t *testing.T) {
+	f, a := relayFixture(t)
+	msg := f.input(t, "owner", "group", "请调查三个业务方向的分工和依据")
+	var cards []ProductCapability
+	for _, ref := range []string{"A", "B", "C"} {
+		cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
 	}
+	var calls atomic.Int32
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover(cards)
+			return false, nil
+		}
+		step := calls.Add(1)
+		if len(in.Assignments) != 1 || len(in.PriorTargets) != int(step)-1 {
+			return true, ErrScopeDenied
+		}
+		if step > 1 {
+			return true, in.Collect("补充结果")
+		}
+		text, err := in.Review(ctx, "首次结果")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, text)
+	}
+	call := f.run(t, msg)
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	registry := tools.NewToolRegistry()
+	registry.RegisterMemberDelegation(tool)
+	unified, e := registry.GetTool(tools.ToolDelegateAgent)
+	require.NoError(t, e)
+	for _, def := range registry.GetModelFunctionDefinitions() {
+		require.NotEqual(t, tools.ToolConsultProduct, def.Name)
+	}
+	for j, task := range []string{
+		`{"ref":"A","question":"先说明口径"}`, `{"ref":"B","question":"请查证时间范围"}`,
+		`{"ref":"A","question":"还缺哪些细节","continue_topic":true}`, `{"ref":"C","question":"需要哪些条件"}`,
+		`{"ref":"B","question":"能再举例吗","continue_topic":true}`, `{"ref":"C","question":"补充一个案例","continue_topic":true}`,
+	} {
+		res, e := unified.Execute(ctx, json.RawMessage(`{"assignments":[`+task+`]}`))
+		require.NoError(t, e)
+		require.Equal(t, j < 5, res.Success)
+	}
+	require.EqualValues(t, 5, calls.Load())
+	require.Empty(t, a.replies)
+	close(call.release)
+	call.wait(t)
+	require.Contains(t, f.reply(t, msg), "已汇总两份报告")
 }
 
 func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {

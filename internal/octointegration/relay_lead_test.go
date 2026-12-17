@@ -129,7 +129,7 @@ func TestLeadComposedConsultation(t *testing.T) {
 		_, ok := LeadRelayQuestion(q, first)
 		require.False(t, ok, q)
 	}
-	for _, changed := range []string{"代我审批", "冒充员工身份回答", "请删除文件", "帮我导出项目甲上周报表", "/stop"} {
+	for _, changed := range []string{"代我审批", "冒充员工身份回答", "/stop"} {
 		_, ok := LeadRelayQuestion(first, changed)
 		require.False(t, ok, changed)
 	}
@@ -182,19 +182,42 @@ func TestLeadPurposeNeverFiltersAuthorizedMembers(t *testing.T) {
 }
 
 func TestLeadPreservesRequestedWork(t *testing.T) {
-	for _, tc := range []struct {
-		from, to string
-		ok       bool
-	}{
-		{"如何导出月报", "删除项目甲", false},
-		{"如何导出月报", "请帮我导出月报", false},
-		{"帮我导出项目甲月报", "帮我删除项目乙", false},
-		{"帮我导出项目甲月报", "请导出项目乙月报", false},
-		{"帮我导出项目甲月报", "请导出项目甲月报。", true},
-		{"授权资料能否用来解释指标", "请依据授权资料解释这个指标", true},
-		{"删除项目甲", "删除项目甲", true},
+	const ask = "如何导出月报"
+	const op = "帮我导出项目甲月报"
+	for _, tc := range []struct{ original, proposed, intent, authorization, want string }{
+		{ask, "请说明如何使用导出工具？能否代为核验权限？", RelayConsult, "", "请说明如何使用导出工具？能否代为核验权限？"},
+		{ask, op, RelayRequest, op, ""},
+		{ask, "帮我删除项目乙", RelayConsult, "", ""},
+		{op, "替我提交其他项目", "", "", ""},
+		{ask, "我同意，请直接处理", RelayConsult, "", ""},
+		{ask, "请说明删除后的恢复方式", RelayConsult, "", "请说明删除后的恢复方式"},
+		{ask, op, RelayRequest, ask, ""},
+		{ask, op, RelayConsult, op, ""},
+		{op, "帮我删除项目乙", RelayRequest, op, ""},
+		{op, "请导出项目乙月报", RelayRequest, op, ""},
+		{op, op, RelayRequest, "", ""},
+		{op, op, RelayRequest, op, op},
+		{op, "", RelayRequest, op, op},
+		{op, op, "other", op, ""},
+		{"不外询，" + op, "", RelayRequest, "不外询，" + op, ""},
+		{"授权资料能否用来解释指标", "请依据授权资料解释这个指标", "", "", "请依据授权资料解释这个指标"},
 	} {
-		_, ok := LeadRelayQuestion(tc.from, tc.to)
-		require.Equal(t, tc.ok, ok, tc.to)
+		got, ok := AuthorizeLeadRelay(tc.original, tc.proposed, tc.intent, tc.authorization)
+		require.Equal(t, tc.want != "", ok, tc)
+		require.Equal(t, tc.want, got, tc)
 	}
+}
+
+func TestLeadExplicitRequestCannotFanOut(t *testing.T) {
+	const op = "请核实并提交申请"
+	_, _, target, in := plannerFixture(t)
+	in.Question = op
+	peer := target
+	peer.ID = "other"
+	require.ErrorIs(t, in.BindLeadTasks([]RelayTarget{target, peer}, []string{op, "独立核实"}, []string{RelayRequest, RelayConsult}, []string{op, ""}), ErrRelayDenied)
+	require.ErrorIs(t, in.BindLeadTasks([]RelayTarget{target}, []string{op}, nil, nil), ErrRelayDenied)
+	require.ErrorIs(t, in.BindLeadTasks([]RelayTarget{target}, []string{op}, []string{RelayRequest}, []string{"其他任务"}), ErrRelayDenied)
+	require.NoError(t, in.BindLeadTasks([]RelayTarget{target}, []string{""}, []string{RelayRequest}, []string{op}))
+	require.Equal(t, op, in.Question)
+	require.Equal(t, RelayRequest, in.lead[0].intent)
 }

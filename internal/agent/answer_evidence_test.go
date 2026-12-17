@@ -23,7 +23,7 @@ func TestBuildSystemPromptAddsTurnScopedEvidenceContract(t *testing.T) {
 	require.Contains(t, releasePrompt, "可信发布查询")
 	require.Contains(t, releasePrompt, "不能证明它们代表最新发布")
 
-	integrationCtx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM 吗？")
+	integrationCtx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM 吗？")
 	integrationPrompt := engine.buildSystemPrompt(integrationCtx)
 	require.Contains(t, integrationPrompt, "无论结论是“支持”还是“不支持”")
 }
@@ -99,7 +99,7 @@ func TestRecordAnswerEvidenceRequiresSearchReadProvenanceAndActualDocumentHit(t 
 	}}})
 	require.True(t, answerevidence.SourceReadObserved(sourceCtx))
 
-	integrationCtx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	integrationCtx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	recordAnswerEvidenceFromStep(integrationCtx, types.AgentStep{ToolCalls: []types.ToolCall{{
 		Name:   agenttools.LegacyToolKnowledgeSearch,
 		Result: &types.ToolResult{Success: true, Output: `<search_results count="0"></search_results>`, Data: map[string]interface{}{"count": 0}},
@@ -112,7 +112,7 @@ func TestRecordAnswerEvidenceRequiresSearchReadProvenanceAndActualDocumentHit(t 
 	require.True(t, answerevidence.DocumentOrSourceEvidenceObserved(integrationCtx))
 	require.True(t, answerevidence.IntegrationEvidenceObserved(integrationCtx), "a real RAG body remains valid evidence for a generic support question")
 
-	metadataOnlyCtx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	metadataOnlyCtx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	recordAnswerEvidenceFromStep(metadataOnlyCtx, types.AgentStep{ToolCalls: []types.ToolCall{{
 		Name:   agenttools.LegacyToolGetDocumentInfo,
 		Result: &types.ToolResult{Success: true, Output: "Document: Codex channel\nMetadata:\n  - repository: example", Data: map[string]interface{}{"documents": []map[string]interface{}{{"title": "Codex channel"}}}},
@@ -178,7 +178,7 @@ func TestAuditedFilteredGlobalSearchAndReadUnlocksNamedIntegration(t *testing.T)
 }
 
 func TestSourceSearchAuditKeepsScopedAndGlobalCompletenessSeparate(t *testing.T) {
-	ctx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	recordAnswerEvidenceFromStep(ctx, types.AgentStep{ToolCalls: []types.ToolCall{{
 		Name: agenttools.ToolSourceBrowse,
 		Result: &types.ToolResult{Success: true, Data: map[string]interface{}{
@@ -268,7 +268,7 @@ func TestRecordAnswerEvidenceRequiresPrivateReleaseProvenance(t *testing.T) {
 	}}})
 	require.True(t, answerevidence.ReleaseEvidenceObserved(releaseCtx))
 
-	integrationCtx := answerevidence.WithContract(context.Background(), "Codex 支持接入 Octo IM 吗？")
+	integrationCtx := answerevidence.WithContract(context.Background(), "https://github.com/Mininglamp-OSS/octo-android 支持接入 Octo IM 吗？")
 	recordAnswerEvidenceFromStep(integrationCtx, types.AgentStep{ToolCalls: []types.ToolCall{{
 		Name: agenttools.ToolGitHubReleaseLookup,
 		Result: &types.ToolResult{Success: true, Data: map[string]interface{}{
@@ -440,10 +440,10 @@ func TestExecuteLoopDoesNotPublishUnsupportedIntegrationClaimWithoutEvidence(t *
 		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: "Claude 不支持原生接入。", Done: true, FinishReason: "stop"}}},
 	}}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	state := &types.AgentState{}
 
-	_, err := engine.executeLoop(ctx, state, "Claude 支持接入 Octo IM Bot 吗？", emptyMessages(), nil, "session", "message")
+	_, err := engine.executeLoop(ctx, state, "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？", emptyMessages(), nil, "session", "message")
 	require.NoError(t, err)
 	require.True(t, state.IsComplete)
 	require.Equal(t, 3, model.callCount, "source search and file read may need two evidence nudges")
@@ -459,7 +459,7 @@ func TestExecuteLoopDeliversSafeUnknownIntegrationAnswerWithoutEvidence(t *testi
 		FinishReason: "stop",
 	}}}}}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := answerevidence.WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	answerevidence.RecordSourceSearch(ctx, true, false)
 	var emitted []event.AgentFinalAnswerData
 	engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
@@ -468,7 +468,7 @@ func TestExecuteLoopDeliversSafeUnknownIntegrationAnswerWithoutEvidence(t *testi
 	})
 	state := &types.AgentState{}
 
-	_, err := engine.executeLoop(ctx, state, "Claude 支持接入 Octo IM Bot 吗？", emptyMessages(), nil, "session", "message")
+	_, err := engine.executeLoop(ctx, state, "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？", emptyMessages(), nil, "session", "message")
 	require.NoError(t, err)
 	require.True(t, state.IsComplete)
 	require.Equal(t, 1, model.callCount, "a safe unknown is allowed only after an authorized zero-hit source search")
@@ -525,4 +525,22 @@ func TestFinalSynthesisUsesEvidenceFallbackBeforeCallingModel(t *testing.T) {
 	require.Len(t, emitted, 1)
 	require.True(t, emitted[0].Done)
 	require.True(t, emitted[0].IsFallback)
+}
+
+func TestExecuteLoopDeliversBusinessSupportWithoutTechnicalRetry(t *testing.T) {
+	for _, q := range []string{"哪些城市支持跨屏投放？终端覆盖怎么确认？", "What platforms support this integration?"} {
+		t.Run(q, func(t *testing.T) {
+			const answer = "按计划投放区域核实城市覆盖，再对照支持终端。"
+			model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: answer, Done: true, FinishReason: "stop"}}}}}
+			engine := newTestEngine(t, model)
+			ctx := answerevidence.WithContract(t.Context(), q)
+			require.NotContains(t, engine.buildSystemPrompt(ctx), "<answer_evidence_contract>")
+			state := &types.AgentState{}
+			_, err := engine.executeLoop(ctx, state, q, emptyMessages(), nil, "session", "message")
+			require.NoError(t, err)
+			require.True(t, state.IsComplete)
+			require.Equal(t, 1, model.callCount)
+			require.Equal(t, answer, state.FinalAnswer)
+		})
+	}
 }

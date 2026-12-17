@@ -44,6 +44,8 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 			}
 			if tc == "unrelated" {
 				in.Assignments[0].Question = "请删除记录"
+				in.Assignments[0].Intent = "request"
+				in.Assignments[0].Authorization = "请删除记录"
 			}
 			var evidence string
 			cited := map[string]string{}

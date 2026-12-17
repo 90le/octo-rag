@@ -26,10 +26,10 @@ func (m *leadProbeModel) ChatStream(ctx context.Context, messages []chat.Message
 	m.calls++
 	if m.calls == 1 && opts != nil {
 		for _, tool := range opts.Tools {
-			if tool.Function.Name == tools.ToolConsultProduct {
+			if tool.Function.Name == tools.ToolDelegateAgent {
 				m.offered = true
 				ch := make(chan types.StreamResponse, 1)
-				ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, ToolCalls: []types.LLMToolCall{{ID: "test-ask", Type: "function", Function: types.FunctionCall{Name: tools.ToolConsultProduct, Arguments: `{"assignments":[{"ref":"a","question":"维度有哪些？能举例吗？"}]}`}}}, Done: true, FinishReason: "tool_calls"}
+				ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, ToolCalls: []types.LLMToolCall{{ID: "test-ask", Type: "function", Function: types.FunctionCall{Name: tools.ToolDelegateAgent, Arguments: `{"assignments":[{"ref":"a","question":"维度有哪些？能举例吗？"}]}`}}}, Done: true, FinishReason: "tool_calls"}
 				close(ch)
 				return ch, nil
 			}

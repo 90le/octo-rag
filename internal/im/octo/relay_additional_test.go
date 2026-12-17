@@ -61,3 +61,130 @@ func TestLeadAdditionalMemberUsesSeparateReceipt(t *testing.T) {
 	require.Equal(t, 1, collected)
 	require.Contains(t, inboxRow(t, f.a, in.Message.MessageID).Reply, "第二份资料")
 }
+
+func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+	for _, p := range [][2]string{{"Example", "expert_bot"}, {"Sample", "second_bot"}, {"Third", "third_bot"}} {
+		f.activate(t, p[0], p[1])
+	}
+	in := f.question(t, "42", "alice", "请分别了解三个平台的使用说明。")
+	targets := map[string]oi.RelayTarget{}
+	in.Discover = func(cards []im.ProductCapability) {
+		for _, c := range cards {
+			targets[c.Target.BotUID] = c.Target
+		}
+	}
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Len(t, targets, 3)
+	in.Discover = nil
+	a, b, c := targets["expert_bot"], targets["second_bot"], targets["third_bot"]
+	in.Assignments = []im.ProductAssignment{{Target: a, Question: "Example 如何配置"}}
+	in.Review = func(_ context.Context, first string) (string, error) {
+		require.Contains(t, first, "参考设置说明")
+		extra := in
+		extra.PriorTargets = in.Assignments
+		extra.Reply, extra.Review = nil, nil
+		for _, task := range []im.ProductAssignment{
+			{Target: b, Question: "Sample 怎么使用"},
+			{Target: a, Question: "Example 能否进一步解释？", ContinueTopic: true},
+			{Target: c, Question: "Third 配置范围"},
+			{Target: b, Question: "Sample 进一步说明授权条件", ContinueTopic: true},
+		} {
+			var body string
+			extra.Collect = func(text string) error { body = text; return nil }
+			extra.Assignments = []im.ProductAssignment{task}
+			owned, e := f.run(t, extra)
+			require.True(t, owned)
+			require.NoError(t, e, task.Question)
+			require.NotEmpty(t, body)
+			if task.ContinueTopic {
+				require.Contains(t, body, "补充答复")
+			}
+			require.Zero(t, f.replies.Load())
+			extra.PriorTargets = append(extra.PriorTargets, task)
+		}
+		extra.Assignments = []im.ProductAssignment{{Target: c, Question: "Third 能否进一步核实？", ContinueTopic: true}}
+		_, e := f.run(t, extra)
+		require.ErrorIs(t, e, oi.ErrRelayDenied)
+		require.EqualValues(t, 3, f.creates.Load())
+		require.EqualValues(t, 5, f.asks.Load())
+		return "参考设置说明与补充答复", nil
+	}
+	handled, err = f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.EqualValues(t, 1, f.replies.Load())
+}
+
+func TestLeadReconcileCollectedMembers(t *testing.T) {
+	for _, mode := range []string{"recover", "edited", "missing", "expired", "unknown", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRelayFlow(t)
+			f.additionalFlow = true
+			f.activate(t, "Example", "expert_bot")
+			f.activate(t, "Sample", "second_bot")
+			in := f.question(t, "42", "alice", "分别说明两个平台的用法")
+			var cards []im.ProductCapability
+			in.Discover = func(c []im.ProductCapability) { cards = c }
+			_, err := f.run(t, in)
+			require.NoError(t, err)
+			require.Len(t, cards, 2)
+			if cards[0].Target.BotUID != "expert_bot" {
+				cards[0], cards[1] = cards[1], cards[0]
+			}
+			replay := in
+			replay.Discover = func([]im.ProductCapability) { t.Fatal("recovered turns must not rediscover") }
+			in.Discover = nil
+			in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
+			in.Review = func(_ context.Context, _ string) (string, error) {
+				extra := in
+				extra.PriorTargets = in.Assignments
+				extra.Review, extra.Reply = nil, nil
+				extra.Collect = func(string) error { return nil }
+				for _, task := range []im.ProductAssignment{{Target: cards[1].Target, Question: "Sample 使用步骤"}, {Target: cards[0].Target, Question: "Example 进一步解释一下", ContinueTopic: true}} {
+					extra.Assignments = []im.ProductAssignment{task}
+					_, e := f.run(t, extra)
+					require.NoError(t, e)
+					extra.PriorTargets = append(extra.PriorTargets, task)
+				}
+				return "", oi.ErrRelayDenied // parent interrupted after reading all results
+			}
+			_, err = f.run(t, in)
+			require.Error(t, err)
+			require.EqualValues(t, 3, f.asks.Load())
+			require.Zero(t, f.replies.Load())
+			db := f.a.db
+			switch mode {
+			case "edited":
+				f.editedQuestion.Store(true)
+			case "revoked":
+				f.changed.Store(true)
+			case "missing":
+				require.NoError(t, db.Where("kind='lead_return'").Delete(&relayClaim{}).Error)
+			case "expired":
+				require.NoError(t, db.Model(&relayClaim{}).Where("kind='lead_members'").UpdateColumn("receipt", "1").Error)
+			case "unknown":
+				require.NoError(t, db.Model(&oi.RelayTurn{}).Where("state='ready'").UpdateColumn("state", "unknown").Error)
+			}
+			handled, err := f.run(t, replay)
+			require.True(t, handled)
+			if mode == "recover" {
+				require.NoError(t, err)
+				require.EqualValues(t, 1, f.replies.Load())
+				reply := inboxRow(t, f.a, in.Message.MessageID).Reply
+				require.Contains(t, reply, "补充答复")
+				require.Contains(t, reply, "第二份资料")
+				_, _ = f.run(t, replay)
+				require.EqualValues(t, 1, f.replies.Load())
+			} else {
+				require.Error(t, err)
+				require.Zero(t, f.replies.Load())
+			}
+			require.EqualValues(t, 3, f.asks.Load())
+			require.EqualValues(t, 2, f.creates.Load())
+		})
+	}
+}

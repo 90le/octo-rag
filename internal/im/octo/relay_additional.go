@@ -2,6 +2,8 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 func (f *relayChannel) memberDigest(plan relayClaim, assignments []im.ProductAssignment) string {
 	parts := []string{plan.Child, f.in.AgentID, f.origin.ScopeID, f.origin.SessionID, f.origin.UserID}
 	for _, a := range assignments {
-		parts = append(parts, a.Target.ID, strconv.FormatInt(a.Target.Revision, 10), a.Question, strconv.FormatBool(a.ContinueTopic))
+		parts = append(parts, a.Target.ID, strconv.FormatInt(a.Target.Revision, 10), a.Question, strconv.FormatBool(a.ContinueTopic), a.Intent, a.Authorization)
 	}
 	return relayKey(parts...)
 }
@@ -27,7 +29,14 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 	snapshot.Kind = "lead_members"
 	snapshot.Seq = uint32(len(f.in.Assignments))
 	snapshot.Child = f.memberDigest(plan, f.in.Assignments)
+	if f.in.Assignments[0].Intent == oi.RelayRequest {
+		snapshot.Child = "request:" + snapshot.Child
+	}
 	snapshot.Receipt = strconv.FormatInt(end.UnixNano(), 10)
+	input, err := f.load(ctx)
+	if err != nil {
+		return err
+	}
 	return f.source.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, row := range []relayClaim{plan, snapshot} {
 			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
@@ -38,13 +47,19 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 				return oi.ErrRelayDenied
 			}
 		}
+		for i, a := range f.in.Assignments {
+			step := f.leadStep(plan, snapshot.Receipt, input.Question, i, a)
+			if err := tx.Create(&step).Error; err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
 
 func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) error {
 	prior, task := f.in.PriorTargets, f.in.Assignments[0]
-	if prior[0].Target.ID != plan.TargetID || prior[0].Target.Revision != plan.Revision || task.ContinueTopic || f.in.OfferFollowup != nil || f.in.Review != nil {
+	if prior[0].Target.ID != plan.TargetID || prior[0].Target.Revision != plan.Revision || task.Intent == oi.RelayRequest || task.Authorization != "" || f.in.Review != nil {
 		return oi.ErrRelayDenied
 	}
 	all := append(prior[:len(prior):len(prior)], task)
@@ -54,14 +69,35 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	var targets []oi.RelayTarget
 	var questions []string
-	for _, a := range all {
-		if f.candidates[a.Target.ID] != a.Target {
+	previous := -1
+	for i, a := range all {
+		if a.Intent == oi.RelayRequest || a.Authorization != "" || f.candidates[a.Target.ID] != a.Target {
 			return oi.ErrRelayDenied
 		}
-		targets = append(targets, a.Target)
-		questions = append(questions, a.Question)
+		if i < len(prior) {
+			if sameRelayQuestion(a.Question, task.Question) {
+				return oi.ErrRelayDenied
+			}
+			if a.Target == task.Target {
+				previous = i
+			}
+		}
+		if !slices.Contains(targets, a.Target) {
+			targets = append(targets, a.Target)
+			questions = append(questions, a.Question)
+		}
 	}
-	if input.BindLeadRelays(targets, questions) != nil {
+	if (previous >= 0) != task.ContinueTopic || len(targets) > 3 {
+		return oi.ErrRelayDenied
+	}
+	if previous >= 0 {
+		if stopRelayFollowup.MatchString(input.Question) || sameRelayQuestion(task.Question, input.Question) {
+			return oi.ErrRelayDenied
+		}
+		if _, ok := oi.AuthorizeLeadRelay(input.Question, task.Question, task.Intent, task.Authorization); !ok {
+			return oi.ErrRelayDenied
+		}
+	} else if input.BindLeadRelays(targets, questions) != nil {
 		return oi.ErrRelayDenied
 	}
 	db := f.source.db.WithContext(ctx)
@@ -93,11 +129,25 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	// Failure or an ambiguous platform acknowledgement consumes this slot.
 	// No restart or racing caller may replay it or deliver an extra answer.
-	updated := db.WithContext(ctx).Model(&relayClaim{}).Where("tenant_id=? AND kind=? AND request_key=? AND child=? AND seq=? AND receipt=?", plan.TenantID, current.Kind, current.RequestKey, current.Child, current.Seq, current.Receipt).Updates(map[string]any{"seq": len(all), "child": f.memberDigest(plan, all)})
-	if updated.Error != nil || updated.RowsAffected != 1 {
-		return oi.ErrRelayDenied
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updated := tx.Model(&relayClaim{}).Where("tenant_id=? AND kind=? AND request_key=? AND child=? AND seq=? AND receipt=?", plan.TenantID, current.Kind, current.RequestKey, current.Child, current.Seq, current.Receipt).Updates(map[string]any{"seq": len(all), "child": f.memberDigest(plan, all)})
+		if updated.Error != nil || updated.RowsAffected != 1 {
+			return oi.ErrRelayDenied
+		}
+		step := f.leadStep(plan, current.Receipt, input.Question, len(prior), task)
+		return tx.Create(&step).Error
+	})
+	if err != nil {
+		return err
 	}
 	f.selected = []oi.RelayTarget{task.Target}
+	if previous >= 0 {
+		result, e := f.askPriorMember(ctx, plan, previous, task)
+		if e != nil {
+			return e
+		}
+		return f.collectResult(ctx, task, result, check)
+	}
 	store := f.store.Relay(f)
 	ref, err := store.StartAdditionalRelayMember(ctx, task.Target, f.origin, f.original, deadline)
 	if err != nil {
@@ -116,14 +166,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		}
 		switch result.Status {
 		case "ready", "clarification":
-			if e = check(); e != nil {
-				return e
-			}
-			raw, e := f.leadEvidence(ctx, []oi.RelaySummarySource{{Question: task.Question, Text: result.Text, Files: len(result.Files), Clarify: result.Status == "clarification", Insufficient: result.Insufficient}})
-			if e != nil {
-				return e
-			}
-			return f.in.Collect(raw)
+			return f.collectResult(ctx, task, result, check)
 		case "waiting", "unverified":
 		case "timeout":
 			return context.DeadlineExceeded
@@ -136,4 +179,127 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		case <-time.After(delay):
 		}
 	}
+}
+
+func (f *relayChannel) collectResult(ctx context.Context, task im.ProductAssignment, result oi.RelayReplyResult, check func() error) error {
+	if err := check(); err != nil {
+		return err
+	}
+	raw, e := f.leadEvidence(ctx, []oi.RelaySummarySource{{Question: task.Question, Text: result.Text, Files: len(result.Files), Attachments: result.Attachments, FileMessageIDs: result.Files, Clarify: result.Status == "clarification", Insufficient: result.Insufficient}})
+	if e != nil {
+		return e
+	}
+	return f.in.Collect(raw)
+}
+
+// A follow-up uses the verified first member's subarea. The first turn may
+// still own the employee reply, so a follow-up receives its own native claim
+// rather than creating a second in-flight turn for that thread.
+func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, index int, task im.ProductAssignment) (oi.RelayReplyResult, error) {
+	var empty oi.RelayReplyResult
+	t := task.Target
+	db := f.source.db.WithContext(ctx)
+	var history []struct {
+		oi.RelayTurn
+		SubareaID string
+	}
+	o := f.origin
+	if err := db.Table("octo_relay_turns AS r").Select("r.*,h.subarea_id").
+		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
+		Where("r.tenant_id=? AND r.original_id=? AND h.channel_id=? AND h.scope_id=? AND h.session_id=? AND h.user_id=?", t.TenantID, f.original, o.ChannelID, o.ScopeID, o.SessionID, o.UserID).
+		Where("h.target_id=? AND h.target_revision=? AND h.group_id=?", t.ID, t.Revision, t.GroupID).Limit(2).Find(&history).Error; err != nil || len(history) != 1 {
+		return empty, oi.ErrRelayDenied
+	}
+	row := history[0]
+	if row.AnswerRef == "" || row.QuestionID == "" || row.CursorSeq == 0 || (row.State != "ready" && row.State != "cancelled") || time.Now().Unix() >= row.Deadline {
+		return empty, oi.ErrRelayDenied
+	}
+	n, err := f.native(ctx, t)
+	if err != nil {
+		return empty, err
+	}
+	child, previous, cursor := row.SubareaID, row.QuestionID, row.CursorSeq
+	var proof relayClaim
+	for _, a := range f.in.PriorTargets[:index] {
+		if a.Target != t {
+			continue
+		}
+		key := f.memberDigest(plan, f.in.PriorTargets[:index+1])
+		if db.Where("tenant_id=? AND kind='lead_follow' AND request_key=? AND target_id=? AND revision=?", t.TenantID, key, t.ID, t.Revision).Take(&proof).Error != nil || proof.Seq <= cursor || proof.Receipt == "" {
+			return empty, oi.ErrRelayDenied
+		}
+		previous, cursor = proof.Receipt, proof.Seq
+		break
+	}
+	seq, err := n.startSeq(ctx, t, child, previous)
+	if err != nil || seq >= cursor {
+		return empty, oi.ErrRelayDenied
+	}
+	n.previousChild, n.previousEnd = child, seq-1
+	observed, err := n.ReplayReplies(ctx, t, child, previous, cursor)
+	if err != nil {
+		return empty, err
+	}
+	if proof.Receipt == "" {
+		if !oi.MatchesRelayMemberEvidence(t, row.RelayTurn, child, observed) {
+			return empty, oi.ErrRelayDenied
+		}
+	} else if proof.Child != followDigest(observed) {
+		return empty, oi.ErrRelayDenied
+	}
+	tail, err := n.Adapter.ReadRelayPage(ctx, t.GroupID, child, cursor)
+	if err != nil || len(tail) != 0 {
+		return empty, oi.ErrRelayDenied
+	}
+	key := f.memberDigest(plan, append(slices.Clone(f.in.PriorTargets), task))
+	n.previousEnd = cursor
+	id, err := n.AskRelayProduct(ctx, t, child, relayKey("lead_follow", key), task.Question)
+	if err != nil {
+		return empty, err
+	}
+	if after, e := n.startSeq(ctx, t, child, id); e != nil || after != cursor+1 {
+		return empty, oi.ErrRelayDenied
+	}
+	for delay := time.Second; ; delay = min(4*time.Second, delay*2) {
+		page, e := n.SyncReplies(ctx, t, child, id, 0)
+		if e != nil {
+			return empty, e
+		}
+		for _, message := range page.Messages {
+			if !message.Final {
+				continue
+			}
+			replay, e := n.ReplayReplies(ctx, t, child, id, message.Seq)
+			if e != nil {
+				return empty, e
+			}
+			body, e := oi.VerifyRelaySupplement(t, child, id, page, replay)
+			if e != nil || body.CursorSeq != message.Seq {
+				return empty, oi.ErrRelayDenied
+			}
+			receipt := relayClaim{TenantID: t.TenantID, Kind: "lead_follow", RequestKey: key, TargetID: t.ID, Revision: t.Revision, Child: followDigest(replay), Receipt: id, Seq: message.Seq}
+			if err = db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Create(&receipt).Error; err != nil {
+					return err
+				}
+				linked := receipt
+				linked.Kind = "lead_return"
+				linked.RequestKey = stepKey(plan, len(f.in.PriorTargets))
+				return tx.Create(&linked).Error
+			}); err != nil {
+				return empty, err
+			}
+			return body, nil
+		}
+		select {
+		case <-ctx.Done():
+			return empty, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func followDigest(page oi.RelayReplyPage) string {
+	raw, _ := json.Marshal(page.Messages)
+	return relayKey(string(raw))
 }

@@ -54,22 +54,32 @@ func (b *RelayBatch) StartFixedProduct(ctx context.Context, t RelayTarget, deadl
 // ReadFixedAnswer replays a confirmed observation without invoking the single
 // product delivery or supplementary-question paths. No reply goes to the group.
 func (s *RelayStore) ReadFixedAnswer(ctx context.Context, o RelayOrigin, ref RelayMemberReceipt) (string, error) {
+	result, err := s.ReadFixedResult(ctx, o, ref)
+	if err != nil {
+		return "", err
+	}
+	return relayMaterial(result.Text)
+}
+
+// ReadFixedResult replays only the previously observed native span, including
+// file identities. It does not download or authorize delivery of a file.
+func (s *RelayStore) ReadFixedResult(ctx context.Context, o RelayOrigin, ref RelayMemberReceipt) (RelayReplyResult, error) {
 	reader, ok := s.auth.(MultiRelayAdapter)
 	if !ok || ref.Digest == "" || ref.Cursor == 0 {
-		return "", ErrRelayDenied
+		return RelayReplyResult{}, ErrRelayDenied
 	}
 	row, thread, err := s.lookup(ctx, ref.Target.TenantID, o, ref.TurnID)
 	if err != nil || !ref.matches(row, thread) || row.State != "waiting" && row.State != "ready" {
-		return "", ErrRelayDenied
+		return RelayReplyResult{}, ErrRelayDenied
 	}
 	probe := &memberReplyReader{RelayReplyReader: reader, expected: ref.Digest, cursor: ref.Cursor}
 	// Suppress the native review hook, which can ask another question.
 	probe.RelayReplyReader = struct{ RelayReplyReader }{reader}
 	result, err := s.PollReplies(ctx, ref.Target.TenantID, o, ref.TurnID, probe)
-	if err != nil || result.Insufficient || result.Status != "ready" ||
-		reader.CheckRelayText(ctx, ref.Target, o, ref.Original, "answer", result.Text) != nil ||
-		reader.CheckRelaySummary(ctx, ref.Target.TenantID, o, ref.Original, result.Text) != nil {
-		return "", ErrRelayDenied
+	if err != nil || result.Insufficient || result.Status != "ready" || (result.Text == "" && len(result.Attachments) == 0) ||
+		(result.Text != "" && (reader.CheckRelayText(ctx, ref.Target, o, ref.Original, "answer", result.Text) != nil ||
+			reader.CheckRelaySummary(ctx, ref.Target.TenantID, o, ref.Original, result.Text) != nil)) {
+		return RelayReplyResult{}, ErrRelayDenied
 	}
-	return relayMaterial(result.Text)
+	return result, nil
 }

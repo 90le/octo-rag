@@ -51,12 +51,14 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	in.LocalInsufficient = f.localMiss
 	if len(f.in.Assignments) > 0 {
 		var targets []oi.RelayTarget
-		var questions []string
+		var questions, intents, authorizations []string
 		for _, part := range f.in.Assignments {
 			targets = append(targets, part.Target)
 			questions = append(questions, part.Question)
+			intents = append(intents, part.Intent)
+			authorizations = append(authorizations, part.Authorization)
 		}
-		if err != nil || in.BindLeadRelays(targets, questions) != nil {
+		if err != nil || in.BindLeadTasks(targets, questions, intents, authorizations) != nil {
 			return oi.RelayRouteInput{}, oi.ErrRelayDenied
 		}
 	} else {

@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"sync"
@@ -85,7 +86,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		}
 		slot.scope = b.Scope
 		digest := relayKey("fixed", proof, b.Scope.ID, b.ParentOwner, p.Team.ID, strconv.FormatInt(p.Team.Revision, 10), name)
-		grant := &productGrant{fixed: &fixedQuestions{}, batch: batch, f: &member, parent: b, digest: digest, deadline: deadline}
+		grant := &productGrant{fixed: &fixedQuestions{origin: f}, batch: batch, f: &member, parent: b, digest: digest, deadline: deadline}
 		if _, loaded := e.grants.LoadOrStore(slot, grant); loaded {
 			return collaboration.ErrConflict
 		}
@@ -115,7 +116,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 				if f.in.Track != nil {
 					f.in.Track(t.ID, func(checkCtx context.Context) error { return f.CheckRelayOrigin(checkCtx, t, f.origin) })
 				}
-				marker, e := f.citation(c, t, oi.RelaySummarySource{Text: body, Question: question})
+				marker, e := f.citation(c, t, oi.RelaySummarySource{Text: body, Question: question, Intent: member.in.Assignments[0].Intent})
 				if e != nil {
 					return "", e
 				}
@@ -130,6 +131,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 // Only opaque tickets are persisted. A follow-up never replaces the
 // member's initial config, recipient, owner or native conversation.
 type fixedQuestions struct {
+	origin  *relayChannel
 	tickets sync.Map // ticket -> *fixedQuestion
 	runs    sync.Map // run ID -> *fixedQuestion
 }
@@ -150,7 +152,18 @@ func (g *productGrant) readFixed(ctx context.Context, h collaboration.ExecutionH
 		}
 		return body, task.question, nil
 	}
-	body, err := g.f.store.Relay(g.f).ReadFixedAnswer(ctx, g.f.origin, g.receipt(h))
+	result, err := g.f.store.Relay(g.f).ReadFixedResult(ctx, g.f.origin, g.receipt(h))
+	body := result.Text
+	if err == nil && len(result.Attachments) > 0 && g.fixed.origin != nil {
+		offers := g.fixed.origin.attachmentOffers(ctx, g.f.selected[0], result.Attachments)
+		if len(offers) > 0 {
+			raw, e := json.Marshal(offers)
+			if e != nil {
+				return "", "", e
+			}
+			body += "\nattachments: " + string(raw)
+		}
+	}
 	var q string
 	if len(g.f.in.Assignments) == 1 {
 		q = g.f.in.Assignments[0].Question
