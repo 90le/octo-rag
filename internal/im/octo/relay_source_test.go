@@ -187,3 +187,15 @@ func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
 	_, ok = assignedRelayQuestion(original, "甲如何配置?", a, nil)
 	require.False(t, ok)
 }
+
+func TestRelayContactInsideAnswer(t *testing.T) {
+	const mail = "support-team@example.invalid"
+	const body = "## 指标\n\n- 地域维度\n**反馈**：可在产品内申请，或邮件 "
+	got := relayAnswerBody(body + mail + "。")
+	require.Equal(t, body+"〔联系地址已隐藏〕。", got)
+	require.True(t, relayDisclosureSafe(got, false))
+	require.NotContains(t, got, mail)
+	for _, unsafe := range []string{"邮件 " + mail, "邮箱：" + mail + "\n", "邮箱：" + mail + "\n邮箱：" + mail, "指标\n联系 @other", "指标\n邮箱：" + mail + "/suffix", "禁止外传\n邮件 " + mail, "密码：test\n邮件 " + mail, "来源：https://example.invalid\n邮件 " + mail} {
+		require.False(t, relayDisclosureSafe(relayAnswerBody(unsafe), false))
+	}
+}
