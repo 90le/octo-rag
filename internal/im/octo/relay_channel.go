@@ -48,7 +48,19 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
-	in.Planner = f.planner
+	if len(f.in.Assignments) > 0 {
+		var targets []oi.RelayTarget
+		var questions []string
+		for _, part := range f.in.Assignments {
+			targets = append(targets, part.Target)
+			questions = append(questions, part.Question)
+		}
+		if err != nil || in.BindLeadRelays(targets, questions) != nil {
+			return oi.RelayRouteInput{}, oi.ErrRelayDenied
+		}
+	} else {
+		in.Planner = f.planner
+	}
 	return in, err
 }
 
@@ -140,11 +152,14 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			return oi.ErrRelayDenied
 		}
 		health := relayHealth{f.claims, t, f.healthOwner}
-		if ok, e := health.available(ctx, time.Now(), true); e != nil || !ok {
+		if ok, e := health.available(ctx, time.Now(), f.in.Discover == nil); e != nil || !ok {
 			return oi.ErrRelayDenied
 		}
 		roster, err := a.PreflightRelay(ctx, uid, t.GroupID, t.BotUID)
 		if err != nil {
+			if f.in.Discover != nil {
+				return err
+			}
 			if e := health.record(ctx, time.Now(), err); e != nil {
 				return e
 			}
@@ -211,7 +226,7 @@ func (f *relayChannel) CheckRelayText(ctx context.Context, t oi.RelayTarget, o o
 	if err != nil {
 		return err
 	}
-	if err := f.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != ""); err != nil || direction != "question" {
+	if err := f.checkRelayText(ctx, t, o, original, direction, text, expert.Purpose() != "", f.in.Assignments...); err != nil || direction != "question" {
 		return err
 	}
 	_, err = f.prepareExpertQuestion(ctx, t, text)
@@ -228,7 +243,7 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 		if e != nil {
 			return "", e
 		}
-		original, ok := naturalRelayQuestion(in.Question, text)
+		original, ok := assignedRelayQuestion(in.Question, text, t, f.in.Assignments)
 		if !ok {
 			return "", oi.ErrRelayDenied
 		}

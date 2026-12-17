@@ -168,7 +168,9 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	if !single && !comparison {
 		return localRelay("invalid_choice"), nil
 	}
-	if choice.Action == "delegate" && (len(ExpertComparison(in.Question)) > 0 || strings.ContainsAny(in.Question, "；;")) {
+	// Delegate describes a single business goal, not a single sentence.
+	// Never deliver a question naming multiple candidates to just one.
+	if single && (len(ExpertComparison(in.Question)) > 0 || len(candidates) > 1 && candidates[0].named) {
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
 	}
 	decision := RelayDecision{Action: "clarify", Reason: "compare"}

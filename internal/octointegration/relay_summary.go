@@ -262,14 +262,25 @@ func (b *RelayBatch) Deliver(ctx context.Context) (string, error) {
 	if b.compare {
 		lines = append([]string{relayComparison(sources)}, lines...)
 	}
-	answer, err := b.budgetRelaySummary(ctx, lines)
-	if err != nil {
-		return "", err
+	// The runtime wrapper embeds only MultiRelayAdapter. A live Lead on
+	// the original channel owns synthesis even when the batch was wrapped.
+	// Historical receipts retain their original rendering and receipt keys.
+	reviewer, _ := b.adapter.(RelayAnswerReviewer)
+	if attempt, ok := b.adapter.(*relayBatchAttempt); ok {
+		if owner, ok := attempt.MultiRelayAdapter.(interface{ LeadBatchReviewer() RelayAnswerReviewer }); ok {
+			reviewer = owner.LeadBatchReviewer()
+		}
 	}
-	if reviewer, ok := b.adapter.(RelayAnswerReviewer); ok {
+	var answer string
+	if reviewer != nil {
 		answer, err = reviewer.ReviewRelayAnswer(ctx, evidence)
 		if err != nil || b.adapter.CheckRelaySummary(ctx, tenant, b.origin, b.original, answer) != nil {
 			return "", ErrRelayDenied
+		}
+	} else {
+		answer, err = b.budgetRelaySummary(ctx, lines)
+		if err != nil {
+			return "", err
 		}
 	}
 	key := singleRelayKey("answer", tenant, b.origin, b.original)

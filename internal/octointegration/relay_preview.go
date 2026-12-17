@@ -179,7 +179,7 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 }
 
 func previewRelayQuestion(result gin.H, view relayRuleView, question string) {
-	expert := productExpert{background: view.Rule.BusinessContext}
+	expert := productExpert{background: view.Rule.BusinessContext, purpose: view.Rule.Purpose}
 	approved, err := expert.PrepareQuestion(question)
 	if err != nil {
 		result["reason"], result["action"] = "unsafe_question", "refuse"

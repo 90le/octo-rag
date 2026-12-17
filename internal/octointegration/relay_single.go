@@ -101,12 +101,20 @@ func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter
 	if in.LocalOnly || relayLocalOnly(in.Question) {
 		return localRelay("local_only"), "", nil
 	}
-	in.Question, err = relayPlainText(in.Question)
+	text, err := relayPlainText(in.Question)
 	if err != nil {
 		return RelayDecision{}, "", err
 	}
+	// The receipt and its model choice are keyed by the original spelling.
+	// Folding here would change the candidate references during reauthorization
+	// (and even conflate e.g. superscript digits with ordinary digits).
+	if in.Planner == nil {
+		in.Question = text
+	} else if strings.Contains(text, types.RedactedMemoryPlaceholder) {
+		return RelayDecision{}, "", ErrRelayDenied
+	}
 	decision, err := s.Route(ctx, tenant, in)
-	return decision, in.Question, err
+	return decision, text, err
 }
 
 // StartSingleRelay only opens a single-product selection. Joint processing

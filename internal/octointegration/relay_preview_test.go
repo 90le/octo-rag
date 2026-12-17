@@ -87,7 +87,9 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy))
 	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "inherit", TargetIDs: "[]", Strategy: "auto", Revision: 1}).Error)
 	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy), "an older product policy cannot override a legacy total stop")
-	target = publishPlannerRule(t, s, target, sampleRelayRule(scope.ID))
+	rule := sampleRelayRule(scope.ID)
+	rule.Purpose, rule.BusinessContext = RelayConsult, "仅用于本地判断的背景"
+	target = publishPlannerRule(t, s, target, rule)
 	require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
 	model := &previewChat{}
 	channelOn := true
@@ -97,7 +99,7 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 		c.Request = c.Request.WithContext(ctx)
 	})
 	r.POST("/simulate/:target_id", h.PreviewRelayRule)
-	body := gin.H{"scope_id": scope.ID, "role": "member", "question": "Demo 如何同步", "agent_id": "agent"}
+	body := gin.H{"scope_id": scope.ID, "role": "member", "question": "Demo 如何同步？\n举个例子？", "agent_id": "agent"}
 	simulate := func() string {
 		data := relayRequest(t, r, "POST", "/simulate/"+target.ID, body, false, 200)
 		require.Contains(t, data, "\"dry_run\":true")
@@ -107,7 +109,8 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	match := simulate()
 	require.Contains(t, match, "\"candidate\":true")
 	require.Contains(t, match, "\"action\":\"delegate\"")
-	require.Contains(t, match, "\"proposed_question\":\"Demo 如何同步\"")
+	require.Contains(t, match, "\"proposed_question\":\"Demo 如何同步？\\n举个例子？\"")
+	require.NotContains(t, match, rule.BusinessContext)
 	require.Equal(t, 1, model.calls)
 	body["no_delegation"] = true
 	require.Contains(t, simulate(), "local_only")

@@ -121,7 +121,9 @@ func finishToolSpan(span *langfuse.Span, tc types.ToolCall, execErr error, durat
 	}
 	if tc.Result != nil {
 		if tc.Result.Output != "" {
-			output["output"] = truncateForLangfuse(tc.Result.Output, langfuseToolOutputPreview)
+			if tc.Name != agenttools.ToolConsultProduct {
+				output["output"] = truncateForLangfuse(tc.Result.Output, langfuseToolOutputPreview)
+			}
 			output["output_len"] = len(tc.Result.Output)
 		}
 		if tc.Result.Error != "" {
@@ -170,6 +172,7 @@ func dataKeys(data map[string]interface{}) []string {
 
 // toolDisplayNames maps internal tool names to user-friendly display labels.
 var toolDisplayNames = map[string]string{
+	agenttools.ToolConsultProduct:            "咨询产品成员",
 	agenttools.ToolDiscoverMCPTools:          "查看外部工具",
 	agenttools.ToolCallMCPTool:               "调用外部工具",
 	agenttools.ToolThinking:                  "深度思考",
@@ -203,7 +206,8 @@ var toolDisplayNames = map[string]string{
 // toolHintSensitiveArgs lists tools whose arguments should NOT be shown in hints
 // (e.g., database_query exposes raw SQL which leaks implementation details).
 var toolHintSensitiveArgs = map[string]bool{
-	agenttools.ToolDatabaseQuery: true,
+	agenttools.ToolConsultProduct: true,
+	agenttools.ToolDatabaseQuery:  true,
 }
 
 // formatToolHint returns a concise human-readable hint for a tool call, e.g. `搜索网页("query text")`.

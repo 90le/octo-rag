@@ -26,12 +26,21 @@ type RelayBatchInput struct {
 type RelayProductQuestion struct {
 	Product, Question string
 	pin               relaySelectionPin
+	lead              leadRelayAssignment
 }
 
 // RoutePart repeats current authorization for the approved destination.
 // A later check cannot silently choose another product with the same name.
 func (s *RelayStore) RoutePart(ctx context.Context, tenant uint64, in RelayRouteInput, q RelayProductQuestion) (RelayDecision, error) {
 	in.Product, in.Question = q.Product, q.Question
+	if q.lead.target.ID != "" {
+		if q.lead.question != q.Question || q.pin.id != q.lead.target.ID || q.pin.revision != q.lead.target.Revision {
+			return RelayDecision{}, ErrRelayDenied
+		}
+		in.lead = [3]leadRelayAssignment{q.lead}
+	} else if in.lead[0].target.ID != "" {
+		return RelayDecision{}, ErrRelayDenied
+	}
 	if q.pin.id != "" {
 		in.pin = q.pin
 		in.Planner = NewRelayPlanner(nil)
@@ -110,7 +119,9 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 		return job, ErrRelayDenied
 	}
 	tenant := b.input.Parent.TenantID
-	q.Question = text
+	if q.lead.target.ID == "" {
+		q.Question = text
+	}
 	d, err := b.store.RoutePart(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent}, q)
 	if err != nil || !d.allowsProductPart() {
 		return job, ErrRelayDenied

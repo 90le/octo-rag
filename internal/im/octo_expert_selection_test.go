@@ -87,7 +87,7 @@ func TestOctoExpertScopedSelection(t *testing.T) {
 		require.Equal(t, []string{"kb"}, member.KnowledgeBaseIDs)
 		require.Empty(t, member.AgentID)
 		require.Equal(t, []string{}, member.SkillNames)
-		for _, q := range []string{"删除同步任务", "不要使用多智能体，" + question, "简单提问"} {
+		for _, q := range []string{"删除同步任务", "不要使用多智能体，" + question, "同步如何配置？删除同步任务？"} {
 			got, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, q, req.scope.KnowledgeBaseIDs, nil)
 			require.NoError(t, err)
 			require.Nil(t, got)
@@ -218,23 +218,54 @@ func TestOctoExpertReportDestinationDoesNotLimitSubjects(t *testing.T) {
 	}
 	got := resolve(q)
 	require.NotNil(t, got.plan)
-	require.Len(t, got.plan.Members, 2)
+	require.Equal(t, types.CollaborationModeAuto, got.plan.Mode)
+	require.Len(t, got.plan.Members, 3)
 	for _, member := range got.plan.Members {
-		require.NotEqual(t, "unrelated", member.Name)
 		require.Equal(t, []string{"kb"}, member.KnowledgeBaseIDs)
 	}
 	for _, text := range []string{
-		"总结一份报告里的渠道投放与客户反馈。", "分别汇总这篇文档的渠道投放与客户反馈，生成一份报告。",
+		"总结一份报告里的渠道投放与客户反馈。", "渠道投放？客户反馈？？", "“两边有哪些差别”", "分别汇总这篇文档的渠道投放与客户反馈，生成一份报告。",
 		"分别汇总渠道投放与未知产品，生成一份报告。", "分别汇总渠道投放与渠道投放，生成一份报告。",
 	} {
-		require.Nil(t, resolve(text).plan, text)
+		require.Equal(t, got.plan, resolve(text).plan, text)
 	}
 	for i, e := range catalog.grants["scope:group"] {
 		if e.ID == "unrelated" {
 			catalog.grants["scope:group"][i].Responsibility = "客户反馈"
 		}
 	}
-	require.Nil(t, resolve(q).plan)
+	require.Equal(t, types.CollaborationModeAuto, resolve(q).plan.Mode)
+}
+
+func TestOctoExpertFixedTeamUsesGrantsWithoutQuestionShapeGate(t *testing.T) {
+	f := newBridgeFixture(t)
+	const question = "两个地区的成本差多少？？再问一下，怎么分摊！"
+	f.send(t, f.input(t, "owner", "group", question))
+	req := f.service.qaQueue.dequeue()
+	require.NotNil(t, req)
+	t.Cleanup(req.cancel)
+	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{"scope:group": {{
+		ID: "cost", Revision: 2, AgentID: "worker", AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"},
+		Responsibility: "成本", PositiveExamples: []string{"成本是多少"}, NegativeExamples: []string{"删除成本记录"},
+	}}}, team: &oi.TeamTemplate{
+		ID: "review", Revision: 1, LeadAgentID: "agent",
+		Config:    types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "review", AgentID: "worker"}}},
+		Experts:   map[string]oi.TeamExpertRef{"review": {ID: "cost", Revision: 2}},
+		FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{{Name: "review", Kind: oi.TeamLocal}}},
+	}}
+	resolve := func(text string) (*octoExpertSelection, error) {
+		return req.octoBinding.selectExperts(req.ctx, catalog, req.channel, req.agent, text, req.scope.KnowledgeBaseIDs, nil)
+	}
+	selected, err := resolve(question)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	require.NotNil(t, selected.plan)
+	require.Len(t, selected.plan.Members, 1)
+	require.NoError(t, selected.current(resolve("算算两地分摊后的差额")))
+	_, err = resolve("成本是多少？删除成本记录！")
+	require.ErrorIs(t, err, ErrScopeDenied)
+	catalog.grants["scope:group"][0].AllowDelegation = false
+	require.ErrorIs(t, selected.current(resolve(question)), ErrScopeDenied)
 }
 
 func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
@@ -261,7 +292,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 		return req
 	}
 
-	// Unbound multi-subject report request selects distinct authorized experts deterministically.
+	// Unbound inquiries expose authorized roles to the lead without forcing a dispatch.
 	const reportQ = "分别汇总渠道投放与客户反馈，生成一份报告。"
 	req1 := admit(reportQ)
 	sel, err := req1.octoBinding.selectExperts(req1.ctx, catalog, req1.channel, req1.agent, reportQ, req1.scope.KnowledgeBaseIDs, nil)
@@ -274,13 +305,14 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.Equal(t, []string{"kb"}, sel.plan.Members[0].KnowledgeBaseIDs)
 	require.Equal(t, []string{}, sel.plan.Members[0].SkillNames)
 
-	// Missing subject cannot fall back to guessing.
+	// Missing subjects do not cause a forced assignment.
 	const missingQ = "分别汇总渠道投放与未知产品，生成一份报告。"
 	reqMissing := admit(missingQ)
 	selMissing, err := reqMissing.octoBinding.selectExperts(reqMissing.ctx, catalog, reqMissing.channel, reqMissing.agent, missingQ, reqMissing.scope.KnowledgeBaseIDs, nil)
 	require.NoError(t, err)
 	require.NotNil(t, selMissing)
-	require.Nil(t, selMissing.plan)
+	require.Equal(t, types.CollaborationModeAuto, selMissing.plan.Mode)
+	require.Equal(t, sel.plan, selMissing.plan)
 
 	// Explicit temporary multi-agent collaboration can fan out up to len(temporary.Members) matching specialists.
 	const tempQ = "请投放专家和反馈专家核对本季度渠道数据"
@@ -294,12 +326,14 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NotNil(t, selTemp)
 	require.NotNil(t, selTemp.plan)
 	require.Len(t, selTemp.plan.Members, 2)
+	require.Equal(t, types.CollaborationModeRequired, selTemp.plan.Mode)
 
 	// Without temporary collaboration slots, a simple query matching multiple specialists refuses to fan out.
 	selSimple, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, nil)
 	require.NoError(t, err)
 	require.NotNil(t, selSimple)
-	require.Nil(t, selSimple.plan)
+	require.Equal(t, types.CollaborationModeAuto, selSimple.plan.Mode)
+	require.Equal(t, sel.plan.Members, selSimple.plan.Members)
 
 	// When more specialists match than temporary slots, refuse DB-order truncation.
 	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], oi.InternalExpert{
@@ -312,7 +346,8 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NotNil(t, selOverflow)
 	require.Nil(t, selOverflow.plan)
 
-	// Zero specialist matches with temporary collaboration preserves nil selection (falls back to generic KB plan).
+	// No eligible grants leaves no candidate roster.
+	delete(catalog.grants, "scope:group")
 	reqNone := admit("无关问题")
 	selNone, err := reqNone.octoBinding.selectExperts(reqNone.ctx, catalog, reqNone.channel, reqNone.agent, "无关问题", reqNone.scope.KnowledgeBaseIDs, tempPlan)
 	require.NoError(t, err)

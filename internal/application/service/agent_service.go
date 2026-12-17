@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/approval"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/hostreview"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/agent/skills"
@@ -505,6 +506,13 @@ func (s *agentService) CreateAgentEngine(
 	if !blocked && s.collaboration != nil {
 		if err := s.collaboration.attach(ctx, engine, toolRegistry, config, sessionID, assistantMessageID); err != nil {
 			return nil, err
+		}
+	}
+	// Register after child grants are frozen. This capability is owned by
+	// one authenticated IM receipt and cannot be inherited by worker agents.
+	if !blocked && !applicationDelegationDenied(ctx) && collaboration.FromContext(ctx) == nil && collaboration.FixedTeamFromContext(ctx) == nil {
+		if tool := tools.ProductConsultationFromContext(ctx, sessionID); tool != nil {
+			toolRegistry.RegisterTool(tool)
 		}
 	}
 	s.attachBackgroundWork(ctx, engine, toolRegistry, sessionID, assistantMessageID)

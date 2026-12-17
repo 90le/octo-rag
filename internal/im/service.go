@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/brand"
@@ -2508,7 +2509,13 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	// A team has one reliable final delivery and an independent progress card.
 	// Never stream a child's output or an intermediate parent answer to IM.
 	streamDisabled := req.channel.OutputMode == "full"
-	teamReply := team != nil || req.teamFollowup != nil || req.teamNotice != ""
+	var lead *leadConsultation
+	if len(req.productCapabilities) > 0 && collaboration.FixedTeamFromContext(ctx) == nil {
+		lead = s.newLeadConsultation(ctx, req)
+		defer lead.close()
+		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)
+	}
+	teamReply := team != nil || req.teamFollowup != nil || req.teamNotice != "" || lead != nil
 
 	if streamDisabled && !teamReply {
 		if progressSender, ok := req.adapter.(FullOutputProgressSender); ok &&
@@ -2593,7 +2600,17 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	} else if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
 		reply.Content += "\n\n" + req.teamNotice
 	}
-	sendErr := req.adapter.SendReply(outCtx, req.msg, reply)
+	var sendErr error
+	if lead != nil && lead.pending.Load() {
+		// Preserve the original transport owner, final reauthorization and
+		// receipt. Never fall back to a second send on an uncertain outcome.
+		if err != nil || ctx.Err() != nil || teamFailed || strings.TrimSpace(answer) == "NO_REPLY" {
+			return
+		}
+		sendErr = lead.complete(reply.Content)
+	} else {
+		sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+	}
 	if finishText != nil && finishText(outputDeliveryState(sendErr)) != nil {
 		logger.Warnf(ctx, "[IM] Team reply receipt unconfirmed")
 		return

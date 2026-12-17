@@ -38,8 +38,28 @@ func (e InternalExpert) Matches(question string) bool {
 
 // Excludes rejects questions matching the configured negative examples.
 func (e InternalExpert) Excludes(question string) bool {
-	_, reason := e.preview(question)
-	return reason == "negative_example" || reason == "mixed_question"
+	// A multi-part question by itself is not a negative example. Check
+	// the whole request and its clauses independently of positive matching.
+	if len(e.NegativeExamples) == 0 {
+		return false
+	}
+	rule := e.capability()
+	excluded := func(q string) bool {
+		topic := rule.relayUnprefixedTopic(relayTopicPhrase(q))
+		for _, example := range e.NegativeExamples {
+			if strings.EqualFold(strings.TrimSpace(q), example) || (topic != "" &&
+				relayEquivalentTopic(topic, rule.relayUnprefixedTopic(relayTopicPhrase(example)))) {
+				return true
+			}
+		}
+		return false
+	}
+	if excluded(question) {
+		return true
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(question, func(r rune) bool {
+		return strings.ContainsRune("，,?？!！;；。\n", r)
+	}), excluded)
 }
 
 func (e InternalExpert) preview(question string) (bool, string) {

@@ -285,7 +285,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	if plan == nil {
 		return ctx, nil, nil
 	}
-	if plan.Mode != types.CollaborationModeRequired || plan.Validate() != nil {
+	if (plan.Mode != types.CollaborationModeRequired && plan.Mode != types.CollaborationModeAuto) || plan.Validate() != nil {
 		return ctx, nil, ErrScopeDenied
 	}
 	t := &octoTeamTurn{
@@ -319,7 +319,9 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	for _, member := range plan.Members {
 		names = append(names, member.Name)
 		planned := types.ChannelCollaborationTask{Name: member.Name, Status: "queued"}
-		t.status.Tasks = append(t.status.Tasks, planned.Public(types.OctoTeamRoleLabel))
+		if plan.Mode == types.CollaborationModeRequired {
+			t.status.Tasks = append(t.status.Tasks, planned.Public(types.OctoTeamRoleLabel))
+		}
 	}
 	if _, loaded := s.octoTeams.LoadOrStore(t.id, t); loaded {
 		return ctx, nil, ErrScopeDenied
