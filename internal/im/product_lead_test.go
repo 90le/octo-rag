@@ -98,7 +98,7 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	turn := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
 	parent := &collaboration.Binding{Scope: collaboration.Scope{TenantID: b.tenantID, SessionID: b.sessionID}}
 	assigned := 0
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
 		require.Nil(t, in.Model)
 		require.NotNil(t, in.Fixed)
 		if in.Discover != nil {
