@@ -107,16 +107,16 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     })
     await page.goto(origin, {timeout: 60000}); assert.deepEqual(errors,[])
     const agent = page.getByRole('button',{name:/配置授权/})
-    const scope = page.getByRole('button',{name:/外部专家权限/})
+    const scope = page.getByRole('button',{name:/外部智能体权限/})
     const save = page.getByRole('button',{name:'保存授权'})
-    await page.getByText(/仍可咨询已授权的产品助手/).waitFor()
+    await page.getByText(/仍可咨询已授权的外部智能体/).waitFor()
     await agent.click()
     const draft = page.locator('.draft-summary')
     await draft.getByText(/当前选择预览/).waitFor()
     for (const [mode, on, off] of [
       ['auto', '可按需内部协作或咨询', '按需内部协作，外部咨询关闭'],
-      ['required', '产品咨询不能替代内部委派', '须内部分工，外部咨询关闭'],
-      ['off', '仍可咨询已授权的产品助手', '两项均已关闭'],
+      ['required', '外部咨询不能替代内部委派', '须内部分工，外部咨询关闭'],
+      ['off', '仍可咨询已授权的外部智能体', '两项均已关闭'],
     ]) {
       await page.evaluate(mode => { window.auth.internalMode = mode }, mode)
       await page.locator('.expert-policy').getByText('继承现有授权', { exact: true }).click()
@@ -176,7 +176,7 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     await page.locator('.policy-summary').filter({ hasText:'两项均已关闭' }).waitFor()
     await agent.click()
     await page.locator('.expert-policy').getByText('继承现有授权', {exact:true}).click()
-    await draft.filter({ hasText:'仍可咨询已授权的产品助手' }).waitFor()
+    await draft.filter({ hasText:'仍可咨询已授权的外部智能体' }).waitFor()
     await page.locator('.catalog-preview').filter({hasText:'101'}).waitFor()
     const reads = await page.evaluate(() => window.policyReads)
     await save.click()

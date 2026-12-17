@@ -33,7 +33,7 @@ export function effectiveRule(rule: RelayRule, proof?: RelayMembership): RelayRu
 
 export function changedFields(before: RelayRule, after: RelayRule) {
   const normalize = (rule: RelayRule) => ({
-    ...grant(rule), name: rule.name, responsibility: rule.responsibility, strategy: rule.strategy,
+    ...grant(rule), name: rule.name, short_name: rule.short_name || '', responsibility: rule.responsibility, strategy: rule.strategy,
     business_context: rule.business_context || '', reuse_policy: rule.reuse_policy || 'auto',
     scope_ids: [...rule.scope_ids].sort(), roles: [...rule.roles].sort(), aliases: rule.aliases || [],
     exclusions: rule.exclusions || [], answer_exclusions: rule.answer_exclusions || [],

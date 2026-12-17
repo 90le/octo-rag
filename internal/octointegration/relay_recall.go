@@ -294,9 +294,15 @@ func (candidate relayCandidate) card(in RelayRouteInput) RelayCandidateCard {
 	t := candidate.target
 	ref := relayDigest(strconv.FormatUint(t.TenantID, 10), t.ID, strconv.FormatInt(t.Revision, 10),
 		in.AgentID, in.Origin.UserID, in.Origin.ScopeID, in.Origin.SessionID, in.Origin.ChannelID, in.Question)
+	card := c.brief(q)
+	card.Ref = "c" + ref[:16]
+	card.Continuation = in.FollowupTurnID != "" && !candidate.named
+	return card
+}
+
+func (c expertCapability) brief(q string) RelayCandidateCard {
 	return RelayCandidateCard{
-		Continuation: in.FollowupTurnID != "" && !candidate.named,
-		Ref:          "c" + ref[:16], Name: c.Name, Aliases: relayCardItems(q, c.Aliases, 8),
+		Name: c.Name, Aliases: relayCardItems(q, c.Aliases, 8),
 		Responsibility: relayClip(c.Responsibility, 200),
 		Examples:       relayCardItems(q, c.PositiveExamples, 2), Exclusions: relayCardItems(q, c.Exclusions, 3),
 		NegativeExamples: relayCardItems(q, c.NegativeExamples, 2),

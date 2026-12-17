@@ -23,6 +23,7 @@ export interface RelayRule {
   consult_expired?: boolean
   audience_policy?: 'strict' | 'group'
   name: string
+  short_name?: string
   responsibility: string
   business_context?: string
   answer_exclusions?: string[]
@@ -42,7 +43,7 @@ export type RelayView = RelayTarget & {
   history?: number[]
 }
 export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
-  & Partial<Pick<RelayRule, 'aliases' | 'exclusions'>>
+  & Partial<Pick<RelayRule, 'short_name' | 'aliases' | 'exclusions'>>
 export type RelayProfilePreview = RelayProfile & { knowledge_date?: string }
 export type RelayBot = { bot_uid: string; name: string }
 export interface RelayMembership {

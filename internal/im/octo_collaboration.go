@@ -241,6 +241,9 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		intent.Extra[OctoQuestionTextKey] = intent.Content
 	}
 	plan, notice := octoCollaborationPlan(live, &intent, req.agent, kbIDs, attachments...)
+	if req.teamFollowup != nil && plan != nil && plan.Mode == types.CollaborationModeAuto {
+		plan = nil
+	}
 	var verifyExperts func(context.Context) error
 	var fixed *oi.TeamTemplate
 	var memberPrompts func(string) (string, []string)
@@ -340,6 +343,12 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		ctx = withTeamCheckpoint(ctx, b)
 	}
 	return WithTeamProgressConfig(ctx, t.id, t.policy, names...), t, nil
+}
+
+func (t *octoTeamTurn) hasMembers() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.status.Tasks) > 0
 }
 
 // Freeze the outcome before delivery. A racing stop can interrupt the parent

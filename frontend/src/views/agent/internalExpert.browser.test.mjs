@@ -250,7 +250,7 @@ test('internal expert simulation gates publishing and artifact history selects t
     await page.setViewportSize({width:1120,height:860})
     await page.goto(origin + '/?team')
     await page.locator('.team-trigger').click()
-    await page.getByText(/渠道接入 → 外部专家/).waitFor()
+    await page.getByText(/渠道接入 → 外部智能体/).waitFor()
     await page.getByText(/例如添加 reviewer/).waitFor()
     await shot('team-help')
     assert.deepEqual(await page.evaluate(() => window.writes), [])

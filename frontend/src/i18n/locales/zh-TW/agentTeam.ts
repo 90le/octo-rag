@@ -1,9 +1,9 @@
 export default {
   agentTeam: {
     guidance: {
-      division: "團隊成員協助主智慧體分工。要諮詢產品 Bot，請到「渠道接入 → 外部專家」設定。",
+      division: "團隊成員協助主智慧體分工。要諮詢外部 Bot，請到「渠道接入 → 外部智慧體」設定。",
       teamExample: "例如新增 reviewer，職責填「核對報告中的資料來源」。留空時由主智慧體自動分工。",
-      internal: "部門專家使用現有智慧體和知識庫。其他產品 Bot 請到「渠道接入 → 外部專家」設定。",
+      internal: "部門專家使用現有智慧體和知識庫。其他外部 Bot 請到「渠道接入 → 外部智慧體」設定。",
       roleSample: "例如解答報表產生與匯出問題，不處理財務報銷。",
       yesSample: "如何匯出月報？",
       noSample: "如何申請報銷？",
@@ -20,7 +20,7 @@ export default {
       coordinator: "內部負責人（選填）",
       entry: "由入口直接調度",
       local: "內部專家",
-      octo_product: "產品 Bot",
+      octo_product: "外部 Bot",
       advanced: "進階設定",
       optional: "失敗後允許繼續",
       depends: "等待這些成員完成",
@@ -29,7 +29,7 @@ export default {
       preview: "分工預覽",
       notice: "團隊依版本獨立儲存。入口統一回覆，儲存不會修改目前智能體的分工。",
       save: "儲存固定團隊",
-      scope: "含產品 Bot 的團隊須填寫區域 ID。",
+      scope: "含外部 Bot 的團隊須填寫區域 ID。",
     },
     server: {
       manage: "管理範本",

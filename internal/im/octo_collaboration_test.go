@@ -462,11 +462,17 @@ func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {
 				require.Equal(t, "dm:owner", capability.ScopeID)
 				require.Equal(t, 2, cfg.MaxConcurrency)
 				require.Equal(t, 45, cfg.TimeoutSeconds)
+			} else if tc.name == "simple" {
+				require.NotNil(t, capability)
+				require.Equal(t, types.CollaborationModeAuto, cfg.Mode)
+				require.Empty(t, cfg.Members)
 			} else {
 				require.Nil(t, capability)
 				require.Equal(t, types.CollaborationModeOff, cfg.Mode)
 			}
-			require.Nil(t, f.adapter.progress)
+			if tc.name != "simple" {
+				require.Nil(t, f.adapter.progress)
+			}
 			close(call.release)
 			call.wait(t)
 			reply := f.reply(t, msg)
@@ -823,6 +829,10 @@ func TestNativeOverlappingQuestions(t *testing.T) {
 	f.setPolicy(t, `{"progress_card":false}`)
 	x := f.run(t, f.input(t, "owner", "group", "第一个普通问答"))
 	y := f.run(t, f.input(t, "owner", "group", "第二个普通问答"))
+	stops := 0
+	capY := types.ChannelCollaborationFromContext(y.ctx)
+	require.NotNil(t, capY)
+	capY.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stops++; return nil }})
 	send := func(body, quote string) string {
 		m := f.input(t, "owner", "group", body)
 		if quote != "" {
@@ -838,6 +848,7 @@ func TestNativeOverlappingQuestions(t *testing.T) {
 	require.NoError(t, y.ctx.Err())
 	require.Contains(t, send("/stop", "2"), "已请求中止")
 	y.wait(t)
+	require.Equal(t, 1, stops)
 	require.NoError(t, x.ctx.Err())
 	require.Contains(t, send("/status", "1"), "执行")
 	require.Contains(t, send("/stop", ""), "已请求中止")

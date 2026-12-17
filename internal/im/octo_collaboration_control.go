@@ -198,12 +198,18 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 				logger.Warnf(ctx, "[IM] Child stop request failed, cancelling the parent turn")
 			}
 		}
+		if len(status.Tasks) == 0 && c.nativeSlash {
+			return "已请求中止当前回答。已发出的消息无法撤回。"
+		}
 		return "NO_REPLY"
 	}
 	closing := t.stopping || t.sending
 	t.mu.Unlock()
 	switch c.action {
 	case teamDetails:
+		if len(status.Tasks) == 0 && c.nativeSlash && !closing {
+			return "主智能体正在执行，尚未分派子任务。"
+		}
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames
 		policy.ShowTools = policy.ShowTools && t.policy.ShowTools
 		summary := TeamProgressSummary(t.id, status, policy)

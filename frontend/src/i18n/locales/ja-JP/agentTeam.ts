@@ -1,9 +1,9 @@
 export default {
   agentTeam: {
     guidance: {
-      division: "チームは主エージェントの作業を分担します。製品 Bot への問い合わせはチャネルの外部エキスパートで設定します。",
+      division: "チームは主エージェントの作業を分担します。外部 Bot への問い合わせはチャネルの外部エージェントで設定します。",
       teamExample: "例として reviewer に報告書の出典確認を任せます。空欄なら自動で分担します。",
-      internal: "部門の専門家は既存のエージェントと知識ベースを使います。製品 Bot はチャネルの外部エキスパートで設定します。",
+      internal: "部門の専門家は既存のエージェントと知識ベースを使います。外部 Bot はチャネルの外部エージェントで設定します。",
       roleSample: "例：レポート出力の相談に対応。経費精算は対象外。",
       yesSample: "月報を出力する方法は？",
       noSample: "経費精算の方法は？",
@@ -20,7 +20,7 @@ export default {
       coordinator: "内部責任者（任意）",
       entry: "窓口エージェントが調整",
       local: "内部専門家",
-      octo_product: "製品 Bot",
+      octo_product: "外部 Bot",
       advanced: "詳細設定",
       optional: "失敗しても続行",
       depends: "完了を待つメンバー",
@@ -29,7 +29,7 @@ export default {
       preview: "分担プレビュー",
       notice: "チームはバージョンごとに独立して保存されます。窓口が回答し、現在のエージェントの分担は変わりません。",
       save: "固定チームを保存",
-      scope: "製品 Bot がいる場合はスコープ ID が必要です。",
+      scope: "外部 Bot がいる場合はスコープ ID が必要です。",
     },
     server: {
       manage: "テンプレート管理",

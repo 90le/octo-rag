@@ -18,7 +18,7 @@ import (
 // Card intentionally has no field for a destination, credential, channel,
 // internal ID, conversation history, user profile or private evidence.
 type Card struct {
-	Ref              string   `json:"ref"`
+	Ref              string   `json:"ref,omitempty"`
 	Name             string   `json:"name"`
 	Aliases          []string `json:"aliases,omitempty"`
 	Responsibility   string   `json:"responsibility"`

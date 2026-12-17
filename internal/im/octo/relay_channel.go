@@ -19,6 +19,7 @@ type relayChannel struct {
 	store              *oi.Store
 	claims             relayClaims
 	healthOwner        string
+	recoverTurn        string
 	candidates         map[string]oi.RelayTarget
 	selected           []oi.RelayTarget
 	products           []oi.RelayProductQuestion

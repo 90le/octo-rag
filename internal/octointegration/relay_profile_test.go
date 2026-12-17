@@ -106,3 +106,15 @@ func TestRelayProfileSuggestsOnlyCompleteCodes(t *testing.T) {
 		require.Empty(t, d)
 	}
 }
+
+func TestExternalProfileShortName(t *testing.T) {
+	draft, err := relayProfile("# 制度顾问\n## 职责\n解释差旅制度\n## 智能体简称\n旅规\n## 别名\n差旅顾问")
+	if err != nil || draft.ShortName != "旅规" || len(draft.Aliases) == 0 || draft.Aliases[0] != "差旅顾问" {
+		t.Fatal(draft, err)
+	}
+	for _, v := range []string{"@agent_bot", "test_bot", "<tag>", "ab\ncd", "1234567890123456789012345"} {
+		if _, err := relayProfile("# Agent\n## 职责\n解释差旅制度\n## 智能体简称\n" + v); err == nil {
+			t.Errorf("accepted %q", v)
+		}
+	}
+}

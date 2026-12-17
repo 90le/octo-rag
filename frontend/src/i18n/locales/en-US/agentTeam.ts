@@ -1,9 +1,9 @@
 export default {
   agentTeam: {
     guidance: {
-      division: "Team members assist the lead agent. Set up product Bots under Channels → External experts.",
+      division: "Team members assist the lead agent. Set up external Bots under Channels → External agents.",
       teamExample: "For example, add reviewer to verify report sources. Leave the team empty for automatic delegation.",
-      internal: "Department experts use existing agents and knowledge bases. Set up other product Bots under Channels → External experts.",
+      internal: "Department experts use existing agents and knowledge bases. Set up other external Bots under Channels → External agents.",
       roleSample: "Help with report exports. Exclude expense claims.",
       yesSample: "How do I export monthly reports?",
       noSample: "How do I claim expenses?",
@@ -20,7 +20,7 @@ export default {
       coordinator: "Internal coordinator (optional)",
       entry: "The entry agent coordinates",
       local: "Internal expert",
-      octo_product: "Product bot",
+      octo_product: "External bot",
       advanced: "Advanced settings",
       optional: "Continue on failure",
       depends: "Wait for these members",
@@ -29,7 +29,7 @@ export default {
       preview: "Assignment preview",
       notice: "Teams are versioned separately. The entry agent replies. Saving leaves the current agent assignments unchanged.",
       save: "Save fixed team",
-      scope: "Teams with product bots require a scope ID.",
+      scope: "Teams with external bots require a scope ID.",
     },
     server: {
       manage: "Manage templates",

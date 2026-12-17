@@ -46,6 +46,13 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 				in.Assignments[0].Question = "unrelated request"
 			}
 			var evidence string
+			cited := map[string]string{}
+			in.Cite = func(name, body, status string, recheck func(context.Context) error) string {
+				if status == "" && recheck(t.Context()) == nil {
+					cited[name] = body
+				}
+				return "〔外引-validated〕"
+			}
 			in.Assess = func(context.Context, string, string) (string, error) { return "accepted", nil }
 			in.Review = func(_ context.Context, body string) (string, error) {
 				evidence = body
@@ -61,6 +68,11 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, handled)
 			require.Contains(t, evidence, "参考设置说明")
+			require.Contains(t, evidence, "source_ref")
+			require.Contains(t, cited["Example"], "参考设置说明")
+			if tc == "batch" {
+				require.Contains(t, cited["Sample"], "第二份资料")
+			}
 			if tc == "batch" {
 				require.Contains(t, evidence, "第二份资料")
 			}

@@ -55,10 +55,12 @@ func TestRelayCapabilitySummaryBoundToLiveRevision(t *testing.T) {
 	require.NoError(t, err)
 	var data map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &data))
-	require.Len(t, data, 3)
+	require.NotContains(t, data, "ref")
+	require.NotContains(t, data, "business_context")
 	require.Equal(t, "Example", data["name"])
 	require.Contains(t, data["responsibility"], "广告监测")
 	require.Contains(t, data["aliases"], "AXM")
+	require.Contains(t, text, "不同媒体如何对曝光记录去重")
 	require.NotContains(t, text, "仅内部配置可见的背景")
 	for _, tc := range []struct{ strategy, question string }{
 		{"explicit", "如何同步"}, {"auto", "排除 AXM，如何同步"}, {"auto", "Example 如何采购"}, {"auto", "只查本地资料"},
