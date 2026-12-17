@@ -157,7 +157,21 @@ var (
 // subject to the original checks. Never fetch the link or accept a URL alone.
 var relaySourceURL = regexp.MustCompile(`(?im)^([ \t]*(?:来源|参考来源|sources?)[ \t]*[:：][ \t]*)https?://[a-zA-Z0-9._~:/?#%&=+!-]+([ \t\r\n，。；（【]|$)`)
 
+// Only a labelled contact in a multi-line answer can be omitted. Native
+// mentions, malformed addresses and standalone contacts remain ineligible.
+var relayContact = regexp.MustCompile(`(?i)((?:邮件|邮箱|e-?mail)[ \t]*[:：]?[ \t]*)[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}([ \t\r\n，。；、！？）]|$)`)
+
 func relayAnswerBody(text string) string {
+	if len(text) <= 64<<10 && strings.Contains(text, "\n") && strings.Contains(text, "@") && !strings.ContainsAny(text, "<>") {
+		if _, sensitive := types.RedactSensitive(norm.NFKC.String(text)); !sensitive {
+			for _, line := range strings.Split(text, "\n") {
+				if strings.TrimSpace(line) != "" && !strings.Contains(line, "@") && !relaySourceURL.MatchString(line) {
+					text = relayContact.ReplaceAllString(text, "$1〔联系地址已隐藏〕$2")
+					break
+				}
+			}
+		}
+	}
 	if len(text) <= 64<<10 && strings.Contains(text, "\n") && !strings.ContainsAny(text, "@<>") && relaySourceURL.MatchString(text) {
 		if _, sensitive := types.RedactSensitive(norm.NFKC.String(text)); !sensitive {
 			for _, line := range strings.Split(text, "\n") {
