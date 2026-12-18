@@ -44,7 +44,7 @@ func TestNewAgentServiceFromDeps_DigResolution(t *testing.T) {
 		func() sandbox.Manager { return nil },
 		func() sandbox.TenantSandboxResolver { return nil },
 		func() *SessionSandboxPinner { return nil },
-		func() WorkspaceSandboxPolicy { return WorkspaceSandboxPolicy{} },
+		func() WorkspaceSandboxPolicy { return nil },
 		func() HostSandboxManager { return HostSandboxManager{} },
 		func() *browserskill.Manager { return nil },
 		func() *BackgroundWork { return nil },
