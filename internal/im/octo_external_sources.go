@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -23,14 +24,15 @@ type (
 )
 
 type externalSources struct {
-	parse    func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
-	files    externalFileSelection
-	adopted  map[string]bool
-	checks   map[string]func(context.Context) error
-	mu       sync.Mutex
-	items    []externalSource
-	expected int
-	targets  map[string]bool
+	parse     func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
+	files     externalFileSelection
+	originals map[string]bool
+	adopted   map[string]bool
+	checks    map[string]func(context.Context) error
+	mu        sync.Mutex
+	items     []externalSource
+	expected  int
+	targets   map[string]bool
 }
 
 // Every returned member is checked at the transport boundary, including
@@ -133,6 +135,78 @@ var (
 	externalFooter = regexp.MustCompile(`(?m)^[ \t]*(?:\*\*)?外部智能体来源[：:][^\n]*`)
 )
 
+var errOriginalTooLarge = errors.New("原文合计超过单次交付上限")
+
+// originalEvidence is local to this authenticated turn. Validate the entire
+// selection before changing it. In particular a receipt is never an ordinary
+// quotation that can replace the verified action status.
+func (s *externalSources) originalEvidence(ctx context.Context, refs []string, offset *int, include bool) (string, error) {
+	if s == nil || ctx.Err() != nil || len(refs) == 0 || (!include && len(refs) != 1) || (include && offset != nil) {
+		return "", ErrScopeDenied
+	}
+	s.mu.Lock()
+	items := append([]externalSource(nil), s.items...)
+	s.mu.Unlock()
+	chosen := make(map[string]bool, len(refs))
+	total := 0
+	var body string
+	for _, ref := range refs {
+		if chosen[ref] {
+			return "", ErrScopeDenied
+		}
+		for _, it := range items {
+			if it.token != ref {
+				continue
+			}
+			if it.status != "" || it.check == nil || it.check(ctx) != nil || ctx.Err() != nil {
+				return "", ErrScopeDenied
+			}
+			body = it.evidence
+			total += len(body)
+			chosen[ref] = true
+			break
+		}
+		if !chosen[ref] {
+			return "", ErrScopeDenied
+		}
+	}
+	if include {
+		if total > 256<<10 {
+			return "", errOriginalTooLarge
+		}
+		s.mu.Lock()
+		if s.expected > 0 {
+			s.mu.Unlock()
+			return "", ErrScopeDenied
+		}
+		for _, item := range s.items {
+			if item.status != "" {
+				s.mu.Unlock()
+				return "", ErrScopeDenied
+			}
+		}
+		s.originals = chosen
+		s.mu.Unlock()
+		return "已选择本轮原文，最终答复会自动附上所选正文和来源。无需复写原文。", nil
+	}
+	start := 0
+	if offset != nil {
+		start = *offset
+	}
+	chars := []rune(body)
+	if start < 0 || start >= len(chars) {
+		return "", ErrScopeDenied
+	}
+	end := min(start+6000, len(chars))
+	page, err := json.Marshal(struct {
+		Ref  string `json:"source_ref"`
+		Text string `json:"text"`
+		Next int    `json:"next_offset"`
+		Done bool   `json:"done"`
+	}{refs[0], string(chars[start:end]), end, end == len(chars)})
+	return string(page), err
+}
+
 // cite records an explicit provenance decision by the Lead, independently
 // of any prose, formatting or numbers in the answer.
 func (s *externalSources) cite(refs []string) error {
@@ -163,7 +237,7 @@ func renderExternalSources(ctx context.Context, answer string, local ...*types.S
 		return answer
 	}
 	s.mu.Lock()
-	items, expected, adopted := append([]externalSource(nil), s.items...), s.expected, s.adopted
+	items, expected, adopted, originals := append([]externalSource(nil), s.items...), s.expected, s.adopted, s.originals
 	s.mu.Unlock()
 	answer = externalFooter.ReplaceAllString(answer, "")
 	var names []string
@@ -173,7 +247,7 @@ func renderExternalSources(ctx context.Context, answer string, local ...*types.S
 	// answer from a different member. Never expose a transport identifier.
 	citedBodies := map[string]bool{}
 	for _, it := range items {
-		if adopted[it.token] || strings.Contains(answer, it.token) {
+		if originals[it.token] || adopted[it.token] || strings.Contains(answer, it.token) {
 			citedBodies[it.evidence] = true
 		}
 	}
@@ -184,7 +258,7 @@ func renderExternalSources(ctx context.Context, answer string, local ...*types.S
 		if it.check(ctx) != nil {
 			return "外部资料的访问权限已变化，暂时无法交付，请重新核实。"
 		}
-		if it.status == "" && !adopted[it.token] && !strings.Contains(answer, it.token) && (citedBodies[it.evidence] || !quotedExternal(answer, it.evidence)) {
+		if it.status == "" && !originals[it.token] && !adopted[it.token] && !strings.Contains(answer, it.token) && (citedBodies[it.evidence] || !quotedExternal(answer, it.evidence)) {
 			continue
 		}
 		if !seen[it.member] {
@@ -210,6 +284,24 @@ func renderExternalSources(ctx context.Context, answer string, local ...*types.S
 		// its actual receipt, never a model-generated substitute. Preserve
 		// independently sourced knowledge and the complete external record.
 		body = receiptWithContext(ctx, answer, items, receipts, adopted, local)
+	}
+	// Append after resolving markers, so remote text can never select another
+	// source. Do not turn a failed or missing answer into an external delivery.
+	if expected == 0 && len(receipts) == 0 && strings.TrimSpace(answer) != "" {
+		var quoted []string
+		for _, it := range items {
+			if originals[it.token] && !strings.Contains(body, it.evidence) {
+				quoted = append(quoted, labels[it.member]+"（原文）\n"+it.evidence)
+			}
+		}
+		if len(quoted) > 0 {
+			full := strings.TrimLeft(body+"\n\n"+strings.Join(quoted, "\n\n"), "\n")
+			if len(full)+len(strings.Join(names, "、"))+64 > 256<<10 {
+				body += "\n\n所选原文超出本次交付上限，未附完整原文。"
+			} else {
+				body = full
+			}
+		}
 	}
 	if len(names) > 0 && body != "" {
 		body += "\n\n外部智能体来源：" + strings.Join(names, "、")

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -89,7 +90,11 @@ func appendCollaborationEvents(messages *[]chat.Message, events []collaboration.
 		if !strings.HasPrefix(content, "<runtime_event>") {
 			content = "<agent_message>\n" + agentMessageCloser.Replace(content) + "\n</agent_message>"
 		}
-		*messages = append(*messages, chat.Message{Role: "user", Content: content})
+		msg := chat.Message{Role: "user", Content: content}
+		if evt.Kind == "succeeded" {
+			msg.Kind = compaction.MemberResultKind
+		}
+		*messages = append(*messages, msg)
 	}
 }
 
@@ -197,6 +202,14 @@ func (e *AgentEngine) bindCollaborationInput(sessionID, messageID string) {
 
 // Scope the role to the bound runtime, including resumed engines.
 func (e *AgentEngine) collaborationGuidance() string {
+	guidance := e.coordinationInstructions()
+	if guidance != "" && e.collaboration.Child == nil {
+		guidance += "\n" + types.MemberAnswerGuidance
+	}
+	return guidance
+}
+
+func (e *AgentEngine) coordinationInstructions() string {
 	if e.collaboration == nil {
 		return ""
 	}

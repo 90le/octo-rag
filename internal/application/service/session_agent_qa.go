@@ -23,25 +23,6 @@ import (
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
 
-// modelMaxOutputTokens returns the configured or cataloged output limit of a
-// chat model, or zero when neither declares one.
-func modelMaxOutputTokens(m *types.Model) int {
-	if m.Parameters.MaxOutputTokens > 0 {
-		return m.Parameters.MaxOutputTokens
-	}
-	if m.Source != types.ModelSourceRemote {
-		return 0
-	}
-	resolved, err := modelruntime.Resolve(modelruntime.Ref{
-		Provider: m.Parameters.Provider, Model: m.Name, BaseURL: m.Parameters.BaseURL,
-		ModelType: types.ModelTypeKnowledgeQA, Extra: m.Parameters.ExtraConfig, Override: m.Parameters.Spec,
-	})
-	if err != nil {
-		return 0
-	}
-	return resolved.Capabilities().MaxOutputTokens
-}
-
 // agentSandboxBlockedKey carries a denial only. A Web turn on an IM transcript
 // must not become an IM turn or inherit its grants. Durable attachments and
 // authorized knowledge resources remain available through their own readers.
@@ -280,7 +261,7 @@ func (s *sessionService) AgentQA(
 		if modelInfo, err := s.modelService.GetModelByID(modelCtx, effectiveModelID); err == nil && modelInfo != nil {
 			agentModelSupportsVision = modelInfo.Parameters.SupportsVision
 			modelContextWindow = modelInfo.Parameters.ContextWindow
-			agentConfig.ModelMaxOutputTokens = modelMaxOutputTokens(modelInfo)
+			agentConfig.ModelMaxOutputTokens = modelruntime.ModelMaxOutputTokens(modelInfo)
 		}
 	}
 	agentConfig.ChatModelSupportsVision = agentModelSupportsVision

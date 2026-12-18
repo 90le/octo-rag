@@ -272,7 +272,7 @@ func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, que
 // ReturnFixedTeam publishes one conclusion to the entry's mailbox, never to
 // the conversation. Any newly accepted result requires a fresh synthesis.
 func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed int64, conclusion string) error {
-	if b.Child != nil || b.ParentOwner == "" || strings.TrimSpace(conclusion) == "" || len(conclusion) > 64<<10 {
+	if b.Child != nil || b.ParentOwner == "" || strings.TrimSpace(conclusion) == "" || len(conclusion) > memberAnswerBytes {
 		return ErrScope
 	}
 	ctx = b.FixedContext(ctx, d)

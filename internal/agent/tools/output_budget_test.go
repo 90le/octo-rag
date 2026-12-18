@@ -77,13 +77,13 @@ func TestExecuteToolLeavesOutputWithinBudgetUntouched(t *testing.T) {
 
 func TestSplitBudgetFairly(t *testing.T) {
 	t.Run("everything fits", func(t *testing.T) {
-		assert.Equal(t, []int{10, 20, 30}, splitBudgetFairly(100, []int{10, 20, 30}))
+		assert.Equal(t, []int{10, 20, 30}, SplitBudgetFairly(100, []int{10, 20, 30}))
 	})
 
 	t.Run("small entries keep full size and donate slack", func(t *testing.T) {
 		// An equal split would be 30 each, but the 5-rune entry only needs 5,
 		// so its 25 spare runes are redistributed to the two large entries.
-		caps := splitBudgetFairly(90, []int{5, 1000, 1000})
+		caps := SplitBudgetFairly(90, []int{5, 1000, 1000})
 		assert.Equal(t, 5, caps[0])
 		assert.Equal(t, caps[1], caps[2])
 		assert.Greater(t, caps[1], 30)
@@ -92,7 +92,7 @@ func TestSplitBudgetFairly(t *testing.T) {
 
 	t.Run("never exceeds total or per-entry size", func(t *testing.T) {
 		sizes := []int{700, 20, 5000, 120}
-		caps := splitBudgetFairly(1000, sizes)
+		caps := SplitBudgetFairly(1000, sizes)
 		sum := 0
 		for i, c := range caps {
 			assert.LessOrEqual(t, c, sizes[i], "cap must not exceed the entry size")
@@ -102,8 +102,8 @@ func TestSplitBudgetFairly(t *testing.T) {
 	})
 
 	t.Run("degenerate inputs", func(t *testing.T) {
-		assert.Empty(t, splitBudgetFairly(100, nil))
-		assert.Equal(t, []int{0, 0}, splitBudgetFairly(0, []int{10, 10}))
-		assert.Equal(t, []int{0, 0}, splitBudgetFairly(-5, []int{10, 10}))
+		assert.Empty(t, SplitBudgetFairly(100, nil))
+		assert.Equal(t, []int{0, 0}, SplitBudgetFairly(0, []int{10, 10}))
+		assert.Equal(t, []int{0, 0}, SplitBudgetFairly(-5, []int{10, 10}))
 	})
 }

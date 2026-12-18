@@ -2,6 +2,8 @@ package im
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -174,4 +176,72 @@ func TestExternalSameNameUsesVerifiedMember(t *testing.T) {
 	require.Equal(t, a, s.register("顾问", body, "", check, "unique-first"))
 	require.Equal(t, body+"\n\n外部智能体来源：顾问", renderExternalSources(ctx, body+b))
 	require.Equal(t, body+"\n\n外部智能体来源：顾问、顾问（2）", renderExternalSources(ctx, body+a+b))
+}
+
+func TestOriginalMemberEvidencePagesAndDelivery(t *testing.T) {
+	s := &externalSources{}
+	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	active := true
+	check := func(context.Context) error {
+		if !active {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	original := strings.Repeat("一、核实统计日期与时区。🌍\n", 2300) + "|键|单位|\n|---|---|\n|cost|元|\n例外：跨日按当地时间。\n[来源](https://example.org/a?b=2&c=3)"
+	a := s.register("口径", original, "", check)
+	b := s.register("项目", "只在第二来源出现", "", check)
+	status := s.register("办理", "状态", "已提交", check)
+	var reconstructed strings.Builder
+	for offset := 0; offset < 50000; {
+		raw, err := s.originalEvidence(ctx, []string{a}, &offset, false)
+		require.NoError(t, err)
+		var page struct {
+			Text string
+			Next int `json:"next_offset"`
+			Done bool
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &page))
+		require.Greater(t, page.Next, offset)
+		reconstructed.WriteString(page.Text)
+		if page.Done {
+			break
+		}
+		offset = page.Next
+	}
+	require.True(t, original == reconstructed.String())
+	for _, refs := range [][]string{{a, "unknown"}, {a, a}, {status}} {
+		_, err := s.originalEvidence(ctx, refs, nil, true)
+		require.Error(t, err)
+	}
+	require.Empty(t, s.originals)
+	_, err := s.originalEvidence(ctx, []string{a, b}, nil, true)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	require.NotContains(t, renderExternalSources(ctx, "正文"), original)
+	active = false
+	_, err = s.originalEvidence(ctx, []string{a}, nil, false)
+	require.Error(t, err)
+	require.NotContains(t, renderExternalSources(ctx, "答复"), original)
+}
+
+func TestIncludeOriginalPreservesExactBodyAndAttribution(t *testing.T) {
+	s := &externalSources{}
+	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	active := true
+	check := func(context.Context) error {
+		if !active {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	text := "|字段|口径|\n|---|---|\n|price|含税|\n公式 a = b / c\n[原始说明](https://example.org/x?x=1&y=2)"
+	a := s.register("甲", text, "", check)
+	s.register("乙", "未要求附上的材料", "", check)
+	require.Equal(t, "一句话。\n\n外部智能体来源：甲", renderExternalSources(ctx, "一句话。"+a))
+	_, err := s.originalEvidence(ctx, []string{a}, nil, true)
+	require.NoError(t, err)
+	require.Equal(t, "参见原文。\n\n甲（原文）\n"+text+"\n\n外部智能体来源：甲", renderExternalSources(ctx, "参见原文。"))
+	require.Equal(t, 1, strings.Count(renderExternalSources(ctx, text+a), text))
+	active = false
+	require.NotContains(t, renderExternalSources(ctx, "参见原文。"), text)
 }

@@ -2,8 +2,10 @@ package octointegration
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -17,9 +19,13 @@ type relayReviewModel struct {
 	result   string
 	question string
 	input    *string
+	budget   *int
 }
 
 func (m relayReviewModel) Chat(_ context.Context, msgs []chat.Message, opts *chat.ChatOptions) (*types.ChatResponse, error) {
+	if m.budget != nil {
+		*m.budget = opts.MaxCompletionTokens
+	}
 	require.Len(m.t, msgs, 2)
 	require.True(m.t, opts.Isolated)
 	require.NotContains(m.t, msgs[0].Content, "覆盖人数")
@@ -134,4 +140,33 @@ func TestRecoveredLeadAttributesOnlyAdoptedReceipts(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, partial)
 	require.NotContains(t, answer, "无效来源")
+}
+
+func TestRecoveredAnswerUsesAgentCompletionBudget(t *testing.T) {
+	var budget int
+	model := relayReviewModel{t: t, question: "步骤", result: `{"answer":"见步骤","support":[{"source":1}]}`, budget: &budget}
+	_, _, err := SynthesizeRelayAnswer(t.Context(), model, "步骤", []RelaySummarySource{{External: true, DisplayName: "专家", Text: "完整步骤"}})
+	require.NoError(t, err)
+	require.Equal(t, types.DefaultSmartReasoningMaxCompletionTokens, budget)
+}
+
+func TestRecoveredAnswerKeepsLongSelectedOriginal(t *testing.T) {
+	var budget int
+	body := strings.Repeat("步骤与字段。", 5500) + "[文档](https://example.org/a)"
+	sources := []RelaySummarySource{{External: true, DisplayName: "甲", Text: body}, {External: true, DisplayName: "乙", Text: "未选中的材料"}}
+	stub := relayReviewModel{t: t, question: "查看原文", budget: &budget, result: `{"answer":"原文如下","original":true,"support":[{"source":1}]}`}
+	m := &relayplanner.EntryChat{EntryBackend: stub, Completion: 80000, Window: 1000000}
+	answer, partial, err := SynthesizeRelayAnswer(t.Context(), m, "查看原文", sources)
+	require.NoError(t, err)
+	require.False(t, partial)
+	require.Equal(t, 80000, budget)
+	require.True(t, strings.Contains(answer, body))
+	require.NotContains(t, answer, "未选中的材料")
+	require.Contains(t, answer, "外部智能体来源：甲")
+	m.Window = 4096
+	budget = 0
+	_, partial, err = SynthesizeRelayAnswer(t.Context(), m, "查看原文", sources)
+	require.NoError(t, err)
+	require.True(t, partial)
+	require.Zero(t, budget)
 }

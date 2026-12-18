@@ -27,14 +27,14 @@ func OutputBudget(ctx context.Context) int {
 	return DefaultMaxToolOutput
 }
 
-// splitBudgetFairly performs max-min fair (water-filling) allocation of total
+// SplitBudgetFairly performs max-min fair (water-filling) allocation of total
 // across sizes: entries smaller than an equal share keep their full size and
 // donate the slack to the larger entries. A batched result therefore degrades
 // by trimming its biggest records rather than by dropping whole ones.
 //
 // The returned caps are never larger than the corresponding size, and their sum
 // never exceeds total.
-func splitBudgetFairly(total int, sizes []int) []int {
+func SplitBudgetFairly(total int, sizes []int) []int {
 	caps := make([]int, len(sizes))
 	if len(sizes) == 0 || total <= 0 {
 		return caps

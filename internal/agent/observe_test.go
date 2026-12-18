@@ -732,3 +732,27 @@ func TestWriteSettingsAndChatPageContext(t *testing.T) {
 	writePageContext(&out, &PageContextInfo{})
 	assert.Empty(t, out.String())
 }
+
+func TestMemberResultsHaveSeparateContextBudget(t *testing.T) {
+	est, err := agenttoken.NewEstimator()
+	require.NoError(t, err)
+	member := strings.Repeat("alpha beta gamma ", 14000) + "|核验字段|排除项|" + strings.Repeat("delta ", 7000)
+	messages := []chat.Message{
+		{Role: "tool", Name: "delegate_agent", Content: member, ToolCallID: "a"},
+		{Role: "tool", Name: "team_results", Content: member, ToolCallID: "b"},
+		{Role: "tool", Name: "ordinary", Content: strings.Repeat("word ", 50000), ToolCallID: "c"},
+	}
+	out, changed := trimEvidenceToWindow(messages, est, 1000000, 400000)
+	require.True(t, changed)
+	require.True(t, out[0].Content == member && out[1].Content == member)
+	require.Contains(t, out[2].Content, "Tool result compacted")
+	out, changed = trimEvidenceToWindow(messages, est, 100000, 24000)
+	require.True(t, changed)
+	for i := 0; i < 2; i++ {
+		require.Contains(t, out[i].Content, "Partial member evidence")
+		require.Greater(t, est.EstimateMessage(&out[i]), 10000)
+		require.Equal(t, messages[i].ToolCallID, out[i].ToolCallID)
+	}
+	require.LessOrEqual(t, est.EstimateMessages(out), 24003)
+	require.True(t, messages[0].Content == member)
+}

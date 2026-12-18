@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -30,6 +31,16 @@ type Card struct {
 
 var errUnavailable = errors.New("no reliable product decision")
 
+// EntryBackend avoids shadowing the Chat method of the embedded model.
+type EntryBackend = chat.Chat
+
+// EntryChat carries only the effective output and context budgets, not
+// provider credentials. Routing decisions retain their own smaller limit.
+type EntryChat struct {
+	EntryBackend
+	Completion, Window int
+}
+
 // AgentModel resolves the configured entry model in its own workspace. Neither
 // a caller-provided override nor a KB owner's fallback can select a recipient
 // for the capability directory.
@@ -48,7 +59,15 @@ func AgentModel(ctx context.Context, models interfaces.ModelService, agent *type
 		(!model.IsBuiltin && model.TenantID != tenant) || ctx.Err() != nil {
 		return nil, errUnavailable
 	}
-	return models.GetChatModel(ctx, id)
+	llm, err := models.GetChatModel(ctx, id)
+	if err != nil || llm == nil {
+		return nil, errUnavailable
+	}
+	budget := types.AgentRoundMaxCompletionTokensFor(agent.Config.MaxCompletionTokens, agent.Config.SandboxConfigID)
+	if limit := modelruntime.ModelMaxOutputTokens(model); limit > 0 {
+		budget = min(budget, limit)
+	}
+	return &EntryChat{EntryBackend: llm, Completion: budget, Window: types.AgentMaxContextTokens(0, model.Parameters.ContextWindow)}, nil
 }
 
 const instructions = "你负责为本轮问题选择处理方式。仅根据 question 的真实业务意图和 candidates 中已授权的能力判断，" +

@@ -348,3 +348,15 @@ func TestRecoverableChannelExpiryWhileRebinding(t *testing.T) {
 	require.Equal(t, "cancelled", tickProduct(t, other, fresh).Status)
 	require.Zero(t, p.reads.Load())
 }
+
+func TestRemoteMemberAnswerByteBoundary(t *testing.T) {
+	source := Result{Answer: strings.Repeat("字段", 30000), Evidence: strings.Repeat("链接", 4000)}
+	got := remoteAnswer(source)
+	require.False(t, got.Truncated)
+	require.Equal(t, source.Answer, got.Answer)
+	require.Equal(t, source.Evidence, got.Evidence)
+	source.Answer = strings.Repeat("x", memberAnswerBytes+1)
+	got = remoteAnswer(source)
+	require.True(t, got.Truncated)
+	require.Empty(t, got.Answer)
+}

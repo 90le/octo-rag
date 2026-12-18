@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"strings"
 	"testing"
 
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
@@ -54,4 +55,24 @@ func BenchmarkFindCutPointLongHistory(b *testing.B) {
 	for b.Loop() {
 		FindCutPoint(messages, 0, budget, estimator)
 	}
+}
+
+func TestKeepLiveMemberAnswersSeparateFromOrdinaryHistory(t *testing.T) {
+	est := newEstimator(t)
+	settings := Settings{MaxContextTokens: 1000000, ReserveTokens: 90000, KeepRecentTokens: 1024}
+	msgs := []chat.Message{
+		{Role: "user", TurnID: "old", Content: strings.Repeat("stored ", 3000)},
+		{Role: "user", Content: "task"},
+		{Role: "assistant", ToolCalls: []chat.ToolCall{{ID: "1"}}},
+		{Role: "tool", ToolCallID: "1", Kind: MemberResultKind, Content: strings.Repeat("alpha ", 40000)},
+		{Role: "user", Kind: MemberResultKind, Content: strings.Repeat("beta ", 35000)},
+		{Role: "assistant", Content: "checking"},
+	}
+	cut := Prepare(msgs, settings, est)
+	require.NotNil(t, cut)
+	require.Equal(t, 1, cut.FirstKeptIdx)
+	require.Equal(t, 256*1024, MemberResultBudget(settings.MaxContextTokens))
+	msgs[3].TurnID = "old"
+	msgs[4].Kind = ""
+	require.Equal(t, settings.KeepRecentTokens, keepWithMembers(msgs, 0, settings, est))
 }

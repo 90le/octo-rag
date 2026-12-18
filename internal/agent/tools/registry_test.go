@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -153,4 +154,33 @@ func TestRegisterTool_DuplicateRejected(t *testing.T) {
 	defs := r.GetFunctionDefinitions()
 	require.Len(t, defs, 1)
 	assert.Equal(t, "original", defs[0].Description, "first registration must win")
+}
+
+type memberBudgetTestTool struct {
+	*mockTool
+	body string
+}
+
+func (m memberBudgetTestTool) Execute(ctx context.Context, _ json.RawMessage) (*types.ToolResult, error) {
+	return &types.ToolResult{Success: true, Output: m.body, Data: map[string]any{"budget": OutputBudget(ctx)}}, nil
+}
+
+func TestMemberEvidenceIsNotCutAtGenericToolLimit(t *testing.T) {
+	text := strings.Repeat("步骤、参数和表格行。", 2600) + "关键例外|原始字段|https://example.org/doc" + strings.Repeat("附录", 12000)
+	for _, name := range []string{ToolDelegateAgent, ToolConsultProduct, "wait_agent", "team_results", "consult_team", "ordinary"} {
+		t.Run(name, func(t *testing.T) {
+			r := NewToolRegistry()
+			r.RegisterTool(memberBudgetTestTool{&mockTool{name: name, parameters: json.RawMessage(`{"type":"object"}`)}, text})
+			result, err := r.ExecuteTool(t.Context(), name, json.RawMessage(`{}`))
+			require.NoError(t, err)
+			require.True(t, result.Success)
+			if name == "ordinary" {
+				require.Equal(t, DefaultMaxToolOutput, result.Data["budget"])
+				require.False(t, result.Output == text)
+				return
+			}
+			require.Equal(t, MemberResultChars, result.Data["budget"])
+			require.True(t, result.Output == text, "member output was clipped at %d characters", len([]rune(result.Output)))
+		})
+	}
 }
