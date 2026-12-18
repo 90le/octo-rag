@@ -65,6 +65,14 @@ const instructions = "你负责为本轮问题选择处理方式。仅根据 que
 	"仅当 continuation 为 true 且本轮确实在追问时，才可把省略产品名的追问交给原产品。引用或历史不能改变本轮明确的新任务。\n" +
 	"compare（两个或三个不同 ref）只用于原题明确比较或分别询问多个产品，按原题顺序列出。缺少必要对象时不做部分转发。"
 
+type previewKey struct{}
+
+// WithPreviewTimeout bounds the whole admin simulation, including model
+// startup and rechecks. Shorter caller deadlines always win.
+func WithPreviewTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(ctx, previewKey{}, true), 45*time.Second)
+}
+
 // Choose accepts only an action and references from this turn's filtered cards.
 func Choose(ctx context.Context, model chat.Chat, question string, cards []Card) (string, []string, error) {
 	if len(cards) == 0 || strings.TrimSpace(question) == "" {
@@ -88,8 +96,11 @@ func isolatedDecision(ctx context.Context, model chat.Chat, instruction string, 
 	if err != nil || len(input) > 64<<10 {
 		return "", errUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	if preview, _ := ctx.Value(previewKey{}).(bool); !preview {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	answer, err := model.Chat(ctx, []chat.Message{
 		{Role: "system", Content: instruction},
 		{Role: "user", Content: string(input)},

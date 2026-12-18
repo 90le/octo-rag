@@ -120,7 +120,7 @@ export interface RelaySimulation {
 }
 export const simulateRelay = (id: string, input: {
   scope_id: string; role: string; question: string; agent_id?: string; local_only?: boolean; no_delegation?: boolean
-}) => post<Response<RelaySimulation>>(endpoint(id) + '/preview', input)
+}) => post<Response<RelaySimulation>>(endpoint(id) + '/preview', input, input.agent_id ? { timeout: 50000 } : undefined)
 
 export interface RelayAvailability {
   id: string
