@@ -55,3 +55,22 @@ export const STREAM_RESPONSE_CATEGORY_MAP: Record<StreamResponseType, StreamEven
 export function classifyStreamResponseType(type: StreamResponseType): StreamEventCategory {
   return STREAM_RESPONSE_CATEGORY_MAP[type]
 }
+
+/**
+ * Reports whether an SSE response type belongs exclusively to the agent
+ * timeline pipeline (as opposed to shared quick-answer/chat lifecycle frames).
+ */
+export function isAgentOnlyStreamResponse(type: StreamResponseType): boolean {
+  const category = classifyStreamResponseType(type)
+  if (category === 'background') return true
+  if (category === 'interaction') return type !== 'install_prompt'
+  if (category === 'step') return type !== 'agent_query' && type !== 'install_output'
+  return (
+    type === 'thinking' ||
+    type === 'reflection' ||
+    type === 'context_compacted' ||
+    type === 'user_message_injected' ||
+    type === 'run_suspended' ||
+    type === 'run_resumed'
+  )
+}

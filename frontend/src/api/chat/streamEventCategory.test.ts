@@ -3,6 +3,7 @@ import test from 'node:test'
 import { STREAM_RESPONSE_TYPES } from './streamTypes.ts'
 import {
   classifyStreamResponseType,
+  isAgentOnlyStreamResponse,
   STREAM_RESPONSE_CATEGORY_MAP,
   type StreamEventCategory,
 } from './streamEventCategory.ts'
@@ -33,4 +34,15 @@ test('interaction and background families are grouped consistently', () => {
   assert.equal(classifyStreamResponseType('collaboration_status'), 'background')
   assert.equal(classifyStreamResponseType('work_started'), 'background')
   assert.equal(classifyStreamResponseType('run_suspended'), 'lifecycle')
+})
+
+test('isAgentOnlyStreamResponse matches exact agent-only wire types', () => {
+  assert.equal(isAgentOnlyStreamResponse('tool_call'), true)
+  assert.equal(isAgentOnlyStreamResponse('tool_approval_required'), true)
+  assert.equal(isAgentOnlyStreamResponse('collaboration_status'), true)
+  assert.equal(isAgentOnlyStreamResponse('run_suspended'), true)
+  assert.equal(isAgentOnlyStreamResponse('answer'), false)
+  assert.equal(isAgentOnlyStreamResponse('complete'), false)
+  assert.equal(isAgentOnlyStreamResponse('error'), false)
+  assert.equal(isAgentOnlyStreamResponse('agent_query'), false)
 })
