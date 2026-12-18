@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -107,5 +108,35 @@ func TestChooseRejectsIncompleteOrMalformedOutput(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, err, errUnavailable)
 		require.Empty(t, refs)
+	}
+}
+
+func TestPreviewBudgetDoesNotExtendCallerOrLiveDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		preview      bool
+		caller, want time.Duration
+	}{
+		{"live", false, time.Minute, 15 * time.Second},
+		{"preview", true, time.Minute, 45 * time.Second},
+		{"caller", true, 5 * time.Second, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.caller)
+			defer cancel()
+			if tc.preview {
+				var stop context.CancelFunc
+				ctx, stop = WithPreviewTimeout(ctx)
+				defer stop()
+			}
+			m := decisionModel{ask: func(c context.Context, _ []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+				deadline, ok := c.Deadline()
+				require.True(t, ok)
+				require.WithinDuration(t, time.Now().Add(tc.want), deadline, time.Second)
+				return &types.ChatResponse{Content: `{"action":"delegate","refs":["a"]}`}, nil
+			}}
+			_, _, err := Choose(ctx, m, "如何同步", []Card{{Ref: "a", Name: "示例"}})
+			require.NoError(t, err)
+		})
 	}
 }

@@ -125,7 +125,9 @@ func (s *Store) ConsultExpired(ctx context.Context, target RelayTarget) bool {
 
 func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID, scope, role, question string, local bool) {
 	c.Header("Cache-Control", "no-store")
-	ctx, workspace := c.Request.Context(), tenant(c)
+	ctx, cancel := relayplanner.WithPreviewTimeout(c.Request.Context())
+	defer cancel()
+	workspace := tenant(c)
 	result := gin.H{"candidate": false, "reason": "unavailable", "strategy": view.Rule.Strategy, "revision": view.Revision, "dry_run": true, "sent": false, "action": "local"}
 	if !validID(agentID) || workspace == 0 {
 		respond(c, 0, nil, ErrInvalid)
