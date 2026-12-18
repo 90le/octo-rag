@@ -6,9 +6,15 @@ import { effectScope, nextTick, ref, watch } from 'vue'
 import { agentRequiresRerankModel } from '../../utils/agent-readiness.ts'
 
 const source = readFileSync(new URL('./AgentEditorModal.vue', import.meta.url), 'utf8')
+const promptsSource = readFileSync(new URL('./editor/sections/PromptsSection.vue', import.meta.url), 'utf8')
+const conversationSource = readFileSync(new URL('./editor/sections/ConversationSection.vue', import.meta.url), 'utf8')
+const skillsSource = readFileSync(new URL('./editor/sections/SkillsSandboxSection.vue', import.meta.url), 'utf8')
+const retrievalSource = readFileSync(new URL('./editor/sections/RetrievalSection.vue', import.meta.url), 'utf8')
+const sharedStyles = readFileSync(new URL('./editor/agent-editor-shared.less', import.meta.url), 'utf8')
+const fullEditorSource = [source, promptsSource, conversationSource, skillsSource, retrievalSource, sharedStyles].join('\n')
 
 test('prompt actions are inline outside the editor text', () => {
-  const selectors = source.match(/<PromptTemplateSelector\b[^>]*>/g)
+  const selectors = promptsSource.match(/<PromptTemplateSelector\b[^>]*>/g)
   assert.ok(selectors?.length)
   for (const selector of selectors) assert.match(selector, /position="inline"/)
 })
@@ -73,7 +79,7 @@ test('shows a post-create hint after the first successful save', () => {
 // Anchoring on the label keeps these assertions stable across reformatting.
 function settingRowGuard(labelKey) {
   const key = labelKey.replace(/\./g, '\\.')
-  const row = source.match(
+  const row = fullEditorSource.match(
     new RegExp(
       `<div([^>]*)class="setting-row">\\s*<div class="setting-info">\\s*<label>\\{\\{ \\$t\\('${key}'\\) \\}\\}`
     )
@@ -85,8 +91,8 @@ function settingRowGuard(labelKey) {
 test('conversation settings stay reachable in smart-reasoning mode', () => {
   // Agent mode keeps the section: it explains that history follows the context
   // window and hosts retain_retrieval_history, so it must not be gated on mode.
-  assert.match(source, /v-show="currentSection === 'conversation'"/)
-  assert.doesNotMatch(source, /currentSection === 'conversation' && !isAgentMode/)
+  assert.match(conversationSource, /v-show="currentSection === 'conversation'"/)
+  assert.doesNotMatch(conversationSource, /currentSection === 'conversation' && !isAgentMode/)
 
   // The nav entry is pushed unconditionally; a re-introduced guard would indent it.
   const navItems = source.match(/const navItems = computed\(\(\) => \{([\s\S]*?)^\}\);/m)?.[1]
@@ -123,13 +129,13 @@ test('query rewrite stays hidden in smart-reasoning mode', () => {
 test('the section description matches what the mode actually shows', () => {
   // The default copy mentions query rewriting, which agent mode does not show.
   assert.match(source, /isAgentMode\.value\s*\?\s*t\('agentEditor\.desc\.conversationSectionAgent'\)/)
-  assert.match(source, /<p class="section-description">\{\{ conversationSectionDesc \}\}<\/p>/)
+  assert.match(conversationSource, /<p class="section-description">\{\{ conversationSectionDesc \}\}<\/p>/)
 })
 
 test('history turns can be raised beyond the old 20 cap', () => {
   // KnowledgeQA history is capped by turns alone; 20 was too tight for the
   // windows current models have.
-  const input = source.match(/<t-input-number v-model="formData\.config\.history_turns"[^>]*>/)
+  const input = conversationSource.match(/<t-input-number v-model="formData\.config\.history_turns"[^>]*>/)
   assert.ok(input, 'expected to find the history turns input')
   assert.match(input[0], /:max="100"/)
 })
@@ -152,72 +158,72 @@ test('skills and sandbox share one editor section', () => {
   const capabilityGroup = source.match(/pickItems\(\['multimodal', 'tools', 'mcp', 'skills'\]\)/)
   assert.ok(capabilityGroup, 'expected the capability group to list skills without a separate sandbox tab')
 
-  assert.match(source, /v-show="currentSection === 'skills' && isAgentMode"/)
-  assert.doesNotMatch(source, /currentSection === 'sandbox' && isAgentMode/)
+  assert.match(skillsSource, /v-show="currentSection === 'skills' && isAgentMode"/)
+  assert.doesNotMatch(fullEditorSource, /currentSection === 'sandbox' && isAgentMode/)
   assert.match(source, /sandbox: 'skills'/)
-  assert.match(source, /formData\.config\.sandbox_config_id/)
-  assert.match(source, /:disabled="!canEnableSkills"/)
-  assert.match(source, /sandbox-option/)
-  assert.doesNotMatch(source, /skill-info-box/)
+  assert.match(skillsSource, /formData\.config\.sandbox_config_id/)
+  assert.match(skillsSource, /:disabled="!canEnableSkills"/)
+  assert.match(skillsSource, /sandbox-option/)
+  assert.doesNotMatch(fullEditorSource, /skill-info-box/)
   assert.match(source, /SkillGrantDialog/)
   assert.match(source, /SkillGrantCopyDialog/)
   assert.match(source, /SkillCollectionDialog/)
-  assert.match(source, /hasPromptGrant/)
+  assert.match(fullEditorSource, /hasPromptGrant/)
 })
 
 test('agent skill picker uses the catalog and only enables ready installs', () => {
   assert.match(source, /function autoBindSoleSandbox\(/)
-  assert.match(source, /canEnableSkills/)
-  assert.match(source, /catalogSkillRows/)
-  assert.match(source, /showCatalogSkillList/)
+  assert.match(fullEditorSource, /canEnableSkills/)
+  assert.match(fullEditorSource, /catalogSkillRows/)
+  assert.match(fullEditorSource, /showCatalogSkillList/)
   assert.match(source, /skillsSelectionMode\.value !== 'none'/)
-  assert.match(source, /:disabled="!skill\.selectable"/)
-  assert.match(source, /catalogSkillGroups/)
-  assert.match(source, /installPartial/)
-  assert.match(source, /installCatalogToCurrent/)
-  assert.match(source, /agent\.editor\.installToThisSandbox/)
-  assert.match(source, /skill-pick-list/)
-  assert.match(source, /skill-pick-group/)
-  assert.match(source, /skill-pick__badge/)
-  assert.match(source, /skillStatusIcon/)
-  assert.match(source, /isSkillBusy/)
-  assert.match(source, /viewInstallProgress/)
-  assert.match(source, /openSkillInstallProgress/)
-  assert.doesNotMatch(source, /await openSkillInstallProgress\(skill\)/)
+  assert.match(skillsSource, /:disabled="!skill\.selectable"/)
+  assert.match(fullEditorSource, /catalogSkillGroups/)
+  assert.match(fullEditorSource, /installPartial/)
+  assert.match(fullEditorSource, /installCatalogToCurrent/)
+  assert.match(skillsSource, /agent\.editor\.installToThisSandbox/)
+  assert.match(fullEditorSource, /skill-pick-list/)
+  assert.match(fullEditorSource, /skill-pick-group/)
+  assert.match(fullEditorSource, /skill-pick__badge/)
+  assert.match(fullEditorSource, /skillStatusIcon/)
+  assert.match(fullEditorSource, /isSkillBusy/)
+  assert.match(fullEditorSource, /viewInstallProgress/)
+  assert.match(fullEditorSource, /openSkillInstallProgress/)
+  assert.doesNotMatch(fullEditorSource, /await openSkillInstallProgress\(skill\)/)
   assert.match(source, /SandboxSkillsPanel/)
   assert.match(source, /focus-skill-id/)
-  assert.match(source, /skillsGroupUnavailable/)
-  assert.match(source, /selectedSandboxSummary/)
-  assert.match(source, /line-clamp: 2/)
-  assert.doesNotMatch(source, /skillsSelectionMode === 'selected' && catalogSkillRows/)
-  assert.doesNotMatch(source, /skill-list-summary/)
-  assert.doesNotMatch(source, /skill-ready-stat/)
+  assert.match(fullEditorSource, /skillsGroupUnavailable/)
+  assert.match(fullEditorSource, /selectedSandboxSummary/)
+  assert.match(sharedStyles, /line-clamp: 2/)
+  assert.doesNotMatch(fullEditorSource, /skillsSelectionMode === 'selected' && catalogSkillRows/)
+  assert.doesNotMatch(fullEditorSource, /skill-list-summary/)
+  assert.doesNotMatch(fullEditorSource, /skill-ready-stat/)
 })
 
 test('agent skill picker offers upgrades to admins only and keeps upgrading skills selected', () => {
   assert.match(source, /from '@\/utils\/skillUpgrade'/)
   assert.match(source, /const upgradable = Boolean\(inst && installUpgradable\(item, inst\)\)/)
   assert.match(source, /canInstallSkills\.value && hasSandboxSelected\.value && skill\.upgradable/)
-  assert.match(source, /v-if="canUpgradeSkillRow\(skill\)"/)
-  assert.match(source, /v-else-if="canUpgradeSkillRow\(skill\)"/)
-  assert.match(source, /agent\.editor\.upgradeOnThisSandbox/)
+  assert.match(skillsSource, /v-if="canUpgradeSkillRow\(skill\)"/)
+  assert.match(skillsSource, /v-else-if="canUpgradeSkillRow\(skill\)"/)
+  assert.match(skillsSource, /agent\.editor\.upgradeOnThisSandbox/)
   // The progress drawer reads admin-only endpoints, so it is not offered to others.
-  assert.match(source, /v-else-if="canInstallSkills && isSkillBusy\(skill\)"/)
+  assert.match(skillsSource, /v-else-if="canInstallSkills && isSkillBusy\(skill\)"/)
   assert.match(source, /skill\.selectable \|\| \(skill\.installed && isSkillBusy\(skill\)\)/)
 })
 
 test('a skill whose previous version still runs stays selectable during and after an upgrade', () => {
   assert.match(source, /installEnabled && \(installStatus === 'ready' \|\| Boolean\(servedNote\)\)/)
-  assert.match(source, /v-if="skill\.selectable && skill\.servedNote"/)
+  assert.match(skillsSource, /v-if="skill\.selectable && skill\.servedNote"/)
   // Installing the catalog version over a failed upgrade is the upgrade retried.
-  assert.match(source, /installsAnUpgrade\(skill\) \? \$t\('settings\.skills\.upgrade'\) : \$t\('agent\.editor\.installShort'\)/)
+  assert.match(skillsSource, /installsAnUpgrade\(skill\) \? \$t\('settings\.skills\.upgrade'\) : \$t\('agent\.editor\.installShort'\)/)
   assert.match(source, /return skill\.upgradable \|\| Boolean\(skill\.servedNote\)/)
 })
 
 test('retrieval strategy settings are hidden in agent mode, where search_knowledge ignores them', () => {
   // search_knowledge reads the global retrieval configuration; showing the
   // per-agent thresholds in agent mode let users tune values with no effect.
-  assert.match(source, /v-show="currentSection === 'retrieval' && hasKnowledgeBase && !isAgentMode"/)
+  assert.match(retrievalSource, /v-show="currentSection === 'retrieval' && hasKnowledgeBase && !isAgentMode"/)
   assert.match(source, /if \(hasKnowledgeBase\.value && !isAgentMode\.value\) \{\s*items\.push\(\{ key: 'retrieval'/)
   const modeWatch = source.match(/watch\(isAgentMode, \(isAgent\) => \{([\s\S]*?)^\}\);/m)?.[1] ?? ''
   assert.match(modeWatch, /isAgent && \([^)]*currentSection\.value === 'retrieval'/)

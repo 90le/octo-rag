@@ -1647,6 +1647,10 @@ export default {
     }
   },
   agentEditor: {
+    saveSemantics: {
+      mixed: "Form fields here apply after clicking Save below; separate grants and external policies save immediately in their own dialogs.",
+      instant: "Sharing changes on this tab take effect immediately and do not require clicking Save below.",
+    },
     roles: {
       title: "Collaboration and experts",
       description: "Choose who this agent can work with and which roles it can take. No separate expert profile is needed.",

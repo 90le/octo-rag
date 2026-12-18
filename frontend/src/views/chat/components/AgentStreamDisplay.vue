@@ -125,46 +125,14 @@
                 </div>
               </div>
 
-              <!-- MCP tool human approval (issue #1173) -->
-              <div v-else-if="event.type === 'tool_approval_required' && showInlineToolApproval(event)" class="tool-event">
-                <ToolApprovalCard v-if="!readOnly" :pending-id="event.pending_id" :delegated-task="event.delegated_task" :service-name="event.service_name || ''"
-                  :mcp-tool-name="event.mcp_tool_name || ''" :description="event.description"
-                  :args-json="event.args_json" :grant-scope="event.grant_scope" :grant-lapsed="event.grant_lapsed" :timeout-seconds="event.timeout_seconds"
-                  :requested-at="event.requested_at" :resolved="event.resolved" :approved="event.approved" :canceled="event.canceled"
-                  :resolve-reason="event.resolve_reason" :suspendable="event.suspendable"
-                  :hot-wait-seconds="event.hot_wait_seconds" :suspended="event.suspended"
-                  :expires-at="event.expires_at" :abandoned="event.abandoned" v-bind="embedAuthProps" />
-              </div>
-
-              <!-- Question the agent asked the user (ask_user) -->
-              <div v-else-if="event.type === 'agent_prompt_required' && event.kind === 'ask_user'" class="tool-event">
-                <AskUserCard :pending-id="event.pending_id" :request="event.request"
-                  :timeout-seconds="event.timeout_seconds" :hot-wait-seconds="event.hot_wait_seconds"
-                  :suspendable="event.suspendable" :suspended="event.suspended" :expires-at="event.expires_at"
-                  :requested-at="event.requested_at" :resolved="event.resolved" :answered="event.answered"
-                  :response="event.response" :resolve-reason="event.resolve_reason" :timed-out="event.timed_out"
-                  :canceled="event.canceled" :abandoned="event.abandoned" v-bind="embedAuthProps" />
-              </div>
-
-              <!-- MCP OAuth in-conversation authorization prompt -->
-              <div v-else-if="event.type === 'mcp_oauth_required'" class="tool-event">
-                <McpOAuthCard v-if="!readOnly" :pending-id="event.pending_id" :service-id="event.service_id || ''"
-                  :service-name="event.service_name || ''" :mcp-tool-name="event.mcp_tool_name || ''"
-                  :timeout-seconds="event.timeout_seconds" :requested-at="event.requested_at"
-                  :resolved="event.resolved" :authorized="event.authorized"
-                  :resolve-reason="event.resolve_reason" :timed-out="event.timed_out" :canceled="event.canceled"
-                  v-bind="embedAuthProps" />
-              </div>
-
-              <div v-else-if="!readOnly && !embeddedMode && showInlineHostApproval(event)" class="tool-event">
-                <HostReviewRecord v-if="isModelReview(event)" :host="event.host"
-                  :resolved="event.resolved" :approved="event.approved" :resolve-reason="event.resolve_reason" />
-                <HostApprovalCard v-else :pending-id="event.pending_id"
-                  :host="event.host || { reason: event.kind === 'host_command' ? 'delete' : '' }"
-                  :timeout-seconds="event.timeout_seconds" :requested-at="event.requested_at"
-                  :resolved="event.resolved" :approved="event.approved"
-                  :resolve-reason="event.resolve_reason" :resolve-scope="event.resolve_scope" />
-              </div>
+              <!-- Inline interaction cards (tool approval, ask_user, MCP OAuth, host approval) -->
+              <AgentInteractionCard
+                v-else-if="getInteractionCardKind(event)"
+                :kind="getInteractionCardKind(event)!"
+                :event="event"
+                :read-only="readOnly"
+                :embed-auth-props="embedAuthProps"
+              />
 
 
               <!-- Tool Call Event (non-thinking) -->
@@ -415,44 +383,14 @@
               </div>
             </div>
 
-            <!-- MCP tool human approval -->
-            <div v-else-if="event.type === 'tool_approval_required' && showInlineToolApproval(event)" class="tool-event">
-              <ToolApprovalCard v-if="!readOnly" :pending-id="event.pending_id" :delegated-task="event.delegated_task" :service-name="event.service_name || ''"
-                :mcp-tool-name="event.mcp_tool_name || ''" :description="event.description" :args-json="event.args_json"
-                :grant-scope="event.grant_scope" :grant-lapsed="event.grant_lapsed" :timeout-seconds="event.timeout_seconds" :requested-at="event.requested_at" :resolved="event.resolved"
-                :approved="event.approved" :canceled="event.canceled" :resolve-reason="event.resolve_reason" :suspendable="event.suspendable"
-                :hot-wait-seconds="event.hot_wait_seconds" :suspended="event.suspended" :expires-at="event.expires_at"
-                :abandoned="event.abandoned" v-bind="embedAuthProps" />
-            </div>
-
-            <!-- Question the agent asked the user (ask_user) -->
-            <div v-else-if="event.type === 'agent_prompt_required' && event.kind === 'ask_user'" class="tool-event">
-              <AskUserCard :pending-id="event.pending_id" :request="event.request"
-                :timeout-seconds="event.timeout_seconds" :hot-wait-seconds="event.hot_wait_seconds"
-                :suspendable="event.suspendable" :suspended="event.suspended" :expires-at="event.expires_at"
-                :requested-at="event.requested_at" :resolved="event.resolved" :answered="event.answered"
-                :response="event.response" :resolve-reason="event.resolve_reason" :timed-out="event.timed_out"
-                :canceled="event.canceled" :abandoned="event.abandoned" v-bind="embedAuthProps" />
-            </div>
-
-            <!-- MCP OAuth in-conversation authorization prompt -->
-            <div v-else-if="event.type === 'mcp_oauth_required'" class="tool-event">
-              <McpOAuthCard v-if="!readOnly" :pending-id="event.pending_id" :service-id="event.service_id || ''"
-                :service-name="event.service_name || ''" :mcp-tool-name="event.mcp_tool_name || ''"
-                :timeout-seconds="event.timeout_seconds" :requested-at="event.requested_at" :resolved="event.resolved"
-                :authorized="event.authorized" :resolve-reason="event.resolve_reason" :timed-out="event.timed_out"
-                :canceled="event.canceled" v-bind="embedAuthProps" />
-            </div>
-
-            <div v-else-if="!readOnly && !embeddedMode && showInlineHostApproval(event)" class="tool-event">
-              <HostReviewRecord v-if="isModelReview(event)" :host="event.host"
-                :resolved="event.resolved" :approved="event.approved" :resolve-reason="event.resolve_reason" />
-              <HostApprovalCard v-else :pending-id="event.pending_id"
-                :host="event.host || { reason: event.kind === 'host_command' ? 'delete' : '' }"
-                :timeout-seconds="event.timeout_seconds" :requested-at="event.requested_at"
-                :resolved="event.resolved" :approved="event.approved"
-                :resolve-reason="event.resolve_reason" :resolve-scope="event.resolve_scope" />
-            </div>
+            <!-- Inline interaction cards (tool approval, ask_user, MCP OAuth, host approval) -->
+            <AgentInteractionCard
+              v-else-if="getInteractionCardKind(event)"
+              :kind="getInteractionCardKind(event)!"
+              :event="event"
+              :read-only="readOnly"
+              :embed-auth-props="embedAuthProps"
+            />
 
 
             <!-- Thinking Tool Call -->
@@ -776,15 +714,12 @@ import { useChildAgentViewer } from '@/composables/useChildAgentViewer';
 import ProgressUpdates from './ProgressUpdates.vue';
 import { foldProgressIntoThinking, groupProgressUpdates } from '@/utils/agentTimelinePresentation';
 import { isUnresolvedCollaborationPrompt, collaborationActivity, collaborationWaitState, collaborationTimeline, collaborationTasks, countToolCalls } from '@/utils/collaborationDisplay';
-import ToolApprovalCard from './ToolApprovalCard.vue';
-import McpOAuthCard from './McpOAuthCard.vue';
+import AgentInteractionCard from './agent-stream/AgentInteractionCard.vue';
+import { resolveInteractionCardKind } from './agent-stream/interactionCardRegistry';
 import OpenPageCard from './OpenPageCard.vue';
 import PageEditCard from './PageEditCard.vue';
 import { isAssistantPageLink } from '@/utils/assistantPageLink';
-import AskUserCard from './AskUserCard.vue';
 import ChatActionIcon from '@/components/ChatActionIcon.vue';
-import HostApprovalCard from './HostApprovalCard.vue';
-import HostReviewRecord from './HostReviewRecord.vue';
 import { isHostApprovalEvent, isModelReview } from './hostApproval';
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue';
 import ChatRequestInfoButton from '@/components/ChatRequestInfoButton.vue';
@@ -1275,6 +1210,15 @@ const hideApprovalFromTimeline = (event: { type?: string; kind?: string; host?: 
   if (!approvalEvent(event)) return false;
   return !showInlineHostApproval(event) && !showInlineToolApproval(event);
 };
+
+const getInteractionCardKind = (event: any) =>
+  resolveInteractionCardKind(event, {
+    readOnly: props.readOnly,
+    embeddedMode: props.embeddedMode,
+    showInlineToolApproval,
+    showInlineHostApproval,
+    isModelReview,
+  });
 
 const showRequestInfo = computed(
   () => !props.childView && !props.embeddedMode && !!(props.session?.request_id || props.session?.id),

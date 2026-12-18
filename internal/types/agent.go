@@ -255,7 +255,7 @@ type AgentConfig struct {
 // skillDir is stored verbatim and validated where the tools are constructed —
 // types cannot import the sandbox package that owns the path rules.
 func (c *AgentConfig) EnableSkillInstallMode(agentID, skillDir string) {
-	if c == nil || agentID != BuiltinSkillInstallerID {
+	if c == nil || !AllowsSkillInstallMode(agentID) {
 		return
 	}
 	c.skillInstallMode = true

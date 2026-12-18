@@ -39,14 +39,16 @@ const (
 // operations. Only the built-in assistant does; the ID alone is not enough,
 // since it must come from the built-in registry rather than a stored record.
 func GrantsOperationCatalog(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin && agent.ID == BuiltinWeKnoraAssistantID
+	profile, ok := LookupBuiltinProfile(agent)
+	return ok && profile.GrantsOperationCatalog
 }
 
 // GrantsProductDocs reports whether agent may read the WeKnora documentation
 // bundled with the server. The docs are public, so unlike operations this
 // needs no signed-in user; it is still limited to the built-in assistant.
 func GrantsProductDocs(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin && agent.ID == BuiltinWeKnoraAssistantID
+	profile, ok := LookupBuiltinProfile(agent)
+	return ok && profile.GrantsProductDocs
 }
 
 // UsesWorkspaceModelFallback reports whether a built-in agent runs without
@@ -55,16 +57,16 @@ func GrantsProductDocs(agent *CustomAgent) bool {
 // model from its knowledge base or the system KnowledgeQA default, and the
 // rerank model from the workspace.
 func UsesWorkspaceModelFallback(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin &&
-		(agent.ID == BuiltinWikiFixerID || agent.ID == BuiltinWeKnoraAssistantID)
+	profile, ok := LookupBuiltinProfile(agent)
+	return ok && profile.UsesWorkspaceModelFallback
 }
 
 // RunsInSharedKBWorkspace reports whether a built-in agent opened on one
 // shared knowledge base runs in that KB's source workspace when the caller
 // may edit it, so KB-scoped models and Wiki tools resolve there.
 func RunsInSharedKBWorkspace(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin &&
-		(agent.ID == BuiltinWikiFixerID || agent.ID == BuiltinWeKnoraAssistantID)
+	profile, ok := LookupBuiltinProfile(agent)
+	return ok && profile.RunsInSharedKBWorkspace
 }
 
 // AgentMode constants for agent running mode
