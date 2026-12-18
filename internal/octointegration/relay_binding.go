@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
@@ -52,7 +51,7 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
 			return nil, ErrRelayDenied
 		}
-		if !t.Enabled || !slices.Contains(rule.ScopeIDs, scope) || !slices.Contains(rule.Roles, role) || rule.Strategy == "local_only" || (permit != nil && !permit(t.ID)) {
+		if relayBindingReason(t.RelayTarget, &rule, scope, role, permit) != "" {
 			if question != "" && discoveryCapability(&rule).mention(question) != "" {
 				return nil, ErrRelayDenied
 			}

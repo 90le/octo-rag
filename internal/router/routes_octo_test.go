@@ -40,6 +40,7 @@ func TestOctoRejectsNonAdminEvenWithLegacyRBACDisabled(t *testing.T) {
 				{http.MethodGet, "/api/v1/octo/knowledge-bases/kb/documents/doc/lifecycle"},
 				{http.MethodPut, "/api/v1/octo/knowledge-bases/kb/documents/doc/lifecycle"},
 				{http.MethodGet, "/api/v1/octo/relay/targets"},
+				{http.MethodGet, "/api/v1/octo/relay/availability"},
 				{http.MethodPost, "/api/v1/octo/relay/targets"},
 				{http.MethodGet, "/api/v1/octo/relay/targets/id/rule"},
 				{http.MethodPut, "/api/v1/octo/relay/targets/id/rule"},
