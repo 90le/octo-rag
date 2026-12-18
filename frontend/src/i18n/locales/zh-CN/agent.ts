@@ -189,6 +189,10 @@ export default {
     },
   },
   agentEditor: {
+    saveSemantics: {
+      mixed: "基础配置需点击底部「保存」后生效；独立授权或外部策略在对应弹窗中单独保存并即时生效。",
+      instant: "本页的共享权限变更会即时生效，无需再点击底部保存按钮。",
+    },
     roles: {
       title: "协作与专家",
       description: "在这里设置该智能体可以找谁协作、能承担哪些角色。无需另建部门专家。",

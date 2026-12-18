@@ -189,6 +189,10 @@ export default {
     },
   },
   agentEditor: {
+    saveSemantics: {
+      mixed: "基礎設定需點擊底部「儲存」後生效；獨立授權或外部策略在對應彈窗中單獨儲存並即時生效。",
+      instant: "本頁的共享權限變更會即時生效，無需再點擊底部儲存按鈕。",
+    },
     roles: {
       title: "協作與專家",
       description: "在這裡設定此智能體可以找誰協作、能擔任哪些角色。無須另建部門專家。",

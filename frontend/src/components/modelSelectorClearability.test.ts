@@ -3,7 +3,11 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 
 const selector = readFileSync(new URL('./ModelSelector.vue', import.meta.url), 'utf8')
-const agentEditor = readFileSync(new URL('../views/agent/AgentEditorModal.vue', import.meta.url), 'utf8')
+const agentEditor = [
+  '../views/agent/editor/sections/ModelSection.vue',
+  '../views/agent/editor/sections/MultimodalSection.vue',
+  '../views/agent/editor/sections/SuggestionsSection.vue',
+].map((p) => readFileSync(new URL(p, import.meta.url), 'utf8')).join('\n')
 const kbModelConfig = readFileSync(new URL('../views/knowledge/settings/KBModelConfig.vue', import.meta.url), 'utf8')
 const kbEditor = readFileSync(new URL('../views/knowledge/KnowledgeBaseEditorModal.vue', import.meta.url), 'utf8')
 const uploadConfirm = readFileSync(new URL('../views/knowledge/components/UploadConfirmDialog.vue', import.meta.url), 'utf8')
