@@ -121,3 +121,14 @@ export interface RelaySimulation {
 export const simulateRelay = (id: string, input: {
   scope_id: string; role: string; question: string; agent_id?: string; local_only?: boolean; no_delegation?: boolean
 }) => post<Response<RelaySimulation>>(endpoint(id) + '/preview', input)
+
+export interface RelayAvailability {
+  id: string
+  name: string
+  short_name?: string
+  reason: string
+  responded: boolean
+}
+
+export const relayAvailability = (agent_id: string, scope_id: string, role: string) =>
+  get<Response<RelayAvailability[]>>(root + '/availability?' + new URLSearchParams({ agent_id, scope_id, role }))

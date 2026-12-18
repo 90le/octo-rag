@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -81,7 +82,7 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	store := NewStore(s.db)
 	relaySourceFixture(t, store, scope)
 	require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
-	agent := types.CustomAgent{TenantID: 1, ID: "agent", Name: "configured", Config: types.CustomAgentConfig{ModelID: "entry-model"}}
+	agent := types.CustomAgent{TenantID: 1, ID: "agent", Name: "configured", Config: types.CustomAgentConfig{ModelID: "entry-model", AgentMode: types.AgentModeSmartReasoning}}
 	require.NoError(t, s.db.Create(&agent).Error)
 	policy := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy))
@@ -93,12 +94,31 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
 	model := &previewChat{}
 	channelOn := true
-	h := NewHandler(s.db).WithEmployeeExperts(nil, previewModels{model: model}).WithRelayChannelPolicy(func(map[string]any) bool { return channelOn })
+	mode, err := utils.EncryptAESGCM("auto", utils.GetAESKey())
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration',json_object('mode',?,'timeout_seconds',600,'max_concurrency',3))", mode).Error)
+	h := NewHandler(s.db).WithEmployeeExperts(nil, previewModels{model: model}).WithRelayChannelPolicy(func(cfg map[string]any) bool {
+		fields, _ := cfg["collaboration"].(map[string]any)
+		return channelOn && fields["mode"] == "auto"
+	})
 	r.Use(func(c *gin.Context) {
 		ctx := context.WithValue(c.Request.Context(), types.TenantIDContextKey, uint64(1))
 		c.Request = c.Request.WithContext(ctx)
 	})
 	r.POST("/simulate/:target_id", h.PreviewRelayRule)
+	r.GET("/availability", h.RelayAvailability)
+	availability := func(role string) string {
+		return relayRequest(t, r, "GET", "/availability?agent_id=agent&scope_id="+scope.ID+"&role="+role, nil, false, 200)
+	}
+	require.Contains(t, availability("member"), `"reason":"ready"`)
+	require.Contains(t, availability("admin"), `"reason":"role"`)
+	require.Zero(t, model.calls)
+	require.NoError(t, s.db.Exec("UPDATE octo_relay_grants SET revision=revision+1 WHERE target_id=?", target.ID).Error)
+	require.Contains(t, availability("member"), `"reason":"grant"`)
+	require.NoError(t, s.db.Exec("UPDATE octo_relay_grants SET revision=revision-1 WHERE target_id=?", target.ID).Error)
+	require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", false).Error)
+	require.Contains(t, availability("member"), `"reason":"unverified"`)
+	require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", true).Error)
 	body := gin.H{"scope_id": scope.ID, "role": "member", "question": "Demo 如何同步？\n举个例子？", "agent_id": "agent"}
 	simulate := func() string {
 		data := relayRequest(t, r, "POST", "/simulate/"+target.ID, body, false, 200)
@@ -125,9 +145,11 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	require.NotContains(t, simulate(), "proposed_question")
 	body["role"] = "member"
 	channelOn = false
+	require.Contains(t, availability("member"), `"reason":"channel"`)
 	require.Contains(t, simulate(), "\"candidate\":false")
 	channelOn = true
 	require.NoError(t, s.db.Exec("UPDATE im_channels SET agent_id='different'").Error)
+	require.Contains(t, availability("member"), `"reason":"binding"`)
 	require.NotContains(t, simulate(), "proposed_question")
 	require.Equal(t, 3, model.calls)
 	var n int64
@@ -163,4 +185,17 @@ func TestRelayPlannerExpiredEvidenceRequiresNewGrant(t *testing.T) {
 	require.True(t, store.ConsultExpired(t.Context(), live))
 	require.NoError(t, s.SetEnabled(t.Context(), 1, live.ID, live.Revision, false))
 	require.False(t, store.ConsultExpired(t.Context(), live))
+}
+
+func TestRelayChannelPolicyProjection(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+	policy := func(c map[string]any) bool {
+		require.NotContains(t, c, "token")
+		f, _ := c["collaboration"].(map[string]any)
+		return f["mode"] == "auto"
+	}
+	require.True(t, relayChannelAllowed([]byte(`{"token":"private","collaboration":{"mode":"auto"}}`), policy))
+	for _, invalid := range []string{`null`, `{"collaboration":null}`, `{"collaboration":{"mode":"enc:v1:broken"}}`, `{"collaboration":{"mode":true}}`, `{"collaboration":{"mode":"off"}}`} {
+		require.False(t, relayChannelAllowed([]byte(invalid), policy))
+	}
 }

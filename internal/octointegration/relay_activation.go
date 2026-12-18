@@ -159,6 +159,40 @@ func relaySourceBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool) 
 	return relaySourceAgentBindings(db, tenant, scopes, lock, "", nil)
 }
 
+var errRelayChannelOff = errors.New("relay channel policy unavailable")
+
+// Unlike the live IM Credentials scanner, this projection reads raw JSON.
+// Only decode the policy. Never pass bot credentials to the policy callback.
+func relayChannelAllowed(raw []byte, policy func(map[string]any) bool) bool {
+	if policy == nil {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return false
+	}
+	cfg := map[string]any{}
+	if value, exists := obj["collaboration"]; exists {
+		var fields map[string]any
+		if json.Unmarshal(value, &fields) != nil || fields == nil {
+			return false
+		}
+		if value, ok := fields["mode"]; ok {
+			mode, ok := value.(string)
+			if !ok {
+				return false
+			}
+			plain, err := utils.DecryptStoredSecret(mode)
+			if err != nil || plain == "" {
+				return false
+			}
+			fields["mode"] = plain
+		}
+		cfg["collaboration"] = fields
+	}
+	return policy(cfg)
+}
+
 func relaySourceAgentBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock bool, agent string, policy func(map[string]any) bool) ([]string, error) {
 	var rows []struct {
 		ID          string
@@ -212,13 +246,8 @@ func relaySourceAgentBindings(db *gorm.DB, tenant uint64, scopes []Scope, lock b
 		if err != nil || previous != "" || !validID(row.ID) || !validID(row.AgentID) || !validID(bot) || (agent != "" && row.AgentID != agent) {
 			return nil, ErrIdentityUnverified
 		}
-		if agent != "" {
-			// Share the native IM policy decoder. A malformed or disabled
-			// channel must not become usable just because this is a dry run.
-			var cfg map[string]any
-			if policy == nil || json.Unmarshal(row.Credentials, &cfg) != nil || !policy(cfg) {
-				return nil, ErrIdentityUnverified
-			}
+		if agent != "" && !relayChannelAllowed(row.Credentials, policy) {
+			return nil, errRelayChannelOff
 		}
 		conn := byAccount[account]
 		if conn == nil {

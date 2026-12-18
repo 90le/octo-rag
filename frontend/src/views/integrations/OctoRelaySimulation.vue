@@ -41,7 +41,7 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { listAllIMChannels } from '@/api/agent'
 import type { OctoScope } from '@/api/octo'
-import { readRelayRule, simulateRelay, type RelayTarget, type RelayView } from '@/api/octoRelay'
+import { readRelayRule, relayAvailability, simulateRelay, type RelayTarget, type RelayView } from '@/api/octoRelay'
 import { checkVersion, proposedQuestion } from './relayVersion'
 
 const props = defineProps<{ target: RelayTarget; sources: OctoScope[]; editing?: RelayView }>()
@@ -56,6 +56,7 @@ const editing = ref(props.editing)
 const scope = ref(editing.value?.rule?.scope_ids[0] || props.target.scope_ids?.[0] || '')
 const role = ref('member'), question = ref(''), result = ref(''), proposed = ref('')
 const problem = ref(''), pending = ref(false), stale = ref(false)
+const unavailableReason = ref('')
 const feedback = ref<HTMLElement>()
 watch(result, value => {
   if (value) feedback.value?.scrollIntoView({ block: 'nearest' })
@@ -88,7 +89,7 @@ const resultHint = computed(() => {
     case 'ambiguous': return relay('clarify')
     case 'explicit_required': return relay('explicit')
     case 'model_unavailable': return relay('modelUnavailable')
-    case 'unavailable': return relay('denied')
+    case 'unavailable': return unavailableReason.value ? t('agentEditor.experts.availability.' + unavailableReason.value) : relay('denied')
     case 'invalid_choice': return tr('unknownResult')
     case 'mixed_question': return tr('splitQuestion')
     case 'unsafe_question': return relay('unsafeQuestion')
@@ -155,7 +156,7 @@ onMounted(async () => {
 async function simulate() {
   if (!ready.value) return
   const run = ++generation
-  result.value = proposed.value = problem.value = ''
+  result.value = proposed.value = problem.value = unavailableReason.value = ''
   pending.value = true
   try {
     const { data } = await simulateRelay(props.target.id, {
@@ -167,6 +168,13 @@ async function simulate() {
     if (data.revision !== version.value || data.reason === 'stale') return invalidate()
     const reason = data.reason ?? ''
     if (agentId.value) {
+      if (!data.candidate && reason === 'unavailable') {
+        // An old server may not expose diagnostics. Keep the original denial in that case.
+        const { data: items } = await relayAvailability(agentId.value, scope.value, role.value).catch(() => ({ data: [] }))
+        if (!mounted || run !== generation) return
+        const item = Array.isArray(items) && items.find(row => row.id === props.target.id)
+        if (item && !['ready', 'explicit'].includes(item.reason)) unavailableReason.value = item.reason
+      }
       if (data.candidate && reason === 'model_choice' && data.action && ['delegate', 'compare', 'local_first'].includes(data.action)) {
         result.value = data.action === 'delegate' ? reason : data.action
         proposed.value = proposedQuestion(data, true)

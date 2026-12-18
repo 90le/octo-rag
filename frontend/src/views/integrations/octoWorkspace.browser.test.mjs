@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Run the actual application router, platform outlet, global modal, channel
 // panels and contacts page. Keep unrelated panels and external services out.
-const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|ExpertPolicyButton|OctoRelayDialog|OctoRelaySimulation|OctoConnectionDialog|OctoScopeCreateDialog|OctoScopeBatchDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
+const active = /\/(?:platform\/index|Settings|SystemSettings|SettingsModalShell|IntegrationSettingsSection|OctoWorkspace|OctoExpertCenter|OctoPermissionCheck|OctoChannelRecords|OctoChannelEvents|OctoScopePanel|OctoScopeEditor|ExpertPolicyButton|ExternalAvailability|OctoRelayDialog|OctoRelaySimulation|OctoConnectionDialog|OctoScopeCreateDialog|OctoScopeBatchDialog|OctoExpertImport|IMChannelPanel|KnowledgeOperationsLayout|KnowledgeContactsPage|OctoIssuesPage|OctoReportsCenterView|OctoScopeBar)\.vue$/
 const modules = {
   entry: `
     import { createApp, h } from 'vue'
@@ -23,7 +23,9 @@ const modules = {
     import { useUIStore } from '/src/stores/ui.ts'
     import { useMenuStore } from '/src/stores/menu.ts'
     import i18n, { auth, deployment, calls } from 'workspace:services'
-    const app = createApp({ render: () => h(RouterView) })
+    import ExternalAvailability from '/src/components/ExternalAvailability.vue'
+    const app = createApp({ render: () => location.search.includes('availability-fixture')
+      ? h(ExternalAvailability, { agent: 'entry', revision: 1 }) : h(RouterView) })
     app.use(createPinia()).use(i18n).use(TDesign).use(router)
     await router.isReady()
     window.workspaceFixture = { router, i18n: i18n.global, ui: useUIStore(), menu: useMenuStore(), auth, deployment, calls }
@@ -132,6 +134,15 @@ const modules = {
         id, group_id: 'group', display_name: 'Fixture ' + id, account_id: 'account',
         name_source: 'octo', sync_status: 'verified', verified_at: '2026-01-01', member_questions_enabled: true,
       }))
+      if (path.includes('/relay/availability?')) {
+        const params = new URL(path, location.origin).searchParams
+        if (!['entry', 'agent'].includes(params.get('agent_id'))) throw Error('unexpected agent')
+        const reason = params.get('scope_id') !== 'area' ? 'scope' : params.get('role') === 'admin' ? 'ready' : 'role'
+        data = window.externalOff ? [{ id: 'key', reason: 'channel' }] : [
+          { id: 'one', name: 'Fixture member', reason: 'ready', responded: true },
+          { id: 'two', name: 'Fixture admin', reason, responded: false },
+        ]
+      }
       if (path.endsWith('/relay/policies/scope/area')) data = { revision: 0, mode: 'disabled', strategy: 'inherit', target_ids: [] }
       if (path.includes('/relay/targets?')) data = target ? [catalog(), legacy] : []
       if (path.endsWith('/key/operations')) data = { revision: catalog().revision, submitted: 8, delivered: 5, answer_rate: 0.75 }
@@ -280,6 +291,21 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     page.on('pageerror', error => errors.push(error.message))
     const workspaceMenus = () => page.evaluate(() => window.workspaceFixture.menu.visibleMenuArr
       .map(item => item.path).filter(path => path === 'channels' || path === 'issues'))
+    await page.goto(origin + '/platform/channels?availability-fixture')
+    const panel = page.locator('.availability')
+    await panel.getByText('配置可用 1 / 2').waitFor()
+    await panel.getByText('当前角色不允许').waitFor()
+    await panel.getByText('本区有回复记录').waitFor()
+    await panel.locator('.t-select__wrap').last().click()
+    await page.getByText('管理员', { exact: true }).last().click()
+    await panel.getByText('配置可用 2 / 2').waitFor()
+    await panel.getByText('本区暂无回复记录').waitFor()
+    await panel.locator('.t-select__wrap').first().click()
+    await page.locator('.t-select-option').filter({ hasText: 'Fixture other' }).click()
+    await panel.getByText('未关联此群或子区').waitFor()
+    await page.setViewportSize({ width: 375, height: 730 })
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await page.setViewportSize({ width: 1400, height: 900 })
     const modal = page.locator('.all-settings-overlay')
     const workspace = page.locator('.knowledge-operations-page')
     async function expectWorkspace(path, selector) {
@@ -640,6 +666,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await page.evaluate(() => { window.externalOff = true })
     await ask.click()
     await simulation.locator('[data-result=unavailable]').waitFor()
+    await simulation.getByText('渠道协作关闭或配置无效').waitFor()
     assert.doesNotMatch(await simulation.innerText(), /Do not disclose|approved context/)
     assert.equal((await expertWrites()).slice(count).every(call => call.path === targets + '/key/preview'), true)
     await page.evaluate(() => { window.externalOff = false })

@@ -590,12 +590,16 @@
               <p class="desc">{{ t('agentEditor.experts.boundary') }}</p>
             </div>
             <div class="setting-control team-controls">
-              <ExpertPolicyButton kind="agent" :owner-id="expertOwner.id" :label="expertOwner.name"
+              <ExpertPolicyButton kind="agent" @saved="externalRevision++" :owner-id="expertOwner.id" :label="expertOwner.name"
                 :internal-mode="showTeamSettings ? coordinationMode(formData.config) : undefined"
                 :saved-mode="coordinationMode(editorAgent?.config ?? {})"
                 :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
             </div>
           </div>
+
+          <ExternalAvailability v-if="expertOwner && currentSection === 'collaboration'"
+            :key="[authStore.effectiveTenantId, authStore.user?.id, expertOwner.id].join(':')"
+            :agent="expertOwner.id" :revision="externalRevision" />
 
           <div v-if="!expertOwner" class="setting-row">
             <div class="setting-info full-width">
@@ -1997,6 +2001,7 @@ import AgentCreateContextualGuide from '@/components/AgentCreateContextualGuide.
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue';
 import AgentRoleSettings from './AgentRoleSettings.vue';
 import { agentRoles, changedCollaboration, coordinationMode, newAgentRoles, roleChangesMatch } from '@/views/agent/agentRoles';
+import ExternalAvailability from '@/components/ExternalAvailability.vue';
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue';
 import { canEditTeam, isTeamAgent, teamAgentOptions, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, type TeamResources } from '@/utils/agentTeam';
 import {
@@ -2130,6 +2135,7 @@ const emit = defineEmits<{
 const savedAgent = ref<CustomAgent | null>(null);
 const editorMode = computed(() => (savedAgent.value ? 'edit' : props.mode));
 const editorAgent = computed(() => savedAgent.value ?? props.agent ?? null);
+const externalRevision = ref(0);
 const expertOwner = computed(() => {
   const agent = editorAgent.value;
   if (!props.visible || props.readOnly || editorMode.value !== 'edit' || editorInitializing.value ||
