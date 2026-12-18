@@ -43,6 +43,8 @@ func RegisterCustomAgentRoutes(r *gin.RouterGroup, agentHandler *handler.CustomA
 		agentsRead.GET("", g.Viewer(), agentHandler.ListAgents)
 		// Get agent by ID — Viewer+
 		agentsRead.GET("/:id", g.Viewer(), agentHandler.GetAgent)
+		// Get server-resolved effective capabilities for an agent — Viewer+
+		agentsRead.GET("/:id/effective-capabilities", g.Viewer(), agentHandler.GetEffectiveCapabilities)
 		// Update agent — creator OR Admin+
 		agentsWrite.PUT("/:id", g.OwnedAgentOrAdmin(), agentHandler.UpdateAgent)
 		// Partially update agent — same guard as PUT

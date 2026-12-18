@@ -550,6 +550,37 @@ export function getSuggestedQuestions(
   const qs = query.toString();
   return get<{ data: { questions: SuggestedQuestion[] } }>(`/api/v1/agents/${agentId}/suggested-questions${qs ? '?' + qs : ''}`);
 }
+
+export type CapabilityChannel = 'web' | 'im' | 'embed' | 'api';
+
+export interface CapabilityRestriction {
+  capability: string;
+  reason_code: string;
+}
+
+export interface AgentEffectiveCapabilities {
+  agent_id: string;
+  agent_mode: string;
+  channel: CapabilityChannel;
+  can_act_as_entry: boolean;
+  can_act_as_subagent: boolean;
+  can_act_as_team_lead: boolean;
+  knowledge_base_mode: string;
+  web_search_enabled: boolean;
+  mcp_enabled: boolean;
+  skills_enabled: boolean;
+  sandbox_enabled: boolean;
+  file_delivery_enabled: boolean;
+  collaboration_enabled: boolean;
+  operation_catalog_enabled: boolean;
+  product_docs_enabled: boolean;
+  restrictions: CapabilityRestriction[];
+}
+
+export function getAgentEffectiveCapabilities(agentId: string, channel: CapabilityChannel = 'web') {
+  const qs = new URLSearchParams({ channel }).toString();
+  return get<{ data: AgentEffectiveCapabilities }>(`/api/v1/agents/${agentId}/effective-capabilities?${qs}`);
+}
 // ===== WeChat QR Code Login =====
 
 export interface WeChatQRCodeResult {

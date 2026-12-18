@@ -378,6 +378,49 @@ func (h *CustomAgentHandler) GetAgent(c *gin.Context) {
 	})
 }
 
+// GetEffectiveCapabilities returns the server-resolved effective capabilities
+// for an agent on the requested surface (web, im, embed, api).
+func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
+	ctx := c.Request.Context()
+	id := secutils.SanitizeForLog(c.Param("id"))
+	if id == "" {
+		c.Error(errors.NewBadRequestError("Agent ID cannot be empty"))
+		return
+	}
+
+	channel, ok := types.ParseCapabilityChannel(c.Query("channel"))
+	if !ok {
+		c.Error(errors.NewBadRequestError("Invalid channel parameter"))
+		return
+	}
+
+	agent, err := h.service.GetAgentByID(ctx, id)
+	if err != nil {
+		logger.ErrorWithFields(ctx, err, map[string]interface{}{
+			"agent_id": id,
+		})
+		if err == service.ErrAgentNotFound {
+			c.Error(errors.NewNotFoundError("Agent not found"))
+			return
+		}
+		if appErr, ok := err.(*errors.AppError); ok {
+			c.Error(appErr)
+			return
+		}
+		_ = c.Error(errors.NewInternalServerError("Failed to load agent"))
+		return
+	}
+
+	caps := types.ResolveEffectiveCapabilities(types.EffectiveCapabilityInput{
+		Agent:   agent,
+		Channel: channel,
+	})
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    caps,
+	})
+}
+
 // ListAgents godoc
 // @Summary      获取智能体列表
 // @Description  获取当前空间的所有智能体（包括内置智能体）

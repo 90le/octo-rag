@@ -1,0 +1,94 @@
+package types
+
+import "testing"
+
+func TestResolveEffectiveCapabilities_WebVsIMIntersection(t *testing.T) {
+	agent := &CustomAgent{
+		ID: "agent-1",
+		Config: CustomAgentConfig{
+			AgentMode:           AgentModeSmartReasoning,
+			KBSelectionMode:     "selected",
+			WebSearchEnabled:    true,
+			MCPSelectionMode:    "all",
+			SandboxConfigID:     "sb-1",
+			SkillsSelectionMode: "all",
+			Collaboration:       &CollaborationConfig{Mode: "auto"},
+		},
+	}
+
+	web := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		Agent:   agent,
+		Channel: CapabilityChannelWeb,
+	})
+	if !web.WebSearchEnabled || !web.MCPEnabled || !web.SandboxEnabled || !web.SkillsEnabled || !web.FileDeliveryEnabled || !web.CollaborationEnabled {
+		t.Fatalf("expected all configured capabilities enabled on web, got %+v", web)
+	}
+	if len(web.Restrictions) != 0 {
+		t.Fatalf("expected zero restrictions on web, got %+v", web.Restrictions)
+	}
+
+	// On IM with all independent booleans off, sandbox/skills/mcp/web/delivery must all stay off.
+	imRestricted := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		Agent:   agent,
+		Channel: CapabilityChannelIM,
+	})
+	if imRestricted.WebSearchEnabled || imRestricted.MCPEnabled || imRestricted.SandboxEnabled || imRestricted.SkillsEnabled || imRestricted.FileDeliveryEnabled {
+		t.Fatalf("expected IM policy to block ungranted capabilities, got %+v", imRestricted)
+	}
+
+	// Granting only sandbox skills must not auto-grant file delivery or MCP.
+	imSkillsOnly := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		Agent:                agent,
+		Channel:              CapabilityChannelIM,
+		IMAllowSandboxSkills: true,
+	})
+	if !imSkillsOnly.SandboxEnabled || !imSkillsOnly.SkillsEnabled {
+		t.Fatalf("expected sandbox skills enabled when granted, got %+v", imSkillsOnly)
+	}
+	if imSkillsOnly.FileDeliveryEnabled || imSkillsOnly.MCPEnabled || imSkillsOnly.WebSearchEnabled {
+		t.Fatalf("independent IM grants must not leak into other capabilities: %+v", imSkillsOnly)
+	}
+}
+
+func TestResolveEffectiveCapabilities_QuickAnswerAndBuiltinAndRoleLimits(t *testing.T) {
+	quick := &CustomAgent{
+		ID: "quick-1",
+		Config: CustomAgentConfig{
+			AgentMode:           AgentModeQuickAnswer,
+			MCPSelectionMode:    "all",
+			SandboxConfigID:     "sb-1",
+			SkillsSelectionMode: "all",
+		},
+	}
+	qRes := ResolveEffectiveCapabilities(EffectiveCapabilityInput{Agent: quick, Channel: CapabilityChannelWeb})
+	if qRes.MCPEnabled || qRes.SandboxEnabled || qRes.SkillsEnabled {
+		t.Fatalf("quick-answer must not enable ReAct capabilities: %+v", qRes)
+	}
+
+	assistant := &CustomAgent{
+		ID:        BuiltinWeKnoraAssistantID,
+		IsBuiltin: true,
+		Config:    CustomAgentConfig{AgentMode: AgentModeSmartReasoning},
+	}
+	webAssist := ResolveEffectiveCapabilities(EffectiveCapabilityInput{Agent: assistant, Channel: CapabilityChannelWeb})
+	if !webAssist.OperationCatalogEnabled || !webAssist.ProductDocsEnabled {
+		t.Fatalf("built-in assistant should have operation catalog on web: %+v", webAssist)
+	}
+	imAssist := ResolveEffectiveCapabilities(EffectiveCapabilityInput{Agent: assistant, Channel: CapabilityChannelIM})
+	if imAssist.OperationCatalogEnabled {
+		t.Fatalf("operation catalog must never be enabled on IM: %+v", imAssist)
+	}
+
+	narrowed := &CustomAgent{
+		ID: "narrow-1",
+		Config: CustomAgentConfig{
+			AgentMode:       AgentModeSmartReasoning,
+			AllowAsTeamLead: boolPtr(false),
+			Collaboration:   &CollaborationConfig{Mode: "auto"},
+		},
+	}
+	nRes := ResolveEffectiveCapabilities(EffectiveCapabilityInput{Agent: narrowed, Channel: CapabilityChannelWeb})
+	if nRes.CollaborationEnabled {
+		t.Fatalf("disabled team lead role switch must block collaboration: %+v", nRes)
+	}
+}
