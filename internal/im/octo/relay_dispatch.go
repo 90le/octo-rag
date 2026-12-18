@@ -15,6 +15,19 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// A synchronous external delegation has its own durable wait. It cannot
+// resume through an internal wait_agent snapshot.
+func (a *Adapter) HasExternalWait(msg *im.IncomingMessage) bool {
+	return msg != nil && msg.Extra[teamEpochKey] != "" && msg.Extra[relayWindowKey] != ""
+}
+
+func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) bool {
+	w, ok := readRelayWindow(in.Message.Extra[relayWindowKey])
+	return ok && !w.Closed && w.Choice != "stop" && time.Now().Before(w.HardBy) &&
+		w.Owner == in.WaitOwner && w.Plan == prior.Child && strings.HasPrefix(prior.Child, "lead:") &&
+		a.productExecutor != nil && in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+}
+
 // RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
@@ -35,6 +48,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			return false, nil
 		}
 		return true, err
+	}
+	if in.Message.Extra[teamEpochKey] != "" && !a.canResumeExternal(in, prior) {
+		return true, oi.ErrRelayDenied
 	}
 	// Only the same live fixed parent may add a new seat. Its original
 	// receipt stays fenced against every other parent and legacy replay.

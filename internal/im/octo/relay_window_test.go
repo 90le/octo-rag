@@ -326,3 +326,41 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalWaitRequiresOriginalLeadWindow(t *testing.T) {
+	flow, f, w := waitFixture(t)
+	registerTestProductExecutor(t, flow)
+	in := f.in
+	in.Discover = func([]im.ProductCapability) { t.Fatal("unexpected discovery") }
+	require.False(t, flow.a.HasExternalWait(in.Message))
+	in.Message.Extra[teamEpochKey] = "takeover"
+	w.Plan = "lead:" + w.Plan
+	plan := relayClaim{Child: w.Plan}
+	check := func(state relayWindow, want bool) {
+		t.Helper()
+		encoded, err := json.Marshal(state)
+		require.NoError(t, err)
+		in.Message.Extra[relayWindowKey] = string(encoded)
+		require.True(t, flow.a.HasExternalWait(in.Message))
+		require.Equal(t, want, flow.a.canResumeExternal(in, plan))
+	}
+	check(w, true)
+	w.Choice = "stop"
+	check(w, false)
+	w.Choice = "continue"
+	check(w, true)
+	w.Closed = true
+	check(w, false)
+	w.Closed = false
+	w.Owner = "changed"
+	check(w, false)
+	w.Owner = in.WaitOwner
+	plan.Child = "fixed:another"
+	check(w, false)
+	// A mismatched persisted plan cannot fall back to a new delegation.
+	handled, err := flow.run(t, in)
+	require.True(t, handled)
+	require.ErrorIs(t, err, oi.ErrRelayDenied)
+	require.Zero(t, flow.asks.Load())
+	require.Zero(t, flow.replies.Load())
+}

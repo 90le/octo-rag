@@ -80,6 +80,10 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 }
 
 func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadConsultation) bool {
+	return s.runProductRelay(ctx, req, lead, nil)
+}
+
+func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *leadConsultation, recovered *string) bool {
 	relay, ok := req.adapter.(ProductRelay)
 	b := req.octoBinding
 	if !ok || !b.teamOrigin() || b.msg.ChatType != ChatTypeGroup || b.msg.MessageType != MessageTypeText ||
@@ -129,6 +133,19 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
 		Recheck: turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
 		Reply: turn.reply, Local: turn.local, LocalGap: turn.localGap,
+	}
+	if recovered != nil {
+		verify, ok := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
+		if !ok || lead != nil || verify(ctx) != nil {
+			return true
+		}
+		in.Reply = func(send context.Context, text string) error {
+			if err := turn.reply(send, text); err != nil {
+				return err
+			}
+			*recovered = text
+			return nil
+		}
 	}
 	if lead == nil {
 		in.Discover = func(cards []ProductCapability) {
@@ -246,6 +263,9 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	defer cancel()
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
+	if verify, ok := t.ctx.Value(resumingTeamKey{}).(func(context.Context) error); ok && verify(check) != nil {
+		return ErrScopeDenied
+	}
 	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || OctoTeamPolicyFor(live) != t.policy {
 		return ErrScopeDenied
 	}

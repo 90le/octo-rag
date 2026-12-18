@@ -143,6 +143,30 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	}
 	ctx = context.WithValue(ctx, resumingTeamKey{}, verify)
 	return s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
+		if external, ok := source.(interface{ HasExternalWait(*IncomingMessage) bool }); ok && external.HasExternalWait(msg) {
+			if verify(locked) != nil {
+				return ErrScopeDenied
+			}
+			threadID := ""
+			if channel.SessionMode == string(SessionModeThread) {
+				threadID = msg.ThreadID
+			}
+			req.userKey = makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
+			var delivered string
+			s.runProductRelay(locked, req, nil, &delivered)
+			if delivered == "" {
+				return ErrScopeDenied
+			}
+			// Native delivery already owns the receipt. Only fill the original empty
+			// placeholder, never create another question or retry delivery on error.
+			write := db.WithContext(locked).Model(&types.Message{}).
+				Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = '' AND content = ''", answer.ID, session.ID, answer.RequestID, "assistant", false).
+				Updates(map[string]any{"content": delivered, "is_completed": true})
+			if write.Error != nil || write.RowsAffected != 1 {
+				return ErrScopeDenied
+			}
+			return nil
+		}
 		return s.resumeTeamAnswer(locked, req, &question, &answer)
 	})
 }

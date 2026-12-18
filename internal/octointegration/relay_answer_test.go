@@ -119,3 +119,19 @@ func TestRelayReviewUnrelatedOrInvalidMaterial(t *testing.T) {
 		require.Empty(t, input)
 	}
 }
+
+func TestRecoveredLeadAttributesOnlyAdoptedReceipts(t *testing.T) {
+	sources := []RelaySummarySource{{External: true, DisplayName: "甲", Text: "可以按周统计"}, {External: true, DisplayName: "乙", Text: "暂无相关信息"}}
+	model := relayReviewModel{t: t, question: "举例", result: `{"answer":"可以按周统计。虚构示例为第 1 周 123 次。","support":[{"source":1}],"gap":""}`}
+	answer, partial, err := SynthesizeRelayAnswer(t.Context(), model, "举例", sources)
+	require.NoError(t, err)
+	require.False(t, partial)
+	require.Contains(t, answer, "123")
+	require.Contains(t, answer, "外部智能体来源：甲")
+	require.NotContains(t, answer, "乙")
+	model.result = `{"answer":"无效来源","support":[{"source":3}]}`
+	answer, partial, err = SynthesizeRelayAnswer(t.Context(), model, "举例", sources)
+	require.NoError(t, err)
+	require.True(t, partial)
+	require.NotContains(t, answer, "无效来源")
+}

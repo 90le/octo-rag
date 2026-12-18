@@ -39,7 +39,7 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 		}
 		var source im.IncomingMessage
 		if row.State != "processing" || row.Attempts != 0 || json.Unmarshal([]byte(row.Input), &source) != nil ||
-			source.MessageID != in.MessageID || !a.sameTeamConversation(&source, in) ||
+			source.Extra[teamEpochKey] != in.Extra[teamEpochKey] || source.MessageID != in.MessageID || !a.sameTeamConversation(&source, in) ||
 			source.MessageType != im.MessageTypeText || source.Extra["octo_card_event_key"] != "" ||
 			source.Extra[relayReplyClaim] != "" || source.Extra[replyCutKey] != "" ||
 			!wire.DecimalID(source.Extra["octo_message_id"]) || source.Extra["octo_message_id"] != in.Extra["octo_message_id"] ||
