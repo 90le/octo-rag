@@ -1,4 +1,5 @@
-import { inject, provide, type InjectionKey } from 'vue'
+import { inject, provide, type ComputedRef, type InjectionKey, type Ref } from 'vue'
+import type { CustomAgent } from '@/api/agent'
 
 export type AgentEditorSectionKey =
   | 'basic'
@@ -52,9 +53,28 @@ export function getSectionSaveSemantics(section: AgentEditorSectionKey): Section
   return SECTION_SAVE_SEMANTICS[section]
 }
 
+// Core strongly-typed reactive state shared across all extracted editor sections.
+export interface AgentEditorCoreContext {
+  currentSection: Ref<string>
+  editorMode: ComputedRef<'create' | 'edit'>
+  editorAgent: ComputedRef<CustomAgent | null | undefined>
+  isAgentMode: ComputedRef<boolean>
+  isBuiltinAgent: ComputedRef<boolean>
+  isPostCreateSession: ComputedRef<boolean>
+  readOnly: ComputedRef<boolean>
+  saving: Ref<boolean>
+  formData: Ref<any>
+  agentMode: Ref<string>
+  kbSelectionMode: Ref<string>
+  mcpSelectionMode: Ref<string>
+  skillsSelectionMode: Ref<string>
+  hasKnowledgeBase: ComputedRef<boolean>
+  needsRerankModel: ComputedRef<boolean>
+}
+
 // Section subcomponents destructure reactive refs and callbacks provided by
 // AgentEditorModal.vue so Vue template auto-unwrapping works identically.
-export type AgentEditorContext = Record<string, any>
+export type AgentEditorContext = AgentEditorCoreContext & Record<string, any>
 
 export const AGENT_EDITOR_CONTEXT_KEY: InjectionKey<AgentEditorContext> = Symbol('AgentEditorContext')
 

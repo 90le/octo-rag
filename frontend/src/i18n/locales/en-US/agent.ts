@@ -1651,6 +1651,33 @@ export default {
       mixed: "Form fields here apply after clicking Save below; separate grants and external policies save immediately in their own dialogs.",
       instant: "Sharing changes on this tab take effect immediately and do not require clicking Save below.",
     },
+    capabilityPreview: {
+      title: "Effective capabilities by surface",
+      loadFailed: "Failed to load effective capabilities",
+      channels: {
+        web: "Web",
+        im: "IM",
+        embed: "Embed",
+      },
+      caps: {
+        entry: "Entry",
+        webSearch: "Web Search",
+        mcp: "MCP",
+        sandbox: "Sandbox",
+        skills: "Skills",
+        fileDelivery: "File Delivery",
+        collaboration: "Collaboration",
+        operationCatalog: "Workspace Ops",
+      },
+      reasons: {
+        roleSwitch: "Disabled by role switch",
+        channelPolicy: "Not allowed on this surface",
+        imPolicy: "Requires independent IM channel grant",
+        quickAnswerMode: "Only available in smart-reasoning mode",
+        readOnlyShared: "Blocked on read-only shared agents",
+        missingSandbox: "No sandbox configured",
+      },
+    },
     roles: {
       title: "Collaboration and experts",
       description: "Choose who this agent can work with and which roles it can take. No separate expert profile is needed.",

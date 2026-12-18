@@ -64,3 +64,15 @@ func ClassifyResponseType(rt ResponseType) StreamEventCategory {
 		return ""
 	}
 }
+
+// IsInteractionResponse reports whether rt belongs to the human-in-the-loop
+// interaction family (approvals, prompts, OAuth, install prompts).
+func IsInteractionResponse(rt ResponseType) bool {
+	return ClassifyResponseType(rt) == StreamCategoryInteraction
+}
+
+// IsBackgroundResponse reports whether rt belongs to background work or
+// multi-agent collaboration progress updates.
+func IsBackgroundResponse(rt ResponseType) bool {
+	return ClassifyResponseType(rt) == StreamCategoryBackground
+}

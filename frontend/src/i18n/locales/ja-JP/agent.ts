@@ -1651,6 +1651,33 @@ export default {
       mixed: "このセクションの基本設定は下の「保存」で反映されます。個別の権限付与や外部ポリシーは各ダイアログで即時に保存されます。",
       instant: "このタブの共有設定の変更は即時に反映され、下の保存ボタンをクリックする必要はありません。",
     },
+    capabilityPreview: {
+      title: "チャネル別の有効機能プレビュー",
+      loadFailed: "有効機能のプレビューを読み込めませんでした",
+      channels: {
+        web: "Web",
+        im: "IM",
+        embed: "埋め込み",
+      },
+      caps: {
+        entry: "受付エントリ",
+        webSearch: "Web 検索",
+        mcp: "MCP",
+        sandbox: "サンドボックス",
+        skills: "スキル",
+        fileDelivery: "ファイル送信",
+        collaboration: "マルチエージェント連携",
+        operationCatalog: "ワークスペース操作",
+      },
+      reasons: {
+        roleSwitch: "ロール設定で無効化されています",
+        channelPolicy: "このチャネルでは許可されていません",
+        imPolicy: "IM チャネルでの個別許可が必要です",
+        quickAnswerMode: "スマート推論モードでのみ利用可能です",
+        readOnlyShared: "読み取り専用共有エージェントでは利用できません",
+        missingSandbox: "サンドボックスが未設定です",
+      },
+    },
     roles: {
       title: "連携と専門家",
       description: "このエージェントの連携先と担当できる役割を設定します。専門家を別途登録する必要はありません。",

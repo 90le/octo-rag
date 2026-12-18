@@ -54,7 +54,16 @@ func (s *sessionService) AgentQA(
 	eventBus *event.EventBus,
 ) error {
 	sessionID := req.Session.ID
-	if req.Session.Kind != types.SessionKindAgentDelegated && req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
+	turnChannel := types.CapabilityChannelWeb
+	if types.HasIMKnowledgeScope(ctx) {
+		turnChannel = types.CapabilityChannelIM
+	}
+	turnBootstrap := types.BootstrapAgentTurn(types.TurnBootstrapInput{
+		Agent:            req.CustomAgent,
+		Channel:          turnChannel,
+		IsDelegatedChild: req.Session.Kind == types.SessionKindAgentDelegated,
+	})
+	if !turnBootstrap.EntryAllowed {
 		return collaboration.ErrScope
 	}
 	if req.Session.Kind == types.SessionKindAgentDelegated {

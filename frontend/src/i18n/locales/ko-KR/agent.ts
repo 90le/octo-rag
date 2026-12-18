@@ -193,6 +193,33 @@ export default {
       mixed: "이 섹션의 기본 설정은 아래 '저장'을 눌러야 적용됩니다. 별도의 권한 부여나 외부 정책은 각 대화상자에서 즉시 저장됩니다.",
       instant: "이 탭의 공유 설정 변경 사항은 즉시 적용되며 아래 저장 버튼을 누를 필요가 없습니다.",
     },
+    capabilityPreview: {
+      title: "채널별 유효 기능 미리보기",
+      loadFailed: "유효 기능 미리보기를 불러오지 못했습니다",
+      channels: {
+        web: "웹",
+        im: "IM",
+        embed: "임베드",
+      },
+      caps: {
+        entry: "진입 수신",
+        webSearch: "웹 검색",
+        mcp: "MCP",
+        sandbox: "샌드박스",
+        skills: "스킬",
+        fileDelivery: "파일 전달",
+        collaboration: "멀티 에이전트 협업",
+        operationCatalog: "워크스페이스 관리 작업",
+      },
+      reasons: {
+        roleSwitch: "역할 스위치로 비활성화됨",
+        channelPolicy: "이 채널 정책에서 허용되지 않음",
+        imPolicy: "IM 채널에서 개별 권한 허용이 필요함",
+        quickAnswerMode: "스마트 추론 모드에서만 사용 가능",
+        readOnlyShared: "읽기 전용 공유 에이전트에서는 사용 불가",
+        missingSandbox: "샌드박스가 설정되지 않음",
+      },
+    },
     roles: {
       title: "협업 및 전문가",
       description: "이 에이전트의 협업 대상과 역할을 설정합니다. 별도의 부서 전문가를 등록할 필요가 없습니다.",

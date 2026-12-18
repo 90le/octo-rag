@@ -193,6 +193,33 @@ export default {
       mixed: "基础配置需点击底部「保存」后生效；独立授权或外部策略在对应弹窗中单独保存并即时生效。",
       instant: "本页的共享权限变更会即时生效，无需再点击底部保存按钮。",
     },
+    capabilityPreview: {
+      title: "渠道生效能力预览",
+      loadFailed: "无法加载生效能力预览",
+      channels: {
+        web: "网页端",
+        im: "IM 渠道",
+        embed: "嵌入页",
+      },
+      caps: {
+        entry: "入口接待",
+        webSearch: "联网搜索",
+        mcp: "MCP 工具",
+        sandbox: "沙箱",
+        skills: "技能",
+        fileDelivery: "文件投递",
+        collaboration: "多智能体协作",
+        operationCatalog: "工作区管理操作",
+      },
+      reasons: {
+        roleSwitch: "已被角色开关禁用",
+        channelPolicy: "当前渠道策略不允许",
+        imPolicy: "需在 IM 渠道独立开启对应授权",
+        quickAnswerMode: "仅在智能推理模式下可用",
+        readOnlyShared: "只读共享智能体不可使用",
+        missingSandbox: "尚未配置沙箱环境",
+      },
+    },
     roles: {
       title: "协作与专家",
       description: "在这里设置该智能体可以找谁协作、能承担哪些角色。无需另建部门专家。",
