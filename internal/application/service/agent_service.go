@@ -239,7 +239,9 @@ type agentService struct {
 	mcpRevalidator *tools.MCPDirectoryRevalidator
 }
 
-// NewAgentService creates a new agent service
+// NewAgentService creates a new agent service.
+// Prefer NewAgentServiceFromDeps for DI wiring; this positional constructor is
+// retained for existing test callers.
 func NewAgentService(
 	cfg *config.Config,
 	modelService interfaces.ModelService,
@@ -273,51 +275,45 @@ func NewAgentService(
 	customAgentService interfaces.CustomAgentService,
 	collaboration *AgentCollaboration,
 ) interfaces.AgentService {
-	svc := &agentService{
-		customAgentService:   customAgentService,
-		operationDispatcher:  operationDispatcher,
-		background:           backgroundWork,
-		shellJobs:            shellJobs,
-		browserSkill:         browserSkill,
-		userRepo:             userRepo,
-		graphRepo:            graphRepo,
-		cfg:                  cfg,
-		mcpRevalidator:       newMCPDirectoryRevalidator(cfg),
-		modelService:         modelService,
-		knowledgeBaseService: knowledgeBaseService,
-		knowledgeService:     knowledgeService,
-		fileService:          fileService,
-		chunkService:         chunkService,
-		mcpServiceService:    mcpServiceService,
-		mcpManager:           mcpManager,
-		eventBus:             eventBus,
-		db:                   db,
-		webSearchService:     webSearchService,
-		duckdb:               duckdb,
-		wikiPageService:      wikiPageService,
-		tenantService:        tenantService,
-		messageService:       messageService,
-		memoryService:        memoryService,
-		storageResolver:      storageResolver,
-		toolApprovalGate:     toolApprovalGate,
-		sandboxMgr:           sandboxMgr,
-		sandboxResolver:      sandboxResolver,
-		sandboxPinner:        sandboxPinner,
-		sandboxPolicy:        sandboxPolicy,
-		hostSandbox:          hostSandbox.Manager,
-		hostDesktop:          hostSandbox.Desktop,
-	}
-	if hostSandbox.SkillsAvailable() {
-		svc.hostSkillInstaller = hostSandbox.SkillInstaller
-		svc.hostSkillsRoot = hostSandbox.SkillTree.Root()
-		svc.hostSkillVersionsRoot = hostSandbox.SkillTree.VersionsRoot()
-	}
-	svc.collaboration = collaboration
-	if collaboration != nil {
-		collaboration.artifactFiles = svc.collaborationArtifactFiles
-		collaboration.sandboxPinner = sandboxPinner
-	}
-	return svc
+	return NewAgentServiceFromDeps(AgentServiceDeps{
+		Core: AgentCoreDeps{
+			Cfg:                cfg,
+			ModelService:       modelService,
+			EventBus:           eventBus,
+			DB:                 db,
+			TenantService:      tenantService,
+			MessageService:     messageService,
+			UserRepo:           userRepo,
+			CustomAgentService: customAgentService,
+		},
+		Knowledge: AgentKnowledgeDeps{
+			KnowledgeBaseService: knowledgeBaseService,
+			KnowledgeService:     knowledgeService,
+			FileService:          fileService,
+			ChunkService:         chunkService,
+			WebSearchService:     webSearchService,
+			DuckDB:               duckdb,
+			WikiPageService:      wikiPageService,
+			MemoryService:        memoryService,
+			StorageResolver:      storageResolver,
+			GraphRepo:            graphRepo,
+		},
+		Execution: AgentExecutionDeps{
+			MCPServiceService:   mcpServiceService,
+			MCPManager:          mcpManager,
+			ToolApprovalGate:    toolApprovalGate,
+			SandboxMgr:          sandboxMgr,
+			SandboxResolver:     sandboxResolver,
+			SandboxPinner:       sandboxPinner,
+			SandboxPolicy:       sandboxPolicy,
+			HostSandbox:         hostSandbox,
+			BrowserSkill:        browserSkill,
+			BackgroundWork:      backgroundWork,
+			ShellJobs:           shellJobs,
+			OperationDispatcher: operationDispatcher,
+			Collaboration:       collaboration,
+		},
+	})
 }
 
 // WithAgentToolExtensions decorates the singleton during construction, before

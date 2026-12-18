@@ -408,7 +408,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewNotificationService))
 	must(container.Provide(service.NewAutomationService))
 	must(container.Provide(newBackgroundWork))
-	must(container.Provide(service.NewAgentService))
+	must(container.Provide(service.NewAgentServiceFromDeps))
 	// The first session and skill consumers resolve the agent singleton.
 	// Attach product tools before any of those Invokes can construct it.
 	registerProductExtensions(container)
