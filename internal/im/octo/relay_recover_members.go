@@ -258,16 +258,6 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 		if e != nil || partial || !oi.ValidRelayAnswerText(answer) {
 			return errMemberReconcile
 		}
-		if len(sources) > 1 {
-			names := make([]string, 0, len(sources))
-			for _, s := range sources {
-				names = append(names, s.DisplayName)
-			}
-			labels := strings.Join(names, "、")
-			if body, ok := strings.CutSuffix(answer, "\n\n依据："+labels+"。"); ok {
-				answer = body + "\n\n外部智能体来源：" + labels
-			}
-		}
 	}
 	if len(receipts) > 0 {
 		answer = strings.TrimSpace(answer + "\n\n" + strings.Join(receipts, "\n\n"))

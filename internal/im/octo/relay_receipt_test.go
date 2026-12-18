@@ -120,6 +120,9 @@ func TestRelayReceiptDeniesRedirectSplitAndRevocation(t *testing.T) {
 	msg.Extra["octo_message_id"] = "24"
 	require.Error(t, a.SendReply(ctx, msg, reply))
 	msg.Extra["octo_message_id"] = "23"
+	msg.Extra[teamEpochKey] = "stale"
+	require.ErrorIs(t, a.SendReply(ctx, msg, reply), im.ErrScopeDenied)
+	delete(msg.Extra, teamEpochKey)
 	msg.UserID = "other"
 	require.Error(t, a.SendReply(ctx, msg, reply))
 	msg.UserID = "alice"
