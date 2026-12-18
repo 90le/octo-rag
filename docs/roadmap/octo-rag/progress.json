@@ -1260,13 +1260,13 @@
     "T0578": {
       "status": "blocked",
       "next_action": "双向文件继续暂停。恢复文件联验后再逐件核对第三方既有原件、实际收件和下载摘要。",
-      "decision": "主线 a61269e3 的等待控制与修复候选的单成员中断接管分别记账。保留历史合入指针，未将单成员实测外推到多成员同时中断。",
-      "pr": 745,
-      "commit": "f09682f9436522acb5131b27072632dd68ed4a6b",
+      "decision": "既有证据见 #745（f09682f9436522acb5131b27072632dd68ed4a6b）。#752 已合入，合并树与通过七项检查的 3be7265a330dee1d88a937b95a72c2485b2fe0af 一致。主线 a61269e3 的等待控制与候选单成员中断接管分别记账。多成员同时中断未作真实渠道验证。",
+      "pr": 752,
+      "commit": "5c4de7926717949b4667707655ad2d3a5dd451e6",
       "reason": "本轮非文件联验已取得跨实例控制和单成员恢复的原渠道证据。双向文件暂停，第三方既有原件端到端待验。",
       "evidence": {
         "source": "受限消息同步经原生适配器、主智能体、产品委派及审阅返回原会话。 外部等待在原会话锁内核验接管代次、负责人和计划，沿用原回执，不进入内部等待快照。",
-        "automation": "TestLeadExternalBudgetStartsAtConsultation 覆盖晚委派、整轮超时和不足复核时间，原有窗口恢复测试通过。 TestRelayNaturalPurpose 和 TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms 覆盖文件名与地址边界。TestRelayBatchLeadDeliveryOwnsFinalBudget 覆盖外询截止、原任务范围、停止与授权变化。 TestExternalWaitRequiresOriginalLeadWindow、TestRelayReceiptDeniesRedirectSplitAndRevocation 和 TestRecoveredLeadAttributesOnlyAdoptedReceipts 覆盖旧进程、错计划和来源归属。",
+        "automation": "TestLeadExternalBudgetStartsAtConsultation 覆盖晚委派、整轮超时和不足复核时间，原有窗口恢复测试通过。 TestRelayNaturalPurpose 和 TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms 覆盖文件名与地址边界。TestRelayBatchLeadDeliveryOwnsFinalBudget 覆盖外询截止、原任务范围、停止与授权变化。 TestExternalWaitRequiresOriginalLeadWindow、TestRelayReceiptDeniesRedirectSplitAndRevocation 和 TestRecoveredLeadAttributesOnlyAdoptedReceipts 覆盖旧进程、错计划和来源归属。 多成员接管由 TestLeadReconcileCollectedMembers 覆盖已收集结果、编辑、缺失、过期、未知、撤权、停止和先答。",
         "isolated": "部署机独立候选、真实模型测试桥、合成问题；多产品隔离回放单列。 真实模型、合成收发，八个场景各一份终稿。前置条件未满足、仅本地与无权三项零外询，模拟回执不明只尝试一次。多人等待和长任务另用可控时钟验证。 2026-12-18 部署机独立容器共享专用测试库，模型通过临时桥接入。受控延迟读取真实答复，强制中断仅作用于测试进程。",
         "real": "限定原群和专用产品子区。第一组混编只收到内部结果，产品晚于收答期，未追加外发。第二组产品只收到业务子题，内部校对员独立验算，入口一次回复同时包含资料、表格与准确计算结果。 真实模型经测试桥接入候选渠道，限合成题。客户端原生提及后，入口按名片将双业务问题分给两方，各收一问。第一组均未回复，原群一次降级并明确未核实。同一成员连续两次问答通过，第二问依据第一轮返回条件，只汇总一次并标注来源。指定文件名曾导致能力缺失，修复后原题交付一份原生文本附件和一条带署名终稿，下载的 117 字节与上传前摘要一致。另一组首轮双方已回复但外询时限耗尽，原群未收到终稿。修复后以新消息复测原题，每位各收一问、各回一份正文，入口采纳双方资料，原群一份终稿标注两方，客户端与消息回查一致。 2026-12-18 核验两群成员后原生提及，双成员各收一问。跨实例继续未延时，先答仅一份单来源终稿。单成员收题约 199 秒后另一实例停止，同卡停止且无追加。主线中断后未能接管，初次修复仅回降级说明。修复候选以相同业务题重新收件，收题确认后杀掉执行进程，新实例接回原答并交付结论、虚构示例与署名。再次恢复后仍为一次外询、一份终稿，历史一问一答。"
       }
@@ -1459,18 +1459,20 @@
       "status": "pending",
       "next_action": "等待 T0521。补齐后再核对获准样本、主线提交、新旧地址与既有标签，单列生产环境未覆盖项。",
       "evidence": {
-        "source": "复查新旧仓库地址解析至同一主线和相同 v1.0.2 标签，现行工作流未引用旧仓库名。",
-        "automation": "核对计划依赖与主线合并记录，逐项复核 T0511、T0556、T0559 证据。",
+        "source": "2026-12-18 核对新旧地址的 main 均为 5c4de7926717949b4667707655ad2d3a5dd451e6，48 个标签及解引用结果一致。v1.1.0 指向 80ac615472c26c3de78fd65b2329384278eb638d。工作流未引用旧仓库路径。",
+        "automation": "逐项核对 T0312、T0509、T0511、T0533、T0543、T0556、T0559 的四层记录及对应主线合并提交。T0521 原渠道收件与业务确认分列。",
         "isolated": "单列独立服务预置历史、临时授权、测试向量和分步转交的适用范围。",
         "real": "同一真人身份私聊和群的原题、文件回读及浏览器收件已核对。两条资料原问已收件，T0521 仍待业务确认和真实知识修订闭环。"
       },
-      "decision": "已复核新旧仓库地址指向同一主线，仍需 T0521 业务修订与人工复核。"
+      "decision": "仓库与既有证据复核通过。T0521 真实资料修订、业务方复核和原渠道收件尚未闭环。"
     },
     "T0708": {
       "status": "pending",
       "next_action": "等待 T0707。实施计划已列移交清单，正式收尾时按交接六问刷新版本、CI、回归入口及恢复点。",
       "evidence": {
-        "source": "已核对 19 个目标映射、已完成任务的主线 PR 和完整提交。目标 v1.1.0 不改变已发布版本，G16 单列。"
+        "source": "截至 #752，PLAN 的 153 个任务编号与账本一致，覆盖 G1 至 G19。148 个已验收任务的 PR 号和提交全部对应 main 第一父链上的 79 个合并提交。发布记录仍为 v1.1.0，未重新核验在线实例或恢复点。",
+        "automation": "主线账本结构审计通过。T0707 完成后按交接清单重新核对增量。",
+        "isolated": "主线 App 50218718627 通过。Lite 应用 MCP 检索与员工检索分别通过，T0560/T0570 隔离回放 14 包共 322 个必验场景通过，未连接真实客户端。"
       }
     },
     "T0709": {
