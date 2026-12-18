@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -32,10 +33,9 @@ type RelayNative struct {
 	Check   func(context.Context, oi.RelayTarget) error
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
-	dedicated bool
-	// Loaded from the active target revision, never a native message.
-	purpose             string
+	dedicated           bool
 	onQuestionConfirmed func() error
+	questionConfirmed   func()
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
 	previousChild string
@@ -124,22 +124,12 @@ func (n *RelayNative) verifyChild(ctx context.Context, t oi.RelayTarget, child s
 }
 
 // AskRelayProduct sends only the approved question with a native mention.
-// Enforce the narrower legacy policy here, never by appending instructions.
+// External tool choice belongs to the receiving agent.
 func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if n == nil || strings.TrimSpace(text) == "" {
 		return "", oi.ErrRelayDenied
 	}
-	switch n.purpose {
-	case "":
-		if !oi.RelayDisclosureSafe(text, true) {
-			return "", oi.ErrRelayDenied
-		}
-	case oi.RelayConsult, oi.RelayRequest:
-		intent := oi.RelayQuestionIntent(text)
-		if intent != oi.RelayConsult && (n.purpose != oi.RelayRequest || intent != oi.RelayRequest) {
-			return "", oi.ErrRelayDenied
-		}
-	default:
+	if oi.RelayQuestionIntent(text) == "" {
 		return "", oi.ErrRelayDenied
 	}
 	if key == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
@@ -171,6 +161,9 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	}
 	if err := n.record(ctx, t, "question", key, child, receipt.ID, receipt.Seq); err != nil {
 		return "", err
+	}
+	if n.questionConfirmed != nil {
+		n.questionConfirmed()
 	}
 	if n.onQuestionConfirmed != nil {
 		if err := n.onQuestionConfirmed(); err != nil {
@@ -212,10 +205,10 @@ func relayFinalCardText(data []byte) string {
 		if block.Type != "TextBlock" {
 			return ""
 		}
-		parts = append(parts, strings.TrimSpace(block.Text))
+		parts = append(parts, block.Text)
 	}
-	text := strings.TrimSpace(strings.Join(parts, "\n"))
-	if !strings.HasSuffix(text, "\n"+relayDone) {
+	text := strings.Join(parts, "\n")
+	if !strings.HasSuffix(strings.TrimRight(text, "\r\n"), "\n"+relayDone) {
 		return ""
 	}
 	return text
@@ -250,6 +243,10 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	}
 	if m.Type == 8 {
 		event.Kind = "file"
+		resolved, err := resolveOctoCDNURL(m.fileURL)
+		if err == nil && len(resolved) <= 2048 && validFileURL(resolved, false) && validGeneratedFilename(m.fileName) && path.Ext(m.fileName) != "" && m.fileSize >= 0 && m.fileSize <= maxAttachmentBytes {
+			event.FileName, event.FileSize, event.FileProof = m.fileName, m.fileSize, relayKey(m.fileURL)
+		}
 		return event
 	}
 	if m.MentionUID != "" && len(m.mentionEntities) != 0 {
@@ -263,19 +260,19 @@ func nativeRelayReply(t oi.RelayTarget, child, question string, m RelayMessage, 
 	if m.Type == 17 {
 		event.Kind = "card"
 	}
-	event.Text = strings.Trim(m.Text, "\r\n")
-	if event.Text == relayDone {
+	event.Text = m.Text
+	control := strings.TrimRight(m.Text, "\r\n")
+	if strings.TrimLeft(control, "\r\n") == relayDone {
 		event.Kind = "end"
 		event.Text = ""
 		event.Final = true
-	} else if body, ok := strings.CutSuffix(event.Text, "\n"+relayDone); ok {
-		event.Text = strings.Trim(body, "\r\n")
+	} else if body, ok := strings.CutSuffix(control, "\n"+relayDone); ok {
+		event.Text = strings.TrimSuffix(body, "\r")
 		event.Final = true
 	}
 	if oi.RelayWaitingText(event.Text) {
 		event.Kind, event.Text, event.Final = "progress", "", false
 	}
-	event.Text = relayAnswerBody(event.Text)
 	return event
 }
 
@@ -353,8 +350,7 @@ func settleBody(messages []oi.RelayReply, after uint32) bool {
 }
 
 // A trailing progress card is not an answer or part of its replay boundary.
-// Retain a candidate attachment after a real answer, never finalize a file
-// alone. The caller must still verify a stable span and file authorization.
+// A verified native attachment may complete the reply without a text caption.
 func relayBodyEnd(messages []oi.RelayReply) int {
 	end := -1
 	for i, m := range messages {
@@ -363,7 +359,7 @@ func relayBodyEnd(messages []oi.RelayReply) int {
 			return -1
 		case m.Kind == "text" && m.Text != "" && !oi.RelayWaitingText(m.Text):
 			end = i
-		case m.Kind == "file" && end >= 0:
+		case m.Kind == "file" && (end >= 0 || m.FileProof != ""):
 			end = i
 		}
 	}

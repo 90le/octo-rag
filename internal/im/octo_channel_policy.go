@@ -126,7 +126,10 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		result := s.finishIMArtifactTurn(ctx, msg, answer)
 		if summary, ok := s.deliverTeamOutputs(ctx, msg); ok {
-			return imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary + notice
+			result = imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary
+		}
+		if detail, ok := s.deliverExternalFiles(ctx, msg, plan); ok {
+			result = imUnconfirmedArtifactAnswer(result) + "\n\n" + detail
 		}
 		return result + notice
 	}

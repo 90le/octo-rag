@@ -45,6 +45,8 @@ type RelayReceipt struct {
 // RelayMessage carries platform identity, native recipients and quotes. Neither
 // proximity to a question nor arrival order proves correlation or finality.
 type RelayMessage struct {
+	fileName, fileURL           string
+	fileSize                    int64
 	ID, SenderID, QuoteID, Text string
 	MentionUID                  string
 	quoteSender                 string
@@ -293,6 +295,7 @@ func decodeRelayMessage(entry syncedGroupMessage) (RelayMessage, error) {
 	case 1, 14:
 		msg.Text = p.Text()
 	case 8:
+		msg.fileName, msg.fileURL, msg.fileSize = attachmentFileName(&p.Payload), p.URL, p.Size
 		if strings.TrimSpace(p.URL) == "" {
 			msg.Type = 0
 		}

@@ -247,19 +247,33 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	var verifyExperts func(context.Context) error
 	var fixed *oi.TeamTemplate
 	var memberPrompts func(string) (string, []string)
-	if len(attachments) == 0 && req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") {
+	// Resolve the binding even on quoted or file-bearing turns. Only
+	// the human's addressed text may be passed to a named team. Inline
+	// report contents remain exclusive to inherited report workers.
+	addressed, hasText := types.OctoAddressedQuestion(intent.Extra)
+	hasFiles := len(attachments) > 0 || intent.FileKey != "" || (intent.Quote != nil && intent.Quote.FileKey != "")
+	if req.teamFollowup == nil && !strings.HasSuffix(b.msg.UserID, "_bot") && (!hasFiles || hasText && strings.TrimSpace(addressed) != "") {
 		temporary := plan
 		// Heuristic slots for anonymous workers cannot cap an authorized
 		// directory or promote its members to mandatory assignments.
 		if octoAgentPolicy(live, req.agent.Config.Collaboration).Mode == types.CollaborationModeAuto {
 			temporary = nil
 		}
-		resolve := b.expertResolver(req, live, imQuestionText(&intent), kbIDs, temporary)
+		question := imQuestionText(&intent)
+		if hasFiles {
+			question = addressed
+			temporary = nil
+		}
+		resolve := b.expertResolver(req, live, question, kbIDs, temporary)
 		selection, e := resolve(ctx)
 		if e != nil {
 			plan = nil
 			notice = "暂时无法核实专家授权，本次由主智能体单独回答。"
-		} else if selection != nil {
+		} else if selection != nil && (!hasFiles || selection.team != nil) {
+			if hasFiles {
+				attachments = nil
+			}
+			notice = ""
 			plan = selection.plan.Clone()
 			if selection.team != nil && selection.team.FixedTeam != nil {
 				fixed = selection.team

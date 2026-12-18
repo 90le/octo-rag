@@ -44,6 +44,9 @@ type relayFlow struct {
 	firstAnswer            string
 	secondAnswer           string
 	recipients             sync.Map
+	sentQuestions          sync.Map
+	editedQuestion         atomic.Bool
+	additionalFlow         bool
 }
 
 func newRelayFlow(t *testing.T) *relayFlow {
@@ -191,6 +194,9 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
 		case dest + "/members":
 			extra := ""
+			if f.additionalFlow {
+				extra = `,{"uid":"third_bot","role":0,"owner_uid":"four","robot":1}`
+			}
 			if f.changed.Load() {
 				extra = `,{"uid":"new","role":0,"robot":0}`
 			}
@@ -239,21 +245,30 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 					return
 				}
 				recipient := p.Mention.UIDs[0]
+				if f.additionalFlow && strings.Contains(p.Content, "进一步") {
+					bound, seen := f.recipients.Load(request.Channel)
+					if !seen || bound != recipient {
+						t.Error("followup did not reuse the authorized child")
+					}
+					f.sentQuestions.Store(request.Channel+"-4", p.Content)
+					writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":4}`)
+					return
+				}
 				if strings.Contains(p.Content, "原问题：") && (strings.Contains(p.Content, "Sample") || strings.Contains(p.Content, "依据不足")) {
 					t.Error("supplement copied the wrong product or a prior reply")
 				}
 				if p.Content == "@expert_bot Example 如何配置" && f.asks.Load() > 1 && f.plainReplies.Load() ||
 					p.Content == "@expert_bot 还有哪些选项" || p.Content == "@expert_bot 那下一步呢" ||
-					p.Content == "@expert_bot 上个问题：Example 如何配置\n本次追问：还有哪些选项" {
+					p.Content == "@expert_bot Example 如何配置\n还有哪些选项" {
 					if f.plainReplies.Load() {
 						if request.Channel == testRelayChannel {
-							if strings.Contains(p.Content, "上个问题：") {
+							if strings.Contains(p.Content, "Example 如何配置\n") {
 								t.Error("prior question recopied in live child")
 							}
 							writeRelayFixture(t, w, "%s", `{"message_id":600,"message_seq":5}`)
 							return
 						}
-						if !strings.Contains(p.Content, "上个问题：Example 如何配置") {
+						if p.Content != "@expert_bot Example 如何配置\n还有哪些选项" {
 							t.Error("replacement child missing the prior question")
 						}
 						f.recipients.Store(request.Channel, recipient)
@@ -272,6 +287,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				if _, exists := f.recipients.LoadOrStore(request.Channel, recipient); exists {
 					t.Error("repeated send to same thread")
 				}
+				f.sentQuestions.Store(request.Channel, p.Content)
 				if f.loseReceipt.Load() {
 					w.WriteHeader(http.StatusBadGateway)
 					return
@@ -282,6 +298,24 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(400)
 			}
 		case "/v1/bot/messages/sync":
+			if request.Start == 1 || request.Start == 4 {
+				key, id := request.Channel, 500
+				if request.Start == 4 {
+					key += "-4"
+					id = 600
+				}
+				if v, ok := f.sentQuestions.Load(key); ok {
+					body := v.(string)
+					if f.editedQuestion.Load() {
+						body += " changed"
+					}
+					data, _ := json.Marshal(body)
+					recipient, _ := f.recipients.Load(request.Channel)
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":%d,"message_seq":%d,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["%s"]}}}]}`, request.Channel, id, request.Start, data, recipient)
+					return
+				}
+			}
+
 			if request.Start == 4 || (request.Start == 5 && f.plainReplies.Load()) {
 				writeRelayFixture(t, w, "%s", `{"messages":[]}`)
 				return
@@ -308,6 +342,10 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			if !ok {
 				t.Error("poll before question")
 				w.WriteHeader(400)
+				return
+			}
+			if request.Start == 5 && f.additionalFlow {
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":5,"from_uid":"%s","payload":{"type":1,"content":"补充答复\n[RELAY_DONE]","reply":{"message_id":600}}}]}`, request.Channel, recipient)
 				return
 			}
 			if request.Start == 5 {

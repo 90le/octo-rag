@@ -19,11 +19,8 @@
         <li v-for="id in reviewedRule.scope_ids" :key="id">{{ scopeLabel(id) }}</li>
       </ul>
       <fieldset v-if="decision === 'enable' && preview" :disabled="busy || expired" :aria-label="tr('grant')">
-        <p class="notice"><strong>{{ grantLabel(reviewedRule) }}</strong><br>{{ tr('visibility') }}</p>
-        <p v-if="current.rule?.audience_policy === 'group' && reviewedRule.audience_policy === 'strict'">{{ tr('fallbackStrict') }}</p>
+        <p class="notice">{{ tr('directory') }} · {{ tr('visibility') }}</p>
         <p>{{ tr('ownIdentity') }}</p>
-        <p>{{ tr('consult_expired') }} · {{ describe(reviewedRule, 'consult_expired') }}</p>
-        <small>{{ tr('retrievalRequired') }}</small>
         <p v-if="reviewedRule.business_context"><strong>{{ tr('outbound') }}</strong><br>{{ reviewedRule.business_context }}</p>
         <p>{{ tr('reuse') }} · {{ tr(reviewedRule.reuse_policy === 'fresh' ? 'fresh' : 'reuseAuto') }}</p>
         <div v-if="changes.length && current.active_rule" class="notice">
@@ -32,11 +29,6 @@
             {{ fieldName(item) }} · {{ describe(current.active_rule, item) }} → {{ describe(reviewedRule, item) }}
           </p>
         </div>
-        <details>
-          <summary>{{ tr('directory') }}</summary>
-          <p>{{ tr('audienceInfo', { members: preview.member_count, bots: preview.bot_count }) }}</p>
-          <p>{{ tr('terminal') }}</p>
-        </details>
       </fieldset>
       <template v-else>
         <p><strong>{{ tr('pauseTitle') }}</strong></p>
@@ -124,7 +116,7 @@
           <div v-if="history?.rule" class="notice">
             <strong>{{ tr('revision', { revision: history.revision }) }} · {{ history.rule.name }}</strong>
             <p>{{ history.rule.responsibility }}</p>
-            <p>{{ grantLabel(history.rule) }} · {{ tr(history.rule.strategy) }}</p>
+            <p>{{ tr(history.rule.strategy) }}</p>
             <p>{{ history.rule.scope_ids.map(scopeLabel).join(' / ') }}</p>
             <p v-for="field in historyChanges" :key="field">{{ fieldName(field) }} · {{ describe(history.rule, field) }}</p>
           </div>
@@ -172,29 +164,7 @@
         </details>
         <details ref="advanced">
           <summary>{{ tr('advanced') }}</summary>
-          <div class="row">
-            <label>{{ tr('purpose') }}
-              <select v-model="rule.purpose" data-field="purpose">
-                <option v-if="current?.rule && !current.rule.purpose" value="">{{ tr('legacy') }}</option>
-                <option value="consult">{{ tr('consult') }}</option>
-                <option value="request">{{ tr('request') }}</option>
-              </select>
-            </label>
-            <label>{{ tr('audience_policy') }}
-              <select v-model="rule.audience_policy" data-field="audience_policy" :disabled="!rule.purpose">
-                <option value="group">{{ tr('groupAudience') }}</option>
-                <option value="strict">{{ tr('strict') }}</option>
-              </select>
-            </label>
-          </div>
           <small>{{ tr('productApproval') }}</small>
-          <label v-if="rule.purpose">{{ tr('consult_expired') }}
-            <select v-model="rule.consult_expired" data-field="consult_expired">
-              <option :value="false">{{ tr('expiredOnly') }}</option>
-              <option :value="true">{{ tr('expiredOrMissing') }}</option>
-            </select>
-            <small>{{ tr('retrievalRequired') }}</small>
-          </label>
           <label>{{ tr('strategy') }}
             <select v-model="rule.strategy">
               <option v-for="s in strategies" :key="s" :value="s">{{ tr(s) }}</option>
@@ -212,10 +182,6 @@
           <label>{{ tr('exclusions') }}<textarea v-model="lists.exclusions" v-bind="fieldAttrs('exclusions')" rows="1" :placeholder="tr('lines')" />
             <small v-if="problem?.key === 'exclusions'" :id="errorId" class="invalid" role="alert">{{ problem.message }}</small>
           </label>
-          <label>{{ tr('answer_exclusions') }}<textarea v-model="lists.answer_exclusions" v-bind="fieldAttrs('answer_exclusions')" rows="2" />
-            <small v-if="problem?.key === 'answer_exclusions'" :id="errorId" class="invalid" role="alert">{{ problem.message }}</small>
-          </label>
-          <small>{{ tr('termsHint') }}</small>
           <label>{{ tr('reuse') }}
             <select v-model="rule.reuse_policy">
               <option value="auto">{{ tr('reuseAuto') }}</option>
@@ -282,18 +248,12 @@ const roles = ['owner', 'admin', 'member'] as const
 const strategies = ['auto', 'local_first', 'product_first', 'joint', 'local_only'] as const
 const exampleKeys = ['aliases', 'positive_examples', 'negative_examples'] as const
 const emptyRule = (): RelayRule => ({
-  purpose: 'consult', audience_policy: 'group', consult_expired: false,
+  audience_policy: 'strict', consult_expired: false,
   name: '', short_name: '', responsibility: '', aliases: [], exclusions: [], positive_examples: [], negative_examples: [],
   scope_ids: props.scope ? [props.scope.id] : [], roles: ['owner', 'admin'], strategy: 'auto', business_context: '', reuse_policy: 'auto',
 })
 const rule = ref(emptyRule())
-watch(() => rule.value.purpose, purpose => {
-  if (!purpose) {
-    rule.value.audience_policy = 'strict'
-    rule.value.consult_expired = false
-  }
-}, { flush: 'sync' })
-const lists = ref({ aliases: '', exclusions: '', positive_examples: '', negative_examples: '', answer_exclusions: '' })
+const lists = ref({ aliases: '', exclusions: '', positive_examples: '', negative_examples: '' })
 const destination = ref<RelayDestination>({ account_id: '', group_id: '', bot_uid: '' })
 const targets = ref<RelayTarget[]>([]), current = ref<RelayView | null>(null), selected = ref('')
 const connections = ref<OctoBotEntry[]>([]), groups = ref<AvailableOctoScope[]>([]), bots = ref<RelayBot[]>([])
@@ -347,29 +307,28 @@ const adding = computed(() => !!props.scope && !!current.value?.rule && !current
 const otherSources = computed(() => props.scope ? rule.value.scope_ids.filter(id => id !== props.scope?.id).length : 0)
 const lines = (value: string) => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const payload = computed<RelayRule>(() => ({
-  ...rule.value, consult_expired: !!rule.value.purpose && rule.value.consult_expired === true,
+  ...rule.value, ...grant(rule.value),
   name: rule.value.name.trim(), short_name: rule.value.short_name?.trim() || undefined, responsibility: rule.value.responsibility.trim().replace(/[\r\n]+/g, ' '),
-  business_context: rule.value.business_context?.trim(), answer_exclusions: lines(lists.value.answer_exclusions),
+  business_context: rule.value.business_context?.trim(),
   exclusions: lines(lists.value.exclusions), aliases: lines(lists.value.aliases),
   positive_examples: lines(lists.value.positive_examples), negative_examples: lines(lists.value.negative_examples),
 }))
 const listProblem = computed(() => {
   const data = payload.value
   const negative = new Set(data.negative_examples.map(s => s.toLowerCase()))
-  for (const key of ['answer_exclusions', 'exclusions', ...exampleKeys] as const) {
-    const values = data[key] || [], terms = key === 'answer_exclusions'
-    const limit = terms ? 40 : key === 'aliases' ? 80 : key === 'exclusions' ? 300 : 500
+  for (const key of ['exclusions', ...exampleKeys] as const) {
+    const values = data[key] || []
+    const limit = key === 'aliases' ? 80 : key === 'exclusions' ? 300 : 500
     const seen = new Map<string, number>()
     const lineNumbers = lists.value[key].split(/\r?\n/).flatMap((line, i) => line.trim() ? [i + 1] : [])
     for (const [i, value] of values.entries()) {
       const lower = value.toLowerCase()
       const first = seen.get(lower)
       if (first) return { key, message: tr('duplicate', { line: lineNumbers[i], first }) }
-      const unsafe = terms && /密码|密钥|凭据|验证码|手机号|身份证|@|:\/\//u.test(value.normalize('NFKC'))
-      if (unsafe || i >= (terms ? 10 : 20) || [...value].length > limit || (terms && [...value].length < 2) ||
+      if (i >= 20 || [...value].length > limit ||
           /\p{Cc}/u.test(value) || (key === 'positive_examples' && negative.has(lower))) {
         return { key,
-          message: tr('checkField', { field: tr(key) }) + ' ' + tr(unsafe ? 'unsafeItem' : 'invalidItem', { line: i + 1 }) }
+          message: tr('checkField', { field: tr(key) }) + ' ' + tr('invalidItem', { line: i + 1 }) }
       }
       seen.set(lower, lineNumbers[i])
     }
@@ -452,7 +411,7 @@ function same(a: RelayDestination, b: RelayDestination) {
 const history = ref<RelayView>()
 const historyFailed = ref(false)
 const historyChanges = computed(() => history.value?.rule && current.value?.rule
-  ? changedFields(history.value.rule, current.value.rule).filter(key => !['name', 'responsibility', 'purpose', 'audience_policy', 'strategy', 'scope_ids'].includes(key)) : [])
+  ? changedFields(history.value.rule, current.value.rule).filter(key => !['name', 'responsibility', 'strategy', 'scope_ids'].includes(key)) : [])
 async function inspect(revision: number) {
   const target = current.value
   if (busy.value || stale.value || !target?.history?.includes(revision) || !Number.isSafeInteger(revision)) return
@@ -489,10 +448,10 @@ function edit(view: RelayView | null) {
   groups.value = []; bots.value = []
   const data = view?.rule
   rule.value = data ? { ...emptyRule(), ...data, ...grant(data), roles: [...data.roles], scope_ids: [...data.scope_ids] } : emptyRule()
-  for (const key of ['exclusions', 'answer_exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
+  for (const key of ['exclusions', ...exampleKeys] as const) lists.value[key] = (data?.[key] || []).join('\n')
   baseline.value = JSON.stringify(payload.value)
 }
-const profileKeys = ['aliases', 'exclusions', 'name', 'short_name', 'responsibility', 'business_context', 'answer_exclusions', 'positive_examples', 'negative_examples'] as const
+const profileKeys = ['aliases', 'exclusions', 'name', 'short_name', 'responsibility', 'business_context', 'positive_examples', 'negative_examples'] as const
 const importer = ref<HTMLDetailsElement>()
 const documentText = ref(''), profileFailed = ref(false)
 const suggestions = ref<RelayProfilePreview>()
@@ -575,7 +534,7 @@ async function run(fn: () => Promise<void>, write = false) {
     if (write && editingRule && issue?.status === 400 && issue.code === 'octo_relay_invalid_field' &&
         issue.field && profileKeys.some(key => key === issue.field)) {
       const key = issue.field
-      const detail = key === 'answer_exclusions' || key === 'short_name' || key === 'business_context' ? 'unsafeItem' : 'invalidItem'
+      const detail = key === 'short_name' || key === 'business_context' ? 'unsafeItem' : 'invalidItem'
       serverProblem.value = { key, message: tr('checkField', { field: tr(key) }) + ' ' + tr(detail, { line: issue.line || 1 }) }
       return
     }
@@ -688,6 +647,8 @@ function stepBackToTarget(account = '', group = '') {
   // permissions, preflight, strategy or disclosure context.
   clearSuggestions()
   const defaults = emptyRule()
+  delete rule.value.answer_exclusions
+  delete rule.value.purpose
   Object.assign(rule.value, { roles: defaults.roles, scope_ids: defaults.scope_ids, strategy: defaults.strategy,
     ...grant(defaults), reuse_policy: defaults.reuse_policy, business_context: '' })
   baseline.value = ''
@@ -747,6 +708,7 @@ async function save(andCheck: boolean) {
     let target = current.value
     const dest = destination.value
     const body = { ...payload.value }
+    delete body.purpose
     if (adding.value && props.scope) body.scope_ids = [...body.scope_ids, props.scope.id]
     if (!target) {
       const { data } = await registerRelay(dest)
@@ -763,7 +725,7 @@ async function save(andCheck: boolean) {
     if (!same(data, target) || data.id !== target.id || !data.rule || data.revision !== target.revision + 1 ||
         data.enabled !== target.enabled || (target.enabled && (!data.pending ||
           data.active_revision !== (target.active_revision || target.revision))) ||
-        (data.rule.purpose ?? '') !== body.purpose || (data.rule.consult_expired ?? false) !== body.consult_expired ||
+        (data.rule.consult_expired ?? false) !== body.consult_expired ||
         (data.rule.audience_policy ?? 'strict') !== body.audience_policy) throw new Error()
     const original = documentText.value
     edit(data)
@@ -789,14 +751,8 @@ function fieldName(key: Change) {
   if (key === 'scope_ids') return center('scope')
   return tr(key === 'roles' ? 'source' : key === 'reuse_policy' ? 'reuse' : key)
 }
-function grantLabel(data: RelayRule) {
-  return describe(data, 'audience_policy') + ' · ' + describe(data, 'purpose')
-}
 function describe(data: RelayRule, key: Change): string {
   switch (key) {
-    case 'purpose': return tr(data.purpose || 'legacy')
-    case 'consult_expired': return tr(data.consult_expired ? 'expiredOrMissing' : 'expiredOnly')
-    case 'audience_policy': return tr(data.audience_policy === 'group' ? 'groupAudience' : 'strict')
     case 'scope_ids': return data.scope_ids.map(scopeLabel).join(' / ')
     case 'roles': return data.roles.map(role => tr(role)).join(' / ')
     case 'strategy': return tr(data.strategy)
@@ -856,7 +812,9 @@ function confirmDecision() {
     if (!active) return
     if (!same(updated, target) || updated.id !== target.id || !updated.rule || updated.pending ||
         updated.enabled !== enabling || updated.revision !== data.revision ||
-        changedFields(enabling ? effectiveRule(confirmed, proof) : confirmed, updated.rule).length) throw { status: 409 }
+        grant(updated.rule).audience_policy !== grant(enabling ? effectiveRule(confirmed, proof) : confirmed).audience_policy ||
+        grant(updated.rule).consult_expired !== grant(confirmed).consult_expired ||
+        changedFields(confirmed, updated.rule).length) throw { status: 409 }
     const original = documentText.value
     edit(updated)
     documentText.value = original
@@ -878,12 +836,10 @@ function preflight() {
       notice.value = tr(data.blocked_reason)
       return
     }
-    notice.value = tr('checked', { members: data.member_count, bots: data.bot_count })
+    notice.value = tr('directory')
     if (!data.affected_scopes) return
     const names = new Map(data.affected_scopes.map(scope => [scope.id, scope.display_name]))
-    if (names.size !== ids.length || ids.some(id => !names.has(id)) ||
-      !Number.isSafeInteger(data.bot_count) || data.bot_count < 2 ||
-      !Number.isSafeInteger(data.member_count) || data.member_count < data.bot_count) throw new Error()
+    if (names.size !== ids.length || ids.some(id => !names.has(id))) throw new Error()
     scopeNames.value = names
     if ((target.enabled && !target.pending) || target.rule?.strategy === 'local_only' || !data.confirmation_token) return
     if (!data.expires_at || !Number.isSafeInteger(data.expires_at)) throw new Error()

@@ -29,6 +29,7 @@ var errAmbiguousOutput = errors.New("multiple matching output batches")
 
 // The mapping stores only version references, never file contents or storage URLs.
 type outputPointer struct {
+	External     []externalFileOrigin `json:",omitempty"`
 	Owner        string
 	Input        string
 	Message      string
@@ -155,6 +156,16 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			record.States = append(record.States, "unknown")
 		}
 	}
+	if origins, ok := ctx.Value(externalFileOriginsKey{}).([]externalFileOrigin); ok {
+		if !stage || len(origins) != len(files)-prior {
+			return ErrScopeDenied
+		}
+		record.External = slices.Clone(origins)
+		record.States = make([]string, len(files))
+		for i := range files {
+			record.States[i] = "unknown"
+		}
+	}
 	for _, f := range files {
 		if f.Deleted() || f.ContentHash == "" {
 			return ErrScopeDenied
@@ -187,6 +198,20 @@ func (b *octoExecutionBinding) commitOutputBatch(
 					if o.GoalDelivery != record.GoalDelivery {
 						return ErrScopeDenied
 					}
+					if len(record.External) > 0 {
+						if len(o.External) > 0 {
+							return ErrScopeDenied
+						}
+						if len(o.Origins) > 0 {
+							if len(o.Origins) != prior {
+								return ErrScopeDenied
+							}
+							list[0].Origins = append(slices.Clone(o.Origins), make([]string, len(record.External))...)
+						}
+						if len(o.States) == prior {
+							copy(list[0].States, o.States)
+						}
+					}
 					if o.GoalDelivery && len(o.States) > 0 {
 						if len(o.States) != prior || len(record.States) < prior {
 							return ErrScopeDenied
@@ -208,6 +233,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				if !msg.IsCompleted || msg.IsFallback || msg.Role != "assistant" {
 					return ErrScopeDenied
 				}
+				list[0].External = o.External
 				list[0].States, list[0].Origins = o.States, o.Origins
 				list[0].GoalDelivery = o.GoalDelivery
 				list[0].GoalVersion = o.GoalVersion
@@ -313,13 +339,13 @@ func (b *octoExecutionBinding) findRequestedOutput(ctx context.Context, source s
 	}
 	switch {
 	case unsent == 1:
-		return saved, nil
+		return saved, b.checkExternalOriginals(ctx, saved)
 	case source == "" && matches > 1:
 		return outputPointer{}, errAmbiguousOutput
 	case matches != 1:
 		return outputPointer{}, ErrScopeDenied
 	}
-	return match, nil
+	return match, b.checkExternalOriginals(ctx, match)
 }
 
 // Match the whole utterance. A creation or revision followed by a send
@@ -593,6 +619,11 @@ func currentOctoOutputs(ctx context.Context) (types.MessageArtifacts, bool) {
 	if turn != nil {
 		outputs = append(outputs, turn.outputs...)
 		uncertain = uncertain || turn.uncertain
+	}
+	if src, _ := ctx.Value(externalSourcesKey{}).(*externalSources); src != nil {
+		src.mu.Lock()
+		outputs = append(outputs, src.files.outputs...)
+		src.mu.Unlock()
 	}
 	return outputs, uncertain
 }

@@ -48,11 +48,21 @@
         </div>
         <details v-if="lead && online && canBindIM" class="im-grants">
           <summary>{{ tr('imBinding') }}</summary>
-          <p>{{ fixed?.seats.some(s => s.kind === 'octo_product') ? t('agentTeam.fixed.scope') : tr('imBindingHint') }}</p>
+          <p>{{ tr('imBindingHint') }}</p>
+          <p v-if="mixed">{{ t('agentTeam.fixed.scope') }}</p>
+          <p v-if="mixed && imGrants.length && !scopeLoading && (scopeError || !scopeOptions.length)" role="alert">
+            {{ tr('noScopes') }}
+            <t-button variant="text" @click="loadScopes">{{ t('common.retry') }}</t-button>
+          </p>
           <div v-for="(grant, index) in imGrants" :key="'im' + index" class="row im-row">
-            <t-input v-model="grant.account_id" placeholder="Octo account_id" />
+            <t-select v-if="mixed" filterable :value="grant.scope_id" :options="scopeOptions"
+              :aria-label="tr('verifiedScope')" :placeholder="tr('verifiedScope')" :loading="scopeLoading"
+              :disabled="loading || scopeLoading" @change="chooseScope(grant, $event)" />
+            <template v-else>
+              <t-input v-model="grant.account_id" placeholder="Octo account_id" />
+              <t-input v-model="grant.scope_id" :placeholder="tr('imScope')" />
+            </template>
             <t-input v-model="grant.user_id" placeholder="Octo UID" />
-            <t-input v-model="grant.scope_id" :placeholder="fixed?.seats.some(s => s.kind === 'octo_product') ? 'Octo scope_id' : tr('imScope')" />
             <t-button size="small" variant="text" @click="imGrants.splice(index, 1)">{{ t('common.delete') }}</t-button>
           </div>
           <t-button variant="text" size="small" :disabled="imGrants.length >= 100" @click="addIMGrant">+ {{ tr('addIMBinding') }}</t-button>
@@ -98,6 +108,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { listScopes, type OctoScope } from '@/api/octo'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
 import {
   listTeamTemplates, readTeamTemplate, restoreTeamTemplate, saveTeamTemplate, unshareTeamTemplate,
@@ -168,9 +179,57 @@ const saveConfig = computed(() => fixed.value
   ? fixedConfig(preview.value ?? { ...props.draft, members: [] }, fixed.value)
   : localItem.value?.config ?? props.draft)
 const canBindIM = computed(() => canShare.value && shared.value && saveConfig.value.mode !== 'off' && (fixed.value?.seats.length ?? saveConfig.value.members?.length ?? 0) > 0)
+const mixed = computed(() => fixed.value?.seats.some(s => s.kind === 'octo_product') === true)
+const scopeLoading = ref(false), scopeError = ref(false)
+const scopes = ref<OctoScope[]>([])
+const scopeOptions = computed(() => scopes.value.map(s => ({
+  value: s.id,
+  label: [s.display_name, s.account_id, s.group_id, s.subarea_id].filter(Boolean).join(' · '),
+})))
+function chooseScope(grant: TeamIMGrant, id: unknown) {
+  const scope = scopes.value.find(s => s.id === id)
+  grant.account_id = scope?.account_id || ''
+  grant.scope_id = scope?.id || ''
+}
+let scopeGeneration = 0
+async function loadScopes() {
+  const run = ++scopeGeneration
+  scopes.value = []
+  scopeError.value = false
+  scopeLoading.value = true
+  const verified: OctoScope[] = []
+  const seen = new Set<string>()
+  try {
+    for (let offset = 0; ; ) {
+      const { data } = await listScopes(offset)
+      if (!active || scopeGeneration !== run) return
+      for (const row of data) {
+        if (!row.id || seen.has(row.id)) throw new Error()
+        seen.add(row.id)
+        if (row.name_source === 'octo' && row.sync_status === 'verified' && row.verified_at &&
+            row.member_questions_enabled && row.display_name && row.account_id && row.group_id) verified.push(row)
+      }
+      if (data.length < 100) break
+      offset += data.length
+    }
+    scopes.value = verified
+  } catch {
+    if (active && run === scopeGeneration) scopeError.value = true
+  } finally {
+    if (active && run === scopeGeneration) scopeLoading.value = false
+  }
+}
+watch(() => manage.value && canBindIM.value && mixed.value && imGrants.value.length > 0, open => {
+  if (open) void loadScopes()
+  else {
+    scopeGeneration++
+    scopes.value = []
+    scopeLoading.value = scopeError.value = false
+  }
+}, { flush: 'sync' })
 const imGrantsValid = computed(() => imGrants.value.length <= 100 && imGrants.value.every(g => {
   const userId = g.user_id.trim()
-  if (fixed.value?.seats.some(s => s.kind === 'octo_product') && !g.scope_id.trim()) return false
+  if (mixed.value && !scopes.value.some(s => s.id === g.scope_id && s.account_id === g.account_id)) return false
   return !!g.account_id.trim() && !!userId && !userId.endsWith('_bot')
 }))
 const duplicate = computed(() => rows.value.some(r => r.owned && r.id !== item.value?.id &&
@@ -302,5 +361,6 @@ p[role=alert] { color: var(--td-error-color); }
 .save { margin-left: auto; }
 .im-grants summary { cursor: pointer; font-size: var(--app-text-sm); }
 .im-row { padding: 6px 0; }
+.im-row :deep(.t-select__wrap) { flex: 1 1 100%; min-width: 0; }
 .im-row > :deep(.t-input__wrap) { flex: 1 1 130px; min-width: 0; }
 </style>

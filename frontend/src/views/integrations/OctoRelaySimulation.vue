@@ -20,13 +20,6 @@
       </select>
     </label>
     <small v-if="agentsFailed" role="alert">{{ relay('agentsUnavailable') }}</small>
-    <label v-if="agentId">{{ relay('thisTurn') }}
-      <select v-model="limit" data-mode="limit" :disabled="pending">
-        <option value="">{{ relay('asConfigured') }}</option>
-        <option value="local">{{ relay('local_only') }}</option>
-        <option value="lead">{{ relay('leadOnly') }}</option>
-      </select>
-    </label>
     <small v-if="version" :data-version="version">{{ relay(agentId ? 'effectiveSimulation' : 'savedSimulation', { revision: version }) }}</small>
     <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" :aria-label="tr('question')" />
     <t-button class="simulation-action" :loading="pending" :disabled="!ready" @click="simulate">{{ tr('simulate') }}</t-button>
@@ -58,7 +51,7 @@ const auth = useAuthStore()
 const tr = (key: string) => t('octoWorkspace.center.' + key)
 const relay = (key: string, args: Record<string, number> = {}) => t('octoWorkspace.relay.' + key, args)
 const agents = ref<{ id: string; label: string }[]>([])
-const agentId = ref(''), limit = ref(''), agentsFailed = ref(false)
+const agentId = ref(''), agentsFailed = ref(false)
 const editing = ref(props.editing)
 const scope = ref(editing.value?.rule?.scope_ids[0] || props.target.scope_ids?.[0] || '')
 const role = ref('member'), question = ref(''), result = ref(''), proposed = ref('')
@@ -101,7 +94,7 @@ const resultHint = computed(() => {
     case 'unsafe_question': return relay('unsafeQuestion')
     case 'outside_rule': return relay('outsideRule')
     case 'scope_unavailable': return relay('sourceUnavailable')
-    case 'local_only': return relay(limit.value === 'lead' ? 'noDelegation' : 'local_only')
+    case 'local_only': return relay('local_only')
     case 'excluded': return tr('excludedMatch')
     case 'negative_example': return tr('negativeMatch')
     case 'no_match': return tr('miss') + ' · ' + relay('aliasHint')
@@ -121,12 +114,11 @@ function invalidate() {
   problem.value = 'conflict'
   emit('stale')
 }
-watch([question, scope, role, agentId, limit], () => {
+watch([question, scope, role, agentId], () => {
   ++generation
   result.value = proposed.value = ''
   if (!stale.value) problem.value = ''
 }, { flush: 'sync' })
-watch(agentId, () => { limit.value = '' })
 onMounted(async () => {
   // The catalog is the running version. Only a rule-only preview reads a
   // pending edit. A preview with an entry always uses the running grant.
@@ -168,9 +160,7 @@ async function simulate() {
   try {
     const { data } = await simulateRelay(props.target.id, {
       scope_id: scope.value, role: role.value, question: question.value.trim(),
-      ...(agentId.value && { agent_id: agentId.value,
-        ...(limit.value === 'local' && { local_only: true }),
-        ...(limit.value === 'lead' && { no_delegation: true }) }),
+      ...(agentId.value && { agent_id: agentId.value }),
     })
     if (!mounted || run !== generation) return
     if (data.dry_run !== true || data.sent !== false || typeof data.candidate !== 'boolean') throw new Error()

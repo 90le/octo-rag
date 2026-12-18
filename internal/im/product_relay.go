@@ -25,10 +25,17 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 // Recheck before every external operation. Reply is single-use, even on
 // uncertain delivery. Discover never initiates an external question.
 type ProductRelayInput struct {
-	Cite                                              func(string, string, string, func(context.Context) error) string
+	ExternalSlots int
+	// Report only confirmed native question writes, never child creation or progress.
+	QuestionConfirmed                                 func()
+	MaxIterations                                     int
+	RegisterFile                                      func(ExternalAgentFile) string
+	Track                                             func(string, func(context.Context) error)
+	Collect                                           func(string) error
+	PriorTargets                                      []ProductAssignment
+	Cite                                              func(string, string, string, func(context.Context) error, ...string) string
 	Discover                                          func([]ProductCapability)
 	Assignments                                       []ProductAssignment
-	Assess                                            func(context.Context, string, string) (string, error)
 	Review                                            func(context.Context, string) (string, error)
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
@@ -115,7 +122,8 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 	msg := cloneOctoIncoming(&b.msg)
 	msg.executionScope = &scope
 	in := ProductRelayInput{
-		TenantID: b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
+		MaxIterations: req.agent.Config.MaxIterations,
+		TenantID:      b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
@@ -130,11 +138,22 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 		}
 	} else {
 		turn.lead = lead
+		in.ExternalSlots = lead.slots
+		in.QuestionConfirmed = func() { lead.confirmed.Add(1) }
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
 		in.Cite = req.sources.register
+		in.RegisterFile = req.sources.registerFile
+		in.Track = req.sources.track
 		in.Review = lead.review
 		in.Assignments = lead.assignments
-		in.Assess = turn.assessProductEvidence
+		if lead.collect != nil {
+			// The first worker alone owns the employee reply. Rechecks for
+			// additional evidence live until that parent turn is closed.
+			in.Collect, in.PriorTargets = lead.collect, lead.prior
+			in.Review = nil
+			in.Reply = func(context.Context, string) error { return ErrScopeDenied }
+			turn.ctx = ctx
+		}
 	}
 	if in.AgentPolicy != nil {
 		if in.AgentPolicy.Validate() != nil {
@@ -147,7 +166,7 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 			if octoAgentPolicy(live, in.AgentPolicy).Mode == types.CollaborationModeOff {
 				return false
 			}
-			return s.useFixedTeam(check, b)
+			return s.useFixedTeam(check, b, live, in.AgentPolicy)
 		}
 		resolve := b.expertResolver(req, live, imQuestionText(&b.msg), scope.KnowledgeBaseIDs, nil)
 		// Do not scan the catalog for ordinary QA or a single-product reply.
@@ -187,6 +206,13 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 	}
 	if lead != nil {
 		lead.delivered = turn.delivered && err == nil
+		if turn.stopped {
+			// Finish the native control receipt before cancelling the parent.
+			lead.stopped.Store(true)
+			if req.cancel != nil {
+				req.cancel()
+			}
+		}
 	}
 	return handled || err != nil || turn.started || turn.claimed || turnCtx.Err() != nil
 }
@@ -339,6 +365,9 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 		}
 	}
 	if t.ctx.Err() != nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	if t.req.sources.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}
 	msg := cloneOctoIncoming(&t.binding.msg)

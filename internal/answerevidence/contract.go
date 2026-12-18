@@ -112,7 +112,7 @@ type streamingReads struct {
 // Classify uses deliberately narrow cues. A source classification has
 // precedence because a version question that explicitly asks about code still
 // needs a source read. Latest-version, release, and changelog questions are
-// distinct from support/integration questions: the former need release
+// distinct from repository support questions: the former need release
 // provenance, while the latter need actual documentation or source evidence.
 // Broad product words alone do not turn a request into a source-code claim.
 func classifyNeeds(query string) evidenceNeeds {
@@ -137,15 +137,15 @@ func claimNeeds(q string) evidenceNeeds {
 	if asksForRelease(q, needs.has(IntentSource)) {
 		needs |= needRelease
 	}
-	if containsAny(q,
-		"是否支持", "支持", "接入", "集成", "兼容", "对接", "原生接入",
-		"integration", "integrate", "compatible", "support",
-	) || (needs&needRelease == 0 && containsAny(q, "channel-octo", "octo-channel")) ||
-		(needs == 0 && strings.Contains(q, "github.com/")) {
-		// A bare GitHub URL can identify an integration project, but it must
-		// not turn a release URL or named source-file question into an extra
-		// support claim the user did not request. A channel repository's name
-		// alone likewise does not add an integration claim to a release question.
+	// A generic business capability is not a repository assertion. Only a
+	// repository identity, or a distinct feature claim tied to a requested
+	// release, warrants supplemental evidence. Never infer that obligation
+	// from an ordinary question about support or integration.
+	if needs.has(IntentRelease) {
+		if containsAny(q, "支持", "接入", "集成", "兼容", "对接", "integration", "integrate", "compatible", "support") {
+			needs |= needIntegration
+		}
+	} else if len(namedChannelRepositories(q)) != 0 || (needs == 0 && explicitGitHubRepositoryURL.MatchString(q)) {
 		needs |= needIntegration
 	}
 	return needs
@@ -660,7 +660,7 @@ func MissingRequiredRepositories(ctx context.Context) []string {
 }
 
 // IntegrationEvidenceObserved preserves ordinary knowledge-base behaviour for
-// generic support questions: a real RAG/Wiki/document body remains usable
+// repository-level support: a real RAG/Wiki/document body remains usable
 // evidence. When the user explicitly names channel repositories, each project
 // needs its own scoped search and verified source-file read. Search completeness
 // is needed for an absence claim, not for using a file that was actually read.
@@ -927,7 +927,7 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 			// question. A source read from one project can never cover another.
 			return true
 		}
-		// For a generic support question, a safe unknown is allowed only after
+		// For an explicitly requested repository, a safe unknown is allowed only after
 		// a complete zero-hit source search. A timed-out/capped search is not
 		// exhaustive and cannot be used to shortcut the retry/fallback path.
 		if !SourceSearchObserved(ctx) || !SourceSearchComplete(ctx) || SourceSearchMatched(ctx) || SourceReadObserved(ctx) {

@@ -27,7 +27,7 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 					return false, nil
 				}
 				dispatched.Add(1)
-				if len(in.Assignments) != 1 || in.Assignments[0].Target != target || in.Assignments[0].Question != question || in.Review == nil || in.Assess == nil {
+				if len(in.Assignments) != 1 || in.Assignments[0].Target != target || in.Assignments[0].Question != "按当前说明举例解释标准维度的配置方法。" || in.Review == nil {
 					return true, ErrScopeDenied
 				}
 				in.Progress()
@@ -49,7 +49,7 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 			require.Nil(t, tools.ProductConsultationFromContext(types.WithPrincipal(call.ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"}), sid))
 			if tc != "direct" {
 				ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
-				args := json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"标准维度如何配置？能举个例子吗。"}]}`)
+				args := json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"按当前说明举例解释标准维度的配置方法。"}]}`)
 				for _, bad := range []string{`{}`, `{"assignments":[{"ref":"old-ref","question":"test"}]}`, `{"assignments":[{"ref":"live-ref","question":"test","channel":"other"}]}`, `{"assignments":[{"ref":"live-ref","question":"test"},{"ref":"live-ref","question":"again"}]}`} {
 					_, err := tool.Execute(ctx, json.RawMessage(bad))
 					require.ErrorIs(t, err, ErrScopeDenied)
@@ -107,19 +107,19 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 			return false, nil
 		}
 		assigned++
-		require.Equal(t, []ProductAssignment{{Target: target, Question: q}}, in.Assignments)
+		require.Equal(t, []ProductAssignment{{Target: target, Question: "请说明指标统计范围和核对方法。"}}, in.Assignments)
 		in.Fixed.Grants["metrics"] = collaboration.FixedProductGrant{Ticket: "ticket", Close: func() {}}
 		return true, nil
 	}
 	admission := f.service.fixedTeamAdmission(req.ctx, req, req.channel, turn, team)
 	require.Nil(t, admission.Products)
-	selected := map[string]string{"metrics": q}
+	selected := map[string]string{"metrics": "请说明指标统计范围和核对方法。"}
 	_, err := admission.AssignProducts(req.ctx, parent, selected)
 	require.ErrorIs(t, err, ErrScopeDenied)
 	roster, err := admission.ProductRoster(req.ctx, parent)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"metrics": "指标口径"}, roster)
-	for _, tasks := range []map[string]string{{"stale": q}, {"metrics": "无关数据"}, {"metrics": q, "missing": q}} {
+	for _, tasks := range []map[string]string{{"stale": q}, {"metrics": " "}, {"metrics": q, "missing": q}} {
 		_, err = admission.AssignProducts(req.ctx, parent, tasks)
 		require.ErrorIs(t, err, ErrScopeDenied)
 	}
@@ -128,4 +128,192 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ticket", grants["metrics"].Ticket)
 	require.Equal(t, 1, assigned)
+}
+
+func TestLeadInterleavesMembersUntilBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		iterations, want int
+	}{{"default", 0, 9}, {"unbounded", types.UnlimitedMaxIterations, 9}, {"final only", 1, 0}, {"constrained", 3, 2}, {"extended", 7, 6}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := relayFixture(t)
+			f.service.agentService.(*stubIMAgentService).agent.Config.MaxIterations = tc.iterations
+			msg := f.input(t, "owner", "group", "请调查三个业务方向的分工和依据")
+			var cards []ProductCapability
+			for _, ref := range []string{"A", "B", "C", "D"} {
+				cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
+			}
+			var calls atomic.Int32
+			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+				if in.Discover != nil {
+					in.Discover(cards)
+					return false, nil
+				}
+				step := calls.Add(1)
+				if len(in.Assignments) != 1 || len(in.PriorTargets) != int(step)-1 {
+					return true, ErrScopeDenied
+				}
+				if step > 1 {
+					return true, in.Collect("补充结果")
+				}
+				text, err := in.Review(ctx, "首次结果")
+				if err != nil {
+					return true, err
+				}
+				return true, in.Reply(ctx, text)
+			}
+			call := f.run(t, msg)
+			sid := call.request.Session.ID
+			tool := tools.ProductConsultationFromContext(call.ctx, sid)
+			require.NotNil(t, tool)
+			ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+			registry := tools.NewToolRegistry()
+			registry.RegisterMemberDelegation(tool)
+			unified, e := registry.GetTool(tools.ToolDelegateAgent)
+			require.NoError(t, e)
+			for _, def := range registry.GetModelFunctionDefinitions() {
+				require.NotEqual(t, tools.ToolConsultProduct, def.Name)
+			}
+			for j, task := range []string{
+				`{"ref":"A","question":"先说明口径"}`, `{"ref":"B","question":"请查证时间范围"}`,
+				`{"ref":"A","question":"还缺哪些细节","continue_topic":true}`, `{"ref":"C","question":"需要哪些条件"}`,
+				`{"ref":"B","question":"能再举例吗","continue_topic":true}`, `{"ref":"C","question":"补充一个案例","continue_topic":true}`,
+				`{"ref":"D","question":"补充另外的来源"}`,
+				`{"ref":"A","question":"再核实一次版次","continue_topic":true}`,
+				`{"ref":"A","question":"核实截止时间","continue_topic":true}`,
+			} {
+				res, e := unified.Execute(ctx, json.RawMessage(`{"assignments":[`+task+`]}`))
+				require.NoError(t, e)
+				require.Equal(t, j < tc.want, res.Success)
+			}
+			require.EqualValues(t, tc.want, calls.Load())
+			require.Empty(t, a.replies)
+			close(call.release)
+			call.wait(t)
+			require.Contains(t, f.reply(t, msg), "已汇总两份报告")
+		})
+	}
+}
+
+func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
+	f, a := relayFixture(t)
+	msg := f.input(t, "owner", "group", "我想准备一份跨业务报告")
+	cards := []ProductCapability{
+		{Ref: "one", Summary: "口径", Target: oi.RelayTarget{ID: "a", Enabled: true, Revision: 1}},
+		{Ref: "two", Summary: "数据", Target: oi.RelayTarget{ID: "b", Enabled: true, Revision: 1}},
+	}
+	var extras atomic.Int32
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover(cards)
+			return false, nil
+		}
+		if in.Collect != nil {
+			if len(in.PriorTargets) != 1 || in.PriorTargets[0].Target != cards[0].Target || in.Assignments[0].Target != cards[1].Target {
+				return true, ErrScopeDenied
+			}
+			extras.Add(1)
+			if err := in.Reply(ctx, "不能直接交付"); err == nil {
+				return true, ErrScopeDenied
+			}
+			return true, in.Collect("第二位提供的说明")
+		}
+		text, err := in.Review(ctx, "第一位提供的说明")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, text)
+	}
+	call := f.run(t, msg)
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	for j, ref := range []string{"one", "two", "two"} {
+		res, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"`+ref+`","question":"请说明对应业务的统计范围"}]}`))
+		require.NoError(t, err)
+		require.Equal(t, j < 2, res.Success)
+		if j == 1 {
+			require.Contains(t, res.Output, "第二位")
+		}
+	}
+	require.EqualValues(t, 1, extras.Load())
+	require.Empty(t, a.replies)
+	close(call.release)
+	call.wait(t)
+	require.Contains(t, f.reply(t, msg), "已汇总两份报告")
+}
+
+func TestExternalTurnBudget(t *testing.T) {
+	for _, tc := range []struct{ iterations, total, member int }{{0, 16, 16}, {types.UnlimitedMaxIterations, 16, 16}, {-5, 0, 0}, {1, 0, 0}, {2, 1, 1}, {9, 8, 8}, {1000, types.MaxCollaborationMembers, types.MaxCollaborationMembers}} {
+		total, member := ExternalTurnBudget(tc.iterations)
+		require.Equal(t, tc.total, total)
+		require.Equal(t, tc.member, member)
+	}
+}
+
+func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
+	f, a := relayFixture(t)
+	var count atomic.Int32
+	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover([]ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
+			return false, nil
+		}
+		count.Add(1)
+		return true, ErrScopeDenied
+	}
+	call := f.run(t, f.input(t, "owner", "group", "需要主管确认后才可执行。请提交项目甲复核申请。"))
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	for _, intent := range []string{"consult", "request", "consult"} {
+		res, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"A","intent":"`+intent+`","question":"请提交项目甲复核申请"}]}`))
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, "clarify", res.Data["code"])
+		require.Equal(t, "none", res.Data["dispatch"])
+		require.Equal(t, false, res.Data["retryable"])
+	}
+	require.Zero(t, count.Load())
+	close(call.release)
+	call.wait(t)
+}
+
+func TestLeadStopSuppressesFallback(t *testing.T) {
+	f, a := relayFixture(t)
+	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover([]ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
+			return false, nil
+		}
+		in.WaitProgress(ProductWaitProgress{Phase: "stop", Total: 2})
+		return true, context.Canceled
+	}
+	call := f.run(t, f.input(t, "owner", "group", "请查证这项标准"))
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	_, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"A","question":"请核对标准"}]}`))
+	require.ErrorIs(t, err, context.Canceled)
+	close(call.release)
+	call.wait(t)
+	require.Empty(t, a.replies)
+}
+
+func TestLeadNoAnswerFeedback(t *testing.T) {
+	for _, tc := range []struct {
+		confirmed int32
+		state     string
+	}{{0, "unknown"}, {1, "partial"}, {2, "confirmed"}} {
+		l := &leadConsultation{ctx: t.Context(), done: make(chan struct{}), assignments: make([]ProductAssignment, 2)}
+		l.confirmed.Store(tc.confirmed)
+		close(l.done)
+		result, err := l.waitEvidence(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, tc.state, result.Data["dispatch"])
+		require.Equal(t, false, result.Data["retryable"])
+	}
 }

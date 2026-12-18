@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -36,9 +37,9 @@ func (c *teamCoordinator) tools() []types.Tool {
 	}
 	const empty = `{"type":"object","properties":{},"additionalProperties":false}`
 	add("team_roster", "查看本轮可用成员、职责、前置依赖和复核对象。", empty)
-	add("team_assign", "选择一个或多个席位执行已授权职责。请一次选齐需要的产品成员。questions 的键为产品席位名，值为该成员需要核对的完整原题或独立原文子题。", `{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"},"minItems":1},"questions":{"type":"object","additionalProperties":{"type":"string"}}},"required":["members"],"additionalProperties":false}`)
+	add("team_assign", "选择一个或多个席位执行已授权职责。可按需追加名单内成员，重复分派同一席位须保留原任务。questions 的键为外部席位名，值为按员工意图组织的独立任务，只补充该成员需要的背景。", `{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"},"minItems":1},"questions":{"type":"object","additionalProperties":{"type":"string"}}},"required":["members"],"additionalProperties":false}`)
 	add("team_results", "等待本批工作结束，读取当前已核实的证据、原件名称和未完成项。", empty)
-	add("team_followup", "向同一内部成员补问尚缺的事实。", `{"type":"object","properties":{"member":{"type":"string"},"question":{"type":"string"}},"required":["member","question"],"additionalProperties":false}`)
+	add("team_followup", "向已读结果的同一内部或外部成员补问缺失事实。", `{"type":"object","properties":{"member":{"type":"string"},"question":{"type":"string"}},"required":["member","question"],"additionalProperties":false}`)
 	return out
 }
 
@@ -85,7 +86,16 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 		}
 		data = rows
 	case "team_assign":
-		if err := c.bindSelectedProducts(ctx, a.Members, a.Questions); err != nil {
+		// Keep newly bound grants private until the entire batch is admitted.
+		next := &teamCoordinator{parent: c.parent, team: c.team, roster: c.roster, assignProducts: c.assignProducts, products: maps.Clone(c.products), productTasks: maps.Clone(c.productTasks)}
+		defer func() {
+			for name, grant := range next.products {
+				if _, exists := c.products[name]; !exists {
+					grant.Close()
+				}
+			}
+		}()
+		if err := next.bindSelectedProducts(ctx, a.Members, a.Questions); err != nil {
 			return nil, err
 		}
 		var batch []collaboration.SpawnRequest
@@ -97,7 +107,7 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 			r := collaboration.SpawnRequest{Name: name, Key: "fixed:" + name, Target: g.FixedTeam.Plan.Seats[name].Target}
 			switch s.Kind {
 			case "octo_product":
-				p, ok := c.products[name]
+				p, ok := next.products[name]
 				if !ok || p.Check(ctx) != nil {
 					return nil, collaboration.ErrScope
 				}
@@ -132,6 +142,9 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 			batch = append(batch, r)
 		}
 		_, err = c.parent.Runtime.SpawnBatch(c.parent.FixedContext(ctx, d), c.parent.Scope, batch)
+		if err == nil {
+			c.products, c.productTasks = next.products, next.productTasks
+		}
 		data = a.Members
 	case "team_results":
 		for {
@@ -165,11 +178,27 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 		data = results
 	case "team_followup":
 		s, ok := c.seat(a.Member)
-		if !ok || s.Kind != "local" || c.observed[s.Name] == "" || strings.TrimSpace(a.Question) == "" {
+		if !ok || (s.Kind != "local" && s.Kind != "octo_product") || c.observed[s.Name] == "" || strings.TrimSpace(a.Question) == "" {
 			return nil, collaboration.ErrScope
 		}
 		expected := c.observed[s.Name]
-		_, err = c.parent.Runtime.Send(c.parent.FixedContext(ctx, d), c.parent.Scope, "fixed:followup:"+expected, s.Name, a.Question, expected, true)
+		query := a.Question
+		var finish func(bool)
+		if s.Kind == "octo_product" {
+			p, ok := c.products[s.Name]
+			previous, e := fixedProductHandle(g, s.Name, expected, p)
+			if !ok || e != nil || p.Followup == nil || p.Check == nil || p.Check(ctx) != nil {
+				return nil, collaboration.ErrScope
+			}
+			query, finish, err = p.Followup(ctx, previous, a.Question)
+			if err != nil || finish == nil || query == "" {
+				return nil, collaboration.ErrScope
+			}
+		}
+		_, err = c.parent.Runtime.Send(c.parent.FixedContext(ctx, d), c.parent.Scope, "fixed:followup:"+expected, s.Name, query, expected, true)
+		if finish != nil {
+			finish(err == nil)
+		}
 		data = s.Name
 	default:
 		return nil, collaboration.ErrScope
@@ -248,17 +277,25 @@ func (c *teamCoordinator) results(ctx context.Context, g *collaboration.Group) (
 }
 
 func readFixedProduct(ctx context.Context, g *collaboration.Group, name, id string, p collaboration.FixedProductGrant) (string, error) {
+	h, err := fixedProductHandle(g, name, id, p)
+	if err != nil {
+		return "", err
+	}
+	return p.Read(ctx, h)
+}
+
+func fixedProductHandle(g *collaboration.Group, name, id string, p collaboration.FixedProductGrant) (collaboration.ExecutionHandle, error) {
 	for _, m := range g.Members {
 		if m.Name != name || m.Target.Kind != collaboration.MemberOctoProduct || len(m.Runs) == 0 || m.ConfigJSON != p.Ticket || p.Read == nil {
 			continue
 		}
 		r := m.Runs[len(m.Runs)-1]
 		if r.ID != id || r.Remote == nil || r.Remote.MemberID != m.ID || r.Remote.RunID != id || r.Remote.Digest == "" {
-			return "", collaboration.ErrScope
+			return collaboration.ExecutionHandle{}, collaboration.ErrScope
 		}
-		return p.Read(ctx, *r.Remote)
+		return *r.Remote, nil
 	}
-	return "", collaboration.ErrScope
+	return collaboration.ExecutionHandle{}, collaboration.ErrScope
 }
 
 // bindSelectedProducts runs only after the coordinator selects the seats.
@@ -272,6 +309,7 @@ func (c *teamCoordinator) bindSelectedProducts(ctx context.Context, names []stri
 	}
 	seen := map[string]bool{}
 	count := 0
+	fresh := map[string]string{}
 	for _, name := range names {
 		seat, ok := c.seat(name)
 		if !ok || seen[name] {
@@ -285,30 +323,44 @@ func (c *teamCoordinator) bindSelectedProducts(ctx context.Context, names []stri
 			return collaboration.ErrScope
 		}
 		count++
+		if existing, bound := c.products[name]; bound {
+			if existing.Check == nil || existing.Check(ctx) != nil || c.productTasks[name] != questions[name] {
+				return collaboration.ErrScope
+			}
+		} else {
+			fresh[name] = questions[name]
+		}
 	}
 	if count != len(questions) || count > 3 {
 		return collaboration.ErrScope
 	}
-	if count == 0 {
+	if len(fresh) == 0 {
 		return nil
 	}
-	if len(c.products) != 0 {
+	if len(c.products)+len(fresh) > 3 {
 		return collaboration.ErrScope
 	}
-	grants, err := c.assignProducts(ctx, c.parent, questions)
-	valid := err == nil && len(grants) == count
-	for name := range questions {
+	grants, err := c.assignProducts(ctx, c.parent, fresh)
+	valid := err == nil && len(grants) == len(fresh)
+	for name := range fresh {
 		g := grants[name]
 		valid = valid && g.Ticket != "" && g.Check != nil && g.Read != nil && g.Close != nil && g.Check(ctx) == nil
 	}
 	if !valid {
-		for _, g := range grants {
-			if g.Close != nil {
+		for name, g := range grants {
+			if _, old := c.products[name]; !old && g.Close != nil {
 				g.Close()
 			}
 		}
 		return collaboration.ErrScope
 	}
-	c.products = grants
+	if c.products == nil {
+		c.products = map[string]collaboration.FixedProductGrant{}
+	}
+	if c.productTasks == nil {
+		c.productTasks = map[string]string{}
+	}
+	maps.Copy(c.products, grants)
+	maps.Copy(c.productTasks, fresh)
 	return nil
 }

@@ -2,10 +2,14 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 )
 
@@ -20,6 +24,13 @@ func (f fixedBatchChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o 
 		in.Parent = f.in.Fixed.Parent.Scope
 	}
 	return in, err
+}
+
+func fixedParentKey(p *im.FixedProductPlan) string {
+	if p == nil || p.Parent == nil || p.Parent.ParentOwner == "" || p.Parent.Scope.ID == "" {
+		return ""
+	}
+	return "fixed:" + relayKey(p.Team.ID, strconv.FormatInt(p.Team.Revision, 10), p.Parent.Scope.ID, p.Parent.Scope.SessionID, p.Parent.Scope.UserID, p.Parent.ParentOwner)
 }
 
 func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time) error {
@@ -75,7 +86,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		}
 		slot.scope = b.Scope
 		digest := relayKey("fixed", proof, b.Scope.ID, b.ParentOwner, p.Team.ID, strconv.FormatInt(p.Team.Revision, 10), name)
-		grant := &productGrant{batch: batch, f: &member, parent: b, digest: digest, deadline: deadline}
+		grant := &productGrant{fixed: &fixedQuestions{origin: f}, batch: batch, f: &member, parent: b, digest: digest, deadline: deadline}
 		if _, loaded := e.grants.LoadOrStore(slot, grant); loaded {
 			return collaboration.ErrConflict
 		}
@@ -88,15 +99,24 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		}
 		p.Grants[name] = collaboration.FixedProductGrant{
 			Ticket: digest, Check: check, Close: func() { e.grants.CompareAndDelete(slot, grant) },
+			Followup: func(c context.Context, h collaboration.ExecutionHandle, question string) (string, func(bool), error) {
+				if check(c) != nil {
+					return "", nil, collaboration.ErrScope
+				}
+				return grant.prepareFollowup(c, h, question)
+			},
 			Read: func(c context.Context, h collaboration.ExecutionHandle) (string, error) {
 				if check(c) != nil {
 					return "", collaboration.ErrScope
 				}
-				body, e := member.store.Relay(&member).ReadFixedAnswer(c, member.origin, grant.receipt(h))
+				body, question, e := grant.readFixed(c, h)
 				if e != nil || f.in.Cite == nil || len(member.in.Assignments) != 1 {
 					return body, e
 				}
-				marker, e := f.citation(c, t, oi.RelaySummarySource{Text: body, Question: member.in.Assignments[0].Question})
+				if f.in.Track != nil {
+					f.in.Track(t.ID, func(checkCtx context.Context) error { return f.CheckRelayOrigin(checkCtx, t, f.origin) })
+				}
+				marker, e := f.citation(c, t, oi.RelaySummarySource{Text: body, Question: question, Intent: member.in.Assignments[0].Intent})
 				if e != nil {
 					return "", e
 				}
@@ -106,4 +126,184 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 	}
 	_, err := f.pinPlan(ctx)
 	return err
+}
+
+// Only opaque tickets are persisted. A follow-up never replaces the
+// member's initial config, recipient, owner or native conversation.
+type fixedQuestions struct {
+	origin  *relayChannel
+	tickets sync.Map // ticket -> *fixedQuestion
+	runs    sync.Map // run ID -> *fixedQuestion
+}
+type fixedQuestion struct {
+	previous                collaboration.ExecutionHandle
+	child, question, prompt string
+}
+
+func (g *productGrant) readFixed(ctx context.Context, h collaboration.ExecutionHandle) (string, string, error) {
+	if h.RunID == "" || h.Receipt == "" || h.Digest == "" || h.Cursor == 0 || g.fixed == nil || g.f.in.Recheck(ctx) != nil {
+		return "", "", collaboration.ErrScope
+	}
+	if raw, ok := g.fixed.runs.Load(h.RunID); ok {
+		task := raw.(*fixedQuestion)
+		body, digest, _, err := g.pollFollowup(ctx, task, h)
+		if err != nil || digest != h.Digest {
+			return "", "", collaboration.ErrScope
+		}
+		return body, task.question, nil
+	}
+	result, err := g.f.store.Relay(g.f).ReadFixedResult(ctx, g.f.origin, g.receipt(h))
+	body := result.Text
+	if err == nil && len(result.Attachments) > 0 && g.fixed.origin != nil {
+		offers := g.fixed.origin.attachmentOffers(ctx, g.f.selected[0], result.Attachments)
+		if len(offers) > 0 {
+			raw, e := json.Marshal(offers)
+			if e != nil {
+				return "", "", e
+			}
+			body += "\nattachments: " + string(raw)
+		}
+	}
+	var q string
+	if len(g.f.in.Assignments) == 1 {
+		q = g.f.in.Assignments[0].Question
+	}
+	return body, q, err
+}
+
+func (g *productGrant) prepareFollowup(ctx context.Context, previous collaboration.ExecutionHandle, proposed string) (string, func(bool), error) {
+	f := g.f
+	if g.fixed == nil || len(f.in.Assignments) != 1 || !time.Now().Before(g.deadline) || !time.Now().Before(previous.Deadline) || f.checkRelaySupplement(ctx) != nil {
+		return "", nil, collaboration.ErrScope
+	}
+	in, err := f.load(ctx)
+	task := f.in.Assignments[0]
+	q, ok := oi.LeadRelayQuestion(in.Question, proposed)
+	if err != nil || !ok || task.Target != f.selected[0] || oi.RelayQuestionIntent(in.Question) != oi.RelayConsult || oi.RelayQuestionIntent(task.Question) != oi.RelayConsult || oi.RelayQuestionIntent(q) != oi.RelayConsult || stopRelayFollowup.MatchString(in.Question) || sameRelayQuestion(task.Question, q) || sameRelayQuestion(in.Question, q) {
+		return "", nil, collaboration.ErrScope
+	}
+	// Re-read the authenticated receipt before granting another question.
+	if _, _, err = g.readFixed(ctx, previous); err != nil {
+		return "", nil, err
+	}
+	target := task.Target
+	var rows []relayClaim
+	if f.source.db.WithContext(ctx).Where("tenant_id=? AND kind='question' AND target_id=? AND revision=? AND receipt=?", target.TenantID, target.ID, target.Revision, previous.Receipt).Limit(2).Find(&rows).Error != nil || len(rows) != 1 || !relayChild(rows[0].Child) || rows[0].Seq == 0 || rows[0].Seq >= previous.Cursor {
+		return "", nil, collaboration.ErrScope
+	}
+	expert, err := f.store.ExternalExpert(ctx, target)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := expert.PrepareQuestion(q)
+	if err != nil {
+		return "", nil, err
+	}
+	ticket := relayKey("fixed-follow", g.digest, previous.RunID, previous.Digest, prompt)
+	conflict := false
+	g.fixed.tickets.Range(func(_, v any) bool {
+		other := v.(*fixedQuestion)
+		conflict = sameRelayQuestion(q, other.question) || previous.RunID == other.previous.RunID
+		return !conflict
+	})
+	if conflict {
+		return "", nil, collaboration.ErrConflict
+	}
+	next := &fixedQuestion{previous: previous, child: rows[0].Child, question: q, prompt: prompt}
+	if _, found := g.fixed.tickets.LoadOrStore(ticket, next); found {
+		return "", nil, collaboration.ErrConflict
+	}
+	return ticket, func(commit bool) {
+		if !commit {
+			g.fixed.tickets.CompareAndDelete(ticket, next)
+		}
+	}, nil
+}
+
+func (g *productGrant) pollFollowup(ctx context.Context, task *fixedQuestion, h collaboration.ExecutionHandle) (string, string, uint32, error) {
+	prior := task.previous
+	if h.MemberID != prior.MemberID || h.TurnID != prior.TurnID || h.Receipt == "" || h.Receipt == prior.Receipt || !time.Now().Before(h.Deadline) {
+		return "", "", 0, collaboration.ErrScope
+	}
+	t := g.f.selected[0]
+	native, err := g.f.native(ctx, t)
+	if err != nil {
+		return "", "", 0, err
+	}
+	native.previousChild, native.previousEnd = task.child, prior.Cursor
+	var page oi.RelayReplyPage
+	if h.Digest != "" {
+		page, err = native.ReplayReplies(ctx, t, task.child, h.Receipt, h.Cursor)
+	} else {
+		page, err = native.SyncReplies(ctx, t, task.child, h.Receipt, 0)
+	}
+	if err != nil {
+		return "", "", 0, err
+	}
+	for _, m := range page.Messages {
+		if !m.Final {
+			continue
+		}
+		replay, err := native.ReplayReplies(ctx, t, task.child, h.Receipt, m.Seq)
+		if err != nil {
+			return "", "", 0, err
+		}
+		result, digest, err := verifyEvidence(t, relayClaim{Child: task.child, Receipt: h.Receipt, Seq: m.Seq}, page, replay, prior.Digest)
+		return result.Text, digest, m.Seq, err
+	}
+	return "", "", 0, nil
+}
+
+// Followup is available only for a verified previous run and a new grant.
+// It never invokes Execute, creates a child, or retries an uncertain write.
+func (e *ProductBotExecutor) Followup(ctx context.Context, previous collaboration.ExecutionHandle, w collaboration.Work) (collaboration.Result, error) {
+	empty := collaboration.Result{}
+	g, err := e.grant(w)
+	if err != nil || g.fixed == nil || w.Run.PreviousRemote == nil || *w.Run.PreviousRemote != previous || w.Run.Remote.TurnID != "" || w.Run.Remote.Receipt != "" {
+		return empty, collaboration.ErrScope
+	}
+	raw, ok := g.fixed.tickets.Load(w.Run.Query)
+	if !ok {
+		return empty, collaboration.ErrScope
+	}
+	task := raw.(*fixedQuestion)
+	h := *w.Run.Remote
+	if h.MemberID != previous.MemberID || h.RunID == previous.RunID || h.PlanRevision != previous.PlanRevision || task.previous != previous {
+		return empty, collaboration.ErrScope
+	}
+	if previous.Deadline.Before(h.Deadline) {
+		h.Deadline = previous.Deadline
+	}
+	if g.deadline.Before(h.Deadline) {
+		h.Deadline = g.deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, h.Deadline)
+	defer cancel()
+	if _, _, err = g.readFixed(ctx, previous); err != nil {
+		return empty, err
+	}
+	t := g.f.selected[0]
+	n, err := g.f.native(ctx, t)
+	if err != nil {
+		return empty, err
+	}
+	check := n.Check
+	n.Check = func(c context.Context, target oi.RelayTarget) error {
+		if e.rt.CheckOwner(c, w) != nil || g.f.checkRelaySupplement(c) != nil {
+			return collaboration.ErrScope
+		}
+		return check(c, target)
+	}
+	if _, found := g.fixed.runs.LoadOrStore(h.RunID, task); found {
+		return empty, collaboration.ErrRemoteUnknown
+	}
+	id, err := n.AskRelayProduct(ctx, t, task.child, relayKey("follow", w.Run.Query, previous.Receipt), task.prompt)
+	if errors.Is(err, oi.ErrRelayInFlight) || errors.Is(err, ErrRelayWriteUnknown) {
+		return empty, collaboration.ErrRemoteUnknown
+	}
+	if err != nil {
+		return empty, err
+	}
+	h.TurnID, h.Receipt = previous.TurnID, id
+	return collaboration.Result{Remote: &h}, nil
 }

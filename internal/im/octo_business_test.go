@@ -131,7 +131,7 @@ func TestBusinessConfirmationUsesNativeCommandNotRenamableChannelLabel(t *testin
 }
 
 func TestBusinessContextAddsEvidenceContractForScopedAndDirectOctoTurns(t *testing.T) {
-	msg := &IncomingMessage{Platform: "octo", Content: "Claude 支持接入 Octo IM Bot 吗？", ChatType: ChatTypeDirect}
+	msg := &IncomingMessage{Platform: "octo", Content: "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？", ChatType: ChatTypeDirect}
 	req := &qaRequest{msg: msg, channel: &IMChannel{Platform: "octo"}}
 	direct := (&Service{}).businessContext(context.Background(), req, nil)
 	if got := answerevidence.IntentFromContext(direct); got != answerevidence.IntentIntegration {

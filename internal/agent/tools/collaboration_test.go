@@ -236,3 +236,26 @@ func TestWaitReportsSteerAsInterruptionNotTimeout(t *testing.T) {
 	require.Contains(t, result.Output, `"interrupted":true`)
 	require.Contains(t, result.Output, `"timed_out":false`)
 }
+
+func TestMemberDelegateUsesGrantedRegistry(t *testing.T) {
+	r, b, ctx := collaborationTools(t)
+	r.RegisterMemberDelegation(nil)
+	for _, args := range []string{`{"action":"assign","assignments":[{"ref":"foreign","question":"no"}]}`, `{"action":"team"}`, `{"action":"assign","assignments":[{"ref":"internal:test","question":"q","tenant":2}]}`} {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(args))
+		require.NoError(t, err)
+		require.False(t, result.Success)
+	}
+	for range 2 {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"internal:test","question":"请核对报告"}]}`))
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+	}
+	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Len(t, g.Members, 1)
+	result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Contains(t, result.Output, "test")
+	require.NotContains(t, result.Output, "secret_config")
+}

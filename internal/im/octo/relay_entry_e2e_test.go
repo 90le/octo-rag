@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,7 +42,7 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 	}
 	wantQuestion := "维度有哪些？能举例吗？"
 	if a.probe.mixed {
-		wantQuestion = "维度有哪些？能举例吗"
+		wantQuestion = "维度有哪些？能举例吗。"
 	}
 	if a.probe.receipt != "" {
 		wantQuestion = "帮我导出项目甲上周报表"
@@ -56,7 +57,7 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 			return true, oi.ErrRelayDenied
 		}
 		if receipt := a.probe.receipt; receipt != "" {
-			evidence = receipt + in.Cite("流程助手", receipt, oi.RelayReceiptStatus(oi.RelaySummarySource{Text: receipt, Files: 1}), in.Recheck)
+			evidence = receipt + in.Cite("流程助手", receipt, oi.RelayReceiptText(oi.RelaySummarySource{Text: receipt, Files: 1}), in.Recheck)
 		} else {
 			evidence += in.Cite("规范核验员（规范）", evidence, "", in.Recheck)
 		}
@@ -75,7 +76,7 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 	if m.mixed {
 		if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
 			for _, tool := range opts.Tools {
-				if tool.Function.Name == "consult_product" || tool.Function.Name == "spawn_agent" {
+				if tool.Function.Name == "delegate_agent" || tool.Function.Name == "spawn_agent" {
 					return nil, oi.ErrRelayDenied
 				}
 			}
@@ -90,7 +91,7 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 	if m.receipt != "" {
 		if m.steps.Add(1) == 1 {
 			r.Content, r.FinishReason = "", "tool_calls"
-			r.ToolCalls = []types.LLMToolCall{{ID: "request", Type: "function", Function: types.FunctionCall{Name: "consult_product", Arguments: `{"assignments":[{"ref":"current-ref","question":"帮我导出项目甲上周报表"}]}`}}}
+			r.ToolCalls = []types.LLMToolCall{{ID: "request", Type: "function", Function: types.FunctionCall{Name: "delegate_agent", Arguments: `{"assignments":[{"ref":"current-ref","intent":"request","question":"帮我导出项目甲上周报表"}]}`}}}
 		} else {
 			r.Content = "办理成功，已发送全部文件。"
 		}
@@ -100,7 +101,7 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 	switch m.steps.Add(1) {
 	case 1:
 		for _, tool := range opts.Tools {
-			if tool.Function.Name == "consult_product" && strings.Contains(tool.Function.Description, "current-ref") {
+			if tool.Function.Name == "delegate_agent" && strings.Contains(tool.Function.Description, "current-ref") {
 				r.Content, r.FinishReason = "", "tool_calls"
 				r.ToolCalls = []types.LLMToolCall{{ID: "lookup", Type: "function", Function: types.FunctionCall{Name: tool.Function.Name, Arguments: `{"assignments":[{"ref":"current-ref","question":"维度有哪些？能举例吗？"}]}`}}}
 			}
@@ -120,7 +121,7 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 }
 
 func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
-	for receipt, want := range map[string]string{"已受理": "尚未确认", "等待本人确认": "本人确认或审批", "状态未知": "不要重复提交", "已导出": "尚未独立核实", "权限不足": "未受理"} {
+	for _, receipt := range []string{"已受理", "等待本人确认", "状态未知", "已导出", "权限不足"} {
 		t.Run(receipt, func(t *testing.T) {
 			m := &nativeLeadProbe{teamModel: &teamModel{}, receipt: receipt}
 			b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
@@ -135,7 +136,8 @@ func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
 				}
 			}
 			require.Len(t, replies, 1)
-			require.Contains(t, replies[0], want)
+			require.Contains(t, replies[0], receipt)
+			require.Contains(t, replies[0], "未独立核实")
 			require.Contains(t, replies[0], "未转发")
 			require.Contains(t, replies[0], "外部智能体来源：流程助手")
 			require.NotContains(t, replies[0], "办理成功")
@@ -167,16 +169,16 @@ func (m *nativeLeadProbe) mixedTurn(msgs []chat.Message, opts *chat.ChatOptions,
 		for _, tool := range opts.Tools {
 			if tool.Function.Name == name {
 				r.Content, r.FinishReason = "", "tool_calls"
-				r.ToolCalls = []types.LLMToolCall{{ID: "lookup-" + name, Type: "function", Function: types.FunctionCall{Name: name, Arguments: args}}}
+				r.ToolCalls = []types.LLMToolCall{{ID: fmt.Sprintf("lookup-%d-%s", m.steps.Load(), name), Type: "function", Function: types.FunctionCall{Name: name, Arguments: args}}}
 			}
 		}
 		return r
 	}
 	switch m.steps.Add(1) {
 	case 1:
-		return call("spawn_agent", `{"task_name":"checker","message":"核算乘积"}`)
+		return call("delegate_agent", `{"action":"assign","assignments":[{"ref":"internal:checker","question":"核算乘积"}]}`)
 	case 2:
-		return call("consult_product", `{"assignments":[{"ref":"current-ref","question":"维度有哪些？能举例吗。"}]}`)
+		return call("delegate_agent", `{"assignments":[{"ref":"current-ref","question":"维度有哪些？能举例吗。"}]}`)
 	}
 	var external, internal bool
 	for _, msg := range msgs {
@@ -184,7 +186,7 @@ func (m *nativeLeadProbe) mixedTurn(msgs []chat.Message, opts *chat.ChatOptions,
 		internal = internal || strings.Contains(msg.Content, "verified-calculation")
 	}
 	if !internal && m.steps.Load() < 5 {
-		return call("wait_agent", `{"timeout_ms":1000}`)
+		return call("delegate_agent", `{"action":"wait"}`)
 	}
 	if internal && external {
 		r.Content = "已核对维度和计算。"

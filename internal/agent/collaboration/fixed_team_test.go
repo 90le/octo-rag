@@ -27,6 +27,13 @@ func TestFixedTeamOnlyCurrentPlannerCanSpawn(t *testing.T) {
 	require.NoError(t, g.guardFixedBatch(decision("planner", 0), requests))
 	require.Equal(t, 2, g.FixedTeam.Used)
 	require.Equal(t, 1, g.FixedTeam.Questions)
+	g.FixedTeam.Questions = 5
+	require.ErrorIs(t, g.guardFixedBatch(decision("planner", 0), requests), ErrScope)
+	g.FixedTeam.SharedBudget = true
+	require.NoError(t, g.guardFixedBatch(decision("planner", 0), requests))
+	require.Greater(t, g.FixedTeam.Questions, 5)
+	g.FixedTeam.Used = FixedTeamTaskLimit
+	require.ErrorIs(t, g.guardFixedBatch(decision("planner", 0), requests), ErrBudgetExceeded)
 	g.FixedTeam.Handoff = "done"
 	require.ErrorIs(t, g.guardFixedBatch(decision("planner", 0), requests), ErrConflict)
 }

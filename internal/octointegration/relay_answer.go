@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -16,14 +17,17 @@ import (
 // evidence. Neither a product's file IDs nor its delivery address belong in
 // the entry model's context.
 type RelaySummarySource struct {
-	External     bool   `json:"-"` // Verified external attribution on a resumed Lead turn.
-	DisplayName  string `json:"-"` // For attribution only, never used to classify or rank a source.
-	Local        bool   `json:"local"`
-	Question     string `json:"question,omitempty"`
-	Text         string `json:"text"`
-	Clarify      bool   `json:"clarify,omitempty"`
-	Insufficient bool   `json:"insufficient,omitempty"`
-	Files        int    `json:"files,omitempty"`
+	Attachments    []RelayFile `json:"-"`
+	Intent         string      `json:"-"` // Bound to the employee request, never read from reply text.
+	External       bool        `json:"-"` // Verified external attribution on a resumed Lead turn.
+	DisplayName    string      `json:"-"` // For attribution only, never used to classify or rank a source.
+	Local          bool        `json:"local"`
+	Question       string      `json:"question,omitempty"`
+	Text           string      `json:"text"`
+	Clarify        bool        `json:"clarify,omitempty"`
+	Insufficient   bool        `json:"insufficient,omitempty"`
+	Files          int         `json:"files,omitempty"`
+	FileMessageIDs []string    `json:"-"`
 }
 
 // RelayAnswerReviewer is implemented by the entry owner, never by a worker.
@@ -43,7 +47,7 @@ func (s *RelayStore) RelayGapAnswer(ctx context.Context, tenant uint64, origin R
 		return ErrRelayDenied
 	}
 	text := "未取得可核实的产品答复，无法确认本题结论。"
-	if RelayQuestionIntent(input.Question) == RelayRequest {
+	if input.lead[0].intent == RelayRequest {
 		text = "尚未核实产品方的办理结果，请先核对原请求，不要重复提交。"
 	}
 	ack, err := adapter.ReplyRelayOrigin(ctx, tenant, origin, original, singleRelayKey("answer", tenant, origin, original), text)
@@ -56,19 +60,19 @@ func (s *RelayStore) RelayGapAnswer(ctx context.Context, tenant uint64, origin R
 	return nil
 }
 
-// Preserve Markdown here. The receiving channel checks its disclosure
-// policy before review, and the model boundary validates the input again.
+// Keep authenticated replies verbatim. File message IDs stay server-side,
+// separate from the source text and the number of available files.
 func relayAnswerSource(displayName, question string, result RelayReplyResult) (RelaySummarySource, error) {
 	source := RelaySummarySource{
 		DisplayName: displayName, Question: question, Clarify: result.Status == "clarification",
-		Insufficient: result.Insufficient, Files: len(result.Files),
+		Insufficient: result.Insufficient, Files: len(result.Files), FileMessageIDs: slices.Clone(result.Files), Attachments: slices.Clone(result.Attachments),
 	}
 	if result.Status != "ready" && !source.Clarify {
 		return source, ErrRelayDenied
 	}
 	if result.Text != "" {
 		text, err := relayMaterial(result.Text)
-		if err != nil || strings.Contains(text, types.RedactedMemoryPlaceholder) {
+		if err != nil {
 			return source, ErrRelayDenied
 		}
 		source.Text = text
@@ -99,7 +103,7 @@ var (
 // turn a product assertion into proof of an operation or an attachment receipt.
 // The boolean records partial coverage for the same progress card.
 func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string, sources []RelaySummarySource) (string, bool, error) {
-	if ctx.Err() != nil || len(sources) == 0 || len(sources) > 4 || !RelayDisclosureSafe(question, false) {
+	if ctx.Err() != nil || len(sources) == 0 || len(sources) > types.MaxCollaborationMembers || !RelayDisclosureSafe(question, true) {
 		return "", false, ErrRelayDenied
 	}
 	var labels, missing []string
@@ -107,7 +111,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	var clarify, insufficient bool
 	for _, s := range sources {
 		if !RelayDisclosureSafe(s.DisplayName, false) || strings.ContainsAny(s.DisplayName, "【】\r\n") ||
-			(s.Text != "" && !RelayDisclosureSafe(s.Text, false)) || (s.Question != "" && !RelayDisclosureSafe(s.Question, false)) ||
+			(s.Text != "" && (!ValidRelayAnswerText(s.Text) || (s.Local && !RelayDisclosureSafe(s.Text, false)))) || (s.Question != "" && !RelayDisclosureSafe(s.Question, true)) ||
 			s.Files < 0 || s.Files > 100 {
 			return "", false, ErrRelayDenied
 		}
@@ -120,7 +124,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 		clarify = clarify || s.Clarify
 		insufficient = insufficient || s.Insufficient
 	}
-	if RelayQuestionIntent(question) == RelayRequest {
+	if slices.ContainsFunc(sources, func(s RelaySummarySource) bool { return s.Intent == RelayRequest }) {
 		if len(sources) != 1 {
 			return "", false, ErrRelayDenied
 		}
@@ -187,7 +191,7 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	} else {
 		answer += "\n\n依据：" + strings.Join(labels, "、") + "。"
 	}
-	if !RelayDisclosureSafe(answer, false) || utf8.RuneCountInString(answer) > 2000 {
+	if !ValidRelayAnswerText(answer) {
 		return unavailable, true, nil
 	}
 	return answer, clarify || insufficient || draft.Gap != "" || len(missing) > 0 || files > 0, nil
@@ -198,8 +202,7 @@ func (d relayConclusion) supported(question string, sources []RelaySummarySource
 		return false
 	}
 	text := d.Answer + " " + d.Gap
-	if !RelayDisclosureSafe(text, false) || relayUnsupportedClaim.MatchString(text) ||
-		relayProhibited.MatchString(text) || strings.ContainsAny(text, "【】") || strings.HasPrefix(strings.TrimSpace(text), "/") {
+	if !ValidRelayAnswerText(text) || relayUnsupportedClaim.MatchString(text) || strings.HasPrefix(strings.TrimSpace(text), "/") {
 		return false
 	}
 	seen := map[int]bool{}
@@ -233,31 +236,25 @@ func (d relayConclusion) supported(question string, sources []RelaySummarySource
 	return true
 }
 
-func relayActionAnswer(source RelaySummarySource) string {
-	if source.External && !source.Local {
-		return RelayReceiptStatus(source) + "\n\n外部智能体来源：" + source.DisplayName
-	}
-	return RelayReceiptStatus(source) + "\n\n来源：" + source.DisplayName + "。"
-}
-
-// RelayReceiptStatus reports only the remote party's acknowledgement.
-// Model prose and file references cannot prove successful execution.
-func RelayReceiptStatus(source RelaySummarySource) string {
-	var state string
-	switch RelayActionResult(source.Text) {
-	case "accepted":
-		state = "产品方已受理，尚未确认办理完成。"
-	case "confirmation":
-		state = "产品方要求本人确认或审批，请通过产品侧原流程处理。"
-	case "reported_complete":
-		state = "产品方自述已完成，尚未独立核实办理结果。"
-	case "refused":
-		state = "产品方未受理或未能办理，请核对办理条件。"
-	default:
-		state = "办理结果未知，请先核对原请求，不要重复提交。"
+// RelayReceiptText preserves what the remote agent actually reported. Text
+// is not a local file delivery receipt or an independently verified operation.
+func RelayReceiptText(source RelaySummarySource) string {
+	reply := "外部智能体回执（未独立核实）"
+	if source.Text != "" {
+		reply += "\n\n" + source.Text
+	} else {
+		reply += "\n\n未收到可核实的办理正文。"
 	}
 	if source.Files > 0 {
-		state += "附件内容与投递权限尚未核实，未转发。"
+		reply += "\n\n附件尚未核实投递，未转发。"
 	}
-	return state
+	return reply
+}
+
+func relayActionAnswer(source RelaySummarySource) string {
+	reply := RelayReceiptText(source)
+	if source.External && !source.Local {
+		return reply + "\n\n外部智能体来源：" + source.DisplayName
+	}
+	return reply + "\n\n来源：" + source.DisplayName + "。"
 }

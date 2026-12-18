@@ -53,11 +53,34 @@ test('shared mode and limit controls respect a stricter parent policy', t => {
   assert.equal(vm.secondsLimit, 90)
   assert.deepEqual(Array.from(vm.modes, (item: { mode: string }) => item.mode), ['auto', 'required', 'off'])
   assert.equal(vm.limitsValid, true)
+  vm.chooseTimeout(600)
+  assert.equal(vm.timeoutSeconds, 90)
+  assert.equal(vm.presetSelected, false)
   vm.timeoutSeconds = 91
   assert.equal(vm.limitsValid, false)
   vm.timeoutSeconds = 60
   vm.maxConcurrency = 3
   assert.equal(vm.limitsValid, false)
+})
+
+test('minute presets write seconds, preserve old exact values and respect disabled controls', t => {
+  const f = fixture(t)
+  const updates: number[] = []
+  const controls = (disabled: boolean) => f.component(new URL('./CollaborationLimits.vue', import.meta.url), {
+    'vue-i18n': i18n, './collaborationLimits': limits,
+  }, { mode: 'auto', maxConcurrency: 2, timeoutSeconds: 137, disabled,
+    'onUpdate:timeoutSeconds': (n: number) => updates.push(n) }).vm
+  const vm = controls(false)
+  assert.equal(vm.timeoutSeconds, 137)
+  assert.deepEqual([...limits.collaborationTimeoutPresets], [600, 1800, 3600])
+  for (const seconds of limits.collaborationTimeoutPresets) {
+    vm.chooseTimeout(seconds)
+  }
+  vm.chooseTimeout(3601)
+  const locked = controls(true)
+  locked.chooseTimeout(600)
+  assert.equal(locked.timeoutSeconds, 137)
+  assert.deepEqual(updates, [600, 1800, 3600])
 })
 
 function fullChannel(collaboration?: unknown) {
@@ -107,6 +130,21 @@ function panel(t: TestContext, api: Record<string, unknown> = {}, translation: o
   })
   return { vm, auth, writes, previews, notices }
 }
+
+test('saving only a new timeout and reopening the channel reads the persisted seconds', async t => {
+  let stored: team.ChannelTeam = { ...defaults, timeout_seconds: 137 }
+  const { vm, writes } = panel(t, { listIMChannels: async () => ({ data: [fullChannel(stored)] }) })
+  const channel = { id: 'channel', agent_id: 'agent', platform: 'octo' }
+  await vm.editChannel(channel)
+  assert.equal(vm.octoTeamDraft.timeout_seconds, 137)
+  vm.octoTeamDraft.timeout_seconds = 1800
+  vm.wizardStep = 4
+  await vm.handleDrawerConfirm()
+  assert.deepEqual(writes[0]!.credentials, { collaboration: { timeout_seconds: 1800 } })
+  stored = { ...stored, ...(writes[0]!.credentials.collaboration as Partial<team.ChannelTeam>) }
+  await vm.editChannel(channel)
+  assert.equal(vm.octoTeamDraft.timeout_seconds, 1800)
+})
 
 test('editing a group policy loads full channel settings and saves a detached policy without changing private access', async t => {
   const { vm, writes, previews } = panel(t)

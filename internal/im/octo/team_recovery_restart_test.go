@@ -49,7 +49,13 @@ func TestOctoTeamRecoveryRestart(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			t.Cleanup(func() {
+				// The inbox can reach its terminal state before the lease
+				// goroutine releases the last WAL connection. Close blocks
+				// new acquisitions but existing queries can still be in use.
+				require.NoError(t, sqlDB.Close())
+				require.Eventually(t, func() bool { return sqlDB.Stats().OpenConnections == 0 }, 5*time.Second, 10*time.Millisecond)
+			})
 			// Expire the scheduler lease separately from the native heartbeat.
 			store := collaboration.NewStore(db)
 			require.NoError(t, store.Change(t.Context(), original.Scope, func(g *collaboration.Group) error {

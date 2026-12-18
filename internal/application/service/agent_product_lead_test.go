@@ -26,10 +26,10 @@ func (m *leadProbeModel) ChatStream(ctx context.Context, messages []chat.Message
 	m.calls++
 	if m.calls == 1 && opts != nil {
 		for _, tool := range opts.Tools {
-			if tool.Function.Name == tools.ToolConsultProduct {
+			if tool.Function.Name == tools.ToolDelegateAgent {
 				m.offered = true
 				ch := make(chan types.StreamResponse, 1)
-				ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, ToolCalls: []types.LLMToolCall{{ID: "test-ask", Type: "function", Function: types.FunctionCall{Name: tools.ToolConsultProduct, Arguments: `{"assignments":[{"ref":"a","question":"维度有哪些？能举例吗？"}]}`}}}, Done: true, FinishReason: "tool_calls"}
+				ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, ToolCalls: []types.LLMToolCall{{ID: "test-ask", Type: "function", Function: types.FunctionCall{Name: tools.ToolDelegateAgent, Arguments: `{"assignments":[{"ref":"a","question":"维度有哪些？能举例吗？"}]}`}}}, Done: true, FinishReason: "tool_calls"}
 				close(ch)
 				return ch, nil
 			}
@@ -96,7 +96,17 @@ func TestProductLeadCoordinatorSelectsBeforeBinding(t *testing.T) {
 	}
 	require.Zero(t, calls)
 	require.NoError(t, c.bindSelectedProducts(ctx, []string{"second", "writer"}, map[string]string{"second": "如何定价？"}))
-	require.ErrorIs(t, c.bindSelectedProducts(ctx, []string{"second"}, map[string]string{"second": "如何定价？"}), collaboration.ErrScope)
+	require.NoError(t, c.bindSelectedProducts(ctx, []string{"second"}, map[string]string{"second": "如何定价？"}))
+	require.ErrorIs(t, c.bindSelectedProducts(ctx, []string{"second"}, map[string]string{"second": "换个问题"}), collaboration.ErrScope)
 	require.NoError(t, c.bindSelectedProducts(ctx, []string{"writer"}, nil))
 	require.Equal(t, 1, calls)
+	c.assignProducts = func(_ context.Context, _ *collaboration.Binding, q map[string]string) (map[string]collaboration.FixedProductGrant, error) {
+		require.Equal(t, map[string]string{"first": "地域有哪些？"}, q)
+		g := c.products["second"]
+		g.Ticket = "added"
+		return map[string]collaboration.FixedProductGrant{"first": g}, nil
+	}
+	require.NoError(t, c.bindSelectedProducts(ctx, []string{"second", "first"}, map[string]string{"second": "如何定价？", "first": "地域有哪些？"}))
+	require.Equal(t, "pin", c.products["second"].Ticket)
+	require.Equal(t, "added", c.products["first"].Ticket)
 }

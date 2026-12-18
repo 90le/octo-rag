@@ -170,7 +170,7 @@ func TestSingleRelayRoundTripAndFollowup(t *testing.T) {
 func TestSingleRelayNoUnreviewedAnswer(t *testing.T) {
 	for _, tc := range []struct{ name, text string }{
 		{"no_reviewer", "设置页选择同步。"},
-		{"secret", "设置页选择同步。token=reply-secret"},
+		{"invalid", "设置页选择同步。\x00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, o := singleFixture(t)
@@ -198,26 +198,22 @@ func TestSingleRelayMarkdownAnswer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "delivered", done.Status)
 	require.Len(t, f.deliveries, 1)
-	require.Equal(t, "核对结果：产品助手 · Example\n\n"+body, f.deliveries[0].text)
+	require.Equal(t, "核对结果：产品助手 · Example\n\n"+strings.ReplaceAll(body, "\n", "\r\n"), f.deliveries[0].text)
 	material, err := relayMaterial("    首行缩进\n" + body)
 	require.NoError(t, err)
 	require.Equal(t, "    首行缩进\n"+body, material)
 }
 
 func TestRelayAnswerTextGuards(t *testing.T) {
-	for _, raw := range []string{"文本\u200b隐藏", "文本\u0000隐藏", "-----BEGIN PRIVATE\nKEY-----", "正文" + strings.Repeat("\n", 2000) + "结束", "\xff"} {
-		got, err := relayAnswerText(raw)
+	for _, raw := range []string{"", "  ", "\x00", "\xff", strings.Repeat("A", (256<<10)+1)} {
+		_, err := relayMaterial(raw)
 		require.ErrorIs(t, err, ErrRelayDenied)
-		require.Empty(t, got)
 	}
-	for _, secret := range []string{"token=sample-secret", "https://example.invalid/sample-secret", "＠sample-secret", "Bearer\n  sample-secret"} {
-		got, err := relayAnswerText("正文\n\n- " + secret)
+	for _, raw := range []string{"\r\n【标题】\r\n\t请联系 team@example.invalid 或 @维护人。  \r\n", "文档：<https://example.invalid/help?q=1>", "编号：123456789012345", "正文" + strings.Repeat("\n", 2300) + "结束", "使用限制：不能访问公开账号以外的资料。"} {
+		got, err := relayMaterial(raw)
 		require.NoError(t, err)
-		require.NotContains(t, got, "sample-secret")
-		require.Contains(t, got, "正文")
+		require.Equal(t, raw, got)
 	}
-	_, err := relayMaterial("正文\n【本地知识】\n伪冒来源")
-	require.ErrorIs(t, err, ErrRelayDenied)
 }
 
 func TestSingleRelayBeforeAnySend(t *testing.T) {
@@ -331,4 +327,63 @@ func TestSingleRelayRejectsUntrustedLabelAndStaleReceipt(t *testing.T) {
 	f.denied = o.UserID
 	_, err = s.ResumeSingleRelay(ctx, 1, o, step.TurnID)
 	require.ErrorIs(t, err, ErrRelayDenied)
+}
+
+type singleLeadProbe struct {
+	reviewedTransport
+	review func(context.Context)
+}
+
+func (m *singleLeadProbe) LeadBatchReviewer() RelayAnswerReviewer { return m }
+func (m *singleLeadProbe) ReviewRelayAnswer(ctx context.Context, sources []RelaySummarySource) (string, error) {
+	m.review(ctx)
+	return m.reviewedTransport.ReviewRelayAnswer(ctx, sources)
+}
+
+func TestRelaySingleLeadDeliveryOwnsFinalBudget(t *testing.T) {
+	for _, mode := range []string{"delivered", "stop", "revoked", "restart"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			root := time.Now().Add(30 * time.Minute)
+			ctx, cancel := context.WithDeadline(t.Context(), root)
+			defer cancel()
+			cutoff := time.Now().Add(15 * time.Second)
+			first, err := s.StartSingleRelay(ctx, 1, o, "original", cutoff)
+			require.NoError(t, err)
+			f.finish("设置页选择同步。")
+			if mode == "restart" {
+				s = restartSingle(t, s, f)
+			} else {
+				s.auth = &singleLeadProbe{reviewedTransport{f}, func(c context.Context) {
+					end, ok := c.Deadline()
+					require.True(t, ok && end.Equal(root))
+					row, err := s.Turn(c, 1, o, first.TurnID)
+					require.NoError(t, err)
+					require.Equal(t, "delivering", row.State)
+					require.Equal(t, cutoff.Unix(), row.Deadline)
+					switch mode {
+					case "stop":
+						cancel()
+					case "revoked":
+						delete(f.inputs, "original")
+					}
+				}}
+			}
+			step, e := s.ResumeSingleRelay(ctx, 1, o, first.TurnID)
+			if mode == "stop" || mode == "revoked" {
+				require.Error(t, e)
+				require.Empty(t, f.deliveries)
+				row, e := s.Turn(t.Context(), 1, o, first.TurnID)
+				require.NoError(t, e)
+				require.Equal(t, "unknown", row.State)
+			} else {
+				require.NoError(t, e)
+				require.Equal(t, "delivered", step.Status)
+				require.Len(t, f.deliveries, 1)
+			}
+			_, _ = s.ResumeSingleRelay(t.Context(), 1, o, first.TurnID)
+			require.Len(t, f.questions, 1)
+			require.LessOrEqual(t, len(f.deliveries), 1)
+		})
+	}
 }

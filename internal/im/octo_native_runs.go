@@ -22,13 +22,16 @@ func (s *Service) publishNativeRun(ctx context.Context, r nativeRun, message str
 	if s.redis == nil {
 		return
 	}
-	const ttl = 10 * time.Minute
-	_, _ = s.redis.TxPipelined(ctx, func(p redis.Pipeliner) error {
+	const ttl = inflightTTL
+	_, err := s.redis.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.ZRemRangeByScore(ctx, r.key(), "-inf", fmt.Sprint(time.Now().Unix()))
 		p.ZAdd(ctx, r.key(), redis.Z{Score: float64(time.Now().Add(ttl).Unix()), Member: r.member(message)})
 		p.Expire(ctx, r.key(), ttl)
 		return nil
 	})
+	if err == nil {
+		keepMapping(ctx, s.redis, r.key(), r.member(message), true)
+	}
 }
 
 type nativeCandidate struct {

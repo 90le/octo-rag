@@ -43,17 +43,18 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 				in.Assignments[0].Target.Revision++
 			}
 			if tc == "unrelated" {
-				in.Assignments[0].Question = "unrelated request"
+				in.Assignments[0].Question = "请删除记录"
+				in.Assignments[0].Intent = "request"
+				in.Assignments[0].Authorization = "请删除记录"
 			}
 			var evidence string
 			cited := map[string]string{}
-			in.Cite = func(name, body, status string, recheck func(context.Context) error) string {
+			in.Cite = func(name, body, status string, recheck func(context.Context) error, _ ...string) string {
 				if status == "" && recheck(t.Context()) == nil {
 					cited[name] = body
 				}
 				return "〔外引-validated〕"
 			}
-			in.Assess = func(context.Context, string, string) (string, error) { return "accepted", nil }
 			in.Review = func(_ context.Context, body string) (string, error) {
 				evidence = body
 				return "主智能体统一核实的答复", nil
@@ -128,7 +129,6 @@ func TestRelayLeadContinuationUsesOnlyPriorAuthorizedMember(t *testing.T) {
 		require.Len(t, cards, 1)
 		in.Discover = nil
 		in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: tc.q, ContinueTopic: tc.continuing}}
-		in.Assess = func(context.Context, string, string) (string, error) { return "accepted", nil }
 		in.Review = func(context.Context, string) (string, error) { return tc.answer, nil }
 		handled, err = f.run(t, in)
 		require.NoError(t, err)

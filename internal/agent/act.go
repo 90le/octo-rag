@@ -121,7 +121,7 @@ func finishToolSpan(span *langfuse.Span, tc types.ToolCall, execErr error, durat
 	}
 	if tc.Result != nil {
 		if tc.Result.Output != "" {
-			if tc.Name != agenttools.ToolConsultProduct {
+			if tc.Name != agenttools.ToolConsultProduct && tc.Name != agenttools.ToolDelegateAgent {
 				output["output"] = truncateForLangfuse(tc.Result.Output, langfuseToolOutputPreview)
 			}
 			output["output_len"] = len(tc.Result.Output)
@@ -172,7 +172,8 @@ func dataKeys(data map[string]interface{}) []string {
 
 // toolDisplayNames maps internal tool names to user-friendly display labels.
 var toolDisplayNames = map[string]string{
-	agenttools.ToolConsultProduct:            "咨询产品成员",
+	agenttools.ToolConsultProduct:            "咨询外部成员",
+	agenttools.ToolDelegateAgent:             "委派成员",
 	agenttools.ToolDiscoverMCPTools:          "查看外部工具",
 	agenttools.ToolCallMCPTool:               "调用外部工具",
 	agenttools.ToolThinking:                  "深度思考",
@@ -207,6 +208,7 @@ var toolDisplayNames = map[string]string{
 // (e.g., database_query exposes raw SQL which leaks implementation details).
 var toolHintSensitiveArgs = map[string]bool{
 	agenttools.ToolConsultProduct: true,
+	agenttools.ToolDelegateAgent:  true,
 	agenttools.ToolDatabaseQuery:  true,
 }
 

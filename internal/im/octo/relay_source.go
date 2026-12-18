@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,8 +100,7 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 	if !ok {
 		question = in.Content
 	}
-	// This check precedes selection. Check the active purpose and its
-	// stricter legacy policy before opening a thread and before sending.
+	// Recheck the original employee instruction before selection and sending.
 	if oi.RelayQuestionIntent(question) == "" {
 		return "", "", oi.ErrRelayDenied
 	}
@@ -144,74 +142,17 @@ func relayDisclosureSafe(raw string, question bool) bool {
 	return oi.RelayDisclosureSafe(raw, question)
 }
 
-// Bare domain-like tokens can also be qualified field names. Omit the whole
-// token, never just its hostname. All other disclosure checks still apply.
-var relayBareAddress = regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b`)
-
-var (
-	relayBodyToken  = regexp.MustCompile(`[^\p{Z}\t\n\r]+`)
-	relayLongNumber = regexp.MustCompile(`(?:[0-9０-９][ \x{3000}-]?){7,}[0-9０-９]`)
-)
-
-// Only omit addresses on labelled citation lines. Keep all other text
-// subject to the original checks. Never fetch the link or accept a URL alone.
-var relaySourceURL = regexp.MustCompile(`(?im)^([ \t]*(?:来源|参考来源|sources?)[ \t]*[:：][ \t]*)https?://[a-zA-Z0-9._~:/?#%&=+!-]+([ \t\r\n，。；（【]|$)`)
-
-// Only a labelled contact in a multi-line answer can be omitted. Native
-// mentions, malformed addresses and standalone contacts remain ineligible.
-var relayContact = regexp.MustCompile(`(?i)((?:邮件|邮箱|e-?mail)[ \t]*[:：]?[ \t]*)[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}([ \t\r\n，。；、！？）]|$)`)
-
-func relayAnswerBody(text string) string {
-	if len(text) <= 64<<10 && strings.Contains(text, "\n") && strings.Contains(text, "@") && !strings.ContainsAny(text, "<>") {
-		if _, sensitive := types.RedactSensitive(norm.NFKC.String(text)); !sensitive {
-			for _, line := range strings.Split(text, "\n") {
-				if strings.TrimSpace(line) != "" && !strings.Contains(line, "@") && !relaySourceURL.MatchString(line) {
-					text = relayContact.ReplaceAllString(text, "$1〔联系地址已隐藏〕$2")
-					break
-				}
-			}
-		}
-	}
-	if len(text) <= 64<<10 && strings.Contains(text, "\n") && !strings.ContainsAny(text, "@<>") && relaySourceURL.MatchString(text) {
-		if _, sensitive := types.RedactSensitive(norm.NFKC.String(text)); !sensitive {
-			for _, line := range strings.Split(text, "\n") {
-				if strings.TrimSpace(line) != "" && !relaySourceURL.MatchString(line) {
-					text = relaySourceURL.ReplaceAllString(text, "$1〔来源地址已隐藏〕$2")
-					break
-				}
-			}
-		}
-	}
-	normalized := norm.NFKC.String(text)
-	if _, sensitive := types.RedactSensitive(normalized); sensitive || strings.ContainsAny(normalized, "@<>") || strings.Contains(normalized, "://") {
-		return text
-	}
-	// Example identifiers and phone numbers are indistinguishable. Mask
-	// both, retaining the surrounding prose without guessing the type.
-	masked := relayLongNumber.ReplaceAllString(text, "〔长数字已隐藏〕")
-	if !relayDisclosureSafe(relayBareAddress.ReplaceAllString(norm.NFKC.String(masked), "…"), false) {
-		return text
-	}
-	if !relayBareAddress.MatchString(normalized) {
-		return masked
-	}
-	return relayBodyToken.ReplaceAllStringFunc(masked, func(part string) string {
-		if relayBareAddress.MatchString(norm.NFKC.String(part)) {
-			return "〔已隐藏疑似地址〕"
-		}
-		return part
-	})
-}
-
-// CheckRelayText rechecks the source authority and limits disclosure to an
-// actual excerpt of the inbound question or plain text returned to its origin.
+// Recheck authority in both directions. Only outgoing questions use
+// the disclosure policy. A reply is evidence, never an instruction.
 func (s *relaySource) CheckRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string) error {
 	return s.checkRelayText(ctx, t, o, original, direction, text, false)
 }
 
 func (s *relaySource) checkRelayText(ctx context.Context, t oi.RelayTarget, o oi.RelayOrigin, original, direction, text string, natural bool, assignments ...im.ProductAssignment) error {
 	if s == nil || s.source == nil || o != s.origin || original != s.original || t.TenantID != s.source.tenantID || !t.Enabled ||
-		(direction != "question" && direction != "answer") || !relayDisclosureSafe(text, direction == "question" && !natural) {
+		(direction != "question" && direction != "answer") ||
+		(direction == "answer" && !oi.ValidRelayAnswerText(text)) ||
+		(direction == "question" && !relayDisclosureSafe(text, !natural)) {
 		return oi.ErrRelayDenied
 	}
 	in, err := s.load(ctx)
@@ -274,18 +215,18 @@ func naturalRelayQuestion(original, proposed string) (string, bool) {
 	return "", false
 }
 
-// An extracted question is valid only for the precise assignment the Lead
-// made. Legacy receipts have no such proof and keep their original checks.
+// Bind the transport's normalized text to the exact task and recipient
+// selected by the Lead. Legacy receipts keep their original checks.
 func assignedRelayQuestion(original, folded string, t oi.RelayTarget, assignments []im.ProductAssignment) (string, bool) {
 	if len(assignments) == 0 {
 		return naturalRelayQuestion(original, folded)
 	}
-	native, ok := oi.ResolveLeadRelayQuestion(original, folded)
-	if !ok {
-		return "", false
-	}
 	for _, a := range assignments {
-		if a.Target == t && a.Question == native {
+		if a.Target != t {
+			continue
+		}
+		native, ok := oi.AuthorizeLeadRelay(original, a.Question, a.Intent, a.Authorization)
+		if ok && strings.Join(strings.Fields(norm.NFKC.String(native)), " ") == folded {
 			return native, true
 		}
 	}

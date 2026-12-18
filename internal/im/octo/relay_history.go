@@ -52,7 +52,7 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	if quote == "" && (row.UpdatedAt.After(before) || !f.uninterruptedTopic(ctx, row.CreatedAt, before, h.OriginalID)) {
 		return oi.ErrRelayDenied
 	}
-	if expert.Purpose() != "" || len(f.in.Assignments) > 0 {
+	if len(f.in.Assignments) > 0 {
 		current, e := f.load(ctx)
 		if e != nil {
 			return e
@@ -64,9 +64,6 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 		// A new question about the same product does not necessarily refer
 		// to the preceding task. A new operation always needs its own turn.
 		continuation := len(f.in.Assignments) == 1 && f.in.Assignments[0].ContinueTopic
-		if len(f.in.Assignments) == 0 {
-			continuation = oi.IsRelayContinuation(current.Question)
-		}
 		if oi.RelayQuestionIntent(current.Question) != oi.RelayConsult ||
 			(quote == "" && !continuation && !sameRelayQuestion(previous, current.Question)) {
 			return oi.ErrRelayTopicClosed
@@ -135,24 +132,22 @@ func (f *relayChannel) continueTopic(ctx context.Context, before time.Time, sele
 	}
 	lead := strings.HasPrefix(plan.Child, "lead:")
 	if lead {
+		// A deleted topic must never turn a prior action into a second request.
+		var action int64
+		if f.source.db.WithContext(ctx).Model(&relayClaim{}).Where("tenant_id=? AND kind=? AND request_key=? AND child LIKE ?", plan.TenantID, "lead_members", plan.RequestKey, "request:%").Count(&action).Error != nil || action > 0 {
+			return oi.ErrRelayDenied
+		}
 		q, ok = previousLeadQuestion(q, plan.Child)
 		if !ok {
 			return oi.ErrRelayDenied
 		}
 	}
-	if (!lead && strings.ContainsAny(q, ";；\n\r")) || (expert.Purpose() == "" && !relayDisclosureSafe(q, true)) ||
-		(expert.Purpose() != "" && oi.RelayQuestionIntent(q) != oi.RelayConsult) {
+	if (!lead && strings.ContainsAny(q, ";；\n\r")) || oi.RelayQuestionIntent(q) != oi.RelayConsult {
 		return oi.ErrRelayDenied
 	}
-	f.previousQuestion = strings.Join(strings.Fields(norm.NFKC.String(q)), " ")
-	if expert.Purpose() != "" {
-		f.previousQuestion = strings.TrimSpace(q)
-	}
+	f.previousQuestion = strings.TrimSpace(q)
 	if utf8.RuneCountInString(f.previousQuestion) > 240 {
-		if expert.Purpose() != "" {
-			return oi.ErrRelayDenied
-		}
-		f.previousQuestion = string([]rune(f.previousQuestion)[:240]) + "…（节选）"
+		return oi.ErrRelayDenied
 	}
 	f.followup, f.history = h.ID, h
 	f.previousGeneration = h.Generation

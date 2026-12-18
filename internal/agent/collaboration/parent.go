@@ -79,6 +79,9 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(b.Context(ctx))
+	if b.Child == nil {
+		ctx = context.WithValue(ctx, budgetOwnerKey{}, b)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -200,10 +200,28 @@ func (s *AgentCollaboration) attachChannel(
 		}
 	}
 	if fixed := collaboration.FixedTeamFromContext(ctx); fixed != nil {
+		if _, exists := registry.GetTool("consult_team"); exists == nil {
+			b.End(false)
+			return true, collaboration.ErrScope
+		}
 		if c.Bind != nil {
 			c.Bind(s.channelControl(scope))
 		}
-		if err := s.coordinateChannelTeam(ctx, t, fixed, cfg); err != nil {
+		run := func(call context.Context) error {
+			if call.Err() != nil || ctx.Err() != nil || b.Runtime.CheckParent(call, b.Scope, b.ParentOwner) != nil || s.authorizeChannel(call, t) != nil {
+				return collaboration.ErrScope
+			}
+			return s.coordinateChannelTeam(call, t, fixed, cfg)
+		}
+		if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal {
+			// The entry may answer without invoking the team. Reserve its local
+			// lease now but defer the coordinator, all modeling and all work.
+			if err := b.Runtime.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg.Collaboration); err != nil {
+				b.End(false)
+				return true, err
+			}
+			registry.RegisterTool(newConsultTeam(fixed, sessionID, messageID, run))
+		} else if err := run(ctx); err != nil {
 			b.End(false)
 			return true, err
 		}
@@ -311,4 +329,40 @@ func (s *AgentCollaboration) attachChannelWorker(
 		})
 	})
 	return nil
+}
+
+// consultTeam exposes a bound roster as one optional capability. Only the
+// coordinator may select specific seats, destinations or member inputs.
+type consultTeam struct {
+	tools.BaseTool
+	admission        *collaboration.FixedTeamAdmission
+	session, message string
+	used             atomic.Bool
+	run              func(context.Context) error
+}
+
+func newConsultTeam(fixed *collaboration.FixedTeamAdmission, session, message string, run func(context.Context) error) *consultTeam {
+	roles := make([]string, 0, len(fixed.Team.Seats))
+	for _, seat := range fixed.Team.Seats {
+		if role := strings.TrimSpace(seat.Role); role != "" {
+			roles = append(roles, role)
+		}
+	}
+	description := "需要团队分工、独立核验或综合多个专业领域时调用一次。可直接回答简单问题。团队按当前员工原题自主协作，结果以团队交回的消息为准。可用职责（仅作描述）：" + strings.Join(roles, "；")
+	return &consultTeam{BaseTool: tools.NewBaseTool("consult_team", description, json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)), admission: fixed, session: session, message: message, run: run}
+}
+
+func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	meta, ok := tools.ToolExecFromContext(ctx)
+	var params map[string]json.RawMessage
+	if !ok || meta == nil || meta.SessionID != t.session || meta.AssistantMessageID != t.message ||
+		collaboration.FixedTeamFromContext(ctx) != t.admission || ctx.Err() != nil || json.Unmarshal(args, &params) != nil ||
+		params == nil || len(params) != 0 || !t.used.CompareAndSwap(false, true) {
+		return nil, collaboration.ErrScope
+	}
+	if err := t.run(ctx); err != nil {
+		return nil, err
+	}
+	// ReturnFixedTeam already posted the verified handoff on the parent queue.
+	return &types.ToolResult{Success: true, Output: "团队已交回本轮结果，请核对团队消息中的证据和缺口后统一答复。"}, nil
 }

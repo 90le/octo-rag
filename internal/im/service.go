@@ -322,6 +322,7 @@ type inflightEntry struct {
 
 type inflightTarget struct {
 	sessionID, assistantMessageID string
+	endRenewal                    context.CancelFunc
 }
 
 type inflightContextKey struct{}
@@ -1727,8 +1728,14 @@ func (s *Service) checkAndClearStopMarker(ctx context.Context, userKey string) b
 func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
 	// Overlapping turns can create their messages out of order. An older turn
 	// may not install its target on a newer turn's cancel handle.
-	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok {
-		entry.target.Store(&inflightTarget{sessionID, messageID})
+	entry, _ := ctx.Value(inflightContextKey{}).(*inflightEntry)
+	if entry != nil {
+		leaseCtx, end := context.WithCancel(ctx)
+		target := &inflightTarget{sessionID: sessionID, assistantMessageID: messageID, endRenewal: end}
+		if previous := entry.target.Swap(target); previous != nil && previous.endRenewal != nil {
+			previous.endRenewal()
+		}
+		ctx = leaseCtx
 		if entry.native != nil {
 			s.publishNativeRun(ctx, *entry.native, messageID)
 			return
@@ -1741,8 +1748,10 @@ func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, 
 		return
 	}
 	val := sessionID + ":" + messageID
-	if err := s.redis.Set(ctx, RedisKeyInflight+userKey, val, 10*time.Minute).Err(); err != nil {
+	if err := s.redis.Set(ctx, RedisKeyInflight+userKey, val, inflightTTL).Err(); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to store inflight mapping: %v", err)
+	} else if entry != nil {
+		keepMapping(ctx, s.redis, RedisKeyInflight+userKey, val, false)
 	}
 }
 
@@ -1759,9 +1768,14 @@ func (s *Service) clearInflightMapping(ctx context.Context, userKey, sessionID, 
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok && entry.native != nil {
-		s.redis.ZRem(cleanup, entry.native.key(), entry.native.member(messageID))
-		return
+	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok {
+		if target := entry.target.Load(); target != nil && target.endRenewal != nil && target.sessionID == sessionID && target.assistantMessageID == messageID {
+			target.endRenewal()
+		}
+		if entry.native != nil {
+			s.redis.ZRem(cleanup, entry.native.key(), entry.native.member(messageID))
+			return
+		}
 	}
 	if err := releaseInflightTarget.Run(cleanup, s.redis, []string{RedisKeyInflight + userKey}, sessionID+":"+messageID).Err(); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to release inflight mapping: %v", err)
@@ -2397,6 +2411,9 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	}
 	if req.octoBinding != nil {
 		req.sources = &externalSources{}
+		if s.documentReader != nil {
+			req.sources.parse = s.documentReader.Read
+		}
 		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
 	}
 	if s.handleProductRelay(ctx, req) {
@@ -2514,7 +2531,15 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	// Never stream a child's output or an intermediate parent answer to IM.
 	streamDisabled := req.channel.OutputMode == "full"
 	var lead *leadConsultation
-	if len(req.productCapabilities) > 0 && collaboration.FixedTeamFromContext(ctx) == nil {
+
+	planConfig := types.CollaborationConfigFromContext(ctx)
+	fixedTeam := collaboration.FixedTeamFromContext(ctx)
+	if fixedTeam != nil && (planConfig == nil || planConfig.Mode != types.CollaborationModeAuto) {
+		// Fixed membership cannot be bypassed. The entry still owns files
+		// and source attribution from members chosen by the coordinator.
+		req.productCapabilities = nil
+	}
+	if len(req.productCapabilities) > 0 || (fixedTeam != nil && req.sources != nil) {
 		lead = s.newLeadConsultation(ctx, req)
 		defer lead.close()
 		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)
@@ -2551,6 +2576,10 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	answer, err := s.runQA(
 		ctx, req.session, question, req.agent, kbIDs, attachments, imageURLs, req.userKey, quote,
 	)
+	if lead != nil && lead.stopped.Load() {
+		progressResult = ProcessingStopped
+		return
+	}
 	teamFailed := false
 	if team != nil {
 		stopped, failed := team.seal(ctx)
@@ -2579,8 +2608,15 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 			s.newOutboundFileServiceResolver(req.tenant, req.agent, kbIDs)),
 		IsFinal: true,
 	}
+	// Never drop an external result silently when the parent could not
+	// synthesize it. A neutral terminal notice uses the same delivery owner,
+	// not the failed draft, its artifacts, or a second transport attempt.
+	externalFailure := lead != nil && teamFailed && err == nil && ctx.Err() == nil && strings.TrimSpace(answer) != "NO_REPLY"
+	if externalFailure {
+		reply.Content = "本次未能完成外部协作的核实与汇总。请先查看任务记录，避免重复提交。"
+	}
 	plan, planErr := currentTeamPlan(ctx)
-	if planErr != nil && err == nil {
+	if planErr != nil && err == nil && !externalFailure {
 		return
 	}
 	var finishText func(string) error
@@ -2608,12 +2644,16 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 	if lead != nil && lead.pending.Load() {
 		// Preserve the original transport owner, final reauthorization and
 		// receipt. Never fall back to a second send on an uncertain outcome.
-		if err != nil || ctx.Err() != nil || teamFailed || strings.TrimSpace(answer) == "NO_REPLY" {
+		if err != nil || ctx.Err() != nil || (teamFailed && !externalFailure) || strings.TrimSpace(answer) == "NO_REPLY" {
 			return
 		}
 		sendErr = lead.complete(reply.Content)
 	} else {
-		sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+		if req.sources.authorize(ctx) != nil {
+			sendErr = ErrScopeDenied
+		} else {
+			sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+		}
 	}
 	if finishText != nil && finishText(outputDeliveryState(sendErr)) != nil {
 		logger.Warnf(ctx, "[IM] Team reply receipt unconfirmed")
@@ -3587,7 +3627,7 @@ loop:
 	}
 
 	outCtx := imOutboundContext(ctx)
-	answer = renderExternalSources(ctx, answer)
+	answer = renderExternalSources(ctx, answer, assistantMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
 	answer = s.finalizeIMArtifacts(ctx, assistantMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
@@ -3875,7 +3915,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		answer = appendIMAuthNotice(answer, notice)
 	}
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
-	answer = renderExternalSources(ctx, answer)
+	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback)
 

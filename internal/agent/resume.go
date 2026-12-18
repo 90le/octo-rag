@@ -38,7 +38,7 @@ func (e *AgentEngine) Resume(
 			return nil, fmt.Errorf("snapshot round is inconsistent: blocked %d of %d calls, %d done",
 				p.BlockedIndex, len(p.Calls), len(p.Step.ToolCalls))
 		}
-		if wait && p.Calls[p.BlockedIndex].Name != "wait_agent" {
+		if wait && !isMemberWait(p.Calls[p.BlockedIndex]) {
 			return nil, fmt.Errorf("unsafe collaboration checkpoint")
 		}
 		if answered != nil && p.Calls[p.BlockedIndex].ID != answered.ToolCallID {

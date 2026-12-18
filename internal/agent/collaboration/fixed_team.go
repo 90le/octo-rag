@@ -36,6 +36,7 @@ type FixedTeamState struct {
 	Plan            FixedTeamPlan
 	Used            int
 	Questions       int
+	SharedBudget    bool `json:",omitempty"`
 	HandoffRevision int64
 	Handoff         string
 }
@@ -101,8 +102,11 @@ func (b *Binding) BindFixedTeam(ctx context.Context, plan FixedTeamPlan) error {
 		if currentTurnMemberCount(g) != 0 {
 			return ErrConflict
 		}
-		g.FixedTeam = &FixedTeamState{Plan: plan}
+		g.FixedTeam = &FixedTeamState{Plan: plan, SharedBudget: true}
 		if plan.independent() {
+			if err := g.reserveTasks(1); err != nil {
+				return err
+			}
 			g.FixedTeam.Used = 1
 		}
 		return nil
@@ -205,7 +209,10 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 			f.Questions++
 		}
 	}
-	if f.Used > FixedTeamTaskLimit || f.Questions > 5 {
+	if f.SharedBudget && f.Used > FixedTeamTaskLimit {
+		return ErrBudgetExceeded
+	}
+	if f.Used > FixedTeamTaskLimit || (!f.SharedBudget && f.Questions > 5) {
 		return ErrScope
 	}
 	return nil
@@ -244,8 +251,17 @@ func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, que
 			return ErrConflict
 		}
 	}
+	// A new follow-up consumes the same root allowance as a new seat.
+	// Duplicate keys returned above must not be charged again. Preserve the
+	// limits recorded by earlier releases for in-flight teams.
+	if g.FixedTeam.SharedBudget {
+		if g.FixedTeam.Used >= FixedTeamTaskLimit {
+			return ErrBudgetExceeded
+		}
+		g.FixedTeam.Used++
+	}
 	if m.Target.Kind == MemberOctoProduct {
-		if len(m.Runs) >= 3 || g.FixedTeam.Questions >= 5 {
+		if !g.FixedTeam.SharedBudget && (len(m.Runs) >= 3 || g.FixedTeam.Questions >= 5) {
 			return ErrScope
 		}
 		g.FixedTeam.Questions++

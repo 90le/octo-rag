@@ -58,7 +58,7 @@ Multica 的[渠道交互](https://github.com/multica-ai/multica/blob/9fd6afeb7b6
 - **请求与答复分开对账。** 远端按目标会话与请求编号提问，区分明确失败与结果未知。接收时核对来源和答复类型。见 [发送](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/main/bots/bot-group-remote.ts#L169-L237)、[回读与关联](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/main/bots/bot-group-remote-answers.ts#L66-L174)。
 - **先核对执行，再关闭工作。** 报告匹配执行批次，关闭前检查未完子任务和补充。人工答复需定位原问题。见 [执行报告](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/main/runtime/orchestration/db/dispatch-context/worker-report-settlement.ts#L66-L153)、[未决事项检查](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/main/runtime/rpc/methods/orchestration/messaging/bot-handoff-end.ts#L43-L88)、[人工回复](https://github.com/stablyai/orca/blob/ad85c5376c1e9792504544b1e7aa8464587570b6/src/main/bots/bot-items-owner.ts#L45-L110)。
 
-**业问取舍**　咨询产品 Bot 采用 `question` 的语义。产品方自行选工具，子任务不能转交原题，入口保留最终交付责任。无请求编号且无法唯一关联时保留未知状态。只停止等待时，不宣称对方已停止办理。
+**业问取舍**　外部智能体协作借鉴 `question` 的责任划分。主智能体组织可独立理解的任务，按需改写和补充背景。外部成员自主选工具，入口负责接收原始回复、判断证据、按预算继续委派和最终交付。业务办理绑定员工授权与回执，无需配置“仅知识”开关。无请求编号且无法唯一关联时保留未知状态。只停止等待时，不宣称对方已停止办理。
 
 ## T3 Code 如何呈现不同执行方
 
@@ -107,7 +107,7 @@ Multica 的[渠道交互](https://github.com/multica-ai/multica/blob/9fd6afeb7b6
 
 独立智能体之间可用 [A2A 1.0 规范第 4.1、4.4 节](https://a2a-protocol.org/v1.0.0/specification/)描述能力和工作进展。`AgentCard` 声明能力、接口和安全要求。对方可直接回复消息，也可返回可跟踪的 `Task`。已提交或执行中的任务可因等待输入或认证而中断，完成、失败、取消、拒绝是终态。
 
-**业问仅作 P2 参考。** 将来评估跨系统接入时，可对照产品能力档案与远端任务状态。当前方案沿用已授权的 Octo IM 群或子区，无需产品团队实现 A2A 服务。能力声明不授予访问权，远端完成也不能证明员工已收到答复。
+**标准 A2A 协议仅作 P2 参考。** 将来评估跨系统接入时，可对照产品能力档案与远端任务状态。当前方案沿用已授权的 Octo IM 群或子区，无需产品团队实现 A2A 服务。能力声明不授予访问权，远端完成也不能证明员工已收到答复。
 
 ## 三种方案的取舍
 

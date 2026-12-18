@@ -109,7 +109,7 @@ func relayRole(role string) bool {
 
 func (rule RelayRule) valid() bool {
 	if !rule.validExpert() || !slices.Contains([]string{"", "consult", "request"}, rule.Purpose) ||
-		!slices.Contains([]string{"", "strict", "group"}, rule.AudiencePolicy) || (rule.Purpose == "" && (rule.AudiencePolicy == "group" || rule.ConsultExpired)) {
+		!slices.Contains([]string{"", "strict", "group"}, rule.AudiencePolicy) {
 		return false
 	}
 	switch rule.Strategy {
@@ -388,7 +388,7 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 	if match {
 		// Exercise the same disclosure and final length checks as delivery,
 		// without resolving credentials or opening a transport.
-		expert := productExpert{background: view.Rule.BusinessContext, purpose: view.Rule.Purpose}
+		expert := productExpert{}
 		if _, prepareErr := expert.PrepareQuestion(req.Question); prepareErr != nil {
 			match, reason = false, "unsafe_question"
 		}

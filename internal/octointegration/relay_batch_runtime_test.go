@@ -287,3 +287,101 @@ func TestRelayBatchRuntimeLongSummary(t *testing.T) {
 		})
 	}
 }
+
+type batchLeadProbe struct {
+	*multiFixture
+	review func(context.Context)
+}
+
+func (m *batchLeadProbe) LeadBatchReviewer() RelayAnswerReviewer { return m }
+func (m *batchLeadProbe) ReviewRelayAnswer(ctx context.Context, _ []RelaySummarySource) (string, error) {
+	m.review(ctx)
+	return "两方材料已核实", ctx.Err()
+}
+
+func TestRelayBatchLeadDeliveryOwnsFinalBudget(t *testing.T) {
+	for _, mode := range []string{"delivered", "stop", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			root := time.Now().Add(45 * time.Second)
+			ctx, stop := context.WithDeadline(restartBatchContext(ctx, m, o), root)
+			defer stop()
+			cutoff := time.Now().Add(15 * time.Second)
+			seen := false
+			s.auth = &batchLeadProbe{m, func(c context.Context) {
+				seen = true
+				end, ok := c.Deadline()
+				require.True(t, ok && end.Equal(root))
+				var turns []RelayTurn
+				require.NoError(t, s.db.Find(&turns).Error)
+				require.Len(t, turns, 2)
+				for _, turn := range turns {
+					require.Equal(t, cutoff.Unix(), turn.Deadline)
+					require.Equal(t, "delivering", turn.State)
+				}
+				switch mode {
+				case "stop":
+					stop()
+				case "revoked":
+					m.input.Products = nil
+				}
+			}}
+			state, err := s.RunRelayBatch(ctx, o, "original", cutoff)
+			require.True(t, seen)
+			if mode != "delivered" {
+				require.Error(t, err)
+				require.Empty(t, m.deliveries)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "delivered", state)
+			require.Len(t, m.deliveries, 1)
+		})
+	}
+}
+
+type waitingSecondMember struct{ *multiFixture }
+
+func (f *waitingSecondMember) SyncReplies(ctx context.Context, t RelayTarget, child, q string, after uint32) (RelayReplyPage, error) {
+	if t.GroupID == "dedicated-two" {
+		return RelayReplyPage{Complete: true}, nil
+	}
+	return f.multiFixture.SyncReplies(ctx, t, child, q, after)
+}
+
+func TestRelayBatchWaitAnswerRetainsOnlyConfirmed(t *testing.T) {
+	for _, mode := range []string{"answer", "stop", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			s = NewStore(s.db).Relay(&waitingSecondMember{m})
+			wait := func(_ context.Context, ready uint32, total int, _ bool) (uint32, bool, error) {
+				require.Equal(t, 2, total)
+				if ready&2 == 0 {
+					return ready, false, nil
+				}
+				if mode == "stop" {
+					return 0, false, context.Canceled
+				}
+				if mode == "invalid" {
+					return 7, true, nil
+				}
+				return ready, true, nil
+			}
+			for range 2 {
+				state, err := s.RunRelayBatchWithWait(ctx, o, "original", time.Now().Add(time.Minute), wait)
+				if mode == "answer" {
+					require.NoError(t, err)
+					require.Equal(t, "delivered", state)
+					require.Len(t, m.deliveries, 1)
+					require.Contains(t, m.deliveries[0].text, "Example】\n\n已启用")
+					require.Contains(t, m.deliveries[0].text, "Beta】\n\n未取得可核实内容")
+					require.NotContains(t, m.deliveries[0].text, "未启用")
+				} else {
+					require.NotEqual(t, "delivered", state)
+					require.Empty(t, m.deliveries)
+				}
+			}
+		})
+	}
+}

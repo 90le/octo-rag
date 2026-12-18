@@ -205,7 +205,6 @@ func selectCutoverLead(t *testing.T, f *relayFlow, in im.ProductRelayInput) im.P
 	require.Zero(t, f.asks.Load())
 	in.Discover = nil
 	in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
-	in.Assess = func(context.Context, string, string) (string, error) { return "accepted", nil }
 	in.Review = func(_ context.Context, body string) (string, error) {
 		require.Contains(t, body, "参考设置说明")
 		return "参考设置说明", nil

@@ -20,7 +20,7 @@ import (
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
 	started := time.Now()
 	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil || in.Message.ChatType != im.ChatTypeGroup ||
-		in.Recheck == nil || in.Reply == nil || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
+		in.Recheck == nil || (in.Reply == nil && in.Collect == nil) || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
 		return false, nil
 	}
 	db := a.db.WithContext(ctx)
@@ -36,7 +36,28 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, err
 	}
+	// Only the same live fixed parent may add a new seat. Its original
+	// receipt stays fenced against every other parent and legacy replay.
+	if claimed != 0 && strings.HasPrefix(prior.Child, "fixed:") {
+		if in.Fixed == nil || in.Discover != nil || prior.Child != fixedParentKey(in.Fixed) {
+			return true, oi.ErrRelayDenied
+		}
+		claimed = 0
+	}
 	recoverLead := claimed != 0 && strings.HasPrefix(prior.Child, "lead:")
+	total, _ := im.ExternalTurnBudget(in.MaxIterations)
+	if in.Fixed == nil && len(in.Assignments) > total {
+		return true, oi.ErrRelayDenied
+	}
+	additional := in.Collect != nil
+	if additional {
+		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) >= total {
+			return true, oi.ErrRelayDenied
+		}
+		recoverLead = false
+	} else if len(in.PriorTargets) > 0 {
+		return true, oi.ErrRelayDenied
+	}
 	if claimed != 0 {
 		// A Lead's interrupted receipt is not a legacy relay. Never invoke a
 		// fresh decision model or emit a second reply on this replay.
@@ -55,7 +76,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if !in.AllowsProductInquiry() {
 		return false, nil
 	}
-	if len(in.Assignments) > 0 && (claimed != 0 || in.Discover != nil || (in.Fixed == nil && in.Review == nil)) {
+	if !additional && len(in.Assignments) > 0 && (claimed != 0 || in.Discover != nil || (in.Fixed == nil && in.Review == nil)) {
 		return true, oi.ErrRelayDenied
 	}
 	if in.Fixed != nil && (claimed != 0 || (in.Discover == nil && len(in.Assignments) == 0)) {
@@ -108,9 +129,15 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if recoverLead {
+		var snapshot relayClaim
+		if db.Where("tenant_id=? AND kind='lead_members' AND request_key=?", a.tenantID, prior.RequestKey).Limit(1).Find(&snapshot).Error != nil {
+			return true, oi.ErrRelayDenied
+		}
+		if snapshot.Seq > 1 {
+			return true, f.recoverMembers(ctx, prior, snapshot, original)
+		}
 		target, ok := f.candidates[prior.TargetID]
-		question, valid := previousLeadQuestion(original, prior.Child)
-		if !ok || !valid || target.Revision != prior.Revision || in.Recheck(ctx) != nil {
+		if !ok || target.Revision != prior.Revision || in.Recheck(ctx) != nil {
 			return true, oi.ErrRelayDenied
 		}
 		turns, e := f.store.ExistingRelayTurns(ctx, a.tenantID, o, f.original)
@@ -118,8 +145,21 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			(turns[0].State != "ready" && turns[0].State != "waiting") || time.Now().Unix() >= turns[0].Deadline {
 			return true, oi.ErrRelayDenied
 		}
+		question, valid := previousLeadQuestion(original, prior.Child)
+		if !valid {
+			question, valid = f.readDelegatedQuestion(ctx, target, turns[0], original, prior.Child)
+			if !valid {
+				return true, oi.ErrRelayDenied
+			}
+		}
 		f.recoverTurn = turns[0].ID
 		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
+		if strings.HasPrefix(snapshot.Child, "request:") {
+			if approved, ok := oi.AuthorizeLeadRelay(original, question, oi.RelayRequest, original); !ok || approved != question {
+				return true, oi.ErrRelayDenied
+			}
+			in.Assignments[0].Intent, in.Assignments[0].Authorization = oi.RelayRequest, original
+		}
 		f.in.Assignments = in.Assignments
 		input, err = f.LoadRelayInput(ctx, a.tenantID, o, f.original)
 		if err != nil {
@@ -160,7 +200,13 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		f.localMiss = true
 		input.LocalInsufficient = true
 	}
-	newTopic := strings.Contains(original, "新话题") || strings.Contains(original, "重新开始")
+	if additional {
+		return true, f.collectAdditional(ctx, prior)
+	}
+	newTopic := len(in.Assignments) == 0 && (strings.Contains(original, "新话题") || strings.Contains(original, "重新开始"))
+	if len(in.Assignments) == 1 && in.Assignments[0].Intent == oi.RelayRequest {
+		newTopic = true
+	}
 	// A newly delegated task cannot be blocked by legacy follow-up phrasing.
 	// Context is opt-in and cannot change the authorized recipient.
 	continuing := len(in.Assignments) == 1 && in.Assignments[0].ContinueTopic
@@ -292,6 +338,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 				return true, oi.ErrRelayDenied
 			}
 		}
+		if in.ExternalSlots > 0 {
+			policy.MaxConcurrency = min(policy.MaxConcurrency, in.ExternalSlots)
+		}
 		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds})
 	case "product", "product_first":
 		if !f.selectTarget(d) {
@@ -331,7 +380,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if in.Fixed != nil {
 		return true, f.bindFixedProducts(ctx, deadline)
 	}
-	durable, err := f.pinPlan(ctx)
+	// The bounded root survives the shorter remote collection phase only.
+	// Cancellation always comes from the authenticated parent.
+	ctx, stopRoot := context.WithDeadline(ctx, rootDeadline)
+	defer stopRoot()
+	durable, err := f.pinPlan(ctx, deadline, window.CollectBy)
 	if err != nil {
 		return true, err
 	}
@@ -339,7 +392,16 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		in.Progress()
 	}
 	if len(f.products) > 0 {
-		status, e := s.RunRelayBatch(ctx, o, f.original, deadline)
+		var wait oi.RelayBatchWait
+		if len(in.Assignments) > 0 && in.Review != nil {
+			initial, e := f.openRelayWindow(ctx, deadline)
+			if e != nil {
+				return true, e
+			}
+			wait = f.batchWait(initial)
+			s = f.store.Relay(waitingBatchChannel{f})
+		}
+		status, e := s.RunRelayBatchWithWait(ctx, o, f.original, deadline, wait)
 		if e == nil && status != "delivered" {
 			e = oi.ErrRelayDenied
 		}
@@ -379,7 +441,7 @@ func (f *relayChannel) selectTarget(d oi.RelayDecision) bool {
 
 // Reserve the whole selection before the first native write. A replay cannot
 // silently switch from one product to another or fan out after a rule edit.
-func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
+func (f *relayChannel) pinPlan(ctx context.Context, deadlines ...time.Time) (bool, error) {
 	parts := []string{f.origin.UserID, f.origin.ScopeID, f.origin.SessionID, strconv.FormatInt(f.origin.Generation, 10), strconv.Itoa(len(f.products))}
 	if f.followup != "" {
 		parts = append(parts, f.followup, f.previousQuestion)
@@ -393,7 +455,12 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	// process seeing a new plan cannot fall back to the legacy sender.
 	legacy := row
 	durable := f.source.productExecutor != nil && len(f.products) == 0
-	if len(f.in.Assignments) > 0 {
+	if f.in.Fixed != nil {
+		row.Child = fixedParentKey(f.in.Fixed)
+		if row.Child == "" {
+			return false, oi.ErrRelayDenied
+		}
+	} else if len(f.in.Assignments) > 0 {
 		for _, part := range f.in.Assignments {
 			row.Child = relayKey("lead", part.Question, row.Child)
 		}
@@ -403,8 +470,6 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 			q := strings.TrimSpace(f.in.Assignments[0].Question)
 			row.Child += ":" + relayKey(q) + ":" + strconv.Itoa(len(q))
 		}
-	} else if fixed := f.in.Fixed; fixed != nil {
-		row.Child = relayKey("fixed", fixed.Team.ID, strconv.FormatInt(fixed.Team.Revision, 10), fixed.Parent.Scope.ID, row.Child)
 	} else if durable {
 		row.Child = relayKey("member", row.Child)
 	}
@@ -416,6 +481,9 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 		}
 		return durable, nil
 	}
+	if f.in.Fixed == nil && len(f.in.Assignments) > 0 && len(deadlines) > 0 {
+		return durable, f.pinLeadMembers(ctx, row, deadlines[0], deadlines[1:]...)
+	}
 	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil || result.RowsAffected == 1 {
 		return durable, result.Error
@@ -423,6 +491,9 @@ func (f *relayChannel) pinPlan(ctx context.Context) (bool, error) {
 	var stored relayClaim
 	if db.Where("tenant_id = ? AND kind = ? AND request_key = ?", row.TenantID, row.Kind, row.RequestKey).Take(&stored).Error != nil {
 		return false, oi.ErrRelayDenied
+	}
+	if f.in.Fixed != nil && stored.Child == row.Child {
+		return false, nil
 	}
 	if f.in.Fixed != nil || len(f.in.Assignments) > 0 {
 		return false, oi.ErrRelayDenied
@@ -483,4 +554,64 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 		_ = s.Advance(stop, tenant, o, step.TurnID, "cancelled", "", 0)
 	}
 	return err
+}
+
+// A composed task cannot be recovered by slicing the employee's original.
+// Read the authenticated outgoing message without another write. The sender,
+// recipient, sequence and byte digest must all agree with the frozen plan.
+// pinPlan subsequently checks the whole plan including the original scope.
+func (f *relayChannel) readDelegatedQuestion(ctx context.Context, t oi.RelayTarget, turn oi.RelayTurn, original, proof string) (string, bool) {
+	if turn.TenantID != t.TenantID || turn.OriginalID != f.original || len(strings.Split(proof, ":")) != 4 {
+		return "", false
+	}
+	var thread struct{ SubareaID string }
+	if f.source.db.WithContext(ctx).Table("octo_relay_threads").Select("subarea_id").
+		Where("tenant_id=? AND id=? AND target_id=? AND target_revision=? AND group_id=?", t.TenantID, turn.ThreadID, t.ID, t.Revision, t.GroupID).
+		Take(&thread).Error != nil || thread.SubareaID == "" {
+		return "", false
+	}
+	n, err := f.native(ctx, t)
+	if err != nil {
+		return "", false
+	}
+	seq, err := n.startSeq(ctx, t, thread.SubareaID, turn.QuestionID)
+	if err != nil || seq == 0 {
+		return "", false
+	}
+	page, err := n.Adapter.ReadRelayPage(ctx, t.GroupID, thread.SubareaID, seq-1)
+	if err != nil || len(page) == 0 {
+		return "", false
+	}
+	m := page[0]
+	if m.Seq != seq || m.ID != turn.QuestionID || m.SenderID != n.Adapter.uid || m.Type != 1 || !m.explicitMention || m.ambiguousRecipient || m.MentionUID != t.BotUID || m.QuoteID != "" {
+		return "", false
+	}
+	text, ok := strings.CutPrefix(m.Text, "@"+t.BotUID+" ")
+	if !ok {
+		return "", false
+	}
+	// Older connections can add a fixed business context before the task.
+	// Recover only the bytes whose digest matches, then reproduce the exact wire body.
+	fields := strings.Split(proof, ":")
+	length, err := strconv.Atoi(fields[3])
+	if err != nil || length <= 0 || length > len(text) {
+		return "", false
+	}
+	candidate := text[len(text)-length:]
+	if relayKey(candidate) != fields[2] {
+		return "", false
+	}
+	q, ok := oi.LeadRelayQuestion(original, candidate)
+	if !ok || q != candidate {
+		return "", false
+	}
+	expert, err := f.store.ExternalExpert(ctx, t)
+	if err != nil {
+		return "", false
+	}
+	prepared, err := expert.PrepareQuestion(q)
+	if err != nil || prepared != text {
+		return "", false
+	}
+	return q, true
 }

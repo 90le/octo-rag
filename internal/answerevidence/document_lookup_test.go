@@ -148,8 +148,8 @@ func TestDocumentLookupKeepsDistinctProofObligations(t *testing.T) {
 	require.Equal(t, IntentRelease, Classify("合同的最新版本在哪个文件？另外请核实项目的最新官方发布"))
 	require.Equal(t, IntentRelease, Classify("合同管理系统最新版本是什么？"))
 	require.Equal(t, IntentRelease, Classify("最新版更新了什么？标明文件名"))
-	require.Equal(t, IntentIntegration, Classify("产品是否支持导出，列出文件名"))
-	require.Equal(t, IntentIntegration, Classify("支持导出吗？列出文件名"))
+	require.Equal(t, IntentNone, Classify("产品是否支持导出，列出文件名"))
+	require.Equal(t, IntentNone, Classify("支持导出吗？列出文件名"))
 	for _, query := range []string{
 		"如何实现的？请标出文件名和行号",
 		"仓库的哪个文件定义了收集流程？",

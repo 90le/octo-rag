@@ -112,6 +112,12 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	require.Contains(t, match, "\"proposed_question\":\"Demo 如何同步？\\n举个例子？\"")
 	require.NotContains(t, match, rule.BusinessContext)
 	require.Equal(t, 1, model.calls)
+	body["question"] = "Example 如何采购"
+	require.Contains(t, simulate(), `"candidate":true`)
+	require.Equal(t, 2, model.calls)
+	body["question"] = "帮我导出上周报表"
+	require.Contains(t, simulate(), `"proposed_question":"帮我导出上周报表"`)
+	require.Equal(t, 3, model.calls)
 	body["no_delegation"] = true
 	require.Contains(t, simulate(), "local_only")
 	body["no_delegation"] = false
@@ -123,7 +129,7 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	channelOn = true
 	require.NoError(t, s.db.Exec("UPDATE im_channels SET agent_id='different'").Error)
 	require.NotContains(t, simulate(), "proposed_question")
-	require.Equal(t, 1, model.calls)
+	require.Equal(t, 3, model.calls)
 	var n int64
 	require.NoError(t, s.db.Model(&RelayTurn{}).Count(&n).Error)
 	require.Zero(t, n)

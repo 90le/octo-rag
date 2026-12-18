@@ -34,6 +34,7 @@ func (m relayReviewModel) Chat(_ context.Context, msgs []chat.Message, opts *cha
 func TestRelayReviewRequiresAttributableEvidence(t *testing.T) {
 	one, err := relayAnswerSource("产品甲", "甲的周期", RelayReplyResult{Status: "ready", Text: "按自然月去重", Files: []string{"file-secret"}})
 	require.NoError(t, err)
+	require.Equal(t, []string{"file-secret"}, one.FileMessageIDs)
 	two := RelaySummarySource{DisplayName: "产品乙", Text: "按自然日去重"}
 	sources := []RelaySummarySource{one, two}
 	for _, tc := range []struct {
@@ -60,11 +61,12 @@ func TestRelayReviewRequiresAttributableEvidence(t *testing.T) {
 }
 
 func TestRelayReviewActionDoesNotClaimReceipt(t *testing.T) {
-	for text, want := range map[string]string{"已受理": "尚未确认办理完成", "等待本人确认": "本人确认或审批", "已导出": "尚未独立核实", "结果未知": "不要重复提交", "权限不足": "未受理"} {
-		answer, partial, err := SynthesizeRelayAnswer(t.Context(), nil, "帮我导出项目甲上周报表", []RelaySummarySource{{DisplayName: "产品甲", Text: text, Files: 1}})
+	for _, text := range []string{"已受理", "等待本人确认", "已导出", "结果未知", "权限不足", "状态 X-9 见 <https://example.invalid/report>"} {
+		answer, partial, err := SynthesizeRelayAnswer(t.Context(), nil, "帮我导出项目甲上周报表", []RelaySummarySource{{DisplayName: "产品甲", Intent: RelayRequest, Text: text, Files: 1}})
 		require.NoError(t, err)
 		require.True(t, partial)
-		require.Contains(t, answer, want)
+		require.Contains(t, answer, text)
+		require.Contains(t, answer, "未独立核实")
 		require.Contains(t, answer, "未转发")
 	}
 }
@@ -102,7 +104,14 @@ func TestRelayReviewUnrelatedOrInvalidMaterial(t *testing.T) {
 	require.Contains(t, answer, "未能回答当前问题")
 	require.NotContains(t, answer, "年度报表")
 	require.NotEmpty(t, input)
-	for _, bad := range []string{"https://example.invalid", "私有凭据", "```"} {
+	for _, body := range []string{"https://example.invalid", "报告【版本】", "联系方式：help@example.invalid", "```"} {
+		src.Text = body
+		input = ""
+		_, _, err = SynthesizeRelayAnswer(t.Context(), m, question, []RelaySummarySource{src})
+		require.NoError(t, err)
+		require.Contains(t, input, body)
+	}
+	for _, bad := range []string{"\x00", "\xff"} {
 		src.Text = bad
 		input = ""
 		_, _, err = SynthesizeRelayAnswer(t.Context(), m, question, []RelaySummarySource{src})

@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -24,8 +25,18 @@ func (r RelayMemberReceipt) matches(turn RelayTurn, thread relayThread) bool {
 // StartRelayMember performs only the initial question. It never calls an
 // employee delivery method, even when the transport replies immediately.
 func (s *RelayStore) StartRelayMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time) (RelayMemberReceipt, error) {
+	return s.startMember(ctx, target, o, original, deadline, false)
+}
+
+// StartAdditionalRelayMember uses the target-bound turn claim, never the
+// original single-answer key. The caller must have pinned the expanded roster.
+func (s *RelayStore) StartAdditionalRelayMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time) (RelayMemberReceipt, error) {
+	return s.startMember(ctx, target, o, original, deadline, true)
+}
+
+func (s *RelayStore) startMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time, additional bool) (RelayMemberReceipt, error) {
 	ref := RelayMemberReceipt{Target: target, Original: original}
-	step, err := s.startSingleRelay(ctx, target.TenantID, o, original, deadline, &target)
+	step, err := s.startSingleRelay(ctx, target.TenantID, o, original, deadline, &target, additional)
 	ref.TurnID = step.TurnID
 	if step.Status == "unknown" {
 		return ref, ErrRelayInFlight
@@ -124,4 +135,15 @@ func (s *RelayStore) DeliverRelayMember(ctx context.Context, o RelayOrigin, ref 
 		return SingleRelayStep{}, ErrRelayDenied
 	}
 	return s.resumeSingleRelay(ctx, ref.Target.TenantID, o, ref.TurnID, &ref)
+}
+
+// MatchesRelayMemberEvidence authenticates the original observation before
+// a new question can reuse that remote subarea.
+func MatchesRelayMemberEvidence(t RelayTarget, turn RelayTurn, child string, page RelayReplyPage) bool {
+	span, err := readReplySpan(page, t, child, turn.QuestionID, 0)
+	if err != nil || span.terminal.Seq == 0 || span.terminal.Seq != turn.CursorSeq {
+		return false
+	}
+	raw, err := json.Marshal(span.parts)
+	return err == nil && turn.AnswerRef == relayDigest(turn.ID, turn.QuestionID, string(raw))
 }

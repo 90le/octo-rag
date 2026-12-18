@@ -162,7 +162,7 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	a, ok := s.auth.(MultiRelayAdapter)
 	if !ok || p == nil || p.Runtime == nil || p.Child != nil || p.Closing || c == nil || c.Reauthorize == nil ||
 		c.Platform != "octo" || c.ChannelID != o.ChannelID || c.ScopeID != o.ScopeID || c.SessionID != o.SessionID || c.SenderID != o.UserID ||
-		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(3*time.Minute)) {
+		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)) {
 		return nil, ErrRelayDenied
 	}
 	g, err := p.Runtime.Store.Read(ctx, p.Scope)
@@ -257,7 +257,7 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 			if err != nil {
 				return empty, ErrRelayDenied
 			}
-			text, err := relayMaterial(raw)
+			text, err := localRelayMaterial(raw)
 			if err != nil {
 				return empty, err
 			}
@@ -320,13 +320,4 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		}
 		delay = min(delay*2, 4*time.Second)
 	}
-}
-
-// No source may manufacture another section's identity.
-func relayMaterial(raw string) (string, error) {
-	text, err := relayAnswerText(raw)
-	if err != nil || strings.ContainsAny(text, "【】") {
-		return "", ErrRelayDenied
-	}
-	return text, nil
 }

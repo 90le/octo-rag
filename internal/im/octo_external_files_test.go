@@ -1,0 +1,147 @@
+package im
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type externalFileTestAdapter struct {
+	*stageTestAdapter
+	allowed bool
+}
+
+func (a *externalFileTestAdapter) CheckExternalOriginal(_ context.Context, _, _, _, _, target string, revision int64) error {
+	if !a.allowed || target != "approved" || revision != 3 {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func TestExternalFileSelectionUsesOnlyNativeReferences(t *testing.T) {
+	s := &externalSources{}
+	active := true
+	body := "test"
+	candidate := ExternalAgentFile{Name: "report.md", TargetID: "approved", Revision: 3, Proof: "p", Size: 4, Check: func(context.Context) error {
+		if !active {
+			return ErrScopeDenied
+		}
+		return nil
+	}, Read: func(context.Context) ([]byte, error) { return []byte(body), nil }}
+	ref := s.registerFile(candidate)
+	require.NotEmpty(t, ref)
+	require.Equal(t, ref, s.registerFile(candidate))
+	got, err := s.ReadFile(t.Context(), ref)
+	require.NoError(t, err)
+	require.Equal(t, "test", got)
+	body = "edit"
+	_, err = s.ReadFile(t.Context(), ref)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	body = "test"
+	active = false
+	_, err = s.ReadFile(t.Context(), ref)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	require.ErrorIs(t, s.SelectFiles([]string{ref, ref}, false), ErrScopeDenied)
+	require.ErrorIs(t, s.SelectFiles([]string{"invented"}, false), ErrScopeDenied)
+	require.NoError(t, s.SelectFiles([]string{ref}, true))
+	require.ErrorIs(t, s.SelectFiles([]string{ref}, false), ErrScopeDenied)
+}
+
+func TestExternalFileOriginalsAndReceipts(t *testing.T) {
+	f := newResendFixture(t)
+	db := f.service.db
+	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}))
+	files := &editObjects{resendFiles: f.files}
+	f.service.defaultFileSvc = files
+	collector := appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{})
+	f.service.ConfigureArtifactCollector(collector)
+	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
+	f.service.messageService = msgs
+	req := f.admit(t, "owner", "group", "请发送所有文件 report.txt、summary.txt 和 local.txt", "")
+	transport := &externalFileTestAdapter{&stageTestAdapter{f.transport, func(name string) error {
+		if name == "summary.txt" {
+			return teamFileFailure{}
+		}
+		return nil
+	}}, true}
+	req.octoBinding.adapter = transport
+	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
+	require.NoError(t, err)
+	stage := &textOutputStage{}
+	src := &externalSources{}
+	ctx := f.service.businessContext(req.ctx, req, req.scope)
+	ctx = context.WithValue(ctx, externalSourcesKey{}, src)
+	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+	ctx = context.WithValue(ctx, textOutputKey{}, stage)
+	bindTextOutput(ctx, msg)
+	allow := func(context.Context) error { return nil }
+	local, err := collector.PersistDeliveredText(ctx, msg.SessionID, msg.ID, req.octoBinding.tenantID, "local.txt", []byte("local"), allow)
+	require.NoError(t, err)
+	stage.files = types.MessageArtifacts{local}
+	require.NoError(t, req.octoBinding.commitOutputBatch(ctx, msg, stage.files, true, true, 0))
+	var refs []string
+	for _, name := range []string{"report.txt", "summary.txt", "unused.txt"} {
+		ref := src.registerFile(ExternalAgentFile{Name: name, TargetID: "approved", Revision: 3, Proof: name, Check: allow, Read: func(context.Context) ([]byte, error) { return []byte(name), nil }})
+		require.NotEmpty(t, ref)
+		refs = append(refs, ref)
+	}
+	require.NoError(t, src.SelectFiles(refs[:2], false))
+	summary, handled := f.service.deliverExternalFiles(ctx, msg, nil)
+	require.True(t, handled)
+	require.Contains(t, summary, "summary.txt")
+	require.Equal(t, [][]byte{[]byte("report.txt")}, f.transport.sent)
+	msg.IsCompleted = true
+	require.NoError(t, msgs.UpdateMessage(ctx, msg))
+	recordOctoOutputs(ctx, msg, nil)
+	pointer, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Len(t, pointer.Hashes, 3)
+	require.Equal(t, local.ContentHash, pointer.Hashes[0])
+	require.Equal(t, []string{"sent", "failed"}, pointer.States[1:])
+	// A later receipt has no live member ticket. Re-open only the explicitly
+	// selected original and preserve the already confirmed local and remote files.
+	// The wire quote carries the native decimal ID, never the internal
+	// inbox key. Only the verified adapter can translate between them.
+	require.Equal(t, "octo:bot:1", req.msg.MessageID)
+	retry := f.admit(t, "owner", "group", "重发文件 3", "1")
+	retry.octoBinding.adapter = transport
+	transport.check = func(string) error { return nil }
+	f.service.executeQARequest(retry)
+	require.Equal(t, 1, f.transport.lookups)
+	require.Equal(t, [][]byte{[]byte("report.txt"), []byte("summary.txt")}, f.transport.sent)
+	transport.allowed = false
+	_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	denied := f.admit(t, "owner", "group", "重发文件 2", "1")
+	denied.octoBinding.adapter = transport
+	f.service.executeQARequest(denied)
+	require.Equal(t, 2, f.transport.lookups)
+	require.Len(t, f.transport.sent, 2)
+}
+
+func TestExternalFileDocumentUsesApprovedReader(t *testing.T) {
+	active := true
+	s := &externalSources{parse: func(_ context.Context, r *types.ReadRequest) (*types.ReadResult, error) {
+		require.Equal(t, "pptx", r.FileType)
+		require.Equal(t, "report.pptx", r.FileName)
+		require.Equal(t, []byte("slides"), r.FileContent)
+		return &types.ReadResult{MarkdownContent: "第一张幻灯片"}, nil
+	}}
+	ref := s.registerFile(ExternalAgentFile{Name: "report.pptx", Size: 6, TargetID: "agent", Revision: 1, Proof: "proof", Check: func(context.Context) error {
+		if !active {
+			return ErrScopeDenied
+		}
+		return nil
+	}, Read: func(context.Context) ([]byte, error) { return []byte("slides"), nil }})
+	require.NotEmpty(t, ref)
+	got, err := s.ReadFile(t.Context(), ref)
+	require.NoError(t, err)
+	require.Equal(t, "第一张幻灯片", got)
+	active = false
+	_, err = s.ReadFile(t.Context(), ref)
+	require.ErrorIs(t, err, ErrScopeDenied)
+}

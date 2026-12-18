@@ -36,7 +36,8 @@ func (e InternalExpert) Matches(question string) bool {
 	return match
 }
 
-// Excludes rejects questions matching the configured negative examples.
+// Excludes is a legacy example diagnostic for previews and benchmarks.
+// It must not remove a member from the Lead’s authorized roster.
 func (e InternalExpert) Excludes(question string) bool {
 	// A multi-part question by itself is not a negative example. Check
 	// the whole request and its clauses independently of positive matching.

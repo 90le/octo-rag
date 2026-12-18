@@ -26,6 +26,7 @@ export interface RelayRule {
   short_name?: string
   responsibility: string
   business_context?: string
+  // Legacy rule metadata only. Never import or edit these terms.
   answer_exclusions?: string[]
   reuse_policy?: 'auto' | 'fresh'
   aliases: string[]
@@ -42,7 +43,7 @@ export type RelayView = RelayTarget & {
   active_rule?: RelayRule
   history?: number[]
 }
-export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'answer_exclusions' | 'positive_examples' | 'negative_examples'>
+export type RelayProfile = Pick<RelayRule, 'name' | 'responsibility' | 'business_context' | 'positive_examples' | 'negative_examples'>
   & Partial<Pick<RelayRule, 'short_name' | 'aliases' | 'exclusions'>>
 export type RelayProfilePreview = RelayProfile & { knowledge_date?: string }
 export type RelayBot = { bot_uid: string; name: string }
@@ -65,7 +66,6 @@ interface RelayConfirmation {
   revision: number
   confirmation_token: string
   consult_expired: boolean
-  purpose: NonNullable<RelayRule['purpose']>
   audience_policy: NonNullable<RelayRule['audience_policy']>
 }
 type RelayState = Pick<RelayTarget, 'enabled' | 'revision'>

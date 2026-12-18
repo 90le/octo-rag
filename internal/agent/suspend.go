@@ -201,13 +201,16 @@ func (e *AgentEngine) RestrictSuspensionToCollaboration() {
 // snapshotFunc returns the ToolExecContext.Snapshot hook for call i, or nil
 // when this call cannot suspend the run.
 func (e *AgentEngine) snapshotFunc(i int, toolName string) func() ([]byte, int, error) {
-	if !e.suspendable || (e.collaborationOnlySuspension && toolName != "wait_agent") {
+	if !e.suspendable || (e.collaborationOnlySuspension && toolName != "wait_agent" && toolName != "delegate_agent") {
 		return nil
 	}
 	return func() ([]byte, int, error) {
 		snap, err := e.snapshot(i)
 		if err != nil {
 			return nil, 0, err
+		}
+		if toolName == "delegate_agent" && (i < 0 || i >= len(snap.PendingRound.Calls) || !isMemberWait(snap.PendingRound.Calls[i])) {
+			return nil, 0, fmt.Errorf("only a member wait can suspend this operation")
 		}
 		data, err := json.Marshal(snap)
 		if err != nil {
@@ -296,4 +299,17 @@ func suspensionOf(call types.ToolCall) *types.PromptSuspension {
 		return nil
 	}
 	return call.Result.Suspend
+}
+
+// Only the read-only wait action can be replayed from a member checkpoint.
+// Reject duplicate keys, extra fields and any pending assignment or send.
+func isMemberWait(c PendingCall) bool {
+	if c.Name == "wait_agent" {
+		return true
+	}
+	if c.Name != "delegate_agent" {
+		return false
+	}
+	var compact bytes.Buffer
+	return json.Compact(&compact, []byte(c.Arguments)) == nil && compact.String() == `{"action":"wait"}`
 }

@@ -26,7 +26,7 @@ func TestClassifyKeepsSourceFactsSeparateFromReleaseQuestions(t *testing.T) {
 		{"apiSecretsForRequest 在哪个文件、如何实现？", IntentSource},
 		{"octo-android 最新版本更新了什么？", IntentRelease},
 		{"Octo 安卓版本是多少？", IntentRelease},
-		{"Octo 支持 Codex 接入 IM Bot 吗？", IntentIntegration},
+		{"Octo 支持 Codex 接入 IM Bot 吗？", IntentNone},
 		{"codex-channel-octo、cc-channel-octo 和 hermes-channel-octo 项目是干嘛的？", IntentIntegration},
 		{"最新版本是否支持新的 IM 接入？", IntentRelease},
 		{"帮我解释一下知识库", IntentNone},
@@ -106,7 +106,7 @@ func TestBoundedNamedRepositorySearchAndReadCanAnswerIntegration(t *testing.T) {
 }
 
 func TestScopedZeroHitDoesNotProveGlobalIntegrationAbsence(t *testing.T) {
-	ctx := WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	RecordSourceSearch(ctx, true, false, "Mininglamp-OSS/one-repository")
 	require.False(t, SourceSearchComplete(ctx), "one repository is not the whole authorized catalog")
 	require.True(t, NeedsEvidenceRetry(ctx, "当前授权资料无法确认是否支持。"))
@@ -478,7 +478,7 @@ func TestReleaseContractRequiresReleaseProvenance(t *testing.T) {
 }
 
 func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *testing.T) {
-	ctx := WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	require.Equal(t, IntentIntegration, IntentFromContext(ctx))
 	require.True(t, ShouldHoldStreamingAnswer(ctx), "integration content must not stream optimistically")
 	require.True(t, NeedsEvidenceRetry(ctx, "Claude 支持原生接入。"))
@@ -493,7 +493,9 @@ func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *test
 	require.Contains(t, Prompt(ctx), "无论结论是“支持”还是“不支持”")
 	require.Contains(t, FallbackReply(ctx), "源码")
 
-	RecordReleaseEvidence(ctx)
+	RecordReleaseEvidence(ctx, "other/plugin")
+	require.False(t, ReleaseEvidenceObserved(ctx), "a different repository cannot satisfy this repository's lookup")
+	RecordReleaseEvidence(ctx, "example/plugin")
 	require.True(t, ReleaseEvidenceObserved(ctx))
 	require.True(t, ShouldHoldStreamingAnswer(ctx), "a release tag cannot establish an integration")
 	require.True(t, NeedsEvidenceRetry(ctx, "Claude 支持原生接入。"))
@@ -507,7 +509,7 @@ func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *test
 	require.False(t, NeedsSynthesisFallback(ctx))
 	require.True(t, AllowsMissingIssue(ctx))
 
-	zeroHitCtx := WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	zeroHitCtx := WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	RecordSourceSearch(zeroHitCtx, true, false)
 	require.False(t, IntegrationEvidenceObserved(zeroHitCtx))
 	require.False(t, NeedsEvidenceRetry(zeroHitCtx, "当前授权资料无法确认是否支持。"), "only a complete zero-hit source search may support an explicit unknown")
@@ -515,7 +517,7 @@ func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *test
 	require.True(t, NeedsSynthesisFallback(zeroHitCtx))
 	require.False(t, AllowsMissingIssue(zeroHitCtx), "search-only must not create a knowledge gap")
 
-	incompleteCtx := WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	incompleteCtx := WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	RecordSourceSearch(incompleteCtx, false, false)
 	require.True(t, NeedsEvidenceRetry(incompleteCtx, "当前授权资料无法确认是否支持。"), "a capped or timed-out search is not exhaustive")
 }
@@ -619,7 +621,7 @@ func TestPostPreflightSourceBrowseBudgetOnlyConstrainsCompletedNamedChannelEvide
 }
 
 func TestIntegrationCanUseTwoBoundedEvidenceNudges(t *testing.T) {
-	ctx := WithContract(context.Background(), "Claude 支持接入 Octo IM Bot 吗？")
+	ctx := WithContract(context.Background(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
 	require.True(t, CanRetryEvidence(ctx))
 	require.True(t, CanRetryEvidence(ctx), "search and read are separate tool rounds")
 	require.False(t, CanRetryEvidence(ctx))
@@ -638,5 +640,32 @@ func TestClaimsUnsupportedAvoidsUncertainLanguage(t *testing.T) {
 		"The current evidence cannot confirm support.",
 	} {
 		require.False(t, ClaimsUnsupported(answer), answer)
+	}
+}
+
+func TestBusinessQuestionsLeaveEvidenceDecisionsToLead(t *testing.T) {
+	for _, q := range []string{
+		"投放前怎么核实支持的城市与终端？媒体和监测曝光数不一致怎么排查？",
+		"投放城市、终端覆盖范围怎么确认",
+		"能接入哪些平台？分别说明使用限制。",
+		"请核对支付渠道的兼容范围和系统集成方式",
+		"旧版还能对接吗？",
+		"What placements are supported in each city?",
+		"Which devices are compatible? Can we integrate our reporting workflow?",
+		"Can the integration support importing CSV?",
+		"How can I reach customer support?",
+	} {
+		t.Run(q, func(t *testing.T) {
+			ctx := WithContract(t.Context(), q)
+			for _, ctx := range []context.Context{ctx, WithToolScope(ctx, false, false)} {
+				require.Equal(t, IntentNone, IntentFromContext(ctx))
+				require.Empty(t, Prompt(ctx))
+				require.False(t, ShouldHoldStreamingAnswer(ctx))
+				require.False(t, CanRetryEvidence(ctx))
+				require.False(t, NeedsEvidenceRetry(ctx, "外部智能体说明可用范围，具体权限需另行确认。"))
+				require.False(t, NeedsSynthesisFallback(ctx))
+				require.Same(t, ctx, WithContract(ctx, "quoted: inspect source code"))
+			}
+		})
 	}
 }

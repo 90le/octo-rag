@@ -26,6 +26,7 @@ type productSlot struct {
 }
 
 type productGrant struct {
+	fixed    *fixedQuestions
 	batch    *oi.RelayBatch
 	f        *relayChannel
 	parent   *collaboration.Binding
@@ -50,7 +51,18 @@ func (e *ProductBotExecutor) grant(w collaboration.Work) (*productGrant, error) 
 		return nil, collaboration.ErrScope
 	}
 	g := raw.(*productGrant)
-	if w.Member.ConfigJSON != g.digest || w.Run.Query != g.digest || !time.Now().Before(g.deadline) {
+	if w.Member.ConfigJSON != g.digest || !time.Now().Before(g.deadline) {
+		return nil, collaboration.ErrScope
+	}
+	if previous := w.Run.PreviousRemote; previous != nil {
+		if g.fixed == nil {
+			return nil, collaboration.ErrScope
+		}
+		raw, ok := g.fixed.tickets.Load(w.Run.Query)
+		if !ok || raw.(*fixedQuestion).previous != *previous {
+			return nil, collaboration.ErrScope
+		}
+	} else if w.Run.Query != g.digest {
 		return nil, collaboration.ErrScope
 	}
 	return g, nil
@@ -94,6 +106,8 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 	var ref oi.RelayMemberReceipt
 	if g.batch != nil {
 		ref, err = g.batch.StartFixedProduct(ctx, f.selected[0], h.Deadline, &f)
+	} else if g.fixed != nil {
+		ref, err = f.store.Relay(&f).StartAdditionalRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
 	} else {
 		ref, err = f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
 	}
@@ -105,12 +119,6 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 	}
 	h.TurnID, h.Receipt = ref.TurnID, ref.QuestionID
 	return collaboration.Result{Remote: &h}, nil
-}
-
-// Followup requires a new employee question with a native receipt and the
-// target/history checks. Mail or agent output cannot generate a second ask.
-func (*ProductBotExecutor) Followup(context.Context, collaboration.ExecutionHandle, collaboration.Work) (collaboration.Result, error) {
-	return collaboration.Result{}, collaboration.ErrScope
 }
 
 // Cancel reports that stopping local work cannot undo a sent question.
@@ -132,6 +140,22 @@ func (e *ProductBotExecutor) Lookup(ctx context.Context, w collaboration.Work) (
 		return collaboration.Result{}, err
 	}
 	h := *w.Run.Remote
+	if w.Run.PreviousRemote != nil {
+		raw, ok := g.fixed.runs.Load(h.RunID)
+		if !ok {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
+		_, digest, cursor, err := g.pollFollowup(ctx, raw.(*fixedQuestion), h)
+		if err != nil {
+			return collaboration.Result{}, err
+		}
+		h.Cursor, h.Digest = cursor, digest
+		result := collaboration.Result{Remote: &h}
+		if digest != "" {
+			result.Answer = "已定位补充答复，等待入口核对。"
+		}
+		return result, nil
+	}
 	ref, err := g.f.store.Relay(g.f).ReadRelayMember(ctx, g.f.origin, g.receipt(h))
 	if errors.Is(err, oi.ErrRelayDenied) || errors.Is(err, oi.ErrRelayRevoked) {
 		return collaboration.Result{}, collaboration.ErrScope
@@ -274,7 +298,14 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 			return nil
 		})
 	} else {
-		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, nil); err != nil {
+		// Use the admitted remaining budget. The precise outer deadline
+		// still dominates the scheduler's integer-second granularity.
+		remaining := int((time.Until(window.HardBy) + time.Second - 1) / time.Second)
+		cfg := &types.CollaborationConfig{
+			Mode:           types.CollaborationModeAuto,
+			TimeoutSeconds: min(types.MaxCollaborationTimeoutSeconds, max(types.MinCollaborationTimeoutSeconds, remaining)),
+		}
+		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg); err != nil {
 			return err
 		}
 		if err = b.SaveWait(ctx, []byte(digest), deadline); err != nil {
