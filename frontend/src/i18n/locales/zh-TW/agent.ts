@@ -193,6 +193,33 @@ export default {
       mixed: "基礎設定需點擊底部「儲存」後生效；獨立授權或外部策略在對應彈窗中單獨儲存並即時生效。",
       instant: "本頁的共享權限變更會即時生效，無需再點擊底部儲存按鈕。",
     },
+    capabilityPreview: {
+      title: "渠道生效能力預覽",
+      loadFailed: "無法載入生效能力預覽",
+      channels: {
+        web: "網頁端",
+        im: "IM 渠道",
+        embed: "嵌入頁",
+      },
+      caps: {
+        entry: "入口接待",
+        webSearch: "聯網搜尋",
+        mcp: "MCP 工具",
+        sandbox: "沙箱",
+        skills: "技能",
+        fileDelivery: "檔案投遞",
+        collaboration: "多智能體協作",
+        operationCatalog: "工作區管理操作",
+      },
+      reasons: {
+        roleSwitch: "已被角色開關停用",
+        channelPolicy: "目前渠道策略不允許",
+        imPolicy: "需在 IM 渠道獨立開啟對應授權",
+        quickAnswerMode: "僅在智能推理模式下可用",
+        readOnlyShared: "唯讀共享智能體不可使用",
+        missingSandbox: "尚未設定沙箱環境",
+      },
+    },
     roles: {
       title: "協作與專家",
       description: "在這裡設定此智能體可以找誰協作、能擔任哪些角色。無須另建部門專家。",

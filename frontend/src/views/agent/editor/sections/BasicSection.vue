@@ -54,6 +54,9 @@
         </div>
       </div>
 
+      <!-- 各渠道生效能力只读预览（编辑模式） -->
+      <EffectiveCapabilityPreview v-if="editorMode === 'edit' && editorAgent?.id" :agent-id="editorAgent.id" />
+
       <!-- 运行模式（首先选择） -->
       <div class="setting-row">
         <div class="setting-info">
@@ -149,6 +152,7 @@
 
 <script setup lang="ts">
 import AgentAvatar from '@/components/AgentAvatar.vue'
+import EffectiveCapabilityPreview from '../EffectiveCapabilityPreview.vue'
 import { useAgentEditorContext } from '../agentEditorContext'
 
 const {
