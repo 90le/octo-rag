@@ -6,6 +6,7 @@ import "strings"
 // an agent's effective capabilities.
 type CapabilityChannel string
 
+// Supported caller surfaces for capability resolution.
 const (
 	CapabilityChannelWeb   CapabilityChannel = "web"
 	CapabilityChannelIM    CapabilityChannel = "im"

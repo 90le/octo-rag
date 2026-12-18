@@ -384,13 +384,13 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := secutils.SanitizeForLog(c.Param("id"))
 	if id == "" {
-		c.Error(errors.NewBadRequestError("Agent ID cannot be empty"))
+		_ = c.Error(errors.NewBadRequestError("Agent ID cannot be empty"))
 		return
 	}
 
 	channel, ok := types.ParseCapabilityChannel(c.Query("channel"))
 	if !ok {
-		c.Error(errors.NewBadRequestError("Invalid channel parameter"))
+		_ = c.Error(errors.NewBadRequestError("Invalid channel parameter"))
 		return
 	}
 
@@ -400,11 +400,11 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 			"agent_id": id,
 		})
 		if err == service.ErrAgentNotFound {
-			c.Error(errors.NewNotFoundError("Agent not found"))
+			_ = c.Error(errors.NewNotFoundError("Agent not found"))
 			return
 		}
 		if appErr, ok := err.(*errors.AppError); ok {
-			c.Error(appErr)
+			_ = c.Error(appErr)
 			return
 		}
 		_ = c.Error(errors.NewInternalServerError("Failed to load agent"))

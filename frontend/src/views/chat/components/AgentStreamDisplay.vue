@@ -1205,7 +1205,7 @@ const showInlineToolApproval = (event: { type?: string; kind?: string; host?: un
   return !props.deferToolApprovals;
 };
 
-const hideApprovalFromTimeline = (event: { type?: string; kind?: unknown; host?: unknown; resolved?: boolean }) => {
+const hideApprovalFromTimeline = (event: { type?: string; kind?: string; host?: unknown; resolved?: boolean }) => {
   if (event?.type === 'tool_approval_resolved') return true;
   if (!approvalEvent(event)) return false;
   return !showInlineHostApproval(event) && !showInlineToolApproval(event);

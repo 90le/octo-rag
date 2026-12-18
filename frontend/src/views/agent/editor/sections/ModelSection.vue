@@ -198,6 +198,7 @@
 
 <script setup lang="ts">
 import ModelSelector from '@/components/ModelSelector.vue'
+import { levelDescriptionKey, levelLabelKey } from '@/utils/reasoningEffort'
 import { useAgentEditorContext } from '../agentEditorContext'
 
 const {

@@ -5,6 +5,7 @@ package types
 // coarse routing without duplicating per-event branching.
 type StreamEventCategory string
 
+// Semantic categories for SSE response types.
 const (
 	StreamCategoryContent     StreamEventCategory = "content"
 	StreamCategoryStep        StreamEventCategory = "step"

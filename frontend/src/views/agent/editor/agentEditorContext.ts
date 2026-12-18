@@ -42,11 +42,11 @@ export const SECTION_SAVE_SEMANTICS: Record<AgentEditorSectionKey, SectionSaveSe
 }
 
 // File extensions offered in the agent-level chat attachment parsing policy.
-export const CHAT_PARSER_EXTENSIONS = [
+export const CHAT_PARSER_EXTENSIONS: string[] = [
   'pdf', 'doc', 'docx', 'wps', 'xls', 'xlsx', 'et', 'ppt', 'pptx', 'dps', 'epub', 'mhtml',
   'txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'yaml', 'yml', 'log',
   'jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp',
-] as const
+]
 
 export function getSectionSaveSemantics(section: AgentEditorSectionKey): SectionSaveSemantics {
   return SECTION_SAVE_SEMANTICS[section]

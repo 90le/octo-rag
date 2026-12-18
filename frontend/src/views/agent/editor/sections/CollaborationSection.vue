@@ -48,12 +48,16 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import SectionSaveNotice from '../SectionSaveNotice.vue'
 import AgentRoleSettings from '../../AgentRoleSettings.vue'
+import { coordinationMode, teamScope } from '../../agentRoles'
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue'
 import ExternalAvailability from '@/components/ExternalAvailability.vue'
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue'
 import { useAgentEditorContext } from '../agentEditorContext'
+
+const { t } = useI18n()
 
 const {
   authStore,
