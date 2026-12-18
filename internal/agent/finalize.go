@@ -289,10 +289,9 @@ func (e *AgentEngine) compactFinalAnswerContext(
 				toolTokens += e.tokenEstimator.EstimateMessage(&msg)
 			}
 		}
-		budget := min(toolResultBudget(e.config.MaxContextTokens),
-			max(e.finalAnswerInputBudget()-(inputTokens-toolTokens), 1))
+		budget := max(e.finalAnswerInputBudget()-(inputTokens-toolTokens), 1)
 		var trimmed bool
-		compacted, trimmed = trimToolResultsToBudget(compacted, e.tokenEstimator, budget)
+		compacted, trimmed = trimEvidenceToWindow(compacted, e.tokenEstimator, e.config.MaxContextTokens, budget)
 		if trimmed {
 			e.contextRewrites++
 			logger.Infof(ctx, "[Agent][FinalAnswer] Trimmed tool results to %d tokens", budget)

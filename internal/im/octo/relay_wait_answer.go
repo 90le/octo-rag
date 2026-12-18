@@ -160,9 +160,9 @@ func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi
 
 func (f *relayChannel) leadEvidence(ctx context.Context, sources []oi.RelaySummarySource) (string, error) {
 	type evidence struct {
+		SourceRef string `json:"source_ref,omitempty"`
 		oi.RelaySummarySource
 		FilesOffered []attachmentOffer `json:"attachments,omitempty"`
-		SourceRef    string            `json:"source_ref,omitempty"`
 	}
 	data := make([]evidence, 0, len(sources))
 	index := 0

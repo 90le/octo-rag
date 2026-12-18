@@ -41,13 +41,17 @@ func (h ExecutionHandle) matches(base *ExecutionHandle) bool {
 		(base.Receipt == "" || (h.TurnID == base.TurnID && h.Receipt == base.Receipt && (base.Digest == "" || base.Digest == h.Digest)))
 }
 
+// A verified member answer and a fixed-team handoff share the native
+// aggregate envelope, independent of ordinary tool output limits.
+const memberAnswerBytes = 256 << 10
+
 // An adapter can return text and evidence. It has no artifact, prompt,
 // approval, accounting or final-delivery authority.
 func remoteAnswer(value Result) Result {
-	return Result{
-		Answer: truncate(value.Answer, 64<<10), Evidence: truncate(value.Evidence, 16<<10),
-		Truncated: value.Truncated || len(value.Answer) > 64<<10 || len(value.Evidence) > 16<<10,
+	if value.Truncated || len(value.Answer) > memberAnswerBytes || len(value.Evidence) > 64<<10 {
+		return Result{Truncated: true}
 	}
+	return Result{Answer: value.Answer, Evidence: value.Evidence}
 }
 
 func finishRemote(g *Group, m *Member, v *Run, status string, reply Result, reason string) {

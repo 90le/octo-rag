@@ -22,6 +22,7 @@ type nativeLeadProbe struct {
 	steps, dispatches atomic.Int32
 	mixed             bool
 	receipt           string
+	original          string
 	worker            atomic.Bool
 }
 
@@ -52,6 +53,9 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 	}
 	a.probe.dispatches.Add(1)
 	evidence := "verified-dimensions"
+	if a.probe.original != "" {
+		evidence = a.probe.original
+	}
 	if !a.probe.mixed {
 		if in.Cite == nil {
 			return true, oi.ErrRelayDenied
@@ -106,8 +110,21 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 				r.ToolCalls = []types.LLMToolCall{{ID: "lookup", Type: "function", Function: types.FunctionCall{Name: tool.Function.Name, Arguments: `{"assignments":[{"ref":"current-ref","question":"维度有哪些？能举例吗？"}]}`}}}
 			}
 		}
+	case 3:
+		if m.original != "" {
+			r.Content = "已核实，原文如下。"
+		}
 	case 2:
 		for _, msg := range msgs {
+			if m.original != "" && msg.Role == "tool" && strings.Contains(msg.Content, m.original) {
+				_, ref, ok := strings.Cut(msg.Content, "〔外引-")
+				if ok {
+					token, _, _ := strings.Cut(ref, "〕")
+					r.Content, r.FinishReason = "", "tool_calls"
+					r.ToolCalls = []types.LLMToolCall{{ID: "quote", Type: "function", Function: types.FunctionCall{Name: "delegate_agent", Arguments: fmt.Sprintf(`{"action":"include_original","refs":["〔外引-%s〕"]}`, token)}}}
+				}
+				break
+			}
 			if strings.Contains(msg.Content, "verified-dimensions") {
 				if _, ref, ok := strings.Cut(msg.Content, "〔外引-"); ok {
 					token, _, _ := strings.Cut(ref, "〕")
@@ -210,4 +227,23 @@ func TestRelayLeadMixedAgentLoop(t *testing.T) {
 	}
 	require.Equal(t, 1, count)
 	require.Equal(t, "delivered", b.inputState("102"))
+}
+
+func TestRelayLeadLongAnswerOriginal(t *testing.T) {
+	body := strings.Repeat("维度与口径。", 2600) + "\n|字段|单位|\n|---|---|\n|cost|元|\n" + strings.Repeat("请注意例外。", 2400) + "\n[链接](https://example.org/doc)"
+	m := &nativeLeadProbe{teamModel: &teamModel{}, original: body}
+	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
+	b.input("102", "user", "维度有哪些？能举例吗？请附原文。", true)
+	b.await("entry delivery", func() bool { _, done := b.finished.Load("octo:bot:102"); return done })
+	require.EqualValues(t, 1, m.dispatches.Load())
+	require.EqualValues(t, 3, m.steps.Load())
+	delivered := 0
+	for _, frame := range b.platform.snapshot() {
+		if frame.Payload.Type == 1 && frame.Payload.Reply.ID == "102" {
+			delivered++
+			require.True(t, strings.Contains(frame.Payload.Content, body), "incomplete original, bytes=%d", len(frame.Payload.Content))
+			require.Contains(t, frame.Payload.Content, "外部智能体来源：规范核验员（规范）")
+		}
+	}
+	require.Equal(t, 1, delivered)
 }

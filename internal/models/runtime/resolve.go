@@ -594,3 +594,22 @@ func resolveTranscriptions(
 	}
 	return out, nil
 }
+
+// ModelMaxOutputTokens returns the configured or cataloged output limit of a
+// chat model, or zero when neither declares one.
+func ModelMaxOutputTokens(m *types.Model) int {
+	if m.Parameters.MaxOutputTokens > 0 {
+		return m.Parameters.MaxOutputTokens
+	}
+	if m.Source != types.ModelSourceRemote {
+		return 0
+	}
+	resolved, err := Resolve(Ref{
+		Provider: m.Parameters.Provider, Model: m.Name, BaseURL: m.Parameters.BaseURL,
+		ModelType: types.ModelTypeKnowledgeQA, Extra: m.Parameters.ExtraConfig, Override: m.Parameters.Spec,
+	})
+	if err != nil {
+		return 0
+	}
+	return resolved.Capabilities().MaxOutputTokens
+}

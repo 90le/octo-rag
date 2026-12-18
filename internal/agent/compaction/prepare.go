@@ -45,6 +45,34 @@ type Preparation struct {
 	storedTurnID string
 }
 
+// MemberResultKind marks a live worker answer or delegated tool response.
+// It is engine metadata, not a label inferred from employee-supplied text.
+const MemberResultKind chat.MessageKind = "member_result"
+
+// MemberResultBudget is separate from ordinary search/tool output. The caller
+// also accounts for the remaining window and reserved completion tokens.
+func MemberResultBudget(window int) int {
+	return min(max(0, window/5*2), 256*1024)
+}
+
+// Keep current member results out of the history summarizer when possible.
+// Expand the verbatim suffix only by the cost of member results, never for
+// unrelated historical turns. FindCutPoint still owns tool-call pairing.
+func keepWithMembers(messages []chat.Message, start int, s Settings, estimator *agenttoken.Estimator) int {
+	limit := min(MemberResultBudget(s.MaxContextTokens), s.Threshold()-s.KeepRecentTokens)
+	extra := 0
+	for i := len(messages) - 1; i >= start && extra < limit; i-- {
+		m := &messages[i]
+		if m.TurnID != "" {
+			break
+		}
+		if m.Kind == MemberResultKind {
+			extra += min(limit-extra, estimator.EstimateMessage(m))
+		}
+	}
+	return s.KeepRecentTokens + extra
+}
+
 // Prepare picks the cut point and collects the message ranges around it.
 //
 // It returns nil when compaction cannot help — no messages fall outside the
@@ -74,7 +102,7 @@ func Prepare(messages []chat.Message, s Settings, estimator *agenttoken.Estimato
 		return nil
 	}
 
-	cut := FindCutPoint(messages, boundaryStart, s.KeepRecentTokens, estimator)
+	cut := FindCutPoint(messages, boundaryStart, keepWithMembers(messages, boundaryStart, s, estimator), estimator)
 
 	historyEnd := cut.FirstKeptIdx
 	if cut.IsSplitTurn {

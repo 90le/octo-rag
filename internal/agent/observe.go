@@ -200,9 +200,17 @@ func (e *AgentEngine) forceCompaction(
 func (e *AgentEngine) trimToolResults(
 	ctx context.Context, messages []chat.Message, round int, settings compaction.Settings,
 ) ([]chat.Message, bool) {
-	trimmed, ok := trimToolResultsToBudget(
-		messages, e.tokenEstimator, toolResultBudget(settings.MaxContextTokens),
-	)
+	window := types.AgentMaxContextTokens(settings.MaxContextTokens, 0)
+	if e.tokenEstimator == nil {
+		return messages, false
+	}
+	nonTool := e.tokenEstimator.EstimateMessages(nil)
+	for i := range messages {
+		if messages[i].Role != "tool" {
+			nonTool += e.tokenEstimator.EstimateMessage(&messages[i])
+		}
+	}
+	trimmed, ok := trimEvidenceToWindow(messages, e.tokenEstimator, window, max(1, window-settings.ReserveTokens-nonTool))
 	if !ok {
 		return messages, false
 	}
@@ -223,6 +231,73 @@ func toolResultBudget(maxContextTokens int) int {
 		return maxToolResultTokens
 	}
 	return budget
+}
+
+// At the last-resort trimming stage, reserve a separate pool for delegated
+// evidence. Unrelated tools cannot consume it, even when called more recently.
+// The actual input headroom always bounds the combined allocation.
+func trimEvidenceToWindow(messages []chat.Message, estimator *agenttoken.Estimator, window, available int) ([]chat.Message, bool) {
+	if estimator == nil {
+		return messages, false
+	}
+	var members, ordinary []int
+	var memberCost int
+	var costs []int
+	for i := range messages {
+		if messages[i].Role != "tool" {
+			continue
+		}
+		if agenttools.IsMemberResultTool(messages[i].Name) {
+			members = append(members, i)
+			cost := estimator.EstimateMessage(&messages[i])
+			costs = append(costs, cost)
+			memberCost += cost
+		} else {
+			ordinary = append(ordinary, i)
+		}
+	}
+	if len(members) == 0 {
+		return trimToolResultsToBudget(messages, estimator, min(available, toolResultBudget(window)))
+	}
+	// Keep space for the protocol envelope of every ordinary result.
+	floor := 0
+	for _, i := range ordinary {
+		m := messages[i]
+		m.Content = compactedToolResultMarker(m.Content)
+		floor += min(estimator.EstimateMessage(&m), estimator.EstimateMessage(&messages[i]))
+	}
+	pool := min(memberCost, compaction.MemberResultBudget(window), max(0, available-floor))
+	regular := min(toolResultBudget(window), max(1, available-pool))
+	out := append([]chat.Message(nil), messages...)
+	changed := false
+	if len(ordinary) > 0 {
+		subset := make([]chat.Message, len(ordinary))
+		for i, idx := range ordinary {
+			subset[i] = messages[idx]
+		}
+		clipped, ok := trimToolResultsToBudget(subset, estimator, regular)
+		if ok {
+			changed = true
+			for i, idx := range ordinary {
+				out[idx] = clipped[i]
+			}
+		}
+	}
+	if memberCost > pool {
+		// Share the remaining budget across members, returning unused space
+		// from small results before reducing larger ones.
+		caps := agenttools.SplitBudgetFairly(pool, costs)
+		for i, idx := range members {
+			if costs[i] > caps[i] {
+				out[idx] = compactToolMessage(messages[idx], caps[i], estimator)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return messages, false
+	}
+	return out, true
 }
 
 // trimToolResultsToBudget returns a message copy for the next model call.
@@ -296,6 +371,9 @@ func compactToolMessage(msg chat.Message, maxTokens int, estimator *agenttoken.E
 	runes := []rune(msg.Content)
 	base := msg
 	base.Content = compactedToolResultMarker(msg.Content)
+	if agenttools.IsMemberResultTool(msg.Name) {
+		base.Content = "[Partial member evidence: context limit. Disclose omissions. Do not repeat a delegation or action to recover missing text.]"
+	}
 	if msg.Name == agenttools.ToolDiscoverMCPTools {
 		// Catalog cursors and parameter schemas are structured protocol data.
 		// A head/tail preview can silently remove required fields or constraints.
@@ -1113,6 +1191,9 @@ func (e *AgentEngine) appendToolResults(
 			Name:       toolCall.Name,
 		}
 
+		if toolCall.Result != nil && toolCall.Result.Success && agenttools.IsMemberResultTool(toolCall.Name) {
+			toolMsg.Kind = compaction.MemberResultKind
+		}
 		messages = append(messages, toolMsg)
 	}
 

@@ -65,17 +65,18 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 		actions = append(actions, "wait", "interrupt")
 	}
 	if remote != nil {
-		actions = append(actions, "cite", "read_file", "deliver_files", "save_files")
+		actions = append(actions, "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files")
 	}
 	enum, _ := json.Marshal(actions)
 	schema := json.RawMessage(`{"type":"object","properties":{
  "action":{"type":"string","enum":` + string(enum) + `},
  "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"continue_topic":{"type":"boolean"},"intent":{"type":"string","enum":["consult","request"]}},"required":["ref"],"additionalProperties":false}},
- "target":{"type":"string"},"expected_run_id":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`)
+ "offset":{"type":"integer","minimum":0},"target":{"type":"string"},"expected_run_id":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`)
 	r.RegisterTool(&memberDelegate{BaseTool: NewBaseTool(ToolDelegateAgent, desc, schema), registry: r, remote: remote, local: hasLocal, team: team != nil})
 }
 
 type memberOperation struct {
+	Offset      *int   `json:"offset,omitempty"`
 	Action      string `json:"action,omitempty"`
 	Assignments []struct {
 		Ref      string `json:"ref"`
@@ -96,6 +97,9 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		return MemberFailure("invalid", "none"), nil
 	}
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF {
+		return bad()
+	}
+	if op.Offset != nil && op.Action != "read_original" {
 		return bad()
 	}
 	call := func(name string, in any) (*types.ToolResult, error) {
@@ -168,7 +172,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 		}
 		op.Action = "assign"
-	case "cite", "read_file", "deliver_files", "save_files":
+	case "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files":
 		if len(op.Assignments) > 0 || len(op.Refs) == 0 {
 			return bad()
 		}

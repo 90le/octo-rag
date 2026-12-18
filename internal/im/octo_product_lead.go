@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -102,9 +103,11 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	if len(cards) == 0 {
 		description = "本轮由团队分派。仅可登记来源、预览和选择团队交回的附件。"
 	}
+	description += "\n" + types.MemberAnswerGuidance + " 用户要求原文、逐字引用或完整保留原表时，用 include_original 的 refs 一次选中要附上的本轮咨询 source_ref，最后说明来源，无需复写。材料不全时可用 read_original 传单个 refs 和从 0 开始的字符 offset，按 next_offset 本地续读，done 为真时停止，不要重新外询。"
 	l := &leadConsultation{
 		BaseTool: tools.NewBaseTool(tools.ToolConsultProduct, description, json.RawMessage(`{"type":"object","properties":{
-    "action":{"type":"string","enum":["assign","cite","read_file","deliver_files","save_files"]},
+    "action":{"type":"string","enum":["assign","cite","read_original","include_original","read_file","deliver_files","save_files"]},
+    "offset":{"type":"integer","minimum":0},
     "refs":{"type":"array","items":{"type":"string"}},
     "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"intent":{"type":"string","enum":["consult","request"]},"continue_topic":{"type":"boolean"}},"required":["ref"],"additionalProperties":false}}
     },"additionalProperties":false}`)),
@@ -161,6 +164,7 @@ func (l *leadConsultation) failure(code string) *types.ToolResult {
 func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	meta, ok := tools.ToolExecFromContext(ctx)
 	var params struct {
+		Offset      *int     `json:"offset"`
 		Action      string   `json:"action"`
 		Refs        []string `json:"refs"`
 		Assignments []struct {
@@ -178,6 +182,9 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	if decoder.Decode(&params) != nil || decoder.Decode(new(any)) != io.EOF {
 		return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 	}
+	if params.Offset != nil && params.Action != "read_original" {
+		return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+	}
 	sources, _ := l.ctx.Value(externalSourcesKey{}).(*externalSources)
 	if params.Action != "" && params.Action != "assign" {
 		if len(params.Assignments) != 0 || sources == nil || len(params.Refs) == 0 || len(params.Refs) > 32 {
@@ -186,6 +193,11 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		var err error
 		message := "已登记本轮采用的来源。"
 		switch params.Action {
+		case "read_original", "include_original":
+			message, err = sources.originalEvidence(ctx, params.Refs, params.Offset, params.Action == "include_original")
+			if errors.Is(err, errOriginalTooLarge) {
+				return &types.ToolResult{Error: "原文超出单次交付上限。请明确说明限制，按来源分开选择，不要重复外询。", Data: map[string]any{"code": "budget"}}, nil
+			}
 		case "cite":
 			err = sources.cite(params.Refs)
 		case "read_file":
@@ -379,6 +391,22 @@ func sameAssignment(a, b string) bool {
 
 func leadEvidenceToolResult(evidence string) *types.ToolResult {
 	if externalMarker.MatchString(evidence) {
+		// Keep all opaque handles together ahead of a long batch. A head/tail
+		// preview must still let the Lead read a middle source without resending.
+		var rows []struct {
+			Ref string `json:"source_ref"`
+		}
+		if len(evidence) > tools.DefaultMaxToolOutput && json.Unmarshal([]byte(evidence), &rows) == nil {
+			var refs []string
+			for _, r := range rows {
+				if externalMarker.FindString(r.Ref) == r.Ref && r.Ref != "" {
+					refs = append(refs, r.Ref)
+				}
+			}
+			if len(refs) > 0 {
+				evidence = "本轮来源（如有省略，用 read_original 分页核对）：" + strings.Join(refs, "、") + "\n" + evidence
+			}
+		}
 		evidence = "采纳下列证据时，必须在对应结论后复制该条 source_ref 的完整值（含括号），由服务端转换为署名。若材料无关则不引用。\n" + evidence
 	}
 	// Only the live Lead receives product evidence. Persist the status, not

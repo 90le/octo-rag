@@ -59,17 +59,22 @@ func WebCollaborationAllowed(ctx context.Context, agent *types.CustomAgent) bool
 }
 
 func validateCollaborationModel(ctx context.Context, id string, models collaborationModelLookup) error {
+	_, err := collaborationModelForRun(ctx, id, models)
+	return err
+}
+
+func collaborationModelForRun(ctx context.Context, id string, models collaborationModelLookup) (*types.Model, error) {
 	tenant, _ := types.TenantIDFromContext(ctx)
 	unavailable := errors.New("collaboration requires an active chat model available in this workspace")
 	if tenant == 0 || id == "" || models == nil {
-		return unavailable
+		return nil, unavailable
 	}
 	model, err := models.GetModelByID(ctx, id)
 	if err != nil || model == nil || model.ID != id || (!model.IsBuiltin && model.TenantID != tenant) ||
 		model.Type != types.ModelTypeKnowledgeQA || model.Status != types.ModelStatusActive {
-		return unavailable
+		return nil, unavailable
 	}
-	return nil
+	return model, nil
 }
 
 // Only local reasoning agents without administrative actions may be selected

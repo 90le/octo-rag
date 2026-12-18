@@ -15,6 +15,20 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// MemberResultChars accommodates three 256 KiB native replies plus their
+// JSON envelopes. Ordinary tools and diagnostic errors retain their own cap.
+const MemberResultChars = 1 << 20
+
+// IsMemberResultTool covers both sides of nested delegation. Applying the
+// ordinary cap to either wrapper would clip the same evidence twice.
+func IsMemberResultTool(name string) bool {
+	switch name {
+	case ToolDelegateAgent, ToolConsultProduct, "consult_team", "team_results", "wait_agent":
+		return true
+	}
+	return false
+}
+
 // ToolRegistry manages the registration and retrieval of tools
 type ToolRegistry struct {
 	executionGuard    func(context.Context, types.Tool) error
@@ -300,8 +314,12 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 			maxOutput = toolLimit
 		}
 	}
+	resultLimit := maxOutput
+	if IsMemberResultTool(name) {
+		resultLimit = MemberResultChars
+	}
 	ctx = withMCPCallGuard(ctx, r.mcpCallGuard)
-	result, execErr := executeRecovered(WithOutputBudget(ctx, maxOutput), tool, args)
+	result, execErr := executeRecovered(WithOutputBudget(ctx, resultLimit), tool, args)
 	if (name == ToolDelegateAgent || name == ToolConsultProduct) && execErr != nil && ctx.Err() == nil {
 		if result == nil || result.Data["code"] == nil {
 			result = MemberExecutionFailure(execErr)
@@ -321,8 +339,11 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	// Truncate large tool outputs to prevent context window poisoning. The
 	// limit is counted in runes to match TruncateToolOutput; comparing bytes
 	// here would leave CJK output effectively uncapped.
-	if result != nil && utf8.RuneCountInString(result.Output) > maxOutput {
-		result.Output = TruncateToolOutput(result.Output, maxOutput)
+	if !result.Success {
+		resultLimit = maxOutput
+	}
+	if utf8.RuneCountInString(result.Output) > resultLimit {
+		result.Output = TruncateToolOutput(result.Output, resultLimit)
 	}
 	if utf8.RuneCountInString(result.Error) > maxOutput {
 		result.Error = TruncateToolOutput(result.Error, maxOutput)

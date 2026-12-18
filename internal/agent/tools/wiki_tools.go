@@ -537,7 +537,7 @@ func renderWikiPagesWithinBudget(
 		return "", nil, omitted, nil
 	}
 
-	caps := splitBudgetFairly(usable-fixedCost(keep), bodySizes[:keep])
+	caps := SplitBudgetFairly(usable-fixedCost(keep), bodySizes[:keep])
 	outputs := make([]string, keep)
 	var truncated []string
 	var refs wikiResourceRefCollector

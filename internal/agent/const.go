@@ -223,12 +223,11 @@ func (e *AgentEngine) getLLMStallTimeout() time.Duration {
 // what the provider will actually count. Token estimation is approximate and
 // providers add their own scaffolding; without a margin the request that
 // exactly fits by our arithmetic is the one that gets rejected.
-const contextSafetyTokens = 4096
+const contextSafetyTokens = types.AgentContextSafetyTokens
 
 // getCompletionTokenBudget is the single completion budget for each ReAct LLM
 // round. The chat layer maps it to max_tokens or max_completion_tokens per
-// provider. Unset without a sandbox is 4096; unset with a sandbox
-// (write_sandbox_file / edit_sandbox_file) is 24576.
+// provider. Unset budgets use the shared smart-reasoning defaults.
 func (e *AgentEngine) getCompletionTokenBudget() int {
 	return completionTokenBudgetFor(e.config)
 }
