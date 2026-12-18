@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// A synchronous external delegation has its own durable wait. It cannot
-// resume through an internal wait_agent snapshot.
+// HasExternalWait identifies an external wait on a reclaimed inbox item.
+// It cannot resume through an internal wait_agent snapshot.
 func (a *Adapter) HasExternalWait(msg *im.IncomingMessage) bool {
 	return msg != nil && msg.Extra[teamEpochKey] != "" && msg.Extra[relayWindowKey] != ""
 }
