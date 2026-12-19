@@ -196,6 +196,7 @@ export default {
     capabilityPreview: {
       title: "Действующие возможности по каналам",
       loadFailed: "Не удалось загрузить действующие возможности",
+      imBaselineNote: "Показан базовый уровень без отдельных разрешений IM-канала. MCP в IM всегда отключён.",
       channels: {
         web: "Веб",
         im: "IM",
@@ -210,6 +211,7 @@ export default {
         fileDelivery: "Отправка файлов",
         collaboration: "Совместная работа",
         operationCatalog: "Управление пространством",
+        productDocs: "Документация продукта",
       },
       reasons: {
         roleSwitch: "Отключено переключателем ролей",

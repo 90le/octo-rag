@@ -196,6 +196,7 @@ export default {
     capabilityPreview: {
       title: "채널별 유효 기능 미리보기",
       loadFailed: "유효 기능 미리보기를 불러오지 못했습니다",
+      imBaselineNote: "개별 IM 채널 권한을 제외한 보수적 기준선을 표시합니다. MCP는 IM에서 항상 비활성화됩니다.",
       channels: {
         web: "웹",
         im: "IM",
@@ -210,6 +211,7 @@ export default {
         fileDelivery: "파일 전달",
         collaboration: "멀티 에이전트 협업",
         operationCatalog: "워크스페이스 관리 작업",
+        productDocs: "제품 문서",
       },
       reasons: {
         roleSwitch: "역할 스위치로 비활성화됨",

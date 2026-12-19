@@ -1654,6 +1654,7 @@ export default {
     capabilityPreview: {
       title: "Effective capabilities by surface",
       loadFailed: "Failed to load effective capabilities",
+      imBaselineNote: "Shows the conservative baseline without per-channel IM grants. MCP is always disabled on IM.",
       channels: {
         web: "Web",
         im: "IM",
@@ -1668,6 +1669,7 @@ export default {
         fileDelivery: "File Delivery",
         collaboration: "Collaboration",
         operationCatalog: "Workspace Ops",
+        productDocs: "Product Docs",
       },
       reasons: {
         roleSwitch: "Disabled by role switch",

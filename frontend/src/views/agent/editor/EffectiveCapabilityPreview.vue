@@ -35,6 +35,9 @@
           <span>{{ reasonLabel(r.reason_code) }}</span>
         </li>
       </ul>
+      <p v-if="selectedChannel === 'im'" class="capability-preview__note">
+        {{ $t('agentEditor.capabilityPreview.imBaselineNote') }}
+      </p>
     </template>
   </div>
 </template>
@@ -50,6 +53,7 @@ import {
 
 const props = defineProps<{
   agentId: string
+  refreshKey?: string | number
 }>()
 
 const { t } = useI18n()
@@ -82,14 +86,14 @@ async function loadCapabilities() {
   }
 }
 
-watch([() => props.agentId, selectedChannel], () => {
+watch([() => props.agentId, () => props.refreshKey, selectedChannel], () => {
   void loadCapabilities()
 }, { immediate: true })
 
 const capabilityItems = computed(() => {
   const s = snapshot.value
   if (!s) return []
-  return [
+  const items = [
     { key: 'web_search', label: capabilityLabel('web_search'), enabled: s.web_search_enabled },
     { key: 'mcp', label: capabilityLabel('mcp'), enabled: s.mcp_enabled },
     { key: 'sandbox', label: capabilityLabel('sandbox'), enabled: s.sandbox_enabled },
@@ -97,6 +101,17 @@ const capabilityItems = computed(() => {
     { key: 'file_delivery', label: capabilityLabel('file_delivery'), enabled: s.file_delivery_enabled },
     { key: 'collaboration', label: capabilityLabel('collaboration'), enabled: s.collaboration_enabled },
   ]
+  if (!s.can_act_as_entry) {
+    items.unshift({ key: 'entry', label: capabilityLabel('entry'), enabled: false })
+  }
+  const hasOpRestriction = s.restrictions?.some((r) => r.capability === 'operation_catalog')
+  if (s.operation_catalog_enabled || hasOpRestriction) {
+    items.push({ key: 'operation_catalog', label: capabilityLabel('operation_catalog'), enabled: s.operation_catalog_enabled })
+  }
+  if (s.product_docs_enabled) {
+    items.push({ key: 'product_docs', label: capabilityLabel('product_docs'), enabled: true })
+  }
+  return items
 })
 
 function capabilityLabel(key: string): string {
@@ -110,6 +125,7 @@ function capabilityLabel(key: string): string {
     file_delivery: t('agentEditor.capabilityPreview.caps.fileDelivery'),
     collaboration: t('agentEditor.capabilityPreview.caps.collaboration'),
     operation_catalog: t('agentEditor.capabilityPreview.caps.operationCatalog'),
+    product_docs: t('agentEditor.capabilityPreview.caps.productDocs'),
   }
   return map[key] || key
 }

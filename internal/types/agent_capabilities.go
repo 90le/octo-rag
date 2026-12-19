@@ -39,7 +39,9 @@ type EffectiveCapabilityInput struct {
 	SharedAgentReadOnly bool
 
 	// Independent IM channel boolean grants (Invariant #9). Only consulted when
-	// Channel == CapabilityChannelIM.
+	// Channel == CapabilityChannelIM. IMAllowMCP is retained for caller
+	// compatibility and ignored on IM because RestrictIMAgentConfig always
+	// disables MCP for IM turns.
 	IMAllowSandboxShell  bool
 	IMAllowSandboxSkills bool
 	IMAllowFileDelivery  bool
@@ -165,12 +167,14 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	}
 
 	// Smart-reasoning capabilities: MCP.
+	// RestrictIMAgentConfig always disables MCP on IM turns regardless of
+	// channel grants, so report disabled_by_channel_policy unconditionally.
 	mcpConfigured := cfg.MCPSelectionMode == "all" || (cfg.MCPSelectionMode == "selected" && len(cfg.MCPServices) > 0)
 	if mcpConfigured {
-		if channel == CapabilityChannelIM && !in.IMAllowMCP {
+		if channel == CapabilityChannelIM {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "mcp",
-				ReasonCode: "disabled_by_im_policy",
+				ReasonCode: "disabled_by_channel_policy",
 			})
 		} else {
 			res.MCPEnabled = true
@@ -178,10 +182,13 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	}
 
 	// Smart-reasoning capabilities: Sandbox & Skills.
+	// RestrictIMAgentConfig sets SharedAgentReadOnly=true on every IM turn to
+	// guard workspace writes while authorizing IM sandbox strictly via explicit
+	// IM sandbox grants; only block sandbox on SharedAgentReadOnly for non-IM.
 	hasSandbox := strings.TrimSpace(cfg.SandboxConfigID) != ""
 	skillsConfigured := cfg.SkillsSelectionMode == "all" || (cfg.SkillsSelectionMode == "selected" && len(cfg.SelectedSkills) > 0)
 	if hasSandbox {
-		if in.SharedAgentReadOnly {
+		if channel != CapabilityChannelIM && in.SharedAgentReadOnly {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "sandbox",
 				ReasonCode: "read_only_shared_agent",

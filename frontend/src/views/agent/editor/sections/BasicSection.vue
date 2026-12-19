@@ -55,7 +55,7 @@
       </div>
 
       <!-- 各渠道生效能力只读预览（编辑模式） -->
-      <EffectiveCapabilityPreview v-if="editorMode === 'edit' && editorAgent?.id" :agent-id="editorAgent.id" />
+      <EffectiveCapabilityPreview v-if="editorMode === 'edit' && editorAgent?.id" :agent-id="editorAgent.id" :refresh-key="editorAgent?.updated_at" />
 
       <!-- 运行模式（首先选择） -->
       <div class="setting-row">

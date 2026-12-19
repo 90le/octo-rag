@@ -1681,8 +1681,9 @@
     }
 
     &--instant {
-      background: var(--td-success-color-1, rgba(0, 168, 112, 0.08));
-      border-color: var(--td-success-color-3, rgba(0, 168, 112, 0.24));
+      margin-right: 40px;
+      background: var(--td-success-color-1);
+      border-color: var(--td-success-color-3);
 
       .section-save-notice__icon {
         color: var(--td-success-color);
@@ -1764,6 +1765,13 @@
 
     &__restriction-sep {
       margin: 0 4px;
+    }
+
+    &__note {
+      margin: 8px 0 0;
+      font-size: var(--app-text-xs);
+      line-height: 1.5;
+      color: var(--td-text-color-placeholder);
     }
   }
 }

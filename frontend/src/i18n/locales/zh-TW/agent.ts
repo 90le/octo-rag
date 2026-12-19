@@ -196,6 +196,7 @@ export default {
     capabilityPreview: {
       title: "渠道生效能力預覽",
       loadFailed: "無法載入生效能力預覽",
+      imBaselineNote: "此處顯示未綁定具體 IM 渠道獨立授權時的保守基線；MCP 在 IM 渠道中始終關閉。",
       channels: {
         web: "網頁端",
         im: "IM 渠道",
@@ -210,6 +211,7 @@ export default {
         fileDelivery: "檔案投遞",
         collaboration: "多智能體協作",
         operationCatalog: "工作區管理操作",
+        productDocs: "產品文件",
       },
       reasons: {
         roleSwitch: "已被角色開關停用",
