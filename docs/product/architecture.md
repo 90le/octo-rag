@@ -113,6 +113,9 @@ Octo 在上游 WeKnora v0.8.3 的代码上开发，模块路径仍是 `github.co
 | `internal/datasource/connector/nextcloud/` | Nextcloud WebDAV 文件发现、过滤与增量同步 | 从上游移植，沿用原生连接器注册与入库流程 |
 | `frontend/src/composables/useOctoSessionReply.ts` | 人工直复编辑器和回传组件共用会话内状态。按发起轮次选择最终回答，隔离过期回执和待审批的中间消息。切换会话或失去权限时清空待发送操作，服务端复核授权 | Octo 新增 |
 | `frontend/src/views/integrations/` | 渠道接入、联系人和知识运营工作台页面。`config/octoWorkspace.ts` 统一菜单与权限要求，`config/knowledgeOperationsRoute.ts` 处理书签和快捷跳转。工作区切换后丢弃原请求与草稿 | Octo 新增 |
+| `frontend/src/views/agent/editor/`、`frontend/src/views/chat/components/agent-stream/` | 智能体编辑器 13 个分域子组件、`agentEditorContext.ts`（含 `SECTION_SAVE_SEMANTICS` 与 `AgentEditorCoreContext`）、`SectionSaveNotice.vue`、`EffectiveCapabilityPreview.vue`（按网页端／IM／嵌入页预览服务端生效能力与保守基线）；聊天流交互卡片注册表 `interactionCardRegistry.ts` 与 `AgentInteractionCard.vue` | Octo 重构拆解 |
+| `internal/types/builtin_profiles.go`、`agent_runtime.go`、`agent_capabilities.go`、`qa_turn_bootstrap.go`、`stream_category.go` | 内置智能体声明式能力档案（强制校验 `IsBuiltin`）、`TurnRuntimeContext` 与按模式只读视图、`ResolveEffectiveCapabilities`（配合 `GET /api/v1/agents/:id/effective-capabilities` 与 `AgentQA` 入口 `BootstrapAgentTurn`；IM 下 MCP 始终禁用且 `SharedAgentReadOnly` 不阻断显式 IM 沙箱授权）及 5 大 SSE 语义分类 | Octo 新增 |
+| `internal/application/service/agent_service_deps.go`、`agent_service_tools_mcp.go`、`agent_service_tools_ops.go`、`agent_service_context.go`、`internal/agent/options.go` | `AgentService` 按核心／知识／执行三组 `dig.In` 依赖装配，按 MCP／操作与产品文档／上下文拆出独立文件；`CreateAgentEngine` 改用 `NewAgentEngineWithOptions` | Octo 重构拆解 |
 | `migrations/versioned/`、`migrations/sqlite/` | Octo 的迁移从 PostgreSQL `000119`、SQLite `000037` 开始。上游 v0.8.3 的 PostgreSQL 迁移止于 `000118` | 上游已有，Octo 追加 |
 | `deploy/octo/` | Embedding 适配器、沙箱镜像定义、清理脚本与准入插件 | Octo 新增 |
 | `cmd/octo-mount-broker/`、`deploy/octo-mount-broker/` | 宿主机资料目录挂载代理服务与 systemd 定义 | Octo 新增 |
