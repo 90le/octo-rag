@@ -37,16 +37,40 @@ func TestResolveEffectiveCapabilities_WebVsIMIntersection(t *testing.T) {
 	}
 
 	// Granting only sandbox skills must not auto-grant file delivery or MCP.
+	// Passing IMAllowMCP=true or SharedAgentReadOnly=true (mirroring
+	// RestrictIMAgentConfig) must keep MCP disabled by channel policy while
+	// preserving granted IM sandbox skills.
 	imSkillsOnly := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
 		Agent:                agent,
 		Channel:              CapabilityChannelIM,
+		SharedAgentReadOnly:  true,
 		IMAllowSandboxSkills: true,
+		IMAllowMCP:           true,
 	})
 	if !imSkillsOnly.SandboxEnabled || !imSkillsOnly.SkillsEnabled {
-		t.Fatalf("expected sandbox skills enabled when granted, got %+v", imSkillsOnly)
+		t.Fatalf("expected sandbox skills enabled when granted even with IM SharedAgentReadOnly: %+v", imSkillsOnly)
 	}
 	if imSkillsOnly.FileDeliveryEnabled || imSkillsOnly.MCPEnabled || imSkillsOnly.WebSearchEnabled {
 		t.Fatalf("independent IM grants must not leak into other capabilities: %+v", imSkillsOnly)
+	}
+	var sawMCPChannelPolicy bool
+	for _, r := range imSkillsOnly.Restrictions {
+		if r.Capability == "mcp" && r.ReasonCode == "disabled_by_channel_policy" {
+			sawMCPChannelPolicy = true
+		}
+	}
+	if !sawMCPChannelPolicy {
+		t.Fatalf("expected IM MCP to report disabled_by_channel_policy, got %+v", imSkillsOnly.Restrictions)
+	}
+
+	// Non-IM SharedAgentReadOnly must still block sandbox.
+	webReadOnly := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		Agent:               agent,
+		Channel:             CapabilityChannelWeb,
+		SharedAgentReadOnly: true,
+	})
+	if webReadOnly.SandboxEnabled || webReadOnly.SkillsEnabled {
+		t.Fatalf("shared read-only agent must block sandbox/skills on web, got %+v", webReadOnly)
 	}
 }
 

@@ -1654,6 +1654,7 @@ export default {
     capabilityPreview: {
       title: "チャネル別の有効機能プレビュー",
       loadFailed: "有効機能のプレビューを読み込めませんでした",
+      imBaselineNote: "個別の IM チャネル権限を含まない保守的なベースラインを表示します。MCP は IM で常に無効です。",
       channels: {
         web: "Web",
         im: "IM",
@@ -1668,6 +1669,7 @@ export default {
         fileDelivery: "ファイル送信",
         collaboration: "マルチエージェント連携",
         operationCatalog: "ワークスペース操作",
+        productDocs: "製品ドキュメント",
       },
       reasons: {
         roleSwitch: "ロール設定で無効化されています",

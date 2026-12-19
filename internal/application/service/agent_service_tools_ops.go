@@ -28,25 +28,6 @@ func (s *agentService) hostApprovals(chatModel chat.Chat) tools.HostApprovals {
 	return out
 }
 
-// registerSandboxFileTools registers list_sandbox_files / read_file /
-// write_sandbox_file / edit_sandbox_file.
-//
-// These expose per-session filesystem access and are a pure sandbox
-// capability, not a skill capability. They therefore do NOT follow
-// SkillsEnabled: an agent with skills disabled must still be able to read
-// staged attachments out of /workspace/input, and to write generated files
-// under /workspace. The tools themselves allow those directories (input is
-// read-only). Registration only requires a non-disabled sandbox whose
-// manager advertises a SessionFileStore.
-//
-// The skill installer is the exception: write_sandbox_file only accepts
-// /workspace, the installer must write .weknora/requirements.json under
-// /opt/weknora/tenant/skills, and its prompt forbids touching /workspace
-// (that tree is wiped before the snapshot). Offering the file tools made
-// the first write of every install fail, then fall back to a shell heredoc.
-// Install mode gets write_skill_file / edit_skill_file instead, which write
-// the image tree and are scoped to the one skill being installed —
-// see registerSkillFileTools.
 // registerOperationTools grants the operation catalog to built-in management
 // agents. Operations run as the signed-in user through the router, so they
 // are withheld from any run that has no such user (API key, embed, IM) and
