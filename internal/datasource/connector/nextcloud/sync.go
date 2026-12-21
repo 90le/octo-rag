@@ -285,6 +285,7 @@ func (r *syncRun) reconcile() error {
 	for _, p := range paths {
 		item := r.identity(entry{Path: p})
 		item.IsDeleted = true
+		item.RetryOnFailure = true
 		if err := r.emit(item); err != nil {
 			return err
 		}

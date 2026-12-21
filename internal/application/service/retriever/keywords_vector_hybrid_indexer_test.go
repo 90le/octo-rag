@@ -204,3 +204,23 @@ func assertImagePayloadRemoved(t *testing.T, content string, payload string) {
 		t.Fatalf("embedding input should preserve surrounding text, got %q", content)
 	}
 }
+
+func (*capturingEmbedder) GetDimensions() int { return 3 }
+
+func (*saveOnlyRepository) EstimateStorageSize(_ context.Context, rows []*types.IndexInfo, params map[string]any) int64 {
+	vectors, _ := params["embedding"].(map[string][]float32)
+	var dimensions int64
+	for _, row := range rows {
+		dimensions += int64(len(vectors[row.SourceID]))
+	}
+	return dimensions
+}
+
+func TestEstimateStorageSizeUsesQuestionSourceID(t *testing.T) {
+	engine := &KeywordsVectorHybridRetrieveEngineService{indexRepository: &saveOnlyRepository{}}
+	rows := []*types.IndexInfo{{ChunkID: "c", SourceID: "c-a"}, {ChunkID: "c", SourceID: "c-b"}}
+	got := engine.EstimateStorageSize(context.Background(), &capturingEmbedder{}, rows, []types.RetrieverType{types.VectorRetrieverType})
+	if got != 6 {
+		t.Fatalf("expected two 3-dimensional vectors, got %d dimensions", got)
+	}
+}

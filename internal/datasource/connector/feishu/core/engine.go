@@ -140,19 +140,20 @@ func runSync[N any](
 	// Skipped nodes count too: a round where every node was already up to date
 	// would otherwise write no checkpoint at all, so the next run fell back to
 	// the previous cursor snapshot and re-fetched the whole tree (#4712).
-	maybeCheckpoint := func() {
+	maybeCheckpoint := func() error {
 		if processed%FeishuStreamCheckpointInterval != 0 &&
 			time.Since(lastCheckpoint) < FeishuStreamCheckpointMaxInterval {
-			return
+			return nil
 		}
 		checkpoint := ops.EncodeCursor(newTimes, lastSync)
 		if fullRun {
 			checkpoint.ConnectorCursor[fullSyncPending] = true
 		}
 		if cerr := h.Checkpoint(ctx, checkpoint); cerr != nil {
-			logger.Warnf(ctx, "%s stream Checkpoint failed: %v", ops.LogTag(), cerr)
+			return fmt.Errorf("%s checkpoint: %w", ops.LogTag(), cerr)
 		}
 		lastCheckpoint = time.Now()
+		return nil
 	}
 	for _, resourceID := range resourceIDs {
 		nodes, partial, err := ops.List(ctx, client, resourceID)
@@ -175,6 +176,7 @@ func runSync[N any](
 				if eerr := h.Emit(ctx, types.FetchedItem{
 					ExternalID:       tok,
 					IsDeleted:        true,
+					RetryOnFailure:   true,
 					ReplacesSubtree:  true,
 					SourceResourceID: resourceID,
 					Metadata: map[string]string{
@@ -186,7 +188,9 @@ func runSync[N any](
 			}
 			delete(newTimes, resourceID)
 			processed++
-			maybeCheckpoint()
+			if err := maybeCheckpoint(); err != nil {
+				return nil, err
+			}
 			logger.Infof(ctx, "%s selected resource deleted in source resource=%s token=%s",
 				ops.LogTag(), resourceID, deletedRes.Token)
 			continue
@@ -221,7 +225,9 @@ func runSync[N any](
 				newTimes[resourceID][tok] = editTimeStr
 				datasource.RecordUnchangedItem(h)
 				processed++
-				maybeCheckpoint()
+				if err := maybeCheckpoint(); err != nil {
+					return nil, err
+				}
 				continue
 			}
 
@@ -276,7 +282,9 @@ func runSync[N any](
 			}
 
 			processed++
-			maybeCheckpoint()
+			if err := maybeCheckpoint(); err != nil {
+				return nil, err
+			}
 			if n := i + 1; n%100 == 0 {
 				logger.Infof(ctx, "%s stream progress resource=%s %d/%d (%s)",
 					ops.LogTag(), resourceID, n, len(nodes), tally.summary())
@@ -293,6 +301,7 @@ func runSync[N any](
 						if eerr := h.Emit(ctx, types.FetchedItem{
 							ExternalID:       tok,
 							IsDeleted:        true,
+							RetryOnFailure:   true,
 							ReplacesSubtree:  true,
 							SourceResourceID: resourceID,
 						}); eerr != nil {

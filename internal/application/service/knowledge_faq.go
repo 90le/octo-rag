@@ -226,7 +226,7 @@ func (s *knowledgeService) CreateFAQEntry(ctx context.Context,
 	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
 		return nil, fmt.Errorf("failed to update chunk status: %w", err)
 	}
-	s.bindFAQAnswerResources(ctx, tenantID, faqKnowledge.ID, meta.Answers)
+	s.bindFAQAnswerResources(ctx, tenantID, chunk.KnowledgeID, meta.Answers)
 
 	// Build tag seq_id map for conversion
 	tagSeqIDMap := make(map[string]int64)
@@ -364,22 +364,8 @@ func (s *knowledgeService) UpdateFAQEntry(ctx context.Context,
 		return nil, err
 	}
 
-	// 获取旧的相似问列表，用于增量更新
-	var oldSimilarQuestions []string
-	var oldStandardQuestion string
-	var oldAnswers []string
-	questionIndexMode := types.FAQQuestionIndexModeCombined
-	if kb.FAQConfig != nil && kb.FAQConfig.QuestionIndexMode != "" {
-		questionIndexMode = kb.FAQConfig.QuestionIndexMode
-	}
 	if existing, err := chunk.FAQMetadata(); err == nil && existing != nil {
 		meta.Version = existing.Version + 1
-		// 保存旧的内容用于增量比较
-		if questionIndexMode == types.FAQQuestionIndexModeSeparate {
-			oldSimilarQuestions = existing.SimilarQuestions
-			oldStandardQuestion = existing.StandardQuestion
-			oldAnswers = existing.Answers
-		}
 	}
 	if err := chunk.SetFAQMetadata(meta); err != nil {
 		return nil, err
@@ -397,6 +383,9 @@ func (s *knowledgeService) UpdateFAQEntry(ctx context.Context,
 		if tagErr != nil {
 			return nil, werrors.NewNotFoundError("标签不存在")
 		}
+		if err := validateFAQTagScope(tag, tenantID, kb.ID); err != nil {
+			return nil, err
+		}
 		chunk.TagID = tag.ID
 	} else {
 		chunk.TagID = ""
@@ -413,43 +402,10 @@ func (s *knowledgeService) UpdateFAQEntry(ctx context.Context,
 			chunk.Flags = chunk.Flags.ClearFlag(types.ChunkFlagRecommended)
 		}
 	}
-	chunk.UpdatedAt = time.Now()
-	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+	if err := s.saveFAQEdit(ctx, kb, chunk); err != nil {
 		return nil, err
 	}
-
-	// Note: We don't need to call BatchUpdateChunkEnabledStatus here because
-	// indexFAQChunks will delete old vectors and re-insert with the latest chunk data
-	// (including the updated is_enabled status). Calling both would cause version conflicts.
-
-	faqKnowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, chunk.KnowledgeID)
-	if err != nil {
-		return nil, err
-	}
-
-	embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
-	if err != nil {
-		return nil, err
-	}
-
-	// 增量索引优化：只对变化的内容进行索引操作
-	if questionIndexMode == types.FAQQuestionIndexModeSeparate && len(oldSimilarQuestions) > 0 {
-		// 分别索引模式下的增量更新
-		if err := s.incrementalIndexFAQEntry(ctx, kb, faqKnowledge, chunk, embeddingModel,
-			oldStandardQuestion, oldSimilarQuestions, oldAnswers, meta); err != nil {
-			return nil, err
-		}
-	} else {
-		// Combined 模式或首次创建，使用全量索引。needDelete=true 按 chunk
-		// 删除该条目的全部旧索引（含已移除的相似问），再整体重建。
-		// 同一 SourceID 重建索引并非所有引擎都会覆盖（ES v8、Qdrant 每次写入
-		// 生成新文档 ID），不先删会留下过期内容。
-		err := s.indexFAQChunks(ctx, kb, faqKnowledge, []*types.Chunk{chunk}, embeddingModel, false, true)
-		if err != nil {
-			return nil, err
-		}
-	}
-	s.bindFAQAnswerResources(ctx, tenantID, faqKnowledge.ID, meta.Answers)
+	s.bindFAQAnswerResources(ctx, tenantID, chunk.KnowledgeID, meta.Answers)
 
 	// Build tag seq_id map for conversion
 	tagSeqIDMap := make(map[string]int64)
@@ -535,75 +491,35 @@ func (s *knowledgeService) AddSimilarQuestions(ctx context.Context,
 		newQuestions = append(newQuestions, q)
 	}
 
-	if len(newQuestions) == 0 {
-		// No new questions to add, return current entry
-		tagSeqIDMap := make(map[string]int64)
-		if chunk.TagID != "" {
-			tag, tagErr := s.tagRepo.GetByID(ctx, tenantID, chunk.TagID)
-			if tagErr == nil && tag != nil {
-				tagSeqIDMap[tag.ID] = tag.SeqID
-			}
+	if len(newQuestions) > 0 {
+		// Check for duplicates with other entries
+		tempMeta := &types.FAQChunkMetadata{
+			StandardQuestion: meta.StandardQuestion,
+			SimilarQuestions: append(meta.SimilarQuestions, newQuestions...),
 		}
-		return s.chunkToFAQEntry(chunk, kb, tagSeqIDMap)
-	}
-
-	// Check for duplicates with other entries
-	tempMeta := &types.FAQChunkMetadata{
-		StandardQuestion: meta.StandardQuestion,
-		SimilarQuestions: append(meta.SimilarQuestions, newQuestions...),
-	}
-	if err := s.checkFAQQuestionDuplicate(ctx, tenantID, kb.ID, chunk.ID, tempMeta); err != nil {
-		return nil, err
-	}
-
-	// Update metadata
-	oldSimilarQuestions := meta.SimilarQuestions
-	meta.SimilarQuestions = append(meta.SimilarQuestions, newQuestions...)
-	meta.Version++
-
-	if err := chunk.SetFAQMetadata(meta); err != nil {
-		return nil, err
-	}
-
-	// Update chunk content
-	indexMode := types.FAQIndexModeQuestionOnly
-	if kb.FAQConfig != nil && kb.FAQConfig.IndexMode != "" {
-		indexMode = kb.FAQConfig.IndexMode
-	}
-	chunk.Content = buildFAQChunkContent(meta, indexMode)
-	chunk.UpdatedAt = time.Now()
-
-	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
-		return nil, err
-	}
-
-	// Index new similar questions
-	faqKnowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, chunk.KnowledgeID)
-	if err != nil {
-		return nil, err
-	}
-
-	embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
-	if err != nil {
-		return nil, err
-	}
-
-	questionIndexMode := types.FAQQuestionIndexModeCombined
-	if kb.FAQConfig != nil && kb.FAQConfig.QuestionIndexMode != "" {
-		questionIndexMode = kb.FAQConfig.QuestionIndexMode
-	}
-
-	if questionIndexMode == types.FAQQuestionIndexModeSeparate {
-		// Only index the new similar questions
-		if err := s.incrementalIndexFAQEntry(ctx, kb, faqKnowledge, chunk, embeddingModel,
-			meta.StandardQuestion, oldSimilarQuestions, meta.Answers, meta); err != nil {
+		if err := s.checkFAQQuestionDuplicate(ctx, tenantID, kb.ID, chunk.ID, tempMeta); err != nil {
 			return nil, err
 		}
-	} else {
-		// Combined mode, re-index the whole entry. Delete first: not every
-		// engine overwrites an existing SourceID on re-index.
-		err := s.indexFAQChunks(ctx, kb, faqKnowledge, []*types.Chunk{chunk}, embeddingModel, false, true)
-		if err != nil {
+
+		// Update metadata
+		meta.SimilarQuestions = append(meta.SimilarQuestions, newQuestions...)
+		meta.Version++
+
+		if err := chunk.SetFAQMetadata(meta); err != nil {
+			return nil, err
+		}
+
+		// Update chunk content
+		indexMode := types.FAQIndexModeQuestionOnly
+		if kb.FAQConfig != nil && kb.FAQConfig.IndexMode != "" {
+			indexMode = kb.FAQConfig.IndexMode
+		}
+		chunk.Content = buildFAQChunkContent(meta, indexMode)
+	}
+	// A failed or interrupted write still needs repair even when a retry
+	// contains no new questions. Healthy duplicate submissions do no work.
+	if len(newQuestions) > 0 || chunk.IndexStatus == "failed" || chunk.IndexStatus == "processing" {
+		if err := s.saveFAQEdit(ctx, kb, chunk); err != nil {
 			return nil, err
 		}
 	}
@@ -632,6 +548,30 @@ func (s *knowledgeService) AddSimilarQuestions(ctx context.Context,
 	return entry, nil
 }
 
+// Resolve all prerequisites before hiding the existing row from search.
+func (s *knowledgeService) saveFAQEdit(ctx context.Context, kb *types.KnowledgeBase, chunk *types.Chunk) error {
+	parent, err := s.repo.GetKnowledgeByID(ctx, kb.TenantID, chunk.KnowledgeID)
+	if err != nil {
+		return err
+	}
+	if parent == nil || parent.TenantID != kb.TenantID || parent.KnowledgeBaseID != kb.ID || parent.Type != types.KnowledgeTypeFAQ {
+		return werrors.NewForbiddenError("FAQ 文档不属于当前知识库")
+	}
+	model, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
+	if err != nil {
+		return err
+	}
+	if model == nil {
+		return fmt.Errorf("FAQ embedding model unavailable")
+	}
+	chunk.UpdatedAt = time.Now()
+	chunk.IndexStatus = "processing"
+	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+		return err
+	}
+	return s.replaceFAQEntryIndex(ctx, kb, parent, chunk, model)
+}
+
 // UpdateFAQEntryStatus updates enable status for a FAQ entry.
 func (s *knowledgeService) UpdateFAQEntryStatus(ctx context.Context,
 	kbID string, entryID string, isEnabled bool,
@@ -648,16 +588,14 @@ func (s *knowledgeService) UpdateFAQEntryStatus(ctx context.Context,
 	if chunk.KnowledgeBaseID != kb.ID || chunk.ChunkType != types.ChunkTypeFAQ {
 		return werrors.NewBadRequestError("仅支持更新 FAQ 条目")
 	}
-	if chunk.IsEnabled == isEnabled {
-		return nil
+	if chunk.IsEnabled != isEnabled {
+		chunk.IsEnabled = isEnabled
+		chunk.UpdatedAt = time.Now()
+		if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+			return err
+		}
 	}
-	chunk.IsEnabled = isEnabled
-	chunk.UpdatedAt = time.Now()
-	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
-		return err
-	}
-
-	// Sync update to retriever engines
+	// Retry the index update even if the previous call saved the row.
 	chunkStatusMap := map[string]bool{chunk.ID: isEnabled}
 	retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
 		ctx, s.retrieveEngine, s.ownership, tenantID, kb.VectorStoreID)
@@ -729,10 +667,27 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 				}
 			}
 
+			// A tag move changes its own selector. Write the same frozen set
+			// to the index before changing the rows used for a later retry.
+			var beforeUpdate func([]string) error
+			if newTagUUID != nil && *newTagUUID != tag.ID {
+				beforeUpdate = func(ids []string) error {
+					moveTags := make(map[string]string, len(ids))
+					moveEnabled := make(map[string]bool)
+					for _, id := range ids {
+						moveTags[id] = *newTagUUID
+						if update.IsEnabled != nil {
+							moveEnabled[id] = *update.IsEnabled
+						}
+					}
+					return s.syncFAQIndexFields(ctx, kb, moveEnabled, moveTags)
+				}
+			}
+
 			// Update all chunks with this tag
 			affectedIDs, err := s.chunkRepo.UpdateChunkFieldsByTagID(
 				ctx, tenantID, kb.ID, tag.ID,
-				update.IsEnabled, setFlags, clearFlags, newTagUUID, excludeUUIDs,
+				update.IsEnabled, setFlags, clearFlags, newTagUUID, excludeUUIDs, beforeUpdate,
 			)
 			if err != nil {
 				return err
@@ -752,7 +707,7 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 			}
 
 			// Collect affected IDs for retriever sync
-			if len(affectedIDs) > 0 {
+			if len(affectedIDs) > 0 && beforeUpdate == nil {
 				if update.IsEnabled != nil {
 					for _, id := range affectedIDs {
 						enabledUpdates[id] = *update.IsEnabled
@@ -782,7 +737,7 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 			needUpdate := false
 
 			// Handle IsEnabled
-			if update.IsEnabled != nil && chunk.IsEnabled != *update.IsEnabled {
+			if update.IsEnabled != nil {
 				chunk.IsEnabled = *update.IsEnabled
 				enabledUpdates[chunk.ID] = *update.IsEnabled
 				needUpdate = true
@@ -807,9 +762,9 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 					newTag := plan.tags[*update.TagID]
 					newTagID = newTag.ID
 				}
+				tagUpdates[chunk.ID] = newTagID
 				if chunk.TagID != newTagID {
 					chunk.TagID = newTagID
-					tagUpdates[chunk.ID] = newTagID
 					needUpdate = true
 				}
 			}
@@ -835,6 +790,20 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 		}
 	}
 
+	if err := s.syncFAQIndexFields(ctx, kb, enabledUpdates, tagUpdates); err != nil {
+		return err
+	}
+	recordKBActivity(ctx, s.audit, tenantID, kb.ID, types.AuditActionKnowledgeUpdated,
+		"faq_entry", "", types.AuditOutcomeSuccess,
+		map[string]any{"count": len(req.ByID), "tag_groups": len(req.ByTag), "batch": true})
+
+	return nil
+}
+
+func (s *knowledgeService) syncFAQIndexFields(ctx context.Context, kb *types.KnowledgeBase,
+	enabledUpdates map[string]bool, tagUpdates map[string]string,
+) error {
+	tenantID := types.MustTenantIDFromContext(ctx)
 	// Sync to retriever engines
 	if len(enabledUpdates) > 0 || len(tagUpdates) > 0 {
 		retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
@@ -853,10 +822,6 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 			}
 		}
 	}
-	recordKBActivity(ctx, s.audit, tenantID, kb.ID, types.AuditActionKnowledgeUpdated,
-		"faq_entry", "", types.AuditOutcomeSuccess,
-		map[string]any{"count": len(req.ByID), "tag_groups": len(req.ByTag), "batch": true})
-
 	return nil
 }
 
@@ -881,21 +846,18 @@ func (s *knowledgeService) UpdateFAQEntryTag(ctx context.Context, kbID string, e
 		if err != nil {
 			return err
 		}
-		if tag.KnowledgeBaseID != kb.ID {
-			return werrors.NewBadRequestError("标签不属于当前知识库")
+		if err := validateFAQTagScope(tag, tenantID, kb.ID); err != nil {
+			return err
 		}
 		resolvedTagID = tag.ID
 	}
 
-	// Check if tag actually changed
-	if chunk.TagID == resolvedTagID {
-		return nil
-	}
-
-	chunk.TagID = resolvedTagID
-	chunk.UpdatedAt = time.Now()
-	if err := s.chunkRepo.UpdateChunk(ctx, chunk); err != nil {
-		return err
+	if chunk.TagID != resolvedTagID {
+		chunk.TagID = resolvedTagID
+		chunk.UpdatedAt = time.Now()
+		if err := s.chunkRepo.UpdateChunk(ctx, chunk); err != nil {
+			return err
+		}
 	}
 
 	// Sync tag update to retriever engines
@@ -1061,6 +1023,7 @@ func (s *knowledgeService) SearchFAQEntries(ctx context.Context,
 			VectorThreshold:      req.VectorThreshold,
 			MatchCount:           req.MatchCount,
 			DisableKeywordsMatch: true,
+			OnlyRecommended:      req.OnlyRecommended,
 		}
 		var err error
 		searchResults, err = s.kbService.HybridSearch(ctx, kbID, searchParams)
@@ -1122,7 +1085,7 @@ func (s *knowledgeService) SearchFAQEntries(ctx context.Context,
 		if chunk.ChunkType != types.ChunkTypeFAQ {
 			continue
 		}
-		if !chunk.IsEnabled {
+		if !chunk.IsEnabled || (req.OnlyRecommended && !chunk.Flags.HasFlag(types.ChunkFlagRecommended)) {
 			continue
 		}
 
@@ -1273,32 +1236,46 @@ func (s *knowledgeService) DeleteFAQEntries(ctx context.Context,
 		return err
 	}
 	chunksToRemove := make([]*types.Chunk, 0, len(selected))
-	knowledges := make(map[string]*types.Knowledge)
 	groups := make(map[string][]*types.Chunk)
+	var knowledgeIDs, chunkIDs []string
 	for _, id := range sortedFAQIDs(selected) {
 		chunk := selected[id]
-		if knowledges[chunk.KnowledgeID] == nil {
-			knowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, chunk.KnowledgeID)
-			if err != nil {
-				return err
-			}
-			if knowledge == nil || knowledge.TenantID != tenantID || knowledge.KnowledgeBaseID != kb.ID ||
-				knowledge.Type != types.KnowledgeTypeFAQ {
-				return werrors.NewForbiddenError("FAQ 文档不属于当前知识库")
-			}
-			knowledges[chunk.KnowledgeID] = knowledge
+		if len(groups[chunk.KnowledgeID]) == 0 {
+			knowledgeIDs = append(knowledgeIDs, chunk.KnowledgeID)
 		}
 		groups[chunk.KnowledgeID] = append(groups[chunk.KnowledgeID], chunk)
 		chunksToRemove = append(chunksToRemove, chunk)
+		chunkIDs = append(chunkIDs, chunk.ID)
 	}
-	// All entries and parent documents are authorized before any deletion.
-	for _, chunk := range chunksToRemove {
-		if err := s.chunkService.DeleteChunk(ctx, chunk.ID); err != nil {
-			return err
+	parents, err := s.repo.GetKnowledgeBatch(ctx, tenantID, knowledgeIDs)
+	if err != nil {
+		return err
+	}
+	knowledges := make(map[string]*types.Knowledge)
+	for _, parent := range parents {
+		if parent != nil && parent.TenantID == tenantID && parent.KnowledgeBaseID == kb.ID && parent.Type == types.KnowledgeTypeFAQ {
+			knowledges[parent.ID] = parent
 		}
 	}
-	for id, chunks := range groups {
-		if err := s.deleteFAQChunkVectors(ctx, kb, knowledges[id], chunks); err != nil {
+	for _, id := range knowledgeIDs {
+		if knowledges[id] == nil {
+			return werrors.NewForbiddenError("FAQ 文档不属于当前知识库")
+		}
+	}
+	// Keep DB identities (and quota) intact until all index deletes succeed.
+	sizes := make(map[string]int64)
+	for _, id := range knowledgeIDs {
+		size, err := s.deleteFAQChunkVectors(ctx, kb, groups[id])
+		if err != nil {
+			return err
+		}
+		sizes[id] = size
+	}
+	if err := s.chunkService.DeleteChunks(ctx, chunkIDs); err != nil {
+		return err
+	}
+	for _, id := range knowledgeIDs {
+		if err := s.releaseFAQStorage(ctx, knowledges[id], sizes[id]); err != nil {
 			return err
 		}
 	}
@@ -1978,7 +1955,7 @@ func (s *knowledgeService) buildFAQIndexInfoList(
 	})
 
 	// 每个相似问创建一个索引项
-	for i, similarQ := range meta.SimilarQuestions {
+	for _, similarQ := range meta.SimilarQuestions {
 		similarContent := similarQ
 		if indexMode == types.FAQIndexModeQuestionAnswer && len(meta.Answers) > 0 {
 			var builder strings.Builder
@@ -1989,7 +1966,7 @@ func (s *knowledgeService) buildFAQIndexInfoList(
 			}
 			similarContent = builder.String()
 		}
-		sourceID := fmt.Sprintf("%s-%d", chunk.ID, i)
+		sourceID := chunk.ID + "-" + hashQuestion(types.NormalizeQuestion(similarQ))
 		indexInfoList = append(indexInfoList, &types.IndexInfo{
 			Content:         similarContent,
 			SourceID:        sourceID,

@@ -829,3 +829,33 @@ func (r *taskDeadLetterRepository) DeleteByID(ctx context.Context, id int64) err
 		Where("id = ?", id).
 		Delete(&types.TaskDeadLetter{}).Error
 }
+
+// CommitKnowledgeDeletion keeps the durable retraction queue and deleted rows
+// in the same transaction. An unavailable queue leaves the sources retryable.
+func (r *taskPendingOpsRepository) CommitKnowledgeDeletion(
+	ctx context.Context, tenantID uint64, ids []string, ops []*types.TaskPendingOp,
+) error {
+	if tenantID == 0 || len(ids) == 0 || len(ops) == 0 {
+		return errors.New("incomplete Wiki deletion scope")
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		queue := &taskPendingOpsRepository{db: tx}
+		for _, op := range ops {
+			if op == nil || op.TenantID != tenantID || op.TaskType != types.TypeWikiIngest || op.Op != "retract" ||
+				!slices.Contains(ids, op.DedupKey) {
+				return errors.New("invalid Wiki deletion scope")
+			}
+			accepted, err := queue.EnqueueIfKnowledgeBaseActive(ctx, op)
+			if err != nil {
+				return err
+			}
+			if !accepted {
+				return errors.New("wiki retraction rejected by knowledge base guard")
+			}
+		}
+		if err := NewChunkRepository(tx).DeleteByKnowledgeList(ctx, tenantID, ids); err != nil {
+			return err
+		}
+		return NewKnowledgeRepository(tx).DeleteKnowledgeList(ctx, tenantID, ids)
+	})
+}

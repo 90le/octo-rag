@@ -1027,6 +1027,11 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		}
 		item := item
 		_, itemErr := s.applyFetchedItem(withKBActivitySuppressed(ctx), ds, &item, autoTagIDs, result)
+		// Cursorless bulk imports retain partial-result reporting. A deletion
+		// failure must not acknowledge an incremental cursor.
+		if item.IsDeleted && nextCursor == nil {
+			continue
+		}
 		if itemErr != nil && ingestErr == nil && ds.Type != types.ConnectorTypeGitHub && ds.Type != localfolder.Type {
 			ingestErr = itemErr
 		}
@@ -1343,12 +1348,26 @@ func (s *DataSourceService) ingestFetchedItem(
 			result.Skipped++
 			return "", nil
 		}
+		unconfirmed := func() (string, error) {
+			result.Failed++
+			result.DeletionFailed++
+			recordSyncError(result, types.SyncItemError{
+				Title: item.Title, Code: "deletion_unconfirmed", Message: repository.ErrSourceCleanupUnconfirmed.Error(),
+			})
+			return "deletion_unconfirmed", repository.ErrSourceCleanupUnconfirmed
+		}
 		// Perform real KB deletion, scoped to items owned by this data source
 		// so identical external IDs from different data sources cannot collide.
 		repo := s.knowledgeService.GetRepository()
 		existing, lookupErr := repo.FindByDataSourceExternalID(
 			ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID,
 		)
+		if lookupErr == nil && existing == nil {
+			lookupErr = purgeSyncTombstones(ctx, repo, ds, item, false)
+		}
+		if errors.Is(lookupErr, repository.ErrSourceCleanupUnconfirmed) {
+			return unconfirmed()
+		}
 		if lookupErr != nil {
 			logger.Errorf(ctx, "failed to find deleted knowledge for external_id=%s (ds=%s, kb=%s): %v",
 				item.ExternalID, ds.ID, ds.KnowledgeBaseID, lookupErr)
@@ -1359,12 +1378,22 @@ func (s *DataSourceService) ingestFetchedItem(
 				Code:    "deletion_lookup_failed",
 				Message: "Failed to look up the item before deletion; see server logs",
 			})
-			return "deletion_lookup_failed", nil
+			return "deletion_lookup_failed", errors.New("deletion lookup failed; retry synchronization")
 		}
 		if existing == nil {
 			// Deletion is idempotent: the source item may already have been
 			// removed manually or by an earlier sync.
-			s.sweepStaleSubtree(ctx, ds, item)
+			if err := s.sweepStaleSubtree(ctx, ds, item); err != nil {
+				if errors.Is(err, repository.ErrSourceCleanupUnconfirmed) {
+					return unconfirmed()
+				}
+				result.Failed++
+				result.DeletionFailed++
+				recordSyncError(result, types.SyncItemError{
+					Title: item.Title, Code: "deletion_failed", Message: "Subtree cleanup failed; retry synchronization",
+				})
+				return "deletion_failed", errors.New("subtree cleanup failed; retry synchronization")
+			}
 			result.Skipped++
 			if selectedDeleted {
 				recordSyncDeletedItem(result, ds, nil, item)
@@ -1372,9 +1401,6 @@ func (s *DataSourceService) ingestFetchedItem(
 			return "", nil
 		}
 		if deleteErr := s.knowledgeService.DeleteKnowledge(ctx, existing.ID); deleteErr != nil {
-			// The cursor is already past this item, so a failed deletion normally
-			// retries only on a later full sync. Counted separately so the
-			// sync-log message can warn the operator about this gap.
 			result.Failed++
 			result.DeletionFailed++
 			logger.Errorf(ctx, "failed to delete knowledge %s for external_id=%s (ds=%s): %v",
@@ -1384,9 +1410,12 @@ func (s *DataSourceService) ingestFetchedItem(
 				Code:    "deletion_failed",
 				Message: "Deletion failed; see server logs",
 			})
-			return "deletion_failed", nil
+			return "deletion_failed", errors.New("deletion failed; retry synchronization")
 		}
-		if herr := repo.HardDeleteKnowledge(ctx, ds.TenantID, existing.ID); herr != nil {
+		if herr := purgeSyncTombstones(ctx, repo, ds, item, false, existing.ID); herr != nil {
+			if errors.Is(herr, repository.ErrSourceCleanupUnconfirmed) {
+				return unconfirmed()
+			}
 			result.Failed++
 			result.DeletionFailed++
 			logger.Errorf(ctx, "failed to hard-delete knowledge %s for external_id=%s (ds=%s): %v",
@@ -1396,9 +1425,19 @@ func (s *DataSourceService) ingestFetchedItem(
 				Code:    "deletion_failed",
 				Message: "Deletion failed; see server logs",
 			})
-			return "deletion_failed", nil
+			return "deletion_failed", errors.New("deletion failed; retry synchronization")
 		}
-		s.sweepStaleSubtree(ctx, ds, item)
+		if err := s.sweepStaleSubtree(ctx, ds, item); err != nil {
+			if errors.Is(err, repository.ErrSourceCleanupUnconfirmed) {
+				return unconfirmed()
+			}
+			result.Failed++
+			result.DeletionFailed++
+			recordSyncError(result, types.SyncItemError{
+				Title: item.Title, Code: "deletion_failed", Message: "Subtree cleanup failed; retry synchronization",
+			})
+			return "deletion_failed", errors.New("subtree cleanup failed; retry synchronization")
+		}
 		result.Deleted++
 		recordSyncDeletedItem(result, ds, existing, item)
 		return "", nil
@@ -1653,7 +1692,7 @@ func (h *streamSyncHandler) emit(
 	defer h.mu.Unlock()
 	// A retryable item must block checkpoints even when a fetch or deletion
 	// failure was recorded as a soft outcome instead of an ingest error.
-	if item.RetryOnFailure && itemResult.Failed > 0 && h.ingestErr == nil {
+	if (item.RetryOnFailure || item.IsDeleted) && itemResult.Failed > 0 && h.ingestErr == nil {
 		h.ingestErr = ingestErr
 		if h.ingestErr == nil {
 			h.ingestErr = errors.New("streamed item was not accepted; retry synchronization")
@@ -2331,7 +2370,9 @@ func (s *DataSourceService) ingestItem(
 				ctx, existing.ID, item, metadata, tagIDs, channel)
 			var dupErr *types.DuplicateKnowledgeError
 			if err == nil || (errors.As(err, &dupErr) && dupIsSameNode(dupErr, item)) {
-				s.sweepStaleSubtree(ctx, ds, item)
+				if sweepErr := s.sweepStaleSubtree(ctx, ds, item); sweepErr != nil {
+					return false, errors.New("subtree cleanup failed; retry synchronization")
+				}
 			}
 			return err == nil, err
 		}
@@ -2362,11 +2403,15 @@ func (s *DataSourceService) ingestItem(
 				// Identical content is already present in the KB under THIS node's
 				// own external_id, so the parent effectively exists — reconcile the
 				// subtree so children removed from the doc do not linger.
-				s.sweepStaleSubtree(ctx, ds, item)
+				if sweepErr := s.sweepStaleSubtree(ctx, ds, item); sweepErr != nil {
+					return false, errors.New("subtree cleanup failed; retry synchronization")
+				}
 			}
 			return false, err
 		}
-		s.sweepStaleSubtree(ctx, ds, item)
+		if sweepErr := s.sweepStaleSubtree(ctx, ds, item); sweepErr != nil {
+			return false, errors.New("subtree cleanup failed; retry synchronization")
+		}
 		return false, nil
 	}
 
@@ -2390,7 +2435,9 @@ func (s *DataSourceService) ingestItem(
 				// Identical content is already present in the KB under THIS node's
 				// own external_id, so the parent effectively exists — reconcile the
 				// subtree so children removed from the doc do not linger.
-				s.sweepStaleSubtree(ctx, ds, item)
+				if sweepErr := s.sweepStaleSubtree(ctx, ds, item); sweepErr != nil {
+					return false, errors.New("subtree cleanup failed; retry synchronization")
+				}
 			}
 			return false, err
 		}
@@ -2413,7 +2460,9 @@ func (s *DataSourceService) ingestItem(
 				return false, fmt.Errorf("attach datasource metadata: %w", uErr)
 			}
 		}
-		s.sweepStaleSubtree(ctx, ds, item)
+		if sweepErr := s.sweepStaleSubtree(ctx, ds, item); sweepErr != nil {
+			return false, errors.New("subtree cleanup failed; retry synchronization")
+		}
 		return false, nil
 	}
 
@@ -2435,6 +2484,25 @@ func dupIsSameNode(dupErr *types.DuplicateKnowledgeError, item *types.FetchedIte
 		dupErr.Knowledge.GetMetadata()["external_id"] == item.ExternalID
 }
 
+// SQL stores keep tombstones after the service deletion cascade. Backends
+// without soft deletes have nothing to reconcile.
+func purgeSyncTombstones(ctx context.Context, repo interfaces.KnowledgeRepository,
+	ds *types.DataSource, item *types.FetchedItem, children bool, confirmedIDs ...string,
+) error {
+	if cleaner, ok := repo.(interface {
+		PurgeSyncTombstones(context.Context, uint64, string, string, string, bool, []string, ...string) error
+	}); ok {
+		return cleaner.PurgeSyncTombstones(ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID, children, item.SubtreeKeep, confirmedIDs...)
+	}
+	if len(confirmedIDs) == 0 {
+		return nil
+	}
+	if children {
+		return repo.HardDeleteKnowledgeList(ctx, ds.TenantID, confirmedIDs)
+	}
+	return repo.HardDeleteKnowledge(ctx, ds.TenantID, confirmedIDs[0])
+}
+
 // sweepStaleSubtree deletes STALE sub-items of item — knowledge whose external_id
 // is prefixed with "<item.ExternalID>#" (e.g. attachment children of a docx node)
 // that is NOT listed in item.SubtreeKeep, i.e. no longer present in the source.
@@ -2447,11 +2515,14 @@ func dupIsSameNode(dupErr *types.DuplicateKnowledgeError, item *types.FetchedIte
 // attachment never loses its previously-synced good copy. The "<id>#" prefix
 // never matches the parent's own "<id>" external_id, so the parent is never
 // self-swept.
-func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.DataSource, item *types.FetchedItem) {
+func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.DataSource, item *types.FetchedItem) error {
 	if !item.ReplacesSubtree || item.ExternalID == "" {
-		return
+		return nil
 	}
 	repo := s.knowledgeService.GetRepository()
+	if err := purgeSyncTombstones(ctx, repo, ds, item, true); err != nil {
+		return err
+	}
 	children, err := repo.FindByMetadataKeyPrefix(
 		ctx,
 		ds.TenantID,
@@ -2461,16 +2532,16 @@ func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.Dat
 	)
 	if err != nil {
 		logger.Warnf(ctx, "failed to list subtree of external_id=%s: %v", item.ExternalID, err)
-		return
+		return err
 	}
 	if len(children) == 0 {
-		return
+		return nil
 	}
 	ids := make([]string, 0, len(children))
 	for _, child := range children {
 		// Scope to this data source so identical external_id prefixes from
 		// another connector in the same KB cannot be swept.
-		if child.GetMetadata()["datasource_id"] != ds.ID {
+		if child.GetMetadata()["datasource_id"] != ds.ID || !strings.HasPrefix(child.GetMetadata()["external_id"], types.SubtreeChildPrefix(item.ExternalID)) {
 			continue
 		}
 		// A child still present in the source is preserved even if it could not be
@@ -2487,17 +2558,20 @@ func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.Dat
 		ids = append(ids, child.ID)
 	}
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	// Batch the deletion so a node whose attachment set shrank from N pays one
 	// round of the delete fan-out rather than N sequential ones.
 	if derr := s.knowledgeService.DeleteKnowledgeList(ctx, ids); derr != nil {
 		logger.Warnf(ctx, "failed to delete %d stale sub-item(s) of external_id=%s: %v",
 			len(ids), item.ExternalID, derr)
-	} else if herr := repo.HardDeleteKnowledgeList(ctx, ds.TenantID, ids); herr != nil {
+		return derr
+	} else if herr := purgeSyncTombstones(ctx, repo, ds, item, true, ids...); herr != nil {
 		logger.Warnf(ctx, "failed to hard-delete %d stale sub-item(s) of external_id=%s: %v",
 			len(ids), item.ExternalID, herr)
+		return herr
 	}
+	return nil
 }
 
 // bytesToFileHeader wraps a []byte into a *multipart.FileHeader so it can be

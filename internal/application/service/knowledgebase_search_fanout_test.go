@@ -902,7 +902,7 @@ func TestIterativeRetrieve_PropagatesTypedAppError(t *testing.T) {
 	}
 	s := &knowledgeBaseService{}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
-	results, err := s.iterativeRetrieveWithDeduplication(ctx, groups, 10, "q", 50)
+	results, err := s.iterativeRetrieveWithDeduplication(ctx, groups, 10, "q", 50, false)
 	require.Error(t, err)
 	assert.Nil(t, results, "results must be nil so HybridSearch returns a clean error response")
 	app, ok := apperrors.IsAppError(err)

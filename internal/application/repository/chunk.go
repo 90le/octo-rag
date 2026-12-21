@@ -824,26 +824,29 @@ func (r *chunkRepository) CountChunksByKnowledgeBaseID(
 	return count, err
 }
 
-// DeleteUnindexedChunks by knowledge id and chunk index range
+// DeleteUnindexedChunks never discards the only record of partially written
+// vectors. No SQL lock or transaction is held while calling the index backend.
 func (r *chunkRepository) DeleteUnindexedChunks(
-	ctx context.Context,
-	tenantID uint64,
-	knowledgeID string,
-) ([]*types.Chunk, error) {
-	var chunks []*types.Chunk
-	if err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND knowledge_id = ? AND status = ?", tenantID, knowledgeID, types.ChunkStatusStored).
-		Find(&chunks).Error; err != nil {
-		return nil, err
+	ctx context.Context, tenantID uint64, knowledgeID string, beforeDelete func([]string) error,
+) error {
+	query := func() *gorm.DB {
+		return r.db.WithContext(ctx).Model(&types.Chunk{}).
+			Where("tenant_id = ? AND knowledge_id = ? AND status = ?", tenantID, knowledgeID, types.ChunkStatusStored)
 	}
-	if len(chunks) > 0 {
-		if err := r.db.WithContext(ctx).
-			Where("tenant_id = ? AND knowledge_id = ? AND status = ?", tenantID, knowledgeID, types.ChunkStatusStored).
-			Delete(&types.Chunk{}).Error; err != nil {
-			return nil, err
+	var ids []string
+	if err := query().Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	if err := beforeDelete(ids); err != nil {
+		return err
+	}
+	for start := 0; start < len(ids); start += updateByIDsBatchSize {
+		batch := ids[start:min(start+updateByIDsBatchSize, len(ids))]
+		if err := query().Where("id IN ?", batch).Delete(&types.Chunk{}).Error; err != nil {
+			return err
 		}
 	}
-	return chunks, nil
+	return nil
 }
 
 // ListAllFAQChunksByKnowledgeID lists all FAQ chunks for a knowledge ID (only essential fields for efficiency)
@@ -1111,23 +1114,10 @@ func (r *chunkRepository) UpdateChunkFlagsBatch(
 	return r.db.WithContext(ctx).Exec(sql, args...).Error
 }
 
-// UpdateChunkFieldsByTagID updates fields for all chunks with the specified tag ID.
-// Returns the list of affected chunk IDs for syncing with retriever engines.
-// newTagID: if not nil, updates tag_id to this value (empty string means uncategorized)
-func (r *chunkRepository) UpdateChunkFieldsByTagID(
-	ctx context.Context,
-	tenantID uint64,
-	kbID string,
-	tagID string,
-	isEnabled *bool,
-	setFlags types.ChunkFlags,
-	clearFlags types.ChunkFlags,
-	newTagID *string,
-	excludeIDs []string,
+// listFAQChunkIDsByTag resolves the FAQ group before a tag move changes its membership.
+func (r *chunkRepository) listFAQChunkIDsByTag(
+	ctx context.Context, tenantID uint64, kbID, tagID string, excludeIDs []string,
 ) ([]string, error) {
-	if isEnabled == nil && setFlags == 0 && clearFlags == 0 && newTagID == nil {
-		return nil, nil
-	}
 	// Return every affected entry, including tag-only and flag-only changes.
 	// Callers use these IDs for index synchronization and subsequent patches.
 	var affectedIDs []string
@@ -1141,6 +1131,38 @@ func (r *chunkRepository) UpdateChunkFieldsByTagID(
 	}
 	if err := selection.Pluck("id", &affectedIDs).Error; err != nil {
 		return nil, err
+	}
+
+	return affectedIDs, nil
+}
+
+// UpdateChunkFieldsByTagID updates fields for all chunks with the specified tag ID.
+// Returns the list of affected chunk IDs for syncing with retriever engines.
+// newTagID: if not nil, updates tag_id to this value (empty string means uncategorized)
+func (r *chunkRepository) UpdateChunkFieldsByTagID(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	tagID string,
+	isEnabled *bool,
+	setFlags types.ChunkFlags,
+	clearFlags types.ChunkFlags,
+	newTagID *string,
+	excludeIDs []string,
+	beforeUpdate func([]string) error,
+) ([]string, error) {
+	if isEnabled == nil && setFlags == 0 && clearFlags == 0 && newTagID == nil {
+		return nil, nil
+	}
+	affectedIDs, err := r.listFAQChunkIDsByTag(ctx, tenantID, kbID, tagID, excludeIDs)
+	if err != nil || len(affectedIDs) == 0 {
+		return nil, err
+	}
+	// Freeze selection before external index I/O without holding SQL locks.
+	if beforeUpdate != nil {
+		if err := beforeUpdate(affectedIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	// Build update query
@@ -1157,18 +1179,6 @@ func (r *chunkRepository) UpdateChunkFieldsByTagID(
 		updates["tag_id"] = *newTagID
 	}
 
-	query := r.db.WithContext(ctx).Model(&types.Chunk{}).
-		Where("tenant_id = ? AND knowledge_base_id = ? AND chunk_type = ?",
-			tenantID, kbID, types.ChunkTypeFAQ)
-
-	if tagID != "" {
-		query = query.Where("tag_id = ?", tagID)
-	}
-
-	if len(excludeIDs) > 0 {
-		query = query.Where("id NOT IN ?", excludeIDs)
-	}
-
 	// Handle flags update
 	if setFlags != 0 || clearFlags != 0 {
 		flagsExpr := "flags"
@@ -1181,11 +1191,25 @@ func (r *chunkRepository) UpdateChunkFieldsByTagID(
 		updates["flags"] = r.db.Raw(flagsExpr)
 	}
 
-	if err := query.Updates(updates).Error; err != nil {
-		return nil, err
-	}
-
-	return affectedIDs, nil
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for start := 0; start < len(affectedIDs); start += updateByIDsBatchSize {
+			batch := affectedIDs[start:min(start+updateByIDsBatchSize, len(affectedIDs))]
+			query := tx.Model(&types.Chunk{}).
+				Where("tenant_id = ? AND knowledge_base_id = ? AND chunk_type = ? AND id IN ?", tenantID, kbID, types.ChunkTypeFAQ, batch)
+			if tagID != "" {
+				query = query.Where("tag_id = ?", tagID)
+			}
+			result := query.Updates(updates)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != int64(len(batch)) {
+				return errors.New("FAQ tag selection changed during update")
+			}
+		}
+		return nil
+	})
+	return affectedIDs, err
 }
 
 type chunkIDHash struct {

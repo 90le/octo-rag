@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -101,4 +102,56 @@ func TestKeywordScoreCatalogCompatibility(t *testing.T) {
 			require.Equal(t, tc.want, function)
 		})
 	}
+}
+
+func TestKeywordOnlyNullableVector(t *testing.T) {
+	info := &types.IndexInfo{ChunkID: "c", SourceID: "c-q"}
+	for _, params := range []map[string]any{nil, {"embedding": map[string][]float32{"c": {1}, "c-q": {}}}} {
+		row := toDBVectorEmbedding(info, params)
+		require.Nil(t, row.Embedding)
+		require.Zero(t, row.Dimension)
+	}
+	row := toDBVectorEmbedding(info, map[string]any{"embedding": map[string][]float32{"c-q": {1, 2}}})
+	require.NotNil(t, row.Embedding)
+	require.Equal(t, 2, row.Dimension)
+}
+
+func TestKeywordOnlyPostgresSaveCopyAndScopedDelete(t *testing.T) {
+	dsn := os.Getenv("WEKNORA_RETRIEVER_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("disposable PostgreSQL DSN not configured")
+	}
+	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.Exec("CREATE EXTENSION IF NOT EXISTS vector").Error)
+	require.NoError(t, tx.Exec(`CREATE TEMP TABLE embeddings (
+		id bigserial primary key, created_at timestamp, updated_at timestamp, source_id text, source_type int,
+		chunk_id text,knowledge_id text,knowledge_base_id text,tag_id text,content text,dimension int,
+		embedding halfvec,is_enabled bool, UNIQUE(source_id,source_type))`).Error)
+	repo := &pgRepository{db: tx}
+	ctx := context.Background()
+	info := &types.IndexInfo{ChunkID: "c", SourceID: "c-q", KnowledgeID: "doc", KnowledgeBaseID: "kb", TagID: "tag", Content: "text", IsEnabled: true}
+	require.NoError(t, repo.Save(ctx, info, nil))
+	require.NoError(t, repo.BatchSave(ctx, []*types.IndexInfo{info}, nil))
+	require.NoError(t, repo.CopyIndices(ctx, "kb", map[string]string{"doc": "target"}, map[string]string{"c": "copy"}, "other", 0, "faq"))
+	var count int64
+	countRows := func(want int64) {
+		t.Helper()
+		require.NoError(t, tx.Model(&pgVector{}).Where("embedding IS NULL AND dimension = 0 AND tag_id = ?", "tag").Count(&count).Error)
+		require.Equal(t, want, count)
+	}
+	countRows(2)
+	ids := []string{"c-q", "copy-q"}
+	require.Error(t, repo.DeleteBySourceIDList(ctx, ids, 0, "faq"))
+	require.NoError(t, repo.DeleteBySourceIDList(types.WithIndexDeleteScope(ctx, "kb"), ids, 0, "faq"))
+	countRows(1)
+	var remaining pgVector
+	require.NoError(t, tx.First(&remaining).Error)
+	require.Equal(t, "other", remaining.KnowledgeBaseID)
 }

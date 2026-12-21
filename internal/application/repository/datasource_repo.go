@@ -9,6 +9,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DataSourceRepository provides data access for data sources
@@ -246,8 +247,17 @@ func (r *SyncLogRepository) Create(ctx context.Context, log *types.SyncLog) erro
 	log.FinishedAt = normalizeTimePtrUTC(log.FinishedAt)
 	log.CreatedAt = normalizeTimeUTC(log.CreatedAt)
 	log.UpdatedAt = normalizeTimeUTC(log.UpdatedAt)
-	if err := r.db.WithContext(ctx).Create(log).Error; err != nil {
-		return err
+	db := r.db.WithContext(ctx)
+	if log.Status == types.SyncLogStatusRunning {
+		// The preflight HasRunningSync is advisory across schedulers and replicas.
+		db = db.Clauses(clause.OnConflict{DoNothing: true})
+	}
+	result := db.Create(log)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return datasource.ErrSyncAlreadyRunning
 	}
 	return nil
 }
