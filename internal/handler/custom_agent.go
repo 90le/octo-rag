@@ -435,7 +435,7 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 		in.WebCollaborationDenied = !types.HasDirectWebPrincipal(ctx) || !service.WebCollaborationAllowed(ctx, agent)
 		if !in.SharedAgentReadOnly && (channel == types.CapabilityChannelWeb || channel == types.CapabilityChannelAPI || in.UnscopedIM) {
 			in.ActivePromptSkill = h.hasPromptGrant(ctx, agent)
-			in.ManagedSandboxUnavailable = h.managedPreviewUnavailable(ctx, agent, channel)
+			h.applySandboxPreviewPolicy(ctx, agent, &in)
 		}
 	}
 	caps := types.ResolveEffectiveCapabilities(in)
@@ -475,27 +475,30 @@ func (h *CustomAgentHandler) hasPromptGrant(ctx context.Context, agent *types.Cu
 	return false
 }
 
-func (h *CustomAgentHandler) managedPreviewUnavailable(ctx context.Context, a *types.CustomAgent, channel types.CapabilityChannel) bool {
-	// Match only on the direct creator's Web surface. Other surfaces keep
-	// their ordinary explicit config, as in managedSandboxForAgent.
-	if a.Config.ManagedSandbox == nil || channel != types.CapabilityChannelWeb || h.desktop || a.IsBuiltin ||
-		!types.HasDirectWebPrincipal(ctx) || types.CallerFromContext(ctx).UserID != a.CreatedBy {
-		return false
+// A workspace can disable every backend, including ordinary named ones.
+// This gate applies to execution, not independently approved instructions.
+func (h *CustomAgentHandler) applySandboxPreviewPolicy(ctx context.Context, a *types.CustomAgent, in *types.EffectiveCapabilityInput) {
+	id := strings.TrimSpace(a.Config.SandboxConfigID)
+	if id == "" || id == types.SandboxConfigIDGlobalDefault || sandbox.IsHostSkillTarget(id) {
+		return
 	}
-	if h.sandboxConfigs == nil {
-		return true
-	}
-	if svc, ok := h.sandboxConfigs.(*service.TenantSandboxConfigService); ok && svc == nil {
-		return true
+	if svc, ok := h.sandboxConfigs.(*service.TenantSandboxConfigService); h.sandboxConfigs == nil || (ok && svc == nil) {
+		in.SandboxScriptsDisabled = true
+		return
 	}
 	if policy, ok := h.sandboxConfigs.(service.WorkspaceSandboxPolicy); ok {
 		disabled, err := policy.WorkspaceScriptsDisabled(ctx, a.TenantID)
 		if disabled || err != nil {
-			return true
+			in.SandboxScriptsDisabled = true
+			return
 		}
 	}
-	_, err := service.MatchManagedSandbox(ctx, a.TenantID, a.Config, "", h.sandboxConfigs.Get)
-	return err != nil
+	// Only the creator's ordinary Web surface can use managed selection.
+	if a.Config.ManagedSandbox != nil && in.Channel == types.CapabilityChannelWeb && !h.desktop && !a.IsBuiltin &&
+		types.HasDirectWebPrincipal(ctx) && types.CallerFromContext(ctx).UserID == a.CreatedBy {
+		_, err := service.MatchManagedSandbox(ctx, a.TenantID, a.Config, "", h.sandboxConfigs.Get)
+		in.ManagedSandboxUnavailable = err != nil
+	}
 }
 
 // ListAgents godoc

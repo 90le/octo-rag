@@ -603,6 +603,7 @@ func appendIMAuthNotice(body, notice string) string {
 }
 
 func buildIMQARequest(
+	ctx context.Context,
 	session *types.Session,
 	query string,
 	assistantMessageID string,
@@ -612,10 +613,10 @@ func buildIMQARequest(
 	quote *QuotedMessage,
 	attachments ...types.MessageAttachments,
 ) *types.QARequest {
-	// WebSearchEnabled: the web handler passes this per-request from the
-	// frontend toggle; for IM channels the user has no per-message toggle,
-	// so we derive it from the agent config (the single source of truth).
-	webSearchEnabled := customAgent != nil && customAgent.Config.WebSearchEnabled
+	// A scoped turn additionally needs a guard bound to the native body.
+	// Never treat a local attachment prompt as permission to search.
+	webSearchEnabled := customAgent != nil && customAgent.Config.WebSearchEnabled &&
+		(!types.HasIMKnowledgeScope(ctx) || agenttools.WebEgressGuardFromContext(ctx) != nil)
 	quotedContext := formatQuotedContext(quote)
 	var requestAttachments types.MessageAttachments
 	if len(attachments) > 0 {
@@ -2075,6 +2076,10 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		msg.MessageID, msg.Extra["raw_msgtype"], len(msg.FileKey), len(msg.FileName))
 
 	// ── File/Image message handling ──
+	// Freeze only the transport body. Later QA preparation can add a
+	// filename, quote, or follow-up context that must stay local.
+	nativeQuestion := imNativeQuestion(msg)
+
 	// File messages use the normal QA path as well.  A configured knowledge base
 	// only adds a best-effort, asynchronous save; it must never replace or block
 	// the reply to this message.  With no configured knowledge base, simply skip
@@ -2109,16 +2114,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if scope != nil {
 		sessionCtx = types.WithIMKnowledgeScope(sessionCtx, scope.KnowledgeBaseIDs)
 		sessionCtx = types.WithIMSandboxRequests(sessionCtx, scope.AllowSandboxShell, scope.AllowSandboxSkills)
-		if scope.AllowPublicWeb {
-			admittedFingerprint := scopeFingerprint(scope)
-			sessionCtx = types.WithIMPublicWebAuthorizer(sessionCtx, func(checkCtx context.Context) error {
-				current, err := authorizeExecution(checkCtx, adapter, channel, msg)
-				if err != nil || current == nil || !current.AllowPublicWeb || scopeFingerprint(current) != admittedFingerprint {
-					return ErrScopeDenied
-				}
-				return nil
-			})
-		}
+
 	}
 
 	// 2. Resolve or create a WeKnora session
@@ -2187,6 +2183,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 
 	sessionCtx = types.WithSessionID(sessionCtx, session.ID)
+	sessionCtx = bindIMTurnWeb(sessionCtx, adapter, channel, msg, scope, nativeQuestion)
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
@@ -3573,7 +3570,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 			defer closeComplete()
 		}
 		var err error
-		req := buildIMQARequest(session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, msg.Quote, attachments)
+		req := buildIMQARequest(qaCtx, session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, msg.Quote, attachments)
 		addExecutionContext(ctx, req)
 		req.ImageURLs = imageURLs
 		if req.QuotedContext != "" {
@@ -3924,7 +3921,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			defer closeComplete()
 		}
 		var err error
-		req := buildIMQARequest(session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, quote, attachments)
+		req := buildIMQARequest(ctx, session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, quote, attachments)
 		addExecutionContext(ctx, req)
 		req.ImageURLs = imageURLs
 		if req.QuotedContext != "" {

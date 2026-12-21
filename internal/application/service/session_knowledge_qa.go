@@ -30,12 +30,9 @@ func (s *sessionService) KnowledgeQA(
 	if req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
 		return apperrors.NewForbiddenError("This agent cannot accept direct conversations")
 	}
-	webSearchEnabled := resolveWebSearchEnabled(req)
-	if webSearchEnabled && types.HasIMKnowledgeScope(ctx) {
-		if req.CustomAgent == nil || types.IMPublicWebAuthorizer(ctx) == nil {
-			return stderrors.New("public web permission is unavailable for this IM scope")
-		}
-		ctx = withScopedWebEgress(ctx, req.Query)
+	webSearchEnabled, err := scopedWebSearchEnabled(ctx, req.CustomAgent, resolveWebSearchEnabled(req))
+	if err != nil {
+		return err
 	}
 	logger.Infof(
 		ctx,

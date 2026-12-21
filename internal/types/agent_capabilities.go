@@ -48,6 +48,7 @@ type EffectiveCapabilityInput struct {
 
 	// Server facts, never copied from request parameters.
 	ActivePromptSkill         bool
+	SandboxScriptsDisabled    bool
 	ManagedSandboxUnavailable bool
 	WebCollaborationDenied    bool
 }
@@ -219,10 +220,12 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "read_only_shared_agent"})
 		}
 	default:
-		res.SandboxEnabled = named && !in.ManagedSandboxUnavailable
+		res.SandboxEnabled = named && !in.SandboxScriptsDisabled && !in.ManagedSandboxUnavailable
 		res.SkillsEnabled = skills && !in.ManagedSandboxUnavailable && (res.SandboxEnabled || in.ActivePromptSkill)
 		res.FileDeliveryEnabled = channel != CapabilityChannelIM && res.SandboxEnabled
-		if !res.SandboxEnabled && (cfg.ManagedSandbox != nil || (skills && !res.SkillsEnabled)) {
+		if named && in.SandboxScriptsDisabled {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "disabled_by_channel_policy"})
+		} else if !res.SandboxEnabled && (cfg.ManagedSandbox != nil || (skills && !res.SkillsEnabled)) {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox_skills", ReasonCode: "missing_sandbox_config"})
 		}
 	}

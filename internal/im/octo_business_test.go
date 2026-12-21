@@ -160,7 +160,7 @@ func TestBusinessContextKeepsOrdinaryGroupQuestionWhenGroupRulesMentionReleases(
 	// These rules reach AgentQA through QuotedContext; they must not replace
 	// the policy decision made from the normalized native message above.
 	ctx = context.WithValue(ctx, executionContextKey{}, "GROUP.md：联系人仅作指引，不主动通知、催办或发布。")
-	qa := buildIMQARequest(&types.Session{}, msg.Content, "assistant", "user", nil, nil, nil)
+	qa := buildIMQARequest(ctx, &types.Session{}, msg.Content, "assistant", "user", nil, nil, nil)
 	addExecutionContext(ctx, qa)
 	if qa.QuotedContext == "" {
 		t.Fatal("GROUP.md was not injected into model context")

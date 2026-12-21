@@ -222,11 +222,9 @@ func (s *sessionService) AgentQA(
 			}
 		}
 	}
-	if types.HasIMKnowledgeScope(ctx) && agentConfig.WebSearchEnabled {
-		if types.IMPublicWebAuthorizer(ctx) == nil {
-			return errors.New("public web permission is unavailable for this IM scope")
-		}
-		ctx = withScopedWebEgress(ctx, req.Query)
+	agentConfig.WebSearchEnabled, err = scopedWebSearchEnabled(ctx, req.CustomAgent, agentConfig.WebSearchEnabled)
+	if err != nil {
+		return err
 	}
 	// businessContext creates one turn-local retrieval trace before AgentQA
 	// resolves the custom agent. Store the effective citation preference on that

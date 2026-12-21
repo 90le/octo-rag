@@ -114,6 +114,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
+	ctx = bindIMTurnWeb(ctx, adapter, channel, msg, scope, imNativeQuestion(msg))
 	req := &qaRequest{ctx: ctx, cancel: cancel, msg: msg, session: session, agent: agent, adapter: adapter, channel: channel, channelID: channelID, scope: scope, octoBinding: binding, tenant: tenant}
 	ctx = s.businessContext(ctx, req, scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
@@ -163,7 +164,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 	}
 	defer s.octoTeams.CompareAndDelete(team.id, team)
 	ctx = team.attach(ctx, b)
-	qa := buildIMQARequest(req.session, question.Content, answer.ID, question.ID, req.agent, ids, nil)
+	qa := buildIMQARequest(ctx, req.session, question.Content, answer.ID, question.ID, req.agent, ids, nil)
 	ctx, err = app.ChannelWaitResume(ctx, s.db, qa)
 	if err != nil {
 		return err

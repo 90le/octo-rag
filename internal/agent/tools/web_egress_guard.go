@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/url"
 	"regexp"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const (
@@ -23,11 +26,21 @@ var userWebURLPattern = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
 
 type webEgressGuardKey struct{}
 
-// WithWebEgressGuard shares one turn's guard between tool and pipeline
-// execution. Only an explicitly authorized guard may cross this boundary.
-func WithWebEgressGuard(ctx context.Context, guard *WebEgressGuard) context.Context {
-	if guard == nil || guard.authorizer == nil {
+// WithScopedWebEgress binds the authenticated transport body before
+// attachments or quoted text are incorporated into the local QA prompt.
+// An empty turn must also mask any guard inherited from the parent.
+func WithScopedWebEgress(ctx context.Context, body string) context.Context {
+	if !types.HasIMKnowledgeScope(ctx) {
 		return ctx
+	}
+	var guard *WebEgressGuard
+	sessionID, ok := types.SessionIDFromContext(ctx)
+	if authorize := types.IMPublicWebAuthorizer(ctx); ok && authorize != nil {
+		candidate := NewWebEgressGuard(body)
+		if candidate.SearchQuery() != "" {
+			candidate.sessionID = sessionID
+			guard = candidate.WithAuthorizer(authorize)
+		}
 	}
 	return context.WithValue(ctx, webEgressGuardKey{}, guard)
 }
@@ -35,6 +48,10 @@ func WithWebEgressGuard(ctx context.Context, guard *WebEgressGuard) context.Cont
 // WebEgressGuardFromContext returns the question and authority for this turn.
 func WebEgressGuardFromContext(ctx context.Context) *WebEgressGuard {
 	guard, _ := ctx.Value(webEgressGuardKey{}).(*WebEgressGuard)
+	sessionID, ok := types.SessionIDFromContext(ctx)
+	if !ok || guard == nil || guard.sessionID != sessionID || types.IMPublicWebAuthorizer(ctx) == nil {
+		return nil
+	}
 	return guard
 }
 
@@ -46,7 +63,8 @@ func WebEgressGuardFromContext(ctx context.Context) *WebEgressGuard {
 // original-user-text queries. It cannot contribute new outbound text. Fetches
 // are limited to URLs in the user message or returned by this turn's search.
 type WebEgressGuard struct {
-	queries []string
+	sessionID string
+	queries   []string
 	// authorizer is assigned once before the per-turn tools can execute.
 	authorizer func(context.Context) error
 	mu         sync.RWMutex
@@ -67,6 +85,9 @@ func (g *WebEgressGuard) WithAuthorizer(authorizer func(context.Context) error) 
 func (g *WebEgressGuard) Authorize(ctx context.Context) error {
 	if g == nil || g.authorizer == nil {
 		return nil
+	}
+	if g.sessionID != "" && WebEgressGuardFromContext(ctx) != g {
+		return errors.New("web permission belongs to another turn")
 	}
 	return g.authorizer(ctx)
 }

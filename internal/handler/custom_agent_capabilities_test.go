@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +14,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type previewWorkspacePolicy struct {
+	managedSandboxLookup
+	tenant   uint64
+	disabled bool
+	err      error
+}
+
+func (p *previewWorkspacePolicy) WorkspaceScriptsDisabled(_ context.Context, tenant uint64) (bool, error) {
+	p.tenant = tenant
+	return p.disabled, p.err
+}
 
 func TestAgentCapabilityPreviewReadsOnlyVerifiedGrants(t *testing.T) {
 	a := &types.CustomAgent{ID: "entry", CreatedBy: "owner", TenantID: 7, Config: types.CustomAgentConfig{
@@ -49,6 +63,29 @@ func TestAgentCapabilityPreviewReadsOnlyVerifiedGrants(t *testing.T) {
 	skills.grants[0].Active = false
 	require.False(t, preview("channel=web&active_prompt_skill=true", http.StatusOK).SkillsEnabled)
 	a.Config.SandboxConfigID = "base"
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+		err      error
+	}{
+		{"disabled", true, nil}, {"lookup failure", false, errors.New("backend unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := &previewWorkspacePolicy{managedSandboxLookup: backends, disabled: tc.disabled, err: tc.err}
+			h.sandboxConfigs = policy
+			defer func() { h.sandboxConfigs = backends; skills.grants[0].Active = false }()
+			for _, channel := range []string{"web", "api"} {
+				skills.grants[0].Active = false
+				denied := preview("channel="+channel, http.StatusOK)
+				require.Equal(t, uint64(7), policy.tenant)
+				require.False(t, denied.SandboxEnabled || denied.FileDeliveryEnabled || denied.SkillsEnabled)
+				skills.grants[0].Active = true
+				prompt := preview("channel="+channel, http.StatusOK)
+				require.True(t, prompt.SkillsEnabled)
+				require.False(t, prompt.SandboxEnabled || prompt.FileDeliveryEnabled)
+			}
+		})
+	}
 	a.Config.ManagedSandbox = &types.ManagedSandboxSelection{Profile: "data", CandidateIDs: []string{"candidate"}}
 	require.False(t, preview("channel=web", http.StatusOK).SandboxEnabled)
 	for _, id := range []string{"base", "candidate"} {

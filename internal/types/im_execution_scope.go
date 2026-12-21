@@ -44,6 +44,9 @@ func HasIMKnowledgeScope(ctx context.Context) bool {
 // WithIMKnowledgeScope is set by the native IM admission policy, never by a
 // model argument or HTTP identity header. A copy prevents later scope mutation.
 func WithIMKnowledgeScope(ctx context.Context, ids []string) context.Context {
+	// A newly admitted scope (including a delegated worker) must supply
+	// its own live authorizer; never inherit a parent turn's web permission.
+	ctx = context.WithValue(ctx, imPublicWebAuthorizerKey{}, IMWebAuthorizer(nil))
 	return context.WithValue(ctx, imKnowledgeScopeKey{}, append([]string(nil), ids...))
 }
 

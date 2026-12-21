@@ -442,7 +442,7 @@ func TestScopedIMSearchUsesOnlyOriginalQuestionAndRechecks(t *testing.T) {
 	_, err := p.searchWebIfEnabled(scoped, cm)
 	require.ErrorIs(t, err, errIMWebDenied)
 	require.Empty(t, client.queries)
-	scoped = tools.WithWebEgressGuard(scoped, tools.NewWebEgressGuard("  public\n  question ").WithAuthorizer(auth))
+	scoped = tools.WithScopedWebEgress(types.WithSessionID(scoped, "s"), "  public\n  question ")
 	rows, err := p.searchWebIfEnabled(scoped, cm)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
