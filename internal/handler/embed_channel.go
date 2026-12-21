@@ -957,6 +957,18 @@ func patchEmbedChatPayload(body io.Reader, ch *types.EmbedChannel, agentMode boo
 	if payload == nil {
 		payload = make(map[string]any)
 	}
+	// encoding/json binds struct fields case-insensitively. Drop case
+	// variants before adding server-owned values to avoid duplicate bindings.
+	for key := range payload {
+		if strings.ToLower(key) != key {
+			delete(payload, key)
+		}
+	}
+	delete(payload, "reasoning_effort")
+	delete(payload, "assistant_access")
+	delete(payload, "local_browser_enabled")
+	delete(payload, "collaboration")
+	payload["channel"] = "embed"
 	payload["agent_id"] = ch.AgentID
 	// The channel's agent belongs to the channel's workspace; a visitor-supplied
 	// source workspace would switch it to another workspace's share of that ID.
@@ -1035,7 +1047,7 @@ func (h *EmbedChannelHandler) GetEmbedChannelStats(c *gin.Context) {
 		PageSize: 1,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to count embed sessions"})
 		return
 	}
 	total := result

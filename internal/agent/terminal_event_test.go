@@ -202,3 +202,66 @@ func TestEmptyResponseRecoveryPreservesUserIntentAndTools(t *testing.T) {
 	done, _ := recorder.snapshot()
 	require.Equal(t, 1, done, "recovery must not emit a premature final answer")
 }
+
+func TestExecuteFailureSignalsOnceAndKeepsCause(t *testing.T) {
+	engine := newTestEngine(t, &mockChat{})
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	var order []event.EventType
+	engine.eventBus.On(event.EventAgentComplete, func(ctx context.Context, evt event.Event) error {
+		require.NoError(t, ctx.Err())
+		order = append(order, evt.Type)
+		data := evt.Data.(event.AgentCompleteData)
+		require.True(t, data.Failed)
+		require.False(t, data.Cancelled)
+		return nil
+	})
+	engine.eventBus.On(event.EventError, func(_ context.Context, evt event.Event) error {
+		order = append(order, evt.Type)
+		require.NotContains(t, evt.Data.(event.ErrorData).Error, "unexpected ChatStream")
+		return nil
+	})
+	_, err := engine.Execute(t.Context(), "session", "message", "test question", nil)
+	require.ErrorContains(t, err, "unexpected ChatStream")
+	require.Equal(t, []event.EventType{event.EventAgentComplete, event.EventError}, order)
+}
+
+func TestLoopCancellationPreservesStepsWithoutSynthesizingSuccess(t *testing.T) {
+	model := &mockChat{}
+	engine := newTestEngine(t, model)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	state := &types.AgentState{RoundSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{ID: "tool"}}}}}
+	var snapshots []event.AgentCompleteData
+	engine.eventBus.On(event.EventAgentComplete, func(ctx context.Context, evt event.Event) error {
+		require.NoError(t, ctx.Err())
+		snapshots = append(snapshots, evt.Data.(event.AgentCompleteData))
+		return nil
+	})
+	engine.eventBus.On(event.EventError, func(context.Context, event.Event) error {
+		t.Error("a user stop must not produce a model error")
+		return nil
+	})
+	_, err := engine.executeLoop(ctx, state, "test", emptyMessages(), nil, "session", "message")
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, state.IsComplete)
+	require.Zero(t, model.callCount)
+	require.Len(t, snapshots, 1)
+	require.Equal(t, state.RoundSteps, snapshots[0].AgentSteps)
+	require.True(t, snapshots[0].Cancelled)
+	require.False(t, snapshots[0].Failed)
+}
+
+func TestEmptyNaturalStopsUseTheirOwnRetryBudget(t *testing.T) {
+	model := &mockChat{}
+	for i := 0; i <= maxEmptyResponseRetries; i++ {
+		model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+			Done: true, FinishReason: "stop",
+		}}})
+	}
+	engine := newTestEngine(t, model)
+	state, err := engine.executeLoop(t.Context(), &types.AgentState{}, "question", emptyMessages(), nil, "s", "m")
+	require.NoError(t, err)
+	require.Equal(t, maxEmptyResponseRetries+1, model.callCount)
+	require.Equal(t, stalledAnswerFallback, state.FinalAnswer)
+	require.Len(t, state.RoundSteps, 1, "empty-answer verdict is recorded rather than bypassed by the stuck-loop guard")
+}

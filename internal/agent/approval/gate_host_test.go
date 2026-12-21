@@ -147,3 +147,14 @@ func TestRequestHostAndWaitNamesTheTool(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "write_sandbox_file", name)
 }
+
+func TestHostOptionsRequireOfferedPrompt(t *testing.T) {
+	host := json.RawMessage(`{"host_approval":true}`)
+	plain := json.RawMessage(`{"registered_tool_name":"shell_exec"}`)
+	decision := json.RawMessage(`{"approved":true,"scope":"once","access":"read"}`)
+	require.NoError(t, validateToolApprovalResponse(host, decision))
+	require.Error(t, validateToolApprovalResponse(plain, decision))
+	require.Error(t, validateToolApprovalResponse(host, json.RawMessage(`{"approved":true,"scope":"persistent"}`)))
+	require.Error(t, validateToolApprovalResponse(host, json.RawMessage(`{"approved":true,"access":"admin"}`)))
+	require.NoError(t, validateToolApprovalResponse(plain, json.RawMessage(`{"approved":false}`)))
+}

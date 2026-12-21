@@ -120,9 +120,6 @@ func mayWriteSharedMCPMetadata(ctx context.Context) bool {
 	if _, ok := types.TenantAPIKeyScopeFromContext(ctx); ok {
 		return true
 	}
-	if types.IsSystemAdminFromContext(ctx) {
-		return true
-	}
 	return types.CallerFromContext(ctx).Role.HasPermission(types.TenantRoleAdmin)
 }
 

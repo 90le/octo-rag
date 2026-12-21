@@ -574,3 +574,38 @@ func TestEmbedAuthHostAllowlist(t *testing.T) {
 func (f *fakeTenantService) UpdateTenantProfile(context.Context, uint64, *string, *string) (*types.Tenant, error) {
 	panic("unexpected UpdateTenantProfile call")
 }
+
+func TestEmbedAuthChatBucketsAndSessionGuard(t *testing.T) {
+	const id = "channel-chat-guard"
+	ch := &types.EmbedChannel{ID: id, TenantID: 11, Enabled: true, PublishToken: "em_chat_guard", AllowedOrigins: []byte(`["https://app.example.com"]`), RateLimitPerMinute: 2}
+	auth := EmbedAuth(&fakeEmbedChannelService{channels: map[string]*types.EmbedChannel{id: ch}}, &fakeTenantService{tenant: &types.Tenant{ID: 11, Status: "active"}}, nil)
+	r := gin.New()
+	do := func(method, path string) int {
+		req := httptest.NewRequest(method, "/embed/"+id+path, nil)
+		req.Header.Set("Authorization", "Embed "+ch.PublishToken)
+		req.Header.Set("Origin", "https://app.example.com")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	g := r.Group("/embed/:channel_id", auth)
+	g.GET("/config", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	g.POST("/knowledge-chat/:session_id", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	g.POST("/agent-chat/:session_id", func(c *gin.Context) {
+		if got := do(http.MethodPost, "/knowledge-chat/s"); got != http.StatusTooManyRequests {
+			t.Fatalf("concurrent status %d", got)
+		}
+		c.Status(http.StatusNoContent)
+	})
+	for range 2 {
+		if got := do(http.MethodGet, "/config"); got != http.StatusNoContent {
+			t.Fatalf("read status %d", got)
+		}
+	}
+	if got := do(http.MethodPost, "/agent-chat/s"); got != http.StatusNoContent {
+		t.Fatalf("chat status %d", got)
+	}
+	if got := do(http.MethodPost, "/knowledge-chat/s"); got != http.StatusTooManyRequests {
+		t.Fatalf("chat budget status %d", got)
+	}
+}

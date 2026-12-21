@@ -51,7 +51,7 @@ func TestFinalSynthesisPreservesTruncationInStreamAndHistory(t *testing.T) {
 				completed = evt.Data.(event.AgentCompleteData)
 				return nil
 			})
-			engine.emitCompletionEvent(t.Context(), state, "session", "message", time.Now())
+			engine.emitCompletionEvent(t.Context(), state, "session", "message", time.Now(), nil)
 			steps := completed.AgentSteps.([]types.AgentStep)
 			stored := agenttools.SanitizeAgentStepsForStorage(steps)
 			data, err := json.Marshal(stored)

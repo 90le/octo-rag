@@ -176,6 +176,18 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 			}
 		}
 
+		emitError := func(message string) {
+			_ = eventBus.Emit(ctx, types.Event{
+				ID:        fmt.Sprintf("%s-error", uuid.New().String()[:8]),
+				Type:      types.EventType(event.EventError),
+				SessionID: chatManage.SessionID,
+				Data: event.ErrorData{
+					Error:     message,
+					Stage:     "chat_completion_stream",
+					SessionID: chatManage.SessionID,
+				},
+			})
+		}
 		for response := range AnswerStream(ctx, responseChan) {
 			if response.ResponseType == types.ResponseTypeError {
 				flushDecoders()
@@ -183,16 +195,7 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 					"session_id": chatManage.SessionID,
 					"error":      response.Content,
 				})
-				_ = eventBus.Emit(ctx, types.Event{
-					ID:        fmt.Sprintf("%s-error", uuid.New().String()[:8]),
-					Type:      types.EventType(event.EventError),
-					SessionID: chatManage.SessionID,
-					Data: event.ErrorData{
-						Error:     response.Content,
-						Stage:     "chat_completion_stream",
-						SessionID: chatManage.SessionID,
-					},
-				})
+				emitError(response.Content)
 				return
 			}
 
@@ -239,13 +242,21 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 				data.Usage = response.Usage
 			}
 			emitAnswer(data)
+			if data.Done {
+				return
+			}
 		}
 
 		flushDecoders()
+		// AnswerStream returned without an answer terminal or provider error.
+		// All consumers (including SSE and MCP) need a terminal event.
+		message := types.StreamEndedEarlyError
 		reason := "channel_close"
 		if ctx.Err() != nil {
 			reason = "context_cancelled"
+			message = ctx.Err().Error()
 		}
+		emitError(message)
 		pipelineInfo(ctx, "Stream", reason, map[string]interface{}{"session_id": chatManage.SessionID})
 	}()
 

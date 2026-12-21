@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"strings"
@@ -14,7 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// auth_public_ratelimit.go — sliding-window IP rate limiter for the
+// Sliding-window IP rate limiter for authentication and the
 // unauthenticated share-link endpoints (/auth/invitations/lookup and
 // /auth/register-by-invite). Both surfaces accept a plaintext token
 // from the request and either reveal tenant context (lookup) or
@@ -95,15 +97,38 @@ func newPublicAuthRateLimitMiddleware(limiter *ratelimit.Limiter) gin.HandlerFun
 			// bucket rather than bypassing the limiter.
 			ip = "_unknown_"
 		}
-		if !limiter.Allow(c.Request.Context(), ip, publicAuthRateLimitMax) {
-			c.Error(&apperrors.AppError{
-				Code:     apperrors.ErrTooManyRequests,
-				Message:  "too many requests; please retry shortly",
-				HTTPCode: http.StatusTooManyRequests,
-			})
-			c.Abort()
+		if !allowPublicAuthKey(c, limiter, ip) {
 			return
 		}
+		c.Set(authAccountLimiterKey, limiter)
 		c.Next()
 	}
+}
+
+const authAccountLimiterKey = "public-auth-account-limiter"
+
+// AllowAuthAccount runs after binding so we never buffer a second copy of
+// credentials. Share the account budget across IPs without storing emails.
+func AllowAuthAccount(c *gin.Context, email string) bool {
+	value, _ := c.Get(authAccountLimiterKey)
+	limiter, _ := value.(*ratelimit.Limiter)
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	if limiter == nil || normalized == "" {
+		return true
+	}
+	digest := sha256.Sum256([]byte(normalized))
+	return allowPublicAuthKey(c, limiter, "account:"+hex.EncodeToString(digest[:]))
+}
+
+func allowPublicAuthKey(c *gin.Context, limiter *ratelimit.Limiter, key string) bool {
+	if !limiter.Allow(c.Request.Context(), key, publicAuthRateLimitMax) {
+		_ = c.Error(&apperrors.AppError{
+			Code:     apperrors.ErrTooManyRequests,
+			Message:  "too many requests; please retry shortly",
+			HTTPCode: http.StatusTooManyRequests,
+		})
+		c.Abort()
+		return false
+	}
+	return true
 }

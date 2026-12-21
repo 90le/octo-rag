@@ -221,7 +221,7 @@ func TestEmbedExchangeFlowIntegration(t *testing.T) {
 
 func TestPatchEmbedChatPayloadInjectsAgentID(t *testing.T) {
 	ch := &types.EmbedChannel{AgentID: "agent-embed-42"}
-	body := `{"query":"hello","agent_id":"client-override","agent_source_tenant_id":84,"web_search_enabled":true,` +
+	body := `{"query":"hello","reasoning_effort":"high","REASONING_EFFORT":"high","channel":"web","Channel":"web","local_browser_enabled":true,"collaboration":{"mode":"required"},"agent_id":"client-override","agent_source_tenant_id":84,"web_search_enabled":true,` +
 		`"knowledge_ids":["doc-x"],"tag_ids":["tag-x"],"mentioned_items":[{"id":"kb-x","type":"kb"}],` +
 		`"skill_names":["s"],"summary_model_id":"model-x","question_origin":{"knowledge_base_id":"kb-x"},` +
 		`"page_context":{"knowledge_base_id":"kb-x"}}`
@@ -233,6 +233,9 @@ func TestPatchEmbedChatPayloadInjectsAgentID(t *testing.T) {
 	var payload map[string]any
 	if err := json.Unmarshal(patched, &payload); err != nil {
 		t.Fatal(err)
+	}
+	if payload["channel"] != "embed" {
+		t.Fatal("visitor must not control the channel")
 	}
 	if payload["agent_id"] != "agent-embed-42" {
 		t.Fatalf("agent_id = %v, want channel agent", payload["agent_id"])
@@ -261,7 +264,7 @@ func TestPatchEmbedChatPayloadInjectsAgentID(t *testing.T) {
 			t.Fatalf("%s = %v, want empty", key, payload[key])
 		}
 	}
-	for _, key := range []string{"summary_model_id", "question_origin", "page_context"} {
+	for _, key := range []string{"summary_model_id", "question_origin", "page_context", "reasoning_effort", "REASONING_EFFORT", "Channel", "collaboration", "local_browser_enabled"} {
 		if _, ok := payload[key]; ok {
 			t.Fatalf("%s = %v, want dropped", key, payload[key])
 		}
