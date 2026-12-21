@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormlogger "gorm.io/gorm/logger"
 )
 
@@ -619,6 +621,7 @@ func (s *Service) deliverMultiTargetRun(
 	}
 
 	foundTarget := onlyDeliveryID == ""
+	latest := deliveries
 	for i := range deliveries {
 		d := &deliveries[i]
 		if onlyDeliveryID != "" {
@@ -634,65 +637,43 @@ func (s *Service) deliverMultiTargetRun(
 			continue
 		}
 
-		target := deliveryTargetFromRow(*d)
-		now := time.Now().UTC()
-		attempt := d.AttemptCount + 1
-		runKey := digest("multi_report", fmtTenant(p.TenantID), run.ID, d.TargetKey, string(rune('0'+attempt)))
-		receipt, sendErr := s.MultiTargetDelivery(ctx, p.TenantID, d.SenderChannel, target, runKey, &report, nil)
-		if sendErr == nil {
-			d.Status = "sent"
-			d.Receipt = receipt
-			d.ErrorCode = ""
-			d.ErrorMessage = ""
-			d.AttemptCount = attempt
-			d.SentAt = &now
-			d.UpdatedAt = now
-		} else {
-			code := reportErrorCode(sendErr)
-			if code == "delivery_unconfirmed" {
-				d.Status = "uncertain"
-				d.ErrorCode = code
-				d.ErrorMessage = "平台送达未获确认，严禁自动重发，请先核对原会话"
-			} else {
-				d.Status = "failed"
-				d.ErrorCode = code
-				d.ErrorMessage = sendErr.Error()
-			}
-			d.AttemptCount = attempt
-			d.UpdatedAt = now
+		previous := d.Status
+		d.Status, d.AttemptCount = "sending", d.AttemptCount+1
+		d.Receipt, d.ErrorCode, d.ErrorMessage, d.SentAt = "", "", "", nil
+		if _, err := s.saveReportDelivery(ctx, p, &run, *d, previous, d.AttemptCount-1); err != nil {
+			return nil, err
 		}
-		_ = s.db.WithContext(ctx).Model(&ReportRunDelivery{}).Where("tenant_id = ? AND id = ?", p.TenantID, d.ID).
-			Updates(map[string]any{
-				"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
-				"error_message": d.ErrorMessage, "attempt_count": d.AttemptCount,
-				"sent_at": d.SentAt, "updated_at": d.UpdatedAt,
-			}).Error
+
+		runKey := digest("multi_report", fmtTenant(p.TenantID), run.ID, d.TargetKey, strconv.Itoa(d.AttemptCount))
+		receipt, sendErr := s.MultiTargetDelivery(ctx, p.TenantID, d.SenderChannel, deliveryTargetFromRow(*d), runKey, &report, nil)
+		now := time.Now().UTC()
+		switch code := reportErrorCode(sendErr); {
+		case sendErr == nil && strings.TrimSpace(receipt) != "":
+			d.Status, d.Receipt, d.SentAt = "sent", receipt, &now
+		case receipt == "" && code != "" && code != "delivery_unconfirmed":
+			d.Status, d.ErrorCode, d.ErrorMessage = "failed", code, "投递失败，请核对渠道和目标权限"
+		default:
+			d.Status, d.ErrorCode, d.ErrorMessage = "uncertain", "delivery_unconfirmed", unconfirmedReportMessage
+		}
+		// Even after client cancellation, a platform receipt must be recorded.
+		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		rows, err := s.saveReportDelivery(write, p, &run, *d, "sending", d.AttemptCount)
+		cancel()
+		if err != nil {
+			// If the commit outcome is unknown, never overwrite a recorded result.
+			// If storage stays down, the durable sending claim still blocks retries.
+			d.Status, d.ErrorCode, d.ErrorMessage = "uncertain", "delivery_unconfirmed", unconfirmedReportMessage
+			d.Receipt, d.SentAt = "", nil
+			recovery, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_, recoveryErr := s.saveReportDelivery(recovery, p, &run, *d, "sending", d.AttemptCount)
+			stop()
+			return nil, errors.Join(err, recoveryErr)
+		}
+		latest = rows
 	}
 	if !foundTarget {
 		return nil, gorm.ErrRecordNotFound
 	}
-
-	// Recompute aggregate run status: uncertain > failed > pending > sent
-	agg := "sent"
-	for _, d := range deliveries {
-		if d.Status == "uncertain" {
-			agg = "uncertain"
-			break
-		}
-		if d.Status == "failed" {
-			agg = "failed"
-		} else if d.Status == "pending" && agg == "sent" {
-			agg = "pending"
-		}
-	}
-	run.Status = agg
-	run.UpdatedAt = time.Now().UTC()
-	_ = s.db.WithContext(ctx).Model(&ReportRun{}).Where("tenant_id = ? AND id = ?", p.TenantID, run.ID).
-		Updates(map[string]any{"status": run.Status, "updated_at": run.UpdatedAt}).Error
-	_ = audit(s.db.WithContext(ctx), p, "octo.report.multi_target_delivered", run.ID, map[string]string{
-		"status":           agg,
-		"only_delivery_id": onlyDeliveryID,
-	})
 
 	if file, fErr := ReportFile(&report, "markdown"); fErr == nil {
 		run.Summary = file.Content
@@ -701,7 +682,7 @@ func (s *Service) deliverMultiTargetRun(
 		ReportRun:       run,
 		SenderChannelID: deliveries[0].SenderChannel,
 		ScheduleName:    "多目标报告发送",
-		Deliveries:      deliveries,
+		Deliveries:      latest,
 	}, nil
 }
 
@@ -725,4 +706,74 @@ func deliveryTargetFromRow(d ReportRunDelivery) DeliveryTarget {
 	return t
 }
 
-var _ = errors.Is
+const unconfirmedReportMessage = "平台送达未获确认，严禁自动重发，请先核对原会话"
+
+// Serialize each short state transition on the parent, never the external send.
+// The attempt fence also protects against failed → sending → failed races.
+func (s *Service) saveReportDelivery(
+	ctx context.Context, p Principal, run *ReportRun, d ReportRunDelivery, previous string, attempt int,
+) ([]ReportRunDelivery, error) {
+	var rows []ReportRunDelivery
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("tenant_id = ? AND id = ?", p.TenantID, run.ID).Take(&ReportRun{}).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		update := tx.Model(&ReportRunDelivery{}).
+			Where("tenant_id = ? AND run_id = ? AND id = ? AND status = ? AND attempt_count = ?",
+				p.TenantID, run.ID, d.ID, previous, attempt).
+			Updates(map[string]any{
+				"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
+				"error_message": d.ErrorMessage, "attempt_count": d.AttemptCount,
+				"sent_at": d.SentAt, "updated_at": now,
+			})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return ErrConflict
+		}
+		if err := tx.Where("tenant_id = ? AND run_id = ?", p.TenantID, run.ID).
+			Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+			return err
+		}
+		run.Status, run.UpdatedAt = reportDeliveryStatus(rows), now
+		parent := tx.Model(&ReportRun{}).Where("tenant_id = ? AND id = ?", p.TenantID, run.ID).
+			Updates(map[string]any{"status": run.Status, "updated_at": now})
+		if parent.Error != nil {
+			return parent.Error
+		}
+		if parent.RowsAffected != 1 {
+			return ErrConflict
+		}
+		details := map[string]string{"delivery_id": d.ID, "status": d.Status, "attempt": strconv.Itoa(d.AttemptCount)}
+		switch {
+		case previous == "uncertain":
+			details["resolution"] = d.Status
+			return audit(tx, p, "octo.report.delivery_resolved", run.ID, details)
+		case d.Status == "sending":
+			return audit(tx, p, "octo.report.delivery_claimed", run.ID, details)
+		default:
+			return audit(tx, p, "octo.report.multi_target_delivered", run.ID, details)
+		}
+	})
+	return rows, err
+}
+
+func reportDeliveryStatus(rows []ReportRunDelivery) string {
+	status := "sent"
+	for _, d := range rows {
+		switch d.Status {
+		case "uncertain":
+			return "uncertain"
+		case "failed":
+			status = "failed"
+		case "pending", "sending":
+			if status == "sent" {
+				status = "pending"
+			}
+		}
+	}
+	return status
+}

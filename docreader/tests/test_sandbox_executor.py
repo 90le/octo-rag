@@ -89,12 +89,27 @@ class TestSandboxExecutorProcessGroup(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
+    def test_converter_output_is_bounded_on_both_pipes(self):
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream), patch(
+                "docreader.parser.office_process.MAX_" + stream.upper(), 128
+            ):
+                with self.assertRaisesRegex(RuntimeError, "exceeded limit"):
+                    SandboxExecutor().execute_in_sandbox([
+                        sys.executable, "-c", f"import sys; sys.{stream}.write('a' * 129)"
+                    ])
+
 
 class TestSandboxExecutorMock(unittest.TestCase):
+    def setUp(self):
+        self.read_output = self.enterContext(patch(
+            "docreader.parser.office_process._read_output",
+            side_effect=subprocess.TimeoutExpired(["soffice"], 1),
+        ))
+
     @unittest.skipUnless(os.name == "posix", "POSIX signals are required")
     def test_posix_timeout_terminates_group_and_reaps_process(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.side_effect = [
             subprocess.TimeoutExpired(["soffice"], 0.5),
             0,
@@ -128,7 +143,8 @@ class TestSandboxExecutorMock(unittest.TestCase):
             ]
         )
         sleep.assert_not_called()
-        self.assertEqual(process.communicate.call_args_list, [call(timeout=1)])
+        self.read_output.assert_called_once_with(process, timeout=1)
+        process.communicate.assert_not_called()
         self.assertEqual(
             process.wait.call_args_list,
             [call(timeout=0.5), call(timeout=1.0)],
@@ -139,7 +155,6 @@ class TestSandboxExecutorMock(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX signals are required")
     def test_posix_timeout_waits_full_grace_period_when_child_exits_early(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.side_effect = [0, 0]
 
         with (
@@ -163,7 +178,8 @@ class TestSandboxExecutorMock(unittest.TestCase):
                 call(4321, signal.SIGKILL),
             ]
         )
-        self.assertEqual(process.communicate.call_args_list, [call(timeout=1)])
+        self.read_output.assert_called_once_with(process, timeout=1)
+        process.communicate.assert_not_called()
         self.assertEqual(
             process.wait.call_args_list,
             [call(timeout=0.5), call(timeout=1.0)],
@@ -172,7 +188,6 @@ class TestSandboxExecutorMock(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX signals are required")
     def test_posix_timeout_reaps_when_group_already_exited(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.side_effect = [
             subprocess.TimeoutExpired(["soffice"], 0.5),
             0,
@@ -202,7 +217,6 @@ class TestSandboxExecutorMock(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX signals are required")
     def test_posix_timeout_reaps_when_killpg_raises_permission_error(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.side_effect = [
             subprocess.TimeoutExpired(["soffice"], 0.5),
             0,
@@ -233,7 +247,6 @@ class TestSandboxExecutorMock(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX signals are required")
     def test_posix_timeout_returns_when_final_wait_times_out(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.side_effect = [
             subprocess.TimeoutExpired(["soffice"], 0.5),
             subprocess.TimeoutExpired(["soffice"], 1.0),
@@ -260,7 +273,6 @@ class TestSandboxExecutorMock(unittest.TestCase):
 
     def test_non_posix_timeout_kills_direct_child_and_reaps_process(self):
         process = _mock_process()
-        process.communicate.side_effect = [subprocess.TimeoutExpired(["soffice"], 1)]
         process.wait.return_value = 0
 
         with (
@@ -282,7 +294,8 @@ class TestSandboxExecutorMock(unittest.TestCase):
         )
         process.kill.assert_called_once_with()
         killpg.assert_not_called()
-        self.assertEqual(process.communicate.call_args_list, [call(timeout=1)])
+        self.read_output.assert_called_once_with(process, timeout=1)
+        process.communicate.assert_not_called()
         self.assertEqual(process.wait.call_args_list, [call(timeout=1.0)])
         process.stdout.close.assert_called_once_with()
         process.stderr.close.assert_called_once_with()

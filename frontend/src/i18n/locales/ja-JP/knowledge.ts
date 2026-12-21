@@ -265,6 +265,7 @@ export default {
     moveConfirm: '移動を確定',
     moveConfirmTitle: '移動設定の確認',
     moveStarted: '移動タスクを登録しました',
+    taskProgressUnavailable: '進捗を確認できません。ページを再読み込みして結果を確認してください。',
     moveFailed: '移動に失敗しました',
     moveCompleted: '移動が完了しました',
     moveCompletedWithErrors: '移動完了: 成功{success}件、失敗{failed}件',

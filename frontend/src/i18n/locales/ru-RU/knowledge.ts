@@ -1714,6 +1714,7 @@ export default {
     moveConfirm: 'Подтвердить перемещение',
     moveConfirmTitle: 'Подтвердите настройки перемещения',
     moveStarted: 'Задача перемещения отправлена',
+    taskProgressUnavailable: 'Не удалось проверить ход выполнения задачи. Обновите страницу, чтобы узнать результат.',
     moveFailed: 'Перемещение не удалось',
     moveCompleted: 'Перемещение завершено',
     moveCompletedWithErrors: 'Перемещение завершено: {success} успешно, {failed} не удалось',

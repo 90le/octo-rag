@@ -949,8 +949,9 @@ function downloadBlob(name: string, mime: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function wrapHtmlDoc(title: string, md: string) {
-  const escaped = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${title}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#1f2329}pre{white-space:pre-wrap;background:#f5f7fa;padding:18px;border-radius:var(--app-radius-lg);border:1px solid #e5e7eb;font-family:inherit}</style></head><body><h1>${title}</h1><pre>${escaped}</pre></body></html>`
+  const escapeText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const safeTitle = escapeText(title)
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${safeTitle}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#1f2329}pre{white-space:pre-wrap;background:#f5f7fa;padding:18px;border-radius:var(--app-radius-lg);border:1px solid #e5e7eb;font-family:inherit}</style></head><body><h1>${safeTitle}</h1><pre>${escapeText(md)}</pre></body></html>`
 }
 function exportMd() {
   downloadBlob('业问-Octo运营报告.md', 'text/markdown;charset=utf-8', renderedMarkdown.value)

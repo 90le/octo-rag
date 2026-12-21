@@ -1712,6 +1712,7 @@ export default {
     moveConfirm: '確認移動',
     moveConfirmTitle: '確認移動設定',
     moveStarted: '移動任務已提交',
+    taskProgressUnavailable: '無法繼續查詢任務進度，請重新整理頁面以確認結果。',
     moveFailed: '移動失敗',
     moveCompleted: '移動完成',
     moveCompletedWithErrors: '移動完成：{success} 成功，{failed} 失敗',

@@ -631,36 +631,7 @@ func (s *Service) resolveUncertainReportDelivery(
 		d.ErrorCode = "confirmed_undelivered"
 		d.ErrorMessage = firstNonEmpty(note, "人工核对原会话未收到，允许单目标重发")
 	}
-	agg := "sent"
-	for _, item := range deliveries {
-		if item.Status == "uncertain" {
-			agg = "uncertain"
-			break
-		}
-		if item.Status == "failed" {
-			agg = "failed"
-		} else if item.Status == "pending" && agg == "sent" {
-			agg = "pending"
-		}
-	}
-	run.Status = agg
-	run.UpdatedAt = now
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&ReportRunDelivery{}).Where("tenant_id = ? AND id = ?", p.TenantID, d.ID).
-			Updates(map[string]any{
-				"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
-				"error_message": d.ErrorMessage, "sent_at": d.SentAt, "updated_at": d.UpdatedAt,
-			}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&ReportRun{}).Where("tenant_id = ? AND id = ?", p.TenantID, run.ID).
-			Updates(map[string]any{"status": run.Status, "updated_at": run.UpdatedAt}).Error; err != nil {
-			return err
-		}
-		return audit(tx, p, "octo.report.delivery_resolved", run.ID, map[string]string{
-			"delivery_id": d.ID, "resolution": resolution,
-		})
-	})
+	deliveries, err := s.saveReportDelivery(ctx, p, &run, *d, "uncertain", d.AttemptCount)
 	if err != nil {
 		return nil, err
 	}

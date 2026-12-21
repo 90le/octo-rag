@@ -893,6 +893,7 @@
 <script setup lang="ts">
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import AssistantActionButton from '@/components/assistant/AssistantActionButton.vue'
+import { pollTaskProgress } from '../taskProgressPoll'
 import { ref, reactive, watch, onMounted, computed, nextTick, onUnmounted, h } from 'vue'
 import KnowledgeTagFilter from './KnowledgeTagFilter.vue'
 import { MessagePlugin, Icon as TIcon } from 'tdesign-vue-next'
@@ -1251,7 +1252,6 @@ const importState = reactive({
     message?: string
     error?: string
   } | null,
-  pollingInterval: null as ReturnType<typeof setInterval> | null,
 })
 
 // FAQ导入结果状态（持久化的）
@@ -1892,7 +1892,7 @@ const handleMenuDelete = (entry: FAQEntry) => {
 
 const openImportDialog = () => {
   // 如果正在导入，不允许打开导入对话框
-  if (importState.taskStatus?.status === 'running') {
+  if (importState.taskStatus?.status === 'running' || importState.taskStatus?.status === 'pending') {
     MessagePlugin.warning(t('faqManager.import.importInProgress'))
     return
   }
@@ -2091,11 +2091,15 @@ const normalizePayload = (payload: Partial<FAQEntryPayload>): FAQEntryPayload =>
   is_recommended: payload.is_recommended,
 })
 
+let cancelImportPoll: (() => void) | undefined
+let closeProgressTimer: ReturnType<typeof setTimeout> | undefined
+let importGeneration = 0
 const stopPolling = () => {
-  if (importState.pollingInterval) {
-    clearInterval(importState.pollingInterval)
-    importState.pollingInterval = null
-  }
+  importGeneration++
+  cancelImportPoll?.()
+  cancelImportPoll = undefined
+  clearTimeout(closeProgressTimer)
+  closeProgressTimer = undefined
 }
 
 const startPolling = (taskId: string) => {
@@ -2106,104 +2110,105 @@ const startPolling = (taskId: string) => {
   // 记录上次已处理数量，用于判断是否需要刷新列表
   let lastProcessed = 0
 
-  importState.pollingInterval = setInterval(async () => {
-    try {
-      const res: any = await getFAQImportProgress(taskId)
-      const progressData = res?.data
-      if (progressData) {
-        // 从Redis进度数据中提取状态
-        // status: "pending" -> "pending", "processing" -> "running", "completed" -> "success", "failed" -> "failed"
-        let status = progressData.status
-        if (status === 'processing') {
-          status = 'running'
-        } else if (status === 'completed') {
-          status = 'success'
+  cancelImportPoll = pollTaskProgress(3000, async current => {
+    const res: any = await getFAQImportProgress(taskId)
+    if (!current()) return
+    const progressData = res?.data
+    if (!progressData?.status) throw new Error('Missing task status')
+    if (progressData.status === 'expired') throw new Error('Task expired')
+    // 从Redis进度数据中提取状态
+    // status: "pending" -> "pending", "processing" -> "running", "completed" -> "success", "failed" -> "failed"
+    let status = progressData.status
+    if (status === 'processing') {
+      status = 'running'
+    } else if (status === 'completed') {
+      status = 'success'
+    }
+
+    const progress = progressData.progress || 0
+    const total = progressData.total || 0
+    const processed = progressData.processed || 0
+    const error = progressData.error || ''
+    const message = progressData.message || ''
+
+    importState.taskStatus = {
+      status: status,
+      progress: progress,
+      total: total,
+      processed: processed,
+      message: message,
+      error: error,
+    }
+
+    // 进度更新时刷新FAQ列表（每增加一些条目就刷新一次）
+    if (status !== 'success' && status !== 'failed' && processed > lastProcessed) {
+      lastProcessed = processed
+      await loadEntries()
+      if (!current()) return
+      await loadTags(true)
+    }
+
+    // 任务完成或失败，停止轮询（但不自动关闭进度条，让用户手动关闭）
+    if (status === 'success' || status === 'failed') {
+      stopPolling()
+      const generation = importGeneration
+      if (status === 'success') {
+        // 保存已完成的 taskId 用于后续加载结果
+        if (importState.taskId) {
+          saveLastCompletedTaskId(importState.taskId)
         }
-
-        const progress = progressData.progress || 0
-        const total = progressData.total || 0
-        const processed = progressData.processed || 0
-        const error = progressData.error || ''
-        const message = progressData.message || ''
-
-        importState.taskStatus = {
-          status: status,
-          progress: progress,
-          total: total,
-          processed: processed,
-          message: message,
-          error: error,
+        const allEntriesFailed = progressData.total > 0 && progressData.failed_count === progressData.total
+        const parts = [
+          t('faqManager.import.importDone'),
+          `${t('faqManager.import.totalData')}: ${progressData.total}`,
+          `${t('faqManager.import.success')}: ${progressData.success_count}`,
+          `${t('faqManager.import.failed')}: ${progressData.failed_count}`,
+        ]
+        if (progressData.merged_count > 0) {
+          parts.push(`${t('faqManager.import.added')}: ${progressData.added_count ?? 0}`)
+          parts.push(`${t('faqManager.import.merged')}: ${progressData.merged_count}`)
         }
-
-        // 进度更新时刷新FAQ列表（每增加一些条目就刷新一次）
-        if (processed > lastProcessed) {
-          lastProcessed = processed
-          await loadEntries()
-          await loadTags(true)
+        if (progressData.partial_failed_count > 0) {
+          parts.push(`${t('faqManager.import.partialFailed')}: ${progressData.partial_failed_count}`)
         }
-
-        // 任务完成或失败，停止轮询（但不自动关闭进度条，让用户手动关闭）
-        if (status === 'success' || status === 'failed') {
-          stopPolling()
-          if (status === 'success') {
-            // 保存已完成的 taskId 用于后续加载结果
-            if (importState.taskId) {
-              saveLastCompletedTaskId(importState.taskId)
-            }
-            const allEntriesFailed = progressData.total > 0 && progressData.failed_count === progressData.total
-            const parts = [
-              t('faqManager.import.importDone'),
-              `${t('faqManager.import.totalData')}: ${progressData.total}`,
-              `${t('faqManager.import.success')}: ${progressData.success_count}`,
-              `${t('faqManager.import.failed')}: ${progressData.failed_count}`,
-            ]
-            if (progressData.merged_count > 0) {
-              parts.push(`${t('faqManager.import.added')}: ${progressData.added_count ?? 0}`)
-              parts.push(`${t('faqManager.import.merged')}: ${progressData.merged_count}`)
-            }
-            if (progressData.partial_failed_count > 0) {
-              parts.push(`${t('faqManager.import.partialFailed')}: ${progressData.partial_failed_count}`)
-            }
-            const summary = parts.join(' / ');
-            if (allEntriesFailed) {
-              MessagePlugin.error(summary)
-            } else if (progressData.failed_count > 0 || progressData.partial_failed_count > 0) {
-              MessagePlugin.warning(summary);
-            } else {
-              MessagePlugin.success(summary);
-            }
-            // 清除筛选条件，确保用户能看到所有新导入的数据
-            selectedTagIds.value = []
-            tagFilterCleared.value = false
-            uiStore.clearSelectedTagIds()
-            entrySearchKeyword.value = ''
-            overallFAQTotal.value = 0  // Reset to trigger re-fetch
-            await loadEntries()
-            await loadTags(true)
-            await loadImportResult() // 加载最新的导入结果统计
-            // 任务完成后，3秒后自动关闭进度条
-            setTimeout(() => {
-              if (importState.taskStatus?.status === 'success') {
-                handleCloseProgress()
-              }
-            }, 3000)
-          } else {
-            MessagePlugin.error(error || t('common.operationFailed'))
-            // 失败时不自动关闭，让用户看到错误信息
+        const summary = parts.join(' / ');
+        if (allEntriesFailed) {
+          MessagePlugin.error(summary)
+        } else if (progressData.failed_count > 0 || progressData.partial_failed_count > 0) {
+          MessagePlugin.warning(summary);
+        } else {
+          MessagePlugin.success(summary);
+        }
+        // 清除筛选条件，确保用户能看到所有新导入的数据
+        selectedTagIds.value = []
+        tagFilterCleared.value = false
+        uiStore.clearSelectedTagIds()
+        entrySearchKeyword.value = ''
+        overallFAQTotal.value = 0  // Reset to trigger re-fetch
+        await loadEntries()
+        if (generation !== importGeneration) return
+        await loadTags(true)
+        if (generation !== importGeneration) return
+        await loadImportResult() // 加载最新的导入结果统计
+        // 任务完成后，3秒后自动关闭进度条
+        if (generation !== importGeneration) return
+        closeProgressTimer = setTimeout(() => {
+          if (importState.taskStatus?.status === 'success') {
+            handleCloseProgress()
           }
-        }
-      }
-    } catch (error: any) {
-      console.error('Failed to poll task status:', error)
-      // 如果任务不存在或已过期，清除存储
-      if (error?.response?.status === 404 || error?.message?.includes('not found')) {
-        clearTaskIdFromStorage()
-        stopPolling()
-        importState.taskId = null
-        importState.taskStatus = null
+        }, 3000)
+      } else {
+        MessagePlugin.error(error || t('common.operationFailed'))
+        // 失败时不自动关闭，让用户看到错误信息
       }
     }
-  }, 3000) // 每3秒轮询一次
+  }, expired => {
+    // A timeout or transient failure does not mean the server cancelled the job.
+    if (expired) handleCloseProgress()
+    else handleCancelImport()
+    importState.importing = false
+    MessagePlugin.warning(t('knowledgeBase.taskProgressUnavailable'))
+  })
 }
 
 const handleCancelImport = () => {
@@ -2259,12 +2264,14 @@ const clearTaskIdFromStorage = () => {
 const restoreImportTask = async () => {
   if (!props.kbId) return
 
+  const generation = importGeneration
   const savedTaskId = getTaskIdFromStorage()
   if (!savedTaskId) return
 
   try {
     // 查询Redis中的进度状态
     const res: any = await getFAQImportProgress(savedTaskId)
+    if (generation !== importGeneration) return
     const progressData = res?.data
 
     if (progressData) {
@@ -2303,9 +2310,10 @@ const restoreImportTask = async () => {
       clearTaskIdFromStorage()
     }
   } catch (error: any) {
+    if (generation !== importGeneration) return
     console.error('Failed to restore import task:', error)
     // 如果任务不存在或已过期，清除存储
-    if (error?.response?.status === 404 || error?.message?.includes('not found')) {
+    if ([404, 410].includes(error?.$httpStatus ?? error?.response?.status ?? error?.status) || error?.message?.includes('not found')) {
       clearTaskIdFromStorage()
     }
   }
@@ -2434,6 +2442,8 @@ const handleImport = async () => {
     return
   }
 
+  stopPolling()
+  const generation = importGeneration
   importState.importing = true
   try {
     const res: any = await upsertFAQEntries(props.kbId, {
@@ -2441,6 +2451,7 @@ const handleImport = async () => {
       mode: importState.mode,
     })
 
+    if (generation !== importGeneration) return
     const taskId = res?.data?.task_id
     if (taskId) {
       importState.taskId = taskId
@@ -2467,6 +2478,7 @@ const handleImport = async () => {
       importState.importing = false
     }
   } catch (error: any) {
+    if (generation !== importGeneration) return
     MessagePlugin.error(error?.message || t('common.operationFailed'))
     importState.importing = false
     stopPolling()
@@ -2634,18 +2646,18 @@ watch(
     overallFAQTotal.value = 0
     tagSearchQuery.value = ''
 
+    stopPolling()
+    const generation = importGeneration
+    importState.taskId = null
+    importState.taskStatus = null
+    importState.importing = false
     if (!newKbId) {
       kbInfo.value = null
-      // kbId变化时，清除之前的任务状态
-      stopPolling()
-      importState.taskId = null
-      importState.taskStatus = null
-      clearTaskIdFromStorage()
       return
     }
 
     const info = await loadKnowledgeInfo(newKbId)
-    if (!info || info.type !== 'faq') {
+    if (!info || info.type !== 'faq' || generation !== importGeneration) {
       return
     }
 
@@ -2860,9 +2872,7 @@ onMounted(async () => {
   orgStore.fetchSharedKnowledgeBases()
   loadKnowledgeList()
   window.addEventListener('resize', handleResize)
-  // 如果已有kbId，恢复导入任务状态
   if (props.kbId) {
-    await restoreImportTask()
     await loadImportResult() // 加载导入结果
   }
 })
