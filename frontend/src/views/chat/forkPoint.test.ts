@@ -79,3 +79,23 @@ test('forkableMessageIds 在 id 重复时沿用首行角色', () => {
   assert.equal(forkableMessageIds(messages).has('dup'), false)
   assert.equal(resolveForkAffordance(messages, 'dup').canFork, false)
 })
+
+for (const run_state of ['failed', 'cancelled']) {
+  test(run_state + ' blocks only its own fork point and still respects active turns', () => {
+    const messages = [
+      { id: 'u1', role: 'user' },
+      { id: 'a1', role: 'assistant', is_completed: true },
+      { id: 'a2', role: 'assistant', is_completed: false, run_state },
+      { id: 'a3', role: 'assistant', is_completed: true },
+    ]
+    assert.deepEqual([...forkableMessageIds(messages)], ['u1', 'a1', 'a3'])
+    for (const row of messages) {
+      assert.equal(resolveForkAffordance(messages, row.id).canFork, row.id !== 'a2')
+    }
+    for (const state of ['', 'awaiting_input', 'unknown']) {
+      const active = { id: 'a4', role: 'assistant', is_completed: false, run_state: state }
+      assert.equal(forkableMessageIds([...messages, active]).size, 0)
+      assert.equal(resolveForkAffordance([...messages, active], 'a1').canFork, false)
+    }
+  })
+}

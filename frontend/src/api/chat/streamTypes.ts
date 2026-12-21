@@ -322,6 +322,7 @@ export interface WorkFinishedEventData {
 }
 
 export interface ErrorEventData {
+  terminal?: boolean
   stage?: string
   error?: string
   error_code?: string

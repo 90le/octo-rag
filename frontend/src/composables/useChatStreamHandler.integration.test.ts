@@ -8,6 +8,8 @@ import * as finalContent from '../utils/finalArtifactContent.ts'
 import * as history from '../utils/rag-pipeline-history.ts'
 import * as timestamps from '../utils/messageTimestamp.ts'
 import * as steering from '../utils/steerStreamFork.ts'
+import { forkableMessageIds } from '../views/chat/forkPoint.ts'
+import { rewindableMessageIds } from '../views/chat/rewindView.ts'
 import * as thinkBlocks from '../utils/thinkBlocks.ts'
 import * as dataChange from '../utils/assistantDataChange.ts'
 import * as hostApproval from '../views/chat/components/hostApproval.ts'
@@ -360,4 +362,72 @@ test('failed and cancelled history never becomes a live turn or a successful com
     assert.equal(row.content, 'partial')
     assert.ok(!row.agentEventStream.some((event: any) => event.type === 'agent_complete'))
   }
+})
+
+for (const state of ['failed', 'cancelled']) {
+  test('successful turns on both sides of a ' + state + ' reply remain usable live and after reload', async () => {
+    const messagesList = vue.reactive<any[]>([])
+    const loading = vue.ref(false), isReplying = vue.ref(false), currentAssistantMessageId = vue.ref('')
+    const replies: string[] = [], errors: string[] = []
+    const handler = useChatStreamHandler({
+      messagesList, loading, isReplying, currentAssistantMessageId, fullContent: vue.ref(''),
+      isAgentStreamSession: () => true, scrollToBottom() {}, preserveIncompleteStreamReactive: true,
+      onTurnComplete: m => replies.push(String(m.id)), onError: e => errors.push(e),
+    })
+    const begin = (id: string, text: string) => {
+      handler.prepareForNewOutgoingMessage()
+      isReplying.value = loading.value = true
+      handler.processStreamChunk({ response_type: 'agent_query', id, assistant_message_id: id })
+      handler.processStreamChunk({ response_type: 'answer', id, content: text, data: { event_id: id } })
+    }
+    const complete = (id: string) => handler.processStreamChunk({ response_type: 'complete', id, done: true })
+    begin('a1', 'first')
+    complete('a1')
+    begin('a2', 'partial')
+    handler.processStreamChunk({ response_type: 'artifacts_pending', id: 'a2', data: { count: 1 } })
+    if (state === 'failed') {
+      handler.processStreamChunk({ response_type: 'error', id: 'a2', content: 'interrupted', done: true,
+        data: { terminal: true, stage: 'agent_execution' } })
+    } else {
+      handler.processStreamChunk({ response_type: 'stop', id: 'a2', done: true })
+    }
+    assert.equal(isReplying.value, false)
+    assert.equal(loading.value, false)
+    assert.equal(currentAssistantMessageId.value, '')
+    assert.equal(messagesList[1].artifactsCollecting, false)
+    assert.deepEqual(errors, state === 'failed' ? ['interrupted'] : [])
+    complete('a2') // A stale complete must not revive or promote the failed run.
+    begin('a3', 'last')
+    complete('a3')
+    assert.deepEqual(replies, ['a1', 'a3'])
+    const check = () => {
+      assert.deepEqual(messagesList.map(m => m.content), ['first', 'partial', 'last'])
+      assert.deepEqual(messagesList.map(m => m.is_completed), [true, false, true])
+      assert.equal(messagesList[1].run_state, state)
+      assert.deepEqual([...forkableMessageIds(messagesList)], ['a1', 'a3'])
+      assert.deepEqual([...rewindableMessageIds(messagesList)], ['a1'])
+    }
+    check()
+    const snapshot = messagesList.map(({ role, id, is_completed, run_state, content }) =>
+      ({ role, id, is_completed, run_state, content }))
+    messagesList.splice(0)
+    await handler.handleMsgList(snapshot)
+    check()
+  })
+}
+
+test('a tool error stays local and quick-answer fallback still receives complete', t => {
+  const h = setup(t, 'quick-timeline')
+  h.send('tool_call', '', false, { tool_name: 'search', tool_call_id: 'lookup' })
+  h.send('error', 'tool failed', true, { tool_name: 'search', tool_call_id: 'lookup' })
+  assert.equal(h.isReplying.value, true)
+  assert.equal(h.message.agentEventStream[0].success, false)
+  h.send('answer', 'partial', false, { event_id: 'answer' })
+  h.send('error', 'fallback', true, { stage: 'chat_completion' })
+  h.send('complete', '', true)
+  assert.equal(h.message.content, 'partial\n\nfallback')
+  assert.equal(h.message.is_completed, true)
+  assert.equal(h.message.is_fallback, true)
+  assert.equal(steering.isInterruptedTurn(h.message), false)
+  assert.equal(h.turns.length, 0, 'a fallback answer does not trigger successful follow-ups')
 })

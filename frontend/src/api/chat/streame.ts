@@ -20,7 +20,7 @@ export type {
   AgentStepRecord,
   ChatHistoryMessage,
 } from './streamTypes';
-import type { ChatStreamChunk } from './streamTypes';
+import { STREAM_RESPONSE_TYPES, type ChatStreamChunk } from './streamTypes';
 import type { CollaborationConfig } from './collaboration';
 import {
   sanitizeStreamRequestBody,
@@ -130,6 +130,8 @@ interface StreamPostBody extends Record<string, unknown> {
   assistant_access?: AssistantAccessLevel
 }
 
+const responseTypes = new Set<string>(STREAM_RESPONSE_TYPES);
+
 export function useStream() {
   // 响应式状态
   const output = ref('')              // 显示内容
@@ -181,6 +183,7 @@ export function useStream() {
     let firstAnswerLogged = false;
     let receivedAssistantId = '';
     let receivedTerminal = false;
+    let receivedFrame = false;
     let reconnectAttempts = 0;
     let streamMethod = params.method;
     // Never repeat an accepted POST: recovery attaches to its persisted message.
@@ -356,16 +359,23 @@ export function useStream() {
             return;
           }
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          // Untyped legacy streams carry text or a final done marker.
+          if (parsed.response_type !== undefined) {
+            if (!responseTypes.has(parsed.response_type)) return;
+          } else if (!(typeof parsed.content === 'string' && parsed.content.length) && parsed.done !== true) {
+            return;
+          }
           reconnectAttempts = 0;
           if (parsed?.response_type === 'agent_query' && typeof parsed.assistant_message_id === 'string') {
             receivedAssistantId = parsed.assistant_message_id;
           }
           if (parsed?.response_type === 'complete' || parsed?.response_type === 'stop' ||
-              (parsed?.response_type === 'error' && !parsed.data?.tool_name) || (!parsed.response_type && parsed.done)) {
+              (parsed?.response_type === 'error' && !parsed.data?.tool_name && !parsed.data?.tool_call_id) || (!parsed.response_type && parsed.done)) {
             receivedTerminal = true;
           }
           armIdle();
           if (parsed?.response_type === 'heartbeat') return;
+          if (parsed.response_type !== 'session_title') receivedFrame = true;
           // Log first answer chunk for end-to-end TTFB measurement.
           // Filter by event type so non-answer events (references, tool
           // calls, etc.) don't count as the "first token" arrival.
@@ -390,7 +400,11 @@ export function useStream() {
           // controller, so only the current stream may stop it; otherwise the
           // old connection closing cuts the follow-up off mid-answer.
           if (canReconnect()) throw new Error('stream closed before the turn completed');
-          if (myGeneration === streamGeneration) stopStream();
+          if (myGeneration !== streamGeneration || streamAbort.signal.aborted || connection.signal.aborted) return;
+          // No usable response and no ID to reattach to. Settle the UI, but
+          // never repeat a POST whose acceptance is unknown.
+          if (!receivedFrame) error.value = i18n.global.t('error.streamFailed');
+          stopStream();
         },
           })]);
         } finally {

@@ -324,6 +324,25 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     msg.run_state = ''
   }
 
+  // A persisted turn can span several bubbles after injected user messages.
+  // Close outstanding cards across the turn without discarding partial text.
+  const settleTurnRows = (target: ChatMessage, state: 'failed' | 'cancelled' | '') => {
+    const turnId = persistedAssistantId(target)
+    for (const row of messagesList) {
+      if (row.role !== 'assistant' || (row !== target && (!turnId || persistedAssistantId(row) !== turnId))) continue
+      row.run_state = state
+      if (state && !row.steerForked) row.is_completed = false
+      row.thinking = false
+      row.artifactsCollecting = false
+      for (const e of row.agentEventStream || []) {
+        if (isPromptCard(e) && !e.resolved) Object.assign(e, { resolved: true, canceled: true })
+        if (e.pending) Object.assign(e, { pending: false, canceled: true })
+        if (e.type === 'answer' || e.type === 'thinking') e.done = true
+      }
+      row._pendingToolCalls?.clear()
+    }
+  }
+
   /** Mark the assistant row being stopped without clearing its id (stop API still needs it). */
   const markInFlightAssistantStopped = (messageId?: string) => {
     let target: ChatMessage | undefined
@@ -337,17 +356,12 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       )
     }
     if (!target) target = getTrailingIncompleteAssistant() || findLastMessage(m => m.role === 'assistant')
-    if (target) {
-      const turnId = persistedAssistantId(target)
-      for (const row of messagesList) {
-        if (row.role !== 'assistant' || persistedAssistantId(row) !== turnId) continue
-        row.run_state = ''
-        for (const e of (row.agentEventStream as ChatTimelineEvent[] | undefined) || []) {
-          if (isPromptCard(e) && !e.resolved) Object.assign(e, { resolved: true, canceled: true })
-          if (e.pending) Object.assign(e, { pending: false, canceled: true })
-        }
-      }
+    if (target && !isInterruptedTurn(target)) {
+      // Quick answers and previously parked approvals retain their legacy
+      // presentation contract. Active agent cancellations are unsuccessful.
+      const cancelled = isAgentStreamSession() && !isAwaitingInput(target)
       markAssistantStopped(target)
+      settleTurnRows(target, cancelled ? 'cancelled' : '')
     }
     fullContent.value = ''
   }
@@ -890,6 +904,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
   const handleAgentChunk = (data: ChatStreamChunk) => {
     const dataId = data.id
     let message = resolveActiveAssistantMessage(data)
+    if (isInterruptedTurn(message)) return
     let created = false
 
     if (data.response_type === 'collaboration_status' || data.response_type === 'progress') {
@@ -1362,6 +1377,28 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       case 'tool_result':
       case 'error': {
         const dataPayload = data.data
+        if (data.response_type === 'error' && !dataPayload?.tool_name && !dataPayload?.tool_call_id) {
+          const errorMsg = String(data.content || t('chat.processError'))
+          if (dataPayload?.terminal === true) {
+            settleTurnRows(message, 'failed')
+            if (!message.content) message.content = errorMsg
+          } else {
+            // Legacy quick answers persist a fallback followed by complete.
+            // Keep the partial answer and avoid starting successful follow-ups.
+            if (!isAgentStreamSession()) message.is_fallback = true
+            message.content = message.content?.trim() ? message.content + '\n\n' + errorMsg : errorMsg
+            message.is_completed = true
+            message.thinking = false
+            message.artifactsCollecting = false
+          }
+          loading.value = false
+          isReplying.value = false
+          fullContent.value = ''
+          currentAssistantMessageId.value = ''
+          emitMessageUpdated(message)
+          reportError(errorMsg)
+          break
+        }
         if (dataPayload) {
           const toolCallId = dataPayload.tool_call_id
           const toolName = dataPayload.tool_name
@@ -1410,31 +1447,6 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           } else {
             console.warn('[Tool Result] No pending tool call found for', toolCallId || toolName)
           }
-          if (data.response_type === 'error' && !toolName) {
-            message.thinking = false
-            message.artifactsCollecting = false
-            const errorMsg = String(data.content || t('chat.processError'))
-            message.content = errorMsg
-            message.is_completed = true
-            isReplying.value = false
-            loading.value = false
-            fullContent.value = ''
-            currentAssistantMessageId.value = ''
-            reportError(errorMsg)
-            console.error('[Chat Error]', errorMsg)
-          }
-        } else if (data.response_type === 'error') {
-          message.thinking = false
-          message.artifactsCollecting = false
-          const errorMsg = String(data.content || t('chat.processError'))
-          message.content = errorMsg
-          message.is_completed = true
-          isReplying.value = false
-          loading.value = false
-          fullContent.value = ''
-          currentAssistantMessageId.value = ''
-          reportError(errorMsg)
-          console.error('[Chat Error]', errorMsg)
         }
         break
       }
@@ -1637,7 +1649,6 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           reason: data.data?.reason || 'user_requested',
         })
         markInFlightAssistantStopped(persistedAssistantId(message))
-        message.is_completed = true
         loading.value = false
         isReplying.value = false
         fullContent.value = ''
@@ -1669,7 +1680,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       const errorMsg = String(data.content || t('chat.processError'))
       if (message) {
         message.persistence_error = errorMsg
-        message.is_completed = true
+        if (data.data.terminal === true) settleTurnRows(message, 'failed')
+        else message.is_completed = true
         message.thinking = false
         message.artifactsCollecting = false
         emitMessageUpdated(message)
@@ -1813,8 +1825,6 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       handleAgentChunk(data)
       if (data.response_type === 'stop') {
         log('[Stop Event] Generation stopped')
-        const stoppedMessage = resolveActiveAssistantMessage(data)
-        if (stoppedMessage) markAssistantStopped(stoppedMessage)
         clearReplaySegments()
         loading.value = false
         isReplying.value = false
@@ -1846,7 +1856,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       return item.id === data.id
     })
     if (data.response_type === 'complete' && existingMessage) {
-      if (existingMessage.is_completed) return
+      if (existingMessage.is_completed || isInterruptedTurn(existingMessage)) return
       const metadata = data.data
       applyFinalArtifactContent(existingMessage, metadata?.final_content)
       if (Array.isArray(metadata?.artifacts)) existingMessage.artifacts = metadata.artifacts
