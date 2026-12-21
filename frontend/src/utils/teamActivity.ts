@@ -1,5 +1,5 @@
 import type {
-  CollaborationAction, CollaborationStatus, CollaborationTaskStatus, CollaborationUsage,
+  CollaborationAction, CollaborationError, CollaborationStatus, CollaborationTaskStatus, CollaborationUsage,
 } from '@/api/chat/streamTypes'
 
 const actionOrder: CollaborationAction[] = ['pause', 'resume', 'retry', 'takeover']
@@ -86,4 +86,31 @@ export function usageTotals(values: Array<CollaborationUsage | undefined>) {
     }
   }
   return { tokens, measured, priced, costs }
+}
+
+const publicReasons = new Set<CollaborationError>([
+  'failed', 'timed_out', 'output_limit', 'uncertain', 'cancelled', 'budget_exhausted',
+])
+
+/** Never treat a server diagnostic or an unknown code as a translation key. */
+export function taskErrorCode(task: CollaborationTaskStatus): CollaborationError | undefined {
+  if (task.error && publicReasons.has(task.error)) return task.error
+  return task.status === 'failed' ? 'failed' : undefined
+}
+
+export function canKeepTask(task: CollaborationTaskStatus) {
+  if (!task.id || !task.run_id || task.prompt_id || task.error) return false
+  return ['queued', 'running', 'paused', 'succeeded'].includes(task.status)
+    || (task.status === 'waiting' && task.wait_reason === 'product_reply')
+}
+
+/** The reducer replaces snapshots. Progress/usage changes must not trigger GETs. */
+export function sameTeamControls(a: CollaborationStatus, b: CollaborationStatus) {
+  return a.group_id === b.group_id && a.status === b.status && a.plan_revision === b.plan_revision
+    && a.tasks.length === b.tasks.length && a.tasks.every((task, i) => {
+      const prior = b.tasks[i]
+      return sameControl(task, prior) && task.status === prior.status && task.wait_reason === prior.wait_reason
+        && task.error === prior.error && task.actions?.length === prior.actions?.length
+        && (!task.actions || (Array.isArray(task.actions) && task.actions.every((action, j) => action === prior.actions?.[j])))
+    })
 }

@@ -35,6 +35,7 @@ func (ChildRecord) TableName() string { return "agent_collaboration_children" }
 type liveState struct {
 	ParentLease, Deadline time.Time
 	Attempts              []ModelAttempt
+	EntryReserve          int `json:",omitempty"`
 	Runs                  [][]liveRun
 	Labels                map[string]string `json:",omitempty"`
 	// Exact additional bytes in the original JSON representation. Hot
@@ -70,7 +71,7 @@ func splitGroup(g *Group, fullBytes int, hotOnly bool, previous Record) (Record,
 	core := *g
 	core.Members = slices.Clone(g.Members)
 	core.Events = slices.Clone(g.Events)
-	live := liveState{ParentLease: g.ParentLease, Deadline: g.Deadline}
+	live := liveState{ParentLease: g.ParentLease, Deadline: g.Deadline, EntryReserve: g.EntryReserve}
 	cold := coldPayload{}
 	if core.ParentWait != nil {
 		w := *core.ParentWait
@@ -84,6 +85,10 @@ func splitGroup(g *Group, fullBytes int, hotOnly bool, previous Record) (Record,
 		team := *core.FixedTeam
 		live.Attempts = team.Attempts
 		core.FixedTeam = &team
+	} else if core.ModelAccount != nil {
+		account := *core.ModelAccount
+		live.Attempts = account.Attempts
+		core.ModelAccount = &account
 	}
 	for i, e := range core.Events {
 		if e.Kind == "message" {
@@ -135,8 +140,11 @@ func splitGroup(g *Group, fullBytes int, hotOnly bool, previous Record) (Record,
 		row.Body = string(body)
 	}
 	core.ParentLease, core.Deadline = time.Time{}, time.Time{}
+	core.EntryReserve = 0
 	if core.FixedTeam != nil {
 		core.FixedTeam.Attempts = nil
+	} else if core.ModelAccount != nil {
+		core.ModelAccount.Attempts = nil
 	}
 	for _, m := range core.Members {
 		for _, v := range m.Runs {
@@ -179,8 +187,11 @@ func (row *Record) decode(hotOnly bool) (*Group, error) {
 	row.payloadBytes = live.PayloadBytes
 	row.labels = live.Labels
 	g.ParentLease, g.Deadline = live.ParentLease, live.Deadline
+	g.EntryReserve = live.EntryReserve
 	if g.FixedTeam != nil {
 		g.FixedTeam.Attempts = live.Attempts
+	} else if g.ModelAccount != nil {
+		g.ModelAccount.Attempts = live.Attempts
 	}
 	var cold coldPayload
 	if !hotOnly {

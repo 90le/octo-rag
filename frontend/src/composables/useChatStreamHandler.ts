@@ -45,16 +45,21 @@ export function mergeCollaborationStatus(
   if (!snapshot?.group_id || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0
     || !Array.isArray(snapshot.tasks) || snapshot.tasks.some(task => !task || typeof task !== 'object')) return previous
   if (previous && (snapshot.group_id !== previous.group_id || snapshot.revision <= previous.revision)) return previous
+  const plan = Number.isSafeInteger(snapshot.plan_revision) && snapshot.plan_revision! >= 0
+    ? snapshot.plan_revision : previous?.plan_revision
+  const revised = plan !== undefined && plan > (previous?.plan_revision ?? 0)
   const tasks = snapshot.tasks.map((task): CollaborationTaskStatus => {
     const prior = previous?.tasks.find(t => t.id === task.id && t.run_id === task.run_id)
     // A new run may start after a terminal state. A newer snapshot for the
     // same run can retire its controls but cannot make it active again.
     const source = prior && TERMINAL_COLLABORATION_STATES.has(prior.status) && task.status !== prior.status
+      && !(revised && task.status === 'cancelled')
       ? { ...prior, actions: [] } : task
-    const { usage: _usage, ...visible } = source
+    const { usage: _usage, error: _error, ...visible } = source
     return { ...visible, progress: source.progress ? { ...source.progress } : source.progress }
   })
-  return { group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status, tasks }
+  return { group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status, tasks,
+    ...(plan === undefined ? {} : { plan_revision: plan }) }
 }
 
 // Tools whose results tell open pages what changed (see dataChangeTools on

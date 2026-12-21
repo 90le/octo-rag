@@ -82,6 +82,8 @@ type octoTeamTurn struct {
 	status                     types.ChannelCollaborationStatus
 	reportAttachments          func(string) types.MessageAttachments
 	memberPrompts              func(string) (string, []string)
+	expertRoster               func() []types.CollaborationMember
+	selectExpert               func(context.Context, string) error
 	stopping, sending, failed  bool
 	references, files          int
 	guarded, revising, partial bool
@@ -133,6 +135,7 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
 		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
 		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel, MemberPrompts: t.memberPrompts,
+		ExpertRoster: t.expertRoster, SelectExpert: t.selectExpert,
 		Progress: func(update types.ChannelCollaborationStatus) { t.report(ctx, update) },
 	}
 	if t.reportAttachments != nil {
@@ -196,7 +199,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	ctx = collaboration.WithFixedTeam(ctx, nil)
 	ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeOff})
 	b := req.octoBinding
-	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || !req.agent.Config.EntryEnabled() || !req.agent.Config.TeamLeadEnabled() || len(kbIDs) == 0 {
+	if !b.teamOrigin() || req.agent == nil || !req.agent.IsAgentMode() || !req.agent.Config.EntryEnabled() || !req.agent.Config.TeamLeadEnabled() {
 		return ctx, nil, nil
 	}
 	// A native proposal confirmation belongs to the original operator. Even
@@ -245,6 +248,8 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		plan = nil
 	}
 	var verifyExperts func(context.Context) error
+	var expertRoster func() []types.CollaborationMember
+	var selectExpert func(context.Context, string) error
 	var fixed *oi.TeamTemplate
 	var memberPrompts func(string) (string, []string)
 	// Resolve the binding even on quoted or file-bearing turns. Only
@@ -287,8 +292,20 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 					return m.AgentID, slices.Clone(m.SkillNames)
 				}
 			}
-			verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
+			if len(selection.candidates) > 0 {
+				expertRoster = func() []types.CollaborationMember {
+					return (&types.CollaborationConfig{Members: selection.candidates}).Clone().Members
+				}
+				selectExpert, verifyExperts = b.expertChecks(oi.NewStore(b.service.db), selection)
+			} else {
+				verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
+			}
 		}
+	}
+	// A maintenance-only scope can consult explicitly published input-only
+	// specialists. Never turn an absent KB grant into anonymous delegation.
+	if len(kbIDs) == 0 && (req.scope == nil || len(req.scope.KnowledgeBaseIDs) != 0 || !req.scope.CanManageScope || len(req.scope.ManageKnowledgeBaseIDs) == 0 || verifyExperts == nil) {
+		plan = nil
 	}
 	req.teamNotice = notice
 	verifyReceiver, _ := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
@@ -314,6 +331,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		id: b.teamID(), owner: b.ownerDigest(), room: b.room(), cancel: req.cancel,
 		policy: OctoTeamPolicyFor(live), authorize: b.teamAuthorizer(ctx, plan),
 		reportAttachments: octoTeamReportAttachments(plan, attachments), memberPrompts: memberPrompts,
+		expertRoster: expertRoster, selectExpert: selectExpert,
 	}
 	if verifyExperts != nil {
 		recheck := t.authorize

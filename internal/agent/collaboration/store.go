@@ -78,6 +78,9 @@ type Group struct {
 	Goals           *GoalPlan   `json:"goals,omitempty"`
 	SuccessorID     string      // durable admission for a subsequent human turn
 	ParentMessageID string
+	ModelAccount    *ModelAccount `json:"model_account,omitempty"`
+	EntryReserve    int           `json:"entry_reserve,omitempty"`
+	RootStartedAt   time.Time     `json:"root_started_at,omitzero"`
 	ParentOwner     string
 	ParentLease     time.Time
 	ParentWait      *ParentWait
@@ -249,9 +252,11 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 	if scope.ID == "" || scope.SessionID == "" || scope.UserID == "" || scope.TenantID == 0 {
 		return ErrScope
 	}
+	now := time.Now()
 	g := Group{
-		Scope: scope, Status: "active", Members: members,
-		Requests: map[string]string{}, Deadline: time.Now().Add(collaborationHorizon),
+		RootStartedAt: now,
+		Scope:         scope, Status: "active", Members: members,
+		Requests: map[string]string{}, Deadline: now.Add(collaborationHorizon),
 		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
 		OriginDigest: origin,
 	}

@@ -104,7 +104,13 @@ func (s *AgentCollaboration) acquireChannelParent(ctx context.Context, scope col
 	if cp == nil {
 		return s.Runtime.AcquireLocalParent(ctx, scope)
 	}
-	origin, err := checkpointDigest(cp.origin, scope, cfg, workers)
+	base := cp.origin
+	// Dynamic and anonymous turns both have an empty configured roster.
+	// Never let a directory removal turn a restricted resume into an open one.
+	if c.ExpertRoster != nil {
+		base = "directory:" + base
+	}
+	origin, err := checkpointDigest(base, scope, cfg, workers)
 	if err != nil {
 		return nil, err
 	}

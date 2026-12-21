@@ -96,10 +96,10 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		// Templates are an administrator's assignment. Do not invent extra
 		// members with inherited privileges just to satisfy a larger number.
 		cfg.Members = preset.Clone().Members
-		if automaticRoster {
+		// An automatic roster is a menu, even when the user asks for a
+		// particular number. Only the lead may choose the matching roles.
+		if policy.Mode == types.CollaborationModeAuto {
 			cfg.Mode = types.CollaborationModeAuto
-		} else if intent.explicit && intent.count < len(cfg.Members) {
-			cfg.Members = cfg.Members[:intent.count]
 		}
 		for _, member := range cfg.Members {
 			// An IM worker cannot borrow another agent's identity or a sandbox
@@ -168,8 +168,8 @@ var (
 	teamKnowledge = regexp.MustCompile(
 		`(?:跨|多个?|[二两三四五六七八九十2-9]+个?|不同|各个?|所有|全部)\s*(?:授权的?)?知识库` +
 			`|(?:multiple|across|all|two|three|four|[2-9]+)\s+knowledge bases`)
-	teamParallel = regexp.MustCompile(`并行|分别|同时|独立|in parallel|separately`)
-	teamConcept  = regexp.MustCompile(
+
+	teamConcept = regexp.MustCompile(
 		`(?:智能体|多代理)(?:协作|之间|分别)?(?:的)?(?:区别|差别|异同|差异|是什么意思|是什么|怎么|如何|能做什么|有什么)` +
 			`|(?:如何|怎样|怎么|是否支持|最多能|是否允许|能否启用)[^，。！？\n]{0,20}智能体` +
 			`|(?:支持|最多|上限|能用|可以用|可以使用|如何使用|怎样使用|能否使用|什么叫|什么是)[^，。！？\n]{0,20}智能体(?:吗|么|呢|协作吗|并发吗|并行吗|[？?]|$)` +
@@ -254,12 +254,7 @@ func octoTeamIntentFor(query string, kbCount, fileCount int, required bool) octo
 			intent.count = min(kbCount, 4)
 		case intent.requested:
 			intent.count = 2
-		case research && teamParallel.MatchString(text) && strings.ContainsAny(text, "、和及与"):
-			intent.count = 2 + strings.Count(text, "、")
-			if !strings.ContainsAny(text, "和及与") {
-				intent.count--
-			}
-			intent.count = min(4, intent.count)
+
 		}
 	}
 	return intent

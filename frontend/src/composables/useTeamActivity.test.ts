@@ -47,6 +47,7 @@ function setup() {
     }))
   const api = load('../api/chat/collaborationControl.ts', {
     '@/utils/teamActivity': activity,
+    '@/utils/steerId': { makeSteerClientId: () => '00000000-0000-4000-8000-000000000001' },
     '@/utils/request': {
       get: send,
       post: (url: string, data: Request['data'], opts: { signal: AbortSignal }) => send(url, opts, data),
@@ -197,4 +198,129 @@ test('a delayed response cannot undo a newer SSE control or repopulate a closed 
   await refresh
   assert.equal(scope.snapshot.revision, 3)
   assert.equal(panel.details.value.size, 0)
+})
+
+function group(revision = 1): CollaborationStatus {
+  return { ...snapshot(revision), plan_revision: 0, can_cancel: true, can_revise_goals: true, no_files: false }
+}
+
+test('group cancellation is authorized, confirmed once, and only resyncs after a conflict', async t => {
+  const { scope, panel, requests, close } = setup()
+  t.after(close)
+  scope.expanded = true
+  await flush()
+  panel.startGroup('cancel')
+  assert.equal(panel.groupDraft.value, undefined)
+  requests[0].reply(group())
+  await flush()
+  assert.equal(panel.canCancel.value, true)
+  panel.startGroup('cancel')
+  assert.equal(requests.length, 1)
+  const write = panel.confirmGroup()
+  await panel.confirmGroup()
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].url, '/api/v1/sessions/main/collaboration/group/cancel')
+  assert.deepEqual({ ...requests[1].data }, { expected: 1 })
+  requests[1].fail(409)
+  await flush()
+  assert.equal(requests[2].data, undefined)
+  requests[2].reply({ ...group(2), can_cancel: false })
+  await write
+  assert.equal(panel.notice.value, 'stale')
+  assert.equal(panel.groupDraft.value, undefined)
+  assert.equal(panel.canCancel.value, false)
+  assert.equal(requests.filter(r => r.data).length, 1)
+})
+
+test('goal revision keeps only current, selected runs, uses the plan version and locks text-only', async t => {
+  const { scope, panel, requests, close } = setup()
+  t.after(close)
+  scope.expanded = true
+  await flush()
+  const current = group(9)
+  current.no_files = true
+  current.tasks.push(...['failed', 'waiting', 'taken_over', 'succeeded'].map((status, i) => ({
+    ...current.tasks[0], id: 'task' + i, run_id: 'run' + i, status,
+    prompt_id: status === 'waiting' ? 'private' : undefined,
+  })))
+  requests[0].reply(current)
+  await flush()
+  panel.startGroup('goal')
+  assert.equal(panel.canConfirm.value, false)
+  assert.equal(panel.requiresText.value, true)
+  assert.deepEqual(Array.from(panel.keep.value), ['task', 'task3'])
+  panel.draft.value = '中文'.repeat(3000)
+  assert.equal(panel.canConfirm.value, false)
+  panel.draft.value = '  narrower scope  '
+  panel.noFiles.value = false
+  panel.keep.value = ['task3']
+  // A heartbeat alone does not invalidate an unchanged plan.
+  scope.snapshot = { ...scope.snapshot, revision: 10 }
+  await flush()
+  assert.equal(panel.canConfirm.value, true)
+  const write = panel.confirmGroup()
+  assert.equal(requests[1].url, '/api/v1/sessions/main/collaboration/group/goals')
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].data)), {
+    expected: 0, goal: 'narrower scope', request_id: '00000000-0000-4000-8000-000000000001',
+    keep: [{ task_id: 'task3', run_id: 'run3' }], no_files: true,
+  })
+  requests[1].reply({ ...group(11), plan_revision: 1, no_files: true })
+  await write
+  await flush()
+  assert.equal(panel.draft.value, '')
+  assert.equal(scope.snapshot.plan_revision, 1)
+  assert.equal(scope.snapshot.can_cancel, undefined)
+  assert.equal(scope.snapshot.tasks[0].usage, undefined)
+})
+
+test('replacing a run or losing permission invalidates an open goal editor', async t => {
+  const { scope, panel, requests, close } = setup()
+  t.after(close)
+  scope.expanded = true
+  await flush()
+  requests[0].reply(group())
+  await flush()
+  panel.startGroup('goal')
+  panel.draft.value = 'private'
+  scope.snapshot = snapshot(2, 'running', 2)
+  await panel.confirmGroup()
+  await flush()
+  assert.equal(panel.groupDraft.value, undefined)
+  assert.equal(panel.draft.value, '')
+  const read = panel.refresh()
+  requests[1].reply(group(3))
+  await read
+  await flush()
+  panel.startGroup('goal')
+  panel.draft.value = 'text'
+  panel.keep.value = []
+  const write = panel.confirmGroup()
+  assert.equal(requests[2].data?.no_files, false)
+  assert.equal((requests[2].data?.keep as unknown[]).length, 0)
+  requests[2].fail(403)
+  await write
+  assert.equal(panel.notice.value, 'denied')
+  assert.equal(panel.groupDraft.value, undefined)
+  assert.equal(panel.details.value.size, 0)
+  assert.equal(panel.canCancel.value || panel.canRevise.value, false)
+})
+
+test('old servers grant no group controls and raw task diagnostics are never rendered', async t => {
+  const { scope, panel, requests, close } = setup()
+  t.after(close)
+  scope.expanded = true
+  await flush()
+  const failed = snapshot(2, 'failed')
+  Object.assign(failed.tasks[0], { error: 'internal: do not show' })
+  requests[0].reply(failed)
+  await flush()
+  assert.equal(panel.canCancel.value || panel.canRevise.value, false)
+  assert.equal(panel.errorCodes.value.get('task'), 'failed')
+  assert.equal(scope.snapshot.tasks[0].error, undefined)
+  const read = panel.refresh()
+  requests[1].reply({ ...failed, tasks: [{ ...failed.tasks[0], error: 'budget_exhausted' }] })
+  await read
+  assert.equal(panel.errorCodes.value.get('task'), 'budget_exhausted')
+  scope.admin = false
+  assert.equal(panel.errorCodes.value.size, 0)
 })

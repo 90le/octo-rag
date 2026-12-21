@@ -44,6 +44,9 @@ type Config struct {
 
 // AgentConfig represents the global agent settings.
 type AgentConfig struct {
+	// Positive server-owned limits, never accepted from a turn request.
+	WebCollaborationModelLimit int `yaml:"web_collaboration_model_limit" json:"web_collaboration_model_limit"`
+	CollaborationEntryReserve  int `yaml:"collaboration_entry_reserve" json:"collaboration_entry_reserve"`
 	// LLMCallTimeout is the default timeout for a single LLM call in seconds.
 	// Default: 120 (standard agents) or 300 (can be overridden by Env).
 	LLMCallTimeout int `yaml:"llm_call_timeout" json:"llm_call_timeout"`
@@ -877,6 +880,12 @@ func applyNetworkEnvOverrides() {
 func applyAgentEnvOverrides(cfg *Config) {
 	if cfg.Agent == nil {
 		cfg.Agent = &AgentConfig{}
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("WEKNORA_AGENT_WEB_COLLABORATION_MODEL_LIMIT"))); err == nil && n > 0 {
+		cfg.Agent.WebCollaborationModelLimit = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("WEKNORA_AGENT_COLLABORATION_ENTRY_RESERVE"))); err == nil && n > 0 {
+		cfg.Agent.CollaborationEntryReserve = n
 	}
 	if value := strings.TrimSpace(os.Getenv("WEKNORA_AGENT_LLM_TIMEOUT")); value != "" {
 		if timeout, err := time.ParseDuration(value); err == nil {

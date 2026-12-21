@@ -43,6 +43,30 @@ func webTaskAction(task collaboration.TaskStatus, action string) CollaborationTa
 	return CollaborationTaskControl{RunID: task.RunID, Action: action, ControlVersion: &task.ControlVersion}
 }
 
+func TestWebGroupCancelFencesSnapshotAndStopsAllMembers(t *testing.T) {
+	w, ctx, scope, _ := webCollaborationFixture(t)
+	view, err := w.CollaborationSnapshot(ctx, scope.SessionID, scope.ID)
+	require.NoError(t, err)
+	require.True(t, view.CanCancel)
+	_, err = w.service.Runtime.Spawn(ctx, scope, "second", "reviewer", "b", "{}", "review")
+	require.NoError(t, err)
+	_, err = w.CancelCollaborationGroup(ctx, scope.SessionID, scope.ID, view.Revision)
+	require.ErrorIs(t, err, collaboration.ErrConflict)
+	current, err := w.CollaborationSnapshot(ctx, scope.SessionID, scope.ID)
+	require.NoError(t, err)
+	require.True(t, current.CanCancel)
+	result, err := w.CancelCollaborationGroup(ctx, scope.SessionID, scope.ID, current.Revision)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", result.Status)
+	require.False(t, result.CanCancel)
+	require.False(t, result.CanReviseGoals)
+	require.Len(t, result.Tasks, 2)
+	for _, task := range result.Tasks {
+		require.Equal(t, "cancelled", task.Status)
+		require.Empty(t, task.Actions)
+	}
+}
+
 func TestCollaborationControlsFenceCommandsAndPublishCommittedState(t *testing.T) {
 	w, ctx, scope, task := webCollaborationFixture(t)
 	streams := &statusStreams{}
@@ -107,6 +131,8 @@ func TestCollaborationControlsRejectForeignAndRevokedScopes(t *testing.T) {
 		view, err := w.CollaborationSnapshot(ctx, sessionID, groupID)
 		require.ErrorIs(t, err, collaboration.ErrScope)
 		require.Empty(t, view.Tasks)
+		_, err = w.CancelCollaborationGroup(ctx, sessionID, groupID, 1)
+		require.ErrorIs(t, err, collaboration.ErrScope)
 		_, err = w.ControlCollaborationTask(ctx, sessionID, groupID, task.ID, pause)
 		require.ErrorIs(t, err, collaboration.ErrScope)
 	}

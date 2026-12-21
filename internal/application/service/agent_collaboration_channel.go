@@ -31,6 +31,7 @@ type channelCollaborationTurn struct {
 	principal  types.Principal
 	language   string
 	workers    map[string]channelWorkerGrant
+	experts    *channelExpertWorkers
 	parent     *collaboration.Binding
 	live       context.Context
 	cancel     context.CancelFunc
@@ -162,7 +163,12 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, collaboration.ErrScope
 	}
-	workers, err := channelWorkerGrants(ctx, cfg, registry.ListTools())
+	registered := registry.ListTools()
+	workers, err := channelWorkerGrants(ctx, cfg, registered)
+	if err != nil {
+		return true, err
+	}
+	experts, roster, err := newChannelExpertWorkers(ctx, c, cfg, workers[""])
 	if err != nil {
 		return true, err
 	}
@@ -178,10 +184,20 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, err
 	}
+	fixed := collaboration.FixedTeamFromContext(ctx)
+	optional := fixed != nil && cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal
+	if fixed != nil {
+		// Install before publishing the turn to workers. The initial entry
+		// call counts even if consult_team is only invoked in a later round.
+		b.ModelBudget = s.fixedTurnModelBudget(b, cfg.MaxIterations)
+		if optional {
+			b.ModelBudget.DeferTeamRetries()
+		}
+	}
 	live, cancel := context.WithCancel(context.Background())
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
-		workers: workers, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
+		workers: workers, experts: experts, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
 	}
 	if _, loaded := s.channelTurns.LoadOrStore(scope, t); loaded {
 		cancel()
@@ -194,12 +210,19 @@ func (s *AgentCollaboration) attachChannel(
 		_ = s.releaseChannel(t, false)
 	}
 	if b.Recovered {
+		if experts != nil {
+			roster, err = experts.restore(ctx, b)
+			if err != nil {
+				b.End(false)
+				return true, err
+			}
+		}
 		if err = s.rebindChannelWorkers(ctx, t); err != nil {
 			b.End(false)
 			return true, err
 		}
 	}
-	if fixed := collaboration.FixedTeamFromContext(ctx); fixed != nil {
+	if fixed != nil {
 		if _, exists := registry.GetTool("consult_team"); exists == nil {
 			b.End(false)
 			return true, collaboration.ErrScope
@@ -207,13 +230,23 @@ func (s *AgentCollaboration) attachChannel(
 		if c.Bind != nil {
 			c.Bind(s.channelControl(scope))
 		}
+
 		run := func(call context.Context) error {
-			if call.Err() != nil || ctx.Err() != nil || b.Runtime.CheckParent(call, b.Scope, b.ParentOwner) != nil || s.authorizeChannel(call, t) != nil {
-				return collaboration.ErrScope
+			if err := call.Err(); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := b.Runtime.CheckParent(call, b.Scope, b.ParentOwner); err != nil {
+				return err
+			}
+			if err := s.authorizeChannel(call, t); err != nil {
+				return err
 			}
 			return s.coordinateChannelTeam(call, t, fixed, cfg)
 		}
-		if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal {
+		if optional {
 			// The entry may answer without invoking the team. Reserve its local
 			// lease now but defer the coordinator, all modeling and all work.
 			if err := b.Runtime.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg.Collaboration); err != nil {
@@ -225,6 +258,12 @@ func (s *AgentCollaboration) attachChannel(
 			b.End(false)
 			return true, err
 		}
+		group, err := b.Runtime.ReadParent(ctx, b.Scope, b.ParentOwner)
+		if err != nil {
+			b.End(false)
+			return true, err
+		}
+		b.Deadline = group.Deadline
 		// Only the entry may finish and deliver. Its registry receives no
 		// generic spawning tools that could bypass a fixed seat or dependency.
 		engine.SetCollaboration(b)
@@ -237,6 +276,11 @@ func (s *AgentCollaboration) attachChannel(
 		return true, nil
 	}
 	resolve := func(ctx context.Context, name, id string) (string, error) {
+		if experts != nil && !b.Recovered {
+			if err := experts.selectMember(ctx, name, id); err != nil {
+				return "", err
+			}
+		}
 		grant, ok := t.worker(name, id)
 		if !ok || ctx.Err() != nil || t.live.Err() != nil {
 			return "", collaboration.ErrScope
@@ -252,7 +296,10 @@ func (s *AgentCollaboration) attachChannel(
 		return true, err
 	}
 	engine.SetCollaboration(b)
-	for _, tool := range tools.NewTeamCollaborationTools(b, resolve, cfg.Collaboration.Members...) {
+	if experts == nil {
+		roster = cfg.Collaboration.Members
+	}
+	for _, tool := range tools.NewTeamCollaborationTools(b, resolve, roster...) {
 		registry.RegisterTool(tool)
 	}
 	registry.SetExecutionGuard(func(ctx context.Context, _ types.Tool) error {
@@ -365,4 +412,9 @@ func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types
 	}
 	// ReturnFixedTeam already posted the verified handoff on the parent queue.
 	return &types.ToolResult{Success: true, Output: "团队已交回本轮结果，请核对团队消息中的证据和缺口后统一答复。"}, nil
+}
+
+func (s *AgentCollaboration) fixedTurnModelBudget(b *collaboration.Binding, maxIterations int) *collaboration.ModelBudget {
+	limit := (collaboration.FixedTeamTaskLimit + 2) * fixedIterationLimit(maxIterations)
+	return b.FixedModelBudgetWithReserve(limit, s.Runtime.EntryReserve)
 }

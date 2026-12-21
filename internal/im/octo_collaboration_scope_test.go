@@ -41,8 +41,8 @@ func TestOctoCollaborationSameLeadIndependentGroupGrants(t *testing.T) {
 		selection, err := resolve()
 		require.NoError(t, err)
 		require.NotNil(t, selection)
-		require.Len(t, selection.plan.Members, 1)
-		m := selection.plan.Members[0]
+		require.Len(t, selection.candidates, 1)
+		m := selection.candidates[0]
 		require.Equal(t, []string{"kb"}, m.KnowledgeBaseIDs)
 		require.Equal(t, []string{}, m.SkillNames)
 		require.Empty(t, m.AgentID)

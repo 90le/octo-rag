@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,13 @@ type channelWorkerGrant struct {
 }
 
 func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGrant, bool) {
+	if t.experts != nil {
+		v, ok := t.experts.grants.Load(name)
+		if !ok || agentID != "" {
+			return channelWorkerGrant{}, false
+		}
+		return v.(channelWorkerGrant), true
+	}
 	g, ok := t.workers[name]
 	if !ok {
 		// An empty roster allows anonymous inherited workers. It never permits
@@ -160,4 +168,79 @@ func channelMemberGrant(
 	return channelWorkerGrant{
 		ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
 	}, nil
+}
+
+// Candidate descriptions are not runnable capabilities. A model selection
+// must resolve an exact published revision and intersect the parent's live
+// targets before a ticket can be issued. Only selected grants are materialized.
+type channelExpertWorkers struct {
+	offers  map[string]types.CollaborationMember
+	grants  sync.Map
+	resolve func(context.Context, types.CollaborationMember) (channelWorkerGrant, error)
+}
+
+func newChannelExpertWorkers(ctx context.Context, c *types.ChannelCollaboration, cfg *types.AgentConfig, base channelWorkerGrant) (*channelExpertWorkers, []types.CollaborationMember, error) {
+	if c.ExpertRoster == nil && c.SelectExpert == nil {
+		return nil, nil, nil
+	}
+	// Derive new grants only from the already admitted, detached snapshot.
+	// Later changes to cfg or its document/tag filters cannot widen access.
+	var saved delegatedConfig
+	if json.Unmarshal([]byte(base.snapshot), &saved) != nil || saved.Inherited == nil || c.ExpertRoster == nil || c.SelectExpert == nil ||
+		cfg.Collaboration == nil || cfg.Collaboration.Mode != types.CollaborationModeAuto || len(cfg.Collaboration.Members) != 0 ||
+		c.MemberPrompts != nil || c.ReportAttachments != nil || collaboration.FixedTeamFromContext(ctx) != nil {
+		return nil, nil, collaboration.ErrScope
+	}
+	source := childSource{Agent: &saved.Agent, ModelID: saved.modelID()}
+	frozen := saved.Inherited.Config
+	frozen.SearchTargets = saved.Inherited.SearchTargets
+	roster := c.ExpertRoster()
+	if len(roster) == 0 {
+		return nil, nil, collaboration.ErrScope
+	}
+	d := &channelExpertWorkers{offers: make(map[string]types.CollaborationMember, len(roster))}
+	for i, m := range roster {
+		one := types.CollaborationConfig{Members: roster[i : i+1]}
+		if one.Validate() != nil || m.KnowledgeBaseIDs == nil || m.AgentID != "" || m.ModelID != "" || len(m.SkillNames) != 0 || d.offers[m.Name].Name != "" {
+			return nil, nil, collaboration.ErrScope
+		}
+		d.offers[m.Name] = m
+	}
+	d.resolve = func(check context.Context, m types.CollaborationMember) (channelWorkerGrant, error) {
+		if ctx.Err() != nil || c.SelectExpert(check, m.Name) != nil {
+			return channelWorkerGrant{}, collaboration.ErrScope
+		}
+		return channelMemberGrant(ctx, &frozen, source, saved.Inherited.ToolNames, m)
+	}
+	return d, roster, nil
+}
+
+func (d *channelExpertWorkers) selectMember(ctx context.Context, name, id string) error {
+	m, ok := d.offers[name]
+	if !ok || id != "" || ctx.Err() != nil {
+		return collaboration.ErrScope
+	}
+	grant, err := d.resolve(ctx, m)
+	if err != nil {
+		return err
+	}
+	d.grants.LoadOrStore(name, grant)
+	return nil
+}
+
+// A resumed turn may only rebind the existing members. Never expose new
+// directory entries or a different revision under an old task.
+func (d *channelExpertWorkers) restore(ctx context.Context, b *collaboration.Binding) ([]types.CollaborationMember, error) {
+	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	if err != nil {
+		return nil, err
+	}
+	var roster []types.CollaborationMember
+	for _, m := range g.Members {
+		if m == nil || d.selectMember(ctx, m.Name, m.AgentID) != nil {
+			return nil, collaboration.ErrScope
+		}
+		roster = append(roster, d.offers[m.Name])
+	}
+	return roster, nil
 }

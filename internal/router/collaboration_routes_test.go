@@ -28,6 +28,7 @@ func TestCollaborationControlRoutesRejectFullAccessAPIKeys(t *testing.T) {
 
 	for _, tc := range []struct{ method, route, path string }{
 		{http.MethodGet, "/:id/collaboration/:group_id", "/s/collaboration/g"},
+		{http.MethodPost, "/:session_id/collaboration/:group_id/cancel", "/s/collaboration/g/cancel"},
 		{http.MethodPost, "/:session_id/collaboration/:group_id/tasks/:task_id/control", "/s/collaboration/g/tasks/t/control"},
 	} {
 		const prefix = "/api/v1/sessions"

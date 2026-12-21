@@ -80,6 +80,29 @@ func (h *Handler) ControlCollaborationTask(c *gin.Context) {
 	writeCollaborationResponse(c, view, err)
 }
 
+// CancelCollaborationGroup accepts only the last observed revision.
+// The caller cannot supply an owner, recipients or task IDs.
+func (h *Handler) CancelCollaborationGroup(c *gin.Context) {
+	sessionID, groupID, ok := h.collaborationTarget(c)
+	if !ok {
+		return
+	}
+	controls, ok := h.collaborationControls.(interface {
+		CancelCollaborationGroup(context.Context, string, string, int64) (collaboration.StatusSnapshot, error)
+	})
+	if !ok {
+		_ = c.Error(errors.NewNotFoundError("Collaboration unavailable"))
+		return
+	}
+	var expected *int64
+	if !decodeControlFields(controlBody(c), map[string]any{"expected": &expected}) || expected == nil || *expected < 0 {
+		_ = c.Error(errors.NewBadRequestError("Invalid collaboration revision"))
+		return
+	}
+	view, err := controls.CancelCollaborationGroup(c.Request.Context(), sessionID, groupID, *expected)
+	writeCollaborationResponse(c, view, err)
+}
+
 // ReviseCollaborationGoals accepts a structured narrowing instruction only.
 // Missing keep and no_files are different from deliberate [] and false.
 func (h *Handler) ReviseCollaborationGoals(c *gin.Context) {

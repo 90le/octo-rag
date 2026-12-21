@@ -51,6 +51,7 @@ func RegisterSessionRoutes(
 	// Keep both routes out of the API-key chat and full-access policies.
 	webSessions := r.Group("/sessions", g.Viewer())
 	webSessions.GET("/:id/collaboration/:group_id", handler.GetCollaboration)
+	webSessions.POST("/:session_id/collaboration/:group_id/cancel", handler.CancelCollaborationGroup)
 	webSessions.POST("/:session_id/collaboration/:group_id/goals", handler.ReviseCollaborationGoals)
 	webSessions.POST("/:session_id/collaboration/:group_id/tasks/:task_id/control", handler.ControlCollaborationTask)
 

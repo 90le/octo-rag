@@ -394,3 +394,23 @@ test('answer deltas do not repeatedly scan earlier tool events and replay replac
   answer()
   assert.equal(messagesList[0].content, 'x')
 })
+
+test('a goal revision may retire a previously completed task without reviving it or exposing controls', () => {
+  const { handler, messagesList, isReplying } = setup()
+  isReplying.value = true
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'a1' })
+  const send = (revision: number, plan_revision: number, status: string) => handler.processStreamChunk({
+    response_type: 'collaboration_status', id: 'r1', data: {
+      group_id: 'g1', revision, plan_revision, can_cancel: true, can_revise_goals: true,
+      tasks: [{ ...task(status), error: 'cancelled' }],
+    },
+  })
+  send(1, 0, 'succeeded')
+  send(2, 1, 'cancelled')
+  send(3, 1, 'running')
+  const current = messagesList[0].collaborationStatus
+  assert.equal(current.plan_revision, 1)
+  assert.equal(current.tasks[0].status, 'cancelled')
+  assert.equal(current.tasks[0].error, undefined)
+  assert.equal(current.can_cancel, undefined)
+})

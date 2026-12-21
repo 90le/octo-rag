@@ -222,10 +222,10 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&in); err != nil {
-		return operationFailure(err.Error()), nil
+		return MemberFailure("invalid", "none"), nil
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return operationFailure("expected one JSON object"), nil
+		return MemberFailure("invalid", "none"), nil
 	}
 	b := t.binding
 	ctx = b.Context(ctx)
@@ -237,19 +237,17 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	var out any
 	var err error
 	if b.Child != nil && (t.Name() != "send_message" || in.Target != "/root") {
-		return operationFailure("child agents may only send messages to /root"), nil
+		return memberFailure("denied", "none", "子任务只能向入口报告进展。"), nil
 	}
 	switch t.Name() {
 	case "spawn_agent":
 		if t.resolve == nil {
-			err = errors.New("agent resolver unavailable")
-			break
+			return memberFailure("denied", "none", "当前会话未启用成员解析。"), nil
 		}
 		if len(t.roster) != 0 {
 			m, ok := t.roster[in.Name]
 			if !ok || (in.AgentID != "" && in.AgentID != m.AgentID) {
-				err = errors.New("choose a configured task_name and omit agent_id")
-				break
+				return memberFailure("invalid", "none", "请选择已配置的任务名，不要另传 agent_id。"), nil
 			}
 			in.AgentID = m.AgentID
 			in.Message = CollaborationAssignment(m, in.Message)
@@ -282,12 +280,13 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			ms = *in.Timeout
 		}
 		if ms < 1000 || ms > 60000 {
-			err = errors.New("timeout_ms must be between 1000 and 60000")
-			break
+			return memberFailure("invalid", "none", "timeout_ms 范围为 1000 到 60000 毫秒。"), nil
 		}
 		until := time.Now().Add(time.Duration(ms) * time.Millisecond)
 		if !b.WaitUntil.IsZero() {
-			until = b.WaitUntil
+			if b.WaitUntil.Before(until) {
+				until = b.WaitUntil
+			}
 			b.WaitUntil = time.Time{}
 		}
 		if exec != nil && exec.Snapshot != nil && b.ParentOwner != "" {
@@ -329,10 +328,7 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		out = map[string]bool{"updated": updated, "timed_out": !updated && !interrupted, "interrupted": interrupted}
 	}
 	if err != nil {
-		if errors.Is(err, collaboration.ErrBudgetExceeded) || errors.Is(err, collaboration.ErrConcurrencyBusy) || errors.Is(err, collaboration.ErrScope) {
-			return MemberExecutionFailure(err), nil
-		}
-		return operationFailure(err.Error()), nil
+		return MemberExecutionFailure(err), nil
 	}
 	data, err := json.Marshal(out)
 	if err != nil {

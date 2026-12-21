@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -669,7 +670,13 @@ func (e *AgentEngine) callLLMWithRetry(
 	response, err := e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
 
 	if budgeted && err != nil {
-		return nil, fmt.Errorf("LLM call failed: %w", err)
+		// A single entry retains its existing overflow and protocol recovery.
+		// A budget/lease denial is final even before a team has been invoked.
+		solo := e.modelBudgetEntry && e.modelBudget.Solo()
+		if !solo || errors.Is(err, collaboration.ErrModelBudget) || errors.Is(err, collaboration.ErrConflict) ||
+			errors.Is(err, collaboration.ErrScope) || errors.Is(err, collaboration.ErrClosed) {
+			return nil, fmt.Errorf("LLM call failed: %w", err)
+		}
 	}
 
 	// A rejected-for-size request is neither transient nor fatal, and reading

@@ -17,6 +17,11 @@ type ChannelCollaboration struct {
 	// service checks the selected versions and grants separately. No script,
 	// sandbox, model or file privilege can pass through this capability.
 	MemberPrompts func(name string) (agentID string, names []string)
+	// ExpertRoster lists candidates for this turn only. It is not a
+	// dispatch list. SelectExpert revalidates a named assignment and pins
+	// that exact revision for subsequent operation and delivery checks.
+	ExpertRoster func() []CollaborationMember
+	SelectExpert func(context.Context, string) error
 	// ReportAttachments returns only the current member's authorized inline
 	// reports. It is never exposed to the model or persisted in the group.
 	ReportAttachments func(member string) MessageAttachments

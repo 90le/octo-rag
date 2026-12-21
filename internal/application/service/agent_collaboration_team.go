@@ -49,6 +49,7 @@ func configureCollaboration(
 		return errors.New("collaboration permissions changed; start a newly authorized turn")
 	}
 	cfg.Collaboration = group.Config.Clone()
+	b.Deadline = group.Deadline
 	if group.Config == nil || group.Config.Mode != types.CollaborationModeRequired {
 		if !localOnly {
 			return filterInheritedMembers(ctx, b, group, resolve)

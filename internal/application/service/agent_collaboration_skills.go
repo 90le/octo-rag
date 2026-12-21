@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -31,10 +32,27 @@ var (
 	prohibitDelegatedSandbox = regexp.MustCompile(delegationDenial + `(?:沙箱|sandbox\b)`)
 )
 
+// Examples and quoted code do not express an instruction to change
+// execution. This filter can only narrow the independently checked grant.
+var (
+	delegationExamples = regexp.MustCompile(`(?m)^\s*>[^\n]*|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"`)
+	delegationQuestion = regexp.MustCompile(`(?i)(?:如何|怎么|怎样|为什么|是否|解释|翻译|举例|示例|how (?:to|can i)|why|explain|translate)\s*$`)
+)
+
+func delegationVeto(ctx context.Context, pattern *regexp.Regexp) bool {
+	text := delegationExamples.ReplaceAllString(types.CollaborationQueryFromContext(ctx), " ")
+	for _, pos := range pattern.FindAllStringIndex(text, -1) {
+		if !delegationQuestion.MatchString(strings.TrimSpace(text[:pos[0]])) {
+			return true
+		}
+	}
+	return false
+}
+
 func delegatedSkillsProhibited(ctx context.Context) bool {
 	return agentSandboxBlocked(ctx) || types.IsIMSandboxTurn(ctx) ||
-		prohibitDelegatedSkills.MatchString(types.CollaborationQueryFromContext(ctx)) ||
-		prohibitDelegatedSandbox.MatchString(types.CollaborationQueryFromContext(ctx))
+		delegationVeto(ctx, prohibitDelegatedSkills) ||
+		delegationVeto(ctx, prohibitDelegatedSandbox)
 }
 
 func withoutDelegatedSandboxTools(names []string) []string {
@@ -225,7 +243,7 @@ func (s *AgentCollaboration) bindChannelInstructions(ctx context.Context, c *typ
 		if len(names) == 0 && id == "" {
 			continue
 		}
-		if name == "" || id == "" || len(names) == 0 || prohibitDelegatedSkills.MatchString(types.CollaborationQueryFromContext(ctx)) {
+		if name == "" || id == "" || len(names) == 0 || delegationVeto(ctx, prohibitDelegatedSkills) {
 			return errDelegatedSkill
 		}
 		approved, err := s.channelInstructions(ctx, id)

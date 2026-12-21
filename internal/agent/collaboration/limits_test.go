@@ -116,9 +116,7 @@ func TestHeartbeatWritesOnlyWhenRenewalIsDue(t *testing.T) {
 	require.True(t, r.renewalDue(now.Add(r.Lease/2), now))
 
 	g := &Group{Deadline: now.Add(collaborationHorizon)}
-	touchDeadline(g, now.Add(time.Minute))
-	require.Equal(t, now.Add(collaborationHorizon), g.Deadline, "small extensions are skipped")
-	later := now.Add(collaborationHorizon / 5)
-	touchDeadline(g, later)
-	require.Equal(t, later.Add(collaborationHorizon), g.Deadline)
+	require.False(t, g.deadlineReached(now.Add(time.Minute)))
+	require.True(t, g.deadlineReached(g.Deadline))
+	require.True(t, g.deadlineReached(g.Deadline.Add(time.Minute)))
 }

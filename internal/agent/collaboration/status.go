@@ -1,15 +1,23 @@
 package collaboration
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+)
 
 // StatusSnapshot is the public projection of a durable collaboration. It never
 // includes assignment text, provider configuration, leases or raw tool results.
 type StatusSnapshot struct {
-	GroupID      string       `json:"group_id"`
-	Revision     int64        `json:"revision"`
-	PlanRevision int64        `json:"plan_revision"`
-	Status       string       `json:"status"`
-	Tasks        []TaskStatus `json:"tasks"`
+	CanCancel      bool         `json:"can_cancel"`
+	CanReviseGoals bool         `json:"can_revise_goals"`
+	NoFiles        bool         `json:"no_files"`
+	GroupID        string       `json:"group_id"`
+	Revision       int64        `json:"revision"`
+	PlanRevision   int64        `json:"plan_revision"`
+	Status         string       `json:"status"`
+	Tasks          []TaskStatus `json:"tasks"`
 }
 
 // TaskStatus is the public current-run status of one child task.
@@ -25,6 +33,7 @@ type TaskStatus struct {
 	PromptID       string    `json:"prompt_id,omitempty"`
 	WaitReason     string    `json:"wait_reason,omitempty"`
 	LatestMessage  string    `json:"latest_message,omitempty"`
+	Error          string    `json:"error,omitempty"`
 	ControlVersion int64     `json:"control_version"`
 	Actions        []string  `json:"actions"`
 	Role           string    `json:"role,omitempty"`
@@ -43,10 +52,40 @@ func (g *Group) StatusViewForAdmin() StatusSnapshot {
 	return g.statusView(true)
 }
 
+func (g *Group) canCancelWeb() bool {
+	return g.LocalOwner == "" && g.Status == "active" && !g.Rebinding && !g.ParentClosePending && currentTurnMemberCount(g) > 0
+}
+
+// Only publish stable reasons. Raw errors can contain credentials, tool
+// arguments or internal addresses and are never part of a public snapshot.
+func publicRunError(v *Run) string {
+	switch v.State {
+	case "cancelled", "timed_out":
+		return v.State
+	case "failed":
+		switch {
+		case v.Result.Truncated:
+			return "output_limit"
+		case v.Result.Error == ErrModelBudget.Error():
+			return "budget_exhausted"
+		case v.Result.Error == uncertainExecutionError || v.Result.Error == "executor lease expired; execution was not replayed":
+			return "uncertain"
+		default:
+			return "failed"
+		}
+	}
+	return ""
+}
+
 func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 	out := StatusSnapshot{
 		GroupID: g.Scope.ID, Revision: g.Revision, PlanRevision: g.PlanRevision, Status: g.Status, Tasks: make([]TaskStatus, 0, len(g.Members)),
 	}
+	out.CanCancel = g.canCancelWeb()
+	out.CanReviseGoals = out.CanCancel && time.Now().Before(g.Deadline) &&
+		(g.Config == nil || g.Config.Mode != types.CollaborationModeOff) &&
+		(g.Goals == nil || (len(g.Goals.Delivery) == 0 && len(g.Goals.Changes) < 32))
+	out.NoFiles = g.Goals != nil && g.Goals.NoFiles
 	for _, m := range g.Members {
 		if m.Inherited {
 			continue
@@ -62,6 +101,7 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 			SessionID:      m.SessionID,
 			RunID:          r.ID,
 			Status:         r.displayStatus(),
+			Error:          publicRunError(r),
 			PromptID:       r.PromptID,
 			ControlVersion: r.ControlVersion,
 			Actions:        g.actions(m, r),
@@ -86,7 +126,7 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 			}
 		}
 		if g.PlanRevision > 0 && !g.AcceptsRun(m.ID, r.ID) {
-			task.Status, task.PromptID, task.LatestMessage, task.Progress = "cancelled", "", "", nil
+			task.Status, task.PromptID, task.LatestMessage, task.Progress, task.Error = "cancelled", "", "", nil, "cancelled"
 		} else if task.Status == "waiting" && g.Status == "active" {
 			if r.Remote != nil && r.Remote.RunID == r.ID && r.Remote.MemberID == m.ID && r.Remote.Attempt == r.Attempt &&
 				r.Remote.Receipt != "" && validRemotePlan(g, r) {

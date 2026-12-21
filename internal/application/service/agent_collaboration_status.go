@@ -39,6 +39,7 @@ func (s *AgentCollaboration) publishStatus(ctx context.Context, g *collaboration
 		Type: types.ResponseType("collaboration_status"), Timestamp: time.Now(),
 		Data: map[string]interface{}{
 			"group_id": view.GroupID, "revision": view.Revision, "plan_revision": view.PlanRevision, "status": view.Status, "tasks": view.Tasks,
+			"can_cancel": view.CanCancel, "can_revise_goals": view.CanReviseGoals, "no_files": view.NoFiles,
 		},
 	})
 }

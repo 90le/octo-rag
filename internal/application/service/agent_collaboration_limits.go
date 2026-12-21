@@ -194,7 +194,7 @@ func (s *AgentCollaboration) snapshotMember(
 	kbs, skills := cfg.SearchTargets.GetAllKnowledgeBaseIDs(), effectiveMemberSkills(cfg)
 	session, _ := s.sessions.(*sessionService)
 	tenant, _ := types.TenantIDFromContext(ctx)
-	sandboxDenied := prohibitDelegatedSandbox.MatchString(types.CollaborationQueryFromContext(ctx)) ||
+	sandboxDenied := delegationVeto(ctx, prohibitDelegatedSandbox) ||
 		(session != nil && workspaceScriptsDisabled(ctx, session.sandboxPolicy, tenant))
 	if sandboxDenied {
 		toolNames = withoutDelegatedSandboxTools(toolNames)

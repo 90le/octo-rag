@@ -15,7 +15,7 @@ import (
 // SetModelBudget binds only the model selected and approved by the server.
 // A planner shares the budget but is not itself the entry.
 func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
-	if b != nil && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
+	if b != nil && !(entry && b.Solo()) && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
 		// Do not mutate a stored or inherited configuration.
 		cfg := *e.config
 		cfg.MaxIterations = collaboration.MaxTeamModelCalls
@@ -53,12 +53,38 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
 		return ch, 0, err
 	}
+	// A Web or optional entry is still a single agent until it delegates.
+	// Keep its normal overflow/protocol/retry handling and iteration limit;
+	// each actual provider start, including a retry, still consumes a slot.
+	if e.modelBudgetEntry && e.modelBudget.Solo() {
+		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), true)
+		if err != nil {
+			return nil, 0, err
+		}
+		e.modelCalls++
+		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		if err != nil || ch == nil {
+			e.modelBudget.Settle(id, nil)
+			if err == nil {
+				err = errors.New("model returned no stream")
+			}
+			return nil, 0, err
+		}
+		return ch, id, nil
+	}
+	if e.config == nil {
+		return nil, 0, collaboration.ErrModelBudget
+	}
+	iterationLimit := e.config.MaxIterations
+	if iterationLimit <= 0 || iterationLimit > collaboration.MaxTeamModelCalls {
+		iterationLimit = collaboration.MaxTeamModelCalls
+	}
 	initial := e.modelCalls == 0 && ctx.Value(recoveryAnswerHoldKey{}) == nil
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		if e.config == nil || e.modelCalls >= e.config.MaxIterations {
+		if e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}
 		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), e.modelBudgetEntry)
@@ -74,7 +100,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err == nil {
 			return nil, 0, errors.New("model returned no stream")
 		}
-		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= e.config.MaxIterations {
+		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= iterationLimit {
 			return nil, 0, err
 		}
 		if e.modelCalls >= 2 {

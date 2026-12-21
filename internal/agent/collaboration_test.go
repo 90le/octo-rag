@@ -1060,6 +1060,14 @@ func TestMemberResumeWaitOnly(t *testing.T) {
 		want bool
 	}{
 		{`{ "action": "wait" }`, true},
+		{`{"action":"wait","timeout_ms":1000}`, true},
+		{`{"timeout_ms":60000,"action":"wait"}`, true},
+		{`{"action":"wait","timeout_ms":999}`, false},
+		{`{"action":"wait","timeout_ms":60001}`, false},
+		{`{"action":"wait","timeout_ms":null}`, false},
+		{`{"timeout_ms":1000,"action":"wait","timeout_ms":3000}`, false},
+		{`{"action":"wait","target":"internal:other"}`, false},
+		{`{"action":"wait"}{}`, false},
 		{`{"action":"assign"}`, false},
 		{`{"action":"wait","assignments":[]}`, false},
 		{`{"action":"assign","action":"wait"}`, false},

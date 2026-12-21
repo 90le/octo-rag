@@ -1,6 +1,6 @@
 <template>
   <section class="team-activity" :aria-label="t('teamActivity.title')">
-    <button type="button" class="team-toggle" :aria-expanded="expanded" :disabled="busy === 'write' || !!editing"
+    <button type="button" class="team-toggle" :aria-expanded="expanded" :disabled="busy === 'write' || !!editing || !!groupDraft"
       @click="emit('update:expanded', !expanded)">
       <ChatTimelineIcon name="agent" />
       <span class="team-heading">
@@ -25,16 +25,59 @@
         <ChatTimelineIcon name="agent" />
         <strong>{{ t('teamActivity.parent') }}</strong>
         <span v-if="!denied" role="status">{{ phase }}</span>
-        <button class="team-action team-refresh" type="button" :disabled="!!busy" @click="refresh">
+        <button v-if="canRevise" ref="goalButton" class="team-action" type="button"
+          :disabled="!!busy || !!editing || !!groupDraft" @click="startGroup('goal')">
+          {{ t('teamActivity.revise') }}
+        </button>
+        <button v-if="canCancel" ref="cancelButton" class="team-action" type="button"
+          :disabled="!!busy || !!editing || !!groupDraft" @click="startGroup('cancel')">
+          {{ t('teamActivity.cancelGroup') }}
+        </button>
+        <button class="team-action team-refresh" type="button" :disabled="!!busy || !!groupDraft" @click="refresh">
           {{ busy === 'read' ? t('teamActivity.syncing') : busy ? t('common.loading') : t('teamActivity.refresh') }}
         </button>
       </div>
       <p v-if="notice" role="alert" class="team-notice">{{ t('teamActivity.' + notice) }}</p>
+      <div v-if="!denied && groupDraft" class="team-draft" @keydown.stop @keydown.esc="busy !== 'write' && dismissGroup()">
+        <template v-if="groupDraft.kind === 'goal'">
+          <label>
+            <strong>{{ t('teamActivity.newGoal') }}</strong>
+            <textarea v-focus v-model="draft" rows="3" :disabled="!!busy" :aria-invalid="size > MAX_TAKEOVER_BYTES" />
+          </label>
+          <p>{{ t('teamActivity.keepHint') }}</p>
+          <div v-if="keepable.length" class="team-options">
+            <label v-for="task in keepable" :key="task.run_id">
+              <input v-model="keep" type="checkbox" :value="task.id" :disabled="!!busy" />
+              {{ task.display_name || task.name || t('agentStream.collaboration.unnamed') }}
+            </label>
+          </div>
+          <p v-if="!keep.length" class="team-pending" role="status">{{ t('teamActivity.keepNone') }}</p>
+          <label>
+            <input v-model="noFiles" type="checkbox" :disabled="!!busy || requiresText" />
+            {{ t('teamActivity.noFiles') }}
+          </label>
+        </template>
+        <p v-else role="alert">{{ t('teamActivity.cancelHint') }}</p>
+        <div class="team-controls">
+          <span v-if="groupDraft.kind === 'goal'" :class="{ 'team-failed': size > MAX_TAKEOVER_BYTES }">
+            {{ t('teamActivity.bytes', { used: size, max: MAX_TAKEOVER_BYTES }) }}
+          </span>
+          <button type="button" class="team-action" :disabled="!!busy" @click="dismissGroup">
+            {{ t('common.cancel') }}
+          </button>
+          <button type="button" class="team-action" :disabled="!canConfirm" @click="confirmGroup">
+            {{ groupDraft.kind === 'cancel' ? t('teamActivity.confirmCancel') : t('teamActivity.saveGoal') }}
+          </button>
+        </div>
+      </div>
       <ul v-if="!denied" class="team-branches" :aria-label="t('teamActivity.graph')" :aria-busy="!!busy">
         <li v-for="task in tasks" :key="task.id" class="team-node">
           <CollaborationTasks :task="task" :motion-paused="parentDone" :disabled="!details.has(task.id) || !!busy"
             :tool-label="toolLabel" @open="emit('open', $event)" />
           <p v-if="task.role" class="team-role">{{ task.role }}</p>
+          <p v-if="errorCodes.has(task.id)" class="team-failed">
+            {{ t('teamActivity.failure.' + errorCodes.get(task.id)) }}
+          </p>
           <p v-if="!parentDone && task.waitReason !== 'product_reply' && (task.status === 'waiting' || task.status === 'needs_attention')" class="team-pending">
             <button v-if="canFocus(task.id)" type="button" class="team-action" @click="focusPending(task.id)">
               {{ t('teamActivity.review') }}
@@ -64,7 +107,7 @@
             <button v-for="action in actionsFor(task.id)" :key="action" type="button" class="team-action"
               :ref="el => { if (action === 'takeover') rememberButton(task.id, el) }"
               :aria-label="(task.displayName || t('agentStream.collaboration.unnamed')) + ' · ' + t('teamActivity.action.' + action)"
-              :disabled="!!busy || !!editing" @click="action === 'takeover' ? startDraft(task.id) : perform(task.id, action)">
+              :disabled="!!busy || !!editing || !!groupDraft" @click="action === 'takeover' ? startDraft(task.id) : perform(task.id, action)">
               {{ t('teamActivity.action.' + action) }}
             </button>
           </div>
@@ -79,7 +122,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, watch, type Directive } from 'vue'
+import { computed, nextTick, ref, watch, type Directive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CollaborationStatus } from '@/api/chat/streamTypes'
 import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
@@ -100,8 +143,17 @@ const { t, locale } = useI18n()
 const tasks = computed(() => collaborationTasks(props.snapshot))
 const summary = computed(() => teamSummary(props.snapshot, props.parentDone))
 const phase = computed(() => t('teamActivity.phase.' + summary.value.phase))
-const { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft, perform, refresh }
-  = useTeamActivity(props, status => emit('status', status))
+const { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft, perform, refresh,
+  canCancel, canRevise, canConfirm, groupDraft, keep, noFiles, requiresText, keepable, errorCodes, startGroup, confirmGroup,
+} = useTeamActivity(props, status => emit('status', status))
+const goalButton = ref<HTMLButtonElement>()
+const cancelButton = ref<HTMLButtonElement>()
+async function dismissGroup() {
+  const button = groupDraft.value?.kind === 'cancel' ? cancelButton : goalButton
+  cancelDraft()
+  await nextTick()
+  button.value?.focus()
+}
 const denied = computed(() => notice.value === 'denied')
 watch(denied, value => { if (value) emit('denied') }, { flush: 'sync' })
 const vFocus: Directive<HTMLTextAreaElement> = { mounted: element => element.focus() }
@@ -248,6 +300,7 @@ const usageByTask = computed(() => {
     border: 1px solid var(--team-line);
     border-radius: var(--app-radius-sm, 6px);
   }
+  .team-options { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-block: 8px; }
   .team-controls { justify-content: end; }
   span { margin-inline-end: auto; }
 }

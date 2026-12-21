@@ -13,6 +13,7 @@ import (
 // input. wait_agent has its own cursor and cannot acknowledge model processing.
 type Binding struct {
 	ModelBudget *ModelBudget
+	Deadline    time.Time
 	ParentOwner string
 	plan        *Group
 	// Closing only authorizes transcript finalization, never model/tool execution.

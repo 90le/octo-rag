@@ -109,6 +109,19 @@ func (w *WebCollaborationControls) CollaborationSnapshot(
 	return collaborationStatusView(g), nil
 }
 
+// CancelCollaborationGroup checks the live session owner both before the
+// conditional mutation and before returning a fresh public projection.
+func (w *WebCollaborationControls) CancelCollaborationGroup(ctx context.Context, sessionID, groupID string, expected int64) (collaboration.StatusSnapshot, error) {
+	g, _, err := w.load(ctx, sessionID, groupID)
+	if err != nil {
+		return collaboration.StatusSnapshot{}, err
+	}
+	if err := w.service.Runtime.CancelAtRevision(ctx, g.Scope, expected); err != nil {
+		return collaboration.StatusSnapshot{}, err
+	}
+	return w.CollaborationSnapshot(ctx, sessionID, groupID)
+}
+
 // ReviseCollaborationGoals never accepts scope, authority, delivery address
 // or new members from the caller. Recheck the owner again before returning.
 func (w *WebCollaborationControls) ReviseCollaborationGoals(ctx context.Context, sessionID, groupID string, cmd collaboration.GoalRevision) (collaboration.StatusSnapshot, error) {

@@ -180,3 +180,35 @@ func TestLateApprovalNoticeCannotWakeCanceledOrDifferentPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicRunErrorUsesOnlySafeReasons(t *testing.T) {
+	for _, tc := range []struct {
+		state  string
+		result Result
+		code   string
+	}{
+		{"failed", Result{Error: "PRIVATE_PROVIDER_TEXT"}, "failed"},
+		{"failed", Result{Error: ErrModelBudget.Error()}, "budget_exhausted"},
+		{"failed", Result{Error: uncertainExecutionError}, "uncertain"},
+		{"failed", Result{Error: "PRIVATE", Truncated: true}, "output_limit"},
+		{"cancelled", Result{Error: "PRIVATE"}, "cancelled"},
+		{"timed_out", Result{Error: "PRIVATE"}, "timed_out"},
+		{"running", Result{Error: "PRIVATE"}, ""},
+	} {
+		g := &Group{
+			Status: "active", Deadline: time.Now().Add(time.Minute), Goals: &GoalPlan{NoFiles: true},
+			Members: []*Member{{ID: "t", Name: "reader", Runs: []*Run{{ID: "r", State: tc.state, Result: tc.result}}}},
+		}
+		view := g.StatusView()
+		require.Equal(t, tc.code, view.Tasks[0].Error)
+		require.True(t, view.NoFiles)
+		require.True(t, view.CanReviseGoals)
+		raw, err := json.Marshal(view)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "PRIVATE")
+		g.Goals.Delivery = []GoalReceipt{{}}
+		require.False(t, g.StatusView().CanReviseGoals)
+		g.LocalOwner = "channel"
+		require.False(t, g.StatusView().CanCancel)
+	}
+}

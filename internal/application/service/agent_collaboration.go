@@ -440,6 +440,9 @@ func (s *AgentCollaboration) attach(
 			})
 		})
 	}
+	// Child bindings may be reconstructed by a different scheduler instance.
+	// Both sides resolve their budget from the same fenced group.
+	b.ModelBudget = b.WebModelBudget()
 	engine.SetCollaboration(b)
 	return nil
 }

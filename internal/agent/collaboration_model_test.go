@@ -79,3 +79,22 @@ func TestTeamModelBudgetPinnedAlternateOnlyBeforeFirstStream(t *testing.T) {
 	require.Equal(t, 1, alt.callCount)
 	require.Same(t, alt, e.chatModel)
 }
+
+func TestOptionalSoloEntryRetainsRecoveryAndChargesEachAttempt(t *testing.T) {
+	model := &mockChat{responses: []mockResponse{artifactResponse(), {chunks: []types.StreamResponse{
+		{ResponseType: types.ResponseTypeAnswer, Content: "ok", Done: true, FinishReason: "stop"},
+	}}}}
+	engine := newTestEngine(t, model)
+	engine.config.MaxIterations = 32
+	budget := collaboration.NewModelBudget(2)
+	budget.DeferTeamRetries()
+	engine.SetCollaboration(&collaboration.Binding{ModelBudget: budget})
+	require.Equal(t, 32, engine.config.MaxIterations)
+	msgs := emptyMessages()
+	answer, err := engine.callLLMWithRetry(t.Context(), &msgs, emptyTools(), &types.AgentState{}, "q", 0, "s", false)
+	require.NoError(t, err)
+	require.Equal(t, "ok", answer.Content)
+	require.Equal(t, 2, model.callCount)
+	_, err = budget.Reserve("entry", true)
+	require.ErrorIs(t, err, collaboration.ErrModelBudget)
+}

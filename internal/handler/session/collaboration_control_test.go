@@ -44,6 +44,31 @@ func (s *webControlStub) ControlCollaborationTask(
 	return s.CollaborationSnapshot(ctx, sessionID, groupID)
 }
 
+type cancelControlStub struct {
+	webControlStub
+	expected int64
+}
+
+func (s *cancelControlStub) CancelCollaborationGroup(ctx context.Context, session, group string, expected int64) (collaboration.StatusSnapshot, error) {
+	s.expected = expected
+	return s.CollaborationSnapshot(ctx, session, group)
+}
+
+func TestGroupCancellationRequiresWebIdentityAndObservedRevision(t *testing.T) {
+	stub := &cancelControlStub{}
+	request := webControlHTTP(stub)
+	ctx := webControlContext()
+	path := "/" + uuid.NewString() + "/collaboration/" + uuid.NewString() + "/cancel"
+	for _, body := range []string{"{}", `{"expected":-1}`, `{"expected":null}`, `{"expected":2,"expected":7}`, `{"expected":2,"owner":"someone"}`, `{"expected":2}{}`} {
+		require.Equal(t, http.StatusBadRequest, request(ctx, http.MethodPost, path, body).Code)
+	}
+	const body = `{"expected":12}`
+	require.Equal(t, http.StatusForbidden, request(context.Background(), http.MethodPost, path, body).Code)
+	require.Equal(t, http.StatusOK, request(ctx, http.MethodPost, path, body).Code)
+	require.EqualValues(t, 12, stub.expected)
+	require.Equal(t, 1, stub.calls)
+}
+
 type goalControlStub struct {
 	webControlStub
 	revision collaboration.GoalRevision
@@ -90,6 +115,7 @@ func webControlHTTP(controls CollaborationControls) func(context.Context, string
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
 	r.GET("/:id/collaboration/:group_id", h.GetCollaboration)
+	r.POST("/:session_id/collaboration/:group_id/cancel", h.CancelCollaborationGroup)
 	r.POST("/:session_id/collaboration/:group_id/goals", h.ReviseCollaborationGoals)
 	r.POST("/:session_id/collaboration/:group_id/tasks/:task_id/control", h.ControlCollaborationTask)
 	return func(ctx context.Context, method, path, body string) *httptest.ResponseRecorder {

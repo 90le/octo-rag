@@ -47,7 +47,7 @@ func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding,
 		if g.LocalOwner != "" {
 			return ErrScope
 		}
-		if g.Status != "active" {
+		if g.Status != "active" || g.deadlineReached(time.Now()) {
 			return ErrClosed
 		}
 		if g.ParentOwner != "" && time.Now().Before(g.ParentLease) {
@@ -78,7 +78,12 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 	if b.ParentOwner == "" {
 		return ctx, func() {}
 	}
-	ctx, cancel := context.WithCancel(b.Context(ctx))
+	var cancel context.CancelFunc
+	if !b.Closing && !b.Deadline.IsZero() {
+		ctx, cancel = context.WithDeadline(b.Context(ctx), b.Deadline)
+	} else {
+		ctx, cancel = context.WithCancel(b.Context(ctx))
+	}
 	if b.Child == nil {
 		ctx = context.WithValue(ctx, budgetOwnerKey{}, b)
 	}
@@ -103,13 +108,12 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 						return nil
 					}
 					closing := b.Closing && g.ParentClosePending && g.Status == "cancelling"
-					if g.Status != "active" && !closing {
+					if !closing && (g.Status != "active" || g.deadlineReached(time.Now())) {
 						return ErrClosed
 					}
 					now := time.Now()
 					if b.Runtime.renewalDue(g.ParentLease, now) {
 						g.ParentLease = now.Add(b.Runtime.Lease)
-						touchDeadline(g, now)
 					}
 					lease = g.ParentLease
 					return nil
@@ -142,7 +146,7 @@ func (r *Runtime) ReadParent(ctx context.Context, scope Scope, owner string) (*G
 	if err != nil {
 		return nil, err
 	}
-	if g.Status != "active" || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
+	if g.Status != "active" || g.deadlineReached(time.Now()) || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
 		return nil, ErrConflict
 	}
 	return g, nil

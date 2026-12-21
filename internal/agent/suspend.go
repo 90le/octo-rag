@@ -307,9 +307,5 @@ func isMemberWait(c PendingCall) bool {
 	if c.Name == "wait_agent" {
 		return true
 	}
-	if c.Name != "delegate_agent" {
-		return false
-	}
-	var compact bytes.Buffer
-	return json.Compact(&compact, []byte(c.Arguments)) == nil && compact.String() == `{"action":"wait"}`
+	return c.Name == agenttools.ToolDelegateAgent && agenttools.IsDelegateWait(json.RawMessage(c.Arguments))
 }
