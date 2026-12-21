@@ -1612,12 +1612,24 @@
       }
     },
     "T0610": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 4 加固 compose/embedding-adapter/release-clean、CLI 令牌原子写与 session_ask/JWT 契约、Embed 游标分页与 docker-image 权限。"
+      "status": "completed",
+      "pr": 784,
+      "commit": "af62c0e45bdd758a076b9d3e8355b3d8f715f150",
+      "evidence": {
+        "source": "核对凭据存储与登录中断保护、IM 映射归属、访客游标、部署脚本、Action 固定版本。独立复核后补跨后端拒用、模式切换、空线程反向隔离。",
+        "automation": "PR #784 检查通过，运行记录 50749859768、50749859705、50749859793、50749859914。验证 CLI、SDK、IM、Embed、部署和工作流，保留三个命令入口与写操作确认。真实服务 rag full loop 需专用标签，未触发。Windows PPTX 路径差异已单列，前端按 Linux CI 核实。",
+        "isolated": "假凭据回放令牌对提交、旧槽清理和配置保存失败，阻止错配与导出并可重新登录或退出。CLI 三入口对模拟服务核对拒写与确认重试，回环 HTTP 复测访客游标、令牌轮换、跨租户与边界插删。模拟 Redis 验证旧持有者不能释放新锁。假 Docker 验证空清单和排序，旧 Bash 仅用兼容模式。"
+      }
     },
     "T0611": {
-      "status": "pending",
-      "next_action": "待 T0591 与 T0592 完成后，同步 architecture/configuration/knowledge-ops/im-sandbox、CHANGELOG 未发布、Swagger、六语、身份守卫与 styleGuard。"
+      "status": "completed",
+      "pr": 783,
+      "commit": "fc35239b1dd10a52def2139648caa3a5c41611dc",
+      "evidence": {
+        "source": "核对四份产品文档、未发布说明、实际授权与接口契约。",
+        "automation": "PR #783 检查通过，运行记录 50747973871、50747974003、50747973909。Swagger 生成、运行时注册与 JSON/YAML 一致，包含协作冲突与认证限流嵌套错误、直接返回的嵌入错误。六语、身份检查和样式检查通过。",
+        "isolated": "合成替换测试确认身份漂移被拒绝。未调用真实接口。"
+      }
     },
     "T0710": {
       "status": "pending",
