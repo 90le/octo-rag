@@ -197,3 +197,27 @@ python scripts/ai_verify.py
 ```
 
 - 任一任务只有同时满足“代码合入 `main` 的完整 merge commit SHA + PR + 对应等级（`A`/`I`）可复核证据”才可标为 `completed`；未跑的真实环境项与 `T0709` 正式容量压测保持分开汇报。
+
+## 五、综合回归复核（T0710）
+
+复核基线为前 15 项合入后的 `7903cf0039ab678895011bc791ec007a4c7cc9dd`。下表给出可定位的回归入口。各项合并提交和 CI 运行号见进度账本。
+
+| 范围 | S 源码 | A 自动化入口 | I 隔离验证 |
+|---|---|---|---|
+| 双库 | 同步中唯一约束、协作版本条件和冷热记录外键 | PG 180、181 与 SQLite 96、97，App 仓储测试 | 临时 PostgreSQL 17 与内存 SQLite 验证存量冲突、回填、拆分后阻止撤销及级联清理。两笔 PostgreSQL 事务分别竞争启动和同版本更新，每组只成功一次 |
+| Web、IM、MCP | 流式插件、终态与锁释放顺序 | `TestIMQAClosedProviderStream`、`TestQuickAnswerFailure`、`TestAskReportsFailures` 系列 | 模型替身直接关流。Web 记录回退并结束输出，IM 流式及普通回复均退出，MCP 留下失败状态。模拟容器停止未确认时仍持锁 |
+| Embed、API、CLI | 会话归属、访客分页、错误响应和凭据来源 | `TestEmbedHistoryCursorSQLite`、`TestEmbedHistoryCursorPostgres`、`go test ./docs/...`、CLI 和 SDK 测试 | 两个回环实例共享模拟 Redis，断连后同会话跨入口仍受限，其他会话和配置可读。模拟凭据写入中断及存储切换，核对拒用、恢复和写确认 |
+| 多智能体 | 单层委派、根预算、执行者租约和按版本控制 | `TestWebModelBudgetSharedAcrossLeasedWorkersAndRecovery`、`TestRetryAndTakeoverFenceOldExecutors`、`TestWebGroupCancelParkedParentSurvivesRestart` | 临时 SQLite 核对重试扣额、到期拒绝迟到结果、取消和接管。窄屏浏览器用模拟接口复核保留成员、仅文字和整组取消 |
+| FAQ、数据源和解析 | 来源、标签范围、删除确认、Office 与表格限制 | `TestFAQTagRetryReconcilesSavedRow`、`TestStreamDeletionFailureAlwaysBlocksCheckpoint`、`docreader/tests` | 保存后重试和缺失回执保留游标。回环 gRPC 用合成文档核对解析、流式返回和限制 |
+| 浏览器 | 会话默认值、成员权限交集与回答分段 | 按 `frontend/AGENTS.md` 配置 Chromium 和 Playwright，运行 `node --test --test-concurrency=1` 并传入各 `*.browser.test.mjs` 文件 | 11 项通过，另用模拟数据检查切换会话后重载、撤权、目标修订后移除旧附件并保留正文 |
+
+流式对照使用相同浏览器、视口和合成输入。40 个已完成的思考事件后追加一段增长的 Markdown，预热 10 帧，采样 100 帧。通过 `AgentStreamDisplay.browser.test.mjs` 复测时检查 30 个标题和全部 110 个增量顺序，耗时仅输出诊断值。
+
+| 同机样本 | 更新含布局 P95 | 帧间隔 P95 | 结束到末段可见 |
+|---|---:|---:|---:|
+| 优化前 | 5.5 ms | 22.6 ms | 11.62 s |
+| 合入后同脚本复测 | 0.5 ms | 18.6 ms | 0.46 s |
+
+Windows 上部分 Go 隔离用例使用临时纯 Go SQLite 驱动和非目标依赖替身。原生 CGO、PostgreSQL、竞态和容器检查按各 PR 的 Linux CI 核对。DocReader 本机 64 项通过，12 项因系统、转换器或样本条件跳过。Windows 前端全套保留既有 PPTX 文件路径分隔符断言差异，浏览器套件单独启用后计数。
+
+**R 真实环境未验。** 未连接生产数据库、投递真实消息或使用真实账号。上线前需按授权核实同步冲突、备份恢复点及协作存储升级顺序，避免新旧写入端混跑。帧间隔 P95 超过 16.7 ms，不能推定稳定 60fps 或正式容量，容量验收保留在 T0709。
