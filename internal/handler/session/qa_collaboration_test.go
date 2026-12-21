@@ -41,7 +41,9 @@ func TestCollaborationAgentQARequest(t *testing.T) {
 		return rc, err
 	}
 	const turn = `{"mode":"required","max_concurrency":4,"timeout_seconds":90}`
-	rc, err := parse("reader", turn, false)
+	_, err := parse("reader", turn, false)
+	require.Error(t, err, "only an editor can require delegation")
+	rc, err := parse("creator", turn, false)
 	require.NoError(t, err)
 	req := rc.buildQARequest()
 	require.Equal(t, "compare reports", req.Query)

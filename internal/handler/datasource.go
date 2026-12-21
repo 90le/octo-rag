@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/handler/dto"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -68,7 +70,7 @@ func (h *DataSourceHandler) getOwnedKnowledgeBase(
 		return nil, http.StatusForbidden, "access denied"
 	}
 	if err := types.AuthorizeTenantAPIKeyKnowledgeBases(ctx, kbID); err != nil {
-		return nil, http.StatusForbidden, err.Error()
+		return nil, http.StatusForbidden, "knowledge base access denied"
 	}
 
 	return kb, http.StatusOK, ""
@@ -127,7 +129,7 @@ func (h *DataSourceHandler) CreateDataSource(c *gin.Context) {
 
 	ds, err := h.service.CreateDataSource(ctx, &req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -240,7 +242,7 @@ func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
 	req.KnowledgeBaseID = existing.KnowledgeBaseID
 	ds, err := h.service.UpdateDataSource(ctx, &req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -382,7 +384,7 @@ func (h *DataSourceHandler) ValidateConnection(c *gin.Context) {
 	}
 
 	if err := h.service.ValidateConnection(ctx, id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -421,7 +423,7 @@ func (h *DataSourceHandler) ValidateCredentials(c *gin.Context) {
 	}
 
 	if err := h.service.ValidateCredentials(ctx, req.Type, req.Credentials); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -499,13 +501,13 @@ func (h *DataSourceHandler) ResolveResourceAncestors(c *gin.Context) {
 
 	var req resolveAncestorsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
 	ancestors, err := h.service.ResolveResourceAncestors(ctx, id, req.ResourceIDs)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -547,7 +549,7 @@ func (h *DataSourceHandler) ManualSync(c *gin.Context) {
 
 	syncLog, err := h.service.ManualSync(ctx, id)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -630,7 +632,7 @@ func (h *DataSourceHandler) writeRestartRecoveryError(c *gin.Context, err error)
 		c.JSON(appErr.HTTPCode, gin.H{"error": appErr.Message, "code": appErr.Code})
 		return
 	}
-	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	writeDataSourceFailure(c, err)
 }
 
 // PauseDataSource godoc
@@ -659,7 +661,7 @@ func (h *DataSourceHandler) PauseDataSource(c *gin.Context) {
 	}
 
 	if err := h.service.PauseDataSource(ctx, id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -692,7 +694,7 @@ func (h *DataSourceHandler) ResumeDataSource(c *gin.Context) {
 	}
 
 	if err := h.service.ResumeDataSource(ctx, id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -747,7 +749,7 @@ func (h *DataSourceHandler) GetSyncLogs(c *gin.Context) {
 
 	logs, err := h.service.GetSyncLogs(ctx, id, limit, offset)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDataSourceFailure(c, err)
 		return
 	}
 
@@ -802,4 +804,20 @@ func (h *DataSourceHandler) GetSyncLog(c *gin.Context) {
 func (h *DataSourceHandler) GetAvailableConnectors(c *gin.Context) {
 	connectors := h.connectors.AvailableConnectors()
 	c.JSON(http.StatusOK, connectors)
+}
+
+// Connector and storage diagnostics must never appear in the response.
+func writeDataSourceFailure(c *gin.Context, err error) {
+	logger.Warnf(c.Request.Context(), "Data source request failed: %v", err)
+	// ValidateSyncSchedule includes the private expression and parser details.
+	// Only the stable category is public.
+	if strings.HasPrefix(err.Error(), "invalid cron expression ") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cron expression"})
+		return
+	}
+	status := http.StatusBadRequest
+	if app, ok := apperrors.IsAppError(err); ok && app.HTTPCode >= 400 && app.HTTPCode < 600 {
+		status = app.HTTPCode
+	}
+	c.JSON(status, gin.H{"error": "Data source request failed. Check settings and retry."})
 }

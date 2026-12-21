@@ -88,3 +88,12 @@ func TestResolveAgentPrompt(t *testing.T) {
 	_, c = postAgentPrompt(h, id, `{"kind":"ask_user","response":{"text":"blue"}}`, owner)
 	assert.Equal(t, http.StatusBadRequest, appErrorCode(t, c), "a prompt is answered once")
 }
+
+func TestAgentPromptChecksHostOptionsBeforeResolution(t *testing.T) {
+	h := &MCPServiceHandler{toolApprovalGate: &approval.Gate{}}
+	principal := types.Principal{Type: types.PrincipalEmbedVisitor, ID: "visitor"}
+	_, c := postAgentPrompt(h, "prompt", `{"kind":"tool_approval","response":{"approved":true,"scope":"session"}}`, principal)
+	require.Equal(t, http.StatusForbidden, appErrorCode(t, c))
+	_, c = postAgentPrompt(h, "prompt", `{"kind":"tool_approval","response":{"approved":true,"access":"invalid"}}`, principal)
+	require.Equal(t, http.StatusBadRequest, appErrorCode(t, c))
+}

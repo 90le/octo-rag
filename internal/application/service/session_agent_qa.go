@@ -29,6 +29,15 @@ import (
 type agentSandboxBlockedKey struct{}
 
 func agentSandboxBlocked(ctx context.Context) bool {
+	switch types.PrincipalAuthSourceFromContext(ctx) {
+	case types.AuthSourceEmbed, types.AuthSourceMCPEndpoint:
+		return true
+	}
+	principal, _ := types.PrincipalFromContext(ctx)
+	switch principal.Type {
+	case types.PrincipalEmbedChannel, types.PrincipalEmbedSession, types.PrincipalEmbedVisitor, types.PrincipalEmbedUser, types.PrincipalMCPEndpoint:
+		return true
+	}
 	blocked, _ := ctx.Value(agentSandboxBlockedKey{}).(bool)
 	return blocked
 }
@@ -535,19 +544,10 @@ func (s *sessionService) AgentQA(
 	}
 	if err != nil {
 		logger.Errorf(ctx, "Agent execution failed: error_type=%T", err)
-		// Emit error event to the EventBus used by this agent
-		eventBus.Emit(ctx, event.Event{
-			Type:      event.EventError,
-			SessionID: sessionID,
-			Data: event.ErrorData{
-				Error:     err.Error(),
-				Stage:     "agent_execution",
-				SessionID: sessionID,
-			},
-		})
 	}
-	// Return empty - events will be handled by Handler via EventBus subscription
-	return nil
+	// The engine publishes the terminal snapshot and error. Propagate the
+	// cause so non-stream consumers can distinguish failure from an answer.
+	return err
 }
 
 // logAgentQAStart keeps the request correlated without copying the question,
@@ -711,6 +711,23 @@ func (s *sessionService) buildAgentConfig(
 	isSharedAgent := req.SharedAgentReadOnly
 	applyPerRequestSkillScope(ctx, agentConfig, customAgent.Config.SkillsSelectionMode, req.SkillNames)
 	applyPerRequestMCPScope(ctx, agentConfig, customAgent.Config.MCPServices, isSharedAgent, req.MCPServiceIDs)
+
+	// An endpoint grants retrieval and answering only. Apply the intersection
+	// after expanding defaults and normalizing legacy tool names.
+	if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceMCPEndpoint {
+		allowed := make([]string, 0, len(agentConfig.AllowedTools))
+		for _, name := range agentConfig.AllowedTools {
+			switch name {
+			case tools.ToolSearchKnowledge, tools.ToolListDocuments, tools.ToolReadDocument,
+				tools.ToolQueryKnowledgeGraph, tools.ToolWikiSearch, tools.ToolWikiReadPage:
+				allowed = append(allowed, name)
+			}
+		}
+		agentConfig.AllowedTools = allowed
+		agentConfig.MCPSelectionMode = "none"
+		agentConfig.MCPServices = nil
+		agentConfig.WebSearchEnabled = false
+	}
 
 	// Use custom agent's system prompt if specified
 	if systemPrompt, _ := s.cfg.ResolveCustomAgentPrompts(customAgent); systemPrompt != "" {

@@ -158,3 +158,8 @@ func TestAskTimeoutFromEnv(t *testing.T) {
 		})
 	}
 }
+
+func (*timeoutAskSessionService) RejectSendIfRewinding(context.Context, string) error { return nil }
+func (*timeoutAskSessionService) HoldSandboxTurn(ctx context.Context, _, _ string) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}

@@ -138,6 +138,7 @@ func (r *messageRepository) SessionHasIncompleteAssistant(
 	err := r.db.WithContext(ctx).Model(&types.Message{}).
 		Select("id").
 		Where("session_id = ? AND role = ? AND is_completed = ?", sessionID, "assistant", false).
+		Where("(run_state IS NULL OR run_state NOT IN ?)", []string{types.MessageRunStateFailed, types.MessageRunStateCancelled}).
 		Limit(1).
 		Scan(&id).Error
 	if err != nil {

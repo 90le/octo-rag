@@ -42,8 +42,8 @@ func TestOIDCPKCEAuthorizationAndTokenExchange(t *testing.T) {
 				AuthorizationEndpoint: server.URL + "/authorize", TokenEndpoint: server.URL + "/token",
 				Scopes: []string{"openid", "profile", "email"},
 			}
-			svc := &userService{config: &config.Config{OIDCAuth: cfg}}
-			response, err := svc.GetOIDCAuthorizationURL(context.Background(), "https://app.example/callback")
+			svc := &userService{config: &config.Config{OIDCAuth: cfg, FrontendBaseURL: "https://app.example"}}
+			response, err := svc.GetOIDCAuthorizationURL(context.Background(), "https://app.example/api/v1/auth/oidc/callback")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,8 +91,22 @@ func TestOIDCPKCERejectsMissingVerifierBeforeTokenRequest(t *testing.T) {
 	defer server.Close()
 	svc := &userService{}
 	cfg := &config.OIDCAuthConfig{PKCEEnabled: true, TokenEndpoint: server.URL}
-	_, err := svc.exchangeOIDCCode(context.Background(), cfg, "code", "https://app.example/callback", "")
+	_, err := svc.exchangeOIDCCode(context.Background(), cfg, "code", "https://app.example/api/v1/auth/oidc/callback", "")
 	if err == nil || requests != 0 {
 		t.Fatal("missing verifier must fail before contacting the token endpoint")
+	}
+}
+
+func TestOIDCCallbackAllowlist(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "")
+	const path = "/api/v1/auth/oidc/callback"
+	cfg := &config.Config{FrontendBaseURL: "https://app.example/prefix/"}
+	for _, other := range []string{"https://app.example" + path, "https://other.example/prefix" + path, "https://app.example/prefix" + path + "?state=x", "https://app.example/prefix" + path + "#frag", "http://localhost" + path} {
+		if OIDCCallbackAllowed(cfg, other) {
+			t.Errorf("accepted unexpected callback %s", other)
+		}
+	}
+	if !OIDCCallbackAllowed(cfg, "https://app.example/prefix"+path) || !OIDCCallbackAllowed(nil, "http://localhost"+path) || OIDCCallbackAllowed(nil, "https://app.example"+path) {
+		t.Fatal("unexpected callback policy")
 	}
 }

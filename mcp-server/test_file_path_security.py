@@ -37,6 +37,20 @@ class ResolveUploadFilePathTest(unittest.TestCase):
         self.addCleanup(os.chdir, self._old_cwd)
         return directory.name
 
+    def test_outside_paths_and_unknown_transport_never_stat_file(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root, patch("upload_paths.os.path.isfile") as is_file:
+            os.environ["MCP_ALLOWED_UPLOAD_DIRS"] = root
+            for transport in ("http", "sse", "stdio"):
+                set_active_transport(transport)
+                with self.assertRaisesRegex(ValueError, "outside allowed"):
+                    resolve_upload_file_path(os.path.join(root, "..", "missing.txt"))
+            set_active_transport("unknown")
+            with self.assertRaisesRegex(ValueError, "unsupported upload transport"):
+                resolve_upload_file_path(os.path.join(root, "note.txt"))
+            is_file.assert_not_called()
+
     def test_network_transport_blocks_path_outside_cwd(self):
         os.environ["MCP_TRANSPORT"] = "http"
         tmp = self._temp_dir()

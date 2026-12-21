@@ -27,7 +27,7 @@ func TestAgentCompletionIncludesOnlyCitedKnowledgeReferences(t *testing.T) {
 	})
 	engine := &AgentEngine{modelContext: registry, eventBus: bus}
 	state := &types.AgentState{FinalAnswer: `已核实。<kb doc="Product guide" chunk_id="cited-chunk" kb_id="kb" />`}
-	engine.emitCompletionEvent(context.Background(), state, "session", "message", time.Now())
+	engine.emitCompletionEvent(context.Background(), state, "session", "message", time.Now(), nil)
 
 	require.Len(t, completed.KnowledgeRefs, 1)
 	ref, ok := completed.KnowledgeRefs[0].(*types.SearchResult)

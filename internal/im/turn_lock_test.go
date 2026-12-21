@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,4 +120,130 @@ func TestIMBusyTurnRespondsAndFinishesInboxWithoutEnteringWorker(t *testing.T) {
 	require.Equal(t, 1, adapter.finished)
 	close(release)
 	require.NoError(t, <-done)
+}
+
+func failingDrainTurn(ctx context.Context, session *types.Session, stop func(context.Context) error) context.Context {
+	turn := types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{SessionID: session.ID, TenantID: session.TenantID, ConfigID: "cfg", AllowShell: true, Revalidate: func(context.Context) error { return nil }})
+	grant, _ := types.IMSandboxGrantFromContext(turn)
+	track, done, _ := grant.TurnBarrier.Begin()
+	track("test", stop)
+	done()
+	return turn
+}
+
+func TestIMDrainLeavesQueueAvailableAndRetainsSession(t *testing.T) {
+	s := &Service{stopCh: make(chan struct{})}
+	server := miniredis.RunT(t)
+	s.redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = s.redis.Close() }()
+	ctx := t.Context()
+	session := &types.Session{ID: "blocked", TenantID: 7}
+	blocked := make(chan struct{}, 1)
+	recovered := make(chan struct{})
+	other := make(chan struct{})
+	q := newQAQueue(1, 3, 2, 1, func(req *qaRequest) {
+		if req.session == nil {
+			close(other)
+			return
+		}
+		err := s.runLockedIMTurn(ctx, session, func(locked context.Context, turn *context.Context) {
+			*turn = failingDrainTurn(locked, session, func(context.Context) error {
+				select {
+				case <-recovered:
+					return nil
+				default:
+					select {
+					case blocked <- struct{}{}:
+					default:
+					}
+					return errors.New("stop unavailable")
+				}
+			})
+		})
+		if err != nil {
+			t.Errorf("run turn: %v", err)
+		}
+	}, nil)
+	q.Start(s.stopCh)
+	defer q.Stop()
+	defer close(s.stopCh)
+	for _, item := range []*types.Session{session, nil} {
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		_, err := q.Enqueue(&qaRequest{ctx: reqCtx, cancel: cancel, msg: &IncomingMessage{UserID: "user"}, session: item, userKey: "user"})
+		require.NoError(t, err)
+	}
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop not attempted")
+	}
+	select {
+	case <-other:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker blocked by shutdown retry")
+	}
+	require.Eventually(t, func() bool { return server.Exists(imTurnKey(session) + ":drain") }, 2*time.Second, 10*time.Millisecond)
+	second := &Service{redis: s.redis}
+	require.ErrorIs(t, second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil }), redislock.ErrLockBusy)
+	close(recovered)
+	require.Eventually(t, func() bool { return s.sandboxDrains.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil }))
+}
+
+func TestIMDrainShutdownKeepsQuarantine(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+	s := &Service{redis: client, stopCh: make(chan struct{})}
+	session := &types.Session{ID: "pending", TenantID: 7}
+	ctx := t.Context()
+	require.NoError(t, s.runLockedIMTurn(ctx, session, func(locked context.Context, turn *context.Context) {
+		*turn = failingDrainTurn(locked, session, func(context.Context) error { return errors.New("stop unavailable") })
+	}))
+	close(s.stopCh)
+	require.Eventually(t, func() bool { return s.sandboxDrains.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
+	server.FastForward(time.Hour)
+	second := &Service{redis: client}
+	require.ErrorIs(t, second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil }), redislock.ErrLockBusy)
+}
+
+type drainMarkerOutage struct {
+	gateAcquisitionFailure
+	failed atomic.Bool
+	key    string
+}
+
+func (h *drainMarkerOutage) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if (cmd.Name() == "set" || cmd.Name() == "setnx") && cmd.Args()[1] == h.key && h.failed.CompareAndSwap(false, true) {
+			return errors.New("marker store offline")
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestIMDrainShutdownRetainsOriginalLeaseUntilMarkerConfirmed(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+	s := &Service{redis: client, stopCh: make(chan struct{})}
+	session := &types.Session{ID: "outage", TenantID: 7}
+	ctx := t.Context()
+	key := imTurnKey(session)
+	hook := &drainMarkerOutage{key: key + ":drain"}
+	client.AddHook(hook)
+	require.NoError(t, s.runLockedIMTurn(ctx, session, func(locked context.Context, turn *context.Context) {
+		*turn = failingDrainTurn(locked, session, func(context.Context) error { return errors.New("unconfirmed") })
+	}))
+	require.Eventually(t, hook.failed.Load, time.Second, 5*time.Millisecond)
+	close(s.stopCh)
+	second := &Service{redis: client}
+	try := func() error {
+		return second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil })
+	}
+	require.ErrorIs(t, try(), redislock.ErrLockBusy)
+	require.Eventually(t, func() bool { return s.sandboxDrains.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.True(t, server.Exists(key+":drain"))
+	require.ErrorIs(t, try(), redislock.ErrLockBusy)
 }

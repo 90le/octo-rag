@@ -352,6 +352,20 @@ func TestMCPOAuthAssertionGrantReportsARejectedAssertion(t *testing.T) {
 	require.Nil(t, token)
 }
 
+func TestMCPOAuthAssertionNeverEchoesUnknownProviderCode(t *testing.T) {
+	env := newMCPOAuthTestEnv(t)
+	env.registerClient(t, "client-1")
+	env.tokenReply = func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "private provider diagnostic"})
+	}
+	alice := types.Principal{Type: types.PrincipalAPIExternalUser, ID: "7:alice"}
+	w := env.postAssertion(t, alice, env.service.ID, `{"assertion":"signed.jwt.value"}`)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.NotContains(t, w.Body.String(), "private provider diagnostic")
+	require.Contains(t, w.Body.String(), "OAuth authorization rejected")
+}
+
 func TestMCPOAuthAssertionGrantReportsATemporaryFailure(t *testing.T) {
 	env := newMCPOAuthTestEnv(t)
 	env.registerClient(t, "client-1")

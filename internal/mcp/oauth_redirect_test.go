@@ -20,14 +20,20 @@ func TestValidateRedirectURIAcceptsOnlyThisDeploymentCallback(t *testing.T) {
 			name:   "same-origin callback",
 			raw:    "https://app.example.com/api/v1/mcp-oauth/callback",
 			origin: origin,
+			extURL: origin,
 			want:   "https://app.example.com/api/v1/mcp-oauth/callback",
 		},
 		{
 			name:   "reverse-proxy prefix on same origin",
 			raw:    "https://app.example.com/weknora/api/v1/mcp-oauth/callback",
 			origin: origin,
+			extURL: origin,
 			want:   "https://app.example.com/weknora/api/v1/mcp-oauth/callback",
 		},
+		{
+			name: "unconfigured public origin", raw: origin + oauthCallbackPath, origin: origin, wantErr: true,
+		},
+		{name: "local development", raw: "http://localhost" + oauthCallbackPath, origin: "http://localhost", want: "http://localhost" + oauthCallbackPath},
 		{
 			name:    "attacker host",
 			raw:     "https://evil.example.net/api/v1/mcp-oauth/callback",

@@ -865,19 +865,23 @@ func toolApprovalDecision(body resolveToolApprovalBody) (approval.Decision, erro
 	default:
 		return approval.Decision{}, fmt.Errorf("decision must be approve or reject")
 	}
-	switch body.Scope {
-	case "", "once", "session":
-		dec.Scope = body.Scope
-	default:
-		return approval.Decision{}, fmt.Errorf("scope must be once or session")
+	if err := approval.ValidateHostOptions(body.Scope, body.Access); err != nil {
+		return approval.Decision{}, err
 	}
-	switch body.Access {
-	case "", "read", "write":
-		dec.Access = body.Access
-	default:
-		return approval.Decision{}, fmt.Errorf("access must be read or write")
-	}
+	dec.Scope, dec.Access = body.Scope, body.Access
 	return dec, nil
+}
+
+func authorizeHostOptions(c *gin.Context, scope, access string) bool {
+	if err := approval.ValidateHostOptions(scope, access); err != nil {
+		_ = c.Error(errors.NewBadRequestError(err.Error()))
+		return false
+	}
+	if (scope != "" || access != "") && !types.CanManageHostApprovals(c.Request.Context()) {
+		_ = c.Error(errors.NewForbiddenError("host approval requires a signed-in user"))
+		return false
+	}
+	return true
 }
 
 // ResolveToolApproval completes a pending MCP tool approval (agent execution resumes).
@@ -918,8 +922,7 @@ func (h *MCPServiceHandler) ResolveToolApproval(c *gin.Context) {
 		_ = c.Error(errors.NewBadRequestError(err.Error()))
 		return
 	}
-	if (dec.Scope != "" || dec.Access != "") && !types.CanManageHostApprovals(ctx) {
-		_ = c.Error(errors.NewForbiddenError("host approval requires a signed-in user"))
+	if !authorizeHostOptions(c, dec.Scope, dec.Access) {
 		return
 	}
 	principal, _ := types.PrincipalFromContext(ctx)
@@ -1026,6 +1029,16 @@ func (h *MCPServiceHandler) ResolveAgentPrompt(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil {
 		_ = c.Error(errors.NewBadRequestError(err.Error()))
 		return
+	}
+	if body.Kind == types.AgentPromptKindToolApproval {
+		var dec types.ToolApprovalPromptResponse
+		if json.Unmarshal(body.Response, &dec) != nil {
+			_ = c.Error(errors.NewBadRequestError("invalid approval decision"))
+			return
+		}
+		if !authorizeHostOptions(c, dec.Scope, dec.Access) {
+			return
+		}
 	}
 	principal, _ := types.PrincipalFromContext(ctx)
 	userID := principal.StorageID()

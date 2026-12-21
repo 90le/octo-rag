@@ -127,3 +127,21 @@ func TestStreamKeepsOtherErrorsUntilCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentTerminalFailureEndsLiveAndReplayedSSE(t *testing.T) {
+	for _, mode := range []string{"live", "replay", "poll"} {
+		t.Run(mode, func(t *testing.T) {
+			body := runPersistenceErrorStream(t, mode, []interfaces.StreamEvent{
+				{ID: "answer", Type: types.ResponseTypeAnswer, Content: "partial"},
+				{
+					ID: "error", Type: types.ResponseTypeError, Done: true, Content: "failed",
+					Data: map[string]interface{}{"stage": "agent_execution", "terminal": true},
+				},
+				{ID: "complete", Type: types.ResponseTypeComplete, Done: true},
+			})
+			require.Contains(t, body, "partial")
+			require.Contains(t, body, `"response_type":"error"`)
+			require.NotContains(t, body, `"response_type":"complete"`)
+		})
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/handler/dto"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -191,8 +192,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	var req types.RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Error(ctx, "Failed to parse registration request parameters", err)
-		appErr := errors.NewValidationError("Invalid registration parameters").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid registration parameters")
 		c.Error(appErr)
+		return
+	}
+	if !middleware.AllowAuthAccount(c, req.Email) {
 		return
 	}
 	req.Username = secutils.SanitizeForLog(req.Username)
@@ -217,7 +221,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// auto-provision uses an untyped random secret the user never types.
 	if err := service.ValidatePasswordPolicy(req.Password, h.complexPasswordEnabled(ctx)); err != nil {
 		logger.Error(ctx, "Invalid password policy")
-		appErr := errors.NewValidationError(err.Error())
+		appErr := errors.NewValidationError("Password does not meet the workspace policy").WithDetails(service.DetailPasswordPolicy)
 		_ = c.Error(appErr)
 		return
 	}
@@ -229,7 +233,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	user, err := h.userService.Register(ctx, &req)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to register user: %v", err)
-		appErr := errors.NewBadRequestError(err.Error())
+		appErr := errors.NewBadRequestError("Registration failed")
 		c.Error(appErr)
 		return
 	}
@@ -263,8 +267,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	var req types.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Error(ctx, "Failed to parse login request parameters", err)
-		appErr := errors.NewValidationError("Invalid login parameters").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid login parameters")
 		c.Error(appErr)
+		return
+	}
+	if !middleware.AllowAuthAccount(c, req.Email) {
 		return
 	}
 	email := secutils.SanitizeForLog(req.Email)
@@ -281,7 +288,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	response, err := h.userService.Login(ctx, &req)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to login user: %v", err)
-		appErr := errors.NewUnauthorizedError("Login failed").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Login failed")
 		c.Error(appErr)
 		return
 	}
@@ -313,8 +320,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 func (h *AuthHandler) GetOIDCAuthorizationURL(c *gin.Context) {
 	ctx := c.Request.Context()
 	redirectURI := strings.TrimSpace(c.Query("redirect_uri"))
-	if redirectURI == "" {
-		appErr := errors.NewValidationError("redirect_uri is required")
+	if !service.OIDCCallbackAllowed(h.configInfo, redirectURI) || redirectURI != oidcCallbackURL(c, h.configInfo) {
+		appErr := errors.NewValidationError("redirect_uri is not an allowed callback")
 		c.Error(appErr)
 		return
 	}
@@ -322,7 +329,7 @@ func (h *AuthHandler) GetOIDCAuthorizationURL(c *gin.Context) {
 	resp, err := h.userService.GetOIDCAuthorizationURL(ctx, redirectURI)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to generate OIDC authorization URL: %v", err)
-		appErr := errors.NewForbiddenError("OIDC authorization unavailable").WithDetails(err.Error())
+		appErr := errors.NewForbiddenError("OIDC authorization unavailable")
 		c.Error(appErr)
 		return
 	}
@@ -342,16 +349,20 @@ func setOIDCNonceCookie(c *gin.Context, nonce string) {
 	if nonce == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := oidcCookieSecure(c)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcNonceCookieName, nonce, oidcNonceCookieMaxAge, "/", "", secure, true)
+}
+
+func oidcCookieSecure(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 }
 
 func setOIDCPKCECookie(c *gin.Context, verifier string) {
 	if verifier == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := oidcCookieSecure(c)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcPKCECookieName, verifier, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -379,10 +390,15 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 // @Router       /auth/oidc/start [get]
 func (h *AuthHandler) OIDCStart(c *gin.Context) {
 	ctx := c.Request.Context()
-	resp, err := h.userService.GetOIDCAuthorizationURL(ctx, oidcCallbackURL(c, h.configInfo))
+	callback := oidcCallbackURL(c, h.configInfo)
+	if !service.OIDCCallbackAllowed(h.configInfo, callback) {
+		_ = c.Error(errors.NewValidationError("OIDC callback is not configured"))
+		return
+	}
+	resp, err := h.userService.GetOIDCAuthorizationURL(ctx, callback)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to generate OIDC authorization URL: %v", err)
-		appErr := errors.NewForbiddenError("OIDC authorization unavailable").WithDetails(err.Error())
+		appErr := errors.NewForbiddenError("OIDC authorization unavailable")
 		c.Error(appErr)
 		return
 	}
@@ -431,10 +447,10 @@ func (h *AuthHandler) OIDCRedirectCallback(c *gin.Context) {
 	frontendRedirectURI := frontendBaseURLFor(h.configInfo) + "/"
 
 	if providerError := strings.TrimSpace(c.Query("error")); providerError != "" {
-		redirectURL := frontendRedirectURI + "#oidc_error=" + urlQueryEscape(providerError)
-		if description := strings.TrimSpace(c.Query("error_description")); description != "" {
-			redirectURL += "&oidc_error_description=" + urlQueryEscape(description)
+		if providerError != "access_denied" {
+			providerError = "login_failed"
 		}
+		redirectURL := frontendRedirectURI + "#oidc_error=" + providerError
 		c.Redirect(http.StatusFound, redirectURL)
 		return
 	}
@@ -447,8 +463,9 @@ func (h *AuthHandler) OIDCRedirectCallback(c *gin.Context) {
 		return
 	}
 	// One-time use: clear the binding cookie as soon as it is checked.
-	c.SetCookie(oidcNonceCookieName, "", -1, "/", "", false, true)
-	c.SetCookie(oidcPKCECookieName, "", -1, "/", "", false, true)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcNonceCookieName, "", -1, "/", "", oidcCookieSecure(c), true)
+	c.SetCookie(oidcPKCECookieName, "", -1, "/", "", oidcCookieSecure(c), true)
 
 	code := strings.TrimSpace(c.Query("code"))
 	if code == "" {
@@ -462,11 +479,11 @@ func (h *AuthHandler) OIDCRedirectCallback(c *gin.Context) {
 	)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to complete OIDC login via redirect callback: %v", err)
-		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("login_failed")+"&oidc_error_description="+urlQueryEscape(err.Error()))
+		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("login_failed"))
 		return
 	}
 	if !resp.Success {
-		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("login_failed")+"&oidc_error_description="+urlQueryEscape(resp.Message))
+		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("login_failed"))
 		return
 	}
 
@@ -574,7 +591,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	err := h.userService.Logout(ctx, token)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to revoke token: %v", err)
-		appErr := errors.NewInternalServerError("Logout failed").WithDetails(err.Error())
+		appErr := errors.NewInternalServerError("Logout failed")
 		c.Error(appErr)
 		return
 	}
@@ -607,7 +624,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Error(ctx, "Failed to parse refresh token request", err)
-		appErr := errors.NewValidationError("Invalid refresh token request").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid refresh token request")
 		c.Error(appErr)
 		return
 	}
@@ -616,7 +633,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	accessToken, newRefreshToken, err := h.userService.RefreshToken(ctx, req.RefreshToken)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to refresh token: %v", err)
-		appErr := errors.NewUnauthorizedError("Token refresh failed").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Token refresh failed")
 		c.Error(appErr)
 		return
 	}
@@ -647,7 +664,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	user, err := h.userService.GetCurrentUser(ctx)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get current user: %v", err)
-		appErr := errors.NewUnauthorizedError("Failed to get user information").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Failed to get user information")
 		c.Error(appErr)
 		return
 	}
@@ -674,7 +691,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 	userInfo := user.ToUserInfo()
-	userInfo.CanAccessAllTenants = user.CanAccessAllTenants && h.configInfo.Tenant.EnableCrossTenantAccess
+	userInfo.CanAccessAllTenants = user.CanAccessAllTenants && h.configInfo != nil && h.configInfo.Tenant != nil && h.configInfo.Tenant.EnableCrossTenantAccess
 	// 同步返回当前用户的 memberships，让前端在页面刷新（仅命中 /auth/me）
 	// 后也能恢复 currentTenantRole，避免角色信息只在 login 那一刻可用。
 	memberships := h.userService.BuildLoginMemberships(ctx, user, tenant)
@@ -732,14 +749,14 @@ func (h *AuthHandler) UpdateMyPreferences(c *gin.Context) {
 
 	user, err := h.userService.GetCurrentUser(ctx)
 	if err != nil {
-		appErr := errors.NewUnauthorizedError("Failed to get user information").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Failed to get user information")
 		c.Error(appErr)
 		return
 	}
 
 	var req updateMyPreferencesRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		appErr := errors.NewValidationError("Invalid preferences request").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid preferences request")
 		c.Error(appErr)
 		return
 	}
@@ -751,7 +768,7 @@ func (h *AuthHandler) UpdateMyPreferences(c *gin.Context) {
 	prefs, err := h.userService.UpdateUserPreferences(ctx, user.ID, patch)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to update preferences for user %s: %v", user.Email, err)
-		appErr := errors.NewBadRequestError("Failed to update preferences").WithDetails(err.Error())
+		appErr := errors.NewBadRequestError("Failed to update preferences")
 		c.Error(appErr)
 		return
 	}
@@ -785,7 +802,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Error(ctx, "Failed to parse password change request", err)
-		appErr := errors.NewValidationError("Invalid password change request").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid password change request")
 		c.Error(appErr)
 		return
 	}
@@ -794,7 +811,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	user, err := h.userService.GetCurrentUser(ctx)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get current user: %v", err)
-		appErr := errors.NewUnauthorizedError("Failed to get user information").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Failed to get user information")
 		c.Error(appErr)
 		return
 	}
@@ -822,7 +839,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 			return
 		default:
 			logger.Errorf(ctx, "Failed to change password: %v", err)
-			appErr := errors.NewBadRequestError("Password change failed").WithDetails(err.Error())
+			appErr := errors.NewBadRequestError("Password change failed")
 			c.Error(appErr)
 			return
 		}
@@ -891,7 +908,7 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 		RefreshToken string `json:"refresh_token"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		appErr := errors.NewValidationError("Invalid workspace switch request").WithDetails(err.Error())
+		appErr := errors.NewValidationError("Invalid workspace switch request")
 		c.Error(appErr)
 		return
 	}
@@ -906,7 +923,7 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 	resp, err := h.userService.SwitchTenant(ctx, user, req.TenantID, req.RefreshToken)
 	if err != nil {
 		logger.Errorf(ctx, "SwitchTenant failed user=%s target=%d: %v", user.ID, req.TenantID, err)
-		appErr := errors.NewForbiddenError("workspace switch failed").WithDetails(err.Error())
+		appErr := errors.NewForbiddenError("workspace switch failed")
 		c.Error(appErr)
 		return
 	}
@@ -959,7 +976,7 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		})
 		if err != nil {
 			logger.Errorf(ctx, "Auto-setup: failed to register default user: %v", err)
-			appErr := errors.NewInternalServerError("auto-setup failed").WithDetails(err.Error())
+			appErr := errors.NewInternalServerError("auto-setup failed")
 			c.Error(appErr)
 			return
 		}
@@ -974,7 +991,7 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 	accessToken, refreshToken, err := h.userService.GenerateTokens(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "Auto-setup: failed to generate tokens: %v", err)
-		appErr := errors.NewInternalServerError("auto-setup failed").WithDetails(err.Error())
+		appErr := errors.NewInternalServerError("auto-setup failed")
 		c.Error(appErr)
 		return
 	}
@@ -1046,7 +1063,7 @@ func (h *AuthHandler) ValidateToken(c *gin.Context) {
 	user, _, err := h.userService.ValidateToken(ctx, token)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to validate token: %v", err)
-		appErr := errors.NewUnauthorizedError("Token validation failed").WithDetails(err.Error())
+		appErr := errors.NewUnauthorizedError("Token validation failed")
 		c.Error(appErr)
 		return
 	}

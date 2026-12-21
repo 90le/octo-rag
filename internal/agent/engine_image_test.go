@@ -233,3 +233,56 @@ func TestDescribeImages_RunsConcurrentlyWithPerImageTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestWithImageDescriberSharesSlotsAcrossBatches(t *testing.T) {
+	engine := newTestEngine(t, &mockChat{})
+	entered := make(chan struct{}, toolImageDescribeConcurrency+1)
+	release := make(chan struct{})
+	WithImageDescriber(func(ctx context.Context, _ []byte, _ string) (string, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return "ok", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})(engine)
+	if cap(engine.imageDescribeSlots) != toolImageDescribeConcurrency {
+		t.Fatalf("missing shared slots: %d", cap(engine.imageDescribeSlots))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan []string, toolImageDescribeConcurrency+1)
+	batch := func() { done <- engine.DescribeDataURIImages(ctx, []string{"data:image/png;base64,AA=="}) }
+	for i := 0; i <= toolImageDescribeConcurrency; i++ {
+		go batch()
+	}
+	for i := 0; i < toolImageDescribeConcurrency; i++ {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("describer did not start")
+		}
+	}
+	if len(engine.imageDescribeSlots) != toolImageDescribeConcurrency {
+		t.Fatal("parallel batches did not acquire shared slots")
+	}
+	close(release)
+	for i := 0; i <= toolImageDescribeConcurrency; i++ {
+		select {
+		case got := <-done:
+			if len(got) != 1 || got[0] != "ok" {
+				t.Fatalf("unexpected batch result %v", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("describer did not finish")
+		}
+	}
+	cancel()
+	for i := 0; i < 100; i++ {
+		engine.DescribeDataURIImages(ctx, []string{"data:image/png;base64,AA=="})
+	}
+	if len(engine.imageDescribeSlots) != 0 {
+		t.Fatal("cancellation leaked a shared slot")
+	}
+}
