@@ -116,6 +116,29 @@ func ValidateCollaborationSelection(
 	return nil
 }
 
+// CollaborationNeedsEditor allows viewers to narrow a turn, never to
+// require delegation, replace members or exceed the stored resource ceilings.
+func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
+	if turn == nil {
+		return false
+	}
+	if stored == nil {
+		stored = &types.CollaborationConfig{}
+	}
+	timeout := stored.TimeoutSeconds
+	if timeout == 0 {
+		timeout = 600
+	}
+	concurrency := stored.MaxConcurrency
+	if concurrency == 0 {
+		concurrency = types.MaxCollaborationConcurrency
+	}
+	return turn.Members != nil ||
+		(turn.Mode == types.CollaborationModeRequired && stored.Mode != types.CollaborationModeRequired) ||
+		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
+		turn.TimeoutSeconds > timeout || turn.MaxConcurrency > concurrency
+}
+
 // resolveTurnCollaboration never trusts a request body as proof of a channel
 // identity. The bridge pins a policy only after authenticating the live turn.
 func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types.CollaborationConfig, error) {
@@ -144,8 +167,8 @@ func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types
 			(req.Session != nil && req.Session.Kind == types.SessionKindAutomation) {
 			return automationCollaboration(agent.Config.Collaboration, turn)
 		}
-		if turn != nil && turn.Members != nil && !CanEditCollaboration(ctx, agent) {
-			return nil, errors.New("only an agent editor can override collaboration members")
+		if CollaborationNeedsEditor(agent.Config.Collaboration, turn) && !CanEditCollaboration(ctx, agent) {
+			return nil, errors.New("only an agent editor can expand collaboration or override members")
 		}
 	}
 	return mergeTurnCollaboration(agent.Config.Collaboration, turn)

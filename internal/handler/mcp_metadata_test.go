@@ -85,7 +85,7 @@ func TestMayWriteSharedMCPMetadata(t *testing.T) {
 		context.Background(),
 		types.TenantAPIKeyScope{KeyID: 1, FullAccess: true},
 	)))
-	require.True(t, mayWriteSharedMCPMetadata(
+	require.False(t, mayWriteSharedMCPMetadata(
 		context.WithValue(context.Background(), types.SystemAdminContextKey, true),
 	))
 }

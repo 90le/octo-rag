@@ -48,11 +48,11 @@ func TestOIDCStart_RedirectsToAuthProvider(t *testing.T) {
 			}, nil
 		},
 	}
-	h := NewAuthHandler(&config.Config{}, us, nil, nil, nil)
+	h := NewAuthHandler(&config.Config{FrontendBaseURL: "https://weknora.example.com"}, us, nil, nil, nil)
 	r := newOIDCStartTestRouter(h)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/oidc/start", nil)
-	req.Host = "weknora.example.com"
+	req.Host = "untrusted.example.com"
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -73,10 +73,9 @@ func TestOIDCStart_RedirectsToAuthProvider(t *testing.T) {
 	}
 }
 
-// TestOIDCStart_BuildsCallbackURLFromRequestOrigin: redirect_uri handed to
-// the IdP is derived from the request's own origin (no caller-supplied
-// value needed); X-Forwarded-Proto upgrades the scheme to https.
-func TestOIDCStart_BuildsCallbackURLFromRequestOrigin(t *testing.T) {
+// TestOIDCStart_BuildsCallbackURLFromConfiguredOrigin: redirect_uri handed to
+// the IdP is derived from configuration even with an untrusted Host header.
+func TestOIDCStart_BuildsCallbackURLFromConfiguredOrigin(t *testing.T) {
 	t.Setenv("FRONTEND_BASE_URL", "")
 	var captured string
 	us := &stubOIDCStartUserService{
@@ -85,11 +84,11 @@ func TestOIDCStart_BuildsCallbackURLFromRequestOrigin(t *testing.T) {
 			return &types.OIDCAuthURLResponse{Success: true, AuthorizationURL: "http://idp", Nonce: "n"}, nil
 		},
 	}
-	h := NewAuthHandler(&config.Config{}, us, nil, nil, nil)
+	h := NewAuthHandler(&config.Config{FrontendBaseURL: "https://weknora.example.com"}, us, nil, nil, nil)
 	r := newOIDCStartTestRouter(h)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/oidc/start", nil)
-	req.Host = "weknora.example.com"
+	req.Host = "untrusted.example.com"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -111,7 +110,7 @@ func TestOIDCStart_ServiceErrorReturnsNonRedirect(t *testing.T) {
 			return nil, fmt.Errorf("idp unavailable")
 		},
 	}
-	h := NewAuthHandler(&config.Config{}, us, nil, nil, nil)
+	h := NewAuthHandler(&config.Config{FrontendBaseURL: "https://weknora.example.com"}, us, nil, nil, nil)
 	r := newOIDCStartTestRouter(h)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/oidc/start", nil)

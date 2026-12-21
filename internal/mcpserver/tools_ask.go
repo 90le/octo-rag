@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -165,7 +166,11 @@ func (s *Server) handleAsk(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	}
 	answer, refs, err := s.runQA(ctx, session, agent, question, kbIDs, reportProgress)
 	if err != nil {
-		return mcp.NewToolResultErrorFromErr("failed to answer", err), nil
+		logger.Warnf(ctx, "[mcpserver] ask failed: %v", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return mcp.NewToolResultError("answer timed out"), nil
+		}
+		return mcp.NewToolResultError("failed to answer; retry when the session is available"), nil
 	}
 	structured := map[string]any{
 		"answer":     answer,
@@ -214,7 +219,21 @@ func (s *Server) resolveAskAgent(ctx context.Context, ep *types.MCPEndpoint) (*t
 	if !types.MCPEndpointAgentAllowed(agent, ep.TenantID) {
 		return nil, fmt.Errorf("the agent configured on this endpoint (%q) is not available", agentID)
 	}
-	return agent, nil
+	// Never mutate the shared agent. Neither the endpoint nor a selected
+	// agent may opt this turn into extensions, delegation or external tools.
+	turn := *agent
+	cfg := &turn.Config
+	cfg.SandboxConfigID = ""
+	cfg.ManagedSandbox = nil
+	cfg.SkillsSelectionMode = "none"
+	cfg.SelectedSkills = nil
+	cfg.MCPSelectionMode = "none"
+	cfg.MCPServices = nil
+	cfg.WebSearchEnabled = false
+	cfg.WebFetchEnabled = false
+	cfg.DataAnalysisEnabled = false
+	cfg.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+	return &turn, nil
 }
 
 // resolveAskKnowledgeBases picks the retrieval scope for one ask call:
@@ -273,16 +292,29 @@ func (s *Server) resolveAskSession(
 	if runes := []rune(title); len(runes) > askSessionTitleMaxLen {
 		title = string(runes[:askSessionTitleMaxLen])
 	}
+	// Stamp the owner in the insert itself. This also lets owner-scoped
+	// cleanup find this session if a legacy binder fails.
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceMCPEndpoint)
 	created, err := s.sessionService.CreateSession(ctx, &types.Session{
+		UserID:      ownerID,
 		TenantID:    ep.TenantID,
 		Title:       title,
 		Description: "MCP endpoint " + ep.Name,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create session: %w", err)
+		logger.Warnf(ctx, "[mcpserver] session creation failed: %v", err)
+		return nil, errors.New("failed to create session")
+	}
+	if created.UserID == ownerID && created.OwnerAuthSource == types.AuthSourceMCPEndpoint {
+		return created, nil
 	}
 	if err := s.sessionService.SetSessionOwnerID(ctx, ep.TenantID, created.ID, ownerID); err != nil {
-		return nil, fmt.Errorf("failed to bind session: %w", err)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if deleteErr := s.sessionService.DeleteSession(cleanup, created.ID); deleteErr != nil {
+			logger.Warnf(cleanup, "[mcpserver] failed to remove unbound session %s: %v", created.ID, deleteErr)
+		}
+		return nil, errors.New("failed to bind session")
 	}
 	created.UserID = ownerID
 	created.OwnerAuthSource = types.AuthSourceForBoundOwnerID(ownerID)
@@ -298,6 +330,22 @@ func (s *Server) runQA(
 	ctx, cancel := context.WithTimeout(ctx, askTimeoutFromEnv())
 	defer cancel()
 
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceMCPEndpoint)
+	guard, ok := s.sessionService.(interface {
+		RejectSendIfRewinding(context.Context, string) error
+		HoldSandboxTurn(context.Context, string, string) (context.Context, func(), error)
+	})
+	if !ok {
+		return "", nil, errors.New("session turn guard unavailable")
+	}
+	if err := guard.RejectSendIfRewinding(ctx, session.ID); err != nil {
+		return "", nil, err
+	}
+	ctx, release, err := guard.HoldSandboxTurn(ctx, session.ID, "")
+	if err != nil {
+		return "", nil, err
+	}
+	defer release()
 	requestID := uuid.New().String()
 	userMsg, err := s.messageService.CreateMessage(ctx, &types.Message{
 		SessionID:   session.ID,
@@ -332,12 +380,10 @@ func (s *Server) runQA(
 		refs     []*types.SearchResult
 		qaErr    error
 		done     = make(chan struct{})
-		complete = make(chan struct{})
+		returned = make(chan struct{})
 		doneOnce sync.Once
-		compOnce sync.Once
 	)
 	closeDone := func() { doneOnce.Do(func() { close(done) }) }
-	closeComplete := func() { compOnce.Do(func() { close(complete) }) }
 
 	bus := event.NewEventBus()
 	bus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
@@ -380,7 +426,7 @@ func (s *Server) runQA(
 			}
 		}
 		mu.Unlock()
-		closeComplete()
+
 		return nil
 	})
 	bus.On(event.EventError, func(_ context.Context, evt event.Event) error {
@@ -392,7 +438,7 @@ func (s *Server) runQA(
 		qaErr = fmt.Errorf("%s", data.Error)
 		mu.Unlock()
 		closeDone()
-		closeComplete()
+
 		return nil
 	})
 
@@ -400,10 +446,11 @@ func (s *Server) runQA(
 	go func() {
 		if useAgent {
 			defer closeDone()
-			defer closeComplete()
+			defer close(returned)
 		}
 		req := &types.QARequest{
 			Session:            session,
+			TurnLeaseHeld:      true,
 			Query:              question,
 			AssistantMessageID: assistantMsg.ID,
 			UserMessageID:      userMsg.ID,
@@ -427,7 +474,6 @@ func (s *Server) runQA(
 			}
 			mu.Unlock()
 			closeDone()
-			closeComplete()
 		}
 	}()
 
@@ -436,20 +482,17 @@ func (s *Server) runQA(
 		if useAgent {
 			timer := time.NewTimer(askCompleteWaitTimeout)
 			select {
-			case <-complete:
+			case <-returned:
 			case <-ctx.Done():
 			case <-timer.C:
-				logger.Warnf(ctx, "[mcpserver] ask timed out waiting for agent completion: session=%s", session.ID)
+				mu.Lock()
+				qaErr = context.DeadlineExceeded
+				mu.Unlock()
+				cancel()
 			}
 			timer.Stop()
 		}
 	case <-ctx.Done():
-		assistantMsg.Content = "The answer was interrupted before completion."
-		assistantMsg.IsCompleted = true
-		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), assistantMsg); updateErr != nil {
-			logger.Warnf(ctx, "[mcpserver] failed to finalize interrupted message: %v", updateErr)
-		}
-		return "", nil, fmt.Errorf("answer timed out: %w", ctx.Err())
 	}
 
 	mu.Lock()
@@ -461,23 +504,25 @@ func (s *Server) runQA(
 	runErr := qaErr
 	mu.Unlock()
 
-	if strings.TrimSpace(text) == "" && runErr != nil {
-		assistantMsg.Content = "The answer failed: " + runErr.Error()
-		assistantMsg.IsCompleted = true
-		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), assistantMsg); updateErr != nil {
-			logger.Warnf(ctx, "[mcpserver] failed to finalize failed message: %v", updateErr)
-		}
-		return "", nil, runErr
+	if runErr == nil {
+		runErr = ctx.Err()
 	}
 	if strings.TrimSpace(text) == "" {
-		text = "No answer could be produced for this question."
+		if runErr != nil {
+			text = "The answer was interrupted before completion."
+		} else {
+			text = "No answer could be produced for this question."
+		}
 	}
 	assistantMsg.Content = text
-	assistantMsg.IsCompleted = true
+	assistantMsg.IsCompleted = runErr == nil
+	assistantMsg.IsFallback = runErr != nil
 	if len(collected) > 0 {
 		assistantMsg.KnowledgeReferences = types.References(collected)
 	}
-	if err := s.messageService.UpdateMessage(context.WithoutCancel(ctx), assistantMsg); err != nil {
+	persistCtx, stopPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stopPersist()
+	if err := s.messageService.UpdateMessage(persistCtx, assistantMsg); err != nil {
 		logger.Warnf(ctx, "[mcpserver] failed to persist assistant message: %v", err)
 	}
 	return text, summarizeReferences(collected), runErr

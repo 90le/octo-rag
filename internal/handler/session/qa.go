@@ -359,8 +359,8 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 			!service.WebCollaborationAllowed(ctx, customAgent) {
 			return nil, nil, errors.NewForbiddenError("Collaboration requires a local Web agent conversation")
 		}
-		if cfg.Members != nil && !service.CanEditCollaboration(ctx, customAgent) {
-			return nil, nil, errors.NewForbiddenError("Only an agent editor can override collaboration members")
+		if service.CollaborationNeedsEditor(customAgent.Config.Collaboration, cfg) && !service.CanEditCollaboration(ctx, customAgent) {
+			return nil, nil, errors.NewForbiddenError("Only an agent editor can expand collaboration or override members")
 		}
 		if err := service.ValidateCollaborationSelection(ctx, cfg, h.modelService, h.customAgentService); err != nil {
 			return nil, nil, errors.NewBadRequestError(err.Error())

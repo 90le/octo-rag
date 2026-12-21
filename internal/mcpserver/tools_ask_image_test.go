@@ -115,3 +115,8 @@ func TestAskExposesImageHandlesToTextAndStructuredClients(t *testing.T) {
 	require.NotContains(t, string(raw), "private-parser-locator")
 	require.NotContains(t, string(raw), "resource://")
 }
+
+func (*imageAskSessionService) RejectSendIfRewinding(context.Context, string) error { return nil }
+func (*imageAskSessionService) HoldSandboxTurn(ctx context.Context, _, _ string) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}

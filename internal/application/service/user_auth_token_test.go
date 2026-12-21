@@ -62,6 +62,7 @@ func (s *stubAuthTokenRepo) GetTokenByID(_ context.Context, id string) (*types.A
 	}
 	return nil, errors.New("token not found")
 }
+
 func (s *stubAuthTokenRepo) GetTokensByUserID(context.Context, string) ([]*types.AuthToken, error) {
 	return nil, nil
 }
@@ -86,9 +87,11 @@ func (s *stubUserRepoForAuth) GetUserByID(_ context.Context, id string) (*types.
 	}
 	return user, nil
 }
+
 func (s *stubUserRepoForAuth) GetUsersByIDs(context.Context, []string) (map[string]*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) GetUserByEmail(_ context.Context, email string) (*types.User, error) {
 	for _, user := range s.users {
 		if user != nil && user.Email == email {
@@ -101,9 +104,11 @@ func (s *stubUserRepoForAuth) GetUserByEmail(_ context.Context, email string) (*
 func (s *stubUserRepoForAuth) GetUserByUsername(context.Context, string) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) GetUserByTenantID(context.Context, uint64) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUser(context.Context, *types.User) error {
 	s.updateCalls++
 	return nil
@@ -112,12 +117,15 @@ func (s *stubUserRepoForAuth) DeleteUser(context.Context, string) error { return
 func (s *stubUserRepoForAuth) ListUsers(context.Context, string, int, int) ([]*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) ListSystemAdmins(context.Context, int, int) ([]*types.User, int64, error) {
 	return nil, 0, nil
 }
+
 func (s *stubUserRepoForAuth) RevokeSystemAdmin(context.Context, string, string) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) SearchUsers(context.Context, string, int) ([]*types.User, error) {
 	return nil, nil
 }
@@ -426,5 +434,18 @@ func TestValidateTokenRejectsDisabledAccount(t *testing.T) {
 	_, _, err := svc.ValidateToken(context.Background(), access)
 	if err == nil || err.Error() != "account is disabled" {
 		t.Fatalf("disabled account with unrevoked token: got %v", err)
+	}
+}
+
+func TestLoginUsesSameFailureForDisabledAndUnknown(t *testing.T) {
+	svc := &userService{userRepo: &stubUserRepoForAuth{users: map[string]*types.User{
+		"disabled": {Email: "disabled@example.test", IsActive: false},
+		"active":   {Email: "active@example.test", IsActive: true},
+	}}}
+	for _, email := range []string{"disabled@example.test", "unknown@example.test", "active@example.test"} {
+		result, err := svc.Login(context.Background(), &types.LoginRequest{Email: email, Password: "incorrect"})
+		if err != nil || result == nil || result.Success || result.Message != "Invalid email or password" {
+			t.Fatal("login failure must not reveal account status")
+		}
 	}
 }
