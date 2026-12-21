@@ -8,7 +8,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,26 +92,12 @@ func TestStreamDeletionFailureAlwaysBlocksCheckpoint(t *testing.T) {
 
 // The normal cascade soft deletes first. A later hard-delete fault must
 // remain retryable without touching a different owner's matching external ID.
-type syncTombstoneService struct {
-	interfaces.KnowledgeService
-	repo interfaces.KnowledgeRepository
-}
-
-func (s syncTombstoneService) GetRepository() interfaces.KnowledgeRepository { return s.repo }
-func (s syncTombstoneService) DeleteKnowledge(ctx context.Context, id string) error {
-	return s.DeleteKnowledgeList(ctx, []string{id})
-}
-
-func (s syncTombstoneService) DeleteKnowledgeList(ctx context.Context, ids []string) error {
-	return s.repo.DeleteKnowledgeList(ctx, 7, ids)
-}
-
 func TestSyncRetryPurgesOnlyOwnedTombstones(t *testing.T) {
 	for _, children := range []bool{false, true} {
 		t.Run(map[bool]string{false: "item", true: "subtree"}[children], func(t *testing.T) {
 			f := newDocumentWriteFixture(t)
-			repo := repository.NewKnowledgeRepository(f.db)
-			svc := &DataSourceService{knowledgeService: syncTombstoneService{repo: repo}}
+			f.svc.repo = repository.NewKnowledgeRepository(f.db)
+			svc := &DataSourceService{knowledgeService: f.svc}
 			ds := &types.DataSource{ID: "source", TenantID: 7, KnowledgeBaseID: "kb", SyncDeletions: true}
 			item := types.FetchedItem{ExternalID: "a_%", IsDeleted: true, ReplacesSubtree: children, SubtreeKeep: []string{"a_%#file#keep"}}
 			external := item.ExternalID
@@ -124,6 +109,11 @@ func TestSyncRetryPurgesOnlyOwnedTombstones(t *testing.T) {
 				row := childWithExternalID(id, externalID, source)
 				row.TenantID = tenant
 				row.KnowledgeBaseID = kb
+				row.Type = "file"
+				row.ParseStatus = types.ParseStatusCompleted
+				if deleted {
+					row.ParseStatus = "sync_purge_ready"
+				}
 				require.NoError(t, f.db.Create(row).Error)
 				if deleted {
 					require.NoError(t, f.db.Delete(row).Error)
@@ -145,6 +135,7 @@ func TestSyncRetryPurgesOnlyOwnedTombstones(t *testing.T) {
 			var row types.Knowledge
 			require.NoError(t, f.db.Unscoped().Where("id = ?", "owned").Take(&row).Error)
 			require.True(t, row.DeletedAt.Valid)
+			require.Equal(t, "sync_purge_ready", row.ParseStatus, "the real deletion cascade must persist its receipt before hard delete")
 			require.NoError(t, f.db.Exec("DROP TRIGGER fail_hard_delete").Error)
 			require.NoError(t, run())
 			var ids []string
@@ -152,4 +143,32 @@ func TestSyncRetryPurgesOnlyOwnedTombstones(t *testing.T) {
 			require.ElementsMatch(t, []string{"other-source", "other-tenant", "other-kb", "keep", "wildcard", "case"}, ids)
 		})
 	}
+}
+
+func TestSyncMissingDeletionReceiptPreservesCursor(t *testing.T) {
+	f := newDocumentWriteFixture(t)
+	f.svc.repo = repository.NewKnowledgeRepository(f.db)
+	svc := &DataSourceService{knowledgeService: f.svc}
+	source := &types.DataSource{ID: "ds", TenantID: 7, KnowledgeBaseID: "kb", SyncDeletions: true}
+	row := childWithExternalID("retained", "parent#file#x", "ds")
+	row.TenantID, row.KnowledgeBaseID, row.Type, row.ParseStatus = 7, "kb", "file", types.ParseStatusCompleted
+	require.NoError(t, f.db.Create(row).Error)
+	require.NoError(t, f.db.Exec("CREATE TRIGGER fail_receipt BEFORE UPDATE OF parse_status ON knowledges WHEN NEW.parse_status='sync_purge_ready' BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error)
+	run := func(item types.FetchedItem) error {
+		h := newStreamHandler(svc, source, &types.SyncResult{}, &types.SyncLog{})
+		err := h.Emit(f.ctx, item)
+		require.Error(t, err)
+		require.Error(t, h.Checkpoint(f.ctx, ingestAckCursor(2)))
+		require.Empty(t, source.LastSyncCursor)
+		return err
+	}
+	item := types.FetchedItem{ExternalID: "parent#file#x", IsDeleted: true}
+	run(item)
+	require.NoError(t, f.db.Exec("DROP TRIGGER fail_receipt").Error)
+	require.ErrorIs(t, run(item), repository.ErrSourceCleanupUnconfirmed)
+	require.ErrorIs(t, run(types.FetchedItem{ExternalID: "parent", IsDeleted: true, ReplacesSubtree: true}), repository.ErrSourceCleanupUnconfirmed)
+	var retained types.Knowledge
+	require.NoError(t, f.db.Unscoped().Where("id = ?", "retained").Take(&retained).Error)
+	require.True(t, retained.DeletedAt.Valid)
+	require.Equal(t, types.ParseStatusDeleting, retained.ParseStatus)
 }

@@ -1348,6 +1348,14 @@ func (s *DataSourceService) ingestFetchedItem(
 			result.Skipped++
 			return "", nil
 		}
+		unconfirmed := func() (string, error) {
+			result.Failed++
+			result.DeletionFailed++
+			recordSyncError(result, types.SyncItemError{
+				Title: item.Title, Code: "deletion_unconfirmed", Message: repository.ErrSourceCleanupUnconfirmed.Error(),
+			})
+			return "deletion_unconfirmed", repository.ErrSourceCleanupUnconfirmed
+		}
 		// Perform real KB deletion, scoped to items owned by this data source
 		// so identical external IDs from different data sources cannot collide.
 		repo := s.knowledgeService.GetRepository()
@@ -1356,6 +1364,9 @@ func (s *DataSourceService) ingestFetchedItem(
 		)
 		if lookupErr == nil && existing == nil {
 			lookupErr = purgeSyncTombstones(ctx, repo, ds, item, false)
+		}
+		if errors.Is(lookupErr, repository.ErrSourceCleanupUnconfirmed) {
+			return unconfirmed()
 		}
 		if lookupErr != nil {
 			logger.Errorf(ctx, "failed to find deleted knowledge for external_id=%s (ds=%s, kb=%s): %v",
@@ -1373,6 +1384,9 @@ func (s *DataSourceService) ingestFetchedItem(
 			// Deletion is idempotent: the source item may already have been
 			// removed manually or by an earlier sync.
 			if err := s.sweepStaleSubtree(ctx, ds, item); err != nil {
+				if errors.Is(err, repository.ErrSourceCleanupUnconfirmed) {
+					return unconfirmed()
+				}
 				result.Failed++
 				result.DeletionFailed++
 				recordSyncError(result, types.SyncItemError{
@@ -1398,7 +1412,10 @@ func (s *DataSourceService) ingestFetchedItem(
 			})
 			return "deletion_failed", errors.New("deletion failed; retry synchronization")
 		}
-		if herr := repo.HardDeleteKnowledge(ctx, ds.TenantID, existing.ID); herr != nil {
+		if herr := purgeSyncTombstones(ctx, repo, ds, item, false, existing.ID); herr != nil {
+			if errors.Is(herr, repository.ErrSourceCleanupUnconfirmed) {
+				return unconfirmed()
+			}
 			result.Failed++
 			result.DeletionFailed++
 			logger.Errorf(ctx, "failed to hard-delete knowledge %s for external_id=%s (ds=%s): %v",
@@ -1411,6 +1428,9 @@ func (s *DataSourceService) ingestFetchedItem(
 			return "deletion_failed", errors.New("deletion failed; retry synchronization")
 		}
 		if err := s.sweepStaleSubtree(ctx, ds, item); err != nil {
+			if errors.Is(err, repository.ErrSourceCleanupUnconfirmed) {
+				return unconfirmed()
+			}
 			result.Failed++
 			result.DeletionFailed++
 			recordSyncError(result, types.SyncItemError{
@@ -2467,14 +2487,20 @@ func dupIsSameNode(dupErr *types.DuplicateKnowledgeError, item *types.FetchedIte
 // SQL stores keep tombstones after the service deletion cascade. Backends
 // without soft deletes have nothing to reconcile.
 func purgeSyncTombstones(ctx context.Context, repo interfaces.KnowledgeRepository,
-	ds *types.DataSource, item *types.FetchedItem, children bool,
+	ds *types.DataSource, item *types.FetchedItem, children bool, confirmedIDs ...string,
 ) error {
 	if cleaner, ok := repo.(interface {
-		PurgeSyncTombstones(context.Context, uint64, string, string, string, bool, []string) error
+		PurgeSyncTombstones(context.Context, uint64, string, string, string, bool, []string, ...string) error
 	}); ok {
-		return cleaner.PurgeSyncTombstones(ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID, children, item.SubtreeKeep)
+		return cleaner.PurgeSyncTombstones(ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID, children, item.SubtreeKeep, confirmedIDs...)
 	}
-	return nil
+	if len(confirmedIDs) == 0 {
+		return nil
+	}
+	if children {
+		return repo.HardDeleteKnowledgeList(ctx, ds.TenantID, confirmedIDs)
+	}
+	return repo.HardDeleteKnowledge(ctx, ds.TenantID, confirmedIDs[0])
 }
 
 // sweepStaleSubtree deletes STALE sub-items of item — knowledge whose external_id
@@ -2540,7 +2566,7 @@ func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.Dat
 		logger.Warnf(ctx, "failed to delete %d stale sub-item(s) of external_id=%s: %v",
 			len(ids), item.ExternalID, derr)
 		return derr
-	} else if herr := repo.HardDeleteKnowledgeList(ctx, ds.TenantID, ids); herr != nil {
+	} else if herr := purgeSyncTombstones(ctx, repo, ds, item, true, ids...); herr != nil {
 		logger.Warnf(ctx, "failed to hard-delete %d stale sub-item(s) of external_id=%s: %v",
 			len(ids), item.ExternalID, herr)
 		return herr

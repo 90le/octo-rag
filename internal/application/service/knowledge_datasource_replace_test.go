@@ -162,6 +162,27 @@ func TestDataSourceReplacementCleanupFailureKeepsCommittedReplacement(t *testing
 	created, err := h.svc.repo.FindByDataSourceExternalID(h.ctx, 7, "kb-1", "ds-1", "doc-1")
 	require.NoError(t, err)
 	require.NotNil(t, created)
+	require.Equal(t, types.ParseStatusCompleted, retired.ParseStatus)
+
+	// The replacement shares the retired row's external ID. Remove the new
+	// row normally, then replay the source deletion after its cursor was lost.
+	chunks.err = nil
+	source := &types.DataSource{ID: "ds-1", TenantID: 7, KnowledgeBaseID: "kb-1", SyncDeletions: true}
+	item := &types.FetchedItem{IsDeleted: true, ExternalID: "doc-1"}
+	for i := 0; i < 2; i++ {
+		result := &types.SyncResult{}
+		_, err = ds.applyFetchedItem(h.ctx, source, item, nil, result)
+		require.ErrorIs(t, err, repository.ErrSourceCleanupUnconfirmed)
+		require.Equal(t, 1, result.DeletionFailed)
+		require.Equal(t, "deletion_unconfirmed", result.Errors[0].Code)
+	}
+	var remaining []*types.Knowledge
+	require.NoError(t, db.Unscoped().Where("tenant_id = ? AND knowledge_base_id = ?", 7, "kb-1").Find(&remaining).Error)
+	require.Len(t, remaining, 1)
+	require.Equal(t, h.original.ID, remaining[0].ID)
+	require.True(t, remaining[0].DeletedAt.Valid)
+	require.Equal(t, h.original.FilePath, remaining[0].FilePath)
+	require.NotContains(t, h.store.deleted, h.original.FilePath)
 }
 
 type uncertainReplacementRepo struct {

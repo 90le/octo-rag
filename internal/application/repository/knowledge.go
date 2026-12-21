@@ -991,12 +991,19 @@ func (r *knowledgeRepository) FindByDataSourceExternalID(
 	return &knowledge, nil
 }
 
+// Internal state for soft-deleted rows only. A replacement retires its old
+// row before cleanup, and "deleting" alone is only a claim, not a receipt.
+const syncPurgeReady = "sync_purge_ready"
+
+// ErrSourceCleanupUnconfirmed leaves the sync cursor pending for reconciliation.
+var ErrSourceCleanupUnconfirmed = errors.New("source cleanup unconfirmed; reconcile retained records before retry")
+
 // PurgeSyncTombstones retries only the final hard delete. Repeating the
 // normal deletion cascade would release resources and charge storage twice.
 // Include the owner predicates in the DELETE itself so a restored row cannot
 // be removed by a stale discovery result.
 func (r *knowledgeRepository) PurgeSyncTombstones(
-	ctx context.Context, tenantID uint64, kbID, sourceID, externalID string, children bool, keep []string,
+	ctx context.Context, tenantID uint64, kbID, sourceID, externalID string, children bool, keep []string, confirmedIDs ...string,
 ) error {
 	if tenantID == 0 || kbID == "" || sourceID == "" || externalID == "" {
 		return errors.New("missing source deletion scope")
@@ -1015,7 +1022,31 @@ func (r *knowledgeRepository) PurgeSyncTombstones(
 	} else {
 		query = query.Where("metadata->>'external_id' = ?", externalID)
 	}
-	return query.Delete(&types.Knowledge{}).Error
+	if len(confirmedIDs) > 0 {
+		// Only the IDs whose normal cascade just returned success can be
+		// marked. Commit this receipt separately so a failed DELETE can retry.
+		marked := query.Session(&gorm.Session{}).Model(&types.Knowledge{}).Where("id IN ?", confirmedIDs).
+			Where("parse_status = ?", types.ParseStatusDeleting).UpdateColumn("parse_status", syncPurgeReady)
+		if marked.Error != nil {
+			return marked.Error
+		}
+		if marked.RowsAffected != int64(len(confirmedIDs)) {
+			return ErrSourceCleanupUnconfirmed
+		}
+	}
+	if err := query.Session(&gorm.Session{}).Where("parse_status = ?", syncPurgeReady).Delete(&types.Knowledge{}).Error; err != nil {
+		return err
+	}
+	// A replacement or an interrupted receipt write is not evidence that
+	// cleanup completed. Keep the original row and do not advance the cursor.
+	var pending []string
+	if err := query.Model(&types.Knowledge{}).Limit(1).Pluck("id", &pending).Error; err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return ErrSourceCleanupUnconfirmed
+	}
+	return nil
 }
 
 // ListByDataSourceIDIncludingDeleted returns entries owned by the exact source
