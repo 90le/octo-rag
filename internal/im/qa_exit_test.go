@@ -8,7 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -397,6 +399,54 @@ func TestIMQACancellationWaitsForSandboxStopBeforeReturn(t *testing.T) {
 					t.Fatal("handler did not return after confirmed stop")
 				}
 			})
+		})
+	}
+}
+
+type closedStreamModel struct{}
+
+func (closedStreamModel) GetModelID() string   { return "closed-stream" }
+func (closedStreamModel) GetModelName() string { return "closed-stream" }
+
+func (closedStreamModel) Chat(context.Context, []chat.Message, *chat.ChatOptions) (*types.ChatResponse, error) {
+	return nil, errors.New("expected a streaming request")
+}
+
+func (closedStreamModel) ChatStream(
+	context.Context, []chat.Message, *chat.ChatOptions,
+) (<-chan types.StreamResponse, error) {
+	responses := make(chan types.StreamResponse)
+	close(responses)
+	return responses, nil
+}
+
+type closedStreamModels struct{ interfaces.ModelService }
+
+func (closedStreamModels) GetChatModel(context.Context, string) (chat.Chat, error) {
+	return closedStreamModel{}, nil
+}
+
+// Exercise the real asynchronous plugin and both IM consumers together. An
+// empty provider channel must produce a failure before the QA deadline.
+func TestIMQAClosedProviderStream(t *testing.T) {
+	for _, streaming := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			plugin := chatpipeline.NewPluginChatCompletionStream(chatpipeline.NewEventManager(), closedStreamModels{})
+			run := func(ctx context.Context, bus *event.EventBus) error {
+				cm := &types.ChatManage{}
+				cm.UserContent = "question"
+				cm.SessionID = "session"
+				cm.EventBus = event.NewEventBusAdapter(bus)
+				if err := plugin.OnEvent(ctx, types.CHAT_COMPLETION_STREAM, cm, func() *chatpipeline.PluginError {
+					return nil
+				}); err != nil {
+					t.Errorf("stream setup failed: %v", err)
+					return err.Err
+				}
+				return nil
+			}
+			result := startQAExitHandler(t.Context(), streaming, false, run)
+			checkQAExitResult(t, result, streaming, true, imErrorFallback)
 		})
 	}
 }
