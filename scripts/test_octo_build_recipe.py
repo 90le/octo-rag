@@ -103,6 +103,18 @@ class Render(unittest.TestCase):
 
 
 class BuildContracts(unittest.TestCase):
+    def test_upstream_docker_jobs_are_read_only_and_pinned(self):
+        workflow = (ROOT / ".github/workflows/docker-image.yml").read_text(encoding="utf-8")
+        self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\n\n")
+        self.assertEqual(len(re.findall(r"(?m)^\s*permissions:", workflow)), 1)
+        self.assertNotIn("ubuntu-latest", workflow)
+        actions = re.findall(r"(?m)^\s*uses: (.+)$", workflow)
+        self.assertTrue(actions)
+        for action in actions:
+            self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+        self.assertEqual(workflow.count("uses: actions/checkout@"),
+                         workflow.count("persist-credentials: false"))
+
     """Static checks only. Runtime identity and cache hits need isolated images."""
 
     def assert_order(self, source, *steps):

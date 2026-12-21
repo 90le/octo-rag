@@ -392,7 +392,7 @@ func (r *sessionRepository) SetOwnerID(ctx context.Context, tenantID uint64, id,
 // tenant_id, non-empty user_id, and description, ordered newest first.
 // Unlike applySessionUserScope, this NEVER falls back to ownerless rows.
 func (r *sessionRepository) ListByExactOwnerAndDescription(
-	ctx context.Context, tenantID uint64, ownerID, description string, limit int,
+	ctx context.Context, tenantID uint64, ownerID, description string, limit int, before ...types.EmbedSessionCursor,
 ) ([]*types.EmbedVisitorSessionItem, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	description = strings.TrimSpace(description)
@@ -403,19 +403,31 @@ func (r *sessionRepository) ListByExactOwnerAndDescription(
 		limit = 30
 	}
 	items := make([]*types.EmbedVisitorSessionItem, 0)
-	err := r.db.WithContext(ctx).
-		Table("sessions AS s").
-		Select(`s.id, s.title, s.created_at, s.updated_at,
+	fields := `s.id, s.title, s.created_at, s.updated_at,
 			EXISTS (
 				SELECT 1 FROM messages m
 				WHERE m.session_id = s.id AND m.deleted_at IS NULL
-			) AS has_messages`).
+			) AS has_messages`
+	if dialect.IsSQLite(r.db) {
+		// Bind exactly the text used by ORDER BY. Reformatting an equal
+		// timestamp can otherwise repeat or skip legacy rows on the next page.
+		fields += ", CAST(s.updated_at AS TEXT) AS cursor_time"
+	}
+	query := r.db.WithContext(ctx).Table("sessions AS s").Select(fields).
 		Where("s.tenant_id = ? AND s.user_id = ? AND s.user_id <> '' "+
-			"AND s.description = ? AND s.kind = '' AND s.deleted_at IS NULL",
-			tenantID, ownerID, description).
-		Order("s.updated_at DESC, s.id DESC").
-		Limit(limit).
-		Scan(&items).Error
+			"AND s.description = ? AND s.kind = '' AND s.deleted_at IS NULL", tenantID, ownerID, description)
+	if len(before) > 0 {
+		cursor := before[0]
+		if len(before) != 1 || cursor.ID == "" || cursor.UpdatedAt.IsZero() {
+			return nil, stderrors.New("invalid session cursor")
+		}
+		var timestamp any = cursor.UpdatedAt
+		if dialect.IsSQLite(r.db) && cursor.SQLiteTime != "" {
+			timestamp = cursor.SQLiteTime
+		}
+		query = query.Where("(s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))", timestamp, timestamp, cursor.ID)
+	}
+	err := query.Order("s.updated_at DESC, s.id DESC").Limit(limit).Scan(&items).Error
 	if err != nil {
 		return nil, err
 	}

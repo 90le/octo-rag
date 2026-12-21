@@ -350,12 +350,12 @@ func (s *sessionService) SetSessionOwnerID(ctx context.Context, tenantID uint64,
 // ListEmbedVisitorSessions returns sessions strictly owned by a host-bound
 // embed visitor within one embed channel, newest first.
 func (s *sessionService) ListEmbedVisitorSessions(
-	ctx context.Context, tenantID uint64, ownerID, channelDescription string, limit int,
+	ctx context.Context, tenantID uint64, ownerID, channelDescription string, limit int, before ...types.EmbedSessionCursor,
 ) ([]*types.EmbedVisitorSessionItem, error) {
 	if tenantID == 0 || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(channelDescription) == "" {
 		return []*types.EmbedVisitorSessionItem{}, nil
 	}
-	return s.sessionRepo.ListByExactOwnerAndDescription(ctx, tenantID, ownerID, channelDescription, limit)
+	return s.sessionRepo.ListByExactOwnerAndDescription(ctx, tenantID, ownerID, channelDescription, limit, before...)
 }
 
 // GetSessionsByTenant retrieves all sessions for the current tenant

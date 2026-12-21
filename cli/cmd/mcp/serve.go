@@ -22,6 +22,11 @@ MCP handshake and exits with auth.unauthenticated if neither a profile
 nor environment credentials are available. It exposes read and chat
 tools. Chat requests may create sessions and persist messages.
 
+A JWT session_ask can require human input, tool approval or OAuth.
+MCP cannot answer those prompts. The tool returns operation.failed with
+detail.interaction_required and the available session and message IDs.
+Review the original conversation in Octo. Do not resubmit the request.
+
 To register with your MCP client, add an entry pointing at this binary
 under "mcpServers":
 
@@ -54,7 +59,8 @@ Consult your MCP client's documentation for the exact config-file location.`,
 		},
 		Warnings: []string{
 			"this is a long-running stdio server, not a one-shot command — register it in your MCP client (command: octo-rag, args: [mcp, serve])",
-			"exits with auth.unauthenticated at startup if no profile is configured",
+			"exits with auth.unauthenticated if no profile or environment credentials are configured",
+			"JWT session_ask prompts require human review in the original Octo session. MCP cannot approve or resume them. Do not resend.",
 		},
 	})
 	return cmd

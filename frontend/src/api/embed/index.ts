@@ -300,11 +300,21 @@ export async function getEmbedConfig(channelId: string, token: string) {
   )
 }
 
-export async function listEmbedSessions(channelId: string, token: string, limit = 30) {
-  const qs = typeof limit === 'number' && limit > 0 ? `?limit=${limit}` : ''
-  return get<{ success: boolean; data: { sessions: EmbedVisitorSessionItem[] } }>(
-    `/api/v1/embed/${channelId}/sessions${qs}`,
-    { headers: { Authorization: `Embed ${token}` } },
+export interface EmbedSessionPage {
+  sessions: EmbedVisitorSessionItem[]
+  // Older servers return only sessions.
+  next_cursor?: string
+  has_more?: boolean
+}
+
+export async function listEmbedSessions(channelId: string, token: string, limit = 30, cursor = '') {
+  const params: string[] = []
+  if (Number.isFinite(limit) && limit > 0) params.push('limit=' + limit)
+  if (cursor) params.push('cursor=' + encodeURIComponent(cursor))
+  const qs = params.join('&')
+  return get<{ success: boolean; data: EmbedSessionPage }>(
+    `/api/v1/embed/${channelId}/sessions${qs ? '?' + qs : ''}`,
+    { headers: { Authorization: `Embed ${token}` }, timeout: 15_000 },
   )
 }
 

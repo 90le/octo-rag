@@ -1518,14 +1518,10 @@ func (s *Service) releaseWSLeader(channelID string) {
 		return
 	}
 	key := RedisKeyLeader + channelID
-	// Only delete if we own it (compare-and-delete via Lua).
-	script := redis.NewScript(`
-		if redis.call('GET', KEYS[1]) == ARGV[1] then
-			return redis.call('DEL', KEYS[1])
-		end
-		return 0
-	`)
-	script.Run(context.Background(), s.redis, []string{key}, s.instanceID)
+	// The shared Redis helper owns a package-level compare-and-delete script.
+	if _, err := redislock.Release(context.Background(), s.redis, key, s.instanceID); err != nil {
+		logger.Warnf(context.Background(), "[IM] Leader release failed for %s: %v", channelID, err)
+	}
 }
 
 // wsLeaderRenewLoop periodically refreshes the leader lock TTL.
@@ -1538,16 +1534,9 @@ func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID string) {
 	for {
 		select {
 		case <-ticker.C:
-			// Only renew if we still own the lock.
-			script := redis.NewScript(`
-				if redis.call('GET', KEYS[1]) == ARGV[1] then
-					redis.call('PEXPIRE', KEYS[1], ARGV[2])
-					return 1
-				end
-				return 0
-			`)
-			result, err := script.Run(ctx, s.redis, []string{key}, s.instanceID, wsLeaderTTL.Milliseconds()).Int64()
-			if err != nil || result == 0 {
+			// Compare ownership and renew atomically using the shared Lua script.
+			renewed, err := redislock.Renew(ctx, s.redis, key, s.instanceID, wsLeaderTTL)
+			if err != nil || !renewed {
 				logger.Warnf(context.Background(),
 					"[IM] Lost leadership for channel %s, stopping adapter and scheduling recovery", channelID)
 				s.handleWSLeadershipLoss(channelID)
@@ -2226,7 +2215,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		s.sessionService.GenerateTitleAsync(sessionCtx, &sessionForTitle, query, titleModelID, nil)
 	}
 
-	s.persistIMLastRequestState(sessionCtx, session.ID, agentID, customAgent, nil)
+	// Freeze the request before the worker can mutate its agent config.
+	// Rejected turns must leave the previous conversation defaults intact.
+	lastState := buildIMLastRequestState(agentID, customAgent, nil)
 
 	// 5. Enqueue the QA request into the bounded worker pool.
 	// The worker pool controls LLM concurrency and provides backpressure.
@@ -2259,6 +2250,8 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		})
 		return nil
 	}
+
+	s.persistIMLastRequestState(sessionCtx, session.ID, lastState)
 
 	if pos > 0 && channel.shouldNotifyQueue() {
 		logger.Infof(ctx, "[IM] Enqueued: user=%s pos=%d depth=%d", msg.UserID, pos, s.qaQueue.Metrics().Depth)
@@ -2310,8 +2303,7 @@ func emptyIncomingMessageReply(msg *IncomingMessage) (string, bool) {
 	}
 }
 
-func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID, agentID string, customAgent *types.CustomAgent, kbIDs []string) {
-	state := buildIMLastRequestState(agentID, customAgent, kbIDs)
+func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID string, state *types.SessionLastRequestState) {
 	if err := s.sessionService.UpdateSessionLastRequestState(logger.CloneContext(context.WithoutCancel(ctx)), sessionID, state); err != nil {
 		logger.Warnf(ctx, "[IM] persist last_request_state failed for session %s: %v", sessionID, err)
 	}
@@ -2984,6 +2976,9 @@ func imInitialSessionTitle(msg *IncomingMessage, identityTitle func(*IncomingMes
 // QueryPaged) relies on this one-mapping-per-session property; if this ever
 // re-maps an existing session, that JOIN needs a one-row-per-session guard.
 func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID string, imChannelID string) (*ChannelSession, error) {
+	if msg.Platform != platformOcto {
+		return s.resolveNonOctoSession(ctx, msg, tenantID, agentID, imChannelID, "")
+	}
 	if msg.hasOctoIdentity() {
 		return s.resolveOctoIdentitySession(ctx, msg, tenantID, agentID, imChannelID)
 	}
@@ -3065,45 +3060,82 @@ func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, 
 // same thread share the same session. Top-level messages use their own ID as
 // ThreadID, creating a new session per top-level message.
 func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID string, imChannelID string) (*ChannelSession, error) {
-	threadID := msg.ThreadID
-	if threadID == "" {
-		// Defense-in-depth: frontend blocks thread mode for unsupported platforms,
-		// but if ThreadID is somehow empty, fall back to user-mode resolution
-		// to avoid creating a shared session for all empty-thread messages.
-		logger.Warnf(ctx, "[IM] Thread mode but ThreadID is empty (platform=%s chat=%s), falling back to user session", msg.Platform, msg.ChatID)
-		return s.resolveUserSession(ctx, msg, tenantID, agentID, imChannelID)
+	if msg.Platform == platformOcto {
+		// Native Octo admission requires a per-user identity, never a thread.
+		return nil, ErrScopeDenied
 	}
+	return s.resolveNonOctoSession(ctx, msg, tenantID, agentID, imChannelID, msg.ThreadID)
+}
 
-	var cs ChannelSession
-	result := s.db.Where(
-		"platform = ? AND chat_id = ? AND thread_id = ? AND tenant_id = ? AND agent_id = ? AND deleted_at IS NULL",
-		string(msg.Platform), msg.ChatID, threadID, tenantID, agentID,
-	).First(&cs)
-
-	if result.Error == nil {
-		return &cs, nil
+// resolveNonOctoSession applies the same checks in both directions when
+// user mode and an empty thread ID address the same per-user mapping.
+func (s *Service) resolveNonOctoSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID, imChannelID, threadID string) (*ChannelSession, error) {
+	// Both unique indexes omit im_channel_id. Check the owner of a
+	// matching tuple, including the winner of a concurrent insert. Another
+	// bot's mapping must never be reused or archived by this request.
+	lookup := func() (*ChannelSession, error) {
+		var row ChannelSession
+		query := s.db.WithContext(ctx).Where(
+			"platform = ? AND chat_id = ? AND tenant_id = ? AND agent_id = ? AND deleted_at IS NULL",
+			string(msg.Platform), msg.ChatID, tenantID, agentID,
+		)
+		if threadID == "" {
+			query = msg.Platform.scopeUserSession(query.Where("user_id = ?", msg.UserID), imChannelID)
+		} else {
+			query = query.Where("thread_id = ?", threadID)
+		}
+		if err := query.First(&row).Error; err != nil {
+			return nil, err
+		}
+		if row.IMChannelID != imChannelID || row.Status != "active" {
+			return nil, ErrScopeDenied
+		}
+		if msg.executionScope == nil && len(row.Metadata) != 0 {
+			// A channel that lost its authorizer cannot inherit scoped history.
+			var meta map[string]json.RawMessage
+			if json.Unmarshal(row.Metadata, &meta) != nil || meta["execution_scope"] != nil {
+				return nil, ErrScopeDenied
+			}
+		}
+		return &row, nil
 	}
-
-	if result.Error != gorm.ErrRecordNotFound {
-		return nil, fmt.Errorf("query thread session: %w", result.Error)
+	previous, err := lookup()
+	if err == nil {
+		if sessionScopeMatches(previous, msg.executionScope) {
+			return previous, nil
+		}
+		// A new scope starts a new session. Retain the prior messages and
+		// archive only this exact mapping, not a concurrent replacement.
+		removed := s.db.WithContext(ctx).Where(
+			"tenant_id = ? AND im_channel_id = ? AND session_id = ? AND status = ?",
+			tenantID, imChannelID, previous.SessionID, "active",
+		).Delete(previous)
+		if removed.Error != nil {
+			return nil, removed.Error
+		}
+		if removed.RowsAffected != 1 {
+			return nil, ErrScopeDenied
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("query channel session: %w", err)
 	}
 
 	// Start untitled when there's text to summarise so it gets a content-based
 	// title after the first message; fall back to the chat/thread identity title.
-	title := imInitialSessionTitle(msg, buildThreadSessionTitle)
-
-	newSession := &types.Session{
-		TenantID:    tenantID,
-		Title:       title,
-		Description: fmt.Sprintf("Thread-based session from %s IM", msg.Platform),
+	identityTitle := buildThreadSessionTitle
+	description := fmt.Sprintf("Thread-based session from %s IM", msg.Platform)
+	if threadID == "" {
+		identityTitle = buildUserSessionTitle
+		description = fmt.Sprintf("Auto-created from %s IM integration", msg.Platform)
 	}
+	newSession := &types.Session{TenantID: tenantID, Title: imInitialSessionTitle(msg, identityTitle), Description: description}
 
 	createdSession, err := s.sessionService.CreateSession(ctx, newSession)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
 
-	cs = ChannelSession{
+	cs := ChannelSession{
 		Platform:    string(msg.Platform),
 		UserID:      msg.UserID, // record the first creator
 		ChatID:      msg.ChatID,
@@ -3112,24 +3144,25 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		TenantID:    tenantID,
 		AgentID:     agentID,
 		IMChannelID: imChannelID,
+		Metadata:    sessionScopeMetadata(msg.executionScope),
 	}
 
-	if err := s.db.Create(&cs).Error; err != nil {
+	if err := s.db.WithContext(ctx).Create(&cs).Error; err != nil {
 		// Unique constraint fallback for concurrent creation.
-		if delErr := s.db.Where("id = ?", createdSession.ID).Delete(createdSession).Error; delErr != nil {
+		if delErr := s.db.Where("id = ? AND tenant_id = ? AND NOT EXISTS (SELECT 1 FROM im_channel_sessions WHERE session_id = ? AND deleted_at IS NULL)", createdSession.ID, tenantID, createdSession.ID).Delete(createdSession).Error; delErr != nil {
 			logger.Warnf(ctx, "[IM] Failed to clean up orphaned session %s: %v", createdSession.ID, delErr)
 		}
-		var existing ChannelSession
-		if findErr := s.db.Where(
-			"platform = ? AND chat_id = ? AND thread_id = ? AND tenant_id = ? AND agent_id = ? AND deleted_at IS NULL",
-			string(msg.Platform), msg.ChatID, threadID, tenantID, agentID,
-		).First(&existing).Error; findErr != nil {
-			return nil, fmt.Errorf("create thread session: %w (lookup fallback: %v)", err, findErr)
+		existing, findErr := lookup()
+		if findErr != nil {
+			return nil, fmt.Errorf("create channel session: %w (lookup fallback: %w)", err, findErr)
 		}
-		return &existing, nil
+		if !sessionScopeMatches(existing, msg.executionScope) {
+			return nil, ErrScopeDenied
+		}
+		return existing, nil
 	}
 
-	logger.Infof(ctx, "[IM] Created new thread session: platform=%s thread=%s chat=%s -> session=%s",
+	logger.Infof(ctx, "[IM] Created new channel session: platform=%s thread=%s chat=%s -> session=%s",
 		msg.Platform, threadID, msg.ChatID, createdSession.ID)
 	return &cs, nil
 }

@@ -158,6 +158,9 @@ func runRefresh(ctx context.Context, opts *RefreshOptions, fopts *cmdutil.Format
 	if err != nil {
 		return err
 	}
+	if err := cmdutil.CheckProfileCredentials(store, c, name); err != nil {
+		return err
+	}
 	if _, err := cmdutil.RefreshAndPersist(ctx, store, refresherFor(c.Host), name); err != nil {
 		return err
 	}

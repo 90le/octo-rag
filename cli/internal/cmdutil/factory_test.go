@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -533,4 +534,54 @@ func TestOctoStatelessConnection(t *testing.T) {
 	assert.True(t, handled)
 	assert.Nil(t, c)
 	assert.Equal(t, 5, ExitCode(err))
+}
+
+type profileBackend struct{ *countingSecrets }
+
+func (*profileBackend) Ref(profile, key string) string { return "keychain://" + profile + "/" + key }
+
+func TestBuildClientRejectsPendingOrWrongBackendBeforeReading(t *testing.T) {
+	for _, profile := range []config.Profile{
+		{Host: "https://example.test", TokenRef: "file://demo/access"},
+		{Host: "https://example.test", APIKeyRef: "file://demo/api_key"},
+		{Host: "https://example.test", TokenRef: "keychain://demo/access", RefreshRef: "file://demo/refresh"},
+		{Host: "https://example.test", TokenRef: "keychain://demo/access", LoginPending: true},
+	} {
+		store := &profileBackend{&countingSecrets{MemStore: secrets.NewMemStore()}}
+		f := &Factory{Config: func() (*config.Config, error) {
+			return &config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": profile}}, nil
+		}, Secrets: func() (secrets.Store, error) { return store, nil }}
+		client, err := buildClient(f)
+		require.Error(t, err)
+		require.Nil(t, client)
+		require.Equal(t, CodeLocalKeychainDenied, AsError(err).Code)
+		require.Zero(t, store.gets)
+	}
+}
+
+func TestAutomaticRefreshRejectsProfileReplacement(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, "/api/v1/knowledge/demo", r.URL.Path)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	store := &profileBackend{&countingSecrets{MemStore: secrets.NewMemStore()}}
+	require.NoError(t, store.Set("demo", "access", "first-access"))
+	require.NoError(t, store.Set("demo", "refresh", "first-refresh"))
+	p := config.Profile{Host: server.URL, TokenRef: store.Ref("demo", "access"), RefreshRef: store.Ref("demo", "refresh"), User: "first"}
+	f := &Factory{Config: func() (*config.Config, error) {
+		return &config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": p}}, nil
+	}, Secrets: func() (secrets.Store, error) { return store, nil }}
+	client, err := buildClient(f)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.gets)
+	p.User = "replacement"
+	require.NoError(t, store.Set("demo", "refresh", "replacement-refresh"))
+	_, err = client.GetKnowledge(t.Context(), "demo")
+	require.Error(t, err)
+	require.Equal(t, CodeLocalKeychainDenied, ClassifyHTTPError(err))
+	require.Equal(t, 1, store.gets, "a stale client must never load another account's refresh token")
+	require.Equal(t, int32(1), requests.Load(), "no refresh or replay is allowed")
 }

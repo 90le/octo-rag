@@ -6,7 +6,8 @@
 
 - 默认监听 `:8090`（`GET /health` 健康检查）。
 - `POST /v1/embeddings` 要求提供 Bearer 凭据并转发给上游；接受模型 `qwen3-vl-embedding`，支持单条字符串、最多 64 条非空字符串批量、单轮文本 `user` 消息或批量独立单轮对话。
-- 输入按每组 10 条分批转发，要求返回向量维度为 2560。
+- 单次请求体最多 1 MiB。仅接受单个十进制 `Content-Length`，不接受分块传输。长度无效返回 400，本地或上游拒绝超大请求时返回 413。
+- 输入按每组 10 条分批转发，每批上游响应最多 2 MiB，要求返回向量维度为 2560。响应越界或向量含非有限数值时返回 502，不回显上游正文。
 
 ## 沙箱准入限制（`sandbox-limit.py`）
 
@@ -28,5 +29,6 @@
 ```text
 python -B -m unittest -v test_embedding_adapter
 python -B -m unittest -v test_sandbox_limit
+python -B -m unittest -v test_compose_guard
 bash test-release-clean.sh
 ```

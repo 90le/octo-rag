@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -545,6 +548,7 @@ func TestTool_AgentList(t *testing.T) {
 func TestTool_SessionAsk(t *testing.T) {
 	svc := &fakeSvc{
 		agentEvents: []*sdk.AgentStreamResponse{
+			{ID: "request", ResponseType: "agent_query", Done: true, Data: map[string]any{"assistant_message_id": "reply"}},
 			{ResponseType: sdk.AgentResponseTypeAnswer, Content: "result"},
 			{ResponseType: sdk.AgentResponseTypeToolCall, ID: "c1", Content: "knowledge_search"},
 			{ResponseType: sdk.AgentResponseTypeComplete, Done: true},
@@ -556,6 +560,7 @@ func TestTool_SessionAsk(t *testing.T) {
 	if len(out.Events) != 1 || out.Events[0].ResponseType != "answer" || out.Events[0].Content != "result" {
 		t.Errorf("default events=%+v", out.Events)
 	}
+	require.Equal(t, "reply", out.AssistantMessageID)
 	if out.AgentID != "ag1" {
 		t.Errorf("agent_id = %q", out.AgentID)
 	}
@@ -733,5 +738,74 @@ func TestToolAnnotations_AllToolsHaveExpectedHints(t *testing.T) {
 			assert.Equal(t, want.idempotent, a.IdempotentHint, "IdempotentHint")
 			assert.Equal(t, want.openWorld, derefBool(a.OpenWorldHint), "OpenWorldHint")
 		})
+	}
+}
+
+func TestSessionAskInteractiveJWTStopsAtPromptWithoutReplaying(t *testing.T) {
+	for _, kind := range []string{"agent_prompt_required", "tool_approval_required", "mcp_oauth_required", "run_suspended", "complete"} {
+		t.Run(kind, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, "/api/v1/agent-chat/session", r.URL.Path)
+				assert.Equal(t, "Bearer synthetic-session", r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"response_type":"agent_query","id":"request","assistant_message_id":"reply","done":true}`+"\n\n")
+				_, _ = io.WriteString(w, "data: "+`{"response_type":"`+kind+`","data":{"request":"private prompt","suspended":{"pending_id":"private ID"}}}`+"\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+				}
+			}))
+			defer server.Close()
+			c, _ := newTestServer(t, sdk.NewClient(server.URL, sdk.WithBearerToken("synthetic-session")))
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result, err := c.CallTool(ctx, &mcpsdk.CallToolParams{Name: "session_ask", Arguments: map[string]any{
+				"agent_id": "agent", "session_id": "session", "query": "question", "verbose": true,
+			}})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			raw, err := json.Marshal(result.StructuredContent)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "private")
+			require.NotContains(t, string(raw), "synthetic-session")
+			var details struct {
+				Type      string         `json:"type"`
+				Retryable *bool          `json:"retryable"`
+				Detail    map[string]any `json:"detail"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &details))
+			require.Equal(t, "operation.failed", details.Type)
+			require.NotNil(t, details.Retryable)
+			require.False(t, *details.Retryable)
+			require.Equal(t, "session", details.Detail["session_id"])
+			require.Equal(t, "reply", details.Detail["assistant_message_id"])
+			require.Equal(t, true, details.Detail["interaction_required"])
+			require.Equal(t, kind, details.Detail["event"])
+			require.Equal(t, int32(1), requests.Load())
+		})
+	}
+}
+
+func TestSessionAskFailedStreamRetainsAssistantID(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("stream disconnected"), sdk.NewSSEStreamError("failed")} {
+		svc := &fakeSvc{agentStreamErr: failure, agentEvents: []*sdk.AgentStreamResponse{
+			{ID: "request", ResponseType: "agent_query", AssistantMessageID: "reply", Done: true},
+			{ResponseType: sdk.AgentResponseTypeAnswer, Content: "partial"},
+		}}
+		c, _ := newTestServer(t, svc)
+		result, err := c.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "session_ask", Arguments: map[string]any{"agent_id": "agent", "query": "question"}})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		b, err := json.Marshal(result.StructuredContent)
+		require.NoError(t, err)
+		var v struct {
+			Detail map[string]any `json:"detail"`
+		}
+		require.NoError(t, json.Unmarshal(b, &v))
+		require.Equal(t, "sess_auto", v.Detail["session_id"])
+		require.Equal(t, "reply", v.Detail["assistant_message_id"])
 	}
 }

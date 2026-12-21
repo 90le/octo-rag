@@ -7,6 +7,7 @@ export default {
     historyClear: "Clear local history",
     historyClearConfirm: "Clear this browser’s history and start a new chat? Server messages will be kept.",
     historyRetry: "Retry",
+    historyMore: "Load earlier chats",
     historyLoadFailed: "Could not open the chat. Please try again.",
     historyUnavailable: "This chat is no longer available and was removed from local history.",
 

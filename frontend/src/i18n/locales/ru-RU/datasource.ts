@@ -1285,6 +1285,7 @@ export default {
     historyClear: "Очистить локальную историю",
     historyClearConfirm: "Очистить историю и начать новый чат? Сообщения на сервере сохранятся.",
     historyRetry: "Повторить",
+    historyMore: "Загрузить предыдущие чаты",
     historyLoadFailed: "Не удалось открыть чат. Повторите попытку.",
     historyUnavailable: "Чат недоступен и удалён из локальной истории.",
 

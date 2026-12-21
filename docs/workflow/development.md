@@ -204,7 +204,7 @@ python3 scripts/check_docs.py
 - 新增产品专用智能体工具时，先检查是否已有同用途的核心工具。知识范围内的单个读取工具通过 `AgentToolExtensions.knowledge` 注册，让核心完成过滤、审批和追踪。业务组单独核对每个工具的权限。投递能力取自当轮上下文。同步测试无扩展、空范围、撤权和重复注册。
 - 新增工作区 API 时，按[扩展说明](../product/architecture.md#渠道和工作区扩展)将专有路由接入 `workspaceRoutes`。同时验证扩展可独立装配、注册顺序不影响权限、缺少必需依赖会报错。职责落在现有上游接口的行为继续复用原实现。
 - 产品身份和 fork 专属的配置由 `scripts/check_octo_identity.py` 守着：移植时保留 Octo 一侧，有意改动时在同一个提交里更新清单。
-- 仓库里保留的上游发布流水线和交付配置（Docker Hub 镜像、Helm chart、根目录 Compose）不属于 Octo 的交付路径，见 [构建与部署](../ops/deploy.md)。
+- 仓库里保留的上游发布流水线和交付配置（Docker Hub 镜像、Helm chart、根目录 Compose）不属于 Octo 的交付路径，见 [构建与部署](../ops/deploy.md)。上游 Docker 工作流仅授予仓库内容读取权限。更新 Action 时核对发布标签和完整提交号，同步修改版本注释，保留仅上游仓库执行的条件。
 
 ### 六语言文件迁移
 

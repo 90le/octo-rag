@@ -3,6 +3,7 @@ package cmdutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/Tencent/WeKnora/cli/internal/secrets"
@@ -88,6 +89,57 @@ func TestRefreshAndPersistHappyPathRefreshesAndPersists(t *testing.T) {
 	assert.Equal(t, "stored-refresh", refresher.gotToken)
 	assert.Equal(t, "new-access", access)
 	require.Len(t, store.sets, 2)
-	assert.Equal(t, [2]string{"access", "new-access"}, store.sets[0])
-	assert.Equal(t, [2]string{"refresh", "new-refresh"}, store.sets[1])
+	assert.Equal(t, [2]string{"refresh", "new-refresh"}, store.sets[0])
+	assert.Equal(t, [2]string{"access", "new-access"}, store.sets[1])
+}
+
+type interruptedRotation struct {
+	*secrets.MemStore
+	failKey  string
+	attempts []string
+}
+
+func (s *interruptedRotation) Set(profile, key, value string) error {
+	s.attempts = append(s.attempts, key)
+	if key == s.failKey {
+		return fmt.Errorf("backend exposed %s", value)
+	}
+	return s.MemStore.Set(profile, key, value)
+}
+
+func TestRefreshAndPersistRecoversAfterSlotFailure(t *testing.T) {
+	for _, key := range []string{"access", "refresh"} {
+		t.Run(key, func(t *testing.T) {
+			store := &interruptedRotation{MemStore: secrets.NewMemStore(), failKey: key}
+			require.NoError(t, store.MemStore.Set("demo", "access", "old-access"))
+			require.NoError(t, store.MemStore.Set("demo", "refresh", "old-refresh"))
+			refresher := &stubRefresher{resp: &sdk.RefreshTokenResponse{Success: true, AccessToken: "next-access", RefreshToken: "next-refresh"}}
+			token, err := RefreshAndPersist(t.Context(), store, refresher, "demo")
+			require.Error(t, err)
+			require.Empty(t, token)
+			require.NotContains(t, err.Error(), "next-")
+			wrapped := WrapHTTP(fmt.Errorf("transport: %w", err), "request")
+			require.Equal(t, CodeLocalKeychainDenied, wrapped.Code)
+			require.NotContains(t, ErrorToDetail(wrapped).Message, "next-")
+			access, err := store.Get("demo", "access")
+			require.NoError(t, err)
+			require.Equal(t, "old-access", access)
+			refresh, err := store.Get("demo", "refresh")
+			require.NoError(t, err)
+			if key == "refresh" {
+				require.Equal(t, []string{"refresh"}, store.attempts)
+				require.Equal(t, "old-refresh", refresh)
+				return
+			}
+			require.Equal(t, []string{"refresh", "access"}, store.attempts)
+			require.Equal(t, "next-refresh", refresh)
+			require.Contains(t, wrapped.Hint, "auth refresh")
+			store.failKey = ""
+			refresher.resp = &sdk.RefreshTokenResponse{Success: true, AccessToken: "final-access", RefreshToken: "final-refresh"}
+			token, err = RefreshAndPersist(t.Context(), store, refresher, "demo")
+			require.NoError(t, err)
+			require.Equal(t, "next-refresh", refresher.gotToken)
+			require.Equal(t, "final-access", token)
+		})
+	}
 }

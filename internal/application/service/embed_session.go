@@ -238,6 +238,59 @@ func VerifyEmbedSessionHandleForVisitor(ch *types.EmbedChannel, sessionID, visit
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) == 1
 }
 
+// A cursor is only a sort position, never a session handle. Bind it to
+// the authenticated owner and channel generation without including either
+// visitor identifiers or reusable credentials in the query string.
+func embedSessionCursorMAC(ch *types.EmbedChannel, ownerID, payload string) ([]byte, error) {
+	key := utils.SystemHMACKey()
+	if len(key) == 0 || ch == nil || ch.TenantID == 0 || ch.ID == "" || ownerID == "" {
+		return nil, errors.New("embed session cursor unavailable")
+	}
+	mac := hmac.New(sha256.New, key)
+	if err := json.NewEncoder(mac).Encode([]string{"embed-cursor:v1", fmt.Sprint(ch.TenantID), ch.ID, ch.PublishToken, ownerID, payload}); err != nil {
+		return nil, err
+	}
+	return mac.Sum(nil), nil
+}
+
+// SignEmbedSessionCursor signs the last returned row, never the look-ahead row.
+func SignEmbedSessionCursor(ch *types.EmbedChannel, ownerID string, row *types.EmbedVisitorSessionItem) (string, error) {
+	if row == nil || row.ID == "" || row.UpdatedAt.IsZero() {
+		return "", errors.New("missing session cursor boundary")
+	}
+	raw, err := json.Marshal(types.EmbedSessionCursor{ID: row.ID, UpdatedAt: row.UpdatedAt, SQLiteTime: row.SQLiteTime})
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	signature, err := embedSessionCursorMAC(ch, ownerID, payload)
+	if err != nil {
+		return "", err
+	}
+	return payload + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// ParseEmbedSessionCursor verifies the token before parsing the page boundary.
+func ParseEmbedSessionCursor(ch *types.EmbedChannel, ownerID, raw string) (types.EmbedSessionCursor, bool) {
+	var cursor types.EmbedSessionCursor
+	if len(raw) > 768 {
+		return cursor, false
+	}
+	payload, provided, ok := strings.Cut(raw, ".")
+	if !ok || payload == "" || provided == "" {
+		return cursor, false
+	}
+	mac, err := embedSessionCursorMAC(ch, ownerID, payload)
+	if err != nil || !hmac.Equal([]byte(provided), []byte(base64.RawURLEncoding.EncodeToString(mac))) {
+		return cursor, false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil || json.Unmarshal(decoded, &cursor) != nil || cursor.ID == "" || cursor.UpdatedAt.IsZero() {
+		return types.EmbedSessionCursor{}, false
+	}
+	return cursor, true
+}
+
 // IssuePreviewSession mints a short-lived session token for management UI preview.
 func (s *embedChannelService) IssuePreviewSession(
 	ctx context.Context, tenantID uint64, channelID string,

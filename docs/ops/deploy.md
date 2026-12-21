@@ -133,6 +133,8 @@ docker build --network=host \
 - 占位默认值（`:-`，启动前必须替换为本仓库构建镜像）：`OCTO_APP_IMAGE`、`OCTO_UI_IMAGE`、`OCTO_DOCREADER_IMAGE`。
 - 固定安全基线：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`、`OCTO_PRESERVE_DELETING_KNOWLEDGE=false`、`WEKNORA_SANDBOX_DOCKER_ENABLED=false`。
 
+Redis 启动时从标准输入读取口令配置，健康检查通过 `REDISCLI_AUTH` 认证。Neo4j 健康检查从运行环境中的 `NEO4J_AUTH` 读取账号和口令，在容器内交给 `cypher-shell`。两项检查均不把口令放入命令行。容器环境仍包含凭据，应限制容器检查和日志访问权限。
+
 可用 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_MB` 和 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_GB` 设置新空间配额。MB 为正数时优先，各项以系统设置中已保存的值为准。详见[新空间的存储配额](../product/configuration.md#新空间的存储配额)。
 
 ### 启动前核对环境和旧卷

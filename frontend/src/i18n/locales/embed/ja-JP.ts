@@ -866,6 +866,7 @@ export default {
     "historyClearConfirm": "履歴を消去して新しいチャットを開始しますか？サーバーのメッセージは保持されます。",
     "historyEmpty": "保存済みのチャットはありません",
     "historyHint": "最新 30 件をこのブラウザーに保存します。履歴を消去してもサーバーのメッセージは削除されません。",
+    "historyMore": "以前のチャットを読み込む",
     "historyLoadFailed": "チャットを開けませんでした。もう一度お試しください。",
     "historyRetry": "再試行",
     "historyUnavailable": "このチャットは利用できないため、ローカル履歴から削除しました。",

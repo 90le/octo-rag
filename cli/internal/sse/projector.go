@@ -103,6 +103,23 @@ func (p *Projector) Agent(r *sdk.AgentStreamResponse) (ProjectedEvent, bool) {
 		return ProjectedEvent{}, false
 	}
 	p.seen = true
+	// Keep the persisted turn identity even if the caller filters out the
+	// lifecycle frame. Some servers send only the nested agent_query fields.
+	if p.sessionID == "" {
+		p.sessionID = r.SessionID
+	}
+	if p.assistantMessageID == "" {
+		p.assistantMessageID = r.AssistantMessageID
+	}
+	switch r.ResponseType {
+	case "agent_query", "agent_prompt_required", "tool_approval_required", "mcp_oauth_required", "run_suspended":
+		if p.sessionID == "" {
+			p.sessionID, _ = r.Data["session_id"].(string)
+		}
+		if p.assistantMessageID == "" {
+			p.assistantMessageID, _ = r.Data["assistant_message_id"].(string)
+		}
+	}
 	if r.ResponseType == sdk.AgentResponseTypeComplete {
 		p.done = true
 	}
@@ -120,11 +137,13 @@ func (p *Projector) Agent(r *sdk.AgentStreamResponse) (ProjectedEvent, bool) {
 		return ProjectedEvent{}, false
 	}
 	event := ProjectedEvent{
-		ID:           r.ID,
-		ResponseType: string(r.ResponseType),
-		Content:      r.Content,
-		Done:         r.Done,
-		Data:         r.Data,
+		ID:                 r.ID,
+		ResponseType:       string(r.ResponseType),
+		SessionID:          r.SessionID,
+		AssistantMessageID: r.AssistantMessageID,
+		Content:            r.Content,
+		Done:               r.Done,
+		Data:               r.Data,
 	}
 	if p.reference {
 		event.KnowledgeReferences = format.IndexReferences(r.KnowledgeReferences, p.fallbackKBID)

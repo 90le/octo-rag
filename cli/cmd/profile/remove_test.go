@@ -2,6 +2,8 @@ package profilecmd
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
 	"github.com/Tencent/WeKnora/cli/internal/secrets"
 	"github.com/Tencent/WeKnora/cli/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 // seedStore returns a MemStore pre-loaded with sentinel values for every
@@ -201,5 +204,46 @@ func TestRemove_Current_TTY_PromptNo(t *testing.T) {
 	}
 	if got, _ := config.Load(); got.CurrentProfile != "production" {
 		t.Errorf("aborted remove must not mutate config")
+	}
+}
+
+func TestRemoveDeleteFailureKeepsCurrentProfileForRetry(t *testing.T) {
+	for _, key := range []string{"tokens.json", "api_key"} {
+		t.Run(key, func(t *testing.T) {
+			root := testutil.XDGTempDir(t)
+			out, _ := iostreams.SetForTest(t)
+			store, err := secrets.NewFileStore()
+			require.NoError(t, err)
+			p := config.Profile{Host: "https://example.test"}
+			if key == "api_key" {
+				p.APIKeyRef = store.Ref("demo", key)
+			} else {
+				p.TokenRef, p.RefreshRef = store.Ref("demo", "access"), store.Ref("demo", "refresh")
+			}
+			require.NoError(t, config.Save(&config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": p}}))
+			path := filepath.Join(root, "weknora", "secrets", "demo", key)
+			require.NoError(t, os.MkdirAll(path, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "block"), nil, 0o600))
+			remove := func() error {
+				return runRemove(&RemoveOptions{Yes: true}, &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}, "demo", store, &testutil.ConfirmPrompter{})
+			}
+			err = remove()
+			require.Error(t, err)
+			require.Equal(t, cmdutil.CodeLocalKeychainDenied, cmdutil.AsError(err).Code)
+			require.Empty(t, out.String())
+			saved, err := config.Load()
+			require.NoError(t, err)
+			require.Equal(t, "demo", saved.CurrentProfile)
+			require.Equal(t, p, saved.Profiles["demo"])
+			require.NoError(t, os.Remove(filepath.Join(path, "block")))
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0o600))
+			require.NoError(t, remove())
+			require.NoFileExists(t, path)
+			saved, err = config.Load()
+			require.NoError(t, err)
+			require.Empty(t, saved.CurrentProfile)
+			require.NotContains(t, saved.Profiles, "demo")
+		})
 	}
 }

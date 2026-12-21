@@ -866,6 +866,7 @@ export default {
     "historyClearConfirm": "Clear this browser’s history and start a new chat? Server messages will be kept.",
     "historyEmpty": "No saved chats",
     "historyHint": "The latest 30 chats are saved in this browser only. Clearing history does not delete server messages.",
+    "historyMore": "Load earlier chats",
     "historyLoadFailed": "Could not open the chat. Please try again.",
     "historyRetry": "Retry",
     "historyUnavailable": "This chat is no longer available and was removed from local history.",

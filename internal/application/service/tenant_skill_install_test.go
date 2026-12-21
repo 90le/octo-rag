@@ -3304,7 +3304,7 @@ func (s *installSessionService) SetSessionOwnerID(context.Context, uint64, strin
 }
 
 func (s *installSessionService) ListEmbedVisitorSessions(
-	context.Context, uint64, string, string, int,
+	context.Context, uint64, string, string, int, ...types.EmbedSessionCursor,
 ) ([]*types.EmbedVisitorSessionItem, error) {
 	return nil, nil
 }

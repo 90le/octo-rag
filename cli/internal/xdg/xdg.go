@@ -41,13 +41,19 @@ func Path(envVar, fallbackDir string, parts ...string) (string, error) {
 // On any failure after the tmp is created, the tmp is cleaned up so we don't
 // litter the dir with `*.tmp.NNNN` artifacts on crash / cross-device errors.
 func WriteAtomicYAML(p string, v any) error {
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("mkdir %s: %w", dir, err)
-	}
 	data, err := yaml.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
+	}
+	return WriteAtomic(p, data)
+}
+
+// WriteAtomic publishes a complete private file in the same directory so
+// readers cannot observe a truncated value during credential rotation.
+func WriteAtomic(p string, data []byte) error {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 	// CreateTemp picks a unique name in dir so concurrent calls never collide
 	// on a shared `<p>.tmp`. Pattern reserves the suffix slot.
@@ -66,6 +72,10 @@ func WriteAtomicYAML(p string, v any) error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write %s: %w", tmpName, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync %s: %w", tmpName, err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", tmpName, err)

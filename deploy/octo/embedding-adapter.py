@@ -1,5 +1,6 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -9,6 +10,8 @@ import urllib.request
 
 MODEL = 'qwen3-vl-embedding'
 DIMENSIONS = 2560
+MAX_REQUEST_BYTES = 1 << 20
+MAX_RESPONSE_BYTES = 2 << 20  # Per upstream batch of up to ten vectors.
 
 
 def configured_upstream():
@@ -90,12 +93,22 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization', '')
         if not auth.startswith('Bearer ') or not auth[7:].strip():
             return self.reply(401, {'error': 'Bearer credential required'})
+        lengths = self.headers.get_all('Content-Length', [])
+        if self.headers.get('Transfer-Encoding') or len(lengths) != 1:
+            return self.reply(400, {'error': 'expected one Content-Length'})
+        raw = lengths[0].strip()
+        if not raw.isascii() or not raw.isdecimal():
+            return self.reply(400, {'error': 'invalid Content-Length'})
+        raw = raw.lstrip('0') or '0'
+        if len(raw) > len(str(MAX_REQUEST_BYTES)) or int(raw) > MAX_REQUEST_BYTES:
+            return self.reply(413, {'error': 'request too large'})
+        length = int(raw)
         try:
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 1048576:
-                return self.reply(413, {'error': 'request too large'})
-            data = json.loads(self.rfile.read(length))
-        except (ValueError, UnicodeDecodeError):
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return self.reply(400, {'error': 'incomplete JSON request'})
+            data = json.loads(body)
+        except (ValueError, RecursionError):
             return self.reply(400, {'error': 'invalid JSON request'})
         texts = request_texts(data)
         if texts is None:
@@ -111,7 +124,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.upstream, data=json.dumps(body).encode(),
                     headers={'Authorization': auth, 'Content-Type': 'application/json'})
                 with UPSTREAM_OPENER.open(req, timeout=55) as response:
-                    out = json.load(response)
+                    payload = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(payload) > MAX_RESPONSE_BYTES:
+                        raise ValueError('upstream response too large')
+                    out = json.loads(payload)
                 embeddings = out.get('output', {}).get('embeddings', [])
                 if len(embeddings) != len(batch):
                     raise ValueError('embedding count mismatch')
@@ -120,19 +136,25 @@ class Handler(BaseHTTPRequestHandler):
                     index = embedding.get('index', embedding.get('text_index', i))
                     vector = embedding.get('embedding', [])
                     if (type(index) is not int or not 0 <= index < len(batch) or
-                            not isinstance(vector, list) or len(vector) != DIMENSIONS):
+                            not isinstance(vector, list) or len(vector) != DIMENSIONS or
+                            not all(type(x) in (int, float) and math.isfinite(x) for x in vector)):
                         raise ValueError('invalid vector')
                     indices.append(index)
                     vectors.append({'object': 'embedding', 'index': start + index, 'embedding': vector})
                 if sorted(indices) != list(range(len(batch))):
                     raise ValueError('duplicate or missing index')
-                usage += out.get('usage', {}).get('total_tokens', 0)
+                tokens = out.get('usage', {}).get('total_tokens', 0)
+                if type(tokens) is not int or tokens < 0:
+                    raise ValueError('invalid token usage')
+                usage += tokens
             self.reply(200, {'object': 'list', 'model': MODEL,
                              'data': sorted(vectors, key=lambda e: e['index']),
                              'usage': {'prompt_tokens': usage, 'total_tokens': usage}})
         except urllib.error.HTTPError as error:
-            self.reply(502, {'error': {'message': 'upstream embedding request failed',
-                                       'upstream_status': error.code}})
+            with error:
+                status = 413 if error.code == 413 else 502
+                self.reply(status, {'error': {'message': 'upstream embedding request failed',
+                                              'upstream_status': error.code}})
         except Exception:
             self.reply(502, {'error': {'message': 'embedding conversion failed'}})
 

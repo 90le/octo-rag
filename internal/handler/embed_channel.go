@@ -491,13 +491,29 @@ func (h *EmbedChannelHandler) ListEmbedSessions(c *gin.Context) {
 		}
 	}
 	ownerID := types.EmbedUserPrincipal(ch.TenantID, ch.ID, boundVisitorID).StorageID()
-	rows, err := h.sessionService.ListEmbedVisitorSessions(
-		ctx, ch.TenantID, ownerID, service.EmbedSessionDescription(ch.ID), limit,
-	)
+	var before []types.EmbedSessionCursor
+	if raw := c.Query("cursor"); raw != "" || len(c.QueryArray("cursor")) > 1 {
+		cursor, valid := service.ParseEmbedSessionCursor(ch, ownerID, raw)
+		if !valid || len(c.QueryArray("cursor")) != 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session cursor"})
+			return
+		}
+		before = append(before, cursor)
+	}
+	rows, err := h.sessionService.ListEmbedVisitorSessions(ctx, ch.TenantID, ownerID, service.EmbedSessionDescription(ch.ID), limit+1, before...)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list sessions"})
 		return
+	}
+	nextCursor := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		nextCursor, err = service.SignEmbedSessionCursor(ch, ownerID, rows[limit-1])
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list sessions"})
+			return
+		}
 	}
 	sessions := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
@@ -516,7 +532,9 @@ func (h *EmbedChannelHandler) ListEmbedSessions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"sessions": sessions,
+			"sessions":    sessions,
+			"has_more":    nextCursor != "",
+			"next_cursor": nextCursor,
 		},
 	})
 }

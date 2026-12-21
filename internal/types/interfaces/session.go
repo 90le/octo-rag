@@ -27,7 +27,7 @@ type SessionService interface {
 	// ListEmbedVisitorSessions returns sessions strictly owned by a host-bound
 	// embed visitor in a single embed channel, newest first.
 	ListEmbedVisitorSessions(
-		ctx context.Context, tenantID uint64, ownerID, channelDescription string, limit int,
+		ctx context.Context, tenantID uint64, ownerID, channelDescription string, limit int, before ...types.EmbedSessionCursor,
 	) ([]*types.EmbedVisitorSessionItem, error)
 	// GetSessionsByTenant gets all sessions of a tenant
 	GetSessionsByTenant(ctx context.Context) ([]*types.Session, error)
@@ -108,7 +108,7 @@ type SessionRepository interface {
 	// ListByExactOwnerAndDescription returns normal sessions strictly matching
 	// tenant_id, non-empty user_id, and description, newest first.
 	ListByExactOwnerAndDescription(
-		ctx context.Context, tenantID uint64, ownerID, description string, limit int,
+		ctx context.Context, tenantID uint64, ownerID, description string, limit int, before ...types.EmbedSessionCursor,
 	) ([]*types.EmbedVisitorSessionItem, error)
 	// UpdateLastRequestState persists the most recent input-bar state for a
 	// session (agent, model, KB scope, etc.) so the chat UI can restore it

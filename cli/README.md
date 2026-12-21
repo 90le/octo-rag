@@ -167,6 +167,14 @@ For AI agents (any MCP-capable host) integrating Octo:
 5. Read the [exit-10 anti-patterns](AGENTS.md#exit-10-anti-patterns) before
    any destructive call.
 
+The stdio `session_ask` tool returns `session_id` and, when the server supplies
+it, `assistant_message_id`. Stream errors carry these IDs in `detail`.
+A JWT session can pause for approval, clarification or OAuth. The MCP server
+cannot respond to prompts and returns a non-retryable `operation.failed` with
+`detail.interaction_required=true` and the event type. It does not approve,
+cancel or repeat the action. Open the original conversation in Octo to
+review the request. A closed stream does not prove that a task was cancelled.
+
 **Bundled Agent Skills.** This CLI ships [Agent Skills](https://agentskills.io/specification)
 under [`skills/`](skills/) that teach an agent to drive Octo without trial and error:
 
@@ -255,6 +263,26 @@ Credentials are persisted to your OS keyring (Keychain on macOS, libsecret on
 Linux, Wincred on Windows) when available, otherwise to a 0600-mode file
 under `$XDG_CONFIG_HOME/weknora/secrets/`. The active profile lives in
 `~/.config/weknora/config.yaml`.
+
+The file store reads old access and refresh files until the next login or
+refresh, then atomically replaces both tokens in one private file. Profile
+references stay valid. Older binaries that only understand separate token
+files require a new login after a downgrade. The OS keyring stores the new
+refresh token first. If the access-token write fails, restore keyring access
+and run `octo-rag auth refresh` for the same profile. If the new refresh
+token could not be saved and the old one has expired, log in again.
+During an interactive login, a failed access-token write restores the
+previous refresh token or clears the unusable credentials. Log in again
+before using the replacement account. Logout and profile removal keep
+the profile references when cleanup fails so you can retry safely.
+
+Stored credentials are bound to their original backend and slot. If the
+keyring becomes unavailable or a different backend is selected, restore
+the original storage before using the profile. Interactive login saves a
+`login_pending` flag before replacing credentials. If the final profile
+write fails, the CLI blocks use, export and refresh of those credentials.
+Restore write access, then run `octo-rag auth login` again or use
+`octo-rag auth logout` to clear the incomplete login.
 
 To remove a profile's stored credentials:
 

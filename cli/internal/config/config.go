@@ -30,13 +30,16 @@ type Config struct {
 
 // Profile is one named connection target (host + tenant + credential reference).
 type Profile struct {
-	Host        string `yaml:"host"`
-	TenantID    uint64 `yaml:"tenant_id,omitempty"`
-	User        string `yaml:"user,omitempty"`
-	APIKeyRef   string `yaml:"api_key_ref,omitempty"` // keychain://... or file://...
-	TokenRef    string `yaml:"token_ref,omitempty"`   // keychain://... or file://...
-	RefreshRef  string `yaml:"refresh_token_ref,omitempty"`
-	DefaultKBID string `yaml:"default_kb_id,omitempty"`
+	// An interrupted interactive login may have replaced a credential
+	// before its owner metadata was published. Never consume that profile.
+	LoginPending bool   `yaml:"login_pending,omitempty"`
+	Host         string `yaml:"host"`
+	TenantID     uint64 `yaml:"tenant_id,omitempty"`
+	User         string `yaml:"user,omitempty"`
+	APIKeyRef    string `yaml:"api_key_ref,omitempty"` // keychain://... or file://...
+	TokenRef     string `yaml:"token_ref,omitempty"`   // keychain://... or file://...
+	RefreshRef   string `yaml:"refresh_token_ref,omitempty"`
+	DefaultKBID  string `yaml:"default_kb_id,omitempty"`
 }
 
 // ErrCorrupt is returned by Load when the file exists but cannot be parsed.

@@ -135,9 +135,12 @@ func TestServe_AgentHelp(t *testing.T) {
 	assert.Contains(t, ah.UsedFor, "MCP")
 	assert.Contains(t, ah.Output, "JSON-RPC")
 	assert.Contains(t, ah.Examples, "octo-rag mcp serve")
-	require.Len(t, ah.Warnings, 2)
+	require.Len(t, ah.Warnings, 3)
 	assert.Contains(t, ah.Warnings[0], "long-running")
 	assert.Contains(t, ah.Warnings[1], "auth.unauthenticated")
+	assert.Contains(t, ah.Warnings[2], "JWT session_ask")
+	assert.Contains(t, ah.Warnings[2], "Do not resend")
+	assert.Contains(t, serve.Long, "detail.interaction_required")
 }
 
 func TestServe_AgentHelpJSON(t *testing.T) {
