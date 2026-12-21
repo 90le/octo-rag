@@ -44,6 +44,7 @@ if [[ $1 == app ]]; then
     test -s config/config.yaml
     test -s config/prompt_templates/agent_system_prompt.yaml
     find config/prompt_templates migrations/versioned dataset/samples -type f -exec cat {} + > /dev/null
+    test -x /usr/local/bin/octo-migrate
     migrate -version
     qpdf --empty /tmp/probe.pdf
     qpdf --check /tmp/probe.pdf

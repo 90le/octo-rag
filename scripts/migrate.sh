@@ -30,7 +30,7 @@ esac
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations/versioned}"
 
 # Check if migrate tool is installed
-if ! command -v migrate &> /dev/null; then
+if [ "$1" != "up" ] && ! command -v migrate &> /dev/null; then
     echo "Error: migrate tool is not installed"
     echo "Install it with: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1"
     exit 1
@@ -63,14 +63,11 @@ fi
 case "$1" in
     up)
         echo "Running migrations up..."
-        echo "DB_URL: ${DB_URL}"
-        echo "DB_USER: ${DB_USER}"
-        echo "DB_PASSWORD: ${DB_PASSWORD}"
-        echo "DB_HOST: ${DB_HOST}"
-        echo "DB_PORT: ${DB_PORT}"
-        echo "DB_NAME: ${DB_NAME}"
-        echo "MIGRATIONS_DIR: ${MIGRATIONS_DIR}"
-        migrate -path ${MIGRATIONS_DIR} -database ${DB_URL} up
+        export DB_URL MIGRATIONS_DIR
+        if command -v octo-migrate >/dev/null; then
+            exec octo-migrate up
+        fi
+        go run "$PROJECT_ROOT/cmd/octo-migrate" up
         ;;
     down)
         echo "Running migrations down..."

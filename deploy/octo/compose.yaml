@@ -153,8 +153,7 @@ services:
 
   # 一次性迁移服务：复用 app 镜像（内含 golang-migrate 二进制和完整
   # migrations/versioned 目录，见 docker/Dockerfile.app 的 COPY 步骤），
-  # DSN 构造方式与 scripts/migrate.sh 一致（python3 对密码做 URL 编码，
-  # DB_SSLMODE 在应用和独立迁移服务保持一致）。带 profiles: ["migrate"]，只在显式 run 时启动。
+  # 与应用共用升级逻辑，连接参数仅从环境读取，保留历史独立工具供诊断。
   migrate:
     image: ${OCTO_APP_IMAGE:-local/octo-weknora-app:set-octo-app-image-before-starting}
     profiles: ["migrate"]
@@ -162,19 +161,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    entrypoint: ["sh", "-c"]
-    command:
-      - |
-        set -e
-        case "$$DB_SSLMODE" in
-          disable|require|verify-ca|verify-full) ;;
-          *) echo "Unsupported DB_SSLMODE" >&2; exit 1 ;;
-        esac
-        pwd_enc="$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$$DB_PASSWORD")"
-        exec migrate -path /app/migrations/versioned \
-          -database "postgres://$$DB_USER:$$pwd_enc@postgres:$$DB_PORT/$$DB_NAME?sslmode=$$DB_SSLMODE" \
-          up
+    entrypoint: ["/usr/local/bin/octo-migrate"]
+    command: ["up"]
     environment:
+      - DB_HOST=postgres
       - DB_USER=${DB_USER:?DB_USER-is-required}
       - DB_PASSWORD=${DB_PASSWORD:?DB_PASSWORD-is-required}
       - DB_NAME=${DB_NAME:?DB_NAME-is-required}

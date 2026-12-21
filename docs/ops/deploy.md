@@ -107,8 +107,8 @@ docker build --network=host \
 
 ## 4. 数据库迁移与运行时安全红线
 
-- Go 构建时嵌入 PostgreSQL 与 SQLite 的版本化 SQL。应用内迁移读取编译时嵌入的脚本，独立迁移工具仍读取镜像内同一提交的迁移目录。生产须保持 `AUTO_MIGRATE=false`，禁止通过 `ALLOW_MIGRATION_FAILURE` 绕过启动失败。
-- **迁移守卫不生效**：生产设置 `AUTO_MIGRATE=false` 并由独立 `migrate` 工具执行迁移，应用内置启动守卫不会运行；切换前后必须手工完成同等级预检、备份与 `schema_migrations` 回读。
+- Go 构建时嵌入 PostgreSQL 与 SQLite 的版本化 SQL。应用内迁移读取编译时嵌入的脚本，Compose 的独立 `octo-migrate` 与应用共享相同的内嵌迁移与升级逻辑。生产须保持 `AUTO_MIGRATE=false`，禁止通过 `ALLOW_MIGRATION_FAILURE` 绕过启动失败。
+- **独立升级**。生产禁用应用自动迁移。用候选 app 的 `migrate` 服务运行 `octo-migrate up`，连接参数由环境提供。PG 179 → 181 与 Lite 95 → 97 的两份 SQL、存量归属校验和版本更新同事务，其余迁移沿用原有边界。禁止使用裸 `migrate up` 或 `goto` 跨越该批次。仍须独立完成排空、备份、结构检查与 `schema_migrations` 回读。
 - PostgreSQL 检索器仅在显式设置 `AUTO_MIGRATE=true` 时，才会在首次写入或检索某个向量维度后检查并按需创建 HNSW 索引。生产环境保持 `false`，避免请求触发后台建索引。
 - **严禁自动清理 dirty**：`AUTO_RECOVER_DIRTY=false` 必须保持关闭；发现 dirty、未知或冲突的 schema 状态立即中止，查明半完成迁移后再手工处理。
 - **down 迁移不是通用回滚**：改过编号的 Octo up 迁移可能遇到升级前已存在的对象，对应的 down 脚本可能误删旧对象和数据。结构性迁移只能恢复切流前的一致性恢复点（覆盖 PostgreSQL、文档文件，及受影响时的 Milvus/etcd、Neo4j）。
@@ -167,7 +167,7 @@ docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境�
 ### 隔离验证与交接
 
 - [Compose 工作流](../../.github/workflows/octo-compose.yml) 中的 `Octo compose config` 检查模板、环境快照负例和模拟清理清单。`Octo compose smoke` 启动 PostgreSQL、Redis、Milvus、Neo4j、Embedding 适配器，独立迁移空库并回读版本，收尾只停止本项目服务，保留卷。
-- `Octo release recovery drill` 使用系统 PostgreSQL 和合成数据。非管理员用户准备 Go 与 PostgreSQL 工具（含 `initdb`、`pg_ctl`、`pg_dump`、`pg_restore` 和 `createdb`），在仓库根目录运行 `OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill`。临时实例只监听回环地址，不接收外部库地址。核对四项排空查询、上一版备份摘要、独立恢复、失败保留 dirty、重新恢复后升级、重复执行无变化、模拟读者回切和候选库新增写入。此项跳过嵌入扩展，未切换应用容器。
+- `Octo release recovery drill` 使用系统 PostgreSQL 和合成数据。非管理员用户准备 Go 与 PostgreSQL 工具（含 `initdb`、`pg_ctl`、`pg_dump`、`pg_restore` 和 `createdb`），在仓库根目录运行 `OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill`。临时实例只监听回环地址，不接收外部库地址。核对四项排空查询、上一版备份摘要、独立恢复、失败后两组变更共同撤销、历史 dirty 拒绝升级、重新恢复后升级、重复执行无变化、模拟读者回切和候选库新增写入。此项跳过嵌入扩展，未切换应用容器。
 - [镜像演练](../../.github/workflows/octo-image-drill.yml) 在构建文件相关 PR 自动运行，也可以用 `gh workflow run octo-image-drill.yml --ref <已核对的分支>` 单独触发。三个 `Octo image drill` 作业从同一提交的独立检出开始，先检查工程上下文、Git 文件模式、配方与依赖锁文件，再分别构建两次，核对缓存命中、镜像 ID 和来源。运行阶段禁用外部网络。应用检查入口降权、提示词、迁移目录、样本与 PDF 工具，前端以 Nginx 工作用户读取静态资源并核对首页，解析器以实际身份通过 gRPC 解析合成 Markdown。镜像只留在临时执行器。
 
 按同一提交汇总各作业、镜像 ID、数据库版本和恢复点摘要。人工步骤包括确认演练分支、复核失败与跳过项、交接证据和核实真实部署环境。单镜像检查不覆盖三镜像联动、模板内 `migrate` 服务、真实业务检索、外部渠道、持久卷快照或生产流量回切。首次用于新环境时按[上线流程](release-procedure.md)逐项验收。
