@@ -20,7 +20,8 @@ NEW = os.environ["DRILL_CANDIDATE"]
 PREFIX = "restore" + secrets.token_hex(6)
 WORK = Path(os.environ["RUNNER_TEMP"])
 DRILL = Path(__file__).resolve().parent
-PASSWORD = secrets.token_hex(20) + "Aa!"
+# Both releases cap interactive passwords at 32 characters.
+PASSWORD = secrets.token_hex(12) + "Aa9!"
 CONFIG = {
     "DB_USER": "drill", "DB_NAME": "drill", "DB_PASSWORD": secrets.token_hex(20),
     "REDIS_PASSWORD": secrets.token_hex(20), "NEO4J_PASSWORD": secrets.token_hex(20),
