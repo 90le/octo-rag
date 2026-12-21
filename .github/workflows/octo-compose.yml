@@ -118,6 +118,18 @@ jobs:
           echo "schema_migrations: $actual (expected $expected|f)"
           test "$actual" = "$expected|f"
 
+      - name: Restore into a separate pristine database
+        run: |
+          set -euo pipefail
+          set -a; . deploy/octo/compose.env.example; set +a
+          $COMPOSE exec -T postgres createdb -U "$DB_USER" -T template0 octo_restore_check
+          $COMPOSE exec -T postgres pg_dump -U "$DB_USER" -Fc --no-owner --no-privileges "$DB_NAME" |
+            $COMPOSE exec -T postgres pg_restore -U "$DB_USER" --exit-on-error --no-owner --no-privileges -d octo_restore_check
+          query='SELECT version, dirty FROM schema_migrations'
+          recorded="$($COMPOSE exec -T postgres psql -XAt -U "$DB_USER" -d "$DB_NAME" -c "$query")"
+          restored="$($COMPOSE exec -T postgres psql -XAt -U "$DB_USER" -d octo_restore_check -c "$query")"
+          test -n "$recorded" && test "$recorded" = "$restored"
+
       - name: Stop the services
         if: always()
         run: $COMPOSE stop

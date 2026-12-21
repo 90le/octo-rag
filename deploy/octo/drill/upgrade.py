@@ -34,7 +34,6 @@ CONFIG = {
 # Never forward runner tokens, production DSNs, Compose project variables or
 # arbitrary overrides to a container. No host ports, no external service calls.
 ENV = {k: os.environ[k] for k in ("PATH", "HOME")}
-DB = ["-U", "drill", "-d", "drill"]
 STATE = "SELECT version,dirty FROM schema_migrations;"
 DRAIN = """SELECT
  (SELECT count(*) FROM octo_message_inbox WHERE state IN ('queued','processing','reply_pending')) +
@@ -107,8 +106,12 @@ services:
     def dc(self, *args, **kw):
         return run([*self.command, *args], env=self.env, **kw)
 
+    @property
+    def db(self):
+        return ["-U", self.env["DB_USER"], "-d", self.env["DB_NAME"]]
+
     def sql(self, query):
-        return self.dc("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", *DB,
+        return self.dc("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", *self.db,
                        data=query.encode()).decode().strip()
 
     def start(self, *services):
@@ -120,7 +123,7 @@ services:
         self.dc("--profile", "migrate", "run", "--rm", "--no-deps", "migrate", fail=fail)
 
     def dump(self):
-        return self.dc("exec", "-T", "postgres", "pg_dump", "-Fc", "--no-privileges", "--no-owner", *DB)
+        return self.dc("exec", "-T", "postgres", "pg_dump", "-Fc", "--no-privileges", "--no-owner", *self.db)
 
     def volume(self, name, archive=None):
         volume = self.volumes[name]["name"]
@@ -145,8 +148,13 @@ services:
                 self.volume(name, backup)
         self.start("postgres", "redis")
         if logical:
+            # The database created by ParadeDB's entrypoint already owns
+            # extension schemas. Never discard or overwrite that database.
+            self.sql("CREATE DATABASE drill_restored TEMPLATE template0")
+            self.env["DB_NAME"] = "drill_restored"
+            assert self.sql("SELECT to_regnamespace('paradedb') IS NULL AND to_regclass('schema_migrations') IS NULL") == "t"
             self.dc("exec", "-T", "postgres", "pg_restore", "--exit-on-error", "--no-owner",
-                    "--no-privileges", *DB, data=saved["dump"])
+                    "--no-privileges", *self.db, data=saved["dump"])
         assert self.sql(STATE) == "179|f"
         assert self.sql(EVIDENCE) == EXPECTED
         assert self.redis("GET", "drill:baseline") == "ready"
@@ -199,7 +207,7 @@ services:
     def seed(self, identity):
         # These IDs were issued by the isolated API. Pass them through psql
         # variables as data, never as fragments of SQL.
-        self.dc("exec", "-T", "postgres", "psql", "-Xq", "-v", "ON_ERROR_STOP=1", *DB,
+        self.dc("exec", "-T", "postgres", "psql", "-Xq", "-v", "ON_ERROR_STOP=1", *self.db,
                 "-v", "tenant=" + str(identity["tenant"]), "-v", "owner=" + identity["user"],
                 "-v", "session=" + identity["session"], data=(DRILL / "upgrade-seed.sql").read_bytes())
         assert self.sql(EVIDENCE) == EXPECTED
