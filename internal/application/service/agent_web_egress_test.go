@@ -5,15 +5,20 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 func TestScopedWebEgressRequiresNativeIMAuthority(t *testing.T) {
-	if scopedWebEgressGuard(withScopedWebEgress(context.Background(), "user question")) != nil {
+	if tools.WebEgressGuardFromContext(withScopedWebEgress(context.Background(), "user question")) != nil {
 		t.Fatal("ordinary sessions must not acquire an Octo web egress guard")
 	}
 	im := types.WithIMKnowledgeScope(context.Background(), []string{"kb"})
-	if scopedWebEgressGuard(withScopedWebEgress(im, "user question")) != nil {
+	if tools.WebEgressGuardFromContext(withScopedWebEgress(im, "user question")) != nil {
 		t.Fatal("a knowledge scope alone is not public-web authorization")
 	}
 	checks := 0
@@ -21,11 +26,118 @@ func TestScopedWebEgressRequiresNativeIMAuthority(t *testing.T) {
 		checks++
 		return errors.New("revoked")
 	})
-	guard := scopedWebEgressGuard(withScopedWebEgress(im, "user question"))
+	guard := tools.WebEgressGuardFromContext(withScopedWebEgress(im, "user question"))
 	if guard == nil || guard.SearchQuery() != "user question" {
 		t.Fatal("trusted Octo question did not create its own egress guard")
 	}
 	if err := guard.Authorize(im); err == nil || checks != 1 {
 		t.Fatal("network guard did not retain the current native authorization check")
+	}
+}
+
+func TestIMWebToolsRequireBoundQuestion(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+	ctx = types.WithIMPublicWebAuthorizer(ctx, func(context.Context) error { return nil })
+	for _, bound := range []bool{false, true} {
+		call := ctx
+		if bound {
+			call = withScopedWebEgress(call, "public query")
+		}
+		svc := &agentService{}
+		registry := tools.NewToolRegistry()
+		cfg := types.RestrictIMAgentConfig(call, &types.AgentConfig{AllowedTools: []string{"web_fetch", "web_search"}, WebSearchEnabled: true})
+		require.NoError(t, svc.registerTools(call, registry, cfg, nil, nil, "session", nil))
+		for _, name := range []string{tools.ToolWebSearch, tools.ToolWebFetch} {
+			_, err := registry.GetTool(name)
+			require.Equal(t, bound, err == nil, name)
+		}
+	}
+}
+
+func TestKnowledgeQARejectsUnboundIMWebBeforeSetup(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+	req := &types.QARequest{Session: &types.Session{ID: "session"}, WebSearchEnabled: true, CustomAgent: &types.CustomAgent{Config: types.CustomAgentConfig{WebSearchEnabled: true}}}
+	svc := &sessionService{}
+	require.ErrorContains(t, svc.KnowledgeQA(ctx, req, nil), "public web permission")
+	req.CustomAgent = nil
+	ctx = types.WithIMPublicWebAuthorizer(ctx, func(context.Context) error { return nil })
+	require.ErrorContains(t, svc.KnowledgeQA(ctx, req, nil), "public web permission")
+}
+
+// Exercise the service entry, actual parallel search and provider dispatch
+// together. Only the provider, rewrite and underlying model are simulated.
+type imQuickAnswerProbe struct {
+	interfaces.WebClient
+	sent       []string
+	stages     []types.EventType
+	authorized bool
+}
+
+func (p *imQuickAnswerProbe) ActivationEvents() []types.EventType {
+	return []types.EventType{types.QUERY_UNDERSTAND, types.WEB_FETCH, types.DATA_ANALYSIS}
+}
+
+func (p *imQuickAnswerProbe) OnEvent(_ context.Context, kind types.EventType, cm *types.ChatManage, next func() *chatpipeline.PluginError) *chatpipeline.PluginError {
+	p.stages = append(p.stages, kind)
+	cm.RewriteQuery = "private rewrite"
+	return next()
+}
+
+func (p *imQuickAnswerProbe) Resolve(context.Context, string) (interfaces.WebClient, error) {
+	return p, nil
+}
+
+func (p *imQuickAnswerProbe) Search(_ context.Context, req types.WebSearchRequest) ([]*types.WebSearchResult, error) {
+	p.sent = append(p.sent, req.Query)
+	return []*types.WebSearchResult{{URL: "https://example.invalid/", Title: "public", Content: "answer"}}, nil
+}
+
+func TestKnowledgeQAIMWebDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		scoped, revoked bool
+	}{
+		{"authorized", true, false}, {"revoked", true, true}, {"other IM", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, svc, _ := sharedChatFixture()
+			ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+			probe := &imQuickAnswerProbe{}
+			if tc.scoped {
+				ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+				ctx = types.WithIMPublicWebAuthorizer(ctx, func(context.Context) error {
+					probe.authorized = true
+					if tc.revoked {
+						return errors.New("permission changed")
+					}
+					return nil
+				})
+			}
+			svc.eventManager = chatpipeline.NewEventManager()
+			svc.eventManager.Register(probe)
+			chatpipeline.NewPluginSearchParallel(svc.eventManager, nil, nil, nil, svc.cfg, probe, &struct{ interfaces.TenantService }{}, nil, nil, nil, nil, nil, nil)
+			agent := &types.CustomAgent{ID: "quick", TenantID: 2, Config: types.CustomAgentConfig{
+				ModelID: "caller-model", KBSelectionMode: "none", WebSearchEnabled: true, WebSearchProviderID: "provider", WebFetchEnabled: true, DataAnalysisEnabled: true,
+			}}
+			err := svc.KnowledgeQA(ctx, &types.QARequest{
+				Session: &types.Session{ID: "s", TenantID: 2}, CustomAgent: agent, TurnLeaseHeld: true,
+				Query: "original question", QuotedContext: "private quote", WebSearchEnabled: true,
+			}, event.NewEventBus())
+			require.Equal(t, tc.scoped, probe.authorized)
+			if tc.revoked {
+				require.ErrorContains(t, err, "public web permission")
+				require.Empty(t, probe.sent)
+				return
+			}
+			require.NoError(t, err)
+			if tc.scoped {
+				require.Equal(t, []string{"original question"}, probe.sent)
+				require.Equal(t, []types.EventType{types.QUERY_UNDERSTAND}, probe.stages)
+			} else {
+				require.Equal(t, []string{"private rewrite"}, probe.sent)
+				require.Equal(t, []types.EventType{types.QUERY_UNDERSTAND, types.WEB_FETCH, types.DATA_ANALYSIS}, probe.stages)
+			}
+			require.True(t, agent.Config.WebFetchEnabled && agent.Config.DataAnalysisEnabled)
+		})
 	}
 }

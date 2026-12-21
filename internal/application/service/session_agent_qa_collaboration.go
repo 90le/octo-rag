@@ -55,7 +55,7 @@ func WebCollaborationAllowed(ctx context.Context, agent *types.CustomAgent) bool
 	identity, ok := tools.OperationIdentityFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	return ok && !types.HasIMKnowledgeScope(ctx) && tenant == identity.TenantID &&
-		agent != nil && agent.TenantID == tenant && agent.IsAgentMode() && agent.Config.EntryEnabled() && agent.Config.TeamLeadEnabled() && agent.ID != types.BuiltinSkillInstallerID
+		types.AgentCanCoordinate(agent) && agent.TenantID == tenant
 }
 
 func validateCollaborationModel(ctx context.Context, id string, models collaborationModelLookup) error {
@@ -144,7 +144,7 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types.CollaborationConfig, error) {
 	off := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 	agent := req.CustomAgent
-	if agent == nil || !agent.IsAgentMode() || !agent.Config.EntryEnabled() || !agent.Config.TeamLeadEnabled() || agent.ID == types.BuiltinSkillInstallerID {
+	if !types.AgentCanCoordinate(agent) {
 		return off, nil
 	}
 	turn := req.Collaboration

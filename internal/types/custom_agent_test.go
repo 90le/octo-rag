@@ -106,3 +106,39 @@ func TestEnsureDefaults_CitationsDefaultEnabledAndPreserveFalse(t *testing.T) {
 		t.Fatal("EnsureDefaults must preserve explicit citation_enabled=false")
 	}
 }
+
+func TestLegacyRolesAreNotExtendedGrants(t *testing.T) {
+	for _, create := range []bool{false, true} {
+		a := &CustomAgent{}
+		if create {
+			a.EnsureCreationDefaults()
+		} else {
+			a.EnsureDefaults()
+		}
+		c := &a.Config
+		if !c.EntryEnabled() || !c.SubagentEnabled() || !c.TeamLeadEnabled() {
+			t.Fatal("an omitted switch must preserve ordinary role eligibility")
+		}
+		if c.ExplicitSubagentEnabled() || c.ExplicitTeamLeadEnabled() {
+			t.Fatal("an omitted switch cannot opt into independent skills or coordination")
+		}
+		for _, enabled := range []bool{false, true} {
+			c.AllowAsEntry, c.AllowAsSubagent, c.AllowAsTeamLead = &enabled, &enabled, &enabled
+			a.EnsureDefaults()
+			if c.EntryEnabled() != enabled || c.SubagentEnabled() != enabled || c.TeamLeadEnabled() != enabled ||
+				c.ExplicitSubagentEnabled() != enabled || c.ExplicitTeamLeadEnabled() != enabled {
+				t.Fatal("explicit switches must survive defaulting")
+			}
+		}
+	}
+}
+
+func TestNormalizeMCPSelectionModeAtCreation(t *testing.T) {
+	for raw, want := range map[string]string{"": "none", "invalid": "none", "none": "none", "selected": "selected", "all": "all"} {
+		a := &CustomAgent{Config: CustomAgentConfig{MCPSelectionMode: raw}}
+		a.EnsureCreationDefaults()
+		if a.Config.MCPSelectionMode != want {
+			t.Fatalf("mode %q: got %q, want %q", raw, a.Config.MCPSelectionMode, want)
+		}
+	}
+}

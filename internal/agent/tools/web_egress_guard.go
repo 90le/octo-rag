@@ -21,6 +21,23 @@ const (
 
 var userWebURLPattern = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
 
+type webEgressGuardKey struct{}
+
+// WithWebEgressGuard shares one turn's guard between tool and pipeline
+// execution. Only an explicitly authorized guard may cross this boundary.
+func WithWebEgressGuard(ctx context.Context, guard *WebEgressGuard) context.Context {
+	if guard == nil || guard.authorizer == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, webEgressGuardKey{}, guard)
+}
+
+// WebEgressGuardFromContext returns the question and authority for this turn.
+func WebEgressGuardFromContext(ctx context.Context) *WebEgressGuard {
+	guard, _ := ctx.Value(webEgressGuardKey{}).(*WebEgressGuard)
+	return guard
+}
+
 // WebEgressGuard is one user turn's public-web authority. Construct it only
 // from the original user message, before private knowledge/tool output enters
 // the model context. Never share a guard across turns or tenants.

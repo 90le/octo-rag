@@ -68,7 +68,7 @@ func parentHasNoSkillSelection(ctx context.Context, cfg *types.AgentConfig) bool
 func (s *sessionService) memberSkillRefs(ctx context.Context, a *types.CustomAgent, sandbox bool) (map[string]delegatedSkillRef, error) {
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if a == nil || a.TenantID != tenant || tenant == 0 || a.ID == "" ||
-		a.Config.AllowAsSubagent == nil || !a.Config.SubagentEnabled() || !a.IsAgentMode() {
+		!a.Config.ExplicitSubagentEnabled() || !a.IsAgentMode() {
 		return nil, nil
 	}
 	db := skillCenterDB(ctx, s.tenantSkillRepo)

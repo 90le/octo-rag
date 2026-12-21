@@ -72,7 +72,7 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	if t.CoordinatorAgentID != "" && t.CoordinatorAgentID != t.LeadAgentID {
 		c.actor = t.CoordinatorAgentID
 		planner, err = s.delegatedAgent(ctx, c.actor)
-		if err != nil || planner.Config.AllowAsTeamLead == nil || !planner.Config.TeamLeadEnabled() ||
+		if err != nil || planner == nil || !planner.Config.ExplicitTeamLeadEnabled() ||
 			planner.Config.ModelID == "" || t.Versions["team_coordinator"] <= 0 {
 			return collaboration.ErrScope
 		}

@@ -63,16 +63,9 @@ func (s *sessionService) AgentQA(
 	eventBus *event.EventBus,
 ) error {
 	sessionID := req.Session.ID
-	turnChannel := types.CapabilityChannelWeb
-	if types.HasIMKnowledgeScope(ctx) {
-		turnChannel = types.CapabilityChannelIM
-	}
-	turnBootstrap := types.BootstrapAgentTurn(types.TurnBootstrapInput{
-		Agent:            req.CustomAgent,
-		Channel:          turnChannel,
-		IsDelegatedChild: req.Session.Kind == types.SessionKindAgentDelegated,
-	})
-	if !turnBootstrap.EntryAllowed {
+	// A scheduler-owned child is authorized by the binding and lease below,
+	// never by applying the public entry switch to a preview.
+	if req.Session.Kind != types.SessionKindAgentDelegated && req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
 		return collaboration.ErrScope
 	}
 	if req.Session.Kind == types.SessionKindAgentDelegated {
@@ -618,7 +611,7 @@ func (s *sessionService) buildAgentConfig(
 		WebSearchProviderID:           customAgent.Config.WebSearchProviderID,
 		MultiTurnEnabled:              customAgent.Config.MultiTurnEnabled,
 		MemoryEnabled:                 customAgent.Config.MemoryEnabled,
-		MCPSelectionMode:              customAgent.Config.MCPSelectionMode,
+		MCPSelectionMode:              types.NormalizeMCPSelectionMode(customAgent.Config.MCPSelectionMode),
 		MCPServices:                   customAgent.Config.MCPServices,
 		MCPAuthWaitTimeout:            customAgent.Config.MCPAuthWaitTimeout,
 		AttachmentParseWaitTimeoutSec: customAgent.Config.AttachmentParseWaitTimeoutSec,
@@ -631,22 +624,11 @@ func (s *sessionService) buildAgentConfig(
 		RetainRetrievalHistory:        customAgent.Config.RetainRetrievalHistory,
 		SharedAgentReadOnly:           req.SharedAgentReadOnly,
 		AssistantAccess:               types.CapAccessLevel(req.AssistantAccess, customAgent.Config.AccessLevel),
-		// The model is always told it may call tools in parallel; without
-		// this the engine still ran them one by one, so three searches in
-		// one reply cost three sequential embed/retrieve/rerank rounds.
-		// Only read-only tools overlap (agenttools.CanRunConcurrently);
-		// anything else is a barrier that runs alone, in model order.
+		// Ordinary turns opt into parallel read-only tools. Inherited runs
+		// return above with their own flag; writes remain ordered barriers.
 		ParallelToolCalls: true,
 	}
 	applyRequestReasoningEffort(req.ReasoningEffort, &agentConfig.Thinking, &agentConfig.ReasoningEffort)
-	// An unset MCP mode means "all" at runtime, but the share scope and the
-	// agent UI both present it as none. A shared run must not hand receivers
-	// every MCP service (with the owner's credentials) that its owner believes
-	// is off.
-	if req.SharedAgentReadOnly && agentConfig.MCPSelectionMode == "" {
-		agentConfig.MCPSelectionMode = "none"
-	}
-
 	// Falls back to global configuration if no specific timeout is set for the agent.
 	if agentConfig.LLMCallTimeout == 0 && s.cfg.Agent != nil && s.cfg.Agent.LLMCallTimeout > 0 {
 		agentConfig.LLMCallTimeout = s.cfg.Agent.LLMCallTimeout
@@ -729,6 +711,7 @@ func (s *sessionService) buildAgentConfig(
 		agentConfig.AllowedTools = allowed
 		agentConfig.MCPSelectionMode = "none"
 		agentConfig.MCPServices = nil
+		agentConfig.PinnedMCPServiceIDs = nil
 		agentConfig.WebSearchEnabled = false
 	}
 
@@ -872,8 +855,8 @@ func applyPerRequestSkillScope(
 }
 
 // applyPerRequestMCPScope pins authorized @MCP mentions for the <must_use> hint,
-// preserving access to the rest of the agent's configured services. It is a
-// no-op when no services were mentioned or MCP selection is disabled.
+// preserving access to the rest of the agent's configured services. Disabled
+// modes also discard stale IDs from earlier configuration snapshots.
 func applyPerRequestMCPScope(
 	ctx context.Context,
 	agentConfig *types.AgentConfig,
@@ -881,11 +864,13 @@ func applyPerRequestMCPScope(
 	isSharedAgent bool,
 	requested []string,
 ) {
-	if len(requested) == 0 {
+	agentConfig.MCPSelectionMode = types.NormalizeMCPSelectionMode(agentConfig.MCPSelectionMode)
+	agentConfig.PinnedMCPServiceIDs = nil
+	if agentConfig.MCPSelectionMode == "none" {
+		agentConfig.MCPServices = nil
 		return
 	}
-	if agentConfig.MCPSelectionMode == "none" {
-		logger.Warnf(ctx, "Ignoring @MCP mention: agent MCP selection is disabled (mode=none)")
+	if len(requested) == 0 {
 		return
 	}
 	mentioned := dedupPreservingOrder(requested)
@@ -910,7 +895,8 @@ func resolvePerRequestMCPScope(
 	selectionMode string,
 	isSharedAgent bool,
 ) (effective []string, mode string) {
-	if len(mentioned) == 0 {
+	selectionMode = types.NormalizeMCPSelectionMode(selectionMode)
+	if selectionMode == "none" || len(mentioned) == 0 {
 		return nil, selectionMode
 	}
 	if isSharedAgent {
@@ -919,15 +905,9 @@ func resolvePerRequestMCPScope(
 			return nil, selectionMode
 		}
 	}
-	switch selectionMode {
-	case "none":
-		return nil, selectionMode
-	case "selected":
+	effective = mentioned
+	if selectionMode == "selected" {
 		effective = intersectPreservingRequestOrder(mentioned, agentMCPs)
-	case "all", "":
-		effective = mentioned
-	default:
-		effective = mentioned
 	}
 	if len(effective) == 0 {
 		return nil, selectionMode

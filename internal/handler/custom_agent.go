@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -411,14 +412,90 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 		return
 	}
 
-	caps := types.ResolveEffectiveCapabilities(types.EffectiveCapabilityInput{
-		Agent:   agent,
-		Channel: channel,
-	})
+	in := types.EffectiveCapabilityInput{Agent: agent, Channel: channel}
+	platform := strings.ToLower(strings.TrimSpace(c.Query("im_platform")))
+	if channel == types.CapabilityChannelIM {
+		switch im.Platform(platform) {
+		case "", "octo":
+			// An unbound Octo preview carries no live grants.
+		case im.PlatformWeCom, im.PlatformFeishu, im.PlatformLark, im.PlatformTelegram, im.PlatformSlack,
+			im.PlatformDingtalk, im.PlatformMattermost, im.PlatformWeChat, im.PlatformQQBot, im.PlatformYunzhijia:
+			in.UnscopedIM = true
+		default:
+			_ = c.Error(errors.NewBadRequestError("Invalid IM platform"))
+			return
+		}
+	} else if platform != "" {
+		_ = c.Error(errors.NewBadRequestError("IM platform requires the IM channel"))
+		return
+	}
+	if agent != nil && agent.IsAgentMode() {
+		tenant, _ := types.TenantIDFromContext(ctx)
+		in.SharedAgentReadOnly = tenant == 0 || agent.TenantID != tenant
+		in.WebCollaborationDenied = !types.HasDirectWebPrincipal(ctx) || !service.WebCollaborationAllowed(ctx, agent)
+		if !in.SharedAgentReadOnly && (channel == types.CapabilityChannelWeb || channel == types.CapabilityChannelAPI || in.UnscopedIM) {
+			in.ActivePromptSkill = h.hasPromptGrant(ctx, agent)
+			in.ManagedSandboxUnavailable = h.managedPreviewUnavailable(ctx, agent, channel)
+		}
+	}
+	caps := types.ResolveEffectiveCapabilities(in)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    caps,
 	})
+}
+
+type skillGrantLister interface {
+	SkillGrants(ctx context.Context, tenant uint64, id, agent string) ([]service.SkillGrantView, error)
+}
+
+// Use the saved assignment, not a skill name supplied by the viewer. Never
+// expose the grants themselves or treat a lookup failure as permission.
+func (h *CustomAgentHandler) hasPromptGrant(ctx context.Context, agent *types.CustomAgent) bool {
+	mode := agent.Config.SkillsSelectionMode
+	if agent.ID == "" || (mode != "all" && mode != "selected") {
+		return false
+	}
+	if svc, ok := h.usableSkills.(*service.TenantSkillService); ok && svc == nil {
+		return false
+	}
+	svc, ok := h.usableSkills.(skillGrantLister)
+	if !ok {
+		return false
+	}
+	grants, err := svc.SkillGrants(ctx, agent.TenantID, "", agent.ID)
+	if err != nil {
+		return false
+	}
+	for _, g := range grants {
+		if g.AgentID == agent.ID && g.Execution == "prompt" && g.Active && g.Selected && (mode == "all" || slices.Contains(agent.Config.SelectedSkills, g.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *CustomAgentHandler) managedPreviewUnavailable(ctx context.Context, a *types.CustomAgent, channel types.CapabilityChannel) bool {
+	// Match only on the direct creator's Web surface. Other surfaces keep
+	// their ordinary explicit config, as in managedSandboxForAgent.
+	if a.Config.ManagedSandbox == nil || channel != types.CapabilityChannelWeb || h.desktop || a.IsBuiltin ||
+		!types.HasDirectWebPrincipal(ctx) || types.CallerFromContext(ctx).UserID != a.CreatedBy {
+		return false
+	}
+	if h.sandboxConfigs == nil {
+		return true
+	}
+	if svc, ok := h.sandboxConfigs.(*service.TenantSandboxConfigService); ok && svc == nil {
+		return true
+	}
+	if policy, ok := h.sandboxConfigs.(service.WorkspaceSandboxPolicy); ok {
+		disabled, err := policy.WorkspaceScriptsDisabled(ctx, a.TenantID)
+		if disabled || err != nil {
+			return true
+		}
+	}
+	_, err := service.MatchManagedSandbox(ctx, a.TenantID, a.Config, "", h.sandboxConfigs.Get)
+	return err != nil
 }
 
 // ListAgents godoc
@@ -686,9 +763,6 @@ func (h *CustomAgentHandler) PatchAgent(c *gin.Context) {
 	// not block an unrelated change such as a rename.
 	if patch.SkillsSelectionMode != nil || patch.SelectedSkills != nil {
 		prompts := map[string]bool{}
-		type skillGrantLister interface {
-			SkillGrants(ctx context.Context, tenant uint64, id, agent string) ([]service.SkillGrantView, error)
-		}
 		if svc, ok := h.usableSkills.(skillGrantLister); ok && svc != nil {
 			tenant, _ := types.TenantIDFromContext(ctx)
 			grants, err := svc.SkillGrants(ctx, tenant, "", id)

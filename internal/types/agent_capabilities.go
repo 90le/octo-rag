@@ -38,15 +38,18 @@ type EffectiveCapabilityInput struct {
 	Channel             CapabilityChannel
 	SharedAgentReadOnly bool
 
-	// Independent IM channel boolean grants (Invariant #9). Only consulted when
-	// Channel == CapabilityChannelIM. IMAllowMCP is retained for caller
-	// compatibility and ignored on IM because RestrictIMAgentConfig always
-	// disables MCP for IM turns.
+	// The IM preview defaults to the unbound Octo policy. A known adapter
+	// without an Octo execution scope keeps its own configured MCP/search.
+	UnscopedIM           bool
 	IMAllowSandboxShell  bool
 	IMAllowSandboxSkills bool
 	IMAllowFileDelivery  bool
 	IMAllowWebSearch     bool
-	IMAllowMCP           bool
+
+	// Server facts, never copied from request parameters.
+	ActivePromptSkill         bool
+	ManagedSandboxUnavailable bool
+	WebCollaborationDenied    bool
 }
 
 // CapabilityRestriction explains why a configured or requested capability is
@@ -56,8 +59,8 @@ type CapabilityRestriction struct {
 	ReasonCode string `json:"reason_code"`
 }
 
-// EffectiveCapabilities is the single server-resolved capability snapshot
-// shared by runtime entrypoints and frontend configuration previews.
+// EffectiveCapabilities describes a saved agent on the requested surface.
+// Execution still verifies the current principal, grants, session and leases.
 type EffectiveCapabilities struct {
 	AgentID                 string                  `json:"agent_id"`
 	AgentMode               string                  `json:"agent_mode"`
@@ -75,6 +78,12 @@ type EffectiveCapabilities struct {
 	OperationCatalogEnabled bool                    `json:"operation_catalog_enabled"`
 	ProductDocsEnabled      bool                    `json:"product_docs_enabled"`
 	Restrictions            []CapabilityRestriction `json:"restrictions"`
+}
+
+// AgentCanCoordinate is the common role prerequisite for an entry to lead
+// collaboration. The concrete runtime still checks the caller and turn scope.
+func AgentCanCoordinate(a *CustomAgent) bool {
+	return a != nil && a.IsAgentMode() && a.Config.EntryEnabled() && a.Config.TeamLeadEnabled() && a.ID != BuiltinSkillInstallerID
 }
 
 // ResolveEffectiveCapabilities computes the intersection of static agent
@@ -98,7 +107,9 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	if mode == "" {
 		mode = AgentModeQuickAnswer
 	}
-	isSmart := mode == AgentModeSmartReasoning
+	isSmart := in.Agent.IsAgentMode()
+	scopedIM := channel == CapabilityChannelIM && !in.UnscopedIM
+	mcpMode := NormalizeMCPSelectionMode(cfg.MCPSelectionMode)
 
 	res.AgentID = in.Agent.ID
 	res.AgentMode = mode
@@ -108,9 +119,9 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	}
 
 	// Role switches narrow eligibility; nil keeps legacy default eligibility.
-	res.CanActAsEntry = cfg.AllowAsEntry == nil || *cfg.AllowAsEntry
-	res.CanActAsSubagent = cfg.AllowAsSubagent == nil || *cfg.AllowAsSubagent
-	res.CanActAsTeamLead = cfg.AllowAsTeamLead == nil || *cfg.AllowAsTeamLead
+	res.CanActAsEntry = cfg.EntryEnabled()
+	res.CanActAsSubagent = cfg.SubagentEnabled()
+	res.CanActAsTeamLead = cfg.TeamLeadEnabled()
 	if !res.CanActAsEntry {
 		res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 			Capability: "entry",
@@ -140,7 +151,11 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 
 	// Web search.
 	if cfg.WebSearchEnabled {
-		if channel == CapabilityChannelIM && !in.IMAllowWebSearch {
+		if channel == CapabilityChannelEmbed {
+			// Without a specific embedded channel neither its grant nor the
+			// visitor's opt-in is known. Never infer them from the agent.
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "web_search", ReasonCode: "disabled_by_channel_policy"})
+		} else if scopedIM && !in.IMAllowWebSearch {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "web_search",
 				ReasonCode: "disabled_by_im_policy",
@@ -151,7 +166,7 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	}
 
 	if !isSmart {
-		if cfg.MCPSelectionMode != "" && cfg.MCPSelectionMode != "none" {
+		if mcpMode != "none" {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "mcp",
 				ReasonCode: "disabled_in_quick_answer_mode",
@@ -166,88 +181,69 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 		return res
 	}
 
-	// Smart-reasoning capabilities: MCP.
-	// RestrictIMAgentConfig always disables MCP on IM turns regardless of
-	// channel grants, so report disabled_by_channel_policy unconditionally.
-	mcpConfigured := cfg.MCPSelectionMode == "all" || (cfg.MCPSelectionMode == "selected" && len(cfg.MCPServices) > 0)
-	if mcpConfigured {
-		if channel == CapabilityChannelIM {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "mcp",
-				ReasonCode: "disabled_by_channel_policy",
-			})
+	// Only scoped Octo turns pass through RestrictIMAgentConfig. Other IM
+	// adapters can resolve selected MCP services using their own identity.
+	if mcpMode == "all" || (mcpMode == "selected" && len(cfg.MCPServices) > 0) {
+		if scopedIM {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "mcp", ReasonCode: "disabled_by_channel_policy"})
 		} else {
 			res.MCPEnabled = true
 		}
 	}
 
-	// Smart-reasoning capabilities: Sandbox & Skills.
-	// RestrictIMAgentConfig sets SharedAgentReadOnly=true on every IM turn to
-	// guard workspace writes while authorizing IM sandbox strictly via explicit
-	// IM sandbox grants; only block sandbox on SharedAgentReadOnly for non-IM.
-	hasSandbox := strings.TrimSpace(cfg.SandboxConfigID) != ""
-	skillsConfigured := cfg.SkillsSelectionMode == "all" || (cfg.SkillsSelectionMode == "selected" && len(cfg.SelectedSkills) > 0)
-	if hasSandbox {
-		if channel != CapabilityChannelIM && in.SharedAgentReadOnly {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "sandbox",
-				ReasonCode: "read_only_shared_agent",
-			})
-		} else if channel == CapabilityChannelIM && !in.IMAllowSandboxShell && !in.IMAllowSandboxSkills {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "sandbox",
-				ReasonCode: "disabled_by_im_policy",
-			})
-		} else {
-			res.SandboxEnabled = true
+	sandboxID := strings.TrimSpace(cfg.SandboxConfigID)
+	named := sandboxID != "" && sandboxID != SandboxConfigIDGlobalDefault && sandboxID != "host"
+	skills := cfg.SkillsSelectionMode == "all" || (cfg.SkillsSelectionMode == "selected" && len(cfg.SelectedSkills) > 0)
+	// Managed selection narrows the configured primary. It cannot authorize
+	// execution on its own, nor can prompt grants enable a shell.
+	switch {
+	case channel == CapabilityChannelEmbed:
+		if named || skills {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox_skills", ReasonCode: "disabled_by_channel_policy"})
 		}
-	} else if skillsConfigured {
-		res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-			Capability: "skills",
-			ReasonCode: "missing_sandbox_config",
-		})
-	}
-
-	if skillsConfigured && res.SandboxEnabled {
-		if channel == CapabilityChannelIM && !in.IMAllowSandboxSkills {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "skills",
-				ReasonCode: "disabled_by_im_policy",
-			})
-		} else {
-			res.SkillsEnabled = true
-		}
-	}
-
-	// File delivery is an independent grant on IM channels.
-	if channel == CapabilityChannelIM {
+	case scopedIM:
+		res.SandboxEnabled = named && (in.IMAllowSandboxShell || in.IMAllowSandboxSkills)
+		res.SkillsEnabled = skills && res.SandboxEnabled && in.IMAllowSandboxSkills
 		res.FileDeliveryEnabled = in.IMAllowFileDelivery
-		if !in.IMAllowFileDelivery && res.SandboxEnabled {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "file_delivery",
-				ReasonCode: "disabled_by_im_policy",
-			})
+		if named && !res.SandboxEnabled {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "disabled_by_im_policy"})
 		}
-	} else if res.SandboxEnabled {
-		res.FileDeliveryEnabled = true
+		if skills && !res.SkillsEnabled {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "skills", ReasonCode: "disabled_by_im_policy"})
+		}
+		if res.SandboxEnabled && !res.FileDeliveryEnabled {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "file_delivery", ReasonCode: "disabled_by_im_policy"})
+		}
+	case in.SharedAgentReadOnly:
+		if named || skills {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "read_only_shared_agent"})
+		}
+	default:
+		res.SandboxEnabled = named && !in.ManagedSandboxUnavailable
+		res.SkillsEnabled = skills && !in.ManagedSandboxUnavailable && (res.SandboxEnabled || in.ActivePromptSkill)
+		res.FileDeliveryEnabled = channel != CapabilityChannelIM && res.SandboxEnabled
+		if !res.SandboxEnabled && (cfg.ManagedSandbox != nil || (skills && !res.SkillsEnabled)) {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox_skills", ReasonCode: "missing_sandbox_config"})
+		}
 	}
 
-	// Multi-agent collaboration.
-	if cfg.Collaboration != nil && cfg.Collaboration.Mode != "" && cfg.Collaboration.Mode != "off" {
-		if !res.CanActAsEntry || !res.CanActAsTeamLead {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "collaboration",
-				ReasonCode: "disabled_by_role_switch",
-			})
-		} else if channel == CapabilityChannelEmbed {
-			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-				Capability: "collaboration",
-				ReasonCode: "disabled_by_channel_policy",
-			})
-		} else {
+	// An absent Web policy means automatic delegation for eligible entries.
+	// Channel collaboration requires a separate live binding, absent here.
+	if cfg.Collaboration == nil || cfg.Collaboration.Mode != CollaborationModeOff {
+		switch {
+		case !AgentCanCoordinate(in.Agent):
+			if cfg.Collaboration != nil {
+				res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "disabled_by_role_switch"})
+			}
+		case in.SharedAgentReadOnly:
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "read_only_shared_agent"})
+		case channel != CapabilityChannelWeb || in.WebCollaborationDenied:
+			if cfg.Collaboration != nil {
+				res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "disabled_by_channel_policy"})
+			}
+		default:
 			res.CollaborationEnabled = true
 		}
 	}
-
 	return res
 }

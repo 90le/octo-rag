@@ -128,3 +128,37 @@ func TestConfigureSkillsFromAgentDoesNotLoadHostPreloadedDir(t *testing.T) {
 	assert.Empty(t, cfg.SkillDirs,
 		"a host skill directory is not what the sandbox image carries")
 }
+
+func TestResolvePerRequestMCPScopeLegacyAndInvalidModesNeverPin(t *testing.T) {
+	for _, input := range []string{"", "invalid", "ALL"} {
+		for _, shared := range []bool{true, false} {
+			ids, mode := resolvePerRequestMCPScope([]string{"old"}, []string{"old"}, input, shared)
+			assert.Empty(t, ids)
+			assert.Equal(t, "none", mode)
+			cfg := &types.AgentConfig{MCPSelectionMode: input, MCPServices: []string{"old"}, PinnedMCPServiceIDs: []string{"old"}}
+			applyPerRequestMCPScope(t.Context(), cfg, cfg.MCPServices, shared, []string{"old"})
+			assert.Equal(t, "none", cfg.MCPSelectionMode)
+			assert.Empty(t, cfg.PinnedMCPServiceIDs)
+			assert.Empty(t, cfg.MCPServices)
+		}
+	}
+}
+
+func TestInheritedLegacyMCPMode(t *testing.T) {
+	for _, parallel := range []bool{false, true} {
+		svc := &sessionService{}
+		saved := &delegatedConfig{Inherited: &inheritedAgentConfig{
+			Config:              types.AgentConfig{MCPServices: []string{"old"}, ParallelToolCalls: parallel},
+			PinnedMCPServiceIDs: []string{"old"},
+		}}
+		cfg, err := svc.restoreInheritedConfig(t.Context(), saved, &types.Tenant{ID: 1})
+		if !assert.NoError(t, err) {
+			continue
+		}
+		assert.Equal(t, "none", cfg.MCPSelectionMode)
+		assert.Empty(t, cfg.MCPServices)
+		assert.Empty(t, cfg.PinnedMCPServiceIDs)
+		assert.Equal(t, parallel, cfg.ParallelToolCalls)
+		assert.Equal(t, []string{"old"}, saved.Inherited.Config.MCPServices)
+	}
+}

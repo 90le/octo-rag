@@ -152,7 +152,12 @@ func (s *sessionService) restoreInheritedConfig(
 	cfg.ProductDocs = snapshot.ProductDocs
 	cfg.LocalBrowserEnabled = snapshot.LocalBrowserEnabled
 	cfg.AttachmentParseWaitTimeoutSec = snapshot.AttachmentParseWaitTimeoutSec
+	cfg.MCPSelectionMode = types.NormalizeMCPSelectionMode(cfg.MCPSelectionMode)
 	cfg.PinnedMCPServiceIDs = snapshot.PinnedMCPServiceIDs
+	if cfg.MCPSelectionMode == "none" {
+		cfg.MCPServices = nil
+		cfg.PinnedMCPServiceIDs = nil
+	}
 	cfg.PinnedSkillNames = snapshot.PinnedSkillNames
 	if agentSandboxBlocked(ctx) {
 		clearAgentSandboxCapabilities(&cfg)

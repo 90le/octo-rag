@@ -1,6 +1,9 @@
 package types
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // OctoQuestionTextKey holds the transport-validated question without the
 // addressed Bot's native mention.
@@ -81,6 +84,16 @@ func RestrictIMAgentConfig(ctx context.Context, config *AgentConfig) *AgentConfi
 	// A saved Agent switch alone never grants a public IM channel network access.
 	// The trusted channel must also attach an exact-scope reauthorizer.
 	out.WebSearchEnabled = out.WebSearchEnabled && IMPublicWebAuthorizer(ctx) != nil
+	// The runtime AgentConfig uses tool names, not the quick-answer
+	// WebFetchEnabled/DataAnalysisEnabled fields. Web tools are registered
+	// separately from the authorized switch; never inherit analysis tools.
+	out.AllowedTools = slices.DeleteFunc(slices.Clone(config.AllowedTools), func(name string) bool {
+		switch name {
+		case "web_search", "web_fetch", "data_analysis", "data_schema", "database_query":
+			return true
+		}
+		return false
+	})
 	out.MCPSelectionMode = "none"
 	out.MCPServices = nil
 	out.PinnedMCPServiceIDs = nil

@@ -350,7 +350,7 @@ func (e *AgentEngine) streamThinkingToEventBus(
 	logger.Debugf(ctx, "[Agent][Thinking] Iteration-%d: temp=%.2f, tools=%d, thinking=%v, max_tokens=%d",
 		iteration+1, e.config.Temperature, len(tools), e.config.Thinking, budget)
 
-	parallelToolCalls := true
+	parallelToolCalls := e.config.ParallelToolCalls
 	opts := &chat.ChatOptions{
 		RuntimeNotice:       runtimeNotice,
 		Temperature:         e.config.Temperature,

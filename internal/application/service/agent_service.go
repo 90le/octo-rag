@@ -1352,7 +1352,10 @@ func (s *agentService) registerTools(
 	allowedTools = withoutString(allowedTools, tools.ToolWebFetch)
 	// If web search is enabled, add web_search to allowedTools
 	var webClient interfaces.WebClient
-	if config.WebSearchEnabled {
+	// A direct engine call may have a saved web switch without the
+	// authorized question that AgentQA binds for this exact turn.
+	if config.WebSearchEnabled && (!types.HasIMKnowledgeScope(ctx) ||
+		(types.IMPublicWebAuthorizer(ctx) != nil && tools.WebEgressGuardFromContext(ctx) != nil)) {
 		allowedTools = append(allowedTools, tools.ToolWebSearch)
 		allowedTools = append(allowedTools, tools.ToolWebFetch)
 		// The provider type selects the web_search schema and the web_fetch reader for this run.
@@ -1513,7 +1516,7 @@ func (s *agentService) registerTools(
 			toolToRegister = tools.NewDatabaseQueryTool(s.db, config.SearchTargets)
 		case tools.ToolWebSearch:
 			search := tools.NewWebSearchTool(webClient, config.WebSearchMaxResults)
-			if guard := scopedWebEgressGuard(ctx); guard != nil {
+			if guard := tools.WebEgressGuardFromContext(ctx); guard != nil {
 				search.WithEgressGuard(guard)
 			}
 			toolToRegister = search
@@ -1521,7 +1524,7 @@ func (s *agentService) registerTools(
 
 		case tools.ToolWebFetch:
 			fetch := tools.NewWebFetchTool(webClient)
-			if guard := scopedWebEgressGuard(ctx); guard != nil {
+			if guard := tools.WebEgressGuardFromContext(ctx); guard != nil {
 				fetch.WithEgressGuard(guard)
 			}
 			toolToRegister = fetch

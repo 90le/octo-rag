@@ -1546,13 +1546,9 @@ func (h *OrganizationHandler) ListOrgAgentShares(c *gin.Context) {
 				resp.ScopeKB = "none"
 			}
 			resp.ScopeWebSearch = cfg.WebSearchEnabled
-			if cfg.MCPSelectionMode != "" {
-				resp.ScopeMCP = cfg.MCPSelectionMode
-				if cfg.MCPSelectionMode == "selected" && len(cfg.MCPServices) > 0 {
-					resp.ScopeMCPCount = len(cfg.MCPServices)
-				}
-			} else {
-				resp.ScopeMCP = "none"
+			resp.ScopeMCP = types.NormalizeMCPSelectionMode(cfg.MCPSelectionMode)
+			if resp.ScopeMCP == "selected" {
+				resp.ScopeMCPCount = len(cfg.MCPServices)
 			}
 		}
 		if s.Organization != nil {

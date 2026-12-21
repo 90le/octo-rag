@@ -17,31 +17,14 @@ func (s *agentService) registerMCPTools(
 	toolRegistry *tools.ToolRegistry,
 	config *types.AgentConfig,
 ) {
-	tenantID := uint64(0)
-	if tid, ok := types.TenantIDFromContext(ctx); ok {
-		tenantID = tid
-	}
-	if tenantID == 0 || s.mcpServiceService == nil || s.mcpManager == nil {
-		config.MCPSelectionMode = "none"
-		config.MCPServices = nil
-		return
-	}
-
-	// Freeze "all" to the services resolved for this turn. A child must not
-	// silently gain services added after its parent started.
-	mcpMode := config.MCPSelectionMode
-	config.MCPSelectionMode = "selected"
-	selectedIDs := append([]string(nil), config.MCPServices...)
-	config.MCPServices = nil
-	if mcpMode == "" {
-		// An unset mode means "none": an agent that never configured MCP
-		// services must not reach every enabled service in the tenant.
-		// This matches the frontend's normalizeSelectionMode and the share
-		// scope guard, both of which treat an empty mode as "none".
-		mcpMode = "none"
-	}
-	if mcpMode == "none" {
-		logger.Infof(ctx, "MCP services disabled by agent config (mode: none)")
+	// Freeze a turn to the enabled services actually registered. A disabled
+	// mode, missing dependency or failed registration must not leave a stale
+	// @mention in the prompt or give a child a larger service set.
+	mcpMode := types.NormalizeMCPSelectionMode(config.MCPSelectionMode)
+	selectedIDs, pinned := config.MCPServices, config.PinnedMCPServiceIDs
+	config.MCPSelectionMode, config.MCPServices, config.PinnedMCPServiceIDs = "none", nil, nil
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	if mcpMode == "none" || tenantID == 0 || s.mcpServiceService == nil || s.mcpManager == nil {
 		return
 	}
 
@@ -71,7 +54,6 @@ func (s *agentService) registerMCPTools(
 	for _, svc := range mcpServices {
 		if svc != nil && svc.Enabled {
 			enabledServices = append(enabledServices, svc)
-			config.MCPServices = append(config.MCPServices, svc.ID)
 		}
 	}
 	if len(enabledServices) > 0 {
@@ -92,7 +74,14 @@ func (s *agentService) registerMCPTools(
 		)
 		if err != nil {
 			logger.Warnf(ctx, "Failed to register MCP directory: %v", err)
-		} else {
+		} else if registered > 0 {
+			config.MCPSelectionMode = "selected"
+			for _, svc := range enabledServices {
+				if toolRegistry.HasMCPServer(svc.ID) {
+					config.MCPServices = append(config.MCPServices, svc.ID)
+				}
+			}
+			config.PinnedMCPServiceIDs = intersectPreservingRequestOrder(pinned, config.MCPServices)
 			logger.Infof(ctx, "Registered %d MCP service(s) for on-demand discovery", registered)
 		}
 	}

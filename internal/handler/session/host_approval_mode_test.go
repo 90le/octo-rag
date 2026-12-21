@@ -233,3 +233,25 @@ func TestHostApprovalModeBodyBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestQARequestPromptModeDoesNotGrantHostAccess(t *testing.T) {
+	web := types.WithPrincipal(t.Context(), types.Principal{Type: types.PrincipalWebUser, ID: "user"})
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		mode types.RunMode
+		host bool
+	}{
+		{"web", web, types.RunModeAttended, true},
+		{"embed", types.WithPrincipal(t.Context(), types.EmbedSessionPrincipal(7, "channel", "session")), types.RunModeAttended, false},
+		{"api", types.WithTenantAPIKeyScope(web, types.TenantAPIKeyScope{FullAccess: true}), types.RunModeUnattended, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := &qaRequestContext{ctx: tc.ctx, session: &types.Session{ID: "s"}, assistantMessage: &types.Message{ID: "m"}}
+			req := rc.buildQARequest()
+			require.Equal(t, tc.mode, req.Mode)
+			require.Equal(t, tc.mode.Attended(), req.Suspendable)
+			require.Equal(t, tc.host, types.CanManageHostApprovals(types.WithRunMode(tc.ctx, req.Mode)))
+		})
+	}
+}
