@@ -376,7 +376,7 @@ IM、嵌入会话、共享 API 密钥、MCP 端点和代理操作创建的会话
 
 ## MCP 授权回调
 
-使用 MCP OAuth 时，建议将 `APP_EXTERNAL_URL` 设为用户访问本部署的外部地址。回调路径固定为 `/api/v1/mcp-oauth/callback`。未配置时校验请求的 Origin。嵌入渠道只允许发起和查询对应助手已授权服务的认证。
+使用 MCP OAuth 时，将 `APP_EXTERNAL_URL` 设为用户访问本部署的外部地址，回调路径固定为 `/api/v1/mcp-oauth/callback`。使用 OIDC 时，将 `FRONTEND_BASE_URL` 设为含部署前缀的前端地址，回调地址为该地址加 `/api/v1/auth/oidc/callback`。相应地址未配置时仅允许本机回环回调。嵌入渠道只允许发起和查询对应助手已授权服务的认证。
 
 ## 嵌入渠道的宿主身份
 
