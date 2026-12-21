@@ -1,4 +1,5 @@
 """Offline tests: local adapter server and mocked upstream only."""
+import http.client
 import importlib.util
 import io
 import json
@@ -188,6 +189,67 @@ class AdapterTests(unittest.TestCase):
             with self.subTest(texts=texts, count=len(payload['output']['embeddings'])):
                 with mock.patch.object(adapter.UPSTREAM_OPENER, 'open', return_value=response(payload)):
                     status, result = self.post({'model': adapter.MODEL, 'input': texts})
+                self.assertEqual(status, 502)
+                self.assertNotIn(TOKEN, json.dumps(result))
+
+    def test_invalid_framing_and_large_body_refused_before_read(self):
+        with mock.patch.object(adapter.UPSTREAM_OPENER, 'open') as upstream:
+            for values, encoding, expected in (
+                ([], None, 400), (['-1'], None, 400), (['1', '2'], None, 400),
+                (['2'], 'chunked', 400), (['x'], None, 400),
+                ([str(adapter.MAX_REQUEST_BYTES + 1)], None, 413),
+                (['9' * 5000], None, 413),
+            ):
+                with self.subTest(expected=expected, encoding=encoding):
+                    connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+                    try:
+                        connection.putrequest('POST', '/v1/embeddings')
+                        connection.putheader('Authorization', 'Bearer ' + TOKEN)
+                        for value in values:
+                            connection.putheader('Content-Length', value)
+                        if encoding:
+                            connection.putheader('Transfer-Encoding', encoding)
+                        connection.endheaders()
+                        with connection.getresponse() as reply:
+                            self.assertEqual(reply.status, expected)
+                            self.assertNotIn(TOKEN.encode(), reply.read())
+                    finally:
+                        connection.close()
+            upstream.assert_not_called()
+
+    def test_exact_input_and_response_limits(self):
+        request = json.dumps({'model': adapter.MODEL, 'input': 'hello'}).encode()
+        body = json.dumps(output([0])).encode()
+        bounded = io.BytesIO(body.ljust(adapter.MAX_RESPONSE_BYTES))
+        with mock.patch.object(adapter.UPSTREAM_OPENER, 'open', return_value=bounded):
+            status, _ = self.post(request.ljust(adapter.MAX_REQUEST_BYTES), raw=True)
+        self.assertEqual(status, 200)
+
+        oversized = mock.MagicMock()
+        oversized.__enter__.return_value = oversized
+        oversized.read.return_value = body.ljust(adapter.MAX_RESPONSE_BYTES + 1)
+        with mock.patch.object(adapter.UPSTREAM_OPENER, 'open', return_value=oversized):
+            status, error = self.post(request, raw=True)
+        self.assertEqual(status, 502)
+        self.assertNotIn(TOKEN, json.dumps(error))
+        oversized.read.assert_called_once_with(adapter.MAX_RESPONSE_BYTES + 1)
+
+    def test_upstream_413_is_preserved_without_forwarding_private_error(self):
+        error = urllib.error.HTTPError(ENDPOINT, 413, TOKEN, {}, io.BytesIO(TOKEN.encode()))
+        with mock.patch.object(adapter.UPSTREAM_OPENER, 'open', side_effect=error):
+            status, result = self.post({'model': adapter.MODEL, 'input': 'hello'})
+        self.assertEqual(status, 413)
+        self.assertEqual(result['error']['upstream_status'], 413)
+        self.assertNotIn(TOKEN, json.dumps(result))
+        self.assertTrue(error.closed)
+
+    def test_invalid_values_cannot_be_reflected_to_the_client(self):
+        for value in (float('nan'), float('inf'), TOKEN, False):
+            with self.subTest(kind=type(value).__name__):
+                payload = output([0])
+                payload['output']['embeddings'][0]['embedding'][0] = value
+                with mock.patch.object(adapter.UPSTREAM_OPENER, 'open', return_value=response(payload)):
+                    status, result = self.post({'model': adapter.MODEL, 'input': 'hello'})
                 self.assertEqual(status, 502)
                 self.assertNotIn(TOKEN, json.dumps(result))
 

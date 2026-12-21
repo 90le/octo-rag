@@ -283,6 +283,12 @@ func Wrapf(code ErrorCode, cause error, format string, args ...any) *Error {
 // ClassifyHTTPErrorOutputs() in the acceptance/contract test, which
 // enumerates the codes this helper can yield.
 func WrapHTTP(cause error, format string, args ...any) *Error {
+	// The SDK wraps errors from the automatic refresh transport. Preserve
+	// local recovery instructions instead of suggesting a network retry.
+	if typed := AsError(cause); typed != nil && typed.Code == CodeLocalKeychainDenied {
+		recovery := *typed
+		return &recovery
+	}
 	return Wrapf(ClassifyHTTPError(cause), cause, format, args...)
 }
 
@@ -298,7 +304,10 @@ func ClassifySDKError(err error) ErrorCode {
 
 // WrapStream wraps an SDK streaming error with ClassifySDKError.
 func WrapStream(cause error, format string, args ...any) *Error {
-	return Wrapf(ClassifySDKError(cause), cause, format, args...)
+	if sdk.IsSSEStreamError(cause) {
+		return Wrapf(CodeServerError, cause, format, args...)
+	}
+	return WrapHTTP(cause, format, args...)
 }
 
 // FlagError signals user-visible flag/argument problems; the root command
@@ -403,6 +412,9 @@ func ClassifyHTTPError(err error) ErrorCode {
 	if err == nil {
 		return ""
 	}
+	if typed := AsError(err); typed != nil && typed.Code == CodeLocalKeychainDenied {
+		return typed.Code
+	}
 	msg := err.Error()
 	var apiErr *sdk.APIError
 	if errors.As(err, &apiErr) {
@@ -482,6 +494,7 @@ func ClassifyHTTPErrorOutputs() []ErrorCode {
 		CodeServerError,           // 5xx / parse-failure / default
 		CodeInputInvalidArgument,  // 4xx (else)
 		CodeNetworkError,          // non-HTTP error
+		CodeLocalKeychainDenied,   // automatic refresh persistence failure
 	}
 }
 

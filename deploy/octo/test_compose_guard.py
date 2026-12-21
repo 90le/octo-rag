@@ -1,5 +1,11 @@
 """Offline snapshots only. No Docker socket, user configuration or credentials."""
 from copy import deepcopy
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import textwrap
 import unittest
 
 import compose_guard as guard
@@ -74,6 +80,46 @@ class GuardTests(unittest.TestCase):
             self.candidate["services"]["app"]["environment"][key] = "true"
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.verify()
+
+
+class CredentialCommandTests(unittest.TestCase):
+    """Execute the template shell fragments with synthetic inputs and fake CLIs."""
+
+    def test_redis_and_neo4j_never_interpolate_credentials_into_argv(self):
+        source = Path(__file__).with_name("compose.yaml").read_text(encoding="utf-8")
+        redis = source.split("\n  redis:\n")[1].split("\n  milvus:\n")[0]
+        neo4j = source.split("\n  neo4j:\n")[1].split("\n  embedding-adapter:\n")[0]
+        startup = textwrap.dedent(redis.split("      - |\n")[1].split("    environment:")[0])
+        ping = re.search(r"""test: \["CMD-SHELL", '(.*)'\]""", redis).group(1)
+        query = " ".join(neo4j.split("        - >-\n")[1].split("      interval:")[0].split())
+        for command in (startup, ping, query):
+            self.assertNotRegex(command, r"\$\{(?:NEO4J_PASSWORD|REDIS_PASSWORD)")
+            self.assertNotRegex(command, r" (?:-a \"?\$\$REDIS_PASSWORD|-p |--requirepass )")
+        self.assertIn("exec docker-entrypoint.sh redis-server -", startup)
+        self.assertIn("REDISCLI_AUTH=", ping)
+        self.assertIn("NEO4J_PASSWORD=", query)
+        shell = shutil.which("bash")
+        if os.name == "nt":
+            git_bash = Path(os.environ.get("ProgramFiles", "")) / "Git" / "bin" / "bash.exe"
+            shell = str(git_bash) if git_bash.is_file() else None
+        if not shell:
+            self.skipTest("Bash is needed for offline credential handoff probes")
+        value = "abc '/\"$literal\\folder# café\ntrailing space "
+        env = {**os.environ, "REDIS_PASSWORD": value, "NEO4J_AUTH": "user/" + value,
+               "EXPECTED": value, "LC_ALL": "C"}
+
+        def run(script):
+            return subprocess.run([shell, "--noprofile", "--norc", "-ec", script.replace("$$", "$")],
+                                  env=env, timeout=5, check=True, capture_output=True).stdout
+
+        # Avoid any Docker commands, even on machines with the real entrypoint.
+        script = startup.replace("exec docker-entrypoint.sh", "fake_entry")
+        config = run('fake_entry() { test "$*" = "redis-server -"; test -z "$REDIS_PASSWORD"; cat; }\n' + script)
+        self.assertEqual(config, ('appendonly yes\nrequirepass "' +
+                                  ''.join('\\x%02x' % b for b in value.encode()) + '"\n').encode())
+        run('redis-cli() { test "$*" = ping && test "$REDISCLI_AUTH" = "$EXPECTED" && echo PONG; }\n' + ping)
+        run('cypher-shell() { test "$NEO4J_USERNAME" = user; test "$NEO4J_PASSWORD" = "$EXPECTED"; '
+            'test "$*" = "-a bolt://localhost:7687 RETURN 1"; }\n' + query)
 
 
 if __name__ == "__main__":

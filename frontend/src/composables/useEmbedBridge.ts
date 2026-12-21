@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref, type Ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -22,6 +22,7 @@ import {
   postEmbedUnloading,
   type EmbedChannelPublicConfig,
   type EmbedVisitorSessionItem,
+  type EmbedSessionPage,
 } from '@/api/embed'
 import {
   EMBED_HISTORY_LIMIT,
@@ -105,7 +106,12 @@ function isUnavailableSession(error: unknown): boolean {
 
 function mergeInMemoryHistory(entries: EmbedHistoryEntry[], entry: EmbedHistoryEntry): EmbedHistoryEntry[] {
   const others = entries.filter(item => item.id !== entry.id)
-  return [entry, ...others].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, EMBED_HISTORY_LIMIT)
+  return [entry, ...others].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+function pageCursor(page: EmbedSessionPage, previous = '') {
+  const cursor = page.next_cursor
+  return page.has_more === true && typeof cursor === 'string' && cursor.length <= 768 && cursor !== previous ? cursor : ''
 }
 
 function serverSessionsToHistory(sessions: EmbedVisitorSessionItem[]): EmbedHistoryEntry[] {
@@ -148,6 +154,8 @@ export function useEmbedBridge(channelId: Ref<string>) {
   const pendingHostQueries = ref<PendingHostQuery[]>([])
   const sessionHistory = ref<EmbedHistoryEntry[]>([])
   const sessionBusy = ref(false)
+  const historyCursor = ref('')
+  const hasMoreHistory = computed(() => isVisitorBound.value && !!historyCursor.value)
   const historyError = ref('')
   const sessionHasMessages = ref(false)
   let operation = 0
@@ -318,7 +326,8 @@ export function useEmbedBridge(channelId: Ref<string>) {
         visitorId.value = serverVisitorId
         const listRes = await listEmbedSessions(id, apiToken, EMBED_HISTORY_LIMIT)
         if (isStaleSwitch(id, expectedRotation, startIdentity)) return
-        const serverSessions = Array.isArray(listRes?.data?.sessions) ? listRes.data.sessions : []
+        if (!listRes?.success || !Array.isArray(listRes.data?.sessions)) throw new Error('Invalid session list')
+        const serverSessions = listRes.data.sessions
         const historyEntries = serverSessionsToHistory(serverSessions)
         const preferred = serverSessions.find(s => s?.id && s.has_messages) || serverSessions.find(s => s?.id)
         if (preferred) {
@@ -348,6 +357,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
         }
         suppressedSessionId = ''
         sessionHasMessages.value = false
+        historyCursor.value = pageCursor(listRes.data)
         sessionHistory.value = historyEntries
         sessionId.value = resolved.id
         sessionSig.value = resolved.sig
@@ -359,6 +369,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
       }
 
       // Anonymous mode: keep per-browser random visitor id and localStorage history.
+      historyCursor.value = ''
       isVisitorBound.value = false
       visitorId.value = getOrCreateEmbedVisitorId(id)
 
@@ -445,6 +456,36 @@ export function useEmbedBridge(channelId: Ref<string>) {
       return false
     } finally {
       if (currentOperation === operation) sessionBusy.value = false
+    }
+  }
+
+  const loadMoreHistory = async (): Promise<boolean> => {
+    if (sessionBusy.value || !hasMoreHistory.value || bootstrapping.value || !token.value) return false
+    const id = channelId.value
+    const apiToken = token.value
+    const visitor = visitorId.value
+    const cursor = historyCursor.value
+    const epoch = identityEpoch
+    const current = ++operation
+    const active = () => current === operation && epoch === identityEpoch && id === channelId.value
+      && apiToken === token.value && isVisitorBound.value && visitor === visitorId.value && cursor === historyCursor.value
+    sessionBusy.value = true
+    historyError.value = ''
+    try {
+      const res = await listEmbedSessions(id, apiToken, EMBED_HISTORY_LIMIT, cursor)
+      if (!active()) return false
+      if (!res?.success || !Array.isArray(res.data?.sessions)) throw new Error('Invalid session list')
+      // Preserve newer local titles and handles when a row moved between requests.
+      const known = new Set(sessionHistory.value.map(item => item.id))
+      const page = serverSessionsToHistory(res.data.sessions).filter(item => !known.has(item.id))
+      sessionHistory.value = [...sessionHistory.value, ...page]
+      historyCursor.value = pageCursor(res.data, cursor)
+      return true
+    } catch {
+      if (active()) historyError.value = t('embedPublish.historyLoadFailed')
+      return false
+    } finally {
+      if (current === operation) sessionBusy.value = false
     }
   }
 
@@ -546,6 +587,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
       sessionHasMessages.value = false
       suppressedSessionId = ''
       config.value = null
+      historyCursor.value = ''
       sessionHistory.value = []
       sessionId.value = ''
       sessionSig.value = ''
@@ -590,6 +632,7 @@ export function useEmbedBridge(channelId: Ref<string>) {
         sessionBusy.value = false
         historyError.value = ''
         sessionHasMessages.value = false
+        historyCursor.value = ''
         sessionHistory.value = []
         sessionId.value = ''
         sessionSig.value = ''
@@ -699,6 +742,8 @@ export function useEmbedBridge(channelId: Ref<string>) {
     startNewSession,
     retryBootstrap: () => bootstrap(token.value, undefined, undefined, hostTokenEpoch),
     sessionHistory,
+    hasMoreHistory,
+    loadMoreHistory,
     sessionBusy,
     historyError,
     switchHistorySession,

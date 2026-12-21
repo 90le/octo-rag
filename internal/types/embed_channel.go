@@ -65,9 +65,11 @@ func (ch *EmbedChannel) BeforeCreate(tx *gorm.DB) error {
 // publish token is copied and replayed from rotating IPs.
 const DefaultEmbedRateLimitPerDay = 10000
 
-const DefaultEmbedWidgetPosition = "bottom-right"
-const DefaultEmbedHeaderTitleMode = "channel"
-const EmbedHeaderTitleModeSession = "session"
+const (
+	DefaultEmbedWidgetPosition  = "bottom-right"
+	DefaultEmbedHeaderTitleMode = "channel"
+	EmbedHeaderTitleModeSession = "session"
+)
 
 // NormalizeEmbedWidgetPosition returns a supported widget corner or the default.
 func NormalizeEmbedWidgetPosition(position string) string {
@@ -147,9 +149,18 @@ type EmbedSessionGrant struct {
 	VisitorID string `json:"visitor_id,omitempty"`
 }
 
+// EmbedSessionCursor is the verified exclusive sort boundary of one page.
+// SQLite stores timestamps as text, including legacy strings without a zone.
+type EmbedSessionCursor struct {
+	ID         string
+	UpdatedAt  time.Time
+	SQLiteTime string
+}
+
 // EmbedVisitorSessionItem represents a stored embed chat session owned by a
 // host-bound visitor within one embed channel.
 type EmbedVisitorSessionItem struct {
+	SQLiteTime  string    `gorm:"column:cursor_time" json:"-"`
 	ID          string    `gorm:"column:id"`
 	Title       string    `gorm:"column:title"`
 	HasMessages bool      `gorm:"column:has_messages"`

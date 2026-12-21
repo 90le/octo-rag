@@ -64,20 +64,26 @@ run() { if [ "$APPLY" = 1 ]; then "$@" >/dev/null; else say "   would run: $*"; 
 epoch_of() { # an ISO time or epoch seconds -> epoch seconds, 0 when unknown
   local t
   case "$1" in
-    ''|*[!0-9]*)
+    '') echo 0 ;;
+    *[!0-9]*)
       # Docker prints "2026-12-06 17:55:07 +0800 CST"; the trailing zone
       # abbreviation confuses date -d, the numeric offset is enough.
-      t=$(printf '%s' "$1" | sed -E 's/\.[0-9]{1,9}(Z|[+-][0-9:]+)( [A-Z]{2,5})?$/\1/; s/ [A-Z]{2,5} ?$//')
-      date -d "$t" +%s 2>/dev/null || echo 0 ;;
+      t=$(printf '%s' "$1" | sed -E 's/ [A-Z]{2,5} ?$//')
+      date -d "$t" +%s.%N 2>/dev/null || echo 0 ;;
     *) echo "$1" ;;
   esac
 }
 age_days() { echo $(( ( $(date +%s) - "$1" ) / 86400 )); }
-keep_by_name() { printf '%s\n' "$1" | grep -Eq -- "$2"; }
+keep_by_name() {
+  local rc=0
+  grep -Eq -- "$2" <<< "$1" || rc=$?
+  if [ "$rc" -gt 1 ]; then say "cannot evaluate protection pattern; stopping here" >&2; exit 1; fi
+  return "$rc"
+}
 alt() { printf '%s\n' "$@" | paste -sd'|' -; }
 free_gb() { df -BG --output=avail "$1" 2>/dev/null | tail -1 | tr -dc '0-9'; }
 used_gb() { df -BG --output=used "$1" 2>/dev/null | tail -1 | tr -dc '0-9'; }
-newest_epoch() { find "$1" -xdev -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1; }
+newest_timestamp() { LC_ALL=C find "$1" -xdev -printf '%T@\n' 2>/dev/null | LC_ALL=C sort -n | tail -1; }
 
 n_builders=0 n_containers=0 n_images=0 n_volumes=0 n_work=0 n_temp=0
 n_backups=0
@@ -90,24 +96,25 @@ compose_ids=$("$DOCKER" ps -aq --filter "label=com.docker.compose.project=$COMPO
 running_ids=$("$DOCKER" ps -q)
 [ -n "$running_ids" ] || { say "no container is running; stopping here" >&2; exit 1; }
 stay_ids=$(printf '%s\n' $compose_ids $running_ids | sort -u)
-protected_paths=()
-while IFS= read -r p; do [ -n "$p" ] && protected_paths+=("$p"); done < <(
-  { "$DOCKER" inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' $stay_ids
-    grep -rhoE "${WORK_ROOT}/[A-Za-z0-9._/-]+" "$UNIT_DIR" 2>/dev/null | sed -E 's#/+$##'; } || true)
+# A missing Docker inventory must stop cleanup. No unit matches (grep 1)
+# are normal; unreadable unit files or an invalid pattern are not.
+protected_paths=$("$DOCKER" inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' $stay_ids)
+unit_paths=$(grep -rhoE "${WORK_ROOT}/[A-Za-z0-9._/-]+" "$UNIT_DIR" || [ "$?" -eq 1 ])
 is_protected_path() {
   local p q; p=$(realpath -m -- "$1")
   case "$p" in "$WORK_ROOT"/*) ;; *) return 0 ;; esac
-  for q in ${KEEP_PATHS} "${protected_paths[@]}"; do
-    q=$(realpath -m -- "$q")
+  while IFS= read -r q; do
+    [ -n "$q" ] || continue
+    q=$(realpath -m -- "$q") || return 0
     case "$p" in "$q"|"$q"/*) return 0 ;; esac
     case "$q" in "$p"/*) return 0 ;; esac
-  done
+  done < <(printf '%s\n' $KEEP_PATHS "$protected_paths" "$unit_paths")
   return 1
 }
 
 # --- 1. builders and build cache --------------------------------------------
 builders_alt=$(alt $BUILDERS_KEEP)
-builders=$("$DOCKER" buildx ls 2>/dev/null | tail -n +2 | grep -v '^[[:space:]]*\\_' | awk '{gsub(/\*/, "", $1); print $1}')
+builders=$("$DOCKER" buildx ls | awk 'NR > 1 && NF && $1 != "\\_" {gsub(/\*/, "", $1); print $1}')
 for b in $builders; do
   if ! keep_by_name "$b" "^($builders_alt)$"; then
     say "builder    $b"
@@ -134,7 +141,8 @@ while IFS='|' read -r name id running created; do
   [ "$running" = 0 ] || continue
   keep_by_name "$name" "^($compose_alt)$" && continue
   keep_by_name "$name" "^buildx_buildkit_($builders_alt)[0-9]+$" && continue
-  e=$(epoch_of "$created"); [ "$e" -gt 0 ] || continue
+  e=$(epoch_of "$created"); e=${e%%.*}
+  [ "$e" -gt 0 ] || continue
   [ "$(age_days "$e")" -ge "$CONTAINER_MAX_AGE_DAYS" ] || continue
   say "container  $name (created $(date -d "@$e" +%F))"
   id=${id:0:12}
@@ -142,20 +150,31 @@ while IFS='|' read -r name id running created; do
 done < <("$DOCKER" inspect --format '{{.Name}}|{{.Id}}|{{if .State.Running}}1{{else}}0{{end}}|{{.Created}}' $("$DOCKER" ps -aq))
 # A dry run removes nothing; later steps still judge against the state the
 # apply run will have, so the list is the same in both modes.
-left_ids=$(printf '%s\n' $("$DOCKER" ps -aq) | grep -vxFf <(printf '%s\n' "${gone_ids[@]}") | sort -u)
+# Before Bash 4.4 nounset rejects even an explicitly initialized empty array.
+# Keep an empty first input record for awk when no containers were removed.
+left_ids=$("$DOCKER" ps -aq |
+  awk 'NR==FNR {if (NF) gone[$1]=1; next} NF && !($1 in gone)' \
+    <(printf '%s\n' ${gone_ids[@]+"${gone_ids[@]}"}) - | sort -u)
+[ -n "$left_ids" ] || { say "unable to establish remaining containers; stopping here" >&2; exit 1; }
 
 # --- 3. images of the listed repositories -----------------------------------
 used_images=$("$DOCKER" inspect --format '{{.Image}}' $left_ids | sed 's/^sha256://' | cut -c1-12 | sort -u)
 used_alt=$(alt $used_images)
 for repo in $IMAGE_REPOS; do
-  mapfile -t tags < <("$DOCKER" images --format '{{.ID}}|{{.Repository}}:{{.Tag}}|{{.CreatedAt}}' "$repo" | sort -r -t'|' -k3,3)
+  # Docker timestamps may have different UTC offsets. Unknown dates are
+  # kept and must not displace a known recent image in the retention set.
+  tags=$("$DOCKER" images --format '{{.ID}}|{{.Repository}}:{{.Tag}}|{{.CreatedAt}}' "$repo" |
+    while IFS='|' read -r id ref created; do
+      e=$(epoch_of "$created"); [ "${e%%.*}" -gt 0 ] || continue
+      printf '%s|%s|%s\n' "$e" "$id" "$ref"
+    done | LC_ALL=C sort -t'|' -k1,1nr -k3,3)
   rank=0
-  for line in "${tags[@]}"; do
+  while IFS='|' read -r e id ref; do
+    [ -n "$id" ] || continue
+    e=${e%%.*}
     rank=$((rank + 1))
-    IFS='|' read -r id ref created <<<"$line"
     [ "$rank" -gt "$IMAGE_KEEP_NEWEST" ] || continue
     keep_by_name "$id" "^($used_alt)$" && continue
-    e=$(epoch_of "$created"); [ "$e" -gt 0 ] || continue
     [ "$(age_days "$e")" -ge "$IMAGE_MAX_AGE_DAYS" ] || continue
     say "image      $ref (created $(date -d "@$e" +%F))"
     if [ "$APPLY" = 1 ]; then
@@ -164,7 +183,7 @@ for repo in $IMAGE_REPOS; do
     else
       say "   would run: $DOCKER rmi $ref"; n_images=$((n_images + 1))
     fi
-  done
+  done <<< "$tags"
 done
 
 # --- 4. volumes no remaining container uses ---------------------------------
@@ -179,16 +198,19 @@ while IFS= read -r v; do
 done < <("$DOCKER" volume ls -q)
 
 # --- 5. work directories ----------------------------------------------------
-mapfile -t kept_releases < <(for d in "$WORK_ROOT"/"$KEEP_RELEASE_PREFIX"*; do
-  [ -d "$d" ] || continue; printf '%s|%s\n' "$(newest_epoch "$d")" "$d"
-done | sort -rn | head -n "$KEEP_RELEASE_DIRS" | cut -d'|' -f2)
+kept_releases=$(for d in "$WORK_ROOT"/"$KEEP_RELEASE_PREFIX"*; do
+  [ -d "$d" ] || continue
+  newest=$(newest_timestamp "$d") || exit 1
+  printf '%s|%s\n' "$newest" "$d"
+done | LC_ALL=C sort -t'|' -k1,1nr -k2,2 | awk -v n="$KEEP_RELEASE_DIRS" 'NR <= n' | cut -d'|' -f2-)
 for d in "$WORK_ROOT"/"$WORK_PREFIX"*; do
   [ -e "$d" ] || continue
   [ -L "$d" ] || [ -d "$d" ] || continue
-  case " ${kept_releases[*]} " in *" $d "*) continue ;; esac
+  case $'\n'"$kept_releases"$'\n' in *$'\n'"$d"$'\n'*) continue ;; esac
   keep_by_name "${d##*/}" "$KEEP_NAME_PATTERN" && continue
   is_protected_path "$d" && continue
-  newest=$(newest_epoch "$d")
+  newest=$(newest_timestamp "$d")
+  newest=${newest%%.*}
   [ -n "$newest" ] && [ "$(age_days "$newest")" -ge "$WORK_MAX_AGE_DAYS" ] || continue
   mountpoint -q "$d" 2>/dev/null && continue
   say "work dir   $d (last change $(date -d "@$newest" +%F))"
@@ -220,7 +242,7 @@ if [ -n "$BACKUP_DIRS" ]; then
     find "$dir" -xdev -maxdepth 1 -type f -name '*.sql.gz' -printf '%T@ %s %p
 ' 2>/dev/null |
       awk -v pat="$BACKUP_NAME_PATTERN" '{ name=$3; sub(/^.*\//, "", name); if (name ~ pat) print }'
-  done | sort -rn > "$backup_list"
+  done | LC_ALL=C sort -k1,1nr -k3 > "$backup_list"
   if [ -s "$backup_list" ]; then
     total_backups=$(wc -l < "$backup_list")
     if [ "$total_backups" -gt "$keep_backups" ]; then

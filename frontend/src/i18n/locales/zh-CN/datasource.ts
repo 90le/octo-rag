@@ -1285,6 +1285,7 @@ export default {
     historyClear: "清除本地历史",
     historyClearConfirm: "清除此浏览器的历史并开启新对话？服务端消息将保留。",
     historyRetry: "重试",
+    historyMore: "加载更早的对话",
     historyLoadFailed: "无法打开对话，请稍后重试。",
     historyUnavailable: "该对话已不可用，已从本地历史中移除。",
 

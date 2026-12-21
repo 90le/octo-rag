@@ -251,16 +251,28 @@ services:
 
   redis:
     image: redis:7.0-alpine
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD-is-required}"]
+    # 通过标准输入交给 Redis，逐字节转义引号、换行等字符。
+    # 重新调用官方入口，让它照常检查卷权限并切换到 redis 用户。
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        set -o pipefail
+        encoded=$$(printf '%s' "$$REDIS_PASSWORD" | od -An -v -tx1 | awk '{for (i=1;i<=NF;i++) printf "%cx%s",92,$$i}')
+        test -n "$$encoded"
+        unset REDIS_PASSWORD
+        exec docker-entrypoint.sh redis-server - <<EOF
+        appendonly yes
+        requirepass "$$encoded"
+        EOF
     environment:
-      # 仅供容器内 healthcheck 读取；真实口令同样出现在上面的命令行里。
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD-is-required}
     volumes:
       - redis-data:/data
     networks:
       - octo-network
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -306,11 +318,13 @@ services:
       - NEO4J_apoc_import_file_use__neo4j__config=true
     networks:
       - octo-network
-    # cypher-shell 走 Bolt 实际执行一条查询；HTTP 200 不足以证明图谱可用
-    #（docs/ops/deploy.md）。密码由 compose 从变量文件插入，注意口令里不要
-    # 使用空格或 shell 特殊字符。
+    # 从运行时环境按首个斜杠拆分用户名与口令，不把变量值拼入 shell 源码。
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -a bolt://localhost:7687 -u ${NEO4J_USERNAME:-neo4j} -p '${NEO4J_PASSWORD}' 'RETURN 1'"]
+      test:
+        - CMD-SHELL
+        - >-
+          NEO4J_USERNAME="$${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="$${NEO4J_AUTH#*/}"
+          cypher-shell -a bolt://localhost:7687 'RETURN 1'
       interval: 30s
       timeout: 10s
       retries: 5

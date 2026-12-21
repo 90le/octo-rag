@@ -8,6 +8,7 @@
 package secrets
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -58,7 +59,73 @@ func (f *FileStore) path(profile, key string) string {
 	return filepath.Join(f.root, profile, key)
 }
 
+// Keep the legacy access/refresh slot names as profile references. The
+// presence of one atomic file supersedes both old slots, even if corrupt:
+// falling back to one stale token could cross account or rotation boundaries.
+type tokenPair struct {
+	Access  string `json:"access"`
+	Refresh string `json:"refresh"`
+}
+
+const pairFile = "tokens.json"
+
+func (f *FileStore) readPair(profile string) (*tokenPair, error) {
+	data, err := os.ReadFile(f.path(profile, pairFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read token pair: %w", err)
+	}
+	var pair tokenPair
+	if json.Unmarshal(data, &pair) != nil || (pair.Access == "" && pair.Refresh == "") {
+		return nil, errors.New("invalid token pair")
+	}
+	return &pair, nil
+}
+
+// SetTokenPair commits one generation before retiring the legacy files.
+// Existing profiles and API keys retain their original logical references.
+func (f *FileStore) SetTokenPair(profile, access, refresh string) error {
+	if access == "" && refresh == "" {
+		return errors.New("empty token pair")
+	}
+	data, err := json.Marshal(tokenPair{Access: access, Refresh: refresh})
+	if err != nil {
+		return err
+	}
+	if err = xdg.WriteAtomic(f.path(profile, pairFile), data); err != nil {
+		return err
+	}
+	return f.removeLegacyTokens(profile)
+}
+
+func (f *FileStore) removeLegacyTokens(profile string) error {
+	for _, key := range []string{"access", "refresh"} {
+		if err := os.Remove(f.path(profile, key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove obsolete token: %w", err)
+		}
+	}
+	return nil
+}
+
 func (f *FileStore) Get(profile, key string) (string, error) {
+	if key == "access" || key == "refresh" {
+		pair, err := f.readPair(profile)
+		if err != nil {
+			return "", err
+		}
+		if pair != nil {
+			value := pair.Access
+			if key == "refresh" {
+				value = pair.Refresh
+			}
+			if value == "" {
+				return "", ErrNotFound
+			}
+			return value, nil
+		}
+	}
 	data, err := os.ReadFile(f.path(profile, key))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", ErrNotFound
@@ -70,17 +137,46 @@ func (f *FileStore) Get(profile, key string) (string, error) {
 }
 
 func (f *FileStore) Set(profile, key, value string) error {
-	dir := filepath.Join(f.root, profile)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("mkdir secrets dir: %w", err)
+	if key == "access" || key == "refresh" {
+		pair, err := f.readPair(profile)
+		if err != nil {
+			return err
+		}
+		if pair != nil {
+			if key == "access" {
+				pair.Access = value
+			} else {
+				pair.Refresh = value
+			}
+			return f.SetTokenPair(profile, pair.Access, pair.Refresh)
+		}
 	}
-	if err := os.WriteFile(f.path(profile, key), []byte(value), 0o600); err != nil {
-		return fmt.Errorf("write secret: %w", err)
-	}
-	return nil
+	return xdg.WriteAtomic(f.path(profile, key), []byte(value))
 }
 
 func (f *FileStore) Delete(profile, key string) error {
+	if key == "access" || key == "refresh" {
+		pair, err := f.readPair(profile)
+		if err != nil {
+			return err
+		}
+		if pair != nil {
+			if key == "access" {
+				pair.Access = ""
+			} else {
+				pair.Refresh = ""
+			}
+			if pair.Access != "" || pair.Refresh != "" {
+				return f.SetTokenPair(profile, pair.Access, pair.Refresh)
+			}
+			// Erase legacy slots first so an interrupted migration cannot
+			// resurrect old credentials after the canonical file is removed.
+			if err = f.removeLegacyTokens(profile); err != nil {
+				return err
+			}
+			key = pairFile
+		}
+	}
 	err := os.Remove(f.path(profile, key))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

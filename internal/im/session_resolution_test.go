@@ -128,3 +128,66 @@ func TestSessionResolutionRecoversConcurrentCreation(t *testing.T) {
 		})
 	}
 }
+
+func TestThreadSessionScopeAndChannelFences(t *testing.T) {
+	for _, thread := range []string{"topic", ""} {
+		t.Run("id="+thread, func(t *testing.T) {
+			svc := newResolutionService(t)
+			msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "alice", ChatID: "group", ThreadID: thread, Content: "hello"}
+			resolve := func(channel string) (*ChannelSession, error) {
+				return svc.resolveThreadSession(t.Context(), msg, 1, "agent", channel)
+			}
+			msg.executionScope = &ExecutionScope{KnowledgeBaseIDs: []string{"kb-a"}, Revision: "1"}
+			first, err := resolve("bot-a")
+			require.NoError(t, err)
+			require.Equal(t, thread, first.ThreadID)
+			require.True(t, sessionScopeMatches(first, msg.executionScope))
+			again, err := resolve("bot-a")
+			require.NoError(t, err)
+			require.Equal(t, first.SessionID, again.SessionID)
+			_, err = resolve("bot-b")
+			require.ErrorIs(t, err, ErrScopeDenied)
+			msg.executionScope = nil
+			_, err = resolve("bot-a")
+			require.ErrorIs(t, err, ErrScopeDenied, "loss of the authorizer must never open scoped history")
+			msg.executionScope = &ExecutionScope{KnowledgeBaseIDs: []string{"kb-b"}, Revision: "2"}
+			changed, err := resolve("bot-a")
+			require.NoError(t, err)
+			require.NotEqual(t, first.SessionID, changed.SessionID)
+			require.True(t, sessionScopeMatches(changed, msg.executionScope))
+			var archived ChannelSession
+			require.NoError(t, svc.db.Unscoped().First(&archived, "id = ?", first.ID).Error)
+			require.True(t, archived.DeletedAt.Valid)
+			var count int64
+			require.NoError(t, svc.db.Model(&types.Session{}).Count(&count).Error)
+			require.Equal(t, int64(2), count, "authorization changes retain historical sessions")
+		})
+	}
+}
+
+func TestThreadSessionInsertConflictRechecksWinner(t *testing.T) {
+	for _, differentBot := range []bool{false, true} {
+		svc := newResolutionService(t)
+		msg := &IncomingMessage{Platform: PlatformSlack, UserID: "alice", ChatID: "group", ThreadID: "topic", executionScope: &ExecutionScope{Revision: "first"}}
+		winner := *msg
+		bot := "bot-a"
+		if differentBot {
+			bot = "bot-b"
+		} else {
+			winner.executionScope = &ExecutionScope{Revision: "second"}
+		}
+		svc.sessionService.(*resolutionSessionService).afterCreate = func() {
+			_, err := svc.resolveThreadSession(t.Context(), &winner, 1, "agent", bot)
+			require.NoError(t, err)
+		}
+		got, err := svc.resolveThreadSession(t.Context(), msg, 1, "agent", "bot-a")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Nil(t, got)
+		var count int64
+		require.NoError(t, svc.db.Model(&types.Session{}).Count(&count).Error)
+		require.Equal(t, int64(1), count)
+		again, err := svc.resolveThreadSession(t.Context(), &winner, 1, "agent", bot)
+		require.NoError(t, err)
+		require.True(t, sessionScopeMatches(again, winner.executionScope))
+	}
+}

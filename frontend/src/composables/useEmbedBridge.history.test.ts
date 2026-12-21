@@ -55,7 +55,7 @@ function setup(t: TestContext, framed = false) {
   let create: (token?: string) => Promise<any> = async () => ({ data: { id: `new-${++created}`, sig: 'new-signature' } })
   let load: (...args: any[]) => Promise<any> = async () => ({ success: true, data: [] })
   let config: (id: string, token: string) => Promise<any> = async () => ({ success: true, data: { agent_id: 'agent' } })
-  let listSessions: (id: string, token: string, limit?: number) => Promise<any> = async () => ({ success: true, data: { sessions: [] } })
+  let listSessions: (id: string, token: string, limit?: number, cursor?: string) => Promise<any> = async () => ({ success: true, data: { sessions: [] } })
   const loads: any[][] = []
   const source = readFileSync(new URL('./useEmbedBridge.ts', import.meta.url), 'utf8')
     .replaceAll('import.meta.env.DEV', 'false')
@@ -72,7 +72,7 @@ function setup(t: TestContext, framed = false) {
         return { data: { session_token: 'ems_exchanged' } }
       },
       getEmbedConfig: (id: string, tok: string) => config(id, tok),
-      listEmbedSessions: (id: string, tok: string, limit?: number) => listSessions(id, tok, limit),
+      listEmbedSessions: (id: string, tok: string, limit?: number, cursor?: string) => listSessions(id, tok, limit, cursor),
       getEmbedMessageList: (...args: any[]) => { loads.push(args); return load(...args) },
       getOrCreateEmbedVisitorId: () => 'visitor', isEmbedSessionToken: api.isEmbedSessionToken,
       onEmbedHostContext: api.onEmbedHostContext,
@@ -747,4 +747,80 @@ test('retryBootstrap after a failed silent visitor switch still emits ready with
   await flush()
   assert.equal(b.sessionId.value, 'sess-b')
   assert.equal(f.readyCalls.at(-1)?.visitorSwitched, true)
+})
+
+function serverSession(id: string) {
+  return { id, title: id, sig: 'sig-' + id, has_messages: true, updated_at: '2026-11-30T01:00:00Z' }
+}
+
+test('bound history loads older chats once, retains loaded pages and never persists their handles', async t => {
+  const f = setup(t, true)
+  const before = [...f.values]
+  const page = deferred<any>()
+  const cursors: (string | undefined)[] = []
+  f.config(async () => ({ success: true, data: { agent_id: 'agent', visitor_id: 'bound' } }))
+  f.listSessions(async (_, token, limit, cursor) => {
+    assert.equal(token, 'ems_bound')
+    assert.equal(limit, 30)
+    cursors.push(cursor)
+    return cursor ? page.promise : { success: true, data: {
+      sessions: Array.from({ length: 30 }, (_, i) => serverSession(String(i))), has_more: true, next_cursor: 'more',
+    } }
+  })
+  f.provideToken('ems_bound')
+  await flush()
+  const b = f.bridge()
+  assert.equal(b.hasMoreHistory.value, true)
+  const more = b.loadMoreHistory()
+  assert.equal(await b.loadMoreHistory(), false)
+  page.resolve({ success: true, data: { sessions: [serverSession('0'), serverSession('older')], has_more: false } })
+  assert.equal(await more, true)
+  assert.deepEqual(cursors, [undefined, 'more'])
+  assert.equal(b.hasMoreHistory.value, false)
+  assert.equal(await b.switchHistorySession('older'), true)
+  assert.equal(b.sessionSig.value, 'sig-older')
+  b.setSessionHasMessages(true)
+  assert.equal(b.sessionHistory.value.length, 31)
+  assert.deepEqual([...f.values], before)
+})
+
+test('bound history retries a failed page but drops it when visitor identity is reset', async t => {
+  const f = setup(t, true)
+  const page = deferred<any>()
+  let attempts = 0
+  f.config(async (_, token) => ({ success: true, data: { agent_id: 'agent', visitor_id: token } }))
+  f.listSessions(async (_, token, _limit, cursor) => {
+    if (!cursor) return { success: true, data: { sessions: [serverSession(token)],
+      has_more: token === 'ems_a', next_cursor: 'more' } }
+    if (++attempts === 1) throw new Error('unavailable')
+    return page.promise
+  })
+  f.provideToken('ems_a')
+  await flush()
+  const b = f.bridge()
+  assert.equal(await b.loadMoreHistory(), false)
+  assert.equal(b.hasMoreHistory.value, true)
+  assert.equal(b.sessionHistory.value.length, 1)
+  const more = b.loadMoreHistory()
+  f.resetIdentity()
+  f.provideToken('ems_b')
+  await flush()
+  page.resolve({ success: true, data: { sessions: [serverSession('private')] } })
+  assert.equal(await more, false)
+  assert.equal(b.hasMoreHistory.value, false)
+  assert.deepEqual(Array.from(b.sessionHistory.value, item => item.id), ['ems_b'])
+})
+
+test('embed listing sends only a bounded page size and encoded cursor with the original authorization', async t => {
+  const f = setup(t, true)
+  const calls: any[] = []
+  const api = f.fixture.evaluate(readFileSync(new URL('../api/embed/index.ts', import.meta.url), 'utf8'), {
+    '@/utils/request': { get: (...args: any[]) => { calls.push(args) } },
+    '@/utils/embedBaseUrl': {}, '@/config/octoBrand': { OCTO_WIDGET_FILE },
+  })
+  await api.listEmbedSessions('channel', 'ems_bound')
+  await api.listEmbedSessions('channel', 'ems_bound', 30, 'a&b=c')
+  assert.equal(calls[0][0], '/api/v1/embed/channel/sessions?limit=30')
+  assert.equal(calls[1][0], '/api/v1/embed/channel/sessions?limit=30&cursor=a%26b%3Dc')
+  assert.equal(calls[1][1].headers.Authorization, 'Embed ems_bound')
 })

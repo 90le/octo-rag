@@ -278,19 +278,17 @@ func persistJWT(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		return err
 	}
 	warnOnFileFallback(store)
-	if err := store.Set(opts.Profile, "access", resp.Token); err != nil {
-		return cmdutil.Wrapf(cmdutil.CodeLocalKeychainDenied, err, "save access token")
-	}
-	if resp.RefreshToken != "" {
-		if err := store.Set(opts.Profile, "refresh", resp.RefreshToken); err != nil {
-			return cmdutil.Wrapf(cmdutil.CodeLocalKeychainDenied, err, "save refresh token")
-		}
+	if err := cmdutil.PersistTokens(store, opts.Profile, resp.Token, resp.RefreshToken); err != nil {
+		return err
 	}
 	// Switching to a JWT profile: set token refs and drop any stale api-key
 	// ref; keep Host + existing User/TenantID (merged in saveProfileRef via applyUser).
 	mutate := func(prof *config.Profile) {
 		prof.TokenRef = store.Ref(opts.Profile, "access")
-		prof.RefreshRef = store.Ref(opts.Profile, "refresh")
+		prof.RefreshRef = ""
+		if resp.RefreshToken != "" {
+			prof.RefreshRef = store.Ref(opts.Profile, "refresh")
+		}
 		prof.APIKeyRef = ""
 		applyUser(prof, resp.User)
 	}

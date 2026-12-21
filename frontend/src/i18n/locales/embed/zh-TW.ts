@@ -866,6 +866,7 @@ export default {
     "historyClearConfirm": "清除此瀏覽器的歷史並開啟新對話？伺服器訊息將保留。",
     "historyEmpty": "暫無對話紀錄",
     "historyHint": "最近 30 個對話，僅儲存在此瀏覽器。清除紀錄不會刪除伺服器訊息。",
+    "historyMore": "載入更早的對話",
     "historyLoadFailed": "無法開啟對話，請稍後重試。",
     "historyRetry": "重試",
     "historyUnavailable": "此對話已無法使用，已從本機歷史移除。",

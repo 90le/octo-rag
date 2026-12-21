@@ -30,7 +30,7 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 	// unreadable file) — a different failure from "no refresh token stored",
 	// and it must not send agents down the re-login path.
 	if err != nil && !errors.Is(err, secrets.ErrNotFound) {
-		return "", Wrapf(CodeLocalKeychainDenied, err, "load refresh token")
+		return "", NewError(CodeLocalKeychainDenied, "load refresh token")
 	}
 	if errors.Is(err, secrets.ErrNotFound) || refresh == "" {
 		return "", &Error{
@@ -42,28 +42,56 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 
 	resp, err := refresher.RefreshToken(ctx, refresh)
 	if err != nil {
-		// WrapHTTP rather than fixed CodeNetworkError so a refresh
-		// rejected by the server (401/403) surfaces as auth.token_expired /
-		// auth.forbidden instead of collapsing to network.error.
-		return "", WrapHTTP(err, "refresh access token")
+		// Preserve the HTTP classification through a transport retry without
+		// copying a response body that might echo the rejected credential.
+		var apiErr *sdk.APIError
+		if errors.As(err, &apiErr) {
+			return "", WrapHTTP(&sdk.APIError{StatusCode: apiErr.StatusCode, Code: apiErr.Code}, "refresh access token")
+		}
+		if ctx.Err() != nil {
+			return "", WrapHTTP(ctx.Err(), "refresh access token")
+		}
+		return "", NewError(ClassifyHTTPError(err), "refresh access token")
 	}
 	if resp == nil || !resp.Success || resp.AccessToken == "" || resp.RefreshToken == "" {
-		msg := "refresh token rejected"
-		if resp != nil && resp.Message != "" {
-			msg = "refresh token rejected: " + resp.Message
-		}
 		return "", &Error{
 			Code:    CodeAuthTokenExpired,
-			Message: msg,
+			Message: "refresh token rejected",
 			Hint:    identity.Text("run `octo-rag auth login` to re-authenticate"),
 		}
 	}
 
-	if err := store.Set(profileName, "access", resp.AccessToken); err != nil {
-		return "", Wrapf(CodeLocalKeychainDenied, err, "save access token")
-	}
-	if err := store.Set(profileName, "refresh", resp.RefreshToken); err != nil {
-		return "", Wrapf(CodeLocalKeychainDenied, err, "save refresh token")
+	if err := PersistTokens(store, profileName, resp.AccessToken, resp.RefreshToken); err != nil {
+		return "", err
 	}
 	return resp.AccessToken, nil
+}
+
+// PersistTokens is shared by login and refresh. File storage commits one
+// record. Keyrings expose independent slots: keep the new refresh token
+// when access storage fails, since rotation may invalidate the old one.
+func PersistTokens(store secrets.Store, profile, access, refresh string) error {
+	if pair, ok := store.(interface {
+		SetTokenPair(string, string, string) error
+	}); ok {
+		if err := pair.SetTokenPair(profile, access, refresh); err != nil {
+			return NewError(CodeLocalKeychainDenied, "save token pair").WithHint(identity.Text("check credential storage and run `octo-rag auth login` if the previous refresh token has expired"))
+		}
+		return nil
+	}
+	if refresh != "" {
+		if err := store.Set(profile, "refresh", refresh); err != nil {
+			return NewError(CodeLocalKeychainDenied, "save refresh token").WithHint(identity.Text("unlock credential storage and run `octo-rag auth login` if the previous refresh token has expired"))
+		}
+	} else if err := store.Delete(profile, "refresh"); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+		return NewError(CodeLocalKeychainDenied, "clear obsolete refresh token")
+	}
+	if err := store.Set(profile, "access", access); err != nil {
+		failure := NewError(CodeLocalKeychainDenied, "save access token")
+		if refresh != "" {
+			failure.WithHint(identity.Text("refresh token saved. Restore credential storage access and run `octo-rag auth refresh` for this profile"))
+		}
+		return failure
+	}
+	return nil
 }

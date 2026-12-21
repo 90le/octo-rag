@@ -69,7 +69,11 @@ const (
 
 // AgentStreamResponse agent streaming response
 type AgentStreamResponse struct {
-	Usage *TokenUsage `json:"usage,omitempty"`
+	// SessionID and AssistantMessageID identify the persisted turn in an
+	// agent_query frame. ID itself identifies the request.
+	SessionID          string      `json:"session_id,omitempty"`
+	AssistantMessageID string      `json:"assistant_message_id,omitempty"`
+	Usage              *TokenUsage `json:"usage,omitempty"`
 
 	ID                  string                 `json:"id"`                   // Unique identifier
 	ResponseType        AgentResponseType      `json:"response_type"`        // Response type

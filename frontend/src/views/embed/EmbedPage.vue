@@ -67,6 +67,9 @@
             <time :datetime="new Date(entry.updatedAt).toISOString()">{{ new Date(entry.updatedAt).toLocaleString() }}</time>
           </button>
         </nav>
+        <t-button v-if="hasMoreHistory" block variant="outline" :loading="sessionBusy" @click="loadMoreHistory">
+          {{ $t('embedPublish.historyMore') }}
+        </t-button>
         <t-popconfirm v-if="!isVisitorBound" :content="$t('embedPublish.historyClearConfirm')" @confirm="handleClearHistory">
           <t-button theme="danger" variant="outline" :disabled="sessionBusy || sessionHistory.length === 0">
             {{ $t('embedPublish.historyClear') }}
@@ -137,6 +140,8 @@ const {
   startNewSession,
   retryBootstrap,
   sessionHistory,
+  hasMoreHistory,
+  loadMoreHistory,
   sessionBusy,
   historyError,
   switchHistorySession,

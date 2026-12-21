@@ -491,3 +491,12 @@ func TestSearchResult_DecodesReferenceIndexes(t *testing.T) {
 		t.Errorf("SubChunkID=%v, want [s1 s2]", r.SubChunkID)
 	}
 }
+
+func TestProcessAgentSSEStream_TurnIDs(t *testing.T) {
+	stream := strings.NewReader("data: " + `{"id":"request","response_type":"agent_query","session_id":"session","assistant_message_id":"message","done":true}` + "\n\n")
+	var got *AgentStreamResponse
+	err := (&Client{}).processAgentSSEStream(stream, func(r *AgentStreamResponse) error { got = r; return nil })
+	if err != nil || got == nil || got.ID != "request" || got.SessionID != "session" || got.AssistantMessageID != "message" {
+		t.Fatalf("lost turn identifiers: %#v, err=%v", got, err)
+	}
+}

@@ -572,16 +572,17 @@ type sessionAskInput struct {
 }
 
 type sessionAskOutput struct {
-	Events    []sse.ProjectedEvent `json:"events"`
-	SessionID string               `json:"session_id"`
-	AgentID   string               `json:"agent_id"`
-	Query     string               `json:"query"`
+	AssistantMessageID string               `json:"assistant_message_id,omitempty"`
+	Events             []sse.ProjectedEvent `json:"events"`
+	SessionID          string               `json:"session_id"`
+	AgentID            string               `json:"agent_id"`
+	Query              string               `json:"query"`
 }
 
 func addSessionAsk(server *mcpsdk.Server, svc sessionAskService) {
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
 		Name:        "session_ask",
-		Description: "Run a query through a custom agent. Returns a bounded answer-event projection by default; reference=true adds indexed citations and verbose=true adds reasoning, tool, and lifecycle events. MCP tools/call is buffered rather than streaming.",
+		Description: "Ask a custom agent. Returns buffered answer events and the assistant_message_id when available. Set reference=true for citations or verbose=true for lifecycle events. A JWT run can require human input. Open the original session when prompted and do not repeat the request.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:           "Ask a Custom Agent (session ask --agent)",
 			DestructiveHint: bptr(false),
@@ -614,23 +615,56 @@ func addSessionAsk(server *mcpsdk.Server, svc sessionAskService) {
 			}
 			sessionID = sess.ID
 		}
+		var interaction *cmdutil.Error
 		streamErr := svc.AgentQAStreamWithRequest(ctx, sessionID, req, func(r *sdk.AgentStreamResponse) error {
-			if event, include := projector.Agent(r); include {
+			if r == nil || projector.Done() {
+				return nil
+			}
+			event, include := projector.Agent(r)
+			// A JWT request can enter an attended run. Stdio has no reply
+			// channel for approvals. Stop reading immediately, before a later
+			// complete frame can turn a suspension into an empty success.
+			requiresInput := false
+			switch r.ResponseType {
+			case "tool_approval_required", "agent_prompt_required", "mcp_oauth_required", "run_suspended":
+				requiresInput = true
+			case sdk.AgentResponseTypeComplete:
+				switch suspension := r.Data["suspended"].(type) {
+				case map[string]any:
+					requiresInput = true
+				case bool:
+					requiresInput = suspension
+				}
+			}
+			if requiresInput {
+				detail := streamErrorDetail(sessionID, projector.AssistantMessageID())
+				detail["interaction_required"] = true
+				detail["event"] = string(r.ResponseType)
+				interaction = cmdutil.NewError(cmdutil.CodeOperationFailed, "the agent needs human input outside MCP").
+					WithHint("Open the original conversation in Octo to review the pending request. Do not resubmit it.").
+					WithDetail(detail)
+				return interaction
+			}
+			if include {
 				events = append(events, event)
 			}
 			return nil
 		})
+		if interaction != nil {
+			return toolErrorResult(interaction), nil, nil
+		}
 		if streamErr != nil {
-			return toolStreamError(cmdutil.WrapStream(streamErr, "agent-chat stream"), sessionID, ""), nil, nil
+			return toolStreamError(cmdutil.WrapStream(streamErr, "agent-chat stream"), sessionID, projector.AssistantMessageID()), nil, nil
 		}
 		if !projector.Done() {
-			return toolStreamError(cmdutil.NewError(cmdutil.CodeSSEStreamAborted, "stream ended without a terminal event"), sessionID, ""), nil, nil
+			return toolStreamError(cmdutil.NewError(cmdutil.CodeSSEStreamAborted, "stream ended without a terminal event"), sessionID, projector.AssistantMessageID()), nil, nil
 		}
 		return successResult(sessionAskOutput{
-			Events:    events,
-			SessionID: sessionID,
-			AgentID:   in.AgentID,
-			Query:     in.Query,
+			AssistantMessageID: projector.AssistantMessageID(),
+			Events:             events,
+			SessionID:          sessionID,
+			AgentID:            in.AgentID,
+			Query:              in.Query,
 		}), nil, nil
 	})
 }

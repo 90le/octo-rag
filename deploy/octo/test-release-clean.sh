@@ -145,4 +145,37 @@ has "mode=apply" || fail "mode line"
 echo "second run lists nothing to remove:"
 out=$("$here/release-clean.sh" --config "$T/clean.conf" --apply)
 has "removed builders=0 containers=0 image_tags=0 volumes=0 work_dirs=0 temp_entries=0 db_dumps=0" || fail "second run removed more"
+# No filtered containers, builders, mounts, units, release directories, or
+# tags for the second repository. Exercise the nounset/pipefail paths.
+: > "$FAKE_STATE/builders"
+: > "$FAKE_STATE/binds"
+mkdir "$T/empty-units" "$T/empty-work" "$T/empty-work/octo-old"
+touch -d "@$(d 20)" "$T/empty-work/octo-old"
+cat >> "$T/clean.conf" <<E
+WORK_ROOT='$T/empty-work'
+UNIT_DIR='$T/empty-units'
+IMAGE_REPOS='local/clock local/empty local/precise'
+IMAGE_KEEP_NEWEST=1
+E
+# Sorting the wall-clock text would keep the older image and remove the newer one.
+cat > "$FAKE_STATE/images" <<E
+i70|local/clock:older|2001-01-02 02:00:00 +0800 CST
+i71|local/clock:newer|2001-01-01 23:00:00 +0000 UTC
+i72|local/clock:unknown|not-a-date
+i73|local/precise:a-older|2001-01-02T01:00:00.100000000Z
+i74|local/precise:z-newer|2001-01-02T01:00:00.900000000Z
+E
+out=$("$here/release-clean.sh" --config "$T/clean.conf")
+has "image      local/clock:older" || fail "older cross-zone image not listed"
+hasnt "local/clock:newer" || fail "newer cross-zone image listed"
+hasnt "local/clock:unknown" || fail "unknown creation date displaced a known image"
+has "work dir   $T/empty-work/octo-old" || fail "empty protection lists broke work enumeration"
+has "image      local/precise:a-older" || fail "subsecond order ignored"
+hasnt "local/precise:z-newer" || fail "newer image with same second listed"
+has "removed builders=0 containers=0 image_tags=2" || fail "empty inventory was not accepted"
+# An inventory or pattern failure must not be treated like a valid empty list.
+printf "UNIT_DIR='%s/not-present'\n" "$T" >> "$T/clean.conf"
+if "$here/release-clean.sh" --config "$T/clean.conf" >/dev/null 2>&1; then
+  fail "could not read unit inventory but cleanup continued"
+fi
 echo "all checks passed"
