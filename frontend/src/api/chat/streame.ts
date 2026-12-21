@@ -300,7 +300,9 @@ export function useStream() {
         const idle = new Promise<never>((_, reject) => { rejectIdle = reject; });
         const armIdle = () => {
           clearTimeout(idleTimer);
-          if (!canReconnect()) return;
+          // Include the initial request before the server confirms acceptance.
+          // Without an assistant ID a timeout must never replay the POST.
+          if (receivedTerminal || myGeneration !== streamGeneration || streamAbort.signal.aborted) return;
           idleTimer = setTimeout(() => {
             rejectIdle(new Error('stream heartbeat timed out'));
             connection.abort();
@@ -344,12 +346,22 @@ export function useStream() {
 
         onmessage: (ev) => {
           if (myGeneration !== streamGeneration) return
-          const parsed = JSON.parse(ev.data) as ChatStreamChunk;
+          if (connection.signal.aborted || !ev.data.trim()) return;
+          let parsed: ChatStreamChunk;
+          try {
+            parsed = JSON.parse(ev.data) as ChatStreamChunk;
+          } catch {
+            // Skip a corrupt frame without logging response content or
+            // resetting the idle timer for a stream of malformed data.
+            return;
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
           reconnectAttempts = 0;
           if (parsed?.response_type === 'agent_query' && typeof parsed.assistant_message_id === 'string') {
             receivedAssistantId = parsed.assistant_message_id;
           }
-          if (parsed?.response_type === 'complete' || parsed?.response_type === 'stop' || parsed?.response_type === 'error') {
+          if (parsed?.response_type === 'complete' || parsed?.response_type === 'stop' ||
+              (parsed?.response_type === 'error' && !parsed.data?.tool_name) || (!parsed.response_type && parsed.done)) {
             receivedTerminal = true;
           }
           armIdle();

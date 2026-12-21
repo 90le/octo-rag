@@ -97,16 +97,9 @@
                                 </div>
                             </transition>
                         </div>
-                        <!--
-                      关键：必须用 session.id 作为 key，不能用 v-for 的索引。
-                      向上滚动加载历史时会插入一批消息（push/unshift）到列表，
-                      若用索引作 key 会让所有已渲染消息的 key 漂移，触发整个列表的销毁重建
-                      （botmsg / AgentStreamDisplay 全部重新挂载、markdown 重新渲染），
-                      这是历史加载时白屏 + layout shift 蔓延到 session 列表的根因。
-                      仅对极少数尚未拿到 id 的本地占位消息 fallback 到 role+created_at+index。
-                    -->
+                        <!-- Optimistic rows keep their key when timestamps and server IDs arrive. -->
                         <div v-for="(session, index) in messagesList"
-                            :key="session.id || `${session.role}-${session.created_at}-${index}`" class="msg-item-wrapper"
+                            :key="session.clientKey || session.steer_id || session.id || `${session.role}-${session.created_at}-${index}`" class="msg-item-wrapper"
                             :class="{ 'is-steer-prefix': session.steerForked, 'is-empty-segment': session.role === 'assistant' && !shouldRenderAssistantMessage(session) }">
                             <MessageTimestamp v-if="shouldShowConversationTimestamp(messagesList, index)"
                                 :value="session.created_at" />
@@ -641,11 +634,11 @@ const assistant = useAssistantStore();
 const askedMessage = ref({ sessionId: '', messageId: '' });
 useAssistantPageContext(() => {
     const asked = askedMessage.value;
-    if (props.embeddedMode || !asked.messageId || asked.sessionId !== props.session_id) return null;
+    if (props.embeddedMode || !asked.messageId || asked.sessionId !== session_id.value) return null;
     return { page: 'chat', chatSessionId: asked.sessionId, messageId: asked.messageId };
 });
 function handleAskAssistant(messageId: string) {
-    askedMessage.value = { sessionId: props.session_id, messageId };
+    askedMessage.value = { sessionId: session_id.value, messageId };
     assistant.restorePageContext();
     assistant.open();
 }
@@ -989,6 +982,7 @@ const handleKBEditorSuccess = (kbId: string) => {
 // ===== 推荐问题 =====
 const suggestedQuestions = ref<SuggestedQuestion[]>([]);
 const suggestedQuestionsLoading = ref(false);
+let suggestedRequestKey = '';
 let suggestedQuestionsFetchId = 0; // 用于取消过时的请求
 let suggestedDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSuggestionAttribution: { suggestion_set_id: string; question_id: string } | null = null;
@@ -996,6 +990,7 @@ let pendingSuggestionKnowledgeBaseIds: string[] = [];
 
 const cancelSuggestedQuestionsFetch = () => {
     suggestedQuestionsFetchId++;
+    suggestedRequestKey = '';
     suggestedQuestionsLoading.value = false;
     suggestedQuestions.value = [];
     if (suggestedDebounceTimer) {
@@ -1021,23 +1016,28 @@ const fetchSuggestedQuestions = async () => {
     if (historyLoading.value || messagesList.length > 0) {
         return;
     }
+    const agentId = useSettingsStoreInstance.selectedAgentId;
+    if (!agentId) return;
+    const params = useSettingsStoreInstance.getSuggestedQuestionsParams();
+    const key = JSON.stringify([sessionLoadVersion, agentId, useSettingsStoreInstance.selectedAgentSourceTenantId, params]);
+    if (key === suggestedRequestKey) return;
+    suggestedRequestKey = key;
+    const isCurrent = sessionVisitGuard();
     const fetchId = ++suggestedQuestionsFetchId;
     suggestedQuestionsLoading.value = true;
-    // 加载期间保留旧数据，不清空，避免布局抖动
     try {
-        const agentId = useSettingsStoreInstance.selectedAgentId;
-        if (!agentId) return;
-        const res = await getSuggestedQuestions(agentId, useSettingsStoreInstance.getSuggestedQuestionsParams());
-        if (fetchId === suggestedQuestionsFetchId) {
+        const res = await getSuggestedQuestions(agentId, params);
+        if (isCurrent() && fetchId === suggestedQuestionsFetchId) {
             suggestedQuestions.value = res?.data?.questions || [];
         }
     } catch (err) {
         console.warn('[SuggestedQuestions] Failed to fetch:', err);
-        if (fetchId === suggestedQuestionsFetchId) {
+        if (isCurrent() && fetchId === suggestedQuestionsFetchId) {
             suggestedQuestions.value = [];
         }
     } finally {
-        if (fetchId === suggestedQuestionsFetchId) {
+        if (isCurrent() && fetchId === suggestedQuestionsFetchId) {
+            suggestedRequestKey = '';
             suggestedQuestionsLoading.value = false;
         }
     }
@@ -1071,12 +1071,15 @@ const handleAnswerRenderComplete = (message: ChatMessage, ready: boolean) => {
     message.answerFullyRendered = Boolean(ready);
 };
 
+const pendingSuggestions = new Set<string>();
 const loadFollowUpSuggestions = async (message: ChatMessage, ensure = false, regenerate = false) => {
     if (isAutomationSession.value) return;
     const messageId = resolveAssistantMessageId(message);
     const targetSessionId = session_id.value;
     if (chatMode.value !== 'web' || !messageId || !targetSessionId || message.suggestionsDismissed) return;
-    if (isAwaitingInput(message)) return;
+    if (isAwaitingInput(message) || pendingSuggestions.has(messageId)) return;
+    const isCurrent = sessionVisitGuard(targetSessionId);
+    pendingSuggestions.add(messageId);
     message.suggestionLoading = true;
     try {
         let response = ensure
@@ -1084,17 +1087,23 @@ const loadFollowUpSuggestions = async (message: ChatMessage, ensure = false, reg
             : await getMessageSuggestions(targetSessionId, messageId);
         let set = response?.data;
         for (let attempt = 0; set?.status === 'generating' && attempt < 120; attempt++) {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            if (session_id.value !== targetSessionId || message.suggestionsDismissed) return;
+            if (!isCurrent() || message.suggestionsDismissed) return;
+            await visitDelay(1000);
+            if (!isCurrent() || message.suggestionsDismissed) return;
             response = await getMessageSuggestions(targetSessionId, messageId);
             set = response?.data;
         }
+        if (!isCurrent() || message.suggestionsDismissed) return;
         message.suggestionSet = set?.status === 'ready' ? set : null;
     } catch (error) {
+        if (!isCurrent()) return;
         if (ensure) console.warn('[FollowUpSuggestions] Failed to generate:', error);
         message.suggestionSet = null;
     } finally {
-        message.suggestionLoading = false;
+        if (isCurrent()) {
+            message.suggestionLoading = false;
+            pendingSuggestions.delete(messageId);
+        }
     }
 };
 
@@ -1134,13 +1143,17 @@ const dismissSuggestions = (message: ChatMessage, set: MessageSuggestionSet) => 
 const debouncedFetchSuggestions = () => {
     if (historyLoading.value || messagesList.length > 0) return;
     if (suggestedDebounceTimer) clearTimeout(suggestedDebounceTimer);
-    suggestedDebounceTimer = setTimeout(() => { fetchSuggestedQuestionsIfNeeded(); }, 300);
+    const isCurrent = sessionVisitGuard();
+    suggestedDebounceTimer = setTimeout(() => {
+        if (isCurrent()) void fetchSuggestedQuestionsIfNeeded();
+    }, 300);
 };
 
 // 监听 Agent / 知识库 / 文件 / 标签 / MCP / Skill @mention，重新获取推荐问题
 watch(
     () => ({
         agentId: useSettingsStoreInstance.selectedAgentId,
+        sourceTenantId: useSettingsStoreInstance.selectedAgentSourceTenantId,
         kbs: useSettingsStoreInstance.settings.selectedKnowledgeBases,
         files: useSettingsStoreInstance.settings.selectedFiles,
         tags: useSettingsStoreInstance.settings.selectedTags,
@@ -1229,13 +1242,7 @@ watch(childTabs.activeId, (active, previous) => {
     });
 });
 
-const debounce = <T extends (...args: never[]) => void>(fn: T, delay: number) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    return (...args: Parameters<T>) => {
-        clearTimeout(timer)
-        timer = setTimeout(() => fn(...args), delay)
-    }
-}
+let scrollTimer: ReturnType<typeof setTimeout> | undefined;
 const onChatScrollTop = () => {
     if (childTabs.activeId.value) return;
     if (scrollLock.value || historyLoadingMore.value || !hasMoreHistory.value) return;
@@ -1252,11 +1259,14 @@ const onChatScrollTop = () => {
         getmsgList(data, true, scrollHeight);
     }
 }
-const debouncedScrollTop = debounce(onChatScrollTop, 500);
 const handleScroll = () => {
     if (childTabs.activeId.value) return;
     scrollFollow.onScroll();
-    debouncedScrollTop();
+    clearTimeout(scrollTimer);
+    const isCurrent = sessionVisitGuard();
+    scrollTimer = setTimeout(() => {
+        if (isCurrent()) onChatScrollTop();
+    }, 500);
 };
 
 const fetchMessageList = async (data: MessageListQuery): Promise<{ data?: ChatMessage[] } | undefined> => {
@@ -1309,6 +1319,8 @@ const {
     shouldShowGlobalTypingIndicator,
     handleMsgList,
     processStreamChunk,
+    clearReplaySegments,
+    finishStreamError,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,
     markInFlightAssistantStopped,
@@ -1362,7 +1374,7 @@ const {
         if (!props.embeddedMode && !locallyRunning && !lastMessage) {
             sessionActivity.update(activitySessionId.value, false);
         }
-        if (lastMessage) {
+        if (lastMessage && !locallyRunning) {
             isReplying.value = true;
             // Such a turn renders as several assistant segments; only the
             // persisted id addresses the row continue-stream and stop
@@ -1480,23 +1492,45 @@ const getmsgList = (data: MessageListQuery, isScrollType = false, scrollHeight?:
 
 // 发送消息
 // 处理停止生成事件 - 立即清除 loading 状态
+let pendingStop: { isCurrent: () => boolean; id: string; row?: ChatMessage } | undefined;
 const handleStopGeneration = () => {
+    const id = currentAssistantMessageId.value;
+    const row = findLastMessage(m => m.role === 'assistant' && persistedAssistantId(m) === id);
+    pendingStop = { isCurrent: sessionVisitGuard(), id, row };
+    // Leave prompt and tool state intact until the server confirms cancellation.
+    if (row) row.is_completed = true;
     console.log('[Stop Generation] Immediately clearing loading state');
     stopStream();
     loading.value = false;
     isReplying.value = false;
     resetImRecovery();
-    markInFlightAssistantStopped(currentAssistantMessageId.value);
+    clearReplaySegments();
 };
 
 const handleStopConfirmed = () => {
+    const stop = pendingStop;
+    pendingStop = undefined;
+    if (!stop?.isCurrent() || stop.id !== currentAssistantMessageId.value) return;
+    markInFlightAssistantStopped(stop.id);
+    currentAssistantMessageId.value = '';
     for (const item of steerQueue.value) discardSteerPreview(messagesList, item.steer_id);
     steerQueue.value = [];
 };
 
 const handleStopFailed = () => {
+    const stop = pendingStop;
+    pendingStop = undefined;
+    if (!stop?.isCurrent() || !stop.id || stop.id !== currentAssistantMessageId.value) return;
+    if (stop.row) stop.row.is_completed = false;
     isReplying.value = true;
     loading.value = true;
+    fullContent.value = '';
+    void startStream({
+        session_id: session_id.value,
+        query: stop.id,
+        method: 'GET',
+        url: '/api/v1/sessions/continue-stream',
+    });
 };
 
 const dropSteerQueueItem = (steerId?: string) => {
@@ -1695,6 +1729,16 @@ const handleRemoveSteer = async (steerId?: string) => {
 
 let attachingSteerFollowUp: number | null = null;
 
+// Resolve sleeping polls when leaving so their visit guards can exit immediately.
+const visitTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
+const visitDelay = (ms: number) => new Promise<void>(resolve => {
+    const timer = setTimeout(() => {
+        visitTimers.delete(timer);
+        resolve();
+    }, ms);
+    visitTimers.set(timer, resolve);
+});
+
 const flushSteerAfterTurn = async (completedAssistantId: string) => {
     const awaiting = steerQueue.value.filter((item) => item.awaitingIdleSend);
     if (awaiting.length) {
@@ -1780,7 +1824,7 @@ const attachSteerFollowUp = async (completedAssistantId: string) => {
                 attached = true;
                 return;
             }
-            await new Promise((r) => setTimeout(r, 200));
+            await visitDelay(200);
         }
     } catch (e) {
         if (!sessionChanged()) console.error('[Steer] Failed to attach follow-up run:', e);
@@ -1955,7 +1999,7 @@ const sendMsg = async (
     // Attachment uploads can finish after the user has left and reopened the session.
     if (!isCurrent() || chatMode.value !== 'web' || !teamStillAllowed()) return;
     // 将@提及的知识库和文件信息存入用户消息
-    messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
+    messagesList.push({ clientKey: makeSteerClientId(), content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
     beginOctoWebTurn(messagesList[messagesList.length - 1]);
     userHasScrolledUp.value = false;
     scrollToBottom(true);
@@ -2076,9 +2120,8 @@ const recoverIncompleteMessage = () => {
             // The IM reply never completed — don't hide it; surface the standard
             // stream-failure message (reuses the existing i18n key, no raw HTTP code).
             MessagePlugin.error(t('error.streamFailed'));
-            isReplying.value = false;
             isImRecovering.value = false;
-            currentAssistantMessageId.value = '';
+            finishStreamError();
             return;
         }
         recoverPollTimer = setTimeout(poll, RECOVER_POLL_INTERVAL);
@@ -2106,7 +2149,7 @@ const resumeSuspendedRun = async (pendingId: string) => {
     const isCurrent = () => version === sessionLoadVersion && session_id.value === sessionId;
     try {
         for (let attempt = 0; attempt < 60; attempt++) {
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            await visitDelay(500);
             if (!isCurrent() || !isReplying.value || currentAssistantMessageId.value !== resumeId) return;
             await startStream({
                 session_id: sessionId,
@@ -2122,9 +2165,7 @@ const resumeSuspendedRun = async (pendingId: string) => {
     }
     if (error.value && isCurrent()) {
         MessagePlugin.error(error.value);
-        isReplying.value = false;
-        loading.value = false;
-        currentAssistantMessageId.value = '';
+        finishStreamError();
     }
 };
 provide(resumeSuspendedRunKey, resumeSuspendedRun);
@@ -2160,10 +2201,7 @@ watch(error, (newError) => {
         return;
     }
     MessagePlugin.error(newError);
-    isReplying.value = false;
-    loading.value = false;
-    // 清空当前 assistant message ID
-    currentAssistantMessageId.value = '';
+    finishStreamError();
 });
 
 onChunk((data) => {
@@ -2200,7 +2238,7 @@ const handleSessionMutation = (event: Event) => {
         if (pinned_at === null || typeof pinned_at === 'string') currentSession.value.pinned_at = pinned_at;
     }
     if (detail.messagesCleared) {
-        sessionLoadVersion++;
+        endSessionVisit();
         historyLoading.value = false;
         stopStream();
         loading.value = false;
@@ -2276,8 +2314,24 @@ onMounted(async () => {
         getmsgList(data)
     }
 })
-const clearData = () => {
+const endSessionVisit = () => {
     sessionLoadVersion++;
+    clearReplaySegments();
+    pendingStop = undefined;
+    pendingSuggestions.clear();
+    pendingSuggestionAttribution = null;
+    pendingSuggestionKnowledgeBaseIds = [];
+    askedMessage.value = { sessionId: '', messageId: '' };
+    cancelSuggestedQuestionsFetch();
+    clearTimeout(scrollTimer);
+    for (const [timer, resolve] of visitTimers) {
+        clearTimeout(timer);
+        resolve();
+    }
+    visitTimers.clear();
+};
+const clearData = () => {
+    endSessionVisit();
     if (!props.embeddedMode) sessionActivity.detach(activitySessionId.value);
     activitySessionId.value = '';
     stopStream();
@@ -2288,7 +2342,7 @@ const clearData = () => {
     resetImRecovery();
 }
 onUnmounted(() => {
-    sessionLoadVersion++;
+    endSessionVisit();
     if (!props.embeddedMode) sessionActivity.detach(activitySessionId.value);
     activitySessionId.value = '';
     window.removeEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);

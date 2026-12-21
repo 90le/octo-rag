@@ -124,6 +124,8 @@ export function useEmbedChatSession(options: {
     shouldShowGlobalTypingIndicator,
     handleMsgList,
     processStreamChunk,
+    clearReplaySegments,
+    finishStreamError,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,
     markInFlightAssistantStopped,
@@ -396,9 +398,7 @@ export function useEmbedChatSession(options: {
   watch(error, (newError) => {
     if (newError) {
       embedToast(newError)
-      isReplying.value = false
-      loading.value = false
-      currentAssistantMessageId.value = ''
+      finishStreamError()
     }
   })
 
@@ -415,6 +415,7 @@ export function useEmbedChatSession(options: {
 
   const resetAndLoad = (sid: string) => {
     stopResumePoll()
+    clearReplaySegments()
     messagesList.splice(0)
     historyLoading.value = true
     historyLoadingMore.value = false
@@ -435,11 +436,15 @@ export function useEmbedChatSession(options: {
 
   watch(
     () => options.sessionId.value,
-    (sid) => resetAndLoad(sid),
+    (sid, previous) => {
+      if (previous !== undefined) stopStream()
+      resetAndLoad(sid)
+    },
     { immediate: true },
   )
 
   onUnmounted(() => {
+    clearReplaySegments()
     stopResumePoll()
     stopStream()
     fullContent.value = ''

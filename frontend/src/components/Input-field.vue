@@ -255,16 +255,9 @@ const agentKBSelectionMode = computed(() => {
 // 共享智能体下的知识库列表（来自 listKnowledgeBases(agent_id)），用于已选知识库展示与 org 角标
 const sharedAgentKbList = ref<Array<{ id: string; name: string; type?: string; knowledge_count?: number; chunk_count?: number }>>([]);
 
-// 当智能体改变时，模型、可@知识库列表均跟随新智能体配置；网络搜索由用户主动开启
-// 知识库：用新智能体配置的列表替换当前选中，使已选与可@列表一致（含共享智能体）
-watch([selectedAgentId, agentKnowledgeBases, agentKBSelectionMode], ([newAgentId, newAgentKbs, newKbMode], [oldAgentId]) => {
-  if (settingsStore._isApplyingSessionState) return;
-  if (newAgentId !== oldAgentId && oldAgentId !== undefined && !props.embeddedMode) {
-    if (newKbMode === 'none') {
-      settingsStore.selectKnowledgeBases([]);
-    } else {
-      settingsStore.selectKnowledgeBases(newAgentKbs && newAgentKbs.length > 0 ? [...newAgentKbs] : []);
-    }
+// KB defaults are already committed together with the agent selection.
+watch([selectedAgentId, () => settingsStore.selectedAgentSourceTenantId], () => {
+  if (!settingsStore._isApplyingSessionState && !props.embeddedMode) {
     // 若 @ 面板已打开，刷新可@列表以立即反映新智能体的知识库范围
     if (showMention.value) {
       loadMentionItems(mentionQuery.value, true);
@@ -275,13 +268,17 @@ watch([selectedAgentId, agentKnowledgeBases, agentKBSelectionMode], ([newAgentId
       uploadedImages.value = [];
     }
   }
-}, { immediate: true });
+});
 
 // 共享智能体时预取该智能体知识库列表，使已选标签在未打开 @ 时也能显示共享空间角标
-watch([selectedAgentId, () => settingsStore.selectedAgentSourceTenantId], async ([agentId, sourceTenantId]) => {
+watch([selectedAgentId, () => settingsStore.selectedAgentSourceTenantId], async ([agentId, sourceTenantId], _, onCleanup) => {
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  sharedAgentKbList.value = [];
   if (sourceTenantId && agentId) {
     try {
       const list = await chatResources.ensureAgentKnowledgeBases(agentId, sourceTenantId);
+      if (stale) return;
       sharedAgentKbList.value = list.map((kb: any) => ({
         id: kb.id,
         name: kb.name,
@@ -290,10 +287,8 @@ watch([selectedAgentId, () => settingsStore.selectedAgentSourceTenantId], async 
         chunk_count: kb.chunk_count
       }));
     } catch {
-      sharedAgentKbList.value = [];
+      // A failed prefetch leaves the new scope empty until the next request.
     }
-  } else {
-    sharedAgentKbList.value = [];
   }
 }, { immediate: true });
 
@@ -1135,12 +1130,7 @@ const ensureSelectedAgentNotDisabled = () => {
   }
   if (!fallback) return
 
-  settingsStore.selectAgent(fallback.id)
-  // selectAgent 内部仅对两个 builtin 常量自动切 isAgentEnabled；自定义 agent 兜底时
-  // 需要按其 agent_mode 显式同步一次，保证模式徽标与对话行为一致。
-  if (fallback.id !== BUILTIN_QUICK_ANSWER_ID && fallback.id !== BUILTIN_SMART_REASONING_ID) {
-    settingsStore.toggleAgent(fallback.config?.agent_mode === 'smart-reasoning')
-  }
+  settingsStore.selectAgent(fallback.id, null, fallback.config)
 }
 
 // 对话下拉中展示的「我的」智能体（排除当前空间已停用的）
@@ -1691,9 +1681,10 @@ const loadMentionItems = async (q: string, resetIndex = true, append = false) =>
       // sandbox config id; their skills live on the host target.
       await deploymentCapabilities.ensureLoaded();
       if (isStale()) return;
-      await editorResources.ensureSkills(skillTarget.value, currentAgentScope.value);
+      const loaded = await editorResources.ensureSkills(skillTarget.value, currentAgentScope.value)
+        .then(() => true, () => false);
       if (isStale()) return;
-      skillItems = editorResources.skills
+      skillItems = (loaded ? editorResources.skills : [])
         .filter(skill => isSkillAllowedByAgent(skill.name))
         .map(skill => ({
           id: skill.name,
@@ -2587,9 +2578,7 @@ const selectAgentMode = async (mode: 'quick-answer' | 'smart-reasoning') => {
 
   const shouldEnableAgent = mode === 'smart-reasoning';
   if (shouldEnableAgent !== isAgentEnabled.value) {
-    settingsStore.toggleAgent(shouldEnableAgent);
-    // 同时更新选中的智能体
-    settingsStore.selectAgent(shouldEnableAgent ? BUILTIN_SMART_REASONING_ID : BUILTIN_QUICK_ANSWER_ID);
+    settingsStore.selectAgent(shouldEnableAgent ? BUILTIN_SMART_REASONING_ID : BUILTIN_QUICK_ANSWER_ID, null, builtinAgent?.config);
     MessagePlugin.success(shouldEnableAgent ? t('input.messages.agentSwitchedOn') : t('input.messages.agentSwitchedOff'));
   }
   showAgentModeSelector.value = false;
@@ -2630,8 +2619,7 @@ const handleSelectAgent = async (agent: CustomAgent, sourceTenantId?: string) =>
     return;
   }
 
-  settingsStore.selectAgent(agent.id, sourceTenantId);
-  settingsStore.toggleAgent(!!isAgentType);
+  settingsStore.selectAgent(agent.id, sourceTenantId, actualAgent.config);
 
   // 同步模型（选中的对话模型随智能体切换，含共享智能体）。
   // 网络搜索已由 selectAgent 重置为关闭，智能体配置只控制该开关是否可用。
@@ -2960,13 +2948,17 @@ const handleStop = async () => {
 
   console.log('[Stop] Stopping generation for message:', props.assistantMessageId);
 
+  const { sessionId, assistantMessageId } = props;
+  const current = () => props.sessionId === sessionId && props.assistantMessageId === assistantMessageId;
   emit('stop-generation');
 
   try {
-    await stopSession(props.sessionId, props.assistantMessageId);
+    await stopSession(sessionId, assistantMessageId);
+    if (!current()) return;
     emit('stop-confirmed');
     MessagePlugin.success(t('input.messages.stopSuccess'));
   } catch (error) {
+    if (!current()) return;
     console.error('Failed to stop session:', error);
     emit('stop-failed');
     MessagePlugin.error(t('input.messages.stopFailed'));

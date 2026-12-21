@@ -960,6 +960,7 @@ export interface ChatTimelineEvent extends Record<string, unknown> {
  * `botmsg.vue`, `usermsg.vue`, `docInfo.vue`, `deepThink.vue`, and embed views.
  */
 export interface ChatMessage {
+  clientKey?: string
   id?: string
   assistant_message_id?: string
   request_id?: string

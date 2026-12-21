@@ -132,7 +132,7 @@ test('a secure widget can rotate its token without replacing the signed chat', a
       '@/api/embed': { getEmbedMessageList: async () => ({ data: [] }), postEmbedMessageSent() {}, relayEmbedWebhookEvent() {} },
       '@/utils/embedToast': {}, '@/utils/embedFile': {}, '@/utils/embedContext': { buildQueryWithHostContext: (q: string) => q },
       '@/utils/historyPagination': { historyHasMoreAfterAttempt: () => false }, '@/utils/suspendedRun': { resumeSuspendedRunKey: Symbol() },
-      '@/composables/useChatStreamHandler': { useChatStreamHandler: () => ({ prepareForNewOutgoingMessage() {} }) },
+      '@/composables/useChatStreamHandler': { useChatStreamHandler: () => ({ prepareForNewOutgoingMessage() {}, clearReplaySegments() {} }) },
       '@/composables/useStickyBottomOnResize': { useStickyBottomOnResize() {} },
     })
   let chat!: ReturnType<typeof useEmbedChatSession>

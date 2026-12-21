@@ -32,7 +32,7 @@ function fixture() {
       { Name: 'builtin', Available: true, FileTypes: ['pdf', 'xlsx'] },
       { Name: 'anydoc', Available: true, FileTypes: ['pdf', 'xlsx'] },
     ],
-    async prefetchAgentEditorDeps() {}, async ensureSkills() {}, async ensureSkillCatalog() {},
+    async prefetchAgentEditorDeps() { return true }, async ensureSkills() {}, async ensureSkillCatalog() {},
     async ensureParserEngines(_force = false) {},
     async ensureStorageEngine() {}, resolveUsableStorageProvider: () => 'local',
   }
@@ -539,4 +539,21 @@ test('prompt actions are limited to editable local agent forms', async () => {
     await settle()
     assert.equal(vm.canAssistEditor, true)
   } finally { unmount() }
+})
+
+test('optional editor dependency failure preserves a usable draft', async t => {
+  const f = fixture()
+  f.chat.ensureSandboxConfigs = async () => { throw new Error('temporarily unavailable') }
+  const props = vue.reactive({
+    visible: false, mode: 'edit', agent: { id: 'agent', name: 'Original', config: { model_id: 'model' } },
+    'onUpdate:visible': (value: boolean) => { props.visible = value },
+  })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  props.visible = true
+  await settle()
+  assert.equal(props.visible, true)
+  assert.equal(vm.formData.name, 'Original')
+  assert.equal(vm.editorInitializing, false)
+  assert.deepEqual(f.warnings, ['agentEditor.partialLoad'])
 })

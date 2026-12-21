@@ -3,7 +3,8 @@ import { nextTick } from "vue";
 import { BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from "@/api/agent";
 import { getApiBaseUrl } from "@/utils/api-base";
 import { isAgentStreamAgentId } from "@/utils/agent-mode";
-import { loadAndReconcileSettings } from "@/stores/settingsStorage";
+import { safeSetItem } from "@/composables/preferenceStorage";
+import { SETTINGS_STORAGE_KEY, loadAndReconcileSettings } from "@/stores/settingsStorage";
 import { isReasoningLevel, type ReasoningLevel } from "@/utils/reasoningEffort";
 
 // 定义设置接口
@@ -183,10 +184,16 @@ export const useSettingsStore = defineStore("settings", {
 
   actions: {
     // 保存设置
+    // Keep all composer changes from a restored session out of browser defaults.
+    persistDefaults() {
+      if (this._defaultsSnapshot) return;
+      safeSetItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
+    },
+
     saveSettings(settings: Settings) {
       this.settings = { ...settings };
       // 保存到localStorage
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     // 获取设置
@@ -212,25 +219,25 @@ export const useSettingsStore = defineStore("settings", {
     // 启用/禁用 Agent
     toggleAgent(enabled: boolean) {
       this.settings.isAgentEnabled = enabled;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 更新 Agent 配置
     updateAgentConfig(config: Partial<AgentConfig>) {
       this.settings.agentConfig = { ...this.settings.agentConfig, ...config };
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     updateConversationModels(models: Partial<ConversationModels>) {
       const current = this.settings.conversationModels || defaultSettings.conversationModels;
       this.settings.conversationModels = { ...current, ...models };
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 更新模型配置
     updateModelConfig(config: Partial<ModelConfig>) {
       this.settings.modelConfig = { ...this.settings.modelConfig, ...config };
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 添加模型
@@ -247,7 +254,7 @@ export const useSettingsStore = defineStore("settings", {
       }
       models.push(model);
       this.settings.modelConfig[key] = models as any;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 更新模型
@@ -262,7 +269,7 @@ export const useSettingsStore = defineStore("settings", {
         }
         models[index] = { ...models[index], ...updates };
         this.settings.modelConfig[key] = models as any;
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
     
@@ -277,7 +284,7 @@ export const useSettingsStore = defineStore("settings", {
         models[0].isDefault = true;
       }
       this.settings.modelConfig[key] = models as any;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 设置默认模型
@@ -286,26 +293,26 @@ export const useSettingsStore = defineStore("settings", {
       const models = [...this.settings.modelConfig[key]] as ModelItem[];
       models.forEach(m => m.isDefault = (m.id === modelId));
       this.settings.modelConfig[key] = models as any;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 更新 Ollama 配置
     updateOllamaConfig(config: Partial<OllamaConfig>) {
       this.settings.ollamaConfig = { ...this.settings.ollamaConfig, ...config };
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 选择知识库（替换整个列表）
     selectKnowledgeBases(kbIds: string[]) {
       this.settings.selectedKnowledgeBases = kbIds;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 添加单个知识库
     addKnowledgeBase(kbId: string) {
       if (!this.settings.selectedKnowledgeBases.includes(kbId)) {
         this.settings.selectedKnowledgeBases.push(kbId);
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
     
@@ -313,13 +320,13 @@ export const useSettingsStore = defineStore("settings", {
     removeKnowledgeBase(kbId: string) {
       this.settings.selectedKnowledgeBases = 
         this.settings.selectedKnowledgeBases.filter((id: string) => id !== kbId);
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 清空知识库选择
     clearKnowledgeBases() {
       this.settings.selectedKnowledgeBases = [];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 获取选中的知识库列表
@@ -330,12 +337,12 @@ export const useSettingsStore = defineStore("settings", {
     // 本机浏览器与联网搜索可独立选择。
     toggleLocalBrowser(enabled: boolean) {
       this.settings.localBrowserEnabled = enabled;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     toggleWebSearch(enabled: boolean) {
       this.settings.webSearchEnabled = enabled;
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     // File selection actions
@@ -343,7 +350,7 @@ export const useSettingsStore = defineStore("settings", {
       if (!this.settings.selectedFiles) this.settings.selectedFiles = [];
       if (!this.settings.selectedFiles.includes(fileId)) {
         this.settings.selectedFiles.push(fileId);
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
 
@@ -351,13 +358,13 @@ export const useSettingsStore = defineStore("settings", {
       if (!this.settings.selectedFiles) return;
       this.settings.selectedFiles = this.settings.selectedFiles.filter((id: string) => id !== fileId);
       if (this.settings.selectedFileKbMap) delete this.settings.selectedFileKbMap[fileId];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     clearFiles() {
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     // 新对话从空的 @ 引用开始，避免上一个会话的检索范围成为新会话默认值。
@@ -366,7 +373,7 @@ export const useSettingsStore = defineStore("settings", {
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
       this.settings.selectedTags = [];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     // 搜索结果发起的新对话有明确范围，覆盖旧引用而非追加到旧引用。
@@ -374,7 +381,7 @@ export const useSettingsStore = defineStore("settings", {
       this.clearChatReferences();
       this.settings.selectedKnowledgeBases = [...kbIds];
       this.settings.selectedFiles = [...fileIds];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     prepareNewChatReferences(kbIds: string[], fileIds: string[]) {
@@ -392,58 +399,58 @@ export const useSettingsStore = defineStore("settings", {
       if (!this.settings.selectedTags) this.settings.selectedTags = [];
       if (!this.settings.selectedTags.some(t => t.id === tag.id && t.kbId === tag.kbId)) {
         this.settings.selectedTags.push(tag);
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
 
     removeTag(tagId: string, kbId?: string) {
       if (!this.settings.selectedTags) return;
       this.settings.selectedTags = this.settings.selectedTags.filter(t => !(t.id === tagId && (!kbId || t.kbId === kbId)));
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     clearTags() {
       this.settings.selectedTags = [];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     addMCPService(serviceId: string) {
       if (!this.settings.selectedMCPServices) this.settings.selectedMCPServices = [];
       if (!this.settings.selectedMCPServices.includes(serviceId)) {
         this.settings.selectedMCPServices.push(serviceId);
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
 
     removeMCPService(serviceId: string) {
       if (!this.settings.selectedMCPServices) return;
       this.settings.selectedMCPServices = this.settings.selectedMCPServices.filter(id => id !== serviceId);
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     addSkill(skillName: string) {
       if (!this.settings.selectedSkills) this.settings.selectedSkills = [];
       if (!this.settings.selectedSkills.includes(skillName)) {
         this.settings.selectedSkills.push(skillName);
-        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        this.persistDefaults();
       }
     },
 
     removeSkill(skillName: string) {
       if (!this.settings.selectedSkills) return;
       this.settings.selectedSkills = this.settings.selectedSkills.filter(name => name !== skillName);
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     setFileKbMap(updates: Record<string, string>) {
       if (!this.settings.selectedFileKbMap) this.settings.selectedFileKbMap = {};
       Object.assign(this.settings.selectedFileKbMap, updates);
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
 
     removeFileKbId(fileId: string) {
       if (this.settings.selectedFileKbMap) delete this.settings.selectedFileKbMap[fileId];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     getSelectedFiles(): string[] {
@@ -479,7 +486,11 @@ export const useSettingsStore = defineStore("settings", {
     },
     
     // 选择智能体（sourceTenantId 仅在使用共享智能体时传入）
-    selectAgent(agentId: string, sourceTenantId?: string | null) {
+    selectAgent(agentId: string, sourceTenantId?: string | null, config?: {
+      kb_selection_mode?: string;
+      knowledge_bases?: string[];
+      agent_mode?: string;
+    }) {
       this.reasoningEffortOverride = '';
       this.settings.selectedAgentId = agentId;
       this.settings.selectedAgentSourceTenantId = (sourceTenantId != null && sourceTenantId !== "") ? sourceTenantId : null;
@@ -492,18 +503,18 @@ export const useSettingsStore = defineStore("settings", {
         this.settings.isAgentEnabled = false;
       } else if (agentId === BUILTIN_SMART_REASONING_ID) {
         this.settings.isAgentEnabled = true;
+      } else if (config) {
+        this.settings.isAgentEnabled = config.agent_mode === 'smart-reasoning';
       }
-      // 自定义智能体需要根据其配置来决定
-      
-      // 切换智能体时重置知识库和文件选择状态
-      // 因为不同智能体关联的知识库不同，需要清空用户之前的选择
-      this.settings.selectedKnowledgeBases = [];
+
+      this.settings.selectedKnowledgeBases = config?.kb_selection_mode === 'none'
+        ? [] : [...(config?.knowledge_bases || [])];
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
       this.settings.selectedTags = [];
       this.settings.selectedMCPServices = [];
       this.settings.selectedSkills = [];
-      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+      this.persistDefaults();
     },
     
     // 获取选中的智能体ID
@@ -541,7 +552,6 @@ export const useSettingsStore = defineStore("settings", {
     // preserveDraft 必须在请求 session 详情之前捕获，而不是响应返回时读取。
     hydrateSessionInputState(state: SessionLastRequestStatePayload | null | undefined, preserveDraft = false) {
       if (!state || preserveDraft) return;
-      this.snapshotAsDefaultsIfNeeded();
       this.applyLastRequestState(state);
     },
 
@@ -550,7 +560,10 @@ export const useSettingsStore = defineStore("settings", {
     // 按字段语义恢复，不将会话选择写入用户默认设置。
     applyLastRequestState(state: SessionLastRequestStatePayload | null | undefined) {
       if (!state) return;
+      this.snapshotAsDefaultsIfNeeded();
       this._isApplyingSessionState = true;
+      // The saved request does not identify the owning workspace.
+      this.settings.selectedAgentSourceTenantId = null;
       try {
         this.reasoningEffortOverride = isReasoningLevel(state.reasoning_effort) ? state.reasoning_effort : '';
         if (typeof state.agent_enabled === "boolean") {

@@ -106,13 +106,9 @@ export const useChatResourcesStore = defineStore('chatResources', () => {
   // （技能可用性拿不到 ⇒ 技能配置分组直接消失）。
   const sandboxConfigsResource = createCachedResource(
     async () => {
-      try {
-        const res = await listSandboxConfigs()
-        const rows = Array.isArray(res?.data) ? res.data : []
-        return rows.filter((cfg) => isNamedSandboxBackend(cfg.sandbox_type))
-      } catch {
-        return [] as SandboxConfigRecord[]
-      }
+      const res = await listSandboxConfigs()
+      if (!Array.isArray(res?.data)) throw new Error('Invalid sandbox catalog')
+      return res.data.filter((cfg) => isNamedSandboxBackend(cfg.sandbox_type))
     },
     (rows) => {
       sandboxConfigs.value = rows

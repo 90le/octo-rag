@@ -294,3 +294,47 @@ test('history conversion keeps channel answer references and artifacts in their 
   assert.deepEqual(messagesList[0].artifacts, artifacts)
   assert.deepEqual(messagesList[0].knowledge_references, references)
 })
+
+test('continued quick-answer events stay reactive and callbacks see final artifacts, usage and timeline', async () => {
+  const messagesList = vue.reactive<any[]>([])
+  const snapshots: string[] = []
+  const capture = () => {
+    const m = messagesList[0]
+    snapshots.push([m.artifacts?.length, m.usage?.total_tokens, m.agentEventStream.at(-1)?.type].join('/'))
+  }
+  const handler = useChatStreamHandler({
+    messagesList, loading: vue.ref(true), isReplying: vue.ref(true),
+    currentAssistantMessageId: vue.ref('a'), fullContent: vue.ref(''),
+    isAgentStreamSession: () => false, scrollToBottom() {}, preserveIncompleteStreamReactive: true,
+    onTurnComplete: capture, onReplyComplete: capture,
+  })
+  await handler.handleMsgList([{ role: 'assistant', id: 'a', request_id: 'r', is_completed: false }])
+  assert.ok(vue.isReactive(messagesList[0].agentEventStream))
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r', assistant_message_id: 'a' } as any)
+  handler.processStreamChunk({ response_type: 'complete', id: 'r', data: {
+    artifacts: [{ id: 'file' }], usage: { total_tokens: 5 },
+  } } as any)
+  assert.deepEqual(snapshots, ['1/5/agent_complete', '1/5/agent_complete'])
+})
+
+test('network failure settles the current reply and releases cached replay rows', () => {
+  const old = { role: 'assistant', id: 'a', request_id: 'r', is_completed: false, content: '' }
+  const messagesList = [old]
+  const loading = vue.ref(true), isReplying = vue.ref(true)
+  const handler = useChatStreamHandler({
+    messagesList, loading, isReplying,
+    currentAssistantMessageId: vue.ref('a'), fullContent: vue.ref(''),
+    isAgentStreamSession: () => true, scrollToBottom() {},
+  })
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r', assistant_message_id: 'a' } as any)
+  old.content = 'partial'
+  handler.finishStreamError()
+  assert.equal(old.is_completed, true)
+  assert.equal(isReplying.value, false)
+  assert.equal(loading.value, false)
+  const next = { role: 'assistant', id: 'b', request_id: 'r', is_completed: false, content: '' }
+  messagesList.splice(0, 1, next)
+  handler.processStreamChunk({ response_type: 'answer', id: 'r', content: 'new' } as any)
+  assert.equal(next.content, 'new')
+  assert.equal(old.content, 'partial')
+})

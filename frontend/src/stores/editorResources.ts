@@ -137,15 +137,14 @@ export const useEditorResourcesStore = defineStore('editorResources', () => {
       if (!scope.configId) {
         return { key: scope.key, available: false, list: [] as SkillInfo[] }
       }
-      try {
-        const skillsRes = await listSkills(scope.configId, scope.agent)
-        return {
-          key: scope.key,
-          available: skillsRes.skills_available !== false,
-          list: skillsRes.data && skillsRes.data.length > 0 ? skillsRes.data : [],
-        }
-      } catch {
-        return { key: scope.key, available: false, list: [] as SkillInfo[] }
+      const response = await listSkills(scope.configId, scope.agent)
+      if (!Array.isArray(response?.data) && response?.skills_available !== false) {
+        throw new Error('Invalid skills catalog')
+      }
+      return {
+        key: scope.key,
+        available: response.skills_available !== false,
+        list: response.skills_available === false ? [] : response.data,
       }
     },
     ({ key, available, list }) => {
@@ -266,6 +265,8 @@ export const useEditorResourcesStore = defineStore('editorResources', () => {
     // 换了作用域：作废飞行中的旧请求，且必须排在它后面重新发。
     if (key !== mcpServicesRequestScope.key) {
       mcpServicesResource.invalidate()
+      mcpServicesScope.value = ''
+      mcpServices.value = []
       force = true
     }
     mcpServicesRequestScope = { key, agent }
@@ -281,6 +282,10 @@ export const useEditorResourcesStore = defineStore('editorResources', () => {
     const key = scopeKey(configId, agent)
     if (key !== skillsRequestScope.key) {
       skillsResource.invalidate()
+      // Never display a prior sandbox or agent scope if this request fails.
+      skillsConfigId.value = ''
+      skillsAvailable.value = false
+      skills.value = []
       force = true
     }
     skillsRequestScope = { key, configId, agent }
@@ -320,18 +325,20 @@ export const useEditorResourcesStore = defineStore('editorResources', () => {
   }
 
   /** 智能体编辑器打开时预取的依赖（不含 IM channels / 单 KB shares） */
-  async function prefetchAgentEditorDeps(force = false): Promise<void> {
-    await Promise.all([
-      // The editor only edits this workspace's agents, so its MCP services
-      // are this workspace's too.
+  async function prefetchAgentEditorDeps(force = false): Promise<boolean> {
+    // The tool catalog determines the persisted defaults. Other panels can
+    // render without their optional dependencies and retry on the next open.
+    const [tools, ...optional] = await Promise.allSettled([
+      ensureAgentTools(force),
       ensureMcpServices(undefined, force),
       ensureAgentTypePresets(force),
-      ensureAgentTools(force),
       ensurePromptTemplates(force),
       ensureStorageEngine(force),
       ensurePlaceholders(force),
       ensureTenantRetrievalConfig(force),
     ])
+    if (tools.status === 'rejected') throw tools.reason
+    return optional.every(result => result.status === 'fulfilled')
   }
 
   function invalidate(...keys: EditorResourceKey[]) {

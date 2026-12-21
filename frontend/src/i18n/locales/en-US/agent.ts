@@ -1647,6 +1647,7 @@ export default {
     }
   },
   agentEditor: {
+    partialLoad: 'Some resources failed to load. Reopen the editor to retry.',
     saveSemantics: {
       mixed: "Form fields here apply after clicking Save below; separate grants and external policies save immediately in their own dialogs.",
       instant: "Sharing changes on this tab take effect immediately and do not require clicking Save below.",

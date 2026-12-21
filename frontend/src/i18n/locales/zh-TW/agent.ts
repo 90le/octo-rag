@@ -189,6 +189,7 @@ export default {
     },
   },
   agentEditor: {
+    partialLoad: '部分資源載入失敗，請重新開啟編輯器以重試。',
     saveSemantics: {
       mixed: "基礎設定需點擊底部「儲存」後生效；獨立授權或外部策略在對應彈窗中單獨儲存並即時生效。",
       instant: "本頁的共享權限變更會即時生效，無需再點擊底部儲存按鈕。",

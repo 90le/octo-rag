@@ -51,7 +51,7 @@ test('selecting an agent leaves web search off until the user enables it', () =>
 
   assert.notEqual(handleSelectAgentStart, -1)
   assert.notEqual(handleSelectAgentEnd, -1)
-  assert.match(handleSelectAgent, /settingsStore\.selectAgent\(agent\.id, sourceTenantId\)/)
+  assert.match(handleSelectAgent, /settingsStore\.selectAgent\(agent\.id, sourceTenantId, actualAgent\.config\)/)
   assert.doesNotMatch(handleSelectAgent, /agentWebSearch/)
   assert.doesNotMatch(handleSelectAgent, /settingsStore\.toggleWebSearch/)
 })
