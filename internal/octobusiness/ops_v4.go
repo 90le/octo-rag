@@ -3,6 +3,7 @@ package octobusiness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -75,11 +76,64 @@ func deriveIssueHint(iss *Issue) (key, label, tone string) {
 	return "verify", "跟进处理中", "brand"
 }
 
-// enrichIssuesOps populates transient coordinator, remediation, retest, reply,
-// and derived-hint summaries on a slice of issues using 3 bounded batch queries.
-func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []Issue) {
-	if s.db == nil || len(issues) == 0 {
-		return
+// Keep document publication, lifecycle and version checks identical to the
+// individual remediation view; never infer availability from a cached ID.
+func (s *Service) remediationStates(ctx context.Context, tenant uint64, issues []Issue, rems map[string]remediationRecord) (map[string]string, error) {
+	type sourceKey struct{ library, source, external string }
+	states := make(map[string]string)
+	keys := map[string]sourceKey{}
+	var targets [][]any
+	for _, iss := range issues {
+		r := rems[iss.ID]
+		if r.Revision <= 0 || r.VerificationMode == "lightweight" {
+			continue
+		}
+		base := r.Plan.Source
+		if base == nil {
+			states[iss.ID] = "ready"
+			if r.Plan.Cause == "material" {
+				states[iss.ID] = "needs_source"
+			}
+			continue
+		}
+		states[iss.ID] = "unavailable"
+		keys[iss.ID] = sourceKey{iss.KnowledgeBaseID, base.DataSource, base.ExternalID}
+		targets = append(targets, []any{iss.KnowledgeBaseID, base.DataSource, base.ExternalID})
+	}
+	if len(targets) == 0 {
+		return states, nil
+	}
+	var docs []types.Knowledge
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND channel = ?", tenant, "local_folder").
+		Where("(knowledge_base_id,metadata->>'datasource_id',metadata->>'external_id') IN ?", targets).
+		Order("id").Find(&docs).Error; err != nil {
+		return nil, err
+	}
+	published := map[sourceKey]*repairSource{}
+	for i := range docs {
+		if src := publishedSource(&docs[i]); src != nil {
+			key := sourceKey{docs[i].KnowledgeBaseID, src.DataSource, src.ExternalID}
+			if published[key] == nil {
+				published[key] = src
+			}
+		}
+	}
+	for id, key := range keys {
+		if src := published[key]; src != nil {
+			plan := rems[id].Plan
+			states[id] = "ready"
+			if plan.WaitForUpdate && src.Version == plan.Source.Version {
+				states[id] = "waiting"
+			}
+		}
+	}
+	return states, nil
+}
+
+// enrichIssuesOps populates transient summaries without per-issue document reads.
+func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []Issue) error {
+	if len(issues) == 0 {
+		return nil
 	}
 	ids := make([]string, 0, len(issues))
 	for _, iss := range issues {
@@ -91,13 +145,18 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 	remByIssue := map[string]remediationRecord{}
 	coordIDs := make([]string, 0, len(issues))
 	var rems []remediationRecord
-	if quiet.Where("tenant_id = ? AND issue_id IN ?", tenant, ids).Find(&rems).Error == nil {
-		for _, r := range rems {
-			remByIssue[r.IssueID] = r
-			if r.Coordinator != "" {
-				coordIDs = append(coordIDs, r.Coordinator)
-			}
+	if err := quiet.Where("tenant_id = ? AND issue_id IN ?", tenant, ids).Find(&rems).Error; err != nil {
+		return err
+	}
+	for _, r := range rems {
+		remByIssue[r.IssueID] = r
+		if r.Coordinator != "" {
+			coordIDs = append(coordIDs, r.Coordinator)
 		}
+	}
+	states, err := s.remediationStates(ctx, tenant, issues, remByIssue)
+	if err != nil {
+		return err
 	}
 	coordNames := s.resolveConsoleUserNames(ctx, coordIDs)
 
@@ -108,30 +167,31 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 	}
 	rtByIssue := map[string]*retestAgg{}
 	var runs []retestRecord
-	if quiet.Where("tenant_id = ? AND issue_id IN ?", tenant, ids).
-		Order("created_at DESC, id DESC").Find(&runs).Error == nil {
-		for _, r := range runs {
-			agg := rtByIssue[r.IssueID]
-			if agg == nil {
-				agg = &retestAgg{latestByScenario: map[string]retestRecord{}}
-				rtByIssue[r.IssueID] = agg
+	if err := quiet.Select("issue_id,scenario,state,review_state,plan_revision").Where("tenant_id = ? AND issue_id IN ?", tenant, ids).
+		Order("created_at DESC, id DESC").Find(&runs).Error; err != nil {
+		return err
+	}
+	for _, r := range runs {
+		agg := rtByIssue[r.IssueID]
+		if agg == nil {
+			agg = &retestAgg{latestByScenario: map[string]retestRecord{}}
+			rtByIssue[r.IssueID] = agg
+		}
+		agg.total++
+		if r.State == "completed" {
+			switch r.ReviewState {
+			case "verified":
+				agg.verified++
+			case "":
+				agg.pending++
 			}
-			agg.total++
-			if r.State == "completed" {
-				switch r.ReviewState {
-				case "verified":
-					agg.verified++
-				case "":
-					agg.pending++
-				}
-			}
-			scn := r.Scenario
-			if scn == "" {
-				scn = "original"
-			}
-			if _, exists := agg.latestByScenario[scn]; !exists {
-				agg.latestByScenario[scn] = r
-			}
+		}
+		scn := r.Scenario
+		if scn == "" {
+			scn = "original"
+		}
+		if _, exists := agg.latestByScenario[scn]; !exists {
+			agg.latestByScenario[scn] = r
 		}
 	}
 
@@ -142,19 +202,20 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 		IssueID, Status string
 		UpdatedAt       time.Time
 	}
-	if quiet.Table("octo_issue_replies").
+	if err := quiet.Table("octo_issue_replies").
 		Select("issue_id, status, updated_at").
 		Where("tenant_id = ? AND issue_id IN ? AND status <> 'preview'", tenant, ids).
-		Find(&replies).Error == nil {
-		for _, rp := range replies {
-			agg := rpByIssue[rp.IssueID]
-			if rp.Status == "sent" {
-				agg.sent++
-			} else if rp.Status == "uncertain" || (rp.Status == "sending" && time.Since(rp.UpdatedAt) > 2*time.Minute) {
-				agg.uncertain++
-			}
-			rpByIssue[rp.IssueID] = agg
+		Find(&replies).Error; err != nil {
+		return err
+	}
+	for _, rp := range replies {
+		agg := rpByIssue[rp.IssueID]
+		if rp.Status == "sent" {
+			agg.sent++
+		} else if rp.Status == "uncertain" || (rp.Status == "sending" && time.Since(rp.UpdatedAt) > 2*time.Minute) {
+			agg.uncertain++
 		}
+		rpByIssue[rp.IssueID] = agg
 	}
 
 	for i := range issues {
@@ -172,9 +233,7 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 				iss.VerificationMode = "strict"
 			}
 			if rec.Revision > 0 && iss.VerificationMode == "strict" {
-				if view, err := s.remediation(ctx, iss); err == nil && view != nil {
-					iss.RemediationState = view.State
-				}
+				iss.RemediationState = states[iss.ID]
 			} else if rec.Coordinator != "" {
 				iss.RemediationState = "ready"
 			}
@@ -200,6 +259,7 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 		}
 		iss.DerivedHint, iss.DerivedHintLabel, iss.DerivedHintTone = deriveIssueHint(iss)
 	}
+	return nil
 }
 
 type consoleIssueInput struct {
@@ -342,7 +402,9 @@ func (s *Service) createConsoleIssue(ctx context.Context, in consoleIssueInput) 
 		return nil, err
 	}
 	one := []Issue{*issue}
-	s.enrichIssuesOps(ctx, p.TenantID, one)
+	if err := s.enrichIssuesOps(ctx, p.TenantID, one); err != nil {
+		return nil, err
+	}
 	return &one[0], nil
 }
 
@@ -531,20 +593,26 @@ func (h *Handler) GetReportRunV3(c *gin.Context) {
 	scheduleName, tpl, sender := "按需汇总报告", "quality", ""
 	if run.ScheduleID != "" && run.ScheduleID != "adhoc" {
 		var sc ReportSchedule
-		if h.service.db.WithContext(ctx).
+		if err := h.service.db.WithContext(ctx).
 			Where("tenant_id = ? AND id = ?", p.TenantID, run.ScheduleID).
 			Take(&sc).
-			Error == nil {
+			Error; err == nil {
 			hydrateScheduleTargets(&sc)
 			scheduleName = firstNonEmpty(sc.Name, "周期运营报告")
 			tpl = sc.Template
 			sender = sc.SenderChannelID
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			respond(c, nil, err)
+			return
 		}
 	}
 	deliveries := []ReportRunDelivery{}
-	_ = h.service.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
+	if err := h.service.db.WithContext(ctx).
 		Where("tenant_id = ? AND run_id = ?", p.TenantID, run.ID).
-		Order("created_at ASC, id ASC").Find(&deliveries).Error
+		Order("created_at ASC, id ASC").Find(&deliveries).Error; err != nil {
+		respond(c, nil, err)
+		return
+	}
 	projectInterruptedReportDeliveries(&run, deliveries, time.Now().UTC())
 	if sender == "" && len(deliveries) > 0 {
 		sender = deliveries[0].SenderChannel
@@ -671,19 +739,21 @@ func (s *Service) resolveUncertainReportDelivery(
 func (s *Service) qualityBatchV3(ctx context.Context, p Principal, in qualityBatchInput) ([]operationResult, error) {
 	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
 	var scopes []octointegration.Scope
-	_ = quiet.Where("tenant_id = ? AND sync_status = 'verified' AND verified_at IS NOT NULL", p.TenantID).
-		Find(&scopes).
-		Error
+	if err := quiet.Where("tenant_id = ? AND sync_status = 'verified' AND verified_at IS NOT NULL", p.TenantID).
+		Find(&scopes).Error; err != nil {
+		return nil, err
+	}
 	scopeByID := map[string]*octointegration.Scope{}
 	for i := range scopes {
 		scopeByID[scopes[i].ID] = &scopes[i]
 	}
 	var kbs []struct{ ID, Name string }
-	_ = quiet.Table("knowledge_bases").
+	if err := quiet.Table("knowledge_bases").
 		Select("id, name").
 		Where("tenant_id = ? AND deleted_at IS NULL", p.TenantID).
-		Find(&kbs).
-		Error
+		Find(&kbs).Error; err != nil {
+		return nil, err
+	}
 	validKBs := map[string]bool{}
 	for _, kb := range kbs {
 		if !strings.HasPrefix(kb.Name, "__") {

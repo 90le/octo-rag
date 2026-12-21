@@ -118,6 +118,7 @@ func TestQualityMutualExclusionAndLifecycle(t *testing.T) {
 
 func TestQualityBatchArchiveTrashDeleteAndLinkClearsDismiss(t *testing.T) {
 	s := testService(t)
+	seedOpsScopes(t, s)
 	ctx := consoleTestContext()
 
 	// Seed a DM inbox turn and an issue.
@@ -262,6 +263,7 @@ func TestIssueLifecycleQueuesAutoArchiveAndTrashDelete(t *testing.T) {
 
 func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 	s := testService(t)
+	seedOpsScopes(t, s)
 	ctx := consoleTestContext()
 
 	// Enable quality worker settings.
@@ -315,7 +317,7 @@ func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 	}` + "\n```"
 
 	models := stubQualityModelResolver{model: stubQualityChat{reply: llmOut}}
-	s.runQualityReviewsForTenant(context.Background(), 1, models)
+	require.NoError(t, s.runQualityReviewsForTenant(context.Background(), 1, models))
 
 	var dmRev qualityReview
 	require.NoError(t, s.db.Where("tenant_id = 1 AND message_id = ?", "dm-auto-1").Take(&dmRev).Error)
@@ -413,22 +415,15 @@ func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 
 func TestQualityReviewFixesAndHighQuotaLimits(t *testing.T) {
 	s := testService(t)
+	seedOpsScopes(t, s)
 	ctx := consoleTestContext()
 	now := time.Now().UTC()
 	require.NoError(
 		t,
 		s.db.Exec(
-			"CREATE TABLE IF NOT EXISTS octo_scopes (id text primary key, tenant_id integer, account_id text, "+
-				"group_id text, subarea_id text, display_name text, sync_status text, name_source text, "+
-				"verified_at datetime)",
-		).Error,
-	)
-	require.NoError(
-		t,
-		s.db.Exec(
 			"INSERT OR IGNORE INTO octo_scopes (id, tenant_id, account_id, group_id, subarea_id, display_name, "+
-				"sync_status, name_source, verified_at) VALUES ('sc-nobind', 1, 'acc-1', 'g-1', 'sub-1', "+
-				"'测试专区', 'verified', 'octo', ?)",
+				"sync_status, name_source, verified_at,created_at,updated_at) VALUES ('sc-nobind', 1, 'acc-1', 'g-1', 'sub-1', "+
+				"'测试专区', 'verified', 'octo', ?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
 			now,
 		).Error,
 	)

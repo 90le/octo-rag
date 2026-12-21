@@ -199,7 +199,11 @@ func (s *Service) workbenchSummary(
 	prevFilter := f
 	prevFilter.From = f.From.Add(-span)
 	prevFilter.To = f.From
-	prevRows, _, _, _, _, _ := s.loadQualityRowsV3(ctx, scopeID, prevFilter)
+	prevRows, _, prevTruncated, _, _, err := s.loadQualityRowsV3(ctx, scopeID, prevFilter)
+	if err != nil {
+		return nil, err
+	}
+	truncated = truncated || prevTruncated
 	if keyword != "" && len(prevRows) > 0 {
 		matched := make([]qualityRow, 0, len(prevRows))
 		for _, r := range prevRows {
@@ -224,10 +228,7 @@ func (s *Service) workbenchSummary(
 		Page:            1,
 		PageSize:        200,
 	}
-	issuePage, err := s.ListIssues(ctx, issueFilter)
-	if err != nil {
-		return nil, err
-	}
+	issueQuery := s.issueQuery(ctx, p, issueFilter).Select("id,knowledge_base_id,channel_id,scope_id,scope_name,is_direct,subarea_id,title,status,kind,message_id,owner_uid,archive_state,created_at,updated_at")
 
 	kbNames := map[string]string{}
 	for _, lib := range libraries {
@@ -241,12 +242,18 @@ func (s *Service) workbenchSummary(
 			}
 		}
 	}
-	kbHealth := s.collectKBHealth(ctx, p.TenantID, f.LibraryID, unreadableByKB)
+	kbHealth, err := s.collectKBHealth(ctx, p.TenantID, f.LibraryID, unreadableByKB)
+	if err != nil {
+		return nil, err
+	}
 	for _, kb := range kbHealth {
 		kbNames[kb.ID] = kb.Name
 	}
 
-	scopeNames := s.scopeDisplayMap(ctx, p.TenantID)
+	scopeNames, err := s.scopeDisplayMap(ctx, p.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
 
 	summary := &workbenchSummary{
@@ -369,87 +376,101 @@ func (s *Service) workbenchSummary(
 
 	repliedCount, windowOpened, windowResolved, mineCount := 0, 0, 0, 0
 	retestTotal, retestVerified, retestPending, unsentReply, uncertainDeliv := 0, 0, 0, 0, 0
-	for _, iss := range issuePage.Items {
-		if iss.ArchiveState != "" {
-			continue
+	for offset := 0; ; offset += issueFilter.PageSize {
+		var batch []Issue
+		if err := issueQuery.Session(&gorm.Session{}).Order("created_at DESC, id").Offset(offset).Limit(issueFilter.PageSize).Find(&batch).Error; err != nil {
+			return nil, err
 		}
-		if !iss.CreatedAt.Before(f.From) && iss.CreatedAt.Before(f.To) {
-			windowOpened++
+		if err := s.enrichIssuesOps(ctx, p.TenantID, batch); err != nil {
+			return nil, err
 		}
-		if iss.Status == "resolved" && !iss.UpdatedAt.Before(f.From) && iss.UpdatedAt.Before(f.To) {
-			windowResolved++
-		}
-		retestTotal += iss.RetestTotal
-		retestVerified += iss.RetestVerified
-		retestPending += iss.RetestPending
-		uncertainDeliv += iss.ReplyUncertain
+		for _, iss := range batch {
+			if iss.ArchiveState != "" {
+				continue
+			}
+			if !iss.CreatedAt.Before(f.From) && iss.CreatedAt.Before(f.To) {
+				windowOpened++
+			}
+			if iss.Status == "resolved" && !iss.UpdatedAt.Before(f.From) && iss.UpdatedAt.Before(f.To) {
+				windowResolved++
+			}
+			retestTotal += iss.RetestTotal
+			retestVerified += iss.RetestVerified
+			retestPending += iss.RetestPending
+			uncertainDeliv += iss.ReplyUncertain
 
-		if iss.Status == "resolved" || iss.Status == "closed" {
-			continue
+			if iss.Status == "resolved" || iss.Status == "closed" {
+				continue
+			}
+			summary.OpenIssues++
+			if iss.CoordinatorUID == p.UserID {
+				mineCount++
+			}
+			if iss.ReplySent > 0 {
+				repliedCount++
+			}
+			if _, ok := summary.IssueBuckets[iss.DerivedHint]; ok {
+				summary.IssueBuckets[iss.DerivedHint]++
+			}
+			if iss.DerivedHint == "reply" {
+				unsentReply++
+			}
+			stType := "主群"
+			if iss.IsDirect {
+				stType = "私聊"
+			} else if iss.SubareaID != "" {
+				stType = "子区"
+			}
+			place := firstNonEmpty(iss.ScopeName, scopeNames[iss.ScopeID])
+			kbName := firstNonEmpty(kbNames[iss.KnowledgeBaseID], iss.KnowledgeBaseID)
+			metaTop, cta, prio := firstNonEmpty(iss.DerivedHintLabel, "待处理"), "进入处理", 3
+			badgeTone := "brand"
+			switch iss.DerivedHint {
+			case "blocked":
+				prio, badgeTone, cta = 1, "err", "排查阻塞"
+			case "reply":
+				prio, badgeTone, cta = 1, "err", "去原渠道回告"
+			case "verify":
+				prio, badgeTone, cta = 2, "brand", "复测 / 核验"
+			case "ready":
+				prio, badgeTone, cta = 2, "ok", "核对办结"
+			}
+			summary.ActionStream = append(summary.ActionStream, workbenchActionItem{
+				Kind:       "issue",
+				Priority:   prio,
+				ID:         iss.ID,
+				Title:      iss.Title,
+				Badge:      firstNonEmpty(kbName, "工单"),
+				BadgeTone:  badgeTone,
+				SourceType: stType,
+				Place:      place,
+				ScopeID:    iss.ScopeID,
+				ChannelID:  iss.ChannelID,
+				KBID:       iss.KnowledgeBaseID,
+				KBName:     kbName,
+				MetaTop:    metaTop,
+				MetaSub:    iss.CreatedAt.In(shanghai).Format("01/02 15:04"),
+				SubText:    joinNonEmpty(" · ", stType, place, kbName),
+				CTA:        cta,
+				Primary:    prio <= 2,
+			})
 		}
-		summary.OpenIssues++
-		if iss.CoordinatorUID == p.UserID {
-			mineCount++
+
+		trimWorkbenchStream(summary)
+		if len(batch) < issueFilter.PageSize {
+			break
 		}
-		if iss.ReplySent > 0 {
-			repliedCount++
-		}
-		if _, ok := summary.IssueBuckets[iss.DerivedHint]; ok {
-			summary.IssueBuckets[iss.DerivedHint]++
-		}
-		if iss.DerivedHint == "reply" {
-			unsentReply++
-		}
-		stType := "主群"
-		if iss.IsDirect {
-			stType = "私聊"
-		} else if iss.SubareaID != "" {
-			stType = "子区"
-		}
-		place := firstNonEmpty(iss.ScopeName, scopeNames[iss.ScopeID])
-		kbName := firstNonEmpty(kbNames[iss.KnowledgeBaseID], iss.KnowledgeBaseID)
-		metaTop, cta, prio := firstNonEmpty(iss.DerivedHintLabel, "待处理"), "进入处理", 3
-		badgeTone := "brand"
-		switch iss.DerivedHint {
-		case "blocked":
-			prio, badgeTone, cta = 1, "err", "排查阻塞"
-		case "reply":
-			prio, badgeTone, cta = 1, "err", "去原渠道回告"
-		case "verify":
-			prio, badgeTone, cta = 2, "brand", "复测 / 核验"
-		case "ready":
-			prio, badgeTone, cta = 2, "ok", "核对办结"
-		}
-		summary.ActionStream = append(summary.ActionStream, workbenchActionItem{
-			Kind:       "issue",
-			Priority:   prio,
-			ID:         iss.ID,
-			Title:      iss.Title,
-			Badge:      firstNonEmpty(kbName, "工单"),
-			BadgeTone:  badgeTone,
-			SourceType: stType,
-			Place:      place,
-			ScopeID:    iss.ScopeID,
-			ChannelID:  iss.ChannelID,
-			KBID:       iss.KnowledgeBaseID,
-			KBName:     kbName,
-			MetaTop:    metaTop,
-			MetaSub:    iss.CreatedAt.In(shanghai).Format("01/02 15:04"),
-			SubText:    joinNonEmpty(" · ", stType, place, kbName),
-			CTA:        cta,
-			Primary:    prio <= 2,
-		})
 	}
-
-	// Count uncertain report deliveries in tenant for the global alert bar.
+	// Count unconfirmed and expired claims even before the scheduler sweeps.
 	var reportUncertain int64
-	_ = s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
-		Table("octo_report_run_deliveries").
-		Where("tenant_id = ? AND status = 'uncertain'", p.TenantID).
-		Count(&reportUncertain).Error
+	if err := s.db.WithContext(ctx).Table("octo_report_run_deliveries").
+		Where("tenant_id = ? AND (status = 'uncertain' OR (status='sending' AND updated_at < ?))", p.TenantID, time.Now().UTC().Add(-reportTaskTimeout-reportRecoveryGrace)).
+		Count(&reportUncertain).Error; err != nil {
+		return nil, err
+	}
 	uncertainDeliv += int(reportUncertain)
 	if reportUncertain > 0 {
-		summary.ActionStream = append(summary.ActionStream, workbenchActionItem{
+		summary.ActionStream = append([]workbenchActionItem{{
 			Kind:      "report",
 			Priority:  1,
 			ID:        "report-uncertain",
@@ -461,16 +482,9 @@ func (s *Service) workbenchSummary(
 			SubText:   "核对原会话实际是否收到后再补录送达或解锁单目标重发",
 			CTA:       "核对回执",
 			Primary:   true,
-		})
+		}}, summary.ActionStream...)
 	}
-
-	sort.SliceStable(summary.ActionStream, func(i, j int) bool {
-		return summary.ActionStream[i].Priority < summary.ActionStream[j].Priority
-	})
-	if len(summary.ActionStream) > 30 {
-		summary.ActionStream = summary.ActionStream[:30]
-	}
-
+	trimWorkbenchStream(summary)
 	for i, g := range qStats.Groups {
 		if i >= 8 {
 			break
@@ -537,6 +551,15 @@ func (s *Service) workbenchSummary(
 	return summary, nil
 }
 
+func trimWorkbenchStream(summary *workbenchSummary) {
+	sort.SliceStable(summary.ActionStream, func(i, j int) bool {
+		return summary.ActionStream[i].Priority < summary.ActionStream[j].Priority
+	})
+	if len(summary.ActionStream) > 30 {
+		summary.ActionStream = summary.ActionStream[:30]
+	}
+}
+
 func buildWorkbenchDays(from, to time.Time, curRows, prevRows []qualityRow, loc *time.Location) []workbenchDayBucket {
 	spanDays := int(math.Ceil(to.Sub(from).Hours() / 24))
 	if spanDays < 1 {
@@ -587,123 +610,105 @@ func (s *Service) collectKBHealth(
 	tenant uint64,
 	filterKB string,
 	unreadableByKB map[string]int,
-) []kbHealthSummary {
-	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
-	var kbs []struct {
-		ID, Name string
-	}
-	q := quiet.Table("knowledge_bases").Select("id, name").Where("tenant_id = ? AND deleted_at IS NULL", tenant)
+) ([]kbHealthSummary, error) {
+	db := s.db.WithContext(ctx)
+	var kbs []struct{ ID, Name string }
+	q := db.Table("knowledge_bases").Select("id,name").Where("tenant_id = ? AND deleted_at IS NULL", tenant)
 	if filterKB != "" {
 		q = q.Where("id = ?", filterKB)
 	}
-	if err := q.Order("name, id").Limit(50).Find(&kbs).Error; err != nil {
-		return []kbHealthSummary{}
+	if err := q.Order("name,id").Find(&kbs).Error; err != nil {
+		return nil, err
 	}
-
-	docStats := map[string]struct{ total, ready, disabled, pptx, xlsx int }{}
-	var docs []struct {
-		KnowledgeBaseID, EnableStatus, ParseStatus, FileType string
+	if len(kbs) == 0 {
+		return []kbHealthSummary{}, nil
 	}
-	if quiet.Table("knowledges").Select("knowledge_base_id, enable_status, parse_status, file_type").
-		Where("tenant_id = ? AND deleted_at IS NULL", tenant).Find(&docs).Error == nil {
-		for _, d := range docs {
-			st := docStats[d.KnowledgeBaseID]
-			st.total++
-			if d.EnableStatus == "disabled" {
-				st.disabled++
-			} else if d.ParseStatus == "completed" {
-				st.ready++
-			}
-			ft := strings.ToLower(strings.TrimSpace(d.FileType))
-			switch ft {
-			case "pptx", "ppt":
-				st.pptx++
-			case "xlsx", "xls", "csv":
-				st.xlsx++
-			}
-			docStats[d.KnowledgeBaseID] = st
+	byKB := func(table string) *gorm.DB {
+		items := db.Table(table).Where("tenant_id = ?", tenant)
+		if filterKB != "" {
+			items = items.Where("knowledge_base_id = ?", filterKB)
 		}
+		return items
 	}
-
+	type docCounts struct {
+		KnowledgeBaseID                    string
+		Total, Ready, Disabled, PPTX, XLSX int
+	}
+	var docs []docCounts
+	if err := byKB("knowledges").Select(`knowledge_base_id, COUNT(*) AS total,
+		COUNT(CASE WHEN enable_status='disabled' THEN 1 END) AS disabled,
+		COUNT(CASE WHEN enable_status<>'disabled' AND parse_status='completed' THEN 1 END) AS ready,
+		COUNT(CASE WHEN LOWER(TRIM(file_type)) IN ('ppt','pptx') THEN 1 END) AS pptx,
+		COUNT(CASE WHEN LOWER(TRIM(file_type)) IN ('xls','xlsx','csv') THEN 1 END) AS xlsx`).
+		Where("deleted_at IS NULL").Group("knowledge_base_id").Scan(&docs).Error; err != nil {
+		return nil, err
+	}
+	docStats := map[string]docCounts{}
+	for _, d := range docs {
+		docStats[d.KnowledgeBaseID] = d
+	}
+	type kbCount struct {
+		KnowledgeBaseID string
+		Cnt             int
+	}
+	var wikis, bindings []kbCount
+	if err := byKB("wiki_pages").Select("knowledge_base_id, COUNT(*) AS cnt").
+		Where("status = 'published' AND deleted_at IS NULL").Group("knowledge_base_id").Scan(&wikis).Error; err != nil {
+		return nil, err
+	}
 	wikiCounts := map[string]int{}
-	var wikis []struct {
-		KnowledgeBaseID string
-		Cnt             int
+	for _, w := range wikis {
+		wikiCounts[w.KnowledgeBaseID] = w.Cnt
 	}
-	if quiet.Table("wiki_pages").Select("knowledge_base_id, COUNT(*) AS cnt").
-		Where("tenant_id = ? AND status = 'published' AND deleted_at IS NULL", tenant).
-		Group("knowledge_base_id").Find(&wikis).Error == nil {
-		for _, w := range wikis {
-			wikiCounts[w.KnowledgeBaseID] = w.Cnt
-		}
+	if err := byKB("octo_scope_bindings").Select("knowledge_base_id, COUNT(DISTINCT scope_id) AS cnt").
+		Group("knowledge_base_id").Scan(&bindings).Error; err != nil {
+		return nil, err
 	}
-
 	scopeCounts := map[string]int{}
-	var bindings []struct {
-		KnowledgeBaseID string
-		Cnt             int
+	for _, b := range bindings {
+		scopeCounts[b.KnowledgeBaseID] = b.Cnt
 	}
-	if quiet.Table("octo_scope_bindings").Select("knowledge_base_id, COUNT(DISTINCT scope_id) AS cnt").
-		Where("tenant_id = ?", tenant).Group("knowledge_base_id").Find(&bindings).Error == nil {
-		for _, b := range bindings {
-			scopeCounts[b.KnowledgeBaseID] = b.Cnt
-		}
-	}
-
 	defaultContact := map[string]string{}
 	var contacts []Contact
-	if quiet.Where("tenant_id = ?", tenant).Order("is_default DESC, id").Find(&contacts).Error == nil {
-		for _, c := range contacts {
-			if defaultContact[c.KnowledgeBaseID] == "" {
-				defaultContact[c.KnowledgeBaseID] = c.Name
-			}
+	if err := byKB(Contact{}.TableName()).Select("knowledge_base_id,name").Order("is_default DESC,id").Find(&contacts).Error; err != nil {
+		return nil, err
+	}
+	for _, c := range contacts {
+		if defaultContact[c.KnowledgeBaseID] == "" {
+			defaultContact[c.KnowledgeBaseID] = c.Name
 		}
 	}
-
 	syncStats := map[string]struct {
 		status, schedule, lastAt string
 		partial14d               int
 	}{}
 	var sources []struct {
-		ID, KnowledgeBaseID, SyncSchedule string
-		LastSyncAt                        *time.Time
+		KnowledgeBaseID, SyncSchedule string
+		LastSyncAt                    *time.Time
+		Failures, Partials            int
 	}
-	if quiet.Table("data_sources").Select("id, knowledge_base_id, sync_schedule, last_sync_at").
-		Where("tenant_id = ? AND deleted_at IS NULL", tenant).Find(&sources).Error == nil && len(sources) > 0 {
-		sourceToKB := map[string]string{}
-		for _, src := range sources {
-			sourceToKB[src.ID] = src.KnowledgeBaseID
-			st := syncStats[src.KnowledgeBaseID]
-			st.status = "ok"
-			if src.SyncSchedule != "" {
-				st.schedule = src.SyncSchedule
-			}
-			if src.LastSyncAt != nil {
-				st.lastAt = src.LastSyncAt.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("01/02 15:04")
-			}
-			syncStats[src.KnowledgeBaseID] = st
+	logs := db.Table("sync_logs").Select("data_source_id,COUNT(*) AS failures,COUNT(CASE WHEN status='partial' THEN 1 END) AS partials").
+		Where("tenant_id=? AND created_at >= ? AND status IN ('partial','failed')", tenant, time.Now().UTC().AddDate(0, 0, -14)).Group("data_source_id")
+	if err := byKB("data_sources").Select("knowledge_base_id,sync_schedule,last_sync_at,COALESCE(l.failures,0) AS failures,COALESCE(l.partials,0) AS partials").
+		Joins("LEFT JOIN (?) AS l ON l.data_source_id=data_sources.id", logs).Where("deleted_at IS NULL").
+		Order("last_sync_at ASC,id").Scan(&sources).Error; err != nil {
+		return nil, err
+	}
+	for _, src := range sources {
+		st := syncStats[src.KnowledgeBaseID]
+		if src.SyncSchedule != "" {
+			st.schedule = src.SyncSchedule
 		}
-		since := time.Now().UTC().AddDate(0, 0, -14)
-		var logs []struct {
-			DataSourceID, Status string
+		if src.LastSyncAt != nil {
+			st.lastAt = src.LastSyncAt.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("01/02 15:04")
 		}
-		if quiet.Table("sync_logs").Select("data_source_id, status").
-			Where("created_at >= ? AND status IN ?", since, []string{"partial", "failed"}).Find(&logs).Error == nil {
-			for _, lg := range logs {
-				kbID := sourceToKB[lg.DataSourceID]
-				if kbID == "" {
-					continue
-				}
-				st := syncStats[kbID]
-				st.partial14d++
-				if lg.Status == "failed" && st.status != "partial" {
-					st.status = "failed"
-				} else {
-					st.status = "partial"
-				}
-				syncStats[kbID] = st
-			}
+		st.partial14d += src.Failures
+		if src.Partials > 0 {
+			st.status = "partial"
+		} else if src.Failures > 0 && st.status != "partial" {
+			st.status = "failed"
 		}
+		syncStats[src.KnowledgeBaseID] = st
 	}
 
 	out := make([]kbHealthSummary, 0, len(kbs))
@@ -721,17 +726,17 @@ func (s *Service) collectKBHealth(
 		if ss.partial14d > 0 {
 			note = "近 14 天存在部分同步失败"
 		}
-		if ds.disabled > 0 {
+		if ds.Disabled > 0 {
 			note += "（含 disabled 文档）"
 		}
 		out = append(out, kbHealthSummary{
 			ID:                kb.ID,
 			Name:              kb.Name,
-			Docs:              ds.total,
-			Ready:             ds.ready,
-			Disabled:          ds.disabled,
-			PPTX:              ds.pptx,
-			XLSX:              ds.xlsx,
+			Docs:              ds.Total,
+			Ready:             ds.Ready,
+			Disabled:          ds.Disabled,
+			PPTX:              ds.PPTX,
+			XLSX:              ds.XLSX,
 			WikiPages:         wikiCounts[kb.ID],
 			ScopeCount:        scopeCounts[kb.ID],
 			UnreadableSources: unreadableByKB[kb.ID],
@@ -746,19 +751,20 @@ func (s *Service) collectKBHealth(
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].Docs > out[j].Docs
 	})
-	return out
+	return out, nil
 }
 
-func (s *Service) scopeDisplayMap(ctx context.Context, tenant uint64) map[string]string {
+func (s *Service) scopeDisplayMap(ctx context.Context, tenant uint64) (map[string]string, error) {
 	out := map[string]string{}
 	var scopes []octointegration.Scope
 	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
-	if quiet.Where("tenant_id = ?", tenant).Find(&scopes).Error == nil {
-		for _, sc := range scopes {
-			out[sc.ID] = sc.DisplayName
-		}
+	if err := quiet.Select("id,display_name").Where("tenant_id = ?", tenant).Find(&scopes).Error; err != nil {
+		return nil, err
 	}
-	return out
+	for _, sc := range scopes {
+		out[sc.ID] = sc.DisplayName
+	}
+	return out, nil
 }
 
 func sourceTypeLabel(st string) string {

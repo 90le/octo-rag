@@ -105,3 +105,50 @@ func TestHousekeeping_NoQueueScanWithoutCandidates(t *testing.T) {
 	status, _ := readKnowledgeStatus(t, db, "k-wiki")
 	assert.Equal(t, types.ParseStatusFinalizing, status)
 }
+
+type batchQueueInspector struct {
+	queuePassCountingInspector
+	deleteProbes int
+}
+
+func (f *batchQueueInspector) QueuedKnowledgeTasks(ctx context.Context) (map[string]struct{}, map[string]struct{}, error) {
+	work, err := f.QueuedKnowledgeIDs(ctx)
+	return work, map[string]struct{}{"delete-000": {}, "delete-256": {}}, err
+}
+
+func (f *batchQueueInspector) HasQueuedDeleteTasksForKnowledge(context.Context, string) (bool, error) {
+	f.deleteProbes++
+	return false, nil
+}
+
+func TestHousekeepingPagesShareParseAndDeleteScan(t *testing.T) {
+	t.Setenv("OCTO_PRESERVE_DELETING_KNOWLEDGE", "false")
+	db := setupHousekeepingDB(t)
+	f := &batchQueueInspector{}
+	f.queued = map[string]bool{"parse-000": true, "parse-256": true, "summary": true}
+	svc := newHousekeepingSvcWithInspector(db, f)
+	stale := time.Now().Add(-3 * time.Hour)
+	for i := 0; i < housekeepingPageSize+2; i++ {
+		insertKnowledge(t, db, fmt.Sprintf("parse-%03d", i), types.ParseStatusProcessing, stale)
+		insertKnowledge(t, db, fmt.Sprintf("delete-%03d", i), types.ParseStatusDeleting, stale)
+	}
+	insertKnowledgeWithSummary(t, db, "summary", types.ParseStatusCompleted, types.SummaryStatusPending, stale)
+	svc.runSweep(context.Background())
+	require.Equal(t, 1, f.passes())
+	require.Zero(t, f.deleteProbes)
+	for _, prefix := range []string{"parse", "delete"} {
+		for _, i := range []int{0, 1, 255, 256, 257} {
+			status, _ := readKnowledgeStatus(t, db, fmt.Sprintf("%s-%03d", prefix, i))
+			want := types.ParseStatusFailed
+			if i == 0 || i == 256 {
+				if prefix == "parse" {
+					want = types.ParseStatusProcessing
+				} else {
+					want = types.ParseStatusDeleting
+				}
+			}
+			require.Equal(t, want, status)
+		}
+	}
+	require.Equal(t, types.SummaryStatusPending, readSummaryStatus(t, db, "summary"))
+}

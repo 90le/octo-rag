@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql/driver"
-	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -27,18 +26,25 @@ func TestWikiSearchLiteralPostgresUsesBoundEscapedPattern(t *testing.T) {
 		query   string
 		literal bool
 	}{
-		{`C++`, true}, {`a.b`, true}, {`dir\file`, true}, {`x' OR 1=1 --`, true}, {`stardust|skyvault`, false},
+		{"100%_done", true}, {"部署", false}, {`C++`, true}, {`a.b`, true}, {`dir\file`, true}, {`x' OR 1=1 --`, true}, {`stardust|skyvault`, false},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			pattern := tc.query
-			if tc.literal {
-				pattern = regexp.QuoteMeta(pattern)
+			// Exactly four predicates, once per field. The where clause
+			// filters on the materialized rank rather than running them again.
+			var args []driver.Value
+			op := `~\* \$1`
+			if tc.literal || tc.query == "部署" {
+				op = `ILIKE \$1 ESCAPE \$2`
+				for i := 0; i < 4; i++ {
+					args = append(args, "%"+escapeLikeKeyword(tc.query)+"%", likeEscapeChar)
+				}
+			} else {
+				for i := 0; i < 4; i++ {
+					args = append(args, tc.query)
+				}
 			}
-			args := []driver.Value{
-				pattern, pattern, pattern, pattern, "kb-1",
-				pattern, pattern, pattern, pattern, "archived", int64(10),
-			}
-			expected := mock.ExpectQuery(`SELECT .*~\* \$1`).WithArgs(args...)
+			args = append(args, "kb-1", types.WikiPageStatusPublished, int64(10))
+			expected := mock.ExpectQuery(`WITH ranked AS MATERIALIZED .*title ` + op + `.* WHERE match_rank > 0`).WithArgs(args...)
 			expected.WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			if tc.literal {
 				_, err = repo.SearchLiteral(context.Background(), "kb-1", tc.query, 10)
@@ -167,6 +173,43 @@ func TestList_PostgresChineseKeywordUsesSubstringMatch(t *testing.T) {
 	}
 	if total != 1 || len(pages) != 1 || pages[0].ID != "p1" {
 		t.Fatalf("unexpected result: total=%d pages=%+v", total, pages)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishedWikiReadsFilterBeforePaging(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewWikiPageRepository(db)
+	ctx := WithPublishedWikiRead(context.Background())
+	rev := `FROM "wiki_page_revisions".*status = \$3 AND \(EXISTS .*p.status = \$6 AND p.deleted_at IS NULL`
+	args := []driver.Value{"kb", "page", types.WikiPageStatusPublished, "page", "kb", types.WikiPageStatusPublished}
+	mock.ExpectQuery(`SELECT count\(\*\) ` + rev).WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(rev + `.*ORDER BY version DESC LIMIT`).WithArgs(append(args, 1)...).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("revision"))
+	if rows, total, err := repo.ListRevisions(ctx, "kb", "page", 1, 0); err != nil || total != 1 || len(rows) != 1 {
+		t.Fatalf("revision list: %v rows=%d total=%d", err, len(rows), total)
+	}
+	mock.ExpectQuery(rev + `.*version = \$7`).WithArgs(append(args, 2, 1)...).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if _, err := repo.GetRevision(ctx, "kb", "page", 2); err != ErrWikiPageNotFound {
+		t.Fatalf("revision: %v", err)
+	}
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "wiki_pages".*status = \$4`).WithArgs("kb", "entity", "archived", "published").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	if _, total, err := repo.ListByTypeLight(ctx, "kb", "entity", 1, 0); err != nil || total != 0 {
+		t.Fatalf("index: %v", err)
+	}
+	mock.ExpectQuery(`FROM "wiki_pages".*status = \$3.*ORDER BY`).WithArgs("kb", "archived", "published").WillReturnRows(sqlmock.NewRows([]string{"slug"}))
+	if _, err := repo.ListAll(ctx, "kb"); err != nil {
+		t.Fatal(err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

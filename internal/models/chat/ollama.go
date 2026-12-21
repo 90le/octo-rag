@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +35,7 @@ func NewOllamaChat(config *ChatConfig, ollamaService *ollama.OllamaService) (*Ol
 }
 
 // convertMessages 转换消息格式为Ollama API格式
-func (c *OllamaChat) convertMessages(messages []Message) []ollamaapi.Message {
+func (c *OllamaChat) convertMessages(ctx context.Context, messages []Message) []ollamaapi.Message {
 	ollamaMessages := make([]ollamaapi.Message, 0, len(messages))
 	for _, msg := range messages {
 		msg = api.NeutralizeMessageSpecialTokens(msg)
@@ -75,7 +76,7 @@ func (c *OllamaChat) convertMessages(messages []Message) []ollamaapi.Message {
 		}
 		if len(images) > 0 && msg.Role == "user" {
 			for _, imgURL := range images {
-				if imgData := resolveImageForOllama(imgURL); imgData != nil {
+				if imgData := resolveImageForOllama(ctx, imgURL); imgData != nil {
 					msgOllama.Images = append(msgOllama.Images, imgData)
 				}
 			}
@@ -87,7 +88,10 @@ func (c *OllamaChat) convertMessages(messages []Message) []ollamaapi.Message {
 
 // resolveImageForOllama resolves an image URL into raw bytes for Ollama.
 // Handles local serving paths (/files/...), data URIs, and remote HTTP URLs.
-func resolveImageForOllama(imageURL string) ollamaapi.ImageData {
+func resolveImageForOllama(ctx context.Context, imageURL string) ollamaapi.ImageData {
+	if ctx.Err() != nil {
+		return nil
+	}
 	if data := api.ResolveImageURLForOllama(imageURL); data != nil {
 		return data
 	}
@@ -99,29 +103,41 @@ func resolveImageForOllama(imageURL string) ollamaapi.ImageData {
 			Timeout:      30 * time.Second,
 			MaxRedirects: 5,
 		})
-		resp, err := client.Get(imageURL)
-		if err != nil {
-			return nil
-		}
-		defer resp.Body.Close()
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 20*1024*1024))
-		if err != nil {
-			return nil
-		}
-		return data
+		return fetchOllamaImage(ctx, client, imageURL)
 	}
 	return nil
 }
 
+func fetchOllamaImage(ctx context.Context, client *http.Client, imageURL string) ollamaapi.ImageData {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	const maxBytes = 20 << 20
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || len(data) > maxBytes {
+		return nil
+	}
+	return data
+}
+
 // buildChatRequest 构建聊天请求参数
-func (c *OllamaChat) buildChatRequest(messages []Message, opts *ChatOptions, isStream bool) *ollamaapi.ChatRequest {
+func (c *OllamaChat) buildChatRequest(ctx context.Context, messages []Message, opts *ChatOptions, isStream bool) *ollamaapi.ChatRequest {
 	// 设置流式标志
 	streamFlag := isStream
 
 	// 构建请求参数
 	chatReq := &ollamaapi.ChatRequest{
 		Model:    c.modelName,
-		Messages: c.convertMessages(messages),
+		Messages: c.convertMessages(ctx, messages),
 		Stream:   &streamFlag,
 		Options:  make(map[string]interface{}),
 	}
@@ -164,7 +180,7 @@ func (c *OllamaChat) Chat(ctx context.Context, messages []Message, opts *ChatOpt
 	}
 
 	// 构建请求参数
-	chatReq := c.buildChatRequest(messages, opts, false)
+	chatReq := c.buildChatRequest(ctx, messages, opts, false)
 
 	// 记录请求日志
 	logger.GetLogger(ctx).Infof("发送聊天请求到模型 %s", c.modelName)
@@ -230,7 +246,7 @@ func (c *OllamaChat) ChatStream(
 	}
 
 	// 构建请求参数
-	chatReq := c.buildChatRequest(messages, opts, true)
+	chatReq := c.buildChatRequest(ctx, messages, opts, true)
 
 	// 记录请求日志
 	logger.GetLogger(ctx).Infof("发送流式聊天请求到模型 %s", c.modelName)
@@ -242,30 +258,37 @@ func (c *OllamaChat) ChatStream(
 	go func() {
 		defer close(streamChan)
 
-		var thinking api.ThinkingEmitter
+		thinking := api.NewStreamAssembler(ctx, c.modelName)
 		var toolCalls []ollamaapi.ToolCall
 		err := c.ollamaService.Chat(ctx, chatReq, func(resp ollamaapi.ChatResponse) error {
 			// 发送思考内容（支持 Qwen3、DeepSeek 等推理模型）
 			if resp.Message.Thinking != "" {
 				thinking.Emit(streamChan, resp.Message.Thinking)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 
 			if resp.Message.Content != "" {
 				// 思考阶段结束后，发送思考完成事件
 				thinking.Finish(streamChan)
-				streamChan <- types.StreamResponse{
+				if err := sendChatChunk(ctx, streamChan, types.StreamResponse{
 					ResponseType: types.ResponseTypeAnswer,
 					Content:      resp.Message.Content,
 					Done:         false,
+				}); err != nil {
+					return err
 				}
 			}
 
 			if len(resp.Message.ToolCalls) > 0 {
 				toolCalls = append(toolCalls, resp.Message.ToolCalls...)
-				streamChan <- types.StreamResponse{
+				if err := sendChatChunk(ctx, streamChan, types.StreamResponse{
 					ResponseType: types.ResponseTypeToolCall,
 					ToolCalls:    c.toolCallTo(resp.Message.ToolCalls),
 					Done:         false,
+				}); err != nil {
+					return err
 				}
 
 				// Ollama returns tool calls as complete objects (not incremental deltas).
@@ -284,7 +307,7 @@ func (c *OllamaChat) ChatStream(
 					switch tc.Function.Name {
 					case "thinking":
 						if thought, ok := argsMap["thought"].(string); ok && thought != "" {
-							streamChan <- types.StreamResponse{
+							if err := sendChatChunk(ctx, streamChan, types.StreamResponse{
 								ResponseType: types.ResponseTypeThinking,
 								Content:      thought,
 								Done:         false,
@@ -292,6 +315,8 @@ func (c *OllamaChat) ChatStream(
 									"source":       "thinking_tool",
 									"tool_call_id": ollamaToolCallID(tc),
 								},
+							}); err != nil {
+								return err
 							}
 						}
 					}
@@ -299,6 +324,7 @@ func (c *OllamaChat) ChatStream(
 			}
 
 			if resp.Done {
+				thinking.Finish(streamChan)
 				var usage *types.TokenUsage
 				if resp.PromptEvalCount > 0 || resp.EvalCount > 0 {
 					usage = &types.TokenUsage{
@@ -311,7 +337,7 @@ func (c *OllamaChat) ChatStream(
 				api.LogUsage(ctx, c.modelName, usage)
 				// Ollama sends batches of complete calls. The Agent uses the
 				// last nonempty snapshot, so finish with every call in order.
-				streamChan <- types.StreamResponse{
+				if err := sendChatChunk(ctx, streamChan, types.StreamResponse{
 					ResponseType: types.ResponseTypeAnswer,
 					Done:         true,
 					Usage:        usage,
@@ -319,19 +345,21 @@ func (c *OllamaChat) ChatStream(
 					// 与非流式分支一致：透传 done_reason，否则 num_predict 打满
 					// 的截断在流式里看起来像正常结束。
 					FinishReason: resp.DoneReason,
+				}); err != nil {
+					return err
 				}
 			}
 
 			return nil
 		})
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			logger.GetLogger(ctx).Errorf("流式聊天请求失败: %v", err)
 			// 发送错误响应
-			streamChan <- types.StreamResponse{
+			_ = sendChatChunk(ctx, streamChan, types.StreamResponse{
 				ResponseType: types.ResponseTypeError,
 				Content:      err.Error(),
 				Done:         true,
-			}
+			})
 		}
 	}()
 

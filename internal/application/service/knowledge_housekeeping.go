@@ -66,7 +66,7 @@ type HousekeepingService struct {
 	queuedAt  time.Time
 }
 
-// queuedProbeTTL bounds how often QueuedWork and the sweep rescan the queue;
+// queuedProbeTTL bounds how often QueuedWork polls rescan the queue;
 // clients poll far more often than a backlog changes.
 const queuedProbeTTL = time.Minute
 
@@ -153,8 +153,54 @@ func (h *HousekeepingService) StopWithin(timeout time.Duration) {
 	h.started = false
 }
 
-// runSweep is exported on the type for testability — tests can drive a
-// single sweep without waiting for the cron tick.
+const housekeepingPageSize = 256
+
+type sweepQueues struct {
+	work, deletes map[string]struct{}
+}
+
+type loadSweepQueues func() (sweepQueues, error)
+
+// Use a fresh snapshot for a sweep. Reuse even a failed probe within that
+// sweep so large backlogs cannot multiply retries while Redis is down.
+func (h *HousekeepingService) sweepQueues(ctx context.Context) loadSweepQueues {
+	return sync.OnceValues(func() (sweepQueues, error) {
+		if inspector, ok := h.inspector.(interface {
+			QueuedKnowledgeTasks(context.Context) (map[string]struct{}, map[string]struct{}, error)
+		}); ok {
+			work, deletes, err := inspector.QueuedKnowledgeTasks(ctx)
+			return sweepQueues{work: work, deletes: deletes}, err
+		}
+		work, err := h.queuedSnapshot(ctx)
+		return sweepQueues{work: work}, err
+	})
+}
+
+// Capture the cursor before filtering, which compacts the input slice in
+// place. OFFSET would skip rows as updates remove earlier candidates.
+func eachStaleKnowledgePage(query *gorm.DB, consume func([]types.Knowledge)) error {
+	var after string
+	for {
+		page := query.Session(&gorm.Session{}).Order("id ASC").Limit(housekeepingPageSize)
+		if after != "" {
+			page = page.Where("id > ?", after)
+		}
+		var rows []types.Knowledge
+		if err := page.Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		after = rows[len(rows)-1].ID
+		consume(rows)
+		if len(rows) < housekeepingPageSize {
+			return nil
+		}
+	}
+}
+
+// runSweep can be invoked directly by tests without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
 	threshold := h.staleThreshold()
 	cutoff := time.Now().UTC().Add(-threshold)
@@ -185,15 +231,56 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	// without decrementing the counter) leave the row hanging just as
 	// visibly. Housekeeping promotes both states to 'failed' once the
 	// span heartbeat is older than the threshold.
-	var candidates []types.Knowledge
-	if err := h.db.WithContext(ctx).
+	load := h.sweepQueues(ctx)
+	query := h.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Select("id", "tenant_id", "knowledge_base_id", "parse_status", "updated_at").
 		Where("parse_status IN ? AND updated_at < ?",
-			[]string{types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing}, cutoff).
-		Find(&candidates).Error; err != nil {
+			[]string{types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing}, cutoff)
+	if err := eachStaleKnowledgePage(query, func(candidates []types.Knowledge) {
+		h.recoverParsePage(ctx, candidates, cutoff, threshold, load)
+	}); err != nil {
 		logger.Warnf(ctx, "[Housekeeping] knowledge candidate query failed: %v", err)
 		return
 	}
 
+	// Sweep B: knowledge summary stuck. Summary is post-parse; threshold
+	// is shorter because summary tasks are bounded by a single LLM call.
+	// No span heartbeat exists for the summary stage (it lives in a
+	// downstream asynq task), so we accept the original simple check.
+	summaryCutoff := time.Now().UTC().Add(-1 * time.Hour)
+	resSummary := h.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("summary_status = ? AND updated_at < ?", types.SummaryStatusProcessing, summaryCutoff).
+		Update("summary_status", types.SummaryStatusFailed)
+	if resSummary.Error != nil {
+		logger.Warnf(ctx, "[Housekeeping] summary sweep failed: %v", resSummary.Error)
+	} else if resSummary.RowsAffected > 0 {
+		logger.Infof(ctx, "[Housekeeping] recovered %d stuck summary rows", resSummary.RowsAffected)
+	}
+	h.recoverPendingSummaryPages(ctx, summaryCutoff, load)
+
+	// Sweep C: rows stuck in "deleting" whose delete task no longer exists
+	// (issues #3338/#3345). The delete dead-letter callback only recovers
+	// rows that are still "deleting" when retries exhaust; a worker death
+	// mid-delete or a lost queue leaves the row hidden from the document
+	// list forever. Same recovery contract as Sweep A: flip to failed with
+	// a clear error so the row becomes visible and actionable (the user's
+	// delete intent can then be retried; the delete executor is idempotent
+	// and plans by row ID, so a late-arriving task still finishes cleanly).
+	//
+	// Liveness gate: a backlogged delete is not stranded — probe the queue
+	// for a live knowledge:list_delete covering the row before touching it.
+	// A nil inspector (nothing wired at all) defers every candidate to the
+	// next sweep: we cannot tell backlog from orphan without it, and
+	// wrongly failing a live delete is visible to users, while waiting one
+	// more interval is not. A failed batch probe defers all deletes this sweep.
+	if h.inspector != nil && !config.PreserveDeletingKnowledge() {
+		h.recoverStrandedDeletes(ctx, cutoff, threshold, load)
+	}
+	// Sweep D: terminal rows still carrying open spans.
+	h.reapTerminalSpans(ctx)
+}
+
+func (h *HousekeepingService) recoverParsePage(ctx context.Context, candidates []types.Knowledge, cutoff time.Time, threshold time.Duration, load loadSweepQueues) {
 	// Queue gate: a row can have a stale span heartbeat yet still
 	// be perfectly healthy when its enrichment subtasks (summary /
 	// question / graph / wiki) are merely backlogged behind a busy queue
@@ -205,7 +292,7 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	// Probe durable Wiki ownership before the span gate: retries can keep
 	// writing fresh spans even after the KB wake-up trigger has been lost.
 	// Those rows must still reach rearmWikiTriggers.
-	stuck, queueSkipped, wikiHeld := h.filterOutQueued(ctx, candidates)
+	stuck, queueSkipped, wikiHeld := h.filterOutQueued(ctx, candidates, load)
 	beforeSpan := len(stuck)
 	stuck, heartbeat := h.filterByLastSpanActivity(ctx, stuck, cutoff)
 	spanSkipped := beforeSpan - len(stuck)
@@ -252,91 +339,56 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 			"[Housekeeping] %d candidate(s) skipped — tasks still queued (backpressure, not stuck)",
 			queueSkipped)
 	}
-
-	// Sweep B: knowledge summary stuck. Summary is post-parse; threshold
-	// is shorter because summary tasks are bounded by a single LLM call.
-	// No span heartbeat exists for the summary stage (it lives in a
-	// downstream asynq task), so we accept the original simple check.
-	summaryCutoff := time.Now().UTC().Add(-1 * time.Hour)
-	resSummary := h.db.WithContext(ctx).Model(&types.Knowledge{}).
-		Where("summary_status = ? AND updated_at < ?", types.SummaryStatusProcessing, summaryCutoff).
-		Update("summary_status", types.SummaryStatusFailed)
-	if resSummary.Error != nil {
-		logger.Warnf(ctx, "[Housekeeping] summary sweep failed: %v", resSummary.Error)
-	} else if resSummary.RowsAffected > 0 {
-		logger.Infof(ctx, "[Housekeeping] recovered %d stuck summary rows", resSummary.RowsAffected)
-	}
-	h.recoverStrandedPendingSummaries(ctx, summaryCutoff)
-
-	// Sweep C: rows stuck in "deleting" whose delete task no longer exists
-	// (issues #3338/#3345). The delete dead-letter callback only recovers
-	// rows that are still "deleting" when retries exhaust; a worker death
-	// mid-delete or a lost queue leaves the row hidden from the document
-	// list forever. Same recovery contract as Sweep A: flip to failed with
-	// a clear error so the row becomes visible and actionable (the user's
-	// delete intent can then be retried; the delete executor is idempotent
-	// and plans by row ID, so a late-arriving task still finishes cleanly).
-	//
-	// Liveness gate: a backlogged delete is not stranded — probe the queue
-	// for a live knowledge:list_delete covering the row before touching it.
-	// A nil inspector (nothing wired at all) defers every candidate to the
-	// next sweep: we cannot tell backlog from orphan without it, and
-	// wrongly failing a live delete is visible to users, while waiting one
-	// more interval is not. A probe error defers that single row.
-	if h.inspector != nil && !config.PreserveDeletingKnowledge() {
-		h.recoverStrandedDeletes(ctx, cutoff, threshold)
-	}
-	// Sweep D: terminal rows still carrying open spans.
-	h.reapTerminalSpans(ctx)
 }
 
 // Soft deletion can precede the last status update. Include these rows
 // without reviving them or fetching their (potentially large) content.
-func (h *HousekeepingService) recoverStrandedDeletes(ctx context.Context, cutoff time.Time, threshold time.Duration) {
-	var candidates []struct {
-		ID              string
-		TenantID        uint64
-		KnowledgeBaseID string
-		DeletedAt       gorm.DeletedAt
-	}
-	if err := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
+func (h *HousekeepingService) recoverStrandedDeletes(ctx context.Context, cutoff time.Time, threshold time.Duration, load loadSweepQueues) {
+	query := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
 		Select("id", "tenant_id", "knowledge_base_id", "deleted_at").
-		Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff).
-		Find(&candidates).Error; err != nil {
-		logger.Warnf(ctx, "[Housekeeping] deleting candidate query failed: %v", err)
-		return
-	}
+		Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff)
 	var recovered int64
-	for _, k := range candidates {
-		queued, err := h.inspector.HasQueuedDeleteTasksForKnowledge(ctx, k.ID)
+	err := eachStaleKnowledgePage(query, func(candidates []types.Knowledge) {
+		snapshot, err := load()
 		if err != nil {
-			logger.Warnf(ctx, "[Housekeeping] delete-task probe failed for %s: %v (deferring to next sweep)", k.ID, err)
-			continue
+			logger.Warnf(ctx, "[Housekeeping] deletion queue probe failed; deferring recovery: %v", err)
+			return
 		}
-		if queued {
-			continue
+		for _, k := range candidates {
+			if snapshot.deletes == nil {
+				// Compatibility with third-party inspectors lacking a batch probe.
+				queued, err := h.inspector.HasQueuedDeleteTasksForKnowledge(ctx, k.ID)
+				if err != nil || queued {
+					continue
+				}
+			} else if _, queued := snapshot.deletes[k.ID]; queued {
+				continue
+			}
+			// A replacement, transfer or fresh delete may have taken ownership
+			// during the queue probe. Update only the still-stale binding we read.
+			q := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
+				Where("id = ? AND tenant_id = ? AND COALESCE(knowledge_base_id, '') = ?", k.ID, k.TenantID, k.KnowledgeBaseID).
+				Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff)
+			msg := "delete task stranded (no queued/active delete task)"
+			if k.DeletedAt.Valid {
+				q = q.Where("deleted_at IS NOT NULL")
+				msg = "delete completed but the row stayed deleting"
+			} else {
+				q = q.Where("deleted_at IS NULL")
+			}
+			res := q.Updates(map[string]any{
+				"parse_status":  types.ParseStatusFailed,
+				"error_message": msg + " > " + threshold.String() + ", recovered by housekeeping",
+			})
+			if res.Error != nil {
+				logger.Warnf(ctx, "[Housekeeping] delete sweep update failed for %s: %v", k.ID, res.Error)
+				continue
+			}
+			recovered += res.RowsAffected
 		}
-		// A replacement, transfer or fresh delete may have taken ownership
-		// during the queue probe. Update only the still-stale binding we read.
-		q := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
-			Where("id = ? AND tenant_id = ? AND COALESCE(knowledge_base_id, '') = ?", k.ID, k.TenantID, k.KnowledgeBaseID).
-			Where("parse_status = ? AND updated_at < ?", types.ParseStatusDeleting, cutoff)
-		msg := "delete task stranded (no queued/active delete task)"
-		if k.DeletedAt.Valid {
-			q = q.Where("deleted_at IS NOT NULL")
-			msg = "delete completed but the row stayed deleting"
-		} else {
-			q = q.Where("deleted_at IS NULL")
-		}
-		res := q.Updates(map[string]any{
-			"parse_status":  types.ParseStatusFailed,
-			"error_message": msg + " > " + threshold.String() + ", recovered by housekeeping",
-		})
-		if res.Error != nil {
-			logger.Warnf(ctx, "[Housekeeping] delete sweep update failed for %s: %v", k.ID, res.Error)
-			continue
-		}
-		recovered += res.RowsAffected
+	})
+	if err != nil {
+		logger.Warnf(ctx, "[Housekeeping] deleting candidate query failed: %v", err)
 	}
 	if recovered > 0 {
 		logger.Infof(ctx, "[Housekeeping] recovered %d stranded deleting row(s) (threshold=%s)", recovered, threshold)
@@ -400,38 +452,39 @@ func (h *HousekeepingService) dropExpiredWikiOps(ctx context.Context, expired []
 // spinner, and the UI polls it, forever. A row whose summary task is still
 // queued is a backlog and is left alone.
 func (h *HousekeepingService) recoverStrandedPendingSummaries(ctx context.Context, cutoff time.Time) {
-	var rows []types.Knowledge
-	if err := h.db.WithContext(ctx).Select("id").
+	h.recoverPendingSummaryPages(ctx, cutoff, h.sweepQueues(ctx))
+}
+
+func (h *HousekeepingService) recoverPendingSummaryPages(ctx context.Context, cutoff time.Time, load loadSweepQueues) {
+	query := h.db.WithContext(ctx).Model(&types.Knowledge{}).Select("id").
 		Where("summary_status = ? AND parse_status IN ? AND updated_at < ?",
-			types.SummaryStatusPending,
-			[]string{types.ParseStatusCompleted, types.ParseStatusFailed, types.ParseStatusCancelled},
-			cutoff.UTC()).
-		Find(&rows).Error; err != nil {
-		logger.Warnf(ctx, "[Housekeeping] pending summary query failed: %v", err)
-		return
-	}
-	if len(rows) == 0 {
-		return
-	}
-	// One shared queue scan answers every row (see filterOutQueued).
-	queued, err := h.queuedSnapshot(ctx)
-	if err != nil {
-		logger.Warnf(ctx, "[Housekeeping] summary queue probe failed: %v (deferring %d row(s))", err, len(rows))
-		return
-	}
+			types.SummaryStatusPending, terminalParseStatuses, cutoff.UTC())
 	var recovered int64
-	for _, k := range rows {
-		if _, ok := queued[k.ID]; ok {
-			continue
+	err := eachStaleKnowledgePage(query, func(rows []types.Knowledge) {
+		queued, err := load()
+		if err != nil {
+			logger.Warnf(ctx, "[Housekeeping] summary queue probe failed; deferring recovery: %v", err)
+			return
 		}
-		res := h.db.WithContext(ctx).Model(&types.Knowledge{}).
-			Where("id = ? AND summary_status = ?", k.ID, types.SummaryStatusPending).
+		ids := make([]string, 0, len(rows))
+		for _, k := range rows {
+			if _, ok := queued.work[k.ID]; !ok {
+				ids = append(ids, k.ID)
+			}
+		}
+		if len(ids) == 0 {
+			return
+		}
+		res := query.Session(&gorm.Session{}).Where("id IN ?", ids).Select("summary_status", "updated_at").
 			Update("summary_status", types.SummaryStatusFailed)
 		if res.Error != nil {
-			logger.Warnf(ctx, "[Housekeeping] pending summary update failed for %s: %v", k.ID, res.Error)
-			continue
+			logger.Warnf(ctx, "[Housekeeping] pending summary update failed: %v", res.Error)
+			return
 		}
 		recovered += res.RowsAffected
+	})
+	if err != nil {
+		logger.Warnf(ctx, "[Housekeeping] pending summary query failed: %v", err)
 	}
 	if recovered > 0 {
 		logger.Infof(ctx, "[Housekeeping] recovered %d stranded pending summary row(s)", recovered)
@@ -513,8 +566,7 @@ func (h *HousekeepingService) recoverStalled(
 		site := sites[k.ID]
 		msg := stallMessage(k, site, heartbeat, threshold)
 		res := h.db.WithContext(ctx).Model(&types.Knowledge{}).
-			Where("id = ? AND parse_status IN ?", k.ID,
-				[]string{types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing}).
+			Where("id = ? AND tenant_id = ? AND parse_status = ? AND updated_at = ?", k.ID, k.TenantID, k.ParseStatus, k.UpdatedAt).
 			Updates(map[string]interface{}{
 				"parse_status":           types.ParseStatusFailed,
 				"error_message":          msg,
@@ -726,7 +778,7 @@ func (h *HousekeepingService) closeStalledSpans(
 // orphan without it, and wrongly failing a live document is not recoverable
 // by the user, while waiting one more interval is.
 func (h *HousekeepingService) filterOutQueued(
-	ctx context.Context, candidates []types.Knowledge,
+	ctx context.Context, candidates []types.Knowledge, load loadSweepQueues,
 ) (kept []types.Knowledge, skipped int, wikiHeld []types.Knowledge) {
 	if len(candidates) == 0 {
 		return candidates, 0, nil
@@ -759,8 +811,9 @@ func (h *HousekeepingService) filterOutQueued(
 	// snapshot (no inspector, or a failed scan) leaves every candidate stuck.
 	var queued map[string]struct{}
 	if len(durable) < len(candidates) {
-		var err error
-		if queued, err = h.queuedSnapshot(ctx); err != nil {
+		snapshot, err := load()
+		queued = snapshot.work
+		if err != nil && queued == nil {
 			logger.Warnf(ctx, "[Housekeeping] %v (will fail safe and treat %d candidate(s) as stuck)",
 				err, len(candidates)-len(durable))
 		}
@@ -934,44 +987,51 @@ func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
 		ID           int64   `gorm:"column:id"`
 		ErrorMessage *string `gorm:"column:error_message"`
 	}
-	var rows []openRow
-	if err := h.db.WithContext(ctx).
-		Table("knowledge_processing_spans AS s").
-		Select("s.id AS id", "k.parse_status AS parse_status", "k.error_message AS error_message").
-		Joins("JOIN knowledges k ON k.id = s.knowledge_id").
-		Where("s.status IN ?", openSpanStatuses).
-		Where("k.parse_status IN ?", statuses).
-		Find(&rows).Error; err != nil {
-		logger.Warnf(ctx, "[Housekeeping] terminal span scan failed: %v", err)
-		return
-	}
 	now := time.Now().UTC()
-	var closed int64
-	for _, r := range rows {
-		msg := terminalSpanMessage
-		if r.ParseStatus == types.ParseStatusDeleting {
-			msg = deletingSpanMessage
+	var closed, after int64
+	for {
+		var rows []openRow
+		if err := h.db.WithContext(ctx).
+			Table("knowledge_processing_spans AS s").
+			Select("s.id AS id", "k.parse_status AS parse_status", "k.error_message AS error_message").
+			Joins("JOIN knowledges k ON k.id = s.knowledge_id").
+			Where("s.status IN ?", openSpanStatuses).
+			Where("k.parse_status IN ? AND s.id > ?", statuses, after).
+			Order("s.id ASC").Limit(housekeepingPageSize).
+			Find(&rows).Error; err != nil {
+			logger.Warnf(ctx, "[Housekeeping] terminal span scan failed: %v", err)
+			return
 		}
-		if r.ErrorMessage != nil && strings.TrimSpace(*r.ErrorMessage) != "" {
-			msg = strings.TrimSpace(*r.ErrorMessage)
+		for _, r := range rows {
+			after = r.ID
+			msg := terminalSpanMessage
+			if r.ParseStatus == types.ParseStatusDeleting {
+				msg = deletingSpanMessage
+			}
+			if r.ErrorMessage != nil && strings.TrimSpace(*r.ErrorMessage) != "" {
+				msg = strings.TrimSpace(*r.ErrorMessage)
+			}
+			msg = common.TruncateUTF8Bytes(msg, maxSpanErrorMessageBytes)
+			res := h.db.WithContext(ctx).Model(&types.KnowledgeProcessingSpan{}).
+				Where("id = ? AND status IN ?", r.ID, openSpanStatuses).
+				Where("EXISTS (SELECT 1 FROM knowledges k WHERE k.id = knowledge_processing_spans.knowledge_id "+
+					"AND k.parse_status = ?)", r.ParseStatus).
+				Updates(map[string]any{
+					"status":        types.SpanStatusCancelled,
+					"error_code":    werrors.ErrCodeTaskStalled,
+					"error_message": msg,
+					"finished_at":   now,
+					"updated_at":    now,
+				})
+			if res.Error != nil {
+				logger.Warnf(ctx, "[Housekeeping] close terminal span %d failed: %v", r.ID, res.Error)
+				continue
+			}
+			closed += res.RowsAffected
 		}
-		msg = common.TruncateUTF8Bytes(msg, maxSpanErrorMessageBytes)
-		res := h.db.WithContext(ctx).Model(&types.KnowledgeProcessingSpan{}).
-			Where("id = ? AND status IN ?", r.ID, openSpanStatuses).
-			Where("EXISTS (SELECT 1 FROM knowledges k WHERE k.id = knowledge_processing_spans.knowledge_id "+
-				"AND k.parse_status = ?)", r.ParseStatus).
-			Updates(map[string]any{
-				"status":        types.SpanStatusCancelled,
-				"error_code":    werrors.ErrCodeTaskStalled,
-				"error_message": msg,
-				"finished_at":   now,
-				"updated_at":    now,
-			})
-		if res.Error != nil {
-			logger.Warnf(ctx, "[Housekeeping] close terminal span %d failed: %v", r.ID, res.Error)
-			continue
+		if len(rows) < housekeepingPageSize {
+			break
 		}
-		closed += res.RowsAffected
 	}
 	if closed > 0 {
 		logger.Infof(ctx, "[Housekeeping] closed %d orphaned span(s) on terminal row(s)", closed)

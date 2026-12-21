@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -90,7 +91,101 @@ func getSlugParam(c *gin.Context) string {
 // stays above the largest batch the frontend fetches.
 const wikiListMaxPageSize = 200
 
-// ListPages godoc
+func wikiReadScope(c *gin.Context, kbID string) (context.Context, bool) {
+	grant, _ := middleware.KBAccessFromContext(c)
+	ctx, manage := service.WikiReadScope(c.Request.Context(), kbID, grant)
+	if !manage {
+		ctx = repository.WithPublishedWikiRead(ctx)
+	}
+	return ctx, manage
+}
+
+// Resolve each relation once across a returned page window. Redact draft
+// slugs as well as titles, without mutating cached pages or their link arrays.
+func (h *WikiPageHandler) wikiPageLinks(ctx context.Context, kbID string, pages []*types.WikiPage, manage, detail bool) (map[string]string, error) {
+	titles := make(map[string]string)
+	if manage && !detail {
+		return titles, nil
+	}
+	var slugs []string
+	seen := make(map[string]bool)
+	add := func(slug string) {
+		if slug != "" && !seen[slug] {
+			seen[slug] = true
+			slugs = append(slugs, slug)
+		}
+	}
+	for _, page := range pages {
+		if page == nil {
+			continue
+		}
+		for _, slug := range page.InLinks {
+			add(slug)
+		}
+		if !manage {
+			for _, slug := range page.OutLinks {
+				add(slug)
+			}
+			add(page.ParentSlug)
+		}
+	}
+	hidden := make(map[string]bool)
+	resolved := make(map[string]string)
+	for start := 0; start < len(slugs); start += 1000 {
+		rows, err := h.wikiService.ListBySlugs(ctx, kbID, slugs[start:min(start+1000, len(slugs))])
+		if err != nil {
+			return nil, err
+		}
+		for slug, row := range rows {
+			if row == nil {
+				continue
+			}
+			if !manage && row.Status != "" && row.Status != types.WikiPageStatusPublished {
+				hidden[slug] = true
+				continue
+			}
+			if detail {
+				resolved[slug] = row.Title
+			}
+		}
+	}
+	filter := func(links types.StringArray) types.StringArray {
+		if len(links) == 0 {
+			return links
+		}
+		out := make(types.StringArray, 0, len(links))
+		for _, slug := range links {
+			if !hidden[slug] {
+				out = append(out, slug)
+			}
+		}
+		return out
+	}
+	for i, page := range pages {
+		if page == nil {
+			continue
+		}
+		if len(hidden) > 0 {
+			cp := *page
+			cp.InLinks = filter(page.InLinks)
+			cp.OutLinks = filter(page.OutLinks)
+			if hidden[cp.ParentSlug] {
+				cp.ParentSlug = ""
+			}
+			pages[i] = &cp
+		}
+		if detail {
+			for _, slug := range pages[i].InLinks {
+				if title, ok := resolved[slug]; ok {
+					titles[slug] = title
+				}
+			}
+		}
+	}
+	return titles, nil
+}
+
+// ListPages godoc// ListPages godoc
 // @Summary      List wiki pages
 // @Description  List wiki pages with optional filtering and pagination
 // @Tags         Wiki
@@ -153,12 +248,24 @@ func (h *WikiPageHandler) ListPages(c *gin.Context) {
 		SortOrder:       c.DefaultQuery("sort_order", "desc"),
 	}
 
-	resp, err := h.wikiService.ListPages(c.Request.Context(), req)
+	ctx, manage := wikiReadScope(c, kbID)
+	if !manage {
+		if req.Status != "" && req.Status != types.WikiPageStatusPublished {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Wiki management permission required"})
+			return
+		}
+		req.Status = types.WikiPageStatusPublished
+	}
+	resp, err := h.wikiService.ListPages(ctx, req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	if _, err := h.wikiPageLinks(ctx, kbID, resp.Pages, manage, false); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
+		return
+	}
 	c.JSON(http.StatusOK, resp)
 }
 
@@ -190,7 +297,8 @@ func (h *WikiPageHandler) ListFolders(c *gin.Context) {
 			}
 		}
 	}
-	folders, err := h.wikiService.ListChildFolders(c.Request.Context(), kbID, parentID, pageTypes)
+	ctx, _ := wikiReadScope(c, kbID)
+	folders, err := h.wikiService.ListChildFolders(ctx, kbID, parentID, pageTypes)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -467,24 +575,18 @@ func (h *WikiPageHandler) GetPage(c *gin.Context) {
 		return
 	}
 
-	titles := make(map[string]string, len(page.InLinks))
-	// Bound SQL parameters while resolving every backlink, including pages
-	// outside the sidebar's paginated window.
-	const batchSize = 1000
-	for start := 0; start < len(page.InLinks); start += batchSize {
-		end := min(start+batchSize, len(page.InLinks))
-		pages, err := h.wikiService.ListBySlugs(c.Request.Context(), kbID, page.InLinks[start:end])
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		for slug, backlink := range pages {
-			if backlink != nil {
-				titles[slug] = backlink.Title
-			}
-		}
+	ctx, manage := wikiReadScope(c, kbID)
+	if page == nil || (!manage && page.Status != "" && page.Status != types.WikiPageStatusPublished) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Wiki page not found"})
+		return
 	}
-	c.JSON(http.StatusOK, types.WikiPageDetail{WikiPage: page, InLinkTitles: titles})
+	pages := []*types.WikiPage{page}
+	titles, err := h.wikiPageLinks(ctx, kbID, pages, manage, true)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, types.WikiPageDetail{WikiPage: pages[0], InLinkTitles: titles})
 }
 
 // UpdatePage godoc
@@ -628,7 +730,7 @@ func (h *WikiPageHandler) ListRevisions(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
+	ctx, manage := wikiReadScope(c, kbID)
 
 	// content_version keeps the list envelope so the assistant can read one
 	// revision without the bare-object response that `version` returns.
@@ -645,6 +747,10 @@ func (h *WikiPageHandler) ListRevisions(c *gin.Context) {
 				return
 			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if page == nil || (!manage && page.Status != types.WikiPageStatusPublished) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Wiki page not found"})
 			return
 		}
 		rev, err := h.wikiService.GetRevision(ctx, kbID, slug, version)
@@ -848,7 +954,8 @@ func (h *WikiPageHandler) GetIndex(c *gin.Context) {
 		}
 	}
 
-	resp, err := h.wikiService.GetIndexView(c.Request.Context(), kbID, pageTypes, limit, c.Query("cursor"))
+	ctx, _ := wikiReadScope(c, kbID)
+	resp, err := h.wikiService.GetIndexView(ctx, kbID, pageTypes, limit, c.Query("cursor"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -957,9 +1064,14 @@ func (h *WikiPageHandler) GetGraph(c *gin.Context) {
 		req.FamiliarKnowledgeIDs = h.memoryService.FamiliarKnowledgeIDs(c.Request.Context())
 	}
 
-	graph, err := h.wikiService.GetGraph(c.Request.Context(), req)
+	ctx, _ := wikiReadScope(c, kbID)
+	graph, err := h.wikiService.GetGraph(ctx, req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if stderrors.Is(err, repository.ErrWikiPageNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Wiki page not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki graph unavailable"})
 		return
 	}
 
@@ -996,12 +1108,17 @@ func (h *WikiPageHandler) GetStats(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.wikiService.GetStats(c.Request.Context(), kbID)
+	ctx, manage := wikiReadScope(c, kbID)
+	stats, err := h.wikiService.GetStats(ctx, kbID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	if _, err := h.wikiPageLinks(ctx, kbID, stats.RecentUpdates, manage, false); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
+		return
+	}
 	c.JSON(http.StatusOK, stats)
 }
 
@@ -1030,7 +1147,8 @@ func (h *WikiPageHandler) ListIssues(c *gin.Context) {
 	slug := c.Query("slug")
 	status := c.Query("status")
 
-	issues, err := h.wikiService.ListIssues(c.Request.Context(), kbID, slug, status)
+	ctx, _ := wikiReadScope(c, kbID)
+	issues, err := h.wikiService.ListIssues(ctx, kbID, slug, status)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1110,7 +1228,7 @@ func (h *WikiPageHandler) SearchPages(c *gin.Context) {
 	}
 
 	query := c.Query("q")
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Search query 'q' is required"})
 		return
 	}
@@ -1119,10 +1237,19 @@ func (h *WikiPageHandler) SearchPages(c *gin.Context) {
 
 	pages, err := h.wikiService.SearchPages(c.Request.Context(), kbID, query, limit)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if app, ok := errors.IsAppError(err); ok && app.Code == errors.ErrBadRequest {
+			c.JSON(http.StatusBadRequest, gin.H{"error": app.Message})
+			return
+		}
+		logger.ErrorWithFields(c.Request.Context(), err, nil)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki search failed"})
 		return
 	}
 
+	if _, err := h.wikiPageLinks(c.Request.Context(), kbID, pages, false, false); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"pages": pages})
 }
 
@@ -1193,7 +1320,7 @@ func (h *WikiPageHandler) SearchPagesAcross(c *gin.Context) {
 			return
 		}
 		logger.ErrorWithFields(ctx, err, nil)
-		_ = c.Error(errors.NewInternalServerError(err.Error()))
+		_ = c.Error(errors.NewInternalServerError("Wiki search failed"))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -1286,12 +1413,19 @@ func (h *WikiPageHandler) Lint(c *gin.Context) {
 		return
 	}
 
-	report, err := h.lintService.RunLint(c.Request.Context(), kbID)
+	ctx, manage := wikiReadScope(c, kbID)
+	report, err := h.lintService.RunLint(ctx, kbID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	if report.Stats != nil {
+		if _, err := h.wikiPageLinks(ctx, kbID, report.Stats.RecentUpdates, manage, false); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
+			return
+		}
+	}
 	c.JSON(http.StatusOK, report)
 }
 

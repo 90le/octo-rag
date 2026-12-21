@@ -5,7 +5,7 @@
         <button type="button" :aria-pressed="sub === 'overview'" @click="sub = 'overview'">当前范围成稿与分发</button>
         <button type="button" :aria-pressed="sub === 'subs'" @click="sub = 'subs'">报告订阅 ({{ schedules.length }})</button>
         <button type="button" :aria-pressed="sub === 'history'" @click="sub = 'history'">
-          报告历史 ({{ runs.length }})
+          报告历史 ({{ historyTotal }})
           <span v-if="attentionRunsCount > 0" class="mini-dot">{{ attentionRunsCount }}</span>
         </button>
       </div>
@@ -209,7 +209,7 @@
               :options="scheduleFilterOpts"
               clearable
               placeholder="按订阅筛选"
-              @change="loadRuns"
+              @change="resetHistoryPage"
             />
             <t-select
               v-model="historyStatus"
@@ -218,7 +218,7 @@
               :options="statusOpts"
               clearable
               placeholder="全部状态"
-              @change="loadRuns"
+              @change="resetHistoryPage"
             />
             <t-button
               v-if="historySchedule && opsScope.days === 0"
@@ -268,6 +268,16 @@
               </t-button>
             </template>
           </t-table>
+          <div v-if="historyTotal > historyPageSize" class="pager-bar">
+            <t-pagination
+              :current="historyPage"
+              :total="historyTotal"
+              :page-size="historyPageSize"
+              :show-page-size="false"
+              size="small"
+              @current-change="changeHistoryPage"
+            />
+          </div>
         </t-loading>
       </section>
     </div>
@@ -666,6 +676,10 @@ const reportData = ref<{ counts: Record<string, number>; items: OctoIssue[]; tot
 const summaryData = ref<WorkbenchSummary | null>(null)
 const schedules = ref<ReportSchedule[]>([])
 const runs = ref<ReportRunViewV3[]>([])
+const historyPageSize = 20
+const historyPage = ref(1)
+const historyTotal = ref(0)
+const attentionRunsCount = ref(0)
 const historyStatus = ref('')
 const historyScheduleId = ref('')
 const generatingSubId = ref('')
@@ -785,6 +799,8 @@ const statusOpts = [
   { value: 'sent', label: '已送达' },
   { value: 'uncertain', label: '送达未确认' },
   { value: 'failed', label: '确定失败' },
+  { value: 'sending', label: runStatusLabel('sending') },
+  { value: 'skipped', label: runStatusLabel('skipped') },
 ]
 
 const itemCols = [
@@ -824,9 +840,6 @@ const scopeOpts = computed(() =>
 )
 const scheduleFilterOpts = computed(() =>
   schedules.value.map((s) => ({ label: s.name, value: s.id })),
-)
-const attentionRunsCount = computed(() =>
-  runs.value.filter((r) => ['pending', 'failed', 'uncertain'].includes(r.status)).length,
 )
 
 const precheckOk = computed(() => {
@@ -1024,18 +1037,45 @@ async function loadSubs() {
   }
 }
 
+function changeHistoryPage(page: number) {
+  historyPage.value = page
+  return loadRuns()
+}
+
+function resetHistoryPage() {
+  historyTotal.value = 0
+  return changeHistoryPage(1)
+}
+
 async function loadRuns() {
   if (disposed) return
   const version = ++runVersion
+  const status = historyStatus.value
+  const scheduleId = historyScheduleId.value
+  const fetchPage = (page: number) =>
+    listAllReportRuns(status, scheduleId, (page - 1) * historyPageSize, historyPageSize)
   loadingRuns.value = true
+  // Never leave the previous filter's delivery controls active while loading.
+  runs.value = []
   try {
-    const result = await listAllReportRuns(historyStatus.value, historyScheduleId.value)
+    let result = await fetchPage(historyPage.value)
     if (version !== runVersion) return
+    // Resolving the last outstanding delivery can remove the final page.
+    const last = Math.max(1, Math.ceil(result.total / historyPageSize))
+    if (historyPage.value > last) {
+      historyPage.value = last
+      if (result.total > 0) result = await fetchPage(last)
+      if (version !== runVersion) return
+    }
     runs.value = result.data || []
-    emit('runs-updated', attentionRunsCount.value)
+    historyTotal.value = result.total ?? runs.value.length
+    if (typeof result.attention_total === 'number') {
+      attentionRunsCount.value = result.attention_total
+      emit('runs-updated', result.attention_total)
+    }
   } catch {
     if (version === runVersion) {
-      runs.value = []
+      historyTotal.value = 0
       MessagePlugin.error(t('octoWorkspace.historyFailed'))
     }
   } finally {
@@ -1068,7 +1108,9 @@ async function submitAdhoc() {
     adhocVisible.value = false
     sub.value = 'history'
     MessagePlugin.success('已生成执行报告并加入待审核发送队列')
-    await loadRuns()
+    historyStatus.value = ''
+    historyScheduleId.value = ''
+    await resetHistoryPage()
     if (res.data) void openRunDetail(res.data)
   } catch {
     MessagePlugin.error('加入发送队列失败，请检查目标权限')
@@ -1282,7 +1324,7 @@ async function generateNow(row: ReportSchedule | undefined, useSelectedDates = f
     historyStatus.value = ''
     historyScheduleId.value = row.id
     sub.value = 'history'
-    await loadRuns()
+    await resetHistoryPage()
   } catch {
     if (!disposed) MessagePlugin.error('生成本期报告失败，请检查该订阅的 Bot 与来源范围权限')
   } finally {
@@ -1293,7 +1335,7 @@ async function generateNow(row: ReportSchedule | undefined, useSelectedDates = f
 function viewScheduleHistory(scheduleId: string) {
   historyScheduleId.value = scheduleId
   sub.value = 'history'
-  void loadRuns()
+  void resetHistoryPage()
 }
 
 async function removeSub(id: string) {
@@ -1386,7 +1428,7 @@ watch(
   () => [route.query.tab, route.query.status, route.query.schedule_id],
   () => {
     syncFromRouteQuery()
-    void loadRuns()
+    void resetHistoryPage()
   },
 )
 
@@ -1426,6 +1468,7 @@ onMounted(() => {
 .ok-txt { color: var(--td-success-color); }
 
 .panel-card { background: var(--td-bg-color-container); border: 1px solid var(--td-component-border); border-radius: var(--app-radius-lg); overflow: hidden; }
+.pager-bar { display: flex; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--td-component-border); }
 .panel-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--td-component-border); }
 .panel-hd h3 { margin: 0; font-size: var(--app-text-base); display: inline; }
 .panel-hd small { font-size: var(--app-text-sm); color: var(--td-text-color-placeholder); margin-left: 8px; }

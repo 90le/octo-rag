@@ -289,6 +289,32 @@ func updateWikiPageRow(db *gorm.DB, page *types.WikiPage) error {
 	return nil
 }
 
+type publishedWikiReadKey struct{}
+
+// WithPublishedWikiRead narrows shared repository queries for read-only
+// projections. Background generation and authorized edits keep their raw view.
+func WithPublishedWikiRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publishedWikiReadKey{}, true)
+}
+
+// PublishedWikiRead reports a public projection requested by a trusted adapter.
+func PublishedWikiRead(ctx context.Context) bool {
+	restricted, _ := ctx.Value(publishedWikiReadKey{}).(bool)
+	return restricted
+}
+
+func (r *wikiPageRepository) revisionQuery(ctx context.Context, kbID, pageID string) *gorm.DB {
+	base := r.db.WithContext(ctx).Model(&types.WikiPageRevision{}).
+		Where("knowledge_base_id = ? AND page_id = ?", kbID, pageID)
+	if PublishedWikiRead(ctx) {
+		// The current page may have been unpublished after resolving its slug.
+		base = base.Where("status = ?", types.WikiPageStatusPublished).
+			Where("EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = ? AND p.knowledge_base_id = ? AND p.status = ? AND p.deleted_at IS NULL)",
+				pageID, kbID, types.WikiPageStatusPublished)
+	}
+	return base
+}
+
 // wikiRevisionListColumns is the projection for revision listings — every
 // column except the potentially multi-hundred-KB content body.
 const wikiRevisionListColumns = "id, tenant_id, knowledge_base_id, page_id, slug, version, " +
@@ -298,8 +324,7 @@ const wikiRevisionListColumns = "id, tenant_id, knowledge_base_id, page_id, slug
 func (r *wikiPageRepository) ListRevisions(
 	ctx context.Context, kbID string, pageID string, limit int, offset int,
 ) ([]*types.WikiPageRevision, int64, error) {
-	base := r.db.WithContext(ctx).Model(&types.WikiPageRevision{}).
-		Where("knowledge_base_id = ? AND page_id = ?", kbID, pageID)
+	base := r.revisionQuery(ctx, kbID, pageID)
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -323,8 +348,8 @@ func (r *wikiPageRepository) GetRevision(
 	ctx context.Context, kbID string, pageID string, version int,
 ) (*types.WikiPageRevision, error) {
 	var rev types.WikiPageRevision
-	if err := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ? AND page_id = ? AND version = ?", kbID, pageID, version).
+	if err := r.revisionQuery(ctx, kbID, pageID).
+		Where("version = ?", version).
 		First(&rev).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrWikiPageNotFound
@@ -538,6 +563,9 @@ func (r *wikiPageRepository) List(ctx context.Context, req *types.WikiPageListRe
 	query := r.db.WithContext(ctx).Model(&types.WikiPage{}).
 		Where("knowledge_base_id = ?", req.KnowledgeBaseID)
 
+	if PublishedWikiRead(ctx) {
+		query = query.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if pageTypes := types.SplitWikiPageTypes(req.PageType); len(pageTypes) == 1 {
 		query = query.Where("page_type = ?", pageTypes[0])
 	} else if len(pageTypes) > 1 {
@@ -671,6 +699,9 @@ func (r *wikiPageRepository) ListByTypeLight(
 		Model(&types.WikiPage{}).
 		Where("knowledge_base_id = ? AND page_type = ? AND status <> ?",
 			kbID, pageType, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		base = base.Where("status = ?", types.WikiPageStatusPublished)
+	}
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -1043,6 +1074,9 @@ func (r *wikiPageRepository) CountPagesByFolder(
 		Model(&types.WikiPage{}).
 		Select("folder_id, COUNT(*) as cnt").
 		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		q = q.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if len(pageTypes) > 0 {
 		q = q.Where("page_type IN ?", pageTypes)
 	}
@@ -1212,6 +1246,9 @@ func (r *wikiPageRepository) ListPagesCursor(
 		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived).
 		Order("id ASC").
 		Limit(limit)
+	if PublishedWikiRead(ctx) {
+		q = q.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if cursor != "" {
 		q = q.Where("id > ?", cursor)
 	}
@@ -1515,9 +1552,12 @@ func (r *wikiPageRepository) FindPagesByNormalizedTitles(
 // ListAll retrieves all non-archived wiki pages in a knowledge base.
 func (r *wikiPageRepository) ListAll(ctx context.Context, kbID string) ([]*types.WikiPage, error) {
 	var pages []*types.WikiPage
-	if err := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived).
-		Order("page_type ASC, title ASC").
+	query := r.db.WithContext(ctx).Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		query = query.Where("status = ?", types.WikiPageStatusPublished).
+			Select("slug", "title", "page_type", "status", "in_links", "out_links", "source_refs", "updated_at")
+	}
+	if err := query.Order("page_type ASC, title ASC").
 		Find(&pages).Error; err != nil {
 		return nil, err
 	}
@@ -1661,53 +1701,21 @@ func (r *wikiPageRepository) Search(
 	return r.SearchAcross(ctx, []string{kbID}, query, limit)
 }
 
-// SearchLiteral preserves literal text across PostgreSQL regex and SQLite LIKE.
-func (r *wikiPageRepository) SearchLiteral(
-	ctx context.Context, kbID, query string, limit int,
-) ([]*types.WikiPage, error) {
-	if !dialect.IsSQLite(r.db) {
-		query = regexp.QuoteMeta(query)
-	}
-	return r.Search(ctx, kbID, query, limit)
+// SearchLiteral always treats user text literally, including POSIX metacharacters.
+func (r *wikiPageRepository) SearchLiteral(ctx context.Context, kbID, query string, limit int) ([]*types.WikiPage, error) {
+	return r.searchPublished(ctx, []string{kbID}, query, limit, true)
 }
 
-func wikiSearchPredicate(column, op string, withEscape bool) string {
-	if withEscape {
-		return column + " " + op + " ? ESCAPE ?"
-	}
-	return column + " " + op + " ?"
-}
-
-func wikiSearchMatchArgs(pattern, escape string, withEscape bool, copies int) []interface{} {
-	n := copies
-	if withEscape {
-		n *= 2
-	}
-	args := make([]interface{}, 0, n)
-	for i := 0; i < copies; i++ {
-		args = append(args, pattern)
-		if withEscape {
-			args = append(args, escape)
-		}
-	}
-	return args
-}
-
-func (r *wikiPageRepository) wikiSearchMatchOp() (op string, withEscape bool) {
-	// SQLite / Lite (desktop single-binary) has no POSIX ~*; LIKE matches
-	// a literal substring. Postgres production keeps ~*.
-	if dialect.IsSQLite(r.db) {
-		return "LIKE", true
-	}
-	return "~*", false
-}
-
-// SearchAcross searches wiki pages in the given knowledge bases with the
-// same field-priority rank as the single-KB Search path, then truncates
-// to a global top-N. SQLite / Lite uses LIKE with an explicit ESCAPE;
-// Postgres uses POSIX ~*.
+// SearchAcross preserves PostgreSQL POSIX syntax. Plain text uses the cheaper
+// substring matcher; SQLite continues treating every query as literal text.
 func (r *wikiPageRepository) SearchAcross(
 	ctx context.Context, kbIDs []string, query string, limit int,
+) ([]*types.WikiPage, error) {
+	return r.searchPublished(ctx, kbIDs, query, limit, regexp.QuoteMeta(query) == query)
+}
+
+func (r *wikiPageRepository) searchPublished(
+	ctx context.Context, kbIDs []string, query string, limit int, literal bool,
 ) ([]*types.WikiPage, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
@@ -1715,39 +1723,39 @@ func (r *wikiPageRepository) SearchAcross(
 	if limit <= 0 {
 		limit = 10
 	}
-	if limit > 50 {
-		limit = 50
+	limit = min(limit, 50)
+	sqlite := dialect.IsSQLite(r.db)
+	args := make([]any, 0, 11)
+	predicate := func(column string) string {
+		if sqlite || literal {
+			args = append(args, "%"+escapeLikePattern(query)+"%", likeEscapeChar)
+			if sqlite {
+				return column + " LIKE ? ESCAPE ?"
+			}
+			return column + " ILIKE ? ESCAPE ?"
+		}
+		args = append(args, query)
+		return column + " ~* ?"
 	}
-
-	op, withEscape := r.wikiSearchMatchOp()
-	pattern := query
-	if withEscape {
-		pattern = "%" + escapeLikePattern(query) + "%"
-	}
-	pred := func(column string) string {
-		return wikiSearchPredicate(column, op, withEscape)
-	}
-	rankExpr := "CASE " +
-		"WHEN " + pred("title") + " THEN 4 " +
-		"WHEN " + pred("slug") + " THEN 3 " +
-		"WHEN " + pred("summary") + " THEN 2 " +
-		"WHEN " + pred("content") + " THEN 1 " +
-		"ELSE 0 END AS match_rank"
-	matchClause := "(" + pred("title") + " OR " + pred("content") +
-		" OR " + pred("summary") + " OR " + pred("slug") + ")"
-	matchArgs := wikiSearchMatchArgs(pattern, likeEscapeChar, withEscape, 4)
-	whereArgs := make([]interface{}, 0, 1+len(matchArgs))
-	whereArgs = append(whereArgs, kbIDs)
-	whereArgs = append(whereArgs, matchArgs...)
-
-	var pages []*types.WikiPage
-	if err := r.db.WithContext(ctx).
-		Select("*, "+rankExpr, matchArgs...).
-		Where("knowledge_base_id IN ? AND "+matchClause, whereArgs...).
-		Where("status != ?", "archived").
-		Order("match_rank DESC, updated_at DESC").
-		Limit(limit).
-		Find(&pages).Error; err != nil {
+	// Materialize only IDs, timestamps and ranks. This keeps the planner
+	// from evaluating a costly regex twice for matching pages, short-circuits
+	// lower priority fields, and fetches full bodies only for the top hits.
+	// List (the management path) applies its own explicit status filter.
+	rank := "CASE WHEN " + predicate("title") + " THEN 4 WHEN " + predicate("slug") +
+		" THEN 3 WHEN " + predicate("summary") + " THEN 2 WHEN " + predicate("content") + " THEN 1 ELSE 0 END"
+	args = append(args, kbIDs, types.WikiPageStatusPublished, limit)
+	statement := `WITH ranked AS MATERIALIZED (
+		SELECT id,updated_at,` + rank + ` AS match_rank
+		FROM wiki_pages
+		WHERE knowledge_base_id IN ? AND status = ? AND deleted_at IS NULL
+	), hits AS (
+		SELECT id, updated_at, match_rank FROM ranked WHERE match_rank > 0
+		ORDER BY match_rank DESC, updated_at DESC, id ASC LIMIT ?
+	)
+	SELECT p.* FROM hits JOIN wiki_pages p ON p.id=hits.id
+	ORDER BY hits.match_rank DESC,hits.updated_at DESC,hits.id ASC`
+	pages := make([]*types.WikiPage, 0, limit)
+	if err := r.db.WithContext(ctx).Raw(statement, args...).Scan(&pages).Error; err != nil {
 		return nil, err
 	}
 	return pages, nil
@@ -1797,6 +1805,9 @@ func (r *wikiPageRepository) CreateIssue(ctx context.Context, issue *types.WikiP
 
 func (r *wikiPageRepository) ListIssues(ctx context.Context, kbID string, slug string, status string) ([]*types.WikiPageIssue, error) {
 	query := r.db.WithContext(ctx).Where("knowledge_base_id = ?", kbID)
+	if PublishedWikiRead(ctx) {
+		query = query.Where("EXISTS (SELECT 1 FROM wiki_pages p WHERE p.knowledge_base_id = wiki_page_issues.knowledge_base_id AND p.slug = wiki_page_issues.slug AND p.status = ? AND p.deleted_at IS NULL)", types.WikiPageStatusPublished)
+	}
 	if slug != "" {
 		query = query.Where("slug = ?", slug)
 	}

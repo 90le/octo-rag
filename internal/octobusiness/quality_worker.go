@@ -159,73 +159,140 @@ func (s *Service) runQualityReviews(ctx context.Context, models qualityModelReso
 		Update("state", gorm.Expr("CASE WHEN attempt_count >= 3 THEN 'failed' ELSE 'queued' END")).Error; err != nil {
 		return err
 	}
+	// Discovery is opportunistic. Existing queued work retains at least three
+	// quarters of the cron budget, even when a tenant has a slow source.
+	discoveryErr := s.discoverQualityReviews(ctx, now, s.scheduleQualityCandidates)
+	return errors.Join(discoveryErr, s.dispatchQualityReviews(ctx, models, time.Now().UTC(), 0))
+}
+
+func (s *Service) discoverQualityReviews(ctx context.Context, now time.Time, schedule func(context.Context, qualitySettings, time.Time) error) error {
+	budget := time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	discovery, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	var settings []qualitySettings
-	if err := q.Where("enabled = TRUE").Order("updated_at DESC").Limit(100).Find(&settings).Error; err != nil {
+	const batch = 100
+	// Advance by the last tenant actually visited, not by elapsed minutes.
+	// An interrupted batch resumes at the next tenant on the next cron run.
+	after := s.qualityDiscoveryCursor.Load()
+	q := s.db.WithContext(discovery).Where("enabled = TRUE").Order("tenant_id").Limit(batch)
+	if err := q.Session(&gorm.Session{}).Where("tenant_id > ?", after).Find(&settings).Error; err != nil {
 		return err
 	}
-	maxPerRun := 32
+	if len(settings) == 0 && after != 0 {
+		if err := q.Find(&settings).Error; err != nil {
+			return err
+		}
+	}
+	var discoveryErr error
 	for _, setting := range settings {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := discovery.Err(); err != nil {
+			return errors.Join(discoveryErr, err)
 		}
-		if setting.PerRun > maxPerRun {
-			maxPerRun = setting.PerRun
+		s.qualityDiscoveryCursor.Store(setting.TenantID)
+		if err := schedule(qualityWorkerContext(discovery, setting.TenantID), setting, now); err != nil {
+			discoveryErr = errors.Join(discoveryErr, err)
 		}
-		s.scheduleQualityCandidates(qualityWorkerContext(ctx, setting.TenantID), setting, now)
 	}
-	fetchLimit := min(300, max(120, maxPerRun*2))
+	return discoveryErr
+}
+
+func qualityBudgetStart(now time.Time) time.Time {
+	day := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
+	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).UTC()
+}
+
+// Use a rank per tenant before applying the global cap. The least recently
+// served tenants lead each round, including when more than 300 have work.
+// Manual queued reviews are eligible even if automatic discovery is off.
+func (s *Service) pendingQualityReviews(ctx context.Context, now time.Time, tenant uint64) ([]qualityReview, error) {
+	db := s.db.WithContext(ctx)
+	items := db.Model(&qualityReview{}).
+		Select("tenant_id,channel_id,scope_id,message_id,library_id,attempt_count, ROW_NUMBER() OVER (PARTITION BY tenant_id ORDER BY updated_at,channel_id,scope_id,message_id) AS turn_rank").
+		Where("state = 'queued' AND (available_at IS NULL OR available_at <= ?)", now)
+	usage := db.Model(&qualityAttempt{}).Select("tenant_id,COUNT(*) AS used,MAX(started_at) AS last_served").
+		Where("started_at >= ?", qualityBudgetStart(now)).Group("tenant_id")
+	if tenant != 0 {
+		items = items.Where("tenant_id = ?", tenant)
+		usage = usage.Where("tenant_id = ?", tenant)
+	}
+	defaults := qualityDefaults(0)
 	var pending []qualityReview
-	err := q.Where("state = ? AND (available_at IS NULL OR available_at <= ?)", "queued", now).
-		Order("updated_at, tenant_id, message_id").Limit(fetchLimit).Find(&pending).Error
-	if err != nil {
+	err := db.Table("(?) AS jobs", items).Select("jobs.*").
+		Joins("LEFT JOIN octo_quality_settings cfg ON cfg.tenant_id = jobs.tenant_id").
+		Joins("LEFT JOIN (?) AS budget ON budget.tenant_id = jobs.tenant_id", usage).
+		Where("jobs.turn_rank <= COALESCE(cfg.per_run, ?) AND jobs.turn_rank + COALESCE(budget.used,0) <= COALESCE(cfg.daily_limit, ?)", defaults.PerRun, defaults.DailyLimit).
+		Order("jobs.turn_rank, CASE WHEN budget.last_served IS NULL THEN 0 ELSE 1 END, budget.last_served, jobs.tenant_id").
+		Limit(300).Find(&pending).Error
+	return pending, err
+}
+
+func (s *Service) dispatchQualityReviews(ctx context.Context, models qualityModelResolver, now time.Time, tenant uint64) error {
+	pending, err := s.pendingQualityReviews(ctx, now, tenant)
+	if err != nil || len(pending) == 0 {
 		return err
 	}
-	type reservedJob struct {
-		tenantCtx context.Context
-		item      qualityReview
-		setting   qualitySettings
-	}
-	tenantRuns := map[uint64]int{}
-	jobs := make([]reservedJob, 0, len(pending))
+	byTenant := make(map[uint64]qualitySettings)
+	var ids []uint64
 	for _, item := range pending {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if _, seen := byTenant[item.TenantID]; !seen {
+			ids = append(ids, item.TenantID)
+			byTenant[item.TenantID] = qualityDefaults(item.TenantID)
 		}
-		tenantCtx := qualityWorkerContext(ctx, item.TenantID)
-		setting, err := s.readQualitySettings(tenantCtx, item.TenantID)
-		if err != nil || tenantRuns[item.TenantID] >= setting.PerRun {
-			continue
-		}
-		if !s.reserveQualityAttempt(tenantCtx, item, setting) {
-			continue
-		}
-		tenantRuns[item.TenantID]++
-		jobs = append(jobs, reservedJob{tenantCtx: tenantCtx, item: item, setting: setting})
 	}
+	var settings []qualitySettings
+	if err := s.db.WithContext(ctx).Where("tenant_id IN ?", ids).Find(&settings).Error; err != nil {
+		return err
+	}
+	for _, setting := range settings {
+		byTenant[setting.TenantID] = setting
+	}
+
+	// Reserve a lease only when an execution slot is available. Cancellation
+	// must not spend the remaining daily budgets on jobs that never start.
 	const maxConcurrency = 4
 	sem := make(chan struct{}, maxConcurrency)
 	var wg sync.WaitGroup
-	for _, job := range jobs {
-		if ctx.Err() != nil {
-			break
+	var errs []error
+	var mu sync.Mutex
+	record := func(err error) {
+		if err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
 		}
-		sem <- struct{}{}
+	}
+dispatch:
+	for _, item := range pending {
+		select {
+		case <-ctx.Done():
+			break dispatch
+		case sem <- struct{}{}:
+		}
+		tenantCtx := qualityWorkerContext(ctx, item.TenantID)
+		setting := byTenant[item.TenantID]
+		if err := s.reserveQualityAttempt(tenantCtx, item, setting); err != nil {
+			<-sem
+			if !errors.Is(err, ErrConflict) {
+				record(err)
+			}
+			continue
+		}
 		wg.Add(1)
-		go func(j reservedJob) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			s.executeQualityReview(j.tenantCtx, models, j.item, j.setting)
-		}(job)
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			record(s.executeQualityReview(tenantCtx, models, item, setting))
+		}()
 	}
 	wg.Wait()
-	return nil
+	return errors.Join(ctx.Err(), errors.Join(errs...))
 }
 
-func (s *Service) reserveQualityAttempt(ctx context.Context, item qualityReview, settings qualitySettings) bool {
+func (s *Service) reserveQualityAttempt(ctx context.Context, item qualityReview, settings qualitySettings) error {
 	now := time.Now().UTC()
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if settings.UpdatedAt.IsZero() {
 			settings.UpdatedAt = now
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&settings).Error; err != nil {
@@ -238,8 +305,7 @@ func (s *Service) reserveQualityAttempt(ctx context.Context, item qualityReview,
 			return err
 		}
 		var count int64
-		day := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
-		start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).UTC()
+		start := qualityBudgetStart(now)
 		if err := tx.Model(&qualityAttempt{}).Where("tenant_id = ? AND started_at >= ?", item.TenantID, start).
 			Count(&count).Error; err != nil {
 			return err
@@ -265,14 +331,15 @@ func (s *Service) reserveQualityAttempt(ctx context.Context, item qualityReview,
 			ScopeID: item.ScopeID, MessageID: item.MessageID, StartedAt: now,
 		}).Error
 	})
-	return err == nil
 }
 
-func (s *Service) scheduleQualityCandidates(ctx context.Context, setting qualitySettings, now time.Time) {
+func (s *Service) scheduleQualityCandidates(ctx context.Context, setting qualitySettings, now time.Time) error {
 	var scopes []octointegration.Scope
-	_ = s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
+	if err := s.db.WithContext(ctx).Select("id").
 		Where("tenant_id = ? AND sync_status = ?", setting.TenantID, "verified").
-		Order("id").Limit(100).Find(&scopes).Error
+		Order("id").Limit(100).Find(&scopes).Error; err != nil {
+		return err
+	}
 	type candidate struct {
 		review qualityReview
 		risk   int
@@ -280,15 +347,21 @@ func (s *Service) scheduleQualityCandidates(ctx context.Context, setting quality
 	var candidates []candidate
 	for _, area := range scopes {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		scope, err := s.qualityScope(ctx, area.ID)
-		if err != nil {
+		if errors.Is(err, ErrDenied) || errors.Is(err, gorm.ErrRecordNotFound) {
 			continue
 		}
+		if err != nil {
+			return err
+		}
 		rows, _, err := s.collectQuality(ctx, scope, now.AddDate(0, 0, -14), now)
-		if err != nil || s.enrichQuality(ctx, scope, rows) != nil {
-			continue
+		if err != nil {
+			return err
+		}
+		if err := s.enrichQuality(ctx, scope, rows); err != nil {
+			return err
 		}
 		for _, row := range rows {
 			if len(row.libraries) == 0 ||
@@ -325,48 +398,54 @@ func (s *Service) scheduleQualityCandidates(ctx context.Context, setting quality
 		SourceType:    "dm",
 		IncludeDM:     true,
 	})
-	if dmErr == nil {
-		for _, row := range dmRows {
-			if len(row.libraries) == 0 ||
-				(row.Review != nil && (row.Review.State != "" || row.Review.Disposition != "" ||
-					row.Review.IssueID != "")) {
-				continue
-			}
-			risk := 0
-			if row.Interrupted || row.Outcome != "answered" || row.UnavailableSources > 0 {
-				risk = 2
-			}
-			bucket, _ := strconv.ParseUint(digest(row.ID)[:4], 16, 32)
-			if risk == 0 && int(bucket%100) >= setting.SamplePercent {
-				continue
-			}
-			library := row.libraries[0]
-			if len(row.Sources) > 0 && row.Sources[0].Library != "" {
-				library = row.Sources[0].Library
-			}
-			candidates = append(candidates, candidate{
-				review: qualityReview{
-					TenantID: setting.TenantID, ScopeID: "", ChannelID: row.ChannelID,
-					MessageID: row.ID, LibraryID: library, State: "queued", UpdatedAt: now,
-				},
-				risk: risk,
-			})
+	if dmErr != nil {
+		return dmErr
+	}
+	for _, row := range dmRows {
+		if len(row.libraries) == 0 ||
+			(row.Review != nil && (row.Review.State != "" || row.Review.Disposition != "" ||
+				row.Review.IssueID != "")) {
+			continue
 		}
+		risk := 0
+		if row.Interrupted || row.Outcome != "answered" || row.UnavailableSources > 0 {
+			risk = 2
+		}
+		bucket, _ := strconv.ParseUint(digest(row.ID)[:4], 16, 32)
+		if risk == 0 && int(bucket%100) >= setting.SamplePercent {
+			continue
+		}
+		library := row.libraries[0]
+		if len(row.Sources) > 0 && row.Sources[0].Library != "" {
+			library = row.Sources[0].Library
+		}
+		candidates = append(candidates, candidate{
+			review: qualityReview{
+				TenantID: setting.TenantID, ScopeID: "", ChannelID: row.ChannelID,
+				MessageID: row.ID, LibraryID: library, State: "queued", UpdatedAt: now,
+			},
+			risk: risk,
+		})
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].risk > candidates[j].risk })
 	for _, item := range candidates[:min(len(candidates), setting.PerRun)] {
-		_ = s.writeQualityReview(ctx, item.review, []string{"updated_at"})
-		_ = s.db.WithContext(ctx).Model(&qualityReview{}).
+		if err := s.writeQualityReview(ctx, item.review, []string{"updated_at"}); err != nil {
+			return err
+		}
+		if err := s.db.WithContext(ctx).Model(&qualityReview{}).
 			Where("tenant_id = ? AND channel_id = ? AND scope_id = ? AND message_id = ? AND state = ''",
 				item.review.TenantID, item.review.ChannelID, item.review.ScopeID, item.review.MessageID).
-			Updates(map[string]any{"state": "queued", "library_id": item.review.LibraryID}).Error
+			Updates(map[string]any{"state": "queued", "library_id": item.review.LibraryID}).Error; err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (s *Service) executeQualityReview(
 	ctx context.Context, models qualityModelResolver, item qualityReview, setting qualitySettings,
-) {
+) error {
 	var fields map[string]any
 	var err error
 	if isDirectQualityScope(item.ScopeID) {
@@ -400,7 +479,7 @@ func (s *Service) executeQualityReview(
 	// A shutdown may cancel the model request; persist the outcome before leaving.
 	write, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	_ = s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(write).Model(&qualityReview{}).
+	return s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(write).Model(&qualityReview{}).
 		Where("tenant_id = ? AND channel_id = ? AND scope_id = ? AND message_id = ?",
 			item.TenantID, item.ChannelID, item.ScopeID, item.MessageID).
 		Where("state = 'working' AND attempt_count = ?", item.AttemptCount+1).Updates(fields).Error
@@ -424,21 +503,24 @@ func (s *Service) runQualityFindingInbox(
 	var scopes []octointegration.Scope
 	scopeByID := map[string]*octointegration.Scope{}
 	if !requireDM {
-		_ = quiet.Where("tenant_id = ?", item.TenantID).Find(&scopes).Error
+		if err := quiet.Where("tenant_id = ?", item.TenantID).Find(&scopes).Error; err != nil {
+			return nil, err
+		}
 		for i := range scopes {
 			scopeByID[scopes[i].ID] = &scopes[i]
 		}
 	}
 	validKBs := map[string]bool{}
 	var kbs []struct{ ID string }
-	if quiet.Table("knowledge_bases").Select("id").
-		Where("tenant_id = ? AND deleted_at IS NULL", item.TenantID).Find(&kbs).Error == nil {
-		for _, kb := range kbs {
-			validKBs[kb.ID] = true
-		}
+	if err := quiet.Table("knowledge_bases").Select("id").
+		Where("tenant_id = ? AND deleted_at IS NULL", item.TenantID).Find(&kbs).Error; err != nil {
+		return nil, err
 	}
-	if item.LibraryID != "" && len(validKBs) == 0 {
-		validKBs[item.LibraryID] = true
+	for _, kb := range kbs {
+		validKBs[kb.ID] = true
+	}
+	if len(validKBs) == 0 {
+		return nil, ErrDenied
 	}
 	row, ok := parseQualityInboxV3(
 		entry.ChannelID,
@@ -452,7 +534,7 @@ func (s *Service) runQualityFindingInbox(
 		validKBs,
 		nil,
 	)
-	if !ok {
+	if !ok || len(row.libraries) == 0 {
 		return nil, ErrDenied
 	}
 	if requireDM && row.SourceType != "dm" {

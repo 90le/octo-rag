@@ -291,22 +291,53 @@ func (a *asynqTaskInspector) queueStateHasMatchErr(
 
 // QueuedKnowledgeIDs scans every cancellable state of every queue once and
 // collects the knowledge IDs its tasks reference.
-func (a *asynqTaskInspector) QueuedKnowledgeIDs(_ context.Context) (map[string]struct{}, error) {
+func (a *asynqTaskInspector) QueuedKnowledgeIDs(ctx context.Context) (map[string]struct{}, error) {
+	work, _, err := a.QueuedKnowledgeTasks(ctx)
+	if work != nil {
+		// A malformed deletion does not invalidate the completed parse scan.
+		return work, nil
+	}
+	return nil, err
+}
+
+// QueuedKnowledgeTasks collects both liveness sets in one queue walk.
+// A list deletion must never be mistaken for a running parse or vice versa.
+func (a *asynqTaskInspector) QueuedKnowledgeTasks(ctx context.Context) (map[string]struct{}, map[string]struct{}, error) {
 	out := make(map[string]struct{})
+	deletes := make(map[string]struct{})
+	var deleteErr error
 	if a == nil || a.inspector == nil {
-		return out, nil
+		return out, deletes, nil
 	}
 	for _, queue := range queuesScanned {
 		for _, state := range a.cancellableTaskStates() {
 			for page := 1; ; page++ {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
 				tasks, err := state.list(queue, asynq.PageSize(listPageSize), asynq.Page(page))
 				if err != nil {
 					if isAsynqQueueNotFound(err) {
 						break
 					}
-					return nil, fmt.Errorf("list %s tasks in queue %s: %w", state.name, queue, err)
+					return nil, nil, fmt.Errorf("list %s tasks in queue %s: %w", state.name, queue, err)
 				}
 				for _, task := range tasks {
+					if task.Type == types.TypeKnowledgeListDelete {
+						var payload struct {
+							KnowledgeIDs []string `json:"knowledge_ids"`
+						}
+						if err := json.Unmarshal(task.Payload, &payload); err != nil {
+							deleteErr = fmt.Errorf("decode queued knowledge deletion: %w", err)
+							continue
+						}
+						for _, id := range payload.KnowledgeIDs {
+							if id != "" {
+								deletes[id] = struct{}{}
+							}
+						}
+						continue
+					}
 					if _, ok := taskTypesForKnowledgeCancel[task.Type]; !ok {
 						continue
 					}
@@ -321,7 +352,7 @@ func (a *asynqTaskInspector) QueuedKnowledgeIDs(_ context.Context) (map[string]s
 			}
 		}
 	}
-	return out, nil
+	return out, deletes, deleteErr
 }
 
 // HasQueuedDeleteTasksForKnowledge is the delete-task counterpart of
@@ -339,8 +370,11 @@ func (a *asynqTaskInspector) HasQueuedDeleteTasksForKnowledge(
 	}
 	for _, queue := range queuesScanned {
 		for _, state := range a.cancellableTaskStates() {
-			if a.queueStateHasMatch(ctx, queue, state.name, state.list, matcher) {
-				return true, nil
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if matched, err := a.queueStateHasMatchErr(queue, state.name, state.list, matcher); err != nil || matched {
+				return matched, err
 			}
 		}
 	}
@@ -1259,6 +1293,10 @@ func (noopTaskInspector) HasQueuedTasksForKnowledge(
 // QueuedKnowledgeIDs is empty in Lite mode: inline executors never queue.
 func (noopTaskInspector) QueuedKnowledgeIDs(context.Context) (map[string]struct{}, error) {
 	return map[string]struct{}{}, nil
+}
+
+func (noopTaskInspector) QueuedKnowledgeTasks(context.Context) (map[string]struct{}, map[string]struct{}, error) {
+	return map[string]struct{}{}, map[string]struct{}{}, nil
 }
 
 // HasQueuedDeleteTasksForKnowledge always reports false in Lite mode:

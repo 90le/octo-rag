@@ -6,9 +6,9 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -18,22 +18,18 @@ import (
 
 // issueQueueCounts computes exact queue tab counts (open, mine, done, archive,
 // trash) matching the current scope/KB/source/channel/keyword filter.
-func (s *Service) issueQueueCounts(ctx context.Context, p Principal, base IssueFilter) map[string]int64 {
-	counts := map[string]int64{"open": 0, "mine": 0, "done": 0, "archive": 0, "trash": 0}
-	if s.db == nil {
-		return counts
-	}
-	f := base
-	f.Status = ""
-	f.Hint = ""
-	for _, vis := range []string{"open", "mine", "done", "archive", "trash"} {
-		f.Visibility = vis
-		var n int64
-		if s.issueQuery(ctx, p, f).Session(&gorm.Session{Logger: gormlogger.Discard}).Count(&n).Error == nil {
-			counts[vis] = n
-		}
-	}
-	return counts
+func (s *Service) issueQueueCounts(ctx context.Context, p Principal, base IssueFilter) (map[string]int64, error) {
+	base.Status, base.Hint, base.Visibility = "", "", "detail"
+	rows := s.issueQuery(ctx, p, base).Select("id,status,archive_state")
+	var counts struct{ OpenCount, Mine, Done, Archive, Trash int64 }
+	err := s.db.WithContext(ctx).Table("(?) AS i", rows).
+		Joins("LEFT JOIN octo_issue_remediations AS r ON r.issue_id=i.id AND r.tenant_id=?", p.TenantID).
+		Select(`COUNT(CASE WHEN archive_state='' AND status IN ('open','inprogress') THEN 1 END) AS open_count,
+		COUNT(CASE WHEN archive_state='' AND status IN ('open','inprogress') AND r.coordinator=? THEN 1 END) AS mine,
+		COUNT(CASE WHEN archive_state='' AND status IN ('resolved','closed') THEN 1 END) AS done,
+		COUNT(CASE WHEN archive_state='archived' THEN 1 END) AS archive,
+		COUNT(CASE WHEN archive_state='trash' THEN 1 END) AS trash`, p.UserID).Scan(&counts).Error
+	return map[string]int64{"open": counts.OpenCount, "mine": counts.Mine, "done": counts.Done, "archive": counts.Archive, "trash": counts.Trash}, err
 }
 
 // purgeTrashedIssueTx permanently deletes an issue that is already in the trash
@@ -210,7 +206,11 @@ func (h *Handler) RunQualityNow(c *gin.Context) {
 	}
 	retried := int64(0)
 	if in.RetryFailed {
-		retried, _ = h.service.retryFailedQualityReviews(ctx, "", "")
+		retried, err = h.service.retryFailedQualityReviews(ctx, "", "")
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
 	}
 	started := h.service.triggerTenantQualityRunAsync(p.TenantID, h.models)
 	status, err := h.service.readQualityStatus(ctx, p.TenantID)
@@ -232,60 +232,30 @@ func (s *Service) triggerTenantQualityRunAsync(tenant uint64, models qualityMode
 		defer qualityRunNowGuard.Delete(tenant)
 		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		s.runQualityReviewsForTenant(runCtx, tenant, models)
+		if err := s.runQualityReviewsForTenant(runCtx, tenant, models); err != nil {
+			logger.Warnf(runCtx, "[Octo] manual quality review incomplete: %v", err)
+		}
 	}()
 	return true
 }
 
-func (s *Service) runQualityReviewsForTenant(ctx context.Context, tenant uint64, models qualityModelResolver) {
-	if models == nil {
-		return
+func (s *Service) runQualityReviewsForTenant(ctx context.Context, tenant uint64, models qualityModelResolver) error {
+	if models == nil || tenant == 0 {
+		return ErrInvalid
 	}
 	now := time.Now().UTC()
 	tenantCtx := qualityWorkerContext(ctx, tenant)
 	setting, err := s.readQualitySettings(tenantCtx, tenant)
 	if err != nil {
-		return
+		return err
 	}
-	// Reset expired leases for this tenant first.
-	_ = s.db.WithContext(tenantCtx).Model(&qualityReview{}).
+	if err := s.db.WithContext(tenantCtx).Model(&qualityReview{}).
 		Where("tenant_id = ? AND state = 'working' AND available_at <= ?", tenant, now).
-		Update("state", gorm.Expr("CASE WHEN attempt_count >= 3 THEN 'failed' ELSE 'queued' END")).Error
-	s.scheduleQualityCandidates(tenantCtx, setting, now)
-	var pending []qualityReview
-	if err := s.db.WithContext(tenantCtx).
-		Where("tenant_id = ? AND state = 'queued' AND (available_at IS NULL OR available_at <= ?)", tenant, now).
-		Order("updated_at, message_id").Limit(max(1, setting.PerRun)).Find(&pending).Error; err != nil {
-		return
+		Update("state", gorm.Expr("CASE WHEN attempt_count >= 3 THEN 'failed' ELSE 'queued' END")).Error; err != nil {
+		return err
 	}
-	reserved := make([]qualityReview, 0, len(pending))
-	for _, item := range pending {
-		if ctx.Err() != nil {
-			return
-		}
-		if !s.reserveQualityAttempt(tenantCtx, item, setting) {
-			break
-		}
-		reserved = append(reserved, item)
-	}
-	const maxConcurrency = 4
-	sem := make(chan struct{}, maxConcurrency)
-	var wg sync.WaitGroup
-	for _, item := range reserved {
-		if ctx.Err() != nil {
-			break
-		}
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(it qualityReview) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			s.executeQualityReview(tenantCtx, models, it, setting)
-		}(item)
-	}
-	wg.Wait()
+	discoveryErr := s.scheduleQualityCandidates(tenantCtx, setting, now)
+	return errors.Join(discoveryErr, s.dispatchQualityReviews(tenantCtx, models, now, tenant))
 }
 
 type agentTriageFilterInput struct {

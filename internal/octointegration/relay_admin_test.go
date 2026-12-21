@@ -223,3 +223,24 @@ func TestRelayAdminPreviewIsLocal(t *testing.T) {
 	require.NoError(t, s.db.Model(&RelayTurn{}).Count(&turns).Error)
 	require.Zero(t, turns)
 }
+
+func TestRelayCatalogPagingAndMalformedPolicy(t *testing.T) {
+	s, _, target, _, router := relayAdminSetup(t)
+	const path = "/targets?catalog=1&limit=1"
+	relayRequest(t, router, http.MethodGet, path+"&offset=-1", nil, false, 400)
+	relayRequest(t, router, http.MethodGet, path+"&offset=1000001", nil, false, 400)
+	relayRequest(t, router, http.MethodGet, "/targets?limit=101", nil, false, 400)
+	ids, err := json.Marshal([]string{target.ID, target.ID})
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec(`INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES
+		(1,'agent','bad','selected','["broken-secret",42]','inherit',1),
+		(1,'agent','valid','selected',?,'inherit',1),
+		(2,'agent','foreign','selected',?,'inherit',1)`, string(ids), string(ids)).Error)
+	result := relayRequest(t, router, http.MethodGet, path, nil, false, 200)
+	require.Contains(t, result, `"agent_count":1`)
+	require.Contains(t, result, `"skipped_policies":1`)
+	require.Contains(t, result, `"total":1`)
+	require.NotContains(t, result, "broken-secret")
+	next := relayRequest(t, router, http.MethodGet, path+"&offset=1", nil, false, 200)
+	require.Contains(t, next, `"data":[]`)
+}

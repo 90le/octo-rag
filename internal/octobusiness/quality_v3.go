@@ -317,21 +317,23 @@ func (s *Service) loadQualityRowsV3(
 	// Load all verified scopes and tenant KBs for authorization & display.
 	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
 	var scopes []octointegration.Scope
-	_ = quiet.Where("tenant_id = ? AND sync_status = 'verified' AND verified_at IS NOT NULL", p.TenantID).
-		Find(&scopes).
-		Error
+	if err := quiet.Where("tenant_id = ? AND sync_status = 'verified' AND verified_at IS NOT NULL", p.TenantID).
+		Find(&scopes).Error; err != nil {
+		return nil, nil, false, time.Time{}, time.Time{}, err
+	}
 	scopeByID := map[string]*octointegration.Scope{}
 	for i := range scopes {
 		scopeByID[scopes[i].ID] = &scopes[i]
 	}
 
 	var kbs []struct{ ID, Name string }
-	_ = quiet.Table("knowledge_bases").
+	if err := quiet.Table("knowledge_bases").
 		Select("id, name").
 		Where("tenant_id = ? AND deleted_at IS NULL", p.TenantID).
 		Order("name, id").
-		Find(&kbs).
-		Error
+		Find(&kbs).Error; err != nil {
+		return nil, nil, false, time.Time{}, time.Time{}, err
+	}
 	libraries := make([]qualityLibrary, 0, len(kbs))
 	validKBs := map[string]bool{}
 	for _, kb := range kbs {
@@ -424,7 +426,9 @@ func (s *Service) loadQualityRowsV3(
 		return nil, nil, false, time.Time{}, time.Time{}, err
 	}
 
-	s.enrichQualityV3(ctx, p.TenantID, rows)
+	if err := s.enrichQualityV3(ctx, p.TenantID, rows); err != nil {
+		return nil, nil, false, time.Time{}, time.Time{}, err
+	}
 
 	// Permanently excluded ("deleted") samples never appear in any list, stat, or overview.
 	kept := rows[:0]
@@ -666,9 +670,9 @@ func parseQualityInboxV3(
 	return row, true
 }
 
-func (s *Service) enrichQualityV3(ctx context.Context, tenant uint64, rows []qualityRow) {
+func (s *Service) enrichQualityV3(ctx context.Context, tenant uint64, rows []qualityRow) error {
 	if len(rows) == 0 {
-		return
+		return nil
 	}
 	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
 	for i := 0; i < len(rows); i += 80 {
@@ -678,25 +682,25 @@ func (s *Service) enrichQualityV3(ctx context.Context, tenant uint64, rows []qua
 			ids = append(ids, r.ID)
 		}
 		var reviews []qualityReview
-		if quiet.Model(&qualityReview{}).
+		if err := quiet.Model(&qualityReview{}).
 			Where("tenant_id = ? AND message_id IN ?", tenant, ids).
-			Find(&reviews).
-			Error == nil {
-			byMsg := map[string]qualityReview{}
-			for _, rv := range reviews {
-				if prev, exists := byMsg[rv.MessageID]; !exists {
-					byMsg[rv.MessageID] = rv
-				} else {
-					byMsg[rv.MessageID] = mergeQualityReviewRows(prev, rv)
-				}
+			Find(&reviews).Error; err != nil {
+			return err
+		}
+		byMsg := map[string]qualityReview{}
+		for _, rv := range reviews {
+			if prev, exists := byMsg[rv.MessageID]; !exists {
+				byMsg[rv.MessageID] = rv
+			} else {
+				byMsg[rv.MessageID] = mergeQualityReviewRows(prev, rv)
 			}
-			for j := range window {
-				if rv, ok := byMsg[window[j].ID]; ok {
-					view := rv.view()
-					window[j].Review = &view
-					if rv.GroupID != "" && window[j].SourceType != "dm" {
-						window[j].GroupKey = rv.GroupID
-					}
+		}
+		for j := range window {
+			if rv, ok := byMsg[window[j].ID]; ok {
+				view := rv.view()
+				window[j].Review = &view
+				if rv.GroupID != "" && window[j].SourceType != "dm" {
+					window[j].GroupKey = rv.GroupID
 				}
 			}
 		}
@@ -730,8 +734,11 @@ func (s *Service) enrichQualityV3(ctx context.Context, tenant uint64, rows []qua
 				}
 			}
 		}
-		_ = s.markUnavailableQualitySources(ctx, tenant, window)
+		if err := s.markUnavailableQualitySources(ctx, tenant, window); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func qualityMatchesV3(row qualityRow, outcome string) bool {

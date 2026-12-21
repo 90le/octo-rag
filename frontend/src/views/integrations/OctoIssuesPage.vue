@@ -221,7 +221,9 @@ function onCoverage(v: { sampleSize: number; analyzedCount: number; truncated: b
   coverage.value = v
 }
 
+let reportCountVersion = 0
 function onRunsUpdated(attentionCount: number) {
+  reportCountVersion++
   counts.pendingReports = attentionCount
 }
 
@@ -237,9 +239,12 @@ async function refreshCounts() {
   // Mounted OctoWorkbenchView already fetches workbenchSummary for 'overview'
   // and keeps parent counts/coverage updated via @counts-updated / @coverage-updated.
   const needSummary = activeView.value !== 'overview'
+  const countVersion = ++reportCountVersion
   const [wbRes, runsRes] = await Promise.allSettled([
     needSummary ? workbenchSummary(resolveScopeQuery(opsScope)) : Promise.resolve(null),
-    listAllReportRuns(),
+    // The reports view emits the tenant-wide total with its own page.
+    // Elsewhere fetch just one row to read the same aggregate.
+    activeView.value === 'reports' ? Promise.resolve(null) : listAllReportRuns('', '', 0, 1),
   ])
   if (version !== generation) return
   if (wbRes.status === 'fulfilled' && wbRes.value && wbRes.value.data) {
@@ -252,10 +257,9 @@ async function refreshCounts() {
       truncated: Boolean(d.truncated),
     }
   }
-  if (runsRes.status === 'fulfilled' && runsRes.value.data) {
-    counts.pendingReports = runsRes.value.data.filter((r) =>
-      ['pending', 'failed', 'uncertain'].includes(r.status),
-    ).length
+  if (countVersion === reportCountVersion && runsRes.status === 'fulfilled' &&
+      typeof runsRes.value?.attention_total === 'number') {
+    counts.pendingReports = runsRes.value.attention_total
   }
 }
 

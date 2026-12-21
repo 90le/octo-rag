@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { reactive } from 'vue'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import { fixture, flush } from '../../../test-utils/vueFixture.ts'
 import { createDefaultScope, resolveScopeQuery, selectedReportDates } from './useOctoOpsScope'
 
@@ -8,13 +11,15 @@ function reportsFixture(t: TestContext) {
   const f = fixture(t)
   const calls: Array<{ id: string; dates: object }> = []
   const notices: string[] = []
+  const updates: number[] = []
   const opsScope = reactive(createDefaultScope())
   const row = { id: 'weekly', period: 'previous_week' }
   const api = {
     issueReport: async () => ({ data: { total: 1 } }),
     workbenchSummary: async () => ({ data: {} }),
     listReportSchedules: async () => ({ data: [row] }),
-    listAllReportRuns: async () => ({ data: [] as Array<{ id: string }> }),
+    listAllReportRuns: async (_status: string, _schedule: string, _offset: number, _limit: number):
+      Promise<{ data: Array<{ id: string; status?: string }>; total?: number; attention_total?: number }> => ({ data: [] }),
     generateReportRun: async (id: string, dates: object) => {
       calls.push({ id, dates })
       return { data: { status: 'pending' } }
@@ -28,8 +33,8 @@ function reportsFixture(t: TestContext) {
     'tdesign-vue-next': { MessagePlugin: { success: record, warning: record, error: record } },
     '@/api/octo-business': api,
     './useOctoOpsScope': { opsScope, resolveScopeQuery, selectedReportDates },
-  }, { scopes: [], bots: [], kbs: [] })
-  return { vm, close, calls, notices, row, opsScope, api }
+  }, { scopes: [], bots: [], kbs: [], onRunsUpdated: (count: number) => updates.push(count) })
+  return { vm, close, calls, notices, row, opsScope, api, updates }
 }
 
 test('subscription generation keeps the default period and accepts an explicit custom date range', async t => {
@@ -89,4 +94,77 @@ test('a pending destination can still be approved when an earlier destination ne
   }
   assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [{ status: 'sending' }] }), false)
   assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [] }), true)
+})
+
+test('report history requests one bounded page and encodes the selected schedule and status', () => {
+  const source = readFileSync(new URL('../../../api/octo-business.ts', import.meta.url), 'utf8')
+  const api: Record<string, any> = {}
+  runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, {
+    exports: api, URLSearchParams,
+    require: (name: string) => {
+      assert.equal(name, '@/utils/request')
+      return { get: (url: string) => url }
+    },
+  })
+  assert.equal(api.listAllReportRuns(), '/api/v1/octo/business/report-runs?offset=0&limit=20')
+  const path = api.listAllReportRuns('uncertain', 'weekly & team', 20, 20)
+  const query = new URLSearchParams(path.split('?')[1])
+  assert.deepEqual(Object.fromEntries(query), {
+    status: 'uncertain', schedule_id: 'weekly & team', offset: '20', limit: '20',
+  })
+})
+
+test('history pages retain filters while attention badges use the tenant aggregate', async t => {
+  const { vm, api, updates } = reportsFixture(t)
+  await flush()
+  const pages: unknown[][] = []
+  api.listAllReportRuns = async (status, schedule, offset, limit) => {
+    pages.push([status, schedule, offset, limit])
+    return { data: [{ id: String(offset), status }], total: 43, attention_total: 59 }
+  }
+  vm.historyStatus = 'uncertain'
+  vm.historyScheduleId = 'weekly'
+  await vm.resetHistoryPage()
+  await vm.changeHistoryPage(3)
+  assert.equal(vm.historyTotal, 43)
+  assert.equal(vm.runs[0].id, '40')
+  assert.equal(vm.attentionRunsCount, 59)
+  assert.deepEqual(updates, [59, 59])
+  vm.historyStatus = 'sent'
+  await vm.resetHistoryPage()
+  assert.equal(vm.historyPage, 1)
+  assert.equal(vm.attentionRunsCount, 59)
+  assert.deepEqual(pages, [
+    ['uncertain', 'weekly', 0, 20],
+    ['uncertain', 'weekly', 40, 20],
+    ['sent', 'weekly', 0, 20],
+  ])
+})
+
+test('history recovers a removed last page, rejects stale totals and clears controls on denial', async t => {
+  const { vm, api, updates, notices } = reportsFixture(t)
+  await flush()
+  let finish!: (page: { data: { id: string }[]; total: number; attention_total: number }) => void
+  api.listAllReportRuns = () => new Promise(resolve => { finish = resolve })
+  const pending = vm.changeHistoryPage(2)
+  const offsets: number[] = []
+  api.listAllReportRuns = async (_status, _schedule, offset) => {
+    offsets.push(offset)
+    return { data: offset ? [] : [{ id: 'current' }], total: 20, attention_total: 0 }
+  }
+  await vm.loadRuns()
+  finish({ data: [{ id: 'stale' }], total: 21, attention_total: 9 })
+  await pending
+  assert.deepEqual(offsets, [20, 0])
+  assert.equal(vm.historyPage, 1)
+  assert.equal(vm.runs[0].id, 'current')
+  assert.deepEqual(updates, [0])
+  api.listAllReportRuns = async () => { throw new Error('denied') }
+  await vm.loadRuns()
+  assert.equal(vm.runs.length, 0)
+  assert.equal(vm.historyTotal, 0)
+  assert.deepEqual(notices, ['octoWorkspace.historyFailed'])
+  assert.deepEqual(updates, [0], 'denied history does not report a fabricated aggregate')
 })

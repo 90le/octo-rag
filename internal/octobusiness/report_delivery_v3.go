@@ -2,6 +2,7 @@ package octobusiness
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -197,7 +198,7 @@ func (h *Handler) BotDeliveryTargets(c *gin.Context) {
 		out, err = h.service.fallbackBotDeliveryTargets(ctx, p.TenantID, channelID)
 	}
 	if err == nil && out != nil {
-		out.DMCandidates = h.service.collectDMCandidates(ctx, p.TenantID, channelID, out.DMCandidates)
+		out.DMCandidates, err = h.service.collectDMCandidates(ctx, p.TenantID, channelID, out.DMCandidates)
 	}
 	respond(c, out, err)
 }
@@ -251,15 +252,27 @@ func (s *Service) fallbackBotDeliveryTargets(
 	// one reader that handles both forms.
 	accountID := octoChannelAccountID(ch.Credentials)
 
-	var scopes []octointegration.Scope
-	_ = quiet.Where("tenant_id = ? AND account_id = ?", tenant, accountID).
-		Order("group_id, subarea_id").
-		Find(&scopes).
-		Error
+	if accountID == "" {
+		return nil, ErrDenied
+	}
+	// Count only live read bindings in the same workspace. A child may inherit
+	// its own group's reads, never its management grants or another bot's scopes.
+	var scopes []struct {
+		octointegration.Scope
+		KBCount int
+	}
+	if err := quiet.Table("octo_scopes AS sc").
+		Select("sc.id, sc.group_id, sc.subarea_id, sc.display_name, sc.inherit_parent, COUNT(DISTINCT kb.id) AS kb_count").
+		Joins("LEFT JOIN octo_scopes AS parent ON sc.inherit_parent AND sc.subarea_id <> '' AND parent.tenant_id = sc.tenant_id AND parent.account_id = sc.account_id AND parent.group_id = sc.group_id AND parent.subarea_id = ''").
+		Joins("LEFT JOIN octo_scope_bindings AS b ON b.tenant_id = sc.tenant_id AND (b.scope_id = sc.id OR b.scope_id = parent.id)").
+		Joins("LEFT JOIN knowledge_bases AS kb ON kb.id = b.knowledge_base_id AND kb.tenant_id = sc.tenant_id AND kb.deleted_at IS NULL").
+		Where("sc.tenant_id = ? AND sc.account_id = ?", tenant, accountID).
+		Group("sc.id, sc.group_id, sc.subarea_id, sc.display_name, sc.inherit_parent").
+		Order("sc.group_id, sc.subarea_id").Scan(&scopes).Error; err != nil {
+		return nil, err
+	}
 	groups := make([]BotDeliveryGroup, 0, len(scopes))
-	store := octointegration.NewStore(s.db)
 	for _, sc := range scopes {
-		eff, _ := store.Effective(ctx, tenant, sc.ID)
 		kind := "主群"
 		key := "group:" + sc.GroupID
 		if sc.SubareaID != "" {
@@ -272,7 +285,7 @@ func (s *Service) fallbackBotDeliveryTargets(
 			SubareaID:    sc.SubareaID,
 			Kind:         kind,
 			Label:        sc.DisplayName,
-			BoundKBCount: len(eff),
+			BoundKBCount: sc.KBCount,
 			Inherited:    sc.InheritParent && sc.SubareaID != "",
 		})
 	}
@@ -290,7 +303,7 @@ func (s *Service) collectDMCandidates(
 	tenant uint64,
 	channelID string,
 	existing []BotDMCandidate,
-) []BotDMCandidate {
+) ([]BotDMCandidate, error) {
 	quiet := s.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
 	seen := map[string]bool{}
 	out := make([]BotDMCandidate, 0, len(existing)+12)
@@ -303,52 +316,54 @@ func (s *Service) collectDMCandidates(
 	// 1. Recent private DM senders seen by this Bot channel (capped at 15 so contacts are never starved)
 	var inbox []struct{ Input string }
 	recentAdded := 0
-	if quiet.Table("octo_message_inbox").Select("input").
+	if err := quiet.Table("octo_message_inbox").Select("input").
 		Where("tenant_id = ? AND channel_id = ?", tenant, channelID).
-		Order("created_at DESC").Limit(120).Find(&inbox).Error == nil {
-		for _, row := range inbox {
-			var in struct {
-				UserID, UserName, ChatType string
-			}
-			if json.Unmarshal([]byte(row.Input), &in) == nil && in.ChatType == "direct" && in.UserID != "" &&
-				!seen[in.UserID] {
-				seen[in.UserID] = true
-				out = append(out, BotDMCandidate{
-					UID:    in.UserID,
-					Name:   firstNonEmpty(in.UserName, in.UserID),
-					Source: "recent_dm",
-				})
-				recentAdded++
-				if recentAdded >= 15 {
-					break
-				}
+		Order("created_at DESC").Limit(120).Find(&inbox).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range inbox {
+		var in struct {
+			UserID, UserName, ChatType string
+		}
+		if json.Unmarshal([]byte(row.Input), &in) == nil && in.ChatType == "direct" && in.UserID != "" &&
+			!seen[in.UserID] {
+			seen[in.UserID] = true
+			out = append(out, BotDMCandidate{
+				UID:    in.UserID,
+				Name:   firstNonEmpty(in.UserName, in.UserID),
+				Source: "recent_dm",
+			})
+			recentAdded++
+			if recentAdded >= 15 {
+				break
 			}
 		}
 	}
 	// 2. Configured KB contacts in this tenant
 	var contacts []Contact
-	if quiet.Where("tenant_id = ?", tenant).Order("is_default DESC, name").Limit(50).Find(&contacts).Error == nil {
-		for _, c := range contacts {
-			if c.UID != "" {
-				if seen[c.UID] {
-					// Upgrade existing raw-UID name with configured contact name when available.
-					for i := range out {
-						if out[i].UID == c.UID && (out[i].Name == "" || out[i].Name == out[i].UID) &&
-							strings.TrimSpace(c.Name) != "" {
-							out[i].Name = strings.TrimSpace(c.Name)
-						}
+	if err := quiet.Where("tenant_id = ?", tenant).Order("is_default DESC, name").Limit(50).Find(&contacts).Error; err != nil {
+		return nil, err
+	}
+	for _, c := range contacts {
+		if c.UID != "" {
+			if seen[c.UID] {
+				// Upgrade existing raw-UID name with configured contact name when available.
+				for i := range out {
+					if out[i].UID == c.UID && (out[i].Name == "" || out[i].Name == out[i].UID) &&
+						strings.TrimSpace(c.Name) != "" {
+						out[i].Name = strings.TrimSpace(c.Name)
 					}
-					continue
 				}
-				seen[c.UID] = true
-				out = append(out, BotDMCandidate{
-					UID:    c.UID,
-					Name:   firstNonEmpty(c.Name, c.UID),
-					Source: "contact",
-				})
-				if len(out) >= 40 {
-					break
-				}
+				continue
+			}
+			seen[c.UID] = true
+			out = append(out, BotDMCandidate{
+				UID:    c.UID,
+				Name:   firstNonEmpty(c.Name, c.UID),
+				Source: "contact",
+			})
+			if len(out) >= 40 {
+				break
 			}
 		}
 	}
@@ -368,7 +383,7 @@ func (s *Service) collectDMCandidates(
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // CreateAdhocReportRun queues an on-demand report snapshot with multi-target
@@ -504,38 +519,96 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 	p, _ := currentPrincipal(ctx)
 	status := c.Query("status")
 	scheduleID := c.Query("schedule_id")
-	q := h.service.db.WithContext(ctx).Omit("snapshot").Where("tenant_id = ?", p.TenantID)
-	if status != "" {
-		q = q.Where("status = ?", status)
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", c.DefaultQuery("page_size", "100")))
+	if err != nil || limit < 1 || limit > 200 {
+		respond(c, nil, ErrInvalid)
+		return
 	}
-	if scheduleID != "" {
-		q = q.Where("schedule_id = ?", scheduleID)
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 || page > 100000 {
+		respond(c, nil, ErrInvalid)
+		return
 	}
-	var runs []ReportRun
-	if err := q.Order("due_at DESC, id DESC").Limit(100).Find(&runs).Error; err != nil {
+	offset, err := strconv.Atoi(c.DefaultQuery("offset", strconv.Itoa((page-1)*limit)))
+	if err != nil || offset < 0 || offset > 20000000 {
+		respond(c, nil, ErrInvalid)
+		return
+	}
+	// Use one read snapshot and cutoff for counts, page selection and receipts.
+	db := h.service.db.WithContext(ctx)
+	options := &sql.TxOptions{ReadOnly: true}
+	if db.Name() == "postgres" {
+		options.Isolation = sql.LevelRepeatableRead
+	}
+	now := time.Now().UTC()
+	var totals struct{ Total, Attention int64 }
+	var out []ReportRunViewV3
+	err = db.Transaction(func(tx *gorm.DB) error {
+		stale := tx.Model(&ReportRunDelivery{}).Select("run_id").
+			Where("tenant_id=? AND status='sending'", p.TenantID)
+		cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+		if tx.Name() == "sqlite" {
+			stale = stale.Where("julianday(updated_at)<julianday(?)", cutoff)
+		} else {
+			stale = stale.Where("updated_at < ?", cutoff)
+		}
+		effective := gorm.Expr("CASE WHEN id IN (?) THEN 'uncertain' ELSE status END", stale)
+		runs := tx.Model(&ReportRun{}).Where("tenant_id = ?", p.TenantID)
+		statuses := runs.Session(&gorm.Session{}).Select("? AS effective_status, schedule_id", effective)
+		if err := tx.Table("(?) AS summary", statuses).Select(
+			"COUNT(CASE WHEN (?='' OR effective_status=?) AND (?='' OR schedule_id=?) THEN 1 END) AS total, "+
+				"COUNT(CASE WHEN effective_status IN ('pending','failed','uncertain') THEN 1 END) AS attention",
+			status, status, scheduleID, scheduleID).Scan(&totals).Error; err != nil {
+			return err
+		}
+		if status != "" {
+			runs = runs.Where("? = ?", effective, status)
+		}
+		if scheduleID != "" {
+			runs = runs.Where("schedule_id = ?", scheduleID)
+		}
+		var pageRows []ReportRun
+		if err := runs.Omit("snapshot").Order("due_at DESC, id DESC").Offset(offset).Limit(limit).Find(&pageRows).Error; err != nil {
+			return err
+		}
+		var viewErr error
+		out, viewErr = reportRunViews(tx, p, pageRows, now)
+		return viewErr
+	}, options)
+	if err != nil {
 		respond(c, nil, err)
 		return
 	}
+	c.JSON(200, gin.H{"success": true, "data": out, "total": totals.Total, "attention_total": totals.Attention, "offset": offset, "limit": limit})
+}
+
+func reportRunViews(db *gorm.DB, p Principal, runs []ReportRun, now time.Time) ([]ReportRunViewV3, error) {
 	schedMap := map[string]ReportSchedule{}
-	var scheds []ReportSchedule
-	_ = h.service.db.WithContext(ctx).Where("tenant_id = ?", p.TenantID).Find(&scheds).Error
-	for _, sc := range scheds {
-		hydrateScheduleTargets(&sc)
-		schedMap[sc.ID] = sc
-	}
 	runIDs := make([]string, 0, len(runs))
+	scheduleIDs := make([]string, 0, len(runs))
 	for _, r := range runs {
 		runIDs = append(runIDs, r.ID)
+		scheduleIDs = append(scheduleIDs, r.ScheduleID)
 	}
 	delivByRun := map[string][]ReportRunDelivery{}
 	if len(runIDs) > 0 {
+		var scheds []ReportSchedule
+		if err := db.Select("id,name,sender_channel_id,channel_id,template").
+			Where("tenant_id = ? AND id IN ?", p.TenantID, scheduleIDs).Find(&scheds).Error; err != nil {
+			return nil, err
+		}
+		for _, sc := range scheds {
+			hydrateScheduleTargets(&sc)
+			schedMap[sc.ID] = sc
+		}
 		var rows []ReportRunDelivery
-		if h.service.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
+		if err := db.
 			Where("tenant_id = ? AND run_id IN ?", p.TenantID, runIDs).
-			Order("created_at ASC, id ASC").Find(&rows).Error == nil {
-			for _, d := range rows {
-				delivByRun[d.RunID] = append(delivByRun[d.RunID], d)
-			}
+			Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, d := range rows {
+			delivByRun[d.RunID] = append(delivByRun[d.RunID], d)
 		}
 	}
 	out := make([]ReportRunViewV3, 0, len(runs))
@@ -551,7 +624,7 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 		}
 		sender := sc.SenderChannelID
 		ds := delivByRun[r.ID]
-		projectInterruptedReportDeliveries(&r, ds, time.Now().UTC())
+		projectInterruptedReportDeliveries(&r, ds, now)
 		if sender == "" && len(ds) > 0 {
 			sender = ds[0].SenderChannel
 		}
@@ -566,7 +639,7 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 			Deliveries:      ds,
 		})
 	}
-	respond(c, out, nil)
+	return out, nil
 }
 
 // SendReportRunV3 approves and delivers a pending ad-hoc or multi-target run

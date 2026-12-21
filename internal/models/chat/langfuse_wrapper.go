@@ -86,7 +86,19 @@ func (l *langfuseChat) ChatStream(ctx context.Context, messages []Message, opts 
 		var firstToken bool
 		var streamErr error
 
-		for resp := range ch {
+	forward:
+		for {
+			var resp types.StreamResponse
+			select {
+			case <-ctx.Done():
+				streamErr = ctx.Err()
+				break forward
+			case next, ok := <-ch:
+				if !ok {
+					break forward
+				}
+				resp = next
+			}
 			if resp.ResponseType == types.ResponseTypeError {
 				streamErr = fmt.Errorf("%s", resp.Content)
 			}
@@ -117,7 +129,10 @@ func (l *langfuseChat) ChatStream(ctx context.Context, messages []Message, opts 
 			if resp.FinishReason != "" {
 				finishReason = resp.FinishReason
 			}
-			wrapped <- resp
+			if err := sendChatChunk(ctx, wrapped, resp); err != nil {
+				streamErr = err
+				break
+			}
 		}
 
 		output := buildLangfuseGenerationOutput(
