@@ -2,6 +2,7 @@
 
 import logging
 import os
+import selectors
 import signal
 import subprocess
 import sys
@@ -11,6 +12,36 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+# antiword writes the extracted document to stdout. Diagnostics are much smaller.
+MAX_STDOUT = 16 << 20
+MAX_STDERR = 1 << 20
+
+
+def _read_output(process: subprocess.Popen, timeout: float) -> tuple[bytes, bytes]:
+    """Drain both converter pipes concurrently, with one deadline including wait."""
+    deadline = time.monotonic() + timeout
+    stdout, stderr = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ, (stdout, MAX_STDOUT))
+        selector.register(process.stderr, selectors.EVENT_READ, (stderr, MAX_STDERR))
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            for key, _ in selector.select(remaining):
+                buffer, limit = key.data
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fd)
+                    key.fileobj.close()
+                elif len(buffer) + len(chunk) > limit:
+                    raise ValueError("Converter output exceeds limit")
+                else:
+                    buffer.extend(chunk)
+    process.wait(timeout=max(0, deadline - time.monotonic()))
+    return bytes(stdout), bytes(stderr)
 
 
 class SandboxExecutor:
@@ -62,9 +93,9 @@ class SandboxExecutor:
         process_group_id = process.pid if is_posix else None
 
         try:
-            stdout, stderr = process.communicate(timeout=self.default_timeout)
+            stdout, stderr = _read_output(process, timeout=self.default_timeout)
             return stdout, stderr, process.returncode
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
             # Terminate the POSIX process group (or the direct child elsewhere),
             # then reap with a bounded wait. Do not drain pipes here:
             # communicate() waits for EOF and can hang if a descendant left
@@ -73,6 +104,8 @@ class SandboxExecutor:
                 self._kill_timed_out_command(process, process_group_id)
             finally:
                 self._reap_timed_out_process(process)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise RuntimeError("Converter output failed or exceeded limit") from exc
             raise RuntimeError(
                 f"Command execution timeout after {self.default_timeout} seconds"
             )

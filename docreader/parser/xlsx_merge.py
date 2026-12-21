@@ -9,6 +9,8 @@ import zipfile
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from io import BytesIO
 
+from docreader.parser.excel_limits import ExcelLimits
+
 logger = logging.getLogger(__name__)
 
 # --- Percentage number formats (opt-in) --------------------------------------
@@ -199,6 +201,9 @@ def fill_merged_cells_xlsx(
     from openpyxl import load_workbook
 
     wb = load_workbook(BytesIO(content), data_only=True)
+    # Merging a long master value can create a much larger worksheet XML
+    # before pandas ever sees it. Budget every expanded cell across sheets.
+    remaining_chars = ExcelLimits().characters
     changed = False
     materialized_cells = 0
     hinted_cells = 0
@@ -221,6 +226,12 @@ def fill_merged_cells_xlsx(
             master = ws.cell(merge_range.min_row, merge_range.min_col)
             master_value = master.value
             master_is_text = master.data_type == "s"
+            if master_value is not None:
+                width = merge_range.max_col - merge_range.min_col + 1
+                height = merge_range.max_row - merge_range.min_row + 1
+                remaining_chars -= len(str(master_value)) * width * height
+                if remaining_chars < 0:
+                    raise ValueError("Excel merged text exceeds character limit")
             ws.unmerge_cells(str(merge_range))
             for row in range(merge_range.min_row, merge_range.max_row + 1):
                 for col in range(merge_range.min_col, merge_range.max_col + 1):

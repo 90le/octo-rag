@@ -545,6 +545,7 @@ func (h *Handler) GetReportRunV3(c *gin.Context) {
 	_ = h.service.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
 		Where("tenant_id = ? AND run_id = ?", p.TenantID, run.ID).
 		Order("created_at ASC, id ASC").Find(&deliveries).Error
+	projectInterruptedReportDeliveries(&run, deliveries, time.Now().UTC())
 	if sender == "" && len(deliveries) > 0 {
 		sender = deliveries[0].SenderChannel
 	}
@@ -615,11 +616,25 @@ func (s *Service) resolveUncertainReportDelivery(
 	if idx < 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if deliveries[idx].Status != "uncertain" {
-		return nil, ErrConflict
-	}
 	now := time.Now().UTC()
 	d := &deliveries[idx]
+	if d.Status == "sending" {
+		// An operator may arrive before the next scheduled recovery sweep.
+		cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+		rows, err := s.recoverReportDelivery(ctx, p, &run, *d, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if rows[i].ID == deliveryID {
+				d = &rows[i]
+				break
+			}
+		}
+	}
+	if d.Status != "uncertain" {
+		return nil, ErrConflict
+	}
 	d.Status = resolution
 	d.UpdatedAt = now
 	if resolution == "sent" {
@@ -631,36 +646,7 @@ func (s *Service) resolveUncertainReportDelivery(
 		d.ErrorCode = "confirmed_undelivered"
 		d.ErrorMessage = firstNonEmpty(note, "人工核对原会话未收到，允许单目标重发")
 	}
-	agg := "sent"
-	for _, item := range deliveries {
-		if item.Status == "uncertain" {
-			agg = "uncertain"
-			break
-		}
-		if item.Status == "failed" {
-			agg = "failed"
-		} else if item.Status == "pending" && agg == "sent" {
-			agg = "pending"
-		}
-	}
-	run.Status = agg
-	run.UpdatedAt = now
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&ReportRunDelivery{}).Where("tenant_id = ? AND id = ?", p.TenantID, d.ID).
-			Updates(map[string]any{
-				"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
-				"error_message": d.ErrorMessage, "sent_at": d.SentAt, "updated_at": d.UpdatedAt,
-			}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&ReportRun{}).Where("tenant_id = ? AND id = ?", p.TenantID, run.ID).
-			Updates(map[string]any{"status": run.Status, "updated_at": run.UpdatedAt}).Error; err != nil {
-			return err
-		}
-		return audit(tx, p, "octo.report.delivery_resolved", run.ID, map[string]string{
-			"delivery_id": d.ID, "resolution": resolution,
-		})
-	})
+	deliveries, err := s.saveReportDelivery(ctx, p, &run, *d, "uncertain", d.AttemptCount, nil)
 	if err != nil {
 		return nil, err
 	}

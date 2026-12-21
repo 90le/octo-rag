@@ -1713,6 +1713,7 @@ export default {
     moveConfirm: '确认移动',
     moveConfirmTitle: '确认移动设置',
     moveStarted: '移动任务已提交',
+    taskProgressUnavailable: '无法继续查询任务进度，请刷新页面核对结果。',
     moveFailed: '移动失败',
     moveCompleted: '移动完成',
     moveCompletedWithErrors: '移动完成：{success} 成功，{failed} 失败',

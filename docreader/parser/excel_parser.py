@@ -21,6 +21,7 @@ from docreader.parser.excel_convert import (
     engine_for_format,
     normalize_excel_bytes,
 )
+from docreader.parser.excel_limits import ExcelLimits
 from docreader.parser.office_format import is_ole_compound
 from docreader.parser.xlsx_merge import fill_merged_cells_xlsx
 from docreader.parser.xlsx_repair import (
@@ -107,6 +108,7 @@ class ExcelParser(BaseParser):
         source_blocks: List[dict] = []
         start, end = 0, 0
 
+        limits = ExcelLimits()
         with _open_excel_file(
             content,
             file_type=self.file_type,
@@ -114,11 +116,16 @@ class ExcelParser(BaseParser):
         ) as excel_file:
             # Process each sheet in the Excel file
             for excel_sheet_name in excel_file.sheet_names:
+                limits.check_legacy_sheet(excel_file, excel_sheet_name)
                 df = _read_sheet_dataframe(
                     excel_file,
                     excel_sheet_name,
                     xlsx_first_row_as_header=self.xlsx_first_row_as_header,
                 )
+                if excel_file.engine == "xlrd" and excel_file.book.on_demand:
+                    excel_file.book.unload_sheet(excel_sheet_name)
+                limits.check(*df.shape)
+                limits.used += df.size
                 # Process each row in the DataFrame. The index is the 0-based
                 # sheet row (rows are read from row 1 and skipped rows keep
                 # their labels), so index + 1 is the row number users see.
@@ -129,7 +136,11 @@ class ExcelParser(BaseParser):
                     # no pairs and is skipped below.
                     for k, v in row.items():
                         if pd.notna(v) and v != "" and not _is_image_function(v):
-                            page_content.append(f"{k}: {v}")
+                            pair = f"{k}: {v}"
+                            limits.characters -= len(pair) + 1
+                            if limits.characters < 0:
+                                raise ValueError("Excel extracted text exceeds character limit")
+                            page_content.append(pair)
 
                     # Skip rows with no valid content
                     if not page_content:
@@ -162,6 +173,7 @@ class ExcelParser(BaseParser):
                             }
                         )
                     start = end
+                del df
 
         # Combine all text and return as Document
         return Document(
@@ -192,7 +204,7 @@ def _read_sheet_dataframe(
     )
     if xlsx_first_row_as_header and len(df.index) >= 2:
         df.columns = _stable_header_labels(df.iloc[0].tolist())
-        return df.iloc[1:].copy()
+        return df.iloc[1:]
 
     df.columns = [get_column_letter(idx + 1) for idx in range(len(df.columns))]
     return df
@@ -242,12 +254,8 @@ def _parse_optional_bool(value: Any) -> bool | None:
 
 
 def _prepare_xlsx_bytes(data: bytes, percent_as_text: bool | None = None) -> bytes:
-    repaired = repair_xlsx_bytes(data)
-    if repaired is not None:
-        data = repaired
-    readable = strip_unreadable_ranges_xlsx(data)
-    if readable is not None:
-        data = readable
+    data = repair_xlsx_bytes(data) or data
+    data = strip_unreadable_ranges_xlsx(data) or data
     try:
         return fill_merged_cells_xlsx(data, percent_as_text=percent_as_text)
     except TypeError:
@@ -274,7 +282,7 @@ def _open_excel_file(
     # never an arbitrary document or a broken OOXML archive.
     if (file_type or "").lower().lstrip(".") == "et" and is_ole_compound(content):
         try:
-            return pd.ExcelFile(BytesIO(content), engine=engine_for_format("xls"))
+            return pd.ExcelFile(BytesIO(content), engine="xlrd", engine_kwargs={"on_demand": True, "ragged_rows": True})
         except MemoryError:
             raise
         except Exception:
@@ -308,6 +316,8 @@ def _open_excel_file(
             data = _prepare_xlsx_bytes(data, percent_as_text=percent_as_text)
             engine = "openpyxl"
         try:
+            if engine == "xlrd":
+                return pd.ExcelFile(BytesIO(data), engine=engine, engine_kwargs={"on_demand": True, "ragged_rows": True})
             return pd.ExcelFile(BytesIO(data), engine=engine)
         except ImportError as exc:
             raise ValueError(

@@ -490,5 +490,5 @@ func (s *Service) recoverInterruptedReports(ctx context.Context, now time.Time) 
 			return err
 		}
 	}
-	return nil
+	return s.recoverInterruptedReportDeliveries(ctx, cutoff)
 }

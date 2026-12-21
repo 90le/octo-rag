@@ -51,7 +51,7 @@ def _serve(control):
             port = add_port("127.0.0.1:0")
             return port
 
-        def wait():
+        def wait(timeout=None):
             # No auto-GC while idle: the completed request must reclaim itself.
             gc.collect()
             gc.disable()

@@ -5,9 +5,12 @@ from __future__ import annotations
 import io
 import logging
 import re
+import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 from typing import Callable, Dict, Iterable, Set
+
+from docreader.parser.excel_limits import ExcelLimits
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +45,16 @@ def repair_xlsx_bytes(content: bytes) -> bytes | None:
         if sst_path:
             if sst_path == SST_PART or _has_existing_shared_strings_part(zin):
                 return None
-            return _rewrite_zip(
-                zin, lambda files: _rename_shared_strings_part(files, sst_path)
-            )
+            return _rewrite_zip(zin, rename=sst_path)
         if not _package_references_shared_strings(zin, names):
             return None
         if _worksheets_use_shared_string_cells(zin, names):
             return None
-        return _rewrite_zip(zin, _strip_shared_strings_manifest)
+        return _rewrite_zip(
+            zin,
+            {"[Content_Types].xml", "xl/_rels/workbook.xml.rels"},
+            _strip_shared_strings_manifest,
+        )
 
 
 # A data validation, or a scenario list, whose ``sqref`` openpyxl cannot parse
@@ -81,6 +86,7 @@ def strip_unreadable_ranges_xlsx(content: bytes) -> bytes | None:
     if not zipfile.is_zipfile(io.BytesIO(content)):
         return None
 
+    ExcelLimits().check_xlsx(content)
     with zipfile.ZipFile(io.BytesIO(content), "r") as zin:
         sheets = sorted(
             name
@@ -100,7 +106,8 @@ def strip_unreadable_ranges_xlsx(content: bytes) -> bytes | None:
             sum(dropped.values()),
             ", ".join(f"{name} ({n})" for name, n in dropped.items()),
         )
-        return _rewrite_zip(zin, lambda files: _strip_unreadable_ranges(files, dropped))
+        del sheet
+        return _rewrite_zip(zin, set(dropped), _strip_unreadable_ranges)
 
 
 def _unreadable(element: str) -> bool:
@@ -117,15 +124,12 @@ def _unreadable(element: str) -> bool:
     return False
 
 
-def _strip_unreadable_ranges(files: Dict[str, bytes], sheets: Dict[str, int]) -> Dict[str, bytes]:
-    updated = dict(files)
-    for name in sheets:
-        sheet = updated[name].decode("utf-8")
-        sheet = _SQREF_ELEMENT_RE.sub(
-            lambda m: "" if _unreadable(m.group(0)) else m.group(0), sheet
-        )
-        updated[name] = sheet.encode("utf-8")
-    return updated
+def _strip_unreadable_ranges(_name: str, data: bytes) -> bytes:
+    sheet = data.decode("utf-8")
+    return _SQREF_ELEMENT_RE.sub(
+        lambda m: "" if _unreadable(m.group(0)) else m.group(0), sheet
+    ).encode("utf-8")
+
 
 def _has_existing_shared_strings_part(zin: zipfile.ZipFile) -> bool:
     """Respect the manifest's part name instead of renaming a valid table."""
@@ -189,44 +193,30 @@ def _worksheets_use_shared_string_cells(
     return False
 
 
-def _rename_shared_strings_part(
-    files: Dict[str, bytes], source_path: str
-) -> Dict[str, bytes]:
-    updated = dict(files)
-    updated[SST_PART] = updated.pop(source_path)
-    return updated
-
-
-def _strip_shared_strings_manifest(files: Dict[str, bytes]) -> Dict[str, bytes]:
-    updated = dict(files)
-    ct_path = "[Content_Types].xml"
-    if ct_path in updated:
-        ct = updated[ct_path].decode("utf-8")
-        ct = _SST_OVERRIDE_RE.sub("", ct)
-        updated[ct_path] = ct.encode("utf-8")
-
-    rels_path = "xl/_rels/workbook.xml.rels"
-    if rels_path in updated:
-        rels = updated[rels_path].decode("utf-8")
-        rels = _SST_REL_RE.sub("", rels)
-        updated[rels_path] = rels.encode("utf-8")
-    return updated
+def _strip_shared_strings_manifest(name: str, data: bytes) -> bytes:
+    pattern = _SST_OVERRIDE_RE if name == "[Content_Types].xml" else _SST_REL_RE
+    return pattern.sub("", data.decode("utf-8")).encode("utf-8")
 
 
 def _rewrite_zip(
     zin: zipfile.ZipFile,
-    transform: Callable[[Dict[str, bytes]], Dict[str, bytes]],
+    changed: Set[str] | None = None,
+    transform: Callable[[str, bytes], bytes] | None = None,
+    *,
+    rename: str | None = None,
 ) -> bytes:
-    files: Dict[str, bytes] = {}
-    for info in zin.infolist():
-        name = info.filename.replace("\\", "/")
-        files[name] = zin.read(info.filename)
-    files = transform(files)
-
+    # Stream untouched parts (especially large images) directly into the new
+    # archive. A transform only ever owns the current XML member.
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
-        for name, data in files.items():
-            zout.writestr(name, data)
+        for info in zin.infolist():
+            name = info.filename.replace("\\", "/")
+            if transform and changed and name in changed:
+                zout.writestr(name, transform(name, zin.read(info)))
+            else:
+                target = SST_PART if name == rename else name
+                with zin.open(info) as source, zout.open(target, "w") as dest:
+                    shutil.copyfileobj(source, dest, length=65536)
     return out.getvalue()
 
 
@@ -305,4 +295,4 @@ def _sanitize_xlsx_styles(content: bytes) -> bytes | None:
         )
 
         patched = styles[: block.start()] + patched_block + styles[block.end():]
-        return _rewrite_zip(zin, lambda files: {**files, STYLES_PART: patched})
+        return _rewrite_zip(zin, {STYLES_PART}, lambda _name, _data: patched)

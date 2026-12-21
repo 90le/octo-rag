@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pollTaskProgress } from './taskProgressPoll';
 import { useAssistantDataChange } from '@/utils/assistantDataChange';
 import { ref, onMounted, onUnmounted, watch, reactive, computed, nextTick } from "vue";
 import { MessagePlugin } from "tdesign-vue-next";
@@ -454,7 +455,8 @@ const moveSelectedTargetId = ref('');
 const moveSelectedTargetName = ref('');
 const moveMode = ref<'reuse_vectors' | 'reparse'>('reuse_vectors');
 const moveSubmitting = ref(false);
-let movePollTimer: ReturnType<typeof setInterval> | null = null;
+let cancelMovePoll: (() => void) | undefined;
+let moveGeneration = 0;
 
 // View mode (grid / list) — persisted per browser
 type DocViewMode = 'grid' | 'list';
@@ -1773,6 +1775,7 @@ const handleMoveBack = () => {
 
 const handleMoveConfirm = async () => {
   if (!moveSelectedTargetId.value || moveSubmitting.value) return;
+  const generation = ++moveGeneration;
   moveSubmitting.value = true;
   try {
     const res: any = await moveKnowledge({
@@ -1781,6 +1784,7 @@ const handleMoveConfirm = async () => {
       target_kb_id: moveSelectedTargetId.value,
       mode: moveMode.value,
     });
+    if (generation !== moveGeneration) return;
     const taskId = res.data?.task_id;
     MessagePlugin.info(t('knowledgeBase.moveStarted'));
     // Close the card menu
@@ -1796,47 +1800,48 @@ const handleMoveConfirm = async () => {
       void loadFolderTree(kbId.value);
     }
   } catch (e: any) {
+    if (generation !== moveGeneration) return;
     MessagePlugin.error(e?.message || t('knowledgeBase.moveFailed'));
     moveSubmitting.value = false;
   }
 };
 
 const startMovePoll = (taskId: string) => {
-  if (movePollTimer) clearInterval(movePollTimer);
-  movePollTimer = setInterval(async () => {
-    try {
-      const res: any = await getKnowledgeMoveProgress(taskId);
-      const data = res.data;
-      if (!data) return;
-      if (data.status === 'completed') {
-        stopMovePoll();
-        moveSubmitting.value = false;
-        const failed = data.failed || 0;
-        if (failed > 0) {
-          MessagePlugin.warning(t('knowledgeBase.moveCompletedWithErrors', { success: (data.processed || 0) - failed, failed }));
-        } else {
-          MessagePlugin.success(t('knowledgeBase.moveCompleted'));
-        }
-        resetPage(); // Reset page counter when reloading files after move completion
-        loadKnowledgeFiles(kbId.value);
-        void loadFolderTree(kbId.value);
-      } else if (data.status === 'failed') {
-        stopMovePoll();
-        moveSubmitting.value = false;
-        MessagePlugin.error(t('knowledgeBase.moveFailed'));
+  cancelMovePoll?.();
+  cancelMovePoll = pollTaskProgress(2000, async current => {
+    const res: any = await getKnowledgeMoveProgress(taskId);
+    if (!current()) return;
+    const data = res?.data;
+    if (!data?.status) throw new Error('Missing task status');
+    if (data.status === 'expired') throw new Error('Task expired');
+    if (data.status === 'completed') {
+      stopMovePoll();
+      const failed = data.failed || 0;
+      if (failed > 0) {
+        MessagePlugin.warning(t('knowledgeBase.moveCompletedWithErrors', { success: (data.processed || 0) - failed, failed }));
+      } else {
+        MessagePlugin.success(t('knowledgeBase.moveCompleted'));
       }
-    } catch {
-      // ignore poll errors
+      resetPage(); // Reset page counter when reloading files after move completion
+      loadKnowledgeFiles(kbId.value);
+      void loadFolderTree(kbId.value);
+    } else if (data.status === 'failed') {
+      stopMovePoll();
+      MessagePlugin.error(t('knowledgeBase.moveFailed'));
     }
-  }, 2000);
+  }, () => {
+    stopMovePoll();
+    MessagePlugin.warning(t('knowledgeBase.taskProgressUnavailable'));
+  });
 };
 
 const stopMovePoll = () => {
-  if (movePollTimer) {
-    clearInterval(movePollTimer);
-    movePollTimer = null;
-  }
+  moveGeneration++;
+  cancelMovePoll?.();
+  cancelMovePoll = undefined;
+  moveSubmitting.value = false;
 };
+watch(kbId, stopMovePoll, { flush: 'sync' });
 
 const manualEditorSuccess = ({ kbId: savedKbId }: { kbId: string; knowledgeId: string; status: 'draft' | 'publish' }) => {
   if (savedKbId === kbId.value && !isFAQ.value) {

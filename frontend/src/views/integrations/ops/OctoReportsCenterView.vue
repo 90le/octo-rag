@@ -556,7 +556,7 @@
                     <span v-if="d.receipt" class="mini">回执 {{ d.receipt }}</span>
                   </div>
                   <div v-if="d.error_message" class="mini mt4">{{ d.error_message }}</div>
-                  <div v-if="d.status === 'uncertain' || d.status === 'sending'" class="uncertain-box mt6">
+                  <div v-if="d.status === 'uncertain'" class="uncertain-box mt6">
                     <span class="mini">严禁自动重发：请先在 Octo 原会话核对是否已收到此报告：</span>
                     <div class="row-gap">
                       <t-button
@@ -597,7 +597,7 @@
           <div class="wiz-ft">
             <t-button variant="outline" @click="runDetailVisible = false">关闭</t-button>
             <t-button
-              v-if="activeRun.status === 'pending'"
+              v-if="canApprovePending(activeRun)"
               theme="primary"
               :loading="sendingRun"
               @click="approveSendRun(activeRun.id)"
@@ -919,6 +919,9 @@ function describeFrequency(row: ReportSchedule) {
 function countDeliv(row: ReportRunViewV3, st: string) {
   return (row.deliveries || []).filter((d) => d.status === st).length
 }
+function canApprovePending(row: ReportRunViewV3) {
+  return row.deliveries?.length ? countDeliv(row, 'pending') > 0 : row.status === 'pending'
+}
 function runTheme(st: string): 'success' | 'warning' | 'danger' | 'primary' | 'default' {
   if (st === 'sent') return 'success'
   if (st === 'pending') return 'warning'
@@ -949,8 +952,9 @@ function downloadBlob(name: string, mime: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function wrapHtmlDoc(title: string, md: string) {
-  const escaped = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${title}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#1f2329}pre{white-space:pre-wrap;background:#f5f7fa;padding:18px;border-radius:var(--app-radius-lg);border:1px solid #e5e7eb;font-family:inherit}</style></head><body><h1>${title}</h1><pre>${escaped}</pre></body></html>`
+  const escapeText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const safeTitle = escapeText(title)
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${safeTitle}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#1f2329}pre{white-space:pre-wrap;background:#f5f7fa;padding:18px;border-radius:var(--app-radius-lg);border:1px solid #e5e7eb;font-family:inherit}</style></head><body><h1>${safeTitle}</h1><pre>${escapeText(md)}</pre></body></html>`
 }
 function exportMd() {
   downloadBlob('业问-Octo运营报告.md', 'text/markdown;charset=utf-8', renderedMarkdown.value)

@@ -392,6 +392,29 @@ class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
         return ListEnginesResponse(engines=engines)
 
 
+def _wait_for_shutdown(server):
+    # Only set a flag inside the signal handler. The interrupted thread may
+    # already own a gRPC or Python synchronization lock.
+    stopping = False
+
+    def request_stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    previous = signal.signal(signal.SIGTERM, request_stop)
+    try:
+        while not stopping and server.wait_for_termination(timeout=0.25):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            logger.info("Shutting down the document reader")
+            server.stop(grace=10).wait()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
 def main():
     config.print_config()
 
@@ -433,13 +456,9 @@ def main():
     logger.info("Server started on port %d", CONFIG.grpc_port)
     logger.info("Server is ready to accept connections")
 
-    signal.signal(signal.SIGTERM, lambda _signum, _frame: server.stop(0))
     try:
-        server.wait_for_termination()
-    except KeyboardInterrupt:
-        logger.info("Received termination signal, shutting down server")
+        _wait_for_shutdown(server)
     finally:
-        server.stop(0).wait()
         servicer.close()
 
 

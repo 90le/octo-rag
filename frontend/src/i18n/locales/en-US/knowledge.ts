@@ -265,6 +265,7 @@ export default {
     moveConfirm: 'Confirm Move',
     moveConfirmTitle: 'Confirm move settings',
     moveStarted: 'Move task submitted',
+    taskProgressUnavailable: 'Could not keep checking task progress. Refresh the page to verify the result.',
     moveFailed: 'Move failed',
     moveCompleted: 'Move completed',
     moveCompletedWithErrors: 'Move completed: {success} succeeded, {failed} failed',

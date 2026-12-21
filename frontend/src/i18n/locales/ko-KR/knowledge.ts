@@ -1714,6 +1714,7 @@ export default {
     moveConfirm: '이동 확인',
     moveConfirmTitle: '이동 설정 확인',
     moveStarted: '이동 작업이 제출되었습니다',
+    taskProgressUnavailable: '작업 진행 상황을 확인할 수 없습니다. 페이지를 새로 고쳐 결과를 확인하세요.',
     moveFailed: '이동 실패',
     moveCompleted: '이동 완료',
     moveCompletedWithErrors: '이동 완료: {success}개 성공, {failed}개 실패',

@@ -69,3 +69,24 @@ test('late report and history requests cannot overwrite a newer selection', asyn
   assert.equal(vm.reportData.total, 7)
   assert.equal(vm.runs[0].id, 'latest')
 })
+
+test('export treats report titles and body as plain text', t => {
+  const { vm } = reportsFixture(t)
+  const text = '</title><script>test()</script>&'
+  const escaped = '&lt;/title&gt;&lt;script&gt;test()&lt;/script&gt;&amp;'
+  const html = vm.wrapHtmlDoc(text, text)
+  assert.ok(!html.includes('<script>'))
+  for (const tag of ['title', 'h1', 'pre']) {
+    assert.ok(html.includes('<' + tag + '>' + escaped + '</' + tag + '>'))
+  }
+})
+
+test('a pending destination can still be approved when an earlier destination needs reconciliation', t => {
+  const { vm } = reportsFixture(t)
+  for (const status of ['uncertain', 'failed']) {
+    assert.equal(vm.canApprovePending({ status, deliveries: [{ status }, { status: 'pending' }] }), true)
+    assert.equal(vm.canApprovePending({ status, deliveries: [{ status }, { status: 'sent' }] }), false)
+  }
+  assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [{ status: 'sending' }] }), false)
+  assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [] }), true)
+})

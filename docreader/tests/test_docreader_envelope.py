@@ -131,7 +131,7 @@ class DocReaderEnvelopeStartupTest(unittest.TestCase):
                 port = bind("127.0.0.1:0")
                 return port
 
-            def probe():
+            def probe(timeout=None):
                 with grpc.insecure_channel(f"127.0.0.1:{port}", options=[
                     ("grpc.max_send_message_length", 2 * limit),
                     ("grpc.max_receive_message_length", 2 * limit),
