@@ -798,18 +798,23 @@ func (h *AgentStreamHandler) handleReflection(ctx context.Context, evt event.Eve
 
 // abort records a startup failure or cancellation that may precede the
 // engine snapshot. It also discards any unpublished success event.
-func (h *AgentStreamHandler) abort() bool {
+func (h *AgentStreamHandler) abort(cancelled bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.abortLocked()
+	h.abortLocked(cancelled)
 	return h.errorSent
 }
 
-func (h *AgentStreamHandler) abortLocked() {
+func (h *AgentStreamHandler) abortLocked(cancelled bool) {
 	h.aborted = true
 	h.completionEvent = nil
 	if h.assistantMessage != nil {
 		h.assistantMessage.IsCompleted = false
+		if cancelled {
+			h.assistantMessage.RunState = types.MessageRunStateCancelled
+		} else if h.assistantMessage.RunState != types.MessageRunStateCancelled {
+			h.assistantMessage.RunState = types.MessageRunStateFailed
+		}
 	}
 }
 
@@ -831,7 +836,7 @@ func (h *AgentStreamHandler) handleError(_ context.Context, evt event.Event) err
 		return nil
 	}
 	h.errorSent = true
-	h.abortLocked()
+	h.abortLocked(false)
 	h.mu.Unlock()
 	return h.appendError(evt, data, true)
 }
@@ -934,18 +939,17 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 
 	// Update assistant message with final data
 	if data.MessageID == h.assistantMessageID {
-		h.aborted = h.aborted || data.Failed || data.Cancelled
-		if h.aborted {
-			h.completionEvent = nil
+		switch {
+		case h.aborted || data.Failed || data.Cancelled:
+			h.abortLocked(data.Cancelled)
 			if data.FinalAnswer == "" {
 				data.FinalAnswer = h.finalAnswer
 			}
-		}
-		if suspended != nil {
+		case suspended != nil:
 			h.assistantMessage.RunState = types.MessageRunStateAwaitingInput
-		} else {
+		default:
 			h.assistantMessage.RunState = ""
-			h.assistantMessage.IsCompleted = !h.aborted
+			h.assistantMessage.IsCompleted = true
 		}
 		h.assistantMessage.AgentDurationMs = data.TotalDurationMs
 

@@ -152,6 +152,7 @@ func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, r
 func (s *Service) waitForIMSandboxQuiescence(ctx context.Context, key string) error {
 	base := context.WithoutCancel(ctx)
 	var token string
+	marked := false
 	delay := time.Second
 	for attempt := 1; ; attempt++ {
 		cleanup, cancel := context.WithTimeout(base, 15*time.Second)
@@ -159,41 +160,63 @@ func (s *Service) waitForIMSandboxQuiescence(ctx context.Context, key string) er
 		cancel()
 		if err == nil {
 			if token != "" {
-				release, stop := context.WithTimeout(base, 5*time.Second)
-				defer stop()
-				cleared, releaseErr := redislock.Release(release, s.redis, key+":drain", token)
-				if releaseErr != nil {
-					return releaseErr
-				}
-				if !cleared {
-					return redislock.ErrLockOwnershipLost
-				}
+				err = s.clearIMDrainMarker(base, key, token)
 			}
-			s.quarantinedTurns.Delete(key)
-			return nil
+			if err == nil {
+				s.quarantinedTurns.Delete(key)
+				return nil
+			}
 		}
 		s.quarantinedTurns.Store(key, true)
-		if token == "" && s.redis != nil {
-			mark, stop := context.WithTimeout(base, 5*time.Second)
-			owner, markErr := redislock.NewToken()
-			if markErr == nil {
-				var ok bool
-				ok, markErr = s.redis.SetNX(mark, key+":drain", owner, 0).Result()
-				if ok {
-					token = owner
-				}
+		stopCh := s.stopCh
+		if s.redis != nil && !marked {
+			var markErr error
+			if token == "" {
+				token, markErr = redislock.NewToken()
 			}
-			stop()
-			if markErr != nil {
-				logger.Errorf(base, "[IM] failed to persist sandbox quarantine: %v", markErr)
+			if markErr == nil {
+				mark, cancelMark := context.WithTimeout(base, 5*time.Second)
+				marked, markErr = s.redis.SetNX(mark, key+":drain", token, 0).Result()
+				if !marked && markErr == nil {
+					// A reply can be lost after SET NX succeeds.
+					var current string
+					current, markErr = s.redis.Get(mark, key+":drain").Result()
+					marked = markErr == nil && current == token
+				}
+				cancelMark()
+			}
+			if !marked {
+				// Shutdown is not permission to release an unconfirmed turn.
+				// Keep renewing until either seal or quarantine succeeds.
+				stopCh = nil
+				logger.Errorf(base, "[IM] sandbox quarantine not confirmed; retaining original lease: %v", markErr)
 			}
 		}
-		logger.Warnf(base, "[IM] sandbox stop unconfirmed; retaining turn lock, attempt=%d retry=%s: %v", attempt, delay, err)
+		logger.Warnf(base, "[IM] sandbox cleanup unconfirmed; retaining turn lock, attempt=%d retry=%s: %v", attempt, delay, err)
 		select {
-		case <-s.stopCh:
+		case <-stopCh:
 			return fmt.Errorf("sandbox quarantined during shutdown: %w", err)
 		case <-time.After(delay):
 			delay = min(2*delay, time.Minute)
 		}
 	}
+}
+
+func (s *Service) clearIMDrainMarker(ctx context.Context, key, token string) error {
+	release, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cleared, err := redislock.Release(release, s.redis, key+":drain", token)
+	if cleared || err != nil {
+		return err
+	}
+	// The release reply may have been lost, or the initial SET never
+	// committed. Both are safe after a successful seal if the key is absent.
+	n, err := s.redis.Exists(release, key+":drain").Result()
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		return redislock.ErrLockOwnershipLost
+	}
+	return nil
 }

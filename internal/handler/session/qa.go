@@ -1741,7 +1741,8 @@ func (s *sseStreamContext) failAgentTurn(sessionID string) {
 	if suspended := s.streamHandler.Suspension(); suspended != nil && suspended.Detached {
 		return
 	}
-	if s.streamHandler.abort() || stderrors.Is(context.Cause(s.asyncCtx), context.Canceled) {
+	cancelled := stderrors.Is(context.Cause(s.asyncCtx), context.Canceled)
+	if s.streamHandler.abort(cancelled) || cancelled {
 		return
 	}
 	_ = s.eventBus.Emit(context.WithoutCancel(s.asyncCtx), event.Event{
@@ -2298,10 +2299,10 @@ func (h *Handler) completeAssistantMessage(
 		logger.Errorf(ctx, "Failed to persist assistant message %s: %v", assistantMessage.ID, err)
 		return err
 	}
+	h.ackBackgroundNotices(ctx, assistantMessage)
 	if userQuery == "" {
 		return nil // Stop or quick-answer failure. Do not index a partial transcript.
 	}
-	h.ackBackgroundNotices(ctx, assistantMessage)
 
 	// Asynchronously index the Q&A pair into the chat history knowledge base for vector search.
 	// Use WithoutCancel so the goroutine survives after the HTTP request context is done.
@@ -2310,7 +2311,7 @@ func (h *Handler) completeAssistantMessage(
 		go h.messageService.IndexMessageToKB(
 			indexCtx, userQuery, assistantMessage.Content, assistantMessage.ID, assistantMessage.SessionID)
 	}
-	if userQuery != "" && h.suggestionService != nil {
+	if h.suggestionService != nil {
 		go func() {
 			if _, err := h.suggestionService.EnsureFollowUps(
 				bgCtx, assistantMessage.SessionID, assistantMessage.ID, false,
@@ -2319,9 +2320,7 @@ func (h *Handler) completeAssistantMessage(
 			}
 		}()
 	}
-	if userQuery != "" {
-		go h.recordTurnMemory(bgCtx, assistantMessage, userQuery, userMessageID)
-	}
+	go h.recordTurnMemory(bgCtx, assistantMessage, userQuery, userMessageID)
 	return nil
 }
 

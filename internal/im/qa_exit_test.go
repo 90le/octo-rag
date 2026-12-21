@@ -481,3 +481,31 @@ func TestIMQALateCancellationPreservesHistory(t *testing.T) {
 		t.Fatalf("answer=%q err=%v stored=%v", answer, err, stored)
 	}
 }
+
+func TestIMQAPartialStreamErrorIsNotSuccess(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		s, a, _, _ := newFullOutputHarness("")
+		s.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+			if err := bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "incomplete"}}); err != nil {
+				return err
+			}
+			return bus.Emit(ctx, event.Event{Type: event.EventError, Data: event.ErrorData{Error: types.StreamEndedEarlyError}})
+		}}
+		session := &types.Session{ID: "s"}
+		if stream {
+			err := s.handleMessageStream(t.Context(), &IncomingMessage{Content: "q"}, session, nil, nil, nil, nil, a, a, "u", nil)
+			if err != nil || a.finalContent != imErrorFallback || a.plainReplies != 0 {
+				t.Fatalf("unexpected delivery: %q, %v", a.finalContent, err)
+			}
+		} else {
+			answer, err := s.runQA(t.Context(), session, "q", nil, nil, nil, nil, "u", nil)
+			if err == nil || answer != "" {
+				t.Fatalf("partial answer accepted: %q", answer)
+			}
+		}
+		stored := s.messageService.(*fullOutputMessageService).latestUpdate()
+		if stored == nil || stored.Content != "incomplete" || stored.IsCompleted || !stored.IsFallback || stored.RunState != types.MessageRunStateFailed {
+			t.Fatalf("partial history lost or completed: %+v", stored)
+		}
+	}
+}

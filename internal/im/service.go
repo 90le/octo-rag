@@ -3200,6 +3200,37 @@ func authorizeIMSources(ctx context.Context) error {
 	return nil
 }
 
+func markIMRunEnd(msg *types.Message, err error) {
+	msg.IsCompleted = err == nil
+	if err == nil {
+		return
+	}
+	msg.IsFallback = true
+	msg.RunState = types.MessageRunStateFailed
+	if errors.Is(err, context.Canceled) {
+		msg.RunState = types.MessageRunStateCancelled
+	}
+}
+
+// A revoked source must not survive in history, even when the model already
+// supplied text, reasoning, references or files before the last scope check.
+func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error) error {
+	if errors.Is(err, ErrScopeDenied) {
+		msg.Content = ""
+		msg.AgentSteps = nil
+		msg.KnowledgeReferences = nil
+		msg.Artifacts = nil
+	}
+	if msg.Content == "" {
+		msg.Content = imQAFailureReplyForContext(ctx, err)
+	}
+	markIMRunEnd(msg, err)
+	if updateErr := s.messageService.UpdateMessage(imOutboundContext(ctx), msg); updateErr != nil {
+		logger.Warnf(ctx, "[IM] Failed to persist QA failure: %v", updateErr)
+	}
+	return err
+}
+
 // handleMessageStream runs the QA pipeline and streams answer chunks to the IM platform
 // in real-time via the StreamSender interface. Chunks are batched at streamFlushInterval
 // to avoid API rate-limiting.
@@ -3646,13 +3677,13 @@ loop:
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
 	if err := authorizeIMSources(ctx); err != nil {
-		return err
+		return s.failIMReply(ctx, finalMsg, err)
 	}
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
 	finalDisplay := s.formatIMStreamFinal(outCtx, parts, []*types.SearchResult(finalMsg.KnowledgeReferences),
 		fileResolver)
-	if noVisibleContent || finalDisplay == "" {
+	if finalErr != nil || noVisibleContent || finalDisplay == "" {
 		fallback := imNoAnswerFallback
 		if finalErr != nil {
 			fallback = imQAFailureReplyForContext(ctx, finalErr)
@@ -3671,7 +3702,7 @@ loop:
 	answer = appendSandboxUnavailableNotice(ctx, answer)
 
 	if err := authorizeIMSources(ctx); err != nil {
-		return err
+		return s.failIMReply(ctx, finalMsg, err)
 	}
 	finalizeErr := streamer.FinalizeStream(outCtx, msg, streamID, finalDisplay)
 	if finalizeErr != nil {
@@ -3690,7 +3721,7 @@ loop:
 	var fallbackErr error
 	if finalizeErr != nil {
 		if err := authorizeIMSources(ctx); err != nil {
-			return err
+			return s.failIMReply(ctx, finalMsg, err)
 		}
 		fallbackErr = adapter.SendReply(outCtx, msg, &ReplyMessage{Content: finalDisplay, IsFinal: true})
 		if fallbackErr != nil {
@@ -3704,7 +3735,7 @@ loop:
 	}
 
 	finalMsg.Content = answer
-	finalMsg.IsCompleted = finalErr == nil
+	markIMRunEnd(finalMsg, finalErr)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
@@ -3914,16 +3945,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		cancelled := *assistantMsg
 		cancelled.Content = answerBuilder.String()
 		answerMu.Unlock()
-		if cancelled.Content == "" {
-			cancelled.Content = imQAFailureReplyForContext(ctx, ctx.Err())
+		cause := ctx.Err()
+		if authorizeIMSources(ctx) != nil {
+			cause = ErrScopeDenied
 		}
-		cancelled.IsCompleted = false
-		cancelled.IsFallback = true
-		// Use a fresh context since the original is cancelled
-		if updateErr := s.messageService.UpdateMessage(imOutboundContext(ctx), &cancelled); updateErr != nil {
-			logger.Warnf(ctx, "[IM] Failed to update cancelled assistant message: %v", updateErr)
-		}
-		return "", fmt.Errorf("QA cancelled: %w", ctx.Err())
+		return "", s.failIMReply(ctx, &cancelled, cause)
+
 	}
 
 	answerMu.Lock()
@@ -3941,13 +3968,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		finalMsg.IsFallback = true
 	}
 
-	if answer == "" && qaError != nil {
-		finalMsg.Content = imQAFailureReplyForContext(ctx, qaError)
-		finalMsg.IsCompleted = false
-		if err := s.messageService.UpdateMessage(imOutboundContext(ctx), finalMsg); err != nil {
-			logger.Warnf(ctx, "[IM] Failed to persist QA failure: %v", err)
-		}
-		return "", qaError
+	if err := authorizeIMSources(ctx); err != nil {
+		return "", s.failIMReply(ctx, finalMsg, err)
+	}
+	if qaError != nil {
+		finalMsg.Content = octoGuardStoredAnswer(ctx, answer, finalMsg)
+		return "", s.failIMReply(ctx, finalMsg, qaError)
 	}
 	if answer == "" {
 		answer = imNoAnswerFallback
@@ -3959,15 +3985,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
-	if err := authorizeIMSources(ctx); err != nil {
-		return "", err
-	}
-	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback && ctx.Err() == nil)
+	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, !wasFallback && ctx.Err() == nil)
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
 	finalMsg.Content = answer
-	finalMsg.IsCompleted = qaError == nil && ctx.Err() == nil
+	markIMRunEnd(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {

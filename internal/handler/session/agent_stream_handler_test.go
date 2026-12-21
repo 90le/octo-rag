@@ -248,6 +248,12 @@ func TestAgentTerminalSnapshotDoesNotCompleteFailedTurn(t *testing.T) {
 			h.completeStreamAssistantMessage(context.WithoutCancel(ctx), sc, "query", "user")
 			require.NotNil(t, messages.saved)
 			require.False(t, messages.saved.IsCompleted)
+			require.True(t, messages.saved.RunEnded())
+			if outcome == "cancelled" {
+				require.Equal(t, types.MessageRunStateCancelled, messages.saved.RunState)
+			} else {
+				require.Equal(t, types.MessageRunStateFailed, messages.saved.RunState)
+			}
 			if outcome != "startup" {
 				require.Equal(t, "partial", messages.saved.Content)
 				require.Len(t, messages.saved.AgentSteps, 1)

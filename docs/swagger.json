@@ -34283,7 +34283,7 @@
                     "x-agent-response": true
                 },
                 "run_state": {
-                    "description": "RunState refines an incomplete message: MessageRunStateAwaitingInput\nmeans the run ended suspended on a prompt instead of still generating.\nEmpty means IsCompleted alone describes the message.",
+                    "description": "RunState distinguishes suspended, failed and cancelled runs from an\nincomplete message that may still be generating. Empty is the legacy default.",
                     "type": "string"
                 },
                 "sandbox_checkpoint": {

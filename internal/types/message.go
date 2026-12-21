@@ -512,9 +512,8 @@ type Message struct {
 	PendingPrompt       *PendingPromptView `json:"pending_prompt,omitempty" gorm:"-"`
 	// Whether message generation is complete
 	IsCompleted bool `json:"is_completed"`
-	// RunState refines an incomplete message: MessageRunStateAwaitingInput
-	// means the run ended suspended on a prompt instead of still generating.
-	// Empty means IsCompleted alone describes the message.
+	// RunState distinguishes suspended, failed and cancelled runs from an
+	// incomplete message that may still be generating. Empty is the legacy default.
 	RunState string `json:"run_state,omitempty" gorm:"type:varchar(32);not null;default:''"`
 	// Whether this response is a fallback rather than a successful answer
 	// (for example, no knowledge match, an IM execution error, or cancellation).
@@ -676,9 +675,17 @@ func (m *Message) BeforeCreate(tx *gorm.DB) (err error) {
 	return nil
 }
 
-// MessageRunStateAwaitingInput marks an assistant message whose run ended
-// suspended on an agent prompt and will resume once the user answers.
-const MessageRunStateAwaitingInput = "awaiting_input"
+const (
+	MessageRunStateAwaitingInput = "awaiting_input"
+	MessageRunStateFailed        = "failed"
+	MessageRunStateCancelled     = "cancelled"
+)
+
+// RunEnded reports whether the turn can no longer produce output. Keep using
+// IsCompleted alone when selecting answers for history, suggestions or delivery.
+func (m *Message) RunEnded() bool {
+	return m.IsCompleted || m.RunState == MessageRunStateFailed || m.RunState == MessageRunStateCancelled
+}
 
 // MessageSearchMode represents the search mode for message search
 type MessageSearchMode string

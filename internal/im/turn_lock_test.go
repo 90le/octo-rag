@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,4 +206,44 @@ func TestIMDrainShutdownKeepsQuarantine(t *testing.T) {
 	server.FastForward(time.Hour)
 	second := &Service{redis: client}
 	require.ErrorIs(t, second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil }), redislock.ErrLockBusy)
+}
+
+type drainMarkerOutage struct {
+	gateAcquisitionFailure
+	failed atomic.Bool
+	key    string
+}
+
+func (h *drainMarkerOutage) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if (cmd.Name() == "set" || cmd.Name() == "setnx") && cmd.Args()[1] == h.key && h.failed.CompareAndSwap(false, true) {
+			return errors.New("marker store offline")
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestIMDrainShutdownRetainsOriginalLeaseUntilMarkerConfirmed(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+	s := &Service{redis: client, stopCh: make(chan struct{})}
+	session := &types.Session{ID: "outage", TenantID: 7}
+	ctx := t.Context()
+	key := imTurnKey(session)
+	hook := &drainMarkerOutage{key: key + ":drain"}
+	client.AddHook(hook)
+	require.NoError(t, s.runLockedIMTurn(ctx, session, func(locked context.Context, turn *context.Context) {
+		*turn = failingDrainTurn(locked, session, func(context.Context) error { return errors.New("unconfirmed") })
+	}))
+	require.Eventually(t, hook.failed.Load, time.Second, 5*time.Millisecond)
+	close(s.stopCh)
+	second := &Service{redis: client}
+	try := func() error {
+		return second.withIMSessionTurnLock(ctx, session, func(context.Context) error { return nil })
+	}
+	require.ErrorIs(t, try(), redislock.ErrLockBusy)
+	require.Eventually(t, func() bool { return s.sandboxDrains.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.True(t, server.Exists(key+":drain"))
+	require.ErrorIs(t, try(), redislock.ErrLockBusy)
 }

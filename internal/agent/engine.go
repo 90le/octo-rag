@@ -1126,7 +1126,7 @@ func (e *AgentEngine) runReActIteration(
 		// Empty natural stops have a separate retry budget and terminal
 		// fallback. Unknown finish reasons still need this guard (#3446).
 		if guards.consecutiveSameContent >= maxRepeatedResponseRounds &&
-			!(isNaturalStopFinishReason(response.FinishReason) && agenttools.StripThinkBlocks(response.Content) == "") {
+			(!isNaturalStopFinishReason(response.FinishReason) || agenttools.StripThinkBlocks(response.Content) != "") {
 			logger.Warnf(
 				ctx,
 				"[Agent][Round-%d] Detected stuck loop: same content repeated %d times (finish=%s), stopping",
