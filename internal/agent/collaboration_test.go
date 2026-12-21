@@ -29,7 +29,7 @@ func engineCollaboration(t *testing.T) (*collaboration.Runtime, *collaboration.B
 	sql, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sql.Close() })
-	require.NoError(t, db.AutoMigrate(&collaboration.Record{}))
+	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	store := collaboration.NewStore(db)
 	scope := collaboration.Scope{TenantID: 1, UserID: "u", SessionID: "s", ID: "m"}
 	require.NoError(t, store.Ensure(context.Background(), scope))

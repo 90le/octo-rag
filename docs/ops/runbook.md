@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **180**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **181**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 生成设置](../guides/03-features/14-wiki.md)。
 - 迁移由独立 `migrate` 工具执行，绕过应用启动守卫，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 96。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 97。
+- PostgreSQL 181 和 SQLite 97 为协作记录新增运行状态、冷载荷表与父消息和子会话索引。升级前停写排空，核对历史 JSON 可解析，保留一致性恢复点。迁移回填历史查询键，旧聚合由新版首次修改时原子拆分。切换时所有实例一起升级，不得混用旧写入端。出现迁移错误或拆分后需要回退时，停止写入并恢复升级前的一致性备份。仅允许在尚无拆分写入的隔离演练中验证 down。
 - PostgreSQL 180 和 SQLite 96 为每个数据源增加运行中同步的唯一约束。停写排空后，用 `SELECT data_source_id, COUNT(*) FROM sync_logs WHERE status = 'running' GROUP BY data_source_id HAVING COUNT(*) > 1` 预检。有结果时先核实任务和租约并按恢复流程对账。迁移遇到重复会失败，不会自动结束任务或删除记录。旧应用可继续读写，重复启动会被数据库拒绝。
 - 数据源同步报 `deletion_unconfirmed` 时保留游标。按租户、知识库、数据源和外部条目 ID 查询 `knowledges` 中 `deleted_at IS NOT NULL` 的记录，子项还要核对外部 ID 前缀和保留名单。只有同步删除级联完成后才在软删行写入 `parse_status = 'sync_purge_ready'`，重试只补删这类行。其他状态可能是替换后的旧行或清理中断，须按原文档 ID 核对索引、图谱、Wiki 撤回、文件引用和存储用量，补齐未完成清理并确认记录归属后再按授权处置，禁止直接改标志或跳过游标。
 - PostgreSQL 179 和 SQLite 95 仅新增产品 Bot 修订表和外部咨询确认版本列，不批量修改旧授权。先迁移再升级。回退前停止新接单、排空在途请求并逐件核对未知回执。暂停旧代码无法核验的入口，保留授权、候选、历史和投递记录，禁止在生产执行 down。

@@ -34,6 +34,7 @@ const storeResolveBudget = 12 * time.Second
 // another. Callers MUST NOT mutate BaseParams after resolveStoreGroups
 // returns; doing so would race with the fan-out goroutines.
 type storeGroup struct {
+	childRecall *childRecallQuery
 	// StoreID is the bound VectorStore UUID, or "" for the env-store group
 	// (KBs with VectorStoreID = NULL). Never echo this in user-facing
 	// errors; use secutils.SanitizeForLog when emitting in structured logs.

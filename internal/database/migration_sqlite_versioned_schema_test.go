@@ -56,7 +56,7 @@ var versionedSQLiteTables = []string{
 	"agent_prompts",
 	"agent_run_suspensions",
 	"credential_vault_items",
-	"agent_collaborations",
+	"agent_collaborations", "agent_collaboration_payloads", "agent_collaboration_children",
 	"agent_grants",
 	"automations",
 	"automation_runs",
@@ -69,6 +69,7 @@ var versionedSQLiteTables = []string{
 // versionedSQLiteColumns maps each existing table to the columns that the
 // versioned migrations add and the SQLite baseline was missing.
 var versionedSQLiteColumns = map[string][]string{
+	"agent_collaborations": {"parent_message_id", "runtime_data", "compacted"},
 	// 000078: durable Wiki plans, page receipts and the worker fencing token.
 	"wiki_ingest_results": {"checkpoint", "model_calls", "reported_calls", "tokens"},
 	"wiki_ingest_plans":   {"source_attempt", "payload", "lock_waits"},
@@ -122,7 +123,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 96
+const expectedSQLiteMigrationVersion = 97
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

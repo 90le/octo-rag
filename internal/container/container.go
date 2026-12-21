@@ -761,7 +761,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		sessions.SetDelegatedPromptRouter(func(ctx context.Context, p *types.AgentPrompt) bool {
 			return automations.HandlesPrompt(ctx, p) || collaboration.HandlesPrompt(ctx, p)
 		})
-		messages.DelegatedPrompts = collaboration.PendingPrompts
+		messages.DelegatedPrompts = collaboration.PromptsForMessages
 		messages.CollaborationStatuses = collaboration.HistoryStatuses
 		collaboration.BindRecovery(broker, gate, streams)
 		collaboration.ParentEvents = sessions.CollaborationEvents

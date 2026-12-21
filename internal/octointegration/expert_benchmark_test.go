@@ -118,7 +118,7 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 	rawDB.SetMaxOpenConns(1)
 	ctx := t.Context()
 
-	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}, &collaboration.Record{}))
+	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS active_parent ON agent_collaborations(tenant_id,user_id,session_id) WHERE status IN ('active','cancelling')").Error)
 	ddl, err := os.ReadFile("../../migrations/sqlite/000093_octo_employee_expert_tasks.up.sql")
 	require.NoError(t, err)

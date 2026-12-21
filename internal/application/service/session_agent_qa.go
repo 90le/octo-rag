@@ -163,6 +163,7 @@ func (s *sessionService) AgentQA(
 				return err
 			}
 		}
+		ctx = withChildSearchScope(ctx, agentConfig.SearchTargets)
 		// Workers use their scheduler binding. Never activate a member's own team.
 		agentConfig.Collaboration = nil
 	} else {

@@ -45,7 +45,7 @@ func TestTeamFileRequestIsolation(t *testing.T) {
 func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	f := newResendFixture(t)
 	db := f.service.db
-	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}))
+	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	files := &editObjects{resendFiles: f.files}
 	f.service.defaultFileSvc = files
 	f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
@@ -159,7 +159,7 @@ func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	f := newResendFixture(t)
 	db := f.service.db
-	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}))
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	files := &editObjects{resendFiles: f.files}
 	f.service.defaultFileSvc = files
 	f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
@@ -303,7 +303,7 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		t.Helper()
 		f := newResendFixture(t)
 		db := f.service.db
-		require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}))
+		require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 		files := &editObjects{resendFiles: f.files}
 		f.service.defaultFileSvc = files
 		f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))

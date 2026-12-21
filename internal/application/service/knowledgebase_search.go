@@ -331,6 +331,13 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	// Image vectors are recalled only for KBs that opted in to them.
 	s.applyImageRecall(ctx, kbs, groups, params)
 
+	// Each child must first pass live KB authorization AND store resolution.
+	// Only the raw, single-library candidate pool may be reused. The
+	// publication, chunk and enrichment gates below run on every request.
+	if len(kbs) == 1 && len(searchKBIDs) == 1 && len(groups) == 1 {
+		groups[0].childRecall = s.childRecallQuery(ctx, kb, params, groups[0])
+	}
+
 	// Execute retrieval with fan-out + score normalization (multi-store
 	// only) and a langfuse span around the entire retrieve step.
 	logger.Infof(ctx, "Starting multi-store retrieval, group count: %d", len(groups))

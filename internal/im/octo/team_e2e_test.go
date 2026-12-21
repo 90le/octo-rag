@@ -383,9 +383,12 @@ func (b *teamBot) group() collaboration.Group {
 	var rows []collaboration.Record
 	require.NoError(b.t, b.adapter.db.Find(&rows).Error)
 	require.Len(b.t, rows, 1)
-	var group collaboration.Group
-	require.NoError(b.t, json.Unmarshal([]byte(rows[0].Data), &group))
-	return group
+	row := rows[0]
+	group, err := collaboration.NewStore(b.adapter.db).Read(b.t.Context(), collaboration.Scope{
+		ID: row.ID, TenantID: row.TenantID, UserID: row.UserID, SessionID: row.SessionID,
+	})
+	require.NoError(b.t, err)
+	return *group
 }
 
 func (b *teamBot) stop() {

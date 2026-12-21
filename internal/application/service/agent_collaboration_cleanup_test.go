@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -91,4 +92,27 @@ func TestPruneBoundsTerminalCollaborationStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "succeeded", g.StatusView().Tasks[0].Status, "history cards survive compaction")
 	require.Less(t, len(g.Events[0].Content), 1000)
+}
+
+func TestPruneTerminalGroupsOlderThanOneDayAcrossEqualTimestampPages(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	old := time.Now().Add(-72 * time.Hour).UTC()
+	rows := make([]collaboration.Record, 0, 507)
+	for i := 0; i < 507; i++ {
+		rows = append(rows, collaboration.Record{ID: fmt.Sprintf("plain-%03d", i), TenantID: 7, SessionID: "session", UserID: "u", Status: "completed", Version: 1, UpdatedAt: old, Data: "{}"})
+	}
+	require.NoError(t, s.db.CreateInBatches(rows, 50).Error)
+	kept := createCleanupGroup(t, s, "session", "kept", "completed", []*collaboration.Member{childMember("child")})
+	require.NoError(t, s.db.Model(&collaboration.Record{}).Where("id = ?", kept.ID).Update("updated_at", old).Error)
+	require.NoError(t, s.prune(ctx))
+	var after []collaboration.Record
+	require.NoError(t, s.db.Find(&after).Error)
+	require.Len(t, after, 1)
+	require.Equal(t, kept.ID, after[0].ID)
+	require.True(t, after[0].Compacted)
+	require.WithinDuration(t, old, after[0].UpdatedAt, time.Millisecond)
+	require.NoError(t, s.prune(ctx))
+	var stable collaboration.Record
+	require.NoError(t, s.db.First(&stable).Error)
+	require.Equal(t, after[0].Version, stable.Version)
 }

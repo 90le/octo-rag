@@ -71,30 +71,20 @@ func (s *AgentCollaboration) HistoryStatuses(
 	for _, id := range messageIDs {
 		wanted[id] = true
 	}
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND session_id = ?",
-		caller.TenantID,
-		caller.UserID,
-		sessionID).Find(&rows).Error; err != nil {
+	groups, err := s.Runtime.Store.GroupsForMessages(ctx, caller.TenantID, caller.UserID, sessionID, messageIDs)
+	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		var g collaboration.Group
-		if err := json.Unmarshal([]byte(row.Data), &g); err != nil {
-			return nil, err
-		}
-		scope := collaboration.Scope{TenantID: caller.TenantID, UserID: caller.UserID, SessionID: sessionID, ID: row.ID}
-		if g.Scope != scope || g.LocalOwner != "" || isChannelCollaborationScope(scope) ||
-			len(g.Members) == 0 || (!wanted[row.ID] && !wanted[g.ParentMessageID]) {
+	for _, g := range groups {
+		if g.LocalOwner != "" || isChannelCollaborationScope(g.Scope) || len(g.Members) == 0 || (!wanted[g.Scope.ID] && !wanted[g.ParentMessageID]) {
 			continue
 		}
-		g.Revision = row.Version
-		view, err := json.Marshal(collaborationStatusView(&g))
+		view, err := json.Marshal(collaborationStatusView(g))
 		if err != nil {
 			return nil, err
 		}
-		if wanted[row.ID] {
-			out[row.ID] = view
+		if wanted[g.Scope.ID] {
+			out[g.Scope.ID] = view
 		}
 		if wanted[g.ParentMessageID] {
 			out[g.ParentMessageID] = view

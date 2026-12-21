@@ -1,7 +1,6 @@
 package octo
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -28,11 +27,13 @@ func TestOctoTeamRecoveryRestart(t *testing.T) {
 		if source.adapter.db.First(&record).Error != nil {
 			return false
 		}
-		var group collaboration.Group
-		if json.Unmarshal([]byte(record.Data), &group) != nil || group.ParentWait == nil {
+		group, err := collaboration.NewStore(source.adapter.db).Read(t.Context(), collaboration.Scope{
+			ID: record.ID, TenantID: record.TenantID, UserID: record.UserID, SessionID: record.SessionID,
+		})
+		if err != nil || group.ParentWait == nil {
 			return false
 		}
-		original = group
+		original = *group
 		return true
 	})
 	require.Len(t, original.Members, 2)

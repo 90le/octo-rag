@@ -52,7 +52,7 @@ func (p *Binding) FixedModelBudget(limit int) *ModelBudget {
 func (b *ModelBudget) ReserveContext(ctx context.Context, modelID string, entry bool) (int, error) {
 	if p := b.parent; p != nil {
 		var id int
-		err := p.Runtime.Store.Change(p.Context(ctx), p.Scope, func(g *Group) error {
+		err := p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
 			f := g.FixedTeam
 			if f == nil || g.Status != "active" || p.ParentOwner == "" || g.ParentOwner != p.ParentOwner || ctx.Err() != nil {
 				return ErrScope
@@ -88,7 +88,7 @@ func (b *ModelBudget) Settle(id int, usage *types.TokenUsage) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		// A failed settlement leaves the charge in place with unknown usage.
-		_ = p.Runtime.Store.Change(p.Context(ctx), p.Scope, func(g *Group) error {
+		_ = p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
 			f := g.FixedTeam
 			if f == nil || id < 1 || id > len(f.Attempts) || f.Attempts[id-1].Finished {
 				return ErrConflict

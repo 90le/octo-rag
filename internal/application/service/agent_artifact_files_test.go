@@ -15,7 +15,7 @@ import (
 
 func TestParentReadsOnlyDeliveredArtifactsWithOriginalStorage(t *testing.T) {
 	catalog, db := newResourceCatalogForTest(t)
-	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &types.MessageArtifactRecord{}))
+	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}, &types.MessageArtifactRecord{}))
 	require.NoError(t, db.Exec(`CREATE TABLE sessions (
  id TEXT PRIMARY KEY, tenant_id INTEGER, user_id TEXT, deleted_at DATETIME)`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE messages (

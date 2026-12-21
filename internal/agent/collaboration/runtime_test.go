@@ -30,7 +30,7 @@ func testStore(t *testing.T) (*Store, Scope) {
 	sql, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sql.Close() })
-	require.NoError(t, db.AutoMigrate(&Record{}))
+	require.NoError(t, db.AutoMigrate(&Record{}, &PayloadRecord{}, &ChildRecord{}))
 	require.NoError(
 		t,
 		db.Exec(

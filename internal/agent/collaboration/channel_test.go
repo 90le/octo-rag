@@ -23,8 +23,8 @@ func TestChannelParentCannotBeReplayedOrClaimedByAnotherRuntime(t *testing.T) {
 	}
 	r, other := New(s, run), New(NewStore(s.db), run)
 	for _, instance := range []*Runtime{r, other} {
-		instance.Reconcile = func(_ context.Context, current Scope) error {
-			if current == scope {
+		instance.Reconcile = func(_ context.Context, g *Group) error {
+			if g.Scope == scope {
 				webCallbacks.Add(1)
 			}
 			return nil

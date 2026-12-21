@@ -113,7 +113,7 @@ func collaborationService(
 	raw, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
-	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &types.Session{}))
+	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}, &types.Session{}))
 	agents := &collaborationAgents{
 		agent: &types.CustomAgent{
 			ID:       "a",

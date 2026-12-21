@@ -31,10 +31,7 @@ func (s *AgentCollaboration) guardDelegatedMCPCall(
 		meta.SessionID != b.Scope.SessionID {
 		return nil, nil
 	}
-	if err := b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
-		return nil, err
-	}
-	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	g, err := b.Runtime.ReadParent(ctx, b.Scope, b.ParentOwner)
 	if err != nil {
 		return nil, err
 	}

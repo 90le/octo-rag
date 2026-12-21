@@ -26,8 +26,7 @@ const (
 	uncertainExecutionError    = "child prompt closed or execution outcome uncertain; not replayed"
 )
 
-// touchDeadline extends the horizon in coarse steps. Every extension rewrites
-// the whole aggregate, so per-heartbeat extensions would multiply writes.
+// touchDeadline extends the horizon in coarse steps to avoid unnecessary writes.
 func touchDeadline(g *Group, now time.Time) {
 	until := now.Add(collaborationHorizon)
 	if g.Deadline.Before(until.Add(-collaborationHorizon / 10)) {
@@ -72,7 +71,7 @@ type Runtime struct {
 	Store       *Store
 	Run         Runner
 	WakeParent  func(context.Context, *Binding, []byte) error
-	Reconcile   func(context.Context, Scope) error
+	Reconcile   func(context.Context, *Group) error
 	ParentInput func(context.Context, Scope, string) (bool, error)
 	// Prune bounds durable storage; it runs every PruneInterval.
 	Prune         func(context.Context) error
@@ -401,6 +400,7 @@ func (r *Runtime) Compact(ctx context.Context, s Scope) error {
 			return nil
 		}
 		compactClosed(g)
+		g.compacted = true
 		return nil
 	})
 }
@@ -601,20 +601,32 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 		}
 		// Local groups have no Web broker or replayable parent context. For
 		// live Web parents avoid another read/CAS just to recheck their lease.
+		var initial *groupSnapshot
 		if !localOnly && (r.Reconcile != nil || r.WakeParent != nil) {
-			g, err := r.Store.Read(ctx, s)
+			row, g, err := r.Store.read(ctx, s)
 			if err != nil {
 				continue
 			}
+			initial = &groupSnapshot{row: row, group: g}
 			if g.LocalOwner == "" {
 				if r.Reconcile != nil {
-					if err = r.Reconcile(ctx, s); err != nil {
+					if err = r.Reconcile(ctx, g); err != nil {
 						logger.Warnf(ctx, "Collaboration %s reconciliation failed: %v", s.ID, err)
 						continue
 					}
+					// Broker decisions may have committed transitions. Re-read
+					// only when a prompt was present in this snapshot.
+					for _, m := range g.Members {
+						for _, v := range m.Runs {
+							if v.PromptID != "" {
+								initial = nil
+							}
+						}
+					}
 				}
-				if g.ParentOwner == "" || !time.Now().Before(g.ParentLease) {
+				if r.WakeParent != nil && (g.ParentOwner == "" || !time.Now().Before(g.ParentLease)) {
 					r.wakeParent(ctx, s)
+					initial = nil
 				}
 			}
 		}
@@ -624,7 +636,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 		}
 		var work []Work
 		var lookups []Work
-		err := r.Store.Change(ctx, s, func(g *Group) error {
+		err := r.Store.change(ctx, s, func(g *Group) error {
 			if localOnly && !r.IsLocal(g) {
 				return ErrScope
 			}
@@ -722,7 +734,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			}
 			settle(g)
 			return nil
-		})
+		}, initial, false)
 		if err != nil {
 			continue
 		}
@@ -778,7 +790,7 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 				}
 			case <-tick.C:
 				stop := false
-				err := r.Store.Change(ctx, w.Scope, func(g *Group) error {
+				err := r.Store.changeRuntime(ctx, w.Scope, func(g *Group) error {
 					m, e := member(g, w.Member.ID)
 					if e != nil {
 						return e

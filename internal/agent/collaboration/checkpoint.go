@@ -95,8 +95,14 @@ func (r *Runtime) runnable(ctx context.Context, w Work) (*Member, error) {
 
 // A pause can race an earlier read. Never block inside a CAS callback.
 func (r *Runtime) changeWhenResumed(ctx context.Context, w Work, change func(*Group) error) error {
+	return r.applyWhenResumed(ctx, w, r.Store.Change, change)
+}
+
+type groupMutation func(context.Context, Scope, func(*Group) error) error
+
+func (r *Runtime) applyWhenResumed(ctx context.Context, w Work, apply groupMutation, change func(*Group) error) error {
 	for {
-		err := r.Store.Change(ctx, w.Scope, change)
+		err := apply(ctx, w.Scope, change)
 		if err != errPaused {
 			return err
 		}
@@ -107,7 +113,11 @@ func (r *Runtime) changeWhenResumed(ctx context.Context, w Work, change func(*Gr
 }
 
 func (r *Runtime) changeRunnable(ctx context.Context, w Work, change func(*Group, *Member, *Run) error) error {
-	return r.changeWhenResumed(ctx, w, func(g *Group) error {
+	return r.applyRunnable(ctx, w, r.Store.Change, change)
+}
+
+func (r *Runtime) applyRunnable(ctx context.Context, w Work, apply groupMutation, change func(*Group, *Member, *Run) error) error {
+	return r.applyWhenResumed(ctx, w, apply, func(g *Group) error {
 		m, err := r.ownedMember(g, w)
 		if err != nil {
 			return err

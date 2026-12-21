@@ -18,7 +18,7 @@ type parentOwnerKey struct{}
 func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding, error) {
 	messageID := requested.ID
 	var row Record
-	err := r.Store.db.WithContext(ctx).
+	err := r.Store.db.WithContext(ctx).Select("id", "status").
 		Where("tenant_id = ? AND user_id = ? AND session_id = ? AND status = ?",
 			requested.TenantID,
 			requested.UserID,
@@ -94,7 +94,7 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 				return
 			case <-tick.C:
 				completed := false
-				err := b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
+				err := b.Runtime.Store.changeRuntime(ctx, b.Scope, func(g *Group) error {
 					if !b.Runtime.canAccess(g) {
 						return ErrScope
 					}
@@ -132,14 +132,20 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 
 // CheckParent rejects expired, replaced or closed parent executions.
 func (r *Runtime) CheckParent(ctx context.Context, scope Scope, owner string) error {
+	_, err := r.ReadParent(ctx, scope, owner)
+	return err
+}
+
+// ReadParent returns the exact snapshot for which the ownership fence passed.
+func (r *Runtime) ReadParent(ctx context.Context, scope Scope, owner string) (*Group, error) {
 	g, err := r.Store.Read(ctx, scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if g.Status != "active" || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
-		return ErrConflict
+		return nil, ErrConflict
 	}
-	return nil
+	return g, nil
 }
 
 // A new human turn may continue a completed child's conversation. Copy only
@@ -147,7 +153,7 @@ func (r *Runtime) CheckParent(ctx context.Context, scope Scope, owner string) er
 // mail remain fenced in the old group and can never wake the new parent.
 func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member, error) {
 	var row Record
-	err := r.Store.db.WithContext(ctx).
+	err := r.Store.db.WithContext(ctx).Select("id", "status").
 		Where("tenant_id = ? AND user_id = ? AND session_id = ? AND id <> ?",
 			scope.TenantID, scope.UserID, scope.SessionID, scope.ID).
 		Order("updated_at DESC").First(&row).Error
