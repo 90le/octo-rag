@@ -638,9 +638,9 @@ func (s *AgentCollaboration) finishInterruptedParent(ctx context.Context, b *col
 	} else if !time.Now().Before(g.Deadline) {
 		reason = "任务已超过执行时限，已停止本轮及未完成的子任务，避免重复执行。已保存的执行记录和子任务结果仍可查看。"
 	}
-	clear := func() error { return s.streams.ClearLiveRun(persistCtx, b.Scope.SessionID, answer.ID) }
+	clearLiveRun := func() error { return s.streams.ClearLiveRun(persistCtx, b.Scope.SessionID, answer.ID) }
 	if answer.IsCompleted {
-		return clear()
+		return clearLiveRun()
 	}
 	if answer.RunEnded() {
 		// An earlier owner may have committed the transcript but lost the
@@ -652,7 +652,7 @@ func (s *AgentCollaboration) finishInterruptedParent(ctx context.Context, b *col
 		for _, evt := range events {
 			if evt.Done && (evt.Type == "stop" || evt.Type == types.ResponseTypeComplete ||
 				(evt.Type == types.ResponseTypeError && (evt.Data["terminal"] == true || evt.Data["stage"] == "message_persistence"))) {
-				return clear()
+				return clearLiveRun()
 			}
 		}
 	} else {
@@ -692,5 +692,5 @@ func (s *AgentCollaboration) finishInterruptedParent(ctx context.Context, b *col
 	}); err != nil {
 		return err
 	}
-	return clear()
+	return clearLiveRun()
 }
