@@ -895,12 +895,12 @@ func authorizeHostOptions(c *gin.Context, scope, access string) bool {
 // @Param        pending_id  path      string                  true  "待审批记录 ID"
 // @Param        request body resolveToolApprovalBody true "审批决定及可选的宿主审批参数"
 // @Success      200         {object}  object{success=boolean,resumed=boolean}  "已处理，resumed 表示已请求恢复"
-// @Failure      400         {object}  errors.AppError         "请求参数错误"
-// @Failure      404         {object}  errors.AppError         "待审批记录不存在"
+// @Failure      400         {object}  object{success=boolean,error=errors.AppError}         "请求参数错误"
+// @Failure      404         {object}  object{success=boolean,error=errors.AppError}         "待审批记录不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @Failure      401 {object} errors.AppError "缺少有效身份"
-// @Failure      403 {object} errors.AppError "宿主审批需要直接登录的 Web 身份"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "缺少有效身份"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "宿主审批需要直接登录的 Web 身份"
 // @Router       /agent/tool-approvals/{pending_id} [post]
 func (h *MCPServiceHandler) ResolveToolApproval(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1010,12 +1010,12 @@ type resolveAgentPromptBody struct {
 // @Param        prompt_id  path      string                  true  "交互 ID（事件中的 pending_id）"
 // @Param        request body resolveAgentPromptBody true "响应内容须与原交互类型一致"
 // @Success      200        {object}  object{success=boolean,resumed=boolean}  "已处理，resumed 表示已请求恢复"
-// @Failure      400        {object}  errors.AppError         "回答不合法或交互已结束"
-// @Failure      404        {object}  errors.AppError         "交互不存在"
+// @Failure      400        {object}  object{success=boolean,error=errors.AppError}         "回答不合法或交互已结束"
+// @Failure      404        {object}  object{success=boolean,error=errors.AppError}         "交互不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @Failure      401 {object} errors.AppError "缺少有效身份"
-// @Failure      403 {object} errors.AppError "宿主审批需要直接登录的 Web 身份"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "缺少有效身份"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "宿主审批需要直接登录的 Web 身份"
 // @Router       /agent/prompts/{prompt_id} [post]
 func (h *MCPServiceHandler) ResolveAgentPrompt(c *gin.Context) {
 	ctx := c.Request.Context()

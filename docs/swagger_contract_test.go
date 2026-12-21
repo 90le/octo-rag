@@ -480,10 +480,21 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 					}
 				}
 			}
-			for _, path := range []string{"register", "login", "refresh", "change-password", "register-by-invite", "invitations/lookup"} {
-				if _, ok := spec.Paths["/auth/"+path]["post"].Responses["429"]; !ok {
-					t.Errorf("missing 429 for %s", path)
+			assertAppError := func(path string, op swaggerOperation, code string) {
+				t.Helper()
+				root := op.Responses[code].Schema
+				const name = "github_com_Tencent_WeKnora_internal_errors.AppError"
+				if root.Type != "object" || root.Properties["success"].Type != "boolean" || root.Properties["error"].Ref != "#/definitions/"+name {
+					t.Errorf("%s %s must wrap AppError under error alongside success", path, code)
 				}
+				for _, field := range []string{"code", "message", "details"} {
+					if _, ok := spec.Definitions[name].Properties[field]; !ok {
+						t.Errorf("missing nested error.%s", field)
+					}
+				}
+			}
+			for _, path := range []string{"register", "login", "refresh", "change-password", "register-by-invite", "invitations/lookup"} {
+				assertAppError("/auth/"+path, spec.Paths["/auth/"+path]["post"], "429")
 			}
 			for path, names := range map[string][]string{
 				"/agents/{id}/effective-capabilities": {"channel", "im_platform"},
@@ -506,6 +517,10 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 				t.Error("wrong Embed session page cap")
 			}
 			preview := spec.Paths["/agents/{id}/effective-capabilities"]["get"]
+			assertAppError("/agents/{id}/effective-capabilities", preview, "400")
+			if embed.Responses["400"].Schema.Properties["error"].Type != "string" {
+				t.Error("direct Embed errors must retain their string response")
+			}
 			if !slices.ContainsFunc(preview.Parameters, func(p swaggerParameter) bool {
 				return p.Name == "channel" && slices.Equal(p.Enum, []any{"web", "im", "embed", "api"})
 			}) {
@@ -541,9 +556,7 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 					}
 				}
 				if method == "post" {
-					if _, ok := op.Responses["409"]; !ok {
-						t.Errorf("%s must report stale controls", path)
-					}
+					assertAppError(path, op, "409")
 				}
 			}
 			for name, required := range map[string][]string{

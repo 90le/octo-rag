@@ -1215,10 +1215,10 @@ func knowledgeSearchOptions(request *SearchKnowledgeRequest) (*types.KnowledgeSe
 // @Param        request     body      CreateKnowledgeQARequest true  "问答请求"
 // @Param        resource_urls  query     string  false  "文件引用形式，public 返回可加载直链"  Enums(handle, public)  default(handle)
 // @Success      200         {string}  string  "SSE 事件流"
-// @Failure      400         {object}  errors.AppError          "请求参数错误"
+// @Failure      400         {object}  object{success=boolean,error=errors.AppError}          "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @Failure      403 {object} errors.AppError "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限"
 // @Router       /knowledge-chat/{session_id} [post]
 func (h *Handler) KnowledgeQA(c *gin.Context) {
 	// Parse and validate request
@@ -1246,10 +1246,10 @@ func (h *Handler) KnowledgeQA(c *gin.Context) {
 // @Param        request     body      CreateKnowledgeQARequest true  "问答请求"
 // @Param        resource_urls  query     string  false  "文件引用形式，public 返回可加载直链"  Enums(handle, public)  default(handle)
 // @Success      200         {string}  string  "SSE 事件流"
-// @Failure      400         {object}  errors.AppError          "请求参数错误"
+// @Failure      400         {object}  object{success=boolean,error=errors.AppError}          "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @Failure      403 {object} errors.AppError "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限"
 // @Router       /agent-chat/{session_id} [post]
 func (h *Handler) AgentQA(c *gin.Context) {
 	// Parse and validate request

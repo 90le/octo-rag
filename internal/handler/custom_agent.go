@@ -389,10 +389,10 @@ func (h *CustomAgentHandler) GetAgent(c *gin.Context) {
 // @Param        channel query string false "调用渠道，省略时为 Web" Enums(web,im,embed,api) default(web)
 // @Param        im_platform query string false "仅 channel=im 时可指定，省略时按 Octo 预览" Enums(octo,wecom,feishu,lark,telegram,slack,dingtalk,mattermost,wechat,qqbot,yunzhijia)
 // @Success      200 {object} handler.DataResponse{data=types.EffectiveCapabilities} "能力开关及限制原因"
-// @Failure      400 {object} errors.AppError "渠道或平台参数无效"
-// @Failure      403 {object} errors.AppError "无权读取智能体"
-// @Failure      404 {object} errors.AppError "智能体不存在"
-// @Failure      500 {object} errors.AppError "智能体读取失败"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "渠道或平台参数无效"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "无权读取智能体"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "智能体不存在"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "智能体读取失败"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /agents/{id}/effective-capabilities [get]

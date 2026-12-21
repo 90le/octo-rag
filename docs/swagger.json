@@ -463,13 +463,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -713,25 +729,57 @@
                     "400": {
                         "description": "回答不合法或交互已结束",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "缺少有效身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "宿主审批需要直接登录的 Web 身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "交互不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -794,25 +842,57 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "缺少有效身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "宿主审批需要直接登录的 Web 身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "待审批记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -1478,25 +1558,57 @@
                     "400": {
                         "description": "渠道或平台参数无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "无权读取智能体",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "智能体不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "智能体读取失败",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -1825,7 +1937,15 @@
                     "403": {
                         "description": "非 Lite 版本",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -1873,19 +1993,43 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "登录身份无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "429": {
                         "description": "认证请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -1953,13 +2097,29 @@
                     "410": {
                         "description": "链接无效或已撤销",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "429": {
                         "description": "请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -1999,7 +2159,15 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
@@ -2011,7 +2179,15 @@
                     "429": {
                         "description": "认证请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2237,13 +2413,29 @@
                     "400": {
                         "description": "回调地址未配置或不受信任",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "OIDC 授权不可用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2281,13 +2473,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "OIDC未启用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2332,19 +2540,43 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "令牌无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "429": {
                         "description": "认证请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2384,19 +2616,43 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "注册功能已禁用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "429": {
                         "description": "认证请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2436,31 +2692,71 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "注册功能已禁用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "409": {
                         "description": "邮箱已注册",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "410": {
                         "description": "链接无效或已撤销",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "429": {
                         "description": "请求过于频繁，请稍后重试",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2508,13 +2804,29 @@
                     "400": {
                         "description": "参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "无该空间成员关系或偏好写入失败",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -10271,13 +10583,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -14060,25 +14388,57 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "需要有效身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "MCP 服务不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "无法发起授权",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -14136,13 +14496,29 @@
                     "401": {
                         "description": "需要有效身份",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "无法查询授权状态",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -20419,31 +20795,68 @@
                     "400": {
                         "description": "目标或请求格式无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "未登录",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "需要直接登录的 Web 用户",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "协作不可用或不在当前会话范围内",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "协作暂不可用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -20763,37 +21176,82 @@
                     "400": {
                         "description": "目标或请求格式无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "未登录",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "需要直接登录的 Web 用户",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "协作不可用或不在当前会话范围内",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "409": {
                         "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "协作暂不可用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -20868,37 +21326,82 @@
                     "400": {
                         "description": "目标或请求格式无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "未登录",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "需要直接登录的 Web 用户",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "协作不可用或不在当前会话范围内",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "409": {
                         "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "协作暂不可用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -20981,37 +21484,82 @@
                     "400": {
                         "description": "目标或请求格式无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
                         "description": "未登录",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "需要直接登录的 Web 用户",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "协作不可用或不在当前会话范围内",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "409": {
                         "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "500": {
                         "description": "协作暂不可用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -27070,7 +27618,15 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },

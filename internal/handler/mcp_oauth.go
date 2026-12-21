@@ -99,11 +99,11 @@ type mcpOAuthAuthorizeRequest struct {
 // @Param        id       path      string                    true  "MCP 服务 ID"
 // @Param        request  body      mcpOAuthAuthorizeRequest true "授权回调地址"
 // @Success      200      {object}  handler.DataResponse{data=object{authorization_url=string,authorization_attempt=string}} "授权链接和本次尝试 ID"
-// @Failure      400      {object}  errors.AppError
+// @Failure      400      {object}  object{success=boolean,error=errors.AppError}
 // @Security     Bearer
-// @Failure      401 {object} errors.AppError "需要有效身份"
-// @Failure      404 {object} errors.AppError "MCP 服务不存在"
-// @Failure      500 {object} errors.AppError "无法发起授权"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "需要有效身份"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "MCP 服务不存在"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "无法发起授权"
 // @Router       /mcp-services/{id}/oauth/authorize-url [post]
 func (h *MCPOAuthHandler) AuthorizeURL(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -336,8 +336,8 @@ func (h *MCPOAuthHandler) Callback(c *gin.Context) {
 // @Param        id   path      string                  true  "MCP 服务 ID"
 // @Param        authorization_attempt  query  string  false  "本次授权尝试 ID；传入后不会接受历史 Token"
 // @Success      200 {object} handler.DataResponse{data=mcp.OAuthAuthorizationStatus} "传入尝试 ID 时，data 仅含 authorized 和 state，后者为 pending 或 authorized"
-// @Failure      401 {object} errors.AppError "需要有效身份"
-// @Failure      500 {object} errors.AppError "无法查询授权状态"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "需要有效身份"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "无法查询授权状态"
 // @Security     Bearer
 // @Router       /mcp-services/{id}/oauth/status [get]
 func (h *MCPOAuthHandler) Status(c *gin.Context) {

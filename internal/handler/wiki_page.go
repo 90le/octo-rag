@@ -1289,7 +1289,7 @@ type WikiSearchHit struct {
 // @Produce      json
 // @Param        request  body  SearchWikiRequest  true  "Wiki search request"
 // @Success      200  {object}  handler.DataResponse{data=[]handler.WikiSearchHit}
-// @Failure      400  {object}  errors.AppError
+// @Failure      400  {object}  object{success=boolean,error=errors.AppError}
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /wiki-search [post]

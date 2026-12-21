@@ -106,6 +106,8 @@ func httpFilter(c *gin.Context) (IssueFilter, error) {
 	return f, nil
 }
 
+// ListIssues returns one page of issues for workspace administrators.
+//
 // @Summary      分页读取工作区运营问题
 // @Description  限当前工作区管理员。先按当前权限和筛选条件统计、排序，再分页。page_size 超过 200 时按 200 返回。
 // @Tags         知识运营

@@ -173,9 +173,9 @@ func (h *SystemHandler) complexPasswordEnabled(ctx context.Context) bool {
 // @Produce      json
 // @Param        request  body      types.RegisterRequest  true  "注册请求参数"
 // @Success      201      {object}  types.RegisterResponse
-// @Failure      400      {object}  errors.AppError  "请求参数错误"
-// @Failure      403      {object}  errors.AppError  "注册功能已禁用"
-// @Failure      429 {object} errors.AppError "认证请求过于频繁，请稍后重试"
+// @Failure      400      {object}  object{success=boolean,error=errors.AppError}  "请求参数错误"
+// @Failure      403      {object}  object{success=boolean,error=errors.AppError}  "注册功能已禁用"
+// @Failure      429 {object} object{success=boolean,error=errors.AppError} "认证请求过于频繁，请稍后重试"
 // @Router       /auth/register [post]
 func (h *AuthHandler) Register(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -259,8 +259,8 @@ func (h *AuthHandler) Register(c *gin.Context) {
 // @Param        request  body      types.LoginRequest  true  "登录请求参数"
 // @Success      200      {object}  dto.AuthLoginResponse
 // @Failure      401      {object}  dto.AuthLoginResponse  "认证失败，服务异常时返回通用认证错误"
-// @Failure      400 {object} errors.AppError "请求参数错误"
-// @Failure      429 {object} errors.AppError "认证请求过于频繁，请稍后重试"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "请求参数错误"
+// @Failure      429 {object} object{success=boolean,error=errors.AppError} "认证请求过于频繁，请稍后重试"
 // @Router       /auth/login [post]
 func (h *AuthHandler) Login(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -317,8 +317,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 // @Produce      json
 // @Param        redirect_uri  query     string  true  "OIDC回调地址"
 // @Success      200           {object}  types.OIDCAuthURLResponse
-// @Failure      400           {object}  errors.AppError  "请求参数错误"
-// @Failure      403           {object}  errors.AppError  "OIDC未启用"
+// @Failure      400           {object}  object{success=boolean,error=errors.AppError}  "请求参数错误"
+// @Failure      403           {object}  object{success=boolean,error=errors.AppError}  "OIDC未启用"
 // @Router       /auth/oidc/url [get]
 func (h *AuthHandler) GetOIDCAuthorizationURL(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -390,8 +390,8 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 // @Description  触发 OIDC 授权码流程，借助 IdP 的 SSO session 实现免再次输密码。
 // @Tags         认证
 // @Success      302
-// @Failure      400 {object} errors.AppError "回调地址未配置或不受信任"
-// @Failure      403 {object} errors.AppError "OIDC 授权不可用"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "回调地址未配置或不受信任"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "OIDC 授权不可用"
 // @Router       /auth/oidc/start [get]
 func (h *AuthHandler) OIDCStart(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -616,9 +616,9 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      object{refreshToken=string}  true  "刷新令牌"
 // @Success      200      {object}  handler.RefreshTokenResponse       "新令牌"
-// @Failure      401      {object}  errors.AppError              "令牌无效"
-// @Failure      400 {object} errors.AppError "请求参数错误"
-// @Failure      429 {object} errors.AppError "认证请求过于频繁，请稍后重试"
+// @Failure      401      {object}  object{success=boolean,error=errors.AppError}              "令牌无效"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "请求参数错误"
+// @Failure      429 {object} object{success=boolean,error=errors.AppError} "认证请求过于频繁，请稍后重试"
 // @Router       /auth/refresh [post]
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -794,10 +794,10 @@ func (h *AuthHandler) UpdateMyPreferences(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      object{old_password=string,new_password=string}  true  "密码修改请求"
 // @Success      200      {object}  handler.MessageResponse                           "修改成功"
-// @Failure      400      {object}  errors.AppError                                  "请求参数错误"
+// @Failure      400      {object}  object{success=boolean,error=errors.AppError}                                  "请求参数错误"
 // @Security     Bearer
-// @Failure      401 {object} errors.AppError "登录身份无效"
-// @Failure      429 {object} errors.AppError "认证请求过于频繁，请稍后重试"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "登录身份无效"
+// @Failure      429 {object} object{success=boolean,error=errors.AppError} "认证请求过于频繁，请稍后重试"
 // @Router       /auth/change-password [post]
 func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -901,8 +901,8 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      object{tenant_id=integer,refresh_token=string}  true  "切换请求"
 // @Success      200      {object}  dto.AuthLoginResponse
-// @Failure      400      {object}  errors.AppError  "参数错误"
-// @Failure      403      {object}  errors.AppError  "无该空间成员关系或偏好写入失败"
+// @Failure      400      {object}  object{success=boolean,error=errors.AppError}  "参数错误"
+// @Failure      403      {object}  object{success=boolean,error=errors.AppError}  "无该空间成员关系或偏好写入失败"
 // @Security     Bearer
 // @Router       /auth/switch-tenant [post]
 //
@@ -946,7 +946,7 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Success      200  {object}  dto.AuthLoginResponse
-// @Failure      403  {object}  errors.AppError  "非 Lite 版本"
+// @Failure      403  {object}  object{success=boolean,error=errors.AppError}  "非 Lite 版本"
 // @Router       /auth/auto-setup [post]
 func (h *AuthHandler) AutoSetup(c *gin.Context) {
 	ctx := c.Request.Context()

@@ -95,11 +95,11 @@ type ControlCollaborationRequest struct {
 // @Param        group_id path string true "协作组 UUID" format(uuid)
 // @Success      200 {object} object{success=boolean,data=collaboration.StatusSnapshot} "公开快照，不含租约、委派正文、模型配置或原始工具结果"
 // @Header       200 {string} Cache-Control "private, no-store"
-// @Failure      400 {object} errors.AppError "目标或请求格式无效"
-// @Failure      401 {object} errors.AppError "未登录"
-// @Failure      403 {object} errors.AppError "需要直接登录的 Web 用户"
-// @Failure      404 {object} errors.AppError "协作不可用或不在当前会话范围内"
-// @Failure      500 {object} errors.AppError "协作暂不可用"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "目标或请求格式无效"
+// @Failure      401 {object} object{error=string} "未登录"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "需要直接登录的 Web 用户"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "协作不可用或不在当前会话范围内"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "协作暂不可用"
 // @Security     Bearer
 // @Router       /sessions/{id}/collaboration/{group_id} [get]
 func (h *Handler) GetCollaboration(c *gin.Context) {
@@ -123,12 +123,12 @@ func (h *Handler) GetCollaboration(c *gin.Context) {
 // @Param        request body ControlCollaborationRequest true "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段"
 // @Success      200 {object} object{success=boolean,data=collaboration.StatusSnapshot} "公开快照，不含租约、委派正文、模型配置或原始工具结果"
 // @Header       200 {string} Cache-Control "private, no-store"
-// @Failure      400 {object} errors.AppError "目标或请求格式无效"
-// @Failure      401 {object} errors.AppError "未登录"
-// @Failure      403 {object} errors.AppError "需要直接登录的 Web 用户"
-// @Failure      404 {object} errors.AppError "协作不可用或不在当前会话范围内"
-// @Failure      409 {object} errors.AppError "状态已变化、协作已结束或已达限制，请先重新获取快照"
-// @Failure      500 {object} errors.AppError "协作暂不可用"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "目标或请求格式无效"
+// @Failure      401 {object} object{error=string} "未登录"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "需要直接登录的 Web 用户"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "协作不可用或不在当前会话范围内"
+// @Failure      409 {object} object{success=boolean,error=errors.AppError} "状态已变化、协作已结束或已达限制，请先重新获取快照"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "协作暂不可用"
 // @Security     Bearer
 // @Router       /sessions/{session_id}/collaboration/{group_id}/tasks/{task_id}/control [post]
 func (h *Handler) ControlCollaborationTask(c *gin.Context) {
@@ -158,12 +158,12 @@ func (h *Handler) ControlCollaborationTask(c *gin.Context) {
 // @Param        request body CancelCollaborationRequest true "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段"
 // @Success      200 {object} object{success=boolean,data=collaboration.StatusSnapshot} "公开快照，不含租约、委派正文、模型配置或原始工具结果"
 // @Header       200 {string} Cache-Control "private, no-store"
-// @Failure      400 {object} errors.AppError "目标或请求格式无效"
-// @Failure      401 {object} errors.AppError "未登录"
-// @Failure      403 {object} errors.AppError "需要直接登录的 Web 用户"
-// @Failure      404 {object} errors.AppError "协作不可用或不在当前会话范围内"
-// @Failure      409 {object} errors.AppError "状态已变化、协作已结束或已达限制，请先重新获取快照"
-// @Failure      500 {object} errors.AppError "协作暂不可用"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "目标或请求格式无效"
+// @Failure      401 {object} object{error=string} "未登录"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "需要直接登录的 Web 用户"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "协作不可用或不在当前会话范围内"
+// @Failure      409 {object} object{success=boolean,error=errors.AppError} "状态已变化、协作已结束或已达限制，请先重新获取快照"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "协作暂不可用"
 // @Security     Bearer
 // @Router       /sessions/{session_id}/collaboration/{group_id}/cancel [post]
 func (h *Handler) CancelCollaborationGroup(c *gin.Context) {
@@ -199,12 +199,12 @@ func (h *Handler) CancelCollaborationGroup(c *gin.Context) {
 // @Param        request body ReviseCollaborationRequest true "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段"
 // @Success      200 {object} object{success=boolean,data=collaboration.StatusSnapshot} "公开快照，不含租约、委派正文、模型配置或原始工具结果"
 // @Header       200 {string} Cache-Control "private, no-store"
-// @Failure      400 {object} errors.AppError "目标或请求格式无效"
-// @Failure      401 {object} errors.AppError "未登录"
-// @Failure      403 {object} errors.AppError "需要直接登录的 Web 用户"
-// @Failure      404 {object} errors.AppError "协作不可用或不在当前会话范围内"
-// @Failure      409 {object} errors.AppError "状态已变化、协作已结束或已达限制，请先重新获取快照"
-// @Failure      500 {object} errors.AppError "协作暂不可用"
+// @Failure      400 {object} object{success=boolean,error=errors.AppError} "目标或请求格式无效"
+// @Failure      401 {object} object{error=string} "未登录"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "需要直接登录的 Web 用户"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "协作不可用或不在当前会话范围内"
+// @Failure      409 {object} object{success=boolean,error=errors.AppError} "状态已变化、协作已结束或已达限制，请先重新获取快照"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "协作暂不可用"
 // @Security     Bearer
 // @Router       /sessions/{session_id}/collaboration/{group_id}/goals [post]
 func (h *Handler) ReviseCollaborationGoals(c *gin.Context) {

@@ -16327,11 +16327,21 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -16492,19 +16502,39 @@ paths:
         "400":
           description: 回答不合法或交互已结束
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 缺少有效身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 宿主审批需要直接登录的 Web 身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 交互不存在
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -16543,19 +16573,39 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 缺少有效身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 宿主审批需要直接登录的 Web 身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 待审批记录不存在
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -16919,19 +16969,39 @@ paths:
         "400":
           description: 渠道或平台参数无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 无权读取智能体
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 智能体不存在
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 智能体读取失败
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -17214,7 +17284,12 @@ paths:
         "403":
           description: 非 Lite 版本
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 自动初始化（Lite 桌面版）
       tags:
       - 认证
@@ -17245,15 +17320,30 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 登录身份无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "429":
           description: 认证请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 修改密码
@@ -17299,11 +17389,21 @@ paths:
         "410":
           description: 链接无效或已撤销
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "429":
           description: 请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 解析共享邀请链接 token
       tags:
       - 认证
@@ -17329,7 +17429,12 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 认证失败，服务异常时返回通用认证错误
           schema:
@@ -17337,7 +17442,12 @@ paths:
         "429":
           description: 认证请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 用户登录
       tags:
       - 认证
@@ -17480,11 +17590,21 @@ paths:
         "400":
           description: 回调地址未配置或不受信任
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: OIDC 授权不可用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 发起 OIDC 登录（直接 302）
       tags:
       - 认证
@@ -17509,11 +17629,21 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: OIDC未启用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 获取OIDC授权地址
       tags:
       - 认证
@@ -17542,15 +17672,30 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 令牌无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "429":
           description: 认证请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 刷新令牌
       tags:
       - 认证
@@ -17576,15 +17721,30 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 注册功能已禁用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "429":
           description: 认证请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 用户注册
       tags:
       - 认证
@@ -17612,23 +17772,48 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 注册功能已禁用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "409":
           description: 邮箱已注册
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "410":
           description: 链接无效或已撤销
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "429":
           description: 请求过于频繁，请稍后重试
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       summary: 使用共享链接注册
       tags:
       - 认证
@@ -17662,11 +17847,21 @@ paths:
         "400":
           description: 参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 无该空间成员关系或偏好写入失败
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 切换激活空间
@@ -22682,11 +22877,21 @@ paths:
         "400":
           description: 请求参数错误
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "403":
           description: 扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -25180,19 +25385,39 @@ paths:
         "400":
           description: Bad Request
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 需要有效身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: MCP 服务不存在
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 无法发起授权
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 发起 MCP OAuth 授权
@@ -25226,11 +25451,21 @@ paths:
         "401":
           description: 需要有效身份
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 无法查询授权状态
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 查询 MCP OAuth 授权状态
@@ -29093,23 +29328,46 @@ paths:
         "400":
           description: 目标或请求格式无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 未登录
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                type: string
+            type: object
         "403":
           description: 需要直接登录的 Web 用户
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 协作不可用或不在当前会话范围内
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 协作暂不可用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 读取 Web 协作进度
@@ -29311,27 +29569,55 @@ paths:
         "400":
           description: 目标或请求格式无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 未登录
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                type: string
+            type: object
         "403":
           description: 需要直接登录的 Web 用户
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 协作不可用或不在当前会话范围内
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "409":
           description: 状态已变化、协作已结束或已达限制，请先重新获取快照
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 协作暂不可用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 取消当前协作组
@@ -29382,27 +29668,55 @@ paths:
         "400":
           description: 目标或请求格式无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 未登录
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                type: string
+            type: object
         "403":
           description: 需要直接登录的 Web 用户
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 协作不可用或不在当前会话范围内
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "409":
           description: 状态已变化、协作已结束或已达限制，请先重新获取快照
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 协作暂不可用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 收窄协作目标
@@ -29458,27 +29772,55 @@ paths:
         "400":
           description: 目标或请求格式无效
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "401":
           description: 未登录
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                type: string
+            type: object
         "403":
           description: 需要直接登录的 Web 用户
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "404":
           description: 协作不可用或不在当前会话范围内
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "409":
           description: 状态已变化、协作已结束或已达限制，请先重新获取快照
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
         "500":
           description: 协作暂不可用
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       summary: 控制协作任务的当前运行
@@ -33539,7 +33881,12 @@ paths:
         "400":
           description: Bad Request
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
