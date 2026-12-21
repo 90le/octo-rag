@@ -8,7 +8,7 @@ import (
 
 // ErrOctoMembershipUnavailable marks a transport interruption or server
 // failure, never a rejected membership, malformed response or storage error.
-var ErrOctoMembershipUnavailable = errors.New("Octo membership temporarily unavailable")
+var ErrOctoMembershipUnavailable = errors.New("octo membership temporarily unavailable")
 
 // On a short watch deadline reserve time for exactly one fresh attempt.
 // A retry always reloads the channel; no successful check is cached.

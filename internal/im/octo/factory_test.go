@@ -3,15 +3,19 @@ package octo
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -407,5 +411,28 @@ func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {
 	for _, err := range []error{errAPIUnavailable, &apiStatusError{Status: http.StatusBadGateway}} {
 		require.ErrorIs(t, membershipFailure(err, true), im.ErrOctoMembershipUnavailable)
 		require.ErrorIs(t, membershipFailure(err, false), im.ErrScopeDenied)
+	}
+}
+
+func TestGroupProbeBodyFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		body   io.Reader
+		want   error
+	}{
+		{http.MethodGet, iotest.ErrReader(io.ErrUnexpectedEOF), im.ErrOctoMembershipUnavailable},
+		{http.MethodGet, iotest.ErrReader(context.DeadlineExceeded), im.ErrOctoMembershipUnavailable},
+		{http.MethodGet, iotest.ErrReader(context.Canceled), im.ErrScopeDenied},
+		{http.MethodGet, strings.NewReader("{"), im.ErrScopeDenied},
+		{http.MethodGet, strings.NewReader(strings.Repeat("x", wire.MaxPacket+1)), im.ErrScopeDenied},
+		{http.MethodPost, iotest.ErrReader(io.ErrUnexpectedEOF), im.ErrScopeDenied},
+	} {
+		client := &apiClient{base: "https://example.invalid", http: &http.Client{Transport: privateFriendRoundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)}, nil
+		})}}
+		var members []string
+		err := client.request(context.Background(), tc.method, "/v1/bot/groups/group/members", nil, &members)
+		require.Error(t, err)
+		require.ErrorIs(t, membershipFailure(err, true), tc.want)
 	}
 }

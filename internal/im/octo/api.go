@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/octointegration"
 )
 
 var errRelayConnection = errors.New("octo connection failed")
@@ -84,6 +85,11 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 		return &apiStatusError{Status: resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
+	// Only member-list probes may retry an interrupted response. Never
+	// turn an uncertain write or an oversized response into a retry.
+	if len(raw) <= wire.MaxPacket && method == http.MethodGet && strings.HasSuffix(path, "/members") && octointegration.IsTransientMembershipRead(err) {
+		return errAPIUnavailable
+	}
 	if err != nil || len(raw) > wire.MaxPacket {
 		return errors.New("invalid Octo API response")
 	}
