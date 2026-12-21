@@ -27,7 +27,7 @@ func TestAgentQAPropagatesOneExecutionFailure(t *testing.T) {
 	model := &failedAgentTurnModel{err: errors.New("model declined synthetic turn")}
 	cfg := &config.Config{}
 	s := &sessionService{
-		cfg: cfg, modelService: imQAModelService{model: model},
+		cfg: cfg, modelService: imQAModelService{model: model}, messageRepo: &historyRepo{},
 		agentService: &agentService{cfg: cfg, collaboration: &AgentCollaboration{}},
 	}
 	ctx := types.WithExecutionTenant(t.Context(), 7)
