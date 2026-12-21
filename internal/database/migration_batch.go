@@ -162,7 +162,7 @@ func checkLegacyGroups(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type scope struct {
 		ID        string
 		TenantID  uint64

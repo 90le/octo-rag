@@ -98,8 +98,13 @@ jobs:
       - name: Apply the migrations to the empty database
         run: |
           go build -o "$RUNNER_TEMP/octo-migrate" ./cmd/octo-migrate
+          # The app image includes this runtime asset. The bare Ubuntu
+          # smoke container has no Go module cache of its own.
+          dict=$(go list -f '{{.Dir}}' github.com/yanyiwu/gojieba)/deps/cppjieba/dict
+          test -s "$dict/jieba.dict.utf8"
           set -a; . deploy/octo/compose.env.example; set +a
           docker run --rm --network octo-smoke_octo-network \
+            -v "$dict:/opt/dict:ro" -e JIEBA_DICT_DIR=/opt/dict \
             -v "$RUNNER_TEMP/octo-migrate:/usr/local/bin/octo-migrate:ro" \
             -e DB_HOST=postgres -e DB_USER -e DB_PASSWORD -e DB_NAME -e DB_PORT -e DB_SSLMODE \
             ubuntu:24.04 /usr/local/bin/octo-migrate up
