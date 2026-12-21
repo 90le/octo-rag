@@ -711,12 +711,7 @@ func EnqueueWikiRetract(ctx context.Context, task interfaces.TaskEnqueuer,
 	_ = enqueueWikiRetract(ctx, task, pendingRepo, payload)
 }
 
-func enqueueWikiRetract(
-	ctx context.Context,
-	task interfaces.TaskEnqueuer,
-	pendingRepo interfaces.TaskPendingOpsRepository,
-	payload WikiRetractPayload,
-) error {
+func newWikiRetractPendingOp(payload WikiRetractPayload) (*types.TaskPendingOp, error) {
 	op := WikiPendingOp{
 		Op:          WikiOpRetract,
 		KnowledgeID: payload.KnowledgeID,
@@ -728,10 +723,9 @@ func enqueueWikiRetract(
 	}
 	payloadBytes, err := json.Marshal(op)
 	if err != nil {
-		logger.Warnf(ctx, "wiki retract: failed to marshal pending op: %v", err)
-		return err
+		return nil, err
 	}
-	accepted, err := enqueueWikiPendingOp(ctx, pendingRepo, &types.TaskPendingOp{
+	return &types.TaskPendingOp{
 		TenantID: payload.TenantID,
 		TaskType: wikiTaskType,
 		Scope:    wikiTaskScope,
@@ -739,7 +733,20 @@ func enqueueWikiRetract(
 		Op:       WikiOpRetract,
 		DedupKey: payload.KnowledgeID,
 		Payload:  payloadBytes,
-	})
+	}, nil
+}
+
+func enqueueWikiRetract(
+	ctx context.Context,
+	task interfaces.TaskEnqueuer,
+	pendingRepo interfaces.TaskPendingOpsRepository,
+	payload WikiRetractPayload,
+) error {
+	op, err := newWikiRetractPendingOp(payload)
+	if err != nil {
+		return err
+	}
+	accepted, err := enqueueWikiPendingOp(ctx, pendingRepo, op)
 	if err != nil {
 		logger.Warnf(ctx, "wiki retract: failed to enqueue pending op: %v", err)
 		return err
@@ -749,6 +756,10 @@ func enqueueWikiRetract(
 		return nil
 	}
 
+	return triggerWikiRetract(ctx, task, payload)
+}
+
+func triggerWikiRetract(ctx context.Context, task interfaces.TaskEnqueuer, payload WikiRetractPayload) error {
 	trigger := WikiIngestPayload{
 		TenantID:        payload.TenantID,
 		KnowledgeBaseID: payload.KnowledgeBaseID,

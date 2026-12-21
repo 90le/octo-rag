@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
@@ -106,6 +108,45 @@ func TestDeleteTaskPreservesWikiRetractLanguage(t *testing.T) {
 				want = types.DefaultLanguage()
 			}
 			require.Equal(t, want, op.Language)
+		})
+	}
+}
+
+func TestWikiDeletionRequiresRetractionBeforeCommit(t *testing.T) {
+	for _, stage := range []string{"lookup", "queue", "row"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newDocumentWriteFixture(t)
+			kb := f.kbs.values["kb"]
+			kb.IndexingStrategy.WikiEnabled = true
+			require.NoError(t, f.db.AutoMigrate(&types.KnowledgeBase{}, &types.Tenant{}, &types.TaskPendingOp{}))
+			require.NoError(t, f.db.Create(kb).Error)
+			require.NoError(t, f.db.Create(&types.Tenant{ID: 7, Name: "workspace"}).Error)
+			wiki := &moveWikiPageRepo{}
+			f.svc.wikiRepo = wiki
+			f.svc.wikiService = &moveWikiMetaService{}
+			f.svc.task = &autoTagRecordingQueue{}
+			f.svc.taskPendingRepo = repository.NewTaskPendingOpsRepository(f.db)
+			switch stage {
+			case "lookup":
+				wiki.listErr = errors.New("lookup failed")
+			case "queue":
+				require.NoError(t, f.db.Exec("CREATE TRIGGER fail_commit BEFORE INSERT ON task_pending_ops BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error)
+			case "row":
+				require.NoError(t, f.db.Exec("CREATE TRIGGER fail_commit BEFORE UPDATE OF deleted_at ON knowledges BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error)
+			}
+			require.Error(t, f.svc.DeleteKnowledge(f.ctx, "doc"))
+			_, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
+			require.NoError(t, err)
+			_, err = f.chunkRepo.GetChunkByID(f.ctx, 7, "chunk")
+			require.NoError(t, err)
+			var count int64
+			require.NoError(t, f.db.Model(&types.TaskPendingOp{}).Count(&count).Error)
+			require.Zero(t, count)
+			wiki.listErr = nil
+			require.NoError(t, f.db.Exec("DROP TRIGGER IF EXISTS fail_commit").Error)
+			require.NoError(t, f.svc.DeleteKnowledge(f.ctx, "doc"))
+			require.NoError(t, f.db.Model(&types.TaskPendingOp{}).Where("op = ? AND dedup_key = ?", WikiOpRetract, "doc").Count(&count).Error)
+			require.Equal(t, int64(1), count)
 		})
 	}
 }

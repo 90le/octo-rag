@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
@@ -38,9 +39,10 @@ func (s *writeChunkSpy) UpdateChunkFieldsByTagID(
 	set, clearFlags types.ChunkFlags,
 	next *string,
 	exclude []string,
+	beforeUpdate func([]string) error,
 ) ([]string, error) {
 	s.writes++
-	return s.ChunkRepository.UpdateChunkFieldsByTagID(ctx, tenant, kb, tag, enabled, set, clearFlags, next, exclude)
+	return s.ChunkRepository.UpdateChunkFieldsByTagID(ctx, tenant, kb, tag, enabled, set, clearFlags, next, exclude, beforeUpdate)
 }
 
 func (s *writeChunkSpy) UpdateChunks(ctx context.Context, chunks []*types.Chunk) error {
@@ -70,9 +72,10 @@ func (s *writeChunkDeleter) DeleteChunk(_ context.Context, id string) error {
 
 type writeIndexSpy struct {
 	interfaces.RetrieveEngineService
-	enabled map[string]bool
-	tags    map[string]string
-	tagErr  error
+	enabled     map[string]bool
+	tags        map[string]string
+	tagErr      error
+	onTagUpdate func()
 }
 
 func (*writeIndexSpy) EngineType() types.RetrieverEngineType {
@@ -89,6 +92,9 @@ func (s *writeIndexSpy) BatchUpdateChunkEnabledStatus(_ context.Context, values 
 }
 
 func (s *writeIndexSpy) BatchUpdateChunkTagID(_ context.Context, values map[string]string) error {
+	if s.onTagUpdate != nil {
+		s.onTagUpdate()
+	}
 	s.tags = values
 	return s.tagErr
 }
@@ -507,4 +513,70 @@ func TestFAQTagGroupIndexFailureKeepsSelection(t *testing.T) {
 	f.index.tagErr = nil
 	require.NoError(t, f.svc.UpdateFAQEntryFieldsBatch(f.ctx, "kb", req))
 	require.Equal(t, "next", f.index.tags["one"])
+}
+
+func TestFAQTagMoveDoesNotIncludeConcurrentInsert(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	f.index.onTagUpdate = func() {
+		f.index.tagErr = f.db.Create(&types.Chunk{
+			ID: "late", SeqID: 11, TenantID: 7, KnowledgeBaseID: "kb",
+			KnowledgeID: "faq", ChunkType: types.ChunkTypeFAQ, TagID: "tag", IsEnabled: true,
+		}).Error
+	}
+	target := int64(12)
+	req := &types.FAQEntryFieldsBatchUpdate{ByTag: map[int64]types.FAQEntryFieldsUpdate{11: {TagID: &target}}}
+	require.NoError(t, f.svc.UpdateFAQEntryFieldsBatch(f.ctx, "kb", req))
+	require.Equal(t, map[string]string{"one": "next"}, f.index.tags)
+	row, err := f.chunks.GetChunkByID(f.ctx, 7, "late")
+	require.NoError(t, err)
+	require.Equal(t, "tag", row.TagID)
+}
+
+type faqModelFault struct {
+	interfaces.ModelService
+	calls int
+	err   error
+}
+
+func (m *faqModelFault) GetEmbeddingModel(context.Context, string) (embedding.Embedder, error) {
+	m.calls++
+	if m.err != nil {
+		return nil, m.err
+	}
+	return parentChildEmbedder{}, nil
+}
+
+func TestFAQModelFailureDoesNotHideCurrentEntry(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	models := &faqModelFault{err: errors.New("unavailable")}
+	f.svc.modelService = models
+	f.svc.chunkService = &faqBindingChunkService{repo: f.chunks}
+	f.svc.retrieveEngine = &fakeFanoutRegistry{byStore: map[string]interfaces.RetrieveEngineService{*f.kb.VectorStoreID: &faqBindingIndexSpy{}}}
+	row, err := f.chunks.GetChunkByID(f.ctx, 7, "one")
+	require.NoError(t, err)
+	require.NoError(t, row.SetFAQMetadata(&types.FAQChunkMetadata{StandardQuestion: "main", Answers: []string{"answer"}}))
+	row.IndexStatus = "ready"
+	require.NoError(t, f.chunks.UpdateChunk(f.ctx, row))
+	_, err = f.svc.AddSimilarQuestions(f.ctx, "kb", 1, []string{"main"})
+	require.NoError(t, err)
+	require.Zero(t, models.calls)
+	_, err = f.svc.AddSimilarQuestions(f.ctx, "kb", 1, []string{"new question"})
+	require.ErrorIs(t, err, models.err)
+	_, err = f.svc.UpdateFAQEntry(f.ctx, "kb", 1, &types.FAQEntryPayload{StandardQuestion: "main", Answers: []string{"changed"}})
+	require.ErrorIs(t, err, models.err)
+	stored, err := f.chunks.GetChunkByID(f.ctx, 7, "one")
+	require.NoError(t, err)
+	require.Equal(t, "ready", stored.IndexStatus)
+	require.Equal(t, row.Metadata, stored.Metadata)
+	models.err = nil
+	_, err = f.svc.AddSimilarQuestions(f.ctx, "kb", 1, []string{"new question"})
+	require.NoError(t, err)
+	require.Equal(t, 3, models.calls)
+	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "one").Update("index_status", "failed").Error)
+	_, err = f.svc.AddSimilarQuestions(f.ctx, "kb", 1, []string{"new question"})
+	require.NoError(t, err)
+	require.Equal(t, 4, models.calls)
+	stored, err = f.chunks.GetChunkByID(f.ctx, 7, "one")
+	require.NoError(t, err)
+	require.Equal(t, "ready", stored.IndexStatus)
 }

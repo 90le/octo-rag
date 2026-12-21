@@ -247,24 +247,23 @@ func (s *knowledgeService) cleanupWikiReferences(
 		return nil
 	}
 
-	var cleanupErr error
-
-	// (1) Tombstone + scrub pending ingest — must happen first so any
-	// wiki_ingest task that wakes up between here and the retract enqueue
-	// below sees "knowledge gone" and bails out.
-	if s.redisClient != nil {
-		key := WikiDeletedTombstoneKey(kbID, knowledgeID)
-		if err := s.redisClient.Set(ctx, key, "1", wikiDeletedTTL).Err(); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
-		}
+	plan, err := s.prepareWikiRetraction(ctx, knowledge)
+	if err != nil {
+		return err
 	}
-	if s.taskPendingRepo != nil {
-		err := s.taskPendingRepo.DeleteByDedupKey(ctx, wikiTaskType, wikiTaskScope, kbID, knowledgeID, WikiOpIngest)
-		if err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
-		}
+	if err := enqueueWikiRetract(ctx, s.task, s.taskPendingRepo, plan.payload); err != nil {
+		return err
 	}
+	return s.finishWikiRetraction(ctx, plan, sourceChunkRefs)
+}
 
+type wikiRetraction struct {
+	payload WikiRetractPayload
+	pages   []*types.WikiPage
+}
+
+func (s *knowledgeService) prepareWikiRetraction(ctx context.Context, knowledge *types.Knowledge) (*wikiRetraction, error) {
+	kbID, knowledgeID := knowledge.KnowledgeBaseID, knowledge.ID
 	// Pull title/summary from the knowledge itself — do NOT read them from
 	// existing wiki pages. In the race window wiki pages may not exist yet,
 	// and even when they do their "summary" is the LLM-extracted one which
@@ -280,12 +279,11 @@ func (s *knowledgeService) cleanupWikiReferences(
 	}
 	docSummary := knowledge.Description
 
-	// (2) Immediate reconciliation for pages already present. If ingest
-	// hasn't run yet this simply finds nothing; that's fine — see (3).
+	// An empty page set still needs a retraction to cover in-flight ingest.
 	pages, err := s.wikiRepo.ListBySourceRef(ctx, kbID, knowledgeID)
 	if err != nil {
 		logger.Warnf(ctx, "wiki cleanup: failed to list pages by source ref %s: %v", knowledgeID, err)
-		return errors.Join(cleanupErr, err)
+		return nil, err
 	}
 
 	// Prefer the on-disk summary if the summary page already exists (it's
@@ -309,12 +307,29 @@ func (s *knowledgeService) cleanupWikiReferences(
 	}
 	lang := types.LanguageFromContextOrDefault(ctx)
 	tenantID, _ := types.TenantIDFromContext(ctx)
-	if err := enqueueWikiRetract(ctx, s.task, s.taskPendingRepo, WikiRetractPayload{
+	return &wikiRetraction{pages: pages, payload: WikiRetractPayload{
 		TenantID: tenantID, KnowledgeBaseID: kbID, KnowledgeID: knowledgeID,
 		DocTitle: docTitle, DocSummary: docSummary, Language: lang,
 		PageSlugs: pageSlugs, FolderIDs: uniqueWikiFolderIDs(folderIDs),
-	}); err != nil {
-		return errors.Join(cleanupErr, err)
+	}}, nil
+}
+
+func (s *knowledgeService) finishWikiRetraction(ctx context.Context, plan *wikiRetraction, sourceChunkRefs map[string]bool) error {
+	kbID, knowledgeID, pages := plan.payload.KnowledgeBaseID, plan.payload.KnowledgeID, plan.pages
+	var cleanupErr error
+
+	// Publish the tombstone only after the transfer or deletion commits.
+	if s.redisClient != nil {
+		key := WikiDeletedTombstoneKey(kbID, knowledgeID)
+		if err := s.redisClient.Set(ctx, key, "1", wikiDeletedTTL).Err(); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+	if s.taskPendingRepo != nil {
+		err := s.taskPendingRepo.DeleteByDedupKey(ctx, wikiTaskType, wikiTaskScope, kbID, knowledgeID, WikiOpIngest)
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
 	}
 
 	var deletedSlugs []string
@@ -357,14 +372,10 @@ func (s *knowledgeService) cleanupWikiReferences(
 	return cleanupErr
 }
 
-func (s *knowledgeService) wikiChunkRefsForKnowledge(ctx context.Context, knowledge *types.Knowledge) map[string]bool {
-	if knowledge == nil || s.chunkRepo == nil {
-		return nil
-	}
+func (s *knowledgeService) wikiChunkRefsForKnowledge(ctx context.Context, knowledge *types.Knowledge) (map[string]bool, error) {
 	chunks, err := s.chunkRepo.ListAllChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID)
 	if err != nil {
-		logger.Warnf(ctx, "wiki cleanup: failed to list chunks for knowledge %s: %v", knowledge.ID, err)
-		return nil
+		return nil, err
 	}
 	refs := make(map[string]bool, len(chunks))
 	for _, chunk := range chunks {
@@ -373,7 +384,7 @@ func (s *knowledgeService) wikiChunkRefsForKnowledge(ctx context.Context, knowle
 		}
 		refs[chunk.ID] = true
 	}
-	return refs
+	return refs, nil
 }
 
 // scrubWikiPendingIngest removes queued WikiOpIngest entries for a knowledge
@@ -681,16 +692,6 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		return nil
 	})
 
-	// Snapshot references while chunks exist, but publish no tombstone and
-	// enqueue no retract until the document deletion has committed.
-	wikiRefs := make(map[string]map[string]bool)
-	for _, knowledge := range knowledgeList {
-		kb := knowledgeBases[knowledge.KnowledgeBaseID]
-		if kb != nil && kb.IsWikiEnabled() {
-			wikiRefs[knowledge.ID] = s.wikiChunkRefsForKnowledge(ctx, knowledge)
-		}
-	}
-
 	// Delete the knowledge graph
 	wg.Go(func() error {
 		namespaces := []types.NameSpace{}
@@ -711,7 +712,27 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		keepVisible(marked, err)
 		return err
 	}
-	if err := s.chunkRepo.DeleteByKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
+	// Freeze the full retraction while both documents and chunks still exist.
+	wikiRefs := make(map[string]map[string]bool)
+	var retractions []*wikiRetraction
+	for _, knowledge := range knowledgeList {
+		if kb := knowledgeBases[knowledge.KnowledgeBaseID]; kb == nil || !kb.IsWikiEnabled() {
+			continue
+		}
+		refs, err := s.wikiChunkRefsForKnowledge(ctx, knowledge)
+		if err != nil {
+			keepVisible(marked, err)
+			return err
+		}
+		wikiRefs[knowledge.ID] = refs
+		retraction, err := s.prepareWikiRetraction(ctx, knowledge)
+		if err != nil {
+			keepVisible(marked, err)
+			return err
+		}
+		retractions = append(retractions, retraction)
+	}
+	if err := s.commitKnowledgeDeletion(plan, retractions); err != nil {
 		keepVisible(marked, err)
 		return err
 	}
@@ -720,23 +741,14 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 			logger.Warnf(ctx, "Failed to delete tag relations for knowledge %s: %v", knowledgeID, err)
 		}
 	}
-	// 6. Delete the knowledge rows FIRST, then drop their physical files. See
-	// Deferring file removal until the rows are
-	// gone avoids "file missing but row present" zombies that break reparse /
-	// re-delete when an earlier cleanup step failed (issue #2192). A failure below
-	// only orphans storage.
-	if !plan.rowsDeleted {
-		if err := s.repo.DeleteKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
-			keepVisible(marked, err)
-			return err
+	// The durable operation already contains the page set. A wake-up or
+	// immediate reconciliation failure must not discard that retraction.
+	for _, retraction := range retractions {
+		if err := triggerWikiRetract(ctx, s.task, retraction.payload); err != nil {
+			logger.Warnf(ctx, "Wiki retraction recorded but wake-up failed: %v", err)
 		}
-	}
-
-	for _, knowledge := range knowledgeList {
-		if refs, ok := wikiRefs[knowledge.ID]; ok {
-			if err := s.cleanupWikiReferences(ctx, knowledge, refs); err != nil {
-				logger.Warnf(ctx, "wiki cleanup failed: %v", err)
-			}
+		if err := s.finishWikiRetraction(ctx, retraction, wikiRefs[retraction.payload.KnowledgeID]); err != nil {
+			logger.Warnf(ctx, "Wiki retraction recorded; immediate cleanup failed: %v", err)
 		}
 	}
 
@@ -992,4 +1004,45 @@ func (s *knowledgeService) ProcessKnowledgeListDelete(ctx context.Context, t *as
 
 	logger.Infof(ctx, "Successfully deleted %d knowledge items", len(payload.KnowledgeIDs))
 	return nil
+}
+
+func (s *knowledgeService) commitKnowledgeDeletion(plan *knowledgeDeletePlan, retractions []*wikiRetraction) error {
+	ctx := plan.ctx
+	tenantID := types.MustTenantIDFromContext(ctx)
+	ops := make([]*types.TaskPendingOp, 0, len(retractions))
+	for _, retraction := range retractions {
+		op, err := newWikiRetractPendingOp(retraction.payload)
+		if err != nil {
+			return err
+		}
+		ops = append(ops, op)
+	}
+	if len(ops) > 0 {
+		if s.taskPendingRepo == nil || s.task == nil {
+			return errors.New("Wiki retraction queue unavailable")
+		}
+		if queue, ok := s.taskPendingRepo.(interface {
+			CommitKnowledgeDeletion(context.Context, uint64, []string, []*types.TaskPendingOp) error
+		}); ok && !plan.rowsDeleted {
+			return queue.CommitKnowledgeDeletion(ctx, tenantID, plan.ids, ops)
+		}
+		// A committed data-source replacement has already retired the old
+		// row. Register its cleanup before the caller may hard-delete it.
+		for _, op := range ops {
+			accepted, err := enqueueWikiPendingOp(ctx, s.taskPendingRepo, op)
+			if err != nil {
+				return err
+			}
+			if !accepted {
+				return errors.New("Wiki retraction was not accepted")
+			}
+		}
+	}
+	if err := s.chunkRepo.DeleteByKnowledgeList(ctx, tenantID, plan.ids); err != nil {
+		return err
+	}
+	if plan.rowsDeleted {
+		return nil
+	}
+	return s.repo.DeleteKnowledgeList(ctx, tenantID, plan.ids)
 }

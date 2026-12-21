@@ -1354,6 +1354,9 @@ func (s *DataSourceService) ingestFetchedItem(
 		existing, lookupErr := repo.FindByDataSourceExternalID(
 			ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID,
 		)
+		if lookupErr == nil && existing == nil {
+			lookupErr = purgeSyncTombstones(ctx, repo, ds, item, false)
+		}
 		if lookupErr != nil {
 			logger.Errorf(ctx, "failed to find deleted knowledge for external_id=%s (ds=%s, kb=%s): %v",
 				item.ExternalID, ds.ID, ds.KnowledgeBaseID, lookupErr)
@@ -2461,6 +2464,19 @@ func dupIsSameNode(dupErr *types.DuplicateKnowledgeError, item *types.FetchedIte
 		dupErr.Knowledge.GetMetadata()["external_id"] == item.ExternalID
 }
 
+// SQL stores keep tombstones after the service deletion cascade. Backends
+// without soft deletes have nothing to reconcile.
+func purgeSyncTombstones(ctx context.Context, repo interfaces.KnowledgeRepository,
+	ds *types.DataSource, item *types.FetchedItem, children bool,
+) error {
+	if cleaner, ok := repo.(interface {
+		PurgeSyncTombstones(context.Context, uint64, string, string, string, bool, []string) error
+	}); ok {
+		return cleaner.PurgeSyncTombstones(ctx, ds.TenantID, ds.KnowledgeBaseID, ds.ID, item.ExternalID, children, item.SubtreeKeep)
+	}
+	return nil
+}
+
 // sweepStaleSubtree deletes STALE sub-items of item — knowledge whose external_id
 // is prefixed with "<item.ExternalID>#" (e.g. attachment children of a docx node)
 // that is NOT listed in item.SubtreeKeep, i.e. no longer present in the source.
@@ -2478,6 +2494,9 @@ func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.Dat
 		return nil
 	}
 	repo := s.knowledgeService.GetRepository()
+	if err := purgeSyncTombstones(ctx, repo, ds, item, true); err != nil {
+		return err
+	}
 	children, err := repo.FindByMetadataKeyPrefix(
 		ctx,
 		ds.TenantID,
@@ -2496,7 +2515,7 @@ func (s *DataSourceService) sweepStaleSubtree(ctx context.Context, ds *types.Dat
 	for _, child := range children {
 		// Scope to this data source so identical external_id prefixes from
 		// another connector in the same KB cannot be swept.
-		if child.GetMetadata()["datasource_id"] != ds.ID {
+		if child.GetMetadata()["datasource_id"] != ds.ID || !strings.HasPrefix(child.GetMetadata()["external_id"], types.SubtreeChildPrefix(item.ExternalID)) {
 			continue
 		}
 		// A child still present in the source is preserved even if it could not be

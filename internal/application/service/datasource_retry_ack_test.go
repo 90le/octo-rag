@@ -6,7 +6,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,4 +89,67 @@ func TestStreamDeletionFailureAlwaysBlocksCheckpoint(t *testing.T) {
 	require.Equal(t, 1, result.DeletionFailed)
 	require.Error(t, handler.Checkpoint(context.Background(), ingestAckCursor(1)))
 	require.Empty(t, h.ds.LastSyncCursor)
+}
+
+// The normal cascade soft deletes first. A later hard-delete fault must
+// remain retryable without touching a different owner's matching external ID.
+type syncTombstoneService struct {
+	interfaces.KnowledgeService
+	repo interfaces.KnowledgeRepository
+}
+
+func (s syncTombstoneService) GetRepository() interfaces.KnowledgeRepository { return s.repo }
+func (s syncTombstoneService) DeleteKnowledge(ctx context.Context, id string) error {
+	return s.DeleteKnowledgeList(ctx, []string{id})
+}
+
+func (s syncTombstoneService) DeleteKnowledgeList(ctx context.Context, ids []string) error {
+	return s.repo.DeleteKnowledgeList(ctx, 7, ids)
+}
+
+func TestSyncRetryPurgesOnlyOwnedTombstones(t *testing.T) {
+	for _, children := range []bool{false, true} {
+		t.Run(map[bool]string{false: "item", true: "subtree"}[children], func(t *testing.T) {
+			f := newDocumentWriteFixture(t)
+			repo := repository.NewKnowledgeRepository(f.db)
+			svc := &DataSourceService{knowledgeService: syncTombstoneService{repo: repo}}
+			ds := &types.DataSource{ID: "source", TenantID: 7, KnowledgeBaseID: "kb", SyncDeletions: true}
+			item := types.FetchedItem{ExternalID: "a_%", IsDeleted: true, ReplacesSubtree: children, SubtreeKeep: []string{"a_%#file#keep"}}
+			external := item.ExternalID
+			if children {
+				external += "#file#stale"
+			}
+			insert := func(id string, tenant uint64, kb, source, externalID string, deleted bool) {
+				t.Helper()
+				row := childWithExternalID(id, externalID, source)
+				row.TenantID = tenant
+				row.KnowledgeBaseID = kb
+				require.NoError(t, f.db.Create(row).Error)
+				if deleted {
+					require.NoError(t, f.db.Delete(row).Error)
+				}
+			}
+			insert("owned", 7, "kb", "source", external, false)
+			insert("other-source", 7, "kb", "different", external, true)
+			insert("other-tenant", 8, "kb", "source", external, true)
+			insert("other-kb", 7, "other", "source", external, true)
+			insert("keep", 7, "kb", "source", "a_%#file#keep", true)
+			insert("wildcard", 7, "kb", "source", "abc#file#stale", true)
+			insert("case", 7, "kb", "source", "A_%#file#stale", true)
+			require.NoError(t, f.db.Exec("CREATE TRIGGER fail_hard_delete BEFORE DELETE ON knowledges WHEN OLD.id='owned' BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error)
+			run := func() error {
+				handler := newStreamHandler(svc, ds, &types.SyncResult{}, &types.SyncLog{})
+				return handler.Emit(f.ctx, item)
+			}
+			require.Error(t, run())
+			var row types.Knowledge
+			require.NoError(t, f.db.Unscoped().Where("id = ?", "owned").Take(&row).Error)
+			require.True(t, row.DeletedAt.Valid)
+			require.NoError(t, f.db.Exec("DROP TRIGGER fail_hard_delete").Error)
+			require.NoError(t, run())
+			var ids []string
+			require.NoError(t, f.db.Unscoped().Model(&types.Knowledge{}).Where("deleted_at IS NOT NULL").Pluck("id", &ids).Error)
+			require.ElementsMatch(t, []string{"other-source", "other-tenant", "other-kb", "keep", "wildcard", "case"}, ids)
+		})
+	}
 }

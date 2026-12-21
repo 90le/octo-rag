@@ -895,10 +895,17 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 			return
 		}
 		for _, row := range rows {
-			for _, ref := range collectImageURLs(ctx, []string{row.ImageInfo}) {
-				retainedImages[ref] = true
+			text, err := faqCloneReferenceText(row)
+			if err != nil {
+				// A corrupted row is not evidence of an unused copy.
+				return
 			}
-			for _, ref := range types.ScanResourceReferences(row.Content) {
+			for _, ref := range copiedImageURLs {
+				if strings.Contains(text, ref) {
+					retainedImages[ref] = true
+				}
+			}
+			for _, ref := range collectImageURLs(ctx, []string{row.ImageInfo}) {
 				retainedImages[ref] = true
 			}
 		}
@@ -913,6 +920,45 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 
 	// Complete the URL map across all batches before rewriting any content.
 	// Rollback above inspects persisted rows to preserve earlier claims.
+	// An added question may reference an image declared only by a matched
+	// source chunk. Resolve only such references from preflighted image_info,
+	// never dereference arbitrary URLs supplied in an answer.
+	var addedText strings.Builder
+	for _, id := range chunksToAdd {
+		text, err := faqCloneReferenceText(srcByID[id])
+		if err != nil {
+			return err
+		}
+		addedText.WriteString(text)
+		addedText.WriteByte('\n')
+	}
+	for _, pair := range diff.MatchedPairs {
+		src := srcByID[pair.SrcChunkID]
+		if addedText.Len() == 0 || src.ImageInfo == "" {
+			continue
+		}
+		var images []*types.ImageInfo
+		if err := json.Unmarshal([]byte(src.ImageInfo), &images); err != nil {
+			return fmt.Errorf("read matched FAQ image information: %w", err)
+		}
+		for _, image := range images {
+			if image == nil || image.URL == "" || isExternalHTTPURL(image.URL) ||
+				imageURLCache[image.URL] != "" || !strings.Contains(addedText.String(), image.URL) {
+				continue
+			}
+			raw, err := json.Marshal([]*types.ImageInfo{image})
+			if err != nil {
+				return err
+			}
+			_, copied, err := cloneChunkImageInfo(ctx, resolveSrcSvc, dstSvc, string(raw),
+				dstKB.TenantID, dstKnowledge.ID, imageURLCache, s.resourceCatalog)
+			copiedImageURLs = append(copiedImageURLs, copied...)
+			if err != nil {
+				handleError(progress, err, "Failed to copy matched FAQ images")
+				return err
+			}
+		}
+	}
 	imageInfos := make(map[string]string, len(chunksToAdd))
 	for _, id := range chunksToAdd {
 		src := srcByID[id]
@@ -996,6 +1042,15 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 			return err
 		}
 		s.bindChunkResources(ctx, dstKB.TenantID, dstKnowledge.ID, newChunks)
+		for _, row := range newChunks {
+			meta, err := row.FAQMetadata()
+			if err != nil {
+				return err
+			}
+			if meta != nil {
+				s.bindFAQAnswerResources(ctx, dstKB.TenantID, dstKnowledge.ID, meta.Answers)
+			}
+		}
 
 		// Index in vector store using existing method
 		// This will index standard question + similar questions based on FAQConfig
@@ -1838,4 +1893,16 @@ func (s *knowledgeService) getOrCreateTagInTarget(
 	tagIDMapping[srcTagID] = newTag.ID
 	logger.Infof(ctx, "Created tag %s (ID: %s) in target KB %s", newTag.Name, newTag.ID, dstKnowledgeBaseID)
 	return newTag.ID
+}
+
+// In question-only mode the answer may be the only surviving image reference.
+func faqCloneReferenceText(row *types.Chunk) (string, error) {
+	meta, err := row.FAQMetadata()
+	if err != nil {
+		return "", err
+	}
+	if meta == nil {
+		return row.Content, nil
+	}
+	return row.Content + "\n" + strings.Join(meta.Answers, "\n"), nil
 }

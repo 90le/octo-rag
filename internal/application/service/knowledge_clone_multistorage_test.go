@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"testing"
@@ -218,7 +219,61 @@ func TestCloneFAQKnowledgeBaseCopiesImagesAcrossStorageBackends(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, dstBackendID, res.StorageBackendID)
 
+	// The second clone adds only a question. Its answer references the
+	// image declared by the already matched row, never its own ImageInfo.
+	require.NoError(t, f.db.Create(&types.Chunk{
+		ID: "faq-chunk-2", TenantID: 7, KnowledgeID: "faq-src-doc", KnowledgeBaseID: srcKB.ID,
+		ChunkType: types.ChunkTypeFAQ, Content: "follow-up", ContentHash: "faq-hash-2",
+		Metadata: metaBytes, Status: int(types.ChunkStatusIndexed), IsEnabled: true,
+	}).Error)
+	require.NoError(t, f.svc.cloneFAQKnowledgeBase(f.ctx, srcKB, dstKB, progress, func(*types.KBCloneProgress, error, string) {}))
+	var added types.Chunk
+	require.NoError(t, f.db.Where("knowledge_base_id = ? AND content_hash = ?", dstKB.ID, "faq-hash-2").Take(&added).Error)
+	refs := types.ScanResourceReferences(string(added.Metadata))
+	require.Len(t, refs, 1)
+	require.NotEqual(t, srcImgRef, refs[0])
+	bound, err := catalog.ListReferencesByOwner(f.ctx, types.ResourceOwnerKnowledge, dstDocs[0].ID)
+	require.NoError(t, err)
+	require.Contains(t, bound, refs[0])
+
+	// The first batch persists an answer-only reference, then its declaring
+	// image row fails in the second batch. Rollback must keep the first claim.
+	lateRef, err := srcSvc.SaveBytes(f.ctx, []byte("new image"), 7, "late.png", false)
+	require.NoError(t, err)
+	require.NoError(t, catalog.Bind(f.ctx, lateRef, types.ResourceOwnerKnowledge, "faq-src-doc", types.ResourceRelationExtractedImage))
+	fault := &faqCloneRollbackChunks{ChunkRepository: f.chunkRepo, failCreate: 2}
+	for i := 0; i <= 50; i++ {
+		id := fmt.Sprintf("cross-%02d", i)
+		fault.ids = append(fault.ids, id)
+		row := &types.Chunk{
+			ID: id, TenantID: 7, KnowledgeID: "faq-src-doc", KnowledgeBaseID: srcKB.ID,
+			ChunkType: types.ChunkTypeFAQ, Content: id, Status: int(types.ChunkStatusIndexed), IsEnabled: true,
+		}
+		answer := "text"
+		if i == 0 {
+			answer = "![](" + lateRef + ")"
+		}
+		if i == 50 {
+			row.ImageInfo = mustImageInfoJSON(t, []types.ImageInfo{{URL: lateRef}})
+		}
+		require.NoError(t, row.SetFAQMetadata(&types.FAQChunkMetadata{StandardQuestion: id, Answers: []string{answer}}))
+		require.NoError(t, f.db.Create(row).Error)
+	}
+	f.svc.chunkRepo = fault
+	err = f.svc.cloneFAQKnowledgeBase(f.ctx, srcKB, dstKB, progress, func(*types.KBCloneProgress, error, string) {})
+	require.ErrorContains(t, err, "FAQ batch write failed")
+	var saved types.Chunk
+	require.NoError(t, f.db.Where("knowledge_base_id = ? AND content = ?", dstKB.ID, "cross-00").Take(&saved).Error)
+	kept := types.ScanResourceReferences(string(saved.Metadata))
+	require.Len(t, kept, 1)
+	require.NotEqual(t, lateRef, kept[0])
+	bound, err = catalog.ListReferencesByOwner(f.ctx, types.ResourceOwnerKnowledge, dstDocs[0].ID)
+	require.NoError(t, err)
+	require.Contains(t, bound, kept[0])
+
 	require.NoError(t, os.RemoveAll(srcDir))
+	requireCloneImageReadable(f.ctx, t, dstSvc, refs[0])
+	requireCloneImageReadable(f.ctx, t, dstSvc, kept[0])
 	rc, err := dstSvc.GetFile(f.ctx, newImgRef)
 	require.NoError(t, err)
 	gotBytes, err := io.ReadAll(rc)

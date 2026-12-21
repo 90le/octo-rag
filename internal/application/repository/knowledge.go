@@ -991,6 +991,33 @@ func (r *knowledgeRepository) FindByDataSourceExternalID(
 	return &knowledge, nil
 }
 
+// PurgeSyncTombstones retries only the final hard delete. Repeating the
+// normal deletion cascade would release resources and charge storage twice.
+// Include the owner predicates in the DELETE itself so a restored row cannot
+// be removed by a stale discovery result.
+func (r *knowledgeRepository) PurgeSyncTombstones(
+	ctx context.Context, tenantID uint64, kbID, sourceID, externalID string, children bool, keep []string,
+) error {
+	if tenantID == 0 || kbID == "" || sourceID == "" || externalID == "" {
+		return errors.New("missing source deletion scope")
+	}
+	query := r.db.Unscoped().WithContext(ctx).
+		Where("tenant_id = ? AND knowledge_base_id = ? AND deleted_at IS NOT NULL", tenantID, kbID).
+		Where("metadata->>'datasource_id' = ?", sourceID)
+	if children {
+		prefix := types.SubtreeChildPrefix(externalID)
+		// SQLite LIKE folds ASCII case. Also check the exact prefix.
+		query = query.Where("metadata->>'external_id' LIKE ? ESCAPE ?", escapeLikeKeyword(prefix)+"%", "\\").
+			Where("substr(metadata->>'external_id', 1, length(?)) = ?", prefix, prefix)
+		if len(keep) > 0 {
+			query = query.Where("metadata->>'external_id' NOT IN ?", keep)
+		}
+	} else {
+		query = query.Where("metadata->>'external_id' = ?", externalID)
+	}
+	return query.Delete(&types.Knowledge{}).Error
+}
+
 // ListByDataSourceIDIncludingDeleted returns entries owned by the exact source
 // ID in their persisted metadata, including soft-deleted rows. A source purge
 // may need to retry its final hard-delete after the normal knowledge cleanup

@@ -226,7 +226,7 @@ func (s *knowledgeService) CreateFAQEntry(ctx context.Context,
 	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
 		return nil, fmt.Errorf("failed to update chunk status: %w", err)
 	}
-	s.bindFAQAnswerResources(ctx, tenantID, faqKnowledge.ID, meta.Answers)
+	s.bindFAQAnswerResources(ctx, tenantID, chunk.KnowledgeID, meta.Answers)
 
 	// Build tag seq_id map for conversion
 	tagSeqIDMap := make(map[string]int64)
@@ -402,30 +402,10 @@ func (s *knowledgeService) UpdateFAQEntry(ctx context.Context,
 			chunk.Flags = chunk.Flags.ClearFlag(types.ChunkFlagRecommended)
 		}
 	}
-	chunk.UpdatedAt = time.Now()
-	chunk.IndexStatus = "processing"
-	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+	if err := s.saveFAQEdit(ctx, kb, chunk); err != nil {
 		return nil, err
 	}
-
-	// Note: We don't need to call BatchUpdateChunkEnabledStatus here because
-	// indexFAQChunks will delete old vectors and re-insert with the latest chunk data
-	// (including the updated is_enabled status). Calling both would cause version conflicts.
-
-	faqKnowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, chunk.KnowledgeID)
-	if err != nil {
-		return nil, err
-	}
-
-	embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.replaceFAQEntryIndex(ctx, kb, faqKnowledge, chunk, embeddingModel); err != nil {
-		return nil, err
-	}
-	s.bindFAQAnswerResources(ctx, tenantID, faqKnowledge.ID, meta.Answers)
+	s.bindFAQAnswerResources(ctx, tenantID, chunk.KnowledgeID, meta.Answers)
 
 	// Build tag seq_id map for conversion
 	tagSeqIDMap := make(map[string]int64)
@@ -535,27 +515,13 @@ func (s *knowledgeService) AddSimilarQuestions(ctx context.Context,
 			indexMode = kb.FAQConfig.IndexMode
 		}
 		chunk.Content = buildFAQChunkContent(meta, indexMode)
-		chunk.UpdatedAt = time.Now()
-
-		chunk.IndexStatus = "processing"
-		if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+	}
+	// A failed or interrupted write still needs repair even when a retry
+	// contains no new questions. Healthy duplicate submissions do no work.
+	if len(newQuestions) > 0 || chunk.IndexStatus == "failed" || chunk.IndexStatus == "processing" {
+		if err := s.saveFAQEdit(ctx, kb, chunk); err != nil {
 			return nil, err
 		}
-	}
-
-	// A retry after a failed index write has no new questions.
-	faqKnowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, chunk.KnowledgeID)
-	if err != nil {
-		return nil, err
-	}
-
-	embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.replaceFAQEntryIndex(ctx, kb, faqKnowledge, chunk, embeddingModel); err != nil {
-		return nil, err
 	}
 
 	// Build response
@@ -580,6 +546,30 @@ func (s *knowledgeService) AddSimilarQuestions(ctx context.Context,
 	}
 
 	return entry, nil
+}
+
+// Resolve all prerequisites before hiding the existing row from search.
+func (s *knowledgeService) saveFAQEdit(ctx context.Context, kb *types.KnowledgeBase, chunk *types.Chunk) error {
+	parent, err := s.repo.GetKnowledgeByID(ctx, kb.TenantID, chunk.KnowledgeID)
+	if err != nil {
+		return err
+	}
+	if parent == nil || parent.TenantID != kb.TenantID || parent.KnowledgeBaseID != kb.ID || parent.Type != types.KnowledgeTypeFAQ {
+		return werrors.NewForbiddenError("FAQ 文档不属于当前知识库")
+	}
+	model, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
+	if err != nil {
+		return err
+	}
+	if model == nil {
+		return fmt.Errorf("FAQ embedding model unavailable")
+	}
+	chunk.UpdatedAt = time.Now()
+	chunk.IndexStatus = "processing"
+	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+		return err
+	}
+	return s.replaceFAQEntryIndex(ctx, kb, parent, chunk, model)
 }
 
 // UpdateFAQEntryStatus updates enable status for a FAQ entry.
@@ -677,30 +667,27 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 				}
 			}
 
-			// A tag move changes the predicate itself. The old group must
-			// remain discoverable on retry if the index is unavailable.
+			// A tag move changes its own selector. Write the same frozen set
+			// to the index before changing the rows used for a later retry.
+			var beforeUpdate func([]string) error
 			if newTagUUID != nil && *newTagUUID != tag.ID {
-				ids, err := s.chunkRepo.ListFAQChunkIDsByTag(ctx, tenantID, kb.ID, tag.ID, excludeUUIDs)
-				if err != nil {
-					return err
-				}
-				for _, id := range ids {
-					tagUpdates[id] = *newTagUUID
-					if update.IsEnabled != nil {
-						enabledUpdates[id] = *update.IsEnabled
+				beforeUpdate = func(ids []string) error {
+					moveTags := make(map[string]string, len(ids))
+					moveEnabled := make(map[string]bool)
+					for _, id := range ids {
+						moveTags[id] = *newTagUUID
+						if update.IsEnabled != nil {
+							moveEnabled[id] = *update.IsEnabled
+						}
 					}
+					return s.syncFAQIndexFields(ctx, kb, moveEnabled, moveTags)
 				}
-				if err := s.syncFAQIndexFields(ctx, kb, enabledUpdates, tagUpdates); err != nil {
-					return err
-				}
-				enabledUpdates = make(map[string]bool)
-				tagUpdates = make(map[string]string)
 			}
 
 			// Update all chunks with this tag
 			affectedIDs, err := s.chunkRepo.UpdateChunkFieldsByTagID(
 				ctx, tenantID, kb.ID, tag.ID,
-				update.IsEnabled, setFlags, clearFlags, newTagUUID, excludeUUIDs,
+				update.IsEnabled, setFlags, clearFlags, newTagUUID, excludeUUIDs, beforeUpdate,
 			)
 			if err != nil {
 				return err
@@ -720,7 +707,7 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 			}
 
 			// Collect affected IDs for retriever sync
-			if len(affectedIDs) > 0 && (newTagUUID == nil || *newTagUUID == tag.ID) {
+			if len(affectedIDs) > 0 && beforeUpdate == nil {
 				if update.IsEnabled != nil {
 					for _, id := range affectedIDs {
 						enabledUpdates[id] = *update.IsEnabled

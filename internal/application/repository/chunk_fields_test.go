@@ -46,6 +46,7 @@ func TestTagFieldUpdatesReturnAllAffectedChunks(t *testing.T) {
 				0,
 				tag,
 				[]string{"excluded"},
+				nil,
 			)
 			require.NoError(t, err)
 			require.Equal(t, []string{"selected"}, ids)

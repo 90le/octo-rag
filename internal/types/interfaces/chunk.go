@@ -145,11 +145,10 @@ type ChunkRepository interface {
 	// setFlags: map of chunk ID to flags to set (OR operation)
 	// clearFlags: map of chunk ID to flags to clear (AND NOT operation)
 	UpdateChunkFlagsBatch(ctx context.Context, tenantID uint64, kbID string, setFlags map[string]types.ChunkFlags, clearFlags map[string]types.ChunkFlags) error
-	ListFAQChunkIDsByTag(ctx context.Context, tenantID uint64, kbID, tagID string, excludeIDs []string) ([]string, error)
 	// UpdateChunkFieldsByTagID updates fields for all chunks with the specified tag ID.
 	// Supports updating is_enabled, flags, and tag_id fields.
 	// newTagID: if not nil, updates tag_id to this value (empty string means uncategorized)
-	UpdateChunkFieldsByTagID(ctx context.Context, tenantID uint64, kbID string, tagID string, isEnabled *bool, setFlags types.ChunkFlags, clearFlags types.ChunkFlags, newTagID *string, excludeIDs []string) ([]string, error)
+	UpdateChunkFieldsByTagID(ctx context.Context, tenantID uint64, kbID string, tagID string, isEnabled *bool, setFlags types.ChunkFlags, clearFlags types.ChunkFlags, newTagID *string, excludeIDs []string, beforeUpdate func([]string) error) ([]string, error)
 	// FAQChunkDiff compares FAQ chunks between two knowledge bases and returns the differences.
 	FAQChunkDiff(ctx context.Context, srcTenantID uint64, srcKBID string, dstTenantID uint64, dstKBID string) (*types.FAQChunkDiffResult, error)
 	// ListFAQChunkStatusByIDs loads status fields for FAQ clone sync.
