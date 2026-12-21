@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
@@ -108,7 +109,7 @@ func TestReleaseRecovery(t *testing.T) {
 	latest, err := strconv.Atoi(prefix)
 	require.NoError(t, err)
 	const state = "SELECT version||'|'||dirty::text FROM schema_migrations"
-	prior := fmt.Sprintf("%d|false", latest-1)
+	const prior = "179|false"
 	current := fmt.Sprintf("%d|false", latest)
 	migrator := func(name, source string) *migrate.Migrate {
 		m, err := migrate.New("file://"+filepath.ToSlash(source), dsn(name))
@@ -116,12 +117,15 @@ func TestReleaseRecovery(t *testing.T) {
 		t.Cleanup(func() { _, _ = m.Close() })
 		return m
 	}
-	require.NoError(t, migrator("postgres", path).Migrate(uint(latest-1)))
+	require.NoError(t, migrator("postgres", path).Migrate(179))
 	require.Equal(t, prior, read(old, state))
 	execute(old, `CREATE TABLE drill_docs(id int PRIMARY KEY, content text);
  CREATE TABLE drill_refs(doc int REFERENCES drill_docs(id));
  INSERT INTO drill_docs VALUES (1,'before');
  INSERT INTO drill_refs VALUES (1);
+ INSERT INTO agent_collaborations(id,tenant_id,user_id,session_id,status,version,data,updated_at)
+ VALUES ('group',1,'user','parent','completed',3,
+ '{"Scope":{"ID":"group","TenantID":1,"UserID":"user","SessionID":"parent"},"Status":"completed","ParentMessageID":"prior","Members":[{"session_id":"child","runs":[]}]}',CURRENT_TIMESTAMP);
  INSERT INTO data_sources(id,tenant_id,knowledge_base_id,name,type)
  VALUES ('fixture',1,'kb','sample','local');
  INSERT INTO sync_logs(id,data_source_id,tenant_id,status) VALUES ('job','fixture',1,'running')`)
@@ -153,27 +157,39 @@ func TestReleaseRecovery(t *testing.T) {
 		require.Equal(t, "before", read(db, doc))
 		return db
 	}
-	// A failed candidate stays dirty. Never force it clean or rerun against it.
-	failed := restore("failed")
-	broken := t.TempDir()
-	for i, body := range []string{"SELECT 1;", "SELECT 1/0;"} {
-		file := fmt.Sprintf("%06d_fixture.up.sql", latest-1+i)
-		require.NoError(t, os.WriteFile(filepath.Join(broken, file), []byte(body), 0o600))
+	upgrade := func(name string) error {
+		return database.RunMigrationsWithOptions(dsn(name), database.MigrationOptions{StopOnMigrationError: true})
 	}
-	require.Error(t, migrator("failed", broken).Up())
-	require.Equal(t, fmt.Sprintf("%d|true", latest), read(failed, state))
+	failed := restore("failed")
+	for _, tc := range []struct{ name, inject, repair string }{
+		{"duplicate", `UPDATE sync_logs SET status='running'; INSERT INTO sync_logs(id,data_source_id,tenant_id,status) VALUES ('other','fixture',1,'running')`, `DELETE FROM sync_logs WHERE id='other'; UPDATE sync_logs SET status='completed'`},
+		{"invalid JSON", `INSERT INTO agent_collaborations SELECT 'bad',tenant_id,user_id,session_id,status,version,'broken',updated_at FROM agent_collaborations`, `DELETE FROM agent_collaborations WHERE id='bad'`},
+		{"null member", `UPDATE agent_collaborations SET data=replace(data, '[{"session_id":"child","runs":[]}]','[null]')`, `UPDATE agent_collaborations SET data=replace(data, '[null]','[{"session_id":"child","runs":[]}]')`},
+		{"last index collision", `CREATE INDEX idx_agent_collab_cleanup ON agent_collaborations(version)`, `DROP INDEX idx_agent_collab_cleanup`},
+	} {
+		execute(failed, tc.inject)
+		require.Error(t, upgrade("failed"), tc.name)
+		require.Equal(t, prior, read(failed, state), tc.name)
+		require.Equal(t, "true", read(failed, `SELECT (to_regclass('idx_sync_logs_one_running') IS NULL AND to_regclass('agent_collaboration_children') IS NULL AND to_regclass('agent_collaboration_payloads') IS NULL AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='agent_collaborations' AND column_name='runtime_data'))::text`))
+		execute(failed, tc.repair)
+		t.Logf("%s: both upgrades rolled back to %s", tc.name, prior)
+	}
+	// Even if an earlier tool left a dirty database, do not force or retry it.
+	execute(failed, "UPDATE schema_migrations SET version=181, dirty=true")
+	require.Error(t, upgrade("failed"))
+	require.Equal(t, "181|true", read(failed, state))
 	require.Equal(t, prior, read(old, state))
 	candidate := restore("candidate")
-	m := migrator("candidate", path)
-	require.NoError(t, m.Up())
+	require.NoError(t, upgrade("candidate"))
 	require.Equal(t, current, read(candidate, state))
-	require.ErrorIs(t, m.Up(), migrate.ErrNoChange)
+	require.NoError(t, upgrade("candidate"))
+	require.Equal(t, "prior/child", read(candidate, `SELECT parent_message_id||'/'||child_session_id FROM agent_collaborations a JOIN agent_collaboration_children c ON a.id=c.group_id`))
 	require.Equal(t, "before", read(candidate, doc))
 	// Simulate cutover by changing the reader, retaining the new writes for review.
 	active := candidate
 	execute(active, "INSERT INTO drill_docs VALUES (2,'after'); UPDATE drill_docs SET content='fault' WHERE id=1")
 	require.NotEqual(t, "before", read(active, doc))
-	active = old
+	active = restore("rollback")
 	require.Equal(t, prior, read(active, state))
 	require.Equal(t, "before", read(active, doc))
 	require.Equal(t, "after", read(candidate, "SELECT content FROM drill_docs WHERE id=2"))

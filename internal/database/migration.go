@@ -206,7 +206,14 @@ func openPostgresMigrateDriver(dsn string) (migratedb.Driver, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("failed to create postgres migrate driver: %w", err)
 	}
-	return &ownedMigrateDriver{Driver: px, sqlDB: sqlDB}, nil
+	table, err := postgresVersionTable(cfg)
+	if err != nil {
+		_ = px.Close()
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	driver := &batchDriver{Driver: px, db: conn, table: table, first: 180, timeout: cfg.StatementTimeout}
+	return &ownedMigrateDriver{Driver: driver, sqlDB: sqlDB}, nil
 }
 
 func sqlitePathFromMigrateDSN(dsn string) string {
@@ -233,7 +240,7 @@ func openSQLiteMigrateDriver(dbPath string) (migratedb.Driver, *sql.DB, error) {
 		_ = sqlDB.Close()
 		return nil, nil, fmt.Errorf("failed to create sqlite3 migrate driver: %w", err)
 	}
-	return dbDriver, sqlDB, nil
+	return &batchDriver{Driver: dbDriver, db: sqlDB, table: "schema_migrations", first: 96}, sqlDB, nil
 }
 
 func openMigrateInstance(dsn string, opts MigrationOptions) (*migrate.Migrate, *sql.DB, error) {
@@ -323,6 +330,9 @@ func RunMigrationsWithOptions(dsn string, opts MigrationOptions) error {
 	// The fork's PostgreSQL 96-107 slots overlap upstream migration numbers.
 	// Inspect the legacy range before Up without changing the recorded version.
 	postgresMigration := isPostgresMigrationDSN(dsn)
+	if sqliteDB != nil && oldDirty && (oldVersion == 96 || oldVersion == 97) {
+		return captureMigrationFailure(m, fmt.Errorf("dirty SQLite migration %d: inspect the pre-upgrade restore point", oldVersion))
+	}
 	if postgresMigration && versionErr == nil && oldDirty {
 		return captureMigrationFailure(m, postgresDirtyError(oldVersion))
 	}

@@ -13,7 +13,7 @@
     "storage": {
       "status": "core",
       "owner": "持久化",
-      "paths": ["internal/database/", "internal/infrastructure/", "internal/application/repository/", "internal/application/access/", "internal/application/attachment/", "internal/application/internal/", "migrations/"],
+      "paths": ["internal/database/", "cmd/octo-migrate/", "internal/infrastructure/", "internal/application/repository/", "internal/application/access/", "internal/application/attachment/", "internal/application/internal/", "migrations/"],
       "depends_on": ["foundation"],
       "alternative": "保留数据及历史迁移",
       "test": "go test -tags sqlite_fts5 ./internal/database ./internal/application/repository",

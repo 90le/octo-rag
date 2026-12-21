@@ -5,7 +5,7 @@ name: Octo compose config
 # resolves every interpolated variable from the example env file and parses
 # the result. "Octo compose smoke" starts the services that use public
 # images, then applies the PostgreSQL migrations to the empty database with
-# the standalone migrate tool. Neither job builds or pushes an image; the
+# the project migrator. Neither job builds or pushes an image; the
 # app, frontend and parser services need images built from this repository
 # and are not started here.
 on:
@@ -17,6 +17,8 @@ on:
       - "deploy/octo/drill/**"
       - "deploy/octo/testdata-*/**"
       - "migrations/**"
+      - "cmd/octo-migrate/**"
+      - "internal/database/migration*.go"
       - ".github/workflows/octo-compose.yml"
   push:
     branches: [main]
@@ -27,6 +29,8 @@ on:
       - "deploy/octo/drill/**"
       - "deploy/octo/testdata-*/**"
       - "migrations/**"
+      - "cmd/octo-migrate/**"
+      - "internal/database/migration*.go"
       - ".github/workflows/octo-compose.yml"
   workflow_dispatch:
 
@@ -87,13 +91,23 @@ jobs:
       - name: Start the services that use public images
         run: $COMPOSE up -d --wait --wait-timeout 600 postgres redis milvus neo4j embedding-adapter
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Apply the migrations to the empty database
         run: |
+          go build -o "$RUNNER_TEMP/octo-migrate" ./cmd/octo-migrate
+          # The app image includes this runtime asset. The bare Ubuntu
+          # smoke container has no Go module cache of its own.
+          dict=$(go list -f '{{.Dir}}' github.com/yanyiwu/gojieba)/deps/cppjieba/dict
+          test -s "$dict/jieba.dict.utf8"
           set -a; . deploy/octo/compose.env.example; set +a
           docker run --rm --network octo-smoke_octo-network \
-            -v "$PWD/migrations/versioned:/migrations:ro" \
-            migrate/migrate:v4.20.1 -path /migrations \
-            -database "postgres://${DB_USER}:${DB_PASSWORD}@postgres:${DB_PORT:-5432}/${DB_NAME}?sslmode=disable" up
+            -v "$dict:/opt/dict:ro" -e JIEBA_DICT_DIR=/opt/dict \
+            -v "$RUNNER_TEMP/octo-migrate:/usr/local/bin/octo-migrate:ro" \
+            -e DB_HOST=postgres -e DB_USER -e DB_PASSWORD -e DB_NAME -e DB_PORT -e DB_SSLMODE \
+            ubuntu:24.04 /usr/local/bin/octo-migrate up
 
       - name: Read back the schema version
         run: |

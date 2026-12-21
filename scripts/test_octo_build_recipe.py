@@ -190,6 +190,13 @@ class BuildContracts(unittest.TestCase):
         self.assertIn("OCTO_APP_IMAGE", image[0])
         self.assertEqual(image, [line for line in migrate if line.startswith("image:")])
         self.assertIn('profiles: ["migrate"]', migrate)
+        self.assertIn('entrypoint: ["/usr/local/bin/octo-migrate"]', migrate)
+        self.assertIn('command: ["up"]', migrate)
+        self.assertIn('- DB_HOST=postgres', migrate)
+        self.assertNotIn('postgres://', ' '.join(migrate))
+        app_recipe = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn('go build -o /go/bin/octo-migrate ./cmd/octo-migrate', app_recipe)
+        self.assertIn('COPY --from=builder /go/bin/octo-migrate /usr/local/bin/', app_recipe)
         for key in ("AUTO_MIGRATE", "AUTO_RECOVER_DIRTY"):
             self.assertEqual([s for s in app if s.startswith(f"- {key}=")], [f"- {key}=${{{key}:-false}}"])
 
