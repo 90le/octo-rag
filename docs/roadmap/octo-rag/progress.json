@@ -1502,8 +1502,14 @@
       }
     },
     "T0415": {
-      "status": "pending",
-      "next_action": "待 T0413 完成后，按 audit-remediation.md 批 2 去除无条件 BPE 双编码、冗余 VLM、每轮 MCP 重建与重复沙箱/模型/KB 查询并缩小 handleComplete 锁。"
+      "status": "completed",
+      "pr": 774,
+      "commit": "7a6b632e3986faf084859b9ba3a0d193070212c1",
+      "evidence": {
+        "source": "检查预算复核、MCP 选取与执行授权、模型和沙箱复用范围、终态锁与取消。",
+        "automation": "PR #774 检查通过，运行记录 50727842728、50727842390。引擎、服务、MCP 和 Web 定点回归，含阻塞检查点时实际停止与租约丢失。Windows 既有文件 URI 断言另由 Linux CI 核验。",
+        "isolated": "固定 48 个工具、每组 50 次共三组。未变工具估值由每次约 3.34 毫秒降至 15.5 至 18 微秒，合入后同机复跑三组为 16.3 至 56.4 微秒，分配量由约 2.14 MB 降至 24 KiB，仅反映这一步的开销。"
+      }
     },
     "T0416": {
       "status": "pending",
@@ -1540,20 +1546,44 @@
       }
     },
     "T0587": {
-      "status": "pending",
-      "next_action": "待 T0586 完成后，按 audit-remediation.md 批 2 优化 AgentStreamDisplay 60fps 记忆化渲染、highlightCode 缓存、去 deep watcher/reflow 与 IM 300ms flush 去重。"
+      "status": "completed",
+      "pr": 772,
+      "commit": "5ee967a8a8a46ee155783ca8b78d909e2a137f8a",
+      "evidence": {
+        "source": "核对增量渲染、普通段落分段、复杂语法完整解析、事件索引、IM 预览及本机停止通知。",
+        "automation": "PR #772 检查通过，运行记录 50727821904、50727821870、50727821885。内存停止通知、重复预览与失败重试、时间线和六语回归。Windows PPTX 路径断言差异按 Linux CI 核验。",
+        "isolated": "同机 Chromium 模拟 40 个历史事件和增长的 Markdown，预热 10 帧、采样 100 帧，末段显示完整。更新耗时 P95 从 5.5 降到 1.0 毫秒，末段等待从约 11.62 降到 0.46 秒。帧间隔 P95 约 19 毫秒，不承诺稳定 60fps。"
+      }
     },
     "T0588": {
-      "status": "pending",
-      "next_action": "待 T0413 完成后，先加载 octo-migration 并核授权，拆出 agent_collaborations 高频冷热状态与索引列，修 tickScopes/prune 与补根任务只读检索缓存。"
+      "status": "completed",
+      "pr": 775,
+      "commit": "f269ff0510f26d3967741fdc3b0b1c2588ec463b",
+      "evidence": {
+        "source": "核对旧记录拆分、CAS、持有者、审批范围、热写与冷载荷边界及同根检索缓存隔离。",
+        "automation": "PR #775 检查通过，运行记录 50728338602、50728338704、50728338548。覆盖重试、取消、撤权、过期、507 条旧记录分页清理、调度不受阻塞和状态推送不重读冷载荷。",
+        "isolated": "临时 PostgreSQL 17 及内存 SQLite 运行 181 与 97，验证历史键回填、拆分写入后拒绝撤销、级联删除，两个 PG 事务竞争一次 CAS 成功。临时纯 Go SQLite 驱动的触发器限制热写不得改写冷载荷。"
+      }
     },
     "T0589": {
-      "status": "pending",
-      "next_action": "待 T0413 完成后，去重 Octo IM 沙箱 revalidate SQL 与私聊无效 HTTP 拉取，区分瞬时抖动与撤权并消除超时 goroutine 泄漏。"
+      "status": "completed",
+      "pr": 773,
+      "commit": "9bb77e84567bb71100b73a178bb51cc8665ac678",
+      "evidence": {
+        "source": "核对单次读取复用、好友校验、明确拒绝立即终止和临时错误重试上限。",
+        "automation": "PR #773 检查通过，运行记录 50727486828、50727486832。覆盖成员、配置、好友检查，阻塞正文的拒绝响应、取消、超时与恢复。",
+        "isolated": "本机回环模拟八组故障与恢复。SQLite 500 个合成子区，撤销父级绑定后符合条件的记录由 251 条变为 2 条，不包含跨租户或删除记录。未操作真实群和容器。"
+      }
     },
     "T0590": {
-      "status": "pending",
-      "next_action": "待 T0585 完成后，消除 housekeeping N+1 Redis 扫描、Wiki 8 次正则全表扫，修 quality_worker 公平调度、运营接口分页/N+1 与 OllamaChat 取消/锁。"
+      "status": "completed",
+      "pr": 776,
+      "commit": "f0fe91f7aad8f92c810a0a9e5f92ce16db688183",
+      "evidence": {
+        "source": "核对检索草稿隔离、队列快照、质量任务轮转、运营与转询分页和 Ollama 取消。",
+        "automation": "PR #776 检查通过，运行记录 50728572609、50728572545、50728572610。Ollama 并发可用性、取消与图片故障，Wiki 和 Redis 查询、运营分页与失活对账回归。前端 Windows PPTX 路径差异按 Linux CI 核验。",
+        "isolated": "回环 HTTP 验证 Ollama 取消、探活时序和模型拉取。临时 SQLite 以 201 个租户、1005 条问题和 102 条报告核对轮转与分页，覆盖未确认投递警告和草稿不可读。"
+      }
     },
     "T0591": {
       "status": "pending",
