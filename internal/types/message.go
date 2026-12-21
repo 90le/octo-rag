@@ -675,6 +675,7 @@ func (m *Message) BeforeCreate(tx *gorm.DB) (err error) {
 	return nil
 }
 
+// Incomplete assistant messages may be awaiting input or permanently interrupted.
 const (
 	MessageRunStateAwaitingInput = "awaiting_input"
 	MessageRunStateFailed        = "failed"
