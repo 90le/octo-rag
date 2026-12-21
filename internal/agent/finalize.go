@@ -363,13 +363,16 @@ func (e *AgentEngine) emitCompletionEvent(
 		Cancelled:       cancelled,
 		Failed:          loopErr != nil && !cancelled,
 		FinalAnswer:     state.FinalAnswer,
-		Artifacts:       e.collaborationArtifacts(),
+		NoFiles:         e.collaboration.ParentTextOnly(),
 		KnowledgeRefs:   knowledgeRefsInterface,
 		AgentSteps:      steps,
 		Usage:           turnUsage(state),
 		TotalSteps:      len(state.RoundSteps),
 		TotalDurationMs: time.Since(startTime).Milliseconds(),
 		MessageID:       messageID, // Include message ID for proper message update
+	}
+	if !data.NoFiles {
+		data.Artifacts = e.collaborationArtifacts()
 	}
 	// The turn's usage is aggregated only from calls made through this chat
 	// model (each round and the final answer), so it is the model the usage

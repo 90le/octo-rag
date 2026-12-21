@@ -120,13 +120,11 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	if len(members) == 0 && !fixed {
 		return out, nil
 	}
-	// A temporary request may narrow the number of assignments, never
-	// the candidate inventory or the immutable membership of a template.
-	if team == nil && temporary != nil && len(temporary.Members) > 0 && len(temporary.Members) < len(members) && policy.Mode == types.CollaborationModeRequired {
-		return out, nil
-	}
+	// Anonymous temporary slots are not a roster. A required dynamic
+	// turn must select at least one expert; it must not pre-dispatch the
+	// whole directory or discard it because of an inferred headcount.
 	mode := types.CollaborationModeAuto
-	if policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired && len(temporary.Members) >= len(members)) {
+	if policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired) {
 		mode = types.CollaborationModeRequired
 	}
 	plan := &types.CollaborationConfig{Mode: mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds}
@@ -181,7 +179,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			}
 		}
 	}
-	if team == nil && plan.Mode == types.CollaborationModeAuto {
+	if team == nil {
 		// Validate each offer independently: MaxCollaborationMembers limits
 		// actual work, not how many eligible experts the lead may consider.
 		seen := make(map[string]bool, len(plan.Members))

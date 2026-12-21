@@ -26,7 +26,7 @@ func configureCollaboration(
 		return collaboration.ErrScope
 	}
 	policy := cfg.Collaboration.Clone()
-	if policy != nil && policy.Mode == types.CollaborationModeRequired && len(policy.Members) == 0 {
+	if !b.RequireSelection && policy != nil && policy.Mode == types.CollaborationModeRequired && len(policy.Members) == 0 {
 		policy.Members = []types.CollaborationMember{
 			{Name: "analysis", Role: "分析用户的问题，提出有依据的解决方案。仅汇报分析结果，不执行变更或对外发送。"},
 			{Name: "review", Role: "独立核对需求、证据与风险，指出遗漏和验证方法。仅汇报核对结果，不执行变更或对外发送。"},

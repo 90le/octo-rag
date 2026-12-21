@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -35,4 +36,24 @@ func TestCompletionEventWithoutAChatModelNamesNone(t *testing.T) {
 	engine.chatModel = nil
 
 	require.Empty(t, captureCompletion(t, engine).ModelID)
+}
+
+func TestCompletionCarriesLatestParentTextOnlyPlan(t *testing.T) {
+	ctx := t.Context()
+	runtime, original := engineCollaboration(t)
+	parent, err := runtime.AcquireParent(ctx, original.Scope)
+	require.NoError(t, err)
+	_, err = runtime.SpawnBatch(parent.Context(ctx), parent.Scope, []collaboration.SpawnRequest{
+		{Key: "report", Name: "report", Query: "make report"},
+	})
+	require.NoError(t, err)
+	engine := newTestEngine(t, &mockChat{})
+	engine.SetCollaboration(parent)
+	require.NoError(t, runtime.ReviseGoals(ctx, parent.Scope, collaboration.GoalRevision{
+		RequestID: "no-files", Goal: "only the summary", NoFiles: true,
+	}))
+	parent.End(false)
+	got := captureCompletion(t, engine)
+	require.True(t, got.NoFiles)
+	require.Nil(t, got.Artifacts)
 }

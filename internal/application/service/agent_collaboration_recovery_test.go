@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 
 	"github.com/Tencent/WeKnora/internal/agent"
@@ -558,20 +559,20 @@ func TestCollaborationAbandonedParentClosesTranscriptWithoutModelReplay(t *testi
 		},
 	)
 	startCollaborationTestRuntime(ctx, t, s.Runtime)
-	for _, want := range []types.ResponseType{"error", "complete"} {
-		select {
-		case e := <-streams.events:
-			require.Equal(t, want, e.Type)
-			require.Contains(t, e.Content, "没有可安全恢复的检查点")
-			require.Equal(t, e.Content, e.Data["final_content"])
-			require.True(t, e.Done)
-		case <-time.After(3 * time.Second):
-			t.Fatal("missing terminal event", want)
-		}
+	select {
+	case e := <-streams.events:
+		require.Equal(t, types.ResponseTypeError, e.Type)
+		require.Contains(t, e.Content, "没有可安全恢复的检查点")
+		require.Equal(t, e.Content, e.Data["final_content"])
+		require.Equal(t, true, e.Data["terminal"])
+		require.True(t, e.Done)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing terminal error")
 	}
 	m, err := messages.GetMessage(ctx, scope.SessionID, scope.ID)
 	require.NoError(t, err)
-	require.True(t, m.IsCompleted)
+	require.False(t, m.IsCompleted)
+	require.Equal(t, types.MessageRunStateFailed, m.RunState)
 	require.Contains(t, m.Content, "没有可安全恢复的检查点")
 	require.Zero(t, calls.Load())
 	// Terminal stream delivery precedes the durable acknowledgement.
@@ -580,6 +581,7 @@ func TestCollaborationAbandonedParentClosesTranscriptWithoutModelReplay(t *testi
 		return err == nil && g.Status == "cancelled" && !g.ParentClosePending
 	}, time.Second, 5*time.Millisecond)
 	stopCollaborationTestRuntime(t, s.Runtime)
+	require.Empty(t, streams.events)
 }
 
 func TestCompletedCollaborationRestoresAllApprovalHistory(t *testing.T) {
@@ -828,4 +830,70 @@ func reconcilePersistedGroup(ctx context.Context, s *AgentCollaboration, scope c
 		return err
 	}
 	return s.reconcile(ctx, g)
+}
+
+func TestWebGroupCancelParkedParentSurvivesRestart(t *testing.T) {
+	w, ctx, scope, _ := webCollaborationFixture(t)
+	s := w.service
+	s.streams = stream.NewMemoryStreamManager()
+	answer := &types.Message{ID: scope.ID, SessionID: scope.SessionID, Role: "assistant", Content: "partial"}
+	require.NoError(t, s.messages.UpdateMessage(ctx, answer))
+	require.NoError(t, s.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+		g.ParentMessageID = scope.ID
+		g.ParentOwner = ""
+		g.ParentLease = time.Time{}
+		g.ParentWait = &collaboration.ParentWait{Snapshot: []byte("must not resume"), Until: time.Now().Add(time.Hour)}
+		return nil
+	}))
+	current, err := w.CollaborationSnapshot(ctx, scope.SessionID, scope.ID)
+	require.NoError(t, err)
+	view, err := w.CancelCollaborationGroup(ctx, scope.SessionID, scope.ID, current.Revision)
+	require.NoError(t, err)
+	require.Equal(t, "cancelling", view.Status)
+	startCollaborationTestRuntime(ctx, t, s.Runtime)
+	require.Eventually(t, func() bool {
+		group, readErr := s.Runtime.Store.Read(ctx, scope)
+		return readErr == nil && !group.ParentClosePending && group.Status == "cancelled"
+	}, 3*time.Second, 10*time.Millisecond)
+	stopCollaborationTestRuntime(t, s.Runtime)
+	persisted, err := s.messages.GetMessage(ctx, scope.SessionID, scope.ID)
+	require.NoError(t, err)
+	require.False(t, persisted.IsCompleted)
+	require.Equal(t, types.MessageRunStateCancelled, persisted.RunState)
+	require.Contains(t, persisted.Content, "partial")
+	events, _, err := s.streams.GetEvents(ctx, scope.SessionID, scope.ID, 0)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, types.ResponseType(event.EventStop), events[0].Type)
+}
+
+func TestWebGroupExpiredParentDoesNotOverwriteTerminal(t *testing.T) {
+	for _, state := range []string{types.MessageRunStateFailed, types.MessageRunStateCancelled} {
+		t.Run(state, func(t *testing.T) {
+			s, _, messages, ctx := collaborationService(t)
+			s.streams = stream.NewMemoryStreamManager()
+			scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "expired"}
+			b, err := s.Runtime.AcquireParent(ctx, scope)
+			require.NoError(t, err)
+			require.NoError(t, messages.UpdateMessage(ctx, &types.Message{ID: scope.ID, SessionID: scope.SessionID, Role: "assistant", RunState: state, Content: "partial"}))
+			require.NoError(t, s.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+				g.ParentClosePending = true
+				g.Status = "cancelling"
+				g.Deadline = time.Now().Add(-time.Minute)
+				return nil
+			}))
+			for range 2 {
+				require.NoError(t, s.finishInterruptedParent(ctx, b))
+			}
+			got, err := messages.GetMessage(ctx, scope.SessionID, scope.ID)
+			require.NoError(t, err)
+			require.Equal(t, state, got.RunState)
+			require.Equal(t, "partial", got.Content)
+			require.False(t, got.IsCompleted)
+			events, _, err := s.streams.GetEvents(ctx, scope.SessionID, scope.ID, 0)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.NotEqual(t, types.ResponseTypeComplete, events[0].Type)
+		})
+	}
 }

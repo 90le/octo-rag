@@ -362,3 +362,51 @@ func (s *remoteCollectSource) ListSessionFiles(_ context.Context, _, dir string)
 func (s *remoteCollectSource) ReadSessionFile(context.Context, string, string) ([]byte, error) {
 	return nil, errors.New("not found")
 }
+
+func TestCompletionTextOnlyPlanKeepsCheckpointAndClearsParentFiles(t *testing.T) {
+	layout := sandbox.RemoteWorkspaceLayout()
+	local := layout.OutputDir + "/report.pptx"
+	source := &layoutCollectSource{
+		layout:   layout,
+		entries:  map[string][]sandbox.RemoteDirEntry{layout.OutputDir: {{Name: "report.pptx", Path: local, Type: sandbox.RemoteEntryFile, Size: 4}}},
+		contents: map[string][]byte{local: []byte("PPTX")},
+	}
+	prior := types.MessageArtifact{URL: "resource://dHZ_fFslfs0GgJGaJZGjGA", FileName: "history.pdf"}
+	history := completionHistory{previous: []types.MessageArtifact{prior}}
+	message := &types.Message{ID: "m1", SessionID: "s1", Role: "assistant", Artifacts: types.MessageArtifacts{prior}}
+	stream := &completionEventRecorder{}
+	runner := &stubShellRunner{stdout: strings.Repeat("a", 40) + "\n"}
+	ctx := types.WithExecutionTenant(t.Context(), 1)
+	h := NewAgentStreamHandler(ctx, "s1", "m1", "req1", 1, time.Now(), message, stream, event.NewEventBus(),
+		service.NewArtifactCollector(source, &collectDirFileService{}, history, nil, service.ArtifactCollectorConfig{}),
+		service.NewWorkspaceCheckpointer(runner), stubSandboxIDLookup{id: "sandbox", ok: true})
+	evt := event.Event{Data: event.AgentCompleteData{
+		MessageID: "m1", NoFiles: true,
+		FinalAnswer: "Summary [report](sandbox:report.pptx) [previous](" + prior.URL + ") [source](https://example.org)",
+		Artifacts:   types.MessageArtifacts{{FileName: "child.txt", URL: "fake://child"}},
+	}}
+	require.NoError(t, h.handleComplete(ctx, evt))
+	messages := &imageCompletionMessages{}
+	handler := &Handler{messageService: messages}
+	handler.completeStreamAssistantMessage(ctx, &sseStreamContext{assistantMessage: message, streamHandler: h}, "", "")
+	require.Equal(t, 1, runner.calls)
+	require.NotNil(t, messages.saved.SandboxCheckpoint)
+	require.Zero(t, source.layoutLookups)
+	require.Empty(t, source.listedDirs)
+	require.NotNil(t, messages.saved.Artifacts, "nil would retain old message_artifacts")
+	require.Empty(t, messages.saved.Artifacts)
+	require.Contains(t, messages.saved.Content, "Summary")
+	require.Contains(t, messages.saved.Content, "https://example.org")
+	require.NotContains(t, messages.saved.Content, prior.URL)
+	require.NotContains(t, messages.saved.Content, "sandbox:")
+	require.NotEmpty(t, stream.events)
+	for _, ev := range stream.events {
+		require.NotEqual(t, types.ResponseTypeArtifactsPending, ev.Type)
+		require.NotContains(t, ev.Content, prior.URL)
+		require.NotContains(t, ev.Content, "sandbox:")
+	}
+	final := stream.events[len(stream.events)-1]
+	require.Equal(t, types.ResponseTypeComplete, final.Type)
+	require.Equal(t, messages.saved.Content, final.Data["final_content"])
+	require.Equal(t, []map[string]interface{}{}, final.Data["artifacts"])
+}

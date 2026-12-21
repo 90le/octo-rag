@@ -12,19 +12,23 @@ import (
 // Parent event cursors advance only when the engine puts the event into a model
 // input. wait_agent has its own cursor and cannot acknowledge model processing.
 type Binding struct {
-	ModelBudget *ModelBudget
-	Deadline    time.Time
-	ParentOwner string
-	plan        *Group
+	ModelBudget    *ModelBudget
+	Deadline       time.Time
+	ParentOwner    string
+	plan           *Group
+	webParent      bool
+	planUnreadable bool
 	// Closing only authorizes transcript finalization, never model/tool execution.
-	Closing    bool
-	Recovered  bool
-	Runtime    *Runtime
-	Scope      Scope
-	Child      *Work
-	Seen       int64
-	WaitCursor int64
-	WaitUntil  time.Time
+	Closing   bool
+	Recovered bool
+	// RequireSelection means the lead must choose from the authorized directory.
+	RequireSelection bool
+	Runtime          *Runtime
+	Scope            Scope
+	Child            *Work
+	Seen             int64
+	WaitCursor       int64
+	WaitUntil        time.Time
 	// HasInput probes durable steer without consuming it; the engine owns delivery.
 	HasInput func(context.Context) (bool, error)
 	// OnEnd releases transient channel authority, including on cancellation.
@@ -63,6 +67,18 @@ func (b *Binding) RestorePlan(ctx context.Context) error {
 
 // HasRevisedPlan reports whether replay uses a revised parent snapshot.
 func (b *Binding) HasRevisedPlan() bool { return b != nil && b.plan != nil }
+
+// ParentTextOnly is a restriction, not a delivery grant. Cancellation or
+// lease loss alone does not imply that the user revised the plan.
+func (b *Binding) ParentTextOnly() bool {
+	if b == nil || b.Child != nil {
+		return false
+	}
+	if b.webParent && b.planUnreadable {
+		return true
+	}
+	return b.plan != nil && b.plan.LocalOwner == "" && b.plan.Goals != nil && b.plan.Goals.NoFiles
+}
 
 // PlanEvent never accepts a checkpoint's copy in preference to the durable
 // event. An old checkpoint may contain a superseded answer or file.
@@ -202,6 +218,16 @@ func (b *Binding) End(suspended bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	// Completion follows End. A final read also covers a revision committed
+	// after the last successful poll, including the error/stop path. Never
+	// replace an observed restriction with a failed read.
+	b.planUnreadable = err != nil
+	if err == nil && g.LocalOwner == "" && g.PlanRevision > 0 && g.Goals == nil {
+		b.planUnreadable = true
+	}
+	if err == nil && g.LocalOwner == "" && g.Goals != nil && g.Goals.NoFiles {
+		b.plan = g
+	}
 	if err == nil && g.LocalOwner != "" {
 		if suspended && g.recoverableWait(time.Now()) {
 			return
@@ -339,6 +365,9 @@ func (b *Binding) PendingAnswer(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if b.RequireSelection && currentTurnMemberCount(g) == 0 {
+		return true, nil
+	}
 	for _, m := range g.Members {
 		if active(current(m)) {
 			return true, nil
@@ -354,9 +383,10 @@ func (b *Binding) PendingAnswer(ctx context.Context) (bool, error) {
 
 // HasDelegatedWork reports whether this execution owns delegated work whose
 // failure must be propagated instead of replaced by a fallback answer. Every
-// child does; a parent does only after it has started a child in this turn.
+// child does. Parents must also propagate failure when selection is required,
+// even if the model stopped before committing the first assignment.
 func (b *Binding) HasDelegatedWork(ctx context.Context) (bool, error) {
-	if b.Child != nil {
+	if b.Child != nil || b.RequireSelection {
 		return true, nil
 	}
 	g, err := b.Runtime.Store.Read(ctx, b.Scope)

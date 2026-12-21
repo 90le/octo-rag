@@ -85,16 +85,17 @@ type Group struct {
 	ParentLease     time.Time
 	ParentWait      *ParentWait
 	// ParentClosePending keeps interrupted/expired parents recoverable until their transcript and stream are closed.
-	ParentClosePending bool
-	RootQuery          string
-	FixedTeam          *FixedTeamState `json:"fixed_team,omitempty"`
-	Scope              Scope
-	Status             string
-	Members            []*Member
-	Events             []Event
-	Requests           map[string]string
-	NextSequence       int64
-	Deadline           time.Time
+	ParentClosePending    bool
+	ParentCancelRequested bool
+	RootQuery             string
+	FixedTeam             *FixedTeamState `json:"fixed_team,omitempty"`
+	Scope                 Scope
+	Status                string
+	Members               []*Member
+	Events                []Event
+	Requests              map[string]string
+	NextSequence          int64
+	Deadline              time.Time
 	// The roster is immutable after first admission. Limits may only decrease.
 	// LocalOwner binds channel work to a runtime with an in-memory capability.
 	Configured bool                       `json:"configured,omitempty"`

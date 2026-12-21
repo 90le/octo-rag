@@ -65,11 +65,8 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	if err != nil || !snap.CollaborationWait || len(snap.ImageURLs) > 0 || len(snap.MCPToolRefs) > 0 {
 		return ctx, collaboration.ErrScope
 	}
-	if !snap.BetweenRounds {
-		pending := snap.PendingRound
-		if pending.BlockedIndex < 0 || pending.BlockedIndex != len(pending.Step.ToolCalls) || pending.BlockedIndex+1 != len(pending.Calls) || pending.Calls[pending.BlockedIndex].Name != "wait_agent" {
-			return ctx, collaboration.ErrScope
-		}
+	if !snap.BetweenRounds && !snap.PendingRound.EndsWithMemberWait() {
+		return ctx, collaboration.ErrScope
 	}
 	var saved types.ResumableAgentRequest
 	if json.Unmarshal(snap.Request, &saved) != nil || saved.AgentID != req.CustomAgent.ID || saved.AgentTenantID != scope.TenantID || saved.ActingVia != "" || saved.SharedAgentReadOnly ||

@@ -934,6 +934,9 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	defer h.completionMu.Unlock()
 
 	suspended, _ := data.Suspended.(*types.PromptSuspension)
+	if data.NoFiles {
+		data.FinalAnswer = textOnlyArtifactContent(data.FinalAnswer)
+	}
 	msg := h.snapshotCompletion(&data, suspended)
 	if suspended != nil && suspended.Detached {
 		return nil
@@ -1012,7 +1015,8 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	// storage URL and any other server-only fields via publicArtifactViews
 	// — clients only ever download through /artifacts/:index which enforces
 	// tenant ownership.
-	if len(h.assistantMessage.Artifacts) > 0 {
+	// An explicit empty list clears a stale pre-revision list on reconnect.
+	if data.NoFiles || len(h.assistantMessage.Artifacts) > 0 {
 		completeData["artifacts"] = publicArtifactViews(h.assistantMessage.Artifacts)
 	}
 	// Carry the turn's aggregated LLM usage both inside data (map consumers)
@@ -1117,6 +1121,15 @@ func (h *AgentStreamHandler) collectCompletedArtifacts(msg *types.Message, data 
 				checkpointCtx, h.sessionID, sandboxID, h.assistantMessageID,
 			)
 		}
+	}
+
+	if data.NoFiles {
+		// An empty, non-nil list also clears previously persisted attachment
+		// rows. Preserve the checkpoint, but do not scan the parent workspace,
+		// bind delegated files, or resolve names against session history.
+		msg.Artifacts = types.MessageArtifacts{}
+		msg.Content = textOnlyArtifactContent(msg.Content)
+		return
 	}
 
 	// Child files already exist in storage. Attach them through the same

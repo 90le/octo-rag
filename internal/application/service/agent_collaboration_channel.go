@@ -31,6 +31,7 @@ type channelCollaborationTurn struct {
 	principal  types.Principal
 	language   string
 	workers    map[string]channelWorkerGrant
+	recovered  bool
 	experts    *channelExpertWorkers
 	parent     *collaboration.Binding
 	live       context.Context
@@ -184,9 +185,26 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, err
 	}
+	b.RequireSelection = experts != nil && cfg.Collaboration.Mode == types.CollaborationModeRequired
 	fixed := collaboration.FixedTeamFromContext(ctx)
 	optional := fixed != nil && cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal
 	if fixed != nil {
+		if b.Recovered {
+			// Reapply the published specialist's tools and limits before any
+			// worker can observe the newly issued local tickets.
+			for _, seat := range fixed.Team.Seats {
+				if seat.Kind == "octo_product" {
+					delete(workers, seat.Name)
+					continue
+				}
+				narrowed, _, _, grantErr := s.fixedWorkerGrant(ctx, fixed.Team, seat, workers[seat.Name], cfg.MaxIterations)
+				if grantErr != nil {
+					b.End(false)
+					return true, grantErr
+				}
+				workers[seat.Name] = narrowed
+			}
+		}
 		// Install before publishing the turn to workers. The initial entry
 		// call counts even if consult_team is only invoked in a later round.
 		b.ModelBudget = s.fixedTurnModelBudget(b, cfg.MaxIterations)
@@ -197,7 +215,7 @@ func (s *AgentCollaboration) attachChannel(
 	live, cancel := context.WithCancel(context.Background())
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
-		workers: workers, experts: experts, parent: b, live: live, cancel: cancel, released: make(chan struct{}),
+		workers: workers, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),
 	}
 	if _, loaded := s.channelTurns.LoadOrStore(scope, t); loaded {
 		cancel()
@@ -276,7 +294,7 @@ func (s *AgentCollaboration) attachChannel(
 		return true, nil
 	}
 	resolve := func(ctx context.Context, name, id string) (string, error) {
-		if experts != nil && !b.Recovered {
+		if experts != nil && !t.recovered {
 			if err := experts.selectMember(ctx, name, id); err != nil {
 				return "", err
 			}

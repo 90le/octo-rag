@@ -301,6 +301,13 @@ func suspensionOf(call types.ToolCall) *types.PromptSuspension {
 	return call.Result.Suspend
 }
 
+// EndsWithMemberWait is the stricter channel recovery boundary. Every call
+// before the wait must already be recorded, with no pending work after it.
+func (p *PendingRound) EndsWithMemberWait() bool {
+	return p.BlockedIndex == len(p.Step.ToolCalls) && p.BlockedIndex == len(p.Calls)-1 &&
+		isMemberWait(p.Calls[p.BlockedIndex])
+}
+
 // Only the read-only wait action can be replayed from a member checkpoint.
 // Reject duplicate keys, extra fields and any pending assignment or send.
 func isMemberWait(c PendingCall) bool {

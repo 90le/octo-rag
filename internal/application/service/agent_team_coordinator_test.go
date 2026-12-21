@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -103,7 +107,7 @@ func TestFixedTeamMemberIntersectsPublishedResources(t *testing.T) {
 		SkillsSelectionMode: "selected", SelectedSkills: []string{"approved", "unapproved"}, MCPSelectionMode: "all",
 		Thinking: &thinking, Temperature: 0.25, ReasoningEffort: "high", SystemPrompt: "instructions", MaxCompletionTokens: 300,
 	}}
-	limits, err := applyFixedMember(f.ctx, &saved, member, w, source.ModelID, 6)
+	limits, err := applyFixedMember(f.ctx, &saved, member, &w, source.ModelID, 6)
 	require.NoError(t, err)
 	require.Equal(t, collaboration.FixedSeatLimits{Instructions: 1, KnowledgeBases: 1, RestrictedSkills: true, RestrictedKnowledge: true, RestrictedMCP: true}, limits)
 	require.Equal(t, []string{"kb"}, saved.Limits.KnowledgeBaseIDs)
@@ -119,10 +123,10 @@ func TestFixedTeamMemberIntersectsPublishedResources(t *testing.T) {
 	require.False(t, cfg.SkillsEnabled)
 	require.Empty(t, cfg.SandboxConfigID)
 	w.prompts["approved"] = delegatedSkillRef{Prompt: false}
-	_, err = applyFixedMember(f.ctx, &saved, member, w, source.ModelID, 6)
+	_, err = applyFixedMember(f.ctx, &saved, member, &w, source.ModelID, 6)
 	require.ErrorIs(t, err, errDelegatedSkill)
 	member.Config.KnowledgeBases = []string{"revoked"}
-	_, err = applyFixedMember(f.ctx, &saved, member, w, source.ModelID, 6)
+	_, err = applyFixedMember(f.ctx, &saved, member, &w, source.ModelID, 6)
 	require.ErrorIs(t, err, collaboration.ErrScope)
 }
 
@@ -238,4 +242,97 @@ func TestFixedTeamCoordinatorCancelledBeforeModel(t *testing.T) {
 	require.Equal(t, "cancelled", g.FixedTeam.CoordinatorRun.ErrorCode)
 	require.Empty(t, g.FixedTeam.Handoff)
 	require.Empty(t, g.Events)
+}
+
+func TestFixedTeamPublishedToolsFenceActualWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		selection, want []string
+	}{
+		{"default", nil, []string{tools.ToolSearchKnowledge, tools.ToolReadDocument}},
+		{"none", []string{}, []string{}},
+		{"search only", []string{tools.ToolSearchKnowledge}, []string{tools.ToolSearchKnowledge}},
+		{"legacy name", []string{tools.LegacyToolKnowledgeSearch}, []string{tools.ToolSearchKnowledge}},
+		{"absent on parent", []string{tools.ToolListDocuments}, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChannelTestTurn(t)
+			f.cfg.Collaboration.Mode = types.CollaborationModeAuto
+			f.cfg.Collaboration.Members = f.cfg.Collaboration.Members[:1]
+			ctx := collaboration.WithFixedTeam(f.ctx, &collaboration.FixedTeamAdmission{})
+			parent := tools.NewToolRegistry()
+			names := []string{tools.ToolSearchKnowledge, tools.ToolReadDocument, tools.ToolTodoWrite}
+			for _, name := range names {
+				parent.RegisterTool(&collaborationWriteTool{BaseTool: tools.NewBaseTool(name, name, nil)})
+			}
+			workers := make(chan channelWorkerObservation, 1)
+			release := make(chan struct{})
+			f.service.Bind(&collaborationSessions{run: func(worker context.Context, req *types.QARequest, _ *event.EventBus) error {
+				worker = context.WithValue(worker, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+				snapshot, err := inheritedConfigFromBinding(worker)
+				if err != nil || snapshot == nil {
+					return collaboration.ErrScope
+				}
+				cfg := snapshot.Inherited.Config
+				cfg.SearchTargets, cfg.AssistantAccess = snapshot.Inherited.SearchTargets, snapshot.Access
+				registry := tools.NewToolRegistry()
+				// A newly available implementation must not widen the frozen grant.
+				for _, name := range append(names, tools.ToolListDocuments) {
+					registry.RegisterTool(&collaborationWriteTool{BaseTool: tools.NewBaseTool(name, name, nil)})
+				}
+				err = f.service.attach(worker, &agent.AgentEngine{}, registry, types.RestrictIMAgentConfig(worker, &cfg), req.Session.ID, req.AssistantMessageID)
+				workers <- channelWorkerObservation{ctx: worker, req: req, registry: registry, err: err}
+				select {
+				case <-release:
+				case <-worker.Done():
+				}
+				return worker.Err()
+			}})
+			require.NoError(t, f.service.attach(ctx, &agent.AgentEngine{}, parent, f.cfg, "parent", "message"))
+			turn := f.service.channelTurn(f.scope)
+			require.NotNil(t, turn)
+			defer turn.parent.End(false)
+			defer close(release)
+			w := turn.workers["research"]
+			published := &types.CustomAgent{ID: "specialist", TenantID: 7, Config: types.CustomAgentConfig{
+				AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"}, AllowedTools: tc.selection,
+			}}
+			f.service.agents = &collaborationAgents{agent: published}
+			seat := collaboration.TeamSeat{Name: "research", Kind: "local", Ref: published.ID, Revision: 1}
+			team := collaboration.AdmittedTeam{LeadAgentID: "a", Versions: map[string]int64{"research": 1}, Seats: []collaboration.TeamSeat{seat}}
+			w, _, _, err := f.service.fixedWorkerGrant(ctx, team, seat, w, 6)
+			require.NoError(t, err)
+			turn.workers["research"] = w
+			again, _, _, err := f.service.fixedWorkerGrant(ctx, team, seat, w, 6)
+			require.NoError(t, err)
+			require.Equal(t, w.snapshot, again.snapshot)
+			require.Equal(t, w.tools, again.tools)
+			var roundTrip delegatedConfig
+			require.NoError(t, json.Unmarshal([]byte(w.snapshot), &roundTrip))
+			for _, list := range [][]string{w.tools, roundTrip.Agent.Config.AllowedTools, roundTrip.Inherited.Config.AllowedTools, roundTrip.Inherited.ToolNames} {
+				require.NotNil(t, list)
+				require.ElementsMatch(t, tc.want, list)
+			}
+			ref := collaboration.MemberRef{Ref: published.ID, Version: 1}
+			require.NoError(t, turn.parent.BindFixedTeam(ctx, collaboration.FixedTeamPlan{
+				ID: "team", Revision: 1, Entry: "entry", Seats: map[string]collaboration.FixedSeat{"research": {Target: ref}},
+			}))
+			decision := turn.parent.FixedContext(ctx, collaboration.FixedDecision{Actor: "entry", Revision: f.group(t).PlanRevision})
+			_, err = f.service.Runtime.SpawnBatch(decision, f.scope, []collaboration.SpawnRequest{{Name: "research", Key: "fixed:research", Target: ref, Config: w.ticket, Query: "verify"}})
+			require.NoError(t, err)
+			f.service.Runtime.Tick(ctx)
+			got := receiveChannelWorker(t, workers)
+			require.ElementsMatch(t, append(tc.want, "send_message"), got.registry.ListTools())
+			for _, name := range append(names, tools.ToolListDocuments) {
+				result, err := got.registry.ExecuteTool(got.ctx, name, json.RawMessage("{}"))
+				if slices.Contains(tc.want, name) {
+					require.NoError(t, err)
+					require.True(t, result.Success)
+				} else {
+					require.Error(t, err)
+					require.False(t, result.Success)
+				}
+			}
+		})
+	}
 }

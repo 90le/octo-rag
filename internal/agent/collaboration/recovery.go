@@ -120,6 +120,7 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 	go func() {
 		defer r.workers.Done()
 		b := &Binding{
+			webParent:   true,
 			Runtime:     r,
 			Scope:       scope,
 			ParentOwner: owner,

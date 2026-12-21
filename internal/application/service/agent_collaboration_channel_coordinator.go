@@ -124,39 +124,27 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	}
 	for _, seat := range t.Seats {
 		if seat.Kind == "octo_product" {
-			delete(c.workers, seat.Name)
+			if !turn.recovered {
+				delete(c.workers, seat.Name)
+			}
 			continue
 		}
-		member, err := s.delegatedAgent(ctx, seat.Ref)
-		if err != nil {
-			return err
-		}
-		if t.Versions[seat.Name] != seat.Revision || seat.Revision <= 0 {
-			return collaboration.ErrScope
-		}
-		w := c.workers[seat.Name]
-		var saved delegatedConfig
-		if w.ticket == "" || json.Unmarshal([]byte(w.snapshot), &saved) != nil || saved.Inherited == nil || saved.Limits == nil {
-			return collaboration.ErrScope
-		}
-		if id := member.Config.ModelID; id != "" {
-			if err := s.authorizeMemberModel(ctx, id); err != nil {
-				return err
-			}
-			saved.Agent.Config.ModelID, saved.Inherited.ModelID, saved.Limits.ModelID = id, id, id
-		}
-		limits, err := applyFixedMember(ctx, &saved, member, w, source.ModelID, cfg.MaxIterations)
+		previous := c.workers[seat.Name]
+		w, limits, ids, err := s.fixedWorkerGrant(ctx, t, seat, previous, cfg.MaxIterations)
 		if err != nil {
 			return err
 		}
 		c.limits[seat.Name] = limits
-		c.memberKBs[seat.Name] = slices.Clone(saved.Inherited.Config.KnowledgeBases)
-		data, err := json.Marshal(saved)
-		if err != nil {
-			return err
+		c.memberKBs[seat.Name] = ids
+		if turn.recovered {
+			// Recovery published already narrowed grants before unblocking
+			// workers. Do not mutate them while a resumed child can read.
+			if w.snapshot != previous.snapshot || !slices.Equal(w.tools, previous.tools) {
+				return collaboration.ErrScope
+			}
+		} else {
+			c.workers[seat.Name] = w
 		}
-		w.snapshot = string(data)
-		c.workers[seat.Name] = w
 	}
 	// One planner, bounded child assignments and one entry share the turn.
 	if b.ModelBudget == nil {
@@ -375,12 +363,43 @@ func (e coordinatorFailure) Error() string {
 }
 func (e coordinatorFailure) Unwrap() error { return e.cause }
 
+// Use the same published seat policy on first dispatch and before rebind.
+func (s *AgentCollaboration) fixedWorkerGrant(ctx context.Context, team collaboration.AdmittedTeam, seat collaboration.TeamSeat, w channelWorkerGrant, maxIterations int) (channelWorkerGrant, collaboration.FixedSeatLimits, []string, error) {
+	var limits collaboration.FixedSeatLimits
+	var saved delegatedConfig
+	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	if !ok || source.Agent == nil || team.LeadAgentID != source.Agent.ID || seat.Kind != "local" || team.Versions[seat.Name] != seat.Revision || seat.Revision <= 0 ||
+		w.ticket == "" || json.Unmarshal([]byte(w.snapshot), &saved) != nil || saved.Inherited == nil || saved.Limits == nil {
+		return channelWorkerGrant{}, limits, nil, collaboration.ErrScope
+	}
+	member, err := s.delegatedAgent(ctx, seat.Ref)
+	if err != nil {
+		return channelWorkerGrant{}, limits, nil, err
+	}
+	if id := member.Config.ModelID; id != "" {
+		if err := s.authorizeMemberModel(ctx, id); err != nil {
+			return channelWorkerGrant{}, limits, nil, err
+		}
+		saved.Agent.Config.ModelID, saved.Inherited.ModelID, saved.Limits.ModelID = id, id, id
+	}
+	limits, err = applyFixedMember(ctx, &saved, member, &w, source.ModelID, maxIterations)
+	if err != nil {
+		return channelWorkerGrant{}, limits, nil, err
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return channelWorkerGrant{}, limits, nil, err
+	}
+	w.snapshot = string(data)
+	return w, limits, slices.Clone(saved.Inherited.Config.KnowledgeBases), nil
+}
+
 // A fixed worker may only narrow the admitted IM grant. Preserve the actual
 // document/tag targets and pinned prompt-only grants. There is no delegated
 // MCP identity, executable skill or shell on this read-only channel.
-func applyFixedMember(ctx context.Context, saved *delegatedConfig, member *types.CustomAgent, w channelWorkerGrant, sourceModel string, maxIterations int) (collaboration.FixedSeatLimits, error) {
+func applyFixedMember(ctx context.Context, saved *delegatedConfig, member *types.CustomAgent, w *channelWorkerGrant, sourceModel string, maxIterations int) (collaboration.FixedSeatLimits, error) {
 	var limits collaboration.FixedSeatLimits
-	if saved == nil || saved.Inherited == nil || saved.Limits == nil || member == nil || member.TenantID != saved.Agent.TenantID || member.ID == "" {
+	if saved == nil || saved.Inherited == nil || saved.Limits == nil || w == nil || member == nil || member.TenantID != saved.Agent.TenantID || member.ID == "" {
 		return limits, collaboration.ErrScope
 	}
 	template := member.Config
@@ -411,6 +430,13 @@ func applyFixedMember(ctx context.Context, saved *delegatedConfig, member *types
 	}
 	limits.Instructions = len(w.prompts)
 	limits.RestrictedSkills = template.SkillsSelectionMode == "all" || len(w.prompts) != len(template.SelectedSkills)
+	// Normalize the published choice before intersecting. An explicit [] must
+	// remain non-nil across the snapshot round trip, or it would regain defaults.
+	// attachChannelWorker adds only the private mailbox and approved prompt reader.
+	w.tools = intersectPreservingRequestOrder(w.tools, tools.EffectiveAllowedTools(template.AllowedTools))
+	saved.Agent.Config.AllowedTools = slices.Clone(w.tools)
+	saved.Inherited.Config.AllowedTools = slices.Clone(w.tools)
+	saved.Inherited.ToolNames = slices.Clone(w.tools)
 	saved.Agent.ID = member.ID
 	saved.Agent.Config.Temperature, saved.Agent.Config.Thinking, saved.Agent.Config.ReasoningEffort = template.Temperature, template.Thinking, template.ReasoningEffort
 	saved.Agent.Config.KnowledgeBases, saved.Limits.KnowledgeBaseIDs = ids, ids

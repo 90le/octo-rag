@@ -337,7 +337,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.Equal(t, types.CollaborationModeAuto, selMissing.plan.Mode)
 	require.Equal(t, sel.plan, selMissing.plan)
 
-	// Explicit temporary multi-agent collaboration can fan out up to len(temporary.Members) matching specialists.
+	// Anonymous slots cannot turn a directory into an automatic dispatch list.
 	const tempQ = "请投放专家和反馈专家核对本季度渠道数据"
 	tempPlan := &types.CollaborationConfig{
 		Mode:    types.CollaborationModeRequired,
@@ -348,7 +348,8 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, selTemp)
 	require.NotNil(t, selTemp.plan)
-	require.Len(t, selTemp.plan.Members, 2)
+	require.Empty(t, selTemp.plan.Members)
+	require.Len(t, selTemp.candidates, 2)
 	require.Equal(t, types.CollaborationModeRequired, selTemp.plan.Mode)
 
 	// Without temporary collaboration slots, a simple query matching multiple specialists refuses to fan out.
@@ -367,9 +368,30 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	selOverflow, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
 	require.NoError(t, err)
 	require.NotNil(t, selOverflow)
-	require.Equal(t, types.CollaborationModeAuto, selOverflow.plan.Mode)
+	require.Equal(t, types.CollaborationModeRequired, selOverflow.plan.Mode)
+	require.Empty(t, selOverflow.plan.Members)
 	require.Len(t, selOverflow.candidates, 3)
 
+	// The actual required policy must also keep every option when its
+	// default two anonymous slots cannot fit three published experts.
+	req2.agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
+	required, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.NotNil(t, required.plan)
+	require.Equal(t, types.CollaborationModeRequired, required.plan.Mode)
+	require.Empty(t, required.plan.Members)
+	require.Len(t, required.candidates, 3)
+	require.Equal(t, expertHandle(catalog.grants["scope:group"][2]), required.candidates[2].Name)
+	// An explicit saved roster takes precedence. Never add directory
+	// experts to that list, even when the user asks for a different number.
+	req2.agent.Config.Collaboration.Members = []types.CollaborationMember{{Name: "writer"}, {Name: "editor"}, {Name: "review"}}
+	explicit, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.Nil(t, explicit)
+	explicitPlan, _ := octoCollaborationPlan(req2.channel, req2.msg, req2.agent, req2.scope.KnowledgeBaseIDs)
+	require.NotNil(t, explicitPlan)
+	require.Equal(t, req2.agent.Config.Collaboration.Members, explicitPlan.Members)
+	req2.agent.Config.Collaboration = nil
 	// No eligible grants leaves no candidate roster.
 	delete(catalog.grants, "scope:group")
 	reqNone := admit("无关问题")

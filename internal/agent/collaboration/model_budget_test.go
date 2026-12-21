@@ -1,6 +1,8 @@
 package collaboration
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -189,4 +191,18 @@ func TestDeferredFixedBudgetRetainsEntryAttemptsAndReservedSteps(t *testing.T) {
 	require.Nil(t, g.ModelAccount)
 	require.Len(t, g.FixedTeam.Attempts, 5)
 	require.Equal(t, 9, g.FixedTeam.Attempts[0].Usage.PromptTokens)
+}
+
+func TestWrappedBudgetErrorPublishesStableReason(t *testing.T) {
+	s, scope := testStore(t)
+	r := New(s, func(context.Context, Work) (Result, error) {
+		return Result{}, fmt.Errorf("private transport details: %w", ErrModelBudget)
+	})
+	_, err := r.Spawn(t.Context(), scope, "spawn", "worker", "a", "{}", "work")
+	require.NoError(t, err)
+	r.Tick(t.Context())
+	r.workers.Wait()
+	g := read(t, s, scope)
+	require.Equal(t, ErrModelBudget.Error(), current(g.Members[0]).Result.Error)
+	require.Equal(t, "budget_exhausted", g.StatusView().Tasks[0].Error)
 }

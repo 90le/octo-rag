@@ -62,7 +62,7 @@ func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding,
 	if err != nil {
 		return nil, err
 	}
-	return &Binding{Runtime: r, Scope: requested, ParentOwner: owner, Recovered: recovered}, nil
+	return &Binding{Runtime: r, Scope: requested, ParentOwner: owner, Recovered: recovered, webParent: true}, nil
 }
 
 // Context adds the parent ownership fence to store operations.

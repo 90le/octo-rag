@@ -187,7 +187,7 @@ func newChannelExpertWorkers(ctx context.Context, c *types.ChannelCollaboration,
 	// Later changes to cfg or its document/tag filters cannot widen access.
 	var saved delegatedConfig
 	if json.Unmarshal([]byte(base.snapshot), &saved) != nil || saved.Inherited == nil || c.ExpertRoster == nil || c.SelectExpert == nil ||
-		cfg.Collaboration == nil || cfg.Collaboration.Mode != types.CollaborationModeAuto || len(cfg.Collaboration.Members) != 0 ||
+		cfg.Collaboration == nil || (cfg.Collaboration.Mode != types.CollaborationModeAuto && cfg.Collaboration.Mode != types.CollaborationModeRequired) || len(cfg.Collaboration.Members) != 0 ||
 		c.MemberPrompts != nil || c.ReportAttachments != nil || collaboration.FixedTeamFromContext(ctx) != nil {
 		return nil, nil, collaboration.ErrScope
 	}

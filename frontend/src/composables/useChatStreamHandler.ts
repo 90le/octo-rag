@@ -59,7 +59,8 @@ export function mergeCollaborationStatus(
     return { ...visible, progress: source.progress ? { ...source.progress } : source.progress }
   })
   return { group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status, tasks,
-    ...(plan === undefined ? {} : { plan_revision: plan }) }
+    ...(plan === undefined ? {} : { plan_revision: plan }),
+    ...(snapshot.no_files === true || previous?.no_files ? { no_files: true } : {}) }
 }
 
 // Tools whose results tell open pages what changed (see dataChangeTools on
@@ -626,6 +627,13 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     }
     for (const { last, snapshot } of turns.values()) {
       if (snapshot && last.collaborationStatus !== snapshot) last.collaborationStatus = snapshot
+    }
+    for (const row of messagesList) {
+      if (row.role === 'assistant' && turns.get(persistedAssistantId(row))?.snapshot?.no_files) {
+        if (row.artifacts?.length) row.artifacts = []
+        row.artifactsCollecting = false
+        row.artifactsPendingCount = 0
+      }
     }
   }
 
@@ -1577,6 +1585,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         break
       }
       case 'artifacts_pending': {
+        if (message.collaborationStatus?.no_files) break
         const pendingCount = Number(data.data?.count)
         message.artifactsCollecting = true
         if (Number.isFinite(pendingCount) && pendingCount > 0) {
@@ -1655,9 +1664,10 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         // botmsg.vue / AgentStreamDisplay.vue read `message.artifacts`
         // reactively to decide whether to render the download button.
         const streamedArtifacts = dataPayload?.artifacts
-        if (Array.isArray(streamedArtifacts) && streamedArtifacts.length) {
-          message.artifacts = streamedArtifacts
-        }
+        // Empty is authoritative after a text-only revision or a resumed
+        // turn. An absent field on old servers still preserves prior files.
+        if (message.collaborationStatus?.no_files) message.artifacts = []
+        else if (Array.isArray(streamedArtifacts)) message.artifacts = streamedArtifacts
         message.artifactsCollecting = false
         const usage = dataPayload?.usage || data.usage
         if (usage) {
@@ -1894,7 +1904,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       if (existingMessage.is_completed || isInterruptedTurn(existingMessage)) return
       const metadata = data.data
       applyFinalArtifactContent(existingMessage, metadata?.final_content)
-      if (Array.isArray(metadata?.artifacts)) existingMessage.artifacts = metadata.artifacts
+      if (existingMessage.collaborationStatus?.no_files) existingMessage.artifacts = []
+      else if (Array.isArray(metadata?.artifacts)) existingMessage.artifacts = metadata.artifacts
       const usage = metadata?.usage || data.usage
       if (usage) existingMessage.usage = usage
       existingMessage.artifactsCollecting = false

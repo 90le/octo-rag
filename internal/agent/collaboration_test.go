@@ -730,6 +730,37 @@ func TestCollaborationResumeCollectsAllChildrenWithoutToolReplay(t *testing.T) {
 	require.Equal(t, "completed", g.Status)
 }
 
+func TestRequiredExpertSelectionWithholdsSoloAnswer(t *testing.T) {
+	r, initial := engineCollaboration(t)
+	scope := initial.Scope
+	scope.ID = "required-dynamic"
+	b, err := r.AcquireLocalParent(t.Context(), scope)
+	require.NoError(t, err)
+	b.RequireSelection = true
+	require.NoError(t, r.ConfigureLocal(t.Context(), scope, b.ParentOwner, &types.CollaborationConfig{Mode: types.CollaborationModeRequired}))
+	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{
+		{ResponseType: types.ResponseTypeAnswer, Content: "unverified solo answer", Done: true, FinishReason: "stop"},
+	}}}}
+	engine := newTestEngine(t, model)
+	engine.eventBus = event.NewEventBus()
+	engine.SetCollaboration(b)
+	require.Contains(t, engine.coordinationInstructions(), "本轮必须协作")
+	recorder := &truncationRecorder{}
+	recorder.attach(engine.eventBus)
+	state := &types.AgentState{}
+	_, err = engine.executeLoop(t.Context(), state, "task", nil, nil, scope.SessionID, scope.ID)
+	require.ErrorIs(t, err, collaboration.ErrExpertSelectionRequired)
+	require.False(t, state.IsComplete)
+	require.Empty(t, state.FinalAnswer)
+	for _, evt := range recorder.snapshot() {
+		require.NotContains(t, evt.Content, "unverified solo answer")
+	}
+	g, err := r.Store.Read(t.Context(), scope)
+	require.NoError(t, err)
+	require.NotEqual(t, "completed", g.Status)
+	require.Empty(t, g.Members)
+}
+
 // Every signed-in reasoning turn is bound to a collaboration. A turn that never
 // delegated must keep the ordinary fallbacks instead of failing.
 func TestCollaborationParentWithoutChildrenKeepsFallbacks(t *testing.T) {

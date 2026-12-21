@@ -369,6 +369,12 @@ func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, 
 			if !g.canCancelWeb() {
 				return ErrClosed
 			}
+			// The worker owning a parked parent may already be gone.
+			// Keep its transcript close pending across cancellation and restarts.
+			if r.WakeParent != nil && g.ParentMessageID != "" {
+				g.ParentClosePending = true
+				g.ParentCancelRequested = true
+			}
 		}
 		if messageID != "" && messageID != g.ParentMessageID && (g.ParentMessageID != "" || messageID != g.Scope.ID) {
 			return nil
@@ -497,6 +503,9 @@ func settle(g *Group) {
 	g.Status = "cancelled"
 }
 
+// ErrExpertSelectionRequired rejects an attempted solo completion of a required dynamic turn.
+var ErrExpertSelectionRequired = errors.New("required collaboration needs an authorized expert assignment")
+
 // Finish uses the last sequence actually observed by the parent, not a cursor
 // advanced by a background delivery worker. A racing result prevents completion.
 func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, error) {
@@ -511,6 +520,12 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 		}
 		if g.NextSequence != observed {
 			return nil
+		}
+		// A required, unbound channel directory is deliberately not
+		// persisted as a configured roster. Only committed assignments count.
+		if g.LocalOwner != "" && g.Config != nil && g.Config.Mode == types.CollaborationModeRequired &&
+			len(g.Config.Members) == 0 && currentTurnMemberCount(g) == 0 {
+			return ErrExpertSelectionRequired
 		}
 		for _, m := range g.Members {
 			if active(current(m)) {
@@ -992,6 +1007,9 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		if err != nil {
 			v.State = "failed"
 			v.Result.Error = truncate(err.Error(), 1000)
+			if errors.Is(err, ErrModelBudget) {
+				v.Result.Error = ErrModelBudget.Error()
+			}
 		}
 		v.RetrySafe = v.State == "failed" && retrySafe
 		if v.CancelRequested || g.Status != "active" {

@@ -131,6 +131,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
       // Component events and the shared message model carry public fields only.
       merge({ group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status,
         ...(snapshot.plan_revision === undefined ? {} : { plan_revision: snapshot.plan_revision }),
+        ...(snapshot.no_files === true ? { no_files: true } : {}),
         tasks: snapshot.tasks.map(({ usage: _usage, error: _error, ...task }) => task) })
     }
   }

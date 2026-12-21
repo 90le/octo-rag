@@ -14,15 +14,21 @@ import (
 )
 
 func TestChannelExpertRosterOnlyPersistsAdmittedAssignments(t *testing.T) {
+	for _, mode := range []string{types.CollaborationModeAuto, types.CollaborationModeRequired} {
+		t.Run(mode, func(t *testing.T) { checkExpertRoster(t, mode) })
+	}
+}
+
+func checkExpertRoster(t *testing.T, mode string) {
 	f := newChannelTestTurn(t)
-	f.cfg.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	f.cfg.Collaboration = &types.CollaborationConfig{Mode: mode}
 	var candidates []types.CollaborationMember
 	for i := range 20 {
 		candidates = append(candidates, types.CollaborationMember{Name: fmt.Sprintf("candidate_%d", i+1), Role: fmt.Sprintf("private role %d", i+1), KnowledgeBaseIDs: []string{}})
 	}
 	f.capability.ExpertRoster = func() []types.CollaborationMember { return candidates }
 	var selected []string
-	f.capability.SelectExpert = func(ctx context.Context, name string) error {
+	f.capability.SelectExpert = func(_ context.Context, name string) error {
 		if name == "candidate_3" {
 			return collaboration.ErrScope
 		}
@@ -41,6 +47,18 @@ func TestChannelExpertRosterOnlyPersistsAdmittedAssignments(t *testing.T) {
 	g := f.group(t)
 	require.Empty(t, g.Members)
 	require.Empty(t, g.Config.Members)
+	require.Equal(t, mode, g.Config.Mode)
+	required := mode == types.CollaborationModeRequired
+	require.Equal(t, required, turn.parent.RequireSelection)
+	pending, err := turn.parent.PendingAnswer(f.ctx)
+	require.NoError(t, err)
+	require.Equal(t, required, pending)
+	if required {
+		_, err = turn.parent.BeforeFinish(f.ctx)
+		require.ErrorIs(t, err, collaboration.ErrExpertSelectionRequired)
+		require.Equal(t, "active", f.group(t).Status)
+	}
+
 	spawn := func(name string) *types.ToolResult {
 		ctx := tools.WithToolExecContext(f.ctx, &tools.ToolExecContext{AssistantMessageID: "message", ToolCallID: name})
 		in, err := json.Marshal(map[string]string{"task_name": name, "message": "assignment"})
