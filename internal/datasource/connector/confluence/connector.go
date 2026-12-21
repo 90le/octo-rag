@@ -559,7 +559,7 @@ func (c *Connector) fetchStream(
 			return nil, err
 		}
 		deleted := types.FetchedItem{
-			RetryOnFailure: syncAttachmentsEnabled(ds),
+			RetryOnFailure: true,
 			ExternalID:     id, IsDeleted: true, SourceResourceID: previousPages[id],
 			Metadata: map[string]string{"channel": types.ChannelConfluence},
 		}

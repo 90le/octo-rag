@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -504,4 +505,16 @@ func TestFailOrphanedGitHubDocumentRunsKeepsAPlanWithALiveTask(t *testing.T) {
 	require.Equal(t, 1, changed)
 	require.NoError(t, db.First(&after, "id = ?", "run-1").Error)
 	require.Equal(t, types.GitHubDocumentRunSuperseded, after.Status)
+}
+
+func TestSyncLogRepositoryDuplicateRunningUsesConflictContract(t *testing.T) {
+	db := setupDataSourceRepoTestDB(t)
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX running ON sync_logs(data_source_id) WHERE status='running'").Error)
+	repo := NewSyncLogRepository(db)
+	create := func(id, status string) error {
+		return repo.Create(context.Background(), &types.SyncLog{ID: id, DataSourceID: "ds", TenantID: 1, Status: status})
+	}
+	require.NoError(t, create("a", types.SyncLogStatusRunning))
+	require.ErrorIs(t, create("b", types.SyncLogStatusRunning), datasource.ErrSyncAlreadyRunning)
+	require.NoError(t, create("c", types.SyncLogStatusFailed))
 }

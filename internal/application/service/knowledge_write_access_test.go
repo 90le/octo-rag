@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
@@ -71,6 +72,7 @@ type writeIndexSpy struct {
 	interfaces.RetrieveEngineService
 	enabled map[string]bool
 	tags    map[string]string
+	tagErr  error
 }
 
 func (*writeIndexSpy) EngineType() types.RetrieverEngineType {
@@ -88,7 +90,7 @@ func (s *writeIndexSpy) BatchUpdateChunkEnabledStatus(_ context.Context, values 
 
 func (s *writeIndexSpy) BatchUpdateChunkTagID(_ context.Context, values map[string]string) error {
 	s.tags = values
-	return nil
+	return s.tagErr
 }
 
 type faqWriteFixture struct {
@@ -439,4 +441,70 @@ func TestDataSourceTagCreationReceivesOnlyItsTaskKBGrant(t *testing.T) {
 		access.RequireKBWrite(tags.ctx, &types.KnowledgeBase{ID: h.ds.KnowledgeBaseID, TenantID: h.ds.TenantID}),
 	)
 	require.Error(t, access.RequireKBWrite(tags.ctx, &types.KnowledgeBase{ID: "other", TenantID: h.ds.TenantID}))
+}
+
+func TestFAQTagRetryReconcilesSavedRow(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	f.index.tagErr = errors.New("unavailable")
+	tag := "next"
+	require.ErrorIs(t, f.svc.UpdateFAQEntryTag(f.ctx, "kb", "one", &tag), f.index.tagErr)
+	f.index.tagErr = nil
+	f.index.tags = nil
+	require.NoError(t, f.svc.UpdateFAQEntryTag(f.ctx, "kb", "one", &tag))
+	require.Equal(t, map[string]string{"one": "next"}, f.index.tags)
+}
+
+func TestFAQCloneIndexFailurePreservesRetryDiff(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	src := map[string]*types.FAQChunkStatus{"two": {ID: "two", IsEnabled: true, TagID: "foreign"}}
+	dst := map[string]*types.FAQChunkStatus{"one": {ID: "one", IsEnabled: true, TagID: "tag"}}
+	f.index.tagErr = errors.New("unavailable")
+	pairs := []types.FAQChunkSyncPair{{SrcChunkID: "two", DstChunkID: "one"}}
+	err := f.svc.syncFAQChunkStatusBatch(f.ctx, f.kb, pairs, src, dst, func(string) string { return "next" })
+	require.Error(t, err)
+	chunk, err := f.chunks.GetChunkByID(f.ctx, 7, "one")
+	require.NoError(t, err)
+	require.Equal(t, "tag", chunk.TagID)
+}
+
+func TestFAQSeparateStableSourcesAndRecommendation(t *testing.T) {
+	svc := &knowledgeService{}
+	kb := &types.KnowledgeBase{FAQConfig: &types.FAQConfig{QuestionIndexMode: types.FAQQuestionIndexModeSeparate}}
+	chunk := &types.Chunk{ID: "c", ChunkType: types.ChunkTypeFAQ, TagID: "tag", IsEnabled: true, Flags: types.ChunkFlagRecommended}
+	meta := &types.FAQChunkMetadata{StandardQuestion: "main", SimilarQuestions: []string{"first", "second"}, Answers: []string{"answer"}}
+	require.NoError(t, chunk.SetFAQMetadata(meta))
+	first, err := svc.buildFAQIndexInfoList(context.Background(), kb, chunk)
+	require.NoError(t, err)
+	require.Len(t, first, 3)
+	require.Equal(t, "c-"+hashQuestion("first"), first[1].SourceID)
+	require.True(t, recommendedFAQChunk(chunk))
+	meta.SimilarQuestions = []string{"second", "first"}
+	require.NoError(t, chunk.SetFAQMetadata(meta))
+	chunk.TagID = "new"
+	chunk.Flags = 0
+	chunk.IsEnabled = false
+	second, err := svc.buildFAQIndexInfoList(context.Background(), kb, chunk)
+	require.NoError(t, err)
+	require.Len(t, second, 3)
+	require.Equal(t, first[1].SourceID, second[2].SourceID)
+	require.False(t, recommendedFAQChunk(chunk))
+	for _, info := range second {
+		require.False(t, info.IsRecommended)
+		require.False(t, info.IsEnabled)
+		require.Equal(t, "new", info.TagID)
+	}
+}
+
+func TestFAQTagGroupIndexFailureKeepsSelection(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	f.index.tagErr = errors.New("unavailable")
+	target := int64(12)
+	req := &types.FAQEntryFieldsBatchUpdate{ByTag: map[int64]types.FAQEntryFieldsUpdate{11: {TagID: &target}}}
+	require.ErrorIs(t, f.svc.UpdateFAQEntryFieldsBatch(f.ctx, "kb", req), f.index.tagErr)
+	row, err := f.chunks.GetChunkByID(f.ctx, 7, "one")
+	require.NoError(t, err)
+	require.Equal(t, "tag", row.TagID)
+	f.index.tagErr = nil
+	require.NoError(t, f.svc.UpdateFAQEntryFieldsBatch(f.ctx, "kb", req))
+	require.Equal(t, "next", f.index.tags["one"])
 }

@@ -841,7 +841,7 @@ func (s *DataTableSummaryService) cleanupOnFailure(ctx context.Context, resource
 	// 删除对应的向量索引
 	if len(chunkIDs) > 0 {
 		if err := resources.retrieveEngine.DeleteBySourceIDList(
-			ctx, chunkIDs, resources.embeddingModel.GetDimensions(), types.KnowledgeBaseTypeDocument,
+			types.WithIndexDeleteScope(ctx, resources.knowledge.KnowledgeBaseID), chunkIDs, resources.embeddingModel.GetDimensions(), types.KnowledgeBaseTypeDocument,
 		); err != nil {
 			logger.Errorf(ctx, "Failed to delete vector index: %v", err)
 		} else {

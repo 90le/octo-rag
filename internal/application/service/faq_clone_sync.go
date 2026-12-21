@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
-	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -48,6 +47,9 @@ func (s *knowledgeService) buildFAQStatusSyncPlan(
 		mappedTag := ""
 		if src.TagID != "" {
 			mappedTag = resolveTag(src.TagID)
+			if mappedTag == "" {
+				return nil, fmt.Errorf("resolve FAQ clone tag")
+			}
 		}
 		if types.FAQChunkNeedsStatusSync(src, dst, mappedTag) {
 			pairs = append(pairs, p)
@@ -68,7 +70,6 @@ func (s *knowledgeService) syncFAQChunkStatusBatch(
 	}
 	tenantID := types.MustTenantIDFromContext(ctx)
 	enabledUpdates := make(map[string]bool)
-	recommendedUpdates := make(map[string]bool)
 	tagUpdates := make(map[string]string)
 	rows := make([]*types.Chunk, 0, len(pairs))
 	metadataIDs := make([]string, 0)
@@ -81,6 +82,9 @@ func (s *knowledgeService) syncFAQChunkStatusBatch(
 		mappedTag := ""
 		if src.TagID != "" {
 			mappedTag = resolveTag(src.TagID)
+			if mappedTag == "" {
+				return fmt.Errorf("resolve FAQ clone tag")
+			}
 		}
 		if !types.FAQChunkNeedsStatusSync(src, dst, mappedTag) {
 			continue
@@ -92,16 +96,31 @@ func (s *knowledgeService) syncFAQChunkStatusBatch(
 		if dst.IsEnabled != src.IsEnabled {
 			enabledUpdates[dst.ID] = src.IsEnabled
 		}
-		srcRec := src.Flags.HasFlag(types.ChunkFlagRecommended)
-		dstRec := dst.Flags.HasFlag(types.ChunkFlagRecommended)
-		if srcRec != dstRec {
-			recommendedUpdates[dst.ID] = srcRec
-		}
 		if mappedTag != dst.TagID {
 			tagUpdates[dst.ID] = mappedTag
 		}
 		if types.NormalizeAnswerStrategy(src.AnswerStrategy) != types.NormalizeAnswerStrategy(dst.AnswerStrategy) {
 			metadataIDs = append(metadataIDs, dst.ID)
+		}
+	}
+	// The destination DB is the durable diff for retries. Apply idempotent
+	// index operations first. Recommendations are read from authoritative
+	// chunk flags, including on backends with no recommendation column.
+	if len(enabledUpdates) > 0 || len(tagUpdates) > 0 {
+		engine, err := retriever.CreateRetrieveEngineForKB(
+			ctx, s.retrieveEngine, s.ownership, tenantID, dstKB.VectorStoreID)
+		if err != nil {
+			return err
+		}
+		if len(enabledUpdates) > 0 {
+			if err := engine.BatchUpdateChunkEnabledStatus(ctx, enabledUpdates); err != nil {
+				return err
+			}
+		}
+		if len(tagUpdates) > 0 {
+			if err := engine.BatchUpdateChunkTagID(ctx, tagUpdates); err != nil {
+				return err
+			}
 		}
 	}
 	for _, row := range rows {
@@ -133,29 +152,6 @@ func (s *knowledgeService) syncFAQChunkStatusBatch(
 		if err := s.chunkRepo.UpdateChunk(ctx, full); err != nil {
 			return err
 		}
-	}
-	if len(enabledUpdates) == 0 && len(tagUpdates) == 0 && len(recommendedUpdates) == 0 {
-		return nil
-	}
-	engine, err := retriever.CreateRetrieveEngineForKB(
-		ctx, s.retrieveEngine, s.ownership, tenantID, dstKB.VectorStoreID)
-	if err != nil {
-		return err
-	}
-	if len(enabledUpdates) > 0 {
-		if err := engine.BatchUpdateChunkEnabledStatus(ctx, enabledUpdates); err != nil {
-			return err
-		}
-	}
-	if len(tagUpdates) > 0 {
-		if err := engine.BatchUpdateChunkTagID(ctx, tagUpdates); err != nil {
-			return err
-		}
-	}
-	if len(recommendedUpdates) > 0 {
-		// Vector-store recommended flag sync is not yet available on all backends in
-		// this branch; DB flags were already updated above.
-		logger.Warnf(ctx, "FAQ clone sync: skipped vector recommended update for %d chunks (DB flags updated)", len(recommendedUpdates))
 	}
 	return nil
 }

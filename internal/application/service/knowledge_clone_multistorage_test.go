@@ -175,7 +175,7 @@ func TestCloneFAQKnowledgeBaseCopiesImagesAcrossStorageBackends(t *testing.T) {
 
 	metaBytes, err := json.Marshal(&types.FAQChunkMetadata{
 		StandardQuestion: "如何配置存储？",
-		Answers:          []string{"参考图示"},
+		Answers:          []string{"参考图示 ![](" + srcImgRef + ")"},
 	})
 	require.NoError(t, err)
 	require.NoError(t, f.db.Create(&types.Chunk{
@@ -211,6 +211,8 @@ func TestCloneFAQKnowledgeBaseCopiesImagesAcrossStorageBackends(t *testing.T) {
 	assert.NotEqual(t, srcImgRef, newImgRef)
 	assert.Contains(t, dstChunks[0].Content, newImgRef)
 	assert.NotContains(t, dstChunks[0].Content, srcImgRef)
+	assert.Contains(t, string(dstChunks[0].Metadata), newImgRef)
+	assert.NotContains(t, string(dstChunks[0].Metadata), srcImgRef)
 
 	res, err := catalog.Resolve(f.ctx, newImgRef)
 	require.NoError(t, err)

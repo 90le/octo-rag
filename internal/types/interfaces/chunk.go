@@ -128,8 +128,8 @@ type ChunkRepository interface {
 	DeleteChunksByTagID(ctx context.Context, tenantID uint64, kbID string, tagID string, excludeIDs []string) ([]string, error)
 	// CountChunksByKnowledgeBaseID counts the number of chunks in a knowledge base.
 	CountChunksByKnowledgeBaseID(ctx context.Context, tenantID uint64, kbID string) (int64, error)
-	// DeleteUnindexedChunks deletes unindexed chunks by knowledge id and chunk index range
-	DeleteUnindexedChunks(ctx context.Context, tenantID uint64, knowledgeID string) ([]*types.Chunk, error)
+	// DeleteUnindexedChunks keeps retry identities until index cleanup succeeds.
+	DeleteUnindexedChunks(ctx context.Context, tenantID uint64, knowledgeID string, beforeDelete func([]string) error) error
 	// ListAllFAQChunksByKnowledgeID lists all FAQ chunks for a knowledge ID
 	// only ID and ContentHash fields for efficiency
 	ListAllFAQChunksByKnowledgeID(ctx context.Context, tenantID uint64, knowledgeID string) ([]*types.Chunk, error)
@@ -145,6 +145,7 @@ type ChunkRepository interface {
 	// setFlags: map of chunk ID to flags to set (OR operation)
 	// clearFlags: map of chunk ID to flags to clear (AND NOT operation)
 	UpdateChunkFlagsBatch(ctx context.Context, tenantID uint64, kbID string, setFlags map[string]types.ChunkFlags, clearFlags map[string]types.ChunkFlags) error
+	ListFAQChunkIDsByTag(ctx context.Context, tenantID uint64, kbID, tagID string, excludeIDs []string) ([]string, error)
 	// UpdateChunkFieldsByTagID updates fields for all chunks with the specified tag ID.
 	// Supports updating is_enabled, flags, and tag_id fields.
 	// newTagID: if not nil, updates tag_id to this value (empty string means uncategorized)

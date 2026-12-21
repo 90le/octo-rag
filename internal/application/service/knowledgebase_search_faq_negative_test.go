@@ -103,7 +103,7 @@ func (*failingFAQChunkRepo) ListChunksByID(context.Context, uint64, []string) ([
 
 func TestApplyFAQPostProcessingStrictCoverage(t *testing.T) {
 	kb := &types.KnowledgeBase{ID: "faq", TenantID: 1, Type: types.KnowledgeBaseTypeFAQ}
-	hits := []*types.IndexWithScore{{ChunkID: "c", KnowledgeBaseID: "faq", Score: .8}}
+	hits := []*types.IndexWithScore{{ChunkID: "c", KnowledgeID: "doc", KnowledgeBaseID: "faq", Score: .8}}
 	params := types.SearchParams{QueryText: "question", MatchCount: 2}
 	for _, tc := range []struct {
 		name        string
@@ -123,7 +123,7 @@ func TestApplyFAQPostProcessingStrictCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &fakeRetrieveEngineService{engineType: types.PostgresRetrieverEngineType, support: []types.RetrieverType{types.VectorRetrieverType}, canned: hits, cannedErr: tc.retrieveErr}
 			groups := []*storeGroup{{KBIDs: []string{kb.ID}, BaseParams: vectorParams("question"), Engine: buildBoundComposite(t, engine)}}
-			s := &knowledgeBaseService{chunkRepo: tc.repo}
+			s := &knowledgeBaseService{chunkRepo: tc.repo, kgRepo: &faqPublicationRepo{}}
 			ctx := newSharedAccessContext()
 			lookup := func(ctx context.Context) ([]*types.IndexWithScore, error) {
 				return s.applyFAQPostProcessing(ctx, kb, []*types.KnowledgeBase{kb}, hits, [][]*types.IndexWithScore{hits}, groups, params, tc.depth)
@@ -139,4 +139,51 @@ func TestApplyFAQPostProcessingStrictCoverage(t *testing.T) {
 			}
 		})
 	}
+}
+
+type faqPublicationRepo struct{ interfaces.KnowledgeRepository }
+
+func (*faqPublicationRepo) GetKnowledgeBatch(_ context.Context, tenant uint64, ids []string) ([]*types.Knowledge, error) {
+	var rows []*types.Knowledge
+	for _, id := range ids {
+		row := &types.Knowledge{ID: id, TenantID: tenant, KnowledgeBaseID: "faq", EnableStatus: "enabled"}
+		if id == "draft" {
+			row.Type = types.KnowledgeTypeManual
+			if err := row.SetManualMetadata(types.NewManualKnowledgeMetadata("draft", types.ManualKnowledgeStatusDraft, 1)); err != nil {
+				return nil, err
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func TestFAQDraftCannotStopIterativeRetrieval(t *testing.T) {
+	ctx := newSharedAccessContext()
+	svc := &knowledgeBaseService{kgRepo: &faqPublicationRepo{}, chunkRepo: &tenantScopedFAQChunkRepo{}}
+	hits := []*types.IndexWithScore{
+		{KnowledgeID: "draft", ChunkID: "a", Score: .9},
+		{KnowledgeID: "draft", ChunkID: "b", Score: .8},
+		{KnowledgeID: "draft", ChunkID: "c", Score: .7},
+	}
+	engine := &fakeRetrieveEngineService{engineType: types.PostgresRetrieverEngineType, support: []types.RetrieverType{types.VectorRetrieverType}, canned: hits}
+	groups := []*storeGroup{{KBIDs: []string{"faq"}, BaseParams: vectorParams("q"), Engine: buildBoundComposite(t, engine)}}
+	result, err := svc.iterativeRetrieveWithDeduplication(ctx, groups, 1, "q", 1, false)
+	require.NoError(t, err)
+	require.Empty(t, result)
+	require.Equal(t, int64(2), engine.retrieveCalls.Load())
+}
+
+func TestFAQRecommendedFilterReadsCurrentFlags(t *testing.T) {
+	first := faqChunkWithNegative(t, "first", 1, "faq", "other")
+	second := faqChunkWithNegative(t, "second", 1, "faq", "other")
+	first.IsEnabled, second.IsEnabled = true, true
+	second.Flags = types.ChunkFlagRecommended
+	svc := &knowledgeBaseService{chunkRepo: &tenantScopedFAQChunkRepo{chunks: map[string]*types.Chunk{"first": first, "second": second}}}
+	hits := []*types.IndexWithScore{{ChunkID: "first", Score: .9}, {ChunkID: "second", Score: .8}}
+	kb := &types.KnowledgeBase{ID: "faq", TenantID: 1, Type: types.KnowledgeBaseTypeFAQ}
+	result, err := svc.applyFAQPostProcessing(newSharedAccessContext(), kb, nil, hits, nil, nil, types.SearchParams{OnlyRecommended: true, QueryText: "q", MatchCount: 1}, 5)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, "second", result[0].ChunkID)
 }

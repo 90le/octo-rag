@@ -195,6 +195,16 @@ func retryWikiDocument(tx *gorm.DB, tenantID uint64, kbID, id string) (bool, err
 	err := wikiDocumentQuery(tx, tenantID, kbID).Where("k.id = ? AND d.id IS NOT NULL", id).
 		Select("d.*").Take(&dl).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// A stale attempt or already-completed retry is a no-op. A current
+		// failed result without its archive cannot be resumed safely.
+		var failed int64
+		if err := wikiDocumentQuery(tx, tenantID, kbID).
+			Where("k.id = ? AND w.status = 'failed'", id).Count(&failed).Error; err != nil {
+			return false, err
+		}
+		if failed > 0 {
+			return false, fmt.Errorf("%w: missing archived Wiki operation; rebuild the document", ErrWikiRecoveryNotReady)
+		}
 		return false, nil
 	}
 	if err != nil {

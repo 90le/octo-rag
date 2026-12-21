@@ -233,32 +233,6 @@ func (s *knowledgeService) DeleteKnowledge(ctx context.Context, id string) error
 	return s.executeKnowledgeDelete(plan, true)
 }
 
-// cleanupWikiOnKnowledgeDelete handles wiki pages when a source document is deleted.
-//
-// There are three sources of truth we must keep consistent:
-//   - The knowledge row (being soft-deleted right now by the caller)
-//   - Wiki pages whose source_refs include this knowledge
-//   - Pending/in-flight wiki_ingest tasks that may create *new* pages pointing at it
-//
-// The function is deliberately best-effort and idempotent:
-//   - It writes a tombstone + scrubs pending ingest ops so new pages cannot be
-//     born with a stale source_ref (guards (a) queued ingest and (b) ingest
-//     tasks mid-LLM call — both consult the tombstone before writing).
-//   - It persists a retract task before reconciling existing pages (delete
-//     if only source, or strip the source if shared), preserving retry evidence.
-//     Crucially we DO NOT gate
-//     enqueue on "pages currently exist": in the ingest/delete race the
-//     knowledge may have pages that exist only after this function returns
-//     (the ingest task fires later and, absent the tombstone, would have
-//     created them). The retract handler re-queries ListPagesBySourceRef at
-//     run time, so even with an empty PageSlugs it will do the right thing —
-//     and at worst it's a cheap no-op.
-func (s *knowledgeService) cleanupWikiOnKnowledgeDelete(ctx context.Context, knowledge *types.Knowledge) {
-	if err := s.cleanupWikiReferences(ctx, knowledge, s.wikiChunkRefsForKnowledge(ctx, knowledge)); err != nil {
-		logger.Warnf(ctx, "wiki cleanup failed: %v", err)
-	}
-}
-
 func (s *knowledgeService) cleanupWikiReferences(
 	ctx context.Context,
 	knowledge *types.Knowledge,
@@ -707,23 +681,15 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		return nil
 	})
 
-	// 3. Clean wiki pages before deleting chunks so cleanup can still identify
-	// which chunk_refs belonged to each source document.
+	// Snapshot references while chunks exist, but publish no tombstone and
+	// enqueue no retract until the document deletion has committed.
+	wikiRefs := make(map[string]map[string]bool)
 	for _, knowledge := range knowledgeList {
 		kb := knowledgeBases[knowledge.KnowledgeBaseID]
 		if kb != nil && kb.IsWikiEnabled() {
-			s.cleanupWikiOnKnowledgeDelete(ctx, knowledge)
+			wikiRefs[knowledge.ID] = s.wikiChunkRefsForKnowledge(ctx, knowledge)
 		}
 	}
-
-	// 4. Delete all chunks associated with this knowledge
-	wg.Go(func() error {
-		if err := s.chunkRepo.DeleteByKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
-			logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge delete chunks failed")
-			return err
-		}
-		return nil
-	})
 
 	// Delete the knowledge graph
 	wg.Go(func() error {
@@ -745,6 +711,10 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		keepVisible(marked, err)
 		return err
 	}
+	if err := s.chunkRepo.DeleteByKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
+		keepVisible(marked, err)
+		return err
+	}
 	for _, knowledgeID := range ids {
 		if err := s.repo.DeleteKnowledgeTagRelations(ctx, knowledgeID); err != nil {
 			logger.Warnf(ctx, "Failed to delete tag relations for knowledge %s: %v", knowledgeID, err)
@@ -759,6 +729,14 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		if err := s.repo.DeleteKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
 			keepVisible(marked, err)
 			return err
+		}
+	}
+
+	for _, knowledge := range knowledgeList {
+		if refs, ok := wikiRefs[knowledge.ID]; ok {
+			if err := s.cleanupWikiReferences(ctx, knowledge, refs); err != nil {
+				logger.Warnf(ctx, "wiki cleanup failed: %v", err)
+			}
 		}
 	}
 
@@ -879,12 +857,15 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 		}
 	}
 
+	if cleanupErr != nil {
+		return cleanupErr
+	}
 	// Collect image URLs before chunks are deleted
 	fileSvc := s.resolveFileService(ctx, kb)
 	chunkImageInfos, imgErr := s.chunkService.GetRepository().ListImageInfoByKnowledgeIDs(ctx, tenantInfo.ID, []string{knowledge.ID})
 	if imgErr != nil {
 		logger.GetLogger(ctx).WithField("error", imgErr).Error("Failed to collect image URLs for cleanup")
-		cleanupErr = errors.Join(cleanupErr, imgErr)
+		return imgErr
 	}
 	var imageInfoStrs []string
 	for _, ci := range chunkImageInfos {
@@ -913,7 +894,7 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 
 	if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
 		logger.GetLogger(ctx).WithField("error", err).Error("Failed to delete manual knowledge chunks")
-		cleanupErr = errors.Join(cleanupErr, err)
+		return err
 	}
 
 	// Delete extracted images after chunks are deleted. The claims released

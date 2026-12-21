@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 )
 
 // copyOwnedObject copies srcPath for the destination tenant and claims the
@@ -380,6 +381,9 @@ func (s *knowledgeService) CloneChunk(ctx context.Context, src, dst *types.Knowl
 					sourceChunk.TagID,
 					tagIDMapping)
 			}
+			if targetTagID == "" {
+				return fmt.Errorf("resolve target document tag")
+			}
 		}
 
 		// Deep-copy extracted images into objects owned by the destination
@@ -485,6 +489,17 @@ func (s *knowledgeService) CloneChunk(ctx context.Context, src, dst *types.Knowl
 		dst.Type,
 	); err != nil {
 		return err
+	}
+	// Tag IDs are local to each KB. CopyIndices preserves source metadata;
+	// replace it with the newly resolved destination IDs before committing.
+	tags := make(map[string]string)
+	for _, chunk := range targetChunks {
+		if chunk.TagID != "" {
+			tags[chunk.ID] = chunk.TagID
+		}
+	}
+	if len(tags) > 0 {
+		return retrieveEngine.BatchUpdateChunkTagID(ctx, tags)
 	}
 	return nil
 }
@@ -896,6 +911,24 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 		)
 	}()
 
+	// Complete the URL map across all batches before rewriting any content.
+	// Rollback above inspects persisted rows to preserve earlier claims.
+	imageInfos := make(map[string]string, len(chunksToAdd))
+	for _, id := range chunksToAdd {
+		src := srcByID[id]
+		if src.TagID != "" && resolveFAQTag(src.TagID) == "" {
+			return fmt.Errorf("resolve target FAQ tag")
+		}
+		info, copied, err := cloneChunkImageInfo(ctx, resolveSrcSvc, dstSvc, src.ImageInfo,
+			dstKB.TenantID, dstKnowledge.ID, imageURLCache, s.resourceCatalog)
+		copiedImageURLs = append(copiedImageURLs, copied...)
+		if err != nil {
+			handleError(progress, err, "Failed to copy FAQ entry images")
+			return err
+		}
+		imageInfos[id] = info
+	}
+
 	// Clone FAQ chunks from source to destination
 	batch := 50
 	for i := 0; i < len(chunksToAdd); i += batch {
@@ -919,20 +952,6 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 				targetTagID = resolveFAQTag(srcChunk.TagID)
 			}
 
-			// Deep-copy extracted images into objects owned by the destination
-			// FAQ knowledge so deleting the source never breaks this clone.
-			newImageInfo, copied, copyErr := cloneChunkImageInfo(
-				ctx, resolveSrcSvc, dstSvc, srcChunk.ImageInfo,
-				dstKB.TenantID, dstKnowledge.ID, imageURLCache, s.resourceCatalog,
-			)
-			copiedImageURLs = append(copiedImageURLs, copied...)
-			if copyErr != nil {
-				logger.Errorf(ctx, "Failed to copy FAQ chunk images: %v", copyErr)
-				handleError(progress, copyErr, "Failed to copy FAQ entry images")
-				retErr = copyErr
-				return retErr
-			}
-
 			newChunk := &types.Chunk{
 				ID:              uuid.New().String(),
 				TenantID:        dstKB.TenantID,
@@ -946,10 +965,26 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 				ChunkType:       types.ChunkTypeFAQ,
 				Metadata:        srcChunk.Metadata,
 				ContentHash:     srcChunk.ContentHash,
-				ImageInfo:       newImageInfo,
+				ImageInfo:       imageInfos[srcChunk.ID],
 				Status:          int(types.ChunkStatusStored), // Initially stored, will be indexed
 				CreatedAt:       time.Now(),
 				UpdatedAt:       time.Now(),
+			}
+			if len(imageURLCache) > 0 && len(newChunk.Metadata) > 0 {
+				meta, err := newChunk.FAQMetadata()
+				if err != nil {
+					return err
+				}
+				if meta != nil {
+					for i, answer := range meta.Answers {
+						meta.Answers[i] = rewriteContentImageURLs(answer, imageURLCache)
+					}
+					// Keep the source content hash as the incremental clone identity.
+					newChunk.Metadata, err = json.Marshal(meta)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			newChunks = append(newChunks, newChunk)
 		}
@@ -961,10 +996,6 @@ func (s *knowledgeService) cloneFAQKnowledgeBase(
 			return err
 		}
 		s.bindChunkResources(ctx, dstKB.TenantID, dstKnowledge.ID, newChunks)
-
-		// Saved rows now own these images, including when indexing later fails.
-		// A later batch failure must not delete files from an earlier saved batch.
-		copiedImageURLs = nil
 
 		// Index in vector store using existing method
 		// This will index standard question + similar questions based on FAQConfig
@@ -1623,7 +1654,20 @@ func (s *knowledgeService) moveKnowledgeReparse(
 	if err := access.RequireKBTransfer(ctx, sourceKB, targetKB, access.KBTransferMove); err != nil {
 		return err
 	}
+	state, err := transferState(knowledge)
+	if err != nil || !matchesTransfer(ctx, state, sourceKB, targetKB, access.KBTransferMove, knowledge.ID, "reparse") ||
+		state.Phase != "moving" || knowledge.KnowledgeBaseID != sourceKB.ID {
+		return fmt.Errorf("move state unavailable")
+	}
+	// Fence a resumed attempt before removing any old data. A failed CAS
+	// leaves the source intact. The persisted moving marker remains retryable.
 	before := *knowledge
+	knowledge.EnableStatus = "disabled"
+	knowledge.ParseStatus = types.ParseStatusProcessing
+	if err := s.repo.UpdateKnowledgeForTransfer(ctx, &before, knowledge); err != nil {
+		return err
+	}
+	before = *knowledge
 	cleanup := *knowledge
 	cleanup.StorageSize = 0
 	if err := s.cleanupKnowledgeResources(ctx, &cleanup); err != nil {
@@ -1640,10 +1684,6 @@ func (s *knowledgeService) moveKnowledgeReparse(
 	knowledge.Description = ""
 	knowledge.ProcessedAt = nil
 	knowledge.StorageSize = 0
-	state, err := transferState(knowledge)
-	if err != nil || state == nil {
-		return fmt.Errorf("move state unavailable")
-	}
 	state.Phase = "reparse_pending"
 	if err := setTransferState(knowledge, *state); err != nil {
 		return err
@@ -1760,7 +1800,6 @@ func (s *knowledgeService) getOrCreateTagInTarget(
 	srcTag, err := s.tagRepo.GetByID(ctx, srcTenantID, srcTagID)
 	if err != nil || srcTag == nil {
 		logger.Warnf(ctx, "Failed to get source tag %s: %v", srcTagID, err)
-		tagIDMapping[srcTagID] = "" // Cache empty result to avoid repeated lookups
 		return ""
 	}
 
@@ -1771,6 +1810,10 @@ func (s *knowledgeService) getOrCreateTagInTarget(
 		return dstTag.ID
 	}
 
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Warnf(ctx, "Target tag lookup failed: %v", err)
+		return ""
+	}
 	// Create new tag in target KB
 	// "未分类" tag should have the lowest sort order to appear first
 	sortOrder := srcTag.SortOrder
@@ -1789,7 +1832,6 @@ func (s *knowledgeService) getOrCreateTagInTarget(
 	}
 	if err := s.tagRepo.Create(ctx, newTag); err != nil {
 		logger.Warnf(ctx, "Failed to create tag %s in target KB: %v", srcTag.Name, err)
-		tagIDMapping[srcTagID] = "" // Cache empty result
 		return ""
 	}
 

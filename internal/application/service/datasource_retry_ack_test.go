@@ -74,3 +74,17 @@ func TestProcessSyncRetryableFetchFailureResumesLastAcceptedItem(t *testing.T) {
 	require.Len(t, h.sink.stored, 3)
 	require.Equal(t, []int{0, 1}, h.connector.starts)
 }
+
+func TestStreamDeletionFailureAlwaysBlocksCheckpoint(t *testing.T) {
+	h := newSyncDeletionHarness(t, true, "ds-retry-default", "log-retry-default", nil, nil)
+	h.knowledgeSvc.deleteErr = errors.New("private detail")
+	result := &types.SyncResult{}
+	handler := newStreamHandler(h.svc, h.ds, result, h.syncLogRepo.logs[h.syncLogID])
+	handler.isolateItemFailures = true
+	err := handler.Emit(context.Background(), types.FetchedItem{ExternalID: "gone", IsDeleted: true})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "private detail")
+	require.Equal(t, 1, result.DeletionFailed)
+	require.Error(t, handler.Checkpoint(context.Background(), ingestAckCursor(1)))
+	require.Empty(t, h.ds.LastSyncCursor)
+}

@@ -11,6 +11,19 @@ import (
 // errors. A failed search must not trigger a local-first handoff.
 var ErrIncompleteRetrieval = errors.New("knowledge retrieval incomplete")
 
+type indexDeleteScopeKey struct{}
+
+// WithIndexDeleteScope binds source IDs to the KB already authorized by the caller.
+func WithIndexDeleteScope(ctx context.Context, kbID string) context.Context {
+	return context.WithValue(ctx, indexDeleteScopeKey{}, kbID)
+}
+
+// IndexDeleteScope returns the trusted deletion scope, empty if absent.
+func IndexDeleteScope(ctx context.Context) string {
+	id, _ := ctx.Value(indexDeleteScopeKey{}).(string)
+	return id
+}
+
 type requireCompleteRetrievalKey struct{}
 
 // WithRequireCompleteRetrieval scopes fail-closed retrieval to one trusted

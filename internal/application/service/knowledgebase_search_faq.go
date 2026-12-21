@@ -39,6 +39,14 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 		return chunks, nil
 	}
 
+	if params.OnlyRecommended {
+		var err error
+		chunks, err = s.recommendedFAQHits(ctx, chunks)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Check if we need iterative retrieval for FAQ with separate indexing.
 	// Only use iterative retrieval if we don't have enough unique chunks
 	// after first deduplication, some vector list came back full (so a
@@ -47,8 +55,15 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 	// than matchCount whenever more than one vector list exists, which kept
 	// this from ever triggering in multi-list searches.
 	listFull := slices.ContainsFunc(vectorLists, func(l []*types.IndexWithScore) bool { return len(l) >= matchCount })
-	needsIterativeRetrieval := isFAQ(kb) && len(chunks) < params.MatchCount && listFull &&
-		matchCount < maxRetrievalPoolSize
+	canGrow := isFAQ(kb) && listFull && matchCount < maxRetrievalPoolSize
+	if canGrow && len(chunks) >= params.MatchCount {
+		var err error
+		chunks, err = s.publishedFAQHits(ctx, chunks)
+		if err != nil {
+			return nil, err
+		}
+	}
+	needsIterativeRetrieval := canGrow && len(chunks) < params.MatchCount
 	if needsIterativeRetrieval {
 		logger.Info(ctx, "Not enough unique chunks, using iterative retrieval for FAQ")
 		return s.iterativeRetrieveWithDeduplication(
@@ -57,6 +72,7 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 			params.MatchCount,
 			params.QueryText,
 			matchCount,
+			params.OnlyRecommended,
 		)
 	}
 
@@ -77,6 +93,62 @@ func (s *knowledgeBaseService) applyFAQPostProcessing(
 	}
 	logger.Infof(ctx, "Result count after negative question filtering: %d", len(result))
 	return result, nil
+}
+
+// publishedFAQHits excludes stale draft hits before counting candidates.
+func (s *knowledgeBaseService) publishedFAQHits(ctx context.Context, hits []*types.IndexWithScore) ([]*types.IndexWithScore, error) {
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	ids := s.buildChunkIndex(hits).knowledgeIDs
+	metadata, err := s.fetchKnowledgeDataWithShared(ctx, types.MustTenantIDFromContext(ctx), ids)
+	if err != nil {
+		if types.RequiresCompleteRetrieval(ctx) {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		return nil, err
+	}
+	eligible := make([]*types.IndexWithScore, 0, len(hits))
+	for _, hit := range hits {
+		if types.RequiresCompleteRetrieval(ctx) && metadata[hit.KnowledgeID] == nil {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		if isPublishedSearchKnowledge(metadata[hit.KnowledgeID]) {
+			eligible = append(eligible, hit)
+		}
+	}
+	return eligible, nil
+}
+
+// Recommendation is authoritative in chunks.flags. Several index backends do
+// not have a recommendation column, so a stored vector flag cannot gate reads.
+func recommendedFAQChunk(chunk *types.Chunk) bool {
+	return chunk != nil && chunk.ChunkType == types.ChunkTypeFAQ && chunk.IsEnabled && chunk.Flags.HasFlag(types.ChunkFlagRecommended)
+}
+
+func (s *knowledgeBaseService) recommendedFAQHits(ctx context.Context, hits []*types.IndexWithScore) ([]*types.IndexWithScore, error) {
+	if len(hits) == 0 {
+		return hits, nil
+	}
+	rows, err := s.listChunksByIDWithShared(ctx, types.MustTenantIDFromContext(ctx), s.buildChunkIndex(hits).chunkIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*types.Chunk, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	filtered := make([]*types.IndexWithScore, 0, len(hits))
+	for _, hit := range hits {
+		row := byID[hit.ChunkID]
+		if row == nil && types.RequiresCompleteRetrieval(ctx) {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		if recommendedFAQChunk(row) {
+			filtered = append(filtered, hit)
+		}
+	}
+	return filtered, nil
 }
 
 // iterativeRetrieveWithDeduplication performs iterative retrieval until enough unique chunks are found.
@@ -107,6 +179,7 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 	matchCount int,
 	queryText string,
 	initialDepth int,
+	onlyRecommended bool,
 ) ([]*types.IndexWithScore, error) {
 	strict := types.RequiresCompleteRetrieval(ctx)
 	maxIterations := 5
@@ -173,6 +246,11 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 			func(l []*types.IndexWithScore) bool { return len(l) >= currentTopK })
 		fused := fuseOrDeduplicate(ctx, vectorLists, keywordLists, retrievalCfg)
 
+		fused, err = s.publishedFAQHits(ctx, fused)
+		if err != nil {
+			return nil, err
+		}
+
 		// Collect new chunk IDs that need to be fetched from DB
 		newChunkIDs := make([]string, 0)
 		for _, result := range fused {
@@ -205,8 +283,11 @@ func (s *knowledgeBaseService) iterativeRetrieveWithDeduplication(ctx context.Co
 				continue
 			}
 			chunkData := chunkDataCache[result.ChunkID]
-			if strict && chunkData == nil {
+			if (strict || onlyRecommended) && chunkData == nil {
 				return nil, types.ErrIncompleteRetrieval
+			}
+			if onlyRecommended && !recommendedFAQChunk(chunkData) {
+				continue
 			}
 			if chunkData != nil && chunkData.ChunkType == types.ChunkTypeFAQ {
 				meta, err := chunkData.FAQMetadata()

@@ -203,7 +203,11 @@ func (g *pgRepository) DeleteBySourceIDList(ctx context.Context, sourceIDList []
 		return nil
 	}
 	logger.GetLogger(ctx).Infof("[Postgres] Deleting indices by source IDs, count: %d", len(sourceIDList))
-	result := g.db.WithContext(ctx).Where("source_id IN ?", sourceIDList).Delete(&pgVector{})
+	kbID := types.IndexDeleteScope(ctx)
+	if strings.TrimSpace(kbID) == "" {
+		return errors.New("missing knowledge base for source index deletion")
+	}
+	result := g.db.WithContext(ctx).Where("knowledge_base_id = ? AND source_id IN ?", kbID, sourceIDList).Delete(&pgVector{})
 	if result.Error != nil {
 		logger.GetLogger(ctx).Errorf("[Postgres] Failed to delete indices by source IDs: %v", result.Error)
 		return result.Error
@@ -692,6 +696,7 @@ func (g *pgRepository) CopyIndices(ctx context.Context,
 				KnowledgeID:     targetKnowledgeID,     // Update to target knowledge ID
 				KnowledgeBaseID: targetKnowledgeBaseID, // Update to target knowledge base ID
 				Dimension:       sourceVector.Dimension,
+				TagID:           sourceVector.TagID,
 				Embedding:       sourceVector.Embedding, // Copy the vector embedding directly, avoid recalculation
 				IsEnabled:       sourceVector.IsEnabled,
 			}

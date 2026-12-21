@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -57,4 +58,25 @@ func TestTagFieldUpdatesReturnAllAffectedChunks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnindexedChunkDeletionKeepsRetryIDs(t *testing.T) {
+	db := setupChunkTestDB(t)
+	repo := NewChunkRepository(db)
+	ctx := context.Background()
+	require.NoError(t, db.Create(&types.Chunk{ID: "waiting", KnowledgeID: "faq", TenantID: 7, Status: int(types.ChunkStatusStored)}).Error)
+	failure := errors.New("index unavailable")
+	err := repo.DeleteUnindexedChunks(ctx, 7, "faq", func(ids []string) error {
+		require.Equal(t, []string{"waiting"}, ids)
+		return failure
+	})
+	require.ErrorIs(t, err, failure)
+	_, err = repo.GetChunkByID(ctx, 7, "waiting")
+	require.NoError(t, err)
+	require.NoError(t, repo.DeleteUnindexedChunks(ctx, 7, "faq", func(ids []string) error {
+		require.Equal(t, []string{"waiting"}, ids)
+		return nil
+	}))
+	_, err = repo.GetChunkByID(ctx, 7, "waiting")
+	require.Error(t, err)
 }

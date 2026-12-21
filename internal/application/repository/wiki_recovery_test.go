@@ -406,3 +406,14 @@ func TestWikiRecoveryManualRetryKeepsOriginalParseCounter(t *testing.T) {
 		Scan(&pending).Error)
 	require.Zero(t, pending)
 }
+
+func TestWikiRecoveryReportsMissingArchiveForCurrentFailure(t *testing.T) {
+	repo, db := setupWikiRecovery(t)
+	seedWikiFailure(t, db, "doc")
+	require.NoError(t, db.Create(&types.WikiIngestResult{
+		KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: 1, SourceAttempt: 1, Status: "failed",
+	}).Error)
+	count, err := repo.RetryDocuments(context.Background(), 1, "kb", []string{"doc"})
+	require.ErrorIs(t, err, ErrWikiRecoveryNotReady)
+	require.Zero(t, count)
+}

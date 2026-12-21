@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -1442,12 +1441,15 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 			for _, chunk := range chunksToDelete {
 				chunkIDsToDelete = append(chunkIDsToDelete, chunk.ID)
 			}
+			size, err := s.deleteFAQChunkVectors(ctx, kb, chunksToDelete)
+			if err != nil {
+				return fmt.Errorf("failed to delete chunk vectors: %w", err)
+			}
 			if err := s.chunkRepo.DeleteChunks(ctx, tenantID, chunkIDsToDelete); err != nil {
 				return fmt.Errorf("failed to delete chunks: %w", err)
 			}
-			// 删除索引
-			if err := s.deleteFAQChunkVectors(ctx, kb, faqKnowledge, chunksToDelete); err != nil {
-				return fmt.Errorf("failed to delete chunk vectors: %w", err)
+			if err := s.releaseFAQStorage(ctx, faqKnowledge, size); err != nil {
+				return err
 			}
 			logger.Infof(ctx, "FAQ import task %s: deleted %d chunks (including updates)", taskID, len(chunksToDelete))
 		}
@@ -1832,192 +1834,19 @@ func runningFAQImportInfoMatches(info *runningFAQImportInfo, taskID, instanceID 
 	return enqueuedAt == 0 || info.EnqueuedAt == 0 || info.EnqueuedAt == enqueuedAt
 }
 
-// incrementalIndexFAQEntry 增量更新FAQ条目的索引
-// 只对内容变化的部分进行embedding计算和索引更新，跳过未变化的部分
-func (s *knowledgeService) incrementalIndexFAQEntry(
-	ctx context.Context,
-	kb *types.KnowledgeBase,
-	knowledge *types.Knowledge,
-	chunk *types.Chunk,
-	embeddingModel embedding.Embedder,
-	oldStandardQuestion string,
-	oldSimilarQuestions []string,
-	oldAnswers []string,
-	newMeta *types.FAQChunkMetadata,
+// A previous attempt may have saved the DB row but failed before indexing.
+// Replace this entry by chunk ID so legacy numeric suffixes, removed questions
+// and unchanged questions with stale metadata are repaired together.
+func (s *knowledgeService) replaceFAQEntryIndex(ctx context.Context, kb *types.KnowledgeBase,
+	knowledge *types.Knowledge, chunk *types.Chunk, model embedding.Embedder,
 ) error {
-	indexStartTime := time.Now()
-	logger.Debugf(ctx, "incrementalIndexFAQEntry: starting for chunk=%s, oldSimilarQuestions=%d, newSimilarQuestions=%d",
-		chunk.ID, len(oldSimilarQuestions), len(newMeta.SimilarQuestions))
-
-	retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
-		ctx, s.retrieveEngine, s.ownership, types.MustTenantIDFromContext(ctx), kb.VectorStoreID)
+	err := s.indexFAQChunks(ctx, kb, knowledge, []*types.Chunk{chunk}, model, false, true)
+	status := "ready"
 	if err != nil {
-		return err
+		status = "failed"
 	}
-
-	indexMode := types.FAQIndexModeQuestionAnswer
-	if kb.FAQConfig != nil && kb.FAQConfig.IndexMode != "" {
-		indexMode = kb.FAQConfig.IndexMode
-	}
-
-	// 对新旧数据进行归一化处理，确保与 buildFAQIndexInfoList 的行为一致
-	// 旧数据归一化
-	oldStandardQuestion = types.NormalizeQuestion(oldStandardQuestion)
-	normalizedOldSimilarQuestions := make([]string, 0, len(oldSimilarQuestions))
-	for _, q := range oldSimilarQuestions {
-		if nq := types.NormalizeQuestion(q); nq != "" {
-			normalizedOldSimilarQuestions = append(normalizedOldSimilarQuestions, nq)
-		}
-	}
-	oldSimilarQuestions = normalizedOldSimilarQuestions
-	oldAnswers = types.SanitizeStrings(oldAnswers)
-	// 新数据归一化
-	normalizedNewMeta := newMeta.Normalize()
-
-	// 构建索引内容
-	buildContent := func(question string, answers []string) string {
-		if indexMode == types.FAQIndexModeQuestionAnswer && len(answers) > 0 {
-			var builder strings.Builder
-			builder.WriteString(question)
-			for _, ans := range answers {
-				builder.WriteString("\n")
-				builder.WriteString(ans)
-			}
-			return builder.String()
-		}
-		return question
-	}
-
-	// 检查答案是否变化（仅在 QuestionAnswer 模式下才影响索引）
-	answersChanged := indexMode == types.FAQIndexModeQuestionAnswer && !slices.Equal(oldAnswers, normalizedNewMeta.Answers)
-	logger.Debugf(ctx, "incrementalIndexFAQEntry: answersChanged=%v (indexMode=%s), oldAnswers=%d, newAnswers=%d",
-		answersChanged, indexMode, len(oldAnswers), len(normalizedNewMeta.Answers))
-
-	// 收集需要更新的索引项
-	var indexInfoToUpdate []*types.IndexInfo
-
-	// 1. 检查标准问是否需要更新
-	oldStdContent := buildContent(oldStandardQuestion, oldAnswers)
-	newStdContent := buildContent(normalizedNewMeta.StandardQuestion, normalizedNewMeta.Answers)
-	stdQuestionChanged := oldStdContent != newStdContent
-	if stdQuestionChanged {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: standard question changed, sourceID=%s", chunk.ID)
-		indexInfoToUpdate = append(indexInfoToUpdate, &types.IndexInfo{
-			Content:         newStdContent,
-			SourceID:        chunk.ID,
-			SourceType:      types.ChunkSourceType,
-			ChunkID:         chunk.ID,
-			KnowledgeID:     chunk.KnowledgeID,
-			KnowledgeBaseID: chunk.KnowledgeBaseID,
-			KnowledgeType:   types.KnowledgeTypeFAQ,
-			TagID:           chunk.TagID,
-			IsEnabled:       chunk.IsEnabled,
-			IsRecommended:   chunk.Flags.HasFlag(types.ChunkFlagRecommended),
-		})
-	}
-
-	// 2. 基于内容哈希处理相似问的增删改
-	// 构建旧问题集合 (问题 -> 是否存在)
-	oldQuestionsSet := make(map[string]struct{}, len(oldSimilarQuestions))
-	for _, q := range oldSimilarQuestions {
-		oldQuestionsSet[q] = struct{}{}
-	}
-
-	// 构建新问题集合
-	newQuestionsSet := make(map[string]struct{}, len(normalizedNewMeta.SimilarQuestions))
-	for _, q := range normalizedNewMeta.SimilarQuestions {
-		newQuestionsSet[q] = struct{}{}
-	}
-
-	// 找出需要删除的问题（在旧集合中但不在新集合中）
-	var sourceIDsToDelete []string
-	var deletedQuestions []string
-	for oldQ := range oldQuestionsSet {
-		if _, exists := newQuestionsSet[oldQ]; !exists {
-			sourceID := fmt.Sprintf("%s-%s", chunk.ID, hashQuestion(oldQ))
-			sourceIDsToDelete = append(sourceIDsToDelete, sourceID)
-			deletedQuestions = append(deletedQuestions, oldQ)
-		}
-	}
-
-	// 找出需要新增或更新的问题
-	var addedQuestions, updatedQuestions []string
-	for newQ := range newQuestionsSet {
-		_, existedBefore := oldQuestionsSet[newQ]
-		// 需要更新的条件：
-		// 1. 新问题（之前不存在）
-		// 2. 答案变化（需要重新embedding）
-		if !existedBefore || answersChanged {
-			sourceID := fmt.Sprintf("%s-%s", chunk.ID, hashQuestion(newQ))
-			indexInfoToUpdate = append(indexInfoToUpdate, &types.IndexInfo{
-				Content:         buildContent(newQ, normalizedNewMeta.Answers),
-				SourceID:        sourceID,
-				SourceType:      types.ChunkSourceType,
-				ChunkID:         chunk.ID,
-				KnowledgeID:     chunk.KnowledgeID,
-				KnowledgeBaseID: chunk.KnowledgeBaseID,
-				KnowledgeType:   types.KnowledgeTypeFAQ,
-				TagID:           chunk.TagID,
-				IsEnabled:       chunk.IsEnabled,
-				IsRecommended:   chunk.Flags.HasFlag(types.ChunkFlagRecommended),
-			})
-			if !existedBefore {
-				addedQuestions = append(addedQuestions, newQ)
-			} else {
-				updatedQuestions = append(updatedQuestions, newQ)
-			}
-		}
-	}
-
-	// 输出详细的变化日志
-	if len(deletedQuestions) > 0 {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: deleted similar questions: %v", deletedQuestions)
-	}
-	if len(addedQuestions) > 0 {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: added similar questions: %v", addedQuestions)
-	}
-	if len(updatedQuestions) > 0 {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: updated similar questions (answers changed): %v", updatedQuestions)
-	}
-
-	// 3. 删除不再存在的相似问索引，以及即将重建的旧索引。
-	// 不能依赖 BatchIndex 覆盖同一 SourceID：ES v8、Qdrant 等引擎每次写入
-	// 生成新文档 ID，不先删会留下内容过期的重复条目。
-	for _, info := range indexInfoToUpdate {
-		sourceIDsToDelete = append(sourceIDsToDelete, info.SourceID)
-	}
-	if len(sourceIDsToDelete) > 0 {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: deleting %d obsolete sourceIDs: %v", len(sourceIDsToDelete), sourceIDsToDelete)
-		if delErr := retrieveEngine.DeleteBySourceIDList(ctx, sourceIDsToDelete, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); delErr != nil {
-			logger.Warnf(ctx, "incrementalIndexFAQEntry: failed to delete obsolete source IDs: %v", delErr)
-		}
-	}
-
-	// 4. 批量索引需要更新的内容
-	newCount := len(normalizedNewMeta.SimilarQuestions)
-	if len(indexInfoToUpdate) > 0 {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: updating %d index entries (skipped %d unchanged)",
-			len(indexInfoToUpdate), 1+newCount-len(indexInfoToUpdate))
-		if err := retrieveEngine.BatchIndex(ctx, embeddingModel, indexInfoToUpdate); err != nil {
-			return err
-		}
-	} else {
-		logger.Debugf(ctx, "incrementalIndexFAQEntry: all %d entries unchanged, skipping index update", 1+newCount)
-	}
-
-	// 5. 更新 knowledge 记录
-	now := time.Now()
-	knowledge.UpdatedAt = now
-	knowledge.ProcessedAt = &now
-	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
-		return err
-	}
-
-	totalDuration := time.Since(indexStartTime)
-	logger.Debugf(ctx, "incrementalIndexFAQEntry: completed in %v, updated %d/%d entries",
-		totalDuration, len(indexInfoToUpdate), 1+newCount)
-
-	return nil
+	markErr := s.chunkRepo.UpdateChunkFieldsByIDs(ctx, kb.TenantID, []string{chunk.ID}, map[string]any{"index_status": status})
+	return errors.Join(err, markErr)
 }
 
 func (s *knowledgeService) indexFAQChunks(ctx context.Context,
@@ -2075,7 +1904,7 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 	if needDelete {
 		deleteStartTime := time.Now()
 		if err := retrieveEngine.DeleteByChunkIDList(ctx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); err != nil {
-			logger.Warnf(ctx, "Delete FAQ vectors failed: %v", err)
+			return fmt.Errorf("delete old FAQ indexes: %w", err)
 		}
 		deleteDuration = time.Since(deleteStartTime)
 		if deleteDuration > 100*time.Millisecond {
@@ -2134,20 +1963,20 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 }
 
 func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
-	kb *types.KnowledgeBase, knowledge *types.Knowledge, chunks []*types.Chunk,
-) error {
+	kb *types.KnowledgeBase, chunks []*types.Chunk,
+) (int64, error) {
 	if len(chunks) == 0 {
-		return nil
+		return 0, nil
 	}
 	embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 	retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
 		ctx, s.retrieveEngine, s.ownership, tenantInfo.ID, kb.VectorStoreID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	indexInfo := make([]*types.IndexInfo, 0)
@@ -2155,7 +1984,7 @@ func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
 	for _, chunk := range chunks {
 		infoList, err := s.buildFAQIndexInfoList(ctx, kb, chunk)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		indexInfo = append(indexInfo, infoList...)
 		chunkIDs = append(chunkIDs, chunk.ID)
@@ -2163,8 +1992,13 @@ func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
 
 	size := retrieveEngine.EstimateStorageSize(ctx, embeddingModel, indexInfo)
 	if err := retrieveEngine.DeleteByChunkIDList(ctx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); err != nil {
-		return err
+		return 0, err
 	}
+	return size, nil
+}
+
+func (s *knowledgeService) releaseFAQStorage(ctx context.Context, knowledge *types.Knowledge, size int64) error {
+	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 	if size > 0 {
 		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -size); err == nil {
 			tenantInfo.StorageUsed -= size
@@ -2446,7 +2280,17 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	}
 
 	// 幂等性处理：清理可能已部分处理的chunks和索引数据
-	chunksDeleted, err := s.chunkRepo.DeleteUnindexedChunks(ctx, payload.TenantID, payload.KnowledgeID)
+	err = s.chunkRepo.DeleteUnindexedChunks(ctx, payload.TenantID, payload.KnowledgeID, func(ids []string) error {
+		model, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
+		if err != nil {
+			return err
+		}
+		engine, err := retriever.CreateRetrieveEngineForKB(ctx, s.retrieveEngine, s.ownership, tenantInfo.ID, kb.VectorStoreID)
+		if err != nil {
+			return err
+		}
+		return engine.DeleteByChunkIDList(ctx, ids, model.GetDimensions(), types.KnowledgeTypeFAQ)
+	})
 	if err != nil {
 		logger.Errorf(ctx, "Failed to delete unindexed chunks: %v", err)
 		// 如果是最后一次重试，更新状态为失败
@@ -2459,28 +2303,6 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 		s.cleanupFAQEntriesFileOnFinalFailure(ctx, payload.EntriesURL, retryCount, maxRetry)
 		return fmt.Errorf("failed to delete unindexed chunks: %w", err)
 	}
-	if len(chunksDeleted) > 0 {
-		logger.Infof(ctx, "Deleted unindexed chunks: %d", len(chunksDeleted))
-
-		// 删除索引数据
-		embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, kb.EmbeddingModelID)
-		if err == nil {
-			retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
-				ctx, s.retrieveEngine, s.ownership, tenantInfo.ID, kb.VectorStoreID)
-			if err == nil {
-				chunkIDs := make([]string, 0, len(chunksDeleted))
-				for _, chunk := range chunksDeleted {
-					chunkIDs = append(chunkIDs, chunk.ID)
-				}
-				if err := retrieveEngine.DeleteByChunkIDList(ctx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); err != nil {
-					logger.Warnf(ctx, "Failed to delete index data for chunks (may not exist): %v", err)
-				} else {
-					logger.Infof(ctx, "Successfully deleted index data for %d chunks", len(chunksDeleted))
-				}
-			}
-		}
-	}
-
 	// 如果已经处理了一部分有效条目，从该位置继续
 	entriesToImport := validEntries
 	importMode := payload.Mode
@@ -2658,10 +2480,6 @@ func (s *knowledgeService) finalizeFAQValidation(ctx context.Context, payload *t
 // 的 metadata / content / 索引。使用 ListChunksByID 批量加载 + SaveChunks 事
 // 务批量保存，减少 DB 往返。任一批次失败立即返回，由 executeFAQImport
 // 的 defer recovery 决定是否回滚整次导入。
-//
-// 必要时这里逐条 fan-out 索引（EFPutDocument），而不是合并 chunks 批量
-// 重建：因为索引底层是按 SourceID 覆盖写入，按合并后的最终内容直接 put
-// 即可。
 func (s *knowledgeService) executeFAQMergeOperations(
 	ctx context.Context,
 	taskID string,
@@ -2735,15 +2553,13 @@ func (s *knowledgeService) executeFAQMergeOperations(
 			mergedChunks = append(mergedChunks, fullChunk)
 		}
 
-		// 3. 事务批量保存（GORM Save 全字段更新，确保 metadata/content_hash 持久化）
-		if err := s.chunkRepo.SaveChunks(ctx, mergedChunks); err != nil {
-			logger.Errorf(ctx, "FAQ import task %s: failed to batch save merged chunks: %v", taskID, err)
-			return mergedCount, fmt.Errorf("failed to batch save merged chunks: %w", err)
-		}
-
-		// 4. 重建索引。先删旧索引：ES v8、Qdrant 等引擎不会覆盖相同 SourceID。
+		// Preserve the old DB diff until all writes succeed so a failed merge
+		// can be retried even on stores without source-ID upsert.
 		if err := s.indexFAQChunks(ctx, kb, faqKnowledge, mergedChunks, embeddingModel, false, true); err != nil {
 			return mergedCount, fmt.Errorf("failed to re-index merged chunks: %w", err)
+		}
+		if err := s.chunkRepo.SaveChunks(ctx, mergedChunks); err != nil {
+			return mergedCount, fmt.Errorf("failed to batch save merged chunks: %w", err)
 		}
 
 		// 5. 收集成功条目信息

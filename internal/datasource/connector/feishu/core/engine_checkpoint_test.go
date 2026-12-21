@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -70,6 +71,7 @@ func cloneTimes(in map[string]string) map[string]string {
 type checkpointHandler struct {
 	checkpoint *types.SyncCursor
 	emitted    int
+	failure    error
 }
 
 func (h *checkpointHandler) Emit(context.Context, types.FetchedItem) error {
@@ -79,7 +81,7 @@ func (h *checkpointHandler) Emit(context.Context, types.FetchedItem) error {
 
 func (h *checkpointHandler) Checkpoint(_ context.Context, cursor *types.SyncCursor) error {
 	h.checkpoint = cursor
-	return nil
+	return h.failure
 }
 
 // A round where every node is already at its recorded edit time is the normal
@@ -132,3 +134,20 @@ func TestStreamCheckpointsARoundThatSkipsEveryNode(t *testing.T) {
 }
 
 var _ datasource.StreamHandler = (*checkpointHandler)(nil)
+
+func TestStreamCheckpointTerminationStopsUnchangedRound(t *testing.T) {
+	nodes := make([]string, FeishuStreamCheckpointInterval+1)
+	previous := make(map[string]string, len(nodes))
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("node%d", i)
+		previous[nodes[i]] = "100"
+	}
+	ops := &checkpointOps{nodes: nodes}
+	cfg := &types.DataSourceConfig{ResourceIDs: []string{"r"}}
+	cursor := ops.EncodeCursor(map[string]map[string]string{"r": previous}, time.Now())
+	h := &checkpointHandler{failure: errors.New("terminated")}
+	next, err := FetchStreamEngine(context.Background(), nil, cfg, cursor, h, ops)
+	if !errors.Is(err, h.failure) || next != nil || h.emitted != 0 {
+		t.Fatalf("checkpoint failure lost: next=%v err=%v emitted=%d", next, err, h.emitted)
+	}
+}
