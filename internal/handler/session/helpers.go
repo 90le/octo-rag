@@ -344,6 +344,11 @@ func (h *Handler) setupStopEventHandler(
 		}
 		logger.Infof(ctx, "Received stop event, cancelling async operations for session: %s", sessionID)
 		cancel()
+		// AgentQA returns synchronously. Its defer owns the only write, after
+		// the engine supplies steps, usage and the partial answer.
+		if turn == nil {
+			return nil
+		}
 		// Preserve whatever has been streamed so far; do not overwrite Content.
 		// Use session's tenant for message update (ctx may have effectiveTenantID when using shared agent).
 		// Use WithoutCancel so the GORM UPDATE survives the upcoming ctx.Done triggered by cancel()/client disconnect.

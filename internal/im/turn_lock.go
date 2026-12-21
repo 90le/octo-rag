@@ -2,11 +2,13 @@ package im
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common/redislock"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -57,6 +59,10 @@ func (l *imTurnLocks) withLock(ctx context.Context, key string, fn func(context.
 	}
 }
 
+func imTurnKey(session *types.Session) string {
+	return fmt.Sprintf("weknora:im:sandbox-turn:%d:%s", session.TenantID, session.ID)
+}
+
 // Serializing sandbox-capable turns prevents two messages in one session from
 // collecting each other's files. A concurrent request for the same session is
 // rejected promptly, so it cannot occupy a worker or overwrite the active
@@ -64,9 +70,130 @@ func (l *imTurnLocks) withLock(ctx context.Context, key string, fn func(context.
 func (s *Service) withIMSessionTurnLock(
 	ctx context.Context, session *types.Session, fn func(context.Context) error,
 ) error {
-	key := fmt.Sprintf("weknora:im:sandbox-turn:%d:%s", session.TenantID, session.ID)
-	if s.redis == nil {
-		return s.localTurnLocks.withLock(ctx, key, fn)
+	key := imTurnKey(session)
+	guarded := func(locked context.Context) error {
+		if _, blocked := s.quarantinedTurns.Load(key); blocked {
+			return redislock.ErrLockBusy
+		}
+		if s.redis != nil {
+			blocked, err := s.redis.Exists(locked, key+":drain").Result()
+			if err != nil {
+				return err
+			}
+			if blocked != 0 {
+				return redislock.ErrLockBusy
+			}
+		}
+		return fn(locked)
 	}
-	return redislock.TryWithRenewableLock(ctx, s.redis, key, 30*time.Second, 10*time.Second, fn)
+	if s.redis == nil {
+		return s.localTurnLocks.withLock(ctx, key, guarded)
+	}
+	return redislock.TryWithRenewableLock(ctx, s.redis, key, 30*time.Second, 10*time.Second, guarded)
+}
+
+// Bound outstanding lock owners even if a whole Docker host is down.
+// Saturation rejects new sandbox turns without queuing unrelated requests.
+const maxIMTurnOwners = 128
+
+// runLockedIMTurn keeps the original renewable lock callback alive throughout
+// cleanup. Only the request runs on the shared worker. The private channels
+// transfer ownership after all delivery, progress and inflight defers run.
+func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, run func(context.Context, *context.Context)) error {
+	if s.sandboxDrains.Add(1) > maxIMTurnOwners {
+		s.sandboxDrains.Add(-1)
+		return redislock.ErrLockBusy
+	}
+	ready := make(chan context.Context)
+	drain := make(chan context.Context)
+	done := make(chan error, 1)
+	key := imTurnKey(session)
+	go func() {
+		defer s.sandboxDrains.Add(-1)
+		err := s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
+			ready <- locked
+			turn := <-drain
+			if turn == nil {
+				return nil
+			}
+			return s.waitForIMSandboxQuiescence(turn, key)
+		})
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, redislock.ErrLockBusy) {
+			logger.Warnf(ctx, "[IM] session turn lock or cleanup failed: %v", err)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case locked := <-ready:
+		var turn context.Context
+		func() {
+			defer func() { drain <- turn }()
+			run(locked, &turn)
+		}()
+		if turn == nil {
+			return <-done
+		}
+	}
+	// Fast successful drains normally finish before the next queued turn.
+	// Never tie the worker to a blocked operation or Docker retry loop.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(50 * time.Millisecond):
+		return nil
+	}
+}
+
+// A failed seal keeps the renewable lock and adds a durable quarantine.
+// On shutdown a marker continues to exclude the session across lease expiry.
+// A later owner must never clear another owner's marker.
+func (s *Service) waitForIMSandboxQuiescence(ctx context.Context, key string) error {
+	base := context.WithoutCancel(ctx)
+	var token string
+	delay := time.Second
+	for attempt := 1; ; attempt++ {
+		cleanup, cancel := context.WithTimeout(base, 15*time.Second)
+		err := types.SealIMSandboxTurn(cleanup)
+		cancel()
+		if err == nil {
+			if token != "" {
+				release, stop := context.WithTimeout(base, 5*time.Second)
+				defer stop()
+				cleared, releaseErr := redislock.Release(release, s.redis, key+":drain", token)
+				if releaseErr != nil {
+					return releaseErr
+				}
+				if !cleared {
+					return redislock.ErrLockOwnershipLost
+				}
+			}
+			s.quarantinedTurns.Delete(key)
+			return nil
+		}
+		s.quarantinedTurns.Store(key, true)
+		if token == "" && s.redis != nil {
+			mark, stop := context.WithTimeout(base, 5*time.Second)
+			owner, markErr := redislock.NewToken()
+			if markErr == nil {
+				var ok bool
+				ok, markErr = s.redis.SetNX(mark, key+":drain", owner, 0).Result()
+				if ok {
+					token = owner
+				}
+			}
+			stop()
+			if markErr != nil {
+				logger.Errorf(base, "[IM] failed to persist sandbox quarantine: %v", markErr)
+			}
+		}
+		logger.Warnf(base, "[IM] sandbox stop unconfirmed; retaining turn lock, attempt=%d retry=%s: %v", attempt, delay, err)
+		select {
+		case <-s.stopCh:
+			return fmt.Errorf("sandbox quarantined during shutdown: %w", err)
+		case <-time.After(delay):
+			delay = min(2*delay, time.Minute)
+		}
+	}
 }

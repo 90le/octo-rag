@@ -535,19 +535,10 @@ func (s *sessionService) AgentQA(
 	}
 	if err != nil {
 		logger.Errorf(ctx, "Agent execution failed: error_type=%T", err)
-		// Emit error event to the EventBus used by this agent
-		eventBus.Emit(ctx, event.Event{
-			Type:      event.EventError,
-			SessionID: sessionID,
-			Data: event.ErrorData{
-				Error:     err.Error(),
-				Stage:     "agent_execution",
-				SessionID: sessionID,
-			},
-		})
 	}
-	// Return empty - events will be handled by Handler via EventBus subscription
-	return nil
+	// The engine publishes the terminal snapshot and error. Propagate the
+	// cause so non-stream consumers can distinguish failure from an answer.
+	return err
 }
 
 // logAgentQAStart keeps the request correlated without copying the question,

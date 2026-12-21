@@ -388,9 +388,11 @@ type Service struct {
 	// inflight tracks in-progress QA requests, keyed by userKey
 	// ("channelID:userID:chatID"). Allows /stop to abort a running request
 	// on this instance and look up (sessionID, messageID) for StreamManager.
-	inflight       sync.Map // userKey -> *inflightEntry
-	octoTeams      sync.Map // opaque handle -> *octoTeamTurn, live only
-	localTurnLocks imTurnLocks
+	inflight         sync.Map // userKey -> *inflightEntry
+	octoTeams        sync.Map // opaque handle -> *octoTeamTurn, live only
+	localTurnLocks   imTurnLocks
+	sandboxDrains    atomic.Int32
+	quarantinedTurns sync.Map
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
@@ -938,7 +940,7 @@ func applyIMCompleteDataToMessage(msg *types.Message, data event.AgentCompleteDa
 	if data.MessageID != "" && data.MessageID != msg.ID {
 		return
 	}
-	msg.IsCompleted = true
+	msg.IsCompleted = !data.Failed && !data.Cancelled
 	msg.AgentDurationMs = data.TotalDurationMs
 	if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
 		msg.Usage = usage
@@ -2327,13 +2329,12 @@ func (s *Service) executeQARequest(req *qaRequest) {
 	}
 	if req.needsSessionTurnLock() {
 		entered := false
-		err := s.withIMSessionTurnLock(req.ctx, req.session, func(lockedCtx context.Context) error {
+		err := s.runLockedIMTurn(req.ctx, req.session, func(lockedCtx context.Context, turn *context.Context) {
 			entered = true
 			locked := *req
 			locked.ctx = lockedCtx
-			s.executeQARequestCore(&locked)
+			s.executeQARequestCore(&locked, turn)
 			req.replayed = locked.replayed
-			return nil
 		})
 		if err != nil && req.ctx.Err() == nil {
 			logger.Warnf(req.ctx, "[IM] Unable to acquire or retain the session sandbox turn: %v", err)
@@ -2347,10 +2348,10 @@ func (s *Service) executeQARequest(req *qaRequest) {
 		}
 		return
 	}
-	s.executeQARequestCore(req)
+	s.executeQARequestCore(req, nil)
 }
 
-func (s *Service) executeQARequestCore(req *qaRequest) {
+func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Context) {
 	ctx := req.ctx
 
 	// Track in-flight request so /stop can cancel it.
@@ -2424,14 +2425,6 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	}
 	var team *octoTeamTurn
-	// Terminal delivery must not wait on the potentially unbounded sandbox
-	// drain. The outer turn lock still covers the full drain as before.
-	var sandboxTurn context.Context
-	defer func() {
-		if sandboxTurn != nil {
-			waitForIMSandboxQuiescence(sandboxTurn)
-		}
-	}()
 	var display turnProgress
 	progressResult := ProcessingFailed
 	pendingTeamReply := false
@@ -2457,6 +2450,9 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		display.start(&ctx, req, team)
 	}
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills) {
+		if sandboxTurn == nil {
+			return
+		}
 		preparer, ok := s.sessionService.(interface {
 			PrepareIMSandboxTurn(context.Context) (context.Context, error)
 		})
@@ -2473,7 +2469,7 @@ func (s *Service) executeQARequestCore(req *qaRequest) {
 		ctx = prepared
 		if active {
 			display.report("sandbox:done")
-			sandboxTurn = ctx
+			*sandboxTurn = ctx
 		} else {
 			display.report("sandbox:failed")
 			logger.Warnf(ctx, "[IM] sandbox unavailable; continuing without execution")
@@ -2713,6 +2709,9 @@ func (s *Service) handleMessageFullOutput(
 	finalContent := formatIMOutboundAnswerOrFallback(outCtx, answer,
 		s.newOutboundFileServiceResolver(tenant, customAgent, kbIDs))
 
+	if err := authorizeIMSources(ctx); err != nil {
+		return errors.Join(err, streamer.EndStream(outCtx, msg, streamID))
+	}
 	finalizeErr := streamer.FinalizeStream(outCtx, msg, streamID, finalContent)
 	if finalizeErr != nil {
 		logger.Warnf(ctx, "[IM] FinalizeStream failed for full output: %v", finalizeErr)
@@ -2726,6 +2725,9 @@ func (s *Service) handleMessageFullOutput(
 	// user still receives the answer instead of being left on "thinking".
 	var fallbackErr error
 	if finalizeErr != nil {
+		if err := authorizeIMSources(ctx); err != nil {
+			return err
+		}
 		fallbackErr = adapter.SendReply(outCtx, msg, &ReplyMessage{Content: finalContent, IsFinal: true})
 		if fallbackErr != nil {
 			logger.Errorf(ctx, "[IM] Plain reply fallback after full-output finalize failure failed: %v", fallbackErr)
@@ -3179,29 +3181,23 @@ func briefToolSummary(output string) string {
 	return output
 }
 
-// waitForIMSandboxQuiescence runs before a scoped handler returns to its
-// session-lock holder. If Docker cannot confirm a stop, keep the handler (and
-// its renewable lock) alive and retry; a process crash still requires a
-// durable distributed quarantine in the lock owner.
-func waitForIMSandboxQuiescence(ctx context.Context) {
-	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
-		return
+// KnowledgeQA can return before its asynchronous producer. Bound that
+// producer independently of the per-round timeouts used by AgentQA.
+const imQuickQATimeout = 4 * time.Minute
+
+func imQAContext(ctx context.Context, agent bool) (context.Context, context.CancelFunc) {
+	if agent {
+		return context.WithCancel(ctx)
 	}
-	for {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		err := types.SealIMSandboxTurn(cleanup)
-		cancel()
-		if err == nil {
-			return
-		}
-		logger.Warnf(
-			context.WithoutCancel(ctx),
-			"[IM] sandbox cleanup is unconfirmed; retaining session turn lock: %v",
-			err,
-		)
-		time.Sleep(time.Second)
+	return context.WithTimeout(ctx, imQuickQATimeout)
+}
+
+func authorizeIMSources(ctx context.Context) error {
+	sources, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
+	if sources.authorize(ctx) != nil {
+		return ErrScopeDenied
 	}
+	return nil
 }
 
 // handleMessageStream runs the QA pipeline and streams answer chunks to the IM platform
@@ -3215,13 +3211,17 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return s.fallbackNonStream(ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, userKey, tenant)
 	}
 
-	// Prepare the QA pipeline
-	// No total deadline: each agent round has its own LLMCallTimeout (default 120s).
-	// A hard pipeline deadline would kill multi-round agent reasoning prematurely.
-	qaCtx, qaCancel := context.WithCancel(ctx)
-	defer qaCancel()
-
+	ended := false
+	defer func() {
+		if !ended {
+			if endErr := streamer.EndStream(imOutboundContext(ctx), msg, streamID); endErr != nil {
+				logger.Warnf(ctx, "[IM] Closing interrupted stream failed: %v", endErr)
+			}
+		}
+	}()
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
+	qaCtx, qaCancel := imQAContext(ctx, useAgent)
+	defer qaCancel()
 	eventBus := event.NewEventBus()
 
 	var (
@@ -3256,6 +3256,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		mcpAuthSeen     = make(map[string]bool)
 	)
 	closeDone := func() { closeOnce.Do(func() { close(done) }) }
+	defer closeDone()
 	closeComplete := func() { completeOnce.Do(func() { close(completeDone) }) }
 
 	agentWrite := func(s string) {
@@ -3366,6 +3367,11 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		agentDone = true
 		agentCompleteFinalAnswer = data.FinalAnswer
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if data.Cancelled {
+			qaErr = context.Canceled
+		} else if data.Failed && qaErr == nil {
+			qaErr = errors.New("agent execution failed")
+		}
 		mergeIMAgentAnswerBuffers(&answerBuilder, &answerOuter, &agentLiveAnswer, data.FinalAnswer)
 		bufMu.Unlock()
 		closeComplete()
@@ -3580,6 +3586,10 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		}
 
 		display := cleanIMContent(ctx, sanitizeOctoGitHubLineLinks(ctx, displaySource), fileResolver)
+		if authorizeIMSources(ctx) != nil {
+			qaCancel()
+			return
+		}
 		if err := streamer.UpdateStreamContent(ctx, msg, streamID, display); err != nil {
 			logger.Warnf(ctx, "[IM] UpdateStreamContent failed: %v", err)
 		}
@@ -3603,6 +3613,8 @@ loop:
 
 	bufMu.Lock()
 	parts := getStreamParts()
+	// Late callbacks after cancellation must not mutate the persisted snapshot.
+	snapshot := *assistantMsg
 	resolvedAnswer := pickIMStoredAnswer(
 		answerBuilder.String(),
 		answerOuter.String(),
@@ -3620,18 +3632,25 @@ loop:
 	noVisibleContent := !streamedAny && strings.TrimSpace(resolvedAnswer) == ""
 	authServices := append([]imMCPAuthService(nil), mcpAuthServices...)
 	bufMu.Unlock()
+	finalMsg := &snapshot
+	if finalErr == nil {
+		finalErr = qaCtx.Err()
+	}
 	if finalErr != nil || wasFallback {
 		// A partial stream after an error is not a completed answer for a
 		// future conversation turn.
-		assistantMsg.IsFallback = true
+		finalMsg.IsFallback = true
 	}
 
 	outCtx := imOutboundContext(ctx)
-	answer = renderExternalSources(ctx, answer, assistantMsg.KnowledgeReferences...)
+	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
-	answer = s.finalizeIMArtifacts(ctx, assistantMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
+	if err := authorizeIMSources(ctx); err != nil {
+		return err
+	}
+	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
-	finalDisplay := s.formatIMStreamFinal(outCtx, parts, []*types.SearchResult(assistantMsg.KnowledgeReferences),
+	finalDisplay := s.formatIMStreamFinal(outCtx, parts, []*types.SearchResult(finalMsg.KnowledgeReferences),
 		fileResolver)
 	if noVisibleContent || finalDisplay == "" {
 		fallback := imNoAnswerFallback
@@ -3639,7 +3658,7 @@ loop:
 			fallback = imQAFailureReplyForContext(ctx, finalErr)
 		}
 		finalDisplay = fallback
-		assistantMsg.IsFallback = true
+		finalMsg.IsFallback = true
 		if answer == "" {
 			answer = fallback
 		}
@@ -3651,12 +3670,16 @@ loop:
 	finalDisplay = appendSandboxUnavailableNotice(ctx, finalDisplay)
 	answer = appendSandboxUnavailableNotice(ctx, answer)
 
+	if err := authorizeIMSources(ctx); err != nil {
+		return err
+	}
 	finalizeErr := streamer.FinalizeStream(outCtx, msg, streamID, finalDisplay)
 	if finalizeErr != nil {
 		logger.Warnf(ctx, "[IM] FinalizeStream failed: %v", finalizeErr)
 	}
 
 	// End the stream
+	ended = true
 	endErr := streamer.EndStream(outCtx, msg, streamID)
 	if endErr != nil {
 		logger.Warnf(ctx, "[IM] EndStream failed: %v", endErr)
@@ -3666,6 +3689,9 @@ loop:
 	// answer in the database while the user only sees intermediate progress.
 	var fallbackErr error
 	if finalizeErr != nil {
+		if err := authorizeIMSources(ctx); err != nil {
+			return err
+		}
 		fallbackErr = adapter.SendReply(outCtx, msg, &ReplyMessage{Content: finalDisplay, IsFinal: true})
 		if fallbackErr != nil {
 			logger.Errorf(ctx, "[IM] Plain reply fallback after stream finalize failure failed: %v", fallbackErr)
@@ -3674,17 +3700,17 @@ loop:
 
 	if answer == "" {
 		answer = imNoAnswerFallback
-		assistantMsg.IsFallback = true
+		finalMsg.IsFallback = true
 	}
 
-	assistantMsg.Content = answer
-	assistantMsg.IsCompleted = true
-	textArtifacts := s.persistIMDeliveredText(ctx, assistantMsg)
-	if err := s.messageService.UpdateMessage(outCtx, assistantMsg); err != nil {
+	finalMsg.Content = answer
+	finalMsg.IsCompleted = finalErr == nil
+	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
-		s.cleanupIMDeliveredText(ctx, assistantMsg, textArtifacts)
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
-		recordOctoOutputs(ctx, assistantMsg, textArtifacts)
+		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 
 	if finalizeErr != nil && fallbackErr != nil {
@@ -3705,6 +3731,9 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 	}
 
 	outCtx := imOutboundContext(ctx)
+	if err := authorizeIMSources(ctx); err != nil {
+		return err
+	}
 	return adapter.SendReply(outCtx, msg, &ReplyMessage{
 		Content: formatIMOutboundAnswerOrFallback(outCtx, answer,
 			s.newOutboundFileServiceResolver(tenant, customAgent, kbIDs)),
@@ -3714,9 +3743,8 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 
 // runQA executes the WeKnora QA pipeline and returns the full answer text.
 func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
-	// Cancellable context (no hard deadline): each agent round has its own
-	// LLMCallTimeout. The context can still be cancelled by /stop.
-	ctx, cancel := context.WithCancel(ctx)
+	useAgent := customAgent != nil && customAgent.IsAgentMode()
+	ctx, cancel := imQAContext(ctx, useAgent)
 	defer cancel()
 
 	eventBus := event.NewEventBus()
@@ -3740,6 +3768,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	var closeOnce sync.Once
 	var completeOnce sync.Once
 	closeDone := func() { closeOnce.Do(func() { close(done) }) }
+	defer closeDone()
 	closeComplete := func() { completeOnce.Do(func() { close(completeDone) }) }
 
 	eventBus.On(event.EventAgentFinalAnswer, func(ctx context.Context, evt event.Event) error {
@@ -3787,9 +3816,6 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		return nil
 	})
 
-	// Determine whether to use agent mode
-	useAgent := customAgent != nil && customAgent.IsAgentMode()
-
 	// Generate a shared RequestID to pair user and assistant messages for history
 	requestID := uuid.New().String()
 
@@ -3826,6 +3852,11 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}
 		answerMu.Lock()
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if data.Cancelled {
+			qaErr = context.Canceled
+		} else if data.Failed && qaErr == nil {
+			qaErr = errors.New("agent execution failed")
+		}
 		if answerBuilder.Len() == 0 && strings.TrimSpace(data.FinalAnswer) != "" {
 			answerBuilder.WriteString(data.FinalAnswer)
 		}
@@ -3878,15 +3909,18 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			waitForIMAgentComplete(ctx, completeDone, session.ID)
 		}
 	case <-ctx.Done():
-		// Mark assistant message as completed to avoid dangling incomplete records
+		// Keep partial text for history, but never mark an interrupted answer successful.
 		answerMu.Lock()
 		cancelled := *assistantMsg
+		cancelled.Content = answerBuilder.String()
 		answerMu.Unlock()
-		cancelled.Content = imQAFailureReplyForContext(ctx, ctx.Err())
-		cancelled.IsCompleted = true
+		if cancelled.Content == "" {
+			cancelled.Content = imQAFailureReplyForContext(ctx, ctx.Err())
+		}
+		cancelled.IsCompleted = false
 		cancelled.IsFallback = true
 		// Use a fresh context since the original is cancelled
-		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), &cancelled); updateErr != nil {
+		if updateErr := s.messageService.UpdateMessage(imOutboundContext(ctx), &cancelled); updateErr != nil {
 			logger.Warnf(ctx, "[IM] Failed to update cancelled assistant message: %v", updateErr)
 		}
 		return "", fmt.Errorf("QA cancelled: %w", ctx.Err())
@@ -3895,6 +3929,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answerMu.Lock()
 	answer := answerBuilder.String()
 	qaError := qaErr
+	if qaError == nil {
+		qaError = ctx.Err()
+	}
 	wasFallback := answerFallback
 	authServices := append([]imMCPAuthService(nil), mcpAuthServices...)
 	snapshot := *assistantMsg
@@ -3905,6 +3942,11 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	}
 
 	if answer == "" && qaError != nil {
+		finalMsg.Content = imQAFailureReplyForContext(ctx, qaError)
+		finalMsg.IsCompleted = false
+		if err := s.messageService.UpdateMessage(imOutboundContext(ctx), finalMsg); err != nil {
+			logger.Warnf(ctx, "[IM] Failed to persist QA failure: %v", err)
+		}
 		return "", qaError
 	}
 	if answer == "" {
@@ -3917,14 +3959,18 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
-	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback)
+	if err := authorizeIMSources(ctx); err != nil {
+		return "", err
+	}
+	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, qaError == nil && !wasFallback && ctx.Err() == nil)
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
 	finalMsg.Content = answer
-	finalMsg.IsCompleted = true
-	textArtifacts := s.persistIMDeliveredText(ctx, finalMsg)
-	if err := s.messageService.UpdateMessage(ctx, finalMsg); err != nil {
+	finalMsg.IsCompleted = qaError == nil && ctx.Err() == nil
+	outCtx := imOutboundContext(ctx)
+	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {

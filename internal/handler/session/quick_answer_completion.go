@@ -92,7 +92,8 @@ func (h *Handler) registerQuickAnswerHandlers(
 			return nil
 		}
 		accepted := turn.accept(true, func() {
-			_ = stream.handleError(ctx, evt)
+			_ = stream.appendError(evt, data, false)
+			msg.IsFallback = true
 			text := strings.TrimSpace(data.Error)
 			if text == "" {
 				text = quickAnswerFailureContent

@@ -139,6 +139,10 @@ type AgentQueryData struct {
 
 // AgentCompleteData represents agent completion event data
 type AgentCompleteData struct {
+	// A completion snapshot carries steps and usage on every exit. Failure
+	// and cancellation are mutually exclusive and never signal success.
+	Failed    bool `json:"failed,omitempty"`
+	Cancelled bool `json:"cancelled,omitempty"`
 	// Artifacts contains runtime-delivered child files (types.MessageArtifacts).
 	// Internal only: stream handlers publish sanitized metadata after persistence.
 	Artifacts       interface{}            `json:"-"`

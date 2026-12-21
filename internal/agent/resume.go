@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
-	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -139,7 +138,7 @@ func (e *AgentEngine) Resume(
 			if e.collaboration != nil {
 				e.collaboration.End(true)
 			}
-			e.emitCompletionEvent(context.WithoutCancel(ctx), state, sessionID, messageID, startTime)
+			e.emitCompletionEvent(ctx, state, sessionID, messageID, startTime, nil)
 			return state, nil
 		}
 		state.RoundSteps = append(state.RoundSteps, step)
@@ -152,18 +151,6 @@ func (e *AgentEngine) Resume(
 
 	if _, err := e.executeLoop(ctx, state, snap.Query, messages, tools, sessionID, messageID); err != nil {
 		logger.Errorf(ctx, "[Agent] Resumed execution failed: error_type=%T", err)
-		if emitErr := e.eventBus.Emit(ctx, event.Event{
-			ID:        generateEventID("error"),
-			Type:      event.EventError,
-			SessionID: sessionID,
-			Data: event.ErrorData{
-				Error:     err.Error(),
-				Stage:     "agent_execution",
-				SessionID: sessionID,
-			},
-		}); emitErr != nil {
-			logger.Warnf(ctx, "[Agent] Failed to emit resumed execution error: %v", emitErr)
-		}
 		return nil, err
 	}
 	return state, nil

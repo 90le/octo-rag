@@ -188,7 +188,7 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 	logger.Debugf(ctx, "Replaying %d existing events as %d frames", len(events), len(replay))
 	for _, evt := range replay {
 		emit(evt)
-		if isFinalPersistenceError(evt) {
+		if isTerminalStreamEvent(evt) {
 			return
 		}
 	}
@@ -240,7 +240,7 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 				}
 
 				emit(evt)
-				if isFinalPersistenceError(evt) {
+				if isTerminalStreamEvent(evt) {
 					return
 				}
 			}
@@ -495,7 +495,7 @@ func (h *Handler) handleAgentEventsForSSE(
 				}
 
 				emitStreamEvent(ctx, c, evt, requestID, resourceRewriter)
-				if isFinalPersistenceError(evt) {
+				if isTerminalStreamEvent(evt) {
 					return
 				}
 			}
@@ -551,9 +551,9 @@ func (h *Handler) handleAgentEventsForSSE(
 	}
 }
 
-// Only a failed final write guarantees that no persisted completion can follow.
-// Other agent errors may still be followed by final output, artifacts and usage.
-func isFinalPersistenceError(evt interfaces.StreamEvent) bool {
-	return evt.Type == types.ResponseTypeError && evt.Done &&
-		evt.Data["stage"] == "message_persistence"
+// Older streams can contain recoverable errors before a completion. Only
+// explicit terminal markers and final write failures close those streams.
+func isTerminalStreamEvent(evt interfaces.StreamEvent) bool {
+	return evt.Done && (evt.Type == types.ResponseType(event.EventStop) ||
+		(evt.Type == types.ResponseTypeError && (evt.Data["terminal"] == true || evt.Data["stage"] == "message_persistence")))
 }

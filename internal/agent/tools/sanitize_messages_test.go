@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -182,4 +183,23 @@ func describeMessages(messages []chat.Message) string {
 			i, m.Role, m.Content, m.ToolCallID, len(m.ToolCalls))
 	}
 	return b.String()
+}
+
+func TestSanitizeMessagesKeepsReasoningBlocks(t *testing.T) {
+	first := chat.Message{Role: "assistant", Content: "first"}
+	second := chat.Message{
+		Role: "assistant", Content: "second", ReasoningContent: "reasoning",
+		ReasoningSignature: "signature", ReasoningMetadata: types.ProviderMetadata{"opaque": []byte(`"metadata"`)},
+	}
+	got := SanitizeMessages([]chat.Message{first, second})
+	require.Len(t, got, 1)
+	require.Equal(t, "first\n\nsecond", got[0].Content)
+	require.Equal(t, second.ReasoningContent, got[0].ReasoningContent)
+	require.Equal(t, second.ReasoningSignature, got[0].ReasoningSignature)
+	require.Equal(t, second.ReasoningMetadata, got[0].ReasoningMetadata)
+	first.ReasoningContent = "first reasoning"
+	first.ReasoningSignature = "first signature"
+	second.Content = ""
+	both := []chat.Message{first, second}
+	require.Equal(t, both, SanitizeMessages(both))
 }

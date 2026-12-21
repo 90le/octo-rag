@@ -508,16 +508,6 @@ func (e *AgentEngine) Execute(
 	_, err := e.executeLoop(ctx, state, query, messages, tools, sessionID, messageID)
 	if err != nil {
 		logger.Errorf(ctx, "[Agent] Execution failed: error_type=%T", err)
-		e.eventBus.Emit(ctx, event.Event{
-			ID:        generateEventID("error"),
-			Type:      event.EventError,
-			SessionID: sessionID,
-			Data: event.ErrorData{
-				Error:     err.Error(),
-				Stage:     "agent_execution",
-				SessionID: sessionID,
-			},
-		})
 		finishAgentSpan(agentSpan, state, err)
 		return nil, err
 	}
@@ -757,7 +747,7 @@ func (e *AgentEngine) executeLoop(
 	tools []chat.Tool,
 	sessionID string,
 	messageID string,
-) (*types.AgentState, error) {
+) (_ *types.AgentState, loopErr error) {
 	if e.collaboration != nil {
 		var stop func()
 		ctx, stop = e.collaboration.Start(ctx)
@@ -769,22 +759,14 @@ func (e *AgentEngine) executeLoop(
 		"max_iterations": e.config.MaxIterations,
 	})
 
-	// Guarantee exactly-one EventAgentComplete emission on every exit path
-	// (normal finish, ctx cancel observed at the loop head, or iteration error
-	// bubbling up while ctx was cancelled). The emission triggers
-	// agent_stream_handler.handleComplete, which is where state.RoundSteps
-	// (thinking + tool_call history) gets written onto assistantMessage.AgentSteps
-	// so it can be persisted by the caller's defer. Use WithoutCancel so a
-	// cancelled ctx does not short-circuit the emit on the stop path.
-	completionEmitted := false
-	emitCompletion := func() {
-		if completionEmitted {
-			return
+	// Emit one snapshot even on failure or stop, after any detached wait has
+	// been recorded. Only an actual answer may complete the assistant row.
+	defer func() {
+		if loopErr == nil && !state.IsComplete && state.Suspended == nil {
+			loopErr = ctx.Err()
 		}
-		completionEmitted = true
-		e.emitCompletionEvent(context.WithoutCancel(ctx), state, sessionID, messageID, startTime)
-	}
-	defer emitCompletion()
+		e.emitCompletionEvent(ctx, state, sessionID, messageID, startTime, loopErr)
+	}()
 	if e.collaboration != nil {
 		defer func() {
 			b := e.collaboration
@@ -824,13 +806,6 @@ loop:
 		case <-ctx.Done():
 			logger.Warnf(ctx, "[Agent] Context cancelled at round %d: %v",
 				state.CurrentRound+1, ctx.Err())
-			// Try to salvage existing results
-			if totalTC := countTotalToolCalls(state.RoundSteps); totalTC > 0 {
-				logger.Infof(ctx, "[Agent] Synthesizing final answer from %d existing tool results",
-					totalTC)
-				_ = e.streamFinalAnswerToEventBus(ctx, query, state, sessionID, messages)
-				state.IsComplete = true
-			}
 			return state, ctx.Err()
 		default:
 		}
@@ -1148,7 +1123,10 @@ func (e *AgentEngine) runReActIteration(
 		}
 		guards.sawPlainRound = true
 		guards.lastResponseContent = response.Content
-		if guards.consecutiveSameContent >= maxRepeatedResponseRounds {
+		// Empty natural stops have a separate retry budget and terminal
+		// fallback. Unknown finish reasons still need this guard (#3446).
+		if guards.consecutiveSameContent >= maxRepeatedResponseRounds &&
+			!(isNaturalStopFinishReason(response.FinishReason) && agenttools.StripThinkBlocks(response.Content) == "") {
 			logger.Warnf(
 				ctx,
 				"[Agent][Round-%d] Detected stuck loop: same content repeated %d times (finish=%s), stopping",
@@ -1725,18 +1703,16 @@ func (e *AgentEngine) describeImages(ctx context.Context, imageDataURIs, prompts
 	}
 	var wg sync.WaitGroup
 	for i, dataURI := range imageDataURIs {
-		if ctx.Err() == nil {
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-			}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return descriptions
 		}
+		// A slot and cancellation can become ready together. Always return
+		// the acquired slot before abandoning this batch.
 		if ctx.Err() != nil {
-			logger.Warnf(
-				ctx,
-				"[Agent] Context cancelled, skipping remaining %d tool result images",
-				len(imageDataURIs)-i,
-			)
+			<-sem
 			break
 		}
 		wg.Add(1)

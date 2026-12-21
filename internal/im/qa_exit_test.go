@@ -66,7 +66,7 @@ func startQAExitHandler(
 			if err == nil && !ended {
 				err = errors.New("handler returned without ending stream")
 			}
-			waitForIMSandboxQuiescence(ctx)
+			_ = service.waitForIMSandboxQuiescence(ctx, "test")
 			result <- qaExitResult{answer: final, err: err}
 			return
 		}
@@ -74,7 +74,7 @@ func startQAExitHandler(
 		if err != nil {
 			answer = imQAFailureReply(err)
 		}
-		waitForIMSandboxQuiescence(ctx)
+		_ = service.waitForIMSandboxQuiescence(ctx, "test")
 		result <- qaExitResult{answer: answer, err: err}
 	}()
 	return result
@@ -396,5 +396,88 @@ func TestIMQACancellationWaitsForSandboxStopBeforeReturn(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestIMQAQuickSilentProducerDeadline(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			result := startQAExitHandler(t.Context(), stream, false, func(context.Context, *event.EventBus) error { return nil })
+			synctest.Wait()
+			time.Sleep(imQuickQATimeout + time.Second)
+			checkQAExitResult(t, result, stream, true, imCancelledFallback)
+		})
+	}
+}
+
+type failingCreateMessages struct {
+	fullOutputMessageService
+	failAt int
+}
+
+func (s *failingCreateMessages) CreateMessage(ctx context.Context, msg *types.Message) (*types.Message, error) {
+	s.failAt--
+	if s.failAt == 0 {
+		return nil, errors.New("insert failed")
+	}
+	return s.fullOutputMessageService.CreateMessage(ctx, msg)
+}
+
+func TestIMStreamInsertFailuresEndCard(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		s, a, _, order := newFullOutputHarness("answer")
+		s.messageService = &failingCreateMessages{failAt: n}
+		err := s.handleMessageStream(t.Context(), &IncomingMessage{Content: "q"}, &types.Session{ID: "s"}, nil, nil, nil, nil, a, a, "u", nil)
+		if err == nil || strings.Join(order.snapshot(), ",") != "start,end" {
+			t.Fatalf("insert %d: events %v err=%v", n, order.snapshot(), err)
+		}
+	}
+}
+
+func TestIMSourcesRecheckedBeforeStreamAndFallback(t *testing.T) {
+	for _, mode := range []string{"stream", "full", "plain"} {
+		s, a, _, _ := newFullOutputHarness("private")
+		sources := &externalSources{}
+		sources.track("member", func(context.Context) error { return ErrScopeDenied })
+		ctx := context.WithValue(t.Context(), externalSourcesKey{}, sources)
+		msg, session := &IncomingMessage{Content: "q"}, &types.Session{ID: "s"}
+		var err error
+		switch mode {
+		case "stream":
+			err = s.handleMessageStream(ctx, msg, session, nil, nil, nil, nil, a, a, "u", nil)
+		case "full":
+			err = s.handleMessageFullOutput(ctx, msg, session, nil, nil, nil, nil, a, a, "u", nil)
+		case "plain":
+			err = s.fallbackNonStream(ctx, msg, session, nil, nil, nil, nil, a, "u", nil)
+		}
+		if !errors.Is(err, ErrScopeDenied) || a.plainReplies != 0 || a.finalContent != "" || a.updates != 0 {
+			t.Fatalf("%s: unauthorized send or missing rejection: %v", mode, err)
+		}
+	}
+}
+
+type lateCancelMessages struct {
+	fullOutputMessageService
+	cancel context.CancelFunc
+}
+
+func (m *lateCancelMessages) UpdateMessage(ctx context.Context, msg *types.Message) error {
+	m.cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.fullOutputMessageService.UpdateMessage(ctx, msg)
+}
+
+func TestIMQALateCancellationPreservesHistory(t *testing.T) {
+	s, _, _, _ := newFullOutputHarness("delivered")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	messages := &lateCancelMessages{cancel: cancel}
+	s.messageService = messages
+	answer, err := s.runQA(ctx, &types.Session{ID: "s"}, "question", nil, nil, nil, nil, "u", nil)
+	stored := messages.latestUpdate()
+	if err != nil || answer != "delivered" || stored == nil || stored.Content != answer || !stored.IsCompleted {
+		t.Fatalf("answer=%q err=%v stored=%v", answer, err, stored)
 	}
 }
