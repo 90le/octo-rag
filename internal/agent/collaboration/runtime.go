@@ -17,8 +17,7 @@ import (
 
 var taskName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 
-// collaborationHorizon is how long an active parent or child may keep the group
-// open. Abandoned groups still end one horizon after the last lease renewal.
+// collaborationHorizon bounds the root independently of executable leases.
 const collaborationHorizon = time.Hour
 
 const (
@@ -26,12 +25,8 @@ const (
 	uncertainExecutionError    = "child prompt closed or execution outcome uncertain; not replayed"
 )
 
-// touchDeadline extends the horizon in coarse steps to avoid unnecessary writes.
-func touchDeadline(g *Group, now time.Time) {
-	until := now.Add(collaborationHorizon)
-	if g.Deadline.Before(until.Add(-collaborationHorizon / 10)) {
-		g.Deadline = until
-	}
+func (g *Group) deadlineReached(now time.Time) bool {
+	return !g.Deadline.IsZero() && !now.Before(g.Deadline)
 }
 
 // heartbeatInterval is how often an owner checks for cancellation. Checks read
@@ -76,6 +71,8 @@ type Runtime struct {
 	// Prune bounds durable storage; it runs every PruneInterval.
 	Prune         func(context.Context) error
 	PruneInterval time.Duration
+	WebModelLimit int
+	EntryReserve  int
 	Poll          time.Duration
 	Lease         time.Duration
 	// Concurrency bounds running children per group; MaxRunning bounds the
@@ -338,20 +335,46 @@ func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected strin
 
 // Cancel closes a group and cancels its unfinished child executions.
 func (r *Runtime) Cancel(ctx context.Context, s Scope) error {
-	return r.cancelMessage(ctx, s, "")
+	return r.cancelMessage(ctx, s, "", nil)
 }
 
 // CancelMessage ignores a stale stop for the previous parent turn after takeover.
 func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) error {
-	return r.cancelMessage(ctx, s, messageID)
+	return r.cancelMessage(ctx, s, messageID, nil)
 }
 
-func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string) error {
+// CancelAtRevision fences a Web command to the exact observed group.
+// Redis or worker callbacks must not be made from a retried mutation.
+func (r *Runtime) CancelAtRevision(ctx context.Context, s Scope, expected int64) error {
+	if expected < 0 {
+		return ErrInvalidControl
+	}
+	return r.cancelMessage(ctx, s, "", &expected)
+}
+
+func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, expected *int64) error {
 	var stops []Work
 	err := r.Store.Change(ctx, s, func(g *Group) error {
 		stops = nil
 		if !r.canAccess(g) {
 			return ErrScope
+		}
+		if expected != nil {
+			if g.LocalOwner != "" {
+				return ErrScope
+			}
+			if g.Revision != *expected {
+				return ErrConflict
+			}
+			if !g.canCancelWeb() {
+				return ErrClosed
+			}
+			// The worker owning a parked parent may already be gone.
+			// Keep its transcript close pending across cancellation and restarts.
+			if r.WakeParent != nil && g.ParentMessageID != "" {
+				g.ParentClosePending = true
+				g.ParentCancelRequested = true
+			}
 		}
 		if messageID != "" && messageID != g.ParentMessageID && (g.ParentMessageID != "" || messageID != g.Scope.ID) {
 			return nil
@@ -480,6 +503,9 @@ func settle(g *Group) {
 	g.Status = "cancelled"
 }
 
+// ErrExpertSelectionRequired rejects an attempted solo completion of a required dynamic turn.
+var ErrExpertSelectionRequired = errors.New("required collaboration needs an authorized expert assignment")
+
 // Finish uses the last sequence actually observed by the parent, not a cursor
 // advanced by a background delivery worker. A racing result prevents completion.
 func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, error) {
@@ -489,11 +515,17 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 		if !r.canAccess(g) {
 			return ErrScope
 		}
-		if g.Status != "active" || g.Rebinding || localParentExpired(g, time.Now()) {
+		if g.Status != "active" || g.Rebinding || g.deadlineReached(time.Now()) || localParentExpired(g, time.Now()) {
 			return ErrClosed
 		}
 		if g.NextSequence != observed {
 			return nil
+		}
+		// A required, unbound channel directory is deliberately not
+		// persisted as a configured roster. Only committed assignments count.
+		if g.LocalOwner != "" && g.Config != nil && g.Config.Mode == types.CollaborationModeRequired &&
+			len(g.Config.Members) == 0 && currentTurnMemberCount(g) == 0 {
+			return ErrExpertSelectionRequired
 		}
 		for _, m := range g.Members {
 			if active(current(m)) {
@@ -685,14 +717,14 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if (localParentExpired(g, now) || g.Rebinding) && g.recoverableWait(now) {
 					return nil
 				}
-				if localParentExpired(g, now) || g.Rebinding || now.After(g.Deadline) {
+				if localParentExpired(g, now) || g.Rebinding || !now.Before(g.Deadline) {
 					if g.Status == "active" {
 						cancelGroup(g)
 					}
 				} else if !r.IsLocal(g) {
 					return nil
 				}
-			} else if now.After(g.Deadline) && g.Status == "active" {
+			} else if !now.Before(g.Deadline) && g.Status == "active" {
 				g.Status = "cancelling"
 				g.ParentClosePending = r.WakeParent != nil && g.ParentMessageID != ""
 				g.ParentWait = nil
@@ -758,7 +790,6 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				v.Owner = uuid.NewString()
 				v.Lease = now.Add(r.Lease)
 				v.startTimeout(g, now)
-				touchDeadline(g, now)
 				v.Attempt++
 				if m.Target.Kind != MemberLocal {
 					v.Remote = newExecutionHandle(g, m, v)
@@ -836,13 +867,13 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 					if v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
 						return ErrConflict
 					}
-					if g.Status != "active" || v.CancelRequested || v.expired(time.Now()) || localParentExpired(g, time.Now()) {
-						stop = true
-					}
 					now := time.Now()
+					if g.Status != "active" || v.CancelRequested || v.expired(now) || localParentExpired(g, now) || g.deadlineReached(now) {
+						stop = true
+						return nil
+					}
 					if r.renewalDue(v.Lease, now) {
 						v.Lease = now.Add(r.Lease)
-						touchDeadline(g, now)
 					}
 					lease = v.Lease
 					return nil
@@ -932,7 +963,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		if v.Owner != w.Run.Owner || v.State != "running" {
 			return ErrConflict
 		}
-		if localParentExpired(g, now) && g.Status == "active" {
+		if (localParentExpired(g, now) || g.deadlineReached(now)) && g.Status == "active" {
 			if g.recoverableWait(now) {
 				return ErrConflict
 			}
@@ -961,7 +992,6 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			v.State = "waiting"
 			v.Owner = ""
 			v.Result.Usage, v.Result.ModelID = result.Usage, result.ModelID
-			touchDeadline(g, time.Now())
 			publishPromptState(g, m, v, "waiting")
 			return nil
 		}
@@ -977,6 +1007,9 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		if err != nil {
 			v.State = "failed"
 			v.Result.Error = truncate(err.Error(), 1000)
+			if errors.Is(err, ErrModelBudget) {
+				v.Result.Error = ErrModelBudget.Error()
+			}
 		}
 		v.RetrySafe = v.State == "failed" && retrySafe
 		if v.CancelRequested || g.Status != "active" {
@@ -1040,7 +1073,7 @@ func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 	}
 	v := current(m)
 	now := time.Now()
-	if g.Status != "active" || !r.canAccess(g) || g.Rebinding || localParentExpired(g, now) || m.ID != w.Member.ID ||
+	if g.Status != "active" || !r.canAccess(g) || g.Rebinding || g.deadlineReached(now) || localParentExpired(g, now) || m.ID != w.Member.ID ||
 		v == nil || v.State != "running" || v.Owner == "" ||
 		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || v.expired(now) {
 		return nil, ErrConflict

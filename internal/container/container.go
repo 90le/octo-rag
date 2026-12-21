@@ -750,8 +750,12 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		collaboration *service.AgentCollaboration, automations *service.AutomationService,
 		sessionService interfaces.SessionService, sessionRepo interfaces.SessionRepository,
 		messages *handler.MessageHandler, gate *approval.Gate, streams interfaces.StreamManager,
-		cleaner interfaces.ResourceCleaner,
+		cleaner interfaces.ResourceCleaner, cfg *config.Config,
 	) {
+		if cfg.Agent != nil {
+			collaboration.Runtime.WebModelLimit = cfg.Agent.WebCollaborationModelLimit
+			collaboration.Runtime.EntryReserve = cfg.Agent.CollaborationEntryReserve
+		}
 		rewind.SetSuspendedRuns(runs)
 		sessions.SetSuspendedRuns(broker, runs)
 		sessions.SetCollaborationStopper(collaboration.Stop)

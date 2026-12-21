@@ -58,6 +58,17 @@ func TestConsultTeamAutomaticBindingDefersCoordinator(t *testing.T) {
 			g := f.group(t)
 			require.Empty(t, g.Members)
 			require.Nil(t, g.FixedTeam)
+			require.NotNil(t, turn.parent.ModelBudget)
+			require.Equal(t, g.Deadline, turn.parent.Deadline)
+			require.True(t, turn.parent.ModelBudget.Solo())
+			id, err := turn.parent.ModelBudget.ReserveContext(ctx, "entry", true)
+			require.NoError(t, err)
+			turn.parent.ModelBudget.Settle(id, nil)
+			g = f.group(t)
+			require.Nil(t, g.FixedTeam)
+			require.Len(t, g.ModelAccount.Attempts, 1)
+			require.True(t, g.ModelAccount.Attempts[0].Finished)
+			require.Equal(t, collaboration.DefaultEntryReserve, g.EntryReserve)
 		})
 	}
 }

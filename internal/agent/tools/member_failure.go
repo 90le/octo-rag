@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -12,6 +13,11 @@ import (
 // dispatch describes the current attempt, not the outcome of the business
 // operation. An uncertain write is never permission to retry.
 func MemberFailure(code, dispatch string) *types.ToolResult {
+	return memberFailure(code, dispatch, "")
+}
+
+// detail is always a fixed public hint, never an error from the provider.
+func memberFailure(code, dispatch, detail string) *types.ToolResult {
 	var next string
 	switch code {
 	case "invalid":
@@ -27,9 +33,11 @@ func MemberFailure(code, dispatch string) *types.ToolResult {
 	case "waiting":
 		next = "请求正在处理中，等待原任务，勿重复提交。"
 	case "duplicate":
-		next = "已登记相同请求，请使用原任务的结果，不要重复提交。"
+		next = "请先查看最新任务状态并核对原结果，不要重复提交。"
 	case "closed":
 		next = "本轮委派已结束，不再追加任务。"
+	case "timeout":
+		next = "等待超时，请核对原任务的状态，未确认结果前不要重发。"
 	case "no_answer":
 		next = "暂无可用外部答复，请说明未核实部分，不重复发问。"
 	default:
@@ -38,6 +46,9 @@ func MemberFailure(code, dispatch string) *types.ToolResult {
 		next = "结果未确认，请核对原任务，不要重新执行。"
 	}
 	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "busy"), "next": next}
+	if detail != "" {
+		data["reason"] = detail
+	}
 	raw, _ := json.Marshal(data)
 	return &types.ToolResult{Error: string(raw), Data: data}
 }
@@ -45,15 +56,57 @@ func MemberFailure(code, dispatch string) *types.ToolResult {
 // MemberExecutionFailure does not reflect private errors into prompts.
 func MemberExecutionFailure(err error) *types.ToolResult {
 	switch {
+	case errors.Is(err, collaboration.ErrModelBudget):
+		return memberFailure("budget", "none", "本轮共享模型调用额度已用尽。")
+	case errors.Is(err, collaboration.ErrHistoryLimit):
+		return memberFailure("budget", "none", "协作历史已达上限。")
+	case errors.Is(err, collaboration.ErrClosed):
+		return MemberFailure("closed", "none")
+	case errors.Is(err, context.DeadlineExceeded):
+		return MemberFailure("timeout", "unknown")
+	case errors.Is(err, context.Canceled):
+		return memberFailure("closed", "unknown", "操作已取消，已提交的工作可能仍在执行。")
+	case errors.Is(err, collaboration.ErrInvalidControl):
+		return memberFailure("invalid", "none", "控制指令不适用于当前任务。")
 	case errors.Is(err, collaboration.ErrBudgetExceeded):
 		return MemberFailure("budget", "none")
 	case errors.Is(err, collaboration.ErrConcurrencyBusy):
 		return MemberFailure("busy", "none")
 	case errors.Is(err, collaboration.ErrConflict):
-		return MemberFailure("duplicate", "none")
+		return memberFailure("duplicate", "none", "协作状态、任务标识或轮次已变更。")
 	case errors.Is(err, collaboration.ErrScope):
 		return MemberFailure("denied", "none")
 	default:
+		if err != nil {
+			if known := knownMemberFailure(err.Error()); known != nil {
+				return known
+			}
+		}
 		return MemberFailure("unknown", "unknown")
 	}
+}
+
+// Some legacy collaboration operations return fixed errors without a
+// sentinel. Exact matches avoid reflecting identifiers, payloads or a
+// wrapped database/provider error into a model prompt or tool trace.
+func knownMemberFailure(message string) *types.ToolResult {
+	switch message {
+	case "invalid task name, request id or task (maximum 16000 bytes)":
+		return memberFailure("invalid", "none", "请检查任务名、请求标识和任务内容，内容最多 16000 字节。")
+	case "message is empty or too large", "invalid message":
+		return memberFailure("invalid", "none", "消息不能为空或超过 16000 字节。")
+	case "unknown child agent in this collaboration":
+		return memberFailure("invalid", "none", "未找到目标成员，请先查看本轮任务列表。")
+	case "task name already exists":
+		return memberFailure("duplicate", "none", "任务名已被占用，请先查看原任务。")
+	case "maximum 16 child agents per task", "maximum 8 turns per child":
+		return memberFailure("budget", "none", "已达到成员数量或追问轮次上限。")
+	case "collaboration input budget exhausted", "message budget exhausted":
+		return memberFailure("budget", "none", "协作消息额度已用尽。")
+	case "child is stopping; wait for its terminal state":
+		return memberFailure("waiting", "none", "目标成员正在停止。")
+	case "execution outcome is uncertain; create a new task only after checking its effects":
+		return memberFailure("unknown", "unknown", "目标成员的上次执行结果未确认。")
+	}
+	return nil
 }

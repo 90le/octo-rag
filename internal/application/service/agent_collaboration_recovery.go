@@ -252,7 +252,7 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 	if err != nil {
 		return err
 	}
-	if answer.IsCompleted {
+	if answer.RunEnded() {
 		return errors.New("parent message already closed")
 	}
 	custom, err := s.agents.GetAgentByID(ctx, saved.AgentID)
@@ -632,50 +632,65 @@ func (s *AgentCollaboration) finishInterruptedParent(ctx context.Context, b *col
 	}
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	defer func() {
-		if err := s.streams.ClearLiveRun(persistCtx, b.Scope.SessionID, answer.ID); err != nil {
-			logger.Warnf(ctx, "Failed to clear collaboration live stream: %v", err)
-		}
-	}()
 	reason := "任务执行期间服务中断，当前步骤没有可安全恢复的检查点，已停止本轮及未完成的子任务，避免重复执行。请重新发起任务。"
-	if !time.Now().Before(g.Deadline) {
+	if g.ParentCancelRequested {
+		reason = "已取消整组任务。已发送的消息无法撤回。"
+	} else if !time.Now().Before(g.Deadline) {
 		reason = "任务已超过执行时限，已停止本轮及未完成的子任务，避免重复执行。已保存的执行记录和子任务结果仍可查看。"
 	}
-	wasCompleted := answer.IsCompleted
-	if !wasCompleted {
-		answer.IsCompleted = true
-		answer.RunState = ""
+	clearLiveRun := func() error { return s.streams.ClearLiveRun(persistCtx, b.Scope.SessionID, answer.ID) }
+	if answer.IsCompleted {
+		return clearLiveRun()
+	}
+	if answer.RunEnded() {
+		// An earlier owner may have committed the transcript but lost the
+		// acknowledgement. Retry only the missing delivery, never generation.
+		events, _, readErr := s.streams.GetEvents(persistCtx, b.Scope.SessionID, answer.ID, 0)
+		if readErr != nil {
+			return readErr
+		}
+		for _, evt := range events {
+			if evt.Done && (evt.Type == "stop" || evt.Type == types.ResponseTypeComplete ||
+				(evt.Type == types.ResponseTypeError && (evt.Data["terminal"] == true || evt.Data["stage"] == "message_persistence"))) {
+				return clearLiveRun()
+			}
+		}
+	} else {
+		answer.RunState = types.MessageRunStateFailed
+		if g.ParentCancelRequested {
+			answer.RunState = types.MessageRunStateCancelled
+		}
+		answer.IsFallback = true
 		if answer.Content == "" {
 			answer.Content = reason
 		} else {
 			answer.Content += "\n\n" + reason
 		}
+		if err = s.Runtime.CheckParentFinalization(persistCtx, b.Scope, b.ParentOwner); err != nil {
+			return err
+		}
 		if err = s.messages.UpdateMessage(persistCtx, answer); err != nil {
 			return err
 		}
 	}
-	// Retry terminal delivery even when persistence succeeded on an earlier
-	// attempt. Stable event IDs prevent a retry from creating another turn.
-
-	kinds := []types.ResponseType{"complete"}
-	if !wasCompleted {
-		kinds = []types.ResponseType{"error", "complete"}
+	kind := types.ResponseTypeError
+	data := map[string]interface{}{
+		"terminal": true, "stage": "collaboration", "final_content": answer.Content,
+		"session_id": b.Scope.SessionID, "assistant_message_id": answer.ID,
 	}
-	for _, kind := range kinds {
-		if err = s.streams.AppendEvent(persistCtx, b.Scope.SessionID, answer.ID, interfaces.StreamEvent{
-			ID:        "interrupted-parent-" + answer.ID + "-" + string(kind),
-			Type:      kind,
-			Timestamp: time.Now(),
-			Content:   reason,
-			Done:      true,
-
-			Data: map[string]interface{}{
-				"error": reason, "final_content": answer.Content,
-				"session_id": b.Scope.SessionID, "assistant_message_id": answer.ID,
-			},
-		}); err != nil {
-			return err
-		}
+	if answer.RunState == types.MessageRunStateCancelled {
+		kind = types.ResponseType(event.EventStop)
+		reason = "已停止本轮任务。"
+	} else {
+		data["error"] = reason
 	}
-	return nil
+	if err = s.Runtime.CheckParentFinalization(persistCtx, b.Scope, b.ParentOwner); err != nil {
+		return err
+	}
+	if err = s.streams.AppendEvent(persistCtx, b.Scope.SessionID, answer.ID, interfaces.StreamEvent{
+		ID: "interrupted-parent-" + answer.ID + "-" + string(kind), Type: kind, Timestamp: time.Now(), Content: reason, Done: true, Data: data,
+	}); err != nil {
+		return err
+	}
+	return clearLiveRun()
 }

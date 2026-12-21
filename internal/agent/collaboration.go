@@ -230,6 +230,9 @@ func (e *AgentEngine) coordinationInstructions() string {
 			"/root/"+e.collaboration.Child.Member.Name,
 			e.childRunLabel()) + collaborationMessageGuidance
 	}
+	if e.collaboration.RequireSelection {
+		return "\n<agent_coordination>本轮必须协作。请按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
+	}
 	if e.toolRegistry != nil {
 		if _, legacy := e.toolRegistry.GetTool("consult_product"); legacy == nil {
 			if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {

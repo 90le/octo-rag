@@ -394,3 +394,62 @@ test('answer deltas do not repeatedly scan earlier tool events and replay replac
   answer()
   assert.equal(messagesList[0].content, 'x')
 })
+
+test('a goal revision may retire a previously completed task without reviving it or exposing controls', () => {
+  const { handler, messagesList, isReplying } = setup()
+  isReplying.value = true
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'a1' })
+  const send = (revision: number, plan_revision: number, status: string) => handler.processStreamChunk({
+    response_type: 'collaboration_status', id: 'r1', data: {
+      group_id: 'g1', revision, plan_revision, can_cancel: true, can_revise_goals: true,
+      tasks: [{ ...task(status), error: 'cancelled' }],
+    },
+  })
+  send(1, 0, 'succeeded')
+  send(2, 1, 'cancelled')
+  send(3, 1, 'running')
+  const current = messagesList[0].collaborationStatus
+  assert.equal(current.plan_revision, 1)
+  assert.equal(current.tasks[0].status, 'cancelled')
+  assert.equal(current.tasks[0].error, undefined)
+  assert.equal(current.can_cancel, undefined)
+})
+
+test('text-only revisions clear prior attachments on live, resumed and historical parent turns', async () => {
+  const { handler, messagesList, isReplying } = setup()
+  isReplying.value = true
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'a1' })
+  const row = messagesList[0]
+  row.artifacts = [{ file_name: 'stale.txt' }]
+  row.artifactsCollecting = true
+  const current = { group_id: 'g', revision: 3, plan_revision: 1, no_files: true, tasks: [task()] }
+  handler.processStreamChunk({ response_type: 'collaboration_status', id: 'r1', data: current })
+  assert.equal(row.artifacts.length, 0)
+  assert.equal(row.artifactsCollecting, false)
+  handler.processStreamChunk({ response_type: 'artifacts_pending', id: 'r1', data: { count: 2 } })
+  assert.equal(row.artifactsCollecting, false)
+  handler.processStreamChunk({ response_type: 'collaboration_status', id: 'r1', data: {
+    ...current, revision: 4, no_files: false,
+  } })
+  assert.equal(row.collaborationStatus.no_files, true)
+  handler.processStreamChunk({ response_type: 'complete', id: 'r1', data: {
+    final_content: 'text', artifacts: [{ file_name: 'stale.txt' }],
+  } } as any)
+  assert.equal(row.artifacts.length, 0)
+  assert.equal(row.content, 'text')
+  const restored = setup()
+  await restored.handler.handleMsgList([{ id: 'a1', role: 'assistant', is_completed: true,
+    content: 'text', collaboration_status: current, artifacts: [{ file_name: 'old.txt' }] } as any])
+  assert.equal(restored.messagesList[0].artifacts.length, 0)
+})
+
+test('explicit empty completion clears pre-revision files even without a status frame', () => {
+  const { handler, messagesList, isReplying } = setup()
+  isReplying.value = true
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'a1' })
+  messagesList[0].artifacts = [{ file_name: 'old.txt' }]
+  handler.processStreamChunk({ response_type: 'complete', id: 'r1', data: {
+    final_content: 'text', artifacts: [],
+  } } as any)
+  assert.equal(messagesList[0].artifacts.length, 0)
+})

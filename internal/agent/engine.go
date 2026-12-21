@@ -158,7 +158,7 @@ func NewAgentEngine(
 		modelContext:         modelcontext.NewRegistry(config.CitationsEnabled()),
 	}
 
-	engine.compactor = compaction.New(chatModel, tokenEst, compaction.Settings{
+	engine.compactor = compaction.New(engine.summaryModel(), tokenEst, compaction.Settings{
 		Enabled:          true,
 		MaxContextTokens: config.MaxContextTokens,
 		ReserveTokens:    engine.contextReserveTokens(),

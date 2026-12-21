@@ -768,7 +768,7 @@ func TestSuspendedFollowupDeliverySurvivesFailedResume(t *testing.T) {
 	require.Positive(t, g.Members[0].Runs[0].Result.ConsumedSequence)
 }
 
-func TestParentHeartbeatExtendsDeadline(t *testing.T) {
+func TestParentHeartbeatRenewsLeaseWithoutExtendingDeadline(t *testing.T) {
 	s, scope := testStore(t)
 	r := New(s, nil)
 	r.Poll = 5 * time.Millisecond
@@ -776,20 +776,24 @@ func TestParentHeartbeatExtendsDeadline(t *testing.T) {
 	ctx := context.Background()
 	b, err := r.AcquireParent(ctx, scope)
 	require.NoError(t, err)
-	require.NoError(t, s.Change(b.Context(ctx), scope, func(g *Group) error {
-		g.Deadline = time.Now().Add(-time.Minute)
-		return nil
-	}))
-	_, stop := b.Start(ctx)
+	before := read(t, s, scope)
+	run, stop := b.Start(ctx)
 	defer stop()
-	require.Eventually(t, func() bool {
-		return read(t, s, scope).Deadline.After(time.Now().Add(30 * time.Minute))
-	}, time.Second, 5*time.Millisecond)
-	r.Tick(context.Background())
-	require.Equal(t, "active", read(t, s, scope).Status)
+	require.Eventually(t, func() bool { return read(t, s, scope).ParentLease.After(before.ParentLease) }, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, before.Deadline, read(t, s, scope).Deadline)
+	expired := time.Now().Add(-time.Minute)
+	require.NoError(t, s.Change(b.Context(ctx), scope, func(g *Group) error { g.Deadline = expired; return nil }))
+	select {
+	case <-run.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expired parent was not fenced")
+	}
+	require.True(t, read(t, s, scope).Deadline.Equal(expired))
+	r.Tick(ctx)
+	require.NotEqual(t, "active", read(t, s, scope).Status)
 }
 
-func TestChildHeartbeatExtendsDeadline(t *testing.T) {
+func TestChildHeartbeatRenewsLeaseWithoutExtendingDeadline(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -808,17 +812,18 @@ func TestChildHeartbeatExtendsDeadline(t *testing.T) {
 	require.NoError(t, err)
 	r.Tick(ctx)
 	<-entered
-	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
-		g.Deadline = time.Now().Add(-time.Minute)
-		return nil
-	}))
+	before := read(t, s, scope)
 	require.Eventually(t, func() bool {
-		return read(t, s, scope).Deadline.After(time.Now().Add(30 * time.Minute))
-	}, time.Second, 5*time.Millisecond)
+		return current(read(t, s, scope).Members[0]).Lease.After(current(before.Members[0]).Lease)
+	}, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, before.Deadline, read(t, s, scope).Deadline)
+	expired := time.Now().Add(-time.Minute)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error { g.Deadline = expired; return nil }))
 	r.Tick(ctx)
 	g := read(t, s, scope)
-	require.Equal(t, "running", current(g.Members[0]).State)
-	require.Equal(t, "active", g.Status)
+	require.True(t, g.Deadline.Equal(expired))
+	require.NotEqual(t, "active", g.Status)
+	require.True(t, current(g.Members[0]).CancelRequested)
 }
 
 func TestCanceledPanickingRunCannotQueueFollowup(t *testing.T) {

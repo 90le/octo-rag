@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -12,16 +13,34 @@ import (
 // MaxTeamModelCalls caps calls for a single team engine.
 const MaxTeamModelCalls = 16
 
+// DefaultWebModelLimit bounds one entry and all its descendants, including
+// retries and continuations. The administrative ceiling does not add seats.
+const DefaultWebModelLimit = types.MaxCollaborationConcurrency * MaxTeamModelCalls
+
+// DefaultEntryReserve leaves room for evidence review and final synthesis.
+const DefaultEntryReserve = 2
+
+// ModelAccount is the durable Web ledger and the pre-admission ledger for an
+// optional fixed team. Its attempts are stored in the existing runtime column.
+type ModelAccount struct {
+	Limit    int
+	Attempts []ModelAttempt
+}
+
 // ErrModelBudget indicates that no authorized model slot remains.
 var ErrModelBudget = errors.New("collaboration model call budget exhausted")
 
-// ModelBudget belongs to one live channel turn. Admission and settlement
+// ModelBudget belongs to one root turn. Admission and settlement
 // are serialized across the planner, all workers and the final entry.
 type ModelBudget struct {
-	parent *Binding
-	mu     sync.Mutex
-	limit  int
-	calls  []ModelAttempt
+	parent   *Binding
+	web      bool
+	reserved int
+	optional bool
+	engaged  atomic.Bool
+	mu       sync.Mutex
+	limit    int
+	calls    []ModelAttempt
 }
 
 // ModelAttempt is private accounting. Missing provider usage is unknown.
@@ -33,48 +52,152 @@ type ModelAttempt struct {
 
 // NewModelBudget creates a shared in-memory limit for an ephemeral turn.
 func NewModelBudget(limit int) *ModelBudget {
-	return &ModelBudget{limit: limit}
+	return &ModelBudget{limit: limit, reserved: 1}
 }
 
 // Reserve never refunds failed or cancelled requests. Workers must leave
-// the last slot available for the entry's final response.
+// reserved slots available for the entry's final response.
 func (b *ModelBudget) Reserve(modelID string, entry bool) (int, error) {
 	return b.ReserveContext(context.Background(), modelID, entry)
 }
 
 // FixedModelBudget binds call accounting to the durable parent task.
 func (p *Binding) FixedModelBudget(limit int) *ModelBudget {
-	return &ModelBudget{limit: limit, parent: p}
+	return p.FixedModelBudgetWithReserve(limit, 1)
+}
+
+// FixedModelBudgetWithReserve charges both sides of lazy team admission
+// against the same durable group. The original constructor retains its ABI.
+func (p *Binding) FixedModelBudgetWithReserve(limit, reserved int) *ModelBudget {
+	return &ModelBudget{limit: limit, parent: p, reserved: entrySlots(limit, reserved)}
+}
+
+// DeferTeamRetries keeps the regular entry retry policy until a team forms.
+// Call during setup, before publishing a binding to any engine.
+func (b *ModelBudget) DeferTeamRetries() { b.optional = true }
+
+// Solo reports whether an entry has yet to launch any team work.
+func (b *ModelBudget) Solo() bool { return b != nil && b.optional && !b.engaged.Load() }
+
+func entrySlots(limit, reserved int) int {
+	if reserved <= 0 {
+		reserved = DefaultEntryReserve
+	}
+	return min(reserved, max(1, limit-1))
+}
+
+func (r *Runtime) webLimit() int {
+	if r.WebModelLimit <= 0 {
+		return DefaultWebModelLimit
+	}
+	return min(r.WebModelLimit, (types.MaxCollaborationMembers+1)*MaxTeamModelCalls)
+}
+
+// WebModelBudget is bound separately on every replica. Reservations compete
+// on the group version, never on a process-local counter or client input.
+func (p *Binding) WebModelBudget() *ModelBudget {
+	limit := p.Runtime.webLimit()
+	return &ModelBudget{parent: p, web: true, optional: p.Child == nil, limit: limit, reserved: entrySlots(limit, p.Runtime.EntryReserve)}
+}
+
+func (g *Group) adoptModelBudget() {
+	if g.ModelAccount != nil {
+		g.FixedTeam.ModelLimit = g.ModelAccount.Limit
+		g.FixedTeam.Attempts = g.ModelAccount.Attempts
+		g.ModelAccount = nil
+	}
+}
+
+func (g *Group) tightenModelBudget(limit, reserved int) {
+	if g.FixedTeam != nil {
+		if g.FixedTeam.ModelLimit == 0 || limit < g.FixedTeam.ModelLimit {
+			g.FixedTeam.ModelLimit = limit
+		}
+	} else {
+		if g.ModelAccount == nil {
+			g.ModelAccount = &ModelAccount{}
+		}
+		if g.ModelAccount.Limit == 0 || limit < g.ModelAccount.Limit {
+			g.ModelAccount.Limit = limit
+		}
+	}
+	g.EntryReserve = max(g.EntryReserve, reserved)
+}
+
+func (g *Group) modelLedger() (int, *[]ModelAttempt) {
+	if g.FixedTeam != nil {
+		return g.FixedTeam.ModelLimit, &g.FixedTeam.Attempts
+	}
+	if g.ModelAccount != nil {
+		return g.ModelAccount.Limit, &g.ModelAccount.Attempts
+	}
+	return 0, nil
+}
+
+func (b *ModelBudget) authorize(g *Group, entry bool) error {
+	p := b.parent
+	if err := p.Runtime.admission(g); err != nil {
+		return err
+	}
+	if b.web && (g.LocalOwner != "" || g.FixedTeam != nil) {
+		return ErrScope
+	}
+	if p.Child != nil {
+		if !b.web || entry {
+			return ErrScope
+		}
+		m, err := p.Runtime.ownedMember(g, *p.Child)
+		if err != nil {
+			return err
+		}
+		if current(m).Paused {
+			return ErrConflict
+		}
+		return nil
+	}
+	if p.ParentOwner == "" || p.ParentOwner != g.ParentOwner || !time.Now().Before(g.ParentLease) {
+		return ErrConflict
+	}
+	if !b.web && g.FixedTeam == nil && (!b.optional || !entry || !p.Runtime.IsLocal(g)) {
+		return ErrScope
+	}
+	return nil
 }
 
 // ReserveContext commits the slot before contacting the provider. Interrupted
 // calls stay charged even when the previous process never recorded usage.
 func (b *ModelBudget) ReserveContext(ctx context.Context, modelID string, entry bool) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if p := b.parent; p != nil {
 		var id int
+		var engaged bool
 		err := p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
-			f := g.FixedTeam
-			if f == nil || g.Status != "active" || p.ParentOwner == "" || g.ParentOwner != p.ParentOwner || ctx.Err() != nil {
-				return ErrScope
+			if err := b.authorize(g, entry); err != nil {
+				return err
 			}
-			if f.ModelLimit == 0 || f.ModelLimit > b.limit {
-				f.ModelLimit = b.limit
-			}
-			id = len(f.Attempts) + 1
-			if id > f.ModelLimit || (!entry && id == f.ModelLimit) {
+			engaged = g.FixedTeam != nil || currentTurnMemberCount(g) > 0
+			g.tightenModelBudget(b.limit, b.reserved)
+			limit, attempts := g.modelLedger()
+			id = len(*attempts) + 1
+			if id > limit || (!entry && id > limit-g.EntryReserve) {
 				return ErrModelBudget
 			}
-			f.Attempts = append(f.Attempts, ModelAttempt{ModelID: modelID})
+			*attempts = append(*attempts, ModelAttempt{ModelID: modelID})
 			return nil
 		})
 		if err != nil {
 			return 0, err
 		}
+		if engaged {
+			b.engaged.Store(true)
+		}
 		return id, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.calls) >= b.limit || (!entry && len(b.calls)+1 >= b.limit) {
+	if len(b.calls) >= b.limit || (!entry && len(b.calls) >= b.limit-b.reserved) {
 		return 0, ErrModelBudget
 	}
 	b.calls = append(b.calls, ModelAttempt{ModelID: modelID})
@@ -89,11 +212,14 @@ func (b *ModelBudget) Settle(id int, usage *types.TokenUsage) {
 		defer cancel()
 		// A failed settlement leaves the charge in place with unknown usage.
 		_ = p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
-			f := g.FixedTeam
-			if f == nil || id < 1 || id > len(f.Attempts) || f.Attempts[id-1].Finished {
+			if err := b.authorize(g, p.Child == nil); err != nil {
+				return err
+			}
+			_, attempts := g.modelLedger()
+			if attempts == nil || id < 1 || id > len(*attempts) || (*attempts)[id-1].Finished {
 				return ErrConflict
 			}
-			settleAttempt(&f.Attempts[id-1], usage)
+			settleAttempt(&(*attempts)[id-1], usage)
 			return nil
 		})
 		return

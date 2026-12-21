@@ -2,10 +2,12 @@ package im
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -20,10 +22,11 @@ type octoExpertDirectory interface {
 }
 
 type octoExpertSelection struct {
-	team    *oi.TeamTemplate
-	experts []oi.InternalExpert
-	plan    *types.CollaborationConfig
-	prompts map[string]types.CollaborationMember
+	team       *oi.TeamTemplate
+	experts    []oi.InternalExpert
+	plan       *types.CollaborationConfig
+	prompts    map[string]types.CollaborationMember
+	candidates []types.CollaborationMember
 }
 
 func (b *octoExecutionBinding) expertScope() string {
@@ -98,7 +101,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 		// This is a capability inventory, not a dispatch list. A positive
 		// example or a particular report phrasing is never required.
 		for _, expert := range available {
-			if !expert.AllowDelegation || expert.AgentID == b.agentID {
+			if !expert.AllowDelegation || expert.AgentID == b.agentID || expert.KnowledgeBaseIDs == nil {
 				continue
 			}
 			if len(expert.KnowledgeBaseIDs) > 0 && !slices.ContainsFunc(expert.KnowledgeBaseIDs, func(id string) bool {
@@ -107,7 +110,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 				continue
 			}
 			out.experts = append(out.experts, expert)
-			members = append(members, types.CollaborationMember{Name: fmt.Sprintf("expert_%d", len(out.experts))})
+			members = append(members, types.CollaborationMember{Name: expertHandle(expert)})
 		}
 		if len(members) == 0 {
 			return nil, nil
@@ -117,9 +120,9 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	if len(members) == 0 && !fixed {
 		return out, nil
 	}
-	if !fixed && temporary != nil && len(temporary.Members) > 0 && len(temporary.Members) < len(members) {
-		return out, nil
-	}
+	// Anonymous temporary slots are not a roster. A required dynamic
+	// turn must select at least one expert; it must not pre-dispatch the
+	// whole directory or discard it because of an inferred headcount.
 	mode := types.CollaborationModeAuto
 	if policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired) {
 		mode = types.CollaborationModeRequired
@@ -176,6 +179,20 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			}
 		}
 	}
+	if team == nil {
+		// Validate each offer independently: MaxCollaborationMembers limits
+		// actual work, not how many eligible experts the lead may consider.
+		seen := make(map[string]bool, len(plan.Members))
+		for i, m := range plan.Members {
+			one := types.CollaborationConfig{Members: plan.Members[i : i+1]}
+			if seen[m.Name] || one.Validate() != nil {
+				return nil, ErrScopeDenied
+			}
+			seen[m.Name] = true
+		}
+		out.candidates = plan.Members
+		plan.Members = nil
+	}
 	if plan.Validate() != nil {
 		return nil, ErrScopeDenied
 	}
@@ -183,11 +200,80 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	return out, nil
 }
 
+// The opaque handle is independent of directory order. Pin the publication
+// and authority so a restarted process cannot substitute a different revision.
+func expertHandle(e oi.InternalExpert) string {
+	raw, _ := json.Marshal([]any{e.ID, e.Revision, e.AgentID, e.AgentVersion, e.AllowDelegation, e.Name, e.Responsibility, e.ModelID, e.KnowledgeBaseIDs, e.Skills})
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("expert_%x", sum[:16])
+}
+
+// A joint retrieval or a configured team uses every admitted member. New
+// unrelated directory entries cannot change the frozen retrieval scope.
 func (s *octoExpertSelection) current(next *octoExpertSelection, err error) error {
-	if err != nil || !reflect.DeepEqual(s, next) {
+	if err != nil || s == nil || next == nil || (s.team == nil) != (next.team == nil) || s.plan == nil || next.plan == nil {
 		return ErrScopeDenied
 	}
+	if s.team != nil && (s.team.ID != next.team.ID || s.team.Revision != next.team.Revision || s.team.LeadAgentID != next.team.LeadAgentID) {
+		return ErrScopeDenied
+	}
+	if s.plan.Mode != next.plan.Mode || s.plan.MaxConcurrency != next.plan.MaxConcurrency || s.plan.TimeoutSeconds != next.plan.TimeoutSeconds {
+		return ErrScopeDenied
+	}
+	if s.team != nil {
+		before, _ := json.Marshal([]any{s.plan.Members, s.prompts})
+		after, _ := json.Marshal([]any{next.plan.Members, next.prompts})
+		if !slices.Equal(before, after) {
+			return ErrScopeDenied
+		}
+	}
+	live := make(map[string]bool, len(next.experts))
+	for _, expert := range next.experts {
+		live[expertHandle(expert)] = true
+	}
+	for _, expert := range s.experts {
+		if !live[expertHandle(expert)] {
+			return ErrScopeDenied
+		}
+	}
 	return nil
+}
+
+// Dynamic turns keep only selected handles under continuous review. A new
+// binding of a team to the lead also invalidates the unbound turn.
+func (b *octoExecutionBinding) expertChecks(catalog octoExpertDirectory, s *octoExpertSelection) (func(context.Context, string) error, func(context.Context) error) {
+	refs := make(map[string]oi.TeamExpertRef, len(s.experts))
+	for _, e := range s.experts {
+		refs[expertHandle(e)] = oi.TeamExpertRef{ID: e.ID, Revision: e.Revision}
+	}
+	var selected sync.Map
+	check := func(ctx context.Context, name string) error {
+		ref, ok := refs[name]
+		if !ok || ctx.Err() != nil {
+			return ErrScopeDenied
+		}
+		current, err := catalog.ResolveIMExpert(ctx, b.tenantID, b.accountID, b.expertScope(), b.msg.UserID, ref.ID, ref.Revision)
+		if err != nil || ctx.Err() != nil || expertHandle(current) != name {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	choose := func(ctx context.Context, name string) error {
+		if err := check(ctx, name); err != nil {
+			return err
+		}
+		selected.Store(name, true)
+		return nil
+	}
+	verify := func(ctx context.Context) error {
+		team, err := catalog.BoundIMTeam(ctx, b.tenantID, b.accountID, b.expertScope(), b.msg.UserID, b.agentID)
+		if err != nil || team != nil || ctx.Err() != nil {
+			return ErrScopeDenied
+		}
+		selected.Range(func(key, _ any) bool { err = check(ctx, key.(string)); return err == nil })
+		return err
+	}
+	return choose, verify
 }
 
 // Capture a private snapshot. Neither workers nor external adapters may
@@ -208,7 +294,11 @@ func (s *octoExpertSelection) localScope() []string {
 	var ids []string
 	if s != nil && s.plan != nil {
 		ids = []string{}
-		for _, m := range s.plan.Members {
+		members := s.plan.Members
+		if len(s.candidates) > 0 {
+			members = s.candidates
+		}
+		for _, m := range members {
 			for _, kb := range m.KnowledgeBaseIDs {
 				if !slices.Contains(ids, kb) {
 					ids = append(ids, kb)

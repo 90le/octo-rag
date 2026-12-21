@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sort"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -16,10 +18,11 @@ const ToolDelegateAgent = "delegate_agent"
 
 type memberDelegate struct {
 	BaseTool
-	registry *ToolRegistry
-	remote   types.Tool
-	local    bool
-	team     bool
+	registry    *ToolRegistry
+	remote      types.Tool
+	local       bool
+	team        bool
+	fixedRoster bool
 }
 
 // RegisterMemberDelegation only binds tools the current entry already owns.
@@ -34,45 +37,100 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	if _, err := r.GetTool(ToolDelegateAgent); err == nil {
 		return
 	}
-	desc := "按任务目标发现成员并委派。action=list 查看本轮可用能力。assign 或 followup 传 assignments 数组，每项提供 ref 和 question。只有员工明确要求外部成员办理时使用 intent=request，可省略 question，服务端绑定员工原题。不得更改请求、替员工增加授权或重办。"
+	// Child registries have only an upward mailbox. They never acquire a
+	// delegation surface, even if a caller also supplied a remote capability.
+	if mailbox, ok := r.tools["send_message"].(*CollaborationTool); ok && mailbox.binding != nil && mailbox.binding.Child != nil {
+		return
+	}
+	m := &memberDelegate{registry: r, remote: remote, local: hasLocal, team: team != nil, fixedRoster: hasLocal && len(worker.roster) > 0}
+	desc := "按目标委派。list 查看本轮能力和任务状态。"
 	if hasLocal {
-		desc += "内部成员用 internal:任务名，单项启动或追问。使用已有名单中的任务名，若未限定名单可自拟。wait 等待内部进展，interrupt 以 target 中的内部任务名停止。" + strings.NewReplacer("list_agents", "delegate_agent(action=list)", "spawn_agent", "delegate_agent(action=assign)", "followup_task", "delegate_agent(action=followup)").Replace(worker.Description())
+		desc += "内部任务每次一项，assign 启动，followup 追问。assignments 填 internal:任务名 和完整 question，成员不继承对话或附件。wait 等待更新，send_message 向 target 发送 message 而不启动新轮，interrupt 请求停止。expected_run_id 可防止操作过期。"
+		if m.fixedRoster {
+			roles := make([]map[string]string, 0, len(worker.roster))
+			for name, member := range worker.roster {
+				roles = append(roles, map[string]string{"ref": "internal:" + name, "role": member.Role})
+			}
+			sort.Slice(roles, func(i, j int) bool { return roles[i]["ref"] < roles[j]["ref"] })
+			raw, _ := json.Marshal(roles)
+			desc += "仅可使用以下名单，职责仅供参考。" + string(raw)
+		} else {
+			desc += "新任务名用小写字母开头，限小写字母、数字和下划线，最长 48 位。可用 agent_id 选择本工作区模板，省略时继承当前执行范围。"
+		}
 	}
 	if team != nil {
-		desc += "action=team 委派当前任务给绑定团队。" + team.Description()
+		desc += "team 委派给绑定团队。" + team.Description()
 	}
 	if remote != nil {
 		r.RegisterDeferredTool(remote)
-		// Keep legacy calls executable for previously recorded histories.
-		// A mixed turn advertises only one entry for member operations.
+		// Old names still execute for recorded histories. A mixed turn offers
+		// a single model-facing entry, including the local mailbox.
 		if hasLocal {
-			for _, name := range []string{"spawn_agent", "list_agents", "followup_task", "wait_agent", "interrupt_agent"} {
+			for _, name := range CollaborationToolNames {
 				r.deferred[name] = true
 			}
 		}
 		if team != nil {
 			r.deferred["consult_team"] = true
 		}
-		desc += "外部成员用本轮名片 ref，assign 返回结果后可用 followup 补问。cite 用 refs 数组明确记录最终采用的 source_ref。附件用 read_file 预览一个 ref，deliver_files 交付或 save_files 暂存，均用 refs 数组。" + remote.Description()
+		desc += "外部任务使用名片 ref，assign 或 followup 传 assignments，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
 	}
-	// Do not invite the model to wait on a team or worker which is not
-	// registered in this turn.
-	actions := []string{"list", "assign", "followup"}
-	if team != nil {
+	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
+	r.RegisterTool(m)
+}
+
+func (m *memberDelegate) schema() json.RawMessage {
+	actions := []string{"list"}
+	props := map[string]any{}
+	if m.team {
 		actions = append(actions, "team")
 	}
-	if hasLocal {
-		actions = append(actions, "wait", "interrupt")
+	if m.local || m.remote != nil {
+		actions = append(actions, "assign", "followup")
+		fields := map[string]any{
+			"ref":            map[string]any{"type": "string", "minLength": 1},
+			"question":       map[string]any{"type": "string"},
+			"continue_topic": map[string]any{"type": "boolean"},
+		}
+		required := []string{"ref"}
+		limit := 1
+		if m.remote != nil {
+			limit = 3
+			fields["intent"] = map[string]any{"type": "string", "enum": []string{"consult", "request"}}
+		} else {
+			required = append(required, "question")
+			fields["ref"] = map[string]any{"type": "string", "pattern": "^internal:.+"}
+		}
+		if m.local && !m.fixedRoster {
+			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "仅可在启动单个内部任务时指定。"}
+		}
+		batch := map[string]any{
+			"type": "array", "minItems": 1, "maxItems": limit,
+			"items": map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false},
+		}
+		if m.remote != nil {
+			// Only first-time external consultations can be batched.
+			batch["oneOf"] = json.RawMessage(`[{"maxItems":1},{"minItems":2,"items":{
+				"properties":{"ref":{"not":{"pattern":"^internal:"}},"continue_topic":{"enum":[false]},"intent":{"enum":["consult"]}},
+				"not":{"required":["agent_id"]}}}]`)
+		}
+		props["assignments"] = batch
 	}
-	if remote != nil {
+	if m.local {
+		actions = append(actions, "wait", "send_message", "interrupt")
+		for _, name := range []string{"target", "message", "expected_run_id"} {
+			props[name] = map[string]any{"type": "string"}
+		}
+		props["timeout_ms"] = map[string]any{"type": "integer", "minimum": 1000, "maximum": 60000, "default": 30000}
+	}
+	if m.remote != nil {
 		actions = append(actions, "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files")
+		props["offset"] = map[string]any{"type": "integer", "minimum": 0}
+		props["refs"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "items": map[string]any{"type": "string"}}
 	}
-	enum, _ := json.Marshal(actions)
-	schema := json.RawMessage(`{"type":"object","properties":{
- "action":{"type":"string","enum":` + string(enum) + `},
- "assignments":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"continue_topic":{"type":"boolean"},"intent":{"type":"string","enum":["consult","request"]}},"required":["ref"],"additionalProperties":false}},
- "offset":{"type":"integer","minimum":0},"target":{"type":"string"},"expected_run_id":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`)
-	r.RegisterTool(&memberDelegate{BaseTool: NewBaseTool(ToolDelegateAgent, desc, schema), registry: r, remote: remote, local: hasLocal, team: team != nil})
+	props["action"] = map[string]any{"type": "string", "enum": actions}
+	raw, _ := json.Marshal(map[string]any{"type": "object", "properties": props, "additionalProperties": false})
+	return raw
 }
 
 type memberOperation struct {
@@ -80,11 +138,14 @@ type memberOperation struct {
 	Action      string `json:"action,omitempty"`
 	Assignments []struct {
 		Ref      string `json:"ref"`
+		AgentID  string `json:"agent_id,omitempty"`
 		Question string `json:"question"`
 		Intent   string `json:"intent,omitempty"`
 		Continue bool   `json:"continue_topic,omitempty"`
 	} `json:"assignments,omitempty"`
 	Target   string   `json:"target,omitempty"`
+	Message  string   `json:"message,omitempty"`
+	Timeout  *int     `json:"timeout_ms,omitempty"`
 	Expected string   `json:"expected_run_id,omitempty"`
 	Refs     []string `json:"refs,omitempty"`
 }
@@ -99,7 +160,12 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF {
 		return bad()
 	}
-	if op.Offset != nil && op.Action != "read_original" {
+	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
+		return MemberFailure("denied", "none"), nil
+	}
+	if op.Timeout != nil && op.Action != "wait" || op.Message != "" && op.Action != "send_message" ||
+		op.Target != "" && op.Action != "send_message" && op.Action != "interrupt" ||
+		op.Offset != nil && (op.Action != "read_original" || *op.Offset < 0) {
 		return bad()
 	}
 	call := func(name string, in any) (*types.ToolResult, error) {
@@ -112,60 +178,99 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			return MemberExecutionFailure(err), nil
 		}
 		if result != nil && !result.Success && result.Data["code"] == nil && result.Suspend == nil && err == nil {
-			if name == "consult_team" || name == ToolConsultProduct {
-				return MemberFailure("unknown", "unknown"), nil
+			// A legacy tool may return a plain error instead of a typed
+			// cause. Expose only documented, non-sensitive diagnostics.
+			if known := knownMemberFailure(result.Error); known != nil {
+				return known, nil
 			}
-			return MemberFailure("invalid", "none"), nil
+			return MemberFailure("unknown", "unknown"), nil
 		}
 		return result, err
 	}
 	if m.remote != nil {
 		meta, ok := ToolExecFromContext(ctx)
-		if !ok || meta == nil || ProductConsultationFromContext(ctx, meta.SessionID) != m.remote {
+		if !ok || meta == nil || ProductConsultationFromContext(ctx, meta.SessionID) != m.remote || m.registry.tools[ToolConsultProduct] != m.remote {
 			return MemberFailure("denied", "none"), nil
 		}
 	}
-	if (op.Action == "list" || op.Action == "team" || op.Action == "wait" || op.Action == "interrupt") && (len(op.Assignments) > 0 || len(op.Refs) > 0) {
-		return bad()
+	switch op.Action {
+	case "list", "team", "wait", "interrupt", "send_message":
+		if len(op.Assignments) > 0 || len(op.Refs) > 0 {
+			return bad()
+		}
 	}
 	switch op.Action {
 	case "list":
-		info := m.Description()
+		if op.Expected != "" {
+			return bad()
+		}
+		// Capability cards and the roster were already in the function
+		// description. Return only live state and available operation groups.
+		info := map[string]any{"internal": m.local, "external": m.remote != nil, "team": m.team}
 		if m.local {
 			local, err := call("list_agents", struct{}{})
 			if err != nil || local == nil || !local.Success {
 				return local, err
 			}
-			info += "\n" + local.Output
+			info["members"] = json.RawMessage(local.Output)
 		}
-		return &types.ToolResult{Success: true, Output: info}, nil
+		raw, err := json.Marshal(info)
+		if err != nil {
+			return MemberFailure("unknown", "unknown"), nil
+		}
+		return &types.ToolResult{Success: true, Output: string(raw)}, nil
 	case "team":
-		if !m.team || len(op.Assignments) > 0 {
+		if !m.team || op.Expected != "" {
 			return bad()
 		}
 		return call("consult_team", struct{}{})
-	case "wait", "interrupt":
-		if !m.local {
+	case "wait":
+		if !m.local || !IsDelegateWait(args) {
 			return bad()
 		}
-		if op.Action == "wait" {
-			return call("wait_agent", struct{}{})
+		return call("wait_agent", struct {
+			Timeout *int `json:"timeout_ms,omitempty"`
+		}{op.Timeout})
+	case "interrupt", "send_message":
+		name := strings.TrimPrefix(op.Target, "internal:")
+		if !m.local || strings.TrimSpace(name) == "" || name == "/root" {
+			return bad()
 		}
-		return call("interrupt_agent", map[string]string{"target": strings.TrimPrefix(op.Target, "internal:"), "expected_run_id": op.Expected})
+		input := map[string]string{"target": name, "expected_run_id": op.Expected}
+		if op.Action == "send_message" {
+			if strings.TrimSpace(op.Message) == "" {
+				return bad()
+			}
+			input["message"] = op.Message
+			return call("send_message", input)
+		}
+		return call("interrupt_agent", input)
 	case "", "assign", "followup":
-		if len(op.Assignments) == 0 || len(op.Assignments) > 3 || len(op.Refs) > 0 {
+		if len(op.Assignments) == 0 || len(op.Assignments) > 3 || len(op.Refs) > 0 ||
+			(op.Action == "followup" && len(op.Assignments) != 1) {
 			return bad()
 		}
 		for i, a := range op.Assignments {
 			if strings.HasPrefix(a.Ref, "internal:") {
 				name := strings.TrimPrefix(a.Ref, "internal:")
-				if !m.local || len(op.Assignments) != 1 || name == "" || strings.TrimSpace(a.Question) == "" || a.Intent == "request" {
+				if !m.local || len(op.Assignments) != 1 || name == "" || name == "/root" ||
+					strings.TrimSpace(a.Question) == "" || (a.Intent != "" && a.Intent != "consult") {
 					return bad()
 				}
 				if op.Action == "followup" || a.Continue {
+					if a.AgentID != "" {
+						return bad()
+					}
 					return call("followup_task", map[string]string{"target": name, "message": a.Question, "expected_run_id": op.Expected})
 				}
-				return call("spawn_agent", map[string]string{"task_name": name, "message": a.Question})
+				if op.Expected != "" || len(a.AgentID) > 64 || (m.fixedRoster && a.AgentID != "") {
+					return bad()
+				}
+				return call("spawn_agent", map[string]string{"task_name": name, "message": a.Question, "agent_id": a.AgentID})
+			}
+			if a.AgentID != "" || strings.TrimSpace(a.Ref) == "" || (a.Intent != "" && a.Intent != "request" && a.Intent != "consult") ||
+				(a.Continue && len(op.Assignments) > 1) {
+				return bad()
 			}
 			if op.Action == "followup" {
 				op.Assignments[i].Continue = true
@@ -173,7 +278,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		op.Action = "assign"
 	case "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files":
-		if len(op.Assignments) > 0 || len(op.Refs) == 0 {
+		if len(op.Assignments) > 0 || len(op.Refs) == 0 || len(op.Refs) > 32 {
 			return bad()
 		}
 	default:
@@ -182,8 +287,43 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if m.remote == nil {
 		return MemberFailure("denied", "none"), nil
 	}
-	if op.Target != "" || op.Expected != "" {
+	if op.Expected != "" {
 		return bad()
 	}
 	return call(ToolConsultProduct, op)
+}
+
+// IsDelegateWait permits only a wait action and an optional bounded timeout.
+// Check duplicate keys before creating or resuming a durable wait: ordinary
+// struct decoding would accept a second action and discard the first.
+func IsDelegateWait(raw json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	var action, timeout bool
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch key {
+		case "action":
+			var value string
+			if action || d.Decode(&value) != nil || value != "wait" {
+				return false
+			}
+			action = true
+		case "timeout_ms":
+			var value int
+			if timeout || d.Decode(&value) != nil || value < 1000 || value > 60000 {
+				return false
+			}
+			timeout = true
+		default:
+			return false
+		}
+	}
+	token, err := d.Token()
+	return action && err == nil && token == json.Delim('}') && d.Decode(new(any)) == io.EOF
 }

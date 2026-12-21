@@ -1264,6 +1264,7 @@ const sandboxPanel = useChatSandboxPanel();
 // session. Use the same routing condition for opening and rendering the drawer.
 const useArtifactDrawer = computed(() => props.artifactsInDrawer || props.embeddedMode || props.readOnly || props.channelArtifact || !sandboxPanel);
 const artifactList = computed(() => {
+  if (props.session?.collaborationStatus?.no_files) return [];
   const list = ((props.session?.artifacts as any[]) || []);
   return list.map((a, i) => ({ index: i, ...a }));
 });
@@ -1275,7 +1276,7 @@ const liveArtifacts = computed(() => artifactList.value.filter((a) => !a.deleted
 const hasArtifacts = computed(() => liveArtifacts.value.length > 0);
 const artifactCount = computed(() => liveArtifacts.value.length);
 const { artifactArrived, onArtifactArriveEnd } = useArtifactArriveMotion(artifactCount);
-const artifactsCollecting = computed(() => isCollectingSkillArtifacts(props.session as any));
+const artifactsCollecting = computed(() => !props.session?.collaborationStatus?.no_files && isCollectingSkillArtifacts(props.session as any));
 const artifactButtonCollecting = computed(() => artifactsCollecting.value && !hasArtifacts.value);
 const sessionIdForArtifacts = computed(() => props.sessionId ?? '');
 const messageIdForArtifacts = computed(() =>
@@ -1687,6 +1688,11 @@ const applyTeamStatus = (status: CollaborationStatus) => {
   const row = props.session;
   if (!canInspectTeam.value || row.collaborationStatus?.group_id !== status.group_id) return;
   row.collaborationStatus = mergeCollaborationStatus(row.collaborationStatus, status);
+  if (row.collaborationStatus?.no_files) {
+    row.artifacts = [];
+    row.artifactsCollecting = false;
+    row.artifactsPendingCount = 0;
+  }
 };
 const openChildTask = (task: ReturnType<typeof collaborationTasks>[number]) => {
   if (!canInspectTeam.value || !task.sessionId) return;

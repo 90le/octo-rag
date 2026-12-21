@@ -2,9 +2,12 @@ package collaboration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,4 +39,79 @@ func TestFixedTeamOnlyCurrentPlannerCanSpawn(t *testing.T) {
 	require.ErrorIs(t, g.guardFixedBatch(decision("planner", 0), requests), ErrBudgetExceeded)
 	g.FixedTeam.Handoff = "done"
 	require.ErrorIs(t, g.guardFixedBatch(decision("planner", 0), requests), ErrConflict)
+}
+
+func TestFixedTeamRejectsTransitiveCyclesAndUnsatisfiablePlans(t *testing.T) {
+	plan := FixedTeamPlan{ID: "team", Revision: 1, Entry: "entry", Seats: map[string]FixedSeat{}}
+	for _, name := range []string{"writer", "reviewer", "checker"} {
+		plan.Seats[name] = FixedSeat{Target: MemberRef{Ref: name, Version: 1}, Optional: true}
+	}
+	deps := func(name string, depends ...string) {
+		seat := plan.Seats[name]
+		seat.Dependencies = depends
+		plan.Seats[name] = seat
+	}
+	deps("writer", "checker")
+	deps("reviewer", TeamSeat{ReviewOf: "writer"}.Dependencies()...)
+	require.True(t, plan.valid())
+	deps("checker", "reviewer")
+	require.False(t, plan.valid(), "an optional cycle must fail too")
+	deps("checker", "missing")
+	require.False(t, plan.valid())
+	deps("checker")
+	deps("writer", "checker", "checker")
+	require.False(t, plan.valid())
+	deps("writer", "checker")
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("vendor_%d", i)
+		plan.Seats[name] = FixedSeat{Target: MemberRef{Kind: MemberOctoProduct, Ref: name, Version: 1}}
+	}
+	require.False(t, plan.valid(), "a fourth mandatory product cannot be bound")
+}
+
+func TestFixedTeamCoordinatorRunFencesFailureAndProjection(t *testing.T) {
+	store, scope := testStore(t)
+	scope.ID = "fixed-run"
+	scope.SessionID = "fixed-parent"
+	ctx := t.Context()
+	rt := New(store, nil)
+	b, err := rt.AcquireLocalParent(ctx, scope)
+	require.NoError(t, err)
+	defer b.End(false)
+	require.NoError(t, rt.ConfigureLocal(ctx, scope, b.ParentOwner, &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "work"}}}))
+	plan := FixedTeamPlan{ID: "team", Revision: 1, Entry: "entry", Seats: map[string]FixedSeat{"work": {Target: MemberRef{Ref: "member", Version: 1}}}}
+	require.NoError(t, b.BindFixedTeam(ctx, plan))
+	d := FixedDecision{Actor: "entry", Revision: read(t, store, scope).PlanRevision, CoordinatorRunID: "private-run"}
+	require.NoError(t, b.StartFixedCoordinator(ctx, d, nil))
+	other := d
+	other.CoordinatorRunID = "stale"
+	require.ErrorIs(t, b.FailFixedCoordinator(ctx, other, context.Canceled), ErrConflict)
+	require.ErrorIs(t, b.ReturnFixedTeam(ctx, other, 0, "stale"), ErrConflict)
+	require.NoError(t, b.FailFixedCoordinator(ctx, d, fmt.Errorf("private upstream details: %w", ErrModelBudget)))
+	g := read(t, store, scope)
+	record := g.FixedTeam.CoordinatorRun
+	require.Equal(t, "failed", record.Status)
+	require.Equal(t, "model_budget", record.ErrorCode)
+	require.False(t, record.FinishedAt.IsZero())
+	require.Empty(t, g.Members)
+	require.Empty(t, g.Events)
+	data, err := json.Marshal(g)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private upstream details")
+	data, err = json.Marshal(g.StatusView())
+	require.NoError(t, err)
+	require.NotContains(t, string(data), d.CoordinatorRunID)
+	require.ErrorIs(t, b.ReturnFixedTeam(ctx, d, g.NextSequence, "late"), ErrConflict)
+}
+
+func TestFixedTeamDistinctProductLimitSpansBatches(t *testing.T) {
+	ref := MemberRef{Ref: "next", Version: 1, Kind: MemberOctoProduct}
+	team := &FixedTeamState{Plan: FixedTeamPlan{Entry: "entry", Seats: map[string]FixedSeat{"new": {Target: ref, Optional: true}}}, SharedBudget: true}
+	g := &Group{Status: "active", ParentOwner: "owner", ParentLease: time.Now().Add(time.Minute), FixedTeam: team}
+	for i := 0; i < FixedProductLimit; i++ {
+		g.Members = append(g.Members, &Member{Name: fmt.Sprintf("product_%d", i), Target: MemberRef{Kind: MemberOctoProduct, Ref: fmt.Sprintf("bound%d", i), Version: 1}})
+	}
+	ctx := context.WithValue(t.Context(), parentOwnerKey{}, "owner")
+	ctx = context.WithValue(ctx, fixedDecisionKey{}, FixedDecision{Actor: "entry"})
+	require.ErrorIs(t, g.guardFixedBatch(ctx, []SpawnRequest{{Name: "new", Target: ref}}), ErrBudgetExceeded)
 }

@@ -1,7 +1,10 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { controlCollaborationTask, getCollaborationStatus } from '@/api/chat/collaborationControl'
+import {
+  cancelCollaboration, controlCollaborationTask, getCollaborationStatus, reviseCollaborationGoals,
+  type GoalRevision,
+} from '@/api/chat/collaborationControl'
 import type { CollaborationAction, CollaborationStatus, CollaborationTaskStatus } from '@/api/chat/streamTypes'
-import { MAX_TAKEOVER_BYTES, sameControl, takeoverBytes, taskDetails } from '@/utils/teamActivity'
+import { canKeepTask, MAX_TAKEOVER_BYTES, sameControl, sameTeamControls, takeoverBytes, taskDetails, taskErrorCode } from '@/utils/teamActivity'
 
 export interface TeamActivityScope {
   sessionId: string
@@ -10,6 +13,13 @@ export interface TeamActivityScope {
   parentDone: boolean
   expanded: boolean
 }
+
+type TeamWrite =
+  | { kind: 'cancel'; expected: number }
+  | { kind: 'goal'; revision: GoalRevision }
+  | { kind: 'task'; task: CollaborationTaskStatus; action: CollaborationAction }
+
+type GroupDraft = { kind: 'goal' | 'cancel'; expected: number; snapshot: CollaborationStatus }
 
 /** One panel is keyed to one viewer, workspace, conversation and group.
  * SSE carries live activity. Read private details only while expanded and
@@ -25,6 +35,41 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
   const actionsFor = (id: string) => scope.parentDone ? [] : details.value.get(id)?.actions || []
   const canSubmit = computed(() => !!editing.value && !busy.value && size.value > 0
     && size.value <= MAX_TAKEOVER_BYTES && actionsFor(editing.value.id).includes('takeover'))
+  const groupDraft = shallowRef<GroupDraft>()
+  const keep = ref<string[]>([])
+  const noFiles = ref(false)
+  const requiresText = computed(() => authorized.value?.no_files === true)
+  const active = computed(() => {
+    const current = scope.snapshot
+    const verified = authorized.value
+    return !!verified && scope.expanded && !scope.parentDone && current.status === 'active'
+      && verified.status === 'active' && verified.group_id === current.group_id
+      && current.tasks.length > 0 && verified.revision <= current.revision && verified.tasks.length === current.tasks.length
+      && (current.plan_revision === undefined || verified.plan_revision === current.plan_revision)
+      && current.tasks.every(task => details.value.has(task.id)
+        && verified.tasks.some(other => sameControl(task, other) && task.status === other.status))
+  })
+  const canCancel = computed(() => active.value && authorized.value?.can_cancel === true)
+  const canRevise = computed(() => active.value && authorized.value?.can_revise_goals === true
+    && Number.isSafeInteger(authorized.value.plan_revision) && authorized.value.plan_revision! >= 0)
+  const keepable = computed(() => authorized.value?.tasks.filter(canKeepTask) || [])
+  const canConfirm = computed(() => {
+    const pending = groupDraft.value
+    if (!pending || busy.value || !sameTeamControls(scope.snapshot, pending.snapshot)) return false
+    if (pending.kind === 'cancel') return canCancel.value
+    return canRevise.value && pending.expected === authorized.value?.plan_revision
+      && size.value > 0 && size.value <= MAX_TAKEOVER_BYTES
+      && keep.value.every(id => keepable.value.some(task => task.id === id))
+  })
+  const errorCodes = computed(() => {
+    const codes = new Map<string, string>()
+    for (const task of authorized.value?.tasks || []) {
+      const code = taskErrorCode(task)
+      if (code && details.value.has(task.id) && scope.snapshot.tasks.some(item =>
+        sameControl(item, task) && item.status === task.status)) codes.set(task.id, code)
+    }
+    return codes
+  })
   let controller: AbortController | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let closed = false
@@ -38,11 +83,36 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
   function cancelDraft() {
     draft.value = ''
     editing.value = undefined
+    groupDraft.value = undefined
+    keep.value = []
+    noFiles.value = false
   }
 
   function startDraft(id: string) {
-    if (busy.value || editing.value || !actionsFor(id).includes('takeover')) return
+    if (busy.value || editing.value || groupDraft.value || !actionsFor(id).includes('takeover')) return
     editing.value = scope.snapshot.tasks.find(task => task.id === id)
+  }
+
+  function startGroup(kind: 'goal' | 'cancel') {
+    if (busy.value || editing.value || groupDraft.value) return
+    if (kind === 'cancel' ? !canCancel.value : !canRevise.value) return
+    groupDraft.value = { kind, snapshot: scope.snapshot,
+      expected: kind === 'cancel' ? scope.snapshot.revision : authorized.value!.plan_revision! }
+    if (kind === 'goal') {
+      keep.value = keepable.value.map(task => task.id)
+      noFiles.value = requiresText.value
+    }
+  }
+
+  function confirmGroup() {
+    const pending = groupDraft.value
+    if (!pending || !canConfirm.value) return
+    if (pending.kind === 'cancel') return request({ kind: 'cancel', expected: pending.expected })
+    return request({ kind: 'goal', revision: {
+      expected: pending.expected, goal: draft.value, no_files: requiresText.value || noFiles.value,
+      keep: keepable.value.filter(task => keep.value.includes(task.id))
+        .map(task => ({ task_id: task.id, run_id: task.run_id })),
+    } })
   }
 
   function accept(snapshot: CollaborationStatus) {
@@ -59,26 +129,35 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
     if (scope.expanded) authorized.value = snapshot
     if (snapshot.revision > scope.snapshot.revision) {
       // Component events and the shared message model carry public fields only.
-      merge({ ...snapshot, tasks: snapshot.tasks.map(({ usage: _usage, ...task }) => task) })
+      merge({ group_id: snapshot.group_id, revision: snapshot.revision, status: snapshot.status,
+        ...(snapshot.plan_revision === undefined ? {} : { plan_revision: snapshot.plan_revision }),
+        ...(snapshot.no_files === true ? { no_files: true } : {}),
+        tasks: snapshot.tasks.map(({ usage: _usage, error: _error, ...task }) => task) })
     }
   }
 
-  async function request(task?: CollaborationTaskStatus, action?: CollaborationAction) {
+  async function request(write?: TeamWrite) {
     if (closed || busy.value || !scope.expanded) return
     clearTimeout(refreshTimer)
     const sessionId = scope.sessionId
     const groupId = scope.snapshot.group_id
     const abort = new AbortController()
     controller = abort
-    busy.value = action ? 'write' : 'read'
+    busy.value = write ? 'write' : 'read'
     if (notice.value !== 'denied') notice.value = ''
     let conflict = false
     try {
-      const next = task && action
-        ? await controlCollaborationTask(sessionId, groupId, task, action, draft.value, abort.signal)
-        : await getCollaborationStatus(sessionId, groupId, abort.signal)
+      let next: CollaborationStatus
+      if (!write) next = await getCollaborationStatus(sessionId, groupId, abort.signal)
+      else if (write.kind === 'task') {
+        next = await controlCollaborationTask(sessionId, groupId, write.task, write.action, draft.value, abort.signal)
+      } else if (write.kind === 'cancel') {
+        next = await cancelCollaboration(sessionId, groupId, write.expected, abort.signal)
+      } else {
+        next = await reviseCollaborationGoals(sessionId, groupId, write.revision, abort.signal)
+      }
       if (closed || abort.signal.aborted) return
-      if (action === 'takeover') cancelDraft()
+      if (write) cancelDraft()
       accept(next)
     } catch (error: unknown) {
       if (closed || abort.signal.aborted) return
@@ -87,13 +166,14 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
       if ([401, 403, 404].includes(status) || notice.value === 'denied') {
         cancelDraft()
         notice.value = 'denied'
-      } else if (action && status === 409) {
+      } else if (write && status === 409) {
         conflict = true
         cancelDraft()
       } else {
         // An interrupted response may already have changed the run. Require a
         // successful status read before enabling another action. Never replay.
-        notice.value = action ? 'controlError' : 'loadError'
+        if (write) cancelDraft()
+        notice.value = write ? 'controlError' : 'loadError'
       }
     } finally {
       if (controller === abort) {
@@ -111,9 +191,9 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
 
   function perform(id: string, action: CollaborationAction) {
     const task = scope.snapshot.tasks.find(item => item.id === id)
-    if (!task || !actionsFor(id).includes(action)) return
+    if (groupDraft.value || !task || !actionsFor(id).includes(action)) return
     if (action === 'takeover' && (!sameControl(task, editing.value) || !canSubmit.value)) return
-    return request(task, action)
+    return request({ kind: 'task', task, action })
   }
 
   function clear() {
@@ -134,9 +214,12 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
     else void request()
   }, { immediate: true })
 
-  watch(() => JSON.stringify([scope.snapshot.status, scope.parentDone, ...scope.snapshot.tasks.map(task =>
-    [task.id, task.run_id, task.session_id, task.prompt_id, task.status, task.control_version, task.actions])]), () => {
-    if (!scope.expanded || closed) return
+  watch([() => scope.snapshot, () => scope.parentDone], ([next, done], [prev, wasDone]) => {
+    if (!scope.expanded || closed || (done === wasDone && sameTeamControls(next, prev))) return
+    if (groupDraft.value && busy.value !== 'write') {
+      cancelDraft()
+      notice.value = 'stale'
+    }
     if (editing.value && (scope.parentDone || !scope.snapshot.tasks.some(task =>
       sameControl(task, editing.value) && task.actions?.includes('takeover')))) cancelDraft()
     if (busy.value) refreshAfterRequest = true
@@ -148,5 +231,6 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
     clear()
   })
   return { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft,
-    perform, refresh: () => request() }
+    perform, refresh: () => request(), canCancel, canRevise, canConfirm, groupDraft, keep, noFiles,
+    requiresText, keepable, errorCodes, startGroup, confirmGroup }
 }

@@ -15,7 +15,7 @@ import (
 // SetModelBudget binds only the model selected and approved by the server.
 // A planner shares the budget but is not itself the entry.
 func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
-	if b != nil && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
+	if b != nil && (!entry || !b.Solo()) && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
 		// Do not mutate a stored or inherited configuration.
 		cfg := *e.config
 		cfg.MaxIterations = collaboration.MaxTeamModelCalls
@@ -46,6 +46,82 @@ func (e *AgentEngine) SetTeamFallbacks(candidates []TeamFallback) {
 	}
 }
 
+// Keep the compactor's cut points, own retries, and watchdog unchanged. The
+// budget is attached after engine construction, so resolve it at call time.
+type summaryDelegate = chat.Chat
+
+type chargedSummaryModel struct {
+	summaryDelegate
+	engine *AgentEngine
+}
+
+func (e *AgentEngine) summaryModel() chat.Chat {
+	if e.chatModel == nil {
+		return nil
+	}
+	return &chargedSummaryModel{summaryDelegate: e.chatModel, engine: e}
+}
+
+// Every history summary, split-turn prefix and retry is a separate provider
+// call. Do not route them through the planner's fallback or retry loop.
+func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	e := m.engine
+	budget := e.modelBudget
+	if budget == nil {
+		return m.summaryDelegate.ChatStream(ctx, messages, opts)
+	}
+	if (!e.modelBudgetEntry || !budget.Solo()) && e.modelCalls >= e.teamIterationLimit() {
+		return nil, collaboration.ErrModelBudget
+	}
+	model := e.chatModel
+	id, err := budget.ReserveContext(ctx, model.GetModelID(), e.modelBudgetEntry)
+	if err != nil {
+		return nil, err
+	}
+	e.modelCalls++
+	stream, err := model.ChatStream(ctx, messages, opts)
+	if err != nil || stream == nil {
+		budget.Settle(id, nil)
+		return stream, err
+	}
+	out := make(chan types.StreamResponse)
+	go func() {
+		var usage *types.TokenUsage
+		defer close(out)
+		defer func() { budget.Settle(id, usage) }()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-stream:
+				if !ok {
+					return
+				}
+				if chunk.Usage != nil {
+					value := *chunk.Usage
+					usage = &value
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case out <- chunk:
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (e *AgentEngine) teamIterationLimit() int {
+	if e.config == nil {
+		return 0
+	}
+	if n := e.config.MaxIterations; n > 0 && n < collaboration.MaxTeamModelCalls {
+		return n
+	}
+	return collaboration.MaxTeamModelCalls
+}
+
 // Only the first stream can retry, and only before accepting a channel.
 // Once a stream has opened, output or a tool action may have escaped.
 func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, int, error) {
@@ -53,12 +129,32 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
 		return ch, 0, err
 	}
+	// A Web or optional entry is still a single agent until it delegates.
+	// Keep its normal overflow/protocol/retry handling and iteration limit;
+	// each actual provider start, including a retry, still consumes a slot.
+	if e.modelBudgetEntry && e.modelBudget.Solo() {
+		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), true)
+		if err != nil {
+			return nil, 0, err
+		}
+		e.modelCalls++
+		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		if err != nil || ch == nil {
+			e.modelBudget.Settle(id, nil)
+			if err == nil {
+				err = errors.New("model returned no stream")
+			}
+			return nil, 0, err
+		}
+		return ch, id, nil
+	}
+	iterationLimit := e.teamIterationLimit()
 	initial := e.modelCalls == 0 && ctx.Value(recoveryAnswerHoldKey{}) == nil
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		if e.config == nil || e.modelCalls >= e.config.MaxIterations {
+		if e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}
 		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), e.modelBudgetEntry)
@@ -74,7 +170,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err == nil {
 			return nil, 0, errors.New("model returned no stream")
 		}
-		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= e.config.MaxIterations {
+		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= iterationLimit {
 			return nil, 0, err
 		}
 		if e.modelCalls >= 2 {

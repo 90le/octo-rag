@@ -78,20 +78,24 @@ type Group struct {
 	Goals           *GoalPlan   `json:"goals,omitempty"`
 	SuccessorID     string      // durable admission for a subsequent human turn
 	ParentMessageID string
+	ModelAccount    *ModelAccount `json:"model_account,omitempty"`
+	EntryReserve    int           `json:"entry_reserve,omitempty"`
+	RootStartedAt   time.Time     `json:"root_started_at,omitzero"`
 	ParentOwner     string
 	ParentLease     time.Time
 	ParentWait      *ParentWait
 	// ParentClosePending keeps interrupted/expired parents recoverable until their transcript and stream are closed.
-	ParentClosePending bool
-	RootQuery          string
-	FixedTeam          *FixedTeamState `json:"fixed_team,omitempty"`
-	Scope              Scope
-	Status             string
-	Members            []*Member
-	Events             []Event
-	Requests           map[string]string
-	NextSequence       int64
-	Deadline           time.Time
+	ParentClosePending    bool
+	ParentCancelRequested bool
+	RootQuery             string
+	FixedTeam             *FixedTeamState `json:"fixed_team,omitempty"`
+	Scope                 Scope
+	Status                string
+	Members               []*Member
+	Events                []Event
+	Requests              map[string]string
+	NextSequence          int64
+	Deadline              time.Time
 	// The roster is immutable after first admission. Limits may only decrease.
 	// LocalOwner binds channel work to a runtime with an in-memory capability.
 	Configured bool                       `json:"configured,omitempty"`
@@ -249,9 +253,11 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 	if scope.ID == "" || scope.SessionID == "" || scope.UserID == "" || scope.TenantID == 0 {
 		return ErrScope
 	}
+	now := time.Now()
 	g := Group{
-		Scope: scope, Status: "active", Members: members,
-		Requests: map[string]string{}, Deadline: time.Now().Add(collaborationHorizon),
+		RootStartedAt: now,
+		Scope:         scope, Status: "active", Members: members,
+		Requests: map[string]string{}, Deadline: now.Add(collaborationHorizon),
 		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
 		OriginDigest: origin,
 	}

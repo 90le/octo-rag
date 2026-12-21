@@ -190,7 +190,11 @@ export interface CollaborationUsage {
   currency?: string
 }
 
+export type CollaborationError = 'failed' | 'timed_out' | 'output_limit' | 'uncertain' | 'cancelled' | 'budget_exhausted'
+
 export interface CollaborationTaskStatus {
+  /** A public reason code, never a provider diagnostic. */
+  error?: CollaborationError
   id: string
   name: string
   display_name?: string
@@ -210,6 +214,10 @@ export interface CollaborationTaskStatus {
 }
 
 export interface CollaborationStatus {
+  plan_revision?: number
+  can_cancel?: boolean
+  can_revise_goals?: boolean
+  no_files?: boolean
   group_id: string
   revision: number
   status?: 'active' | 'cancelling' | 'cancelled' | 'completed'

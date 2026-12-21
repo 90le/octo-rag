@@ -45,7 +45,14 @@ func localParentExpired(g *Group, now time.Time) bool {
 // Configure freezes a Web turn's policy under its active parent lease before
 // delegation. A resumed parent must continue with the original snapshot.
 func (r *Runtime) Configure(ctx context.Context, s Scope, owner string, cfg *types.CollaborationConfig) error {
-	return r.configure(ctx, s, owner, cfg.Clone(), "")
+	cfg = cfg.Clone()
+	if cfg == nil {
+		cfg = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	}
+	if cfg.TimeoutSeconds == 0 {
+		cfg.TimeoutSeconds = 600
+	}
+	return r.configure(ctx, s, owner, cfg, "")
 }
 
 // ConfigureLocal binds the parent acquired by AcquireLocalParent to channel
@@ -80,7 +87,7 @@ func (r *Runtime) configure(ctx context.Context, s Scope, owner string, cfg *typ
 		size = len(data)
 	}
 	return r.Store.Change(ctx, s, func(g *Group) error {
-		if g.Status != "active" {
+		if g.Status != "active" || g.deadlineReached(time.Now()) {
 			return ErrClosed
 		}
 		if owner == "" || g.ParentOwner != owner || !time.Now().Before(g.ParentLease) {
@@ -88,6 +95,22 @@ func (r *Runtime) configure(ctx context.Context, s Scope, owner string, cfg *typ
 		}
 		if g.LocalOwner != local {
 			return ErrScope
+		}
+		if local == "" {
+			limit := r.webLimit()
+			g.tightenModelBudget(limit, entrySlots(limit, r.EntryReserve))
+		}
+		// Tighten against the original start, never against a heartbeat.
+		// A pre-upgrade group keeps its earlier durable deadline.
+		if cfg != nil && cfg.TimeoutSeconds > 0 {
+			started := g.RootStartedAt
+			if started.IsZero() {
+				started = time.Now()
+			}
+			until := started.Add(time.Duration(cfg.TimeoutSeconds) * time.Second)
+			if g.Deadline.IsZero() || until.Before(g.Deadline) {
+				g.Deadline = until
+			}
 		}
 		if g.Configured || currentTurnMemberCount(g) != 0 {
 			if cfg != nil && cfg.Mode == types.CollaborationModeOff &&
@@ -148,7 +171,7 @@ func (r *Runtime) admission(g *Group) error {
 	if !r.canAccess(g) || g.Rebinding || (g.LocalOwner != "" && !g.Configured) {
 		return ErrScope
 	}
-	if g.Status != "active" || localParentExpired(g, time.Now()) ||
+	if g.Status != "active" || g.deadlineReached(time.Now()) || localParentExpired(g, time.Now()) ||
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) {
 		return ErrClosed
 	}
@@ -172,6 +195,10 @@ func (v *Run) startTimeout(g *Group, now time.Time) {
 	// A continuation cannot reset the budget by asking for another approval.
 	if v.StartedAt == nil {
 		v.StartedAt = &now
+	}
+	if !g.Deadline.IsZero() && (v.Deadline == nil || g.Deadline.Before(*v.Deadline)) {
+		deadline := g.Deadline
+		v.Deadline = &deadline
 	}
 	if g.Config != nil && g.Config.TimeoutSeconds > 0 {
 		deadline := v.StartedAt.Add(time.Duration(g.Config.TimeoutSeconds) * time.Second)

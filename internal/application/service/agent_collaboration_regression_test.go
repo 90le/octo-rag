@@ -228,6 +228,10 @@ func (s *parentClosureStreams) AppendEvent(
 	return s.childTestStreams.AppendEvent(ctx, session, message, e)
 }
 
+func (s *parentClosureStreams) GetEvents(_ context.Context, _, _ string, from int) ([]interfaces.StreamEvent, int, error) {
+	return s.events[from:], len(s.events), nil
+}
+
 type parentClosureMessages struct {
 	*collaborationMessages
 	fail bool
@@ -266,7 +270,9 @@ func TestExpiredParentClosurePreservesTranscriptAndRetriesStream(t *testing.T) {
 	require.ErrorContains(t, s.finishInterruptedParent(ctx, b), "delivery unavailable")
 	msg, err := messages.GetMessage(ctx, scope.SessionID, scope.ID)
 	require.NoError(t, err)
-	require.True(t, msg.IsCompleted)
+	require.False(t, msg.IsCompleted)
+	require.True(t, msg.IsFallback)
+	require.Equal(t, types.MessageRunStateFailed, msg.RunState)
 	require.Contains(t, msg.Content, "saved progress")
 	require.Contains(t, msg.Content, "超过执行时限")
 	require.Len(t, msg.AgentSteps, 1)
@@ -274,7 +280,12 @@ func TestExpiredParentClosurePreservesTranscriptAndRetriesStream(t *testing.T) {
 	require.NoError(t, s.finishInterruptedParent(ctx, b))
 	require.Len(t, messages.saved, 2, "retry must not overwrite or duplicate the saved answer")
 	require.Len(t, streams.events, 1)
-	require.Equal(t, types.ResponseType("complete"), streams.events[0].Type)
+	require.Equal(t, types.ResponseTypeError, streams.events[0].Type)
+	require.Equal(t, true, streams.events[0].Data["terminal"])
+	require.True(t, streams.events[0].Done)
+	require.NoError(t, s.finishInterruptedParent(ctx, b))
+	require.Len(t, streams.events, 1, "a lost acknowledgement cannot publish twice")
+	require.Len(t, messages.saved, 2)
 	require.Equal(t, msg.Content, streams.events[0].Data["final_content"])
 }
 

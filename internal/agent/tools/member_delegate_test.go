@@ -1,0 +1,195 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/require"
+)
+
+type memberProbe struct {
+	BaseTool
+	calls  []string
+	result *types.ToolResult
+	err    error
+}
+
+func (p *memberProbe) Execute(_ context.Context, raw json.RawMessage) (*types.ToolResult, error) {
+	p.calls = append(p.calls, string(raw))
+	if p.result != nil || p.err != nil {
+		return p.result, p.err
+	}
+	return &types.ToolResult{Success: true, Output: "verified"}, nil
+}
+
+func memberSchema(t *testing.T, r *ToolRegistry) *jsonschema.Schema {
+	t.Helper()
+	d, err := r.GetTool(ToolDelegateAgent)
+	require.NoError(t, err)
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(d.Parameters()))
+	require.NoError(t, err)
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(nil)
+	require.NoError(t, compiler.AddResource("urn:agent:delegation", doc))
+	schema, err := compiler.Compile("urn:agent:delegation")
+	require.NoError(t, err)
+	return schema
+}
+
+func TestMemberDelegateLocalCommandsAndLeases(t *testing.T) {
+	r, b, ctx := collaborationTools(t)
+	r.RegisterMemberDelegation(nil)
+	schema := memberSchema(t, r)
+	require.Len(t, r.GetModelFunctionDefinitions(), len(CollaborationToolNames)+1)
+	input := `{"action":"assign","assignments":[{"ref":"internal:review","question":"verify","agent_id":"template"}]}`
+	var value any
+	require.NoError(t, json.Unmarshal([]byte(input), &value))
+	require.NoError(t, schema.Validate(value))
+	for range 2 {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(input))
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+	}
+	group, err := b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 1)
+	require.Equal(t, "template", group.Members[0].AgentID)
+	run := group.Members[0].Runs[0].ID
+	send := func(expected string) *types.ToolResult {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"send_message","target":"internal:review","message":"guidance","expected_run_id":%q}`, expected)))
+		require.NoError(t, err)
+		return result
+	}
+	stale := send("stale")
+	require.False(t, stale.Success)
+	require.Equal(t, "duplicate", stale.Data["code"])
+	require.True(t, send(run).Success)
+	require.True(t, send(run).Success)
+	group, err = b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members[0].Runs, 1)
+	require.Len(t, group.Members[0].Mail, 1)
+	require.Equal(t, "guidance", group.Members[0].Mail[0].Content)
+	for _, raw := range []string{
+		`{"action":"assign","assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`,
+		`{"action":"wait","timeout_ms":60001}`,
+		`{"action":"wait","timeout_ms":1000,"timeout_ms":2000}`,
+		`{"action":"followup","assignments":[{"ref":"internal:a","question":"new","agent_id":"other"}]}`,
+		`{"action":"send_message","target":"/root","message":"no"}`,
+	} {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(raw))
+		require.NoError(t, err)
+		require.Equal(t, "invalid", result.Data["code"], raw)
+	}
+	wait := &memberProbe{BaseTool: NewBaseTool("wait_agent", "", nil)}
+	r.tools["wait_agent"] = wait
+	result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"wait","timeout_ms":1700}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Equal(t, []string{`{"timeout_ms":1700}`}, wait.calls)
+}
+
+func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
+	r, b, ctx := collaborationTools(t)
+	remote := &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "external-card", json.RawMessage(`{"type":"object"}`))}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+	defs := r.GetModelFunctionDefinitions()
+	require.Len(t, defs, 1)
+	require.Equal(t, ToolDelegateAgent, defs[0].Name)
+	require.Contains(t, defs[0].Description, "external-card")
+	require.NotContains(t, defs[0].Description, "Start a child task")
+	for _, name := range CollaborationToolNames {
+		_, err := r.GetTool(name)
+		require.NoError(t, err)
+	}
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	require.NotContains(t, res.Output, "external-card")
+	require.Contains(t, res.Output, `"members":[]`)
+	require.NotContains(t, res.Output, "secret_config")
+	schema := memberSchema(t, r)
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`{"assignments":[{"ref":"external-a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
+		{`{"assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
+		{`{"assignments":[{"ref":"a"},{"ref":"b"},{"ref":"c"},{"ref":"d"}]}`, false},
+		{`{"assignments":[{"ref":"a","continue_topic":true},{"ref":"b"}]}`, false},
+		{`{"assignments":[{"ref":"a","agent_id":"untrusted"},{"ref":"b"}]}`, false},
+		{`{"assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"},{"ref":"c","question":"three"}]}`, true},
+	} {
+		var value any
+		require.NoError(t, json.Unmarshal([]byte(tc.raw), &value))
+		require.Equal(t, tc.ok, schema.Validate(value) == nil, tc.raw)
+		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(tc.raw))
+		require.NoError(t, err)
+		require.Equal(t, tc.ok, res.Success, tc.raw)
+	}
+	for _, bad := range []string{
+		`{"action":"followup","assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"}]}`,
+		`{"assignments":[{"ref":"a","question":"one","agent_id":"untrusted"}]}`,
+	} {
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(bad))
+		require.NoError(t, err)
+		require.Equal(t, "invalid", result.Data["code"])
+	}
+	require.Len(t, remote.calls, 1)
+	group, err := b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Empty(t, group.Members)
+	for _, denied := range []context.Context{
+		types.WithExecutionTenant(ctx, 2),
+		collaboration.WithBinding(ctx, &collaboration.Binding{Child: &collaboration.Work{}}),
+	} {
+		res, err := r.ExecuteTool(denied, ToolDelegateAgent, json.RawMessage(`{"assignments":[{"ref":"external-a","question":"test"}]}`))
+		require.NoError(t, err)
+		require.Equal(t, "denied", res.Data["code"])
+	}
+	require.Len(t, remote.calls, 1)
+}
+
+func TestMemberDelegateKeepsOnlyPublicFailureDetails(t *testing.T) {
+	r := NewToolRegistry()
+	team := &memberProbe{BaseTool: NewBaseTool("consult_team", "role", nil)}
+	r.RegisterTool(team)
+	r.RegisterMemberDelegation(nil)
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{collaboration.ErrClosed, "closed"},
+		{collaboration.ErrModelBudget, "budget"},
+		{collaboration.ErrHistoryLimit, "budget"},
+		{collaboration.ErrInvalidControl, "invalid"},
+		{collaboration.ErrScope, "denied"},
+		{context.DeadlineExceeded, "timeout"},
+		{errors.New("private path"), "unknown"},
+	} {
+		team.err = fmt.Errorf("private backend: %w", tc.err)
+		res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"team"}`))
+		require.NoError(t, err)
+		require.Equal(t, tc.code, res.Data["code"])
+		require.NotContains(t, res.Error, "private")
+	}
+	team.err = nil
+	team.result = &types.ToolResult{Error: "message budget exhausted"}
+	res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"team"}`))
+	require.NoError(t, err)
+	require.Equal(t, "budget", res.Data["code"])
+	require.NotEmpty(t, res.Data["reason"])
+}

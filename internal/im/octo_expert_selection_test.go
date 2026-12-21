@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,8 +84,8 @@ func TestOctoExpertScopedSelection(t *testing.T) {
 		}
 		require.NotNil(t, sel)
 		require.Equal(t, "expert-"+expected, sel.experts[0].ID)
-		require.Len(t, sel.plan.Members, 1)
-		member := sel.plan.Members[0]
+		require.Len(t, sel.candidates, 1)
+		member := sel.candidates[0]
 		require.Equal(t, []string{"kb"}, member.KnowledgeBaseIDs)
 		require.Empty(t, member.AgentID)
 		require.Equal(t, []string{}, member.SkillNames)
@@ -320,11 +322,11 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, sel)
 	require.NotNil(t, sel.plan)
-	require.Len(t, sel.plan.Members, 2)
-	require.Equal(t, "expert_1", sel.plan.Members[0].Name)
-	require.Equal(t, "expert_2", sel.plan.Members[1].Name)
-	require.Equal(t, []string{"kb"}, sel.plan.Members[0].KnowledgeBaseIDs)
-	require.Equal(t, []string{}, sel.plan.Members[0].SkillNames)
+	require.Len(t, sel.candidates, 2)
+	require.Equal(t, expertHandle(catalog.grants["scope:group"][0]), sel.candidates[0].Name)
+	require.Equal(t, expertHandle(catalog.grants["scope:group"][1]), sel.candidates[1].Name)
+	require.Equal(t, []string{"kb"}, sel.candidates[0].KnowledgeBaseIDs)
+	require.Equal(t, []string{}, sel.candidates[0].SkillNames)
 
 	// Missing subjects do not cause a forced assignment.
 	const missingQ = "分别汇总渠道投放与未知产品，生成一份报告。"
@@ -335,7 +337,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.Equal(t, types.CollaborationModeAuto, selMissing.plan.Mode)
 	require.Equal(t, sel.plan, selMissing.plan)
 
-	// Explicit temporary multi-agent collaboration can fan out up to len(temporary.Members) matching specialists.
+	// Anonymous slots cannot turn a directory into an automatic dispatch list.
 	const tempQ = "请投放专家和反馈专家核对本季度渠道数据"
 	tempPlan := &types.CollaborationConfig{
 		Mode:    types.CollaborationModeRequired,
@@ -346,7 +348,8 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, selTemp)
 	require.NotNil(t, selTemp.plan)
-	require.Len(t, selTemp.plan.Members, 2)
+	require.Empty(t, selTemp.plan.Members)
+	require.Len(t, selTemp.candidates, 2)
 	require.Equal(t, types.CollaborationModeRequired, selTemp.plan.Mode)
 
 	// Without temporary collaboration slots, a simple query matching multiple specialists refuses to fan out.
@@ -354,7 +357,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, selSimple)
 	require.Equal(t, types.CollaborationModeAuto, selSimple.plan.Mode)
-	require.Equal(t, sel.plan.Members, selSimple.plan.Members)
+	require.Equal(t, sel.candidates, selSimple.candidates)
 
 	// When more specialists match than temporary slots, refuse DB-order truncation.
 	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], oi.InternalExpert{
@@ -365,14 +368,48 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	selOverflow, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
 	require.NoError(t, err)
 	require.NotNil(t, selOverflow)
-	require.Nil(t, selOverflow.plan)
+	require.Equal(t, types.CollaborationModeRequired, selOverflow.plan.Mode)
+	require.Empty(t, selOverflow.plan.Members)
+	require.Len(t, selOverflow.candidates, 3)
 
+	// The actual required policy must also keep every option when its
+	// default two anonymous slots cannot fit three published experts.
+	req2.agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
+	required, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.NotNil(t, required.plan)
+	require.Equal(t, types.CollaborationModeRequired, required.plan.Mode)
+	require.Empty(t, required.plan.Members)
+	require.Len(t, required.candidates, 3)
+	require.Equal(t, expertHandle(catalog.grants["scope:group"][2]), required.candidates[2].Name)
+	// An explicit saved roster takes precedence. Never add directory
+	// experts to that list, even when the user asks for a different number.
+	req2.agent.Config.Collaboration.Members = []types.CollaborationMember{{Name: "writer"}, {Name: "editor"}, {Name: "review"}}
+	explicit, err := req2.octoBinding.selectExperts(req2.ctx, catalog, req2.channel, req2.agent, tempQ, req2.scope.KnowledgeBaseIDs, tempPlan)
+	require.NoError(t, err)
+	require.Nil(t, explicit)
+	explicitPlan, _ := octoCollaborationPlan(req2.channel, req2.msg, req2.agent, req2.scope.KnowledgeBaseIDs)
+	require.NotNil(t, explicitPlan)
+	require.Equal(t, req2.agent.Config.Collaboration.Members, explicitPlan.Members)
+	req2.agent.Config.Collaboration = nil
 	// No eligible grants leaves no candidate roster.
 	delete(catalog.grants, "scope:group")
 	reqNone := admit("无关问题")
 	selNone, err := reqNone.octoBinding.selectExperts(reqNone.ctx, catalog, reqNone.channel, reqNone.agent, "无关问题", reqNone.scope.KnowledgeBaseIDs, tempPlan)
 	require.NoError(t, err)
 	require.Nil(t, selNone)
+}
+
+type managementOnlyAdapter struct{ *bridgeAdapter }
+
+func (a *managementOnlyAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, msg *IncomingMessage) (*ExecutionScope, error) {
+	scope, err := a.bridgeAdapter.AuthorizeExecution(ctx, ch, msg)
+	if scope != nil {
+		scope.CanManageScope = true
+		scope.ManageKnowledgeBaseIDs = []string{"kb"}
+		scope.KnowledgeBaseIDs = []string{}
+	}
+	return scope, err
 }
 
 func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
@@ -448,6 +485,10 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 		return env.Data
 	}
 	publishExpert := func(agentID, name, resp, pos string, imGrants []map[string]string) string {
+		ids := []string{"kb"}
+		if agentID == "worker-input" {
+			ids = []string{}
+		}
 		var created struct {
 			ID       string `json:"id"`
 			Revision int64  `json:"revision"`
@@ -455,7 +496,7 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 		require.NoError(t, json.Unmarshal(postJSON("/experts", map[string]any{"draft": map[string]any{
 			"agent_id": agentID, "name": name, "responsibility": resp, "allow_delegation": true,
 			"positive_examples": []string{pos}, "negative_examples": []string{"禁止删除操作"},
-			"knowledge_base_ids": []string{"kb"}, "im_grants": imGrants,
+			"knowledge_base_ids": ids, "im_grants": imGrants,
 		}}), &created))
 		var sim struct {
 			Token string `json:"simulation_token"`
@@ -520,22 +561,92 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 	subCtx, subTurn, err := f.service.beginOctoTeam(subReq.ctx, subReq, subReq.scope.KnowledgeBaseIDs)
 	require.NoError(t, err)
 	require.NotNil(t, subTurn)
-	require.Len(t, types.CollaborationConfigFromContext(subCtx).Members, 2)
+	require.Empty(t, types.CollaborationConfigFromContext(subCtx).Members)
+	require.Len(t, subTurn.expertRoster(), 2)
 
 	// 3. Direct message only authorizes mediaExpertID.
 	dmReq := admit("", "渠道投放怎么算")
 	dmCtx, dmTurn, err := f.service.beginOctoTeam(dmReq.ctx, dmReq, dmReq.scope.KnowledgeBaseIDs)
 	require.NoError(t, err)
 	require.NotNil(t, dmTurn)
-	require.Len(t, types.CollaborationConfigFromContext(dmCtx).Members, 1)
+	require.Empty(t, types.CollaborationConfigFromContext(dmCtx).Members)
+	require.Len(t, dmTurn.expertRoster(), 1)
+	require.NoError(t, dmTurn.selectExpert(dmCtx, dmTurn.expertRoster()[0].Name))
 
 	// 4. Pausing mediaExpertID immediately fences subsequent worker authorization on the existing turn.
 	postJSON("/experts/"+mediaExpertID+"/pause", map[string]any{"revision": 2})
 	require.ErrorIs(t, groupTurn.authorize(groupReq.ctx), ErrScopeDenied)
+	require.ErrorIs(t, dmTurn.authorize(dmCtx), ErrScopeDenied)
+	require.NoError(t, subTurn.authorize(subCtx), "an unselected expert cannot invalidate this turn")
 
 	// 5. Unsharing the bound team immediately clears BoundIMTeam.
 	postJSON("/teams/"+savedTeam.ID+"/unshare", map[string]any{"revision": savedTeam.Revision})
 	bound, err := oi.NewStore(db).BoundIMTeam(ctx, 7, "account", "scope:group", "owner", "agent")
 	require.NoError(t, err)
 	require.Nil(t, bound)
+
+	// A maintenance-only user may use an expressly published input-only
+	// expert without acquiring query authority over the managed KB.
+	enabled := true
+	require.NoError(t, db.Create(&types.CustomAgent{ID: "worker-input", TenantID: 7, CreatedBy: "admin", Name: "input", Config: types.CustomAgentConfig{
+		AgentMode: types.AgentModeSmartReasoning, AllowAsSubagent: &enabled, KBSelectionMode: "none", KnowledgeBases: []string{},
+	}}).Error)
+	publishExpert("worker-input", "排版专家", "核对输入格式", "请核对输入格式", []map[string]string{{"account_id": "account", "scope_id": "scope:subarea", "user_id": "manager"}})
+	native := &managementOnlyAdapter{f.adapter}
+	f.service.channels["channel"].Adapter = native
+	msg := f.input(t, "manager", "subarea", "请核对输入格式")
+	only, err := authorizeExecution(ctx, native, f.service.channels["channel"].Channel, msg)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("UPDATE im_channel_sessions SET metadata=? WHERE user_id=?", []byte(sessionScopeMetadata(only)), "manager").Error)
+	f.send(t, msg)
+	req := f.service.qaQueue.dequeue()
+	require.NotNil(t, req)
+	defer req.cancel()
+	_, inputTurn, err := f.service.beginOctoTeam(req.ctx, req, nil)
+	require.NoError(t, err)
+	require.NotNil(t, inputTurn)
+	require.NotNil(t, inputTurn.expertRoster)
+	roster := inputTurn.expertRoster()
+	require.Len(t, roster, 1)
+	require.Equal(t, []string{}, roster[0].KnowledgeBaseIDs)
+	require.NoError(t, inputTurn.selectExpert(req.ctx, roster[0].Name))
+	require.NoError(t, inputTurn.authorize(req.ctx))
+}
+
+func TestOctoExpertDirectoryHasStablePrivateHandlesAndSelectedRechecks(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.send(t, f.input(t, "owner", "group", "请核对本月数据"))
+	req := f.service.qaQueue.dequeue()
+	require.NotNil(t, req)
+	defer req.cancel()
+	const scope = "scope:group"
+	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{}}
+	for i := range 20 {
+		id := fmt.Sprintf("private-%d", i)
+		catalog.grants[scope] = append(catalog.grants[scope], oi.InternalExpert{ID: id, AgentID: "worker-" + id, Name: "expert " + id, Revision: 1, AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"}})
+	}
+	b := req.octoBinding
+	resolve := func() *octoExpertSelection {
+		sel, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, "请核对本月数据", []string{"kb"}, nil)
+		require.NoError(t, err)
+		require.NotNil(t, sel)
+		require.NoError(t, sel.plan.Validate())
+		require.Empty(t, sel.plan.Members)
+		return sel
+	}
+	sel := resolve()
+	require.Len(t, sel.candidates, 20)
+	chosen := sel.candidates[16].Name
+	require.NotContains(t, chosen, "private")
+	require.Empty(t, (types.ChannelCollaborationTask{Name: chosen, Role: "sensitive"}).Public(types.OctoTeamRoleLabel).Name)
+	choose, verify := b.expertChecks(catalog, sel)
+	require.ErrorIs(t, choose(req.ctx, "expert_17"), ErrScopeDenied)
+	require.NoError(t, choose(req.ctx, chosen))
+	slices.Reverse(catalog.grants[scope])
+	require.Equal(t, chosen, resolve().candidates[3].Name)
+	catalog.grants[scope][0].Revision++
+	require.NoError(t, verify(req.ctx))
+	catalog.grants[scope][3].Revision++
+	require.ErrorIs(t, verify(req.ctx), ErrScopeDenied)
+	require.ErrorIs(t, choose(req.ctx, chosen), ErrScopeDenied)
 }

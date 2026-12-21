@@ -143,6 +143,9 @@ type AgentCompleteData struct {
 	// and cancellation are mutually exclusive and never signal success.
 	Failed    bool `json:"failed,omitempty"`
 	Cancelled bool `json:"cancelled,omitempty"`
+	// NoFiles suppresses all parent attachment paths, including historical references.
+	// Only the runtime-owned goal plan can set this flag.
+	NoFiles bool `json:"-"`
 	// Artifacts contains runtime-delivered child files (types.MessageArtifacts).
 	// Internal only: stream handlers publish sanitized metadata after persistence.
 	Artifacts       interface{}            `json:"-"`

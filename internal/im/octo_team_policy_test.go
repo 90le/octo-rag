@@ -357,3 +357,18 @@ func TestAutomaticTeamDefaultsMatchExplicitAuto(t *testing.T) {
 		}
 	}
 }
+
+func TestOctoRosterPreservesReviewerWithoutPunctuationRouting(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "first"}, {Name: "second"}, {Name: "review"}}}
+	for _, q := range []string{"请用两个智能体，分别分析产品、客户、风险", "请分别分析产品与客户", "分别分析产品、客户、风险、成本、收益"} {
+		msg.Content = q
+		plan, notice := octoCollaborationPlan(ch, msg, agent, []string{"kb"})
+		if notice != "" || plan == nil || plan.Mode != types.CollaborationModeAuto || !reflect.DeepEqual(plan.Members, agent.Config.Collaboration.Members) {
+			t.Fatalf("truncated role catalog: %q %+v", q, plan)
+		}
+	}
+	if got := octoTeamIntentFor("请分别分析地区、渠道、风险", 1, -1, false); got.count != 0 {
+		t.Fatalf("punctuation selected worker count: %d", got.count)
+	}
+}

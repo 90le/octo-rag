@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -78,4 +80,87 @@ func TestTeamModelBudgetPinnedAlternateOnlyBeforeFirstStream(t *testing.T) {
 	require.Equal(t, 2, m.attempts)
 	require.Equal(t, 1, alt.callCount)
 	require.Same(t, alt, e.chatModel)
+}
+
+func TestOptionalSoloEntryRetainsRecoveryAndChargesEachAttempt(t *testing.T) {
+	model := &mockChat{responses: []mockResponse{artifactResponse(), {chunks: []types.StreamResponse{
+		{ResponseType: types.ResponseTypeAnswer, Content: "ok", Done: true, FinishReason: "stop"},
+	}}}}
+	engine := newTestEngine(t, model)
+	engine.config.MaxIterations = 32
+	budget := collaboration.NewModelBudget(2)
+	budget.DeferTeamRetries()
+	engine.SetCollaboration(&collaboration.Binding{ModelBudget: budget})
+	require.Equal(t, 32, engine.config.MaxIterations)
+	msgs := emptyMessages()
+	answer, err := engine.callLLMWithRetry(t.Context(), &msgs, emptyTools(), &types.AgentState{}, "q", 0, "s", false)
+	require.NoError(t, err)
+	require.Equal(t, "ok", answer.Content)
+	require.Equal(t, 2, model.callCount)
+	_, err = budget.Reserve("entry", true)
+	require.ErrorIs(t, err, collaboration.ErrModelBudget)
+}
+
+func TestSummaryAndMainModelShareEveryProviderAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		stale     bool
+		wantCalls int
+	}{
+		{"one_shared_slot", 1, false, 1},
+		{"retry_and_split_prefix", 3, false, 3},
+		{"lost_parent_lease", 4, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, base := engineCollaboration(t)
+			ctx := t.Context()
+			r.WebModelLimit = tc.limit
+			p, err := r.AcquireParent(ctx, base.Scope)
+			require.NoError(t, err)
+			require.NoError(t, r.Configure(ctx, p.Scope, p.ParentOwner, nil))
+			p.ModelBudget = p.WebModelBudget()
+			summary := mockResponse{chunks: []types.StreamResponse{
+				{Content: "summary", ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "stop"},
+				{Usage: &types.TokenUsage{PromptTokens: 9, CompletionTokens: 2}},
+			}}
+			model := &mockChat{responses: []mockResponse{
+				{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeError, Content: "fixture failure"}}},
+				summary, summary, summary,
+			}}
+			engine := newTestEngine(t, model, withMaxContextTokens(40000), withMaxCompletionTokens(4000))
+			engine.SetCollaboration(p)
+			if tc.stale {
+				require.NoError(t, r.Store.Change(ctx, p.Scope, func(g *collaboration.Group) error {
+					g.ParentLease = time.Now().Add(-time.Second)
+					return nil
+				}))
+			}
+			history := []chat.Message{{Role: "system", Content: "instructions"}, {Role: "user", Content: "previous question", TurnID: "previous"}, {Role: "assistant", Content: "previous answer", TurnID: "previous"}}
+			messages := append(history, overflowMessages(false)[1:]...)
+			result, err := engine.compactor.Compact(ctx, messages, compaction.ReasonThreshold)
+			require.NoError(t, err)
+			require.True(t, result.SplitTurn)
+			require.Equal(t, tc.wantCalls, model.callCount)
+			_, _, err = engine.startModelStream(ctx, nil, nil)
+			if tc.stale {
+				require.ErrorIs(t, err, collaboration.ErrConflict)
+			} else {
+				require.ErrorIs(t, err, collaboration.ErrModelBudget)
+			}
+			require.Equal(t, tc.wantCalls, model.callCount)
+			g, err := r.Store.Read(ctx, p.Scope)
+			require.NoError(t, err)
+			require.Len(t, g.ModelAccount.Attempts, tc.wantCalls)
+			for i, a := range g.ModelAccount.Attempts {
+				require.True(t, a.Finished)
+				if i == 0 {
+					require.Nil(t, a.Usage)
+				} else {
+					require.NotNil(t, a.Usage)
+					require.Equal(t, 11, a.Usage.TotalTokens)
+				}
+			}
+		})
+	}
 }

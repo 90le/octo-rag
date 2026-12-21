@@ -437,3 +437,33 @@ func historyOnlyArtifacts(referenced, current types.MessageArtifacts) types.Mess
 	}
 	return out
 }
+
+// textOnlyArtifactContent keeps link labels and ordinary Web links, but
+// removes local file targets and copied storage handles. A handle in the
+// prose alone can otherwise authorize a file through MessageReferencesFile.
+func textOnlyArtifactContent(content string) string {
+	var out strings.Builder
+	for {
+		closing := strings.Index(content, "](")
+		if closing < 0 {
+			break
+		}
+		open := closing + 1
+		inner, end, ok := scanLinkDestination(content, open)
+		if !ok {
+			out.WriteString(content[:open+1])
+			content = content[open+1:]
+			continue
+		}
+		dest, _ := splitDestinationTitle(inner)
+		_, artifact := artifactDestinationName(dest, markdownImageBefore(content, closing))
+		if artifact || types.StorageReferencePattern.MatchString(dest) {
+			out.WriteString(content[:open])
+		} else {
+			out.WriteString(content[:end+1])
+		}
+		content = content[end+1:]
+	}
+	out.WriteString(content)
+	return types.StorageReferencePattern.ReplaceAllString(out.String(), "…")
+}

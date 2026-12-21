@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // FixedTeamPlan is frozen under the parent lease. Only the current coordinator
@@ -39,17 +41,22 @@ type FixedTeamState struct {
 	SharedBudget    bool `json:",omitempty"`
 	HandoffRevision int64
 	Handoff         string
+	CoordinatorRun  *FixedCoordinatorRun `json:",omitempty"`
 }
 
 // FixedTeamTaskLimit bounds coordinator, child and follow-up assignments per turn.
 const FixedTeamTaskLimit = 12
+
+// FixedProductLimit is the maximum number of distinct products a fixed
+// coordinator can bind, including assignments made in separate batches.
+const FixedProductLimit = 3
 
 func (p FixedTeamPlan) independent() bool {
 	return p.Coordinator != "" && p.Coordinator != p.Entry
 }
 
 func (p FixedTeamPlan) valid() bool {
-	if !boundedRef(p.ID) || !boundedRef(p.Entry) || p.Revision <= 0 || len(p.Seats) == 0 ||
+	if !boundedRef(p.ID) || !boundedRef(p.Entry) || p.Revision <= 0 || len(p.Seats) == 0 || len(p.Seats) > types.MaxCollaborationMembers ||
 		p.independent() && (!boundedRef(p.Coordinator) || p.CoordinatorRevision <= 0) {
 		return false
 	}
@@ -57,26 +64,61 @@ func (p FixedTeamPlan) valid() bool {
 		MemberLocal:       {p.Entry: true, p.Coordinator: true},
 		MemberOctoProduct: {},
 	}
-	required := 0
-	if p.independent() {
-		required++
+	// ReviewOf has already been folded into Dependencies by TeamSeat.
+	// Check the full graph here too: persisted and adapter-built plans cannot
+	// rely on having passed the template editor's validation.
+	visiting, visited := map[string]bool{}, map[string]bool{}
+	var visit func(string) bool
+	visit = func(name string) bool {
+		seat, exists := p.Seats[name]
+		if !exists || visiting[name] {
+			return false
+		}
+		if visited[name] {
+			return true
+		}
+		visiting[name] = true
+		seen := map[string]bool{}
+		for _, dep := range seat.Dependencies {
+			if seat.Target.Kind == MemberOctoProduct || seen[dep] || !visit(dep) {
+				return false
+			}
+			seen[dep] = true
+		}
+		delete(visiting, name)
+		visited[name] = true
+		return true
 	}
 	for name, seat := range p.Seats {
 		t := seat.Target
-		if !taskName.MatchString(name) || !t.valid() || t.Ref == "" || used[t.Kind][t.Ref] {
+		if !taskName.MatchString(name) || name == "team_coordinator" || !t.valid() || t.Ref == "" || used[t.Kind][t.Ref] {
 			return false
 		}
 		used[t.Kind][t.Ref] = true
-		if !seat.Optional {
-			required++
-		}
-		for _, dep := range seat.Dependencies {
-			if _, ok := p.Seats[dep]; !ok || dep == name || t.Kind == MemberOctoProduct {
-				return false
-			}
+		// Optional prerequisites of mandatory seats are also unavoidable.
+		if !seat.Optional && !visit(name) {
+			return false
 		}
 	}
-	return required <= FixedTeamTaskLimit
+	required := len(visited)
+	if p.independent() {
+		required++
+	}
+	products := 0
+	for name := range visited {
+		if p.Seats[name].Target.Kind == MemberOctoProduct {
+			products++
+		}
+	}
+	if required > FixedTeamTaskLimit || products > FixedProductLimit {
+		return false
+	}
+	for name := range p.Seats {
+		if !visit(name) {
+			return false
+		}
+	}
+	return true
 }
 
 // BindFixedTeam never overwrites the plan or resets the cumulative budget.
@@ -103,6 +145,7 @@ func (b *Binding) BindFixedTeam(ctx context.Context, plan FixedTeamPlan) error {
 			return ErrConflict
 		}
 		g.FixedTeam = &FixedTeamState{Plan: plan, SharedBudget: true}
+		g.adoptModelBudget()
 		if plan.independent() {
 			if err := g.reserveTasks(1); err != nil {
 				return err
@@ -116,9 +159,10 @@ func (b *Binding) BindFixedTeam(ctx context.Context, plan FixedTeamPlan) error {
 // FixedDecision ties a call to the model's observed plan and exact predecessor
 // runs. The channel builds it from authenticated state, never tool arguments.
 type FixedDecision struct {
-	Actor    string
-	Revision int64
-	Inputs   map[string]string
+	CoordinatorRunID string
+	Actor            string
+	Revision         int64
+	Inputs           map[string]string
 }
 
 type fixedDecisionKey struct{}
@@ -137,6 +181,9 @@ func (g *Group) checkFixedDecision(ctx context.Context) (FixedDecision, error) {
 	if !ok || owner == "" || g.ParentOwner != owner || !time.Now().Before(g.ParentLease) ||
 		d.Revision != g.PlanRevision || g.FixedTeam == nil || g.Status != "active" ||
 		g.FixedTeam.Handoff != "" && g.FixedTeam.HandoffRevision == g.PlanRevision {
+		return d, ErrConflict
+	}
+	if run := g.FixedTeam.CoordinatorRun; run != nil && run.PlanRevision == d.Revision && (run.ID != d.CoordinatorRunID || run.Status != "running") {
 		return d, ErrConflict
 	}
 	plan := g.FixedTeam.Plan
@@ -186,6 +233,12 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		return err
 	}
 	f := g.FixedTeam
+	products := map[string]bool{}
+	for _, m := range g.Members {
+		if m.Target.Kind == MemberOctoProduct {
+			products[m.Name] = true
+		}
+	}
 	for _, req := range requests {
 		seat, ok := f.Plan.Seats[req.Name]
 		if !ok || seat.Target != req.Target {
@@ -206,6 +259,10 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		}
 		f.Used++
 		if seat.Target.Kind == MemberOctoProduct {
+			products[req.Name] = true
+			if len(products) > FixedProductLimit {
+				return ErrBudgetExceeded
+			}
 			f.Questions++
 		}
 	}
@@ -284,6 +341,9 @@ func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed
 			if active(current(m)) {
 				return ErrConflict
 			}
+		}
+		if run := g.FixedTeam.CoordinatorRun; run != nil && run.PlanRevision == g.PlanRevision {
+			run.Status, run.FinishedAt = "succeeded", time.Now().UTC()
 		}
 		g.FixedTeam.HandoffRevision, g.FixedTeam.Handoff = g.PlanRevision, conclusion
 		g.NextSequence++
