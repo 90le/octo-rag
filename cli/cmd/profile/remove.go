@@ -32,7 +32,7 @@ type removeResult struct {
 }
 
 // NewCmdRemove builds `octo-rag profile remove`. Drops the entry from
-// config.yaml and best-effort clears keyring references. Removing a
+// config.yaml after clearing stored credentials. Removing a
 // non-current profile is low-friction (no prompt). Removing the *current*
 // profile triggers the destructive-write confirmation protocol (exit 10),
 // because subsequent commands will have no default connection target.
@@ -41,8 +41,8 @@ func NewCmdRemove(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove <name>",
 		Short: "Remove a profile (drops entry, clears keyring refs)",
-		Long: `Deletes the named profile from config.yaml and best-effort clears any
-keyring references it owned (matches ` + "`octo-rag auth logout`" + `).
+		Long: `Clears stored credentials before removing the profile from config.yaml.
+If cleanup fails, the profile remains available for a retry (matches ` + "`octo-rag auth logout`" + `).
 
 Removing the current profile also clears CurrentProfile - subsequent commands
 will error until you select another with ` + "`octo-rag profile use <name>`" + ` or pick
@@ -124,8 +124,9 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 		}
 	}
 
-	// Config first, secrets after: a crash in between leaves an orphan
-	// keyring entry but no dangling config ref (same ordering as auth logout).
+	if err := cmdutil.ClearProfileSecrets(store, ctx, name); err != nil {
+		return err
+	}
 	delete(cfg.Profiles, name)
 	if wasCurrent {
 		cfg.CurrentProfile = ""
@@ -133,7 +134,6 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 	if err := config.Save(cfg); err != nil {
 		return cmdutil.Wrapf(cmdutil.CodeLocalFileIO, err, "save config")
 	}
-	clearProfileSecrets(store, ctx, name)
 
 	result := removeResult{Name: name, Removed: true, WasCurrent: wasCurrent}
 	if jsonOut {
@@ -145,19 +145,4 @@ func runRemove(opts *RemoveOptions, fopts *cmdutil.FormatOptions, name string, s
 		_, err = fmt.Fprintf(iostreams.IO.Out, "✓ Removed profile %s\n", name)
 	}
 	return err
-}
-
-// clearProfileSecrets mirrors auth/logout.go: best-effort delete every secret
-// slot the profile references. Errors are swallowed so a missing keyring
-// entry doesn't block remove (same policy as `auth logout`).
-func clearProfileSecrets(store secrets.Store, c config.Profile, name string) {
-	if c.TokenRef != "" {
-		_ = store.Delete(name, "access")
-	}
-	if c.RefreshRef != "" {
-		_ = store.Delete(name, "refresh")
-	}
-	if c.APIKeyRef != "" {
-		_ = store.Delete(name, "api_key")
-	}
 }

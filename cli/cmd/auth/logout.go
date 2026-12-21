@@ -9,7 +9,6 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	"github.com/Tencent/WeKnora/cli/internal/config"
 	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	"github.com/Tencent/WeKnora/cli/internal/secrets"
 )
 
 type LogoutOptions struct {
@@ -29,7 +28,7 @@ type logoutResult struct {
 }
 
 // NewCmdLogout builds `octo-rag auth logout`. Clears stored credentials
-// (keyring + file fallback) and removes the profile entry from config.yaml.
+// (keyring or file fallback) while keeping the profile in config.yaml.
 // No server-side revocation - local-only credential clear.
 func NewCmdLogout(f *cmdutil.Factory) *cobra.Command {
 	opts := &LogoutOptions{}
@@ -37,7 +36,8 @@ func NewCmdLogout(f *cmdutil.Factory) *cobra.Command {
 		Use:   "logout",
 		Short: "Remove stored credentials for a profile",
 		Long: `Clear keyring + file-fallback secrets for one profile (or all of
-them with --all) and drop the profile entry from ~/.config/weknora/config.yaml.
+them with --all) and keep the profile for a future login. A failed cleanup
+retains the credential references for a retry.
 
 Note: this does NOT revoke the credential server-side - for API keys, you
 must rotate them in the server UI; for JWT, the token will continue to be
@@ -138,7 +138,11 @@ func runLogout(opts *LogoutOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		return err
 	}
 	for _, name := range targets {
-		clearProfileSecrets(store, cfg.Profiles[name], name)
+		if err := cmdutil.ClearProfileSecrets(store, cfg.Profiles[name], name); err != nil {
+			return err
+		}
+	}
+	for _, name := range targets {
 		// Keep the profile registered (its host stays) — only clear the
 		// credential refs so it reads as logged-out and can be re-authed with
 		// `auth login`. Deleting the profile entirely is `profile remove`'s job;
@@ -179,19 +183,4 @@ func pickLogoutTargets(opts *LogoutOptions, cfg *config.Config) ([]string, error
 			fmt.Sprintf("profile %q not found in config", name))
 	}
 	return []string{name}, nil
-}
-
-// clearProfileSecrets best-effort deletes every secret slot the profile
-// references. Errors are swallowed because a missing secret is a no-op
-// (tested in keyring_test.go) - we don't want a stale ref to block logout.
-func clearProfileSecrets(store secrets.Store, c config.Profile, name string) {
-	if c.TokenRef != "" {
-		_ = store.Delete(name, "access")
-	}
-	if c.RefreshRef != "" {
-		_ = store.Delete(name, "refresh")
-	}
-	if c.APIKeyRef != "" {
-		_ = store.Delete(name, "api_key")
-	}
 }

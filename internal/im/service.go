@@ -2976,6 +2976,9 @@ func imInitialSessionTitle(msg *IncomingMessage, identityTitle func(*IncomingMes
 // QueryPaged) relies on this one-mapping-per-session property; if this ever
 // re-maps an existing session, that JOIN needs a one-row-per-session guard.
 func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID string, imChannelID string) (*ChannelSession, error) {
+	if msg.Platform != platformOcto {
+		return s.resolveNonOctoSession(ctx, msg, tenantID, agentID, imChannelID, "")
+	}
 	if msg.hasOctoIdentity() {
 		return s.resolveOctoIdentitySession(ctx, msg, tenantID, agentID, imChannelID)
 	}
@@ -3061,21 +3064,25 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		// Native Octo admission requires a per-user identity, never a thread.
 		return nil, ErrScopeDenied
 	}
-	threadID := msg.ThreadID
+	return s.resolveNonOctoSession(ctx, msg, tenantID, agentID, imChannelID, msg.ThreadID)
+}
 
-	// The unique index omits im_channel_id. Check the owner of a
+// resolveNonOctoSession applies the same checks in both directions when
+// user mode and an empty thread ID address the same per-user mapping.
+func (s *Service) resolveNonOctoSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID, imChannelID, threadID string) (*ChannelSession, error) {
+	// Both unique indexes omit im_channel_id. Check the owner of a
 	// matching tuple, including the winner of a concurrent insert. Another
 	// bot's mapping must never be reused or archived by this request.
 	lookup := func() (*ChannelSession, error) {
 		var row ChannelSession
 		query := s.db.WithContext(ctx).Where(
-			"platform = ? AND chat_id = ? AND thread_id = ? AND tenant_id = ? AND agent_id = ? AND deleted_at IS NULL",
-			string(msg.Platform), msg.ChatID, threadID, tenantID, agentID,
+			"platform = ? AND chat_id = ? AND tenant_id = ? AND agent_id = ? AND deleted_at IS NULL",
+			string(msg.Platform), msg.ChatID, tenantID, agentID,
 		)
-		// Platforms without a thread ID retain the per-user fallback, with
-		// the same owner and scope checks even after a concurrent insert.
 		if threadID == "" {
-			query = query.Where("user_id = ?", msg.UserID)
+			query = msg.Platform.scopeUserSession(query.Where("user_id = ?", msg.UserID), imChannelID)
+		} else {
+			query = query.Where("thread_id = ?", threadID)
 		}
 		if err := query.First(&row).Error; err != nil {
 			return nil, err
@@ -3099,7 +3106,10 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		}
 		// A new scope starts a new session. Retain the prior messages and
 		// archive only this exact mapping, not a concurrent replacement.
-		removed := s.db.WithContext(ctx).Where("tenant_id = ? AND im_channel_id = ? AND session_id = ?", tenantID, imChannelID, previous.SessionID).Delete(previous)
+		removed := s.db.WithContext(ctx).Where(
+			"tenant_id = ? AND im_channel_id = ? AND session_id = ? AND status = ?",
+			tenantID, imChannelID, previous.SessionID, "active",
+		).Delete(previous)
 		if removed.Error != nil {
 			return nil, removed.Error
 		}
@@ -3107,7 +3117,7 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 			return nil, ErrScopeDenied
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("query thread session: %w", err)
+		return nil, fmt.Errorf("query channel session: %w", err)
 	}
 
 	// Start untitled when there's text to summarise so it gets a content-based
@@ -3144,7 +3154,7 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		}
 		existing, findErr := lookup()
 		if findErr != nil {
-			return nil, fmt.Errorf("create thread session: %w (lookup fallback: %w)", err, findErr)
+			return nil, fmt.Errorf("create channel session: %w (lookup fallback: %w)", err, findErr)
 		}
 		if !sessionScopeMatches(existing, msg.executionScope) {
 			return nil, ErrScopeDenied
@@ -3152,7 +3162,7 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		return existing, nil
 	}
 
-	logger.Infof(ctx, "[IM] Created new thread session: platform=%s thread=%s chat=%s -> session=%s",
+	logger.Infof(ctx, "[IM] Created new channel session: platform=%s thread=%s chat=%s -> session=%s",
 		msg.Platform, threadID, msg.ChatID, createdSession.ID)
 	return &cs, nil
 }

@@ -1,6 +1,9 @@
 package auth
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,4 +165,99 @@ func TestLogout_NoNameFlag(t *testing.T) {
 	cmd := NewCmdLogout(newLogoutFactory(t, cfg, secrets.NewMemStore()))
 	assert.Nil(t, cmd.Flags().Lookup("name"), "--name flag must be removed")
 	assert.NotNil(t, cmd.Flags().Lookup("all"), "--all flag must remain")
+}
+
+type failedLogoutStore struct{ *secrets.MemStore }
+
+func (*failedLogoutStore) Delete(string, string) error { return errors.New("sensitive backend detail") }
+
+func TestLogoutFailureKeepsRetryReferences(t *testing.T) {
+	for _, api := range []bool{false, true} {
+		isolateConfig(t)
+		out, _ := iostreams.SetForTest(t)
+		store := &failedLogoutStore{secrets.NewMemStore()}
+		p := config.Profile{Host: "https://example.test", TokenRef: store.Ref("demo", "access"), RefreshRef: store.Ref("demo", "refresh")}
+		if api {
+			p.TokenRef, p.RefreshRef, p.APIKeyRef = "", "", store.Ref("demo", "api_key")
+		}
+		cfg := &config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": p}}
+		require.NoError(t, config.Save(cfg))
+		f := newLogoutFactory(t, cfg, store)
+		err := runLogout(&LogoutOptions{Yes: true}, &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}, f)
+		require.Error(t, err)
+		require.Equal(t, cmdutil.CodeLocalKeychainDenied, cmdutil.AsError(err).Code)
+		require.NotContains(t, err.Error(), "sensitive")
+		require.Empty(t, out.String())
+		require.Equal(t, p, cfg.Profiles["demo"])
+		saved, err := config.Load()
+		require.NoError(t, err)
+		require.Equal(t, p, saved.Profiles["demo"])
+	}
+}
+
+func TestLogoutCorruptFileStillRequiresConfirmation(t *testing.T) {
+	isolateConfig(t)
+	_, _ = iostreams.SetForTest(t)
+	store, err := secrets.NewFileStore()
+	require.NoError(t, err)
+	require.NoError(t, store.SetTokenPair("demo", "access", "refresh"))
+	p := config.Profile{Host: "https://example.test", TokenRef: store.Ref("demo", "access"), RefreshRef: store.Ref("demo", "refresh")}
+	cfg := &config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": p}}
+	f := newLogoutFactory(t, cfg, store)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "weknora", "secrets", "demo", "tokens.json")
+	require.NoError(t, os.WriteFile(path, []byte("broken"), 0o600))
+	opts := &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}
+	err = runLogout(&LogoutOptions{}, opts, f)
+	require.Equal(t, 10, cmdutil.ExitCode(err))
+	require.FileExists(t, path)
+	require.NoError(t, runLogout(&LogoutOptions{Yes: true}, opts, f))
+	require.NoFileExists(t, path)
+	require.Empty(t, cfg.Profiles["demo"].TokenRef)
+	require.Empty(t, cfg.Profiles["demo"].RefreshRef)
+}
+
+type simulatedBackend struct {
+	*secrets.MemStore
+	scheme string
+}
+
+func (s *simulatedBackend) Ref(profile, key string) string { return s.scheme + profile + "/" + key }
+
+func TestLogoutRejectsDifferentCredentialBackendBeforeDeleting(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, active string
+		blocked              bool
+	}{
+		{"keyring unavailable", "keychain://", "file://", true},
+		{"file fallback no longer active", "file://", "keychain://", true},
+		{"custom store", "keychain://", "custom://", false},
+		{"memory store", "file://", "mem://", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConfig(t)
+			out, _ := iostreams.SetForTest(t)
+			store := &simulatedBackend{MemStore: secrets.NewMemStore(), scheme: tc.active}
+			require.NoError(t, store.Set("demo", "refresh", "synthetic-refresh"))
+			require.NoError(t, store.Set("demo", "api_key", "synthetic-key"))
+			p := config.Profile{Host: "https://example.test", RefreshRef: store.Ref("demo", "refresh"), APIKeyRef: tc.source + "demo/api_key"}
+			cfg := &config.Config{CurrentProfile: "demo", Profiles: map[string]config.Profile{"demo": p}}
+			err := runLogout(&LogoutOptions{Yes: true}, &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}, newLogoutFactory(t, cfg, store))
+			if tc.blocked {
+				require.Error(t, err)
+				require.Equal(t, cmdutil.CodeLocalKeychainDenied, cmdutil.AsError(err).Code)
+				require.Empty(t, out.String())
+				require.Equal(t, p, cfg.Profiles["demo"])
+			} else {
+				require.NoError(t, err)
+			}
+			for _, key := range []string{"refresh", "api_key"} {
+				_, err = store.Get("demo", key)
+				if tc.blocked {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, secrets.ErrNotFound)
+				}
+			}
+		})
+	}
 }

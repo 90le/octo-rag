@@ -3,7 +3,9 @@ package cmdutil
 import (
 	"context"
 	"errors"
+	"strings"
 
+	"github.com/Tencent/WeKnora/cli/internal/config"
 	"github.com/Tencent/WeKnora/cli/internal/identity"
 	"github.com/Tencent/WeKnora/cli/internal/secrets"
 	sdk "github.com/Tencent/WeKnora/client"
@@ -61,16 +63,19 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 		}
 	}
 
-	if err := PersistTokens(store, profileName, resp.AccessToken, resp.RefreshToken); err != nil {
+	if err := persistTokens(store, profileName, resp.AccessToken, resp.RefreshToken, true); err != nil {
 		return "", err
 	}
 	return resp.AccessToken, nil
 }
 
-// PersistTokens is shared by login and refresh. File storage commits one
-// record. Keyrings expose independent slots: keep the new refresh token
-// when access storage fails, since rotation may invalidate the old one.
-func PersistTokens(store secrets.Store, profile, access, refresh string) error {
+// PersistLoginTokens replaces credentials during interactive login. Unlike
+// a rotation, a replacement can belong to a different user.
+func PersistLoginTokens(store secrets.Store, profile, access, refresh string) error {
+	return persistTokens(store, profile, access, refresh, false)
+}
+
+func persistTokens(store secrets.Store, profile, access, refresh string, rotating bool) error {
 	if pair, ok := store.(interface {
 		SetTokenPair(string, string, string) error
 	}); ok {
@@ -78,6 +83,14 @@ func PersistTokens(store secrets.Store, profile, access, refresh string) error {
 			return NewError(CodeLocalKeychainDenied, "save token pair").WithHint(identity.Text("check credential storage and run `octo-rag auth login` if the previous refresh token has expired"))
 		}
 		return nil
+	}
+	var previous string
+	if !rotating {
+		var err error
+		previous, err = store.Get(profile, "refresh")
+		if err != nil && !errors.Is(err, secrets.ErrNotFound) {
+			return NewError(CodeLocalKeychainDenied, "read previous login state")
+		}
 	}
 	if refresh != "" {
 		if err := store.Set(profile, "refresh", refresh); err != nil {
@@ -88,10 +101,77 @@ func PersistTokens(store secrets.Store, profile, access, refresh string) error {
 	}
 	if err := store.Set(profile, "access", access); err != nil {
 		failure := NewError(CodeLocalKeychainDenied, "save access token")
-		if refresh != "" {
-			failure.WithHint(identity.Text("refresh token saved. Restore credential storage access and run `octo-rag auth refresh` for this profile"))
+		if rotating {
+			// Rotation may have invalidated the previous refresh token.
+			return failure.WithHint(identity.Text("refresh token saved. Restore credential storage access and run `octo-rag auth refresh` for this profile"))
 		}
-		return failure
+		// Login can switch principals. Never keep the replacement refresh
+		// token with the previous user's access token after a failed login.
+		var rollback error
+		if previous != "" {
+			rollback = store.Set(profile, "refresh", previous)
+		} else {
+			rollback = store.Delete(profile, "refresh")
+		}
+		if rollback != nil && (previous != "" || !errors.Is(rollback, secrets.ErrNotFound)) {
+			// If restoration is unavailable, retire both slots. Don't tell
+			// the caller to refresh a potentially mixed account.
+			if cleanup := deleteTokenPair(store, profile); cleanup != nil {
+				return failure.WithHint("Credential cleanup failed. Do not use this profile until the keyring has been cleared and you have logged in again.")
+			}
+		}
+		return failure.WithHint(identity.Text("restore keyring access and run `octo-rag auth login` again"))
 	}
 	return nil
+}
+
+// ClearProfileSecrets removes referenced credentials before logout or
+// profile removal drops the references required for a retry.
+func ClearProfileSecrets(store secrets.Store, p config.Profile, profile string) error {
+	failure := NewError(CodeLocalKeychainDenied, "could not remove stored credentials").
+		WithHint("Restore credential storage access and retry the original command with explicit confirmation.")
+	// A failed keyring probe can select the file fallback (or vice versa).
+	// A missing slot in that other backend proves nothing about the original.
+	// Only compare known backend schemes; custom stores own their references.
+	for key, ref := range map[string]string{"access": p.TokenRef, "refresh": p.RefreshRef, "api_key": p.APIKeyRef} {
+		if ref == "" {
+			continue
+		}
+		active := store.Ref(profile, key)
+		if (strings.HasPrefix(ref, "keychain://") && strings.HasPrefix(active, "file://")) ||
+			(strings.HasPrefix(ref, "file://") && strings.HasPrefix(active, "keychain://")) {
+			return NewError(CodeLocalKeychainDenied, "the original credential store is unavailable").
+				WithHint("Restore the original keyring or file storage before retrying this command.")
+		}
+	}
+	if p.TokenRef != "" || p.RefreshRef != "" {
+		if err := deleteTokenPair(store, profile); err != nil {
+			return failure
+		}
+	}
+	if p.APIKeyRef != "" {
+		if err := store.Delete(profile, "api_key"); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+			return failure
+		}
+	}
+	return nil
+}
+
+func deleteTokenPair(store secrets.Store, profile string) error {
+	if pair, ok := store.(interface{ DeleteTokenPair(string) error }); ok {
+		err := pair.DeleteTokenPair(profile)
+		if errors.Is(err, secrets.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	// Attempt both slots even if one fails. Removing either prevents
+	// automatic refresh from mixing identities after an interrupted login.
+	var failure error
+	for _, key := range []string{"refresh", "access"} {
+		if err := store.Delete(profile, key); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+			failure = err
+		}
+	}
+	return failure
 }

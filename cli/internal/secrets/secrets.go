@@ -154,6 +154,16 @@ func (f *FileStore) Set(profile, key, value string) error {
 	return xdg.WriteAtomic(f.path(profile, key), []byte(value))
 }
 
+// DeleteTokenPair removes the complete credential without decoding or
+// rewriting it. Retire old slots before removing the authoritative file so
+// a failed or interrupted cleanup cannot reactivate older credentials.
+func (f *FileStore) DeleteTokenPair(profile string) error {
+	if err := f.removeLegacyTokens(profile); err != nil {
+		return err
+	}
+	return f.Delete(profile, pairFile)
+}
+
 func (f *FileStore) Delete(profile, key string) error {
 	if key == "access" || key == "refresh" {
 		pair, err := f.readPair(profile)
@@ -169,12 +179,7 @@ func (f *FileStore) Delete(profile, key string) error {
 			if pair.Access != "" || pair.Refresh != "" {
 				return f.SetTokenPair(profile, pair.Access, pair.Refresh)
 			}
-			// Erase legacy slots first so an interrupted migration cannot
-			// resurrect old credentials after the canonical file is removed.
-			if err = f.removeLegacyTokens(profile); err != nil {
-				return err
-			}
-			key = pairFile
+			return f.DeleteTokenPair(profile)
 		}
 	}
 	err := os.Remove(f.path(profile, key))

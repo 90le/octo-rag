@@ -262,3 +262,58 @@ func TestLogin_UsesActiveProfileHost(t *testing.T) {
 	assert.NotEmpty(t, prof.APIKeyRef, "api-key ref must be set")
 	assert.Equal(t, "prod", cfg.CurrentProfile, "active profile unchanged")
 }
+
+type failedLoginStore struct {
+	*secrets.MemStore
+	failRestore bool
+}
+
+func (s *failedLoginStore) Set(profile, key, value string) error {
+	if key == "access" || (s.failRestore && key == "refresh" && value == "previous-refresh") {
+		return errors.New("sensitive backend detail")
+	}
+	return s.MemStore.Set(profile, key, value)
+}
+
+func TestLoginAccessFailureNeverMixesPrincipals(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		previous, failRestore bool
+	}{
+		{"first login", false, false}, {"account switch", true, false}, {"rollback failed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := iostreams.SetForTest(t)
+			f, mem := newTestFactoryWithConfig(t, scriptedPrompter{})
+			profile := config.Profile{Host: "https://example.test"}
+			if tc.previous {
+				profile.TokenRef = mem.Ref("demo", "access")
+				profile.RefreshRef = mem.Ref("demo", "refresh")
+				require.NoError(t, mem.Set("demo", "access", "previous-access"))
+				require.NoError(t, mem.Set("demo", "refresh", "previous-refresh"))
+			}
+			seedActiveProfile(t, "demo", profile)
+			f.Secrets = func() (secrets.Store, error) {
+				return &failedLoginStore{MemStore: mem, failRestore: tc.failRestore}, nil
+			}
+			err := persistJWT(&LoginOptions{Profile: "demo"}, &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}, f,
+				&sdk.LoginResponse{Success: true, Token: "replacement-access", RefreshToken: "replacement-refresh"})
+			require.Error(t, err)
+			require.Empty(t, out.String())
+			require.NotContains(t, err.Error(), "sensitive")
+			require.Contains(t, cmdutil.AsError(err).Hint, "auth login")
+			for _, key := range []string{"access", "refresh"} {
+				got, err := mem.Get("demo", key)
+				if tc.previous && !tc.failRestore {
+					require.NoError(t, err)
+					require.Equal(t, "previous-"+key, got)
+				} else {
+					require.ErrorIs(t, err, secrets.ErrNotFound)
+				}
+			}
+			cfg, err := config.Load()
+			require.NoError(t, err)
+			require.Equal(t, profile, cfg.Profiles["demo"])
+		})
+	}
+}

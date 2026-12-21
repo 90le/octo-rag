@@ -144,3 +144,37 @@ func TestFileStoreFailedCommitPreservesLegacyFilesAndCleansTemp(t *testing.T) {
 		require.Error(t, err, "an unreadable canonical file must not fall back to a stale slot")
 	}
 }
+
+func TestDeleteTokenPairRemovesCorruptFileWithoutDecoding(t *testing.T) {
+	testutil.XDGTempDir(t)
+	s, err := NewFileStore()
+	require.NoError(t, err)
+	require.NoError(t, s.SetTokenPair("demo", "old-access", "old-refresh"))
+	require.NoError(t, s.Set("demo", "api_key", "unrelated"))
+	require.NoError(t, os.WriteFile(s.path("demo", pairFile), []byte("{"), 0o600))
+	for _, key := range []string{"access", "refresh"} {
+		require.NoError(t, os.WriteFile(s.path("demo", key), []byte("legacy"), 0o600))
+	}
+	require.NoError(t, s.DeleteTokenPair("demo"))
+	require.NoError(t, s.DeleteTokenPair("demo"))
+	for _, key := range []string{"access", "refresh", pairFile} {
+		require.NoFileExists(t, s.path("demo", key))
+	}
+	got, err := s.Get("demo", "api_key")
+	require.NoError(t, err)
+	require.Equal(t, "unrelated", got)
+}
+
+func TestDeleteTokenPairCannotReactivateLegacyCredential(t *testing.T) {
+	testutil.XDGTempDir(t)
+	s, err := NewFileStore()
+	require.NoError(t, err)
+	require.NoError(t, s.SetTokenPair("demo", "current-access", "current-refresh"))
+	dir := s.path("demo", "refresh")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "block"), nil, 0o600))
+	require.Error(t, s.DeleteTokenPair("demo"))
+	got, err := s.Get("demo", "refresh")
+	require.NoError(t, err)
+	require.Equal(t, "current-refresh", got)
+}

@@ -271,6 +271,10 @@ files require a new login after a downgrade. The OS keyring stores the new
 refresh token first. If the access-token write fails, restore keyring access
 and run `octo-rag auth refresh` for the same profile. If the new refresh
 token could not be saved and the old one has expired, log in again.
+During an interactive login, a failed access-token write restores the
+previous refresh token or clears the unusable credentials. Log in again
+before using the replacement account. Logout and profile removal keep
+the profile references when cleanup fails so you can retry safely.
 
 To remove a profile's stored credentials:
 

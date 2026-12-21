@@ -278,7 +278,7 @@ func persistJWT(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		return err
 	}
 	warnOnFileFallback(store)
-	if err := cmdutil.PersistTokens(store, opts.Profile, resp.Token, resp.RefreshToken); err != nil {
+	if err := cmdutil.PersistLoginTokens(store, opts.Profile, resp.Token, resp.RefreshToken); err != nil {
 		return err
 	}
 	// Switching to a JWT profile: set token refs and drop any stale api-key

@@ -65,6 +65,7 @@ func (ch *EmbedChannel) BeforeCreate(tx *gorm.DB) error {
 // publish token is copied and replayed from rotating IPs.
 const DefaultEmbedRateLimitPerDay = 10000
 
+// Embed widget position and header title defaults.
 const (
 	DefaultEmbedWidgetPosition  = "bottom-right"
 	DefaultEmbedHeaderTitleMode = "channel"
