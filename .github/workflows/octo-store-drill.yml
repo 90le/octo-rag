@@ -1,0 +1,26 @@
+name: Octo storage recovery
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/octo-store-drill.yml"
+      - "deploy/octo/drill/restore-stores.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: octo-store-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stores:
+    name: Recover vector and graph references
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore an offline point on another internal network
+        run: bash deploy/octo/drill/restore-stores.sh
