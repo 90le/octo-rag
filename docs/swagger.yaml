@@ -1,5 +1,91 @@
 basePath: /api/v1
 definitions:
+  github_com_Tencent_WeKnora_internal_agent_collaboration.Progress:
+    properties:
+      iteration:
+        type: integer
+      phase:
+        type: string
+      tool_call_id:
+        type: string
+      tool_name:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot:
+    properties:
+      can_cancel:
+        type: boolean
+      can_revise_goals:
+        type: boolean
+      group_id:
+        type: string
+      no_files:
+        type: boolean
+      plan_revision:
+        type: integer
+      revision:
+        type: integer
+      status:
+        type: string
+      tasks:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.TaskStatus'
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_agent_collaboration.TaskStatus:
+    properties:
+      actions:
+        items:
+          type: string
+        type: array
+      agent_id:
+        type: string
+      control_version:
+        type: integer
+      display_name:
+        type: string
+      error:
+        type: string
+      id:
+        type: string
+      latest_message:
+        type: string
+      model_id:
+        type: string
+      name:
+        type: string
+      progress:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Progress'
+      prompt_id:
+        type: string
+      role:
+        type: string
+      run_id:
+        type: string
+      session_id:
+        type: string
+      status:
+        type: string
+      usage:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Usage'
+      wait_reason:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_agent_collaboration.Usage:
+    properties:
+      completion_tokens:
+        type: integer
+      currency:
+        type: string
+      estimated_cost:
+        type: number
+      prompt_tokens:
+        type: integer
+      total_tokens:
+        type: integer
+    type: object
   github_com_Tencent_WeKnora_internal_agent_tools.AgentToolCatalog:
     properties:
       default_tools:
@@ -647,6 +733,25 @@ definitions:
     - ErrVectorStoreUnavailable
     - ErrModelInUse
     - ErrImportPrerequisiteMissing
+  github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse:
+    properties:
+      active_tenant:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse'
+      memberships:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Membership'
+        type: array
+      message:
+        type: string
+      refresh_token:
+        type: string
+      success:
+        type: boolean
+      token:
+        type: string
+      user:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.User'
+    type: object
   github_com_Tencent_WeKnora_internal_handler_dto.CredentialFieldMetadata:
     properties:
       configured:
@@ -2363,6 +2468,25 @@ definitions:
       temp_region:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.CapabilityChannel:
+    enum:
+    - web
+    - im
+    - embed
+    - api
+    type: string
+    x-enum-varnames:
+    - CapabilityChannelWeb
+    - CapabilityChannelIM
+    - CapabilityChannelEmbed
+    - CapabilityChannelAPI
+  github_com_Tencent_WeKnora_internal_types.CapabilityRestriction:
+    properties:
+      capability:
+        type: string
+      reason_code:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.ChatHistoryConfig:
     properties:
       embedding_model_id:
@@ -3767,6 +3891,43 @@ definitions:
         type: string
       template_id:
         type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities:
+    properties:
+      agent_id:
+        type: string
+      agent_mode:
+        type: string
+      can_act_as_entry:
+        type: boolean
+      can_act_as_subagent:
+        type: boolean
+      can_act_as_team_lead:
+        type: boolean
+      channel:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CapabilityChannel'
+      collaboration_enabled:
+        type: boolean
+      file_delivery_enabled:
+        type: boolean
+      knowledge_base_mode:
+        type: string
+      mcp_enabled:
+        type: boolean
+      operation_catalog_enabled:
+        type: boolean
+      product_docs_enabled:
+        type: boolean
+      restrictions:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CapabilityRestriction'
+        type: array
+      sandbox_enabled:
+        type: boolean
+      skills_enabled:
+        type: boolean
+      web_search_enabled:
+        type: boolean
     type: object
   github_com_Tencent_WeKnora_internal_types.EmbeddingParameters:
     properties:
@@ -5987,38 +6148,6 @@ definitions:
     required:
     - email
     - password
-    type: object
-  github_com_Tencent_WeKnora_internal_types.LoginResponse:
-    properties:
-      active_tenant:
-        allOf:
-        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Tenant'
-        description: |-
-          ActiveTenant is the workspace whose ID is encoded in the issued JWT;
-          future requests are scoped to it until the client calls /auth/switch-tenant.
-          Defaults to the user's home workspace on a fresh login.
-      memberships:
-        description: |-
-          Memberships lists every workspace the user can authenticate into,
-          along with their role in each. Always populated (length 1 for users
-          who only belong to their home workspace) so frontends can render a
-          workspace switcher without a follow-up request. Serialised without
-          omitempty so the field is always present as a JSON array (possibly
-          empty) — the "always populated" contract relies on the server side
-          guaranteeing a non-nil slice.
-        items:
-          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Membership'
-        type: array
-      message:
-        type: string
-      refresh_token:
-        type: string
-      success:
-        type: boolean
-      token:
-        type: string
-      user:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.User'
     type: object
   github_com_Tencent_WeKnora_internal_types.MCPAdvancedConfig:
     properties:
@@ -11909,6 +12038,32 @@ definitions:
         type: string
         x-agent: knowledge_base_id
     type: object
+  internal_handler.EmbedVisitorSession:
+    properties:
+      created_at:
+        type: string
+      has_messages:
+        type: boolean
+      id:
+        type: string
+      sig:
+        type: string
+      title:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  internal_handler.EmbedVisitorSessionPage:
+    properties:
+      has_more:
+        type: boolean
+      next_cursor:
+        type: string
+      sessions:
+        items:
+          $ref: '#/definitions/internal_handler.EmbedVisitorSession'
+        type: array
+    type: object
   internal_handler.EnsureMessageSuggestionsRequest:
     properties:
       regenerate:
@@ -14857,6 +15012,21 @@ definitions:
       tenant_name:
         type: string
     type: object
+  internal_handler.mcpOAuthAuthorizeRequest:
+    properties:
+      frontend_redirect:
+        description: |-
+          FrontendRedirect is where the callback bounces the browser when done
+          It defaults to the application root, including any configured prefix.
+        type: string
+      redirect_uri:
+        description: |-
+          RedirectURI is the absolute backend callback URL registered with the
+          authorization server, ending in /api/v1/mcp-oauth/callback.
+        type: string
+    required:
+    - redirect_uri
+    type: object
   internal_handler.meEnvVarRequest:
     properties:
       name:
@@ -14900,12 +15070,57 @@ definitions:
     - token
     - username
     type: object
+  internal_handler.resolveAgentPromptBody:
+    properties:
+      kind:
+        enum:
+        - ask_user
+        - tool_approval
+        - page_action
+        type: string
+      response:
+        type: object
+    required:
+    - kind
+    - response
+    type: object
   internal_handler.resolveAncestorsRequest:
     properties:
       resource_ids:
         items:
           type: string
         type: array
+    type: object
+  internal_handler.resolveToolApprovalBody:
+    properties:
+      access:
+        enum:
+        - read
+        - write
+        type: string
+      allow_in_session:
+        description: |-
+          AllowInSession, on approve, also allows later calls of the same kind
+          in the session, when the prompt offered that.
+        type: boolean
+      decision:
+        description: approve | reject
+        enum:
+        - approve
+        - reject
+        type: string
+      modified_args:
+        type: object
+      reason:
+        type: string
+      scope:
+        description: Scope and Access are only read by Lite host command approvals.
+        enum:
+        - once
+        - session
+        type: string
+    required:
+    - decision
     type: object
   internal_handler.runtimeDockerStatus:
     properties:
@@ -15215,6 +15430,49 @@ definitions:
         description: File size in bytes
         type: integer
     type: object
+  internal_handler_session.CancelCollaborationRequest:
+    properties:
+      expected:
+        description: Current group revision from the snapshot.
+        minimum: 0
+        type: integer
+    required:
+    - expected
+    type: object
+  internal_handler_session.CollaborationRunRef:
+    properties:
+      run_id:
+        format: uuid
+        type: string
+      task_id:
+        format: uuid
+        type: string
+    required:
+    - run_id
+    - task_id
+    type: object
+  internal_handler_session.ControlCollaborationRequest:
+    properties:
+      action:
+        enum:
+        - pause
+        - resume
+        - retry
+        - takeover
+        type: string
+      content:
+        type: string
+      control_version:
+        minimum: 0
+        type: integer
+      run_id:
+        format: uuid
+        type: string
+    required:
+    - action
+    - control_version
+    - run_id
+    type: object
   internal_handler_session.CreateKnowledgeQARequest:
     properties:
       agent_enabled:
@@ -15401,6 +15659,31 @@ definitions:
         description: '"kb", "file", "tag", "mcp", "skill"'
         type: string
     type: object
+  internal_handler_session.ReviseCollaborationRequest:
+    properties:
+      expected:
+        description: Current plan_revision, independent of group revision and task
+          control_version.
+        minimum: 0
+        type: integer
+      goal:
+        type: string
+      keep:
+        items:
+          $ref: '#/definitions/internal_handler_session.CollaborationRunRef'
+        type: array
+      no_files:
+        type: boolean
+      request_id:
+        format: uuid
+        type: string
+    required:
+    - expected
+    - goal
+    - keep
+    - no_files
+    - request_id
+    type: object
   internal_handler_session.RewindSessionRequest:
     properties:
       message_id:
@@ -15555,6 +15838,193 @@ definitions:
       total:
         type: integer
         x-agent: true
+    type: object
+  internal_octobusiness.Issue:
+    properties:
+      account_id:
+        type: string
+      archive_state:
+        type: string
+      attachments:
+        items:
+          type: object
+        type: array
+      channel_id:
+        type: string
+      coordinator_name:
+        type: string
+      coordinator_uid:
+        type: string
+      created_at:
+        type: string
+      derived_hint:
+        type: string
+      derived_hint_label:
+        type: string
+      derived_hint_tone:
+        type: string
+      description:
+        type: string
+      expected:
+        type: string
+      group_id:
+        type: string
+      id:
+        type: string
+      is_direct:
+        type: boolean
+      kind:
+        type: string
+      knowledge_base_id:
+        type: string
+      message_id:
+        type: string
+      original_message:
+        type: string
+      owner_name:
+        type: string
+      owner_uid:
+        type: string
+      remediation_state:
+        type: string
+      reply_sent:
+        type: integer
+      reply_uncertain:
+        type: integer
+      reporter_name:
+        type: string
+      reporter_uid:
+        type: string
+      retest_pending:
+        type: integer
+      retest_total:
+        type: integer
+      retest_verified:
+        type: integer
+      scope_id:
+        type: string
+      scope_name:
+        type: string
+      status:
+        type: string
+      steps:
+        type: string
+      strict_passed:
+        type: integer
+      subarea_id:
+        type: string
+      title:
+        type: string
+      updated_at:
+        type: string
+      verification_mode:
+        type: string
+    type: object
+  internal_octobusiness.IssuePage:
+    properties:
+      counts:
+        additionalProperties:
+          format: int64
+          type: integer
+        type: object
+      items:
+        items:
+          $ref: '#/definitions/internal_octobusiness.Issue'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  internal_octobusiness.ReportRunDelivery:
+    properties:
+      attempt_count:
+        type: integer
+      created_at:
+        type: string
+      error_code:
+        type: string
+      error_message:
+        type: string
+      id:
+        type: string
+      receipt:
+        type: string
+      run_id:
+        type: string
+      schedule_id:
+        type: string
+      sender_channel:
+        type: string
+      sent_at:
+        type: string
+      status:
+        description: pending | sending | sent | failed | uncertain
+        type: string
+      target_key:
+        type: string
+      target_kind:
+        type: string
+      target_label:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  internal_octobusiness.ReportRunViewV3:
+    properties:
+      created_at:
+        type: string
+      deliveries:
+        items:
+          $ref: '#/definitions/internal_octobusiness.ReportRunDelivery'
+        type: array
+      due_at:
+        type: string
+      error_code:
+        type: string
+      from:
+        type: string
+      id:
+        type: string
+      schedule_id:
+        type: string
+      schedule_name:
+        type: string
+      sender_channel_id:
+        type: string
+      status:
+        type: string
+      summary:
+        type: string
+      target:
+        type: string
+      template:
+        type: string
+      to:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  internal_octointegration.relaySummary:
+    properties:
+      account_id:
+        type: string
+      active_revision:
+        type: integer
+      bot_uid:
+        type: string
+      enabled:
+        type: boolean
+      group_id:
+        type: string
+      id:
+        type: string
+      pending:
+        type: boolean
+      revision:
+        type: integer
     type: object
 info:
   contact:
@@ -15858,6 +16328,10 @@ paths:
           description: 请求参数错误
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -15987,7 +16461,7 @@ paths:
         回答 Agent 运行中发起的交互（ask_user 提问、工具审批，或由浏览器自动应答的页面读写）。
         kind 须与交互一致，response 为该类型的回答 JSON（不接受未知字段）：
         ask_user 为 {selected?, values?, text?, declined?}；
-        tool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool}；
+        tool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool, scope?: once|session, access?: read|write}。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。
         page_action 为 {declined?, error?, location?, snapshot?, applied?: [{ref, label?, summary?}],
         stayed?, return_path?}。
         返回 resumed=true 表示挂起的运行已请求恢复（自动化由调度器恢复），客户端需携带 resume_pending_id 重新接入该消息的事件流
@@ -15997,23 +16471,34 @@ paths:
         name: prompt_id
         required: true
         type: string
-      - description: '{kind: \'
+      - description: 响应内容须与原交互类型一致
         in: body
         name: request
         required: true
         schema:
-          additionalProperties: true
-          type: object
+          $ref: '#/definitions/internal_handler.resolveAgentPromptBody'
       produces:
       - application/json
       responses:
         "200":
-          description: '{success: true, resumed: bool}'
+          description: 已处理，resumed 表示已请求恢复
           schema:
-            additionalProperties: true
+            properties:
+              resumed:
+                type: boolean
+              success:
+                type: boolean
             type: object
         "400":
           description: 回答不合法或交互已结束
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 缺少有效身份
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 宿主审批需要直接登录的 Web 身份
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "404":
@@ -16030,30 +16515,41 @@ paths:
     post:
       consumes:
       - application/json
-      description: 用户审批通过或驳回一次工具调用（用于 Agent 阻塞等待审批的场景）
+      description: 用户审批通过或驳回一次工具调用。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。
       parameters:
       - description: 待审批记录 ID
         in: path
         name: pending_id
         required: true
         type: string
-      - description: '{decision: \'
+      - description: 审批决定及可选的宿主审批参数
         in: body
         name: request
         required: true
         schema:
-          additionalProperties: true
-          type: object
+          $ref: '#/definitions/internal_handler.resolveToolApprovalBody'
       produces:
       - application/json
       responses:
         "200":
-          description: 审批结果
+          description: 已处理，resumed 表示已请求恢复
           schema:
-            additionalProperties: true
+            properties:
+              resumed:
+                type: boolean
+              success:
+                type: boolean
             type: object
         "400":
           description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 缺少有效身份
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 宿主审批需要直接登录的 Web 身份
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "404":
@@ -16373,6 +16869,75 @@ paths:
         risk: write
         target: agent.get
       x-agent-hint: Copies an agent, settings included; the copy belongs to the user.
+  /agents/{id}/effective-capabilities:
+    get:
+      description: 按当前调用者、渠道和已保存配置计算限制。预览不授予权限，执行时仍会重新鉴权。未绑定的 Octo IM 预览不携带会话授权。
+      parameters:
+      - description: 智能体 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - default: web
+        description: 调用渠道，省略时为 Web
+        enum:
+        - web
+        - im
+        - embed
+        - api
+        in: query
+        name: channel
+        type: string
+      - description: 仅 channel=im 时可指定，省略时按 Octo 预览
+        enum:
+        - octo
+        - wecom
+        - feishu
+        - lark
+        - telegram
+        - slack
+        - dingtalk
+        - mattermost
+        - wechat
+        - qqbot
+        - yunzhijia
+        in: query
+        name: im_platform
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 能力开关及限制原因
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities'
+              type: object
+        "400":
+          description: 渠道或平台参数无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 无权读取智能体
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 智能体不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 智能体读取失败
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 预览已保存智能体的实际可用能力
+      tags:
+      - 智能体
   /agents/{id}/shares/{share_id}:
     delete:
       description: 从智能体的共享列表中移除指定共享关系
@@ -16645,7 +17210,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse'
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse'
         "403":
           description: 非 Lite 版本
           schema:
@@ -16679,6 +17244,14 @@ paths:
             $ref: '#/definitions/internal_handler.MessageResponse'
         "400":
           description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 登录身份无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "429":
+          description: 认证请求过于频繁，请稍后重试
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
@@ -16727,6 +17300,10 @@ paths:
           description: 链接无效或已撤销
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "429":
+          description: 请求过于频繁，请稍后重试
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 解析共享邀请链接 token
       tags:
       - 认证
@@ -16734,7 +17311,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 用户登录并获取访问令牌
+      description: 按请求 IP 和规范化邮箱限流。登录成功返回令牌，凭据无效和账号停用均返回通用认证失败信息。
       parameters:
       - description: 登录请求参数
         in: body
@@ -16748,9 +17325,17 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse'
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "401":
-          description: 认证失败
+          description: 认证失败，服务异常时返回通用认证错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse'
+        "429":
+          description: 认证请求过于频繁，请稍后重试
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 用户登录
@@ -16892,6 +17477,14 @@ paths:
       responses:
         "302":
           description: Found
+        "400":
+          description: 回调地址未配置或不受信任
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: OIDC 授权不可用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 发起 OIDC 登录（直接 302）
       tags:
       - 认证
@@ -16899,7 +17492,7 @@ paths:
     get:
       consumes:
       - application/json
-      description: 根据后端OIDC配置生成第三方登录跳转地址
+      description: redirect_uri 必须与服务端确定的 /api/v1/auth/oidc/callback 回调地址完全匹配，不接受查询串、片段或凭据。未配置前端基地址时仅允许本机回环。
       parameters:
       - description: OIDC回调地址
         in: query
@@ -16946,8 +17539,16 @@ paths:
           description: 新令牌
           schema:
             $ref: '#/definitions/internal_handler.RefreshTokenResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "401":
           description: 令牌无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "429":
+          description: 认证请求过于频繁，请稍后重试
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 刷新令牌
@@ -16957,7 +17558,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 注册新用户账号
+      description: 创建用户账号，按请求 IP 和规范化邮箱限流。
       parameters:
       - description: 注册请求参数
         in: body
@@ -16978,6 +17579,10 @@ paths:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "403":
           description: 注册功能已禁用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "429":
+          description: 认证请求过于频繁，请稍后重试
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 用户注册
@@ -17003,7 +17608,7 @@ paths:
         "201":
           description: Created
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse'
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse'
         "400":
           description: 请求参数错误
           schema:
@@ -17018,6 +17623,10 @@ paths:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "410":
           description: 链接无效或已撤销
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "429":
+          description: 请求过于频繁，请稍后重试
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用共享链接注册
@@ -17049,7 +17658,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse'
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse'
         "400":
           description: 参数错误
           schema:
@@ -18712,6 +19321,89 @@ paths:
       summary: Test connection with raw credentials (no persistence)
       tags:
       - DataSource
+  /embed/{channel_id}/sessions:
+    get:
+      description: 仅返回当前渠道和已绑定访客自己的会话。按 updated_at 和 id 倒序。使用上一页 next_cursor 继续读取，末页
+        has_more 为 false 且 next_cursor 为空字符串。
+      parameters:
+      - description: 渠道 ID
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 使用 Embed {session_token} 格式的宿主绑定访客令牌
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: 不透明游标，省略或为空时读取第一页，不能重复传入
+        in: query
+        name: cursor
+        type: string
+      - default: 30
+        description: 非正数或无法解析时使用默认值，超过 50 时按 50 返回
+        in: query
+        maximum: 50
+        minimum: 1
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 访客会话与下一页游标
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_handler.EmbedVisitorSessionPage'
+              type: object
+        "400":
+          description: 游标无效、重复或与当前身份不匹配
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "401":
+          description: 鉴权失败
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "403":
+          description: 需要宿主绑定访客身份
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "429":
+          description: 访问过于频繁
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "500":
+          description: 无法读取会话
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "503":
+          description: 会话签名不可用
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+      summary: 分页读取已绑定访客的历史会话
+      tags:
+      - 嵌入渠道
   /evaluation/:
     get:
       consumes:
@@ -21991,6 +22683,10 @@ paths:
           description: 请求参数错误
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -23056,6 +23752,7 @@ paths:
   /knowledgebase/{kb_id}/wiki/graph:
     get:
       description: |-
+        For readers, only published nodes and their visible relationships contribute to totals, ranking and traversal.
         Returns a slice of the wiki link graph for visualization. Supports
         `mode=overview` (top-N most-connected pages, default) and
         `mode=ego` (BFS neighborhood of a center slug) to keep response
@@ -23093,6 +23790,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiGraphData'
+        "404":
+          description: Ego center missing or not visible
+          schema:
+            $ref: '#/definitions/internal_handler.WikiErrorResponse'
       security:
       - Bearer: []
       summary: Get wiki link graph
@@ -23106,6 +23807,7 @@ paths:
         live in wiki_pages.content was replaced with this structured
         response so a KB with tens of thousands of pages no longer
         materializes megabytes of TEXT on every index open.
+        Readers only see published entries. Draft introductions and hidden parent slugs are omitted before returning the page.
       parameters:
       - description: Knowledge base ID
         in: path
@@ -23116,8 +23818,11 @@ paths:
         in: query
         name: types
         type: string
-      - description: Per-group window size, 1-200 (default 50)
+      - default: 50
+        description: Per-group window size
         in: query
+        maximum: 200
+        minimum: 1
         name: limit
         type: integer
       - description: Opaque offset cursor from previous response
@@ -23307,7 +24012,8 @@ paths:
         folder_id moves it to the top level. Content is unchanged.
   /knowledgebase/{kb_id}/wiki/pages:
     get:
-      description: List wiki pages with optional filtering and pagination
+      description: List wiki pages with optional filtering and pagination. Only authorized
+        maintainers can request drafts or archived pages.
       parameters:
       - description: Knowledge base ID
         in: path
@@ -23357,6 +24063,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: A non-public status requires Wiki management permission
+          schema:
+            $ref: '#/definitions/internal_handler.WikiErrorResponse'
       security:
       - Bearer: []
       summary: List wiki pages
@@ -23635,7 +24345,7 @@ paths:
     get:
       description: |-
         Returns the stored historical snapshots for a page, newest
-        first (content omitted), plus the current version. Passing
+        first (content omitted), plus the current version. Readers can only see published revisions of currently published pages. Passing
         `version` returns that single snapshot with full content.
         `content_version` keeps this list envelope and includes that
         one revision's content.
@@ -23700,7 +24410,8 @@ paths:
         is not in this list.
   /knowledgebase/{kb_id}/wiki/search:
     get:
-      description: Full-text search over wiki pages
+      description: Search published pages only. PostgreSQL supports case-insensitive
+        POSIX patterns. SQLite treats the query as literal text.
       parameters:
       - description: Knowledge base ID
         in: path
@@ -23712,21 +24423,35 @@ paths:
         name: q
         required: true
         type: string
-      - description: Max results (default 10)
+      - default: 10
+        description: Max results, capped at 50
         in: query
+        maximum: 50
         name: limit
         type: integer
       produces:
       - application/json
       responses:
         "200":
-          description: OK
+          description: Ranked published pages
           schema:
-            items:
-              $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiPage'
-            type: array
+            properties:
+              pages:
+                items:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiPage'
+                type: array
+            type: object
+        "400":
+          description: Missing query, invalid regular expression or unavailable Wiki
+          schema:
+            $ref: '#/definitions/internal_handler.WikiErrorResponse'
+        "500":
+          description: Search failed
+          schema:
+            $ref: '#/definitions/internal_handler.WikiErrorResponse'
       security:
       - Bearer: []
+      - ApiKeyAuth: []
       summary: Search wiki pages
       tags:
       - Wiki
@@ -24421,30 +25146,51 @@ paths:
     post:
       consumes:
       - application/json
-      description: 对使用 OAuth 的 MCP 服务执行发现与动态客户端注册，返回浏览器应跳转的授权地址（当前用户维度）
+      description: 返回当前用户的授权地址和本次尝试 ID。redirect_uri 必须以 /api/v1/mcp-oauth/callback
+        结尾，协议和主机须匹配 APP_EXTERNAL_URL。未配置时仅接受与回环 Origin 一致的地址。
       parameters:
       - description: MCP 服务 ID
         in: path
         name: id
         required: true
         type: string
-      - description: '{redirect_uri: string, frontend_redirect?: string}'
+      - description: 授权回调地址
         in: body
         name: request
         required: true
         schema:
-          additionalProperties: true
-          type: object
+          $ref: '#/definitions/internal_handler.mcpOAuthAuthorizeRequest'
       produces:
       - application/json
       responses:
         "200":
-          description: '{authorization_url: string, authorization_attempt: string}'
+          description: 授权链接和本次尝试 ID
           schema:
-            additionalProperties: true
-            type: object
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  properties:
+                    authorization_attempt:
+                      type: string
+                    authorization_url:
+                      type: string
+                  type: object
+              type: object
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 需要有效身份
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: MCP 服务不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 无法发起授权
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
@@ -24469,11 +25215,22 @@ paths:
       - application/json
       responses:
         "200":
-          description: '{authorized: bool, state: string, refresh_available: bool,
-            expires_at?: string}'
+          description: 传入尝试 ID 时，data 仅含 authorized 和 state，后者为 pending 或 authorized
           schema:
-            additionalProperties: true
-            type: object
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_mcp.OAuthAuthorizationStatus'
+              type: object
+        "401":
+          description: 需要有效身份
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 无法查询授权状态
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:
       - Bearer: []
       summary: 查询 MCP OAuth 授权状态
@@ -26255,6 +27012,314 @@ paths:
       summary: 标记通知已读
       tags:
       - 通知
+  /octo/business/issues:
+    get:
+      description: 限当前工作区管理员。先按当前权限和筛选条件统计、排序，再分页。page_size 超过 200 时按 200 返回。
+      parameters:
+      - default: 1
+        description: 页码
+        in: query
+        maximum: 100000
+        minimum: 1
+        name: page
+        type: integer
+      - default: 30
+        description: 页大小
+        in: query
+        maximum: 200
+        minimum: 1
+        name: page_size
+        type: integer
+      - description: 处理队列
+        enum:
+        - active
+        - open
+        - done
+        - mine
+        - archive
+        - trash
+        - all
+        in: query
+        name: visibility
+        type: string
+      - description: 派生的跟进提示
+        enum:
+        - unassigned
+        - blocked
+        - verify
+        - reply
+        - ready
+        - done
+        in: query
+        name: hint
+        type: string
+      - description: 来源类型
+        enum:
+        - group
+        - subarea
+        - dm
+        in: query
+        name: source_type
+        type: string
+      - description: 业务范围 ID
+        in: query
+        name: scope_id
+        type: string
+      - description: 渠道 ID
+        in: query
+        name: channel_id
+        type: string
+      - description: 知识库 ID
+        in: query
+        name: knowledge_base_id
+        type: string
+      - description: 负责人 ID
+        in: query
+        name: owner_uid
+        type: string
+      - description: 问题类别
+        in: query
+        name: kind
+        type: string
+      - description: 处理状态
+        in: query
+        name: status
+        type: string
+      - description: 关键词
+        in: query
+        name: keyword
+        type: string
+      - description: 起始时间，RFC3339
+        in: query
+        name: from
+        type: string
+      - description: 结束时间，RFC3339，须晚于起始时间
+        in: query
+        name: to
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 问题、总数与队列计数
+          schema:
+            properties:
+              data:
+                $ref: '#/definitions/internal_octobusiness.IssuePage'
+              success:
+                type: boolean
+            type: object
+        "400":
+          description: 筛选或分页参数无效
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+        "403":
+          description: 需要工作区管理权限
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+        "500":
+          description: 读取失败
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+      security:
+      - Bearer: []
+      summary: 分页读取工作区运营问题
+      tags:
+      - 知识运营
+  /octo/business/report-runs:
+    get:
+      description: 限当前工作区管理员。按 due_at 和 id 倒序。total 为筛选后的总数，attention_total 为整个工作区处于
+        pending、failed、uncertain 的总数。失活的投递在对账前显示为 uncertain，不可自动重发。
+      parameters:
+      - description: 按实际投递状态过滤
+        in: query
+        name: status
+        type: string
+      - description: 订阅 ID，adhoc 表示按需报告
+        in: query
+        name: schedule_id
+        type: string
+      - default: 1
+        description: 页码，从 1 开始
+        in: query
+        maximum: 100000
+        minimum: 1
+        name: page
+        type: integer
+      - description: 未提供 limit 时采用的页大小
+        in: query
+        maximum: 200
+        minimum: 1
+        name: page_size
+        type: integer
+      - default: 100
+        description: 优先于 page_size，两者均省略时返回最多 100 条
+        in: query
+        maximum: 200
+        minimum: 1
+        name: limit
+        type: integer
+      - description: 优先于页码，省略时按页码和页大小计算
+        in: query
+        maximum: 20000000
+        minimum: 0
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 同一读取快照中的分页结果
+          schema:
+            properties:
+              attention_total:
+                type: integer
+              data:
+                items:
+                  $ref: '#/definitions/internal_octobusiness.ReportRunViewV3'
+                type: array
+              limit:
+                type: integer
+              offset:
+                type: integer
+              success:
+                type: boolean
+              total:
+                type: integer
+            type: object
+        "400":
+          description: 分页参数无效
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+        "403":
+          description: 需要工作区管理权限
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+        "500":
+          description: 读取失败
+          schema:
+            properties:
+              error:
+                type: string
+              success:
+                type: boolean
+            type: object
+      security:
+      - Bearer: []
+      summary: 分页读取工作区运营报告与投递回执
+      tags:
+      - 知识运营
+  /octo/relay/targets:
+    get:
+      description: 限工作区管理员。按 ID 顺序返回。catalog=1 时返回目录信息，若计数跳过无效策略，warning 为 invalid_expert_policies，skipped_policies
+        表示跳过的策略数。
+      parameters:
+      - description: 设为 1 时附带目录与关联智能体计数
+        in: query
+        name: catalog
+        type: string
+      - default: 100
+        description: 页大小
+        in: query
+        maximum: 100
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: 起始偏移量
+        in: query
+        maximum: 1000000
+        minimum: 0
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 不返回原始规则
+          schema:
+            properties:
+              data:
+                items:
+                  allOf:
+                  - $ref: '#/definitions/internal_octointegration.relaySummary'
+                  - properties:
+                      agent_count:
+                        type: integer
+                      name:
+                        type: string
+                      responsibility:
+                        type: string
+                      scope_ids:
+                        items:
+                          type: string
+                        type: array
+                    type: object
+                type: array
+              limit:
+                type: integer
+              offset:
+                type: integer
+              skipped_policies:
+                type: integer
+              success:
+                type: boolean
+              total:
+                type: integer
+              warning:
+                type: string
+            type: object
+        "400":
+          description: 分页参数无效
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "403":
+          description: 需要工作区管理权限
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+        "500":
+          description: 读取失败
+          schema:
+            properties:
+              error:
+                type: string
+            type: object
+      security:
+      - Bearer: []
+      summary: 分页读取工作区转询目标
+      tags:
+      - 知识运营
   /organizations:
     get:
       description: 获取当前空间所属的所有组织，并附带各空间内知识库/智能体数量
@@ -27992,6 +29057,64 @@ paths:
       summary: 更新会话
       tags:
       - 会话
+  /sessions/{id}/collaboration/{group_id}:
+    get:
+      description: 仅限已登录的 Web 会话所有者。断线或控制冲突后重新读取。任务 error 仅返回 cancelled、timed_out、output_limit、budget_exhausted、uncertain
+        或 failed 等公开原因码。usage 仅在会话所有者仍有管理员权限时可见。
+      parameters:
+      - description: 会话 UUID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 协作组 UUID
+        format: uuid
+        in: path
+        name: group_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 公开快照，不含租约、委派正文、模型配置或原始工具结果
+          headers:
+            Cache-Control:
+              description: private, no-store
+              type: string
+          schema:
+            properties:
+              data:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot'
+              success:
+                type: boolean
+            type: object
+        "400":
+          description: 目标或请求格式无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要直接登录的 Web 用户
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 协作不可用或不在当前会话范围内
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 协作暂不可用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      summary: 读取 Web 协作进度
+      tags:
+      - 协作
   /sessions/{id}/messages:
     delete:
       consumes:
@@ -28145,6 +29268,222 @@ paths:
       summary: 列出会话生成的产物文件
       tags:
       - 会话
+  /sessions/{session_id}/collaboration/{group_id}/cancel:
+    post:
+      consumes:
+      - application/json
+      description: 仅限已登录的 Web 会话所有者。expected 必须是当前快照的 revision。仅在 can_cancel 为真时可取消。
+      parameters:
+      - description: 会话 UUID
+        format: uuid
+        in: path
+        name: session_id
+        required: true
+        type: string
+      - description: 协作组 UUID
+        format: uuid
+        in: path
+        name: group_id
+        required: true
+        type: string
+      - description: UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler_session.CancelCollaborationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 公开快照，不含租约、委派正文、模型配置或原始工具结果
+          headers:
+            Cache-Control:
+              description: private, no-store
+              type: string
+          schema:
+            properties:
+              data:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot'
+              success:
+                type: boolean
+            type: object
+        "400":
+          description: 目标或请求格式无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要直接登录的 Web 用户
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 协作不可用或不在当前会话范围内
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 状态已变化、协作已结束或已达限制，请先重新获取快照
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 协作暂不可用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      summary: 取消当前协作组
+      tags:
+      - 协作
+  /sessions/{session_id}/collaboration/{group_id}/goals:
+    post:
+      consumes:
+      - application/json
+      description: 仅限已登录的 Web 会话所有者。仅在 can_revise_goals 为真时可修订。expected 取 plan_revision。request_id
+        是幂等 UUID，重试须沿用原内容。goal 非空且不超过 16000 个 UTF-8 字节。keep 最多保留 16 个运行，空数组表示撤回所有委派。no_files
+        必填，已禁止交付文件后不能重新开启。
+      parameters:
+      - description: 会话 UUID
+        format: uuid
+        in: path
+        name: session_id
+        required: true
+        type: string
+      - description: 协作组 UUID
+        format: uuid
+        in: path
+        name: group_id
+        required: true
+        type: string
+      - description: UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler_session.ReviseCollaborationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 公开快照，不含租约、委派正文、模型配置或原始工具结果
+          headers:
+            Cache-Control:
+              description: private, no-store
+              type: string
+          schema:
+            properties:
+              data:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot'
+              success:
+                type: boolean
+            type: object
+        "400":
+          description: 目标或请求格式无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要直接登录的 Web 用户
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 协作不可用或不在当前会话范围内
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 状态已变化、协作已结束或已达限制，请先重新获取快照
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 协作暂不可用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      summary: 收窄协作目标
+      tags:
+      - 协作
+  /sessions/{session_id}/collaboration/{group_id}/tasks/{task_id}/control:
+    post:
+      consumes:
+      - application/json
+      description: 仅限已登录的 Web 会话所有者。仅可选择当前任务 actions 内的操作。run_id 和 control_version
+        必须匹配当前运行。仅 takeover 需要非空 content，最多 16000 个 UTF-8 字节。此入口不能代答审批。
+      parameters:
+      - description: 会话 UUID
+        format: uuid
+        in: path
+        name: session_id
+        required: true
+        type: string
+      - description: 协作组 UUID
+        format: uuid
+        in: path
+        name: group_id
+        required: true
+        type: string
+      - description: 任务 UUID
+        format: uuid
+        in: path
+        name: task_id
+        required: true
+        type: string
+      - description: UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler_session.ControlCollaborationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 公开快照，不含租约、委派正文、模型配置或原始工具结果
+          headers:
+            Cache-Control:
+              description: private, no-store
+              type: string
+          schema:
+            properties:
+              data:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot'
+              success:
+                type: boolean
+            type: object
+        "400":
+          description: 目标或请求格式无效
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要直接登录的 Web 用户
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 协作不可用或不在当前会话范围内
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 状态已变化、协作已结束或已达限制，请先重新获取快照
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 协作暂不可用
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      summary: 控制协作任务的当前运行
+      tags:
+      - 协作
   /sessions/{session_id}/fork:
     post:
       consumes:
@@ -32173,8 +33512,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Cross-KB wiki search using the same POSIX regex ranking as single-KB
-        wiki search
+      description: Search published pages in authorized Wikis with the same query
+        semantics as single-KB search. Invalid PostgreSQL regular expressions return
+        400.
       parameters:
       - description: Wiki search request
         in: body

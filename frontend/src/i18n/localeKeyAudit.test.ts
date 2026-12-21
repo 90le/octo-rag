@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
+import { collaborationStatusKey } from '../utils/collaborationDisplay'
 
 import { findAuditActionDefaultRegistryMismatches } from './auditActionLocaleDefaults.ts'
 import { REGISTERED_AUDIT_ACTION_ENTRIES, KB_ACTIVITY_DETAIL_VALUES, KB_ACTIVITY_I18N_ROOTS, KB_ACTIVITY_OUTCOMES } from './auditActionRegistry.ts'
@@ -389,5 +390,43 @@ test('main and visitor bundles agree on product identity and localized CLI help'
     assert.ok(cli.mcpDesc.includes('{command}'), locale)
     assert.ok(!JSON.stringify(cli).toLowerCase().includes('weknora'), locale)
     assert.ok(claw.hubMeta.includes('{skill}'), locale)
+  }
+})
+
+test('team, preview and delivery labels survive pruning in all locales', () => {
+  const states = ['queued', 'running', 'waiting', 'succeeded', 'failed', 'interrupted', 'cancelled',
+    'cancelling', 'needs_attention', 'paused', 'timed_out', 'taken_over', 'unknown']
+  const required = [
+    ...states.map(state => collaborationStatusKey(state)),
+    ...['failed', 'timed_out', 'output_limit', 'uncertain', 'cancelled', 'budget_exhausted']
+      .map(code => 'teamActivity.failure.' + code),
+    ...['pending', 'generated', 'sent', 'uncertain', 'failed', 'sending', 'skipped', 'unknown']
+      .map(status => 'octoWorkspace.delivery.' + status),
+    'teamActivity.cancelGroup', 'teamActivity.saveGoal', 'teamActivity.keepNone', 'teamActivity.noFiles',
+    'agentTeam.previewTitle', 'agentTeam.previewNote', 'agentTeam.previewUnavailable',
+    'agentTeam.server.localTemplate', 'agentTeam.server.versionedTemplate',
+    'agentEditor.saveSemantics.readOnly', 'agentEditor.savedPreview', 'agentEditor.changedElsewhere',
+    'agentEditor.reloadChanged', 'agentEditor.listFailed', 'agentEditor.partialLoad',
+    'mcpServiceDialog.toasts.popupBlocked', 'mcpServiceDialog.toasts.authorizeTimeout',
+    'knowledgeBase.taskProgressUnavailable', 'octoWorkspace.delivery.warning', 'octoWorkspace.historyFailed',
+    'octoWorkspace.quality.scanFailed', 'octoWorkspace.quality.batchFailed', 'octoWorkspace.quality.triageFailed',
+  ]
+  for (const key of required) assert.ok(referencedKeys.has(key), 'pruning would remove ' + key)
+  const variables = (value: unknown) => String(value).match(/\{[A-Za-z_]\w*\}/g)?.sort() || []
+  for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
+    const label = (key: string) => getLocaleValueAtPath(bundle, key)
+    for (const key of required) {
+      const value = label(key)
+      assert.ok(typeof value === 'string' && value.trim(), locale + ': missing ' + key)
+    }
+    for (const key of localeKeysByName[REFERENCE_LOCALE]) {
+      if (/^(agentTeam|teamActivity|agentStream\.collaboration)\./.test(key)) {
+        assert.deepEqual(variables(label(key)), variables(getLocaleValueAtPath(LOCALE_BUNDLES[REFERENCE_LOCALE], key)), locale + ': ' + key)
+      }
+    }
+    assert.equal(label('agentEditor.capabilityPreview.channels.im'), 'Octo IM')
+    assert.match(String(label('agentEditor.capabilityPreview.imBaselineNote')), /Octo IM.*MCP/)
+    assert.notEqual(label('agentTeam.server.localTemplate'), label('agentTeam.server.versionedTemplate'))
+    assert.notEqual(label('octoWorkspace.delivery.failed'), label('octoWorkspace.delivery.uncertain'))
   }
 })

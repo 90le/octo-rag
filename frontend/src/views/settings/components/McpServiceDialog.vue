@@ -1472,7 +1472,9 @@ const handleClose = () => {
   font-size: var(--app-text-md);
   color: var(--td-text-color-secondary);
   line-height: 1;
-  transition: all var(--app-motion-fast) ease;
+  transition-property: color, background-color, border-color, box-shadow;
+  transition-duration: var(--app-motion-fast);
+  transition-timing-function: ease;
 
   &:hover:not(.is-active) {
     color: var(--td-text-color-primary);

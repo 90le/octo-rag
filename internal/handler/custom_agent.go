@@ -381,6 +381,21 @@ func (h *CustomAgentHandler) GetAgent(c *gin.Context) {
 
 // GetEffectiveCapabilities returns the server-resolved effective capabilities
 // for an agent on the requested surface (web, im, embed, api).
+// @Summary      预览已保存智能体的实际可用能力
+// @Description  按当前调用者、渠道和已保存配置计算限制。预览不授予权限，执行时仍会重新鉴权。未绑定的 Octo IM 预览不携带会话授权。
+// @Tags         智能体
+// @Produce      json
+// @Param        id path string true "智能体 ID"
+// @Param        channel query string false "调用渠道，省略时为 Web" Enums(web,im,embed,api) default(web)
+// @Param        im_platform query string false "仅 channel=im 时可指定，省略时按 Octo 预览" Enums(octo,wecom,feishu,lark,telegram,slack,dingtalk,mattermost,wechat,qqbot,yunzhijia)
+// @Success      200 {object} handler.DataResponse{data=types.EffectiveCapabilities} "能力开关及限制原因"
+// @Failure      400 {object} errors.AppError "渠道或平台参数无效"
+// @Failure      403 {object} errors.AppError "无权读取智能体"
+// @Failure      404 {object} errors.AppError "智能体不存在"
+// @Failure      500 {object} errors.AppError "智能体读取失败"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /agents/{id}/effective-capabilities [get]
 func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := secutils.SanitizeForLog(c.Param("id"))

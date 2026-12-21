@@ -463,6 +463,22 @@ func (h *EmbedChannelHandler) GetEmbedSuggestedQuestions(c *gin.Context) {
 // ListEmbedSessions returns the chat sessions owned by a host-bound visitor
 // within this embed channel, along with freshly signed handles so the visitor
 // can restore history after re-login or across devices without localStorage.
+// @Summary      分页读取已绑定访客的历史会话
+// @Description  仅返回当前渠道和已绑定访客自己的会话。按 updated_at 和 id 倒序。使用上一页 next_cursor 继续读取，末页 has_more 为 false 且 next_cursor 为空字符串。
+// @Tags         嵌入渠道
+// @Produce      json
+// @Param        channel_id path string true "渠道 ID"
+// @Param        Authorization header string true "使用 Embed {session_token} 格式的宿主绑定访客令牌"
+// @Param        cursor query string false "不透明游标，省略或为空时读取第一页，不能重复传入"
+// @Param        limit query int false "非正数或无法解析时使用默认值，超过 50 时按 50 返回" minimum(1) maximum(50) default(30)
+// @Success      200 {object} handler.DataResponse{data=handler.EmbedVisitorSessionPage} "访客会话与下一页游标"
+// @Failure      400 {object} object{error=string} "游标无效、重复或与当前身份不匹配"
+// @Failure      401 {object} object{error=string} "鉴权失败"
+// @Failure      403 {object} object{error=string} "需要宿主绑定访客身份"
+// @Failure      429 {object} object{error=string} "访问过于频繁"
+// @Failure      500 {object} object{error=string} "无法读取会话"
+// @Failure      503 {object} object{error=string} "会话签名不可用"
+// @Router       /embed/{channel_id}/sessions [get]
 func (h *EmbedChannelHandler) ListEmbedSessions(c *gin.Context) {
 	if len(secutils.SystemHMACKey()) == 0 {
 		c.JSON(http.StatusServiceUnavailable, gin.H{

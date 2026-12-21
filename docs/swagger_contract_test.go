@@ -3,6 +3,7 @@ package docs_test
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,18 +18,22 @@ type swaggerDocumentCase struct {
 }
 
 type swaggerParameter struct {
-	Name     string `json:"name" yaml:"name"`
-	In       string `json:"in" yaml:"in"`
-	Type     string `json:"type" yaml:"type"`
-	Required bool   `json:"required" yaml:"required"`
+	Name     string  `json:"name" yaml:"name"`
+	In       string  `json:"in" yaml:"in"`
+	Type     string  `json:"type" yaml:"type"`
+	Required bool    `json:"required" yaml:"required"`
+	Maximum  float64 `json:"maximum" yaml:"maximum"`
+	Enum     []any   `json:"enum" yaml:"enum"`
 }
 
 type swaggerOperation struct {
-	Parameters []swaggerParameter    `json:"parameters" yaml:"parameters"`
-	Consumes   []string              `json:"consumes" yaml:"consumes"`
-	Responses  map[string]struct{}   `json:"responses" yaml:"responses"`
-	Security   []map[string][]string `json:"security" yaml:"security"`
-	Agent      any                   `json:"x-agent" yaml:"x-agent"`
+	Parameters []swaggerParameter `json:"parameters" yaml:"parameters"`
+	Consumes   []string           `json:"consumes" yaml:"consumes"`
+	Responses  map[string]struct {
+		Schema runtimeSchema `json:"schema" yaml:"schema"`
+	} `json:"responses" yaml:"responses"`
+	Security []map[string][]string `json:"security" yaml:"security"`
+	Agent    any                   `json:"x-agent" yaml:"x-agent"`
 }
 
 func swaggerDocuments() []swaggerDocumentCase {
@@ -433,6 +438,157 @@ func TestNotificationInboxContract(t *testing.T) {
 				}
 			}
 			t.Fatal("notification listing must document its history cursor")
+		})
+	}
+}
+
+// Public runtime schemas must stay separate from private collaboration state.
+type runtimeSchema struct {
+	Ref        string                   `json:"$ref" yaml:"$ref"`
+	Type       string                   `json:"type" yaml:"type"`
+	Enum       []any                    `json:"enum" yaml:"enum"`
+	Required   []string                 `json:"required" yaml:"required"`
+	Properties map[string]runtimeSchema `json:"properties" yaml:"properties"`
+	Items      *runtimeSchema           `json:"items" yaml:"items"`
+}
+
+func TestRuntimeAndChannelContracts(t *testing.T) {
+	for _, doc := range swaggerDocuments() {
+		t.Run(doc.name, func(t *testing.T) {
+			var spec struct {
+				Paths       map[string]map[string]swaggerOperation `json:"paths" yaml:"paths"`
+				Definitions map[string]runtimeSchema               `json:"definitions" yaml:"definitions"`
+			}
+			if err := doc.parse(doc.loadSpec(t), &spec); err != nil {
+				t.Fatal(err)
+			}
+			for path, method := range map[string]string{
+				"/agents/{id}/effective-capabilities": "get",
+				"/embed/{channel_id}/sessions":        "get",
+				"/octo/business/report-runs":          "get",
+				"/octo/business/issues":               "get",
+				"/octo/relay/targets":                 "get",
+				"/knowledgebase/{kb_id}/wiki/search":  "get",
+				"/wiki-search":                        "post",
+				"/agent/tool-approvals/{pending_id}":  "post",
+				"/agent/prompts/{prompt_id}":          "post",
+			} {
+				op := spec.Paths[path][method]
+				for _, code := range []string{"200", "400"} {
+					if _, ok := op.Responses[code]; !ok {
+						t.Errorf("%s %s missing %s", method, path, code)
+					}
+				}
+			}
+			for _, path := range []string{"register", "login", "refresh", "change-password", "register-by-invite", "invitations/lookup"} {
+				if _, ok := spec.Paths["/auth/"+path]["post"].Responses["429"]; !ok {
+					t.Errorf("missing 429 for %s", path)
+				}
+			}
+			for path, names := range map[string][]string{
+				"/agents/{id}/effective-capabilities": {"channel", "im_platform"},
+				"/embed/{channel_id}/sessions":        {"limit", "cursor"},
+				"/octo/business/report-runs":          {"offset", "page", "page_size", "limit", "status", "schedule_id"},
+				"/octo/relay/targets":                 {"limit", "offset", "catalog"},
+			} {
+				params := spec.Paths[path]["get"].Parameters
+				for _, name := range names {
+					if !slices.ContainsFunc(params, func(p swaggerParameter) bool { return p.In == "query" && p.Name == name && !p.Required }) {
+						t.Errorf("%s missing optional query parameter %s", path, name)
+					}
+				}
+			}
+			embed := spec.Paths["/embed/{channel_id}/sessions"]["get"]
+			if !slices.ContainsFunc(embed.Parameters, func(p swaggerParameter) bool { return p.Name == "Authorization" && p.In == "header" && p.Required }) {
+				t.Fatal("visitor history requires an Embed authorization header")
+			}
+			if !slices.ContainsFunc(embed.Parameters, func(p swaggerParameter) bool { return p.Name == "limit" && p.Maximum == 50 }) {
+				t.Error("wrong Embed session page cap")
+			}
+			preview := spec.Paths["/agents/{id}/effective-capabilities"]["get"]
+			if !slices.ContainsFunc(preview.Parameters, func(p swaggerParameter) bool {
+				return p.Name == "channel" && slices.Equal(p.Enum, []any{"web", "im", "embed", "api"})
+			}) {
+				t.Error("invalid channel selection")
+			}
+			runPage := spec.Paths["/octo/business/report-runs"]["get"].Responses["200"].Schema.Properties
+			if runPage["attention_total"].Type != "integer" || runPage["total"].Type != "integer" ||
+				runPage["data"].Items == nil || runPage["data"].Items.Ref != "#/definitions/internal_octobusiness.ReportRunViewV3" {
+				t.Error("report list must include both totals and per-run receipts")
+			}
+			wiki := spec.Paths["/knowledgebase/{kb_id}/wiki/search"]["get"].Responses["200"].Schema
+			if wiki.Properties["pages"].Type != "array" {
+				t.Error("missing Wiki search envelope")
+			}
+			const group = "/sessions/{session_id}/collaboration/{group_id}"
+			const collaboration = "github_com_Tencent_WeKnora_internal_agent_collaboration."
+			for path, method := range map[string]string{
+				"/sessions/{id}/collaboration/{group_id}": "get",
+				group + "/cancel":                         "post",
+				group + "/goals":                          "post",
+				group + "/tasks/{task_id}/control":        "post",
+			} {
+				op := spec.Paths[path][method]
+				if op.Responses["200"].Schema.Properties["data"].Ref != "#/definitions/"+collaboration+"StatusSnapshot" {
+					t.Errorf("%s must return the public snapshot", path)
+				}
+				if len(op.Security) != 1 || len(op.Security[0]) != 1 || op.Security[0]["Bearer"] == nil || op.Agent != nil {
+					t.Errorf("only interactive Web callers may access %s", path)
+				}
+				for _, code := range []string{"200", "400", "403", "404"} {
+					if _, ok := op.Responses[code]; !ok {
+						t.Errorf("%s missing %s", path, code)
+					}
+				}
+				if method == "post" {
+					if _, ok := op.Responses["409"]; !ok {
+						t.Errorf("%s must report stale controls", path)
+					}
+				}
+			}
+			for name, required := range map[string][]string{
+				"CancelCollaborationRequest":  {"expected"},
+				"ReviseCollaborationRequest":  {"expected", "goal", "keep", "no_files", "request_id"},
+				"CollaborationRunRef":         {"run_id", "task_id"},
+				"ControlCollaborationRequest": {"action", "control_version", "run_id"},
+			} {
+				got := spec.Definitions["internal_handler_session."+name].Required
+				slices.Sort(got)
+				if !slices.Equal(got, required) {
+					t.Errorf("%s requires %v, got %v", name, required, got)
+				}
+			}
+			control := spec.Definitions["internal_handler_session.ControlCollaborationRequest"].Properties
+			if !slices.Equal(control["action"].Enum, []any{"pause", "resume", "retry", "takeover"}) {
+				t.Error("wrong task action set")
+			}
+			for name, fields := range map[string][]string{
+				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "group_id", "no_files", "plan_revision", "revision", "status", "tasks"},
+				collaboration + "TaskStatus":               {"actions", "agent_id", "control_version", "display_name", "error", "id", "latest_message", "model_id", "name", "progress", "prompt_id", "role", "run_id", "session_id", "status", "usage", "wait_reason"},
+				"internal_handler.EmbedVisitorSessionPage": {"has_more", "next_cursor", "sessions"},
+				"internal_handler.EmbedVisitorSession":     {"created_at", "has_messages", "id", "sig", "title", "updated_at"},
+			} {
+				props := spec.Definitions[name].Properties
+				if len(props) != len(fields) {
+					t.Errorf("%s: review any expansion of public fields", name)
+				}
+				for _, field := range fields {
+					if _, ok := props[field]; !ok {
+						t.Errorf("%s missing %s", name, field)
+					}
+				}
+			}
+			for _, name := range []string{"internal_octobusiness.ReportRunViewV3", "internal_octobusiness.ReportRunDelivery"} {
+				fields := spec.Definitions[name].Properties
+				if fields["status"].Type != "string" {
+					t.Errorf("%s must include status", name)
+				}
+				for _, field := range []string{"tenant_id", "snapshot", "authority", "fingerprint", "idempotency_key"} {
+					if _, ok := fields[field]; ok {
+						t.Errorf("%s leaked private field %s", name, field)
+					}
+				}
+			}
 		})
 	}
 }

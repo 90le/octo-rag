@@ -341,3 +341,20 @@ type TenantSearchData struct {
 	Page     int                   `json:"page"`
 	PageSize int                   `json:"page_size"`
 }
+
+// EmbedVisitorSessionPage is the host-bound visitor history payload.
+type EmbedVisitorSessionPage struct {
+	Sessions   []EmbedVisitorSession `json:"sessions"`
+	HasMore    bool                  `json:"has_more"`
+	NextCursor string                `json:"next_cursor"`
+}
+
+// EmbedVisitorSession contains the signed handle for a single visitor.
+type EmbedVisitorSession struct {
+	ID          string    `json:"id"`
+	Sig         string    `json:"sig"`
+	Title       string    `json:"title"`
+	HasMessages bool      `json:"has_messages"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}

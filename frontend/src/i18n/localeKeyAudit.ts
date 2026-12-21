@@ -71,6 +71,8 @@ const TM_KEY_PATTERNS = [
 const EXTRA_PREFIXES = [
   // Operation labels use IDs supplied by the backend catalog at runtime.
   'agentStream.operations.names.',
+  // collaborationStatusKey builds the public task labels outside t().
+  'agentStream.collaboration.status.',
   'system.globalSettings.listConfirm.',
   'system.globalSettings.keyLabels.',
   'system.globalSettings.keyDescriptions.',

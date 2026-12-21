@@ -21,6 +21,7 @@ for (const { view, api, state, data } of views) {
     const reads: ReturnType<typeof deferred>[] = []
     const errors: string[] = []
     const { vm, close } = fixture(t).component(new URL('./' + view + '.vue', import.meta.url), {
+      'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
       'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
       '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 1 }) },
       'tdesign-vue-next': { MessagePlugin: { error: (message: string) => errors.push(message) } },
@@ -58,6 +59,7 @@ test('quality sample switch discards previous contacts and analysis', async t =>
   const analysis = deferred()
   const rows = [{ id: 'first', question: 'First' }, { id: 'second', question: 'Second' }]
   const { vm } = fixture(t).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
     '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 1 }) },
     'tdesign-vue-next': { MessagePlugin: { success() {}, error() {} } },
@@ -152,6 +154,7 @@ for (const change of ['unmount', 'switch tenant', 'change header', 'same tenant'
       getItem: key => key === 'weknora_selected_tenant_id' ? header : null,
       setItem() {}, removeItem() {},
     }).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
+      'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
       'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
       '@/stores/auth': { useAuthStore: () => auth },
       'tdesign-vue-next': { MessagePlugin: {} },
@@ -182,6 +185,7 @@ for (const switchLibrary of [false, true]) {
     let reads = 0
     const row = { id: 'first', question: 'First', review: { library_id: 'default' } }
     const { vm } = fixture(t).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
+      'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
       'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
       '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7 }) },
       'tdesign-vue-next': { MessagePlugin: { success() {} } },

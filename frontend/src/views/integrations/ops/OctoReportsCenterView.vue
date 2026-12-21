@@ -5,7 +5,7 @@
         <button type="button" :aria-pressed="sub === 'overview'" @click="sub = 'overview'">当前范围成稿与分发</button>
         <button type="button" :aria-pressed="sub === 'subs'" @click="sub = 'subs'">报告订阅 ({{ schedules.length }})</button>
         <button type="button" :aria-pressed="sub === 'history'" @click="sub = 'history'">
-          报告历史 ({{ historyTotal }})
+          {{ t('octoWorkspace.delivery.history') }} ({{ historyTotal }})
           <span v-if="attentionRunsCount > 0" class="mini-dot">{{ attentionRunsCount }}</span>
         </button>
       </div>
@@ -242,16 +242,16 @@
               <template v-if="row.deliveries?.length">
                 <div class="chips">
                   <t-tag size="small" variant="light" theme="success" v-if="countDeliv(row, 'sent')">
-                    已送达 {{ countDeliv(row, 'sent') }}
+                    {{ runStatusLabel('sent') }} {{ countDeliv(row, 'sent') }}
                   </t-tag>
                   <t-tag size="small" variant="light" theme="warning" v-if="countDeliv(row, 'pending')">
-                    待发 {{ countDeliv(row, 'pending') }}
+                    {{ runStatusLabel('pending') }} {{ countDeliv(row, 'pending') }}
                   </t-tag>
                   <t-tag size="small" variant="light" theme="danger" v-if="countDeliv(row, 'uncertain')">
-                    未确认 {{ countDeliv(row, 'uncertain') }}
+                    {{ runStatusLabel('uncertain') }} {{ countDeliv(row, 'uncertain') }}
                   </t-tag>
                   <t-tag size="small" variant="light" theme="danger" v-if="countDeliv(row, 'failed')">
-                    失败 {{ countDeliv(row, 'failed') }}
+                    {{ runStatusLabel('failed') }} {{ countDeliv(row, 'failed') }}
                   </t-tag>
                 </div>
               </template>
@@ -264,7 +264,8 @@
                 variant="outline"
                 @click="openRunDetail(row)"
               >
-                {{ row.status === 'pending' ? '审核发送' : ['uncertain', 'failed'].includes(row.status) ? '核对 / 重试' : '查看正文与回执' }}
+                {{ t(row.status === 'pending' ? 'octoWorkspace.delivery.approve' :
+                  ['uncertain', 'failed'].includes(row.status) ? 'octoWorkspace.delivery.verify' : 'octoWorkspace.delivery.view') }}
               </t-button>
             </template>
           </t-table>
@@ -567,7 +568,7 @@
                   </div>
                   <div v-if="d.error_message" class="mini mt4">{{ d.error_message }}</div>
                   <div v-if="d.status === 'uncertain'" class="uncertain-box mt6">
-                    <span class="mini">严禁自动重发：请先在 Octo 原会话核对是否已收到此报告：</span>
+                    <span class="mini">{{ t('octoWorkspace.delivery.warning') }}</span>
                     <div class="row-gap">
                       <t-button
                         size="small"
@@ -576,7 +577,7 @@
                         :loading="resolvingDelivId === d.id"
                         @click="resolveDelivery(activeRun.id, d.id, 'sent')"
                       >
-                        原会话已收到
+                        {{ t('octoWorkspace.delivery.confirmed') }}
                       </t-button>
                       <t-button
                         size="small"
@@ -585,7 +586,7 @@
                         :loading="resolvingDelivId === d.id"
                         @click="resolveDelivery(activeRun.id, d.id, 'failed')"
                       >
-                        未收到（解锁重发）
+                        {{ t('octoWorkspace.delivery.notReceived') }}
                       </t-button>
                     </div>
                   </div>
@@ -597,7 +598,7 @@
                   :loading="retryingDeliveryId === d.id"
                   @click="retryOneTarget(activeRun.id, d.id)"
                 >
-                  仅重发此目标
+                  {{ t('octoWorkspace.delivery.retry') }}
                 </t-button>
               </div>
             </template>
@@ -612,7 +613,7 @@
               :loading="sendingRun"
               @click="approveSendRun(activeRun.id)"
             >
-              审核通过并逐目标发送
+              {{ t('octoWorkspace.delivery.sendPending') }}
             </t-button>
           </div>
         </div>
@@ -793,15 +794,8 @@ const weekdayOpts = [
   { value: 6, label: '周六' },
   { value: 0, label: '周日' },
 ]
-const statusOpts = [
-  { value: 'pending', label: '待审核' },
-  { value: 'generated', label: '已生成（工作台）' },
-  { value: 'sent', label: '已送达' },
-  { value: 'uncertain', label: '送达未确认' },
-  { value: 'failed', label: '确定失败' },
-  { value: 'sending', label: runStatusLabel('sending') },
-  { value: 'skipped', label: runStatusLabel('skipped') },
-]
+const reportStatuses = ['pending', 'generated', 'sent', 'uncertain', 'failed', 'sending', 'skipped']
+const statusOpts = computed(() => reportStatuses.map(value => ({ value, label: runStatusLabel(value) })))
 
 const itemCols = [
   { colKey: 'title', title: '问题标题' },
@@ -943,17 +937,7 @@ function runTheme(st: string): 'success' | 'warning' | 'danger' | 'primary' | 'd
   return 'default'
 }
 function runStatusLabel(st: string) {
-  return (
-    ({
-      sent: '已送达',
-      pending: '待审核',
-      generated: '已生成',
-      sending: '发送中',
-      uncertain: '送达未确认',
-      failed: '确定失败',
-      skipped: '已跳过',
-    } as Record<string, string>)[st] || st
-  )
+  return t('octoWorkspace.delivery.' + (reportStatuses.includes(st) ? st : 'unknown'))
 }
 
 function downloadBlob(name: string, mime: string, text: string) {
@@ -1369,10 +1353,10 @@ async function approveSendRun(runId: string) {
     const res = await sendReportRunV3(runId)
     activeRun.value = res.data
     runModalTab.value = 'deliveries'
-    MessagePlugin.success('已完成逐目标投递')
+    MessagePlugin.success(t('octoWorkspace.delivery.attempted'))
     await loadRuns()
   } catch {
-    MessagePlugin.error('发送失败或部分目标未确认，请核对回执')
+    MessagePlugin.error(t('octoWorkspace.delivery.sendError'))
     await loadRuns()
   } finally {
     sendingRun.value = false
@@ -1384,10 +1368,10 @@ async function retryOneTarget(runId: string, deliveryId: string) {
   try {
     const res = await retryReportDelivery(runId, deliveryId)
     activeRun.value = res.data
-    MessagePlugin.success('已仅重发失败目标，未重复发送已成功或未确认目标')
+    MessagePlugin.success(t('octoWorkspace.delivery.retrySent'))
     await loadRuns()
   } catch {
-    MessagePlugin.error('单目标重发失败（已成功或未确认目标受保护禁止重发）')
+    MessagePlugin.error(t('octoWorkspace.delivery.retryError'))
   } finally {
     retryingDeliveryId.value = ''
   }
@@ -1402,10 +1386,10 @@ async function resolveDelivery(runId: string, deliveryId: string, resolution: 's
         : '运营核对 Octo 原会话未收到，解锁重发'
     const res = await resolveUncertainReportDelivery(runId, deliveryId, resolution, note)
     activeRun.value = res.data
-    MessagePlugin.success(resolution === 'sent' ? '已标为原会话已送达' : '已标记为未送达并解锁单目标重发')
+    MessagePlugin.success(resolution === 'sent' ? t('octoWorkspace.delivery.resolvedSent') : t('octoWorkspace.delivery.resolvedMissing'))
     await loadRuns()
   } catch {
-    MessagePlugin.error('人工核对结果保存失败')
+    MessagePlugin.error(t('octoWorkspace.delivery.resolutionError'))
   } finally {
     resolvingDelivId.value = ''
   }

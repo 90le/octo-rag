@@ -106,6 +106,30 @@ func httpFilter(c *gin.Context) (IssueFilter, error) {
 	return f, nil
 }
 
+// @Summary      分页读取工作区运营问题
+// @Description  限当前工作区管理员。先按当前权限和筛选条件统计、排序，再分页。page_size 超过 200 时按 200 返回。
+// @Tags         知识运营
+// @Produce      json
+// @Param        page query int false "页码" minimum(1) maximum(100000) default(1)
+// @Param        page_size query int false "页大小" minimum(1) maximum(200) default(30)
+// @Param        visibility query string false "处理队列" Enums(active,open,done,mine,archive,trash,all)
+// @Param        hint query string false "派生的跟进提示" Enums(unassigned,blocked,verify,reply,ready,done)
+// @Param        source_type query string false "来源类型" Enums(group,subarea,dm)
+// @Param        scope_id query string false "业务范围 ID"
+// @Param        channel_id query string false "渠道 ID"
+// @Param        knowledge_base_id query string false "知识库 ID"
+// @Param        owner_uid query string false "负责人 ID"
+// @Param        kind query string false "问题类别"
+// @Param        status query string false "处理状态"
+// @Param        keyword query string false "关键词"
+// @Param        from query string false "起始时间，RFC3339"
+// @Param        to query string false "结束时间，RFC3339，须晚于起始时间"
+// @Success      200 {object} object{success=boolean,data=IssuePage} "问题、总数与队列计数"
+// @Failure      400 {object} object{success=boolean,error=string} "筛选或分页参数无效"
+// @Failure      403 {object} object{success=boolean,error=string} "需要工作区管理权限"
+// @Failure      500 {object} object{success=boolean,error=string} "读取失败"
+// @Security     Bearer
+// @Router       /octo/business/issues [get]
 func (h *Handler) ListIssues(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {

@@ -60,6 +60,7 @@ type invitationLookupRequest struct {
 // @Param        request  body      invitationLookupRequest  true  "邀请 token"
 // @Success      200      {object}  invitationLookupResponse
 // @Failure      410      {object}  apperrors.AppError  "链接无效或已撤销"
+// @Failure      429 {object} apperrors.AppError "请求过于频繁，请稍后重试"
 // @Router       /auth/invitations/lookup [post]
 func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -114,11 +115,12 @@ func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Param        request  body      registerByInviteRequest  true  "邀请注册请求"
-// @Success      201      {object}  types.LoginResponse
+// @Success      201      {object}  dto.AuthLoginResponse
 // @Failure      400      {object}  apperrors.AppError  "请求参数错误"
 // @Failure      403      {object}  apperrors.AppError  "注册功能已禁用"
 // @Failure      409      {object}  apperrors.AppError  "邮箱已注册"
 // @Failure      410      {object}  apperrors.AppError  "链接无效或已撤销"
+// @Failure      429 {object} apperrors.AppError "请求过于频繁，请稍后重试"
 // @Router       /auth/register-by-invite [post]
 //
 // RegisterByInvite requires both an enabled registration mode and a valid token.
