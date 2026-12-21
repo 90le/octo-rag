@@ -45,6 +45,8 @@ type AgentStreamHandler struct {
 	ttfbLogged         bool      // Guards one-shot TTFB log on first answer chunk
 	assistantMessage   *types.Message
 	streamManager      interfaces.StreamManager
+	aborted            bool // Failed or cancelled. Persist steps without completing or indexing the message.
+	errorSent          bool
 	completionEvent    *interfaces.StreamEvent // Published only after the final message is persisted.
 	// suspension is set when the run ended waiting on a user prompt. The
 	// message then stays incomplete and the run is resumed later.
@@ -794,21 +796,63 @@ func (h *AgentStreamHandler) handleReflection(ctx context.Context, evt event.Eve
 	return nil
 }
 
-// handleError handles error events
-func (h *AgentStreamHandler) handleError(ctx context.Context, evt event.Event) error {
+// abort records a startup failure or cancellation that may precede the
+// engine snapshot. It also discards any unpublished success event.
+func (h *AgentStreamHandler) abort(cancelled bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.abortLocked(cancelled)
+	return h.errorSent
+}
+
+func (h *AgentStreamHandler) abortLocked(cancelled bool) {
+	h.aborted = true
+	h.completionEvent = nil
+	if h.assistantMessage != nil {
+		h.assistantMessage.IsCompleted = false
+		if cancelled {
+			h.assistantMessage.RunState = types.MessageRunStateCancelled
+		} else if h.assistantMessage.RunState != types.MessageRunStateCancelled {
+			h.assistantMessage.RunState = types.MessageRunStateFailed
+		}
+	}
+}
+
+func (h *AgentStreamHandler) isAborted() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.aborted
+}
+
+func (h *AgentStreamHandler) handleError(_ context.Context, evt event.Event) error {
 	data, ok := evt.Data.(event.ErrorData)
 	if !ok {
 		return nil
 	}
 
-	// Build error metadata
+	h.mu.Lock()
+	if h.errorSent {
+		h.mu.Unlock()
+		return nil
+	}
+	h.errorSent = true
+	h.abortLocked(false)
+	h.mu.Unlock()
+	return h.appendError(evt, data, true)
+}
+
+func (h *AgentStreamHandler) appendError(evt event.Event, data event.ErrorData, terminal bool) error {
+	// Quick answers historically close their fallback message with a complete
+	// frame. Only an explicit terminal error ends both live and replay SSE.
 	metadata := map[string]interface{}{
 		"stage": data.Stage,
 		"error": data.Error,
 	}
 
-	// Append error event to stream
-	if err := h.streamManager.AppendEvent(h.ctx, h.sessionID, h.assistantMessageID, interfaces.StreamEvent{
+	if terminal {
+		metadata["terminal"] = true
+	}
+	if err := h.streamManager.AppendEvent(context.WithoutCancel(h.ctx), h.sessionID, h.assistantMessageID, interfaces.StreamEvent{
 		ID:        evt.ID,
 		Type:      types.ResponseTypeError,
 		Content:   data.Error,
@@ -895,10 +939,15 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 
 	// Update assistant message with final data
 	if data.MessageID == h.assistantMessageID {
-		// h.assistantMessage.Content = data.FinalAnswer
-		if suspended != nil {
+		switch {
+		case h.aborted || data.Failed || data.Cancelled:
+			h.abortLocked(data.Cancelled)
+			if data.FinalAnswer == "" {
+				data.FinalAnswer = h.finalAnswer
+			}
+		case suspended != nil:
 			h.assistantMessage.RunState = types.MessageRunStateAwaitingInput
-		} else {
+		default:
 			h.assistantMessage.RunState = ""
 			h.assistantMessage.IsCompleted = true
 		}
@@ -1035,6 +1084,10 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 		h.assistantMessage.Content = rewriteArtifactReferences(h.assistantMessage.Content, h.assistantMessage.Artifacts)
 		h.assistantMessage.Content = types.ClarifyArtifactVersions(h.assistantMessage.Content,
 			h.assistantMessage.Artifacts, previous, types.LanguageFromContextOrDefault(h.ctx))
+	}
+
+	if h.aborted {
+		return nil
 	}
 
 	// Fallback: if no answer events were streamed but we have a final answer,

@@ -85,7 +85,7 @@ func (s *SuspendedRunService) update(
 	if err != nil {
 		return err
 	}
-	if msg == nil || msg.IsCompleted {
+	if msg == nil || msg.RunEnded() {
 		return nil
 	}
 	apply(msg, snap)

@@ -17,7 +17,7 @@ func captureCompletion(t *testing.T, engine *AgentEngine) event.AgentCompleteDat
 		got, _ = evt.Data.(event.AgentCompleteData)
 		return nil
 	})
-	engine.emitCompletionEvent(context.Background(), &types.AgentState{}, "session", "message", time.Now())
+	engine.emitCompletionEvent(context.Background(), &types.AgentState{}, "session", "message", time.Now(), nil)
 	require.Equal(t, "message", got.MessageID, "the completion event was emitted")
 	return got
 }

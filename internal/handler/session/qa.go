@@ -1604,6 +1604,9 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 				// A panic value can include a user query or token. Preserve the
 				// stage and type without writing the value or stack to routine logs.
 				logger.Errorf(streamCtx.asyncCtx, "%s service panicked: panic_type=%T", stageName, r)
+				if mode == qaModeAgent {
+					streamCtx.failAgentTurn(sessionID)
+				}
 			}
 			// Agent mode: complete the assistant message in defer (normal mode does it via event handler)
 			if mode == qaModeAgent {
@@ -1700,7 +1703,10 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			// context cancellation. That is an expected outcome, not a failure:
 			// the stop event already notifies the client, so don't emit a
 			// spurious error event (which would otherwise show an error toast).
-			if streamCtx.asyncCtx.Err() != nil {
+			if mode == qaModeAgent {
+				logger.Warnf(streamCtx.asyncCtx, "Agent QA ended early: error_type=%T", serviceErr)
+				streamCtx.failAgentTurn(sessionID)
+			} else if streamCtx.asyncCtx.Err() != nil {
 				logger.Info(streamCtx.asyncCtx, "QA cancelled by user stop")
 			} else {
 				logger.Errorf(streamCtx.asyncCtx, "QA service failed: error_type=%T", serviceErr)
@@ -1726,6 +1732,24 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 	shouldWaitForTitle := generateTitle && reqCtx.session.Title == ""
 	h.handleAgentEventsForSSE(ctx, reqCtx.c, sessionID, reqCtx.assistantMessage.ID,
 		reqCtx.requestID, streamCtx.eventBus, shouldWaitForTitle, reqCtx.resourceRewriter)
+}
+
+// An error before Execute (or before a resumed snapshot is decoded) has
+// no engine error event. Do not duplicate an error already published by
+// the engine or turn a user stop into an error notification.
+func (s *sseStreamContext) failAgentTurn(sessionID string) {
+	if suspended := s.streamHandler.Suspension(); suspended != nil && suspended.Detached {
+		return
+	}
+	cancelled := stderrors.Is(context.Cause(s.asyncCtx), context.Canceled)
+	if s.streamHandler.abort(cancelled) || cancelled {
+		return
+	}
+	_ = s.eventBus.Emit(context.WithoutCancel(s.asyncCtx), event.Event{
+		Type:      event.EventError,
+		SessionID: sessionID,
+		Data:      event.ErrorData{Error: quickAnswerFailureContent, Stage: "agent_execution", SessionID: sessionID},
+	})
 }
 
 // runVLMAnalysisIfNeeded runs VLM image analysis within the async goroutine,
@@ -2240,9 +2264,9 @@ func (h *Handler) completeStreamAssistantMessage(
 	persist := func() error {
 		return h.completeAssistantMessage(ctx, streamCtx.assistantMessage, query, userMessageID)
 	}
-	if streamCtx.streamHandler != nil && streamCtx.streamHandler.Suspension() != nil {
-		// The turn is not over: indexing, memory and follow-ups run when the
-		// resumed run completes.
+	if handler := streamCtx.streamHandler; handler != nil && (handler.Suspension() != nil || handler.isAborted()) {
+		// Suspended runs resume later. Failed or cancelled runs retain their
+		// partial transcript, without indexing, memory or follow-ups.
 		persist = func() error {
 			streamCtx.assistantMessage.UpdatedAt = time.Now()
 			return h.messageService.UpdateMessage(ctx, streamCtx.assistantMessage)
@@ -2276,6 +2300,9 @@ func (h *Handler) completeAssistantMessage(
 		return err
 	}
 	h.ackBackgroundNotices(ctx, assistantMessage)
+	if userQuery == "" {
+		return nil // Stop or quick-answer failure. Do not index a partial transcript.
+	}
 
 	// Asynchronously index the Q&A pair into the chat history knowledge base for vector search.
 	// Use WithoutCancel so the goroutine survives after the HTTP request context is done.
@@ -2284,7 +2311,7 @@ func (h *Handler) completeAssistantMessage(
 		go h.messageService.IndexMessageToKB(
 			indexCtx, userQuery, assistantMessage.Content, assistantMessage.ID, assistantMessage.SessionID)
 	}
-	if userQuery != "" && h.suggestionService != nil {
+	if h.suggestionService != nil {
 		go func() {
 			if _, err := h.suggestionService.EnsureFollowUps(
 				bgCtx, assistantMessage.SessionID, assistantMessage.ID, false,
@@ -2293,9 +2320,7 @@ func (h *Handler) completeAssistantMessage(
 			}
 		}()
 	}
-	if userQuery != "" {
-		go h.recordTurnMemory(bgCtx, assistantMessage, userQuery, userMessageID)
-	}
+	go h.recordTurnMemory(bgCtx, assistantMessage, userQuery, userMessageID)
 	return nil
 }
 

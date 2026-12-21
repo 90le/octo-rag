@@ -204,3 +204,75 @@ func TestProtocolAnswerReplacementOnlyResetsMatchingSegment(t *testing.T) {
 	require.Equal(t, true, streams.events[2].Data["replace"])
 	require.Equal(t, "current", streams.events[2].Data["event_id"])
 }
+
+func TestAgentTerminalSnapshotDoesNotCompleteFailedTurn(t *testing.T) {
+	for _, outcome := range []string{"failure", "cancelled", "startup", "late error"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(types.WithExecutionTenant(t.Context(), 1))
+			defer cancel()
+			bus := event.NewEventBus()
+			msg := &types.Message{ID: "m", SessionID: "s", Role: "assistant"}
+			messages := &imageCompletionMessages{}
+			stream := &imageCompletionStream{}
+			h := &Handler{messageService: messages, streamManager: stream}
+			handler := h.setupStreamHandler(ctx, "s", "m", "req", 1, time.Now(), msg, bus)
+			sc := &sseStreamContext{assistantMessage: msg, streamHandler: handler, eventBus: bus, asyncCtx: ctx}
+			h.setupStopEventHandler(bus, "s", 1, msg, cancel, nil)
+			errors := 0
+			bus.On(event.EventError, func(context.Context, event.Event) error { errors++; return nil })
+			if outcome == "cancelled" {
+				require.NoError(t, bus.Emit(ctx, event.Event{Type: event.EventStop}))
+				require.Nil(t, messages.saved, "stop must not race the final agent write")
+			}
+			if outcome != "startup" {
+				require.NoError(t, bus.Emit(ctx, event.Event{
+					Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "partial"},
+				}))
+				snap := event.AgentCompleteData{
+					MessageID: "m", Failed: outcome == "failure", Cancelled: outcome == "cancelled",
+					AgentSteps: []types.AgentStep{{Thought: "step"}},
+					Usage:      &types.TokenUsage{TotalTokens: 12},
+				}
+				if outcome == "late error" {
+					snap.FinalAnswer = "partial"
+				}
+				require.NoError(t, bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: snap}))
+			}
+			if outcome == "failure" || outcome == "late error" {
+				require.NoError(t, bus.Emit(ctx, event.Event{Type: event.EventError, Data: event.ErrorData{
+					Error: "failed", Stage: "agent_execution",
+				}}))
+				require.NoError(t, handler.handleError(ctx, event.Event{Data: event.ErrorData{Error: "duplicate"}}))
+			}
+			sc.failAgentTurn("s")
+			h.completeStreamAssistantMessage(context.WithoutCancel(ctx), sc, "query", "user")
+			require.NotNil(t, messages.saved)
+			require.False(t, messages.saved.IsCompleted)
+			require.True(t, messages.saved.RunEnded())
+			if outcome == "cancelled" {
+				require.Equal(t, types.MessageRunStateCancelled, messages.saved.RunState)
+			} else {
+				require.Equal(t, types.MessageRunStateFailed, messages.saved.RunState)
+			}
+			if outcome != "startup" {
+				require.Equal(t, "partial", messages.saved.Content)
+				require.Len(t, messages.saved.AgentSteps, 1)
+				require.Equal(t, 12, messages.saved.Usage.TotalTokens)
+			}
+			count := 0
+			for _, e := range stream.events {
+				require.NotEqual(t, types.ResponseTypeComplete, e.Type)
+				if e.Type == types.ResponseTypeError {
+					count++
+					require.True(t, isTerminalStreamEvent(e))
+				}
+			}
+			if outcome == "cancelled" {
+				require.Zero(t, count)
+			} else {
+				require.Equal(t, 1, count)
+			}
+			require.Equal(t, count, errors)
+		})
+	}
+}

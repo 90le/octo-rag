@@ -327,7 +327,7 @@ func (e *AgentEngine) handleMaxIterations(
 
 // emitCompletionEvent emits the EventAgentComplete event with execution summary.
 func (e *AgentEngine) emitCompletionEvent(
-	ctx context.Context, state *types.AgentState, sessionID, messageID string, startTime time.Time,
+	ctx context.Context, state *types.AgentState, sessionID, messageID string, startTime time.Time, loopErr error,
 ) {
 	// Agent tool results use request-local citation handles rather than the
 	// quick-QA reference event. Recover only the chunks actually cited in the
@@ -354,7 +354,11 @@ func (e *AgentEngine) emitCompletionEvent(
 		knowledgeRefsInterface = append(knowledgeRefsInterface, ref)
 	}
 
+	cancelled := loopErr != nil && errors.Is(context.Cause(ctx), context.Canceled)
+	ctx = context.WithoutCancel(ctx)
 	data := event.AgentCompleteData{
+		Cancelled:       cancelled,
+		Failed:          loopErr != nil && !cancelled,
 		FinalAnswer:     state.FinalAnswer,
 		Artifacts:       e.collaborationArtifacts(),
 		KnowledgeRefs:   knowledgeRefsInterface,
@@ -381,6 +385,20 @@ func (e *AgentEngine) emitCompletionEvent(
 		Data:      data,
 	})
 
+	if data.Failed && state.Suspended == nil {
+		// Execute and Resume share this sole terminal error publisher. Return
+		// the original cause to the caller, never put provider details on SSE.
+		if err := e.eventBus.Emit(ctx, event.Event{
+			ID:        generateEventID("error"),
+			Type:      event.EventError,
+			SessionID: sessionID,
+			Data: event.ErrorData{
+				Error: finalAnswerSynthesisFallback, Stage: "agent_execution", SessionID: sessionID,
+			},
+		}); err != nil {
+			logger.Warnf(ctx, "[Agent] Failed to emit execution error: %T", err)
+		}
+	}
 	logger.Infof(ctx, "Agent execution completed in %d rounds", state.CurrentRound)
 }
 

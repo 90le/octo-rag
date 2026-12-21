@@ -145,7 +145,7 @@ func TestCompletionKeepsUndeliveredBackgroundOnATrailingStep(t *testing.T) {
 	}
 	state := &types.AgentState{PendingBackground: []types.BackgroundInjection{injection}}
 
-	engine.emitCompletionEvent(context.Background(), state, "sess", "msg", time.Now())
+	engine.emitCompletionEvent(context.Background(), state, "sess", "msg", time.Now(), nil)
 
 	require.Len(t, steps, 1)
 	require.Equal(t, []types.BackgroundInjection{injection}, steps[0].BackgroundInjections)

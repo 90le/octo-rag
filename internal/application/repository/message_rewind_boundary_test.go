@@ -158,3 +158,25 @@ func seedCheckpointMessage(
 		},
 	}).Error)
 }
+
+func TestSessionHasIncompleteAssistantExcludesOnlyTerminalStates(t *testing.T) {
+	repo, db := newMessageRepositoryForForkTest(t)
+	for _, state := range []string{
+		types.MessageRunStateFailed, types.MessageRunStateCancelled,
+		types.MessageRunStateAwaitingInput, "", "unknown",
+	} {
+		sessionID := "s-" + state
+		seedMessage(t, db, "m-"+state, sessionID, "assistant", time.Now())
+		require.NoError(t, db.Model(&types.Message{}).Where("session_id = ?", sessionID).Update("run_state", state).Error)
+		busy, err := repo.SessionHasIncompleteAssistant(t.Context(), sessionID)
+		require.NoError(t, err)
+		require.Equal(t, state != types.MessageRunStateFailed && state != types.MessageRunStateCancelled, busy, state)
+	}
+	// A new unfinished turn still blocks rewind in a session that also has
+	// older failures. A failure must never mask another active row.
+	sessionID := "s-" + types.MessageRunStateFailed
+	seedMessage(t, db, "active", sessionID, "assistant", time.Now())
+	busy, err := repo.SessionHasIncompleteAssistant(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.True(t, busy)
+}

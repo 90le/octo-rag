@@ -385,3 +385,50 @@ func TestStreamClosesProviderWhenUsageTrailerStalls(t *testing.T) {
 		require.NoError(t, t.Context().Err(), "provider cleanup must not cancel downstream persistence")
 	})
 }
+
+func TestStreamSilentCloseEmitsSingleError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []types.StreamResponse
+		cancel bool
+	}{
+		{"empty", nil, false},
+		{"partial", []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: "partial"}}, false},
+		{"thinking", []types.StreamResponse{{ResponseType: types.ResponseTypeThinking, Content: "thinking", Done: true}}, false},
+		{"cancel", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bus := &syncEventBus{}
+				model := &openStreamChat{chunks: tc.chunks, closeStream: !tc.cancel}
+				cm := &types.ChatManage{}
+				cm.SessionID = "silent-close"
+				cm.EventBus = bus
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				p := &PluginChatCompletionStream{modelService: &stubModelService{model: model}}
+				require.Nil(t, p.OnEvent(ctx, types.CHAT_COMPLETION_STREAM, cm, func() *PluginError { return nil }))
+				synctest.Wait()
+				want := types.StreamEndedEarlyError
+				if tc.cancel {
+					cancel()
+					synctest.Wait()
+					want = context.Canceled.Error()
+				}
+				terminals := 0
+				for _, e := range bus.events {
+					switch data := e.Data.(type) {
+					case event.AgentFinalAnswerData:
+						require.False(t, data.Done)
+					case event.ErrorData:
+						terminals++
+						require.Equal(t, want, data.Error)
+						require.Equal(t, cm.SessionID, data.SessionID)
+					}
+				}
+				require.Equal(t, 1, terminals)
+				require.Equal(t, types.EventType(event.EventError), bus.events[len(bus.events)-1].Type)
+			})
+		})
+	}
+}
