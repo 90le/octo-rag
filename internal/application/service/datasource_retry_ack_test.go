@@ -163,7 +163,7 @@ func TestSyncMissingDeletionReceiptPreservesCursor(t *testing.T) {
 		return err
 	}
 	item := types.FetchedItem{ExternalID: "parent#file#x", IsDeleted: true}
-	run(item)
+	require.NotErrorIs(t, run(item), repository.ErrSourceCleanupUnconfirmed)
 	require.NoError(t, f.db.Exec("DROP TRIGGER fail_receipt").Error)
 	require.ErrorIs(t, run(item), repository.ErrSourceCleanupUnconfirmed)
 	require.ErrorIs(t, run(types.FetchedItem{ExternalID: "parent", IsDeleted: true, ReplacesSubtree: true}), repository.ErrSourceCleanupUnconfirmed)
