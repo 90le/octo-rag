@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -39,14 +38,15 @@ func resolveIMSandboxForExecution(
 		pinner == nil {
 		return nil, SandboxPin{}, types.ErrIMSandboxDenied
 	}
-	if _, err := ValidateIMSandboxPin(ctx, pinner, sessionID, true); err != nil {
+	pin, err := validateIMSandboxPin(ctx, pinner, sessionID, true)
+	if err != nil {
 		return nil, SandboxPin{}, err
 	}
 	baseline, ok := ctx.Value(imSandboxConfigBaselineKey{}).([32]byte)
 	if !ok {
 		return nil, SandboxPin{}, errors.New("octo sandbox: configuration baseline unavailable")
 	}
-	current, err := imSandboxConfigFingerprint(ctx, pinner, grant)
+	current, err := pin.fingerprint()
 	if err != nil || current != baseline {
 		return nil, SandboxPin{}, types.ErrIMSandboxDenied
 	}
@@ -77,16 +77,8 @@ func resolveIMSandboxForExecution(
 	return &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: baseline}, winner, nil
 }
 
-func imSandboxConfigFingerprint(
-	ctx context.Context,
-	pinner *SessionSandboxPinner,
-	grant types.IMSandboxGrant,
-) ([32]byte, error) {
-	cfg, err := repository.NewTenantSandboxConfigRepository(pinner.db).GetByID(ctx, grant.TenantID, grant.ConfigID)
-	if err != nil || cfg == nil || cfg.Config == nil {
-		return [32]byte{}, types.ErrIMSandboxDenied
-	}
-	raw, err := json.Marshal(cfg.Config)
+func (pin validatedIMPin) fingerprint() ([32]byte, error) {
+	raw, err := json.Marshal(pin.config)
 	if err != nil {
 		return [32]byte{}, types.ErrIMSandboxDenied
 	}
@@ -143,13 +135,15 @@ func withIMSandboxConfigBaseline(ctx context.Context, pinner *SessionSandboxPinn
 	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
 		return ctx, nil
 	}
-	if pinner == nil || pinner.db == nil {
-		return nil, types.ErrIMSandboxDenied
-	}
-	if _, err := ValidateIMSandboxPin(ctx, pinner, grant.SessionID, true); err != nil {
+	pin, err := validateIMSandboxPin(ctx, pinner, grant.SessionID, true)
+	if err != nil {
 		return nil, err
 	}
-	fingerprint, err := imSandboxConfigFingerprint(ctx, pinner, grant)
+	return pin.withBaseline(ctx)
+}
+
+func (pin validatedIMPin) withBaseline(ctx context.Context) (context.Context, error) {
+	fingerprint, err := pin.fingerprint()
 	if err != nil {
 		return nil, err
 	}
@@ -221,10 +215,11 @@ func (s *sessionService) PrepareIMSandboxContext(ctx context.Context, allowUnpin
 		return nil, types.ErrIMSandboxDenied
 	}
 	ctx = types.WithSessionID(ctx, grant.SessionID)
-	if _, err := ValidateIMSandboxPin(ctx, s.sandboxPinner, grant.SessionID, allowUnpinned); err != nil {
+	pin, err := validateIMSandboxPin(ctx, s.sandboxPinner, grant.SessionID, allowUnpinned)
+	if err != nil {
 		return nil, sandboxPreparationError("pin", err)
 	}
-	ctx, err := withIMSandboxConfigBaseline(ctx, s.sandboxPinner)
+	ctx, err = pin.withBaseline(ctx)
 	if err != nil {
 		return nil, sandboxPreparationError("configuration", err)
 	}
@@ -370,7 +365,7 @@ func ValidateIMSandboxEmptyBaseline(
 
 type (
 	imSkillRevalidatorKey struct{}
-	imSkillRevalidator    func(context.Context) error
+	imSkillRevalidator    func(context.Context, validatedIMPin) error
 )
 
 func withIMSkillRevalidator(ctx context.Context, check imSkillRevalidator) context.Context {
@@ -402,20 +397,20 @@ type imGuardedSandbox struct {
 }
 
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {
-	grant, err := ValidateIMSandboxPin(ctx, m.pinner, sessionID, false)
+	pin, err := validateIMSandboxPin(ctx, m.pinner, sessionID, false)
 	if err != nil {
 		return err
 	}
-	fingerprint, err := imSandboxConfigFingerprint(ctx, m.pinner, grant)
+	fingerprint, err := pin.fingerprint()
 	if err != nil || fingerprint != m.configFingerprint {
 		return types.ErrIMSandboxDenied
 	}
-	if grant.AllowSkills {
+	if pin.grant.AllowSkills {
 		verifier, ok := ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
 		if !ok || verifier == nil {
 			return errors.New("octo sandbox: Skill authorization unavailable")
 		}
-		if err := verifier(ctx); err != nil {
+		if err := verifier(ctx, pin); err != nil {
 			return err
 		}
 	}
@@ -447,10 +442,19 @@ func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context
 	safe := sandbox.WithIMExpectedSandbox(ctx, sessionID, sandboxID)
 	track(sandboxID, func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) })
 	if err = m.revalidate(ctx, sessionID); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 	}
 	success = true
 	return safe, sandboxID, done, nil
+}
+
+// Even a failed read can reveal that a running turn has lost authority.
+// Stop only the tracked container; the turn barrier still verifies cleanup.
+func (m *imGuardedSandbox) stopAfterRevocation(ctx context.Context, sid, id string, err error) error {
+	if stopErr := m.backend.StopIMSession(ctx, sid, id); stopErr != nil {
+		return errors.Join(err, sandbox.ErrIMStopUnconfirmed)
+	}
+	return err
 }
 
 // A command may outlive its admission. Poll the current native grant, pin,
@@ -471,41 +475,16 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 ) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	finished := make(chan error, 1)
+	defer cancel()
 	go func() {
-		ticker := time.NewTicker(imRevalidationInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				finished <- nil
-				return
-			case <-ticker.C:
-				checkCtx, stop := context.WithTimeout(runCtx, imRevalidationTimeout)
-				checked := make(chan error, 1)
-				go func() { checked <- m.revalidate(checkCtx, sid) }()
-				var err error
-				select {
-				case err = <-checked:
-				case <-checkCtx.Done():
-					err = checkCtx.Err()
-				}
-				stop()
-				if err != nil {
-					if runCtx.Err() != nil {
-						finished <- nil
-						return
-					}
-					cancel()
-					if stopOnCancel {
-						if stopErr := m.backend.StopIMSession(ctx, sid, id); stopErr != nil {
-							err = errors.Join(err, sandbox.ErrIMStopUnconfirmed)
-						}
-					}
-					finished <- fmt.Errorf("octo sandbox: authorization changed or could not be checked: %w", err)
-					return
-				}
-			}
+		err := watchIMAuthorization(runCtx, imRevalidationInterval, imRevalidationTimeout, cancel, func(checkCtx context.Context) error {
+			return m.revalidate(checkCtx, sid)
+		})
+		if err != nil {
+			err = m.stopAfterRevocation(ctx, sid, id, err)
+			err = fmt.Errorf("octo sandbox: authorization changed or could not be checked: %w", err)
 		}
+		finished <- err
 	}()
 	err := run(runCtx)
 	cancel()
@@ -523,6 +502,9 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 		}
 	}
 	if authErr := m.revalidate(ctx, sid); authErr != nil {
+		if ctx.Err() == nil {
+			authErr = m.stopAfterRevocation(ctx, sid, id, authErr)
+		}
 		if errors.Is(err, sandbox.ErrIMStopUnconfirmed) {
 			return errors.Join(authErr, sandbox.ErrIMStopUnconfirmed)
 		}

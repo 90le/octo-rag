@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,12 +157,18 @@ func runtimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, acc
 
 // allowEmptyKnowledge is only used after proof of a completed deletion, never for Agent admission.
 func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string, allowEmptyKnowledge bool) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
-	return func(ctx context.Context, _ *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {
+	return func(ctx context.Context, supplied *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {
 		if msg == nil || msg.Platform != Platform {
 			return nil, im.ErrScopeDenied
 		}
 		var channel im.IMChannel
-		if db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?", channelID, tenant, true).First(&channel).Error != nil {
+		recheck := im.IsLiveOctoRecheck(ctx, supplied)
+		if recheck {
+			if supplied.ID != channelID || supplied.TenantID != tenant || !supplied.Enabled {
+				return nil, im.ErrScopeDenied
+			}
+			channel = *supplied
+		} else if db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?", channelID, tenant, true).First(&channel).Error != nil {
 			return nil, im.ErrScopeDenied
 		}
 		config, err := im.ParseCredentials(channel.Credentials)
@@ -177,9 +184,19 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		}
 		if msg.ChatType == im.ChatTypeDirect {
 			p, err := im.ReadOctoPrivatePolicy(&channel, config)
-			if err != nil || p.Decision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
-				return octointegration.CheckDMFriend(ctx, a.api.token, msg.UserID, a.api.http)
-			}) != "allowed" {
+			if err != nil {
+				return nil, im.ErrScopeDenied
+			}
+			var probeErr error
+			decision := p.Decision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
+				friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, msg.UserID, a.api.http)
+				probeErr = err
+				return friend, err
+			})
+			if decision != "allowed" {
+				if recheck && errors.Is(probeErr, octointegration.ErrDMFriendUnavailable) {
+					return nil, im.ErrOctoMembershipUnavailable
+				}
 				return nil, im.ErrScopeDenied
 			}
 			ids := p.KnowledgeIDs
@@ -196,7 +213,9 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				AllowSandboxSkills:  p.Tools.Skills,
 				Revision:            fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
 			}
-			result.SenderName = a.profileDisplayName(ctx, msg.UserID)
+			if !recheck {
+				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
+			}
 			return result, nil
 		}
 		kind := byte(2)
@@ -226,25 +245,8 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			Role     json.RawMessage `json:"role"`
 		}
 		path := "/v1/bot/groups/" + scope.Group
-		if a.api.request(ctx, http.MethodGet, path+"/members", nil, &members) != nil {
-			return nil, im.ErrScopeDenied
-		}
-		if scope.Subarea != "" {
-			var childMembers []struct {
-				UID string `json:"uid"`
-			}
-			if a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers) != nil {
-				return nil, im.ErrScopeDenied
-			}
-			found := false
-			for _, member := range childMembers {
-				if member.UID == msg.UserID {
-					found = true
-				}
-			}
-			if !found {
-				return nil, im.ErrScopeDenied
-			}
+		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, &members); err != nil {
+			return nil, membershipFailure(err, recheck)
 		}
 		admitted := false
 		canManage := false
@@ -266,6 +268,23 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		}
 		if !admitted {
 			return nil, im.ErrScopeDenied
+		}
+		if scope.Subarea != "" {
+			var childMembers []struct {
+				UID string `json:"uid"`
+			}
+			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); err != nil {
+				return nil, membershipFailure(err, recheck)
+			}
+			found := false
+			for _, member := range childMembers {
+				if member.UID == msg.UserID {
+					found = true
+				}
+			}
+			if !found {
+				return nil, im.ErrScopeDenied
+			}
 		}
 		managed := []string{}
 		if canManage {
@@ -297,23 +316,48 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		}
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {
-			var children []octointegration.Scope
-			if db.WithContext(ctx).Where("tenant_id = ? AND account_id = ? AND group_id = ? AND subarea_id <> ''", tenant, account, stored.GroupID).Find(&children).Error != nil {
+			if err := appendChildIssueScopes(ctx, db, tenant, account, &stored, out); err != nil {
 				return nil, im.ErrScopeDenied
-			}
-			for _, child := range children {
-				out.ReadIssueScopeIDs = append(out.ReadIssueScopeIDs, child.ID)
-				childBindings, e := octointegration.NewStore(a.db).Effective(ctx, a.tenantID, child.ID)
-				if e != nil {
-					return nil, im.ErrScopeDenied
-				}
-				for _, b := range childBindings {
-					out.ReadIssueKnowledgeBaseIDs = append(out.ReadIssueKnowledgeBaseIDs, b.KnowledgeBaseID)
-				}
 			}
 		}
 		return out, nil
 	}
+}
+
+func membershipFailure(err error, recheck bool) error {
+	var status *apiStatusError
+	if recheck && (errors.Is(err, errAPIUnavailable) ||
+		(errors.As(err, &status) && status.Status >= 500 && status.Status < 600)) {
+		return im.ErrOctoMembershipUnavailable
+	}
+	return im.ErrScopeDenied
+}
+
+// Aggregate only read bindings. Exact maintenance grants never flow into
+// this projection. Keep children without live bindings in the scope list.
+func appendChildIssueScopes(ctx context.Context, db *gorm.DB, tenant uint64, account string, parent *octointegration.Scope, out *im.ExecutionScope) error {
+	var rows []struct {
+		ScopeID         string
+		KnowledgeBaseID sql.NullString
+	}
+	err := db.WithContext(ctx).Table("octo_scopes AS c").
+		Select("DISTINCT c.id AS scope_id, k.id AS knowledge_base_id").
+		Joins("LEFT JOIN octo_scope_bindings AS b ON b.tenant_id = c.tenant_id AND (b.scope_id = c.id OR (c.inherit_parent = TRUE AND b.scope_id = ?))", parent.ID).
+		Joins("LEFT JOIN knowledge_bases AS k ON k.tenant_id = b.tenant_id AND k.id = b.knowledge_base_id AND k.deleted_at IS NULL").
+		Where("c.tenant_id = ? AND c.account_id = ? AND c.group_id = ? AND c.subarea_id <> ''", tenant, account, parent.GroupID).
+		Order("c.id, k.id").Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	for i, row := range rows {
+		if i == 0 || rows[i-1].ScopeID != row.ScopeID {
+			out.ReadIssueScopeIDs = append(out.ReadIssueScopeIDs, row.ScopeID)
+		}
+		if row.KnowledgeBaseID.Valid {
+			out.ReadIssueKnowledgeBaseIDs = append(out.ReadIssueKnowledgeBaseIDs, row.KnowledgeBaseID.String)
+		}
+	}
+	return nil
 }
 
 func (a *Adapter) profileDisplayName(ctx context.Context, uid string) string {

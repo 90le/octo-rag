@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -17,6 +18,20 @@ var dmFriendHTTP = newPlatformClient().client
 // first verify which Bot and creator this token belongs to and handle the
 // creator locally: Octo's friend gate exempts the creator too.
 func CheckDMFriend(ctx context.Context, token, uid string, transport *http.Client) (bool, error) {
+	friend, err := CheckDMFriendForRevalidation(ctx, token, uid, transport)
+	if err != nil {
+		return false, ErrPlatform
+	}
+	return friend, nil
+}
+
+// ErrDMFriendUnavailable distinguishes transient failures from explicit
+// denials and invalid protocol responses during an ongoing operation.
+var ErrDMFriendUnavailable = errors.New("Octo friend check temporarily unavailable")
+
+// CheckDMFriendForRevalidation performs one read-only probe. Only the
+// trusted turn revalidator decides whether to retry.
+func CheckDMFriendForRevalidation(ctx context.Context, token, uid string, transport *http.Client) (bool, error) {
 	if !validID(uid) || !strings.HasPrefix(token, "bf_") || len(token) <= 3 ||
 		len(token) > 512 || strings.ContainsAny(token, " \t\r\n") {
 		return false, ErrPlatform
@@ -52,9 +67,15 @@ func CheckDMFriend(ctx context.Context, token, uid string, transport *http.Clien
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return false, ErrPlatform
+		if errors.Is(err, context.Canceled) {
+			return false, ErrPlatform
+		}
+		return false, ErrDMFriendUnavailable
 	}
 	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode >= 500 && res.StatusCode < 600 {
+		return false, ErrDMFriendUnavailable
+	}
 	const maxResponse = 16 * 1024
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil || len(raw) > maxResponse {

@@ -31,7 +31,16 @@ func (s *sessionService) approvedIMSkills(
 	if err != nil || cfg == nil || cfg.Config == nil {
 		return nil, errors.New("octo sandbox: selected Skill config is unavailable")
 	}
-	if !sandbox.SkillImageActive(cfg.Config) {
+	return s.approvedIMSkillsForConfig(ctx, grant, mode, selected, cfg.Config)
+}
+
+// Reuse only the configuration fetched by this exact pin check. Always
+// re-read versions and grants, including during an active command.
+func (s *sessionService) approvedIMSkillsForConfig(ctx context.Context, grant types.IMSandboxGrant, mode string, selected []string, cfg *types.TenantSandboxConfig) ([]*types.TenantSkillEntity, error) {
+	if cfg == nil || s.tenantSkillRepo == nil {
+		return nil, types.ErrIMSandboxDenied
+	}
+	if !sandbox.SkillImageActive(cfg) {
 		return nil, nil
 	}
 	rows, err := s.tenantSkillRepo.ListSkillsByConfig(ctx, grant.TenantID, grant.ConfigID)
@@ -147,8 +156,12 @@ func (s *sessionService) withIMSkillsCheck(ctx context.Context, cfg *types.Agent
 		return nil, errors.New("octo sandbox: Skill authorization changed")
 	}
 	ctx = context.WithValue(ctx, imSkillFingerprintKey{}, fingerprint)
-	return withIMSkillRevalidator(ctx, func(checkCtx context.Context) error {
-		fresh, err := s.approvedIMSkills(checkCtx, grant, mode, selected)
+	return withIMSkillRevalidator(ctx, func(checkCtx context.Context, pin validatedIMPin) error {
+		if !pin.grant.AllowSkills || pin.grant.TenantID != grant.TenantID || pin.grant.ConfigID != grant.ConfigID ||
+			pin.grant.AgentID != grant.AgentID || pin.grant.SessionID != grant.SessionID {
+			return types.ErrIMSandboxDenied
+		}
+		fresh, err := s.approvedIMSkillsForConfig(checkCtx, grant, mode, selected, pin.config)
 		if err != nil {
 			return err
 		}
@@ -167,14 +180,15 @@ func (s *agentService) authorizeIMSkillSource(ctx context.Context, sessionID str
 	if !ok || !grant.AllowSkills {
 		return types.ErrIMSandboxDenied
 	}
-	if _, err := ValidateIMSandboxPin(ctx, s.sandboxPinner, sessionID, false); err != nil {
+	pin, err := validateIMSandboxPin(ctx, s.sandboxPinner, sessionID, false)
+	if err != nil {
 		return err
 	}
 	check, ok := ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
 	if !ok || check == nil {
 		return errors.New("octo sandbox: Skill authorization unavailable")
 	}
-	return check(ctx)
+	return check(ctx, pin)
 }
 
 func (s *agentService) authorizeIMSkill(

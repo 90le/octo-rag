@@ -65,3 +65,20 @@ func TestCheckDMFriendDistinguishesDenialFromUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestDMFriendRevalidationSeparatesProtocolFailures(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusUnauthorized, http.StatusBadRequest, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		client := &http.Client{Transport: friendTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"err.server.bot_api.not_friend"}}`))}, nil
+		})}
+		allowed, err := CheckDMFriendForRevalidation(context.Background(), "bf_example", "peer", client)
+		require.False(t, allowed)
+		if status >= 500 {
+			require.ErrorIs(t, err, ErrDMFriendUnavailable)
+		} else if status == http.StatusBadRequest {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrPlatform)
+		}
+	}
+}

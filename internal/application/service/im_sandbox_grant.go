@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -22,6 +21,18 @@ func ValidateIMSandboxPin(
 	sessionID string,
 	allowCreate bool,
 ) (types.IMSandboxGrant, error) {
+	pin, err := validateIMSandboxPin(ctx, pinner, sessionID, allowCreate)
+	return pin.grant, err
+}
+
+// The config snapshot belongs only to this validation. A subsequent check,
+// even on the same turn, must reload both authorization and the pin.
+type validatedIMPin struct {
+	grant  types.IMSandboxGrant
+	config *types.TenantSandboxConfig
+}
+
+func validateIMSandboxPin(ctx context.Context, pinner *SessionSandboxPinner, sessionID string, allowCreate bool) (validatedIMPin, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok ||
 		!types.HasIMKnowledgeScope(ctx) ||
@@ -32,33 +43,32 @@ func ValidateIMSandboxPin(
 		strings.TrimSpace(grant.ConfigID) != grant.ConfigID ||
 		grant.ConfigID == types.SandboxConfigIDGlobalDefault ||
 		sandbox.IsHostSkillTarget(grant.ConfigID) {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	if sid, ok := types.SessionIDFromContext(ctx); !ok || sid != grant.SessionID {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	if tenant, ok := types.TenantIDFromContext(ctx); !ok || tenant != grant.TenantID {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	if err := grant.Revalidate(ctx); err != nil {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	// A workspace-wide script kill switch also revokes this sandbox. Unlike
 	// the legacy resolver, a policy lookup error here must fail closed.
-	var disabled int64
-	if err := pinner.db.WithContext(ctx).Model(&types.TenantSandboxConfigEntity{}).Where(
-		"tenant_id = ? AND name = ?", grant.TenantID, types.SandboxWorkspacePolicyConfigName,
-	).Count(&disabled).Error; err != nil || disabled != 0 {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+	var rows []types.TenantSandboxConfigEntity
+	if err := pinner.db.WithContext(ctx).Where(
+		"tenant_id = ? AND (id = ? OR name = ?)", grant.TenantID, grant.ConfigID, types.SandboxWorkspacePolicyConfigName,
+	).Limit(2).Find(&rows).Error; err != nil || len(rows) != 1 {
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
-	cfg, err := repository.NewTenantSandboxConfigRepository(pinner.db).GetByID(ctx, grant.TenantID, grant.ConfigID)
-	if err != nil ||
-		cfg == nil ||
+	cfg := rows[0]
+	if cfg.ID != grant.ConfigID || cfg.Name == types.SandboxWorkspacePolicyConfigName ||
 		cfg.Config == nil ||
 		cfg.Config.SandboxType != cfg.SandboxType ||
 		!sandbox.IsNamedSandboxBackendType(cfg.SandboxType) ||
 		cfg.IsCordoned(time.Now(), types.SandboxCordonLease) {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	// Read the session row strictly: unlike the legacy pin reader, a negative
 	// tenant or malformed whitespace is not interpreted as an absent owner.
@@ -71,25 +81,25 @@ func ValidateIMSandboxPin(
 		Select("sandbox_config_id", "sandbox_config_tenant_id").Scan(&row)
 	if result.Error != nil || result.RowsAffected != 1 ||
 		(row.SandboxConfigTenantID.Valid && row.SandboxConfigTenantID.Int64 < 0) {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	configID := row.SandboxConfigID.String
 	if configID != strings.TrimSpace(configID) {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	if configID == "" {
 		if allowCreate && (!row.SandboxConfigTenantID.Valid || row.SandboxConfigTenantID.Int64 == 0) {
-			return grant, nil
+			return validatedIMPin{grant: grant, config: cfg.Config}, nil
 		}
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
 	if configID != grant.ConfigID ||
 		(row.SandboxConfigTenantID.Valid &&
 			row.SandboxConfigTenantID.Int64 != 0 &&
 			uint64(row.SandboxConfigTenantID.Int64) != grant.TenantID) {
-		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
+		return validatedIMPin{}, types.ErrIMSandboxDenied
 	}
-	return grant, nil
+	return validatedIMPin{grant: grant, config: cfg.Config}, nil
 }
 
 // IMSandboxOutputDir provides only the remote output root. The caller must
