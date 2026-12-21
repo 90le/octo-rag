@@ -6,9 +6,14 @@ import { defaultCollaborationSeconds, maxSubtaskSeconds, validCollaborationLimit
 export const MAX_TEAM_MEMBERS = 16
 export const teamModes = ['auto', 'required', 'off'] as const
 export type TeamOption = { value: string; label: string }
+type ResourceLimit = 'all' | readonly string[]
+type TeamAgentOption = TeamOption & {
+  limits?: { knowledgeBases: ResourceLimit; skills: ResourceLimit; mentionOnly: boolean }
+}
+
 export interface TeamResources {
   models: TeamOption[]
-  agents: TeamOption[]
+  agents: TeamAgentOption[]
   coordinators?: string[]
   skills: TeamOption[]
   knowledgeBases: TeamOption[]
@@ -33,9 +38,39 @@ export function isTeamAgent(agent: CustomAgent | null | undefined, tenantId: num
     && !['builtin-weknora-assistant', 'builtin-wiki-fixer', 'builtin-skill-installer'].includes(agent.id)
 }
 
-export function teamAgentOptions(agents: CustomAgent[], tenantId: number | null): TeamOption[] {
-  return agents.filter(agent => isTeamAgent(agent, tenantId))
-    .map(agent => ({ value: agent.id, label: agent.name }))
+export function teamAgentOptions(agents: CustomAgent[], tenantId: number | null): TeamAgentOption[] {
+  return agents.filter(agent => isTeamAgent(agent, tenantId) && agent.config.allow_as_subagent !== false)
+    .map((agent): TeamAgentOption => {
+      const { config } = agent
+      const option: TeamAgentOption = { value: agent.id, label: agent.name }
+      // An abbreviated catalog row is not evidence of an unrestricted expert.
+      if (config.kb_selection_mode || config.knowledge_bases || config.skills_selection_mode) {
+        option.limits = {
+          knowledgeBases: config.kb_selection_mode === 'all' ? 'all'
+            : (!config.kb_selection_mode || config.kb_selection_mode === 'selected') ? [...(config.knowledge_bases ?? [])] : [],
+          skills: config.skills_selection_mode === 'all' ? 'all'
+            : config.skills_selection_mode === 'selected' ? [...(config.selected_skills ?? [])] : [],
+          mentionOnly: !!config.retrieve_kb_only_when_mentioned,
+        }
+      }
+      return option
+    })
+}
+
+// Show only the parent's visible labels. The runtime independently rechecks
+// the selected template, effective grants and every explicit resource.
+export function teamMemberPreview(member: CollaborationMember, resources: TeamResources) {
+  const limits = resources.agents.find(a => a.value === member.agent_id)?.limits
+  if (member.agent_id && !limits) return null
+  const intersect = (items: TeamOption[], limit: ResourceLimit, selected?: string[]) => {
+    const labels = items.filter(item => (limit === 'all' || limit.includes(item.value))
+      && (selected == null || selected.includes(item.value))).map(item => item.label)
+    return { labels, outside: selected != null && selected.length !== labels.length }
+  }
+  const kbLimit = limits?.mentionOnly && member.knowledge_base_ids == null ? [] : limits?.knowledgeBases ?? 'all'
+  const knowledgeBases = intersect(resources.knowledgeBases, kbLimit, member.knowledge_base_ids)
+  const skills = intersect(resources.skills, limits?.skills ?? 'all', member.skill_names)
+  return { knowledgeBases: knowledgeBases.labels, skills: skills.labels, outside: knowledgeBases.outside || skills.outside }
 }
 
 /** Member choices stay inside both the parent selection and the active agent type. */

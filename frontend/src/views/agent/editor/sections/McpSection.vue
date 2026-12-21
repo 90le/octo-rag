@@ -13,7 +13,7 @@
           <p class="desc">{{ $t('agentEditor.mcp.desc') }}</p>
         </div>
         <div class="setting-control">
-          <t-radio-group v-model="mcpSelectionMode">
+          <t-radio-group v-model="mcpSelectionMode" :disabled="readOnly">
             <t-radio-button value="all">{{ $t('agentEditor.selection.all') }}</t-radio-button>
             <t-radio-button value="selected">{{ $t('agentEditor.selection.selected') }}</t-radio-button>
             <t-radio-button value="none">{{ $t('agentEditor.selection.disabled') }}</t-radio-button>
@@ -29,7 +29,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="formData.config.mcp_services" multiple
-            :placeholder="$t('agentEditor.mcp.selectPlaceholder')" filterable>
+            :placeholder="$t('agentEditor.mcp.selectPlaceholder')" filterable :disabled="readOnly">
             <t-option v-for="mcp in mcpOptions" :key="mcp.value" :value="mcp.value" :label="mcp.label"
               :disabled="mcp.disabled" />
           </t-select>
@@ -44,7 +44,7 @@
         </div>
         <div class="setting-control">
           <t-input-number v-model="formData.config.mcp_auth_wait_timeout" :min="5" :max="3600"
-            theme="column" :placeholder="$t('agentEditor.mcp.authWaitTimeoutPlaceholder')" />
+            theme="column" :placeholder="$t('agentEditor.mcp.authWaitTimeoutPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -55,7 +55,7 @@
           <p class="desc">{{ $t('agentEditor.mcp.accessLevelDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-select v-model="formData.config.access_level">
+          <t-select v-model="formData.config.access_level" :disabled="readOnly">
             <t-option v-for="level in ASSISTANT_ACCESS_LEVELS" :key="level" :value="level"
               :label="$t(`assistant.access.levels.${level}.label`)" />
           </t-select>
@@ -76,5 +76,6 @@ const {
   mcpOptions,
   mcpSelectionMode,
   showMcpServiceSelect,
+  readOnly,
 } = useAgentEditorContext()
 </script>

@@ -18,8 +18,7 @@
             :placeholder="$t('agent.editor.sandboxBackendDefault')"
             class="sandbox-config-select"
             filterable
-            :popup-props="{ overlayClassName: 'sandbox-config-select-popup' }"
-          >
+            :popup-props="{ overlayClassName: 'sandbox-config-select-popup' }" :disabled="readOnly">
             <t-option value="" :label="$t('agent.editor.sandboxBackendDefault')" />
             <t-option
               v-for="cfg in sandboxConfigOptions"
@@ -72,7 +71,7 @@
           <p class="desc">{{ skillsSelectionHint }}</p>
         </div>
         <div class="setting-control sandbox-select-control">
-          <t-radio-group v-model="skillsSelectionMode">
+          <t-radio-group v-model="skillsSelectionMode" :disabled="readOnly">
             <t-radio-button value="all" :disabled="!canEnableSkills">{{ $t('agent.editor.skillsAll') }}</t-radio-button>
             <t-radio-button value="selected" :disabled="!canEnableSkills">{{ $t('agent.editor.skillsSelected') }}</t-radio-button>
             <t-radio-button value="none">{{ $t('agent.editor.skillsNone') }}</t-radio-button>
@@ -102,8 +101,7 @@
         <div class="setting-control setting-control-full">
           <t-checkbox-group
             v-model="formData.config.selected_skills"
-            class="skill-pick-list"
-          >
+            class="skill-pick-list" :disabled="readOnly">
             <section
               v-for="group in catalogSkillGroups"
               :key="group.key"
@@ -128,7 +126,7 @@
                 <t-checkbox
                   v-if="skillsSelectionMode === 'selected' && !(grantAgentId && skill.bundle_sha256) && !canPreselect(skill)"
                   :value="skill.name"
-                  :disabled="!skill.selectable"
+                  :disabled="readOnly || !skill.selectable"
                   class="skill-pick__check"
                 />
                 <div class="skill-pick__badge" aria-hidden="true">

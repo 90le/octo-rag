@@ -155,8 +155,8 @@ const localItem = computed(() => props.local.find(x => choice.value === 'local:'
 const item = computed(() => rows.value.find(x => choice.value === 'team:' + x.id))
 const exists = computed(() => props.local.some(x => x.name === name.value.trim()))
 const choices = computed(() => [
-  ...props.local.map(row => ({ value: 'local:' + row.name, label: row.name + ' · ' + tr('local') })),
-  ...rows.value.map(row => ({ value: 'team:' + row.id, label: row.name + ' · v' + row.revision + ' · ' + tr(row.shared ? 'workspace' : 'personal') })),
+  ...props.local.map(row => ({ value: 'local:' + row.name, label: tr('localTemplate') + ' · ' + row.name })),
+  ...rows.value.map(row => ({ value: 'team:' + row.id, label: tr('versionedTemplate') + ' · ' + row.name + ' · v' + row.revision + ' · ' + tr(row.shared ? 'workspace' : 'personal') })),
 ])
 const label = computed(() => choices.value.find(x => x.value === choice.value)?.label)
 const coordinator = computed(() => {

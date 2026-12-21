@@ -21,7 +21,7 @@
           <ModelSelector model-type="KnowledgeQA" :selected-model-id="formData.config.model_id"
             :all-models="allModels"
             @update:selected-model-id="(val: string) => formData.config.model_id = val"
-            @add-model="handleAddModel('llm')" :placeholder="$t('agent.editor.modelPlaceholder')" />
+            @add-model="handleAddModel('llm')" :placeholder="$t('agent.editor.modelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -37,7 +37,7 @@
             clearable
             @update:selected-model-id="(val: string) => formData.config.deep_task_model_id = val"
             @add-model="handleAddModel('llm')"
-            :placeholder="$t('agent.editor.deepTaskModelPlaceholder')" />
+            :placeholder="$t('agent.editor.deepTaskModelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -49,7 +49,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.temperature" :min="0" :max="1" :step="0.1" />
+            <t-slider v-model="formData.config.temperature" :min="0" :max="1" :step="0.1" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.temperature }}</span>
           </div>
         </div>
@@ -64,7 +64,7 @@
           </p>
         </div>
         <div class="setting-control max-tokens-control">
-          <t-radio-group v-model="maxCompletionTokensMode">
+          <t-radio-group v-model="maxCompletionTokensMode" :disabled="readOnly">
             <t-radio-button value="default">{{ $t('agent.editor.maxCompletionTokensDefault')
               }}</t-radio-button>
             <t-radio-button value="custom">{{ $t('agent.editor.maxCompletionTokensCustom')
@@ -74,7 +74,7 @@
             {{ effectiveDefaultMaxCompletionTokens }}
           </span>
           <t-input-number v-else v-model="formData.config.max_completion_tokens" :min="100" :max="100000"
-            :step="100" theme="column" />
+            :step="100" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -92,7 +92,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="reasoningEffortLevel" class="reasoning-effort-select"
-            :popup-props="{ overlayClassName: 'reasoning-level-select-popup' }">
+            :popup-props="{ overlayClassName: 'reasoning-level-select-popup' }" :disabled="readOnly">
             <t-option v-for="level in reasoningEffortOptions" :key="level" :value="level"
               :label="$t(levelLabelKey(level))" :show-overflow-tooltip="false">
               <div class="reasoning-level-option">
@@ -111,7 +111,7 @@
           <p class="desc">{{ $t('agent.editor.citationEnabledDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.citation_enabled" />
+          <t-switch v-model="formData.config.citation_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -141,7 +141,7 @@
             :clearable="!needsRerankModel"
             @update:selected-model-id="(val: string) => formData.config.rerank_model_id = val"
             @add-model="handleAddModel('rerank')"
-            :placeholder="$t('agent.editor.rerankModelPlaceholder')" />
+            :placeholder="$t('agent.editor.rerankModelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -159,7 +159,7 @@
             clearable
             @update:selected-model-id="(val: string) => formData.config.query_understand_model_id = val"
             @add-model="handleAddModel('llm')"
-            :placeholder="$t('agent.editor.queryUnderstandModelPlaceholder')" />
+            :placeholder="$t('agent.editor.queryUnderstandModelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -170,12 +170,12 @@
           <p class="desc">{{ $t('agentEditor.desc.maxIterations') }}</p>
         </div>
         <div class="setting-control max-tokens-control">
-          <t-radio-group v-model="maxIterationsMode">
+          <t-radio-group v-model="maxIterationsMode" :disabled="readOnly">
             <t-radio-button value="limit">{{ $t('agent.editor.maxIterationsLimit') }}</t-radio-button>
             <t-radio-button value="unlimited">{{ $t('agent.editor.maxIterationsUnlimited') }}</t-radio-button>
           </t-radio-group>
           <t-input-number v-if="maxIterationsMode === 'limit'" v-model="formData.config.max_iterations"
-            :min="2" :max="50" theme="column" />
+            :min="2" :max="50" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -188,7 +188,7 @@
         </div>
         <div class="setting-control">
           <t-input-number v-model="formData.config.llm_call_timeout" :min="0" :max="3600" theme="column"
-            :placeholder="$t('agentEditor.llmCallTimeout.placeholder')" clearable />
+            :placeholder="$t('agentEditor.llmCallTimeout.placeholder')" clearable :disabled="readOnly" />
         </div>
       </div>
 
@@ -218,5 +218,6 @@ const {
   selectedChatModelAlwaysThinks,
   selectedChatModelCanThink,
   showRerankModelField,
+  readOnly,
 } = useAgentEditorContext()
 </script>

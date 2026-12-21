@@ -31,6 +31,17 @@
         :options="resources[field.label]" :max="128" :min-collapsed-num="2"
         :placeholder="t('agentTeam.none')" :aria-label="t(`agentTeam.${field.label}`)" />
     </div>
+    <div class="scope-preview" role="status">
+      <strong>{{ t('agentTeam.previewTitle') }}</strong>
+      <template v-if="preview">
+        <p v-for="field in multiFields" :key="field.key">
+          {{ t('agentTeam.' + field.label) }} ({{ preview[field.label].length }})
+          <span>{{ preview[field.label].join(', ') || t('agentTeam.none') }}</span>
+        </p>
+        <p v-if="preview.outside" role="alert">{{ t('agentTeam.unavailable') }}</p>
+      </template>
+      <p>{{ t(preview ? 'agentTeam.previewNote' : 'agentTeam.previewUnavailable') }}</p>
+    </div>
     <template v-if="canEditPricing">
       <label class="price-toggle">
         <input type="checkbox" :checked="!!member.pricing" @change="togglePricing" />
@@ -59,13 +70,14 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import type { CollaborationMember } from '@/api/chat/collaboration'
-import { missingTeamResource as missing, type TeamResources } from '@/utils/agentTeam'
+import { missingTeamResource as missing, teamMemberPreview, type TeamResources } from '@/utils/agentTeam'
 
 const { t } = useI18n()
 const auth = useAuthStore()
 const canEditPricing = computed(() => auth.hasRole('admin'))
 const member = defineModel<CollaborationMember>({ required: true })
-defineProps<{ resources: TeamResources }>()
+const props = defineProps<{ resources: TeamResources }>()
+const preview = computed(() => teamMemberPreview(member.value, props.resources))
 const singleFields = [
   { key: 'agent_id', label: 'agents' },
   { key: 'model_id', label: 'models' },
@@ -117,7 +129,17 @@ function setRate(key: Rate, value: unknown) {
   gap: 4px;
 }
 .price-toggle, .restriction label { cursor: pointer; }
-.price-toggle { grid-column: 1 / -1; }
+.price-toggle, .scope-preview { grid-column: 1 / -1; }
+.scope-preview {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--td-radius-medium);
+  background: var(--td-bg-color-secondarycontainer);
+  p { margin: 4px 0 0; color: var(--td-text-color-secondary); }
+  span { color: var(--td-text-color-primary); }
+  [role='alert'] { color: var(--td-error-color); }
+}
 .restriction { justify-content: space-between; }
 .field { display: grid; align-content: start; min-width: 0; gap: 4px; }
 .field :deep(.t-input-number) { width: 100%; }

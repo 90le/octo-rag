@@ -40,9 +40,9 @@
               </template>
             </t-input>
           </div>
-          <t-popup v-model="addPopupVisible" trigger="click" placement="bottom-end" destroy-on-close
+          <t-popup v-if="!props.readOnly && props.agentId" v-model="addPopupVisible" trigger="click" placement="bottom-end" destroy-on-close
             overlay-class-name="share-add-popup-overlay">
-            <t-button theme="primary" variant="outline" shape="square" size="small" class="share-panel-add-btn"
+            <t-button theme="primary" variant="outline" shape="square" size="small" class="share-panel-add-btn" :disabled="loadingShares || loadingOrgs || submitting || !sharesLoaded"
               :title="$t('knowledgeEditor.share.addShare')" :aria-label="$t('knowledgeEditor.share.addShare')">
               <template #icon><t-icon name="add" /></template>
             </t-button>
@@ -60,7 +60,7 @@
                   <t-button variant="outline" :disabled="submitting" @click="addPopupVisible = false">
                     {{ $t('common.cancel') }}
                   </t-button>
-                  <t-button theme="primary" :loading="submitting" :disabled="!selectedOrgId" @click="handleShare">
+                  <t-button theme="primary" :loading="submitting" :disabled="!canShare" @click="handleShare">
                     {{ $t('knowledgeEditor.share.addShare') }}
                   </t-button>
                 </div>
@@ -101,12 +101,12 @@
           </template>
           <template #created_at="{ row }">{{ formatShareDate(row.created_at) }}</template>
           <template #actions="{ row }">
-            <div class="share-table-actions">
+            <div v-if="!props.readOnly" class="share-table-actions">
               <t-popconfirm :content="$t('knowledgeEditor.share.unshareConfirm', { name: row.organization_name })"
                 :confirm-btn="{ content: $t('common.confirm'), theme: 'danger' }"
                 :cancel-btn="{ content: $t('common.cancel') }" placement="left" @confirm="handleUnshare(row)">
                 <t-tooltip :content="$t('organization.share.unshareAction')" placement="top">
-                  <t-button theme="danger" shape="square" variant="text" size="small" @click.stop>
+                  <t-button theme="danger" shape="square" variant="text" size="small" :disabled="submitting || loadingShares || !sharesLoaded" @click.stop>
                     <template #icon><t-icon name="delete" /></template>
                   </t-button>
                 </t-tooltip>
@@ -120,7 +120,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useOrganizationStore } from '@/stores/organization'
@@ -132,6 +133,7 @@ import ShareToSpaceOrgSelect from '@/components/ShareToSpaceOrgSelect.vue'
 
 const { t } = useI18n()
 const orgStore = useOrganizationStore()
+const auth = useAuthStore()
 
 function getOrgForShare(organizationId: string) {
   return orgStore.organizations.find(o => o.id === organizationId)
@@ -139,6 +141,7 @@ function getOrgForShare(organizationId: string) {
 
 interface Props {
   agentId: string
+  readOnly?: boolean
   agent?: CustomAgent | null
 }
 
@@ -166,6 +169,10 @@ const shareHintPopupInnerStyle = {
 const loadingOrgs = ref(false)
 const loadingShares = ref(false)
 const submitting = ref(false)
+const sharesLoaded = ref(false)
+let generation = 0
+let shareRequest = 0
+let disposed = false
 const addPopupVisible = ref(false)
 const searchQuery = ref('')
 const selectedOrgId = ref('')
@@ -180,6 +187,10 @@ const availableOrganizations = computed(() => {
   )
 })
 
+const canShare = computed(() => !disposed && !props.readOnly && !!props.agentId && sharesLoaded.value
+  && !loadingOrgs.value && !loadingShares.value && !submitting.value
+  && availableOrganizations.value.some(org => org.id === selectedOrgId.value))
+
 const filteredShares = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return shares.value
@@ -193,7 +204,7 @@ const shareColumns = computed(() => [
   { colKey: 'space', title: t('organization.share.columns.space'), ellipsis: true, minWidth: 180 },
   { colKey: 'permission', title: t('organization.share.columns.permission'), width: 96 },
   { colKey: 'created_at', title: t('organization.share.columns.sharedAt'), width: 154 },
-  { colKey: 'actions', title: t('organization.share.columns.operations'), width: 72, align: 'left' },
+  ...(props.readOnly ? [] : [{ colKey: 'actions', title: t('organization.share.columns.operations'), width: 72, align: 'left' as const }]),
 ])
 
 function formatShareDate(dateStr?: string) {
@@ -203,43 +214,52 @@ function formatShareDate(dateStr?: string) {
   return date.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
 }
 
-async function loadOrganizations() {
+async function loadOrganizations(current: number) {
   loadingOrgs.value = true
   try {
     await orgStore.fetchOrganizations()
+  } catch (error) {
+    if (current === generation) console.error('Failed to load organizations:', error)
   } finally {
-    loadingOrgs.value = false
+    if (current === generation) loadingOrgs.value = false
   }
 }
 
 async function loadShares() {
-  if (!props.agentId) return
+  if (!props.agentId || disposed) return
+  const agentId = props.agentId
+  const request = ++shareRequest
   loadingShares.value = true
+  sharesLoaded.value = false
   try {
-    const result = await listAgentShares(props.agentId)
+    const result = await listAgentShares(agentId)
+    if (request !== shareRequest || agentId !== props.agentId) return
     if (result.success && result.data) {
       const sharesData = (result.data as { shares?: AgentShareResponse[] }).shares || result.data
       const sharesList = Array.isArray(sharesData) ? sharesData : []
       shares.value = sharesList.map((share: AgentShareResponse) => ({
         ...share,
-        organization_name: share.organization_name || orgStore.organizations.find(o => o.id === share.organization_id)?.name || share.organization_id
+        organization_name: share.organization_name || getOrgForShare(share.organization_id)?.name || share.organization_id
       }))
+      sharesLoaded.value = true
     }
   } catch (e) {
-    console.error('Failed to load agent shares:', e)
+    if (request === shareRequest) console.error('Failed to load agent shares:', e)
   } finally {
-    loadingShares.value = false
+    if (request === shareRequest) loadingShares.value = false
   }
 }
 
 async function handleShare() {
-  if (!selectedOrgId.value) return
+  if (disposed || !canShare.value) return
+  const current = generation
   submitting.value = true
   try {
     const result = await orgStore.shareAgent(props.agentId, {
       organization_id: selectedOrgId.value,
       permission: 'viewer'
     })
+    if (current !== generation) return
     if (result.success) {
       MessagePlugin.success(t('organization.share.shareSuccess'))
       selectedOrgId.value = ''
@@ -249,20 +269,26 @@ async function handleShare() {
       MessagePlugin.error(result.message || t('organization.share.shareFailed'))
     }
   } catch (e: unknown) {
+    if (current !== generation) return
     const message = e instanceof Error ? e.message : t('organization.share.shareFailed')
     MessagePlugin.error(message)
   } finally {
-    submitting.value = false
+    if (current === generation) submitting.value = false
   }
 }
 
 async function handleUnshare(share: AgentShareResponse) {
+  if (disposed || props.readOnly || !props.agentId || submitting.value || loadingShares.value || !sharesLoaded.value) return
+  if (!shares.value.some(row => row.id === share.id && row.organization_id === share.organization_id && row.agent_id === props.agentId)) return
+  const current = generation
+  submitting.value = true
   try {
     const result = await orgStore.unshareAgent(
       props.agentId,
       share.id,
       share.organization_id
     )
+    if (current !== generation) return
     if (result.success) {
       MessagePlugin.success(t('organization.share.unshareSuccess'))
       await loadShares()
@@ -270,17 +296,32 @@ async function handleUnshare(share: AgentShareResponse) {
       MessagePlugin.error(result.message || t('organization.share.unshareFailed'))
     }
   } catch (e: unknown) {
+    if (current !== generation) return
     const message = e instanceof Error ? e.message : t('organization.share.unshareFailed')
     MessagePlugin.error(message)
+  } finally {
+    if (current === generation) submitting.value = false
   }
 }
 
-watch(() => props.agentId, async (newId) => {
-  if (newId) await Promise.all([loadOrganizations(), loadShares()])
-}, { immediate: true })
+watch(() => [props.agentId, auth.effectiveTenantId, props.readOnly] as const, ([agentId]) => {
+  const current = ++generation
+  shareRequest++
+  addPopupVisible.value = false
+  selectedOrgId.value = ''
+  searchQuery.value = ''
+  shares.value = []
+  sharesLoaded.value = false
+  loadingOrgs.value = loadingShares.value = submitting.value = false
+  if (!agentId) return
+  if (!props.readOnly) void loadOrganizations(current)
+  void loadShares()
+}, { immediate: true, flush: 'sync' })
 
-onMounted(async () => {
-  if (props.agentId) await Promise.all([loadOrganizations(), loadShares()])
+onBeforeUnmount(() => {
+  disposed = true
+  generation++
+  shareRequest++
 })
 
 defineExpose({ loadShares })

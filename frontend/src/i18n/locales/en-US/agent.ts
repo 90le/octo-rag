@@ -1647,6 +1647,10 @@ export default {
     }
   },
   agentEditor: {
+    reloadChanged: 'Reload',
+    changedElsewhere: 'This agent has changed. Reload to see the latest settings.',
+    savedPreview: 'This preview reflects the last saved settings. Unsaved changes are excluded.',
+    listFailed: 'Could not load the agent list. Please try again.',
     partialLoad: 'Some resources failed to load. Reopen the editor to retry.',
     saveSemantics: {
       mixed: "Form fields here apply after clicking Save below; separate grants and external policies save immediately in their own dialogs.",

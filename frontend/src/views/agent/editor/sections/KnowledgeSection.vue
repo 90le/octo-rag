@@ -13,7 +13,7 @@
           <p class="desc">{{ $t('agentEditor.desc.kbScope') }}</p>
         </div>
         <div class="setting-control">
-          <t-radio-group v-model="kbSelectionMode">
+          <t-radio-group v-model="kbSelectionMode" :disabled="readOnly">
             <t-radio-button value="all">{{ $t('agent.editor.allKnowledgeBases') }}</t-radio-button>
             <t-radio-button value="selected">{{ $t('agent.editor.selectedKnowledgeBases')
               }}</t-radio-button>
@@ -30,7 +30,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="formData.config.knowledge_bases" multiple
-            :placeholder="$t('agent.editor.selectKnowledgeBases')" filterable :min-collapsed-num="3">
+            :placeholder="$t('agent.editor.selectKnowledgeBases')" filterable :min-collapsed-num="3" :disabled="readOnly">
             <t-option-group v-if="filteredMyKbOptions.length"
               :label="$t('agent.editor.myKnowledgeBases')">
               <t-option v-for="kb in filteredMyKbOptions" :key="kb.value" :value="kb.value"
@@ -76,7 +76,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="formData.config.supported_file_types" multiple
-            :placeholder="$t('agentEditor.fileTypes.allTypes')" :min-collapsed-num="3" clearable>
+            :placeholder="$t('agentEditor.fileTypes.allTypes')" :min-collapsed-num="3" clearable :disabled="readOnly">
             <t-option v-for="ft in availableFileTypes" :key="ft.value" :value="ft.value"
               :label="ft.label" />
           </t-select>
@@ -90,7 +90,7 @@
           <p class="desc">{{ $t('agent.editor.retrieveKBOnlyWhenMentionedDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.retrieve_kb_only_when_mentioned" />
+          <t-switch v-model="formData.config.retrieve_kb_only_when_mentioned" :disabled="readOnly" />
         </div>
       </div>
 
@@ -110,5 +110,6 @@ const {
   formData,
   hasKnowledgeBase,
   kbSelectionMode,
+  readOnly,
 } = useAgentEditorContext()
 </script>

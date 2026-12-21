@@ -13,7 +13,7 @@
           <p class="desc">{{ $t('agentEditor.imageUpload.desc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.image_upload_enabled" />
+          <t-switch v-model="formData.config.image_upload_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -28,7 +28,7 @@
             :all-models="allModels"
             @update:selected-model-id="(val: string) => formData.config.vlm_model_id = val"
             @add-model="handleAddModel('vllm')"
-            :placeholder="$t('agentEditor.imageUpload.vlmModelPlaceholder')" />
+            :placeholder="$t('agentEditor.imageUpload.vlmModelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -39,7 +39,7 @@
           <p class="desc">{{ $t('agentEditor.imageUpload.imageUnderstandingDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.attachment_image_understanding" />
+          <t-switch v-model="formData.config.attachment_image_understanding" :disabled="readOnly" />
         </div>
       </div>
 
@@ -53,7 +53,7 @@
         <div class="setting-control">
           <t-input-number v-model="formData.config.attachment_ocr_max_pages" :min="0" :max="64"
             :step="1" theme="normal" style="width: 160px;"
-            :placeholder="$t('agentEditor.imageUpload.useGlobalDefault')" />
+            :placeholder="$t('agentEditor.imageUpload.useGlobalDefault')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -65,7 +65,7 @@
         </div>
         <div class="setting-control" style="flex-direction: column; align-items: flex-end;">
           <t-select v-model="formData.config.image_storage_provider" style="width: 280px;"
-            :placeholder="$t('agentEditor.imageUpload.storageProviderPlaceholder')" clearable>
+            :placeholder="$t('agentEditor.imageUpload.storageProviderPlaceholder')" clearable :disabled="readOnly">
             <t-option value="" :label="$t('agentEditor.imageUpload.storageDefault')" />
             <t-option v-for="opt in imageStorageOptions" :key="opt.value" :value="opt.value"
               :label="opt.label" :disabled="opt.disabled">
@@ -90,7 +90,7 @@
           <p class="desc">{{ $t('agentEditor.audioUpload.desc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.audio_upload_enabled" />
+          <t-switch v-model="formData.config.audio_upload_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -106,7 +106,7 @@
             clearable
             @update:selected-model-id="(val: string) => formData.config.asr_model_id = val"
             @add-model="handleAddModel('asr')"
-            :placeholder="$t('agentEditor.audioUpload.asrModelPlaceholder')" />
+            :placeholder="$t('agentEditor.audioUpload.asrModelPlaceholder')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -119,12 +119,12 @@
         <div class="setting-control">
           <t-input-number v-model="formData.config.attachment_parse_wait_timeout_sec" :min="0" :max="600"
             :step="10" theme="normal" style="width: 160px;"
-            :placeholder="$t('agentEditor.imageUpload.useGlobalDefault')" />
+            :placeholder="$t('agentEditor.imageUpload.useGlobalDefault')" :disabled="readOnly" />
         </div>
       </div>
 
       <!-- 聊天附件解析策略 -->
-      <div class="parser-policy-block">
+      <div class="parser-policy-block" :inert="readOnly">
         <div class="parser-policy-block__header">
           <label>{{ $t('agentEditor.chatParser.label') }}</label>
           <p class="desc">{{ $t('agentEditor.chatParser.desc') }}</p>
@@ -133,7 +133,7 @@
           embedded
           :parser-engine-rules="formData.config.chat_parser_engine_rules"
           :relevant-extensions="CHAT_PARSER_EXTENSIONS"
-          @update:parser-engine-rules="(val: any) => formData.config.chat_parser_engine_rules = val"
+          @update:parser-engine-rules="(val: any) => { if (!readOnly) formData.config.chat_parser_engine_rules = val }"
         />
       </div>
 
@@ -153,5 +153,6 @@ const {
   handleAddModel,
   imageStorageOptions,
   uiStore,
+  readOnly,
 } = useAgentEditorContext()
 </script>

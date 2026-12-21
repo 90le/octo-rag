@@ -13,7 +13,7 @@
           <p class="desc">{{ $t('agentEditor.desc.webSearch') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.web_search_enabled" />
+          <t-switch v-model="formData.config.web_search_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -25,7 +25,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="formData.config.web_search_provider_id" clearable
-            :placeholder="$t('agent.editor.webSearchProviderPlaceholder')" style="width: 240px;">
+            :placeholder="$t('agent.editor.webSearchProviderPlaceholder')" style="width: 240px;" :disabled="readOnly">
             <t-option v-for="p in webSearchProviderList" :key="p.id" :value="p.id" :label="p.name">
               <span>{{ p.name }}</span>
               <t-tag v-if="p.is_default" theme="primary" size="small" style="margin-left: 6px;">{{
@@ -44,7 +44,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.web_search_max_results" :min="1" :max="10" />
+            <t-slider v-model="formData.config.web_search_max_results" :min="1" :max="10" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.web_search_max_results }}</span>
           </div>
         </div>
@@ -57,7 +57,7 @@
           <p class="desc">{{ $t('agentEditor.desc.webFetchEnabled') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.web_fetch_enabled" />
+          <t-switch v-model="formData.config.web_fetch_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -70,7 +70,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.web_fetch_top_n" :min="1" :max="10" />
+            <t-slider v-model="formData.config.web_fetch_top_n" :min="1" :max="10" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.web_fetch_top_n }}</span>
           </div>
         </div>
@@ -86,5 +86,6 @@ const {
   currentSection,
   formData,
   webSearchProviderList,
+  readOnly,
 } = useAgentEditorContext()
 </script>

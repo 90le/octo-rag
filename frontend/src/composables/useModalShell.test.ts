@@ -16,6 +16,7 @@ const renderer = vue.createRenderer<any, any>({
 
 function fixture() {
   const dialogs: any[] = []
+  const navigations: unknown[] = []
   const warnings: string[] = []
   const window = Object.assign(new EventTarget(), { setInterval, clearInterval })
   class HTMLElement {
@@ -26,6 +27,7 @@ function fixture() {
   const document = { activeElement: new HTMLElement(), querySelectorAll: () => overlays }
   const errors: unknown[][] = []
   const ui = vue.reactive({ showSettingsModal: false })
+  const permission = vue.reactive({ admin: true })
   const resources = {
     agentTypePresets: [], promptTemplates: null, storageStatus: [], skillCatalog: [],
     parserEngines: [
@@ -45,14 +47,14 @@ function fixture() {
   const modules: Record<string, any> = {
     vue,
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key, locale: vue.ref('en') }) },
-    'vue-router': { useRouter: () => ({}) },
+    'vue-router': { useRouter: () => ({ push: (to: unknown) => navigations.push(to) }) },
     pinia: { storeToRefs: vue.toRefs },
     'tdesign-vue-next': {
       DialogPlugin: { confirm: (options: any) => { dialogs.push(options); return { destroy() {} } } },
       MessagePlugin: { success() {}, error() {}, warning(message: string) { warnings.push(message) } },
     },
     '@/stores/ui': { useUIStore: () => ui },
-    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7, hasRole: () => true }) },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7, hasRole: () => permission.admin }) },
     '@/stores/organization': { useOrganizationStore: () => ({ sharedKnowledgeBases: [] }) },
     '@/stores/chatResources': { useChatResourcesStore: () => chat },
     '@/stores/editorResources': { useEditorResourcesStore: () => resources },
@@ -116,7 +118,7 @@ function fixture() {
   function escape(flags = {}) {
     window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', ...flags }))
   }
-  return { shell, escape, document, HTMLElement, overlays, mount, dialogs, resources, chat, ui, warnings, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
+  return { shell, escape, document, HTMLElement, overlays, mount, dialogs, resources, chat, ui, warnings, navigations, api: modules['@/api/agent'], skills: modules['@/api/skill'], permission, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
 }
 
 test('Escape follows opening order and restores each trigger after the DOM update', async t => {
@@ -569,4 +571,229 @@ test('a lazy editor arriving with visible already true initializes its draft on 
   assert.equal(vm.formData.name, 'First open')
   assert.equal(vm.editorInitializing, false)
   assert.equal(vm.modalShell.isDirty(), false)
+})
+
+function editableAgent(readOnly = false) {
+  return vue.reactive({
+    visible: true, readOnly, mode: 'edit', agent: {
+      id: 'agent', name: 'Original', config: {
+        model_id: 'model', agent_mode: 'quick-answer', system_prompt: 'ask', context_template: 'context',
+        allowed_tools: ['read_document'], max_iterations: 7,
+      },
+    },
+  })
+}
+
+test('agent initialization and mode round trips preserve selected and explicitly empty tools', async t => {
+  const f = fixture()
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', editableAgent())
+  t.after(unmount)
+  await settle()
+  assert.deepEqual(Array.from(vm.formData.config.allowed_tools), ['read_document'])
+  assert.equal(vm.formData.config.max_iterations, 7)
+  vm.agentMode = 'smart-reasoning'
+  await settle()
+  for (const chosen of [['read_document'], []]) {
+    vm.formData.config.allowed_tools = chosen
+    vm.agentMode = 'quick-answer'
+    await settle()
+    vm.agentMode = 'smart-reasoning'
+    await settle()
+    assert.deepEqual(Array.from(vm.formData.config.allowed_tools), chosen)
+  }
+})
+
+test('empty intent text stays editable and failed saves only normalize a detached payload', async t => {
+  const f = fixture()
+  let submitted: any
+  f.api.updateAgent = async (_id: string, payload: any) => {
+    submitted = payload
+    throw { status: 409 }
+  }
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', editableAgent())
+  t.after(unmount)
+  await settle()
+  vm.intentPromptTemplates = [{ id: 'intent', content: 'default' }]
+  await settle()
+  assert.equal(vm.intentEditorValue, 'default')
+  vm.intentEditorValue = 'draft'
+  await settle()
+  vm.intentEditorValue = ''
+  await settle()
+  assert.equal(vm.intentEditorValue, '')
+  vm.formData.config.question_suggestions.starters.items = ['  first  ', '']
+  const before = JSON.stringify(vm.formData)
+  await vm.handleSave()
+  assert.equal(vm.externalChange, 'changed')
+  assert.equal(JSON.stringify(vm.formData), before)
+  assert.equal(submitted.config.intent_prompts, undefined)
+  assert.deepEqual(Array.from(submitted.config.question_suggestions.starters.items), ['first'])
+  assert.equal(vm.modalShell.isDirty(), true)
+  vm.resetCurrentIntentPrompt()
+  assert.equal(vm.intentEditorValue, 'default')
+})
+
+test('concurrent agent refresh requires discard and rejects responses from a previous visit', async t => {
+  const f = fixture()
+  const props = editableAgent()
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  await settle()
+  vm.formData.name = 'Draft'
+  const response = { data: { ...props.agent, name: 'Recent' } }
+  f.api.getAgentById = async () => response
+  await vm.reloadChangedAgent()
+  assert.equal(vm.formData.name, 'Draft')
+  f.dialogs.at(-1).onClose()
+  assert.equal(vm.formData.name, 'Draft')
+  await vm.reloadChangedAgent()
+  f.dialogs.at(-1).onConfirm()
+  await settle()
+  assert.equal(vm.formData.name, 'Recent')
+  assert.equal(vm.modalShell.isDirty(), false)
+  let finish!: (value: unknown) => void
+  f.api.getAgentById = () => new Promise(resolve => { finish = resolve })
+  const stale = vm.reloadChangedAgent()
+  props.visible = false
+  await settle()
+  props.visible = true
+  await settle()
+  finish(response)
+  await stale
+  assert.equal(vm.formData.name, 'Original')
+})
+
+test('integration navigation honors unsaved changes and read-only cannot install or save', async t => {
+  const f = fixture()
+  const props = editableAgent()
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  await settle()
+  vm.formData.name = 'Draft'
+  vm.gotoIntegrations('im')
+  assert.equal(f.navigations.length, 0)
+  f.dialogs.at(-1).onClose()
+  vm.gotoIntegrations('embed')
+  f.dialogs.at(-1).onConfirm()
+  assert.equal(f.navigations.length, 1)
+  props.readOnly = true
+  await settle()
+  assert.equal(vm.canInstallSkills, false)
+  assert.equal(vm.canUpgradeSkillRow({ upgradable: true }), false)
+  assert.equal(vm.canInstallSkillRow({ installed: false }), false)
+  let writes = 0
+  f.api.updateAgent = async () => { writes++ }
+  await vm.handleSave()
+  assert.equal(writes, 0)
+})
+
+test('prompt keyboard delegation follows replaced textareas and releases pending timers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture()
+  const props = editableAgent()
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  await settle()
+  vm.placeholderData.system_prompt = [{ name: 'a' }, { name: 'b' }, { name: 'c' }]
+  const press = (target: object) => vm.onPromptKeydown({
+    key: 'ArrowDown', target, preventDefault() {}, stopPropagation() {},
+  })
+  const old = {}, current = {}
+  vm.promptTextareaRef = { $el: { querySelector: () => old } }
+  vm.showPlaceholderPopup = true
+  press(old)
+  assert.equal(vm.selectedPlaceholderIndex, 1)
+  props.visible = false
+  await settle()
+  props.visible = true
+  await settle()
+  vm.promptTextareaRef = { $el: { querySelector: () => current } }
+  vm.showPlaceholderPopup = true
+  press(old)
+  assert.equal(vm.selectedPlaceholderIndex, 1)
+  press(current)
+  assert.equal(vm.selectedPlaceholderIndex, 2)
+  vm.handlePromptInput()
+  vm.handleIntentPromptInput()
+  unmount()
+  t.mock.timers.tick(100)
+})
+
+async function skillEditor(t: { after: (fn: () => void) => void }) {
+  const f = fixture()
+  const props = editableAgent()
+  Object.assign(props.agent.config, { sandbox_config_id: 'box-a', agent_mode: 'smart-reasoning' })
+  Object.assign(f.chat, { sandboxConfigs: [{ id: 'box-a', name: 'A' }, { id: 'box-b', name: 'B' }] })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  await settle()
+  const skill = { id: 'skill', name: 'Tool', installations: [{ sandbox_config_id: 'box-a', skill_id: 'installed-a' }] }
+  return { ...f, vm, props, skill }
+}
+
+test('missing installation ID cannot open the previous sandbox or navigate after a read-only reopen', async t => {
+  const f = await skillEditor(t)
+  let finish!: () => void
+  f.resources.ensureSkills = () => new Promise<void>(resolve => { finish = resolve })
+  const stale = f.vm.openSkillInstallProgress({ ...f.skill, installations: [] })
+  f.props.visible = false
+  await settle()
+  f.resources.ensureSkills = async () => {}
+  f.props.agent.id = 'another'
+  f.props.readOnly = true
+  f.props.visible = true
+  await settle()
+  f.vm.skillCatalog = [f.skill]
+  finish()
+  await stale
+  await f.vm.openSkillInstallProgress(f.skill)
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.vm.skillProgressRecord, null)
+  assert.equal(f.vm.skillProgressId, '')
+  assert.equal(f.navigations.length, 0)
+  assert.equal(f.dialogs.length, 0)
+})
+
+test('sandbox progress closes on revocation and cannot revive on a switch away and back', async t => {
+  const f = await skillEditor(t)
+  await f.vm.openSkillInstallProgress(f.skill)
+  assert.equal(f.vm.showSkillProgress, true)
+  assert.equal(f.vm.skillProgressId, 'installed-a')
+  f.permission.admin = false
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.vm.skillProgressRecord, null)
+  f.permission.admin = true
+  assert.equal(f.vm.showSkillProgress, false)
+  let finish!: () => void
+  f.resources.ensureSkills = () => new Promise<void>(resolve => { finish = resolve })
+  const stale = f.vm.openSkillInstallProgress({ ...f.skill, installations: [] })
+  f.vm.formData.config.sandbox_config_id = 'box-b'
+  f.vm.formData.config.sandbox_config_id = 'box-a'
+  f.resources.ensureSkills = async () => {}
+  f.vm.skillCatalog = [f.skill]
+  finish()
+  await stale
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.navigations.length, 0)
+  assert.equal(f.dialogs.length, 0)
+})
+
+test('late install completion cannot refresh another sandbox or release its active install', async t => {
+  const f = await skillEditor(t)
+  const finish: Array<() => void> = []
+  f.skills.installSkillCatalog = () => new Promise(resolve => finish.push(() => resolve({ data: {} })))
+  const previous = f.vm.installCatalogToCurrent({ id: 'old', installed: false })
+  assert.equal(f.vm.installingCatalogId, 'old')
+  f.vm.formData.config.sandbox_config_id = 'box-b'
+  await settle()
+  const current = f.vm.installCatalogToCurrent({ id: 'new', installed: false })
+  let refreshes = 0
+  f.resources.ensureSkills = async () => { refreshes++ }
+  finish[0]()
+  await previous
+  assert.equal(refreshes, 0)
+  assert.equal(f.vm.installingCatalogId, 'new')
+  finish[1]()
+  await current
+  assert.equal(refreshes, 1)
+  assert.equal(f.vm.installingCatalogId, '')
 })

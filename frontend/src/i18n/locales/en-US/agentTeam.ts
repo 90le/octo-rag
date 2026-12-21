@@ -31,7 +31,12 @@ export default {
       save: "Save fixed team",
       scope: "For external agents, select the group or thread where employees ask questions. This also selects the account.",
     },
+    previewTitle: "Estimated access",
+    previewNote: "Only resources allowed by the main task, expert and member selection appear here. Access is checked again at run time.",
+    previewUnavailable: "Expert settings are unavailable. Access cannot be previewed.",
     server: {
+      localTemplate: "Local template",
+      versionedTemplate: "Versioned template",
       manage: "Manage templates",
       new: "New personal template",
       bound: "This version is linked to IM. Stop sharing before editing it.",

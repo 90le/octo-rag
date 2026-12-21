@@ -3,9 +3,16 @@
     :title="editorMode === 'create' ? $t('agent.editor.createTitle') : $t('agent.editor.editTitle')"
     v-model="currentSection" :nav-groups="navGroups" :loading="editorInitializing" :z-index="1000"
     overlay-class="agent-editor-shell" nav-guide="agent-editor-sidebar" nav-item-guide-prefix="agent-editor-nav" @close="modalShell.requestClose">
-    <div ref="contentWrapperRef" class="content-wrapper"
+    <div ref="contentWrapperRef" class="content-wrapper" @keydown.capture="onPromptKeydown"
       :data-assistant-ignore="!canAssistEditor || editorInitializing ? '' : undefined"
       :class="{ 'content-wrapper--prompts': currentSection === 'prompts' }">
+      <t-alert v-if="externalChange" theme="warning" :close="false">
+        {{ $t(externalChange === 'deleted' ? 'agent.editor.assistantDeleted' : 'agentEditor.changedElsewhere') }}
+        <t-button v-if="externalChange === 'changed'" variant="text" theme="primary"
+          :loading="reloading" :disabled="saving || editorInitializing" @click="reloadChangedAgent">
+          {{ $t('agentEditor.reloadChanged') }}
+        </t-button>
+      </t-alert>
       <BasicSection />
       <PromptsSection />
       <CollaborationSection />
@@ -24,7 +31,7 @@
       <div v-if="editorMode === 'edit' && editorAgent?.id && !editorAgent?.is_builtin"
         v-show="currentSection === 'share'" class="section">
         <SectionSaveNotice mode="instant" />
-        <AgentShareSettings :agent-id="editorAgent.id" :agent="editorAgent" />
+        <AgentShareSettings :agent-id="editorAgent.id" :agent="editorAgent" :read-only="props.readOnly" />
       </div>
     </div>
 
@@ -42,7 +49,7 @@
         {{ props.readOnly ? $t('common.close') : $t('common.cancel') }}
       </t-button>
       <t-button v-if="!props.readOnly" theme="primary" data-guide="agent-create-submit" :loading="saving"
-        :disabled="editorInitializing" @click="handleSave">
+        :disabled="editorInitializing || reloading || externalChange === 'deleted'" @click="handleSave">
         {{ saveButtonLabel }}
       </t-button>
     </template>
@@ -58,6 +65,7 @@
     :agent-id="grantAgentId" @close="showSkillCollections = false" @changed="syncInstalledSkills(true, true)" />
 
   <SettingDrawer
+    v-if="visible && canInstallSkills"
     v-model:visible="showSkillProgress"
     :title="skillProgressTitle"
     :description="skillProgressDesc"
@@ -69,13 +77,13 @@
     :hide-footer="true"
   >
     <SandboxSkillsPanel
-      v-if="showSkillProgress && skillProgressRecord && skillProgressId"
+      v-if="visible && canInstallSkills && showSkillProgress && skillProgressRecord && skillProgressId"
       :record="skillProgressRecord"
       mode="list"
       hide-add
       :focus-skill-id="skillProgressId"
       @updated="onSkillProgressUpdated"
-      @skills-changed="onSkillProgressChanged"
+      @skills-changed="onSkillProgressUpdated"
     />
   </SettingDrawer>
 
@@ -84,7 +92,7 @@
 
 
 <script setup lang="ts">
-import { CHAT_PARSER_EXTENSIONS, provideAgentEditorContext } from '@/views/agent/editor/agentEditorContext';
+import { CHAT_PARSER_EXTENSIONS, provideAgentEditorContext, type AgentEditorDraft, type CatalogSkillRow, type GenericPlaceholderType, type PlaceholderPopupState } from '@/views/agent/editor/agentEditorContext';
 import SectionSaveNotice from './editor/SectionSaveNotice.vue';
 import BasicSection from './editor/sections/BasicSection.vue';
 import PromptsSection from './editor/sections/PromptsSection.vue';
@@ -113,7 +121,7 @@ import { useI18n } from 'vue-i18n';
 import { selectInitialModelId } from '@/utils/modelDefaults';
 import { hydrateAgentPromptRefs, serializeAgentPrompts } from '@/utils/agentPromptTemplates';
 import { copyWithToast } from '@/utils/clipboard';
-import { MessagePlugin } from 'tdesign-vue-next';
+import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 import { useModalShell } from '@/composables/useModalShell'
 import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
 import SettingsModalShell from '@/components/SettingsModalShell.vue'
@@ -210,11 +218,6 @@ const props = defineProps<{
   agent?: CustomAgent | null;
   initialSection?: string;
   initialHighlightField?: string;
-  // readOnly hides the save button so a Viewer who clicks an agent
-  // card to inspect its config doesn't see a "确定" that 403s on the
-  // backend update endpoint. Field-level disable is intentionally NOT
-  // wired here yet (the modal has 3000+ lines of form inputs); instead
-  // we just remove the only mutation surface — the footer button.
   readOnly?: boolean;
 }>();
 
@@ -226,7 +229,11 @@ const emit = defineEmits<{
 /** 首次保存创建成功后留在弹窗内，用本地状态切换到编辑模式以展示 IM / 嵌入等入口 */
 const savedAgent = ref<CustomAgent | null>(null);
 const editorMode = computed(() => (savedAgent.value ? 'edit' : props.mode));
-const editorAgent = computed(() => savedAgent.value ?? props.agent ?? null);
+const reloadedAgent = ref<CustomAgent | null>(null);
+const editorAgent = computed(() => reloadedAgent.value ?? savedAgent.value ?? props.agent ?? null);
+const externalChange = ref<'changed' | 'deleted' | ''>('');
+const reloading = ref(false);
+let changeVersion = 0;
 const externalRevision = ref(0);
 const expertOwner = computed(() => {
   const agent = editorAgent.value;
@@ -243,6 +250,8 @@ useAssistantDataChange((changes) => {
     && change.operation !== 'agent.copy');
   if (!relevant.length) return;
   const deleted = relevant.some(change => change.operation === 'agent.delete');
+  ++changeVersion;
+  externalChange.value = deleted ? 'deleted' : 'changed';
   MessagePlugin.warning(t(deleted ? 'agent.editor.assistantDeleted' : 'agent.editor.assistantChanged'));
 }, { areas: ['agent'] });
 
@@ -294,6 +303,7 @@ const clearFieldHighlight = () => {
 
 const applyInitialFieldHighlight = async (field: string) => {
   if (!VALID_HIGHLIGHT_FIELDS.includes(field as AgentNotReadyReasonKey)) return;
+  const generation = editorInitializationGeneration;
 
   const targetField = field as AgentNotReadyReasonKey;
   currentSection.value = sectionForHighlightField(targetField);
@@ -303,6 +313,7 @@ const applyInitialFieldHighlight = async (field: string) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 
+  if (!props.visible || generation !== editorInitializationGeneration) return;
   clearFieldHighlight();
   highlightedField.value = null;
 
@@ -319,6 +330,7 @@ const applyInitialFieldHighlight = async (field: string) => {
     });
   }
 
+  if (!props.visible || generation !== editorInitializationGeneration) return;
   highlightedField.value = targetField;
 
   if (row) {
@@ -349,6 +361,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener(AGENT_EDITOR_FOCUS_SECTION_EVENT, onAgentEditorFocusSection)
+  ++editorInitializationGeneration
+  resetSkillManagement()
+  stopCatalogPoll()
+  clearFieldHighlight()
+  clearPromptPopups()
 })
 
 const saving = ref(false);
@@ -498,21 +515,8 @@ watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], ()
 const canEnableSkills = computed(() =>
   hostOnly.value || hasPromptOption.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1 || !!grantAgentId.value,
 );
-const canInstallSkills = computed(() => authStore.hasRole('admin'));
-
-type CatalogSkillRow = SkillCatalogItem & {
-  grant?: SkillGrant
-  installed: boolean
-  selectable: boolean
-  installStatus: string
-  installEnabled: boolean
-  // The install on this sandbox is still on an archive the catalog has moved past.
-  upgradable: boolean
-  installVersion: string
-  // Set while a newer install runs or after it failed: the sandbox still runs
-  // the previous version, so the skill stays usable.
-  servedNote: string
-}
+const canInstallSkills = computed(() => !props.readOnly && authStore.hasRole('admin') &&
+  (!editorAgent.value?.tenant_id || editorAgent.value.tenant_id === authStore.effectiveTenantId));
 
 const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
   const sandboxId = skillTargetId.value
@@ -642,9 +646,11 @@ function autoBindSoleSandbox() {
 }
 
 function openSkillSettings() {
+  if (!props.visible || !canInstallSkills.value) return
   const configId = skillTargetId.value
+  const current = skillManagementGuard(configId)
   modalShell.requestClose(() => {
-    void router.push(toolboxLocation('skills', configId || undefined))
+    if (current()) void router.push(toolboxLocation('skills', configId || undefined))
   })
 }
 
@@ -667,23 +673,43 @@ function installOnCurrentSandbox(skill: CatalogSkillRow, configId: string) {
   return (skill.installations || []).find((row) => row.sandbox_config_id === configId)
 }
 
+let skillScope = 0
+let progressRequest = 0
+function resetSkillManagement() {
+  ++skillScope
+  ++skillRequest
+  installingCatalogId.value = ''
+  showSkillProgress.value = false
+  skillProgressRecord.value = null
+  skillProgressId.value = ''
+  skillProgressTitle.value = ''
+}
+
+// An editor or sandbox can change away and back while a request is in flight.
+// Keep the visit counter separate from routine catalog refreshes.
+function skillManagementGuard(configId: string) {
+  const visit = editorInitializationGeneration
+  const scope = skillScope
+  return () => visit === editorInitializationGeneration && scope === skillScope &&
+    props.visible && canInstallSkills.value && configId === skillTargetId.value
+}
+
 async function openSkillInstallProgress(skill: CatalogSkillRow) {
   const configId = skillTargetId.value
-  const record = sandboxRecordById(configId)
-  if (!record) {
-    openSkillSettings()
-    return
-  }
+  const current = skillManagementGuard(configId)
+  if (!current()) return
+  const request = ++progressRequest
+  if (!sandboxRecordById(configId)) return openSkillSettings()
   let inst = installOnCurrentSandbox(skill, configId)
   if (!inst?.skill_id) {
     await syncInstalledSkills(true)
-    const latest = catalogSkillRows.value.find((row) => row.id === skill.id)
+    if (!current() || request !== progressRequest) return
+    const latest = catalogSkillRows.value.find(row => row.id === skill.id)
     inst = latest ? installOnCurrentSandbox(latest, configId) : undefined
   }
-  if (!inst?.skill_id) {
-    openSkillSettings()
-    return
-  }
+  const record = sandboxRecordById(configId)
+  if (!record) return
+  if (!inst?.skill_id) return openSkillSettings()
   skillProgressRecord.value = record
   skillProgressId.value = inst.skill_id
   skillProgressTitle.value = skill.name
@@ -691,24 +717,21 @@ async function openSkillInstallProgress(skill: CatalogSkillRow) {
 }
 
 function onSkillProgressUpdated() {
-  void syncInstalledSkills(true)
+  if (props.visible && canInstallSkills.value && showSkillProgress.value &&
+      skillProgressRecord.value?.id === skillTargetId.value) void syncInstalledSkills(true)
 }
 
-function onSkillProgressChanged() {
-  void syncInstalledSkills(true)
-}
-
-function pruneSelectedSkills() {
+function pruneSelectedSkills(config = formData.value.config) {
   if (!catalogReady.value) return
   // A skill being upgraded is briefly not ready, and dropping it here would
   // silently unselect it for good once the agent is saved.
   const names = new Set(catalogSkillRows.value
     .filter((skill) => skill.selectable || (skill.installed && isSkillBusy(skill)) || skill.execution === 'prompt' || skill.grant)
     .map((skill) => skill.name))
-  const selected: string[] = formData.value.config.selected_skills || []
+  const selected: string[] = config.selected_skills || []
   const kept = selected.filter((name: string) => names.has(name))
   if (kept.length !== selected.length) {
-    formData.value.config.selected_skills = kept
+    config.selected_skills = kept
   }
 }
 
@@ -741,11 +764,14 @@ async function syncInstalledSkills(force = false, preserveSelection = false) {
 
 async function installCatalogToCurrent(skill: CatalogSkillRow) {
   const configId = skillTargetId.value
-  if (!configId || installingCatalogId.value) return
+  const current = skillManagementGuard(configId)
+  if (!current() || !sandboxRecordById(configId) || installingCatalogId.value ||
+      (!canInstallSkillRow(skill) && !canUpgradeSkillRow(skill))) return
   installingCatalogId.value = skill.id
   const upgrading = installsAnUpgrade(skill)
   try {
     const res = await installSkillCatalog(skill.id, [configId])
+    if (!current()) return
     const failed = Object.keys(res?.data?.errors || {}).length
     if (failed > 0) {
       MessagePlugin.warning(t('settings.skills.installPartial', { failed }))
@@ -754,9 +780,9 @@ async function installCatalogToCurrent(skill: CatalogSkillRow) {
     }
     await syncInstalledSkills(true)
   } catch (e: any) {
-    MessagePlugin.error(e?.message || t('settings.sandbox.skillUploadFailed'))
+    if (current()) MessagePlugin.error(e?.message || t('settings.sandbox.skillUploadFailed'))
   } finally {
-    installingCatalogId.value = ''
+    if (current()) installingCatalogId.value = ''
   }
 }
 // 空间内的具名沙箱后端配置。始终包含当前已选中的那份，即使它已被删除——
@@ -1123,7 +1149,7 @@ const rewritePlaceholders = computed(() => placeholderData.value.rewrite_prompt)
 // 兜底提示词占位符
 const fallbackPlaceholders = computed(() => placeholderData.value.fallback_prompt);
 
-const promptTextareaRef = ref<any>(null);
+const promptTextareaRef = ref<{ $el: HTMLElement } | null>(null);
 const showPlaceholderPopup = ref(false);
 const selectedPlaceholderIndex = ref(0);
 const placeholderPrefix = ref('');
@@ -1131,7 +1157,7 @@ const popupStyle = ref({ top: '0px', left: '0px' });
 let placeholderPopupTimer: any = null;
 
 // 上下文模板占位符相关
-const contextTemplateTextareaRef = ref<any>(null);
+const contextTemplateTextareaRef = ref<{ $el: HTMLElement } | null>(null);
 const showContextPlaceholderPopup = ref(false);
 const selectedContextPlaceholderIndex = ref(0);
 const contextPlaceholderPrefix = ref('');
@@ -1140,21 +1166,9 @@ let contextPlaceholderPopupTimer: any = null;
 
 // 意图提示词编辑相关
 const selectedIntent = ref('');
-const intentEditorValue = ref('');
-const intentPromptsSyncing = ref(false);
-const intentPromptTextareaRef = ref<any>(null);
+const intentPromptTextareaRef = ref<{ $el: HTMLElement } | null>(null);
 
 // 通用占位符弹出相关（用于改写提示词和兜底提示词）
-interface PlaceholderPopupState {
-  show: boolean;
-  selectedIndex: number;
-  prefix: string;
-  style: { top: string; left: string };
-  timer: any;
-  fieldKey: string;
-  placeholders: PlaceholderDefinition[];
-}
-
 const intentPromptPopup = ref<PlaceholderPopupState>({
   show: false, selectedIndex: 0, prefix: '', style: { top: '0px', left: '0px' }, timer: null, fieldKey: 'intent_prompt', placeholders: []
 });
@@ -1169,9 +1183,9 @@ const fallbackPromptPopup = ref<PlaceholderPopupState>({
   show: false, selectedIndex: 0, prefix: '', style: { top: '0px', left: '0px' }, timer: null, fieldKey: 'fallback_prompt', placeholders: []
 });
 
-const rewriteSystemTextareaRef = ref<any>(null);
-const rewriteUserTextareaRef = ref<any>(null);
-const fallbackPromptTextareaRef = ref<any>(null);
+const rewriteSystemTextareaRef = ref<{ $el: HTMLElement } | null>(null);
+const rewriteUserTextareaRef = ref<{ $el: HTMLElement } | null>(null);
+const fallbackPromptTextareaRef = ref<{ $el: HTMLElement } | null>(null);
 
 const navItems = computed(() => {
   const items: { key: string; icon: string; label: string; badge?: number }[] = [
@@ -1352,7 +1366,7 @@ const defaultFormData = {
   }
 };
 
-const formData = ref(JSON.parse(JSON.stringify(defaultFormData)));
+const formData = ref<AgentEditorDraft>(JSON.parse(JSON.stringify(defaultFormData)));
 
 const starterSuggestionModeOptions = computed(() => [
   { value: 'curated', label: t('agentEditor.questionSuggestions.modeCurated') },
@@ -1573,14 +1587,18 @@ const agentIMChannelCount = ref(0);
 const agentEmbedChannelCount = ref(0);
 
 async function loadAgentIntegrationCounts(agentId: string) {
+  const generation = editorInitializationGeneration;
+  const current = () => props.visible && generation === editorInitializationGeneration && editorAgent.value?.id === agentId;
   try {
     const [imResp, embedResp] = await Promise.all([
       listIMChannels(agentId),
       listEmbedChannels(agentId),
     ]);
+    if (!current()) return;
     agentIMChannelCount.value = imResp?.data?.length ?? 0;
     agentEmbedChannelCount.value = embedResp?.data?.length ?? 0;
   } catch {
+    if (!current()) return;
     agentIMChannelCount.value = 0;
     agentEmbedChannelCount.value = 0;
   }
@@ -1589,8 +1607,11 @@ async function loadAgentIntegrationCounts(agentId: string) {
 function gotoIntegrations(tab: 'im' | 'embed') {
   const agentId = editorAgent.value?.id;
   if (!agentId) return;
-  handleClose();
-  router.push({ path: '/platform/settings', query: { section: integrationSectionKey(tab), agentId } });
+  const generation = editorInitializationGeneration;
+  modalShell.requestClose(() => {
+    if (generation !== editorInitializationGeneration) return;
+    void router.push({ path: '/platform/settings', query: { section: integrationSectionKey(tab), agentId } });
+  });
 }
 
 const filteredIntentPlaceholders = computed(() => {
@@ -1601,76 +1622,34 @@ const filteredIntentPlaceholders = computed(() => {
   return placeholderData.value.system_prompt.filter(p => p.name.toLowerCase().startsWith(prefix));
 });
 
-const syncIntentEditorFromSelection = () => {
-  const key = selectedIntent.value;
-  if (!key) {
-    intentEditorValue.value = '';
-    return;
-  }
-  const overrides = formData.value.config.intent_prompts || {};
-  intentEditorValue.value = overrides[key] ?? currentIntentTemplate.value?.content ?? '';
-};
+// Keep empty edits in the draft. Only the explicit reset and serialization
+// restore inherited defaults, so clearing the textarea never refills it.
+const intentEditorValue = computed({
+  get: (): string => {
+    const key = selectedIntent.value;
+    return key ? formData.value.config.intent_prompts?.[key] ?? currentIntentTemplate.value?.content ?? '' : '';
+  },
+  set: (value: string) => {
+    const key = selectedIntent.value;
+    if (!key || props.readOnly) return;
+    formData.value.config.intent_prompts = { ...formData.value.config.intent_prompts, [key]: value };
+  },
+});
 
 watch(selectedIntent, () => {
   intentPromptPopup.value.show = false;
   intentPromptPopup.value.prefix = '';
-  syncIntentEditorFromSelection();
 });
 
-watch(
-  () => intentPromptTemplates.value,
-  (templates) => {
-    if (!selectedIntent.value && templates.length > 0) {
-      selectedIntent.value = templates[0].id;
-    } else if (selectedIntent.value) {
-      syncIntentEditorFromSelection();
-    }
-  },
-  { immediate: true },
-);
-
-watch(intentEditorValue, (value) => {
-  const key = selectedIntent.value;
-  if (!key || intentPromptsSyncing.value) return;
-  const defaultContent = currentIntentTemplate.value?.content || '';
-  const next = value.trim();
-  if (!next || next === defaultContent.trim()) {
-    if (formData.value.config.intent_prompts) {
-      const { [key]: _removed, ...rest } = formData.value.config.intent_prompts;
-      if (Object.keys(rest).length === 0) {
-        delete formData.value.config.intent_prompts;
-      } else {
-        formData.value.config.intent_prompts = rest;
-      }
-    }
-    return;
-  }
-  formData.value.config.intent_prompts = {
-    ...(formData.value.config.intent_prompts || {}),
-    [key]: value,
-  };
-});
-
-watch(
-  () => formData.value.config.intent_prompts,
-  () => {
-    intentPromptsSyncing.value = true;
-    syncIntentEditorFromSelection();
-    intentPromptsSyncing.value = false;
-  },
-  { deep: true },
-);
+watch(intentPromptTemplates, templates => {
+  if (!templates.some(item => item.id === selectedIntent.value)) selectedIntent.value = templates[0]?.id ?? '';
+}, { immediate: true });
 
 const resetCurrentIntentPrompt = () => {
   const key = selectedIntent.value;
-  if (!key || !formData.value.config.intent_prompts) return;
-  const { [key]: _removed, ...rest } = formData.value.config.intent_prompts;
-  if (Object.keys(rest).length === 0) {
-    delete formData.value.config.intent_prompts;
-  } else {
-    formData.value.config.intent_prompts = rest;
-  }
-  syncIntentEditorFromSelection();
+  if (props.readOnly || !key || !formData.value.config.intent_prompts) return;
+  delete formData.value.config.intent_prompts[key];
+  if (!Object.keys(formData.value.config.intent_prompts).length) delete formData.value.config.intent_prompts;
 };
 
 // ============================================================================
@@ -1998,29 +1977,35 @@ const needsRerankModel = computed(() => {
 });
 
 let editorInitializationGeneration = 0;
+let revisitingAgentMode = false;
 
-// 监听可见性变化，重置表单
-watch(() => props.visible, async (val) => {
+async function initializeEditor(val: boolean, latest?: CustomAgent) {
   const generation = ++editorInitializationGeneration;
+  resetSkillManagement();
+  externalChange.value = '';
+  reloading.value = false;
+  reloadedAgent.value = latest ?? null;
   if (val) {
     void deploymentCapabilities.ensureLoaded();
     editorInitializing.value = true;
+    revisitingAgentMode = false;
+    isInitializing.value = true;
     try {
-    savedAgent.value = null;
+    if (!latest) savedAgent.value = null;
     currentSection.value = resolveEditorSection(props.initialSection);
     // 先加载依赖数据（包括默认配置）
     // The lazily mounted editor may already be visible during setup.
     // Defer to the end of setup before invoking later-declared helpers.
     await nextTick();
     if (generation !== editorInitializationGeneration || !props.visible) return;
-    const complete = await loadDependencies();
+    const complete = latest ? true : await loadDependencies();
     if (generation !== editorInitializationGeneration || !props.visible) return;
     if (!complete) MessagePlugin.warning(t('agentEditor.partialLoad'));
 
-    if (props.mode === 'edit' && !props.agent?.id) throw new Error('Agent not available');
-    if (props.mode === 'edit' && props.agent) {
-      // 深度复制对象以避免引用问题
-      const agentData = JSON.parse(JSON.stringify(props.agent));
+    const source = latest ?? props.agent;
+    if (editorMode.value === 'edit' && !source?.id) throw new Error('Agent not available');
+    if (editorMode.value === 'edit' && source) {
+      const agentData = JSON.parse(JSON.stringify(source));
 
       // 确保 config 对象存在
       if (!agentData.config) {
@@ -2091,8 +2076,6 @@ watch(() => props.visible, async (val) => {
       keepAllowedToolsUnset.value = loadedTools.keepUnset;
       storedToolNames.value = [...loadedTools.tools];
 
-      // 设置初始化标志，防止 watch 自动添加工具
-      isInitializing.value = true;
       agentData.config = hydrateAgentPromptRefs(agentData.config, promptTemplates.value);
       formData.value = agentData;
       if (agentData.config.max_iterations > 1) {
@@ -2102,10 +2085,6 @@ watch(() => props.visible, async (val) => {
       initKbSelectionMode();
       initMcpSelectionMode();
       initSkillsSelectionMode();
-      // 初始化完成后重置标志
-      nextTick(() => {
-        isInitializing.value = false;
-      });
       // Display inherited defaults for all agents without persisting a copy.
       fillBuiltinAgentDefaults();
       void loadAgentIntegrationCounts(agentData.id);
@@ -2199,19 +2178,54 @@ watch(() => props.visible, async (val) => {
         await nextTick();
         if (generation !== editorInitializationGeneration || !props.visible) return;
         modalShell.markClean();
+        isInitializing.value = false;
         editorInitializing.value = false;
       }
     }
   } else {
     editorInitializing.value = false;
+    isInitializing.value = false;
     clearFieldHighlight();
     agentIMChannelCount.value = 0;
     agentEmbedChannelCount.value = 0;
-    showSkillProgress.value = false;
-    skillProgressRecord.value = null;
-    skillProgressId.value = '';
   }
-}, { immediate: true });
+}
+watch(() => props.visible, visible => initializeEditor(visible), { immediate: true });
+
+async function reloadChangedAgent() {
+  const source = editorAgent.value;
+  if (!source?.id || !props.visible || saving.value || reloading.value || editorInitializing.value) return;
+  const generation = editorInitializationGeneration;
+  const revision = changeVersion;
+  const current = () => props.visible && generation === editorInitializationGeneration &&
+    editorAgent.value?.id === source.id && revision === changeVersion && !saving.value;
+  reloading.value = true;
+  try {
+    const { data } = await getAgentById(source.id);
+    if (!current()) return;
+    if (data?.id !== source.id || data.tenant_id !== source.tenant_id || !data.config) {
+      MessagePlugin.error(t('agentEditor.roles.loadFailed'));
+      return;
+    }
+    const apply = () => { if (current()) void initializeEditor(true, data); };
+    if (!modalShell.isDirty()) return apply();
+    // Do not lose edits made while the read was in flight. Confirm only
+    // after a valid replacement has arrived for this same editor visit.
+    const dialog = DialogPlugin.confirm({
+      header: t('common.unsavedChanges.title'),
+      body: t('common.unsavedChanges.body'),
+      theme: 'warning',
+      confirmBtn: { content: t('common.unsavedChanges.discard'), theme: 'danger' },
+      cancelBtn: t('common.unsavedChanges.keepEditing'),
+      onConfirm: () => { dialog.destroy(); apply(); },
+      onClose: () => dialog.destroy(),
+    });
+  } catch {
+    if (current()) MessagePlugin.error(t('agentEditor.roles.loadFailed'));
+  } finally {
+    if (generation === editorInitializationGeneration) reloading.value = false;
+  }
+}
 
 // 初始化知识库选择模式
 const initKbSelectionMode = () => {
@@ -2333,6 +2347,12 @@ watch(() => formData.value.config.sandbox_config_id, async () => {
   await syncInstalledSkills()
 })
 
+watch([
+  () => props.visible, () => props.agent?.id, () => editorAgent.value?.id, canInstallSkills,
+  () => authStore.effectiveTenantId, () => authStore.user?.id, () => authStore.currentTenantRole,
+  skillTargetId, () => sandboxRecordById(skillTargetId.value)?.id,
+], resetSkillManagement, { flush: 'sync' })
+
 let catalogPollTimer: number | null = null
 
 function stopCatalogPoll() {
@@ -2378,15 +2398,16 @@ watch(skillsSelectionMode, (mode) => {
 });
 
 // 监听模式变化，自动调整配置
-watch(agentMode, (val, _oldVal) => {
+watch(agentMode, (val, oldVal) => {
+  if (isInitializing.value || props.readOnly) return;
   if (val === 'smart-reasoning') {
     // 切换到 Agent 模式，根据知识库配置启用工具。
     // 注意：默认不注入 thinking / todo_write —— 它们用于显式反思或多步计划，
     // 会显著增加 token 消耗，用户按需手动勾选。
     // 加载智能体时不补工具：空列表表示"不使用内置工具"，是保存的值而不是待填的空白。
     // 用户主动切换模式后列表即为显式选择，不再保持未设置。
-    if (!isInitializing.value) keepAllowedToolsUnset.value = false;
-    if (!isInitializing.value && formData.value.config.allowed_tools.length === 0) {
+    if (!revisitingAgentMode) keepAllowedToolsUnset.value = false;
+    if (!revisitingAgentMode && formData.value.config.allowed_tools.length === 0) {
       const tools: string[] = ['ask_user'];
       if (hasRagKnowledgeBase.value) {
         tools.push(...knowledgeBaseTools);
@@ -2407,8 +2428,9 @@ watch(agentMode, (val, _oldVal) => {
       }
     }
   } else {
-    // 切换到普通模式，清空工具
-    formData.value.config.allowed_tools = [];
+    // Quick answer ignores agent tools. Preserve both a deliberate empty
+    // selection and a configured list across a round-trip mode switch.
+    revisitingAgentMode = oldVal === 'smart-reasoning';
     formData.value.config.max_iterations = 1; // 设置为1表示单轮 RAG
     // 切换到快速问答模式时，如果系统提示词是 Agent 的默认值或为空，替换为快速问答默认提示词
     if (defaultNormalSystemPrompt.value) {
@@ -2608,12 +2630,7 @@ const handleAddModel = (subSection: string) => {
 };
 
 const handleClose = () => {
-  showPlaceholderPopup.value = false;
-  showContextPlaceholderPopup.value = false;
-  intentPromptPopup.value.show = false;
-  rewriteSystemPopup.value.show = false;
-  rewriteUserPopup.value.show = false;
-  fallbackPromptPopup.value.show = false;
+  clearPromptPopups();
   emit('update:visible', false);
 };
 
@@ -2790,6 +2807,7 @@ const checkAndShowPlaceholderPopup = () => {
 
 // 处理输入
 const handlePromptInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (placeholderPopupTimer) {
     clearTimeout(placeholderPopupTimer);
   }
@@ -2800,6 +2818,7 @@ const handlePromptInput = () => {
 
 // 插入占位符
 const insertPlaceholder = (placeholderName: string, fromPopup: boolean = false) => {
+  if (props.readOnly || !props.visible) return;
   const textarea = getTextareaElement();
   if (!textarea) return;
 
@@ -2943,6 +2962,7 @@ const checkAndShowContextPlaceholderPopup = () => {
 
 // 处理上下文模板输入
 const handleContextTemplateInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (contextPlaceholderPopupTimer) {
     clearTimeout(contextPlaceholderPopupTimer);
   }
@@ -2953,6 +2973,7 @@ const handleContextTemplateInput = () => {
 
 // 插入上下文模板占位符
 const insertContextPlaceholder = (placeholderName: string, fromPopup: boolean = false) => {
+  if (props.readOnly || !props.visible) return;
   const textarea = getContextTemplateTextareaElement();
   if (!textarea) return;
 
@@ -3002,7 +3023,6 @@ const insertContextPlaceholder = (placeholderName: string, fromPopup: boolean = 
   });
 };
 
-type GenericPlaceholderType = 'rewriteSystem' | 'rewriteUser' | 'fallback' | 'intent';
 
 const genericPlaceholderFieldKeyMap: Record<Exclude<GenericPlaceholderType, 'intent'>, keyof typeof formData.value.config> = {
   rewriteSystem: 'rewrite_prompt_system',
@@ -3126,6 +3146,7 @@ const checkAndShowGenericPlaceholderPopup = (
 
 // 处理改写系统提示词输入
 const handleRewriteSystemInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (rewriteSystemPopup.value.timer) {
     clearTimeout(rewriteSystemPopup.value.timer);
   }
@@ -3136,6 +3157,7 @@ const handleRewriteSystemInput = () => {
 
 // 处理改写用户提示词输入
 const handleRewriteUserInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (rewriteUserPopup.value.timer) {
     clearTimeout(rewriteUserPopup.value.timer);
   }
@@ -3146,6 +3168,7 @@ const handleRewriteUserInput = () => {
 
 // 处理兜底提示词输入
 const handleFallbackPromptInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (fallbackPromptPopup.value.timer) {
     clearTimeout(fallbackPromptPopup.value.timer);
   }
@@ -3156,6 +3179,7 @@ const handleFallbackPromptInput = () => {
 
 // 处理意图提示词输入
 const handleIntentPromptInput = () => {
+  if (props.readOnly || !props.visible) return;
   if (intentPromptPopup.value.timer) {
     clearTimeout(intentPromptPopup.value.timer);
   }
@@ -3166,6 +3190,7 @@ const handleIntentPromptInput = () => {
 
 // 通用插入占位符
 const insertGenericPlaceholder = (type: GenericPlaceholderType, placeholderName: string, fromPopup: boolean = false) => {
+  if (props.readOnly || !props.visible) return;
   const textarea = getGenericTextareaElement(type);
   if (!textarea) return;
 
@@ -3225,138 +3250,60 @@ const insertGenericPlaceholder = (type: GenericPlaceholderType, placeholderName:
 };
 
 // 设置上下文模板 textarea 事件监听
-const setupContextTemplateEventListeners = () => {
-  nextTick(() => {
-    const textarea = getContextTemplateTextareaElement();
-    if (textarea) {
-      textarea.addEventListener('keydown', (e: KeyboardEvent) => {
-        if (showContextPlaceholderPopup.value && filteredContextPlaceholders.value.length > 0) {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (selectedContextPlaceholderIndex.value < filteredContextPlaceholders.value.length - 1) {
-              selectedContextPlaceholderIndex.value++;
-            } else {
-              selectedContextPlaceholderIndex.value = 0;
-            }
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (selectedContextPlaceholderIndex.value > 0) {
-              selectedContextPlaceholderIndex.value--;
-            } else {
-              selectedContextPlaceholderIndex.value = filteredContextPlaceholders.value.length - 1;
-            }
-          } else if (e.key === 'Enter' || e.key === 'Tab') {
-            e.preventDefault();
-            e.stopPropagation();
-            const selected = filteredContextPlaceholders.value[selectedContextPlaceholderIndex.value];
-            if (selected) {
-              insertContextPlaceholder(selected.name, true);
-            }
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            showContextPlaceholderPopup.value = false;
-            contextPlaceholderPrefix.value = '';
-          }
-        }
-      }, true);
-    }
-  });
-};
+// The wrapper is mounted once. Vue owns this one listener even when a
+// v-if replaces a textarea, so new prompt fields need no manual rebinding.
+function onPromptKeydown(event: KeyboardEvent) {
+  if (props.readOnly || !props.visible || event.isComposing || !event.target) return;
+  if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) return;
+  const handle = (items: PlaceholderDefinition[], index: number, select: (index: number) => void,
+    insert: (name: string) => void, close: () => void) => {
+    if (!items.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') close();
+    else if (event.key === 'ArrowDown') select((index + 1) % items.length);
+    else if (event.key === 'ArrowUp') select((index + items.length - 1) % items.length);
+    else if (items[index]) insert(items[index].name);
+  };
+  if (showPlaceholderPopup.value && event.target === getTextareaElement()) {
+    return handle(filteredPlaceholders.value, selectedPlaceholderIndex.value,
+      index => { selectedPlaceholderIndex.value = index; }, name => insertPlaceholder(name, true), clearPromptPopups);
+  }
+  if (showContextPlaceholderPopup.value && event.target === getContextTemplateTextareaElement()) {
+    return handle(filteredContextPlaceholders.value, selectedContextPlaceholderIndex.value,
+      index => { selectedContextPlaceholderIndex.value = index; }, name => insertContextPlaceholder(name, true), clearPromptPopups);
+  }
+  for (const [type, popup, items] of [
+    ['intent', intentPromptPopup, filteredIntentPlaceholders],
+    ['rewriteSystem', rewriteSystemPopup, filteredRewriteSystemPlaceholders],
+    ['rewriteUser', rewriteUserPopup, filteredRewriteUserPlaceholders],
+    ['fallback', fallbackPromptPopup, filteredFallbackPlaceholders],
+  ] as const) {
+    if (!popup.value.show || event.target !== getGenericTextareaElement(type)) continue;
+    return handle(items.value, popup.value.selectedIndex, index => { popup.value.selectedIndex = index; },
+      name => insertGenericPlaceholder(type, name, true), clearPromptPopups);
+  }
+}
 
-// 设置 textarea 事件监听
-const setupTextareaEventListeners = () => {
-  nextTick(() => {
-    const textarea = getTextareaElement();
-    if (textarea) {
-      textarea.addEventListener('keydown', (e: KeyboardEvent) => {
-        if (showPlaceholderPopup.value && filteredPlaceholders.value.length > 0) {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (selectedPlaceholderIndex.value < filteredPlaceholders.value.length - 1) {
-              selectedPlaceholderIndex.value++;
-            } else {
-              selectedPlaceholderIndex.value = 0;
-            }
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (selectedPlaceholderIndex.value > 0) {
-              selectedPlaceholderIndex.value--;
-            } else {
-              selectedPlaceholderIndex.value = filteredPlaceholders.value.length - 1;
-            }
-          } else if (e.key === 'Enter' || e.key === 'Tab') {
-            e.preventDefault();
-            e.stopPropagation();
-            const selected = filteredPlaceholders.value[selectedPlaceholderIndex.value];
-            if (selected) {
-              insertPlaceholder(selected.name, true);
-            }
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            showPlaceholderPopup.value = false;
-            placeholderPrefix.value = '';
-          }
-        }
-      }, true);
-    }
-  });
-};
+function clearPromptPopups() {
+  clearTimeout(placeholderPopupTimer);
+  clearTimeout(contextPlaceholderPopupTimer);
+  placeholderPopupTimer = contextPlaceholderPopupTimer = null;
+  showPlaceholderPopup.value = showContextPlaceholderPopup.value = false;
+  placeholderPrefix.value = contextPlaceholderPrefix.value = '';
+  for (const popup of [intentPromptPopup, rewriteSystemPopup, rewriteUserPopup, fallbackPromptPopup]) {
+    if (popup.value.timer != null) clearTimeout(popup.value.timer);
+    popup.value.timer = null;
+    popup.value.show = false;
+    popup.value.prefix = '';
+  }
+}
 
-// 通用设置 textarea 事件监听
-const setupGenericTextareaEventListeners = (
-  type: GenericPlaceholderType,
-  popup: typeof rewriteSystemPopup,
-  filteredPlaceholders: () => PlaceholderDefinition[]
-) => {
-  nextTick(() => {
-    const textarea = getGenericTextareaElement(type);
-    if (textarea) {
-      textarea.addEventListener('keydown', (e: KeyboardEvent) => {
-        const filtered = filteredPlaceholders();
-        if (popup.value.show && filtered.length > 0) {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (popup.value.selectedIndex < filtered.length - 1) {
-              popup.value.selectedIndex++;
-            } else {
-              popup.value.selectedIndex = 0;
-            }
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            e.stopPropagation();
-            if (popup.value.selectedIndex > 0) {
-              popup.value.selectedIndex--;
-            } else {
-              popup.value.selectedIndex = filtered.length - 1;
-            }
-          } else if (e.key === 'Enter' || e.key === 'Tab') {
-            e.preventDefault();
-            e.stopPropagation();
-            const selected = filtered[popup.value.selectedIndex];
-            if (selected) {
-              insertGenericPlaceholder(type, selected.name, true);
-            }
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            popup.value.show = false;
-            popup.value.prefix = '';
-          }
-        }
-      }, true);
-    }
-  });
-};
+watch([() => props.visible, () => props.readOnly, currentSection, activePromptAnchor], clearPromptPopups);
 
 // 处理点击占位符标签
 const handlePlaceholderClick = (type: 'system' | 'context' | 'rewriteSystem' | 'rewriteUser' | 'fallback' | 'intent', placeholderName: string) => {
+  if (props.readOnly || !props.visible) return;
   if (type === 'system') {
     insertPlaceholder(placeholderName);
   } else if (type === 'context') {
@@ -3365,20 +3312,6 @@ const handlePlaceholderClick = (type: 'system' | 'context' | 'rewriteSystem' | '
     insertGenericPlaceholder(type, placeholderName);
   }
 };
-
-// 监听 visible 变化设置事件监听
-watch(() => props.visible, (val) => {
-  if (val) {
-    nextTick(() => {
-      setupTextareaEventListeners();
-      setupContextTemplateEventListeners();
-      setupGenericTextareaEventListeners('intent', intentPromptPopup, () => filteredIntentPlaceholders.value);
-      setupGenericTextareaEventListeners('rewriteSystem', rewriteSystemPopup, () => filteredRewriteSystemPlaceholders.value);
-      setupGenericTextareaEventListeners('rewriteUser', rewriteUserPopup, () => filteredRewriteUserPlaceholders.value);
-      setupGenericTextareaEventListeners('fallback', fallbackPromptPopup, () => filteredFallbackPlaceholders.value);
-    });
-  }
-}, { immediate: true });
 
 // 模板选择处理函数
 const handleSystemPromptTemplateSelect = (template: PromptTemplate) => {
@@ -3451,7 +3384,7 @@ async function verifyRoleChanges(id: string, submitted: CustomAgentConfig): Prom
 }
 
 const handleSave = async () => {
-  if (editorInitializing.value || saving.value || props.readOnly || !props.visible) return;
+  if (editorInitializing.value || saving.value || props.readOnly || !props.visible || reloading.value || externalChange.value === 'deleted') return;
   if (skillSyncFailed.value) {
     currentSection.value = 'skills'
     MessagePlugin.warning(t('settings.skills.center.stale'))
@@ -3521,18 +3454,21 @@ const handleSave = async () => {
   // ReRank 模型按运行范围按需使用：知识库范围为 none，或未启用
   // search_knowledge 时不需要；其余情况由对话入口在使用前给出明确提示。
 
-  formData.value.config.question_suggestions.starters.items =
-    formData.value.config.question_suggestions.starters.items
-      .map((p: string) => p.trim())
-      .filter(Boolean);
-
-  if (!formData.value.config.intent_prompts || Object.keys(formData.value.config.intent_prompts).length === 0) {
-    delete formData.value.config.intent_prompts;
+  // Normalize only the outbound copy. Validation and failed requests must
+  // preserve the draft, including whitespace, disabled fields and empty edits.
+  const draft: AgentEditorDraft = JSON.parse(JSON.stringify(formData.value));
+  const config = draft.config;
+  config.question_suggestions.starters.items = config.question_suggestions.starters.items
+    .map((p: string) => p.trim()).filter(Boolean);
+  if (config.intent_prompts) {
+    for (const [key, value] of Object.entries(config.intent_prompts)) {
+      const inherited = intentPromptTemplates.value.find(item => item.id === key)?.content;
+      if (!value.trim() || value.trim() === inherited?.trim()) delete config.intent_prompts[key];
+    }
+    if (!Object.keys(config.intent_prompts).length) delete config.intent_prompts;
   }
-
-  pruneSelectedSkills()
-
-  if (hostOnly.value) formData.value.config.sandbox_config_id = ''
+  pruneSelectedSkills(config);
+  if (hostOnly.value) config.sandbox_config_id = '';
 
   // The parent may have narrowed knowledge, sandbox or skills after editing a member.
   const team = formData.value.config.collaboration;
@@ -3544,7 +3480,7 @@ const handleSave = async () => {
     return;
   }
 
-  const payload = { ...formData.value, config: serializeAgentPrompts({ ...formData.value.config, allowed_tools: allowedToolsToSave() }, promptTemplates.value) };
+  const payload = { ...draft, config: serializeAgentPrompts({ ...config, allowed_tools: allowedToolsToSave() }, promptTemplates.value) };
   saving.value = true;
   try {
     if (editorMode.value === 'create') {
@@ -3602,7 +3538,7 @@ const handleSave = async () => {
       notifyAllowedToolsWarnings(result?.allowed_tools_warnings);
       emit('success', created);
     } else {
-      if (editorAgent.value?.id !== formData.value.id) return;
+      if (!formData.value.id || editorAgent.value?.id !== formData.value.id) return;
       payload.config = changedCollaboration(payload.config, editorAgent.value?.config ?? {});
       const updated: any = await updateAgent(formData.value.id, payload);
       if (generation !== editorInitializationGeneration || !props.visible) return;
@@ -3621,7 +3557,13 @@ const handleSave = async () => {
     }
   } catch (e: any) {
     if (generation === editorInitializationGeneration && props.visible) {
-      MessagePlugin.error(e?.message || t('agent.messages.saveFailed'));
+      if ((e?.status ?? e?.$httpStatus ?? e?.response?.status) === 409) {
+        ++changeVersion;
+        externalChange.value = 'changed';
+        MessagePlugin.warning(t('agentEditor.changedElsewhere'));
+      } else {
+        MessagePlugin.error(e?.message || t('agent.messages.saveFailed'));
+      }
     }
   } finally {
     saving.value = false;

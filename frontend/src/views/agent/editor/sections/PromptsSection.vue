@@ -31,7 +31,7 @@
           <p class="desc">{{ $t('agentEditor.desc.systemPrompt') }}{{ isBuiltinAgent ?
             $t('agentEditor.desc.leaveEmptyDefault') : '' }}</p>
           <p class="desc">{{ $t('agentEditor.desc.promptInheritance') }}</p>
-          <div class="placeholder-tags">
+          <div v-if="!readOnly" class="placeholder-tags">
             <span class="placeholder-label">{{ $t('agentEditor.placeholders.available') }}</span>
             <t-tooltip v-for="placeholder in availablePlaceholders" :key="placeholder.name"
               :content="placeholder.description + $t('agentEditor.placeholders.clickToInsert')"
@@ -47,14 +47,14 @@
           <div v-if="isAgentMode" class="textarea-with-template">
             <t-textarea ref="promptTextareaRef" v-model="formData.config.system_prompt"
               :placeholder="systemPromptPlaceholder" :autosize="{ minRows: 10, maxRows: 25 }"
-              @input="handlePromptInput" class="system-prompt-textarea" />
+              @input="handlePromptInput" class="system-prompt-textarea" :disabled="readOnly" />
             <div class="textarea-actions">
               <AssistantActionButton v-if="canAssistEditor" class="prompt-assistant-action"
                 :disabled="editorInitializing || saving"
                 :label="$t(formData.config.system_prompt?.trim() ? 'assistant.actions.refinePrompt' : 'assistant.actions.writePrompt')"
                 :query="$t(formData.config.system_prompt?.trim() ? 'assistant.prompts.refinePrompt' : 'assistant.prompts.writePrompt')"
                 :selection="{ field: $t('agent.editor.systemPrompt'), text: formData.config.system_prompt || '' }" />
-              <PromptTemplateSelector type="agentSystemPrompt" position="inline"
+              <PromptTemplateSelector v-if="!readOnly" type="agentSystemPrompt" position="inline"
                 :hasKnowledgeBase="hasKnowledgeBase" @select="handleSystemPromptTemplateSelect"
                 @reset-default="handleAgentSystemPromptResetDefault" />
             </div>
@@ -63,14 +63,14 @@
           <div v-else class="textarea-with-template">
             <t-textarea ref="promptTextareaRef" v-model="formData.config.system_prompt"
               :placeholder="systemPromptPlaceholder" :autosize="{ minRows: 10, maxRows: 25 }"
-              @input="handlePromptInput" class="system-prompt-textarea" />
+              @input="handlePromptInput" class="system-prompt-textarea" :disabled="readOnly" />
             <div class="textarea-actions">
               <AssistantActionButton v-if="canAssistEditor" class="prompt-assistant-action"
                 :disabled="editorInitializing || saving"
                 :label="$t(formData.config.system_prompt?.trim() ? 'assistant.actions.refinePrompt' : 'assistant.actions.writePrompt')"
                 :query="$t(formData.config.system_prompt?.trim() ? 'assistant.prompts.refinePrompt' : 'assistant.prompts.writePrompt')"
                 :selection="{ field: $t('agent.editor.systemPrompt'), text: formData.config.system_prompt || '' }" />
-              <PromptTemplateSelector type="systemPrompt" position="inline"
+              <PromptTemplateSelector v-if="!readOnly" type="systemPrompt" position="inline"
                 :hasKnowledgeBase="hasKnowledgeBase" @select="handleSystemPromptTemplateSelect"
                 @reset-default="handleSystemPromptTemplateSelect" />
             </div>
@@ -85,7 +85,7 @@
                   @mousedown.prevent="insertPlaceholder(placeholder.name, true)"
                   @mouseenter="selectedPlaceholderIndex = index">
                   <div class="placeholder-name">
-                    <code v-html="`{{${placeholder.name}}}`"></code>
+                    <code v-text="'{{' + placeholder.name + '}}'"></code>
                   </div>
                   <div class="placeholder-desc">{{ placeholder.description }}</div>
                 </div>
@@ -103,7 +103,7 @@
               class="required">*</span></label>
           <p class="desc">{{ $t('agentEditor.desc.contextTemplate') }}{{ isBuiltinAgent ?
             $t('agentEditor.desc.leaveEmptyDefault') : '' }}</p>
-          <div class="placeholder-tags">
+          <div v-if="!readOnly" class="placeholder-tags">
             <span class="placeholder-label">{{ $t('agentEditor.placeholders.available') }}</span>
             <t-tooltip v-for="placeholder in contextTemplatePlaceholders" :key="placeholder.name"
               :content="placeholder.description + $t('agentEditor.placeholders.clickToInsert')"
@@ -118,9 +118,9 @@
           <div class="textarea-with-template">
             <t-textarea ref="contextTemplateTextareaRef" v-model="formData.config.context_template"
               :placeholder="contextTemplatePlaceholder" :autosize="{ minRows: 8, maxRows: 20 }"
-              @input="handleContextTemplateInput" class="system-prompt-textarea" />
+              @input="handleContextTemplateInput" class="system-prompt-textarea" :disabled="readOnly" />
             <div class="textarea-actions textarea-actions--right">
-              <PromptTemplateSelector type="contextTemplate" position="inline"
+              <PromptTemplateSelector v-if="!readOnly" type="contextTemplate" position="inline"
                 :hasKnowledgeBase="hasKnowledgeBase" @select="handleContextTemplateSelect"
                 @reset-default="handleContextTemplateSelect" />
             </div>
@@ -135,7 +135,7 @@
                   @mousedown.prevent="insertContextPlaceholder(placeholder.name, true)"
                   @mouseenter="selectedContextPlaceholderIndex = index">
                   <div class="placeholder-name">
-                    <code v-html="`{{${placeholder.name}}}`"></code>
+                    <code v-text="'{{' + placeholder.name + '}}'"></code>
                   </div>
                   <div class="placeholder-desc">{{ placeholder.description }}</div>
                 </div>
@@ -163,7 +163,7 @@
                 <t-button v-for="template in intentPromptTemplates" :key="template.id" theme="default"
                   variant="outline" size="small" class="intent-toggle-btn"
                   :class="{ 'intent-toggle-btn--active': selectedIntent === template.id }"
-                  :disabled="readOnly" @click="selectedIntent = template.id">
+                  @click="selectedIntent = template.id">
                   <span class="intent-toggle-label">
                     {{ template.name || template.id }}
                     <t-tooltip v-if="isIntentCustomized(template.id)"
@@ -195,7 +195,7 @@
                   :placeholder="currentIntentTemplate?.content || $t('agentEditor.intentPrompts.promptPlaceholder')"
                   @input="handleIntentPromptInput" />
                 <div class="textarea-actions textarea-actions--right">
-                  <PromptTemplateSelector type="intentPrompt" position="inline" :intent-id="selectedIntent"
+                  <PromptTemplateSelector v-if="!readOnly" type="intentPrompt" position="inline" :intent-id="selectedIntent"
                     :show-template-picker="false" @reset-default="resetCurrentIntentPrompt" />
                 </div>
               </div>
@@ -210,7 +210,7 @@
                       @mousedown.prevent="insertGenericPlaceholder('intent', placeholder.name, true)"
                       @mouseenter="intentPromptPopup.selectedIndex = index">
                       <div class="placeholder-name">
-                        <code v-html="`{{${placeholder.name}}}`" />
+                        <code v-text="'{{' + placeholder.name + '}}'" />
                       </div>
                       <div class="placeholder-desc">{{ placeholder.description }}</div>
                     </div>
@@ -230,7 +230,7 @@
           <div class="setting-info">
             <label>{{ $t('agent.editor.rewritePromptSystem') }}</label>
             <p class="desc">{{ $t('agentEditor.desc.rewriteSystemPrompt') }}</p>
-            <div class="placeholder-tags" v-if="rewriteSystemPlaceholders.length > 0">
+            <div class="placeholder-tags" v-if="!readOnly && rewriteSystemPlaceholders.length > 0">
               <span class="placeholder-label">{{ $t('agentEditor.placeholders.available') }}</span>
               <t-tooltip v-for="placeholder in rewriteSystemPlaceholders" :key="placeholder.name"
                 :content="placeholder.description + $t('agentEditor.placeholders.clickToInsert')"
@@ -246,9 +246,9 @@
             <div class="textarea-with-template">
               <t-textarea ref="rewriteSystemTextareaRef" v-model="formData.config.rewrite_prompt_system"
                 :placeholder="defaultRewritePromptSystem || $t('agent.editor.rewritePromptSystemPlaceholder')"
-                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleRewriteSystemInput" />
+                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleRewriteSystemInput" :disabled="readOnly" />
               <div class="textarea-actions textarea-actions--right">
-                <PromptTemplateSelector type="rewrite" position="inline" @select="handleRewriteTemplateSelect"
+                <PromptTemplateSelector v-if="!readOnly" type="rewrite" position="inline" @select="handleRewriteTemplateSelect"
                   @reset-default="handleRewriteTemplateSelect" />
               </div>
             </div>
@@ -262,7 +262,7 @@
                     @mousedown.prevent="insertGenericPlaceholder('rewriteSystem', placeholder.name, true)"
                     @mouseenter="rewriteSystemPopup.selectedIndex = index">
                     <div class="placeholder-name">
-                      <code v-html="`{{${placeholder.name}}}`"></code>
+                      <code v-text="'{{' + placeholder.name + '}}'"></code>
                     </div>
                     <div class="placeholder-desc">{{ placeholder.description }}</div>
                   </div>
@@ -277,7 +277,7 @@
           <div class="setting-info">
             <label>{{ $t('agent.editor.rewritePromptUser') }}</label>
             <p class="desc">{{ $t('agentEditor.desc.rewriteUserPrompt') }}</p>
-            <div class="placeholder-tags" v-if="rewritePlaceholders.length > 0">
+            <div class="placeholder-tags" v-if="!readOnly && rewritePlaceholders.length > 0">
               <span class="placeholder-label">{{ $t('agentEditor.placeholders.available') }}</span>
               <t-tooltip v-for="placeholder in rewritePlaceholders" :key="placeholder.name"
                 :content="placeholder.description + $t('agentEditor.placeholders.clickToInsert')"
@@ -293,9 +293,9 @@
             <div class="textarea-with-template">
               <t-textarea ref="rewriteUserTextareaRef" v-model="formData.config.rewrite_prompt_user"
                 :placeholder="defaultRewritePromptUser || $t('agent.editor.rewritePromptUserPlaceholder')"
-                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleRewriteUserInput" />
+                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleRewriteUserInput" :disabled="readOnly" />
               <div class="textarea-actions textarea-actions--right">
-                <PromptTemplateSelector type="rewrite" position="inline" @select="handleRewriteTemplateSelect"
+                <PromptTemplateSelector v-if="!readOnly" type="rewrite" position="inline" @select="handleRewriteTemplateSelect"
                   @reset-default="handleRewriteTemplateSelect" />
               </div>
             </div>
@@ -309,7 +309,7 @@
                     @mousedown.prevent="insertGenericPlaceholder('rewriteUser', placeholder.name, true)"
                     @mouseenter="rewriteUserPopup.selectedIndex = index">
                     <div class="placeholder-name">
-                      <code v-html="`{{${placeholder.name}}}`"></code>
+                      <code v-text="'{{' + placeholder.name + '}}'"></code>
                     </div>
                     <div class="placeholder-desc">{{ placeholder.description }}</div>
                   </div>
@@ -329,7 +329,7 @@
             <p class="desc">{{ $t('agentEditor.desc.fallbackStrategy') }}</p>
           </div>
           <div class="setting-control">
-            <t-radio-group v-model="formData.config.fallback_strategy">
+            <t-radio-group v-model="formData.config.fallback_strategy" :disabled="readOnly">
               <t-radio-button value="fixed">{{ $t('agentEditor.fallback.fixed') }}</t-radio-button>
               <t-radio-button value="model">{{ $t('agentEditor.fallback.model') }}</t-radio-button>
             </t-radio-group>
@@ -346,9 +346,9 @@
             <div class="textarea-with-template">
               <t-textarea v-model="formData.config.fallback_response"
                 :placeholder="defaultFallbackResponse || $t('agent.editor.fallbackResponsePlaceholder')"
-                :autosize="{ minRows: 2, maxRows: 6 }" />
+                :autosize="{ minRows: 2, maxRows: 6 }" :disabled="readOnly" />
               <div class="textarea-actions textarea-actions--right">
-                <PromptTemplateSelector type="fallback" position="inline" fallbackMode="fixed"
+                <PromptTemplateSelector v-if="!readOnly" type="fallback" position="inline" fallbackMode="fixed"
                   @select="handleFallbackResponseTemplateSelect"
                   @reset-default="handleFallbackResponseTemplateSelect" />
               </div>
@@ -361,7 +361,7 @@
           <div class="setting-info">
             <label>{{ $t('agent.editor.fallbackPrompt') }}</label>
             <p class="desc">{{ $t('agentEditor.desc.fallbackPrompt') }}</p>
-            <div class="placeholder-tags" v-if="fallbackPlaceholders.length > 0">
+            <div class="placeholder-tags" v-if="!readOnly && fallbackPlaceholders.length > 0">
               <span class="placeholder-label">{{ $t('agentEditor.placeholders.available') }}</span>
               <t-tooltip v-for="placeholder in fallbackPlaceholders" :key="placeholder.name"
                 :content="placeholder.description + $t('agentEditor.placeholders.clickToInsert')"
@@ -377,9 +377,9 @@
             <div class="textarea-with-template">
               <t-textarea ref="fallbackPromptTextareaRef" v-model="formData.config.fallback_prompt"
                 :placeholder="defaultFallbackPrompt || $t('agent.editor.fallbackPromptPlaceholder')"
-                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleFallbackPromptInput" />
+                :autosize="{ minRows: 4, maxRows: 10 }" @input="handleFallbackPromptInput" :disabled="readOnly" />
               <div class="textarea-actions textarea-actions--right">
-                <PromptTemplateSelector type="fallback" position="inline" fallbackMode="model"
+                <PromptTemplateSelector v-if="!readOnly" type="fallback" position="inline" fallbackMode="model"
                   @select="handleFallbackPromptTemplateSelect"
                   @reset-default="handleFallbackPromptTemplateSelect" />
               </div>
@@ -394,7 +394,7 @@
                     @mousedown.prevent="insertGenericPlaceholder('fallback', placeholder.name, true)"
                     @mouseenter="fallbackPromptPopup.selectedIndex = index">
                     <div class="placeholder-name">
-                      <code v-html="`{{${placeholder.name}}}`"></code>
+                      <code v-text="'{{' + placeholder.name + '}}'"></code>
                     </div>
                     <div class="placeholder-desc">{{ placeholder.description }}</div>
                   </div>

@@ -189,6 +189,10 @@ export default {
     },
   },
   agentEditor: {
+    reloadChanged: '다시 불러오기',
+    changedElsewhere: '에이전트가 변경되었습니다. 최신 설정을 확인하려면 다시 불러오세요.',
+    savedPreview: '마지막으로 저장한 설정을 표시합니다. 저장하지 않은 변경 사항은 반영되지 않습니다.',
+    listFailed: '에이전트 목록을 불러오지 못했습니다. 다시 시도하세요.',
     partialLoad: '일부 리소스를 불러오지 못했습니다. 편집기를 다시 열어 재시도하세요.',
     saveSemantics: {
       mixed: "이 섹션의 기본 설정은 아래 '저장'을 눌러야 적용됩니다. 별도의 권한 부여나 외부 정책은 각 대화상자에서 즉시 저장됩니다.",

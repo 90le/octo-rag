@@ -651,12 +651,37 @@ const oauthChecking = ref(false)
 const oauthAuthorizing = ref(false)
 let oauthGeneration = 0
 let oauthPollTimer: number | null = null
+let oauthDeadline: number | null = null
+let connectionGeneration = 0
+let reservedWindow: Window | null = null
+// Match the server-side OAuth state lifetime.
+const oauthTimeoutMs = 10 * 60 * 1000
+
+function openAuthorizationWindow() {
+  try {
+    const popup = window.open('about:blank', '_blank', 'width=600,height=720')
+    if (popup) {
+      popup.opener = null
+      return popup
+    }
+  } catch { /* browser policy may throw instead of returning null */ }
+  MessagePlugin.warning(t('mcpServiceDialog.toasts.popupBlocked'))
+  return null
+}
+
+function closeAuthorizationWindow(popup?: Window | null) {
+  try { popup?.close() } catch { /* browser policy may prevent closing */ }
+}
 
 // The drawer is reused; cancellation must also invalidate requests already in flight.
 function cancelOAuthRequests() {
   oauthGeneration++
+  closeAuthorizationWindow(reservedWindow)
+  reservedWindow = null
   if (oauthPollTimer !== null) window.clearInterval(oauthPollTimer)
   oauthPollTimer = null
+  if (oauthDeadline !== null) window.clearTimeout(oauthDeadline)
+  oauthDeadline = null
   oauthChecking.value = false
   oauthAuthorizing.value = false
 }
@@ -687,11 +712,23 @@ async function refreshOAuthStatus() {
 // Open the OAuth popup for an already-persisted service and poll for
 // completion against that service id (independent of props, which may be
 // re-bound by the parent after a save).
-async function startAuthorize(serviceId: string) {
-  if (!serviceId || !isCurrentOAuthRequest(oauthGeneration, serviceId)) return
+async function startAuthorize(serviceId: string, reserved?: Window) {
+  if (!serviceId || !isCurrentOAuthRequest(oauthGeneration, serviceId)) {
+    closeAuthorizationWindow(reserved)
+    return
+  }
+  if (reservedWindow === reserved) reservedWindow = null
   cancelOAuthRequests()
+  reservedWindow = reserved ?? null
   const generation = oauthGeneration
   oauthAuthorizing.value = true
+  let popup: Window | null = reserved ?? null
+  oauthDeadline = window.setTimeout(() => {
+    if (!isCurrentOAuthRequest(generation, serviceId)) return
+    cancelOAuthRequests()
+    closeAuthorizationWindow(popup)
+    MessagePlugin.warning(t('mcpServiceDialog.toasts.authorizeTimeout'))
+  }, oauthTimeoutMs)
   try {
     // Subpath deployments: the provider-registered callback URL and popup
     // bounce target must carry the SPA base prefix.
@@ -704,39 +741,46 @@ async function startAuthorize(serviceId: string) {
       redirect_uri: redirectUri,
       frontend_redirect: frontendRedirect,
     })
-    if (!isCurrentOAuthRequest(generation, serviceId)) return
-    if (!authorization.authorizationUrl || !authorization.authorizationAttempt) {
-      MessagePlugin.error(t('mcpServiceDialog.toasts.authorizeFailed', '发起授权失败') as string)
-      oauthAuthorizing.value = false
+    if (!isCurrentOAuthRequest(generation, serviceId)) {
+      closeAuthorizationWindow(reserved)
       return
     }
-    const popup = window.open(authorization.authorizationUrl, 'mcp_oauth', 'width=600,height=720')
-    // Poll for completion: either the popup closes or the status flips.
+    if (!authorization.authorizationUrl || !authorization.authorizationAttempt) throw new Error('Missing OAuth attempt')
+    popup ??= openAuthorizationWindow()
+    if (!popup || popup.closed) {
+      cancelOAuthRequests()
+      return
+    }
+    const url = new URL(authorization.authorizationUrl)
+    if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid OAuth authorization URL')
+    popup.location.replace(url.href)
+    reservedWindow = null
+    let inFlight = false
     oauthPollTimer = window.setInterval(async () => {
-      if (!isCurrentOAuthRequest(generation, serviceId)) return
-      const closed = !popup || popup.closed
+      if (!isCurrentOAuthRequest(generation, serviceId) || inFlight) return
+      inFlight = true
       let authorized: boolean | undefined
       try {
         authorized = await getMCPOAuthStatus(serviceId, authorization.authorizationAttempt)
-      } catch { /* keep polling */ }
+      } catch { /* retry until the popup closes or the attempt expires */ }
+      finally { inFlight = false }
       if (!isCurrentOAuthRequest(generation, serviceId)) return
-      if (authorized !== undefined) {
-        oauthAuthorized.value = authorized
-        if (authorized) oauthTokenState.value = 'authorized'
-      }
-      if (authorized || closed) {
+      if (authorized || popup?.closed) {
         cancelOAuthRequests()
         if (authorized) {
-          try { popup?.close() } catch { /* cross-origin close may throw */ }
+          oauthAuthorized.value = true
+          oauthTokenState.value = 'authorized'
+          closeAuthorizationWindow(popup)
           MessagePlugin.success(t('mcpServiceDialog.toasts.authorized', '授权成功') as string)
         }
       }
     }, 1500)
   } catch (e) {
+    closeAuthorizationWindow(popup)
     if (!isCurrentOAuthRequest(generation, serviceId)) return
     console.error('Failed to start MCP OAuth authorization:', e)
+    cancelOAuthRequests()
     MessagePlugin.error(t('mcpServiceDialog.toasts.authorizeFailed', '发起授权失败') as string)
-    oauthAuthorizing.value = false
   }
 }
 
@@ -746,9 +790,18 @@ async function startAuthorize(serviceId: string) {
 // "MCP service is not configured to use OAuth". The drawer stays open the whole
 // time — the parent re-binds the (now saved) service via the `created` event.
 async function handleAuthorize() {
+  if (submitting.value || oauthAuthorizing.value || !props.visible || !isOAuth.value) return
+  // Keep the user gesture: reserving a window after either await can be blocked.
+  const popup = openAuthorizationWindow()
+  if (!popup) return
+  reservedWindow = popup
   const generation = oauthGeneration
   const saved = await saveConnection()
-  if (saved && generation === oauthGeneration) await startAuthorize(saved.id)
+  if (saved && generation === oauthGeneration) await startAuthorize(saved.id, popup)
+  else {
+    if (reservedWindow === popup) reservedWindow = null
+    closeAuthorizationWindow(popup)
+  }
 }
 
 async function handleRevokeOAuth() {
@@ -907,13 +960,22 @@ const resetForm = () => {
 watch(
   () => [props.visible, props.service] as const,
   ([visible, service], previous) => {
-    if (!visible) { cancelOAuthRequests(); usageGeneration++; generatingUsage.value = false; return }
+    if (!visible) {
+      connectionGeneration++
+      submitting.value = false
+      cancelOAuthRequests()
+      usageGeneration++
+      generatingUsage.value = false
+      return
+    }
     const opening = !previous?.[0]
     if (!opening && service?.id && savedService.value?.id === service.id) {
       savedService.value = service
       return
     }
     cancelOAuthRequests()
+    connectionGeneration++
+    submitting.value = false
     usageGeneration++
     generatingUsage.value = false
     savedService.value = service
@@ -1016,23 +1078,28 @@ function buildPayload(asCreate: boolean): Partial<MCPService> {
 }
 
 async function saveConnection(): Promise<MCPService | null> {
-  if (submitting.value) return null
-  const valid = await formRef.value?.validate()
-  if (valid !== true) return null
-  if (!formData.value.name.trim()) { MessagePlugin.warning(t('mcpServiceDialog.rules.nameRequired')); return null }
-  try { const url = new URL(formData.value.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('url') }
-  catch { MessagePlugin.warning(t('mcpServiceDialog.rules.urlInvalid')); return null }
+  if (submitting.value || !props.visible) return null
+  const current = ++connectionGeneration
   submitting.value = true
   try {
+    const valid = await formRef.value?.validate()
+    if (valid !== true) return null
+    if (current !== connectionGeneration) return null
+    if (!formData.value.name.trim()) { MessagePlugin.warning(t('mcpServiceDialog.rules.nameRequired')); return null }
+    try { const url = new URL(formData.value.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('url') }
+    catch { MessagePlugin.warning(t('mcpServiceDialog.rules.urlInvalid')); return null }
     const id = currentService.value?.id
     const saved = id ? await updateMCPService(id, buildPayload(false)) : await createMCPService(buildPayload(true))
+    if (current !== connectionGeneration) return null
     savedService.value = saved
     emit('created', saved)
     return saved
-  } catch (error) {
-    MessagePlugin.error(t('mcpServiceDialog.toasts.updateFailed'))
+  } catch {
+    if (current === connectionGeneration) MessagePlugin.error(t('mcpServiceDialog.toasts.updateFailed'))
     return null
-  } finally { submitting.value = false }
+  } finally {
+    if (current === connectionGeneration) submitting.value = false
+  }
 }
 
 async function handleNext() {
@@ -1059,7 +1126,7 @@ async function handleGenerateUsage() {
 
 watch(isOAuth, (enabled) => { if (!enabled) cancelOAuthRequests() })
 
-onBeforeUnmount(() => { cancelOAuthRequests(); usageGeneration++ })
+onBeforeUnmount(() => { cancelOAuthRequests(); usageGeneration++; connectionGeneration++ })
 
 const handleSubmit = async () => {
   const id = currentService.value?.id
@@ -1073,13 +1140,15 @@ const handleSubmit = async () => {
     MessagePlugin.warning(t('mcpMetadata.syncRequired'))
     return
   }
+  const current = ++connectionGeneration
   submitting.value = true
   try {
     await updateMCPService(id, { usage_instructions: instructions })
+    if (current !== connectionGeneration) return
     MessagePlugin.success(t('mcpServiceDialog.toasts.updated'))
     emit('success')
-  } catch (error) { MessagePlugin.error(t('mcpServiceDialog.toasts.updateFailed')) }
-  finally { submitting.value = false }
+  } catch { if (current === connectionGeneration) MessagePlugin.error(t('mcpServiceDialog.toasts.updateFailed')) }
+  finally { if (current === connectionGeneration) submitting.value = false }
 }
 
 const handleClose = () => {

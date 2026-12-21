@@ -31,7 +31,12 @@ export default {
       save: "保存固定团队",
       scope: "含外部智能体时，请选择员工提问的群或子区，系统会自动关联发问账号。",
     },
+    previewTitle: "预计可用范围",
+    previewNote: "按主任务、专家和成员选择取交集，执行时重新核验权限。",
+    previewUnavailable: "缺少专家配置，暂时无法预览。",
     server: {
+      localTemplate: "本机模板",
+      versionedTemplate: "版本模板",
       manage: "管理模板",
       new: "新建个人模板",
       bound: "此版本已授权 IM 使用。请先停止共享，再修改分工。",

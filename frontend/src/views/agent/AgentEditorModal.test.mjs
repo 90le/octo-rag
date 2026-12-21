@@ -177,7 +177,7 @@ test('agent skill picker uses the catalog and only enables ready installs', () =
   assert.match(fullEditorSource, /catalogSkillRows/)
   assert.match(fullEditorSource, /showCatalogSkillList/)
   assert.match(source, /skillsSelectionMode\.value !== 'none'/)
-  assert.match(skillsSource, /:disabled="!skill\.selectable"/)
+  assert.match(skillsSource, /:disabled="readOnly \|\| !skill\.selectable"/)
   assert.match(fullEditorSource, /catalogSkillGroups/)
   assert.match(fullEditorSource, /installPartial/)
   assert.match(fullEditorSource, /installCatalogToCurrent/)
@@ -297,4 +297,21 @@ test('switching MCP modes still clears lists only for all and none', async t => 
       assert.deepEqual(state.formData.value.config.mcp_services, ['service-b'])
     }
   }
+})
+
+test('read-only agent prompts and memory cannot mutate settings or insert HTML', () => {
+  const basic = readFileSync(new URL('./editor/sections/BasicSection.vue', import.meta.url), 'utf8')
+  assert.match(basic, /v-model="formData.config.memory_enabled" :disabled="readOnly"/)
+  assert.match(source, /<AgentShareSettings [^>]*:read-only="props.readOnly"/)
+  assert.doesNotMatch(promptsSource, /v-html=/)
+  const controls = promptsSource.match(/<t-textarea\b[^>]*>/g)
+  assert.equal(controls.length, 8)
+  for (const tag of controls) assert.match(tag, /:disabled="readOnly/)
+  assert.match(source, /@keydown.capture="onPromptKeydown"/)
+  assert.doesNotMatch(source, /textarea\.addEventListener/)
+})
+
+test('skill progress mounts its management panel only in a visible authorized editor', () => {
+  assert.match(source, /<SettingDrawer\s+v-if="visible && canInstallSkills"/)
+  assert.match(source, /<SandboxSkillsPanel\s+v-if="visible && canInstallSkills && showSkillProgress && skillProgressRecord && skillProgressId"/)
 })

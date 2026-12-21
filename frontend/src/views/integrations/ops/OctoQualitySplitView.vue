@@ -673,6 +673,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { useOpsRequests } from './useOpsRequests'
+import { useAuthStore } from '@/stores/auth'
 import {
   analyzeQuality,
   applyAgentTriage,
@@ -700,6 +702,17 @@ const props = defineProps<{ kbs: Array<{ id: string; name: string }> }>()
 const emit = defineEmits<{ 'open-settings': []; 'counts-stale': [] }>()
 const route = useRoute()
 const router = useRouter()
+const requests = useOpsRequests()
+const auth = useAuthStore()
+// The parent remounts this view for each workspace. A second request also
+// reads the current header from storage, which another tab can change first.
+const tenantAtMount = auth.effectiveTenantId
+const headerAtMount = localStorage.getItem('weknora_selected_tenant_id')
+function activeWorkspace() {
+  return requests.active() && !!tenantAtMount && auth.effectiveTenantId === tenantAtMount
+    && (!headerAtMount || headerAtMount === String(tenantAtMount))
+    && localStorage.getItem('weknora_selected_tenant_id') === headerAtMount
+}
 
 const sub = ref<'review' | 'insight'>(route.query.tab === 'insight' ? 'insight' : 'review')
 const qFilter = ref(String(route.query.filter || 'attention'))
@@ -952,6 +965,8 @@ function toggleSet(set: Set<string>, id: string, checked: boolean) {
 
 function selectRow(row: QualityRow) {
   activeId.value = row.id
+  linkIssueId.value = ''
+  linkIssueOpts.value = []
   mobileDetailOpen.value = true
   dockMode.value = ''
   deepDraft.value = null
@@ -963,7 +978,7 @@ function selectRow(row: QualityRow) {
   newIssue.kind = defaultIssueKindForQA(row)
   newIssue.contactId = ''
   newIssue.note = row.review?.reason || ''
-  if (defaultKb) void loadNewIssueContacts(defaultKb)
+  void loadNewIssueContacts(defaultKb)
 }
 
 function step(delta: number) {
@@ -994,28 +1009,37 @@ function resetAndLoad() {
 }
 
 async function loadNewIssueContacts(kbId: string) {
+  const current = requests.begin('contacts')
+  const sample = activeId.value
   newIssueContacts.value = []
+  newIssue.contactId = ''
   if (!kbId) return
   try {
     const res = await listContacts(kbId)
+    if (!current() || activeId.value !== sample || newIssue.kbId !== kbId) return
     newIssueContacts.value = (res.data || []).map((c) => ({
       value: c.id,
       label: [c.name, c.topic, c.is_default ? '默认' : ''].filter(Boolean).join(' · '),
     }))
   } catch {
-    newIssueContacts.value = []
+    if (current()) newIssueContacts.value = []
   }
 }
 
 async function refreshAIStatus() {
+  const current = requests.begin('status')
   try {
-    aiStatus.value = (await qualityStatus()).data
+    const res = await qualityStatus()
+    if (current()) aiStatus.value = res.data
   } catch {
     // ignore transient status error
   }
 }
 
 async function load(preferredNextId = '') {
+  if (!activeWorkspace()) return
+  const current = requests.begin('list')
+  const selection = activeId.value
   loading.value = true
   try {
     const q = resolveScopeQuery(opsScope)
@@ -1034,10 +1058,14 @@ async function load(preferredNextId = '') {
       page: pageNum.value,
       page_size: pageSize,
     })
+    if (!current() || !activeWorkspace()) return
+    const firstLoad = !page.value
     page.value = res.data
     checkedIds.clear()
-    if (preferredNextId && res.data.rows.some((r) => r.id === preferredNextId)) {
+    if (preferredNextId && selection === activeId.value && res.data.rows.some((r) => r.id === preferredNextId)) {
       selectRow(res.data.rows.find((r) => r.id === preferredNextId)!)
+    } else if (firstLoad && res.data.rows.length) {
+      selectRow(res.data.rows.find((r) => r.id === activeId.value) || res.data.rows[0]!)
     } else if (res.data.rows.length && !res.data.rows.some((r) => r.id === activeId.value)) {
       selectRow(res.data.rows[0]!)
     } else if (!res.data.rows.length) {
@@ -1045,9 +1073,10 @@ async function load(preferredNextId = '') {
     }
     void refreshAIStatus()
   } catch {
+    if (!current()) return
     MessagePlugin.error('加载问答质量样本失败，请检查权限与服务状态')
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -1055,10 +1084,12 @@ let scanRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 async function triggerScanNow() {
   if (runningNow.value) return
+  const current = requests.begin('status')
   runningNow.value = true
   try {
     const res = await runQualityNow(true)
-    aiStatus.value = res.data.status
+    if (!requests.active()) return
+    if (current()) aiStatus.value = res.data.status
     MessagePlugin.success(
       res.data.started
         ? `已启动 AI 立即扫描（含群与私聊${res.data.retried ? `，已重排 ${res.data.retried} 条失败样本` : ''}）`
@@ -1074,7 +1105,10 @@ async function triggerScanNow() {
 }
 
 async function runDeepAnalyze() {
-  if (!active.value || !analyzeKbId.value || analyzing.value) return
+  if (!activeWorkspace() || !active.value || !analyzeKbId.value || analyzing.value) return
+  const current = requests.begin('analysis')
+  const sample = active.value.id
+  const kbId = analyzeKbId.value
   analyzing.value = true
   analyzeError.value = ''
   try {
@@ -1084,25 +1118,39 @@ async function runDeepAnalyze() {
       message_ids: [active.value.id],
       use_review: false,
     })
+    if (!current() || !activeWorkspace() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
     deepDraft.value = res.data
     if (res.data.finding.title) newIssue.title = res.data.finding.title
     if (res.data.finding.reason) newIssue.note = res.data.finding.reason
     MessagePlugin.success('AI 深度取证完成（已同步规范主题并保留人工处置）')
-    await load(active.value.id)
+    // Refresh row data without selecting the same row again. selectRow resets
+    // evidence, the chosen analysis library and the issue form.
+    await load()
   } catch {
+    if (!current() || !activeWorkspace() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
     analyzeError.value = '深度取证未能生成可核对证据，请核对目标知识库、复核模型与权限后重试。'
   } finally {
-    analyzing.value = false
+    if (current()) analyzing.value = false
   }
 }
 
+watch([activeId, analyzeKbId], () => {
+  requests.begin('analysis')
+  analyzing.value = false
+  deepDraft.value = null
+  analyzeError.value = ''
+}, { flush: 'sync' })
+
 async function retrySingle(messageId: string) {
+  if (!activeWorkspace() || retrying.value) return
   retrying.value = true
   try {
     await retryFailedQuality({ message_id: messageId })
+    if (!activeWorkspace()) return
     await runQualityNow(false)
+    if (!activeWorkspace()) return
     MessagePlugin.success('已重新入队并启动 AI 复核')
-    await load(messageId)
+    await load(activeId.value === messageId ? messageId : '')
   } finally {
     retrying.value = false
   }
@@ -1135,7 +1183,7 @@ async function applyDisposition(value: string) {
         prevDisposition: prevDisp,
       }
       emit('counts-stale')
-      await load(nextId)
+      await load(activeId.value === cur.id ? nextId : '')
     } else {
       MessagePlugin.warning('未能保存处置，请刷新核对记录权限')
     }
@@ -1176,7 +1224,7 @@ async function applyLifecycle(action: 'archive' | 'trash' | 'restore' | 'delete'
         MessagePlugin.success(labels[action])
       }
       emit('counts-stale')
-      await load(nextId)
+      await load(activeId.value === cur.id ? nextId : '')
     } else {
       MessagePlugin.warning(action === 'delete' ? '仅回收站中的记录支持彻底移除' : '操作未生效，请刷新后重试')
     }
@@ -1226,24 +1274,33 @@ async function unlinkActiveIssue() {
 
 async function openLinkDock() {
   dockMode.value = dockMode.value === 'link' ? '' : 'link'
-  if (dockMode.value !== 'link') return
+  const current = requests.begin('linkIssues')
+  const sample = activeId.value
+  linkIssueId.value = ''
+  linkIssueOpts.value = []
+  if (dockMode.value !== 'link') {
+    loadingLinkIssues.value = false
+    return
+  }
   loadingLinkIssues.value = true
   try {
     const res = await listIssues({ visibility: 'open', page: 1, page_size: 100 })
+    if (!current() || dockMode.value !== 'link' || sample !== activeId.value) return
     linkIssueOpts.value = (res.data.items || []).map((iss) => ({
       value: iss.id,
       label: `[${iss.status}] ${iss.title}`,
     }))
   } catch {
-    linkIssueOpts.value = []
+    if (current()) linkIssueOpts.value = []
   } finally {
-    loadingLinkIssues.value = false
+    if (current()) loadingLinkIssues.value = false
   }
 }
 
 async function submitLinkIssue() {
   if (!active.value || !linkIssueId.value || submitting.value) return
-  const nextId = nextRowIdAfter(active.value.id)
+  const sample = active.value.id
+  const nextId = nextRowIdAfter(sample)
   submitting.value = true
   try {
     const res = await batchQuality({
@@ -1256,7 +1313,7 @@ async function submitLinkIssue() {
       MessagePlugin.success('已归并至所选问题工单，自动移入「已关联问题」')
       dockMode.value = ''
       emit('counts-stale')
-      await load(nextId)
+      await load(activeId.value === sample ? nextId : '')
     } else {
       MessagePlugin.warning('归并失败：请确认问答样本与目标工单所属知识库一致')
     }
@@ -1269,7 +1326,7 @@ async function submitLinkIssue() {
 
 async function bulkAction(action: string, value: string) {
   const ids = Array.from(checkedIds)
-  if (!ids.length || submitting.value) return
+  if (!activeWorkspace() || !ids.length || submitting.value) return
   submitting.value = true
   try {
     const res = await batchQuality({
@@ -1279,17 +1336,23 @@ async function bulkAction(action: string, value: string) {
       action,
       value,
     })
+    if (!activeWorkspace()) return
     const ok = res.data.filter((x) => x.state === 'updated').length
     const skipped = res.data.length - ok
     if (action === 'review' && ok > 0) {
-      void runQualityNow(false)
+      try {
+        await runQualityNow(false)
+      } catch {
+        if (activeWorkspace()) MessagePlugin.warning('启动 AI 扫描失败，请检查复核模型设置')
+      }
+      if (!activeWorkspace()) return
     }
     batchNotice.value = `批处理逐项结果：成功 ${ok} 条${skipped ? `，另有 ${skipped} 条因权限、前置状态或进行中跳过` : ''}。`
     checkedIds.clear()
     emit('counts-stale')
     await load()
   } catch {
-    MessagePlugin.error('批量处理失败，请检查所选样本权限')
+    if (activeWorkspace()) MessagePlugin.error('批量处理失败，请检查所选样本权限')
   } finally {
     submitting.value = false
   }
@@ -1323,12 +1386,21 @@ async function confirmTopicDialog() {
   }
 }
 
+watch(opsScope, () => {
+  requests.begin('triage')
+  triageOpen.value = false
+  triagePlan.value = null
+  triageLoading.value = false
+})
+
 async function openAgentTriage() {
+  const current = requests.begin('triage')
   triageOpen.value = true
   triageLoading.value = true
   triagePlan.value = null
   try {
     const res = await previewAgentTriage(resolveScopeQuery(opsScope))
+    if (!current() || !triageOpen.value) return
     triagePlan.value = res.data
     triageSel.dismissIds = new Set(res.data.auto_dismiss.map((x) => x.message_id))
     triageSel.watchIds = new Set(res.data.auto_watch.map((x) => x.message_id))
@@ -1340,9 +1412,9 @@ async function openAgentTriage() {
     triageSel.enableCreate = false
     triageSel.enqueueUnreviewed = res.data.unreviewed_ids.length > 0 || res.data.failed_ids.length > 0
   } catch {
-    MessagePlugin.error('生成 AI Agent 分流方案失败')
+    if (current() && triageOpen.value) MessagePlugin.error('生成 AI Agent 分流方案失败')
   } finally {
-    triageLoading.value = false
+    if (current()) triageLoading.value = false
   }
 }
 
@@ -1412,7 +1484,8 @@ async function submitNewIssue() {
   }
   submitting.value = true
   try {
-    const res = await convertQualityToIssue(active.value.id, {
+    const sample = active.value.id
+    const res = await convertQualityToIssue(sample, {
       scope_id: active.value.scope_id,
       channel_id: active.value.channel_id,
       is_direct: active.value.source_type === 'dm',
@@ -1422,6 +1495,7 @@ async function submitNewIssue() {
       note: newIssue.note.trim(),
       contact_id: newIssue.contactId || undefined,
     })
+    if (!requests.active() || active.value?.id !== sample) return
     MessagePlugin.success('已登记为新问题，正在进入工单工作台')
     emit('counts-stale')
     router.push({ name: 'knowledgeIssueDetail', params: { issueId: res.data.id } })
@@ -1504,12 +1578,19 @@ watch(
       qTopic.value = q.topic
       changed = true
     }
-    if (typeof q.sample === 'string' && q.sample) activeId.value = q.sample
+    if (typeof q.sample === 'string' && q.sample && q.sample !== activeId.value) {
+      const selected = rows.value.find(row => row.id === q.sample)
+      if (selected) selectRow(selected)
+      else {
+        activeId.value = q.sample
+        changed = true
+      }
+    }
     if (q.tab === 'insight') sub.value = 'insight'
     if (q.triage === '1') void openAgentTriage()
     if (changed) {
       pageNum.value = 1
-      void load()
+      void load(typeof q.sample === 'string' ? q.sample : '')
     }
   },
 )

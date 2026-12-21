@@ -13,7 +13,7 @@
           <p class="desc">{{ $t('agentEditor.desc.queryExpansion') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.enable_query_expansion" />
+          <t-switch v-model="formData.config.enable_query_expansion" :disabled="readOnly" />
         </div>
       </div>
 
@@ -24,7 +24,7 @@
           <p class="desc">{{ $t('agentEditor.desc.embeddingTopK') }}</p>
         </div>
         <div class="setting-control">
-          <t-input-number v-model="formData.config.embedding_top_k" :min="1" :max="50" theme="column" />
+          <t-input-number v-model="formData.config.embedding_top_k" :min="1" :max="50" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -36,7 +36,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.keyword_threshold" :min="0" :max="1" :step="0.01" />
+            <t-slider v-model="formData.config.keyword_threshold" :min="0" :max="1" :step="0.01" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.keyword_threshold?.toFixed(2) }}</span>
           </div>
         </div>
@@ -50,7 +50,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.vector_threshold" :min="0" :max="1" :step="0.01" />
+            <t-slider v-model="formData.config.vector_threshold" :min="0" :max="1" :step="0.01" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.vector_threshold?.toFixed(2) }}</span>
           </div>
         </div>
@@ -63,7 +63,7 @@
           <p class="desc">{{ $t('agentEditor.desc.rerankTopK') }}</p>
         </div>
         <div class="setting-control">
-          <t-input-number v-model="formData.config.rerank_top_k" :min="1" :max="20" theme="column" />
+          <t-input-number v-model="formData.config.rerank_top_k" :min="1" :max="20" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -75,7 +75,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.rerank_threshold" :min="-10" :max="10" :step="0.01" />
+            <t-slider v-model="formData.config.rerank_threshold" :min="-10" :max="10" :step="0.01" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.rerank_threshold?.toFixed(1) }}</span>
           </div>
         </div>
@@ -88,7 +88,7 @@
           <p class="desc">{{ $t('agentEditor.faq.enableDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.faq_priority_enabled" />
+          <t-switch v-model="formData.config.faq_priority_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -100,7 +100,7 @@
         <div class="setting-control">
           <div class="slider-wrapper">
             <t-slider v-model="formData.config.faq_direct_answer_threshold" :min="0.7" :max="1"
-              :step="0.05" />
+              :step="0.05" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.faq_direct_answer_threshold?.toFixed(2)
               }}</span>
           </div>
@@ -114,7 +114,7 @@
         </div>
         <div class="setting-control">
           <div class="slider-wrapper">
-            <t-slider v-model="formData.config.faq_score_boost" :min="1" :max="2" :step="0.1" />
+            <t-slider v-model="formData.config.faq_score_boost" :min="1" :max="2" :step="0.1" :disabled="readOnly" />
             <span class="slider-value">{{ formData.config.faq_score_boost?.toFixed(1) }}x</span>
           </div>
         </div>
@@ -127,7 +127,7 @@
           <p class="desc">{{ $t('agentEditor.dataAnalysis.enableDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.data_analysis_enabled" />
+          <t-switch v-model="formData.config.data_analysis_enabled" :disabled="readOnly" />
         </div>
       </div>
     </div>
@@ -143,5 +143,6 @@ const {
   hasFaqKnowledgeBase,
   hasKnowledgeBase,
   isAgentMode,
+  readOnly,
 } = useAgentEditorContext()
 </script>

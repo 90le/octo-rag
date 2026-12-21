@@ -7,6 +7,8 @@ import { change, fixture, flush } from '../../test-utils/vueFixture.ts'
 function setup(t: TestContext, initialScope = 'all') {
   const f = fixture(t)
   const permission = vue.reactive({ contributor: true, pageAccess: true })
+  const sharedAgents = vue.reactive<{ agent: { id: string }; permission: string; source_tenant_id: number }[]>([])
+  const pins = { favorites: vue.ref<{ type: string; id: string }[]>([]), recents: vue.ref<{ type: string; id: string }[]>([]) }
   const fetchAgentsForList = t.mock.fn(async (_params: unknown, _force: boolean) => ({
     data: [{ id: 'agent', name: 'Updated agent' }], disabled_own_agent_ids: [],
   }))
@@ -20,7 +22,7 @@ function setup(t: TestContext, initialScope = 'all') {
     '@/stores/auth': { useAuthStore: () => ({ hasRole: (role: string) => role === 'contributor' && permission.contributor }) },
     '@/stores/ui': { useUIStore: () => ({}) },
     '@/stores/organization': { useOrganizationStore: () => ({
-      sharedAgents: [], async fetchOrganizations() {}, async fetchSharedAgents() {},
+      sharedAgents, async fetchOrganizations() {}, async fetchSharedAgents() {},
     }) },
     '@/stores/chatResources': { useChatResourcesStore: () => ({ fetchAgentsForList }) },
     '@/stores/settings': { useSettingsStore: () => ({}) },
@@ -28,14 +30,14 @@ function setup(t: TestContext, initialScope = 'all') {
     '@/components/settings/useConfirmDelete': { useConfirmDelete: () => ({}) },
     '@/composables/useTenantModelReadiness': { useTenantModelReadiness: () => ({ loaded: vue.ref(true), isReadyForAgent: vue.ref(true) }) },
     '@/composables/useListUrlState': { useListUrlState: () => ({ scope: vue.ref(initialScope), creator: vue.ref('all'), query: vue.ref('') }) },
-    '@/composables/useResourcePins': { useResourcePins: () => ({ favorites: vue.ref([]), recents: vue.ref([]) }) },
+    '@/composables/useResourcePins': { useResourcePins: () => pins },
     '@/composables/useAssistantPageContext': { useAssistantPageContext() {} },
     '@/stores/assistant': { useAssistantStore: () => permission },
     '@/api/agent': {}, '@/api/chat/index': {}, '@/api/organization': { listOrganizationSharedAgents },
     '@/config/contextualGuides': { markContextualGuideDone() {} }, '@/config/settingsRoute': {},
     '@/utils/resourceListSearch': {}, '@/utils/card-list-badge': {}, '@/utils/resourceSorting': sorting,
   })
-  return { ...f, ...page, fetchAgentsForList, listOrganizationSharedAgents, permission }
+  return { ...f, ...page, fetchAgentsForList, listOrganizationSharedAgents, permission, sharedAgents, pins }
 }
 
 test('reserved scopes do not request organization agents on mount or selection changes', async t => {
@@ -142,4 +144,43 @@ test('the editor is deferred until first open and retained for reopen', async t 
   f.vm.editorVisible = false
   await flush()
   assert.equal(f.vm.editorRequested, true)
+})
+
+test('late refresh and unmount do not replace the latest agent list', async t => {
+  const f = setup(t)
+  await flush()
+  const row = (id: string) => ({ data: [{ id, name: id }], disabled_own_agent_ids: [] })
+  let finish!: (response: ReturnType<typeof row>) => void
+  f.fetchAgentsForList.mock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const first = f.vm.fetchList()
+  f.fetchAgentsForList.mock.mockImplementationOnce(async () => row('current'))
+  await f.vm.fetchList()
+  finish(row('stale'))
+  await first
+  assert.equal(f.vm.agents[0].id, 'current')
+  f.fetchAgentsForList.mock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const last = f.vm.fetchList()
+  f.close()
+  finish(row('late'))
+  await last
+  assert.equal(f.vm.agents[0].id, 'current')
+})
+
+test('pinned shared agents inherit current permissions, including revocation', async t => {
+  const f = setup(t)
+  await flush()
+  f.sharedAgents.push({ agent: { id: 'shared' }, permission: 'editor', source_tenant_id: 2 })
+  for (const collection of [f.pins.recents, f.pins.favorites]) {
+    collection.value.push({ type: 'agent', id: 'shared' })
+  }
+  for (const permission of ['editor', 'viewer']) {
+    f.sharedAgents[0].permission = permission
+    for (const rows of [f.vm.favoritesAgentList, f.vm.recentsAgentList]) {
+      assert.equal(rows[0].permission, permission)
+      assert.equal(rows[0].isMine, false)
+    }
+  }
+  f.sharedAgents.splice(0)
+  assert.equal(f.vm.favoritesAgentList.length, 0)
+  assert.equal(f.vm.recentsAgentList.length, 0)
 })

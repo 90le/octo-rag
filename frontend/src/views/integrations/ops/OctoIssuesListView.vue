@@ -286,6 +286,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { useOpsRequests } from './useOpsRequests'
 import type { OctoScope } from '@/api/octo'
 import {
   batchIssues,
@@ -313,6 +314,7 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const router = useRouter()
+const requests = useOpsRequests()
 
 const visibility = ref<QueueKey>('open')
 const kindFilter = ref('')
@@ -477,6 +479,8 @@ function resetAndLoad() {
 }
 
 async function load() {
+  if (!requests.active()) return
+  const current = requests.begin('list')
   loading.value = true
   try {
     const q = resolveScopeQuery(opsScope)
@@ -493,29 +497,36 @@ async function load() {
       page: page.value,
       page_size: pageSize,
     })
+    if (!current()) return
     issues.value = res.data.items || []
     total.value = res.data.total || 0
-    if (res.data.counts) queueCounts.value = res.data.counts
+    queueCounts.value = res.data.counts || {}
+    selectedKeys.value = selectedKeys.value.filter(id => issues.value.some(row => row.id === id))
   } catch {
+    if (!current()) return
     MessagePlugin.error('加载问题列表失败')
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
 async function quickRetest(row: OctoIssue) {
+  const current = requests.begin('retest')
   retestingId.value = row.id
   try {
     await retestIssue(row.id, 'original', 0)
+    if (!current()) return
     MessagePlugin.success('一键即时复测完成，已展开对照抽屉')
     await load()
+    if (!current()) return
     emit('issues-changed')
     openDrawer(row.id)
   } catch {
+    if (!current()) return
     MessagePlugin.warning('无法直接一键复测，已打开快览抽屉核对原问与知识库')
     openDrawer(row.id)
   } finally {
-    retestingId.value = ''
+    if (current()) retestingId.value = ''
   }
 }
 
@@ -623,21 +634,31 @@ async function submitBulkStatus() {
 }
 
 async function openBulkContact() {
-  if (!sameSelectedKB.value) return
+  const kbId = sameSelectedKB.value
+  if (!kbId) return
+  const current = requests.begin('bulkContacts')
+  bulkContactModal.contacts = []
   bulkContactModal.contactId = ''
   bulkContactModal.note = ''
   bulkContactModal.open = true
   bulkContactModal.loading = true
   try {
-    bulkContactModal.contacts = (await listContacts(sameSelectedKB.value)).data || []
+    const res = await listContacts(kbId)
+    if (current() && sameSelectedKB.value === kbId && bulkContactModal.open) bulkContactModal.contacts = res.data || []
   } catch {
-    bulkContactModal.contacts = []
+    if (current()) bulkContactModal.contacts = []
   } finally {
-    bulkContactModal.loading = false
+    if (current()) bulkContactModal.loading = false
   }
 }
+watch(sameSelectedKB, () => {
+  requests.begin('bulkContacts')
+  bulkContactModal.open = false
+  bulkContactModal.contactId = ''
+  bulkContactModal.contacts = []
+})
 async function submitBulkContact() {
-  if (!bulkContactModal.contactId) return
+  if (!sameSelectedKB.value || bulkContactModal.loading || !bulkContactModal.contacts.some(c => c.id === bulkContactModal.contactId)) return
   await runBulk('assign', {
     contact_id: bulkContactModal.contactId,
     note: bulkContactModal.note.trim() || '批量指定业务联系人',
