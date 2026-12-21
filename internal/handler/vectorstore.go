@@ -103,7 +103,7 @@ func (h *VectorStoreHandler) CreateStore(c *gin.Context) {
 	var req CreateStoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Warnf(ctx, "Invalid create vector store request: %v", err)
-		c.Error(errors.NewBadRequestError("Invalid request parameters"))
+		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
 		return
 	}
 
@@ -149,7 +149,7 @@ func (h *VectorStoreHandler) ListStores(c *gin.Context) {
 	dbStores, err := h.repo.List(ctx, tenantID)
 	if err != nil {
 		logger.Warnf(ctx, "Failed to list vector stores: %v", err)
-		c.Error(errors.NewInternalServerError("Vector store operation failed"))
+		_ = c.Error(errors.NewInternalServerError("Vector store operation failed"))
 		return
 	}
 
@@ -262,7 +262,7 @@ func (h *VectorStoreHandler) UpdateStore(c *gin.Context) {
 
 	var req UpdateStoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.Error(errors.NewBadRequestError("Invalid request parameters"))
+		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
 		return
 	}
 
@@ -440,7 +440,7 @@ func (h *VectorStoreHandler) TestStoreRaw(c *gin.Context) {
 
 	var req TestStoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.Error(errors.NewBadRequestError("Invalid request parameters"))
+		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
 		return
 	}
 

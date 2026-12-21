@@ -122,7 +122,7 @@ func AllowAuthAccount(c *gin.Context, email string) bool {
 
 func allowPublicAuthKey(c *gin.Context, limiter *ratelimit.Limiter, key string) bool {
 	if !limiter.Allow(c.Request.Context(), key, publicAuthRateLimitMax) {
-		c.Error(&apperrors.AppError{
+		_ = c.Error(&apperrors.AppError{
 			Code:     apperrors.ErrTooManyRequests,
 			Message:  "too many requests; please retry shortly",
 			HTTPCode: http.StatusTooManyRequests,

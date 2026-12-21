@@ -66,6 +66,7 @@ func TestDataSourceScheduleAPIRejectsInvalidCron(t *testing.T) {
 			router.ServeHTTP(response, req)
 			require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), "invalid cron expression")
+			require.JSONEq(t, `{"error":"invalid cron expression"}`, response.Body.String())
 			require.Equal(t, entries, scheduler.EntryCount())
 			saved, err := svc.GetDataSource(context.Background(), ds.ID)
 			if operation == "create" {

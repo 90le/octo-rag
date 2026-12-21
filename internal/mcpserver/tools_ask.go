@@ -376,6 +376,7 @@ func (s *Server) runQA(
 	var (
 		mu       sync.Mutex
 		answer   strings.Builder
+		fallback bool
 		final    string
 		refs     []*types.SearchResult
 		qaErr    error
@@ -393,6 +394,7 @@ func (s *Server) runQA(
 		}
 		mu.Lock()
 		answer.WriteString(data.Content)
+		fallback = fallback || data.IsFallback
 		mu.Unlock()
 		if data.Done {
 			closeDone()
@@ -502,6 +504,7 @@ func (s *Server) runQA(
 	}
 	collected := append([]*types.SearchResult(nil), refs...)
 	runErr := qaErr
+	isFallback := fallback
 	mu.Unlock()
 
 	if runErr == nil {
@@ -516,7 +519,13 @@ func (s *Server) runQA(
 	}
 	assistantMsg.Content = text
 	assistantMsg.IsCompleted = runErr == nil
-	assistantMsg.IsFallback = runErr != nil
+	assistantMsg.IsFallback = runErr != nil || isFallback
+	if runErr != nil {
+		assistantMsg.RunState = "failed"
+		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) {
+			assistantMsg.RunState = "cancelled"
+		}
+	}
 	if len(collected) > 0 {
 		assistantMsg.KnowledgeReferences = types.References(collected)
 	}

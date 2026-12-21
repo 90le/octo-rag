@@ -199,30 +199,17 @@ func EmbedAuth(
 			return
 		}
 		// One in-flight generation per session across both chat routes.
-		key := fmt.Sprintf("embed:turn:%d:%s:%s", ch.TenantID, channelID, strings.TrimSpace(c.Param("session_id")))
-		if redisClient == nil {
-			if _, busy := active.LoadOrStore(key, struct{}{}); busy {
-				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "session busy"})
-				return
-			}
-			defer active.Delete(key)
-			c.Next()
-			return
-		}
-		entered := false
-		err = redislock.TryWithRenewableLock(c.Request.Context(), redisClient, key, time.Minute, 20*time.Second, func(ctx context.Context) error {
-			entered = true
-			c.Request = c.Request.WithContext(ctx)
-			c.Next()
-			return nil
-		})
-		if err != nil && !entered {
+		key := fmt.Sprintf("embed:turn:%d:%s:%s", ch.TenantID, ch.ID, strings.TrimSpace(c.Param("session_id")))
+		turn, err := acquireEmbedTurn(c.Request.Context(), &active, redisClient, key)
+		if err != nil {
 			status := http.StatusServiceUnavailable
 			if errors.Is(err, redislock.ErrLockBusy) {
 				status = http.StatusTooManyRequests
 			}
 			c.AbortWithStatusJSON(status, gin.H{"error": "session unavailable"})
+			return
 		}
+		turn.serve(c)
 	}
 }
 

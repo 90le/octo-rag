@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -808,6 +809,12 @@ func (h *DataSourceHandler) GetAvailableConnectors(c *gin.Context) {
 // Connector and storage diagnostics must never appear in the response.
 func writeDataSourceFailure(c *gin.Context, err error) {
 	logger.Warnf(c.Request.Context(), "Data source request failed: %v", err)
+	// ValidateSyncSchedule includes the private expression and parser details.
+	// Only the stable category is public.
+	if strings.HasPrefix(err.Error(), "invalid cron expression ") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cron expression"})
+		return
+	}
 	status := http.StatusBadRequest
 	if app, ok := apperrors.IsAppError(err); ok && app.HTTPCode >= 400 && app.HTTPCode < 600 {
 		status = app.HTTPCode

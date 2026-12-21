@@ -114,7 +114,7 @@ func (h *MCPOAuthHandler) AuthorizeURL(c *gin.Context) {
 
 	var req mcpOAuthAuthorizeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.Error(errors.NewBadRequestError("Invalid request parameters"))
+		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
 		return
 	}
 	// The redirect is registered with the authorization server and stored for
@@ -150,7 +150,7 @@ func (h *MCPOAuthHandler) AuthorizeURL(c *gin.Context) {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"service_id": secutils.SanitizeForLog(serviceID),
 		})
-		c.Error(errors.NewInternalServerError("failed to start authorization"))
+		_ = c.Error(errors.NewInternalServerError("failed to start authorization"))
 		return
 	}
 
@@ -236,7 +236,11 @@ func (h *MCPOAuthHandler) AssertionGrant(c *gin.Context) {
 		case stderrors.As(err, &rejected):
 			logger.Warnf(ctx, "MCP OAuth assertion rejected: service=%s status=%d code=%s",
 				secutils.SanitizeForLog(serviceID), rejected.StatusCode, secutils.SanitizeForLog(rejected.Code))
-			_ = c.Error(errors.NewBadRequestError("OAuth authorization rejected"))
+			message := "OAuth authorization rejected"
+			if rejected.Code == "invalid_grant" {
+				message = "OAuth authorization rejected: invalid_grant"
+			}
+			_ = c.Error(errors.NewBadRequestError(message))
 		default:
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{
 				"service_id": secutils.SanitizeForLog(serviceID),
@@ -347,7 +351,7 @@ func (h *MCPOAuthHandler) Status(c *gin.Context) {
 			ctx, tenantID, principal, serviceID, attemptID,
 		)
 		if err != nil {
-			c.Error(errors.NewInternalServerError("failed to query authorization status"))
+			_ = c.Error(errors.NewInternalServerError("failed to query authorization status"))
 			return
 		}
 		state := "pending"
@@ -363,7 +367,7 @@ func (h *MCPOAuthHandler) Status(c *gin.Context) {
 
 	status, err := h.oauth.AuthorizationStatus(ctx, tenantID, principal, serviceID)
 	if err != nil {
-		c.Error(errors.NewInternalServerError("failed to query authorization status"))
+		_ = c.Error(errors.NewInternalServerError("failed to query authorization status"))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": status})
@@ -391,7 +395,7 @@ func (h *MCPOAuthHandler) Revoke(c *gin.Context) {
 	}
 
 	if err := h.oauth.Revoke(ctx, tenantID, principal, serviceID); err != nil {
-		c.Error(errors.NewInternalServerError("failed to revoke authorization"))
+		_ = c.Error(errors.NewInternalServerError("failed to revoke authorization"))
 		return
 	}
 	// Recycle this user's cached connection so a subsequent call re-authorizes.
@@ -445,7 +449,7 @@ func (h *MCPOAuthHandler) ResolveMCPOAuth(c *gin.Context) {
 
 	var body resolveMCPOAuthBody
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.Error(errors.NewBadRequestError("Invalid request parameters"))
+		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
 		return
 	}
 	serviceID := strings.TrimSpace(body.ServiceID)
@@ -478,7 +482,7 @@ func (h *MCPOAuthHandler) ResolveMCPOAuth(c *gin.Context) {
 				logger.ErrorWithFields(ctx, err, map[string]interface{}{
 					"pending_id": secutils.SanitizeForLog(pendingID),
 				})
-				c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
+				_ = c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
 			}
 			return
 		}
@@ -495,7 +499,7 @@ func (h *MCPOAuthHandler) ResolveMCPOAuth(c *gin.Context) {
 	// would just fail again with another authorization-required error.
 	authorized, err := h.oauth.IsAuthorized(ctx, tenantID, principal, serviceID)
 	if err != nil {
-		c.Error(errors.NewInternalServerError("failed to verify authorization"))
+		_ = c.Error(errors.NewInternalServerError("failed to verify authorization"))
 		return
 	}
 	if !authorized {
@@ -517,7 +521,7 @@ func (h *MCPOAuthHandler) ResolveMCPOAuth(c *gin.Context) {
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{
 				"pending_id": secutils.SanitizeForLog(pendingID),
 			})
-			c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
+			_ = c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
 		}
 		return
 	}
@@ -568,7 +572,7 @@ func (h *MCPOAuthHandler) CancelMCPOAuth(c *gin.Context) {
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{
 				"pending_id": secutils.SanitizeForLog(pendingID),
 			})
-			c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
+			_ = c.Error(errors.NewInternalServerError("MCP authorization operation failed"))
 		}
 		return
 	}

@@ -13,8 +13,9 @@ import (
 
 type failingAskSessionService struct {
 	imageAskSessionService
-	partial bool
-	failure string
+	partial  bool
+	fallback bool
+	failure  string
 }
 
 func (s *failingAskSessionService) KnowledgeQA(ctx context.Context, _ *types.QARequest, bus *event.EventBus) error {
@@ -37,7 +38,7 @@ func (s *failingAskSessionService) reply(ctx context.Context, bus *event.EventBu
 		}
 		if err := bus.EmitAndWait(ctx, event.Event{
 			Type: event.EventAgentFinalAnswer,
-			Data: event.AgentFinalAnswerData{Content: origin + " answer fragment", Done: false},
+			Data: event.AgentFinalAnswerData{Content: origin + " answer fragment", Done: false, IsFallback: s.fallback},
 		}); err != nil {
 			return err
 		}
@@ -48,6 +49,8 @@ func (s *failingAskSessionService) reply(ctx context.Context, bus *event.EventBu
 		return bus.EmitAndWait(ctx, event.Event{
 			Type: event.EventError, Data: event.ErrorData{Error: failure.Error()},
 		})
+	case "cancel":
+		return context.Canceled
 	case "return":
 		return failure
 	default:
@@ -79,17 +82,20 @@ func TestAskReportsFailuresAfterPartialAnswer(t *testing.T) {
 		{name: "agent", mode: "smart-reasoning"},
 	} {
 		for _, tc := range []struct {
-			name    string
-			partial bool
-			failure string
+			name     string
+			partial  bool
+			fallback bool
+			failure  string
 		}{
 			{name: "event error after partial answer", partial: true, failure: "event"},
 			{name: "returned error after partial answer", partial: true, failure: "return"},
 			{name: "error without an answer", failure: "event"},
+			{name: "cancelled after partial answer", partial: true, failure: "cancel"},
 			{name: "normal completion", partial: true},
+			{name: "normal fallback", partial: true, fallback: true},
 		} {
 			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
-				sessions := &failingAskSessionService{partial: tc.partial, failure: tc.failure}
+				sessions := &failingAskSessionService{partial: tc.partial, fallback: tc.fallback, failure: tc.failure}
 				messages := &recordingAskMessageService{}
 				agent := &types.CustomAgent{
 					ID: "agent-1", TenantID: 1,
@@ -132,7 +138,15 @@ func TestAskReportsFailuresAfterPartialAnswer(t *testing.T) {
 				}
 				require.NotNil(t, messages.updated)
 				require.Equal(t, tc.failure == "", messages.updated.IsCompleted)
-				require.Equal(t, tc.failure != "", messages.updated.IsFallback)
+				require.Equal(t, tc.failure != "" || tc.fallback, messages.updated.IsFallback)
+				switch tc.failure {
+				case "":
+					require.Empty(t, messages.updated.RunState)
+				case "cancel":
+					require.Equal(t, "cancelled", messages.updated.RunState)
+				default:
+					require.Equal(t, "failed", messages.updated.RunState)
+				}
 				require.NotContains(t, messages.updated.Content, "provider stream failed")
 				if tc.partial {
 					require.Equal(t, mode.name+" answer fragment", messages.updated.Content)
