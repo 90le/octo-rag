@@ -1019,7 +1019,7 @@ func (s *knowledgeService) commitKnowledgeDeletion(plan *knowledgeDeletePlan, re
 	}
 	if len(ops) > 0 {
 		if s.taskPendingRepo == nil || s.task == nil {
-			return errors.New("Wiki retraction queue unavailable")
+			return errors.New("wiki retraction queue unavailable")
 		}
 		if queue, ok := s.taskPendingRepo.(interface {
 			CommitKnowledgeDeletion(context.Context, uint64, []string, []*types.TaskPendingOp) error
@@ -1034,7 +1034,7 @@ func (s *knowledgeService) commitKnowledgeDeletion(plan *knowledgeDeletePlan, re
 				return err
 			}
 			if !accepted {
-				return errors.New("Wiki retraction was not accepted")
+				return errors.New("wiki retraction was not accepted")
 			}
 		}
 	}

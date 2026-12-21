@@ -850,7 +850,7 @@ func (r *taskPendingOpsRepository) CommitKnowledgeDeletion(
 				return err
 			}
 			if !accepted {
-				return errors.New("Wiki retraction rejected by knowledge base guard")
+				return errors.New("wiki retraction rejected by knowledge base guard")
 			}
 		}
 		if err := NewChunkRepository(tx).DeleteByKnowledgeList(ctx, tenantID, ids); err != nil {
