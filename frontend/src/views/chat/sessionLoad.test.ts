@@ -824,10 +824,11 @@ for (const run_state of ['failed', 'cancelled', 'awaiting_input']) {
     f.context.steerQueue.value = [{ steer_id: 'queued', content: 'next' }]
     const pending = f.page.attachSteerFollowUp('previous')
     await flush()
-    assert.deepEqual(f.streams, [])
+    assert.equal(f.streams.length, 0)
     f.runTimer()
     await pending
-    assert.equal(f.streams.length, 1)
-    assert.equal(f.streams[0].query, 'new')
+    assert.deepEqual(f.streams, [{
+      session_id: 'A', query: 'new', method: 'GET', url: '/api/v1/sessions/continue-stream',
+    }])
   })
 }
