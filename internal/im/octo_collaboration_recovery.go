@@ -35,24 +35,7 @@ func (s *Service) teamLeaseReady(ctx context.Context, tenant uint64, id string) 
 	if err != nil {
 		return errors.Is(err, gorm.ErrRecordNotFound)
 	}
-	var group collaboration.Group
-	if json.Unmarshal([]byte(record.Data), &group) != nil {
-		return true
-	}
-	now := time.Now()
-	if group.Status == "active" && group.ParentOwner != "" && now.Before(group.ParentLease) {
-		return false
-	}
-	for _, m := range group.Members {
-		if m == nil || len(m.Runs) == 0 {
-			continue
-		}
-		run := m.Runs[len(m.Runs)-1]
-		if run != nil && (run.State == "running" || run.DrainingOwner != "" || run.State == "waiting" && run.Owner != "") && now.Before(run.Lease) {
-			return false
-		}
-	}
-	return true
+	return !record.LeaseActive(time.Now())
 }
 
 func withTeamCheckpoint(ctx context.Context, b *octoExecutionBinding) context.Context {

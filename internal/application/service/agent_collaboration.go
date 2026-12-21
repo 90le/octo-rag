@@ -150,37 +150,55 @@ const collaborationRetention = time.Hour
 func (s *AgentCollaboration) prune(ctx context.Context) error {
 	terminal := []string{"completed", "cancelled"}
 	cutoff := time.Now().Add(-collaborationRetention).UTC()
-	if err := s.db.WithContext(ctx).
-		Where("status IN ? AND updated_at < ?", terminal, cutoff).
-		Where("session_id IN (?)", s.db.Table("sessions").Select("id").Where("deleted_at IS NOT NULL")).
-		Delete(&collaboration.Record{}).Error; err != nil {
-		return err
-	}
-	// Each record is revisited only while it is inside this window.
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).
-		Where("status IN ? AND updated_at < ? AND updated_at >= ?", terminal, cutoff, cutoff.Add(-24*time.Hour)).
-		Order("updated_at").Limit(500).Find(&rows).Error; err != nil {
-		return err
-	}
-	for _, row := range rows {
-		var g collaboration.Group
-		if err := json.Unmarshal([]byte(row.Data), &g); err != nil {
-			continue
+	// Deleted sessions include previously compacted groups. Bound each
+	// DELETE so a large backlog cannot hold a write lock for the entire sweep.
+	const batch = 100
+	for {
+		var ids []string
+		err := s.db.WithContext(ctx).Model(&collaboration.Record{}).
+			Where("status IN ? AND updated_at < ?", terminal, cutoff).
+			Where("EXISTS (SELECT 1 FROM sessions WHERE sessions.id = agent_collaborations.session_id AND sessions.tenant_id = agent_collaborations.tenant_id AND sessions.deleted_at IS NOT NULL)").
+			Order("updated_at, id").Limit(batch).Pluck("id", &ids).Error
+		if err != nil {
+			return err
 		}
-		scope := collaboration.Scope{TenantID: row.TenantID, UserID: row.UserID, SessionID: row.SessionID, ID: row.ID}
-		if len(g.Members) == 0 {
-			if err := s.db.WithContext(ctx).Where("id = ? AND version = ?", row.ID, row.Version).
-				Delete(&collaboration.Record{}).Error; err != nil {
+		if len(ids) == 0 {
+			break
+		}
+		if err = s.db.WithContext(ctx).Where("id IN ? AND status IN ? AND updated_at < ?", ids, terminal, cutoff).
+			Delete(&collaboration.Record{}).Error; err != nil {
+			return err
+		}
+		if len(ids) < batch {
+			break
+		}
+	}
+	// Compact each terminal version at most once. A failed record is retried
+	// next sweep, without blocking the rows after it, including equal timestamps.
+	var cursor collaboration.Record
+	for {
+		q := s.db.WithContext(ctx).Select("id", "tenant_id", "user_id", "session_id", "version", "updated_at").
+			Where("status IN ? AND updated_at < ? AND compacted = ?", terminal, cutoff, false)
+		if cursor.ID != "" {
+			q = q.Where("(updated_at > ? OR (updated_at = ? AND id > ?))", cursor.UpdatedAt, cursor.UpdatedAt, cursor.ID)
+		}
+		var rows []collaboration.Record
+		if err := q.Order("updated_at, id").Limit(batch).Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			continue
+			if err := s.Runtime.PruneRecord(ctx, row); err != nil && ctx.Err() == nil {
+				logger.Warnf(ctx, "Prune collaboration %s: %v", row.ID, err)
+			}
 		}
-		if err := s.Runtime.Compact(ctx, scope); err != nil {
-			logger.Warnf(ctx, "Compact collaboration %s: %v", row.ID, err)
+		if len(rows) < batch {
+			return nil
 		}
+		cursor = rows[len(rows)-1]
 	}
-	return nil
 }
 
 type delegatedConfig struct {
@@ -876,7 +894,7 @@ func (s *AgentCollaboration) StopOwned(
 	userID, sessionID, messageID string,
 ) error {
 	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND session_id = ? AND status IN ?",
+	if err := s.db.WithContext(ctx).Select("id").Where("tenant_id = ? AND user_id = ? AND session_id = ? AND status IN ?",
 		tenantID,
 		userID,
 		sessionID,

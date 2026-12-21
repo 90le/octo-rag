@@ -18,7 +18,7 @@ const imageRecallSampleLimit = 10
 func retrieveObservedImagePool(ctx context.Context, g *storeGroup, params []types.RetrieveParams, phase string) (
 	[]*types.RetrieveResult, error,
 ) {
-	res, err := g.Engine.Retrieve(ctx, params)
+	res, err := g.retrievePool(ctx, params, phase)
 	for _, rr := range res {
 		if rr == nil {
 			continue

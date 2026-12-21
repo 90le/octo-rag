@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -40,18 +39,23 @@ func isFenceError(err error) bool {
 		errors.Is(err, ErrHistoryLimit)
 }
 
-// Record is an aggregate with an optimistic concurrency fence. One bounded
-// document makes admission, event publication and the pending-work outbox atomic
-// on both SQLite and PostgreSQL, without relying on process-local locks.
+// Record carries the authority and revision for one group. RuntimeData is
+// updated independently of the private payload and indexed child assignments.
 type Record struct {
-	ID        string `gorm:"primaryKey;type:varchar(36)"`
-	TenantID  uint64 `gorm:"not null"`
-	UserID    string `gorm:"type:varchar(64);not null"`
-	SessionID string `gorm:"type:varchar(36);not null"`
-	Status    string `gorm:"type:varchar(32);not null;index"`
-	Version   int64  `gorm:"not null"`
-	Data      string `gorm:"type:text;not null"`
-	UpdatedAt time.Time
+	ID              string `gorm:"primaryKey;type:varchar(36)"`
+	TenantID        uint64 `gorm:"not null"`
+	UserID          string `gorm:"type:varchar(64);not null"`
+	SessionID       string `gorm:"type:varchar(36);not null"`
+	Status          string `gorm:"type:varchar(32);not null;index"`
+	Version         int64  `gorm:"not null"`
+	Data            string `gorm:"type:text;not null"`
+	ParentMessageID string `gorm:"type:text;not null;default:''"`
+	RuntimeData     string `gorm:"type:text;not null;default:''"`
+	Compacted       bool   `gorm:"not null;default:false"`
+	UpdatedAt       time.Time
+	Body            string `gorm:"->;-:migration"`
+	payloadBytes    int
+	labels          map[string]string
 }
 
 // TableName returns the durable collaboration aggregate table.
@@ -65,6 +69,8 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
+	// Maintenance marker, private to the terminal compaction mutation.
+	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.
 	Revision        int64 `json:"-"`
 	InputBytes      int
@@ -257,21 +263,35 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 	if err != nil {
 		return err
 	}
-	r := Record{
-		ID:        scope.ID,
-		TenantID:  scope.TenantID,
-		UserID:    scope.UserID,
-		SessionID: scope.SessionID,
-		Status:    g.Status,
-		Version:   1,
-		Data:      string(b),
+	if len(b) > maxAggregateBytes {
+		return ErrHistoryLimit
 	}
-	q := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
-	if q.Error != nil {
-		return q.Error
+	r, err := splitGroup(&g, len(b), false, Record{})
+	if err != nil {
+		return err
 	}
-	if localOwner != "" && q.RowsAffected != 1 {
-		return ErrConflict
+	r.ID, r.TenantID, r.UserID, r.SessionID, r.Version = scope.ID, scope.TenantID, scope.UserID, scope.SessionID, 1
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			if localOwner != "" {
+				return ErrConflict
+			}
+			return nil
+		}
+		if err := tx.Create(&PayloadRecord{GroupID: r.ID, Body: r.Body}).Error; err != nil {
+			return err
+		}
+		if ids := childKeys(&g); len(ids) > 0 {
+			return writeChildren(tx, r.ID, ids)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	_, err = s.Read(ctx, scope)
 	return err
@@ -285,34 +305,32 @@ func (s *Store) read(ctx context.Context, scope Scope) (Record, *Group, error) {
 // already examined this revision. Even an unchanged poll must match the full
 // scope. A single SELECT avoids a race between checking and reading a version.
 func (s *Store) readChanged(ctx context.Context, scope Scope, seen int64) (Record, *Group, error) {
+	return s.readParts(ctx, scope, seen, false)
+}
+
+const payloadJoin = "LEFT JOIN agent_collaboration_payloads p ON p.group_id = agent_collaborations.id"
+
+func (s *Store) readParts(ctx context.Context, scope Scope, seen int64, hotOnly bool) (Record, *Group, error) {
 	var row Record
 	q := s.db.WithContext(ctx)
-	if seen > 0 {
-		q = q.Select("version, CASE WHEN version = ? THEN '' ELSE data END AS data", seen)
+	if !hotOnly {
+		q = q.Joins(payloadJoin)
+		if seen > 0 {
+			q = q.Select("id, tenant_id, user_id, session_id, version, CASE WHEN version = ? THEN '' ELSE data END AS data, "+
+				"CASE WHEN version = ? THEN '' ELSE runtime_data END AS runtime_data, CASE WHEN version = ? THEN '' ELSE p.body END AS body", seen, seen, seen)
+		} else {
+			q = q.Select("agent_collaborations.*, p.body AS body")
+		}
 	}
-	err := q.
-		Where("id = ? AND tenant_id = ? AND user_id = ? AND session_id = ?",
-			scope.ID,
-			scope.TenantID,
-			scope.UserID,
-			scope.SessionID).
-		First(&row).
-		Error
+	err := q.Where("id = ? AND tenant_id = ? AND user_id = ? AND session_id = ?", scope.ID, scope.TenantID, scope.UserID, scope.SessionID).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return row, nil, ErrScope
 	}
-	if err != nil {
+	if err != nil || seen > 0 && row.Version == seen {
 		return row, nil, err
 	}
-	if seen > 0 && row.Version == seen {
-		return row, nil, nil
-	}
-	var g Group
-	if err = json.Unmarshal([]byte(row.Data), &g); err != nil {
-		return row, nil, fmt.Errorf("decode collaboration: %w", err)
-	}
-	g.Revision = row.Version
-	return row, &g, nil
+	g, err := row.decode(hotOnly)
+	return row, g, err
 }
 
 func (s *Store) Read(ctx context.Context, scope Scope) (*Group, error) {
@@ -326,11 +344,38 @@ func (s *Store) Read(ctx context.Context, scope Scope) (*Group, error) {
 // rejecting every later mutation, including the cancellation that would end it.
 // The caller's mutation is discarded and ErrHistoryLimit is returned.
 func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) error {
+	return s.change(ctx, scope, fn, nil, false)
+}
+
+type groupSnapshot struct {
+	row   Record
+	group *Group
+}
+
+// Only lease renewals, progress and budget accounting use this path. They do not
+// consult or mutate snapshots, mail or results.
+func (s *Store) changeRuntime(ctx context.Context, scope Scope, fn func(*Group) error) error {
+	return s.change(ctx, scope, fn, nil, true)
+}
+
+func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, initial *groupSnapshot, hotOnly bool) error {
 	forceClose := false
 	for attempt := 0; attempt < 60; attempt++ {
-		row, g, err := s.read(ctx, scope)
+		var row Record
+		var g *Group
+		var err error
+		light := hotOnly && !forceClose
+		if initial != nil {
+			row, g = initial.row, initial.group
+			initial = nil
+		} else {
+			row, g, err = s.readParts(ctx, scope, 0, light)
+		}
 		if err == nil {
+			// Legacy rows are self-contained and can be upgraded in place.
+			light = light && row.RuntimeData != ""
 			before := g.StatusView()
+			oldChildren := childKeys(g)
 			previousEvents := len(g.Events)
 			parentMessageID := g.ParentMessageID
 			if forceClose {
@@ -346,6 +391,12 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 			}
 			var b []byte
 			b, err = json.Marshal(g)
+			if err == nil && light && len(b)+row.payloadBytes > maxAggregateBytes {
+				// Recheck the full aggregate before discarding or compacting
+				// history. Never write a partial snapshot to cold storage.
+				hotOnly = false
+				continue
+			}
 			if err == nil && len(b) > maxAggregateBytes {
 				if g.Status == "active" && !forceClose {
 					forceClose = true
@@ -357,23 +408,24 @@ func (s *Store) Change(ctx context.Context, scope Scope, fn func(*Group) error) 
 				}
 			}
 			if err == nil {
-				if string(b) == row.Data && g.Status == row.Status {
+				next, splitErr := splitGroup(g, len(b), light, row)
+				if splitErr != nil {
+					return splitErr
+				}
+				changed, commitErr := s.commitParts(ctx, row, next, oldChildren, childKeys(g))
+				err = commitErr
+				if errors.Is(err, ErrConflict) {
+					// A racing writer won. Retry with a new snapshot after
+					// the bounded backoff, including the original lease checks.
+					err = nil
+					changed = false
+				} else if !changed && err == nil {
 					if forceClose {
 						return ErrHistoryLimit
 					}
 					return nil
 				}
-				q := s.db.WithContext(ctx).
-					Model(&Record{}).
-					Where("id = ? AND version = ?", row.ID, row.Version).
-					Updates(map[string]any{
-						"data":       string(b),
-						"status":     g.Status,
-						"version":    row.Version + 1,
-						"updated_at": time.Now().UTC(),
-					})
-				err = q.Error
-				if err == nil && q.RowsAffected == 1 {
+				if err == nil && changed {
 					g.Revision = row.Version + 1
 					s.wakeups.committed(scope, g, previousEvents)
 					after := g.StatusView()

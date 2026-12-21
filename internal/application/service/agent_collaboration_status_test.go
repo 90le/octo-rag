@@ -3,7 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -112,4 +116,46 @@ func TestCollaborationStatusDisplaysPinnedTemplateNameOnly(t *testing.T) {
 	data, err := json.Marshal(view)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "PRIVATE_")
+}
+
+func TestCollaborationProgressPublishesCurrentNameWithoutLoadingColdData(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	streams := &statusStreams{}
+	s.BindRecovery(nil, nil, streams)
+	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "group"}
+	_, err := s.Runtime.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	_, err = s.Runtime.Spawn(ctx, scope, "spawn", "reader", "a", `{"agent":{"name":"reviewer","prompt":"PRIVATE_CONFIG"}}`, "PRIVATE_QUERY")
+	require.NoError(t, err)
+	var work collaboration.Work
+	require.NoError(t, s.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+		m := g.Members[0]
+		run := m.Runs[0]
+		run.State, run.Owner, run.Lease = "running", "owner", time.Now().Add(time.Minute)
+		run.Result.Answer = "PRIVATE_ANSWER"
+		run.Result.Usage = &collaboration.Usage{TotalTokens: 1234}
+		g.ParentMessageID = "current-parent"
+		work = collaboration.Work{Scope: scope, Member: *m, Run: *run}
+		return nil
+	}))
+	var coldReads int
+	require.NoError(t, s.db.Callback().Query().After("gorm:query").Register("test:publish", func(db *gorm.DB) {
+		if strings.Contains(db.Statement.SQL.String(), "agent_collaboration_payloads") {
+			coldReads++
+		}
+	}))
+	before := len(streams.events)
+	require.NoError(t, s.Runtime.RecordProgress(ctx, work, collaboration.Progress{Phase: "tool_running", ToolName: "lookup"}))
+	require.Zero(t, coldReads)
+	require.Len(t, streams.events, before+1)
+	require.Equal(t, "current-parent", streams.messages[before])
+	view := streams.events[before].Data
+	tasks := view["tasks"].([]collaboration.TaskStatus)
+	require.Len(t, tasks, 1)
+	require.Equal(t, "reviewer", tasks[0].DisplayName)
+	require.Equal(t, "lookup", tasks[0].Progress.ToolName)
+	require.Nil(t, tasks[0].Usage)
+	raw, err := json.Marshal(view)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "PRIVATE_")
 }

@@ -60,7 +60,7 @@ type MessageHandler struct {
 	// Prompts supplies the pending prompt of messages awaiting input. May be
 	// nil, in which case such messages carry none.
 	Prompts               interfaces.AgentPromptRepository
-	DelegatedPrompts      func(context.Context, string) (map[string][]*types.PendingPromptView, error)
+	DelegatedPrompts      func(context.Context, string, []string) (map[string][]*types.PendingPromptView, error)
 	CollaborationStatuses func(context.Context, string, []string) (map[string]json.RawMessage, error)
 }
 
@@ -101,7 +101,7 @@ func (h *MessageHandler) attachPendingPrompts(ctx context.Context, sessionID str
 		}
 	}
 	if h.DelegatedPrompts != nil {
-		if rows, err := h.DelegatedPrompts(ctx, sessionID); err == nil {
+		if rows, err := h.DelegatedPrompts(ctx, sessionID, ids); err == nil {
 			for _, m := range messages {
 				m.DelegatedPrompts = rows[m.ID]
 			}

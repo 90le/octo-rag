@@ -61,14 +61,11 @@ func collaborationPromptState(p *types.AgentPrompt) collaboration.PromptState {
 	return state
 }
 
-func (s *AgentCollaboration) reconcile(ctx context.Context, scope collaboration.Scope) error {
+func (s *AgentCollaboration) reconcile(ctx context.Context, g *collaboration.Group) error {
 	if s.broker == nil {
 		return nil
 	}
-	g, err := s.Runtime.Store.Read(ctx, scope)
-	if err != nil {
-		return err
-	}
+	scope := g.Scope
 	for _, m := range g.Members {
 		for _, v := range m.Runs {
 			if v.PromptID == "" {
@@ -422,26 +419,21 @@ func (s *AgentCollaboration) PendingPrompts(
 	ctx context.Context,
 	sessionID string,
 ) (map[string][]*types.PendingPromptView, error) {
+	return s.PromptsForMessages(ctx, sessionID, nil)
+}
+
+// PromptsForMessages limits child prompt history to the parent page.
+func (s *AgentCollaboration) PromptsForMessages(ctx context.Context, sessionID string, messageIDs []string) (map[string][]*types.PendingPromptView, error) {
 	out := map[string][]*types.PendingPromptView{}
 	if s.broker == nil {
 		return out, nil
 	}
 	caller := types.CallerFromContext(ctx)
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND session_id = ?",
-		caller.TenantID,
-		caller.UserID,
-		sessionID).Find(&rows).Error; err != nil {
+	groups, err := s.Runtime.Store.GroupsForMessages(ctx, caller.TenantID, caller.UserID, sessionID, messageIDs)
+	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		g, err := s.Runtime.Store.Read(
-			ctx,
-			collaboration.Scope{TenantID: caller.TenantID, UserID: caller.UserID, SessionID: sessionID, ID: row.ID},
-		)
-		if err != nil {
-			return nil, err
-		}
+	for _, g := range groups {
 		for _, m := range g.Members {
 			// PromptID only points to the latest wait and is cleared on completion.
 			// Read durable prompt rows to retain every decision, including older runs.
@@ -493,18 +485,12 @@ func (s *AgentCollaboration) RecoverAnswered(ctx context.Context, p *types.Agent
 	if !ok || userID == "" {
 		return false, nil
 	}
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND status = ?",
-		p.TenantID,
-		userID,
-		"active").Find(&rows).Error; err != nil {
+	scopes, err := s.Runtime.Store.ChildGroups(ctx, p.TenantID, userID, p.SessionID, []string{"active"})
+	if err != nil {
 		return false, err
 	}
-	for _, row := range rows {
-		g, err := s.Runtime.Store.Read(
-			ctx,
-			collaboration.Scope{TenantID: p.TenantID, UserID: userID, SessionID: row.SessionID, ID: row.ID},
-		)
+	for _, scope := range scopes {
+		g, err := s.Runtime.Store.Read(ctx, scope)
 		if err != nil {
 			return false, err
 		}
@@ -591,15 +577,12 @@ func (s *AgentCollaboration) StopPrompt(ctx context.Context, p *types.AgentPromp
 }
 
 func (s *AgentCollaboration) stopChildPrompt(ctx context.Context, p *types.AgentPrompt, userID string) error {
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND status IN ?",
-		p.TenantID, userID, []string{"active", "cancelling"}).Find(&rows).Error; err != nil {
+	scopes, err := s.Runtime.Store.ChildGroups(ctx, p.TenantID, userID, p.SessionID, []string{"active", "cancelling"})
+	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		if err := s.Runtime.CloseChildPrompt(ctx, collaboration.Scope{
-			TenantID: p.TenantID, UserID: userID, SessionID: row.SessionID, ID: row.ID,
-		}, p.SessionID, p.AssistantMessageID, p.ID, p.Status); err != nil {
+	for _, scope := range scopes {
+		if err := s.Runtime.CloseChildPrompt(ctx, scope, p.SessionID, p.AssistantMessageID, p.ID, p.Status); err != nil {
 			return err
 		}
 	}

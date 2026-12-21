@@ -365,7 +365,7 @@ func TestInterruptedChildPromptIsCleanedEvenAfterFollowup(t *testing.T) {
 	require.NoError(t, s.Runtime.Interrupt(ctx, scope, id, ""))
 	_, err = s.Runtime.Send(ctx, scope, "followup", id, "second", "", true)
 	require.NoError(t, err)
-	require.NoError(t, s.reconcile(ctx, scope))
+	require.NoError(t, reconcilePersistedGroup(ctx, s, scope))
 	p, err := broker.Store().Get(ctx, "old-prompt")
 	require.NoError(t, err)
 	require.Equal(t, types.AgentPromptCanceled, p.Status)
@@ -484,13 +484,13 @@ func TestInterruptedChildCancellationClosesOnlyItsPromptAndRetriesDelivery(t *te
 				)
 			}
 			require.NoError(t, s.Runtime.Interrupt(ctx, scope, "canceled", ""))
-			require.ErrorContains(t, s.reconcile(ctx, scope), "stream temporarily unavailable")
+			require.ErrorContains(t, reconcilePersistedGroup(ctx, s, scope), "stream temporarily unavailable")
 			g, err = s.Runtime.Store.Read(ctx, scope)
 			require.NoError(t, err)
 			require.NotEmpty(t, g.Members[0].Runs[0].PromptID, "keep delivery pending across retry/restart")
 			streams.fail = false
-			require.NoError(t, s.reconcile(ctx, scope))
-			require.NoError(t, s.reconcile(ctx, scope))
+			require.NoError(t, reconcilePersistedGroup(ctx, s, scope))
+			require.NoError(t, reconcilePersistedGroup(ctx, s, scope))
 			var promptEvents []interfaces.StreamEvent
 			for _, evt := range streams.events {
 				if evt.Type != types.ResponseType("collaboration_status") {
@@ -820,4 +820,12 @@ func TestCollaborationPromptStateUsesBrokerDecisionOnly(t *testing.T) {
 	projection := collaborationPromptState(p)
 	require.Empty(t, projection.Decision)
 	require.Empty(t, projection.Tool)
+}
+
+func reconcilePersistedGroup(ctx context.Context, s *AgentCollaboration, scope collaboration.Scope) error {
+	g, err := s.Runtime.Store.Read(ctx, scope)
+	if err != nil {
+		return err
+	}
+	return s.reconcile(ctx, g)
 }

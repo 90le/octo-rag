@@ -79,7 +79,7 @@ func TestAutomationDelegatedExecutionKeepsIdentity(t *testing.T) {
 
 func TestAutomationCancelStopsDelegationAndRecovery(t *testing.T) {
 	f := newAutomationFixture(t)
-	require.NoError(t, f.db.AutoMigrate(&collaboration.Record{}))
+	require.NoError(t, f.db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	delegated := NewAgentCollaboration(f.db, f.agents, f.messages, f.users, f.members, f.svc.tenants)
 	f.svc.StopDelegation = delegated.StopOwned
 	a := f.create(t, types.AutomationPatch{})

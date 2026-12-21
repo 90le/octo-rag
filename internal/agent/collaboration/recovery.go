@@ -305,7 +305,7 @@ func (r *Runtime) RecordProgress(ctx context.Context, w Work, p Progress) error 
 	p.ToolName = truncate(p.ToolName, 128)
 	p.ToolCallID = truncate(p.ToolCallID, 128)
 	p.UpdatedAt = time.Now()
-	return r.changeWork(ctx, w, func(_ *Group, v *Run) error {
+	return r.applyRunnable(ctx, w, r.Store.changeRuntime, func(_ *Group, _ *Member, v *Run) error {
 		v.Progress = &p
 		if p.ToolName != "" || p.Phase == "tool_running" {
 			v.ToolStarted = true

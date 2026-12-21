@@ -24,16 +24,17 @@ func (s *AgentCollaboration) publishStatus(ctx context.Context, g *collaboration
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	// Read again to fence a parent takeover and to coalesce concurrent commits.
-	current, err := s.Runtime.Store.Read(ctx, g.Scope)
-	if err != nil || current.Scope != g.Scope || current.LocalOwner != "" || isChannelCollaborationScope(current.Scope) {
+	if isChannelCollaborationScope(g.Scope) {
 		return
 	}
-	view := collaborationStatusView(current)
-	messageID := current.ParentMessageID
-	if messageID == "" {
-		messageID = current.Scope.ID
+	view, messageID, err := s.Runtime.Store.ReadWebStatus(ctx, g.Scope)
+	if err != nil {
+		return
 	}
-	_ = s.streams.AppendEvent(ctx, current.Scope.SessionID, messageID, interfaces.StreamEvent{
+	if messageID == "" {
+		messageID = g.Scope.ID
+	}
+	_ = s.streams.AppendEvent(ctx, g.Scope.SessionID, messageID, interfaces.StreamEvent{
 		ID:   fmt.Sprintf("collaboration:%s:%d", view.GroupID, view.Revision),
 		Type: types.ResponseType("collaboration_status"), Timestamp: time.Now(),
 		Data: map[string]interface{}{
@@ -71,30 +72,20 @@ func (s *AgentCollaboration) HistoryStatuses(
 	for _, id := range messageIDs {
 		wanted[id] = true
 	}
-	var rows []collaboration.Record
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND session_id = ?",
-		caller.TenantID,
-		caller.UserID,
-		sessionID).Find(&rows).Error; err != nil {
+	groups, err := s.Runtime.Store.GroupsForMessages(ctx, caller.TenantID, caller.UserID, sessionID, messageIDs)
+	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		var g collaboration.Group
-		if err := json.Unmarshal([]byte(row.Data), &g); err != nil {
-			return nil, err
-		}
-		scope := collaboration.Scope{TenantID: caller.TenantID, UserID: caller.UserID, SessionID: sessionID, ID: row.ID}
-		if g.Scope != scope || g.LocalOwner != "" || isChannelCollaborationScope(scope) ||
-			len(g.Members) == 0 || (!wanted[row.ID] && !wanted[g.ParentMessageID]) {
+	for _, g := range groups {
+		if g.LocalOwner != "" || isChannelCollaborationScope(g.Scope) || len(g.Members) == 0 || (!wanted[g.Scope.ID] && !wanted[g.ParentMessageID]) {
 			continue
 		}
-		g.Revision = row.Version
-		view, err := json.Marshal(collaborationStatusView(&g))
+		view, err := json.Marshal(collaborationStatusView(g))
 		if err != nil {
 			return nil, err
 		}
-		if wanted[row.ID] {
-			out[row.ID] = view
+		if wanted[g.Scope.ID] {
+			out[g.Scope.ID] = view
 		}
 		if wanted[g.ParentMessageID] {
 			out[g.ParentMessageID] = view
@@ -105,7 +96,7 @@ func (s *AgentCollaboration) HistoryStatuses(
 
 // Streams and message history can outlive a role change. They never carry usage.
 func collaborationStatusView(g *collaboration.Group) collaboration.StatusSnapshot {
-	return nameCollaborationTasks(g, g.StatusView())
+	return g.NamedStatus(g.StatusView())
 }
 
 // projectDelegatedUsage leaves the stored message and the resuming worker's
@@ -128,30 +119,4 @@ func projectDelegatedUsage(ctx context.Context, session *types.Session, messages
 		}
 	}
 	return out
-}
-
-// Template tasks use their pinned display name; temporary workers use the task name.
-// Decode only the public name; never expose the rest of the template snapshot.
-func nameCollaborationTasks(g *collaboration.Group, view collaboration.StatusSnapshot) collaboration.StatusSnapshot {
-	for i := range view.Tasks {
-		for _, member := range g.Members {
-			if member.ID != view.Tasks[i].ID {
-				continue
-			}
-			var label struct {
-				Inherited json.RawMessage `json:"inherited"`
-				Agent     struct {
-					Name string `json:"name"`
-				} `json:"agent"`
-			}
-			if json.Unmarshal([]byte(member.ConfigJSON), &label) == nil {
-				view.Tasks[i].DisplayName = label.Agent.Name
-				if len(label.Inherited) > 0 && string(label.Inherited) != "null" {
-					view.Tasks[i].DisplayName = member.Name
-				}
-			}
-			break
-		}
-	}
-	return view
 }

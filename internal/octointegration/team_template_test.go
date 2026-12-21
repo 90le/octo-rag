@@ -132,7 +132,7 @@ func TestTeamTemplateWebCollaborationExecution(t *testing.T) {
 	rawDB, err := s.db.DB()
 	require.NoError(t, err)
 	rawDB.SetMaxOpenConns(1)
-	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}))
+	require.NoError(t, s.db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	require.NoError(t, s.db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS active_parent ON agent_collaborations(tenant_id,user_id,session_id) WHERE status IN ('active','cancelling')").Error)
 	for i := range expert.Grants {
 		if expert.Grants[i].UserID == "editor" {

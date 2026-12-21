@@ -21,7 +21,7 @@ func collaborationTools(t *testing.T) (*ToolRegistry, *collaboration.Binding, co
 	sql, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sql.Close() })
-	require.NoError(t, db.AutoMigrate(&collaboration.Record{}))
+	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	scope := collaboration.Scope{TenantID: 1, UserID: "u", SessionID: "s", ID: "g"}
 	store := collaboration.NewStore(db)
 	require.NoError(t, store.Ensure(context.Background(), scope))
