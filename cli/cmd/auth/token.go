@@ -130,6 +130,10 @@ func runToken(f *cmdutil.Factory, fopts *cmdutil.FormatOptions) error {
 		return cmdutil.Wrapf(cmdutil.CodeLocalKeychainDenied, err, "init secrets store")
 	}
 
+	if err := cmdutil.CheckProfileCredentials(store, ctx, profileName); err != nil {
+		return err
+	}
+
 	// Resolve the stored credential. Prefer bearer (JWT) when both refs
 	// are present - JWT is the more capable mode and what `buildClient`
 	// uses for the Authorization header (see factory.go buildClient).

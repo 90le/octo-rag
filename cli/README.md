@@ -276,6 +276,14 @@ previous refresh token or clears the unusable credentials. Log in again
 before using the replacement account. Logout and profile removal keep
 the profile references when cleanup fails so you can retry safely.
 
+Stored credentials are bound to their original backend and slot. If the
+keyring becomes unavailable or a different backend is selected, restore
+the original storage before using the profile. Interactive login saves a
+`login_pending` flag before replacing credentials. If the final profile
+write fails, the CLI blocks use, export and refresh of those credentials.
+Restore write access, then run `octo-rag auth login` again or use
+`octo-rag auth logout` to clear the incomplete login.
+
 To remove a profile's stored credentials:
 
 ```bash

@@ -129,7 +129,7 @@ func TestFileStoreFailedCommitPreservesLegacyFilesAndCleansTemp(t *testing.T) {
 	for _, key := range []string{"access", "refresh"} {
 		require.NoError(t, s.Set("demo", key, "old-"+key))
 	}
-	// A directory in place of the destination forces rename to fail,
+	// A directory in place of the destination must fail before migration,
 	// including when tests run with elevated filesystem privileges.
 	require.NoError(t, os.Mkdir(s.path("demo", pairFile), 0o700))
 	require.Error(t, s.SetTokenPair("demo", "new-access", "new-refresh"))
@@ -177,4 +177,22 @@ func TestDeleteTokenPairCannotReactivateLegacyCredential(t *testing.T) {
 	got, err := s.Get("demo", "refresh")
 	require.NoError(t, err)
 	require.Equal(t, "current-refresh", got)
+}
+
+func TestTokenPairCleanupFailurePreservesAccount(t *testing.T) {
+	testutil.XDGTempDir(t)
+	s, err := NewFileStore()
+	require.NoError(t, err)
+	require.NoError(t, s.SetTokenPair("demo", "old-access", "old-refresh"))
+	dir := s.path("demo", "refresh")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "block"), nil, 0o600))
+	require.Error(t, s.SetTokenPair("demo", "replacement-access", "replacement-refresh"))
+	reopened, err := NewFileStore()
+	require.NoError(t, err)
+	for _, key := range []string{"access", "refresh"} {
+		got, err := reopened.Get("demo", key)
+		require.NoError(t, err)
+		require.Equal(t, "old-"+key, got)
+	}
 }

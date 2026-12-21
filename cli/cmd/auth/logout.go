@@ -148,6 +148,7 @@ func runLogout(opts *LogoutOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		// `auth login`. Deleting the profile entirely is `profile remove`'s job;
 		// that clean logout(who)/remove(what) split matches gh / lark.
 		p := cfg.Profiles[name]
+		p.LoginPending = false
 		p.APIKeyRef = ""
 		p.TokenRef = ""
 		p.RefreshRef = ""

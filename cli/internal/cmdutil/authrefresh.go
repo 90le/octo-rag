@@ -69,6 +69,10 @@ func RefreshAndPersist(ctx context.Context, store secrets.Store, refresher Refre
 	return resp.AccessToken, nil
 }
 
+// ErrLoginCleanup marks a partial keyring login whose rollback could not
+// be verified. The pending profile must remain blocked in this case.
+var ErrLoginCleanup = errors.New("login cleanup incomplete")
+
 // PersistLoginTokens replaces credentials during interactive login. Unlike
 // a rotation, a replacement can belong to a different user.
 func PersistLoginTokens(store secrets.Store, profile, access, refresh string) error {
@@ -117,6 +121,7 @@ func persistTokens(store secrets.Store, profile, access, refresh string, rotatin
 			// If restoration is unavailable, retire both slots. Don't tell
 			// the caller to refresh a potentially mixed account.
 			if cleanup := deleteTokenPair(store, profile); cleanup != nil {
+				failure.Cause = ErrLoginCleanup
 				return failure.WithHint("Credential cleanup failed. Do not use this profile until the keyring has been cleared and you have logged in again.")
 			}
 		}
@@ -125,25 +130,47 @@ func persistTokens(store secrets.Store, profile, access, refresh string, rotatin
 	return nil
 }
 
-// ClearProfileSecrets removes referenced credentials before logout or
-// profile removal drops the references required for a retry.
-func ClearProfileSecrets(store secrets.Store, p config.Profile, profile string) error {
-	failure := NewError(CodeLocalKeychainDenied, "could not remove stored credentials").
-		WithHint("Restore credential storage access and retry the original command with explicit confirmation.")
+// CheckProfileStore rejects implicit changes of backend or slot. Login
+// and cleanup can use this check to repair an interrupted replacement.
+func CheckProfileStore(store secrets.Store, p config.Profile, profile string) error {
 	// A failed keyring probe can select the file fallback (or vice versa).
 	// A missing slot in that other backend proves nothing about the original.
 	// Only compare known backend schemes; custom stores own their references.
+	known := func(s string) bool { return strings.HasPrefix(s, "keychain://") || strings.HasPrefix(s, "file://") }
 	for key, ref := range map[string]string{"access": p.TokenRef, "refresh": p.RefreshRef, "api_key": p.APIKeyRef} {
 		if ref == "" {
 			continue
 		}
 		active := store.Ref(profile, key)
-		if (strings.HasPrefix(ref, "keychain://") && strings.HasPrefix(active, "file://")) ||
-			(strings.HasPrefix(ref, "file://") && strings.HasPrefix(active, "keychain://")) {
+		if known(ref) && known(active) && ref != active {
 			return NewError(CodeLocalKeychainDenied, "the original credential store is unavailable").
 				WithHint("Restore the original keyring or file storage before retrying this command.")
 		}
 	}
+	return nil
+}
+
+// CheckProfileCredentials is required before any stored credential is
+// loaded, exported or exchanged, including a transport's automatic retry.
+func CheckProfileCredentials(store secrets.Store, p config.Profile, profile string) error {
+	if err := CheckProfileStore(store, p, profile); err != nil {
+		return err
+	}
+	if p.LoginPending {
+		return NewError(CodeLocalKeychainDenied, "credential replacement did not complete").
+			WithHint(identity.Text("run `octo-rag auth login` again or clear the profile with `octo-rag auth logout`"))
+	}
+	return nil
+}
+
+// ClearProfileSecrets removes referenced credentials before logout or
+// profile removal drops the references required for a retry.
+func ClearProfileSecrets(store secrets.Store, p config.Profile, profile string) error {
+	if err := CheckProfileStore(store, p, profile); err != nil {
+		return err
+	}
+	failure := NewError(CodeLocalKeychainDenied, "could not remove stored credentials").
+		WithHint("Restore credential storage access and retry the original command with explicit confirmation.")
 	if p.TokenRef != "" || p.RefreshRef != "" {
 		if err := deleteTokenPair(store, profile); err != nil {
 			return failure

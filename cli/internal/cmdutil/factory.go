@@ -162,6 +162,9 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 	if err != nil {
 		return nil, Wrapf(CodeLocalKeychainDenied, err, "init secrets store")
 	}
+	if err := CheckProfileCredentials(store, prof, profileName); err != nil {
+		return nil, err
+	}
 	// Only fetch the secrets the profile actually references. Skipping the
 	// unused fetch avoids a `security` exec (macOS) / DBus call (Linux) per
 	// authenticated invocation.
@@ -189,6 +192,19 @@ func buildClient(f *Factory) (*sdk.Client, error) {
 	// them propagates as auth.unauthenticated for the caller to handle.
 	if prof.TokenRef != "" && prof.RefreshRef != "" {
 		refreshFn := func(rctx context.Context) (string, error) {
+			// A long-running MCP process may outlive a logout or re-login.
+			latest, err := f.Config()
+			if err != nil {
+				return "", err
+			}
+			current, ok := latest.Profiles[profileName]
+			if !ok || current != prof {
+				return "", NewError(CodeLocalKeychainDenied, "profile changed since the client was opened").
+					WithHint("Reopen the client with the intended profile.")
+			}
+			if err := CheckProfileCredentials(store, current, profileName); err != nil {
+				return "", err
+			}
 			return refreshAccessToken(rctx, store, prof.Host, profileName)
 		}
 		opts = append(opts, sdk.WithTransport(

@@ -90,14 +90,41 @@ func (f *FileStore) SetTokenPair(profile, access, refresh string) error {
 	if access == "" && refresh == "" {
 		return errors.New("empty token pair")
 	}
-	data, err := json.Marshal(tokenPair{Access: access, Refresh: refresh})
+	// Migration first publishes the previous generation. If deleting an
+	// obsolete slot fails, readers still see the original account. A failed
+	// final rename likewise leaves that generation intact.
+	path := f.path(profile, pairFile)
+	if info, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		var old tokenPair
+		for key, dst := range map[string]*string{"access": &old.Access, "refresh": &old.Refresh} {
+			data, readErr := os.ReadFile(f.path(profile, key))
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return readErr
+			}
+			*dst = string(data)
+		}
+		if old.Access != "" || old.Refresh != "" {
+			if err := old.write(path); err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		return err
+	} else if !info.Mode().IsRegular() {
+		return errors.New("invalid token pair destination")
+	}
+	if err := f.removeLegacyTokens(profile); err != nil {
+		return err
+	}
+	return (tokenPair{Access: access, Refresh: refresh}).write(path)
+}
+
+func (pair tokenPair) write(path string) error {
+	data, err := json.Marshal(pair)
 	if err != nil {
 		return err
 	}
-	if err = xdg.WriteAtomic(f.path(profile, pairFile), data); err != nil {
-		return err
-	}
-	return f.removeLegacyTokens(profile)
+	return xdg.WriteAtomic(path, data)
 }
 
 func (f *FileStore) removeLegacyTokens(profile string) error {

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -145,6 +146,13 @@ func resolveActiveProfile(f *cmdutil.Factory) (name, host string, err error) {
 		return "", "", cmdutil.NewError(cmdutil.CodeLocalConfigCorrupt,
 			fmt.Sprintf("profile %q has no host", active))
 	}
+	store, err := f.Secrets()
+	if err != nil {
+		return "", "", err
+	}
+	if err := cmdutil.CheckProfileStore(store, prof, active); err != nil {
+		return "", "", err
+	}
 	return active, prof.Host, nil
 }
 
@@ -255,8 +263,11 @@ func persistAPIKey(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.
 		return err
 	}
 	warnOnFileFallback(store)
-	if err := store.Set(opts.Profile, "api_key", opts.APIKey); err != nil {
-		return cmdutil.Wrapf(cmdutil.CodeLocalKeychainDenied, err, "save api key")
+	persist := func() error {
+		if err := store.Set(opts.Profile, "api_key", opts.APIKey); err != nil {
+			return cmdutil.NewError(cmdutil.CodeLocalKeychainDenied, "save api key").WithHint(identity.Text("restore credential storage access and run `octo-rag auth login --with-token` again"))
+		}
+		return nil
 	}
 	// Switching credential mode: this profile is now an API-key profile, so
 	// any leftover JWT refs (from a prior password login) are stale. Set the
@@ -268,7 +279,7 @@ func persistAPIKey(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.
 		prof.RefreshRef = ""
 		applyUser(prof, user)
 	}
-	return saveProfileRef(opts, fopts, f, mutate, ModeAPIKey, user)
+	return saveProfileRef(opts, fopts, f, store, mutate, persist, ModeAPIKey, user)
 }
 
 // persistJWT saves access + refresh tokens and writes the profile.
@@ -278,8 +289,8 @@ func persistJWT(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		return err
 	}
 	warnOnFileFallback(store)
-	if err := cmdutil.PersistLoginTokens(store, opts.Profile, resp.Token, resp.RefreshToken); err != nil {
-		return err
+	persist := func() error {
+		return cmdutil.PersistLoginTokens(store, opts.Profile, resp.Token, resp.RefreshToken)
 	}
 	// Switching to a JWT profile: set token refs and drop any stale api-key
 	// ref; keep Host + existing User/TenantID (merged in saveProfileRef via applyUser).
@@ -292,7 +303,7 @@ func persistJWT(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Fac
 		prof.APIKeyRef = ""
 		applyUser(prof, resp.User)
 	}
-	return saveProfileRef(opts, fopts, f, mutate, ModeBearer, resp.User)
+	return saveProfileRef(opts, fopts, f, store, mutate, persist, ModeBearer, resp.User)
 }
 
 // applyUser overwrites prof.User / prof.TenantID only when the server actually
@@ -323,25 +334,68 @@ type loginResult struct {
 	TenantID uint64 `json:"tenant_id,omitempty"`
 }
 
-// saveProfileRef MERGES the new credential refs into the EXISTING profile
-// record and prints success. The active profile already exists (created via
-// `profile add`, carrying Host and possibly User/TenantID); mutate sets only
-// the credential refs + any server-returned user, so re-login never clobbers
-// the host or wipes an existing user. cfg.CurrentProfile is left untouched -
-// `auth login` authenticates the already-active profile, it doesn't switch.
-func saveProfileRef(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Factory, mutate func(*config.Profile), mode string, user *sdk.AuthUser) error {
+// saveProfileRef publishes a fail-closed marker before the credentials.
+// A crash or failure on the final config write must not authorize the new
+// user's secret under the previous profile identity.
+func saveProfileRef(opts *LoginOptions, fopts *cmdutil.FormatOptions, f *cmdutil.Factory,
+	store secrets.Store, mutate func(*config.Profile), persist func() error, mode string, user *sdk.AuthUser,
+) error {
 	cfg, err := f.Config()
 	if err != nil {
 		return err
 	}
-	if cfg.Profiles == nil {
-		cfg.Profiles = map[string]config.Profile{}
+	old, exists := cfg.Profiles[opts.Profile]
+	if !exists || (opts.Host != "" && old.Host != opts.Host) {
+		return cmdutil.NewError(cmdutil.CodeLocalConfigCorrupt, "login target changed").WithHint(identity.Text("select the intended profile and run `octo-rag auth login` again"))
 	}
-	prof := cfg.Profiles[opts.Profile] // existing record (Host, User, TenantID)
-	mutate(&prof)
-	cfg.Profiles[opts.Profile] = prof
+	if err := cmdutil.CheckProfileStore(store, old, opts.Profile); err != nil {
+		return err
+	}
+	next := old
+	mutate(&next)
+	next.LoginPending = false
+	pending := old
+	pending.LoginPending = true
+	// Retain both possible sets of references for logout after interruption.
+	if next.TokenRef != "" {
+		pending.TokenRef = next.TokenRef
+	}
+	if next.RefreshRef != "" {
+		pending.RefreshRef = next.RefreshRef
+	}
+	if next.APIKeyRef != "" {
+		pending.APIKeyRef = next.APIKeyRef
+	}
+	cfg.Profiles[opts.Profile] = pending
 	if err := config.Save(cfg); err != nil {
-		return cmdutil.Wrapf(cmdutil.CodeLocalFileIO, err, "save config")
+		cfg.Profiles[opts.Profile] = old
+		return cmdutil.Wrapf(cmdutil.CodeLocalFileIO, err, "prepare login")
+	}
+	if err := persist(); err != nil {
+		if !errors.Is(err, cmdutil.ErrLoginCleanup) {
+			cfg.Profiles[opts.Profile] = old
+			if restoreErr := config.Save(cfg); restoreErr != nil {
+				cfg.Profiles[opts.Profile] = pending
+				return cmdutil.NewError(cmdutil.CodeLocalFileIO, "could not restore login state").WithHint(identity.Text("restore config access and run `octo-rag auth login` again"))
+			}
+		}
+		return err
+	}
+	// On a mode change, remove only the superseded mode. If cleanup fails
+	// the pending profile still names both stores for a retry or logout.
+	var obsolete config.Profile
+	if next.APIKeyRef != "" {
+		obsolete.TokenRef, obsolete.RefreshRef = old.TokenRef, old.RefreshRef
+	} else {
+		obsolete.APIKeyRef = old.APIKeyRef
+	}
+	if err := cmdutil.ClearProfileSecrets(store, obsolete, opts.Profile); err != nil {
+		return err
+	}
+	cfg.Profiles[opts.Profile] = next
+	if err := config.Save(cfg); err != nil {
+		cfg.Profiles[opts.Profile] = pending
+		return cmdutil.NewError(cmdutil.CodeLocalFileIO, "could not finish login").WithHint(identity.Text("restore config access and run `octo-rag auth login` again"))
 	}
 	if fopts.WantsJSON() {
 		// mode reflects the credential actually stored (passed by the caller),

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -315,5 +317,149 @@ func TestLoginAccessFailureNeverMixesPrincipals(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, profile, cfg.Profiles["demo"])
 		})
+	}
+}
+
+func TestProfileStoreMismatchBlocksLoginExportAndRefresh(t *testing.T) {
+	for _, tc := range []struct{ name, source, active string }{
+		{"file to keyring", "file://", "keychain://"},
+		{"keyring to file", "keychain://", "file://"},
+		{"different file slot", "file://other/", "file://"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := iostreams.SetForTest(t)
+			f, mem := newTestFactoryWithConfig(t, scriptedPrompter{})
+			store := &simulatedBackend{MemStore: mem, scheme: tc.active}
+			f.Secrets = func() (secrets.Store, error) { return store, nil }
+			profile := config.Profile{Host: "https://example.test", TokenRef: tc.source + "demo/access", RefreshRef: tc.source + "demo/refresh"}
+			seedActiveProfile(t, "demo", profile)
+			require.NoError(t, store.Set("demo", "access", "other-account"))
+			require.NoError(t, store.Set("demo", "refresh", "other-refresh"))
+			fopts := &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}
+			login := &fakeLoginService{resp: &sdk.LoginResponse{Success: true, Token: "next-account", RefreshToken: "next-refresh"}}
+			refresh := &fakeRefreshService{}
+			for _, err := range []error{
+				runToken(f, fopts),
+				runRefresh(t.Context(), &RefreshOptions{}, fopts, f, stubSvc(refresh)),
+				runLogin(t.Context(), &LoginOptions{Email: "requested", Password: "synthetic"}, fopts, f, login),
+				persistAPIKey(&LoginOptions{Profile: "demo", Host: profile.Host, APIKey: "synthetic"}, fopts, f, nil),
+				persistJWT(&LoginOptions{Profile: "demo", Host: profile.Host}, fopts, f, login.resp),
+			} {
+				require.Error(t, err)
+				require.Equal(t, cmdutil.CodeLocalKeychainDenied, cmdutil.AsError(err).Code)
+			}
+			require.Empty(t, login.got.email)
+			require.Empty(t, refresh.gotTok)
+			require.Empty(t, out.String())
+			got, err := mem.Get("demo", "access")
+			require.NoError(t, err)
+			require.Equal(t, "other-account", got)
+			cfg, err := config.Load()
+			require.NoError(t, err)
+			require.Equal(t, profile, cfg.Profiles["demo"])
+		})
+	}
+}
+
+// Change the config destination after the secret write. The config that
+// survives a process restart must still block consuming the replacement.
+type interruptedLoginStore struct {
+	*secrets.MemStore
+	after func()
+}
+
+func (s *interruptedLoginStore) Set(profile, key, value string) error {
+	if err := s.MemStore.Set(profile, key, value); err != nil {
+		return err
+	}
+	if key == "access" || key == "api_key" {
+		s.after()
+	}
+	return nil
+}
+
+func TestInterruptedProfileSaveBlocksCredentialsUntilRecovery(t *testing.T) {
+	for _, mode := range []string{"jwt", "api_key"} {
+		t.Run(mode, func(t *testing.T) {
+			out, _ := iostreams.SetForTest(t)
+			f, mem := newTestFactoryWithConfig(t, scriptedPrompter{})
+			root := os.Getenv("XDG_CONFIG_HOME")
+			blocked := filepath.Join(root, "blocked")
+			require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+			first := config.Profile{Host: "https://example.test", User: "previous", TokenRef: mem.Ref("demo", "access"), RefreshRef: mem.Ref("demo", "refresh")}
+			require.NoError(t, mem.Set("demo", "access", "previous-access"))
+			require.NoError(t, mem.Set("demo", "refresh", "previous-refresh"))
+			seedActiveProfile(t, "demo", first)
+			store := &interruptedLoginStore{MemStore: mem, after: func() { t.Setenv("XDG_CONFIG_HOME", blocked) }}
+			f.Secrets = func() (secrets.Store, error) { return store, nil }
+			opts := &LoginOptions{Host: first.Host, Profile: "demo", APIKey: "replacement-key"}
+			format := &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}
+			resp := &sdk.LoginResponse{Token: "replacement-access", RefreshToken: "replacement-refresh", User: &sdk.AuthUser{Email: "next"}}
+			var err error
+			if mode == "jwt" {
+				err = persistJWT(opts, format, f, resp)
+			} else {
+				err = persistAPIKey(opts, format, f, resp.User)
+			}
+			require.Error(t, err)
+			require.Equal(t, cmdutil.CodeLocalFileIO, cmdutil.AsError(err).Code)
+			t.Setenv("XDG_CONFIG_HOME", root)
+			cfg, err := config.Load()
+			require.NoError(t, err)
+			require.True(t, cfg.Profiles["demo"].LoginPending)
+			require.Equal(t, "previous", cfg.Profiles["demo"].User)
+			file, err := config.Path()
+			require.NoError(t, err)
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "replacement-")
+			require.Error(t, runToken(f, format))
+			refresh := &fakeRefreshService{}
+			require.Error(t, runRefresh(t.Context(), &RefreshOptions{}, format, f, stubSvc(refresh)))
+			require.Empty(t, refresh.gotTok)
+			require.Empty(t, out.String())
+			store.after = func() {}
+			if mode == "jwt" {
+				require.NoError(t, persistJWT(opts, format, f, resp))
+				cfg, err = config.Load()
+				require.NoError(t, err)
+				require.False(t, cfg.Profiles["demo"].LoginPending)
+				require.Equal(t, "next", cfg.Profiles["demo"].User)
+				require.NoError(t, runToken(f, format))
+			} else {
+				require.NoError(t, runLogout(&LogoutOptions{Yes: true}, format, f))
+				cfg, err = config.Load()
+				require.NoError(t, err)
+				require.False(t, cfg.Profiles["demo"].LoginPending)
+				for _, key := range []string{"access", "refresh", "api_key"} {
+					_, err = mem.Get("demo", key)
+					require.ErrorIs(t, err, secrets.ErrNotFound)
+				}
+			}
+		})
+	}
+}
+
+func TestModeChangeRetiresOnlyPreviousCredentials(t *testing.T) {
+	_, _ = iostreams.SetForTest(t)
+	f, mem := newTestFactoryWithConfig(t, scriptedPrompter{})
+	opts := &LoginOptions{Profile: "demo", Host: "https://example.test", APIKey: "api-value"}
+	seedActiveProfile(t, opts.Profile, config.Profile{Host: opts.Host})
+	format := &cmdutil.FormatOptions{Mode: cmdutil.FormatJSON}
+	for _, mode := range []string{"jwt", "jwt", "api", "api", "jwt"} {
+		if mode == "jwt" {
+			require.NoError(t, persistJWT(opts, format, f, &sdk.LoginResponse{Token: "access-value", RefreshToken: "refresh-value"}))
+		} else {
+			require.NoError(t, persistAPIKey(opts, format, f, nil))
+		}
+		for _, key := range []string{"access", "refresh", "api_key"} {
+			got, err := mem.Get(opts.Profile, key)
+			if (key == "api_key") == (mode == "api") {
+				require.NoError(t, err)
+				require.NotEmpty(t, got)
+			} else {
+				require.ErrorIs(t, err, secrets.ErrNotFound)
+			}
+		}
 	}
 }

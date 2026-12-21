@@ -109,6 +109,7 @@ func TestPersistJWT_StoresBothTokens(t *testing.T) {
 		Host:    "https://x",
 		Profile: "p",
 	}
+	seedActiveProfile(t, opts.Profile, config.Profile{Host: opts.Host})
 	resp := &sdk.LoginResponse{
 		Token:        "jwt-acc",
 		RefreshToken: "jwt-ref",
