@@ -214,8 +214,10 @@ watch(
   ([visible]) => {
     if (!visible) return
     const sessionId = props.sessionId
-    void chatResources.ensureSandboxConfigs().finally(() => {
+    void chatResources.ensureSandboxConfigs().then(() => {
       if (canUseRuntime(sessionId)) sandboxConfigsReady.value = true
+    }).catch(() => {
+      if (canUseRuntime(sessionId)) sandboxConfigsReady.value = false
     })
   },
   { immediate: true },

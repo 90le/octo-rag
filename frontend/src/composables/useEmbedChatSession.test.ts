@@ -80,6 +80,8 @@ test('embedded history remains retryable after a transient page failure', async 
             shouldShowGlobalTypingIndicator: vue.computed(() => false),
             handleMsgList: async () => {},
             processStreamChunk: () => {},
+            clearReplaySegments: () => {},
+            finishStreamError: () => {},
             prepareForNewOutgoingMessage: () => {},
             markInFlightAssistantStopped: () => {},
           }),

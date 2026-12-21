@@ -719,8 +719,9 @@ async function syncInstalledSkills(force = false, preserveSelection = false) {
   const configId = skillTargetId.value
   // The editor only edits this workspace's agents, so the sandbox config is
   // local and needs no source-workspace scope.
-  await editorResources.ensureSkills(configId, undefined, force)
   try {
+    await editorResources.ensureSkills(configId, undefined, force)
+    if (generation !== skillRequest) return
     const [_, rows] = await Promise.all([editorResources.ensureSkillCatalog(force), owner ? listAgentSkillGrants(owner) : null])
     if (generation !== skillRequest) return
     skillGrants.value = (rows?.data ?? []).filter(row => row.agent_id === owner)
@@ -733,6 +734,7 @@ async function syncInstalledSkills(force = false, preserveSelection = false) {
   } catch {
     if (generation !== skillRequest) return
     catalogReady.value = false
+    if (props.visible) MessagePlugin.warning(t('agentEditor.partialLoad'))
   }
   if (!preserveSelection) pruneSelectedSkills()
 }
@@ -2007,8 +2009,9 @@ watch(() => props.visible, async (val) => {
     savedAgent.value = null;
     currentSection.value = resolveEditorSection(props.initialSection);
     // 先加载依赖数据（包括默认配置）
-    await loadDependencies();
+    const complete = await loadDependencies();
     if (generation !== editorInitializationGeneration || !props.visible) return;
+    if (!complete) MessagePlugin.warning(t('agentEditor.partialLoad'));
 
     if (props.mode === 'edit' && !props.agent?.id) throw new Error('Agent not available');
     if (props.mode === 'edit' && props.agent) {
@@ -2553,12 +2556,14 @@ const notifyAllowedToolsWarnings = (warnings?: AllowedToolsWarnings) => {
 
 // 加载依赖数据（复用空间级缓存，避免重复请求）
 const loadDependencies = async () => {
-  await Promise.all([
+  const [, , editorLoaded, optional] = await Promise.all([
     chatResources.ensureModels(),
     chatResources.ensureKnowledgeBases(),
-    chatResources.ensureWebSearchProviders(),
-    chatResources.ensureSandboxConfigs(),
     editorResources.prefetchAgentEditorDeps(),
+    Promise.allSettled([
+      chatResources.ensureWebSearchProviders(),
+      chatResources.ensureSandboxConfigs(),
+    ]),
   ]);
 
   if (chatResources.allModels.length > 0) {
@@ -2590,6 +2595,7 @@ const loadDependencies = async () => {
   if (rc?.vector_threshold !== undefined) defaultVectorThreshold.value = rc.vector_threshold;
   if (rc?.rerank_top_k) defaultRerankTopK.value = rc.rerank_top_k;
   if (rc?.rerank_threshold !== undefined) defaultRerankThreshold.value = rc.rerank_threshold;
+  return editorLoaded && optional.every(result => result.status === 'fulfilled');
 };
 
 // 跳转到模型管理页面添加模型

@@ -322,6 +322,7 @@ export interface WorkFinishedEventData {
 }
 
 export interface ErrorEventData {
+  terminal?: boolean
   stage?: string
   error?: string
   error_code?: string
@@ -960,6 +961,7 @@ export interface ChatTimelineEvent extends Record<string, unknown> {
  * `botmsg.vue`, `usermsg.vue`, `docInfo.vue`, `deepThink.vue`, and embed views.
  */
 export interface ChatMessage {
+  clientKey?: string
   id?: string
   assistant_message_id?: string
   request_id?: string

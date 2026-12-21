@@ -310,3 +310,40 @@ test('an unavailable replay buffer still reports its initial HTTP error', async 
   assert.match(String(stream.error.value), /HTTP 404/)
   assert.equal(stream.isStreaming.value, false)
 })
+
+test('malformed frames before acceptance neither enter chat nor keep an unconfirmed POST alive', async t => {
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
+  const base = transport.calls.length
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const chunks: unknown[] = []
+  stream.onChunk(data => chunks.push(data))
+  const run = stream.startStream({ session_id: 's', query: 'q', method: 'POST', url: '/api/v1/agent-chat' })
+  const call = transport.calls[base]
+  t.mock.timers.tick(20000)
+  for (const data of ['', '{', 'null', '[]', '{}', '{"type":"invalid"}', '{"done":"bad"}', '{"response_type":123}']) call.options.onmessage({ data })
+  assert.deepEqual(chunks, [])
+  t.mock.timers.tick(10001)
+  await run
+  assert.equal(call.options.signal.aborted, true)
+  assert.equal(stream.isStreaming.value, false)
+  assert.match(String(stream.error.value), /timed out/)
+  assert.equal(transport.calls.length, base + 1)
+})
+
+test('initial EOF after only malformed frames or heartbeats reports failure without replaying the POST', async () => {
+  for (const frames of [[], ['{', '{}', 'null', '{"done":false}', '{"response_type":"unknown"}', '{"response_type":"heartbeat"}']]) {
+    let stream!: ReturnType<typeof useStream>
+    await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
+    const base = transport.calls.length
+    const run = stream.startStream({ session_id: 's', query: 'q', method: 'POST', url: '/api/v1/agent-chat' })
+    const post = await nextCall(base + 1)
+    for (const data of frames) post.options.onmessage({ data })
+    post.options.onclose()
+    post.resolve()
+    await run
+    assert.equal(stream.error.value, 'error.streamFailed')
+    assert.equal(stream.isStreaming.value, false)
+    assert.equal(transport.calls.length, base + 1)
+  }
+})

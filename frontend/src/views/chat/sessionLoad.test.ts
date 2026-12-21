@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
+import { isInterruptedTurn } from '../../utils/steerStreamFork'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
 import { matchesTeamSend, teamSessionAllowed } from '../../utils/agentTeam'
 
@@ -35,14 +36,15 @@ const body =
   block('const loadSessionAndHydrate = ', 'const inputFieldRef = ref') +
   block('const hydrateSteerQueue = ', 'const {\n    findLastMessage,') +
   block('watch([() => route.params]', 'const scrollFollow = ') +
-  block('const getmsgList = ', '// 发送消息') +
+  block('const getmsgList = ', 'const dropSteerQueueItem = ') +
+  block('const pendingSuggestions = ', 'const recordSuggestionEvent = ') +
   after +
-  block('const handleSessionMutation = ', 'const clearData = ') +
+  block('const handleSessionMutation = ', 'const endSessionVisit = ') +
   block('let attachingSteerFollowUp', 'const sendMsg = ') +
   block('const RECOVER_POLL_INTERVAL = ', 'provide(resumeSuspendedRunKey,') +
   block('const sendMsg = ', '    // 将@提及的知识库') +
   'recordSend(value); };\n' +
-  block('const clearData = ', '</script>')
+  block('const endSessionVisit = ', '</script>')
 const code =
   ts.transpileModule(body, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -51,7 +53,7 @@ const code =
   return {
     currentSession, chatMode, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue,
     handleSessionMutation, sendMsg, clearData, recoverIncompleteMessage, resumeSuspendedRun,
-    attachSteerFollowUp,
+    attachSteerFollowUp, handleStopGeneration, handleStopFailed, loadFollowUpSuggestions,
   };`
 
 function fixture(
@@ -62,6 +64,7 @@ function fixture(
     channel?: (id: string) => Promise<any>
     embedded?: boolean
     stream?: () => Promise<void>
+    suggestions?: () => Promise<any>
     poll?: (query: any) => Promise<any>
     readImage?: () => Promise<string>
   } = {},
@@ -160,7 +163,15 @@ function fixture(
     SESSION_MUTATION_EVENT: 'mutation',
     backgroundPoller: { dispose() {} },
     clearComposerApproval() {},
-    loadFollowUpSuggestions() {},
+    getMessageSuggestions: options.suggestions,
+    resolveAssistantMessageId: (row: any) => row.id,
+    isAutomationSession: ref(false),
+    isInterruptedTurn,
+    scrollTimer: undefined,
+    askedMessage: ref({}),
+    pendingSuggestionAttribution: null,
+    pendingSuggestionKnowledgeBaseIds: [],
+    clearReplaySegments() {},
     findLastMessage: (predicate: (row: any) => boolean) => [...rows].reverse().find(predicate),
     isAwaitingInput: (row: any) => row?.run_state === 'awaiting_input',
     persistedAssistantId: (row: any) => row.id,
@@ -207,6 +218,7 @@ function fixture(
     errors,
     sent,
     uploads,
+    timerCount: () => timers.size,
     runTimer: () => {
       const timer = timers.values().next().value
       assert.ok(timer)
@@ -753,3 +765,70 @@ test('a team override cannot be posted after historical channel evidence disable
   await f.page.sendMsg('ordinary')
   assert.deepEqual(f.sent, ['ordinary'])
 })
+
+test('failed stop resumes the original GET, never a newly visited session', async () => {
+  for (const stale of [true, false]) {
+    const f = fixture()
+    f.context.currentAssistantMessageId.value = 'assistant'
+    f.rows.push({ role: 'assistant', id: 'assistant', is_completed: false })
+    f.page.handleStopGeneration()
+    assert.equal(f.rows[0].is_completed, true)
+    if (stale) f.leave()
+    f.page.handleStopFailed()
+    assert.deepEqual(f.streams, stale ? [] : [{
+      session_id: 'A', query: 'assistant', method: 'GET', url: '/api/v1/sessions/continue-stream',
+    }])
+    assert.equal(f.context.isReplying.value, !stale)
+    assert.equal(f.rows[0].is_completed, stale)
+  }
+})
+
+test('suggestion polling is single-flight and releases its timer on unmount', async () => {
+  let calls = 0
+  const f = fixture({ suggestions: async () => {
+    calls++
+    return { data: { status: 'generating' } }
+  } })
+  const row = { id: 'reply' }
+  const first = f.page.loadFollowUpSuggestions(row)
+  await f.page.loadFollowUpSuggestions(row)
+  assert.equal(calls, 1)
+  assert.equal(f.timerCount(), 1)
+  f.dispose()
+  await first
+  assert.equal(f.timerCount(), 0)
+  assert.equal(calls, 1)
+  assert.equal('suggestionSet' in row, false)
+})
+
+for (const run_state of ['failed', 'cancelled', 'awaiting_input']) {
+  test('history does not attach to ' + run_state + ' or to an earlier unfinished turn', async () => {
+    const f = fixture({ messages: async () => ({ data: [
+      { id: 'old', role: 'assistant', is_completed: false },
+      { id: 'terminal', role: 'assistant', is_completed: run_state === 'awaiting_input', run_state },
+      { id: 'queued', role: 'user' },
+    ] }) })
+    await f.mount()
+    await flush()
+    assert.deepEqual(f.streams, [])
+    assert.equal(f.context.isReplying.value, false)
+  })
+
+  test('follow-up polling skips ' + run_state + ' and attaches only to the new legacy run', async () => {
+    let polls = 0
+    const f = fixture({ poll: async () => ({ data: [
+      { id: 'old', role: 'assistant', is_completed: false },
+      { id: 'terminal', role: 'assistant', is_completed: false, run_state },
+      ...(polls++ ? [{ id: 'new', role: 'assistant', is_completed: false, run_state: '' }] : []),
+    ] }) })
+    f.context.steerQueue.value = [{ steer_id: 'queued', content: 'next' }]
+    const pending = f.page.attachSteerFollowUp('previous')
+    await flush()
+    assert.equal(f.streams.length, 0)
+    f.runTimer()
+    await pending
+    assert.deepEqual(f.streams, [{
+      session_id: 'A', query: 'new', method: 'GET', url: '/api/v1/sessions/continue-stream',
+    }])
+  })
+}

@@ -1,3 +1,5 @@
+import { isInterruptedTurn } from '../../utils/steerStreamFork'
+
 /**
  * Client-side rewind helpers. The HTTP call mutates the source session on
  * the server; these decide whether that result may touch the live chat view.
@@ -58,6 +60,7 @@ export interface RewindCandidateMessage {
   id?: unknown
   role?: unknown
   is_completed?: unknown
+  run_state?: unknown
 }
 
 export function resolveRewindAffordance(
@@ -85,6 +88,12 @@ export function rewindableMessageIds(
   }
   let tail: { id: string; role: unknown } | null = null
   for (const message of messages) {
+    if (message.role === 'assistant' && isInterruptedTurn(message)) {
+      // This row can be removed by rewinding to a previous answer but has
+      // no successful completion of its own to rewind to.
+      tail = null
+      continue
+    }
     if (message.role === 'assistant' && message.is_completed === false) {
       return new Set<string>()
     }

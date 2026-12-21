@@ -38,7 +38,7 @@ import ChatTimelineIcon from '@/components/ChatTimelineIcon.vue'
 import { useChatScrollFollow } from '@/composables/useChatScrollFollow'
 import { getMessageList } from '@/api/chat'
 import { useStream } from '@/api/chat/streame'
-import { isAwaitingInput, useChatStreamHandler, type ChatMessage } from '@/composables/useChatStreamHandler'
+import { isAwaitingInput, isInterruptedTurn, useChatStreamHandler, type ChatMessage } from '@/composables/useChatStreamHandler'
 import { parseThinkBlocks } from '@/utils/thinkBlocks'
 import { childAnswerView, collaborationStatusKey, isCollaborationTaskActive, type CollaborationTaskView } from '@/utils/collaborationDisplay'
 const AgentStreamDisplay = defineAsyncComponent(() => import('./AgentStreamDisplay.vue'))
@@ -108,7 +108,7 @@ async function refresh() {
     // message ID. Never mistake that presentation flag for a terminal task.
     const latest = [...messages].reverse().find(m => m.role === 'assistant')
     const waiting = isAwaitingInput(latest)
-    const pending = latest && (!latest.is_completed || waiting) ? latest : undefined
+    const pending = latest && !isInterruptedTurn(latest) && (!latest.is_completed || waiting) ? latest : undefined
     if (pending && isCollaborationTaskActive(props.task.status) && (!waiting || props.task.status === 'running')) {
       currentAssistantMessageId.value = String(pending.id)
       if (waiting) handler.prepareResumedMessage(pending, String(pending.pending_prompt?.id || ''))

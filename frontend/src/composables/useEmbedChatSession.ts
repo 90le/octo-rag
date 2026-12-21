@@ -20,7 +20,7 @@ import { buildQueryWithHostContext, stripHostContextFromQuery } from '@/utils/em
 import { fileToDataURI } from '@/utils/embedFile'
 import { historyHasMoreAfterAttempt } from '@/utils/historyPagination'
 import { useI18n } from 'vue-i18n'
-import { useChatStreamHandler, isPromptCard, type ChatMessage } from '@/composables/useChatStreamHandler'
+import { useChatStreamHandler, isInterruptedTurn, isPromptCard, type ChatMessage } from '@/composables/useChatStreamHandler'
 import { resumeSuspendedRunKey } from '@/utils/suspendedRun'
 import { useStickyBottomOnResize } from '@/composables/useStickyBottomOnResize'
 
@@ -124,6 +124,8 @@ export function useEmbedChatSession(options: {
     shouldShowGlobalTypingIndicator,
     handleMsgList,
     processStreamChunk,
+    clearReplaySegments,
+    finishStreamError,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,
     markInFlightAssistantStopped,
@@ -368,7 +370,7 @@ export function useEmbedChatSession(options: {
       (e) => isPromptCard(e) && e.pending_id === pendingId,
     ))
     const messageId = String(message?.id || '')
-    if (!message || !sid || !messageId || isReplying.value) return
+    if (!message || !sid || !messageId || isReplying.value || isInterruptedTurn(message)) return
     prepareResumedMessage(message, pendingId)
     isReplying.value = true
     stopResumePoll()
@@ -380,7 +382,7 @@ export function useEmbedChatSession(options: {
           options.channelId, options.token.value, sid, limit.value, undefined, options.sessionSig.value,
         )
         const latest = (res?.data as Record<string, unknown>[] | undefined)?.find((m) => m.id === messageId)
-        if (!latest || latest.is_completed || latest.run_state === 'awaiting_input' || Date.now() > deadline) {
+        if (!latest || latest.is_completed || isInterruptedTurn(latest) || latest.run_state === 'awaiting_input' || Date.now() > deadline) {
           resetAndLoad(sid)
           return
         }
@@ -396,9 +398,7 @@ export function useEmbedChatSession(options: {
   watch(error, (newError) => {
     if (newError) {
       embedToast(newError)
-      isReplying.value = false
-      loading.value = false
-      currentAssistantMessageId.value = ''
+      finishStreamError()
     }
   })
 
@@ -415,6 +415,7 @@ export function useEmbedChatSession(options: {
 
   const resetAndLoad = (sid: string) => {
     stopResumePoll()
+    clearReplaySegments()
     messagesList.splice(0)
     historyLoading.value = true
     historyLoadingMore.value = false
@@ -435,11 +436,15 @@ export function useEmbedChatSession(options: {
 
   watch(
     () => options.sessionId.value,
-    (sid) => resetAndLoad(sid),
+    (sid, previous) => {
+      if (previous !== undefined) stopStream()
+      resetAndLoad(sid)
+    },
     { immediate: true },
   )
 
   onUnmounted(() => {
+    clearReplaySegments()
     stopResumePoll()
     stopStream()
     fullContent.value = ''
