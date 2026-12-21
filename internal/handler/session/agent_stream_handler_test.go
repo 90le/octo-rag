@@ -7,7 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/sandbox/admission"
+	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -273,6 +276,155 @@ func TestAgentTerminalSnapshotDoesNotCompleteFailedTurn(t *testing.T) {
 				require.Equal(t, 1, count)
 			}
 			require.Equal(t, count, errors)
+		})
+	}
+}
+
+type completionLookup struct {
+	entered, release chan struct{}
+}
+
+func (l completionLookup) BoundSandboxID(context.Context, string) (string, bool) {
+	close(l.entered)
+	<-l.release
+	return "", false
+}
+
+func TestTurnSetupCheckpointDoesNotBlockAbort(t *testing.T) {
+	lookup := completionLookup{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx := t.Context()
+	msg := &types.Message{ID: "m"}
+	stream := &capturingStreamManager{}
+	h := NewAgentStreamHandler(ctx, "s", "m", "req", 1, time.Now(), msg, stream, nil, nil, service.NewWorkspaceCheckpointer(nil), lookup)
+	completed := make(chan error, 1)
+	go func() {
+		completed <- h.handleComplete(ctx, event.Event{Data: event.AgentCompleteData{MessageID: "m", FinalAnswer: "partial"}})
+	}()
+	select {
+	case <-lookup.entered:
+	case <-time.After(5 * time.Second):
+		close(lookup.release)
+		t.Fatal("checkpoint lookup did not start")
+	}
+	aborted := make(chan struct{})
+	go func() { h.abort(true); close(aborted) }()
+	select {
+	case <-aborted:
+	case <-time.After(5 * time.Second):
+		close(lookup.release)
+		t.Fatal("stop waited on checkpoint I/O")
+	}
+	close(lookup.release)
+	require.NoError(t, <-completed)
+	require.Equal(t, "partial", msg.Content)
+	require.False(t, msg.IsCompleted)
+	require.Equal(t, types.MessageRunStateCancelled, msg.RunState)
+	require.NoError(t, h.publishCompletion(ctx))
+	require.Empty(t, stream.events)
+}
+
+type checkpointSessionService struct {
+	interfaces.SessionService
+	running chan context.Context
+}
+
+func (s *checkpointSessionService) UpdateSessionLastRequestState(context.Context, string, *types.SessionLastRequestState) error {
+	return nil
+}
+
+func (s *checkpointSessionService) AgentQA(ctx context.Context, _ *types.QARequest, bus *event.EventBus) error {
+	s.running <- ctx
+	// Model generation is already successful. The stream handler runs
+	// checkpoint collection synchronously inside this emit.
+	return bus.Emit(context.WithoutCancel(ctx), event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+		MessageID: "m", FinalAnswer: "partial", AgentSteps: []types.AgentStep{{Thought: "step"}},
+	}})
+}
+
+type checkpointMessages struct {
+	imageCompletionMessages
+	indexed chan struct{}
+}
+
+func (m *checkpointMessages) IndexMessageToKB(context.Context, string, string, string, string) {
+	m.indexed <- struct{}{}
+}
+
+func TestAgentInterruptedDuringCheckpoint(t *testing.T) {
+	for _, state := range []string{types.MessageRunStateCancelled, types.MessageRunStateFailed} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.WithValue(types.WithExecutionTenant(t.Context(), 7), types.TenantInfoContextKey, &types.Tenant{ID: 7})
+			ctx, lose := context.WithCancelCause(ctx)
+			defer lose(nil)
+			lookup := completionLookup{entered: make(chan struct{}), release: make(chan struct{})}
+			sessions := &checkpointSessionService{running: make(chan context.Context, 1)}
+			messages := &checkpointMessages{indexed: make(chan struct{}, 1)}
+			streams := stream.NewMemoryStreamManager()
+			h := &Handler{
+				sessionService: sessions, messageService: messages, streamManager: streams,
+				workspaceCheckpointer: service.NewWorkspaceCheckpointer(nil), sandboxIDLookup: lookup,
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				h.executeQA(&qaRequestContext{
+					ctx: ctx, skipSSE: true, sessionID: "s", session: &types.Session{ID: "s", TenantID: 7},
+					userMessageID: "u", requestID: "r", query: "question", customAgent: &types.CustomAgent{ID: "agent"},
+					assistantMessage: &types.Message{ID: "m", SessionID: "s", Role: "assistant"},
+				}, qaModeAgent, false)
+			}()
+			select {
+			case <-lookup.entered:
+			case <-time.After(5 * time.Second):
+				close(lookup.release)
+				t.Fatal("checkpoint did not start")
+			}
+			running := <-sessions.running
+			if state == types.MessageRunStateCancelled {
+				// Exercise the stop watcher and its real EventStop callback, not abort().
+				require.NoError(t, streams.AppendEvent(t.Context(), "s", "m", interfaces.StreamEvent{
+					Type: types.ResponseType(event.EventStop), Done: true, Timestamp: time.Now(),
+				}))
+			} else {
+				lose(admission.ErrLeaseLost)
+			}
+			select {
+			case <-running.Done():
+			case <-time.After(5 * time.Second):
+				close(lookup.release)
+				t.Fatal("interrupt not observed")
+			}
+			close(lookup.release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("completion stalled")
+			}
+			require.NotNil(t, messages.saved)
+			require.Equal(t, "partial", messages.saved.Content)
+			require.Len(t, messages.saved.AgentSteps, 1)
+			require.False(t, messages.saved.IsCompleted)
+			require.Equal(t, state, messages.saved.RunState)
+			events, _, err := streams.GetEvents(t.Context(), "s", "m", 0)
+			require.NoError(t, err)
+			failures := 0
+			for _, evt := range events {
+				require.NotEqual(t, types.ResponseTypeComplete, evt.Type)
+				require.NotEqual(t, types.ResponseTypeAnswer, evt.Type)
+				if evt.Type == types.ResponseTypeError {
+					failures++
+				}
+			}
+			if state == types.MessageRunStateFailed {
+				require.Equal(t, 1, failures)
+			} else {
+				require.Zero(t, failures)
+			}
+			select {
+			case <-messages.indexed:
+				t.Fatal("interrupted reply indexed")
+			case <-time.After(30 * time.Millisecond):
+			}
 		})
 	}
 }

@@ -84,9 +84,10 @@ func (s *agentService) registerMCPTools(
 			ctx, toolRegistry, enabledServices, s.mcpManager, s.toolApprovalGate,
 			config.MCPAuthWaitTimeout, s.mcpServiceService.GetMCPServiceByID,
 			&tools.MCPMetadataIO{
-				Get:         metadataService.GetMCPMetadata,
-				Put:         metadataService.PersistMCPMetadata,
-				Revalidator: s.mcpRevalidator,
+				LookupServices: s.mcpServiceService.ListMCPServicesByIDs,
+				Get:            metadataService.GetMCPMetadata,
+				Put:            metadataService.PersistMCPMetadata,
+				Revalidator:    s.mcpRevalidator,
 			},
 		)
 		if err != nil {

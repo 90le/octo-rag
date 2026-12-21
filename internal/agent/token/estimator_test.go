@@ -176,3 +176,48 @@ func TestEstimatorScaleIsClamped(t *testing.T) {
 	e.SetScale(math.NaN())
 	assert.Equal(t, 1.0, e.Scale())
 }
+
+func TestToolEstimateTracksContentAndScale(t *testing.T) {
+	e, err := NewEstimator()
+	assert.NoError(t, err)
+	tools := []chat.Tool{{Function: chat.FunctionDef{Name: "read", Description: strings.Repeat("item ", 100), Parameters: []byte(`{"type":"object"}`)}}}
+	base := e.EstimateTools(tools)
+	entry := e.tools.Load()
+	assert.Equal(t, base, e.EstimateTools(append([]chat.Tool(nil), tools...)))
+	assert.Same(t, entry, e.tools.Load())
+	tools[0].Function.Parameters[10] = 'a'
+	e.EstimateTools(tools)
+	assert.NotSame(t, entry, e.tools.Load())
+	entry = e.tools.Load()
+	tools[0].Function.Name = "rea"
+	tools[0].Function.Description = "d" + tools[0].Function.Description
+	e.EstimateTools(tools)
+	assert.NotSame(t, entry, e.tools.Load())
+	raw := e.EstimateTools(tools)
+	e.SetScale(0.5)
+	assert.Less(t, e.EstimateTools(tools), base)
+	assert.Equal(t, raw, e.Unscaled().EstimateTools(tools))
+}
+
+func BenchmarkStableToolSchemas(b *testing.B) {
+	e, err := NewEstimator()
+	if err != nil {
+		b.Fatal(err)
+	}
+	tools := make([]chat.Tool, 48)
+	for i := range tools {
+		tools[i] = chat.Tool{Type: "function", Function: chat.FunctionDef{
+			Name:        fmt.Sprintf("example_%d", i),
+			Description: strings.Repeat("Look up the selected record from the current knowledge base. ", 8),
+			Parameters:  []byte(`{"type":"object","properties":{"query":{"type":"string"}}}`),
+		}}
+	}
+	n := e.EstimateTools(tools)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if e.EstimateTools(tools) != n {
+			b.Fatal("estimate changed")
+		}
+	}
+}

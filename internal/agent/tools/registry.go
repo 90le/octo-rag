@@ -37,6 +37,7 @@ type ToolRegistry struct {
 	deferred          map[string]bool
 	mcpDirect         bool // Full exposure is an explicit compatibility path.
 	mcpPrepared       bool
+	mcpPositions      map[string]mcpExposurePositions
 	maxToolOutputSize int // maximum chars for tool output (0 = use DefaultMaxToolOutput)
 }
 
@@ -116,6 +117,7 @@ func (r *ToolRegistry) RestrictTools(names []string) {
 // Keep the original registry intact for cleanup and subsequent turns.
 func (r *ToolRegistry) WithoutTools(names ...string) *ToolRegistry {
 	view := *r
+	view.mcpPositions = nil
 	view.tools = maps.Clone(r.tools)
 	view.deferred = maps.Clone(r.deferred)
 	for _, name := range names {

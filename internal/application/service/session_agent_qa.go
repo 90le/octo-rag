@@ -263,7 +263,7 @@ func (s *sessionService) AgentQA(
 		effectiveModelID = turnID
 		modelCtx = ctx
 	}
-	summaryModel, err := s.modelService.GetChatModel(modelCtx, effectiveModelID)
+	summaryModel, modelInfo, err := s.agentChatModel(modelCtx, effectiveModelID)
 	if err != nil {
 		logger.Warnf(ctx, "Failed to get chat model: %v", err)
 		return fmt.Errorf("failed to get chat model: %w", err)
@@ -275,13 +275,12 @@ func (s *sessionService) AgentQA(
 	// its memory consolidator from MaxContextTokens at construction.
 	var agentModelSupportsVision bool
 	modelContextWindow := 0
-	if effectiveModelID != "" {
-		if modelInfo, err := s.modelService.GetModelByID(modelCtx, effectiveModelID); err == nil && modelInfo != nil {
-			agentModelSupportsVision = modelInfo.Parameters.SupportsVision
-			modelContextWindow = modelInfo.Parameters.ContextWindow
-			agentConfig.ModelMaxOutputTokens = modelruntime.ModelMaxOutputTokens(modelInfo)
-		}
+	if modelInfo != nil {
+		agentModelSupportsVision = modelInfo.Parameters.SupportsVision
+		modelContextWindow = modelInfo.Parameters.ContextWindow
+		agentConfig.ModelMaxOutputTokens = modelruntime.ModelMaxOutputTokens(modelInfo)
 	}
+	analyzeAgentImages(ctx, req, agentModelSupportsVision)
 	agentConfig.ChatModelSupportsVision = agentModelSupportsVision
 	agentConfig.MaxContextTokens = types.AgentMaxContextTokens(
 		agentConfig.MaxContextTokens, modelContextWindow,
@@ -389,6 +388,7 @@ func (s *sessionService) AgentQA(
 	// filesystem capability so provider-neutral remote wiring stays here.
 	var stagedAttachments []stagedSessionAttachment
 	var layout sandbox.WorkspaceLayout
+	var setup *agentSetupSandbox
 	if !agentSandboxBlocked(ctx) {
 		stager, ok := s.agentService.(sessionAttachmentStager)
 		if !ok {
@@ -397,29 +397,27 @@ func (s *sessionService) AgentQA(
 		// Probe the backend this session's sandbox actually runs on. Gating on the
 		// process-wide manager instead could inspect a different backend than the
 		// named workspace config selected by this agent.
-		inputStore, storeErr := stager.sessionSandboxInputStore(ctx, sessionID, agentConfig.SandboxConfigID)
-		if storeErr != nil {
-			return fmt.Errorf("resolve sandbox file store for session %s: %w", sessionID, storeErr)
+		// Staging never opts in to the privileged host skill installer.
+		setup = stager.prepareAgentSandbox(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentConfig.SandboxConfigID})
+		if setup.err != nil {
+			return fmt.Errorf("resolve sandbox file store for session %s: %w", sessionID, setup.err)
 		}
-		mgr, _, layoutErr := resolveSandboxForExecution(
-			ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-			req.Session.TenantID, sessionID, agentConfig.SandboxConfigID, s.sandboxPolicy,
-			withLiteHostSandbox(s.hostSandbox), withLiteDesktop(s.hostDesktop),
-		)
-		layout = sessionWorkspaceLayout(
-			ctx, sessionID, mgr, layoutErr, s.hostSandbox, agentConfig.SandboxConfigID,
-		)
+		inputStore := sessionSandboxFileStore(setup.manager)
+		layout = setup.layout
 		if inputStore != nil && strings.TrimSpace(layout.InputDir) != "" {
 			sessionAttachments, loadErr := s.messageRepo.GetSessionAttachments(ctx, sessionID)
 			if loadErr != nil {
 				return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
 			}
+			stageCtx := context.WithValue(ctx, agentSetupSandboxKey{}, setup)
 			stagedAttachments, err = stager.stageSessionAttachments(
-				ctx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,
+				stageCtx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,
 			)
 			if err != nil {
 				return fmt.Errorf("restore session attachments into sandbox: %w", err)
 			}
+			// Potentially long writes must not carry old authority into registration.
+			setup = nil
 			for _, staged := range stagedAttachments {
 				if staged.AttachmentPath == "" {
 					continue
@@ -442,8 +440,12 @@ func (s *sessionService) AgentQA(
 
 	// Create agent engine with EventBus
 	logger.Info(ctx, "Creating agent engine")
+	engineCtx := s.skillEngineContext(ctx, req.CustomAgent, agentConfig, allowPromptGrants)
+	if setup != nil {
+		engineCtx = context.WithValue(engineCtx, agentSetupSandboxKey{}, setup)
+	}
 	engine, err := s.agentService.CreateAgentEngine(
-		s.skillEngineContext(ctx, req.CustomAgent, agentConfig, allowPromptGrants),
+		engineCtx,
 		agentConfig,
 		summaryModel,
 		rerankModel,

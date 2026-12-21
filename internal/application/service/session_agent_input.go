@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -76,4 +77,54 @@ func buildAgentModelInput(
 		agentQuery += req.Attachments.BuildAgentPrompt()
 	}
 	return ctx, agentQuery, agentImageURLs
+}
+
+// agentChatModel reuses exactly the model row that constructed this client.
+// Alternate service implementations retain the original two-call fallback.
+func (s *sessionService) agentChatModel(ctx context.Context, id string) (chat.Chat, *types.Model, error) {
+	if source, ok := s.modelService.(interface {
+		chatModelWithInfo(context.Context, string) (chat.Chat, *types.Model, error)
+	}); ok {
+		model, info, err := source.chatModelWithInfo(ctx, id)
+		// GetChatModel accepts a backend still being provisioned. Preserve
+		// GetModelByID's active-only gate for capability metadata.
+		if info != nil && info.Status != types.ModelStatusActive {
+			info = nil
+		}
+		return model, info, err
+	}
+	model, err := s.modelService.GetChatModel(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, infoErr := s.modelService.GetModelByID(ctx, id)
+	if infoErr != nil {
+		info = nil
+	}
+	return model, info, nil
+}
+
+type (
+	agentImageAnalysisKey struct{}
+	agentImageAnalysis    struct {
+		request  *types.QARequest
+		describe func() string
+	}
+)
+
+// WithAgentImageAnalysis lets the HTTP handler delay question-specific image
+// analysis until AgentQA knows the actual chat model (including overrides).
+// A nested or delegated request must never inherit the caller's images.
+func WithAgentImageAnalysis(ctx context.Context, req *types.QARequest, describe func() string) context.Context {
+	return context.WithValue(ctx, agentImageAnalysisKey{}, agentImageAnalysis{request: req, describe: describe})
+}
+
+func analyzeAgentImages(ctx context.Context, req *types.QARequest, vision bool) {
+	if vision || ctx.Err() != nil {
+		return
+	}
+	pending, _ := ctx.Value(agentImageAnalysisKey{}).(agentImageAnalysis)
+	if pending.request == req && pending.describe != nil {
+		req.ImageDescription = pending.describe()
+	}
 }

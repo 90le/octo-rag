@@ -813,8 +813,7 @@ loop:
 		// A slow startup, OAuth discovery or explicit refresh may have produced
 		// new definitions since the previous response. Publish them only here,
 		// after all previous tool calls have finished, and rebuild the wire list.
-		if e.toolRegistry != nil {
-			e.toolRegistry.RefreshMCPTools(ctx)
+		if e.toolRegistry != nil && (e.toolRegistry.RefreshMCPTools(ctx) || tools == nil) {
 			tools = e.buildToolsForLLM()
 		}
 
@@ -855,6 +854,26 @@ loop:
 	}
 
 	return state, nil
+}
+
+// prepareRoundContext performs one threshold check after steer messages,
+// delegated results, the wrap-up nudge and background notices are present.
+// Reserve their space when trimming tool output without changing cut points.
+func (e *AgentEngine) prepareRoundContext(
+	ctx context.Context, messages *[]chat.Message, historyLength, round int, notice string,
+) int {
+	history, tail := (*messages)[:historyLength:historyLength], (*messages)[historyLength:]
+	protected := e.tokenEstimator.EstimateRuntimeNotice(notice)
+	for i := range tail {
+		protected += e.tokenEstimator.EstimateMessage(&tail[i])
+	}
+	total := e.estimateCurrentTokens(history) + protected
+	managed, changed := e.manageContextWindow(ctx, history, round, total, protected)
+	if changed {
+		total = e.tokenEstimator.EstimateMessages(managed) + protected
+		*messages = append(managed, tail...)
+	}
+	return total
 }
 
 // iterOutcome directs executeLoop's control flow after one ReAct iteration.
@@ -939,22 +958,9 @@ func (e *AgentEngine) runReActIteration(
 		}, retErr)
 	}()
 
-	// Compact older history before the next assistant response when the
-	// estimate is over the threshold. The trigger is estimateCurrentTokens —
-	// usage+delta when a previous round reported one, otherwise the message
-	// list alone. Tool schemas are not added here.
-	currentTokens := e.estimateCurrentTokens(*messagesPtr)
-	managed, changed := e.manageContextWindow(ctx, *messagesPtr, round, currentTokens)
-	if changed {
-		*messagesPtr = managed
-		currentTokens = e.tokenEstimator.EstimateMessages(managed)
-	}
-
-	// Mid-run steering: drain any user messages queued while the previous
-	// round was thinking/executing tools. Runs after compression (injected
-	// text stays inside the protected tail) and before lastSentMsgCount is
-	// updated (the injected text counts as new delta tokens for the next
-	// call), so the very next LLM call sees the user's addition.
+	// Take the boundary before draining. Budget every injection together, but
+	// only compact the prefix: the next request must see the new input intact.
+	historyLength := len(*messagesPtr)
 	e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID)
 	if e.collaboration != nil {
 		events, err := e.collaboration.Poll(ctx)
@@ -984,6 +990,8 @@ func (e *AgentEngine) runReActIteration(
 	// Background-work context rides the same boundary for the same reasons,
 	// after the user's own messages.
 	e.injectBackground(ctx, state, messagesPtr, false)
+
+	currentTokens := e.prepareRoundContext(ctx, messagesPtr, historyLength, round, guards.pendingRuntimeNotice)
 
 	logger.Infof(ctx, "[Agent][Round-%d/%s] Starting: %d messages, %d tools, est_tokens=%d",
 		round, e.maxIterationsDisplay(), len(*messagesPtr), len(tools), currentTokens)

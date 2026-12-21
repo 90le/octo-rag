@@ -75,11 +75,10 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 	// Reuse the live transcript, including history, images, compaction and steer
 	// messages. Tool output must retain its role and call ID; never promote it
 	// into user instructions during error recovery or iteration-limit synthesis.
-	messages := append([]chat.Message(nil), conversation...)
 	runtimeNotice := finalSynthesisNotice
-	if e.finalAnswerNeedsCompaction(messages, runtimeNotice) {
-		messages, _ = e.compactFinalAnswerContext(ctx, messages, state.CurrentRound+1,
-			runtimeNotice, compaction.ReasonThreshold)
+	input := e.prepareFinalInput(conversation, runtimeNotice)
+	if e.config.MaxContextTokens > 0 && input.tokens > e.finalAnswerInputBudget() {
+		input = e.compactFinalAnswerContext(ctx, input, state.CurrentRound+1, runtimeNotice, compaction.ReasonThreshold)
 	}
 
 	// Generate a single ID for this entire final answer stream
@@ -119,15 +118,15 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		inputTokens := e.finalAnswerInputTokens(messages, runtimeNotice)
+		inputTokens := input.tokens
 		budget := e.clampCompletionBudgetToContext(inputTokens)
 		if e.config.MaxContextTokens > 0 && inputTokens+budget > e.config.MaxContextTokens {
 			return fmt.Errorf("final answer synthesis cannot fit after compaction: estimated input %d tokens "+
 				"plus completion budget %d exceeds context window %d", inputTokens, budget, e.config.MaxContextTokens)
 		}
-		llmResult, err = e.streamLLMToEventBus(
+		llmResult, err = e.streamEncodedLLM(
 			ctx,
-			messages,
+			input.encoded,
 			&chat.ChatOptions{
 				RuntimeNotice: runtimeNotice,
 
@@ -196,15 +195,15 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 			break
 		}
 		logger.Warnf(ctx, "[Agent][FinalAnswer] Context overflow; compacting before one retry: error_type=%T", err)
-		compacted, changed := e.compactFinalAnswerContext(ctx, messages, state.CurrentRound+1,
+		compacted := e.compactFinalAnswerContext(ctx, input, state.CurrentRound+1,
 			runtimeNotice, compaction.ReasonOverflow)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if !changed {
+		if compacted.tokens >= input.tokens {
 			break // Sending the same rejected context again cannot recover.
 		}
-		messages = compacted
+		input = compacted
 		if visibleAnswer.Len() > 0 {
 			_ = e.eventBus.Emit(ctx, event.Event{
 				ID: answerID, Type: event.EventAgentFinalAnswer, SessionID: sessionID,
@@ -252,52 +251,56 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 	return nil
 }
 
-// Measure the same handle-encoded conversation sent by streamLLMToEventBus,
-// plus the final instruction appended to the conversation.
-func (e *AgentEngine) finalAnswerInputTokens(messages []chat.Message, notice string) int {
-	return e.tokenEstimator.EstimateMessages(e.modelContext.EncodeMessages(messages)) +
-		e.tokenEstimator.EstimateMessage(&chat.Message{Role: "system", Content: notice})
+// finalInput keeps the original transcript for compaction and the wire view
+// for both budgeting and streaming. Rebuild only when the transcript changes.
+type finalInput struct {
+	messages, encoded  []chat.Message
+	tokens, toolTokens int
+}
+
+func (e *AgentEngine) prepareFinalInput(messages []chat.Message, notice string) finalInput {
+	in := finalInput{messages: messages, encoded: e.modelContext.EncodeMessages(messages)}
+	if e.config.MaxContextTokens <= 0 {
+		return in
+	}
+	in.tokens = e.tokenEstimator.EstimateMessages(nil) + e.tokenEstimator.EstimateRuntimeNotice(notice)
+	for i := range in.encoded {
+		cost := e.tokenEstimator.EstimateMessage(&in.encoded[i])
+		in.tokens += cost
+		if in.encoded[i].Role == "tool" {
+			in.toolTokens += cost
+		}
+	}
+	return in
 }
 
 func (e *AgentEngine) finalAnswerInputBudget() int {
 	return max(e.config.MaxContextTokens-e.getCompletionTokenBudget()-contextSafetyTokens, 1)
 }
 
-func (e *AgentEngine) finalAnswerNeedsCompaction(messages []chat.Message, notice string) bool {
-	return e.config.MaxContextTokens > 0 && e.finalAnswerInputTokens(messages, notice) > e.finalAnswerInputBudget()
-}
-
-// Reuse normal compaction and checkpoint persistence. A last tool result can
-// exceed the entire window on its own; after summarizing older history, trim
-// it to the space left by the fixed prompt, notice and completion budget.
+// Reuse the encoded request unless compaction or trimming changed it.
 func (e *AgentEngine) compactFinalAnswerContext(
-	ctx context.Context, messages []chat.Message, round int, notice string, reason compaction.Reason,
-) ([]chat.Message, bool) {
+	ctx context.Context, in finalInput, round int, notice string, reason compaction.Reason,
+) finalInput {
 	if ctx.Err() != nil || e.config.MaxContextTokens <= 0 {
-		return messages, false
+		return in
 	}
-	before := e.finalAnswerInputTokens(messages, notice)
-	compacted, changed := e.runCompaction(ctx, messages, round, reason)
+	compacted, changed := e.runCompaction(ctx, in.messages, round, reason)
 	if ctx.Err() != nil {
-		return messages, false
+		return in
 	}
-	inputTokens := e.finalAnswerInputTokens(compacted, notice)
-	if inputTokens > e.finalAnswerInputBudget() || (reason == compaction.ReasonOverflow && !changed) {
-		toolTokens := 0
-		for _, msg := range e.modelContext.EncodeMessages(compacted) {
-			if msg.Role == "tool" {
-				toolTokens += e.tokenEstimator.EstimateMessage(&msg)
-			}
-		}
-		budget := max(e.finalAnswerInputBudget()-(inputTokens-toolTokens), 1)
-		var trimmed bool
-		compacted, trimmed = trimEvidenceToWindow(compacted, e.tokenEstimator, e.config.MaxContextTokens, budget)
-		if trimmed {
+	if changed {
+		in = e.prepareFinalInput(compacted, notice)
+	}
+	if in.tokens > e.finalAnswerInputBudget() || (reason == compaction.ReasonOverflow && !changed) {
+		budget := max(e.finalAnswerInputBudget()-(in.tokens-in.toolTokens), 1)
+		if trimmed, ok := trimEvidenceToWindow(in.messages, e.tokenEstimator, e.config.MaxContextTokens, budget); ok {
 			e.contextRewrites++
 			logger.Infof(ctx, "[Agent][FinalAnswer] Trimmed tool results to %d tokens", budget)
+			in = e.prepareFinalInput(trimmed, notice)
 		}
 	}
-	return compacted, e.finalAnswerInputTokens(compacted, notice) < before
+	return in
 }
 
 // handleMaxIterations generates a final answer when the agent loop exhausted all iterations

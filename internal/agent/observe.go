@@ -37,7 +37,7 @@ const (
 // currentTokens is the caller's best estimate of the current context size
 // (API-reported Usage when available, BPE estimation of messages otherwise).
 func (e *AgentEngine) manageContextWindow(
-	ctx context.Context, messages []chat.Message, round, currentTokens int,
+	ctx context.Context, messages []chat.Message, round, currentTokens, protectedTokens int,
 ) ([]chat.Message, bool) {
 	settings := e.compactor.Settings()
 	if !settings.ShouldCompact(currentTokens) {
@@ -52,7 +52,7 @@ func (e *AgentEngine) manageContextWindow(
 	changed := false
 	if compacted, ok := e.runCompaction(ctx, messages, round, compaction.ReasonThreshold); ok {
 		messages, changed = compacted, true
-		currentTokens = e.tokenEstimator.EstimateMessages(messages)
+		currentTokens = e.tokenEstimator.EstimateMessages(messages) + protectedTokens
 		if !settings.ShouldCompact(currentTokens) {
 			return messages, true
 		}
@@ -62,6 +62,7 @@ func (e *AgentEngine) manageContextWindow(
 	// keep-recent window, which the cut point cannot reach — one tool result
 	// large enough to matter on its own. Trimming those is lossy, so it stays
 	// a fallback rather than a routine step.
+	settings.ReserveTokens += protectedTokens
 	trimmed, ok := e.trimToolResults(ctx, messages, round, settings)
 	return trimmed, changed || ok
 }
@@ -116,12 +117,13 @@ func (e *AgentEngine) runCompaction(
 		result.MessagesBefore, result.MessagesAfter, result.SplitTurn, result.Degraded, result.Omitted)
 	// Where the surviving tokens went. If the retained tail is far larger than
 	// keep_recent, the cut point could not reach past one oversized message.
-	logger.Debugf(ctx, "[Agent][Round-%d][ctx] post-compaction: summary=%d tail=%d "+
-		"(keep_recent=%d) | %s",
-		round, e.tokenEstimator.EstimateString(result.Summary),
-		result.TokensAfter-e.tokenEstimator.EstimateString(result.Summary),
-		e.compactor.Settings().KeepRecentTokens,
-		e.breakdownContext(result.Messages, nil))
+	if contextDiagnosticsEnabled(ctx) {
+		summaryTokens := e.tokenEstimator.EstimateString(result.Summary)
+		logger.Debugf(ctx, "[Agent][Round-%d][ctx] post-compaction: summary=%d tail=%d "+
+			"(keep_recent=%d) | %s",
+			round, summaryTokens, result.TokensAfter-summaryTokens, e.compactor.Settings().KeepRecentTokens,
+			e.breakdownContext(result.Messages, nil))
+	}
 	common.PipelineInfo(ctx, "Agent", "context_compacted", map[string]interface{}{
 		"round":         round,
 		"reason":        string(result.Reason),
@@ -318,12 +320,14 @@ func trimToolResultsToBudget(
 		return messages, false
 	}
 
-	var toolIndexes []int
+	var toolIndexes, fullCosts []int
 	total := 0
 	for i := range messages {
 		if messages[i].Role == "tool" {
 			toolIndexes = append(toolIndexes, i)
-			total += estimator.EstimateMessage(&messages[i])
+			cost := estimator.EstimateMessage(&messages[i])
+			fullCosts = append(fullCosts, cost)
+			total += cost
 		}
 	}
 	if total <= budget || len(toolIndexes) == 0 {
@@ -347,7 +351,7 @@ func trimToolResultsToBudget(
 	// full receives the largest head/tail preview that does fit.
 	for i := len(toolIndexes) - 1; i >= 0; i-- {
 		idx := toolIndexes[i]
-		fullCost := estimator.EstimateMessage(&messages[idx])
+		fullCost := fullCosts[i]
 		extra := fullCost - baseCosts[idx]
 		if extra <= remaining {
 			out[idx] = messages[idx]

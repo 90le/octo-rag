@@ -67,9 +67,7 @@ func sessionSandboxInstallShellExecutor(mgr sandbox.Manager) sandbox.SessionInst
 // stage attachments. Declared as a named interface so the runtime type
 // assertion in session_agent_qa.go has one definition to drift against.
 type sessionAttachmentStager interface {
-	sessionSandboxInputStore(
-		ctx context.Context, sessionID, agentSandboxConfigID string,
-	) (sandbox.SessionFileStore, error)
+	prepareAgentSandbox(context.Context, string, *types.AgentConfig) *agentSetupSandbox
 	stageSessionAttachments(
 		ctx context.Context, sessionID, agentSandboxConfigID string,
 		tenantID uint64,
@@ -93,12 +91,7 @@ func (s *agentService) sessionSandboxInputStore(
 	if s == nil {
 		return nil, nil
 	}
-	tenantID, _ := types.TenantIDFromContext(ctx)
-	mgr, _, err := resolveSandboxForExecution(
-		ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-		tenantID, sessionID, agentSandboxConfigID, s.sandboxPolicy,
-		withLiteHostSandbox(s.hostSandbox), withLiteDesktop(s.hostDesktop),
-	)
+	mgr, _, err := s.registrationSandbox(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentSandboxConfigID})
 	if err != nil {
 		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
 	}

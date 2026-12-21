@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"golang.org/x/sync/errgroup"
 )
 
 // getKnowledgeBaseInfos retrieves detailed information for knowledge bases.
@@ -31,21 +32,27 @@ func (s *agentService) getKnowledgeBaseInfos(
 		}
 	}
 
-	kbInfos := make([]*agent.KnowledgeBaseInfo, 0, len(kbIDs))
-
-	for _, kbID := range kbIDs {
+	// Snapshot.resolve may populate a fallback map. Resolve on the caller
+	// goroutine; only the independent scoped listings run concurrently.
+	kbInfos := make([]*agent.KnowledgeBaseInfo, len(kbIDs))
+	var listings errgroup.Group
+	listings.SetLimit(4)
+	for i, kbID := range kbIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		// Get knowledge base details
 		kb, err := snapshot.resolve(ctx, kbID, true)
-		if err != nil {
+		if err != nil || kb == nil {
 			logger.Warnf(ctx, "Failed to get knowledge base %s: %v", secutils.SanitizeForLog(kbID), err)
-			kbInfos = append(kbInfos, &agent.KnowledgeBaseInfo{
+			kbInfos[i] = &agent.KnowledgeBaseInfo{
 				ID:          kbID,
 				Name:        kbID,
 				Type:        "document",
 				Description: "",
 				DocCount:    0,
 				RecentDocs:  []agent.RecentDocInfo{},
-			})
+			}
 			continue
 		}
 
@@ -65,93 +72,110 @@ func (s *agentService) getKnowledgeBaseInfos(
 			metaCtx = context.WithValue(ctx, types.TenantIDContextKey, scopeTenantID)
 		}
 
-		// Get document count and recent documents
-		docCount := 0
-		recentDocs := []agent.RecentDocInfo{}
-
-		if kb.Type == types.KnowledgeBaseTypeFAQ {
-			pageResult, err := s.knowledgeService.ListFAQEntries(metaCtx, kbID, &types.Pagination{
-				Page:     1,
-				PageSize: 10,
-			}, nil, 0, "", "", "", nil)
-			if err == nil && pageResult != nil {
-				docCount = int(pageResult.Total)
-				if entries, ok := pageResult.Data.([]*types.FAQEntry); ok {
-					for _, entry := range entries {
-						if len(recentDocs) >= 10 {
-							break
-						}
-						recentDocs = append(recentDocs, agent.RecentDocInfo{
-							ChunkID:             entry.ChunkID,
-							KnowledgeID:         entry.KnowledgeID,
-							KnowledgeBaseID:     entry.KnowledgeBaseID,
-							Title:               entry.StandardQuestion,
-							Type:                string(types.ChunkTypeFAQ),
-							CreatedAt:           entry.CreatedAt.Format("2006-01-02"),
-							FAQStandardQuestion: entry.StandardQuestion,
-							FAQSimilarQuestions: entry.SimilarQuestions,
-							FAQAnswers:          entry.Answers,
-						})
-					}
-				}
-			} else if err != nil {
-				logger.Warnf(ctx, "Failed to list FAQ entries for %s: %v", kbID, err)
+		listings.Go(func() error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-		}
-
-		// Fallback to generic knowledge listing when not FAQ or FAQ retrieval failed
-		if kb.Type != types.KnowledgeBaseTypeFAQ || len(recentDocs) == 0 {
-			pageResult, err := s.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(metaCtx, kbID, &types.Pagination{
-				Page:     1,
-				PageSize: 10,
-			}, types.KnowledgeListFilter{
-				ParseStatus: types.ParseStatusCompleted,
-			})
-
-			if err == nil && pageResult != nil {
-				docCount = int(pageResult.Total)
-
-				// Convert to Knowledge slice
-				if knowledges, ok := pageResult.Data.([]*types.Knowledge); ok {
-					for _, k := range knowledges {
-						if len(recentDocs) >= 10 {
-							break
-						}
-						recentDocs = append(recentDocs, agent.RecentDocInfo{
-							KnowledgeID: k.ID,
-							Title:       k.Title,
-							Description: k.Description,
-							FileName:    k.FileName,
-							Type:        k.FileType,
-							CreatedAt:   k.CreatedAt.Format("2006-01-02"),
-							FileSize:    k.FileSize,
-						})
-					}
-				}
-			}
-		}
-
-		kbType := kb.Type
-		if kbType == "" {
-			kbType = "document" // Default type
-		}
-		var profile *types.KnowledgeBaseProfile
-		if kb.GeneratedProfile.HasText() {
-			profile = kb.GeneratedProfile
-		}
-		kbInfos = append(kbInfos, &agent.KnowledgeBaseInfo{
-			ID:           kb.ID,
-			Name:         kb.Name,
-			Type:         kbType,
-			Description:  kb.Description,
-			DocCount:     docCount,
-			Capabilities: kbRetrievalCapabilities(kb),
-			RecentDocs:   recentDocs,
-			Profile:      profile,
+			kbInfos[i] = s.promptKBInfo(metaCtx, kbID, kb)
+			return nil
 		})
 	}
+	if err := listings.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(kbInfos, func(info *agent.KnowledgeBaseInfo) bool { return info == nil }), nil
+}
 
-	return kbInfos, nil
+func (s *agentService) promptKBInfo(ctx context.Context, kbID string, kb *types.KnowledgeBase) *agent.KnowledgeBaseInfo {
+	// Get document count and recent documents
+	docCount := 0
+	recentDocs := []agent.RecentDocInfo{}
+
+	listDocuments := kb.Type != types.KnowledgeBaseTypeFAQ
+	if !listDocuments {
+		pageResult, err := s.knowledgeService.ListFAQEntries(ctx, kbID, &types.Pagination{
+			Page:     1,
+			PageSize: 10,
+		}, nil, 0, "", "", "", nil)
+		if err == nil && pageResult != nil {
+			docCount = int(pageResult.Total)
+			if entries, ok := pageResult.Data.([]*types.FAQEntry); ok {
+				for _, entry := range entries {
+					if len(recentDocs) >= 10 {
+						break
+					}
+					recentDocs = append(recentDocs, agent.RecentDocInfo{
+						ChunkID:             entry.ChunkID,
+						KnowledgeID:         entry.KnowledgeID,
+						KnowledgeBaseID:     entry.KnowledgeBaseID,
+						Title:               entry.StandardQuestion,
+						Type:                string(types.ChunkTypeFAQ),
+						CreatedAt:           entry.CreatedAt.Format("2006-01-02"),
+						FAQStandardQuestion: entry.StandardQuestion,
+						FAQSimilarQuestions: entry.SimilarQuestions,
+						FAQAnswers:          entry.Answers,
+					})
+				}
+			}
+		} else if err != nil {
+			listDocuments = ctx.Err() == nil
+			logger.Warnf(ctx, "Failed to list FAQ entries for %s: %v", kbID, err)
+		}
+	}
+
+	// Fallback to generic knowledge listing when not FAQ or FAQ retrieval failed
+	if listDocuments {
+		pageResult, err := s.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &types.Pagination{
+			Page:     1,
+			PageSize: 10,
+		}, types.KnowledgeListFilter{
+			ParseStatus: types.ParseStatusCompleted,
+		})
+
+		if err == nil && pageResult != nil {
+			docCount = int(pageResult.Total)
+
+			// Convert to Knowledge slice
+			if knowledges, ok := pageResult.Data.([]*types.Knowledge); ok {
+				for _, k := range knowledges {
+					if len(recentDocs) >= 10 {
+						break
+					}
+					recentDocs = append(recentDocs, agent.RecentDocInfo{
+						KnowledgeID: k.ID,
+						Title:       k.Title,
+						Description: k.Description,
+						FileName:    k.FileName,
+						Type:        k.FileType,
+						CreatedAt:   k.CreatedAt.Format("2006-01-02"),
+						FileSize:    k.FileSize,
+					})
+				}
+			}
+		}
+	}
+
+	kbType := kb.Type
+	if kbType == "" {
+		kbType = "document" // Default type
+	}
+	var profile *types.KnowledgeBaseProfile
+	if kb.GeneratedProfile.HasText() {
+		profile = kb.GeneratedProfile
+	}
+	return &agent.KnowledgeBaseInfo{
+		ID:           kb.ID,
+		Name:         kb.Name,
+		Type:         kbType,
+		Description:  kb.Description,
+		DocCount:     docCount,
+		Capabilities: kbRetrievalCapabilities(kb),
+		RecentDocs:   recentDocs,
+		Profile:      profile,
+	}
 }
 
 // kbRetrievalCapabilities reports which retrieval surfaces a KB exposes.
@@ -447,7 +471,16 @@ func (s *agentService) resolveKnowledgeBasePageContext(
 func (s *agentService) pageContextIssues(
 	ctx context.Context, kbID string, ids []string,
 ) []*agent.PageContextWikiIssue {
-	issues, err := s.wikiPageService.ListIssues(ctx, kbID, "", "")
+	if len(ids) == 0 {
+		return nil
+	}
+	var issues []*types.WikiPageIssue
+	var err error
+	if reader, ok := s.wikiPageService.(wikiIssueBatchReader); ok {
+		issues, err = reader.ListIssuesByIDs(ctx, kbID, ids)
+	} else {
+		issues, err = s.wikiPageService.ListIssues(ctx, kbID, "", "")
+	}
 	if err != nil {
 		logger.Warnf(ctx, "Page context issues dropped: list issues of knowledge base %s: %v",
 			secutils.SanitizeForLog(kbID), err)

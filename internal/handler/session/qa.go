@@ -1658,9 +1658,11 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 				// the old marker — exactly the new_run window. The follow-up
 				// SetLiveRun's first; this run's CAS ClearLiveRun then no-ops.
 				if streamCtx.asyncCtx.Err() != nil {
-					// The turn was cancelled — a user stop. Stopping means
-					// stopping: queued follow-ups are dropped rather than
-					// fired off as a brand-new run the user did not ask for.
+					// A stop or lost lease can arrive during checkpoint/collection,
+					// after the engine emitted a successful snapshot. Reconcile the
+					// cause before persistence, even when AgentQA returned nil.
+					streamCtx.failAgentTurn(sessionID)
+					// Never start a queued follow-up after cancellation.
 					injected := map[string]struct{}{}
 					if streamCtx.steerSink != nil {
 						injected = streamCtx.steerSink.InjectedIDs()
@@ -1704,8 +1706,9 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			h.resolveTemporaryAttachments(streamCtx, reqCtx)
 		}
 
-		// Run VLM image analysis if applicable
-		h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+		if mode == qaModeNormal {
+			h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+		}
 
 		// Build QA request and invoke the appropriate service
 		qaReq := reqCtx.buildQARequest()
@@ -1718,7 +1721,15 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			quickStreaming = serviceErr == nil
 		} else {
 			stageName = "agent_execution"
-			serviceErr = h.sessionService.AgentQA(streamCtx.asyncCtx, qaReq, streamCtx.eventBus)
+			agentCtx := streamCtx.asyncCtx
+			if len(reqCtx.images) > 0 && reqCtx.customAgent != nil && reqCtx.customAgent.Config.VLMModelID != "" {
+				agentCtx = service.WithAgentImageAnalysis(agentCtx, qaReq, func() string {
+					h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+					_, description := extractImageURLsAndOCRText(reqCtx.images)
+					return description
+				})
+			}
+			serviceErr = h.sessionService.AgentQA(agentCtx, qaReq, streamCtx.eventBus)
 		}
 
 		if serviceErr != nil {
@@ -1782,7 +1793,7 @@ func (s *sseStreamContext) failAgentTurn(sessionID string) {
 // emitting tool_call/tool_result events so the user can see progress.
 // For normal mode, VLM only runs on the pure-chat path (no KB, no web search);
 // RAG paths defer VLM to the pipeline rewrite step.
-// For agent mode, VLM always runs when images and a VLM model are present.
+// For agent mode, only a text-only resolved model invokes the deferred callback.
 func (h *Handler) runVLMAnalysisIfNeeded(streamCtx *sseStreamContext, reqCtx *qaRequestContext, mode qaMode) {
 	if len(reqCtx.images) == 0 || reqCtx.customAgent == nil || reqCtx.customAgent.Config.VLMModelID == "" {
 		return

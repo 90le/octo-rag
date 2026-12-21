@@ -225,77 +225,165 @@ func (r *ToolRegistry) RememberMCPHistory(messages []chat.Message) {
 					ToolRef string `json:"tool_ref"`
 				}
 				if json.Unmarshal([]byte(call.Function.Arguments), &args) == nil && args.ToolRef != "" {
-					c.historyRefs.Store(args.ToolRef, true)
+					c.rememberExposure(&c.historyRefs, args.ToolRef)
 				}
 				continue
 			}
 			if strings.HasPrefix(name, "mcp_") && name != ToolDiscoverMCPTools {
-				c.historyNames.Store(name, true)
+				c.rememberExposure(&c.historyNames, name)
 			}
 		}
 	}
 }
 
-// RefreshMCPTools publishes ready definitions between model requests, including
-// catalogs loaded by discovery/OAuth or refreshed after the initial request.
-// No network discovery occurs here. Policy checks remain fresh even when the
-// metadata snapshot is cached. Call only when parallel tool execution is idle.
-func (r *ToolRegistry) RefreshMCPTools(ctx context.Context) {
-	if !r.mcpPrepared {
-		return
+// Cache only positions within an immutable directory snapshot. Neither the
+// model's visible list nor an authorization decision can be reused as policy.
+type mcpExposurePositions struct {
+	revision, exposure uint64
+	direct             bool
+	indexes            []int
+}
+
+type mcpExposureSet struct {
+	service *types.MCPService
+	tools   []*MCPTool
+}
+
+func (r *ToolRegistry) exposureCandidates(c *MCPCatalog) (map[string]mcpExposureSet, bool) {
+	if r.mcpPositions == nil {
+		r.mcpPositions = make(map[string]mcpExposurePositions)
 	}
-	c := r.mcpCatalog()
-	if c == nil {
-		return
-	}
-	// Keep the proxy executable for history, but do not offer an empty call
-	// surface to the model. Publish it only alongside a usable full definition.
-	r.deferred[ToolCallMCPTool] = true
-	for name, tool := range r.tools {
-		if _, ok := tool.(*MCPRegisteredTool); ok {
-			delete(r.tools, name)
-			delete(r.deferred, name)
-		}
-	}
-	if c.authorize(ctx) != nil {
-		return
-	}
-	ids := make([]string, 0, len(c.servers))
-	for id := range c.servers {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		entry := c.servers[id]
+	exposure := c.exposure.Load()
+	sets := make(map[string]mcpExposureSet)
+	changed := false
+	for id, entry := range c.servers {
 		entry.mu.Lock()
-		service, cached, status := entry.service, entry.tools, entry.status
+		service, tools, status, revision := entry.service, entry.tools, entry.status, entry.revision
 		entry.mu.Unlock()
+		pos, ok := r.mcpPositions[id]
+		if !ok || pos.revision != revision || pos.exposure != exposure || pos.direct != r.mcpDirect {
+			changed = true
+			pos = mcpExposurePositions{revision: revision, exposure: exposure, direct: r.mcpDirect}
+			if status == "ready" && !r.mcpDirect && exposure > 0 {
+				for i, tool := range tools {
+					if c.advertised(tool) {
+						pos.indexes = append(pos.indexes, i)
+					}
+				}
+			}
+			r.mcpPositions[id] = pos
+		}
 		if status != "ready" {
 			continue
 		}
-		if c.lookup != nil {
-			current, err := c.lookup(ctx, c.tenantID, id)
-			if err != nil || current == nil || current.ID != id || !current.Enabled ||
-				!current.UpdatedAt.Equal(service.UpdatedAt) {
-				continue
+		if !r.mcpDirect {
+			selected := make([]*MCPTool, 0, len(pos.indexes))
+			for _, i := range pos.indexes {
+				selected = append(selected, tools[i])
 			}
+			tools = selected
 		}
-		visible, err := c.visibleTools(ctx, id, cached)
-		if err != nil {
-			continue
-		}
-		for _, tool := range visible {
-			if !r.mcpDirect && !c.advertised(tool) {
-				continue
-			}
-			c.rememberAdvertised(tool)
-			bound := NewMCPTool(tool.service, tool.mcpTool, tool.mcpManager, tool.gate, tool.authWaitTimeoutSeconds)
-			bound.registeredName = mcpRegisteredName(tool)
-			bound.serverInstructions = tool.serverInstructions
-			r.RegisterTool(&MCPRegisteredTool{MCPTool: bound, catalog: c, ref: mcpToolRef(tool)})
-			r.deferred[ToolCallMCPTool] = false
+		if len(tools) > 0 {
+			sets[id] = mcpExposureSet{service, tools}
 		}
 	}
+	return sets, changed
+}
+
+// RefreshMCPTools publishes ready definitions between model requests. A
+// deferred catalog without described functions needs no storage read. For
+// exposed definitions, recheck service versions and policy even when the
+// directory did not change. Return whether the wire list must be rebuilt.
+func (r *ToolRegistry) RefreshMCPTools(ctx context.Context) bool {
+	if !r.mcpPrepared {
+		return false
+	}
+	c := r.mcpCatalog()
+	if c == nil {
+		return false
+	}
+	changed := false
+	keep := make(map[string]bool)
+	if c.authorize(ctx) == nil {
+		sets, dirty := r.exposureCandidates(c)
+		changed = dirty
+		for id, set := range c.currentExposure(ctx, sets) {
+			visible, err := c.visibleTools(ctx, id, set.tools)
+			if err != nil {
+				continue
+			}
+			for _, tool := range visible {
+				name := mcpRegisteredName(tool)
+				ref := mcpToolRef(tool)
+				if current, ok := r.tools[name].(*MCPRegisteredTool); ok {
+					if current.catalog == c && current.ref == ref && current.service == tool.service && current.mcpTool == tool.mcpTool {
+						keep[name] = true
+						continue
+					}
+					delete(r.tools, name)
+					delete(r.deferred, name)
+				}
+				bound := NewMCPTool(tool.service, tool.mcpTool, tool.mcpManager, tool.gate, tool.authWaitTimeoutSeconds)
+				bound.registeredName = name
+				bound.serverInstructions = tool.serverInstructions
+				registered := &MCPRegisteredTool{MCPTool: bound, catalog: c, ref: ref}
+				r.RegisterTool(registered)
+				if r.tools[name] == registered {
+					c.described.Store(ref, true)
+					keep[name] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for name, tool := range r.tools {
+		if _, ok := tool.(*MCPRegisteredTool); ok && !keep[name] {
+			delete(r.tools, name)
+			delete(r.deferred, name)
+			changed = true
+		}
+	}
+	// Keep the proxy executable for history but advertise it only alongside a usable definition.
+	hide := len(keep) == 0
+	changed = changed || r.deferred[ToolCallMCPTool] != hide
+	r.deferred[ToolCallMCPTool] = hide
+	return changed
+}
+
+func (c *MCPCatalog) currentExposure(ctx context.Context, sets map[string]mcpExposureSet) map[string]mcpExposureSet {
+	if len(sets) == 0 {
+		return nil
+	}
+	var batch map[string]*types.MCPService
+	if c.lookupBatch != nil {
+		ids := make([]string, 0, len(sets))
+		for id := range sets {
+			ids = append(ids, id)
+		}
+		rows, err := c.lookupBatch(ctx, c.tenantID, ids)
+		if err != nil {
+			return nil
+		}
+		batch = make(map[string]*types.MCPService, len(rows))
+		for _, svc := range rows {
+			if svc != nil {
+				batch[svc.ID] = svc
+			}
+		}
+	}
+	for id, set := range sets {
+		current := set.service
+		var err error
+		if batch != nil {
+			current = batch[id]
+		} else if c.lookup != nil {
+			current, err = c.lookup(ctx, c.tenantID, id)
+		}
+		if err != nil || current == nil || current.ID != id || !current.Enabled || !current.UpdatedAt.Equal(set.service.UpdatedAt) {
+			delete(sets, id)
+		}
+	}
+	return sets
 }
 
 // MCPExposureSnapshot preserves definitions that were described but have not
@@ -337,6 +425,6 @@ func (r *ToolRegistry) RestoreMCPExposure(refs []string) {
 		if _, err := hex.DecodeString(strings.TrimPrefix(ref, "mcpt_")); err != nil {
 			continue
 		}
-		c.historyRefs.Store(ref, true)
+		c.rememberExposure(&c.historyRefs, ref)
 	}
 }
