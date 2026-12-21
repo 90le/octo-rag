@@ -296,6 +296,8 @@ export default {
       updateFailed: 'MCPサービスの更新に失敗しました',
       oauthRequired: 'このサーバはOAuthが必要です。OAuth 2.0に切り替えました。保存してから「認可」をクリックしてください。',
       authorized: '認可が完了しました',
+      popupBlocked: '認証画面がブロックされました。このサイトのポップアップを許可してもう一度お試しください。',
+      authorizeTimeout: '認証がタイムアウトしました。もう一度認証してください。',
       authorizeFailed: '認可の開始に失敗しました',
       revoked: '認可を取り消しました',
       revokeFailed: '認可の取り消しに失敗しました'

@@ -31,7 +31,12 @@ export default {
       save: "고정 팀 저장",
       scope: "외부 에이전트가 있으면 직원이 질문할 그룹이나 스레드를 선택하세요. 계정은 자동으로 연결됩니다.",
     },
+    previewTitle: "예상 사용 범위",
+    previewNote: "상위 작업, 전문가, 구성원 선택에서 모두 허용된 리소스입니다. 실행 시 권한을 다시 확인합니다.",
+    previewUnavailable: "전문가 설정이 없어 미리 볼 수 없습니다.",
     server: {
+      localTemplate: "로컬 템플릿",
+      versionedTemplate: "버전 관리 템플릿",
       manage: "템플릿 관리",
       new: "새 개인 템플릿",
       bound: "IM에 연결된 버전입니다. 편집하기 전에 공유를 중지하세요.",

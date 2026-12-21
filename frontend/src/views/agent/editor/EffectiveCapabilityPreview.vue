@@ -18,6 +18,7 @@
       {{ $t('agentEditor.capabilityPreview.loadFailed') }}
     </div>
     <template v-else-if="snapshot">
+      <p class="capability-preview__note">{{ $t('agentEditor.savedPreview') }}</p>
       <div class="capability-preview__chips">
         <span
           v-for="item in capabilityItems"

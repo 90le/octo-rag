@@ -935,6 +935,7 @@ const favoritesAgentList = computed<DisplayAgent[]>(() => {
         org_name: s.org_name,
         source_tenant_id: s.source_tenant_id,
         share_id: s.share_id,
+        permission: s.permission,
         disabled_by_me: s.disabled_by_me,
         showMore: false,
       } as DisplayAgent
@@ -956,6 +957,7 @@ const recentsAgentList = computed<DisplayAgent[]>(() => {
         org_name: s.org_name,
         source_tenant_id: s.source_tenant_id,
         share_id: s.share_id,
+        permission: s.permission,
         disabled_by_me: s.disabled_by_me,
         showMore: false,
       } as DisplayAgent
@@ -1107,21 +1109,34 @@ const applyAgentListData = (res: { data: CustomAgent[]; disabled_own_agent_ids: 
     showMore: false,
     disabled_by_me: disabledOwnIds.includes(agent.id)
   }))
-  void checkAndOpenEditModal()
 }
 
-const fetchList = (force = false) => {
+let listGeneration = 0
+const fetchList = async (force = false) => {
+  const generation = ++listGeneration
+  const tenant = authStore.effectiveTenantId
+  const creator = creatorFilter.value
+  const current = () => generation === listGeneration && tenant === authStore.effectiveTenantId &&
+    creator === creatorFilter.value
   loading.value = true
-  return Promise.all([
-    chatResources.fetchAgentsForList({ creator: creatorFilter.value }, force).then(applyAgentListData),
-    orgStore.fetchOrganizations({ force }),
-    orgStore.fetchSharedAgents({ force }),
-  ]).finally(() => { loading.value = false }).then(() => {
-    void checkAndOpenEditModal()
-    // 各空间智能体数量已由 GET /organizations 的 resource_counts 带回，存于 orgStore.resourceCounts
+  try {
+    const [own, organizations, shared] = await Promise.allSettled([
+      chatResources.fetchAgentsForList({ creator }, force),
+      orgStore.fetchOrganizations({ force }),
+      orgStore.fetchSharedAgents({ force }),
+    ])
+    if (!current()) return
+    if (own.status === 'fulfilled') applyAgentListData(own.value)
+    else agents.value = []
+    if (own.status === 'rejected' || organizations.status === 'rejected' || shared.status === 'rejected') {
+      MessagePlugin.error(t('agentEditor.listFailed'))
+    }
     const counts = orgStore.resourceCounts?.agents?.by_organization
     if (counts) spaceAgentCountByOrg.value = { ...counts }
-  })
+    if (own.status === 'fulfilled') void checkAndOpenEditModal()
+  } finally {
+    if (current()) loading.value = false
+  }
 }
 
 // 检查 URL 参数并打开编辑模态框
@@ -1245,8 +1260,17 @@ watch(spaceSelection, (val) => {
 // Refetch when the creator filter flips so the server applies the
 // predicate uniformly (also keeps built-in agents always present, see
 // the matching block in custom_agent.go).
-watch(creatorFilter, () => {
-  fetchList(true)
+watch([creatorFilter, () => authStore.effectiveTenantId], ([, tenant], [, previous]) => {
+  ++editOpenGeneration
+  if (tenant !== previous) {
+    agents.value = []
+    ++spaceAgentsRequestSeq
+    spaceAgentsList.value = []
+    spaceAgentCountByOrg.value = {}
+    spaceAgentsLoading.value = false
+    closeSharedAgentDetail()
+  }
+  void fetchList(true)
 })
 
 useAssistantDataChange(() => { void fetchList(true) }, { areas: ['agent'] })
@@ -1257,6 +1281,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++listGeneration
+  ++editOpenGeneration
   spaceAgentsRequestSeq++
   window.removeEventListener('openAgentEditor', handleOpenAgentEditor as EventListener)
 })
@@ -1351,6 +1377,7 @@ const handleEdit = (agent: AgentWithUI, section = 'basic') => {
 // mutation; this gate just hides buttons the user has no authority
 // to use.
 function canManageAgent(agent: AgentWithUI): boolean {
+  if (agent.tenant_id && agent.tenant_id !== authStore.effectiveTenantId) return false
   const userId = authStore.user?.id || ''
   const creatorId = (agent as any).created_by || ''
   // A creator demoted to Viewer no longer manages it (access.CreatorRoleFloor).

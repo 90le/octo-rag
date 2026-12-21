@@ -189,6 +189,10 @@ export default {
     },
   },
   agentEditor: {
+    reloadChanged: '重新加载',
+    changedElsewhere: '此智能体已被修改。重新加载可查看最新设置。',
+    savedPreview: '显示上次保存的配置，尚未保存的修改不会出现在此处。',
+    listFailed: '智能体列表加载失败，请重试。',
     partialLoad: '部分资源加载失败，重新打开编辑器可重试。',
     saveSemantics: {
       mixed: "基础配置需点击底部「保存」后生效；独立授权或外部策略在对应弹窗中单独保存并即时生效。",

@@ -1213,6 +1213,8 @@ export default {
       updateFailed: '更新 MCP 服務失敗',
       oauthRequired: '該服務需要 OAuth 授權，已自動切換為 OAuth 2.0，請儲存後點擊「去授權」。',
       authorized: '授權成功',
+      popupBlocked: '瀏覽器已封鎖授權視窗。請允許此網站開啟彈出式視窗後重試。',
+      authorizeTimeout: '授權已逾時。請重新發起授權。',
       authorizeFailed: '發起授權失敗',
       revoked: '已撤銷授權',
       revokeFailed: '撤銷失敗'

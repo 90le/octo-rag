@@ -31,7 +31,12 @@ export default {
       save: "儲存固定團隊",
       scope: "含外部智慧體時，請選擇員工提問的群組或子區，系統會自動關聯帳號。",
     },
+    previewTitle: "預計可用範圍",
+    previewNote: "取主工作、專家與成員選擇的交集，執行時會重新驗證權限。",
+    previewUnavailable: "缺少專家設定，暫時無法預覽。",
     server: {
+      localTemplate: "本機範本",
+      versionedTemplate: "版本化範本",
       manage: "管理範本",
       new: "新增個人範本",
       bound: "此版本已授權 IM 使用。請先停止共用，再修改分工。",

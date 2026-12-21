@@ -20,7 +20,7 @@
         </div>
         <div class="setting-control">
           <t-switch v-model="formData.config.question_suggestions.starters.enabled"
-            :aria-label="$t('agentEditor.questionSuggestions.enableStarters')" />
+            :aria-label="$t('agentEditor.questionSuggestions.enableStarters')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -30,7 +30,7 @@
         </div>
         <div class="setting-control">
           <t-select v-model="formData.config.question_suggestions.starters.mode"
-            :options="starterSuggestionModeOptions" />
+            :options="starterSuggestionModeOptions" :disabled="readOnly" />
         </div>
       </div>
 
@@ -40,7 +40,7 @@
         </div>
         <div class="setting-control">
           <t-input-number v-model="formData.config.question_suggestions.starters.count"
-            :min="1" :max="8" theme="column" />
+            :min="1" :max="8" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -61,14 +61,14 @@
             <div v-for="(_prompt, index) in formData.config.question_suggestions.starters.items"
               :key="index" class="prompt-item">
               <t-input v-model="formData.config.question_suggestions.starters.items[index]"
-                :maxlength="200" />
-              <t-button variant="text" theme="danger" shape="square"
+                :maxlength="200" :disabled="readOnly" />
+              <t-button :disabled="readOnly" variant="text" theme="danger" shape="square"
                 :aria-label="$t('common.delete')" @click="removeStarterSuggestion(Number(index))">
                 <t-icon name="delete" />
               </t-button>
             </div>
             <t-button variant="dashed"
-              :disabled="formData.config.question_suggestions.starters.items.length >= 8"
+              :disabled="readOnly || formData.config.question_suggestions.starters.items.length >= 8"
               @click="addStarterSuggestion">
               <template #icon><t-icon name="add" /></template>
               {{ $t('agentEditor.questionSuggestions.addItem') }}
@@ -86,7 +86,7 @@
         </div>
         <div class="setting-control">
           <t-switch v-model="formData.config.question_suggestions.follow_ups.enabled"
-            :aria-label="$t('agentEditor.questionSuggestions.enableFollowUps')" />
+            :aria-label="$t('agentEditor.questionSuggestions.enableFollowUps')" :disabled="readOnly" />
         </div>
       </div>
 
@@ -97,7 +97,7 @@
           </div>
           <div class="setting-control">
             <t-select v-model="formData.config.question_suggestions.follow_ups.mode"
-              :options="followUpSuggestionModeOptions" />
+              :options="followUpSuggestionModeOptions" :disabled="readOnly" />
           </div>
         </div>
 
@@ -107,7 +107,7 @@
           </div>
           <div class="setting-control">
             <t-input-number v-model="formData.config.question_suggestions.follow_ups.count"
-              :min="1" :max="5" theme="column" />
+              :min="1" :max="5" theme="column" :disabled="readOnly" />
           </div>
         </div>
 
@@ -123,7 +123,7 @@
               :all-models="allModels"
               clearable
               @update:selected-model-id="(val: string) => formData.config.question_suggestions.follow_ups.model_id = val"
-              @add-model="handleAddModel('summary')" />
+              @add-model="handleAddModel('summary')" :disabled="readOnly" />
           </div>
         </div>
 
@@ -138,7 +138,7 @@
           <div class="setting-control">
             <t-input-number
               v-model="formData.config.question_suggestions.follow_ups.max_context_turns"
-              :min="1" :max="5" theme="column" />
+              :min="1" :max="5" theme="column" :disabled="readOnly" />
           </div>
         </div>
 
@@ -148,7 +148,7 @@
           </div>
           <div class="setting-control setting-control-full">
             <t-checkbox-group v-model="formData.config.question_suggestions.follow_ups.categories"
-              :options="followUpCategoryOptions" />
+              :options="followUpCategoryOptions" :disabled="readOnly" />
           </div>
         </div>
 
@@ -160,7 +160,7 @@
             <t-textarea
               v-model="formData.config.question_suggestions.follow_ups.additional_instruction"
               :placeholder="$t('agentEditor.questionSuggestions.instructionPlaceholder')"
-              :maxlength="2000" :autosize="{ minRows: 3, maxRows: 8 }" />
+              :maxlength="2000" :autosize="{ minRows: 3, maxRows: 8 }" :disabled="readOnly" />
           </div>
         </div>
 
@@ -170,10 +170,10 @@
           </div>
           <div class="setting-control setting-control-full">
             <div class="suggestion-checkboxes">
-              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.suppress_on_fallback">{{ $t('agentEditor.questionSuggestions.suppressFallback') }}</t-checkbox>
-              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.suppress_when_answer_asks_question">{{ $t('agentEditor.questionSuggestions.suppressQuestion') }}</t-checkbox>
-              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.knowledge_fallback">{{ $t('agentEditor.questionSuggestions.knowledgeFallback') }}</t-checkbox>
-              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.allow_regenerate">{{ $t('agentEditor.questionSuggestions.allowRegenerate') }}</t-checkbox>
+              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.suppress_on_fallback" :disabled="readOnly">{{ $t('agentEditor.questionSuggestions.suppressFallback') }}</t-checkbox>
+              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.suppress_when_answer_asks_question" :disabled="readOnly">{{ $t('agentEditor.questionSuggestions.suppressQuestion') }}</t-checkbox>
+              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.knowledge_fallback" :disabled="readOnly">{{ $t('agentEditor.questionSuggestions.knowledgeFallback') }}</t-checkbox>
+              <t-checkbox v-model="formData.config.question_suggestions.follow_ups.allow_regenerate" :disabled="readOnly">{{ $t('agentEditor.questionSuggestions.allowRegenerate') }}</t-checkbox>
             </div>
           </div>
         </div>
@@ -197,5 +197,6 @@ const {
   removeStarterSuggestion,
   starterSuggestionModeOptions,
   suggestionTab,
+  readOnly,
 } = useAgentEditorContext()
 </script>

@@ -142,28 +142,6 @@ export const useSettingsStore = defineStore("settings", {
         state.settings.isAgentEnabled || false,
       ),
     
-    // Agent 是否就绪（配置完整）
-    // 需要满足：1) 配置了允许的工具 2) 设置了对话模型 3) 设置了重排模型
-    isAgentReady: (state) => {
-      const config = state.settings.agentConfig || defaultSettings.agentConfig
-      const models = state.settings.conversationModels || defaultSettings.conversationModels
-      return Boolean(
-        config.allowedTools && config.allowedTools.length > 0 &&
-        models.summaryModelId && models.summaryModelId.trim() !== '' &&
-        models.rerankModelId && models.rerankModelId.trim() !== ''
-      )
-    },
-    
-    // 普通模式（快速回答）是否就绪
-    // 需要满足：1) 设置了对话模型 2) 设置了重排模型
-    isNormalModeReady: (state) => {
-      const models = state.settings.conversationModels || defaultSettings.conversationModels
-      return Boolean(
-        models.summaryModelId && models.summaryModelId.trim() !== '' &&
-        models.rerankModelId && models.rerankModelId.trim() !== ''
-      )
-    },
-    
     // 获取 Agent 配置
     agentConfig: (state) => state.settings.agentConfig || defaultSettings.agentConfig,
 

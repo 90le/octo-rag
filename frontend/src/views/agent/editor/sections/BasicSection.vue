@@ -65,7 +65,7 @@
             $t('agent.editor.normalDesc') }}</p>
         </div>
         <div class="setting-control">
-          <t-radio-group v-model="agentMode" :disabled="isBuiltinAgent" data-guide="agent-create-mode">
+          <t-radio-group v-model="agentMode" :disabled="readOnly || isBuiltinAgent" data-guide="agent-create-mode">
             <t-radio-button value="quick-answer">
               {{ $t('agent.type.normal') }}
             </t-radio-button>
@@ -86,7 +86,7 @@
             agentTypePresetDescription(activeAgentTypePreset) }}</p>
         </div>
         <div class="setting-control">
-          <t-select :value="agentType" @change="onAgentTypeChange" :disabled="isBuiltinAgent"
+          <t-select :value="agentType" @change="onAgentTypeChange" :disabled="readOnly || isBuiltinAgent"
             :placeholder="$t('agentEditor.agentType.label')" :options="agentTypeSelectOptions"
             :popup-props="{ overlayClassName: 'agent-type-popup' }" class="agent-type-select">
             <template #option="{ option }">
@@ -115,7 +115,7 @@
             <!-- 自定义智能体使用 AgentAvatar -->
             <AgentAvatar v-else :name="formData.name || '?'" size="medium" />
             <t-input v-model="formData.name" :placeholder="$t('agent.editor.namePlaceholder')"
-              class="name-input" :disabled="isBuiltinAgent" />
+              class="name-input" :disabled="readOnly || isBuiltinAgent" />
           </div>
         </div>
       </div>
@@ -129,7 +129,7 @@
         <div class="setting-control">
           <t-textarea v-model="formData.description"
             :placeholder="$t('agent.editor.descriptionPlaceholder')"
-            :autosize="{ minRows: 2, maxRows: 4 }" :disabled="isBuiltinAgent" />
+            :autosize="{ minRows: 2, maxRows: 4 }" :disabled="readOnly || isBuiltinAgent" />
         </div>
       </div>
 
@@ -142,7 +142,7 @@
           <p class="desc">{{ $t('agentEditor.desc.memoryEnabled') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.memory_enabled" />
+          <t-switch v-model="formData.config.memory_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -174,5 +174,6 @@ const {
   isBuiltinAgent,
   isPostCreateSession,
   onAgentTypeChange,
+  readOnly,
 } = useAgentEditorContext()
 </script>

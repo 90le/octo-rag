@@ -189,6 +189,10 @@ export default {
     },
   },
   agentEditor: {
+    reloadChanged: '重新載入',
+    changedElsewhere: '此智慧代理已被修改。重新載入可查看最新設定。',
+    savedPreview: '顯示上次儲存的設定，尚未儲存的修改不會顯示在這裡。',
+    listFailed: '智慧代理清單載入失敗，請重試。',
     partialLoad: '部分資源載入失敗，請重新開啟編輯器以重試。',
     saveSemantics: {
       mixed: "基礎設定需點擊底部「儲存」後生效；獨立授權或外部策略在對應彈窗中單獨儲存並即時生效。",

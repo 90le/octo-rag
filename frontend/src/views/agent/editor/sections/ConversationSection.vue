@@ -14,7 +14,7 @@
           <p class="desc">{{ $t('agentEditor.desc.multiTurn') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.multi_turn_enabled" />
+          <t-switch v-model="formData.config.multi_turn_enabled" :disabled="readOnly" />
         </div>
       </div>
 
@@ -26,7 +26,7 @@
           <p class="desc">{{ $t('agentEditor.desc.historyRounds') }}</p>
         </div>
         <div class="setting-control">
-          <t-input-number v-model="formData.config.history_turns" :min="1" :max="100" theme="column" />
+          <t-input-number v-model="formData.config.history_turns" :min="1" :max="100" theme="column" :disabled="readOnly" />
         </div>
       </div>
 
@@ -38,7 +38,7 @@
           <p class="desc">{{ $t('agentEditor.desc.retainRetrievalHistory') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.retain_retrieval_history" />
+          <t-switch v-model="formData.config.retain_retrieval_history" :disabled="readOnly" />
         </div>
       </div>
 
@@ -49,7 +49,7 @@
           <p class="desc">{{ $t('agentEditor.desc.rewrite') }}</p>
         </div>
         <div class="setting-control">
-          <t-switch v-model="formData.config.enable_rewrite" />
+          <t-switch v-model="formData.config.enable_rewrite" :disabled="readOnly" />
         </div>
       </div>
     </div>
@@ -65,5 +65,6 @@ const {
   formData,
   hasKnowledgeBase,
   isAgentMode,
+  readOnly,
 } = useAgentEditorContext()
 </script>

@@ -431,6 +431,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { useOpsRequests } from './useOpsRequests'
 import {
   batchQuality,
   convertQualityToIssue,
@@ -447,6 +448,7 @@ const emit = defineEmits<{
   'open-settings': []
 }>()
 const router = useRouter()
+const requests = useOpsRequests()
 
 const loading = ref(false)
 const error = ref('')
@@ -665,6 +667,7 @@ async function handleAction(item: WorkbenchActionItem) {
     router.push({ name: 'knowledgeQuality', query: { sample: item.id, filter: 'all' } })
     return
   }
+  if (convertingId.value) return
   convertingId.value = item.id
   try {
     const res = await convertQualityToIssue(item.id, {
@@ -676,6 +679,7 @@ async function handleAction(item: WorkbenchActionItem) {
       kind: item.suggested_kind || 'missing',
       note: '由总览今日优先决策队列一键转入问题闭环',
     })
+    if (!requests.active()) return
     MessagePlugin.success('已一键登记为问题，正在进入工单工作台')
     router.push({ name: 'knowledgeIssueDetail', params: { issueId: res.data.id } })
   } catch {
@@ -686,11 +690,14 @@ async function handleAction(item: WorkbenchActionItem) {
 }
 
 async function load() {
+  if (!requests.active()) return
+  const current = requests.begin('list')
   loading.value = true
   error.value = ''
   selectedDayIdx.value = null
   try {
     const res = await workbenchSummary(resolveScopeQuery(opsScope))
+    if (!current()) return
     summary.value = res.data
     emit('counts-updated', { pendingQA: res.data.pending_qa, openIssues: res.data.open_issues })
     emit('coverage-updated', {
@@ -699,9 +706,10 @@ async function load() {
       truncated: Boolean(res.data.truncated),
     })
   } catch {
+    if (!current()) return
     error.value = '加载总览聚合数据失败，请检查服务连接后重试（读取失败不视为空积压）。'
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 

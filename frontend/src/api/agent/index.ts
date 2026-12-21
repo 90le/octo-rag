@@ -35,6 +35,11 @@ export interface QuestionSuggestionConfig {
   };
 }
 
+export interface ManagedSandboxSelection {
+  profile: 'office' | 'data' | 'browser' | 'custom';
+  candidate_ids: string[];
+}
+
 export interface CustomAgentConfig {
   collaboration?: CollaborationConfig;
   // Missing role flags preserve existing grants. Eligibility alone never grants access.
@@ -87,6 +92,7 @@ export interface CustomAgentConfig {
   // 该智能体的技能脚本运行在哪个沙箱配置上；为空表示不启用沙箱执行。
   // 指向逻辑配置而非某个具体版本，凭据轮换时无需重新指派每个智能体。
   sandbox_config_id?: string;
+  managed_sandbox?: ManagedSandboxSelection;
 
   // ===== 知识库设置 =====
   // 知识库选择模式：all=全部知识库, selected=指定知识库, none=不使用知识库
@@ -96,6 +102,7 @@ export interface CustomAgentConfig {
   // true: 只有用户通过 @ 明确提及知识库/文档时才检索
   // false: 根据 kb_selection_mode 自动检索知识库
   retrieve_kb_only_when_mentioned?: boolean;
+  retain_retrieval_history?: boolean;
 
   // ===== 图片上传/多模态设置 =====
   image_upload_enabled?: boolean;    // 是否启用图片上传（默认: false）
@@ -123,6 +130,8 @@ export interface CustomAgentConfig {
   web_search_enabled?: boolean;
   web_search_provider_id?: string;
   web_search_max_results?: number;
+  web_fetch_enabled?: boolean;
+  web_fetch_top_n?: number;
 
   // ===== 多轮对话设置 =====
   multi_turn_enabled?: boolean;     // 是否启用多轮对话
@@ -135,6 +144,10 @@ export interface CustomAgentConfig {
   memory_enabled?: boolean;
 
   // ===== 检索策略设置 =====
+  data_analysis_enabled?: boolean;
+  faq_priority_enabled?: boolean;
+  faq_direct_answer_threshold?: number;
+  faq_score_boost?: number;
   embedding_top_k?: number;         // 向量召回TopK
   keyword_threshold?: number;       // 关键词召回阈值
   vector_threshold?: number;        // 向量召回阈值
@@ -144,6 +157,7 @@ export interface CustomAgentConfig {
   // ===== 高级设置（主要用于普通模式）=====
   enable_query_expansion?: boolean; // 是否启用查询扩展
   enable_rewrite?: boolean;         // 是否启用问题改写
+  query_understand_model_id?: string;
   rewrite_prompt_system?: string;   // 改写系统提示词
   rewrite_prompt_user?: string;     // 改写用户提示词模板
   fallback_strategy?: 'fixed' | 'model'; // 兜底策略

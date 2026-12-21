@@ -22,6 +22,8 @@ function fixture(generate: () => Promise<string> = async () => 'Query logs by mo
   const successes: string[] = []
   const errors: string[] = []
   const timers = new Map<number, () => Promise<void>>()
+  const deadlines = new Map<number, { fire: () => void; delay: number }>()
+  const policy = { blocked: false }
   const popups: Array<{ closed: boolean; close: () => void }> = []
   let nextTimer = 0
   const props = reactive({ visible: true, service: { id: 'one', name: 'Logs', description: 'Legacy usage', transport_type: 'sse', url: 'https://example.com/mcp', auth_config: { auth_type: authType } }, mode: 'edit', initialStep })
@@ -55,8 +57,11 @@ function fixture(generate: () => Promise<string> = async () => 'Query logs by mo
       location: { origin: 'https://weknora.example' },
       setInterval: (callback: () => Promise<void>) => { timers.set(++nextTimer, callback); return nextTimer },
       clearInterval: (id: number) => timers.delete(id),
+      setTimeout: (fire: () => void, delay: number) => { deadlines.set(++nextTimer, { fire, delay }); return nextTimer },
+      clearTimeout: (id: number) => deadlines.delete(id),
       open: () => {
-        const popup = { closed: false, close() { this.closed = true } }
+        if (policy.blocked) return null
+        const popup = { closed: false, close() { this.closed = true }, location: { replace() {} } }
         popups.push(popup)
         return popup
       },
@@ -73,7 +78,7 @@ function fixture(generate: () => Promise<string> = async () => 'Query logs by mo
   const app = renderer.createApp({ render: () => h(component, { ...props, ref: instance }) })
   app.mount({})
   let mounted = true
-  return { vm: instance.value, props, updates, warnings, successes, errors, timers, popups, close: () => { if (mounted) { mounted = false; app.unmount() } } }
+  return { vm: instance.value, props, updates, warnings, successes, errors, timers, deadlines, policy, popups, close: () => { if (mounted) { mounted = false; app.unmount() } } }
 }
 
 function deferred<T>() {
@@ -345,7 +350,7 @@ test('unmount clears the OAuth poll and ignores its in-flight result', async () 
   assert.deepEqual(f.successes, [])
 })
 
-test('OAuth success invalidates overlapping polls from the completed attempt', async () => {
+test('OAuth polls serialize while a request is in flight and stop on success', async () => {
   const lateStatus = deferred<boolean>()
   let calls = 0
   const f = await oauthFixture({ getMCPOAuthStatus: () => ++calls === 1 ? lateStatus.promise : Promise.resolve(true) })
@@ -353,8 +358,13 @@ test('OAuth success invalidates overlapping polls from the completed attempt', a
     await f.vm.startAuthorize('one')
     const pending = poll(f)
     await poll(f)
+    assert.equal(calls, 1, 'no overlapping status calls')
     lateStatus.resolve(false)
     await pending
+    assert.equal(f.vm.oauthAuthorizing, true)
+    await poll(f)
+    assert.equal(calls, 2)
+    assert.equal(f.deadlines.size, 0)
     assert.equal(f.vm.oauthAuthorized, true)
     assert.equal(f.vm.oauthTokenState, 'authorized')
     assert.equal(f.timers.size, 0)
@@ -403,5 +413,57 @@ test('revoking OAuth invalidates an old poll and ignores a revoke response for a
     assert.equal(f.vm.oauthAuthorized, true)
     assert.equal(f.vm.oauthTokenState, 'authorized')
     assert.deepEqual(f.successes, [])
+  } finally { f.close() }
+})
+
+test('blocked OAuth popup warns without saving or polling', async () => {
+  const f = await oauthFixture()
+  try {
+    f.vm.formRef = { validate: async () => true }
+    f.policy.blocked = true
+    await f.vm.handleAuthorize()
+    assert.deepEqual(f.warnings, ['mcpServiceDialog.toasts.popupBlocked'])
+    assert.equal(f.updates.length, 0)
+    assert.equal(f.vm.oauthAuthorizing, false)
+    assert.equal(f.timers.size + f.deadlines.size, 0)
+  } finally { f.close() }
+})
+
+test('OAuth deadline stops a hung status check and ignores its late success', async () => {
+  const status = deferred<boolean>()
+  const f = await oauthFixture({ getMCPOAuthStatus: () => status.promise })
+  try {
+    await f.vm.startAuthorize('one')
+    const pending = poll(f)
+    const deadline = [...f.deadlines.values()][0]!
+    assert.equal(deadline.delay, 10 * 60 * 1000)
+    deadline.fire()
+    status.resolve(true)
+    await pending
+    assert.equal(f.vm.oauthAuthorized, false)
+    assert.equal(f.vm.oauthAuthorizing, false)
+    assert.deepEqual(f.successes, [])
+    assert.deepEqual(f.warnings, ['mcpServiceDialog.toasts.authorizeTimeout'])
+    assert.equal(f.popups[0]?.closed, true)
+    assert.equal(f.timers.size + f.deadlines.size, 0)
+  } finally { f.close() }
+})
+
+test('double click and service switch during validation never save or authorize a different service', async () => {
+  const valid = deferred<boolean>()
+  const f = await oauthFixture()
+  try {
+    f.vm.formRef = { validate: () => valid.promise }
+    const first = f.vm.handleAuthorize()
+    await f.vm.handleAuthorize()
+    assert.equal(f.popups.length, 1)
+    f.props.service = { ...f.props.service, id: 'two' }
+    await nextTick()
+    assert.equal(f.popups[0]?.closed, true, 'the reserved window closes before validation settles')
+    valid.resolve(true)
+    await first
+    assert.equal(f.popups[0]?.closed, true)
+    assert.equal(f.updates.length, 0)
+    assert.equal(f.timers.size + f.deadlines.size, 0)
   } finally { f.close() }
 })

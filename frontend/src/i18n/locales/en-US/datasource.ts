@@ -296,6 +296,8 @@ export default {
       updateFailed: 'Failed to update MCP service',
       oauthRequired: 'This server requires OAuth. Switched to OAuth 2.0 — save, then click "Authorize".',
       authorized: 'Authorization succeeded',
+      popupBlocked: 'Your browser blocked the authorization window. Allow pop-ups for this site and try again.',
+      authorizeTimeout: 'Authorization timed out. Start authorization again.',
       authorizeFailed: 'Failed to start authorization',
       revoked: 'Authorization revoked',
       revokeFailed: 'Failed to revoke authorization'

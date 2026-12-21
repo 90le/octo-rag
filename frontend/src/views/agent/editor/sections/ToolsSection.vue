@@ -42,7 +42,7 @@
           <p class="desc">{{ $t('agentEditor.desc.selectTools') }}</p>
         </div>
         <div class="setting-control setting-control-full">
-          <t-checkbox-group v-model="formData.config.allowed_tools" class="tool-groups">
+          <t-checkbox-group v-model="formData.config.allowed_tools" class="tool-groups" :disabled="readOnly">
             <section v-for="group in groupedAvailableTools" :key="group.key"
               :class="['tool-group', `tool-group--${group.key}`]">
               <header class="tool-group-header">
@@ -56,7 +56,7 @@
               </header>
               <div class="tool-grid">
                 <t-checkbox v-for="tool in group.tools" :key="tool.value" :value="tool.value"
-                  :disabled="tool.disabled"
+                  :disabled="readOnly || tool.disabled"
                   :class="['tool-card', { 'tool-card--disabled': tool.disabled, 'tool-card--danger': tool.danger }]">
                   <div class="tool-card-body">
                     <div class="tool-card-head">
@@ -81,7 +81,7 @@
               </header>
               <div class="tool-grid">
                 <t-checkbox v-for="extra in storedExtras" :key="extra.value" :value="extra.value"
-                  :disabled="extra.disabled"
+                  :disabled="readOnly || extra.disabled"
                   :class="['tool-card', { 'tool-card--disabled': extra.disabled }]">
                   <div class="tool-card-body">
                     <div class="tool-card-head">
@@ -143,5 +143,6 @@ const {
   ragKbCount,
   storedExtras,
   wikiKbCount,
+  readOnly,
 } = useAgentEditorContext()
 </script>

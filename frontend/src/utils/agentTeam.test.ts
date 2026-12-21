@@ -4,7 +4,7 @@ import type { CustomAgent } from '../api/agent'
 import type { CollaborationConfig, CollaborationMember } from '../api/chat/collaboration'
 import type { ModelConfig } from '../api/model'
 import {
-  canEditTeam, copyTeam, isTeamAgent, matchesTeamSend, nextMemberName, teamAgentOptions, teamChange,
+  canEditTeam, copyTeam, isTeamAgent, matchesTeamSend, nextMemberName, teamAgentOptions, teamChange, teamMemberPreview,
   teamDraft, teamError, teamKnowledgeOptions, teamModelOptions, teamScope, teamSessionAllowed, type TeamResources,
 } from './agentTeam'
 import { readTeamTemplates, changeTeamTemplate } from './teamTemplates'
@@ -150,4 +150,24 @@ test('agent settings preserve custom seconds and minute presets on save and relo
   }
   assert.equal(teamError(teamDraft({ mode: 'auto', timeout_seconds: 1800 }), undefined,
     { mode: 'auto', timeout_seconds: 600 }), 'limitsError')
+})
+
+test('member preview never widens the parent or reveals unavailable expert resources', () => {
+  const expert: CustomAgent = { ...ownerAgent, config: {
+    agent_mode: 'smart-reasoning', kb_selection_mode: 'selected', knowledge_bases: ['k1', 'hidden'],
+    skills_selection_mode: 'selected', selected_skills: ['plot'], retrieve_kb_only_when_mentioned: true,
+  } }
+  const options = { ...resources, agents: teamAgentOptions([expert], 7),
+    knowledgeBases: [{ value: 'k1', label: 'First' }, { value: 'k2', label: 'Second' }],
+    skills: [{ value: 'plot', label: 'Plot' }, { value: 'other', label: 'Other' }],
+  }
+  const m = { name: 'worker', agent_id: 'research' }
+  assert.deepEqual(teamMemberPreview(m, options), { knowledgeBases: [], skills: ['Plot'], outside: false })
+  assert.deepEqual(teamMemberPreview({ ...m, knowledge_base_ids: ['k1', 'k2'], skill_names: [] }, options),
+    { knowledgeBases: ['First'], skills: [], outside: true })
+  assert.equal(teamMemberPreview(m, { ...options, agents: [] }), null)
+  assert.equal(teamMemberPreview(m, { ...options, agents: teamAgentOptions([expert], 8) }), null)
+  assert.deepEqual(teamAgentOptions([{ ...expert, config: { ...expert.config, allow_as_subagent: false } }], 7), [])
+  assert.deepEqual(teamMemberPreview({ name: 'inherit' }, options),
+    { knowledgeBases: ['First', 'Second'], skills: ['Plot', 'Other'], outside: false })
 })

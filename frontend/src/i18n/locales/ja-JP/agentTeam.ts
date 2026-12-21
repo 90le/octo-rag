@@ -31,7 +31,12 @@ export default {
       save: "固定チームを保存",
       scope: "外部エージェントがいる場合は、社員が質問するグループまたはスレッドを選択すると、アカウントも決まります。",
     },
+    previewTitle: "利用範囲の見込み",
+    previewNote: "親タスク、専門家、メンバーの選択すべてに共通するリソースです。実行時に権限を再確認します。",
+    previewUnavailable: "専門家の設定がないためプレビューできません。",
     server: {
+      localTemplate: "端末内テンプレート",
+      versionedTemplate: "バージョン管理テンプレート",
       manage: "テンプレート管理",
       new: "新規個人テンプレート",
       bound: "IM に連携済みです。編集前に共有を停止してください。",

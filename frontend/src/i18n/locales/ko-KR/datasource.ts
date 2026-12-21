@@ -1213,6 +1213,8 @@ export default {
       updateFailed: 'MCP 서비스 업데이트 실패',
       oauthRequired: '이 서비스는 OAuth 인증이 필요하여 OAuth 2.0으로 자동 전환했습니다. 저장 후 「인증하기」를 클릭하세요.',
       authorized: '인증이 완료되었습니다',
+      popupBlocked: '브라우저가 인증 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.',
+      authorizeTimeout: '인증 시간이 초과되었습니다. 다시 인증하세요.',
       authorizeFailed: '인증을 시작하지 못했습니다',
       revoked: '인증이 해제되었습니다',
       revokeFailed: '인증 해제에 실패했습니다'

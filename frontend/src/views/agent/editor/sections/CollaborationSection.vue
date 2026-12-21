@@ -14,7 +14,7 @@
         </div>
         <div class="setting-control team-controls">
           <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
-            :resources="teamResources" :load-resources="loadTeamResources" :disabled="saving || !canCoordinate" />
+            :resources="teamResources" :load-resources="loadTeamResources" :disabled="readOnly || saving || !canCoordinate" />
         </div>
       </div>
 
@@ -27,7 +27,7 @@
           <ExpertPolicyButton kind="agent" @saved="externalRevision++" :owner-id="expertOwner.id" :label="expertOwner.name"
             :internal-mode="showTeamSettings ? coordinationMode(formData.config) : undefined"
             :saved-mode="coordinationMode(editorAgent?.config ?? {})"
-            :tenant-id="String(authStore.effectiveTenantId)" :disabled="saving" />
+            :tenant-id="String(authStore.effectiveTenantId)" :disabled="readOnly || saving" />
         </div>
       </div>
 
@@ -42,7 +42,7 @@
         </div>
       </div>
       <AgentRoleSettings v-if="showRoleSettings" v-model="formData.config"
-        :saved="editorAgent?.config" :disabled="saving" />
+        :saved="editorAgent?.config" :disabled="readOnly || saving" />
     </div>
   </div>
 </template>
@@ -74,5 +74,6 @@ const {
   showRoleSettings,
   showTeamSettings,
   teamResources,
+  readOnly,
 } = useAgentEditorContext()
 </script>
