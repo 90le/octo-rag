@@ -31,6 +31,25 @@ func TestQueuedKnowledgeIDsCollectsAcrossPagesAndStates(t *testing.T) {
 	scheduleTask(t, asynqClient, types.TypeKnowledgePostProcess, `{"knowledge_id":"k-scheduled"}`, "post")
 	enqueueTask(t, asynqClient, types.TypeKBClone, `{"knowledge_id":"k-kb-level"}`, "clone")
 
+	enqueueTask(t, asynqClient, types.TypeKnowledgeListDelete, `{"knowledge_ids":["a","b","b"]}`, "delete-1")
+	scheduleTask(t, asynqClient, types.TypeKnowledgeListDelete, `{"knowledge_ids":["c",""]}`, "delete-2")
+	work, deletes, err := inspector.QueuedKnowledgeTasks(context.Background())
+	if err != nil || len(deletes) != 3 || len(work) != pending+1 {
+		t.Fatalf("unexpected work=%d deletes=%v err=%v", len(work), deletes, err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if _, ok := deletes[id]; !ok {
+			t.Fatalf("missing delete %s", id)
+		}
+		if _, ok := work[id]; ok {
+			t.Fatalf("delete %s leaked into parse snapshot", id)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := inspector.QueuedKnowledgeTasks(ctx); err == nil {
+		t.Fatal("cancelled scan succeeded")
+	}
 	ids, err := inspector.QueuedKnowledgeIDs(context.Background())
 	if err != nil {
 		t.Fatalf("QueuedKnowledgeIDs: %v", err)
@@ -45,6 +64,11 @@ func TestQueuedKnowledgeIDsCollectsAcrossPagesAndStates(t *testing.T) {
 	}
 	if _, ok := ids["k-kb-level"]; ok {
 		t.Fatal("KB-level task types must not count")
+	}
+	enqueueTask(t, asynqClient, types.TypeKnowledgeListDelete, "{", "broken-delete")
+	work, _, err = inspector.QueuedKnowledgeTasks(context.Background())
+	if err == nil || len(work) != pending+1 {
+		t.Fatalf("malformed delete must defer delete recovery without losing parse IDs: %v", err)
 	}
 }
 

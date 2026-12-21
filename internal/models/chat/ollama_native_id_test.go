@@ -85,7 +85,7 @@ func TestOllamaToolCallKeepsLegacyNumericIndex(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.Equal(t, "7", calls[0].ID)
 
-	messages := c.convertMessages([]Message{
+	messages := c.convertMessages(t.Context(), []Message{
 		{Role: "assistant", ToolCalls: []ToolCall{{ID: "7", Function: FunctionCall{Name: "lookup"}}}},
 		{Role: "tool", Name: "lookup", ToolCallID: "7"},
 	})

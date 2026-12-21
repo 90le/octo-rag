@@ -1401,7 +1401,11 @@ func (s *wikiPageService) CountByType(ctx context.Context, kbID string) (map[str
 
 // SearchPages performs full-text search over wiki pages
 func (s *wikiPageService) SearchPages(ctx context.Context, kbID string, query string, limit int) ([]*types.WikiPage, error) {
-	return s.repo.Search(ctx, kbID, query, limit)
+	pages, err := s.repo.Search(ctx, kbID, query, limit)
+	if isInvalidWikiSearchQuery(err) {
+		return nil, apperrors.NewBadRequestError("invalid search query")
+	}
+	return pages, err
 }
 
 // SearchPagesLiteral treats the query as literal text on every database.
@@ -1508,6 +1512,10 @@ func uniqueNonEmptyWikiSearchKBIDs(ids []string) []string {
 func isInvalidWikiSearchQuery(err error) bool {
 	if err == nil {
 		return false
+	}
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() == "2201B" {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "invalid regular expression") ||

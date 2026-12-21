@@ -45,7 +45,19 @@ func (d *debugChat) ChatStream(ctx context.Context, messages []Message, opts *Ch
 		var toolCalls []types.LLMToolCall
 		var streamErr error
 
-		for resp := range ch {
+	forward:
+		for {
+			var resp types.StreamResponse
+			select {
+			case <-ctx.Done():
+				streamErr = ctx.Err()
+				break forward
+			case next, ok := <-ch:
+				if !ok {
+					break forward
+				}
+				resp = next
+			}
 			if resp.ResponseType == types.ResponseTypeAnswer && resp.Content != "" {
 				content.WriteString(resp.Content)
 			}
@@ -58,7 +70,10 @@ func (d *debugChat) ChatStream(ctx context.Context, messages []Message, opts *Ch
 			if len(resp.ToolCalls) > 0 {
 				toolCalls = resp.ToolCalls
 			}
-			wrapped <- resp
+			if err := sendChatChunk(ctx, wrapped, resp); err != nil {
+				streamErr = err
+				break
+			}
 		}
 
 		logLLMDebugStream(ctx, d.inner.GetModelName(), messages, opts,

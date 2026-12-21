@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -188,4 +189,73 @@ func TestSearchPagesAcross_PropagatesNonWikiBadRequest(t *testing.T) {
 func TestMergeWikiSearchKBIDsMerges(t *testing.T) {
 	got := mergeWikiSearchKBIDs([]string{" kb-a ", "kb-b", "kb-a"}, "kb-b")
 	assert.Equal(t, []string{"kb-a", "kb-b", "kb-a", "kb-b"}, got)
+}
+
+func (f *fakeWikiSearchService) SearchPages(_ context.Context, _ string, _ string, _ int) ([]*types.WikiPage, error) {
+	return f.pages, f.err
+}
+
+func TestWikiSearchRejectsInvalidPatternAndRedactsInternalErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{errors.NewBadRequestError("invalid search query"), http.StatusBadRequest},
+		{fmt.Errorf("internal storage detail"), http.StatusInternalServerError},
+	} {
+		fake := &fakeWikiSearchService{err: tc.err}
+		h := &WikiPageHandler{wikiService: fake, kbService: &stubWikiKBService{}}
+		r := wikiSearchEngine(t, h, nil)
+		r.GET("/:kb_id/search", h.SearchPages)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/kb/search?q=%5B", nil))
+		require.Equal(t, tc.status, w.Code)
+		require.NotContains(t, w.Body.String(), "internal storage detail")
+		w = postWikiSearch(r, `{"query":"[","knowledge_base_id":"kb"}`)
+		require.Equal(t, tc.status, w.Code)
+		require.NotContains(t, w.Body.String(), "internal storage detail")
+	}
+}
+
+func TestWikiManagementListScopesDrafts(t *testing.T) {
+	kb := &types.KnowledgeBase{ID: "kb", TenantID: 1, CreatorID: "creator"}
+	for _, tc := range []struct {
+		role       types.TenantRole
+		permission types.OrgMemberRole
+		user       string
+		canManage  bool
+	}{
+		{types.TenantRoleAdmin, types.OrgRoleViewer, "admin", false},
+		{types.TenantRoleAdmin, types.OrgRoleAdmin, "admin", true},
+		{types.TenantRoleContributor, types.OrgRoleAdmin, "creator", true},
+		{types.TenantRoleViewer, types.OrgRoleAdmin, "creator", false},
+	} {
+		caller := types.Caller{TenantID: 1, Role: tc.role, UserID: tc.user}
+		var queried string
+		svc := &stubWikiPageService{listPages: func(ctx context.Context, req *types.WikiPageListRequest) (*types.WikiPageListResponse, error) {
+			queried = req.Status
+			return &types.WikiPageListResponse{}, nil
+		}}
+		h := &WikiPageHandler{wikiService: svc, kbService: &stubWikiKBService{}}
+		r := gin.New()
+		r.GET("/:kb_id/pages", func(c *gin.Context) {
+			c.Request = c.Request.WithContext(types.WithCaller(c.Request.Context(), caller))
+			c.Set(middleware.KBAccessContextKey, &middleware.KBAccess{KnowledgeBase: kb, EffectiveTenantID: 1, Caller: caller, Permission: tc.permission})
+			h.ListPages(c)
+		})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/kb/pages?query=name", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		if !tc.canManage {
+			require.Equal(t, types.WikiPageStatusPublished, queried)
+		}
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/kb/pages?status=draft", nil))
+		if tc.canManage {
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, types.WikiPageStatusDraft, queried)
+		} else {
+			require.Equal(t, http.StatusForbidden, w.Code)
+		}
+	}
 }

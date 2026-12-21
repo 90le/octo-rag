@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -90,6 +92,25 @@ func getSlugParam(c *gin.Context) string {
 // stays above the largest batch the frontend fetches.
 const wikiListMaxPageSize = 200
 
+// A read grant alone does not authorize draft management. Use the permission
+// returned by the KB guard and the same creator/role floor as Wiki mutations.
+func canManageWikiDrafts(c *gin.Context, kbID string) bool {
+	grant, ok := middleware.KBAccessFromContext(c)
+	ctx := c.Request.Context()
+	caller := types.CallerFromContext(ctx)
+	if !ok || caller.TenantID == 0 || grant.KnowledgeBase == nil || grant.KnowledgeBase.ID != kbID ||
+		grant.EffectiveTenantID == 0 || grant.KnowledgeBase.TenantID != grant.EffectiveTenantID ||
+		grant.Caller.Normalize() != caller || !grant.Permission.HasPermission(types.OrgRoleEditor) {
+		return false
+	}
+	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok {
+		return scope.FullAccess || scope.HasCapability(types.APIKeyCapabilityIngest)
+	}
+	_, err := access.CheckOwnershipOrRole(access.OwnershipRequest{UserID: caller.UserID, Role: caller.Role, Enforce: true},
+		types.TenantRoleAdmin, func() (string, error) { return grant.KnowledgeBase.CreatorID, nil })
+	return err == nil
+}
+
 // ListPages godoc
 // @Summary      List wiki pages
 // @Description  List wiki pages with optional filtering and pagination
@@ -153,6 +174,13 @@ func (h *WikiPageHandler) ListPages(c *gin.Context) {
 		SortOrder:       c.DefaultQuery("sort_order", "desc"),
 	}
 
+	if !canManageWikiDrafts(c, kbID) {
+		if req.Status != "" && req.Status != types.WikiPageStatusPublished {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Wiki management permission required"})
+			return
+		}
+		req.Status = types.WikiPageStatusPublished
+	}
 	resp, err := h.wikiService.ListPages(c.Request.Context(), req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -467,6 +495,11 @@ func (h *WikiPageHandler) GetPage(c *gin.Context) {
 		return
 	}
 
+	manageDrafts := canManageWikiDrafts(c, kbID)
+	if page.Status == types.WikiPageStatusDraft && !manageDrafts {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Wiki page not found"})
+		return
+	}
 	titles := make(map[string]string, len(page.InLinks))
 	// Bound SQL parameters while resolving every backlink, including pages
 	// outside the sidebar's paginated window.
@@ -479,7 +512,7 @@ func (h *WikiPageHandler) GetPage(c *gin.Context) {
 			return
 		}
 		for slug, backlink := range pages {
-			if backlink != nil {
+			if backlink != nil && (backlink.Status != types.WikiPageStatusDraft || manageDrafts) {
 				titles[slug] = backlink.Title
 			}
 		}
@@ -1110,7 +1143,7 @@ func (h *WikiPageHandler) SearchPages(c *gin.Context) {
 	}
 
 	query := c.Query("q")
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Search query 'q' is required"})
 		return
 	}
@@ -1119,7 +1152,12 @@ func (h *WikiPageHandler) SearchPages(c *gin.Context) {
 
 	pages, err := h.wikiService.SearchPages(c.Request.Context(), kbID, query, limit)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if app, ok := errors.IsAppError(err); ok && app.Code == errors.ErrBadRequest {
+			c.JSON(http.StatusBadRequest, gin.H{"error": app.Message})
+			return
+		}
+		logger.ErrorWithFields(c.Request.Context(), err, nil)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki search failed"})
 		return
 	}
 
@@ -1193,7 +1231,7 @@ func (h *WikiPageHandler) SearchPagesAcross(c *gin.Context) {
 			return
 		}
 		logger.ErrorWithFields(ctx, err, nil)
-		_ = c.Error(errors.NewInternalServerError(err.Error()))
+		_ = c.Error(errors.NewInternalServerError("Wiki search failed"))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

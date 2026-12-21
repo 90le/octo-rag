@@ -12,7 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func seedV3ScopesAndInbox(t *testing.T, s *Service) {
+func seedWorkbenchHealth(t *testing.T, s *Service) {
+	t.Helper()
+	require.NoError(t, s.db.Exec(`CREATE TABLE knowledges (tenant_id INTEGER,knowledge_base_id TEXT,enable_status TEXT,parse_status TEXT,file_type TEXT,deleted_at DATETIME);
+CREATE TABLE wiki_pages (tenant_id INTEGER,knowledge_base_id TEXT,status TEXT,deleted_at DATETIME);
+CREATE TABLE data_sources (id TEXT, tenant_id INTEGER,knowledge_base_id TEXT,sync_schedule TEXT,last_sync_at DATETIME,deleted_at DATETIME);
+CREATE TABLE sync_logs (tenant_id INTEGER,data_source_id TEXT,status TEXT,created_at DATETIME);`).Error)
+}
+
+func seedOpsScopes(t *testing.T, s *Service) {
 	t.Helper()
 	for _, name := range []string{
 		"000037_octo_scopes", "000043_octo_knowledge_grants", "000056_octo_member_questions",
@@ -21,6 +29,11 @@ func seedV3ScopesAndInbox(t *testing.T, s *Service) {
 		require.NoError(t, err)
 		require.NoError(t, s.db.Exec(string(sql)).Error)
 	}
+}
+
+func seedV3ScopesAndInbox(t *testing.T, s *Service) {
+	t.Helper()
+	seedOpsScopes(t, s)
 	require.NoError(
 		t,
 		s.db.Exec(
@@ -112,6 +125,7 @@ func TestWorkbenchSummaryAndOneClickConvert(t *testing.T) {
 	seedV3ScopesAndInbox(t, s)
 	ctx := consoleTestContext()
 
+	seedWorkbenchHealth(t, s)
 	sum, err := s.workbenchSummary(ctx, "", qualityFilterV3{IncludeDM: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, sum.Alerts.InterruptedCount)

@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -198,15 +199,23 @@ func relayBody(c *gin.Context, dst any) bool {
 // RelayTargets lists only safe fields of this workspace's registrations.
 func (h *Handler) RelayTargets(c *gin.Context) {
 	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
-	if err != nil || offset < 0 {
+	if err != nil || offset < 0 || offset > 1000000 {
 		respond(c, 0, nil, ErrInvalid)
 		return
 	}
-	var rows []struct {
-		RelayTarget
-		RuleJSON *string
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	if err != nil || limit < 1 || limit > 100 {
+		respond(c, 0, nil, ErrInvalid)
+		return
 	}
-	err = h.store.db.WithContext(c.Request.Context()).Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant(c)).Order("id").Limit(100).Offset(offset).Find(&rows).Error
+	q := h.store.db.WithContext(c.Request.Context()).Model(&RelayTarget{}).Where("tenant_id = ?", tenant(c))
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	var rows []relayRuleRow
+	err = q.Select("id,account_id,group_id,bot_uid,enabled,revision,rule_json").Order("id").Limit(limit).Offset(offset).Find(&rows).Error
 	catalog := c.Query("catalog") == "1"
 	counts := map[string]int{}
 	pending := map[string]bool{}
@@ -223,18 +232,43 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 			pending[id] = true
 		}
 	}
-	if err == nil && catalog {
-		var policies []string
-		err = h.store.db.WithContext(c.Request.Context()).Table("octo_expert_policies").Where("tenant_id = ? AND kind = ? AND mode = ? AND strategy <> ?", tenant(c), "agent", "selected", "local_only").Pluck("target_ids", &policies).Error
-		for _, raw := range policies {
-			var ids []string
-			if json.Unmarshal([]byte(raw), &ids) != nil {
-				err = ErrInvalid
+	skipped := 0
+	if err == nil && catalog && len(rows) > 0 {
+		// Scan policies in bounded pages. Only retain counts for visible targets.
+		for _, row := range rows {
+			counts[row.ID] = 0
+		}
+		query := h.store.db.WithContext(c.Request.Context()).Table("octo_expert_policies").
+			Where("tenant_id = ? AND kind = ? AND mode = ? AND strategy <> ?", tenant(c), "agent", "selected", "local_only").
+			Select("owner_id,target_ids").Order("owner_id").Limit(200)
+		var after string
+		for {
+			var policies []ExpertPolicy
+			page := query.Session(&gorm.Session{})
+			if after != "" {
+				page = page.Where("owner_id > ?", after)
+			}
+			if err = page.Find(&policies).Error; err != nil {
 				break
 			}
-			for _, id := range ids {
-				counts[id]++
+			for _, policy := range policies {
+				var ids []string
+				if json.Unmarshal([]byte(policy.TargetIDs), &ids) != nil || ids == nil {
+					skipped++
+					continue
+				}
+				seen := map[string]bool{}
+				for _, id := range ids {
+					if _, ok := counts[id]; ok && !seen[id] {
+						counts[id]++
+						seen[id] = true
+					}
+				}
 			}
+			if len(policies) < 200 {
+				break
+			}
+			after = policies[len(policies)-1].OwnerID
 		}
 	}
 	type item struct {
@@ -262,7 +296,17 @@ func (h *Handler) RelayTargets(c *gin.Context) {
 		}
 		data = append(data, entry)
 	}
-	respond(c, http.StatusOK, data, err)
+	if err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	result := gin.H{"success": true, "data": data, "offset": offset, "limit": limit, "total": total}
+	if skipped > 0 {
+		logger.Warnf(c.Request.Context(), "[Octo] ignored %d invalid expert policies in catalog counts", skipped)
+		result["warning"] = "invalid_expert_policies"
+		result["skipped_policies"] = skipped
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // CreateRelayTarget registers an inactive destination. No platform operation

@@ -96,3 +96,16 @@ func wrapChatConcurrency(c Chat, limit int, err error) (Chat, error) {
 	}
 	return &concurrencyChat{inner: c, limit: limit}, nil
 }
+
+// sendChatChunk releases the producer when the consumer abandons its stream.
+func sendChatChunk(ctx context.Context, out chan<- types.StreamResponse, chunk types.StreamResponse) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case out <- chunk:
+		return nil
+	}
+}

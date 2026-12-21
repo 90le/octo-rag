@@ -1661,53 +1661,21 @@ func (r *wikiPageRepository) Search(
 	return r.SearchAcross(ctx, []string{kbID}, query, limit)
 }
 
-// SearchLiteral preserves literal text across PostgreSQL regex and SQLite LIKE.
-func (r *wikiPageRepository) SearchLiteral(
-	ctx context.Context, kbID, query string, limit int,
-) ([]*types.WikiPage, error) {
-	if !dialect.IsSQLite(r.db) {
-		query = regexp.QuoteMeta(query)
-	}
-	return r.Search(ctx, kbID, query, limit)
+// SearchLiteral always treats user text literally, including POSIX metacharacters.
+func (r *wikiPageRepository) SearchLiteral(ctx context.Context, kbID, query string, limit int) ([]*types.WikiPage, error) {
+	return r.searchPublished(ctx, []string{kbID}, query, limit, true)
 }
 
-func wikiSearchPredicate(column, op string, withEscape bool) string {
-	if withEscape {
-		return column + " " + op + " ? ESCAPE ?"
-	}
-	return column + " " + op + " ?"
-}
-
-func wikiSearchMatchArgs(pattern, escape string, withEscape bool, copies int) []interface{} {
-	n := copies
-	if withEscape {
-		n *= 2
-	}
-	args := make([]interface{}, 0, n)
-	for i := 0; i < copies; i++ {
-		args = append(args, pattern)
-		if withEscape {
-			args = append(args, escape)
-		}
-	}
-	return args
-}
-
-func (r *wikiPageRepository) wikiSearchMatchOp() (op string, withEscape bool) {
-	// SQLite / Lite (desktop single-binary) has no POSIX ~*; LIKE matches
-	// a literal substring. Postgres production keeps ~*.
-	if dialect.IsSQLite(r.db) {
-		return "LIKE", true
-	}
-	return "~*", false
-}
-
-// SearchAcross searches wiki pages in the given knowledge bases with the
-// same field-priority rank as the single-KB Search path, then truncates
-// to a global top-N. SQLite / Lite uses LIKE with an explicit ESCAPE;
-// Postgres uses POSIX ~*.
+// SearchAcross preserves PostgreSQL POSIX syntax. Plain text uses the cheaper
+// substring matcher; SQLite continues treating every query as literal text.
 func (r *wikiPageRepository) SearchAcross(
 	ctx context.Context, kbIDs []string, query string, limit int,
+) ([]*types.WikiPage, error) {
+	return r.searchPublished(ctx, kbIDs, query, limit, regexp.QuoteMeta(query) == query)
+}
+
+func (r *wikiPageRepository) searchPublished(
+	ctx context.Context, kbIDs []string, query string, limit int, literal bool,
 ) ([]*types.WikiPage, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
@@ -1715,39 +1683,39 @@ func (r *wikiPageRepository) SearchAcross(
 	if limit <= 0 {
 		limit = 10
 	}
-	if limit > 50 {
-		limit = 50
+	limit = min(limit, 50)
+	sqlite := dialect.IsSQLite(r.db)
+	args := make([]any, 0, 11)
+	predicate := func(column string) string {
+		if sqlite || literal {
+			args = append(args, "%"+escapeLikePattern(query)+"%", likeEscapeChar)
+			if sqlite {
+				return column + " LIKE ? ESCAPE ?"
+			}
+			return column + " ILIKE ? ESCAPE ?"
+		}
+		args = append(args, query)
+		return column + " ~* ?"
 	}
-
-	op, withEscape := r.wikiSearchMatchOp()
-	pattern := query
-	if withEscape {
-		pattern = "%" + escapeLikePattern(query) + "%"
-	}
-	pred := func(column string) string {
-		return wikiSearchPredicate(column, op, withEscape)
-	}
-	rankExpr := "CASE " +
-		"WHEN " + pred("title") + " THEN 4 " +
-		"WHEN " + pred("slug") + " THEN 3 " +
-		"WHEN " + pred("summary") + " THEN 2 " +
-		"WHEN " + pred("content") + " THEN 1 " +
-		"ELSE 0 END AS match_rank"
-	matchClause := "(" + pred("title") + " OR " + pred("content") +
-		" OR " + pred("summary") + " OR " + pred("slug") + ")"
-	matchArgs := wikiSearchMatchArgs(pattern, likeEscapeChar, withEscape, 4)
-	whereArgs := make([]interface{}, 0, 1+len(matchArgs))
-	whereArgs = append(whereArgs, kbIDs)
-	whereArgs = append(whereArgs, matchArgs...)
-
-	var pages []*types.WikiPage
-	if err := r.db.WithContext(ctx).
-		Select("*, "+rankExpr, matchArgs...).
-		Where("knowledge_base_id IN ? AND "+matchClause, whereArgs...).
-		Where("status != ?", "archived").
-		Order("match_rank DESC, updated_at DESC").
-		Limit(limit).
-		Find(&pages).Error; err != nil {
+	// Materialize only IDs, timestamps and ranks. This keeps the planner
+	// from evaluating a costly regex twice for matching pages, short-circuits
+	// lower priority fields, and fetches full bodies only for the top hits.
+	// List (the management path) applies its own explicit status filter.
+	rank := "CASE WHEN " + predicate("title") + " THEN 4 WHEN " + predicate("slug") +
+		" THEN 3 WHEN " + predicate("summary") + " THEN 2 WHEN " + predicate("content") + " THEN 1 ELSE 0 END"
+	args = append(args, kbIDs, types.WikiPageStatusPublished, limit)
+	statement := `WITH ranked AS MATERIALIZED (
+		SELECT id,updated_at,` + rank + ` AS match_rank
+		FROM wiki_pages
+		WHERE knowledge_base_id IN ? AND status = ? AND deleted_at IS NULL
+	), hits AS (
+		SELECT id, updated_at, match_rank FROM ranked WHERE match_rank > 0
+		ORDER BY match_rank DESC, updated_at DESC, id ASC LIMIT ?
+	)
+	SELECT p.* FROM hits JOIN wiki_pages p ON p.id=hits.id
+	ORDER BY hits.match_rank DESC,hits.updated_at DESC,hits.id ASC`
+	pages := make([]*types.WikiPage, 0, limit)
+	if err := r.db.WithContext(ctx).Raw(statement, args...).Scan(&pages).Error; err != nil {
 		return nil, err
 	}
 	return pages, nil

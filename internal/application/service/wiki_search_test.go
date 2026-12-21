@@ -192,3 +192,18 @@ func TestIsInvalidWikiSearchQuery(t *testing.T) {
 	assert.True(t, isInvalidWikiSearchQuery(fmt.Errorf("pq: invalid regular expression: quantifier operand invalid")))
 	assert.False(t, isInvalidWikiSearchQuery(fmt.Errorf("connection refused")))
 }
+
+type failingWikiSearchRepo struct{ interfaces.WikiPageRepository }
+
+func (failingWikiSearchRepo) Search(context.Context, string, string, int) ([]*types.WikiPage, error) {
+	return nil, fmt.Errorf("pq: invalid regular expression: internal details")
+}
+
+func TestSingleKBWikiSearchNormalizesInvalidRegex(t *testing.T) {
+	svc := &wikiPageService{repo: failingWikiSearchRepo{}}
+	_, err := svc.SearchPages(context.Background(), "kb", "[", 1)
+	app, ok := apperrors.IsAppError(err)
+	require.True(t, ok)
+	require.Equal(t, apperrors.ErrBadRequest, app.Code)
+	require.Equal(t, "invalid search query", app.Message)
+}

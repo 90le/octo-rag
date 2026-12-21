@@ -1454,3 +1454,49 @@ func TestSourceRefLookupTrimsStoredWhitespace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pages, 1, "查询参数带空格时仍应命中")
 }
+
+func assertWikiPublishedSearch(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	repo := NewWikiPageRepository(db)
+	ctx := context.Background()
+	for _, status := range []string{types.WikiPageStatusDraft, types.WikiPageStatusArchived, types.WikiPageStatusPublished} {
+		p := makeWikiPage("kb", "entry/"+status, types.WikiPageTypeEntity, status)
+		p.Title = "literal C++"
+		if status == types.WikiPageStatusPublished {
+			p.Title = "public"
+			p.Content = "literal C++"
+		}
+		require.NoError(t, db.Create(p).Error)
+	}
+	for _, lookup := range []func() ([]*types.WikiPage, error){
+		func() ([]*types.WikiPage, error) { return repo.Search(ctx, "kb", "literal", 1) },
+		func() ([]*types.WikiPage, error) { return repo.SearchLiteral(ctx, "kb", "C++", 1) },
+		func() ([]*types.WikiPage, error) {
+			return repo.SearchAcross(ctx, []string{"kb", "other"}, "literal", 1)
+		},
+	} {
+		pages, err := lookup()
+		require.NoError(t, err)
+		require.Len(t, pages, 1)
+		require.Equal(t, types.WikiPageStatusPublished, pages[0].Status)
+		require.Equal(t, "literal C++", pages[0].Content)
+	}
+	pages, _, err := repo.List(ctx, &types.WikiPageListRequest{KnowledgeBaseID: "kb", Status: types.WikiPageStatusDraft, Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, pages, 1)
+	require.Equal(t, types.WikiPageStatusDraft, pages[0].Status)
+}
+
+func TestWikiPublishedSearchSQLite(t *testing.T) {
+	assertWikiPublishedSearch(t, setupWikiPagesTestDB(t))
+}
+
+func TestWikiPublishedSearchPostgres(t *testing.T) {
+	db := setupWikiSnapshotPostgresDB(t)
+	assertWikiPublishedSearch(t, db)
+	repo := NewWikiPageRepository(db)
+	rows, err := repo.Search(context.Background(), "kb", "^PUBLIC$|other", 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "public", rows[0].Title)
+}

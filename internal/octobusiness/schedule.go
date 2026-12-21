@@ -10,6 +10,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
@@ -224,7 +225,9 @@ func (s *Service) StartReports(ctx context.Context, queue interfaces.TaskEnqueue
 		if _, err := scheduler.AddFunc("* * * * *", func() {
 			work, cancel := context.WithTimeout(ctx, 4*time.Minute)
 			defer cancel()
-			_ = s.runQualityReviews(work, models)
+			if err := s.runQualityReviews(work, models); err != nil {
+				logger.Warnf(work, "[Octo] scheduled quality review incomplete: %v", err)
+			}
 		}); err != nil {
 			return err
 		}

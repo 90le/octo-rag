@@ -27,6 +27,7 @@ func TestWorkbenchSummaryEqualWindowDaysBucketsAndR06Guard(t *testing.T) {
 		).Error,
 	)
 
+	seedWorkbenchHealth(t, s)
 	sum, err := s.workbenchSummary(ctx, "", qualityFilterV3{IncludeDM: true})
 	require.NoError(t, err)
 	require.Equal(t, 3, sum.KPIs.TotalQuestions)

@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql/driver"
-	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -27,18 +26,25 @@ func TestWikiSearchLiteralPostgresUsesBoundEscapedPattern(t *testing.T) {
 		query   string
 		literal bool
 	}{
-		{`C++`, true}, {`a.b`, true}, {`dir\file`, true}, {`x' OR 1=1 --`, true}, {`stardust|skyvault`, false},
+		{"100%_done", true}, {"部署", false}, {`C++`, true}, {`a.b`, true}, {`dir\file`, true}, {`x' OR 1=1 --`, true}, {`stardust|skyvault`, false},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			pattern := tc.query
-			if tc.literal {
-				pattern = regexp.QuoteMeta(pattern)
+			// Exactly four predicates, once per field. The where clause
+			// filters on the materialized rank rather than running them again.
+			var args []driver.Value
+			op := `~\* \$1`
+			if tc.literal || tc.query == "部署" {
+				op = `ILIKE \$1 ESCAPE \$2`
+				for i := 0; i < 4; i++ {
+					args = append(args, "%"+escapeLikeKeyword(tc.query)+"%", likeEscapeChar)
+				}
+			} else {
+				for i := 0; i < 4; i++ {
+					args = append(args, tc.query)
+				}
 			}
-			args := []driver.Value{
-				pattern, pattern, pattern, pattern, "kb-1",
-				pattern, pattern, pattern, pattern, "archived", int64(10),
-			}
-			expected := mock.ExpectQuery(`SELECT .*~\* \$1`).WithArgs(args...)
+			args = append(args, "kb-1", types.WikiPageStatusPublished, int64(10))
+			expected := mock.ExpectQuery(`WITH ranked AS MATERIALIZED .*title ` + op + `.* WHERE match_rank > 0`).WithArgs(args...)
 			expected.WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			if tc.literal {
 				_, err = repo.SearchLiteral(context.Background(), "kb-1", tc.query, 10)

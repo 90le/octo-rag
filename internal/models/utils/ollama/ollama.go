@@ -24,6 +24,7 @@ type OllamaService struct {
 	baseURL     string
 	mu          sync.Mutex
 	isAvailable bool
+	probeID     uint64
 	isOptional  bool // Added: marks if Ollama service is optional
 }
 
@@ -75,13 +76,23 @@ func GetOllamaService() (*OllamaService, error) {
 // StartService checks if Ollama service is available
 func (s *OllamaService) StartService(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Check if service is available
-	err := s.client.Heartbeat(ctx)
+	s.probeID++
+	id := s.probeID
+	s.mu.Unlock()
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := s.client.Heartbeat(probe)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	// A slow previous probe must not overwrite a newer health decision.
+	if id == s.probeID {
+		s.isAvailable = err == nil
+	}
+	s.mu.Unlock()
 	if err != nil {
 		logger.GetLogger(ctx).Warnf("ollama service unavailable: %v", err)
-		s.isAvailable = false
 
 		// If configured as optional, don't return an error
 		if s.isOptional {
@@ -92,7 +103,6 @@ func (s *OllamaService) StartService(ctx context.Context) error {
 		return fmt.Errorf("ollama service unavailable: %w", err)
 	}
 
-	s.isAvailable = true
 	return nil
 }
 
@@ -116,7 +126,9 @@ func (s *OllamaService) IsModelAvailable(ctx context.Context, modelName string) 
 	}
 
 	// Get model list
-	listResp, err := s.client.List(ctx)
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	listResp, err := s.client.List(listCtx)
 	if err != nil {
 		return false, fmt.Errorf("failed to get model list: %w", err)
 	}
@@ -138,33 +150,24 @@ func (s *OllamaService) IsModelAvailable(ctx context.Context, modelName string) 
 
 // PullModel pulls a model
 func (s *OllamaService) PullModel(ctx context.Context, modelName string) error {
-	// First check if the service is available
-	if err := s.StartService(ctx); err != nil {
-		return err
-	}
-
-	// If service is not available but set as optional, return nil without further operations
-	if !s.IsAvailable() && s.isOptional {
-		logger.GetLogger(ctx).Warnf("Ollama service unavailable, unable to pull model %s", modelName)
-		return nil
-	}
-
-	// Check if model already exists
 	available, err := s.IsModelAvailable(ctx, modelName)
 	if err != nil {
 		return err
 	}
-	if available {
-		logger.GetLogger(ctx).Infof("Model %s already exists", modelName)
+	if available || (s.isOptional && !s.IsAvailable()) {
 		return nil
 	}
+	return s.pullMissingModel(ctx, modelName)
+}
 
+// pullMissingModel consumes the caller's successful list lookup.
+func (s *OllamaService) pullMissingModel(ctx context.Context, modelName string) error {
 	// Use official client to pull model
 	pullReq := &api.PullRequest{
 		Name: modelName,
 	}
 
-	err = s.client.Pull(ctx, pullReq, func(progress api.ProgressResponse) error {
+	err := s.client.Pull(ctx, pullReq, func(progress api.ProgressResponse) error {
 		if progress.Status != "" {
 			if progress.Total > 0 && progress.Completed > 0 {
 				percentage := float64(progress.Completed) / float64(progress.Total) * 100
@@ -198,7 +201,7 @@ func (s *OllamaService) EnsureModelAvailable(ctx context.Context, modelName stri
 
 	available, err := s.IsModelAvailable(ctx, modelName)
 	if err != nil {
-		if s.isOptional {
+		if s.isOptional && ctx.Err() == nil {
 			logger.GetLogger(ctx).
 				Warnf("Failed to check model %s availability, but Ollama is set as optional", modelName)
 			return nil
@@ -206,8 +209,8 @@ func (s *OllamaService) EnsureModelAvailable(ctx context.Context, modelName stri
 		return err
 	}
 
-	if !available {
-		return s.PullModel(ctx, modelName)
+	if !available && (!s.isOptional || s.IsAvailable()) {
+		return s.pullMissingModel(ctx, modelName)
 	}
 
 	return nil
@@ -271,7 +274,9 @@ type OllamaModelInfo struct {
 
 // ListModels lists all available models with basic info (names only)
 func (s *OllamaService) ListModels(ctx context.Context) ([]string, error) {
-	listResp, err := s.client.List(ctx)
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	listResp, err := s.client.List(listCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get model list: %w", err)
 	}
@@ -286,7 +291,9 @@ func (s *OllamaService) ListModels(ctx context.Context) ([]string, error) {
 
 // ListModelsDetailed lists all available models with detailed information
 func (s *OllamaService) ListModelsDetailed(ctx context.Context) ([]OllamaModelInfo, error) {
-	listResp, err := s.client.List(ctx)
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	listResp, err := s.client.List(listCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get model list: %w", err)
 	}
