@@ -496,6 +496,24 @@ export function markStandaloneStrongParagraphs(html: string): string {
   )
 }
 
+/**
+ * Only split long plain prose before a new top-level paragraph or heading.
+ * Lists may continue across blank lines. Fences, labels, HTML, math, tables
+ * and custom citations can affect distant blocks and stay on the full parser.
+ * Completion always goes through the original full-document path.
+ */
+export function streamingProseBoundary(source: string): number {
+  if (source.length < 1024 || /[\x60~<>\[\]$\\|\r\t]|^ {4}/m.test(source)) return 0
+  // Keep a small mutable suffix even immediately after starting a new block.
+  let at = source.lastIndexOf('\n\n', source.length - 96)
+  while (at >= 512) {
+    const next = at + 2
+    if (/^[\p{L}#]/u.test(source.slice(next, next + 2))) return next
+    at = source.lastIndexOf('\n\n', at - 1)
+  }
+  return 0
+}
+
 export function renderChatMarkdown(rawMarkdown: unknown, options: RenderChatMarkdownOptions): string {
   const rawText = typeof rawMarkdown === 'string' ? rawMarkdown : String(rawMarkdown || '')
   if (!rawText.trim()) return ''

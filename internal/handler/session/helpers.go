@@ -367,7 +367,7 @@ func (h *Handler) setupStopEventHandler(
 // emit a terminal marker.
 const stopWatcherMaxDuration = 2 * time.Hour
 
-// startStopWatcher polls the stream for a user-requested stop event
+// startStopWatcher watches the stream for a user-requested stop event
 // independently of the client's SSE connection.
 //
 // Background: the original design only detected the stop marker inside
@@ -394,6 +394,28 @@ func (h *Handler) startStopWatcher(
 		watchCtx, cancel := context.WithTimeout(ctx, stopWatcherMaxDuration)
 		defer cancel()
 
+		emitStop := func() {
+			logger.Infof(watchCtx,
+				"Stop watcher detected stop event, cancelling generation for session=%s, message=%s",
+				sessionID, assistantMessageID)
+			if err := eventBus.Emit(watchCtx, event.Event{
+				Type:      event.EventStop,
+				SessionID: sessionID,
+				Data: event.StopData{
+					SessionID: sessionID,
+					MessageID: assistantMessageID,
+					Reason:    "user_requested",
+				},
+			}); err != nil {
+				logger.Warnf(watchCtx, "Failed to deliver stop event: %T", err)
+			}
+		}
+		if local, ok := h.streamManager.(interfaces.StreamStopWaiter); ok {
+			if local.WaitForStop(watchCtx, sessionID, assistantMessageID) {
+				emitStop()
+			}
+			return
+		}
 		ticker := time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
 
@@ -412,18 +434,7 @@ func (h *Handler) startStopWatcher(
 				for _, evt := range events {
 					switch {
 					case evt.Type == types.ResponseType(event.EventStop):
-						logger.Infof(watchCtx,
-							"Stop watcher detected stop event, cancelling generation for session=%s, message=%s",
-							sessionID, assistantMessageID)
-						eventBus.Emit(watchCtx, event.Event{
-							Type:      event.EventStop,
-							SessionID: sessionID,
-							Data: event.StopData{
-								SessionID: sessionID,
-								MessageID: assistantMessageID,
-								Reason:    "user_requested",
-							},
-						})
+						emitStop()
 						return
 					case evt.Type == types.ResponseTypeComplete:
 						// Generation finished normally; nothing left to stop.

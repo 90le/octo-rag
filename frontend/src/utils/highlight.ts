@@ -122,6 +122,13 @@ export interface HighlightCodeOptions {
   maxAutoChars?: number
 }
 
+// Keep a bounded LRU of identical source/language pairs. Large generated
+// files and pathological highlighter output must not displace all small blocks.
+const highlights = new Map<string, HighlightCodeResult>()
+const maxHighlightEntries = 96
+const maxHighlightChars = 512 * 1024
+let highlightChars = 0
+
 /**
  * Highlight code using the curated highlight.js core registry.
  * Unknown/unregistered explicit languages degrade safely to escaped plaintext
@@ -135,6 +142,32 @@ export function highlightCode(
   const code = typeof source === 'string' ? source : ''
   const normalized = normalizeHighlightLang(lang)
 
+  if (!normalized && options?.maxAutoChars !== undefined && code.length > options.maxAutoChars) {
+    return { html: escapeCodeHtml(code), language: 'plaintext' }
+  }
+  if (code.length > 32 * 1024 || normalized.length > 80) return computeHighlight(code, normalized)
+  const key = normalized + '\n' + code
+  const cached = highlights.get(key)
+  if (cached) {
+    highlights.delete(key)
+    highlights.set(key, cached)
+    return { ...cached }
+  }
+  const result = computeHighlight(code, normalized)
+  const size = key.length + result.html.length
+  if (size > maxHighlightChars / 4) return result
+  while (highlights.size >= maxHighlightEntries || highlightChars + size > maxHighlightChars) {
+    const oldest = highlights.entries().next().value
+    if (!oldest) break
+    highlightChars -= oldest[0].length + oldest[1].html.length
+    highlights.delete(oldest[0])
+  }
+  highlights.set(key, { ...result })
+  highlightChars += size
+  return result
+}
+
+function computeHighlight(code: string, normalized: string): HighlightCodeResult {
   if (normalized) {
     if (hljs.getLanguage(normalized)) {
       try {
@@ -150,13 +183,6 @@ export function highlightCode(
     return {
       html: escapeCodeHtml(code),
       language: normalized,
-    }
-  }
-
-  if (options?.maxAutoChars && code.length > options.maxAutoChars) {
-    return {
-      html: escapeCodeHtml(code),
-      language: 'plaintext',
     }
   }
 

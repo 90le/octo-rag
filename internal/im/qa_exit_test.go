@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 type exitSessionService struct {
@@ -508,4 +510,58 @@ func TestIMQAPartialStreamErrorIsNotSuccess(t *testing.T) {
 			t.Fatalf("partial history lost or completed: %+v", stored)
 		}
 	}
+}
+
+type retryDisplaySender struct{ recordingStreamSender }
+
+func (s *retryDisplaySender) UpdateStreamContent(ctx context.Context, msg *IncomingMessage, id, content string) error {
+	if err := s.recordingStreamSender.UpdateStreamContent(ctx, msg, id, content); err != nil {
+		return err
+	}
+	chunks, _, _ := s.snapshot()
+	if len(chunks) == 1 {
+		return errors.New("unavailable")
+	}
+	return nil
+}
+
+func TestIMFlushRetriesFailureAndSkipsUnchangedFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _, _ := newFullOutputHarness("")
+		s.streamManager = stream.NewMemoryStreamManager()
+		sender := &retryDisplaySender{}
+		s.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+			emit := func(text string, done bool) error {
+				return bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: text, Done: done}})
+			}
+			if err := emit("first", false); err != nil {
+				return err
+			}
+			time.Sleep(4*streamFlushInterval + time.Millisecond)
+			if err := emit(" second", false); err != nil {
+				return err
+			}
+			time.Sleep(3 * streamFlushInterval)
+			return emit("", true)
+		}}
+		require.NoError(t, s.handleMessageStream(t.Context(), &IncomingMessage{Content: "question"}, &types.Session{ID: "s"}, nil, nil, nil, nil, sender, nil, "u", nil))
+		chunks, final, ended := sender.snapshot()
+		require.Equal(t, []string{"first", "first", "first second"}, chunks)
+		require.Equal(t, "first second", final)
+		require.True(t, ended)
+	})
+}
+
+func TestIMLocalStopDoesNotWaitForPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := stream.NewMemoryStreamManager()
+		s := &Service{streamManager: m}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go s.watchStreamManagerStop(ctx, "s", "m", cancel)
+		synctest.Wait()
+		require.NoError(t, m.AppendEvent(ctx, "s", "m", interfaces.StreamEvent{Type: "stop", Done: true}))
+		synctest.Wait()
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
 }

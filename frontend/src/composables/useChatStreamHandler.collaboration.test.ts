@@ -374,3 +374,23 @@ test('open child tab follows steering, approval, completion and subsequent runs'
   messagesList.push({ collaborationStatus: { tasks: [{ ...task('failed'), session_id: 'other-session' }] } })
   assert.equal(tabs.tabs.value[0].task.status, 'running')
 })
+
+test('answer deltas do not repeatedly scan earlier tool events and replay replaces the index', () => {
+  const { handler, messagesList } = setup()
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r', assistant_message_id: 'a' })
+  let visits = 0
+  messagesList[0].agentEventStream.push({ get type() { visits++; return 'tool_call' }, tool_call_id: 'past' })
+  const answer = () => handler.processStreamChunk({ response_type: 'answer', id: 'r', content: 'x', data: { event_id: 'part' } })
+  answer()
+  answer()
+  const initial = visits
+  for (let i = 0; i < 100; i++) answer()
+  assert.equal(visits, initial)
+  assert.equal(messagesList[0].content, 'x'.repeat(102))
+  handler.processStreamChunk({ response_type: 'progress', id: 'r', content: 'progress', data: { event_id: 'part' } })
+  answer()
+  assert.equal(messagesList[0].content, '')
+  handler.processStreamChunk({ response_type: 'agent_query', id: 'r', assistant_message_id: 'a' })
+  answer()
+  assert.equal(messagesList[0].content, 'x')
+})

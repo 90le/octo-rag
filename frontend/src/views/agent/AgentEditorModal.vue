@@ -2009,6 +2009,10 @@ watch(() => props.visible, async (val) => {
     savedAgent.value = null;
     currentSection.value = resolveEditorSection(props.initialSection);
     // 先加载依赖数据（包括默认配置）
+    // The lazily mounted editor may already be visible during setup.
+    // Defer to the end of setup before invoking later-declared helpers.
+    await nextTick();
+    if (generation !== editorInitializationGeneration || !props.visible) return;
     const complete = await loadDependencies();
     if (generation !== editorInitializationGeneration || !props.visible) return;
     if (!complete) MessagePlugin.warning(t('agentEditor.partialLoad'));
@@ -2207,7 +2211,7 @@ watch(() => props.visible, async (val) => {
     skillProgressRecord.value = null;
     skillProgressId.value = '';
   }
-});
+}, { immediate: true });
 
 // 初始化知识库选择模式
 const initKbSelectionMode = () => {
@@ -3374,7 +3378,7 @@ watch(() => props.visible, (val) => {
       setupGenericTextareaEventListeners('fallback', fallbackPromptPopup, () => filteredFallbackPlaceholders.value);
     });
   }
-});
+}, { immediate: true });
 
 // 模板选择处理函数
 const handleSystemPromptTemplateSelect = (template: PromptTemplate) => {

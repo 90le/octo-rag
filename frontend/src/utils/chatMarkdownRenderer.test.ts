@@ -12,6 +12,7 @@ import {
   preprocessMathDelimiters,
   renderChatMarkdown,
   replaceIncompleteImageWithPlaceholder,
+  streamingProseBoundary,
   stripTrailingStreamingHorizontalRule,
   stripTrailingStreamingListMarker,
 } from './chatMarkdownRenderer.ts'
@@ -936,5 +937,24 @@ test('caller-provided code renderer receives the exact code and language', () =>
       sanitizeHtml: String,
     })
     assert.equal(stripFadeTail(html), '<pre>diagram</pre>')
+  }
+})
+
+test('streamed prose reuses complete paragraphs without changing marked output', () => {
+  const prefix = ('## Title\n\n正文 **bold**\n\n- item A\n- item B\n\n').repeat(50)
+  const options = {
+    renderer: createChatMarkdownRenderer(),
+    escapeMarkdown: (text: string) => text,
+    sanitizeHtml: (html: string) => html,
+  }
+  for (const suffix of ['## Final\n\nA short **append', 'new text', '- item C', '']) {
+    const source = prefix + suffix
+    const cut = streamingProseBoundary(source)
+    assert.ok(cut > 0)
+    const render = (text: string, streaming: boolean) => renderChatMarkdown(text, { ...options, streaming })
+    assert.equal(render(source.slice(0, cut), false) + render(source.slice(cut), true), render(source, true))
+  }
+  for (const complex of ['[a][ref]', '<kb chunk_id="x"/>', '$x$', '~tilde~', '|a|b|', '\x60\x60\x60ts']) {
+    assert.equal(streamingProseBoundary(prefix + complex), 0)
   }
 })

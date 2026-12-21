@@ -445,8 +445,9 @@ func (h *Handler) handleAgentEventsForSSE(
 				if evt.Type == types.ResponseType(event.EventStop) {
 					log.Infof("Detected stop event, triggering stop via EventBus for session=%s", sessionID)
 
-					// Emit stop event to the EventBus to trigger context cancellation
-					if eventBus != nil {
+					// The memory watcher is notified directly on append. Do not
+					// emit a second cancellation while sending the SSE receipt.
+					if _, local := h.streamManager.(interfaces.StreamStopWaiter); !local && eventBus != nil {
 						eventBus.Emit(ctx, event.Event{
 							Type:      event.EventStop,
 							SessionID: sessionID,

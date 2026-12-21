@@ -75,7 +75,7 @@ const DeepThink = defineAsyncComponent(
 )
 
 const markdownRenderer = createChatMarkdownRenderer({
-  codeRenderer: createMermaidCodeRenderer('mermaid-embed-botmsg'),
+  codeRenderer: createMermaidCodeRenderer('mermaid-embed-botmsg', () => !props.session?.is_completed),
   imageRenderer: ({ href, title, text }) => createSafeImage(href, text || '', title || ''),
   isValidImageUrl: isValidImageURL,
 })

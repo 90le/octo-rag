@@ -47,7 +47,7 @@ export function attachReasoningToTools(events: any[], canAttach: (event: any) =>
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
     const next = events[i + 1]
-    const content = typeof event?.content === 'string' ? event.content.trim() : ''
+    const content = event?.type === 'thinking' && typeof event.content === 'string' ? event.content.trim() : ''
     if (event?.type === 'thinking' && !event.title && content && event.event_id
       && next?.type === 'tool_call' && next.tool_name !== 'thinking' && !next.reasoning
       && canAttach(event)) {

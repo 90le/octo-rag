@@ -131,3 +131,15 @@ test('the original create entry opens the configuration form directly', async t 
   assert.equal(f.vm.editorInitialSection, 'basic')
   assert.equal(f.vm.editingAgent, null)
 })
+
+test('the editor is deferred until first open and retained for reopen', async t => {
+  const f = setup(t)
+  await flush()
+  assert.equal(f.vm.editorRequested, false)
+  f.vm.handleCreateAgent()
+  await flush()
+  assert.equal(f.vm.editorRequested, true)
+  f.vm.editorVisible = false
+  await flush()
+  assert.equal(f.vm.editorRequested, true)
+})

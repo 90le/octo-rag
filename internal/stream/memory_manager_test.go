@@ -3,6 +3,9 @@ package stream
 import (
 	"context"
 	"testing"
+	"testing/synctest"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -122,4 +125,42 @@ func eventIDs(events []interfaces.StreamEvent) []string {
 		ids[i] = e.ID
 	}
 	return ids
+}
+
+func TestMemoryStopWatchLifecycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewMemoryStreamManager()
+		watch := func(ctx context.Context) <-chan bool {
+			result := make(chan bool, 1)
+			go func() { result <- m.WaitForStop(ctx, "session", "message") }()
+			synctest.Wait()
+			return result
+		}
+		ctx := t.Context()
+		cancelCtx, cancel := context.WithCancel(ctx)
+		first, other := watch(ctx), watch(cancelCtx)
+		require.Empty(t, m.streams)
+		cancel()
+		require.False(t, <-other)
+		require.NoError(t, m.AppendEvent(ctx, "different", "message", interfaces.StreamEvent{Type: "stop"}))
+		require.NoError(t, m.AppendEvent(ctx, "session", "message", interfaces.StreamEvent{Type: "answer", Done: true}))
+		synctest.Wait()
+		require.Empty(t, first)
+		second := watch(ctx)
+		require.NoError(t, m.AppendEvent(ctx, "session", "message", interfaces.StreamEvent{Type: "stop"}))
+		require.True(t, <-first)
+		require.True(t, <-second)
+		require.True(t, m.WaitForStop(ctx, "session", "message"))
+		require.Empty(t, m.waiters)
+		require.NoError(t, m.ResetEvents(ctx, "session", "message"))
+		third := watch(ctx)
+		require.NoError(t, m.AppendEvent(ctx, "session", "message", interfaces.StreamEvent{Type: "complete"}))
+		require.False(t, <-third)
+		require.False(t, m.WaitForStop(ctx, "session", "message"))
+		require.NoError(t, m.ResetEvents(ctx, "session", "message"))
+		fourth := watch(ctx)
+		require.NoError(t, m.DropMessageStreams(ctx, "session", []string{"message"}))
+		require.False(t, <-fourth)
+		require.Empty(t, m.waiters)
+	})
 }
