@@ -950,7 +950,7 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 		h.assistantMessage.Content = msg.Content
 		h.assistantMessage.Artifacts = msg.Artifacts
 	}
-	fallback := !h.aborted && suspended == nil && h.finalAnswer == "" && data.FinalAnswer != ""
+	fallback := !h.aborted && suspended == nil && h.finalAnswer == "" && data.FinalAnswer != "" && h.ctx.Err() == nil
 	h.mu.Unlock()
 
 	// Fallback: if no answer events were streamed but we have a final answer,

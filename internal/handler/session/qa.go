@@ -1658,9 +1658,11 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 				// the old marker — exactly the new_run window. The follow-up
 				// SetLiveRun's first; this run's CAS ClearLiveRun then no-ops.
 				if streamCtx.asyncCtx.Err() != nil {
-					// The turn was cancelled — a user stop. Stopping means
-					// stopping: queued follow-ups are dropped rather than
-					// fired off as a brand-new run the user did not ask for.
+					// A stop or lost lease can arrive during checkpoint/collection,
+					// after the engine emitted a successful snapshot. Reconcile the
+					// cause before persistence, even when AgentQA returned nil.
+					streamCtx.failAgentTurn(sessionID)
+					// Never start a queued follow-up after cancellation.
 					injected := map[string]struct{}{}
 					if streamCtx.steerSink != nil {
 						injected = streamCtx.steerSink.InjectedIDs()
