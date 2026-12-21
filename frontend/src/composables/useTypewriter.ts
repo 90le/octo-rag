@@ -8,6 +8,8 @@ export interface TypewriterOptions {
   drainSeconds?: number;
   /** Upper speed limit when a large SSE chunk arrives at once. */
   maxCps?: number;
+  /** Bound the unread tail of an unusually large network burst. */
+  maxBacklog?: number;
   /** Largest frame delta honored after a backgrounded tab resumes. */
   maxFrameSeconds?: number;
 }
@@ -91,6 +93,7 @@ export function useTypewriter(
   const drainSeconds = options.drainSeconds ?? 0.42;
   const maxCps = options.maxCps ?? 240;
   const maxFrameSeconds = options.maxFrameSeconds ?? 0.05;
+  const maxBacklog = Math.max(1, options.maxBacklog ?? 120);
 
   // Pace visible units, not the long IDs/URLs hidden inside citation badges.
   // Keep source offsets so the renderer still receives the original tags intact.
@@ -111,6 +114,7 @@ export function useTypewriter(
   let revealCredit = 0;
   let raf: number | null = null;
   let lastTs = 0;
+  let lastRevealTs = 0;
   let initialized = false;
   let reduceMotion = false;
   let motionQuery: MediaQueryList | null = null;
@@ -145,6 +149,7 @@ export function useTypewriter(
       raf = null;
     }
     lastTs = 0;
+    lastRevealTs = 0;
   };
 
   const tick = (ts: number) => {
@@ -160,15 +165,28 @@ export function useTypewriter(
     }
 
     const dt = lastTs ? Math.min((ts - lastTs) / 1000, maxFrameSeconds) : 0;
+    // Coalesce updates to large Markdown documents at most once per 32 ms.
+    // Keep the first frame and the final catch-up independent of this guard.
+    if (target > 1024 && !getComplete() && lastRevealTs && ts - lastRevealTs < 32) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
     lastTs = ts;
+    const limit = getComplete() ? Math.min(32, maxBacklog) : maxBacklog;
+    if (target - typedLength.value > limit) {
+      // Offsets are visible units. displayed restores whole citations.
+      typedLength.value = target - limit;
+      revealCredit = 0;
+      lastRevealTs = ts;
+    }
     const remaining = target - typedLength.value;
     const cps = Math.min(maxCps, Math.max(minCps, remaining / drainSeconds));
     revealCredit += cps * dt;
-
     const next = nextTypewriterReveal(full, typedLength.value, revealCredit);
     if (next > typedLength.value) {
       revealCredit = Math.max(0, revealCredit - (next - typedLength.value));
       typedLength.value = next;
+      lastRevealTs = ts;
     }
 
     raf = requestAnimationFrame(tick);

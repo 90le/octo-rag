@@ -557,3 +557,16 @@ test('optional editor dependency failure preserves a usable draft', async t => {
   assert.equal(vm.editorInitializing, false)
   assert.deepEqual(f.warnings, ['agentEditor.partialLoad'])
 })
+
+test('a lazy editor arriving with visible already true initializes its draft on first mount', async t => {
+  const f = fixture()
+  const props = vue.reactive({
+    visible: true, mode: 'edit', agent: { id: 'agent', name: 'First open', config: { model_id: 'model' } },
+  })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  await settle()
+  assert.equal(vm.formData.name, 'First open')
+  assert.equal(vm.editorInitializing, false)
+  assert.equal(vm.modalShell.isDirty(), false)
+})

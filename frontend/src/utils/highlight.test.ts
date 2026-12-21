@@ -75,3 +75,22 @@ test('highlightCodeElement highlights known language and safely escapes unknown 
   assert.equal(unknownEl.innerHTML, 'a &lt; b &amp; c')
   assert.equal(unknownEl.classList.has('hljs'), true)
 })
+
+test('repeated code hits the LRU without leaking caller mutations or bypassing streaming limits', t => {
+  const auto = t.mock.method(hljs, 'highlightAuto')
+  const source = 'function render_frame() { return 123; }'
+  const first = highlightCode(source)
+  const original = first.html
+  first.html = 'changed'
+  assert.equal(highlightCode(source).html, original)
+  assert.equal(auto.mock.callCount(), 1)
+  assert.equal(highlightCode(source, '', { maxAutoChars: 0 }).language, 'plaintext')
+  assert.equal(auto.mock.callCount(), 1)
+  const syntax = t.mock.method(hljs, 'highlight')
+  highlightCode(source, 'js')
+  highlightCode(source, 'JS')
+  assert.equal(syntax.mock.callCount(), 1)
+  for (let i = 0; i < 100; i++) highlightCode('v=' + i, 'js')
+  highlightCode(source, 'js')
+  assert.equal(syntax.mock.callCount(), 102, 'a bounded cache evicts the oldest entry')
+})

@@ -740,7 +740,7 @@
     <AssistantCreateDialog v-if="canCreateWithAssistant" v-model:visible="assistantCreateVisible" kind="agent" @manual="handleCreateAgent" />
 
     <!-- 智能体编辑器弹窗 -->
-    <AgentEditorModal :visible="editorVisible" :mode="editorMode" :agent="editingAgent"
+    <AgentEditorModal v-if="editorRequested" :visible="editorVisible" :mode="editorMode" :agent="editingAgent"
       :initialSection="editorInitialSection"
       :initialHighlightField="editorInitialHighlightField"
       :readOnly="editorMode === 'edit' && editingAgent != null && !canManageAgent(editingAgent as AgentWithUI)"
@@ -756,7 +756,7 @@
 import InternalExpertDialog from './InternalExpertDialog.vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { agentUsesMcp } from '../../utils/agentMcp'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin, Icon as TIcon } from 'tdesign-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
@@ -771,7 +771,6 @@ import { setSharedAgentDisabledByMe, listOrganizationSharedAgents } from '@/api/
 import { useSettingsStore } from '@/stores/settings'
 import { useMenuStore } from '@/stores/menu'
 import type { SharedAgentInfo, OrganizationSharedAgentItem } from '@/api/organization'
-import AgentEditorModal from './AgentEditorModal.vue'
 import AssistantCreateDialog from '@/components/assistant/AssistantCreateDialog.vue'
 import { useAssistantStore } from '@/stores/assistant'
 import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
@@ -1061,7 +1060,14 @@ const sharedAgentMcpScopeText = computed(() => {
   if (c.mcp_selection_mode === 'selected' && c.mcp_services?.length) return t('agent.shareScope.mcpSelected', { count: c.mcp_services.length })
   return t('agent.shareScope.mcpNone')
 })
+const AgentEditorModal = defineAsyncComponent(() => import('./AgentEditorModal.vue'))
 const editorVisible = ref(false)
+// Defer even the async import until first use, then retain the dialog's
+// visibility lifecycle for subsequent closes, deep links and reopens.
+const editorRequested = ref(false)
+watch(editorVisible, visible => {
+  if (visible) editorRequested.value = true
+})
 const editorMode = ref<'create' | 'edit'>('create')
 const editingAgent = ref<CustomAgent | null>(null)
 useAssistantPageContext(() => {

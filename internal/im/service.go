@@ -1827,6 +1827,12 @@ func (s *Service) writeStopEvent(ctx context.Context, sessionID, messageID strin
 // QA context when one is detected. This is the IM equivalent of the web SSE
 // handler's stop detection loop. Exits when ctx is done.
 func (s *Service) watchStreamManagerStop(ctx context.Context, sessionID, messageID string, cancel context.CancelFunc) {
+	if local, ok := s.streamManager.(interfaces.StreamStopWaiter); ok {
+		if local.WaitForStop(ctx, sessionID, messageID) {
+			cancel()
+		}
+		return
+	}
 	ticker := time.NewTicker(stopPollInterval)
 	defer ticker.Stop()
 
@@ -3595,6 +3601,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	defer ticker.Stop()
 	fileResolver := s.newOutboundFileServiceResolver(tenant, customAgent, kbIDs)
 
+	var lastDisplay string
 	flush := func() {
 		bufMu.Lock()
 		parts := getStreamParts()
@@ -3617,13 +3624,18 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		}
 
 		display := cleanIMContent(ctx, sanitizeOctoGitHubLineLinks(ctx, displaySource), fileResolver)
+		if display == "" || display == lastDisplay {
+			return
+		}
 		if authorizeIMSources(ctx) != nil {
 			qaCancel()
 			return
 		}
 		if err := streamer.UpdateStreamContent(ctx, msg, streamID, display); err != nil {
 			logger.Warnf(ctx, "[IM] UpdateStreamContent failed: %v", err)
+			return
 		}
+		lastDisplay = display
 	}
 
 loop:

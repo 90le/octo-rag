@@ -18,6 +18,13 @@ type StreamEvent struct {
 	Usage     *types.TokenUsage      `json:"usage,omitempty"` // LLM token usage aggregated over the turn (complete events)
 }
 
+// StreamStopWaiter is an optional local subscription. It returns true only
+// for a stop request, false on completion, reset, removal or cancellation.
+// Distributed managers keep polling the durable stream for remote stops.
+type StreamStopWaiter interface {
+	WaitForStop(ctx context.Context, sessionID, messageID string) bool
+}
+
 // StreamManager stream manager interface - minimal append-only design
 // All stream state is managed through events: metadata, references, completion, etc.
 type StreamManager interface {

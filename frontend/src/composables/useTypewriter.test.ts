@@ -221,3 +221,19 @@ test('artifact reconciliation replaces completed text without replaying the type
     globalThis.cancelAnimationFrame = originalCancel
   }
 })
+
+test('large replies bound reveal lag and still finish through the last citation', async () => {
+  await withTypewriter(async ({ answer, displayed, frame, drain }) => {
+    const marker = '<kb doc="source" chunk_id="abc" />'
+    answer.content = '大段回复🙂'.repeat(1500) + marker
+    await nextTick()
+    const first = frame()
+    assert.ok(answer.content.length - first.length < 200)
+    assert.doesNotMatch(first, /[\uD800-\uDBFF]$/u)
+    answer.done = true
+    await nextTick()
+    const frames = drain()
+    assert.ok(frames.length < 45, 'completion must not replay a long backlog for seconds')
+    assert.equal(displayed.value, answer.content)
+  })
+})

@@ -376,7 +376,47 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
   }
 
   const replaySegments = new Map<string, ChatMessage>()
-  const clearReplaySegments = () => replaySegments.clear()
+  const clearReplaySegments = () => {
+    replaySegments.clear()
+    turnIndex = undefined
+  }
+
+  // Prompts, progress and answers can span steer segments. Index just the
+  // active persisted turn; replay, corrections and new segments replace its
+  // arrays. Ordinary growth indexes only the appended events.
+  const createTurnIndex = (message: ChatMessage) => ({
+    message,
+    id: persistedAssistantId(message),
+    rows: messagesList.length,
+    stream: message.agentEventStream,
+    offset: 0,
+    prompts: new Map<string, ChatTimelineEvent>(),
+    output: new Map<string, ChatTimelineEvent>(),
+    oauth: [] as ChatTimelineEvent[],
+  })
+  let turnIndex: ReturnType<typeof createTurnIndex> | undefined
+  const indexEvent = (index: ReturnType<typeof createTurnIndex>, event: ChatTimelineEvent) => {
+    if (event.pending_id && !index.prompts.has(event.pending_id)) index.prompts.set(event.pending_id, event)
+    if (event.type === 'mcp_oauth_required') index.oauth.push(event)
+    if ((event.type === 'answer' || event.type === 'progress') && event.event_id) {
+      index.output.set(event.event_id, event)
+    }
+  }
+  const turnEvents = (message: ChatMessage) => {
+    const stream = message.agentEventStream || []
+    if (!turnIndex || turnIndex.message !== message || turnIndex.id !== persistedAssistantId(message) ||
+        turnIndex.stream !== stream || turnIndex.offset > stream.length || turnIndex.rows !== messagesList.length) {
+      turnIndex = createTurnIndex(message)
+      if (turnIndex.id) {
+        for (const row of messagesList) {
+          if (row === message || row.role !== 'assistant' || persistedAssistantId(row) !== turnIndex.id) continue
+          for (const event of row.agentEventStream || []) indexEvent(turnIndex, event)
+        }
+      }
+    }
+    while (turnIndex.offset < stream.length) indexEvent(turnIndex, stream[turnIndex.offset++])
+    return turnIndex
+  }
 
   // Network errors have no terminal event. Settle just the interrupted turn,
   // preserving any text, artifacts and evidence already delivered.
@@ -972,15 +1012,6 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       loading.value = false
     }
 
-    // Child prompts can predate a steer boundary. Their resolution still
-    // belongs to the same persisted turn, even when the active bubble changed.
-    const turnPromptEvents = (): ChatTimelineEvent[] => {
-      const turnID = persistedAssistantId(message)
-      return messagesList
-        .filter(m => m.role === 'assistant' && (m === message || (turnID && persistedAssistantId(m) === turnID)))
-        .flatMap(m => m.agentEventStream || [])
-    }
-
     switch (data.response_type) {
       case 'collaboration_status': {
         const snapshot = data.data
@@ -1001,7 +1032,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         const dataPayload = data.data
         const eventId = String(dataPayload?.event_id || dataPayload?.id || '')
         if (!eventId) break
-        const previous = turnPromptEvents().find(e => (e.type === 'progress' || e.type === 'answer') && e.event_id === eventId)
+        const previous = turnEvents(message).output.get(eventId)
         if (previous?.type === 'progress' && previous.done) break
         if (previous) {
           const wasAnswer = previous.type === 'answer'
@@ -1100,7 +1131,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       case 'tool_approval_required': {
         if (!message.agentEventStream) message.agentEventStream = []
         const d = data.data || {}
-        if (turnPromptEvents().some(e => e.pending_id === d.pending_id)) break
+        if (!d.pending_id || turnEvents(message).prompts.has(d.pending_id)) break
         const approvalEvent: ChatTimelineEvent = {
           type: 'tool_approval_required',
           pending_id: d.pending_id,
@@ -1142,7 +1173,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           break
         }
         if (!message.agentEventStream) message.agentEventStream = []
-        if (turnPromptEvents().some(e => e.pending_id === d.pending_id)) break
+        if (!d.pending_id || turnEvents(message).prompts.has(d.pending_id)) break
         ;(message.agentEventStream as ChatTimelineEvent[]).push({
           type: 'agent_prompt_required',
           pending_id: d.pending_id,
@@ -1162,10 +1193,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       }
       case 'agent_prompt_resolved': {
         const d = data.data || {}
-        const ev = turnPromptEvents().find(
-          (e) => e.type === 'agent_prompt_required' && e.pending_id === d.pending_id,
-        )
-        if (ev) {
+        const ev = d.pending_id ? turnEvents(message).prompts.get(d.pending_id) : undefined
+        if (ev?.type === 'agent_prompt_required') {
           ev.resolved = true
           ev.answered = d.answered
           ev.response = d.response
@@ -1196,10 +1225,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       case 'tool_approval_resolved': {
         const d = data.data || {}
         const pid = d.pending_id
-        const ev = turnPromptEvents().find(
-          (e) => e.type === 'tool_approval_required' && e.pending_id === pid,
-        )
-        if (ev) {
+        const ev = pid ? turnEvents(message).prompts.get(pid) : undefined
+        if (ev?.type === 'tool_approval_required') {
           ev.resolved = true
           ev.approved = d.approved
           ev.resolve_reason = d.reason
@@ -1236,7 +1263,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         const d = data.data || {}
         const pid = d.pending_id
         const sid = d.service_id
-        const list = turnPromptEvents()
+        const list = turnEvents(message).oauth
         // Resolve the matching card; also clear any other still-pending cards
         // for the same service (parallel tool calls dedup to a single auth).
         list?.forEach((e) => {
@@ -1490,9 +1517,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         }
         // Replayed provisional answer chunks may follow a progress snapshot
         // for the same event. They must not append to or revive that answer.
-        if (!replaceAnswer && (answerEvent?.type === 'progress' || (eventId && turnPromptEvents().some(
-          e => e.type === 'progress' && e.event_id === eventId,
-        )))) break
+        if (!replaceAnswer && (answerEvent?.type === 'progress' ||
+            (eventId && turnEvents(message).output.get(eventId)?.type === 'progress'))) break
         if (!answerEvent) {
           answerEvent = { type: 'answer', event_id: eventId, content: '', done: false }
           stream.push(answerEvent)
@@ -1517,8 +1543,12 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           }
         }
         if (data.content || replaceAnswer) {
+          // Append in O(1) on the normal ordered path. A correction, a
+          // replay seed or a late fragment must retain full recomposition.
+          const appendTail = !replaceAnswer && !answerEvent.superseded && answerEvent.content &&
+            answerEvent === stream.at(-1) && message.content === fullContent.value
           answerEvent.content = replaceAnswer ? String(data.content || '') : String(answerEvent.content || '') + String(data.content)
-          message.content = recomposeAgentAnswer(message)
+          message.content = appendTail ? fullContent.value + data.content : recomposeAgentAnswer(message)
           fullContent.value = String(message.content || '')
         }
         if (dataPayload?.is_fallback) {

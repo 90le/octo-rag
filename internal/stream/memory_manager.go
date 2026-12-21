@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -30,7 +31,9 @@ type MemoryStreamManager struct {
 	// which is exactly why the memory backend is not suitable for a
 	// multi-replica deployment (see stream.NewStreamManager).
 	liveRuns map[string]liveRunMarker
-	mu       sync.RWMutex
+	// Stop subscriptions do not allocate a stream for every IM answer.
+	waiters map[stopKey]map[chan bool]struct{}
+	mu      sync.RWMutex
 }
 
 // NewMemoryStreamManager creates a new in-memory stream manager
@@ -45,7 +48,10 @@ func NewMemoryStreamManager() *MemoryStreamManager {
 func (m *MemoryStreamManager) getOrCreateStream(sessionID, messageID string) *memoryStreamData {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.getOrCreateLocked(sessionID, messageID)
+}
 
+func (m *MemoryStreamManager) getOrCreateLocked(sessionID, messageID string) *memoryStreamData {
 	if _, exists := m.streams[sessionID]; !exists {
 		m.streams[sessionID] = make(map[string]*memoryStreamData)
 	}
@@ -71,13 +77,73 @@ func (m *MemoryStreamManager) getStream(sessionID, messageID string) *memoryStre
 	return nil
 }
 
+type stopKey struct{ session, message string }
+
+func endsStopWatch(e interfaces.StreamEvent) bool {
+	return e.Type == "stop" || e.Type == types.ResponseTypeComplete || (e.Type == types.ResponseTypeError && e.Done)
+}
+
+// WaitForStop atomically checks prior events and subscribes. Whenever both
+// locks are needed the manager lock precedes the individual stream lock.
+func (m *MemoryStreamManager) WaitForStop(ctx context.Context, sessionID, messageID string) bool {
+	key := stopKey{sessionID, messageID}
+	m.mu.Lock()
+	if stream := m.streams[sessionID][messageID]; stream != nil {
+		stream.mu.RLock()
+		for _, e := range stream.events {
+			if endsStopWatch(e) {
+				stream.mu.RUnlock()
+				m.mu.Unlock()
+				return e.Type == "stop"
+			}
+		}
+		stream.mu.RUnlock()
+	}
+	if m.waiters == nil {
+		m.waiters = make(map[stopKey]map[chan bool]struct{})
+	}
+	if m.waiters[key] == nil {
+		m.waiters[key] = make(map[chan bool]struct{})
+	}
+	ch := make(chan bool, 1)
+	m.waiters[key][ch] = struct{}{}
+	m.mu.Unlock()
+	select {
+	case stopped := <-ch:
+		return stopped
+	case <-ctx.Done():
+		m.mu.Lock()
+		delete(m.waiters[key], ch)
+		if len(m.waiters[key]) == 0 {
+			delete(m.waiters, key)
+		}
+		m.mu.Unlock()
+		return false
+	}
+}
+
+func (m *MemoryStreamManager) finishWatchersLocked(key stopKey, stop bool) {
+	for ch := range m.waiters[key] {
+		ch <- stop
+	}
+	delete(m.waiters, key)
+}
+
 // AppendEvent appends a single event to the stream
 func (m *MemoryStreamManager) AppendEvent(
 	ctx context.Context,
 	sessionID, messageID string,
 	event interfaces.StreamEvent,
 ) error {
-	stream := m.getOrCreateStream(sessionID, messageID)
+	var stream *memoryStreamData
+	terminal := endsStopWatch(event)
+	if terminal {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		stream = m.getOrCreateLocked(sessionID, messageID)
+	} else {
+		stream = m.getOrCreateStream(sessionID, messageID)
+	}
 
 	stream.mu.Lock()
 	defer stream.mu.Unlock()
@@ -89,6 +155,9 @@ func (m *MemoryStreamManager) AppendEvent(
 
 	// Append event
 	stream.events = append(stream.events, event)
+	if terminal {
+		m.finishWatchersLocked(stopKey{sessionID, messageID}, event.Type == "stop")
+	}
 	stream.lastUpdated = time.Now()
 
 	return nil
@@ -96,7 +165,10 @@ func (m *MemoryStreamManager) AppendEvent(
 
 // ResetEvents drops the message's events, keeping its steer events.
 func (m *MemoryStreamManager) ResetEvents(_ context.Context, sessionID, messageID string) error {
-	stream := m.getStream(sessionID, messageID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.finishWatchersLocked(stopKey{sessionID, messageID}, false)
+	stream := m.streams[sessionID][messageID]
 	if stream == nil {
 		return nil
 	}
@@ -334,6 +406,7 @@ func (m *MemoryStreamManager) DropMessageStreams(
 	defer m.mu.Unlock()
 	sessionMap := m.streams[sessionID]
 	for _, messageID := range messageIDs {
+		m.finishWatchersLocked(stopKey{sessionID, messageID}, false)
 		if sessionMap != nil {
 			delete(sessionMap, messageID)
 		}

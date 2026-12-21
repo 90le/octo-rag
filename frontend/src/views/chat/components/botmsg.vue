@@ -391,7 +391,7 @@ const closePreImg = () => {
 }
 
 const markdownRenderer = createChatMarkdownRenderer({
-    codeRenderer: createMermaidCodeRenderer('mermaid-botmsg'),
+    codeRenderer: createMermaidCodeRenderer('mermaid-botmsg', () => !props.session?.is_completed),
     imageRenderer: ({ href, title, text }) => {
         // A sandbox-generated file shares the resource:// form with every other
         // protected image, so it is matched against this message's artifacts

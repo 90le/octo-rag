@@ -64,9 +64,9 @@ export const ensureMermaidInitialized = () => {
 
 let mermaidCount = 0
 
-export const createMermaidCodeRenderer = (idPrefix: string) => {
+export const createMermaidCodeRenderer = (idPrefix: string, streaming?: () => boolean) => {
   return ({ text, lang }: Tokens.Code) => {
-    const { html: highlighted, language: highlightLang } = highlightCode(text, lang)
+    const { html: highlighted, language: highlightLang } = highlightCode(text, lang, { maxAutoChars: streaming?.() ? 0 : 16_384 })
     if (lang === 'mermaid') {
       const id = `${idPrefix}-${++mermaidCount}`
       const inner = `<code class="hljs language-${highlightLang}">${highlighted}</code>`

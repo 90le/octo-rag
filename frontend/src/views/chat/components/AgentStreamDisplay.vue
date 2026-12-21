@@ -419,7 +419,7 @@
             <div v-else-if="event.type === 'answer' && (event.done || (event.content && event.content.trim()))"
               class="answer-event">
               <div v-if="event.content && event.content.trim()" class="answer-content markdown-content">
-                <div v-stable-html="renderAnswerContent(event === activeAnswerEventRef ? typedAnswer : event.content)">
+                <div v-stable-html="event === activeAnswerEventRef ? activeAnswerHtml : renderAnswerContent(event.content)">
                 </div>
               </div>
               <div v-if="event === pinnedAnswerEvent && (pinnedPageLinks.length > 0 || pinnedPageEdits.length > 0)"
@@ -699,7 +699,7 @@
 import { readDocumentReferences } from '@/utils/readDocumentReferences';
 import { isAssistantTurnComplete } from '@/utils/steerStreamFork';
 import { isAwaitingInput, mergeCollaborationStatus, type CollaborationStatus } from '@/composables/useChatStreamHandler';
-import { inject, ref, computed, watch, onMounted, onBeforeUnmount, onUpdated, nextTick } from 'vue';
+import { inject, ref, computed, type ComputedRef, watch, onMounted, onBeforeUnmount, onUpdated, nextTick } from 'vue';
 import { useStreamingHeightFloor } from '@/composables/useStreamingHeightFloor';
 import { chatReadingHistoryKey, useDeferredTimelineCompletion } from '@/composables/useChatScrollFollow';
 import { useRouter, useRoute } from 'vue-router';
@@ -765,7 +765,7 @@ import {
   formatToolTitleWithDetail,
   getEventSkillName,
   getReadSkillTarget,
-  getSandboxDiffStat,
+  getSandboxDiffStat as calculateSandboxDiffStat,
   getSandboxFilePreview,
   getAttachmentReadTarget,
   getSandboxToolPath,
@@ -790,6 +790,7 @@ import { copyWithToast } from '@/utils/clipboard';
 import {
   configureMarkedForChatMarkdown,
   renderChatMarkdown,
+  streamingProseBoundary,
   wrapChatMarkdownTables,
 } from '@/utils/chatMarkdownRenderer';
 import { getChunkByIdOnly, getKnowledgeDetails } from '@/api/knowledge-base';
@@ -1327,6 +1328,23 @@ const {
 
 const referencesDrawer = useChatReferencesDrawer();
 
+// Cache only within this mounted timeline. Vue tracks the exact fields read by
+// each projection, including in-place tool updates and translated labels.
+function byEvent<T>(project: (event: any) => T) {
+  const entries = new WeakMap<object, ComputedRef<T>>();
+  return (event: any): T => {
+    if (!event || typeof event !== 'object') return project(event);
+    let result = entries.get(event);
+    if (!result) {
+      result = computed(() => project(event));
+      entries.set(event, result);
+    }
+    return result.value;
+  };
+}
+const getSandboxDiffStat = byEvent(calculateSandboxDiffStat);
+const getToolReferenceItems = byEvent(buildToolReferenceItems);
+
 const getReferencesForDrawer = (
   refsOverride?: KnowledgeReferenceLike[] | null,
 ): KnowledgeReferenceLike[] => {
@@ -1340,10 +1358,13 @@ const getReferencesForDrawer = (
   // not have that aggregate at all). The completed retrieval tool events still
   // carry the same source data, so use them to keep citation clicks in the
   // references drawer instead of falling through to KB-page navigation.
-  return (props.session?.agentEventStream || []).flatMap((event) =>
-    getToolReferenceItems(event),
-  );
+  return fallbackReferences.value;
 };
+const fallbackReferences = computed(() =>
+  (props.session?.agentEventStream || []).flatMap((event) =>
+    event?.type === 'tool_call' ? getToolReferenceItems(event) : [],
+  ),
+);
 
 const openReferencesDrawer = (
   highlight?: ReferenceHighlightTarget,
@@ -1501,7 +1522,7 @@ const buildToolResultReference = (
   }];
 };
 
-function getToolReferenceItems(event: any): KnowledgeReferenceLike[] {
+function buildToolReferenceItems(event: any): KnowledgeReferenceLike[] {
   if (!event || event.pending) return [];
   const toolName = event.tool_name;
   const toolData = event.tool_data;
@@ -1704,14 +1725,7 @@ const isEventExpanded = (eventId: string): boolean => {
 
 // Track IDs of thinking events that are currently "active" (latest, not yet followed by non-thinking)
 const activeThinkingIds = ref<Set<string>>(new Set());
-// Reactive version number to force template re-evaluation when activeThinkingIds changes
-const activeThinkingVersion = ref(0);
-
-const isThinkingActive = (eventId: string): boolean => {
-  // Reference version to create reactive dependency
-  void activeThinkingVersion.value;
-  return activeThinkingIds.value.has(eventId);
-};
+const isThinkingActive = (eventId: string): boolean => activeThinkingIds.value.has(eventId);
 
 const deferredThinkingFolds = new Set<string>();
 
@@ -1729,37 +1743,22 @@ const toggleThinking = (eventId: string) => {
   if (expandedEvents.value.has(eventId)) userExpandedThinking.value.add(eventId);
   else userExpandedThinking.value.delete(eventId);
 };
-const markOverflowingLiveThinking = () => {
-  rootElement.value?.querySelectorAll<HTMLElement>('.thinking-live-window').forEach((el) => {
-    el.classList.toggle('is-overflowing', el.scrollHeight > el.clientHeight + 1);
-  });
-};
-
-// Watch event stream to auto-expand thinking events and auto-collapse when non-thinking follows
-watch([eventStream, readingHistory], ([stream]) => {
-  if (!stream || !Array.isArray(stream)) return;
-
-  // Scan stream to find thinking events to expand and collapse
-  const newActiveIds = new Set<string>();
-
-  // Walk backwards to find the trailing thinking block
-  let inTrailingThinking = true;
+// Changes to streamed text do not alter which trailing thoughts are active.
+// Track only structure and the trailing run, including in-place type changes.
+const trailingThinkingIds = computed(() => {
+  const stream = eventStream.value;
+  const ids = new Set<string>();
   for (let i = stream.length - 1; i >= 0; i--) {
     const event = stream[i];
     if (!event) continue;
-
-    const isThinking = event.type === 'thinking' ||
-      (event.type === 'tool_call' && event.tool_name === 'thinking');
+    if (event.type !== 'thinking' && !(event.type === 'tool_call' && event.tool_name === 'thinking')) break;
     const id = event.type === 'thinking' ? event.event_id : event.tool_call_id;
-
-    if (inTrailingThinking && isThinking && id) {
-      newActiveIds.add(id);
-      // Auto-expand if not yet known
-      expandedEvents.value.add(id);
-    } else if (!isThinking) {
-      inTrailingThinking = false;
-    }
+    if (id) ids.add(id);
   }
+  return ids;
+});
+watch([trailingThinkingIds, readingHistory], ([newActiveIds]) => {
+  for (const id of newActiveIds) expandedEvents.value.add(id);
 
   // Collapse thinking events that were active before but are no longer trailing
   for (const oldId of activeThinkingIds.value) {
@@ -1772,14 +1771,7 @@ watch([eventStream, readingHistory], ([stream]) => {
     deferredThinkingFolds.clear();
   }
   activeThinkingIds.value = newActiveIds;
-  activeThinkingVersion.value++;
-
-  nextTick(async () => {
-    markOverflowingLiveThinking();
-    await hydrateProtectedFileImages(rootElement.value, protectedFileAccess.value);
-    await enhanceMarkdownContainer(rootElement.value);
-  });
-}, { immediate: true, deep: true });
+}, { immediate: true });
 
 // State for intermediate steps collapse
 const showIntermediateSteps = ref(false);
@@ -1796,19 +1788,9 @@ const hasAnswerStarted = computed(() => {
   return stream.some((e: any) => e.type === 'answer' && !e.superseded && e.content && e.content.trim());
 });
 
-const agentDurationMs = ref<number>(0);
-watch(eventStream, (stream) => {
-  if (!stream || !Array.isArray(stream)) return;
-
-  // Check for agent_complete event with authoritative duration from backend
-  if (agentDurationMs.value === 0) {
-    const completeEvent = stream.find((e: any) => e.type === 'agent_complete' && e.total_duration_ms);
-    if (completeEvent) {
-      agentDurationMs.value = completeEvent.total_duration_ms;
-    }
-  }
-}, { deep: true, immediate: true });
-
+const agentDurationMs = computed(() =>
+  eventStream.value.find((e: any) => e.type === 'agent_complete' && e.total_duration_ms)?.total_duration_ms || 0,
+);
 
 // A steer boundary stops local animation without completing or folding the task.
 // A run awaiting input keeps its steps in the timeline: the card it waits on
@@ -1825,14 +1807,6 @@ const streamingMermaidSvgCache = ref<string[]>([]);
 useStreamingHeightFloor(rootElement, computed(() => !isSegmentDone.value));
 let streamingMermaidRenderTask: Promise<void> | null = null;
 
-const activeAnswerMarkdown = computed(() => {
-  const stream = eventStream.value;
-  if (!stream?.length) return '';
-  const answers = stream.filter((e: any) => e.type === 'answer' && !e.superseded);
-  const active = answers.find((e: any) => !e.done) ?? answers[answers.length - 1];
-  return typeof active?.content === 'string' ? active.content : '';
-});
-
 // The answer event whose text is currently streaming. The template renders the
 // smoothed typewriter text for this event and the raw content for any others.
 const activeAnswerEventRef = computed(() => {
@@ -1840,6 +1814,11 @@ const activeAnswerEventRef = computed(() => {
   if (!stream?.length) return null;
   const answers = stream.filter((e: any) => e.type === 'answer' && !e.superseded);
   return answers.find((e: any) => !e.done) ?? answers[answers.length - 1] ?? null;
+});
+
+const activeAnswerMarkdown = computed(() => {
+  const content = activeAnswerEventRef.value?.content;
+  return typeof content === 'string' ? content : '';
 });
 
 // Smooth the streamed answer into a steady typewriter cadence (shared with the
@@ -2119,7 +2098,7 @@ const getThinkingContent = (event: any): string => {
 };
 
 // Get a short summary snippet from thinking content for display in the header
-const getThinkingSummary = (event: any): string => {
+const getThinkingSummary = byEvent((event: any): string => {
   const content = getThinkingContent(event);
   if (!content) return '';
   const cleaned = sanitizeForDisplay(content)
@@ -2131,7 +2110,7 @@ const getThinkingSummary = (event: any): string => {
     .trim();
   if (cleaned.length <= 50) return cleaned;
   return cleaned.slice(0, 50) + '...';
-};
+});
 
 // Helper: build the full result list with plan_task_change injections and thinking merging
 const buildFullEventList = (stream: any[]) => {
@@ -2223,6 +2202,8 @@ const buildFullEventList = (stream: any[]) => {
   }));
 };
 
+const fullEventList = computed(() => buildFullEventList(eventStream.value));
+
 // IDs of thinking events that should NOT be rendered in the intermediate-
 // steps tree because their content is already shown as the final answer.
 // Two cases produce duplicates:
@@ -2260,7 +2241,7 @@ const hiddenThinkingEventIds = computed<Set<string>>(() => {
     .map((e: any) => e.content)
     .join('');
   if (answerContent.trim()) {
-    const merged = buildFullEventList(stream);
+    const merged = fullEventList.value;
     for (const e of merged) {
       if (e.type !== 'thinking' || !e.event_id) continue;
       if (hidden.has(e.event_id)) continue;
@@ -2284,7 +2265,7 @@ const hiddenThinkingEventIds = computed<Set<string>>(() => {
 const intermediateEvents = computed(() => {
   const stream = eventStream.value;
   if (!stream || !Array.isArray(stream)) return [];
-  const result = buildFullEventList(stream);
+  const result = fullEventList.value;
   const hidden = hiddenThinkingEventIds.value;
   return result.filter((e: any) => {
     if (e.type === 'answer' || e.type === 'agent_complete') return false;
@@ -2314,7 +2295,7 @@ const displayEvents = computed(() => {
     return [];
   }
 
-  const result = buildFullEventList(stream).filter(
+  const result = fullEventList.value.filter(
     // Injected user messages render as normal user bubbles in the message
     // list — never inside the agent timeline (the template has no branch for
     // the type and would render an empty card).
@@ -2808,6 +2789,41 @@ const onRootKeydown = (e: KeyboardEvent) => {
   }
 };
 
+// Observe both the clipped window and its growing content. Read geometry
+// only after layout, and batch all class changes after the reads.
+let thinkingObserver: ResizeObserver | undefined;
+let observedWindows = new Set<Element>();
+function observeThinkingWindows(root: HTMLElement) {
+  if (typeof ResizeObserver === 'undefined') return;
+  thinkingObserver ??= new ResizeObserver(entries => {
+    const states = new Map<HTMLElement, boolean>();
+    for (const { target } of entries) {
+      const window = target.closest<HTMLElement>('.thinking-live-window');
+      if (window && !states.has(window)) states.set(window, window.scrollHeight > window.clientHeight + 1);
+    }
+    for (const [window, overflowing] of states) window.classList.toggle('is-overflowing', overflowing);
+  });
+  const current = new Set(root.querySelectorAll('.thinking-live-window, .thinking-live-window > *'));
+  for (const el of observedWindows) if (!current.has(el)) thinkingObserver.unobserve(el);
+  for (const el of current) if (!observedWindows.has(el)) thinkingObserver.observe(el);
+  observedWindows = current;
+}
+
+let enhanceTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleEnhancements() {
+  if (enhanceTimer !== undefined) return;
+  enhanceTimer = setTimeout(() => {
+    enhanceTimer = undefined;
+    const root = rootElement.value;
+    if (!root) return;
+    observeThinkingWindows(root);
+    rebindCitations();
+    void hydrateProtectedFileImages(root, protectedFileAccess.value);
+    void hydrateArtifactImages(root, artifactRefContext.value);
+    if (root.querySelector('pre.mermaid, pre code:not(.hljs)')) void enhanceMarkdownContainer(root);
+  }, 64);
+}
+
 onMounted(() => {
   nextTick(async () => {
     const root = rootElement.value;
@@ -2816,13 +2832,18 @@ onMounted(() => {
     const keydownListener: EventListener = (evt: Event) => onRootKeydown(evt as KeyboardEvent);
     (root as any).__citationKeydown__ = keydownListener;
     root.addEventListener('keydown', keydownListener, true);
+    observeThinkingWindows(root);
     rebindCitations();
+    await enhanceMarkdownContainer(root);
     await hydrateProtectedFileImages(rootElement.value, protectedFileAccess.value);
     await hydrateArtifactImages(rootElement.value, artifactRefContext.value);
   });
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(enhanceTimer);
+  thinkingObserver?.disconnect();
+  observedWindows.clear();
   const root = rootElement.value;
   if (!root) return;
   root.removeEventListener('click', onRootClick, true);
@@ -2833,23 +2854,11 @@ onBeforeUnmount(() => {
   }
 });
 
-onUpdated(() => {
-  nextTick(async () => {
-    rebindCitations();
-    // Hydrate protected-file images (e.g. local:// exports) as soon as the
-    // typewriter reveals their <img> into the DOM, so they show in real time
-    // mid-stream instead of waiting for the turn to finish. Hydration is cheap
-    // and idempotent: blob results are cached per URL, in-flight fetches are
-    // de-duped, and failures back off for a cooldown — so a not-yet-ready file
-    // simply retries later (and the answerFullyRendered pass is the backstop).
-    await hydrateProtectedFileImages(rootElement.value, protectedFileAccess.value);
-    await hydrateArtifactImages(rootElement.value, artifactRefContext.value);
-  });
-});
+onUpdated(scheduleEnhancements);
 
 // 自定义渲染器 - 支持 Mermaid
 const agentRenderer = new marked.Renderer();
-agentRenderer.code = createMermaidCodeRenderer('mermaid-agent');
+agentRenderer.code = createMermaidCodeRenderer('mermaid-agent', () => !isSegmentDone.value);
 
 // Files the agent generated in its sandbox carry the same `resource://` handle
 // as any other stored file, so they are matched against this reply's artifacts
@@ -2896,6 +2905,7 @@ const prepareAgentMarkdown = (markdown: string, cachedSvgHtml?: CachedMermaidSvg
 const renderAgentMarkdown = (
   content: unknown,
   escapeMarkdown: (markdown: string) => string,
+  streaming = !isSegmentDone.value,
 ): string => {
   const contentStr = typeof content === 'string' ? content : String(content || '');
   if (!contentStr.trim()) return '';
@@ -2904,7 +2914,7 @@ const renderAgentMarkdown = (
     renderer: agentRenderer,
     escapeMarkdown,
     sanitizeHtml: sanitizeMarkdownHTML,
-    streaming: !isSegmentDone.value,
+    streaming,
     knowledgeReferences: getReferencesForDrawer(),
     cachedMermaidSvgHtml: streamingMermaidSvgCache.value,
     prepareMarkdown: prepareAgentMarkdown,
@@ -2914,8 +2924,18 @@ const renderAgentMarkdown = (
 };
 
 // 单次渲染 Markdown 内容（替代 token-by-token，修复 KaTeX 公式在 streaming 时闪烁消失的问题）
+// The exact source is the revision key (same-length corrections matter).
+// Computed entries also observe citation, locale, artifact and SVG changes.
+const detailMarkdown = new Map<string, ComputedRef<string>>();
 const renderMarkdownContent = (content: unknown): string => {
-  return renderAgentMarkdown(content, sanitizeForDisplay);
+  if (typeof content !== 'string' || content.length > 32_768) return renderAgentMarkdown(content, sanitizeForDisplay);
+  let html = detailMarkdown.get(content);
+  if (!html) {
+    if (detailMarkdown.size >= 48) detailMarkdown.delete(detailMarkdown.keys().next().value!);
+    html = computed(() => renderAgentMarkdown(content, sanitizeForDisplay));
+    detailMarkdown.set(content, html);
+  }
+  return html.value;
 };
 
 // Renders an answer event's content. Strips final-answer wrappers
@@ -2925,6 +2945,19 @@ const renderAnswerContent = (content: unknown): string => {
   const contentStr = typeof content === 'string' ? content : String(content || '');
   return renderMarkdownContent(unwrapFinalAnswerWrappers(contentStr));
 };
+
+// One cached prefix per answer. Replacements of the same length, locale
+// changes and the final canonical pass must still invalidate the HTML.
+const activeSource = computed(() => unwrapFinalAnswerWrappers(typedAnswer.value));
+const closedProse = computed(() => {
+  if (isSegmentDone.value) return '';
+  const source = activeSource.value;
+  return source.slice(0, streamingProseBoundary(source));
+});
+const closedProseHtml = computed(() => renderAgentMarkdown(closedProse.value, sanitizeForDisplay, false));
+const activeAnswerHtml = computed(() =>
+  closedProseHtml.value + renderAgentMarkdown(activeSource.value.slice(closedProse.value.length), sanitizeForDisplay),
+);
 
 // Legacy Markdown rendering function (kept for summaries)
 const renderMarkdown = (content: unknown): string => {
