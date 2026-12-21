@@ -73,18 +73,27 @@ class Stack:
         tree = "prior" if sha == OLD else "candidate"
         assert run(["git", "-C", tree, "rev-parse", "HEAD"]).decode().strip() == sha
         override = folder / (name + ".yaml")
-        override.write_text("""networks:
+        # Only the baseline and restored services need the IPv4 probe
+        # backported. Exercise the candidate template from the drill PR.
+        template = DRILL.parent / "compose.yaml"
+        probe = ""
+        if sha == OLD:
+            template = Path(tree) / "deploy/octo/compose.yaml"
+            probe = '''    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+'''
+        override.write_text(f"""networks:
   octo-network:
     internal: true
 services:
   frontend:
     ports: !reset []
-  app:
+{probe}  app:
     environment:
       NEO4J_ENABLE: "false"
 """)
         self.command = ["docker", "compose", "--env-file", "/dev/null", "-p", self.name,
-                        "-f", tree + "/deploy/octo/compose.yaml", "-f", str(override)]
+                        "-f", str(template), "-f", str(override)]
         config = json.loads(self.dc("config", "--format", "json"))
         assert config["name"] == self.name and config["networks"]["octo-network"]["internal"]
         assert not any(s.get("ports") for s in config["services"].values())
@@ -151,6 +160,10 @@ services:
         self.start("docreader")
         self.start("app")
         self.start("frontend")
+        print(self.dc("exec", "-T", "frontend", "sh", "-ec",
+                      'wget -q --spider http://127.0.0.1/; echo "IPv4 probe OK"; '
+                      'if wget -q --spider http://localhost/; then echo "localhost OK"; '
+                      'else echo "localhost failed on the same running server"; fi').decode().strip())
         run(["docker", "run", "--network", self.network, "-d", "--name", self.gateway,
              "-e", "APP_HOST=app", image("frontend", self.sha)])
         for service in ("app", "frontend", "docreader"):

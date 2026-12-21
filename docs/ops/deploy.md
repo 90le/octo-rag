@@ -170,7 +170,7 @@ docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境�
 - `Octo release recovery drill` 使用系统 PostgreSQL 和合成数据。非管理员用户准备 Go 与 PostgreSQL 工具（含 `initdb`、`pg_ctl`、`pg_dump`、`pg_restore` 和 `createdb`），在仓库根目录运行 `OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill`。临时实例只监听回环地址，不接收外部库地址。核对四项排空查询、上一版备份摘要、独立恢复、失败后两组变更共同撤销、历史 dirty 拒绝升级、重新恢复后升级、重复执行无变化、模拟读者回切和候选库新增写入。此项跳过嵌入扩展，未切换应用容器。
 - [镜像演练](../../.github/workflows/octo-image-drill.yml) 在构建文件相关 PR 自动运行，也可以用 `gh workflow run octo-image-drill.yml --ref <已核对的分支>` 单独触发。三个 `Octo image drill` 作业从同一提交的独立检出开始，先检查工程上下文、Git 文件模式、配方与依赖锁文件，再分别构建两次，核对缓存命中、镜像 ID 和来源。运行阶段禁用外部网络。应用检查入口降权、提示词、迁移目录、样本与 PDF 工具，前端以 Nginx 工作用户读取静态资源并核对首页，解析器以实际身份通过 gRPC 解析合成 Markdown。镜像只留在临时执行器。
 
-- [新旧镜像升级与回切](../../.github/workflows/octo-upgrade.yml) 仅在 GitHub 托管临时机上运行。演练脚本变更 PR 以目标分支提交为候选；手动运行时取所选提交，先确认目标批次为 PG 179 → 181。固定从 v1.2.1 源码及候选源码各构建 app、frontend、DocReader，不推送镜像。三个独立项目使用内部网络、临时凭据、PostgreSQL 检索和合成数据，不开放宿主端口。旧版创建测试账号和会话，停写后保存逻辑备份和冷卷。候选从逻辑备份升级，注入最后一个索引冲突检查原子回退。切换后核对 UI、登录、文档引用、协作拆分和新增写入。另起空卷恢复旧版并复查候选增量仍在。卷和镜像随临时机销毁，不覆盖真实渠道、外部模型、Milvus 与图数据库的恢复。
+- [新旧镜像升级与回切](../../.github/workflows/octo-upgrade.yml) 仅在 GitHub 托管临时机上运行。演练脚本变更 PR 以目标分支提交为候选；手动运行时取所选提交，先确认目标批次为 PG 179 → 181。候选使用演练分支的 Compose 配置，旧版与恢复容器沿用旧配置并回补 IPv4 健康探针，避免仅监听 IPv4 的 Nginx 因 localhost 解析到 IPv6 被判为异常。固定从 v1.2.1 源码及候选源码各构建 app、frontend、DocReader，不推送镜像。三个独立项目使用内部网络、临时凭据、PostgreSQL 检索和合成数据，不开放宿主端口。旧版创建测试账号和会话，停写后保存逻辑备份和冷卷。候选从逻辑备份升级，注入最后一个索引冲突检查原子回退。切换后核对 UI、登录、文档引用、协作拆分和新增写入。另起空卷恢复旧版并复查候选增量仍在。卷和镜像随临时机销毁，不覆盖真实渠道、外部模型、Milvus 与图数据库的恢复。
 
 按同一提交汇总各作业、镜像 ID、数据库版本和恢复点摘要。人工步骤包括确认演练分支、复核失败与跳过项、交接证据和核实真实部署环境。单镜像检查不覆盖三镜像联动、模板内 `migrate` 服务、真实业务检索、外部渠道、持久卷快照或生产流量回切。首次用于新环境时按[上线流程](release-procedure.md)逐项验收。
 
