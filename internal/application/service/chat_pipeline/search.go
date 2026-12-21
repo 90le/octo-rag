@@ -2,11 +2,13 @@ package chatpipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/searchutil"
@@ -99,7 +101,7 @@ func (p *PluginSearch) OnEvent(ctx context.Context,
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	allResults := make([]*types.SearchResult, 0)
-	var kbSearchErr error
+	var kbSearchErr, webAccessErr error
 
 	wg.Add(2)
 	// Goroutine 1: Knowledge base search using SearchTargets
@@ -117,7 +119,8 @@ func (p *PluginSearch) OnEvent(ctx context.Context,
 	// Goroutine 2: Web search (if enabled)
 	go func() {
 		defer wg.Done()
-		webResults := p.searchWebIfEnabled(ctx, chatManage)
+		webResults, err := p.searchWebIfEnabled(ctx, chatManage)
+		webAccessErr = err
 		if len(webResults) > 0 {
 			mu.Lock()
 			allResults = append(allResults, webResults...)
@@ -126,6 +129,9 @@ func (p *PluginSearch) OnEvent(ctx context.Context,
 	}()
 
 	wg.Wait()
+	if webAccessErr != nil {
+		return ErrSearch.WithError(webAccessErr)
+	}
 	if strict && (kbSearchErr != nil || ctx.Err() != nil) {
 		return ErrSearch.WithError(types.ErrIncompleteRetrieval)
 	}
@@ -775,10 +781,12 @@ func (p *PluginSearch) searchSingleTarget(
 	return nil
 }
 
+var errIMWebDenied = errors.New("public web permission is unavailable for this IM scope")
+
 // searchWebIfEnabled executes web search when enabled and returns converted results
-func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types.ChatManage) []*types.SearchResult {
+func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types.ChatManage) ([]*types.SearchResult, error) {
 	if !chatManage.WebSearchEnabled || p.webSearchService == nil || p.tenantService == nil {
-		return nil
+		return nil, nil
 	}
 	tenant, _ := types.TenantInfoFromContext(ctx)
 	providerID := chatManage.WebSearchProviderID
@@ -787,9 +795,20 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 		pipelineWarn(ctx, "Search", "web_config_missing", map[string]interface{}{
 			"tenant_id": chatManage.TenantID,
 		})
-		return nil
+		return nil, nil
 	}
 
+	// The rewrite may contain history, quoted messages or knowledge.
+	// A scoped request can only send the bounded, pre-rewrite question.
+	query := chatManage.RewriteQuery
+	var guard *tools.WebEgressGuard
+	if types.HasIMKnowledgeScope(ctx) {
+		guard = tools.WebEgressGuardFromContext(ctx)
+		if guard == nil || types.IMPublicWebAuthorizer(ctx) == nil || guard.SearchQuery() == "" {
+			return nil, errIMWebDenied
+		}
+		query = guard.SearchQuery()
+	}
 	webConfig := types.EffectiveWebSearchConfig(nil)
 	if tenant != nil {
 		webConfig = types.EffectiveWebSearchConfig(tenant.WebSearchConfig)
@@ -808,15 +827,19 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 		Name: "web_search",
 		Input: map[string]interface{}{
 			"provider_id": providerID,
-			"query":       chatManage.RewriteQuery,
+			"query":       query,
 			"max_results": webConfig.MaxResults,
 		},
 	})
 	var webResults []*types.WebSearchResult
 	client, err := p.webSearchService.Resolve(webCtx, providerID)
+	if err == nil && guard != nil && (guard.Authorize(webCtx) != nil || webCtx.Err() != nil) {
+		webSpan.Finish(nil, nil, errIMWebDenied)
+		return nil, errIMWebDenied
+	}
 	if err == nil {
 		webResults, err = client.Search(webCtx, types.WebSearchRequest{
-			Query: chatManage.RewriteQuery, MaxResults: webConfig.MaxResults, IncludeDate: webConfig.IncludeDate,
+			Query: query, MaxResults: webConfig.MaxResults, IncludeDate: webConfig.IncludeDate,
 		})
 	}
 	webSpan.Finish(map[string]interface{}{
@@ -827,10 +850,10 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 			"tenant_id": chatManage.TenantID,
 			"error":     err.Error(),
 		})
-		return nil
+		return nil, nil
 	}
 	// Build questions using RewriteQuery only
-	// questions := []string{strings.TrimSpace(chatManage.RewriteQuery)}
+	// questions := []string{strings.TrimSpace(query)}
 	// Load session-scoped temp KB state from Redis using WebSearchStateRepository
 	// tempKBID, seen, ids := p.webSearchStateService.GetWebSearchTempKBState(ctx, chatManage.SessionID)
 	// state := &types.WebSearchCompressionState{TempKBID: tempKBID, SeenURLs: seen, KnowledgeIDs: ids}
@@ -849,5 +872,5 @@ func (p *PluginSearch) searchWebIfEnabled(ctx context.Context, chatManage *types
 	pipelineInfo(ctx, "Search", "web_hits", map[string]interface{}{
 		"hit_count": len(res),
 	})
-	return res
+	return res, nil
 }

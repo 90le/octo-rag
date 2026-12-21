@@ -37,7 +37,7 @@ func TestResolveEffectiveCapabilities_WebVsIMIntersection(t *testing.T) {
 	}
 
 	// Granting only sandbox skills must not auto-grant file delivery or MCP.
-	// Passing IMAllowMCP=true or SharedAgentReadOnly=true (mirroring
+	// Passing SharedAgentReadOnly=true (mirroring
 	// RestrictIMAgentConfig) must keep MCP disabled by channel policy while
 	// preserving granted IM sandbox skills.
 	imSkillsOnly := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
@@ -45,7 +45,6 @@ func TestResolveEffectiveCapabilities_WebVsIMIntersection(t *testing.T) {
 		Channel:              CapabilityChannelIM,
 		SharedAgentReadOnly:  true,
 		IMAllowSandboxSkills: true,
-		IMAllowMCP:           true,
 	})
 	if !imSkillsOnly.SandboxEnabled || !imSkillsOnly.SkillsEnabled {
 		t.Fatalf("expected sandbox skills enabled when granted even with IM SharedAgentReadOnly: %+v", imSkillsOnly)
@@ -114,5 +113,47 @@ func TestResolveEffectiveCapabilities_QuickAnswerAndBuiltinAndRoleLimits(t *test
 	nRes := ResolveEffectiveCapabilities(EffectiveCapabilityInput{Agent: narrowed, Channel: CapabilityChannelWeb})
 	if nRes.CollaborationEnabled {
 		t.Fatalf("disabled team lead role switch must block collaboration: %+v", nRes)
+	}
+}
+
+func TestEffectiveCapabilitiesHonorSurfaceAndSelection(t *testing.T) {
+	a := &CustomAgent{ID: "entry", Config: CustomAgentConfig{
+		AgentMode: AgentModeSmartReasoning, WebSearchEnabled: true,
+		MCPSelectionMode: "all", SkillsSelectionMode: "selected", SelectedSkills: []string{"prompt"},
+	}}
+	preview := func(in EffectiveCapabilityInput) EffectiveCapabilities {
+		in.Agent = a
+		return ResolveEffectiveCapabilities(in)
+	}
+	web := preview(EffectiveCapabilityInput{ActivePromptSkill: true})
+	if !web.CollaborationEnabled || !web.SkillsEnabled || web.SandboxEnabled || web.FileDeliveryEnabled {
+		t.Fatalf("prompt-only Web: %+v", web)
+	}
+	if preview(EffectiveCapabilityInput{WebCollaborationDenied: true}).CollaborationEnabled {
+		t.Fatal("identity denial must dominate automatic collaboration")
+	}
+	a.Config.ManagedSandbox = &ManagedSandboxSelection{Profile: "office", CandidateIDs: []string{"primary"}}
+	if preview(EffectiveCapabilityInput{}).SandboxEnabled {
+		t.Fatal("managed list is not a primary backend")
+	}
+	a.Config.SandboxConfigID = "primary"
+	if !preview(EffectiveCapabilityInput{}).SandboxEnabled || preview(EffectiveCapabilityInput{ManagedSandboxUnavailable: true}).SandboxEnabled {
+		t.Fatal("managed availability ignored")
+	}
+	embed := preview(EffectiveCapabilityInput{Channel: CapabilityChannelEmbed, ActivePromptSkill: true})
+	if embed.SandboxEnabled || embed.FileDeliveryEnabled || embed.SkillsEnabled || embed.CollaborationEnabled || embed.WebSearchEnabled || !embed.MCPEnabled {
+		t.Fatalf("embed: %+v", embed)
+	}
+	im := preview(EffectiveCapabilityInput{Channel: CapabilityChannelIM, UnscopedIM: true, IMAllowSandboxShell: true, IMAllowFileDelivery: true})
+	if !im.MCPEnabled || !im.WebSearchEnabled || !im.SandboxEnabled || !im.SkillsEnabled || im.FileDeliveryEnabled || im.CollaborationEnabled {
+		t.Fatalf("unscoped IM: %+v", im)
+	}
+	a.Config.MCPSelectionMode = ""
+	if preview(EffectiveCapabilityInput{}).MCPEnabled {
+		t.Fatal("empty MCP mode must not imply all")
+	}
+	a.Config.Collaboration = &CollaborationConfig{Mode: CollaborationModeOff}
+	if preview(EffectiveCapabilityInput{}).CollaborationEnabled {
+		t.Fatal("explicit off ignored")
 	}
 }

@@ -30,7 +30,10 @@ func (s *sessionService) KnowledgeQA(
 	if req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
 		return apperrors.NewForbiddenError("This agent cannot accept direct conversations")
 	}
-	webSearchEnabled := resolveWebSearchEnabled(req)
+	webSearchEnabled, err := scopedWebSearchEnabled(ctx, req.CustomAgent, resolveWebSearchEnabled(req))
+	if err != nil {
+		return err
+	}
 	logger.Infof(
 		ctx,
 		"Knowledge base question answering parameters, session ID: %s, query_bytes: %d, webSearchEnabled: %v",
@@ -188,6 +191,12 @@ func (s *sessionService) KnowledgeQA(
 	// Apply custom agent overrides (system prompt, temperature, retrieval params,
 	// rewrite, fallback, FAQ strategy, history turns)
 	s.applyAgentOverridesToChatManage(ctx, req.CustomAgent, chatManage)
+	// Native IM grants permit a bounded public search, not automatic page
+	// retrieval or analysis of potentially private files.
+	if types.HasIMKnowledgeScope(ctx) {
+		chatManage.WebFetchEnabled = false
+		chatManage.DataAnalysisEnabled = false
+	}
 	applyRequestReasoningEffort(
 		req.ReasoningEffort, &chatManage.SummaryConfig.Thinking, &chatManage.SummaryConfig.ReasoningEffort,
 	)
@@ -241,7 +250,7 @@ func (s *sessionService) KnowledgeQA(
 			Add(types.QUERY_UNDERSTAND).
 			Add(types.CHUNK_SEARCH_PARALLEL).
 			Add(types.CHUNK_RERANK).
-			AddIf(webSearchEnabled, types.WEB_FETCH).
+			AddIf(webSearchEnabled && chatManage.WebFetchEnabled, types.WEB_FETCH).
 			Add(types.CHUNK_MERGE).
 			Add(types.FILTER_TOP_K).
 			AddIf(chatManage.DataAnalysisEnabled, types.DATA_ANALYSIS).

@@ -52,3 +52,15 @@ func TestRoundBudgetIncludesActualRetryNotice(t *testing.T) {
 	require.Equal(t, cost, engine.calibration.sentNotice)
 	require.Equal(t, engine.clampCompletionBudgetToContext(engine.tokenEstimator.EstimateMessages(messages)+cost), model.opts[0].MaxCompletionTokens)
 }
+
+func TestStreamThinkingRespectsParallelToolCalls(t *testing.T) {
+	for _, parallel := range []bool{false, true} {
+		model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{Content: "ok", Done: true}}}}}
+		e := newTestEngine(t, model, func(cfg *types.AgentConfig) { cfg.ParallelToolCalls = parallel })
+		_, err := e.streamThinkingToEventBus(t.Context(), emptyMessages(), []chat.Tool{{Type: "function", Function: chat.FunctionDef{Name: "read"}}}, 0, "s")
+		require.NoError(t, err)
+		require.Len(t, model.opts, 1)
+		require.NotNil(t, model.opts[0].ParallelToolCalls)
+		require.Equal(t, parallel, *model.opts[0].ParallelToolCalls)
+	}
+}

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 type failingSearchKnowledgeBaseService struct {
@@ -403,4 +405,70 @@ func TestSearchKeepsSuccessfulResultsWhenAnotherTargetFails(t *testing.T) {
 	if len(chatManage.SearchResult) != 1 || chatManage.SearchResult[0].ID != "chunk-good" {
 		t.Fatalf("expected successful target result, got %#v", chatManage.SearchResult)
 	}
+}
+
+type recordingIMWebClient struct {
+	interfaces.WebClient
+	queries []string
+}
+
+func (p *recordingIMWebClient) Resolve(context.Context, string) (interfaces.WebClient, error) {
+	return p, nil
+}
+
+func (p *recordingIMWebClient) Search(_ context.Context, req types.WebSearchRequest) ([]*types.WebSearchResult, error) {
+	p.queries = append(p.queries, req.Query)
+	return []*types.WebSearchResult{{URL: "https://example.invalid/hit", Title: "public", Content: "hit"}}, nil
+}
+
+func TestScopedIMSearchUsesOnlyOriginalQuestionAndRechecks(t *testing.T) {
+	client := &recordingIMWebClient{}
+	p := &PluginSearch{webSearchService: client, tenantService: &struct{ interfaces.TenantService }{}}
+	cm := &types.ChatManage{
+		PipelineRequest: types.PipelineRequest{WebSearchProviderID: "provider", WebSearchEnabled: true},
+		PipelineState:   types.PipelineState{RewriteQuery: "private KB text", QuotedContext: "private quote"},
+	}
+	calls := 0
+	allow := true
+	auth := func(context.Context) error {
+		calls++
+		if !allow {
+			return errors.New("private upstream diagnostic")
+		}
+		return nil
+	}
+	scoped := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+	scoped = types.WithIMPublicWebAuthorizer(scoped, auth)
+	_, err := p.searchWebIfEnabled(scoped, cm)
+	require.ErrorIs(t, err, errIMWebDenied)
+	require.Empty(t, client.queries)
+	scoped = tools.WithScopedWebEgress(types.WithSessionID(scoped, "s"), "  public\n  question ")
+	rows, err := p.searchWebIfEnabled(scoped, cm)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, []string{"public question"}, client.queries)
+	allow = false
+	parallel := &PluginSearchParallel{searchPlugin: p}
+	failure := parallel.OnEvent(scoped, types.CHUNK_SEARCH_PARALLEL, cm, func() *PluginError { return nil })
+	require.NotNil(t, failure)
+	require.ErrorIs(t, failure.Err, errIMWebDenied)
+	require.NotContains(t, failure.Err.Error(), "private")
+	require.Equal(t, 2, calls)
+	require.Len(t, client.queries, 1)
+	_, err = p.searchWebIfEnabled(types.WithPrincipalAuthSource(t.Context(), types.AuthSourceIM), cm)
+	require.NoError(t, err)
+	require.Equal(t, []string{"public question", "private KB text"}, client.queries, "unscoped IM retains normal search")
+}
+
+func TestScopedIMNeverAutoFetchesOrAnalyzes(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+	ctx = types.WithIMPublicWebAuthorizer(ctx, func(context.Context) error { return nil })
+	cm := &types.ChatManage{PipelineRequest: types.PipelineRequest{WebSearchEnabled: true, WebFetchEnabled: true, DataAnalysisEnabled: true}}
+	cm.RerankResult = []*types.SearchResult{{ID: "https://example.invalid/source", KnowledgeSource: "web_search"}}
+	cm.MergeResult = []*types.SearchResult{{KnowledgeFilename: "private.csv"}}
+	advanced := 0
+	next := func() *PluginError { advanced++; return nil }
+	require.Nil(t, (&PluginWebFetch{}).OnEvent(ctx, types.WEB_FETCH, cm, next))
+	require.Nil(t, (&PluginDataAnalysis{}).OnEvent(ctx, types.DATA_ANALYSIS, cm, next))
+	require.Equal(t, 2, advanced)
 }

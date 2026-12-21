@@ -7,13 +7,14 @@ type RunMode string
 
 const (
 	// RunModeAttended is a run whose client renders prompt cards and answers
-	// them: the web chat and the assistant panel.
+	// them, including web and embedded chat with an interactive session.
+	// This says nothing about permission to approve host operations.
 	RunModeAttended RunMode = "attended"
 	// RunModeDeferred is a run nobody watches now whose owner can answer
 	// later: a prompt suspends the run until it is answered.
 	RunModeDeferred RunMode = "deferred"
-	// RunModeUnattended is a run nobody can answer, such as an API, embed or
-	// IM request: a prompt is refused at once.
+	// RunModeUnattended refuses prompts immediately. API-key chat, MCP ask
+	// and IM requests use this mode unless a caller explicitly supports prompts.
 	RunModeUnattended RunMode = "unattended"
 )
 

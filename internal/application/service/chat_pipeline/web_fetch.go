@@ -41,7 +41,7 @@ func (p *PluginWebFetch) OnEvent(
 	chatManage *types.ChatManage,
 	next func() *PluginError,
 ) *PluginError {
-	if !chatManage.WebFetchEnabled || !chatManage.WebSearchEnabled {
+	if types.HasIMKnowledgeScope(ctx) || !chatManage.WebFetchEnabled || !chatManage.WebSearchEnabled {
 		pipelineInfo(ctx, "WebFetch", "skip", map[string]any{"reason": "disabled"})
 		return next()
 	}

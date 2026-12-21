@@ -2,29 +2,20 @@ package service
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type agentWebEgressGuardKey struct{}
-
-// withScopedWebEgress binds public network access to this one admitted Octo
-// question. Neither quoted messages, GROUP.md, knowledge snippets nor tool
-// output may become a search query or an arbitrary fetch destination.
-func withScopedWebEgress(ctx context.Context, userQuestion string) context.Context {
-	if !types.HasIMKnowledgeScope(ctx) {
-		return ctx
+// Both QA modes consume the same transport-bound guard. Query may be a
+// local filename-based prompt and is never a source of public authority.
+func scopedWebSearchEnabled(ctx context.Context, agent *types.CustomAgent, enabled bool) (bool, error) {
+	if !enabled || !types.HasIMKnowledgeScope(ctx) {
+		return enabled, nil
 	}
-	authorize := types.IMPublicWebAuthorizer(ctx)
-	if authorize == nil {
-		return ctx
+	if agent == nil || types.IMPublicWebAuthorizer(ctx) == nil {
+		return false, errors.New("public web permission is unavailable for this IM scope")
 	}
-	guard := tools.NewWebEgressGuard(userQuestion).WithAuthorizer(authorize)
-	return context.WithValue(ctx, agentWebEgressGuardKey{}, guard)
-}
-
-func scopedWebEgressGuard(ctx context.Context) *tools.WebEgressGuard {
-	guard, _ := ctx.Value(agentWebEgressGuardKey{}).(*tools.WebEgressGuard)
-	return guard
+	return tools.WebEgressGuardFromContext(ctx) != nil, nil
 }

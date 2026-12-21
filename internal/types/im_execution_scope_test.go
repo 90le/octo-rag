@@ -87,3 +87,20 @@ func TestIMSandboxAndSkillSwitchesIntersectAgent(t *testing.T) {
 		t.Fatal("unscoped channels changed")
 	}
 }
+
+func TestScopedIMRemovesUngatedToolsWithoutDefaultFallback(t *testing.T) {
+	ctx := WithIMKnowledgeScope(context.Background(), []string{"kb"})
+	in := &AgentConfig{AllowedTools: []string{"web_search", "web_fetch", "data_analysis", "data_schema", "database_query"}}
+	out := RestrictIMAgentConfig(ctx, in)
+	if out.AllowedTools == nil || len(out.AllowedTools) != 0 || len(in.AllowedTools) != 5 || in.AllowedTools[0] != "web_search" {
+		t.Fatal("IM filter expanded defaults or changed shared config")
+	}
+	in.AllowedTools = append(in.AllowedTools, "search_knowledge")
+	out = RestrictIMAgentConfig(ctx, in)
+	if len(out.AllowedTools) != 1 || out.AllowedTools[0] != "search_knowledge" {
+		t.Fatal("authorized knowledge tool dropped")
+	}
+	if RestrictIMAgentConfig(WithPrincipalAuthSource(context.Background(), AuthSourceIM), in) != in {
+		t.Fatal("non-scoped IM policy changed")
+	}
+}

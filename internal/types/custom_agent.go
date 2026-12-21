@@ -588,6 +588,7 @@ func reasoningEffortEnablesThinking(level string) (enabled, known bool) {
 // EnsureCreationDefaults applies new-agent preferences without changing the
 // iteration fallback used when reading existing configurations.
 func (a *CustomAgent) EnsureCreationDefaults() {
+	a.Config.MCPSelectionMode = NormalizeMCPSelectionMode(a.Config.MCPSelectionMode)
 	if a.Config.AgentMode == "" {
 		a.Config.AgentMode = AgentModeSmartReasoning
 	}
@@ -696,6 +697,18 @@ func (a *CustomAgent) EnsureDefaults() {
 	}
 }
 
+// NormalizeMCPSelectionMode fails closed on legacy, missing and unknown
+// modes. Apply it at use sites as well as creation: existing stored configs
+// can participate in signed scopes and must not be rewritten on read.
+func NormalizeMCPSelectionMode(mode string) string {
+	switch mode {
+	case "all", "selected":
+		return mode
+	default:
+		return "none"
+	}
+}
+
 // EntryEnabled checks whether the agent may receive a question directly.
 // It never replaces the tenant, caller, channel, team or resource grant.
 func (c *CustomAgentConfig) EntryEnabled() bool { return c.AllowAsEntry == nil || *c.AllowAsEntry }
@@ -705,9 +718,22 @@ func (c *CustomAgentConfig) SubagentEnabled() bool {
 	return c.AllowAsSubagent == nil || *c.AllowAsSubagent
 }
 
-// TeamLeadEnabled controls eligibility to coordinate a team.
+// TeamLeadEnabled is the ordinary entry agent's eligibility to organize
+// its own team. Legacy role switches remain unset on read and update.
 func (c *CustomAgentConfig) TeamLeadEnabled() bool {
 	return c.AllowAsTeamLead == nil || *c.AllowAsTeamLead
+}
+
+// ExplicitSubagentEnabled is required for a member to introduce an
+// independently granted skill. Ordinary delegation is insufficient.
+func (c *CustomAgentConfig) ExplicitSubagentEnabled() bool {
+	return c.AllowAsSubagent != nil && *c.AllowAsSubagent
+}
+
+// ExplicitTeamLeadEnabled is required to serve as a separate coordinator.
+// It does not replace the membership or version checks for that seat.
+func (c *CustomAgentConfig) ExplicitTeamLeadEnabled() bool {
+	return c.AllowAsTeamLead != nil && *c.AllowAsTeamLead
 }
 
 // ValidateDepartmentTag limits a display-only label. It is never an ACL.

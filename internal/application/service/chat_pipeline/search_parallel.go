@@ -152,6 +152,12 @@ func (p *PluginSearchParallel) OnEvent(ctx context.Context,
 
 	errs := RunParallel(tasks...)
 
+	// A revoked execution scope cannot be recovered by a successful
+	// parallel entity search.
+	if failure := errs["chunk_search"]; failure != nil && failure.Err == errIMWebDenied {
+		return failure
+	}
+
 	// Merge results from both searches
 	chatManage.SearchResult = append(chunkCM.SearchResult, entityCM.SearchResult...)
 	chatManage.SearchResult = removeDuplicateResults(chatManage.SearchResult)

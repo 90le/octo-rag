@@ -63,7 +63,7 @@ func (p *PluginDataAnalysis) OnEvent(
 	chatManage *types.ChatManage,
 	next func() *PluginError,
 ) *PluginError {
-	if !chatManage.NeedsRetrieval() {
+	if types.HasIMKnowledgeScope(ctx) || !chatManage.NeedsRetrieval() {
 		return next()
 	}
 	// 1. Check if there are any CSV/Excel files in MergeResult

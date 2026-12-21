@@ -68,8 +68,8 @@ func TestAgentConfigCarriesMaxCompletionTokens(t *testing.T) {
 
 func boolPtr(v bool) *bool { return &v }
 
-// An unset MCP mode runs as "all" for the owner, but the share scope shows it
-// as none; a shared run must not expose the owner's MCP services.
+// The same legacy configuration must have the same disabled MCP scope on
+// owner and shared runs, even if a request explicitly mentions a service.
 func TestAgentConfigUnsetMCPModeIsNoneForSharedRuns(t *testing.T) {
 	svc := &sessionService{
 		cfg:                   &config.Config{},
@@ -78,15 +78,16 @@ func TestAgentConfigUnsetMCPModeIsNoneForSharedRuns(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		req := &types.QARequest{
 			Session:             &types.Session{ID: "session-1", TenantID: 1},
-			CustomAgent:         &types.CustomAgent{TenantID: 1, Config: types.CustomAgentConfig{MaxIterations: 5}},
+			CustomAgent:         &types.CustomAgent{TenantID: 1, Config: types.CustomAgentConfig{MaxIterations: 5, MCPServices: []string{"stale"}}},
+			MCPServiceIDs:       []string{"stale"},
 			SharedAgentReadOnly: shared,
 		}
 		agentConfig, err := svc.buildAgentConfig(t.Context(), req, &types.Tenant{ID: 1}, 1)
 		require.NoError(t, err)
-		if shared {
-			require.Equal(t, "none", agentConfig.MCPSelectionMode)
-		} else {
-			require.Empty(t, agentConfig.MCPSelectionMode, "the owner's own runs keep the default")
-		}
+		require.Equal(t, "none", agentConfig.MCPSelectionMode)
+		require.Empty(t, agentConfig.MCPServices)
+		require.Empty(t, agentConfig.PinnedMCPServiceIDs)
+		require.True(t, agentConfig.ParallelToolCalls, "ordinary entry turns retain parallel read-only calls")
+		require.Empty(t, req.CustomAgent.Config.MCPSelectionMode, "do not rewrite stored input on read")
 	}
 }
