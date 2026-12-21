@@ -147,12 +147,11 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 	var rems []remediationRecord
 	if err := quiet.Where("tenant_id = ? AND issue_id IN ?", tenant, ids).Find(&rems).Error; err != nil {
 		return err
-	} else {
-		for _, r := range rems {
-			remByIssue[r.IssueID] = r
-			if r.Coordinator != "" {
-				coordIDs = append(coordIDs, r.Coordinator)
-			}
+	}
+	for _, r := range rems {
+		remByIssue[r.IssueID] = r
+		if r.Coordinator != "" {
+			coordIDs = append(coordIDs, r.Coordinator)
 		}
 	}
 	states, err := s.remediationStates(ctx, tenant, issues, remByIssue)
@@ -171,29 +170,28 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 	if err := quiet.Select("issue_id,scenario,state,review_state,plan_revision").Where("tenant_id = ? AND issue_id IN ?", tenant, ids).
 		Order("created_at DESC, id DESC").Find(&runs).Error; err != nil {
 		return err
-	} else {
-		for _, r := range runs {
-			agg := rtByIssue[r.IssueID]
-			if agg == nil {
-				agg = &retestAgg{latestByScenario: map[string]retestRecord{}}
-				rtByIssue[r.IssueID] = agg
+	}
+	for _, r := range runs {
+		agg := rtByIssue[r.IssueID]
+		if agg == nil {
+			agg = &retestAgg{latestByScenario: map[string]retestRecord{}}
+			rtByIssue[r.IssueID] = agg
+		}
+		agg.total++
+		if r.State == "completed" {
+			switch r.ReviewState {
+			case "verified":
+				agg.verified++
+			case "":
+				agg.pending++
 			}
-			agg.total++
-			if r.State == "completed" {
-				switch r.ReviewState {
-				case "verified":
-					agg.verified++
-				case "":
-					agg.pending++
-				}
-			}
-			scn := r.Scenario
-			if scn == "" {
-				scn = "original"
-			}
-			if _, exists := agg.latestByScenario[scn]; !exists {
-				agg.latestByScenario[scn] = r
-			}
+		}
+		scn := r.Scenario
+		if scn == "" {
+			scn = "original"
+		}
+		if _, exists := agg.latestByScenario[scn]; !exists {
+			agg.latestByScenario[scn] = r
 		}
 	}
 
@@ -209,16 +207,15 @@ func (s *Service) enrichIssuesOps(ctx context.Context, tenant uint64, issues []I
 		Where("tenant_id = ? AND issue_id IN ? AND status <> 'preview'", tenant, ids).
 		Find(&replies).Error; err != nil {
 		return err
-	} else {
-		for _, rp := range replies {
-			agg := rpByIssue[rp.IssueID]
-			if rp.Status == "sent" {
-				agg.sent++
-			} else if rp.Status == "uncertain" || (rp.Status == "sending" && time.Since(rp.UpdatedAt) > 2*time.Minute) {
-				agg.uncertain++
-			}
-			rpByIssue[rp.IssueID] = agg
+	}
+	for _, rp := range replies {
+		agg := rpByIssue[rp.IssueID]
+		if rp.Status == "sent" {
+			agg.sent++
+		} else if rp.Status == "uncertain" || (rp.Status == "sending" && time.Since(rp.UpdatedAt) > 2*time.Minute) {
+			agg.uncertain++
 		}
+		rpByIssue[rp.IssueID] = agg
 	}
 
 	for i := range issues {

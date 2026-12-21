@@ -289,6 +289,32 @@ func updateWikiPageRow(db *gorm.DB, page *types.WikiPage) error {
 	return nil
 }
 
+type publishedWikiReadKey struct{}
+
+// WithPublishedWikiRead narrows shared repository queries for read-only
+// projections. Background generation and authorized edits keep their raw view.
+func WithPublishedWikiRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publishedWikiReadKey{}, true)
+}
+
+// PublishedWikiRead reports a public projection requested by a trusted adapter.
+func PublishedWikiRead(ctx context.Context) bool {
+	restricted, _ := ctx.Value(publishedWikiReadKey{}).(bool)
+	return restricted
+}
+
+func (r *wikiPageRepository) revisionQuery(ctx context.Context, kbID, pageID string) *gorm.DB {
+	base := r.db.WithContext(ctx).Model(&types.WikiPageRevision{}).
+		Where("knowledge_base_id = ? AND page_id = ?", kbID, pageID)
+	if PublishedWikiRead(ctx) {
+		// The current page may have been unpublished after resolving its slug.
+		base = base.Where("status = ?", types.WikiPageStatusPublished).
+			Where("EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = ? AND p.knowledge_base_id = ? AND p.status = ? AND p.deleted_at IS NULL)",
+				pageID, kbID, types.WikiPageStatusPublished)
+	}
+	return base
+}
+
 // wikiRevisionListColumns is the projection for revision listings — every
 // column except the potentially multi-hundred-KB content body.
 const wikiRevisionListColumns = "id, tenant_id, knowledge_base_id, page_id, slug, version, " +
@@ -298,8 +324,7 @@ const wikiRevisionListColumns = "id, tenant_id, knowledge_base_id, page_id, slug
 func (r *wikiPageRepository) ListRevisions(
 	ctx context.Context, kbID string, pageID string, limit int, offset int,
 ) ([]*types.WikiPageRevision, int64, error) {
-	base := r.db.WithContext(ctx).Model(&types.WikiPageRevision{}).
-		Where("knowledge_base_id = ? AND page_id = ?", kbID, pageID)
+	base := r.revisionQuery(ctx, kbID, pageID)
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -323,8 +348,8 @@ func (r *wikiPageRepository) GetRevision(
 	ctx context.Context, kbID string, pageID string, version int,
 ) (*types.WikiPageRevision, error) {
 	var rev types.WikiPageRevision
-	if err := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ? AND page_id = ? AND version = ?", kbID, pageID, version).
+	if err := r.revisionQuery(ctx, kbID, pageID).
+		Where("version = ?", version).
 		First(&rev).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrWikiPageNotFound
@@ -538,6 +563,9 @@ func (r *wikiPageRepository) List(ctx context.Context, req *types.WikiPageListRe
 	query := r.db.WithContext(ctx).Model(&types.WikiPage{}).
 		Where("knowledge_base_id = ?", req.KnowledgeBaseID)
 
+	if PublishedWikiRead(ctx) {
+		query = query.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if pageTypes := types.SplitWikiPageTypes(req.PageType); len(pageTypes) == 1 {
 		query = query.Where("page_type = ?", pageTypes[0])
 	} else if len(pageTypes) > 1 {
@@ -671,6 +699,9 @@ func (r *wikiPageRepository) ListByTypeLight(
 		Model(&types.WikiPage{}).
 		Where("knowledge_base_id = ? AND page_type = ? AND status <> ?",
 			kbID, pageType, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		base = base.Where("status = ?", types.WikiPageStatusPublished)
+	}
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -1043,6 +1074,9 @@ func (r *wikiPageRepository) CountPagesByFolder(
 		Model(&types.WikiPage{}).
 		Select("folder_id, COUNT(*) as cnt").
 		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		q = q.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if len(pageTypes) > 0 {
 		q = q.Where("page_type IN ?", pageTypes)
 	}
@@ -1212,6 +1246,9 @@ func (r *wikiPageRepository) ListPagesCursor(
 		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived).
 		Order("id ASC").
 		Limit(limit)
+	if PublishedWikiRead(ctx) {
+		q = q.Where("status = ?", types.WikiPageStatusPublished)
+	}
 	if cursor != "" {
 		q = q.Where("id > ?", cursor)
 	}
@@ -1515,9 +1552,12 @@ func (r *wikiPageRepository) FindPagesByNormalizedTitles(
 // ListAll retrieves all non-archived wiki pages in a knowledge base.
 func (r *wikiPageRepository) ListAll(ctx context.Context, kbID string) ([]*types.WikiPage, error) {
 	var pages []*types.WikiPage
-	if err := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived).
-		Order("page_type ASC, title ASC").
+	query := r.db.WithContext(ctx).Where("knowledge_base_id = ? AND status <> ?", kbID, types.WikiPageStatusArchived)
+	if PublishedWikiRead(ctx) {
+		query = query.Where("status = ?", types.WikiPageStatusPublished).
+			Select("slug", "title", "page_type", "status", "in_links", "out_links", "source_refs", "updated_at")
+	}
+	if err := query.Order("page_type ASC, title ASC").
 		Find(&pages).Error; err != nil {
 		return nil, err
 	}
@@ -1765,6 +1805,9 @@ func (r *wikiPageRepository) CreateIssue(ctx context.Context, issue *types.WikiP
 
 func (r *wikiPageRepository) ListIssues(ctx context.Context, kbID string, slug string, status string) ([]*types.WikiPageIssue, error) {
 	query := r.db.WithContext(ctx).Where("knowledge_base_id = ?", kbID)
+	if PublishedWikiRead(ctx) {
+		query = query.Where("EXISTS (SELECT 1 FROM wiki_pages p WHERE p.knowledge_base_id = wiki_page_issues.knowledge_base_id AND p.slug = wiki_page_issues.slug AND p.status = ? AND p.deleted_at IS NULL)", types.WikiPageStatusPublished)
+	}
 	if slug != "" {
 		query = query.Where("slug = ?", slug)
 	}

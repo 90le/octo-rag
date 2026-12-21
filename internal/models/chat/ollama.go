@@ -117,7 +117,7 @@ func fetchOllamaImage(ctx context.Context, client *http.Client, imageURL string)
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	const maxBytes = 20 << 20
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
 		return nil

@@ -227,12 +227,18 @@ export const botDeliveryTargets=(channelId:string)=>get<Envelope<BotDeliveryTarg
 export const verifyBotFriend=(channelId:string,uid:string)=>post<Envelope<BotFriendVerifyResult>>(`${root}/bots/${encodeURIComponent(channelId)}/verify-friend`,{uid})
 export const createAdhocReportRun=(body:{title?:string;sender_channel_id:string;delivery_targets:DeliveryTarget[];format?:string;custom_note?:string;scope_id?:string;knowledge_base_id?:string;from?:string;to?:string})=>
   post<Envelope<ReportRunViewV3>>(`${root}/reports/adhoc-runs`,body,{timeout:90000})
-export const listAllReportRuns=(status='',scheduleId='')=>{
-  const q=new URLSearchParams()
+export type ReportRunPage = Envelope<ReportRunViewV3[]> & {
+  offset: number
+  limit: number
+  total: number
+  /** All actionable reports for this tenant, independent of the current filter. */
+  attention_total: number
+}
+export const listAllReportRuns=(status='',scheduleId='',offset=0,limit=20)=>{
+  const q=new URLSearchParams({offset:String(offset),limit:String(limit)})
   if(status) q.set('status',status)
   if(scheduleId) q.set('schedule_id',scheduleId)
-  const qs=q.toString()
-  return get<Envelope<ReportRunViewV3[]>>(`${root}/report-runs${qs?`?${qs}`:''}`)
+  return get<ReportRunPage>(`${root}/report-runs?${q}`)
 }
 export const getReportRunV3=(run:string)=>get<Envelope<ReportRunViewV3>>(`${root}/report-runs/${encodeURIComponent(run)}`)
 export const sendReportRunV3=(run:string)=>post<Envelope<ReportRunViewV3>>(`${root}/report-runs/${encodeURIComponent(run)}/send`,{},{timeout:125000})

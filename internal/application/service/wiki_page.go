@@ -448,6 +448,44 @@ func (s *wikiPageService) pruneRevisions(ctx context.Context, pageID string, cur
 // list), not a server fault, so handlers map it to 400.
 var ErrWikiRevertToCurrentVersion = errors.New("cannot revert to the current version")
 
+type wikiDraftReadKey struct{}
+
+type wikiDraftRead struct {
+	kbID   string
+	caller types.Caller
+}
+
+// WikiReadScope preserves the KB guard's resolved permission without minting
+// a write grant. Draft access is limited to this caller and this KB.
+func WikiReadScope(ctx context.Context, kbID string, grant *access.KBAccess) (context.Context, bool) {
+	caller := types.CallerFromContext(ctx)
+	if grant == nil || caller.TenantID == 0 || grant.KnowledgeBase == nil || grant.KnowledgeBase.ID != kbID ||
+		grant.EffectiveTenantID == 0 || grant.KnowledgeBase.TenantID != grant.EffectiveTenantID ||
+		grant.Caller.Normalize() != caller || !grant.Permission.HasPermission(types.OrgRoleEditor) {
+		return ctx, false
+	}
+	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok {
+		if !scope.FullAccess && !scope.HasCapability(types.APIKeyCapabilityIngest) {
+			return ctx, false
+		}
+	} else {
+		_, err := access.CheckOwnershipOrRole(access.OwnershipRequest{UserID: caller.UserID, Role: caller.Role, Enforce: true},
+			types.TenantRoleAdmin, func() (string, error) { return grant.KnowledgeBase.CreatorID, nil })
+		if err != nil {
+			return ctx, false
+		}
+	}
+	return context.WithValue(ctx, wikiDraftReadKey{}, wikiDraftRead{kbID: kbID, caller: caller}), true
+}
+
+func wikiProjection(ctx context.Context, kbID string) (context.Context, bool) {
+	view, ok := ctx.Value(wikiDraftReadKey{}).(wikiDraftRead)
+	if ok && !repository.PublishedWikiRead(ctx) && view.kbID == kbID && view.caller == types.CallerFromContext(ctx) {
+		return ctx, true
+	}
+	return repository.WithPublishedWikiRead(ctx), false
+}
+
 // ListRevisions returns the stored historical snapshots for a page (newest
 // first, content omitted) plus the page's current version.
 func (s *wikiPageService) ListRevisions(
@@ -456,6 +494,10 @@ func (s *wikiPageService) ListRevisions(
 	page, err := s.repo.GetBySlug(ctx, kbID, slug)
 	if err != nil {
 		return nil, err
+	}
+	ctx, manage := wikiProjection(ctx, kbID)
+	if !manage && page.Status != types.WikiPageStatusPublished {
+		return nil, repository.ErrWikiPageNotFound
 	}
 	revs, total, err := s.repo.ListRevisions(ctx, kbID, page.ID, limit, offset)
 	if err != nil {
@@ -476,7 +518,18 @@ func (s *wikiPageService) GetRevision(
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.GetRevision(ctx, kbID, page.ID, version)
+	ctx, manage := wikiProjection(ctx, kbID)
+	if !manage && page.Status != types.WikiPageStatusPublished {
+		return nil, repository.ErrWikiPageNotFound
+	}
+	rev, err := s.repo.GetRevision(ctx, kbID, page.ID, version)
+	if err != nil {
+		return nil, err
+	}
+	if !manage && (rev == nil || rev.Status != types.WikiPageStatusPublished) {
+		return nil, repository.ErrWikiPageNotFound
+	}
+	return rev, nil
 }
 
 // RevertPageToVersion rolls the page back to a stored revision by applying
@@ -641,7 +694,22 @@ func (s *wikiPageService) GetIndexView(
 	limit int,
 	cursor string,
 ) (*types.WikiIndexResponse, error) {
-	indexPage, err := s.GetIndex(ctx, kbID)
+	ctx, manage := wikiProjection(ctx, kbID)
+	var indexPage *types.WikiPage
+	var err error
+	if manage {
+		indexPage, err = s.GetIndex(ctx, kbID)
+	} else {
+		// A read-only index request must neither expose an unpublished intro
+		// nor create an index row when no visible introduction exists.
+		indexPage, err = s.repo.GetBySlug(ctx, kbID, "index")
+		if errors.Is(err, repository.ErrWikiPageNotFound) {
+			indexPage, err = nil, nil
+		}
+		if indexPage != nil && indexPage.Status != types.WikiPageStatusPublished {
+			indexPage = nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load index page: %w", err)
 	}
@@ -703,9 +771,46 @@ func (s *wikiPageService) GetIndexView(
 	// directory was lifted out of wiki_pages the content column holds
 	// only the intro. Fall back to Summary for KBs that haven't been
 	// re-ingested since the change so the response is never blank.
+	if !manage {
+		parents := make(map[string]bool)
+		for _, group := range groups {
+			for _, item := range group.Items {
+				if item.ParentSlug != "" {
+					parents[item.ParentSlug] = false
+				}
+			}
+		}
+		slugs := make([]string, 0, len(parents))
+		for slug := range parents {
+			slugs = append(slugs, slug)
+		}
+		for batch := range slices.Chunk(slugs, 1000) {
+			rows, err := s.repo.ListBySlugs(ctx, kbID, batch)
+			if err != nil {
+				return nil, err
+			}
+			for slug, row := range rows {
+				parents[slug] = row != nil && row.Status == types.WikiPageStatusPublished
+			}
+		}
+		for _, group := range groups {
+			for i, item := range group.Items {
+				if !parents[item.ParentSlug] {
+					group.Items[i].ParentSlug = ""
+				}
+			}
+		}
+	}
+	if indexPage == nil {
+		return &types.WikiIndexResponse{Groups: groups}, nil
+	}
 	intro := indexPage.Content
 	if strings.TrimSpace(intro) == "" {
 		intro = indexPage.Summary
+	}
+	if !manage {
+		// Legacy index pages sometimes embed stale directory Markdown.
+		intro, _, _ = strings.Cut(intro, "\n## ")
 	}
 
 	return &types.WikiIndexResponse{
@@ -750,9 +855,24 @@ func (s *wikiPageService) GetGraph(ctx context.Context, req *types.WikiGraphRequ
 		return nil, errors.New("wiki graph request is required")
 	}
 
+	ctx, manage := wikiProjection(ctx, req.KnowledgeBaseID)
 	pages, err := s.repo.ListAll(ctx, req.KnowledgeBaseID)
 	if err != nil {
 		return nil, err
+	}
+	if !manage {
+		visible := make([]*types.WikiPage, 0, len(pages))
+		centerFound := false
+		for _, page := range pages {
+			if page != nil && page.Status == types.WikiPageStatusPublished {
+				visible = append(visible, page)
+				centerFound = centerFound || page.Slug == req.Center
+			}
+		}
+		if req.Mode == types.WikiGraphModeEgo && !centerFound {
+			return nil, repository.ErrWikiPageNotFound
+		}
+		pages = visible
 	}
 	return computeGraphSubset(pages, req)
 }
@@ -1109,29 +1229,45 @@ func bfsEgoSlugs(
 
 // GetStats returns aggregate statistics about the wiki
 func (s *wikiPageService) GetStats(ctx context.Context, kbID string) (*types.WikiStats, error) {
-	counts, err := s.repo.CountByType(ctx, kbID)
-	if err != nil {
-		return nil, err
-	}
-
-	var total int64
-	for _, c := range counts {
-		total += c
-	}
-
-	orphans, err := s.repo.CountOrphans(ctx, kbID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Count total links
+	// Use the same page set for published counts and relations.
 	pages, err := s.repo.ListAll(ctx, kbID)
 	if err != nil {
 		return nil, err
 	}
-	var totalLinks int64
-	for _, p := range pages {
-		totalLinks += int64(len(p.OutLinks))
+	var total, totalLinks, orphans int64
+	var counts map[string]int64
+	if repository.PublishedWikiRead(ctx) {
+		visible := make(map[string]bool, len(pages))
+		counts = make(map[string]int64)
+		for _, p := range pages {
+			visible[p.Slug] = true
+			counts[p.PageType]++
+		}
+		for _, p := range pages {
+			for _, target := range p.OutLinks {
+				if visible[target] {
+					totalLinks++
+				}
+			}
+			if p.PageType != types.WikiPageTypeIndex && !slices.ContainsFunc(p.InLinks, func(slug string) bool { return visible[slug] }) {
+				orphans++
+			}
+		}
+	} else {
+		counts, err = s.repo.CountByType(ctx, kbID)
+		if err != nil {
+			return nil, err
+		}
+		orphans, err = s.repo.CountOrphans(ctx, kbID)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pages {
+			totalLinks += int64(len(p.OutLinks))
+		}
+	}
+	for _, c := range counts {
+		total += c
 	}
 
 	// Get recent updates (last 10)

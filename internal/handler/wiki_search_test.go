@@ -232,7 +232,7 @@ func TestWikiManagementListScopesDrafts(t *testing.T) {
 	} {
 		caller := types.Caller{TenantID: 1, Role: tc.role, UserID: tc.user}
 		var queried string
-		svc := &stubWikiPageService{listPages: func(ctx context.Context, req *types.WikiPageListRequest) (*types.WikiPageListResponse, error) {
+		svc := &stubWikiPageService{listPages: func(_ context.Context, req *types.WikiPageListRequest) (*types.WikiPageListResponse, error) {
 			queried = req.Status
 			return &types.WikiPageListResponse{}, nil
 		}}

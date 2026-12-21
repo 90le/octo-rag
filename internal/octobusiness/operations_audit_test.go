@@ -1,6 +1,7 @@
 package octobusiness
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -153,7 +154,7 @@ func TestOperationsAuditReportPageAndReadFailure(t *testing.T) {
 		require.Equal(t, 102, result.Total)
 		return result.Data
 	}
-	require.Len(t, request("", 200), 102)
+	require.Len(t, request("", 200), 100)
 	page := request("?page=2&page_size=100", 200)
 	require.Len(t, page, 2)
 	require.Equal(t, "r-001", page[0].ID)
@@ -181,4 +182,125 @@ func TestOperationsAuditInheritedReadCounts(t *testing.T) {
 	result, err = s.fallbackBotDeliveryTargets(t.Context(), 1, "ch")
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Groups[1].BoundKBCount)
+}
+
+func TestOperationsAuditEffectiveReportStatusBeforePagination(t *testing.T) {
+	s := testService(t)
+	now := time.Now().UTC()
+	for i, st := range []string{"pending", "pending", "uncertain", "sent", "failed"} {
+		id := fmt.Sprintf("run%d", i)
+		schedule := "a"
+		if i == 2 {
+			schedule = "b"
+		}
+		require.NoError(t, s.db.Create(&ReportRun{ID: id, TenantID: 1, DueAt: now.Add(-time.Duration(i) * time.Minute), ScheduleID: schedule, Status: st}).Error)
+	}
+	for i, run := range []string{"run0", "run1", "run3"} {
+		touched := now.Add(-time.Hour)
+		tenant := uint64(1)
+		if i == 1 {
+			touched = now
+		}
+		if i == 2 {
+			tenant = 2
+		}
+		require.NoError(t, s.db.Create(&ReportRunDelivery{ID: "d" + run, TenantID: tenant, RunID: run, IdempotencyKey: run, Status: "sending", UpdatedAt: touched}).Error)
+	}
+	for _, tc := range []struct {
+		status, schedule string
+		offset, total    int
+		id               string
+	}{
+		{"uncertain", "", 0, 2, "run0"},
+		{"uncertain", "", 1, 2, "run2"},
+		{"uncertain", "a", 0, 1, "run0"},
+		{"pending", "", 0, 1, "run1"},
+		{"pending", "", 1, 1, ""},
+		{"sent", "", 0, 1, "run3"},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		ctx := types.WithCaller(t.Context(), types.Caller{TenantID: 1, UserID: "admin", Role: types.TenantRoleAdmin})
+		c.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/report-runs?limit=1&offset=%d&status=%s&schedule_id=%s", tc.offset, tc.status, tc.schedule), nil).WithContext(ctx)
+		NewHandler(s, nil, nil).ListAllReportRuns(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var payload struct {
+			Total, Offset, Limit int
+			Attention            int `json:"attention_total"`
+			Data                 []ReportRunViewV3
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		require.Equal(t, tc.offset, payload.Offset)
+		require.Equal(t, 1, payload.Limit)
+		require.Equal(t, tc.total, payload.Total)
+		require.Equal(t, 4, payload.Attention)
+		if tc.id == "" {
+			require.Empty(t, payload.Data)
+			continue
+		}
+		require.Len(t, payload.Data, 1)
+		require.Equal(t, tc.id, payload.Data[0].ID)
+		require.Equal(t, tc.status, payload.Data[0].Status)
+		if tc.id == "run0" {
+			require.Equal(t, "uncertain", payload.Data[0].Deliveries[0].Status)
+		}
+	}
+	var row ReportRunDelivery
+	require.NoError(t, s.db.Where("id=?", "drun0").Take(&row).Error)
+	require.Equal(t, "sending", row.Status)
+}
+
+func TestOperationsAuditDiscoveryAdvancesOnActualRuns(t *testing.T) {
+	s := testService(t)
+	settings := make([]qualitySettings, 201)
+	for i := range settings {
+		settings[i] = qualityDefaults(uint64(i + 1))
+		settings[i].Enabled = true
+	}
+	require.NoError(t, s.db.CreateInBatches(settings, 50).Error)
+	start := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	var visited []uint64
+	record := func(_ context.Context, setting qualitySettings, _ time.Time) error {
+		visited = append(visited, setting.TenantID)
+		return nil
+	}
+	for _, step := range []int{0, 3, 9} {
+		// Skipped cron ticks would always select the same page using Unix minutes.
+		require.NoError(t, s.discoverQualityReviews(t.Context(), start.Add(time.Duration(step)*time.Minute), record))
+	}
+	require.Len(t, visited, 201)
+	for i, tenant := range visited {
+		require.EqualValues(t, i+1, tenant)
+	}
+	require.NoError(t, s.discoverQualityReviews(t.Context(), start.Add(12*time.Minute), record))
+	require.EqualValues(t, 1, visited[201])
+}
+
+func TestOperationsAuditSlowDiscoveryDoesNotStarveQueuedTenant(t *testing.T) {
+	s := testService(t)
+	seedOpsScopes(t, s)
+	one := qualityDefaults(1)
+	one.Enabled = true
+	two := qualityDefaults(2)
+	two.ModelID = "stub"
+	require.NoError(t, s.db.Create(&[]qualitySettings{one, two}).Error)
+	require.NoError(t, s.db.Exec(`INSERT INTO octo_message_inbox (tenant_id,channel_id,message_id,input,authority,reply,state,created_at)
+		VALUES (2,'c','m','{"MessageType":"text","ChatType":"direct","UserID":"u","Content":"How?"}',
+		'{"KnowledgeBaseIDs":["kb-other"]}','No pricing details','delivered',CURRENT_TIMESTAMP)`).Error)
+	require.NoError(t, s.db.Create(&qualityReview{TenantID: 2, ChannelID: "c", MessageID: "m", LibraryID: "kb-other", State: "queued"}).Error)
+	require.NoError(t, s.db.Callback().Query().Before("gorm:query").Register("audit:slow_discovery", func(tx *gorm.DB) {
+		if tx.Statement.Table == "octo_scopes" {
+			<-tx.Statement.Context.Done()
+			_ = tx.AddError(tx.Statement.Context.Err())
+		}
+	}))
+	ctx, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	models := stubQualityModelResolver{model: stubQualityChat{reply: `{"category":"missing","topic":"Price","title":"Price","reason":"Missing pricing","suggestion":"Add the pricing details","confidence":"high","issue_kind":"missing","root_cause":"material","evidence":[{"ref":"A1","quote":"No pricing details"}]}`}}
+	require.ErrorIs(t, s.runQualityReviews(ctx, models), context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	var row qualityReview
+	require.NoError(t, s.db.Where("tenant_id = ?", 2).Take(&row).Error)
+	require.Equal(t, 1, row.AttemptCount)
+	require.Equal(t, "done", row.State)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -36,10 +37,11 @@ type Service struct {
 	ManualReplyRecipientName func(context.Context, ManualReplyTarget) (string, error)
 	reportCron               *cron.Cron
 	reportModels             qualityModelResolver
+	qualityDiscoveryCursor   *atomic.Uint64
 }
 
 func NewService(db *gorm.DB, kb interfaces.KnowledgeBaseService, knowledge interfaces.KnowledgeService) *Service {
-	return &Service{db: db, kb: kb, knowledge: knowledge}
+	return &Service{db: db, kb: kb, knowledge: knowledge, qualityDiscoveryCursor: new(atomic.Uint64)}
 }
 
 func contains(ids []string, id string) bool {

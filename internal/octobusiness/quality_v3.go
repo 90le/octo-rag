@@ -686,22 +686,21 @@ func (s *Service) enrichQualityV3(ctx context.Context, tenant uint64, rows []qua
 			Where("tenant_id = ? AND message_id IN ?", tenant, ids).
 			Find(&reviews).Error; err != nil {
 			return err
-		} else {
-			byMsg := map[string]qualityReview{}
-			for _, rv := range reviews {
-				if prev, exists := byMsg[rv.MessageID]; !exists {
-					byMsg[rv.MessageID] = rv
-				} else {
-					byMsg[rv.MessageID] = mergeQualityReviewRows(prev, rv)
-				}
+		}
+		byMsg := map[string]qualityReview{}
+		for _, rv := range reviews {
+			if prev, exists := byMsg[rv.MessageID]; !exists {
+				byMsg[rv.MessageID] = rv
+			} else {
+				byMsg[rv.MessageID] = mergeQualityReviewRows(prev, rv)
 			}
-			for j := range window {
-				if rv, ok := byMsg[window[j].ID]; ok {
-					view := rv.view()
-					window[j].Review = &view
-					if rv.GroupID != "" && window[j].SourceType != "dm" {
-						window[j].GroupKey = rv.GroupID
-					}
+		}
+		for j := range window {
+			if rv, ok := byMsg[window[j].ID]; ok {
+				view := rv.view()
+				window[j].Review = &view
+				if rv.GroupID != "" && window[j].SourceType != "dm" {
+					window[j].GroupKey = rv.GroupID
 				}
 			}
 		}

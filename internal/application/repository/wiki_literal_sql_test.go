@@ -178,3 +178,40 @@ func TestList_PostgresChineseKeywordUsesSubstringMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPublishedWikiReadsFilterBeforePaging(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewWikiPageRepository(db)
+	ctx := WithPublishedWikiRead(context.Background())
+	rev := `FROM "wiki_page_revisions".*status = \$3 AND \(EXISTS .*p.status = \$6 AND p.deleted_at IS NULL`
+	args := []driver.Value{"kb", "page", types.WikiPageStatusPublished, "page", "kb", types.WikiPageStatusPublished}
+	mock.ExpectQuery(`SELECT count\(\*\) ` + rev).WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(rev + `.*ORDER BY version DESC LIMIT`).WithArgs(append(args, 1)...).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("revision"))
+	if rows, total, err := repo.ListRevisions(ctx, "kb", "page", 1, 0); err != nil || total != 1 || len(rows) != 1 {
+		t.Fatalf("revision list: %v rows=%d total=%d", err, len(rows), total)
+	}
+	mock.ExpectQuery(rev + `.*version = \$7`).WithArgs(append(args, 2, 1)...).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if _, err := repo.GetRevision(ctx, "kb", "page", 2); err != ErrWikiPageNotFound {
+		t.Fatalf("revision: %v", err)
+	}
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "wiki_pages".*status = \$4`).WithArgs("kb", "entity", "archived", "published").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	if _, total, err := repo.ListByTypeLight(ctx, "kb", "entity", 1, 0); err != nil || total != 0 {
+		t.Fatalf("index: %v", err)
+	}
+	mock.ExpectQuery(`FROM "wiki_pages".*status = \$3.*ORDER BY`).WithArgs("kb", "archived", "published").WillReturnRows(sqlmock.NewRows([]string{"slug"}))
+	if _, err := repo.ListAll(ctx, "kb"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

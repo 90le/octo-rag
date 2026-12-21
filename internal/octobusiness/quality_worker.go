@@ -159,28 +159,44 @@ func (s *Service) runQualityReviews(ctx context.Context, models qualityModelReso
 		Update("state", gorm.Expr("CASE WHEN attempt_count >= 3 THEN 'failed' ELSE 'queued' END")).Error; err != nil {
 		return err
 	}
-	// Rotate the candidate discovery window so the most recently edited
-	// settings cannot permanently exclude older tenants.
-	var enabled int64
-	if err := q.Model(&qualitySettings{}).Where("enabled = TRUE").Count(&enabled).Error; err != nil {
-		return err
+	// Discovery is opportunistic. Existing queued work retains at least three
+	// quarters of the cron budget, even when a tenant has a slow source.
+	discoveryErr := s.discoverQualityReviews(ctx, now, s.scheduleQualityCandidates)
+	return errors.Join(discoveryErr, s.dispatchQualityReviews(ctx, models, time.Now().UTC(), 0))
+}
+
+func (s *Service) discoverQualityReviews(ctx context.Context, now time.Time, schedule func(context.Context, qualitySettings, time.Time) error) error {
+	budget := time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
 	}
+	discovery, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	var settings []qualitySettings
 	const batch = 100
-	offset := int(now.Unix()/60%max(1, (enabled+batch-1)/batch)) * batch
-	if err := q.Where("enabled = TRUE").Order("tenant_id").Offset(offset).Limit(batch).Find(&settings).Error; err != nil {
+	// Advance by the last tenant actually visited, not by elapsed minutes.
+	// An interrupted batch resumes at the next tenant on the next cron run.
+	after := s.qualityDiscoveryCursor.Load()
+	q := s.db.WithContext(discovery).Where("enabled = TRUE").Order("tenant_id").Limit(batch)
+	if err := q.Session(&gorm.Session{}).Where("tenant_id > ?", after).Find(&settings).Error; err != nil {
 		return err
+	}
+	if len(settings) == 0 && after != 0 {
+		if err := q.Find(&settings).Error; err != nil {
+			return err
+		}
 	}
 	var discoveryErr error
 	for _, setting := range settings {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := discovery.Err(); err != nil {
+			return errors.Join(discoveryErr, err)
 		}
-		if err := s.scheduleQualityCandidates(qualityWorkerContext(ctx, setting.TenantID), setting, now); err != nil {
+		s.qualityDiscoveryCursor.Store(setting.TenantID)
+		if err := schedule(qualityWorkerContext(discovery, setting.TenantID), setting, now); err != nil {
 			discoveryErr = errors.Join(discoveryErr, err)
 		}
 	}
-	return errors.Join(discoveryErr, s.dispatchQualityReviews(ctx, models, now, 0))
+	return discoveryErr
 }
 
 func qualityBudgetStart(now time.Time) time.Time {

@@ -2,6 +2,7 @@ package octobusiness
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -319,23 +320,22 @@ func (s *Service) collectDMCandidates(
 		Where("tenant_id = ? AND channel_id = ?", tenant, channelID).
 		Order("created_at DESC").Limit(120).Find(&inbox).Error; err != nil {
 		return nil, err
-	} else {
-		for _, row := range inbox {
-			var in struct {
-				UserID, UserName, ChatType string
-			}
-			if json.Unmarshal([]byte(row.Input), &in) == nil && in.ChatType == "direct" && in.UserID != "" &&
-				!seen[in.UserID] {
-				seen[in.UserID] = true
-				out = append(out, BotDMCandidate{
-					UID:    in.UserID,
-					Name:   firstNonEmpty(in.UserName, in.UserID),
-					Source: "recent_dm",
-				})
-				recentAdded++
-				if recentAdded >= 15 {
-					break
-				}
+	}
+	for _, row := range inbox {
+		var in struct {
+			UserID, UserName, ChatType string
+		}
+		if json.Unmarshal([]byte(row.Input), &in) == nil && in.ChatType == "direct" && in.UserID != "" &&
+			!seen[in.UserID] {
+			seen[in.UserID] = true
+			out = append(out, BotDMCandidate{
+				UID:    in.UserID,
+				Name:   firstNonEmpty(in.UserName, in.UserID),
+				Source: "recent_dm",
+			})
+			recentAdded++
+			if recentAdded >= 15 {
+				break
 			}
 		}
 	}
@@ -343,28 +343,27 @@ func (s *Service) collectDMCandidates(
 	var contacts []Contact
 	if err := quiet.Where("tenant_id = ?", tenant).Order("is_default DESC, name").Limit(50).Find(&contacts).Error; err != nil {
 		return nil, err
-	} else {
-		for _, c := range contacts {
-			if c.UID != "" {
-				if seen[c.UID] {
-					// Upgrade existing raw-UID name with configured contact name when available.
-					for i := range out {
-						if out[i].UID == c.UID && (out[i].Name == "" || out[i].Name == out[i].UID) &&
-							strings.TrimSpace(c.Name) != "" {
-							out[i].Name = strings.TrimSpace(c.Name)
-						}
+	}
+	for _, c := range contacts {
+		if c.UID != "" {
+			if seen[c.UID] {
+				// Upgrade existing raw-UID name with configured contact name when available.
+				for i := range out {
+					if out[i].UID == c.UID && (out[i].Name == "" || out[i].Name == out[i].UID) &&
+						strings.TrimSpace(c.Name) != "" {
+						out[i].Name = strings.TrimSpace(c.Name)
 					}
-					continue
 				}
-				seen[c.UID] = true
-				out = append(out, BotDMCandidate{
-					UID:    c.UID,
-					Name:   firstNonEmpty(c.Name, c.UID),
-					Source: "contact",
-				})
-				if len(out) >= 40 {
-					break
-				}
+				continue
+			}
+			seen[c.UID] = true
+			out = append(out, BotDMCandidate{
+				UID:    c.UID,
+				Name:   firstNonEmpty(c.Name, c.UID),
+				Source: "contact",
+			})
+			if len(out) >= 40 {
+				break
 			}
 		}
 	}
@@ -520,13 +519,6 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 	p, _ := currentPrincipal(ctx)
 	status := c.Query("status")
 	scheduleID := c.Query("schedule_id")
-	q := h.service.db.WithContext(ctx).Omit("snapshot").Where("tenant_id = ?", p.TenantID)
-	if status != "" {
-		q = q.Where("status = ?", status)
-	}
-	if scheduleID != "" {
-		q = q.Where("schedule_id = ?", scheduleID)
-	}
 	limit, err := strconv.Atoi(c.DefaultQuery("limit", c.DefaultQuery("page_size", "100")))
 	if err != nil || limit < 1 || limit > 200 {
 		respond(c, nil, ErrInvalid)
@@ -542,39 +534,55 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 		respond(c, nil, ErrInvalid)
 		return
 	}
-	var total int64
-	if err := q.Session(&gorm.Session{}).Model(&ReportRun{}).Count(&total).Error; err != nil {
+	// Use one read snapshot and cutoff for counts, page selection and receipts.
+	db := h.service.db.WithContext(ctx)
+	options := &sql.TxOptions{ReadOnly: true}
+	if db.Name() == "postgres" {
+		options.Isolation = sql.LevelRepeatableRead
+	}
+	now := time.Now().UTC()
+	var totals struct{ Total, Attention int64 }
+	var out []ReportRunViewV3
+	err = db.Transaction(func(tx *gorm.DB) error {
+		stale := tx.Model(&ReportRunDelivery{}).Select("run_id").
+			Where("tenant_id=? AND status='sending'", p.TenantID)
+		cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+		if tx.Name() == "sqlite" {
+			stale = stale.Where("julianday(updated_at)<julianday(?)", cutoff)
+		} else {
+			stale = stale.Where("updated_at < ?", cutoff)
+		}
+		effective := gorm.Expr("CASE WHEN id IN (?) THEN 'uncertain' ELSE status END", stale)
+		runs := tx.Model(&ReportRun{}).Where("tenant_id = ?", p.TenantID)
+		statuses := runs.Session(&gorm.Session{}).Select("? AS effective_status, schedule_id", effective)
+		if err := tx.Table("(?) AS summary", statuses).Select(
+			"COUNT(CASE WHEN (?='' OR effective_status=?) AND (?='' OR schedule_id=?) THEN 1 END) AS total, "+
+				"COUNT(CASE WHEN effective_status IN ('pending','failed','uncertain') THEN 1 END) AS attention",
+			status, status, scheduleID, scheduleID).Scan(&totals).Error; err != nil {
+			return err
+		}
+		if status != "" {
+			runs = runs.Where("? = ?", effective, status)
+		}
+		if scheduleID != "" {
+			runs = runs.Where("schedule_id = ?", scheduleID)
+		}
+		var pageRows []ReportRun
+		if err := runs.Omit("snapshot").Order("due_at DESC, id DESC").Offset(offset).Limit(limit).Find(&pageRows).Error; err != nil {
+			return err
+		}
+		var viewErr error
+		out, viewErr = reportRunViews(tx, p, pageRows, now)
+		return viewErr
+	}, options)
+	if err != nil {
 		respond(c, nil, err)
 		return
 	}
-	params := c.Request.URL.Query()
-	legacy := !params.Has("page") && !params.Has("page_size") && !params.Has("offset") && !params.Has("limit")
-	out := []ReportRunViewV3{}
-	// Existing clients consume a flat array. Fetch bounded batches for them
-	// while new callers may request a single explicit page.
-	for start := offset; int64(start) < total; start += limit {
-		var runs []ReportRun
-		if err := q.Session(&gorm.Session{}).Order("due_at DESC, id DESC").Offset(start).Limit(limit).Find(&runs).Error; err != nil {
-			respond(c, nil, err)
-			return
-		}
-		views, err := h.service.reportRunViews(ctx, p, runs)
-		if err != nil {
-			respond(c, nil, err)
-			return
-		}
-		out = append(out, views...)
-		if !legacy || len(runs) < limit {
-			break
-		}
-	}
-	if legacy {
-		limit = len(out)
-	}
-	c.JSON(200, gin.H{"success": true, "data": out, "total": total, "offset": offset, "limit": limit})
+	c.JSON(200, gin.H{"success": true, "data": out, "total": totals.Total, "attention_total": totals.Attention, "offset": offset, "limit": limit})
 }
 
-func (s *Service) reportRunViews(ctx context.Context, p Principal, runs []ReportRun) ([]ReportRunViewV3, error) {
+func reportRunViews(db *gorm.DB, p Principal, runs []ReportRun, now time.Time) ([]ReportRunViewV3, error) {
 	schedMap := map[string]ReportSchedule{}
 	runIDs := make([]string, 0, len(runs))
 	scheduleIDs := make([]string, 0, len(runs))
@@ -585,7 +593,7 @@ func (s *Service) reportRunViews(ctx context.Context, p Principal, runs []Report
 	delivByRun := map[string][]ReportRunDelivery{}
 	if len(runIDs) > 0 {
 		var scheds []ReportSchedule
-		if err := s.db.WithContext(ctx).Select("id,name,sender_channel_id,channel_id,template").
+		if err := db.Select("id,name,sender_channel_id,channel_id,template").
 			Where("tenant_id = ? AND id IN ?", p.TenantID, scheduleIDs).Find(&scheds).Error; err != nil {
 			return nil, err
 		}
@@ -594,7 +602,7 @@ func (s *Service) reportRunViews(ctx context.Context, p Principal, runs []Report
 			schedMap[sc.ID] = sc
 		}
 		var rows []ReportRunDelivery
-		if err := s.db.WithContext(ctx).
+		if err := db.
 			Where("tenant_id = ? AND run_id IN ?", p.TenantID, runIDs).
 			Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
 			return nil, err
@@ -616,7 +624,7 @@ func (s *Service) reportRunViews(ctx context.Context, p Principal, runs []Report
 		}
 		sender := sc.SenderChannelID
 		ds := delivByRun[r.ID]
-		projectInterruptedReportDeliveries(&r, ds, time.Now().UTC())
+		projectInterruptedReportDeliveries(&r, ds, now)
 		if sender == "" && len(ds) > 0 {
 			sender = ds[0].SenderChannel
 		}

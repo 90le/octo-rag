@@ -95,6 +95,8 @@ test('OctoIssuesPage skips redundant workbenchSummary on overview while keeping 
   const auth = reactive({ currentTenantId: 1, effectiveTenantId: 7 })
   const route = reactive({ name: 'knowledgeOperations', query: {}, params: {} as Record<string, string> })
   let summaryCalls = 0
+  const reportRequests: unknown[][] = []
+  let finishCount!: (reply: unknown) => void
 
   const { vm } = f.component(new URL('./OctoIssuesPage.vue', import.meta.url), {
     './ops/useOctoOpsScope': operationsScope,
@@ -106,16 +108,29 @@ test('OctoIssuesPage skips redundant workbenchSummary on overview while keeping 
     '@/api/octo': { listScopes: async () => ({ data: [] }) },
     '@/api/octo-business': {
       workbenchSummary: async () => { summaryCalls++; return { data: { kpis: {}, open_issues: 2 } } },
-      listAllReportRuns: async () => ({ data: [] }),
+      listAllReportRuns: async (...args: unknown[]) => {
+        reportRequests.push(args)
+        if (reportRequests.length === 1) return { data: [{ status: 'sent' }], attention_total: 71 }
+        return new Promise(resolve => { finishCount = resolve })
+      },
       createConsoleIssue: async () => ({ data: { id: 'new' } }),
     },
   })
   await flush()
   assert.equal(summaryCalls, 0, 'overview delegates workbenchSummary to mounted OctoWorkbenchView')
 
+  assert.deepEqual(reportRequests, [['', '', 0, 1]])
+  assert.equal(vm.counts.pendingReports, 71, 'the badge is independent of the returned page')
   route.name = 'knowledgeIssues'
-  await vm.refreshCounts()
+  const stale = vm.refreshCounts()
+  vm.onRunsUpdated(43)
+  finishCount({ data: [], attention_total: 99 })
+  await stale
+  assert.equal(vm.counts.pendingReports, 43, 'a new history count wins over a late badge response')
   assert.equal(summaryCalls, 1, 'non-overview views fetch workbenchSummary once')
+  route.name = 'knowledgeReports'
+  await vm.refreshCounts()
+  assert.equal(reportRequests.length, 2, 'the reports view already requests a page with counts')
 })
 
 test('OctoKBUses embeds shared OctoScopeEditor with dirty guard and reload on save', async t => {

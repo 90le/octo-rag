@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -186,7 +187,7 @@ func TestGetPageTitleLookupFailureDoesNotReturnPartialSuccess(t *testing.T) {
 			}
 			rec := requestWikiPageTitles(fake, fakeWikiPageTitlesKBService{}, "current")
 			assert.Equal(t, http.StatusInternalServerError, rec.Code)
-			assert.JSONEq(t, `{"error":"title query failed"}`, rec.Body.String())
+			assert.JSONEq(t, `{"error":"Wiki link lookup failed"}`, rec.Body.String())
 		})
 	}
 }
@@ -267,4 +268,105 @@ func TestGetPageBacklinkTitlesThroughRepository(t *testing.T) {
 	assert.NotContains(t, body.InLinkTitles, "other-kb-only")
 	assert.NotContains(t, body.InLinkTitles, "deleted")
 	assert.NotContains(t, body.InLinkTitles, "missing")
+}
+
+func TestWikiReadVisibilityBeforePagingAndGraphTraversal(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.WikiPage{}, &types.WikiPageRevision{}, &types.WikiPageIssue{}))
+	kb := &types.KnowledgeBase{ID: "kb", TenantID: 1, IndexingStrategy: types.IndexingStrategy{WikiEnabled: true}}
+	for _, slug := range []string{"secret", "alpha", "beta", "index"} {
+		page := &types.WikiPage{
+			ID: slug, KnowledgeBaseID: kb.ID, TenantID: 1, Slug: slug, Title: slug,
+			PageType: types.WikiPageTypeEntity, Status: types.WikiPageStatusPublished, Version: 3, Content: "body " + slug,
+		}
+		switch slug {
+		case "secret":
+			page.Title = "AAA secret"
+			page.Status = types.WikiPageStatusDraft
+			page.InLinks = types.StringArray{"alpha"}
+			page.OutLinks = types.StringArray{"beta"}
+		case "index":
+			page.PageType = types.WikiPageTypeIndex
+			page.Status = types.WikiPageStatusDraft
+			page.Content = "secret index"
+		default:
+			page.ParentSlug = "secret"
+			page.InLinks = types.StringArray{"secret"}
+			page.OutLinks = types.StringArray{"secret"}
+		}
+		require.NoError(t, db.Create(page).Error)
+	}
+	for _, rev := range []*types.WikiPageRevision{
+		{ID: "v1", PageID: "alpha", Slug: "alpha", Version: 1, Status: types.WikiPageStatusPublished, Content: "old public"},
+		{ID: "v2", PageID: "alpha", Slug: "alpha", Version: 2, Status: types.WikiPageStatusDraft, Content: "secret history"},
+		{ID: "v3", PageID: "secret", Slug: "secret", Version: 1, Status: types.WikiPageStatusPublished, Content: "old secret"},
+	} {
+		rev.TenantID, rev.KnowledgeBaseID = 1, kb.ID
+		require.NoError(t, db.Create(rev).Error)
+	}
+	require.NoError(t, db.Create(&types.WikiPageIssue{ID: "issue", TenantID: 1, KnowledgeBaseID: kb.ID, Slug: "secret", Description: "secret"}).Error)
+	handler := &WikiPageHandler{wikiService: service.NewWikiPageService(repository.NewWikiPageRepository(db), nil, nil, nil, nil, nil), kbService: &stubWikiKBService{}}
+	request := func(role types.TenantRole, path string, status int) []byte {
+		t.Helper()
+		r := gin.New()
+		g := r.Group("/:kb_id", func(c *gin.Context) {
+			caller := types.Caller{TenantID: 1, UserID: "reader", Role: role}
+			c.Request = c.Request.WithContext(types.WithCaller(c.Request.Context(), caller))
+			c.Set(middleware.KBAccessContextKey, &middleware.KBAccess{KnowledgeBase: kb, EffectiveTenantID: 1, Permission: types.OrgRoleAdmin, Caller: caller})
+			c.Next()
+		})
+		g.GET("/revisions/*slug", handler.ListRevisions)
+		g.GET("/pages/*slug", handler.GetPage)
+		g.GET("/pages", handler.ListPages)
+		g.GET("/index", handler.GetIndex)
+		g.GET("/graph", handler.GetGraph)
+		g.GET("/stats", handler.GetStats)
+		g.GET("/issues", handler.ListIssues)
+		g.GET("/search", handler.SearchPages)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/kb/"+path, nil))
+		require.Equal(t, status, w.Code, "%s %s", path, w.Body.String())
+		if role == types.TenantRoleViewer {
+			require.NotContains(t, w.Body.String(), "secret", path)
+		}
+		return w.Body.Bytes()
+	}
+	const reader = types.TenantRoleViewer
+	const admin = types.TenantRoleAdmin
+	for _, path := range []string{
+		"revisions/alpha?version=2", "revisions/alpha?content_version=2", "revisions/secret",
+		"revisions/secret?version=1", "revisions/secret?content_version=1", "pages/secret", "graph?mode=ego&center=secret",
+	} {
+		request(reader, path, http.StatusNotFound)
+		require.Contains(t, string(request(admin, path, http.StatusOK)), "secret")
+	}
+	for _, path := range []string{"pages", "pages/alpha", "stats", "issues", "index?types=entity", "graph"} {
+		request(reader, path, http.StatusOK)
+		require.Contains(t, string(request(admin, path, http.StatusOK)), "secret")
+	}
+	request(reader, "search?q=body", http.StatusOK)
+	require.Contains(t, string(request(reader, "revisions/alpha?version=1", http.StatusOK)), "old public")
+	var history types.WikiPageRevisionListResponse
+	require.NoError(t, json.Unmarshal(request(reader, "revisions/alpha?limit=1", http.StatusOK), &history))
+	require.EqualValues(t, 1, history.Total)
+	require.Len(t, history.Revisions, 1)
+	require.Equal(t, 1, history.Revisions[0].Version)
+	var index types.WikiIndexResponse
+	require.NoError(t, json.Unmarshal(request(reader, "index?types=entity&limit=1", http.StatusOK), &index))
+	require.Empty(t, index.Intro)
+	require.Len(t, index.Groups, 1)
+	require.EqualValues(t, 2, index.Groups[0].Total)
+	require.Len(t, index.Groups[0].Items, 1)
+	require.Equal(t, "1", index.Groups[0].NextCursor)
+	var graph types.WikiGraphData
+	require.NoError(t, json.Unmarshal(request(reader, "graph?mode=ego&center=alpha&depth=3", http.StatusOK), &graph))
+	require.Equal(t, 2, graph.Meta.Total)
+	require.Len(t, graph.Nodes, 1)
+	require.Zero(t, graph.Nodes[0].LinkCount)
+	require.Empty(t, graph.Edges)
 }
