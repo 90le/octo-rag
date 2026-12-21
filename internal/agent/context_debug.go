@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/sirupsen/logrus"
 )
 
 // contextBreakdown attributes context tokens to the kind of content holding
@@ -45,7 +46,8 @@ func (e *AgentEngine) breakdownContext(messages []chat.Message, tools []chat.Too
 
 	for i := range messages {
 		msg := &messages[i]
-		msgTokens := est.EstimateMessage(msg)
+		cost := est.MessageCosts(msg)
+		msgTokens := cost.Total
 		b.Total += msgTokens
 
 		if msgTokens > b.LargestTokens {
@@ -58,12 +60,8 @@ func (e *AgentEngine) breakdownContext(messages []chat.Message, tools []chat.Too
 
 		// Reasoning is the text plus the opaque artifacts replayed with it, so
 		// the line stays comparable to the message total the estimator reports.
-		if reasoning := est.EstimateReasoning(msg); reasoning > 0 {
-			b.Reasoning += reasoning
-		}
-		for _, tc := range msg.ToolCalls {
-			b.ToolCallArgs += est.EstimateString(tc.Function.Arguments)
-		}
+		b.Reasoning += cost.Reasoning
+		b.ToolCallArgs += cost.Arguments
 		for _, part := range msg.MultiContent {
 			if part.ImageURL != nil || part.Type == "image_url" {
 				b.Images += estimatedImageTokensForLog
@@ -73,7 +71,7 @@ func (e *AgentEngine) breakdownContext(messages []chat.Message, tools []chat.Too
 			b.Images += len(msg.Images) * estimatedImageTokensForLog
 		}
 
-		content := est.EstimateString(msg.Content)
+		content := cost.Content
 		switch {
 		case msg.Kind == chat.MessageKindCompactionSummary:
 			b.Summaries += content
@@ -109,11 +107,18 @@ func (b contextBreakdown) String() string {
 	return sb.String()
 }
 
+func contextDiagnosticsEnabled(ctx context.Context) bool {
+	return logger.GetLogger(ctx).Logger.IsLevelEnabled(logrus.DebugLevel)
+}
+
 // logContextPrediction records what this round expects the request to cost,
 // broken down by source, alongside the threshold it is being judged against.
 func (e *AgentEngine) logContextPrediction(
 	ctx context.Context, round int, messages []chat.Message, tools []chat.Tool, predicted int,
 ) {
+	if !contextDiagnosticsEnabled(ctx) {
+		return
+	}
 	settings := e.compactor.Settings()
 	b := e.breakdownContext(messages, tools)
 

@@ -1852,6 +1852,36 @@ func (s *wikiPageService) ListIssues(ctx context.Context, kbID string, slug stri
 	return s.repo.ListIssues(ctx, kbID, slug, status)
 }
 
+type wikiIssueBatchReader interface {
+	ListIssuesByIDs(context.Context, string, []string) ([]*types.WikiPageIssue, error)
+}
+
+// ListIssuesByIDs restricts prompt metadata to the already authorized KB.
+// Older repositories only implement ListIssues; filter their rows here.
+func (s *wikiPageService) ListIssuesByIDs(ctx context.Context, kbID string, ids []string) ([]*types.WikiPageIssue, error) {
+	if len(ids) == 0 || kbID == "" {
+		return nil, nil
+	}
+	if reader, ok := s.repo.(wikiIssueBatchReader); ok {
+		return reader.ListIssuesByIDs(ctx, kbID, ids)
+	}
+	issues, err := s.repo.ListIssues(ctx, kbID, "", "")
+	if err != nil {
+		return nil, err
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	out := make([]*types.WikiPageIssue, 0, len(ids))
+	for _, row := range issues {
+		if row != nil && row.KnowledgeBaseID == kbID && selected[row.ID] {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
 // UpdateIssueStatus updates an issue's status
 func (s *wikiPageService) UpdateIssueStatus(ctx context.Context, kbID string, issueID string, status string) error {
 	return s.repo.UpdateIssueStatus(ctx, kbID, issueID, status)

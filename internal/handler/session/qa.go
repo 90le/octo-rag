@@ -1704,8 +1704,9 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			h.resolveTemporaryAttachments(streamCtx, reqCtx)
 		}
 
-		// Run VLM image analysis if applicable
-		h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+		if mode == qaModeNormal {
+			h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+		}
 
 		// Build QA request and invoke the appropriate service
 		qaReq := reqCtx.buildQARequest()
@@ -1718,7 +1719,15 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			quickStreaming = serviceErr == nil
 		} else {
 			stageName = "agent_execution"
-			serviceErr = h.sessionService.AgentQA(streamCtx.asyncCtx, qaReq, streamCtx.eventBus)
+			agentCtx := streamCtx.asyncCtx
+			if len(reqCtx.images) > 0 && reqCtx.customAgent != nil && reqCtx.customAgent.Config.VLMModelID != "" {
+				agentCtx = service.WithAgentImageAnalysis(agentCtx, qaReq, func() string {
+					h.runVLMAnalysisIfNeeded(streamCtx, reqCtx, mode)
+					_, description := extractImageURLsAndOCRText(reqCtx.images)
+					return description
+				})
+			}
+			serviceErr = h.sessionService.AgentQA(agentCtx, qaReq, streamCtx.eventBus)
 		}
 
 		if serviceErr != nil {
@@ -1782,7 +1791,7 @@ func (s *sseStreamContext) failAgentTurn(sessionID string) {
 // emitting tool_call/tool_result events so the user can see progress.
 // For normal mode, VLM only runs on the pure-chat path (no KB, no web search);
 // RAG paths defer VLM to the pipeline rewrite step.
-// For agent mode, VLM always runs when images and a VLM model are present.
+// For agent mode, only a text-only resolved model invokes the deferred callback.
 func (h *Handler) runVLMAnalysisIfNeeded(streamCtx *sseStreamContext, reqCtx *qaRequestContext, mode qaMode) {
 	if len(reqCtx.images) == 0 || reqCtx.customAgent == nil || reqCtx.customAgent.Config.VLMModelID == "" {
 		return

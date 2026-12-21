@@ -558,7 +558,7 @@ func TestContextCompactionDoesNotRunEveryRound(t *testing.T) {
 	require.True(t, engine.compactor.Settings().ShouldCompact(before))
 
 	compacted, changed := engine.manageContextWindow(
-		context.Background(), messages, 1, before,
+		context.Background(), messages, 1, before, 0,
 	)
 	require.True(t, changed)
 	after := engine.tokenEstimator.EstimateMessages(compacted)
@@ -569,7 +569,7 @@ func TestContextCompactionDoesNotRunEveryRound(t *testing.T) {
 	// Second round over the already-compacted context: no LLM call, because
 	// there is nothing left outside the keep-recent budget.
 	_, changedAgain := engine.manageContextWindow(
-		context.Background(), compacted, 2, after,
+		context.Background(), compacted, 2, after, 0,
 	)
 	require.False(t, changedAgain)
 	require.Equal(t, callsAfterFirst, llm.calls,
@@ -688,7 +688,7 @@ func TestContextCompactionPersistsACheckpointOnTheLastStoredTurn(t *testing.T) {
 
 	messages := storedHistoryOverflow()
 	_, changed := engine.manageContextWindow(
-		context.Background(), messages, 1, engine.tokenEstimator.EstimateMessages(messages),
+		context.Background(), messages, 1, engine.tokenEstimator.EstimateMessages(messages), 0,
 	)
 	require.True(t, changed)
 
@@ -706,7 +706,7 @@ func TestContextCheckpointFailureKeepsTheCompaction(t *testing.T) {
 
 	messages := storedHistoryOverflow()
 	before := engine.tokenEstimator.EstimateMessages(messages)
-	compacted, changed := engine.manageContextWindow(context.Background(), messages, 1, before)
+	compacted, changed := engine.manageContextWindow(context.Background(), messages, 1, before, 0)
 	require.True(t, changed)
 	require.Less(t, engine.tokenEstimator.EstimateMessages(compacted), before/2)
 }
@@ -740,7 +740,7 @@ func TestContextCheckpointIsKeptWhenTheCompactionFreesTooLittle(t *testing.T) {
 	require.Less(t, result.Freed(), result.TokensBefore/minFreedFraction,
 		"the fixture must be a compaction the engine discards")
 
-	engine.manageContextWindow(context.Background(), messages, 1, before)
+	engine.manageContextWindow(context.Background(), messages, 1, before, 0)
 	require.Equal(t, []string{"turn-a"}, sink.turnIDs)
 }
 

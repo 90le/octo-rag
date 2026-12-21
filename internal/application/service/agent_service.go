@@ -378,6 +378,10 @@ func (s *agentService) CreateAgentEngine(
 		ctx, s.knowledgeBaseService, agentKnowledgeBaseIDsForEngine(config),
 	)
 
+	if !blocked {
+		ctx = s.engineSandboxContext(ctx, sessionID, config)
+	}
+
 	// 2. Build tool registry
 	toolRegistry := tools.NewToolRegistry()
 	if config.MaxToolOutputChars > 0 {
@@ -434,13 +438,13 @@ func (s *agentService) CreateAgentEngine(
 
 	// Non-vision chat models use the configured VLM to describe tool images.
 	// Vision chat models receive the original images after the tool replies.
-	if config.VLMModelID != "" {
+	if config.VLMModelID != "" && !config.ChatModelSupportsVision {
 		if vlmModel, err := s.modelService.GetVLMModel(ctx, config.VLMModelID); err == nil {
 			describe := func(ctx context.Context, imgBytes []byte, prompt string) (string, error) {
 				return vlmModel.Predict(ctx, [][]byte{imgBytes}, prompt)
 			}
 			engine.SetImageDescriber(describe)
-			if attachmentReader != nil && !config.ChatModelSupportsVision {
+			if attachmentReader != nil {
 				tenantID, _ := types.SandboxTenantIDFromContext(ctx)
 				attachmentReader.Images = &attachment.ImageReader{
 					Model: config.VLMModelID, Describe: describe,
@@ -718,16 +722,7 @@ func (s *agentService) resolveWorkspaceSandbox(
 	if s == nil || agentSandboxBlocked(ctx) {
 		return nil, nil
 	}
-	configID := ""
-	if config != nil {
-		configID = config.SandboxConfigID
-	}
-	tenantID, _ := types.TenantIDFromContext(ctx)
-	sandboxMgr, _, err := resolveSandboxForExecution(
-		ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-		tenantID, sessionID, configID, s.sandboxPolicy,
-		s.resolveOpts(config)...,
-	)
+	sandboxMgr, _, err := s.registrationSandbox(ctx, sessionID, config)
 	if err != nil {
 		return nil, err
 	}
@@ -745,6 +740,9 @@ func (s *agentService) lookupSessionWorkspaceLayout(
 	configID := ""
 	if config != nil {
 		configID = config.SandboxConfigID
+		if r := s.setupSandbox(ctx, sessionID, configID, config.SkillInstallMode()); r != nil {
+			return r.layout
+		}
 	}
 	mgr, err := s.resolveWorkspaceSandbox(ctx, sessionID, config)
 	return sessionWorkspaceLayout(ctx, sessionID, mgr, err, s.hostSandbox, configID)
@@ -819,11 +817,7 @@ func (s *agentService) initializeSkillsManager(
 	var pin SandboxPin
 	if config.SkillsEnabled {
 		var err error
-		sandboxMgr, pin, err = resolveSandboxForExecution(
-			ctx, s.sandboxResolver, s.sandboxMgr, s.sandboxPinner,
-			tenantID, sessionID, config.SandboxConfigID, s.sandboxPolicy,
-			s.resolveOpts(config)...,
-		)
+		sandboxMgr, pin, err = s.registrationSandbox(ctx, sessionID, config)
 		if err != nil {
 			return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
 		}

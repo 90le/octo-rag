@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -275,4 +276,47 @@ func TestAgentTerminalSnapshotDoesNotCompleteFailedTurn(t *testing.T) {
 			require.Equal(t, count, errors)
 		})
 	}
+}
+
+type completionLookup struct {
+	entered, release chan struct{}
+}
+
+func (l completionLookup) BoundSandboxID(context.Context, string) (string, bool) {
+	close(l.entered)
+	<-l.release
+	return "", false
+}
+
+func TestTurnSetupCheckpointDoesNotBlockAbort(t *testing.T) {
+	lookup := completionLookup{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx := t.Context()
+	msg := &types.Message{ID: "m"}
+	stream := &capturingStreamManager{}
+	h := NewAgentStreamHandler(ctx, "s", "m", "req", 1, time.Now(), msg, stream, nil, nil, service.NewWorkspaceCheckpointer(nil), lookup)
+	completed := make(chan error, 1)
+	go func() {
+		completed <- h.handleComplete(ctx, event.Event{Data: event.AgentCompleteData{MessageID: "m", FinalAnswer: "partial"}})
+	}()
+	select {
+	case <-lookup.entered:
+	case <-time.After(5 * time.Second):
+		close(lookup.release)
+		t.Fatal("checkpoint lookup did not start")
+	}
+	aborted := make(chan struct{})
+	go func() { h.abort(true); close(aborted) }()
+	select {
+	case <-aborted:
+	case <-time.After(5 * time.Second):
+		close(lookup.release)
+		t.Fatal("stop waited on checkpoint I/O")
+	}
+	close(lookup.release)
+	require.NoError(t, <-completed)
+	require.Equal(t, "partial", msg.Content)
+	require.False(t, msg.IsCompleted)
+	require.Equal(t, types.MessageRunStateCancelled, msg.RunState)
+	require.NoError(t, h.publishCompletion(ctx))
+	require.Empty(t, stream.events)
 }

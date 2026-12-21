@@ -674,8 +674,11 @@ func sanitizeName(name string) string {
 // listed from an already-authorized live connection. Put must not be used to
 // publish a partial tools/list.
 type MCPMetadataIO struct {
-	Get func(context.Context, uint64, string) (*types.MCPMetadata, error)
-	Put func(context.Context, uint64, string, []*types.MCPTool, string, types.MCPServerInfo, time.Time) error
+	// LookupServices rechecks just the services with exposed definitions
+	// in one query, under the same tenant scope as the single lookup.
+	LookupServices func(context.Context, uint64, []string) ([]*types.MCPService, error)
+	Get            func(context.Context, uint64, string) (*types.MCPMetadata, error)
+	Put            func(context.Context, uint64, string, []*types.MCPTool, string, types.MCPServerInfo, time.Time) error
 	// Revalidator re-lists saved directories that may be out of date. It needs
 	// Put; without either, saved directories change only on explicit refresh.
 	Revalidator *MCPDirectoryRevalidator
@@ -863,6 +866,9 @@ func RegisterMCPTools(
 		},
 		lookup,
 	)
+	if metadata != nil {
+		catalog.lookupBatch = metadata.LookupServices
+	}
 	if err := catalog.authorize(ctx); err != nil {
 		return 0, err
 	}

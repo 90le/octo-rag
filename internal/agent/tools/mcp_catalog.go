@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
@@ -134,14 +135,18 @@ type MCPCatalog struct {
 	principal      string
 	oauthPrincipal string
 	servers        map[string]*mcpCatalogServer
-	described      sync.Map // Definition references successfully returned by describe in this engine.
-	historyNames   sync.Map // Function names already used in this session's history.
-	historyRefs    sync.Map // call_mcp_tool refs already used in this session's history.
-	preloadOnce    sync.Once
-	preloadDone    chan struct{}
-	load           mcpCatalogLoader
-	lookup         MCPServiceLookup
-	gate           approval.MCPApproval
+	// Exposure changes when history or a successful describe first names a
+	// tool. It is not a permission cache. Policies are read on each refresh.
+	exposure     atomic.Uint64
+	lookupBatch  func(context.Context, uint64, []string) ([]*types.MCPService, error)
+	described    sync.Map // Definition references successfully returned by describe in this engine.
+	historyNames sync.Map // Function names already used in this session's history.
+	historyRefs  sync.Map // call_mcp_tool refs already used in this session's history.
+	preloadOnce  sync.Once
+	preloadDone  chan struct{}
+	load         mcpCatalogLoader
+	lookup       MCPServiceLookup
+	gate         approval.MCPApproval
 }
 
 type mcpCatalogServer struct {
@@ -150,6 +155,8 @@ type mcpCatalogServer struct {
 	service  *types.MCPService
 	tools    []*MCPTool
 	status   string
+	// Changes to the loaded definition set invalidate derived positions.
+	revision uint64
 	// reload asks the next snapshot to read the saved directory again, after
 	// a re-list replaced it. The current tools stay until then, so references
 	// already handed to the model keep resolving.
@@ -417,6 +424,10 @@ func (c *MCPCatalog) markForReload(id string) {
 func (s *mcpCatalogServer) store(service *types.MCPService, tools []*MCPTool, status string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.status != status || s.service == nil || service == nil || !s.service.UpdatedAt.Equal(service.UpdatedAt) ||
+		len(s.tools) != len(tools) || (len(tools) > 0 && &s.tools[0] != &tools[0]) {
+		s.revision++
+	}
 	s.service, s.tools, s.status = service, tools, status
 }
 
@@ -454,8 +465,10 @@ func (c *MCPCatalog) advertised(tool *MCPTool) bool {
 	return ok
 }
 
-func (c *MCPCatalog) rememberAdvertised(tool *MCPTool) {
-	c.described.Store(mcpToolRef(tool), true)
+func (c *MCPCatalog) rememberExposure(index *sync.Map, key string) {
+	if _, loaded := index.LoadOrStore(key, true); !loaded {
+		c.exposure.Add(1)
+	}
 }
 
 func shortMCPDescription(s string) string {
@@ -778,7 +791,7 @@ func (t *MCPDiscoverTool) Execute(ctx context.Context, raw json.RawMessage) (*ty
 					)
 				}
 				if err == nil && result != nil && result.Success {
-					t.catalog.described.Store(mcpToolRef(tool), true)
+					t.catalog.rememberExposure(&t.catalog.described, mcpToolRef(tool))
 				}
 				return result, err
 			}

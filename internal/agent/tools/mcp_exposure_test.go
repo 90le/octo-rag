@@ -397,3 +397,54 @@ func TestMCPExposureRestorePreservesUncalledDefinitionsAndCurrentPolicy(t *testi
 		})
 	}
 }
+
+func TestMCPRefreshSkipsUnexposedServicesAndReusesOnlyAuthorizedTools(t *testing.T) {
+	ctx := catalogTestContext()
+	service := &types.MCPService{ID: "one", Name: "One", Enabled: true}
+	other := &types.MCPService{ID: "two", Name: "Two", Enabled: true}
+	gate := &catalogPolicy{disabled: map[string]bool{}}
+	c := newMCPCatalog(ctx, []*types.MCPService{service, other}, gate,
+		func(_ context.Context, svc *types.MCPService, _ bool) ([]*MCPTool, error) {
+			return []*MCPTool{catalogTestTool(svc, "lookup", "private definition", gate)}, nil
+		}, nil)
+	var batches int
+	var fail bool
+	c.lookupBatch = func(_ context.Context, tenant uint64, ids []string) ([]*types.MCPService, error) {
+		batches++
+		require.Equal(t, uint64(7), tenant)
+		require.Equal(t, []string{"one"}, ids, "only exposed services need revalidation")
+		if fail {
+			return nil, errors.New("unavailable")
+		}
+		return []*types.MCPService{service}, nil
+	}
+	r := NewToolRegistry()
+	installMCPCatalog(r, c)
+	r.PrepareMCPTools(ctx)
+	require.False(t, r.RefreshMCPTools(ctx))
+	require.Zero(t, batches)
+	describeTool(ctx, t, r, "one", "lookup")
+	require.True(t, r.RefreshMCPTools(ctx))
+	require.Equal(t, 1, batches)
+	name := MCPToolNamesByServiceID(r)["one"][0]
+	first, err := r.GetTool(name)
+	require.NoError(t, err)
+	require.False(t, r.RefreshMCPTools(ctx))
+	second, err := r.GetTool(name)
+	require.NoError(t, err)
+	require.Same(t, first, second)
+	require.Equal(t, 2, batches, "reuse registration, not a permission decision")
+	gate.disabled["one/lookup"] = true
+	require.True(t, r.RefreshMCPTools(ctx))
+	require.Empty(t, MCPToolNamesByServiceID(r))
+	gate.disabled["one/lookup"] = false
+	require.True(t, r.RefreshMCPTools(ctx))
+	fail = true
+	require.True(t, r.RefreshMCPTools(ctx))
+	require.Empty(t, MCPToolNamesByServiceID(r))
+	fail = false
+	require.True(t, r.RefreshMCPTools(ctx))
+	otherUser := types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "another"})
+	require.True(t, r.RefreshMCPTools(otherUser))
+	require.Empty(t, MCPToolNamesByServiceID(r))
+}

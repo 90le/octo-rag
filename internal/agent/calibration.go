@@ -38,6 +38,9 @@ type tokenCalibration struct {
 	prevSent     int
 	prevTools    int // unscaled tool schema estimate
 	prevRewrites int
+	// Runtime notices are replaced rather than appended on subsequent calls.
+	// Track the actual request, including a notice injected by a retry.
+	sentNotice, prevNotice int
 }
 
 // calibrateEstimator compares this round's request with the previous one and,
@@ -60,7 +63,7 @@ func (e *AgentEngine) calibrateEstimator(
 		c.prevSent > 0 && c.prevSent < sent && sent <= len(messages)
 	if comparable {
 		appended := messages[c.prevSent:sent]
-		estimated := 0
+		estimated := c.sentNotice - c.prevNotice
 		for i := range appended {
 			estimated += e.rawEstimator.EstimateMessage(&appended[i])
 		}
@@ -76,6 +79,7 @@ func (e *AgentEngine) calibrateEstimator(
 			}
 		}
 	}
+	c.prevNotice = c.sentNotice
 	c.prevPrompt, c.prevSent, c.prevTools, c.prevRewrites = usage.PromptTokens, sent, toolTokens, e.contextRewrites
 
 	if c.estimated < minCalibrationTokens {

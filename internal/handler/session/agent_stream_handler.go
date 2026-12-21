@@ -76,6 +76,8 @@ type AgentStreamHandler struct {
 	answerSegments  []*answerSegment     // Per-answer-event-ID accumulation, so superseded preambles can be dropped
 	eventStartTimes map[string]time.Time // Track start time for duration calculation
 	mu              sync.Mutex
+	// Serialize finalization and publication without blocking stop/error callbacks.
+	completionMu sync.Mutex
 }
 
 // answerSegment accumulates the streamed content of a single final-answer event
@@ -928,172 +930,33 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 		return nil
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.completionMu.Lock()
+	defer h.completionMu.Unlock()
 
 	suspended, _ := data.Suspended.(*types.PromptSuspension)
-	h.suspension = suspended
+	msg := h.snapshotCompletion(&data, suspended)
 	if suspended != nil && suspended.Detached {
 		return nil
 	}
-
-	// Update assistant message with final data
-	if data.MessageID == h.assistantMessageID {
-		switch {
-		case h.aborted || data.Failed || data.Cancelled:
-			h.abortLocked(data.Cancelled)
-			if data.FinalAnswer == "" {
-				data.FinalAnswer = h.finalAnswer
-			}
-		case suspended != nil:
-			h.assistantMessage.RunState = types.MessageRunStateAwaitingInput
-		default:
-			h.assistantMessage.RunState = ""
-			h.assistantMessage.IsCompleted = true
-		}
-		h.assistantMessage.AgentDurationMs = data.TotalDurationMs
-
-		// Update knowledge references if provided
-		if len(data.KnowledgeRefs) > 0 {
-			knowledgeRefs := make([]*types.SearchResult, 0, len(data.KnowledgeRefs))
-			for _, ref := range data.KnowledgeRefs {
-				if sr, ok := ref.(*types.SearchResult); ok {
-					knowledgeRefs = append(knowledgeRefs, sr)
-				}
-			}
-			h.assistantMessage.KnowledgeReferences = knowledgeRefs
-		}
-
-		h.assistantMessage.Content += data.FinalAnswer
-
-		// Update agent steps if provided
-		if data.AgentSteps != nil {
-			if steps, ok := data.AgentSteps.([]types.AgentStep); ok {
-				steps = attachToolApprovals(steps, h.toolApprovals)
-				h.assistantMessage.AgentSteps = agenttools.SanitizeAgentStepsForStorage(steps)
-			}
-		}
-
-		// Persist the turn's aggregated LLM usage with the message so history
-		// reads still carry it after the live stream is gone.
-		if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
-			h.assistantMessage.Usage = usage
-		}
-
-		// Check point /workspace before draining artifacts. Every tool has
-		// finished, and the turn's sandbox lease is still held, so the sandbox
-		// is guaranteed to still be here.
-		//
-		// This runs on every exit path, including cancelled and errored turns.
-		// Skipping unsuccessful turns would fold their file changes into the
-		// NEXT turn's commit, so forking at that next turn would silently pick
-		// up the cancelled turn's edits.
-		//
-		// Best-effort throughout: a nil checkpoint just means this message
-		// cannot serve as a fork point.
-		if h.checkpointer != nil && h.sandboxIDLookup != nil {
-			checkpointCtx := context.WithoutCancel(h.ctx)
-			if sandboxID, ok := h.sandboxIDLookup.BoundSandboxID(checkpointCtx, h.sessionID); ok {
-				h.assistantMessage.SandboxCheckpoint = h.checkpointer.Checkpoint(
-					checkpointCtx, h.sessionID, sandboxID, h.assistantMessageID,
-				)
-			}
-		}
-
-		// Child files already exist in storage. Attach them through the same
-		// message-owned artifact path as local files, even without a sandbox.
-		delegated, _ := data.Artifacts.(types.MessageArtifacts)
-		delegated = delegated.Live()
-		h.assistantMessage.Artifacts = mergeArtifactLists(h.assistantMessage.Artifacts, delegated)
-		h.artifactCollector.BindArtifactsToMessage(context.WithoutCancel(h.ctx), h.assistantMessageID, delegated)
-
-		// Drain skill-generated files from the sandbox into persistent
-		// storage. Best-effort: any failure is logged and the turn is
-		// persisted without artifacts. Collect is a no-op when either the
-		// collector wasn't wired in, no sandbox is bound, or no files were
-		// produced — those cases must not disturb the completion path.
-		// A suspended run collects when its resumed run completes.
-		//
-		// Layouts without a separate output tree must not be collected
-		// (scanning Root would upload the whole project). Remote backends keep
-		// skills.ArtifactOutputDir(), or layout.OutputDir when advertised.
-		var previous types.MessageArtifacts
-		if h.artifactCollector != nil && suspended == nil {
-			collectCtx := context.WithoutCancel(h.ctx)
-			var artifacts types.MessageArtifacts
-			if collectDir, skip := h.artifactCollector.CollectTarget(collectCtx, h.sessionID); !skip {
-				if collectDir == "" {
-					collectDir = skills.ArtifactOutputDir()
-				}
-				var err error
-				artifacts, err = h.artifactCollector.CollectWithNotify(
-					collectCtx,
-					h.sessionID,
-					h.assistantMessageID,
-					h.tenantID,
-					collectDir,
-					h.emitArtifactsPending,
-				)
-				if err != nil {
-					logger.GetLogger(h.ctx).Warnf(
-						"artifact collect failed session=%s message=%s: %v",
-						h.sessionID, h.assistantMessageID, err,
-					)
-				}
-			}
-
-			// Resolve the files the answer names against this turn's artifacts
-			// AND the ones already recorded for the session.
-			//
-			// A turn can legitimately reference a file it did not regenerate.
-			// The first turn after a session fork is restored to the fork point,
-			// so every unchanged file is de-duplicated out of `artifacts` — yet
-			// the model still writes `sandbox:<name>` for it. Gating the
-			// rewrite on `artifacts` alone would leave those references
-			// unnormalized, and the client resolves names only against the
-			// message's own artifact list, so they would render as missing
-			// files.
-			// KnownArtifacts is oldest-first. Name matching is first-wins, so
-			// this turn shadows a regenerated file, then the latest known
-			// version (the fork-point file) beats earlier ones of the same name.
-			known := h.artifactCollector.SessionArtifacts(collectCtx, h.sessionID)
-			referenced := referencedArtifacts(
-				h.assistantMessage.Content,
-				mergeArtifactLists(artifacts, artifactsNewestFirst(known)),
-			)
-			previous = historyOnlyArtifacts(referenced, artifacts)
-
-			if attached := mergeArtifactLists(h.assistantMessage.Artifacts, artifacts, referenced); len(attached) > 0 {
-				h.assistantMessage.Artifacts = attached
-				// The answer text names generated files the way the model saw
-				// them in the sandbox. Bind those names to artifact indices now
-				// that the index space is final, so a reloaded conversation
-				// renders them instead of showing a broken link.
-				h.assistantMessage.Content = rewriteArtifactReferences(
-					h.assistantMessage.Content, attached,
-				)
-				logger.GetLogger(h.ctx).Infof(
-					"artifact collect attached %d file(s) to message=%s session=%s",
-					len(attached), h.assistantMessageID, h.sessionID,
-				)
-			}
-			// A reused reference is owned by this message too, so deleting the
-			// message that first produced the file cannot invalidate it.
-			h.artifactCollector.BindArtifactsToMessage(collectCtx, h.assistantMessageID, previous)
-		}
-		h.assistantMessage.Content = rewriteArtifactReferences(h.assistantMessage.Content, h.assistantMessage.Artifacts)
-		h.assistantMessage.Content = types.ClarifyArtifactVersions(h.assistantMessage.Content,
-			h.assistantMessage.Artifacts, previous, types.LanguageFromContextOrDefault(h.ctx))
+	if msg != nil {
+		// Only the snapshot is touched while checkpointing and collecting.
+		h.collectCompletedArtifacts(msg, data, suspended)
 	}
 
-	if h.aborted {
-		return nil
+	h.mu.Lock()
+	if msg != nil {
+		// A concurrent stop/error owns the terminal state, not this snapshot.
+		h.assistantMessage.SandboxCheckpoint = msg.SandboxCheckpoint
+		h.assistantMessage.Content = msg.Content
+		h.assistantMessage.Artifacts = msg.Artifacts
 	}
+	fallback := !h.aborted && suspended == nil && h.finalAnswer == "" && data.FinalAnswer != ""
+	h.mu.Unlock()
 
 	// Fallback: if no answer events were streamed but we have a final answer,
 	// emit it as answer events so the frontend can render it properly.
 	// This guards against edge cases where the LLM stops without calling final_answer.
-	if suspended == nil && h.finalAnswer == "" && data.FinalAnswer != "" {
+	if fallback {
 		logger.GetLogger(h.ctx).Warnf(
 			"No answer events were streamed, emitting fallback answer (len=%d). "+
 				"This typically happens when: (1) model stopped naturally and content was sent as thought events, "+
@@ -1128,6 +991,12 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 		}); err != nil {
 			logger.GetLogger(h.ctx).Errorf("Append fallback answer done event failed: %v", err)
 		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.aborted {
+		return nil
 	}
 
 	// Prepare completion metadata. Publishing must wait for the caller to save
@@ -1173,16 +1042,182 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	return nil
 }
 
+func (h *AgentStreamHandler) snapshotCompletion(data *event.AgentCompleteData, suspended *types.PromptSuspension) *types.Message {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.suspension = suspended
+	if suspended != nil && suspended.Detached {
+		return nil
+	}
+	// Update assistant message with final data
+	if data.MessageID == h.assistantMessageID {
+		switch {
+		case h.aborted || data.Failed || data.Cancelled:
+			h.abortLocked(data.Cancelled)
+			if data.FinalAnswer == "" {
+				data.FinalAnswer = h.finalAnswer
+			}
+		case suspended != nil:
+			h.assistantMessage.RunState = types.MessageRunStateAwaitingInput
+		default:
+			h.assistantMessage.RunState = ""
+			h.assistantMessage.IsCompleted = true
+		}
+		h.assistantMessage.AgentDurationMs = data.TotalDurationMs
+
+		// Update knowledge references if provided
+		if len(data.KnowledgeRefs) > 0 {
+			knowledgeRefs := make([]*types.SearchResult, 0, len(data.KnowledgeRefs))
+			for _, ref := range data.KnowledgeRefs {
+				if sr, ok := ref.(*types.SearchResult); ok {
+					knowledgeRefs = append(knowledgeRefs, sr)
+				}
+			}
+			h.assistantMessage.KnowledgeReferences = knowledgeRefs
+		}
+
+		h.assistantMessage.Content += data.FinalAnswer
+
+		// Update agent steps if provided
+		if data.AgentSteps != nil {
+			if steps, ok := data.AgentSteps.([]types.AgentStep); ok {
+				steps = attachToolApprovals(steps, h.toolApprovals)
+				h.assistantMessage.AgentSteps = agenttools.SanitizeAgentStepsForStorage(steps)
+			}
+		}
+
+		// Persist the turn's aggregated LLM usage with the message so history
+		// reads still carry it after the live stream is gone.
+		if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
+			h.assistantMessage.Usage = usage
+		}
+
+		snapshot := *h.assistantMessage
+		return &snapshot
+	}
+	return nil
+}
+
+func (h *AgentStreamHandler) collectCompletedArtifacts(msg *types.Message, data event.AgentCompleteData, suspended *types.PromptSuspension) {
+	// Check point /workspace before draining artifacts. Every tool has
+	// finished, and the turn's sandbox lease is still held, so the sandbox
+	// is guaranteed to still be here.
+	//
+	// This runs on every exit path, including cancelled and errored turns.
+	// Skipping unsuccessful turns would fold their file changes into the
+	// NEXT turn's commit, so forking at that next turn would silently pick
+	// up the cancelled turn's edits.
+	//
+	// Best-effort throughout: a nil checkpoint just means this message
+	// cannot serve as a fork point.
+	if h.checkpointer != nil && h.sandboxIDLookup != nil {
+		checkpointCtx := context.WithoutCancel(h.ctx)
+		if sandboxID, ok := h.sandboxIDLookup.BoundSandboxID(checkpointCtx, h.sessionID); ok {
+			msg.SandboxCheckpoint = h.checkpointer.Checkpoint(
+				checkpointCtx, h.sessionID, sandboxID, h.assistantMessageID,
+			)
+		}
+	}
+
+	// Child files already exist in storage. Attach them through the same
+	// message-owned artifact path as local files, even without a sandbox.
+	delegated, _ := data.Artifacts.(types.MessageArtifacts)
+	delegated = delegated.Live()
+	msg.Artifacts = mergeArtifactLists(msg.Artifacts, delegated)
+	h.artifactCollector.BindArtifactsToMessage(context.WithoutCancel(h.ctx), h.assistantMessageID, delegated)
+
+	// Drain skill-generated files from the sandbox into persistent
+	// storage. Best-effort: any failure is logged and the turn is
+	// persisted without artifacts. Collect is a no-op when either the
+	// collector wasn't wired in, no sandbox is bound, or no files were
+	// produced — those cases must not disturb the completion path.
+	// A suspended run collects when its resumed run completes.
+	//
+	// Layouts without a separate output tree must not be collected
+	// (scanning Root would upload the whole project). Remote backends keep
+	// skills.ArtifactOutputDir(), or layout.OutputDir when advertised.
+	var previous types.MessageArtifacts
+	if h.artifactCollector != nil && suspended == nil {
+		collectCtx := context.WithoutCancel(h.ctx)
+		var artifacts types.MessageArtifacts
+		if collectDir, skip := h.artifactCollector.CollectTarget(collectCtx, h.sessionID); !skip {
+			if collectDir == "" {
+				collectDir = skills.ArtifactOutputDir()
+			}
+			var err error
+			artifacts, err = h.artifactCollector.CollectWithNotify(
+				collectCtx,
+				h.sessionID,
+				h.assistantMessageID,
+				h.tenantID,
+				collectDir,
+				h.emitArtifactsPending,
+			)
+			if err != nil {
+				logger.GetLogger(h.ctx).Warnf(
+					"artifact collect failed session=%s message=%s: %v",
+					h.sessionID, h.assistantMessageID, err,
+				)
+			}
+		}
+
+		// Resolve the files the answer names against this turn's artifacts
+		// AND the ones already recorded for the session.
+		//
+		// A turn can legitimately reference a file it did not regenerate.
+		// The first turn after a session fork is restored to the fork point,
+		// so every unchanged file is de-duplicated out of `artifacts` — yet
+		// the model still writes `sandbox:<name>` for it. Gating the
+		// rewrite on `artifacts` alone would leave those references
+		// unnormalized, and the client resolves names only against the
+		// message's own artifact list, so they would render as missing
+		// files.
+		// KnownArtifacts is oldest-first. Name matching is first-wins, so
+		// this turn shadows a regenerated file, then the latest known
+		// version (the fork-point file) beats earlier ones of the same name.
+		known := h.artifactCollector.SessionArtifacts(collectCtx, h.sessionID)
+		referenced := referencedArtifacts(
+			msg.Content,
+			mergeArtifactLists(artifacts, artifactsNewestFirst(known)),
+		)
+		previous = historyOnlyArtifacts(referenced, artifacts)
+
+		if attached := mergeArtifactLists(msg.Artifacts, artifacts, referenced); len(attached) > 0 {
+			msg.Artifacts = attached
+			// The answer text names generated files the way the model saw
+			// them in the sandbox. Bind those names to artifact indices now
+			// that the index space is final, so a reloaded conversation
+			// renders them instead of showing a broken link.
+			msg.Content = rewriteArtifactReferences(
+				msg.Content, attached,
+			)
+			logger.GetLogger(h.ctx).Infof(
+				"artifact collect attached %d file(s) to message=%s session=%s",
+				len(attached), h.assistantMessageID, h.sessionID,
+			)
+		}
+		// A reused reference is owned by this message too, so deleting the
+		// message that first produced the file cannot invalidate it.
+		h.artifactCollector.BindArtifactsToMessage(collectCtx, h.assistantMessageID, previous)
+	}
+	msg.Content = rewriteArtifactReferences(msg.Content, msg.Artifacts)
+	msg.Content = types.ClarifyArtifactVersions(msg.Content,
+		msg.Artifacts, previous, types.LanguageFromContextOrDefault(h.ctx))
+}
+
 // publishCompletion is called only after UpdateMessage succeeds. Keep it
 // separate from handleComplete so steering handoff and final persistence retain
 // their existing order, including on cancellation and quick-answer turns.
 func (h *AgentStreamHandler) publishCompletion(ctx context.Context) error {
+	h.completionMu.Lock()
+	defer h.completionMu.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.completionEvent == nil {
+	pending, s := h.completionEvent, h.suspension
+	h.mu.Unlock()
+	if pending == nil {
 		return nil
 	}
-	if s := h.suspension; s != nil {
+	if s != nil {
 		if err := h.streamManager.AppendEvent(ctx, h.sessionID, h.assistantMessageID, interfaces.StreamEvent{
 			ID:        "suspended-" + s.PromptID,
 			Type:      types.ResponseTypeRunSuspended,
@@ -1196,14 +1231,19 @@ func (h *AgentStreamHandler) publishCompletion(ctx context.Context) error {
 			return err
 		}
 	}
-	evt := *h.completionEvent
+	if h.isAborted() {
+		return nil
+	}
+	evt := *pending
 	if b := collaboration.FromContext(h.ctx); b != nil && b.Child != nil {
 		evt = delegatedStreamEvent(evt)
 	}
 	if err := h.streamManager.AppendEvent(ctx, h.sessionID, h.assistantMessageID, evt); err != nil {
 		return err
 	}
+	h.mu.Lock()
 	h.completionEvent = nil
+	h.mu.Unlock()
 	return nil
 }
 
@@ -1227,8 +1267,7 @@ func (h *AgentStreamHandler) Suspension() *types.PromptSuspension {
 }
 
 // emitArtifactsPending tells the live UI that sandbox files exist and are
-// being uploaded. It must not take h.mu — Collect calls it while
-// handleComplete already holds the lock.
+// being uploaded. The collector runs without the stream state lock.
 func (h *AgentStreamHandler) emitArtifactsPending(count int) {
 	if h == nil || h.streamManager == nil || count <= 0 {
 		return

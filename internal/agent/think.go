@@ -47,6 +47,17 @@ func (e *AgentEngine) streamLLMToEventBus(
 	opts *chat.ChatOptions,
 	emitFunc func(chunk *types.StreamResponse, fullContent string),
 ) (*streamLLMResult, error) {
+	return e.streamEncodedLLM(ctx, e.modelContext.EncodeMessages(messages), opts, emitFunc)
+}
+
+// streamEncodedLLM accepts the exact wire view used for budgeting. The
+// caller keeps the original messages for checkpoints and overflow recovery.
+func (e *AgentEngine) streamEncodedLLM(
+	ctx context.Context,
+	messages []chat.Message,
+	opts *chat.ChatOptions,
+	emitFunc func(chunk *types.StreamResponse, fullContent string),
+) (*streamLLMResult, error) {
 	logger.Debugf(ctx, "[Agent][Stream] Starting LLM stream with %d messages", len(messages))
 
 	// No wall-clock deadline here: a round that streams a large tool-call
@@ -63,8 +74,6 @@ func (e *AgentEngine) streamLLMToEventBus(
 	var lastChunkAt atomic.Int64
 	lastChunkAt.Store(time.Now().UnixNano())
 
-	// Model-context encoding owns codec ordering and temporary-handle lifecycle.
-	messages = e.modelContext.EncodeMessages(messages)
 	reportModelContextLeaks(ctx, "Agent", e.modelContext, messages)
 	prefixFingerprint := chat.PromptPrefixFingerprint(messages, opts)
 	llmCtx = types.WithLLMCallMetadata(llmCtx, "agent_round", prefixFingerprint)
@@ -333,14 +342,11 @@ func (e *AgentEngine) streamThinkingToEventBus(
 	runtimeNotices ...string,
 ) (*types.ChatResponse, error) {
 	runtimeNotice := strings.Join(runtimeNotices, "\n")
-	budgetMessages := messages
-	if runtimeNotice != "" {
-		budgetMessages = append(
-			append([]chat.Message(nil), messages...),
-			chat.Message{Role: "system", Content: runtimeNotice},
-		)
+	inputTokens := 0
+	if e.config.MaxContextTokens > 0 {
+		inputTokens = e.tokenEstimator.EstimateMessages(messages) + e.tokenEstimator.EstimateRuntimeNotice(runtimeNotice)
 	}
-	budget := e.clampCompletionBudgetToContext(e.tokenEstimator.EstimateMessages(budgetMessages))
+	budget := e.clampCompletionBudgetToContext(inputTokens)
 	logger.Debugf(ctx, "[Agent][Thinking] Iteration-%d: temp=%.2f, tools=%d, thinking=%v, max_tokens=%d",
 		iteration+1, e.config.Temperature, len(tools), e.config.Thinking, budget)
 
@@ -355,6 +361,8 @@ func (e *AgentEngine) streamThinkingToEventBus(
 		ParallelToolCalls:   &parallelToolCalls,
 		PromptCacheKey:      sessionID,
 	}
+
+	e.calibration.sentNotice = e.rawEstimator.EstimateRuntimeNotice(opts.RuntimeNotice)
 
 	pendingToolCalls := make(map[string]bool)
 	thinkingToolIDs := make(map[string]string) // tool_call_id -> event ID for thinking tool streams

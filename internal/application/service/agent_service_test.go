@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +50,7 @@ func (s *fakeAgentKnowledgeBaseService) GetKnowledgeBasesByIDsOnly(
 }
 
 type fakeAgentKnowledgeService struct {
+	mu sync.Mutex
 	interfaces.KnowledgeService
 	knowledges []*types.Knowledge
 	lastFilter types.KnowledgeListFilter
@@ -132,6 +134,8 @@ func (s *fakeAgentKnowledgeService) ListPagedKnowledgeByKnowledgeBaseID(
 	page *types.Pagination,
 	filter types.KnowledgeListFilter,
 ) (*types.PageResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lastFilter = filter
 	s.lastTenant, _ = types.TenantIDFromContext(ctx)
 
@@ -1016,6 +1020,8 @@ func TestLookupSessionWorkspaceLayoutFailsClosedWhenHostScriptsDisabled(t *testi
 	layout := svc.lookupSessionWorkspaceLayout(ctx, "sess-1", &types.AgentConfig{})
 
 	require.Equal(t, sandbox.FailedHostWorkspaceLayout(), layout)
+	setup := svc.engineSandboxContext(ctx, "sess-1", &types.AgentConfig{})
+	require.Equal(t, layout, svc.lookupSessionWorkspaceLayout(setup, "sess-1", &types.AgentConfig{}))
 }
 
 func TestLookupSessionWorkspaceLayoutStaysRemoteWithoutHostSandbox(t *testing.T) {

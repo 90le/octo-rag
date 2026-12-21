@@ -216,3 +216,20 @@ func TestExecuteCarriesTheStartingScaleForward(t *testing.T) {
 	require.NotNil(t, usage)
 	require.InDelta(t, 0.7, usage.ContextTokenScale, 1e-9)
 }
+
+func TestCalibrationCountsAddedAndRemovedRuntimeNotices(t *testing.T) {
+	r := newCalibrationRun(t)
+	r.send(1200)
+	cost := r.engine.rawEstimator.EstimateRuntimeNotice(strings.Repeat("retry notice ", 40))
+	require.Positive(t, cost)
+	r.engine.calibration.sentNotice = cost
+	first := r.appendRound(chineseResult)
+	r.send(1200 + first + cost)
+	require.InDelta(t, 1.0, r.engine.tokenEstimator.Scale(), 0.001)
+	require.Equal(t, float64(first+cost), r.engine.calibration.estimated)
+	r.engine.calibration.sentNotice = 0
+	second := r.appendRound(chineseResult)
+	r.send(1200 + first + second)
+	require.Equal(t, float64(first+second), r.engine.calibration.estimated)
+	require.InDelta(t, 1.0, r.engine.tokenEstimator.Scale(), 0.001)
+}

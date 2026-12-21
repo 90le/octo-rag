@@ -20,6 +20,8 @@
 package token
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -66,6 +68,9 @@ type Estimator struct {
 	// scale holds float64 bits. The engine recalibrates between rounds, which
 	// must not race an estimate a tool is still taking.
 	scale atomic.Uint64
+	// A single immutable snapshot per estimator. Only the schema digest and
+	// count survive a request, never the definitions or their credentials.
+	tools atomic.Pointer[toolEstimate]
 }
 
 // NewEstimator creates a token estimator using the cl100k_base encoding, at
@@ -114,14 +119,23 @@ func (e *Estimator) EstimateMessages(messages []chat.Message) int {
 	return total
 }
 
+// EstimateRuntimeNotice measures the transient system message attached to
+// just one request. An empty notice does not create a message.
+func (e *Estimator) EstimateRuntimeNotice(notice string) int {
+	if notice == "" {
+		return 0
+	}
+	return e.EstimateMessage(&chat.Message{Role: "system", Content: notice})
+}
+
 // EstimateString returns the token count for a string using BPE tokenization.
 func (e *Estimator) EstimateString(s string) int {
 	if len(s) == 0 {
 		return 0
 	}
 	count := (len(s) + 3) / 4
-	if ids, _, err := e.codec.Encode(s); err == nil {
-		count = len(ids)
+	if n, err := e.codec.Count(s); err == nil {
+		count = n
 	}
 	if scale := e.Scale(); scale != 1 {
 		return int(math.Round(float64(count) * scale))
@@ -147,22 +161,26 @@ func (e *Estimator) EstimateString(s string) int {
 // on every assistant turn. Leaving them out reproduces exactly the
 // under-measurement described above, one replayed turn at a time.
 func (e *Estimator) EstimateMessage(msg *chat.Message) int {
-	tokens := perMessageOverhead
-	tokens += e.EstimateString(msg.Role)
-	tokens += e.EstimateString(msg.Content)
-	tokens += e.EstimateString(msg.Name)
-	tokens += e.EstimateString(msg.ToolCallID)
-	tokens += e.EstimateReasoning(msg)
-	tokens += e.estimateImageParts(msg)
+	return e.MessageCosts(msg).Total
+}
 
+// MessageCosts attributes a message's cost in the same pass that counts it.
+// Tool arguments and reasoning are included in Total, not additional costs.
+type MessageCosts struct {
+	Total, Content, Reasoning, Arguments int
+}
+
+// MessageCosts avoids tokenizing large fields a second time for diagnostics.
+func (e *Estimator) MessageCosts(msg *chat.Message) MessageCosts {
+	cost := MessageCosts{Content: e.EstimateString(msg.Content), Reasoning: e.EstimateReasoning(msg)}
+	cost.Total = perMessageOverhead + e.EstimateString(msg.Role) + e.EstimateString(msg.Name) +
+		e.EstimateString(msg.ToolCallID) + e.estimateImageParts(msg) + cost.Content + cost.Reasoning
 	for _, tc := range msg.ToolCalls {
-		tokens += e.EstimateString(tc.Function.Name)
-		tokens += e.EstimateString(tc.Function.Arguments)
-		tokens += e.estimateProviderMetadata(tc.ProviderMetadata)
-		tokens += perToolCallOverhead
+		cost.Arguments += e.EstimateString(tc.Function.Arguments)
+		cost.Total += e.EstimateString(tc.Function.Name) + e.estimateProviderMetadata(tc.ProviderMetadata) + perToolCallOverhead
 	}
-
-	return tokens
+	cost.Total += cost.Arguments
+	return cost
 }
 
 // EstimateReasoning counts the reasoning text and provider state that are
@@ -245,17 +263,54 @@ func (e *Estimator) estimateImageParts(msg *chat.Message) int {
 	return tokens
 }
 
+type toolEstimate struct {
+	digest [sha256.Size]byte
+	scale  float64
+	total  int
+}
+
+// Prefix each field with its length so moving text between a name and a
+// description cannot reuse the same key. Parameters may be mutated in place.
+func toolDigest(tools []chat.Tool) [sha256.Size]byte {
+	h := sha256.New()
+	var sizes [24]byte
+	for i := range tools {
+		f := &tools[i].Function
+		binary.LittleEndian.PutUint64(sizes[:8], uint64(len(f.Name)))
+		binary.LittleEndian.PutUint64(sizes[8:16], uint64(len(f.Description)))
+		binary.LittleEndian.PutUint64(sizes[16:], uint64(len(f.Parameters)))
+		h.Write(sizes[:])
+		h.Write([]byte(f.Name))
+		h.Write([]byte(f.Description))
+		h.Write(f.Parameters)
+	}
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
+}
+
 // EstimateTools returns the token cost of the tool schemas sent with every
 // request. They are part of the prompt the provider bills. They are not part
 // of the compaction trigger, which estimates messages only; use this for
 // diagnostics and request-budget clamping, not for ShouldCompact.
 func (e *Estimator) EstimateTools(tools []chat.Tool) int {
+	if len(tools) == 0 {
+		return 0
+	}
+	digest, scale := toolDigest(tools), e.Scale()
+	if last := e.tools.Load(); last != nil && last.digest == digest && last.scale == scale {
+		return last.total
+	}
+	// Use one scale throughout even when another goroutine recalibrates.
+	snapshot := Estimator{codec: e.codec}
+	snapshot.SetScale(scale)
 	total := 0
 	for _, tool := range tools {
-		total += e.EstimateString(tool.Function.Name)
-		total += e.EstimateString(tool.Function.Description)
-		total += e.EstimateString(string(tool.Function.Parameters))
+		total += snapshot.EstimateString(tool.Function.Name)
+		total += snapshot.EstimateString(tool.Function.Description)
+		total += snapshot.EstimateString(string(tool.Function.Parameters))
 		total += perToolDefOverhead
 	}
+	e.tools.Store(&toolEstimate{digest: digest, scale: scale, total: total})
 	return total
 }
