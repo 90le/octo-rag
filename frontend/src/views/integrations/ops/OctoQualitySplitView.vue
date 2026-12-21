@@ -674,6 +674,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useOpsRequests } from './useOpsRequests'
+import { useAuthStore } from '@/stores/auth'
 import {
   analyzeQuality,
   applyAgentTriage,
@@ -702,6 +703,16 @@ const emit = defineEmits<{ 'open-settings': []; 'counts-stale': [] }>()
 const route = useRoute()
 const router = useRouter()
 const requests = useOpsRequests()
+const auth = useAuthStore()
+// The parent remounts this view for each workspace. A second request also
+// reads the current header from storage, which another tab can change first.
+const tenantAtMount = auth.effectiveTenantId
+const headerAtMount = localStorage.getItem('weknora_selected_tenant_id')
+function activeWorkspace() {
+  return requests.active() && !!tenantAtMount && auth.effectiveTenantId === tenantAtMount
+    && (!headerAtMount || headerAtMount === String(tenantAtMount))
+    && localStorage.getItem('weknora_selected_tenant_id') === headerAtMount
+}
 
 const sub = ref<'review' | 'insight'>(route.query.tab === 'insight' ? 'insight' : 'review')
 const qFilter = ref(String(route.query.filter || 'attention'))
@@ -1026,7 +1037,7 @@ async function refreshAIStatus() {
 }
 
 async function load(preferredNextId = '') {
-  if (!requests.active()) return
+  if (!activeWorkspace()) return
   const current = requests.begin('list')
   const selection = activeId.value
   loading.value = true
@@ -1047,7 +1058,7 @@ async function load(preferredNextId = '') {
       page: pageNum.value,
       page_size: pageSize,
     })
-    if (!current()) return
+    if (!current() || !activeWorkspace()) return
     const firstLoad = !page.value
     page.value = res.data
     checkedIds.clear()
@@ -1094,7 +1105,7 @@ async function triggerScanNow() {
 }
 
 async function runDeepAnalyze() {
-  if (!active.value || !analyzeKbId.value || analyzing.value) return
+  if (!activeWorkspace() || !active.value || !analyzeKbId.value || analyzing.value) return
   const current = requests.begin('analysis')
   const sample = active.value.id
   const kbId = analyzeKbId.value
@@ -1107,14 +1118,16 @@ async function runDeepAnalyze() {
       message_ids: [active.value.id],
       use_review: false,
     })
-    if (!current() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
+    if (!current() || !activeWorkspace() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
     deepDraft.value = res.data
     if (res.data.finding.title) newIssue.title = res.data.finding.title
     if (res.data.finding.reason) newIssue.note = res.data.finding.reason
     MessagePlugin.success('AI 深度取证完成（已同步规范主题并保留人工处置）')
-    await load(sample)
+    // Refresh row data without selecting the same row again. selectRow resets
+    // evidence, the chosen analysis library and the issue form.
+    await load()
   } catch {
-    if (!current() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
+    if (!current() || !activeWorkspace() || active.value?.id !== sample || analyzeKbId.value !== kbId) return
     analyzeError.value = '深度取证未能生成可核对证据，请核对目标知识库、复核模型与权限后重试。'
   } finally {
     if (current()) analyzing.value = false
@@ -1129,11 +1142,13 @@ watch([activeId, analyzeKbId], () => {
 }, { flush: 'sync' })
 
 async function retrySingle(messageId: string) {
+  if (!activeWorkspace() || retrying.value) return
   retrying.value = true
   try {
     await retryFailedQuality({ message_id: messageId })
-    if (!requests.active()) return
+    if (!activeWorkspace()) return
     await runQualityNow(false)
+    if (!activeWorkspace()) return
     MessagePlugin.success('已重新入队并启动 AI 复核')
     await load(activeId.value === messageId ? messageId : '')
   } finally {
@@ -1311,7 +1326,7 @@ async function submitLinkIssue() {
 
 async function bulkAction(action: string, value: string) {
   const ids = Array.from(checkedIds)
-  if (!ids.length || submitting.value) return
+  if (!activeWorkspace() || !ids.length || submitting.value) return
   submitting.value = true
   try {
     const res = await batchQuality({
@@ -1321,17 +1336,23 @@ async function bulkAction(action: string, value: string) {
       action,
       value,
     })
+    if (!activeWorkspace()) return
     const ok = res.data.filter((x) => x.state === 'updated').length
     const skipped = res.data.length - ok
     if (action === 'review' && ok > 0) {
-      void runQualityNow(false)
+      try {
+        await runQualityNow(false)
+      } catch {
+        if (activeWorkspace()) MessagePlugin.warning('启动 AI 扫描失败，请检查复核模型设置')
+      }
+      if (!activeWorkspace()) return
     }
     batchNotice.value = `批处理逐项结果：成功 ${ok} 条${skipped ? `，另有 ${skipped} 条因权限、前置状态或进行中跳过` : ''}。`
     checkedIds.clear()
     emit('counts-stale')
     await load()
   } catch {
-    MessagePlugin.error('批量处理失败，请检查所选样本权限')
+    if (activeWorkspace()) MessagePlugin.error('批量处理失败，请检查所选样本权限')
   } finally {
     submitting.value = false
   }

@@ -22,6 +22,7 @@ for (const { view, api, state, data } of views) {
     const errors: string[] = []
     const { vm, close } = fixture(t).component(new URL('./' + view + '.vue', import.meta.url), {
       'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
+      '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 1 }) },
       'tdesign-vue-next': { MessagePlugin: { error: (message: string) => errors.push(message) } },
       '@/api/octo-business': {
         [api]: () => { const read = deferred(); reads.push(read); return read.promise },
@@ -58,6 +59,7 @@ test('quality sample switch discards previous contacts and analysis', async t =>
   const rows = [{ id: 'first', question: 'First' }, { id: 'second', question: 'Second' }]
   const { vm } = fixture(t).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
     'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 1 }) },
     'tdesign-vue-next': { MessagePlugin: { success() {}, error() {} } },
     '@/api/octo-business': {
       listQuality: async () => ({ data: { rows, stats: {} } }),
@@ -138,3 +140,74 @@ test('sharing loads once, discards late agent or tenant results and refuses read
   await flush()
   assert.equal(vm.shares.length, 0)
 })
+
+for (const change of ['unmount', 'switch tenant', 'change header', 'same tenant']) {
+  test('bulk review checks original workspace before starting a scan: ' + change, async t => {
+    const batch = deferred()
+    const auth = reactive({ effectiveTenantId: 7 })
+    let header = '7'
+    let scans = 0
+    let refreshes = 0
+    const { vm, close } = fixture(t, {
+      getItem: key => key === 'weknora_selected_tenant_id' ? header : null,
+      setItem() {}, removeItem() {},
+    }).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
+      'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
+      '@/stores/auth': { useAuthStore: () => auth },
+      'tdesign-vue-next': { MessagePlugin: {} },
+      '@/api/octo-business': {
+        listQuality: async () => { refreshes++; return { data: { rows: [{ id: 'first', question: 'First' }], stats: {} } } },
+        qualityStatus: async () => ({ data: {} }),
+        batchQuality: () => batch.promise,
+        runQualityNow: async () => { scans++ },
+      },
+    }, { kbs: [] })
+    await flush()
+    vm.toggleOne('first', true)
+    const pending = vm.bulkAction('review', '')
+    assert.equal(vm.submitting, true)
+    if (change === 'unmount') close()
+    if (change === 'switch tenant') auth.effectiveTenantId = 8
+    if (change === 'change header') header = '8'
+    batch.resolve({ data: [{ state: 'updated' }] })
+    await pending
+    assert.equal(scans, change === 'same tenant' ? 1 : 0)
+    assert.equal(refreshes, change === 'same tenant' ? 2 : 1)
+  })
+}
+
+for (const switchLibrary of [false, true]) {
+  test('deep analysis refresh keeps selection and latest form: switch library ' + switchLibrary, async t => {
+    const refreshed = deferred()
+    let reads = 0
+    const row = { id: 'first', question: 'First', review: { library_id: 'default' } }
+    const { vm } = fixture(t).component(new URL('./OctoQualitySplitView.vue', import.meta.url), {
+      'vue-router': { useRoute: () => reactive({ query: {} }), useRouter: () => ({}) },
+      '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7 }) },
+      'tdesign-vue-next': { MessagePlugin: { success() {} } },
+      '@/api/octo-business': {
+        listQuality: () => ++reads === 1 ? Promise.resolve({ data: { rows: [row], stats: {} } }) : refreshed.promise,
+        qualityStatus: async () => ({ data: {} }),
+        listContacts: async () => ({ data: [] }),
+        analyzeQuality: async () => ({ data: { finding: { title: 'Evidence', reason: 'Verified' } } }),
+      },
+    }, { kbs: [{ id: 'default', name: 'Docs' }, { id: 'chosen', name: 'Chosen' }] })
+    await flush()
+    vm.analyzeKbId = 'chosen'
+    const pending = vm.runDeepAnalyze()
+    await flush()
+    assert.equal(reads, 2)
+    assert.equal(vm.deepDraft.finding.title, 'Evidence')
+    assert.equal(vm.newIssue.note, 'Verified')
+    vm.newIssue.title = 'Operator edit'
+    if (switchLibrary) vm.analyzeKbId = 'default'
+    refreshed.resolve({ data: { rows: [{ ...row, review: { library_id: 'server', title: 'Older title' } }], stats: {} } })
+    await pending
+    assert.equal(vm.newIssue.title, 'Operator edit')
+    assert.equal(vm.activeId, 'first')
+    assert.equal(vm.analyzeKbId, switchLibrary ? 'default' : 'chosen')
+    if (switchLibrary) assert.equal(vm.deepDraft, null)
+    else assert.equal(vm.effectiveFinding.title, 'Evidence')
+    assert.equal(vm.analyzing, false)
+  })
+}

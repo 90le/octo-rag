@@ -65,6 +65,7 @@
     :agent-id="grantAgentId" @close="showSkillCollections = false" @changed="syncInstalledSkills(true, true)" />
 
   <SettingDrawer
+    v-if="visible && canInstallSkills"
     v-model:visible="showSkillProgress"
     :title="skillProgressTitle"
     :description="skillProgressDesc"
@@ -76,13 +77,13 @@
     :hide-footer="true"
   >
     <SandboxSkillsPanel
-      v-if="showSkillProgress && skillProgressRecord && skillProgressId"
+      v-if="visible && canInstallSkills && showSkillProgress && skillProgressRecord && skillProgressId"
       :record="skillProgressRecord"
       mode="list"
       hide-add
       :focus-skill-id="skillProgressId"
       @updated="onSkillProgressUpdated"
-      @skills-changed="onSkillProgressChanged"
+      @skills-changed="onSkillProgressUpdated"
     />
   </SettingDrawer>
 
@@ -361,7 +362,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener(AGENT_EDITOR_FOCUS_SECTION_EVENT, onAgentEditorFocusSection)
   ++editorInitializationGeneration
-  ++skillRequest
+  resetSkillManagement()
   stopCatalogPoll()
   clearFieldHighlight()
   clearPromptPopups()
@@ -514,7 +515,8 @@ watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], ()
 const canEnableSkills = computed(() =>
   hostOnly.value || hasPromptOption.value || hasSandboxSelected.value || namedSandboxConfigs().length === 1 || !!grantAgentId.value,
 );
-const canInstallSkills = computed(() => !props.readOnly && authStore.hasRole('admin'));
+const canInstallSkills = computed(() => !props.readOnly && authStore.hasRole('admin') &&
+  (!editorAgent.value?.tenant_id || editorAgent.value.tenant_id === authStore.effectiveTenantId));
 
 const catalogSkillRows = computed<CatalogSkillRow[]>(() => {
   const sandboxId = skillTargetId.value
@@ -644,9 +646,11 @@ function autoBindSoleSandbox() {
 }
 
 function openSkillSettings() {
+  if (!props.visible || !canInstallSkills.value) return
   const configId = skillTargetId.value
+  const current = skillManagementGuard(configId)
   modalShell.requestClose(() => {
-    void router.push(toolboxLocation('skills', configId || undefined))
+    if (current()) void router.push(toolboxLocation('skills', configId || undefined))
   })
 }
 
@@ -669,23 +673,43 @@ function installOnCurrentSandbox(skill: CatalogSkillRow, configId: string) {
   return (skill.installations || []).find((row) => row.sandbox_config_id === configId)
 }
 
+let skillScope = 0
+let progressRequest = 0
+function resetSkillManagement() {
+  ++skillScope
+  ++skillRequest
+  installingCatalogId.value = ''
+  showSkillProgress.value = false
+  skillProgressRecord.value = null
+  skillProgressId.value = ''
+  skillProgressTitle.value = ''
+}
+
+// An editor or sandbox can change away and back while a request is in flight.
+// Keep the visit counter separate from routine catalog refreshes.
+function skillManagementGuard(configId: string) {
+  const visit = editorInitializationGeneration
+  const scope = skillScope
+  return () => visit === editorInitializationGeneration && scope === skillScope &&
+    props.visible && canInstallSkills.value && configId === skillTargetId.value
+}
+
 async function openSkillInstallProgress(skill: CatalogSkillRow) {
   const configId = skillTargetId.value
-  const record = sandboxRecordById(configId)
-  if (!record) {
-    openSkillSettings()
-    return
-  }
+  const current = skillManagementGuard(configId)
+  if (!current()) return
+  const request = ++progressRequest
+  if (!sandboxRecordById(configId)) return openSkillSettings()
   let inst = installOnCurrentSandbox(skill, configId)
   if (!inst?.skill_id) {
     await syncInstalledSkills(true)
-    const latest = catalogSkillRows.value.find((row) => row.id === skill.id)
+    if (!current() || request !== progressRequest) return
+    const latest = catalogSkillRows.value.find(row => row.id === skill.id)
     inst = latest ? installOnCurrentSandbox(latest, configId) : undefined
   }
-  if (!inst?.skill_id) {
-    openSkillSettings()
-    return
-  }
+  const record = sandboxRecordById(configId)
+  if (!record) return
+  if (!inst?.skill_id) return openSkillSettings()
   skillProgressRecord.value = record
   skillProgressId.value = inst.skill_id
   skillProgressTitle.value = skill.name
@@ -693,11 +717,8 @@ async function openSkillInstallProgress(skill: CatalogSkillRow) {
 }
 
 function onSkillProgressUpdated() {
-  void syncInstalledSkills(true)
-}
-
-function onSkillProgressChanged() {
-  void syncInstalledSkills(true)
+  if (props.visible && canInstallSkills.value && showSkillProgress.value &&
+      skillProgressRecord.value?.id === skillTargetId.value) void syncInstalledSkills(true)
 }
 
 function pruneSelectedSkills(config = formData.value.config) {
@@ -743,11 +764,14 @@ async function syncInstalledSkills(force = false, preserveSelection = false) {
 
 async function installCatalogToCurrent(skill: CatalogSkillRow) {
   const configId = skillTargetId.value
-  if (!props.visible || !configId || installingCatalogId.value || (!canInstallSkillRow(skill) && !canUpgradeSkillRow(skill))) return
+  const current = skillManagementGuard(configId)
+  if (!current() || !sandboxRecordById(configId) || installingCatalogId.value ||
+      (!canInstallSkillRow(skill) && !canUpgradeSkillRow(skill))) return
   installingCatalogId.value = skill.id
   const upgrading = installsAnUpgrade(skill)
   try {
     const res = await installSkillCatalog(skill.id, [configId])
+    if (!current()) return
     const failed = Object.keys(res?.data?.errors || {}).length
     if (failed > 0) {
       MessagePlugin.warning(t('settings.skills.installPartial', { failed }))
@@ -756,9 +780,9 @@ async function installCatalogToCurrent(skill: CatalogSkillRow) {
     }
     await syncInstalledSkills(true)
   } catch (e: any) {
-    MessagePlugin.error(e?.message || t('settings.sandbox.skillUploadFailed'))
+    if (current()) MessagePlugin.error(e?.message || t('settings.sandbox.skillUploadFailed'))
   } finally {
-    installingCatalogId.value = ''
+    if (current()) installingCatalogId.value = ''
   }
 }
 // 空间内的具名沙箱后端配置。始终包含当前已选中的那份，即使它已被删除——
@@ -1957,6 +1981,7 @@ let revisitingAgentMode = false;
 
 async function initializeEditor(val: boolean, latest?: CustomAgent) {
   const generation = ++editorInitializationGeneration;
+  resetSkillManagement();
   externalChange.value = '';
   reloading.value = false;
   reloadedAgent.value = latest ?? null;
@@ -2163,9 +2188,6 @@ async function initializeEditor(val: boolean, latest?: CustomAgent) {
     clearFieldHighlight();
     agentIMChannelCount.value = 0;
     agentEmbedChannelCount.value = 0;
-    showSkillProgress.value = false;
-    skillProgressRecord.value = null;
-    skillProgressId.value = '';
   }
 }
 watch(() => props.visible, visible => initializeEditor(visible), { immediate: true });
@@ -2324,6 +2346,12 @@ watch(() => formData.value.config.sandbox_config_id, async () => {
   if (!props.visible) return
   await syncInstalledSkills()
 })
+
+watch([
+  () => props.visible, () => props.agent?.id, () => editorAgent.value?.id, canInstallSkills,
+  () => authStore.effectiveTenantId, () => authStore.user?.id, () => authStore.currentTenantRole,
+  skillTargetId, () => sandboxRecordById(skillTargetId.value)?.id,
+], resetSkillManagement, { flush: 'sync' })
 
 let catalogPollTimer: number | null = null
 

@@ -310,3 +310,8 @@ test('read-only agent prompts and memory cannot mutate settings or insert HTML',
   assert.match(source, /@keydown.capture="onPromptKeydown"/)
   assert.doesNotMatch(source, /textarea\.addEventListener/)
 })
+
+test('skill progress mounts its management panel only in a visible authorized editor', () => {
+  assert.match(source, /<SettingDrawer\s+v-if="visible && canInstallSkills"/)
+  assert.match(source, /<SandboxSkillsPanel\s+v-if="visible && canInstallSkills && showSkillProgress && skillProgressRecord && skillProgressId"/)
+})

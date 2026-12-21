@@ -27,6 +27,7 @@ function fixture() {
   const document = { activeElement: new HTMLElement(), querySelectorAll: () => overlays }
   const errors: unknown[][] = []
   const ui = vue.reactive({ showSettingsModal: false })
+  const permission = vue.reactive({ admin: true })
   const resources = {
     agentTypePresets: [], promptTemplates: null, storageStatus: [], skillCatalog: [],
     parserEngines: [
@@ -53,7 +54,7 @@ function fixture() {
       MessagePlugin: { success() {}, error() {}, warning(message: string) { warnings.push(message) } },
     },
     '@/stores/ui': { useUIStore: () => ui },
-    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7, hasRole: () => true }) },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 7, hasRole: () => permission.admin }) },
     '@/stores/organization': { useOrganizationStore: () => ({ sharedKnowledgeBases: [] }) },
     '@/stores/chatResources': { useChatResourcesStore: () => chat },
     '@/stores/editorResources': { useEditorResourcesStore: () => resources },
@@ -117,7 +118,7 @@ function fixture() {
   function escape(flags = {}) {
     window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', ...flags }))
   }
-  return { shell, escape, document, HTMLElement, overlays, mount, dialogs, resources, chat, ui, warnings, navigations, api: modules['@/api/agent'], emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
+  return { shell, escape, document, HTMLElement, overlays, mount, dialogs, resources, chat, ui, warnings, navigations, api: modules['@/api/agent'], skills: modules['@/api/skill'], permission, emit: modules['@/utils/assistantDataChange'].emitAssistantDataChange }
 }
 
 test('Escape follows opening order and restores each trigger after the DOM update', async t => {
@@ -715,4 +716,84 @@ test('prompt keyboard delegation follows replaced textareas and releases pending
   vm.handleIntentPromptInput()
   unmount()
   t.mock.timers.tick(100)
+})
+
+async function skillEditor(t: { after: (fn: () => void) => void }) {
+  const f = fixture()
+  const props = editableAgent()
+  Object.assign(props.agent.config, { sandbox_config_id: 'box-a', agent_mode: 'smart-reasoning' })
+  Object.assign(f.chat, { sandboxConfigs: [{ id: 'box-a', name: 'A' }, { id: 'box-b', name: 'B' }] })
+  const { vm, unmount } = f.mount('../views/agent/AgentEditorModal.vue', props)
+  t.after(unmount)
+  await settle()
+  const skill = { id: 'skill', name: 'Tool', installations: [{ sandbox_config_id: 'box-a', skill_id: 'installed-a' }] }
+  return { ...f, vm, props, skill }
+}
+
+test('missing installation ID cannot open the previous sandbox or navigate after a read-only reopen', async t => {
+  const f = await skillEditor(t)
+  let finish!: () => void
+  f.resources.ensureSkills = () => new Promise<void>(resolve => { finish = resolve })
+  const stale = f.vm.openSkillInstallProgress({ ...f.skill, installations: [] })
+  f.props.visible = false
+  await settle()
+  f.resources.ensureSkills = async () => {}
+  f.props.agent.id = 'another'
+  f.props.readOnly = true
+  f.props.visible = true
+  await settle()
+  f.vm.skillCatalog = [f.skill]
+  finish()
+  await stale
+  await f.vm.openSkillInstallProgress(f.skill)
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.vm.skillProgressRecord, null)
+  assert.equal(f.vm.skillProgressId, '')
+  assert.equal(f.navigations.length, 0)
+  assert.equal(f.dialogs.length, 0)
+})
+
+test('sandbox progress closes on revocation and cannot revive on a switch away and back', async t => {
+  const f = await skillEditor(t)
+  await f.vm.openSkillInstallProgress(f.skill)
+  assert.equal(f.vm.showSkillProgress, true)
+  assert.equal(f.vm.skillProgressId, 'installed-a')
+  f.permission.admin = false
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.vm.skillProgressRecord, null)
+  f.permission.admin = true
+  assert.equal(f.vm.showSkillProgress, false)
+  let finish!: () => void
+  f.resources.ensureSkills = () => new Promise<void>(resolve => { finish = resolve })
+  const stale = f.vm.openSkillInstallProgress({ ...f.skill, installations: [] })
+  f.vm.formData.config.sandbox_config_id = 'box-b'
+  f.vm.formData.config.sandbox_config_id = 'box-a'
+  f.resources.ensureSkills = async () => {}
+  f.vm.skillCatalog = [f.skill]
+  finish()
+  await stale
+  assert.equal(f.vm.showSkillProgress, false)
+  assert.equal(f.navigations.length, 0)
+  assert.equal(f.dialogs.length, 0)
+})
+
+test('late install completion cannot refresh another sandbox or release its active install', async t => {
+  const f = await skillEditor(t)
+  const finish: Array<() => void> = []
+  f.skills.installSkillCatalog = () => new Promise(resolve => finish.push(() => resolve({ data: {} })))
+  const previous = f.vm.installCatalogToCurrent({ id: 'old', installed: false })
+  assert.equal(f.vm.installingCatalogId, 'old')
+  f.vm.formData.config.sandbox_config_id = 'box-b'
+  await settle()
+  const current = f.vm.installCatalogToCurrent({ id: 'new', installed: false })
+  let refreshes = 0
+  f.resources.ensureSkills = async () => { refreshes++ }
+  finish[0]()
+  await previous
+  assert.equal(refreshes, 0)
+  assert.equal(f.vm.installingCatalogId, 'new')
+  finish[1]()
+  await current
+  assert.equal(refreshes, 1)
+  assert.equal(f.vm.installingCatalogId, '')
 })
