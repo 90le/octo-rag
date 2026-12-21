@@ -114,7 +114,6 @@ export function useTypewriter(
   let revealCredit = 0;
   let raf: number | null = null;
   let lastTs = 0;
-  let lastRevealTs = 0;
   let initialized = false;
   let reduceMotion = false;
   let motionQuery: MediaQueryList | null = null;
@@ -149,7 +148,6 @@ export function useTypewriter(
       raf = null;
     }
     lastTs = 0;
-    lastRevealTs = 0;
   };
 
   const tick = (ts: number) => {
@@ -165,19 +163,12 @@ export function useTypewriter(
     }
 
     const dt = lastTs ? Math.min((ts - lastTs) / 1000, maxFrameSeconds) : 0;
-    // Coalesce updates to large Markdown documents at most once per 32 ms.
-    // Keep the first frame and the final catch-up independent of this guard.
-    if (target > 1024 && !getComplete() && lastRevealTs && ts - lastRevealTs < 32) {
-      raf = requestAnimationFrame(tick);
-      return;
-    }
     lastTs = ts;
     const limit = getComplete() ? Math.min(32, maxBacklog) : maxBacklog;
     if (target - typedLength.value > limit) {
       // Offsets are visible units. displayed restores whole citations.
       typedLength.value = target - limit;
       revealCredit = 0;
-      lastRevealTs = ts;
     }
     const remaining = target - typedLength.value;
     const cps = Math.min(maxCps, Math.max(minCps, remaining / drainSeconds));
@@ -186,7 +177,6 @@ export function useTypewriter(
     if (next > typedLength.value) {
       revealCredit = Math.max(0, revealCredit - (next - typedLength.value));
       typedLength.value = next;
-      lastRevealTs = ts;
     }
 
     raf = requestAnimationFrame(tick);
