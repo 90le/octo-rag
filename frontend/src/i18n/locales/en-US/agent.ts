@@ -352,7 +352,7 @@ export default {
       enabled: 'Agent enabled'
     },
     editor: {
-      assistantChanged: 'The assistant changed this agent. Reopen it to see the latest settings.',
+      assistantChanged: "The assistant changed this agent. Reload to see the latest settings.",
       assistantDeleted: 'The assistant deleted this agent.',
       reasoningEffortUnsupported: 'The selected model cannot think; every option except "Off" is ignored.',
       reasoningEffortAlwaysOn: 'The selected model always reasons and cannot be switched off; only the effort level can be changed.',
@@ -1649,20 +1649,21 @@ export default {
   agentEditor: {
     reloadChanged: 'Reload',
     changedElsewhere: 'This agent has changed. Reload to see the latest settings.',
-    savedPreview: 'This preview reflects the last saved settings. Unsaved changes are excluded.',
+    savedPreview: "This preview uses the last saved settings. Access and workspace policies are checked again at run time.",
     listFailed: 'Could not load the agent list. Please try again.',
     partialLoad: 'Some resources failed to load. Reopen the editor to retry.',
     saveSemantics: {
+      readOnly: "Read-only mode. You can view settings but cannot change them.",
       mixed: "Form fields here apply after clicking Save below; separate grants and external policies save immediately in their own dialogs.",
       instant: "Sharing changes on this tab take effect immediately and do not require clicking Save below.",
     },
     capabilityPreview: {
       title: "Effective capabilities by surface",
       loadFailed: "Failed to load effective capabilities",
-      imBaselineNote: "Shows the conservative baseline without per-channel IM grants. MCP is always disabled on IM.",
+      imBaselineNote: "This preview shows Octo IM without channel-specific grants. MCP is disabled in Octo IM. Other IM channels apply their own policies.",
       channels: {
         web: "Web",
-        im: "IM",
+        im: "Octo IM",
         embed: "Embed",
       },
       caps: {
@@ -1678,11 +1679,11 @@ export default {
       },
       reasons: {
         roleSwitch: "Disabled by role switch",
-        channelPolicy: "Not allowed on this surface",
+        channelPolicy: "Blocked by channel or workspace policy",
         imPolicy: "Requires independent IM channel grant",
         quickAnswerMode: "Only available in smart-reasoning mode",
         readOnlyShared: "Blocked on read-only shared agents",
-        missingSandbox: "No sandbox configured",
+        missingSandbox: "Sandbox not configured or unavailable",
       },
     },
     roles: {

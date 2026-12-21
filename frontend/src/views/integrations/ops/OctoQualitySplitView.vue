@@ -671,6 +671,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useOpsRequests } from './useOpsRequests'
@@ -700,6 +701,7 @@ import { defaultIssueKindForQA, opsScope, resolveScopeQuery } from './useOctoOps
 
 const props = defineProps<{ kbs: Array<{ id: string; name: string }> }>()
 const emit = defineEmits<{ 'open-settings': []; 'counts-stale': [] }>()
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const requests = useOpsRequests()
@@ -1098,7 +1100,7 @@ async function triggerScanNow() {
     clearTimeout(scanRefreshTimer)
     scanRefreshTimer = setTimeout(() => void load(), 3000)
   } catch {
-    MessagePlugin.error('启动 AI 扫描失败，请检查复核模型设置')
+    MessagePlugin.error(t('octoWorkspace.quality.scanFailed'))
   } finally {
     runningNow.value = false
   }
@@ -1343,7 +1345,7 @@ async function bulkAction(action: string, value: string) {
       try {
         await runQualityNow(false)
       } catch {
-        if (activeWorkspace()) MessagePlugin.warning('启动 AI 扫描失败，请检查复核模型设置')
+        if (activeWorkspace()) MessagePlugin.warning(t('octoWorkspace.quality.scanFailed'))
       }
       if (!activeWorkspace()) return
     }
@@ -1352,7 +1354,7 @@ async function bulkAction(action: string, value: string) {
     emit('counts-stale')
     await load()
   } catch {
-    if (activeWorkspace()) MessagePlugin.error('批量处理失败，请检查所选样本权限')
+    if (activeWorkspace()) MessagePlugin.error(t('octoWorkspace.quality.batchFailed'))
   } finally {
     submitting.value = false
   }
@@ -1412,7 +1414,7 @@ async function openAgentTriage() {
     triageSel.enableCreate = false
     triageSel.enqueueUnreviewed = res.data.unreviewed_ids.length > 0 || res.data.failed_ids.length > 0
   } catch {
-    if (current() && triageOpen.value) MessagePlugin.error('生成 AI Agent 分流方案失败')
+    if (current() && triageOpen.value) MessagePlugin.error(t('octoWorkspace.quality.triageFailed'))
   } finally {
     if (current()) triageLoading.value = false
   }

@@ -352,7 +352,7 @@ export default {
       enabled: 'エージェントを有効化しました'
     },
     editor: {
-      assistantChanged: 'アシスタントがこのエージェントを変更しました。最新の設定を確認するには、開き直してください。',
+      assistantChanged: "アシスタントがこのエージェントを変更しました。再読み込みすると最新の設定を確認できます。",
       assistantDeleted: 'アシスタントがこのエージェントを削除しました。',
       reasoningEffortUnsupported: '選択中のモデルは思考に対応していません。「オフ」以外は無視されます。',
       reasoningEffortAlwaysOn: '選択中のモデルは常に思考します。オフにはできず、強度のみ調整できます。',
@@ -1649,20 +1649,21 @@ export default {
   agentEditor: {
     reloadChanged: '再読み込み',
     changedElsewhere: 'このエージェントは更新されました。再読み込みすると最新の設定を確認できます。',
-    savedPreview: '前回保存した設定を表示しています。未保存の変更は反映されません。',
+    savedPreview: "最後に保存した設定を表示しています。実行時に権限とワークスペースのポリシーを再確認します。",
     listFailed: 'エージェント一覧を読み込めませんでした。もう一度お試しください。',
     partialLoad: '一部のリソースを読み込めませんでした。エディターを開き直して再試行してください。',
     saveSemantics: {
+      readOnly: "読み取り専用です。設定の変更はできません。",
       mixed: "このセクションの基本設定は下の「保存」で反映されます。個別の権限付与や外部ポリシーは各ダイアログで即時に保存されます。",
       instant: "このタブの共有設定の変更は即時に反映され、下の保存ボタンをクリックする必要はありません。",
     },
     capabilityPreview: {
       title: "チャネル別の有効機能プレビュー",
       loadFailed: "有効機能のプレビューを読み込めませんでした",
-      imBaselineNote: "個別の IM チャネル権限を含まない保守的なベースラインを表示します。MCP は IM で常に無効です。",
+      imBaselineNote: "個別のチャネル権限がない Octo IM のプレビューです。Octo IM では MCP が無効です。他の IM チャネルにはそれぞれのポリシーが適用されます。",
       channels: {
         web: "Web",
-        im: "IM",
+        im: "Octo IM",
         embed: "埋め込み",
       },
       caps: {
@@ -1678,11 +1679,11 @@ export default {
       },
       reasons: {
         roleSwitch: "ロール設定で無効化されています",
-        channelPolicy: "このチャネルでは許可されていません",
+        channelPolicy: "チャネルまたはワークスペースのポリシーで許可されていません",
         imPolicy: "IM チャネルでの個別許可が必要です",
         quickAnswerMode: "スマート推論モードでのみ利用可能です",
         readOnlyShared: "読み取り専用共有エージェントでは利用できません",
-        missingSandbox: "サンドボックスが未設定です",
+        missingSandbox: "サンドボックスが未設定か利用できません",
       },
     },
     roles: {

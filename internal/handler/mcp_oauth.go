@@ -81,10 +81,10 @@ func mcpOAuthPrincipalsFromContext(ctx *gin.Context) (tokenPrincipal types.Princ
 
 type mcpOAuthAuthorizeRequest struct {
 	// RedirectURI is the absolute backend callback URL registered with the
-	// authorization server (e.g. https://host/api/v1/mcp-services/oauth/callback).
-	RedirectURI string `json:"redirect_uri"`
+	// authorization server, ending in /api/v1/mcp-oauth/callback.
+	RedirectURI string `json:"redirect_uri" validate:"required"`
 	// FrontendRedirect is where the callback bounces the browser when done
-	// (e.g. the MCP settings page). Optional; defaults to "/".
+	// It defaults to the application root, including any configured prefix.
 	FrontendRedirect string `json:"frontend_redirect"`
 }
 
@@ -92,15 +92,18 @@ type mcpOAuthAuthorizeRequest struct {
 //
 // AuthorizeURL godoc
 // @Summary      发起 MCP OAuth 授权
-// @Description  对使用 OAuth 的 MCP 服务执行发现与动态客户端注册，返回浏览器应跳转的授权地址（当前用户维度）
+// @Description  返回当前用户的授权地址和本次尝试 ID。redirect_uri 必须以 /api/v1/mcp-oauth/callback 结尾，协议和主机须匹配 APP_EXTERNAL_URL。未配置时仅接受与回环 Origin 一致的地址。
 // @Tags         MCP服务
 // @Accept       json
 // @Produce      json
 // @Param        id       path      string                    true  "MCP 服务 ID"
-// @Param        request  body      map[string]interface{}    true  "{redirect_uri: string, frontend_redirect?: string}"
-// @Success      200      {object}  map[string]interface{}    "{authorization_url: string, authorization_attempt: string}"
-// @Failure      400      {object}  errors.AppError
+// @Param        request  body      mcpOAuthAuthorizeRequest true "授权回调地址"
+// @Success      200      {object}  handler.DataResponse{data=object{authorization_url=string,authorization_attempt=string}} "授权链接和本次尝试 ID"
+// @Failure      400      {object}  object{success=boolean,error=errors.AppError}
 // @Security     Bearer
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "需要有效身份"
+// @Failure      404 {object} object{success=boolean,error=errors.AppError} "MCP 服务不存在"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "无法发起授权"
 // @Router       /mcp-services/{id}/oauth/authorize-url [post]
 func (h *MCPOAuthHandler) AuthorizeURL(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -332,7 +335,9 @@ func (h *MCPOAuthHandler) Callback(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string                  true  "MCP 服务 ID"
 // @Param        authorization_attempt  query  string  false  "本次授权尝试 ID；传入后不会接受历史 Token"
-// @Success      200  {object}  map[string]interface{}  "{authorized: bool, state: string, refresh_available: bool, expires_at?: string}"
+// @Success      200 {object} handler.DataResponse{data=mcp.OAuthAuthorizationStatus} "传入尝试 ID 时，data 仅含 authorized 和 state，后者为 pending 或 authorized"
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "需要有效身份"
+// @Failure      500 {object} object{success=boolean,error=errors.AppError} "无法查询授权状态"
 // @Security     Bearer
 // @Router       /mcp-services/{id}/oauth/status [get]
 func (h *MCPOAuthHandler) Status(c *gin.Context) {

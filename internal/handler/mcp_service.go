@@ -832,15 +832,15 @@ func (h *MCPServiceHandler) SetMCPToolApproval(c *gin.Context) {
 }
 
 type resolveToolApprovalBody struct {
-	Decision     string          `json:"decision" binding:"required"` // approve | reject
+	Decision     string          `json:"decision" binding:"required" enums:"approve,reject"` // approve | reject
 	ModifiedArgs json.RawMessage `json:"modified_args"`
 	Reason       string          `json:"reason"`
 	// AllowInSession, on approve, also allows later calls of the same kind
 	// in the session, when the prompt offered that.
 	AllowInSession bool `json:"allow_in_session"`
 	// Scope and Access are only read by Lite host command approvals.
-	Scope  string `json:"scope"`
-	Access string `json:"access"`
+	Scope  string `json:"scope" enums:"once,session"`
+	Access string `json:"access" enums:"read,write"`
 }
 
 func toolApprovalDecision(body resolveToolApprovalBody) (approval.Decision, error) {
@@ -888,17 +888,19 @@ func authorizeHostOptions(c *gin.Context, scope, access string) bool {
 //
 // ResolveToolApproval godoc
 // @Summary      处理 MCP 工具调用待审批请求
-// @Description  用户审批通过或驳回一次工具调用（用于 Agent 阻塞等待审批的场景）
+// @Description  用户审批通过或驳回一次工具调用。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。
 // @Tags         MCP服务
 // @Accept       json
 // @Produce      json
 // @Param        pending_id  path      string                  true  "待审批记录 ID"
-// @Param        request     body      map[string]interface{}  true  "{decision: \"approve\"|\"reject\", reason?: string, modified_args?: object, allow_in_session?: bool}"
-// @Success      200         {object}  map[string]interface{}  "审批结果"
-// @Failure      400         {object}  errors.AppError         "请求参数错误"
-// @Failure      404         {object}  errors.AppError         "待审批记录不存在"
+// @Param        request body resolveToolApprovalBody true "审批决定及可选的宿主审批参数"
+// @Success      200         {object}  object{success=boolean,resumed=boolean}  "已处理，resumed 表示已请求恢复"
+// @Failure      400         {object}  object{success=boolean,error=errors.AppError}         "请求参数错误"
+// @Failure      404         {object}  object{success=boolean,error=errors.AppError}         "待审批记录不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "缺少有效身份"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "宿主审批需要直接登录的 Web 身份"
 // @Router       /agent/tool-approvals/{pending_id} [post]
 func (h *MCPServiceHandler) ResolveToolApproval(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -989,7 +991,7 @@ func (h *MCPServiceHandler) finishResolve(c *gin.Context, pendingID string, res 
 }
 
 type resolveAgentPromptBody struct {
-	Kind     string          `json:"kind" binding:"required"`
+	Kind     string          `json:"kind" binding:"required" enums:"ask_user,tool_approval,page_action"`
 	Response json.RawMessage `json:"response" binding:"required"`
 }
 
@@ -998,7 +1000,7 @@ type resolveAgentPromptBody struct {
 // @Description  回答 Agent 运行中发起的交互（ask_user 提问、工具审批，或由浏览器自动应答的页面读写）。
 // @Description  kind 须与交互一致，response 为该类型的回答 JSON（不接受未知字段）：
 // @Description  ask_user 为 {selected?, values?, text?, declined?}；
-// @Description  tool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool}；
+// @Description  tool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool, scope?: once|session, access?: read|write}。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。
 // @Description  page_action 为 {declined?, error?, location?, snapshot?, applied?: [{ref, label?, summary?}],
 // @Description  stayed?, return_path?}。
 // @Description  返回 resumed=true 表示挂起的运行已请求恢复（自动化由调度器恢复），客户端需携带 resume_pending_id 重新接入该消息的事件流
@@ -1006,12 +1008,14 @@ type resolveAgentPromptBody struct {
 // @Accept       json
 // @Produce      json
 // @Param        prompt_id  path      string                  true  "交互 ID（事件中的 pending_id）"
-// @Param request body map[string]interface{} true "{kind: \"ask_user\"|\"tool_approval\"|\"page_action\", response: object}"
-// @Success      200        {object}  map[string]interface{}  "{success: true, resumed: bool}"
-// @Failure      400        {object}  errors.AppError         "回答不合法或交互已结束"
-// @Failure      404        {object}  errors.AppError         "交互不存在"
+// @Param        request body resolveAgentPromptBody true "响应内容须与原交互类型一致"
+// @Success      200        {object}  object{success=boolean,resumed=boolean}  "已处理，resumed 表示已请求恢复"
+// @Failure      400        {object}  object{success=boolean,error=errors.AppError}         "回答不合法或交互已结束"
+// @Failure      404        {object}  object{success=boolean,error=errors.AppError}         "交互不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
+// @Failure      401 {object} object{success=boolean,error=errors.AppError} "缺少有效身份"
+// @Failure      403 {object} object{success=boolean,error=errors.AppError} "宿主审批需要直接登录的 Web 身份"
 // @Router       /agent/prompts/{prompt_id} [post]
 func (h *MCPServiceHandler) ResolveAgentPrompt(c *gin.Context) {
 	ctx := c.Request.Context()

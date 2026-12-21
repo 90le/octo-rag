@@ -187,7 +187,7 @@ func (h *WikiPageHandler) wikiPageLinks(ctx context.Context, kbID string, pages 
 
 // ListPages godoc// ListPages godoc
 // @Summary      List wiki pages
-// @Description  List wiki pages with optional filtering and pagination
+// @Description  List wiki pages with optional filtering and pagination. Only authorized maintainers can request drafts or archived pages.
 // @Tags         Wiki
 // @Produce      json
 // @Param        kb_id      path      string  true   "Knowledge base ID"
@@ -202,6 +202,7 @@ func (h *WikiPageHandler) wikiPageLinks(ctx context.Context, kbID string, pages 
 // @Success      200  {object}  types.WikiPageListResponse
 // @Failure      400  {object}  errors.AppError
 // @Security     Bearer
+// @Failure      403 {object} WikiErrorResponse "A non-public status requires Wiki management permission"
 // @Router       /knowledgebase/{kb_id}/wiki/pages [get]
 func (h *WikiPageHandler) ListPages(c *gin.Context) {
 	kbID, _, err := h.validateWikiKB(c)
@@ -699,7 +700,7 @@ func (h *WikiPageHandler) UpdatePage(c *gin.Context) {
 // ListRevisions godoc
 // @Summary      List wiki page revisions
 // @Description  Returns the stored historical snapshots for a page, newest
-// @Description  first (content omitted), plus the current version. Passing
+// @Description  first (content omitted), plus the current version. Readers can only see published revisions of currently published pages. Passing
 // @Description  `version` returns that single snapshot with full content.
 // @Description  `content_version` keeps this list envelope and includes that
 // @Description  one revision's content.
@@ -921,11 +922,12 @@ func (h *WikiPageHandler) DeletePage(c *gin.Context) {
 // @Description  live in wiki_pages.content was replaced with this structured
 // @Description  response so a KB with tens of thousands of pages no longer
 // @Description  materializes megabytes of TEXT on every index open.
+// @Description  Readers only see published entries. Draft introductions and hidden parent slugs are omitted before returning the page.
 // @Tags         Wiki
 // @Produce      json
 // @Param        kb_id   path   string  true   "Knowledge base ID"
 // @Param        types   query  string  false  "Comma-separated page types (default: all content types)"
-// @Param        limit   query  int     false  "Per-group window size, 1-200 (default 50)"
+// @Param        limit   query  int     false  "Per-group window size" minimum(1) maximum(200) default(50)
 // @Param        cursor  query  string  false  "Opaque offset cursor from previous response"
 // @Success      200  {object}  types.WikiIndexResponse
 // @Security     Bearer
@@ -979,6 +981,7 @@ const (
 
 // GetGraph godoc
 // @Summary      Get wiki link graph
+// @Description  For readers, only published nodes and their visible relationships contribute to totals, ranking and traversal.
 // @Description  Returns a slice of the wiki link graph for visualization. Supports
 // @Description  `mode=overview` (top-N most-connected pages, default) and
 // @Description  `mode=ego` (BFS neighborhood of a center slug) to keep response
@@ -993,6 +996,7 @@ const (
 // @Param        limit   query int     false  "Max nodes to return (default 500, max 2000)"
 // @Success      200  {object}  types.WikiGraphData
 // @Security     Bearer
+// @Failure      404 {object} WikiErrorResponse "Ego center missing or not visible"
 // @Router       /knowledgebase/{kb_id}/wiki/graph [get]
 func (h *WikiPageHandler) GetGraph(c *gin.Context) {
 	kbID, _, err := h.validateWikiKB(c)
@@ -1211,14 +1215,17 @@ func (h *WikiPageHandler) UpdateIssueStatus(c *gin.Context) {
 
 // SearchPages godoc
 // @Summary      Search wiki pages
-// @Description  Full-text search over wiki pages
+// @Description  Search published pages only. PostgreSQL supports case-insensitive POSIX patterns. SQLite treats the query as literal text.
 // @Tags         Wiki
 // @Produce      json
 // @Param        kb_id  path   string  true   "Knowledge base ID"
 // @Param        q      query  string  true   "Search query"
-// @Param        limit  query  int     false  "Max results (default 10)"
-// @Success      200  {array}  types.WikiPage
+// @Param        limit  query  int     false  "Max results, capped at 50" default(10) maximum(50)
+// @Success      200 {object} object{pages=[]types.WikiPage} "Ranked published pages"
+// @Failure      400 {object} WikiErrorResponse "Missing query, invalid regular expression or unavailable Wiki"
+// @Failure      500 {object} WikiErrorResponse "Search failed"
 // @Security     Bearer
+// @Security     ApiKeyAuth
 // @Router       /knowledgebase/{kb_id}/wiki/search [get]
 func (h *WikiPageHandler) SearchPages(c *gin.Context) {
 	kbID, _, err := h.validateWikiKB(c)
@@ -1276,13 +1283,13 @@ type WikiSearchHit struct {
 
 // SearchPagesAcross godoc
 // @Summary      Cross-KB wiki search
-// @Description  Cross-KB wiki search using the same POSIX regex ranking as single-KB wiki search
+// @Description  Search published pages in authorized Wikis with the same query semantics as single-KB search. Invalid PostgreSQL regular expressions return 400.
 // @Tags         Wiki
 // @Accept       json
 // @Produce      json
 // @Param        request  body  SearchWikiRequest  true  "Wiki search request"
 // @Success      200  {object}  handler.DataResponse{data=[]handler.WikiSearchHit}
-// @Failure      400  {object}  errors.AppError
+// @Failure      400  {object}  object{success=boolean,error=errors.AppError}
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /wiki-search [post]

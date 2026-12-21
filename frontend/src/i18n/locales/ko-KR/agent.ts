@@ -191,20 +191,21 @@ export default {
   agentEditor: {
     reloadChanged: '다시 불러오기',
     changedElsewhere: '에이전트가 변경되었습니다. 최신 설정을 확인하려면 다시 불러오세요.',
-    savedPreview: '마지막으로 저장한 설정을 표시합니다. 저장하지 않은 변경 사항은 반영되지 않습니다.',
+    savedPreview: "마지막으로 저장한 설정을 표시합니다. 실행할 때 권한과 워크스페이스 정책을 다시 확인합니다.",
     listFailed: '에이전트 목록을 불러오지 못했습니다. 다시 시도하세요.',
     partialLoad: '일부 리소스를 불러오지 못했습니다. 편집기를 다시 열어 재시도하세요.',
     saveSemantics: {
+      readOnly: "읽기 전용 모드입니다. 설정을 볼 수 있지만 변경할 수 없습니다.",
       mixed: "이 섹션의 기본 설정은 아래 '저장'을 눌러야 적용됩니다. 별도의 권한 부여나 외부 정책은 각 대화상자에서 즉시 저장됩니다.",
       instant: "이 탭의 공유 설정 변경 사항은 즉시 적용되며 아래 저장 버튼을 누를 필요가 없습니다.",
     },
     capabilityPreview: {
       title: "채널별 유효 기능 미리보기",
       loadFailed: "유효 기능 미리보기를 불러오지 못했습니다",
-      imBaselineNote: "개별 IM 채널 권한을 제외한 보수적 기준선을 표시합니다. MCP는 IM에서 항상 비활성화됩니다.",
+      imBaselineNote: "채널별 권한이 없는 Octo IM의 미리보기입니다. Octo IM에서는 MCP가 비활성화됩니다. 다른 IM 채널에는 각 채널의 정책이 적용됩니다.",
       channels: {
         web: "웹",
-        im: "IM",
+        im: "Octo IM",
         embed: "임베드",
       },
       caps: {
@@ -220,11 +221,11 @@ export default {
       },
       reasons: {
         roleSwitch: "역할 스위치로 비활성화됨",
-        channelPolicy: "이 채널 정책에서 허용되지 않음",
+        channelPolicy: "채널 또는 워크스페이스 정책에 따라 차단됨",
         imPolicy: "IM 채널에서 개별 권한 허용이 필요함",
         quickAnswerMode: "스마트 추론 모드에서만 사용 가능",
         readOnlyShared: "읽기 전용 공유 에이전트에서는 사용 불가",
-        missingSandbox: "샌드박스가 설정되지 않음",
+        missingSandbox: "샌드박스가 설정되지 않았거나 사용할 수 없음",
       },
     },
     roles: {
@@ -1984,7 +1985,7 @@ export default {
       capabilityUnconfigured: '미구성'
     },
     editor: {
-      assistantChanged: '어시스턴트가 이 에이전트를 변경했습니다. 최신 설정을 보려면 다시 여세요.',
+      assistantChanged: "어시스턴트가 이 에이전트를 변경했습니다. 최신 설정을 확인하려면 다시 불러오세요.",
       assistantDeleted: '어시스턴트가 이 에이전트를 삭제했습니다.',
       reasoningEffortUnsupported: '선택한 모델은 사고를 지원하지 않습니다. "끄기" 외의 옵션은 무시됩니다.',
       reasoningEffortAlwaysOn: '선택한 모델은 항상 사고하며 끌 수 없습니다. 강도만 조정할 수 있습니다.',

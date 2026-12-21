@@ -191,20 +191,21 @@ export default {
   agentEditor: {
     reloadChanged: '重新加载',
     changedElsewhere: '此智能体已被修改。重新加载可查看最新设置。',
-    savedPreview: '显示上次保存的配置，尚未保存的修改不会出现在此处。',
+    savedPreview: "仅显示上次保存的配置。执行时还会核验当前权限和工作区策略。",
     listFailed: '智能体列表加载失败，请重试。',
     partialLoad: '部分资源加载失败，重新打开编辑器可重试。',
     saveSemantics: {
+      readOnly: "只读模式，可查看设置，无法修改。",
       mixed: "基础配置需点击底部「保存」后生效；独立授权或外部策略在对应弹窗中单独保存并即时生效。",
       instant: "本页的共享权限变更会即时生效，无需再点击底部保存按钮。",
     },
     capabilityPreview: {
       title: "渠道生效能力预览",
       loadFailed: "无法加载生效能力预览",
-      imBaselineNote: "此处显示未绑定具体 IM 渠道独立授权时的保守基线；MCP 在 IM 渠道中始终关闭。",
+      imBaselineNote: "这里预览未绑定具体渠道的 Octo IM。Octo IM 不启用 MCP，其他 IM 渠道按各自策略处理。",
       channels: {
         web: "网页端",
-        im: "IM 渠道",
+        im: "Octo IM",
         embed: "嵌入页",
       },
       caps: {
@@ -220,11 +221,11 @@ export default {
       },
       reasons: {
         roleSwitch: "已被角色开关禁用",
-        channelPolicy: "当前渠道策略不允许",
+        channelPolicy: "当前渠道或工作区策略不允许",
         imPolicy: "需在 IM 渠道独立开启对应授权",
         quickAnswerMode: "仅在智能推理模式下可用",
         readOnlyShared: "只读共享智能体不可使用",
-        missingSandbox: "尚未配置沙箱环境",
+        missingSandbox: "沙箱未配置或暂时不可用",
       },
     },
     roles: {
@@ -1984,7 +1985,7 @@ export default {
       capabilityUnconfigured: '未配置'
     },
     editor: {
-      assistantChanged: '助手已修改此智能体，请重新打开以查看最新设置。',
+      assistantChanged: "助手已修改此智能体。重新加载可查看最新设置。",
       assistantDeleted: '助手已删除此智能体。',
       reasoningEffortUnsupported: '当前所选模型不支持思考，除「关闭」外的选项将被忽略。',
       reasoningEffortAlwaysOn: '当前所选模型始终开启思考，无法关闭，只能调整思考强度。',

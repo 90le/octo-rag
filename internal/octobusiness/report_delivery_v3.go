@@ -510,6 +510,22 @@ func (h *Handler) CreateAdhocReportRun(c *gin.Context) {
 
 // ListAllReportRuns lists tenant-wide report runs (scheduled + ad-hoc) with
 // per-target delivery receipts attached.
+// @Summary      分页读取工作区运营报告与投递回执
+// @Description  限当前工作区管理员。按 due_at 和 id 倒序。total 为筛选后的总数，attention_total 为整个工作区处于 pending、failed、uncertain 的总数。失活的投递在对账前显示为 uncertain，不可自动重发。
+// @Tags         知识运营
+// @Produce      json
+// @Param        status query string false "按实际投递状态过滤"
+// @Param        schedule_id query string false "订阅 ID，adhoc 表示按需报告"
+// @Param        page query int false "页码，从 1 开始" minimum(1) maximum(100000) default(1)
+// @Param        page_size query int false "未提供 limit 时采用的页大小" minimum(1) maximum(200)
+// @Param        limit query int false "优先于 page_size，两者均省略时返回最多 100 条" minimum(1) maximum(200) default(100)
+// @Param        offset query int false "优先于页码，省略时按页码和页大小计算" minimum(0) maximum(20000000)
+// @Success      200 {object} object{success=boolean,data=[]ReportRunViewV3,total=integer,attention_total=integer,offset=integer,limit=integer} "同一读取快照中的分页结果"
+// @Failure      400 {object} object{success=boolean,error=string} "分页参数无效"
+// @Failure      403 {object} object{success=boolean,error=string} "需要工作区管理权限"
+// @Failure      500 {object} object{success=boolean,error=string} "读取失败"
+// @Security     Bearer
+// @Router       /octo/business/report-runs [get]
 func (h *Handler) ListAllReportRuns(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {

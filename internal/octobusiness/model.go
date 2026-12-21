@@ -102,7 +102,7 @@ type Issue struct {
 	ReporterName     string     `json:"reporter_name"`
 	MessageID        string     `json:"message_id"`
 	OriginalMessage  string     `json:"original_message"`
-	Attachments      types.JSON `json:"attachments" gorm:"type:json"`
+	Attachments      types.JSON `json:"attachments" gorm:"type:json" swaggertype:"array,object"`
 	OwnerUID         string     `json:"owner_uid"`
 	OwnerName        string     `json:"owner_name"`
 	Status           string     `json:"status"`

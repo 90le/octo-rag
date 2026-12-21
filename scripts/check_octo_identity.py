@@ -29,15 +29,15 @@ GUARD = f"github.repository == '{UPSTREAM}'"
 TITLE = "业问 · Octo RAG · 秒针"
 LOCAL_NAMES = {"zh-CN": "业问", "zh-TW": "業問"}
 
-# Preserve both previous floors for translated copy. Japanese and Korean
-# particles may be adjacent to the Latin product name without a space.
+# Minimum occurrences in each complete locale. Japanese and Korean particles
+# may be adjacent to the Latin product name without a space.
 LOCALES = {
-    "frontend/src/i18n/locales/zh-CN.ts": 25,
-    "frontend/src/i18n/locales/zh-TW.ts": 25,
-    "frontend/src/i18n/locales/en-US.ts": 25,
-    "frontend/src/i18n/locales/ja-JP.ts": 25,
-    "frontend/src/i18n/locales/ko-KR.ts": 25,
-    "frontend/src/i18n/locales/ru-RU.ts": 20,
+    "frontend/src/i18n/locales/zh-CN.ts": 53,
+    "frontend/src/i18n/locales/zh-TW.ts": 53,
+    "frontend/src/i18n/locales/en-US.ts": 90,
+    "frontend/src/i18n/locales/ja-JP.ts": 89,
+    "frontend/src/i18n/locales/ko-KR.ts": 88,
+    "frontend/src/i18n/locales/ru-RU.ts": 88,
 }
 
 BRAND_ASSETS = [
@@ -233,12 +233,20 @@ def rules():
         yield Rule("identity", f"本机目录授权品牌（{language}）", locale, "contains", [f"titleDenied: '{name}"])
         yield Rule("identity", f"登录产品名（{language}）", locale, "count", (rf"firstTime: '[^\n']*{name}", 1))
         yield Rule("identity", f"CLI 入口（{language}）", locale, "contains", [f"title: '{cli_title}'", "octo-rag"])
+        # The default IM preview describes Octo IM. Its MCP restriction
+        # must not be presented as a policy for every IM adapter.
+        domains = Path(locale).with_suffix("")
+        yield Rule("identity", f"Octo IM 预览与 MCP 范围（{language}）", domains / "agent.ts", "line",
+                   r"^\s*imBaselineNote:.*Octo IM.*MCP")
+        yield Rule("identity", f"团队模板的 Octo IM 绑定（{language}）", domains / "agentTeam.ts", "line",
+                   r"^\s*imBinding:.*Octo IM")
+        yield Rule("identity", f"投递核对所属的 Octo 会话（{language}）", domains / "octo.ts", "line",
+                   r"^\s*warning:.*Octo")
         ima_vendor = {"zh-CN": "腾讯", "zh-TW": "騰訊"}.get(language, "Tencent")
         yield Rule("identity", f"第三方服务与签名协议（{language}）", locale, "contains",
                    [f"ima: '{ima_vendor} IMA'", "X-WeKnora-Signature"])
         pattern = name if language in LOCAL_NAMES else r"(?<![A-Za-z0-9_])Octo(?![A-Za-z0-9_])"
-        minimum = floor if language in LOCAL_NAMES else floor + 4
-        yield Rule("identity", f"界面文案里的产品名（{language}）", locale, "count", (pattern, minimum))
+        yield Rule("identity", f"界面文案里的产品名（{language}）", locale, "count", (pattern, floor))
         yield Rule("identity", f"界面文案里的 Octo 字样（{language}）", locale, "count", (r"\bOcto\b", 4))
         yield Rule("identity", f"默认会话标题（{language}）", locale, "contains", [f"defaultChatTitle: '{name}'"])
     yield from kernel_brand_rules()

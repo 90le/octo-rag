@@ -197,6 +197,19 @@ func relayBody(c *gin.Context, dst any) bool {
 }
 
 // RelayTargets lists only safe fields of this workspace's registrations.
+// @Summary      分页读取工作区转询目标
+// @Description  限工作区管理员。按 ID 顺序返回。catalog=1 时返回目录信息，若计数跳过无效策略，warning 为 invalid_expert_policies，skipped_policies 表示跳过的策略数。
+// @Tags         知识运营
+// @Produce      json
+// @Param        catalog query string false "设为 1 时附带目录与关联智能体计数"
+// @Param        limit query int false "页大小" minimum(1) maximum(100) default(100)
+// @Param        offset query int false "起始偏移量" minimum(0) maximum(1000000) default(0)
+// @Success      200 {object} object{success=boolean,data=[]relaySummary{scope_ids=[]string,responsibility=string,agent_count=integer,name=string},offset=integer,limit=integer,total=integer,warning=string,skipped_policies=integer} "不返回原始规则"
+// @Failure      400 {object} object{error=string} "分页参数无效"
+// @Failure      403 {object} object{error=string} "需要工作区管理权限"
+// @Failure      500 {object} object{error=string} "读取失败"
+// @Security     Bearer
+// @Router       /octo/relay/targets [get]
 func (h *Handler) RelayTargets(c *gin.Context) {
 	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	if err != nil || offset < 0 || offset > 1000000 {

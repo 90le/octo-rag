@@ -463,7 +463,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -660,7 +682,7 @@
         },
         "/agent/prompts/{prompt_id}": {
             "post": {
-                "description": "回答 Agent 运行中发起的交互（ask_user 提问、工具审批，或由浏览器自动应答的页面读写）。\nkind 须与交互一致，response 为该类型的回答 JSON（不接受未知字段）：\nask_user 为 {selected?, values?, text?, declined?}；\ntool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool}；\npage_action 为 {declined?, error?, location?, snapshot?, applied?: [{ref, label?, summary?}],\nstayed?, return_path?}。\n返回 resumed=true 表示挂起的运行已请求恢复（自动化由调度器恢复），客户端需携带 resume_pending_id 重新接入该消息的事件流",
+                "description": "回答 Agent 运行中发起的交互（ask_user 提问、工具审批，或由浏览器自动应答的页面读写）。\nkind 须与交互一致，response 为该类型的回答 JSON（不接受未知字段）：\nask_user 为 {selected?, values?, text?, declined?}；\ntool_approval 为 {approved: bool, modified_args?: object, reason?: string, allow_in_session?: bool, scope?: once|session, access?: read|write}。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。\npage_action 为 {declined?, error?, location?, snapshot?, applied?: [{ref, label?, summary?}],\nstayed?, return_path?}。\n返回 resumed=true 表示挂起的运行已请求恢复（自动化由调度器恢复），客户端需携带 resume_pending_id 重新接入该消息的事件流",
                 "consumes": [
                     "application/json"
                 ],
@@ -680,34 +702,84 @@
                         "required": true
                     },
                     {
-                        "description": "{kind: \\",
+                        "description": "响应内容须与原交互类型一致",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/internal_handler.resolveAgentPromptBody"
                         }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "{success: true, resumed: bool}",
+                        "description": "已处理，resumed 表示已请求恢复",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": true
+                            "properties": {
+                                "resumed": {
+                                    "type": "boolean"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "400": {
                         "description": "回答不合法或交互已结束",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "缺少有效身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "宿主审批需要直接登录的 Web 身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "交互不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -723,7 +795,7 @@
         },
         "/agent/tool-approvals/{pending_id}": {
             "post": {
-                "description": "用户审批通过或驳回一次工具调用（用于 Agent 阻塞等待审批的场景）",
+                "description": "用户审批通过或驳回一次工具调用。仅直接登录的 Web 用户可在原请求提供宿主审批时设置 scope 和 access。",
                 "consumes": [
                     "application/json"
                 ],
@@ -743,34 +815,84 @@
                         "required": true
                     },
                     {
-                        "description": "{decision: \\",
+                        "description": "审批决定及可选的宿主审批参数",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/internal_handler.resolveToolApprovalBody"
                         }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "审批结果",
+                        "description": "已处理，resumed 表示已请求恢复",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": true
+                            "properties": {
+                                "resumed": {
+                                    "type": "boolean"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "缺少有效身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "宿主审批需要直接登录的 Web 身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "404": {
                         "description": "待审批记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -1363,6 +1485,143 @@
                 "x-agent-hint": "Copies an agent, settings included; the copy belongs to the user."
             }
         },
+        "/agents/{id}/effective-capabilities": {
+            "get": {
+                "description": "按当前调用者、渠道和已保存配置计算限制。预览不授予权限，执行时仍会重新鉴权。未绑定的 Octo IM 预览不携带会话授权。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "智能体"
+                ],
+                "summary": "预览已保存智能体的实际可用能力",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "智能体 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "web",
+                            "im",
+                            "embed",
+                            "api"
+                        ],
+                        "type": "string",
+                        "default": "web",
+                        "description": "调用渠道，省略时为 Web",
+                        "name": "channel",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "octo",
+                            "wecom",
+                            "feishu",
+                            "lark",
+                            "telegram",
+                            "slack",
+                            "dingtalk",
+                            "mattermost",
+                            "wechat",
+                            "qqbot",
+                            "yunzhijia"
+                        ],
+                        "type": "string",
+                        "description": "仅 channel=im 时可指定，省略时按 Octo 预览",
+                        "name": "im_platform",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "能力开关及限制原因",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "渠道或平台参数无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "无权读取智能体",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "智能体不存在",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "智能体读取失败",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/agents/{id}/shares/{share_id}": {
             "delete": {
                 "description": "从智能体的共享列表中移除指定共享关系",
@@ -1672,13 +1931,21 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
                         }
                     },
                     "403": {
                         "description": "非 Lite 版本",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -1726,7 +1993,43 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "登录身份无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "认证请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -1794,7 +2097,29 @@
                     "410": {
                         "description": "链接无效或已撤销",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -1802,7 +2127,7 @@
         },
         "/auth/login": {
             "post": {
-                "description": "用户登录并获取访问令牌",
+                "description": "按请求 IP 和规范化邮箱限流。登录成功返回令牌，凭据无效和账号停用均返回通用认证失败信息。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1828,13 +2153,41 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求参数错误",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "401": {
-                        "description": "认证失败",
+                        "description": "认证失败，服务异常时返回通用认证错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "认证请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2056,13 +2409,41 @@
                 "responses": {
                     "302": {
                         "description": "Found"
+                    },
+                    "400": {
+                        "description": "回调地址未配置或不受信任",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "OIDC 授权不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
                     }
                 }
             }
         },
         "/auth/oidc/url": {
             "get": {
-                "description": "根据后端OIDC配置生成第三方登录跳转地址",
+                "description": "redirect_uri 必须与服务端确定的 /api/v1/auth/oidc/callback 回调地址完全匹配，不接受查询串、片段或凭据。未配置前端基地址时仅允许本机回环。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2092,13 +2473,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "OIDC未启用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2140,10 +2537,46 @@
                             "$ref": "#/definitions/internal_handler.RefreshTokenResponse"
                         }
                     },
+                    "400": {
+                        "description": "请求参数错误",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "令牌无效",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "认证请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2151,7 +2584,7 @@
         },
         "/auth/register": {
             "post": {
-                "description": "注册新用户账号",
+                "description": "创建用户账号，按请求 IP 和规范化邮箱限流。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2183,13 +2616,43 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "注册功能已禁用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "认证请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2223,31 +2686,77 @@
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
                         }
                     },
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "注册功能已禁用",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "409": {
                         "description": "邮箱已注册",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "410": {
                         "description": "链接无效或已撤销",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "请求过于频繁，请稍后重试",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 }
@@ -2289,19 +2798,35 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
                         }
                     },
                     "400": {
                         "description": "参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     },
                     "403": {
                         "description": "无该空间成员关系或偏好写入失败",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -4792,6 +5317,135 @@
                     "role": "admin"
                 },
                 "x-agent-hint": "Test a saved data source using its stored credentials; no credentials are accepted or returned."
+            }
+        },
+        "/embed/{channel_id}/sessions": {
+            "get": {
+                "description": "仅返回当前渠道和已绑定访客自己的会话。按 updated_at 和 id 倒序。使用上一页 next_cursor 继续读取，末页 has_more 为 false 且 next_cursor 为空字符串。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "嵌入渠道"
+                ],
+                "summary": "分页读取已绑定访客的历史会话",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "渠道 ID",
+                        "name": "channel_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "使用 Embed {session_token} 格式的宿主绑定访客令牌",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "不透明游标，省略或为空时读取第一页，不能重复传入",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 50,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 30,
+                        "description": "非正数或无法解析时使用默认值，超过 50 时按 50 返回",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "访客会话与下一页游标",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_handler.EmbedVisitorSessionPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "游标无效、重复或与当前身份不匹配",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "鉴权失败",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要宿主绑定访客身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "访问过于频繁",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取会话",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "会话签名不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         "/evaluation/": {
@@ -9929,7 +10583,29 @@
                     "400": {
                         "description": "请求参数错误",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "扩展协作模式、覆盖成员或提高超时或并发上限需要智能体编辑权限",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -11577,7 +12253,7 @@
         },
         "/knowledgebase/{kb_id}/wiki/graph": {
             "get": {
-                "description": "Returns a slice of the wiki link graph for visualization. Supports\n`mode=overview` (top-N most-connected pages, default) and\n`mode=ego` (BFS neighborhood of a center slug) to keep response\nsize tractable for knowledge bases with tens of thousands of pages.",
+                "description": "For readers, only published nodes and their visible relationships contribute to totals, ranking and traversal.\nReturns a slice of the wiki link graph for visualization. Supports\n`mode=overview` (top-N most-connected pages, default) and\n`mode=ego` (BFS neighborhood of a center slug) to keep response\nsize tractable for knowledge bases with tens of thousands of pages.",
                 "produces": [
                     "application/json"
                 ],
@@ -11630,6 +12306,12 @@
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiGraphData"
                         }
+                    },
+                    "404": {
+                        "description": "Ego center missing or not visible",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiErrorResponse"
+                        }
                     }
                 },
                 "security": [
@@ -11641,7 +12323,7 @@
         },
         "/knowledgebase/{kb_id}/wiki/index": {
             "get": {
-                "description": "Returns the wiki index as intro text plus per-type paginated\ndirectory groups. The heavy directory markdown that used to\nlive in wiki_pages.content was replaced with this structured\nresponse so a KB with tens of thousands of pages no longer\nmaterializes megabytes of TEXT on every index open.",
+                "description": "Returns the wiki index as intro text plus per-type paginated\ndirectory groups. The heavy directory markdown that used to\nlive in wiki_pages.content was replaced with this structured\nresponse so a KB with tens of thousands of pages no longer\nmaterializes megabytes of TEXT on every index open.\nReaders only see published entries. Draft introductions and hidden parent slugs are omitted before returning the page.",
                 "produces": [
                     "application/json"
                 ],
@@ -11664,8 +12346,11 @@
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
+                        "minimum": 1,
                         "type": "integer",
-                        "description": "Per-group window size, 1-200 (default 50)",
+                        "default": 50,
+                        "description": "Per-group window size",
                         "name": "limit",
                         "in": "query"
                     },
@@ -11942,7 +12627,7 @@
         },
         "/knowledgebase/{kb_id}/wiki/pages": {
             "get": {
-                "description": "List wiki pages with optional filtering and pagination",
+                "description": "List wiki pages with optional filtering and pagination. Only authorized maintainers can request drafts or archived pages.",
                 "produces": [
                     "application/json"
                 ],
@@ -12018,6 +12703,12 @@
                         "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "A non-public status requires Wiki management permission",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiErrorResponse"
                         }
                     }
                 },
@@ -12418,7 +13109,7 @@
         },
         "/knowledgebase/{kb_id}/wiki/revisions/{slug}": {
             "get": {
-                "description": "Returns the stored historical snapshots for a page, newest\nfirst (content omitted), plus the current version. Passing\n`version` returns that single snapshot with full content.\n`content_version` keeps this list envelope and includes that\none revision's content.",
+                "description": "Returns the stored historical snapshots for a page, newest\nfirst (content omitted), plus the current version. Readers can only see published revisions of currently published pages. Passing\n`version` returns that single snapshot with full content.\n`content_version` keeps this list envelope and includes that\none revision's content.",
                 "produces": [
                     "application/json"
                 ],
@@ -12504,7 +13195,7 @@
         },
         "/knowledgebase/{kb_id}/wiki/search": {
             "get": {
-                "description": "Full-text search over wiki pages",
+                "description": "Search published pages only. PostgreSQL supports case-insensitive POSIX patterns. SQLite treats the query as literal text.",
                 "produces": [
                     "application/json"
                 ],
@@ -12528,26 +13219,48 @@
                         "required": true
                     },
                     {
+                        "maximum": 50,
                         "type": "integer",
-                        "description": "Max results (default 10)",
+                        "default": 10,
+                        "description": "Max results, capped at 50",
                         "name": "limit",
                         "in": "query"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "Ranked published pages",
                         "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiPage"
+                            "type": "object",
+                            "properties": {
+                                "pages": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiPage"
+                                    }
+                                }
                             }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing query, invalid regular expression or unavailable Wiki",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Search failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiErrorResponse"
                         }
                     }
                 },
                 "security": [
                     {
                         "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ]
             }
@@ -13616,7 +14329,7 @@
         },
         "/mcp-services/{id}/oauth/authorize-url": {
             "post": {
-                "description": "对使用 OAuth 的 MCP 服务执行发现与动态客户端注册，返回浏览器应跳转的授权地址（当前用户维度）",
+                "description": "返回当前用户的授权地址和本次尝试 ID。redirect_uri 必须以 /api/v1/mcp-oauth/callback 结尾，协议和主机须匹配 APP_EXTERNAL_URL。未配置时仅接受与回环 Origin 一致的地址。",
                 "consumes": [
                     "application/json"
                 ],
@@ -13636,28 +14349,96 @@
                         "required": true
                     },
                     {
-                        "description": "{redirect_uri: string, frontend_redirect?: string}",
+                        "description": "授权回调地址",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/internal_handler.mcpOAuthAuthorizeRequest"
                         }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "{authorization_url: string, authorization_attempt: string}",
+                        "description": "授权链接和本次尝试 ID",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "authorization_attempt": {
+                                                    "type": "string"
+                                                },
+                                                "authorization_url": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "需要有效身份",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "MCP 服务不存在",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "无法发起授权",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -13695,10 +14476,49 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "{authorized: bool, state: string, refresh_available: bool, expires_at?: string}",
+                        "description": "传入尝试 ID 时，data 仅含 authorized 和 state，后者为 pending 或 authorized",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_mcp.OAuthAuthorizationStatus"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "需要有效身份",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": true
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "无法查询授权状态",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -16543,6 +17363,467 @@
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/octo/business/issues": {
+            "get": {
+                "description": "限当前工作区管理员。先按当前权限和筛选条件统计、排序，再分页。page_size 超过 200 时按 200 返回。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识运营"
+                ],
+                "summary": "分页读取工作区运营问题",
+                "parameters": [
+                    {
+                        "maximum": 100000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "页码",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 30,
+                        "description": "页大小",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "active",
+                            "open",
+                            "done",
+                            "mine",
+                            "archive",
+                            "trash",
+                            "all"
+                        ],
+                        "type": "string",
+                        "description": "处理队列",
+                        "name": "visibility",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "unassigned",
+                            "blocked",
+                            "verify",
+                            "reply",
+                            "ready",
+                            "done"
+                        ],
+                        "type": "string",
+                        "description": "派生的跟进提示",
+                        "name": "hint",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "group",
+                            "subarea",
+                            "dm"
+                        ],
+                        "type": "string",
+                        "description": "来源类型",
+                        "name": "source_type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "业务范围 ID",
+                        "name": "scope_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "渠道 ID",
+                        "name": "channel_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "knowledge_base_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "负责人 ID",
+                        "name": "owner_uid",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "问题类别",
+                        "name": "kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "处理状态",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "关键词",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "起始时间，RFC3339",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "结束时间，RFC3339，须晚于起始时间",
+                        "name": "to",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "问题、总数与队列计数",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "$ref": "#/definitions/internal_octobusiness.IssuePage"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "筛选或分页参数无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要工作区管理权限",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "读取失败",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/octo/business/report-runs": {
+            "get": {
+                "description": "限当前工作区管理员。按 due_at 和 id 倒序。total 为筛选后的总数，attention_total 为整个工作区处于 pending、failed、uncertain 的总数。失活的投递在对账前显示为 uncertain，不可自动重发。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识运营"
+                ],
+                "summary": "分页读取工作区运营报告与投递回执",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "按实际投递状态过滤",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "订阅 ID，adhoc 表示按需报告",
+                        "name": "schedule_id",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "页码，从 1 开始",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "未提供 limit 时采用的页大小",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "优先于 page_size，两者均省略时返回最多 100 条",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 20000000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "优先于页码，省略时按页码和页大小计算",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "同一读取快照中的分页结果",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "attention_total": {
+                                    "type": "integer"
+                                },
+                                "data": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/internal_octobusiness.ReportRunViewV3"
+                                    }
+                                },
+                                "limit": {
+                                    "type": "integer"
+                                },
+                                "offset": {
+                                    "type": "integer"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                },
+                                "total": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "分页参数无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要工作区管理权限",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "读取失败",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/octo/relay/targets": {
+            "get": {
+                "description": "限工作区管理员。按 ID 顺序返回。catalog=1 时返回目录信息，若计数跳过无效策略，warning 为 invalid_expert_policies，skipped_policies 表示跳过的策略数。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识运营"
+                ],
+                "summary": "分页读取工作区转询目标",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设为 1 时附带目录与关联智能体计数",
+                        "name": "catalog",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "页大小",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1000000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "起始偏移量",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "不返回原始规则",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "type": "array",
+                                    "items": {
+                                        "allOf": [
+                                            {
+                                                "$ref": "#/definitions/internal_octointegration.relaySummary"
+                                            },
+                                            {
+                                                "type": "object",
+                                                "properties": {
+                                                    "agent_count": {
+                                                        "type": "integer"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "responsibility": {
+                                                        "type": "string"
+                                                    },
+                                                    "scope_ids": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                "limit": {
+                                    "type": "integer"
+                                },
+                                "offset": {
+                                    "type": "integer"
+                                },
+                                "skipped_policies": {
+                                    "type": "integer"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                },
+                                "total": {
+                                    "type": "integer"
+                                },
+                                "warning": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "分页参数无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要工作区管理权限",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "读取失败",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
                         }
                     }
                 },
@@ -19462,6 +20743,130 @@
                 ]
             }
         },
+        "/sessions/{id}/collaboration/{group_id}": {
+            "get": {
+                "description": "仅限已登录的 Web 会话所有者。断线或控制冲突后重新读取。任务 error 仅返回 cancelled、timed_out、output_limit、budget_exhausted、uncertain 或 failed 等公开原因码。usage 仅在会话所有者仍有管理员权限时可见。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "协作"
+                ],
+                "summary": "读取 Web 协作进度",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "会话 UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "协作组 UUID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "公开快照，不含租约、委派正文、模型配置或原始工具结果",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "private, no-store"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "目标或请求格式无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要直接登录的 Web 用户",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "协作不可用或不在当前会话范围内",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "协作暂不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/sessions/{id}/messages": {
             "delete": {
                 "description": "删除会话中的所有消息，同时清除 LLM 上下文和聊天历史知识库条目。会话本身保留。",
@@ -19697,6 +21102,464 @@
                         "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/sessions/{session_id}/collaboration/{group_id}/cancel": {
+            "post": {
+                "description": "仅限已登录的 Web 会话所有者。expected 必须是当前快照的 revision。仅在 can_cancel 为真时可取消。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "协作"
+                ],
+                "summary": "取消当前协作组",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "会话 UUID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "协作组 UUID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler_session.CancelCollaborationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "公开快照，不含租约、委派正文、模型配置或原始工具结果",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "private, no-store"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "目标或请求格式无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要直接登录的 Web 用户",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "协作不可用或不在当前会话范围内",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "协作暂不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/sessions/{session_id}/collaboration/{group_id}/goals": {
+            "post": {
+                "description": "仅限已登录的 Web 会话所有者。仅在 can_revise_goals 为真时可修订。expected 取 plan_revision。request_id 是幂等 UUID，重试须沿用原内容。goal 非空且不超过 16000 个 UTF-8 字节。keep 最多保留 16 个运行，空数组表示撤回所有委派。no_files 必填，已禁止交付文件后不能重新开启。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "协作"
+                ],
+                "summary": "收窄协作目标",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "会话 UUID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "协作组 UUID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler_session.ReviseCollaborationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "公开快照，不含租约、委派正文、模型配置或原始工具结果",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "private, no-store"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "目标或请求格式无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要直接登录的 Web 用户",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "协作不可用或不在当前会话范围内",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "协作暂不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/sessions/{session_id}/collaboration/{group_id}/tasks/{task_id}/control": {
+            "post": {
+                "description": "仅限已登录的 Web 会话所有者。仅可选择当前任务 actions 内的操作。run_id 和 control_version 必须匹配当前运行。仅 takeover 需要非空 content，最多 16000 个 UTF-8 字节。此入口不能代答审批。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "协作"
+                ],
+                "summary": "控制协作任务的当前运行",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "会话 UUID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "协作组 UUID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "任务 UUID",
+                        "name": "task_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "UTF-8 JSON，最多 100 KiB，拒绝重复或未知字段",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler_session.ControlCollaborationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "公开快照，不含租约、委派正文、模型配置或原始工具结果",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "private, no-store"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "目标或请求格式无效",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "需要直接登录的 Web 用户",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "协作不可用或不在当前会话范围内",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "状态已变化、协作已结束或已达限制，请先重新获取快照",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "协作暂不可用",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -25708,7 +27571,7 @@
         },
         "/wiki-search": {
             "post": {
-                "description": "Cross-KB wiki search using the same POSIX regex ranking as single-KB wiki search",
+                "description": "Search published pages in authorized Wikis with the same query semantics as single-KB search. Invalid PostgreSQL regular expressions return 400.",
                 "consumes": [
                     "application/json"
                 ],
@@ -25755,7 +27618,15 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
                         }
                     }
                 },
@@ -25771,6 +27642,137 @@
         }
     },
     "definitions": {
+        "github_com_Tencent_WeKnora_internal_agent_collaboration.Progress": {
+            "type": "object",
+            "properties": {
+                "iteration": {
+                    "type": "integer"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "tool_call_id": {
+                    "type": "string"
+                },
+                "tool_name": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_agent_collaboration.StatusSnapshot": {
+            "type": "object",
+            "properties": {
+                "can_cancel": {
+                    "type": "boolean"
+                },
+                "can_revise_goals": {
+                    "type": "boolean"
+                },
+                "group_id": {
+                    "type": "string"
+                },
+                "no_files": {
+                    "type": "boolean"
+                },
+                "plan_revision": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.TaskStatus"
+                    }
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_agent_collaboration.TaskStatus": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "agent_id": {
+                    "type": "string"
+                },
+                "control_version": {
+                    "type": "integer"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "latest_message": {
+                    "type": "string"
+                },
+                "model_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "progress": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Progress"
+                },
+                "prompt_id": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Usage"
+                },
+                "wait_reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_agent_collaboration.Usage": {
+            "type": "object",
+            "properties": {
+                "completion_tokens": {
+                    "type": "integer"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "estimated_cost": {
+                    "type": "number"
+                },
+                "prompt_tokens": {
+                    "type": "integer"
+                },
+                "total_tokens": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_agent_tools.AgentToolCatalog": {
             "type": "object",
             "properties": {
@@ -26677,6 +28679,35 @@
                 "ErrModelInUse",
                 "ErrImportPrerequisiteMissing"
             ]
+        },
+        "github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse": {
+            "type": "object",
+            "properties": {
+                "active_tenant": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse"
+                },
+                "memberships": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Membership"
+                    }
+                },
+                "message": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.User"
+                }
+            }
         },
         "github_com_Tencent_WeKnora_internal_handler_dto.CredentialFieldMetadata": {
             "type": "object",
@@ -28965,6 +30996,32 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.CapabilityChannel": {
+            "type": "string",
+            "enum": [
+                "web",
+                "im",
+                "embed",
+                "api"
+            ],
+            "x-enum-varnames": [
+                "CapabilityChannelWeb",
+                "CapabilityChannelIM",
+                "CapabilityChannelEmbed",
+                "CapabilityChannelAPI"
+            ]
+        },
+        "github_com_Tencent_WeKnora_internal_types.CapabilityRestriction": {
+            "type": "object",
+            "properties": {
+                "capability": {
+                    "type": "string"
+                },
+                "reason_code": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.ChatHistoryConfig": {
             "type": "object",
             "properties": {
@@ -30563,6 +32620,62 @@
                 },
                 "template_id": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
+                "agent_mode": {
+                    "type": "string"
+                },
+                "can_act_as_entry": {
+                    "type": "boolean"
+                },
+                "can_act_as_subagent": {
+                    "type": "boolean"
+                },
+                "can_act_as_team_lead": {
+                    "type": "boolean"
+                },
+                "channel": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CapabilityChannel"
+                },
+                "collaboration_enabled": {
+                    "type": "boolean"
+                },
+                "file_delivery_enabled": {
+                    "type": "boolean"
+                },
+                "knowledge_base_mode": {
+                    "type": "string"
+                },
+                "mcp_enabled": {
+                    "type": "boolean"
+                },
+                "operation_catalog_enabled": {
+                    "type": "boolean"
+                },
+                "product_docs_enabled": {
+                    "type": "boolean"
+                },
+                "restrictions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CapabilityRestriction"
+                    }
+                },
+                "sandbox_enabled": {
+                    "type": "boolean"
+                },
+                "skills_enabled": {
+                    "type": "boolean"
+                },
+                "web_search_enabled": {
+                    "type": "boolean"
                 }
             }
         },
@@ -33483,41 +35596,6 @@
                 "password": {
                     "type": "string",
                     "minLength": 6
-                }
-            }
-        },
-        "github_com_Tencent_WeKnora_internal_types.LoginResponse": {
-            "type": "object",
-            "properties": {
-                "active_tenant": {
-                    "description": "ActiveTenant is the workspace whose ID is encoded in the issued JWT;\nfuture requests are scoped to it until the client calls /auth/switch-tenant.\nDefaults to the user's home workspace on a fresh login.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Tenant"
-                        }
-                    ]
-                },
-                "memberships": {
-                    "description": "Memberships lists every workspace the user can authenticate into,\nalong with their role in each. Always populated (length 1 for users\nwho only belong to their home workspace) so frontends can render a\nworkspace switcher without a follow-up request. Serialised without\nomitempty so the field is always present as a JSON array (possibly\nempty) — the \"always populated\" contract relies on the server side\nguaranteeing a non-nil slice.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Membership"
-                    }
-                },
-                "message": {
-                    "type": "string"
-                },
-                "refresh_token": {
-                    "type": "string"
-                },
-                "success": {
-                    "type": "boolean"
-                },
-                "token": {
-                    "type": "string"
-                },
-                "user": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.User"
                 }
             }
         },
@@ -40976,6 +43054,46 @@
                 }
             }
         },
+        "internal_handler.EmbedVisitorSession": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "has_messages": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "sig": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.EmbedVisitorSessionPage": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "next_cursor": {
+                    "type": "string"
+                },
+                "sessions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_handler.EmbedVisitorSession"
+                    }
+                }
+            }
+        },
         "internal_handler.EnsureMessageSuggestionsRequest": {
             "type": "object",
             "properties": {
@@ -45107,6 +47225,22 @@
                 }
             }
         },
+        "internal_handler.mcpOAuthAuthorizeRequest": {
+            "type": "object",
+            "required": [
+                "redirect_uri"
+            ],
+            "properties": {
+                "frontend_redirect": {
+                    "description": "FrontendRedirect is where the callback bounces the browser when done\nIt defaults to the application root, including any configured prefix.",
+                    "type": "string"
+                },
+                "redirect_uri": {
+                    "description": "RedirectURI is the absolute backend callback URL registered with the\nauthorization server, ending in /api/v1/mcp-oauth/callback.",
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.meEnvVarRequest": {
             "type": "object",
             "properties": {
@@ -45166,6 +47300,26 @@
                 }
             }
         },
+        "internal_handler.resolveAgentPromptBody": {
+            "type": "object",
+            "required": [
+                "kind",
+                "response"
+            ],
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "ask_user",
+                        "tool_approval",
+                        "page_action"
+                    ]
+                },
+                "response": {
+                    "type": "object"
+                }
+            }
+        },
         "internal_handler.resolveAncestorsRequest": {
             "type": "object",
             "properties": {
@@ -45174,6 +47328,47 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "internal_handler.resolveToolApprovalBody": {
+            "type": "object",
+            "required": [
+                "decision"
+            ],
+            "properties": {
+                "access": {
+                    "type": "string",
+                    "enum": [
+                        "read",
+                        "write"
+                    ]
+                },
+                "allow_in_session": {
+                    "description": "AllowInSession, on approve, also allows later calls of the same kind\nin the session, when the prompt offered that.",
+                    "type": "boolean"
+                },
+                "decision": {
+                    "description": "approve | reject",
+                    "type": "string",
+                    "enum": [
+                        "approve",
+                        "reject"
+                    ]
+                },
+                "modified_args": {
+                    "type": "object"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "scope": {
+                    "description": "Scope and Access are only read by Lite host command approvals.",
+                    "type": "string",
+                    "enum": [
+                        "once",
+                        "session"
+                    ]
                 }
             }
         },
@@ -45601,6 +47796,66 @@
                 }
             }
         },
+        "internal_handler_session.CancelCollaborationRequest": {
+            "type": "object",
+            "required": [
+                "expected"
+            ],
+            "properties": {
+                "expected": {
+                    "description": "Current group revision from the snapshot.",
+                    "type": "integer",
+                    "minimum": 0
+                }
+            }
+        },
+        "internal_handler_session.CollaborationRunRef": {
+            "type": "object",
+            "required": [
+                "run_id",
+                "task_id"
+            ],
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "task_id": {
+                    "type": "string",
+                    "format": "uuid"
+                }
+            }
+        },
+        "internal_handler_session.ControlCollaborationRequest": {
+            "type": "object",
+            "required": [
+                "action",
+                "control_version",
+                "run_id"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "pause",
+                        "resume",
+                        "retry",
+                        "takeover"
+                    ]
+                },
+                "content": {
+                    "type": "string"
+                },
+                "control_version": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "run_id": {
+                    "type": "string",
+                    "format": "uuid"
+                }
+            }
+        },
         "internal_handler_session.CreateKnowledgeQARequest": {
             "type": "object",
             "properties": {
@@ -45851,6 +48106,39 @@
                 }
             }
         },
+        "internal_handler_session.ReviseCollaborationRequest": {
+            "type": "object",
+            "required": [
+                "expected",
+                "goal",
+                "keep",
+                "no_files",
+                "request_id"
+            ],
+            "properties": {
+                "expected": {
+                    "description": "Current plan_revision, independent of group revision and task control_version.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "goal": {
+                    "type": "string"
+                },
+                "keep": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_handler_session.CollaborationRunRef"
+                    }
+                },
+                "no_files": {
+                    "type": "boolean"
+                },
+                "request_id": {
+                    "type": "string",
+                    "format": "uuid"
+                }
+            }
+        },
         "internal_handler_session.RewindSessionRequest": {
             "type": "object",
             "required": [
@@ -46052,6 +48340,288 @@
                 "total": {
                     "type": "integer",
                     "x-agent": true
+                }
+            }
+        },
+        "internal_octobusiness.Issue": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "archive_state": {
+                    "type": "string"
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "channel_id": {
+                    "type": "string"
+                },
+                "coordinator_name": {
+                    "type": "string"
+                },
+                "coordinator_uid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "derived_hint": {
+                    "type": "string"
+                },
+                "derived_hint_label": {
+                    "type": "string"
+                },
+                "derived_hint_tone": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "expected": {
+                    "type": "string"
+                },
+                "group_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_direct": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "knowledge_base_id": {
+                    "type": "string"
+                },
+                "message_id": {
+                    "type": "string"
+                },
+                "original_message": {
+                    "type": "string"
+                },
+                "owner_name": {
+                    "type": "string"
+                },
+                "owner_uid": {
+                    "type": "string"
+                },
+                "remediation_state": {
+                    "type": "string"
+                },
+                "reply_sent": {
+                    "type": "integer"
+                },
+                "reply_uncertain": {
+                    "type": "integer"
+                },
+                "reporter_name": {
+                    "type": "string"
+                },
+                "reporter_uid": {
+                    "type": "string"
+                },
+                "retest_pending": {
+                    "type": "integer"
+                },
+                "retest_total": {
+                    "type": "integer"
+                },
+                "retest_verified": {
+                    "type": "integer"
+                },
+                "scope_id": {
+                    "type": "string"
+                },
+                "scope_name": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "steps": {
+                    "type": "string"
+                },
+                "strict_passed": {
+                    "type": "integer"
+                },
+                "subarea_id": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "verification_mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_octobusiness.IssuePage": {
+            "type": "object",
+            "properties": {
+                "counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_octobusiness.Issue"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_octobusiness.ReportRunDelivery": {
+            "type": "object",
+            "properties": {
+                "attempt_count": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "error_message": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "receipt": {
+                    "type": "string"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "schedule_id": {
+                    "type": "string"
+                },
+                "sender_channel": {
+                    "type": "string"
+                },
+                "sent_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "pending | sending | sent | failed | uncertain",
+                    "type": "string"
+                },
+                "target_key": {
+                    "type": "string"
+                },
+                "target_kind": {
+                    "type": "string"
+                },
+                "target_label": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_octobusiness.ReportRunViewV3": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "deliveries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_octobusiness.ReportRunDelivery"
+                    }
+                },
+                "due_at": {
+                    "type": "string"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "schedule_id": {
+                    "type": "string"
+                },
+                "schedule_name": {
+                    "type": "string"
+                },
+                "sender_channel_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "template": {
+                    "type": "string"
+                },
+                "to": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_octointegration.relaySummary": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "active_revision": {
+                    "type": "integer"
+                },
+                "bot_uid": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "group_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "pending": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "integer"
                 }
             }
         }
