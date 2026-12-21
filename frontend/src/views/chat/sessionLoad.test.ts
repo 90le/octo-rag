@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
+import { isInterruptedTurn } from '../../utils/steerStreamFork'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
 import { matchesTeamSend, teamSessionAllowed } from '../../utils/agentTeam'
 
@@ -165,6 +166,7 @@ function fixture(
     getMessageSuggestions: options.suggestions,
     resolveAssistantMessageId: (row: any) => row.id,
     isAutomationSession: ref(false),
+    isInterruptedTurn,
     scrollTimer: undefined,
     askedMessage: ref({}),
     pendingSuggestionAttribution: null,
@@ -798,3 +800,34 @@ test('suggestion polling is single-flight and releases its timer on unmount', as
   assert.equal(calls, 1)
   assert.equal('suggestionSet' in row, false)
 })
+
+for (const run_state of ['failed', 'cancelled', 'awaiting_input']) {
+  test('history does not attach to ' + run_state + ' or to an earlier unfinished turn', async () => {
+    const f = fixture({ messages: async () => ({ data: [
+      { id: 'old', role: 'assistant', is_completed: false },
+      { id: 'terminal', role: 'assistant', is_completed: run_state === 'awaiting_input', run_state },
+      { id: 'queued', role: 'user' },
+    ] }) })
+    await f.mount()
+    await flush()
+    assert.deepEqual(f.streams, [])
+    assert.equal(f.context.isReplying.value, false)
+  })
+
+  test('follow-up polling skips ' + run_state + ' and attaches only to the new legacy run', async () => {
+    let polls = 0
+    const f = fixture({ poll: async () => ({ data: [
+      { id: 'old', role: 'assistant', is_completed: false },
+      { id: 'terminal', role: 'assistant', is_completed: false, run_state },
+      ...(polls++ ? [{ id: 'new', role: 'assistant', is_completed: false, run_state: '' }] : []),
+    ] }) })
+    f.context.steerQueue.value = [{ steer_id: 'queued', content: 'next' }]
+    const pending = f.page.attachSteerFollowUp('previous')
+    await flush()
+    assert.deepEqual(f.streams, [])
+    f.runTimer()
+    await pending
+    assert.equal(f.streams.length, 1)
+    assert.equal(f.streams[0].query, 'new')
+  })
+}

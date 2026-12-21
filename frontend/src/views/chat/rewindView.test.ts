@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { forkableMessageIds } from './forkPoint'
 import {
   canReplaceRewindTranscript,
   keepMessagesThroughRewindPoint,
@@ -122,3 +123,21 @@ test('withholds rewind from the newest assistant answer', () => {
   ]
   assert.deepEqual([...rewindableMessageIds(messages)], ['u1', 'a1', 'u2'])
 })
+
+for (const run_state of ['failed', 'cancelled']) {
+  test(run_state + ' can be removed by rewinding but cannot be a rewind or fork target', () => {
+    const rows = [
+      { id: 'answer', role: 'assistant', is_completed: true },
+      { id: 'interrupted', role: 'assistant', is_completed: false, run_state },
+    ]
+    assert.deepEqual([...rewindableMessageIds(rows)], ['answer'])
+    assert.equal(forkableMessageIds(rows).has('interrupted'), false)
+    assert.equal(rewindableMessageIds(rows, { outgoingWork: true }).size, 0)
+    assert.equal(rewindableMessageIds(rows, { embeddedMode: true }).size, 0)
+    for (const state of ['', 'awaiting_input', 'running']) {
+      const current = { id: 'active', role: 'assistant', is_completed: false, run_state: state }
+      assert.equal(rewindableMessageIds([...rows, current]).size, 0)
+    }
+    assert.deepEqual([...rewindableMessageIds([...rows, { id: 'new', role: 'assistant', is_completed: true }])], ['answer'])
+  })
+}

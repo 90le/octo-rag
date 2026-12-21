@@ -286,7 +286,7 @@ import { useI18n } from 'vue-i18n';
 import { useUIStore } from '@/stores/ui';
 import KnowledgeBaseEditorModal from '@/views/knowledge/KnowledgeBaseEditorModal.vue';
 import { useKnowledgeBaseCreationNavigation } from '@/hooks/useKnowledgeBaseCreationNavigation';
-import { useChatStreamHandler, isAwaitingInput, isPromptCard } from '@/composables/useChatStreamHandler';
+import { useChatStreamHandler, isAwaitingInput, isInterruptedTurn, isPromptCard } from '@/composables/useChatStreamHandler';
 import { useChatScrollFollow } from '@/composables/useChatScrollFollow';
 import { clearCitationChunkCache } from '@/utils/citationChunkCache';
 import ChatReferencesDrawer from '@/components/ChatReferencesDrawer.vue';
@@ -734,7 +734,7 @@ async function handleFork(messageId: string) {
     if (forkInFlight || composerLocked.value) return
     if (!messageId || !session_id.value) return
     const source = messagesList.find((m) => m.id === messageId)
-    if (!source) return
+    if (!source || isInterruptedTurn(source)) return
     const sourceSessionId = session_id.value
 
     forkInFlight = true
@@ -785,7 +785,7 @@ async function handleRewind(messageId: string) {
     })) return
     if (!messageId || !session_id.value) return
     const source = messagesList.find((m) => m.id === messageId || persistedAssistantId(m) === messageId)
-    if (!source) return
+    if (!source || isInterruptedTurn(source)) return
     const sourceSessionId = session_id.value
     const sourceRole = source.role
     const sourceContent = source.content
@@ -1077,7 +1077,7 @@ const loadFollowUpSuggestions = async (message: ChatMessage, ensure = false, reg
     const messageId = resolveAssistantMessageId(message);
     const targetSessionId = session_id.value;
     if (chatMode.value !== 'web' || !messageId || !targetSessionId || message.suggestionsDismissed) return;
-    if (isAwaitingInput(message) || pendingSuggestions.has(messageId)) return;
+    if (message.steerForked || isInterruptedTurn(message) || isAwaitingInput(message) || pendingSuggestions.has(messageId)) return;
     const isCurrent = sessionVisitGuard(targetSessionId);
     pendingSuggestions.add(messageId);
     message.suggestionLoading = true;
@@ -1360,11 +1360,11 @@ const {
         // in some orderings, and keying off that row would skip the resume
         // entirely, leaving a running agent with no visible output.
         const unfinished = findLastMessage(
-            (message) => message.role === 'assistant' && !message.is_completed
+            (message) => message.role === 'assistant' && (!message.is_completed || isAwaitingInput(message))
         );
-        // A parked turn has no live stream. Do not fall back to an older
-        // unfinished assistant while waiting for the user to answer.
-        const lastMessage = isAwaitingInput(unfinished) ? undefined : unfinished;
+        // History marks approval waits settled for rendering. A parked or
+        // interrupted turn also prevents falling back to an older stale row.
+        const lastMessage = isAwaitingInput(unfinished) || isInterruptedTurn(unfinished) ? undefined : unfinished;
         const locallyRunning = isReplying.value || isImRecovering.value;
         // History reload can finish after sendMsg already marked this session
         // running. Do not clear that marker just because the snapshot's last
@@ -1774,9 +1774,9 @@ const attachSteerFollowUp = async (completedAssistantId: string) => {
             const res = (await getMessageList({ session_id: sessionId, limit: 30, created_at: '' })) as { data?: ChatMessage[] } | undefined;
             if (sessionChanged()) return;
             const batch = res?.data || [];
-            const newAssistant = [...batch].reverse().find((m) =>
-                m.role === 'assistant' && !m.is_completed && !isAwaitingInput(m) && m.id && m.id !== completedAssistantId
-            );
+            const latest = [...batch].reverse().find(m => m.role === 'assistant' && m.id);
+            const newAssistant = latest && latest.id !== completedAssistantId && !latest.is_completed
+                && !isInterruptedTurn(latest) && !isAwaitingInput(latest) ? latest : undefined;
             if (newAssistant && newAssistant.id) {
                 // The follow-up run persists its query under its own
                 // request_id, so the new user rows are identified exactly.
@@ -2103,7 +2103,7 @@ const recoverIncompleteMessage = () => {
             const res = (await getMessageList({ session_id: targetSession, limit: limit.value, created_at: '' })) as { data?: ChatMessage[] } | undefined;
             if (!stillRecovering()) return;
             const target = (res?.data || []).find((m) => m.id === targetMessageId);
-            if (target && target.is_completed) {
+            if (target && (target.is_completed || isInterruptedTurn(target) || isAwaitingInput(target))) {
                 created_at.value = '';
                 messagesList.splice(0);
                 getmsgList({ session_id: targetSession, limit: limit.value, created_at: '' });
@@ -2139,7 +2139,7 @@ const resumeSuspendedRun = async (pendingId: string) => {
     const message = findLastMessage((m) => m.role === 'assistant' && (m.agentEventStream || []).some(
         (e) => isPromptCard(e) && e.pending_id === pendingId,
     ));
-    if (!message || !sessionId || isReplying.value) return;
+    if (!message || !sessionId || isReplying.value || isInterruptedTurn(message)) return;
     const resumeId = persistedAssistantId(message);
     prepareResumedMessage(message, pendingId);
     isReplying.value = true;

@@ -343,9 +343,15 @@ export function resetSteerTurnForReplay(
   return active
 }
 
-/** Individual answer.done events close a message, not the running task. */
+// Failed and cancelled runs are terminal even though they did not complete
+// successfully. Older rows have no run_state and keep the legacy behaviour.
+export function isInterruptedTurn(message: { run_state?: unknown } | undefined): boolean {
+  return message?.run_state === 'failed' || message?.run_state === 'cancelled'
+}
+
+/** A single answer.done event closes only one segment of a turn. */
 export function isAssistantTurnComplete(message: ChatMessage | undefined): boolean {
   if (!message || message.steerForked) return false
-  return Boolean(message.is_completed) || (Array.isArray(message.agentEventStream) &&
+  return isInterruptedTurn(message) || Boolean(message.is_completed) || (Array.isArray(message.agentEventStream) &&
     message.agentEventStream.some(e => e.type === 'agent_complete' || e.type === 'stop'))
 }

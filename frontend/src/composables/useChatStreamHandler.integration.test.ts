@@ -338,3 +338,26 @@ test('network failure settles the current reply and releases cached replay rows'
   assert.equal(next.content, 'new')
   assert.equal(old.content, 'partial')
 })
+
+test('failed and cancelled history never becomes a live turn or a successful completion', async () => {
+  for (const run_state of ['failed', 'cancelled']) {
+    const messagesList = vue.reactive<any[]>([])
+    const handler = useChatStreamHandler({
+      messagesList, loading: vue.ref(false), isReplying: vue.ref(false),
+      currentAssistantMessageId: vue.ref(''), fullContent: vue.ref(''),
+      isAgentStreamSession: () => true, scrollToBottom() {}, preserveIncompleteStreamReactive: true,
+    })
+    await handler.handleMsgList([{
+      id: 'old', role: 'assistant', run_state, is_completed: false, content: 'partial',
+      agent_steps: [{ iteration: 1 }],
+    }])
+    const row = messagesList[0]
+    assert.equal(steering.isAssistantTurnComplete(row), true)
+    assert.equal(handler.shouldShowGlobalTypingIndicator(messagesList, true), true)
+    handler.prepareForNewOutgoingMessage()
+    assert.equal(row.run_state, run_state)
+    assert.equal(row.is_completed, false)
+    assert.equal(row.content, 'partial')
+    assert.ok(!row.agentEventStream.some((event: any) => event.type === 'agent_complete'))
+  }
+})

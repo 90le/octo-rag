@@ -6,7 +6,7 @@ import { markRaw, nextTick, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ensureRagPipelineHistoryStream } from '@/utils/rag-pipeline-history'
 import { applyMessageCreatedAt, bindServerTurnTimestamps, ensureMessageCreatedAt } from '@/utils/messageTimestamp'
-import { expandSteerForksInHistory, forkAfterInjectedUser, persistedAssistantId, steerStepEvents, resetSteerTurnForReplay } from '@/utils/steerStreamFork'
+import { isInterruptedTurn, expandSteerForksInHistory, forkAfterInjectedUser, persistedAssistantId, steerStepEvents, resetSteerTurnForReplay } from '@/utils/steerStreamFork'
 import type {
   AgentQueryStreamEvent,
   ChatMessage,
@@ -116,6 +116,8 @@ const PROMPT_CARD_TYPES = new Set(['tool_approval_required', 'agent_prompt_requi
 export function isPromptCard(e: ChatMessage | ChatTimelineEvent | undefined): boolean {
   return PROMPT_CARD_TYPES.has(String(e?.type || ''))
 }
+
+export { isInterruptedTurn }
 
 export function isAwaitingInput(message: ChatMessage | undefined): boolean {
   return message?.run_state === AWAITING_INPUT
@@ -278,7 +280,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
   const getTrailingIncompleteAssistant = () => {
     for (let i = messagesList.length - 1; i >= 0; i--) {
       const item = messagesList[i]
-      if (item?.role === 'assistant' && !item.is_completed) return item
+      if (item?.role === 'assistant' && !item.is_completed) return isInterruptedTurn(item) ? undefined : item
     }
     return undefined
   }
@@ -304,7 +306,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
   const prepareForNewOutgoingMessage = () => {
     clearReplaySegments()
     for (const msg of messagesList) {
-      if (msg.role === 'assistant' && !msg.is_completed) {
+      if (msg.role === 'assistant' && !msg.is_completed && !isInterruptedTurn(msg)) {
         markAssistantStopped(msg)
       }
       if (msg.role === 'assistant' && isAwaitingInput(msg)) abandonPendingPrompts(msg)
@@ -369,7 +371,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     const message = id
       ? findLastMessage(m => m.role === 'assistant' && persistedAssistantId(m) === id)
       : getTrailingIncompleteAssistant()
-    if (message && !isAwaitingInput(message)) {
+    if (message && !isAwaitingInput(message) && !isInterruptedTurn(message)) {
       message.is_completed = true
       message.thinking = false
       message.artifactsCollecting = false
@@ -501,7 +503,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     isRecovering = false,
   ) => {
     if (!isLoading && !isRecovering) return false
-    if (messages.some((m) => m.role === 'assistant' && m.isAgentMode && !m.is_completed)) {
+    if (messages.some((m) => m.role === 'assistant' && m.isAgentMode && !m.is_completed && !isInterruptedTurn(m))) {
       return false
     }
     return true
@@ -736,7 +738,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       // A run awaiting input has ended for now: nothing streams until its
       // prompt is answered, so it renders as settled.
       const awaiting = isAwaitingInput(item)
-      const willContinueStream = preserveIncompleteStreamReactive && (!item.is_completed || awaiting)
+      const willContinueStream = preserveIncompleteStreamReactive && !isInterruptedTurn(item) && (!item.is_completed || awaiting)
       if (willContinueStream) {
         item.agentEventStream = [...(item.agentEventStream || [])]
         item._eventMap = new Map()

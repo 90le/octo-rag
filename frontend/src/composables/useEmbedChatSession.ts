@@ -20,7 +20,7 @@ import { buildQueryWithHostContext, stripHostContextFromQuery } from '@/utils/em
 import { fileToDataURI } from '@/utils/embedFile'
 import { historyHasMoreAfterAttempt } from '@/utils/historyPagination'
 import { useI18n } from 'vue-i18n'
-import { useChatStreamHandler, isPromptCard, type ChatMessage } from '@/composables/useChatStreamHandler'
+import { useChatStreamHandler, isInterruptedTurn, isPromptCard, type ChatMessage } from '@/composables/useChatStreamHandler'
 import { resumeSuspendedRunKey } from '@/utils/suspendedRun'
 import { useStickyBottomOnResize } from '@/composables/useStickyBottomOnResize'
 
@@ -370,7 +370,7 @@ export function useEmbedChatSession(options: {
       (e) => isPromptCard(e) && e.pending_id === pendingId,
     ))
     const messageId = String(message?.id || '')
-    if (!message || !sid || !messageId || isReplying.value) return
+    if (!message || !sid || !messageId || isReplying.value || isInterruptedTurn(message)) return
     prepareResumedMessage(message, pendingId)
     isReplying.value = true
     stopResumePoll()
@@ -382,7 +382,7 @@ export function useEmbedChatSession(options: {
           options.channelId, options.token.value, sid, limit.value, undefined, options.sessionSig.value,
         )
         const latest = (res?.data as Record<string, unknown>[] | undefined)?.find((m) => m.id === messageId)
-        if (!latest || latest.is_completed || latest.run_state === 'awaiting_input' || Date.now() > deadline) {
+        if (!latest || latest.is_completed || isInterruptedTurn(latest) || latest.run_state === 'awaiting_input' || Date.now() > deadline) {
           resetAndLoad(sid)
           return
         }
