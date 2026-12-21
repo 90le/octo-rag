@@ -1,0 +1,41 @@
+name: Octo isolated upgrade
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/octo-upgrade.yml"
+      - "deploy/octo/drill/upgrade*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: octo-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Octo image upgrade and restore
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      DRILL_CANDIDATE: ${{ github.event.pull_request.base.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          ref: ${{ env.DRILL_CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: 299b8688da7505acd0a7e2aa8b121c1fbcb046a8
+          path: prior
+          persist-credentials: false
+      - name: Build old and candidate images locally
+        run: bash checks/deploy/octo/drill/upgrade-build.sh
+      - name: Verify cutover and restore on private networks
+        run: python3 -B -u checks/deploy/octo/drill/upgrade.py
