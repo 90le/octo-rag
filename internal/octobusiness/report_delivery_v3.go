@@ -551,6 +551,7 @@ func (h *Handler) ListAllReportRuns(c *gin.Context) {
 		}
 		sender := sc.SenderChannelID
 		ds := delivByRun[r.ID]
+		projectInterruptedReportDeliveries(&r, ds, time.Now().UTC())
 		if sender == "" && len(ds) > 0 {
 			sender = ds[0].SenderChannel
 		}
@@ -640,12 +641,16 @@ func (s *Service) deliverMultiTargetRun(
 		previous := d.Status
 		d.Status, d.AttemptCount = "sending", d.AttemptCount+1
 		d.Receipt, d.ErrorCode, d.ErrorMessage, d.SentAt = "", "", "", nil
-		if _, err := s.saveReportDelivery(ctx, p, &run, *d, previous, d.AttemptCount-1); err != nil {
+		// Start the send deadline before claiming. Recovery waits an additional
+		// grace period to cover both detached receipt writes.
+		sendCtx, stopSend := context.WithTimeout(ctx, reportTaskTimeout)
+		if _, err := s.saveReportDelivery(sendCtx, p, &run, *d, previous, d.AttemptCount-1, nil); err != nil {
+			stopSend()
 			return nil, err
 		}
-
 		runKey := digest("multi_report", fmtTenant(p.TenantID), run.ID, d.TargetKey, strconv.Itoa(d.AttemptCount))
-		receipt, sendErr := s.MultiTargetDelivery(ctx, p.TenantID, d.SenderChannel, deliveryTargetFromRow(*d), runKey, &report, nil)
+		receipt, sendErr := s.MultiTargetDelivery(sendCtx, p.TenantID, d.SenderChannel, deliveryTargetFromRow(*d), runKey, &report, nil)
+		stopSend()
 		now := time.Now().UTC()
 		switch code := reportErrorCode(sendErr); {
 		case sendErr == nil && strings.TrimSpace(receipt) != "":
@@ -657,7 +662,7 @@ func (s *Service) deliverMultiTargetRun(
 		}
 		// Even after client cancellation, a platform receipt must be recorded.
 		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		rows, err := s.saveReportDelivery(write, p, &run, *d, "sending", d.AttemptCount)
+		rows, err := s.saveReportDelivery(write, p, &run, *d, "sending", d.AttemptCount, nil)
 		cancel()
 		if err != nil {
 			// If the commit outcome is unknown, never overwrite a recorded result.
@@ -665,7 +670,7 @@ func (s *Service) deliverMultiTargetRun(
 			d.Status, d.ErrorCode, d.ErrorMessage = "uncertain", "delivery_unconfirmed", unconfirmedReportMessage
 			d.Receipt, d.SentAt = "", nil
 			recovery, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			_, recoveryErr := s.saveReportDelivery(recovery, p, &run, *d, "sending", d.AttemptCount)
+			_, recoveryErr := s.saveReportDelivery(recovery, p, &run, *d, "sending", d.AttemptCount, nil)
 			stop()
 			return nil, errors.Join(err, recoveryErr)
 		}
@@ -711,7 +716,7 @@ const unconfirmedReportMessage = "平台送达未获确认，严禁自动重发�
 // Serialize each short state transition on the parent, never the external send.
 // The attempt fence also protects against failed → sending → failed races.
 func (s *Service) saveReportDelivery(
-	ctx context.Context, p Principal, run *ReportRun, d ReportRunDelivery, previous string, attempt int,
+	ctx context.Context, p Principal, run *ReportRun, d ReportRunDelivery, previous string, attempt int, staleAt *time.Time,
 ) ([]ReportRunDelivery, error) {
 	var rows []ReportRunDelivery
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -720,14 +725,17 @@ func (s *Service) saveReportDelivery(
 			return err
 		}
 		now := time.Now().UTC()
-		update := tx.Model(&ReportRunDelivery{}).
+		match := tx.Model(&ReportRunDelivery{}).
 			Where("tenant_id = ? AND run_id = ? AND id = ? AND status = ? AND attempt_count = ?",
-				p.TenantID, run.ID, d.ID, previous, attempt).
-			Updates(map[string]any{
-				"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
-				"error_message": d.ErrorMessage, "attempt_count": d.AttemptCount,
-				"sent_at": d.SentAt, "updated_at": now,
-			})
+				p.TenantID, run.ID, d.ID, previous, attempt)
+		if staleAt != nil {
+			match = match.Where("updated_at = ?", *staleAt)
+		}
+		update := match.Updates(map[string]any{
+			"status": d.Status, "receipt": d.Receipt, "error_code": d.ErrorCode,
+			"error_message": d.ErrorMessage, "attempt_count": d.AttemptCount,
+			"sent_at": d.SentAt, "updated_at": now,
+		})
 		if update.Error != nil {
 			return update.Error
 		}
@@ -749,6 +757,8 @@ func (s *Service) saveReportDelivery(
 		}
 		details := map[string]string{"delivery_id": d.ID, "status": d.Status, "attempt": strconv.Itoa(d.AttemptCount)}
 		switch {
+		case staleAt != nil:
+			return audit(tx, p, "octo.report.delivery_interrupted", run.ID, details)
 		case previous == "uncertain":
 			details["resolution"] = d.Status
 			return audit(tx, p, "octo.report.delivery_resolved", run.ID, details)
@@ -759,6 +769,49 @@ func (s *Service) saveReportDelivery(
 		}
 	})
 	return rows, err
+}
+
+// A read must not mutate the ledger. Surface an expired claim for manual
+// reconciliation even when no scheduler is running. The write path rechecks it.
+func projectInterruptedReportDeliveries(run *ReportRun, rows []ReportRunDelivery, now time.Time) {
+	cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+	for i := range rows {
+		d := &rows[i]
+		if d.Status == "sending" && d.UpdatedAt.Before(cutoff) {
+			d.Status, d.ErrorCode, d.ErrorMessage = "uncertain", "delivery_unconfirmed", unconfirmedReportMessage
+			run.Status = "uncertain"
+		}
+	}
+}
+
+// A process can disappear after the durable claim or lose both receipt writes.
+// A refreshed claim, a late receipt and another recovery worker all fence this
+// transition. Only a separate operator confirmation can unblock a retry.
+func (s *Service) recoverReportDelivery(
+	ctx context.Context, p Principal, run *ReportRun, d ReportRunDelivery, cutoff time.Time,
+) ([]ReportRunDelivery, error) {
+	if d.Status != "sending" || !d.UpdatedAt.Before(cutoff) || d.TenantID != p.TenantID || d.RunID != run.ID {
+		return nil, ErrConflict
+	}
+	d.Status, d.ErrorCode, d.ErrorMessage = "uncertain", "delivery_unconfirmed", unconfirmedReportMessage
+	return s.saveReportDelivery(ctx, p, run, d, "sending", d.AttemptCount, &d.UpdatedAt)
+}
+
+func (s *Service) recoverInterruptedReportDeliveries(ctx context.Context, cutoff time.Time) error {
+	var stale []ReportRunDelivery
+	if err := s.db.WithContext(ctx).Where("status = ? AND updated_at < ?", "sending", cutoff).
+		Order("updated_at ASC, id ASC").Limit(100).Find(&stale).Error; err != nil {
+		return err
+	}
+	for _, d := range stale {
+		p := Principal{TenantID: d.TenantID, UserID: "system"}
+		run := ReportRun{TenantID: d.TenantID, ID: d.RunID}
+		if _, err := s.recoverReportDelivery(ctx, p, &run, d, cutoff); err != nil &&
+			!errors.Is(err, ErrConflict) && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 func reportDeliveryStatus(rows []ReportRunDelivery) string {

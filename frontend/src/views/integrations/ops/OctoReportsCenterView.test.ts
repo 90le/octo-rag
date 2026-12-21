@@ -80,3 +80,13 @@ test('export treats report titles and body as plain text', t => {
     assert.ok(html.includes('<' + tag + '>' + escaped + '</' + tag + '>'))
   }
 })
+
+test('a pending destination can still be approved when an earlier destination needs reconciliation', t => {
+  const { vm } = reportsFixture(t)
+  for (const status of ['uncertain', 'failed']) {
+    assert.equal(vm.canApprovePending({ status, deliveries: [{ status }, { status: 'pending' }] }), true)
+    assert.equal(vm.canApprovePending({ status, deliveries: [{ status }, { status: 'sent' }] }), false)
+  }
+  assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [{ status: 'sending' }] }), false)
+  assert.equal(vm.canApprovePending({ status: 'pending', deliveries: [] }), true)
+})

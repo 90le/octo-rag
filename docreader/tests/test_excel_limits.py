@@ -50,3 +50,19 @@ class ExcelLimitTests(unittest.TestCase):
         with patch.dict(os.environ, {"DOCREADER_EXCEL_MAX_CHARACTERS": "15"}):
             with self.assertRaisesRegex(ValueError, "character limit"):
                 ExcelParser().parse_into_text(data)
+
+    def test_merged_text_is_bounded_before_serialization(self):
+        for limit, data in (
+            (15, workbook("A1", merge="A1:B2")),
+            (31, workbook("A1", "A1", merge="A1:B2")),
+        ):
+            with (
+                self.subTest(limit=limit),
+                patch.dict(os.environ, {"DOCREADER_EXCEL_MAX_CHARACTERS": str(limit)}),
+                patch.object(Workbook, "save") as save,
+                patch("docreader.parser.excel_parser.pd.ExcelFile") as parse,
+                self.assertRaisesRegex(ValueError, "merged text exceeds character limit"),
+            ):
+                ExcelParser().parse_into_text(data)
+            save.assert_not_called()
+            parse.assert_not_called()

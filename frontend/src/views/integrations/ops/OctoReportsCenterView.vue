@@ -556,7 +556,7 @@
                     <span v-if="d.receipt" class="mini">回执 {{ d.receipt }}</span>
                   </div>
                   <div v-if="d.error_message" class="mini mt4">{{ d.error_message }}</div>
-                  <div v-if="d.status === 'uncertain' || d.status === 'sending'" class="uncertain-box mt6">
+                  <div v-if="d.status === 'uncertain'" class="uncertain-box mt6">
                     <span class="mini">严禁自动重发：请先在 Octo 原会话核对是否已收到此报告：</span>
                     <div class="row-gap">
                       <t-button
@@ -597,7 +597,7 @@
           <div class="wiz-ft">
             <t-button variant="outline" @click="runDetailVisible = false">关闭</t-button>
             <t-button
-              v-if="activeRun.status === 'pending'"
+              v-if="canApprovePending(activeRun)"
               theme="primary"
               :loading="sendingRun"
               @click="approveSendRun(activeRun.id)"
@@ -918,6 +918,9 @@ function describeFrequency(row: ReportSchedule) {
 }
 function countDeliv(row: ReportRunViewV3, st: string) {
   return (row.deliveries || []).filter((d) => d.status === st).length
+}
+function canApprovePending(row: ReportRunViewV3) {
+  return row.deliveries?.length ? countDeliv(row, 'pending') > 0 : row.status === 'pending'
 }
 function runTheme(st: string): 'success' | 'warning' | 'danger' | 'primary' | 'default' {
   if (st === 'sent') return 'success'

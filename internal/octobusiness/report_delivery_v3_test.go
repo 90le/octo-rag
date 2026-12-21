@@ -55,9 +55,9 @@ func TestMultiTargetAttemptFence(t *testing.T) {
 	require.NoError(t, <-result)
 	require.EqualValues(t, 1, calls.Load())
 	// A late retry saw failed before the first claim. Status alone now matches again.
-	_, err = s.saveReportDelivery(ctx, p, &run, d, "failed", 9)
+	_, err = s.saveReportDelivery(ctx, p, &run, d, "failed", 9, nil)
 	require.ErrorIs(t, err, ErrConflict)
-	_, err = s.saveReportDelivery(ctx, p, &run, d, "uncertain", 9)
+	_, err = s.saveReportDelivery(ctx, p, &run, d, "uncertain", 9, nil)
 	require.ErrorIs(t, err, ErrConflict)
 	require.NoError(t, s.db.Take(&d).Error)
 	require.Equal(t, 10, d.AttemptCount)
@@ -124,4 +124,86 @@ func TestMultiTargetReceiptRecovery(t *testing.T) {
 			require.Equal(t, 1, calls)
 		})
 	}
+}
+
+func TestMultiTargetLostReceiptRecoversOnlyToUncertain(t *testing.T) {
+	s, p, run, d := seedDelivery(t, "pending")
+	ctx := consoleTestContext()
+	other := d
+	other.ID, other.TargetKey, other.IdempotencyKey = "second", "dm:other", "other-key"
+	require.NoError(t, s.db.Create(&other).Error)
+	require.NoError(t, s.db.Exec("CREATE TRIGGER no_results BEFORE UPDATE ON octo_report_run_deliveries WHEN OLD.status='sending' BEGIN SELECT RAISE(ABORT, 'no receipts'); END").Error)
+	var sent []string
+	s.MultiTargetDelivery = func(send context.Context, _ uint64, _ string, target DeliveryTarget, _ string, _ *Report, _ *ReportArtifact) (string, error) {
+		_, bounded := send.Deadline()
+		require.True(t, bounded)
+		sent = append(sent, target.Key)
+		return "receipt", nil
+	}
+	_, err := s.deliverMultiTargetRun(ctx, p, run.ID, "")
+	require.Error(t, err)
+	require.Equal(t, []string{d.TargetKey}, sent)
+	require.NoError(t, s.db.Exec("DROP TRIGGER no_results").Error)
+	require.NoError(t, s.db.Take(&d).Error)
+	require.Equal(t, "sending", d.Status)
+	active := d
+	require.NoError(t, s.recoverInterruptedReports(ctx, d.UpdatedAt.Add(reportTaskTimeout)))
+	_, err = s.resolveUncertainReportDelivery(ctx, p, run.ID, d.ID, "failed", "")
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, s.recoverInterruptedReports(ctx, d.UpdatedAt.Add(reportTaskTimeout+reportRecoveryGrace+time.Second)))
+	require.NoError(t, s.db.Take(&d).Error)
+	require.Equal(t, "uncertain", d.Status)
+	require.NoError(t, s.db.Take(&run).Error)
+	require.Equal(t, "uncertain", run.Status)
+	active.Status, active.Receipt = "sent", "delayed"
+	_, err = s.saveReportDelivery(ctx, p, &run, active, "sending", active.AttemptCount, nil)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = s.deliverMultiTargetRun(ctx, p, run.ID, d.ID)
+	require.ErrorIs(t, err, ErrConflict)
+	view, err := s.deliverMultiTargetRun(ctx, p, run.ID, "")
+	require.NoError(t, err)
+	require.Equal(t, "uncertain", view.Status)
+	require.Equal(t, []string{d.TargetKey, other.TargetKey}, sent)
+	view, err = s.resolveUncertainReportDelivery(ctx, p, run.ID, d.ID, "sent", "confirmed")
+	require.NoError(t, err)
+	require.Equal(t, "sent", view.Status)
+	require.Len(t, sent, 2)
+}
+
+func TestMultiTargetStaleClaimCannotSupersedeRenewedOrOtherTenant(t *testing.T) {
+	s, p, run, d := seedDelivery(t, "sending")
+	ctx := consoleTestContext()
+	cutoff := time.Now().UTC().Add(-reportTaskTimeout - reportRecoveryGrace)
+	old := cutoff.Add(-time.Minute)
+	require.NoError(t, s.db.Model(&d).UpdateColumn("updated_at", old).Error)
+	require.NoError(t, s.db.Take(&d).Error)
+	other := p
+	other.TenantID++
+	_, err := s.recoverReportDelivery(ctx, other, &run, d, cutoff)
+	require.ErrorIs(t, err, ErrConflict)
+	stale := d
+	require.NoError(t, s.db.Model(&d).UpdateColumn("updated_at", time.Now().UTC()).Error)
+	_, err = s.recoverReportDelivery(ctx, p, &run, stale, cutoff)
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, s.db.Model(&d).UpdateColumn("updated_at", old).Error)
+	view, err := s.resolveUncertainReportDelivery(ctx, p, run.ID, d.ID, "failed", "not received")
+	require.NoError(t, err)
+	require.Equal(t, "failed", view.Status)
+	require.Equal(t, "confirmed_undelivered", view.Deliveries[0].ErrorCode)
+}
+
+func TestMultiTargetProjectsOnlyExpiredSending(t *testing.T) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+	run := ReportRun{Status: "pending"}
+	rows := []ReportRunDelivery{
+		{Status: "sending", UpdatedAt: cutoff},
+		{Status: "sending", UpdatedAt: cutoff.Add(-time.Second)},
+		{Status: "pending", UpdatedAt: cutoff.Add(-time.Second)},
+	}
+	projectInterruptedReportDeliveries(&run, rows, now)
+	require.Equal(t, "uncertain", run.Status)
+	require.Equal(t, "sending", rows[0].Status)
+	require.Equal(t, "uncertain", rows[1].Status)
+	require.Equal(t, "pending", rows[2].Status)
 }

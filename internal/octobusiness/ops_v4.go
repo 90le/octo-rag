@@ -545,6 +545,7 @@ func (h *Handler) GetReportRunV3(c *gin.Context) {
 	_ = h.service.db.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
 		Where("tenant_id = ? AND run_id = ?", p.TenantID, run.ID).
 		Order("created_at ASC, id ASC").Find(&deliveries).Error
+	projectInterruptedReportDeliveries(&run, deliveries, time.Now().UTC())
 	if sender == "" && len(deliveries) > 0 {
 		sender = deliveries[0].SenderChannel
 	}
@@ -615,11 +616,25 @@ func (s *Service) resolveUncertainReportDelivery(
 	if idx < 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if deliveries[idx].Status != "uncertain" {
-		return nil, ErrConflict
-	}
 	now := time.Now().UTC()
 	d := &deliveries[idx]
+	if d.Status == "sending" {
+		// An operator may arrive before the next scheduled recovery sweep.
+		cutoff := now.Add(-reportTaskTimeout - reportRecoveryGrace)
+		rows, err := s.recoverReportDelivery(ctx, p, &run, *d, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if rows[i].ID == deliveryID {
+				d = &rows[i]
+				break
+			}
+		}
+	}
+	if d.Status != "uncertain" {
+		return nil, ErrConflict
+	}
 	d.Status = resolution
 	d.UpdatedAt = now
 	if resolution == "sent" {
@@ -631,7 +646,7 @@ func (s *Service) resolveUncertainReportDelivery(
 		d.ErrorCode = "confirmed_undelivered"
 		d.ErrorMessage = firstNonEmpty(note, "人工核对原会话未收到，允许单目标重发")
 	}
-	deliveries, err := s.saveReportDelivery(ctx, p, &run, *d, "uncertain", d.AttemptCount)
+	deliveries, err := s.saveReportDelivery(ctx, p, &run, *d, "uncertain", d.AttemptCount, nil)
 	if err != nil {
 		return nil, err
 	}
