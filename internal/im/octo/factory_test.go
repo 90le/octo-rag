@@ -3,16 +3,21 @@ package octo
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -85,6 +90,36 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 	if err != nil || len(got.KnowledgeBaseIDs) != 1 || got.KnowledgeBaseIDs[0] != "kb" {
 		t.Fatalf("valid scope: %v %v", got, err)
 	}
+	t.Run("group issue aggregation keeps read and maintenance separate", func(t *testing.T) {
+		// The factory owns db and tenant. The test adapter intentionally has
+		// no db or tenant so accidentally looking through it cannot succeed.
+		require.NoError(t, db.Exec("UPDATE octo_scopes SET aggregate_child_issues = TRUE WHERE id = ?", scope.ID).Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Exec("UPDATE octo_scopes SET aggregate_child_issues = FALSE WHERE id = ?", scope.ID).Error)
+			require.NoError(t, db.Exec("DELETE FROM octo_scope_bindings WHERE scope_id <> ?", scope.ID).Error)
+			require.NoError(t, db.Exec("DELETE FROM octo_scopes WHERE id <> ?", scope.ID).Error)
+			require.NoError(t, db.Exec("DELETE FROM knowledge_bases WHERE id <> 'kb'").Error)
+		})
+		require.NoError(t, db.Exec("INSERT INTO knowledge_bases VALUES ('kb-child',1,NULL), ('deleted',1,CURRENT_TIMESTAMP), ('other',2,NULL)").Error)
+		for _, child := range []octointegration.Scope{
+			{ID: "child-a", TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: "a", InheritParent: true},
+			{ID: "child-b", TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: "b"},
+			{ID: "child-c", TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: "c", InheritParent: true},
+			{ID: "foreign", TenantID: 2, AccountID: "account", GroupID: "group", SubareaID: "d"},
+			{ID: "other-bot", TenantID: 1, AccountID: "other", GroupID: "group", SubareaID: "e"},
+		} {
+			require.NoError(t, db.Create(&child).Error)
+		}
+		for _, id := range []string{"kb", "kb-child", "deleted", "other"} {
+			require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: "child-a", KnowledgeBaseID: id}).Error)
+		}
+		fresh, err := a.AuthorizeExecution(context.Background(), nil, msg)
+		require.NoError(t, err)
+		require.Equal(t, []string{"scope", "child-a", "child-b", "child-c"}, fresh.ReadIssueScopeIDs)
+		require.Equal(t, []string{"kb", "kb-child", "kb"}, fresh.ReadIssueKnowledgeBaseIDs)
+		require.Equal(t, []string{"kb"}, fresh.KnowledgeBaseIDs)
+		require.Empty(t, fresh.ManageKnowledgeBaseIDs)
+	})
 	if got.AllowPublicWeb {
 		t.Fatal("new group unexpectedly authorized public web")
 	}
@@ -366,5 +401,38 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 	}
 	if _, err = a.AuthorizeExecution(context.Background(), nil, msg); err == nil {
 		t.Fatal("stale connection used")
+	}
+}
+
+func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest, http.StatusTooManyRequests} {
+		require.ErrorIs(t, membershipFailure(&apiStatusError{Status: code}, true), im.ErrScopeDenied)
+	}
+	for _, err := range []error{errAPIUnavailable, &apiStatusError{Status: http.StatusBadGateway}} {
+		require.ErrorIs(t, membershipFailure(err, true), im.ErrOctoMembershipUnavailable)
+		require.ErrorIs(t, membershipFailure(err, false), im.ErrScopeDenied)
+	}
+}
+
+func TestGroupProbeBodyFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		body   io.Reader
+		want   error
+	}{
+		{http.MethodGet, iotest.ErrReader(io.ErrUnexpectedEOF), im.ErrOctoMembershipUnavailable},
+		{http.MethodGet, iotest.ErrReader(context.DeadlineExceeded), im.ErrOctoMembershipUnavailable},
+		{http.MethodGet, iotest.ErrReader(context.Canceled), im.ErrScopeDenied},
+		{http.MethodGet, strings.NewReader("{"), im.ErrScopeDenied},
+		{http.MethodGet, strings.NewReader(strings.Repeat("x", wire.MaxPacket+1)), im.ErrScopeDenied},
+		{http.MethodPost, iotest.ErrReader(io.ErrUnexpectedEOF), im.ErrScopeDenied},
+	} {
+		client := &apiClient{base: "https://example.invalid", http: &http.Client{Transport: privateFriendRoundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)}, nil
+		})}}
+		var members []string
+		err := client.request(context.Background(), tc.method, "/v1/bot/groups/group/members", nil, &members)
+		require.Error(t, err)
+		require.ErrorIs(t, membershipFailure(err, true), tc.want)
 	}
 }

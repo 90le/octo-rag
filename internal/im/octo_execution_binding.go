@@ -96,15 +96,31 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 	return &fresh, nil
 }
 
+type liveOctoChannelKey struct{}
+
+// IsLiveOctoRecheck recognizes only the exact row just selected by recheck.
+// Callers cannot supply an admission snapshot as a substitute for a fresh row.
+func IsLiveOctoRecheck(ctx context.Context, channel *IMChannel) bool {
+	live, _ := ctx.Value(liveOctoChannelKey{}).(*IMChannel)
+	return channel != nil && live == channel && ctx.Err() == nil
+}
+
 // recheck reads the durable channel, current native membership, the exact
 // channel mapping, the session and saved Agent at the operation boundary.
 // No previous success is reused as an authorization decision.
 func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) {
-	fresh, err := b.liveChannel(ctx)
-	if err != nil {
-		return nil, err
-	}
-	current, err := authorizeExecution(ctx, b.adapter, fresh, &b.msg)
+	var fresh *IMChannel
+	var current *ExecutionScope
+	err := retryOctoMembership(ctx, func(attempt context.Context) error {
+		var err error
+		fresh, err = b.liveChannel(attempt)
+		if err != nil {
+			return err
+		}
+		checkCtx := context.WithValue(attempt, liveOctoChannelKey{}, fresh)
+		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
+		return err
+	})
 	if err != nil || current == nil || scopeFingerprint(current) != b.scopeDigest {
 		return nil, ErrScopeDenied
 	}

@@ -12,6 +12,18 @@ import (
 	"gorm.io/gorm"
 )
 
+type recheckProbe struct {
+	*scopeTestAdapter
+	check func(context.Context, *IMChannel) error
+}
+
+func (p *recheckProbe) AuthorizeExecution(ctx context.Context, ch *IMChannel, msg *IncomingMessage) (*ExecutionScope, error) {
+	if err := p.check(ctx, ch); err != nil {
+		return nil, err
+	}
+	return p.scopeTestAdapter.AuthorizeExecution(ctx, ch, msg)
+}
+
 func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "grant.db")), &gorm.Config{})
 	require.NoError(t, err)
@@ -113,6 +125,21 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "cfg", grant.ConfigID)
 	require.NoError(t, grant.Revalidate(ctx))
+	require.False(t, IsLiveOctoRecheck(ctx, channel))
+	attempts := 0
+	probe := &recheckProbe{scopeTestAdapter: adapter, check: func(check context.Context, current *IMChannel) error {
+		attempts++
+		require.True(t, IsLiveOctoRecheck(check, current))
+		require.False(t, IsLiveOctoRecheck(check, channel))
+		require.NoError(t, db.Exec("UPDATE im_channels SET enabled=0 WHERE id=?", channel.ID).Error)
+		return ErrOctoMembershipUnavailable
+	}}
+	retryCtx := svc.withIMSandboxGrant(ctx, probe, channel, msg, mapping, session, agent, scope)
+	retryGrant, ok := types.IMSandboxGrantFromContext(retryCtx)
+	require.True(t, ok)
+	require.ErrorIs(t, retryGrant.Revalidate(retryCtx), ErrScopeDenied)
+	require.Equal(t, 1, attempts, "a disabled channel must be rejected before the second network call")
+	require.NoError(t, db.Exec("UPDATE im_channels SET enabled=1 WHERE id=?", channel.ID).Error)
 
 	// Generic file delivery may validate a matching existing sandbox without
 	// enabling shell or installed skills. Delivery remains independently gated.

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -63,5 +65,67 @@ func TestCheckDMFriendDistinguishesDenialFromUnavailable(t *testing.T) {
 			}
 			require.Equal(t, 1, calls, "no retries or redirects")
 		})
+	}
+}
+
+func TestDMFriendRevalidationSeparatesProtocolFailures(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusUnauthorized, http.StatusBadRequest, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		client := &http.Client{Transport: friendTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"err.server.bot_api.not_friend"}}`))}, nil
+		})}
+		allowed, err := CheckDMFriendForRevalidation(context.Background(), "bf_example", "peer", client)
+		require.False(t, allowed)
+		if status >= 500 {
+			require.ErrorIs(t, err, ErrDMFriendUnavailable)
+		} else if status == http.StatusBadRequest {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrPlatform)
+		}
+	}
+}
+
+func TestDMFriendRejectsBeforeReadingBlockedBody(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		reader, writer := io.Pipe()
+		client := &http.Client{Transport: friendTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: reader}, nil
+		})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := CheckDMFriendForRevalidation(context.Background(), "bf_example", "peer", client)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, ErrPlatform)
+		case <-time.After(time.Second):
+			_ = writer.Close()
+			<-done
+			t.Fatal("authoritative denial waited for the response body")
+		}
+		_ = writer.Close()
+	}
+}
+
+func TestDMFriendProbeBodyFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   io.Reader
+		want   error
+	}{
+		{200, iotest.ErrReader(io.ErrUnexpectedEOF), ErrDMFriendUnavailable},
+		{200, iotest.ErrReader(context.DeadlineExceeded), ErrDMFriendUnavailable},
+		{200, iotest.ErrReader(context.Canceled), ErrPlatform},
+		{200, strings.NewReader("{"), ErrPlatform},
+		{200, strings.NewReader(strings.Repeat("x", 16*1024+1)), ErrPlatform},
+		{400, iotest.ErrReader(io.ErrUnexpectedEOF), ErrPlatform},
+	} {
+		client := &http.Client{Transport: friendTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(tc.body)}, nil
+		})}
+		allowed, err := CheckDMFriendForRevalidation(context.Background(), "bf_example", "peer", client)
+		require.False(t, allowed)
+		require.ErrorIs(t, err, tc.want)
 	}
 }

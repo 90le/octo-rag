@@ -16,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type imTestBackend struct {
@@ -132,10 +133,22 @@ func TestIMActualShellToolRevalidatesPinAndContext(t *testing.T) {
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	ctx = types.WithIMSandboxPolicy(ctx, "policy")
-	hash, err := imSandboxConfigFingerprint(ctx, pinner, grant)
+	validated, err := validateIMSandboxPin(ctx, pinner, grant.SessionID, false)
+	require.NoError(t, err)
+	hash, err := validated.fingerprint()
 	require.NoError(t, err)
 	backend := &imTestBackend{}
 	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: hash}
+	var reads atomic.Int64
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:config_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "tenant_sandbox_configs" {
+			reads.Add(1)
+		}
+	}))
+	require.NoError(t, guard.revalidate(ctx, "s-1"))
+	require.Equal(t, int64(1), reads.Load(), "validation, workspace kill switch and fingerprint should share one snapshot")
+	require.NoError(t, guard.revalidate(ctx, "s-1"))
+	require.Equal(t, int64(2), reads.Load(), "never reuse the previous authorization")
 	shell := tools.NewShellExecTool(guard, nil)
 	run := func(call context.Context, sid string) *types.ToolResult {
 		call = tools.WithToolExecContext(call, &tools.ToolExecContext{SessionID: sid})
@@ -305,9 +318,13 @@ func TestIMSkillSelectionAndCredentialIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"alpha"}, runtimeConfig.AllowedSkills)
 	checker := liveCtx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
-	require.NoError(t, checker(liveCtx))
+	pin := validatedIMPin{grant: grant, config: cfg}
+	require.NoError(t, checker(liveCtx, pin))
+	other := pin
+	other.grant.TenantID++
+	require.ErrorIs(t, checker(liveCtx, other), types.ErrIMSandboxDenied)
 	repo.rows[0].Enabled = false
-	require.Error(t, checker(liveCtx))
+	require.Error(t, checker(liveCtx, pin))
 	repo.rows[0].Enabled = true
 	all, err := svc.approvedIMSkills(context.Background(), grant, "all", nil)
 	require.NoError(t, err)
@@ -338,7 +355,7 @@ func TestIMEnabledSkillCapabilityWithNoInstalledSkills(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, runtimeConfig.SkillsEnabled)
 	require.Empty(t, runtimeConfig.TenantSkills)
-	require.NoError(t, ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)(ctx))
+	require.NoError(t, ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)(ctx, validatedIMPin{grant: grant, config: cfg}))
 }
 
 func TestIMSkillArchiveRechecksAccessAfterIndexing(t *testing.T) {
@@ -409,13 +426,15 @@ func TestIMApprovedSkillToolStagesAndExecutesOnlySelected(t *testing.T) {
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	ctx = types.WithIMSandboxPolicy(ctx, "policy")
-	ctx = withIMSkillRevalidator(ctx, func(context.Context) error {
+	ctx = withIMSkillRevalidator(ctx, func(context.Context, validatedIMPin) error {
 		if revoked.Load() {
 			return errors.New("revoked")
 		}
 		return nil
 	})
-	hash, err := imSandboxConfigFingerprint(ctx, pinner, grant)
+	validated, err := validateIMSandboxPin(ctx, pinner, grant.SessionID, false)
+	require.NoError(t, err)
+	hash, err := validated.fingerprint()
 	require.NoError(t, err)
 	backend := &imTestBackend{}
 	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: hash}
@@ -494,6 +513,15 @@ func (b *imBlockingBackend) ExecIMShell(
 type imRevokingReadBackend struct {
 	*imTestBackend
 	revoked *atomic.Bool
+	stops   atomic.Int32
+}
+
+func (b *imRevokingReadBackend) StopIMSession(_ context.Context, sid, id string) error {
+	if sid != "s-1" || id != "container" {
+		return errors.New("unexpected target")
+	}
+	b.stops.Add(1)
+	return nil
 }
 
 func (b *imRevokingReadBackend) ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error) {
@@ -538,7 +566,9 @@ func TestIMRevocationDuringExecutionCancelsAndSuppressesOutput(t *testing.T) {
 	ctx = types.WithIMKnowledgeScope(ctx, nil)
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	ctx = types.WithIMSandboxPolicy(ctx, "policy")
-	hash, err := imSandboxConfigFingerprint(ctx, pinner, grant)
+	validated, err := validateIMSandboxPin(ctx, pinner, grant.SessionID, false)
+	require.NoError(t, err)
+	hash, err := validated.fingerprint()
 	require.NoError(t, err)
 	backend := &imBlockingBackend{
 		imTestBackend: &imTestBackend{},
@@ -581,4 +611,5 @@ func TestIMRevocationDuringExecutionCancelsAndSuppressesOutput(t *testing.T) {
 	data, err := guard.ReadSessionFile(ctx, "s-1", "/workspace/output/file.txt")
 	require.Error(t, err)
 	require.Nil(t, data, "file data read across revocation must not be returned")
+	require.Equal(t, int32(1), reader.stops.Load(), "revocation at the return boundary also stops the bound container")
 }
