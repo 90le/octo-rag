@@ -308,8 +308,11 @@ func (g *Gate) RequestHostAndWait(ctx context.Context, req HostPendingRequest) (
 
 	host := req.Host
 	toolName := hostToolName(req.Tool)
-	request, err := json.Marshal(types.ToolApprovalPromptRequest{
-		RegisteredToolName: toolName,
+	request, err := json.Marshal(struct {
+		RegisteredToolName string `json:"registered_tool_name"`
+		HostApproval       bool   `json:"host_approval"`
+	}{
+		RegisteredToolName: toolName, HostApproval: true,
 	})
 	if err != nil {
 		return Decision{}, fmt.Errorf("encode host approval: %w", err)
@@ -794,6 +797,18 @@ func oauthDecision(out hitl.Outcome) Decision {
 	return d
 }
 
+// ValidateHostOptions validates the optional fields shared by both HTTP
+// decision formats. The broker separately verifies the original offer.
+func ValidateHostOptions(scope, access string) error {
+	if scope != "" && scope != "once" && scope != "session" {
+		return errors.New("scope must be once or session")
+	}
+	if access != "" && access != "read" && access != "write" {
+		return errors.New("access must be read or write")
+	}
+	return nil
+}
+
 func validateToolApprovalResponse(request, response json.RawMessage) error {
 	// Strict decoding with a required "approved": a misspelled or missing
 	// field must not read as a rejection.
@@ -812,6 +827,17 @@ func validateToolApprovalResponse(request, response json.RawMessage) error {
 	}
 	if r.Approved == nil {
 		return errors.New(`"approved" is required`)
+	}
+	if err := ValidateHostOptions(r.Scope, r.Access); err != nil {
+		return err
+	}
+	if r.Scope != "" || r.Access != "" {
+		var offer struct {
+			HostApproval bool `json:"host_approval"`
+		}
+		if json.Unmarshal(request, &offer) != nil || !offer.HostApproval {
+			return errors.New("this prompt did not offer host approval")
+		}
 	}
 	if r.AllowInSession {
 		if !*r.Approved {

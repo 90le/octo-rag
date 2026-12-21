@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/embedpolicy"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
@@ -78,6 +79,7 @@ func EmbedAuth(
 ) gin.HandlerFunc {
 	limiter := embedRateLimiter(redisClient)
 	dailyLimiter := embedDailyRateLimiter(redisClient)
+	var active sync.Map
 	return func(c *gin.Context) {
 		channelID := strings.TrimSpace(c.Param("channel_id"))
 		if channelID == "" {
@@ -128,7 +130,12 @@ func EmbedAuth(
 		}
 
 		// Per-IP per-minute cap.
-		rateKey := fmt.Sprintf("%s:%s", channelID, c.ClientIP())
+		chat := c.Request.Method == http.MethodPost && (strings.HasSuffix(c.FullPath(), "/agent-chat/:session_id") || strings.HasSuffix(c.FullPath(), "/knowledge-chat/:session_id"))
+		bucket := "read:" + channelID
+		if chat {
+			bucket = "chat:" + channelID
+		}
+		rateKey := fmt.Sprintf("%s:%s", bucket, c.ClientIP())
 		if !limiter.Allow(c.Request.Context(), rateKey, ch.RateLimitPerMinute) {
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate limit exceeded"})
 			c.Abort()
@@ -136,7 +143,7 @@ func EmbedAuth(
 		}
 		// Channel-wide per-minute cap (bounds burst across rotating IPs since
 		// the publish token is publicly visible).
-		if !limiter.Allow(c.Request.Context(), channelID+":__global", embedGlobalPerMinute(ch.RateLimitPerMinute)) {
+		if !limiter.Allow(c.Request.Context(), bucket+":__global", embedGlobalPerMinute(ch.RateLimitPerMinute)) {
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate limit exceeded"})
 			c.Abort()
 			return
@@ -155,6 +162,10 @@ func EmbedAuth(
 			return
 		}
 
+		if !workspaceActive(tenant) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "workspace unavailable"})
+			return
+		}
 		user := &types.User{
 			ID:       fmt.Sprintf("embed-%s", channelID),
 			Username: fmt.Sprintf("embed-%s", channelID),
@@ -183,7 +194,22 @@ func EmbedAuth(
 			Extra:      extra,
 			AuthSource: types.AuthSourceEmbed,
 		})
-		c.Next()
+		if !chat {
+			c.Next()
+			return
+		}
+		// One in-flight generation per session across both chat routes.
+		key := fmt.Sprintf("embed:turn:%d:%s:%s", ch.TenantID, ch.ID, strings.TrimSpace(c.Param("session_id")))
+		turn, err := acquireEmbedTurn(c.Request.Context(), &active, redisClient, key)
+		if err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, redislock.ErrLockBusy) {
+				status = http.StatusTooManyRequests
+			}
+			c.AbortWithStatusJSON(status, gin.H{"error": "session unavailable"})
+			return
+		}
+		turn.serve(c)
 	}
 }
 

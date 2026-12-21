@@ -13,8 +13,9 @@ import (
 
 type failingAskSessionService struct {
 	imageAskSessionService
-	partial bool
-	failure string
+	partial  bool
+	fallback bool
+	failure  string
 }
 
 func (s *failingAskSessionService) KnowledgeQA(ctx context.Context, _ *types.QARequest, bus *event.EventBus) error {
@@ -37,7 +38,7 @@ func (s *failingAskSessionService) reply(ctx context.Context, bus *event.EventBu
 		}
 		if err := bus.EmitAndWait(ctx, event.Event{
 			Type: event.EventAgentFinalAnswer,
-			Data: event.AgentFinalAnswerData{Content: origin + " answer fragment", Done: false},
+			Data: event.AgentFinalAnswerData{Content: origin + " answer fragment", Done: false, IsFallback: s.fallback},
 		}); err != nil {
 			return err
 		}
@@ -48,6 +49,8 @@ func (s *failingAskSessionService) reply(ctx context.Context, bus *event.EventBu
 		return bus.EmitAndWait(ctx, event.Event{
 			Type: event.EventError, Data: event.ErrorData{Error: failure.Error()},
 		})
+	case "cancel":
+		return context.Canceled
 	case "return":
 		return failure
 	default:
@@ -79,17 +82,20 @@ func TestAskReportsFailuresAfterPartialAnswer(t *testing.T) {
 		{name: "agent", mode: "smart-reasoning"},
 	} {
 		for _, tc := range []struct {
-			name    string
-			partial bool
-			failure string
+			name     string
+			partial  bool
+			fallback bool
+			failure  string
 		}{
 			{name: "event error after partial answer", partial: true, failure: "event"},
 			{name: "returned error after partial answer", partial: true, failure: "return"},
 			{name: "error without an answer", failure: "event"},
+			{name: "cancelled after partial answer", partial: true, failure: "cancel"},
 			{name: "normal completion", partial: true},
+			{name: "normal fallback", partial: true, fallback: true},
 		} {
 			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
-				sessions := &failingAskSessionService{partial: tc.partial, failure: tc.failure}
+				sessions := &failingAskSessionService{partial: tc.partial, fallback: tc.fallback, failure: tc.failure}
 				messages := &recordingAskMessageService{}
 				agent := &types.CustomAgent{
 					ID: "agent-1", TenantID: 1,
@@ -124,13 +130,24 @@ func TestAskReportsFailuresAfterPartialAnswer(t *testing.T) {
 				if tc.failure != "" {
 					content := result["content"].([]any)
 					text := content[0].(map[string]any)["text"].(string)
-					require.Contains(t, text, mode.name+" provider stream failed")
+					require.Contains(t, text, "failed to answer")
+					require.NotContains(t, text, "provider stream failed")
 				} else {
 					structured := result["structuredContent"].(map[string]any)
 					require.Equal(t, mode.name+" answer fragment", structured["answer"])
 				}
 				require.NotNil(t, messages.updated)
-				require.True(t, messages.updated.IsCompleted, "errors still finalize the message")
+				require.Equal(t, tc.failure == "", messages.updated.IsCompleted)
+				require.Equal(t, tc.failure != "" || tc.fallback, messages.updated.IsFallback)
+				switch tc.failure {
+				case "":
+					require.Empty(t, messages.updated.RunState)
+				case "cancel":
+					require.Equal(t, "cancelled", messages.updated.RunState)
+				default:
+					require.Equal(t, "failed", messages.updated.RunState)
+				}
+				require.NotContains(t, messages.updated.Content, "provider stream failed")
 				if tc.partial {
 					require.Equal(t, mode.name+" answer fragment", messages.updated.Content)
 					require.Len(t, messages.updated.KnowledgeReferences, 1)
@@ -138,4 +155,59 @@ func TestAskReportsFailuresAfterPartialAnswer(t *testing.T) {
 			})
 		}
 	}
+}
+
+type askGuardProbe struct {
+	imageAskSessionService
+	deleted  string
+	rewind   bool
+	hold     bool
+	released bool
+}
+
+func (s *askGuardProbe) SetSessionOwnerID(context.Context, uint64, string, string) error {
+	return errors.New("binding failed")
+}
+func (s *askGuardProbe) DeleteSession(_ context.Context, id string) error { s.deleted = id; return nil }
+func (s *askGuardProbe) RejectSendIfRewinding(context.Context, string) error {
+	if s.rewind {
+		return errors.New("busy")
+	}
+	return nil
+}
+
+func (s *askGuardProbe) HoldSandboxTurn(ctx context.Context, _, _ string) (context.Context, func(), error) {
+	s.hold = true
+	return ctx, func() { s.released = true }, nil
+}
+
+func TestAskSessionRollbackAndTurnGuard(t *testing.T) {
+	probe := &askGuardProbe{rewind: true}
+	s := &Server{sessionService: probe, messageService: &recordingAskMessageService{}}
+	_, err := s.resolveAskSession(context.Background(), &types.MCPEndpoint{TenantID: 1, ID: "ep"}, "", "question")
+	require.Error(t, err)
+	require.Equal(t, "session-1", probe.deleted)
+	session := &types.Session{ID: "s"}
+	_, _, err = s.runQA(context.Background(), session, &types.CustomAgent{}, "question", nil, nil)
+	require.Error(t, err)
+	require.False(t, probe.hold)
+	probe.rewind = false
+	_, _, err = s.runQA(context.Background(), session, &types.CustomAgent{}, "question", nil, nil)
+	require.NoError(t, err)
+	require.True(t, probe.hold && probe.released)
+}
+
+func TestAskStripsExtensionsOnCopy(t *testing.T) {
+	agent := &types.CustomAgent{ID: "a", TenantID: 1, Config: types.CustomAgentConfig{
+		SandboxConfigID: "sandbox", MCPSelectionMode: "all", SkillsSelectionMode: "all", WebFetchEnabled: true, WebSearchEnabled: true, DataAnalysisEnabled: true,
+	}}
+	s := &Server{agentService: &stubAgentService{agents: map[string]*types.CustomAgent{"a": agent}}}
+	got, err := s.resolveAskAgent(context.Background(), &types.MCPEndpoint{ID: "ep", TenantID: 1, DefaultAgentID: "a"})
+	require.NoError(t, err)
+	require.Empty(t, got.Config.SandboxConfigID)
+	require.Equal(t, "none", got.Config.MCPSelectionMode)
+	require.Equal(t, "none", got.Config.SkillsSelectionMode)
+	require.False(t, got.Config.WebFetchEnabled || got.Config.WebSearchEnabled || got.Config.DataAnalysisEnabled)
+	require.Equal(t, "all", agent.Config.MCPSelectionMode)
+	require.Equal(t, "sandbox", agent.Config.SandboxConfigID)
 }

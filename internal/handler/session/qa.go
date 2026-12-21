@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
@@ -359,8 +360,8 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 			!service.WebCollaborationAllowed(ctx, customAgent) {
 			return nil, nil, errors.NewForbiddenError("Collaboration requires a local Web agent conversation")
 		}
-		if cfg.Members != nil && !service.CanEditCollaboration(ctx, customAgent) {
-			return nil, nil, errors.NewForbiddenError("Only an agent editor can override collaboration members")
+		if service.CollaborationNeedsEditor(customAgent.Config.Collaboration, cfg) && !service.CanEditCollaboration(ctx, customAgent) {
+			return nil, nil, errors.NewForbiddenError("Only an agent editor can expand collaboration or override members")
 		}
 		if err := service.ValidateCollaborationSelection(ctx, cfg, h.modelService, h.customAgentService); err != nil {
 			return nil, nil, errors.NewBadRequestError(err.Error())
@@ -1588,10 +1589,34 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		return
 	}
 
+	// An SSE disconnect is not a QA terminal. The agent runs until the
+	// service returns, but a quick answer streams after KnowledgeQA returns.
+	var releaseEmbed func()
+	if !reqCtx.skipSSE {
+		releaseEmbed = middleware.AdoptEmbedTurn(reqCtx.c, streamCtx.cancel)
+	}
+	if releaseEmbed != nil && mode == qaModeNormal {
+		// A broken provider that never emits a terminal must not renew forever.
+		timeout := time.AfterFunc(stopWatcherMaxDuration, streamCtx.cancel)
+		finish := releaseEmbed
+		releaseEmbed = func() { timeout.Stop(); finish() }
+		stop := context.AfterFunc(streamCtx.asyncCtx, releaseEmbed)
+		streamCtx.eventBus.On(event.EventAgentComplete, func(context.Context, event.Event) error {
+			stop()
+			releaseEmbed()
+			return nil
+		})
+	}
 	// Execute QA asynchronously
 	asyncDone := make(chan struct{})
 	go func() {
 		defer close(asyncDone)
+		quickStreaming := false
+		defer func() {
+			if releaseEmbed != nil && !quickStreaming {
+				releaseEmbed()
+			}
+		}()
 		defer func() {
 			if r := recover(); r != nil {
 				if streamCtx.releaseTurn != nil {
@@ -1690,6 +1715,7 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		if mode == qaModeNormal {
 			stageName = "knowledge_qa_execution"
 			serviceErr = h.sessionService.KnowledgeQA(streamCtx.asyncCtx, qaReq, streamCtx.eventBus)
+			quickStreaming = serviceErr == nil
 		} else {
 			stageName = "agent_execution"
 			serviceErr = h.sessionService.AgentQA(streamCtx.asyncCtx, qaReq, streamCtx.eventBus)

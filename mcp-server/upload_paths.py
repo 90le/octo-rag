@@ -59,11 +59,12 @@ def resolve_upload_file_path(file_path: str) -> str:
     if "\x00" in raw:
         raise ValueError("file path contains invalid characters")
 
-    resolved = os.path.realpath(raw)
-    if not os.path.isfile(resolved):
-        raise ValueError(f"file not found: {file_path}")
-
+    if _current_transport() not in {"stdio", "http", "sse"}:
+        raise ValueError("unsupported upload transport")
     roots = _allowed_upload_roots()
-    if roots and not any(_path_within_root(resolved, root) for root in roots):
+    resolved = os.path.realpath(raw)
+    if not any(_path_within_root(resolved, root) for root in roots):
         raise ValueError("file path is outside allowed upload directories")
+    if not os.path.isfile(resolved):
+        raise ValueError("file not found")
     return resolved

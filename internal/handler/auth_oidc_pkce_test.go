@@ -24,13 +24,13 @@ func TestOIDCPKCEProofCookie(t *testing.T) {
 				}, nil
 			}
 			us := &stubOIDCStartUserService{getOIDCAuthorizationURL: buildAuthURL}
-			h := NewAuthHandler(&config.Config{}, us, nil, nil, nil)
+			h := NewAuthHandler(&config.Config{FrontendBaseURL: "https://app.example"}, us, nil, nil, nil)
 			gin.SetMode(gin.TestMode)
 			router := gin.New()
 			router.GET("/auth/oidc/start", h.OIDCStart)
 			router.GET("/auth/oidc/url", h.GetOIDCAuthorizationURL)
 			recorder := httptest.NewRecorder()
-			requestURL := "https://app.example" + route + "?redirect_uri=https%3A%2F%2Fapp.example%2Fcallback"
+			requestURL := "https://app.example" + route + "?redirect_uri=https%3A%2F%2Fapp.example%2Fapi%2Fv1%2Fauth%2Foidc%2Fcallback"
 			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, requestURL, nil))
 			for _, cookie := range recorder.Result().Cookies() {
 				if cookie.Name == oidcPKCECookieName {
@@ -60,7 +60,7 @@ func (s *stubOIDCPKCECallback) LoginWithOIDC(
 
 func TestOIDCPKCECallbackRequiresProofAndConsumesCookies(t *testing.T) {
 	state, err := secutils.SignOIDCState(&secutils.OIDCStatePayload{
-		Nonce: "nonce", RedirectURI: "https://app.example/callback", PKCEEnabled: true,
+		Nonce: "nonce", RedirectURI: "https://app.example/api/v1/auth/oidc/callback", PKCEEnabled: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +71,7 @@ func TestOIDCPKCECallbackRequiresProofAndConsumesCookies(t *testing.T) {
 		router := gin.New()
 		router.GET("/auth/oidc/callback", h.OIDCRedirectCallback)
 		req := httptest.NewRequest(http.MethodGet, "/auth/oidc/callback?code=code&state="+url.QueryEscape(state), nil)
+		req.Header.Set("X-Forwarded-Proto", "https")
 		req.AddCookie(&http.Cookie{Name: oidcNonceCookieName, Value: "nonce"})
 		if provideProof {
 			req.AddCookie(&http.Cookie{Name: oidcPKCECookieName, Value: "proof-key"})
@@ -83,7 +84,7 @@ func TestOIDCPKCECallbackRequiresProofAndConsumesCookies(t *testing.T) {
 			}
 			cleared := 0
 			for _, cookie := range recorder.Result().Cookies() {
-				if (cookie.Name == oidcNonceCookieName || cookie.Name == oidcPKCECookieName) && cookie.MaxAge < 0 {
+				if (cookie.Name == oidcNonceCookieName || cookie.Name == oidcPKCECookieName) && cookie.Secure && cookie.HttpOnly && cookie.MaxAge < 0 {
 					cleared++
 				}
 			}
