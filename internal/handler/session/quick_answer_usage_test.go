@@ -152,10 +152,11 @@ func TestQuickAnswerOnlyOneTerminalEventWins(t *testing.T) {
 			require.Len(t, stream.events, count)
 			require.EqualValues(t, 1, saves.Load())
 			require.Equal(t, messages.saved.Content, msg.Content)
-			require.False(t, msg.IsFallback)
+			require.Equal(t, messages.saved.IsFallback, msg.IsFallback)
 			require.Empty(t, msg.AgentSteps)
 			require.Empty(t, msg.KnowledgeReferences)
 			winner := map[string]string{"partial text": "success", "partial\n\nfailed": "failure", "partial": "stop"}[msg.Content]
+			require.Equal(t, winner == "failure", msg.IsFallback)
 			require.NotEmpty(t, winner, "the stored answer must match exactly one terminal event")
 			if scenario != "concurrent" {
 				require.Equal(t, scenario, winner)

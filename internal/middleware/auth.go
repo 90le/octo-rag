@@ -280,7 +280,15 @@ func authenticateJWTUser(
 	}
 
 	// 解析当前空间内的角色 (issue #1303)
-	role, ok := resolveTenantRole(ctx, memberService, user, targetTenantID, crossTenantSwitch, cfg)
+	if !workspaceActive(tenant) {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "workspace unavailable"})
+		return false
+	}
+	role, ok, roleErr := resolveTenantRole(ctx, memberService, user, targetTenantID, crossTenantSwitch, cfg)
+	if roleErr != nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "workspace access unavailable"})
+		return false
+	}
 	if !ok {
 		// 强制 RBAC 时，缺少 active membership 即拒绝；fail-open 路径已在
 		// resolveTenantRole 内部处理。
@@ -538,7 +546,7 @@ func attachAPIKeyAuthContext(
 	key *types.TenantAPIKey,
 ) {
 	t, err := tenantService.GetTenantByID(c.Request.Context(), tenantID)
-	if err != nil {
+	if err != nil || !workspaceActive(t) {
 		logger.Warnf(c.Request.Context(), "[auth] API key tenant lookup failed: tenant=%d err=%v", tenantID, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized: invalid API key"})
 		c.Abort()
@@ -774,6 +782,11 @@ func principalTenantIDFromClaims(claims jwt.MapClaims) uint64 {
 	}
 }
 
+// Older tenants with no persisted status predate the active default.
+func workspaceActive(t *types.Tenant) bool {
+	return t != nil && (t.Status == "" || t.Status == "active")
+}
+
 // resolveTenantRole determines the caller's TenantRole inside targetTenantID.
 //
 // Order of resolution:
@@ -800,7 +813,7 @@ func principalTenantIDFromClaims(claims jwt.MapClaims) uint64 {
 //
 // The boolean second return value reports whether enforcement should reject
 // the request. It is true whenever a usable role was found OR fail-open
-// applies; false only when we want callers to abort with 403.
+// applies. Database errors take precedence and require a 503 response.
 func resolveTenantRole(
 	ctx context.Context,
 	memberService interfaces.TenantMemberService,
@@ -808,20 +821,19 @@ func resolveTenantRole(
 	targetTenantID uint64,
 	crossTenantSwitch bool,
 	cfg *config.Config,
-) (types.TenantRole, bool) {
+) (types.TenantRole, bool, error) {
 	// 1. 正常成员关系
 	member, err := memberService.GetMembership(ctx, user.ID, targetTenantID)
 	if err == nil && member != nil && member.Status == types.TenantMemberStatusActive {
 		logger.Infof(ctx,
 			"[auth] resolveTenantRole step1 hit: user=%s tenant=%d row_role=%s row_status=%s",
 			user.ID, targetTenantID, member.Role, member.Status)
-		return member.Role, true
+		return member.Role, true, nil
 	}
 	if err != nil {
 		logger.Warnf(ctx, "tenant_members lookup failed user=%s tenant=%d: %v",
 			user.ID, targetTenantID, err)
-		// Fall through; treat lookup errors the same as "no membership
-		// found" so a transient DB hiccup doesn't lock everyone out.
+		return "", false, err
 	} else {
 		var statusInfo string
 		if member == nil {
@@ -841,7 +853,7 @@ func resolveTenantRole(
 		logger.Infof(ctx,
 			"[auth] resolveTenantRole step2 (cross-tenant superuser) -> Admin: user=%s tenant=%d",
 			user.ID, targetTenantID)
-		return types.TenantRoleAdmin, true
+		return types.TenantRoleAdmin, true, nil
 	}
 
 	// 3. 孤儿空间自愈：仅当用户登录的是自己的 home tenant、且该空间尚无任何活跃成员时
@@ -850,7 +862,10 @@ func resolveTenantRole(
 	isHomeTenant := !crossTenantSwitch && targetTenantID == user.TenantID
 	if isHomeTenant {
 		hasAny, anyErr := memberService.HasAnyMembers(ctx, targetTenantID)
-		if anyErr == nil && !hasAny {
+		if anyErr != nil {
+			return "", false, anyErr
+		}
+		if !hasAny {
 			if _, e := memberService.AddMember(
 				ctx, user.ID, targetTenantID, types.TenantRoleOwner, nil,
 			); e == nil {
@@ -858,10 +873,11 @@ func resolveTenantRole(
 					"[audit] Auto-promoted user %s to Owner of orphan tenant %d (home_tenant=true)",
 					user.ID, targetTenantID,
 				)
-				return types.TenantRoleOwner, true
+				return types.TenantRoleOwner, true, nil
 			} else {
 				logger.Warnf(ctx, "Failed to auto-promote user %s in tenant %d: %v",
 					user.ID, targetTenantID, e)
+				return "", false, e
 			}
 		}
 	}
@@ -871,11 +887,11 @@ func resolveTenantRole(
 		logger.Warnf(ctx,
 			"[auth] resolveTenantRole step4 fail-closed (EnableRBAC=true): user=%s tenant=%d",
 			user.ID, targetTenantID)
-		return "", false
+		return "", false, nil
 	}
 	logger.Warnf(ctx,
 		"[auth] resolveTenantRole step4 fail-open (EnableRBAC=false) -> Admin: user=%s tenant=%d",
 		user.ID, targetTenantID)
 	// fail-open 期间保持现有行为（每个登录用户在自己空间里都是"管理员"）。
-	return types.TenantRoleAdmin, true
+	return types.TenantRoleAdmin, true, nil
 }

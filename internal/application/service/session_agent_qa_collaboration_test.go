@@ -109,9 +109,18 @@ func TestCollaborationAgentPolicyPermissionAndLegacy(t *testing.T) {
 		require.Len(t, AgentCollaborationView(ctx, agent).Config.Collaboration.Members, 1)
 	}
 
+	_, err := resolveTurnCollaboration(viewer, req)
+	require.Error(t, err)
+	for _, upgrade := range []*types.CollaborationConfig{{MaxConcurrency: 3}, {TimeoutSeconds: 121}} {
+		req.Collaboration = upgrade
+		_, err = resolveTurnCollaboration(viewer, req)
+		require.Error(t, err)
+	}
+	req.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 1}
 	effective, err := resolveTurnCollaboration(viewer, req)
 	require.NoError(t, err)
-	require.Equal(t, types.CollaborationModeRequired, effective.Mode)
+	require.Equal(t, types.CollaborationModeAuto, effective.Mode)
+	require.Equal(t, 1, effective.MaxConcurrency)
 	require.Len(t, effective.Members, 1)
 	req.Collaboration.Members = []types.CollaborationMember{}
 	_, err = resolveTurnCollaboration(viewer, req)
@@ -255,4 +264,14 @@ func TestCollaborationAgentSaveCopyAndLegacyEdit(t *testing.T) {
 	require.Nil(t, clone.Config.Collaboration.Members)
 	require.Equal(t, types.CollaborationModeOff, clone.Config.Collaboration.Mode)
 	require.Len(t, saved.Config.Collaboration.Members, 1)
+}
+
+func TestEmbedAndMCPSandboxBlockedWithoutSession(t *testing.T) {
+	for _, source := range []string{types.AuthSourceEmbed, types.AuthSourceMCPEndpoint} {
+		require.True(t, agentSandboxBlocked(types.WithPrincipalAuthSource(context.Background(), source)))
+	}
+	for _, kind := range []string{types.PrincipalEmbedSession, types.PrincipalEmbedChannel, types.PrincipalEmbedVisitor, types.PrincipalEmbedUser, types.PrincipalMCPEndpoint} {
+		require.True(t, agentSandboxBlocked(types.WithPrincipal(context.Background(), types.Principal{Type: kind, ID: "owner"})))
+	}
+	require.False(t, agentSandboxBlocked(context.Background()))
 }

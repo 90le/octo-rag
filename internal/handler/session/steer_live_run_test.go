@@ -515,3 +515,22 @@ func TestSteerRetryFindsConsumedReceiptAfterRunCompleted(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "already_injected")
 	assert.NotContains(t, w.Body.String(), "new_run")
 }
+
+func TestSteerAfterAbortedRunStartsNewTurn(t *testing.T) {
+	for _, state := range []string{types.MessageRunStateFailed, types.MessageRunStateCancelled} {
+		t.Run(state, func(t *testing.T) {
+			streams := &steerLiveRunLookupStub{assistantID: "old"}
+			h := &Handler{
+				sessionService: &steerOwnedSessionStub{},
+				messageService: &steerMessageLookupStub{msg: &types.Message{ID: "old", RunState: state}},
+				streamManager:  streams,
+			}
+			w := postSteer(t, newSteerLiveRunRouter(h), `{"query":"next question"}`)
+			require.Equal(t, http.StatusOK, w.Code)
+			var body map[string]interface{}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Equal(t, "new_run", body["status"])
+			require.Equal(t, "old", streams.cleared)
+		})
+	}
+}

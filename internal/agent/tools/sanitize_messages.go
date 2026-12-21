@@ -8,7 +8,7 @@ import (
 
 // SanitizeMessages validates and fixes a message array for LLM compatibility.
 // It handles common issues that cause provider API errors:
-//   - Ensures no consecutive same-role messages (some providers reject these)
+//   - Combines consecutive same-role messages when the provider state permits
 //   - Verifies tool result messages have matching tool_call in the preceding assistant message
 //   - Removes empty content messages that can cause API errors
 //
@@ -25,7 +25,7 @@ func SanitizeMessages(messages []chat.Message) []chat.Message {
 		}
 		// Skip empty non-system messages (some providers reject these)
 		if msg.Content == "" && msg.Role != "system" && msg.Role != "tool" && len(msg.ToolCalls) == 0 &&
-			len(msg.Images) == 0 && len(msg.MultiContent) == 0 {
+			len(msg.Images) == 0 && len(msg.MultiContent) == 0 && !hasAssistantReasoning(msg) {
 			continue
 		}
 
@@ -43,6 +43,17 @@ func SanitizeMessages(messages []chat.Message) []chat.Message {
 				// back to a tool-less summary call where the model can only
 				// write the call it wanted to make as text.
 				merged := prev
+				if hasAssistantReasoning(msg) {
+					if hasAssistantReasoning(prev) {
+						// Opaque signatures and provider metadata authenticate a
+						// specific reasoning block. Never splice two blocks together.
+						result = append(result, msg)
+						continue
+					}
+					merged.ReasoningContent = msg.ReasoningContent
+					merged.ReasoningSignature = msg.ReasoningSignature
+					merged.ReasoningMetadata = msg.ReasoningMetadata
+				}
 				merged.Content += "\n\n" + msg.Content
 				// Copy instead of appending in place: prev may share its
 				// backing arrays with the caller's slice. Images and content
@@ -80,6 +91,11 @@ func SanitizeMessages(messages []chat.Message) []chat.Message {
 	}
 
 	return result
+}
+
+func hasAssistantReasoning(msg chat.Message) bool {
+	return msg.Role == "assistant" && (msg.ReasoningContent != "" ||
+		msg.ReasoningSignature != "" || len(msg.ReasoningMetadata) > 0)
 }
 
 func concatCopy[T any](a, b []T) []T {

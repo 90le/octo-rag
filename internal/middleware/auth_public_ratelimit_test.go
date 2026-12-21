@@ -3,6 +3,8 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -169,5 +171,41 @@ func TestPublicAuthRateLimitNamespaceAndEmptyIPBucket(t *testing.T) {
 	}
 	if !mini.Exists("tenant-cluster-a:auth:public:ratelimit:_unknown_") {
 		t.Fatalf("expected namespaced Redis key, keys=%v", mini.Keys())
+	}
+}
+
+func TestAccountLimitNormalizesAcrossIPs(t *testing.T) {
+	r := gin.New()
+	r.Use(ErrorHandler())
+	r.POST("/auth/login", PublicAuthRateLimitWithRedis(nil, nil), func(c *gin.Context) {
+		if AllowAuthAccount(c, c.Query("email")) {
+			c.Status(http.StatusNoContent)
+		}
+	})
+	for i := 0; i <= publicAuthRateLimitMax; i++ {
+		email := "person@example.test"
+		want := http.StatusNoContent
+		if i == publicAuthRateLimitMax {
+			email = "%20PERSON@example.test%20"
+			want = http.StatusTooManyRequests
+		}
+		req := httptest.NewRequest(http.MethodPost, "/auth/login?email="+email, nil)
+		req.RemoteAddr = fmt.Sprintf("203.0.113.%d:5555", i+1)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("request %d: status=%d", i, w.Code)
+		}
+	}
+}
+
+func TestErrorHandlerPreservesStartedResponse(t *testing.T) {
+	r := gin.New()
+	r.Use(ErrorHandler())
+	r.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "stream"); _ = c.Error(errors.New("late error")) })
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Body.String() != "stream" {
+		t.Fatalf("response corrupted: %q", w.Body.String())
 	}
 }

@@ -1029,3 +1029,33 @@ func TestRewindSkipsCheckpointTakenWhileBackgroundWorkRan(t *testing.T) {
 	require.NotContains(t, port.runner.calls[0], rewindSHA2)
 	require.Equal(t, []string{"u-1", "a-1", "u-2", "a-2"}, messageIDs(msgs.messages))
 }
+
+func TestRewindToEarlierAnswerAfterAbortedTurn(t *testing.T) {
+	for _, state := range []string{
+		types.MessageRunStateFailed, types.MessageRunStateCancelled,
+		types.MessageRunStateAwaitingInput, "", "unknown",
+	} {
+		t.Run(state, func(t *testing.T) {
+			first := rewindCompletedTurn("u-1", "a-1", "sbx-1", rewindSHA1, 0)
+			later := rewindCompletedTurn("u-2", "a-2", "sbx-1", rewindSHA2, 10*time.Second)
+			later[1].IsCompleted, later[1].RunState = false, state
+			port := newFakeRewindPort()
+			svc, msgs := newRewindFixture(t, port, append(first, later...))
+			// Force the recent-message fallback. The repository test exercises SQL.
+			svc.messages = struct{ rewindMessageStore }{msgs}
+			got, err := svc.Rewind(t.Context(), 1, "u1", "src", "a-1")
+			if state != types.MessageRunStateFailed && state != types.MessageRunStateCancelled {
+				require.ErrorIs(t, err, ErrRewindSourceBusy)
+				require.Empty(t, port.runner.calls)
+				require.Zero(t, msgs.deleteFromCalls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, got.DeletedMessages)
+			require.True(t, got.WorkspaceReset)
+			require.Equal(t, []string{"u-1", "a-1"}, messageIDs(msgs.messages))
+			require.Len(t, port.runner.calls, 1)
+			require.Contains(t, port.runner.calls[0], rewindSHA1)
+		})
+	}
+}

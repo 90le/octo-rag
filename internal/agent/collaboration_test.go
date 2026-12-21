@@ -1014,7 +1014,7 @@ func TestCollaborationArtifactsSurviveRecoveryAndKeepChildOrigins(t *testing.T) 
 		received = evt.Data.(event.AgentCompleteData).Artifacts.(types.MessageArtifacts)
 		return nil
 	})
-	restarted.emitCompletionEvent(t.Context(), &types.AgentState{}, "parent", "answer", time.Now())
+	restarted.emitCompletionEvent(t.Context(), &types.AgentState{}, "parent", "answer", time.Now(), nil)
 	require.Equal(t, before, received)
 }
 

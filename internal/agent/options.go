@@ -101,7 +101,7 @@ func WithAppConfig(cfg *appconfig.Config) EngineOption {
 
 // WithImageDescriber sets the VLM describer used for images returned by tools.
 func WithImageDescriber(fn ImageDescriberFunc) EngineOption {
-	return func(e *AgentEngine) { e.imageDescriber = fn }
+	return func(e *AgentEngine) { e.SetImageDescriber(fn) }
 }
 
 // WithCheckpointSink configures persistence for cross-turn compaction checkpoints.

@@ -236,16 +236,16 @@ func RegisterAuthRoutes(
 	redisClient *redis.Client,
 	cleaner interfaces.ResourceCleaner,
 ) {
-	r.POST("/auth/register", handler.Register)
+	publicAuthRL := middleware.PublicAuthRateLimitWithRedis(redisClient, cleaner)
 	// Share-link surfaces are unauthenticated and accept a plaintext
 	// token from the caller; rate-limit by IP to bound brute-force /
 	// enumeration / abuse traffic. Limiter is shared across both
 	// endpoints (and across replicas via Redis) so total budget per IP
 	// is consistent.
-	publicAuthRL := middleware.PublicAuthRateLimitWithRedis(redisClient, cleaner)
+	r.POST("/auth/register", publicAuthRL, handler.Register)
 	r.POST("/auth/register-by-invite", publicAuthRL, handler.RegisterByInvite)
 	r.POST("/auth/invitations/lookup", publicAuthRL, handler.LookupInvitationByToken)
-	r.POST("/auth/login", handler.Login)
+	r.POST("/auth/login", publicAuthRL, handler.Login)
 	r.POST("/auth/auto-setup", handler.AutoSetup)
 	r.GET("/auth/config", handler.GetAuthConfig)
 	r.POST("/auth/switch-tenant", handler.SwitchTenant)
@@ -254,7 +254,7 @@ func RegisterAuthRoutes(
 	r.GET("/auth/oidc/callback", handler.OIDCRedirectCallback)
 	// /auth/oidc/start：直连 302 跳转到 OIDC 提供方，供前端无法走 JS 拉取 URL 的场景直接发起登录
 	r.GET("/auth/oidc/start", handler.OIDCStart)
-	r.POST("/auth/refresh", handler.RefreshToken)
+	r.POST("/auth/refresh", publicAuthRL, handler.RefreshToken)
 	r.GET("/auth/validate", handler.ValidateToken)
 	r.POST("/auth/logout", handler.Logout)
 	// auth/me returns only the caller's own identity/profile, so it is safe
@@ -262,7 +262,7 @@ func RegisterAuthRoutes(
 	// leaving it default-deny was why scoped keys got a 403 here.
 	g.apiKeyRoute(r, http.MethodGet, "/auth/me", apiKeyAny(), handler.GetCurrentUser)
 	r.PUT("/auth/me/preferences", handler.UpdateMyPreferences)
-	r.POST("/auth/change-password", handler.ChangePassword)
+	r.POST("/auth/change-password", publicAuthRL, handler.ChangePassword)
 }
 
 // RegisterSystemRoutes registers system information routes

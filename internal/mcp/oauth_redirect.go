@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -20,7 +21,7 @@ type RedirectContext struct {
 	// Validated marks a redirect the caller already checked with a real
 	// request context. The manager cannot see Origin headers, so it only
 	// re-checks the callback path for such values; without the flag it also
-	// needs APP_EXTERNAL_URL (or an Origin) to anchor the host.
+	// needs APP_EXTERNAL_URL (or a loopback Origin) to anchor the host.
 	Validated bool
 }
 
@@ -31,9 +32,7 @@ type RedirectContext struct {
 //
 // Trust anchors, strongest first:
 //  1. APP_EXTERNAL_URL, when set: the only host allowed.
-//  2. The request Origin otherwise. This mirrors how the SPA derives the
-//     callback (window.location.origin + API base), so sub-path deployments
-//     work without extra configuration.
+//  2. An exact loopback Origin for local development only.
 //
 // The check matters because the dynamic client registration is stored once per
 // (tenant, service) and reused by every later authorization of that service:
@@ -116,18 +115,22 @@ func uriIsCallbackPath(u *url.URL) bool {
 func redirectAnchor(req RedirectContext) (*url.URL, error) {
 	if external := strings.TrimSpace(os.Getenv("APP_EXTERNAL_URL")); external != "" {
 		anchor, err := url.Parse(external)
-		if err != nil || anchor.Host == "" || (anchor.Scheme != "https" && anchor.Scheme != "http") {
+		if err != nil || anchor.Hostname() == "" || anchor.User != nil || anchor.RawQuery != "" || anchor.Fragment != "" || (anchor.Scheme != "https" && anchor.Scheme != "http") {
 			return nil, fmt.Errorf("APP_EXTERNAL_URL is not a usable absolute URL")
 		}
 		return &url.URL{Scheme: anchor.Scheme, Host: anchor.Host}, nil
 	}
 	origin := strings.TrimSpace(req.Origin)
 	if origin == "" {
-		return nil, fmt.Errorf("cannot verify redirect_uri: set APP_EXTERNAL_URL or send an Origin header")
+		return nil, fmt.Errorf("cannot verify redirect_uri: set APP_EXTERNAL_URL")
 	}
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		return nil, fmt.Errorf("cannot verify redirect_uri: invalid Origin header")
+	}
+	if parsed.User != nil || parsed.Path != "" || strings.ContainsAny(origin, "?#\\") ||
+		(!strings.EqualFold(parsed.Hostname(), "localhost") && !net.ParseIP(parsed.Hostname()).IsLoopback()) {
+		return nil, fmt.Errorf("cannot verify redirect_uri: set APP_EXTERNAL_URL")
 	}
 	return &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}, nil
 }

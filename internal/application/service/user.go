@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -298,7 +299,7 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 		logger.Warn(ctx, "User account is disabled")
 		return &types.LoginResponse{
 			Success: false,
-			Message: "Account is disabled",
+			Message: "Invalid email or password",
 		}, nil
 	}
 
@@ -480,14 +481,36 @@ func synthFallbackMembership(user *types.User, activeTenant *types.Tenant) []typ
 	}}
 }
 
+// OIDCCallbackAllowed pins both authorization and exchange to the same
+// configured callback. Only loopback development may omit a public base.
+func OIDCCallbackAllowed(cfg *config.Config, raw string) bool {
+	const path = "/api/v1/auth/oidc/callback"
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(raw, "?#\\") || u.RawPath != "" {
+		return false
+	}
+	base := ""
+	if cfg != nil {
+		base = strings.TrimSpace(cfg.FrontendBaseURL)
+	}
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
+	}
+	if base != "" {
+		return raw == strings.TrimRight(base, "/")+path
+	}
+	return u.Path == path && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
 // GetOIDCAuthorizationURL builds the OIDC authorization URL.
 func (s *userService) GetOIDCAuthorizationURL(ctx context.Context, redirectURI string) (*types.OIDCAuthURLResponse, error) {
 	cfg, err := s.getOIDCConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(redirectURI) == "" {
-		return nil, errors.New("redirect_uri is required")
+	if !OIDCCallbackAllowed(s.config, redirectURI) {
+		return nil, errors.New("redirect_uri is not an allowed callback")
 	}
 
 	nonce, err := generateRandomString(24)
@@ -553,8 +576,8 @@ func (s *userService) LoginWithOIDC(
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("code is required")
 	}
-	if strings.TrimSpace(redirectURI) == "" {
-		return nil, errors.New("redirect_uri is required")
+	if !OIDCCallbackAllowed(s.config, redirectURI) {
+		return nil, errors.New("redirect_uri is not an allowed callback")
 	}
 
 	cfg, err := s.getOIDCConfig(ctx)
