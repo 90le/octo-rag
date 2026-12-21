@@ -177,7 +177,7 @@ func (s *AgentCollaboration) prune(ctx context.Context) error {
 	// next sweep, without blocking the rows after it, including equal timestamps.
 	var cursor collaboration.Record
 	for {
-		q := s.db.WithContext(ctx).Select("id", "tenant_id", "user_id", "session_id", "version", "updated_at", "data").
+		q := s.db.WithContext(ctx).Select("id", "tenant_id", "user_id", "session_id", "version", "updated_at").
 			Where("status IN ? AND updated_at < ? AND compacted = ?", terminal, cutoff, false)
 		if cursor.ID != "" {
 			q = q.Where("(updated_at > ? OR (updated_at = ? AND id > ?))", cursor.UpdatedAt, cursor.UpdatedAt, cursor.ID)
@@ -190,21 +190,8 @@ func (s *AgentCollaboration) prune(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			var g struct{ Members []json.RawMessage }
-			if err := json.Unmarshal([]byte(row.Data), &g); err != nil {
-				logger.Warnf(ctx, "Decode collaboration %s before compact: %v", row.ID, err)
-				continue
-			}
-			if len(g.Members) == 0 {
-				if err := s.db.WithContext(ctx).Where("id = ? AND version = ? AND status IN ?", row.ID, row.Version, terminal).
-					Delete(&collaboration.Record{}).Error; err != nil {
-					return err
-				}
-				continue
-			}
-			scope := collaboration.Scope{TenantID: row.TenantID, UserID: row.UserID, SessionID: row.SessionID, ID: row.ID}
-			if err := s.Runtime.Compact(ctx, scope); err != nil {
-				logger.Warnf(ctx, "Compact collaboration %s: %v", row.ID, err)
+			if err := s.Runtime.PruneRecord(ctx, row); err != nil && ctx.Err() == nil {
+				logger.Warnf(ctx, "Prune collaboration %s: %v", row.ID, err)
 			}
 		}
 		if len(rows) < batch {

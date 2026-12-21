@@ -36,6 +36,7 @@ type liveState struct {
 	ParentLease, Deadline time.Time
 	Attempts              []ModelAttempt
 	Runs                  [][]liveRun
+	Labels                map[string]string `json:",omitempty"`
 	// Exact additional bytes in the original JSON representation. Hot
 	// mutations can enforce the same history limit without reading the body.
 	PayloadBytes int
@@ -119,7 +120,9 @@ func splitGroup(g *Group, fullBytes int, hotOnly bool, previous Record) (Record,
 	row := Record{Status: g.Status, ParentMessageID: g.ParentMessageID, Compacted: g.compacted}
 	if hotOnly {
 		live.PayloadBytes = previous.payloadBytes
+		live.Labels = previous.labels
 	} else {
+		live.Labels = g.statusLabels()
 		withoutPayload, err := json.Marshal(core)
 		if err != nil {
 			return Record{}, err
@@ -174,6 +177,7 @@ func (row *Record) decode(hotOnly bool) (*Group, error) {
 		return nil, errSplitData
 	}
 	row.payloadBytes = live.PayloadBytes
+	row.labels = live.Labels
 	g.ParentLease, g.Deadline = live.ParentLease, live.Deadline
 	if g.FixedTeam != nil {
 		g.FixedTeam.Attempts = live.Attempts
@@ -318,6 +322,11 @@ func (s *Store) GroupsForMessages(ctx context.Context, tenant uint64, user, sess
 	groups := make([]*Group, 0, len(rows))
 	for i := range rows {
 		g, err := rows[i].decode(false)
+		if errors.Is(err, ErrScope) {
+			// History is a filtered projection. Omit a mismatched aggregate
+			// without disclosing its existence or blocking other results.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -360,4 +369,57 @@ func (row Record) LeaseActive(now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// Only this allowlisted name is duplicated alongside progress. Template
+// workers use their pinned name. Inherited workers use the task name.
+func (g *Group) statusLabels() map[string]string {
+	labels := make(map[string]string, len(g.Members))
+	for _, m := range g.Members {
+		var label struct {
+			Inherited json.RawMessage `json:"inherited"`
+			Agent     struct {
+				Name string `json:"name"`
+			} `json:"agent"`
+		}
+		if json.Unmarshal([]byte(m.ConfigJSON), &label) != nil {
+			continue
+		}
+		if len(label.Inherited) > 0 && string(label.Inherited) != "null" {
+			labels[m.ID] = m.Name
+		} else if label.Agent.Name != "" {
+			labels[m.ID] = label.Agent.Name
+		}
+	}
+	return labels
+}
+
+func applyStatusLabels(view StatusSnapshot, labels map[string]string) StatusSnapshot {
+	for i := range view.Tasks {
+		view.Tasks[i].DisplayName = labels[view.Tasks[i].ID]
+	}
+	return view
+}
+
+// NamedStatus applies the pinned display names to an already authorized view.
+func (g *Group) NamedStatus(view StatusSnapshot) StatusSnapshot {
+	return applyStatusLabels(view, g.statusLabels())
+}
+
+// ReadWebStatus rechecks the current parent and revision in a scoped SELECT.
+// Do not expose a partially hydrated Group to the caller or fall back to the
+// privileged usage projection. Legacy records still carry the original config.
+func (s *Store) ReadWebStatus(ctx context.Context, scope Scope) (StatusSnapshot, string, error) {
+	row, g, err := s.readParts(ctx, scope, 0, true)
+	if err != nil {
+		return StatusSnapshot{}, "", err
+	}
+	if g.LocalOwner != "" {
+		return StatusSnapshot{}, "", ErrScope
+	}
+	labels := row.labels
+	if row.RuntimeData == "" {
+		labels = g.statusLabels()
+	}
+	return applyStatusLabels(g.StatusView(), labels), g.ParentMessageID, nil
 }

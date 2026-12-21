@@ -55,6 +55,7 @@ type Record struct {
 	UpdatedAt       time.Time
 	Body            string `gorm:"->;-:migration"`
 	payloadBytes    int
+	labels          map[string]string
 }
 
 // TableName returns the durable collaboration aggregate table.

@@ -104,7 +104,7 @@ func (w *WebCollaborationControls) CollaborationSnapshot(
 		return collaboration.StatusSnapshot{}, err
 	}
 	if admin {
-		return nameCollaborationTasks(g, g.StatusViewForAdmin()), nil
+		return g.NamedStatus(g.StatusViewForAdmin()), nil
 	}
 	return collaborationStatusView(g), nil
 }

@@ -395,14 +395,38 @@ func cancelGroup(g *Group) {
 
 // Compact drops bulky history from a terminal group.
 func (r *Runtime) Compact(ctx context.Context, s Scope) error {
-	return r.Store.Change(ctx, s, func(g *Group) error {
-		if g.Status != "completed" && g.Status != "cancelled" {
-			return nil
-		}
+	return r.Store.Change(ctx, s, compactTerminal)
+}
+
+func compactTerminal(g *Group) error {
+	if g.Status == "completed" || g.Status == "cancelled" {
 		compactClosed(g)
 		g.compacted = true
+	}
+	return nil
+}
+
+// PruneRecord loads only one aggregate per iteration, including for legacy
+// groups without child lookup keys. A concurrent writer wins the version race
+// and the newer record is reconsidered on a later sweep.
+func (r *Runtime) PruneRecord(ctx context.Context, candidate Record) error {
+	scope := Scope{candidate.TenantID, candidate.UserID, candidate.SessionID, candidate.ID}
+	row, g, err := r.Store.read(ctx, scope)
+	if err != nil {
+		return err
+	}
+	if row.Version != candidate.Version || row.Compacted || (row.Status != "completed" && row.Status != "cancelled") {
 		return nil
-	})
+	}
+	if len(g.Members) == 0 {
+		return r.Store.db.WithContext(ctx).Where("id = ? AND version = ? AND status = ?", row.ID, row.Version, row.Status).Delete(&Record{}).Error
+	}
+	return r.Store.change(ctx, scope, func(current *Group) error {
+		if current.Revision != candidate.Version {
+			return ErrConflict
+		}
+		return compactTerminal(current)
+	}, &groupSnapshot{row: row, group: g}, false)
 }
 
 func closeForHistoryLimit(g *Group) {
@@ -542,15 +566,12 @@ func (r *Runtime) Start(ctx context.Context) {
 		defer close(r.done)
 		tick := time.NewTicker(r.Poll)
 		defer tick.Stop()
-		var lastPrune time.Time
+		if r.Prune != nil && r.PruneInterval > 0 {
+			r.workers.Add(1)
+			go r.pruneLoop(ctx)
+		}
 		for {
 			r.Tick(ctx)
-			if r.Prune != nil && r.PruneInterval > 0 && time.Since(lastPrune) >= r.PruneInterval {
-				lastPrune = time.Now()
-				if err := r.Prune(ctx); err != nil && ctx.Err() == nil {
-					logger.Warnf(ctx, "Collaboration prune failed: %v", err)
-				}
-			}
 			select {
 			case <-ctx.Done():
 				r.workers.Wait()
@@ -559,6 +580,22 @@ func (r *Runtime) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// A single cancellable worker drains maintenance pages. Schedule the next
+// run from completion so a backlog cannot overlap or delay any scheduler tick.
+func (r *Runtime) pruneLoop(ctx context.Context) {
+	defer r.workers.Done()
+	for ctx.Err() == nil {
+		if err := r.Prune(ctx); err != nil && ctx.Err() == nil {
+			logger.Warnf(ctx, "Collaboration prune failed: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(r.PruneInterval):
+		}
+	}
 }
 
 // Stop cancels scheduling and waits for workers to finish.

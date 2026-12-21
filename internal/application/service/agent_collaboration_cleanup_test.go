@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -99,12 +100,24 @@ func TestPruneTerminalGroupsOlderThanOneDayAcrossEqualTimestampPages(t *testing.
 	old := time.Now().Add(-72 * time.Hour).UTC()
 	rows := make([]collaboration.Record, 0, 507)
 	for i := 0; i < 507; i++ {
-		rows = append(rows, collaboration.Record{ID: fmt.Sprintf("plain-%03d", i), TenantID: 7, SessionID: "session", UserID: "u", Status: "completed", Version: 1, UpdatedAt: old, Data: "{}"})
+		id := fmt.Sprintf("plain-%03d", i)
+		raw, err := json.Marshal(collaboration.Group{Scope: collaboration.Scope{ID: id, TenantID: 7, SessionID: "session", UserID: "u"}, Status: "completed"})
+		require.NoError(t, err)
+		rows = append(rows, collaboration.Record{ID: id, TenantID: 7, SessionID: "session", UserID: "u", Status: "completed", Version: 1, UpdatedAt: old, Data: string(raw)})
 	}
 	require.NoError(t, s.db.CreateInBatches(rows, 50).Error)
 	kept := createCleanupGroup(t, s, "session", "kept", "completed", []*collaboration.Member{childMember("child")})
 	require.NoError(t, s.db.Model(&collaboration.Record{}).Where("id = ?", kept.ID).Update("updated_at", old).Error)
+	pages := 0
+	require.NoError(t, s.db.Callback().Query().After("gorm:query").Register("test:metadata", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]collaboration.Record); ok && tx.Statement.RowsAffected > 1 {
+			pages++
+			require.NotContains(t, tx.Statement.SQL.String(), "data")
+			require.NotContains(t, tx.Statement.SQL.String(), "*")
+		}
+	}))
 	require.NoError(t, s.prune(ctx))
+	require.GreaterOrEqual(t, pages, 5)
 	var after []collaboration.Record
 	require.NoError(t, s.db.Find(&after).Error)
 	require.Len(t, after, 1)

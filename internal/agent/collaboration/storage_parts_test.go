@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,4 +133,45 @@ func TestLiveWebSchedulerUsesOneSnapshot(t *testing.T) {
 	r.tickScopes(ctx, []Scope{scope}, false)
 	require.Equal(t, 1, calls)
 	require.Equal(t, 1, reads)
+}
+
+func TestPruneCannotStallSchedulerOrOverlap(t *testing.T) {
+	s, scope := testStore(t)
+	started, stopped, executed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	r := New(s, func(context.Context, Work) (Result, error) { close(executed); return Result{Answer: "ok"}, nil })
+	r.Poll = 5 * time.Millisecond
+	r.PruneInterval = time.Millisecond
+	var attempts atomic.Int32
+	r.Prune = func(ctx context.Context) error {
+		if attempts.Add(1) == 1 {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+		}
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.Start(ctx)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("maintenance worker did not start")
+	}
+	_, err := r.Spawn(ctx, scope, "spawn", "child", "a", "{}", "work")
+	require.NoError(t, err)
+	select {
+	case <-executed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked maintenance held up scheduler")
+	}
+	deadline, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	require.NoError(t, r.Stop(deadline))
+	require.EqualValues(t, 1, attempts.Load())
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("Stop returned before maintenance exited")
+	}
 }
