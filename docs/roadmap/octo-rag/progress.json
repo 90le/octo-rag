@@ -1592,12 +1592,24 @@
       }
     },
     "T0591": {
-      "status": "pending",
-      "next_action": "待 T0588 与 T0416 完成后，补 Web 协作超时与预算，修 teamCoordinator/delegate_agent、禁用正则截断名单与补 TeamActivity 整组取消/目标修订入口。"
+      "status": "completed",
+      "pr": 781,
+      "commit": "aa9ea9b3fada8d411fa5620eb4729e3092b8cadc",
+      "evidence": {
+        "source": "核对根预算和租约、按版本取消、目标保留与禁文件、固定团队权限交集、动态选人及接管。",
+        "automation": "PR #781 检查通过，运行记录 50741997549、50741997468、50741997455。覆盖摘要与主模型共享扣额、过期不可复活、失去执行者的等待组、终态脱敏与续播、负责人记录和多节点环。六语与构建通过，Windows 已有 PPTX 路径差异由 Linux CI 复核。",
+        "isolated": "在临时纯 Go SQLite 驱动和非目标依赖替身下验证第 17 位专家实际派发、撤权、重接和版本冲突。Chromium 390 像素宽模拟控制请求，确认整组取消、目标修订、仅文字后清除已有附件并保留正文。"
+      }
     },
     "T0592": {
-      "status": "pending",
-      "next_action": "待 T0586 与 T0416 完成后，修复 AgentEditorModal keydown 泄漏/watch(agentMode)/readOnly/类型漂移，并补运营列表与分享弹窗序号守卫。"
+      "status": "completed",
+      "pr": 780,
+      "commit": "1d535d81360194811b2a066afb77fe0aed9f0ffb",
+      "evidence": {
+        "source": "检查编辑访问代际、只读、保存副本、模板与资源交集、运营请求和分享权限。",
+        "automation": "PR #780 检查通过，运行记录 50738957291、50738957290、50738957308。覆盖第三方授权弹窗阻断、并发编辑重载、延迟技能详情、切换租户后不再自动启动扫描、取证后切库保留证据。六语、构建和类型检查，Windows 已有 PPTX 路径差异由 Linux CI 复核。",
+        "isolated": "Chromium 隔离挂载成员配置组件和真实设置仓库，模拟上级、专家及成员限制。只显示交集，选择收窄后提示不可用，撤销专家后清除旧标签。"
+      }
     },
     "T0610": {
       "status": "pending",
