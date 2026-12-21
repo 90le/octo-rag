@@ -1,6 +1,6 @@
 {
   "project": "octo-rag",
-  "plan_version": "2.1.1",
+  "plan_version": "2.2.0",
   "baseline": "v1.0.2",
   "tasks": {
     "T0000": {
@@ -1480,6 +1480,70 @@
       "status": "deferred",
       "reason": "当前设备仅作临时开发测试，正式网关、模型配额和机器规格未定",
       "next_action": "本轮收尾并确认正式环境及测试范围后，先定负载样本、预算和停止条件，再分批测量。按 PLAN 技能资源与交付验收对照六类任务，单列冷热暂存、首次合格率、返工和最终可用耗时，不以局部传输或目录字节替代全程与 Token"
+    },
+    "T0413": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 1 修复 LLM 静默关流、IM 沙箱退出等待池阻塞、失败态 IsCompleted/双发 Error、WithImageDescriber 信号量与 SanitizeMessages 推理保留。"
+    },
+    "T0414": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 1 加固 Embed 沙箱/参数/限流、MCP ask、qa.go 协作门禁、ResolveAgentPrompt、OAuth/OIDC/认证限流、upload_paths 与原始错误脱敏。"
+    },
+    "T0415": {
+      "status": "pending",
+      "next_action": "待 T0413 完成后，按 audit-remediation.md 批 2 去除无条件 BPE 双编码、冗余 VLM、每轮 MCP 重建与重复沙箱/模型/KB 查询并缩小 handleComplete 锁。"
+    },
+    "T0416": {
+      "status": "pending",
+      "next_action": "待 T0413 与 T0414 完成后，统一 MCPSelectionMode 与角色开关 nil 语义，并闭环 PR #761-#764 半接线抽象（真接线或删除死代码）。"
+    },
+    "T0584": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 1 为多目标报告投递加原子抢占锁，修 sandbox-limit 槽位泄漏、报表导出 HTML 标题注入、KB/FAQ 轮询与 docreader 停机/内存边界。"
+    },
+    "T0585": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 1 修复 PG 纯关键词空向量、FAQ SourceID 与 DB 优先失步、数据源删除丢游标、删除/移动/克隆顺序与 Wiki 重试跳过（迁移前另核授权）。"
+    },
+    "T0586": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 1 修复 settings store 污染与跨租户残留、停止失败/流错误/props.session_id、markRaw 吞事件与资源缓存吞错中毒。"
+    },
+    "T0587": {
+      "status": "pending",
+      "next_action": "待 T0586 完成后，按 audit-remediation.md 批 2 优化 AgentStreamDisplay 60fps 记忆化渲染、highlightCode 缓存、去 deep watcher/reflow 与 IM 300ms flush 去重。"
+    },
+    "T0588": {
+      "status": "pending",
+      "next_action": "待 T0413 完成后，先加载 octo-migration 并核授权，拆出 agent_collaborations 高频冷热状态与索引列，修 tickScopes/prune 与补根任务只读检索缓存。"
+    },
+    "T0589": {
+      "status": "pending",
+      "next_action": "待 T0413 完成后，去重 Octo IM 沙箱 revalidate SQL 与私聊无效 HTTP 拉取，区分瞬时抖动与撤权并消除超时 goroutine 泄漏。"
+    },
+    "T0590": {
+      "status": "pending",
+      "next_action": "待 T0585 完成后，消除 housekeeping N+1 Redis 扫描、Wiki 8 次正则全表扫，修 quality_worker 公平调度、运营接口分页/N+1 与 OllamaChat 取消/锁。"
+    },
+    "T0591": {
+      "status": "pending",
+      "next_action": "待 T0588 与 T0416 完成后，补 Web 协作超时与预算，修 teamCoordinator/delegate_agent、禁用正则截断名单与补 TeamActivity 整组取消/目标修订入口。"
+    },
+    "T0592": {
+      "status": "pending",
+      "next_action": "待 T0586 与 T0416 完成后，修复 AgentEditorModal keydown 泄漏/watch(agentMode)/readOnly/类型漂移，并补运营列表与分享弹窗序号守卫。"
+    },
+    "T0610": {
+      "status": "pending",
+      "next_action": "按 audit-remediation.md 批 4 加固 compose/embedding-adapter/release-clean、CLI 令牌原子写与 session_ask/JWT 契约、Embed 游标分页与 docker-image 权限。"
+    },
+    "T0611": {
+      "status": "pending",
+      "next_action": "待 T0591 与 T0592 完成后，同步 architecture/configuration/knowledge-ops/im-sandbox、CHANGELOG 未发布、Swagger、六语、身份守卫与 styleGuard。"
+    },
+    "T0710": {
+      "status": "pending",
+      "next_action": "待前 15 项修复合入后，按四层验证矩阵执行全栈隔离综合回归并更新核对证据。"
     }
   },
   "workstreams": {
