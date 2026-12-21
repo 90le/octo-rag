@@ -1482,12 +1482,24 @@
       "next_action": "本轮收尾并确认正式环境及测试范围后，先定负载样本、预算和停止条件，再分批测量。按 PLAN 技能资源与交付验收对照六类任务，单列冷热暂存、首次合格率、返工和最终可用耗时，不以局部传输或目录字节替代全程与 Token"
     },
     "T0413": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 1 修复 LLM 静默关流、IM 沙箱退出等待池阻塞、失败态 IsCompleted/双发 Error、WithImageDescriber 信号量与 SanitizeMessages 推理保留。"
+      "status": "completed",
+      "pr": 766,
+      "commit": "2736ddcd31a860e84be29d82df3ab3c6e1fab24f",
+      "evidence": {
+        "source": "核对快速问答、智能体、IM、Web 与 MCP 的错误终态、回退与持锁清理。独立复核的隔离标记、部分答复和历史状态问题已复验。",
+        "automation": "PR #766 检查通过，运行记录 50718531589、50718531495、50718531498。流式、引擎、回退、消息持久化和队列故障回归通过。",
+        "isolated": "以静默关流模型替身串联实际流式插件与三类消费端。Web 记录回退并关流，IM 流式和非流式交替十轮均退出，MCP 返回错误。单工作线程与模拟 Redis 验证异常清理期间其他请求可处理，停机写标记失败仍持锁。未制造真实容器故障。"
+      }
     },
     "T0414": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 1 加固 Embed 沙箱/参数/限流、MCP ask、qa.go 协作门禁、ResolveAgentPrompt、OAuth/OIDC/认证限流、upload_paths 与原始错误脱敏。"
+      "status": "completed",
+      "pr": 767,
+      "commit": "7a3e98f4582f626ef937a07152bd14cd25fe8dd9",
+      "evidence": {
+        "source": "核对嵌入与 MCP 权限、审批、认证、回调和错误边界，复核修正了断连释放和回退记录。",
+        "automation": "PR #767 检查通过，运行记录 50717802920、50717802973。审批、登录限流、上传路径、MCP 与嵌入回归通过，打包发布作业按条件跳过。",
+        "isolated": "两个本地 HTTP 服务共享模拟 Redis，断连后同会话跨入口并发被拒，其他会话与配置读取成功，释放后可重新进入。MCP 静默断流回放验证错误、未完成、回退和失败状态。未连接真实身份提供方。"
+      }
     },
     "T0415": {
       "status": "pending",
@@ -1498,16 +1510,34 @@
       "next_action": "待 T0413 与 T0414 完成后，统一 MCPSelectionMode 与角色开关 nil 语义，并闭环 PR #761-#764 半接线抽象（真接线或删除死代码）。"
     },
     "T0584": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 1 为多目标报告投递加原子抢占锁，修 sandbox-limit 槽位泄漏、报表导出 HTML 标题注入、KB/FAQ 轮询与 docreader 停机/内存边界。"
+      "status": "completed",
+      "pr": 769,
+      "commit": "dac2f71504b2fbea87be9314800dcb87c4602430",
+      "evidence": {
+        "source": "核对投递抢占、失活对账、标题转义、轮询与解析边界。复核后增加失活目标恢复和合并单元格展开预算。",
+        "automation": "PR #769 检查通过，运行记录 50720514045、50720513978、50720513914、50720513957。报告投递、准入、DocReader 与前端回归通过。",
+        "isolated": "回环 gRPC 用合成文件测试读取与流式返回，HTTP 准入测试模拟 Docker，验证过期回收与非法长度。未做真实渠道投递。"
+      }
     },
     "T0585": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 1 修复 PG 纯关键词空向量、FAQ SourceID 与 DB 优先失步、数据源删除丢游标、删除/移动/克隆顺序与 Wiki 重试跳过（迁移前另核授权）。"
+      "status": "completed",
+      "pr": 770,
+      "commit": "34854de092ff3eb8c8a66ea736f3401628bd21e8",
+      "evidence": {
+        "source": "复核来源和知识库范围、FAQ 图片与索引、同步游标、撤回登记和双库迁移。",
+        "automation": "PR #770 检查通过，运行记录 50722879654、50722879692、50722879914。检索、连接器、FAQ、同步重试、双库迁移及范围隔离回归通过。",
+        "isolated": "新建仅回环 PostgreSQL 17 与内存 SQLite，使用已有同步表结构验证部分唯一索引。历史冲突拒绝建索引，正常升级后两个独立 PostgreSQL 事务并发启动同一来源，仅一个获准，任务结束可再启动，撤销索引保留行。未使用生产数据。"
+      }
     },
     "T0586": {
-      "status": "pending",
-      "next_action": "按 audit-remediation.md 批 1 修复 settings store 污染与跨租户残留、停止失败/流错误/props.session_id、markRaw 吞事件与资源缓存吞错中毒。"
+      "status": "completed",
+      "pr": 768,
+      "commit": "2d901336f10344242615d0f1d6855a993a4a7d06",
+      "evidence": {
+        "source": "核对会话默认值、代际保护、失败重载与回退、资源错误恢复和六语提示。",
+        "automation": "PR #768 检查通过，运行记录 50722531155、50722531143、50722531156。会话状态、流式回调、缓存和回退回归通过。Windows 全套有既有 PPTX 路径断言差异，保留原测试，按 Linux 前端作业核验。",
+        "isolated": "在隔离 Chromium 页面用真实 Pinia 设置仓库回放历史会话、切换共享智能体、知识库和技能，恢复并重新加载后原默认知识库与来源租户保持不变。"
+      }
     },
     "T0587": {
       "status": "pending",
