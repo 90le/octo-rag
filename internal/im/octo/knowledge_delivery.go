@@ -224,7 +224,8 @@ func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope,
 	if err != nil {
 		return false
 	}
-	defer rows.Close()
+	// Early returns already deny the action. Full iteration checks rows.Err below.
+	defer func() { _ = rows.Close() }()
 	found := false
 	for rows.Next() {
 		var f octointegration.OpenFile
