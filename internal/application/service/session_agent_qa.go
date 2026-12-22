@@ -489,6 +489,9 @@ func (s *sessionService) AgentQA(
 	collaborating := false
 	if bound, ok := engine.(interface{ HasCollaboration() bool }); ok {
 		collaborating = bound.HasCollaboration()
+		if collaborating {
+			ctx = withChildSearchScope(ctx, agentConfig.SearchTargets)
+		}
 	}
 	promptSuspend := s.cfg != nil && s.cfg.Agent.PromptSuspend()
 	// Only an admitted receiver may persist IM parent waits. An IM

@@ -158,7 +158,7 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 				}
 				// Do not close the answer until the whole stream has succeeded: a
 				// later error may require replacing this attempt with a retry.
-				if providerDone {
+				if providerDone || e.sharedEvidenceActive.Load() {
 					terminalContent += answerContent
 					return
 				}
@@ -222,6 +222,9 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 			"session_id": sessionID,
 			"error_type": fmt.Sprintf("%T", err),
 		})
+		return err
+	}
+	if err := e.checkSharedEvidence(ctx); err != nil {
 		return err
 	}
 	// Validate the visible answer before publishing a successful terminal event.
@@ -366,7 +369,7 @@ func (e *AgentEngine) emitCompletionEvent(
 		Cancelled:       cancelled,
 		Failed:          loopErr != nil && !cancelled,
 		FinalAnswer:     state.FinalAnswer,
-		NoFiles:         e.collaboration.ParentTextOnly(),
+		NoFiles:         e.collaboration.ParentTextOnly() || e.withholdDerived(loopErr),
 		KnowledgeRefs:   knowledgeRefsInterface,
 		AgentSteps:      steps,
 		Usage:           turnUsage(state),

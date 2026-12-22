@@ -1,0 +1,114 @@
+package agent
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSharedEvidenceWorkerResultRejectedBeforeSummaryOrDelivery(t *testing.T) {
+	r, base := engineCollaboration(t)
+	root, err := r.AcquireParent(t.Context(), base.Scope)
+	require.NoError(t, err)
+	ctx, stop := root.Start(t.Context())
+	defer stop()
+	require.NoError(t, r.Configure(ctx, root.Scope, root.ParentOwner, nil))
+	r.Run = func(call context.Context, w collaboration.Work) (collaboration.Result, error) {
+		child := &collaboration.Binding{Runtime: r, Scope: w.Scope, Child: &w}
+		b, generation := collaboration.EvidenceBinding(collaboration.WithBinding(call, child))
+		if b != child || generation != root.ParentOwner {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
+		refs := []collaboration.EvidenceVersion{{Library: "kb", Document: "doc", Chunk: "block", Version: "v1"}}
+		if err := child.RememberEvidence(call, refs); err != nil {
+			return collaboration.Result{}, err
+		}
+		return collaboration.Result{Answer: "private result"}, nil
+	}
+	_, err = r.Spawn(ctx, root.Scope, "spawn", "research", "a", "{}", "review")
+	require.NoError(t, err)
+	r.Tick(t.Context())
+	require.Eventually(t, func() bool {
+		g, err := r.Store.Read(ctx, root.Scope)
+		return err == nil && len(g.SharedEvidence) == 1 && g.Members[0].Runs[0].State == "succeeded"
+	}, 5*time.Second, 10*time.Millisecond)
+	model := &mockChat{}
+	e := newTestEngine(t, model)
+	e.toolRegistry = agenttools.NewToolRegistry()
+	e.SetCollaboration(root)
+	version := "v1"
+	e.SetSharedEvidenceGuard(nil, func(_ context.Context, refs []collaboration.EvidenceVersion) bool {
+		return len(refs) == 1 && refs[0].Member != "" && refs[0].Version == version
+	})
+	require.NoError(t, e.recheckContext(ctx))
+	version = "v2"
+	messages := []chat.Message{{Role: "assistant", Content: "private result"}}
+	_, _, err = e.startModelStream(ctx, messages, nil)
+	require.ErrorIs(t, err, errSharedEvidence)
+	_, err = e.summaryModel().ChatStream(ctx, messages, &chat.ChatOptions{})
+	require.ErrorIs(t, err, errSharedEvidence)
+	require.Zero(t, model.callCount)
+	_, err = e.executeCheckpointed(ctx, "id", "deliver", nil)
+	require.ErrorIs(t, err, errSharedEvidence)
+	state := &types.AgentState{IsComplete: true, FinalAnswer: "private answer", KnowledgeRefs: []*types.SearchResult{{Content: "private"}}, RoundSteps: []types.AgentStep{{Thought: "private"}}}
+	require.ErrorIs(t, e.finishEvidence(ctx, state, nil), errSharedEvidence)
+	require.False(t, state.IsComplete)
+	require.Empty(t, state.RoundSteps)
+	require.Empty(t, state.KnowledgeRefs)
+	require.Empty(t, state.FinalAnswer)
+}
+
+func TestSharedEvidenceRevokedDuringModelResponse(t *testing.T) {
+	for _, name := range []string{"current", "revoked"} {
+		t.Run(name, func(t *testing.T) {
+			r, base := engineCollaboration(t)
+			root, err := r.AcquireParent(t.Context(), base.Scope)
+			require.NoError(t, err)
+			require.NoError(t, r.Configure(t.Context(), root.Scope, root.ParentOwner, nil))
+			require.NoError(t, root.RememberEvidence(t.Context(), []collaboration.EvidenceVersion{{Library: "kb", Document: "doc", Chunk: "block", Version: "v1"}}))
+			model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{
+				{ResponseType: types.ResponseTypeAnswer, Content: "secret"},
+				{ResponseType: types.ResponseTypeAnswer, Content: "-derived", Done: true, FinishReason: "stop"},
+			}}}}
+			e := newTestEngine(t, model)
+			e.toolRegistry = agenttools.NewToolRegistry()
+			e.SetCollaboration(root)
+			e.SetSharedEvidenceGuard(nil, func(_ context.Context, _ []collaboration.EvidenceVersion) bool {
+				model.mu.Lock()
+				defer model.mu.Unlock()
+				return name == "current" || model.callCount == 0
+			})
+			var stream string
+			var terminal event.AgentCompleteData
+			e.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
+				stream += evt.Data.(event.AgentFinalAnswerData).Content
+				return nil
+			})
+			e.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+				terminal = evt.Data.(event.AgentCompleteData)
+				return nil
+			})
+			_, err = e.Execute(t.Context(), root.Scope.SessionID, root.Scope.ID, "review", nil)
+			require.Equal(t, 1, model.callCount)
+			if name == "current" {
+				require.NoError(t, err)
+				require.Equal(t, "secret-derived", stream)
+				require.Equal(t, "secret-derived", terminal.FinalAnswer)
+			} else {
+				require.ErrorIs(t, err, errSharedEvidence)
+				require.Empty(t, stream)
+				require.Empty(t, terminal.FinalAnswer)
+				require.True(t, terminal.NoFiles)
+				require.Empty(t, terminal.Artifacts)
+				require.Empty(t, terminal.AgentSteps)
+			}
+		})
+	}
+}

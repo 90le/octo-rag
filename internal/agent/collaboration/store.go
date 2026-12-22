@@ -72,11 +72,12 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
-	Execution        *ExecutionJournal         `json:"execution,omitempty"`
-	SettledBreakdown *types.CollaborationUsage `json:"settled_breakdown,omitempty"`
-	FirstIssue       *Issue                    `json:"first_issue,omitempty"`
-	StopReason       string                    `json:"stop_reason,omitempty"`
-	ModelSettled     ModelTotals               `json:"model_settled,omitzero"`
+	SharedEvidence   map[string]EvidenceVersion `json:"shared_evidence,omitempty"`
+	Execution        *ExecutionJournal          `json:"execution,omitempty"`
+	SettledBreakdown *types.CollaborationUsage  `json:"settled_breakdown,omitempty"`
+	FirstIssue       *Issue                     `json:"first_issue,omitempty"`
+	StopReason       string                     `json:"stop_reason,omitempty"`
+	ModelSettled     ModelTotals                `json:"model_settled,omitzero"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.

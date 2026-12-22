@@ -509,6 +509,7 @@ func (s *agentService) CreateAgentEngine(
 	if !blocked && !config.SkillInstallMode() {
 		history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
 		engine.EnableResultPages(ctx, sessionID, assistantMessageID, history.currentPages)
+		engine.SetSharedEvidenceGuard(nil, history.currentShared)
 	}
 	toolRegistry.BindSession(sessionID)
 	if !blocked {

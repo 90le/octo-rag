@@ -31,6 +31,9 @@ func (e *AgentEngine) recheckContext(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := e.checkSharedEvidence(ctx); err != nil {
+		return err
+	}
 	return e.checkPagedEvidence(ctx)
 }
 
@@ -221,10 +224,13 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 	if e.contextFailure != nil {
 		return nil, 0, e.contextFailure
 	}
-	if e.contextRewrites > 0 || e.hasPagedEvidence() {
+	if e.contextRewrites > 0 || e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil) {
 		if err := e.recheckContext(ctx); err != nil {
 			return nil, 0, err
 		}
+	}
+	if e.sharedEvidenceActive.Load() {
+		e.holdCollaborationAnswer = true
 	}
 	if e.modelBudget == nil {
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
@@ -256,7 +262,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		if retry && e.hasPagedEvidence() {
+		if retry && (e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil)) {
 			if err := e.recheckContext(ctx); err != nil {
 				return nil, 0, err
 			}

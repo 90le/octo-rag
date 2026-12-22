@@ -1,0 +1,139 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
+)
+
+type sharedEvidenceChunks struct {
+	interfaces.ChunkService
+	repo interfaces.ChunkRepository
+}
+
+func (s sharedEvidenceChunks) GetRepository() interfaces.ChunkRepository { return s.repo }
+
+func TestSharedEvidenceChannelWorkerKeepsTextOnlyGrant(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.ctx = types.WithIMOriginals(f.ctx, "release-1")
+	turn := f.attach(t)
+	worker, stop := turn.workerContext(f.ctx, &collaboration.Binding{Scope: f.scope, Child: &collaboration.Work{Scope: f.scope}}, []string{"kb"})
+	defer stop()
+	release, scoped := types.IMOriginalsFromContext(worker)
+	require.True(t, scoped)
+	require.Empty(t, release)
+	require.Equal(t, "release-1", evidenceRelease(worker))
+	require.True(t, types.IMKnowledgeScopeAllows(worker, "kb"))
+	require.False(t, types.IMKnowledgeScopeAllows(worker, "other"))
+	require.Nil(t, worker.Value(channelTestSecret{}))
+}
+
+func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
+	svc, engine := childRecallFixture()
+	coordinator, _, _, _ := collaborationService(t)
+	runtime := coordinator.Runtime
+	base := collaboration.WithBinding(childRecallContext(t.Context(), "root", "unused"), nil)
+	base = types.WithIMOriginals(types.WithIMKnowledgeScope(base, []string{"kb"}), "release-1")
+	parent, err := runtime.AcquireParent(base, collaboration.Scope{TenantID: 1, UserID: "viewer", SessionID: "parent", ID: "root"})
+	require.NoError(t, err)
+	ctx, stop := parent.Start(base)
+	defer stop()
+	require.NoError(t, runtime.Configure(ctx, parent.Scope, parent.ParentOwner, nil))
+	params := types.SearchParams{QueryText: "lookup", MatchCount: 2, SkipContextEnrichment: true}
+	hits, err := svc.HybridSearch(ctx, "kb", params)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Len(t, svc.childRecall.entries, 1)
+	hits[0].Content = "private edit"
+	runtime.Run = func(call context.Context, w collaboration.Work) (collaboration.Result, error) {
+		worker := collaboration.WithBinding(call, &collaboration.Binding{Runtime: runtime, Scope: w.Scope, Child: &w})
+		hits, err := svc.HybridSearch(worker, "kb", params)
+		if err != nil {
+			return collaboration.Result{}, err
+		}
+		if len(hits) != 1 || hits[0].Content != "current answer" {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
+		return collaboration.Result{Answer: "reviewed"}, nil
+	}
+	_, err = runtime.Spawn(ctx, parent.Scope, "spawn", "research", "a", "{}", "verify")
+	require.NoError(t, err)
+	runtime.Tick(base)
+	require.Eventually(t, func() bool {
+		group, err := runtime.Store.Read(ctx, parent.Scope)
+		return err == nil && group.Members[0].Runs[0].State == "succeeded" && len(group.SharedEvidence) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.EqualValues(t, 1, engine.retrieveCalls.Load())
+	original, err := svc.HybridSearch(types.WithRequireCompleteRetrieval(ctx), "kb", params)
+	require.NoError(t, err)
+	require.Len(t, original, 1)
+	require.Equal(t, "current answer", original[0].Content)
+	require.EqualValues(t, 2, engine.retrieveCalls.Load())
+	group, err := runtime.Store.Read(ctx, parent.Scope)
+	require.NoError(t, err)
+	var refs []collaboration.EvidenceVersion
+	for _, r := range group.SharedEvidence {
+		refs = append(refs, r)
+	}
+	doc := svc.kgRepo.(*childRecallDocuments).doc
+	c := svc.chunkRepo.(*childRecallChunks).chunks["chunk"]
+	history := &agentHistoryEvidence{documents: &historyEvidenceDocuments{doc: doc}, chunks: sharedEvidenceChunks{repo: svc.chunkRepo}, targets: types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, TenantID: 1, KnowledgeBaseID: "kb"}}}
+	require.True(t, history.currentShared(ctx, refs))
+	// The worker can revalidate the same source but cannot read originals.
+	worker := context.WithValue(types.WithIMOriginals(ctx, ""), evidenceReleaseKey{}, "release-1")
+	rev, ok := types.IMOriginalsFromContext(worker)
+	require.True(t, ok)
+	require.Empty(t, rev)
+	require.True(t, history.currentShared(worker, refs))
+	require.False(t, history.currentShared(context.WithValue(worker, evidenceReleaseKey{}, "release-2"), refs))
+	require.False(t, history.currentShared(types.WithIMOriginals(ctx, "release-2"), refs))
+	require.False(t, history.currentShared(types.WithIMKnowledgeScope(ctx, nil), refs))
+	doc.EnableStatus = "disabled"
+	require.False(t, history.currentShared(ctx, refs))
+	doc.EnableStatus = "enabled"
+	doc.OctoContentRevision++
+	require.False(t, history.currentShared(ctx, refs))
+	doc.OctoContentRevision--
+	c.ContentRevision++
+	require.False(t, history.currentShared(ctx, refs))
+	c.ContentRevision--
+	c.Content = "silent change"
+	require.False(t, history.currentShared(ctx, refs))
+}
+
+func TestSharedEvidencePartitionsReleaseAndInvalidatesSameText(t *testing.T) {
+	for _, change := range []string{"chunk", "document", "release", "empty-vector"} {
+		t.Run(change, func(t *testing.T) {
+			svc, engine := childRecallFixture()
+			ctx := types.WithIMOriginals(childRecallContext(t.Context(), "root", "member"), "one")
+			params := types.SearchParams{QueryText: "lookup", MatchCount: 2, SkipContextEnrichment: true}
+			if change == "empty-vector" {
+				engine.canned[0].Content = ""
+			}
+			_, err := svc.HybridSearch(ctx, "kb", params)
+			require.NoError(t, err)
+			require.Len(t, svc.childRecall.entries, 1)
+			switch change {
+			case "chunk":
+				svc.chunkRepo.(*childRecallChunks).chunks["chunk"].ContentRevision++
+			case "document":
+				svc.kgRepo.(*childRecallDocuments).doc.OctoContentRevision++
+			case "release":
+				ctx = types.WithIMOriginals(ctx, "two")
+			case "empty-vector":
+				svc.chunkRepo.(*childRecallChunks).chunks["chunk"].Content = "new bytes"
+			}
+			_, err = svc.HybridSearch(ctx, "kb", params)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, engine.retrieveCalls.Load())
+			if change != "release" {
+				require.Empty(t, svc.childRecall.entries)
+			}
+		})
+	}
+}

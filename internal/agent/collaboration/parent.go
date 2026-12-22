@@ -220,6 +220,12 @@ func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member
 		m, run := *original, *last
 		m.Inherited, m.Mail = true, nil
 		run.Inherited = true
+		// A successor carries the session identity, never knowledge-derived
+		// answers, attachments or delegated query text without the old proofs.
+		if len(g.SharedEvidence) > 0 {
+			run.Result = Result{}
+			run.Query = ""
+		}
 		run.Owner, run.Lease, run.PromptID, run.Prompt = "", time.Time{}, "", nil
 		m.Runs = []*Run{&run}
 		members = append(members, &m)

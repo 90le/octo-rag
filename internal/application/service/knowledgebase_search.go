@@ -331,7 +331,7 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	// Image vectors are recalled only for KBs that opted in to them.
 	s.applyImageRecall(ctx, kbs, groups, params)
 
-	// Each child must first pass live KB authorization AND store resolution.
+	// Each agent must first pass live KB authorization AND store resolution.
 	// Only the raw, single-library candidate pool may be reused. The
 	// publication, chunk and enrichment gates below run on every request.
 	if len(kbs) == 1 && len(searchKBIDs) == 1 && len(groups) == 1 {

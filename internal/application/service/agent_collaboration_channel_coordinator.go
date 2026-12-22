@@ -25,6 +25,7 @@ import (
 // anonymous worker, arbitrary tool, memory, inherited history or sandbox.
 // Waiting uses the parent lease, never a worker slot.
 type teamCoordinator struct {
+	evidence          *agentHistoryEvidence
 	mu                sync.Mutex
 	observed          map[string]string
 	seenRuns          map[string]string
@@ -108,6 +109,7 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	if !ok || session.modelService == nil || modelID == "" {
 		return collaboration.ErrScope
 	}
+	c.evidence = &agentHistoryEvidence{documents: session.knowledgeService, chunks: session.chunkService, targets: cfg.SearchTargets}
 	info, err := collaborationModelForRun(ctx, modelID, session.modelService)
 	if err != nil {
 		return err
@@ -290,6 +292,9 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 		return collaboration.ErrCoordinatorModel
 	}
 	engine.SetContextGuard(c.check)
+	if c.evidence != nil {
+		engine.SetSharedEvidenceGuard(c.parent, c.evidence.currentShared)
+	}
 	engine.SetModelBudget(c.parent.ModelBudget, false)
 	engine.SetTeamFallbacks(alternatives)
 	request, _ := json.Marshal(map[string]any{
@@ -346,6 +351,15 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	}
 	if err := c.check(ctx); err != nil {
 		return err
+	}
+	if c.evidence != nil && len(g.SharedEvidence) > 0 {
+		refs := make([]collaboration.EvidenceVersion, 0, len(g.SharedEvidence))
+		for _, r := range g.SharedEvidence {
+			refs = append(refs, r)
+		}
+		if !c.evidence.currentShared(ctx, refs) {
+			return collaboration.ErrScope
+		}
 	}
 	return c.parent.ReturnFixedTeam(ctx, d, g.NextSequence, conclusion)
 }

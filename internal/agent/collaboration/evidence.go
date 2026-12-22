@@ -1,0 +1,113 @@
+package collaboration
+
+import (
+	"context"
+	"time"
+)
+
+// EvidenceBinding resolves the live team generation for candidate reuse. A
+// worker must not inherit its caller's parent binding or another group's cache.
+func EvidenceBinding(ctx context.Context) (*Binding, string) {
+	b := FromContext(ctx)
+	if b != nil && b.Child != nil {
+		if b.Closing || b.Scope != b.Child.Scope || (b.Runtime != nil && b.Child.Run.claimParent == "") {
+			return nil, ""
+		}
+		return b, b.Child.Run.claimParent
+	}
+	b, _ = ctx.Value(budgetOwnerKey{}).(*Binding)
+	if b == nil || b.Child != nil || b.Runtime == nil || b.Closing || b.ParentOwner == "" {
+		return nil, ""
+	}
+	return b, b.ParentOwner
+}
+
+// CheckEvidenceOwner rechecks the lease after a concurrent candidate fill.
+func (b *Binding) CheckEvidenceOwner(ctx context.Context) error {
+	if b == nil || b.Runtime == nil {
+		return ctx.Err()
+	}
+	if b.Child != nil {
+		return b.Runtime.CheckOwner(ctx, *b.Child)
+	}
+	return b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner)
+}
+
+// EvidenceVersion is private provenance for derived work, never a read grant.
+// It carries no source text, tool output, query or bearer token.
+type EvidenceVersion struct {
+	Library, Document, Chunk, Version, Release, Member string
+	Scoped                                             bool
+}
+
+// EvidenceSources resolves a worker's previous and upstream dependencies
+// without reading mailbox text, snapshots or answers. The leader checks all
+// sources because member messages can be consumed before a result is final.
+func (b *Binding) EvidenceSources(ctx context.Context) ([]EvidenceVersion, error) {
+	if b == nil || b.Runtime == nil || b.Runtime.Store == nil {
+		return nil, ErrScope
+	}
+	_, g, err := b.Runtime.Store.readParts(ctx, b.Scope, 0, true)
+	if err != nil || len(g.SharedEvidence) == 0 {
+		return nil, err
+	}
+	owners := map[string]bool{}
+	if b.Child != nil {
+		owners[b.Child.Member.ID] = true
+		inputs := map[string]bool{}
+		for _, id := range b.Child.Run.InputRuns {
+			inputs[id] = true
+		}
+		for _, m := range g.Members {
+			for _, v := range m.Runs {
+				if inputs[v.ID] {
+					owners[m.ID] = true
+				}
+			}
+		}
+	}
+	refs := make([]EvidenceVersion, 0, len(g.SharedEvidence))
+	for _, r := range g.SharedEvidence {
+		if b.Child == nil || owners[r.Member] {
+			refs = append(refs, r)
+		}
+	}
+	return refs, nil
+}
+
+// RememberEvidence fences every accepted version before passing the search
+// result to an agent. A new version never silently replaces an older one.
+func (b *Binding) RememberEvidence(ctx context.Context, sources []EvidenceVersion) error {
+	if b == nil || b.Runtime == nil || len(sources) == 0 {
+		return nil
+	}
+	return b.Runtime.Store.Change(b.Context(ctx), b.Scope, func(g *Group) error {
+		if g.Status != "active" || !b.Runtime.canAccess(g) || g.deadlineReached(time.Now()) {
+			return ErrConflict
+		}
+		if b.Child != nil {
+			if _, err := b.Runtime.ownedMember(g, *b.Child); err != nil {
+				return err
+			}
+		} else if b.ParentOwner == "" || b.ParentOwner != g.ParentOwner || !time.Now().Before(g.ParentLease) {
+			return ErrConflict
+		}
+		if g.SharedEvidence == nil {
+			g.SharedEvidence = make(map[string]EvidenceVersion)
+		}
+		for _, source := range sources {
+			if source.Chunk == "" || source.Document == "" || source.Library == "" || source.Version == "" {
+				return ErrScope
+			}
+			if b.Child != nil {
+				source.Member = b.Child.Member.ID
+			}
+			key := source.Member + ":" + source.Chunk
+			if previous, ok := g.SharedEvidence[key]; ok && previous != source {
+				return ErrScope
+			}
+			g.SharedEvidence[key] = source
+		}
+		return nil
+	})
+}

@@ -43,6 +43,9 @@ const langfuseQueryPreview = 2000
 type AgentEngine struct {
 	resultPages *turnResults
 	// Rechecked before and after summarization, never restored from a prompt.
+	sharedEvidenceActive atomic.Bool
+	sharedEvidenceGuard  func(context.Context, []collaboration.EvidenceVersion) bool
+	evidenceBinding      *collaboration.Binding
 	contextGuard         func(context.Context) error
 	contextFailure       error
 	contextGeneration    atomic.Uint64
@@ -776,6 +779,7 @@ func (e *AgentEngine) executeLoop(
 	if e.collaboration != nil {
 		defer func() {
 			b := e.collaboration
+			loopErr = e.finishEvidence(ctx, state, loopErr)
 			if b.Child == nil && ctx.Err() != nil && state.Suspended == nil {
 				g, err := b.Runtime.Store.Read(context.WithoutCancel(ctx), b.Scope)
 				if err == nil && g.Status == "active" && g.ParentWait != nil && g.ParentOwner == b.ParentOwner {
@@ -1083,6 +1087,11 @@ func (e *AgentEngine) runReActIteration(
 			response.Usage.PromptCacheHitRate(), response.Usage.CacheStatus)
 	}
 
+	if e.sharedEvidenceActive.Load() {
+		if err := e.checkSharedEvidence(ctx); err != nil {
+			return iterOutcomeBreak, err
+		}
+	}
 	// Every round in a row that the provider cut off at the completion cap.
 	// A truncated *answer* already ends the turn in analyzeResponse, so a run
 	// of these means the truncation keeps landing inside tool-call arguments:
@@ -1464,6 +1473,9 @@ func (e *AgentEngine) runReActIteration(
 			}
 		}
 		if e.holdCollaborationAnswer && response.FinishReason != "content_filter" {
+			if err := e.checkSharedEvidence(ctx); err != nil {
+				return iterOutcomeBreak, err
+			}
 			_ = e.eventBus.Emit(
 				ctx,
 				event.Event{
