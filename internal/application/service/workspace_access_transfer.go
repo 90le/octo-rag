@@ -12,7 +12,7 @@ import (
 // StageFile writes only to a private, discardable staging sink. The caller
 // must discard output on any error and reauthorize before publication. No
 // signed locator or raw FileService is returned to the caller.
-func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceScope, revision, fileID string, stage io.Writer) error {
+func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceScope, revision, fileID string, stage io.Writer) (stageErr error) {
 	if stage == nil || !workspaceID(fileID) || !workspaceID(revision) {
 		return ErrWorkspaceUnavailable
 	}
@@ -42,7 +42,11 @@ func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceS
 	if err != nil || source == nil {
 		return ErrWorkspaceUnavailable
 	}
-	defer source.Close()
+	defer func() {
+		if source.Close() != nil {
+			stageErr = ErrWorkspaceUnavailable
+		}
+	}()
 	sum := sha256.New()
 	remaining := obj.Size
 	dst := io.MultiWriter(sum, stage)
