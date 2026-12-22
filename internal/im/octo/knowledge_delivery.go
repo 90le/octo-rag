@@ -268,6 +268,9 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 	if octobusiness.ExplicitlyProhibitsFileDelivery(text) {
 		return denied, nil
 	}
+	if batch, ok := types.SelectedBatch(ctx, selection); ok {
+		return a.deliverOriginalBatch(ctx, in, text, batch), nil
+	}
 	var stage originalStage
 	selected, err := types.SelectedOriginal(ctx, selection)
 	if err != nil || selected.Size <= 0 {

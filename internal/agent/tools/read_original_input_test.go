@@ -145,3 +145,28 @@ func TestReadFileOriginalInput(t *testing.T) {
 		})
 	}
 }
+
+func TestReadFileOriginalInputAndPagedResultsStaySeparate(t *testing.T) {
+	tool := NewReadFileTool(nil).WithOriginalInput("session", &stagedInputFixture{})
+	args := json.RawMessage(`{"path":"result://expired","line_offset":2}`)
+	blocked, err := tool.Execute(t.Context(), args)
+	require.NoError(t, err)
+	require.False(t, blocked.Success)
+	require.Equal(t, "result page unavailable", blocked.Error)
+	calls := 0
+	tool.WithResultPages(func(_ context.Context, input ReadFileInput) *types.ToolResult {
+		calls++
+		require.Equal(t, "result://expired", input.Path)
+		require.Equal(t, 2, input.LineOffset)
+		return &types.ToolResult{Error: "expired"}
+	})
+	require.Contains(t, tool.Description(), "result://")
+	require.Contains(t, tool.Description(), "original://")
+	result, err := tool.Execute(t.Context(), args)
+	require.NoError(t, err)
+	require.Equal(t, "expired", result.Error)
+	original, err := tool.Execute(t.Context(), json.RawMessage(`{"path":"original://untrusted"}`))
+	require.NoError(t, err)
+	require.False(t, original.Success)
+	require.Equal(t, 1, calls)
+}

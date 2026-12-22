@@ -506,6 +506,10 @@ func (s *agentService) CreateAgentEngine(
 		toolRegistry.RegisterMemberDelegation(tools.ProductConsultationFromContext(ctx, sessionID))
 	}
 	s.attachBackgroundWork(ctx, engine, toolRegistry, sessionID, assistantMessageID)
+	if !blocked && !config.SkillInstallMode() {
+		history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
+		engine.EnableResultPages(ctx, sessionID, assistantMessageID, history.currentPages)
+	}
 	toolRegistry.BindSession(sessionID)
 	if !blocked {
 		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sessionID, config))

@@ -126,7 +126,7 @@ func (e *AgentEngine) prepareAnswerEvidencePreflight(ctx context.Context, state 
 		answerevidence.IntegrationEvidenceObserved(ctx) {
 		answerevidence.ActivatePostPreflightSourceBrowseBudget(ctx, postPreflightSourceBrowseBudget(len(answerevidence.RequiredRepositories(ctx)), contextWindow))
 	}
-	state.RoundSteps = append(state.RoundSteps, preflight.step)
+	state.RoundSteps = append(state.RoundSteps, historyStep(preflight.step))
 	return preflight.render()
 }
 

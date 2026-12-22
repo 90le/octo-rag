@@ -1209,14 +1209,19 @@ func (e *AgentEngine) appendToolResults(
 	// Add tool result messages (role: "tool", following OpenAI format)
 	for _, toolCall := range step.ToolCalls {
 		resultContent := e.modelContext.ModelToolResultForTool(toolCall.Name, toolCall.Result)
+		resultContent, handle := e.modelResultPage(toolCall, resultContent)
 
 		toolMsg := chat.Message{
-			Role:       "tool",
-			Content:    resultContent,
-			ToolCallID: toolCall.ID,
-			Name:       toolCall.Name,
+			Role:         "tool",
+			Content:      resultContent,
+			ResultHandle: handle,
+			ToolCallID:   toolCall.ID,
+			Name:         toolCall.Name,
 		}
 
+		if toolCall.Result != nil && toolCall.Result.ResultPage != "" {
+			toolMsg.NoCheckpoint = true
+		}
 		if toolCall.Result != nil && toolCall.Result.Success && agenttools.IsMemberResultTool(toolCall.Name) {
 			toolMsg.Kind = compaction.MemberResultKind
 		}

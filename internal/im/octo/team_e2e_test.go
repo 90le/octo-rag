@@ -306,6 +306,7 @@ type teamScenario struct {
 	officeResolver                sandbox.TenantSandboxResolver
 	officePolicy                  app.WorkspaceSandboxPolicy
 	officeStorage                 interfaces.StorageBackendResolver
+	batch                         bool
 	pdf                           bool
 	originals                     bool
 	files                         interfaces.FileService
@@ -1023,7 +1024,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		return b.adapter, nil, nil
 	})
 	timeout := 15 * time.Second
-	if tc.pdf || tc.officeResolver != nil {
+	if tc.pdf || tc.batch || tc.officeResolver != nil {
 		timeout = 4 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

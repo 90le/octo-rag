@@ -17,6 +17,7 @@ import (
 // arbitrary host path. Filesystem paths are resolved only inside the current
 // session's sandbox and retain its file type, size, and output limits.
 type ReadFileTool struct {
+	pages func(context.Context, ReadFileInput) *types.ToolResult
 	BaseTool
 	sessionBound
 	artifacts       ArtifactFileSource
@@ -97,10 +98,19 @@ func (t *ReadFileTool) boundLayout() sandbox.WorkspaceLayout {
 	return t.describeLayout(t.workspace.source)
 }
 
+// WithResultPages adds a turn-local reader without enabling a sandbox.
+func (t *ReadFileTool) WithResultPages(read func(context.Context, ReadFileInput) *types.ToolResult) {
+	t.pages = read
+	t.updateDescription()
+}
+
 func (t *ReadFileTool) updateDescription() {
 	var scopes []string
 	if t.originalInput != nil {
 		scopes = append(scopes, "For an authorized office task use the original:// reference returned by list_documents(original:{}) to stage exact approved source bytes, including an original image or large deck, as a temporary input. Use the returned staged_path and sha256, never a thumbnail, OCR or conversion. This operation does not deliver a file or authorize scripts.")
+	}
+	if t.pages != nil {
+		scopes = append(scopes, "For result:// handles returned by this turn's tools, line_offset is a zero-based character position in the entire result. Continue with next_line_offset. No query or regular expressions.")
 	}
 	if t.artifacts != nil {
 		scopes = append(scopes, "Generated files: read resource:// references from this conversation "+
@@ -184,6 +194,12 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*type
 
 func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
 	input.Path = strings.TrimSpace(input.Path)
+	if strings.HasPrefix(input.Path, "result://") {
+		if t.pages != nil {
+			return t.pages(ctx, input), nil
+		}
+		return &types.ToolResult{Error: "result page unavailable"}, nil
+	}
 	if input.Path == "" {
 		return &types.ToolResult{
 			Success: false,
