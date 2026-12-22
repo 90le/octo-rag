@@ -1879,8 +1879,14 @@
       }
     },
     "T0444": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对内部开放与配置继承。统一身份、企业范围、动态绑定、存量预览和撤权，不把读取权扩大为维护权。K02～K04"
+      "status": "completed",
+      "pr": 805,
+      "commit": "dd047c3a26fa29c5c954c2034b27d8bb2721d71b",
+      "evidence": {
+        "source": "K02～K04 复核开放范围、名册完整性、失效预览、旧配置与逐件原件摘要，覆盖 quick、/search、子区和旧派生防护。独立复验 e564ffa4e8a8c4e32cd282dda9dc4bc3752ccfc3。",
+        "automation": "App 51014548000、Octo scope isolation 51014547873 和 IM adapter 51014547824 通过。前端六语与样式、接口分层已核对。",
+        "isolated": "Linux CI 双库 181→182→183、97→98→99 隔离升级，旧连接与恢复点、授权交集、私聊预览和撤权回归通过。模拟身份和请求层的 Chromium 管理页 11 项通过，非真实 IM 收件。原件定位、投递待 T0445、T0446，M1 未放行。"
+      }
     },
     "T0445": {
       "status": "pending",
