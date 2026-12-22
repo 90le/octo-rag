@@ -29,8 +29,11 @@ var (
 	ErrInvalidControl = errors.New("invalid collaboration control")
 )
 
-// maxAggregateBytes bounds one serialized collaboration aggregate.
+// maxAggregateBytes bounds active history. No new work can use the small
+// emergency space for stop metadata when an existing row is at this bound.
 var maxAggregateBytes = 32 << 20
+
+const stopMetadataBytes = 4096
 
 // isFenceError reports a durable ownership or admission decision, as opposed
 // to a transient store failure that may be retried.
@@ -428,7 +431,13 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 					b, err = json.Marshal(g)
 				}
 				if err == nil && len(b) > maxAggregateBytes {
-					return ErrHistoryLimit
+					// A stop must remain writable even when compacting the prior
+					// history reclaimed nothing. Never increase the admission
+					// limit for a message, active turn or successful result.
+					closing := g.Status == "cancelling" || g.Status == "cancelled"
+					if !closing || g.StopReason == "" || len(b)-maxAggregateBytes > stopMetadataBytes {
+						return ErrHistoryLimit
+					}
 				}
 			}
 			if err == nil {

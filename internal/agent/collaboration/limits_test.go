@@ -72,6 +72,34 @@ func TestHistoryLimitPreservesCommittedMailbox(t *testing.T) {
 	}
 }
 
+func TestStopWithFullHistory(t *testing.T) {
+	for _, reason := range []string{"history_limit", "user_stop"} {
+		t.Run(reason, func(t *testing.T) {
+			s, scope := testStore(t)
+			ctx := t.Context()
+			r := New(s, nil)
+			_, err := r.Spawn(ctx, scope, "spawn", "child", "agent", "{}", "task")
+			require.NoError(t, err)
+			before, err := json.Marshal(read(t, s, scope))
+			require.NoError(t, err)
+			withAggregateLimit(t, len(before))
+			if reason == "user_stop" {
+				require.NoError(t, r.CancelUserMessage(ctx, scope, scope.ID))
+			} else {
+				_, err = r.Send(ctx, scope, "more", "child", "hello", "", false)
+				require.ErrorIs(t, err, ErrHistoryLimit)
+			}
+			group := read(t, s, scope)
+			require.Equal(t, "cancelled", group.Status)
+			require.Equal(t, reason, group.StopReason)
+			require.NotNil(t, group.FirstIssue)
+			require.Equal(t, reason, group.FirstIssue.Code)
+			require.Empty(t, group.Members[0].Mail)
+			require.NoError(t, r.Cancel(ctx, scope))
+		})
+	}
+}
+
 func TestCompactKeepsStatusAndDropsBulkyHistory(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := context.Background()
