@@ -720,6 +720,8 @@
         <div v-else class="env-empty">{{ $t('settings.sandbox.noEnvVars') }}</div>
       </section>
 
+      <WorkspacePolicyEditor v-if="visible && currentStepKey === 'runtime' && effectiveRecord?.id" :config-id="effectiveRecord.id" />
+
       <section v-if="currentStepKey === 'runtime' && allocationMode === 'session'" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.skillRollout') }}</h4>
         <p class="section-help section-help--under-title">{{ $t('settings.sandbox.skillRolloutHint') }}</p>
@@ -782,6 +784,7 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
+import WorkspacePolicyEditor from '@/components/settings/WorkspacePolicyEditor.vue'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'

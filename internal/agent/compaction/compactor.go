@@ -197,6 +197,13 @@ func (c *Compactor) appendTurnPrefix(ctx context.Context, p *Preparation, histor
 	return history + splitTurnSeparator + prefix, degraded
 }
 
+type summaryRetryKey struct{}
+
+// IsSummaryRetry distinguishes retry attempts from independent prefix requests.
+func IsSummaryRetry(ctx context.Context) bool {
+	return ctx.Value(summaryRetryKey{}) == true
+}
+
 // summarize runs one summarization call with retries.
 //
 // The call streams and is cancelled only when it stops producing output for
@@ -224,7 +231,7 @@ func (c *Compactor) summarize(
 	var lastErr error
 
 	for attempt := 1; attempt <= maxSummarizationAttempts; attempt++ {
-		content, finishReason, err := c.streamSummary(ctx, request, opts)
+		content, finishReason, err := c.streamSummary(context.WithValue(ctx, summaryRetryKey{}, attempt > 1), request, opts)
 		if err == nil {
 			err = validateSummary(content, finishReason)
 		}

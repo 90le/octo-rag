@@ -40,7 +40,18 @@ func TestWorkspacePolicyMigrationFromV130(t *testing.T) {
 		require.NoError(t, err)
 		opts.SQLiteDBPath = next
 		opts.MigrationsDir = stageSQLiteMigrationsUpTo(t, 99)
-		checkOpenUpgrade(t, "sqlite3://unused", opts, openSQLiteDB(t, next), 99)
+		beforeSuite := openSQLiteDB(t, next)
+		checkOpenUpgrade(t, "sqlite3://unused", opts, beforeSuite, 99)
+		seedSuiteGrants(t, beforeSuite)
+		suite := filepath.Join(dir, "suite.db")
+		_, err = beforeSuite.Exec("VACUUM INTO ?", suite)
+		require.NoError(t, err)
+		opts.SQLiteDBPath = suite
+		opts.MigrationsDir = stageSQLiteMigrationsUpTo(t, 100)
+		checkSuiteUpgrade(t, "sqlite3://unused", opts, openSQLiteDB(t, suite), 100)
+		assertWorkspaceState(t, beforeSuite, 99)
+		_, err = beforeSuite.Exec("SELECT suite_sources FROM octo_skill_grants")
+		require.Error(t, err)
 		assertWorkspaceState(t, priorOpen, 98)
 		require.False(t, sqliteTableExists(t, priorOpen, "octo_open_knowledge_files"))
 		assertWorkspaceState(t, old, 97)
@@ -109,7 +120,17 @@ func testWorkspacePostgresUpgrade(t *testing.T) {
 	require.NoError(t, priorOpen.Close())
 	next := create(priorName+"_open", priorName+"_copy")
 	stage(183, 183)
-	checkOpenUpgrade(t, next, opts, open(next), 183)
+	beforeSuite := open(next)
+	checkOpenUpgrade(t, next, opts, beforeSuite, 183)
+	seedSuiteGrants(t, beforeSuite)
+	require.NoError(t, beforeSuite.Close())
+	suite := create(priorName+"_suite", priorName+"_open")
+	stage(184, 184)
+	checkSuiteUpgrade(t, suite, opts, open(suite), 184)
+	recovery := open(next)
+	assertWorkspaceState(t, recovery, 183)
+	_, err = recovery.Exec("SELECT suite_sources FROM octo_skill_grants")
+	require.Error(t, err)
 	untouched := open(candidate)
 	assertWorkspaceState(t, untouched, 182)
 	var unmodified bool
@@ -120,6 +141,28 @@ func testWorkspacePostgresUpgrade(t *testing.T) {
 	var absent bool
 	require.NoError(t, prior.QueryRow("SELECT to_regclass('workspace_policies') IS NULL").Scan(&absent))
 	require.True(t, absent)
+}
+
+func seedSuiteGrants(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO octo_skill_grants(tenant_id,agent_id,catalog_id,bundle_sha256,execution,name,updated_at)
+	VALUES (7,'old-a','c1','v1','prompt','summary',CURRENT_TIMESTAMP),
+	(7,'old-b','c1','v2','revoked','summary',CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+}
+
+func checkSuiteUpgrade(t *testing.T, dsn string, opts MigrationOptions, db *sql.DB, version int) {
+	t.Helper()
+	for range 2 {
+		require.NoError(t, RunMigrationsWithOptions(dsn, opts))
+		assertWorkspaceState(t, db, version)
+		var count int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM octo_skill_grants
+		WHERE tenant_id=7 AND catalog_id='c1' AND suite_sources='' AND
+		((agent_id='old-a' AND execution='prompt' AND bundle_sha256='v1') OR
+		(agent_id='old-b' AND execution='revoked' AND bundle_sha256='v2'))`).Scan(&count))
+		require.Equal(t, 2, count)
+	}
 }
 
 func seedOpenConnection(t *testing.T, db *sql.DB) {

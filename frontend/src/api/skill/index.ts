@@ -89,6 +89,36 @@ export interface SkillCollectionApplyInput {
   expected_revision: number;
 }
 
+export interface SkillSuiteRequest {
+  agent_ids: string[]
+  collections: Pick<SkillCollection, 'id' | 'revision'>[]
+  action: 'enable' | 'deselect' | 'disable'
+}
+export type SkillSuiteStatus = SkillActivationAction | 'attach' | 'detach' | 'retained' | 'unchanged' | 'conflict' | 'revoked' | 'unavailable' | 'applied' | 'failed'
+export interface SkillSuiteItem {
+  agent_id: string
+  catalog_id: string
+  name: string
+  bundle_sha256: string
+  execution: SkillExecution | ''
+  status: SkillSuiteStatus
+  collections: string[]
+  manual: boolean
+  retained_by: string[]
+  selected: boolean
+  granted: boolean
+  pins?: { id: string; revision: number; bundle_sha256: string }[]
+}
+export interface SkillSuiteReport {
+  expected: string
+  items: SkillSuiteItem[]
+}
+type SuiteReply = { success: boolean; data: SkillSuiteReport }
+export const previewSkillSuites = (input: SkillSuiteRequest) =>
+  post<SuiteReply>('/api/v1/skills/catalog/suites/preview', input)
+export const applySkillSuites = (input: SkillSuiteRequest, expected: string) =>
+  post<SuiteReply>('/api/v1/skills/catalog/suites/apply', { ...input, expected })
+
 export interface SkillCatalogRegisterResult {
   id: string;
   name: string;

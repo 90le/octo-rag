@@ -38,6 +38,8 @@ definitions:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Issue'
       group_id:
         type: string
+      model_usage:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationUsage'
       no_files:
         type: boolean
       plan_revision:
@@ -517,6 +519,79 @@ definitions:
   github_com_Tencent_WeKnora_internal_application_service.SkillServedInfo:
     properties:
       version:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_service.SkillSuiteItem:
+    properties:
+      agent_id:
+        type: string
+      bundle_sha256:
+        type: string
+      catalog_id:
+        type: string
+      collections:
+        items:
+          type: string
+        type: array
+      execution:
+        type: string
+      granted:
+        type: boolean
+      manual:
+        type: boolean
+      name:
+        type: string
+      pins:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePin'
+        type: array
+      retained_by:
+        items:
+          type: string
+        type: array
+      selected:
+        type: boolean
+      status:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_service.SkillSuitePin:
+    properties:
+      bundle_sha256:
+        type: string
+      id:
+        type: string
+      revision:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan:
+    properties:
+      expected:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteItem'
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRef:
+    properties:
+      id:
+        type: string
+      revision:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest:
+    properties:
+      action:
+        type: string
+      agent_ids:
+        items:
+          type: string
+        type: array
+      collections:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRef'
+        type: array
+      expected:
         type: string
     type: object
   github_com_Tencent_WeKnora_internal_application_service.WikiLintIssue:
@@ -1906,6 +1981,33 @@ definitions:
           MaxAccessLevel is the highest level a member may pick; empty means
           AssistantAccessConfirm.
     type: object
+  github_com_Tencent_WeKnora_internal_types.AttemptTotals:
+    properties:
+      cache_miss_tokens:
+        type: integer
+      cache_read_tokens:
+        type: integer
+      cache_reported:
+        type: integer
+      cache_unsupported:
+        type: integer
+      cache_write_tokens:
+        type: integer
+      calls:
+        type: integer
+      completion_tokens:
+        type: integer
+      pending:
+        type: integer
+      prompt_tokens:
+        type: integer
+      total_tokens:
+        type: integer
+      unknown:
+        type: integer
+      unsplit:
+        type: integer
+    type: object
   github_com_Tencent_WeKnora_internal_types.AttrSpec:
     properties:
       consumers:
@@ -3051,6 +3153,19 @@ definitions:
         type: number
       output_per_million:
         type: number
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationUsage:
+    properties:
+      business:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals'
+      legacy:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals'
+      retry:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals'
+      summary:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals'
+      total:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals'
     type: object
   github_com_Tencent_WeKnora_internal_types.ConnectionConfig:
     properties:
@@ -30681,6 +30796,76 @@ paths:
         reusing its stored bundle. Like skill.install it runs as root in each image
         and always asks the user, and each install takes minutes; check them with
         skill.list_installed.
+  /skills/catalog/suites/apply:
+    post:
+      consumes:
+      - application/json
+      description: Workspace administrator only. Requires the expected digest from
+        preview. Check each item and preview again to reconcile.
+      parameters:
+      - description: Reviewed suite operation
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan'
+              type: object
+        "409":
+          description: Review current versions and selection
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Apply a reviewed skill suite selection
+      tags:
+      - Skills
+  /skills/catalog/suites/preview:
+    post:
+      consumes:
+      - application/json
+      description: Workspace administrator only. No writes. Use the returned expected
+        digest with the same collection revisions and agent IDs.
+      parameters:
+      - description: Reviewed suite operation
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan'
+              type: object
+        "409":
+          description: Review current versions and selection
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Preview a reviewed skill suite selection
+      tags:
+      - Skills
   /storage-backends:
     get:
       description: List all storage backend instances for the current workspace, with

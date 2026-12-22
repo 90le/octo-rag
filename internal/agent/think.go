@@ -83,6 +83,10 @@ func (e *AgentEngine) streamEncodedLLM(
 	stallTimeout := e.getLLMStallTimeout()
 	stalled, stopWatchdog := watchStreamStall(ctx, llmCancel, stallTimeout, &lastChunkAt)
 	defer stopWatchdog()
+	result := &streamLLMResult{}
+	if e.modelBudget == nil {
+		defer func() { e.standaloneMeter.Observe(false, ctx.Value(businessRetryKey{}) == true, result.Usage) }()
+	}
 	stream, callID, err := e.startModelStream(llmCtx, messages, opts)
 	if err != nil {
 		if ctx.Err() == nil && stalled.Load() {
@@ -92,7 +96,6 @@ func (e *AgentEngine) streamEncodedLLM(
 		return nil, err
 	}
 
-	result := &streamLLMResult{}
 	if callID != 0 {
 		defer func() { e.modelBudget.Settle(callID, result.Usage) }()
 	}
@@ -679,6 +682,9 @@ func (e *AgentEngine) callLLMWithRetry(
 		}
 	}
 
+	// Mark only the replacement stream. A later tool-free synthesis is
+	// a separate business request, even when triggered by an error.
+	retryCtx := func() context.Context { return context.WithValue(ctx, businessRetryKey{}, true) }
 	// A rejected-for-size request is neither transient nor fatal, and reading
 	// it as either is wrong in a specific way: retried unchanged it fails
 	// identically every time, and surfaced as an error it ends a turn that a
@@ -697,7 +703,7 @@ func (e *AgentEngine) callLLMWithRetry(
 		*messagesPtr = compacted
 		messages = agenttools.SanitizeMessages(compacted)
 		e.lastSentMsgCount = len(compacted)
-		response, err = e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
+		response, err = e.streamThinkingToEventBus(retryCtx(), messages, tools, iteration, sessionID, runtimeNotices...)
 	}
 
 	// Invalid protocol text is not an answer or executable tool request. Retry
@@ -710,7 +716,7 @@ func (e *AgentEngine) callLLMWithRetry(
 			"requested response. Do not repeat completed operations or output internal " +
 			"serialization metadata.\"}</runtime_event>"
 		response, err = e.streamThinkingToEventBus(
-			ctx,
+			retryCtx(),
 			messages,
 			tools,
 			iteration,
@@ -739,7 +745,7 @@ func (e *AgentEngine) callLLMWithRetry(
 				break
 			}
 
-			response, err = e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
+			response, err = e.streamThinkingToEventBus(retryCtx(), messages, tools, iteration, sessionID, runtimeNotices...)
 			if err == nil || !isTransientError(err) {
 				break
 			}

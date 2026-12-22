@@ -52,6 +52,15 @@ test('critical runtime i18n trees are present', () => {
   assert.deepEqual(missing, [], missing.join('\n'))
 })
 
+test('workspace persistence controls and dynamic server reasons survive pruning', () => {
+  const keys = [...localeKeysByName[REFERENCE_LOCALE]].filter(k => k.startsWith('settings.sandbox.persistence.'))
+  assert.ok(keys.length >= 39)
+  for (const key of keys) {
+    assert.ok(referencedKeys.has(key), key)
+    for (const locale of Object.keys(LOCALE_BUNDLES) as LocaleName[]) assert.ok(localeKeysByName[locale].has(key), key)
+  }
+})
+
 test('operation labels remain referenced when pruning locale bundles', () => {
   const keys = [...localeKeysByName[REFERENCE_LOCALE]].filter((key) => key.startsWith('agentStream.operations.names.'))
   assert.ok(keys.length > 0)

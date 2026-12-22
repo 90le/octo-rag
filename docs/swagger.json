@@ -22452,6 +22452,126 @@
                 }
             }
         },
+        "/skills/catalog/suites/apply": {
+            "post": {
+                "description": "Workspace administrator only. Requires the expected digest from preview. Check each item and preview again to reconcile.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Skills"
+                ],
+                "summary": "Apply a reviewed skill suite selection",
+                "parameters": [
+                    {
+                        "description": "Reviewed suite operation",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "409": {
+                        "description": "Review current versions and selection",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/skills/catalog/suites/preview": {
+            "post": {
+                "description": "Workspace administrator only. No writes. Use the returned expected digest with the same collection revisions and agent IDs.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Skills"
+                ],
+                "summary": "Preview a reviewed skill suite selection",
+                "parameters": [
+                    {
+                        "description": "Reviewed suite operation",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "409": {
+                        "description": "Review current versions and selection",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/skills/catalog/{id}": {
             "get": {
                 "description": "Returns one skill definition of this workspace and which sandbox configs it is installed on.",
@@ -27700,6 +27820,9 @@
                 "group_id": {
                     "type": "string"
                 },
+                "model_usage": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationUsage"
+                },
                 "no_files": {
                     "type": "boolean"
                 },
@@ -28395,6 +28518,118 @@
             "type": "object",
             "properties": {
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_service.SkillSuiteItem": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
+                "bundle_sha256": {
+                    "type": "string"
+                },
+                "catalog_id": {
+                    "type": "string"
+                },
+                "collections": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "execution": {
+                    "type": "string"
+                },
+                "granted": {
+                    "type": "boolean"
+                },
+                "manual": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pins": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuitePin"
+                    }
+                },
+                "retained_by": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "selected": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_service.SkillSuitePin": {
+            "type": "object",
+            "properties": {
+                "bundle_sha256": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_service.SkillSuitePlan": {
+            "type": "object",
+            "properties": {
+                "expected": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteItem"
+                    }
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRef": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRequest": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "agent_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "collections": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.SkillSuiteRef"
+                    }
+                },
+                "expected": {
                     "type": "string"
                 }
             }
@@ -30310,6 +30545,47 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.AttemptTotals": {
+            "type": "object",
+            "properties": {
+                "cache_miss_tokens": {
+                    "type": "integer"
+                },
+                "cache_read_tokens": {
+                    "type": "integer"
+                },
+                "cache_reported": {
+                    "type": "integer"
+                },
+                "cache_unsupported": {
+                    "type": "integer"
+                },
+                "cache_write_tokens": {
+                    "type": "integer"
+                },
+                "calls": {
+                    "type": "integer"
+                },
+                "completion_tokens": {
+                    "type": "integer"
+                },
+                "pending": {
+                    "type": "integer"
+                },
+                "prompt_tokens": {
+                    "type": "integer"
+                },
+                "total_tokens": {
+                    "type": "integer"
+                },
+                "unknown": {
+                    "type": "integer"
+                },
+                "unsplit": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.AttrSpec": {
             "type": "object",
             "properties": {
@@ -31709,6 +31985,26 @@
                 },
                 "output_per_million": {
                     "type": "number"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.CollaborationUsage": {
+            "type": "object",
+            "properties": {
+                "business": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "legacy": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "retry": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "summary": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "total": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
                 }
             }
         },

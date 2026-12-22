@@ -132,7 +132,7 @@ func changeReviewedGrant(tx *gorm.DB, row skillGrant, action string) error {
 	if action == "enable" && old.Execution == "revoked" {
 		return query.Updates(map[string]any{
 			"execution": row.Execution, "name": row.Name,
-			"bundle_sha256": row.BundleSHA256, "updated_at": row.UpdatedAt,
+			"bundle_sha256": row.BundleSHA256, "updated_at": row.UpdatedAt, "suite_sources": "",
 		}).Error
 	}
 	if old.Name != row.Name || old.BundleSHA256 != row.BundleSHA256 ||
@@ -142,7 +142,21 @@ func changeReviewedGrant(tx *gorm.DB, row skillGrant, action string) error {
 	// Selecting an existing grant must not create or refresh it. A concurrent
 	// revoke therefore wins over a stale editor's select request.
 	if action == "disable" && old.Execution != "revoked" {
-		return query.Updates(map[string]any{"execution": "revoked", "updated_at": row.UpdatedAt}).Error
+		return query.Updates(map[string]any{"execution": "revoked", "updated_at": row.UpdatedAt, "suite_sources": ""}).Error
+	}
+	if old.SuiteSources != "" {
+		// A direct selection also belongs to the user. Suite operations replace
+		// this value with their reviewed provenance in the same transaction.
+		sources, err := parseSkillSources(old.SuiteSources)
+		if err != nil {
+			return err
+		}
+		raw := ""
+		if action != "deselect" {
+			sources.Manual = true
+			raw = sources.encode()
+		}
+		return query.Updates(map[string]any{"suite_sources": raw, "updated_at": row.UpdatedAt}).Error
 	}
 	return nil
 }
