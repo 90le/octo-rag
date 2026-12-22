@@ -15,7 +15,7 @@
       "M": "b84e51a10390a1adaef24910be8881d58c2f4c347b0d3246284e53845f8bdc63",
       "tasks": "19a732c3ec9a45c36be6990f0ed7032b77be03a263f2e42592946c8efbfb8afa"
     },
-    "sample_sha256": null,
+    "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
     "releases": {}
   },
   "baseline": "v1.0.2",
@@ -1659,7 +1659,8 @@
       }
     },
     "T0417": {
-      "status": "pending",
+      "status": "in_progress",
+      "branch": "feat/v140-baseline",
       "next_action": "按 persistent-workspace.md 核对工作区边界与现状基线。核对两端实际调用链、配置与数据归属、现有权限及检查点、后端隔离能力、共用接口和测试样本，约定性能对照与通过条件。W01～W17"
     },
     "T0418": {
@@ -1707,7 +1708,8 @@
       "next_action": "按 persistent-workspace.md 核对工作区端到端验收与独立复审。按 W01～W17 在双库、真实隔离容器、Chromium、模拟 IM 与多实例下交叉回放，独立复核隔离、数据一致性、存储成本及维护边界，分层记录未验项"
     },
     "T0420": {
-      "status": "pending",
+      "status": "in_progress",
+      "branch": "feat/v140-baseline",
       "next_action": "按 continuous-collaboration.md 核对执行策略与存量盘点。按入口追踪缺省、显式、旧值和管理员限制，冻结对照样本并验证有效值来源。A01、A02"
     },
     "T0421": {
@@ -1795,7 +1797,8 @@
       "next_action": "按 continuous-collaboration.md 核对联合验收与独立复审。在同一候选上复跑连续回放、原三条业务链、U01～U10、A01～A11、B01～B10、C01～C15、W01～W17、E01～E16 和 K01～K16，记录分层证据、性能和未验项。C11"
     },
     "T0436": {
-      "status": "pending",
+      "status": "in_progress",
+      "branch": "feat/v140-baseline",
       "next_action": "按 unified-skills.md 核对能力盘点与对照样本。追踪目录、授权、安装、环境选择、IM 暂存与回执，证明纯指令零容器，冻结两端样本。E01"
     },
     "T0437": {
@@ -1835,7 +1838,8 @@
       "next_action": "按 unified-skills.md 核对统一技能专项复审。复核 E01～E16 的安全、隔离、成本与恢复证据，交 T0712 联验，不重复搭建演练。E16"
     },
     "T0443": {
-      "status": "pending",
+      "status": "in_progress",
+      "branch": "feat/v140-baseline",
       "next_action": "按 knowledge-originals.md 核对原件基线与业务样本。核对目录、范围、读取、投递、限额和回执，冻结 U01～U10 正反样本及清单摘要，记录当前失败。K01"
     },
     "T0444": {

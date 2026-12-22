@@ -1,0 +1,68 @@
+package collaboration
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+// T0420 characterizes the pre-v1.4 persisted policy, not the desired defaults
+// for new turns. Keep these legacy inputs when adding policy provenance.
+func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		local   bool
+		timeout int
+	}{
+		{"octo-im-omitted", true, 0},
+		{"octo-im-explicit", true, 600},
+		{"web-omitted", false, 0},
+		{"web-explicit", false, 600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, scope := testStore(t)
+			ctx := t.Context()
+			r := New(s, nil)
+			acquire, configure := r.AcquireParent, r.Configure
+			if tc.local {
+				scope.UserID, scope.ID = "local", "team"
+				acquire, configure = r.AcquireLocalParent, r.ConfigureLocal
+			}
+			parent, err := acquire(ctx, scope)
+			require.NoError(t, err)
+			cfg := &types.CollaborationConfig{Mode: types.CollaborationModeAuto, TimeoutSeconds: tc.timeout}
+			require.NoError(t, configure(ctx, scope, parent.ParentOwner, cfg))
+			require.Equal(t, tc.timeout, cfg.TimeoutSeconds)
+			initial := read(t, s, scope)
+			require.Equal(t, 600, initial.Config.TimeoutSeconds)
+			require.True(t, initial.Deadline.Equal(initial.RootStartedAt.Add(600*time.Second)))
+			if tc.local {
+				require.Equal(t, 4, r.groupLimit(initial))
+				require.Nil(t, initial.ModelAccount)
+			} else {
+				require.Equal(t, 3, r.groupLimit(initial))
+				require.Equal(t, 64, initial.ModelAccount.Limit)
+				require.Equal(t, 2, initial.EntryReserve)
+			}
+
+			cfg.TimeoutSeconds = 90
+			r.WebModelLimit, r.EntryReserve = 9, 3
+			require.NoError(t, configure(ctx, scope, parent.ParentOwner, cfg))
+			cfg.TimeoutSeconds = 1200
+			r.WebModelLimit, r.EntryReserve = 100, 1
+			require.NoError(t, configure(ctx, scope, parent.ParentOwner, cfg))
+			stored := read(t, s, scope)
+			require.Equal(t, 90, stored.Config.TimeoutSeconds)
+			require.True(t, stored.Deadline.Equal(initial.RootStartedAt.Add(90*time.Second)))
+			if tc.local {
+				require.Nil(t, stored.ModelAccount)
+			} else {
+				require.Equal(t, 9, stored.ModelAccount.Limit)
+				require.Equal(t, 3, stored.EntryReserve)
+			}
+		})
+	}
+}

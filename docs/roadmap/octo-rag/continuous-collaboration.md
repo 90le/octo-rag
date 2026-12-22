@@ -15,6 +15,20 @@
 
 以 #794 合并点为对照。沿 [模型预算](../../../internal/agent/collaboration/model_budget.go) 区分单引擎 16、Web 共享 64 和终稿预留 2，沿协作模型包装层核对摘要调用。沿 [执行引擎](../../../internal/agent/engine.go) 复用现有压缩与历史裁剪，补足不同入口、成员、模型切换和恢复时的触发与可见性。复测分别注入 300 秒渠道等待、600 秒协作时限和已保存的显式截止。界面截图仅作回归线索，具体故障按事件链判定。
 
+### T0420 执行策略与存量对照
+
+基线为 `7da814e1e508d4b365d837cc5b01060ca9e021ef`，对应 D02～D04、A01～A02 和 U05、U08。以下描述 v1.3.0 入口和可重复的历史输入。新任务的目标行为见第 2 节。
+
+| 入口 | 生效链路 | 当前观察与兼容风险 |
+|---|---|---|
+| Octo IM | [渠道表单](../../../frontend/src/components/octoChannelTeam.ts) → [渠道协作](../../../internal/application/service/agent_collaboration_channel.go) → [ConfigureLocal](../../../internal/agent/collaboration/policy.go) | 表单默认并发 4、时限 600 秒。运行时补齐零值。渠道本地绑定不能直接当成可跨实例复用的授权。固定团队路径按 12 项任务加入口与协调者两席、乘以 [fixedIterationLimit](../../../internal/application/service/agent_collaboration_channel_coordinator.go) 计算共享池，单席最多 16，较低的正迭代值优先。不能把 Web 的 64 套到全部 IM 请求 |
+| Web | [团队设置](../../../frontend/src/utils/agentTeam.ts) → [协作绑定](../../../internal/application/service/agent_collaboration.go) → Configure 与 WebModelBudget | 表单可写入 600 秒。运行时收到零时限也补为 600。旧 Web 组未存并发值时 groupLimit 按 3 起算，再与运行时并发和硬上限取小。单引擎迭代与共享余额须分查，未组队入口另有 [Solo 判断](../../../internal/agent/collaboration_model.go) |
+| 管理端与运行时 | [配置覆盖](../../../internal/config/config.go) → [装配](../../../internal/container/container.go) → [组内结算](../../../internal/agent/collaboration/model_budget.go) | 服务端 web_collaboration_model_limit 与 collaboration_entry_reserve 可由对应环境变量中的正整数覆盖，零或负值不表示明确不限。Web 缺省总额 64，显式值上界为 (16 + 1) × 16。入口预留缺省 2，受总额约束。入口预留也供渠道固定团队使用 |
+
+**隔离复现**　在 Linux CGO 测试环境运行 `go test -count=1 ./internal/agent/collaboration -run 'Test(PolicyBaselineStoredDefaultsAndTightening|WebModelBudgetSharedAcrossLeasedWorkersAndRecovery|DeferredFixedBudgetRetainsEntryAttemptsAndReservedSteps)'`。使用临时 SQLite WAL 库和合成父租约，不接真实模型或 IM。另以 [配置覆盖测试](../../../internal/config/agent_collaboration_test.go) 核对有效正值、零和负值，以 [渠道入口测试](../../../internal/application/service/agent_collaboration_channel_test.go) 核对来源和授权。持久化组件回放不代表 UI、真实渠道或故障接管业务已验。
+
+**迁移判据**　[四组输入](../../../internal/agent/collaboration/policy_baseline_test.go)分别在 IM 与 Web 省略超时、明确指定 600。两种来源保存后仅凭时限字段无法区分，旧数据不能按“等于默认值”推断用户未设限。在同一任务先改为 90 秒再请求 1200 秒，检查截止仍锚定首次开始加 90 秒。Web 同步把共享池与预留调到 9 和 3，再请求 100 和 1，已存约束不得放宽。新策略实现时保留旧组回放，另测显式不限、组织收紧、子任务、重试和接管的实际调用行为。不得把旧常量断言迁移为对新任务的永久要求。
+
 ## 2 主智能体决定执行策略
 
 ### 有效值与兼容

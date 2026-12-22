@@ -323,6 +323,25 @@ func makeTestArtifact(name string, data []byte) types.MessageArtifact {
 	}
 }
 
+// K01 measures the saved-artifact reader, not the platform's upload capacity.
+func TestIMArtifactReadBoundaryBaseline(t *testing.T) {
+	const limit = 20 << 20
+	payload := make([]byte, limit+1)
+	files := &memoryIMArtifactFiles{files: map[string][]byte{"original": payload[:limit]}}
+	svc := &Service{defaultFileSvc: files}
+	original := makeTestArtifact("original", payload[:limit])
+	data, err := svc.readIMArtifact(t.Context(), original)
+	require.NoError(t, err)
+	require.Len(t, data, limit)
+
+	files.files["original"] = payload
+	for _, item := range []types.MessageArtifact{original, makeTestArtifact("original", payload)} {
+		data, err = svc.readIMArtifact(t.Context(), item)
+		require.Error(t, err)
+		require.Empty(t, data)
+	}
+}
+
 func TestIMArtifactTurnDeliversBoundedBinaryAndReportsPartialFailure(t *testing.T) {
 	data := []byte{0, 1, 255, 2}
 	first := makeTestArtifact("example.pdf", data)

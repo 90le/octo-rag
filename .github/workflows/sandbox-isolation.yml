@@ -5,6 +5,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/sandbox-isolation.yml"
+      - "scripts/*v140_fixtures.py"
+      - "internal/agent/collaboration/policy_baseline_test.go"
+      - "internal/application/service/tenant_skill_baseline_test.go"
+      - "internal/application/service/agent_kb_resources_test.go"
+      - "internal/im/artifacts_test.go"
       - "docker/Dockerfile.sandbox"
       - "docker/sandbox-pty-prompt.sh"
       - "internal/sandbox/docker_im_isolation_integration_test.go"
@@ -28,6 +33,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 PyMuPDF==1.28.2 lxml==6.0.2
+      - run: python scripts/test_v140_fixtures.py -v
   isolation:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -47,6 +64,21 @@ jobs:
           go test -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
             -run '^Test(SandboxOrigin|IMHistoryWebAgent|CheckSandboxTerminalAuthRechecksSessionOrigin|IMBinding|IMSkillHelper|IMStage)' \
             ./internal/application/service ./internal/handler/session ./internal/sandbox ./internal/agent/skills
+      - name: Check policy persistence, prompt-only skills and file boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/v140-results.jsonl"
+          cases=(TestPolicyBaselineStoredDefaultsAndTightening TestPromptSkillBaselineWithoutSandbox
+                 TestKBResourceSmallFileBaseline TestKBResourceReaderAuthorizationStagingAndQuota
+                 TestIMArtifactReadBoundaryBaseline TestOctoSessionArtifactToolsSelectedOriginal
+                 TestChannelCollaborationOriginAndPolicy)
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m -run "^($pattern)$" \
+            ./internal/agent/collaboration ./internal/application/service ./internal/im | tee "$results"
+          for name in "${cases[@]}"; do
+            jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
       - name: Build the isolated runtime without publishing
         run: |
           docker build --target runtime -f docker/Dockerfile.sandbox -t "$DOCKER_INTEGRATION_IMAGE" .
