@@ -38,6 +38,11 @@ func (s *Service) authorizeOutboundResource(
 	if owner == 0 {
 		return access.ErrForbidden
 	}
+	if _, open := types.IMOriginalsFromContext(ctx); open {
+		// An echoed handle is not a user intent to distribute a file. The
+		// dedicated original-delivery operation must bind version and recipient.
+		return access.ErrForbidden
+	}
 	if types.HasIMKnowledgeScope(ctx) {
 		// Scoped channels require a published document in an admitted KB,
 		// even for resources owned by the bot's own workspace.

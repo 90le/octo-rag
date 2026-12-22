@@ -26,7 +26,7 @@ var versionedSQLiteTables = []string{
 	"octo_report_schedules", "octo_report_runs", "octo_report_run_deliveries",
 	"octo_card_bindings", "octo_card_events", "octo_card_event_cursors",
 	"octo_scopes",
-	"octo_connections",
+	"octo_connections", "octo_open_knowledge_policies", "octo_open_knowledge_files",
 	"octo_relay_targets", "octo_relay_threads", "octo_relay_turns",
 	"octo_expert_policies", "octo_relay_target_revisions",
 	"octo_scope_bindings",
@@ -85,8 +85,8 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_scopes":           {"allow_public_web", "member_questions_enabled"},
 	"octo_relay_targets":    {"rule_json"},
 	"octo_expert_policies":  {"external_revision"},
+	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                 // 000045
 	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},      // 000098
-	"octo_connections":      {"verified_identity"},                                                            // 000045
 	"octo_card_events":      {"event_key", "event_id", "state"},                                               // 000050
 	"memory_subjects":       {"extraction_state"},                                                             // 000094
 	"memory_items":          {"replaces_id"},                                                                  // 000094

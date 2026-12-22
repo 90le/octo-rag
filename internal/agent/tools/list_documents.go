@@ -121,6 +121,13 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 	}
 	b.WriteString(">\n")
 	for _, k := range filtered {
+		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			if !currentIMDocument(ctx, k) {
+				continue
+			}
+			// Listings are text only. Resolve a source binding on a targeted read.
+			k = imTextDocument(ctx, k, "")
+		}
 		fmt.Fprintf(&b, "<document knowledge_id=\"%s\" title=\"%s\"", xmlEscape(k.ID), xmlEscape(k.Title))
 		if k.FileType != "" {
 			fmt.Fprintf(&b, " file_type=\"%s\"", xmlEscape(k.FileType))

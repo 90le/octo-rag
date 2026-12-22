@@ -30,7 +30,7 @@
       <label>{{ tr('dmReadable') }}</label>
       <t-select v-model="model.knowledge_base_ids" :aria-label="tr('dmBases')" :placeholder="tr('dmSelect')" multiple clearable filterable
         :options="knowledgeOptions" />
-      <p>{{ tr('dmEmpty') }}</p>
+      <p>{{ t('octoWorkspace.openKnowledge.dmHint') }}</p>
       <t-alert v-if="unavailableKnowledge.length" theme="warning">
         {{ tr('dmUnavailable', { count: unavailableKnowledge.length }) }}
         <t-button variant="text" theme="primary" size="small" @click="removeUnavailableKnowledge">{{ tr('dmRemove') }}</t-button>
@@ -50,6 +50,10 @@
           {{ preview.problem ? tr('dmInvalid') : tr('dmChecked') }}
         </t-tag>
         <span>{{ tr('dmProposed', { summary: summary(preview.policy) }) }}</span>
+        <template v-if="preview.effective_open_knowledge_ids?.length">
+          <p>{{ t('octoWorkspace.openKnowledge.original') }} · {{ baseNames(preview.policy.knowledge_base_ids) }}</p>
+          <p>{{ t('octoWorkspace.openKnowledge.effective') }} · {{ baseNames(preview.effective_open_knowledge_ids) }}</p>
+        </template>
         <p v-if="preview.previous">{{ tr('dmCurrent', { summary: displaySummary(preview.previous) }) }}</p>
         <p v-if="preview.problem" role="alert">{{ reasons[preview.problem] || tr('dmReview') }}</p>
         <p v-else-if="preview.decision && lastTestUID === uid.trim()">
@@ -97,6 +101,9 @@ const props = defineProps<{
   busy: boolean;
 }>();
 const emit = defineEmits<{ preview: [uid: string] }>();
+function baseNames(ids?: string[]) {
+  return ids?.map(id => props.knowledgeBases.find(kb => kb.id === id)?.name || id).join(' · ') || '—';
+}
 const uid = ref('');
 const lastTestUID = ref('');
 function requestPreview() {
