@@ -20,6 +20,7 @@ type SkillSuiteRef struct {
 	Revision int64  `json:"revision"`
 }
 
+// SkillSuiteRequest identifies exact revisions, target agents and the reviewed operation.
 type SkillSuiteRequest struct {
 	AgentIDs    []string        `json:"agent_ids"`
 	Collections []SkillSuiteRef `json:"collections"`
@@ -27,11 +28,13 @@ type SkillSuiteRequest struct {
 	Expected    string          `json:"expected,omitempty"`
 }
 
+// SkillSuitePin identifies one immutable skill version from a collection.
 type SkillSuitePin struct {
 	SkillSuiteRef
 	BundleSHA256 string `json:"bundle_sha256"`
 }
 
+// SkillSuiteItem reports one target and catalog entry before applying the action.
 type SkillSuiteItem struct {
 	AgentID      string          `json:"agent_id"`
 	CatalogID    string          `json:"catalog_id"`
@@ -48,6 +51,7 @@ type SkillSuiteItem struct {
 	next         string
 }
 
+// SkillSuitePlan binds a preview to the exact selection and grant state.
 type SkillSuitePlan struct {
 	Expected string           `json:"expected"`
 	Items    []SkillSuiteItem `json:"items"`
