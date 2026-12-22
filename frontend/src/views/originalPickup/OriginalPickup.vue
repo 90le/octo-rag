@@ -193,8 +193,8 @@ async function save() {
 <style scoped>
 .pickup { display: grid; place-items: center; min-height: 100dvh; background: var(--td-bg-color-page); color: var(--td-text-color-primary); }
 section { box-sizing: border-box; width: min(92vw, 600px); padding: clamp(18px, 4vw, 36px); background: var(--td-bg-color-container); border-radius: var(--td-radius-large); overflow-wrap: anywhere; }
-h1 { font-size: 22px; margin: 0; }
-h2 { font-size: 17px; }
+h1 { font-size: var(--app-text-3xl); margin: 0; }
+h2 { font-size: var(--app-text-2xl); }
 dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 12px; margin: 24px 0; }
 dt, p { color: var(--td-text-color-secondary); }
 dd { margin: 0; }
