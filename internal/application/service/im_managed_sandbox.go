@@ -77,7 +77,7 @@ func (s *TenantSkillService) officeMatches(ctx context.Context, row *types.Tenan
 func (s *TenantSkillService) compatibleIMSkills(ctx context.Context, a *types.CustomAgent, cfg *types.TenantSandboxConfigEntity, receipt officeReceipt, permissions []skillGrant, fingerprint *[32]byte) (bool, error) {
 	// Use exactly the same approved snapshot projection as the execution layer.
 	session := sessionService{tenantSkillRepo: s.skills}
-	rows, err := session.approvedIMSkillsForConfig(ctx, types.IMSandboxGrant{TenantID: a.TenantID, ConfigID: cfg.ID, AgentID: a.ID}, a.Config.SkillsSelectionMode, a.Config.SelectedSkills, cfg.Config)
+	rows, err := session.approvedIMSkillsForConfig(ctx, types.IMSandboxGrant{TenantID: a.TenantID, ConfigID: cfg.ID, AgentID: a.ID, ManagedRequired: true}, a.Config.SkillsSelectionMode, a.Config.SelectedSkills, cfg.Config)
 	if err != nil {
 		return false, err
 	}
@@ -87,8 +87,7 @@ func (s *TenantSkillService) compatibleIMSkills(ctx context.Context, a *types.Cu
 	for _, item := range rows {
 		if !slices.ContainsFunc(permissions, func(g skillGrant) bool {
 			return g.CatalogID == item.CatalogID && g.Name == item.Name && g.BundleSHA256 == item.BundleSHA256
-		}) ||
-			!receipt.installed[item.BundleSHA256] || slices.ContainsFunc(item.Envs, func(v types.SkillEnvVar) bool { return v.Required }) {
+		}) || !receipt.installed[item.BundleSHA256] {
 			return false, nil
 		}
 		var v skillVersion

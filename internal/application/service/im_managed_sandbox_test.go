@@ -76,6 +76,20 @@ func TestIMManagedSelectionAndPinRace(t *testing.T) {
 	}
 	require.True(t, s.PreviewIMEnvironment(ctx, agent, all, true))
 	require.False(t, s.PreviewIMEnvironment(context.WithValue(ctx, types.TenantIDContextKey, uint64(8)), agent, all, true))
+	setRequirement := func(id string, required bool) {
+		t.Helper()
+		result := db.Model(&types.TenantSkillEntity{}).Where("tenant_id = ? AND sandbox_config_id = ? AND name = ?", 7, id, "deck").
+			Update("envs", types.SkillEnvVars{{Name: "FIXTURE_OPTION", Required: required}})
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+	}
+	setRequirement("first", true)
+	require.False(t, s.PreviewIMEnvironment(ctx, agent, []string{"first"}, true))
+	fallback, err := s.SelectIMEnvironment(ctx, pinner, all)
+	require.NoError(t, err)
+	chosen, _ := types.IMSandboxGrantFromContext(fallback)
+	require.Equal(t, "second", chosen.ConfigID)
+	setRequirement("first", false)
 	first, err := s.SelectIMEnvironment(ctx, pinner, []string{"second", "first", "untested"})
 	require.NoError(t, err)
 	second, err := s.SelectIMEnvironment(ctx, pinner, []string{"second"})
@@ -118,6 +132,28 @@ func TestIMManagedSelectionAndPinRace(t *testing.T) {
 	require.NoError(t, err)
 	same, _ := types.IMSandboxGrantFromContext(again)
 	require.Equal(t, a.pin.ConfigID, same.ConfigID)
+	setRequirement(a.pin.ConfigID, false)
+	session := sessionService{tenantSkillRepo: s.skills, sandboxConfigRepo: s.configs}
+	runtimeCfg := &types.AgentConfig{SkillsEnabled: true}
+	checked, err := session.withIMSkillsCheck(again, runtimeCfg)
+	require.NoError(t, err)
+	require.Len(t, runtimeCfg.TenantSkills, 1)
+	require.Nil(t, runtimeCfg.TenantSkills[0].Envs)
+	current, err := validateIMSandboxPin(checked, pinner, "session", false)
+	require.NoError(t, err)
+	fp, err := current.fingerprint()
+	require.NoError(t, err)
+	guard := imGuardedSandbox{pinner: pinner, configFingerprint: fp}
+	require.NoError(t, guard.revalidate(checked, "session"))
+	setRequirement(a.pin.ConfigID, true)
+	require.Error(t, guard.revalidate(checked, "session"))
+	_, err = s.SelectIMEnvironment(ctx, pinner, all)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	unchanged, err := pinner.Read(ctx, "session")
+	require.NoError(t, err)
+	require.Equal(t, a.pin, unchanged)
+	setRequirement(a.pin.ConfigID, false)
+	require.NoError(t, guard.revalidate(checked, "session"))
 	live = false
 	_, err = ValidateIMSandboxPin(winner, pinner, "session", false)
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
@@ -129,6 +165,17 @@ func TestIMManagedSelectionAndPinRace(t *testing.T) {
 	receipt := s.officeChecks.receipts[key]
 	receipt.checkedAt = receipt.checkedAt.Add(-time.Hour)
 	s.officeChecks.receipts[key] = receipt
+	_, err = s.SelectIMEnvironment(ctx, pinner, all)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	pin, err = pinner.Read(ctx, "session")
+	require.NoError(t, err)
+	require.Equal(t, a.pin, pin)
+	receipt.checkedAt = receipt.checkedAt.Add(time.Hour)
+	s.officeChecks.receipts[key] = receipt
+	require.NoError(t, guard.revalidate(checked, "session"))
+	batch.Action = "revoke"
+	require.NoError(t, s.ChangeSkillGrants(admin, 7, batch))
+	require.Error(t, guard.revalidate(checked, "session"))
 	_, err = s.SelectIMEnvironment(ctx, pinner, all)
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
 	pin, err = pinner.Read(ctx, "session")

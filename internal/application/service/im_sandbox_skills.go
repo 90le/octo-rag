@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -71,6 +72,12 @@ func (s *sessionService) approvedIMSkillsForConfig(ctx context.Context, grant ty
 			return nil, fmt.Errorf("octo sandbox: Skill %q has no verifiable bundle digest", served.Name)
 		}
 		seen[served.Name] = true
+		// Inspect the declaration before redaction. A required variable
+		// removes this skill both during candidate matching and every live
+		// fingerprint check. No variable, optional or otherwise, enters IM.
+		if grant.ManagedRequired && slices.ContainsFunc(served.Envs, func(v types.SkillEnvVar) bool { return v.Required }) {
+			continue
+		}
 		safe := *served
 		// No synthetic system user or tenant-wide credential reaches the IM run.
 		safe.Envs = nil
