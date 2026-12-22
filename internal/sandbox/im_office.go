@@ -124,27 +124,25 @@ func (r *tenantSandboxResolver) ProbeIMOffice(ctx context.Context, tenant uint64
 	if err != nil {
 		return report, err
 	}
-	id, err := m.EnsureIMSession(prepared, sid, true)
-	if err != nil {
-		done()
-		return report, err
-	}
-	safe := WithIMExpectedSandbox(prepared, sid, id)
-	track(id, func(stop context.Context) error { return m.StopIMSession(stop, sid, id) })
+	// Register the owner before create. Provider creation can succeed while
+	// the subsequent inspection, binding or cancellation returns an empty ID.
+	labels := m.lifecycle.metadata(imPhysicalKey(key))
+	labels[remoteMetadataIMPolicy] = types.IMSandboxPolicyFromContext(prepared)
+	labels[dockerManagedLabel] = "true"
+	safe := prepared
 	defer func() {
 		done()
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(safe), 30*time.Second)
 		defer cancel()
 		stopErr := types.SealIMSandboxTurn(cleanup)
-		inspected, inspectErr := m.dockerClient.api.ContainerInspect(cleanup, id, client.ContainerInspectOptions{})
-		c := inspected.Container
-		if inspectErr != nil || c.Config == nil || c.ID != id || c.Config.Labels[remoteMetadataSessionID] != imPhysicalKey(key).SessionID ||
-			c.Config.Labels[remoteMetadataIMPolicy] != types.IMSandboxPolicyFromContext(safe) {
-			err = errors.Join(err, stopErr, ErrIMStopUnconfirmed)
-			return
-		}
-		err = errors.Join(err, stopErr, m.dockerClient.Delete(cleanup, id))
+		err = errors.Join(err, stopErr, m.dockerClient.removeOfficeProbe(cleanup, labels, imageID))
 	}()
+	id, err := m.EnsureIMSession(prepared, sid, true)
+	if err != nil {
+		return report, err
+	}
+	safe = WithIMExpectedSandbox(prepared, sid, id)
+	track(id, func(stop context.Context) error { return m.StopIMSession(stop, sid, id) })
 	out, err := m.execIMRequest(safe, sid, id, RemoteExecRequest{Command: "/usr/local/bin/python3", Args: []string{"-I", "-B", "-c", officeProbeScript}, WorkDir: SessionWorkspaceRoot, Timeout: IMMaxCommandTime})
 	if err != nil {
 		return report, err
@@ -161,4 +159,64 @@ func (r *tenantSandboxResolver) ProbeIMOffice(ctx context.Context, tenant uint64
 	report, err = parseOfficeReport(out.Stdout)
 	report.Image = imageID
 	return report, err
+}
+
+// removeOfficeProbe is confined to one random physical address and policy.
+// Docker filtering is only a lookup aid. Inspect the owner and exact image
+// independently before deleting, including after an unconfirmed stop.
+func (c *DockerRemoteClient) removeOfficeProbe(ctx context.Context, labels map[string]string, image string) error {
+	if labels[dockerManagedLabel] != "true" || labels[remoteMetadataTenantID] == "" ||
+		labels[remoteMetadataConfigID] == "" || labels[remoteMetadataSessionID] == "" ||
+		!imPolicyID.MatchString(labels[remoteMetadataIMPolicy]) ||
+		labels[remoteMetadataProvider] != string(SandboxTypeDocker) ||
+		labels[remoteMetadataBindingVersion] == "" || !imImageID.MatchString(image) {
+		return ErrIMStopUnconfirmed
+	}
+	filters := client.Filters{}
+	for k, v := range labels {
+		filters = filters.Add("label", k+"="+v)
+	}
+	opts := client.ContainerListOptions{All: true, Filters: filters}
+	matches, err := c.api.ContainerList(ctx, opts)
+	if err != nil || len(matches.Items) > 1 {
+		return ErrIMStopUnconfirmed
+	}
+	for _, item := range matches.Items {
+		inspected, err := c.api.ContainerInspect(ctx, item.ID, client.ContainerInspectOptions{})
+		if err != nil || inspected.Container.ID != item.ID || inspected.Container.Image != image || inspected.Container.Config == nil {
+			return ErrIMStopUnconfirmed
+		}
+		actual := inspected.Container.Config.Labels
+		for k, v := range labels {
+			if actual[k] != v {
+				return ErrIMStopUnconfirmed
+			}
+		}
+		if err := c.Delete(ctx, item.ID); err != nil {
+			return errors.Join(ErrIMStopUnconfirmed, err)
+		}
+		remaining, err := c.api.ContainerList(ctx, opts)
+		if err != nil || len(remaining.Items) != 0 {
+			return ErrIMStopUnconfirmed
+		}
+	}
+	return nil
+}
+
+// OfficeCandidateProbeCommand uses only server-owned code and an empty
+// process environment. Never reuse its result as an IM image receipt.
+func OfficeCandidateProbeCommand() string {
+	return "/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/python3 -I -B -c " + ShellQuote(officeProbeScript)
+}
+
+// ProbeOfficeCandidate tests the install workspace before snapshotting. The
+// result is used once for this candidate, never for another channel or user.
+func ProbeOfficeCandidate(ctx context.Context, executor SessionInstallShellExecutor, session string) (OfficeProbeResult, error) {
+	out, err := executor.ExecShellCommandWithOptions(ctx, session, OfficeCandidateProbeCommand(), ShellExecOptions{
+		WorkDir: SessionWorkspaceRoot, Timeout: IMMaxCommandTime,
+	})
+	if err != nil || out == nil || !out.IsSuccess() {
+		return OfficeProbeResult{}, errOfficeProbe
+	}
+	return parseOfficeReport(out.Stdout)
 }

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+
+	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -35,12 +38,66 @@ func (s *TenantSkillService) officePeers(ctx context.Context, cfg *types.TenantS
 
 // Called under the installer's config lock. Use only the existing fixed
 // verification suite; never execute arbitrary tests from an installed package.
-func (s *TenantSkillService) verifyOfficePeers(ctx context.Context, cfg *types.TenantSandboxConfigEntity, mgr sandbox.Manager, session, installID string) (func() error, error) {
+func (s *TenantSkillService) verifyOfficePeers(ctx context.Context, cfg *types.TenantSandboxConfigEntity, mgr sandbox.Manager, session, installID string, candidate *SkillBundle) (func() error, error) {
 	if cfg.Config == nil || cfg.Config.ManagedProfile != "office" || cfg.Config.SandboxType != "docker" {
 		return func() error { return nil }, nil
 	}
 	versions, peers, err := s.officePeers(ctx, cfg, installID)
 	if err != nil {
+		return nil, err
+	}
+	revision, err := officeRevisionOf(cfg)
+	if err != nil {
+		return nil, err
+	}
+	executor, err := installExecutor(mgr)
+	if err != nil {
+		return nil, err
+	}
+	observed, err := sandbox.ProbeOfficeCandidate(ctx, executor, session)
+	if err != nil || observed.Failure != "" {
+		return nil, errors.New("office candidate probe failed")
+	}
+	env := skillruntime.Environment{
+		Tenant: cfg.TenantID, ConfigID: cfg.ID, Channel: "web", Platform: observed.Platform,
+		Image: session, StagingPolicy: "office-candidate-v1", Verifier: "runtime-v1", Capabilities: observed.Capabilities,
+	}
+	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(cfg.Config)
+	if env.Fingerprint() == "" {
+		return nil, errors.New("office candidate environment unavailable")
+	}
+	check := func(b *SkillBundle) error {
+		if b.Runtime == nil {
+			return nil
+		} // Legacy packages retain their existing verification path.
+		checkID := b.Runtime.CheckID
+		proof := skillruntime.Evidence{
+			Fingerprint: env.Fingerprint(), BundleSHA256: b.SHA256, CheckID: checkID,
+			CheckedAt: s.clock()(), Passed: observed.Checks[checkID],
+		}
+		result := skillruntime.Evaluate(b.Runtime, b.SHA256, env, &proof, skillruntime.Access{Read: true, Execute: true})
+		if !result.Executable {
+			return fmt.Errorf("office runtime incompatible: %s (%s)", b.Name, result.Reason)
+		}
+		if len(b.Runtime.Templates) > 0 {
+			reader, ok := mgr.(sandbox.SessionFileReader)
+			if !ok {
+				return errors.New("office template verifier unavailable")
+			}
+			root, err := sandbox.SkillDirFor(b.Name)
+			if err != nil {
+				return err
+			}
+			for name, want := range b.Runtime.Templates {
+				content, err := reader.ReadSessionFile(ctx, session, path.Join(root, name))
+				if err != nil || skillArchiveSHA256(content) != want {
+					return errors.New("office template changed")
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(candidate); err != nil {
 		return nil, err
 	}
 	for _, serving := range peers {
@@ -62,10 +119,17 @@ func (s *TenantSkillService) verifyOfficePeers(ctx context.Context, cfg *types.T
 		if _, err = s.verifySkill(ctx, mgr, session, dir, bundle); err != nil {
 			return nil, fmt.Errorf("office peer verification failed: %s", serving.Name)
 		}
+		if err := check(bundle); err != nil {
+			return nil, err
+		}
 	}
 	return func() error {
 		current, err := s.officeConfiguration(ctx, cfg.TenantID, cfg.ID)
-		if err != nil || !current.UpdatedAt.Equal(cfg.UpdatedAt) || currentSnapshotID(current) != currentSnapshotID(cfg) {
+		if err != nil {
+			return err
+		}
+		latest, err := officeRevisionOf(current)
+		if err != nil || revision != latest {
 			return errors.New("office configuration changed during verification")
 		}
 		live, _, err := s.officePeers(ctx, cfg, installID)

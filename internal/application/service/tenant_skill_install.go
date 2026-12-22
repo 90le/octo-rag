@@ -586,7 +586,7 @@ func (s *TenantSkillService) runInstall(
 	}); err != nil {
 		return err
 	}
-	checkPeers, err := s.verifyOfficePeers(ctx, cfgEntity, mgr, sess.ID, skillID)
+	checkPeers, err := s.verifyOfficePeers(ctx, cfgEntity, mgr, sess.ID, skillID, bundle)
 	if err != nil {
 		return err
 	}

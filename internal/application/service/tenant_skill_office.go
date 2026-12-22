@@ -24,7 +24,22 @@ type officeScope struct {
 	config string
 }
 
+type officeRevision struct {
+	updated     int64
+	fingerprint [32]byte
+	owner       string
+}
+
+func officeRevisionOf(cfg *types.TenantSandboxConfigEntity) (officeRevision, error) {
+	digest, err := (validatedIMPin{config: cfg.Config}).fingerprint()
+	if err != nil {
+		return officeRevision{}, err
+	}
+	return officeRevision{cfg.UpdatedAt.UnixNano(), digest, sandbox.SkillOwnerFingerprint(cfg.Config)}, nil
+}
+
 type officeReceipt struct {
+	revision officeRevision
 	sandbox.OfficeProbeResult
 	checkedAt time.Time
 	// Archive identities already installed at the time of the synthetic run.
@@ -36,20 +51,30 @@ type officeProbeCache struct {
 	receipts map[officeScope]officeReceipt
 }
 
-func (s *TenantSkillService) officeObservation(_ context.Context, env skillruntime.Environment, bundle, checkID string) (string, map[string]string, *skillruntime.Evidence) {
+func (s *TenantSkillService) officeObservation(ctx context.Context, env skillruntime.Environment, bundle, checkID string) (string, map[string]string, *skillruntime.Evidence) {
 	if env.Channel != "octo-im" || !env.Offline || env.NetworkFingerprint != "im-none" || env.StagingPolicy != "im-staging-v1" || env.Verifier != "runtime-v1" {
 		return "", nil, nil
 	}
 	cache := &s.officeChecks
 	key := officeScope{env.Tenant, env.ConfigID}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	receipt, ok := cache.receipts[key]
+	cache.mu.Unlock()
 	if !ok {
 		return "", nil, nil
 	}
+	cfg, err := s.officeConfiguration(ctx, env.Tenant, env.ConfigID)
+	var revision officeRevision
+	if err == nil {
+		revision, err = officeRevisionOf(cfg)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if fresh, stillPresent := cache.receipts[key]; !stillPresent || fresh.checkedAt != receipt.checkedAt || fresh.revision != receipt.revision {
+		return "", nil, nil
+	}
 	age := s.clock()().Sub(receipt.checkedAt)
-	if age < 0 || age >= time.Hour || env.Image != receipt.Image {
+	if err != nil || revision != receipt.revision || age < 0 || age >= time.Hour || env.Image != receipt.Image || env.Image != strings.TrimSpace(os.Getenv(sandbox.IMTrustedImageEnv)) || sandbox.EnsureDockerBackendAllowed(sandbox.SandboxTypeDocker) != nil {
 		delete(cache.receipts, key)
 		return "", nil, nil
 	}
@@ -102,12 +127,20 @@ func (s *TenantSkillService) CheckOfficeEnvironment(ctx context.Context, tenant 
 		if err != nil {
 			return err
 		}
+		revision, err := officeRevisionOf(cfg)
+		if err != nil {
+			return err
+		}
 		current := func(call context.Context) error {
 			if !canActivateSkills(call, tenant) {
 				return types.ErrIMSandboxDenied
 			}
 			live, err := s.officeConfiguration(call, tenant, id)
-			if err != nil || !cfg.UpdatedAt.Equal(live.UpdatedAt) || sandbox.SkillOwnerFingerprint(cfg.Config) != sandbox.SkillOwnerFingerprint(live.Config) {
+			if err != nil {
+				return err
+			}
+			now, err := officeRevisionOf(live)
+			if err != nil || now != revision {
 				return types.ErrIMSandboxDenied
 			}
 			return nil
@@ -146,7 +179,7 @@ func (s *TenantSkillService) CheckOfficeEnvironment(ctx context.Context, tenant 
 		saved := result
 		saved.Capabilities = maps.Clone(result.Capabilities)
 		saved.Checks = maps.Clone(result.Checks)
-		cache.receipts[key] = officeReceipt{saved, s.clock()(), installed}
+		cache.receipts[key] = officeReceipt{revision: revision, OfficeProbeResult: saved, checkedAt: s.clock()(), installed: installed}
 		return nil
 	})
 	if errors.Is(err, types.ErrIMSandboxDenied) {
