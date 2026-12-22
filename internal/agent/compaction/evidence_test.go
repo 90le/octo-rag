@@ -167,6 +167,56 @@ func TestWriteReceiptCheckpointOmitsPayloadAndRequiresCleanHistory(t *testing.T)
 	}
 }
 
+func TestPrivatePlainTextBeforeWriteStaysInCurrentTurnOnly(t *testing.T) {
+	cfg := testSettings()
+	cfg.PreserveEvidence = true
+	c := New(&stubChat{response: "file saved"}, newEstimator(t), cfg)
+	for _, text := range []string{"/workspace/private-path", `C:\Documents\internal.xlsx`, "../confidential/notes", "Bearer private-value", "令牌：private-value"} {
+		for _, role := range []string{"user", "assistant"} {
+			lead := storedTurn("lead", 0, "")
+			if role == "user" {
+				lead[0].Content = text
+			} else {
+				lead[1].Content = text
+			}
+			written := storedTurn("write", 1, "out")
+			written = written[:3]
+			written[0].Content = "禁止发送。待办：检查数字"
+			written[1].Content = ""
+			written[2].Content = "saved"
+			in := withStoredHistory([]chat.Message{{Role: "system", Content: "trusted"}, {Role: "user", Content: filler(1000)}}, lead, written)
+			out, err := c.Compact(t.Context(), in, ReasonThreshold)
+			require.NoError(t, err)
+			require.Nil(t, out.Checkpoint)
+			require.True(t, out.Messages[1].NoCheckpoint)
+			records, _, err := previousEvidence(out.Summary)
+			require.NoError(t, err)
+			require.Contains(t, records, evidenceLine{Role: "user", Text: written[0].Content})
+			if role == "user" {
+				require.Contains(t, records, evidenceLine{Role: "user", Text: text})
+			}
+		}
+	}
+}
+
+func TestEvidenceRetentionPriorityNeverReordersConversation(t *testing.T) {
+	c := New(&stubChat{}, newEstimator(t), testSettings())
+	lines := []evidenceLine{{"user", "U1"}, {"assistant", "A1"}, {"user", "U2"}, {"assistant", "A2"}}
+	for _, trim := range []bool{false, true} {
+		input := append([]evidenceLine(nil), lines...)
+		want := lines
+		if trim {
+			input[1].Text = filler(2000)
+			want = []evidenceLine{lines[0], lines[2], lines[3]}
+		}
+		text, err := c.withEvidence("summary", input)
+		require.NoError(t, err)
+		got, _, err := previousEvidence(text)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 func TestSensitiveSourceCannotReenterCheckpointViaSecondFold(t *testing.T) {
 	for _, kind := range []string{"tool", "member", "authorized-old-answer", "ordinary"} {
 		t.Run(kind, func(t *testing.T) {

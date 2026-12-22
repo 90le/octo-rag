@@ -131,14 +131,35 @@ func keyStatement(s string) bool {
 	return false
 }
 
+// Avoid extracting or redacting a fragment of an instruction: refusing
+// persistence leaves the full current-turn message available to the caller.
+// Reject even relative paths, escaped separators and credential labels.
+func checkpointRestricted(s string) bool {
+	if sensitiveText(s) || strings.ContainsAny(s, "/\\") {
+		return true
+	}
+	s = strings.ToLower(s)
+	for _, k := range []string{"%2f", "%5c", "bearer ", "token:", "token\"", "signature:", "private key", "passwd", "api-key", "apikey", "credential", "cookie", "密码", "口令", "密钥", "令牌"} {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
 // A checkpoint can be restored in a later turn after its permissions have
 // changed. Do not persist restricted tool transcripts as free-standing prose.
 func reusableHistory(history []chat.Message, summary string) bool {
-	if sensitiveText(summary) || resourceRef.MatchString(summary) {
+	if checkpointRestricted(summary) {
 		return false
 	}
 	for _, msg := range history {
-		if msg.NoCheckpoint || msg.Role == "tool" || len(msg.ToolCalls) > 0 || msg.Kind == MemberResultKind || sensitiveText(messageText(msg)) {
+		text := messageText(msg)
+		if msg.Kind == chat.MessageKindCompactionSummary {
+			// Generated closing tags contain a slash; inspect their content.
+			text = unwrapSummary(text)
+		}
+		if msg.NoCheckpoint || msg.Role == "tool" || len(msg.ToolCalls) > 0 || msg.Kind == MemberResultKind || checkpointRestricted(text) {
 			return false
 		}
 	}
@@ -159,7 +180,7 @@ func (c *Compactor) writeReceiptCheckpoint(history []chat.Message, turn string) 
 	writes := false
 	for _, msg := range history {
 		text := messageText(msg)
-		if msg.NoCheckpoint || msg.Kind != "" || len(msg.MultiContent) > 0 || len(msg.Images) > 0 || sensitiveText(text) || resourceRef.MatchString(text) {
+		if msg.NoCheckpoint || msg.Kind != "" || len(msg.MultiContent) > 0 || len(msg.Images) > 0 || checkpointRestricted(text) {
 			return nil
 		}
 		switch {
@@ -232,10 +253,10 @@ func (c *Compactor) withEvidence(summary string, records []evidenceLine) (string
 	budget := c.settings.KeepRecentTokens
 	// Keep every user constraint and reserve remaining space for evidence,
 	// newest first. Summarizer prose can never evict a user instruction.
-	var selected []evidenceLine
+	keep := make([]bool, len(records))
 	remaining := budget - c.estimator.EstimateString(evidencePrefix) - 8
-	appendRecord := func(r evidenceLine) bool {
-		data, err := json.Marshal(r)
+	reserve := func(i int) bool {
+		data, err := json.Marshal(records[i])
 		if err != nil {
 			return false
 		}
@@ -244,22 +265,25 @@ func (c *Compactor) withEvidence(summary string, records []evidenceLine) (string
 			return false
 		}
 		remaining -= cost
-		selected = append(selected, r)
+		keep[i] = true
 		return true
 	}
-	for _, r := range records {
-		if r.Role == "user" && !appendRecord(r) {
+	for i, r := range records {
+		if r.Role == "user" && !reserve(i) {
 			return "", ErrEvidenceBudget
 		}
 	}
-	start := len(selected)
 	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Role != "user" && !appendRecord(records[i]) {
+		if records[i].Role != "user" && !reserve(i) {
 			break
 		}
 	}
-	for i, j := start, len(selected)-1; i < j; i, j = i+1, j-1 {
-		selected[i], selected[j] = selected[j], selected[i]
+	// Admission priority must never change the order of accepted turns.
+	selected := make([]evidenceLine, 0, len(records))
+	for i, r := range records {
+		if keep[i] {
+			selected = append(selected, r)
+		}
 	}
 	if len(selected) < len(records) {
 		summary = "[Partial evidence index. Recheck omitted facts at source before use.]\n" + summary
