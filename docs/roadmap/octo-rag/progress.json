@@ -1963,8 +1963,14 @@
       }
     },
     "T0447": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对大文件读取与交付。有界流式读取、按页分析与内部取件，验证中断、渠道能力、摘要和撤权。K09～K11"
+      "status": "completed",
+      "pr": 826,
+      "commit": "09d96ef1d7fa1a06aed7dc36de1f65d3f091c9a0",
+      "evidence": {
+        "source": "指定 PDF 物理页从当前获准分发原件离线读取，缺页和加密标缺。大文件登录取件绑定当前接收人、版本和摘要，续传及写盘确认分离。保留强制附件限制。",
+        "automation": "PR #826 候选 991296341bb0da472fe96ffe89df1329f5088c85，15 项检查通过，含 App 51048822817、Frontend 51048822782、作用域 51048823416、双库及恢复相关工作流。覆盖撤权、乱序前缀回执、断流续传与权限。",
+        "isolated": "Sandbox isolation 51048823407，正常模拟 IM 入口 TestOpenManualNativeQuestion、TestOpenPDFNativeQuestion 和 TestOriginalPickupNativeFlow 通过。Docker 实读 111047223 字节报告第 15～30 页，Python 峰值 RSS 81176 KiB，加密反例通过。TestOriginalPickupDownload 实读 120 MiB，最大写入 65536 字节。本地 Chromium 模拟认证和接口验证断流、关闭和确认。真实 IM 未验，不放行 M1。"
+      }
     },
     "T0448": {
       "status": "pending",
