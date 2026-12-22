@@ -36,9 +36,40 @@ func TestHistoryLimitClosesActiveGroup(t *testing.T) {
 
 	g := read(t, s, scope)
 	require.NotEqual(t, "active", g.Status)
+	require.Equal(t, "history_limit", g.StopReason)
+	require.NotNil(t, g.FirstIssue)
+	require.Equal(t, "history_limit", g.FirstIssue.Code)
 	require.Empty(t, g.Members[0].Mail, "the rejected mutation is not persisted")
 	require.Equal(t, "cancelled", current(g.Members[0]).State)
 	require.NoError(t, r.Cancel(ctx, scope), "closing an oversized group still succeeds")
+}
+
+func TestHistoryLimitPreservesCommittedMailbox(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	for _, name := range []string{"one", "two", "three"} {
+		_, err := r.Spawn(ctx, scope, name, name, "agent", "{}", "task")
+		require.NoError(t, err)
+	}
+	event := Event{Sequence: 1, From: "parent", Kind: "message", Content: "preserve"}
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		g.Events = append(g.Events, event)
+		g.NextSequence = event.Sequence
+		return nil
+	}))
+	before, err := json.Marshal(read(t, s, scope))
+	require.NoError(t, err)
+	withAggregateLimit(t, len(before)+256)
+	_, err = r.Send(ctx, scope, "big", "one", strings.Repeat("x", 4000), "", false)
+	require.ErrorIs(t, err, ErrHistoryLimit)
+	g := read(t, s, scope)
+	require.Equal(t, "cancelled", g.Status)
+	require.Equal(t, []Event{event}, g.Events)
+	require.Equal(t, event.Sequence, g.NextSequence)
+	for _, member := range g.Members {
+		require.Equal(t, "cancelled", current(member).State)
+	}
 }
 
 func TestCompactKeepsStatusAndDropsBulkyHistory(t *testing.T) {

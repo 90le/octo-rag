@@ -390,6 +390,7 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 			before := g.StatusView()
 			oldChildren := childKeys(g)
 			previousEvents := len(g.Events)
+			previousSequence := g.NextSequence
 			parentMessageID := g.ParentMessageID
 			if forceClose {
 				closeForHistoryLimit(g)
@@ -416,7 +417,17 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 					continue
 				}
 				compactClosed(g)
-				if b, err = json.Marshal(g); err == nil && len(b) > maxAggregateBytes {
+				b, err = json.Marshal(g)
+				if err == nil && len(b) > maxAggregateBytes && forceClose && len(g.Events) > previousEvents {
+					// Only cancelGroup ran on this fresh snapshot. A burst of
+					// synthetic cancellation notices must not prevent recording
+					// the actual member states and the incident. Preserve all
+					// previously committed events and their sequence numbers.
+					g.Events = g.Events[:previousEvents]
+					g.NextSequence = previousSequence
+					b, err = json.Marshal(g)
+				}
+				if err == nil && len(b) > maxAggregateBytes {
 					return ErrHistoryLimit
 				}
 			}
