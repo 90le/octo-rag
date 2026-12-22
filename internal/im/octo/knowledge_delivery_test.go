@@ -56,8 +56,8 @@ func TestOpenOriginalPrivateFrames(t *testing.T) {
 		require.Equal(t, tc.private, restored.PrivateOriginalReply(), tc.text)
 		payload, text := nativeReplyPayload(&restored, 2, "secret")
 		if tc.private {
-			require.Equal(t, privateOriginalReceipt, text)
-			require.Equal(t, map[string]any{"type": 1, "content": privateOriginalReceipt}, payload)
+			require.Equal(t, "此请求仅限私聊，请到私聊查看或继续。", text)
+			require.Equal(t, map[string]any{"type": 1, "content": "此请求仅限私聊，请到私聊查看或继续。"}, payload)
 			require.ErrorIs(t, (&Adapter{}).SendGeneratedFile(context.Background(), &restored, "deck.pptx", []byte("secret"), ""), im.ErrScopeDenied)
 		} else {
 			require.Contains(t, text, "secret")
@@ -75,6 +75,8 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 		{"group", "请把汽车方案.pptx原件发到本群", "group", true},
 		{"direct", "把汽车方案原件发给我", "user", true},
 		{"self", "把汽车方案原件只私发给我", "user", true},
+		{"self-lost", "把汽车方案原件只私发给我", "user", false},
+		{"direct-lost", "把汽车方案原件发给我", "user", false},
 		{"peer", "把汽车方案原件发给@同事", "peer", true},
 		{"missing-mention", "把汽车方案原件发给@同事", "", false},
 		{"ambiguous", "把汽车方案原件发给我", "", false},
@@ -112,7 +114,7 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				msg.Extra["octo_channel_id"] = "group"
 				delete(msg.Extra, "octo_subarea_id")
 			}
-			if tc.name == "direct" {
+			if tc.name == "direct" || tc.name == "direct-lost" {
 				msg.ChatType = im.ChatTypeDirect
 				msg.ChatID = "user"
 				msg.Extra["octo_channel_type"] = "1"
@@ -184,7 +186,7 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 					}
 					require.NoError(t, json.Unmarshal(data, &body))
 					actualTarget = body.Target
-					if tc.name == "peer" || tc.name == "self" || tc.name == "group-other" {
+					if tc.name == "peer" || tc.name == "self" || tc.name == "self-lost" || tc.name == "group-other" {
 						require.NotContains(t, body.Payload, "reply")
 					}
 					require.Equal(t, fileName, body.Payload["name"])
@@ -215,8 +217,22 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				result, err := a.DeliverKnowledgeOriginal(ctx, msg, handle)
 				require.NoError(t, err)
 				require.Equal(t, tc.ack, result.Accepted)
-				if tc.name == "lost-ack" {
+				if tc.name == "lost-ack" || tc.name == "self-lost" || tc.name == "direct-lost" {
 					require.True(t, result.Uncertain)
+					require.Equal(t, "原件投递结果待核对，未自动重发。", result.Message)
+				} else if tc.ack {
+					require.False(t, result.Uncertain)
+					require.Equal(t, "平台已接受原件消息，尚未确认收件人下载。", result.Message)
+				}
+				if tc.target == "user" {
+					msg.ProtectPrivateOriginal(&im.ExecutionScope{OpenOriginals: "policy"})
+					if msg.ChatType == im.ChatTypeDirect {
+						_, text := nativeReplyPayload(msg, 1, result.Message)
+						require.Equal(t, result.Message, text)
+					} else {
+						_, text := nativeReplyPayload(msg, 5, result.Message)
+						require.Equal(t, "此请求仅限私聊，请到私聊查看或继续。", text)
+					}
 				}
 			}
 			require.Equal(t, tc.target, actualTarget)

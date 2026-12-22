@@ -278,15 +278,13 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	return a.sendReply(ctx, in, reply, 0)
 }
 
-const privateOriginalReceipt = "未确认投递，请到私聊继续。"
-
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
 	private := in.PrivateOriginalReply()
 	if private {
 		if reply != nil && reply.IsStreaming && !reply.IsFinal {
 			return nil
 		}
-		reply = &im.ReplyMessage{Content: privateOriginalReceipt, IsFinal: true}
+		reply = &im.ReplyMessage{Content: im.PrivateOriginalNotice, IsFinal: true}
 		cut = 0
 	}
 	if receipt, ok := ctx.Value(relayReceiptKey{}).(*string); ok {
@@ -415,7 +413,7 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {
 	if in.PrivateOriginalReply() {
-		return map[string]any{"type": 1, "content": privateOriginalReceipt}, privateOriginalReceipt
+		return map[string]any{"type": 1, "content": im.PrivateOriginalNotice}, im.PrivateOriginalNotice
 	}
 	payload := map[string]any{"type": 1}
 	if kind != 1 {

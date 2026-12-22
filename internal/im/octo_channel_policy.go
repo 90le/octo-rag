@@ -97,7 +97,7 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		stage.mu.Unlock()
 	}
 	if private, _ := ctx.Value(privateOriginalTurn{}).(bool); private {
-		return "未确认投递，请到私聊继续。"
+		return PrivateOriginalNotice
 	}
 	if completed {
 		plan, e := currentTeamPlan(ctx)

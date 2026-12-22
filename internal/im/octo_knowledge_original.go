@@ -13,6 +13,9 @@ import (
 
 const privateOriginalKey = "octo_private_original"
 
+// PrivateOriginalNotice discloses neither the requested file nor delivery status to the group.
+const PrivateOriginalNotice = "此请求仅限私聊，请到私聊查看或继续。"
+
 // ProtectPrivateOriginal freezes the reply audience before durable queueing.
 // It only narrows output. It cannot request delivery, select a tool or grant access.
 func (m *IncomingMessage) ProtectPrivateOriginal(scope *ExecutionScope) {
