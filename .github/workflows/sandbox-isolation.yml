@@ -146,9 +146,23 @@ jobs:
           DOCKER_INTEGRATION_IMAGE: octo-rag-office:ci
         run: |
           set -euo pipefail
-          python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 lxml==6.0.2
+          python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 PyMuPDF==1.28.2 lxml==6.0.2
           manifest=$(python scripts/v140_fixtures.py)
           [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
+          export OCTO_TEST_MANUAL_DIR="$RUNNER_TEMP/open-manual"
+          mkdir -p "$OCTO_TEST_MANUAL_DIR"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import pymupdf
+          pages = {}
+          for folder in ("open", "draft", "restricted", "revoked"):
+              with pymupdf.open(Path(".scratch/v140-fixtures") / folder / "manual.pdf") as pdf:
+                  assert len(pdf) == 1
+                  pages[folder] = pdf[0].get_text().strip()
+          target = Path(os.environ["OCTO_TEST_MANUAL_DIR"]) / "manual-pages.json"
+          target.write_text(json.dumps(pages), encoding="utf-8")
+          PY
           export OCTO_TEST_PDF_INPUT="$PWD/.scratch/v140-fixtures/open/report.pdf"
           export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
           test "$(stat -c %s "$OCTO_TEST_PDF_INPUT")" -gt 104857600
@@ -159,9 +173,9 @@ jobs:
           go test -json -p 2 -count=1 -tags docker_integration -timeout 7m \
             -run '^TestDockerOfficePDFPagesIntegration$' ./internal/sandbox | tee "$results"
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 7m \
-            -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload)' \
+            -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload|OpenManualNativeQuestion)' \
             ./internal/agent/tools ./internal/im/octo ./internal/handler | tee -a "$results"
-          for case_name in TestDockerOfficePDFPagesIntegration TestOriginalPickupNativeFlow TestOriginalPickupDownload; do
+          for case_name in TestDockerOfficePDFPagesIntegration TestOriginalPickupNativeFlow TestOriginalPickupDownload TestOpenManualNativeQuestion; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
           jq -es 'any(.[]; .Action == "pass" and (.Test // "" | startswith("TestReadDocumentPDFPages")))' "$results"
