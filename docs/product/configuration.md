@@ -352,6 +352,15 @@ IM 渠道的“消息处理记录”显示最近处理与投递状态。处理�
 
 容量以字节计，字段为 `file_bytes`、`session_bytes`、`user_bytes`、`tenant_bytes`，零禁止相应新增。还可设置 `idle_days`、`versions`、`reminder_days`、`trash_days`、`personal_cleanup` 和 `restore_history`。减少保留天数或版本数时须在补丁外传 `confirm_shorter_retention: true` 复核。调低不删除已有文件。保存理由不得包含敏感信息。
 
+### Octo IM 办公环境推荐
+
+通过配置接口单独启用。未设置 `im_managed_sandbox` 时继续使用原 `sandbox_config_id` 和会话绑定，Web 的 `managed_sandbox` 不会开启 IM 自动选择。
+
+1. 在同一工作区准备命名 Docker 环境，`managed_profile` 为 `office`，网络为 `none`，会话独占，关闭桌面，不配置额外挂载及环境变量。各候选与指定基准环境的计算配置必须一致，技能快照可以不同。IM 仍使用部署固定的离线镜像。
+2. 确认脚本技能已按同一版本安装并显式授权给内部推理智能体。用办公环境检查接口验证每套候选，探测证据仅在执行实例本地保留一小时，环境变更或重启后要重新检查。缺少可验证的运行声明、存在必需凭据或依赖不匹配时不可选。
+3. 智能体保留基准 `sandbox_config_id`，另设 `im_managed_sandbox` 为 `{"profile":"office","candidate_ids":["office-a","office-b"]}`。Octo 渠道配置另设 `im_sandbox_candidate_ids` 为 `["office-b","office-a"]`。两份清单各最多八项，不可重复，必须使用实际获准的配置 ID。按智能体清单顺序在两者交集中选择。要指定唯一候选时两处仅列同一项。每个开关仍独立生效，清单不授予终端、技能或投递权限。
+4. 管理员权限预览的 `managed_environment` 显示 `candidate_ready` 或 `unavailable`，仅说明当前存在可选组合或暂不可用，不代表已有会话能切换。已绑定的会话始终复核原环境。撤权、证据失效、交集为空或竞争落败时不换机，不迁移文件，不尝试宿主、联网或 Web 后备。普通文字问答可按原降级规则继续。
+
 ## 远端沙箱桌面
 
 启用桌面需选用支持桌面的模板，并在沙箱配置中显式开启。使用共享机器时，镜像还必须支持按会话分配独立屏幕。更新时先升级服务端，再切换镜像。屏幕不足时请等待其他空闲会话释放。对于已安装兼容浏览器工具的镜像，桌面与智能体使用当前会话专属的进程通信目录。桌面不授予本机浏览器或 IM 权限，不在会话间同步浏览器数据。

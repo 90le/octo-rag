@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -40,6 +41,7 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 	skillsSelected := agent.Config.SkillsSelectionMode == "all" ||
 		(agent.Config.SkillsSelectionMode == "selected" && len(agent.Config.SelectedSkills) > 0)
 	grant := types.IMSandboxGrant{
+		ManagedRequired:     agent.Config.IMManagedSandbox != nil,
 		AgentID:             agent.ID,
 		SessionID:           binding.sessionID,
 		TenantID:            binding.tenantID,
@@ -54,8 +56,53 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 	grant.Revalidate = func(checkCtx context.Context) error {
 		// The exact Agent and scope digests include the named sandbox and
 		// all three independent permission switches checked above.
-		_, err := binding.recheck(checkCtx)
+		fresh, err := binding.recheck(checkCtx)
+		if err == nil && grant.ManagedRequired {
+			if current, ok := types.IMSandboxGrantFromContext(checkCtx); ok && current.ManagedSelected {
+				allowed, checkErr := managedChannelIDs(fresh)
+				if checkErr != nil || !slices.Contains(allowed, current.ConfigID) {
+					return types.ErrIMSandboxDenied
+				}
+			}
+		}
 		return err
 	}
 	return types.WithIMSandboxGrant(ctx, grant)
+}
+
+// ConfigureIMEnvironmentSelector binds the office selector before starting adapters.
+func (s *Service) ConfigureIMEnvironmentSelector(selectEnv func(context.Context, []string) (context.Context, error), preview func(context.Context, *types.CustomAgent, []string, bool) bool) {
+	s.selectIMEnvironment = selectEnv
+	s.previewIMEnvironment = preview
+}
+
+func managedChannelIDs(ch *IMChannel) ([]string, error) {
+	if ch == nil || !ch.isOcto() {
+		return nil, types.ErrIMSandboxDenied
+	}
+	config, err := ParseCredentials(ch.Credentials)
+	if err != nil {
+		return nil, types.ErrIMSandboxDenied
+	}
+	return managedCandidateIDs(config)
+}
+
+func managedCandidateIDs(config map[string]any) ([]string, error) {
+	raw, ok := config["im_sandbox_candidate_ids"]
+	if !ok {
+		return nil, nil
+	}
+	ids, ok := raw.([]any)
+	if !ok || len(ids) > 8 {
+		return nil, types.ErrIMSandboxDenied
+	}
+	var out []string
+	for _, v := range ids {
+		id, ok := v.(string)
+		if !ok || strings.TrimSpace(id) != id || id == "" || len(id) > 36 || slices.Contains(out, id) || id == types.SandboxConfigIDGlobalDefault || sandbox.IsHostSkillTarget(id) {
+			return nil, types.ErrIMSandboxDenied
+		}
+		out = append(out, id)
+	}
+	return out, nil
 }

@@ -14,12 +14,13 @@ import (
 // OctoPermissionPreview contains only capability gates, never identities,
 // credentials, names of knowledge bases or a grant usable by another request.
 type OctoPermissionPreview struct {
-	Decision       string              `json:"decision"`
-	Reason         string              `json:"reason"`
-	Capabilities   map[string]string   `json:"capabilities"`
-	KnowledgeCount int                 `json:"knowledge_count"`
-	CheckedAt      time.Time           `json:"checked_at"`
-	Restrictions   map[string][]string `json:"restrictions"`
+	ManagedEnvironment string              `json:"managed_environment,omitempty"`
+	Decision           string              `json:"decision"`
+	Reason             string              `json:"reason"`
+	Capabilities       map[string]string   `json:"capabilities"`
+	KnowledgeCount     int                 `json:"knowledge_count"`
+	CheckedAt          time.Time           `json:"checked_at"`
+	Restrictions       map[string][]string `json:"restrictions"`
 }
 
 func previewState(state, reason string) OctoPermissionPreview {
@@ -162,6 +163,20 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 		return unknown, nil
 	}
 	out := previewOctoAgent(channel, agent, scope)
+	if agent.Config.IMManagedSandbox != nil {
+		out.ManagedEnvironment = "unavailable"
+		ids, err := managedChannelIDs(channel)
+		if err == nil && s.previewIMEnvironment != nil && (scope.AllowSandboxSkills || scope.AllowSandboxShell) &&
+			s.previewIMEnvironment(ctx, agent, ids, scope.AllowSandboxSkills) {
+			out.ManagedEnvironment = "candidate_ready"
+		} else {
+			for _, key := range []string{"sandbox", "skills"} {
+				if out.Capabilities[key] != "denied" {
+					out.restrict(key, "denied", "environment_unavailable")
+				}
+			}
+		}
+	}
 	if _, ok := adapter.(generatedFileSender); !ok {
 		for _, key := range []string{"files", "legacy_files"} {
 			out.restrict(key, "denied", "adapter_unavailable")
