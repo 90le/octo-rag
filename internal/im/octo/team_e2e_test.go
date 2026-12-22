@@ -305,6 +305,7 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 type teamScenario struct {
 	officeResolver                sandbox.TenantSandboxResolver
 	officePolicy                  app.WorkspaceSandboxPolicy
+	officeStorage                 interfaces.StorageBackendResolver
 	pdf                           bool
 	originals                     bool
 	files                         interfaces.FileService
@@ -822,7 +823,7 @@ func previewBindingChange() <-chan types.StreamResponse {
 }
 
 type teamAgents struct {
-	officeShell bool
+	officeSkill bool
 	pdf         bool
 	originals   bool
 	roster      *types.CollaborationConfig
@@ -853,8 +854,10 @@ func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, e
 			RerankModelID: rerankID, AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
 		},
 	}
-	if a.officeShell {
+	if a.officeSkill {
 		agent.Config.SandboxConfigID = "office"
+		agent.Config.SkillsSelectionMode = "selected"
+		agent.Config.SelectedSkills = []string{"u04"}
 	}
 	if a.pdf {
 		agent.Config.IMManagedSandbox = &types.ManagedSandboxSelection{Profile: "office", CandidateIDs: []string{"office"}}
@@ -907,7 +910,8 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		settings["im_sandbox_candidate_ids"] = []string{"office"}
 	}
 	if tc.officeResolver != nil {
-		settings["allow_sandbox_shell"] = true
+		settings["allow_sandbox_shell"] = false
+		settings["allow_sandbox_skills"] = true
 	}
 	if tc.files != nil && !tc.originals {
 		settings["allow_file_delivery"] = true
@@ -958,7 +962,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants := teamAgents{officeShell: tc.officeResolver != nil, pdf: tc.pdf, approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
+	agents, tenants := teamAgents{officeSkill: tc.officeResolver != nil, pdf: tc.pdf, approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
 	var docs interfaces.KnowledgeService = teamDocuments{KnowledgeService: tc.documents}
 	if tc.originals {
 		docs = tc.documents
@@ -977,12 +981,16 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	messages := app.NewMessageService(messageRepo, sessionRepo, tenants, kbs, docs, b.model, nil, nil)
 	teams := app.NewAgentCollaboration(db, agents, messages, nil, nil, tenants)
 	var pinner *app.SessionSandboxPinner
+	var sandboxConfigs repository.TenantSandboxConfigRepository
+	var skillRepo repository.TenantSkillRepository
 	if tc.officeResolver != nil {
 		pinner = app.NewSessionSandboxPinner(db)
+		sandboxConfigs = repository.NewTenantSandboxConfigRepository(db)
+		skillRepo = repository.NewTenantSkillRepository(db)
 	}
 	agentService := app.NewAgentService(
 		cfg, b.model, kbs, docs, nil, tc.chunks, nil, nil, event.NewEventBus(), db,
-		nil, nil, nil, tenants, messages, nil, nil, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
+		nil, nil, nil, tenants, messages, nil, tc.officeStorage, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
 		nil, nil, nil, nil, nil, nil, agents, teams,
 	)
 	// Use the same product decorator as the production container. The
@@ -994,7 +1002,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	sessions := app.NewSessionService(
 		cfg, sessionRepo, messageRepo, kbs, docs, tc.chunks, b.model, tenants, nil, agentService,
 		nil, repository.NewWebSearchProviderRepository(db), nil, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
-		nil, nil, nil, app.NewSessionBusyGate(), nil,
+		nil, sandboxConfigs, skillRepo, app.NewSessionBusyGate(), nil,
 	)
 	streams := stream.NewMemoryStreamManager()
 	teams.Bind(sessions)
