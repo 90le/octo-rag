@@ -20,7 +20,7 @@
 
 设计评审先看[六个项目的协作调研](roadmap/octo-rag/agent-research.md)、[智能体和专家团方案](roadmap/octo-rag/experts-and-access.md#方案总览)及[草稿差距与恢复条件](roadmap/octo-rag/PLAN.md#草稿差距与恢复条件)。以下文档记录目标和验收范围，线上使用以产品文档为准。
 
-本轮新增[持久化会话工作区](roadmap/octo-rag/persistent-workspace.md)，覆盖 Web 与 Octo IM 的跨轮编辑、系统沙箱配置和数据隔离。先核对[会话控制与话题切换](roadmap/octo-rag/PRD.md#会话控制与话题切换)、[先保存后发送](roadmap/octo-rag/skills-and-delivery.md#先保存后发送)和[全栈审计与修复解决方案](roadmap/octo-rag/audit-remediation.md)。先读[PRD v2.3.0 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。实施统一智能体前核对[协作执行规则](roadmap/octo-rag/experts-and-access.md#协作执行规则)与[验收矩阵](roadmap/octo-rag/PLAN.md#统一协作验收矩阵)。
+v1.4.0 规划包括[多智能体持续执行、上下文治理与可靠交付](roadmap/octo-rag/continuous-collaboration.md)与[持久化会话工作区](roadmap/octo-rag/persistent-workspace.md)，覆盖 Web 与 Octo IM 的跨轮编辑、系统沙箱配置和数据隔离。先核对[会话控制与话题切换](roadmap/octo-rag/PRD.md#会话控制与话题切换)、[先保存后发送](roadmap/octo-rag/skills-and-delivery.md#先保存后发送)和[全栈审计与修复解决方案](roadmap/octo-rag/audit-remediation.md)。先读[PRD v2.4.0 与已确认决策](roadmap/octo-rag/PRD.md)，再按[实施计划](roadmap/octo-rag/PLAN.md)核实[进度账本](roadmap/octo-rag/progress.json)。实施统一智能体前核对[协作执行规则](roadmap/octo-rag/experts-and-access.md#协作执行规则)与[验收矩阵](roadmap/octo-rag/PLAN.md#统一协作验收矩阵)。
 
 - [维护基线](roadmap/octo-rag/maintenance-baseline.md)记录入口和依赖、上游差异、重复能力、退出及更名风险。
 - [企业专家与知识开放平台](roadmap/octo-rag/experts-and-access.md)说明专家、团队、外部助手接入和维护边界。
