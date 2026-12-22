@@ -156,7 +156,7 @@ async function submit(save: boolean) {
 fieldset { border: 0; padding: 8px 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(205px,100%), 1fr)); }
 fieldset label { display: grid; gap: 4px; }
 .wide { grid-column: 1 / -1; }
-input:not([type="checkbox"]), select { color: inherit; background: var(--td-bg-color-container); padding: 6px; border-radius: 5px; border: 1px solid var(--td-border-level-2-color); min-width: 0; }
+input:not([type="checkbox"]), select { color: inherit; background: var(--td-bg-color-container); padding: 6px; border-radius: var(--td-radius-default); border: 1px solid var(--td-border-level-2-color); min-width: 0; }
 dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
 .buttons { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 0; background: var(--td-bg-color-container); }
