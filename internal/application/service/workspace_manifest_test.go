@@ -102,7 +102,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	allow := func(_ context.Context, _ *gorm.DB, _ WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspaceDecision, error) {
 		return policy, nil
 	}
-	store := NewWorkspaceManifestStore(db, storage, allow)
+	store := newWorkspaceManifestStore(db, storage, allow)
 	makeFile := func(id, name string, data []byte) WorkspaceFile {
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -130,7 +130,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	env := skillruntime.Environment{Tenant: 7, Channel: "web", ConfigID: "cfg", Image: "snapshot", NetworkFingerprint: "closed", StagingPolicy: "web-v1", Verifier: "v1"}
 	runtime := NewWorkspaceRuntime("author", workspaceDigest([]byte("skill")), "", env)
 	first := WorkspaceCommit{OperationID: "save1", Creator: "owner", TurnID: "delivered", Files: []WorkspaceFile{a1, b1}, Runtime: &runtime}
-	_, err = NewWorkspaceManifestStore(db, storage, nil).Commit(ctx, scope, first)
+	_, err = newWorkspaceManifestStore(db, storage, nil).Commit(ctx, scope, first)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	p1, err := store.Commit(ctx, scope, first)
 	require.NoError(t, err)
@@ -187,7 +187,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	// Failure on the final fence occurs after the revision, claims and bindings
 	// have been written. All three must roll back together.
 	attempts := 0
-	fenced := NewWorkspaceManifestStore(db, storage, func(_ context.Context, _ *gorm.DB, _ WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
+	fenced := newWorkspaceManifestStore(db, storage, func(_ context.Context, _ *gorm.DB, _ WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
 		if action == "commit" && m != nil && m.RevisionID != "" {
 			attempts++
 			if attempts == 2 {
@@ -232,7 +232,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	_, err = store.Commit(ctx, scope, stale)
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
 	require.NoError(t, os.WriteFile(filename, []byte("value\n3"), 0o600))
-	recovered := NewWorkspaceManifestStore(open(), storage, allow)
+	recovered := newWorkspaceManifestStore(open(), storage, allow)
 	_, err = recovered.Read(ctx, scope, p2.RevisionID)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.NoError(t, os.WriteFile(filename, []byte("value\n2"), 0o600))
@@ -343,7 +343,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	rootCommit.Files = []WorkspaceFile{victim}
 	entered, resume := make(chan struct{}), make(chan struct{})
 	busy := &workspaceCountingStore{FileService: storage.FileService, beforeRead: func() { close(entered); <-resume }}
-	pending := NewWorkspaceManifestStore(db, busy, allow)
+	pending := newWorkspaceManifestStore(db, busy, allow)
 	go func() { _, err := pending.Commit(ctx, raceScope, rootCommit); results <- err }()
 	select {
 	case <-entered:

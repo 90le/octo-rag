@@ -290,6 +290,9 @@ type WorkspacePolicyEdit struct {
 // WorkspacePolicyInput holds trusted server inputs. Callers obtain grants, pin, ceilings and usage
 // again before committing; a preview is neither a grant nor a reservation.
 type WorkspacePolicyInput struct {
+	// Only the current native admission can authorize writing the initiating
+	// IM user's own project. It never promotes the synthetic workspace role.
+	nativeWriter                                      bool
 	SessionTenant                                     uint64
 	Pin                                               SandboxPin
 	Channel                                           string
@@ -407,7 +410,8 @@ func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context,
 	if provider != in.SessionTenant {
 		lender = &machine.Defaults
 	}
-	in.Writable = in.Writable && types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleContributor) && !in.TextOnly
+	writer := types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleContributor)
+	in.Writable = in.Writable && (writer || in.Channel == "im" && in.nativeWriter) && !in.TextOnly
 	d := computeWorkspaceDecision(in, owner.Defaults, lender, machine.Overrides[in.Pin.ConfigID])
 	d.OwnerTenant = in.SessionTenant
 	d.OwnerRevision = rev

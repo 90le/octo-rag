@@ -67,7 +67,31 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 		}
 		return err
 	}
-	return types.WithIMSandboxGrant(ctx, grant)
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	if !binding.msg.hasOctoIdentity() || binding.msg.octoIdentityGeneration == "" || binding.mappingID == "" {
+		return ctx
+	}
+	identity := types.IMWorkspaceIdentity{
+		TenantID: binding.tenantID, SessionID: binding.sessionID, AgentID: binding.agentID, Subject: binding.msg.UserID,
+		ConnectionID: binding.channelID, MappingID: binding.mappingID, AccountID: binding.accountID,
+		BotGeneration: binding.msg.octoIdentityGeneration, ScopeID: binding.scopeID, Revision: scope.Revision,
+		Delivery: scope.AllowFileDelivery,
+	}
+	switch binding.msg.ChatType {
+	case ChatTypeDirect:
+		identity.ConversationKind, identity.ConversationID = "private", binding.msg.UserID
+		if binding.msg.Extra["octo_group_id"] != "" || binding.msg.Extra["octo_subarea_id"] != "" {
+			return ctx
+		}
+	case ChatTypeGroup:
+		identity.ConversationKind, identity.ConversationID = "group", binding.msg.Extra["octo_group_id"]
+		if sub := binding.msg.Extra["octo_subarea_id"]; sub != "" {
+			identity.ConversationKind, identity.SubchannelID = "subchannel", sub
+		}
+	default:
+		return ctx
+	}
+	return types.WithIMWorkspaceIdentity(ctx, identity)
 }
 
 // ConfigureIMEnvironmentSelector binds the office selector before starting adapters.

@@ -157,7 +157,7 @@ func (s *resourceCatalog) ReuseByContentHash(
 	// its owner finishes, so aliasing a long-lived reference onto it would let
 	// that cleanup delete a payload the reusable caller still serves. Only
 	// persistent resources are reusable.
-	if existing.Lifecycle != types.ResourceLifecyclePersistent {
+	if existing.Lifecycle != types.ResourceLifecyclePersistent || secutils.IsWorkspaceObjectPath(existing.PhysicalPath) {
 		return "", false, nil
 	}
 	return types.BuildResourcePath(existing.Handle), true, nil
@@ -179,12 +179,18 @@ func (s *resourceCatalog) Resolve(ctx context.Context, reference string) (*types
 }
 
 func (s *resourceCatalog) ResolvePath(ctx context.Context, value string) (string, *types.StoredResource, error) {
+	if secutils.IsWorkspaceObjectPath(value) && ctx.Value(workspaceObjectReadKey{}) != value {
+		return "", nil, ErrResourceNotFound
+	}
 	if _, ok := types.ParseResourcePath(value); !ok {
 		return value, nil, nil
 	}
 	resource, err := s.Resolve(ctx, value)
 	if err != nil {
 		return "", nil, err
+	}
+	if secutils.IsWorkspaceObjectPath(resource.PhysicalPath) {
+		return "", nil, ErrResourceNotFound
 	}
 	return resource.PhysicalPath, resource, nil
 }
@@ -364,6 +370,9 @@ func (s *resourceCatalog) CreateAccessGrant(ctx context.Context, reference strin
 	if err != nil {
 		return "", err
 	}
+	if secutils.IsWorkspaceObjectPath(resource.PhysicalPath) {
+		return "", ErrResourceNotFound
+	}
 	if ttl <= 0 {
 		ttl = defaultResourceGrantTTL
 	}
@@ -506,7 +515,7 @@ func (s *resourceCatalog) ResolveAccessGrant(ctx context.Context, token string) 
 	if err != nil {
 		return nil, err
 	}
-	if resource == nil {
+	if resource == nil || secutils.IsWorkspaceObjectPath(resource.PhysicalPath) {
 		return nil, ErrResourceNotFound
 	}
 	return resource, nil

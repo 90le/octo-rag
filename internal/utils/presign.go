@@ -273,5 +273,5 @@ func localTenantUnderRoot(filePath string) uint64 {
 // layout. Local objects must always agree with their physical tenant directory.
 func validSignedStoragePath(path string, tenantID uint64) bool {
 	provider, _ := storagePathParts(path)
-	return tenantID != 0 && provider != "" && (provider != "local" || ParseTenantIDFromStoragePath(path) == tenantID)
+	return !IsWorkspaceObjectPath(path) && tenantID != 0 && provider != "" && (provider != "local" || ParseTenantIDFromStoragePath(path) == tenantID)
 }
