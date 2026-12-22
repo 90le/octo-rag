@@ -267,6 +267,8 @@ func (s *sessionService) AgentQA(
 	// its memory consolidator from MaxContextTokens at construction.
 	var agentModelSupportsVision bool
 	modelContextWindow := 0
+	agentConfig.ModelTokenBound = teamTokenBound(modelInfo)
+	agentConfig.ModelRate = teamModelRate(modelInfo)
 	if modelInfo != nil {
 		agentModelSupportsVision = modelInfo.Parameters.SupportsVision
 		modelContextWindow = modelInfo.Parameters.ContextWindow

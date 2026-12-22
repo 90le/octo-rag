@@ -97,9 +97,19 @@ func AgentRoundMaxCompletionTokensFor(configured int, sandboxConfigID string) in
 // that omit the field keep their current behaviour.
 const UnlimitedMaxIterations = -1
 
+// ModelRate is resolved from the server model, never from a member's
+// user-supplied display quote. Rates are billionths of one unit per token.
+type ModelRate struct {
+	Currency                string
+	InputNanos, OutputNanos int64
+}
+
 // AgentConfig represents the full agent configuration (used at tenant level and runtime)
 // This includes all configuration parameters for agent execution
 type AgentConfig struct {
+	ModelRate ModelRate `json:"-"`
+	// ModelTokenBound excludes guessed defaults and user-selected context settings.
+	ModelTokenBound int64 `json:"-"`
 	// MaxIterations caps ReAct rounds. Zero is unset (filled with a default);
 	// a negative value is unlimited — the loop runs until the model stops,
 	// the user cancels, or another guard fires. See UnlimitedMaxIterations.
