@@ -119,7 +119,8 @@ func TestReadFileOriginalInput(t *testing.T) {
 			result, err := tool.Execute(ctx, raw)
 			require.NoError(t, err)
 			if f.temporary != "" {
-				require.NoFile(t, f.temporary)
+				_, statErr := os.Stat(f.temporary)
+				require.ErrorIs(t, statErr, os.ErrNotExist)
 			}
 			if tc == "authorized" {
 				require.True(t, result.Success, result.Error)
