@@ -143,7 +143,9 @@ func channelMemberGrant(
 		UseCustomSystemPrompt: cfg.UseCustomSystemPrompt, Thinking: cfg.Thinking, ReasoningEffort: cfg.ReasoningEffort,
 		CitationEnabled: cfg.CitationEnabled, RetrieveKBOnlyWhenMentioned: cfg.RetrieveKBOnlyWhenMentioned,
 		LLMCallTimeout: cfg.LLMCallTimeout, MaxCompletionTokens: cfg.MaxCompletionTokens,
-		MaxToolOutputChars: cfg.MaxToolOutputChars, MaxContextTokens: cfg.MaxContextTokens,
+		// Each worker resolves its own model window, not the parent's
+		// already resolved (possibly much smaller) context window.
+		MaxToolOutputChars:         cfg.MaxToolOutputChars,
 		CompactionKeepRecentTokens: cfg.CompactionKeepRecentTokens, ParallelToolCalls: cfg.ParallelToolCalls,
 	}
 	saved := delegatedConfig{

@@ -289,6 +289,7 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	if engine == nil {
 		return collaboration.ErrCoordinatorModel
 	}
+	engine.SetContextGuard(c.check)
 	engine.SetModelBudget(c.parent.ModelBudget, false)
 	engine.SetTeamFallbacks(alternatives)
 	request, _ := json.Marshal(map[string]any{

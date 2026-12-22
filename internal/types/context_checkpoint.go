@@ -56,6 +56,6 @@ func (c *ContextCheckpoint) Scan(value any) error {
 // service both need the shape and neither may import the other.
 type ContextCheckpointSink interface {
 	// SaveContextCheckpoint stores checkpoint on the assistant message
-	// turnMessageID, replacing any earlier checkpoint there.
+	// turnMessageID only when that turn has no committed checkpoint.
 	SaveContextCheckpoint(ctx context.Context, turnMessageID string, checkpoint *ContextCheckpoint) error
 }

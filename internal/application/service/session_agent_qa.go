@@ -274,6 +274,9 @@ func (s *sessionService) AgentQA(
 		modelContextWindow = modelInfo.Parameters.ContextWindow
 		agentConfig.ModelMaxOutputTokens = modelruntime.ModelMaxOutputTokens(modelInfo)
 	}
+	if modelContextWindow > 0 && agentConfig.MaxContextTokens > modelContextWindow {
+		agentConfig.MaxContextTokens = modelContextWindow
+	}
 	analyzeAgentImages(ctx, req, agentModelSupportsVision)
 	agentConfig.ChatModelSupportsVision = agentModelSupportsVision
 	agentConfig.MaxContextTokens = types.AgentMaxContextTokens(

@@ -580,12 +580,15 @@ func (r *messageRepository) UpdateMessageContextCheckpoint(
 	result := r.db.WithContext(ctx).
 		Model(&types.Message{}).
 		Where("id = ? AND session_id = ? AND role = 'assistant'", messageID, sessionID).
+		// A stored turn is immutable. Concurrent summarizers cannot replace
+		// its first committed checkpoint with a late or degraded response.
+		Where("context_checkpoint IS NULL").
 		Update("context_checkpoint", checkpoint)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return fmt.Errorf("no assistant message %s in session %s", messageID, sessionID)
+		return fmt.Errorf("no uncovered assistant message %s in session %s", messageID, sessionID)
 	}
 	return nil
 }

@@ -250,6 +250,12 @@ func (s *AgentCollaboration) attachChannel(
 			return true, err
 		}
 	}
+	engine.SetContextGuard(func(call context.Context) error {
+		if err := b.Runtime.CheckParent(call, b.Scope, b.ParentOwner); err != nil {
+			return err
+		}
+		return s.authorizeChannel(call, t)
+	})
 	if fixed != nil {
 		if _, exists := registry.GetTool("consult_team"); exists == nil {
 			b.End(false)
@@ -378,6 +384,15 @@ func (s *AgentCollaboration) attachChannelWorker(
 		return err
 	}
 	engine.SetCollaboration(b)
+	engine.SetContextGuard(func(call context.Context) error {
+		if err := b.Runtime.CheckOwner(call, *b.Child); err != nil {
+			return err
+		}
+		if err := s.authorizeChannel(call, t); err != nil {
+			return err
+		}
+		return s.checkChannelInstructions(call, grant)
+	})
 	registry.RestrictTools(grant.tools)
 	var reader types.Tool
 	if len(grant.prompts) > 0 {

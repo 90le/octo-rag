@@ -40,7 +40,7 @@ func (e *AgentEngine) manageContextWindow(
 	ctx context.Context, messages []chat.Message, round, currentTokens, protectedTokens int,
 ) ([]chat.Message, bool) {
 	settings := e.compactor.Settings()
-	if !settings.ShouldCompact(currentTokens) {
+	if !settings.NeedsCompaction(currentTokens) {
 		return messages, false
 	}
 
@@ -62,6 +62,9 @@ func (e *AgentEngine) manageContextWindow(
 	// keep-recent window, which the cut point cannot reach — one tool result
 	// large enough to matter on its own. Trimming those is lossy, so it stays
 	// a fallback rather than a routine step.
+	if !settings.ShouldCompact(currentTokens) || e.contextFailure != nil {
+		return messages, changed
+	}
 	settings.ReserveTokens += protectedTokens
 	trimmed, ok := e.trimToolResults(ctx, messages, round, settings)
 	return trimmed, changed || ok
@@ -74,7 +77,7 @@ func (e *AgentEngine) manageContextWindow(
 func (e *AgentEngine) runCompaction(
 	ctx context.Context, messages []chat.Message, round int, reason compaction.Reason,
 ) ([]chat.Message, bool) {
-	if e.compactor == nil {
+	if e.compactor == nil || e.contextFailure != nil {
 		return messages, false
 	}
 	// The exhausted mark is tied to a message count rather than a bare flag:
@@ -84,8 +87,25 @@ func (e *AgentEngine) runCompaction(
 		return messages, false
 	}
 
+	if err := e.recheckContext(ctx); err != nil {
+		e.contextFailure = err
+		return messages, false
+	}
+	generation := e.contextGeneration.Add(1)
+	started := time.Now()
 	result, err := e.compactor.Compact(ctx, messages, reason)
+	if ctx.Err() != nil || generation != e.contextGeneration.Load() {
+		return messages, false
+	}
+	if authErr := e.recheckContext(ctx); authErr != nil {
+		e.contextFailure = authErr
+		return messages, false
+	}
 	if err != nil {
+		if errors.Is(err, compaction.ErrEvidenceBudget) {
+			e.contextFailure = errContextTooLarge
+			return messages, false
+		}
 		if errors.Is(err, compaction.ErrNothingToCompact) {
 			logger.Infof(ctx, "[Agent][Round-%d] Nothing outside the keep-recent budget; "+
 				"skipping compaction", round)
@@ -127,6 +147,8 @@ func (e *AgentEngine) runCompaction(
 	common.PipelineInfo(ctx, "Agent", "context_compacted", map[string]interface{}{
 		"round":         round,
 		"reason":        string(result.Reason),
+		"elapsed_ms":    time.Since(started).Milliseconds(),
+		"window_tokens": e.config.MaxContextTokens,
 		"tokens_before": result.TokensBefore,
 		"tokens_after":  result.TokensAfter,
 		"degraded":      result.Degraded,
@@ -165,7 +187,7 @@ func (e *AgentEngine) emitContextCompacted(
 			TokensAfter:    result.TokensAfter,
 			MessagesBefore: result.MessagesBefore,
 			MessagesAfter:  result.MessagesAfter,
-			Summary:        result.Summary,
+			Summary:        result.DisplaySummary(),
 			Degraded:       result.Degraded,
 			SplitTurn:      result.SplitTurn,
 		},
