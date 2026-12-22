@@ -2411,6 +2411,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 		}
 	}
+	ctx = event.WithCompletionEvidence(ctx)
 	ctx = s.businessContext(ctx, req, req.scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
@@ -2689,6 +2690,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	var sendErr error
 	if lead != nil && lead.pending.Load() {
+		if event.CheckCompletionEvidence(outCtx) != nil {
+			return
+		}
 		// Preserve the original transport owner, final reauthorization and
 		// receipt. Never fall back to a second send on an uncertain outcome.
 		if err != nil || ctx.Err() != nil || (teamFailed && !externalFailure) || strings.TrimSpace(answer) == "NO_REPLY" {
@@ -2696,7 +2700,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		}
 		sendErr = lead.complete(reply.Content)
 	} else {
-		if req.sources.authorize(ctx) != nil {
+		if authorizeIMSources(ctx) != nil {
 			sendErr = ErrScopeDenied
 		} else {
 			sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
@@ -2738,6 +2742,7 @@ func (s *Service) handleMessageFullOutput(
 	userKey string,
 	tenant *types.Tenant,
 ) error {
+	ctx = event.EnsureCompletionEvidence(ctx)
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed for full output, falling back to plain reply: %v", err)
@@ -3285,6 +3290,9 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 }
 
 func authorizeIMSources(ctx context.Context) error {
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return ErrScopeDenied
+	}
 	sources, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
 	if sources.authorize(ctx) != nil {
 		return ErrScopeDenied
@@ -3307,7 +3315,10 @@ func markIMRunEnd(msg *types.Message, err error) {
 // A revoked source must not survive in history, even when the model already
 // supplied text, reasoning, references or files before the last scope check.
 func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error) error {
-	if errors.Is(err, ErrScopeDenied) {
+	if event.CheckCompletionEvidence(ctx) != nil {
+		msg.WithholdDerivedOutput()
+		err = ErrScopeDenied
+	} else if errors.Is(err, ErrScopeDenied) {
 		msg.Content = ""
 		msg.AgentSteps = nil
 		msg.KnowledgeReferences = nil
@@ -3328,6 +3339,7 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 // to avoid API rate-limiting.
 func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, streamer StreamSender, adapter Adapter, userKey string, tenant *types.Tenant) error {
 	// Start the stream on the IM platform (e.g., create Feishu streaming card)
+	ctx = event.EnsureCompletionEvidence(ctx)
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed, falling back to non-streaming: %v", err)
@@ -3486,6 +3498,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
+		event.BindCompletionEvidence(ctx, data)
 		bufMu.Lock()
 		agentDone = true
 		agentCompleteFinalAnswer = data.FinalAnswer
@@ -3832,9 +3845,16 @@ loop:
 		finalMsg.IsFallback = true
 	}
 
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 	finalMsg.Content = answer
 	markIMRunEnd(finalMsg, finalErr)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if event.CheckCompletionEvidence(outCtx) != nil {
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
@@ -3851,6 +3871,7 @@ loop:
 
 // fallbackNonStream is used when streaming initialization fails.
 func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, userKey string, tenant *types.Tenant) error {
+	ctx = event.EnsureCompletionEvidence(ctx)
 	answer, err := s.runQA(
 		ctx, session, imQuestionText(msg), customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
 	)
@@ -3873,6 +3894,7 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 // runQA executes the WeKnora QA pipeline and returns the full answer text.
 func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
+	ctx = event.EnsureCompletionEvidence(ctx)
 	ctx, cancel := imQAContext(ctx, useAgent)
 	defer cancel()
 
@@ -3974,11 +3996,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		return nil
 	})
 
-	eventBus.On(event.EventAgentComplete, func(ctx context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentCompleteData)
 		if !ok {
 			return nil
 		}
+		event.BindCompletionEvidence(ctx, data)
 		answerMu.Lock()
 		applyIMCompleteDataToMessage(assistantMsg, data)
 		if data.Cancelled {
@@ -4084,6 +4107,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, !wasFallback && ctx.Err() == nil)
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
@@ -4091,10 +4117,17 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	markIMRunEnd(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if event.CheckCompletionEvidence(outCtx) != nil {
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
+		if event.CheckCompletionEvidence(outCtx) != nil {
+			return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+		}
 		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 

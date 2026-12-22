@@ -701,6 +701,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	})
 	result.MessageID = answer.ID
 	result.ModelID = saved.modelID()
+	ctx = event.WithCompletionEvidence(ctx)
 	bus := event.NewEventBus()
 	var finishStream func(context.Context) error
 	if s.ChildEvents != nil && s.streams != nil {
@@ -744,6 +745,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		event.BindCompletionEvidence(ctx, data)
 		completed = true
 		// The completion event describes the actual provider binding, including
 		// any deep-task selection or provider fallback in an agent template.
@@ -868,13 +870,27 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	if !owned {
 		return result, collaboration.ErrConflict
 	}
+	if event.CheckCompletionEvidence(persistCtx) != nil {
+		answer.WithholdDerivedOutput()
+		err = event.ErrCompletionEvidence
+		result.Suspended = false
+	}
 	if saveErr := s.messages.UpdateMessage(persistCtx, answer); saveErr != nil {
 		return result, saveErr
 	}
 	if finishStream != nil {
 		if streamErr := finishStream(persistCtx); streamErr != nil {
+			if errors.Is(streamErr, event.ErrCompletionEvidence) {
+				answer.WithholdDerivedOutput()
+				_ = s.messages.UpdateMessage(persistCtx, answer)
+			}
 			return result, streamErr
 		}
+	}
+	if event.CheckCompletionEvidence(persistCtx) != nil {
+		answer.WithholdDerivedOutput()
+		_ = s.messages.UpdateMessage(persistCtx, answer)
+		return result, event.ErrCompletionEvidence
 	}
 	if resume != nil && !suspended {
 		_ = s.broker.Suspensions().Delete(persistCtx, answer.ID, resume.Prompt.ID)

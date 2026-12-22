@@ -122,6 +122,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	}
 	ctx = bindIMTurnWeb(ctx, adapter, channel, msg, scope, imNativeQuestion(msg))
 	req := &qaRequest{ctx: ctx, cancel: cancel, msg: msg, session: session, agent: agent, adapter: adapter, channel: channel, channelID: channelID, scope: scope, octoBinding: binding, tenant: tenant}
+	ctx = event.WithCompletionEvidence(ctx)
 	ctx = s.businessContext(ctx, req, scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	verify := func(check context.Context) error {
@@ -179,6 +180,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 	var result event.AgentCompleteData
 	bus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
 		if data, ok := evt.Data.(event.AgentCompleteData); ok && data.MessageID == answer.ID && evt.SessionID == req.session.ID && (data.SessionID == "" || data.SessionID == evt.SessionID) {
+			event.BindCompletionEvidence(ctx, data)
 			result = data
 		}
 		return nil
@@ -187,7 +189,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return err
 	}
 	stopped, failed := team.seal(ctx)
-	if stopped || failed || !app.ChannelWaitCompleted(ctx) || result.Suspended != nil || strings.TrimSpace(result.FinalAnswer) == "" ||
+	if event.CheckCompletionEvidence(ctx) != nil || stopped || failed || !app.ChannelWaitCompleted(ctx) || result.Suspended != nil || strings.TrimSpace(result.FinalAnswer) == "" ||
 		strings.TrimSpace(result.FinalAnswer) == "NO_REPLY" || types.IsIMFallbackAnswer(result.FinalAnswer) || team.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}
@@ -205,7 +207,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 	octobusiness.RecordQualityTurn(ctx, refs, false)
 	text := s.appendOctoSources(ctx, answer.Content, refs)
 	text = formatIMOutboundAnswerOrFallback(ctx, text, s.newOutboundFileServiceResolver(req.tenant, req.agent, ids))
-	if team.authorize(ctx) != nil {
+	if team.authorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)

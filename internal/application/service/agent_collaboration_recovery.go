@@ -276,13 +276,17 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 	}()
 	answer.Content = ""
 	answer.RunState = ""
+	ctx = event.WithCompletionEvidence(ctx)
 	bus := event.NewEventBus()
 	finish := s.ParentEvents(ctx, session, answer, bus)
 	s.replayStatus(ctx, b)
 	var errorMu sync.Mutex
 	var runErr error
 	completed := false
-	bus.On(event.EventAgentComplete, func(context.Context, event.Event) error {
+	bus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+		if data, ok := evt.Data.(event.AgentCompleteData); ok {
+			event.BindCompletionEvidence(ctx, data)
+		}
 		errorMu.Lock()
 		completed = true
 		errorMu.Unlock()
@@ -344,11 +348,19 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 			return emitErr
 		}
 	}
+	if event.CheckCompletionEvidence(persistCtx) != nil {
+		answer.WithholdDerivedOutput()
+		err = event.ErrCompletionEvidence
+	}
 	if saveErr := s.messages.UpdateMessage(persistCtx, answer); saveErr != nil {
 		return saveErr
 	}
 	if finish != nil {
 		if finishErr := finish(persistCtx); finishErr != nil {
+			if errors.Is(finishErr, event.ErrCompletionEvidence) {
+				answer.WithholdDerivedOutput()
+				_ = s.messages.UpdateMessage(persistCtx, answer)
+			}
 			return finishErr
 		}
 	}

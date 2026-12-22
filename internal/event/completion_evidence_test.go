@@ -1,0 +1,32 @@
+package event
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCompletionEvidenceIsPerRunAndDenialIsTerminal(t *testing.T) {
+	ctx := WithCompletionEvidence(t.Context())
+	out := context.WithoutCancel(ctx)
+	require.False(t, HasCompletionEvidence(out))
+	allowed := true
+	BindCompletionEvidence(ctx, AgentCompleteData{RequiresEvidence: true, RecheckEvidence: func(context.Context) error {
+		if !allowed {
+			return errors.New("private failure")
+		}
+		return nil
+	}})
+	require.True(t, HasCompletionEvidence(out))
+	require.NoError(t, CheckCompletionEvidence(out))
+	child := WithCompletionEvidence(ctx)
+	BindCompletionEvidence(child, AgentCompleteData{RequiresEvidence: true})
+	require.ErrorIs(t, CheckCompletionEvidence(child), ErrCompletionEvidence)
+	require.NoError(t, CheckCompletionEvidence(out))
+	allowed = false
+	require.ErrorIs(t, CheckCompletionEvidence(out), ErrCompletionEvidence)
+	allowed = true
+	require.ErrorIs(t, CheckCompletionEvidence(ctx), ErrCompletionEvidence)
+}

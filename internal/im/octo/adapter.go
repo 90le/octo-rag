@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -390,6 +391,12 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 	payload, text := nativeReplyPayload(in, kind, text)
 	if contacts && !in.PrivateOriginalReply() {
 		a.contactEntities(ctx, in, text, payload)
+	}
+	if event.CheckCompletionEvidence(ctx) != nil {
+		if a.db != nil {
+			_ = a.inboxQuery(ctx, in.MessageID).Where("state=?", "reply_pending").Updates(map[string]any{"state": "failed", "reply": "", "error_code": "source_revoked"}).Error
+		}
+		return "", im.ErrScopeDenied
 	}
 	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
 	var result struct {

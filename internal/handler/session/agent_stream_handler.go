@@ -143,7 +143,7 @@ func NewAgentStreamHandler(
 	sandboxIDLookup SandboxIDLookup,
 ) *AgentStreamHandler {
 	return &AgentStreamHandler{
-		ctx:                ctx,
+		ctx:                event.WithCompletionEvidence(ctx),
 		sessionID:          sessionID,
 		tenantID:           tenantID,
 		assistantMessageID: assistantMessageID,
@@ -933,6 +933,16 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	h.completionMu.Lock()
 	defer h.completionMu.Unlock()
 
+	if data.MessageID == h.assistantMessageID || data.RequiresEvidence || data.RecheckEvidence != nil {
+		if data.MessageID != h.assistantMessageID {
+			data.RequiresEvidence = true
+			data.RecheckEvidence = nil
+		}
+		event.BindCompletionEvidence(h.ctx, data)
+		if h.withholdRevokedCompletion() {
+			return nil
+		}
+	}
 	suspended, _ := data.Suspended.(*types.PromptSuspension)
 	if data.NoFiles {
 		data.FinalAnswer = textOnlyArtifactContent(data.FinalAnswer)
@@ -944,6 +954,9 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	if msg != nil {
 		// Only the snapshot is touched while checkpointing and collecting.
 		h.collectCompletedArtifacts(msg, data, suspended)
+		if h.withholdRevokedCompletion() {
+			return nil
+		}
 	}
 
 	h.mu.Lock()
@@ -1123,6 +1136,10 @@ func (h *AgentStreamHandler) collectCompletedArtifacts(msg *types.Message, data 
 		}
 	}
 
+	if event.CheckCompletionEvidence(h.ctx) != nil {
+		msg.WithholdDerivedOutput()
+		return
+	}
 	if data.NoFiles {
 		// An empty, non-nil list also clears previously persisted attachment
 		// rows. Preserve the checkpoint, but do not scan the parent workspace,
@@ -1227,6 +1244,9 @@ func (h *AgentStreamHandler) publishCompletion(ctx context.Context) error {
 	h.mu.Lock()
 	pending, s := h.completionEvent, h.suspension
 	h.mu.Unlock()
+	if h.withholdRevokedCompletion() {
+		return event.ErrCompletionEvidence
+	}
 	if pending == nil {
 		return nil
 	}
@@ -1258,6 +1278,31 @@ func (h *AgentStreamHandler) publishCompletion(ctx context.Context) error {
 	h.completionEvent = nil
 	h.mu.Unlock()
 	return nil
+}
+
+// withholdRevokedCompletion invalidates queued completion metadata and the
+// replayable stream together. No raw evidence error reaches the user.
+func (h *AgentStreamHandler) withholdRevokedCompletion() bool {
+	if event.CheckCompletionEvidence(context.WithoutCancel(h.ctx)) == nil {
+		return false
+	}
+	h.mu.Lock()
+	h.abortLocked(false)
+	h.finalAnswer = ""
+	h.knowledgeRefs = nil
+	h.answerSegments = nil
+	h.suspension = nil
+	h.assistantMessage.WithholdDerivedOutput()
+	content := h.assistantMessage.Content
+	notify := !h.errorSent
+	h.errorSent = true
+	h.mu.Unlock()
+	if notify && h.streamManager != nil {
+		ctx := context.WithoutCancel(h.ctx)
+		_ = h.streamManager.ResetEvents(ctx, h.sessionID, h.assistantMessageID)
+		_ = h.appendError(event.Event{ID: "source-revoked-" + h.assistantMessageID}, event.ErrorData{Stage: "source_check", Error: content}, true)
+	}
+	return true
 }
 
 // Usage remains on the stored message for the worker's next turn. Only

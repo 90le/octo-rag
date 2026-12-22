@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"gorm.io/gorm"
@@ -32,7 +33,13 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 	return a.preparePlannedReply(ctx, in, saved, text, evidence, 0)
 }
 
+const completionProofKey = "octo_reply_requires_source_proof"
+
 func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int) (bool, error) {
+	required := event.HasCompletionEvidence(ctx)
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return false, im.ErrScopeDenied
+	}
 	originalState, attempts, authority := saved.State, saved.Attempts, saved.Authority
 	for range 4 {
 		if saved.State == "delivered" {
@@ -49,7 +56,13 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage
-			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[relayReplyClaim] != "" {
+			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[completionProofKey] != "" {
+				// Verification closures cannot be recovered from durable JSON. A
+				// retry must not authorize stored output from a different execution.
+				_, _ = a.updateInboxSnapshot(ctx, in.MessageID, saved, map[string]any{"state": "failed", "reply": "", "error_code": "source_recheck_required"})
+				return false, im.ErrScopeDenied
+			}
+			if source.Extra[relayReplyClaim] != "" {
 				return false, im.ErrScopeDenied
 			}
 			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "") &&
@@ -65,9 +78,12 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			"attempts": gorm.Expr("attempts + 1"), "updated_at": time.Now(),
 		}
 		quality := evidence != "" && in.ChatType == im.ChatTypeGroup && in.MessageType == im.MessageTypeText
-		if quality || cut > 0 {
+		if quality || cut > 0 || required {
 			var original im.IncomingMessage
 			if json.Unmarshal([]byte(saved.Input), &original) == nil && original.Extra != nil {
+				if required {
+					original.Extra[completionProofKey] = "1"
+				}
 				if quality {
 					original.Extra[octobusiness.QualityTurnKey] = evidence
 				}
@@ -79,7 +95,7 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 				}
 			}
 		}
-		if cut > 0 && fields["input"] == nil {
+		if (cut > 0 || required) && fields["input"] == nil {
 			return false, im.ErrScopeDenied
 		}
 		if ok, err := a.updateInboxSnapshot(ctx, in.MessageID, saved, fields); err != nil || ok {

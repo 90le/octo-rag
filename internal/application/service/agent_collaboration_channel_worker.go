@@ -147,6 +147,7 @@ func (s *AgentCollaboration) executeChannelWorker(
 		AssistantMessageID: w.Run.ID, UserMessageID: uuid.NewString(), SummaryModelID: saved.modelID(),
 		AssistantAccess: types.AssistantAccessReadOnly, SharedAgentReadOnly: true, Attachments: reports,
 	}
+	ctx = event.WithCompletionEvidence(ctx)
 	bus := event.NewEventBus()
 	s.trackProgress(b, bus)
 	var mu sync.Mutex
@@ -169,6 +170,7 @@ func (s *AgentCollaboration) executeChannelWorker(
 		if completed {
 			return nil
 		}
+		event.BindCompletionEvidence(ctx, data)
 		completed = true
 		if files, ok := data.Artifacts.(types.MessageArtifacts); ok && len(files) > 0 {
 			if data.SessionID != session.ID || len(files) > 5 {
@@ -201,7 +203,7 @@ func (s *AgentCollaboration) executeChannelWorker(
 	if ctx.Err() != nil {
 		return collaboration.Result{}, ctx.Err()
 	}
-	if err != nil || failed || !completed || strings.TrimSpace(result.Answer) == "" {
+	if err != nil || failed || !completed || strings.TrimSpace(result.Answer) == "" || event.CheckCompletionEvidence(ctx) != nil {
 		return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, errChannelWorker
 	}
 	result.ConsumedSequence = b.Seen
@@ -209,6 +211,9 @@ func (s *AgentCollaboration) executeChannelWorker(
 		files, err := verifiedChannelFiles(ctx, s.db, w.Scope, session.ID, w.Run.ID, references)
 		if err != nil {
 			return collaboration.Result{}, err
+		}
+		if event.CheckCompletionEvidence(ctx) != nil {
+			return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, errChannelWorker
 		}
 		result.Artifacts = files
 		result.MessageID = w.Run.ID

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
@@ -601,6 +602,19 @@ func (c *ArtifactCollector) collect(
 		logger.Infof(ctx, "[ArtifactCollector] skipped: collector or dependencies nil (session=%s)", sessionID)
 		return nil, nil
 	}
+	previousCheck := authorize
+	authorize = func(call context.Context) error {
+		if event.CheckCompletionEvidence(call) != nil {
+			return event.ErrCompletionEvidence
+		}
+		if previousCheck != nil {
+			return previousCheck(call)
+		}
+		return nil
+	}
+	if err := authorize(ctx); err != nil {
+		return nil, err
+	}
 	source := c.sessionSource(ctx, sessionID)
 	if source == nil {
 		logger.Infof(ctx,
@@ -1020,6 +1034,9 @@ func (c *ArtifactCollector) BindArtifactsToMessage(
 		return
 	}
 	for _, artifact := range artifacts {
+		if event.CheckCompletionEvidence(ctx) != nil {
+			return
+		}
 		c.bindArtifactResource(ctx, artifact.URL, messageID)
 	}
 }
