@@ -360,12 +360,20 @@ func TestFinalSynthesisRecoversContextLengthStopAndAccountsForBothAttempts(t *te
 		}), nil
 	}
 	state := &types.AgentState{}
+	// A previous reasoning retry must not tag the first synthesis call.
+	previousRetry := context.WithValue(t.Context(), businessRetryKey{}, true)
 	require.NoError(t, engine.streamFinalAnswerToEventBus(
-		t.Context(), "Summarize", state, "session", storedHistoryOverflow(),
+		previousRetry, "Summarize", state, "session", storedHistoryOverflow(),
 	))
 	require.Len(t, model.finals, 2)
 	require.Equal(t, "Recovered answer.", state.FinalAnswer)
 	require.Equal(t, 69050, state.TurnUsage.TotalTokens)
+	usage := engine.StandaloneUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 2, usage.Business.Calls)
+	require.EqualValues(t, 69050, usage.Business.TotalTokens)
+	require.EqualValues(t, 1, usage.Retry.Calls)
+	require.EqualValues(t, 5050, usage.Retry.TotalTokens)
 	done := 0
 	for _, evt := range recorder.snapshot() {
 		require.NotContains(t, evt.Content, "Unfinished answer")

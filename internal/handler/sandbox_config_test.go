@@ -431,6 +431,9 @@ func (s *fakeSandboxConfigService) WorkspacePolicySettings(_ context.Context, te
 	if tenant != 7 || id != "cfg" || edit == nil || edit.Revision == nil || *edit.Revision != 2 || string(edit.Patch) != "{\"web\":false}" {
 		return service.WorkspacePolicyView{}, apperrors.NewBadRequestError("unexpected patch")
 	}
+	if edit.PreviewOnly {
+		return service.WorkspacePolicyView{Revision: 2}, nil
+	}
 	return service.WorkspacePolicyView{Revision: 3}, nil
 }
 
@@ -457,4 +460,16 @@ func TestWorkspacePersistencePatch(t *testing.T) {
 			require.Len(t, c.Errors, 1)
 		}
 	}
+}
+
+func TestWorkspacePersistencePostOnlyPreviews(t *testing.T) {
+	h := &SandboxConfigHandler{service: &fakeSandboxConfigService{}}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"revision":2,"reason":"test","patch":{"web":false}}`))
+	c.Params = gin.Params{{Key: "id", Value: "cfg"}}
+	c.Set(types.TenantIDContextKey.String(), uint64(7))
+	h.WorkspacePersistence(c)
+	require.Empty(t, c.Errors)
+	require.JSONEq(t, `{"success":true,"data":{"revision":2,"defaults":{}}}`, w.Body.String())
 }

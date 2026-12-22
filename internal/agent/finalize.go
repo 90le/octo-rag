@@ -124,8 +124,10 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 			return fmt.Errorf("final answer synthesis cannot fit after compaction: estimated input %d tokens "+
 				"plus completion budget %d exceeds context window %d", inputTokens, budget, e.config.MaxContextTokens)
 		}
+		// Synthesis has its own attempt lineage independent of the
+		// preceding ReAct request and any recovery compaction.
 		llmResult, err = e.streamEncodedLLM(
-			ctx,
+			context.WithValue(ctx, businessRetryKey{}, attempt > 0),
 			input.encoded,
 			&chat.ChatOptions{
 				RuntimeNotice: runtimeNotice,
@@ -335,6 +337,7 @@ func (e *AgentEngine) emitCompletionEvent(
 	// Agent tool results use request-local citation handles rather than the
 	// quick-QA reference event. Recover only the chunks actually cited in the
 	// final decoded answer so IM delivery can resolve their published sources.
+	state.StandaloneUsage = e.StandaloneUsage()
 	state.KnowledgeRefs = e.modelContext.CitedKnowledgeReferences(state.FinalAnswer)
 	steps := state.RoundSteps
 	if state.SuspendedStep != nil {

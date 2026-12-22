@@ -3,9 +3,9 @@
   "plan_version": "2.7.0",
   "v140": {
     "contracts": {
-      "D": "06ea98c0c22df62756f94f54ad86ff96f3478c90754abb0bf4ef1c6c51895286",
+      "D": "755ad101e711aa809cfbf119a3d9ee7856dd3df3a60f0361d86c2f78325ed923",
       "W": "e818a655d1fe864d8bf0ff7168d650b72c38d3f71b9544d077dec7454483ac17",
-      "A": "0cfd3fee3daef91632176cfd37a9092c2c0e35cbcbfe7ad61d8aff485eccb5d8",
+      "A": "4d9fbe04c86bee94377ec4ecc7aaa44ad26b114df02cfa95cb43285719a2d8c9",
       "B": "8dd7516dd76406e2a545000cbaeefbd5b87facc8b9aa01ddb0ca6353e5cf4aa0",
       "C": "0ddd20bcb266f5ac174a54f20710e75654a48d0a076119ba96523f61be3c6b84",
       "E": "e9d8a37a8a5c7ec66bf2c09bfc98f97eeb88b44c0e0c85f8f666c4f37aa4705f",
@@ -1701,8 +1701,14 @@
       "next_action": "按 persistent-workspace.md 核对跨格式持续编辑与精确交付。复验 T0434 的两类交付与回执。用同一组演示稿、表格、文档和文本样本两端回放，验证局部修改、旧版上传、基版选择、依赖冲突、精准恢复、同名歧义与原件摘要。W06、W07、W08、W16"
     },
     "T0598": {
-      "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对系统沙箱配置与权限预览。在现有沙箱设置及编辑入口展示最终值、限制原因、后端能力和保存影响，验证只读与旧客户端。不得关闭强制隔离。W01、W11、W14"
+      "status": "completed",
+      "pr": 807,
+      "commit": "66232083f87fc74761d150a7256a8c5c9ddd9613",
+      "evidence": {
+        "source": "W01、W11、W14 仅管理端。管理员预览绑定租户、操作者、配置、修订与脚本状态，保留旧客户端。独立复核 68bdab6994f5f2973a5824cabe2e8de3866f89b3。",
+        "automation": "本地 verify 11/11、术语与配置 30 项、Frontend 51027768013 和 App 51027768109 通过。",
+        "isolated": "Chromium 模拟身份和请求的真实管理组件 12 项，包括跨标签、只读、401/403/409 和回执丢失。报告 SHA-256 41c49bd5f4cc3ae3a9e745b0a70122bef0f7882262ac0c2ff11da555d298f70d。未启用实际项目存取或真实渠道。"
+      }
     },
     "T0599": {
       "status": "pending",
@@ -1763,8 +1769,14 @@
       "next_action": "按 continuous-collaboration.md 核对大工具结果按需读取。受控存放、切片、到期及拒绝访问，验证上下文有界。B05"
     },
     "T0427": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对压缩独立计量。摘要独立分类，核对重试、缺数与显式总额。B06"
+      "status": "completed",
+      "pr": 813,
+      "commit": "a8f2547c106d7981ee8669faa75765c171317563",
+      "evidence": {
+        "source": "B06 摘要与业务独立分类，重试只作子集，单主终态内部留存，协作详情按本人权限投影。独立复验 825812c98da92f58278f5f25ff82a6de4e32cfce。",
+        "automation": "本地 verify、Swagger 和组合用例通过。App 51029870706 覆盖摘要及正常/截断/溢出重试。",
+        "isolated": "临时 SQLite 在同一数据库连接重建 Store 后回读对账与 Linux App 51029870706 正式 CGO、竞态测试通过。IM adapter 51029870667 验证渠道权限边界。尚未验在线供应商计量与实际账单。"
+      }
     },
     "T0428": {
       "status": "pending",
@@ -1853,8 +1865,14 @@
       }
     },
     "T0439": {
-      "status": "pending",
-      "next_action": "按 unified-skills.md 核对技能套件与批量启用。套件只引用固定版本，按现有授权逐项确认、撤权、补选与失败对账。E06、E07"
+      "status": "completed",
+      "pr": 809,
+      "commit": "16b76fb438ba749a2bb13e65c7432f21304f929c",
+      "evidence": {
+        "source": "E06/E07 审查多套件交集、手动与旧安装来源、撤权和编辑草稿同步。候选 d5c1f6ea4515b8e887aeac98bb117de88e09d3f8。",
+        "automation": "本地 verify 11/11、前端 77 项及 Swagger，Frontend 51026596494 通过。",
+        "isolated": "App 51026595574 与 Compose 51026595635 验双库 184/100、旧授权保留及 all 模式移除最后来源。模拟请求和身份的 Chromium 两入口 10 类交互，未验真实企业配置。"
+      }
     },
     "T0440": {
       "status": "pending",

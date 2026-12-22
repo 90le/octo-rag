@@ -103,10 +103,14 @@ func (w *WebCollaborationControls) CollaborationSnapshot(
 	if err != nil {
 		return collaboration.StatusSnapshot{}, err
 	}
+	view := collaborationStatusView(g)
 	if admin {
-		return g.NamedStatus(g.StatusViewForAdmin()), nil
+		view = g.NamedStatus(g.StatusViewForAdmin())
 	}
-	return collaborationStatusView(g), nil
+	// The load above is scoped to the original owner. Do not add these
+	// figures to the shared SSE projection or administrator history.
+	view.ModelUsage = g.OwnerUsage()
+	return view, nil
 }
 
 // CancelCollaborationGroup checks the live session owner both before the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -182,7 +183,7 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		return ""
 	}
 	t.mu.Lock()
-	control, status := t.control, t.status
+	control, status, readUsage := t.control, t.status, t.readUsage
 	if c.action == teamStop {
 		if t.stopping || t.sending {
 			t.mu.Unlock()
@@ -217,12 +218,13 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	t.mu.Unlock()
 	switch c.action {
 	case teamDetails:
+		usage := teamUsageText(b, directTeamUsage(ctx, b, readUsage))
 		if len(status.Tasks) == 0 && c.nativeSlash && !closing {
-			return "主智能体正在执行，尚未分派子任务。"
+			return "主智能体正在执行，尚未分派子任务。" + usage
 		}
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames
 		policy.ShowTools = policy.ShowTools && t.policy.ShowTools
-		summary := TeamProgressSummary(t.id, status, policy)
+		summary := TeamProgressSummary(t.id, status, policy) + usage
 		if !closing && control.Control != nil {
 			summary += teamControlHints(t.id, status)
 		}
@@ -251,9 +253,37 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	return ""
 }
 
+func directTeamUsage(ctx context.Context, b *octoExecutionBinding, read func(context.Context) *types.CollaborationUsage) *types.CollaborationUsage {
+	if b == nil || b.msg.ChatType != ChatTypeDirect || b.msg.UserID == "" || read == nil {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	return read(bounded)
+}
+
+func teamUsageText(b *octoExecutionBinding, u *types.CollaborationUsage) string {
+	if b == nil || b.msg.ChatType != ChatTypeDirect || b.msg.UserID == "" || u == nil {
+		return ""
+	}
+	tokens := func(t types.AttemptTotals) string {
+		if t.Calls == t.Unknown+t.Pending && t.Calls > 0 {
+			return "未知"
+		}
+		return fmt.Sprintf("已报告 %d Token", t.TotalTokens)
+	}
+	cache := "缓存未报告"
+	if u.Total.CacheReported > 0 {
+		cache = fmt.Sprintf("缓存读取 %d Token（%d 次有报告）", u.Total.CacheReadTokens, u.Total.CacheReported)
+	}
+	return fmt.Sprintf("\n总用量%s，共 %d 次请求（业务 %d 次，摘要 %d 次、%s，旧记录 %d 次），其中重试 %d 次。%s，用量未知 %d 次，待结算 %d 次。",
+		tokens(u.Total), u.Total.Calls, u.Business.Calls, u.Summary.Calls, tokens(u.Summary), u.Legacy.Calls, u.Retry.Calls, cache, u.Total.Unknown, u.Total.Pending)
+}
+
 // The inbox retains the actual outbound answer. Never keep model text, raw
 // calls, votes, prices, credentials or a reusable capability in session metadata.
 type octoTeamReceipt struct {
+	Usage              *types.CollaborationUsage `json:"usage,omitempty"`
 	ID, Owner, InputID string
 	Result             ProcessingResult
 	Pending, Partial   bool
@@ -334,6 +364,11 @@ func (b *octoExecutionBinding) rememberTeam(parent context.Context, r octoTeamRe
 			}
 		}
 		data, err := json.Marshal(list)
+		// Keep the newest receipt readable even at the metadata limit.
+		for len(data) > 64<<10 && len(list) > 1 {
+			list = list[:len(list)-1]
+			data, err = json.Marshal(list)
+		}
 		if err != nil {
 			return err
 		}
@@ -379,7 +414,7 @@ func (r octoTeamReceipt) continueTurn(ctx context.Context, c octoTeamCommand, b 
 		case ProcessingStopped:
 			end = "已停止"
 		}
-		return TeamProgressSummary(r.ID, r.Status, policy) + "\n" + end, nil
+		return TeamProgressSummary(r.ID, r.Status, policy) + "\n" + end + teamUsageText(b, r.Usage), nil
 	case teamAsk:
 		if answer != "" {
 			return "", &octoTeamFollowup{question: c.content, quote: &QuotedMessage{
