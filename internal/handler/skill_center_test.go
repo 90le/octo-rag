@@ -30,6 +30,13 @@ type fakeSkillCenter struct {
 	err           error
 }
 
+func (f *fakeSkillCenter) SkillSuites(_ context.Context, _ uint64, _ service.SkillSuiteRequest, apply bool) (*service.SkillSuitePlan, error) {
+	if apply {
+		return &service.SkillSuitePlan{Expected: "applied"}, f.err
+	}
+	return &service.SkillSuitePlan{Expected: "preview"}, f.err
+}
+
 func (f *fakeSkillCenter) SkillVersions(context.Context, uint64, string) ([]service.SkillVersionView, error) {
 	return f.versions, f.err
 }
@@ -95,11 +102,27 @@ func newSkillCenterRouter(h *SkillHandler) *gin.Engine {
 	r.GET("/skills/catalog/:id/grants", h.SkillGrants)
 	r.GET("/skills/catalog/grants", h.SkillGrants)
 	r.POST("/skills/catalog/grants", h.ChangeSkillGrants)
+	r.POST("/skills/catalog/suites/preview", h.PreviewSkillSuites)
+	r.POST("/skills/catalog/suites/apply", h.ApplySkillSuites)
 	r.GET("/skills/catalog/collections", h.SkillCollections)
 	r.POST("/skills/catalog/collections", h.SaveSkillCollection)
 	r.DELETE("/skills/catalog/collections/:id", h.DeleteSkillCollection)
 	r.POST("/skills/catalog/collections/:id/apply", h.ApplySkillCollection)
 	return r
+}
+
+func TestSkillSuiteHandlers(t *testing.T) {
+	r := newSkillCenterRouter(NewSkillHandler(nil, &fakeSkillCenter{}, nil))
+	for operation, expected := range map[string]string{"preview": "preview", "apply": "applied"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/skills/catalog/suites/"+operation, strings.NewReader("{}"))
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), expected)
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/skills/catalog/suites/"+operation, strings.NewReader("{")))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
 }
 
 func TestSkillCenterHandlersDispatchAndValidate(t *testing.T) {
