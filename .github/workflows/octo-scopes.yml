@@ -63,7 +63,7 @@ jobs:
           results="$RUNNER_TEMP/workspace-access.jsonl"
           go test -json -count=1 -tags sqlite_fts5 -run '^Test(WorkspaceRuntimeHistory|WorkspaceAccess|ReservedWorkspacePaths|WorkspaceIdentityAdmission)' \
             ./internal/application/service ./internal/utils ./internal/im | tee "$results"
-          for case_name in TestWorkspaceRuntimeHistory TestWorkspaceRuntimeHistory/im TestWorkspaceRuntimeHistory/web TestWorkspaceAccessLiveIdentity TestWorkspaceAccessOriginalRevocation TestReservedWorkspacePaths TestWorkspaceIdentityAdmission; do
+          for case_name in TestWorkspaceRuntimeHistory TestWorkspaceRuntimeHistory/im TestWorkspaceRuntimeHistory/im-managed TestWorkspaceRuntimeHistory/web TestWorkspaceAccessLiveIdentity TestWorkspaceAccessOriginalRevocation TestReservedWorkspacePaths TestWorkspaceIdentityAdmission; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
           jq -es 'all(.[]; .Action != "skip")' "$results"

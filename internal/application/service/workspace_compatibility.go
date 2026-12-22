@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
@@ -183,6 +186,30 @@ func (s *WorkspaceManifestStore) RebindRuntime(ctx context.Context, scope Worksp
 	if err != nil || m == nil || m.Runtime == nil {
 		return nil, ErrWorkspaceUnavailable
 	}
+	runtime := *m.Runtime
+	runtime.EnvironmentFingerprint = candidate
+	c := WorkspaceCommit{OperationID: operation, TurnID: turn, Creator: scope.Subject, ExpectedRevision: revision, BaseRevision: revision, Runtime: &runtime, Files: m.Files}
+	// Reconcile before a potentially expensive format replay. Bind the full
+	// candidate, baseline, turn and file set to the original idempotency key.
+	payload, err := json.Marshal(c)
+	if err != nil {
+		return nil, ErrWorkspaceManifest
+	}
+	var previous *WorkspaceManifest
+	err = s.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
+		var lookupErr error
+		previous, lookupErr = s.prior(ctx, tx, scope, h, operation, workspaceDigest(payload))
+		if lookupErr == nil && previous == nil && h.CurrentID != revision {
+			return ErrWorkspaceConflict
+		}
+		return lookupErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if previous != nil {
+		return s.Read(ctx, scope, previous.RevisionID)
+	}
 	check := func() bool { return skills.workspaceCompatibility(ctx, scope, m).Candidate == candidate }
 	if !check() {
 		return nil, ErrWorkspaceUnavailable
@@ -198,9 +225,6 @@ func (s *WorkspaceManifestStore) RebindRuntime(ctx context.Context, scope Worksp
 	if err != nil || !maps.Equal(expected, actual) || !check() {
 		return nil, ErrWorkspaceUnavailable
 	}
-	runtime := *m.Runtime
-	runtime.EnvironmentFingerprint = candidate
-	c := WorkspaceCommit{OperationID: operation, TurnID: turn, Creator: scope.Subject, ExpectedRevision: revision, BaseRevision: revision, Runtime: &runtime, Files: m.Files}
 	return s.commit(ctx, scope, c, m.Runtime)
 }
 

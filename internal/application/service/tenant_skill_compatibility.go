@@ -26,12 +26,18 @@ func (s *TenantSkillService) AssessInstalledSkill(
 		return denied, nil
 	}
 	var a types.CustomAgent
-	res := db.Select("config").Where("tenant_id = ? AND id = ?", tenant, agentID).Find(&a)
+	res := db.Where("tenant_id = ? AND id = ?", tenant, agentID).Find(&a)
 	if res.Error != nil {
 		return denied, res.Error
 	}
-	if res.RowsAffected != 1 || a.Config.AgentMode != "smart-reasoning" || a.Config.SandboxConfigID != env.ConfigID ||
-		!selectedSkill(a.Config, name) {
+	if res.RowsAffected != 1 || a.Config.AgentMode != "smart-reasoning" || !selectedSkill(a.Config, name) {
+		return denied, nil
+	}
+	if env.Channel == "octo-im" && a.Config.IMManagedSandbox != nil {
+		if !s.liveManagedRuntime(ctx, &a, env) {
+			return denied, nil
+		}
+	} else if a.Config.SandboxConfigID != env.ConfigID {
 		return denied, nil
 	}
 	row, err := s.skills.GetSkillByName(ctx, tenant, env.ConfigID, name)
@@ -174,4 +180,27 @@ func (s *TenantSkillService) skillRuntimeTargets(ctx context.Context, tenant uin
 		}
 	}
 	return targets, nil
+}
+
+// liveManagedRuntime honors an already selected IM candidate, never a
+// proposed fallback. Both the native grant and the bound session must still
+// approve exactly this installation, its agent, channel and probe receipt.
+func (s *TenantSkillService) liveManagedRuntime(ctx context.Context, a *types.CustomAgent, env skillruntime.Environment) bool {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	fingerprint, verified := ctx.Value(imSkillFingerprintKey{}).([32]byte)
+	if !ok || !verified || !grant.ManagedRequired || !grant.ManagedSelected || !grant.AllowSkills || grant.Revalidate == nil ||
+		grant.ConfigID != env.ConfigID || grant.TenantID != env.Tenant || grant.AgentID != a.ID {
+		return false
+	}
+	a.EnsureDefaults()
+	digest, err := types.IMSandboxAgentDigest(a.Config)
+	if err != nil || digest != grant.AgentSandboxDigest {
+		return false
+	}
+	if _, err = ValidateIMSandboxPin(ctx, NewSessionSandboxPinner(skillCenterDB(ctx, s.skills)), grant.SessionID, false); err != nil {
+		return false
+	}
+	var current [32]byte
+	chosen, _, err := s.matchIMOffice(ctx, a, []string{env.ConfigID}, env.ConfigID, true, &current)
+	return err == nil && chosen == env.ConfigID && current == fingerprint && grant.Revalidate(ctx) == nil
 }
