@@ -367,6 +367,7 @@ type Service struct {
 	artifactCollector    imArtifactCollector
 	selectIMEnvironment  func(context.Context, []string) (context.Context, error)
 	previewIMEnvironment func(context.Context, *types.CustomAgent, []string, bool) bool
+	officePDF            officePDFRenderer
 	documentReader       interfaces.DocumentReader
 	storageResolver      interfaces.StorageBackendResolver
 	resourceCatalog      interfaces.ResourceCatalog
@@ -2187,6 +2188,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if binding != nil && scope != nil && scope.OpenOriginals != "" {
 		sessionCtx = types.WithIMOriginalCheck(sessionCtx, binding.checkOpenOriginal)
 		sessionCtx = types.WithKnowledgeOriginals(sessionCtx, turnKnowledgeReader{binding: binding})
+		sessionCtx = binding.withPDFRenderer(sessionCtx, savedAgent)
 	}
 	if handled, controlErr := s.handleProductWaitControl(sessionCtx, binding, adapter, msg); handled {
 		return controlErr

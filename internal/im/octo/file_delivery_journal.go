@@ -220,6 +220,9 @@ func (j *dbFileDeliveryJournal) reserve(
 					existing.FileName != entry.FileName {
 					return errFileDeliveryUncertain
 				}
+				if plan := originalPlan(ctx); plan != nil {
+					plan.pickup = existing.ErrorCode == "pickup"
+				}
 				alreadySent = true
 				return nil
 			case "uploading", "sending", "unknown", "not_sent":

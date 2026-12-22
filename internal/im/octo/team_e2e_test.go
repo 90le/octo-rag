@@ -302,10 +302,12 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 }
 
 type teamScenario struct {
+	pdf                           bool
 	originals                     bool
 	files                         interfaces.FileService
 	index                         interfaces.KnowledgeBaseService
 	documents                     interfaces.KnowledgeService
+	chunks                        interfaces.ChunkService
 	chatOverride                  chat.Chat
 	leadProbe                     *nativeLeadProbe
 	roster                        *types.CollaborationConfig
@@ -817,6 +819,7 @@ func previewBindingChange() <-chan types.StreamResponse {
 }
 
 type teamAgents struct {
+	pdf       bool
 	originals bool
 	roster    *types.CollaborationConfig
 	interfaces.CustomAgentService
@@ -836,13 +839,21 @@ func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, e
 	if a.approval {
 		allowed = append(allowed, "octo_knowledge_operations")
 	}
-	return &types.CustomAgent{
+	if a.pdf {
+		allowed = append(allowed, "read_document")
+	}
+	agent := &types.CustomAgent{
 		ID: "agent", TenantID: 1, Name: "Octo",
 		Config: types.CustomAgentConfig{
 			AgentMode: types.AgentModeSmartReasoning, ModelID: "local-model", Collaboration: a.roster.Clone(),
 			RerankModelID: rerankID, AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
 		},
-	}, nil
+	}
+	if a.pdf {
+		agent.Config.IMManagedSandbox = &types.ManagedSandboxSelection{Profile: "office", CandidateIDs: []string{"office"}}
+		agent.Config.SandboxConfigID = "office"
+	}
+	return agent, nil
 }
 
 type teamTenants struct{ interfaces.TenantService }
@@ -885,6 +896,9 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	team := im.DefaultOctoTeamPolicy()
 	team.Mode, team.MaxConcurrency, team.TimeoutSeconds = tc.mode, 2, 60
 	settings := map[string]any{"account_id": "account", "bot_uid": "bot", "collaboration": team}
+	if tc.pdf {
+		settings["im_sandbox_candidate_ids"] = []string{"office"}
+	}
 	if tc.files != nil && !tc.originals {
 		settings["allow_file_delivery"] = true
 	}
@@ -934,7 +948,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants := teamAgents{approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
+	agents, tenants := teamAgents{pdf: tc.pdf, approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
 	var docs interfaces.KnowledgeService = teamDocuments{KnowledgeService: tc.documents}
 	if tc.originals {
 		docs = tc.documents
@@ -953,7 +967,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	messages := app.NewMessageService(messageRepo, sessionRepo, tenants, kbs, docs, b.model, nil, nil)
 	teams := app.NewAgentCollaboration(db, agents, messages, nil, nil, tenants)
 	agentService := app.NewAgentService(
-		cfg, b.model, kbs, docs, nil, nil, nil, nil, event.NewEventBus(), db,
+		cfg, b.model, kbs, docs, nil, tc.chunks, nil, nil, event.NewEventBus(), db,
 		nil, nil, nil, tenants, messages, nil, nil, nil, nil, nil, nil, nil, app.HostSandboxManager{},
 		nil, nil, nil, nil, nil, nil, agents, teams,
 	)
@@ -964,7 +978,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	agentService, err = app.WithAgentToolExtensions(agentService, extensions)
 	require.NoError(t, err)
 	sessions := app.NewSessionService(
-		cfg, sessionRepo, messageRepo, kbs, docs, nil, b.model, tenants, nil, agentService,
+		cfg, sessionRepo, messageRepo, kbs, docs, tc.chunks, b.model, tenants, nil, agentService,
 		nil, repository.NewWebSearchProviderRepository(db), nil, nil, nil, nil, nil, nil, app.HostSandboxManager{},
 		nil, nil, nil, app.NewSessionBusyGate(), nil,
 	)
@@ -986,7 +1000,11 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		}
 		return b.adapter, nil, nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	timeout := 15 * time.Second
+	if tc.pdf {
+		timeout = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	b.ctx = ctx
 	teams.Runtime.Poll = 50 * time.Millisecond
 	if !tc.deferScheduling {

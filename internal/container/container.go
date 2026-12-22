@@ -2201,6 +2201,7 @@ func registerIMService(
 	imService.ConfigureIMEnvironmentSelector(func(ctx context.Context, allowed []string) (context.Context, error) {
 		return skills.SelectIMEnvironment(ctx, pinner, allowed)
 	}, skills.PreviewIMEnvironment)
+	imService.ConfigureOfficePDF(skills)
 	imService.RegisterAdapterFactory("wecom", wecom.NewFactory())
 	imService.RegisterAdapterFactory("feishu", feishu.NewFactory(feishu.RegionFeishu))
 	// Lark is Feishu's international cloud: same adapter, different host/tenant.
