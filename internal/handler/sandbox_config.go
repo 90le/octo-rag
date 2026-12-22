@@ -26,6 +26,7 @@ type sandboxConfigService interface {
 	ReleaseUserMachine(context.Context, uint64, string, string) error
 	WorkspaceScriptsDisabled(context.Context, uint64) (bool, error)
 	SetWorkspaceScriptsDisabled(context.Context, uint64, bool) error
+	WorkspacePolicySettings(context.Context, uint64, string, *service.WorkspacePolicyEdit) (service.WorkspacePolicyView, error)
 	QueryTemplates(context.Context, uint64, service.SandboxTemplateQueryInput) (*service.SandboxTemplateCatalog, error)
 }
 

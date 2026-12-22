@@ -86,6 +86,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_relay_targets":    {"rule_json"},
 	"octo_expert_policies":  {"external_revision"},
 	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                 // 000045
+	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},      // 000098
 	"octo_card_events":      {"event_key", "event_id", "state"},                                               // 000050
 	"memory_subjects":       {"extraction_state"},                                                             // 000094
 	"memory_items":          {"replaces_id"},                                                                  // 000094
