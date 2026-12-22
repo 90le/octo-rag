@@ -1769,8 +1769,14 @@
       "next_action": "按 continuous-collaboration.md 核对大工具结果按需读取。受控存放、切片、到期及拒绝访问，验证上下文有界。B05"
     },
     "T0427": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对压缩独立计量。摘要独立分类，核对重试、缺数与显式总额。B06"
+      "status": "completed",
+      "pr": 813,
+      "commit": "a8f2547c106d7981ee8669faa75765c171317563",
+      "evidence": {
+        "source": "B06 摘要与业务独立分类，重试只作子集，单主终态内部留存，协作详情按本人权限投影。独立复验 825812c98da92f58278f5f25ff82a6de4e32cfce。",
+        "automation": "本地 verify、Swagger 和组合用例通过。App 51029870706 覆盖摘要及正常/截断/溢出重试。",
+        "isolated": "临时 SQLite 重启对账与 Linux App 51029870706 正式 CGO、竞态测试通过。IM adapter 51029870667 验证渠道权限边界。尚未验在线供应商计量与实际账单。"
+      }
     },
     "T0428": {
       "status": "pending",
