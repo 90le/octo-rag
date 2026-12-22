@@ -68,13 +68,21 @@ func checkWorkspaceWrites(t *testing.T, dsn string, opts MigrationOptions, db *s
 	if version == 104 {
 		indexTable = "sqlite_master WHERE type='index' AND name"
 	}
-	count("SELECT COUNT(*) FROM "+indexTable+" IN ('idx_workspace_heads_scope_tenant','idx_workspace_writes_tenant_state_expiry','idx_workspace_writes_state_expiry')", 3)
+	count("SELECT COUNT(*) FROM "+indexTable+" IN ('idx_workspace_heads_scope_tenant','idx_workspace_writes_tenant_state_expiry','idx_workspace_writes_state_expiry','idx_workspace_writes_store_state_expiry')", 4)
 	exec("INSERT INTO octo_workspace_usage VALUES (7,'tenant',0),(8,'tenant',0)")
 	deny("INSERT INTO octo_workspace_usage VALUES (7,'tenant',1)")
 	deny("UPDATE octo_workspace_usage SET used_bytes=-1")
-	const write = `INSERT INTO octo_workspace_writes(scope_key,operation_id,tenant_id,session_key,subject_key,lease_id,request_hash,reserved_bytes,state,expires_at,staged_json)
- VALUES ('before-writes','op',7,'session','owner','lease','digest',123,'active',CURRENT_TIMESTAMP,'[]')`
+	const write = `INSERT INTO octo_workspace_writes(scope_key,operation_id,tenant_id,session_key,subject_key,lease_id,request_hash,store_key,reserved_bytes,state,expires_at,staged_json)
+ VALUES ('before-writes','op',7,'session','owner','lease','digest','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',123,'active',CURRENT_TIMESTAMP,'[]')`
 	exec(write)
+	count("SELECT COUNT(*) FROM octo_workspace_writes WHERE landed_bytes=0 AND length(store_key)=64", 1)
+	deny("UPDATE octo_workspace_writes SET store_key=NULL")
+	deny("UPDATE octo_workspace_writes SET store_key='short'")
+	deny("UPDATE octo_workspace_writes SET landed_bytes=-1")
+	deny("UPDATE octo_workspace_writes SET landed_bytes=124")
+	exec("UPDATE octo_workspace_writes SET landed_bytes=123")
+	deny("UPDATE octo_workspace_writes SET reserved_bytes=122")
+	exec("UPDATE octo_workspace_writes SET landed_bytes=0")
 	deny(write)
 	deny("UPDATE octo_workspace_writes SET tenant_id=8")
 	deny("UPDATE octo_workspace_writes SET reserved_bytes=-1")

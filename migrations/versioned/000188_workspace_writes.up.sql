@@ -16,7 +16,9 @@ CREATE TABLE octo_workspace_writes (
     subject_key VARCHAR(64) NOT NULL,
     lease_id VARCHAR(64) NOT NULL,
     request_hash VARCHAR(64) NOT NULL,
+    store_key VARCHAR(64) NOT NULL CHECK (length(store_key) = 64),
     reserved_bytes BIGINT NOT NULL CHECK (reserved_bytes >= 0),
+    landed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (landed_bytes >= 0 AND landed_bytes <= reserved_bytes),
     state TEXT NOT NULL CHECK (state IN ('active', 'aborted', 'committed')),
     expires_at TIMESTAMPTZ NOT NULL,
     staged_json TEXT NOT NULL,
@@ -25,3 +27,4 @@ CREATE TABLE octo_workspace_writes (
 );
 CREATE INDEX idx_workspace_writes_tenant_state_expiry ON octo_workspace_writes(tenant_id, state, expires_at);
 CREATE INDEX idx_workspace_writes_state_expiry ON octo_workspace_writes(state, expires_at);
+CREATE INDEX idx_workspace_writes_store_state_expiry ON octo_workspace_writes(store_key, state, expires_at);
