@@ -23,8 +23,10 @@ func (p ResultPageProof) Current(ctx context.Context, k *types.Knowledge, c *typ
 	if c == nil || !types.IsCurrentReferenceDocument(k) {
 		return false
 	}
-	ref := &types.SearchResult{ID: p.ID, KnowledgeID: p.KnowledgeID, KnowledgeBaseID: p.KnowledgeBaseID,
-		ContentRevision: p.ContentRevision, Content: c.Content}
+	ref := &types.SearchResult{
+		ID: p.ID, KnowledgeID: p.KnowledgeID, KnowledgeBaseID: p.KnowledgeBaseID,
+		ContentRevision: p.ContentRevision, Content: c.Content,
+	}
 	if !types.MatchesReferenceChunk(k, c, ref) {
 		return false
 	}
