@@ -160,6 +160,18 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: err.Error()}, err
 	}
+	if revision, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if !currentIMDocument(ctx, knowledge) {
+			return &types.ToolResult{Success: false, Error: "document unavailable"}, nil
+		}
+		if chunk != nil {
+			chunk = imTextChunk(knowledge, chunk)
+			if chunk == nil {
+				return &types.ToolResult{Success: false, Error: "chunk unavailable"}, nil
+			}
+		}
+		knowledge = imTextDocument(knowledge, revision)
+	}
 
 	var matchers []*regexp.Regexp
 	switch {
@@ -233,6 +245,9 @@ func (t *ReadDocumentTool) listChunks(
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list chunks: %w", err)
+	}
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		chunks = imTextPage(knowledge, chunks)
 	}
 	return chunks, total, nil
 }
@@ -349,6 +364,9 @@ func (t *ReadDocumentTool) readAroundChunk(
 			return &types.ToolResult{
 				Success: false, Error: fmt.Sprintf("failed to list neighbouring chunks: %v", err),
 			}, err
+		}
+		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			neighbours = imTextPage(knowledge, neighbours)
 		}
 		rows = rows[:0]
 		placed := false
