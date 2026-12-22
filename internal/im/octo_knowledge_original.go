@@ -3,13 +3,53 @@ package im
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness"
-
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+const privateOriginalKey = "octo_private_original"
+
+// ProtectPrivateOriginal freezes the reply audience before durable queueing.
+// It only narrows output. It cannot request delivery, select a tool or grant access.
+func (m *IncomingMessage) ProtectPrivateOriginal(scope *ExecutionScope) {
+	if m == nil || m.Extra == nil {
+		return
+	}
+	delete(m.Extra, privateOriginalKey)
+	if m.privateOriginal(scope) {
+		m.Extra[privateOriginalKey] = "1"
+	}
+}
+
+// PrivateOriginalReply applies to every group frame, including retries.
+func (m *IncomingMessage) PrivateOriginalReply() bool {
+	return m != nil && m.ChatType == ChatTypeGroup && (m.Extra[privateOriginalKey] == "1" || m.privateOriginal(m.executionScope))
+}
+
+func (m *IncomingMessage) privateOriginal(scope *ExecutionScope) bool {
+	if m.ChatType != ChatTypeGroup || scope == nil || scope.OpenOriginals == "" {
+		return false
+	}
+	text := strings.ToLower(strings.Join(strings.Fields(imNativeQuestion(m)), ""))
+	if strings.HasPrefix(text, "/") {
+		return false
+	}
+	for _, s := range []string{"只发给我", "私发给我", "私信给我", "只发我", "单独发给我", "私發給我", "tomeprivately", "sendprivately", "仅发给我", "不要发到群", "不要在群里发", "发给@", "發給@"} {
+		if strings.Contains(text, s) {
+			return true
+		}
+	}
+	for _, s := range []string{"原件", "原文件", "原檔", "附件", "original", "文件", "文档"} {
+		if strings.Contains(text, s) && (strings.Contains(text, "私发") || strings.Contains(text, "私信") || strings.Contains(text, "私聊") || strings.Contains(text, "私發") || strings.Contains(text, "privately") || strings.Contains(text, "仅本人")) {
+			return true
+		}
+	}
+	return false
+}
 
 // Only the verified DM may display original metadata until the service
 // has a separate explicit audience grant. Message text cannot widen it.
@@ -40,6 +80,7 @@ type knowledgeOriginalSender interface {
 }
 
 type (
+	privateOriginalTurn    struct{}
 	knowledgeDeliveryKey   struct{}
 	knowledgeDeliveryState struct {
 		mu       sync.Mutex

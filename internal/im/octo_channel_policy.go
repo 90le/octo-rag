@@ -96,6 +96,9 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		stage.mu.Unlock()
 	}
+	if private, _ := ctx.Value(privateOriginalTurn{}).(bool); private {
+		return "此请求仅限私聊交付，请在私聊核对结果。"
+	}
 	if completed {
 		plan, e := currentTeamPlan(ctx)
 		if e != nil {

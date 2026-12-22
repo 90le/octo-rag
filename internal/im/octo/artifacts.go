@@ -211,6 +211,9 @@ func (a *Adapter) sendGeneratedFile(
 	contentType string,
 	authorize func() error,
 ) (resultErr error) {
+	if in.PrivateOriginalReply() {
+		return im.ErrScopeDenied
+	}
 	if in == nil || len(data) == 0 || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
 		return a.fileFailure(ctx, in, "invalid_file", nil)
 	}

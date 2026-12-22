@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -33,6 +34,7 @@ func (s *originalStage) Write(data []byte) (int, error) {
 // resolve an address from model output. Unsupported forms need clarification.
 type originalOrder struct {
 	channelKind string
+	groupID     string
 	direct      bool
 	label       string
 	name        string
@@ -84,6 +86,16 @@ func parseOriginalOrder(raw, name string, dm bool) (originalOrder, bool) {
 			case "只发给我", "只私发给我", "仅私发给我", "私发给我", "私信给我", "只发我", "单独发给我", "只私發給我":
 				order.direct = true
 				return order, true
+			}
+			for _, prefix := range []string{"发到内部群[", "发送到内部群["} {
+				if strings.HasPrefix(tail, prefix) && strings.HasSuffix(tail, "]") {
+					id := strings.TrimSuffix(strings.TrimPrefix(tail, prefix), "]")
+					if _, err := wire.ParseScope(id, 2); err != nil || id == "." || id == ".." || strings.ContainsAny(id, "[]@") {
+						return originalOrder{}, false
+					}
+					order.groupID = id
+					return order, true
+				}
 			}
 			for _, prefix := range []string{"发给", "发送给", "發給", "私发给"} {
 				if strings.HasPrefix(tail, prefix) {
@@ -144,7 +156,17 @@ func (a *Adapter) originalTarget(ctx context.Context, in *im.IncomingMessage, or
 	}
 	target := *in
 	target.Extra = map[string]string{}
-	if order.direct {
+	if order.groupID != "" {
+		// The native group ID is taken only from the user's whole instruction.
+		// Never quote a different conversation, even when the sender is a member.
+		target.ChatType = im.ChatTypeGroup
+		target.ChatID = order.groupID
+		target.ThreadID = ""
+		target.Quote = nil
+		target.Extra["octo_channel_type"] = "2"
+		target.Extra["octo_channel_id"] = order.groupID
+		target.Extra["octo_group_id"] = order.groupID
+	} else if order.direct {
 		uid := a.recipientUID(ctx, in, order.label)
 		if uid == "" || uid == a.uid {
 			return nil, im.ErrScopeDenied
@@ -167,7 +189,7 @@ func (a *Adapter) originalTarget(ctx context.Context, in *im.IncomingMessage, or
 	return &target, nil
 }
 
-func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.IncomingMessage, order originalOrder, ref types.KnowledgeOriginalRef) error {
+func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.IncomingMessage, text string, order originalOrder, ref types.KnowledgeOriginalRef) error {
 	if ctx.Err() != nil || a.db == nil || ref.TenantID != a.tenantID || ref.PolicyRevision == "" || ref.Kind != "original" {
 		return im.ErrScopeDenied
 	}
@@ -180,21 +202,11 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 		return im.ErrScopeDenied
 	}
 	// Establish uniqueness independently of model-selected document IDs.
-	var names []string
-	if err := a.db.WithContext(ctx).Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id IN ?", a.tenantID, ref.PolicyRevision, source.KnowledgeBaseIDs).Pluck("name", &names).Error; err != nil {
+	if !a.uniqueOriginal(ctx, source, text, in.ChatType == im.ChatTypeDirect, order, ref) {
 		return im.ErrScopeDenied
 	}
-	matches := 0
-	for _, name := range names {
-		if strings.EqualFold(name, order.name) || strings.EqualFold(strings.TrimSuffix(name, path.Ext(name)), order.name) {
-			matches++
-		}
-	}
-	if matches != 1 {
-		return im.ErrScopeDenied
-	}
-	if order.direct {
-		if a.recipientUID(ctx, in, order.label) != target.UserID {
+	if order.direct || order.groupID != "" {
+		if order.direct && a.recipientUID(ctx, in, order.label) != target.UserID {
 			return im.ErrScopeDenied
 		}
 		dest, err := a.AuthorizeExecution(ctx, nil, target)
@@ -205,10 +217,37 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 	return nil
 }
 
+func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope, text string, dm bool, order originalOrder, ref types.KnowledgeOriginalRef) bool {
+	rows, err := a.db.WithContext(ctx).Table("octo_open_knowledge_files").
+		Select("knowledge_base_id, knowledge_id, resource_id, revision, sha256, name").
+		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id IN ? AND resource_id <> '' AND sha256 <> ''", a.tenantID, ref.PolicyRevision, source.KnowledgeBaseIDs).Rows()
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var f octointegration.OpenFile
+		if rows.Scan(&f.KnowledgeBaseID, &f.KnowledgeID, &f.ResourceID, &f.Revision, &f.SHA256, &f.Name) != nil {
+			return false
+		}
+		name := f.DistributionName()
+		candidate, ok := parseOriginalOrder(text, name, dm)
+		if !ok {
+			continue
+		}
+		if found || candidate != order || name != ref.Name || f.KnowledgeBaseID != ref.KnowledgeBaseID || f.KnowledgeID != ref.KnowledgeID || f.ResourceID != ref.ResourceID || f.Revision != ref.SourceRevision || f.SHA256 != ref.SourceSHA256 {
+			return false
+		}
+		found = true
+	}
+	return found && rows.Err() == nil
+}
+
 // DeliverKnowledgeOriginal uses the existing native upload, delivery journal
 // and receipt flow. The caller can only pass a turn-bound opaque reference.
 func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingMessage, selection string) (octobusiness.SessionArtifactResult, error) {
-	denied := octobusiness.SessionArtifactResult{Message: "未发送。请核对唯一的文件名、版本和内部收件范围。"}
+	denied := octobusiness.SessionArtifactResult{Message: "未发送。请核对唯一的文件名、版本和内部收件范围。其他群需指定已授权的内部群[群ID]，不能按群名转发。"}
 	p, ok := octobusiness.PrincipalFromContext(ctx)
 	if !ok || in == nil || !p.AllowOriginalDelivery || p.Console || in.Platform != Platform || p.Validate == nil || p.MessageID != in.MessageID || p.UserID != in.UserID || p.ChannelID != a.channelID || p.TenantID != a.tenantID || in.MessageType != im.MessageTypeText {
 		return denied, nil
@@ -239,7 +278,7 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 	}
 	frozen, _ := json.Marshal([]any{ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID, ref.SourceRevision, ref.SourceSHA256, in.UserID})
 	ctx = context.WithValue(ctx, frozenOriginalKey{}, string(frozen))
-	err = a.sendGeneratedFile(ctx, target, ref.Name, stage.Bytes(), "", func() error { return a.verifyOriginalOrder(ctx, in, target, order, ref) })
+	err = a.sendGeneratedFile(ctx, target, ref.Name, stage.Bytes(), "", func() error { return a.verifyOriginalOrder(ctx, in, target, text, order, ref) })
 	if err != nil {
 		var failure *fileFailure
 		if errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown" {

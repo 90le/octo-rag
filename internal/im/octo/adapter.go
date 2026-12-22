@@ -278,7 +278,17 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	return a.sendReply(ctx, in, reply, 0)
 }
 
+const privateOriginalReceipt = "此请求仅限私聊交付，请在私聊核对结果。"
+
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
+	private := in.PrivateOriginalReply()
+	if private {
+		if reply != nil && reply.IsStreaming && !reply.IsFinal {
+			return nil
+		}
+		reply = &im.ReplyMessage{Content: privateOriginalReceipt, IsFinal: true}
+		cut = 0
+	}
 	if receipt, ok := ctx.Value(relayReceiptKey{}).(*string); ok {
 		return a.sendRelayReceipt(ctx, in, reply, cut, receipt)
 	}
@@ -319,7 +329,11 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		if err != nil {
 			return err
 		}
-		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, octobusiness.EncodedQualityTurn(ctx), parts.cut)
+		var quality string
+		if !private {
+			quality = octobusiness.EncodedQualityTurn(ctx)
+		}
+		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, parts.cut)
 		if err != nil || !send {
 			return err
 		}
@@ -337,7 +351,7 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		).Error; err != nil {
 			return err
 		}
-		if a.business != nil {
+		if a.business != nil && !private {
 			copyMsg := *in
 			copyMsg.Extra = make(map[string]string, len(in.Extra))
 			for key, value := range in.Extra {
@@ -376,7 +390,7 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 	}
 
 	payload, text := nativeReplyPayload(in, kind, text)
-	if contacts {
+	if contacts && !in.PrivateOriginalReply() {
 		a.contactEntities(ctx, in, text, payload)
 	}
 	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
@@ -400,6 +414,9 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 }
 
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {
+	if in.PrivateOriginalReply() {
+		return map[string]any{"type": 1, "content": privateOriginalReceipt}, privateOriginalReceipt
+	}
 	payload := map[string]any{"type": 1}
 	if kind != 1 {
 		label := "@" + in.UserName

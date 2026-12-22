@@ -28,6 +28,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		}
 		return answerevidence.WithContract(ctx, imQuestionText(req.msg))
 	}
+	if req.msg.PrivateOriginalReply() {
+		ctx = context.WithValue(ctx, privateOriginalTurn{}, true)
+	}
 	principal := func(current *ExecutionScope) octobusiness.Principal {
 		text := req.msg.Content
 		// A mention label is display text only. Removing the exact Bot label
@@ -89,7 +92,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			octobusiness.ExplicitlyProhibitsFileDelivery(p.MessageText)
 		ctx = context.WithValue(ctx, imSaveOnlyKey{}, octobusiness.WantsFileSaveOnly(question))
 		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
-			if prohibitSend {
+			if prohibitSend || req.msg.PrivateOriginalReply() {
 				return octobusiness.ErrDenied
 			}
 			if plan, err := currentTeamPlan(callCtx); err != nil || plan != nil {

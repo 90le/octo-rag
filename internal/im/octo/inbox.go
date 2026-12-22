@@ -83,6 +83,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 		}
 		return err
 	}
+	msg.ProtectPrivateOriginal(scope)
 	// Progress and relay replies use the immutable intake snapshot, before
 	// the IM service enriches the name. Keep the UID only for addressing.
 	if scope != nil && msg.ChatType == im.ChatTypeGroup && msg.UserName == msg.UserID {
