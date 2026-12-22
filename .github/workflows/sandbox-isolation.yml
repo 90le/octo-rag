@@ -159,9 +159,9 @@ jobs:
           export OCTO_TEST_WORKSPACE_CORPUS="$PWD/.scratch/v140-fixtures"
           workspace_results="$RUNNER_TEMP/workspace-turn.jsonl"
           export OCTO_TEST_WORKSPACE_REPORT="$RUNNER_TEMP/workspace-cost.json"
-          go test -json -p 2 -tags sqlite_fts5 -run '^TestWorkspaceTurn(IncrementalCost|RestoreAndReconcile|FencesAndCleanup|QuotaAndStaleWriter)$' \
+          go test -json -p 2 -tags sqlite_fts5 -run '^TestWorkspaceTurn(IncrementalCost|RestoreAndReconcile|FencesAndCleanup|QuotaAndStaleWriter|SharedStorage|DetachedMaintenance)$' \
             -count=1 -timeout 10m ./internal/application/service | tee "$workspace_results"
-          for suffix in IncrementalCost RestoreAndReconcile FencesAndCleanup QuotaAndStaleWriter; do
+          for suffix in IncrementalCost RestoreAndReconcile FencesAndCleanup QuotaAndStaleWriter SharedStorage DetachedMaintenance; do
             jq -es --arg name "TestWorkspaceTurn$suffix" 'any(.[]; .Action == "pass" and .Test == $name)' "$workspace_results"
           done
           jq -es 'all(.[]; .Action != "skip")' "$workspace_results"
