@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      dmHint: '未配置私聊知识库且没有生效的内部开放范围时，机器人不回答知识问题。',
+      original: '原始私聊配置',
+      effective: '实际生效的内部范围',
+      emptyIntersection: '渠道与所选知识库没有交集，请调整选择或移除渠道。',
+      clear: '清空全部库与渠道',
+      disable: '确认停用全部内部开放范围，原渠道配置不变。',
+      lastPublished: '上次发布的渠道范围',
+      allFiles: '全工作区发布清单变更（不代表每个渠道可用）',
       textOnly: '仅正文，不能分发原件',
       scopeHint: '指定知识库的智能体仅使用所选范围的交集。未配置或已关闭知识库的智能体不会自动启用。',
       title: '内部开放知识库',

@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import { copyPolicy, fileDiff, sameChannel, type OpenSnapshot } from './openKnowledge'
+import { copyPolicy, effectiveChannels, fileDiff, sameChannel, type OpenSnapshot } from './openKnowledge'
 
 const channel = { channel_id: 'c', agent_id: 'a', account_id: 'account', bot_uid: 'bot' }
 const initial: OpenSnapshot = {
   revision: 'r1', channels: [], knowledge_base_ids: [],
   available_libraries: [{ id: 'kb', name: 'Library' }],
-  available_channels: [{ ...channel, name: 'Channel', scopes: [{ id: 's', name: 'Scope' }] }],
+  available_channels: [{ ...channel, name: 'Channel', scopes: [{ id: 's', name: 'Scope' }],
+    eligible_knowledge_base_ids: ['kb'], effective_knowledge_base_ids: ['kb'] }],
   files: [],
 }
 
-function open(t: TestContext, read = async () => ({ success: true, data: initial })) {
+function open(t: TestContext, read = async () => ({ success: true, data: initial }), granted = ['kb']) {
   const previews: any[] = []
   const writes: any[] = []
   const panel = fixture(t).component(new URL('./OctoOpenKnowledge.vue', import.meta.url), {
@@ -21,7 +22,8 @@ function open(t: TestContext, read = async () => ({ success: true, data: initial
       readOpenPolicy: read,
       previewOpenPolicy: async (policy: OpenSnapshot) => {
         previews.push(policy)
-        return { success: true, data: { ...initial, ...policy, preview_token: 'preview' } }
+        return { success: true, data: { ...initial, ...policy, preview_token: 'preview',
+          available_channels: initial.available_channels.map(ch => ({ ...ch, effective_knowledge_base_ids: granted })) } }
       },
       applyOpenPolicy: async (policy: OpenSnapshot, token: string) => {
         writes.push({ policy, token })
@@ -95,4 +97,53 @@ test('an old tenant response cannot reopen a disposed panel', async t => {
   close()
   await flush()
   assert.equal(vm.draft, undefined)
+})
+
+test('each audience preview is filtered by the actual returned intersection', () => {
+  const policy = { ...channel, private: true, scope_ids: [], employee_uids: ['alice'] }
+  const file = { knowledge_base_id: 'kb', knowledge_id: 'id', sha256: '', name: 'A', revision: 'v1', resource_id: '' }
+  const snapshot = { ...initial, knowledge_base_ids: ['kb', 'other'],
+    channels: [policy, { ...policy, channel_id: 'b' }],
+    available_channels: [...initial.available_channels, { ...initial.available_channels[0], channel_id: 'b', effective_knowledge_base_ids: ['other'] }],
+    files: [file, { ...file, knowledge_base_id: 'other', name: 'B' }] }
+  const views = effectiveChannels(snapshot)
+  assert.deepEqual(views.map(v => v.files.map(f => f.name)), [['A'], ['B']])
+  assert.equal(views[0].files[0].sha256, '')
+  assert.equal(effectiveChannels({ ...snapshot, available_channels: [] })[0].valid, false)
+})
+
+test('clearing only libraries is invalid; full disable requires a fresh preview', async t => {
+  const { vm, previews } = open(t, async () => ({ success: true, data: {
+    ...initial, knowledge_base_ids: ['kb'], channels: [{ ...channel, scope_ids: ['s'], private: false, employee_uids: ['alice'] }],
+  } }))
+  vm.start()
+  await flush()
+  vm.draft.knowledge_base_ids = []
+  assert.equal(vm.invalid, true)
+  vm.confirmed = true
+  await vm.review()
+  assert.equal(previews.length, 0)
+  vm.clearAll()
+  assert.equal(vm.confirmed, false)
+  assert.equal(vm.disabling, true)
+  vm.confirmed = true
+  await vm.review()
+  assert.equal(previews[0].knowledge_base_ids.length, 0)
+  assert.equal(previews[0].channels.length, 0)
+})
+
+test('a server-side loss of eligible libraries prevents saving a preview token', async t => {
+  const { vm, writes } = open(t, undefined, [])
+  vm.start()
+  await flush()
+  vm.toggle(channel)
+  vm.draft.knowledge_base_ids.push('kb')
+  vm.draft.channels[0].private = true
+  vm.draft.channels[0].roster = 'alice'
+  vm.confirmed = true
+  await vm.review()
+  assert.equal(vm.uncertain, true)
+  assert.equal(vm.preview, undefined)
+  await vm.save()
+  assert.equal(writes.length, 0)
 })

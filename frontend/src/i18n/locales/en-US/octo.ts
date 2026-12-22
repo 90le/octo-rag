@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      dmHint: 'Knowledge answers require a direct-message library or an effective internal scope.',
+      original: 'Original DM settings',
+      effective: 'Effective internal scope',
+      emptyIntersection: 'No selected library is eligible for this channel. Adjust the selection or remove the channel.',
+      clear: 'Clear all libraries and channels',
+      disable: 'Disable all internal sharing while keeping the original channel settings.',
+      lastPublished: 'Previously published channel scope',
+      allFiles: 'Workspace publication changes (availability varies by channel)',
       textOnly: 'Text only. Original unavailable for sharing.',
       scopeHint: 'Agents limited to specific libraries use only the overlap. Disabled or unconfigured agents remain excluded.',
       title: 'Internal knowledge sharing',

@@ -26,7 +26,12 @@ export interface SourceFile {
 export interface OpenSnapshot extends OpenPolicy {
   files: SourceFile[]
   available_libraries: Named[]
-  available_channels: (ChannelKey & { name: string; scopes: Named[] })[]
+  available_channels: (ChannelKey & {
+    name: string
+    scopes: Named[]
+    eligible_knowledge_base_ids?: string[] | null
+    effective_knowledge_base_ids?: string[] | null
+  })[]
   preview_token?: string
 }
 
@@ -37,6 +42,21 @@ export function sameChannel(a: ChannelKey, b: ChannelKey) {
 
 export function uniqueUIDs(raw: string) {
   return [...new Set(raw.trim().split(/[\s,，]+/).filter(Boolean))]
+}
+
+// Never infer effective visibility from the requested tenant-wide list.
+export function effectiveChannels(snapshot: OpenSnapshot) {
+  return (snapshot.channels ?? []).map(ch => {
+    const option = snapshot.available_channels?.find(item => sameChannel(item, ch))
+    const ids = option?.effective_knowledge_base_ids ?? []
+    const libraries = ids.filter(id => snapshot.knowledge_base_ids?.includes(id))
+    return {
+      channel: ch,
+      libraries,
+      valid: libraries.length > 0 && libraries.length === ids.length,
+      files: (snapshot.files ?? []).filter(file => libraries.includes(file.knowledge_base_id)),
+    }
+  })
 }
 
 // Explicit fields keep preview-only file names and tokens out of subsequent drafts.

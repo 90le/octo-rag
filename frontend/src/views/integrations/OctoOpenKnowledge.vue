@@ -40,10 +40,16 @@
             <p v-else role="alert">{{ t('octoWorkspace.openKnowledge.stale') }}</p>
           </section>
         </fieldset>
-        <p v-if="invalid" role="alert">{{ t('octoWorkspace.openKnowledge.invalid') }}</p>
+        <p v-if="emptyIntersections.length" role="alert">
+          {{ t('octoWorkspace.openKnowledge.emptyIntersection') }} · {{ emptyIntersections.join(' / ') }}
+        </p>
+        <p v-else-if="invalid" role="alert">{{ t('octoWorkspace.openKnowledge.invalid') }}</p>
+        <t-button variant="outline" :disabled="busy || uncertain" @click="clearAll">
+          {{ t('octoWorkspace.openKnowledge.clear') }}
+        </t-button>
         <label class="warning">
           <input v-model="confirmed" type="checkbox" :disabled="busy || uncertain || invalid">
-          {{ t('octoWorkspace.openKnowledge.confirm') }}
+          {{ disabling ? t('octoWorkspace.openKnowledge.disable') : t('octoWorkspace.openKnowledge.confirm') }}
         </label>
         <section v-if="preview && diff" aria-live="polite">
           <h3>{{ t('octoWorkspace.openKnowledge.preview') }}</h3>
@@ -51,6 +57,21 @@
           <p>{{ summary(saved) }}</p>
           <p>{{ t('octoWorkspace.openKnowledge.after') }}</p>
           <p>{{ summary(preview) }}</p>
+          <div v-for="group in audiences" :key="group.title">
+            <h4>{{ group.title }}</h4>
+            <p v-if="!group.items.length">—</p>
+            <details v-for="item in group.items" :key="item.channel.channel_id" open>
+              <summary>{{ channelName(item.channel) }} · {{ item.channel.bot_uid }} ({{ item.files.length }})</summary>
+              <p>{{ item.valid ? libraryNames(item.libraries) : t('octoWorkspace.openKnowledge.stale') }}</p>
+              <ul>
+                <li v-for="file in item.files" :key="JSON.stringify(file)">
+                  {{ file.name }} · {{ file.knowledge_base_id }} · {{ file.knowledge_id }}
+                  <code>{{ file.sha256 || t('octoWorkspace.openKnowledge.textOnly') }}</code>
+                </li>
+              </ul>
+            </details>
+          </div>
+          <h4>{{ t('octoWorkspace.openKnowledge.allFiles') }}</h4>
           <details v-for="(files, kind) in diff" :key="kind">
             <summary>{{ diffLabels[kind] }} ({{ files.length }})</summary>
             <ul>
@@ -79,7 +100,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { applyOpenPolicy, previewOpenPolicy, readOpenPolicy } from '@/api/openKnowledge'
-import { copyPolicy, fileDiff, sameChannel, uniqueUIDs } from './openKnowledge'
+import { copyPolicy, effectiveChannels, fileDiff, sameChannel, uniqueUIDs } from './openKnowledge'
 import type { Audience, ChannelKey, Named, OpenPolicy, OpenSnapshot } from './openKnowledge'
 
 const { t } = useI18n()
@@ -109,9 +130,28 @@ function includeMissing(rows: Named[], ids: string[]) {
 }
 const libraries = computed(() => includeMissing(saved.value?.available_libraries ?? [], saved.value?.knowledge_base_ids ?? []))
 const scopeOptions = (ch: Audience) => includeMissing(findChannel(ch)?.scopes ?? [], ch.scope_ids)
+const disabling = computed(() => !draft.value?.channels.length && !draft.value?.knowledge_base_ids.length)
+const emptyIntersections = computed(() => (draft.value?.channels ?? []).filter(ch => {
+  const option = findChannel(ch)
+  return option && !option.eligible_knowledge_base_ids?.some(id => draft.value?.knowledge_base_ids.includes(id))
+}).map(channelName))
+const audiences = computed(() => [
+  { title: t('octoWorkspace.openKnowledge.lastPublished'), items: saved.value ? effectiveChannels(saved.value) : [] },
+  { title: t('octoWorkspace.openKnowledge.effective'), items: preview.value ? effectiveChannels(preview.value) : [] },
+])
+function libraryNames(ids: string[]) {
+  return ids.map(id => libraries.value.find(k => k.id === id)?.name || id).join(' · ')
+}
+function clearAll() {
+  if (draft.value && !busy.value && !uncertain.value) {
+    draft.value.channels = []
+    draft.value.knowledge_base_ids = []
+  }
+}
 const invalid = computed(() => {
   const policy = draft.value
-  return !policy || policy.knowledge_base_ids.some(id => !saved.value?.available_libraries?.some(k => k.id === id)) ||
+  return !policy || emptyIntersections.value.length > 0 ||
+    policy.knowledge_base_ids.some(id => !saved.value?.available_libraries?.some(k => k.id === id)) ||
     policy.channels.some(ch => !findChannel(ch) || !uniqueUIDs(ch.roster).length ||
       (!ch.private && !ch.scope_ids.length) || ch.scope_ids.some(id => !findChannel(ch)?.scopes?.some(scope => scope.id === id)))
 })
@@ -177,6 +217,13 @@ async function review() {
   try {
     const result = await previewOpenPolicy(payload())
     if (!result.success || !result.data?.preview_token) throw new Error()
+    const groups = effectiveChannels(result.data)
+    if (groups.length !== draft.value!.channels.length || groups.some(group => !group.valid ||
+        !selected(group.channel) || group.libraries.some(id => !draft.value!.knowledge_base_ids.includes(id)))) {
+      error.value = t('octoWorkspace.openKnowledge.emptyIntersection')
+      uncertain.value = true
+      return
+    }
     if (alive) preview.value = result.data
   } catch {
     error.value = t('octoWorkspace.openKnowledge.failed')

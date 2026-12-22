@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      dmHint: '未設定私訊知識庫且沒有生效的內部開放範圍時，機器人不回答知識問題。',
+      original: '原始私訊設定',
+      effective: '實際生效的內部範圍',
+      emptyIntersection: '頻道與所選知識庫沒有交集，請調整選擇或移除頻道。',
+      clear: '清空全部知識庫與頻道',
+      disable: '確認停用全部內部開放範圍，原頻道設定不變。',
+      lastPublished: '上次發布的頻道範圍',
+      allFiles: '工作區發布清單變更（各頻道範圍可能不同）',
       textOnly: '僅正文，無法分發原件',
       scopeHint: '指定知識庫的智能體僅使用所選範圍的交集。未設定或已關閉知識庫的智能體不會自動啟用。',
       title: '內部開放知識庫',
