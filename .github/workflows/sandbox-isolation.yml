@@ -24,6 +24,7 @@ on:
       - "internal/handler/*pickup*.go"
       - "internal/im/octo/*pickup*.go"
       - "internal/im/octo/open_manual*.go"
+      - "internal/im/octo/open_pdf*.go"
       - "internal/im/octo/knowledge*.go"
       - "internal/im/octo_original*.go"
       - "internal/types/knowledge_original*.go"
@@ -155,9 +156,10 @@ jobs:
           manifest=$(python scripts/v140_fixtures.py)
           [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
           export OCTO_TEST_MANUAL_DIR="$RUNNER_TEMP/open-manual"
+          export OCTO_TEST_PDF_ENCRYPTED="$RUNNER_TEMP/encrypted.pdf"
           mkdir -p "$OCTO_TEST_MANUAL_DIR"
           python - <<'PY'
-          import json, os
+          import json, os, secrets
           from pathlib import Path
           import pymupdf
           pages = {}
@@ -167,6 +169,12 @@ jobs:
                   pages[folder] = pdf[0].get_text().strip()
           target = Path(os.environ["OCTO_TEST_MANUAL_DIR"]) / "manual-pages.json"
           target.write_text(json.dumps(pages), encoding="utf-8")
+          with pymupdf.open() as pdf:
+              pdf.new_page().insert_text((72, 72), "inaccessible test page")
+              pdf.save(os.environ["OCTO_TEST_PDF_ENCRYPTED"], encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                       owner_pw=secrets.token_hex(16), user_pw=secrets.token_hex(16))
+          with pymupdf.open(os.environ["OCTO_TEST_PDF_ENCRYPTED"]) as pdf:
+              assert pdf.needs_pass
           PY
           export OCTO_TEST_PDF_INPUT="$PWD/.scratch/v140-fixtures/open/report.pdf"
           export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
@@ -180,7 +188,9 @@ jobs:
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 7m \
             -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload|OpenManualNativeQuestion)' \
             ./internal/agent/tools ./internal/im/octo ./internal/handler | tee -a "$results"
-          for case_name in TestDockerOfficePDFPagesIntegration TestOriginalPickupNativeFlow TestOriginalPickupDownload TestOpenManualNativeQuestion; do
+          go test -json -p 2 -count=1 -tags 'docker_integration sqlite_fts5' -timeout 7m \
+            -run '^TestOpenPDFNativeQuestion$' ./internal/im/octo | tee -a "$results"
+          for case_name in TestDockerOfficePDFPagesIntegration TestOriginalPickupNativeFlow TestOriginalPickupDownload TestOpenManualNativeQuestion TestOpenPDFNativeQuestion; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
           jq -es 'any(.[]; .Action == "pass" and (.Test // "" | startswith("TestReadDocumentPDFPages")))' "$results"
