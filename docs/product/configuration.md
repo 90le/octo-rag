@@ -344,7 +344,9 @@ IM 渠道的“消息处理记录”显示最近处理与投递状态。处理�
 
 ## 工作区持久化策略预设
 
-管理员通过沙箱配置 API 的 `GET /sandbox-configs/workspace-policy/persistence` 读取当前空间配置，使用同路径 `PATCH` 保存。单套环境用 `/sandbox-configs/:id/persistence-policy`。仅支持非 Lite 管理入口。返回 `defaults`、可选的 `override` 和 Web、IM 的 `preview`。预览中的 `allowed_by_settings` 只表示配置允许，具体身份、渠道、后端和剩余容量仍须运行时复核。此阶段只保存策略，尚未启用项目文件存取。
+管理员在沙箱设置打开「工作区持久化策略」，也可进入已保存沙箱的「运行配置」选择「工作区与持久化」。两个入口分别管理空间默认值和环境收紧项。填写修改理由后选择「预览变更」，核对 Octo IM、Web 及各项上限，缩短留存时再确认。修改草案会使预览失效。冲突或结果不确定时刷新后核对，不能直接重试。配置立即独立保存，不迁移旧项目。受影响会话、超额及到期数量尚不可统计，不显示为零。新环境需先保存再设置。
+
+管理员通过沙箱配置 API 的 `GET /sandbox-configs/workspace-policy/persistence` 读取当前空间配置，使用同路径 `POST` 预览，使用 `PATCH` 保存。单套环境用 `/sandbox-configs/:id/persistence-policy`。仅支持非 Lite 管理入口。返回 `defaults`、可选的 `override` 和 Web、IM 的 `preview`。预览中的 `allowed_by_settings` 只表示配置允许，具体身份、渠道、后端和剩余容量仍须运行时复核。此阶段只保存策略，尚未启用项目文件存取。
 
 保存示例为 `{"revision":0,"reason":"设置首版策略","patch":{"enabled":true,"im":true,"web":false,"session_bytes":1073741824}}`。空间与所有环境共用一个修订号，初始为 0，冲突后重新读取并核对差异。未提交的项保持不变，传 `null` 恢复继承。空间首次使用须明确开启总开关和对应渠道。环境只能收紧。脚本已禁用时禁止执行环境内的持久化操作。
 

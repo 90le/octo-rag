@@ -18,7 +18,7 @@ func (h *SandboxConfigHandler) WorkspacePersistence(c *gin.Context) {
 		return
 	}
 	var edit *service.WorkspacePolicyEdit
-	if c.Request.Method == http.MethodPatch {
+	if c.Request.Method == http.MethodPatch || c.Request.Method == http.MethodPost {
 		edit = &service.WorkspacePolicyEdit{}
 		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
 		dec.DisallowUnknownFields()
@@ -26,6 +26,7 @@ func (h *SandboxConfigHandler) WorkspacePersistence(c *gin.Context) {
 			_ = c.Error(apperrors.NewBadRequestError("invalid persistence policy request"))
 			return
 		}
+		edit.PreviewOnly = c.Request.Method == http.MethodPost
 	}
 	data, err := h.service.WorkspacePolicySettings(c.Request.Context(), sandboxConfigTenantID(c), c.Param("id"), edit)
 	if err != nil {

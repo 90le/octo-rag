@@ -251,7 +251,7 @@ IM 私聊可直接输入 `/new`，Octo 群与子区请先原生提及机器人�
 
 ### 会话工作区策略
 
-[持久化策略预设](configuration.md#工作区持久化策略预设)由 [TenantSandboxConfigService](../../internal/application/service/workspace_policy.go) 计算。独立表 `workspace_policies` 按租户保存一个带修订号的策略文档，条件写入同时保护全局默认和环境收紧项。无记录时默认关闭，读取失败不能复用过期决策。借用配置时 Web 必须同时满足会话与配置所属空间的约束，IM 只允许本空间。配置预览不代表授权或预留。后续项目执行端还需提供实时授权、隔离证明、容量及停止状态。本次没有启用项目恢复、写入或清理。
+[持久化策略预设](configuration.md#工作区持久化策略预设)由 [TenantSandboxConfigService](../../internal/application/service/workspace_policy.go) 计算。独立表 `workspace_policies` 按租户保存一个带修订号的策略文档，条件写入同时保护全局默认和环境收紧项。无记录时默认关闭，读取失败不能复用过期决策。借用配置时 Web 必须同时满足会话与配置所属空间的约束，IM 只允许本空间。全空间和命名环境的预览复用同一策略计算，预览请求只计算草案，不推进修订或改变配置。后端类型取已保存的环境，Octo IM 仅支持 Docker。配置预览不代表授权或预留。后续项目执行端还需提供实时授权、隔离证明、容量及停止状态。本次没有启用项目恢复、写入或清理。
 
 ## 技能和协作的执行边界
 

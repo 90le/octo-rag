@@ -256,3 +256,33 @@ func TestWorkspacePolicyConcurrentSave(t *testing.T) {
 		require.Equal(t, revision+1, v.Revision)
 	}
 }
+
+func TestWorkspacePolicyPreviewDoesNotSave(t *testing.T) {
+	s, repo := workspacePolicyDB(t)
+	admin := workspacePolicyCtx(7, types.TenantRoleAdmin)
+	edit := policyPatch(0, `{"enabled":true,"im":true,"web":true,"idle_days":5,"file_bytes":123}`)
+	edit.PreviewOnly = true
+	view, err := s.WorkspacePolicySettings(admin, 7, "", edit)
+	require.NoError(t, err)
+	require.True(t, view.ShorterRetention)
+	require.True(t, view.Preview["im"].Allowed)
+	require.Equal(t, int64(123), view.Preview["im"].Limits["file_bytes"])
+	require.Equal(t, "workspace", view.Preview["web"].Sources["file_bytes"])
+	current, err := s.WorkspacePolicySettings(admin, 7, "", nil)
+	require.NoError(t, err)
+	require.Zero(t, current.Revision)
+	require.Nil(t, current.Defaults.Enabled)
+	require.False(t, current.Preview["im"].Allowed)
+	_, err = s.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleViewer), 7, "", edit)
+	require.Error(t, err)
+	_, err = s.WorkspacePolicySettings(admin, 7, "", policyPatch(0, `{"enabled":true,"web":true,"im":true}`))
+	require.NoError(t, err)
+	_, err = s.WorkspacePolicySettings(admin, 7, "", edit)
+	require.Error(t, err)
+	repo.entity.Config.SandboxType = "e2b"
+	current, err = s.WorkspacePolicySettings(admin, 7, "cfg", nil)
+	require.NoError(t, err)
+	require.Equal(t, "e2b", current.Backend)
+	require.Equal(t, "backend", current.Preview["im"].DeniedBy)
+	require.True(t, current.Preview["web"].Allowed)
+}

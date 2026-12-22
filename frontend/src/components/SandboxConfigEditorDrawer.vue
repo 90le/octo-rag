@@ -748,6 +748,7 @@
           </div>
         </template>
       </section>
+      <WorkspacePolicyEditor v-if="visible && currentStepKey === 'runtime' && effectiveRecord?.id" :config-id="effectiveRecord.id" />
     </t-form>
 
     <div
@@ -782,6 +783,7 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
+import WorkspacePolicyEditor from '@/components/settings/WorkspacePolicyEditor.vue'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'

@@ -59,6 +59,7 @@
       </div>
     </div>
 
+    <WorkspacePolicyEditor :key="String(workspaceScriptsDisabled)" />
     <div class="sandbox-tabs-row">
       <t-tabs v-model="activeType" class="sandbox-type-tabs">
         <t-tab-panel value="all">
@@ -267,6 +268,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import SandboxConfigEditorDrawer from '@/components/SandboxConfigEditorDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
+import WorkspacePolicyEditor from '@/components/settings/WorkspacePolicyEditor.vue'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
 import { useConfirmDelete } from '@/components/settings/useConfirmDelete'
 import { getSession } from '@/api/chat/index'
