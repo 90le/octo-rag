@@ -783,6 +783,9 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 					publish(g, m, v)
 					continue
 				}
+				if g.ExecutionPolicy != nil && (g.ParentOwner == "" || (!now.Before(g.ParentLease) && g.ParentWait == nil)) {
+					continue
+				}
 				if v.Paused || running >= r.groupLimit(g) || len(work) == capacity || r.admission(g) != nil {
 					continue
 				}
@@ -866,7 +869,7 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 						return e
 					}
 					v := current(m)
-					if v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
+					if !g.claimCurrent(w, time.Now()) || v.ID != w.Run.ID || v.Owner != w.Run.Owner || v.State != "running" || time.Now().After(v.Lease) {
 						return ErrConflict
 					}
 					now := time.Now()
@@ -949,7 +952,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		v := current(m)
 		now := time.Now()
-		if v.ID != w.Run.ID || !now.Before(v.Lease) || !r.canAccess(g) {
+		if !g.claimCurrent(w, now) || v.ID != w.Run.ID || !now.Before(v.Lease) || !r.canAccess(g) {
 			return ErrConflict
 		}
 		retrySafe := !result.Uncertain && !v.ToolStarted && v.PromptID == "" && !result.Suspended
@@ -1075,7 +1078,7 @@ func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 	}
 	v := current(m)
 	now := time.Now()
-	if g.Status != "active" || !r.canAccess(g) || g.Rebinding || g.deadlineReached(now) || localParentExpired(g, now) || m.ID != w.Member.ID ||
+	if !g.claimCurrent(w, now) || g.Status != "active" || !r.canAccess(g) || g.Rebinding || g.deadlineReached(now) || localParentExpired(g, now) || m.ID != w.Member.ID ||
 		v == nil || v.State != "running" || v.Owner == "" ||
 		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || v.expired(now) {
 		return nil, ErrConflict

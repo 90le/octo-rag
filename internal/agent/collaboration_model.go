@@ -114,13 +114,18 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 
 func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry bool) (int, error) {
 	var bound int64
+	var rate types.ModelRate
 	if e.config != nil {
 		bound = e.config.ModelTokenBound
+		rate = e.config.ModelRate
 	}
 	if alt, ok := model.(interface{ TeamTokenBound() int64 }); ok {
 		bound = alt.TeamTokenBound()
 	}
-	return e.modelBudget.ReserveBound(ctx, model.GetModelID(), entry, bound)
+	if alt, ok := model.(interface{ TeamModelRate() types.ModelRate }); ok {
+		rate = alt.TeamModelRate()
+	}
+	return e.modelBudget.ReservePriced(ctx, model.GetModelID(), entry, bound, rate)
 }
 
 func (e *AgentEngine) teamIterationLimit() int {
@@ -198,6 +203,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 			if e.config != nil {
 				cfg := *e.config
 				cfg.ModelTokenBound = 0
+				cfg.ModelRate = types.ModelRate{}
 				e.config = &cfg
 			}
 			e.chatModel = model

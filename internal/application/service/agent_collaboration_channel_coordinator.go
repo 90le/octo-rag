@@ -195,6 +195,7 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	}
 	coordinator.ModelMaxOutputTokens = modelruntime.ModelMaxOutputTokens(info)
 	coordinator.ModelTokenBound = teamTokenBound(info)
+	coordinator.ModelRate = teamModelRate(info)
 	return c.run(ctx, model, planner, &coordinator, teamFallbacks(ctx, session, modelID, c.check)...)
 }
 
@@ -280,8 +281,8 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 		Temperature:   planner.Config.Temperature, Thinking: planner.Config.Thinking, ReasoningEffort: planner.Config.ReasoningEffort,
 		AllowedTools: registry.ListTools(), UseCustomSystemPrompt: true, MCPSelectionMode: "none",
 		MaxCompletionTokens: parent.MaxCompletionTokens, MaxContextTokens: parent.MaxContextTokens, ModelMaxOutputTokens: parent.ModelMaxOutputTokens,
-		ModelTokenBound: parent.ModelTokenBound,
-		LLMCallTimeout:  parent.LLMCallTimeout, SystemPrompt: planner.Config.SystemPrompt + "\n" + teamPlannerInstructions,
+		ModelTokenBound: parent.ModelTokenBound, ModelRate: parent.ModelRate,
+		LLMCallTimeout: parent.LLMCallTimeout, SystemPrompt: planner.Config.SystemPrompt + "\n" + teamPlannerInstructions,
 	}
 	session := uuid.NewString()
 	engine := agent.NewAgentEngine(cfg, model, registry, nil, nil, nil, session, cfg.SystemPrompt)

@@ -49,8 +49,9 @@ type ModelBudget struct {
 
 // ModelAttempt is private accounting. Missing provider usage is unknown.
 type ModelAttempt struct {
-	Ticket         string `json:",omitempty"`
-	ReservedTokens int64  `json:",omitempty"`
+	Rate           types.ModelRate `json:",omitzero"`
+	Ticket         string          `json:",omitempty"`
+	ReservedTokens int64           `json:",omitempty"`
 	ModelID        string
 	Usage          *Usage
 	Finished       bool
@@ -171,6 +172,11 @@ func (b *ModelBudget) ReserveContext(ctx context.Context, modelID string, entry 
 
 // ReserveBound charges one provider start, including retries and summaries.
 func (b *ModelBudget) ReserveBound(ctx context.Context, modelID string, entry bool, bound int64) (int, error) {
+	return b.ReservePriced(ctx, modelID, entry, bound, types.ModelRate{})
+}
+
+// ReservePriced freezes the provider tariff with the same atomic attempt.
+func (b *ModelBudget) ReservePriced(ctx context.Context, modelID string, entry bool, bound int64, rate types.ModelRate) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -195,7 +201,11 @@ func (b *ModelBudget) ReserveBound(ctx context.Context, modelID string, entry bo
 			}
 			_, attempts := g.modelLedger()
 			id = g.ModelSettled.Calls + len(*attempts) + 1
-			*attempts = append(*attempts, ModelAttempt{ModelID: modelID, ReservedTokens: bound, Ticket: ticket})
+			a := ModelAttempt{ModelID: modelID, ReservedTokens: bound, Ticket: ticket, Rate: rate}
+			if err := g.admitCost(a, *attempts); err != nil {
+				return err
+			}
+			*attempts = append(*attempts, a)
 			return nil
 		})
 		if err != nil {

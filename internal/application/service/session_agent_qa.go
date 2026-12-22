@@ -268,6 +268,7 @@ func (s *sessionService) AgentQA(
 	var agentModelSupportsVision bool
 	modelContextWindow := 0
 	agentConfig.ModelTokenBound = teamTokenBound(modelInfo)
+	agentConfig.ModelRate = teamModelRate(modelInfo)
 	if modelInfo != nil {
 		agentModelSupportsVision = modelInfo.Parameters.SupportsVision
 		modelContextWindow = modelInfo.Parameters.ContextWindow

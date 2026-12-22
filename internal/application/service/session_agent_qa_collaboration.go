@@ -138,7 +138,9 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
 		turn.TimeoutSeconds > timeout || turn.MaxConcurrency > concurrency ||
 		(stored.ModelCallLimit > 0 && turn.ModelCallLimit > stored.ModelCallLimit) ||
-		(stored.TokenLimit > 0 && turn.TokenLimit > stored.TokenLimit)
+		(stored.TokenLimit > 0 && turn.TokenLimit > stored.TokenLimit) ||
+		(stored.CostLimitMicros > 0 && turn.CostLimitMicros > 0 &&
+			(stored.CostCurrency != turn.CostCurrency || turn.CostLimitMicros > stored.CostLimitMicros))
 }
 
 // resolveTurnCollaboration never trusts a request body as proof of a channel
@@ -181,12 +183,12 @@ func automationCollaboration(stored, turn *types.CollaborationConfig) (*types.Co
 	if err != nil || policy == nil || policy.Mode == types.CollaborationModeOff {
 		return policy, err
 	}
-	if policy.TimeoutSeconds == 0 && policy.MaxConcurrency == 0 && policy.TokenLimit == 0 && policy.ModelCallLimit == 0 {
+	if policy.TimeoutSeconds == 0 && policy.MaxConcurrency == 0 && policy.TokenLimit == 0 && policy.ModelCallLimit == 0 && policy.CostLimitMicros == 0 {
 		return nil, nil
 	}
 	return &types.CollaborationConfig{
 		Mode: types.CollaborationModeAuto, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
-		ModelCallLimit: policy.ModelCallLimit, TokenLimit: policy.TokenLimit, PolicyOrigin: policy.PolicyOrigin,
+		CostLimitMicros: policy.CostLimitMicros, CostCurrency: policy.CostCurrency, ModelCallLimit: policy.ModelCallLimit, TokenLimit: policy.TokenLimit, PolicyOrigin: policy.PolicyOrigin,
 	}, nil
 }
 
@@ -217,17 +219,26 @@ func mergeTurnCollaboration(stored, turn *types.CollaborationConfig) (*types.Col
 	}
 	if stored == nil {
 		effective := turn.Clone()
-		if effective != nil && (effective.ModelCallLimit > 0 || effective.TokenLimit > 0) {
+		if effective != nil && (effective.ModelCallLimit > 0 || effective.TokenLimit > 0 || effective.CostLimitMicros > 0) {
 			effective.PolicyOrigin = "turn"
 		}
 		return effective, nil
 	}
 	effective := stored.Clone()
-	if stored.TokenLimit > 0 || stored.ModelCallLimit > 0 {
+	if stored.TokenLimit > 0 || stored.ModelCallLimit > 0 || stored.CostLimitMicros > 0 {
 		effective.PolicyOrigin = "agent"
 	}
 	if turn == nil {
 		return effective, nil
+	}
+	if n := turn.CostLimitMicros; n > 0 {
+		if effective.CostLimitMicros > 0 && effective.CostCurrency != turn.CostCurrency {
+			return nil, errors.New("collaboration cost currencies differ")
+		}
+		if effective.CostLimitMicros == 0 || n < effective.CostLimitMicros {
+			effective.CostLimitMicros, effective.CostCurrency = n, turn.CostCurrency
+			effective.PolicyOrigin = "agent+turn"
+		}
 	}
 	if n := turn.ModelCallLimit; n > 0 && (effective.ModelCallLimit == 0 || n < effective.ModelCallLimit) {
 		effective.ModelCallLimit = n

@@ -26,8 +26,10 @@ const (
 // CollaborationConfig is a requested policy. It never grants access to a resource
 // or identifies the caller. Zero limits leave the server defaults in effect.
 type CollaborationConfig struct {
-	ModelCallLimit int   `json:"model_call_limit,omitempty" yaml:"model_call_limit,omitempty"`
-	TokenLimit     int64 `json:"token_limit,omitempty" yaml:"token_limit,omitempty"`
+	CostLimitMicros int64  `json:"cost_limit_micros,omitempty" yaml:"cost_limit_micros,omitempty"`
+	CostCurrency    string `json:"cost_currency,omitempty" yaml:"cost_currency,omitempty"`
+	ModelCallLimit  int    `json:"model_call_limit,omitempty" yaml:"model_call_limit,omitempty"`
+	TokenLimit      int64  `json:"token_limit,omitempty" yaml:"token_limit,omitempty"`
 	// Derived at the authenticated merge boundary, never trusted from the caller.
 	PolicyOrigin   string                `json:"-" yaml:"-"`
 	Mode           string                `json:"mode" yaml:"mode"`
@@ -63,6 +65,10 @@ var collaborationName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 func (c *CollaborationConfig) Validate() error {
 	if c == nil {
 		return nil
+	}
+	if c.CostLimitMicros < 0 || (c.CostLimitMicros == 0 && c.CostCurrency != "") ||
+		(c.CostLimitMicros > 0 && c.CostCurrency != "CNY" && c.CostCurrency != "USD") {
+		return errors.New("a collaboration cost ceiling requires a positive amount and CNY or USD")
 	}
 	if c.ModelCallLimit < 0 || c.TokenLimit < 0 {
 		return errors.New("collaboration model and token limits must be non-negative")
