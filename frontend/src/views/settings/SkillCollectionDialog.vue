@@ -116,7 +116,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { listAgents, type CustomAgent } from '@/api/agent'
+import { getAgentById, listAgents, type CustomAgent } from '@/api/agent'
 import {
   applySkillSuites, previewSkillSuites, deleteSkillCollection, listSkillCatalog, listSkillCollections, saveSkillCollection,
   type SkillCatalogItem, type SkillCollection, type SkillSuiteStatus, type SkillSuiteReport,
@@ -126,7 +126,7 @@ import { skillActivationError, buildSkillCollectionSavePayload } from '@/utils/s
 import { canApplySuite, suiteRequest } from '@/utils/skillSuites'
 
 const props = defineProps<{ agentId?: string }>()
-const emit = defineEmits<{ close: []; changed: [] }>()
+const emit = defineEmits<{ close: []; changed: []; sync: [agent?: CustomAgent] }>()
 const auth = useAuthStore()
 const { t } = useI18n()
 const tr = (key: string) => t('settings.skills.center.' + key)
@@ -297,20 +297,30 @@ async function submit() {
   const input = request.value
   if (!valid() || !input || editing.value || loading.value || failed.value || saving.value) return
   const expected = ready.value ? report.value?.expected : undefined
+  const owner = props.agentId
+  const syncOwner = expected && owner && input.agent_ids.includes(owner) ? owner : undefined
   invalidate()
   saving.value = true
+  // Fence the parent draft before a write. Only an acknowledged result and
+  // a fresh read of this exact agent can release the fence.
+  if (syncOwner) emit('sync')
   try {
     const result = expected ? await applySkillSuites(input, expected) : await previewSkillSuites(input)
     if (!valid() || request.value !== input) return
     if (!result.success || !result.data?.items?.length || (!expected && !result.data.expected)) throw new Error()
     report.value = result.data
     applied.value = !!expected
-    if (expected) emit('changed')
+    if (syncOwner) {
+      const { data } = await getAgentById(syncOwner)
+      if (!valid() || syncOwner !== props.agentId) return
+      if (!data?.config || data.id !== syncOwner || data.tenant_id !== tenant) throw new Error()
+      emit('sync', data)
+    }
   } catch (err) {
     if (!valid()) return
     issue.value = skillActivationError(err)
-    if (expected) emit('changed')
   } finally {
+    if (expected && valid()) emit('changed')
     saving.value = false
   }
 }

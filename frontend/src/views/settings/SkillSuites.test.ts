@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import { reactive } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
@@ -14,16 +15,23 @@ function report(status: SkillSuiteStatus): SkillSuiteReport {
     name: 'example', bundle_sha256: pin.bundle_sha256, selected: true, granted: true, execution: 'prompt',
     manual: true, retained_by: ['other'] }] }
 }
-function scenario(t: TestContext) {
-  const f = fixture(t)
+function scenario(t: TestContext, onSync?: (agent?: unknown) => void, f = fixture(t)) {
   const auth = reactive({ effectiveTenantId: 7, currentTenantRole: 'admin', hasRole: () => true })
   const calls: string[] = []
-  const state = { current: report('attach'), fail: false }
+  const state = { current: report('attach'), fail: false, readFails: false, selected: ['example'] }
   const { vm } = f.component(new URL('./SkillCollectionDialog.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ t: (name: string) => name }) },
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
     '@/stores/auth': { useAuthStore: () => auth },
-    '@/api/agent': { listAgents: async () => ({ data: [{ id: 'target', tenant_id: 7, config: { agent_mode: 'smart-reasoning' } }] }) },
+    '@/api/agent': {
+      listAgents: async () => ({ data: [{ id: 'target', tenant_id: 7, config: { agent_mode: 'smart-reasoning' } }] }),
+      getAgentById: async (id: string) => {
+        if (state.readFails) throw new Error('read failed')
+        return { data: { id, tenant_id: 7, config: {
+          skills_selection_mode: state.selected.length ? 'selected' : 'none', selected_skills: state.selected,
+        } } }
+      },
+    },
     '@/utils/skillGrants': grants,
     '@/utils/skillSuites': suites,
     '@/api/skill': {
@@ -33,10 +41,10 @@ function scenario(t: TestContext) {
       applySkillSuites: async (_: unknown, expected: string) => {
         calls.push('apply:' + expected)
         if (state.fail) throw { status: 503 }
-        return { success: true, data: report('failed') }
+        return { success: true, data: report(onSync ? 'applied' : 'failed') }
       },
     },
-  }, { agentId: 'target' })
+  }, { agentId: 'target', onSync })
   return { vm, calls, state, auth }
 }
 
@@ -101,3 +109,73 @@ test('selection, operation and tenant changes invalidate the reviewed plan', asy
   assert.deepEqual(calls, ['preview', 'preview', 'preview'])
   assert.equal(vm.ready, false)
 })
+
+// Run the editor selection merge, draft guard and outbound prune from the
+// actual SFC, without mounting its unrelated model and knowledge panels.
+function editorFixture(t: TestContext) {
+  const f = fixture(t)
+  const source = readFileSync(new URL('../agent/AgentEditorModal.vue', import.meta.url), 'utf8')
+  const embedded = readFileSync(new URL('./SkillSettings.vue', import.meta.url), 'utf8')
+  assert.match(source, /<SkillCollectionDialog[^>]+@sync="syncEditorSkillSelection"/)
+  assert.match(source, /<SkillSettings[^>]+@sync="syncEditorSkillSelection"/)
+  assert.match(embedded, /<SkillCollectionDialog[^>]+@sync="emit\('sync', \$event\)"/)
+  const section = (start: string, end: string) => {
+    const a = source.indexOf(start)
+    const b = source.indexOf(end, a)
+    assert.ok(a >= 0 && b > a)
+    return source.slice(a, b)
+  }
+  const code = [
+    'const grantAgentId = {value:"target"}, authStore = {effectiveTenantId:7}',
+    'const modalShell = {isDirty:()=>true}, skillsSelectionMode={value:"selected"}',
+    'const skillSyncFailed={value:false}, catalogReady={value:true}, catalogSkillRows={value:[]}',
+    'const editorInitializing={},saving={},reloading={},externalChange={},props={visible:true}',
+    'const currentSection={},MessagePlugin={warning(){}},t=String',
+    'const formData={value:{name:"edited name",config:{selected_skills:["old"]}}}',
+    'async function syncInstalledSkills(){catalogSkillRows.value=[{name:"example",selectable:true}]}',
+    section('function syncSkillSelection(', 'async function refreshBindings('),
+    section('function pruneSelectedSkills(', 'async function syncInstalledSkills('),
+    section('const handleSave = async () => {', 'const generation = editorInitializationGeneration;'),
+    'const outgoing=JSON.parse(JSON.stringify(formData.value)); pruneSelectedSkills(outgoing.config); return outgoing }',
+    'export { handleSave, syncEditorSkillSelection, catalogReady }',
+  ].join('\n')
+  return { ...f.evaluate(code, {}), f }
+}
+
+test('renaming the agent after a suite change saves fresh selection or fails closed', async t => {
+  const editor = editorFixture(t)
+  const { vm, state } = scenario(t, editor.syncEditorSkillSelection, editor.f)
+  await flush()
+  vm.chosen = ['A']
+  await vm.submit()
+  await vm.submit()
+  await flush()
+  const renamed = await editor.handleSave()
+  assert.equal(renamed.name, 'edited name')
+  assert.deepEqual([...renamed.config.selected_skills], ['example'])
+  state.current = report('disable')
+  state.selected = []
+  vm.action = 'disable'
+  await vm.submit()
+  await vm.submit()
+  await flush()
+  const disabled = await editor.handleSave()
+  assert.equal(disabled.config.skills_selection_mode, 'none')
+  assert.equal(disabled.config.selected_skills.length, 0)
+})
+
+for (const failure of ['unknown', 'read', 'catalog']) {
+  test('the root form refuses a stale save on ' + failure, async t => {
+    const editor = editorFixture(t)
+    const { vm, state } = scenario(t, editor.syncEditorSkillSelection, editor.f)
+    state.fail = failure === 'unknown'
+    state.readFails = failure === 'read'
+    editor.catalogReady.value = failure !== 'catalog'
+    await flush()
+    vm.chosen = ['A']
+    await vm.submit()
+    await vm.submit()
+    await flush()
+    assert.equal(await editor.handleSave(), undefined)
+  })
+}
