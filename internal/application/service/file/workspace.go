@@ -2,6 +2,7 @@ package file
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,26 @@ import (
 type workspaceDriver interface {
 	CreateWorkspaceObject(context.Context, uint64, string) (io.WriteCloser, error)
 	RemoveWorkspaceObject(context.Context, uint64, string) error
+}
+
+// WorkspaceStoreKey restricts detached cleanup to the configured storage root.
+func (s *localFileService) WorkspaceStoreKey() string {
+	absolute, err := filepath.Abs(s.baseDir)
+	if err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("local:"+resolved)))
+}
+
+func (s *resourceCatalogFileService) WorkspaceStoreKey() string {
+	if inner, ok := s.inner.(*localFileService); ok {
+		return inner.WorkspaceStoreKey()
+	}
+	return ""
 }
 
 func (s *localFileService) SupportsWorkspaceObjects() bool { return true }

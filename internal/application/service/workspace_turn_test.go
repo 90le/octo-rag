@@ -84,7 +84,7 @@ func TestWorkspaceTurnRestoreAndReconcile(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, n)
 		var rows []workspaceUsage
-		require.NoError(t, db.Find(&rows).Error)
+		require.NoError(t, db.Where("tenant_id=7").Find(&rows).Error)
 		require.Len(t, rows, 3)
 		for _, row := range rows {
 			require.Equal(t, want, row.UsedBytes)
@@ -266,4 +266,115 @@ func TestWorkspaceTurnQuotaAndStaleWriter(t *testing.T) {
 		first = second
 	}
 	require.NoError(t, first.Abort(ctx))
+}
+
+// This test shares an actual local driver and one database between tenants.
+func TestWorkspaceTurnSharedStorage(t *testing.T) {
+	db, ctx, files, admit := workspaceAccessFixture(t)
+	free := int64(12)
+	limited := func(c context.Context, tx *gorm.DB, s WorkspaceScope, a string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		in, err := admit(c, tx, s, a, m)
+		in.StorageRemaining = free
+		return in, err
+	}
+	first, scope, err := OpenWorkspaceProject(ctx, db, files, "first", nil, limited)
+	require.NoError(t, err)
+	other := scope
+	other.TenantID = 8
+	other.SessionID = "session-8"
+	secondCtx := types.WithSessionID(workspacePolicyCtx(8, types.TenantRoleAdmin), other.SessionID)
+	second := newWorkspaceManifestStore(db, files, func(context.Context, *gorm.DB, WorkspaceScope, string, *WorkspaceManifest) (WorkspaceDecision, error) {
+		return WorkspaceDecision{OwnerTenant: 8, CanRead: true, CanWrite: true, Remaining: free, storageRemaining: free, Limits: map[string]int64{"user_bytes": 100, "session_bytes": 100, "tenant_bytes": 100, "file_bytes": 100}}, nil
+	})
+	hold, err := first.BeginTurn(ctx, scope, workspaceRequest("", 8), workingFence, nil)
+	require.NoError(t, err)
+	_, err = second.BeginTurn(secondCtx, other, workspaceRequest("", 5), workingFence, nil)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	// A synced file is already reflected by free disk. It must not be counted
+	// a second time when a second tenant requests the remaining space.
+	data := workspaceEdit("A", "12345678")
+	c := WorkspaceCommit{Creator: scope.Subject, OperationID: hold.request.OperationID, TurnID: hold.request.TurnID}
+	staged, err := hold.plan(ctx, &c, []WorkspaceDelta{data}, "staged")
+	require.NoError(t, err)
+	require.NoError(t, hold.upload(ctx, data, staged["A"]))
+	free = 4
+	remaining, err := second.BeginTurn(secondCtx, other, workspaceRequest("", 4), workingFence, nil)
+	require.NoError(t, err)
+	require.NoError(t, remaining.Abort(secondCtx))
+	require.NoError(t, hold.Abort(ctx))
+
+	// The last bytes of the volume can be settled even if the live backend
+	// reports zero free space immediately after upload.
+	free = 8
+	final, err := first.BeginTurn(ctx, scope, workspaceRequest("", 8), workingFence, nil)
+	require.NoError(t, err)
+	source := data.Open
+	data.Open = func() (io.ReadCloser, error) { free = 0; return source() }
+	receipt, err := final.Save(ctx, []WorkspaceDelta{data})
+	require.NoError(t, err)
+	free = 100
+	foreign, different, err := OpenWorkspaceProject(ctx, db, files, "other-project", nil, limited)
+	require.NoError(t, err)
+	stolen := receipt.WorkspaceCommit
+	stolen.OperationID = "adopt"
+	_, err = foreign.Commit(ctx, different, stolen)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	seeded, err := foreign.BeginTurn(ctx, different, workspaceRequest("", 4), workingFence, nil)
+	require.NoError(t, err)
+	own, err := seeded.Save(ctx, []WorkspaceDelta{workspaceEdit("own", "mine")})
+	require.NoError(t, err)
+	stolen.BaseRevision, stolen.ExpectedRevision = own.RevisionID, own.RevisionID
+	_, err = foreign.Commit(ctx, different, stolen)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+func TestWorkspaceTurnDetachedMaintenance(t *testing.T) {
+	db, ctx, files, admit := workspaceAccessFixture(t)
+	store, scope, err := OpenWorkspaceProject(ctx, db, files, "cleanup", nil, admit)
+	require.NoError(t, err)
+	var interrupted []workspaceWrite
+	var handles []string
+	for i := 0; i < 3; i++ {
+		turn, err := store.BeginTurn(ctx, scope, workspaceRequest("", 10), workingFence, nil)
+		require.NoError(t, err)
+		change := workspaceEdit("doc", "unfinished")
+		c := WorkspaceCommit{Creator: scope.Subject, OperationID: turn.request.OperationID, TurnID: turn.request.TurnID}
+		staged, err := turn.plan(ctx, &c, []WorkspaceDelta{change}, "unfinished")
+		require.NoError(t, err)
+		require.NoError(t, turn.upload(ctx, change, staged["doc"]))
+		if i < 2 {
+			require.NoError(t, turn.write.query(db).UpdateColumn("expires_at", time.Now().UTC().Add(-time.Hour+time.Duration(i)*time.Minute)).Error)
+		}
+		interrupted = append(interrupted, turn.write)
+		handle, ok := types.ParseResourcePath(staged["doc"].Ref)
+		require.True(t, ok)
+		handles = append(handles, handle)
+	}
+	var pinned types.StoredResource
+	require.NoError(t, db.Where("handle=?", handles[0]).Take(&pinned).Error)
+	binding := types.ResourceBinding{TenantID: scope.TenantID, ResourceID: pinned.ID, OwnerID: "external", OwnerType: types.ResourceOwnerKnowledge, Relation: types.ResourceRelationSourceFile}
+	require.NoError(t, db.Create(&binding).Error)
+	require.NoError(t, db.Where("id=?", scope.SessionID).Delete(&types.Session{}).Error)
+	require.NoError(t, db.Exec("DELETE FROM workspace_policies").Error)
+	require.Error(t, store.ReconcileWrites(ctx, scope))
+	require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, filesvc.NewLocalFileService(t.TempDir(), "")))
+	count := func(n int64) {
+		var got int64
+		require.NoError(t, db.Model(&types.StoredResource{}).Count(&got).Error)
+		require.Equal(t, n, got)
+	}
+	count(3)
+	// A foreign reference keeps the first row pinned but cannot starve the
+	// next expired row. The third lease is live and must remain untouched.
+	require.Error(t, ReconcileWorkspaceWrites(t.Context(), db, files))
+	count(2)
+	require.NoError(t, db.Where("resource_id=?", pinned.ID).Delete(&types.ResourceBinding{}).Error)
+	require.NoError(t, interrupted[0].query(db).UpdateColumn("expires_at", time.Now().UTC().Add(-time.Second)).Error)
+	require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, files))
+	require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, files))
+	count(1)
+	var active workspaceWrite
+	require.NoError(t, interrupted[2].query(db).Take(&active).Error)
+	require.Equal(t, "active", active.State)
+	require.EqualValues(t, 10, active.LandedBytes)
 }

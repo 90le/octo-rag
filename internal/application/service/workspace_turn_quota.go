@@ -20,6 +20,8 @@ type workspaceWrite struct {
 	ScopeKey, OperationID                        string
 	TenantID                                     uint64
 	SessionKey, SubjectKey, LeaseID, RequestHash string
+	LandedBytes                                  int64
+	StoreKey                                     string
 	ReservedBytes                                int64
 	State, StagedJSON                            string
 	ExpiresAt                                    time.Time
@@ -100,7 +102,18 @@ func workspaceCapacity(tx *gorm.DB, scope WorkspaceScope, decision WorkspaceDeci
 	if err := q.Select("COALESCE(SUM(reserved_bytes),0) AS total, COALESCE(SUM(CASE WHEN subject_key=? THEN reserved_bytes ELSE 0 END),0) AS personal, COALESCE(SUM(CASE WHEN session_key=? THEN reserved_bytes ELSE 0 END),0) AS session", keys[1], keys[2]).Scan(&holds).Error; err != nil {
 		return err
 	}
-	if extra > decision.Remaining || extra > decision.storageRemaining-holds.Total {
+	if own == nil && extra > 0 {
+		// All local directories in this deployment conservatively share one
+		// physical pool, including aliases of the same mount and borrowed machines.
+		var pending int64
+		if err := tx.Model(&workspaceWrite{}).Where("state='active' AND expires_at>?", time.Now().UTC()).Select("COALESCE(SUM(reserved_bytes-landed_bytes),0)").Scan(&pending).Error; err != nil {
+			return err
+		}
+		if extra > decision.storageRemaining-pending {
+			return ErrWorkspaceUnavailable
+		}
+	}
+	if extra > decision.Remaining {
 		return ErrWorkspaceUnavailable
 	}
 	free := map[string]int64{keys[0]: decision.Limits["tenant_bytes"] - holds.Total, keys[1]: decision.Limits["user_bytes"] - holds.Personal, keys[2]: decision.Limits["session_bytes"] - holds.Session}
@@ -126,4 +139,36 @@ func releaseWorkspaceUsage(tx *gorm.DB, scope WorkspaceScope, h workspaceHead, i
 		return err
 	}
 	return adjustWorkspaceUsage(tx, scope, -freed)
+}
+
+type workspaceLandedKey struct{}
+
+// The reserved tenant-zero row is a transactional mutex, never a billable
+// bucket. Read free disk under it before making any new physical promise.
+func lockWorkspaceStorage(tx *gorm.DB) error {
+	const key = "local-storage"
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&workspaceUsage{Bucket: key}).Error; err != nil {
+		return err
+	}
+	var pool workspaceUsage
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=0 AND bucket=?", key).Take(&pool).Error
+}
+
+// Direct metadata changes (including a confirmed runtime rebind) may only
+// reuse exact file versions in the live-authorized base. Another scope's
+// resource handle, even with the correct hash and tenant, is never proof.
+func workspaceBaseObjects(base *WorkspaceManifest, next WorkspaceCommit) bool {
+	if base == nil {
+		return false
+	}
+	known := make(map[string]string, len(base.Files))
+	for _, f := range base.Files {
+		known[f.FileID] = f.VersionID
+	}
+	for _, f := range next.Files {
+		if known[f.FileID] != f.VersionID {
+			return false
+		}
+	}
+	return true
 }

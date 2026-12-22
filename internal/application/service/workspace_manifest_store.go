@@ -59,6 +59,9 @@ func newWorkspaceManifestStore(db *gorm.DB, files interfaces.FileService, author
 }
 
 func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
+	if action == "commit" && s.turn != nil && s.turn.scope == scope {
+		ctx = context.WithValue(ctx, workspaceLandedKey{}, s.turn.landed)
+	}
 	d, err := s.authorize(ctx, tx, scope, action, m)
 	if err != nil || d.OwnerTenant != scope.TenantID || !d.CanRead || ((action == "commit" || action == "bind") && !d.CanWrite) ||
 		(action == "retire" && !d.CanCleanup) || (action == "restore" && !d.CanRestoreHistory) {
@@ -270,13 +273,16 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		if h.CurrentID != c.ExpectedRevision {
 			return ErrWorkspaceConflict
 		}
+		if s.audit && s.turn == nil && c.BaseRevision == "" {
+			return ErrWorkspaceUnavailable
+		}
 		if s.audit && c.BaseRevision != "" {
 			action := "read"
 			if c.BaseRevision != h.CurrentID {
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err != nil || !retainsWorkspaceOrigins(base, c) {
+			if err != nil || !retainsWorkspaceOrigins(base, c) || (s.turn == nil && !workspaceBaseObjects(base, c)) {
 				return ErrWorkspaceUnavailable
 			}
 		}
@@ -331,7 +337,7 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err == nil && s.audit && !retainsWorkspaceOrigins(base, c) {
+			if err == nil && s.audit && (!retainsWorkspaceOrigins(base, c) || (s.turn == nil && !workspaceBaseObjects(base, c))) {
 				return ErrWorkspaceUnavailable
 			}
 			if err != nil {
@@ -420,7 +426,7 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 			}
 			j.Objects = nil
 			raw, _ := json.Marshal(j)
-			change := s.turn.write.query(tx).Where("state='active' AND lease_id=? AND expires_at>?", s.turn.write.LeaseID, time.Now().UTC()).Updates(map[string]any{"state": "committed", "reserved_bytes": 0, "staged_json": string(raw)})
+			change := s.turn.write.query(tx).Where("state='active' AND lease_id=? AND expires_at>?", s.turn.write.LeaseID, time.Now().UTC()).Updates(map[string]any{"state": "committed", "reserved_bytes": 0, "landed_bytes": 0, "staged_json": string(raw)})
 			if change.Error != nil || change.RowsAffected != 1 {
 				return ErrWorkspaceConflict
 			}

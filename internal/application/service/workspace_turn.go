@@ -32,6 +32,7 @@ type WorkspaceTurnRequest struct {
 // between turns. Stopping a channel cancels ctx and calls Abort before release.
 type WorkspaceTurn struct {
 	busy    atomic.Bool
+	landed  int64
 	store   *WorkspaceManifestStore
 	scope   WorkspaceScope
 	request WorkspaceTurnRequest
@@ -56,7 +57,7 @@ func (t *WorkspaceTurn) current(ctx context.Context, tx *gorm.DB, h workspaceHea
 	var w workspaceWrite
 	var j workspaceJournal
 	if h.CurrentID != t.request.ExpectedRevision || t.write.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&w).Error != nil ||
-		w.State != "active" || w.LeaseID != t.write.LeaseID || w.RequestHash != t.write.RequestHash || w.ReservedBytes != t.request.ReservedBytes ||
+		w.StoreKey != t.write.StoreKey || w.LandedBytes != t.landed || w.State != "active" || w.LeaseID != t.write.LeaseID || w.RequestHash != t.write.RequestHash || w.ReservedBytes != t.request.ReservedBytes ||
 		json.Unmarshal([]byte(w.StagedJSON), &j) != nil || t.fence(ctx) != nil || ctx.Err() != nil || !time.Now().Before(w.ExpiresAt) {
 		return j, ErrWorkspaceConflict
 	}
@@ -115,6 +116,10 @@ func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceS
 		if !ok || !drv.SupportsWorkspaceObjects() {
 			return ErrWorkspaceUnavailable
 		}
+		t.write.StoreKey = drv.WorkspaceStoreKey()
+		if !workspaceHash.MatchString(t.write.StoreKey) {
+			return ErrWorkspaceUnavailable
+		}
 		if r.ExpectedRevision != h.CurrentID {
 			return ErrWorkspaceConflict
 		}
@@ -133,6 +138,9 @@ func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceS
 				}
 				t.request.Runtime = t.base.Runtime
 			}
+		}
+		if err = lockWorkspaceStorage(tx); err != nil {
+			return err
 		}
 		if err = lockWorkspaceUsage(tx, scope.TenantID); err != nil {
 			return err

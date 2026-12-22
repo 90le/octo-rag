@@ -220,8 +220,17 @@ func TestWorkspaceAccessOriginalRevocation(t *testing.T) {
 	}
 	f.VersionID = WorkspaceVersionID(f)
 	write := WorkspaceCommit{OperationID: "operation", TurnID: "message", Creator: scope.Subject, Files: []WorkspaceFile{f}}
-	p1, err := store.Commit(ctx, scope, write)
+	_, err = store.Commit(ctx, scope, write)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "a bare resource handle cannot seed a project")
+	req := workspaceRequest("", 5)
+	req.OperationID, req.TurnID = write.OperationID, write.TurnID
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
 	require.NoError(t, err)
+	edit := workspaceEdit("source", "draft")
+	edit.Path, edit.Sources = f.Path, f.Sources
+	p1, err := turn.Save(ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err)
+	f = p1.Files[0]
 	write.OperationID, write.ExpectedRevision, write.BaseRevision = "edit", p1.RevisionID, p1.RevisionID
 	dropped := f
 	dropped.Sources = nil

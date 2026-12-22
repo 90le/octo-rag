@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -22,8 +23,17 @@ import (
 
 type workspaceDriver interface {
 	SupportsWorkspaceObjects() bool
+	WorkspaceStoreKey() string
 	CreateWorkspaceObject(context.Context, uint64, string) (io.WriteCloser, error)
 	RemoveWorkspaceObject(context.Context, uint64, string) error
+}
+
+// Bind cleanup to the exact allocating operation, not a path copied into
+// a damaged journal from another active or previously retired project.
+func workspaceAllocationKey(w workspaceWrite, index int) string {
+	raw, _ := json.Marshal([]any{w.ScopeKey, w.OperationID, w.LeaseID, w.StoreKey, index})
+	hash := sha256.Sum256(raw)
+	return uuid.UUID(hash[:16]).String()
 }
 
 func workspaceStagePath(tenant uint64, key string) string {
@@ -80,7 +90,7 @@ func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []
 					return ErrWorkspaceUnavailable
 				}
 				budget -= item.Size
-				key := uuid.NewString()
+				key := workspaceAllocationKey(t.write, len(j.Objects))
 				ref, err := catalog.Register(ctx, t.scope.TenantID, workspaceStagePath(t.scope.TenantID, key), interfaces.ResourceRegistration{OriginalName: path.Base(item.Path), Size: item.Size, ContentHash: item.SHA256, Kind: "file"})
 				if err != nil {
 					return err
@@ -175,6 +185,22 @@ func (t *WorkspaceTurn) upload(ctx context.Context, d WorkspaceDelta, stage work
 	if n != d.Size || writeErr != nil || readErr != nil || !synced || closeErr != nil || hex.EncodeToString(hash.Sum(nil)) != d.SHA256 {
 		return ErrWorkspaceUnavailable
 	}
+	// Convert the reservation to real disk usage only after validated sync.
+	// While the object is in flight, keep its allocation conservative.
+	err = t.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockWorkspaceStorage(tx); err != nil {
+			return err
+		}
+		update := t.write.query(tx).Where("state='active' AND lease_id=? AND store_key=? AND expires_at>? AND landed_bytes=?", t.write.LeaseID, t.write.StoreKey, time.Now().UTC(), t.landed).UpdateColumn("landed_bytes", gorm.Expr("landed_bytes+?", d.Size))
+		if update.Error != nil || update.RowsAffected != 1 {
+			return ErrWorkspaceConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	t.landed += d.Size
 	return nil
 }
 
@@ -234,21 +260,25 @@ func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (res
 func (t *WorkspaceTurn) Abort(ctx context.Context) error {
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return t.store.abortWrite(detached, t.write, false)
+	return t.store.abortWrite(detached, workspaceWrite{ScopeKey: t.write.ScopeKey, TenantID: t.write.TenantID, OperationID: t.write.OperationID, StoreKey: t.write.StoreKey, LeaseID: t.write.LeaseID}, false)
 }
 
 func (s *WorkspaceManifestStore) abortWrite(ctx context.Context, w workspaceWrite, expired bool) error {
+	driver, ok := s.files.(workspaceDriver)
+	if !ok || driver.WorkspaceStoreKey() != w.StoreKey || !workspaceHash.MatchString(w.StoreKey) {
+		return ErrWorkspaceUnavailable
+	}
 	db := s.db.WithContext(ctx)
-	q := w.query(db).Where("lease_id=? AND state='active'", w.LeaseID)
+	q := w.query(db).Where("lease_id=? AND store_key=? AND state='active'", w.LeaseID, w.StoreKey)
 	if expired {
 		q = q.Where("expires_at<=?", time.Now().UTC())
 	}
-	if err := q.Updates(map[string]any{"state": "aborted", "reserved_bytes": 0}).Error; err != nil {
+	if err := q.Updates(map[string]any{"state": "aborted", "reserved_bytes": 0, "landed_bytes": 0, "expires_at": time.Now().UTC()}).Error; err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		var row workspaceWrite
-		r := w.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("state='aborted' AND lease_id=?", w.LeaseID).Find(&row)
+		r := w.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("state='aborted' AND lease_id=? AND store_key=?", w.LeaseID, w.StoreKey).Find(&row)
 		if r.Error != nil || r.RowsAffected == 0 {
 			return r.Error
 		}
@@ -256,7 +286,10 @@ func (s *WorkspaceManifestStore) abortWrite(ctx context.Context, w workspaceWrit
 		if json.Unmarshal([]byte(row.StagedJSON), &journal) != nil {
 			return ErrWorkspaceUnavailable
 		}
-		for _, stage := range journal.Objects {
+		for index, stage := range journal.Objects {
+			if stage.Key != workspaceAllocationKey(row, index) {
+				return ErrWorkspaceUnavailable
+			}
 			if err := s.discard(ctx, tx, row, stage); err != nil {
 				return err
 			}
@@ -291,21 +324,55 @@ func (s *WorkspaceManifestStore) discard(ctx context.Context, tx *gorm.DB, row w
 	return tx.Model(&resource).Updates(map[string]any{"state": types.ResourceStateDeleted, "deleted_at": time.Now().UTC()}).Error
 }
 
-// ReconcileWrites is a bounded tenant-local maintenance pass. A committed
-// receipt is immutable, even if the original writer lost its response.
+// ReconcileWrites only covers the authorized project requested by a channel.
 func (s *WorkspaceManifestStore) ReconcileWrites(ctx context.Context, scope WorkspaceScope) error {
 	var rows []workspaceWrite
 	err := s.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
-		return tx.Where("tenant_id=? AND scope_key=?", scope.TenantID, h.ScopeKey).
-			Where("(state='active' AND expires_at<=?) OR (state='aborted' AND staged_json<>'{}')", time.Now().UTC()).Order("expires_at").Limit(16).Find(&rows).Error
+		return pendingWorkspaceWrites(tx.Where("tenant_id=? AND scope_key=?", scope.TenantID, h.ScopeKey), &rows)
 	})
 	if err != nil {
 		return err
 	}
+	return s.reconcile(ctx, rows)
+}
+
+// ReconcileWorkspaceWrites is the trusted maintenance entry. No session,
+// user credentials or content access are required. Call once per configured
+// root from a bounded maintenance job, never expose this as a channel tool.
+func ReconcileWorkspaceWrites(ctx context.Context, db *gorm.DB, files interfaces.FileService) error {
+	drv, ok := files.(workspaceDriver)
+	if db == nil || !ok || !drv.SupportsWorkspaceObjects() {
+		return ErrWorkspaceUnavailable
+	}
+	key := drv.WorkspaceStoreKey()
+	if !workspaceHash.MatchString(key) {
+		return ErrWorkspaceUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var rows []workspaceWrite
+	if err := pendingWorkspaceWrites(db.WithContext(ctx).Where("store_key=?", key), &rows); err != nil {
+		return err
+	}
+	s := &WorkspaceManifestStore{db: db, files: files}
+	return s.reconcile(ctx, rows)
+}
+
+func pendingWorkspaceWrites(tx *gorm.DB, rows *[]workspaceWrite) error {
+	return tx.Select("tenant_id,scope_key,operation_id,lease_id,store_key").Where("expires_at<=? AND (state='active' OR (state='aborted' AND staged_json<>'{}'))", time.Now().UTC()).Order("expires_at,scope_key,operation_id").Limit(16).Find(rows).Error
+}
+
+func (s *WorkspaceManifestStore) reconcile(ctx context.Context, rows []workspaceWrite) error {
+	var result error
 	for _, w := range rows {
-		if err = s.abortWrite(ctx, w, true); err != nil {
-			return err
+		if err := ctx.Err(); err != nil {
+			return errors.Join(result, err)
+		}
+		if err := s.abortWrite(ctx, w, true); err != nil {
+			// Postpone this tombstone so a damaged first batch cannot starve later writes.
+			retry := w.query(s.db.WithContext(ctx)).Where("state='aborted' AND lease_id=? AND store_key=? AND staged_json<>'{}'", w.LeaseID, w.StoreKey).UpdateColumn("expires_at", time.Now().UTC().Add(time.Minute))
+			result = errors.Join(result, err, retry.Error)
 		}
 	}
-	return nil
+	return result
 }
