@@ -1819,8 +1819,14 @@
       "next_action": "按 continuous-collaboration.md 核对授权证据复用。按来源版本与可见范围共享引用，失效后清除派生内容。B07、B08"
     },
     "T0429": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对异常与循环保护。验证跨租户公平排队、资源退避、重复、无关新证据、振荡、无心跳和正常慢任务的分级处置。A10、A11"
+      "status": "completed",
+      "pr": 829,
+      "commit": "ac527a36036760a93c26c7af715a325769b6ee5e",
+      "evidence": {
+        "source": "接入无进展纠偏与阻断、有效翻页和真实等待核验、审批恢复、负责人新证据收尾、共享调度槽及供应商退避。IM 保留停滞首因。",
+        "automation": "PR #829 候选 da8fcf061442ea0f52981a8b70299aea61e4cc0b，App 51062998848、IM 51062998865、Frontend 51062999096 等 9 项通过。覆盖 403、冷却、空事件、混合终态、零成员和目标补充。",
+        "isolated": "临时 SQLite 与合成模型回放实际引擎和协作调度，包括 TestChannelWorkerContextYieldsSingleSlot、TestProgressGuardSnapshotKeepsOnlyRuntimeVerifiedWaits、用户补充后重启及新旧证据对照。未验证生产模型、真实 IM；解除默认调用上限、后台接管及长任务联验另计。"
+      }
     },
     "T0430": {
       "status": "completed",
