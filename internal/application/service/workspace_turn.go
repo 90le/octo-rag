@@ -56,6 +56,10 @@ func (w workspaceWrite) query(db *gorm.DB) *gorm.DB {
 func (t *WorkspaceTurn) current(ctx context.Context, tx *gorm.DB, h workspaceHead) (workspaceJournal, error) {
 	var w workspaceWrite
 	var j workspaceJournal
+	drv, ok := t.store.files.(workspaceDriver)
+	if !ok || drv.WorkspaceStoreKey(false) != t.write.StoreKey {
+		return j, ErrWorkspaceUnavailable
+	}
 	if h.CurrentID != t.request.ExpectedRevision || t.write.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&w).Error != nil ||
 		w.StoreKey != t.write.StoreKey || w.LandedBytes != t.landed || w.State != "active" || w.LeaseID != t.write.LeaseID || w.RequestHash != t.write.RequestHash || w.ReservedBytes != t.request.ReservedBytes ||
 		json.Unmarshal([]byte(w.StagedJSON), &j) != nil || t.fence(ctx) != nil || ctx.Err() != nil || !time.Now().Before(w.ExpiresAt) {
@@ -116,10 +120,6 @@ func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceS
 		if !ok || !drv.SupportsWorkspaceObjects() {
 			return ErrWorkspaceUnavailable
 		}
-		t.write.StoreKey = drv.WorkspaceStoreKey()
-		if !workspaceHash.MatchString(t.write.StoreKey) {
-			return ErrWorkspaceUnavailable
-		}
 		if r.ExpectedRevision != h.CurrentID {
 			return ErrWorkspaceConflict
 		}
@@ -151,6 +151,15 @@ func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceS
 		}
 		if err = workspaceCapacity(tx, scope, d, r.ReservedBytes, nil); err != nil {
 			return err
+		}
+		var previous workspaceWrite
+		seen := tx.Select("store_key").Where("scope_key=?", h.ScopeKey).Limit(1).Find(&previous)
+		if seen.Error != nil {
+			return seen.Error
+		}
+		t.write.StoreKey = drv.WorkspaceStoreKey(seen.RowsAffected == 0)
+		if !workspaceHash.MatchString(t.write.StoreKey) || seen.RowsAffected != 0 && previous.StoreKey != t.write.StoreKey {
+			return ErrWorkspaceUnavailable
 		}
 		return tx.Create(&t.write).Error
 	})

@@ -70,8 +70,8 @@ func (w meteredWorkspaceObject) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *meteredWorkspaceFiles) CreateWorkspaceObject(ctx context.Context, tenant uint64, key string) (io.WriteCloser, error) {
-	w, err := s.workspaceDriver.CreateWorkspaceObject(ctx, tenant, key)
+func (s *meteredWorkspaceFiles) CreateWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) (io.WriteCloser, error) {
+	w, err := s.workspaceDriver.CreateWorkspaceObject(ctx, tenant, volume, key)
 	if err != nil {
 		return nil, err
 	}

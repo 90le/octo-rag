@@ -110,6 +110,10 @@ func (s *localFileService) SaveFile(ctx context.Context,
 // Supports both provider scheme: local://{relative_path} and legacy absolute paths.
 // 路径必须在 baseDir 下，防止路径遍历（如 ../../）
 func (s *localFileService) GetFile(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if strings.Contains(strings.ToLower(filePath), workspaceVolumeMarker) {
+		return nil, os.ErrPermission
+	}
+
 	if secutils.IsWorkspaceObjectPath(filePath) {
 		return s.readWorkspaceObject(ctx, filePath)
 	}
@@ -139,6 +143,10 @@ func (s *localFileService) GetFile(ctx context.Context, filePath string) (io.Rea
 // Returns an error if deletion fails
 // 路径必须在 baseDir 下，防止路径遍历（如 ../../）
 func (s *localFileService) DeleteFile(ctx context.Context, filePath string) error {
+	if strings.Contains(strings.ToLower(filePath), workspaceVolumeMarker) {
+		return os.ErrPermission
+	}
+
 	logger.Infof(ctx, "Deleting file: %s", filePath)
 
 	inner := trimStorageScope(strings.TrimSpace(filePath))
@@ -170,6 +178,10 @@ func (s *localFileService) DeleteFile(ctx context.Context, filePath string) erro
 func (s *localFileService) CopyFile(ctx context.Context,
 	srcPath string, tenantID uint64, knowledgeID string,
 ) (string, error) {
+	if strings.Contains(strings.ToLower(srcPath), workspaceVolumeMarker) {
+		return "", os.ErrPermission
+	}
+
 	// Only local paths are accepted. A provider scheme other than local://
 	// (e.g. s3://, minio://) means a cross-backend copy, which this service
 	// does not support. Legacy bare/absolute paths have no scheme and pass.
@@ -261,6 +273,10 @@ func (s *localFileService) SaveBytes(ctx context.Context, data []byte, tenantID 
 // When externalURL is configured, returns a presigned HTTP URL suitable for external access.
 // Otherwise returns the local://... path for backward compatibility.
 func (s *localFileService) GetFileURL(ctx context.Context, filePath string) (string, error) {
+	if strings.Contains(strings.ToLower(filePath), workspaceVolumeMarker) {
+		return "", os.ErrPermission
+	}
+
 	// Normalize to provider:// format.
 	normalized := filePath
 	if !strings.HasPrefix(filePath, localScheme) {

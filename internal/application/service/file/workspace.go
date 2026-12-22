@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,30 +17,64 @@ import (
 // Private workspace writes need an exclusive, pre-journaled object key.
 // Providers without this guarantee cannot use the generic exports uploader.
 type workspaceDriver interface {
-	CreateWorkspaceObject(context.Context, uint64, string) (io.WriteCloser, error)
-	RemoveWorkspaceObject(context.Context, uint64, string) error
+	CreateWorkspaceObject(context.Context, uint64, string, string) (io.WriteCloser, error)
+	RemoveWorkspaceObject(context.Context, uint64, string, string) error
 }
 
-// WorkspaceStoreKey restricts detached cleanup to the configured storage root.
-func (s *localFileService) WorkspaceStoreKey() string {
-	absolute, err := filepath.Abs(s.baseDir)
+const workspaceVolumeMarker = ".octo-workspace-volume"
+
+// Only an admitted new writer can initialize a private volume. Never repair,
+// replace or create a marker during cleanup. Pin the open root for every I/O.
+func workspaceVolume(root *os.Root, initialize bool) string {
+	info, err := root.Lstat(workspaceVolumeMarker)
+	if errors.Is(err, os.ErrNotExist) && initialize {
+		f, createErr := root.OpenFile(workspaceVolumeMarker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if createErr == nil {
+			_, writeErr := f.WriteString(uuid.NewString())
+			syncErr := f.Sync()
+			closeErr := f.Close()
+			if writeErr != nil || syncErr != nil || closeErr != nil {
+				return ""
+			}
+		} else if !errors.Is(createErr, os.ErrExist) {
+			return ""
+		}
+		info, err = root.Lstat(workspaceVolumeMarker)
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 36 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return ""
+	}
+	f, err := root.Open(workspaceVolumeMarker)
 	if err != nil {
 		return ""
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return ""
+	}
+	id, err := io.ReadAll(io.LimitReader(f, 37))
+	if err != nil || !workspaceKey(string(id)) {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(append([]byte("local-volume:"), id...)))
+}
+
+func (s *localFileService) WorkspaceStoreKey(initialize bool) string {
+	root, err := os.OpenRoot(s.baseDir)
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte("local:"+resolved)))
+	defer func() { _ = root.Close() }()
+	return workspaceVolume(root, initialize)
 }
 
-func (s *resourceCatalogFileService) WorkspaceStoreKey() string {
+func (s *resourceCatalogFileService) WorkspaceStoreKey(initialize bool) string {
 	if inner, ok := s.inner.(*localFileService); ok {
-		return inner.WorkspaceStoreKey()
+		return inner.WorkspaceStoreKey(initialize)
 	}
 	return ""
 }
-
 func (s *localFileService) SupportsWorkspaceObjects() bool { return true }
 
 func (s *resourceCatalogFileService) SupportsWorkspaceObjects() bool {
@@ -47,20 +82,20 @@ func (s *resourceCatalogFileService) SupportsWorkspaceObjects() bool {
 	return ok
 }
 
-func (s *resourceCatalogFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, key string) (io.WriteCloser, error) {
+func (s *resourceCatalogFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) (io.WriteCloser, error) {
 	driver, ok := s.inner.(workspaceDriver)
 	if !ok {
 		return nil, os.ErrInvalid
 	}
-	return driver.CreateWorkspaceObject(ctx, tenant, key)
+	return driver.CreateWorkspaceObject(ctx, tenant, volume, key)
 }
 
-func (s *resourceCatalogFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, key string) error {
+func (s *resourceCatalogFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) error {
 	driver, ok := s.inner.(workspaceDriver)
 	if !ok {
 		return os.ErrInvalid
 	}
-	return driver.RemoveWorkspaceObject(ctx, tenant, key)
+	return driver.RemoveWorkspaceObject(ctx, tenant, volume, key)
 }
 
 func workspaceKey(key string) bool {
@@ -68,13 +103,17 @@ func workspaceKey(key string) bool {
 	return err == nil && id != uuid.Nil && id.String() == key
 }
 
-func (s *localFileService) workspaceRoot(ctx context.Context, tenant uint64, create bool) (*os.Root, error) {
+func (s *localFileService) workspaceRoot(ctx context.Context, tenant uint64, volume string, create bool) (*os.Root, error) {
 	if ctx.Err() != nil || tenant == 0 {
 		return nil, os.ErrInvalid
 	}
 	root, err := os.OpenRoot(s.baseDir)
 	if err != nil {
-		return nil, err
+		return nil, os.ErrInvalid
+	}
+	if volume != "" && workspaceVolume(root, false) != volume {
+		_ = root.Close()
+		return nil, os.ErrInvalid
 	}
 	for _, part := range []string{fmt.Sprint(tenant), "workspace"} {
 		if create {
@@ -106,11 +145,11 @@ func (s *localFileService) workspaceRoot(ctx context.Context, tenant uint64, cre
 	return root, nil
 }
 
-func (s *localFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, key string) (io.WriteCloser, error) {
-	if !workspaceKey(key) {
+func (s *localFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) (io.WriteCloser, error) {
+	if volume == "" || !workspaceKey(key) {
 		return nil, os.ErrInvalid
 	}
-	root, err := s.workspaceRoot(ctx, tenant, true)
+	root, err := s.workspaceRoot(ctx, tenant, volume, true)
 	if err != nil {
 		return nil, err
 	}
@@ -118,11 +157,11 @@ func (s *localFileService) CreateWorkspaceObject(ctx context.Context, tenant uin
 	return root.OpenFile(key, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
-func (s *localFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, key string) error {
-	if !workspaceKey(key) {
+func (s *localFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) error {
+	if volume == "" || !workspaceKey(key) {
 		return os.ErrInvalid
 	}
-	root, err := s.workspaceRoot(ctx, tenant, false)
+	root, err := s.workspaceRoot(ctx, tenant, volume, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -148,7 +187,7 @@ func (s *localFileService) readWorkspaceObject(ctx context.Context, raw string) 
 		return nil, os.ErrInvalid
 	}
 	// Older catalog names are not UUIDs. Only the directory is opened here.
-	root, err := s.workspaceRoot(ctx, tenant, false)
+	root, err := s.workspaceRoot(ctx, tenant, "", false)
 	if err != nil {
 		return nil, err
 	}

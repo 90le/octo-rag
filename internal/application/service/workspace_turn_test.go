@@ -329,7 +329,11 @@ func TestWorkspaceTurnSharedStorage(t *testing.T) {
 }
 
 func TestWorkspaceTurnDetachedMaintenance(t *testing.T) {
-	db, ctx, files, admit := workspaceAccessFixture(t)
+	db, ctx, _, admit := workspaceAccessFixture(t)
+	base := t.TempDir()
+	mount := filepath.Join(base, "mounted")
+	require.NoError(t, os.Mkdir(mount, 0o700))
+	files := filesvc.NewLocalFileService(mount, "")
 	store, scope, err := OpenWorkspaceProject(ctx, db, files, "cleanup", nil, admit)
 	require.NoError(t, err)
 	var interrupted []workspaceWrite
@@ -357,7 +361,43 @@ func TestWorkspaceTurnDetachedMaintenance(t *testing.T) {
 	require.NoError(t, db.Where("id=?", scope.SessionID).Delete(&types.Session{}).Error)
 	require.NoError(t, db.Exec("DELETE FROM workspace_policies").Error)
 	require.Error(t, store.ReconcileWrites(ctx, scope))
-	require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, filesvc.NewLocalFileService(t.TempDir(), "")))
+	other := filesvc.NewLocalFileService(t.TempDir(), "")
+	require.NotEmpty(t, other.(workspaceDriver).WorkspaceStoreKey(true))
+	require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, other))
+	t.Run("same_path_different_volume", func(t *testing.T) {
+		const marker = ".octo-workspace-volume"
+		driver := files.(workspaceDriver)
+		original := driver.WorkspaceStoreKey(false)
+		require.Equal(t, interrupted[1].StoreKey, original)
+		_, err := files.GetFile(t.Context(), "local://"+marker)
+		require.Error(t, err)
+		require.Error(t, files.DeleteFile(t.Context(), "local://"+marker))
+		require.NoError(t, os.Rename(mount, filepath.Join(base, "original")))
+		require.NoError(t, os.Mkdir(mount, 0o700))
+		require.Error(t, ReconcileWorkspaceWrites(t.Context(), db, files))
+		entries, err := os.ReadDir(mount)
+		require.NoError(t, err)
+		require.Empty(t, entries, "maintenance must never initialize a missing mount")
+		replacement := driver.WorkspaceStoreKey(true)
+		require.NotEmpty(t, replacement)
+		require.NotEqual(t, original, replacement)
+		require.NoError(t, ReconcileWorkspaceWrites(t.Context(), db, files))
+		// Even a volume swap after the queue scan must fail at the physical removal boundary.
+		key := workspaceAllocationKey(interrupted[1], 0)
+		out, err := driver.CreateWorkspaceObject(t.Context(), 7, replacement, key)
+		require.NoError(t, err)
+		require.NoError(t, out.Close())
+		require.Error(t, driver.RemoveWorkspaceObject(t.Context(), 7, original, key))
+		require.FileExists(t, filepath.Join(mount, "7", "workspace", key))
+		var pending workspaceWrite
+		require.NoError(t, interrupted[1].query(db).Take(&pending).Error)
+		require.Equal(t, "active", pending.State)
+		require.NotEmpty(t, pending.StagedJSON)
+		require.NoError(t, os.Rename(mount, filepath.Join(base, "replacement")))
+		require.NoError(t, os.Rename(filepath.Join(base, "original"), mount))
+		require.Equal(t, original, driver.WorkspaceStoreKey(false))
+		require.FileExists(t, filepath.Join(mount, "7", "workspace", key))
+	})
 	count := func(n int64) {
 		var got int64
 		require.NoError(t, db.Model(&types.StoredResource{}).Count(&got).Error)

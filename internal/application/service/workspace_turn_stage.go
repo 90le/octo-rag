@@ -23,9 +23,9 @@ import (
 
 type workspaceDriver interface {
 	SupportsWorkspaceObjects() bool
-	WorkspaceStoreKey() string
-	CreateWorkspaceObject(context.Context, uint64, string) (io.WriteCloser, error)
-	RemoveWorkspaceObject(context.Context, uint64, string) error
+	WorkspaceStoreKey(bool) string
+	CreateWorkspaceObject(context.Context, uint64, string, string) (io.WriteCloser, error)
+	RemoveWorkspaceObject(context.Context, uint64, string, string) error
 }
 
 // Bind cleanup to the exact allocating operation, not a path copied into
@@ -162,7 +162,7 @@ func (t *WorkspaceTurn) upload(ctx context.Context, d WorkspaceDelta, stage work
 			return err
 		}
 		var err error
-		dst, err = drv.CreateWorkspaceObject(ctx, t.scope.TenantID, stage.Key)
+		dst, err = drv.CreateWorkspaceObject(ctx, t.scope.TenantID, t.write.StoreKey, stage.Key)
 		return err
 	})
 	if err != nil || dst == nil {
@@ -265,7 +265,7 @@ func (t *WorkspaceTurn) Abort(ctx context.Context) error {
 
 func (s *WorkspaceManifestStore) abortWrite(ctx context.Context, w workspaceWrite, expired bool) error {
 	driver, ok := s.files.(workspaceDriver)
-	if !ok || driver.WorkspaceStoreKey() != w.StoreKey || !workspaceHash.MatchString(w.StoreKey) {
+	if !ok || driver.WorkspaceStoreKey(false) != w.StoreKey || !workspaceHash.MatchString(w.StoreKey) {
 		return ErrWorkspaceUnavailable
 	}
 	db := s.db.WithContext(ctx)
@@ -318,7 +318,7 @@ func (s *WorkspaceManifestStore) discard(ctx context.Context, tx *gorm.DB, row w
 	if tx.Model(&workspaceClaim{}).Where("resource_id=?", resource.ID).Count(&count).Error != nil || count != 0 {
 		return ErrWorkspaceUnavailable
 	}
-	if err := driver.RemoveWorkspaceObject(ctx, row.TenantID, stage.Key); err != nil {
+	if err := driver.RemoveWorkspaceObject(ctx, row.TenantID, row.StoreKey, stage.Key); err != nil {
 		return err
 	}
 	return tx.Model(&resource).Updates(map[string]any{"state": types.ResourceStateDeleted, "deleted_at": time.Now().UTC()}).Error
@@ -344,9 +344,15 @@ func ReconcileWorkspaceWrites(ctx context.Context, db *gorm.DB, files interfaces
 	if db == nil || !ok || !drv.SupportsWorkspaceObjects() {
 		return ErrWorkspaceUnavailable
 	}
-	key := drv.WorkspaceStoreKey()
+	key := drv.WorkspaceStoreKey(false)
 	if !workspaceHash.MatchString(key) {
-		return ErrWorkspaceUnavailable
+		// No writer has provisioned this root yet, or an expected mount is gone.
+		// Never initialize or infer deletion from an empty directory.
+		var n int64
+		if err := db.WithContext(ctx).Model(&workspaceWrite{}).Where("state='active' OR (state='aborted' AND staged_json<>'{}')").Limit(1).Select("1").Scan(&n).Error; err != nil || n > 0 {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
