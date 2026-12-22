@@ -426,3 +426,35 @@ func TestCordonAndInFlightCreateMapToLocked(t *testing.T) {
 		require.Equal(t, "sandbox_config_cordoned", payload.Error.Code)
 	}
 }
+
+func (s *fakeSandboxConfigService) WorkspacePolicySettings(_ context.Context, tenant uint64, id string, edit *service.WorkspacePolicyEdit) (service.WorkspacePolicyView, error) {
+	if tenant != 7 || id != "cfg" || edit == nil || edit.Revision == nil || *edit.Revision != 2 || string(edit.Patch) != "{\"web\":false}" {
+		return service.WorkspacePolicyView{}, apperrors.NewBadRequestError("unexpected patch")
+	}
+	return service.WorkspacePolicyView{Revision: 3}, nil
+}
+
+func TestWorkspacePersistencePatch(t *testing.T) {
+	h := &SandboxConfigHandler{service: &fakeSandboxConfigService{}}
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"revision":2,"reason":"test","patch":{"web":false}}`, http.StatusOK},
+		{`{"revision":2,"tenant_id":8,"patch":{"web":false}}`, http.StatusBadRequest},
+		{`{"revision":2,"patch":{"web":false}}{}`, http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(tc.body))
+		c.Params = gin.Params{{Key: "id", Value: "cfg"}}
+		c.Set(types.TenantIDContextKey.String(), uint64(7))
+		h.WorkspacePersistence(c)
+		if tc.status == http.StatusOK {
+			require.Empty(t, c.Errors)
+			require.JSONEq(t, `{"success":true,"data":{"revision":3,"defaults":{}}}`, w.Body.String())
+		} else {
+			require.Len(t, c.Errors, 1)
+		}
+	}
+}
