@@ -302,6 +302,7 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 }
 
 type teamScenario struct {
+	originals                     bool
 	files                         interfaces.FileService
 	index                         interfaces.KnowledgeBaseService
 	documents                     interfaces.KnowledgeService
@@ -816,13 +817,17 @@ func previewBindingChange() <-chan types.StreamResponse {
 }
 
 type teamAgents struct {
-	roster *types.CollaborationConfig
+	originals bool
+	roster    *types.CollaborationConfig
 	interfaces.CustomAgentService
 	approval, search bool
 }
 
 func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, error) {
 	allowed := []string{"thinking"}
+	if a.originals {
+		allowed = append(allowed, "list_documents")
+	}
 	rerankID := ""
 	if a.search {
 		rerankID = "local-model"
@@ -929,7 +934,11 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants, docs := teamAgents{approval: tc.approval, search: tc.index != nil, roster: tc.roster}, teamTenants{}, teamDocuments{KnowledgeService: tc.documents}
+	agents, tenants := teamAgents{approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
+	var docs interfaces.KnowledgeService = teamDocuments{KnowledgeService: tc.documents}
+	if tc.originals {
+		docs = tc.documents
+	}
 	kbs := teamKBs{KnowledgeBaseService: tc.index, repo: repository.NewKnowledgeBaseRepository(db)}
 	if tc.approval {
 		require.NoError(t, db.Exec(`INSERT INTO tenants(id,name,business) VALUES (1,'sandbox','research')`).Error)
