@@ -106,6 +106,8 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 		len(next.Tasks) == 0 || len(next.Tasks) > types.MaxCollaborationMembers {
 		return
 	}
+	next.FirstIssue = types.PublicTeamIssue(next.FirstIssue)
+	next.StopReason = types.PublicTeamIssue(next.StopReason)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i, task := range next.Tasks {
 		next.Tasks[i] = task.Public(types.OctoTeamRoleLabel)
@@ -137,6 +139,13 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel, MemberPrompts: t.memberPrompts,
 		ExpertRoster: t.expertRoster, SelectExpert: t.selectExpert,
 		Progress: func(update types.ChannelCollaborationStatus) { t.report(ctx, update) },
+		RecordStop: func(code string) {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if !t.sending && t.status.StopReason == "" {
+				t.status.StopReason = types.PublicTeamIssue(code)
+			}
+		},
 	}
 	if t.reportAttachments != nil {
 		capability.ReportAttachments = func(member string) types.MessageAttachments {
@@ -433,6 +442,11 @@ func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, resu
 	// not a stop request. Keep the receipt and the card in agreement.
 	if t.stopping && result == ProcessingFailed && !pending {
 		result = ProcessingStopped
+	}
+	if t.stopping && t.status.StopReason == "" {
+		t.status.StopReason = "user_stop"
+	} else if ctx.Err() == context.DeadlineExceeded && t.status.StopReason == "" {
+		t.status.StopReason = "deadline"
 	}
 	t.control = types.ChannelCollaborationControl{}
 	t.reportAttachments = nil

@@ -90,7 +90,21 @@ export function usageTotals(values: Array<CollaborationUsage | undefined>) {
 
 const publicReasons = new Set<CollaborationError>([
   'failed', 'timed_out', 'output_limit', 'uncertain', 'cancelled', 'budget_exhausted',
+  'admin_stop', 'model_cost_bound', 'model_cost_budget',
+  'model_token_bound', 'model_token_budget', 'deadline', 'lease_lost', 'user_stop', 'access_changed', 'task_budget', 'history_limit', 'interrupted',
 ])
+
+/** Limit group reasons to public keys from a matching live status read. */
+export function teamIncidents(snapshot: CollaborationStatus, verified?: CollaborationStatus) {
+  if (!verified || snapshot.group_id !== verified.group_id || snapshot.revision !== verified.revision
+    || snapshot.plan_revision !== verified.plan_revision) return []
+  const first = verified.first_issue?.code
+  const stop = verified.stop_reason
+  const out: { label: 'firstIssue' | 'stopReason'; code: CollaborationError }[] = []
+  if (first && publicReasons.has(first)) out.push({ label: 'firstIssue', code: first })
+  if (stop && first !== stop && publicReasons.has(stop)) out.push({ label: 'stopReason', code: stop })
+  return out
+}
 
 /** Never treat a server diagnostic or an unknown code as a translation key. */
 export function taskErrorCode(task: CollaborationTaskStatus): CollaborationError | undefined {

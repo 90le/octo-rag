@@ -889,12 +889,17 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	return result, err
 }
 
-// StopOwned is called only after the HTTP owner check or with a broker-owned
-// prompt identity. Persist stop even when the parent process is gone.
+// StopOwned closes work for a broker-owned prompt. Do not assume a user stop.
 func (s *AgentCollaboration) StopOwned(
 	ctx context.Context,
 	tenantID uint64,
 	userID, sessionID, messageID string,
+) error {
+	return s.stopOwned(ctx, tenantID, userID, sessionID, messageID, s.Runtime.CancelMessage)
+}
+
+func (s *AgentCollaboration) stopOwned(ctx context.Context, tenantID uint64, userID, sessionID, messageID string,
+	stop func(context.Context, collaboration.Scope, string) error,
 ) error {
 	var rows []collaboration.Record
 	if err := s.db.WithContext(ctx).Select("id").Where("tenant_id = ? AND user_id = ? AND session_id = ? AND status IN ?",
@@ -909,7 +914,7 @@ func (s *AgentCollaboration) StopOwned(
 	}
 	for _, row := range rows {
 		scope := collaboration.Scope{TenantID: tenantID, UserID: userID, SessionID: sessionID, ID: row.ID}
-		if err := s.Runtime.CancelMessage(ctx, scope, messageID); err != nil {
+		if err := stop(ctx, scope, messageID); err != nil {
 			return err
 		}
 	}
@@ -919,5 +924,5 @@ func (s *AgentCollaboration) StopOwned(
 // Stop cancels the scoped collaboration for a session.
 func (s *AgentCollaboration) Stop(ctx context.Context, sessionID, messageID string) error {
 	caller := types.CallerFromContext(ctx)
-	return s.StopOwned(ctx, caller.TenantID, caller.UserID, sessionID, messageID)
+	return s.stopOwned(ctx, caller.TenantID, caller.UserID, sessionID, messageID, s.Runtime.CancelUserMessage)
 }

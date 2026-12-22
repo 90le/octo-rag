@@ -36,9 +36,68 @@ func TestHistoryLimitClosesActiveGroup(t *testing.T) {
 
 	g := read(t, s, scope)
 	require.NotEqual(t, "active", g.Status)
+	require.Equal(t, "history_limit", g.StopReason)
+	require.NotNil(t, g.FirstIssue)
+	require.Equal(t, "history_limit", g.FirstIssue.Code)
 	require.Empty(t, g.Members[0].Mail, "the rejected mutation is not persisted")
 	require.Equal(t, "cancelled", current(g.Members[0]).State)
 	require.NoError(t, r.Cancel(ctx, scope), "closing an oversized group still succeeds")
+}
+
+func TestHistoryLimitPreservesCommittedMailbox(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	for _, name := range []string{"one", "two", "three"} {
+		_, err := r.Spawn(ctx, scope, name, name, "agent", "{}", "task")
+		require.NoError(t, err)
+	}
+	event := Event{Sequence: 1, From: "parent", Kind: "message", Content: "preserve"}
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		g.Events = append(g.Events, event)
+		g.NextSequence = event.Sequence
+		return nil
+	}))
+	before, err := json.Marshal(read(t, s, scope))
+	require.NoError(t, err)
+	withAggregateLimit(t, len(before)+256)
+	_, err = r.Send(ctx, scope, "big", "one", strings.Repeat("x", 4000), "", false)
+	require.ErrorIs(t, err, ErrHistoryLimit)
+	g := read(t, s, scope)
+	require.Equal(t, "cancelled", g.Status)
+	require.Equal(t, []Event{event}, g.Events)
+	require.Equal(t, event.Sequence, g.NextSequence)
+	for _, member := range g.Members {
+		require.Equal(t, "cancelled", current(member).State)
+	}
+}
+
+func TestStopWithFullHistory(t *testing.T) {
+	for _, reason := range []string{"history_limit", "user_stop"} {
+		t.Run(reason, func(t *testing.T) {
+			s, scope := testStore(t)
+			ctx := t.Context()
+			r := New(s, nil)
+			_, err := r.Spawn(ctx, scope, "spawn", "child", "agent", "{}", "task")
+			require.NoError(t, err)
+			before, err := json.Marshal(read(t, s, scope))
+			require.NoError(t, err)
+			withAggregateLimit(t, len(before))
+			if reason == "user_stop" {
+				require.NoError(t, r.CancelUserMessage(ctx, scope, scope.ID))
+			} else {
+				_, err = r.Send(ctx, scope, "more", "child", "hello", "", false)
+				require.ErrorIs(t, err, ErrHistoryLimit)
+			}
+			group := read(t, s, scope)
+			require.Equal(t, "cancelled", group.Status)
+			require.Equal(t, reason, group.StopReason)
+			require.NotNil(t, group.FirstIssue)
+			require.Equal(t, reason, group.FirstIssue.Code)
+			require.Empty(t, group.Members[0].Mail)
+			require.NoError(t, r.Cancel(ctx, scope))
+		})
+	}
 }
 
 func TestCompactKeepsStatusAndDropsBulkyHistory(t *testing.T) {
