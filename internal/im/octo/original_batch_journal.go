@@ -79,7 +79,7 @@ func (b *batchTransfer) freeze(ctx context.Context, db *gorm.DB) error {
 		}
 		// SQLite ignores FOR UPDATE. Take the writer slot before the first
 		// read so competing resumes cannot both hold snapshots then upgrade.
-		if tx.Dialector.Name() == "sqlite" && row.SourceMessageID != row.RootMessageID {
+		if tx.Name() == "sqlite" && row.SourceMessageID != row.RootMessageID {
 			locked := scope().Model(&batchRow{}).Where("source_message_id=?", row.RootMessageID).UpdateColumn("active_message_id", gorm.Expr("active_message_id"))
 			if locked.Error != nil || locked.RowsAffected != 1 {
 				return errBatchUnavailable
