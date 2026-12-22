@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -20,6 +21,7 @@ type windowChat struct {
 	window int
 }
 
+// TeamWindow reports the synthetic provider's capabilities.
 func (m *windowChat) TeamWindow() (int, int) { return m.window, 4096 }
 
 func TestSmallerWindowRejectsStaleFallbackRequest(t *testing.T) {
@@ -53,6 +55,59 @@ func TestTurnCompactionUsesIndependentModelAndToolBudgets(t *testing.T) {
 			}
 			require.Equal(t, w, e.compactor.Settings().MaxContextTokens)
 		}
+	}
+}
+
+func TestLeasedParentAndChildUseTheirOwnWindow(t *testing.T) {
+	for _, windows := range [][2]int{{1000000, 128000}, {128000, 1000000}} {
+		t.Run(fmt.Sprintf("%d-%d", windows[0], windows[1]), func(t *testing.T) {
+			ctx := t.Context()
+			r, base := engineCollaboration(t)
+			p, err := r.AcquireParent(ctx, base.Scope)
+			require.NoError(t, err)
+			require.NoError(t, r.Configure(ctx, p.Scope, p.ParentOwner, nil))
+			p.ModelBudget = p.WebModelBudget()
+			claimed := make(chan collaboration.Work, 1)
+			release := make(chan struct{})
+			r.Run = func(call context.Context, w collaboration.Work) (collaboration.Result, error) {
+				claimed <- w
+				select {
+				case <-release:
+				case <-call.Done():
+				}
+				return collaboration.Result{Answer: "done"}, nil
+			}
+			_, err = r.Spawn(p.Context(ctx), p.Scope, "spawn", "research", "a", "{}", "review")
+			require.NoError(t, err)
+			r.Tick(ctx)
+			defer close(release)
+			var work collaboration.Work
+			select {
+			case work = <-claimed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("member was not claimed")
+			}
+			child := &collaboration.Binding{Runtime: r, Scope: p.Scope, Child: &work}
+			child.ModelBudget = child.WebModelBudget()
+			var calls int
+			for i, binding := range []*collaboration.Binding{p, child} {
+				model := &summarizerChat{}
+				e := newTestEngine(t, model, withMaxContextTokens(windows[i]), withMaxCompletionTokens(4000))
+				e.SetCollaboration(binding)
+				history := storedHistoryOverflow()
+				tools := []chat.Tool{{Type: "function", Function: chat.FunctionDef{Name: "lookup", Description: strings.Repeat("one ", 76000)}}}
+				e.prepareRoundContext(ctx, &history, len(history), 1, "", tools...)
+				require.Equal(t, windows[i] == 128000, model.calls > 0)
+				require.Equal(t, windows[i], e.compactor.Settings().MaxContextTokens)
+				calls += model.calls
+			}
+			g, err := r.Store.Read(ctx, p.Scope)
+			require.NoError(t, err)
+			usage := g.OwnerUsage()
+			require.NotNil(t, usage)
+			require.EqualValues(t, calls, usage.Summary.Calls)
+			require.EqualValues(t, calls, usage.Total.Calls)
+		})
 	}
 }
 

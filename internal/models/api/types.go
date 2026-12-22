@@ -116,6 +116,9 @@ type Message struct {
 	// exactly on a stored turn, the only kind it can persist for later turns.
 	// Engine-internal like Kind, and kept off the wire for the same reason.
 	TurnID string `json:"-"`
+	// NoCheckpoint follows data whose authority must be re-evaluated on
+	// replay. It is engine-local and cannot be supplied by a model.
+	NoCheckpoint bool `json:"-"`
 }
 
 // ToolCall represents a tool call in a message

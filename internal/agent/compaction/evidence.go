@@ -134,11 +134,11 @@ func keyStatement(s string) bool {
 // A checkpoint can be restored in a later turn after its permissions have
 // changed. Do not persist restricted tool transcripts as free-standing prose.
 func reusableHistory(history []chat.Message, summary string) bool {
-	if sensitiveText(summary) {
+	if sensitiveText(summary) || resourceRef.MatchString(summary) {
 		return false
 	}
 	for _, msg := range history {
-		if msg.Role == "tool" || len(msg.ToolCalls) > 0 || msg.Kind == MemberResultKind || sensitiveText(messageText(msg)) {
+		if msg.NoCheckpoint || msg.Role == "tool" || len(msg.ToolCalls) > 0 || msg.Kind == MemberResultKind || sensitiveText(messageText(msg)) {
 			return false
 		}
 	}

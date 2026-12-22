@@ -131,6 +131,65 @@ func TestOfficePayloadsStayBoundedAndOutOfCheckpoints(t *testing.T) {
 	}
 }
 
+func TestSensitiveSourceCannotReenterCheckpointViaSecondFold(t *testing.T) {
+	for _, kind := range []string{"tool", "member", "authorized-old-answer", "ordinary"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := testSettings()
+			cfg.PreserveEvidence = true
+			c := New(&stubChat{response: "prior prose"}, newEstimator(t), cfg)
+			old := storedTurn("old", 0, "")
+			marker := "来源 private fact 42"
+			if kind == "ordinary" {
+				marker = "来源 plain text"
+			}
+			old[1].Content = marker
+			switch kind {
+			case "tool":
+				old = storedTurn("old", 1, "/workspace/source")
+				old[2].Content = marker
+			case "member":
+				old[1].Kind = MemberResultKind
+			case "authorized-old-answer":
+				old[1].NoCheckpoint = true
+			}
+			// A long final user message keeps the previous complete turn
+			// entirely on the summarized side of the cut.
+			live := []chat.Message{{Role: "system", Content: "trusted"}, {Role: "user", Content: filler(1000)}}
+			first, err := c.Compact(t.Context(), withStoredHistory(live, old), ReasonThreshold)
+			require.NoError(t, err)
+			require.Contains(t, first.Summary, marker)
+			require.Equal(t, kind != "ordinary", first.Messages[1].NoCheckpoint)
+			input := withStoredHistory(live, first.Messages[1:2], storedTurn("next", 0, ""))
+			next, err := c.Compact(t.Context(), input, ReasonThreshold)
+			require.NoError(t, err)
+			require.Contains(t, next.Summary, marker)
+			if kind == "ordinary" {
+				require.NotNil(t, next.Checkpoint)
+				return
+			}
+			require.Nil(t, first.Checkpoint)
+			require.Nil(t, next.Checkpoint)
+			require.True(t, next.Messages[1].NoCheckpoint)
+		})
+	}
+}
+
+func TestRejectedDraftPreservesUnlabelledIncrementWithoutCheckpoint(t *testing.T) {
+	cfg := testSettings()
+	cfg.PreserveEvidence = true
+	c := New(&stubChat{response: "invented 99%"}, newEstimator(t), cfg)
+	increment := storedTurn("next", 0, "")
+	increment[1].Content = "客户选择了海棠色"
+	input := withStoredHistory([]chat.Message{{Role: "system", Content: "trusted"}, {Role: "user", Content: filler(1000)}}, []chat.Message{SummaryMessage("previous prose")}, increment)
+	out, err := c.Compact(t.Context(), input, ReasonThreshold)
+	require.NoError(t, err)
+	require.True(t, out.Degraded)
+	require.Nil(t, out.Checkpoint)
+	require.Equal(t, input, out.Messages)
+	require.Zero(t, out.Freed())
+	require.NotContains(t, out.Summary, "99%")
+}
+
 func TestIndependentWindowsAndProactiveBoundary(t *testing.T) {
 	for _, windows := range [][2]int{{1000000, 128000}, {128000, 1000000}} {
 		for _, w := range windows {

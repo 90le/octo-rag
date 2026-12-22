@@ -97,6 +97,11 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 			require.NotContains(t, strings.Join(text, " "), "sensitive-summary")
 			if tc == "valid" || tc == "ordinary" {
 				require.Contains(t, text, "answer 2")
+				for _, m := range got {
+					if m.Content == "answer 2" {
+						require.Equal(t, tc == "valid", m.NoCheckpoint, "authorized knowledge must not become unscoped history")
+					}
+				}
 			} else {
 				require.NotContains(t, text, "answer 2")
 			}

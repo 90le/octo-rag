@@ -192,8 +192,23 @@ func (c *Compactor) Compact(
 	summary += prep.fileOps.format()
 	compacted := Apply(messages, prep, summary)
 	cp := prep.checkpoint(history, historyDegraded)
-	if c.settings.PreserveEvidence && cp != nil && !reusableHistory(messages[historyStart(messages):historyEnd], cp.Summary) {
-		cp = nil
+	if c.settings.PreserveEvidence {
+		// Checkpoints cover complete turns only. The summary fed to the
+		// next fold also covers the live prefix, which can carry different
+		// access restrictions. Propagate the union across every fold.
+		start := historyStart(messages)
+		if cp != nil && !reusableHistory(messages[start:historyEnd], cp.Summary) {
+			cp = nil
+		}
+		compacted[start].NoCheckpoint = !reusableHistory(messages[start:prep.FirstKeptIdx], summary)
+		if historyDegraded || prefixDegraded {
+			// A failed draft, even with the correct previous prose, cannot
+			// stand in for new material absent from the evidence index.
+			// Returning the original input prevents both cursor advances
+			// and preserves ordinary prose that has no recognized fields.
+			cp = nil
+			compacted = messages
+		}
 	}
 
 	return &Result{
