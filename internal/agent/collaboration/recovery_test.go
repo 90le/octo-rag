@@ -366,8 +366,16 @@ func TestAbandonedParentWithoutCheckpointClosesInsteadOfReplaying(t *testing.T) 
 }
 
 func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing.T) {
-	for _, checkpoint := range []bool{false, true} {
-		t.Run(map[bool]string{false: "in-flight", true: "waiting"}[checkpoint], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		checkpoint bool
+		reason     string
+	}{
+		{"in-flight", false, "deadline"},
+		{"waiting", true, "deadline"},
+		{"lease-only", false, "lease_lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			store, scope := testStore(t)
 			ctx := context.Background()
 			var executions atomic.Int32
@@ -377,12 +385,15 @@ func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing
 			require.NoError(t, err)
 			_, err = r.Spawn(ctx, scope, "spawn", "child", "a", "{}", "task")
 			require.NoError(t, err)
-			if checkpoint {
+			if tc.checkpoint {
 				require.NoError(t, b.SaveWait(ctx, []byte("must never replay"), time.Now().Add(time.Hour)))
 			}
 			require.NoError(t, store.Change(ctx, scope, func(g *Group) error {
 				g.ParentLease = time.Now().Add(-time.Minute)
-				g.Deadline = time.Now().Add(-time.Second)
+				g.Deadline = time.Now().Add(time.Hour)
+				if tc.reason == "deadline" {
+					g.Deadline = time.Now().Add(-time.Second)
+				}
 				return nil
 			}))
 			r.WakeParent = func(ctx context.Context, b *Binding, snapshot []byte) error {
@@ -399,6 +410,12 @@ func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing
 			g := read(t, store, scope)
 			require.Equal(t, "cancelling", g.Status)
 			require.True(t, g.ParentClosePending)
+			first := g.FirstIssue
+			require.NotNil(t, first)
+			require.Equal(t, tc.reason, first.Code)
+			require.Equal(t, "system", first.Actor)
+			require.Equal(t, "group", first.Step)
+			require.Equal(t, tc.reason, g.StopReason)
 			require.Equal(t, "cancelled", g.Members[0].Runs[0].State)
 			require.Error(t, r.CheckParent(ctx, scope, g.ParentOwner), "closing authority cannot execute tools")
 			// Restart with the same durable record and expire the failed claim.
@@ -407,7 +424,12 @@ func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing
 				store.Change(
 					ctx,
 					scope,
-					func(g *Group) error { g.ParentLease = time.Now().Add(-time.Second); return nil },
+					func(g *Group) error {
+						g.ParentLease = time.Now().Add(-time.Second)
+						// The deadline may pass between the initial lease loss and retry.
+						g.Deadline = time.Now().Add(-time.Second)
+						return nil
+					},
 				),
 			)
 			restarted := New(NewStore(store.db), runner)
@@ -431,6 +453,8 @@ func TestExpiredParentFinalizationRetriesAfterRestartWithoutExecution(t *testing
 			g = read(t, store, scope)
 			require.Equal(t, "cancelled", g.Status)
 			require.False(t, g.ParentClosePending)
+			require.Equal(t, first, g.FirstIssue)
+			require.Equal(t, tc.reason, g.StopReason)
 		})
 	}
 }

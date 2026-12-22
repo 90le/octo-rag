@@ -159,6 +159,11 @@ func NewTeamProgressView(tasks []types.ChannelCollaborationTask, policy OctoTeam
 		default:
 			view.Attention++
 		}
+		if member.Attention && task.Failure != "" && task.Failure != task.Status {
+			if message := teamFailureText(task.Failure); message != "" {
+				member.Stage += " · " + message
+			}
+		}
 		if task.Started {
 			view.Started++
 		}
@@ -210,6 +215,54 @@ func teamToolActivity(task types.ChannelCollaborationTask) string {
 	return ""
 }
 
+func teamFailureText(code string) string {
+	switch code {
+	case "deadline", "timed_out":
+		return "执行超时"
+	case "admin_stop":
+		return "管理员停止"
+	case "user_stop":
+		return "用户停止"
+	case "lease_lost":
+		return "执行权失效，先核实结果"
+	case "access_changed":
+		return "权限校验未通过"
+	case "uncertain":
+		return "结果待核实，勿重复操作"
+	case "budget_exhausted":
+		return "模型调用额度用尽"
+	case "model_cost_bound":
+		return "缺少可信报价或币种不匹配"
+	case "model_cost_budget":
+		return "费用余量不足"
+	case "model_token_bound":
+		return "模型声明不足，无法安全预留"
+	case "model_token_budget":
+		return "Token 余量不足"
+	case "task_budget":
+		return "任务额度用尽"
+	case "history_limit":
+		return "协作记录达到上限"
+	case "interrupted":
+		return "执行中断"
+	case "failed":
+		return "执行失败"
+	}
+	return ""
+}
+
+// TeamIncidentSummary keeps the earliest cause distinct from later cleanup.
+func TeamIncidentSummary(first, stop string) string {
+	var result string
+	if msg := teamFailureText(first); msg != "" {
+		result = " · 首次异常：" + msg
+	}
+	if msg := teamFailureText(stop); msg != "" && first != stop {
+		result += " · 终止原因：" + msg
+	}
+	return result
+}
+
 // TeamProgressSummary only formats a snapshot. The caller must reauthorize
 // the operator and bind the task to the current account and conversation.
 func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatus, policy OctoTeamPolicy) string {
@@ -223,7 +276,7 @@ func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatu
 		out.WriteString(" · 等待任务进度")
 		return out.String()
 	}
-	out.WriteString(" · " + v.Counts())
+	out.WriteString(" · " + v.Counts() + TeamIncidentSummary(snapshot.FirstIssue, snapshot.StopReason))
 	for _, member := range v.Members {
 		fmt.Fprintf(&out, "\n%s  %s", member.Label, member.Stage)
 	}

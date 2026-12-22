@@ -573,13 +573,18 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 				}
 			}
 			control := spec.Definitions["internal_handler_session.ControlCollaborationRequest"].Properties
+			status := spec.Definitions[collaboration+"StatusSnapshot"].Properties
+			if status["first_issue"].Ref != "#/definitions/"+collaboration+"Issue" || status["stop_reason"].Type != "string" {
+				t.Error("expected a bounded incident projection and a separate stop reason")
+			}
 			if !slices.Equal(control["action"].Enum, []any{"pause", "resume", "retry", "takeover"}) {
 				t.Error("wrong task action set")
 			}
 			for name, fields := range map[string][]string{
 				usageTypes + "CollaborationUsage":          {"business", "summary", "legacy", "retry", "total"},
 				usageTypes + "AttemptTotals":               {"calls", "pending", "unknown", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "cache_miss_tokens", "cache_reported", "cache_unsupported", "unsplit"},
-				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "group_id", "model_usage", "no_files", "plan_revision", "revision", "status", "tasks"},
+				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "first_issue", "group_id", "model_usage", "no_files", "plan_revision", "revision", "status", "stop_reason", "tasks"},
+				collaboration + "Issue":                    {"actor", "at", "code", "plan_revision", "run_id", "step"},
 				collaboration + "TaskStatus":               {"actions", "agent_id", "control_version", "display_name", "error", "id", "latest_message", "model_id", "name", "progress", "prompt_id", "role", "run_id", "session_id", "status", "usage", "wait_reason"},
 				"internal_handler.EmbedVisitorSessionPage": {"has_more", "next_cursor", "sessions"},
 				"internal_handler.EmbedVisitorSession":     {"created_at", "has_messages", "id", "sig", "title", "updated_at"},

@@ -37,6 +37,11 @@
           {{ busy === 'read' ? t('teamActivity.syncing') : busy ? t('common.loading') : t('teamActivity.refresh') }}
         </button>
       </div>
+      <template v-if="!denied">
+        <p v-for="reason in incidents" :key="reason.label" class="team-failed">
+          {{ t('teamActivity.' + reason.label) }} {{ t('teamActivity.failure.' + reason.code) }}
+        </p>
+      </template>
       <p v-if="notice" role="alert" class="team-notice">{{ t('teamActivity.' + notice) }}</p>
       <div v-if="!denied && groupDraft" class="team-draft" @keydown.stop @keydown.esc="busy !== 'write' && dismissGroup()">
         <template v-if="groupDraft.kind === 'goal'">
@@ -144,7 +149,7 @@ const tasks = computed(() => collaborationTasks(props.snapshot))
 const summary = computed(() => teamSummary(props.snapshot, props.parentDone))
 const phase = computed(() => t('teamActivity.phase.' + summary.value.phase))
 const { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft, perform, refresh,
-  canCancel, canRevise, canConfirm, groupDraft, keep, noFiles, requiresText, keepable, errorCodes, startGroup, confirmGroup,
+  canCancel, canRevise, canConfirm, groupDraft, keep, noFiles, requiresText, keepable, incidents, errorCodes, startGroup, confirmGroup,
 } = useTeamActivity(props, status => emit('status', status))
 const goalButton = ref<HTMLButtonElement>()
 const cancelButton = ref<HTMLButtonElement>()

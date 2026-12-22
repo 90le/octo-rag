@@ -29,8 +29,11 @@ var (
 	ErrInvalidControl = errors.New("invalid collaboration control")
 )
 
-// maxAggregateBytes bounds one serialized collaboration aggregate.
+// maxAggregateBytes bounds active history. No new work can use the small
+// emergency space for stop metadata when an existing row is at this bound.
 var maxAggregateBytes = 32 << 20
+
+const stopMetadataBytes = 4096
 
 // isFenceError reports a durable ownership or admission decision, as opposed
 // to a transient store failure that may be retried.
@@ -70,6 +73,8 @@ type Scope struct {
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
 	SettledBreakdown *types.CollaborationUsage `json:"settled_breakdown,omitempty"`
+	FirstIssue       *Issue                    `json:"first_issue,omitempty"`
+	StopReason       string                    `json:"stop_reason,omitempty"`
 	ModelSettled     ModelTotals               `json:"model_settled,omitzero"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
@@ -138,6 +143,7 @@ type Progress struct {
 
 // Run tracks one child execution, its lease and eventual result.
 type Run struct {
+	Failure string `json:"failure,omitempty"`
 	// Issued only on claim; never sent to agents or reused across reclaims.
 	claimParent string
 	// Inherited identifies a baseline run copied from an earlier parent turn.
@@ -388,6 +394,7 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 			before := g.StatusView()
 			oldChildren := childKeys(g)
 			previousEvents := len(g.Events)
+			previousSequence := g.NextSequence
 			parentMessageID := g.ParentMessageID
 			if forceClose {
 				closeForHistoryLimit(g)
@@ -414,8 +421,24 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 					continue
 				}
 				compactClosed(g)
-				if b, err = json.Marshal(g); err == nil && len(b) > maxAggregateBytes {
-					return ErrHistoryLimit
+				b, err = json.Marshal(g)
+				if err == nil && len(b) > maxAggregateBytes && forceClose && len(g.Events) > previousEvents {
+					// Only cancelGroup ran on this fresh snapshot. A burst of
+					// synthetic cancellation notices must not prevent recording
+					// the actual member states and the incident. Preserve all
+					// previously committed events and their sequence numbers.
+					g.Events = g.Events[:previousEvents]
+					g.NextSequence = previousSequence
+					b, err = json.Marshal(g)
+				}
+				if err == nil && len(b) > maxAggregateBytes {
+					// A stop must remain writable even when compacting the prior
+					// history reclaimed nothing. Never increase the admission
+					// limit for a message, active turn or successful result.
+					closing := g.Status == "cancelling" || g.Status == "cancelled"
+					if !closing || g.StopReason == "" || len(b)-maxAggregateBytes > stopMetadataBytes {
+						return ErrHistoryLimit
+					}
 				}
 			}
 			if err == nil {
@@ -510,6 +533,9 @@ func (r Result) CanDeliverArtifacts(state string) bool {
 }
 
 func publish(g *Group, m *Member, r *Run) {
+	if !r.Inherited && !m.Inherited && (!r.CancelRequested || r.State == "timed_out") {
+		g.noteIssue(publicRunError(r), "member", r.ID)
+	}
 	g.NextSequence++
 	payload := struct {
 		Result    Result `json:"result"`

@@ -553,6 +553,21 @@ func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
 	}
 }
 
+func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
+	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
+	team := newTeamProgress(cfg, time.Now())
+	team.FirstIssue, team.StopReason = "model_token_budget", "deadline"
+	team.Tasks = []types.ChannelCollaborationTask{{Status: "succeeded"}, {Status: "failed", Failure: "private"}}
+	buf, err := json.Marshal(team)
+	require.NoError(t, err)
+	saved := readTeamProgress(string(buf))
+	require.NotNil(t, saved)
+	summary := saved.frame("stable", "completed", false, true)["collapsedSummary"]
+	require.Contains(t, summary, "Token 余量不足")
+	require.Contains(t, summary, "执行超时")
+	require.Empty(t, saved.Tasks[1].Failure)
+}
+
 func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	team := newTeamProgress(cfg, time.Now())

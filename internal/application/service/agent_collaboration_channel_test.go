@@ -421,7 +421,7 @@ func TestChannelCollaborationPrivateExecution(t *testing.T) {
 }
 
 func TestChannelCollaborationRevocationAndStop(t *testing.T) {
-	for _, op := range []string{"stop", "revoke"} {
+	for _, op := range []string{"stop", "admin", "revoke"} {
 		t.Run(op, func(t *testing.T) {
 			f := newChannelTestTurn(t)
 			f.cfg.Collaboration.MaxConcurrency = 1
@@ -435,9 +435,12 @@ func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 			f.service.Runtime.Tick(f.ctx)
 			w := receiveChannelWorker(t, workers)
 			require.Equal(t, "queued", f.group(t).Members[1].Runs[0].State)
-			if op == "stop" {
+			switch op {
+			case "admin":
+				require.NoError(t, f.control.AdminStop(f.ctx))
+			case "stop":
 				require.NoError(t, f.control.Stop(f.ctx))
-			} else {
+			default:
 				f.revoked.Store(true)
 				_, err := w.registry.ExecuteTool(w.ctx, tools.ToolTodoWrite, json.RawMessage("{}"))
 				require.ErrorIs(t, err, collaboration.ErrScope)
@@ -447,6 +450,11 @@ func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 				return err == nil && group.Status == "cancelled"
 			}, 5*time.Second, 10*time.Millisecond)
 			group := f.group(t)
+			want := map[string]string{"stop": "user_stop", "admin": "admin_stop", "revoke": "access_changed"}[op]
+			require.Equal(t, want, group.StopReason)
+			require.NotNil(t, group.FirstIssue)
+			require.Equal(t, want, group.FirstIssue.Code)
+			require.Equal(t, map[string]string{"stop": "user", "admin": "admin", "revoke": "system"}[op], group.FirstIssue.Actor)
 			require.Equal(t, "cancelled", group.Members[0].Runs[0].State)
 			require.Equal(t, "cancelled", group.Members[1].Runs[0].State)
 			require.False(t, group.Members[0].Runs[0].ToolStarted)

@@ -1,5 +1,20 @@
 basePath: /api/v1
 definitions:
+  github_com_Tencent_WeKnora_internal_agent_collaboration.Issue:
+    properties:
+      actor:
+        type: string
+      at:
+        type: string
+      code:
+        type: string
+      plan_revision:
+        type: integer
+      run_id:
+        type: string
+      step:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_agent_collaboration.Progress:
     properties:
       iteration:
@@ -19,6 +34,8 @@ definitions:
         type: boolean
       can_revise_goals:
         type: boolean
+      first_issue:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Issue'
       group_id:
         type: string
       model_usage:
@@ -30,6 +47,8 @@ definitions:
       revision:
         type: integer
       status:
+        type: string
+      stop_reason:
         type: string
       tasks:
         items:

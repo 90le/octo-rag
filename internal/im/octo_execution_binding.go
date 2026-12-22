@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -94,6 +95,17 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 		return nil, ErrScopeDenied
 	}
 	return &fresh, nil
+}
+
+func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docID, resID string) (string, error) {
+	revision, ok := types.IMOriginalsFromContext(ctx)
+	if !ok || revision == "" || !types.IMKnowledgeScopeAllows(ctx, kbID) {
+		return "", ErrScopeDenied
+	}
+	if _, err := b.recheck(ctx); err != nil {
+		return "", err
+	}
+	return octointegration.NewStore(b.service.db).CheckOpenOriginal(ctx, b.tenantID, revision, kbID, docID, resID)
 }
 
 type liveOctoChannelKey struct{}

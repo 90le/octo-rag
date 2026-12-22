@@ -303,6 +303,9 @@ func (a *Adapter) confirmationHandler(
 			},
 		)
 		ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
+		if scope.OpenOriginals != "" {
+			ctx = types.WithIMOriginals(ctx, scope.OpenOriginals)
+		}
 		result, err := a.business.Confirm(octobusiness.WithPrincipal(ctx, p), proposal.ID, cancel)
 		text := "操作未确认完成，状态可能未知。请先检查知识库和操作记录，再决定是否重新发起。"
 		if err != nil && !cancel {

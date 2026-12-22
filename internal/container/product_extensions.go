@@ -23,8 +23,8 @@ import (
 func registerProductExtensions(c *dig.Container) {
 	must(c.Provide(service.NewOctoAgentToolExtensions))
 	must(c.Decorate(service.WithAgentToolExtensions))
-	must(c.Provide(func(db *gorm.DB, sessions interfaces.SessionService, models interfaces.ModelService) *octointegration.Handler {
-		return octointegration.NewHandler(db).WithEmployeeExperts(sessions, models).
+	must(c.Provide(func(db *gorm.DB, sessions interfaces.SessionService, models interfaces.ModelService, knowledge interfaces.KnowledgeService) *octointegration.Handler {
+		return octointegration.NewHandler(db).WithOpenFileSource(knowledge).WithEmployeeExperts(sessions, models).
 			WithRelayAudienceProbe(octoIM.ProbeRelayAudience).WithRelayBots(octoIM.ListRelayBots).
 			WithRelayChannelPolicy(func(cfg map[string]any) bool {
 				policy, err := im.ReadOctoTeamPolicy(cfg)

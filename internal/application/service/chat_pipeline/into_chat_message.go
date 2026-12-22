@@ -230,6 +230,9 @@ func (p *PluginIntoChatMessage) attachContextImages(
 ) {
 	chatManage.ContextImages = nil
 	chatManage.ContextImageChunkIDs = nil
+	if _, open := types.IMOriginalsFromContext(ctx); open {
+		return
+	}
 	if !chatManage.ChatModelSupportsVision || p.kbService == nil {
 		return
 	}

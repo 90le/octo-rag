@@ -88,20 +88,23 @@ func (s *AgentCollaboration) channelTurn(scope collaboration.Scope) *channelColl
 
 // Closing the originating turn or losing native authorization also revokes
 // queued children. An individual child timing out does not revoke its peers.
-func (s *AgentCollaboration) releaseChannel(t *channelCollaborationTurn, interrupt bool) error {
+func (s *AgentCollaboration) releaseChannel(t *channelCollaborationTurn, interrupt bool, cause error) error {
 	if !s.channelTurns.CompareAndDelete(t.parent.Scope, t) {
 		return nil
 	}
 	// Stop local work immediately, including while storage is unavailable.
 	// Only the caller which removed the capability may signal completion.
 	defer close(t.released)
+	if interrupt && t.capability != nil && t.capability.RecordStop != nil {
+		t.capability.RecordStop(collaboration.ChannelStopReason(cause))
+	}
 	t.cancel()
 	if !interrupt {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), channelCancellationTimeout)
 	defer cancel()
-	return s.Runtime.Cancel(t.parent.Context(ctx), t.parent.Scope)
+	return s.Runtime.CancelChannel(t.parent.Context(ctx), t.parent.Scope, cause)
 }
 
 // A fast model can return context.Canceled before the group's cancellation
@@ -126,7 +129,7 @@ func (s *AgentCollaboration) authorizeChannel(ctx context.Context, t *channelCol
 	}
 	if err := t.capability.Reauthorize(ctx); err != nil {
 		if ctx.Err() == nil {
-			_ = s.releaseChannel(t, true)
+			_ = s.releaseChannel(t, true, collaboration.ErrScope)
 		}
 		return collaboration.ErrScope
 	}
@@ -215,6 +218,11 @@ func (s *AgentCollaboration) attachChannel(
 		b.ModelBudget = b.ChannelModelBudget()
 	}
 	live, cancel := context.WithCancel(context.Background())
+	if _, open := types.IMOriginalsFromContext(ctx); open {
+		// Members receive the selected text scope only. Never inherit the
+		// parent's authority to read raw originals through a fresh background context.
+		live = types.WithIMOriginals(live, "")
+	}
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
 		workers: workers, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),
@@ -224,10 +232,10 @@ func (s *AgentCollaboration) attachChannel(
 		b.End(false)
 		return true, collaboration.ErrConflict
 	}
-	stop := context.AfterFunc(ctx, func() { _ = s.releaseChannel(t, true) })
+	stop := context.AfterFunc(ctx, func() { _ = s.releaseChannel(t, true, ctx.Err()) })
 	b.OnEnd = func() {
 		stop()
-		_ = s.releaseChannel(t, false)
+		_ = s.releaseChannel(t, false, nil)
 	}
 	if b.Recovered {
 		if experts != nil {

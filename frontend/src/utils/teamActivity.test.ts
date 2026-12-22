@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ChatMessage, CollaborationStatus, CollaborationTaskStatus } from '../api/chat/streamTypes.ts'
-import { availableActions, controlPayload, taskDetails, teamSummary, takeoverBytes, usageTotals } from './teamActivity.ts'
+import { availableActions, controlPayload, taskDetails, teamSummary, teamIncidents, takeoverBytes, usageTotals } from './teamActivity.ts'
 import { childAnswerView, collaborationStatusKey, collaborationTasks } from './collaborationDisplay.ts'
 import { parseThinkBlocks } from './thinkBlocks.ts'
 
@@ -10,6 +10,19 @@ const task: CollaborationTaskStatus = {
   status: 'running', actions: ['pause', 'takeover', 'unknown', 'pause'], control_version: 0,
 }
 const status: CollaborationStatus = { group_id: 'group', revision: 8, status: 'active', tasks: [task] }
+test('first issue and subsequent stop require a matching authorized revision', () => {
+  const failure: CollaborationStatus = { ...status,
+    first_issue: { code: 'model_token_budget', step: 'member', actor: 'system', at: '2026-01-01', plan_revision: 1 },
+    stop_reason: 'user_stop' }
+  assert.deepEqual(teamIncidents(status, failure), [
+    { label: 'firstIssue', code: 'model_token_budget' }, { label: 'stopReason', code: 'user_stop' },
+  ])
+  assert.deepEqual(teamIncidents(status, { ...failure, revision: 9 }), [])
+  assert.deepEqual(teamIncidents(status, { ...failure, group_id: 'other' }), [])
+  assert.deepEqual(teamIncidents(status, { ...status, stop_reason: 'diagnostic' as never }), [])
+  assert.deepEqual(teamIncidents(status), [])
+})
+
 const usage = { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10, estimated_cost: 0.003, currency: 'USD' }
 
 test('controls require server actions, run identity and a nonnegative task version including zero', () => {
