@@ -140,6 +140,80 @@ func TestExecutionCheckpointEffectFence(t *testing.T) {
 	require.ErrorIs(t, resume.RestorePlan(ctx), ErrEffectPending)
 }
 
+func TestExecutionPointClockSources(t *testing.T) {
+	started := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	until := started.Add(time.Minute)
+	v := &Run{ID: "private-run", State: "queued", StartedAt: &started, Deadline: &until}
+	m := &Member{ID: "private-member", Runs: []*Run{v}}
+	g := &Group{Execution: &ExecutionJournal{Version: 1}, Members: []*Member{m}}
+	key := checkpointKey("member", v.ID)
+	p := g.ExecutionPoint()
+	require.True(t, p.RootDeadline.IsZero())
+	require.False(t, p.RunClocks[key].LocalStart)
+	v.State, v.Attempt = "running", 1
+	require.True(t, g.ExecutionPoint().RunClocks[key].LocalStart)
+	m.Target.Kind = MemberOctoProduct
+	v.Remote = &ExecutionHandle{MemberID: m.ID, RunID: v.ID, RequestID: "private-request", Attempt: 1, Deadline: until}
+	c := g.ExecutionPoint().RunClocks[key]
+	require.True(t, c.Remote)
+	require.False(t, c.LocalStart)
+	require.False(t, c.DispatchConfirmed)
+	v.Remote.Receipt, v.Remote.TurnID = "private-receipt", "private-turn"
+	v.Remote.Attempt = 2
+	require.False(t, g.ExecutionPoint().RunClocks[key].DispatchConfirmed)
+	v.Remote.Attempt = 1
+	p = g.ExecutionPoint()
+	require.True(t, p.RunClocks[key].DispatchConfirmed)
+	require.False(t, p.RunClocks[key].LocalStart)
+	raw, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "private")
+}
+
+func TestExecutionCheckpointClocksSurviveRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "clocks.db")
+	s := executionStore(t, path)
+	scope := Scope{TenantID: 7, UserID: "u", SessionID: "clocks", ID: "parent"}
+	require.NoError(t, s.Ensure(ctx, scope))
+	started := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	localEnd := started.Add(time.Minute)
+	remoteEnd := started.Add(2 * time.Minute)
+	rootEnd := started.Add(time.Hour)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		g.RootStartedAt, g.Deadline = started.Add(-time.Minute), rootEnd
+		g.Members = []*Member{
+			{ID: "m1", Name: "paused", Runs: []*Run{
+				{ID: "prior", State: "failed", Attempt: 1, StartedAt: &started, Deadline: &localEnd},
+				{ID: "local", State: "running", Attempt: 2, Paused: true, StartedAt: &started, Deadline: &localEnd},
+			}},
+			{ID: "m2", Name: "external", Target: MemberRef{Kind: MemberOctoProduct, Ref: "product", Version: 1}, Runs: []*Run{
+				{ID: "remote", State: "running", Attempt: 1, StartedAt: &started, Deadline: &remoteEnd},
+			}},
+			{ID: "m3", Name: "pending", Runs: []*Run{{ID: "queued", State: "queued"}}},
+		}
+		return nil
+	}))
+	p := read(t, s, scope).ExecutionPoint()
+	db, err := s.db.DB()
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	restored := read(t, executionStore(t, path), scope)
+	got := restored.ExecutionPoint()
+	require.Equal(t, p, got)
+	require.Len(t, got.RunClocks, 4)
+	require.Equal(t, rootEnd, got.RootDeadline)
+	require.Equal(t, started.Add(-time.Minute), got.RootStartedAt)
+	require.Equal(t, RunClock{}, got.RunClocks[checkpointKey("member", "queued")])
+	for _, runID := range []string{"local", "prior"} {
+		require.Equal(t, RunClock{StartedAt: started, Deadline: localEnd, LocalStart: true}, got.RunClocks[checkpointKey("member", runID)])
+	}
+	require.Equal(t, RunClock{StartedAt: started, Deadline: remoteEnd, Remote: true}, got.RunClocks[checkpointKey("member", "remote")])
+	*current(restored.Members[0]).Deadline = time.Time{}
+	*current(restored.Members[0]).StartedAt = time.Time{}
+	require.Equal(t, p, got, "checkpoint clocks must not alias mutable runs")
+}
+
 func TestExecutionCheckpointProjection(t *testing.T) {
 	g := &Group{
 		Execution:    &ExecutionJournal{Version: 1},

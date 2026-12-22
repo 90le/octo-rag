@@ -205,26 +205,57 @@ func (c *EffectClaim) Finish(ctx context.Context) error {
 	})
 }
 
+// RunClock copies persisted run metadata, never a lease, relative timeout
+// or timer restarted from the time of recovery. StartedAt is the recorded
+// claim time. Only LocalStart permits treating it as an execution start.
+// A remote receipt proves dispatch, not the timestamp of dispatch.
+type RunClock struct {
+	StartedAt, Deadline                   time.Time
+	LocalStart, Remote, DispatchConfirmed bool
+}
+
+func runClock(m *Member, v *Run) RunClock {
+	c := RunClock{Remote: m.Target.Kind != MemberLocal}
+	if v.StartedAt != nil {
+		c.StartedAt = *v.StartedAt
+	}
+	if v.Deadline != nil {
+		c.Deadline = *v.Deadline
+	}
+	if c.Remote {
+		h := v.Remote
+		c.DispatchConfirmed = h != nil && h.MemberID == m.ID && h.RunID == v.ID && h.Attempt == v.Attempt &&
+			v.Attempt > 0 && boundedRef(h.RequestID) && boundedRef(h.TurnID) && boundedRef(h.Receipt)
+	} else {
+		c.LocalStart = v.Attempt > 0 && v.State != "queued" && !c.StartedAt.IsZero()
+	}
+	return c
+}
+
 // ExecutionPoint is a private recovery projection. It is not a delivery
 // grant, a project version, a terminal transcript or an executable snapshot.
 type ExecutionPoint struct {
 	Revision, Plan, Event, Consumed int64
-	Phase                           string
-	Legacy                          bool
-	Completed, Pending, Uncertain   []string
-	Summaries                       map[string]string
-	SummaryCursors                  map[string]int64
-	AwaitingReconciliation          bool
-	TotalTokens                     int64
-	MissingUsage                    int
-	Saved                           []string
-	Attempts, Unsettled             int
+	// RootDeadline retains only the stored group deadline (including legacy limits).
+	// Do not synthesize it from a member timeout or infer a new root policy.
+	RootStartedAt, RootDeadline   time.Time
+	RunClocks                     map[string]RunClock
+	Phase                         string
+	Legacy                        bool
+	Completed, Pending, Uncertain []string
+	Summaries                     map[string]string
+	SummaryCursors                map[string]int64
+	AwaitingReconciliation        bool
+	TotalTokens                   int64
+	MissingUsage                  int
+	Saved                         []string
+	Attempts, Unsettled           int
 }
 
 // ExecutionPoint projects one consistent group revision. Rebuild the view
 // from durable facts rather than writing another task graph on each heartbeat.
 func (g *Group) ExecutionPoint() ExecutionPoint {
-	p := ExecutionPoint{Revision: g.Revision, Plan: g.PlanRevision, Event: g.NextSequence, Phase: g.Status}
+	p := ExecutionPoint{Revision: g.Revision, Plan: g.PlanRevision, Event: g.NextSequence, Phase: g.Status, RootStartedAt: g.RootStartedAt, RootDeadline: g.Deadline}
 	if g.Execution == nil || g.Execution.Version != 1 {
 		p.Legacy = true
 	}
@@ -267,8 +298,22 @@ func (g *Group) ExecutionPoint() ExecutionPoint {
 		}
 	}
 	for _, m := range g.Members {
+		if m.Inherited {
+			continue
+		}
+		// Clock history also covers terminal attempts. It grants no execution
+		// rights. Only the current accepted run enters the work sets below.
+		for _, run := range m.Runs {
+			if run == nil || run.Inherited || run.ID == "" {
+				continue
+			}
+			if p.RunClocks == nil {
+				p.RunClocks = make(map[string]RunClock)
+			}
+			p.RunClocks[checkpointKey("member", run.ID)] = runClock(m, run)
+		}
 		v := current(m)
-		if v == nil || m.Inherited || !g.AcceptsRun(m.ID, v.ID) {
+		if v == nil || !g.AcceptsRun(m.ID, v.ID) {
 			continue
 		}
 		step := checkpointKey("member", v.ID)
