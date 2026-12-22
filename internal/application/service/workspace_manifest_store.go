@@ -49,6 +49,7 @@ type WorkspaceManifestStore struct {
 	files     interfaces.FileService
 	authorize workspaceAuthorizer
 	audit     bool
+	turn      *WorkspaceTurn
 }
 
 // newWorkspaceManifestStore requires the storage backend router for this scope
@@ -84,14 +85,21 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 	identity, _ := json.Marshal(scope)
 	key := workspaceDigest(identity)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Start SQLite writes before authorization reads so concurrent writers
+		// wait instead of trying to upgrade an obsolete WAL snapshot.
+		if action != "read" && action != "prepare" && tx.Name() == "sqlite" {
+			if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
+				return err
+			}
+		}
 		gate := action
-		if action == "prepare" {
+		if action == "prepare" || action == "reserve" {
 			gate = "read"
 		}
 		if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
 			return err
 		}
-		if action == "commit" {
+		if action == "commit" || action == "reserve" {
 			h := workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&h).Error; err != nil {
 				return err
@@ -99,11 +107,6 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 		}
 		lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
 		if action != "read" && action != "prepare" {
-			if tx.Name() == "sqlite" {
-				if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
-					return err
-				}
-			}
 			lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var h workspaceHead
@@ -364,6 +367,29 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		if extra > decision.Remaining {
 			return ErrWorkspaceUnavailable
 		}
+		if s.audit || s.turn != nil {
+			if err = lockWorkspaceUsage(tx, scope.TenantID); err != nil {
+				return err
+			}
+			var hold *workspaceWrite
+			if s.turn != nil {
+				hold = &s.turn.write
+				if _, err := s.turn.current(ctx, tx, h); err != nil || extra > hold.ReservedBytes {
+					return ErrWorkspaceConflict
+				}
+			} else {
+				var count int64
+				if err := tx.Model(&workspaceWrite{}).Where("scope_key=? AND operation_id=?", h.ScopeKey, c.OperationID).Count(&count).Error; err != nil || count != 0 {
+					return ErrWorkspaceConflict
+				}
+			}
+			if err = workspaceCapacity(tx, scope, decision, extra, hold); err != nil {
+				return err
+			}
+			if err = adjustWorkspaceUsage(tx, scope, extra); err != nil {
+				return err
+			}
+		}
 		row := workspaceRevision{ID: m.RevisionID, ScopeKey: h.ScopeKey, SequenceNo: m.Sequence, OperationID: c.OperationID, PayloadHash: digest, ManifestJSON: string(payload), CreatedAt: m.CreatedAt}
 		if err = tx.Create(&row).Error; err != nil {
 			return err
@@ -386,6 +412,18 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		}
 		if err = ctx.Err(); err != nil {
 			return err
+		}
+		if s.turn != nil {
+			j, err := s.turn.current(ctx, tx, h)
+			if err != nil {
+				return err
+			}
+			j.Objects = nil
+			raw, _ := json.Marshal(j)
+			change := s.turn.write.query(tx).Where("state='active' AND lease_id=? AND expires_at>?", s.turn.write.LeaseID, time.Now().UTC()).Updates(map[string]any{"state": "committed", "reserved_bytes": 0, "staged_json": string(raw)})
+			if change.Error != nil || change.RowsAffected != 1 {
+				return ErrWorkspaceConflict
+			}
 		}
 		write := tx.Model(&workspaceHead{}).Where("scope_key = ? AND current_id = ? AND sequence_no = ?", h.ScopeKey, h.CurrentID, h.SequenceNo).Updates(map[string]any{"current_id": m.RevisionID, "sequence_no": m.Sequence})
 		if write.Error != nil {

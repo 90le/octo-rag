@@ -110,6 +110,9 @@ func (s *localFileService) SaveFile(ctx context.Context,
 // Supports both provider scheme: local://{relative_path} and legacy absolute paths.
 // 路径必须在 baseDir 下，防止路径遍历（如 ../../）
 func (s *localFileService) GetFile(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if secutils.IsWorkspaceObjectPath(filePath) {
+		return s.readWorkspaceObject(ctx, filePath)
+	}
 	logger.Infof(ctx, "Getting file: %s", filePath)
 
 	candidate := s.normalizePathForBase(filePath)
