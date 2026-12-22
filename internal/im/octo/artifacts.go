@@ -214,7 +214,9 @@ func (a *Adapter) sendGeneratedFile(
 	if in.PrivateOriginalReply() {
 		return im.ErrScopeDenied
 	}
-	if in == nil || len(data) == 0 || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
+	plan := originalPlan(ctx)
+	pickup := plan != nil && plan.pickup
+	if in == nil || (len(data) == 0 && !pickup) || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
 		return a.fileFailure(ctx, in, "invalid_file", nil)
 	}
 	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
@@ -239,6 +241,13 @@ func (a *Adapter) sendGeneratedFile(
 	}
 
 	contentHash := sha256.Sum256(data)
+	if pickup {
+		digest, e := hex.DecodeString(plan.ref.SHA256)
+		if e != nil || len(digest) != len(contentHash) {
+			return im.ErrScopeDenied
+		}
+		copy(contentHash[:], digest)
+	}
 	identity, _ := json.Marshal(
 		[]string{
 			strconv.FormatUint(a.tenantID, 10),
@@ -316,85 +325,104 @@ func (a *Adapter) sendGeneratedFile(
 		"contentType": []string{generatedFileContentType(name, contentType)},
 	}
 	var signed filePresign
-	if err = a.api.request(ctx, http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed); err != nil {
-		if errors.Is(err, errUnsupportedFileType) {
-			if finishErr := finish("failed", "", "file_type_unsupported"); finishErr != nil {
-				phase = "finished"
-				return a.fileFailure(ctx, in, "journal_result_unavailable", nil)
-			}
-			phase = "finished"
-			return a.fileFailure(ctx, in, "presign_failed", errUnsupportedFileType)
+	var payload map[string]any
+	if !pickup {
+		err = a.api.request(ctx, http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed)
+		pickup = plan.unsupported(err)
+	}
+	if pickup {
+		if err = authorize(); err != nil {
+			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
-		return a.fileFailure(ctx, in, "presign_failed", nil)
-	}
-	if signed.Method != http.MethodPut || signed.MaxFileSize != int64(len(data)) ||
-		!validFileURL(signed.UploadURL, true) ||
-		!validFileURL(signed.DownloadURL, false) ||
-		signed.ContentType == "" ||
-		len(signed.ContentType) > 512 ||
-		len(signed.ContentDisposition) > 4096 ||
-		!validSignedFileHeader(signed.ContentType) ||
-		!validSignedFileHeader(signed.ContentDisposition) {
-		return a.fileFailure(ctx, in, "presign_invalid", nil)
-	}
-	// A slow presign request must not allow data to leave after access changes.
-	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
-		return a.fileFailure(ctx, in, "report_authority_changed", err)
-	}
-	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
-		return a.fileFailure(ctx, in, "file_authority_changed", err)
-	}
-	if err = authorize(); err != nil {
-		return a.fileFailure(ctx, in, "scope_denied", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(data))
-	if err != nil {
-		return a.fileFailure(ctx, in, "upload_request_invalid", nil)
-	}
-	request.ContentLength = int64(len(data))
-	request.Header.Set("Content-Type", signed.ContentType)
-	if signed.ContentDisposition != "" {
-		request.Header.Set("Content-Disposition", signed.ContentDisposition)
-	}
-	// The signed URL carries storage authorization. Never copy the Bot bearer or
-	// an API cookie jar onto this separate request, and never follow redirects.
-	storageClient := *a.api.http
-	storageClient.Jar = nil
-	storageClient.Timeout = 5 * time.Minute
-	storageClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	// Once a PUT begins, even a timeout can leave bytes in external storage.
-	if err = journal.markUploading(ctx, turn, owner, fileKey); err != nil {
-		if errors.Is(err, errFileDeliveryFenced) {
+		payload, err = a.originalPickupPayload(ctx, plan, in, fileKey, clientMessageID)
+		if err != nil {
+			return a.fileFailure(ctx, in, "pickup_unavailable", err)
+		}
+		if err = journal.markUploading(ctx, turn, owner, fileKey); err != nil {
 			return a.fileFailure(ctx, in, "delivery_uncertain", nil)
 		}
-		return a.fileFailure(ctx, in, "journal_unavailable", nil)
-	}
-	phase = "uploading"
-	response, err := storageClient.Do(request)
-	if err != nil {
-		return a.fileFailure(ctx, in, "upload_unavailable", nil)
-	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return a.fileFailure(ctx, in, "upload_http_"+strconv.Itoa(response.StatusCode), nil)
-	}
-	// Recheck current access and the exact scope used while generating this file
-	// before disclosing its CDN reference to the original conversation.
-	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
-		return a.fileFailure(ctx, in, "report_authority_changed", err)
-	}
-	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
-		return a.fileFailure(ctx, in, "file_authority_changed", err)
-	}
-	if err = authorize(); err != nil {
-		return a.fileFailure(ctx, in, "scope_denied", err)
-	}
-	payload := map[string]any{"type": 8, "url": signed.DownloadURL, "name": name, "size": len(data)}
-	if id := in.Extra["octo_message_id"]; wire.DecimalID(id) && in.UserID != "" {
-		var original map[string]json.RawMessage
-		if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &original) == nil && len(original) > 0 {
-			payload["reply"] = map[string]any{"message_id": id, "from_uid": in.UserID, "from_name": in.UserName, "payload": original}
+		phase = "uploading"
+	} else {
+		if err != nil {
+			if errors.Is(err, errUnsupportedFileType) {
+				if finishErr := finish("failed", "", "file_type_unsupported"); finishErr != nil {
+					phase = "finished"
+					return a.fileFailure(ctx, in, "journal_result_unavailable", nil)
+				}
+				phase = "finished"
+				return a.fileFailure(ctx, in, "presign_failed", errUnsupportedFileType)
+			}
+			return a.fileFailure(ctx, in, "presign_failed", nil)
+		}
+		if signed.Method != http.MethodPut || signed.MaxFileSize != int64(len(data)) ||
+			!validFileURL(signed.UploadURL, true) ||
+			!validFileURL(signed.DownloadURL, false) ||
+			signed.ContentType == "" ||
+			len(signed.ContentType) > 512 ||
+			len(signed.ContentDisposition) > 4096 ||
+			!validSignedFileHeader(signed.ContentType) ||
+			!validSignedFileHeader(signed.ContentDisposition) {
+			return a.fileFailure(ctx, in, "presign_invalid", nil)
+		}
+		// A slow presign request must not allow data to leave after access changes.
+		if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+			return a.fileFailure(ctx, in, "report_authority_changed", err)
+		}
+		if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+			return a.fileFailure(ctx, in, "file_authority_changed", err)
+		}
+		if err = authorize(); err != nil {
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(data))
+		if err != nil {
+			return a.fileFailure(ctx, in, "upload_request_invalid", nil)
+		}
+		request.ContentLength = int64(len(data))
+		request.Header.Set("Content-Type", signed.ContentType)
+		if signed.ContentDisposition != "" {
+			request.Header.Set("Content-Disposition", signed.ContentDisposition)
+		}
+		// The signed URL carries storage authorization. Never copy the Bot bearer or
+		// an API cookie jar onto this separate request, and never follow redirects.
+		storageClient := *a.api.http
+		storageClient.Jar = nil
+		storageClient.Timeout = 5 * time.Minute
+		storageClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		// Once a PUT begins, even a timeout can leave bytes in external storage.
+		if err = journal.markUploading(ctx, turn, owner, fileKey); err != nil {
+			if errors.Is(err, errFileDeliveryFenced) {
+				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			}
+			return a.fileFailure(ctx, in, "journal_unavailable", nil)
+		}
+		phase = "uploading"
+		response, err := storageClient.Do(request)
+		if err != nil {
+			return a.fileFailure(ctx, in, "upload_unavailable", nil)
+		}
+		defer response.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return a.fileFailure(ctx, in, "upload_http_"+strconv.Itoa(response.StatusCode), nil)
+		}
+		// Recheck current access and the exact scope used while generating this file
+		// before disclosing its CDN reference to the original conversation.
+		if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+			return a.fileFailure(ctx, in, "report_authority_changed", err)
+		}
+		if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+			return a.fileFailure(ctx, in, "file_authority_changed", err)
+		}
+		if err = authorize(); err != nil {
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
+		payload = map[string]any{"type": 8, "url": signed.DownloadURL, "name": name, "size": len(data)}
+		if id := in.Extra["octo_message_id"]; wire.DecimalID(id) && in.UserID != "" {
+			var original map[string]json.RawMessage
+			if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &original) == nil && len(original) > 0 {
+				payload["reply"] = map[string]any{"message_id": id, "from_uid": in.UserID, "from_name": in.UserName, "payload": original}
+			}
 		}
 	}
 	var result struct {
@@ -424,6 +452,12 @@ func (a *Adapter) sendGeneratedFile(
 	if err = authorize(); err != nil {
 		return abortBeforeSend("scope_denied", err)
 	}
+	if pickup {
+		current, e := a.originalPickupPayload(ctx, plan, in, fileKey, clientMessageID)
+		if e != nil || current["content"] != payload["content"] {
+			return abortBeforeSend("pickup_scope_changed", e)
+		}
+	}
 	err = a.api.post(
 		ctx,
 		"/v1/bot/sendMessage",
@@ -444,7 +478,11 @@ func (a *Adapter) sendGeneratedFile(
 		_ = finish("unknown", "", "send_not_acknowledged")
 		return a.fileFailure(ctx, in, "send_not_acknowledged", nil)
 	}
-	if err = finish("sent", platformID, ""); err != nil {
+	receiptKind := ""
+	if pickup {
+		receiptKind = "pickup"
+	}
+	if err = finish("sent", platformID, receiptKind); err != nil {
 		return a.fileFailure(ctx, in, "journal_result_unavailable", nil)
 	}
 	return nil

@@ -33,11 +33,12 @@ func (s *originalStage) Write(data []byte) (int, error) {
 // chose the delivery tool. It cannot start an action, pick a document or
 // resolve an address from model output. Unsupported forms need clarification.
 type originalOrder struct {
-	channelKind string
-	groupID     string
-	direct      bool
-	label       string
-	name        string
+	channelKind    string
+	groupID        string
+	direct         bool
+	label          string
+	name           string
+	attachmentOnly bool
 }
 
 func parseOriginalOrder(raw, name string, dm bool) (originalOrder, bool) {
@@ -72,6 +73,13 @@ func parseOriginalOrder(raw, name string, dm bool) (originalOrder, bool) {
 			}
 			tail := strings.TrimSpace(strings.TrimPrefix(text, selector))
 			order := originalOrder{name: n}
+			for _, marker := range []string{"必须以附件", "只用附件", "作为附件", "以附件形式", "仅以附件", "用附件", "以附件", "附件"} {
+				if strings.HasPrefix(tail, marker) {
+					order.attachmentOnly = true
+					tail = strings.TrimSpace(strings.TrimPrefix(tail, marker))
+					break
+				}
+			}
 			switch tail {
 			case "发到这里", "发送到这里", "发到当前会话", "發到這裡", "发送至当前会话":
 				return order, true
@@ -261,8 +269,16 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 		return denied, nil
 	}
 	var stage originalStage
-	ref, err := types.ResolveKnowledgeOriginal(ctx, selection, &stage)
-	if err != nil || ref.Size != int64(stage.Len()) || stage.Len() == 0 {
+	selected, err := types.SelectedOriginal(ctx, selection)
+	if err != nil || selected.Size <= 0 {
+		return denied, nil
+	}
+	var dst io.Writer = &stage
+	if selected.Size > maxGeneratedFileBytes {
+		dst = io.Discard
+	}
+	ref, err := types.ResolveKnowledgeOriginal(ctx, selection, dst)
+	if err != nil || ref != selected || (selected.Size <= maxGeneratedFileBytes && ref.Size != int64(stage.Len())) {
 		return denied, nil
 	}
 	order, ok := parseOriginalOrder(text, ref.Name, in.ChatType == im.ChatTypeDirect)
@@ -279,13 +295,27 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 	}
 	frozen, _ := json.Marshal([]any{ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID, ref.SourceRevision, ref.SourceSHA256, in.UserID})
 	ctx = context.WithValue(ctx, frozenOriginalKey{}, string(frozen))
+	plan := &originalDeliveryPlan{source: in, ref: ref, attachmentOnly: order.attachmentOnly, pickup: ref.Size > maxGeneratedFileBytes}
+	ctx = context.WithValue(ctx, originalDeliveryKey{}, plan)
 	err = a.sendGeneratedFile(ctx, target, ref.Name, stage.Bytes(), "", func() error { return a.verifyOriginalOrder(ctx, in, target, text, order, ref) })
 	if err != nil {
 		var failure *fileFailure
 		if errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown" {
+			if plan.pickup {
+				return octobusiness.SessionArtifactResult{Uncertain: true, Message: "内部取件入口的投递回执未知，未自动重发。"}, nil
+			}
 			return octobusiness.SessionArtifactResult{Uncertain: true, Message: "原件投递结果待核对，未自动重发。"}, nil
 		}
+		if plan.pickup {
+			if plan.attachmentOnly {
+				return octobusiness.SessionArtifactResult{Message: "当前渠道无法按要求发送此原始附件，未发送链接。可改为申请内部取件。"}, nil
+			}
+			return octobusiness.SessionArtifactResult{Message: "未发送附件。内部取件不可用，请核对当前会话、身份绑定、文件大小和授权。"}, nil
+		}
 		return denied, nil
+	}
+	if plan.pickup {
+		return octobusiness.SessionArtifactResult{Accepted: true, Message: "平台已接受内部取件入口消息，尚未确认取件。未发送原始附件。"}, nil
 	}
 	return octobusiness.SessionArtifactResult{Accepted: true, Message: "平台已接受原件消息，尚未确认收件人下载。"}, nil
 }

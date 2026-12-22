@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"sync/atomic"
 	"testing"
@@ -32,11 +33,16 @@ type originalSourceFixture struct {
 	interfaces.KnowledgeService
 	db   *gorm.DB
 	data []byte
+	file string
 }
 
 func (f *originalSourceFixture) GetKnowledgeFile(_ context.Context, id string) (io.ReadCloser, string, error) {
 	if id != "deck" {
 		return nil, "", fmt.Errorf("invalid fixture id")
+	}
+	if f.file != "" {
+		file, err := os.Open(f.file)
+		return file, sourceDeckName, err
 	}
 	return io.NopCloser(bytes.NewReader(f.data)), sourceDeckName, nil
 }
@@ -118,10 +124,15 @@ func seedOriginalRelease(t *testing.T, b *teamBot, docs *originalSourceFixture) 
 	b.adapter.policy = runtimePolicy(db, b.adapter, "channel", 1, "account", token)
 	require.NoError(t, db.Create(&types.CustomAgent{TenantID: 1, ID: "agent", Name: "Test", Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{"kb"}}}).Error)
 	const handle = "AbCdEfGhIjKlMnOpQrStUv"
-	digest := sha256.Sum256(docs.data)
-	require.NoError(t, db.Create(&types.StoredResource{ID: "source", Handle: handle, Size: int64(len(docs.data)), TenantID: 1, Kind: "file", OriginalName: sourceDeckName, PhysicalPath: "local://deck", LocationHash: "fixture", ContentHash: hex.EncodeToString(digest[:])}).Error)
+	hash := sha256.New()
+	reader, _, err := docs.GetKnowledgeFile(b.ctx, "deck")
+	require.NoError(t, err)
+	size, err := io.Copy(hash, reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	require.NoError(t, db.Create(&types.StoredResource{ID: "source", Handle: handle, Size: size, TenantID: 1, Kind: "file", OriginalName: sourceDeckName, PhysicalPath: "local://deck", LocationHash: "fixture", ContentHash: hex.EncodeToString(hash.Sum(nil))}).Error)
 	require.NoError(t, db.Create(&types.ResourceBinding{TenantID: 1, ResourceID: "source", OwnerID: "deck", OwnerType: types.ResourceOwnerKnowledge, Relation: types.ResourceRelationSourceFile}).Error)
-	require.NoError(t, db.Exec("INSERT INTO knowledges(id,tenant_id,knowledge_base_id,title,type,source,parse_status,enable_status,file_name,file_path,file_size,updated_at) VALUES ('deck',1,'kb',?,'file','fixture','completed','enabled',?,?,?,CURRENT_TIMESTAMP)", sourceDeckName, sourceDeckName, types.BuildResourcePath(handle), len(docs.data)).Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledges(id,tenant_id,knowledge_base_id,title,type,source,parse_status,enable_status,file_name,file_path,file_size,updated_at) VALUES ('deck',1,'kb',?,'file','fixture','completed','enabled',?,?,?,CURRENT_TIMESTAMP)", sourceDeckName, sourceDeckName, types.BuildResourcePath(handle), size).Error)
 	store := oi.NewStore(db)
 	input := oi.OpenKnowledgeConfig{KnowledgeBaseIDs: []string{"kb"}, ConfirmFullFiles: true, Channels: []oi.OpenChannel{{ChannelID: "channel", AgentID: "agent", AccountID: "account", BotUID: "bot", EmployeeUIDs: []string{"user", "peer"}, ScopeIDs: []string{"scope"}, AllowOriginalDelivery: true}}}
 	preview, err := store.OpenConfiguration(b.ctx, 1, &input, false, docs)
