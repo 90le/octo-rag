@@ -1,5 +1,41 @@
 import { get, post, put } from '@/utils/request'
-import type { OpenPolicy, OpenSnapshot } from '@/views/integrations/openKnowledge'
+
+export interface ChannelKey {
+  channel_id: string
+  agent_id: string
+  account_id: string
+  bot_uid: string
+}
+export interface Named { id: string; name: string }
+export interface Audience extends ChannelKey {
+  employee_uids: string[]
+  scope_ids: string[]
+  private: boolean
+}
+export interface OpenPolicy {
+  revision: string
+  knowledge_base_ids: string[]
+  channels: Audience[]
+}
+export interface SourceFile {
+  knowledge_base_id: string
+  knowledge_id: string
+  name: string
+  sha256: string
+  revision: string
+  resource_id: string
+}
+export interface OpenSnapshot extends OpenPolicy {
+  files: SourceFile[]
+  available_libraries: Named[]
+  available_channels: (ChannelKey & {
+    name: string
+    scopes: Named[]
+    eligible_knowledge_base_ids?: string[] | null
+    effective_knowledge_base_ids?: string[] | null
+  })[]
+  preview_token?: string
+}
 
 const endpoint = '/api/v1/octo/open-knowledge'
 type Reply = { success: boolean; data: OpenSnapshot }

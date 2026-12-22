@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import { copyPolicy, effectiveChannels, fileDiff, sameChannel, type OpenSnapshot } from './openKnowledge'
+import { copyPolicy, effectiveChannels, fileDiff, sameChannel } from './openKnowledge'
+import type { OpenSnapshot } from '../../api/openKnowledge'
 
 const channel = { channel_id: 'c', agent_id: 'a', account_id: 'account', bot_uid: 'bot' }
 const initial: OpenSnapshot = {

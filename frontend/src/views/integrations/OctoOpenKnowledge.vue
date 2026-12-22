@@ -101,7 +101,7 @@ import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { applyOpenPolicy, previewOpenPolicy, readOpenPolicy } from '@/api/openKnowledge'
 import { copyPolicy, effectiveChannels, fileDiff, sameChannel, uniqueUIDs } from './openKnowledge'
-import type { Audience, ChannelKey, Named, OpenPolicy, OpenSnapshot } from './openKnowledge'
+import type { Audience, ChannelKey, Named, OpenPolicy, OpenSnapshot } from '@/api/openKnowledge'
 
 const { t } = useI18n()
 const diffLabels = computed(() => ({
