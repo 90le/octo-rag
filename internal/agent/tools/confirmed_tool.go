@@ -77,6 +77,9 @@ func (t *ConfirmedTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 				"Tell the user; do not retry.", t.Name())), nil
 	}
 	if !resumed && verdict == policy.Allow {
+		if err := reserveMutation(ctx, meta, t.Name(), args); err != nil {
+			return nil, err
+		}
 		return t.inner.Execute(ctx, args)
 	}
 	if t.gate == nil || meta == nil || meta.EventBus == nil || (!meta.CanAsk() && !resumed) {
@@ -158,6 +161,9 @@ func (t *ConfirmedTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	}
 	if err := hitl.CheckDelegation(ctx); err != nil {
 		return operationFailure(err.Error()), nil
+	}
+	if err := reserveMutation(ctx, meta, t.Name(), args); err != nil {
+		return nil, err
 	}
 	return t.inner.Execute(ctx, args)
 }

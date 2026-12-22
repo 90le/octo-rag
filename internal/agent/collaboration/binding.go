@@ -59,6 +59,10 @@ func (b *Binding) RestorePlan(ctx context.Context) error {
 	if !b.Runtime.canAccess(g) || g.Rebinding || (b.ParentOwner != "" && b.ParentOwner != g.ParentOwner) {
 		return ErrScope
 	}
+	point := g.ExecutionPoint()
+	if point.AwaitingReconciliation || point.Legacy {
+		return ErrEffectPending
+	}
 	if g.PlanRevision > 0 {
 		b.plan = g
 	}

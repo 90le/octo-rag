@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
@@ -12,6 +13,8 @@ type execCtxKey struct{}
 
 // ToolExecContext is attached to context during agent tool execution (per tool call).
 type ToolExecContext struct {
+	// BeforeDispatch reserves an approved mutation immediately before execution.
+	BeforeDispatch     func(context.Context, string, json.RawMessage) error
 	SessionID          string
 	AssistantMessageID string
 	RequestID          string
@@ -65,4 +68,15 @@ func ToolExecFromContext(ctx context.Context) (*ToolExecContext, bool) {
 	}
 	meta, ok := v.(*ToolExecContext)
 	return meta, ok && meta != nil
+}
+
+// reserveMutation is a no-op for tools outside a checkpointed turn.
+func reserveMutation(ctx context.Context, meta *ToolExecContext, name string, args json.RawMessage) error {
+	if meta == nil || meta.BeforeDispatch == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return meta.BeforeDispatch(ctx, name, args)
 }
