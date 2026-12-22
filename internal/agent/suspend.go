@@ -75,11 +75,59 @@ type PendingCall struct {
 	ProviderMetadata  types.ToolCallMetadata `json:"provider_metadata,omitempty"`
 }
 
+// waitPosition belongs to the runtime-owned snapshot, never the model's
+// tool arguments or output. Step len(CompletedSteps) is the pending prefix.
+type waitPosition struct{ Step, Call int }
+
+type (
+	snapshotBody RunSnapshot
+	snapshotWire struct {
+		snapshotBody
+		WaitPositions []waitPosition `json:"runtime_waits,omitempty"`
+	}
+)
+
+func isWaitCall(call types.ToolCall) bool {
+	return (call.Name == "wait_agent" || call.Name == agenttools.ToolWorkWait) && call.Result != nil && call.Result.Success
+}
+
+// MarshalJSON retains verified waits only in the server checkpoint. The
+// public ToolResult remains unchanged for messages and model replay.
+func (s RunSnapshot) MarshalJSON() ([]byte, error) {
+	body := snapshotWire{snapshotBody: snapshotBody(s)}
+	collect := func(step int, calls []types.ToolCall) {
+		for i, call := range calls {
+			if isWaitCall(call) && call.Result.RuntimeWait {
+				body.WaitPositions = append(body.WaitPositions, waitPosition{step, i})
+			}
+		}
+	}
+	for i, step := range s.CompletedSteps {
+		collect(i, step.ToolCalls)
+	}
+	collect(len(s.CompletedSteps), s.PendingRound.Step.ToolCalls)
+	return json.Marshal(body)
+}
+
 // DecodeRunSnapshot parses a saved snapshot, rejecting unknown versions.
 func DecodeRunSnapshot(data []byte) (*RunSnapshot, error) {
-	var snap RunSnapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
+	var body snapshotWire
+	if err := json.Unmarshal(data, &body); err != nil {
 		return nil, fmt.Errorf("decode run snapshot: %w", err)
+	}
+	snap := RunSnapshot(body.snapshotBody)
+	for _, pos := range body.WaitPositions {
+		if pos.Step < 0 || pos.Step > len(snap.CompletedSteps) {
+			return nil, errors.New("invalid verified wait step")
+		}
+		calls := snap.PendingRound.Step.ToolCalls
+		if pos.Step < len(snap.CompletedSteps) {
+			calls = snap.CompletedSteps[pos.Step].ToolCalls
+		}
+		if pos.Call < 0 || pos.Call >= len(calls) || !isWaitCall(calls[pos.Call]) {
+			return nil, errors.New("invalid verified wait call")
+		}
+		calls[pos.Call].Result.RuntimeWait = true
 	}
 	if snap.Version != RunSnapshotVersion {
 		return nil, fmt.Errorf("unsupported run snapshot version %d", snap.Version)

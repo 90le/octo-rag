@@ -80,7 +80,7 @@ func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collabor
 	}
 	t := s.channelTurn(g.Scope)
 	if t == nil || !s.Runtime.IsLocal(g) || t.parent.ParentOwner != g.ParentOwner ||
-		t.capability.Progress == nil || len(g.Members) == 0 {
+		t.capability.Progress == nil || (len(g.Members) == 0 && g.StopReason != "no_progress") {
 		return true
 	}
 	for {
@@ -124,7 +124,7 @@ func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collabor
 		}
 		status.Tasks = append(status.Tasks, item.Public(t.capability.RoleLabel))
 	}
-	if len(status.Tasks) > 0 && t.live.Err() == nil {
+	if (len(status.Tasks) > 0 || status.StopReason == "no_progress") && t.live.Err() == nil {
 		t.capability.Progress(status)
 	}
 	return true

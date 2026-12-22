@@ -28,6 +28,24 @@ func TestUsageDetailsRemainPrivate(t *testing.T) {
 	require.Empty(t, teamUsageText(b, u))
 }
 
+func TestTeamProgressBlockedParentWithoutChildren(t *testing.T) {
+	text := TeamProgressSummary("012345abcdef", types.ChannelCollaborationStatus{StopReason: "no_progress"}, OctoTeamPolicy{})
+	require.Contains(t, text, "没有进展")
+	require.NotContains(t, text, "等待任务进度")
+}
+
+func TestTeamProgressBlockedBranch(t *testing.T) {
+	status := types.ChannelCollaborationStatus{
+		FirstIssue: "no_progress",
+		Tasks:      []types.ChannelCollaborationTask{{Status: "succeeded"}, {Status: "needs_attention", Failure: "no_progress"}},
+	}
+	text := TeamProgressSummary("012345abcdef", status, OctoTeamPolicy{})
+	require.Contains(t, text, "已完成 1/2")
+	require.Contains(t, text, "没有进展")
+	require.NotContains(t, text, "用户停止")
+	require.Contains(t, imQAFailureReply(types.ErrAgentNoProgress), "调整要求")
+}
+
 func TestTeamProgressKeepsFirstCauseAndSeparateStop(t *testing.T) {
 	status := types.ChannelCollaborationStatus{
 		FirstIssue: "lease_lost", StopReason: "user_stop", Tasks: []types.ChannelCollaborationTask{

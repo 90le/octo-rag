@@ -202,6 +202,7 @@ func (t *WorkWaitTool) Execute(ctx context.Context, raw json.RawMessage) (*types
 		note = workNoteRunning
 	}
 	rendered := renderWork(results, note, timedOut && anyRunning(results), interrupted)
+	rendered.RuntimeWait = timedOut && anyRunning(results)
 	rendered.OutputFiles = collectOutputFiles(results)
 	return rendered, nil
 }

@@ -12,12 +12,13 @@ import (
 // Parent event cursors advance only when the engine puts the event into a model
 // input. wait_agent has its own cursor and cannot acknowledge model processing.
 type Binding struct {
-	ModelBudget    *ModelBudget
-	Deadline       time.Time
-	ParentOwner    string
-	plan           *Group
-	webParent      bool
-	planUnreadable bool
+	ModelBudget        *ModelBudget
+	Deadline           time.Time
+	ParentOwner        string
+	plan               *Group
+	webParent          bool
+	planUnreadable     bool
+	restoredSupplement string
 	// Closing only authorizes transcript finalization, never model/tool execution.
 	Closing   bool
 	Recovered bool
@@ -66,8 +67,22 @@ func (b *Binding) RestorePlan(ctx context.Context) error {
 	if g.PlanRevision > 0 {
 		b.plan = g
 	}
+	// Supplement is a user event, not a plan revision. A saved cursor
+	// can already cover it, so Poll alone cannot rebuild the evidence fence.
+	b.restoredSupplement = ""
+	for i := len(g.Events) - 1; i >= 0; i-- {
+		ev := g.Events[i]
+		if ev.Kind == "supplement" && ev.From == "user" {
+			b.restoredSupplement = ev.Content
+			break
+		}
+	}
 	return nil
 }
+
+// RestoredSupplement returns the latest durable, server-accepted change of
+// direction for this authorized parent, never a checkpoint's copy.
+func (b *Binding) RestoredSupplement() string { return b.restoredSupplement }
 
 // HasRevisedPlan reports whether replay uses a revised parent snapshot.
 func (b *Binding) HasRevisedPlan() bool { return b != nil && b.plan != nil }
@@ -176,6 +191,20 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 // so the engine must call the model again. Polling always checks durable state
 // first; events committed before waiting are not lost.
 func (b *Binding) BeforeFinish(ctx context.Context) ([]Event, error) {
+	return b.BeforeReviewedFinish(ctx, false)
+}
+
+// BeforeReviewedFinish lets the lead close from independently verified
+// evidence for this plan. It never marks a blocked member as successful.
+func (b *Binding) BeforeReviewedFinish(ctx context.Context, verified bool) ([]Event, error) {
+	var reviewed *int64
+	if verified && b.Child == nil && b.ParentOwner != "" {
+		var revision int64
+		if b.plan != nil {
+			revision = b.plan.PlanRevision
+		}
+		reviewed = &revision
+	}
 	if b.Child != nil {
 		return b.Poll(ctx)
 	}
@@ -189,7 +218,7 @@ func (b *Binding) BeforeFinish(ctx context.Context) ([]Event, error) {
 				return nil, ErrInput
 			}
 		}
-		done, err := b.Runtime.Finish(b.Context(ctx), b.Scope, b.Seen)
+		done, err := b.Runtime.finish(b.Context(ctx), b.Scope, b.Seen, reviewed)
 		if err != nil {
 			return nil, err
 		}

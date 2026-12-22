@@ -259,6 +259,9 @@ type ExecutionPoint struct {
 // from durable facts rather than writing another task graph on each heartbeat.
 func (g *Group) ExecutionPoint() ExecutionPoint {
 	p := ExecutionPoint{Revision: g.Revision, Plan: g.PlanRevision, Event: g.NextSequence, Phase: g.Status, RootStartedAt: g.RootStartedAt, RootDeadline: g.Deadline}
+	if g.StopReason == "no_progress" {
+		p.Phase = "needs_attention"
+	}
 	if g.Execution == nil || g.Execution.Version != 1 {
 		p.Legacy = true
 	}

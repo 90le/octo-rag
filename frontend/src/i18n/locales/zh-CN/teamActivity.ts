@@ -26,6 +26,7 @@ export default {
     firstIssue: '首次异常',
     stopReason: '终止原因',
     failure: {
+      no_progress: '连续尝试没有进展，请调整要求或补充资料。',
       admin_stop: '管理员已停止任务。',
       model_cost_bound: '缺少可信报价或币种不匹配。',
       model_cost_budget: '费用余量不足。',
@@ -57,6 +58,7 @@ export default {
       taken_over: '已接管'
     },
     phase: {
+      attention: '等待调整要求',
       partial: '部分子任务完成',
       active: '正在协调',
       summarizing: '主智能体正在汇总',

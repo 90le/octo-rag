@@ -553,6 +553,14 @@ func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
 	}
 }
 
+func TestTeamProgressRootStallWithoutDelegation(t *testing.T) {
+	card := &progressCard{message: &im.IncomingMessage{}, team: newTeamProgress(im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}, time.Now())}
+	require.True(t, card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{GroupID: "root", Revision: 1, StopReason: "no_progress"}))
+	data := card.frame("stable", "error", nil, false)
+	require.Equal(t, "等待调整要求", data["statusLabel"])
+	require.Contains(t, data["collapsedSummary"], "没有进展")
+}
+
 func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	team := newTeamProgress(cfg, time.Now())

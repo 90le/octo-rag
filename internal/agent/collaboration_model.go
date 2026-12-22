@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
@@ -48,7 +47,7 @@ func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
 }
 
 func retryableModelStart(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	if permanentProviderFailure(err) {
 		return false
 	}
 	var status *api.HTTPError
@@ -307,10 +306,12 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 			}
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		case <-time.After(llmRetryDelay(err, 1)):
+		delay, ok := providerRetryDelay(err, 1)
+		if !ok {
+			return nil, 0, err
+		}
+		if waitErr := e.waitProviderRetry(ctx, delay); waitErr != nil {
+			return nil, 0, waitErr
 		}
 	}
 }
