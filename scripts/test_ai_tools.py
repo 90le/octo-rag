@@ -192,6 +192,84 @@ class AiContextTests(unittest.TestCase):
         self.assertIn("next_sqlite", payload)
 
 
+class RoadmapFreezeTests(unittest.TestCase):
+    def setUp(self):
+        self.r = ai_context.octo_roadmap
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.docs = self.root / self.r.DIRECTORY
+        self.docs.mkdir(parents=True)
+        for name in (*self.r.TABLES, "PLAN.md", "progress.json"):
+            shutil.copyfile(self.r.ROOT / self.r.DIRECTORY / name, self.docs / name)
+        self.plan = (self.docs / "PLAN.md").read_text(encoding="utf-8")
+        _, self.cases = self.r.frozen_contracts(self.docs, self.plan)
+
+    def test_reject_missing_spec_and_changed_assertions(self):
+        self.r.load(self.root)
+        path = self.docs / "knowledge-originals.md"
+        text = path.read_text(encoding="utf-8")
+        for changed in ("", text.replace("| U09 |", "| U01 |"),
+                        text.replace("| U02 |", "| U02 | 仅需返回链接")):
+            with self.subTest(changed=changed[:12]):
+                path.write_text(changed, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self.r.load(self.root)
+
+    def test_reject_web_before_im(self):
+        changed = self.plan.replace("T0594,T0442,T0715 |", "T0594,T0442 |")
+        self.assertNotEqual(changed, self.plan)
+        (self.docs / "PLAN.md").write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "T0595"):
+            self.r.load(self.root)
+
+    def test_reject_lowered_level_missing_protection_and_replay(self):
+        for original, changed in (("T0420,T0422,T0429,T0431 |", "T0420,T0422 |"),
+                                  ("T0445 | I | IM 原件", "T0445 | S | IM 原件")):
+            self.assertIn(original, self.plan)
+            (self.docs / "PLAN.md").write_text(self.plan.replace(original, changed), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.r.load(self.root)
+        (self.docs / "PLAN.md").write_text(self.plan, encoding="utf-8")
+        path = self.docs / "knowledge-originals.md"
+        path.write_text(path.read_text(encoding="utf-8").partition("### 连续回放")[0], encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "连续回放"):
+            self.r.load(self.root)
+
+    def test_joint_gates_and_replay_evidence(self):
+        sha = "a" * 40
+        tasks = {k: {"status": "completed", "commit": sha}
+                 for ids in self.r.GATES.values() for k in ids}
+        freeze = {"sample_sha256": "b" * 64, "releases": {}}
+        for stage in self.r.GATES:
+            cases = {k for k, (first, _) in self.cases.items() if first == stage}
+            if stage in {"M5", "M6"}:
+                cases = set(self.cases) | {"sequence"}
+            if stage == "M6":
+                cases |= {"web", "matrix"}
+            freeze["releases"][stage] = {
+                "candidate": sha, "sample_sha256": "b" * 64, "review": f"{stage}#review",
+                "evidence": {k: f"{stage}#{k}" for k in cases},
+            }
+        self.r.validate_releases(tasks, freeze, self.cases)
+        m1 = freeze["releases"]["M1"]
+        with patch.dict(m1, candidate="c" * 40), patch.dict(
+            m1["evidence"], U02="M5#U02"
+        ), self.assertRaisesRegex(ValueError, "跨候选"):
+            self.r.validate_releases(tasks, freeze, self.cases)
+        for key in ("T0434", "T0618"):
+            with patch.dict(tasks[key], status="pending"), self.assertRaises(ValueError):
+                self.r.validate_releases(tasks, freeze, self.cases)
+        for stage, key in (("M3", "U09"), ("M5", "sequence"), ("M6", "matrix")):
+            refs = freeze["releases"][stage]["evidence"]
+            with patch.dict(refs), self.assertRaises(ValueError):
+                del refs[key]
+                self.r.validate_releases(tasks, freeze, self.cases)
+        for key, value in (("candidate", "f" * 40), ("sample_sha256", "a" * 64), ("review", "通过")):
+            with patch.dict(freeze["releases"]["M5"], {key: value}), self.assertRaises(ValueError):
+                self.r.validate_releases(tasks, freeze, self.cases)
+
+
 class RoadmapTests(unittest.TestCase):
     def setUp(self):
         self.roadmap = ai_context.octo_roadmap

@@ -1,6 +1,23 @@
 {
   "project": "octo-rag",
-  "plan_version": "2.4.0",
+  "plan_version": "2.7.0",
+  "v140": {
+    "contracts": {
+      "D": "06ea98c0c22df62756f94f54ad86ff96f3478c90754abb0bf4ef1c6c51895286",
+      "W": "e818a655d1fe864d8bf0ff7168d650b72c38d3f71b9544d077dec7454483ac17",
+      "A": "0cfd3fee3daef91632176cfd37a9092c2c0e35cbcbfe7ad61d8aff485eccb5d8",
+      "B": "8dd7516dd76406e2a545000cbaeefbd5b87facc8b9aa01ddb0ca6353e5cf4aa0",
+      "C": "0ddd20bcb266f5ac174a54f20710e75654a48d0a076119ba96523f61be3c6b84",
+      "E": "e9d8a37a8a5c7ec66bf2c09bfc98f97eeb88b44c0e0c85f8f666c4f37aa4705f",
+      "K": "73dd0da62ed38f2fa688a9c4e6a58888e25e987b3f10a94bac17e4942758e56b",
+      "U": "e97f69ac54280001f76c946f7cd030f1a169478dfb32f53cc41da4873063c28e",
+      "sequence": "0701c7ca911a5bcf05811d7efe6336992c4daed8d1720d43507a5970b058d8ff",
+      "M": "b84e51a10390a1adaef24910be8881d58c2f4c347b0d3246284e53845f8bdc63",
+      "tasks": "19a732c3ec9a45c36be6990f0ed7032b77be03a263f2e42592946c8efbfb8afa"
+    },
+    "sample_sha256": null,
+    "releases": {}
+  },
   "baseline": "v1.0.2",
   "tasks": {
     "T0000": {
@@ -1651,7 +1668,7 @@
     },
     "T0419": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对项目清单与不可变版本。复用文件与资源服务，分开项目修订、文件版本、依赖和交付引用。验证双库、摘要、缺失对象及跨生命周期引用保护。W06、W10、W12、W16、W17"
+      "next_action": "按 persistent-workspace.md 核对项目清单与不可变版本。复用文件与资源服务，分开 G24 原件引用、项目修订、文件版本、依赖、执行环境清单和交付引用。验证双库、摘要、缺失对象及跨生命周期引用保护。W06、W10、W12、W16、W17"
     },
     "T0593": {
       "status": "pending",
@@ -1663,15 +1680,15 @@
     },
     "T0595": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对Web 会话项目接入。验证独享及共用机器、未提交改动、取消检查点、审批恢复、无容器回退、分叉和账号切换，隔离不可证时拒绝装载。W02、W03、W05、W14、W15"
+      "next_action": "按 persistent-workspace.md 核对Web 会话项目接入。待 U01～U10 的 IM 验收通过后验证独享及共用机器、未提交改动、取消检查点、审批恢复、无容器回退、分叉和账号切换，隔离不可证时拒绝装载。W02、W03、W05、W14、W15"
     },
     "T0596": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对Octo IM 跨轮项目接入。沿用原会话、准备与停止屏障。项目恢复和回存不借用输出目录或技能权限，保留原命令和回执。验证多用户、群、子区、私聊及 Bot 变更。W02、W04、W05、W08、W14、W15"
+      "next_action": "按 persistent-workspace.md 核对Octo IM 跨轮项目接入。先验项目与技能升级兼容，沿用原会话、准备与停止屏障。项目恢复和回存不借用输出目录或技能权限，保留原命令和回执。验证多用户、群、子区、私聊及 Bot 变更。W02、W04、W05、W08、W14、W15"
     },
     "T0597": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对跨格式持续编辑与精确交付。同一组演示稿、表格、文档和文本样本两端回放，验证局部修改、旧版上传、基版选择、依赖冲突、精准恢复、同名歧义与原件摘要。W06、W07、W08、W16"
+      "next_action": "按 persistent-workspace.md 核对跨格式持续编辑与精确交付。复验 T0434 的两类交付与回执。用同一组演示稿、表格、文档和文本样本两端回放，验证局部修改、旧版上传、基版选择、依赖冲突、精准恢复、同名歧义与原件摘要。W06、W07、W08、W16"
     },
     "T0598": {
       "status": "pending",
@@ -1711,7 +1728,7 @@
     },
     "T0425": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对主子独立自动压缩。按实际窗口和增量预判，校验摘要、换模重算并处理失败。B01～B04"
+      "next_action": "按 continuous-collaboration.md 核对主子独立自动压缩。按实际窗口去重、切片并按需压缩，阈值可校准，校验摘要、换模重算并处理失败。B01～B04"
     },
     "T0426": {
       "status": "pending",
@@ -1727,7 +1744,7 @@
     },
     "T0429": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对异常与循环保护。验证重复、振荡、无心跳和正常慢任务的分级处置。A10、A11"
+      "next_action": "按 continuous-collaboration.md 核对异常与循环保护。验证跨租户公平排队、资源退避、重复、无关新证据、振荡、无心跳和正常慢任务的分级处置。A10、A11"
     },
     "T0430": {
       "status": "pending",
@@ -1735,7 +1752,7 @@
     },
     "T0431": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对后台运行与接管。多实例租约、失租隔离、断线补读及重启续做。C02"
+      "next_action": "按 continuous-collaboration.md 核对后台运行与接管。长期任务分段执行，IM 轮内封闭并确认停止，多实例租约、失租隔离、断线补读及重启续做。C02"
     },
     "T0432": {
       "status": "pending",
@@ -1743,15 +1760,15 @@
     },
     "T0433": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对项目绑定与文件恢复。只存 G21 引用，验证冷恢复、并发保存、撤权及无项目降级。C04、C05"
+      "next_action": "按 continuous-collaboration.md 核对项目绑定与文件恢复。IM 只存 G21 引用，Web 在 T0614 复验，验证冷恢复、并发保存、撤权及无项目降级。C04、C05"
     },
     "T0434": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对交付与回执对账。验证原件、部分成功、回执未知和禁止外发，防止重复生成。C06"
+      "next_action": "按 continuous-collaboration.md 核对交付与回执对账。IM 先验知识原件与会话成品、部分成功、回执未知和禁止外发，防止重复生成。C06"
     },
     "T0435": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对协作计划与去重。按依赖调度、合并在途工作，复核与汇总分开验收。B09、B10"
+      "next_action": "按 continuous-collaboration.md 核对协作计划与去重。简单请求直达，按需组队，负责人统一提交，按依赖调度、合并在途工作，复核与汇总分开验收。B09、B10"
     },
     "T0613": {
       "status": "pending",
@@ -1759,7 +1776,7 @@
     },
     "T0614": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 待 T0616 和 T0434 通过后核对 Web 进度和用量。输入框、成员详情、上下文与累计量、失败和成果入口可核对。C07"
+      "next_action": "按 continuous-collaboration.md 待 T0616 和 T0434 通过后核对 Web 进度和用量。复验 T0433 的 Web 恢复与撤权。输入框、成员详情、上下文与累计量、失败和成果入口可核对。C07"
     },
     "T0615": {
       "status": "pending",
@@ -1767,7 +1784,7 @@
     },
     "T0616": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 优先核对 Octo IM 卡片与控制。群聊和私聊不跳转 Web 完成同卡更新、自然语言控制、回执查询和无卡降级，验证群权限。C09"
+      "next_action": "按 continuous-collaboration.md 优先核对 Octo IM 卡片与控制。复验长工具期间控制时序、阶段稿与收尾，群聊和私聊不跳转 Web 完成同卡更新、自然语言控制、回执查询和无卡降级，验证群权限。C09"
     },
     "T0617": {
       "status": "pending",
@@ -1775,7 +1792,95 @@
     },
     "T0712": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对联合验收与独立复审。复跑三条业务链、A01～C11 与 W01～W17，记录分层证据、性能和未验项。C11"
+      "next_action": "按 continuous-collaboration.md 核对联合验收与独立复审。在同一候选上复跑连续回放、原三条业务链、U01～U10、A01～A11、B01～B10、C01～C15、W01～W17、E01～E16 和 K01～K16，记录分层证据、性能和未验项。C11"
+    },
+    "T0436": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对能力盘点与对照样本。追踪目录、授权、安装、环境选择、IM 暂存与回执，证明纯指令零容器，冻结两端样本。E01"
+    },
+    "T0437": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对技能依赖与兼容判定。复用归档摘要，定义能力需求、环境指纹、未知值及失效规则，区分可读、可执行和可交付。E02、E03"
+    },
+    "T0438": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对标准办公环境。复用命名环境和离线基础镜像，在 IM 实际运行文档、图表与 HTML 渲染，复验新旧技能与最小离线渲染，不引入技能凭据。E04、E05"
+    },
+    "T0439": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对技能套件与批量启用。套件只引用固定版本，按现有授权逐项确认、撤权、补选与失败对账。E06、E07"
+    },
+    "T0440": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对环境推荐与安全选择。先验授权、用途及绑定，再从允许候选稳定选择。无匹配可诊断，无越权回退。E08、E09"
+    },
+    "T0441": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对历史项目执行兼容。校验技能、模板、运行依赖与素材，验证升级、回退、缺失及撤权后旧项目的处理。E10、E11"
+    },
+    "T0442": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对Octo IM 办公任务实测。模拟群聊和私聊，真实隔离容器分阶段执行、停止、恢复、受控交付及失租测试。E12、E13"
+    },
+    "T0618": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对实际可用能力诊断。技能中心、编辑器与 IM 读取同一裁决，解释缺失项、证据状态与修复入口，群内最小披露。E14"
+    },
+    "T0619": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对Web 复验与存量兼容。按 IM 同样本复测 Web、共享智能体、旧安装与已有绑定，验证关闭新策略后的兼容。E15"
+    },
+    "T0713": {
+      "status": "pending",
+      "next_action": "按 unified-skills.md 核对统一技能专项复审。复核 E01～E16 的安全、隔离、成本与恢复证据，交 T0712 联验，不重复搭建演练。E16"
+    },
+    "T0443": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对原件基线与业务样本。核对目录、范围、读取、投递、限额和回执，冻结 U01～U10 正反样本及清单摘要，记录当前失败。K01"
+    },
+    "T0444": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对内部开放与配置继承。统一身份、企业范围、动态绑定、存量预览和撤权，不把读取权扩大为维护权。K02～K04"
+    },
+    "T0445": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对原件定位与版本引用。按名称、出处和版本定位，区分源文件、抽取资源、导出件及无原件记录。K05、K06"
+    },
+    "T0446": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对IM 原件直接投递。群聊和私聊明确意图免逐次审批，先实证目录、群成员和渠道能力，冻结内部目的地、版本与回执，禁止重制、误投和盲重试。K07、K08"
+    },
+    "T0447": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对大文件读取与交付。有界流式读取、按页分析与内部取件，验证中断、渠道能力、摘要和撤权。K09～K11"
+    },
+    "T0448": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对批量整理和交付。清单快照、去重、分类、按需打包、部分失败逐件核对。K12"
+    },
+    "T0449": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对原始素材与办公技能联用。在 IM 读取原图和大文件供技能使用，验证来源、临时资源回收与受限降级。K13"
+    },
+    "T0450": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对从原件建立持续编辑项目。以指定原件和素材创建工作副本，验证跨日编辑、源版本变化和派生撤权。K14"
+    },
+    "T0451": {
+      "status": "pending",
+      "next_action": "按 continuous-collaboration.md 核对任务中途消息与目标修订。按原会话、操作者和目标版本处理补充、改向、提前交付、旁路问答及停止竞争。C12～C15、U06"
+    },
+    "T0620": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对Web 开放原件与存量迁移。复验读者取件、原生下载、旧绑定、批量变更预览与关停，确认管理权限不变。K15"
+    },
+    "T0714": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对原件服务恢复与独立复核。双库、文件对象、版本和发送记录联合恢复，复核 K01～K16 的边界和证据。K16"
+    },
+    "T0715": {
+      "status": "pending",
+      "next_action": "按 knowledge-originals.md 核对Octo IM 业务验收。检查 M1～M4 联合证据并执行连续回放，最后用同一候选提交从群聊和私聊回放 U01～U10，独立验收后开放 Web 接入。"
     }
   },
   "workstreams": {

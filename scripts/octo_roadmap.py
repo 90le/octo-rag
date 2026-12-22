@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -98,6 +99,112 @@ def validate_record(task, record):
                 break
 
 
+# v1.4.0: technical readiness and milestone acceptance are separate.
+TABLES = {
+    "PRD.md": {"D": 12}, "persistent-workspace.md": {"W": 17},
+    "continuous-collaboration.md": {"A": 11, "B": 10, "C": 15},
+    "unified-skills.md": {"E": 16}, "knowledge-originals.md": {"K": 16, "U": 10},
+}
+GATES = {
+    "M1": {"T0448"}, "M2": {"T0449"}, "M3": {"T0450", "T0434"},
+    "M4": {"T0616", "T0618"}, "M5": {"T0715"}, "M6": {"T0712"},
+}
+
+
+def contract_digest(rows):
+    return hashlib.sha256("\n".join(sorted(" ".join(row.split()) for row in rows)).encode()).hexdigest()
+
+
+def frozen_contracts(directory, plan):
+    """Fingerprint reviewed tables without tying them to surrounding prose."""
+    fingerprints, cases = {}, {}
+    for filename, groups in TABLES.items():
+        path = directory / filename
+        require(path.is_file(), f"缺少冻结文档 {filename}")
+        text = path.read_text(encoding="utf-8")
+        for prefix, size in groups.items():
+            rows = re.findall(rf"^\| {prefix}\d\d \|.*$", text, re.M)
+            keys = [row.split("|")[1].strip() for row in rows]
+            require(sorted(keys) == [f"{prefix}{i:02}" for i in range(1, size + 1)],
+                    f"{filename} {prefix} 编号缺失或重复")
+            fingerprints[prefix] = contract_digest(rows)
+            if prefix == "U":
+                replay = text.partition("### 连续回放\n")[2].split("\n#", 1)[0]
+                steps = re.findall(r"^(\d+)\. (.+)$", replay, re.M)
+                require([n for n, _ in steps] == list(map(str, range(1, 11))), "连续回放缺失或乱序")
+                fingerprints["sequence"] = contract_digest([f"{n}. {step}" for n, step in steps])
+                for key, row in zip(keys, rows):
+                    mapping = row.split("|")[2].strip()
+                    stage = mapping.split(" ", 1)[0]
+                    ids = set(re.findall(r"T\d{4}", mapping))
+                    require(stage in GATES and ids, f"{key} 缺少阶段或任务")
+                    cases[key] = (stage, ids)
+    stages = re.findall(r"^\| M[1-6] .*$", plan, re.M)
+    require(len(stages) == 12, "缺少里程碑或放行条件")
+    fingerprints["M"] = contract_digest(stages)
+    rows = re.findall(r"^\| T\d{4} \| P\d \| [^|]*\bG2[1-4]\b.*$", plan, re.M)
+    require(len(rows) == 56, "冻结任务行缺失")
+    fingerprints["tasks"] = contract_digest(rows)
+    return fingerprints, cases
+
+
+def validate_freeze(directory, plan, tasks, freeze):
+    require(isinstance(freeze, dict), "缺少 v140 冻结记录")
+    expected, cases = frozen_contracts(directory, plan)
+    scope = {k for k, t in tasks.items() if set(t["goals"]) & {"G21", "G22", "G23", "G24"}}
+    require(len(scope) == 56, "v1.4.0 任务范围变化")
+    for key in ("T0595", "T0614", "T0619", "T0620", "T0712"):
+        require(key in scope and "T0715" in tasks[key]["depends_on"], f"{key} 缺少 IM 前置验收")
+    closure = {}
+    for key in TopologicalSorter({k: t["depends_on"] for k, t in tasks.items()}).static_order():
+        closure[key] = {key}.union(*(closure[d] for d in tasks[key]["depends_on"]))
+    require("T0438" in closure.get("T0447", set()), "大文件缺少离线渲染前置")
+    require({"T0429", "T0431"} <= set(tasks.get("T0421", {}).get("depends_on", [])),
+            "T0421 必须显式依赖循环保护与接管")
+    require("T0448" not in closure.get("T0449", set()), "原图制稿不依赖批量打包")
+    require(scope <= closure["T0712"], "专项任务未接入最终联验")
+    for stage, gates in GATES.items():
+        require(gates <= scope and (stage == "M6" or gates <= closure["T0715"]), f"{stage} 验收任务断链")
+    for case, (stage, ids) in cases.items():
+        require(ids <= scope and ids <= set().union(*(closure[g] for g in GATES[stage])),
+                f"{case} 首验未覆盖关联任务")
+    require(freeze.get("contracts") == expected, "冻结决策、任务、场景或验收条件变化，须先核对授权与反例")
+    validate_releases(tasks, freeze, cases)
+
+
+def validate_releases(tasks, freeze, cases):
+    releases = freeze.get("releases")
+    require(isinstance(releases, dict) and set(releases) == set(list(GATES)[:len(releases)]),
+            "阶段证据必须从 M1 连续登记")
+    sample = freeze.get("sample_sha256")
+    if tasks.get("T0443", {}).get("status") == "completed" or releases:
+        require(isinstance(sample, str) and re.fullmatch("[0-9a-f]{64}", sample), "缺少冻结样本摘要")
+    used = {}
+    for stage, proof in releases.items():
+        require(all(tasks[k]["status"] == "completed" for k in GATES[stage]), f"{stage} 联合验收任务未完成")
+        require(isinstance(proof, dict) and proof.get("sample_sha256") == sample, f"{stage} 样本不一致")
+        sha = proof.get("candidate")
+        require(isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha), f"{stage} 缺少候选 SHA")
+        required = {key for key, (first, _) in cases.items() if first == stage}
+        if stage in {"M5", "M6"}:
+            required = set(cases) | {"sequence"}
+            require(sha == tasks[next(iter(GATES[stage]))]["commit"], f"{stage} 候选与验收提交不符")
+        if stage == "M6":
+            required |= {"web", "matrix"}
+        refs = proof.get("evidence")
+        require(isinstance(refs, dict) and set(refs) == required, f"{stage} 场景证据不完整")
+        locations = [*refs.values(), proof.get("review")]
+        require(all(filled(v) and re.fullmatch(r"\S+#[^#\s]+", v) for v in locations)
+                and len(set(locations)) == len(locations), f"{stage} 需要逐场景证据定位和独立复核")
+        for label, location in {**refs, "review": proof["review"]}.items():
+            require(used.setdefault(location, (sha, label)) == (sha, label),
+                    f"{stage} 不得跨候选或跨用途复用证据")
+    for key, stage in (("T0715", "M5"), ("T0712", "M6")):
+        require(tasks[key]["status"] != "completed" or stage in releases, f"{key} 缺少 {stage} 证据")
+    if "M4" not in releases:
+        tasks["T0715"]["waiting_on"].append("M4")
+
+
 def load(root=ROOT):
     directory = root / DIRECTORY
     prd = (directory / "PRD.md").read_text(encoding="utf-8")
@@ -122,9 +229,12 @@ def load(root=ROOT):
     for key, task in tasks.items():
         validate_record(task, records[key])
         task.update(records[key])
+        task["waiting_on"] = []
+    if "G24" in goals or "v140" in data or "T0715" in tasks:
+        validate_freeze(directory, plan, tasks, data.get("v140"))
     for task in tasks.values():
-        waiting = [dep for dep in task["depends_on"] if tasks[dep]["status"] != "completed"]
-        task["waiting_on"] = waiting
+        waiting = task["waiting_on"]
+        waiting.extend(dep for dep in task["depends_on"] if tasks[dep]["status"] != "completed")
         if waiting:
             require(task["status"] in ("pending", *PAUSED), f"{task['id']} 前置未完成 {waiting}")
         elif task["status"] == "pending":
