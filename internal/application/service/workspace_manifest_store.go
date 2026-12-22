@@ -47,12 +47,13 @@ func (workspaceClaim) TableName() string { return "octo_workspace_claims" }
 type WorkspaceManifestStore struct {
 	db        *gorm.DB
 	files     interfaces.FileService
-	authorize WorkspaceAuthorizer
+	authorize workspaceAuthorizer
+	audit     bool
 }
 
-// NewWorkspaceManifestStore requires the storage backend router for this scope
+// newWorkspaceManifestStore requires the storage backend router for this scope
 // and a current-turn authorization callback. Neither may be omitted.
-func NewWorkspaceManifestStore(db *gorm.DB, files interfaces.FileService, authorize WorkspaceAuthorizer) *WorkspaceManifestStore {
+func newWorkspaceManifestStore(db *gorm.DB, files interfaces.FileService, authorize workspaceAuthorizer) *WorkspaceManifestStore {
 	return &WorkspaceManifestStore{db: db, files: files, authorize: authorize}
 }
 
@@ -67,11 +68,18 @@ func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope 
 
 // All mutations serialize on the scope row. SQLite starts a write transaction
 // with a no-op update before reading the head, PostgreSQL uses FOR UPDATE.
-func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) error {
+func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) (result error) {
 	tenant, _ := types.SessionTenantIDFromContext(ctx)
 	session, _ := types.SessionIDFromContext(ctx)
 	if s == nil || s.db == nil || s.files == nil || s.authorize == nil || tenant != scope.TenantID || session != scope.SessionID || !scope.valid() {
 		return ErrWorkspaceUnavailable
+	}
+	if s.audit {
+		defer func() {
+			if result != nil {
+				s.recordAccess(ctx, scope, action, result)
+			}
+		}()
 	}
 	identity, _ := json.Marshal(scope)
 	key := workspaceDigest(identity)
@@ -106,7 +114,15 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 		if lookupErr != nil || h.IdentityJSON != string(identity) {
 			return ErrWorkspaceUnavailable
 		}
-		return fn(tx, h)
+		if err := fn(tx, h); err != nil {
+			return err
+		}
+		if s.audit && action != "prepare" {
+			if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
+				return ErrWorkspaceUnavailable
+			}
+		}
+		return nil
 	})
 }
 
@@ -251,6 +267,16 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		if h.CurrentID != c.ExpectedRevision {
 			return ErrWorkspaceConflict
 		}
+		if s.audit && c.BaseRevision != "" {
+			action := "read"
+			if c.BaseRevision != h.CurrentID {
+				action = "restore"
+			}
+			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
+			if err != nil || !retainsWorkspaceOrigins(base, c) {
+				return ErrWorkspaceUnavailable
+			}
+		}
 		pending := &WorkspaceManifest{WorkspaceCommit: c}
 		decision, err := s.permit(ctx, tx, scope, "commit", pending)
 		if err != nil {
@@ -301,7 +327,11 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 			if c.BaseRevision != h.CurrentID {
 				action = "restore"
 			}
-			if _, err := s.load(ctx, tx, scope, h, c.BaseRevision, action); err != nil {
+			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
+			if err == nil && s.audit && !retainsWorkspaceOrigins(base, c) {
+				return ErrWorkspaceUnavailable
+			}
+			if err != nil {
 				return err
 			}
 		}

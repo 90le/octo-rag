@@ -259,7 +259,7 @@ func (e *AgentEngine) completeWithEvidenceFallback(
 	})
 	state.FinalAnswer = fallback
 	state.IsComplete = true
-	state.RoundSteps = append(state.RoundSteps, step)
+	state.RoundSteps = append(state.RoundSteps, historyStep(step))
 	answerID := generateEventID("answer")
 	_ = e.eventBus.Emit(ctx, event.Event{
 		ID:        answerID,

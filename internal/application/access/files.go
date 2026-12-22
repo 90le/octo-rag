@@ -30,6 +30,9 @@ func resolveFile(
 	catalog FileCatalog,
 	reference string,
 ) (FileAccess, *types.StoredResource, error) {
+	if secutils.IsWorkspaceObjectPath(reference) {
+		return FileAccess{}, nil, ErrNotFound
+	}
 	file := FileAccess{Path: reference, Filename: reference}
 	if catalog == nil {
 		if _, resource := types.ParseResourcePath(reference); resource {
@@ -40,6 +43,9 @@ func resolveFile(
 	path, resource, err := catalog.ResolvePath(ctx, reference)
 	if err != nil {
 		return file, nil, ErrNotFound
+	}
+	if secutils.IsWorkspaceObjectPath(path) {
+		return FileAccess{}, nil, ErrNotFound
 	}
 	file.Path = path
 	file.Filename = path

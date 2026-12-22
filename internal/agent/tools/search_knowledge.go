@@ -1496,6 +1496,9 @@ func (t *SearchKnowledgeTool) formatOutput(
 	data["results"] = formattedResults
 	data["count"] = len(formattedResults)
 	result := &types.ToolResult{Success: true, Output: ob.String(), Data: data}
+	for _, row := range results {
+		result.ResultSources = append(result.ResultSources, row.SearchResult)
+	}
 	logKnowledgeSearchOutput(ctx, result)
 	return result
 }

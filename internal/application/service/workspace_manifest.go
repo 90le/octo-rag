@@ -110,10 +110,10 @@ type WorkspaceManifest struct {
 	CreatedAt  time.Time
 }
 
-// WorkspaceAuthorizer is required even for retries. It must check live identity,
+// workspaceAuthorizer is required even for retries. It must check live identity,
 // rights to every supplied resource and provenance, and the current write fence.
 // Use tx for DB reads; do not re-enter the pool while holding the project lock.
-type WorkspaceAuthorizer func(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, manifest *WorkspaceManifest) (WorkspaceDecision, error)
+type workspaceAuthorizer func(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, manifest *WorkspaceManifest) (WorkspaceDecision, error)
 
 func workspaceDigest(body []byte) string {
 	sum := sha256.Sum256(body)
