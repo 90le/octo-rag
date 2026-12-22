@@ -18,6 +18,11 @@ on:
       - "internal/sandbox/im_*.go"
       - "internal/sandbox/im_skill.py"
       - "internal/sandbox/office_runtime.py"
+      - "internal/sandbox/*pdf*"
+      - "internal/agent/tools/*pdf*"
+      - "internal/agent/tools/read_document*.go"
+      - "internal/handler/*pickup*.go"
+      - "internal/im/octo/*pickup*.go"
       - "scripts/test_office_runtime.py"
       - "internal/handler/skill_office*.go"
       - "internal/agent/skills/im_staging*.go"
@@ -131,3 +136,33 @@ jobs:
           go test -json -p 2 -count=1 -tags docker_integration -timeout 5m \
             -run '^TestDockerOfficeProbeIntegration$' ./internal/sandbox | tee "$results"
           jq -es 'any(.[]; .Action == "pass" and .Test == "TestDockerOfficeProbeIntegration")' "$results"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Exercise the approved large files with the isolated renderer and IM pickup
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+          DOCKER_INTEGRATION_IMAGE: octo-rag-office:ci
+        run: |
+          set -euo pipefail
+          python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 lxml==6.0.2
+          manifest=$(python scripts/v140_fixtures.py)
+          [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
+          export OCTO_TEST_PDF_INPUT="$PWD/.scratch/v140-fixtures/open/report.pdf"
+          export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
+          test "$(stat -c %s "$OCTO_TEST_PDF_INPUT")" -gt 104857600
+          test "$(stat -c %s "$OCTO_TEST_PPTX_INPUT")" -eq 125829120
+          OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
+          export OCTO_IM_SANDBOX_CLEAN_IMAGE_ID
+          results="$RUNNER_TEMP/large-originals.jsonl"
+          go test -json -p 2 -count=1 -tags docker_integration -timeout 7m \
+            -run '^TestDockerOfficePDFPagesIntegration$' ./internal/sandbox | tee "$results"
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 7m \
+            -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload)' \
+            ./internal/agent/tools ./internal/im/octo ./internal/handler | tee -a "$results"
+          for case_name in TestDockerOfficePDFPagesIntegration TestOriginalPickupNativeFlow TestOriginalPickupDownload; do
+            jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es 'any(.[]; .Action == "pass" and (.Test // "" | startswith("TestReadDocumentPDFPages")))' "$results"
+          jq -es 'all(.[]; .Action != "skip")' "$results"
