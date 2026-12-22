@@ -84,20 +84,20 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	_, err = store.permit(ctx, db, scope, "commit", nil)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.NoError(t, db.Model(&types.TenantMember{}).Where("tenant_id = ?", 7).Update("role", types.TenantRoleContributor).Error)
-	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Update("sandbox_config_tenant_id", 8).Error)
+	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Updates(map[string]any{"sandbox_config_tenant_id": 8, "sandbox_config_id": "lender-cfg"}).Error)
 	_, err = store.permit(ctx, db, scope, "read", nil)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	// The lender owns only the compute binding. Re-resolve its active share
 	// on every operation and charge project data to the borrower.
-	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{ID: "cfg", TenantID: 8, Name: "office", SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker"}}).Error)
+	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{ID: "lender-cfg", TenantID: 8, Name: "office", SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker"}}).Error)
 	svc := &TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(db), now: time.Now}
 	_, err = svc.WorkspacePolicySettings(workspacePolicyCtx(8, types.TenantRoleAdmin), 8, "", policyPatch(0, `{"enabled":true,"web":true}`))
 	require.NoError(t, err)
-	shares := &workspaceTestShare{agent: &types.CustomAgent{ID: "agent", TenantID: 8, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}}
+	shares := &workspaceTestShare{agent: &types.CustomAgent{ID: "agent", TenantID: 8, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "lender-cfg"}}}
 	lender := func(c context.Context, tx *gorm.DB, sc WorkspaceScope, action string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
 		limits, err := admit(c, tx, sc, action, m)
-		limits.Pin.TenantID = 8
+		limits.Pin = SandboxPin{TenantID: 8, ConfigID: "lender-cfg"}
 		return limits, err
 	}
 	shared, borrower, err := OpenWorkspaceProject(ctx, db, files, "project", shares, lender)
@@ -120,8 +120,8 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	_, moved, err := OpenWorkspaceProject(ctx, db, files, "project", shares, another)
 	require.NoError(t, err)
 	require.NotEqual(t, borrower.Generation, moved.Generation)
-	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Update("sandbox_config_id", "cfg").Error)
-	shares.agent.Config.SandboxConfigID = "cfg"
+	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Update("sandbox_config_id", "lender-cfg").Error)
+	shares.agent.Config.SandboxConfigID = "lender-cfg"
 	shares.agent = nil
 	_, err = shared.permit(ctx, db, borrower, "read", nil)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
