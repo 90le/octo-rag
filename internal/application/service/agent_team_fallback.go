@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent"
@@ -9,6 +11,47 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// Use only server-declared provider limits. Estimated prompt token counts,
+// agent preferences and guessed context windows are not safe reservations.
+func teamTokenBound(m *types.Model) int64 {
+	if m == nil || m.Parameters.ContextWindow <= 0 || m.Parameters.MaxOutputTokens <= 0 {
+		return 0
+	}
+	input, output := int64(m.Parameters.ContextWindow), int64(m.Parameters.MaxOutputTokens)
+	if input > math.MaxInt64-output {
+		return 0
+	}
+	return input + output
+}
+
+func teamModelRate(m *types.Model) types.ModelRate {
+	if m == nil {
+		return types.ModelRate{}
+	}
+	cfg := m.Parameters.ExtraConfig
+	input, inErr := strconv.ParseInt(cfg["team_input_nanos_per_token"], 10, 64)
+	output, outErr := strconv.ParseInt(cfg["team_output_nanos_per_token"], 10, 64)
+	if inErr != nil || outErr != nil {
+		return types.ModelRate{}
+	}
+	return types.ModelRate{Currency: cfg["team_cost_currency"], InputNanos: input, OutputNanos: output}
+}
+
+type (
+	fallbackClient      = chat.Chat
+	boundedTeamFallback struct {
+		fallbackClient
+		bound int64
+		rate  types.ModelRate
+	}
+)
+
+// TeamModelRate carries the reauthorized alternate model's unit rates.
+func (m boundedTeamFallback) TeamModelRate() types.ModelRate { return m.rate }
+
+// TeamTokenBound supplies the reauthorized alternate model's own bound.
+func (m boundedTeamFallback) TeamTokenBound() int64 { return m.bound }
 
 // Only explicit workspace approvals, on the same gateway and with a declared
 // equivalent tool contract. No discovery or fallback to an arbitrary default.
@@ -69,7 +112,7 @@ func teamFallbacks(ctx context.Context, s *sessionService, id string, check func
 			if err != nil || client == nil || client.GetModelID() != next || !equivalentTeamModel(tenant, current, info) || info.ID != next || !b.Equal(info.UpdatedAt) || check(ctx) != nil {
 				return nil, collaboration.ErrScope
 			}
-			return client, nil
+			return boundedTeamFallback{fallbackClient: client, bound: teamTokenBound(info), rate: teamModelRate(info)}, nil
 		})
 	}
 	return result

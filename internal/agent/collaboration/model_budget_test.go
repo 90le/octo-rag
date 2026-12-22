@@ -96,6 +96,7 @@ func TestWebModelBudgetSharedAcrossLeasedWorkersAndRecovery(t *testing.T) {
 		v := current(m)
 		v.State, v.Owner, v.Lease = "running", "owner", time.Now().Add(time.Minute)
 		work = Work{scope, *m, *v}
+		work.Run.claimParent = g.ParentOwner
 		return nil
 	}))
 	other := New(NewStore(s.db), nil)

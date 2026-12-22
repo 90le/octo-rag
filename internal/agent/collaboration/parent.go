@@ -53,6 +53,9 @@ func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding,
 		if g.ParentOwner != "" && time.Now().Before(g.ParentLease) {
 			return errors.New("the parent task is already running")
 		}
+		if g.ExecutionPolicy != nil {
+			g.retireRunningChildren(time.Now())
+		}
 		g.ParentWait = nil
 		g.ParentMessageID = messageID
 		g.ParentOwner = owner

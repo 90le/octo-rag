@@ -31637,6 +31637,12 @@
         "github_com_Tencent_WeKnora_internal_types.CollaborationConfig": {
             "type": "object",
             "properties": {
+                "cost_currency": {
+                    "type": "string"
+                },
+                "cost_limit_micros": {
+                    "type": "integer"
+                },
                 "max_concurrency": {
                     "type": "integer"
                 },
@@ -31649,7 +31655,13 @@
                 "mode": {
                     "type": "string"
                 },
+                "model_call_limit": {
+                    "type": "integer"
+                },
                 "timeout_seconds": {
+                    "type": "integer"
+                },
+                "token_limit": {
                     "type": "integer"
                 }
             }

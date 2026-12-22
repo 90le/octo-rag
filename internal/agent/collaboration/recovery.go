@@ -113,6 +113,9 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 			return nil
 		}
 		wait = g.ParentWait
+		if g.ExecutionPolicy != nil {
+			g.retireRunningChildren(now)
+		}
 		g.ParentOwner, g.ParentLease = owner, now.Add(r.Lease)
 		return nil
 	})

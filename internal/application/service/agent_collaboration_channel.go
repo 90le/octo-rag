@@ -214,6 +214,8 @@ func (s *AgentCollaboration) attachChannel(
 		if optional {
 			b.ModelBudget.DeferTeamRetries()
 		}
+	} else {
+		b.ModelBudget = b.ChannelModelBudget()
 	}
 	live, cancel := context.WithCancel(context.Background())
 	t := &channelCollaborationTurn{
@@ -363,8 +365,12 @@ func (s *AgentCollaboration) attachChannelWorker(
 	if err := b.Runtime.CheckOwner(ctx, *b.Child); err != nil {
 		return err
 	}
-	if t.parent != nil {
-		b.ModelBudget = t.parent.ModelBudget
+	if t.parent == nil {
+		return collaboration.ErrScope
+	}
+	b.ModelBudget, err = t.parent.ModelBudget.BindChannelMember(b)
+	if err != nil {
+		return err
 	}
 	engine.SetCollaboration(b)
 	registry.RestrictTools(grant.tools)

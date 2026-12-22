@@ -69,8 +69,9 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
-	FirstIssue *Issue `json:"first_issue,omitempty"`
-	StopReason string `json:"stop_reason,omitempty"`
+	FirstIssue   *Issue      `json:"first_issue,omitempty"`
+	StopReason   string      `json:"stop_reason,omitempty"`
+	ModelSettled ModelTotals `json:"model_settled,omitzero"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.
@@ -80,9 +81,10 @@ type Group struct {
 	Goals           *GoalPlan   `json:"goals,omitempty"`
 	SuccessorID     string      // durable admission for a subsequent human turn
 	ParentMessageID string
-	ModelAccount    *ModelAccount `json:"model_account,omitempty"`
-	EntryReserve    int           `json:"entry_reserve,omitempty"`
-	RootStartedAt   time.Time     `json:"root_started_at,omitzero"`
+	ExecutionPolicy *ExecutionPolicy `json:"execution_policy,omitempty"`
+	ModelAccount    *ModelAccount    `json:"model_account,omitempty"`
+	EntryReserve    int              `json:"entry_reserve,omitempty"`
+	RootStartedAt   time.Time        `json:"root_started_at,omitzero"`
 	ParentOwner     string
 	ParentLease     time.Time
 	ParentWait      *ParentWait
@@ -138,6 +140,8 @@ type Progress struct {
 // Run tracks one child execution, its lease and eventual result.
 type Run struct {
 	Failure string `json:"failure,omitempty"`
+	// Issued only on claim; never sent to agents or reused across reclaims.
+	claimParent string
 	// Inherited identifies a baseline run copied from an earlier parent turn.
 	Inherited       bool         `json:"inherited,omitempty"`
 	Prompt          *PromptState `json:"prompt,omitempty"`

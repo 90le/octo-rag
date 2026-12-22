@@ -1667,8 +1667,14 @@
       }
     },
     "T0418": {
-      "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对持久化策略与生效计算。统一策略计算，分清继承和关闭，保留旧配置。校验借用配置、只读角色、降额、并发保存和策略不可用。W01、W09、W11、W14"
+      "status": "completed",
+      "pr": 800,
+      "commit": "982bcd2325b729edfaa07170aebc38427b648794",
+      "evidence": {
+        "source": "持久化默认关闭。核对租户及命名环境策略、真实会话归属与借用方成员权限、双方禁脚本、过期维护锁、降额保护与 CAS。预览不授权项目读写。",
+        "automation": "候选 d75723e38c20f435d68b00f43d7bd5f88b0dec64 复审通过，App 51006181035 覆盖 TestWorkspacePolicyResolution、BorrowedConfig、ConcurrentSave、HonorsCordonLease。",
+        "isolated": "App 51006181035 的 TestWorkspacePolicyMigrationFromV130 验证 PostgreSQL 181→182、SQLite 97→98 临时副本升级、重复执行及旧恢复点。Octo compose smoke 与恢复演练 51006180961 通过。实际文件保存、恢复及用户端接入待后续。"
+      }
     },
     "T0419": {
       "status": "pending",

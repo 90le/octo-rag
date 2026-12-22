@@ -96,6 +96,9 @@ func (r *Runtime) configure(ctx context.Context, s Scope, owner string, cfg *typ
 		if g.LocalOwner != local {
 			return ErrScope
 		}
+		if err := g.applyExecutionPolicy(cfg); err != nil {
+			return err
+		}
 		if local == "" {
 			limit := r.webLimit()
 			g.tightenModelBudget(limit, entrySlots(limit, r.EntryReserve))
