@@ -21,6 +21,31 @@ type skillCenterService interface {
 	ApplySkillCollection(ctx context.Context, tenant uint64, id string, in service.SkillCollectionApplyInput) error
 }
 
+func (h *SkillHandler) PreviewSkillSuites(c *gin.Context) { h.skillSuites(c, false) }
+func (h *SkillHandler) ApplySkillSuites(c *gin.Context)   { h.skillSuites(c, true) }
+
+func (h *SkillHandler) skillSuites(c *gin.Context, apply bool) {
+	svc, ok := h.catalog.(interface {
+		SkillSuites(context.Context, uint64, service.SkillSuiteRequest, bool) (*service.SkillSuitePlan, error)
+	})
+	if !ok {
+		_ = c.Error(apperrors.NewInternalServerError("skill suites unavailable"))
+		return
+	}
+	limitJSONBody(c, 32<<10)
+	var in service.SkillSuiteRequest
+	if c.ShouldBindJSON(&in) != nil {
+		_ = c.Error(apperrors.NewBadRequestError("invalid suite request"))
+		return
+	}
+	plan, err := svc.SkillSuites(c.Request.Context(), sandboxConfigTenantID(c), in, apply)
+	if err != nil {
+		respondSkillServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": plan})
+}
+
 func (h *SkillHandler) center(c *gin.Context) skillCenterService {
 	svc, _ := h.catalog.(skillCenterService)
 	if svc == nil {

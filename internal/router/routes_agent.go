@@ -100,6 +100,8 @@ func RegisterSkillRoutes(r *gin.RouterGroup, skillHandler *handler.SkillHandler,
 		catalogWrite.GET("/:id/grants", g.Admin(), skillHandler.SkillGrants)
 		catalogWrite.GET("/grants", g.Admin(), skillHandler.SkillGrants)
 		catalogWrite.POST("/grants", g.Admin(), skillHandler.ChangeSkillGrants)
+		catalogWrite.POST("/suites/preview", g.Admin(), skillHandler.PreviewSkillSuites)
+		catalogWrite.POST("/suites/apply", g.Admin(), skillHandler.ApplySkillSuites)
 		catalogWrite.GET("/collections", g.Admin(), skillHandler.SkillCollections)
 		catalogWrite.POST("/collections", g.Admin(), skillHandler.SaveSkillCollection)
 		catalogWrite.DELETE("/collections/:id", g.Admin(), skillHandler.DeleteSkillCollection)
