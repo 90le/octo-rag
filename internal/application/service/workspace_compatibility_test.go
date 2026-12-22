@@ -191,6 +191,7 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	require.Equal(t, env.Fingerprint(), upgrade.Candidate)
 	require.ErrorIs(t, skills.GuardWorkspaceRuntime(ctx, scope, first), ErrWorkspaceUnavailable)
 	verify := func(ctx context.Context, scope WorkspaceScope, id, fp string) (map[string]string, error) {
+		require.Equal(t, upgrade.Candidate, fp)
 		result := map[string]string{}
 		for _, f := range first.Files {
 			var out bytes.Buffer
