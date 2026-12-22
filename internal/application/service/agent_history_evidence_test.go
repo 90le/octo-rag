@@ -2,10 +2,16 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -42,6 +48,126 @@ func historyEvidenceFixture() (context.Context, *agentHistoryEvidence, *types.Se
 		targets: types.SearchTargets{&types.SearchTarget{Type: types.SearchTargetTypeKnowledgeBase, TenantID: 7, KnowledgeBaseID: "kb"}},
 	}
 	return ctx, h, &types.SearchResult{ID: c.ID, KnowledgeID: doc.ID, KnowledgeBaseID: "kb", Content: c.Content}
+}
+
+type pageEvidenceDocs struct{ *historyEvidenceDocuments }
+
+func (p pageEvidenceDocs) GetKnowledgeByIDOnly(context.Context, string) (*types.Knowledge, error) {
+	return p.doc, p.err
+}
+
+type pageEvidenceChunkRepo struct {
+	interfaces.ChunkRepository
+	chunk *types.Chunk
+}
+
+func (p pageEvidenceChunkRepo) ListPagedChunksByKnowledgeID(
+	context.Context, uint64, string, *types.Pagination, []types.ChunkType, []string, string, string, string, string, *bool,
+) ([]*types.Chunk, int64, error) {
+	return []*types.Chunk{p.chunk}, 1, nil
+}
+
+type pageEvidenceChunks struct{ *historyEvidenceChunks }
+
+func (p pageEvidenceChunks) GetRepository() interfaces.ChunkRepository {
+	return pageEvidenceChunkRepo{chunk: p.chunk}
+}
+
+func TestProjectedIMDocumentPagesRequireCurrentVersion(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	ctx = types.WithIMOriginals(types.WithIMKnowledgeScope(ctx, []string{"kb"}), "")
+	docs := pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
+	chunks := pageEvidenceChunks{h.chunks.(*historyEvidenceChunks)}
+	c := chunks.chunk
+	c.ChunkType = types.ChunkTypeText
+	c.ContentRevision = 4
+	c.Content = strings.Repeat("正文内容", 2400) + " ![PRIVATE](resource://hidden) <image_ocr>PRIVATE</image_ocr> resource://hidden"
+	tool := tools.NewReadDocumentTool(docs, chunks, h.targets)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"id":"doc"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Len(t, result.ResultSources, 1)
+	ref := result.ResultSources[0]
+	require.Greater(t, len(ref.Content), 8192)
+	require.NotContains(t, ref.Content, "PRIVATE")
+	require.NotContains(t, ref.Content, "resource://")
+	require.NotEqual(t, c.Content, ref.Content)
+	proofs := []tools.ResultPageProof{{ID: ref.ID, KnowledgeID: ref.KnowledgeID, KnowledgeBaseID: ref.KnowledgeBaseID, ContentRevision: ref.ContentRevision, Digest: sha256.Sum256([]byte(ref.Content))}}
+	require.True(t, h.currentPages(ctx, proofs), "first excerpt")
+	require.True(t, h.currentPages(ctx, proofs), "next excerpt")
+	require.False(t, h.current(ctx, result.ResultSources), "ordinary history still compares unmodified bytes")
+	c.ContentRevision++
+	require.False(t, h.currentPages(ctx, proofs))
+	c.ContentRevision--
+	c.Content = "edited" + c.Content
+	require.False(t, h.currentPages(ctx, proofs))
+	c.Content = strings.TrimPrefix(c.Content, "edited")
+	require.True(t, h.currentPages(ctx, proofs))
+	require.False(t, h.currentPages(types.WithIMKnowledgeScope(ctx, []string{"other"}), proofs))
+	docs.doc.EnableStatus = "disabled"
+	require.False(t, h.currentPages(ctx, proofs))
+}
+
+type (
+	resultTestChat    = chat.Chat
+	pageDocumentModel struct {
+		resultTestChat
+		t     *testing.T
+		calls int
+	}
+)
+
+func (m *pageDocumentModel) GetModelID() string   { return "synthetic" }
+func (m *pageDocumentModel) GetModelName() string { return "synthetic" }
+func (m *pageDocumentModel) ChatStream(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	m.calls++
+	out := types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "tool_calls"}
+	name, args := tools.ToolReadDocument, `{"id":"doc"}`
+	if m.calls > 1 {
+		msg := msgs[len(msgs)-1]
+		require.Equal(m.t, "tool", msg.Role)
+		require.NotContains(m.t, msg.Content, "PRIVATE")
+		require.NotContains(m.t, msg.Content, "resource://hidden")
+		if m.calls == 2 {
+			require.Contains(m.t, msg.Content, "正文内容")
+			key := regexp.MustCompile("result://[a-z0-9-]+").FindString(msg.Content)
+			require.NotEmpty(m.t, key)
+			name = tools.ToolReadFile
+			args = fmt.Sprintf(`{"path":%q,"line_offset":3000}`, key)
+		} else {
+			require.Contains(m.t, msg.Content, "正文内容")
+			require.Contains(m.t, msg.Content, "next_line_offset=")
+			out.FinishReason = "stop"
+			out.Content = "done"
+		}
+	}
+	if m.calls <= 2 {
+		out.ToolCalls = []types.LLMToolCall{{ID: fmt.Sprint(m.calls), Type: "function", Function: types.FunctionCall{Name: name, Arguments: args}}}
+	}
+	ch := make(chan types.StreamResponse, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
+
+func TestIMProjectedDocumentContinuesThroughReadFile(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	ctx = types.WithPrincipalAuthSource(types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "owner"}), types.AuthSourceIM)
+	ctx = types.WithIMOriginals(types.WithIMKnowledgeScope(ctx, []string{"kb"}), "")
+	docs := pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
+	chunks := pageEvidenceChunks{h.chunks.(*historyEvidenceChunks)}
+	chunks.chunk.ChunkType = types.ChunkTypeText
+	chunks.chunk.Content = "![PRIVATE](resource://hidden) <image_ocr>PRIVATE</image_ocr> " + strings.Repeat("正文内容", 2400)
+	reg := tools.NewToolRegistry()
+	reg.RegisterTool(tools.NewReadDocumentTool(docs, chunks, h.targets))
+	reg.RegisterTool(tools.NewReadFileTool(nil))
+	model := &pageDocumentModel{t: t}
+	e := agent.NewAgentEngine(&types.AgentConfig{MaxIterations: 4, MaxContextTokens: 64000, MaxCompletionTokens: 2048}, model, reg, event.NewEventBus(), nil, nil, "s", "")
+	e.EnableResultPages(ctx, "s", "msg", h.currentPages)
+	state, err := e.Execute(ctx, "s", "msg", "查阅资料", nil)
+	require.NoError(t, err)
+	require.True(t, state.IsComplete)
+	require.Equal(t, 3, model.calls)
 }
 
 func TestAgentHistoryCurrentEvidence(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -37,6 +38,21 @@ func (s *sessionService) CurrentStreamReferences(ctx context.Context, refs types
 }
 
 func (h *agentHistoryEvidence) project(ctx context.Context, refs types.References, agentTurn bool) (types.References, bool) {
+	return h.verifyReferences(ctx, refs, agentTurn, nil)
+}
+
+// Temporary tool pages have their own digest of the authorized view. Raw
+// history and resumed requests retain their byte-exact verification.
+func (h *agentHistoryEvidence) currentPages(ctx context.Context, proofs []tools.ResultPageProof) bool {
+	refs := make(types.References, len(proofs))
+	for i, p := range proofs {
+		refs[i] = &types.SearchResult{ID: p.ID, KnowledgeID: p.KnowledgeID, KnowledgeBaseID: p.KnowledgeBaseID, ContentRevision: p.ContentRevision}
+	}
+	_, ok := h.verifyReferences(ctx, refs, true, proofs)
+	return ok
+}
+
+func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.References, agentTurn bool, proofs []tools.ResultPageProof) (types.References, bool) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || h.documents == nil || h.chunks == nil || len(refs) == 0 {
 		return nil, false
@@ -65,13 +81,22 @@ func (h *agentHistoryEvidence) project(ctx context.Context, refs types.Reference
 		}
 	}
 	out := make(types.References, 0, len(refs))
-	for _, r := range refs {
+	for i, r := range refs {
 		k := allowed[r.KnowledgeID]
 		if k == nil || k.KnowledgeBaseID != r.KnowledgeBaseID {
 			return nil, false
 		}
 		c, err := h.chunks.GetChunkByIDOnly(ctx, r.ID)
-		if err != nil || !types.MatchesReferenceChunk(k, c, r) || (agentTurn && !chatpipeline.PermitsHistoryRef(ctx, h.targets, r, c)) {
+		if err != nil || c == nil || (agentTurn && !chatpipeline.PermitsHistoryRef(ctx, h.targets, r, c)) {
+			return nil, false
+		}
+		if proofs != nil {
+			if len(proofs) != len(refs) || !proofs[i].Current(ctx, k, c) {
+				return nil, false
+			}
+			continue
+		}
+		if !types.MatchesReferenceChunk(k, c, r) {
 			return nil, false
 		}
 		out = append(out, &types.SearchResult{
