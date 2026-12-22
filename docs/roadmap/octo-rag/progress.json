@@ -1687,8 +1687,14 @@
       }
     },
     "T0593": {
-      "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对归属隔离与撤权。验证可信主体、会话映射及授权代际，区分配置租户、项目归属和指定成品访问。覆盖缓存、旧链接、异步清理、资料撤权及派生版本。W02、W05、W11、W14"
+      "status": "completed",
+      "pr": 827,
+      "commit": "abeab70c87c8a6febe8cfb261ef15411d4050cc4",
+      "evidence": {
+        "source": "按当前会话、配置和身份裁决项目访问，借用机器不转移项目归属。拒绝历史与派生版本绕过来源撤权、技能替换和通用资源链接直读。",
+        "automation": "PR #827 候选 2e75a91b6133e40cd5da6cf2649b5be6ad79eb8d，8 项通过，含 App 51050957709 及 scope isolation 51050957502，覆盖真实长度 IM 代际、低角色、跨配置、撤权及保留路径。",
+        "isolated": "临时 SQLite 与模拟会话 TestWorkspaceAccessLiveIdentity、TestWorkspaceAccessOriginalRevocation、TestReservedWorkspacePaths、TestWorkspaceIdentityAdmission 全部通过。限访问基础层，未启用自动装载与保存。T0596 入场阻断：须解决并复验无关开放库变更导致会话映射重建时的项目连续性，不复用失效历史。真实环境未验。"
+      }
     },
     "T0594": {
       "status": "pending",
