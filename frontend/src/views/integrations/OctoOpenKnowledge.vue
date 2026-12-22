@@ -257,12 +257,12 @@ async function save() {
 .launch { margin-top: 12px; }
 .policy { display: grid; gap: 16px; overflow-wrap: anywhere; color: var(--td-text-color-primary); }
 p { white-space: pre-line; margin: 4px 0; }
-fieldset { min-width: 0; border: 1px solid var(--td-border-level-1-color); border-radius: 8px; }
+fieldset { min-width: 0; border: 1px solid var(--td-border-level-1-color); border-radius: var(--app-radius-md); }
 label, code { display: block; padding: 6px 0; }
 input { margin-right: 6px; }
 section { margin-top: 12px; padding: 12px; background: var(--td-bg-color-secondarycontainer); }
 textarea { display: block; box-sizing: border-box; width: 100%; color: inherit; background: var(--td-bg-color-container); }
-.warning { background: var(--td-warning-color-1); padding: 10px; border-radius: 6px; }
+.warning { background: var(--td-warning-color-1); padding: 10px; border-radius: var(--app-radius-sm); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 summary { cursor: pointer; }
 </style>
