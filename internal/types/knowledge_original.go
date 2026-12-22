@@ -87,6 +87,10 @@ func OriginalCatalog(ctx context.Context) *KnowledgeOriginalCatalog {
 	return c
 }
 
+// ErrOriginalNotReleased means a release snapshot explicitly has no
+// distributable original. I/O and authorization errors must not use it.
+var ErrOriginalNotReleased = errors.New("no approved original in release")
+
 var errOriginalUnavailable = errors.New("knowledge original unavailable")
 
 // CanShowCandidates checks the server-bound recipient intent, never a model flag.
@@ -113,6 +117,9 @@ func (c *KnowledgeOriginalCatalog) Select(ctx context.Context, imageIndex int, r
 		return "", KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	ref, err := c.reader.Read(ctx, k, imageIndex, io.Discard)
+	if errors.Is(err, ErrOriginalNotReleased) {
+		return "", KnowledgeOriginalRef{}, ErrOriginalNotReleased
+	}
 	if err != nil || ref.SHA256 == "" || ref.KnowledgeID != k.ID || ref.KnowledgeBaseID != k.KnowledgeBaseID || ref.TenantID != k.TenantID {
 		return "", KnowledgeOriginalRef{}, errOriginalUnavailable
 	}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -109,4 +110,75 @@ func TestOriginalBatchReceiptReplayAndHandoff(t *testing.T) {
 	require.False(t, first.active(ctx, db))
 	require.True(t, retry.active(ctx, db))
 	require.Error(t, active("other").freeze(ctx, db))
+}
+
+func TestOriginalBatchDeviceAndLength(t *testing.T) {
+	for _, s := range []string{"CON", "Nul.txt", "conin$", "com1", "LPT¹", "PrN.abc", "AUX"} {
+		name, err := batchDisplayPath(s, "NUL.md", "v1", 1)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(name, "_"), name)
+	}
+	_, err := batchDisplayPath("目录", strings.Repeat("档", 82)+".md", "v1", 1)
+	require.Error(t, err)
+}
+
+func TestOriginalBatchRevokedCanonicalAndCompetingRetries(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		label := "pending"
+		if sent {
+			label = "already-sent"
+		}
+		t.Run(label, func(t *testing.T) {
+			a, msg := durableAdapter(t)
+			ddl, err := os.ReadFile("../../../migrations/sqlite/000103_octo_original_batches.up.sql")
+			require.NoError(t, err)
+			require.NoError(t, a.db.Exec(string(ddl)).Error)
+			root := msg.MessageID
+			original := batchEntry{KnowledgeID: "one", SHA256: "equal", Category: "revoked", Folder: "batch/revoked", Name: "secret.md", Version: "secret", Path: "revoked/001-secret-secret.md"}
+			other := batchEntry{KnowledgeID: "two", SHA256: "equal", Category: "safe", Folder: "batch/safe", Name: "public.md", Version: "v2", Path: original.Path}
+			makeTransfer := func(id string, entries ...batchEntry) *batchTransfer {
+				return &batchTransfer{row: batchRow{TenantID: 1, ChannelID: "channel", SourceMessageID: id, RootMessageID: root, ActiveMessageID: id}, list: batchManifest{Partial: true, Audience: "room", KB: "kb", Folder: "batch", Items: entries}, sent: map[string]bool{}}
+			}
+			first := makeTransfer(root, original, other)
+			ctx := t.Context()
+			require.NoError(t, first.freeze(ctx, a.db))
+			require.NoError(t, a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: root, State: "delivered"}).Error)
+			key := first.key("equal")
+			if sent {
+				require.NoError(t, a.db.Create(&fileDeliveryEntry{TenantID: 1, ChannelID: "channel", SourceMessageID: root, FileKey: key, ClientMsgNo: "receipt", PlatformMessageID: "123", ContentHash: "equal", State: "sent"}).Error)
+			}
+			ready := make(chan struct{})
+			attempts := []*batchTransfer{makeTransfer("next1", other), makeTransfer("next2", other)}
+			outcomes := make(chan *batchTransfer, len(attempts))
+			for _, next := range attempts {
+				go func() {
+					<-ready
+					if next.freeze(ctx, a.db) != nil {
+						outcomes <- nil
+						return
+					}
+					outcomes <- next
+				}()
+			}
+			close(ready)
+			var winners []*batchTransfer
+			for range attempts {
+				if candidate := <-outcomes; candidate != nil {
+					winners = append(winners, candidate)
+				}
+			}
+			require.Len(t, winners, 1)
+			winner := winners[0]
+			require.True(t, winner.active(ctx, a.db))
+			require.Equal(t, sent, winner.sent[key])
+			require.Equal(t, 1, winner.list.Omitted)
+			require.NotContains(t, winner.row.Manifest, "revoked")
+			require.NotContains(t, winner.row.Manifest, "secret")
+			require.Len(t, winner.physical(), 1)
+			require.Equal(t, "safe/001-v2-public.md", winner.physical()[0].Path)
+			var count int64
+			require.NoError(t, a.db.Model(&batchRow{}).Count(&count).Error)
+			require.EqualValues(t, 2, count)
+		})
+	}
 }

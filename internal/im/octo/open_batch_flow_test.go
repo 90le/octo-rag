@@ -463,3 +463,48 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(out, "U10-batch.json"), data, 0o600))
 	}
 }
+
+func TestOpenBatchNativePrivacyAndNegation(t *testing.T) {
+	for _, tc := range []struct {
+		name, question string
+		private        bool
+	}{
+		{"private-only", "请把 batch 目录的所有原件按类别打包只私发给我", true},
+		{"negative", "请把 batch 目录的所有原件按类别打包，但别发到本群", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &batchEntryModel{teamModel: &teamModel{}}
+			docs := &batchSource{openManualSource: &openManualSource{originalSourceFixture: &originalSourceFixture{}}, data: map[string][]byte{}}
+			files := filesvc.NewLocalFileService(t.TempDir(), "")
+			b := newTeamBot(t, teamScenario{batch: true, mode: "off", cards: true, originals: true, chatOverride: model, index: &historyGateIndex{}, documents: docs, files: files})
+			b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
+			// This release permits group questions only; a private-only order cannot
+			// silently become a group attachment when the recipient DM is unavailable.
+			seedBatchRelease(t, b, docs, os.Getenv("OCTO_TEST_BATCH_DIR"))
+			transport := &batchTransport{bot: b, mode: tc.name}
+			b.adapter.api.http.Transport = transport
+			b.input("507", "user", tc.question, true)
+			b.await("batch negative reply", func() bool { return b.inputState("507") == "delivered" })
+			model.mu.Lock()
+			count := len(model.selections)
+			model.mu.Unlock()
+			require.Equal(t, 1, count, "entry model attempted delivery of a selected batch")
+			uploads, presigns, _ := transport.snapshot()
+			require.Zero(t, presigns)
+			require.Empty(t, uploads)
+			frames := b.platform.snapshot()
+			require.NotEmpty(t, frames)
+			for _, f := range frames {
+				require.NotEqual(t, 8, f.Payload.Type)
+				require.NotContains(t, f.Payload.Content, "original://")
+				if tc.private {
+					raw, err := json.Marshal(f)
+					require.NoError(t, err)
+					for _, forbidden := range []string{"batch", "source-", "case.md", "group-", "原件", "原始", "original://"} {
+						require.NotContains(t, string(raw), forbidden)
+					}
+				}
+			}
+		})
+	}
+}

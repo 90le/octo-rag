@@ -136,7 +136,33 @@ func batchLabel(s string) string {
 		return "files"
 	}
 	chars := []rune(s)
-	return string(chars[:min(len(chars), 40)])
+	label := strings.Trim(string(chars[:min(len(chars), 40)]), " .")
+	stem, _, _ := strings.Cut(label, ".")
+	stem = strings.ToUpper(strings.TrimSpace(stem))
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$":
+		return "_" + label
+	}
+	for _, prefix := range []string{"COM", "LPT"} {
+		suffix, found := strings.CutPrefix(stem, prefix)
+		if found && len([]rune(suffix)) == 1 && strings.Contains("0123456789¹²³", suffix) {
+			return "_" + label
+		}
+	}
+	return label
+}
+
+// Assign each digest one ordinal but derive the visible path only from a
+// retained authorized source. Paths are presentation, not receipt identities.
+func batchDisplayPath(category, name, version string, ordinal int) (string, error) {
+	if version != "" {
+		name = batchLabel(version) + "-" + name
+	}
+	label := fmt.Sprintf("%03d-%s", ordinal, name)
+	if !validGeneratedFilename(batchLabel(category)+"-"+label) || len(batchLabel(category))+1+len(label) > 240 {
+		return "", errBatchUnavailable
+	}
+	return path.Join(batchLabel(category), label), nil
 }
 
 func makeBatchEntries(selection types.OriginalBatch) ([]batchEntry, map[string]types.OriginalBatchEntry, error) {
@@ -162,16 +188,12 @@ func makeBatchEntries(selection types.OriginalBatch) ([]batchEntry, map[string]t
 			}
 			category, _, _ = strings.Cut(relative, "/")
 		}
-		name := ref.Name
-		if ref.Version != "" {
-			name = batchLabel(ref.Version) + "-" + name
-		}
 		if paths[ref.SHA256] == "" {
-			label := fmt.Sprintf("%03d-%s", len(paths)+1, name)
-			if !validGeneratedFilename(batchLabel(category)+"-"+label) || len(label) > 240 {
-				return nil, nil, errBatchUnavailable
+			visible, err := batchDisplayPath(category, ref.Name, ref.Version, len(paths)+1)
+			if err != nil {
+				return nil, nil, err
 			}
-			paths[ref.SHA256] = path.Join(batchLabel(category), label)
+			paths[ref.SHA256] = visible
 		}
 		source := batchDigest([]string{ref.ResourceID, ref.SourceRevision})
 		items = append(items, batchEntry{category, entry.Folder, ref.KnowledgeID, ref.Version, ref.Name, paths[ref.SHA256], ref.SHA256, ref.Size, source})

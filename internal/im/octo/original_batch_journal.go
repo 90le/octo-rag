@@ -21,8 +21,8 @@ func (b *batchTransfer) sign() {
 	b.row.ManifestHash = batchDigest(b.list)
 }
 
-// intersect keeps the original physical names, even if one of two equal
-// sources is revoked. It never adds a later upload or substitutes a revision.
+// intersect excludes new and changed documents before rebuilding aliases.
+// Neither a revoked canonical source nor a new duplicate may name a retry.
 func (b *batchTransfer) intersect(root batchManifest) error {
 	if root.Audience != b.list.Audience || root.KB != b.list.KB || root.Folder != b.list.Folder || root.Partial != b.list.Partial {
 		return errBatchUnavailable
@@ -33,9 +33,14 @@ func (b *batchTransfer) intersect(root batchManifest) error {
 	}
 	b.list.Items = nil
 	b.list.Omitted = root.Omitted
+	ordinals := map[string]int{}
+	paths := map[string]string{}
 	for _, old := range root.Items {
+		if ordinals[old.SHA256] == 0 {
+			ordinals[old.SHA256] = len(ordinals) + 1
+		}
 		item, ok := current[old.KnowledgeID]
-		item.Path = old.Path
+		item.Path, old.Path = "", ""
 		if !ok || item != old {
 			if !root.Partial {
 				return errBatchUnavailable
@@ -43,7 +48,15 @@ func (b *batchTransfer) intersect(root batchManifest) error {
 			b.list.Omitted++
 			continue
 		}
-		b.list.Items = append(b.list.Items, old)
+		if paths[item.SHA256] == "" {
+			visible, err := batchDisplayPath(item.Category, item.Name, item.Version, ordinals[item.SHA256])
+			if err != nil {
+				return err
+			}
+			paths[item.SHA256] = visible
+		}
+		item.Path = paths[item.SHA256]
+		b.list.Items = append(b.list.Items, item)
 	}
 	if len(b.list.Items) == 0 {
 		return errBatchUnavailable
@@ -62,6 +75,14 @@ func (b *batchTransfer) freeze(ctx context.Context, db *gorm.DB) error {
 			insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(row)
 			if insert.Error != nil {
 				return insert.Error
+			}
+		}
+		// SQLite ignores FOR UPDATE. Take the writer slot before the first
+		// read so competing resumes cannot both hold snapshots then upgrade.
+		if tx.Dialector.Name() == "sqlite" && row.SourceMessageID != row.RootMessageID {
+			locked := scope().Model(&batchRow{}).Where("source_message_id=?", row.RootMessageID).UpdateColumn("active_message_id", gorm.Expr("active_message_id"))
+			if locked.Error != nil || locked.RowsAffected != 1 {
+				return errBatchUnavailable
 			}
 		}
 		var root batchRow

@@ -50,7 +50,8 @@ func (t *ListDocumentsTool) ForOriginals(ctx context.Context) *ListDocumentsTool
 	}
 	t.catalog = catalog
 	t.description += " For published knowledge originals always pass original:{} or narrow with source, folder, version, knowledge_id or image_index. For an entire explicit folder, set original:{folder:'exact folder',batch:true} without keyword, filters or pagination. " +
-		"A reference authorizes no delivery. Clarify ambiguous matches, never recreate or claim a file was sent. For continue_in_verified_dm reply only 请在私聊继续. Never print opaque handles or infer names from them."
+		"A reference authorizes no delivery. Clarify ambiguous matches, never recreate or claim a file was sent. For batch_verification_incomplete, do not send; explain verification failed and retry the full folder later. " +
+		"For continue_in_verified_dm reply only 请在私聊继续. Never print opaque handles or infer names from them."
 	t.schema = json.RawMessage(strings.Replace(string(t.schema), `"properties": {`, `"properties": {
  "original":{"type":"object","additionalProperties":false,"properties":{
  "folder":{"type":"string","description":"Exact relative folder"},

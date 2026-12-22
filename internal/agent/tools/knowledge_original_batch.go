@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -46,9 +47,14 @@ func (t *ListDocumentsTool) locateBatch(ctx context.Context, kbID, folder string
 			}
 			return authorizeLoadedKnowledge(call, t.searchTargets, cur, t.knowledgeService)
 		})
-		if err != nil || ref.Kind != "original" || ref.Size <= 0 {
+		if errors.Is(err, types.ErrOriginalNotReleased) || (err == nil && ref.Kind == "markdown_export") {
 			b.Omitted = append(b.Omitted, id)
 			continue
+		}
+		if err != nil || ref.Kind != "original" || ref.Size <= 0 {
+			// An incomplete read cannot establish a permanent omission, even
+			// when the user authorized a partial delivery.
+			return t.originalResult(originalMatch{Status: "batch_verification_incomplete"})
 		}
 		b.Entries = append(b.Entries, types.OriginalBatchEntry{Folder: dir, Handle: h, Ref: ref})
 	}
