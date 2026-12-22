@@ -31,6 +31,9 @@ func skillCenterFixture(t *testing.T) (*installFixture, *gorm.DB, context.Contex
 	colSQL, err := os.ReadFile("../../../migrations/sqlite/000094_octo_skill_collections.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(colSQL)).Error)
+	suiteSQL, err := os.ReadFile("../../../migrations/sqlite/000100_octo_skill_suite_sources.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(suiteSQL)).Error)
 	fx := newInstallFixture(t)
 	fx.svc.skills = repository.NewTenantSkillRepository(db)
 	for _, id := range []string{"alpha", "beta", "gamma"} {

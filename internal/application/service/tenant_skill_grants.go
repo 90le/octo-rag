@@ -15,6 +15,7 @@ import (
 )
 
 type skillGrant struct {
+	SuiteSources                                      string
 	TenantID                                          uint64
 	AgentID, CatalogID, BundleSHA256, Execution, Name string
 	UpdatedAt                                         time.Time
@@ -196,7 +197,7 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 			for _, item := range b.Skills {
 				// A tombstone prevents a legacy "all" selection from undoing a
 				// revocation and allows repeated identical revokes to be idempotent.
-				res := tx.Model(&skillGrant{}).Where("tenant_id = ? AND agent_id IN ? AND catalog_id = ? AND bundle_sha256 = ?", tenant, b.AgentIDs, item.ID, item.BundleSHA256).Updates(map[string]any{"execution": "revoked", "updated_at": s.now()})
+				res := tx.Model(&skillGrant{}).Where("tenant_id = ? AND agent_id IN ? AND catalog_id = ? AND bundle_sha256 = ?", tenant, b.AgentIDs, item.ID, item.BundleSHA256).Updates(map[string]any{"execution": "revoked", "updated_at": s.now(), "suite_sources": ""})
 				if res.Error != nil {
 					return res.Error
 				}
@@ -268,7 +269,7 @@ func (s *TenantSkillService) ChangeSkillGrants(ctx context.Context, tenant uint6
 					}
 					continue
 				}
-				if err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "agent_id"}, {Name: "catalog_id"}}, DoUpdates: clause.AssignmentColumns([]string{"bundle_sha256", "execution", "updated_at", "name"})}).Create(&row).Error; err != nil {
+				if err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "agent_id"}, {Name: "catalog_id"}}, DoUpdates: clause.AssignmentColumns([]string{"bundle_sha256", "execution", "updated_at", "name", "suite_sources"})}).Create(&row).Error; err != nil {
 					return err
 				}
 			}

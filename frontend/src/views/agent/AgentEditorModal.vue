@@ -56,13 +56,13 @@
   </SettingsModalShell>
 
   <SkillSettings v-if="visible && showSkillAdd && canInstallSkills && !props.readOnly" embedded
-    :agent-id="grantAgentId" :initial-sandbox-id="skillTargetId" @sync="syncSkillSelection" @close="closeSkillAction" />
+    :agent-id="grantAgentId" :initial-sandbox-id="skillTargetId" @sync="syncEditorSkillSelection" @close="closeSkillAction" />
   <SkillGrantDialog v-if="visible && grantItem && grantAgentId && !props.readOnly"
     :item="grantItem" mode="agents" :agent-id="grantAgentId" @sync="syncSkillSelection" @close="closeSkillAction" />
   <SkillGrantCopyDialog v-if="showGrantCopy && grantAgentId && !props.readOnly"
     :agent-id="grantAgentId" @close="showGrantCopy = false" @changed="syncInstalledSkills(true, true)" />
   <SkillCollectionDialog v-if="showSkillCollections && grantAgentId && !props.readOnly"
-    :agent-id="grantAgentId" @close="showSkillCollections = false" @changed="syncInstalledSkills(true, true)" />
+    :agent-id="grantAgentId" @close="showSkillCollections = false" @sync="syncEditorSkillSelection" />
 
   <SettingDrawer
     v-if="visible && canInstallSkills"
@@ -482,13 +482,24 @@ function syncSkillSelection(agent?: CustomAgent) {
   formData.value.config.selected_skills = [...(agent.config.selected_skills ?? [])]
   if (clean) modalShell.markClean()
 }
+let selectionSync = 0
+async function syncEditorSkillSelection(agent?: CustomAgent) {
+  const current = ++selectionSync
+  skillSyncFailed.value = true
+  if (!agent) return
+  // The save path prunes against the local catalog. Refresh it before
+  // releasing the draft, including skills just activated by a suite.
+  await syncInstalledSkills(true, true)
+  if (selectionSync === current && catalogReady.value) syncSkillSelection(agent)
+}
 async function refreshBindings() {
   const owner = grantAgentId.value
   if (owner && skillSyncFailed.value) {
     try {
       const agent = await getAgentById(owner)
       if (owner !== grantAgentId.value) return
-      syncSkillSelection(agent.data)
+      await syncEditorSkillSelection(agent.data)
+      return
     } catch { return }
   }
   await syncInstalledSkills(true, true)
@@ -501,6 +512,7 @@ async function closeSkillAction() {
 let skillRequest = 0
 watch([grantAgentId, () => props.visible, () => authStore.effectiveTenantId], () => {
   skillRequest++
+  selectionSync++
   showGrantCopy.value = false
   showSkillCollections.value = false
   skillGrants.value = []

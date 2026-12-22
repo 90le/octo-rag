@@ -1438,7 +1438,7 @@ func (s *agentService) registerTools(
 		filtered := make([]string, 0, len(allowedTools))
 		dropped := make([]string, 0)
 		for _, t := range allowedTools {
-			if ragToolSet[t] || (documentToolSet[t] && !hasWikiKB) {
+			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && (t != tools.ToolListDocuments || types.OriginalCatalog(ctx) == nil) {
 				dropped = append(dropped, t)
 				continue
 			}
@@ -1491,7 +1491,7 @@ func (s *agentService) registerTools(
 		case tools.ToolReadDocument:
 			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets)
 		case tools.ToolListDocuments:
-			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets)
+			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolQueryKnowledgeGraph:
 			var chunkRepo interfaces.ChunkRepository
 			if s.chunkService != nil {

@@ -2181,6 +2181,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
 	if binding != nil && scope != nil && scope.OpenOriginals != "" {
 		sessionCtx = types.WithIMOriginalCheck(sessionCtx, binding.checkOpenOriginal)
+		sessionCtx = types.WithKnowledgeOriginals(sessionCtx, turnKnowledgeReader{binding: binding})
 	}
 	if handled, controlErr := s.handleProductWaitControl(sessionCtx, binding, adapter, msg); handled {
 		return controlErr

@@ -194,7 +194,7 @@
     <SkillGrantDialog v-if="grantDialog" :item="grantDialog.item" :mode="grantDialog.mode" :agent-id="agentId"
       @changed="loadCatalog(true)" @sync="emit('sync', $event)" @close="closeGrant" />
     <SkillCollectionDialog v-if="showCollections" :agent-id="agentId"
-      @changed="loadCatalog(true)" @close="showCollections = false" />
+      @changed="loadCatalog(true)" @sync="emit('sync', $event)" @close="showCollections = false" />
 
     <SettingDrawer v-model:visible="showAdd" :title="$t('settings.skills.addSkill')" :description="addStepDescription"
       :icon="SKILL_ICON" width="680px" :min-width="560" :max-width="920"
