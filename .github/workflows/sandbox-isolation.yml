@@ -7,7 +7,8 @@ on:
       - ".github/workflows/sandbox-isolation.yml"
       - "scripts/*v140_fixtures.py"
       - "internal/agent/collaboration/policy_baseline_test.go"
-      - "internal/application/service/tenant_skill_baseline_test.go"
+      - "internal/application/service/tenant_skill*.go"
+      - "internal/skills/skillruntime/**"
       - "internal/application/service/agent_kb_resources_test.go"
       - "internal/im/artifacts_test.go"
       - "docker/Dockerfile.sandbox"
@@ -72,10 +73,11 @@ jobs:
           cases=(TestPolicyBaselineStoredDefaultsAndTightening TestPromptSkillBaselineWithoutSandbox
                  TestKBResourceSmallFileBaseline TestKBResourceReaderAuthorizationStagingAndQuota
                  TestIMArtifactReadBoundaryBaseline TestOctoSessionArtifactToolsSelectedOriginal
-                 TestChannelCollaborationOriginAndPolicy)
+                 TestChannelCollaborationOriginAndPolicy
+                 TestSkillVersionRuntimeDeclaration TestRuntimeDeclaration TestRuntimeCompatibility)
           pattern=$(IFS='|'; echo "${cases[*]}")
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m -run "^($pattern)$" \
-            ./internal/agent/collaboration ./internal/application/service ./internal/im | tee "$results"
+            ./internal/agent/collaboration ./internal/application/service ./internal/im ./internal/skills/skillruntime | tee "$results"
           required=("${cases[@]}"
                     TestPolicyBaselineStoredDefaultsAndTightening/{octo-im,web}-{omitted,explicit}
                     TestPromptSkillBaselineWithoutSandbox/{octo-im,web}
