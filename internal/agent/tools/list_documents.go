@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,14 +52,16 @@ var listDocumentsTool = BaseTool{
 
 // ListDocumentsInput defines the input parameters for list_documents.
 type ListDocumentsInput struct {
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	Keyword         string `json:"keyword,omitempty"`
-	Page            int    `json:"page,omitempty"`
-	PageSize        int    `json:"page_size,omitempty"`
+	Original        *OriginalFilter `json:"original,omitempty"`
+	KnowledgeBaseID string          `json:"knowledge_base_id"`
+	Keyword         string          `json:"keyword,omitempty"`
+	Page            int             `json:"page,omitempty"`
+	PageSize        int             `json:"page_size,omitempty"`
 }
 
 // ListDocumentsTool pages through the documents of one knowledge base.
 type ListDocumentsTool struct {
+	catalog *types.KnowledgeOriginalCatalog
 	BaseTool
 	knowledgeService interfaces.KnowledgeService
 	searchTargets    types.SearchTargets
@@ -106,7 +109,18 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 		pageSize = listDocumentsMaxPageSize
 	}
 	keyword := strings.TrimSpace(input.Keyword)
+	if input.Original != nil {
+		strict := json.NewDecoder(bytes.NewReader(args))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&input); err != nil {
+			return t.originalResult(originalMatch{Status: "invalid_selection"})
+		}
+		return t.locateOriginal(ctx, kbID, keyword, *input.Original, page, pageSize)
+	}
 
+	if t.catalog != nil && !t.catalog.CanShowCandidates() {
+		return t.originalResult(originalMatch{Status: "continue_in_verified_dm"})
+	}
 	filtered, total, err := t.listScoped(ctx, kbID, keyword, page, pageSize)
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to list documents: %v", err)}, err
@@ -254,9 +268,13 @@ func (t *ListDocumentsTool) listScoped(
 		}
 	}
 	if len(tagIDs) > 0 {
-		tagged, _, err := listPage(types.KnowledgeListFilter{TagIDs: tagIDs}, 1, listDocumentsScopeCap)
+		tagged, taggedTotal, err := listPage(types.KnowledgeListFilter{TagIDs: tagIDs}, 1, listDocumentsScopeCap)
 		if err != nil {
 			return nil, 0, err
+		}
+		if pageSize == listDocumentsScopeCap && taggedTotal > int64(len(tagged)) {
+			// A truncated union is never sufficient to prove uniqueness or latest.
+			return nil, taggedTotal, nil
 		}
 		for _, k := range tagged {
 			if k != nil {
