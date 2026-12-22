@@ -1767,8 +1767,14 @@
       }
     },
     "T0425": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对主子独立自动压缩。按实际窗口去重、切片并按需压缩，阈值可校准，校验摘要、换模重算并处理失败。B01～B04"
+      "status": "completed",
+      "pr": 823,
+      "commit": "d7d5e1fc00e4189f7aea57eef860fba76668e617",
+      "evidence": {
+        "source": "主子按各自模型窗口、工具和输出预留做压缩，换模重算，保留约束及来源并校验摘要和授权，失败不推进游标。",
+        "automation": "PR #823 候选 33b5d39ea8e3abbfdca5efdcbcb6b8a7a1662768 的 App 51042978655、Octo IM adapter 51042978716、scope isolation 51042978993 等 7 项通过。覆盖换模、摘要错误、授权变化和迟到写入。",
+        "isolated": "临时模型与引擎隔离回放 TestLeasedParentAndChildUseTheirOwnWindow、TestTenAutomaticCompactionsKeepTaskAndSource、TestTenFoldsRetainVerbatimEvidenceAndRevisions，复核窗口交换、十次压缩及来源约束。未验真实模型和 IM 收件，长任务交付另验。"
+      }
     },
     "T0426": {
       "status": "pending",
