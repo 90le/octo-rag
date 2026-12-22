@@ -672,7 +672,7 @@ func (e *AgentEngine) callLLMWithRetry(
 	if budgeted && err != nil {
 		// A single entry retains its existing overflow and protocol recovery.
 		// A budget/lease denial is final even before a team has been invoked.
-		solo := e.modelBudgetEntry && e.modelBudget.Solo()
+		solo := e.modelBudget.ChannelOnly() || (e.modelBudgetEntry && e.modelBudget.Solo())
 		if !solo || errors.Is(err, collaboration.ErrModelBudget) || errors.Is(err, collaboration.ErrConflict) ||
 			errors.Is(err, collaboration.ErrScope) || errors.Is(err, collaboration.ErrClosed) {
 			return nil, fmt.Errorf("LLM call failed: %w", err)

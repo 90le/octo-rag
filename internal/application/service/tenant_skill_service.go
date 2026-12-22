@@ -105,7 +105,8 @@ type TenantSkillService struct {
 
 	// The browser shares compressed archives and their read-only indexes
 	// across clicks. Each request still resolves the current installation.
-	bundleCache *skillarchive.Cache
+	bundleCache        *skillarchive.Cache
+	runtimeObservation SkillRuntimeObservation
 
 	cron    *cron.Cron
 	cronMu  sync.Mutex

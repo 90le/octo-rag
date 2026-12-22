@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -159,11 +160,14 @@ func (s *TenantSkillService) removeSkillDefinition(ctx context.Context, c *types
 
 // SkillVersionView never exposes archive locators, instructions or credentials.
 type SkillVersionView struct {
-	Version      string   `json:"version"`
-	BundleSHA256 string   `json:"bundle_sha256"`
-	Current      bool     `json:"current"`
-	Execution    string   `json:"execution"`
-	Dependencies []string `json:"dependencies"`
+	Environments  []SkillRuntimeTarget      `json:"environments,omitempty"`
+	Runtime       *skillruntime.Declaration `json:"runtime,omitempty"`
+	Compatibility skillruntime.Decision     `json:"compatibility"`
+	Version       string                    `json:"version"`
+	BundleSHA256  string                    `json:"bundle_sha256"`
+	Current       bool                      `json:"current"`
+	Execution     string                    `json:"execution"`
+	Dependencies  []string                  `json:"dependencies"`
 }
 
 func (s *TenantSkillService) checkedSkillArchive(ctx context.Context, name string, v skillVersion) (*SkillBundle, error) {
@@ -236,13 +240,28 @@ func (s *TenantSkillService) SkillVersions(ctx context.Context, tenant uint64, i
 		return nil, err
 	}
 	versions = slices.Insert(versions, 0, skillSnapshot(c))
+	targets, err := s.skillRuntimeTargets(ctx, tenant, c)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]SkillVersionView, 0, len(versions))
 	for i, v := range versions {
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
 		view := SkillVersionView{Version: v.Version, BundleSHA256: v.BundleSHA256, Current: i == 0, Execution: "unavailable", Dependencies: []string{}}
+		view.Compatibility = skillruntime.Decision{Status: "untested", Reason: "unavailable"}
 		if b, e := s.checkedSkillArchive(ctx, c.Name, v); e == nil {
+			view.Runtime = b.Runtime
+			for _, env := range targets[b.SHA256] {
+				var evidence *skillruntime.Evidence
+				if s.runtimeObservation != nil && b.Runtime != nil {
+					env.Platform, env.Capabilities, evidence = s.runtimeObservation(ctx, env, b.SHA256, b.Runtime.CheckID)
+				}
+				decision := skillruntime.Evaluate(b.Runtime, b.SHA256, env, evidence, skillruntime.Access{Read: true})
+				view.Environments = append(view.Environments, SkillRuntimeTarget{ConfigID: env.ConfigID, Channel: env.Channel, Compatibility: decision})
+			}
+			view.Compatibility = skillruntime.Evaluate(b.Runtime, b.SHA256, skillruntime.Environment{}, nil, skillruntime.Access{Read: true})
 			view.Execution, view.Dependencies = skillRequirements(b)
 		}
 		out = append(out, view)
