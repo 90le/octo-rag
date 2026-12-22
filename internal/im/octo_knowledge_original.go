@@ -38,12 +38,12 @@ func (m *IncomingMessage) privateOriginal(scope *ExecutionScope) bool {
 	if strings.HasPrefix(text, "/") {
 		return false
 	}
-	for _, s := range []string{"只发给我", "私发给我", "私信给我", "只发我", "单独发给我", "私發給我", "tomeprivately", "sendprivately", "仅发给我", "不要发到群", "不要在群里发", "发给@", "發給@"} {
+	for _, s := range []string{"仅私聊", "只私聊", "只在私聊", "仅在私聊", "僅私聊", "只发给我", "私发给我", "私信给我", "只发我", "单独发给我", "私發給我", "tomeprivately", "sendprivately", "仅发给我", "不要发到群", "不要在群里发", "发给@", "發給@"} {
 		if strings.Contains(text, s) {
 			return true
 		}
 	}
-	for _, s := range []string{"原件", "原文件", "原檔", "附件", "original", "文件", "文档"} {
+	for _, s := range []string{"原件", "原文件", "原檔", "附件", "original", "文件", "文档", "ppt", "word", "excel", "pdf", "演示稿", "表格", "幻灯片", "."} {
 		if strings.Contains(text, s) && (strings.Contains(text, "私发") || strings.Contains(text, "私信") || strings.Contains(text, "私聊") || strings.Contains(text, "私發") || strings.Contains(text, "privately") || strings.Contains(text, "仅本人")) {
 			return true
 		}

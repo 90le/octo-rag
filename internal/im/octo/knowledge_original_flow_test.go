@@ -205,6 +205,13 @@ func (m *originalNoToolModel) ChatStream(context.Context, []chat.Message, *chat.
 // A model that disregards the private-only instruction must not leak the
 // source, its identity or its handle in a reply, progress frame or quote.
 func TestOriginalPrivateRequestWithoutTool(t *testing.T) {
+	for _, question := range []string{"请把汽车方案.pptx原件只私发给我", "请把汽车方案.pptx仅私聊发我", "这份 PPT 仅私聊发送", "请将 Q1.xls 私聊发给我"} {
+		t.Run(question, func(t *testing.T) { testPrivateNoTool(t, question) })
+	}
+}
+
+func testPrivateNoTool(t *testing.T, question string) {
+	t.Helper()
 	files := filesvc.NewLocalFileService(t.TempDir(), "")
 	docs := &originalSourceFixture{data: []byte("private-content")}
 	model := &originalNoToolModel{teamModel: &teamModel{}}
@@ -233,7 +240,7 @@ func TestOriginalPrivateRequestWithoutTool(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			for _, marker := range []string{"汽车方案", "pptx", "original://", "confidential-output", "private.invalid", "private-content"} {
+			for _, marker := range []string{"汽车方案", "pptx", "original://", "confidential-output", "private.invalid", "private-content", "Q1.xls", "仅私聊发送"} {
 				if bytes.Contains(canonical, []byte(marker)) {
 					forbidden.Add(1)
 				}
@@ -241,7 +248,7 @@ func TestOriginalPrivateRequestWithoutTool(t *testing.T) {
 		}
 		return b.platform.RoundTrip(req)
 	})
-	b.input("402", "user", "请把汽车方案.pptx原件只私发给我", true)
+	b.input("402", "user", question, true)
 	b.await("private-only request resolved", func() bool { return b.inputState("402") == "delivered" })
 	require.True(t, model.called.Load(), "the ordinary entry model must decide the action")
 	require.Positive(t, visible.Load())

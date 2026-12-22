@@ -278,7 +278,7 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	return a.sendReply(ctx, in, reply, 0)
 }
 
-const privateOriginalReceipt = "此请求仅限私聊交付，请在私聊核对结果。"
+const privateOriginalReceipt = "未确认投递，请到私聊继续。"
 
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
 	private := in.PrivateOriginalReply()

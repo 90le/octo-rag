@@ -36,6 +36,10 @@ func TestOpenOriginalPrivateFrames(t *testing.T) {
 		private bool
 	}{
 		{"把汽车方案.pptx原件只私发给我", true},
+		{"请把汽车方案.pptx仅私聊发我", true},
+		{"这份 PPT 仅私聊发送", true},
+		{"请将 Q1.xls 私聊发给我", true},
+		{"私信是什么意思？", false},
 		{"请把原文件私信给我", true},
 		{"please send deck.pptx to me privately", true},
 		{"私信功能怎么用？", false},
@@ -162,7 +166,8 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 			var uploaded []byte
 			network.ack = tc.ack
 			a.api.http.Transport = fileRoundTripper(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == "/v1/bot/user/info" {
+				if strings.HasSuffix(r.URL.Path, "/v1/bot/user/info") {
+					require.Equal(t, "peer", r.URL.Query().Get("uid"))
 					return fileResponse(200, map[string]string{"uid": "peer", "name": "同事"}), nil
 				}
 				if r.Method == http.MethodPut {
