@@ -499,6 +499,7 @@ func (e *AgentEngine) runToolCallAnswered(
 	ctx context.Context, tc types.LLMToolCall, i int,
 	iteration, round int, sessionID, assistantMessageID string, answered *types.AgentPrompt,
 ) types.ToolCall {
+	emptyCallID := tc.ID == ""
 	tc.ID = agenttools.NormalizeToolCallID(tc.ID, tc.Function.Name, i)
 	total := "?" // unknown in isolation; callers log the batch size
 	toolTag := fmt.Sprintf("[Agent][Round-%d][Tool %d/%s]", round, i+1, total)
@@ -686,10 +687,11 @@ func (e *AgentEngine) runToolCallAnswered(
 		err = fmt.Errorf("tool arguments contain unresolved model handles: %v", tc.UnresolvedHandles)
 	} else {
 		execCtx, toolCancel := context.WithTimeout(toolExecCtx, execTimeout)
-		result, err = e.toolRegistry.ExecuteTool(
-			execCtx, tc.Function.Name,
-			json.RawMessage(tc.Function.Arguments),
-		)
+		key := tc.ID
+		if emptyCallID {
+			key = fmt.Sprintf("%s:%d:%d", key, round, iteration)
+		}
+		result, err = e.executeCheckpointed(execCtx, key, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 		toolCancel()
 		if err == nil {
 			e.describeToolImages(toolCtx, result)

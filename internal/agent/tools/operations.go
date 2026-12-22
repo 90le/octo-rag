@@ -344,6 +344,17 @@ func parseRunOperationInput(args json.RawMessage) (runOperationInput, error) {
 
 // Execute runs one catalog operation as the user, asking for confirmation
 // first when the access level requires it.
+// RequiresExecutionClaim identifies mutating operations before dispatch.
+// An unavailable or malformed operation cannot reach the request handler.
+func (t *RunOperationTool) RequiresExecutionClaim(args json.RawMessage) bool {
+	in, err := parseRunOperationInput(args)
+	if err != nil {
+		return false
+	}
+	op, ok := t.rt.Catalog.Get(in.Operation)
+	return ok && op.Risk != operations.RiskRead && op.Risk != operations.RiskProbe
+}
+
 func (t *RunOperationTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	input, err := parseRunOperationInput(args)
 	if err != nil {

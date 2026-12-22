@@ -72,9 +72,10 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
-	FirstIssue   *Issue      `json:"first_issue,omitempty"`
-	StopReason   string      `json:"stop_reason,omitempty"`
-	ModelSettled ModelTotals `json:"model_settled,omitzero"`
+	Execution    *ExecutionJournal `json:"execution,omitempty"`
+	FirstIssue   *Issue            `json:"first_issue,omitempty"`
+	StopReason   string            `json:"stop_reason,omitempty"`
+	ModelSettled ModelTotals       `json:"model_settled,omitzero"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.
@@ -265,6 +266,7 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 	}
 	now := time.Now()
 	g := Group{
+		Execution:     &ExecutionJournal{Version: 1},
 		RootStartedAt: now,
 		Scope:         scope, Status: "active", Members: members,
 		Requests: map[string]string{}, Deadline: now.Add(collaborationHorizon),
