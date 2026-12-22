@@ -167,6 +167,13 @@ func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, 
 	}
 	db := s.db.WithContext(ctx)
 	var approved OpenFile
+	if handle, parsed := types.ParseResourcePath(resourceID); parsed {
+		var resource types.StoredResource
+		if err := db.Select("id").Where("tenant_id = ? AND handle = ? AND state = ?", tenant, handle, types.ResourceStateActive).Take(&resource).Error; err != nil {
+			return "", err
+		}
+		resourceID = resource.ID
+	}
 	if err := db.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?", tenant, revision, kbID, docID, resourceID).Take(&approved).Error; err != nil {
 		return "", err
 	}

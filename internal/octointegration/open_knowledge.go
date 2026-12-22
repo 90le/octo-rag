@@ -268,6 +268,13 @@ func (s *Store) OpenConfiguration(ctx context.Context, tenant uint64, in *OpenKn
 			return err
 		}
 		if in == nil {
+			for i, opt := range out.AvailableChannels {
+				// A read must never project newly broadened agent settings as if
+				// the administrator had already approved their new effective scope.
+				if current.Anchors[opt.ChannelID] != opt.anchor {
+					out.AvailableChannels[i].Effective = []string{}
+				}
+			}
 			return nil
 		}
 		if in.Revision != current.Config.Revision {

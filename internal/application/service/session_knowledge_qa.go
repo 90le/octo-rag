@@ -19,6 +19,39 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// Both /search and quick answers must validate raw hits before any reranker,
+// history merge or model receives them. Open IM only admits verified text;
+// parallel graph, prior memory and adjacent passages lack source proofs.
+func (s *sessionService) triggerKnowledgeStage(ctx context.Context, stage types.EventType, cm *types.ChatManage) *chatpipeline.PluginError {
+	if _, open := types.IMOriginalsFromContext(ctx); !open {
+		return s.eventManager.Trigger(ctx, stage, cm)
+	}
+	switch stage {
+	case types.CHUNK_SEARCH_PARALLEL, types.CHUNK_SEARCH:
+		cm.SearchResult = nil
+		cm.RerankResult = nil
+		cm.MergeResult = nil
+		if err := s.eventManager.Trigger(ctx, types.CHUNK_SEARCH, cm); err != nil {
+			cm.SearchResult = nil
+			return err
+		}
+		verified, ok := tools.IMVerifiedTextResults(ctx, cm.SearchTargets, s.knowledgeService, s.chunkService, cm.SearchResult)
+		cm.SearchResult = verified
+		if !ok {
+			return chatpipeline.ErrSearch.WithError(types.ErrIncompleteRetrieval)
+		}
+		if len(verified) == 0 {
+			return chatpipeline.ErrSearchNothing
+		}
+		return nil
+	case types.LOAD_HISTORY, types.MEMORY_RECALL:
+		cm.History = nil
+		cm.HistoryLoaded = true
+		return nil
+	}
+	return s.eventManager.Trigger(ctx, stage, cm)
+}
+
 // KnowledgeQA performs knowledge base question answering with LLM summarization
 // Events are emitted through eventBus (references, answer chunks, completion)
 // customAgent is optional - if provided, uses custom agent configuration for multiTurnEnabled and historyTurns
@@ -764,7 +797,7 @@ func (s *sessionService) KnowledgeQAByEvent(ctx context.Context,
 		if eventType == types.CHAT_COMPLETION_STREAM {
 			emitKnowledgeReferencesEvent(ctx, chatManage)
 		}
-		err := s.eventManager.Trigger(stageCtx, eventType, chatManage)
+		err := s.triggerKnowledgeStage(stageCtx, eventType, chatManage)
 		if understandProgress != nil && eventType == types.QUERY_UNDERSTAND {
 			chatpipeline.EndQueryUnderstandProgress(stageCtx, chatManage, understandProgress, understandStart, err)
 			understandProgress = nil
@@ -1075,7 +1108,7 @@ func (s *sessionService) runKnowledgeSearchPipeline(
 				"flow":       "search_knowledge",
 			},
 		})
-		err := s.eventManager.Trigger(stageCtx, event, chatManage)
+		err := s.triggerKnowledgeStage(stageCtx, event, chatManage)
 		var spanErr error
 		if err != nil && err != chatpipeline.ErrSearchNothing {
 			spanErr = err.Err

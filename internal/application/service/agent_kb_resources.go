@@ -330,6 +330,11 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return nil, errors.New("resource is not within the current authorized knowledge scope")
 	}
 
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if _, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID); err != nil {
+			return nil, err
+		}
+	}
 	mimeType := strings.ToLower(strings.TrimSpace(res.MimeType))
 	isImage := strings.EqualFold(res.Kind, "image") ||
 		authorizedRelation == types.ResourceRelationExtractedImage ||
@@ -363,11 +368,6 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return out, nil
 	}
 
-	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
-		if _, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID); err != nil {
-			return nil, err
-		}
-	}
 	reader, err := r.fileService.GetFile(ownerCtx, res.PhysicalPath)
 	if err != nil {
 		return nil, fmt.Errorf("read knowledge resource bytes: %w", err)

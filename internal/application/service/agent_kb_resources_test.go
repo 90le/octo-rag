@@ -404,6 +404,9 @@ func TestKBResourceReaderAuthorizationStagingAndQuota(t *testing.T) {
 		open := types.WithIMOriginals(ctx, "v1")
 		_, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
 		require.Error(t, err, "without live authorization")
+		big, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleBig), true)
+		require.Error(t, err, "denied large objects cannot expose filename or size")
+		require.Nil(t, big)
 		calls := 0
 		open = types.WithIMOriginalCheck(open, func(_ context.Context, kb, id, res string) (string, error) {
 			calls++
