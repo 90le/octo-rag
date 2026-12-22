@@ -185,3 +185,65 @@ func TestOriginalDeliveryFromNativeQuestion(t *testing.T) {
 		})
 	}
 }
+
+type originalNoToolModel struct {
+	*teamModel
+	called atomic.Bool
+}
+
+func (m *originalNoToolModel) ChatStream(context.Context, []chat.Message, *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	m.called.Store(true)
+	out := make(chan types.StreamResponse, 1)
+	out <- types.StreamResponse{
+		ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "stop",
+		Content: "汽车方案.pptx original://test confidential-output https://private.invalid/item",
+	}
+	close(out)
+	return out, nil
+}
+
+// A model that disregards the private-only instruction must not leak the
+// source, its identity or its handle in a reply, progress frame or quote.
+func TestOriginalPrivateRequestWithoutTool(t *testing.T) {
+	files := filesvc.NewLocalFileService(t.TempDir(), "")
+	docs := &originalSourceFixture{data: []byte("private-content")}
+	model := &originalNoToolModel{teamModel: &teamModel{}}
+	b := newTeamBot(t, teamScenario{mode: "off", originals: true, cards: true, chatOverride: model, index: &historyGateIndex{}, documents: docs, files: files})
+	b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
+	seedOriginalRelease(t, b, docs)
+	var visible, forbidden atomic.Int32
+	b.adapter.api.http.Transport = fileRoundTripper(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/bot/upload/presigned":
+			forbidden.Add(1)
+			return fileResponse(403, nil), nil
+		case "/v1/bot/sendMessage", "/v1/bot/message/edit":
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			_ = req.Body.Close()
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			visible.Add(1)
+			var normalized any
+			if err = json.Unmarshal(body, &normalized); err != nil {
+				return nil, err
+			}
+			canonical, err := json.Marshal(normalized)
+			if err != nil {
+				return nil, err
+			}
+			for _, marker := range []string{"汽车方案", "pptx", "original://", "confidential-output", "private.invalid", "private-content"} {
+				if bytes.Contains(canonical, []byte(marker)) {
+					forbidden.Add(1)
+				}
+			}
+		}
+		return b.platform.RoundTrip(req)
+	})
+	b.input("402", "user", "请把汽车方案.pptx原件只私发给我", true)
+	b.await("private-only request resolved", func() bool { return b.inputState("402") == "delivered" })
+	require.True(t, model.called.Load(), "the ordinary entry model must decide the action")
+	require.Positive(t, visible.Load())
+	require.Zero(t, forbidden.Load())
+}

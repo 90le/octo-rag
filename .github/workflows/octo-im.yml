@@ -42,9 +42,9 @@ jobs:
         run: |
           set -euo pipefail
           results="$RUNNER_TEMP/original-delivery.jsonl"
-          go test -json -race -count=1 -run '^Test(OriginalDeliveryFromNativeQuestion|OpenOriginalDeliveryRoundTrip|KnowledgeOriginalDeliveryTool)$' \
+          go test -json -race -count=1 -run '^Test(OriginalDeliveryFromNativeQuestion|OriginalPrivateRequestWithoutTool|OpenOriginalDeliveryRoundTrip|KnowledgeOriginalDeliveryTool)$' \
             ./internal/im/octo ./internal/octobusiness | tee "$results"
-          for name in TestOriginalDeliveryFromNativeQuestion TestOpenOriginalDeliveryRoundTrip TestKnowledgeOriginalDeliveryTool; do
+          for name in TestOriginalDeliveryFromNativeQuestion TestOriginalPrivateRequestWithoutTool TestOpenOriginalDeliveryRoundTrip TestKnowledgeOriginalDeliveryTool; do
             jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
           jq -es '[.[] | select(.Action == "pass" and (.Test // "" | startswith("TestOriginalDeliveryFromNativeQuestion/")))] | length == 2' "$results"
