@@ -54,7 +54,7 @@ func TestExecutionCheckpointCrashRecovery(t *testing.T) {
 		if phase == "unknown" {
 			os.Exit(77)
 		}
-		require.NoError(t, claim.Finish(ctx, false))
+		require.NoError(t, claim.Finish(ctx))
 		if phase == "cancelled" {
 			require.NoError(t, r.CancelChannel(b.Context(ctx), scope, nil))
 		}
@@ -115,17 +115,23 @@ func TestExecutionCheckpointEffectFence(t *testing.T) {
 	_, err = b.BeginEffect(ctx, "other", "tool", []byte(`{"target":"private", "v":1}`))
 	require.ErrorIs(t, err, ErrEffectPending)
 	require.ErrorIs(t, b.RestorePlan(ctx), ErrEffectPending)
-	require.NoError(t, first.Finish(ctx, true))
-	next, err := b.BeginEffect(ctx, "a", "tool", args)
+	_, err = b.BeginEffect(ctx, "a", "other-tool", args)
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, first.Finish(ctx))
+	next, err := b.BeginEffect(ctx, "new-id", "tool", args)
 	require.NoError(t, err)
-	require.NoError(t, next.Finish(ctx, false))
+	require.NoError(t, next.Finish(ctx))
 	require.NoError(t, b.RestorePlan(ctx))
 	_, err = b.BeginEffect(ctx, "a", "tool", args)
 	require.ErrorIs(t, err, ErrEffectCompleted)
+	_, err = b.BeginEffect(ctx, "a", "other-tool", args)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = b.BeginEffect(ctx, "a", "tool", []byte("{}"))
+	require.ErrorIs(t, err, ErrConflict)
 	late, err := b.BeginEffect(ctx, "b", "tool", []byte("different"))
 	require.NoError(t, err)
 	require.NoError(t, s.Change(ctx, scope, func(g *Group) error { g.ParentLease = time.Now().Add(-time.Second); return nil }))
-	require.ErrorIs(t, late.Finish(ctx, false), ErrConflict)
+	require.ErrorIs(t, late.Finish(ctx), ErrConflict)
 	restarted := New(NewStore(s.db), nil)
 	resume, err := restarted.AcquireParent(ctx, scope)
 	require.NoError(t, err)
@@ -184,7 +190,7 @@ func TestExecutionCheckpointPauseAndLateCallbacks(t *testing.T) {
 	claim, err := child.BeginEffect(ctx, "second", "tool", nil)
 	require.NoError(t, err)
 	require.NoError(t, r.Cancel(ctx, scope))
-	require.Error(t, claim.Finish(ctx, false))
+	require.Error(t, claim.Finish(ctx))
 	require.True(t, read(t, s, scope).ExecutionPoint().AwaitingReconciliation)
 }
 

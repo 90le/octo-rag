@@ -163,6 +163,9 @@ func (b *Binding) BeginEffect(ctx context.Context, callID, name string, args []b
 			}
 		}
 		if prev, ok := j.Effects[key]; ok {
+			if prev.Fingerprint != fingerprint || prev.Step != step || prev.Plan != g.PlanRevision {
+				return ErrConflict
+			}
 			if prev.Confirmed {
 				return ErrEffectCompleted
 			}
@@ -189,17 +192,12 @@ func (b *Binding) BeginEffect(ctx context.Context, callID, name string, args []b
 	return claim, nil
 }
 
-// Finish marks success, or drops a reservation only for a verified
-// pre-execution approval suspension. Unknown outcomes remain pending.
-func (c *EffectClaim) Finish(ctx context.Context, suspended bool) error {
+// Finish marks only a confirmed execution. All ambiguous outcomes remain pending.
+func (c *EffectClaim) Finish(ctx context.Context) error {
 	return c.binding.updateExecution(ctx, false, func(g *Group, j *ExecutionJournal) error {
 		old, ok := j.Effects[c.key]
 		if !ok || old != c.state || old.Plan != g.PlanRevision {
 			return ErrConflict
-		}
-		if suspended {
-			delete(j.Effects, c.key)
-			return nil
 		}
 		old.Confirmed = true
 		j.Effects[c.key] = old

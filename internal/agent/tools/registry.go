@@ -398,6 +398,17 @@ func executeRecovered(
 	if err := ctx.Err(); err != nil {
 		return &types.ToolResult{Success: false, Error: err.Error()}, err
 	}
+	// Wrappers reserve after approval and target resolution, not here.
+	if _, confirmed := tool.(*ConfirmedTool); !confirmed {
+		switch tool.Name() {
+		case ToolWriteSandboxFile, ToolEditSandboxFile, ToolShellExec, ToolShellExecAsync, ToolExecuteApprovedSkill,
+			ToolWikiWritePage, ToolWikiReplaceText, ToolWikiRenamePage, ToolWikiDeletePage, ToolWikiFlagIssue, ToolWikiUpdateIssue:
+			meta, _ := ToolExecFromContext(ctx)
+			if err := reserveMutation(ctx, meta, tool.Name(), args); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return tool.Execute(ctx, args)
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
@@ -17,44 +18,35 @@ import (
 // request handles; never wrap or replay those ledgers through this path.
 func (e *AgentEngine) executeCheckpointed(ctx context.Context, id, name string, args json.RawMessage) (*types.ToolResult, error) {
 	b := e.collaboration
-	if b == nil || b.Scope.ID == "" || !e.requiresExecutionClaim(name, args) {
+	if b == nil || b.Scope.ID == "" {
 		return e.toolRegistry.ExecuteTool(ctx, name, args)
 	}
-	claim, err := b.BeginEffect(ctx, id, name, args)
-	if err != nil {
-		return nil, err
+	var meta agenttools.ToolExecContext
+	if existing, ok := agenttools.ToolExecFromContext(ctx); ok {
+		meta = *existing
 	}
-	result, err := e.toolRegistry.ExecuteTool(ctx, name, args)
-	// A failure after dispatch cannot prove the remote side did nothing.
-	// Only a pre-execution approval suspension may resume the same call.
-	if err == nil && result != nil && (result.Success || result.Suspend != nil) {
-		if commitErr := claim.Finish(ctx, result.Suspend != nil); commitErr != nil {
+	var claim *collaboration.EffectClaim
+	meta.BeforeDispatch = func(call context.Context, target string, approved json.RawMessage) error {
+		if claim != nil {
+			return collaboration.ErrEffectPending
+		}
+		c, err := b.BeginEffect(call, id, target, approved)
+		if err == nil {
+			claim = c
+		}
+		return err
+	}
+	result, err := e.toolRegistry.ExecuteTool(agenttools.WithToolExecContext(ctx, &meta), name, args)
+	if claim != nil && err == nil && result != nil && result.Success && result.Suspend == nil {
+		// A human decision can outlive the first call window. The durable
+		// owner, deadline, plan and cancellation fences still apply.
+		settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if commitErr := claim.Finish(settle); commitErr != nil {
 			return nil, commitErr
 		}
 	}
 	return result, err
-}
-
-func (e *AgentEngine) requiresExecutionClaim(name string, args json.RawMessage) bool {
-	switch name {
-	case agenttools.ToolWriteSandboxFile, agenttools.ToolEditSandboxFile, agenttools.ToolShellExec,
-		agenttools.ToolShellExecAsync, agenttools.ToolExecuteApprovedSkill,
-		agenttools.ToolCallMCPTool, agenttools.ToolWikiWritePage, agenttools.ToolWikiReplaceText,
-		agenttools.ToolWikiRenamePage, agenttools.ToolWikiDeletePage, agenttools.ToolWikiFlagIssue, agenttools.ToolWikiUpdateIssue:
-		return true
-	}
-	tool, err := e.toolRegistry.GetTool(name)
-	if err != nil {
-		return false
-	}
-	switch actual := tool.(type) {
-	case *agenttools.RunOperationTool:
-		return actual.RequiresExecutionClaim(args)
-	case *agenttools.MCPTool, *agenttools.MCPRegisteredTool, *agenttools.ConfirmedTool:
-		return true
-	default:
-		return false
-	}
 }
 
 // SetContextCheckpointSink enables persisting compaction checkpoints. Nil (the
