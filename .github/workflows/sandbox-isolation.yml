@@ -8,6 +8,7 @@ on:
       - "scripts/*v140_fixtures.py"
       - "internal/agent/collaboration/policy_baseline_test.go"
       - "internal/application/service/tenant_skill*.go"
+      - "internal/application/service/workspace*.go"
       - "internal/skills/skillruntime/**"
       - "internal/application/service/agent_kb_resources_test.go"
       - "internal/im/artifacts_test.go"
@@ -154,6 +155,14 @@ jobs:
           set -euo pipefail
           python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 PyMuPDF==1.28.2 lxml==6.0.2
           manifest=$(python scripts/v140_fixtures.py)
+          [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
+          export OCTO_TEST_WORKSPACE_CORPUS="$PWD/.scratch/v140-fixtures"
+          workspace_results="$RUNNER_TEMP/workspace-turn.jsonl"
+          go test -json -p 2 -tags sqlite_fts5 -run '^TestWorkspaceTurnIncrementalCost$' \
+            -count=1 -timeout 10m ./internal/application/service | tee "$workspace_results"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestWorkspaceTurnIncrementalCost")
+                  and all(.[]; .Action != "skip")' "$workspace_results"
+          manifest=$(sha256sum "$OCTO_TEST_WORKSPACE_CORPUS/manifest.json" | cut -d' ' -f1)
           [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
           export OCTO_TEST_MANUAL_DIR="$RUNNER_TEMP/open-manual"
           export OCTO_TEST_PDF_ENCRYPTED="$RUNNER_TEMP/encrypted.pdf"
