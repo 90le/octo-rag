@@ -586,6 +586,10 @@ func (s *TenantSkillService) runInstall(
 	}); err != nil {
 		return err
 	}
+	checkPeers, err := s.verifyOfficePeers(ctx, cfgEntity, mgr, sess.ID, skillID, bundle)
+	if err != nil {
+		return err
+	}
 	if err := s.writeManifestEntry(ctx, mgr, sess.ID, skillID, bundle); err != nil {
 		return err
 	}
@@ -665,6 +669,10 @@ func (s *TenantSkillService) runInstall(
 		return err
 	}
 
+	if err := checkPeers(); err != nil {
+		s.abandonSnapshot(cleanupBase, tenantID, mgr, installRowID, ref.ID)
+		return err
+	}
 	// 8. Switch the pointer. One DB write; everything after this is cleanup.
 	if err := s.switchImagePointer(ctx, tenantID, configID, ref.ID, generation, builtFingerprint); err != nil {
 		s.abandonSnapshot(cleanupBase, tenantID, mgr, installRowID, ref.ID)

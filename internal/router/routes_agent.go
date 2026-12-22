@@ -95,6 +95,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, skillHandler *handler.SkillHandler,
 	{
 		catalogWrite.POST("", g.Admin(), skillHandler.RegisterCatalog)
 		catalogWrite.POST("/:id/install", g.Admin(), skillHandler.InstallCatalog)
+		catalogWrite.POST("/office-check/:config_id", g.Admin(), skillHandler.CheckOfficeEnvironment)
 		catalogWrite.GET("/:id/versions", g.Admin(), skillHandler.SkillVersions)
 		catalogWrite.POST("/:id/rollback", g.Admin(), skillHandler.RollbackSkill)
 		catalogWrite.GET("/:id/grants", g.Admin(), skillHandler.SkillGrants)

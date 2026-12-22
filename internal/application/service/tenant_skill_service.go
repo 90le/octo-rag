@@ -107,6 +107,7 @@ type TenantSkillService struct {
 	// across clicks. Each request still resolves the current installation.
 	bundleCache        *skillarchive.Cache
 	runtimeObservation SkillRuntimeObservation
+	officeChecks       officeProbeCache
 
 	cron    *cron.Cron
 	cronMu  sync.Mutex
