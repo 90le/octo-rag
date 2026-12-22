@@ -24,9 +24,10 @@ func (g *Group) noteIssue(code, step, id string) {
 		return
 	}
 	actor := "system"
-	if code == "user_stop" {
+	switch code {
+	case "user_stop":
 		actor = "user"
-	} else if code == "admin_stop" {
+	case "admin_stop":
 		actor = "admin"
 	}
 	g.FirstIssue = &Issue{Code: code, Actor: actor, Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision}

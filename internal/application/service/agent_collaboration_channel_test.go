@@ -435,11 +435,12 @@ func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 			f.service.Runtime.Tick(f.ctx)
 			w := receiveChannelWorker(t, workers)
 			require.Equal(t, "queued", f.group(t).Members[1].Runs[0].State)
-			if op == "admin" {
+			switch op {
+			case "admin":
 				require.NoError(t, f.control.AdminStop(f.ctx))
-			} else if op == "stop" {
+			case "stop":
 				require.NoError(t, f.control.Stop(f.ctx))
-			} else {
+			default:
 				f.revoked.Store(true)
 				_, err := w.registry.ExecuteTool(w.ctx, tools.ToolTodoWrite, json.RawMessage("{}"))
 				require.ErrorIs(t, err, collaboration.ErrScope)
