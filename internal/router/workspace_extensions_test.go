@@ -196,9 +196,16 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 		},
 	}
 	got := make(map[types.APIKeyCapability][]string)
+	// Original pickup is bound to a logged-in recipient, never to an API key.
+	var recipientOnly []string
 	for _, route := range r.Routes() {
 		path := strings.TrimPrefix(route.Path, "/api/v1")
 		policy, declared := g.apiKeyAuthorizer.Lookup(route.Method, route.Path)
+		if strings.HasPrefix(path, "/octo/original-pickups/") {
+			require.False(t, declared, path)
+			recipientOnly = append(recipientOnly, route.Method+" "+path)
+			continue
+		}
 		if strings.HasPrefix(path, "/system/admin/") || strings.HasSuffix(path, "/web-owner") ||
 			path == "/im-channels/:id/octo-permissions" || path == "/artifacts/favorite" {
 			require.False(t, declared, path)
@@ -211,6 +218,11 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 		capability := policy.Capabilities[0]
 		got[capability] = append(got[capability], route.Method+" "+path)
 	}
+	require.ElementsMatch(t, []string{
+		"GET /octo/original-pickups/:id",
+		"GET /octo/original-pickups/:id/status",
+		"POST /octo/original-pickups/:id/confirm",
+	}, recipientOnly)
 	require.Len(t, got, len(want))
 	for capability, routes := range want {
 		require.ElementsMatch(t, routes, got[capability], "capability %s", capability)
