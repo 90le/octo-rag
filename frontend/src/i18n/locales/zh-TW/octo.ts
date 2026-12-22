@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      originalDelivery: '允許內部原件投遞',
+      originalHint: '僅適用於已開放原件。不會啟用一般檔案投遞、終端或指令碼。群組與私訊仍受各別頻道限制。',
+      groupDelivery: '群組與子區原件投遞',
+      dmDelivery: '私訊原件投遞',
+      allowed: '已允許，傳送前仍核對身分與檔案',
+      blocked: '原件投遞受頻道設定限制',
+      off: '未啟用原件投遞',
+      unknown: '尚未核實，請重新讀取',
       dmHint: '未設定私訊知識庫且沒有生效的內部開放範圍時，機器人不回答知識問題。',
       original: '原始私訊設定',
       effective: '實際生效的內部範圍',

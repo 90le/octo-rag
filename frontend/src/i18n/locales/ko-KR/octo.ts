@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      originalDelivery: '사내 원본 전송 허용',
+      originalHint: '공유된 원본에만 적용됩니다. 일반 파일 전송, 셸 또는 스크립트는 활성화되지 않습니다. 그룹과 개인 메시지에는 각각의 채널 설정이 적용됩니다.',
+      groupDelivery: '그룹과 스레드 원본 전송',
+      dmDelivery: '개인 메시지 원본 전송',
+      allowed: '허용됨. 전송 시 신원 및 파일 다시 확인',
+      blocked: '채널 설정으로 원본 전송 차단',
+      off: '원본 전송 꺼짐',
+      unknown: '미확인. 다시 불러오세요.',
       dmHint: '개인 대화에서 지식 답변을 받으려면 지식베이스 또는 유효한 사내 공개 범위가 필요합니다.',
       original: '기존 개인 대화 설정',
       effective: '실제 적용되는 사내 범위',

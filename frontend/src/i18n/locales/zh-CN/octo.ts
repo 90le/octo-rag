@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      originalDelivery: '允许内部原件投递',
+      originalHint: '仅适用于已开放原件。不会开启通用文件投递、终端或脚本。群与私聊仍受各自的渠道限制。',
+      groupDelivery: '群与子区原件投递',
+      dmDelivery: '私聊原件投递',
+      allowed: '已允许，发送前仍核对身份与文件',
+      blocked: '原件投递受渠道设置限制',
+      off: '未启用原件投递',
+      unknown: '尚未核实，请重新读取',
       dmHint: '未配置私聊知识库且没有生效的内部开放范围时，机器人不回答知识问题。',
       original: '原始私聊配置',
       effective: '实际生效的内部范围',

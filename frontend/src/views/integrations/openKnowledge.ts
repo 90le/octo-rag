@@ -9,6 +9,12 @@ export function uniqueUIDs(raw: string) {
   return [...new Set(raw.trim().split(/[\s,，]+/).filter(Boolean))]
 }
 
+export function deliveryStatus(requested: boolean | undefined, blocked: boolean | undefined): 'off' | 'allowed' | 'blocked' | 'unknown' {
+  if (requested !== true) return 'off'
+  if (blocked === false) return 'allowed'
+  return blocked === true ? 'blocked' : 'unknown'
+}
+
 // Never infer effective visibility from the requested tenant-wide list.
 export function effectiveChannels(snapshot: OpenSnapshot) {
   return (snapshot.channels ?? []).map(ch => {
@@ -17,6 +23,8 @@ export function effectiveChannels(snapshot: OpenSnapshot) {
     const libraries = ids.filter(id => snapshot.knowledge_base_ids?.includes(id))
     return {
       channel: ch,
+      groupDelivery: deliveryStatus(ch.allow_original_delivery, option?.original_delivery_blocked),
+      privateDelivery: deliveryStatus(ch.allow_original_delivery, option?.private_original_delivery_blocked),
       libraries,
       valid: libraries.length > 0 && libraries.length === ids.length,
       files: (snapshot.files ?? []).filter(file => libraries.includes(file.knowledge_base_id)),
@@ -32,6 +40,7 @@ export function copyPolicy(source: OpenPolicy): OpenPolicy {
     channels: (source.channels ?? []).map(ch => ({
       channel_id: ch.channel_id, agent_id: ch.agent_id,
       account_id: ch.account_id, bot_uid: ch.bot_uid,
+      allow_original_delivery: ch.allow_original_delivery === true,
       employee_uids: [...(ch.employee_uids ?? [])],
       scope_ids: [...(ch.scope_ids ?? [])], private: ch.private,
     })),

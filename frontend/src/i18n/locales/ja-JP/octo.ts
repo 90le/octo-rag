@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      originalDelivery: '社内での原本送信を許可',
+      originalHint: '公開済みの原本のみ対象です。一般ファイル送信、シェル、スクリプトは有効になりません。グループと個別チャットの設定が適用されます。',
+      groupDelivery: 'グループとスレッドへの原本送信',
+      dmDelivery: '個別チャットへの原本送信',
+      allowed: '許可済み。送信時に本人とファイルを確認',
+      blocked: 'チャネル設定により原本送信を制限',
+      off: '原本送信は無効',
+      unknown: '未確認です。再読み込みしてください。',
       dmHint: '個別チャットの知識回答には指定のナレッジベースまたは有効な社内公開範囲が必要です。',
       original: '元の個別チャット設定',
       effective: '実際の社内公開範囲',
