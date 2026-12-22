@@ -26,6 +26,9 @@ export default {
     firstIssue: '첫 문제',
     stopReason: '종료 사유',
     failure: {
+      admin_stop: '관리자가 중지했습니다.',
+      model_cost_bound: '요금 정보가 없거나 통화가 다릅니다.',
+      model_cost_budget: '남은 예산이 부족합니다.',
       model_token_bound: '모델 한도 정보가 부족해 안전하게 예약할 수 없습니다.',
       model_token_budget: '남은 토큰이 부족합니다.',
       deadline: '제한 시간이 초과되었습니다.',

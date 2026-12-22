@@ -90,9 +90,9 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 			// Fence all execution before closing the transcript. Keep this outbox
 			// pending across failures/restarts until WakeParent acknowledges delivery.
 			closing = true
-			g.ParentClosePending = true
 			if !g.ParentClosePending {
 				g.noteStop(g.expiryReason(now))
+				g.ParentClosePending = true
 			}
 			g.Status = "cancelling"
 			g.ParentWait = nil

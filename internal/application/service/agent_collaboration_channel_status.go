@@ -14,6 +14,13 @@ import (
 // these callbacks. A retained callback cannot re-open an ended delegation or
 // target a new one in the same chat.
 func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.ChannelCollaborationControl {
+	stop := func(ctx context.Context, cause error) error {
+		t := s.channelTurn(scope)
+		if err := s.authorizeChannel(ctx, t); err != nil {
+			return err
+		}
+		return s.releaseChannel(t, true, cause)
+	}
 	return types.ChannelCollaborationControl{
 		Control: func(ctx context.Context, taskID, runID, action string, version int64) error {
 			if action != "pause" && action != "resume" && action != "retry" {
@@ -25,13 +32,8 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			}
 			return s.Runtime.ControlAtVersion(t.parent.Context(ctx), scope, taskID, runID, action, "", version)
 		},
-		Stop: func(ctx context.Context) error {
-			t := s.channelTurn(scope)
-			if err := s.authorizeChannel(ctx, t); err != nil {
-				return err
-			}
-			return s.releaseChannel(t, true, nil)
-		},
+		Stop:      func(ctx context.Context) error { return stop(ctx, nil) },
+		AdminStop: func(ctx context.Context) error { return stop(ctx, collaboration.ErrChannelAdminStop) },
 		Revise: func(ctx context.Context, cmd types.ChannelGoalRevision) error {
 			if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || len(cmd.Keep) > types.MaxCollaborationMembers {
 				return collaboration.ErrInvalidControl

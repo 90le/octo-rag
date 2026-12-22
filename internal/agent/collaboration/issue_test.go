@@ -18,7 +18,7 @@ func (e wrappedTeamLimit) Unwrap() error      { return ErrModelBudget }
 func (e wrappedTeamLimit) ReasonCode() string { return string(e) }
 
 func TestTeamIssueAdmissionCodes(t *testing.T) {
-	for _, code := range []string{"model_token_bound", "model_token_budget"} {
+	for _, code := range []string{"model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget"} {
 		err := fmt.Errorf("wrapped: %w", wrappedTeamLimit(code))
 		require.ErrorIs(t, err, ErrModelBudget)
 		require.Equal(t, code, issueCode(err))
@@ -94,6 +94,7 @@ func TestTeamIssueCausalCancellation(t *testing.T) {
 		{"deadline", "system", context.DeadlineExceeded},
 		{"interrupted", "system", context.Canceled},
 		{"user_stop", "user", nil},
+		{"admin_stop", "admin", ErrChannelAdminStop},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			s, scope := testStore(t)

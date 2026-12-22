@@ -26,6 +26,9 @@ export default {
     firstIssue: 'First issue',
     stopReason: 'Stop reason',
     failure: {
+      admin_stop: 'Stopped by an administrator.',
+      model_cost_bound: 'Missing reliable pricing or mismatched currency.',
+      model_cost_budget: 'Not enough spending budget remaining.',
       model_token_bound: 'Missing model limits for a safe reservation.',
       model_token_budget: 'Not enough tokens remaining.',
       deadline: 'Deadline reached.',

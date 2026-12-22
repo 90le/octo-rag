@@ -26,6 +26,8 @@ func (g *Group) noteIssue(code, step, id string) {
 	actor := "system"
 	if code == "user_stop" {
 		actor = "user"
+	} else if code == "admin_stop" {
+		actor = "admin"
 	}
 	g.FirstIssue = &Issue{Code: code, Actor: actor, Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision}
 }
@@ -55,7 +57,7 @@ func issueCode(err error) string {
 		var reason interface{ ReasonCode() string }
 		if errors.As(err, &reason) {
 			switch code := reason.ReasonCode(); code {
-			case "model_token_bound", "model_token_budget":
+			case "model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget":
 				return code
 			}
 		}
@@ -76,6 +78,9 @@ func issueCode(err error) string {
 // ChannelStopReason distinguishes an authenticated stop from an expired or
 // revoked channel. A bare context cancellation is not evidence of user intent.
 func ChannelStopReason(cause error) string {
+	if errors.Is(cause, ErrChannelAdminStop) {
+		return "admin_stop"
+	}
 	code := "user_stop"
 	if cause != nil {
 		code = issueCode(cause)
@@ -85,6 +90,14 @@ func ChannelStopReason(cause error) string {
 	}
 	return code
 }
+
+// CancelUserMessage preserves the stale-message fence for an explicit HTTP stop.
+func (r *Runtime) CancelUserMessage(ctx context.Context, s Scope, messageID string) error {
+	return r.cancelMessage(ctx, s, messageID, nil, "user_stop")
+}
+
+// ErrChannelAdminStop denotes an independently authorized channel administrator stop.
+var ErrChannelAdminStop = errors.New("channel administrator stop")
 
 // CancelChannel applies the channel stop reason in the same transaction as the stop.
 func (r *Runtime) CancelChannel(ctx context.Context, s Scope, cause error) error {

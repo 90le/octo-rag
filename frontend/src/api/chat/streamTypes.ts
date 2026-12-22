@@ -190,7 +190,7 @@ export interface CollaborationUsage {
   currency?: string
 }
 
-export type CollaborationError = 'model_token_bound' | 'model_token_budget' | 'deadline' | 'lease_lost' | 'user_stop' | 'access_changed' | 'task_budget' | 'history_limit' | 'interrupted' | 'failed' | 'timed_out' | 'output_limit' | 'uncertain' | 'cancelled' | 'budget_exhausted'
+export type CollaborationError = 'admin_stop' | 'model_cost_bound' | 'model_cost_budget' | 'model_token_bound' | 'model_token_budget' | 'deadline' | 'lease_lost' | 'user_stop' | 'access_changed' | 'task_budget' | 'history_limit' | 'interrupted' | 'failed' | 'timed_out' | 'output_limit' | 'uncertain' | 'cancelled' | 'budget_exhausted'
 
 export interface CollaborationTaskStatus {
   /** A public reason code, never a provider diagnostic. */
@@ -214,7 +214,7 @@ export interface CollaborationTaskStatus {
 }
 
 export interface CollaborationStatus {
-  first_issue?: { code: CollaborationError; actor: 'user' | 'system'; step: 'group' | 'coordinator' | 'member'; run_id?: string; at: string; plan_revision: number }
+  first_issue?: { code: CollaborationError; actor: 'user' | 'system' | 'admin'; step: 'group' | 'coordinator' | 'member'; run_id?: string; at: string; plan_revision: number }
   stop_reason?: CollaborationError
   plan_revision?: number
   can_cancel?: boolean

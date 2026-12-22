@@ -26,6 +26,9 @@ export default {
     firstIssue: '首次异常',
     stopReason: '终止原因',
     failure: {
+      admin_stop: '管理员已停止任务。',
+      model_cost_bound: '缺少可信报价或币种不匹配。',
+      model_cost_budget: '费用余量不足。',
       model_token_bound: '模型声明不足，无法安全预留。',
       model_token_budget: 'Token 余量不足。',
       deadline: '任务超过时限。',

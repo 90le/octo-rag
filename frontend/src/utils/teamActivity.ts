@@ -90,6 +90,7 @@ export function usageTotals(values: Array<CollaborationUsage | undefined>) {
 
 const publicReasons = new Set<CollaborationError>([
   'failed', 'timed_out', 'output_limit', 'uncertain', 'cancelled', 'budget_exhausted',
+  'admin_stop', 'model_cost_bound', 'model_cost_budget',
   'model_token_bound', 'model_token_budget', 'deadline', 'lease_lost', 'user_stop', 'access_changed', 'task_budget', 'history_limit', 'interrupted',
 ])
 

@@ -231,6 +231,10 @@ func teamFailureText(code string) string {
 		return "结果待核实，勿重复操作"
 	case "budget_exhausted":
 		return "模型调用额度用尽"
+	case "model_cost_bound":
+		return "缺少可信报价或币种不匹配"
+	case "model_cost_budget":
+		return "费用余量不足"
 	case "model_token_bound":
 		return "模型声明不足，无法安全预留"
 	case "model_token_budget":

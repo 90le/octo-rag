@@ -75,7 +75,7 @@ func publicRunError(v *Run) string {
 			return "uncertain"
 		case v.Result.Truncated:
 			return "output_limit"
-		case v.Failure == "model_token_bound" || v.Failure == "model_token_budget":
+		case v.Failure == "model_token_bound" || v.Failure == "model_token_budget" || v.Failure == "model_cost_bound" || v.Failure == "model_cost_budget":
 			return v.Failure
 		case v.Result.Error == ErrModelBudget.Error():
 			return "budget_exhausted"

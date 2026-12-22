@@ -26,6 +26,9 @@ export default {
     firstIssue: 'Первая проблема',
     stopReason: 'Причина остановки',
     failure: {
+      admin_stop: 'Остановлено администратором.',
+      model_cost_bound: 'Нет достоверной цены или валюта не совпадает.',
+      model_cost_budget: 'Недостаточно средств в бюджете.',
       model_token_bound: 'Недостаточно данных о модели для резервирования.',
       model_token_budget: 'Недостаточно оставшихся токенов.',
       deadline: 'Время истекло.',

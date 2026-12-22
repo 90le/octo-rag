@@ -26,6 +26,9 @@ export default {
     firstIssue: '最初の問題',
     stopReason: '終了理由',
     failure: {
+      admin_stop: '管理者が停止しました。',
+      model_cost_bound: '価格情報がないか、通貨が一致しません。',
+      model_cost_budget: '費用上限に達しました。',
       model_token_bound: 'モデル情報が不足し、安全に予約できません。',
       model_token_budget: '残りのトークンが不足しています。',
       deadline: '制限時間を超えました。',

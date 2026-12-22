@@ -50,6 +50,8 @@ type ChannelRunRef struct {
 // The channel must validate the actor, origin and replay key before dispatch.
 type ChannelCollaborationControl struct {
 	Stop func(context.Context) error
+	// AdminStop tags the already authorized channel action for audit only.
+	AdminStop func(context.Context) error
 	// Control is bound to the admitted parent. The runtime validates the
 	// task, run, allowed action and version again inside a single update.
 	Control    func(ctx context.Context, taskID, runID, action string, version int64) error
@@ -111,7 +113,7 @@ func (t ChannelCollaborationTask) Public(label func(string) string) ChannelColla
 // PublicTeamIssue never returns raw provider diagnostics to a channel.
 func PublicTeamIssue(code string) string {
 	switch code {
-	case "model_token_bound", "model_token_budget", "user_stop", "admin_stop", "deadline", "lease_lost", "access_changed", "interrupted",
+	case "model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget", "user_stop", "admin_stop", "deadline", "lease_lost", "access_changed", "interrupted",
 		"task_budget", "budget_exhausted", "output_limit", "uncertain", "failed", "timed_out", "history_limit":
 		return code
 	}
