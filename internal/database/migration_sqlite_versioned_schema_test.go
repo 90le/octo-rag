@@ -20,6 +20,7 @@ import (
 // artifacts.
 var versionedSQLiteTables = []string{
 	"octo_workspace_heads", "octo_workspace_revisions", "octo_workspace_claims", "octo_workspace_deliveries",
+	"octo_workspace_usage", "octo_workspace_writes",
 	"local_source_spaces", "local_source_roots", "local_source_registry_state", "local_source_file_states",
 	"octo_knowledge_issues", "octo_knowledge_issue_events", "octo_knowledge_contacts", "octo_knowledge_proposals",
 	"octo_message_inbox", "octo_file_deliveries", "octo_scope_knowledge_grants",
@@ -126,7 +127,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 102
+const expectedSQLiteMigrationVersion = 104
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
