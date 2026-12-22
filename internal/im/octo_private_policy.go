@@ -185,12 +185,13 @@ func (p OctoPrivatePolicy) Decision(uid, owner string, checkFriend func() (bool,
 
 // OctoPrivatePreview reports the same policy the next message would encounter.
 type OctoPrivatePreview struct {
-	Token    string              `json:"token,omitempty"`
-	OwnerUID string              `json:"creator_uid,omitempty"`
-	Decision string              `json:"decision,omitempty"`
-	Problem  string              `json:"problem,omitempty"`
-	Policy   OctoPrivatePolicy   `json:"policy"`
-	Previous *OctoPrivateSummary `json:"previous,omitempty"`
+	EffectiveOpenIDs []string            `json:"effective_open_knowledge_ids,omitempty"`
+	Token            string              `json:"token,omitempty"`
+	OwnerUID         string              `json:"creator_uid,omitempty"`
+	Decision         string              `json:"decision,omitempty"`
+	Problem          string              `json:"problem,omitempty"`
+	Policy           OctoPrivatePolicy   `json:"policy"`
+	Previous         *OctoPrivateSummary `json:"previous,omitempty"`
 }
 
 // OctoPrivateSummary avoids putting native UIDs in the channel overview.
@@ -262,21 +263,30 @@ func (s *Service) previewOctoPrivatePolicy(
 		First(&conn).Error; err != nil {
 		return out, err
 	}
+	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
+	open, err := octointegration.NewStore(s.db).ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
+	if err != nil {
+		return out, err
+	}
+	if open != nil {
+		p.KnowledgeIDs = open.KnowledgeIDs
+		out.EffectiveOpenIDs = open.KnowledgeIDs
+	}
 	switch {
 	case p.needsVerifiedCreator() && out.OwnerUID == "":
 		out.Problem = "creator_unverified"
 	case len(p.KnowledgeIDs) == 0 &&
 		(p.needsVerifiedCreator() || (p.Mode == octoPrivateList && len(p.AllowedUIDs) > 0)):
 		out.Problem = "no_knowledge"
-	case p.Mode != octoPrivateDisabled && len(p.KnowledgeIDs) > 0:
+	case len(originalPolicy.KnowledgeIDs) > 0 && (p.Mode != octoPrivateDisabled || open != nil):
 		var count int64
 		if err := s.db.WithContext(ctx).Table("knowledge_bases").
-			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, p.KnowledgeIDs).
+			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, originalPolicy.KnowledgeIDs).
 			Count(&count).Error; err != nil {
 			return out, err
 		}
-		if count != int64(len(p.KnowledgeIDs)) {
+		if count != int64(len(originalPolicy.KnowledgeIDs)) {
 			out.Problem = "invalid_knowledge"
 		}
 	}
@@ -288,6 +298,9 @@ func (s *Service) previewOctoPrivatePolicy(
 			return checkFriend(ctx, conn, uid)
 		})
 	}
+	if open != nil && uid != "" && !slices.Contains(open.Channel.EmployeeUIDs, uid) {
+		out.Decision = "not_allowed"
+	}
 	if out.Problem != "" {
 		if out.Decision == "allowed" || out.Decision == "friend_unavailable" {
 			out.Decision = out.Problem
@@ -295,7 +308,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, nil
 	}
 	// Only the digest leaves the server; neither credentials nor ciphertext do.
-	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, p}
+	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, originalPolicy, p, conn.OpenKnowledgeRevision}
 	if current != nil {
 		stamp = append(stamp, current.ID, current.UpdatedAt, current.Credentials)
 	}

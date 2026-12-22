@@ -2102,6 +2102,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
 	if scope != nil {
 		sessionCtx = types.WithIMKnowledgeScope(sessionCtx, scope.KnowledgeBaseIDs)
+		if scope.OpenOriginals != "" {
+			sessionCtx = types.WithIMOriginals(sessionCtx, scope.OpenOriginals)
+		}
 		sessionCtx = types.WithIMSandboxRequests(sessionCtx, scope.AllowSandboxShell, scope.AllowSandboxSkills)
 
 	}
@@ -2176,6 +2179,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
+	if binding != nil && scope != nil && scope.OpenOriginals != "" {
+		sessionCtx = types.WithIMOriginalCheck(sessionCtx, binding.checkOpenOriginal)
+	}
 	if handled, controlErr := s.handleProductWaitControl(sessionCtx, binding, adapter, msg); handled {
 		return controlErr
 	}

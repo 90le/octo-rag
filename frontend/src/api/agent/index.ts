@@ -481,6 +481,7 @@ export interface OctoPrivatePolicy {
 }
 
 export interface OctoPrivatePreview {
+  effective_open_knowledge_ids?: string[];
   token?: string;
   creator_uid?: string;
   decision?: string;

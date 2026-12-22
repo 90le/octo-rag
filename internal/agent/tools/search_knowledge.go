@@ -321,6 +321,14 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 		return t.failedSearch(ctx, kbIDs, query, mode, msg, searchFailures), nil
 	}
 
+	_, scoped := types.IMOriginalsFromContext(ctx)
+	if scoped && len(allResults) > 0 {
+		verified, ok := t.imTextResults(ctx, searchTargets, allResults)
+		if !ok {
+			return t.failedSearch(ctx, kbIDs, query, mode, "Cannot verify current document contents.", nil), nil
+		}
+		allResults = verified
+	}
 	deduplicated := t.deduplicateResultsForRerank(allResults)
 
 	ranked := deduplicated
@@ -382,7 +390,7 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 	}
 
 	// Enrich image info for search results (lazy-loaded from child image chunks)
-	if t.chunkService != nil && len(final) > 0 {
+	if !scoped && t.chunkService != nil && len(final) > 0 {
 		byTenant := make(map[uint64][]*types.SearchResult)
 		for _, r := range final {
 			tid := t.searchTargets.GetTenantIDForKB(r.KnowledgeBaseID)
@@ -400,7 +408,9 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 	if omitted > 0 {
 		result.Data["omitted_for_budget"] = omitted
 	}
-	t.attachContextImages(ctx, result, final[:len(final)-omitted])
+	if !scoped {
+		t.attachContextImages(ctx, result, final[:len(final)-omitted])
+	}
 	if len(searchFailures) > 0 {
 		result.Data["partial_failures"] = searchFailures
 	}
@@ -1074,7 +1084,9 @@ func (t *SearchKnowledgeTool) rerankResults(
 		ImageKeepScore:   reranking.ImageKeepScoreFor(vectorThreshold),
 	}
 	if t.knowledgeBaseService != nil {
-		opts.LoadImage = t.knowledgeBaseService.ReadChunkImage
+		if _, scoped := types.IMOriginalsFromContext(ctx); !scoped {
+			opts.LoadImage = t.knowledgeBaseService.ReadChunkImage
+		}
 		if ids := types.SearchResultKnowledgeBaseIDs(rows); len(ids) > 0 {
 			kbs, err := t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, ids)
 			if err != nil {

@@ -288,4 +288,6 @@ test('private access warnings and preview tools follow the current locale withou
     assert.equal(vm.overlap, 1)
   }
   assert.deepEqual(policy.knowledge_base_ids, ['missing'])
+  assert.equal(vm.baseNames(['actual']), 'actual')
+  assert.equal(vm.baseNames([]), '—')
 })

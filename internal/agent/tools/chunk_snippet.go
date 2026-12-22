@@ -215,6 +215,9 @@ func enrichChunkImageInfo(
 	tenantID uint64,
 	chunks []*types.Chunk,
 ) {
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		return
+	}
 	if len(chunks) == 0 || chunkRepo == nil {
 		return
 	}

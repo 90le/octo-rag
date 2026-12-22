@@ -187,6 +187,13 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			if err != nil {
 				return nil, im.ErrScopeDenied
 			}
+			open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, "", true)
+			if err != nil || (open != nil && !openAudience(open, msg.UserID, nil)) {
+				return nil, im.ErrScopeDenied
+			}
+			if open != nil {
+				p.KnowledgeIDs = open.KnowledgeIDs
+			}
 			var probeErr error
 			decision := p.Decision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
 				friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, msg.UserID, a.api.http)
@@ -213,6 +220,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				AllowSandboxSkills:  p.Tools.Skills,
 				Revision:            fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
 			}
+			applyOpen(result, open)
 			if !recheck {
 				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
 			}
@@ -237,16 +245,21 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			!stored.MemberQuestionsEnabled {
 			return nil, im.ErrScopeDenied
 		}
-		var members []struct {
-			UID      string          `json:"uid"`
-			Name     string          `json:"name"`
-			Robot    json.RawMessage `json:"robot"`
-			BotAdmin json.RawMessage `json:"bot_admin"`
-			Role     json.RawMessage `json:"role"`
+		open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, stored.ID, false)
+		if err != nil {
+			return nil, im.ErrScopeDenied
+		}
+		var members []groupMember
+		var memberOutput any = &members
+		if open != nil {
+			memberOutput = (*completeMembers)(&members)
 		}
 		path := "/v1/bot/groups/" + scope.Group
-		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, &members); err != nil {
+		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, memberOutput); err != nil {
 			return nil, membershipFailure(err, recheck)
+		}
+		if open != nil && !openAudience(open, msg.UserID, members) {
+			return nil, im.ErrScopeDenied
 		}
 		admitted := false
 		canManage := false
@@ -270,11 +283,16 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			return nil, im.ErrScopeDenied
 		}
 		if scope.Subarea != "" {
-			var childMembers []struct {
-				UID string `json:"uid"`
+			var childMembers []groupMember
+			var childOutput any = &childMembers
+			if open != nil {
+				childOutput = (*completeMembers)(&childMembers)
 			}
-			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); err != nil {
+			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, childOutput); err != nil {
 				return nil, membershipFailure(err, recheck)
+			}
+			if open != nil && !validOpenThread(open, members, childMembers) {
+				return nil, im.ErrScopeDenied
 			}
 			found := false
 			for _, member := range childMembers {
@@ -294,7 +312,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			}
 		}
 		bindings, err := octointegration.NewStore(db).Effective(ctx, tenant, stored.ID)
-		if err != nil || (len(bindings) == 0 && len(managed) == 0 && !allowEmptyKnowledge) {
+		if err != nil || (open == nil && len(bindings) == 0 && len(managed) == 0 && !allowEmptyKnowledge) {
 			return nil, im.ErrScopeDenied
 		}
 		// Names and metadata refresh timestamps are not permission changes.
@@ -314,6 +332,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		for _, binding := range bindings {
 			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)
 		}
+		applyOpen(out, open)
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {
 			if err := appendChildIssueScopes(ctx, db, tenant, account, &stored, out); err != nil {

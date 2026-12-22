@@ -32,7 +32,17 @@ func TestWorkspacePolicyMigrationFromV130(t *testing.T) {
 		require.NoError(t, err)
 		opts.SQLiteDBPath = candidate
 		opts.MigrationsDir = stageSQLiteMigrationsUpTo(t, 98)
-		checkWorkspaceUpgrade(t, "sqlite3://unused", opts, openSQLiteDB(t, candidate), 98)
+		priorOpen := openSQLiteDB(t, candidate)
+		checkWorkspaceUpgrade(t, "sqlite3://unused", opts, priorOpen, 98)
+		seedOpenConnection(t, priorOpen)
+		next := filepath.Join(dir, "open.db")
+		_, err = priorOpen.Exec("VACUUM INTO ?", next)
+		require.NoError(t, err)
+		opts.SQLiteDBPath = next
+		opts.MigrationsDir = stageSQLiteMigrationsUpTo(t, 99)
+		checkOpenUpgrade(t, "sqlite3://unused", opts, openSQLiteDB(t, next), 99)
+		assertWorkspaceState(t, priorOpen, 98)
+		require.False(t, sqliteTableExists(t, priorOpen, "octo_open_knowledge_files"))
 		assertWorkspaceState(t, old, 97)
 		require.False(t, sqliteTableExists(t, old, "workspace_policies"))
 	})
@@ -93,12 +103,47 @@ func testWorkspacePostgresUpgrade(t *testing.T) {
 	require.NoError(t, old.Close())
 	candidate := create(priorName+"_copy", priorName)
 	stage(182, 182)
-	checkWorkspaceUpgrade(t, candidate, opts, open(candidate), 182)
+	priorOpen := open(candidate)
+	checkWorkspaceUpgrade(t, candidate, opts, priorOpen, 182)
+	seedOpenConnection(t, priorOpen)
+	require.NoError(t, priorOpen.Close())
+	next := create(priorName+"_open", priorName+"_copy")
+	stage(183, 183)
+	checkOpenUpgrade(t, next, opts, open(next), 183)
+	untouched := open(candidate)
+	assertWorkspaceState(t, untouched, 182)
+	var unmodified bool
+	require.NoError(t, untouched.QueryRow("SELECT to_regclass('octo_open_knowledge_files') IS NULL").Scan(&unmodified))
+	require.True(t, unmodified)
 	prior := open(priorDSN)
 	assertWorkspaceState(t, prior, 181)
 	var absent bool
 	require.NoError(t, prior.QueryRow("SELECT to_regclass('workspace_policies') IS NULL").Scan(&absent))
 	require.True(t, absent)
+}
+
+func seedOpenConnection(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec("INSERT INTO octo_connections(tenant_id,account_id,token,updated_at) VALUES (7,'test','fixture',CURRENT_TIMESTAMP)")
+	require.NoError(t, err)
+}
+
+func checkOpenUpgrade(t *testing.T, dsn string, opts MigrationOptions, db *sql.DB, version int) {
+	t.Helper()
+	for range 2 {
+		require.NoError(t, RunMigrationsWithOptions(dsn, opts))
+		assertWorkspaceState(t, db, version)
+		var marker string
+		require.NoError(t, db.QueryRow("SELECT open_knowledge_revision FROM octo_connections WHERE tenant_id=7 AND account_id='test'").Scan(&marker))
+		require.Empty(t, marker)
+		var rows int
+		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM octo_open_knowledge_policies").Scan(&rows))
+		require.Zero(t, rows)
+		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM octo_open_knowledge_files").Scan(&rows))
+		require.Zero(t, rows)
+		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM workspace_policies WHERE tenant_id=7 AND revision=1").Scan(&rows))
+		require.Equal(t, 1, rows)
+	}
 }
 
 func seedPriorWorkspace(t *testing.T, db *sql.DB, version int) {
