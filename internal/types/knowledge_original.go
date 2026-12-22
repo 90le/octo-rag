@@ -2,6 +2,9 @@ package types
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"sync"
@@ -9,6 +12,22 @@ import (
 
 	"github.com/google/uuid"
 )
+
+// KnowledgeDistributionFingerprint pins publication decisions separately
+// from the content fingerprint used by the approval record itself.
+func KnowledgeDistributionFingerprint(k *Knowledge) string {
+	base := KnowledgeFingerprint(k)
+	if k.OctoLifecycle == nil {
+		return base
+	}
+	var life KnowledgeLifecycle
+	if json.Unmarshal([]byte(*k.OctoLifecycle), &life) != nil {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{base, life})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
 
 // KnowledgeOriginalRef is a server-side content identity, not a bearer grant.
 // Persist the immutable provenance only; resolving it always requires a live turn.

@@ -1438,7 +1438,7 @@ func (s *agentService) registerTools(
 		filtered := make([]string, 0, len(allowedTools))
 		dropped := make([]string, 0)
 		for _, t := range allowedTools {
-			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && !(t == tools.ToolListDocuments && types.OriginalCatalog(ctx) != nil) {
+			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && (t != tools.ToolListDocuments || types.OriginalCatalog(ctx) == nil) {
 				dropped = append(dropped, t)
 				continue
 			}

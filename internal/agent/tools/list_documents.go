@@ -118,6 +118,9 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 		return t.locateOriginal(ctx, kbID, keyword, *input.Original, page, pageSize)
 	}
 
+	if t.catalog != nil && !t.catalog.CanShowCandidates() {
+		return t.originalResult(originalMatch{Status: "continue_in_verified_dm"})
+	}
 	filtered, total, err := t.listScoped(ctx, kbID, keyword, page, pageSize)
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to list documents: %v", err)}, err
@@ -265,9 +268,13 @@ func (t *ListDocumentsTool) listScoped(
 		}
 	}
 	if len(tagIDs) > 0 {
-		tagged, _, err := listPage(types.KnowledgeListFilter{TagIDs: tagIDs}, 1, listDocumentsScopeCap)
+		tagged, taggedTotal, err := listPage(types.KnowledgeListFilter{TagIDs: tagIDs}, 1, listDocumentsScopeCap)
 		if err != nil {
 			return nil, 0, err
+		}
+		if pageSize == listDocumentsScopeCap && taggedTotal > int64(len(tagged)) {
+			// A truncated union is never sufficient to prove uniqueness or latest.
+			return nil, taggedTotal, nil
 		}
 		for _, k := range tagged {
 			if k != nil {

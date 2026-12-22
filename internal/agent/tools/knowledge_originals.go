@@ -84,7 +84,7 @@ func cleanOriginalLabel(s string) string {
 }
 
 func matchOriginal(k *types.Knowledge, f OriginalFilter) (originalCandidate, bool) {
-	c := originalCandidate{linkOnly: k.Type == "url" && k.FilePath == "", DocID: k.ID, Title: cleanOriginalLabel(k.Title), Source: k.Channel, Folder: cleanOriginalLabel(k.FolderPath), fingerprint: types.KnowledgeFingerprint(k)}
+	c := originalCandidate{linkOnly: k.Type == "url" && k.FilePath == "", DocID: k.ID, Title: cleanOriginalLabel(k.Title), Source: k.Channel, Folder: cleanOriginalLabel(k.FolderPath), fingerprint: types.KnowledgeDistributionFingerprint(k)}
 	var lifecycle types.KnowledgeLifecycle
 	if k.OctoLifecycle != nil && json.Unmarshal([]byte(*k.OctoLifecycle), &lifecycle) == nil {
 		c.Version = cleanOriginalLabel(lifecycle.Version)
@@ -159,6 +159,12 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 		}
 	}
 	if filter.Version == "latest" {
+		whole := slices.ContainsFunc(t.searchTargets, func(target *types.SearchTarget) bool {
+			return target != nil && target.KnowledgeBaseID == kbID && searchTargetIsWholeKB(target)
+		})
+		if filter.Document != "" || !whole || (len(rows) == 1 && rows[0].Version == "") {
+			return unavailable()
+		}
 		rows = latestOriginal(rows)
 	}
 	if len(rows) == 0 || t.catalog.Check(ctx) != nil {
@@ -175,7 +181,10 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 	}
 	reload := func(ctx context.Context) (*types.Knowledge, error) {
 		k, err := t.knowledgeService.GetKnowledgeByIDOnly(ctx, item.DocID)
-		if err != nil || !currentIMDocument(ctx, k) || k.KnowledgeBaseID != kbID || types.KnowledgeFingerprint(k) != item.fingerprint {
+		if err != nil || !currentIMDocument(ctx, k) || k.KnowledgeBaseID != kbID || types.KnowledgeDistributionFingerprint(k) != item.fingerprint {
+			return nil, types.ErrIncompleteRetrieval
+		}
+		if current, ok := matchOriginal(k, filter); !ok || current != item || !knowledgeMatchesKeyword(k, keyword) {
 			return nil, types.ErrIncompleteRetrieval
 		}
 		return authorizeLoadedKnowledge(ctx, t.searchTargets, k, t.knowledgeService)

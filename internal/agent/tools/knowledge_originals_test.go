@@ -69,6 +69,12 @@ func TestKnowledgeOriginalSelectionAndRevalidation(t *testing.T) {
 		return m
 	}
 	reader.group = true
+	ordinary, err := tool.Execute(ctx, json.RawMessage(`{"knowledge_base_id":"kb-1","keyword":"Deck"}`))
+	require.NoError(t, err)
+	require.Contains(t, ordinary.Output, "continue_in_verified_dm")
+	require.NotContains(t, ordinary.Output, "Deck")
+	require.NotContains(t, ordinary.Output, "doc-01")
+	require.NotContains(t, ordinary.Output, "auto")
 	group := lookup(OriginalFilter{}, 1)
 	require.Equal(t, "continue_in_verified_dm", group.Status)
 	require.Empty(t, group.Candidates)
@@ -93,6 +99,7 @@ func TestKnowledgeOriginalSelectionAndRevalidation(t *testing.T) {
 	latest := lookup(OriginalFilter{Version: "latest", Folder: "auto", Source: "catalog"}, 1)
 	require.NotEmpty(t, latest.Handle)
 	require.Equal(t, "doc-25", latest.Candidates[0].DocID)
+	require.Empty(t, lookup(OriginalFilter{Version: "latest", Document: "doc-01"}, 1).Handle)
 	old := lookup(OriginalFilter{Version: "v5"}, 1)
 	var out bytes.Buffer
 	ref, err := types.ResolveKnowledgeOriginal(ctx, old.Handle, &out)
@@ -103,6 +110,19 @@ func TestKnowledgeOriginalSelectionAndRevalidation(t *testing.T) {
 		_, err = types.ResolveKnowledgeOriginal(foreign, old.Handle, io.Discard)
 		require.Error(t, err)
 	}
+	approved := svc.docs["doc-05"].OctoLifecycle
+	var changed types.KnowledgeLifecycle
+	require.NoError(t, json.Unmarshal([]byte(*approved), &changed))
+	changed.SourceRef = "different"
+	changed.Version = "v6"
+	changed.Revision++
+	raw, err := json.Marshal(changed)
+	require.NoError(t, err)
+	swapped := string(raw)
+	svc.docs["doc-05"].OctoLifecycle = &swapped
+	_, err = types.ResolveKnowledgeOriginal(ctx, old.Handle, io.Discard)
+	require.Error(t, err, "approval-only change must invalidate a previously selected source")
+	svc.docs["doc-05"].OctoLifecycle = approved
 	svc.docs["doc-05"].EnableStatus = "disabled"
 	_, err = types.ResolveKnowledgeOriginal(ctx, old.Handle, io.Discard)
 	require.Error(t, err)
@@ -121,4 +141,49 @@ func TestKnowledgeOriginalLatestNeedsVersionRelationship(t *testing.T) {
 	require.Len(t, latestOriginal(rows), 2)
 	rows[1].Version = "2"
 	require.Len(t, latestOriginal(rows), 2)
+}
+
+func TestKnowledgeOriginalTruncatedMixedScopeNeverSelects(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
+	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "r1"), &originalReaderStub{})
+	tool := newListDocumentsFixture().ForOriginals(ctx)
+	svc := tool.knowledgeService.(*readDocKnowledgeService)
+	svc.docs = map[string]*types.Knowledge{}
+	svc.tags = map[string][]*types.KnowledgeTag{}
+	var rows []*types.Knowledge
+	for i := 0; i <= listDocumentsScopeCap; i++ {
+		k := &types.Knowledge{ID: fmt.Sprintf("doc-%d", i), Title: "Deck", TenantID: 7, KnowledgeBaseID: "kb-1", EnableStatus: "enabled", FolderPath: "other"}
+		if i == 0 || i == listDocumentsScopeCap {
+			k.FolderPath = "auto"
+		}
+		svc.docs[k.ID] = k
+		svc.tags[k.ID] = []*types.KnowledgeTag{testKnowledgeTag("tag")}
+		rows = append(rows, k)
+	}
+	svc.pages["kb-1"] = &types.PageResult{Data: rows}
+	tool.searchTargets = types.SearchTargets{
+		{Type: types.SearchTargetTypeKnowledge, KnowledgeBaseID: "kb-1", TenantID: 7, KnowledgeIDs: []string{"doc-0"}},
+		{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb-1", TenantID: 7, TagIDs: []string{"tag"}},
+	}
+	for _, version := range []string{"", "latest"} {
+		args, err := json.Marshal(ListDocumentsInput{KnowledgeBaseID: "kb-1", Original: &OriginalFilter{Folder: "auto", Version: version}})
+		require.NoError(t, err)
+		result, err := tool.Execute(ctx, args)
+		require.NoError(t, err)
+		require.Contains(t, result.Output, "narrow_query")
+		require.NotContains(t, result.Output, "original://")
+	}
+}
+
+func TestKnowledgeOriginalUnversionedNotLatest(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
+	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "r1"), &originalReaderStub{})
+	tool := newListDocumentsFixture().ForOriginals(ctx)
+	svc := tool.knowledgeService.(*readDocKnowledgeService)
+	k := svc.docs["doc-a"]
+	k.TenantID, k.EnableStatus = 7, "enabled"
+	result, err := tool.Execute(ctx, json.RawMessage(`{"knowledge_base_id":"kb-1","keyword":"Guide","original":{"version":"latest"}}`))
+	require.NoError(t, err)
+	require.Contains(t, result.Output, "unavailable")
+	require.NotContains(t, result.Output, "original://")
 }

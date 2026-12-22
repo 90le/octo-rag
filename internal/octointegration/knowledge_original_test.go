@@ -107,3 +107,29 @@ func TestKnowledgeOriginalRejectsUnownedLegacyPath(t *testing.T) {
 		require.False(t, trustedLegacySource(&types.Knowledge{TenantID: 1, ID: "doc", FileName: "f", FilePath: p}), p)
 	}
 }
+
+func TestKnowledgeOriginalProviderLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		allowed bool
+	}{
+		{"local://7/doc/x.pdf", true},
+		{"storage://backend/local://7/doc/x.pdf", true},
+		{"s3://bucket/prefix/7/doc/x", true},
+		{"cos://bucket/region/prefix/7/doc/x", true},
+		{"minio://bucket/7/doc/x", true},
+		{"local://7/exports/7/doc/x", false},
+		{"local://7/other/7/doc/x", false},
+		{"local://7/other/x", false},
+		{"minio://bucket/prefix/7/doc/x", false},
+		{"s3://bucket/7/other/7/doc/x", false},
+		{"s3://bucket/exports/7/doc/x", false},
+		{"cos://bucket/7/doc/x", false},
+		{"storage://backend/local://7/other/7/doc/x", false},
+		{"storage://../local://7/doc/x", false},
+		{"storage://backend/storage://other/local://7/doc/x", false},
+		{"storage://backend/local://8/doc/x", false},
+	} {
+		require.Equal(t, tc.allowed, trustedLegacySource(&types.Knowledge{TenantID: 7, ID: "doc", FileName: "x", FilePath: tc.path}), tc.path)
+	}
+}

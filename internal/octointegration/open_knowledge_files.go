@@ -74,7 +74,7 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 			if !types.IsCurrentReferenceDocument(&k) {
 				continue
 			}
-			f := OpenFile{KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, Revision: types.KnowledgeFingerprint(&k), Name: k.FileName}
+			f := OpenFile{KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, Revision: types.KnowledgeDistributionFingerprint(&k), Name: k.FileName}
 			if f.Name == "" {
 				f.Name = k.Title
 			}

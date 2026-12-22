@@ -9,17 +9,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	_ "image/gif"  // register the gif decoder for original media
+	_ "image/jpeg" // register the jpeg decoder for original media
+	_ "image/png"  // register the png decoder for original media
 	"io"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
-	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/bmp" // register the bmp decoder for original media
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -61,11 +62,32 @@ func trustedLegacySource(k *types.Knowledge) bool {
 		return false
 	}
 	switch provider {
-	case "local", "minio", "s3", "cos", "tos", "oss":
+	case "local", "minio", "s3", "cos", "tos", "oss", "ks3", "obs":
 	default:
 		return false
 	}
-	return strings.HasSuffix(path.Dir("/"+body), fmt.Sprintf("/%d/%s", k.TenantID, k.ID)) && path.Base(body) != ""
+	parts := strings.Split(body, "/")
+	tenantPos := len(parts) - 3
+	// Local and MinIO have fixed layouts. Cloud paths additionally allow
+	// a bucket + configured prefix (and a region for COS). Never reinterpret
+	// a second tenant after exports, a document directory or a numeric prefix.
+	if tenantPos < 0 || parts[tenantPos] != strconv.FormatUint(k.TenantID, 10) || parts[tenantPos+1] != k.ID {
+		return false
+	}
+	if provider == "local" && tenantPos != 0 || provider == "minio" && tenantPos != 1 || provider == "cos" && tenantPos < 2 || provider != "local" && tenantPos < 1 {
+		return false
+	}
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.EqualFold(part, "exports") || strings.TrimSpace(part) != part || strings.Contains(part, ":") {
+			return false
+		}
+		if i < tenantPos {
+			if _, err := strconv.ParseUint(part, 10, 64); err == nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type cancellableSource struct {
@@ -214,9 +236,9 @@ func extractSourceImage(src io.ReaderAt, size int64, index int) ([]byte, string,
 	if err != nil {
 		return nil, "", err
 	}
-	defer r.Close()
 	data, err := io.ReadAll(io.LimitReader(r, maxSourceImageBytes+1))
-	if err != nil || len(data) > maxSourceImageBytes {
+	closeErr := r.Close()
+	if err != nil || closeErr != nil || len(data) > maxSourceImageBytes {
 		return nil, "", ErrInvalid
 	}
 	_, format, err := image.DecodeConfig(bytes.NewReader(data))
