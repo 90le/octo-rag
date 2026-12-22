@@ -84,8 +84,17 @@ func (p officeProbeSession) SessionExists(_ context.Context, key SessionSandboxK
 // Only the administrative service admits this diagnostic. No interface for
 // dispatching tools or supplying a user-selected session is exposed.
 func (r *tenantSandboxResolver) ProbeIMOffice(ctx context.Context, tenant uint64, configID string, revalidate func(context.Context) error) (report OfficeProbeResult, err error) {
+	if types.IsIMSandboxTurn(ctx) {
+		return report, types.ErrIMSandboxDenied
+	}
+	return r.runOffice(ctx, tenant, configID, revalidate, nil)
+}
+
+// runOffice always allocates a private short-lived binding. Neither the
+// command nor the ephemeral sandbox grant escapes into the agent's context.
+func (r *tenantSandboxResolver) runOffice(ctx context.Context, tenant uint64, configID string, revalidate func(context.Context) error, pdf *officePDFJob) (report OfficeProbeResult, err error) {
 	imageID := getIMTrustedImage()
-	if tenant == 0 || configID == "" || types.IsIMSandboxTurn(ctx) || !imImageID.MatchString(imageID) || revalidate == nil || revalidate(ctx) != nil {
+	if tenant == 0 || configID == "" || !imImageID.MatchString(imageID) || revalidate == nil || revalidate(ctx) != nil {
 		return report, types.ErrIMSandboxDenied
 	}
 	sid := "office-check-" + uuid.NewString()
@@ -144,6 +153,9 @@ func (r *tenantSandboxResolver) ProbeIMOffice(ctx context.Context, tenant uint64
 	}
 	safe = WithIMExpectedSandbox(prepared, sid, id)
 	track(id, func(stop context.Context) error { return m.StopIMSession(stop, sid, id) })
+	if pdf != nil {
+		return report, pdf.run(safe, m, sid, id, imageID)
+	}
 	out, err := m.execIMRequest(safe, sid, id, RemoteExecRequest{Command: "/usr/local/bin/python3", Args: []string{"-I", "-B", "-c", officeProbeScript}, WorkDir: SessionWorkspaceRoot, Timeout: IMMaxCommandTime})
 	if err != nil {
 		return report, err

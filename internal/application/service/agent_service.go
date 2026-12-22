@@ -1438,7 +1438,7 @@ func (s *agentService) registerTools(
 		filtered := make([]string, 0, len(allowedTools))
 		dropped := make([]string, 0)
 		for _, t := range allowedTools {
-			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && (t != tools.ToolListDocuments || types.OriginalCatalog(ctx) == nil) {
+			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && (!documentToolSet[t] || types.OriginalCatalog(ctx) == nil) {
 				dropped = append(dropped, t)
 				continue
 			}
@@ -1489,7 +1489,7 @@ func (s *agentService) registerTools(
 			).WithContextImages(config.ChatModelSupportsVision).
 				WithImageResourceMetaLookup(newKBImageResourceMetaLookup(s.db, config.SearchTargets))
 		case tools.ToolReadDocument:
-			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets)
+			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolListDocuments:
 			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolQueryKnowledgeGraph:
