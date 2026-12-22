@@ -1927,8 +1927,14 @@
       }
     },
     "T0441": {
-      "status": "pending",
-      "next_action": "按 unified-skills.md 核对历史项目执行兼容。校验技能、模板、运行依赖与素材，验证升级、回退、缺失及撤权后旧项目的处理。E10、E11"
+      "status": "completed",
+      "pr": 834,
+      "commit": "ec5046eed2a738800d76a0f71e68a01c311491c6",
+      "evidence": {
+        "source": "核验历史技能、素材、模板、环境指纹和当前绑定。已授权非默认 IM 候选可重验，换版需明确确认和隔离副本核对，重复请求不再回放。",
+        "automation": "PR #834 候选 13b63b645ab033d76201d3af52b86b48154dca0d，9 项通过，包括 App 51061989251 和作用域 51061989266，覆盖移除候选、运行环境漂移、角色撤权及幂等。",
+        "isolated": "TestWorkspaceRuntimeHistory 在临时 SQLite 与文件对象上实测 im、im-managed、web 三条服务路径。身份和环境观测为测试注入，Web 真实观测接入另验，未启用真实渠道或项目自动编辑。"
+      }
     },
     "T0442": {
       "status": "pending",
