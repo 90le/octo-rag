@@ -1745,8 +1745,14 @@
       "next_action": "按 continuous-collaboration.md 核对运行与渠道分离。请求断开、卡片等待及渠道超时不取消内部任务，保留真实截止。A06、A07"
     },
     "T0424": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对错误归因与部分结果。保留原始首因、影响范围和剩余成果，取消与失败分别呈现。A08、A09"
+      "status": "completed",
+      "pr": 802,
+      "commit": "27d00340081c7fc900ecf7c2a22a064bd8c4b43d",
+      "evidence": {
+        "source": "A08/A09 区分首因与后续停止、系统中断与用户操作。复审后补管理员停止、过期父恢复、同消息保护与历史满额关闭。",
+        "automation": "候选 3f3baf78cb5ef4682464a7eb8a5f92edf90db099 本地 11/11、Swagger 公共字段精确契约，Frontend 51020744532 与 IM adapter 51020744219 通过。",
+        "isolated": "App 51020744248 的 Linux SQLite 和竞态检查通过，含冷热状态、有效成果保留、局部重试、失租与零余量停止。本地临时 SQLite 另复现并修复历史上限无法关闭。未验真实收件。"
+      }
     },
     "T0425": {
       "status": "pending",

@@ -24,6 +24,7 @@ func (p *progressCard) TeamProgressVisible() bool {
 // Runtime identifiers are useful for ordering while the turn is live, but
 // are not action tokens and must never appear in a group-visible payload.
 type teamProgress struct {
+	FirstIssue, StopReason  string `json:",omitempty"`
 	TaskID                  string
 	ShowNames, ShowTools    bool
 	Tasks                   []types.ChannelCollaborationTask
@@ -52,6 +53,8 @@ func newTeamProgress(cfg im.TeamProgressConfig, now time.Time) *teamProgress {
 }
 
 func (t *teamProgress) sanitize() {
+	t.FirstIssue = types.PublicTeamIssue(t.FirstIssue)
+	t.StopReason = types.PublicTeamIssue(t.StopReason)
 	for i, task := range t.Tasks {
 		task = task.Public(types.OctoTeamRoleLabel)
 		task.ID, task.RunID, task.Role = "", "", ""
@@ -111,6 +114,8 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 	revised := status.PlanRevision > t.PlanRevision
 	t.PlanRevision = status.PlanRevision
 	t.groupID, t.revision = status.GroupID, status.Revision
+	beforeIssue, beforeStop := t.FirstIssue, t.StopReason
+	t.FirstIssue, t.StopReason = status.FirstIssue, status.StopReason
 	prev := t.Tasks
 	t.Tasks = slices.Clone(status.Tasks)
 	t.sanitize()
@@ -118,7 +123,7 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 	if len(prev) == 0 || !im.NewTeamProgressView(t.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
 		p.history = slices.DeleteFunc(p.history, func(stage string) bool { return stage == "answer" })
 	}
-	if !revised && slices.Equal(prev, t.Tasks) {
+	if !revised && beforeIssue == t.FirstIssue && beforeStop == t.StopReason && slices.Equal(prev, t.Tasks) {
 		return false
 	}
 	p.notify()
@@ -196,7 +201,7 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 	data["title"] = t.title() + " · " + t.TaskID
 	total := len(view.Members)
 	heading, tone := teamStage(view, state)
-	detail := teamCounts(view, active)
+	detail := teamCounts(view, active) + im.TeamIncidentSummary(t.FirstIssue, t.StopReason)
 	if active {
 		data["statusLabel"], data["statusTone"], data["progressText"] = heading, tone, detail
 	} else if state == "completed" {

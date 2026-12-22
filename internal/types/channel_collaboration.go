@@ -27,6 +27,8 @@ type ChannelCollaboration struct {
 	ReportAttachments func(member string) MessageAttachments
 	Bind              func(ChannelCollaborationControl)
 	Progress          func(ChannelCollaborationStatus)
+	// RecordStop stores only an allowlisted reason in this turn, never a send capability.
+	RecordStop func(string)
 }
 
 // ChannelGoalRevision narrows an active turn. Only native, authenticated
@@ -48,6 +50,8 @@ type ChannelRunRef struct {
 // The channel must validate the actor, origin and replay key before dispatch.
 type ChannelCollaborationControl struct {
 	Stop func(context.Context) error
+	// AdminStop tags the already authorized channel action for audit only.
+	AdminStop func(context.Context) error
 	// Control is bound to the admitted parent. The runtime validates the
 	// task, run, allowed action and version again inside a single update.
 	Control    func(ctx context.Context, taskID, runID, action string, version int64) error
@@ -58,6 +62,8 @@ type ChannelCollaborationControl struct {
 // ChannelCollaborationStatus is the bounded public projection sent to channel
 // adapters. In particular it carries no model text, pricing or tool arguments.
 type ChannelCollaborationStatus struct {
+	FirstIssue   string `json:",omitempty"`
+	StopReason   string `json:",omitempty"`
 	GroupID      string
 	Revision     int64
 	PlanRevision int64
@@ -67,6 +73,7 @@ type ChannelCollaborationStatus struct {
 // ChannelCollaborationTask IDs are for coalescing updates, not for display.
 type ChannelCollaborationTask struct {
 	ID, RunID, Name, Role, Status, Phase, ToolName string
+	Failure                                        string `json:",omitempty"`
 	Started                                        bool
 	ControlVersion                                 int64  `json:"-"`
 	ControlAction                                  string `json:"-"`
@@ -75,6 +82,7 @@ type ChannelCollaborationTask struct {
 // Public drops model-generated names and descriptions. Resolve known planned
 // roles from the local catalogue rather than trusting the stored role string.
 func (t ChannelCollaborationTask) Public(label func(string) string) ChannelCollaborationTask {
+	t.Failure = PublicTeamIssue(t.Failure)
 	t.Role = ""
 	if label != nil {
 		t.Role = label(t.Name)
@@ -100,6 +108,16 @@ func (t ChannelCollaborationTask) Public(label func(string) string) ChannelColla
 		t.ToolName = ""
 	}
 	return t
+}
+
+// PublicTeamIssue never returns raw provider diagnostics to a channel.
+func PublicTeamIssue(code string) string {
+	switch code {
+	case "model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget", "user_stop", "admin_stop", "deadline", "lease_lost", "access_changed", "interrupted",
+		"task_budget", "budget_exhausted", "output_limit", "uncertain", "failed", "timed_out", "history_limit":
+		return code
+	}
+	return ""
 }
 
 type channelCollaborationKey struct{}

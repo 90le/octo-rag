@@ -189,12 +189,22 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 			return "任务正在结束，未重复停止。"
 		}
 		t.stopping = true
+		if t.status.StopReason == "" {
+			t.status.StopReason = "user_stop"
+			if !owner {
+				t.status.StopReason = "admin_stop"
+			}
+		}
 		t.mu.Unlock()
 		// Close admission for queued children before cancelling the parent.
 		// This works even while the runtime is still binding its callbacks.
 		defer t.cancel()
-		if control.Stop != nil {
-			if err := control.Stop(ctx); err != nil {
+		stop := control.Stop
+		if !owner && control.AdminStop != nil {
+			stop = control.AdminStop
+		}
+		if stop != nil {
+			if err := stop(ctx); err != nil {
 				logger.Warnf(ctx, "[IM] Child stop request failed, cancelling the parent turn")
 			}
 		}
@@ -281,6 +291,8 @@ func (b *octoExecutionBinding) rememberTeam(parent context.Context, r octoTeamRe
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
 	defer cancel()
 	r.Status.GroupID = ""
+	r.Status.FirstIssue = types.PublicTeamIssue(r.Status.FirstIssue)
+	r.Status.StopReason = types.PublicTeamIssue(r.Status.StopReason)
 	r.Status.Tasks = slices.Clone(r.Status.Tasks)
 	for i, task := range r.Status.Tasks {
 		task = task.Public(types.OctoTeamRoleLabel)

@@ -9,6 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTeamProgressKeepsFirstCauseAndSeparateStop(t *testing.T) {
+	status := types.ChannelCollaborationStatus{
+		FirstIssue: "lease_lost", StopReason: "user_stop", Tasks: []types.ChannelCollaborationTask{
+			{Status: "succeeded"}, {Status: "failed", Failure: "access_changed"}, {Status: "cancelled", Failure: "private"},
+		},
+	}
+	text := TeamProgressSummary("012345abcdef", status, OctoTeamPolicy{})
+	for _, s := range []string{"已完成 1/3", "执行权失效", "用户停止", "权限校验未通过"} {
+		require.Contains(t, text, s)
+	}
+	require.NotContains(t, text, "private")
+	require.Empty(t, TeamIncidentSummary("raw", "raw"))
+}
+
 func TestTeamProgressSummaryOnlyUsesCatalogAndFixedStages(t *testing.T) {
 	policy := DefaultOctoTeamPolicy()
 	status := types.ChannelCollaborationStatus{GroupID: "private-group", Tasks: []types.ChannelCollaborationTask{
