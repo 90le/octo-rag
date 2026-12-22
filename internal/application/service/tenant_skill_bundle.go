@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
+	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 )
 
 // ErrSkillBundleInvalid marks every rejection of an uploaded archive, so the
@@ -29,6 +30,7 @@ const (
 
 // SkillBundle is a validated, in-memory skill archive.
 type SkillBundle struct {
+	Runtime      *skillruntime.Declaration
 	Name         string
 	Version      string
 	Description  string
@@ -282,7 +284,12 @@ func skillBundleFromFiles(archive []byte, files map[string][]byte) (*SkillBundle
 		return nil, fmt.Errorf("%w: %v", ErrSkillBundleInvalid, err)
 	}
 
+	runtime, err := skillruntime.Parse(files)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrSkillBundleInvalid, err)
+	}
 	return &SkillBundle{
+		Runtime:             runtime,
 		Name:                skill.Name,
 		Version:             version,
 		Description:         skill.Description,

@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **技能运行依赖**　技能包可声明运行依赖和模板摘要，管理员可在目录版本接口查看各环境的兼容性验证状态。
+
 ## [1.3.0] - 2026-12-21
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.3.0) · [与 1.2.1 对比](https://github.com/90le/octo-rag/compare/v1.2.1...v1.3.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.3.0)
