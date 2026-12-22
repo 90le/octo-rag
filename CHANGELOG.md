@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **内部开放知识库**　Octo IM 管理员可预览并保存企业内部开放知识库的资料版本、员工名册和适用会话。普通员工在明确启用且身份核验通过的范围内使用已发布资料，不获得知识库维护权限。
+
 ## [1.3.0] - 2026-12-21
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.3.0) · [与 1.2.1 对比](https://github.com/90le/octo-rag/compare/v1.2.1...v1.3.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.3.0)
