@@ -1677,8 +1677,14 @@
       }
     },
     "T0419": {
-      "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对项目清单与不可变版本。复用文件与资源服务，分开 G24 原件引用、项目修订、文件版本、依赖、执行环境清单和交付引用。验证双库、摘要、缺失对象及跨生命周期引用保护。W06、W10、W12、W16、W17"
+      "status": "completed",
+      "pr": 818,
+      "commit": "38d75e6b6e14e4de5e83ba012851c640d895e4a2",
+      "evidence": {
+        "source": "W06/W10/W12/W16/W17 基础清单与不可变对象引用。核对物理归属、旧引用、消息版本和只读重查。独立复核 9c1d1a873e5e59c559cf5ea17c08e2b9c2189b7c。",
+        "automation": "本地 verify 11/11，Linux App 51037789527 通过；保留删除回归并加占用和检查失败拒删。",
+        "isolated": "App 51037789527 与 Compose 51037789751，临时双库 PG185/SQLite101、清单与资源竞争、错版和缺失对象回归。未启用跨轮项目加载和实际交付。"
+      }
     },
     "T0593": {
       "status": "pending",
@@ -1881,8 +1887,14 @@
       }
     },
     "T0440": {
-      "status": "pending",
-      "next_action": "按 unified-skills.md 核对环境推荐与安全选择。先验授权、用途及绑定，再从允许候选稳定选择。无匹配可诊断，无越权回退。E08、E09"
+      "status": "completed",
+      "pr": 821,
+      "commit": "ad0e8e9626a838553a9cdf2d39e7069bde6217b6",
+      "evidence": {
+        "source": "E08/E09，候选交集、实际授权、探测身份和已有绑定保护。独立复验 9b25c617f063d20ae9486df9af6dc520b6f7b5de。",
+        "automation": "verify、Swagger、模块检查以及 App 51036696232 通过。",
+        "isolated": "App 51036696232 与 IM adapter 51036696207 通过，含 SQLite 绑定竞争、非首选环境的正常收件到问答测试与撤权。正常入口使用模拟选择器和模型，未验真实 IM 平台。"
+      }
     },
     "T0441": {
       "status": "pending",
@@ -1935,8 +1947,14 @@
       }
     },
     "T0446": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对IM 原件直接投递。群聊和私聊明确意图免逐次审批，先实证目录、群成员和渠道能力，冻结内部目的地、版本与回执，禁止重制、误投和盲重试。K07、K08"
+      "status": "completed",
+      "pr": 820,
+      "commit": "ef8a21984a088e06d675a1c32c2b66b679920590",
+      "evidence": {
+        "source": "K07、K08 原件直接交付，入口只接受授权引用。复验同名消歧、内部目标重验、受限私发出站、原件与会话成品分权。候选 fc6ad7e3619286b3f15e6cb2d8fc17b29eed1a1c。",
+        "automation": "本机自检与权限测试，App 51037780833 全量及竞态通过。",
+        "isolated": "IM adapter 51037781049 强制核对模拟原生群消息、脚本模型、工具与上传字节、回执和否定请求，含无工具私发及适配器撤权对照。无真实外发。限小文件，不替代 U02 的大文件与端到端验收。"
+      }
     },
     "T0447": {
       "status": "pending",
