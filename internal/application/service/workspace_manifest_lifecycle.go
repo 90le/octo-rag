@@ -34,6 +34,18 @@ func (s *WorkspaceManifestStore) BindDelivery(ctx context.Context, scope Workspa
 			scope.SessionID, messageID, index).Take(&artifact).Error; err != nil || artifact.ContentHash != digest {
 			return ErrWorkspaceUnavailable
 		}
+		// Only exact revision members can be associated. Exported derivatives
+		// require a separate trusted provenance record before linking.
+		member := false
+		for _, file := range revision.Files {
+			if file.Resource == artifact.URL && file.SHA256 == artifact.ContentHash && file.Size == artifact.FileSize {
+				member = true
+				break
+			}
+		}
+		if !member || revision.TurnID != messageID {
+			return ErrWorkspaceConflict
+		}
 		revision.Delivery = &WorkspaceDeliveryRef{MessageID: messageID, ArtifactIndex: index, SHA256: digest}
 		if _, err = s.permit(ctx, tx, scope, "bind", revision); err != nil {
 			return err

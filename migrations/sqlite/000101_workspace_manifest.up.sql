@@ -30,6 +30,7 @@ CREATE TABLE octo_workspace_claims (
     file_id VARCHAR(128) NOT NULL,
     version_id VARCHAR(64) NOT NULL,
     resource_id VARCHAR(36) NOT NULL REFERENCES resources(id),
+    location_hash VARCHAR(64) NOT NULL,
     byte_size BIGINT NOT NULL CHECK (byte_size >= 0),
     PRIMARY KEY (revision_id, file_id),
     FOREIGN KEY (scope_key, revision_id) REFERENCES octo_workspace_revisions(scope_key, id)

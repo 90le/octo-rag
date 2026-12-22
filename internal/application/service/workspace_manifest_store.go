@@ -2,11 +2,9 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -38,8 +36,8 @@ type workspaceRevision struct {
 func (workspaceRevision) TableName() string { return "octo_workspace_revisions" }
 
 type workspaceClaim struct {
-	ScopeKey, RevisionID, FileID, VersionID, ResourceID string
-	ByteSize                                            int64
+	ScopeKey, RevisionID, FileID, VersionID, ResourceID, LocationHash string
+	ByteSize                                                          int64
 }
 
 func (workspaceClaim) TableName() string { return "octo_workspace_claims" }
@@ -78,7 +76,11 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 	identity, _ := json.Marshal(scope)
 	key := workspaceDigest(identity)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := s.permit(ctx, tx, scope, action, nil); err != nil {
+		gate := action
+		if action == "prepare" {
+			gate = "read"
+		}
+		if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
 			return err
 		}
 		if action == "commit" {
@@ -88,7 +90,7 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 			}
 		}
 		lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
-		if action != "read" {
+		if action != "read" && action != "prepare" {
 			if tx.Dialector.Name() == "sqlite" {
 				if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 					return err
@@ -97,17 +99,20 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 			lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var h workspaceHead
-		if err := lookup.Take(&h).Error; err != nil || h.IdentityJSON != string(identity) {
+		lookupErr := lookup.Take(&h).Error
+		if action == "prepare" && errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+			return fn(tx, workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)})
+		}
+		if lookupErr != nil || h.IdentityJSON != string(identity) {
 			return ErrWorkspaceUnavailable
 		}
 		return fn(tx, h)
 	})
 }
 
-// verifyObjects reads through the configured provider router, using only
-// tenant-scoped physical paths resolved from the trusted registry. Lock order
+// verifyObjects checks catalog metadata only, never provider I/O. Lock order
 // is independent of document order to avoid multi-project writer deadlocks.
-func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, m *WorkspaceManifest, write bool) (map[string]string, error) {
+func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, m *WorkspaceManifest, write bool) (map[string]workspaceObject, error) {
 	byRef := make(map[string]WorkspaceFile)
 	for _, f := range m.Files {
 		if old, ok := byRef[f.Resource]; ok && (old.Size != f.Size || old.SHA256 != f.SHA256) {
@@ -120,7 +125,7 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 		refs = append(refs, ref)
 	}
 	slices.Sort(refs)
-	ids := make(map[string]string, len(refs))
+	ids := make(map[string]workspaceObject, len(refs))
 	for _, ref := range refs {
 		f := byRef[ref]
 		handle, _ := types.ParseResourcePath(ref)
@@ -133,31 +138,21 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 			obj.Size != f.Size || obj.ContentHash != f.SHA256 || obj.PhysicalPath == "" {
 			return nil, ErrWorkspaceUnavailable
 		}
-		if _, nested := types.ParseResourcePath(obj.PhysicalPath); nested {
+		if !workspaceObjectLocation(tx, obj) {
 			return nil, ErrWorkspaceUnavailable
 		}
-		if !write {
+		if !write && m.RevisionID != "" {
 			var n int64
 			if err := tx.Model(&types.ResourceBinding{}).Where("resource_id = ? AND tenant_id = ? AND owner_type = ? AND owner_id = ?", obj.ID, scope.TenantID, types.ResourceOwnerWorkspaceRevision, m.RevisionID).Count(&n).Error; err != nil || n != 1 {
 				return nil, ErrWorkspaceUnavailable
 			}
 		}
-		reader, err := s.files.GetFile(ctx, obj.PhysicalPath)
-		if err != nil || reader == nil {
-			return nil, ErrWorkspaceUnavailable
-		}
-		h := sha256.New()
-		n, readErr := io.Copy(h, io.LimitReader(reader, obj.Size+1))
-		closeErr := reader.Close()
-		if readErr != nil || closeErr != nil || n != obj.Size || hex.EncodeToString(h.Sum(nil)) != obj.ContentHash {
-			return nil, ErrWorkspaceUnavailable
-		}
-		ids[ref] = obj.ID
+		ids[ref] = workspaceObject{obj.ID, obj.LocationHash, obj.PhysicalPath, obj.ContentHash, obj.Size}
 	}
 	return ids, nil
 }
 
-func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string) (*WorkspaceManifest, error) {
+func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
 	var row workspaceRevision
 	if id == "" || tx.Where("scope_key = ? AND id = ? AND retired_at IS NULL", h.ScopeKey, id).Take(&row).Error != nil {
 		return nil, ErrWorkspaceUnavailable
@@ -185,12 +180,15 @@ func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope Wo
 	}
 	for _, f := range m.Files {
 		c := byFile[f.FileID]
-		if c.VersionID != f.VersionID || c.ResourceID != ids[f.Resource] || c.ByteSize != f.Size {
+		if c.VersionID != f.VersionID || c.ResourceID != ids[f.Resource].ID || c.LocationHash != ids[f.Resource].LocationHash || c.ByteSize != f.Size {
 			return nil, ErrWorkspaceUnavailable
 		}
 	}
 	if _, err = s.permit(ctx, tx, scope, action, &m); err != nil {
 		return nil, err
+	}
+	if len(inventory) > 0 {
+		maps.Copy(inventory[0], ids)
 	}
 	return &m, nil
 }
@@ -199,16 +197,29 @@ func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope Wo
 // revision selects the current head. It never falls back from a missing version.
 func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope, id string) (*WorkspaceManifest, error) {
 	var result *WorkspaceManifest
-	err := s.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
-		if id == "" {
-			id = h.CurrentID
-		}
-		var err error
-		result, err = s.load(ctx, tx, scope, h, id, "read")
-		return err
-	})
-	if err != nil {
+	load := func(objects map[string]workspaceObject) error {
+		return s.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
+			if id == "" {
+				id = h.CurrentID
+			}
+			var err error
+			result, err = s.load(ctx, tx, scope, h, id, "read", objects)
+			return err
+		})
+	}
+	first := map[string]workspaceObject{}
+	if err := load(first); err != nil {
 		return nil, err
+	}
+	if err := s.verifyBytes(ctx, first); err != nil {
+		return nil, err
+	}
+	current := map[string]workspaceObject{}
+	if err := load(current); err != nil {
+		return nil, err
+	}
+	if !maps.Equal(first, current) {
+		return nil, ErrWorkspaceUnavailable
 	}
 	return result, nil
 }
@@ -225,19 +236,59 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 	}
 	digest := workspaceDigest(payload)
 	var result *WorkspaceManifest
-	err = s.within(ctx, scope, "commit", func(tx *gorm.DB, h workspaceHead) error {
-		var prior workspaceRevision
-		lookup := tx.Where("scope_key = ? AND operation_id = ?", h.ScopeKey, c.OperationID).Take(&prior).Error
-		if lookup == nil {
-			if prior.PayloadHash != digest {
-				return ErrWorkspaceConflict
-			}
-			existing, err := s.load(ctx, tx, scope, h, prior.ID, "read")
-			result = existing
+	var planned map[string]workspaceObject
+	reused := make(map[string]bool)
+	delta := make(map[string]workspaceObject)
+	err = s.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		prior, err := s.prior(ctx, tx, scope, h, c.OperationID, digest)
+		if err != nil || prior != nil {
+			result = prior
 			return err
 		}
-		if !errors.Is(lookup, gorm.ErrRecordNotFound) {
-			return lookup
+		if h.CurrentID != c.ExpectedRevision {
+			return ErrWorkspaceConflict
+		}
+		pending := &WorkspaceManifest{WorkspaceCommit: c}
+		decision, err := s.permit(ctx, tx, scope, "commit", pending)
+		if err != nil {
+			return err
+		}
+		planned, err = s.verifyObjects(ctx, tx, scope, pending, false)
+		if err != nil {
+			return err
+		}
+		var extra int64
+		for _, f := range c.Files {
+			if f.Size > decision.Limits["file_bytes"] {
+				return ErrWorkspaceUnavailable
+			}
+			protected, err := workspaceReusable(tx, h.ScopeKey, f, planned[f.Resource])
+			if err != nil {
+				return err
+			}
+			if protected {
+				reused[f.FileID] = true
+				continue
+			}
+			delta[f.Resource] = planned[f.Resource]
+			extra += f.Size
+		}
+		if extra > decision.Remaining {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
+	})
+	if err != nil || result != nil {
+		return result, err
+	}
+	if err = s.verifyBytes(ctx, delta); err != nil {
+		return nil, err
+	}
+	err = s.within(ctx, scope, "commit", func(tx *gorm.DB, h workspaceHead) error {
+		prior, err := s.prior(ctx, tx, scope, h, c.OperationID, digest)
+		if err != nil || prior != nil {
+			result = prior
+			return err
 		}
 		if h.CurrentID != c.ExpectedRevision {
 			return ErrWorkspaceConflict
@@ -256,25 +307,29 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		if err != nil {
 			return err
 		}
+		ids, err := s.verifyObjects(ctx, tx, scope, m, true)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(ids, planned) {
+			return ErrWorkspaceUnavailable
+		}
 		var extra int64
 		for _, f := range m.Files {
 			if f.Size > decision.Limits["file_bytes"] {
 				return ErrWorkspaceUnavailable
 			}
-			var n int64
-			if err = tx.Model(&workspaceClaim{}).Where("scope_key = ? AND file_id = ? AND version_id = ?", h.ScopeKey, f.FileID, f.VersionID).Limit(1).Count(&n).Error; err != nil {
-				return err
-			}
-			if n == 0 {
+			if reused[f.FileID] {
+				ok, err := workspaceReusable(tx, h.ScopeKey, f, ids[f.Resource])
+				if err != nil || !ok {
+					return ErrWorkspaceUnavailable
+				}
+			} else {
 				extra += f.Size
 			}
 		}
 		if extra > decision.Remaining {
 			return ErrWorkspaceUnavailable
-		}
-		ids, err := s.verifyObjects(ctx, tx, scope, m, true)
-		if err != nil {
-			return err
 		}
 		row := workspaceRevision{ID: m.RevisionID, ScopeKey: h.ScopeKey, SequenceNo: m.Sequence, OperationID: c.OperationID, PayloadHash: digest, ManifestJSON: string(payload), CreatedAt: m.CreatedAt}
 		if err = tx.Create(&row).Error; err != nil {
@@ -282,14 +337,14 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 		}
 		claims := make([]workspaceClaim, 0, len(c.Files))
 		for _, f := range m.Files {
-			claims = append(claims, workspaceClaim{ScopeKey: h.ScopeKey, RevisionID: m.RevisionID, FileID: f.FileID, VersionID: f.VersionID, ResourceID: ids[f.Resource], ByteSize: f.Size})
+			claims = append(claims, workspaceClaim{ScopeKey: h.ScopeKey, RevisionID: m.RevisionID, FileID: f.FileID, VersionID: f.VersionID, ResourceID: ids[f.Resource].ID, LocationHash: ids[f.Resource].LocationHash, ByteSize: f.Size})
 		}
 		if err = tx.CreateInBatches(claims, 100).Error; err != nil {
 			return err
 		}
 		repo := repository.NewResourceRepository(tx)
 		for _, resourceID := range ids {
-			if err = repo.CreateBinding(ctx, &types.ResourceBinding{TenantID: scope.TenantID, ResourceID: resourceID, OwnerType: types.ResourceOwnerWorkspaceRevision, OwnerID: m.RevisionID, Relation: types.ResourceRelationSourceFile}); err != nil {
+			if err = repo.CreateBinding(ctx, &types.ResourceBinding{TenantID: scope.TenantID, ResourceID: resourceID.ID, OwnerType: types.ResourceOwnerWorkspaceRevision, OwnerID: m.RevisionID, Relation: types.ResourceRelationSourceFile}); err != nil {
 				return err
 			}
 		}

@@ -3,10 +3,16 @@ package service
 import (
 	"bytes"
 	"context"
+	"io"
+	"mime/multipart"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -20,6 +26,20 @@ import (
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+type workspaceCountingStore struct {
+	interfaces.FileService
+	reads      atomic.Int64
+	beforeRead func()
+}
+
+func (s *workspaceCountingStore) GetFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	s.reads.Add(1)
+	if s.beforeRead != nil {
+		s.beforeRead()
+	}
+	return s.FileService.GetFile(ctx, path)
+}
 
 func TestWorkspaceManifestSQLite(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "workspace.db") + "?_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL"
@@ -77,14 +97,26 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	root := t.TempDir()
 	fs := filesvc.NewLocalFileService(root, "")
 	catalog := NewResourceCatalog(repository.NewResourceRepository(db))
-	storage := filesvc.NewResourceCatalogFileService(fs, catalog)
+	storage := &workspaceCountingStore{FileService: filesvc.NewResourceCatalogFileService(fs, catalog)}
 	policy := WorkspaceDecision{OwnerTenant: 7, CanRead: true, CanWrite: true, CanCleanup: true, CanRestoreHistory: true, Remaining: 32 << 20, Limits: map[string]int64{"file_bytes": 10 << 20}}
 	allow := func(_ context.Context, _ *gorm.DB, _ WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspaceDecision, error) {
 		return policy, nil
 	}
 	store := NewWorkspaceManifestStore(db, storage, allow)
 	makeFile := func(id, name string, data []byte) WorkspaceFile {
-		ref, err := storage.SaveBytes(ctx, data, 7, name, false)
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("file", name)
+		require.NoError(t, err)
+		_, err = part.Write(data)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		form, err := multipart.NewReader(&body, writer.Boundary()).ReadForm(128 << 10)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, form.RemoveAll()) }()
+		physical, err := fs.SaveFile(ctx, form.File["file"][0], 7, WorkspaceObjectDirectory)
+		require.NoError(t, err)
+		ref, err := catalog.Register(ctx, 7, physical, interfaces.ResourceRegistration{OriginalName: name, Size: int64(len(data)), ContentHash: workspaceDigest(data)})
 		require.NoError(t, err)
 		f := WorkspaceFile{FileID: id, Path: name, Kind: "document", Resource: ref, SHA256: workspaceDigest(data), Size: int64(len(data))}
 		f.VersionID = WorkspaceVersionID(f)
@@ -97,17 +129,24 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	a1.VersionID = WorkspaceVersionID(a1)
 	env := skillruntime.Environment{Tenant: 7, Channel: "web", ConfigID: "cfg", Image: "snapshot", NetworkFingerprint: "closed", StagingPolicy: "web-v1", Verifier: "v1"}
 	runtime := NewWorkspaceRuntime("author", workspaceDigest([]byte("skill")), "", env)
-	first := WorkspaceCommit{OperationID: "save1", Creator: "owner", TurnID: "message1", Files: []WorkspaceFile{a1, b1}, Runtime: &runtime}
+	first := WorkspaceCommit{OperationID: "save1", Creator: "owner", TurnID: "delivered", Files: []WorkspaceFile{a1, b1}, Runtime: &runtime}
 	_, err = NewWorkspaceManifestStore(db, storage, nil).Commit(ctx, scope, first)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	p1, err := store.Commit(ctx, scope, first)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, p1.Sequence)
+	require.EqualValues(t, 2, storage.reads.Load())
+	policy.CanWrite, policy.Remaining = false, 0
 	again, err := store.Commit(ctx, scope, first)
 	require.NoError(t, err)
 	require.Equal(t, p1.RevisionID, again.RevisionID)
 	require.Equal(t, first.Files, again.Files)
 	require.Equal(t, first.Runtime, again.Runtime)
+	require.EqualValues(t, 2, storage.reads.Load(), "read-only reconciliation must not fetch bytes")
+	policy.CanRead = false
+	_, err = store.Commit(ctx, scope, first)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	policy.CanRead, policy.CanWrite, policy.Remaining = true, true, 32<<20
 	bad := first
 	bad.TurnID = "other"
 	_, err = store.Commit(ctx, scope, bad)
@@ -149,7 +188,7 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	// have been written. All three must roll back together.
 	attempts := 0
 	fenced := NewWorkspaceManifestStore(db, storage, func(_ context.Context, _ *gorm.DB, _ WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
-		if action == "commit" && m != nil {
+		if action == "commit" && m != nil && m.RevisionID != "" {
 			attempts++
 			if attempts == 2 {
 				return WorkspaceDecision{}, ErrWorkspaceUnavailable
@@ -182,6 +221,12 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	require.NoError(t, err)
 	require.EqualValues(t, 2, p2.Sequence)
 	require.ErrorIs(t, store.BindDelivery(ctx, scope, p2.RevisionID, "delivered", 0, a1.SHA256), ErrWorkspaceConflict)
+	// A new slot is not proof that a P1 file belongs to P2.
+	require.NoError(t, db.Create(&types.MessageArtifactRecord{ID: uuid.NewString(), SessionID: scope.SessionID, MessageID: p2.TurnID, Position: 1, ContentHash: a1.SHA256, URL: a1.Resource, FileSize: a1.Size}).Error)
+	require.ErrorIs(t, store.BindDelivery(ctx, scope, p2.RevisionID, p2.TurnID, 1, a1.SHA256), ErrWorkspaceConflict)
+	otherFile := makeFile("other", "other.md", []byte("chart 2"))
+	require.NoError(t, db.Create(&types.MessageArtifactRecord{ID: uuid.NewString(), SessionID: scope.SessionID, MessageID: p2.TurnID, Position: 2, ContentHash: otherFile.SHA256, URL: otherFile.Resource, FileSize: otherFile.Size}).Error)
+	require.ErrorIs(t, store.BindDelivery(ctx, scope, p2.RevisionID, p2.TurnID, 2, otherFile.SHA256), ErrWorkspaceConflict)
 	stale := second
 	stale.OperationID = "lost-owner"
 	_, err = store.Commit(ctx, scope, stale)
@@ -227,8 +272,10 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	newer := write
 	newer.OperationID, newer.ExpectedRevision, newer.BaseRevision = "new", prior.RevisionID, prior.RevisionID
 	newer.Files = []WorkspaceFile{changed, extra}
+	storage.reads.Store(0)
 	_, err = store.Commit(ctx, usageScope, newer)
 	require.NoError(t, err)
+	require.EqualValues(t, 1, storage.reads.Load(), "reuse the still protected image, read only the new deck")
 	usage, err := store.Usage(ctx, usageScope)
 	require.NoError(t, err)
 	require.EqualValues(t, 19<<20, usage)
@@ -245,6 +292,73 @@ func testWorkspaceManifest(t *testing.T, dialect gorm.Dialector, migration strin
 	require.Error(t, storage.DeleteFile(ctx, large.Resource))
 	_, err = store.Read(ctx, fork, "")
 	require.NoError(t, err)
+
+	// All location checks must finish before any provider request.
+	original, err := catalog.Resolve(ctx, b1.Resource)
+	require.NoError(t, err)
+	goodPath := original.PhysicalPath
+	for _, badPath := range []string{
+		"local://8/workspace/x", "local://7/exports/x", "local://7/workspace/../x",
+		"local://7/workspace/%2e%2e", "local://7/workspace/ x", "local://7/workspace/x?file",
+		"storage://backend/storage://backend/local://7/workspace/x", "storage://foreign/local://7/workspace/x",
+	} {
+		require.NoError(t, db.Model(original).UpdateColumns(map[string]any{"physical_path": badPath, "location_hash": resourceLocationHash(badPath)}).Error)
+		storage.reads.Store(0)
+		_, err = store.Read(ctx, scope, p1.RevisionID)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable, badPath)
+		require.Zero(t, storage.reads.Load())
+	}
+	require.NoError(t, db.Model(original).UpdateColumns(map[string]any{"physical_path": goodPath, "location_hash": workspaceDigest(nil)}).Error)
+	_, err = store.Read(ctx, scope, p1.RevisionID)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.Zero(t, storage.reads.Load())
+
+	// Two independent connections publish different edits against one head.
+	raceScope := scope
+	raceScope.ProjectID = "race"
+	seed := makeFile("draft", "note.md", []byte("one"))
+	rootCommit := WorkspaceCommit{Creator: scope.Subject, OperationID: "seed", TurnID: "seed", Files: []WorkspaceFile{seed}}
+	base, err := store.Commit(ctx, raceScope, rootCommit)
+	require.NoError(t, err)
+	results := make(chan error, 2)
+	start := make(chan struct{})
+	for i, service := range []*WorkspaceManifestStore{store, recovered} {
+		update := rootCommit
+		update.OperationID = []string{"left", "right"}[i]
+		update.ExpectedRevision, update.BaseRevision = base.RevisionID, base.RevisionID
+		update.Files = []WorkspaceFile{makeFile("draft", "draft.md", []byte(update.OperationID))}
+		go func() { <-start; _, err := service.Commit(ctx, raceScope, update); results <- err }()
+	}
+	close(start)
+	left, right := <-results, <-results
+	require.True(t, (left == nil) != (right == nil), "exactly one head change: %v %v", left, right)
+	winner, err := store.Read(ctx, raceScope, "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, winner.Sequence)
+
+	// A competing delete can win before the attachment transaction. The
+	// metadata must be rechecked even if the staged bytes previously existed.
+	victim := makeFile("F", "pending.md", []byte("unpublished"))
+	raceScope.ProjectID = "delete-race"
+	rootCommit.Files = []WorkspaceFile{victim}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	busy := &workspaceCountingStore{FileService: storage.FileService, beforeRead: func() { close(entered); <-resume }}
+	pending := NewWorkspaceManifestStore(db, busy, allow)
+	go func() { _, err := pending.Commit(ctx, raceScope, rootCommit); results <- err }()
+	select {
+	case <-entered:
+	case err := <-results:
+		t.Fatalf("unexpected early commit: %v", err)
+	case <-time.After(10 * time.Second):
+		close(resume)
+		t.Fatal("provider read stalled")
+	}
+	deleteErr := storage.DeleteFile(ctx, victim.Resource)
+	close(resume)
+	require.NoError(t, deleteErr)
+	require.ErrorIs(t, <-results, ErrWorkspaceUnavailable)
+	_, err = store.Read(ctx, raceScope, "")
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 }
 
 func TestWorkspaceManifestRejectsUnsafeNames(t *testing.T) {

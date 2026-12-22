@@ -90,7 +90,7 @@ func testWorkspaceManifestMigration(t *testing.T, db *sql.DB, name string, pg bo
 	exec(script("up"))
 	exec("INSERT INTO octo_workspace_heads(scope_key,tenant_id,identity_json) VALUES ('s',7,'{}')")
 	exec("INSERT INTO octo_workspace_revisions VALUES ('r','s',1,'op','hash','{}',CURRENT_TIMESTAMP,NULL)")
-	exec("INSERT INTO octo_workspace_claims VALUES ('s','r','file','version','original',4)")
+	exec("INSERT INTO octo_workspace_claims VALUES ('s','r','file','version','original','hash',4)")
 	exec("INSERT INTO octo_workspace_deliveries VALUES ('s','r','message',0,'hash')")
 	exec("SAVEPOINT failed_action")
 	_, err = tx.Exec("INSERT INTO octo_workspace_revisions VALUES ('r2','s',2,'op','hash','{}',CURRENT_TIMESTAMP,NULL)")
