@@ -183,3 +183,20 @@ func octoManagementRevision(values ...any) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
+// checkPublishedWorkspaceSource keeps the Octo release tables and original
+// reader behind the existing integration adapter. The workspace checks the
+// caller first; the adapter then checks the exact release within the same tx.
+func checkPublishedWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.KnowledgeOriginalRef) bool {
+	var count int64
+	if tx.Model(&octointegration.OpenKnowledgePolicy{}).Where("tenant_id = ? AND revision = ?", ref.TenantID, ref.PolicyRevision).Count(&count).Error != nil || count != 1 {
+		return false
+	}
+	var approved octointegration.OpenFile
+	if tx.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_id = ?", ref.TenantID, ref.PolicyRevision, ref.KnowledgeID).Take(&approved).Error != nil ||
+		approved.Revision != ref.SourceRevision || approved.ResourceID != ref.ResourceID || approved.KnowledgeBaseID != ref.KnowledgeBaseID || approved.SHA256 != ref.SourceSHA256 {
+		return false
+	}
+	sha, err := octointegration.NewStore(tx).CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
+	return err == nil && sha == ref.SourceSHA256
+}

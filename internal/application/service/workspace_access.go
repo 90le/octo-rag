@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/octointegration"
+
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -117,7 +118,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 		}
 	case types.PrincipalIMUser:
 		native, ok := types.IMWorkspaceIdentityFromContext(ctx)
-		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || !workspaceID(native.Revision) || session.OwnerAuthSource != types.AuthSourceIM || !native.Delivery || native.SessionID != sessionID ||
+		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || strings.TrimSpace(native.Revision) == "" || session.OwnerAuthSource != types.AuthSourceIM || !native.Delivery || native.SessionID != sessionID ||
 			!workspaceID(native.MappingID) || native.TenantID != owner || pin.TenantID != owner ||
 			p.ID != fmt.Sprintf("%d:%s:octo:%s", owner, native.ConnectionID, native.Subject) {
 			return none, ErrWorkspaceUnavailable
@@ -155,7 +156,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 			return none, ErrWorkspaceUnavailable
 		}
 	}
-	identity, err := json.Marshal([]any{session.CreatedAt.UTC(), membership, agent.CreatedAt.UTC(), agent.TenantID})
+	identity, err := json.Marshal([]any{session.CreatedAt.UTC(), membership, agent.CreatedAt.UTC(), agent.TenantID, pin.TenantID, pin.ConfigID})
 	if err != nil {
 		return none, ErrWorkspaceUnavailable
 	}
@@ -169,6 +170,10 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 
 func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
 	var deny WorkspaceDecision
+	// Revalidation may involve an external membership source or another
+	// connection. Limit lock duration and fail closed if that service stalls.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	current, err := a.actor(ctx, tx, scope.ProjectID)
 	if err != nil || current.scope != scope {
 		return deny, ErrWorkspaceUnavailable
@@ -256,15 +261,5 @@ func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types
 	} else if a.pin.TenantID != a.scope.TenantID || a.agent.Config.KBSelectionMode != "all" && (a.agent.Config.KBSelectionMode != "selected" || !slices.Contains(a.agent.Config.KnowledgeBases, ref.KnowledgeBaseID)) {
 		return false
 	}
-	var count int64
-	if tx.Model(&octointegration.OpenKnowledgePolicy{}).Where("tenant_id = ? AND revision = ?", ref.TenantID, ref.PolicyRevision).Count(&count).Error != nil || count != 1 {
-		return false
-	}
-	var approved octointegration.OpenFile
-	if tx.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_id = ?", ref.TenantID, ref.PolicyRevision, ref.KnowledgeID).Take(&approved).Error != nil ||
-		approved.Revision != ref.SourceRevision || approved.ResourceID != ref.ResourceID || approved.KnowledgeBaseID != ref.KnowledgeBaseID || approved.SHA256 != ref.SourceSHA256 {
-		return false
-	}
-	sha, err := octointegration.NewStore(tx).CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
-	return err == nil && sha == ref.SourceSHA256
+	return checkPublishedWorkspaceSource(ctx, tx, ref)
 }

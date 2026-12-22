@@ -21,12 +21,14 @@ import (
 
 type workspaceTestShare struct {
 	agent *types.CustomAgent
+	role  types.TenantRole
 }
 
-func (s *workspaceTestShare) GetSharedAgentForTenant(_ context.Context, tenant uint64, _ types.TenantRole, id string, source ...uint64) (*types.CustomAgent, error) {
+func (s *workspaceTestShare) GetSharedAgentForTenant(_ context.Context, tenant uint64, role types.TenantRole, id string, source ...uint64) (*types.CustomAgent, error) {
 	if len(source) != 1 || source[0] != 8 || tenant != 7 || id != "agent" {
 		return nil, ErrWorkspaceUnavailable
 	}
+	s.role = role
 	return s.agent, nil
 }
 
@@ -102,6 +104,24 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(7), borrower.TenantID)
 	require.NotEqual(t, scope.Generation, borrower.Generation)
+	require.Equal(t, types.TenantRoleContributor, shares.role)
+	viewer := types.WithCaller(ctx, types.Caller{TenantID: 7, UserID: "operator", Role: types.TenantRoleViewer})
+	_, err = shared.permit(viewer, db, borrower, "commit", nil)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.Equal(t, types.TenantRoleViewer, shares.role)
+	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{ID: "new-cfg", TenantID: 8, Name: "office-v2", SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker"}}).Error)
+	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Update("sandbox_config_id", "new-cfg").Error)
+	shares.agent.Config.SandboxConfigID = "new-cfg"
+	another := func(c context.Context, tx *gorm.DB, sc WorkspaceScope, action string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		limits, err := lender(c, tx, sc, action, m)
+		limits.Pin.ConfigID = "new-cfg"
+		return limits, err
+	}
+	_, moved, err := OpenWorkspaceProject(ctx, db, files, "project", shares, another)
+	require.NoError(t, err)
+	require.NotEqual(t, borrower.Generation, moved.Generation)
+	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", "web-session").Update("sandbox_config_id", "cfg").Error)
+	shares.agent.Config.SandboxConfigID = "cfg"
 	shares.agent = nil
 	_, err = shared.permit(ctx, db, borrower, "read", nil)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
@@ -150,6 +170,10 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 }
 
 func TestWorkspaceAccessOriginalRevocation(t *testing.T) {
+	previous := &WorkspaceManifest{WorkspaceCommit: WorkspaceCommit{Runtime: &WorkspaceRuntime{SkillID: "A", BundleSHA256: workspaceDigest([]byte("a"))}}}
+	require.False(t, retainsWorkspaceOrigins(previous, WorkspaceCommit{Runtime: &WorkspaceRuntime{SkillID: "B", BundleSHA256: workspaceDigest([]byte("b"))}}))
+	require.False(t, retainsWorkspaceOrigins(previous, WorkspaceCommit{}))
+	require.True(t, retainsWorkspaceOrigins(previous, previous.WorkspaceCommit))
 	db, ctx, _, admit := workspaceAccessFixture(t)
 	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &octointegration.OpenKnowledgePolicy{}))
 	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id TEXT,tenant_id BIGINT,type TEXT,is_temporary BOOLEAN,deleted_at DATETIME)").Error)

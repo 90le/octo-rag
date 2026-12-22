@@ -25,7 +25,9 @@ func retainsWorkspaceOrigins(base *WorkspaceManifest, next WorkspaceCommit) bool
 			}
 		}
 	}
-	if base.Runtime != nil && next.Runtime == nil {
+	// A different runtime requires an explicit migration that can prove the
+	// complete upstream skill lineage. A version replacement cannot drop it.
+	if base.Runtime != nil && (next.Runtime == nil || *base.Runtime != *next.Runtime) {
 		return false
 	}
 	return true
