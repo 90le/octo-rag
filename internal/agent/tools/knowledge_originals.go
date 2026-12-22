@@ -88,7 +88,7 @@ func matchOriginal(k *types.Knowledge, f OriginalFilter) (originalCandidate, boo
 	var lifecycle types.KnowledgeLifecycle
 	if k.OctoLifecycle != nil && json.Unmarshal([]byte(*k.OctoLifecycle), &lifecycle) == nil {
 		c.Version = cleanOriginalLabel(lifecycle.Version)
-		if lifecycle.SourceRef != "" {
+		if strings.TrimSpace(lifecycle.SourceRef) != "" && strings.TrimSpace(lifecycle.Product) != "" && c.Version == lifecycle.Version {
 			c.series = lifecycle.Product + "\x00" + lifecycle.SourceRef
 		}
 	} else if k.IsManual() {
@@ -105,14 +105,18 @@ func matchOriginal(k *types.Knowledge, f OriginalFilter) (originalCandidate, boo
 // Across separate documents compare only explicitly related, published
 // semantic versions. Updated-at and relevance never establish a version.
 func latestOriginal(rows []originalCandidate) []originalCandidate {
-	if len(rows) <= 1 || rows[0].series == "" {
-		return rows
-	}
 	var latest []originalCandidate
 	var best string
 	for _, r := range rows {
-		version := "v" + strings.TrimPrefix(strings.ToLower(r.Version), "v")
-		if r.series != rows[0].series || !semver.IsValid(version) {
+		version := r.Version
+		if strings.HasPrefix(version, "v") || strings.HasPrefix(version, "V") {
+			version = version[1:]
+		}
+		version = "v" + version
+		if r.series == "" || r.series != rows[0].series || !semver.IsValid(version) {
+			if len(rows) == 1 {
+				return nil
+			}
 			return rows
 		}
 		switch semver.Compare(version, best) {
@@ -162,7 +166,7 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 		whole := slices.ContainsFunc(t.searchTargets, func(target *types.SearchTarget) bool {
 			return target != nil && target.KnowledgeBaseID == kbID && searchTargetIsWholeKB(target)
 		})
-		if filter.Document != "" || !whole || (len(rows) == 1 && rows[0].Version == "") {
+		if filter.Document != "" || !whole {
 			return unavailable()
 		}
 		rows = latestOriginal(rows)

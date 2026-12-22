@@ -187,3 +187,45 @@ func TestKnowledgeOriginalUnversionedNotLatest(t *testing.T) {
 	require.Contains(t, result.Output, "unavailable")
 	require.NotContains(t, result.Output, "original://")
 }
+
+func TestKnowledgeOriginalSingletonNeedsReviewedVersionForLatest(t *testing.T) {
+	for _, tc := range []struct {
+		version  string
+		manual   bool
+		canOrder bool
+	}{
+		{"内部试行", false, false}, {"current", false, false}, {"3", true, false}, {"v3.2.1", false, true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
+			ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "r1"), &originalReaderStub{})
+			tool := newListDocumentsFixture().ForOriginals(ctx)
+			svc := tool.knowledgeService.(*readDocKnowledgeService)
+			k := svc.docs["doc-a"]
+			k.TenantID, k.EnableStatus = 7, "enabled"
+			if tc.manual {
+				k.Type = types.KnowledgeTypeManual
+				k.Metadata = types.JSON(`{"status":"publish","version":3,"content":"text"}`)
+			} else {
+				now := time.Now().UTC()
+				life := types.KnowledgeLifecycle{Product: "auto", SourceRef: "catalog", Version: tc.version, State: "approved", Revision: 1, Fingerprint: types.KnowledgeFingerprint(k), Owner: "dept", SubmittedBy: "a", ReviewedBy: "b", ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour), ReviewedAt: now}
+				b, err := json.Marshal(life)
+				require.NoError(t, err)
+				raw := string(b)
+				k.OctoLifecycle = &raw
+			}
+			selectBy := func(f OriginalFilter) string {
+				args, err := json.Marshal(ListDocumentsInput{KnowledgeBaseID: "kb-1", Keyword: "Guide", Original: &f})
+				require.NoError(t, err)
+				result, err := tool.Execute(ctx, args)
+				require.NoError(t, err)
+				var m originalMatch
+				require.NoError(t, json.Unmarshal([]byte(result.Output), &m))
+				return m.Handle
+			}
+			require.NotEmpty(t, selectBy(OriginalFilter{Version: tc.version}))
+			require.NotEmpty(t, selectBy(OriginalFilter{Document: k.ID}))
+			require.Equal(t, tc.canOrder, selectBy(OriginalFilter{Version: "latest"}) != "")
+		})
+	}
+}
