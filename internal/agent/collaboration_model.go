@@ -15,7 +15,7 @@ import (
 // SetModelBudget binds only the model selected and approved by the server.
 // A planner shares the budget but is not itself the entry.
 func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
-	if b != nil && (!entry || !b.Solo()) && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
+	if b != nil && !b.ChannelOnly() && (!entry || !b.Solo()) && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
 		// Do not mutate a stored or inherited configuration.
 		cfg := *e.config
 		cfg.MaxIterations = collaboration.MaxTeamModelCalls
@@ -70,11 +70,11 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 	if budget == nil {
 		return m.summaryDelegate.ChatStream(ctx, messages, opts)
 	}
-	if (!e.modelBudgetEntry || !budget.Solo()) && e.modelCalls >= e.teamIterationLimit() {
+	if !budget.ChannelOnly() && (!e.modelBudgetEntry || !budget.Solo()) && e.modelCalls >= e.teamIterationLimit() {
 		return nil, collaboration.ErrModelBudget
 	}
 	model := e.chatModel
-	id, err := budget.ReserveContext(ctx, model.GetModelID(), e.modelBudgetEntry)
+	id, err := e.reserveModel(ctx, model, e.modelBudgetEntry)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +112,17 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 	return out, nil
 }
 
+func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry bool) (int, error) {
+	var bound int64
+	if e.config != nil {
+		bound = e.config.ModelTokenBound
+	}
+	if alt, ok := model.(interface{ TeamTokenBound() int64 }); ok {
+		bound = alt.TeamTokenBound()
+	}
+	return e.modelBudget.ReserveBound(ctx, model.GetModelID(), entry, bound)
+}
+
 func (e *AgentEngine) teamIterationLimit() int {
 	if e.config == nil {
 		return 0
@@ -132,8 +143,8 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 	// A Web or optional entry is still a single agent until it delegates.
 	// Keep its normal overflow/protocol/retry handling and iteration limit;
 	// each actual provider start, including a retry, still consumes a slot.
-	if e.modelBudgetEntry && e.modelBudget.Solo() {
-		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), true)
+	if e.modelBudget.ChannelOnly() || (e.modelBudgetEntry && e.modelBudget.Solo()) {
+		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -157,7 +168,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}
-		id, err := e.modelBudget.ReserveContext(ctx, e.chatModel.GetModelID(), e.modelBudgetEntry)
+		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -182,6 +193,12 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 			model, checkErr := resolve(ctx)
 			if checkErr != nil || model == nil {
 				return nil, 0, collaboration.ErrScope
+			}
+			// A replacement never inherits the original provider's bound.
+			if e.config != nil {
+				cfg := *e.config
+				cfg.ModelTokenBound = 0
+				e.config = &cfg
 			}
 			e.chatModel = model
 			continue

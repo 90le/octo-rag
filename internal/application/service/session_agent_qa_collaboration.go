@@ -136,7 +136,9 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 	return turn.Members != nil ||
 		(turn.Mode == types.CollaborationModeRequired && stored.Mode != types.CollaborationModeRequired) ||
 		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
-		turn.TimeoutSeconds > timeout || turn.MaxConcurrency > concurrency
+		turn.TimeoutSeconds > timeout || turn.MaxConcurrency > concurrency ||
+		(stored.ModelCallLimit > 0 && turn.ModelCallLimit > stored.ModelCallLimit) ||
+		(stored.TokenLimit > 0 && turn.TokenLimit > stored.TokenLimit)
 }
 
 // resolveTurnCollaboration never trusts a request body as proof of a channel
@@ -179,11 +181,12 @@ func automationCollaboration(stored, turn *types.CollaborationConfig) (*types.Co
 	if err != nil || policy == nil || policy.Mode == types.CollaborationModeOff {
 		return policy, err
 	}
-	if policy.TimeoutSeconds == 0 && policy.MaxConcurrency == 0 {
+	if policy.TimeoutSeconds == 0 && policy.MaxConcurrency == 0 && policy.TokenLimit == 0 && policy.ModelCallLimit == 0 {
 		return nil, nil
 	}
 	return &types.CollaborationConfig{
 		Mode: types.CollaborationModeAuto, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
+		ModelCallLimit: policy.ModelCallLimit, TokenLimit: policy.TokenLimit, PolicyOrigin: policy.PolicyOrigin,
 	}, nil
 }
 
@@ -213,11 +216,26 @@ func mergeTurnCollaboration(stored, turn *types.CollaborationConfig) (*types.Col
 		return nil, err
 	}
 	if stored == nil {
-		return turn.Clone(), nil
+		effective := turn.Clone()
+		if effective != nil && (effective.ModelCallLimit > 0 || effective.TokenLimit > 0) {
+			effective.PolicyOrigin = "turn"
+		}
+		return effective, nil
 	}
 	effective := stored.Clone()
+	if stored.TokenLimit > 0 || stored.ModelCallLimit > 0 {
+		effective.PolicyOrigin = "agent"
+	}
 	if turn == nil {
 		return effective, nil
+	}
+	if n := turn.ModelCallLimit; n > 0 && (effective.ModelCallLimit == 0 || n < effective.ModelCallLimit) {
+		effective.ModelCallLimit = n
+		effective.PolicyOrigin = "agent+turn"
+	}
+	if n := turn.TokenLimit; n > 0 && (effective.TokenLimit == 0 || n < effective.TokenLimit) {
+		effective.TokenLimit = n
+		effective.PolicyOrigin = "agent+turn"
 	}
 	if turn.Mode != "" {
 		effective.Mode = turn.Mode

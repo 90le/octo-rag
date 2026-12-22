@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 改进
+
+- **协作用量**　协作任务按负责人策略统一核算模型调用和 Token，重试、换模及恢复沿用原任务的用量。
+
 ## [1.3.0] - 2026-12-21
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.3.0) · [与 1.2.1 对比](https://github.com/90le/octo-rag/compare/v1.2.1...v1.3.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.3.0)

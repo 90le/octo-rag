@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -35,6 +37,8 @@ var ErrModelBudget = errors.New("collaboration model call budget exhausted")
 type ModelBudget struct {
 	parent   *Binding
 	web      bool
+	channel  bool
+	tickets  sync.Map
 	reserved int
 	optional bool
 	engaged  atomic.Bool
@@ -45,9 +49,11 @@ type ModelBudget struct {
 
 // ModelAttempt is private accounting. Missing provider usage is unknown.
 type ModelAttempt struct {
-	ModelID  string
-	Usage    *Usage
-	Finished bool
+	Ticket         string `json:",omitempty"`
+	ReservedTokens int64  `json:",omitempty"`
+	ModelID        string
+	Usage          *Usage
+	Finished       bool
 }
 
 // NewModelBudget creates a shared in-memory limit for an ephemeral turn.
@@ -142,23 +148,16 @@ func (b *ModelBudget) authorize(g *Group, entry bool) error {
 	if b.web && (g.LocalOwner != "" || g.FixedTeam != nil) {
 		return ErrScope
 	}
+	if b.channel && (!p.Runtime.IsLocal(g) || g.FixedTeam != nil || (p.Child == nil && !entry)) {
+		return ErrScope
+	}
 	if p.Child != nil {
-		if !b.web || entry {
-			return ErrScope
-		}
-		m, err := p.Runtime.ownedMember(g, *p.Child)
-		if err != nil {
-			return err
-		}
-		if current(m).Paused {
-			return ErrConflict
-		}
-		return nil
+		return b.authorizeMember(g, entry)
 	}
 	if p.ParentOwner == "" || p.ParentOwner != g.ParentOwner || !time.Now().Before(g.ParentLease) {
 		return ErrConflict
 	}
-	if !b.web && g.FixedTeam == nil && (!b.optional || !entry || !p.Runtime.IsLocal(g)) {
+	if !b.channel && !b.web && g.FixedTeam == nil && (!b.optional || !entry || !p.Runtime.IsLocal(g)) {
 		return ErrScope
 	}
 	return nil
@@ -167,29 +166,42 @@ func (b *ModelBudget) authorize(g *Group, entry bool) error {
 // ReserveContext commits the slot before contacting the provider. Interrupted
 // calls stay charged even when the previous process never recorded usage.
 func (b *ModelBudget) ReserveContext(ctx context.Context, modelID string, entry bool) (int, error) {
+	return b.ReserveBound(ctx, modelID, entry, 0)
+}
+
+// ReserveBound charges one provider start, including retries and summaries.
+func (b *ModelBudget) ReserveBound(ctx context.Context, modelID string, entry bool, bound int64) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	if p := b.parent; p != nil {
 		var id int
 		var engaged bool
+		ticket := uuid.NewString()
 		err := p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
 			if err := b.authorize(g, entry); err != nil {
 				return err
 			}
 			engaged = g.FixedTeam != nil || currentTurnMemberCount(g) > 0
-			g.tightenModelBudget(b.limit, b.reserved)
-			limit, attempts := g.modelLedger()
-			id = len(*attempts) + 1
-			if id > limit || (!entry && id > limit-g.EntryReserve) {
-				return ErrModelBudget
+			if b.channel {
+				if g.ModelAccount == nil {
+					g.ModelAccount = &ModelAccount{}
+				}
+			} else {
+				g.tightenModelBudget(b.limit, b.reserved)
 			}
-			*attempts = append(*attempts, ModelAttempt{ModelID: modelID})
+			if err := g.admitModel(entry, bound); err != nil {
+				return err
+			}
+			_, attempts := g.modelLedger()
+			id = g.ModelSettled.Calls + len(*attempts) + 1
+			*attempts = append(*attempts, ModelAttempt{ModelID: modelID, ReservedTokens: bound, Ticket: ticket})
 			return nil
 		})
 		if err != nil {
 			return 0, err
 		}
+		b.tickets.Store(id, ticket)
 		if engaged {
 			b.engaged.Store(true)
 		}
@@ -211,16 +223,30 @@ func (b *ModelBudget) Settle(id int, usage *types.TokenUsage) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		// A failed settlement leaves the charge in place with unknown usage.
-		_ = p.Runtime.Store.changeRuntime(p.Context(ctx), p.Scope, func(g *Group) error {
-			if err := b.authorize(g, p.Child == nil); err != nil {
-				return err
-			}
+		// After lease loss, allow only the holder of this exact outstanding
+		// reservation to record its usage. No new work or authority is granted.
+		ticket, ok := b.tickets.LoadAndDelete(id)
+		if !ok {
+			return
+		}
+		_ = p.Runtime.Store.changeRuntime(ctx, p.Scope, func(g *Group) error {
 			_, attempts := g.modelLedger()
-			if attempts == nil || id < 1 || id > len(*attempts) || (*attempts)[id-1].Finished {
-				return ErrConflict
+			if attempts != nil {
+				for i := range *attempts {
+					attempt := &(*attempts)[i]
+					if attempt.Ticket != ticket || attempt.Finished {
+						continue
+					}
+					attempt.Ticket = ""
+					settleAttempt(attempt, usage)
+					if b.channel {
+						g.ModelSettled.absorb(*attempt)
+						*attempts = append((*attempts)[:i], (*attempts)[i+1:]...)
+					}
+					return nil
+				}
 			}
-			settleAttempt(&(*attempts)[id-1], usage)
-			return nil
+			return ErrConflict
 		})
 		return
 	}

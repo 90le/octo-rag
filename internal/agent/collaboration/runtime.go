@@ -798,7 +798,9 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				copyMember := *m
 				copyMember.Runs = nil
 				copyMember.Mail = nil
-				work = append(work, Work{s, copyMember, *v})
+				claimed := *v
+				claimed.claimParent = g.ParentOwner
+				work = append(work, Work{s, copyMember, claimed})
 			}
 			settle(g)
 			return nil

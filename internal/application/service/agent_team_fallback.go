@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent"
@@ -9,6 +10,29 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// Use only server-declared provider limits. Estimated prompt token counts,
+// agent preferences and guessed context windows are not safe reservations.
+func teamTokenBound(m *types.Model) int64 {
+	if m == nil || m.Parameters.ContextWindow <= 0 || m.Parameters.MaxOutputTokens <= 0 {
+		return 0
+	}
+	input, output := int64(m.Parameters.ContextWindow), int64(m.Parameters.MaxOutputTokens)
+	if input > math.MaxInt64-output {
+		return 0
+	}
+	return input + output
+}
+
+type (
+	fallbackClient      = chat.Chat
+	boundedTeamFallback struct {
+		fallbackClient
+		bound int64
+	}
+)
+
+func (m boundedTeamFallback) TeamTokenBound() int64 { return m.bound }
 
 // Only explicit workspace approvals, on the same gateway and with a declared
 // equivalent tool contract. No discovery or fallback to an arbitrary default.
@@ -69,7 +93,7 @@ func teamFallbacks(ctx context.Context, s *sessionService, id string, check func
 			if err != nil || client == nil || client.GetModelID() != next || !equivalentTeamModel(tenant, current, info) || info.ID != next || !b.Equal(info.UpdatedAt) || check(ctx) != nil {
 				return nil, collaboration.ErrScope
 			}
-			return client, nil
+			return boundedTeamFallback{fallbackClient: client, bound: teamTokenBound(info)}, nil
 		})
 	}
 	return result
