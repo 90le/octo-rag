@@ -118,6 +118,7 @@ func (s *TenantSkillService) WithSkillRuntimeObservation(source SkillRuntimeObse
 	return s
 }
 
+// SkillRuntimeTarget pairs a channel and installed environment with their assessment.
 type SkillRuntimeTarget struct {
 	ConfigID      string                `json:"sandbox_config_id"`
 	Channel       string                `json:"channel"`

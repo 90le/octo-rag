@@ -18,9 +18,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Manifest names the optional declaration at the root of the skill archive.
 const Manifest = "octo-runtime.json"
 
 var (
+	// ErrInvalid rejects a malformed or unsafe runtime declaration.
 	ErrInvalid = errors.New("invalid octo-runtime.json declaration")
 	identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}$`)
 	digest     = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -35,6 +37,7 @@ type Requirement struct {
 	Max  string `json:"max,omitempty" yaml:"max"`
 }
 
+// Declaration describes the capabilities and templates required by one skill version.
 type Declaration struct {
 	Platforms []string          `json:"platforms" yaml:"platforms"`
 	Offline   *bool             `json:"offline" yaml:"offline"`
@@ -108,6 +111,7 @@ type Environment struct {
 	Capabilities map[string]string
 }
 
+// Fingerprint binds probe results to an immutable execution environment.
 func (env Environment) Fingerprint() string {
 	if env.Tenant == 0 || (env.Channel != "octo-im" && env.Channel != "web") ||
 		env.ConfigID == "" || env.Image == "" || env.NetworkFingerprint == "" || env.StagingPolicy == "" ||
@@ -132,10 +136,12 @@ type Evidence struct {
 	Passed                             bool
 }
 
+// Access represents independently verified permissions for this operation.
 type Access struct {
 	Read, Execute, Deliver bool
 }
 
+// Decision reports compatibility separately from runtime and delivery permissions.
 type Decision struct {
 	Status      string     `json:"status"`
 	Reason      string     `json:"reason,omitempty"`
