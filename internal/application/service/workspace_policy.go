@@ -16,7 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// A nil setting inherits. An explicit zero quota is never unlimited.
+// WorkspacePolicy uses nil for inheritance. An explicit zero quota is never unlimited.
 type WorkspacePolicy struct {
 	Enabled         *bool  `json:"enabled,omitempty"`
 	Web             *bool  `json:"web,omitempty"`
@@ -51,6 +51,7 @@ type workspacePolicyRow struct {
 
 func (workspacePolicyRow) TableName() string { return "workspace_policies" }
 
+// WorkspacePolicyView returns stored defaults, overrides and their shared revision.
 type WorkspacePolicyView struct {
 	Revision int64                             `json:"revision"`
 	Defaults WorkspacePolicy                   `json:"defaults"`
@@ -58,7 +59,7 @@ type WorkspacePolicyView struct {
 	Preview  map[string]WorkspacePolicyPreview `json:"preview,omitempty"`
 }
 
-// Preview only reflects stored policy. It never grants project access.
+// WorkspacePolicyPreview reflects stored policy only. It never grants project access.
 type WorkspacePolicyPreview struct {
 	Allowed  bool              `json:"allowed_by_settings"`
 	DeniedBy string            `json:"denied_by,omitempty"`
@@ -66,6 +67,7 @@ type WorkspacePolicyPreview struct {
 	Sources  map[string]string `json:"sources"`
 }
 
+// ErrWorkspacePolicyUnavailable indicates that the policy cannot safely be evaluated.
 var ErrWorkspacePolicyUnavailable = errors.New("workspace persistence policy unavailable")
 
 func (p WorkspacePolicy) limits() map[string]*int64 {
@@ -217,6 +219,7 @@ func (s *TenantSandboxConfigService) WorkspacePolicySettings(ctx context.Context
 	return out, nil
 }
 
+// WorkspacePolicyEdit applies a partial update against the observed revision.
 type WorkspacePolicyEdit struct {
 	ConfirmShorterRetention bool            `json:"confirm_shorter_retention"`
 	Revision                *int64          `json:"revision"`
@@ -224,7 +227,7 @@ type WorkspacePolicyEdit struct {
 	Reason                  string          `json:"reason"`
 }
 
-// Trusted server inputs only. Callers obtain grants, pin, ceilings and usage
+// WorkspacePolicyInput holds trusted server inputs. Callers obtain grants, pin, ceilings and usage
 // again before committing; a preview is neither a grant nor a reservation.
 type WorkspacePolicyInput struct {
 	SessionTenant                                     uint64
@@ -237,6 +240,7 @@ type WorkspacePolicyInput struct {
 	StorageRemaining                                  int64
 }
 
+// WorkspaceDecision describes permitted actions and the remaining capacity for this turn.
 type WorkspaceDecision struct {
 	OwnerTenant                                      uint64
 	OwnerRevision, ProviderRevision                  int64
@@ -274,6 +278,7 @@ func (p WorkspacePolicy) allows(channel string, inherit bool) bool {
 	return (enabled == nil && inherit || enabled != nil && *enabled) && (allowed == nil && inherit || allowed != nil && *allowed)
 }
 
+// ResolveWorkspacePolicy intersects session, provider and deployment restrictions.
 func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context, in WorkspacePolicyInput) (WorkspaceDecision, error) {
 	deny := func(reason string) (WorkspaceDecision, error) { return WorkspaceDecision{DeniedBy: reason}, nil }
 	sessionTenant, ok := types.SessionTenantIDFromContext(ctx)
