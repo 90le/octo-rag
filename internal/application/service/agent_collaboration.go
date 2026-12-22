@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,14 @@ func NewAgentCollaboration(
 		tenants:  tenants,
 	}
 	s.Runtime = collaboration.New(collaboration.NewStore(db), s.run)
+	s.Runtime.SchedulingUser = func(scope collaboration.Scope) string {
+		if turn := s.channelTurn(scope); turn != nil && turn.principal.ID != "" {
+			// The persisted channel scope intentionally includes the message ID.
+			// Rotate by admitted actor instead, without storing the native ID.
+			return fmt.Sprintf("im:%x", sha256.Sum256([]byte(turn.principal.ID)))
+		}
+		return ""
+	}
 	s.Runtime.WakeParent = s.resumeParent
 	s.Runtime.Reconcile = s.reconcile
 	s.Runtime.ParentInput = s.parentHasInput

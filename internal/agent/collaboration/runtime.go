@@ -79,14 +79,18 @@ type Runtime struct {
 	// child executions this process runs across all groups.
 	Concurrency int
 	MaxRunning  int
-	mu          sync.Mutex
-	cancel      context.CancelFunc
-	done        chan struct{}
-	workers     sync.WaitGroup
-	running     atomic.Int64
-	instanceID  string
-	executors   sync.Map // MemberKind -> MemberExecutor, registered once at startup
-	lookups     atomic.Int64
+	// SchedulingUser optionally supplies a stable opaque actor for a native
+	// scope. It must not grant permissions or change the scope used for I/O.
+	SchedulingUser func(Scope) string
+	fair           fairScheduler
+	mu             sync.Mutex
+	cancel         context.CancelFunc
+	done           chan struct{}
+	workers        sync.WaitGroup
+	running        atomic.Int64
+	instanceID     string
+	executors      sync.Map // MemberKind -> MemberExecutor, registered once at startup
+	lookups        atomic.Int64
 }
 
 // New constructs a runtime with bounded concurrency and lease defaults.
@@ -511,9 +515,9 @@ var ErrExpertSelectionRequired = errors.New("required collaboration needs an aut
 // Finish uses the last sequence actually observed by the parent, not a cursor
 // advanced by a background delivery worker. A racing result prevents completion.
 func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, error) {
-	finished := false
+	finished, blocked := false, false
 	err := r.Store.Change(ctx, s, func(g *Group) error {
-		finished = false
+		finished, blocked = false, false
 		if !r.canAccess(g) {
 			return ErrScope
 		}
@@ -539,11 +543,20 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 				}
 			}
 		}
+		if g.allPathsBlocked() {
+			g.noteStop("no_progress")
+			cancelGroup(g)
+			blocked = true
+			return nil
+		}
 		g.Status = "completed"
 		g.ParentWait = nil
 		finished = true
 		return nil
 	})
+	if err == nil && blocked {
+		return false, types.ErrAgentNoProgress
+	}
 	return finished, err
 }
 
@@ -666,14 +679,19 @@ func (r *Runtime) TickLocal(ctx context.Context, scope Scope) {
 }
 
 func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool) {
-	for _, s := range scopes {
+	q := r.fairOrder(scopes, localOnly)
+	requeue := false
+	for ; len(q.tenants) > 0; q.advance(requeue) {
+		requeue = false
+		item, single := q.pop()
+		s := item.scope
 		if ctx.Err() != nil {
 			return
 		}
 		// Local groups have no Web broker or replayable parent context. For
 		// live Web parents avoid another read/CAS just to recheck their lease.
 		var initial *groupSnapshot
-		if !localOnly && (r.Reconcile != nil || r.WakeParent != nil) {
+		if item.passes == 0 && !localOnly && (r.Reconcile != nil || r.WakeParent != nil) {
 			row, g, err := r.Store.read(ctx, s)
 			if err != nil {
 				continue
@@ -701,10 +719,8 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 			}
 		}
-		capacity := -1
-		if r.MaxRunning > 0 {
-			capacity = max(r.MaxRunning-int(r.running.Load()), 0)
-		}
+		capacity := r.reserveSlots(item.key, single, localOnly)
+		var waiting bool
 		var work []Work
 		var lookups []Work
 		err := r.Store.change(ctx, s, func(g *Group) error {
@@ -713,6 +729,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			}
 			work = nil
 			lookups = nil
+			waiting = false
 			now := time.Now()
 			running := g.externalSlots()
 			if g.LocalOwner != "" {
@@ -790,7 +807,11 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if g.ExecutionPolicy != nil && (g.ParentOwner == "" || (!now.Before(g.ParentLease) && g.ParentWait == nil)) {
 					continue
 				}
-				if v.Paused || running >= r.groupLimit(g) || len(work) == capacity || r.admission(g) != nil {
+				if v.Paused || running >= r.groupLimit(g) || r.admission(g) != nil {
+					continue
+				}
+				if len(work) == capacity {
+					waiting = true
 					continue
 				}
 				v.State = "running"
@@ -813,8 +834,11 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			return nil
 		}, initial, false)
 		if err != nil {
+			r.settleSlots(item.key, capacity, 0, false, localOnly)
 			continue
 		}
+		r.settleSlots(item.key, capacity, len(work), waiting, localOnly)
+		requeue = waiting && len(work) > 0 && !single && item.passes+1 < types.MaxCollaborationConcurrency
 		for _, w := range lookups {
 			r.workers.Add(1)
 			r.lookups.Add(1)
@@ -826,7 +850,6 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 		}
 		for _, w := range work {
 			r.workers.Add(1)
-			r.running.Add(1)
 			go func() {
 				defer r.workers.Done()
 				defer r.running.Add(-1)
@@ -1022,6 +1045,10 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				v.Result.Error = ErrModelBudget.Error()
 			}
 		}
+		if errors.Is(err, types.ErrAgentNoProgress) {
+			v.State = "needs_attention"
+			v.Result.Answer, v.Result.Evidence, v.Result.Artifacts = "", "", nil
+		}
 		v.RetrySafe = v.State == "failed" && retrySafe
 		if v.CancelRequested || g.Status != "active" {
 			v.State = "interrupted"
@@ -1047,7 +1074,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				followups = append(followups, mail.Content)
 			}
 		}
-		if len(followups) > 0 && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
+		if len(followups) > 0 && v.State != "needs_attention" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
 			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns})
 		}
 		// Plain messages remain available to subsequent turns. Followup messages

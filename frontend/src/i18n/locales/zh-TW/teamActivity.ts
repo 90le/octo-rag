@@ -26,6 +26,7 @@ export default {
     firstIssue: '首次異常',
     stopReason: '終止原因',
     failure: {
+      no_progress: '多次嘗試沒有進展，請調整要求或補充資料。',
       admin_stop: '管理員已停止任務。',
       model_cost_bound: '缺少可信報價或幣別不匹配。',
       model_cost_budget: '費用餘額不足。',
@@ -57,6 +58,7 @@ export default {
       taken_over: '已接管'
     },
     phase: {
+      attention: '等待調整要求',
       partial: '部分子任務完成',
       active: '正在協調',
       summarizing: '主智慧體正在彙整',

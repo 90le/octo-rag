@@ -64,6 +64,9 @@ func (g *Group) canCancelWeb() bool {
 func publicRunError(v *Run) string {
 	switch v.State {
 	case "needs_attention":
+		if v.Failure == "no_progress" {
+			return "no_progress"
+		}
 		if v.Result.Error == "executor lease expired; execution was not replayed" {
 			return "lease_lost"
 		}

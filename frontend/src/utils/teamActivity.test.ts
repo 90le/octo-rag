@@ -23,6 +23,10 @@ test('first issue and subsequent stop require a matching authorized revision', (
   assert.deepEqual(teamIncidents(status), [])
 })
 
+test('no progress is a pending review, not an operator cancellation', () => {
+  assert.equal(teamSummary({ ...status, status: 'cancelled', stop_reason: 'no_progress' }, true).phase, 'attention')
+})
+
 const usage = { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10, estimated_cost: 0.003, currency: 'USD' }
 
 test('controls require server actions, run identity and a nonnegative task version including zero', () => {

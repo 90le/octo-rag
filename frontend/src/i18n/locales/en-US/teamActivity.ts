@@ -26,6 +26,7 @@ export default {
     firstIssue: 'First issue',
     stopReason: 'Stop reason',
     failure: {
+      no_progress: 'No progress after repeated attempts. Refine the task or provide more information.',
       admin_stop: 'Stopped by an administrator.',
       model_cost_bound: 'Missing reliable pricing or mismatched currency.',
       model_cost_budget: 'Not enough spending budget remaining.',
@@ -57,6 +58,7 @@ export default {
       taken_over: 'Taken over'
     },
     phase: {
+      attention: 'Needs review',
       partial: 'Some subtasks completed',
       active: 'Coordinating',
       summarizing: 'Lead agent is summarizing',

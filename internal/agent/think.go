@@ -81,6 +81,7 @@ func (e *AgentEngine) streamEncodedLLM(
 	// ChatStream may wait for connection setup and response headers before
 	// returning a channel. Count that silence toward the same idle budget.
 	stallTimeout := e.getLLMStallTimeout()
+	llmCtx = context.WithValue(llmCtx, providerIdleClockKey{}, &lastChunkAt)
 	stalled, stopWatchdog := watchStreamStall(ctx, llmCancel, stallTimeout, &lastChunkAt)
 	defer stopWatchdog()
 	result := &streamLLMResult{}
@@ -126,7 +127,9 @@ streamLoop:
 				break streamLoop
 			}
 		}
-		lastChunkAt.Store(time.Now().UnixNano())
+		if providerProgress(chunk) {
+			lastChunkAt.Store(time.Now().UnixNano())
+		}
 		chunkCount++
 		if chunkCount == 1 {
 			firstChunkTime = time.Now()
@@ -732,34 +735,38 @@ func (e *AgentEngine) callLLMWithRetry(
 		return nil, fmt.Errorf("model response remained invalid after recovery: %w", err)
 	}
 
-	if err != nil && !singleAttempt && isTransientError(err) {
-		// Retry transient errors (timeout, rate limit, server errors) up to maxLLMRetries times
+	if err != nil && !singleAttempt {
 		for retry := 1; retry <= maxLLMRetries; retry++ {
-			retryDelay := llmRetryDelay(err, retry)
-			logger.Warnf(ctx, "[Agent][Round-%d] LLM transient error (attempt %d/%d), retrying in %v: %v",
-				round, retry, maxLLMRetries, retryDelay, err)
-			// A stop pressed during the backoff ends the turn now rather than
-			// after the delay and one more doomed request.
-			select {
-			case <-ctx.Done():
-			case <-time.After(retryDelay):
-			}
-			if ctx.Err() != nil {
+			delay, ok := providerRetryDelay(err, retry)
+			if !ok {
 				break
 			}
-
+			logger.Warnf(ctx, "[Agent][Round-%d] Provider backoff (attempt %d/%d), waiting %v", round, retry, maxLLMRetries, delay)
+			if waitErr := e.waitProviderRetry(ctx, delay); waitErr != nil {
+				return nil, waitErr
+			}
 			response, err = e.streamThinkingToEventBus(retryCtx(), messages, tools, iteration, sessionID, runtimeNotices...)
-			if err == nil || !isTransientError(err) {
+			if err == nil {
 				break
 			}
 		}
 	}
+
 	if err != nil {
 		logger.Errorf(ctx, "[Agent][Round-%d] LLM call failed: %v", round, err)
 		common.PipelineError(ctx, "Agent", "think_failed", map[string]interface{}{
 			"iteration": iteration,
 			"error":     err.Error(),
 		})
+
+		// Never circumvent a permanent rejection or Retry-After with an
+		// immediate tool-free request to the same provider.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if permanentProviderFailure(err) || retryProvider(err) {
+			return nil, fmt.Errorf("LLM call failed: %w", err)
+		}
 
 		// Graceful degradation: if we have tool results from previous rounds,
 		// try to synthesize a final answer from them instead of losing everything.

@@ -235,6 +235,8 @@ func teamFailureText(code string) string {
 		return "缺少可信报价或币种不匹配"
 	case "model_cost_budget":
 		return "费用余量不足"
+	case "no_progress":
+		return "连续执行没有进展，已暂停该分支，请调整要求"
 	case "model_token_bound":
 		return "模型声明不足，无法安全预留"
 	case "model_token_budget":
