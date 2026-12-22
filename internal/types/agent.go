@@ -636,6 +636,9 @@ func (s *AgentStep) GetObservations() []string {
 
 // AgentState tracks the execution state of an agent across iterations
 type AgentState struct {
+	// StandaloneUsage is the final turn snapshot for server-side consumers.
+	// Never project it onto shared completion events or history by default.
+	StandaloneUsage      *CollaborationUsage   `json:"-"`
 	PendingSteerMessages []string              `json:"-"`
 	PendingBackground    []BackgroundInjection `json:"-"`
 	CurrentRound         int                   `json:"current_round"`  // Current round number

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // ExecutionJournal extends the existing CAS row. The group still owns plan,
@@ -235,6 +237,7 @@ func runClock(m *Member, v *Run) RunClock {
 // ExecutionPoint is a private recovery projection. It is not a delivery
 // grant, a project version, a terminal transcript or an executable snapshot.
 type ExecutionPoint struct {
+	Usage                           *types.CollaborationUsage
 	Revision, Plan, Event, Consumed int64
 	// RootDeadline retains only the stored group deadline (including legacy limits).
 	// Do not synthesize it from a member timeout or infer a new root policy.
@@ -345,24 +348,14 @@ func (g *Group) ExecutionPoint() ExecutionPoint {
 			p.AwaitingReconciliation = true
 		}
 	}
-	var attempts []ModelAttempt
-	if g.ModelAccount != nil {
-		attempts = g.ModelAccount.Attempts
-	}
-	if g.FixedTeam != nil {
-		attempts = g.FixedTeam.Attempts
-	}
-	p.Attempts = g.ModelSettled.Calls + len(attempts)
-	p.MissingUsage = g.ModelSettled.Unknown
-	p.TotalTokens = g.ModelSettled.Tokens
-	for _, a := range attempts {
-		if !a.Finished {
-			p.Unsettled++
-		} else if a.Usage == nil {
-			p.MissingUsage++
-		} else {
-			p.TotalTokens += int64(a.Usage.TotalTokens)
-		}
+	// Reuse the measured ledger: legacy reservations must not become
+	// reported tokens, and retry totals are already part of the total.
+	p.Usage = g.OwnerUsage()
+	if p.Usage != nil {
+		p.Attempts = int(p.Usage.Total.Calls)
+		p.Unsettled = int(p.Usage.Total.Pending)
+		p.TotalTokens = p.Usage.Total.TotalTokens
+		p.MissingUsage = int(p.Usage.Total.Unknown)
 	}
 	slices.Sort(p.Completed)
 	slices.Sort(p.Uncertain)

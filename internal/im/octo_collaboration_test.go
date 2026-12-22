@@ -766,6 +766,37 @@ func TestOctoCollaborationQueuedIdentityIsFrozen(t *testing.T) {
 	}
 }
 
+func TestOctoOwnerUsageRequiresSamePrivateConversation(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.setPolicy(t, `{"mode":"required"}`)
+	call := f.run(t, f.input(t, "owner", "", "请分析本季度市场"))
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	turn, ok := call.ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
+	require.True(t, ok)
+	id := turn.id
+	capability.Bind(types.ChannelCollaborationControl{ReadUsage: func(context.Context) *types.CollaborationUsage {
+		return &types.CollaborationUsage{
+			Summary: types.AttemptTotals{Calls: 1, TotalTokens: 378},
+			Total:   types.AttemptTotals{Calls: 1, TotalTokens: 378},
+		}
+	}})
+	capability.Progress(types.ChannelCollaborationStatus{GroupID: "test", Revision: 1, Tasks: []types.ChannelCollaborationTask{{Name: "feedback", Status: "running"}}})
+	check := func(user, chat string) string {
+		msg := f.input(t, user, chat, "查看详情 "+id)
+		f.send(t, msg)
+		return f.reply(t, msg)
+	}
+	require.Contains(t, check("owner", ""), "378 Token")
+	require.NotContains(t, check("other", ""), "378 Token")
+	require.NotContains(t, check("owner", "group"), "378 Token")
+	close(call.release)
+	call.wait(t)
+	require.Contains(t, check("owner", ""), "378 Token")
+	require.NotContains(t, check("other", ""), "378 Token")
+	require.NotContains(t, check("owner", "group"), "378 Token")
+}
+
 func TestOctoLiveTeamCommands(t *testing.T) {
 	f := newBridgeFixture(t)
 	msg := f.input(t, "owner", "area", "用两个智能体分别调研报告")

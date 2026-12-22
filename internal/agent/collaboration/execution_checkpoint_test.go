@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -220,6 +221,12 @@ func TestExecutionCheckpointProjection(t *testing.T) {
 		PlanRevision: 2, NextSequence: 17, Status: "active",
 		ParentWait:   &ParentWait{After: 11, Snapshot: []byte("private")},
 		ModelSettled: ModelTotals{Calls: 2, Tokens: 10, Unknown: 1},
+		SettledBreakdown: &types.CollaborationUsage{
+			Total:    types.AttemptTotals{Calls: 2, TotalTokens: 10, Unknown: 1},
+			Business: types.AttemptTotals{Calls: 1, Unknown: 1},
+			Summary:  types.AttemptTotals{Calls: 1, TotalTokens: 10},
+			Retry:    types.AttemptTotals{Calls: 1, TotalTokens: 10},
+		},
 		ModelAccount: &ModelAccount{Attempts: []ModelAttempt{{Finished: false, Ticket: "private"}}},
 	}
 	p := g.ExecutionPoint()
@@ -230,6 +237,13 @@ func TestExecutionCheckpointProjection(t *testing.T) {
 	require.Equal(t, int64(10), p.TotalTokens)
 	require.Equal(t, 1, p.MissingUsage)
 	require.Equal(t, 1, p.Unsettled)
+	require.EqualValues(t, 10, p.Usage.Summary.TotalTokens)
+	require.EqualValues(t, 10, p.Usage.Retry.TotalTokens)
+	g.SettledBreakdown = nil
+	legacy := g.ExecutionPoint()
+	require.Equal(t, 2, legacy.MissingUsage)
+	require.Zero(t, legacy.TotalTokens)
+	require.Equal(t, 3, legacy.Attempts)
 	body, err := json.Marshal(p)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "private")
