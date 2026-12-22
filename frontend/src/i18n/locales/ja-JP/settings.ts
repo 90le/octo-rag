@@ -37,7 +37,7 @@ export default {
       persistence: {
         title: 'ワークスペースの永続化ポリシー',
         named: 'ワークスペースと永続化',
-        notice: '設定のみ保存します。プロジェクトの読み書きは未提供です。利用者・グループ・スレッド・テナントの分離は必須です。空欄は継承、0 は無効です。',
+        notice: '設定のみ保存します。プロジェクトの読み書きは未提供です。利用者・グループ・スレッド・ワークスペースの分離は必須です。空欄は継承、0 は無効です。',
         separate: '保存済み環境に個別保存します。制限の強化のみ可能です。',
         revision: 'リビジョン',
         backendInfo: 'バックエンド',
@@ -46,7 +46,7 @@ export default {
         restore_history: '履歴を復元',
         session_bytes: '会話容量（バイト）',
         user_bytes: '利用者容量（バイト）',
-        tenant_bytes: 'テナント容量（バイト）',
+        tenant_bytes: 'ワークスペース容量（バイト）',
         file_bytes: 'ファイル上限（バイト）',
         idle_days: 'アイドル保持日数',
         versions: '保存バージョン数',

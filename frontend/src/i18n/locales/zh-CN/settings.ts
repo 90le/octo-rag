@@ -614,7 +614,7 @@ export default {
       persistence: {
         title: '工作区持久化策略',
         named: '工作区与持久化',
-        notice: '仅保存策略预设。项目读写尚未开放。用户、群、子区和租户隔离始终生效。空值继承，零表示停用对应额度。',
+        notice: '仅保存策略预设。项目读写尚未开放。用户、群、子区和工作空间隔离始终生效。空值继承，零表示停用对应额度。',
         separate: '独立保存，仅针对已保存的环境。只能收紧空间策略。',
         revision: '修订',
         backendInfo: '后端',
@@ -623,7 +623,7 @@ export default {
         restore_history: '允许恢复历史',
         session_bytes: '会话容量（字节）',
         user_bytes: '用户容量（字节）',
-        tenant_bytes: '租户容量（字节）',
+        tenant_bytes: '工作空间容量（字节）',
         file_bytes: '单文件上限（字节）',
         idle_days: '空闲保留天数',
         versions: '保留版本数',

@@ -720,6 +720,8 @@
         <div v-else class="env-empty">{{ $t('settings.sandbox.noEnvVars') }}</div>
       </section>
 
+      <WorkspacePolicyEditor v-if="visible && currentStepKey === 'runtime' && effectiveRecord?.id" :config-id="effectiveRecord.id" />
+
       <section v-if="currentStepKey === 'runtime' && allocationMode === 'session'" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.skillRollout') }}</h4>
         <p class="section-help section-help--under-title">{{ $t('settings.sandbox.skillRolloutHint') }}</p>
@@ -748,7 +750,6 @@
           </div>
         </template>
       </section>
-      <WorkspacePolicyEditor v-if="visible && currentStepKey === 'runtime' && effectiveRecord?.id" :config-id="effectiveRecord.id" />
     </t-form>
 
     <div

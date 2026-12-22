@@ -614,7 +614,7 @@ export default {
       persistence: {
         title: '工作區持久化策略',
         named: '工作區與持久化',
-        notice: '僅儲存策略預設。專案讀寫尚未開放。使用者、群組、子區和租戶一律隔離。空值繼承，零停用對應額度。',
+        notice: '僅儲存策略預設。專案讀寫尚未開放。使用者、群組、子區和工作空間一律隔離。空值繼承，零停用對應額度。',
         separate: '獨立儲存，僅適用於已儲存環境。只能收緊空間策略。',
         revision: '修訂',
         backendInfo: '後端',
@@ -623,7 +623,7 @@ export default {
         restore_history: '允許還原歷史',
         session_bytes: '會話容量（位元組）',
         user_bytes: '使用者容量（位元組）',
-        tenant_bytes: '租戶容量（位元組）',
+        tenant_bytes: '工作空間容量（位元組）',
         file_bytes: '單檔上限（位元組）',
         idle_days: '閒置保留天數',
         versions: '保留版本數',

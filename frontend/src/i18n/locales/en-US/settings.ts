@@ -37,7 +37,7 @@ export default {
       persistence: {
         title: 'Workspace persistence policy',
         named: 'Workspace and persistence',
-        notice: 'Settings only. Project access is not available yet. User, group, thread and tenant isolation is mandatory. Blank inherits, zero disables the allowance.',
+        notice: 'Settings only. Project access is not available yet. User, group, thread and workspace isolation is mandatory. Blank inherits, zero disables the allowance.',
         separate: 'Saved separately for the stored environment. Can only tighten workspace limits.',
         revision: 'Revision',
         backendInfo: 'Backend',
@@ -46,7 +46,7 @@ export default {
         restore_history: 'Restore history',
         session_bytes: 'Session bytes',
         user_bytes: 'User bytes',
-        tenant_bytes: 'Tenant bytes',
+        tenant_bytes: 'Workspace bytes',
         file_bytes: 'Bytes per file',
         idle_days: 'Idle days',
         versions: 'Versions to keep',

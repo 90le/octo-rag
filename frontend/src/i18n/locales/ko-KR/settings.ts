@@ -614,7 +614,7 @@ export default {
       persistence: {
         title: '워크스페이스 보존 정책',
         named: '워크스페이스 및 보존',
-        notice: '정책만 저장되며 프로젝트 읽기와 쓰기는 아직 제공되지 않습니다. 사용자, 그룹, 스레드, 테넌트 격리는 필수입니다. 빈칸은 상속, 0은 비활성화입니다.',
+        notice: '정책만 저장되며 프로젝트 읽기와 쓰기는 아직 제공되지 않습니다. 사용자, 그룹, 스레드, 워크스페이스 격리는 필수입니다. 빈칸은 상속, 0은 비활성화입니다.',
         separate: '저장된 환경에 별도 저장하며 상위 제한만 강화할 수 있습니다.',
         revision: '버전',
         backendInfo: '백엔드',
@@ -623,7 +623,7 @@ export default {
         restore_history: '이력 복원',
         session_bytes: '세션 용량(바이트)',
         user_bytes: '사용자 용량(바이트)',
-        tenant_bytes: '테넌트 용량(바이트)',
+        tenant_bytes: '워크스페이스 용량(바이트)',
         file_bytes: '파일당 바이트',
         idle_days: '유휴 보존 일수',
         versions: '보존 버전 수',
