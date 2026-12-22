@@ -2461,6 +2461,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			PrepareIMSandboxTurn(context.Context) (context.Context, error)
 		})
 		var prepare func(context.Context) (context.Context, error)
+		var selectedTurn context.Context
 		if ok {
 			prepare = preparer.PrepareIMSandboxTurn
 			if grant.ManagedRequired {
@@ -2480,6 +2481,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 					if err != nil {
 						return nil, err
 					}
+					selectedTurn = selected
 					return preparer.PrepareIMSandboxTurn(selected)
 				}
 			}
@@ -2491,9 +2493,32 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			return
 		}
 		ctx = prepared
+		if !active && selectedTurn != nil {
+			// A failed preparation can also mean that authorization disappeared
+			// after selecting the candidate. Do not retry via a less restrictive
+			// grant in that case, even for a textual fallback.
+			selected, valid := types.IMSandboxGrantFromContext(selectedTurn)
+			if !valid || selected.Revalidate(selectedTurn) != nil {
+				return
+			}
+		}
 		if active {
-			display.report("sandbox:done")
 			*sandboxTurn = ctx
+			if grant.ManagedRequired {
+				// Keep the saved agent and the admission digest immutable. Only the
+				// request-local copy can follow a verified non-primary IM binding.
+				effective, valid := types.IMSandboxGrantFromContext(ctx)
+				if !valid || req.agent == nil || !effective.ManagedRequired || !effective.ManagedSelected ||
+					effective.AgentID != grant.AgentID || effective.SessionID != grant.SessionID ||
+					effective.TenantID != grant.TenantID || effective.TurnBarrier != grant.TurnBarrier ||
+					effective.Revalidate(ctx) != nil {
+					return
+				}
+				copyAgent := *req.agent
+				copyAgent.Config.SandboxConfigID = effective.ConfigID
+				req.agent = &copyAgent
+			}
+			display.report("sandbox:done")
 		} else {
 			display.report("sandbox:failed")
 			logger.Warnf(ctx, "[IM] sandbox unavailable; continuing without execution")
