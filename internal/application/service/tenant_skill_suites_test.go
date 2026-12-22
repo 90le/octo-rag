@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -128,6 +129,94 @@ func TestSkillSuiteVersionsAndPartialRetry(t *testing.T) {
 	req.Collections[0].Revision++
 	_, err = s.SkillSuites(ctx, 7, req, false)
 	require.Error(t, err)
+}
+
+func TestSkillSuiteAllTracksActualSources(t *testing.T) {
+	for _, scenario := range []string{"single", "overlap", "legacy-install", "manual-grant"} {
+		t.Run(scenario, func(t *testing.T) {
+			fx, db, base := skillCenterFixture(t)
+			s, ctx := fx.svc, skillActivationAdmin(base)
+			c, err := s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
+			require.NoError(t, err)
+			first := reviewedSuite(t, s, ctx, "office", c)
+			second := reviewedSuite(t, s, ctx, "slides", c)
+			cfg := types.CustomAgentConfig{AgentMode: "smart-reasoning", SkillsSelectionMode: "all", SandboxConfigID: "cfg"}
+			require.NoError(t, db.Model(&types.CustomAgent{}).Where("id=? AND tenant_id=7", "alpha").Update("config", cfg).Error)
+			legacy := &types.TenantSkillEntity{ID: "legacy", TenantID: 7, Name: "legacy", SandboxConfigID: "cfg", Status: "ready", Enabled: true}
+			if scenario == "legacy-install" {
+				require.NoError(t, db.Create(legacy).Error)
+			}
+			manual := scenario == "manual-grant"
+			if manual {
+				require.NoError(t, s.ChangeSkillGrants(ctx, 7, SkillGrantBatch{Action: "grant", AgentIDs: []string{"alpha"}, Skills: []SkillGrantItem{{ID: c.ID, BundleSHA256: c.BundleSHA256}}}))
+			}
+			svc := sessionService{tenantSkillRepo: s.skills}
+			current := func() skills.SkillSource {
+				agent := activationAgent(t, db, "alpha")
+				return skills.InstructionSourceFromContext(svc.skillEngineContext(ctx, agent, &types.AgentConfig{}, true))
+			}
+			run := func(action string, ref SkillSuiteRef, status string) {
+				req := SkillSuiteRequest{Action: action, AgentIDs: []string{"alpha"}, Collections: []SkillSuiteRef{ref}}
+				plan, err := s.SkillSuites(ctx, 7, req, false)
+				require.NoError(t, err)
+				require.Len(t, plan.Items, 1)
+				require.Equal(t, status, plan.Items[0].Status)
+				require.Equal(t, manual, plan.Items[0].Manual)
+				require.Equal(t, status != "enable", plan.Items[0].Selected)
+				req.Expected = plan.Expected
+				result, err := s.SkillSuites(ctx, 7, req, true)
+				require.NoError(t, err)
+				require.Equal(t, "applied", result.Items[0].Status)
+			}
+			if manual {
+				run("enable", first, "attach")
+			} else {
+				require.Nil(t, current())
+				run("enable", first, "enable")
+			}
+			live := current()
+			require.NotNil(t, live)
+			_, err = live.LoadSkillInstructions(c.Name)
+			require.NoError(t, err)
+			if scenario == "overlap" {
+				run("enable", second, "attach")
+				run("disable", first, "detach")
+				_, err = live.LoadSkillInstructions(c.Name)
+				require.NoError(t, err)
+				first = second
+			}
+			if manual {
+				run("disable", first, "detach")
+				_, err = live.LoadSkillInstructions(c.Name)
+				require.NoError(t, err)
+			} else {
+				run("disable", first, "disable")
+				require.Nil(t, current())
+				_, err = live.LoadSkillInstructions(c.Name)
+				require.Error(t, err)
+			}
+			rows, err := s.SkillGrants(ctx, 7, "", "alpha")
+			require.NoError(t, err)
+			if manual {
+				require.Len(t, rows, 1)
+				require.True(t, rows[0].Selected && rows[0].Active)
+			} else {
+				require.Empty(t, rows)
+				var grant skillGrant
+				require.NoError(t, db.Where("tenant_id = ? AND agent_id = ? AND catalog_id = ?", 7, "alpha", c.ID).Take(&grant).Error)
+				require.Equal(t, "revoked", grant.Execution)
+				require.Empty(t, grant.SuiteSources)
+			}
+			if scenario == "legacy-install" {
+				agent := activationAgent(t, db, "alpha")
+				require.Equal(t, []string{"legacy"}, agent.Config.SelectedSkills)
+				engine := &types.AgentConfig{TenantSkills: []*types.TenantSkillEntity{legacy}, SkillsEnabled: true}
+				svc.skillEngineContext(ctx, agent, engine, true)
+				require.True(t, engine.SkillsEnabled)
+				require.Equal(t, []*types.TenantSkillEntity{legacy}, engine.TenantSkills)
+			}
+		})
+	}
 }
 
 func TestSkillSuiteLegacySelectionUpgrade(t *testing.T) {

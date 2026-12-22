@@ -165,7 +165,7 @@ func suiteItem(a types.CustomAgent, c types.TenantSkillCatalogEntity, grant skil
 	if err != nil {
 		return item, err
 	}
-	item.Manual = item.Selected && (src.Manual || len(src.IDs) == 0 || a.Config.SkillsSelectionMode == "all")
+	item.Manual = item.Selected && (src.Manual || len(src.IDs) == 0)
 	mismatch := false
 	for _, p := range e.pins {
 		item.Collections = append(item.Collections, p.ID)
@@ -272,12 +272,29 @@ func (s *TenantSkillService) lockSuiteState(ctx context.Context, tx *gorm.DB, te
 		if err := enc.Encode([]any{a.ID, a.UpdatedAt, a.Config.SandboxConfigID, a.Config.SkillsSelectionMode, a.Config.SelectedSkills}); err != nil {
 			return plan, err
 		}
+		// "all" matches even a newly registered, never-authorized prompt by
+		// name. Project the same approved grants and eligible legacy installs
+		// used when narrowing "all". Keep the actual mode unchanged on disk.
+		all := a.Config.SkillsSelectionMode == "all"
+		if all {
+			selected, err := explicitSkillNames(ctx, tx, a)
+			if err != nil {
+				return plan, err
+			}
+			a.Config.SkillsSelectionMode = "selected"
+			a.Config.SelectedSkills = selected
+		}
 		for _, c := range catalog {
 			item, err := suiteItem(a, c, byID[[2]string{a.ID, c.ID}], entries[c.ID], in.Action)
 			if err != nil {
 				return plan, err
 			}
 			if names[c.Name] > 1 {
+				item.Status = "conflict"
+			}
+			// A same-name legacy install cannot prove approval of a prompt.
+			// Preserve it rather than masking it with a new grant.
+			if all && item.Selected && !item.Granted && item.Execution == "prompt" && item.Status == "enable" {
 				item.Status = "conflict"
 			}
 			if in.Action == "enable" && item.Execution == "sandbox" && item.Status != "conflict" && item.Status != "revoked" &&
