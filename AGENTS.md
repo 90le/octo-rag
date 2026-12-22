@@ -23,6 +23,8 @@
 
 涉及专项或要求“继续重构”时，先核对[已确认目标](docs/roadmap/octo-rag/PRD.md)、[实施计划](docs/roadmap/octo-rag/PLAN.md)和[进度账本](docs/roadmap/octo-rag/progress.json)。用 `python scripts/octo_roadmap.py next` 选择可接手任务，核实 Git、PR、CI 及实际验收后再恢复。不得擅自删减已确认目标或把合并当成验收。并行时划清写入边界，由主代理统一更新账本，交接前运行 `python scripts/octo_roadmap.py audit`。计划中的外部操作仍按当次授权执行。
 
+v1.4.0 开发前核对 [D01～D12](docs/roadmap/octo-rag/PRD.md#v140-冻结决策)、[M1～M6](docs/roadmap/octo-rag/PLAN.md#开发依赖与阶段放行) 和 [U01～U10](docs/roadmap/octo-rag/knowledge-originals.md#六业务场景与交付纪律)。按[冻结与证据规范](docs/workflow/development.md#v140-冻结与证据)登记正反例、连续回放和实际去向。涉及行为降级、验收范围、基准样本或冻结摘要的变更须先确认，不得自行更新摘要消除失败。独立复审有阻断项不得宣布完成。
+
 ### 任务边界与交接
 
 七个工程技能共用第 1～4 节。只读取命中模块的规范与任务所需资料。先用 `python scripts/octo.py product check --paths <路径> --json` 核对 `config/octo_modules.json`。迁移时按[上游迁移提示词](docs/workflow/upstream.md#上游迁移提示词)核对 `config/octo_port.json` 的固定窗口，按功能取舍。混合提交提取共享修复，未知项保留待核。
@@ -96,4 +98,4 @@
 
 ## 6. graphify（本机代码导航）
 
-本机若存在 `graphify-out/graph.json`（不入库）：查结构用 `graphify query` / `path` / `explain`（优先看 `graphify-out/wiki/index.md`），仅缺上下文时读 `GRAPH_REPORT.md`；改代码后跑 `graphify update .`（只做 AST）。图中边不能替代源码与测试，绝不采集文档/凭据或推送到运行存储。
+涉及跨模块、调用链或结构影响时，先按[Graphify 代码导航](docs/workflow/development.md#graphify-代码导航)检查本机图与当前分支。优先用 Graphify 技能和 `graphify query`、`path`、`explain` 定位，再回读源码、注册点与测试。缺图、过期、结果歧义时说明限制并用源码补证。主工作区改代码后和合入代码后运行 `graphify update .`，只做本地 AST。并行任务由主代理统一更新，不抢写共享图。纯文档变更免更新。禁止采集文档、凭据和私有资料，禁止上传图谱或写入运行存储。
