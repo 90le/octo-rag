@@ -447,6 +447,10 @@ func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 				return err == nil && group.Status == "cancelled"
 			}, 5*time.Second, 10*time.Millisecond)
 			group := f.group(t)
+			want := map[string]string{"stop": "user_stop", "revoke": "access_changed"}[op]
+			require.Equal(t, want, group.StopReason)
+			require.NotNil(t, group.FirstIssue)
+			require.Equal(t, want, group.FirstIssue.Code)
 			require.Equal(t, "cancelled", group.Members[0].Runs[0].State)
 			require.Equal(t, "cancelled", group.Members[1].Runs[0].State)
 			require.False(t, group.Members[0].Runs[0].ToolStarted)

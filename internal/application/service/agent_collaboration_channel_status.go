@@ -30,7 +30,7 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			if err := s.authorizeChannel(ctx, t); err != nil {
 				return err
 			}
-			return s.releaseChannel(t, true)
+			return s.releaseChannel(t, true, nil)
 		},
 		Revise: func(ctx context.Context, cmd types.ChannelGoalRevision) error {
 			if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || len(cmd.Keep) > types.MaxCollaborationMembers {
@@ -93,9 +93,14 @@ func (s *AgentCollaboration) publishChannelStatus(_ context.Context, g *collabor
 			}
 		}
 	}
-	for _, task := range g.StatusView().Tasks {
+	view := g.StatusView()
+	if view.FirstIssue != nil {
+		status.FirstIssue = view.FirstIssue.Code
+	}
+	status.StopReason = view.StopReason
+	for _, task := range view.Tasks {
 		item := types.ChannelCollaborationTask{
-			ID: task.ID, RunID: task.RunID, Name: task.Name, Started: started[task.ID], Status: task.Status,
+			ID: task.ID, RunID: task.RunID, Failure: task.Error, Name: task.Name, Started: started[task.ID], Status: task.Status,
 		}
 		for _, action := range task.Actions {
 			if action == "pause" || action == "resume" || action == "retry" {

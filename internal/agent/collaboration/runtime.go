@@ -335,12 +335,12 @@ func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected strin
 
 // Cancel closes a group and cancels its unfinished child executions.
 func (r *Runtime) Cancel(ctx context.Context, s Scope) error {
-	return r.cancelMessage(ctx, s, "", nil)
+	return r.cancelMessage(ctx, s, "", nil, "interrupted")
 }
 
 // CancelMessage ignores a stale stop for the previous parent turn after takeover.
 func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) error {
-	return r.cancelMessage(ctx, s, messageID, nil)
+	return r.cancelMessage(ctx, s, messageID, nil, "interrupted")
 }
 
 // CancelAtRevision fences a Web command to the exact observed group.
@@ -349,10 +349,10 @@ func (r *Runtime) CancelAtRevision(ctx context.Context, s Scope, expected int64)
 	if expected < 0 {
 		return ErrInvalidControl
 	}
-	return r.cancelMessage(ctx, s, "", &expected)
+	return r.cancelMessage(ctx, s, "", &expected, "user_stop")
 }
 
-func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, expected *int64) error {
+func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, expected *int64, reason string) error {
 	var stops []Work
 	err := r.Store.Change(ctx, s, func(g *Group) error {
 		stops = nil
@@ -387,6 +387,7 @@ func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, 
 				stops = append(stops, remoteWork(g, m, v))
 			}
 		}
+		g.noteStop(reason)
 		cancelGroup(g)
 		return nil
 	})
@@ -454,6 +455,7 @@ func (r *Runtime) PruneRecord(ctx context.Context, candidate Record) error {
 
 func closeForHistoryLimit(g *Group) {
 	if g.Status == "active" {
+		g.noteStop("history_limit")
 		cancelGroup(g)
 	}
 }
@@ -719,12 +721,14 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 				if localParentExpired(g, now) || g.Rebinding || !now.Before(g.Deadline) {
 					if g.Status == "active" {
+						g.noteStop(g.expiryReason(now))
 						cancelGroup(g)
 					}
 				} else if !r.IsLocal(g) {
 					return nil
 				}
 			} else if !now.Before(g.Deadline) && g.Status == "active" {
+				g.noteStop("deadline")
 				g.Status = "cancelling"
 				g.ParentClosePending = r.WakeParent != nil && g.ParentMessageID != ""
 				g.ParentWait = nil
@@ -967,6 +971,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			if g.recoverableWait(now) {
 				return ErrConflict
 			}
+			g.noteStop(g.expiryReason(now))
 			cancelGroup(g)
 		}
 		if m.Target.Kind != MemberLocal {
@@ -1006,6 +1011,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		if err != nil {
 			v.State = "failed"
+			v.Failure = issueCode(err)
 			v.Result.Error = truncate(err.Error(), 1000)
 			if errors.Is(err, ErrModelBudget) {
 				v.Result.Error = ErrModelBudget.Error()
@@ -1014,6 +1020,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		v.RetrySafe = v.State == "failed" && retrySafe
 		if v.CancelRequested || g.Status != "active" {
 			v.State = "interrupted"
+			v.Failure = ""
 			// A canceled executor cannot deliver a late answer or artifacts.
 			v.Result = Result{
 				MessageID: result.MessageID, ConsumedSequence: result.ConsumedSequence,

@@ -110,6 +110,7 @@ func (b *Binding) FailFixedCoordinator(ctx context.Context, d FixedDecision, cau
 		if run == nil || run.ID != d.CoordinatorRunID || run.PlanRevision != d.Revision || run.Status != "running" {
 			return ErrConflict
 		}
+		g.noteIssue(issueCode(cause), "coordinator", "")
 		run.Status, run.ErrorCode, run.FinishedAt = "failed", FixedFailureCode(cause), time.Now().UTC()
 		if errors.Is(cause, context.Canceled) {
 			run.Status = "cancelled"

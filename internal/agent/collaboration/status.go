@@ -10,6 +10,8 @@ import (
 // StatusSnapshot is the public projection of a durable collaboration. It never
 // includes assignment text, provider configuration, leases or raw tool results.
 type StatusSnapshot struct {
+	FirstIssue     *Issue       `json:"first_issue,omitempty"`
+	StopReason     string       `json:"stop_reason,omitempty"`
 	CanCancel      bool         `json:"can_cancel"`
 	CanReviseGoals bool         `json:"can_revise_goals"`
 	NoFiles        bool         `json:"no_files"`
@@ -60,16 +62,27 @@ func (g *Group) canCancelWeb() bool {
 // arguments or internal addresses and are never part of a public snapshot.
 func publicRunError(v *Run) string {
 	switch v.State {
+	case "needs_attention":
+		if v.Result.Error == "executor lease expired; execution was not replayed" {
+			return "lease_lost"
+		}
+		return "uncertain"
 	case "cancelled", "timed_out":
 		return v.State
 	case "failed":
 		switch {
+		case v.Result.Uncertain:
+			return "uncertain"
 		case v.Result.Truncated:
 			return "output_limit"
+		case v.Failure == "model_token_bound" || v.Failure == "model_token_budget":
+			return v.Failure
 		case v.Result.Error == ErrModelBudget.Error():
 			return "budget_exhausted"
 		case v.Result.Error == uncertainExecutionError || v.Result.Error == "executor lease expired; execution was not replayed":
 			return "uncertain"
+		case types.PublicTeamIssue(v.Failure) != "":
+			return v.Failure
 		default:
 			return "failed"
 		}
@@ -80,6 +93,11 @@ func publicRunError(v *Run) string {
 func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 	out := StatusSnapshot{
 		GroupID: g.Scope.ID, Revision: g.Revision, PlanRevision: g.PlanRevision, Status: g.Status, Tasks: make([]TaskStatus, 0, len(g.Members)),
+	}
+	out.StopReason = types.PublicTeamIssue(g.StopReason)
+	if issue := g.FirstIssue; issue != nil && issue.PlanRevision == g.PlanRevision && types.PublicTeamIssue(issue.Code) != "" {
+		copyIssue := *issue
+		out.FirstIssue = &copyIssue
 	}
 	out.CanCancel = g.canCancelWeb()
 	out.CanReviseGoals = out.CanCancel && time.Now().Before(g.Deadline) &&

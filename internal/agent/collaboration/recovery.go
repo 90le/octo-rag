@@ -91,6 +91,9 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 			// pending across failures/restarts until WakeParent acknowledges delivery.
 			closing = true
 			g.ParentClosePending = true
+			if !g.ParentClosePending {
+				g.noteStop(g.expiryReason(now))
+			}
 			g.Status = "cancelling"
 			g.ParentWait = nil
 			for _, m := range g.Members {

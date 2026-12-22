@@ -69,6 +69,8 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
+	FirstIssue *Issue `json:"first_issue,omitempty"`
+	StopReason string `json:"stop_reason,omitempty"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.
@@ -135,6 +137,7 @@ type Progress struct {
 
 // Run tracks one child execution, its lease and eventual result.
 type Run struct {
+	Failure string `json:"failure,omitempty"`
 	// Inherited identifies a baseline run copied from an earlier parent turn.
 	Inherited       bool         `json:"inherited,omitempty"`
 	Prompt          *PromptState `json:"prompt,omitempty"`
@@ -505,6 +508,9 @@ func (r Result) CanDeliverArtifacts(state string) bool {
 }
 
 func publish(g *Group, m *Member, r *Run) {
+	if !r.Inherited && !m.Inherited && (!r.CancelRequested || r.State == "timed_out") {
+		g.noteIssue(publicRunError(r), "member", r.ID)
+	}
 	g.NextSequence++
 	payload := struct {
 		Result    Result `json:"result"`
