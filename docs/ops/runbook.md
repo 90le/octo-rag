@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **186**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **187**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 生成设置](../guides/03-features/14-wiki.md)。
 - 独立 `octo-migrate up` 与 Lite 内置升级器将 PG 180/181 和 SQLite 96/97 各自成批，版本与两份 DDL 同事务。拒绝半批迁移、历史中间版本或 dirty，失败后先核对真实结构和版本。不要用原生迁移 CLI 代替，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 102。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 103。
+- 187 / 103 只新增 `octo_original_batches` 表和原请求索引。旧镜像忽略此表，保留前序投递数据。恢复或回退时同一恢复点核对清单、工作空间、知识来源、收件记录、文件投递账本和实际平台回执。任何回执未知时先对账，禁止通过删除旧记录触发重复发送。
 - 186 / 102 只新增内部原件取件及目标用户表与索引，不改变旧渠道授权和已交付附件。旧镜像忽略新增表。恢复时须同时核对资料版本、投递账本与身份映射，重验失败的入口保持关闭，不在生产执行 down。
 - PostgreSQL 185 和 SQLite 101 只新增工作区指针、不可变修订、文件引用和交付关联表及索引，不回填旧文件或启用自动保存。旧实例可读写旧数据，但不能保护项目占用，所有清理和写入实例升级后才能接入项目。恢复时联合核对数据库与存储对象的长度、摘要及资源绑定，缺失或损坏时停止加载。回退使用一致性恢复点，不执行降级脚本。
 - PostgreSQL 184 与 SQLite 100 仅给既有技能授权表增加来源字段，旧记录默认空，已选用项目保守视为手动。先迁移再启用套件，维护窗口避免新旧写入者混用。切回旧程序前暂停套件写入并核对授权及选用，旧版无法维护套件来源。生产回退按一致恢复点处理。

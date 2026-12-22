@@ -7,11 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"  // register the gif decoder for original media
-	_ "image/jpeg" // register the jpeg decoder for original media
-	_ "image/png"  // register the png decoder for original media
 	"io"
 	"os"
 	"path"
@@ -20,7 +18,12 @@ import (
 	"strings"
 	"unicode"
 
+	_ "image/gif"  // register the gif decoder for original media
+	_ "image/jpeg" // register the jpeg decoder for original media
+	_ "image/png"  // register the png decoder for original media
+
 	_ "golang.org/x/image/bmp" // register the bmp decoder for original media
+	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -137,7 +140,13 @@ func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.K
 	}
 	var approved OpenFile
 	if err := s.db.WithContext(ctx).Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id=?", tenant, revision, k.KnowledgeBaseID, k.ID).Take(&approved).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return empty, types.ErrOriginalNotReleased
+		}
 		return empty, ErrInvalid
+	}
+	if approved.ResourceID == "" || approved.SHA256 == "" {
+		return empty, types.ErrOriginalNotReleased
 	}
 	verify := func() error {
 		digest, err := types.RecheckIMOriginal(ctx, k.KnowledgeBaseID, k.ID, approved.ResourceID)
