@@ -119,6 +119,8 @@ type Message struct {
 	// NoCheckpoint follows data whose authority must be re-evaluated on
 	// replay. It is engine-local and cannot be supplied by a model.
 	NoCheckpoint bool `json:"-"`
+	// ResultHandle links a live preview to its temporary read capability.
+	ResultHandle string `json:"-"`
 }
 
 // ToolCall represents a tool call in a message

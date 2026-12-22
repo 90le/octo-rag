@@ -61,3 +61,16 @@ func TestOpenOriginalAuthorityDoesNotGrantGeneratedFiles(t *testing.T) {
 	principal.AllowOriginalDelivery = false
 	require.ErrorIs(t, ValidateFileDeliveryAuthority(bound), ErrDenied)
 }
+
+func TestOriginalBatchProhibition(t *testing.T) {
+	for _, text := range []string{"请把 batch 目录的所有原件按类别打包发到本群", "请把 batch 目录的所有原件按类别逐件发到本群，允许部分交付"} {
+		if ExplicitlyProhibitsFileDelivery(text) {
+			t.Errorf("category is not a negation: %q", text)
+		}
+	}
+	for _, text := range []string{"别发到本群", "按类别打包但别发送", "请别按类别逐件发到群里", "原件按类别逐件整理，禁止外发", "不要发送任何附件"} {
+		if !ExplicitlyProhibitsFileDelivery(text) {
+			t.Errorf("explicit prohibition ignored: %q", text)
+		}
+	}
+}

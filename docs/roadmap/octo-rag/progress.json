@@ -1783,8 +1783,14 @@
       }
     },
     "T0426": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对大工具结果按需读取。受控存放、切片、到期及拒绝访问，验证上下文有界。B05"
+      "status": "completed",
+      "pr": 830,
+      "commit": "8e0bf5f89325063acf9f794b70bb9089289f2b94",
+      "evidence": {
+        "source": "按轮次绑定大检索和文档片段，复用已有 read_file。只保存有界授权视图，首段和续页重验来源及 IM 投影，过期释放临时数据并提示重查，不扩权。",
+        "automation": "PR #830 候选 0ef31bbb2704f067886ceed8b09aef1297570506，App 51054097898、Sandbox isolation 51054097831 等 9 项通过，覆盖超额、撤权、改版、失效后续做与不保留临时字段。",
+        "isolated": "TestIMProjectedDocumentContinuesThroughReadFile 使用实际引擎、工具、合成资料和模型复验 IM 清洗及正文分片。TestExpiredPageRefreshesOnlyAfterCurrentProof 验证失效后重验和工具配对。未验生产模型或真实 IM。"
+      }
     },
     "T0427": {
       "status": "completed",

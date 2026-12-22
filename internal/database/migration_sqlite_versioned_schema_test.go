@@ -29,7 +29,7 @@ var versionedSQLiteTables = []string{
 	"octo_card_bindings", "octo_card_events", "octo_card_event_cursors",
 	"octo_scopes",
 	"octo_connections", "octo_open_knowledge_policies", "octo_open_knowledge_files",
-	"octo_original_pickups", "octo_original_pickup_users",
+	"octo_original_pickups", "octo_original_pickup_users", "octo_original_batches",
 	"octo_relay_targets", "octo_relay_threads", "octo_relay_turns",
 	"octo_expert_policies", "octo_relay_target_revisions",
 	"octo_scope_bindings",

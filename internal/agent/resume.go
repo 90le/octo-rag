@@ -60,6 +60,7 @@ func (e *AgentEngine) Resume(
 			return "collaboration"
 		}(), snap.CurrentRound+1)
 	defer e.toolRegistry.Cleanup(ctx)
+	defer e.closeResultPages()
 	ctx = answerevidence.WithContract(ctx, snap.Query)
 	ctx, restoreTools := e.bindEvidenceTools(ctx)
 	defer restoreTools()
@@ -137,14 +138,15 @@ func (e *AgentEngine) Resume(
 			logger.Infof(ctx, "[Agent][Round-%d] Suspended again waiting on prompt %s",
 				state.CurrentRound+1, suspended.PromptID)
 			state.Suspended = suspended
-			state.SuspendedStep = &step
+			history := historyStep(step)
+			state.SuspendedStep = &history
 			if e.collaboration != nil {
 				e.collaboration.End(true)
 			}
 			e.emitCompletionEvent(ctx, state, sessionID, messageID, startTime, nil)
 			return state, nil
 		}
-		state.RoundSteps = append(state.RoundSteps, step)
+		state.RoundSteps = append(state.RoundSteps, historyStep(step))
 		step = scopedReplayStep(ctx, step)
 		recordAnswerEvidenceFromStep(ctx, step)
 		messages = e.appendToolResults(messages, step)
