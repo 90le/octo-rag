@@ -15,15 +15,17 @@ type PDFPage struct {
 	Truncated      bool   `json:"truncated,omitempty"`
 }
 
-// A renderer cannot choose a source, file path or command.
+// PDFRenderer reads selected pages without choosing a source, file path or command.
 type PDFRenderer func(context.Context, io.Reader, KnowledgeOriginalRef, []int) ([]PDFPage, error)
 
 type pdfRendererKey struct{}
 
+// WithPDFRenderer attaches the authorized renderer for this execution.
 func WithPDFRenderer(ctx context.Context, render PDFRenderer) context.Context {
 	return context.WithValue(ctx, pdfRendererKey{}, render)
 }
 
+// OriginalPDFRenderer returns nil when no renderer is available for this execution.
 func OriginalPDFRenderer(ctx context.Context) PDFRenderer {
 	render, _ := ctx.Value(pdfRendererKey{}).(PDFRenderer)
 	return render
