@@ -102,8 +102,37 @@ func (r *resourceRepository) GetActiveByContentHash(
 }
 
 func (r *resourceRepository) MarkDeleted(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Model(&types.StoredResource{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"state": types.ResourceStateDeleted, "deleted_at": time.Now().UTC()}).Error
+	return r.DeleteUnlessWorkspaceBound(ctx, id, nil)
+}
+
+// DeleteUnlessWorkspaceBound serializes the last destructive step with the
+// workspace commit's resource row lock. A failed check never deletes bytes.
+func (r *resourceRepository) DeleteUnlessWorkspaceBound(ctx context.Context, id string, remove func(string) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "sqlite" {
+			if err := tx.Model(&types.StoredResource{}).Where("id = ?", id).UpdateColumn("state", gorm.Expr("state")).Error; err != nil {
+				return err
+			}
+		}
+		var resource types.StoredResource
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND state = ?", id, types.ResourceStateActive).Take(&resource).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&types.ResourceBinding{}).Where("resource_id = ? AND owner_type = ?", id, types.ResourceOwnerWorkspaceRevision).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return errors.New("resource retained by workspace")
+		}
+		if remove != nil {
+			if err := remove(resource.PhysicalPath); err != nil {
+				return err
+			}
+		}
+		return tx.Model(&types.StoredResource{}).Where("id = ?", id).
+			Updates(map[string]interface{}{"state": types.ResourceStateDeleted, "deleted_at": time.Now().UTC()}).Error
+	})
 }
 
 func (r *resourceRepository) CreateBinding(ctx context.Context, binding *types.ResourceBinding) error {
