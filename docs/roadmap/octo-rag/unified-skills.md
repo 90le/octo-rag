@@ -2,7 +2,22 @@
 
 [PRD v2.7.0](PRD.md#统一技能与执行环境) · [v1.4.0 路线图](PLAN.md#v140-联合路线图) · [G21 项目版本](persistent-workspace.md) · [G22 执行进度](continuous-collaboration.md) · [进度账本](progress.json)
 
-本章为目标设计。以 #795 为设计基线。配置、界面和案例均为拟议行为，未代表已安装、已授权或已实测。
+本章以 #795 为设计基线。下节单列 T0436 核对的现有路径，其余配置、界面和案例均为拟议行为，未代表已安装、已授权或已实测。
+
+## T0436 能力盘点与复测入口
+
+对照提交 `7da814e1e508d4b365d837cc5b01060ca9e021ef`。D08 关联 U04、U07。先核对 Octo IM，再核对 Web。E01 的前置基线覆盖纯指令支路，单页修改及是否仅调用必要工具由后续项目和制稿回放验证。
+
+| 环节 | 现有事实及复测点 |
+|---|---|
+| 登记、选用与撤回 | [技能中心测试](../../../internal/application/service/tenant_skill_activation_test.go)覆盖登记、按目录版本启用和使用中撤销。进入 [AgentQA](../../../internal/application/service/session_agent_qa.go) 后按当前智能体选择构造指令来源，实际加载重查授权。不能用目录存在推断已选用 |
+| IM 运行 | [渠道约束](../../../internal/types/im_execution_scope.go)在无脚本授权时清空运行环境和可执行技能；独立的纯指令来源仍可供[引擎](../../../internal/application/service/agent_service.go)读取。脚本另经 IM 当前授权、已安装版本及摘要筛选，再在锁内暂存和核验。用 [IM 运行测试](../../../internal/application/service/im_sandbox_runtime_test.go) 的 TestIMApprovedSkillToolStagesAndExecutesOnlySelected 核对未选技能不能执行 |
+| Web 运行与安装 | 已绑定会话按绑定配置和配置所有者查有效快照，新会话按当前配置选取。纯指令不依赖该快照。脚本安装在维护会话内基于原快照更新，验收前检查 [TestRunInstallHappyPathSwitchesPointerLast](../../../internal/application/service/tenant_skill_install_test.go) 的指针切换顺序。Web 安装成功不能证明 IM 离线依赖可用 |
+| 产物与回执 | [采集](../../../internal/application/service/artifact_collector_im_test.go)核验容器释放前保存。[投递](../../../internal/im/artifacts_test.go)另验逐项结果、权限变化和部分失败。生成成功不能代替收件证据 |
+
+固定样本使用临时 SQLite、合成智能体 alpha 和纯指令 summarize 1.0。两端各自登记、启用、读取、执行简单问答，再撤销并从已加载的管理器重读。运行 `go test -tags sqlite_fts5 -count=1 -v ./internal/application/service -run '^TestPromptSkillBaselineWithoutSandbox$'`，要求 octo-im 和 web 子例均执行通过。检查指令正文、只读工具可见、无执行和写入工具、命名环境解析次数为零、安装会话与命令为空，撤权后读取失败。见[隔离样本](../../../internal/application/service/tenant_skill_baseline_test.go)。
+
+测试使用真实技能登记、授权、引擎和临时数据库，注入渠道上下文与模拟模型，不提供外部运行后端。零容器断言限定在该调用链，不涵盖渠道收件、浏览器、真实 Docker 调度或真实收件。后续 T0438、T0442、T0619 应用同一技能组合分别补齐无网容器、模拟 IM 和 Web 端到端证据。
 
 ## 一、从配置到交付
 

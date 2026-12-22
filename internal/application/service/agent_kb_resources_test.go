@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -67,6 +69,73 @@ func (f *fakeKBResFileSvc) GetFile(_ context.Context, filePath string) (io.ReadC
 type fakeKBStageStore struct {
 	sandbox.SessionFileStore
 	written map[string][]byte
+}
+
+type baselineResourceFiles struct {
+	interfaces.FileService
+	path  string
+	opens int
+}
+
+func (s *baselineResourceFiles) GetFile(_ context.Context, _ string) (io.ReadCloser, error) {
+	s.opens++
+	return os.Open(s.path)
+}
+
+// K01 characterizes the bounded read_file path. A future direct original
+// transfer must not remove the allocation guard from this small-file reader.
+func TestKBResourceSmallFileBaseline(t *testing.T) {
+	const handle = "XlsxHandle123456789012"
+	const limit = 15 << 20
+	for _, tc := range []struct {
+		name             string
+		reported, actual int64
+		oversize         bool
+		opens            int
+	}{
+		{"below", limit - 1, limit - 1, false, 1},
+		{"exact", limit, limit, false, 1},
+		{"above", limit + 1, limit + 1, true, 0},
+		{"underreported", 1, limit + 1, true, 1},
+		{"large-deck", 120 << 20, 120 << 20, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(10000))
+			files := &baselineResourceFiles{path: filepath.Join(t.TempDir(), "source.pptx")}
+			require.NoError(t, os.WriteFile(files.path, []byte("sample"), 0o600))
+			require.NoError(t, os.Truncate(files.path, tc.actual))
+			store := &fakeKBStageStore{}
+			resource := &types.StoredResource{
+				ID: "source", Handle: handle, TenantID: 10000, Kind: "file",
+				OriginalName: "source.pptx", Size: tc.reported, PhysicalPath: "local://source.pptx",
+			}
+			reader := &kbResourceReader{
+				lookup: &fakeKBResLookup{
+					resources: map[string]*types.StoredResource{handle: resource},
+					owners:    map[string][]kbResourceOwner{"source": {{KnowledgeID: "doc", Relation: types.ResourceRelationSourceFile}}},
+				},
+				knowledgeService: &fakeKBResKnowledgeSvc{docs: map[string]*types.Knowledge{
+					"doc": {ID: "doc", TenantID: 10000, KnowledgeBaseID: "kb", EnableStatus: "enabled", ParseStatus: "completed"},
+				}},
+				fileService:   files,
+				searchTargets: types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb", TenantID: 10000}},
+				sessionID:     "test", sandboxStore: store, inputDir: sandbox.SessionInputRoot,
+			}
+			result, err := reader.ReadKnowledgeResource(ctx, types.BuildResourcePath(handle), true)
+			require.NoError(t, err)
+			require.Equal(t, tc.opens, files.opens)
+			require.Equal(t, int64(limit), result.LimitBytes)
+			require.Equal(t, tc.oversize, result.TooLarge)
+			if tc.oversize {
+				require.Empty(t, result.Data)
+				require.Empty(t, store.written)
+				return
+			}
+			require.Empty(t, result.StageError)
+			require.Len(t, store.written[result.StagedPath], int(tc.actual))
+			require.True(t, bytes.HasPrefix(store.written[result.StagedPath], []byte("sample")))
+		})
+	}
 }
 
 func (f *fakeKBStageStore) WriteSessionInputFile(_ context.Context, _, filePath string, content []byte) error {
