@@ -43,7 +43,7 @@ func TestRuntimeCompatibility(t *testing.T) {
 	d, err := Parse(map[string][]byte{Manifest: []byte(declaration)})
 	require.NoError(t, err)
 	env := Environment{
-		Tenant: 7, Channel: "octo-im", ConfigID: "office", Platform: "linux-amd64", Image: "sha256:" + strings.Repeat("a", 64),
+		Tenant: 7, NetworkFingerprint: "im-none", Channel: "octo-im", ConfigID: "office", Platform: "linux-amd64", Image: "sha256:" + strings.Repeat("a", 64),
 		Offline: true, StagingPolicy: "im-v1", Verifier: "smoke-1",
 		Capabilities: map[string]string{"command/python3": "v3.11.0", "font/noto-cjk": ""},
 	}
@@ -74,6 +74,7 @@ func TestRuntimeCompatibility(t *testing.T) {
 		func(e *Environment) { e.Verifier = "smoke-2" },
 		func(e *Environment) { e.Platform = "linux-arm64" },
 		func(e *Environment) { e.Offline = false },
+		func(e *Environment) { e.NetworkFingerprint = "" },
 	} {
 		other := env
 		other.Capabilities = maps.Clone(env.Capabilities)

@@ -99,6 +99,7 @@ func sum(data []byte) string {
 // Environment comes from the server's runtime inventory. Image is the actual
 // immutable image digest (IM) or effective snapshot identity (Web). No secrets.
 type Environment struct {
+	NetworkFingerprint                                          string
 	Tenant                                                      uint64
 	Channel, ConfigID, Image, Platform, StagingPolicy, Verifier string
 	Offline                                                     bool
@@ -109,7 +110,7 @@ type Environment struct {
 
 func (env Environment) Fingerprint() string {
 	if env.Tenant == 0 || (env.Channel != "octo-im" && env.Channel != "web") ||
-		env.ConfigID == "" || env.Image == "" || env.StagingPolicy == "" ||
+		env.ConfigID == "" || env.Image == "" || env.NetworkFingerprint == "" || env.StagingPolicy == "" ||
 		env.Verifier == "" {
 		return ""
 	}

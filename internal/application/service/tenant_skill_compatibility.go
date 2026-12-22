@@ -72,6 +72,10 @@ func (s *TenantSkillService) AssessInstalledSkill(
 		if types.HasIMKnowledgeScope(ctx) {
 			return denied, nil
 		}
+		offline, network := sandbox.SkillWebNetwork(cfg.Config)
+		if network == "" || env.Offline != offline || env.NetworkFingerprint != network {
+			return skillruntime.Decision{Readable: true, Status: "stale", Reason: "network_changed"}, nil
+		}
 		if env.Image != cfg.Config.SkillImage.SnapshotID {
 			return skillruntime.Decision{Readable: true, Status: "stale", Reason: "image_changed"}, nil
 		}
@@ -82,11 +86,14 @@ func (s *TenantSkillService) AssessInstalledSkill(
 			cfg.Config.SandboxType != string(sandbox.SandboxTypeDocker) || cfg.Config.VolumeMount != nil {
 			return denied, nil
 		}
-		if grant.SkillsSelectionMode == "selected" && !slices.Contains(grant.SelectedSkillNames, name) {
+		if grant.SkillsSelectionMode != "all" && (grant.SkillsSelectionMode != "selected" || !slices.Contains(grant.SelectedSkillNames, name)) {
 			return denied, nil
 		}
 		if slices.ContainsFunc(served.Envs, func(e types.SkillEnvVar) bool { return e.Required }) {
 			access.Execute = false
+		}
+		if !env.Offline || env.NetworkFingerprint != "im-none" {
+			return skillruntime.Decision{Readable: true, Status: "stale", Reason: "network_changed"}, nil
 		}
 		if env.Image != strings.TrimSpace(os.Getenv(sandbox.IMTrustedImageEnv)) {
 			return skillruntime.Decision{Readable: true, Status: "stale", Reason: "image_changed"}, nil
@@ -155,10 +162,12 @@ func (s *TenantSkillService) skillRuntimeTargets(ctx context.Context, tenant uin
 			Tenant: tenant, ConfigID: served.SandboxConfigID, Channel: "web", Image: cfg.SkillImage.SnapshotID,
 			StagingPolicy: "web-snapshot-v1", Verifier: "runtime-v1",
 		}
+		env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(cfg)
 		key := served.BundleSHA256
 		targets[key] = append(targets[key], env)
 		if cfg.SandboxType == string(sandbox.SandboxTypeDocker) && cfg.Docker != nil && cfg.VolumeMount == nil {
 			env.Channel, env.Offline, env.StagingPolicy = "octo-im", true, "im-staging-v1"
+			env.NetworkFingerprint = "im-none"
 			env.Image = strings.TrimSpace(os.Getenv(sandbox.IMTrustedImageEnv))
 			targets[key] = append(targets[key], env)
 		}

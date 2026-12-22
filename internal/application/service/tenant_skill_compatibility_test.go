@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,7 @@ func TestSkillVersionRuntimeDeclaration(t *testing.T) {
 		Tenant: 7, Channel: "web", ConfigID: "cfg", Platform: "linux-amd64", Image: "snap-3",
 		StagingPolicy: "web-snapshot-v1", Verifier: "runtime-v1", Capabilities: map[string]string{"command/python3": "v3.11.0"},
 	}
+	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(usableSkillImageConfig("cfg", 7).Config)
 	proof := skillruntime.Evidence{Fingerprint: env.Fingerprint(), BundleSHA256: approved, CheckID: "render-v1", CheckedAt: time.Now(), Passed: true}
 	require.Empty(t, history[0].Environments)
 	require.Len(t, history[1].Environments, 1)
@@ -82,6 +84,66 @@ func TestSkillVersionRuntimeDeclaration(t *testing.T) {
 	require.Equal(t, "stale", stale.Status)
 	require.False(t, stale.Executable)
 	env.Capabilities["command/python3"] = "v3.11.0"
+	// A network-only config change must invalidate both the catalog receipt
+	// and the execution diagnostic while the installed snapshot stays fixed.
+	docker := usableSkillImageConfig("cfg", 7)
+	docker.SandboxType = "docker"
+	docker.Config.SandboxType = "docker"
+	docker.Config.E2B = nil
+	docker.Config.Docker = &types.DockerSandboxConfig{Image: "example:base", Host: "unix:///var/run/docker.sock", NetworkMode: "bridge"}
+	docker.Config.SkillImage.OwnerFingerprint = sandbox.SkillOwnerFingerprint(docker.Config)
+	require.NoError(t, s.configs.Update(ctx, docker))
+	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(docker.Config)
+	require.False(t, env.Offline)
+	require.NotEmpty(t, env.NetworkFingerprint)
+	proof.Fingerprint = env.Fingerprint()
+	decision, err = s.AssessInstalledSkill(ctx, "alpha", c.Name, env, &proof, access)
+	require.NoError(t, err)
+	require.True(t, decision.Executable)
+	docker.Config.Docker.NetworkMode = "none"
+	require.NoError(t, s.configs.Update(ctx, docker))
+	history, err = s.SkillVersions(ctx, 7, c.ID)
+	require.NoError(t, err)
+	require.Len(t, history[1].Environments, 2)
+	require.Equal(t, "stale", history[1].Environments[0].Compatibility.Status)
+	stale, err = s.AssessInstalledSkill(ctx, "alpha", c.Name, env, &proof, access)
+	require.NoError(t, err)
+	require.Equal(t, "network_changed", stale.Reason)
+	require.False(t, stale.Executable)
+	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(docker.Config)
+	require.True(t, env.Offline)
+	require.NotEqual(t, proof.Fingerprint, env.Fingerprint())
+
+	env.Channel, env.StagingPolicy, env.NetworkFingerprint = "octo-im", "im-staging-v1", "im-none"
+	env.Image = "sha256:" + strings.Repeat("d", 64)
+	t.Setenv(sandbox.IMTrustedImageEnv, env.Image)
+	proof.Fingerprint = env.Fingerprint()
+	for _, selection := range []struct {
+		mode    string
+		names   []string
+		allowed bool
+	}{
+		{"", nil, false},
+		{"unknown", []string{c.Name}, false},
+		{"selected", nil, false},
+		{"selected", []string{"other"}, false},
+		{"selected", []string{c.Name}, true},
+		{"all", nil, true},
+	} {
+		grant := types.IMSandboxGrant{
+			SessionID: "test", AgentID: "alpha", TenantID: 7, ConfigID: "cfg", AllowSkills: true,
+			SkillsSelectionMode: selection.mode, SelectedSkillNames: selection.names,
+			Revalidate: func(context.Context) error { return nil },
+		}
+		turn := types.WithIMSandboxGrant(types.WithIMKnowledgeScope(ctx, nil), grant)
+		got, err := s.AssessInstalledSkill(turn, "alpha", c.Name, env, &proof, access)
+		require.NoError(t, err)
+		require.Equal(t, selection.allowed, got.Executable, "IM selection %q %v", selection.mode, selection.names)
+	}
+	env.Channel, env.StagingPolicy, env.Image = "web", "web-snapshot-v1", "snap-3"
+	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(docker.Config)
+	proof.Fingerprint = env.Fingerprint()
+
 	batch.Action = "disable"
 	require.NoError(t, s.ChangeSkillGrants(skillActivationAdmin(ctx), 7, batch))
 	denied, err := s.AssessInstalledSkill(ctx, "alpha", c.Name, env, &proof, access)
