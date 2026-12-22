@@ -144,13 +144,48 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 	req := t.req
 	b := req.octoBinding
 	p, ok := octobusiness.PrincipalFromContext(ctx)
-	if !hasOutputBinding(req) || !req.scope.AllowFileDelivery || ctx.Err() != nil || !ok || !p.AllowFileDelivery ||
+	isOriginal := strings.HasPrefix(token, "original://")
+	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
 		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
 		p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
 		return result, ErrScopeDenied
 	}
 	if _, err := b.recheck(ctx); err != nil {
 		return result, ErrScopeDenied
+	}
+	if isOriginal {
+		state, _ := ctx.Value(knowledgeDeliveryKey{}).(*knowledgeDeliveryState)
+		if state == nil {
+			return result, ErrScopeDenied
+		}
+		if !req.scope.AllowOriginalDelivery || !p.AllowOriginalDelivery || t.blockSend || req.scope.OpenOriginals == "" || types.OriginalCatalog(ctx) == nil || req.teamFollowup != nil {
+			state.record(result, ErrScopeDenied)
+			return result, ErrScopeDenied
+		}
+		sender, ok := req.adapter.(knowledgeOriginalSender)
+		if !ok {
+			return result, ErrScopeDenied
+		}
+		ctx = octobusiness.WithFileDeliveryExtraCheck(ctx, func(check context.Context) error {
+			plan, err := currentTeamPlan(check)
+			if err != nil || plan != nil && plan.revision != 0 {
+				return ErrScopeDenied
+			}
+			if plan != nil {
+				group, e := plan.read(check)
+				if e != nil || group == nil || !group.FilesAllowed() {
+					return ErrScopeDenied
+				}
+			}
+			return nil
+		})
+		live, err := octobusiness.WithKnowledgeOriginalAuthority(ctx)
+		if err != nil {
+			return result, err
+		}
+		result, err = sender.DeliverKnowledgeOriginal(live, &b.msg, token)
+		state.record(result, err)
+		return result, err
 	}
 	source, err := outputSource(ctx, req)
 	if err != nil {

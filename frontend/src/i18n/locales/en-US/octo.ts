@@ -237,6 +237,14 @@ export default {
   },
   octoWorkspace: {
     openKnowledge: {
+      originalDelivery: 'Allow internal delivery of originals',
+      originalHint: 'Only for shared originals. This does not enable general file delivery, shell access or scripts. Group and direct messages still follow their channel limits.',
+      groupDelivery: 'Group and thread originals',
+      dmDelivery: 'Direct message originals',
+      allowed: 'Allowed, subject to identity and file checks at send time',
+      blocked: 'Original delivery blocked by channel settings',
+      off: 'Original delivery off',
+      unknown: 'Unverified. Reload to check.',
       dmHint: 'Knowledge answers require a direct-message library or an effective internal scope.',
       original: 'Original DM settings',
       effective: 'Effective internal scope',

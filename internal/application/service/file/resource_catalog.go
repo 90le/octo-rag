@@ -264,6 +264,13 @@ func (s *resourceCatalogFileService) GetFileURL(ctx context.Context, filePath st
 }
 
 func (s *resourceCatalogFileService) DeleteFile(ctx context.Context, filePath string) error {
+	if _, ok := types.ParseResourcePath(filePath); ok {
+		if catalog, ok := s.catalog.(interface {
+			DeleteUnpinned(context.Context, string, func(string) error) error
+		}); ok {
+			return catalog.DeleteUnpinned(ctx, filePath, func(physical string) error { return s.inner.DeleteFile(ctx, physical) })
+		}
+	}
 	physical, isResource, err := s.resolve(ctx, filePath)
 	if err != nil {
 		return err

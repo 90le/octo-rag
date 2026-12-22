@@ -211,6 +211,9 @@ func (a *Adapter) sendGeneratedFile(
 	contentType string,
 	authorize func() error,
 ) (resultErr error) {
+	if in.PrivateOriginalReply() {
+		return im.ErrScopeDenied
+	}
 	if in == nil || len(data) == 0 || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
 		return a.fileFailure(ctx, in, "invalid_file", nil)
 	}
@@ -247,8 +250,14 @@ func (a *Adapter) sendGeneratedFile(
 			hex.EncodeToString(contentHash[:]),
 		},
 	)
-	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKeyHash := sha256.Sum256(identity)
+	if source, ok := ctx.Value(frozenOriginalKey{}).(string); ok {
+		// A user message can authorize one direct original. The action key
+		// stays fixed across retry; the receipt identity pins the actual release.
+		fileKeyHash = sha256.Sum256([]byte("octo.original.v1"))
+		identity = append(identity, source...)
+	}
+	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKey := hex.EncodeToString(fileKeyHash[:])
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 	journal := a.fileDeliveryStore()

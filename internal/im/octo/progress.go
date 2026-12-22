@@ -162,7 +162,7 @@ func (a *Adapter) StartProcessingProgress(
 	ctx context.Context,
 	msg *im.IncomingMessage,
 ) im.ProcessingProgress {
-	if a == nil || a.db == nil || msg == nil || ctx.Err() != nil {
+	if a == nil || a.db == nil || msg == nil || ctx.Err() != nil || msg.PrivateOriginalReply() {
 		return nil
 	}
 	if msg.ChatType != im.ChatTypeDirect && (msg.ChatType != im.ChatTypeGroup ||

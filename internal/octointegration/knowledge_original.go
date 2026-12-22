@@ -33,6 +33,9 @@ const (
 	maxMediaArchiveBytes = 256 << 20
 )
 
+// DistributionName is the safe attachment name used for matching and delivery.
+func (f OpenFile) DistributionName() string { return originalName(f.Name) }
+
 func originalName(raw string) string {
 	name := path.Base(strings.ReplaceAll(raw, "\\", "/"))
 	name = strings.TrimSpace(strings.Map(func(c rune) rune {
@@ -146,7 +149,7 @@ func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.K
 	if verify() != nil {
 		return empty, ErrInvalid
 	}
-	ref := types.KnowledgeOriginalRef{TenantID: tenant, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, ResourceID: approved.ResourceID, PolicyRevision: revision, SourceRevision: approved.Revision, SourceSHA256: approved.SHA256, Name: originalName(approved.Name), Kind: "original", ImageIndex: index}
+	ref := types.KnowledgeOriginalRef{TenantID: tenant, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, ResourceID: approved.ResourceID, PolicyRevision: revision, SourceRevision: approved.Revision, SourceSHA256: approved.SHA256, Name: approved.DistributionName(), Kind: "original", ImageIndex: index}
 	if k.OctoLifecycle != nil {
 		var life types.KnowledgeLifecycle
 		if json.Unmarshal([]byte(*k.OctoLifecycle), &life) != nil {

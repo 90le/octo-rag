@@ -26,6 +26,7 @@ type Attachment struct {
 // Principal is constructed by trusted IM admission code, never from tool or
 // HTTP input. Validate refreshes native roles/bindings at every invocation.
 type Principal struct {
+	AllowOriginalDelivery                                        bool
 	CanCreateKnowledgeBase                                       bool
 	AllowGeneratedFiles                                          bool
 	AllowFileDelivery                                            bool

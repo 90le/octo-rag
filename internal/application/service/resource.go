@@ -334,6 +334,23 @@ func (s *resourceCatalog) ListReferencesByOwner(
 	return refs, nil
 }
 
+// DeleteUnpinned protects the physical operation as well as the catalog row.
+func (s *resourceCatalog) DeleteUnpinned(ctx context.Context, reference string, remove func(string) error) error {
+	resource, err := s.Resolve(ctx, reference)
+	if err != nil {
+		return err
+	}
+	if guard, ok := s.repo.(interface {
+		DeleteUnlessWorkspaceBound(context.Context, string, func(string) error) error
+	}); ok {
+		return guard.DeleteUnlessWorkspaceBound(ctx, resource.ID, remove)
+	}
+	if err = remove(resource.PhysicalPath); err != nil {
+		return err
+	}
+	return s.repo.MarkDeleted(ctx, resource.ID)
+}
+
 func (s *resourceCatalog) MarkDeleted(ctx context.Context, reference string) error {
 	resource, err := s.Resolve(ctx, reference)
 	if err != nil {

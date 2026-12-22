@@ -25,6 +25,7 @@ const (
 // lets a chat answer be saved into the knowledge base without copying its
 // files, and lets either copy be deleted without breaking the other.
 const (
+	ResourceOwnerWorkspaceRevision = "workspace_revision"
 	ResourceOwnerKnowledge         = "knowledge"
 	ResourceOwnerMessage           = "message"
 	ResourceOwnerTemporaryDocument = "temporary_document"
