@@ -283,6 +283,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 		if !admitted {
 			return nil, im.ErrScopeDenied
 		}
+		audience := members
 		if scope.Subarea != "" {
 			var childMembers []groupMember
 			var childOutput any = &childMembers
@@ -296,6 +297,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				return nil, im.ErrScopeDenied
 			}
 			found := false
+			audience = childMembers
 			for _, member := range childMembers {
 				if member.UID == msg.UserID {
 					found = true
@@ -334,6 +336,13 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)
 		}
 		applyOpen(out, open)
+		if open != nil {
+			for _, member := range audience {
+				if member.UID != a.uid {
+					out.OriginalAudience = append(out.OriginalAudience, member.UID)
+				}
+			}
+		}
 		out.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, false)
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {

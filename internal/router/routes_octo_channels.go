@@ -23,6 +23,10 @@ func NewOctoChannelRoutes(h *handler.IMHandler) (WorkspaceRoutes, error) {
 
 		v1.POST("/im-channels/:id/octo-permissions", g.Admin(), h.PreviewOctoPermissions)
 		v1.GET("/im-channels/:id/web-owner", g.Viewer(), h.GetWebOwner)
+		pickups := v1.Group("/octo/original-pickups/:id", g.Viewer())
+		pickups.GET("", h.DownloadOriginalPickup)
+		pickups.GET("/status", h.OriginalPickupStatus)
+		pickups.POST("/confirm", h.ConfirmOriginalPickup)
 		v1.PUT("/im-channels/:id/web-owner", g.Admin(), h.BindWebOwner)
 		v1.DELETE("/im-channels/:id/web-owner", g.Admin(), h.UnbindWebOwner)
 	}, nil

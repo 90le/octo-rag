@@ -693,7 +693,7 @@ func (c *DockerRemoteClient) Exec(
 		User:         dockerExecUser(req.User),
 		WorkingDir:   req.WorkDir,
 		Env:          dockerEnvSlice(req.Env),
-		AttachStdin:  req.Stdin != "",
+		AttachStdin:  req.Stdin != "" || req.officeInput != nil,
 		AttachStdout: true,
 		AttachStderr: true,
 	}
@@ -709,7 +709,11 @@ func (c *DockerRemoteClient) Exec(
 	}
 
 	start := time.Now()
-	stdout, stderr, err := c.streamExec(execCtx, created.ID, req.Stdin, req.MaxOutputBytes, req.OnOutput)
+	input := req.officeInput
+	if input == nil && req.Stdin != "" {
+		input = strings.NewReader(req.Stdin)
+	}
+	stdout, stderr, err := c.streamExecInput(execCtx, created.ID, input, req.MaxOutputBytes, req.OnOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -757,6 +761,12 @@ func (c *DockerRemoteClient) streamExec(
 	maxOutputBytes int64,
 	output ...func(string, []byte),
 ) (string, string, error) {
+	return c.streamExecInput(ctx, execID, strings.NewReader(stdin), maxOutputBytes, output...)
+}
+
+func (c *DockerRemoteClient) streamExecInput(
+	ctx context.Context, execID string, stdin io.Reader, maxOutputBytes int64, output ...func(string, []byte),
+) (string, string, error) {
 	attached, err := c.api.ExecAttach(ctx, execID, client.ExecAttachOptions{})
 	if err != nil {
 		return "", "", dockerError("Exec", err)
@@ -767,11 +777,11 @@ func (c *DockerRemoteClient) streamExec(
 	closeStream := func() { closeOnce.Do(attached.Close) }
 	defer closeStream()
 
-	if stdin != "" {
+	if stdin != nil {
 		// A large upload can block before the output cancellation loop starts.
 		// Close the hijacked connection on cancellation even during that write.
 		stop := context.AfterFunc(ctx, closeStream)
-		_, err := io.WriteString(attached.Conn, stdin)
+		_, err := io.Copy(attached.Conn, stdin)
 		stop()
 		if ctx.Err() != nil {
 			return "", "", dockerError("Exec", ctx.Err())
