@@ -401,6 +401,10 @@ type Cleanable interface {
 
 // ToolResult represents the result of a tool execution
 type ToolResult struct {
+	// ResultSources and ResultPage are live-only. An expired reference must
+	// never acquire new scope through SSE, history replay or a resumed step.
+	ResultSources References `json:"-"`
+	ResultPage    string     `json:"-"`
 	// OutputFiles holds sandbox references for this live result only. History
 	// uses the final answer's persistent resource references instead.
 	// A non-nil empty slice means output inspection found no eligible changes;

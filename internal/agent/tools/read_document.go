@@ -340,9 +340,10 @@ func (t *ReadDocumentTool) readPage(
 		data["next_offset"] = next
 	}
 	return &types.ToolResult{
-		Success: true,
-		Output:  t.buildOutput(knowledge, total, rows, ""),
-		Data:    data,
+		Success:       true,
+		ResultSources: pageSources(knowledge, rows),
+		Output:        t.buildOutput(knowledge, total, rows, ""),
+		Data:          data,
 	}, nil
 }
 
@@ -399,9 +400,10 @@ func (t *ReadDocumentTool) readAroundChunk(
 		data["faq_question"] = q
 	}
 	return &types.ToolResult{
-		Success: true,
-		Output:  t.buildOutput(knowledge, total, rows, ""),
-		Data:    data,
+		Success:       true,
+		ResultSources: pageSources(knowledge, rows),
+		Output:        t.buildOutput(knowledge, total, rows, ""),
+		Data:          data,
 	}, nil
 }
 
@@ -501,9 +503,10 @@ scan:
 		data["next_offset"] = nextOffset
 	}
 	return &types.ToolResult{
-		Success: true,
-		Output:  t.buildOutput(knowledge, total, rows, query),
-		Data:    data,
+		Success:       true,
+		ResultSources: pageSources(knowledge, rows),
+		Output:        t.buildOutput(knowledge, total, rows, query),
+		Data:          data,
 	}, nil
 }
 
@@ -576,6 +579,15 @@ func documentInfo(knowledge *types.Knowledge, total int64) map[string]interface{
 		}
 	}
 	return info
+}
+
+func pageSources(k *types.Knowledge, rows []readChunkRow) types.References {
+	refs := make(types.References, 0, len(rows))
+	for _, row := range rows {
+		c := row.chunk
+		refs = append(refs, &types.SearchResult{ID: c.ID, KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID, Content: c.Content, ContentRevision: c.ContentRevision})
+	}
+	return refs
 }
 
 func (t *ReadDocumentTool) buildData(

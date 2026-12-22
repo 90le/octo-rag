@@ -27,9 +27,11 @@ func (e *AgentEngine) recheckContext(ctx context.Context) error {
 		return e.contextFailure
 	}
 	if e.contextGuard != nil {
-		return e.contextGuard(ctx)
+		if err := e.contextGuard(ctx); err != nil {
+			return err
+		}
 	}
-	return nil
+	return e.checkPagedEvidence(ctx)
 }
 
 // SetModelBudget binds only the model selected and approved by the server.
@@ -219,7 +221,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 	if e.contextFailure != nil {
 		return nil, 0, e.contextFailure
 	}
-	if e.contextRewrites > 0 {
+	if e.contextRewrites > 0 || e.hasPagedEvidence() {
 		if err := e.recheckContext(ctx); err != nil {
 			return nil, 0, err
 		}

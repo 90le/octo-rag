@@ -41,6 +41,7 @@ const langfuseQueryPreview = 2000
 // engine therefore does not maintain its own cache, system-prompt store, or
 // cross-turn buffer.
 type AgentEngine struct {
+	resultPages *turnResults
 	// Rechecked before and after summarization, never restored from a prompt.
 	contextGuard         func(context.Context) error
 	contextFailure       error
@@ -413,6 +414,7 @@ func (e *AgentEngine) Execute(
 		sessionID, messageID, len(query), len(llmContext))
 	// Ensure tools are cleaned up after execution
 	defer e.toolRegistry.Cleanup(ctx)
+	defer e.closeResultPages()
 	ctx, restoreTools := e.bindEvidenceTools(ctx)
 	defer restoreTools()
 

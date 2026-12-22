@@ -60,6 +60,7 @@ func (e *AgentEngine) Resume(
 			return "collaboration"
 		}(), snap.CurrentRound+1)
 	defer e.toolRegistry.Cleanup(ctx)
+	defer e.closeResultPages()
 	ctx = answerevidence.WithContract(ctx, snap.Query)
 	ctx, restoreTools := e.bindEvidenceTools(ctx)
 	defer restoreTools()
