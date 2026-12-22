@@ -52,6 +52,9 @@ func NewOctoAgentToolExtensions(
 			if !octobusiness.HasFileDeliverySink(ctx) {
 				return nil, nil
 			}
+			if p, ok := octobusiness.PrincipalFromContext(ctx); ok && p.AllowOriginalDelivery && !p.AllowFileDelivery && !p.AllowGeneratedFiles {
+				return octobusiness.SessionArtifactTools(ctx), nil
+			}
 			visible = append([]types.Tool{octobusiness.NewFileDeliveryTool()}, octobusiness.SessionArtifactTools(ctx)...)
 			return visible,
 				[]types.Tool{octobusiness.NewLegacyMarkdownFileTool()}

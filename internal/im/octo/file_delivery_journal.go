@@ -210,6 +210,9 @@ func (j *dbFileDeliveryJournal) reserve(
 			return lookup.Error
 		}
 		if lookup.RowsAffected == 1 {
+			if _, frozen := ctx.Value(frozenOriginalKey{}).(string); frozen && (existing.ClientMsgNo != entry.ClientMsgNo || existing.ContentHash != entry.ContentHash || existing.FileName != entry.FileName) {
+				return errFileDeliveryFenced
+			}
 			switch existing.State {
 			case "sent":
 				if existing.PlatformMessageID == "" || existing.ClientMsgNo != entry.ClientMsgNo ||

@@ -221,6 +221,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				Revision:            fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
 			}
 			applyOpen(result, open)
+			result.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, true)
 			if !recheck {
 				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
 			}
@@ -333,6 +334,7 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)
 		}
 		applyOpen(out, open)
+		out.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, false)
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {
 			if err := appendChildIssueScopes(ctx, db, tenant, account, &stored, out); err != nil {

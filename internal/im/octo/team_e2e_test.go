@@ -885,7 +885,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	team := im.DefaultOctoTeamPolicy()
 	team.Mode, team.MaxConcurrency, team.TimeoutSeconds = tc.mode, 2, 60
 	settings := map[string]any{"account_id": "account", "bot_uid": "bot", "collaboration": team}
-	if tc.files != nil {
+	if tc.files != nil && !tc.originals {
 		settings["allow_file_delivery"] = true
 	}
 	raw, err := json.Marshal(settings)

@@ -3,6 +3,9 @@ package im
 import (
 	"context"
 	"io"
+	"sync"
+
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -30,4 +33,37 @@ func (r turnKnowledgeReader) Read(ctx context.Context, k *types.Knowledge, index
 	}
 	svc := r.binding.service
 	return octointegration.NewStore(svc.db).ReadOriginal(ctx, svc.knowledgeService, k, index, stage)
+}
+
+type knowledgeOriginalSender interface {
+	DeliverKnowledgeOriginal(context.Context, *IncomingMessage, string) (octobusiness.SessionArtifactResult, error)
+}
+
+type (
+	knowledgeDeliveryKey   struct{}
+	knowledgeDeliveryState struct {
+		mu       sync.Mutex
+		terminal bool
+		message  string
+	}
+)
+
+func (s *knowledgeDeliveryState) record(result octobusiness.SessionArtifactResult, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminal {
+		return
+	}
+	if err != nil || result.Message == "" {
+		s.message = "未能核实原件或收件范围，未确认发送。"
+		return
+	}
+	s.terminal = result.Accepted || result.Uncertain
+	s.message = result.Message
+}
+
+func (s *knowledgeDeliveryState) status() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.message
 }

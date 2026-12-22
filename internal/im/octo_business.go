@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type generatedFileSender interface {
@@ -43,8 +44,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		}
 		p := octobusiness.Principal{
 			CanCreateKnowledgeBase: current.AllowKnowledgeCreation, AllowGeneratedFiles: current.AllowGeneratedFiles,
-			AllowFileDelivery: current.AllowFileDelivery,
-			TenantID:          req.channel.TenantID, AccountID: current.AccountID, ChannelID: req.channelID,
+			AllowOriginalDelivery: current.AllowOriginalDelivery,
+			AllowFileDelivery:     current.AllowFileDelivery,
+			TenantID:              req.channel.TenantID, AccountID: current.AccountID, ChannelID: req.channelID,
 			ScopeID: current.ScopeID, ScopeName: current.ScopeName, GroupID: req.msg.Extra["octo_group_id"],
 			SubareaID: req.msg.Extra["octo_subarea_id"], UserID: req.msg.UserID, UserName: current.SenderName,
 			MessageID: req.msg.MessageID, MessageText: text, IsDirect: req.msg.ChatType == ChatTypeDirect,
@@ -116,20 +118,23 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			return err
 		}
 		ctx = octobusiness.WithReportSink(ctx, sink)
-		if scope.AllowGeneratedFiles || scope.AllowFileDelivery {
+		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
 			expected := scopeFingerprint(scope)
 			validate := func(callCtx context.Context) error {
 				current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
-				if err != nil || current == nil || (!current.AllowGeneratedFiles && !current.AllowFileDelivery) ||
+				if err != nil || current == nil || (!current.AllowGeneratedFiles && !current.AllowFileDelivery && !current.AllowOriginalDelivery) ||
 					scopeFingerprint(current) != expected {
 					return ErrScopeDenied
 				}
 				return nil
 			}
 			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
-			if scope.AllowFileDelivery && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
+			if (scope.AllowFileDelivery || scope.AllowOriginalDelivery) && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
 				turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend}
 				ctx = octobusiness.WithSessionArtifacts(ctx, turn.lookup)
+				if scope.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil {
+					ctx = context.WithValue(ctx, knowledgeDeliveryKey{}, &knowledgeDeliveryState{})
+				}
 			}
 		}
 	}

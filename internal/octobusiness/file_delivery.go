@@ -27,6 +27,7 @@ type (
 )
 
 type fileDeliveryAuthority struct {
+	knowledge   bool
 	fingerprint string
 	general     bool
 }
@@ -137,7 +138,11 @@ func ValidateFileDeliveryAuthority(ctx context.Context) error {
 		return nil
 	}
 	current, err := currentPrincipal(ctx)
-	if err != nil || !fileDeliveryCapability(current, expected.general) ||
+	allowed := fileDeliveryCapability(current, expected.general)
+	if expected.knowledge {
+		allowed = current.AllowOriginalDelivery
+	}
+	if err != nil || !allowed ||
 		reportAuthority(current) != expected.fingerprint {
 		return ErrDenied
 	}
@@ -158,6 +163,16 @@ func WithFileDeliveryExtraCheck(ctx context.Context, check func(context.Context)
 		return ctx
 	}
 	return context.WithValue(ctx, fileDeliveryExtraCheckKey{}, check)
+}
+
+// WithKnowledgeOriginalAuthority authorizes only a revalidated open original.
+func WithKnowledgeOriginalAuthority(ctx context.Context) (context.Context, error) {
+	p, err := currentPrincipal(ctx)
+	if err != nil || p.Console || !p.AllowOriginalDelivery || !HasFileDeliverySink(ctx) {
+		return ctx, ErrDenied
+	}
+	ctx = context.WithValue(ctx, fileDeliveryAuthorityKey{}, fileDeliveryAuthority{knowledge: true, fingerprint: reportAuthority(p)})
+	return ctx, ValidateFileDeliveryAuthority(ctx)
 }
 
 // WithCurrentFileDeliveryAuthority binds an internally-produced artifact to

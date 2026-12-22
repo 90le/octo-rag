@@ -247,8 +247,14 @@ func (a *Adapter) sendGeneratedFile(
 			hex.EncodeToString(contentHash[:]),
 		},
 	)
-	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKeyHash := sha256.Sum256(identity)
+	if source, ok := ctx.Value(frozenOriginalKey{}).(string); ok {
+		// A user message can authorize one direct original. The action key
+		// stays fixed across retry; the receipt identity pins the actual release.
+		fileKeyHash = sha256.Sum256([]byte("octo.original.v1"))
+		identity = append(identity, source...)
+	}
+	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKey := hex.EncodeToString(fileKeyHash[:])
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 	journal := a.fileDeliveryStore()
