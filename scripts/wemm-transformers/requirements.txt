@@ -1,7 +1,7 @@
 # Install torch/torchvision for the target CPU/CUDA/MPS platform separately.
 # Versions below match the WeMM model card and the validated service environment.
 # 5.10.4 carries the fixes for CVE-2026-4372, CVE-2026-5241 and CVE-2026-9856.
-transformers==5.10.4
+transformers==5.25.0
 qwen-vl-utils==0.0.14
 accelerate>=1.1.0,<2
 fastapi>=0.115,<1
