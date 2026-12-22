@@ -802,17 +802,7 @@ func (e *AgentEngine) executeLoop(
 		}
 	}
 
-	guards := &loopGuards{}
-	guards.progress.reset(query)
-	// Rebuild only from completed steps. A suspended prompt is not an attempt.
-	for _, step := range state.RoundSteps[max(0, len(state.RoundSteps)-128):] {
-		guards.progress.observe(step.ToolCalls)
-	}
-	// Restored steps may belong to an earlier goal. A revised parent needs
-	// fresh evidence before overriding a blocked-member result.
-	if e.collaboration != nil && e.collaboration.HasRevisedPlan() {
-		guards.progress.verified = false
-	}
+	guards := e.restoreProgressGuard(query, state)
 loop:
 	for e.withinIterationBudget(state.CurrentRound) || e.allowSteerOverrun {
 		e.allowSteerOverrun = false
@@ -979,7 +969,7 @@ func (e *AgentEngine) runReActIteration(
 	// only compact the prefix: the next request must see the new input intact.
 	historyLength := len(*messagesPtr)
 	if e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID) > 0 {
-		guards.progress.reset(query + " " + (*messagesPtr)[len(*messagesPtr)-1].Content)
+		guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
 	}
 	if e.collaboration != nil {
 		events, err := e.collaboration.Poll(ctx)
@@ -1401,6 +1391,9 @@ func (e *AgentEngine) runReActIteration(
 					ReasoningMetadata:  response.ReasoningMetadata,
 				})
 				injected := e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID)
+				if injected > 0 {
+					guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
+				}
 				injected += e.injectBackground(ctx, state, messagesPtr, true)
 				if injected > 0 {
 					*messagesPtr = e.appendCollaborationDeliveryBoundary(*messagesPtr, verdict.finalAnswer)

@@ -25,6 +25,7 @@ type actionDigest [sha256.Size]byte
 type progressGuard struct {
 	goal      map[string]bool
 	verified  bool
+	freshOnly bool
 	positions map[actionDigest]int
 	evidence  []actionDigest
 	recent    []actionDigest
@@ -35,7 +36,43 @@ type progressGuard struct {
 // Before the first revision, preflight evidence belongs to the same goal.
 // A supplement resets verified; the turn-wide contract is no longer sufficient.
 func (g *progressGuard) reviewed(ctx context.Context, revised bool) bool {
-	return g.verified || (!revised && answerevidence.VerifiedEvidenceObserved(ctx))
+	return g.verified || (!g.freshOnly && !revised && answerevidence.VerifiedEvidenceObserved(ctx))
+}
+
+func (g *progressGuard) steer(goal string) {
+	g.reset(goal)
+	g.freshOnly = true
+}
+
+func (e *AgentEngine) restoreProgressGuard(query string, state *types.AgentState) *loopGuards {
+	guards := &loopGuards{}
+	steered := false
+	for _, step := range state.RoundSteps {
+		if inputs := step.UserMessagesBefore; len(inputs) > 0 {
+			query, steered = inputs[len(inputs)-1], true
+		}
+	}
+	if inputs := state.PendingSteerMessages; len(inputs) > 0 {
+		query, steered = inputs[len(inputs)-1], true
+	}
+	if b := e.collaboration; b != nil {
+		if change := b.RestoredSupplement(); change != "" {
+			query, steered = change, true
+		} else if b.HasRevisedPlan() {
+			steered = true
+		}
+	}
+	guards.progress.reset(query)
+	// Restore loop counters from completed actions, never an approval that
+	// hasn't run. Evidence for the earlier goal cannot close the new goal.
+	for _, step := range state.RoundSteps[max(0, len(state.RoundSteps)-128):] {
+		guards.progress.observe(step.ToolCalls)
+	}
+	if steered {
+		guards.progress.verified = false
+		guards.progress.freshOnly = true
+	}
+	return guards
 }
 
 type blockedActionsKey struct{}
