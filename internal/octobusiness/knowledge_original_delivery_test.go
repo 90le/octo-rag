@@ -1,0 +1,63 @@
+package octobusiness
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestKnowledgeOriginalDeliveryTool(t *testing.T) {
+	calls := 0
+	ctx := WithFileDeliverySink(t.Context(), func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
+	ctx = WithSessionArtifacts(ctx, func(_ context.Context, selection string) (SessionArtifactResult, error) {
+		calls++
+		require.Equal(t, "original://selected", selection)
+		return SessionArtifactResult{Accepted: true, Message: "accepted"}, nil
+	})
+	tools := SessionArtifactTools(ctx)
+	require.Len(t, tools, 2)
+	tool := tools[1]
+	require.Equal(t, "deliver_artifact", tool.Name())
+	for _, args := range []string{`{"selection":"original://selected","recipient":"peer"}`, `{"path":"local://forbidden"}`} {
+		denied, err := tool.Execute(ctx, json.RawMessage(args))
+		require.NoError(t, err)
+		require.False(t, denied.Success)
+	}
+	require.Zero(t, calls)
+	args := json.RawMessage(`{"selection":"original://selected"}`)
+	denied, err := tool.Execute(t.Context(), args)
+	require.NoError(t, err)
+	require.False(t, denied.Success)
+	result, err := tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Equal(t, 1, calls)
+	ClearDeliveredTextFiles(ctx)
+	denied, err = tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, denied.Success)
+	require.Equal(t, 1, calls)
+}
+
+func TestOpenOriginalAuthorityDoesNotGrantGeneratedFiles(t *testing.T) {
+	principal := Principal{TenantID: 7, ChannelID: "verified", UserID: "employee", AllowOriginalDelivery: true}
+	principal.Validate = func(context.Context) (Principal, error) { return principal, nil }
+	ctx := WithPrincipal(t.Context(), principal)
+	ctx = WithFileDeliverySink(ctx, func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
+	ctx = WithSessionArtifacts(ctx, func(context.Context, string) (SessionArtifactResult, error) {
+		return SessionArtifactResult{}, ErrDenied
+	})
+	tools := SessionArtifactTools(ctx)
+	require.Len(t, tools, 1)
+	require.Equal(t, "deliver_artifact", tools[0].Name())
+	for _, general := range []bool{false, true} {
+		_, err := WithCurrentFileDeliveryAuthority(ctx, general)
+		require.ErrorIs(t, err, ErrDenied)
+	}
+	bound, err := WithKnowledgeOriginalAuthority(ctx)
+	require.NoError(t, err)
+	principal.AllowOriginalDelivery = false
+	require.ErrorIs(t, ValidateFileDeliveryAuthority(bound), ErrDenied)
+}

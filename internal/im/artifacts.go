@@ -311,6 +311,11 @@ func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, un
 
 // finishIMArtifactTurn delivers selected files verified as changed during this turn.
 func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, answer string) string {
+	if state, _ := ctx.Value(knowledgeDeliveryKey{}).(*knowledgeDeliveryState); state != nil {
+		if status := state.status(); status != "" {
+			return status
+		}
+	}
 	t, ok := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
 	saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
 	if ctx.Err() != nil && !saveOnly {

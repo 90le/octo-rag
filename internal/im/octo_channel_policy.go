@@ -62,7 +62,7 @@ func (platform Platform) scopeUserSession(query *gorm.DB, channelID string) *gor
 
 func (req *qaRequest) needsSessionTurnLock() bool {
 	return req.channel != nil && req.channel.isOcto() && req.scope != nil && req.session != nil &&
-		(req.scope.AllowFileDelivery || req.scope.AllowSandboxShell || req.scope.AllowSandboxSkills)
+		(req.scope.AllowFileDelivery || req.scope.AllowOriginalDelivery || req.scope.AllowSandboxShell || req.scope.AllowSandboxSkills)
 }
 
 func (ch *IMChannel) shouldNotifyQueue() bool {
@@ -95,6 +95,9 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 			notice += "\n\n文本附件发送状态待核实，请先检查会话。"
 		}
 		stage.mu.Unlock()
+	}
+	if private, _ := ctx.Value(privateOriginalTurn{}).(bool); private {
+		return PrivateOriginalNotice
 	}
 	if completed {
 		plan, e := currentTeamPlan(ctx)

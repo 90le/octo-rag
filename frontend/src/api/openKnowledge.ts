@@ -8,6 +8,7 @@ export interface ChannelKey {
 }
 export interface Named { id: string; name: string }
 export interface Audience extends ChannelKey {
+  allow_original_delivery?: boolean
   employee_uids: string[]
   scope_ids: string[]
   private: boolean
@@ -33,6 +34,8 @@ export interface OpenSnapshot extends OpenPolicy {
     scopes: Named[]
     eligible_knowledge_base_ids?: string[] | null
     effective_knowledge_base_ids?: string[] | null
+    original_delivery_blocked?: boolean
+    private_original_delivery_blocked?: boolean
   })[]
   preview_token?: string
 }

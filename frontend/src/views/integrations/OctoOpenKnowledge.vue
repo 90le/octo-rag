@@ -32,6 +32,15 @@
                 <textarea v-model="channel.roster" rows="3" spellcheck="false" />
               </label>
               <label><input type="checkbox" v-model="channel.private">{{ t('octoWorkspace.openKnowledge.private') }}</label>
+              <label>
+                <input type="checkbox" v-model="channel.allow_original_delivery">
+                {{ t('octoWorkspace.openKnowledge.originalDelivery') }}
+              </label>
+              <p>{{ t('octoWorkspace.openKnowledge.originalHint') }}</p>
+              <p v-if="channel.allow_original_delivery && (
+                (channel.scope_ids.length && findChannel(channel)?.original_delivery_blocked) ||
+                (channel.private && findChannel(channel)?.private_original_delivery_blocked)
+              )">{{ t('octoWorkspace.openKnowledge.blocked') }}</p>
               <label v-for="scope in scopeOptions(channel)" :key="scope.id">
                 <input type="checkbox" v-model="channel.scope_ids" :value="scope.id">
                 {{ scope.name }} · {{ scope.id }}
@@ -63,6 +72,12 @@
             <details v-for="item in group.items" :key="item.channel.channel_id" open>
               <summary>{{ channelName(item.channel) }} · {{ item.channel.bot_uid }} ({{ item.files.length }})</summary>
               <p>{{ item.valid ? libraryNames(item.libraries) : t('octoWorkspace.openKnowledge.stale') }}</p>
+              <p v-if="item.channel.scope_ids?.length">
+                {{ t('octoWorkspace.openKnowledge.groupDelivery') }} · {{ deliveryLabels[item.groupDelivery] }}
+              </p>
+              <p v-if="item.channel.private">
+                {{ t('octoWorkspace.openKnowledge.dmDelivery') }} · {{ deliveryLabels[item.privateDelivery] }}
+              </p>
               <ul>
                 <li v-for="file in item.files" :key="JSON.stringify(file)">
                   {{ file.name }} · {{ file.knowledge_base_id }} · {{ file.knowledge_id }}
@@ -104,6 +119,12 @@ import { copyPolicy, effectiveChannels, fileDiff, sameChannel, uniqueUIDs } from
 import type { Audience, ChannelKey, Named, OpenPolicy, OpenSnapshot } from '@/api/openKnowledge'
 
 const { t } = useI18n()
+const deliveryLabels = computed(() => ({
+  allowed: t('octoWorkspace.openKnowledge.allowed'),
+  blocked: t('octoWorkspace.openKnowledge.blocked'),
+  off: t('octoWorkspace.openKnowledge.off'),
+  unknown: t('octoWorkspace.openKnowledge.unknown'),
+}))
 const diffLabels = computed(() => ({
   added: t('octoWorkspace.openKnowledge.added'),
   removed: t('octoWorkspace.openKnowledge.removed'),
@@ -169,7 +190,11 @@ function toggle(channel: ChannelKey) {
     if (!sameChannel(rows[index], channel)) return
     rows.splice(index, 1)
   } else {
-    rows.push({ ...channel, scope_ids: [], employee_uids: [], private: false, roster: '' })
+    const previous = saved.value?.channels?.find(row => row.channel_id === channel.channel_id)
+    rows.push({
+      ...channel, scope_ids: [], employee_uids: [], private: false, roster: '',
+      allow_original_delivery: previous ? sameChannel(previous, channel) && previous.allow_original_delivery === true : true,
+    })
   }
 }
 
@@ -215,9 +240,12 @@ async function review() {
   busy.value = true
   error.value = ''
   try {
-    const result = await previewOpenPolicy(payload())
+    const requested = payload()
+    const result = await previewOpenPolicy(requested)
     if (!result.success || !result.data?.preview_token) throw new Error()
     const groups = effectiveChannels(result.data)
+    if (!requested.channels.every(ch => groups.some(group => sameChannel(group.channel, ch) &&
+        (group.channel.allow_original_delivery === true) === ch.allow_original_delivery))) throw new Error()
     if (groups.length !== draft.value!.channels.length || groups.some(group => !group.valid ||
         !selected(group.channel) || group.libraries.some(id => !draft.value!.knowledge_base_ids.includes(id)))) {
       error.value = t('octoWorkspace.openKnowledge.emptyIntersection')

@@ -51,6 +51,7 @@ test('empty policy grants nothing, requires explicit employee roster, audience a
   vm.toggle(channel)
   vm.draft.knowledge_base_ids.push('kb')
   vm.draft.channels[0].roster = 'alice,alice\nbob'
+  assert.equal(vm.draft.channels[0].allow_original_delivery, true)
   assert.equal(vm.invalid, true)
   vm.draft.channels[0].scope_ids.push('s')
   assert.equal(vm.invalid, false)
@@ -70,6 +71,8 @@ test('empty policy grants nothing, requires explicit employee roster, audience a
   await vm.save()
   assert.equal(writes.length, 1)
   assert.equal(writes[0].token, 'preview')
+  assert.equal(writes[0].policy.channels[0].allow_original_delivery, true)
+  assert.equal(writes[0].policy.channels[0].allow_file_delivery, undefined)
   assert.equal(vm.uncertain, true)
   await vm.save()
   assert.equal(writes.length, 1)
@@ -98,6 +101,37 @@ test('an old tenant response cannot reopen a disposed panel', async t => {
   close()
   await flush()
   assert.equal(vm.draft, undefined)
+})
+
+test('new delivery defaults do not migrate a missing or explicitly disabled saved choice', async t => {
+  const { vm, previews } = open(t, async () => ({ success: true, data: {
+    ...initial, knowledge_base_ids: ['kb'], channels: [{ ...channel, scope_ids: ['s'], private: true, employee_uids: ['alice'] }],
+  } }))
+  vm.start()
+  await flush()
+  assert.equal(vm.draft.channels[0].allow_original_delivery, false)
+  vm.confirmed = true
+  await vm.review()
+  assert.equal(previews[0].channels[0].allow_original_delivery, false)
+  vm.draft.channels[0].allow_original_delivery = true
+  assert.equal(vm.preview, undefined)
+  assert.equal(vm.confirmed, false)
+  vm.toggle(channel)
+  vm.toggle(channel)
+  assert.equal(vm.draft.channels[0].allow_original_delivery, false)
+})
+
+test('the group and private delivery restrictions override an enabled original grant separately', () => {
+  const policy = { ...channel, scope_ids: ['s'], private: true, employee_uids: ['alice'], allow_original_delivery: true }
+  const view = (group?: boolean, dm?: boolean, enabled = true) => effectiveChannels({
+    ...initial, knowledge_base_ids: ['kb'], channels: [{ ...policy, allow_original_delivery: enabled }],
+    available_channels: [{ ...initial.available_channels[0], original_delivery_blocked: group, private_original_delivery_blocked: dm }],
+  })[0]
+  assert.equal(view(true, false).groupDelivery, 'blocked')
+  assert.equal(view(true, false).privateDelivery, 'allowed')
+  assert.equal(view(false, true).privateDelivery, 'blocked')
+  assert.equal(view(false, false, false).groupDelivery, 'off')
+  assert.equal(view().privateDelivery, 'unknown')
 })
 
 test('each audience preview is filtered by the actual returned intersection', () => {

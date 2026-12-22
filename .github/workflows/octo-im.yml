@@ -37,5 +37,16 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go test -race ./internal/im/octo/... -count=1
+      - name: Verify knowledge originals from the native message through the adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/original-delivery.jsonl"
+          go test -json -race -count=1 -run '^Test(OriginalDeliveryFromNativeQuestion|OriginalPrivateRequestWithoutTool|OpenOriginalDeliveryRoundTrip|KnowledgeOriginalDeliveryTool)$' \
+            ./internal/im/octo ./internal/octobusiness | tee "$results"
+          for name in TestOriginalDeliveryFromNativeQuestion TestOriginalPrivateRequestWithoutTool TestOpenOriginalDeliveryRoundTrip TestKnowledgeOriginalDeliveryTool; do
+            jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es '[.[] | select(.Action == "pass" and (.Test // "" | startswith("TestOriginalDeliveryFromNativeQuestion/")))] | length == 2' "$results"
       - run: go test -race ./internal/im -run 'TestOctoExecution|TestScopedAgent' -count=1
       - run: go test ./internal/application/service -run 'TestInstallSkill(ReinstallsWhenTheLiveImageNoLongerCarriesTheSkill|RetriesAStaleInFlightInstallOfTheSameArchive)$' -count=20

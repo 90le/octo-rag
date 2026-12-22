@@ -28,13 +28,14 @@ func (OpenKnowledgePolicy) TableName() string { return "octo_open_knowledge_poli
 
 // OpenChannel binds the approved employee list to one native channel and agent.
 type OpenChannel struct {
-	ChannelID    string   `json:"channel_id"`
-	AgentID      string   `json:"agent_id"`
-	AccountID    string   `json:"account_id"`
-	BotUID       string   `json:"bot_uid"`
-	EmployeeUIDs []string `json:"employee_uids"`
-	ScopeIDs     []string `json:"scope_ids"`
-	Private      bool     `json:"private"`
+	AllowOriginalDelivery bool     `json:"allow_original_delivery"`
+	ChannelID             string   `json:"channel_id"`
+	AgentID               string   `json:"agent_id"`
+	AccountID             string   `json:"account_id"`
+	BotUID                string   `json:"bot_uid"`
+	EmployeeUIDs          []string `json:"employee_uids"`
+	ScopeIDs              []string `json:"scope_ids"`
+	Private               bool     `json:"private"`
 }
 
 // OpenKnowledgeConfig is the tenant administrator’s desired publication policy.
@@ -52,9 +53,11 @@ type openOption struct {
 }
 
 type openChannelOption struct {
-	Eligible  []string `json:"eligible_knowledge_base_ids"`
-	Effective []string `json:"effective_knowledge_base_ids"`
-	anchor    string
+	OriginalBlocked bool     `json:"original_delivery_blocked"`
+	PrivateBlocked  bool     `json:"private_original_delivery_blocked"`
+	Eligible        []string `json:"eligible_knowledge_base_ids"`
+	Effective       []string `json:"effective_knowledge_base_ids"`
+	anchor          string
 	OpenChannel
 	Name   string       `json:"name"`
 	Scopes []openOption `json:"scopes"`
@@ -152,6 +155,22 @@ func openAnchor(db *gorm.DB, tenant uint64, ch OpenChannel, cfg *types.CustomAge
 	return digestOpen([]any{tenant, ch.ChannelID, ch.AgentID, ch.AccountID, ch.BotUID, conn.UpdatedAt.UTC().UnixMicro(), a.Config.KBSelectionMode, a.Config.KnowledgeBases}), nil
 }
 
+// OriginalDeliveryBlocked preserves explicit channel and DM prohibitions.
+// An omitted generated-file grant never grants generated files. Only the
+// independently saved original policy can enable source distributions.
+func OriginalDeliveryBlocked(cfg map[string]any, private bool) bool {
+	if raw, ok := cfg["allow_file_delivery"]; ok && raw != true {
+		return true
+	}
+	if private {
+		if raw, exists := cfg["dm_tools"]; exists {
+			dm, ok := raw.(map[string]any)
+			return !ok || dm["allow_file_delivery"] != true
+		}
+	}
+	return false
+}
+
 func openOptions(db *gorm.DB, tenant uint64, libraries []openOption, selected OpenKnowledgeConfig) ([]openChannelOption, error) {
 	var rows []struct {
 		ID, AgentID, Name string
@@ -186,7 +205,11 @@ func openOptions(db *gorm.DB, tenant uint64, libraries []openOption, selected Op
 			}
 			return nil, err
 		}
-		opt := openChannelOption{OpenChannel: ch, Name: r.Name, anchor: anchor}
+		var cfgTools map[string]any
+		if json.Unmarshal(r.Credentials, &cfgTools) != nil {
+			continue
+		}
+		opt := openChannelOption{OpenChannel: ch, Name: r.Name, anchor: anchor, OriginalBlocked: OriginalDeliveryBlocked(cfgTools, false), PrivateBlocked: OriginalDeliveryBlocked(cfgTools, true)}
 		available := make([]string, 0, len(libraries))
 		for _, l := range libraries {
 			available = append(available, l.ID)

@@ -246,3 +246,23 @@ func TestOpenKnowledgeLegacyConnection(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, live)
 }
+
+func TestOpenOriginalDeliveryChannelOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		raw                     map[string]any
+		groupBlocked, dmBlocked bool
+	}{
+		{"unset", nil, false, false},
+		{"explicit deny", map[string]any{"allow_file_delivery": false}, true, true},
+		{"invalid", map[string]any{"allow_file_delivery": "true"}, true, true},
+		{"dm deny", map[string]any{"allow_file_delivery": true, "dm_tools": map[string]any{"allow_file_delivery": false}}, false, true},
+		{"group deny dominates", map[string]any{"allow_file_delivery": false, "dm_tools": map[string]any{"allow_file_delivery": true}}, true, true},
+		{"unknown override", map[string]any{"dm_tools": nil}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.groupBlocked, OriginalDeliveryBlocked(tc.raw, false))
+			require.Equal(t, tc.dmBlocked, OriginalDeliveryBlocked(tc.raw, true))
+		})
+	}
+}
