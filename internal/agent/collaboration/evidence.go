@@ -53,17 +53,38 @@ func (b *Binding) EvidenceSources(ctx context.Context) ([]EvidenceVersion, error
 	}
 	owners := map[string]bool{}
 	if b.Child != nil {
+		// Parent text can contain its own retrieval or live member mail.
+		// Follow the current run's inputs from the store, not the stale
+		// copy taken at claim time. A follow-up can add dependencies.
+		owners[""] = true
 		owners[b.Child.Member.ID] = true
-		inputs := map[string]bool{}
-		for _, id := range b.Child.Run.InputRuns {
-			inputs[id] = true
-		}
+		runs := map[string]*Run{}
+		members := map[string]string{}
 		for _, m := range g.Members {
 			for _, v := range m.Runs {
-				if inputs[v.ID] {
-					owners[m.ID] = true
-				}
+				runs[v.ID], members[v.ID] = v, m.ID
 			}
+		}
+		inputs := []string{b.Child.Run.ID}
+		for _, evt := range g.Events {
+			if evt.Kind == "message" && evt.RunID != "" {
+				inputs = append(inputs, evt.RunID)
+			}
+		}
+		seen := map[string]bool{}
+		for len(inputs) > 0 {
+			id := inputs[0]
+			inputs = inputs[1:]
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			v := runs[id]
+			if v == nil {
+				return nil, ErrScope
+			}
+			owners[members[id]] = true
+			inputs = append(inputs, v.InputRuns...)
 		}
 	}
 	refs := make([]EvidenceVersion, 0, len(g.SharedEvidence))

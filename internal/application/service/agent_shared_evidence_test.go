@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -51,7 +53,12 @@ func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
 	require.Len(t, svc.childRecall.entries, 1)
 	hits[0].Content = "private edit"
 	runtime.Run = func(call context.Context, w collaboration.Work) (collaboration.Result, error) {
-		worker := collaboration.WithBinding(call, &collaboration.Binding{Runtime: runtime, Scope: w.Scope, Child: &w})
+		bound := &collaboration.Binding{Runtime: runtime, Scope: w.Scope, Child: &w}
+		worker := collaboration.WithBinding(call, bound)
+		inherited, checkErr := bound.EvidenceSources(worker)
+		if checkErr != nil || len(inherited) != 1 || inherited[0].Member != "" || inherited[0].Chunk != "chunk" {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
 		hits, err := svc.HybridSearch(worker, "kb", params)
 		if err != nil {
 			return collaboration.Result{}, err
@@ -104,6 +111,94 @@ func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
 	c.ContentRevision--
 	c.Content = "silent change"
 	require.False(t, history.currentShared(ctx, refs))
+}
+
+type directEvidenceRepo struct{ pageEvidenceChunkRepo }
+
+func (r directEvidenceRepo) ListChunksByID(_ context.Context, tenant uint64, ids []string) ([]*types.Chunk, error) {
+	if tenant != r.chunk.TenantID || len(ids) != 1 || ids[0] != r.chunk.ID {
+		return nil, collaboration.ErrScope
+	}
+	return []*types.Chunk{r.chunk}, nil
+}
+
+func TestSharedEvidenceDirectDocumentAndLiveRelay(t *testing.T) {
+	base, h, _ := historyEvidenceFixture()
+	base = types.WithIMOriginals(types.WithIMKnowledgeScope(base, []string{"kb"}), "")
+	base = withChildSearchScope(base, h.targets)
+	row := h.chunks.(*historyEvidenceChunks).chunk
+	row.ChunkType = types.ChunkTypeText
+	row.Content = "short text ![hidden](resource://private)"
+	h.chunks = sharedEvidenceChunks{repo: directEvidenceRepo{pageEvidenceChunkRepo{chunk: row}}}
+	h.documents = pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
+	doc := tools.NewReadDocumentTool(h.documents, h.chunks, h.targets).WithEvidenceRecorder(h.rememberDocument)
+	coordinator, _, _, _ := collaborationService(t)
+	r := coordinator.Runtime
+	parent, err := r.AcquireParent(base, collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "root"})
+	require.NoError(t, err)
+	ctx, stop := parent.Start(base)
+	defer stop()
+	require.NoError(t, r.Configure(ctx, parent.Scope, parent.ParentOwner, nil))
+	held := make(chan struct{})
+	release := make(chan struct{})
+	ready := make(chan *collaboration.Binding, 1)
+	r.Run = func(call context.Context, w collaboration.Work) (collaboration.Result, error) {
+		b := &collaboration.Binding{Runtime: r, Scope: w.Scope, Child: &w}
+		worker := collaboration.WithBinding(call, b)
+		if w.Member.Name == "reader" {
+			result, err := doc.Execute(worker, json.RawMessage(`{"id":"doc"}`))
+			if err != nil {
+				return collaboration.Result{}, err
+			}
+			if !result.Success || len(result.ResultSources) != 1 || len(result.Output) > 4096 {
+				return collaboration.Result{}, collaboration.ErrScope
+			}
+			if err := b.MessageParent(worker, "progress", "available now"); err != nil {
+				return collaboration.Result{}, err
+			}
+			close(held)
+		} else {
+			ready <- b
+		}
+		select {
+		case <-release:
+		case <-call.Done():
+		}
+		return collaboration.Result{Answer: "done"}, nil
+	}
+	r.Poll = 10 * time.Millisecond
+	r.Prune = nil
+	r.Start(base)
+	defer func() {
+		close(release)
+		require.NoError(t, r.Stop(context.Background()))
+	}()
+	_, err = r.Spawn(ctx, parent.Scope, "first", "reader", "a", "{}", "read")
+	require.NoError(t, err)
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not post live message")
+	}
+	_, err = r.Spawn(ctx, parent.Scope, "second", "reviewer", "b", "{}", "review message")
+	require.NoError(t, err)
+	var reviewer *collaboration.Binding
+	select {
+	case reviewer = <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reviewer not claimed")
+	}
+	require.Empty(t, reviewer.Child.Run.InputRuns, "reader is still running")
+	refs, err := reviewer.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, row.ID, refs[0].Chunk)
+	require.True(t, h.currentShared(ctx, refs))
+	row.ContentRevision++
+	require.False(t, h.currentShared(ctx, refs))
+	parentRefs, err := parent.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.False(t, h.currentShared(ctx, parentRefs))
 }
 
 func TestSharedEvidencePartitionsReleaseAndInvalidatesSameText(t *testing.T) {

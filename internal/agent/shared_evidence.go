@@ -41,6 +41,46 @@ func (e *AgentEngine) checkSharedEvidence(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// Capture only durable source fingerprints, identity and the verifier.
+// Do not retain an engine, its cancellable context, or mutable group state
+// across asynchronous IM delivery and Web file collection.
+func (e *AgentEngine) completionEvidence(ctx context.Context) (bool, func(context.Context) error) {
+	b, verify := e.evidenceBinding, e.sharedEvidenceGuard
+	if b == nil || verify == nil {
+		return false, nil
+	}
+	refs, err := b.EvidenceSources(ctx)
+	if err != nil || (len(refs) == 0 && e.sharedEvidenceActive.Load()) {
+		return true, nil
+	}
+	if len(refs) == 0 {
+		return false, nil
+	}
+	tenant, ok := types.TenantIDFromContext(ctx)
+	owner, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
+	if !ok || tenant == 0 || tenant != b.Scope.TenantID || !explicit || !owner.Valid() {
+		return true, nil
+	}
+	owner = owner.Normalize()
+	auth := types.PrincipalAuthSourceFromContext(ctx)
+	im := types.HasIMKnowledgeScope(ctx)
+	return true, func(call context.Context) error {
+		if call == nil {
+			return errSharedEvidence
+		}
+		if err := call.Err(); err != nil {
+			return err
+		}
+		principal, present := call.Value(types.PrincipalContextKey).(types.Principal)
+		t, _ := types.TenantIDFromContext(call)
+		if !present || principal.Normalize() != owner || t != tenant || types.HasIMKnowledgeScope(call) != im ||
+			types.PrincipalAuthSourceFromContext(call) != auth || !verify(call, refs) {
+			return errSharedEvidence
+		}
+		return call.Err()
+	}
+}
+
 func (e *AgentEngine) finishEvidence(ctx context.Context, state *types.AgentState, err error) error {
 	if err == nil && state.Suspended == nil {
 		err = e.checkSharedEvidence(ctx)

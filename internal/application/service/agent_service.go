@@ -1494,7 +1494,8 @@ func (s *agentService) registerTools(
 			).WithContextImages(config.ChatModelSupportsVision).
 				WithImageResourceMetaLookup(newKBImageResourceMetaLookup(s.db, config.SearchTargets))
 		case tools.ToolReadDocument:
-			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx)
+			history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
+			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx).WithEvidenceRecorder(history.rememberDocument)
 		case tools.ToolListDocuments:
 			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolQueryKnowledgeGraph:

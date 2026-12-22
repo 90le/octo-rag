@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,10 +81,11 @@ func TestSharedEvidenceRevokedDuringModelResponse(t *testing.T) {
 			e := newTestEngine(t, model)
 			e.toolRegistry = agenttools.NewToolRegistry()
 			e.SetCollaboration(root)
+			var revoked atomic.Bool
 			e.SetSharedEvidenceGuard(nil, func(_ context.Context, _ []collaboration.EvidenceVersion) bool {
 				model.mu.Lock()
 				defer model.mu.Unlock()
-				return name == "current" || model.callCount == 0
+				return !revoked.Load() && (name == "current" || model.callCount == 0)
 			})
 			var stream string
 			var terminal event.AgentCompleteData
@@ -95,12 +97,20 @@ func TestSharedEvidenceRevokedDuringModelResponse(t *testing.T) {
 				terminal = evt.Data.(event.AgentCompleteData)
 				return nil
 			})
-			_, err = e.Execute(t.Context(), root.Scope.SessionID, root.Scope.ID, "review", nil)
+			ctx := types.WithPrincipal(types.WithExecutionTenant(t.Context(), root.Scope.TenantID), types.Principal{Type: types.PrincipalWebUser, ID: root.Scope.UserID})
+			_, err = e.Execute(ctx, root.Scope.SessionID, root.Scope.ID, "review", nil)
 			require.Equal(t, 1, model.callCount)
 			if name == "current" {
 				require.NoError(t, err)
 				require.Equal(t, "secret-derived", stream)
 				require.Equal(t, "secret-derived", terminal.FinalAnswer)
+				require.True(t, terminal.RequiresEvidence)
+				require.NotNil(t, terminal.RecheckEvidence)
+				require.NoError(t, terminal.RecheckEvidence(ctx))
+				require.ErrorIs(t, terminal.RecheckEvidence(t.Context()), errSharedEvidence)
+				require.ErrorIs(t, terminal.RecheckEvidence(types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "other"})), errSharedEvidence)
+				revoked.Store(true)
+				require.ErrorIs(t, terminal.RecheckEvidence(ctx), errSharedEvidence)
 			} else {
 				require.ErrorIs(t, err, errSharedEvidence)
 				require.Empty(t, stream)

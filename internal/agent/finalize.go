@@ -377,6 +377,14 @@ func (e *AgentEngine) emitCompletionEvent(
 		TotalDurationMs: time.Since(startTime).Milliseconds(),
 		MessageID:       messageID, // Include message ID for proper message update
 	}
+	data.RequiresEvidence, data.RecheckEvidence = e.completionEvidence(ctx)
+	if data.RequiresEvidence && data.RecheckEvidence == nil {
+		data.NoFiles = true
+		data.FinalAnswer = ""
+		data.AgentSteps = nil
+		data.KnowledgeRefs = nil
+		data.Failed = !data.Cancelled
+	}
 	if !data.NoFiles {
 		data.Artifacts = e.collaborationArtifacts()
 	}

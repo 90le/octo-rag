@@ -95,6 +95,14 @@ type ReadDocumentTool struct {
 	knowledgeService interfaces.KnowledgeService
 	chunkService     interfaces.ChunkService
 	searchTargets    types.SearchTargets
+	rememberEvidence func(context.Context, *types.Knowledge, types.References) error
+}
+
+// WithEvidenceRecorder binds a server-only callback for all returned rows,
+// including short pages, matches and surrounding context.
+func (t *ReadDocumentTool) WithEvidenceRecorder(record func(context.Context, *types.Knowledge, types.References) error) *ReadDocumentTool {
+	t.rememberEvidence = record
+	return t
 }
 
 // NewReadDocumentTool creates a new read_document tool.
@@ -177,6 +185,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: err.Error()}, err
 	}
+	evidenceDocument := knowledge
 	if revision, scoped := types.IMOriginalsFromContext(ctx); scoped {
 		if !currentIMDocument(ctx, knowledge) {
 			return &types.ToolResult{Success: false, Error: "document unavailable"}, nil
@@ -211,14 +220,21 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 	// A query always searches the owning document, even when id named a
 	// chunk: silently returning the single chunk would read as "no match".
+	var result *types.ToolResult
 	switch {
 	case len(matchers) > 0:
-		return t.readByQuery(ctx, knowledge, query, matchers, offset)
+		result, err = t.readByQuery(ctx, knowledge, query, matchers, offset)
 	case chunk != nil:
-		return t.readAroundChunk(ctx, knowledge, chunk, contextChunks)
+		result, err = t.readAroundChunk(ctx, knowledge, chunk, contextChunks)
 	default:
-		return t.readPage(ctx, knowledge, offset, limit)
+		result, err = t.readPage(ctx, knowledge, offset, limit)
 	}
+	if err == nil && result != nil && result.Success && len(result.ResultSources) > 0 && t.rememberEvidence != nil {
+		if checkErr := t.rememberEvidence(ctx, evidenceDocument, result.ResultSources); checkErr != nil {
+			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, checkErr
+		}
+	}
+	return result, err
 }
 
 // resolveTarget accepts either a document id or a chunk id. Documents are
