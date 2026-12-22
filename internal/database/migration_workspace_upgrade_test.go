@@ -1,0 +1,134 @@
+package database
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Tencent/WeKnora/migrations"
+)
+
+// Keep the old database intact as a recovery point. Exercise the actual
+// migration runner only on synthetic, disposable copies of that database.
+func TestWorkspacePolicyMigrationFromV130(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		dir := t.TempDir()
+		prev := filepath.Join(dir, "prior.db")
+		candidate := filepath.Join(dir, "candidate.db")
+		opts := MigrationOptions{SQLiteDBPath: prev, MigrationsDir: stageSQLiteMigrationsUpTo(t, 97), StopOnMigrationError: true}
+		require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", opts))
+		old := openSQLiteDB(t, prev)
+		seedPriorWorkspace(t, old, 97)
+		// Use SQLite's snapshot, including all committed WAL data.
+		_, err := old.Exec("VACUUM INTO ?", candidate)
+		require.NoError(t, err)
+		opts.SQLiteDBPath = candidate
+		opts.MigrationsDir = stageSQLiteMigrationsUpTo(t, 98)
+		checkWorkspaceUpgrade(t, "sqlite3://unused", opts, openSQLiteDB(t, candidate), 98)
+		assertWorkspaceState(t, old, 97)
+		require.False(t, sqliteTableExists(t, old, "workspace_policies"))
+	})
+	t.Run("postgres", testWorkspacePostgresUpgrade)
+}
+
+func testWorkspacePostgresUpgrade(t *testing.T) {
+	dsn := os.Getenv("WEKNORA_MIGRATION_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		require.NotEqual(t, "1", os.Getenv("WEKNORA_REQUIRE_INTEGRATION"))
+		t.Skip("requires a disposable migration database")
+	}
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	admin, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = admin.Close() })
+	create := func(name, template string) string {
+		_, err := admin.Exec("CREATE DATABASE " + name + " TEMPLATE " + template)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := admin.Exec("DROP DATABASE " + name)
+			require.NoError(t, err)
+		})
+		copyURL := *u
+		copyURL.Path = "/" + name
+		copyURL.RawPath = ""
+		return copyURL.String()
+	}
+	priorName := fmt.Sprintf("weknora_test_policy_%d", time.Now().UnixNano())
+	priorDSN := create(priorName, "template1")
+	dir := t.TempDir()
+	entries, err := migrations.VersionedFS.ReadDir("versioned")
+	require.NoError(t, err)
+	stage := func(minimum, maximum int) {
+		for _, entry := range entries {
+			prefix, _, _ := strings.Cut(entry.Name(), "_")
+			version, err := strconv.Atoi(prefix)
+			if err != nil || version < minimum || version > maximum {
+				continue
+			}
+			data, err := migrations.VersionedFS.ReadFile("versioned/" + entry.Name())
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, entry.Name()), data, 0o600))
+		}
+	}
+	stage(0, 181)
+	opts := MigrationOptions{MigrationsDir: dir, StopOnMigrationError: true}
+	require.NoError(t, RunMigrationsWithOptions(priorDSN, opts))
+	open := func(target string) *sql.DB {
+		db, err := sql.Open("postgres", target)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	old := open(priorDSN)
+	seedPriorWorkspace(t, old, 181)
+	require.NoError(t, old.Close())
+	candidate := create(priorName+"_copy", priorName)
+	stage(182, 182)
+	checkWorkspaceUpgrade(t, candidate, opts, open(candidate), 182)
+	prior := open(priorDSN)
+	assertWorkspaceState(t, prior, 181)
+	var absent bool
+	require.NoError(t, prior.QueryRow("SELECT to_regclass('workspace_policies') IS NULL").Scan(&absent))
+	require.True(t, absent)
+}
+
+func seedPriorWorkspace(t *testing.T, db *sql.DB, version int) {
+	t.Helper()
+	_, err := db.Exec("INSERT INTO tenant_sandbox_configs(id,tenant_id,name,sandbox_type,config) VALUES ('before',7,'prior','disabled','{}')")
+	require.NoError(t, err)
+	assertWorkspaceState(t, db, version)
+}
+
+func assertWorkspaceState(t *testing.T, db *sql.DB, version int) {
+	t.Helper()
+	var actual int
+	var dirty bool
+	require.NoError(t, db.QueryRow("SELECT version,dirty FROM schema_migrations").Scan(&actual, &dirty))
+	require.Equal(t, version, actual)
+	require.False(t, dirty)
+	var config string
+	require.NoError(t, db.QueryRow("SELECT config FROM tenant_sandbox_configs WHERE id='before' AND tenant_id=7 AND name='prior'").Scan(&config))
+	require.JSONEq(t, "{}", config)
+}
+
+func checkWorkspaceUpgrade(t *testing.T, dsn string, opts MigrationOptions, db *sql.DB, version int) {
+	t.Helper()
+	for range 2 {
+		require.NoError(t, RunMigrationsWithOptions(dsn, opts))
+		assertWorkspaceState(t, db, version)
+		var count int
+		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM workspace_policies").Scan(&count))
+		require.Zero(t, count, "upgrading must not opt existing tenants in")
+	}
+	_, err := db.Exec("INSERT INTO workspace_policies(tenant_id,revision,settings,updated_by,reason,updated_at) VALUES (7,1,'{}','test','test',CURRENT_TIMESTAMP)")
+	require.NoError(t, err)
+}

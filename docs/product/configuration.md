@@ -342,6 +342,14 @@ IM 渠道的“消息处理记录”显示最近处理与投递状态。处理�
 
 停用前先关闭脚本并检查存量会话。若同时移除智能体和环境两端的托管字段，历史绑定无法区分选择来源，仍按原有绑定策略处理。不要依赖删除字段撤权。
 
+## 工作区持久化策略预设
+
+管理员通过沙箱配置 API 的 `GET /sandbox-configs/workspace-policy/persistence` 读取当前空间配置，使用同路径 `PATCH` 保存。单套环境用 `/sandbox-configs/:id/persistence-policy`。仅支持非 Lite 管理入口。返回 `defaults`、可选的 `override` 和 Web、IM 的 `preview`。预览中的 `allowed_by_settings` 只表示配置允许，具体身份、渠道、后端和剩余容量仍须运行时复核。此阶段只保存策略，尚未启用项目文件存取。
+
+保存示例为 `{"revision":0,"reason":"设置首版策略","patch":{"enabled":true,"im":true,"web":false,"session_bytes":1073741824}}`。空间与所有环境共用一个修订号，初始为 0，冲突后重新读取并核对差异。未提交的项保持不变，传 `null` 恢复继承。空间首次使用须明确开启总开关和对应渠道。环境只能收紧。脚本已禁用时禁止执行环境内的持久化操作。
+
+容量以字节计，字段为 `file_bytes`、`session_bytes`、`user_bytes`、`tenant_bytes`，零禁止相应新增。还可设置 `idle_days`、`versions`、`reminder_days`、`trash_days`、`personal_cleanup` 和 `restore_history`。减少保留天数或版本数时须在补丁外传 `confirm_shorter_retention: true` 复核。调低不删除已有文件。保存理由不得包含敏感信息。
+
 ## 远端沙箱桌面
 
 启用桌面需选用支持桌面的模板，并在沙箱配置中显式开启。使用共享机器时，镜像还必须支持按会话分配独立屏幕。更新时先升级服务端，再切换镜像。屏幕不足时请等待其他空闲会话释放。对于已安装兼容浏览器工具的镜像，桌面与智能体使用当前会话专属的进程通信目录。桌面不授予本机浏览器或 IM 权限，不在会话间同步浏览器数据。
