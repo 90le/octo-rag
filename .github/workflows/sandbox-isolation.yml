@@ -76,7 +76,11 @@ jobs:
           pattern=$(IFS='|'; echo "${cases[*]}")
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m -run "^($pattern)$" \
             ./internal/agent/collaboration ./internal/application/service ./internal/im | tee "$results"
-          for name in "${cases[@]}"; do
+          required=("${cases[@]}"
+                    TestPolicyBaselineStoredDefaultsAndTightening/{octo-im,web}-{omitted,explicit}
+                    TestPromptSkillBaselineWithoutSandbox/{octo-im,web}
+                    TestKBResourceSmallFileBaseline/{below,exact,above,underreported,large-deck})
+          for name in "${required[@]}"; do
             jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
       - name: Build the isolated runtime without publishing
