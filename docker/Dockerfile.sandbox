@@ -115,6 +115,18 @@ RUN echo '. /etc/weknora/pty-prompt.sh' > /etc/profile.d/zz-weknora-prompt.sh &&
 WORKDIR /workspace
 USER root
 
+# Optional IM office base. No user skills, tenant credentials, browser service
+# or package downloads at run time. Deploy only by audited, immutable image ID.
+FROM runtime AS office
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-noto-cjk fontconfig libcairo2 libpango-1.0-0 libpangoft2-1.0-0 \
+    libharfbuzz0b libharfbuzz-subset0 libjpeg62-turbo libopenjp2-7 \
+    && fc-cache -f && test -r /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
+RUN python3 -m pip install --no-cache-dir \
+    python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 \
+    PyMuPDF==1.28.2 lxml==6.0.2 weasyprint==66.0
+
 # Stage 3: Cube template image
 #
 # envd is what Cube talks to for everything — the readiness probe that decides

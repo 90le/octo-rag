@@ -255,8 +255,12 @@ func (s *TenantSkillService) SkillVersions(ctx context.Context, tenant uint64, i
 			view.Runtime = b.Runtime
 			for _, env := range targets[b.SHA256] {
 				var evidence *skillruntime.Evidence
-				if s.runtimeObservation != nil && b.Runtime != nil {
-					env.Platform, env.Capabilities, evidence = s.runtimeObservation(ctx, env, b.SHA256, b.Runtime.CheckID)
+				if b.Runtime != nil {
+					observe := s.runtimeObservation
+					if observe == nil {
+						observe = s.officeObservation
+					}
+					env.Platform, env.Capabilities, evidence = observe(ctx, env, b.SHA256, b.Runtime.CheckID)
 				}
 				decision := skillruntime.Evaluate(b.Runtime, b.SHA256, env, evidence, skillruntime.Access{Read: true})
 				view.Environments = append(view.Environments, SkillRuntimeTarget{ConfigID: env.ConfigID, Channel: env.Channel, Compatibility: decision})
