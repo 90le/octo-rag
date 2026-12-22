@@ -1009,7 +1009,11 @@ func (e *AgentEngine) runReActIteration(
 	e.lastSentMsgCount = len(*messagesPtr)
 	runtimeNotice := guards.pendingRuntimeNotice
 	guards.pendingRuntimeNotice = ""
-	resp, err := e.callLLMWithRetry(ctx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
+	attemptCtx := ctx
+	if guards.truncatedToolRetryPending {
+		attemptCtx = context.WithValue(ctx, businessRetryKey{}, true)
+	}
+	resp, err := e.callLLMWithRetry(attemptCtx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
 		guards.truncatedToolRetryPending, runtimeNotice)
 	if err != nil {
 		if guards.truncatedToolRetryPending && ctx.Err() == nil {
@@ -1036,7 +1040,7 @@ func (e *AgentEngine) runReActIteration(
 		*messagesPtr = e.forceCompaction(ctx, *messagesPtr, round)
 		e.lastSentMsgCount = len(*messagesPtr)
 		resp, err = e.callLLMWithRetry(
-			ctx,
+			context.WithValue(ctx, businessRetryKey{}, true),
 			messagesPtr,
 			tools,
 			state,

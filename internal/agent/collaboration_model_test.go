@@ -101,6 +101,29 @@ func TestOptionalSoloEntryRetainsRecoveryAndChargesEachAttempt(t *testing.T) {
 	require.ErrorIs(t, err, collaboration.ErrModelBudget)
 }
 
+func TestSuccessfulOverflowResponseUsesOneBusinessRetry(t *testing.T) {
+	first := mockResponse{chunks: []types.StreamResponse{{
+		ResponseType: types.ResponseTypeAnswer, Content: "partial", Done: true, FinishReason: "length",
+		Usage: &types.TokenUsage{PromptTokens: 8000, CompletionTokens: 1, TotalTokens: 8001},
+	}}}
+	second := mockResponse{chunks: []types.StreamResponse{{
+		ResponseType: types.ResponseTypeAnswer, Content: "corrected", Done: true, FinishReason: "stop",
+		Usage: &types.TokenUsage{PromptTokens: 4000, CompletionTokens: 8, TotalTokens: 4008},
+	}}}
+	model := &mockChat{responses: []mockResponse{first, second}}
+	e := newTestEngine(t, model, withMaxContextTokens(64000), withMaxCompletionTokens(2048))
+	state := &types.AgentState{}
+	_, err := e.executeLoop(t.Context(), state, "test query", emptyMessages(), emptyTools(), "session", "message")
+	require.NoError(t, err)
+	require.Equal(t, "corrected", state.FinalAnswer)
+	require.True(t, e.overflowRecovered)
+	require.NotNil(t, state.StandaloneUsage)
+	require.EqualValues(t, 2, state.StandaloneUsage.Business.Calls)
+	require.EqualValues(t, 1, state.StandaloneUsage.Retry.Calls)
+	require.EqualValues(t, 4008, state.StandaloneUsage.Retry.TotalTokens)
+	require.EqualValues(t, 12009, state.StandaloneUsage.Total.TotalTokens)
+}
+
 func TestStandaloneModelUsageSeparatesSummaryAndBusinessRetry(t *testing.T) {
 	summary := mockResponse{chunks: []types.StreamResponse{{Content: "summary", Done: true, Usage: &types.TokenUsage{PromptTokens: 11, CompletionTokens: 2}}}}
 	business := mockResponse{chunks: []types.StreamResponse{{Content: "ok", ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "stop", Usage: &types.TokenUsage{PromptTokens: 4, CompletionTokens: 1}}}}
