@@ -395,13 +395,16 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		if hash != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("published source digest mismatch")
 		}
+		out.SourceSHA256 = hash
 	}
+	originalBytes := data
 	if mimeType == "" && len(data) > 0 {
 		mimeType = strings.ToLower(http.DetectContentType(data))
 	}
 	// Convert TIFF images to PNG so both VLM and headless Chromium/PowerPoint consume them natively.
 	if isTIFFImage(mimeType, origName) {
 		if converted, convErr := transcodeTIFFToPNG(data); convErr == nil {
+			out.TranscodedPreview = true
 			data = converted
 			mimeType = "image/png"
 			if origName != "" {
@@ -428,6 +431,16 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	}
 
 	if stage && r.sandboxStore != nil && strings.TrimSpace(r.sessionID) != "" && strings.TrimSpace(r.inputDir) != "" {
+		if out.SourceSHA256 != "" {
+			out.StagedPath, err = r.stageOpenedSource(ctx, authorizedKnowledge, originalBytes, out.SourceSHA256)
+			if err != nil {
+				if types.CheckOriginalInputs(ctx) != nil {
+					return nil, types.ErrIMSandboxDenied
+				}
+				out.StageError = "exact source unavailable; use an authorized original:// selection"
+			}
+			return out, nil
+		}
 		stagedPath, stageErr := r.stageIntoSandbox(ctx, handle, origName, mimeType, isImage, data)
 		if stageErr != nil {
 			out.StageError = stageErr.Error()
@@ -639,7 +652,7 @@ func (s *agentService) registerKnowledgeResourceReader(
 	config *types.AgentConfig,
 	sessionID string,
 ) {
-	if s == nil || s.db == nil || s.knowledgeService == nil || s.fileService == nil ||
+	if s == nil || s.db == nil || s.knowledgeService == nil || (s.fileService == nil && types.OriginalCatalog(ctx) == nil) ||
 		config == nil || config.SkillInstallMode() || !agentHasKnowledgeScope(config) {
 		return
 	}
@@ -676,6 +689,14 @@ func (s *agentService) registerKnowledgeResourceReader(
 		}
 	}
 
+	if types.OriginalCatalog(ctx) != nil {
+		if writer, ok := store.(*imGuardedSandbox); ok {
+			reader.WithOriginalInput(sessionID, writer)
+		}
+	}
+	if s.fileService == nil {
+		return
+	}
 	reader.WithKnowledgeResources(&kbResourceReader{
 		lookup:           &gormKBResourceLookup{db: s.db},
 		knowledgeService: s.knowledgeService,
