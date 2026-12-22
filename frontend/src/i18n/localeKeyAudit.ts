@@ -69,6 +69,7 @@ const TM_KEY_PATTERNS = [
 ] as const
 
 const EXTRA_PREFIXES = [
+  'originalPickup.',
   'settings.sandbox.persistence.',
   // Operation labels use IDs supplied by the backend catalog at runtime.
   'agentStream.operations.names.',

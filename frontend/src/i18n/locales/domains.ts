@@ -135,6 +135,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   storageSpaces: 'octo',
   sourceRoots: 'octo',
   octoWorkspace: 'octo',
+  originalPickup: 'octo',
   octoReply: 'octo',
   agentTeam: 'agentTeam',
   channelTeam: 'channelTeam',

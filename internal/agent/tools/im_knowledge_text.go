@@ -2,11 +2,40 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
+
+// ResultPageProof binds a temporary excerpt to its projected chunk without
+// keeping raw text alive after its read handle expires.
+type ResultPageProof struct {
+	ID, KnowledgeID, KnowledgeBaseID string
+	ContentRevision                  int
+	Digest                           [sha256.Size]byte
+}
+
+// Current checks raw identity, revision and state before reapplying the IM
+// text-only projection. Never feed projected bytes to the history verifier.
+func (p ResultPageProof) Current(ctx context.Context, k *types.Knowledge, c *types.Chunk) bool {
+	if c == nil || !types.IsCurrentReferenceDocument(k) {
+		return false
+	}
+	ref := &types.SearchResult{ID: p.ID, KnowledgeID: p.KnowledgeID, KnowledgeBaseID: p.KnowledgeBaseID,
+		ContentRevision: p.ContentRevision, Content: c.Content}
+	if !types.MatchesReferenceChunk(k, c, ref) {
+		return false
+	}
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if !currentIMDocument(ctx, k) {
+			return false
+		}
+		c = imTextChunk(k, c)
+	}
+	return c != nil && c.Content != "" && sha256.Sum256([]byte(c.Content)) == p.Digest
+}
 
 // Only current, published text is available until derived media can prove its
 // source binding. Do not mutate entities shared by other turns or search paths.

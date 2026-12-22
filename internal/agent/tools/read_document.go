@@ -79,12 +79,13 @@ var readDocumentTool = BaseTool{
 
 // ReadDocumentInput defines the input parameters for read_document.
 type ReadDocumentInput struct {
-	ID      string `json:"id"`
-	Offset  int    `json:"offset,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
-	Query   string `json:"query,omitempty"`
-	Regex   bool   `json:"regex,omitempty"`
-	Context int    `json:"context,omitempty"`
+	PDFPages []int  `json:"pdf_pages,omitempty"`
+	ID       string `json:"id"`
+	Offset   int    `json:"offset,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	Query    string `json:"query,omitempty"`
+	Regex    bool   `json:"regex,omitempty"`
+	Context  int    `json:"context,omitempty"`
 }
 
 // ReadDocumentTool reads document metadata and chunks by page, by chunk
@@ -131,7 +132,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 			Error:   "id is required (a doc://N document handle or a chunk://N chunk handle)",
 		}, fmt.Errorf("missing id")
 	}
-	if t.knowledgeService == nil || t.chunkService == nil {
+	if t.knowledgeService == nil || (t.chunkService == nil && input.PDFPages == nil) {
 		return &types.ToolResult{Success: false, Error: "document services are unavailable"},
 			fmt.Errorf("services unavailable")
 	}
@@ -156,6 +157,22 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	query := strings.TrimSpace(input.Query)
 
+	if input.PDFPages != nil {
+		if input.Offset != 0 || input.Context != 0 || input.Limit != 0 || query != "" || input.Regex {
+			return pdfReadFailure("invalid_page_request")
+		}
+		if types.OriginalCatalog(ctx) == nil {
+			return pdfReadFailure("document_unavailable")
+		}
+		knowledge, err := t.knowledgeService.GetKnowledgeByIDOnly(ctx, id)
+		if err != nil || knowledge == nil || knowledge.ID != id {
+			return pdfReadFailure("document_unavailable")
+		}
+		if _, err := authorizeLoadedKnowledge(ctx, t.searchTargets, knowledge, t.knowledgeService); err != nil {
+			return pdfReadFailure("document_unavailable")
+		}
+		return t.readPDFPages(ctx, knowledge, input.PDFPages)
+	}
 	knowledge, chunk, err := t.resolveTarget(ctx, id)
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: err.Error()}, err

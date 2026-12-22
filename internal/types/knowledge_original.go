@@ -122,6 +122,22 @@ func (c *KnowledgeOriginalCatalog) Select(ctx context.Context, imageIndex int, r
 	return handle, ref, nil
 }
 
+// SelectedOriginal returns the frozen metadata for sizing a bounded staging
+// destination. It does not authorize delivery; callers must resolve again.
+func SelectedOriginal(ctx context.Context, handle string) (KnowledgeOriginalRef, error) {
+	c := OriginalCatalog(ctx)
+	if c.Check(ctx) != nil {
+		return KnowledgeOriginalRef{}, errOriginalUnavailable
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[handle]
+	if !ok || !time.Now().Before(e.expires) {
+		return KnowledgeOriginalRef{}, errOriginalUnavailable
+	}
+	return e.ref, nil
+}
+
 // ResolveKnowledgeOriginal verifies the exact selected object, never the latest
 // replacement. The writer MUST be a staging destination, discarded on error.
 func ResolveKnowledgeOriginal(ctx context.Context, handle string, stage io.Writer) (KnowledgeOriginalRef, error) {

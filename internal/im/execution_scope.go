@@ -32,8 +32,9 @@ func addExecutionContext(ctx context.Context, request *types.QARequest) {
 // ExecutionScope is produced by trusted adapter code, never decoded from message
 // text or a callback's self-reported roles. Empty KBs deny execution explicitly.
 type ExecutionScope struct {
-	AllowOriginalDelivery     bool   `json:"allow_original_delivery,omitempty"`
-	OpenOriginals             string `json:"open_originals,omitempty"`
+	AllowOriginalDelivery     bool     `json:"allow_original_delivery,omitempty"`
+	OriginalAudience          []string `json:"-"`
+	OpenOriginals             string   `json:"open_originals,omitempty"`
 	ReadIssueKnowledgeBaseIDs []string
 	AccountID                 string
 	ScopeID                   string

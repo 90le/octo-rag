@@ -39,7 +39,7 @@ func TestTurnResultPagesAreBoundedAndAuthorized(t *testing.T) {
 	e.toolRegistry.RegisterTool(reader)
 	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
 	allowed := true
-	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs types.References) bool {
+	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs []agenttools.ResultPageProof) bool {
 		return allowed && len(refs) == 1 && refs[0].ContentRevision == 7
 	})
 	body := strings.Repeat("业问资料", 4000)
@@ -101,7 +101,7 @@ func TestFirstPreviewAndExpiredPagesCannotReachProvider(t *testing.T) {
 			e.toolRegistry.RegisterTool(reader)
 			e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
 			allowed, revision := true, 7
-			e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs types.References) bool {
+			e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs []agenttools.ResultPageProof) bool {
 				return allowed && len(refs) == 1 && refs[0].ContentRevision == revision
 			})
 			body := strings.Repeat("PRIVATE", 3000)
@@ -137,13 +137,58 @@ func TestFirstPreviewAndExpiredPagesCannotReachProvider(t *testing.T) {
 	}
 }
 
+func TestExpiredPageRefreshesOnlyAfterCurrentProof(t *testing.T) {
+	ctx, meta := pageTestContext(t)
+	ctx = types.WithIMOriginals(ctx, "release")
+	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{Content: "ok", Done: true}}}}}
+	e := newTestEngine(t, model, withMaxContextTokens(64000))
+	e.toolRegistry = agenttools.NewToolRegistry()
+	reader := agenttools.NewReadFileTool(nil)
+	e.toolRegistry.RegisterTool(reader)
+	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
+	allowed := true
+	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs []agenttools.ResultPageProof) bool {
+		return allowed && len(refs) == 1 && refs[0].ContentRevision == 7
+	})
+	call := types.ToolCall{ID: "a", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(strings.Repeat("PRIVATE", 3000))}
+	msgs := e.appendToolResults(nil, types.AgentStep{ToolCalls: []types.ToolCall{call}})
+	key := msgs[1].ResultHandle
+	require.NotEmpty(t, key)
+	page, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":5000}`, key)))
+	require.NoError(t, err)
+	require.True(t, page.Success)
+	msgs = e.appendToolResults(msgs, types.AgentStep{ToolCalls: []types.ToolCall{{Name: agenttools.ToolReadFile, ID: "b", Args: map[string]any{"path": key}, Result: page}}})
+	e.resultPages.items[key].expires = time.Now().Add(-time.Second)
+	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
+	require.Zero(t, e.resultPages.used)
+	allowed = false
+	require.ErrorIs(t, e.refreshExpiredPages(ctx, msgs), errExpiredPage)
+	allowed = true
+	require.ErrorIs(t, e.refreshExpiredPages(types.WithIMOriginals(ctx, "other"), msgs), errExpiredPage)
+	e.prepareRoundContext(ctx, &msgs, len(msgs), 2, "")
+	require.NoError(t, e.contextFailure)
+	for _, i := range []int{1, 3} {
+		require.Contains(t, msgs[i].Content, "expired")
+		require.NotContains(t, msgs[i].Content, "PRIVATE")
+		require.Equal(t, msgs[i-1].ToolCalls[0].ID, msgs[i].ToolCallID)
+	}
+	_, _, err = e.startModelStream(ctx, msgs, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, model.callCount)
+	lost, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q}`, key)))
+	require.NoError(t, err)
+	require.False(t, lost.Success)
+	allowed = false
+	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
+}
+
 func TestResultQuotaNeverRetainsLiveFieldsInHistory(t *testing.T) {
 	ctx, _ := pageTestContext(t)
 	e := newTestEngine(t, &mockChat{})
 	e.toolRegistry = agenttools.NewToolRegistry()
 	e.toolRegistry.RegisterTool(agenttools.NewReadFileTool(nil))
 	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
-	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, _ types.References) bool { return true })
+	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, _ []agenttools.ResultPageProof) bool { return true })
 	var steps []types.AgentStep
 	for i := range resultStoreEntries + 4 {
 		body := strings.Repeat("PRIVATE", 3000)
@@ -223,7 +268,7 @@ func TestIMTurnFetchesLargeResultThroughToolLoop(t *testing.T) {
 	e.toolRegistry = agenttools.NewToolRegistry()
 	e.toolRegistry.RegisterTool(&pageSearch{BaseTool: agenttools.NewBaseTool(agenttools.ToolSearchKnowledge, "search", json.RawMessage(`{"type":"object"}`))})
 	e.toolRegistry.RegisterTool(agenttools.NewReadFileTool(nil))
-	e.EnableResultPages(ctx, "s", "msg", func(context.Context, types.References) bool { return true })
+	e.EnableResultPages(ctx, "s", "msg", func(context.Context, []agenttools.ResultPageProof) bool { return true })
 	state, err := e.Execute(ctx, "s", "msg", "查阅资料", nil)
 	require.NoError(t, err)
 	require.Equal(t, 3, model.turn)

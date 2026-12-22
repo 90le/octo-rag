@@ -1,3 +1,4 @@
+import { rememberPickup, takePickup, validPickupId } from './originalPickup'
 import { octoWorkspaceRoutes } from './octoWorkspaceRoutes'
 import { createRouter, createWebHistory } from 'vue-router'
 import { defineComponent, watch } from 'vue'
@@ -51,6 +52,12 @@ const router = createRouter({
     {
       path: "/",
       redirect: "/platform/knowledge-bases",
+    },
+    {
+      path: '/platform/original-pickup/:id',
+      name: 'originalPickup',
+      component: () => import('../views/originalPickup/OriginalPickup.vue'),
+      meta: { requiresInit: true, requiresAuth: true },
     },
     {
       path: "/login",
@@ -311,6 +318,22 @@ router.beforeEach(async (to, from, next) => {
   if (hasPendingOIDCCallback()) {
     next()
     return
+  }
+
+  if (to.name === 'originalPickup') {
+    if (!validPickupId(to.params.id)) {
+      next('/platform/knowledge-bases')
+      return
+    }
+    if (!authStore.isLoggedIn || !authStore.hasValidTenant) rememberPickup(to.params.id)
+    else takePickup()
+  }
+  if (authStore.isLoggedIn && authStore.hasValidTenant && (to.path === '/platform/knowledge-bases' || to.path === '/login')) {
+    const id = takePickup()
+    if (id) {
+      next({ name: 'originalPickup', params: { id }, replace: true })
+      return
+    }
   }
 
   // Preserve bookmarks for tools that have moved out of Settings.

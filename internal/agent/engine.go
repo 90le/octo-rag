@@ -868,6 +868,10 @@ loop:
 func (e *AgentEngine) prepareRoundContext(
 	ctx context.Context, messages *[]chat.Message, historyLength, round int, notice string, activeTools ...chat.Tool,
 ) int {
+	if err := e.refreshExpiredPages(ctx, *messages); err != nil {
+		e.contextFailure = err
+		return 0
+	}
 	history, tail := (*messages)[:historyLength:historyLength], (*messages)[historyLength:]
 	protected := e.tokenEstimator.EstimateRuntimeNotice(notice)
 	for i := range tail {
