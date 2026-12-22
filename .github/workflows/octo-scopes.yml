@@ -16,6 +16,9 @@ on:
       - internal/application/service/*scope*.go
       - internal/application/service/session_agent*.go
       - internal/application/service/resource*.go
+      - internal/application/service/workspace*.go
+      - internal/utils/workspace*.go
+      - internal/utils/presign*.go
       - internal/application/service/tenant_skill*
       - internal/application/service/chat_pipeline/**
       - internal/middleware/**
@@ -50,3 +53,16 @@ jobs:
       - run: go test ./internal/router -run 'TestOcto' -count=1
       - run: go test ./internal/container -run '^Test(OctoWorkspaceRouteProviders|OctoIMExtensionPhases|OctoReportTaskRegistration|ProductAgentToolsRequireKnowledgeProviders)$' -count=1
       - run: go test ./internal/application/service -run '^Test(AgentRegisteredLocalSource|AgentToolExtensions|OctoAgentToolExtension|RegisterProductTools|RegisterMarkdownTool|RegisterTools)' -count=1
+      - name: Verify live project identity and revocation
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/workspace-access.jsonl"
+          go test -json -count=1 -tags sqlite_fts5 -run '^Test(WorkspaceAccess|ReservedWorkspacePaths|WorkspaceIdentityAdmission)' \
+            ./internal/application/service ./internal/utils ./internal/im | tee "$results"
+          for case_name in TestWorkspaceAccessLiveIdentity TestWorkspaceAccessOriginalRevocation TestReservedWorkspacePaths TestWorkspaceIdentityAdmission; do
+            jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es 'all(.[]; .Action != "skip")' "$results"
