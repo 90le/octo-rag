@@ -105,7 +105,7 @@ func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 
 func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborationStatus) {
 	if ctx.Err() != nil || next.GroupID == "" || next.Revision <= 0 ||
-		len(next.Tasks) == 0 || len(next.Tasks) > types.MaxCollaborationMembers {
+		(len(next.Tasks) == 0 && next.StopReason != "no_progress") || len(next.Tasks) > types.MaxCollaborationMembers {
 		return
 	}
 	next.FirstIssue = types.PublicTeamIssue(next.FirstIssue)

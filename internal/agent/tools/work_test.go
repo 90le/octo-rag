@@ -136,6 +136,7 @@ func TestWorkWaitZeroReadsOnceInDetail(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Success)
 	require.Zero(t, *sleeps)
+	require.False(t, res.RuntimeWait)
 	require.Equal(t, []interfaces.StatusOptions{{
 		Detailed: true, RunID: "run-1", OutputBudget: workOutputBudget,
 	}}, h.calls)
@@ -196,10 +197,12 @@ func TestWorkWaitDoesNotBlockAgainForTheSameRunningID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, *sleeps)
 	require.Equal(t, workNoteRunning, decodeWork(t, first.Output).Note)
+	require.True(t, first.RuntimeWait)
 
 	second, err := tool.Execute(context.Background(), json.RawMessage(`{"work_ids":["sj_1"],"wait_sec":60}`))
 	require.NoError(t, err)
 	require.Equal(t, 3, *sleeps, "a second blocking wait must not sleep")
+	require.False(t, second.RuntimeWait)
 	view := decodeWork(t, second.Output)
 	require.False(t, view.TimedOut)
 	require.Equal(t, workNoteRunning, view.Note)

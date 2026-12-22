@@ -68,10 +68,15 @@ func (t *progressEvidenceTool) Execute(_ context.Context, _ json.RawMessage) (*t
 	t.calls++
 	content := fmt.Sprintf("矿物编号 %d", t.calls)
 	if t.relevant {
-		content = fmt.Sprintf("汽车转化率 %d", t.calls)
+		content = fmt.Sprintf("Automotive conversions %d", 3100+t.calls)
+	}
+	position, title := 0, "汽车转化率"
+	if t.relevant {
+		position = t.calls - 1
+		title = "Report"
 	}
 	return &types.ToolResult{Success: true, Output: content, Data: map[string]any{"results": []map[string]any{{
-		"knowledge_id": fmt.Sprintf("doc-%d", t.calls), "content": content,
+		"knowledge_id": "manual", "chunk_id": fmt.Sprintf("chunk-%d", t.calls), "knowledge_title": title, "chunk_index": position, "content": content,
 	}}}}, nil
 }
 
@@ -103,13 +108,43 @@ func TestProgressGuardRewordingAndIrrelevantHits(t *testing.T) {
 	}
 }
 
+func TestProgressGuardEmptyOrFinishedWaitCannotReset(t *testing.T) {
+	for _, name := range []string{"wait_agent", agenttools.ToolWorkWait} {
+		for _, body := range []string{"", `{"updated":false,"timed_out":true}`, `{"items":[{"state":"completed"}]}`} {
+			g := progressGuard{}
+			g.reset("work")
+			wait := types.ToolCall{Name: name, Result: &types.ToolResult{Success: true, Output: body}}
+			for range 6 {
+				g.observe([]types.ToolCall{wait})
+			}
+			require.NotEmpty(t, g.blocked)
+			_, hold := g.observe([]types.ToolCall{wait, {Name: "wait_agent", Result: &types.ToolResult{Success: true}}})
+			require.True(t, hold)
+		}
+	}
+}
+
+func TestProgressGuardRerankingDoesNotCreateEvidence(t *testing.T) {
+	var g progressGuard
+	g.reset("汽车转化率")
+	rows := []map[string]any{
+		{"knowledge_id": "a", "content": "汽车同比 12%", "rank": 1},
+		{"knowledge_id": "b", "content": "汽车同比 15%", "rank": 2},
+	}
+	data := map[string]any{"results": rows}
+	require.True(t, g.searchProgress(data))
+	rows[1], rows[0] = rows[0], rows[1]
+	rows[0]["rank"], rows[0]["score"] = 1, 0.99
+	require.False(t, g.searchProgress(data))
+}
+
 func TestProgressGuardWaitsAndUsefulPages(t *testing.T) {
 	g := progressGuard{}
 	g.reset("evidence")
 	for i := 0; i < 30; i++ {
 		for _, name := range []string{agenttools.ToolAskUser, "wait_agent", agenttools.ToolWorkWait, agenttools.ToolReadDocument} {
 			msg, hold := g.observe([]types.ToolCall{{
-				Name: name, Args: map[string]any{"page": i}, Result: &types.ToolResult{Success: true, Output: fmt.Sprintf("page %d", i)},
+				Name: name, Args: map[string]any{"page": i}, Result: &types.ToolResult{Success: true, RuntimeWait: name == "wait_agent" || name == agenttools.ToolWorkWait, Output: fmt.Sprintf("page %d", i)},
 				Duration: time.Hour.Milliseconds(),
 			}})
 			require.Empty(t, msg)

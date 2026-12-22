@@ -42,7 +42,7 @@ export function teamSummary(snapshot: CollaborationStatus, parentDone: boolean) 
     if (parentDone) phase = 'completed'
     else if (total > 0 && finished + failed === total) phase = 'summarizing'
   }
-  if (phase === 'completed' && finished && failed) phase = 'partial'
+  if (phase === 'completed' && finished && (failed || states.includes('needs_attention'))) phase = 'partial'
   if (snapshot.stop_reason === 'no_progress') phase = 'attention'
   return { total, finished, failed, pending, phase }
 }

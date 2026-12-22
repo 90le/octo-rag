@@ -1439,7 +1439,7 @@ func (e *AgentEngine) runReActIteration(
 					return iterOutcomeBreak, err
 				}
 			}
-			events, err := e.collaboration.BeforeFinish(ctx)
+			events, err := e.collaboration.BeforeReviewedFinish(ctx, guards.progress.verified || answerevidence.VerifiedEvidenceObserved(ctx))
 			inputReady := errors.Is(err, collaboration.ErrInput)
 			if err != nil && !inputReady {
 				return iterOutcomeBreak, err

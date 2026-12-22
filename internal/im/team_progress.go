@@ -274,6 +274,9 @@ func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatu
 	v := NewTeamProgressView(snapshot.Tasks, policy)
 	var out strings.Builder
 	fmt.Fprintf(&out, "协作任务 %s", taskID)
+	if len(v.Members) == 0 && snapshot.StopReason == "no_progress" {
+		return out.String() + TeamIncidentSummary(snapshot.FirstIssue, snapshot.StopReason)
+	}
 	if len(v.Members) == 0 {
 		out.WriteString(" · 等待任务进度")
 		return out.String()

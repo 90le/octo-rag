@@ -27,6 +27,11 @@ test('no progress is a pending review, not an operator cancellation', () => {
   assert.equal(teamSummary({ ...status, status: 'cancelled', stop_reason: 'no_progress' }, true).phase, 'attention')
 })
 
+test('successful and blocked members leave a partial result', () => {
+  const tasks = ['succeeded', 'needs_attention'].map(s => ({ ...task, status: s }))
+  assert.equal(teamSummary({ ...status, tasks, status: 'completed' }, true).phase, 'partial')
+})
+
 const usage = { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10, estimated_cost: 0.003, currency: 'USD' }
 
 test('controls require server actions, run identity and a nonnegative task version including zero', () => {

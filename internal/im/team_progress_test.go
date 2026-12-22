@@ -28,6 +28,12 @@ func TestUsageDetailsRemainPrivate(t *testing.T) {
 	require.Empty(t, teamUsageText(b, u))
 }
 
+func TestTeamProgressBlockedParentWithoutChildren(t *testing.T) {
+	text := TeamProgressSummary("012345abcdef", types.ChannelCollaborationStatus{StopReason: "no_progress"}, OctoTeamPolicy{})
+	require.Contains(t, text, "没有进展")
+	require.NotContains(t, text, "等待任务进度")
+}
+
 func TestTeamProgressBlockedBranch(t *testing.T) {
 	status := types.ChannelCollaborationStatus{
 		FirstIssue: "no_progress",

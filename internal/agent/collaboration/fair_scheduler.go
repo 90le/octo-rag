@@ -23,6 +23,7 @@ type fairScheduler struct {
 	tickets   map[fairKey]uint64
 	localWait map[fairKey]time.Time
 	lastLocal map[fairKey]time.Time
+	retries   []*workerSlot
 }
 
 func (k fairKey) tenantKey() fairKey { return fairKey{tenant: k.tenant} }
@@ -183,6 +184,7 @@ func (r *Runtime) settleSlots(key fairKey, slots, claimed int, waiting, localOnl
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r.running.Add(int64(claimed - slots))
+	r.resumeReadyLocked()
 	if claimed > 0 {
 		f.sequence++
 		f.tickets[key.tenantKey()], f.tickets[key.userKey()], f.tickets[key] = f.sequence, f.sequence, f.sequence

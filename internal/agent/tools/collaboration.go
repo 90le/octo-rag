@@ -235,6 +235,7 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		key = exec.AssistantMessageID + ":" + exec.ToolCallID + ":" + t.Name()
 	}
 	var out any
+	var runtimeWait bool
 	var err error
 	if b.Child != nil && (t.Name() != "send_message" || in.Target != "/root") {
 		return memberFailure("denied", "none", "子任务只能向入口报告进展。"), nil
@@ -323,6 +324,14 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			g, err = b.Runtime.Store.Read(ctx, b.Scope)
 			if err == nil {
 				b.WaitCursor = g.NextSequence
+				if !updated && !interrupted {
+					for _, task := range g.StatusView().Tasks {
+						switch task.Status {
+						case "running", "queued", "waiting", "paused":
+							runtimeWait = true
+						}
+					}
+				}
 			}
 		}
 		out = map[string]bool{"updated": updated, "timed_out": !updated && !interrupted, "interrupted": interrupted}
@@ -334,5 +343,5 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-	return &types.ToolResult{Success: true, Output: string(data)}, nil
+	return &types.ToolResult{Success: true, Output: string(data), RuntimeWait: runtimeWait}, nil
 }

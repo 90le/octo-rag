@@ -401,6 +401,8 @@ type Cleanable interface {
 
 // ToolResult represents the result of a tool execution
 type ToolResult struct {
+	// RuntimeWait marks a verified in-flight wait. A model-supplied timeout or successful empty poll is insufficient.
+	RuntimeWait bool `json:"-"`
 	// OutputFiles holds sandbox references for this live result only. History
 	// uses the final answer's persistent resource references instead.
 	// A non-nil empty slice means output inspection found no eligible changes;

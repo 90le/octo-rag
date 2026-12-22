@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/common"
@@ -114,6 +113,7 @@ func (e *AgentEngine) streamEncodedLLM(
 	// loop must stop on the context rather than wait for the close. Reading a
 	// buffered chunk that was already delivered is fine; reading on past
 	// cancellation is what this avoids.
+	var streamProgress providerStreamProgress
 streamLoop:
 	for {
 		var chunk types.StreamResponse
@@ -127,7 +127,7 @@ streamLoop:
 				break streamLoop
 			}
 		}
-		if providerProgress(chunk) {
+		if streamProgress.observe(chunk) {
 			lastChunkAt.Store(time.Now().UnixNano())
 		}
 		chunkCount++
@@ -321,7 +321,11 @@ func watchStreamStall(
 			case <-done:
 				return
 			case <-ticker.C:
-				idle := time.Since(time.Unix(0, lastChunkAt.Load()))
+				last := lastChunkAt.Load()
+				if last == 0 {
+					continue
+				} // provider cooldown or slot re-admission
+				idle := time.Since(time.Unix(0, last))
 				if idle < stallTimeout {
 					continue
 				}
@@ -695,7 +699,7 @@ func (e *AgentEngine) callLLMWithRetry(
 	// it as either is wrong in a specific way: retried unchanged it fails
 	// identically every time, and surfaced as an error it ends a turn that a
 	// compaction would have rescued. It gets its own one-shot recovery.
-	if err != nil && !singleAttempt && !e.overflowRecovered && compaction.IsOverflowError(err) {
+	if err != nil && !singleAttempt && !e.overflowRecovered && providerOverflow(err) {
 		e.overflowRecovered = true
 		logger.Warnf(ctx, "[Agent][Round-%d] Provider rejected the request as too large; "+
 			"compacting and retrying once: %v", round, err)

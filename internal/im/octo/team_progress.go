@@ -105,7 +105,7 @@ func (p *progressCard) ReportTeamProgress(taskID string, status types.ChannelCol
 	t := p.team
 	if t == nil || !t.FinishedAt.IsZero() || taskID != t.TaskID ||
 		status.GroupID == "" || (t.groupID != "" && status.GroupID != t.groupID) ||
-		status.Revision <= t.revision || len(status.Tasks) == 0 || len(status.Tasks) > types.MaxCollaborationMembers {
+		status.Revision <= t.revision || (len(status.Tasks) == 0 && status.StopReason != "no_progress") || len(status.Tasks) > types.MaxCollaborationMembers {
 		return false
 	}
 	if status.PlanRevision < t.PlanRevision {
@@ -162,7 +162,7 @@ func (p *progressCard) frame(id, state string, history []string, waiting bool) m
 		data = progressData(id, state, history, waiting, elapsed)
 	} else {
 		group := p.message.ChatType == im.ChatTypeGroup
-		if len(p.team.Tasks) == 0 && !p.team.interrupted {
+		if len(p.team.Tasks) == 0 && !p.team.interrupted && p.team.StopReason != "no_progress" {
 			if !p.team.ShowTools {
 				history = nil
 			}
@@ -202,7 +202,13 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 	total := len(view.Members)
 	heading, tone := teamStage(view, state)
 	detail := teamCounts(view, active) + im.TeamIncidentSummary(t.FirstIssue, t.StopReason)
-	if active {
+	if t.StopReason == "no_progress" {
+		data["statusLabel"], data["statusTone"] = "等待调整要求", "Warning"
+		data["errorTitle"], data["errorMessage"] = "执行没有进展", "请补充资料或调整要求。"
+		if total == 0 {
+			detail = "当前步骤没有进展，请补充资料或调整要求"
+		}
+	} else if active {
 		data["statusLabel"], data["statusTone"], data["progressText"] = heading, tone, detail
 	} else if state == "completed" {
 		switch {

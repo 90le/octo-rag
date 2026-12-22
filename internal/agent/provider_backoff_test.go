@@ -69,6 +69,8 @@ func TestProviderBackoffTeamRespectsCooldownWithoutStall(t *testing.T) {
 func TestProviderBackoffPermanentAndExcessiveWait(t *testing.T) {
 	for _, failure := range []error{
 		&api.HTTPError{StatusCode: 403, Body: "503 timeout"},
+		&api.HTTPError{StatusCode: 403, Body: "prompt is too long"},
+		&api.HTTPError{StatusCode: 503, Body: "prompt is too long", Header: http.Header{"Retry-After": []string{"3600"}}},
 		&api.HTTPError{StatusCode: 501},
 		&api.RejectedError{Reason: "unsupported request with 429"},
 		&api.HTTPError{StatusCode: 429, Body: `{"error":{"type":"insufficient_quota"}}`},
@@ -81,6 +83,7 @@ func TestProviderBackoffPermanentAndExcessiveWait(t *testing.T) {
 		state := &types.AgentState{RoundSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{ID: "already-done"}}}}}
 		_, err := e.callLLMWithRetry(t.Context(), &msgs, nil, state, "q", 0, "session", false)
 		require.ErrorIs(t, err, failure)
+		require.False(t, e.overflowRecovered)
 		require.Len(t, model.starts, 1, "no immediate synthesis after refusal")
 	}
 }
@@ -122,7 +125,7 @@ func TestProviderBackoffStopAndRevocation(t *testing.T) {
 // no such evidence and must not conceal a stalled model.
 type heartbeatScript struct {
 	*mockChat
-	progress bool
+	kind string
 }
 
 func (m *heartbeatScript) ChatStream(ctx context.Context, _ []chat.Message, _ *chat.ChatOptions) (<-chan types.StreamResponse, error) {
@@ -136,7 +139,22 @@ func (m *heartbeatScript) ChatStream(ctx context.Context, _ []chat.Message, _ *c
 			case <-time.After(250 * time.Millisecond):
 			}
 			chunk := types.StreamResponse{}
-			if m.progress {
+			switch m.kind {
+			case "usage":
+				chunk.Usage = &types.TokenUsage{TotalTokens: 10}
+			case "source":
+				chunk.ResponseType = types.ResponseTypeAnswer
+				chunk.Content = "metadata"
+				chunk.Data = map[string]any{"source": "citation"}
+			case "empty-call":
+				chunk.ToolCalls = []types.LLMToolCall{{ID: "same"}}
+			case "tool-marker":
+				chunk.ResponseType = types.ResponseTypeToolCall
+				chunk.Data = map[string]any{"tool_name": "write_sandbox_file", "tool_call_id": "same"}
+			case "unchanged":
+				chunk.ResponseType = types.ResponseTypeToolCall
+				chunk.Data = map[string]any{"arguments": map[string]any{"bytes": 100}}
+			case "progress":
 				chunk.ResponseType = types.ResponseTypeToolCall
 				chunk.Data = map[string]any{"tool_name": "write_sandbox_file", "arguments": map[string]any{"bytes": time.Now().UnixNano()}}
 			}
@@ -155,18 +173,42 @@ func (m *heartbeatScript) ChatStream(ctx context.Context, _ []chat.Message, _ *c
 }
 
 func TestProviderBackoffHeartbeat(t *testing.T) {
-	for _, progress := range []bool{true, false} {
-		e := newTestEngine(t, &heartbeatScript{mockChat: &mockChat{}, progress: progress})
+	for _, kind := range []string{"progress", "empty", "usage", "source", "empty-call", "tool-marker", "unchanged"} {
+		e := newTestEngine(t, &heartbeatScript{mockChat: &mockChat{}, kind: kind})
 		e.config.LLMCallTimeout = 1
 		synctest.Test(t, func(t *testing.T) {
 			res, err := e.streamLLMToEventBus(t.Context(), emptyMessages(), &chat.ChatOptions{}, nil)
-			if progress {
+			if kind == "progress" {
 				require.NoError(t, err)
 				require.Equal(t, "complete", res.Content)
 			} else {
-				require.ErrorContains(t, err, "stalled")
+				require.ErrorContains(t, err, "stalled", kind)
 				require.NoError(t, t.Context().Err())
 			}
 		})
 	}
+}
+
+func TestProviderOverflowNeedsCompatibleStatus(t *testing.T) {
+	for _, code := range []int{400, 413, 422} {
+		require.True(t, providerOverflow(&api.HTTPError{StatusCode: code, Body: "prompt is too long"}))
+	}
+	for _, code := range []int{401, 403, 429, 503} {
+		require.False(t, providerOverflow(&api.HTTPError{StatusCode: code, Body: "prompt is too long"}))
+	}
+}
+
+func TestProviderCooldownOverridesOverflowMessage(t *testing.T) {
+	err := &api.HTTPError{StatusCode: 503, Body: "prompt is too long", Header: http.Header{"Retry-After": []string{"3"}}}
+	model := &providerStartScript{mockChat: &mockChat{}, steps: []error{err}}
+	e := newTestEngine(t, model)
+	synctest.Test(t, func(t *testing.T) {
+		msgs := emptyMessages()
+		response, callErr := e.callLLMWithRetry(t.Context(), &msgs, nil, &types.AgentState{}, "q", 0, "session", false)
+		require.NoError(t, callErr)
+		require.Equal(t, "recovered", response.Content)
+		require.False(t, e.overflowRecovered)
+		require.Len(t, model.starts, 2)
+		require.GreaterOrEqual(t, model.starts[1].Sub(model.starts[0]), 3*time.Second)
+	})
 }

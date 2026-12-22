@@ -76,7 +76,8 @@ type Runtime struct {
 	Poll          time.Duration
 	Lease         time.Duration
 	// Concurrency bounds running children per group; MaxRunning bounds the
-	// child executions this process runs across all groups.
+	// child executions in this Runtime across groups, excluding provider
+	// cooldowns. Durable run leases still bound group-level concurrency.
 	Concurrency int
 	MaxRunning  int
 	// SchedulingUser optionally supplies a stable opaque actor for a native
@@ -515,6 +516,10 @@ var ErrExpertSelectionRequired = errors.New("required collaboration needs an aut
 // Finish uses the last sequence actually observed by the parent, not a cursor
 // advanced by a background delivery worker. A racing result prevents completion.
 func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, error) {
+	return r.finish(ctx, s, observed, nil)
+}
+
+func (r *Runtime) finish(ctx context.Context, s Scope, observed int64, reviewed *int64) (bool, error) {
 	finished, blocked := false, false
 	err := r.Store.Change(ctx, s, func(g *Group) error {
 		finished, blocked = false, false
@@ -543,7 +548,7 @@ func (r *Runtime) Finish(ctx context.Context, s Scope, observed int64) (bool, er
 				}
 			}
 		}
-		if g.allPathsBlocked() {
+		if g.allPathsBlocked() && (reviewed == nil || *reviewed != g.PlanRevision) {
 			g.noteStop("no_progress")
 			cancelGroup(g)
 			blocked = true
@@ -852,8 +857,9 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			r.workers.Add(1)
 			go func() {
 				defer r.workers.Done()
-				defer r.running.Add(-1)
-				r.execute(ctx, w)
+				slot := &workerSlot{runtime: r, held: true, done: make(chan struct{})}
+				defer slot.close()
+				r.execute(context.WithValue(ctx, workerSlotKey{}, slot), w)
 			}()
 		}
 	}

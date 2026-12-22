@@ -176,6 +176,20 @@ func (b *Binding) Poll(ctx context.Context) ([]Event, error) {
 // so the engine must call the model again. Polling always checks durable state
 // first; events committed before waiting are not lost.
 func (b *Binding) BeforeFinish(ctx context.Context) ([]Event, error) {
+	return b.BeforeReviewedFinish(ctx, false)
+}
+
+// BeforeReviewedFinish lets the lead close from independently verified
+// evidence for this plan. It never marks a blocked member as successful.
+func (b *Binding) BeforeReviewedFinish(ctx context.Context, verified bool) ([]Event, error) {
+	var reviewed *int64
+	if verified && b.Child == nil && b.ParentOwner != "" {
+		var revision int64
+		if b.plan != nil {
+			revision = b.plan.PlanRevision
+		}
+		reviewed = &revision
+	}
 	if b.Child != nil {
 		return b.Poll(ctx)
 	}
@@ -189,7 +203,7 @@ func (b *Binding) BeforeFinish(ctx context.Context) ([]Event, error) {
 				return nil, ErrInput
 			}
 		}
-		done, err := b.Runtime.Finish(b.Context(ctx), b.Scope, b.Seen)
+		done, err := b.Runtime.finish(b.Context(ctx), b.Scope, b.Seen, reviewed)
 		if err != nil {
 			return nil, err
 		}

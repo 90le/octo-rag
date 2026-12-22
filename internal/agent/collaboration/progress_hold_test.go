@@ -28,6 +28,26 @@ func TestProgressHoldAllBranchesNeedReview(t *testing.T) {
 	require.Len(t, checkpoint.Uncertain, 1)
 }
 
+func TestProgressHoldAcceptsReviewedParentEvidence(t *testing.T) {
+	s, scope := testStore(t)
+	r := New(s, func(context.Context, Work) (Result, error) { return Result{}, types.ErrAgentNoProgress })
+	ctx := t.Context()
+	b, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	_, err = r.Spawn(b.Context(ctx), scope, "one", "loop", "", "", "question")
+	require.NoError(t, err)
+	r.Tick(ctx)
+	r.workers.Wait()
+	_, err = b.Poll(ctx)
+	require.NoError(t, err)
+	_, err = b.BeforeReviewedFinish(ctx, true)
+	require.NoError(t, err)
+	view := read(t, s, scope).StatusView()
+	require.Equal(t, "completed", view.Status)
+	require.Equal(t, "needs_attention", view.Tasks[0].Status)
+	require.Equal(t, "no_progress", view.Tasks[0].Error)
+}
+
 func TestProgressHoldPreservesIndependentWork(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := t.Context()

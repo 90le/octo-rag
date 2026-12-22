@@ -22,11 +22,13 @@ const (
 type actionDigest [sha256.Size]byte
 
 type progressGuard struct {
-	goal     map[string]bool
-	evidence []actionDigest
-	recent   []actionDigest
-	blocked  map[actionDigest]bool
-	misses   int
+	goal      map[string]bool
+	verified  bool
+	positions map[actionDigest]int
+	evidence  []actionDigest
+	recent    []actionDigest
+	blocked   map[actionDigest]bool
+	misses    int
 }
 
 type blockedActionsKey struct{}
@@ -124,6 +126,45 @@ func (g *progressGuard) related(text string) bool {
 	return false
 }
 
+// Accept forward movement in the same version of a retrieved document
+// even when the user question and source use different languages. Titles,
+// ranks, scores and changing hit IDs alone are not evidence.
+func (g *progressGuard) nextChunk(row map[string]any) bool {
+	doc, _ := row["knowledge_id"].(string)
+	chunk, _ := row["chunk_id"].(string)
+	if doc == "" || chunk == "" {
+		return false
+	}
+	var n int
+	switch idx := row["chunk_index"].(type) {
+	case int:
+		n = idx
+	case float64:
+		n = int(idx)
+		if float64(n) != idx {
+			return false
+		}
+	default:
+		return false
+	}
+	if n < 0 {
+		return false
+	}
+	source, _ := json.Marshal([]any{row["knowledge_base_id"], doc, row["version"]})
+	k := sha256.Sum256(source)
+	last, ok := g.positions[k]
+	if !ok && len(g.positions) >= 128 {
+		return false
+	}
+	if g.positions == nil {
+		g.positions = make(map[actionDigest]int)
+	}
+	if !ok || n > last {
+		g.positions[k] = n
+	}
+	return ok && n > last
+}
+
 func (g *progressGuard) searchProgress(data map[string]any) bool {
 	var rows []map[string]any
 	switch found := data["results"].(type) {
@@ -139,12 +180,12 @@ func (g *progressGuard) searchProgress(data map[string]any) bool {
 	advanced := false
 	for _, row := range rows {
 		body, _ := row["content"].(string)
-		title, _ := row["knowledge_title"].(string)
+
 		if body == "" {
 			continue
 		}
-		if g.related(title + " " + body) {
-			value, _ := json.Marshal([]any{row["knowledge_id"], row["content_revision"], strings.Join(strings.Fields(body), " ")})
+		if g.nextChunk(row) || g.related(body) {
+			value, _ := json.Marshal([]any{row["version"], row["content_revision"], strings.Join(strings.Fields(body), " ")})
 			advanced = g.remember(string(value)) || advanced
 		}
 	}
@@ -192,7 +233,7 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 		if call.Name == "" || call.Result == nil || call.Result.Suspend != nil {
 			continue
 		}
-		if call.Result.Success && (call.Name == agenttools.ToolAskUser || call.Name == "wait_agent" || call.Name == agenttools.ToolWorkWait) {
+		if call.Result.Success && (call.Name == agenttools.ToolAskUser || call.Result.RuntimeWait) {
 			continue
 		}
 		key := actionKey(call.Name, call.Args)
@@ -205,6 +246,9 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 		}
 		g.recent = append(g.recent, key)
 		if g.advanced(call) {
+			if hasDocumentEvidence(call.Name, call.Result) {
+				g.verified = true
+			}
 			g.misses = 0
 			changed = true
 			continue
@@ -224,5 +268,5 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 			notice = progressNudge
 		}
 	}
-	return notice, !changed && (hold || skipped > 0 && skipped == len(calls))
+	return notice, !changed && (hold || skipped > 0)
 }

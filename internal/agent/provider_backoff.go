@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -19,9 +21,65 @@ import (
 // watchdog must neither report a stall nor give the next request less time.
 type providerIdleClockKey struct{}
 
-func providerProgress(chunk types.StreamResponse) bool {
-	return chunk.Content != "" || len(chunk.ToolCalls) != 0 ||
-		(chunk.ResponseType == types.ResponseTypeToolCall && len(chunk.Data) != 0)
+// Tool argument updates are cumulative. Repeated metadata, empty tool
+// notifications, source annotations and usage counters do not extend a lease.
+type providerStreamProgress struct {
+	argumentBytes int
+	fileBytes     int64
+}
+
+func (p *providerStreamProgress) observe(chunk types.StreamResponse) bool {
+	if chunk.Content != "" && (chunk.ResponseType == types.ResponseTypeAnswer || chunk.ResponseType == types.ResponseTypeThinking) {
+		if src := chunk.Data["source"]; src == nil || src == "thinking_tool" {
+			return true
+		}
+	}
+	size := 0
+	for _, call := range chunk.ToolCalls {
+		size += len(call.Function.Arguments)
+	}
+	if size > p.argumentBytes {
+		p.argumentBytes = size
+		return true
+	}
+	if chunk.ResponseType != types.ResponseTypeToolCall {
+		return false
+	}
+	args, _ := chunk.Data["arguments"].(map[string]any)
+	var n int64
+	switch v := args["bytes"].(type) {
+	case int:
+		n = int64(v)
+	case int64:
+		n = v
+	}
+	if n <= p.fileBytes {
+		return false
+	}
+	p.fileBytes = n
+	return true
+}
+
+// An error message is not proof that the model rejected the context.
+// Only request-shape statuses can justify the one-shot compaction retry.
+func providerOverflow(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var response *api.HTTPError
+	if errors.As(err, &response) {
+		switch response.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			if response.RetryAfter() > 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	} else if permanentProviderFailure(err) {
+		return false
+	}
+	return compaction.IsOverflowError(err)
 }
 
 // HTTP status wins over incidental numbers in the diagnostic. Some gateways
@@ -94,15 +152,11 @@ func (e *AgentEngine) waitProviderRetry(ctx context.Context, delay time.Duration
 	}
 	clock, _ := ctx.Value(providerIdleClockKey{}).(*atomic.Int64)
 	if clock != nil {
-		clock.Store(time.Now().Add(delay).UnixNano())
+		clock.Store(0)
 		defer func() { clock.Store(time.Now().UnixNano()) }()
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return e.recheckContext(ctx)
+	if err := collaboration.WaitProviderRetry(ctx, delay); err != nil {
+		return err
 	}
+	return e.recheckContext(ctx)
 }
