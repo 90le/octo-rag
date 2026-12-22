@@ -14,6 +14,7 @@ on:
       - internal/application/service/octo_agent_tools*.go
       - internal/application/service/im_*.go
       - internal/application/service/*scope*.go
+      - internal/application/service/workspace_*.go
       - internal/application/service/session_agent*.go
       - internal/application/service/resource*.go
       - internal/application/service/workspace*.go
@@ -60,9 +61,9 @@ jobs:
         run: |
           set -euo pipefail
           results="$RUNNER_TEMP/workspace-access.jsonl"
-          go test -json -count=1 -tags sqlite_fts5 -run '^Test(WorkspaceAccess|ReservedWorkspacePaths|WorkspaceIdentityAdmission)' \
+          go test -json -count=1 -tags sqlite_fts5 -run '^Test(WorkspaceRuntimeHistory|WorkspaceAccess|ReservedWorkspacePaths|WorkspaceIdentityAdmission)' \
             ./internal/application/service ./internal/utils ./internal/im | tee "$results"
-          for case_name in TestWorkspaceAccessLiveIdentity TestWorkspaceAccessOriginalRevocation TestReservedWorkspacePaths TestWorkspaceIdentityAdmission; do
+          for case_name in TestWorkspaceRuntimeHistory TestWorkspaceRuntimeHistory/im TestWorkspaceRuntimeHistory/web TestWorkspaceAccessLiveIdentity TestWorkspaceAccessOriginalRevocation TestReservedWorkspacePaths TestWorkspaceIdentityAdmission; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
           jq -es 'all(.[]; .Action != "skip")' "$results"
