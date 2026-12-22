@@ -56,19 +56,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { get, patch, post } from '@/utils/request'
-import { flags, limits, changes, policyURL, toDraft, type PolicyView } from './workspacePolicy'
+import { flags, limits, changes, policyURL, toDraft, samePolicyScope, policyFailure, type PolicyView } from './workspacePolicy'
 
 const props = defineProps<{ configId?: string }>()
 const auth = useAuthStore()
 const { t } = useI18n()
 const tr = (key: string) => t('settings.sandbox.persistence.' + key)
 const label = computed(() => tr(props.configId ? 'named' : 'title'))
-const allowed = computed(() => !!auth.effectiveTenantId && auth.hasRole('admin'))
+const allowed = computed(() => !!auth.effectiveTenantId && !!auth.currentUserId && auth.hasRole('admin'))
 const channels = ['im', 'web'] as const
 const stored = ref<PolicyView>()
 const proposal = ref<PolicyView>()
@@ -86,7 +86,7 @@ const delta = computed(() => {
 })
 const canPreview = computed(() => !!stored.value && !!delta.value && Object.keys(delta.value).length > 0 &&
   !!reason.value.trim() && !stale.value && !busy.value)
-const canSave = computed(() => canPreview.value && !!proposal.value && (!proposal.value.shorter_retention || confirmed.value))
+const canSave = computed(() => canPreview.value && !!proposal.value?.preview_token && (!proposal.value.shorter_retention || confirmed.value))
 let generation = 0
 function reset() {
   generation++
@@ -95,7 +95,17 @@ function reset() {
   reason.value = error.value = ''
   draft.value = toDraft({})
 }
-onBeforeUnmount(reset)
+function identityChanged(event: StorageEvent) {
+  if (event.key === null || ['weknora_selected_tenant_id', 'weknora_tenant', 'weknora_user'].includes(event.key)) reset()
+}
+function currentScope() {
+  return { tenant: String(auth.effectiveTenantId || ''), actor: auth.currentUserId || '', config: props.configId || '' }
+}
+onMounted(() => window.addEventListener('storage', identityChanged))
+onBeforeUnmount(() => {
+  window.removeEventListener('storage', identityChanged)
+  reset()
+})
 watch(() => [auth.effectiveTenantId, auth.currentUserId, allowed.value, props.configId], reset, { flush: 'sync' })
 watch([draft, reason], () => {
   confirmed.value = false
@@ -111,7 +121,7 @@ async function open() {
   try {
     const { data } = await get<Response>(policyURL(props.configId))
     if (request !== generation) return
-    if (!data?.preview?.web || !data.preview.im || (props.configId && !data.override)) throw new Error()
+    if (!samePolicyScope(data?.scope, currentScope()) || !data?.preview?.web || !data.preview.im || (props.configId && !data.override)) throw new Error()
     stored.value = data
     draft.value = toDraft((props.configId ? data.override : data.defaults) || {})
   } catch {
@@ -123,25 +133,43 @@ async function open() {
 async function submit(save: boolean) {
   if (!allowed.value || !(save ? canSave.value : canPreview.value)) return
   const request = generation
-  const payload = { revision: stored.value!.revision, reason: reason.value.trim(), patch: delta.value, confirm_shorter_retention: confirmed.value }
+  // Pin the observed scope in the body. Axios may replace both auth and
+  // tenant headers after another tab changes identity or on a 401 retry.
+  const scope = stored.value!.scope
+  if (!samePolicyScope(scope, currentScope())) { reset(); return }
+  const payload = {
+    expected_scope: { ...scope },
+    revision: stored.value!.revision,
+    reason: reason.value.trim(),
+    patch: delta.value,
+    confirm_shorter_retention: confirmed.value,
+    ...(save ? { preview_token: proposal.value!.preview_token } : {}),
+  }
   error.value = ''
   busy.value = true
   try {
     const { data } = await (save ? patch<Response> : post<Response>)(policyURL(props.configId), payload)
     if (request !== generation) return
+    if (!samePolicyScope(data?.scope, scope)) { reset(); return }
     if (!data?.preview?.web || !data.preview.im || data.revision !== payload.revision + (save ? 1 : 0)) throw new Error()
     if (save) {
       reset()
       MessagePlugin.success(tr('saved'))
     } else {
+      if (!data.preview_token) throw new Error()
       proposal.value = data
     }
   } catch (e: any) {
     if (request !== generation) return
     stale.value = true
     proposal.value = undefined
-    error.value = tr(e?.$httpStatus === 409 || e?.status === 409 ? 'conflict' : 'failed')
-    if (e?.$httpStatus === 403 || e?.status === 403) stored.value = undefined
+    const failure = policyFailure(e)
+    error.value = tr(failure.message)
+    if (failure.hide) {
+      stored.value = undefined
+      draft.value = toDraft({})
+      reason.value = ''
+    }
   } finally {
     if (request === generation) busy.value = false
   }

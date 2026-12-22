@@ -286,3 +286,77 @@ func TestWorkspacePolicyPreviewDoesNotSave(t *testing.T) {
 	require.Equal(t, "backend", current.Preview["im"].DeniedBy)
 	require.True(t, current.Preview["web"].Allowed)
 }
+
+func TestWorkspacePolicyScopeBoundToRead(t *testing.T) {
+	s, _ := workspacePolicyDB(t)
+	admin := workspacePolicyCtx(7, types.TenantRoleAdmin)
+	otherTenant := workspacePolicyCtx(8, types.TenantRoleAdmin)
+	otherUser := context.WithValue(admin, types.UserIDContextKey, "other")
+	view, err := s.WorkspacePolicySettings(admin, 7, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, &WorkspacePolicyScope{Tenant: "7", Actor: "operator"}, view.Scope)
+	edit := policyPatch(0, `{"enabled":true}`)
+	edit.ExpectedScope = view.Scope
+	for _, preview := range []bool{true, false} {
+		edit.PreviewOnly = preview
+		for _, tc := range []struct {
+			ctx    context.Context
+			tenant uint64
+			config string
+		}{{otherTenant, 8, ""}, {otherUser, 7, ""}, {admin, 7, "cfg"}} {
+			_, err = s.WorkspacePolicySettings(tc.ctx, tc.tenant, tc.config, edit)
+			var appErr *apperrors.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, 403, appErr.HTTPCode)
+		}
+		check, err := s.WorkspacePolicySettings(otherTenant, 8, "", nil)
+		require.NoError(t, err)
+		require.Zero(t, check.Revision)
+		result, err := s.WorkspacePolicySettings(admin, 7, "", edit)
+		require.NoError(t, err)
+		require.Equal(t, view.Scope, result.Scope)
+		if preview {
+			edit.PreviewToken = result.PreviewToken
+		}
+	}
+	current, err := s.WorkspacePolicySettings(admin, 7, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), current.Revision)
+}
+
+func TestWorkspacePreviewDetectsScriptAndBackendDrift(t *testing.T) {
+	s, repo := workspacePolicyDB(t)
+	ctx := workspacePolicyCtx(7, types.TenantRoleAdmin)
+	read, err := s.WorkspacePolicySettings(ctx, 7, "cfg", nil)
+	require.NoError(t, err)
+	edit := policyPatch(0, `{"web":true}`)
+	edit.ExpectedScope = read.Scope
+	edit.PreviewOnly = true
+	preview, err := s.WorkspacePolicySettings(ctx, 7, "cfg", edit)
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.PreviewToken)
+	edit.PreviewOnly = false
+	conflict := func() {
+		_, err := s.WorkspacePolicySettings(ctx, 7, "cfg", edit)
+		var appErr *apperrors.AppError
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, 409, appErr.HTTPCode)
+	}
+	conflict()
+	edit.PreviewToken = preview.PreviewToken
+	repo.disabledTenant = 7
+	conflict()
+	repo.disabledTenant = 0
+	repo.entity.UpdatedAt = time.Now()
+	conflict()
+	repo.entity.UpdatedAt = time.Time{}
+	repo.entity.Config.SandboxType = "e2b"
+	conflict()
+	repo.entity.Config.SandboxType = "docker"
+	edit.Patch = json.RawMessage(`{"im":true}`)
+	conflict()
+	edit.Patch = json.RawMessage(`{"web":true}`)
+	saved, err := s.WorkspacePolicySettings(ctx, 7, "cfg", edit)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), saved.Revision)
+}
