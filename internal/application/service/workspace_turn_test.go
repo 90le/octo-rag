@@ -27,8 +27,8 @@ func workspaceEdit(id, body string, deps ...string) WorkspaceDelta {
 	return WorkspaceDelta{FileID: id, Path: "project/" + id + ".txt", Kind: "document", Size: int64(len(body)), SHA256: workspaceDigest([]byte(body)), DependsOn: deps, Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewBufferString(body)), nil }}
 }
 
-func workspaceRequest(base string, cap int64, load ...string) WorkspaceTurnRequest {
-	return WorkspaceTurnRequest{OperationID: uuid.NewString(), LeaseID: uuid.NewString(), TurnID: uuid.NewString(), ReservedBytes: cap, ScratchBytes: 1024, LoadIDs: load, BaseRevision: base, ExpectedRevision: base, ExpiresAt: time.Now().Add(time.Hour)}
+func workspaceRequest(base string, byteLimit int64, load ...string) WorkspaceTurnRequest {
+	return WorkspaceTurnRequest{OperationID: uuid.NewString(), LeaseID: uuid.NewString(), TurnID: uuid.NewString(), ReservedBytes: byteLimit, ScratchBytes: 1024, LoadIDs: load, BaseRevision: base, ExpectedRevision: base, ExpiresAt: time.Now().Add(time.Hour)}
 }
 
 func workingFence(ctx context.Context) error { return ctx.Err() }
@@ -212,10 +212,10 @@ func TestWorkspaceTurnFencesAndCleanup(t *testing.T) {
 
 func TestWorkspaceTurnQuotaAndStaleWriter(t *testing.T) {
 	db, ctx, files, admit := workspaceAccessFixture(t)
-	cap := int64(20)
+	byteLimit := int64(20)
 	limited := func(ctx context.Context, tx *gorm.DB, s WorkspaceScope, action string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
 		in, err := admit(ctx, tx, s, action, m)
-		in.HardLimits.UserBytes = &cap
+		in.HardLimits.UserBytes = &byteLimit
 		return in, err
 	}
 	a, sc, err := OpenWorkspaceProject(ctx, db, files, "a", nil, limited)
@@ -226,11 +226,11 @@ func TestWorkspaceTurnQuotaAndStaleWriter(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.BeginTurn(ctx, other, workspaceRequest("", 5), workingFence, nil)
 	require.Error(t, err)
-	cap = 3
+	byteLimit = 3
 	_, err = hold.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "1234")})
 	require.Error(t, err)
 	require.NoError(t, hold.Abort(ctx))
-	cap = 20
+	byteLimit = 20
 	old, err := a.BeginTurn(ctx, sc, workspaceRequest("", 10), workingFence, nil)
 	require.NoError(t, err)
 	winner, err := a.BeginTurn(ctx, sc, workspaceRequest("", 10), workingFence, nil)
