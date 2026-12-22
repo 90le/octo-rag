@@ -16,7 +16,19 @@
       "tasks": "19a732c3ec9a45c36be6990f0ed7032b77be03a263f2e42592946c8efbfb8afa"
     },
     "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
-    "releases": {}
+    "releases": {
+      "M1": {
+        "candidate": "51dcb0b5612fd312aa9e1174d270d05d1f2a64fc",
+        "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
+        "review": "run-51062508018#M1-independent-review",
+        "evidence": {
+          "U01": "run-51062508018#U01",
+          "U02": "run-51062508018#U02",
+          "U03": "run-51062508018#U03",
+          "U10": "run-51062508018#U10"
+        }
+      }
+    }
   },
   "baseline": "v1.0.2",
   "tasks": {
