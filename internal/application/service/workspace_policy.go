@@ -127,7 +127,7 @@ func (s *TenantSandboxConfigService) checkWorkspaceConfig(ctx context.Context, t
 	if err != nil {
 		return ErrWorkspacePolicyUnavailable
 	}
-	if e == nil || e.TenantID != tenant || e.ID != id || e.Config == nil || e.CordonedAt != nil {
+	if e == nil || e.TenantID != tenant || e.ID != id || e.Config == nil || e.IsCordoned(time.Now(), types.SandboxCordonLease) {
 		return apperrors.NewNotFoundError("sandbox config unavailable")
 	}
 	return nil
@@ -139,7 +139,8 @@ func (s *TenantSandboxConfigService) WorkspacePolicySettings(ctx context.Context
 	var out WorkspacePolicyView
 	caller, ok := types.TenantIDFromContext(ctx)
 	actor, _ := types.UserIDFromContext(ctx)
-	if !ok || caller != tenant || tenant == 0 || !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) || actor == "" {
+	sessionTenant, _ := types.SessionTenantIDFromContext(ctx)
+	if !ok || sessionTenant != tenant || caller != tenant || tenant == 0 || !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) || actor == "" {
 		return out, apperrors.NewForbiddenError("workspace admin required")
 	}
 	if id != "" {
@@ -284,6 +285,10 @@ func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context,
 		return deny("scope")
 	}
 	provider := in.Pin.TenantOr(in.SessionTenant)
+	active, activeOK := types.TenantIDFromContext(ctx)
+	if !activeOK || active == 0 || (active != sessionTenant && active != provider) {
+		return deny("tenant")
+	}
 	if in.Channel == "im" && (provider != in.SessionTenant || !in.FileDelivery) {
 		return deny("im")
 	}
@@ -297,6 +302,21 @@ func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context,
 
 	machine, providerRev := owner, rev
 	if provider != in.SessionTenant {
+		// The active role can belong to a lending workspace. Resolve the
+		// session owner's current membership independently before inspecting
+		// the provider. A provider admin grant must never confer write access.
+		actor, actorOK := types.UserIDFromContext(ctx)
+		if !actorOK || actor == "" {
+			return deny("membership")
+		}
+		member, membershipErr := repository.NewTenantMemberRepository(repository.GormDB(s.repo)).Get(ctx, actor, sessionTenant)
+		if membershipErr != nil {
+			return WorkspaceDecision{}, ErrWorkspacePolicyUnavailable
+		}
+		if member == nil || member.Status != types.TenantMemberStatusActive || !member.Role.IsValid() {
+			return deny("membership")
+		}
+		in.Writable = in.Writable && member.Role.HasPermission(types.TenantRoleContributor)
 		machine, providerRev, err = s.loadWorkspaceSettings(ctx, provider)
 		if err != nil {
 			return WorkspaceDecision{}, err

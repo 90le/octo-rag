@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -18,10 +19,18 @@ import (
 
 type workspaceConfigFixture struct {
 	*fakeConfigRepo
-	db *gorm.DB
+	disabledTenant uint64
+	db             *gorm.DB
 }
 
 func (r *workspaceConfigFixture) GormDB() *gorm.DB { return r.db }
+
+func (r *workspaceConfigFixture) ListByTenant(ctx context.Context, tenant uint64) ([]*types.TenantSandboxConfigEntity, error) {
+	if tenant == r.disabledTenant {
+		return []*types.TenantSandboxConfigEntity{{TenantID: tenant, Name: types.SandboxWorkspacePolicyConfigName}}, nil
+	}
+	return r.fakeConfigRepo.ListByTenant(ctx, tenant)
+}
 
 func workspacePolicyDB(t *testing.T) (*TenantSandboxConfigService, *workspaceConfigFixture) {
 	t.Helper()
@@ -127,6 +136,9 @@ func TestWorkspacePolicyBorrowedConfig(t *testing.T) {
 	ctx := workspacePolicyCtx(7, types.TenantRoleAdmin)
 	lender := workspacePolicyCtx(8, types.TenantRoleOwner)
 	repo.entity.TenantID = 8
+	require.NoError(t, repo.db.AutoMigrate(&types.TenantMember{}))
+	member := types.TenantMember{TenantID: 7, UserID: "operator", Role: types.TenantRoleContributor, Status: types.TenantMemberStatusActive}
+	require.NoError(t, repo.db.Create(&member).Error)
 	in := WorkspacePolicyInput{SessionTenant: 7, Pin: SandboxPin{ConfigID: "cfg", TenantID: 8}, Channel: "web", Supported: true, Isolated: true, Authorized: true, Writable: true, StorageRemaining: 5000}
 	_, err := s.WorkspacePolicySettings(ctx, 7, "", policyPatch(0, `{"enabled":true,"web":true,"user_bytes":100}`))
 	require.NoError(t, err)
@@ -145,11 +157,72 @@ func TestWorkspacePolicyBorrowedConfig(t *testing.T) {
 	require.Equal(t, uint64(7), d.OwnerTenant)
 	require.Equal(t, int64(27), d.Remaining)
 	require.Equal(t, int64(2), d.ProviderRevision)
+	require.True(t, d.CanWrite)
+	borrowed := context.WithValue(lender, types.SessionTenantIDContextKey, uint64(7))
+	resolve := func(request context.Context) WorkspaceDecision {
+		result, err := s.ResolveWorkspacePolicy(request, in)
+		require.NoError(t, err)
+		return result
+	}
+	require.True(t, resolve(borrowed).CanWrite)
+	require.Equal(t, uint64(7), resolve(borrowed).OwnerTenant)
+	require.Equal(t, int64(27), resolve(borrowed).Remaining)
+	_, err = s.WorkspacePolicySettings(borrowed, 8, "", nil)
+	require.Error(t, err)
+	for _, id := range []uint64{7, 8} {
+		repo.disabledTenant = id
+		require.Equal(t, "scripts_disabled", resolve(borrowed).DeniedBy)
+	}
+	repo.disabledTenant = 0
+	third := context.WithValue(workspacePolicyCtx(9, types.TenantRoleOwner), types.SessionTenantIDContextKey, uint64(7))
+	require.Equal(t, "tenant", resolve(third).DeniedBy)
+	in.Pin.TenantID = 9
+	require.Equal(t, "tenant", resolve(borrowed).DeniedBy)
+	in.Pin.TenantID = 8
+	readOnly := context.WithValue(borrowed, types.TenantRoleContextKey, types.TenantRoleViewer)
+	require.False(t, resolve(readOnly).CanWrite)
+	require.NoError(t, repo.db.Model(&member).Update("role", types.TenantRoleViewer).Error)
+	d = resolve(borrowed)
+	require.True(t, d.CanRead)
+	require.False(t, d.CanWrite)
+	require.False(t, d.CanCleanup)
+	require.False(t, d.CanRestoreHistory)
+	require.NoError(t, repo.db.Model(&member).Update("status", types.TenantMemberStatusSuspended).Error)
+	require.Equal(t, "membership", resolve(borrowed).DeniedBy)
 	in.Channel = "im"
 	in.FileDelivery = true
 	d, err = s.ResolveWorkspacePolicy(ctx, in)
 	require.NoError(t, err)
 	require.False(t, d.CanRead)
+}
+
+func TestWorkspacePolicyHonorsCordonLease(t *testing.T) {
+	s, repo := workspacePolicyDB(t)
+	ctx := workspacePolicyCtx(7, types.TenantRoleAdmin)
+	_, err := s.WorkspacePolicySettings(ctx, 7, "", policyPatch(0, `{"enabled":true,"web":true}`))
+	require.NoError(t, err)
+	in := WorkspacePolicyInput{SessionTenant: 7, Pin: SandboxPin{ConfigID: "cfg"}, Channel: "web", Supported: true, Isolated: true, Authorized: true, Writable: true, StorageRemaining: 20}
+	now := time.Now()
+	repo.entity.CordonedAt = &now
+	patch := policyPatch(1, `{"file_bytes":10}`)
+	for _, edit := range []*WorkspacePolicyEdit{nil, patch} {
+		_, err = s.WorkspacePolicySettings(ctx, 7, "cfg", edit)
+		require.Error(t, err)
+	}
+	d, err := s.ResolveWorkspacePolicy(ctx, in)
+	require.ErrorIs(t, err, ErrWorkspacePolicyUnavailable)
+	require.False(t, d.CanRead)
+	expired := now.Add(-types.SandboxCordonLease - time.Second)
+	repo.entity.CordonedAt = &expired
+	v, err := s.WorkspacePolicySettings(ctx, 7, "cfg", nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), v.Revision)
+	_, err = s.WorkspacePolicySettings(ctx, 7, "cfg", patch)
+	require.NoError(t, err)
+	d, err = s.ResolveWorkspacePolicy(ctx, in)
+	require.NoError(t, err)
+	require.True(t, d.CanWrite)
+	require.Equal(t, int64(10), d.Limits["file_bytes"])
 }
 
 func TestWorkspacePolicyConcurrentSave(t *testing.T) {
