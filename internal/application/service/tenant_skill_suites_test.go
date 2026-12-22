@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func reviewedSuite(t *testing.T, s *TenantSkillService, ctx context.Context, name string, c *types.TenantSkillCatalogEntity) SkillSuiteRef {
+func reviewedSuite(ctx context.Context, t *testing.T, s *TenantSkillService, name string, c *types.TenantSkillCatalogEntity) SkillSuiteRef {
 	t.Helper()
 	col, err := s.SaveSkillCollection(ctx, 7, SkillCollectionInput{Name: name, Items: []SkillGrantItem{{ID: c.ID, BundleSHA256: c.BundleSHA256}}})
 	require.NoError(t, err)
@@ -22,8 +22,8 @@ func TestSkillSuiteReviewOverlapAndRevocation(t *testing.T) {
 	s, ctx := fx.svc, skillActivationAdmin(base)
 	c, err := s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
 	require.NoError(t, err)
-	office := reviewedSuite(t, s, ctx, "office", c)
-	slides := reviewedSuite(t, s, ctx, "slides", c)
+	office := reviewedSuite(ctx, t, s, "office", c)
+	slides := reviewedSuite(ctx, t, s, "slides", c)
 	req := SkillSuiteRequest{Action: "enable", AgentIDs: []string{"alpha"}, Collections: []SkillSuiteRef{office, slides}}
 	_, err = s.SkillSuites(base, 7, req, false)
 	require.Error(t, err)
@@ -96,10 +96,10 @@ func TestSkillSuiteVersionsAndPartialRetry(t *testing.T) {
 	s, ctx := fx.svc, skillActivationAdmin(base)
 	c, err := s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
 	require.NoError(t, err)
-	v1 := reviewedSuite(t, s, ctx, "first", c)
+	v1 := reviewedSuite(ctx, t, s, "first", c)
 	c, err = s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("2.0"))
 	require.NoError(t, err)
-	v2 := reviewedSuite(t, s, ctx, "second", c)
+	v2 := reviewedSuite(ctx, t, s, "second", c)
 	req := SkillSuiteRequest{Action: "enable", AgentIDs: []string{"alpha", "beta"}, Collections: []SkillSuiteRef{v1, v2}}
 	plan, err := s.SkillSuites(ctx, 7, req, false)
 	require.NoError(t, err)
@@ -138,8 +138,8 @@ func TestSkillSuiteAllTracksActualSources(t *testing.T) {
 			s, ctx := fx.svc, skillActivationAdmin(base)
 			c, err := s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
 			require.NoError(t, err)
-			first := reviewedSuite(t, s, ctx, "office", c)
-			second := reviewedSuite(t, s, ctx, "slides", c)
+			first := reviewedSuite(ctx, t, s, "office", c)
+			second := reviewedSuite(ctx, t, s, "slides", c)
 			cfg := types.CustomAgentConfig{AgentMode: "smart-reasoning", SkillsSelectionMode: "all", SandboxConfigID: "cfg"}
 			require.NoError(t, db.Model(&types.CustomAgent{}).Where("id=? AND tenant_id=7", "alpha").Update("config", cfg).Error)
 			legacy := &types.TenantSkillEntity{ID: "legacy", TenantID: 7, Name: "legacy", SandboxConfigID: "cfg", Status: "ready", Enabled: true}
@@ -224,7 +224,7 @@ func TestSkillSuiteLegacySelectionUpgrade(t *testing.T) {
 	s, ctx := fx.svc, skillActivationAdmin(base)
 	c, err := s.RegisterCatalogFromArchive(ctx, 7, skillCenterManifest("1.0"))
 	require.NoError(t, err)
-	ref := reviewedSuite(t, s, ctx, "legacy", c)
+	ref := reviewedSuite(ctx, t, s, "legacy", c)
 	require.NoError(t, s.ChangeSkillGrants(ctx, 7, SkillGrantBatch{Action: "enable", AgentIDs: []string{"alpha"}, Skills: []SkillGrantItem{{ID: c.ID, BundleSHA256: c.BundleSHA256}}}))
 	for _, direction := range []string{"down", "up"} {
 		sql, err := os.ReadFile("../../../migrations/sqlite/000100_octo_skill_suite_sources." + direction + ".sql")
