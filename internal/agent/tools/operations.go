@@ -411,6 +411,15 @@ func (t *RunOperationTool) Execute(ctx context.Context, args json.RawMessage) (*
 		}
 	}
 
+	if op.Risk != operations.RiskRead && op.Risk != operations.RiskProbe {
+		approved, marshalErr := json.Marshal(input.Params)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		if err := reserveMutation(ctx, meta, t.Name()+"/"+op.ID, approved); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := t.rt.Dispatcher.Dispatch(ctx, identity, call)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][RunOperation] %s dispatch failed: %v", op.ID, err)
