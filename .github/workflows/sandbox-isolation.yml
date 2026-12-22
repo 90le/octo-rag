@@ -180,6 +180,8 @@ jobs:
           export OCTO_TEST_PDF_INPUT="$PWD/.scratch/v140-fixtures/open/report.pdf"
           export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
           export OCTO_TEST_BATCH_DIR="$PWD/.scratch/v140-fixtures/batch"
+          export OCTO_TEST_BATCH_EVIDENCE="$RUNNER_TEMP/im-replay"
+          mkdir -p "$OCTO_TEST_BATCH_EVIDENCE"
           test "$(find "$OCTO_TEST_BATCH_DIR" -type f | wc -l)" -eq 20
           test "$(stat -c %s "$OCTO_TEST_PDF_INPUT")" -gt 104857600
           test "$(stat -c %s "$OCTO_TEST_PPTX_INPUT")" -eq 125829120
@@ -199,7 +201,7 @@ jobs:
           jq -es 'any(.[]; .Action == "pass" and (.Test // "" | startswith("TestReadDocumentPDFPages")))' "$results"
           jq -es 'all(.[]; .Action != "skip")' "$results"
           # Archive only the synthetic fixture digests and test outcomes, never raw tool output.
-          mkdir -p "$RUNNER_TEMP/im-replay"
+          jq -e 'length > 0' "$OCTO_TEST_BATCH_EVIDENCE/U10-batch.json" >/dev/null
           for scenario in U01 U02 U03 U10; do
             case "$scenario" in
               U01) tests=(TestOpenManualNativeQuestion) ;;
