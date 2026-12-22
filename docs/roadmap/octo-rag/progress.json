@@ -1985,8 +1985,14 @@
       }
     },
     "T0448": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对批量整理和交付。清单快照、去重、分类、按需打包、部分失败逐件核对。K12"
+      "status": "completed",
+      "pr": 832,
+      "commit": "51dcb0b5612fd312aa9e1174d270d05d1f2a64fc",
+      "evidence": {
+        "source": "冻结已核验的来源与目标清单，按内容去重，完整交付只使用单一核验归档，明确允许部分时逐件确认和恢复。撤权后重算仍获准文件名，读取异常不冻结残缺清单。",
+        "automation": "PR #832 候选 0501ea70424fcae999ff514d543e108efb6d5f3b，13 项检查通过，包括 App 51058416265、作用域 51058416158、Sandbox isolation 51058416303。新增同摘要撤权、竞争续发、瞬态错误及双库迁移回归。",
+        "isolated": "TestOpenBatchNativeQuestion 以模拟 IM 和冻结 20 项清单回放，归档 1 个，去重后 19 份，中断与未知回执对账后均累计 19 份，只查和撤权为零。临时 PG17、SQLite 合成库执行 186→187、102→103 和恢复点验证。真实环境未验，M1 单独复验。"
+      }
     },
     "T0449": {
       "status": "pending",
