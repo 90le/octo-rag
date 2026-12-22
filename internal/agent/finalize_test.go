@@ -215,6 +215,11 @@ func TestFinalSynthesisCompactsBeforeSendingOversizedInput(t *testing.T) {
 	require.Len(t, model.finals, 1)
 	require.Equal(t, "Recovered answer.", state.FinalAnswer)
 	require.Equal(t, []string{"turn-c"}, sink.turnIDs)
+	require.Len(t, sink.saved, 1)
+	require.Contains(t, sink.saved[0].Summary, "build me a deck")
+	for _, private := range []string{"tool output content", "/w/a.html", "Summarize the synthetic evidence", "Latest correction"} {
+		require.NotContains(t, sink.saved[0].Summary, private)
+	}
 	after, err := json.Marshal(messages)
 	require.NoError(t, err)
 	require.JSONEq(t, string(original), string(after), "do not mutate the conversation saved by the caller")

@@ -132,6 +132,9 @@ func SummarizeIMChannelsForRole(channels []IMChannel, role types.TenantRole) []I
 		public["allow_file_delivery"] = GetExplicitBool(config, "allow_file_delivery")
 		public["allow_sandbox_shell"] = GetExplicitBool(config, "allow_sandbox_shell")
 		public["allow_sandbox_skills"] = GetExplicitBool(config, "allow_sandbox_skills")
+		if ids, err := managedCandidateIDs(config); err == nil && len(ids) > 0 {
+			public["im_sandbox_candidate_ids"] = ids
+		}
 		recovery := DefaultOctoRecoveryPolicy()
 		if parsed, err := ReadOctoRecoveryPolicy(config); err == nil {
 			recovery = parsed
@@ -263,6 +266,9 @@ func (ch *IMChannel) validateSessionMode() error {
 			return err
 		}
 		if _, err := ReadOctoTeamPolicy(config); err != nil {
+			return err
+		}
+		if _, err := managedCandidateIDs(config); err != nil {
 			return err
 		}
 		for _, key := range []string{

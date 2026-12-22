@@ -145,6 +145,56 @@ func reusableHistory(history []chat.Message, summary string) bool {
 	return true
 }
 
+// A final synthesis may cover a stored turn ending in local write
+// acknowledgements. Preserve the plain conversation preceding those writes,
+// never the model's draft derived from their payload. A completed answer,
+// read result, member response or prior transient summary must be replayed
+// through the normal authorization path instead.
+func (c *Compactor) writeReceiptCheckpoint(history []chat.Message, turn string) *Checkpoint {
+	if turn == "" {
+		return nil
+	}
+	var records []evidenceLine
+	pending := map[string]bool{}
+	writes := false
+	for _, msg := range history {
+		text := messageText(msg)
+		if msg.NoCheckpoint || msg.Kind != "" || len(msg.MultiContent) > 0 || len(msg.Images) > 0 || sensitiveText(text) || resourceRef.MatchString(text) {
+			return nil
+		}
+		switch {
+		case msg.Role == "assistant" && len(msg.ToolCalls) > 0:
+			if text != "" || msg.TurnID != turn {
+				return nil
+			}
+			for _, call := range msg.ToolCalls {
+				if call.ID == "" || pending[call.ID] || call.Function.Name != "write_sandbox_file" {
+					return nil
+				}
+				pending[call.ID] = true
+			}
+			writes = true
+		case msg.Role == "tool":
+			if msg.TurnID != turn || msg.Name != "write_sandbox_file" || !pending[msg.ToolCallID] || keyStatement(text) {
+				return nil
+			}
+			delete(pending, msg.ToolCallID)
+		case !writes && (msg.Role == "user" || msg.Role == "assistant"):
+			records = append(records, evidenceLine{Role: msg.Role, Text: text})
+		default:
+			return nil
+		}
+	}
+	if !writes || len(pending) != 0 || len(records) == 0 {
+		return nil
+	}
+	summary, err := c.withEvidence("Local file write details omitted. Verify the current file before relying on it.", records)
+	if err != nil || strings.Contains(summary, "Partial evidence index") {
+		return nil
+	}
+	return &Checkpoint{TurnID: turn, Summary: summary}
+}
+
 // Validate explicit references and measured values, not list numbering.
 // A mismatched draft is discarded, never merged into the source record.
 var factualValue = regexp.MustCompile(`(?:resource|https?)://[^\s<>"']+|[0-9]+(?:\.[0-9]+)?(?:%|％|万|亿|元|[kKMG]i?B)|[vV][0-9]+(?:\.[0-9]+)*`)

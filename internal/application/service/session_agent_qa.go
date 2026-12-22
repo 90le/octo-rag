@@ -185,6 +185,9 @@ func (s *sessionService) AgentQA(
 	if types.HasIMKnowledgeScope(ctx) {
 		requests := types.IMSandboxRequestsFromContext(ctx)
 		grant, hasGrant := types.IMSandboxGrantFromContext(ctx)
+		if hasGrant && grant.ManagedRequired && grant.ManagedSelected {
+			agentConfig.SandboxConfigID = grant.ConfigID
+		}
 		if (requests.Shell || requests.Skills) && !hasGrant {
 			return errors.New("octo sandbox: Agent must select a named remote sandbox")
 		}

@@ -131,6 +131,42 @@ func TestOfficePayloadsStayBoundedAndOutOfCheckpoints(t *testing.T) {
 	}
 }
 
+func TestWriteReceiptCheckpointOmitsPayloadAndRequiresCleanHistory(t *testing.T) {
+	cfg := testSettings()
+	cfg.PreserveEvidence = true
+	c := New(&stubChat{response: "PRIVATE_DRAFT"}, newEstimator(t), cfg)
+	written := storedTurn("stored", 1, "/workspace/private-path")
+	written = written[:len(written)-1]
+	written[0].Content = "只改第八页，禁止发送。待办：核对案例。"
+	written[1].Content = ""
+	written[1].ToolCalls[0].Function.Arguments = `{"path":"/workspace/private-path","content":"PRIVATE_CONTENT","api_key":"PRIVATE_CREDENTIAL"}`
+	written[2].Content = "saved PRIVATE_RECEIPT"
+	live := []chat.Message{{Role: "system", Content: "trusted"}, {Role: "user", Content: filler(1000)}}
+	run := func(turn []chat.Message) *Result {
+		out, err := c.Compact(t.Context(), withStoredHistory(live, turn), ReasonThreshold)
+		require.NoError(t, err)
+		return out
+	}
+	out := run(written)
+	require.NotNil(t, out.Checkpoint)
+	require.Contains(t, out.Checkpoint.Summary, written[0].Content)
+	for _, secret := range []string{"PRIVATE_DRAFT", "private-path", "PRIVATE_CONTENT", "PRIVATE_CREDENTIAL", "PRIVATE_RECEIPT"} {
+		require.NotContains(t, out.Checkpoint.Summary, secret)
+	}
+	for _, mutate := range []func([]chat.Message){
+		func(m []chat.Message) { m[0].NoCheckpoint = true },
+		func(m []chat.Message) { m[0].Kind = MemberResultKind },
+		func(m []chat.Message) { m[0].Content = "resource://private-source" },
+		func(m []chat.Message) { m[2].Content = "待办：核验文件" },
+		func(m []chat.Message) { m[2].Name = "read_file" },
+		func(m []chat.Message) { m[2].ToolCallID = "foreign" },
+	} {
+		turn := append([]chat.Message(nil), written...)
+		mutate(turn)
+		require.Nil(t, run(turn).Checkpoint)
+	}
+}
+
 func TestSensitiveSourceCannotReenterCheckpointViaSecondFold(t *testing.T) {
 	for _, kind := range []string{"tool", "member", "authorized-old-answer", "ordinary"} {
 		t.Run(kind, func(t *testing.T) {

@@ -198,7 +198,7 @@ func (c *Compactor) Compact(
 		// access restrictions. Propagate the union across every fold.
 		start := historyStart(messages)
 		if cp != nil && !reusableHistory(messages[start:historyEnd], cp.Summary) {
-			cp = nil
+			cp = c.writeReceiptCheckpoint(messages[start:historyEnd], cp.TurnID)
 		}
 		compacted[start].NoCheckpoint = !reusableHistory(messages[start:prep.FirstKeptIdx], summary)
 		if historyDegraded || prefixDegraded {

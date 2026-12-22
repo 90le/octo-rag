@@ -35,6 +35,7 @@ type validatedIMPin struct {
 func validateIMSandboxPin(ctx context.Context, pinner *SessionSandboxPinner, sessionID string, allowCreate bool) (validatedIMPin, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok ||
+		(grant.ManagedRequired && !grant.ManagedSelected) ||
 		!types.HasIMKnowledgeScope(ctx) ||
 		pinner == nil ||
 		pinner.db == nil ||

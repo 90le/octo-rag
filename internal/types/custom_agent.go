@@ -254,6 +254,8 @@ type CustomAgentConfig struct {
 	// ManagedSandbox narrows automatic selection to an explicit ordered list.
 	// It has no effect without an active named SandboxConfigID.
 	ManagedSandbox *ManagedSandboxSelection `json:"managed_sandbox,omitempty" yaml:"managed_sandbox,omitempty"`
+	// IMManagedSandbox is independently opt-in. The channel must also authorize each candidate.
+	IMManagedSandbox *ManagedSandboxSelection `json:"im_managed_sandbox,omitempty" yaml:"im_managed_sandbox,omitempty"`
 
 	// ===== Knowledge Base Settings =====
 	// Knowledge base selection mode: "all" = all KBs, "selected" = specific KBs, "none" = no KB

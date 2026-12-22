@@ -16,6 +16,8 @@ type IMSandboxGrant struct {
 	SessionID           string
 	TenantID            uint64
 	ConfigID            string
+	ManagedRequired     bool
+	ManagedSelected     bool
 	AgentSandboxDigest  string
 	SkillsSelectionMode string
 	SelectedSkillNames  []string

@@ -2193,10 +2193,14 @@ func registerWebSearchProviders(registry *infra_web_search.Registry) {
 func registerIMService(
 	imService *imPkg.Service, cleaner interfaces.ResourceCleaner,
 	artifacts *service.ArtifactCollector, systemHandler *handler.SystemHandler,
+	skills *service.TenantSkillService, pinner *service.SessionSandboxPinner,
 	extensions imExtensions,
 ) {
 	systemHandler.SetIMRuntime(imService)
 	imService.ConfigureArtifactCollector(artifacts)
+	imService.ConfigureIMEnvironmentSelector(func(ctx context.Context, allowed []string) (context.Context, error) {
+		return skills.SelectIMEnvironment(ctx, pinner, allowed)
+	}, skills.PreviewIMEnvironment)
 	imService.RegisterAdapterFactory("wecom", wecom.NewFactory())
 	imService.RegisterAdapterFactory("feishu", feishu.NewFactory(feishu.RegionFeishu))
 	// Lark is Feishu's international cloud: same adapter, different host/tenant.
