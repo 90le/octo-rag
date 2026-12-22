@@ -131,8 +131,11 @@ func TestStandaloneModelUsageSeparatesSummaryAndBusinessRetry(t *testing.T) {
 	e := newTestEngine(t, model)
 	stream, err := e.summaryModel().ChatStream(t.Context(), nil, nil)
 	require.NoError(t, err)
-	for range stream {
+	var received string
+	for chunk := range stream {
+		received += chunk.Content
 	}
+	require.Equal(t, "summary", received)
 	messages := emptyMessages()
 	_, err = e.callLLMWithRetry(t.Context(), &messages, emptyTools(), &types.AgentState{}, "q", 0, "s", false)
 	require.NoError(t, err)
