@@ -256,6 +256,11 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
+		if retry && e.hasPagedEvidence() {
+			if err := e.recheckContext(ctx); err != nil {
+				return nil, 0, err
+			}
+		}
 		if e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}

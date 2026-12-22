@@ -90,6 +90,91 @@ func TestTurnResultPagesAreBoundedAndAuthorized(t *testing.T) {
 	require.Empty(t, e.resultPages.items)
 }
 
+func TestFirstPreviewAndExpiredPagesCannotReachProvider(t *testing.T) {
+	for _, scenario := range []string{"revoke", "revision", "expire", "release"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, meta := pageTestContext(t)
+			model := &mockChat{}
+			e := newTestEngine(t, model, withMaxContextTokens(64000))
+			e.toolRegistry = agenttools.NewToolRegistry()
+			reader := agenttools.NewReadFileTool(nil)
+			e.toolRegistry.RegisterTool(reader)
+			e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
+			allowed, revision := true, 7
+			e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs types.References) bool {
+				return allowed && len(refs) == 1 && refs[0].ContentRevision == revision
+			})
+			body := strings.Repeat("PRIVATE", 3000)
+			call := types.ToolCall{ID: "call", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(body)}
+			messages := e.appendToolResults(nil, types.AgentStep{ToolCalls: []types.ToolCall{call}})
+			require.Contains(t, messages[1].Content, "PRIVATE")
+			require.NoError(t, e.checkPagedEvidence(ctx))
+			switch scenario {
+			case "revoke":
+				allowed = false
+			case "revision":
+				revision++
+			case "expire":
+				for key, page := range e.resultPages.items {
+					part, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":4500}`, key)))
+					require.NoError(t, err)
+					require.True(t, part.Success)
+					page.expires = time.Now().Add(-time.Second)
+				}
+			case "release":
+				e.closeResultPages()
+			}
+			_, _, err := e.startModelStream(ctx, messages, nil)
+			require.ErrorIs(t, err, errExpiredPage)
+			_, err = e.summaryModel().ChatStream(ctx, messages, &chat.ChatOptions{})
+			require.ErrorIs(t, err, errExpiredPage)
+			require.Zero(t, model.callCount)
+			if scenario == "expire" || scenario == "release" {
+				require.Zero(t, e.resultPages.used)
+				require.Empty(t, e.resultPages.items)
+			}
+		})
+	}
+}
+
+func TestResultQuotaNeverRetainsLiveFieldsInHistory(t *testing.T) {
+	ctx, _ := pageTestContext(t)
+	e := newTestEngine(t, &mockChat{})
+	e.toolRegistry = agenttools.NewToolRegistry()
+	e.toolRegistry.RegisterTool(agenttools.NewReadFileTool(nil))
+	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
+	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, _ types.References) bool { return true })
+	var steps []types.AgentStep
+	for i := range resultStoreEntries + 4 {
+		body := strings.Repeat("PRIVATE", 3000)
+		live := pageTestSource(body)
+		live.ResultPage = "TEMPORARY"
+		step := types.AgentStep{ToolCalls: []types.ToolCall{{Name: agenttools.ToolSearchKnowledge, ID: fmt.Sprint(i), Result: live}}}
+		messages := e.appendToolResults(nil, step)
+		if i >= resultStoreEntries {
+			require.NotContains(t, messages[1].Content, "PRIVATE")
+			require.NotContains(t, messages[1].Content, "result://")
+		}
+		steps = append(steps, historyStep(step))
+		require.NotNil(t, live.ResultSources)
+		require.Equal(t, "TEMPORARY", live.ResultPage)
+	}
+	require.Len(t, e.resultPages.items, resultStoreEntries)
+	require.LessOrEqual(t, e.resultPages.used, resultStoreBytes)
+	for _, item := range e.resultPages.items {
+		item.expires = time.Now().Add(-time.Second)
+	}
+	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
+	require.Zero(t, e.resultPages.used)
+	require.Empty(t, e.resultPages.items)
+	e.closeResultPages()
+	for _, step := range steps {
+		result := step.ToolCalls[0].Result
+		require.Nil(t, result.ResultSources)
+		require.Empty(t, result.ResultPage)
+	}
+}
+
 type pageSearch struct{ agenttools.BaseTool }
 
 func (p *pageSearch) Execute(_ context.Context, _ json.RawMessage) (*types.ToolResult, error) {
@@ -143,5 +228,14 @@ func TestIMTurnFetchesLargeResultThroughToolLoop(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, model.turn)
 	require.True(t, state.IsComplete)
+	for _, step := range state.RoundSteps {
+		for _, call := range step.ToolCalls {
+			if call.Result != nil {
+				require.Nil(t, call.Result.ResultSources)
+				require.Empty(t, call.Result.ResultPage)
+			}
+		}
+	}
+	require.Zero(t, e.resultPages.used)
 	require.Empty(t, e.resultPages.items)
 }

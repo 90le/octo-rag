@@ -1116,7 +1116,7 @@ func (e *AgentEngine) runReActIteration(
 				e.completeWithEvidenceFallback(ctx, state, step, sessionID)
 				return iterOutcomeBreak, nil
 			}
-			state.RoundSteps = append(state.RoundSteps, step)
+			state.RoundSteps = append(state.RoundSteps, historyStep(step))
 			if e.collaborationOwnsFailure(ctx) {
 				return iterOutcomeBreak, fmt.Errorf("collaboration stopped after repeated output truncation")
 			}
@@ -1194,7 +1194,7 @@ func (e *AgentEngine) runReActIteration(
 			round)
 		if step.Thought != "" || len(step.ToolCalls) > 0 || len(step.UserMessagesBefore) > 0 ||
 			len(step.BackgroundInjections) > 0 {
-			state.RoundSteps = append(state.RoundSteps, step)
+			state.RoundSteps = append(state.RoundSteps, historyStep(step))
 		}
 		return iterOutcomeBreak, nil
 	}
@@ -1211,7 +1211,7 @@ func (e *AgentEngine) runReActIteration(
 		step.Truncated = true
 		e.failTruncatedToolCalls(ctx, response, &step, state.CurrentRound, sessionID)
 		toolCallCount = len(step.ToolCalls)
-		state.RoundSteps = append(state.RoundSteps, step)
+		state.RoundSteps = append(state.RoundSteps, historyStep(step))
 		if guards.truncatedToolRetryUsed || !e.withinIterationBudget(state.CurrentRound+1) {
 			return iterOutcomeBreak, e.completeTruncatedToolCall(ctx, state, sessionID)
 		}
@@ -1231,7 +1231,7 @@ func (e *AgentEngine) runReActIteration(
 			}
 			step.Thought = ""
 			step.ReasoningContent = ""
-			state.RoundSteps = append(state.RoundSteps, step)
+			state.RoundSteps = append(state.RoundSteps, historyStep(step))
 			return iterOutcomeBreak, e.completeTruncatedToolCall(ctx, state, sessionID)
 		}
 	}
@@ -1254,7 +1254,7 @@ func (e *AgentEngine) runReActIteration(
 		answerevidence.NeedsEvidenceRetry(ctx, response.Content) {
 		if answerevidence.CanRetryEvidence(ctx) {
 			step.IntermediateAnswer = true
-			state.RoundSteps = append(state.RoundSteps, step)
+			state.RoundSteps = append(state.RoundSteps, historyStep(step))
 			*messagesPtr = e.appendToolResults(*messagesPtr, step)
 			*messagesPtr = append(*messagesPtr, chat.Message{
 				Role:    "user",
@@ -1278,7 +1278,7 @@ func (e *AgentEngine) runReActIteration(
 		guards.childAnswerRevised = true
 		state.FinalAnswer = response.Content // retain the partial deliverable if recovery fails
 		step.Truncated, step.IntermediateAnswer = true, true
-		state.RoundSteps = append(state.RoundSteps, step)
+		state.RoundSteps = append(state.RoundSteps, historyStep(step))
 		*messagesPtr = append(
 			*messagesPtr,
 			chat.Message{
@@ -1368,7 +1368,7 @@ func (e *AgentEngine) runReActIteration(
 			})
 			state.FinalAnswer = fallback
 			state.IsComplete = true
-			state.RoundSteps = append(state.RoundSteps, verdict.step)
+			state.RoundSteps = append(state.RoundSteps, historyStep(verdict.step))
 			e.closeAnswerStream(ctx, sessionID, verdict.answerID, verdict.truncated)
 			return iterOutcomeBreak, nil
 		}
@@ -1394,7 +1394,7 @@ func (e *AgentEngine) runReActIteration(
 				if injected > 0 {
 					*messagesPtr = e.appendCollaborationDeliveryBoundary(*messagesPtr, verdict.finalAnswer)
 					verdict.step.IntermediateAnswer = true
-					state.RoundSteps = append(state.RoundSteps, verdict.step)
+					state.RoundSteps = append(state.RoundSteps, historyStep(verdict.step))
 					if !e.withinIterationBudget(nextRound) {
 						e.steerOverruns++
 						e.allowSteerOverrun = true
@@ -1455,7 +1455,7 @@ func (e *AgentEngine) runReActIteration(
 				e.deliverCollaborationEvents(messagesPtr, events, len(state.RoundSteps)+1, true)
 				guards.observeChildResults(e.collaboration, events)
 				verdict.step.IntermediateAnswer = true
-				state.RoundSteps = append(state.RoundSteps, verdict.step)
+				state.RoundSteps = append(state.RoundSteps, historyStep(verdict.step))
 				return iterOutcomeNext, nil
 			}
 		}
@@ -1475,7 +1475,7 @@ func (e *AgentEngine) runReActIteration(
 			// twice in later turns and show again as a step on reload.
 			verdict.step.Thought = ""
 		}
-		state.RoundSteps = append(state.RoundSteps, verdict.step)
+		state.RoundSteps = append(state.RoundSteps, historyStep(verdict.step))
 		e.closeAnswerStream(ctx, sessionID, verdict.answerID, verdict.truncated)
 		return iterOutcomeBreak, nil
 	}
@@ -1528,7 +1528,7 @@ func (e *AgentEngine) runReActIteration(
 		}
 	}
 
-	state.RoundSteps = append(state.RoundSteps, step)
+	state.RoundSteps = append(state.RoundSteps, historyStep(step))
 	*messagesPtr = e.appendToolResults(*messagesPtr, step)
 	*messagesPtr = e.appendToolImages(ctx, *messagesPtr, step)
 	if failedToolName != "" {
@@ -1628,7 +1628,8 @@ func (e *AgentEngine) runRoundTools(
 	logger.Infof(ctx, "[Agent][Round-%d] Suspended waiting on prompt %s",
 		state.CurrentRound+1, suspended.PromptID)
 	state.Suspended = suspended
-	state.SuspendedStep = step
+	history := historyStep(*step)
+	state.SuspendedStep = &history
 	return true
 }
 

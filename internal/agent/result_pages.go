@@ -30,7 +30,7 @@ type storedResult struct {
 	expires time.Time
 	tool    string
 	refs    types.References
-	read    bool
+	bytes   int
 }
 
 type turnResults struct {
@@ -41,6 +41,7 @@ type turnResults struct {
 	session, message string
 	items            map[string]*storedResult
 	used             int
+	stale            bool
 	current          func(context.Context, types.References) bool
 }
 
@@ -67,6 +68,7 @@ func (e *AgentEngine) EnableResultPages(ctx context.Context, session, message st
 func (e *AgentEngine) closeResultPages() {
 	if s := e.resultPages; s != nil {
 		s.mu.Lock()
+		s.stale = s.stale || len(s.items) > 0
 		s.items = nil
 		s.used = 0
 		s.mu.Unlock()
@@ -91,11 +93,12 @@ func (s *turnResults) store(tool, body string, refs types.References) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.items == nil || len(s.items) >= resultStoreEntries || s.used+size > resultStoreBytes {
+	s.expireLocked(time.Now())
+	if s.items == nil || s.stale || len(s.items) >= resultStoreEntries || s.used+size > resultStoreBytes {
 		return ""
 	}
 	key := "result://" + uuid.NewString()
-	s.items[key] = &storedResult{body: strings.Clone(body), digest: sha256.Sum256([]byte(body)), expires: time.Now().Add(resultLifetime), tool: tool, refs: frozen}
+	s.items[key] = &storedResult{bytes: size, body: strings.Clone(body), digest: sha256.Sum256([]byte(body)), expires: time.Now().Add(resultLifetime), tool: tool, refs: frozen}
 	s.used += size
 	return key
 }
@@ -144,9 +147,45 @@ func (e *AgentEngine) modelResultPage(call types.ToolCall, body string) string {
 	page, next := resultExcerpt(body, 0, limit)
 	key := e.resultPages.store(call.Name, body, call.Result.ResultSources)
 	if key == "" {
-		return strings.Clone(page) + "\n[Partial result. Narrow the original query for missing evidence.]"
+		// No untracked excerpt may enter the context after quota, expiry,
+		// missing grants, or an unverifiable result.
+		return "[Large result omitted. Narrow the original query to retrieve the required evidence.]"
 	}
 	return fmt.Sprintf("%s\n[Partial result. Use read_file path=%s line_offset=%d to continue this turn. Recheck missing evidence before answering.]", page, key, next)
+}
+
+var errExpiredPage = errors.New("paged evidence is no longer available; start a fresh authorized request")
+
+// An expired excerpt can survive in messages or a folded summary. Drop
+// the backing payload and retain only the denial until a fresh turn.
+func (s *turnResults) expireLocked(now time.Time) {
+	for key, item := range s.items {
+		if !now.Before(item.expires) {
+			s.stale = true
+			s.used -= item.bytes
+			delete(s.items, key)
+		}
+	}
+}
+
+// historyStep never mutates a result or slice concurrently referenced by
+// event subscribers. Only the live model observation needs page material.
+func historyStep(step types.AgentStep) types.AgentStep {
+	copied := false
+	for i, call := range step.ToolCalls {
+		if call.Result == nil || (call.Result.ResultSources == nil && call.Result.ResultPage == "") {
+			continue
+		}
+		if !copied {
+			step.ToolCalls = append([]types.ToolCall(nil), step.ToolCalls...)
+			copied = true
+		}
+		result := *call.Result
+		result.ResultPage = ""
+		result.ResultSources = nil
+		step.ToolCalls[i].Result = &result
+	}
+	return step
 }
 
 func (e *AgentEngine) hasPagedEvidence() bool {
@@ -156,12 +195,7 @@ func (e *AgentEngine) hasPagedEvidence() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, obj := range s.items {
-		if obj.read {
-			return true
-		}
-	}
-	return false
+	return s.stale || len(s.items) > 0
 }
 
 // Recheck previously paged evidence before sending it to a provider, even
@@ -173,20 +207,36 @@ func (e *AgentEngine) checkPagedEvidence(ctx context.Context) error {
 		return nil
 	}
 	s.mu.Lock()
+	s.expireLocked(time.Now())
 	var refs types.References
+	objects := make([]*storedResult, 0, len(s.items))
 	for _, obj := range s.items {
-		if obj.read {
-			refs = append(refs, obj.refs...)
+		objects = append(objects, obj)
+		refs = append(refs, obj.refs...)
+	}
+	stale := s.stale
+	s.mu.Unlock()
+	if stale {
+		return errExpiredPage
+	}
+	for _, obj := range objects {
+		if _, err := e.toolRegistry.GetTool(obj.tool); err != nil || sha256.Sum256([]byte(obj.body)) != obj.digest {
+			return errExpiredPage
 		}
 	}
-	s.mu.Unlock()
 	if len(refs) == 0 {
 		return nil
 	}
 	owner, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !explicit || owner.Normalize() != s.owner || tenant != s.tenant || types.PrincipalAuthSourceFromContext(ctx) != s.auth || !s.current(ctx, refs) {
-		return errors.New("paged evidence is no longer available; start a fresh authorized request")
+		return errExpiredPage
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLocked(time.Now())
+	if s.stale || len(objects) != len(s.items) {
+		return errExpiredPage
 	}
 	return ctx.Err()
 }
@@ -203,6 +253,7 @@ func (e *AgentEngine) readResultPage(ctx context.Context, in agenttools.ReadFile
 		return denied
 	}
 	s.mu.Lock()
+	s.expireLocked(time.Now())
 	obj := s.items[in.Path]
 	s.mu.Unlock()
 	if obj == nil || !time.Now().Before(obj.expires) || sha256.Sum256([]byte(obj.body)) != obj.digest {
@@ -211,7 +262,7 @@ func (e *AgentEngine) readResultPage(ctx context.Context, in agenttools.ReadFile
 	if _, err := e.toolRegistry.GetTool(obj.tool); err != nil {
 		return denied
 	}
-	if e.recheckContext(ctx) != nil || !s.current(ctx, obj.refs) {
+	if e.recheckContext(ctx) != nil {
 		return denied
 	}
 	limit := e.resultPageLimit()
@@ -224,10 +275,10 @@ func (e *AgentEngine) readResultPage(ctx context.Context, in agenttools.ReadFile
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.items[in.Path] != obj || !time.Now().Before(obj.expires) || ctx.Err() != nil {
+	s.expireLocked(time.Now())
+	if s.stale || s.items[in.Path] != obj || ctx.Err() != nil {
 		return denied
 	}
-	obj.read = true
 	message := strings.Clone(body)
 	if next >= 0 {
 		message += fmt.Sprintf("\n[Partial. next_line_offset=%d]", next)
