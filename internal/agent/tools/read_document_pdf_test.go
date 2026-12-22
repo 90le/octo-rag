@@ -12,7 +12,7 @@ import (
 )
 
 func TestReadDocumentPDFPages(t *testing.T) {
-	tool, repo := newReadDocumentFixture(2)
+	tool, repo := newReadDocumentFixture(5)
 	k := tool.knowledgeService.(*readDocKnowledgeService).docs["doc-1"]
 	k.EnableStatus = "enabled"
 	k.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
@@ -23,6 +23,14 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	repo.ordered[0].Content = "approved index"
 	repo.ordered[1].Content = "stale index"
 	repo.ordered[1].SourceLocators[0].SourceHash = "old"
+	// An exact fragment must never cause the tool to omit its page when
+	// another chunk on that page is stale, edited or spans several pages.
+	for _, chunk := range repo.ordered[2:] {
+		chunk.SourceLocators[0].Page = 15
+	}
+	repo.ordered[2].SourceLocators[0].SourceHash = "old"
+	repo.ordered[3].ContentRevision = 1
+	repo.ordered[4].SourceLocators = append(repo.ordered[4].SourceLocators, types.SourceLocator{Page: 16})
 	reader := &originalReaderStub{}
 	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
@@ -43,22 +51,30 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	got, err := tool.Execute(live, request)
 	require.NoError(t, err)
 	require.Equal(t, "office_environment_unavailable", got.Error)
+	require.Equal(t, []int{15, 16, 17}, got.Data["unread_pages"])
+	require.False(t, got.Success)
 	calls := 0
 	revoke := false
 	run := types.WithPDFRenderer(live, func(_ context.Context, input io.Reader, ref types.KnowledgeOriginalRef, nums []int) ([]types.PDFPage, error) {
 		calls++
-		require.Equal(t, []int{16, 17}, nums)
+		require.Equal(t, []int{15, 16, 17}, nums)
 		require.Equal(t, k.FileHash, ref.SHA256)
 		data, err := io.ReadAll(input)
 		require.NoError(t, err)
 		require.Equal(t, k.ID, string(data))
 		reader.revoked = revoke
-		return []types.PDFPage{{Number: 16, Text: "rendered text", Method: "render"}, {Number: 17, Problem: "missing"}}, nil
+		return []types.PDFPage{
+			{Number: 15, Text: "full page from original", Method: "render"},
+			{Number: 16, Text: "rendered text", Method: "render", Truncated: true},
+			{Number: 17, Problem: "missing"},
+		}, nil
 	})
 	got, err = tool.Execute(run, request)
 	require.NoError(t, err)
 	require.True(t, got.Success, got.Error)
-	require.Contains(t, got.Output, "approved index")
+	require.NotContains(t, got.Output, "approved index")
+	require.Contains(t, got.Output, "full page from original")
+	require.Contains(t, got.Output, "truncated")
 	require.Contains(t, got.Output, "rendered text")
 	require.NotContains(t, got.Output, "stale index")
 	require.Contains(t, got.Output, "missing")

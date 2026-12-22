@@ -59,105 +59,54 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 		}
 		return authorizeLoadedKnowledge(call, t.searchTargets, fresh, t.knowledgeService)
 	}
-	pages := t.verifiedPDFIndex(ctx, k, numbers, digest)
-	if pages == nil {
-		pages = make(map[int]types.PDFPage)
+	// An exact locator proves a chunk's alignment, not coverage of the whole
+	// page. Until the index has a source-bound page coverage manifest, render
+	// every requested physical page. Ordinary chunk queries remain index based.
+	unread := func(reason string) (*types.ToolResult, error) {
+		return &types.ToolResult{Success: false, Error: reason, Data: map[string]interface{}{"complete": false, "unread_pages": numbers}}, nil
 	}
-	var missing []int
-	for _, n := range numbers {
-		if _, ok := pages[n]; !ok {
-			missing = append(missing, n)
-		}
+	render := types.OriginalPDFRenderer(ctx)
+	if render == nil {
+		return unread("office_environment_unavailable")
 	}
-	if len(missing) > 0 {
-		render := types.OriginalPDFRenderer(ctx)
-		if render == nil {
-			return pdfReadFailure("office_environment_unavailable")
-		}
-		handle, ref, err := catalog.Select(ctx, 0, check)
-		if err != nil || ref.SHA256 != digest || ref.Kind != "original" {
-			return pdfReadFailure("document_unavailable")
-		}
-		file, source, done, err := types.StageKnowledgeOriginal(ctx, handle, 240<<20)
-		if errors.Is(err, types.ErrOriginalCapacity) {
-			return pdfReadFailure("insufficient_temporary_storage")
-		}
-		if err != nil {
-			return pdfReadFailure("document_unavailable")
-		}
-		defer done()
-		rows, err := render(ctx, file, source, missing)
-		if err != nil || len(rows) != len(missing) {
-			return pdfReadFailure("office_render_failed")
-		}
-		for i, row := range rows {
-			if row.Number != missing[i] || len(row.Text) > 4096 {
-				return pdfReadFailure("office_render_failed")
-			}
-			pages[row.Number] = row
-		}
-	}
-	if _, err := check(ctx); err != nil || ctx.Err() != nil {
+	handle, ref, err := catalog.Select(ctx, 0, check)
+	if err != nil || ref.SHA256 != digest || ref.Kind != "original" {
 		return pdfReadFailure("document_unavailable")
 	}
-	ordered := make([]types.PDFPage, 0, len(numbers))
+	file, source, done, err := types.StageKnowledgeOriginal(ctx, handle, 240<<20)
+	if errors.Is(err, types.ErrOriginalCapacity) {
+		return unread("insufficient_temporary_storage")
+	}
+	if err != nil {
+		return pdfReadFailure("document_unavailable")
+	}
+	defer done()
+	rows, err := render(ctx, file, source, numbers)
+	if _, authErr := check(ctx); authErr != nil || ctx.Err() != nil {
+		return pdfReadFailure("document_unavailable")
+	}
+	if err != nil || len(rows) != len(numbers) {
+		return unread("office_render_failed")
+	}
 	complete := true
-	for _, n := range numbers {
-		page := pages[n]
-		if page.Problem != "" || page.Truncated {
+	for i, page := range rows {
+		if page.Number != numbers[i] || len(page.Text) > 4096 {
+			return unread("office_render_failed")
+		}
+		if page.Problem != "" {
+			rows[i] = types.PDFPage{Number: page.Number, Problem: page.Problem}
+			complete = false
+		} else if page.Method != "render" || strings.TrimSpace(page.Text) == "" {
+			rows[i] = types.PDFPage{Number: page.Number, Problem: "missing"}
+			complete = false
+		} else if page.Truncated {
 			complete = false
 		}
-		ordered = append(ordered, page)
 	}
-	data := map[string]interface{}{"knowledge_id": k.ID, "knowledge_base_id": k.KnowledgeBaseID, "pdf_pages": ordered, "complete": complete}
+	data := map[string]interface{}{"knowledge_id": k.ID, "knowledge_base_id": k.KnowledgeBaseID, "pdf_pages": rows, "complete": complete}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
 	}
 	return &types.ToolResult{Success: true, Output: string(raw), Data: data}, nil
-}
-
-// Accept only same-release, exact, single-page text chunks. Never borrow
-// locators, OCR or pictures from an old master. Bound repository scanning;
-// unverified, incomplete and absent pages go to the fixed offline renderer.
-func (t *ReadDocumentTool) verifiedPDFIndex(ctx context.Context, k *types.Knowledge, numbers []int, digest string) map[int]types.PDFPage {
-	pages := make(map[int]types.PDFPage)
-	if k.FileHash != digest || t.chunkService == nil || t.chunkService.GetRepository() == nil {
-		return pages
-	}
-	requested := make(map[int]bool)
-	for _, n := range numbers {
-		requested[n] = true
-	}
-	enabled := true
-	for p := 1; p <= 10; p++ {
-		chunks, total, err := t.chunkService.GetRepository().ListPagedChunksByKnowledgeID(ctx, k.TenantID, k.ID,
-			&types.Pagination{Page: p, PageSize: readDocumentScanPageSize}, []types.ChunkType{types.ChunkTypeText}, nil, "", "", "", "", &enabled)
-		if err != nil {
-			return nil
-		}
-		for _, chunk := range chunks {
-			c := imTextChunk(k, chunk)
-			if c == nil || chunk.ContentRevision != 0 || len(chunk.SourceLocators) != 1 || strings.TrimSpace(c.Content) == "" {
-				continue
-			}
-			loc := chunk.SourceLocators[0]
-			if !requested[loc.Page] || loc.Partial || loc.Type != types.SourceLocatorPDF || loc.Mapping != "exact" || loc.SourceHash != digest {
-				continue
-			}
-			page := pages[loc.Page]
-			if page.Truncated {
-				continue
-			}
-			page.Number, page.Method = loc.Page, "index"
-			text := []rune(strings.TrimSpace(page.Text + "\n" + c.Content))
-			page.Truncated = len(text) > 1000
-			page.Text = string(text[:min(1000, len(text))])
-			pages[loc.Page] = page
-		}
-		if int64(p*readDocumentScanPageSize) >= total {
-			return pages
-		}
-	}
-	return nil
 }
