@@ -79,6 +79,7 @@ type octoTeamTurn struct {
 
 	mu                         sync.Mutex
 	control                    types.ChannelCollaborationControl
+	readUsage                  func(context.Context) *types.CollaborationUsage
 	status                     types.ChannelCollaborationStatus
 	reportAttachments          func(string) types.MessageAttachments
 	memberPrompts              func(string) (string, []string)
@@ -97,6 +98,7 @@ func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 	defer t.mu.Unlock()
 	if !t.stopping && !t.sending {
 		t.control = control
+		t.readUsage = control.ReadUsage
 		t.guarded = t.guarded || control.Revise != nil
 	}
 }
@@ -425,11 +427,11 @@ func recordTeamFile(ctx context.Context) {
 // caller. It also survives a restart between acknowledgement and finish.
 func (t *octoTeamTurn) stageFollowup(ctx context.Context, b *octoExecutionBinding) {
 	t.mu.Lock()
-	status, partial := t.status, t.partial
+	status, partial, readUsage := t.status, t.partial, t.readUsage
 	t.mu.Unlock()
 	b.rememberTeam(ctx, octoTeamReceipt{
 		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID,
-		Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(), Partial: partial,
+		Usage: directTeamUsage(ctx, b, readUsage), Pending: true, Status: status, Result: ProcessingFailed, FinishedAt: time.Now().Unix(), Partial: partial,
 	}, t.policy)
 }
 
@@ -450,14 +452,15 @@ func (t *octoTeamTurn) finish(ctx context.Context, b *octoExecutionBinding, resu
 	}
 	t.control = types.ChannelCollaborationControl{}
 	t.reportAttachments = nil
-	refs, files, status, partial := t.references, t.files, t.status, t.partial
+	refs, files, status, partial, readUsage := t.references, t.files, t.status, t.partial, t.readUsage
+	t.readUsage = nil
 	t.mu.Unlock()
 	if result == ProcessingCompleted || pending {
 		ReportTeamResult(ctx, refs, files)
 	}
 	receipt := octoTeamReceipt{
 		ID: t.id, Owner: t.owner, InputID: b.msg.MessageID, Result: result,
-		Pending: pending, Status: status, FinishedAt: time.Now().Unix(), Partial: partial,
+		Usage: directTeamUsage(ctx, b, readUsage), Pending: pending, Status: status, FinishedAt: time.Now().Unix(), Partial: partial,
 	}
 	b.rememberTeam(ctx, receipt, t.policy)
 	return result

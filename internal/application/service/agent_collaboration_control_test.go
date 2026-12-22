@@ -270,6 +270,30 @@ func (webControlAdminMembers) GetMembership(context.Context, string, uint64) (*t
 	return &types.TenantMember{Status: types.TenantMemberStatusActive, Role: types.TenantRoleAdmin}, nil
 }
 
+func TestOwnerCollaborationTotalsStayOutOfHistory(t *testing.T) {
+	w, ctx, scope, _ := webCollaborationFixture(t)
+	require.NoError(t, w.service.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+		g.ModelAccount = &collaboration.ModelAccount{Limit: 10, Attempts: []collaboration.ModelAttempt{
+			{Purpose: "summary", ModelID: "PRIVATE_MODEL", Finished: true, Usage: &collaboration.Usage{TotalTokens: 70}},
+		}}
+		return nil
+	}))
+	view, err := w.CollaborationSnapshot(ctx, scope.SessionID, scope.ID)
+	require.NoError(t, err)
+	require.NotNil(t, view.ModelUsage)
+	require.EqualValues(t, 70, view.ModelUsage.Summary.TotalTokens)
+	require.Nil(t, view.Tasks[0].Usage)
+	rows, err := w.service.HistoryStatuses(ctx, scope.SessionID, []string{scope.ID})
+	require.NoError(t, err)
+	raw, err := json.Marshal(rows)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "model_usage")
+	other := types.WithCaller(ctx, types.Caller{UserID: "other", TenantID: scope.TenantID, Role: types.TenantRoleViewer})
+	other = context.WithValue(other, types.UserIDContextKey, "other")
+	_, err = w.CollaborationSnapshot(other, scope.SessionID, scope.ID)
+	require.Error(t, err)
+}
+
 func TestCollaborationControlsUsageOnlyForCurrentWorkspaceAdmin(t *testing.T) {
 	w, ctx, scope, task := webCollaborationFixture(t)
 	admin := types.WithCaller(ctx, types.Caller{UserID: "u", TenantID: 7, Role: types.TenantRoleAdmin})

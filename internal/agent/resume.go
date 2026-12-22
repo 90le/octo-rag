@@ -72,6 +72,9 @@ func (e *AgentEngine) Resume(
 	}
 	systemPrompt := e.buildSystemPrompt(ctx)
 	e.beginTurn(snap.Query, snap.ImageURLs, state)
+	if e.modelBudget == nil {
+		e.standaloneMeter.Restore(snap.StandaloneUsage)
+	}
 	if err := e.restoreCollaborationDeliveries(ctx, snap); err != nil {
 		return nil, err
 	}

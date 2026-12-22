@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -67,28 +68,27 @@ func (e *AgentEngine) summaryModel() chat.Chat {
 func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, error) {
 	e := m.engine
 	budget := e.modelBudget
-	if budget == nil {
-		return m.summaryDelegate.ChatStream(ctx, messages, opts)
-	}
-	if !budget.ChannelOnly() && (!e.modelBudgetEntry || !budget.Solo()) && e.modelCalls >= e.teamIterationLimit() {
-		return nil, collaboration.ErrModelBudget
-	}
+	// Summaries spend the shared ceiling, but never a business iteration.
 	model := e.chatModel
-	id, err := e.reserveModel(ctx, model, e.modelBudgetEntry)
-	if err != nil {
-		return nil, err
+	retry := compaction.IsSummaryRetry(ctx)
+	settle := func(u *types.TokenUsage) { e.standaloneMeter.Observe(true, retry, u) }
+	if budget != nil {
+		id, err := e.reserveModel(ctx, model, e.modelBudgetEntry, true, retry)
+		if err != nil {
+			return nil, err
+		}
+		settle = func(u *types.TokenUsage) { budget.Settle(id, u) }
 	}
-	e.modelCalls++
 	stream, err := model.ChatStream(ctx, messages, opts)
 	if err != nil || stream == nil {
-		budget.Settle(id, nil)
+		settle(nil)
 		return stream, err
 	}
 	out := make(chan types.StreamResponse)
 	go func() {
 		var usage *types.TokenUsage
 		defer close(out)
-		defer func() { budget.Settle(id, usage) }()
+		defer func() { settle(usage) }()
 		for {
 			select {
 			case <-ctx.Done():
@@ -112,7 +112,18 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 	return out, nil
 }
 
-func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry bool) (int, error) {
+// StandaloneUsage returns local, non-team provider counts for this turn.
+// Collaboration turns always read the authoritative root group instead.
+func (e *AgentEngine) StandaloneUsage() *types.CollaborationUsage {
+	if e.modelBudget != nil {
+		return nil
+	}
+	return e.standaloneMeter.Snapshot()
+}
+
+type businessRetryKey struct{}
+
+func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry, summary, retry bool) (int, error) {
 	var bound int64
 	var rate types.ModelRate
 	if e.config != nil {
@@ -125,7 +136,7 @@ func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry b
 	if alt, ok := model.(interface{ TeamModelRate() types.ModelRate }); ok {
 		rate = alt.TeamModelRate()
 	}
-	return e.modelBudget.ReservePriced(ctx, model.GetModelID(), entry, bound, rate)
+	return e.modelBudget.ReserveAttempt(ctx, model.GetModelID(), entry, bound, rate, summary, retry)
 }
 
 func (e *AgentEngine) teamIterationLimit() int {
@@ -145,11 +156,12 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
 		return ch, 0, err
 	}
+	retry := ctx.Value(businessRetryKey{}) == true
 	// A Web or optional entry is still a single agent until it delegates.
 	// Keep its normal overflow/protocol/retry handling and iteration limit;
 	// each actual provider start, including a retry, still consumes a slot.
 	if e.modelBudget.ChannelOnly() || (e.modelBudgetEntry && e.modelBudget.Solo()) {
-		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry)
+		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry, false, retry)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -173,7 +185,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}
-		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry)
+		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry, false, retry)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -189,6 +201,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= iterationLimit {
 			return nil, 0, err
 		}
+		retry = true
 		if e.modelCalls >= 2 {
 			if len(e.modelFallbacks) == 0 {
 				return nil, 0, err
