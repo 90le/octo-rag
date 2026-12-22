@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-// Keep the temporary input's release identity only for the admitted turn.
+// CheckOriginalInputs revalidates the release identity of this turn's temporary inputs.
 // Never use a locator token's two-minute lifetime as the source ACL.
 func CheckOriginalInputs(ctx context.Context) error {
 	c, _ := ctx.Value(originalCatalogKey{}).(*KnowledgeOriginalCatalog)

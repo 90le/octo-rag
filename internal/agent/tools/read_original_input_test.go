@@ -46,7 +46,7 @@ func TestReadFileOriginalInputPreviewLabel(t *testing.T) {
 
 func (s *stagedInputFixture) CanShowCandidates() bool          { return false }
 func (s *stagedInputFixture) Revalidate(context.Context) error { return nil }
-func (s *stagedInputFixture) Read(ctx context.Context, k *types.Knowledge, index int, dst io.Writer) (types.KnowledgeOriginalRef, error) {
+func (s *stagedInputFixture) Read(_ context.Context, k *types.Knowledge, index int, dst io.Writer) (types.KnowledgeOriginalRef, error) {
 	n, err := dst.Write(s.body)
 	kind := "original"
 	if index > 0 {
