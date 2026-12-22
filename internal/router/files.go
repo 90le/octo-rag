@@ -133,6 +133,10 @@ func resolveCatalogResource(
 	filePath string,
 	ownerTenantID uint64,
 ) (resolved string, isResource, ok bool) {
+	if secutils.IsWorkspaceObjectPath(filePath) {
+		c.Status(http.StatusNotFound)
+		return "", false, false
+	}
 	if catalog == nil {
 		return filePath, false, true
 	}
@@ -144,7 +148,7 @@ func resolveCatalogResource(
 	if resource == nil {
 		return filePath, false, true
 	}
-	if resource.TenantID != ownerTenantID {
+	if secutils.IsWorkspaceObjectPath(resolvedPath) || resource.TenantID != ownerTenantID {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden: resource not accessible"})
 		return "", false, false
 	}
@@ -396,7 +400,7 @@ func serveResourceGrants(
 	handler := func(c *gin.Context) {
 		ctx := c.Request.Context()
 		resource, err := resourceCatalog.ResolveAccessGrant(ctx, c.Param("token"))
-		if err != nil || resource == nil {
+		if err != nil || resource == nil || secutils.IsWorkspaceObjectPath(resource.PhysicalPath) {
 			c.Status(http.StatusNotFound)
 			return
 		}

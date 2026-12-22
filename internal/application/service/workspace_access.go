@@ -1,0 +1,265 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/repository"
+
+	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"gorm.io/gorm"
+)
+
+// WorkspaceAdmission checks the current lease, reservations, permitted input
+// set and isolation on the owner's backend. It can only restrict server rights.
+// For writes it must reject any unowned staging object and inherited source loss.
+type WorkspaceAdmission func(context.Context, *gorm.DB, WorkspaceScope, string, *WorkspaceManifest) (WorkspacePolicyInput, error)
+
+type workspaceAccess struct {
+	shares access.SharedAgentFileLookup
+	admit  WorkspaceAdmission
+}
+
+type workspaceActor struct {
+	scope              WorkspaceScope
+	pin                SandboxPin
+	agent              *types.CustomAgent
+	writable, delivery bool
+}
+
+// OpenWorkspaceProject is the service entry for channel adapters. projectID
+// selects a project within a live, server-derived scope. It never grants access.
+func OpenWorkspaceProject(ctx context.Context, db *gorm.DB, files interfaces.FileService, projectID string,
+	shares access.SharedAgentFileLookup, admit WorkspaceAdmission,
+) (*WorkspaceManifestStore, WorkspaceScope, error) {
+	if db == nil || files == nil || admit == nil || !workspaceID(projectID) {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	a := workspaceAccess{shares: shares, admit: admit}
+	actor, err := a.actor(ctx, db.WithContext(ctx), projectID)
+	if err != nil {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	authorize := func(call context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
+		if scope != actor.scope {
+			return WorkspaceDecision{}, ErrWorkspaceUnavailable
+		}
+		return a.check(call, tx, scope, action, m)
+	}
+	store := newWorkspaceManifestStore(db, files, authorize)
+	store.audit = true
+	if _, err = store.permit(ctx, db.WithContext(ctx), actor.scope, "read", nil); err != nil {
+		store.recordAccess(ctx, actor.scope, "open", err)
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	return store, actor.scope, nil
+}
+
+func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string) (workspaceActor, error) {
+	var none workspaceActor
+	p, ok := ctx.Value(types.PrincipalContextKey).(types.Principal)
+	sessionID, _ := types.SessionIDFromContext(ctx)
+	owner, _ := types.SessionTenantIDFromContext(ctx)
+	_, api := types.TenantAPIKeyScopeFromContext(ctx)
+	delegated := collaboration.FromContext(ctx)
+	if !ok || !p.Valid() || p.ActingVia != "" || api || owner == 0 || !workspaceID(sessionID) ||
+		(delegated != nil && (delegated.Child != nil || delegated.Closing)) || agentSandboxBlocked(ctx) || ctx.Err() != nil {
+		return none, ErrWorkspaceUnavailable
+	}
+	var session types.Session
+	if tx.Where("id = ? AND tenant_id = ?", sessionID, owner).Take(&session).Error != nil ||
+		session.Kind == types.SessionKindAgentDelegated || session.CreatedAt.IsZero() || !hasNamedSandboxConfig(session.SandboxConfigID) {
+		return none, ErrWorkspaceUnavailable
+	}
+	pin := SandboxPin{ConfigID: session.SandboxConfigID, TenantID: session.SandboxConfigOwner()}
+	scope := WorkspaceScope{TenantID: owner, SessionID: sessionID, ProjectID: project}
+	var membership any
+	var writable, delivery bool
+	var agent *types.CustomAgent
+	switch p.Type {
+	case types.PrincipalWebUser:
+		caller := types.CallerFromContext(ctx)
+		user, _ := types.UserIDFromContext(ctx)
+		if types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb || caller.TenantID != owner ||
+			user != p.ID || caller.UserID != user || session.UserID != user || session.OwnerAuthSource != types.AuthSourceWeb ||
+			session.LastRequestState == nil || !session.LastRequestState.AgentEnabled || !types.SessionAllowsWebSandbox(&session) {
+			return none, ErrWorkspaceUnavailable
+		}
+		if allowed, err := NewSessionSandboxPinner(tx).webSandboxAllowed(ctx, sessionID); err != nil || !allowed {
+			return none, ErrWorkspaceUnavailable
+		}
+		member, err := repository.NewTenantMemberRepository(tx).Get(ctx, user, owner)
+		if err != nil || member == nil || member.Status != types.TenantMemberStatusActive || !member.Role.IsValid() {
+			return none, ErrWorkspaceUnavailable
+		}
+		membership = []any{member.ID, member.JoinedAt.UTC()}
+		writable = caller.Role.HasPermission(types.TenantRoleContributor) && member.Role.HasPermission(types.TenantRoleContributor)
+		scope.Channel, scope.Subject, scope.AgentID = "web", user, session.LastRequestState.AgentID
+		if pin.TenantID != owner {
+			if a.shares == nil {
+				return none, ErrWorkspaceUnavailable
+			}
+			role := member.Role
+			if caller.Role.Level() < role.Level() {
+				role = caller.Role
+			}
+			agent, err = a.shares.GetSharedAgentForTenant(ctx, owner, role, scope.AgentID, pin.TenantID)
+			if err != nil || agent == nil {
+				return none, ErrWorkspaceUnavailable
+			}
+		}
+	case types.PrincipalIMUser:
+		native, ok := types.IMWorkspaceIdentityFromContext(ctx)
+		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || strings.TrimSpace(native.Revision) == "" || session.OwnerAuthSource != types.AuthSourceIM || !native.Delivery || native.SessionID != sessionID ||
+			!workspaceID(native.MappingID) || native.TenantID != owner || pin.TenantID != owner ||
+			p.ID != fmt.Sprintf("%d:%s:octo:%s", owner, native.ConnectionID, native.Subject) {
+			return none, ErrWorkspaceUnavailable
+		}
+		grant, err := ValidateIMSandboxPin(ctx, NewSessionSandboxPinner(tx), sessionID, false)
+		if err != nil || grant.ConfigID != pin.ConfigID || grant.AgentID != native.AgentID ||
+			(!grant.AllowSkills && !grant.AllowShell) {
+			return none, ErrWorkspaceUnavailable
+		}
+		scope.Channel, scope.Subject, scope.AgentID = "im", native.Subject, native.AgentID
+		scope.ConnectionID, scope.BotID, scope.BotGeneration = native.ConnectionID, native.AccountID, native.BotGeneration
+		scope.ConversationID, scope.ConversationKind, scope.SubchannelID = native.ConversationID, native.ConversationKind, native.SubchannelID
+		membership = []any{native.MappingID, native.ScopeID, native.Revision}
+		writable, delivery = true, true
+	default:
+		return none, ErrWorkspaceUnavailable
+	}
+	if agent == nil {
+		agent = &types.CustomAgent{}
+		if tx.Where("tenant_id = ? AND id = ?", pin.TenantID, scope.AgentID).Take(agent).Error != nil {
+			return none, ErrWorkspaceUnavailable
+		}
+	}
+	if agent.ID != scope.AgentID || agent.TenantID != pin.TenantID || !agent.Config.EntryEnabled() ||
+		agent.Config.AgentMode != "smart-reasoning" {
+		return none, ErrWorkspaceUnavailable
+	}
+	if agent.Config.SandboxConfigID != pin.ConfigID {
+		if scope.Channel == "im" {
+			grant, _ := types.IMSandboxGrantFromContext(ctx)
+			if !grant.ManagedSelected {
+				return none, ErrWorkspaceUnavailable
+			}
+		} else if agent.Config.ManagedSandbox == nil || !slices.Contains(agent.Config.ManagedSandbox.CandidateIDs, pin.ConfigID) {
+			return none, ErrWorkspaceUnavailable
+		}
+	}
+	identity, err := json.Marshal([]any{session.CreatedAt.UTC(), membership, agent.CreatedAt.UTC(), agent.TenantID, pin.TenantID, pin.ConfigID})
+	if err != nil {
+		return none, ErrWorkspaceUnavailable
+	}
+	scope.Generation = workspaceDigest(identity)
+	if !scope.valid() {
+		return none, ErrWorkspaceUnavailable
+	}
+	writable = writable && types.AccessLevelFromContext(ctx) != types.AssistantAccessReadOnly && agent.Config.AccessLevel != types.AssistantAccessReadOnly
+	return workspaceActor{scope: scope, pin: pin, agent: agent, writable: writable, delivery: delivery}, nil
+}
+
+func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
+	var deny WorkspaceDecision
+	// Revalidation may involve an external membership source or another
+	// connection. Limit lock duration and fail closed if that service stalls.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	current, err := a.actor(ctx, tx, scope.ProjectID)
+	if err != nil || current.scope != scope {
+		return deny, ErrWorkspaceUnavailable
+	}
+	in, err := a.admit(ctx, tx, scope, action, m)
+	if err != nil || in.Pin != current.pin || !in.Authorized || !in.Isolated || !in.Supported {
+		return deny, ErrWorkspaceUnavailable
+	}
+	in.Channel, in.SessionTenant = scope.Channel, scope.TenantID
+	in.Writable = in.Writable && current.writable
+	if scope.Channel == "im" {
+		in.FileDelivery = in.FileDelivery && current.delivery
+		user, _ := types.UserIDFromContext(ctx)
+		in.nativeWriter = current.writable && in.FileDelivery && user == fmt.Sprintf("system-%d", scope.TenantID)
+	}
+	policy := &TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(tx), now: time.Now}
+	decision, err := policy.ResolveWorkspacePolicy(ctx, in)
+	if err != nil || !decision.CanRead {
+		return deny, ErrWorkspaceUnavailable
+	}
+	if m == nil || action == "retire" {
+		return decision, nil
+	}
+	if runtime := m.Runtime; runtime != nil {
+		image, err := policy.workspaceBackend(ctx, current.pin.TenantID, current.pin.ConfigID)
+		if err != nil || !sandbox.SkillImageActive(image.Config) {
+			return deny, ErrWorkspaceUnavailable
+		}
+		repo := repository.NewTenantSkillRepository(tx)
+		rows, err := repo.ListSkillsByConfig(ctx, current.pin.TenantID, current.pin.ConfigID)
+		if err != nil {
+			return deny, ErrWorkspaceUnavailable
+		}
+		var matched *types.TenantSkillEntity
+		for _, row := range rows {
+			skill := row.ServedView()
+			if skill != nil && skill.Enabled && skill.ID == runtime.SkillID && skill.BundleSHA256 == runtime.BundleSHA256 &&
+				selectedSkill(current.agent.Config, skill.Name) {
+				matched = skill
+				break
+			}
+		}
+		if matched == nil {
+			return deny, ErrWorkspaceUnavailable
+		}
+		active, err := filterSkillGrants(ctx, repo, current.pin.TenantID, scope.AgentID, []*types.TenantSkillEntity{matched})
+		if err != nil || len(active) != 1 {
+			return deny, ErrWorkspaceUnavailable
+		}
+		if scope.Channel == "im" {
+			grant, _ := types.IMSandboxGrantFromContext(ctx)
+			if !grant.AllowSkills || grant.SkillsSelectionMode != "all" && (grant.SkillsSelectionMode != "selected" || !slices.Contains(grant.SelectedSkillNames, matched.Name)) {
+				return deny, ErrWorkspaceUnavailable
+			}
+		}
+	}
+	seen := map[types.KnowledgeOriginalRef]bool{}
+	for _, file := range m.Files {
+		for _, src := range file.Sources {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			if !current.allowsSource(ctx, tx, src) {
+				return deny, ErrWorkspaceUnavailable
+			}
+		}
+	}
+	return decision, nil
+}
+
+func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types.KnowledgeOriginalRef) bool {
+	if ref.TenantID != a.scope.TenantID {
+		return false
+	}
+	if a.scope.Channel == "im" {
+		revision, ok := types.IMOriginalsFromContext(ctx)
+		if !ok || revision != ref.PolicyRevision || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
+			return false
+		}
+		sha, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
+		if err != nil || sha != ref.SourceSHA256 {
+			return false
+		}
+	} else if a.pin.TenantID != a.scope.TenantID || a.agent.Config.KBSelectionMode != "all" && (a.agent.Config.KBSelectionMode != "selected" || !slices.Contains(a.agent.Config.KnowledgeBases, ref.KnowledgeBaseID)) {
+		return false
+	}
+	return checkPublishedWorkspaceSource(ctx, tx, ref)
+}
