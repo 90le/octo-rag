@@ -401,7 +401,7 @@ func (a *Adapter) sendGeneratedFile(
 		if err != nil {
 			return a.fileFailure(ctx, in, "upload_unavailable", nil)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return a.fileFailure(ctx, in, "upload_http_"+strconv.Itoa(response.StatusCode), nil)

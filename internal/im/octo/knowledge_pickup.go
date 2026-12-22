@@ -25,7 +25,8 @@ func originalPlan(ctx context.Context) *originalDeliveryPlan {
 
 func (p *originalDeliveryPlan) unsupported(err error) bool {
 	var status *apiStatusError
-	if p == nil || (!errors.Is(err, errUnsupportedFileType) && !(errors.As(err, &status) && status.Status == http.StatusRequestEntityTooLarge)) {
+	tooLarge := errors.As(err, &status) && status.Status == http.StatusRequestEntityTooLarge
+	if p == nil || (!errors.Is(err, errUnsupportedFileType) && !tooLarge) {
 		return false
 	}
 	p.pickup = true

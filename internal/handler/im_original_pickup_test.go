@@ -60,7 +60,7 @@ func TestOriginalPickupDownload(t *testing.T) {
 	}
 	src, err := os.Open(input)
 	require.NoError(t, err)
-	defer src.Close()
+	defer func() { require.NoError(t, src.Close()) }()
 	hash := sha256.New()
 	size, err := io.Copy(hash, src)
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestOriginalPickupDownload(t *testing.T) {
 			})
 		}
 		serveOriginalPickup(c, "approved.pptx", ref.SHA256, size, stage,
-			func(ctx context.Context, w io.Writer, f *os.File, start, end int64) error {
+			func(_ context.Context, w io.Writer, f *os.File, start, end int64) error {
 				_, err := io.CopyBuffer(w, io.NewSectionReader(f, start, end-start), make([]byte, 64<<10))
 				return err
 			})

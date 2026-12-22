@@ -134,7 +134,7 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 			peer, err := b.bridge.OpenOriginalPickup(context.WithValue(web, types.UserIDContextKey, "web-p"), id)
 			require.NoError(t, err)
 			require.Equal(t, "pending", peer.PickupState)
-			testInterruptedOriginal(t, b, id, context.WithValue(web, types.UserIDContextKey, "web-p"), peer, tc.large)
+			testInterruptedOriginal(context.WithValue(web, types.UserIDContextKey, "web-p"), t, b, id, peer, tc.large)
 			bindings := os.Getenv("OCTO_ORIGINAL_PICKUP_IDENTITIES")
 			t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", strings.ReplaceAll(bindings, "web-p", "web-u"))
 			_, err = b.bridge.OpenOriginalPickup(ctx, id)
@@ -189,7 +189,7 @@ func (w interruptedOriginalWriter) Write(b []byte) (int, error) {
 	return n, io.ErrClosedPipe
 }
 
-func testInterruptedOriginal(t *testing.T, b *teamBot, id string, ctx context.Context, p *im.OriginalPickup, tailFirst bool) {
+func testInterruptedOriginal(ctx context.Context, t *testing.T, b *teamBot, id string, p *im.OriginalPickup, tailFirst bool) {
 	t.Helper()
 	f, done, err := p.Stage(ctx)
 	require.NoError(t, err)
