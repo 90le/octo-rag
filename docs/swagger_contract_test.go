@@ -537,6 +537,7 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 			}
 			const group = "/sessions/{session_id}/collaboration/{group_id}"
 			const collaboration = "github_com_Tencent_WeKnora_internal_agent_collaboration."
+			const usageTypes = "github_com_Tencent_WeKnora_internal_types."
 			for path, method := range map[string]string{
 				"/sessions/{id}/collaboration/{group_id}": "get",
 				group + "/cancel":                         "post",
@@ -576,7 +577,9 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 				t.Error("wrong task action set")
 			}
 			for name, fields := range map[string][]string{
-				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "group_id", "no_files", "plan_revision", "revision", "status", "tasks"},
+				usageTypes + "CollaborationUsage":          {"business", "summary", "legacy", "retry", "total"},
+				usageTypes + "AttemptTotals":               {"calls", "pending", "unknown", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "cache_miss_tokens", "cache_reported", "cache_unsupported", "unsplit"},
+				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "group_id", "model_usage", "no_files", "plan_revision", "revision", "status", "tasks"},
 				collaboration + "TaskStatus":               {"actions", "agent_id", "control_version", "display_name", "error", "id", "latest_message", "model_id", "name", "progress", "prompt_id", "role", "run_id", "session_id", "status", "usage", "wait_reason"},
 				"internal_handler.EmbedVisitorSessionPage": {"has_more", "next_cursor", "sessions"},
 				"internal_handler.EmbedVisitorSession":     {"created_at", "has_messages", "id", "sig", "title", "updated_at"},

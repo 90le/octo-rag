@@ -49,6 +49,9 @@ type ModelBudget struct {
 
 // ModelAttempt is private accounting. Missing provider usage is unknown.
 type ModelAttempt struct {
+	Purpose        string          `json:",omitempty"`
+	Retry          bool            `json:",omitempty"`
+	Cache          *cacheCounters  `json:",omitempty"`
 	Rate           types.ModelRate `json:",omitzero"`
 	Ticket         string          `json:",omitempty"`
 	ReservedTokens int64           `json:",omitempty"`
@@ -177,6 +180,15 @@ func (b *ModelBudget) ReserveBound(ctx context.Context, modelID string, entry bo
 
 // ReservePriced freezes the provider tariff with the same atomic attempt.
 func (b *ModelBudget) ReservePriced(ctx context.Context, modelID string, entry bool, bound int64, rate types.ModelRate) (int, error) {
+	return b.ReserveAttempt(ctx, modelID, entry, bound, rate, false, false)
+}
+
+// ReserveAttempt binds server-only classification to the same admission CAS.
+func (b *ModelBudget) ReserveAttempt(ctx context.Context, modelID string, entry bool, bound int64, rate types.ModelRate, summary, retry bool) (int, error) {
+	a := ModelAttempt{ModelID: modelID, ReservedTokens: bound, Rate: rate, Purpose: "business", Retry: retry}
+	if summary {
+		a.Purpose = "summary"
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -201,7 +213,7 @@ func (b *ModelBudget) ReservePriced(ctx context.Context, modelID string, entry b
 			}
 			_, attempts := g.modelLedger()
 			id = g.ModelSettled.Calls + len(*attempts) + 1
-			a := ModelAttempt{ModelID: modelID, ReservedTokens: bound, Ticket: ticket, Rate: rate}
+			a.Ticket = ticket
 			if err := g.admitCost(a, *attempts); err != nil {
 				return err
 			}
@@ -222,7 +234,7 @@ func (b *ModelBudget) ReservePriced(ctx context.Context, modelID string, entry b
 	if len(b.calls) >= b.limit || (!entry && len(b.calls) >= b.limit-b.reserved) {
 		return 0, ErrModelBudget
 	}
-	b.calls = append(b.calls, ModelAttempt{ModelID: modelID})
+	b.calls = append(b.calls, a)
 	return len(b.calls), nil
 }
 
@@ -250,6 +262,7 @@ func (b *ModelBudget) Settle(id int, usage *types.TokenUsage) {
 					attempt.Ticket = ""
 					settleAttempt(attempt, usage)
 					if b.channel {
+						g.foldAttempt(attempt)
 						g.ModelSettled.absorb(*attempt)
 						*attempts = append((*attempts)[:i], (*attempts)[i+1:]...)
 					}
@@ -271,6 +284,7 @@ func (b *ModelBudget) Settle(id int, usage *types.TokenUsage) {
 func settleAttempt(a *ModelAttempt, usage *types.TokenUsage) {
 	a.Finished = true
 	if usage != nil {
+		a.Cache = cacheReport(usage)
 		a.Usage = (&Usage{PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens}).counts()
 	}
 }

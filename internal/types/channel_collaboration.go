@@ -47,7 +47,9 @@ type ChannelRunRef struct {
 // ChannelCollaborationControl applies to exactly one admitted parent turn.
 // The channel must validate the actor, origin and replay key before dispatch.
 type ChannelCollaborationControl struct {
-	Stop func(context.Context) error
+	// ReadUsage is only for owner-scoped detail requests, never a broadcast card.
+	ReadUsage func(context.Context) *CollaborationUsage
+	Stop      func(context.Context) error
 	// Control is bound to the admitted parent. The runtime validates the
 	// task, run, allowed action and version again inside a single update.
 	Control    func(ctx context.Context, taskID, runID, action string, version int64) error

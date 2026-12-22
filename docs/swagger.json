@@ -27674,6 +27674,9 @@
                 "group_id": {
                     "type": "string"
                 },
+                "model_usage": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationUsage"
+                },
                 "no_files": {
                     "type": "boolean"
                 },
@@ -30281,6 +30284,47 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.AttemptTotals": {
+            "type": "object",
+            "properties": {
+                "cache_miss_tokens": {
+                    "type": "integer"
+                },
+                "cache_read_tokens": {
+                    "type": "integer"
+                },
+                "cache_reported": {
+                    "type": "integer"
+                },
+                "cache_unsupported": {
+                    "type": "integer"
+                },
+                "cache_write_tokens": {
+                    "type": "integer"
+                },
+                "calls": {
+                    "type": "integer"
+                },
+                "completion_tokens": {
+                    "type": "integer"
+                },
+                "pending": {
+                    "type": "integer"
+                },
+                "prompt_tokens": {
+                    "type": "integer"
+                },
+                "total_tokens": {
+                    "type": "integer"
+                },
+                "unknown": {
+                    "type": "integer"
+                },
+                "unsplit": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.AttrSpec": {
             "type": "object",
             "properties": {
@@ -31680,6 +31724,26 @@
                 },
                 "output_per_million": {
                     "type": "number"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.CollaborationUsage": {
+            "type": "object",
+            "properties": {
+                "business": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "legacy": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "retry": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "summary": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
+                },
+                "total": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.AttemptTotals"
                 }
             }
         },

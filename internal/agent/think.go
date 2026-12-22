@@ -83,6 +83,10 @@ func (e *AgentEngine) streamEncodedLLM(
 	stallTimeout := e.getLLMStallTimeout()
 	stalled, stopWatchdog := watchStreamStall(ctx, llmCancel, stallTimeout, &lastChunkAt)
 	defer stopWatchdog()
+	result := &streamLLMResult{}
+	if e.modelBudget == nil {
+		defer func() { e.standaloneMeter.Observe(false, ctx.Value(businessRetryKey{}) == true, result.Usage) }()
+	}
 	stream, callID, err := e.startModelStream(llmCtx, messages, opts)
 	if err != nil {
 		if ctx.Err() == nil && stalled.Load() {
@@ -92,7 +96,6 @@ func (e *AgentEngine) streamEncodedLLM(
 		return nil, err
 	}
 
-	result := &streamLLMResult{}
 	if callID != 0 {
 		defer func() { e.modelBudget.Settle(callID, result.Usage) }()
 	}
@@ -679,6 +682,9 @@ func (e *AgentEngine) callLLMWithRetry(
 		}
 	}
 
+	if err != nil {
+		ctx = context.WithValue(ctx, businessRetryKey{}, true)
+	}
 	// A rejected-for-size request is neither transient nor fatal, and reading
 	// it as either is wrong in a specific way: retried unchanged it fails
 	// identically every time, and surfaced as an error it ends a turn that a

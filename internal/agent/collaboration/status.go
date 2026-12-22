@@ -10,14 +10,15 @@ import (
 // StatusSnapshot is the public projection of a durable collaboration. It never
 // includes assignment text, provider configuration, leases or raw tool results.
 type StatusSnapshot struct {
-	CanCancel      bool         `json:"can_cancel"`
-	CanReviseGoals bool         `json:"can_revise_goals"`
-	NoFiles        bool         `json:"no_files"`
-	GroupID        string       `json:"group_id"`
-	Revision       int64        `json:"revision"`
-	PlanRevision   int64        `json:"plan_revision"`
-	Status         string       `json:"status"`
-	Tasks          []TaskStatus `json:"tasks"`
+	ModelUsage     *types.CollaborationUsage `json:"model_usage,omitempty"`
+	CanCancel      bool                      `json:"can_cancel"`
+	CanReviseGoals bool                      `json:"can_revise_goals"`
+	NoFiles        bool                      `json:"no_files"`
+	GroupID        string                    `json:"group_id"`
+	Revision       int64                     `json:"revision"`
+	PlanRevision   int64                     `json:"plan_revision"`
+	Status         string                    `json:"status"`
+	Tasks          []TaskStatus              `json:"tasks"`
 }
 
 // TaskStatus is the public current-run status of one child task.

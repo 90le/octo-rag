@@ -9,6 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUsageDetailsRemainPrivate(t *testing.T) {
+	b := &octoExecutionBinding{msg: IncomingMessage{ChatType: ChatTypeGroup}}
+	calls := 0
+	read := func(context.Context) *types.CollaborationUsage {
+		calls++
+		return &types.CollaborationUsage{Total: types.AttemptTotals{Calls: 1, Unknown: 1}}
+	}
+	require.Nil(t, directTeamUsage(t.Context(), b, read))
+	require.Zero(t, calls)
+	b.msg.ChatType = ChatTypeDirect
+	require.Nil(t, directTeamUsage(t.Context(), b, read))
+	b.msg.UserID = "owner"
+	u := directTeamUsage(t.Context(), b, read)
+	require.Equal(t, 1, calls)
+	require.Contains(t, teamUsageText(b, u), "未知")
+	b.msg.ChatType = ChatTypeGroup
+	require.Empty(t, teamUsageText(b, u))
+}
+
 func TestTeamProgressSummaryOnlyUsesCatalogAndFixedStages(t *testing.T) {
 	policy := DefaultOctoTeamPolicy()
 	status := types.ChannelCollaborationStatus{GroupID: "private-group", Tasks: []types.ChannelCollaborationTask{

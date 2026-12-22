@@ -101,6 +101,30 @@ func TestOptionalSoloEntryRetainsRecoveryAndChargesEachAttempt(t *testing.T) {
 	require.ErrorIs(t, err, collaboration.ErrModelBudget)
 }
 
+func TestStandaloneModelUsageSeparatesSummaryAndBusinessRetry(t *testing.T) {
+	summary := mockResponse{chunks: []types.StreamResponse{{Content: "summary", Done: true, Usage: &types.TokenUsage{PromptTokens: 11, CompletionTokens: 2}}}}
+	business := mockResponse{chunks: []types.StreamResponse{{Content: "ok", ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "stop", Usage: &types.TokenUsage{PromptTokens: 4, CompletionTokens: 1}}}}
+	model := &mockChat{responses: []mockResponse{summary, artifactResponse(), business}}
+	e := newTestEngine(t, model)
+	stream, err := e.summaryModel().ChatStream(t.Context(), nil, nil)
+	require.NoError(t, err)
+	for range stream {
+	}
+	messages := emptyMessages()
+	_, err = e.callLLMWithRetry(t.Context(), &messages, emptyTools(), &types.AgentState{}, "q", 0, "s", false)
+	require.NoError(t, err)
+	u := e.StandaloneUsage()
+	require.NotNil(t, u)
+	require.EqualValues(t, 3, u.Total.Calls)
+	require.EqualValues(t, 2, u.Business.Calls)
+	require.EqualValues(t, 1, u.Summary.Calls)
+	require.EqualValues(t, 13, u.Summary.TotalTokens)
+	require.EqualValues(t, 1, u.Retry.Calls)
+	require.EqualValues(t, 5, u.Retry.TotalTokens)
+	require.Equal(t, u.Business.TotalTokens+u.Summary.TotalTokens, u.Total.TotalTokens)
+	require.False(t, e.HasCollaboration())
+}
+
 func TestSummaryAndMainModelShareEveryProviderAttempt(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -152,6 +176,15 @@ func TestSummaryAndMainModelShareEveryProviderAttempt(t *testing.T) {
 			g, err := r.Store.Read(ctx, p.Scope)
 			require.NoError(t, err)
 			require.Len(t, g.ModelAccount.Attempts, tc.wantCalls)
+			require.Zero(t, engine.modelCalls, "summaries must not consume business iteration slots")
+			if tc.wantCalls == 3 {
+				view := g.OwnerUsage()
+				require.EqualValues(t, 3, view.Summary.Calls)
+				require.EqualValues(t, 1, view.Retry.Calls)
+				require.EqualValues(t, 1, view.Total.Unknown)
+				require.EqualValues(t, 22, view.Total.TotalTokens)
+				require.Zero(t, view.Business.Calls)
+			}
 			for i, a := range g.ModelAccount.Attempts {
 				require.True(t, a.Finished)
 				if i == 0 {

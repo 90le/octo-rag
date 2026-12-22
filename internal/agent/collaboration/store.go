@@ -69,7 +69,8 @@ type Scope struct {
 
 // Group holds the parent state, children and ordered mailbox in one atomic aggregate.
 type Group struct {
-	ModelSettled ModelTotals `json:"model_settled,omitzero"`
+	SettledBreakdown *types.CollaborationUsage `json:"settled_breakdown,omitempty"`
+	ModelSettled     ModelTotals               `json:"model_settled,omitzero"`
 	// Maintenance marker, private to the terminal compaction mutation.
 	compacted bool
 	// Revision is the database CAS version, never a caller-provided JSON field.

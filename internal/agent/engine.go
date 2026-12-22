@@ -40,6 +40,7 @@ const langfuseQueryPreview = 2000
 // engine therefore does not maintain its own cache, system-prompt store, or
 // cross-turn buffer.
 type AgentEngine struct {
+	standaloneMeter      collaboration.StandaloneMeter
 	modelFallbacks       []TeamFallback
 	modelBudget          *collaboration.ModelBudget
 	modelBudgetEntry     bool
@@ -1408,6 +1409,7 @@ func (e *AgentEngine) runReActIteration(
 					KnowledgeRefs:           state.KnowledgeRefs,
 					CurrentRound:            state.CurrentRound + 1,
 					TurnUsage:               state.TurnUsage,
+					StandaloneUsage:         e.StandaloneUsage(),
 				}
 				intermediate := verdict.step
 				intermediate.IntermediateAnswer = true
