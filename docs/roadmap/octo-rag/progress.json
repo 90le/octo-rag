@@ -1659,9 +1659,12 @@
       }
     },
     "T0417": {
-      "status": "in_progress",
-      "branch": "feat/v140-baseline",
-      "next_action": "按 persistent-workspace.md 核对工作区边界与现状基线。核对两端实际调用链、配置与数据归属、现有权限及检查点、后端隔离能力、共用接口和测试样本，约定性能对照与通过条件。W01～W17"
+      "status": "completed",
+      "pr": 798,
+      "commit": "3c88d87e0e7da1938ba07992c3f23fca336aaeef",
+      "evidence": {
+        "source": "persistent-workspace.md T0417 核对 IM 锁内准备、提交与封闭及 Web 快照和检查点，区分资源归属和项目写权。已固定 W13 对照口径，W01～W17 实施后另验。"
+      }
     },
     "T0418": {
       "status": "pending",
@@ -1708,9 +1711,14 @@
       "next_action": "按 persistent-workspace.md 核对工作区端到端验收与独立复审。按 W01～W17 在双库、真实隔离容器、Chromium、模拟 IM 与多实例下交叉回放，独立复核隔离、数据一致性、存储成本及维护边界，分层记录未验项"
     },
     "T0420": {
-      "status": "in_progress",
-      "branch": "feat/v140-baseline",
-      "next_action": "按 continuous-collaboration.md 核对执行策略与存量盘点。按入口追踪缺省、显式、旧值和管理员限制，冻结对照样本并验证有效值来源。A01、A02"
+      "status": "completed",
+      "pr": 798,
+      "commit": "3c88d87e0e7da1938ba07992c3f23fca336aaeef",
+      "evidence": {
+        "source": "continuous-collaboration.md T0420 对照 IM、Web、后台装配与旧组缺省值归一，保留来源不明的历史时限。",
+        "automation": "App 50997736668，策略默认值与收紧回归通过。",
+        "isolated": "Sandbox isolation 50997736789/job/157443173189，临时 SQLite WAL 的 TestPolicyBaselineStoredDefaultsAndTightening 两端缺省和显式四例、TestChannelCollaborationOriginAndPolicy 通过。未解除限制。"
+      }
     },
     "T0421": {
       "status": "pending",
@@ -1797,9 +1805,14 @@
       "next_action": "按 continuous-collaboration.md 核对联合验收与独立复审。在同一候选上复跑连续回放、原三条业务链、U01～U10、A01～A11、B01～B10、C01～C15、W01～W17、E01～E16 和 K01～K16，记录分层证据、性能和未验项。C11"
     },
     "T0436": {
-      "status": "in_progress",
-      "branch": "feat/v140-baseline",
-      "next_action": "按 unified-skills.md 核对能力盘点与对照样本。追踪目录、授权、安装、环境选择、IM 暂存与回执，证明纯指令零容器，冻结两端样本。E01"
+      "status": "completed",
+      "pr": 798,
+      "commit": "3c88d87e0e7da1938ba07992c3f23fca336aaeef",
+      "evidence": {
+        "source": "unified-skills.md T0436，确认纯指令与脚本安装、生效、暂存及交付各自边界。",
+        "automation": "App 50997736668，技能授权与引擎回归通过。",
+        "isolated": "Sandbox isolation 50997736789/job/157443173189，TestPromptSkillBaselineWithoutSandbox 两端均通过，临时 SQLite、模拟渠道上下文和模型。无命名环境解析与安装命令，撤权拒读。单页制稿另验。"
+      }
     },
     "T0437": {
       "status": "pending",
@@ -1838,9 +1851,14 @@
       "next_action": "按 unified-skills.md 核对统一技能专项复审。复核 E01～E16 的安全、隔离、成本与恢复证据，交 T0712 联验，不重复搭建演练。E16"
     },
     "T0443": {
-      "status": "in_progress",
-      "branch": "feat/v140-baseline",
-      "next_action": "按 knowledge-originals.md 核对原件基线与业务样本。核对目录、范围、读取、投递、限额和回执，冻结 U01～U10 正反样本及清单摘要，记录当前失败。K01"
+      "status": "completed",
+      "pr": 798,
+      "commit": "3c88d87e0e7da1938ba07992c3f23fca336aaeef",
+      "evidence": {
+        "source": "knowledge-originals.md T0443，核对原件定位、权限、暂存及会话成品投递差距，量化 K01，未认定业务通过。",
+        "automation": "scripts/test_v140_fixtures.py 五项通过，Windows 与 Linux 清单一致，T0443-1 见 v140.sample_sha256。",
+        "isolated": "Sandbox isolation 50997736789，157443172776 生成并重新解析合成 Office 和 PDF，157443173189 核验 TestKBResourceSmallFileBaseline 五个大小分支、TestIMArtifactReadBoundaryBaseline、授权与会话原件回归。非真实 IM 外发。"
+      }
     },
     "T0444": {
       "status": "pending",
