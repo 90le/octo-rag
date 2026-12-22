@@ -21,7 +21,7 @@ func newResourceContentHashTestRepo(t *testing.T) *resourceRepository {
 	// second pooled connection.
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&types.StoredResource{}))
+	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}))
 	return NewResourceRepository(db).(*resourceRepository)
 }
 
@@ -98,4 +98,31 @@ func TestGetActiveByContentHashPrefersOldestDuplicate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	require.Equal(t, "r-old", found.ID)
+}
+
+func TestResourceDeletionRequiresSuccessfulWorkspaceCheck(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		repo := newResourceContentHashTestRepo(t)
+		ctx := t.Context()
+		require.NoError(t, repo.Create(ctx, storedResource("r1", "HandleAAAAAAAAAAAAAA01", 7, "hash-a", time.Now())))
+		if missing {
+			require.NoError(t, repo.db.Migrator().DropTable(&types.ResourceBinding{}))
+		} else {
+			require.NoError(t, repo.CreateBinding(ctx, &types.ResourceBinding{
+				ResourceID: "r1", TenantID: 7, OwnerType: types.ResourceOwnerWorkspaceRevision, OwnerID: "revision", Relation: types.ResourceRelationSourceFile,
+			}))
+		}
+		deleted := false
+		err := repo.DeleteUnlessWorkspaceBound(ctx, "r1", func(string) error {
+			deleted = true
+			return nil
+		})
+		require.Error(t, err)
+		require.False(t, deleted)
+		require.Error(t, repo.MarkDeleted(ctx, "r1"))
+		found, err := repo.GetActiveByContentHash(ctx, 7, "hash-a")
+		require.NoError(t, err)
+		require.NotNil(t, found)
+		require.Equal(t, "r1", found.ID)
+	}
 }

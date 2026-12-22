@@ -91,7 +91,7 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 		}
 		lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
 		if action != "read" && action != "prepare" {
-			if tx.Dialector.Name() == "sqlite" {
+			if tx.Name() == "sqlite" {
 				if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 					return err
 				}
@@ -127,6 +127,9 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 	slices.Sort(refs)
 	ids := make(map[string]workspaceObject, len(refs))
 	for _, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		f := byRef[ref]
 		handle, _ := types.ParseResourcePath(ref)
 		var obj types.StoredResource

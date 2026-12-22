@@ -109,7 +109,7 @@ func (r *resourceRepository) MarkDeleted(ctx context.Context, id string) error {
 // workspace commit's resource row lock. A failed check never deletes bytes.
 func (r *resourceRepository) DeleteUnlessWorkspaceBound(ctx context.Context, id string, remove func(string) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "sqlite" {
+		if tx.Name() == "sqlite" {
 			if err := tx.Model(&types.StoredResource{}).Where("id = ?", id).UpdateColumn("state", gorm.Expr("state")).Error; err != nil {
 				return err
 			}
