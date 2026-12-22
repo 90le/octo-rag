@@ -42,7 +42,8 @@ func parseOfficeReport(raw string) (OfficeProbeResult, error) {
 		return OfficeProbeResult{}, errOfficeProbe
 	}
 	switch report.Failure {
-	case "", "workspace_unavailable", "missing_node", "missing_module", "spreadsheet_failed", "office_failed", "missing_font", "render_failed", "cleanup_failed":
+	case "", "workspace_unavailable", "missing_node", "missing_module", "spreadsheet_failed", "office_failed", "missing_font", "render_failed", "cleanup_failed",
+		"page_count", "font_check", "chart_check":
 	default:
 		return OfficeProbeResult{}, errOfficeProbe
 	}
@@ -113,7 +114,7 @@ func (r *tenantSandboxResolver) ProbeIMOffice(ctx context.Context, tenant uint64
 	// A diagnostic must never sweep another sandbox, or pull an unverified image.
 	m.dockerClient.sweeper = nil
 	inspected, err := m.dockerClient.api.ImageInspect(ctx, imageID)
-	if err != nil || inspected.InspectResponse.ID != imageID {
+	if err != nil || inspected.ID != imageID {
 		return report, errOfficeProbe
 	}
 	prepared, err := m.PrepareIMBinding(ctx, sid, false)

@@ -22,6 +22,12 @@ class OfficeProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runtime.version("unknown")
 
+    def test_embedded_cjk_family(self):
+        for name in ("ABCDEF+Noto-Sans-CJK-SC", "NotoSansCJKsc-Regular", "Noto Sans CJK SC"):
+            self.assertTrue(runtime.noto_cjk(name))
+        for name in ("Arial", "Noto Sans", "NotNotoSansCJK"):
+            self.assertFalse(runtime.noto_cjk(name))
+
     def test_office(self):
         runtime.office_check(runtime.chart())
         runtime.spreadsheet_check()

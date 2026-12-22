@@ -76,7 +76,13 @@ def spreadsheet_check():
         reopened.close()
 
 
-def render_check(png):
+def noto_cjk(name):
+    # PDF subset names can use a six-letter subset tag and hyphenated family.
+    family = re.sub(r"^[A-Z]{6}\+", "", name)
+    return re.sub(r"[-_ ]", "", family).casefold().startswith("notosanscjk")
+
+
+def render_check(png, result):
     import pymupdf
     from weasyprint import HTML
 
@@ -86,12 +92,15 @@ def render_check(png):
             '<p>Page 1</p><p style="break-before:page">汽车方案</p>'
             f'<img src="data:image/png;base64,{payload}">')
     with pymupdf.open(stream=HTML(string=html).write_pdf(), filetype="pdf") as document:
+        result["failure"] = "page_count"
         if document.page_count != 2:
             raise ValueError("page_count")
         page = document.load_page(1)
-        fonts = [item[3].replace(" ", "").lower() for item in page.get_fonts()]
-        if "汽车方案" not in page.get_text() or not any("notosanscjk" in name for name in fonts):
+        result["failure"] = "font_check"
+        fonts = [item[3] for item in page.get_fonts()]
+        if "汽车方案" not in page.get_text() or not any(noto_cjk(name) for name in fonts):
             raise ValueError("font_check")
+        result["failure"] = "chart_check"
         pixels = page.get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
         if pixels.width != 240 or pixels.height != 180 or b"\x14\x64\xb4" not in pixels.samples:
             raise ValueError("chart_check")
@@ -123,7 +132,7 @@ def probe(result):
     if not CJK.is_file():
         return
     result["failure"] = "render_failed"
-    render_check(png)
+    render_check(png, result)
     capabilities["font/noto-cjk"] = ""
     checks["render-v1"] = True
     result["failure"] = ""
