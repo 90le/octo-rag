@@ -34,6 +34,7 @@ export async function streamOriginal(
   request: (headers: Record<string, string>) => Promise<Response>,
   signal: AbortSignal,
   progress: (offset: number) => void,
+  onClosing?: () => void,
 ) {
   const hash = sha256.create()
   const etag = '"' + file.sha256 + '"'
@@ -81,11 +82,30 @@ export async function streamOriginal(
     }
     signal.throwIfAborted()
     if (offset !== file.size || bytesToHex(hash.digest()) !== file.sha256) throw new InvalidFile()
+    onClosing?.()
     await target.close()
   } catch (error) {
     await target.abort().catch(() => {})
     throw error
   } finally {
     hash.destroy()
+  }
+}
+
+// The HTTP response can finish before the server persists both ranges.
+// Only 409 authorizes an automatic retry. Never repeat the file transfer.
+export async function confirmReceipt(
+  send: () => Promise<Response>,
+  signal: AbortSignal,
+  wait: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 1000)),
+) {
+  for (let attempt = 0; attempt <= 5; attempt++) {
+    signal.throwIfAborted()
+    const response = await send()
+    signal.throwIfAborted()
+    if (response.status === 204) return
+    if (response.status !== 409 || attempt === 5) throw new Error('unconfirmed')
+    await response.body?.cancel()
+    await wait()
   }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { checkPickup, InvalidFile, streamOriginal, Unavailable, type Pickup } from './streamOriginal.ts'
+import { checkPickup, confirmReceipt, InvalidFile, streamOriginal, Unavailable, type Pickup } from './streamOriginal.ts'
 import { rememberPickup, takePickup, validPickupId } from '../../router/originalPickup.ts'
 
 const file: Pickup = {
@@ -89,4 +89,32 @@ test('login return accepts one UUID only and cannot carry a URL or token', () =>
     if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
     else Reflect.deleteProperty(globalThis, 'sessionStorage')
   }
+})
+
+test('closing starts before committing bytes and receipt waits for close', async () => {
+  const out = destination()
+  await streamOriginal(file, out, async () => stream('abcdef'), new AbortController().signal, () => {},
+    () => out.events.push('closing'))
+  assert.deepEqual(out.events, ['abcdef', 'closing', 'close'])
+})
+
+test('only a pending prefix (409) allows a bounded retry of the receipt', async () => {
+  for (const [status, expected] of [[409, 6], [404, 1], [500, 1]]) {
+    let attempts = 0
+    await assert.rejects(confirmReceipt(async () => {
+      attempts++
+      return new Response(null, { status })
+    }, new AbortController().signal, async () => {}))
+    assert.equal(attempts, expected)
+  }
+  const controller = new AbortController()
+  let attempts = 0
+  await assert.rejects(confirmReceipt(async () => {
+    attempts++
+    return new Response(null, { status: 409 })
+  }, controller.signal, async () => { controller.abort() }))
+  assert.equal(attempts, 1)
+  const codes = [409, 409, 204]
+  await confirmReceipt(async () => new Response(null, { status: codes.shift() }), new AbortController().signal, async () => {})
+  assert.equal(codes.length, 0)
 })

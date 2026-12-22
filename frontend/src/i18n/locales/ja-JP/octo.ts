@@ -19,6 +19,7 @@ export default {
     loading: '確認中',
     ready: '保存先を選択してください。保存前に内容を検証します。',
     writing: '書き込み・検証中',
+    closing: 'ローカル保存を完了しています',
     recording: '保存済み・受領確認中',
     saved: '検証と保存が完了しました',
     uncertain: '保存済みです。更新して受領状況を確認してください。',

@@ -19,6 +19,7 @@ export default {
     loading: '正在核对取件信息',
     ready: '请选择保存位置，传输完成后将校验原件。',
     writing: '正在写入并校验文件',
+    closing: '正在完成本地保存',
     recording: '已写入，正在确认取件',
     saved: '原件已校验并保存',
     uncertain: '文件已保存，取件回执待核对。请刷新查看。',

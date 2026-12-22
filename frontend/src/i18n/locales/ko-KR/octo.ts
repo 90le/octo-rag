@@ -19,6 +19,7 @@ export default {
     loading: '접근 확인 중',
     ready: '저장할 위치를 선택하세요. 저장 전에 파일을 확인합니다.',
     writing: '파일 저장 및 확인 중',
+    closing: '로컬 저장 마무리 중',
     recording: '저장됨, 수령 확인 중',
     saved: '원본 확인 및 저장 완료',
     uncertain: '저장됐습니다. 새로고침하여 수령 상태를 확인하세요.',

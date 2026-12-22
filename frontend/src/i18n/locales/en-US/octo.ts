@@ -19,6 +19,7 @@ export default {
     loading: 'Checking file access',
     ready: 'Choose a destination. The file will be verified before saving.',
     writing: 'Writing and verifying file',
+    closing: 'Finishing local save',
     recording: 'Saved, confirming receipt',
     saved: 'Original verified and saved',
     uncertain: 'Saved. Refresh to check the receipt.',

@@ -13,15 +13,15 @@
           <dt>{{ t('originalPickup.receipt') }}</dt><dd>{{ t('originalPickup.' + file.pickup_state) }}</dd>
         </dl>
         <progress v-if="busy" :value="offset" :max="file.size" />
-        <button v-if="busy" :disabled="state === 'recording'" @click="stop">{{ t('common.cancel') }}</button>
-        <button v-else-if="picker" @click="save">{{ t('originalPickup.save') }}</button>
-        <template v-else>
+        <button v-if="busy" :disabled="state !== 'writing'" @click="stop">{{ t('common.cancel') }}</button>
+        <button v-else-if="picker && state !== 'uncertain'" @click="save">{{ t('originalPickup.save') }}</button>
+        <template v-else-if="!picker">
           <p>{{ t('originalPickup.unsupported') }}</p>
           <button @click="copy">{{ t('originalPickup.copy') }}</button>
           <input readonly :aria-label="t('originalPickup.copy')" :value="link" @focus="($event.target as HTMLInputElement).select()" />
         </template>
       </template>
-      <button v-if="!busy && state !== 'loading'" class="secondary" @click="load">{{ t('common.refresh') }}</button>
+      <button v-if="!busy && state !== 'loading'" class="secondary" @click="refresh">{{ t('common.refresh') }}</button>
     </section>
   </main>
 </template>
@@ -34,7 +34,7 @@ import { useAuthStore } from '@/stores/auth'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { refreshAccessTokenShared } from '@/utils/authRefresh'
 import { rememberPickup, takePickup, validPickupId } from '@/router/originalPickup'
-import { checkPickup, streamOriginal, InvalidFile, Unavailable, type Pickup } from './streamOriginal'
+import { checkPickup, confirmReceipt, streamOriginal, InvalidFile, Unavailable, type Pickup } from './streamOriginal'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -60,6 +60,7 @@ function invalidate() {
   state.value = 'unavailable'
 }
 function stop() {
+  if (state.value !== 'writing') return
   controller?.abort()
   state.value = 'cancelled'
 }
@@ -103,7 +104,7 @@ async function request(signal: AbortSignal, suffix: string, options: RequestInit
     response = await run(fresh)
   }
   if ([401, 403, 404, 410].includes(response.status)) throw new Unavailable()
-  if (!response.ok) throw new Error()
+  if (!response.ok && !(suffix === '/confirm' && response.status === 409)) throw new Error()
   return response
 }
 
@@ -125,30 +126,58 @@ async function load() {
 watch(() => route.params.id, load, { immediate: true })
 watch(() => [auth.currentUserId, auth.effectiveTenantId], invalidate, { flush: 'sync' })
 
+async function record(item: Pickup, signal: AbortSignal) {
+  state.value = 'recording'
+  await confirmReceipt(() => request(signal, '/confirm', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: item.sha256 }),
+  }), signal)
+  signal.throwIfAborted()
+  item.pickup_state = 'confirmed'
+  state.value = 'saved'
+}
+
+async function refresh() {
+  const item = file.value
+  if (state.value !== 'uncertain' || !item) return load()
+  if (busy.value) return
+  busy.value = true
+  const { signal } = controller = new AbortController()
+  try {
+    const { data } = await (await request(signal, '/status')).json()
+    signal.throwIfAborted()
+    if (!checkPickup(data) || data.sha256 !== item.sha256 || data.size !== item.size) throw new Unavailable()
+    file.value = data
+    if (data.pickup_state === 'confirmed') state.value = 'saved'
+    else await record(data, signal)
+  } catch (error) {
+    if (signal.aborted) return
+    state.value = 'uncertain'
+    if (error instanceof Unavailable) invalidate()
+  } finally {
+    if (controller?.signal === signal) busy.value = false
+  }
+}
+
 async function save() {
   const item = file.value
-  if (!item || busy.value || !picker) return
+  if (!item || busy.value || !picker || state.value === 'uncertain') return
   const { signal } = controller = new AbortController()
   busy.value = true
   offset.value = 0
+  let committed = false
   state.value = 'writing'
   try {
     const handle = await picker({ suggestedName: item.name.replace(/[\\/:*?"<>|]/g, '_') })
     signal.throwIfAborted()
     const writer = await handle.createWritable()
-    await streamOriginal(item, writer, headers => request(signal, '', { headers }), signal, n => { offset.value = n })
+    await streamOriginal(item, writer, headers => request(signal, '', { headers }), signal,
+      n => { offset.value = n }, () => { state.value = 'closing' })
     signal.throwIfAborted()
-    state.value = 'recording'
-    const receipt = await request(signal, '/confirm', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: item.sha256 }),
-    })
-    if (receipt.status !== 204) throw new Error()
-    signal.throwIfAborted()
-    item.pickup_state = 'confirmed'
-    state.value = 'saved'
+    committed = true
+    await record(item, signal)
   } catch (e) {
     if (signal.aborted) return
-    if (state.value === 'recording') {
+    if (committed) {
       state.value = 'uncertain'
       if (e instanceof Unavailable) file.value = undefined
     }

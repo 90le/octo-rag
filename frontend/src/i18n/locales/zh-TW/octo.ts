@@ -19,6 +19,7 @@ export default {
     loading: '正在核對取件資訊',
     ready: '請選擇儲存位置，傳輸完成後將核對原件。',
     writing: '正在寫入並核對檔案',
+    closing: '正在完成本機儲存',
     recording: '已寫入，正在確認取件',
     saved: '原件已核對並儲存',
     uncertain: '檔案已儲存，取件回執待核對。請重新整理。',
