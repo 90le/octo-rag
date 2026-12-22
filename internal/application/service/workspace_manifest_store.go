@@ -252,6 +252,10 @@ func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope,
 // Commit publishes all files and claims in one transaction. Retrying an
 // acknowledged or interrupted write uses the original operation ID and payload.
 func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScope, c WorkspaceCommit) (*WorkspaceManifest, error) {
+	return s.commit(ctx, scope, c, nil)
+}
+
+func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScope, c WorkspaceCommit, priorRuntime *WorkspaceRuntime) (*WorkspaceManifest, error) {
 	if err := validateWorkspaceCommit(scope, c); err != nil {
 		return nil, err
 	}
@@ -282,7 +286,7 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err != nil || !retainsWorkspaceOrigins(base, c) || (s.turn == nil && !workspaceBaseObjects(base, c)) {
+			if err != nil || !retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c)) {
 				return ErrWorkspaceUnavailable
 			}
 		}
@@ -337,7 +341,7 @@ func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScop
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err == nil && s.audit && (!retainsWorkspaceOrigins(base, c) || (s.turn == nil && !workspaceBaseObjects(base, c))) {
+			if err == nil && s.audit && (!retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c))) {
 				return ErrWorkspaceUnavailable
 			}
 			if err != nil {
