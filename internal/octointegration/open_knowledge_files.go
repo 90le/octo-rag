@@ -47,8 +47,12 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 	var docs []types.Knowledge
 	q := db.Model(&types.Knowledge{}).Select("id,tenant_id,knowledge_base_id,title,type,channel,parse_status,enable_status,file_name,file_path,file_hash,metadata,updated_at,octo_lifecycle,octo_content_revision").
 		Where("tenant_id = ? AND knowledge_base_id IN ? AND enable_status = ?", tenant, ids, "enabled")
-	if source == nil && len(prior) == 1 {
-		q = q.Where("id = ?", prior[0].KnowledgeID)
+	if source == nil && len(prior) > 0 {
+		keys := make([]string, 0, len(prior))
+		for _, p := range prior {
+			keys = append(keys, p.KnowledgeID)
+		}
+		q = q.Where("id IN ?", keys)
 	}
 	err := q.FindInBatches(&docs, 200, func(_ *gorm.DB, _ int) error {
 		keys := make([]string, 0, len(docs))
