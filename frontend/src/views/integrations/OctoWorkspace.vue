@@ -13,6 +13,7 @@
     <OctoScopePanel v-else-if="workspaceKey && isGroups" :key="workspaceKey" :initial-scope-id="initialScopeId" :initial-account="initialAccount" />
     <template v-else-if="workspaceKey">
       <div class="channel-intro">
+        <OctoOpenKnowledge v-if="auth.hasRole('admin')" :key="workspaceKey + ':open:' + auth.currentUserId" />
         <h2>{{ $t('octoWorkspace.channels.connected') }}</h2>
         <p>
           {{ $t('octoWorkspace.channels.intro') }}
@@ -34,6 +35,7 @@ import { useAssistantPageContext } from '@/composables/useAssistantPageContext'
 import { useAuthStore } from '@/stores/auth'
 import { docsUrl } from '@/utils/docsUrl'
 import IMChannelPanel from '@/components/IMChannelPanel.vue'
+import OctoOpenKnowledge from './OctoOpenKnowledge.vue'
 import OctoChannelRecords from './OctoChannelRecords.vue'
 import OctoExpertCenter from './OctoExpertCenter.vue'
 import OctoScopePanel from './OctoScopePanel.vue'

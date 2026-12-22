@@ -13,6 +13,7 @@ import (
 )
 
 type Handler struct {
+	openFiles          openFileSource
 	employee           employeeExpertServices
 	store              *Store
 	platform           *platformClient

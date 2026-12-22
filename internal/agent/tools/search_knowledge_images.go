@@ -99,6 +99,10 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 	kbTypeMap map[string]string,
 ) (*types.ToolResult, error) {
 	kbIDs := searchTargets.GetAllKnowledgeBaseIDs()
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		// Neither the gallery nor a vector hit proves a release-bound asset.
+		return &types.ToolResult{Success: false, Error: "image release unavailable"}, nil
+	}
 	retrievalLimit := min(searchKnowledgeMaxLimit, max(limit*2, 20))
 	topK, vectorThreshold, keywordThreshold := t.retrievalParams(retrievalLimit)
 

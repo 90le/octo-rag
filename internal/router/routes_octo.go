@@ -44,6 +44,9 @@ func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacG
 	admin := r.Group("/octo", middleware.RequireRole(types.TenantRoleAdmin, &cfg), octointegration.WorkspaceRequired)
 	// No API-key route policy is registered: the native API-key gate denies
 	// these admin configuration endpoints, including for full-access keys.
+	admin.GET("/open-knowledge", h.OpenKnowledge)
+	admin.POST("/open-knowledge/preview", h.OpenKnowledge)
+	admin.PUT("/open-knowledge", h.OpenKnowledge)
 	admin.GET("/scopes", h.List)
 	admin.GET("/directory/groups", h.DirectoryGroups)
 	admin.GET("/directory/bots", h.DirectoryBots)
