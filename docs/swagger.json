@@ -27642,6 +27642,29 @@
         }
     },
     "definitions": {
+        "github_com_Tencent_WeKnora_internal_agent_collaboration.Issue": {
+            "type": "object",
+            "properties": {
+                "actor": {
+                    "type": "string"
+                },
+                "at": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "plan_revision": {
+                    "type": "integer"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "step": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_agent_collaboration.Progress": {
             "type": "object",
             "properties": {
@@ -27671,6 +27694,9 @@
                 "can_revise_goals": {
                     "type": "boolean"
                 },
+                "first_issue": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Issue"
+                },
                 "group_id": {
                     "type": "string"
                 },
@@ -27684,6 +27710,9 @@
                     "type": "integer"
                 },
                 "status": {
+                    "type": "string"
+                },
+                "stop_reason": {
                     "type": "string"
                 },
                 "tasks": {
