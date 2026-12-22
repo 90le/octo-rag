@@ -1745,8 +1745,14 @@
       "next_action": "按 continuous-collaboration.md 核对运行与渠道分离。请求断开、卡片等待及渠道超时不取消内部任务，保留真实截止。A06、A07"
     },
     "T0424": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对错误归因与部分结果。保留原始首因、影响范围和剩余成果，取消与失败分别呈现。A08、A09"
+      "status": "completed",
+      "pr": 802,
+      "commit": "27d00340081c7fc900ecf7c2a22a064bd8c4b43d",
+      "evidence": {
+        "source": "A08/A09 区分首因与后续停止、系统中断与用户操作。复审后补管理员停止、过期父恢复、同消息保护与历史满额关闭。",
+        "automation": "候选 3f3baf78cb5ef4682464a7eb8a5f92edf90db099 本地 11/11、Swagger 公共字段精确契约，Frontend 51020744532 与 IM adapter 51020744219 通过。",
+        "isolated": "App 51020744248 的 Linux SQLite 和竞态检查通过，含冷热状态、有效成果保留、局部重试、失租与零余量停止。本地临时 SQLite 另复现并修复历史上限无法关闭。未验真实收件。"
+      }
     },
     "T0425": {
       "status": "pending",
@@ -1879,8 +1885,14 @@
       }
     },
     "T0444": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对内部开放与配置继承。统一身份、企业范围、动态绑定、存量预览和撤权，不把读取权扩大为维护权。K02～K04"
+      "status": "completed",
+      "pr": 805,
+      "commit": "dd047c3a26fa29c5c954c2034b27d8bb2721d71b",
+      "evidence": {
+        "source": "K02～K04 复核开放范围、名册完整性、失效预览、旧配置与逐件原件摘要，覆盖 quick、/search、子区和旧派生防护。独立复验 e564ffa4e8a8c4e32cd282dda9dc4bc3752ccfc3。",
+        "automation": "App 51014548000、Octo scope isolation 51014547873 和 IM adapter 51014547824 通过。前端六语与样式、接口分层已核对。",
+        "isolated": "Linux CI 双库 181→182→183、97→98→99 隔离升级，旧连接与恢复点、授权交集、私聊预览和撤权回归通过。模拟身份和请求层的 Chromium 管理页 11 项通过，非真实 IM 收件。原件定位、投递待 T0445、T0446，M1 未放行。"
+      }
     },
     "T0445": {
       "status": "pending",

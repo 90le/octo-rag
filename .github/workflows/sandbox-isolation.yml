@@ -17,6 +17,9 @@ on:
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
       - "internal/sandbox/im_skill.py"
+      - "internal/sandbox/office_runtime.py"
+      - "scripts/test_office_runtime.py"
+      - "internal/handler/skill_office*.go"
       - "internal/agent/skills/im_staging*.go"
       - "internal/sandbox/docker_remote_client.go"
       - "internal/sandbox/session_manager.go"
@@ -46,6 +49,7 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 Pillow==12.0.0 PyMuPDF==1.28.2 lxml==6.0.2
       - run: python scripts/test_v140_fixtures.py -v
+      - run: python scripts/test_office_runtime.py -v
   isolation:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -106,3 +110,24 @@ jobs:
             TestDockerBackendTerminalIntegration TestDockerBackendResumesStoppedContainerIntegration; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done
+      - name: Verify isolated office image, administrator diagnostics and candidate rollback
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/office-results.jsonl"
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
+            -run '^Test(OfficeEnvironmentEvidence|OfficeCandidateRegression|OfficeProbeReport|OfficeCheckHandler|InstallSkillSkipsWhenReadyWithTheSameArchive)$' \
+            ./internal/application/service ./internal/sandbox ./internal/handler | tee "$results"
+          for case_name in TestOfficeEnvironmentEvidence TestOfficeCandidateRegression TestOfficeProbeReport TestOfficeCheckHandler TestInstallSkillSkipsWhenReadyWithTheSameArchive; do
+            jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          docker build --target office -f docker/Dockerfile.sandbox -t octo-rag-office:ci .
+          export DOCKER_INTEGRATION_IMAGE=octo-rag-office:ci
+          OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
+          [[ "$OCTO_IM_SANDBOX_CLEAN_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          export OCTO_IM_SANDBOX_CLEAN_IMAGE_ID
+          go test -json -p 2 -count=1 -tags docker_integration -timeout 5m \
+            -run '^TestDockerOfficeProbeIntegration$' ./internal/sandbox | tee "$results"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestDockerOfficeProbeIntegration")' "$results"

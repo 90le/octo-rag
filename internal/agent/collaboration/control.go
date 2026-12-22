@@ -147,6 +147,9 @@ func (g *Group) actions(m *Member, v *Run) []string {
 			(g.FixedTeam != nil && g.FixedTeam.SharedBudget && g.FixedTeam.Used >= FixedTeamTaskLimit) {
 			return out
 		}
+		if publicRunError(v) == "access_changed" {
+			return out
+		}
 		if v.RetrySafe && !v.ToolStarted && v.Attempt == 1 && v.DeliveredSequence == 0 &&
 			v.Result.ConsumedSequence == 0 && v.Query != "" && len(m.Mail) == 0 &&
 			g.InputBytes+len(v.Query) <= 512<<10 {

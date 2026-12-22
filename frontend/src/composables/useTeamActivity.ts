@@ -4,7 +4,7 @@ import {
   type GoalRevision,
 } from '@/api/chat/collaborationControl'
 import type { CollaborationAction, CollaborationStatus, CollaborationTaskStatus } from '@/api/chat/streamTypes'
-import { canKeepTask, MAX_TAKEOVER_BYTES, sameControl, sameTeamControls, takeoverBytes, taskDetails, taskErrorCode } from '@/utils/teamActivity'
+import { canKeepTask, MAX_TAKEOVER_BYTES, sameControl, sameTeamControls, takeoverBytes, taskDetails, taskErrorCode, teamIncidents } from '@/utils/teamActivity'
 
 export interface TeamActivityScope {
   sessionId: string
@@ -61,6 +61,7 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
       && size.value > 0 && size.value <= MAX_TAKEOVER_BYTES
       && keep.value.every(id => keepable.value.some(task => task.id === id))
   })
+  const incidents = computed(() => teamIncidents(scope.snapshot, authorized.value))
   const errorCodes = computed(() => {
     const codes = new Map<string, string>()
     for (const task of authorized.value?.tasks || []) {
@@ -232,5 +233,5 @@ export function useTeamActivity(scope: TeamActivityScope, merge: (status: Collab
   })
   return { busy, notice, details, actionsFor, editing, draft, size, canSubmit, startDraft, cancelDraft,
     perform, refresh: () => request(), canCancel, canRevise, canConfirm, groupDraft, keep, noFiles,
-    requiresText, keepable, errorCodes, startGroup, confirmGroup }
+    requiresText, keepable, incidents, errorCodes, startGroup, confirmGroup }
 }

@@ -754,6 +754,28 @@ func TestStopPromptKeepsUncertainChildExecution(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestExplicitStopPreservesParentMessageFence(t *testing.T) {
+	s, _, _, ctx := collaborationService(t)
+	ctx = types.WithCaller(ctx, types.Caller{TenantID: 7, UserID: "u"})
+	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "group"}
+	require.NoError(t, s.Runtime.Store.Ensure(ctx, scope))
+	require.NoError(t, s.Runtime.Store.Change(ctx, scope, func(g *collaboration.Group) error {
+		g.ParentMessageID = "current"
+		return nil
+	}))
+	require.NoError(t, s.Stop(ctx, "parent", "stale"))
+	g, err := s.Runtime.Store.Read(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, "active", g.Status)
+	require.Nil(t, g.FirstIssue)
+	require.NoError(t, s.Stop(ctx, "parent", "current"))
+	g, err = s.Runtime.Store.Read(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, "user_stop", g.StopReason)
+	require.NotNil(t, g.FirstIssue)
+	require.Equal(t, "user", g.FirstIssue.Actor)
+}
+
 func TestStopPromptStillCancelsTheParentRun(t *testing.T) {
 	s, _, _, ctx := collaborationService(t)
 	scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "parent-message"}
@@ -778,6 +800,9 @@ func TestStopPromptStillCancelsTheParentRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, []string{"cancelling", "cancelled"}, g.Status)
 	require.Equal(t, "cancelled", g.Members[0].Runs[0].State)
+	require.Equal(t, "interrupted", g.StopReason)
+	require.NotNil(t, g.FirstIssue)
+	require.Equal(t, "system", g.FirstIssue.Actor)
 }
 
 func TestCollaborationPromptStateUsesBrokerDecisionOnly(t *testing.T) {
