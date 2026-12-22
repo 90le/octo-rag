@@ -3,9 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,20 +54,34 @@ type workspacePolicyRow struct {
 
 func (workspacePolicyRow) TableName() string { return "workspace_policies" }
 
+// WorkspacePolicyScope binds an observed revision to its authenticated editor
+// and target. A client echo is only a precondition, never an authorization.
+type WorkspacePolicyScope struct {
+	Tenant string `json:"tenant"`
+	Actor  string `json:"actor"`
+	Config string `json:"config"`
+}
+
 // WorkspacePolicyView returns stored defaults, overrides and their shared revision.
 type WorkspacePolicyView struct {
-	Revision int64                             `json:"revision"`
-	Defaults WorkspacePolicy                   `json:"defaults"`
-	Override *WorkspacePolicy                  `json:"override,omitempty"`
-	Preview  map[string]WorkspacePolicyPreview `json:"preview,omitempty"`
+	PreviewToken     string                            `json:"preview_token,omitempty"`
+	Scope            *WorkspacePolicyScope             `json:"scope,omitempty"`
+	Revision         int64                             `json:"revision"`
+	Backend          string                            `json:"backend,omitempty"`
+	ShorterRetention bool                              `json:"shorter_retention,omitempty"`
+	Defaults         WorkspacePolicy                   `json:"defaults"`
+	Override         *WorkspacePolicy                  `json:"override,omitempty"`
+	Preview          map[string]WorkspacePolicyPreview `json:"preview,omitempty"`
 }
 
 // WorkspacePolicyPreview reflects stored policy only. It never grants project access.
 type WorkspacePolicyPreview struct {
-	Allowed  bool              `json:"allowed_by_settings"`
-	DeniedBy string            `json:"denied_by,omitempty"`
-	Limits   map[string]int64  `json:"limits"`
-	Sources  map[string]string `json:"sources"`
+	PersonalCleanup bool              `json:"personal_cleanup"`
+	RestoreHistory  bool              `json:"restore_history"`
+	Allowed         bool              `json:"allowed_by_settings"`
+	DeniedBy        string            `json:"denied_by,omitempty"`
+	Limits          map[string]int64  `json:"limits"`
+	Sources         map[string]string `json:"sources"`
 }
 
 // ErrWorkspacePolicyUnavailable indicates that the policy cannot safely be evaluated.
@@ -124,15 +141,15 @@ func (s *TenantSandboxConfigService) loadWorkspaceSettings(ctx context.Context, 
 	return cfg, row.Revision, nil
 }
 
-func (s *TenantSandboxConfigService) checkWorkspaceConfig(ctx context.Context, tenant uint64, id string) error {
+func (s *TenantSandboxConfigService) workspaceBackend(ctx context.Context, tenant uint64, id string) (*types.TenantSandboxConfigEntity, error) {
 	e, err := s.Get(ctx, tenant, id)
 	if err != nil {
-		return ErrWorkspacePolicyUnavailable
+		return nil, ErrWorkspacePolicyUnavailable
 	}
 	if e == nil || e.TenantID != tenant || e.ID != id || e.Config == nil || e.IsCordoned(time.Now(), types.SandboxCordonLease) {
-		return apperrors.NewNotFoundError("sandbox config unavailable")
+		return nil, apperrors.NewNotFoundError("sandbox config unavailable")
 	}
-	return nil
+	return e, nil
 }
 
 // WorkspacePolicySettings is management-only. Never expose a lender's settings
@@ -145,10 +162,21 @@ func (s *TenantSandboxConfigService) WorkspacePolicySettings(ctx context.Context
 	if !ok || sessionTenant != tenant || caller != tenant || tenant == 0 || !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) || actor == "" {
 		return out, apperrors.NewForbiddenError("workspace admin required")
 	}
+	scope := WorkspacePolicyScope{Tenant: strconv.FormatUint(tenant, 10), Actor: actor, Config: id}
+	// Existing API clients may send revision-only patches. Browser writes always
+	// carry the GET scope, including when Axios retries after refreshing a token.
+	if edit != nil && edit.ExpectedScope != nil && *edit.ExpectedScope != scope {
+		return out, apperrors.NewForbiddenError("workspace policy scope changed")
+	}
+	out.Scope = &scope
+	var backendVersion time.Time
 	if id != "" {
-		if err := s.checkWorkspaceConfig(ctx, tenant, id); err != nil {
+		backend, err := s.workspaceBackend(ctx, tenant, id)
+		if err != nil {
 			return out, err
 		}
+		out.Backend = backend.Config.SandboxType
+		backendVersion = backend.UpdatedAt.UTC()
 	}
 	cfg, rev, err := s.loadWorkspaceSettings(ctx, tenant)
 	if err != nil {
@@ -177,30 +205,52 @@ func (s *TenantSandboxConfigService) WorkspacePolicySettings(ctx context.Context
 		} else {
 			cfg.Overrides[id] = p
 		}
+		// An optimistic precondition, never an authorization. The stored
+		// config ID, provider and update time identify a backend version
+		// without serializing its credentials. Old PATCH clients have neither
+		// field and still require admin permission and the shared revision.
+		if edit.PreviewOnly || edit.ExpectedScope != nil || edit.PreviewToken != "" {
+			raw, err := json.Marshal([]any{scope, rev, disabled, out.Backend, backendVersion, edit.Patch, reason})
+			if err != nil {
+				return out, err
+			}
+			digest := sha256.Sum256(raw)
+			token := hex.EncodeToString(digest[:])
+			if edit.PreviewOnly {
+				out.PreviewToken = token
+			} else if edit.PreviewToken != token || edit.ExpectedScope == nil {
+				return WorkspacePolicyView{}, apperrors.NewConflictError("workspace policy preview changed")
+			}
+		}
 		after := computeWorkspaceDecision(WorkspacePolicyInput{}, cfg.Defaults, nil, cfg.Overrides[id])
 		for _, key := range []string{"idle_days", "trash_days", "versions"} {
-			if after.Limits[key] < before.Limits[key] && !edit.ConfirmShorterRetention {
+			if after.Limits[key] < before.Limits[key] {
+				out.ShorterRetention = true
+			}
+			if out.ShorterRetention && !edit.ConfirmShorterRetention && !edit.PreviewOnly {
 				return out, apperrors.NewBadRequestError("confirm shorter workspace retention")
 			}
 		}
-		raw, err := json.Marshal(cfg)
-		if err != nil {
-			return out, err
+		if !edit.PreviewOnly {
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				return out, err
+			}
+			row := workspacePolicyRow{TenantID: tenant, Revision: rev + 1, Settings: string(raw), UpdatedBy: actor, UpdatedAt: time.Now().UTC(), Reason: reason}
+			db := repository.GormDB(s.repo).WithContext(ctx)
+			if rev == 0 {
+				db = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+			} else {
+				db = db.Where("tenant_id = ? AND revision = ?", tenant, rev).Updates(&row)
+			}
+			if db.Error != nil {
+				return out, ErrWorkspacePolicyUnavailable
+			}
+			if db.RowsAffected != 1 {
+				return out, apperrors.NewConflictError("reload workspace policy")
+			}
+			rev++
 		}
-		row := workspacePolicyRow{TenantID: tenant, Revision: rev + 1, Settings: string(raw), UpdatedBy: actor, UpdatedAt: time.Now().UTC(), Reason: reason}
-		db := repository.GormDB(s.repo).WithContext(ctx)
-		if rev == 0 {
-			db = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-		} else {
-			db = db.Where("tenant_id = ? AND revision = ?", tenant, rev).Updates(&row)
-		}
-		if db.Error != nil {
-			return out, ErrWorkspacePolicyUnavailable
-		}
-		if db.RowsAffected != 1 {
-			return out, apperrors.NewConflictError("reload workspace policy")
-		}
-		rev++
 	}
 	out.Revision = rev
 	out.Defaults = cfg.Defaults
@@ -211,20 +261,30 @@ func (s *TenantSandboxConfigService) WorkspacePolicySettings(ctx context.Context
 	out.Preview = make(map[string]WorkspacePolicyPreview)
 	for _, channel := range []string{"web", "im"} {
 		d := computeWorkspaceDecision(WorkspacePolicyInput{Channel: channel, Writable: true, StorageRemaining: 1<<53 - 1}, cfg.Defaults, nil, cfg.Overrides[id])
+		if channel == "im" && id != "" && out.Backend != "docker" {
+			d.DeniedBy = "backend"
+		}
 		if disabled {
 			d.DeniedBy = "scripts_disabled"
 		}
-		out.Preview[channel] = WorkspacePolicyPreview{Allowed: d.DeniedBy == "", DeniedBy: d.DeniedBy, Limits: d.Limits, Sources: d.Sources}
+		out.Preview[channel] = WorkspacePolicyPreview{
+			Allowed: d.DeniedBy == "", DeniedBy: d.DeniedBy, Limits: d.Limits, Sources: d.Sources,
+			PersonalCleanup: d.CanCleanup && !disabled && d.DeniedBy != "backend",
+			RestoreHistory:  d.CanRestoreHistory && d.DeniedBy == "",
+		}
 	}
 	return out, nil
 }
 
 // WorkspacePolicyEdit applies a partial update against the observed revision.
 type WorkspacePolicyEdit struct {
-	ConfirmShorterRetention bool            `json:"confirm_shorter_retention"`
-	Revision                *int64          `json:"revision"`
-	Patch                   json.RawMessage `json:"patch"`
-	Reason                  string          `json:"reason"`
+	PreviewToken            string                `json:"preview_token,omitempty"`
+	ExpectedScope           *WorkspacePolicyScope `json:"expected_scope,omitempty"`
+	PreviewOnly             bool                  `json:"-"`
+	ConfirmShorterRetention bool                  `json:"confirm_shorter_retention"`
+	Revision                *int64                `json:"revision"`
+	Patch                   json.RawMessage       `json:"patch"`
+	Reason                  string                `json:"reason"`
 }
 
 // WorkspacePolicyInput holds trusted server inputs. Callers obtain grants, pin, ceilings and usage
@@ -328,7 +388,7 @@ func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context,
 		}
 
 	}
-	if err = s.checkWorkspaceConfig(ctx, provider, in.Pin.ConfigID); err != nil {
+	if _, err = s.workspaceBackend(ctx, provider, in.Pin.ConfigID); err != nil {
 		return WorkspaceDecision{}, ErrWorkspacePolicyUnavailable
 	}
 	for _, tenant := range []uint64{in.SessionTenant, provider} {
