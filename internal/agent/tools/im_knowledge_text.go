@@ -5,6 +5,7 @@ import (
 	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // Only current, published text is available until derived media can prove its
@@ -14,16 +15,20 @@ func currentIMDocument(ctx context.Context, k *types.Knowledge) bool {
 	return tenant != 0 && k != nil && k.TenantID == tenant && types.IsCurrentReferenceDocument(k)
 }
 
-func imTextDocument(k *types.Knowledge, revision string) *types.Knowledge {
+func imTextDocument(ctx context.Context, k *types.Knowledge, revision string) *types.Knowledge {
 	copyDoc := *k
 	copyDoc.Metadata = nil
 	copyDoc.Description = ""
 	copyDoc.Source = ""
-	if revision == "" {
-		copyDoc.FilePath = ""
-		copyDoc.FileName = ""
-		copyDoc.FileSize = 0
+	if _, valid := types.ParseResourcePath(k.FilePath); valid && revision != "" {
+		if digest, err := types.RecheckIMOriginal(ctx, k.KnowledgeBaseID, k.ID, k.FilePath); err == nil && digest != "" {
+			return &copyDoc
+		}
 	}
+	copyDoc.FilePath = ""
+	copyDoc.FileName = ""
+	copyDoc.FileSize = 0
+	copyDoc.FileType = ""
 	return &copyDoc
 }
 
@@ -56,16 +61,62 @@ func imTextPage(k *types.Knowledge, chunks []*types.Chunk) []*types.Chunk {
 // Check the untrusted index hit against durable state before reranking, and
 // construct a fresh row so stale metadata, OCR and image evidence never travel.
 func (t *SearchKnowledgeTool) imTextResults(ctx context.Context, targets types.SearchTargets, hits []*searchResultWithMeta) ([]*searchResultWithMeta, bool) {
+	rows := make([]*types.SearchResult, 0, len(hits))
+	for _, hit := range hits {
+		rows = append(rows, hit.SearchResult)
+	}
+	checked, ok := verifiedIMRows(ctx, targets, t.knowledgeService, t.chunkService, rows)
+	if !ok {
+		return nil, false
+	}
+	var out []*searchResultWithMeta
+	for _, hit := range hits {
+		if row := checked[hit.SearchResult]; row != nil {
+			copyHit := *hit
+			copyHit.SearchResult = row
+			out = append(out, &copyHit)
+		}
+	}
+	return out, true
+}
+
+// IMVerifiedTextResults preserves retrieval order without retaining unverified
+// metadata from the search index. A verification outage is not a search miss.
+func IMVerifiedTextResults(ctx context.Context, targets types.SearchTargets, knowledgeService interfaces.KnowledgeService,
+	chunkService interfaces.ChunkService, hits []*types.SearchResult,
+) ([]*types.SearchResult, bool) {
+	checked, ok := verifiedIMRows(ctx, targets, knowledgeService, chunkService, hits)
+	if !ok {
+		return nil, false
+	}
+	var out []*types.SearchResult
+	for _, hit := range hits {
+		if row := checked[hit]; row != nil {
+			out = append(out, row)
+		}
+	}
+	return out, true
+}
+
+func verifiedIMRows(ctx context.Context, targets types.SearchTargets, knowledgeService interfaces.KnowledgeService,
+	chunkService interfaces.ChunkService, hits []*types.SearchResult,
+) (map[*types.SearchResult]*types.SearchResult, bool) {
 	tenant, _ := types.TenantIDFromContext(ctx)
-	if tenant == 0 || t.knowledgeService == nil || t.chunkService == nil || t.chunkService.GetRepository() == nil {
+	if tenant == 0 || knowledgeService == nil || chunkService == nil || chunkService.GetRepository() == nil {
 		return nil, false
 	}
 	var docIDs, chunkIDs []string
 	for _, hit := range hits {
+		if hit == nil || hit.ID == "" || hit.KnowledgeID == "" {
+			continue
+		}
 		docIDs = append(docIDs, hit.KnowledgeID)
 		chunkIDs = append(chunkIDs, hit.ID)
 	}
-	documents, err := t.knowledgeService.GetKnowledgeBatch(ctx, tenant, dedupNonEmptyStrings(docIDs))
+	if len(docIDs) == 0 {
+		return nil, true
+	}
+	documents, err := knowledgeService.GetKnowledgeBatch(ctx, tenant, dedupNonEmptyStrings(docIDs))
 	if err != nil {
 		return nil, false
 	}
@@ -74,11 +125,11 @@ func (t *SearchKnowledgeTool) imTextResults(ctx context.Context, targets types.S
 		if !currentIMDocument(ctx, doc) {
 			continue
 		}
-		if _, err := authorizeLoadedKnowledge(ctx, targets, doc, t.knowledgeService); err == nil {
+		if _, err := authorizeLoadedKnowledge(ctx, targets, doc, knowledgeService); err == nil {
 			docs[doc.ID] = doc
 		}
 	}
-	chunks, err := t.chunkService.GetRepository().ListChunksByID(ctx, tenant, dedupNonEmptyStrings(chunkIDs))
+	chunks, err := chunkService.GetRepository().ListChunksByID(ctx, tenant, dedupNonEmptyStrings(chunkIDs))
 	if err != nil {
 		return nil, false
 	}
@@ -88,23 +139,27 @@ func (t *SearchKnowledgeTool) imTextResults(ctx context.Context, targets types.S
 			current[c.ID] = c
 		}
 	}
-	var out []*searchResultWithMeta
+	out := make(map[*types.SearchResult]*types.SearchResult)
 	for _, hit := range hits {
-		c, k := current[hit.ID], docs[hit.KnowledgeID]
-		if !types.MatchesReferenceChunk(k, c, hit.SearchResult) || hit.ChunkType != c.ChunkType {
-			continue
+		if hit != nil {
+			out[hit] = IMVerifiedTextResult(docs[hit.KnowledgeID], current[hit.ID], hit)
 		}
-		text := imTextChunk(k, c)
-		if text == nil || text.Content == "" {
-			continue
-		}
-		copyHit := *hit
-		copyHit.SearchResult = &types.SearchResult{
-			ID: c.ID, Content: text.Content, ContentRevision: c.ContentRevision, ChunkType: c.ChunkType, ChunkIndex: c.ChunkIndex,
-			KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeTitle: k.Title, Score: hit.Score,
-			VectorScore: hit.VectorScore, MatchType: hit.MatchType,
-		}
-		out = append(out, &copyHit)
 	}
 	return out, true
+}
+
+// IMVerifiedTextResult verifies one hit after the caller has authorized its document.
+func IMVerifiedTextResult(k *types.Knowledge, c *types.Chunk, hit *types.SearchResult) *types.SearchResult {
+	if !types.IsCurrentReferenceDocument(k) || !types.MatchesReferenceChunk(k, c, hit) || hit.ChunkType != c.ChunkType {
+		return nil
+	}
+	text := imTextChunk(k, c)
+	if text == nil || text.Content == "" {
+		return nil
+	}
+	return &types.SearchResult{
+		ID: c.ID, Content: text.Content, ContentRevision: c.ContentRevision, ChunkType: c.ChunkType, ChunkIndex: c.ChunkIndex,
+		KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeTitle: k.Title, Score: hit.Score,
+		VectorScore: hit.VectorScore, MatchType: hit.MatchType,
+	}
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -48,6 +49,56 @@ func TestIMOpenReadOnlyPublishedBody(t *testing.T) {
 	}
 }
 
+func TestIMOpenOriginalMetadataRequiresCurrentSource(t *testing.T) {
+	read, _ := newReadDocumentFixture(1)
+	doc := read.knowledgeService.(*readDocKnowledgeService).docs["doc-1"]
+	doc.EnableStatus = "enabled"
+	doc.FileName = "private-master.pptx"
+	doc.FileType = "pptx"
+	doc.FileSize = 120 << 20
+	approved := types.ResourceScheme + strings.Repeat("a", types.ResourceHandleLength)
+	doc.FilePath = approved
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
+	live := types.WithIMOriginalCheck(ctx, func(_ context.Context, kb, id, res string) (string, error) {
+		if kb == "kb-1" && id == "doc-1" && res == approved {
+			return strings.Repeat("c", 64), nil
+		}
+		return "", errors.New("unapproved source")
+	})
+	allowed := types.WithIMOriginals(live, "release")
+	result, err := read.Execute(allowed, json.RawMessage(`{"id":"doc-1"}`))
+	if err != nil || !result.Success || !strings.Contains(result.Output, approved) {
+		t.Fatal("approved source must be discoverable")
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		path string
+	}{
+		{"oversized-no-proof", types.WithIMOriginals(ctx, "release"), approved},
+		{"changed-source", allowed, types.ResourceScheme + strings.Repeat("b", types.ResourceHandleLength)},
+		{"text-only", types.WithIMOriginals(live, ""), approved},
+		{"not-a-resource", allowed, "storage://private-master.pptx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc.FilePath = tc.path
+			got, err := read.Execute(tc.ctx, json.RawMessage(`{"id":"doc-1"}`))
+			if err != nil || !got.Success {
+				t.Fatalf("expected published body, got %v %v", got, err)
+			}
+			data, err := json.Marshal(got.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"file_resource", "file_size", "file_name", "file_type", doc.FileName, tc.path} {
+				if strings.Contains(got.Output, field) || strings.Contains(string(data), field) {
+					t.Errorf("source metadata leaked: %s", field)
+				}
+			}
+		})
+	}
+}
+
 type imOpenRepo struct {
 	*readDocChunkRepo
 }
@@ -82,6 +133,10 @@ func TestIMOpenRejectStaleAndMediaBeforeRerank(t *testing.T) {
 		hits = append(hits, &searchResultWithMeta{SearchResult: item, KnowledgeBaseID: c.KnowledgeBaseID})
 	}
 	verified, ok := search.imTextResults(ctx, read.searchTargets, hits)
+	batch, valid := IMVerifiedTextResults(ctx, read.searchTargets, read.knowledgeService, search.chunkService, []*types.SearchResult{nil, &stale, &row, &changed, &child})
+	if !valid || len(batch) != 1 || batch[0].Content != row.Content || batch[0].ImageInfo != "" {
+		t.Fatal("unexpected batch verification result")
+	}
 	if !ok || len(verified) != 1 || verified[0].Content != c.Content || verified[0].ImageInfo != "" || verified[0].MatchedContent != "" || verified[0].KnowledgeCustomMetadata != "" || row.ImageInfo == "" {
 		t.Fatalf("unexpected verified rows %v", verified)
 	}

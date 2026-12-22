@@ -170,7 +170,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 				return &types.ToolResult{Success: false, Error: "chunk unavailable"}, nil
 			}
 		}
-		knowledge = imTextDocument(knowledge, revision)
+		knowledge = imTextDocument(ctx, knowledge, revision)
 	}
 
 	var matchers []*regexp.Regexp
