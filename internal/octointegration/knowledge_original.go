@@ -1,0 +1,227 @@
+package octointegration
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"unicode"
+
+	_ "golang.org/x/image/bmp"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
+)
+
+const (
+	manualExport         = "manual-markdown"
+	legacySource         = "legacy-upload"
+	maxSourceImageBytes  = 10 << 20
+	maxMediaArchiveBytes = 256 << 20
+)
+
+func originalName(raw string) string {
+	name := path.Base(strings.ReplaceAll(raw, "\\", "/"))
+	name = strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || strings.ContainsRune(":*?\"<>|", c) {
+			return '_'
+		}
+		return c
+	}, name))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return "document"
+	}
+	return name
+}
+
+// A tenant match alone is insufficient. A legacy upload must be under this
+// document's own directory, never an export, external URL or arbitrary file.
+func trustedLegacySource(k *types.Knowledge) bool {
+	if k.ID == "" || k.TenantID == 0 || k.FileName == "" || strings.ContainsAny(k.FilePath, "\\%?#\x00") || strings.Contains(k.FilePath, "..") || utils.ValidateStoragePathTenant(k.FilePath, k.TenantID) != nil {
+		return false
+	}
+	p := k.FilePath
+	if _, inner, ok := utils.SplitStorageBackendPath(p); ok {
+		p = inner
+	}
+	provider, body, ok := strings.Cut(p, "://")
+	if !ok || strings.Contains(body, "://") {
+		return false
+	}
+	switch provider {
+	case "local", "minio", "s3", "cos", "tos", "oss":
+	default:
+		return false
+	}
+	return strings.HasSuffix(path.Dir("/"+body), fmt.Sprintf("/%d/%s", k.TenantID, k.ID)) && path.Base(body) != ""
+}
+
+type cancellableSource struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r cancellableSource) Read(data []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(data)
+}
+
+func copyKnowledgeBytes(ctx context.Context, src openFileSource, k *types.Knowledge, dst io.Writer) (string, int64, error) {
+	ctx = context.WithValue(ctx, types.TenantIDContextKey, k.TenantID)
+	stream, _, err := src.GetKnowledgeFile(ctx, k.ID)
+	if err != nil {
+		return "", 0, err
+	}
+	if stream == nil {
+		return "", 0, io.ErrUnexpectedEOF
+	}
+	digest := sha256.New()
+	size, err := io.Copy(io.MultiWriter(dst, digest), cancellableSource{ctx, stream})
+	closeErr := stream.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	if closeErr != nil {
+		return "", 0, closeErr
+	}
+	return hex.EncodeToString(digest.Sum(nil)), size, nil
+}
+
+// ReadOriginal resolves only an authorized document supplied by the native
+// turn after checking its current mention scope. Never pass a network writer.
+func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.Knowledge, index int, stage io.Writer) (types.KnowledgeOriginalRef, error) {
+	var empty types.KnowledgeOriginalRef
+	tenant, _ := types.TenantIDFromContext(ctx)
+	revision, open := types.IMOriginalsFromContext(ctx)
+	if !open || revision == "" || src == nil || stage == nil || tenant == 0 || k == nil || k.TenantID != tenant || !types.IsCurrentReferenceDocument(k) || !types.IMKnowledgeScopeAllows(ctx, k.KnowledgeBaseID) || index < 0 {
+		return empty, ErrInvalid
+	}
+	var approved OpenFile
+	if err := s.db.WithContext(ctx).Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id=?", tenant, revision, k.KnowledgeBaseID, k.ID).Take(&approved).Error; err != nil {
+		return empty, ErrInvalid
+	}
+	verify := func() error {
+		digest, err := types.RecheckIMOriginal(ctx, k.KnowledgeBaseID, k.ID, approved.ResourceID)
+		if err != nil || digest == "" || digest != approved.SHA256 {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if verify() != nil {
+		return empty, ErrInvalid
+	}
+	ref := types.KnowledgeOriginalRef{TenantID: tenant, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, ResourceID: approved.ResourceID, PolicyRevision: revision, SourceRevision: approved.Revision, SourceSHA256: approved.SHA256, Name: originalName(approved.Name), Kind: "original", ImageIndex: index}
+	if k.OctoLifecycle != nil {
+		var life types.KnowledgeLifecycle
+		if json.Unmarshal([]byte(*k.OctoLifecycle), &life) != nil {
+			return empty, ErrInvalid
+		}
+		ref.Version = life.Version
+	}
+	if k.IsManual() {
+		ref.Kind = "markdown_export"
+	}
+	if index > 0 {
+		file, err := os.CreateTemp("", "octo-original-*")
+		if err != nil {
+			return empty, err
+		}
+		defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+		digest, size, err := copyKnowledgeBytes(ctx, src, k, &limitedMediaWriter{w: file, remaining: maxMediaArchiveBytes})
+		if err != nil || digest != approved.SHA256 || verify() != nil {
+			return empty, ErrInvalid
+		}
+		data, name, err := extractSourceImage(file, size, index)
+		if err != nil {
+			return empty, err
+		}
+		ref.Kind, ref.Name = "source_image", name
+		sum := sha256.Sum256(data)
+		ref.SHA256, ref.Size = hex.EncodeToString(sum[:]), int64(len(data))
+		if n, err := stage.Write(data); err != nil || n != len(data) {
+			return empty, ErrInvalid
+		}
+	} else {
+		var err error
+		ref.SHA256, ref.Size, err = copyKnowledgeBytes(ctx, src, k, stage)
+		if err != nil || ref.SHA256 != approved.SHA256 {
+			return empty, ErrInvalid
+		}
+	}
+	if verify() != nil {
+		return empty, ErrInvalid
+	}
+	return ref, nil
+}
+
+type limitedMediaWriter struct {
+	w         io.Writer
+	remaining int64
+}
+
+func (w *limitedMediaWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, ErrInvalid
+	}
+	w.remaining -= int64(len(p))
+	return w.w.Write(p)
+}
+
+// Extract exact bytes from this approved OOXML archive, never an OCR cache,
+// thumbnail, a linked external file, or a client-chosen ZIP path.
+func extractSourceImage(src io.ReaderAt, size int64, index int) ([]byte, string, error) {
+	z, err := zip.NewReader(src, size)
+	if err != nil || index < 1 || len(z.File) > 20000 {
+		return nil, "", ErrInvalid
+	}
+	var media []*zip.File
+	seen := map[string]bool{}
+	for _, file := range z.File {
+		switch path.Dir(file.Name) {
+		case "ppt/media", "word/media", "xl/media":
+		default:
+			continue
+		}
+		if !file.Mode().IsRegular() || path.Clean(file.Name) != file.Name || strings.Contains(file.Name, "\\") || seen[file.Name] {
+			return nil, "", ErrInvalid
+		}
+		seen[file.Name] = true
+		media = append(media, file)
+	}
+	if len(media) < index {
+		return nil, "", ErrInvalid
+	}
+	sort.Slice(media, func(i, j int) bool { return media[i].Name < media[j].Name })
+	f := media[index-1]
+	if f.UncompressedSize64 > maxSourceImageBytes {
+		return nil, "", ErrInvalid
+	}
+	r, err := f.Open()
+	if err != nil {
+		return nil, "", err
+	}
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, maxSourceImageBytes+1))
+	if err != nil || len(data) > maxSourceImageBytes {
+		return nil, "", ErrInvalid
+	}
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", ErrInvalid
+	}
+	return data, fmt.Sprintf("image-%d.%s", index, format), nil
+}

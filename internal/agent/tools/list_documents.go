@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,14 +52,16 @@ var listDocumentsTool = BaseTool{
 
 // ListDocumentsInput defines the input parameters for list_documents.
 type ListDocumentsInput struct {
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	Keyword         string `json:"keyword,omitempty"`
-	Page            int    `json:"page,omitempty"`
-	PageSize        int    `json:"page_size,omitempty"`
+	Original        *OriginalFilter `json:"original,omitempty"`
+	KnowledgeBaseID string          `json:"knowledge_base_id"`
+	Keyword         string          `json:"keyword,omitempty"`
+	Page            int             `json:"page,omitempty"`
+	PageSize        int             `json:"page_size,omitempty"`
 }
 
 // ListDocumentsTool pages through the documents of one knowledge base.
 type ListDocumentsTool struct {
+	catalog *types.KnowledgeOriginalCatalog
 	BaseTool
 	knowledgeService interfaces.KnowledgeService
 	searchTargets    types.SearchTargets
@@ -106,6 +109,14 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 		pageSize = listDocumentsMaxPageSize
 	}
 	keyword := strings.TrimSpace(input.Keyword)
+	if input.Original != nil {
+		strict := json.NewDecoder(bytes.NewReader(args))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&input); err != nil {
+			return t.originalResult(originalMatch{Status: "invalid_selection"})
+		}
+		return t.locateOriginal(ctx, kbID, keyword, *input.Original, page, pageSize)
+	}
 
 	filtered, total, err := t.listScoped(ctx, kbID, keyword, page, pageSize)
 	if err != nil {

@@ -91,7 +91,28 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 					}
 				}
 			}
-			// Manual entries and legacy paths without a verifiable binding are text only.
+			if k.IsManual() {
+				if meta, err := k.ManualMetadata(); err == nil && meta != nil {
+					sum := sha256.Sum256([]byte(meta.Content))
+					f.ResourceID = manualExport
+					f.SHA256 = hex.EncodeToString(sum[:])
+					f.Name = originalName(k.Title) + ".md"
+					f.Revision = digestOpen([]any{f.Revision, meta.Version, f.SHA256})
+				}
+			} else if trustedLegacySource(&k) {
+				f.Revision = digestOpen([]any{f.Revision, k.FilePath})
+				old := pinned[k.ID]
+				if old.Revision == f.Revision && old.ResourceID == legacySource {
+					f.ResourceID, f.SHA256 = legacySource, old.SHA256
+				} else if source != nil {
+					sum, _, err := copyKnowledgeBytes(db.Statement.Context, source, &k, io.Discard)
+					if err != nil {
+						return err
+					}
+					f.ResourceID, f.SHA256 = legacySource, sum
+				}
+			}
+			// Unknown paths, link-only entries and historical unbound objects carry no original.
 			files = append(files, f)
 		}
 		return nil
