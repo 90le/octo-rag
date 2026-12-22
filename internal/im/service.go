@@ -360,11 +360,13 @@ type Service struct {
 
 	// defaultFileSvc is the process-wide storage backend (STORAGE_TYPE / env).
 	// Used when tenant StorageEngineConfig cannot build a service for the URL scheme.
-	defaultFileSvc    interfaces.FileService
-	artifactCollector imArtifactCollector
-	documentReader    interfaces.DocumentReader
-	storageResolver   interfaces.StorageBackendResolver
-	resourceCatalog   interfaces.ResourceCatalog
+	defaultFileSvc       interfaces.FileService
+	artifactCollector    imArtifactCollector
+	selectIMEnvironment  func(context.Context, []string) (context.Context, error)
+	previewIMEnvironment func(context.Context, *types.CustomAgent, []string, bool) bool
+	documentReader       interfaces.DocumentReader
+	storageResolver      interfaces.StorageBackendResolver
+	resourceCatalog      interfaces.ResourceCatalog
 
 	// cmdRegistry holds all registered slash-commands.
 	cmdRegistry *CommandRegistry
@@ -2461,6 +2463,26 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		var prepare func(context.Context) (context.Context, error)
 		if ok {
 			prepare = preparer.PrepareIMSandboxTurn
+			if grant.ManagedRequired {
+				prepare = func(turn context.Context) (context.Context, error) {
+					if s.selectIMEnvironment == nil || req.octoBinding == nil {
+						return nil, types.ErrIMSandboxDenied
+					}
+					fresh, err := req.octoBinding.recheck(turn)
+					if err != nil {
+						return nil, types.ErrIMSandboxDenied
+					}
+					allowed, err := managedChannelIDs(fresh)
+					if err != nil {
+						return nil, types.ErrIMSandboxDenied
+					}
+					selected, err := s.selectIMEnvironment(turn, allowed)
+					if err != nil {
+						return nil, err
+					}
+					return preparer.PrepareIMSandboxTurn(selected)
+				}
+			}
 		}
 		display.report("sandbox")
 		prepared, active, err := prepareSandboxOrContinue(ctx, prepare)

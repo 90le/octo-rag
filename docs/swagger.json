@@ -32365,6 +32365,14 @@
                     "description": "Number of history turns to keep in context. Quick-answer only; smart-reasoning sizes history by context window",
                     "type": "integer"
                 },
+                "im_managed_sandbox": {
+                    "description": "IMManagedSandbox is independently opt-in. The channel must also authorize each candidate.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ManagedSandboxSelection"
+                        }
+                    ]
+                },
                 "image_storage_provider": {
                     "description": "Storage provider for image uploads: \"local\", \"minio\", \"cos\", \"tos\", \"s3\", \"oss\", \"ks3\".\nEmpty means use the global/workspace default provider.",
                     "type": "string"
