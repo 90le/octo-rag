@@ -85,6 +85,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_scopes":           {"allow_public_web", "member_questions_enabled"},
 	"octo_relay_targets":    {"rule_json"},
 	"octo_expert_policies":  {"external_revision"},
+	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},      // 000098
 	"octo_connections":      {"verified_identity"},                                                            // 000045
 	"octo_card_events":      {"event_key", "event_id", "state"},                                               // 000050
 	"memory_subjects":       {"extraction_state"},                                                             // 000094
@@ -123,7 +124,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 97
+const expectedSQLiteMigrationVersion = 98
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

@@ -61,6 +61,10 @@ func RegisterSandboxConfigRoutes(
 	{
 		configs.GET("", g.Viewer(), h.List)
 		configs.PUT("/workspace-policy", g.Admin(), h.SetWorkspacePolicy)
+		configs.GET("/workspace-policy/persistence", g.Admin(), h.WorkspacePersistence)
+		configs.PATCH("/workspace-policy/persistence", g.Admin(), h.WorkspacePersistence)
+		configs.GET("/:id/persistence-policy", g.Admin(), h.WorkspacePersistence)
+		configs.PATCH("/:id/persistence-policy", g.Admin(), h.WorkspacePersistence)
 		configs.POST("/templates/query", g.Admin(), h.QueryTemplates)
 		configs.POST("", g.Admin(), h.Create)
 		configs.GET("/:id", g.Viewer(), h.Get)

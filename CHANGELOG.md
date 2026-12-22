@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **工作区持久化策略**　管理员可通过沙箱配置接口预设会话工作区的持久化范围、容量及留存策略，查看生效上限及来源。默认关闭，本次不启用跨轮项目存取。
+
 ## [1.3.0] - 2026-12-21
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.3.0) · [与 1.2.1 对比](https://github.com/90le/octo-rag/compare/v1.2.1...v1.3.0) · [代码基线](https://github.com/90le/octo-rag/commit/v1.3.0)
