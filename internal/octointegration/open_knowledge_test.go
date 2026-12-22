@@ -114,11 +114,11 @@ func TestOpenKnowledgePublicationSnapshot(t *testing.T) {
 	require.Error(t, err)
 	_, err = resolve("", true)
 	require.NoError(t, err, "a changed original must not block other knowledge")
-	clear := OpenKnowledgeConfig{Revision: saved.Revision, Channels: []OpenChannel{}, KnowledgeBaseIDs: []string{}}
-	cleared, err := s.OpenConfiguration(ctx, 1, &clear, false, nil)
+	revoke := OpenKnowledgeConfig{Revision: saved.Revision, Channels: []OpenChannel{}, KnowledgeBaseIDs: []string{}}
+	cleared, err := s.OpenConfiguration(ctx, 1, &revoke, false, nil)
 	require.NoError(t, err)
-	clear.PreviewToken = cleared.PreviewToken
-	_, err = s.OpenConfiguration(ctx, 1, &clear, true, nil)
+	revoke.PreviewToken = cleared.PreviewToken
+	_, err = s.OpenConfiguration(ctx, 1, &revoke, true, nil)
 	require.NoError(t, err)
 	require.Empty(t, read().OpenKnowledgeRevision)
 	_, err = resolve("", true)
@@ -218,12 +218,12 @@ func TestOpenKnowledgePublishAtomicAndRevocable(t *testing.T) {
 	require.NoError(t, err, "unrelated new document cannot invalidate an existing source")
 	_, err = s.CheckOpenOriginal(ctx, 1, published.Revision, "kb-a", "new", "src")
 	require.Error(t, err)
-	clear := OpenKnowledgeConfig{Revision: published.Revision}
-	preview, err := s.OpenConfiguration(ctx, 1, &clear, false, nil)
+	revoke := OpenKnowledgeConfig{Revision: published.Revision}
+	preview, err := s.OpenConfiguration(ctx, 1, &revoke, false, nil)
 	require.NoError(t, err)
-	clear.PreviewToken = preview.PreviewToken
+	revoke.PreviewToken = preview.PreviewToken
 	require.NoError(t, s.db.Migrator().DropTable(&types.AuditLog{}))
-	_, err = s.OpenConfiguration(ctx, 1, &clear, true, nil)
+	_, err = s.OpenConfiguration(ctx, 1, &revoke, true, nil)
 	require.Error(t, err)
 	current, err := s.OpenConfiguration(ctx, 1, nil, false, nil)
 	require.NoError(t, err)
@@ -231,4 +231,18 @@ func TestOpenKnowledgePublishAtomicAndRevocable(t *testing.T) {
 	require.Equal(t, published.Files, current.Files)
 	_, err = check()
 	require.NoError(t, err)
+}
+
+// Legacy connection readers run against pre-activation schemas in both
+// upgrade probes and old integrations. They must not order by a new column.
+func TestOpenKnowledgeLegacyConnection(t *testing.T) {
+	s := testStore(t)
+	require.False(t, s.db.Migrator().HasColumn(&Connection{}, "open_knowledge_revision"))
+	require.NoError(t, s.db.Exec("INSERT INTO octo_connections(tenant_id,account_id,token,verified_identity,updated_at) VALUES (1,'prior','fixture','{}',CURRENT_TIMESTAMP)").Error)
+	var conn Connection
+	require.NoError(t, s.db.Where("tenant_id = ? AND account_id = ?", 1, "prior").First(&conn).Error)
+	require.Empty(t, conn.OpenKnowledgeRevision)
+	live, err := s.ResolveOpenScope(t.Context(), conn, "channel", "alpha", "bot", "scope", false)
+	require.NoError(t, err)
+	require.Nil(t, live)
 }

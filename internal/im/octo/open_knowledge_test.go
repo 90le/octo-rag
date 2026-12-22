@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -93,7 +94,12 @@ func TestOpenKnowledgeNativeAdmission(t *testing.T) {
 	raw, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, raw.Close()) })
-	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.Connection{}, &octointegration.KnowledgeManagementGrant{}, &octointegration.OpenKnowledgePolicy{}, &types.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}, &types.AuditLog{}))
+	for _, file := range []string{"000038_octo_connections.up.sql", "000099_octo_open_knowledge.up.sql"} {
+		ddl, e := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "sqlite", file))
+		require.NoError(t, e)
+		require.NoError(t, db.Exec(string(ddl)).Error)
+	}
 	now := time.Now()
 	group := octointegration.Scope{ID: "room", TenantID: 1, AccountID: "account", GroupID: "group", DisplayName: "room", NameSource: "octo", SyncStatus: "verified", VerifiedAt: &now, MemberQuestionsEnabled: true}
 	require.NoError(t, db.Create(&group).Error)
