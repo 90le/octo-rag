@@ -857,7 +857,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 			r.workers.Add(1)
 			go func() {
 				defer r.workers.Done()
-				slot := &workerSlot{runtime: r, held: true, done: make(chan struct{})}
+				slot := &workerSlot{runtime: r, owner: w.Run.Owner, held: true, done: make(chan struct{})}
 				defer slot.close()
 				r.execute(context.WithValue(ctx, workerSlotKey{}, slot), w)
 			}()

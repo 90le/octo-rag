@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/stretchr/testify/require"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
@@ -136,6 +138,46 @@ func TestProgressGuardRerankingDoesNotCreateEvidence(t *testing.T) {
 	rows[1], rows[0] = rows[0], rows[1]
 	rows[0]["rank"], rows[0]["score"] = 1, 0.99
 	require.False(t, g.searchProgress(data))
+}
+
+func TestProgressGuardSnapshotKeepsOnlyRuntimeVerifiedWaits(t *testing.T) {
+	snap := RunSnapshot{Version: RunSnapshotVersion}
+	for i := 0; i < 6; i++ {
+		snap.CompletedSteps = append(snap.CompletedSteps, types.AgentStep{ToolCalls: []types.ToolCall{{Name: "wait_agent", Result: &types.ToolResult{Success: true, RuntimeWait: true}}}})
+	}
+	snap.PendingRound.Step.ToolCalls = []types.ToolCall{
+		{Name: "work_wait", Result: &types.ToolResult{Success: true, RuntimeWait: true}},
+		{Name: "work_wait", Result: &types.ToolResult{Success: true, Output: `{"runtime_wait":true}`, Data: map[string]any{"runtime_wait": true}}},
+	}
+	raw, err := json.Marshal(snap)
+	require.NoError(t, err)
+	recovered, err := DecodeRunSnapshot(raw)
+	require.NoError(t, err)
+	var guard progressGuard
+	guard.reset("wait")
+	for _, step := range recovered.CompletedSteps {
+		require.True(t, step.ToolCalls[0].Result.RuntimeWait)
+		guard.observe(step.ToolCalls)
+	}
+	require.Zero(t, guard.misses)
+	require.Empty(t, guard.blocked)
+	require.True(t, recovered.PendingRound.Step.ToolCalls[0].Result.RuntimeWait)
+	require.False(t, recovered.PendingRound.Step.ToolCalls[1].Result.RuntimeWait)
+}
+
+func TestProgressGuardOldEvidenceCannotCloseRevisedGoal(t *testing.T) {
+	ctx := answerevidence.WithContract(t.Context(), "这个函数在源码哪里实现？")
+	answerevidence.RecordDocumentEvidence(ctx)
+	g := &loopGuards{}
+	g.progress.verified = true
+	require.True(t, g.progress.reviewed(ctx, false))
+	g.observeChildResults(&collaboration.Binding{Seen: 1}, []collaboration.Event{{Sequence: 1, From: "user", Kind: "supplement", Content: "改为研究客户转化率"}})
+	require.True(t, answerevidence.VerifiedEvidenceObserved(ctx))
+	require.False(t, g.progress.reviewed(ctx, true))
+	g.progress.observe([]types.ToolCall{{Name: agenttools.ToolSearchKnowledge, Result: &types.ToolResult{
+		Success: true, Output: "<content>客户转化率 20%</content>", Data: map[string]any{"count": 1, "results": []map[string]any{{"content": "客户转化率 20%"}}},
+	}}})
+	require.True(t, g.progress.reviewed(ctx, true))
 }
 
 func TestProgressGuardWaitsAndUsefulPages(t *testing.T) {

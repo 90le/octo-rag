@@ -12,9 +12,20 @@ type workerSlotKey struct{}
 // active permit and retry queue, never a timer, model call or transaction.
 type workerSlot struct {
 	runtime *Runtime
+	owner   string
 	held    bool
 	ready   chan struct{}
 	done    chan struct{}
+}
+
+// WithWorkerSlot transfers only this child's process-local scheduling permit.
+// It never propagates request identity, channel authority or tool context.
+func (b *Binding) WithWorkerSlot(dst, source context.Context) context.Context {
+	slot, _ := source.Value(workerSlotKey{}).(*workerSlot)
+	if slot == nil || b.Child == nil || slot.runtime != b.Runtime || slot.owner == "" || slot.owner != b.Child.Run.Owner || b.Scope != b.Child.Scope {
+		return dst
+	}
+	return context.WithValue(dst, workerSlotKey{}, slot)
 }
 
 func (s *workerSlot) close() {

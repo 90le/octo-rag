@@ -808,6 +808,11 @@ func (e *AgentEngine) executeLoop(
 	for _, step := range state.RoundSteps[max(0, len(state.RoundSteps)-128):] {
 		guards.progress.observe(step.ToolCalls)
 	}
+	// Restored steps may belong to an earlier goal. A revised parent needs
+	// fresh evidence before overriding a blocked-member result.
+	if e.collaboration != nil && e.collaboration.HasRevisedPlan() {
+		guards.progress.verified = false
+	}
 loop:
 	for e.withinIterationBudget(state.CurrentRound) || e.allowSteerOverrun {
 		e.allowSteerOverrun = false
@@ -1439,7 +1444,7 @@ func (e *AgentEngine) runReActIteration(
 					return iterOutcomeBreak, err
 				}
 			}
-			events, err := e.collaboration.BeforeReviewedFinish(ctx, guards.progress.verified || answerevidence.VerifiedEvidenceObserved(ctx))
+			events, err := e.collaboration.BeforeReviewedFinish(ctx, guards.progress.reviewed(ctx, e.collaboration.HasRevisedPlan()))
 			inputReady := errors.Is(err, collaboration.ErrInput)
 			if err != nil && !inputReady {
 				return iterOutcomeBreak, err

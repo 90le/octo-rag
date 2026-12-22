@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -29,6 +30,12 @@ type progressGuard struct {
 	recent    []actionDigest
 	blocked   map[actionDigest]bool
 	misses    int
+}
+
+// Before the first revision, preflight evidence belongs to the same goal.
+// A supplement resets verified; the turn-wide contract is no longer sufficient.
+func (g *progressGuard) reviewed(ctx context.Context, revised bool) bool {
+	return g.verified || (!revised && answerevidence.VerifiedEvidenceObserved(ctx))
 }
 
 type blockedActionsKey struct{}
