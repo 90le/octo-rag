@@ -1731,8 +1731,14 @@
       "next_action": "按 continuous-collaboration.md 核对解除隐式调用上限。移除内部引擎和共享池固定截断，核验长任务与显式额度并发预留。A03～A05"
     },
     "T0422": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对主子策略继承。派发、重试、换模与接管复用同一策略和总账，权限单独求交。A02、A05"
+      "status": "completed",
+      "pr": 803,
+      "commit": "bacdbf8fda51b36cd80bbebda52d914cef5ef7b0",
+      "evidence": {
+        "source": "A02、A05 核对根限额与用量继承、模型与币种计价、成员与父代次、失租写入围栏。候选 3802fc0914d64d26d235ee385f6fad82e8269640 独立复验通过。",
+        "automation": "verify 11/11，Swagger 同步和 App 51010250509 通过。",
+        "isolated": "App 51010250509 临时库及竞态测试、Octo IM adapter 51010250581 通过。覆盖三成员争抢最后非保留槽、未知用量、费用预留、接管后拒绝迟到写入与原票据结算。本地另用临时纯 Go SQLite 辅助复验。旧缺省截断待 T0421。"
+      }
     },
     "T0423": {
       "status": "pending",
@@ -1821,8 +1827,14 @@
       }
     },
     "T0437": {
-      "status": "pending",
-      "next_action": "按 unified-skills.md 核对技能依赖与兼容判定。复用归档摘要，定义能力需求、环境指纹、未知值及失效规则，区分可读、可执行和可交付。E02、E03"
+      "status": "completed",
+      "pr": 801,
+      "commit": "c55c8fc671f449da259875a96582742f9c77088a",
+      "evidence": {
+        "source": "E02/E03 归档声明、摘要、Web/IM 网络与生效安装分别判定，旧包或缺少可信观察保持待测。候选 6371fc00215d6e5750f4b76231f991e96187aed0 独立复验通过。",
+        "automation": "本地 skillruntime、verify 11/11，App 51010163281。",
+        "isolated": "Sandbox isolation 51010163341 指定 TestRuntimeDeclaration、TestRuntimeCompatibility、TestSkillVersionRuntimeDeclaration 逐项通过，临时 SQLite 服务与标识失效验证。真实办公镜像探测待 T0438。"
+      }
     },
     "T0438": {
       "status": "pending",
@@ -1867,8 +1879,14 @@
       }
     },
     "T0444": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对内部开放与配置继承。统一身份、企业范围、动态绑定、存量预览和撤权，不把读取权扩大为维护权。K02～K04"
+      "status": "completed",
+      "pr": 805,
+      "commit": "dd047c3a26fa29c5c954c2034b27d8bb2721d71b",
+      "evidence": {
+        "source": "K02～K04 复核开放范围、名册完整性、失效预览、旧配置与逐件原件摘要，覆盖 quick、/search、子区和旧派生防护。独立复验 e564ffa4e8a8c4e32cd282dda9dc4bc3752ccfc3。",
+        "automation": "App 51014548000、Octo scope isolation 51014547873 和 IM adapter 51014547824 通过。前端六语与样式、接口分层已核对。",
+        "isolated": "Linux CI 双库 181→182→183、97→98→99 隔离升级，旧连接与恢复点、授权交集、私聊预览和撤权回归通过。模拟身份和请求层的 Chromium 管理页 11 项通过，非真实 IM 收件。原件定位、投递待 T0445、T0446，M1 未放行。"
+      }
     },
     "T0445": {
       "status": "pending",

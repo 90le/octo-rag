@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -308,6 +310,11 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	var authorizedKnowledge *types.Knowledge
 	var authorizedRelation string
 	for _, owner := range owners {
+		if rev, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			if rev == "" || owner.Relation != types.ResourceRelationSourceFile {
+				continue
+			}
+		}
 		k, kErr := r.knowledgeService.GetKnowledgeByIDOnly(ownerCtx, owner.KnowledgeID)
 		if kErr != nil || k == nil || k.TenantID != res.TenantID {
 			continue
@@ -323,6 +330,11 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return nil, errors.New("resource is not within the current authorized knowledge scope")
 	}
 
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if _, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID); err != nil {
+			return nil, err
+		}
+	}
 	mimeType := strings.ToLower(strings.TrimSpace(res.MimeType))
 	isImage := strings.EqualFold(res.Kind, "image") ||
 		authorizedRelation == types.ResourceRelationExtractedImage ||
@@ -374,6 +386,16 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return out, nil
 	}
 
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		hash, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		if hash != hex.EncodeToString(sum[:]) {
+			return nil, errors.New("published source digest mismatch")
+		}
+	}
 	if mimeType == "" && len(data) > 0 {
 		mimeType = strings.ToLower(http.DetectContentType(data))
 	}
@@ -400,8 +422,9 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			out.Width = cfg.Width
 			out.Height = cfg.Height
 		}
-		out.Caption, out.OCRText = r.lookup.LookupImageAnnotation(ctx, res.TenantID,
-			authorizedKnowledge.ID, canonicalRef)
+		if _, open := types.IMOriginalsFromContext(ctx); !open {
+			out.Caption, out.OCRText = r.lookup.LookupImageAnnotation(ctx, res.TenantID, authorizedKnowledge.ID, canonicalRef)
+		}
 	}
 
 	if stage && r.sandboxStore != nil && strings.TrimSpace(r.sessionID) != "" && strings.TrimSpace(r.inputDir) != "" {
