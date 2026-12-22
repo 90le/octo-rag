@@ -14,6 +14,7 @@ import (
 
 // OriginalFilter narrows one authorized KB without accepting a storage key.
 type OriginalFilter struct {
+	Batch      bool   `json:"batch"`
 	Folder     string `json:"folder"`
 	Source     string `json:"source"`
 	Version    string `json:"version"`
@@ -48,10 +49,12 @@ func (t *ListDocumentsTool) ForOriginals(ctx context.Context) *ListDocumentsTool
 		return t
 	}
 	t.catalog = catalog
-	t.description += " For published knowledge originals always pass original:{} or narrow with source, folder, version, knowledge_id or image_index. A reference authorizes no delivery. Clarify ambiguous matches, never recreate or claim a file was sent. For continue_in_verified_dm reply only 请在私聊继续. Never print opaque handles or infer names from them."
+	t.description += " For published knowledge originals always pass original:{} or narrow with source, folder, version, knowledge_id or image_index. For an entire explicit folder, set original:{folder:'exact folder',batch:true} without keyword, filters or pagination. " +
+		"A reference authorizes no delivery. Clarify ambiguous matches, never recreate or claim a file was sent. For continue_in_verified_dm reply only 请在私聊继续. Never print opaque handles or infer names from them."
 	t.schema = json.RawMessage(strings.Replace(string(t.schema), `"properties": {`, `"properties": {
  "original":{"type":"object","additionalProperties":false,"properties":{
  "folder":{"type":"string","description":"Exact relative folder"},
+ "batch":{"type":"boolean","description":"Select all approved original files under a single named folder and its descendants, grouping by the next directory"},
  "source":{"type":"string","description":"Source channel or exact reviewed source reference"},
  "version":{"type":"string","description":"Explicit published version or latest. Never guess from dates."},
  "knowledge_id":{"type":"string","description":"Only for an explicitly identified document, not to guess between candidates"},
@@ -138,6 +141,12 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 	}
 	if owner := t.searchTargets.GetTenantIDForKB(kbID); owner != 0 && owner != tenant {
 		return unavailable()
+	}
+	if filter.Batch {
+		if keyword != "" || filter != (OriginalFilter{Folder: filter.Folder, Batch: true}) {
+			return unavailable()
+		}
+		return t.locateBatch(ctx, kbID, filter.Folder)
 	}
 	var rows []originalCandidate
 	seen := map[string]bool{}

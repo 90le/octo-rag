@@ -268,6 +268,9 @@ func (a *Adapter) sendGeneratedFile(
 	}
 	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKey := hex.EncodeToString(fileKeyHash[:])
+	if key, ok := ctx.Value(batchObjectKey{}).(string); ok && key != "" {
+		fileKey = key
+	}
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 	journal := a.fileDeliveryStore()
 	if journal == nil {
