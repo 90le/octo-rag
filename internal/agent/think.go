@@ -348,7 +348,10 @@ func (e *AgentEngine) streamThinkingToEventBus(
 	runtimeNotice := strings.Join(runtimeNotices, "\n")
 	inputTokens := 0
 	if e.config.MaxContextTokens > 0 {
-		inputTokens = e.tokenEstimator.EstimateMessages(messages) + e.tokenEstimator.EstimateRuntimeNotice(runtimeNotice)
+		inputTokens = e.tokenEstimator.EstimateMessages(e.modelContext.EncodeMessages(messages)) + e.tokenEstimator.EstimateRuntimeNotice(runtimeNotice) + e.tokenEstimator.EstimateTools(tools)
+		if inputTokens+contextSafetyTokens >= e.config.MaxContextTokens {
+			return nil, errContextTooLarge
+		}
 	}
 	budget := e.clampCompletionBudgetToContext(inputTokens)
 	logger.Debugf(ctx, "[Agent][Thinking] Iteration-%d: temp=%.2f, tools=%d, thinking=%v, max_tokens=%d",

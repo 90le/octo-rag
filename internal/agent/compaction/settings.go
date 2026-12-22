@@ -26,6 +26,8 @@ const DefaultKeepRecentTokens = 20000
 
 // Settings configures when compaction runs and how much it keeps.
 type Settings struct {
+	// PreserveEvidence keeps user constraints and evidence verbatim across folds.
+	PreserveEvidence bool
 	// Enabled turns automatic compaction on. Disabled still allows an
 	// explicit overflow-recovery compaction, which is a repair, not a policy.
 	Enabled bool
@@ -93,6 +95,13 @@ func (s Settings) Threshold() int {
 		return 0
 	}
 	return max(s.MaxContextTokens-s.ReserveTokens, 1)
+}
+
+// NeedsCompaction anticipates overflow before exhausting the hard reserve.
+// A tiny window still relies on the original last-resort threshold.
+func (s Settings) NeedsCompaction(tokens int) bool {
+	threshold := s.Threshold()
+	return s.ShouldCompact(tokens) || (s.Enabled && threshold > 0 && tokens >= threshold-threshold/4 && tokens > s.KeepRecentTokens)
 }
 
 // ShouldCompact reports whether the current context has crossed the threshold.

@@ -12,6 +12,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// resolvedAgentWindow is evaluated on every new or resumed turn, after
+// selecting its own model. A restored preference cannot enlarge a window.
+func resolvedAgentWindow(configured, provider int) int {
+	if provider > 0 && configured > provider {
+		return provider
+	}
+	return types.AgentMaxContextTokens(configured, provider)
+}
+
 // Use only server-declared provider limits. Estimated prompt token counts,
 // agent preferences and guessed context windows are not safe reservations.
 func teamTokenBound(m *types.Model) int64 {
@@ -42,10 +51,14 @@ type (
 	fallbackClient      = chat.Chat
 	boundedTeamFallback struct {
 		fallbackClient
-		bound int64
-		rate  types.ModelRate
+		bound          int64
+		window, output int
+		rate           types.ModelRate
 	}
 )
+
+// TeamWindow reports the alternative's live, reauthorized provider limits.
+func (m boundedTeamFallback) TeamWindow() (int, int) { return m.window, m.output }
 
 // TeamModelRate carries the reauthorized alternate model's unit rates.
 func (m boundedTeamFallback) TeamModelRate() types.ModelRate { return m.rate }
@@ -112,7 +125,7 @@ func teamFallbacks(ctx context.Context, s *sessionService, id string, check func
 			if err != nil || client == nil || client.GetModelID() != next || !equivalentTeamModel(tenant, current, info) || info.ID != next || !b.Equal(info.UpdatedAt) || check(ctx) != nil {
 				return nil, collaboration.ErrScope
 			}
-			return boundedTeamFallback{fallbackClient: client, bound: teamTokenBound(info), rate: teamModelRate(info)}, nil
+			return boundedTeamFallback{fallbackClient: client, bound: teamTokenBound(info), rate: teamModelRate(info), window: info.Parameters.ContextWindow, output: info.Parameters.MaxOutputTokens}, nil
 		})
 	}
 	return result

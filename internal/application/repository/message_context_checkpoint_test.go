@@ -37,6 +37,12 @@ func TestGetLatestContextCheckpointReturnsTheNewestInTheSession(t *testing.T) {
 	require.Equal(t, "through two", got.ContextCheckpoint.Summary)
 	require.True(t, got.CreatedAt.Equal(base.Add(time.Minute)))
 
+	// A delayed fallback must not overwrite an already committed summary.
+	require.Error(t, repo.UpdateMessageContextCheckpoint(ctx, "s1", "a2", &types.ContextCheckpoint{Summary: "late archive", Degraded: true}))
+	preserved, err := repo.GetLatestContextCheckpoint(ctx, "s1")
+	require.NoError(t, err)
+	require.Equal(t, "through two", preserved.ContextCheckpoint.Summary)
+
 	// A deleted turn takes its checkpoint with it.
 	require.NoError(t, repo.DeleteMessage(ctx, "s1", "a2"))
 	got, err = repo.GetLatestContextCheckpoint(ctx, "s1")

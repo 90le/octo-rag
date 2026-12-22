@@ -13,6 +13,25 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+var errContextTooLarge = errors.New("context cannot safely fit the model window; narrow the request or start a new turn")
+
+// SetContextGuard binds a live authority check, separate from the tool
+// execution guard which also marks tools as started.
+func (e *AgentEngine) SetContextGuard(check func(context.Context) error) { e.contextGuard = check }
+
+func (e *AgentEngine) recheckContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.contextFailure != nil {
+		return e.contextFailure
+	}
+	if e.contextGuard != nil {
+		return e.contextGuard(ctx)
+	}
+	return nil
+}
+
 // SetModelBudget binds only the model selected and approved by the server.
 // A planner shares the budget but is not itself the entry.
 func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
@@ -67,6 +86,12 @@ func (e *AgentEngine) summaryModel() chat.Chat {
 // call. Do not route them through the planner's fallback or retry loop.
 func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, error) {
 	e := m.engine
+	if err := e.recheckContext(ctx); err != nil {
+		return nil, err
+	}
+	if e.config != nil && e.config.MaxContextTokens > 0 && opts != nil && e.tokenEstimator.EstimateMessages(messages)+max(opts.MaxTokens, opts.MaxCompletionTokens) > e.config.MaxContextTokens {
+		return nil, errContextTooLarge
+	}
 	budget := e.modelBudget
 	// Summaries spend the shared ceiling, but never a business iteration.
 	model := e.chatModel
@@ -121,6 +146,45 @@ func (e *AgentEngine) StandaloneUsage() *types.CollaborationUsage {
 	return e.standaloneMeter.Snapshot()
 }
 
+// A fallback is admitted after validating its own tool and vision contract.
+// Keep a narrower configured safety ceiling. Do not use the previous
+// provider's usage or its scale as a predictor for the new model.
+func (e *AgentEngine) rebindWindow(model chat.Chat, messages []chat.Message, opts *chat.ChatOptions) error {
+	limits, ok := model.(interface{ TeamWindow() (int, int) })
+	if !ok || e.config == nil {
+		return nil
+	}
+	window, output := limits.TeamWindow()
+	if window <= 0 || output <= 0 {
+		return collaboration.ErrScope
+	}
+	cfg := *e.config
+	if cfg.MaxContextTokens <= 0 || cfg.MaxContextTokens > window {
+		cfg.MaxContextTokens = window
+	}
+	cfg.ModelMaxOutputTokens = output
+	e.config = &cfg
+	e.lastUsage = types.TokenUsage{}
+	e.lastSentMsgCount = 0
+	e.compactionExhaustedAt = 0
+	e.calibration = tokenCalibration{}
+	e.tokenEstimator.SetScale(1)
+	e.contextGeneration.Add(1)
+	e.resetCompactor()
+	tokens := e.tokenEstimator.EstimateMessages(messages)
+	reserve := e.getCompletionTokenBudget()
+	if opts != nil {
+		tokens += e.tokenEstimator.EstimateTools(opts.Tools) + e.tokenEstimator.EstimateRuntimeNotice(opts.RuntimeNotice)
+		if n := max(opts.MaxTokens, opts.MaxCompletionTokens); n > 0 {
+			reserve = n
+		}
+	}
+	if tokens+reserve+contextSafetyTokens > cfg.MaxContextTokens || reserve > output {
+		return errContextTooLarge
+	}
+	return nil
+}
+
 type businessRetryKey struct{}
 
 func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry, summary, retry bool) (int, error) {
@@ -152,6 +216,14 @@ func (e *AgentEngine) teamIterationLimit() int {
 // Only the first stream can retry, and only before accepting a channel.
 // Once a stream has opened, output or a tool action may have escaped.
 func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, int, error) {
+	if e.contextFailure != nil {
+		return nil, 0, e.contextFailure
+	}
+	if e.contextRewrites > 0 {
+		if err := e.recheckContext(ctx); err != nil {
+			return nil, 0, err
+		}
+	}
 	if e.modelBudget == nil {
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
 		return ch, 0, err
@@ -212,6 +284,9 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 			if checkErr != nil || model == nil {
 				return nil, 0, collaboration.ErrScope
 			}
+			if err := e.recheckContext(ctx); err != nil {
+				return nil, 0, err
+			}
 			// A replacement never inherits the original provider's bound.
 			if e.config != nil {
 				cfg := *e.config
@@ -220,6 +295,9 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 				e.config = &cfg
 			}
 			e.chatModel = model
+			if err := e.rebindWindow(model, messages, opts); err != nil {
+				return nil, 0, err
+			}
 			continue
 		}
 		select {

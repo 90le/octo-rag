@@ -318,7 +318,12 @@ func (r *historyReplay) messages(t *agentHistoryTurn) []chat.Message {
 		policy.retry = false
 	}
 	msgs := policy.turnMessages(users, assistant)
+	// A verified historical answer may still contain protected knowledge
+	// after its intermediate steps have been stripped. Keep it scoped to
+	// this authorized replay instead of persisting a source-less summary.
+	scoped := len(assistant.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(assistant.AgentSteps)
 	for i := range msgs {
+		msgs[i].NoCheckpoint = scoped
 		msgs[i].TurnID = id
 	}
 	sent := agent.HistoryAsSent(msgs, r.retainRetrievalHistory)

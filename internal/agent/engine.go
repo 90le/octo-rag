@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -40,6 +41,10 @@ const langfuseQueryPreview = 2000
 // engine therefore does not maintain its own cache, system-prompt store, or
 // cross-turn buffer.
 type AgentEngine struct {
+	// Rechecked before and after summarization, never restored from a prompt.
+	contextGuard         func(context.Context) error
+	contextFailure       error
+	contextGeneration    atomic.Uint64
 	standaloneMeter      collaboration.StandaloneMeter
 	modelFallbacks       []TeamFallback
 	modelBudget          *collaboration.ModelBudget
@@ -159,16 +164,16 @@ func NewAgentEngine(
 		modelContext:         modelcontext.NewRegistry(config.CitationsEnabled()),
 	}
 
-	engine.compactor = compaction.New(engine.summaryModel(), tokenEst, compaction.Settings{
-		Enabled:          true,
-		MaxContextTokens: config.MaxContextTokens,
-		ReserveTokens:    engine.contextReserveTokens(),
-		KeepRecentTokens: config.CompactionKeepRecentTokens,
-		MaxSummaryTokens: engine.getCompletionTokenBudget(),
-		StallTimeout:     engine.getLLMStallTimeout(),
-	})
-
+	engine.resetCompactor()
 	return engine
+}
+
+func (e *AgentEngine) resetCompactor() {
+	e.compactor = compaction.New(e.summaryModel(), e.tokenEstimator, compaction.Settings{
+		Enabled: true, PreserveEvidence: true, MaxContextTokens: e.config.MaxContextTokens,
+		ReserveTokens: e.contextReserveTokens(), KeepRecentTokens: e.config.CompactionKeepRecentTokens,
+		MaxSummaryTokens: e.getCompletionTokenBudget(), StallTimeout: e.getLLMStallTimeout(),
+	})
 }
 
 // SetQuestionOrigin records the knowledge source of a suggested question the
@@ -354,10 +359,8 @@ func (e *AgentEngine) GetSkillsManager() *skills.Manager {
 //   - When API usage from a previous round is available, that number is the
 //     baseline (the provider already billed tools + system + history) and only
 //     the messages appended since then are BPE-estimated.
-//   - Otherwise it is a pure message-size estimate. Tool schemas are NOT
-//     added here. Adding 232 tool schemas (~105k) to a 12k conversation made
-//     every round look over the 111k threshold even after a successful
-//     compaction.
+//   - Otherwise estimate messages only. prepareRoundContext compares this
+//     with the complete request; it does not add schemas twice to usage.
 //
 // The baseline already contains the assistant reply, as the `output` half of
 // the round that produced it. So the delta must start *after* that reply.
@@ -861,14 +864,16 @@ loop:
 // delegated results, the wrap-up nudge and background notices are present.
 // Reserve their space when trimming tool output without changing cut points.
 func (e *AgentEngine) prepareRoundContext(
-	ctx context.Context, messages *[]chat.Message, historyLength, round int, notice string,
+	ctx context.Context, messages *[]chat.Message, historyLength, round int, notice string, activeTools ...chat.Tool,
 ) int {
 	history, tail := (*messages)[:historyLength:historyLength], (*messages)[historyLength:]
 	protected := e.tokenEstimator.EstimateRuntimeNotice(notice)
 	for i := range tail {
 		protected += e.tokenEstimator.EstimateMessage(&tail[i])
 	}
-	total := e.estimateCurrentTokens(history) + protected
+	schemas := e.tokenEstimator.EstimateTools(activeTools)
+	total := max(e.estimateCurrentTokens(history), e.tokenEstimator.EstimateMessages(history)+schemas) + protected
+	protected += schemas
 	managed, changed := e.manageContextWindow(ctx, history, round, total, protected)
 	if changed {
 		total = e.tokenEstimator.EstimateMessages(managed) + protected
@@ -992,7 +997,7 @@ func (e *AgentEngine) runReActIteration(
 	// after the user's own messages.
 	e.injectBackground(ctx, state, messagesPtr, false)
 
-	currentTokens := e.prepareRoundContext(ctx, messagesPtr, historyLength, round, guards.pendingRuntimeNotice)
+	currentTokens := e.prepareRoundContext(ctx, messagesPtr, historyLength, round, guards.pendingRuntimeNotice, tools...)
 
 	logger.Infof(ctx, "[Agent][Round-%d/%s] Starting: %d messages, %d tools, est_tokens=%d",
 		round, e.maxIterationsDisplay(), len(*messagesPtr), len(tools), currentTokens)

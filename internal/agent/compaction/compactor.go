@@ -123,7 +123,50 @@ func (c *Compactor) Compact(
 		return nil, ErrNothingToCompact
 	}
 
+	var kept, all []evidenceLine
+	var historyEnd int
+	prior := prep.PreviousSummary
+	if c.settings.PreserveEvidence {
+		previous, plain, err := previousEvidence(prior)
+		if err != nil {
+			return nil, err
+		}
+		prep.PreviousSummary = plain
+		historyEnd = prep.FirstKeptIdx - len(prep.TurnPrefixMessages) - prep.OmittedTurnPrefix
+		kept, err = evidenceFor(previous, messages[:historyEnd], c.settings.KeepRecentTokens)
+		if err != nil {
+			return nil, err
+		}
+		all, err = evidenceFor(kept, messages[historyEnd:prep.FirstKeptIdx], c.settings.KeepRecentTokens)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = c.withEvidence("", all); err != nil {
+			return nil, err
+		}
+		// Do not propagate provider reasoning into new summaries or archives.
+		for _, part := range [][]chat.Message{prep.MessagesToSummarize, prep.TurnPrefixMessages} {
+			seen := make(map[string]bool)
+			for i := range part {
+				m := &part[i]
+				m.ReasoningContent = ""
+				// Only collapse identical scalar results within one authorized
+				// summarization request. Keep all tool protocol entries.
+				if m.Role != "tool" || len(m.Content) < 2048 || len(m.MultiContent) > 0 {
+					continue
+				}
+				if seen[m.Content] {
+					m.Content = "[Duplicate result; see the earlier identical content above.]"
+					continue
+				}
+				seen[m.Content] = true
+			}
+		}
+	}
 	history, historyDegraded := c.summarizeHistory(ctx, prep)
+	if c.settings.PreserveEvidence && !groundedSummary(history, prior, messages[:historyEnd]) {
+		history, historyDegraded = prep.PreviousSummary, true
+	}
 	// An interrupted turn must not advance the stored history checkpoint.
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -132,8 +175,41 @@ func (c *Compactor) Compact(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if c.settings.PreserveEvidence {
+		if !groundedSummary(summary, prior, messages[:prep.FirstKeptIdx]) {
+			summary, prefixDegraded = history, true
+		}
+		var err error
+		history, err = c.withEvidence(history, kept)
+		if err != nil {
+			return nil, err
+		}
+		summary, err = c.withEvidence(summary, all)
+		if err != nil {
+			return nil, err
+		}
+	}
 	summary += prep.fileOps.format()
 	compacted := Apply(messages, prep, summary)
+	cp := prep.checkpoint(history, historyDegraded)
+	if c.settings.PreserveEvidence {
+		// Checkpoints cover complete turns only. The summary fed to the
+		// next fold also covers the live prefix, which can carry different
+		// access restrictions. Propagate the union across every fold.
+		start := historyStart(messages)
+		if cp != nil && !reusableHistory(messages[start:historyEnd], cp.Summary) {
+			cp = c.writeReceiptCheckpoint(messages[start:historyEnd], cp.TurnID)
+		}
+		compacted[start].NoCheckpoint = !reusableHistory(messages[start:prep.FirstKeptIdx], summary)
+		if historyDegraded || prefixDegraded {
+			// A failed draft, even with the correct previous prose, cannot
+			// stand in for new material absent from the evidence index.
+			// Returning the original input prevents both cursor advances
+			// and preserves ordinary prose that has no recognized fields.
+			cp = nil
+			compacted = messages
+		}
+	}
 
 	return &Result{
 		Messages:       compacted,
@@ -145,7 +221,7 @@ func (c *Compactor) Compact(
 		MessagesAfter:  len(compacted),
 		Degraded:       historyDegraded || prefixDegraded,
 		SplitTurn:      prep.IsSplitTurn,
-		Checkpoint:     prep.checkpoint(history, historyDegraded),
+		Checkpoint:     cp,
 		Omitted:        prep.OmittedHistory + prep.OmittedTurnPrefix,
 	}, nil
 }

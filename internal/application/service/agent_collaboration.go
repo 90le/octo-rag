@@ -368,6 +368,13 @@ func (s *AgentCollaboration) attach(
 				return s.guardDelegatedMCPCall(ctx, b, serviceID, toolName, args)
 			},
 		)
+		engine.SetContextGuard(func(ctx context.Context) error {
+			if err := b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
+				return err
+			}
+			_, err := s.workerContext(ctx, b.Scope)
+			return err
+		})
 		registry.SetExecutionGuard(func(ctx context.Context, _ types.Tool) error {
 			return b.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner)
 		})
@@ -404,6 +411,22 @@ func (s *AgentCollaboration) attach(
 				}
 			}
 		}
+		engine.SetContextGuard(func(call context.Context) error {
+			if err := b.Runtime.CheckOwner(call, *b.Child); err != nil {
+				return err
+			}
+			fresh, err := s.workerContext(call, b.Scope)
+			if err != nil {
+				return err
+			}
+			if !types.CallerFromContext(fresh).Role.HasPermission(types.CallerFromContext(ctx).Role) {
+				return collaboration.ErrScope
+			}
+			if pinned.Limits != nil {
+				return s.recheckMember(fresh, &pinned)
+			}
+			return nil
+		})
 		// Workers may use arbitrary sandbox tools. Give mutations the same
 		// approval path as the parent's instead of refusing them.
 		for _, name := range registry.ListTools() {

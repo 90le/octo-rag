@@ -290,9 +290,8 @@ func toolDigest(tools []chat.Tool) [sha256.Size]byte {
 }
 
 // EstimateTools returns the token cost of the tool schemas sent with every
-// request. They are part of the prompt the provider bills. They are not part
-// of the compaction trigger, which estimates messages only; use this for
-// diagnostics and request-budget clamping, not for ShouldCompact.
+// request. Compare the full estimate with the last billed request rather
+// than adding this amount to a provider count which already includes tools.
 func (e *Estimator) EstimateTools(tools []chat.Tool) int {
 	if len(tools) == 0 {
 		return 0
