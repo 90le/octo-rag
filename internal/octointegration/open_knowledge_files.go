@@ -47,6 +47,9 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 	var docs []types.Knowledge
 	q := db.Model(&types.Knowledge{}).Select("id,tenant_id,knowledge_base_id,title,type,channel,parse_status,enable_status,file_name,file_path,file_hash,metadata,updated_at,octo_lifecycle,octo_content_revision").
 		Where("tenant_id = ? AND knowledge_base_id IN ? AND enable_status = ?", tenant, ids, "enabled")
+	if source == nil && len(prior) == 1 {
+		q = q.Where("id = ?", prior[0].KnowledgeID)
+	}
 	err := q.FindInBatches(&docs, 200, func(_ *gorm.DB, _ int) error {
 		keys := make([]string, 0, len(docs))
 		for _, k := range docs {
@@ -114,16 +117,70 @@ func openResourceDigest(ctx context.Context, tenant uint64, f OpenFile, res type
 		return "", nil
 	}
 	stream, _, err := source.GetKnowledgeFile(context.WithValue(ctx, types.TenantIDContextKey, tenant), f.KnowledgeID)
-	if err != nil || stream == nil {
-		return "", ctx.Err()
+	if err != nil {
+		return "", err
+	}
+	if stream == nil {
+		return "", io.ErrUnexpectedEOF
 	}
 	h := sha256.New()
 	size, readErr := io.Copy(h, io.LimitReader(stream, res.Size+1))
 	closeErr := stream.Close()
 	if readErr != nil || closeErr != nil || size != res.Size {
-		return "", ctx.Err()
+		if readErr != nil {
+			return "", readErr
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+		return "", io.ErrUnexpectedEOF
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type openFileRow struct {
+	TenantID       uint64
+	PolicyRevision string
+	OpenFile       `gorm:"embedded"`
+}
+
+func writeOpenFiles(tx *gorm.DB, tenant uint64, revision string, files []OpenFile) error {
+	table := "octo_open_knowledge_files"
+	if err := tx.Exec("DELETE FROM octo_open_knowledge_files WHERE tenant_id = ?", tenant).Error; err != nil {
+		return err
+	}
+	rows := make([]openFileRow, 0, len(files))
+	for _, file := range files {
+		rows = append(rows, openFileRow{tenant, revision, file})
+	}
+	if len(rows) > 0 {
+		return tx.Table(table).CreateInBatches(rows, 90).Error
+	}
+	return nil
+}
+
+// CheckOpenOriginal resolves one pinned object after the caller has verified
+// the live channel, employee, selected KB and document scope.
+func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, kbID, docID, resourceID string) (string, error) {
+	if tenant == 0 || revision == "" || kbID == "" || docID == "" || resourceID == "" {
+		return "", ErrInvalid
+	}
+	db := s.db.WithContext(ctx)
+	var approved OpenFile
+	if err := db.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?", tenant, revision, kbID, docID, resourceID).Take(&approved).Error; err != nil {
+		return "", err
+	}
+	if approved.SHA256 == "" {
+		return "", ErrInvalid
+	}
+	files, err := openFiles(db, tenant, []string{kbID}, nil, []OpenFile{approved})
+	if err != nil {
+		return "", err
+	}
+	if len(files) != 1 || files[0] != approved {
+		return "", ErrInvalid
+	}
+	return approved.SHA256, nil
 }
 
 // OpenScope is a runtime projection, never accepted from a client.
@@ -131,7 +188,6 @@ type OpenScope struct {
 	Channel      OpenChannel
 	Revision     string
 	KnowledgeIDs []string
-	Files        []OpenFile
 }
 
 // ResolveOpenScope returns nil for a legacy channel and fails closed for stale opt-ins.
@@ -154,31 +210,23 @@ func (s *Store) ResolveOpenScope(ctx context.Context, conn Connection, channelID
 		if ch.AgentID != agentID || ch.AccountID != conn.AccountID || ch.BotUID != bot || !state.Config.ConfirmFullFiles {
 			return nil, ErrInvalid
 		}
-		anchor, err := openAnchor(db, conn.TenantID, ch)
+		var cfg types.CustomAgentConfig
+		anchor, err := openAnchor(db, conn.TenantID, ch, &cfg)
 		if err != nil || anchor != state.Anchors[channelID] {
 			return nil, ErrInvalid
 		}
-		var a types.CustomAgent
-		if err := db.Select("config").Where("tenant_id = ? AND id = ?", conn.TenantID, agentID).Take(&a).Error; err != nil {
-			return nil, err
-		}
-		out := &OpenScope{Channel: ch, Revision: state.Config.Revision}
-		for _, kb := range state.Config.KnowledgeBaseIDs {
-			if a.Config.KBSelectionMode == "all" || (a.Config.KBSelectionMode == "selected" && slices.Contains(a.Config.KnowledgeBases, kb)) {
-				out.KnowledgeIDs = append(out.KnowledgeIDs, kb)
-			}
-		}
-		var prior []OpenFile
-		for _, f := range state.Files {
-			if slices.Contains(out.KnowledgeIDs, f.KnowledgeBaseID) {
-				prior = append(prior, f)
-			}
-		}
-		current, err := openFiles(db, conn.TenantID, out.KnowledgeIDs, nil, prior)
-		if err != nil || !slices.Equal(current, prior) || len(out.KnowledgeIDs) == 0 {
+		out := &OpenScope{Channel: ch, Revision: state.Config.Revision, KnowledgeIDs: openSelection(cfg, state.Config.KnowledgeBaseIDs)}
+		if len(out.KnowledgeIDs) == 0 {
 			return nil, ErrInvalid
 		}
-		out.Files = current
+		var current []string
+		if err := openLibraries(db, conn.TenantID).Where("id IN ?", out.KnowledgeIDs).Order("id").Pluck("id", &current).Error; err != nil {
+			return nil, err
+		}
+		if len(current) == 0 {
+			return nil, ErrInvalid
+		}
+		out.KnowledgeIDs = current
 		return out, nil
 	}
 	return nil, nil

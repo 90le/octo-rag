@@ -310,9 +310,8 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	var authorizedKnowledge *types.Knowledge
 	var authorizedRelation string
 	for _, owner := range owners {
-		if grants, scoped := types.IMOriginalsFromContext(ctx); scoped {
-			approved, ok := grants[owner.KnowledgeID]
-			if !ok || owner.Relation != types.ResourceRelationSourceFile || approved.ResourceID != res.ID {
+		if rev, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			if rev == "" || owner.Relation != types.ResourceRelationSourceFile {
 				continue
 			}
 		}
@@ -365,7 +364,7 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	}
 
 	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
-		if err := types.RecheckIMOriginal(ctx); err != nil {
+		if _, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -387,12 +386,13 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return out, nil
 	}
 
-	if grants, scoped := types.IMOriginalsFromContext(ctx); scoped {
-		if err := types.RecheckIMOriginal(ctx); err != nil {
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		hash, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID)
+		if err != nil {
 			return nil, err
 		}
 		sum := sha256.Sum256(data)
-		if grants[authorizedKnowledge.ID].SHA256 != hex.EncodeToString(sum[:]) {
+		if hash != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("published source digest mismatch")
 		}
 	}
@@ -422,8 +422,9 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			out.Width = cfg.Width
 			out.Height = cfg.Height
 		}
-		out.Caption, out.OCRText = r.lookup.LookupImageAnnotation(ctx, res.TenantID,
-			authorizedKnowledge.ID, canonicalRef)
+		if _, open := types.IMOriginalsFromContext(ctx); !open {
+			out.Caption, out.OCRText = r.lookup.LookupImageAnnotation(ctx, res.TenantID, authorizedKnowledge.ID, canonicalRef)
+		}
 	}
 
 	if stage && r.sandboxStore != nil && strings.TrimSpace(r.sessionID) != "" && strings.TrimSpace(r.inputDir) != "" {

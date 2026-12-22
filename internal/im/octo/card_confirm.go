@@ -303,7 +303,7 @@ func (a *Adapter) confirmationHandler(
 			},
 		)
 		ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
-		if scope.OpenOriginals != nil {
+		if scope.OpenOriginals != "" {
 			ctx = types.WithIMOriginals(ctx, scope.OpenOriginals)
 		}
 		result, err := a.business.Confirm(octobusiness.WithPrincipal(ctx, p), proposal.ID, cancel)

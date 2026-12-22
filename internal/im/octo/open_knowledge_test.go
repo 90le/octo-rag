@@ -25,7 +25,6 @@ func TestOpenKnowledgeRequiresVerifiedAudience(t *testing.T) {
 	scope := &octointegration.OpenScope{
 		Channel:      octointegration.OpenChannel{BotUID: "bot", EmployeeUIDs: []string{"alice", "bob"}, Private: true},
 		KnowledgeIDs: []string{"open"}, Revision: "v1",
-		Files: []octointegration.OpenFile{{KnowledgeID: "verified", ResourceID: "source", SHA256: "digest"}, {KnowledgeID: "text-only"}},
 	}
 	human := groupMember{UID: "alice", Robot: json.RawMessage("0")}
 	robot := groupMember{UID: "bot", Robot: json.RawMessage("1")}
@@ -47,7 +46,7 @@ func TestOpenKnowledgeRequiresVerifiedAudience(t *testing.T) {
 	applyOpen(result, scope)
 	require.Equal(t, []string{"open"}, result.KnowledgeBaseIDs)
 	require.Equal(t, "old:open:v1", result.Revision)
-	require.Equal(t, types.IMOriginals{"verified": {ResourceID: "source", SHA256: "digest"}}, result.OpenOriginals)
+	require.Equal(t, "v1", result.OpenOriginals)
 	require.False(t, result.AllowFileDelivery)
 	require.False(t, result.AllowSandboxShell)
 	require.Empty(t, result.ManageKnowledgeBaseIDs)
@@ -167,4 +166,15 @@ func TestOpenKnowledgeNativeAdmission(t *testing.T) {
 	dm.UserID = "other"
 	_, err = adapter.AuthorizeExecution(ctx, nil, dm)
 	require.ErrorIs(t, err, im.ErrScopeDenied)
+}
+
+func TestOpenKnowledgeSubareaRoster(t *testing.T) {
+	scope := &octointegration.OpenScope{Channel: octointegration.OpenChannel{EmployeeUIDs: []string{"employee", "elsewhere"}, BotUID: "bot"}}
+	parent := []groupMember{{UID: "employee", Robot: json.RawMessage("false")}, {UID: "bot", Robot: json.RawMessage("true")}}
+	require.True(t, validOpenThread(scope, parent, []groupMember{{UID: "employee"}, {UID: "bot"}}))
+	for _, bad := range [][]groupMember{
+		nil, {{UID: "employee"}, {UID: "elsewhere"}}, {{UID: "employee"}, {UID: "outside"}}, {{UID: "employee"}, {UID: "employee"}}, {{UID: "employee", Robot: json.RawMessage("true")}}, {{UID: "bot", Robot: json.RawMessage("false")}},
+	} {
+		require.False(t, validOpenThread(scope, parent, bad))
+	}
 }

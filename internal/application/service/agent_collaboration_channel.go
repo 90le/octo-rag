@@ -216,7 +216,7 @@ func (s *AgentCollaboration) attachChannel(
 	if _, open := types.IMOriginalsFromContext(ctx); open {
 		// Members receive the selected text scope only. Never inherit the
 		// parent's authority to read raw originals through a fresh background context.
-		live = types.WithIMOriginals(live, types.IMOriginals{})
+		live = types.WithIMOriginals(live, "")
 	}
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),

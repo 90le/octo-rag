@@ -283,11 +283,16 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 			return nil, im.ErrScopeDenied
 		}
 		if scope.Subarea != "" {
-			var childMembers []struct {
-				UID string `json:"uid"`
+			var childMembers []groupMember
+			var childOutput any = &childMembers
+			if open != nil {
+				childOutput = (*completeMembers)(&childMembers)
 			}
-			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); err != nil {
+			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, childOutput); err != nil {
 				return nil, membershipFailure(err, recheck)
+			}
+			if open != nil && !validOpenThread(open, members, childMembers) {
+				return nil, im.ErrScopeDenied
 			}
 			found := false
 			for _, member := range childMembers {

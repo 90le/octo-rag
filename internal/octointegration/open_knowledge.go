@@ -52,6 +52,9 @@ type openOption struct {
 }
 
 type openChannelOption struct {
+	Eligible  []string `json:"eligible_knowledge_base_ids"`
+	Effective []string `json:"effective_knowledge_base_ids"`
+	anchor    string
 	OpenChannel
 	Name   string       `json:"name"`
 	Scopes []openOption `json:"scopes"`
@@ -118,7 +121,18 @@ func openLibraries(db *gorm.DB, tenant uint64) *gorm.DB {
 	return db.Table("knowledge_bases").Where("tenant_id = ? AND deleted_at IS NULL AND is_temporary = ? AND type IN ?", tenant, false, []string{"", "document"})
 }
 
-func openAnchor(db *gorm.DB, tenant uint64, ch OpenChannel) (string, error) {
+func openSelection(a types.CustomAgentConfig, ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if a.KBSelectionMode == "all" || (a.KBSelectionMode == "selected" && slices.Contains(a.KnowledgeBases, id)) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func openAnchor(db *gorm.DB, tenant uint64, ch OpenChannel, cfg *types.CustomAgentConfig) (string, error) {
 	var conn Connection
 	if err := db.Where("tenant_id = ? AND account_id = ?", tenant, ch.AccountID).Take(&conn).Error; err != nil {
 		return "", err
@@ -134,10 +148,11 @@ func openAnchor(db *gorm.DB, tenant uint64, ch OpenChannel) (string, error) {
 	if a.Config.KBSelectionMode != "selected" && a.Config.KBSelectionMode != "all" {
 		return "", ErrInvalid
 	}
+	*cfg = a.Config
 	return digestOpen([]any{tenant, ch.ChannelID, ch.AgentID, ch.AccountID, ch.BotUID, conn.UpdatedAt.UTC().UnixMicro(), a.Config.KBSelectionMode, a.Config.KnowledgeBases}), nil
 }
 
-func openOptions(db *gorm.DB, tenant uint64) ([]openChannelOption, error) {
+func openOptions(db *gorm.DB, tenant uint64, libraries []openOption, selected OpenKnowledgeConfig) ([]openChannelOption, error) {
 	var rows []struct {
 		ID, AgentID, Name string
 		Credentials       types.JSON
@@ -163,13 +178,30 @@ func openOptions(db *gorm.DB, tenant uint64) ([]openChannelOption, error) {
 			continue
 		}
 		ch := OpenChannel{ChannelID: r.ID, AgentID: r.AgentID, AccountID: account, BotUID: bot}
-		if _, err := openAnchor(db, tenant, ch); err != nil {
+		var cfg types.CustomAgentConfig
+		anchor, err := openAnchor(db, tenant, ch, &cfg)
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrIdentityUnverified) || errors.Is(err, ErrInvalid) {
 				continue
 			}
 			return nil, err
 		}
-		opt := openChannelOption{OpenChannel: ch, Name: r.Name}
+		opt := openChannelOption{OpenChannel: ch, Name: r.Name, anchor: anchor}
+		available := make([]string, 0, len(libraries))
+		for _, l := range libraries {
+			available = append(available, l.ID)
+		}
+		opt.Eligible = openSelection(cfg, available)
+		opt.Effective = []string{}
+		if slices.ContainsFunc(selected.Channels, func(s OpenChannel) bool {
+			return s.ChannelID == ch.ChannelID && s.AgentID == ch.AgentID && s.AccountID == ch.AccountID && s.BotUID == ch.BotUID
+		}) {
+			for _, id := range opt.Eligible {
+				if slices.Contains(selected.KnowledgeBaseIDs, id) {
+					opt.Effective = append(opt.Effective, id)
+				}
+			}
+		}
 		if err := db.Model(&Scope{}).Select("id, display_name AS name").Where("tenant_id = ? AND account_id = ? AND verified_at IS NOT NULL AND name_source = ? AND sync_status = ? AND member_questions_enabled = ?", tenant, account, "octo", "verified", true).Order("id").Scan(&opt.Scopes).Error; err != nil {
 			return nil, err
 		}
@@ -191,7 +223,7 @@ func prepareOpen(db *gorm.DB, tenant uint64, in OpenKnowledgeConfig, options []o
 		i := slices.IndexFunc(options, func(opt openChannelOption) bool {
 			return opt.ChannelID == ch.ChannelID && opt.AgentID == ch.AgentID && opt.AccountID == ch.AccountID && opt.BotUID == ch.BotUID
 		})
-		if i < 0 {
+		if i < 0 || len(options[i].Effective) == 0 {
 			return openSnapshot{}, ErrInvalid
 		}
 		for _, id := range ch.ScopeIDs {
@@ -199,11 +231,7 @@ func prepareOpen(db *gorm.DB, tenant uint64, in OpenKnowledgeConfig, options []o
 				return openSnapshot{}, ErrInvalid
 			}
 		}
-		anchor, err := openAnchor(db, tenant, ch)
-		if err != nil {
-			return openSnapshot{}, err
-		}
-		state.Anchors[ch.ChannelID] = anchor
+		state.Anchors[ch.ChannelID] = options[i].anchor
 	}
 	var err error
 	state.Files, err = openFiles(db, tenant, in.KnowledgeBaseIDs, source, nil)
@@ -223,12 +251,20 @@ func (s *Store) OpenConfiguration(ctx context.Context, tenant uint64, in *OpenKn
 			return err
 		}
 		out.OpenKnowledgeConfig = current.Config
-		out.Files = current.Files
-		out.AvailableChannels, err = openOptions(db, tenant)
-		if err != nil {
-			return err
+		if in == nil && current.Config.Revision != "" {
+			if err = db.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ?", tenant, current.Config.Revision).Order("knowledge_id").Find(&out.Files).Error; err != nil {
+				return err
+			}
 		}
 		if err := openLibraries(db, tenant).Select("id, name").Order("id").Scan(&out.AvailableLibraries).Error; err != nil {
+			return err
+		}
+		requested := current.Config
+		if in != nil {
+			requested = *in
+		}
+		out.AvailableChannels, err = openOptions(db, tenant, out.AvailableLibraries, requested)
+		if err != nil {
 			return err
 		}
 		if in == nil {
@@ -251,6 +287,7 @@ func (s *Store) OpenConfiguration(ctx context.Context, tenant uint64, in *OpenKn
 			return errStalePreview
 		}
 		state.Config.Revision = uuid.NewString()
+		state.Files = nil
 		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
@@ -270,6 +307,9 @@ func (s *Store) OpenConfiguration(ctx context.Context, tenant uint64, in *OpenKn
 					return errStalePreview
 				}
 			}
+			if err := writeOpenFiles(db, tenant, row.Revision, out.Files); err != nil {
+				return err
+			}
 			if err = db.Table("octo_connections").Where("tenant_id = ?", tenant).UpdateColumn("open_knowledge_revision", "").Error; err != nil {
 				return err
 			}
@@ -284,7 +324,7 @@ func (s *Store) OpenConfiguration(ctx context.Context, tenant uint64, in *OpenKn
 			}
 			out.OpenKnowledgeConfig = state.Config
 			return audit(db, ctx, tenant, row.Revision, "octo.open_knowledge.updated", map[string]any{
-				"libraries": len(state.Config.KnowledgeBaseIDs), "channels": len(state.Config.Channels), "entries": len(state.Files),
+				"libraries": len(state.Config.KnowledgeBaseIDs), "channels": len(state.Config.Channels), "entries": len(out.Files),
 			})
 		})
 	}()

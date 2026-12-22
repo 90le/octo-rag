@@ -400,20 +400,26 @@ func TestKBResourceReaderAuthorizationStagingAndQuota(t *testing.T) {
 
 	t.Run("open originals are version bound", func(t *testing.T) {
 		digest := sha256.Sum256(fSvc.files["local://quote.xlsx"])
-		original := types.IMOriginal{ResourceID: "r-xls", SHA256: hex.EncodeToString(digest[:])}
-		open := types.WithIMOriginals(ctx, types.IMOriginals{"k-allowed": original})
+		original := hex.EncodeToString(digest[:])
+		open := types.WithIMOriginals(ctx, "v1")
 		_, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
 		require.Error(t, err, "without live authorization")
 		calls := 0
-		open = types.WithIMOriginalCheck(open, func(context.Context) error { calls++; return nil })
+		open = types.WithIMOriginalCheck(open, func(_ context.Context, kb, id, res string) (string, error) {
+			calls++
+			require.Equal(t, "r-xls", res)
+			require.Equal(t, "k-allowed", id)
+			require.Equal(t, "kb-allowed", kb)
+			return original, nil
+		})
 		result, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
 		require.NoError(t, err)
 		require.Equal(t, fSvc.files["local://quote.xlsx"], result.Data)
 		require.Equal(t, 2, calls)
 		_, err = reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleImg), true)
 		require.Error(t, err, "old extracted image is not an approved original")
-		original.SHA256 = "stale"
-		stale := types.WithIMOriginals(open, types.IMOriginals{"k-allowed": original})
+		original = "stale"
+		stale := open
 		_, err = reader.ReadKnowledgeResource(stale, types.BuildResourcePath(handleXLSX), true)
 		require.Error(t, err)
 		require.Empty(t, store.written)

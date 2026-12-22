@@ -6,7 +6,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
-	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type completeMembers []groupMember
@@ -48,10 +47,31 @@ func applyOpen(scope *im.ExecutionScope, open *octointegration.OpenScope) {
 	}
 	scope.KnowledgeBaseIDs = slices.Clone(open.KnowledgeIDs)
 	scope.Revision += ":open:" + open.Revision
-	scope.OpenOriginals = types.IMOriginals{}
-	for _, f := range open.Files {
-		if f.ResourceID != "" && f.SHA256 != "" {
-			scope.OpenOriginals[f.KnowledgeID] = types.IMOriginal{ResourceID: f.ResourceID, SHA256: f.SHA256}
+	scope.OpenOriginals = open.Revision
+}
+
+// validOpenThread requires every subarea member to be in the already verified
+// parent roster. The native thread endpoint can omit the robot flag.
+func validOpenThread(open *octointegration.OpenScope, parent, thread []groupMember) bool {
+	group := map[string]bool{}
+	for _, member := range parent {
+		group[member.UID] = true
+	}
+	seen := map[string]bool{}
+	for _, m := range thread {
+		if !group[m.UID] || seen[m.UID] || m.UID == "" {
+			return false
+		}
+		seen[m.UID] = true
+		if m.UID == open.Channel.BotUID {
+			if len(m.Robot) > 0 && !flag(m.Robot) {
+				return false
+			}
+			continue
+		}
+		if !slices.Contains(open.Channel.EmployeeUIDs, m.UID) || (len(m.Robot) > 0 && string(m.Robot) != "false" && string(m.Robot) != "0") {
+			return false
 		}
 	}
+	return len(seen) > 0
 }

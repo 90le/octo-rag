@@ -263,6 +263,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		First(&conn).Error; err != nil {
 		return out, err
 	}
+	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
 	open, err := octointegration.NewStore(s.db).ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
 	if err != nil {
@@ -278,14 +279,14 @@ func (s *Service) previewOctoPrivatePolicy(
 	case len(p.KnowledgeIDs) == 0 &&
 		(p.needsVerifiedCreator() || (p.Mode == octoPrivateList && len(p.AllowedUIDs) > 0)):
 		out.Problem = "no_knowledge"
-	case p.Mode != octoPrivateDisabled && len(p.KnowledgeIDs) > 0:
+	case len(originalPolicy.KnowledgeIDs) > 0 && (p.Mode != octoPrivateDisabled || open != nil):
 		var count int64
 		if err := s.db.WithContext(ctx).Table("knowledge_bases").
-			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, p.KnowledgeIDs).
+			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, originalPolicy.KnowledgeIDs).
 			Count(&count).Error; err != nil {
 			return out, err
 		}
-		if count != int64(len(p.KnowledgeIDs)) {
+		if count != int64(len(originalPolicy.KnowledgeIDs)) {
 			out.Problem = "invalid_knowledge"
 		}
 	}
@@ -307,7 +308,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, nil
 	}
 	// Only the digest leaves the server; neither credentials nor ciphertext do.
-	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, p, conn.OpenKnowledgeRevision}
+	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, originalPolicy, p, conn.OpenKnowledgeRevision}
 	if current != nil {
 		stamp = append(stamp, current.ID, current.UpdatedAt, current.Credentials)
 	}

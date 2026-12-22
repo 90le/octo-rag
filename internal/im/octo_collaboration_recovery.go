@@ -114,7 +114,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
-	if scope.OpenOriginals != nil {
+	if scope.OpenOriginals != "" {
 		ctx = types.WithIMOriginals(ctx, scope.OpenOriginals)
 		if binding != nil {
 			ctx = types.WithIMOriginalCheck(ctx, binding.checkOpenOriginal)

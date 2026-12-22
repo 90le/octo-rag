@@ -5,40 +5,32 @@ import (
 	"errors"
 )
 
-// IMOriginal pins a source object to its approved bytes.
-type IMOriginal struct {
-	ResourceID string
-	SHA256     string
-}
 type (
-	// IMOriginals is keyed by knowledge ID. An empty map means text only.
-	IMOriginals    map[string]IMOriginal
-	imOriginalsKey struct{}
+	imOpenRevisionKey  struct{}
+	imOriginalCheckKey struct{}
 )
 
-// WithIMOriginals attaches the open scope to the current turn.
-func WithIMOriginals(ctx context.Context, allowed IMOriginals) context.Context {
-	return context.WithValue(ctx, imOriginalsKey{}, allowed)
+// WithIMOriginals records the approved release. Empty means text only.
+func WithIMOriginals(ctx context.Context, revision string) context.Context {
+	return context.WithValue(ctx, imOpenRevisionKey{}, revision)
 }
 
-type imOriginalCheckKey struct{}
+// IMOriginalsFromContext distinguishes text-only from legacy authorization.
+func IMOriginalsFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(imOpenRevisionKey{}).(string)
+	return v, ok
+}
 
 // WithIMOriginalCheck binds the live turn authority to this context.
-func WithIMOriginalCheck(ctx context.Context, check func(context.Context) error) context.Context {
+func WithIMOriginalCheck(ctx context.Context, check func(context.Context, string, string, string) (string, error)) context.Context {
 	return context.WithValue(ctx, imOriginalCheckKey{}, check)
 }
 
-// RecheckIMOriginal requires a fresh membership and permission decision.
-func RecheckIMOriginal(ctx context.Context) error {
-	check, _ := ctx.Value(imOriginalCheckKey{}).(func(context.Context) error)
+// RecheckIMOriginal returns the current approved digest; a missing authorizer denies access.
+func RecheckIMOriginal(ctx context.Context, kbID, docID, resID string) (string, error) {
+	check, _ := ctx.Value(imOriginalCheckKey{}).(func(context.Context, string, string, string) (string, error))
 	if check == nil {
-		return errors.New("original source authorization unavailable")
+		return "", errors.New("original source authorization unavailable")
 	}
-	return check(ctx)
-}
-
-// IMOriginalsFromContext distinguishes a text-only scope from a legacy turn.
-func IMOriginalsFromContext(ctx context.Context) (IMOriginals, bool) {
-	v, ok := ctx.Value(imOriginalsKey{}).(IMOriginals)
-	return v, ok
+	return check(ctx, kbID, docID, resID)
 }

@@ -96,10 +96,21 @@ func TestOpenKnowledgePublicationSnapshot(t *testing.T) {
 	require.Nil(t, other)
 	private, err := resolve("", true)
 	require.NoError(t, err)
-	require.Equal(t, preview.Files, private.Files)
-	require.NoError(t, s.db.Exec("UPDATE knowledges SET octo_content_revision=1 WHERE id='file'").Error)
-	_, err = resolve("", true)
+	require.Equal(t, saved.Revision, private.Revision)
+	check := func() (string, error) { return s.CheckOpenOriginal(ctx, 1, private.Revision, "kb-a", "file", "src") }
+	digest, err := check()
+	require.NoError(t, err)
+	require.Equal(t, preview.Files[0].SHA256, digest)
+	loaded, err := s.OpenConfiguration(ctx, 1, nil, false, nil)
+	require.NoError(t, err)
+	require.Equal(t, preview.Files, loaded.Files)
+	_, err = s.CheckOpenOriginal(ctx, 1, private.Revision, "kb-a", "legacy", "src")
 	require.Error(t, err)
+	require.NoError(t, s.db.Exec("UPDATE knowledges SET octo_content_revision=1 WHERE id='file'").Error)
+	_, err = check()
+	require.Error(t, err)
+	_, err = resolve("", true)
+	require.NoError(t, err, "a changed original must not block other knowledge")
 	clear := OpenKnowledgeConfig{Revision: saved.Revision, Channels: []OpenChannel{}, KnowledgeBaseIDs: []string{}}
 	cleared, err := s.OpenConfiguration(ctx, 1, &clear, false, nil)
 	require.NoError(t, err)
@@ -137,4 +148,75 @@ func TestOpenKnowledgeRejectsForgedBindings(t *testing.T) {
 	require.NoError(t, s.db.Exec(`UPDATE custom_agents SET config='{"kb_selection_mode":"none"}'`).Error)
 	_, err := s.OpenConfiguration(t.Context(), 1, &base, false, nil)
 	require.Error(t, err)
+}
+
+func TestOpenKnowledgePreviewMatchesRuntimeIntersection(t *testing.T) {
+	s, in := openFixture(t)
+	ctx := t.Context()
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id) VALUES('another',1)").Error)
+	require.NoError(t, s.db.Exec(`UPDATE custom_agents SET config='{"kb_selection_mode":"selected","knowledge_bases":["kb-a"]}'`).Error)
+	for _, empty := range [][]string{{}, {"another"}} {
+		in.KnowledgeBaseIDs = empty
+		_, err := s.OpenConfiguration(ctx, 1, &in, false, openFixtureReader{})
+		require.Error(t, err)
+	}
+	in.KnowledgeBaseIDs = []string{"another", "kb-a"}
+	p, err := s.OpenConfiguration(ctx, 1, &in, false, openFixtureReader{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"kb-a"}, p.AvailableChannels[0].Eligible)
+	require.Equal(t, []string{"kb-a"}, p.AvailableChannels[0].Effective)
+	in.PreviewToken = p.PreviewToken
+	_, err = s.OpenConfiguration(ctx, 1, &in, true, openFixtureReader{})
+	require.NoError(t, err)
+	var conn Connection
+	require.NoError(t, s.db.First(&conn).Error)
+	live, err := s.ResolveOpenScope(ctx, conn, "channel", "alpha", "bot", "", true)
+	require.NoError(t, err)
+	require.Equal(t, p.AvailableChannels[0].Effective, live.KnowledgeIDs)
+	require.NoError(t, s.db.Exec(`UPDATE custom_agents SET config='{"kb_selection_mode":"all"}'`).Error)
+	_, err = s.ResolveOpenScope(ctx, conn, "channel", "alpha", "bot", "", true)
+	require.Error(t, err)
+}
+
+type failingOpenReader struct{}
+
+func (failingOpenReader) GetKnowledgeFile(context.Context, string) (io.ReadCloser, string, error) {
+	return nil, "", io.ErrUnexpectedEOF
+}
+
+func TestOpenKnowledgePublishAtomicAndRevocable(t *testing.T) {
+	s, in := openFixture(t)
+	ctx := t.Context()
+	_, err := s.OpenConfiguration(ctx, 1, &in, false, failingOpenReader{})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	proposal, err := s.OpenConfiguration(ctx, 1, &in, false, openFixtureReader{})
+	require.NoError(t, err)
+	in.PreviewToken = proposal.PreviewToken
+	published, err := s.OpenConfiguration(ctx, 1, &in, true, openFixtureReader{})
+	require.NoError(t, err)
+	check := func() (string, error) { return s.CheckOpenOriginal(ctx, 1, published.Revision, "kb-a", "file", "src") }
+	_, err = check()
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec("UPDATE resources SET expires_at=CURRENT_TIMESTAMP WHERE id='src'").Error)
+	_, err = check()
+	require.Error(t, err)
+	require.NoError(t, s.db.Exec("UPDATE resources SET expires_at=NULL WHERE id='src'").Error)
+	require.NoError(t, s.db.Exec("INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,enable_status,updated_at) VALUES ('new',1,'kb-a','file','enabled',CURRENT_TIMESTAMP)").Error)
+	_, err = check()
+	require.NoError(t, err, "unrelated new document cannot invalidate an existing source")
+	_, err = s.CheckOpenOriginal(ctx, 1, published.Revision, "kb-a", "new", "src")
+	require.Error(t, err)
+	clear := OpenKnowledgeConfig{Revision: published.Revision}
+	preview, err := s.OpenConfiguration(ctx, 1, &clear, false, nil)
+	require.NoError(t, err)
+	clear.PreviewToken = preview.PreviewToken
+	require.NoError(t, s.db.Migrator().DropTable(&types.AuditLog{}))
+	_, err = s.OpenConfiguration(ctx, 1, &clear, true, nil)
+	require.Error(t, err)
+	current, err := s.OpenConfiguration(ctx, 1, nil, false, nil)
+	require.NoError(t, err)
+	require.Equal(t, published.Revision, current.Revision)
+	require.Equal(t, published.Files, current.Files)
+	_, err = check()
+	require.NoError(t, err)
 }
