@@ -158,10 +158,15 @@ jobs:
           [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
           export OCTO_TEST_WORKSPACE_CORPUS="$PWD/.scratch/v140-fixtures"
           workspace_results="$RUNNER_TEMP/workspace-turn.jsonl"
-          go test -json -p 2 -tags sqlite_fts5 -run '^TestWorkspaceTurnIncrementalCost$' \
+          export OCTO_TEST_WORKSPACE_REPORT="$RUNNER_TEMP/workspace-cost.json"
+          go test -json -p 2 -tags sqlite_fts5 -run '^TestWorkspaceTurn(IncrementalCost|RestoreAndReconcile|FencesAndCleanup|QuotaAndStaleWriter)$' \
             -count=1 -timeout 10m ./internal/application/service | tee "$workspace_results"
-          jq -es 'any(.[]; .Action == "pass" and .Test == "TestWorkspaceTurnIncrementalCost")
-                  and all(.[]; .Action != "skip")' "$workspace_results"
+          for suffix in IncrementalCost RestoreAndReconcile FencesAndCleanup QuotaAndStaleWriter; do
+            jq -es --arg name "TestWorkspaceTurn$suffix" 'any(.[]; .Action == "pass" and .Test == $name)' "$workspace_results"
+          done
+          jq -es 'all(.[]; .Action != "skip")' "$workspace_results"
+          jq -e --arg digest "$manifest" '.sample_sha256 == $digest' "$OCTO_TEST_WORKSPACE_REPORT"
+          jq . "$OCTO_TEST_WORKSPACE_REPORT"
           manifest=$(sha256sum "$OCTO_TEST_WORKSPACE_CORPUS/manifest.json" | cut -d' ' -f1)
           [[ "$manifest" == "$(jq -r .v140.sample_sha256 docs/roadmap/octo-rag/progress.json)" ]]
           export OCTO_TEST_MANUAL_DIR="$RUNNER_TEMP/open-manual"
