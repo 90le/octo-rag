@@ -1,0 +1,192 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
+	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+	"gorm.io/gorm"
+)
+
+var (
+	// ErrWorkspaceConflict covers stale heads and reuse of an operation with different input.
+	ErrWorkspaceConflict = errors.New("workspace revision conflict")
+	// ErrWorkspaceUnavailable deliberately hides existence, authorization and storage details.
+	ErrWorkspaceUnavailable = errors.New("workspace revision unavailable")
+	// ErrWorkspaceManifest denotes invalid or incomplete server-prepared content.
+	ErrWorkspaceManifest = errors.New("invalid workspace manifest")
+	workspaceHash        = regexp.MustCompile("^[a-f0-9]{64}$")
+	workspaceDevice      = regexp.MustCompile("(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])([.]|$)")
+)
+
+// WorkspaceScope must come from the trusted session mapping. Generation changes
+// on rebinding, account changes, forks or session recreation, never a filename.
+type WorkspaceScope struct {
+	TenantID                                                                           uint64
+	ProjectID, SessionID, Subject, AgentID, Channel, Generation                        string
+	ConnectionID, BotID, BotGeneration, ConversationID, ConversationKind, SubchannelID string
+}
+
+func workspaceID(s string) bool {
+	return s != "" && len(s) <= 128 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func (s WorkspaceScope) valid() bool {
+	if s.TenantID == 0 || !workspaceID(s.ProjectID) || !workspaceID(s.SessionID) || !workspaceID(s.Subject) ||
+		!workspaceID(s.AgentID) || !workspaceID(s.Generation) {
+		return false
+	}
+	if s.Channel == "web" {
+		return s.ConnectionID == "" && s.BotID == "" && s.BotGeneration == "" && s.ConversationID == "" &&
+			s.ConversationKind == "" && s.SubchannelID == ""
+	}
+	if s.Channel != "im" || !workspaceID(s.ConnectionID) || !workspaceID(s.BotID) || !workspaceID(s.BotGeneration) ||
+		!workspaceID(s.ConversationID) {
+		return false
+	}
+	switch s.ConversationKind {
+	case "private", "group":
+		return s.SubchannelID == ""
+	case "subchannel":
+		return workspaceID(s.SubchannelID)
+	default:
+		return false
+	}
+}
+
+// WorkspaceRuntime pins identity only. No environment variables, receipts or authority.
+type WorkspaceRuntime struct {
+	SkillID, BundleSHA256, EnvironmentFingerprint, TemplateSHA256 string
+}
+
+// NewWorkspaceRuntime records the effective environment, not the caller's preferred template.
+func NewWorkspaceRuntime(id, bundle, template string, env skillruntime.Environment) WorkspaceRuntime {
+	return WorkspaceRuntime{SkillID: id, BundleSHA256: bundle, EnvironmentFingerprint: env.Fingerprint(), TemplateSHA256: template}
+}
+
+// WorkspaceFile references an immutable catalog object. Paths belong to the
+// revision. Changing a filename alone does not produce a new content version.
+type WorkspaceFile struct {
+	FileID, VersionID, Path, Kind, Resource, SHA256 string
+	Size                                            int64
+	Dependencies                                    map[string]string
+	Sources                                         []types.KnowledgeOriginalRef
+}
+
+// WorkspaceCommit is the complete desired tree. ExpectedRevision controls
+// concurrency; BaseRevision identifies the selected source (possibly older).
+type WorkspaceCommit struct {
+	OperationID, TurnID, Creator, BaseRevision, ExpectedRevision string
+	Runtime                                                      *WorkspaceRuntime
+	Files                                                        []WorkspaceFile
+}
+
+// WorkspaceDeliveryRef identifies the exact artifact proposed for association.
+// This input reaches the authorization callback only, never the revision body.
+type WorkspaceDeliveryRef struct {
+	MessageID     string
+	ArtifactIndex int
+	SHA256        string
+}
+
+// WorkspaceManifest is a snapshot; a restored base receives a new revision ID.
+type WorkspaceManifest struct {
+	Delivery *WorkspaceDeliveryRef `json:"-"`
+	WorkspaceCommit
+	RevisionID string
+	Sequence   int64
+	CreatedAt  time.Time
+}
+
+// WorkspaceAuthorizer is required even for retries. It must check live identity,
+// rights to every supplied resource and provenance, and the current write fence.
+// Use tx for DB reads; do not re-enter the pool while holding the project lock.
+type WorkspaceAuthorizer func(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, manifest *WorkspaceManifest) (WorkspaceDecision, error)
+
+func workspaceDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// WorkspaceVersionID includes explicit dependency versions and inherited sources.
+func WorkspaceVersionID(f WorkspaceFile) string {
+	f.Path, f.VersionID = "", ""
+	b, _ := json.Marshal(f)
+	return workspaceDigest(b)
+}
+
+func safeWorkspacePath(value string) bool {
+	if !fs.ValidPath(value) || len(value) > 1024 || !norm.NFC.IsNormalString(value) || strings.ContainsAny(value, "\\:*?\"<>|") ||
+		strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || workspaceDevice.MatchString(part) || strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {
+	if !workspaceID(c.OperationID) || !workspaceID(c.TurnID) || c.Creator != scope.Subject ||
+		(c.ExpectedRevision == "") != (c.BaseRevision == "") || len(c.Files) == 0 || len(c.Files) > 4096 {
+		return ErrWorkspaceManifest
+	}
+	if r := c.Runtime; r != nil && (!workspaceID(r.SkillID) || !workspaceHash.MatchString(r.BundleSHA256) ||
+		!workspaceHash.MatchString(r.EnvironmentFingerprint) || (r.TemplateSHA256 != "" && !workspaceHash.MatchString(r.TemplateSHA256))) {
+		return ErrWorkspaceManifest
+	}
+	versions := map[string]string{}
+	paths := map[string]bool{}
+	fold := cases.Fold()
+	for _, f := range c.Files {
+		_, valid := types.ParseResourcePath(f.Resource)
+		key := fold.String(f.Path)
+		if !valid || strings.TrimSpace(f.Resource) != f.Resource || !workspaceID(f.FileID) || !workspaceID(f.Kind) ||
+			versions[f.FileID] != "" || paths[key] || !safeWorkspacePath(f.Path) || f.Size < 0 || f.Size > 1<<40 ||
+			!workspaceHash.MatchString(f.SHA256) || f.VersionID != WorkspaceVersionID(f) {
+			return ErrWorkspaceManifest
+		}
+		paths[key] = true
+		versions[f.FileID] = f.VersionID
+		for _, src := range f.Sources {
+			if src.TenantID != scope.TenantID || !workspaceID(src.KnowledgeBaseID) || !workspaceID(src.KnowledgeID) ||
+				!workspaceID(src.PolicyRevision) || !workspaceID(src.SourceRevision) || !workspaceID(src.ResourceID) ||
+				!workspaceHash.MatchString(src.SHA256) || !workspaceHash.MatchString(src.SourceSHA256) || src.Size < 0 {
+				return ErrWorkspaceManifest
+			}
+		}
+	}
+	for _, f := range c.Files {
+		for fileID, version := range f.Dependencies {
+			if fileID == f.FileID || version == "" || versions[fileID] != version {
+				return ErrWorkspaceManifest
+			}
+		}
+		prefix := fold.String(f.Path)
+		for {
+			i := strings.LastIndex(prefix, "/")
+			if i < 0 {
+				break
+			}
+			prefix = prefix[:i]
+			if paths[prefix] {
+				return ErrWorkspaceManifest
+			}
+		}
+	}
+	return nil
+}

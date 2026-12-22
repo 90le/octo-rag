@@ -19,6 +19,7 @@ import (
 // 000063 knowledge multi-tags, 000093 browser authorization, 000103 message
 // artifacts.
 var versionedSQLiteTables = []string{
+	"octo_workspace_heads", "octo_workspace_revisions", "octo_workspace_claims", "octo_workspace_deliveries",
 	"local_source_spaces", "local_source_roots", "local_source_registry_state", "local_source_file_states",
 	"octo_knowledge_issues", "octo_knowledge_issue_events", "octo_knowledge_contacts", "octo_knowledge_proposals",
 	"octo_message_inbox", "octo_file_deliveries", "octo_scope_knowledge_grants",
@@ -124,7 +125,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 100
+const expectedSQLiteMigrationVersion = 101
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
