@@ -40,6 +40,7 @@ const langfuseQueryPreview = 2000
 // engine therefore does not maintain its own cache, system-prompt store, or
 // cross-turn buffer.
 type AgentEngine struct {
+	standaloneMeter      collaboration.StandaloneMeter
 	modelFallbacks       []TeamFallback
 	modelBudget          *collaboration.ModelBudget
 	modelBudgetEntry     bool
@@ -1008,7 +1009,11 @@ func (e *AgentEngine) runReActIteration(
 	e.lastSentMsgCount = len(*messagesPtr)
 	runtimeNotice := guards.pendingRuntimeNotice
 	guards.pendingRuntimeNotice = ""
-	resp, err := e.callLLMWithRetry(ctx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
+	attemptCtx := ctx
+	if guards.truncatedToolRetryPending {
+		attemptCtx = context.WithValue(ctx, businessRetryKey{}, true)
+	}
+	resp, err := e.callLLMWithRetry(attemptCtx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
 		guards.truncatedToolRetryPending, runtimeNotice)
 	if err != nil {
 		if guards.truncatedToolRetryPending && ctx.Err() == nil {
@@ -1035,7 +1040,7 @@ func (e *AgentEngine) runReActIteration(
 		*messagesPtr = e.forceCompaction(ctx, *messagesPtr, round)
 		e.lastSentMsgCount = len(*messagesPtr)
 		resp, err = e.callLLMWithRetry(
-			ctx,
+			context.WithValue(ctx, businessRetryKey{}, true),
 			messagesPtr,
 			tools,
 			state,
@@ -1408,6 +1413,7 @@ func (e *AgentEngine) runReActIteration(
 					KnowledgeRefs:           state.KnowledgeRefs,
 					CurrentRound:            state.CurrentRound + 1,
 					TurnUsage:               state.TurnUsage,
+					StandaloneUsage:         e.StandaloneUsage(),
 				}
 				intermediate := verdict.step
 				intermediate.IntermediateAnswer = true

@@ -22,6 +22,13 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 		return s.releaseChannel(t, true, cause)
 	}
 	return types.ChannelCollaborationControl{
+		ReadUsage: func(ctx context.Context) *types.CollaborationUsage {
+			g, err := s.Runtime.Store.Read(ctx, scope)
+			if err != nil || g.Scope != scope || !s.Runtime.IsLocal(g) {
+				return nil
+			}
+			return g.OwnerUsage()
+		},
 		Control: func(ctx context.Context, taskID, runID, action string, version int64) error {
 			if action != "pause" && action != "resume" && action != "retry" {
 				return collaboration.ErrInvalidControl

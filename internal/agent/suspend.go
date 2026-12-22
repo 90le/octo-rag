@@ -32,12 +32,13 @@ type CollaborationDelivery struct {
 // as the raw query and re-rendered on resume, and tool arguments are kept in
 // their decoded form.
 type RunSnapshot struct {
-	CollaborationDeliveries []CollaborationDelivery `json:"collaboration_deliveries,omitempty"`
-	CollaborationCursor     *int64                  `json:"collaboration_cursor,omitempty"`
-	MCPToolRefs             []string                `json:"mcp_tool_refs,omitempty"`
-	Version                 int                     `json:"version"`
-	CollaborationWait       bool                    `json:"collaboration_wait,omitempty"`
-	BetweenRounds           bool                    `json:"between_rounds,omitempty"`
+	StandaloneUsage         *types.CollaborationUsage `json:"standalone_usage,omitempty"`
+	CollaborationDeliveries []CollaborationDelivery   `json:"collaboration_deliveries,omitempty"`
+	CollaborationCursor     *int64                    `json:"collaboration_cursor,omitempty"`
+	MCPToolRefs             []string                  `json:"mcp_tool_refs,omitempty"`
+	Version                 int                       `json:"version"`
+	CollaborationWait       bool                      `json:"collaboration_wait,omitempty"`
+	BetweenRounds           bool                      `json:"between_rounds,omitempty"`
 	// Request is the caller's types.ResumableAgentRequest.
 	Request   json.RawMessage `json:"request,omitempty"`
 	Query     string          `json:"query"`
@@ -156,6 +157,7 @@ func (e *AgentEngine) SetRunMode(mode types.RunMode) {
 }
 
 func (e *AgentEngine) beginTurn(query string, imageURLs []string, state *types.AgentState) {
+	e.standaloneMeter.Restore(nil)
 	e.progress.mu.Lock()
 	defer e.progress.mu.Unlock()
 	e.progress.query, e.progress.imageURLs, e.progress.state = query, imageURLs, state
@@ -289,6 +291,7 @@ func (e *AgentEngine) snapshot(blocked int) (*RunSnapshot, error) {
 		KnowledgeRefs:           append([]*types.SearchResult(nil), p.state.KnowledgeRefs...),
 		CurrentRound:            p.state.CurrentRound,
 		TurnUsage:               p.state.TurnUsage,
+		StandaloneUsage:         e.StandaloneUsage(),
 		PendingRound:            PendingRound{Step: step, Calls: calls, BlockedIndex: blocked},
 	}, nil
 }
