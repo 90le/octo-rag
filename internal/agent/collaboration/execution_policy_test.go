@@ -106,10 +106,11 @@ func TestRootPolicyAtomicFinalSlotAndUnknownUsage(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			id, e := b.ReserveBound(ctx, "fallback", true, 10)
-			if e == nil {
+			switch e {
+			case nil:
 				success.Add(1)
 				b.Settle(id, &types.TokenUsage{TotalTokens: 1})
-			} else if e == ErrModelBudget {
+			case ErrModelBudget:
 				denied.Add(1)
 			}
 		}()
