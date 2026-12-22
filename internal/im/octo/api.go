@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -98,6 +99,20 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 			return nil
 		}
 		return errors.New("empty Octo API response")
+	}
+	if roster, strict := out.(*completeMembers); strict {
+		// The native members endpoint returns one complete raw array. An
+		// envelope or partial response requires a separate completeness proof.
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Link") != "" || resp.Header.Get("Content-Range") != "" || resp.Header.Get("X-Next-Page") != "" || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+			return errors.New("incomplete member response")
+		}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return errors.New("invalid member list")
+		}
+		if total := resp.Header.Get("X-Total-Count"); total != "" && total != strconv.Itoa(len(*roster)) {
+			return errors.New("incomplete member count")
+		}
+		return nil
 	}
 	var envelope map[string]json.RawMessage
 	if !json.Valid(raw) {

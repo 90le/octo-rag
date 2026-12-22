@@ -96,6 +96,11 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 	return &fresh, nil
 }
 
+func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context) error {
+	_, err := b.recheck(ctx)
+	return err
+}
+
 type liveOctoChannelKey struct{}
 
 // IsLiveOctoRecheck recognizes only the exact row just selected by recheck.

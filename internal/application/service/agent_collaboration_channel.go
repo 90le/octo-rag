@@ -213,6 +213,11 @@ func (s *AgentCollaboration) attachChannel(
 		}
 	}
 	live, cancel := context.WithCancel(context.Background())
+	if _, open := types.IMOriginalsFromContext(ctx); open {
+		// Members receive the selected text scope only. Never inherit the
+		// parent's authority to read raw originals through a fresh background context.
+		live = types.WithIMOriginals(live, types.IMOriginals{})
+	}
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
 		workers: workers, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),

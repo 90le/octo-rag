@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -308,6 +310,12 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	var authorizedKnowledge *types.Knowledge
 	var authorizedRelation string
 	for _, owner := range owners {
+		if grants, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			approved, ok := grants[owner.KnowledgeID]
+			if !ok || owner.Relation != types.ResourceRelationSourceFile || approved.ResourceID != res.ID {
+				continue
+			}
+		}
 		k, kErr := r.knowledgeService.GetKnowledgeByIDOnly(ownerCtx, owner.KnowledgeID)
 		if kErr != nil || k == nil || k.TenantID != res.TenantID {
 			continue
@@ -356,6 +364,11 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return out, nil
 	}
 
+	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if err := types.RecheckIMOriginal(ctx); err != nil {
+			return nil, err
+		}
+	}
 	reader, err := r.fileService.GetFile(ownerCtx, res.PhysicalPath)
 	if err != nil {
 		return nil, fmt.Errorf("read knowledge resource bytes: %w", err)
@@ -374,6 +387,15 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return out, nil
 	}
 
+	if grants, scoped := types.IMOriginalsFromContext(ctx); scoped {
+		if err := types.RecheckIMOriginal(ctx); err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		if grants[authorizedKnowledge.ID].SHA256 != hex.EncodeToString(sum[:]) {
+			return nil, errors.New("published source digest mismatch")
+		}
+	}
 	if mimeType == "" && len(data) > 0 {
 		mimeType = strings.ToLower(http.DetectContentType(data))
 	}

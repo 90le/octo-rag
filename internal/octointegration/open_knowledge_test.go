@@ -1,0 +1,140 @@
+package octointegration
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/stretchr/testify/require"
+)
+
+type openFixtureReader struct{}
+
+func (openFixtureReader) GetKnowledgeFile(ctx context.Context, id string) (io.ReadCloser, string, error) {
+	if tenant, _ := types.TenantIDFromContext(ctx); tenant != 1 || id != "file" {
+		return nil, "", ErrInvalid
+	}
+	return io.NopCloser(strings.NewReader("abc")), "deck.pptx", nil
+}
+
+func openFixture(t *testing.T) (*Store, OpenKnowledgeConfig) {
+	t.Helper()
+	s := testStore(t)
+	db := s.db
+	require.NoError(t, db.Exec("INSERT INTO octo_connections(tenant_id,account_id,token,verified_identity,updated_at) VALUES (1,'acct',?,?,CURRENT_TIMESTAMP)", utils.EncPrefix+"fixture", `{"bot_uid":"bot"}`).Error)
+	up, err := os.ReadFile("../../migrations/sqlite/000099_octo_open_knowledge.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(up)).Error)
+	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}))
+	scope := createScope(t, s, 1, "acct", "group", "", false)
+	require.NoError(t, db.Model(&Scope{}).Where("id = ?", scope.ID).Updates(map[string]any{"name_source": "octo", "verified_at": scope.CreatedAt, "sync_status": "verified", "member_questions_enabled": true}).Error)
+	for _, q := range []string{
+		"ALTER TABLE knowledge_bases ADD COLUMN name TEXT DEFAULT 'Knowledge'",
+		"ALTER TABLE knowledge_bases ADD COLUMN type TEXT DEFAULT 'document'",
+		"ALTER TABLE knowledge_bases ADD COLUMN is_temporary BOOLEAN DEFAULT FALSE",
+		"CREATE TABLE custom_agents(id TEXT, tenant_id INT, config TEXT, deleted_at DATETIME)",
+		`INSERT INTO custom_agents VALUES ('alpha',1,'{"kb_selection_mode":"all"}',NULL)`,
+		"CREATE TABLE im_channels(id TEXT, tenant_id INT, agent_id TEXT, name TEXT, credentials TEXT, platform TEXT, enabled BOOLEAN, deleted_at DATETIME)",
+		`INSERT INTO im_channels VALUES ('channel',1,'alpha','test','{"account_id":"acct","bot_uid":"bot"}','octo',TRUE,NULL)`,
+		`CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INT,knowledge_base_id TEXT,title TEXT,type TEXT,channel TEXT,parse_status TEXT,enable_status TEXT,file_name TEXT,file_path TEXT,file_hash TEXT,metadata TEXT,updated_at DATETIME,deleted_at DATETIME,octo_lifecycle TEXT,octo_content_revision INT DEFAULT 0)`,
+		`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,parse_status,enable_status,file_name,file_path,updated_at)
+   VALUES ('file',1,'kb-a','file','completed','enabled','deck.pptx','resource://AbCdEfGhIjKlMnOpQrStUv',CURRENT_TIMESTAMP),
+          ('legacy',1,'kb-a','file','completed','enabled','legacy.pdf','local://legacy.pdf',CURRENT_TIMESTAMP),
+          ('disabled',1,'kb-a','file','completed','disabled','hidden.pdf','',CURRENT_TIMESTAMP)`,
+	} {
+		require.NoError(t, db.Exec(q).Error)
+	}
+	require.NoError(t, db.Create(&types.StoredResource{ID: "src", Handle: "AbCdEfGhIjKlMnOpQrStUv", Size: 3, TenantID: 1, Kind: "file", PhysicalPath: "local://file", LocationHash: "fixed"}).Error)
+	require.NoError(t, db.Create(&types.ResourceBinding{TenantID: 1, ResourceID: "src", OwnerID: "file", OwnerType: types.ResourceOwnerKnowledge, Relation: types.ResourceRelationSourceFile}).Error)
+	return s, OpenKnowledgeConfig{KnowledgeBaseIDs: []string{"kb-a"}, ConfirmFullFiles: true, Channels: []OpenChannel{
+		{ChannelID: "channel", AgentID: "alpha", AccountID: "acct", BotUID: "bot", EmployeeUIDs: []string{"alice"}, ScopeIDs: []string{scope.ID}, Private: true},
+	}}
+}
+
+func TestOpenKnowledgePublicationSnapshot(t *testing.T) {
+	s, in := openFixture(t)
+	ctx := t.Context()
+	var conn Connection
+	read := func() Connection {
+		var live Connection
+		require.NoError(t, s.db.Where("tenant_id=1 AND account_id='acct'").Take(&live).Error)
+		return live
+	}
+	conn = read()
+	require.Empty(t, conn.OpenKnowledgeRevision)
+	preview, err := s.OpenConfiguration(ctx, 1, &in, false, openFixtureReader{})
+	require.NoError(t, err)
+	require.Len(t, preview.AvailableChannels, 1)
+	require.Len(t, preview.AvailableLibraries, 1)
+	require.Len(t, preview.Files, 2)
+	require.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", preview.Files[0].SHA256)
+	require.Empty(t, preview.Files[1].SHA256)
+	require.Empty(t, read().OpenKnowledgeRevision)
+	_, err = s.OpenConfiguration(ctx, 1, &in, true, openFixtureReader{})
+	require.ErrorIs(t, err, errStalePreview)
+	in.PreviewToken = preview.PreviewToken
+	saved, err := s.OpenConfiguration(ctx, 1, &in, true, openFixtureReader{})
+	require.NoError(t, err)
+	require.NotEmpty(t, saved.Revision)
+	conn = read()
+	require.Equal(t, saved.Revision, conn.OpenKnowledgeRevision)
+	_, err = s.OpenConfiguration(ctx, 1, &in, true, openFixtureReader{})
+	require.ErrorIs(t, err, errStalePreview)
+	resolve := func(scopeID string, private bool) (*OpenScope, error) {
+		return s.ResolveOpenScope(ctx, conn, "channel", "alpha", "bot", scopeID, private)
+	}
+	group, err := resolve(in.Channels[0].ScopeIDs[0], false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"kb-a"}, group.KnowledgeIDs)
+	other, err := resolve("unbound", false)
+	require.NoError(t, err)
+	require.Nil(t, other)
+	private, err := resolve("", true)
+	require.NoError(t, err)
+	require.Equal(t, preview.Files, private.Files)
+	require.NoError(t, s.db.Exec("UPDATE knowledges SET octo_content_revision=1 WHERE id='file'").Error)
+	_, err = resolve("", true)
+	require.Error(t, err)
+	clear := OpenKnowledgeConfig{Revision: saved.Revision, Channels: []OpenChannel{}, KnowledgeBaseIDs: []string{}}
+	cleared, err := s.OpenConfiguration(ctx, 1, &clear, false, nil)
+	require.NoError(t, err)
+	clear.PreviewToken = cleared.PreviewToken
+	_, err = s.OpenConfiguration(ctx, 1, &clear, true, nil)
+	require.NoError(t, err)
+	require.Empty(t, read().OpenKnowledgeRevision)
+	_, err = resolve("", true)
+	require.Error(t, err)
+	var auditCount int64
+	require.NoError(t, s.db.Model(&types.AuditLog{}).Where("action = ?", "octo.open_knowledge.updated").Count(&auditCount).Error)
+	require.Equal(t, int64(2), auditCount)
+}
+
+func TestOpenKnowledgeRejectsForgedBindings(t *testing.T) {
+	s, base := openFixture(t)
+	for name, change := range map[string]func(*OpenKnowledgeConfig){
+		"foreign tenant":       func(c *OpenKnowledgeConfig) { c.KnowledgeBaseIDs = []string{"kb-b"} },
+		"unknown scope":        func(c *OpenKnowledgeConfig) { c.Channels[0].ScopeIDs = []string{"unknown"} },
+		"not confirmed":        func(c *OpenKnowledgeConfig) { c.ConfirmFullFiles = false },
+		"fake bot":             func(c *OpenKnowledgeConfig) { c.Channels[0].BotUID = "other" },
+		"bot in employee list": func(c *OpenKnowledgeConfig) { c.Channels[0].EmployeeUIDs = []string{"bot"} },
+		"forged agent":         func(c *OpenKnowledgeConfig) { c.Channels[0].AgentID = "foreign" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(base)
+			require.NoError(t, err)
+			var input OpenKnowledgeConfig
+			require.NoError(t, json.Unmarshal(raw, &input))
+			change(&input)
+			_, err = s.OpenConfiguration(t.Context(), 1, &input, false, openFixtureReader{})
+			require.Error(t, err)
+		})
+	}
+	require.NoError(t, s.db.Exec(`UPDATE custom_agents SET config='{"kb_selection_mode":"none"}'`).Error)
+	_, err := s.OpenConfiguration(t.Context(), 1, &base, false, nil)
+	require.Error(t, err)
+}

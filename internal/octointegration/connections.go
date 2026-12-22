@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Tencent/WeKnora/internal/types"
 	"strings"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
@@ -16,11 +17,12 @@ import (
 var ErrEncryption = errors.New("Octo credential encryption unavailable")
 
 type Connection struct {
-	VerifiedIdentity types.JSON `json:"-" gorm:"type:json"`
-	TenantID         uint64     `json:"-" gorm:"primaryKey"`
-	AccountID        string     `json:"account_id" gorm:"primaryKey"`
-	Token            string     `json:"-"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	OpenKnowledgeRevision string     `json:"-" gorm:"->"`
+	VerifiedIdentity      types.JSON `json:"-" gorm:"type:json"`
+	TenantID              uint64     `json:"-" gorm:"primaryKey"`
+	AccountID             string     `json:"account_id" gorm:"primaryKey"`
+	Token                 string     `json:"-"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 func (Connection) TableName() string { return "octo_connections" }

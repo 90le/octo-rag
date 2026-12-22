@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"io"
@@ -396,6 +398,26 @@ func TestKBResourceReaderAuthorizationStagingAndQuota(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 
+	t.Run("open originals are version bound", func(t *testing.T) {
+		digest := sha256.Sum256(fSvc.files["local://quote.xlsx"])
+		original := types.IMOriginal{ResourceID: "r-xls", SHA256: hex.EncodeToString(digest[:])}
+		open := types.WithIMOriginals(ctx, types.IMOriginals{"k-allowed": original})
+		_, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
+		require.Error(t, err, "without live authorization")
+		calls := 0
+		open = types.WithIMOriginalCheck(open, func(context.Context) error { calls++; return nil })
+		result, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
+		require.NoError(t, err)
+		require.Equal(t, fSvc.files["local://quote.xlsx"], result.Data)
+		require.Equal(t, 2, calls)
+		_, err = reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleImg), true)
+		require.Error(t, err, "old extracted image is not an approved original")
+		original.SHA256 = "stale"
+		stale := types.WithIMOriginals(open, types.IMOriginals{"k-allowed": original})
+		_, err = reader.ReadKnowledgeResource(stale, types.BuildResourcePath(handleXLSX), true)
+		require.Error(t, err)
+		require.Empty(t, store.written)
+	})
 	// 1. Authorized PNG image stages cleanly to /workspace/input/kb/<handle>.png
 	res, err := reader.ReadKnowledgeResource(ctx, "resource://"+handleImg, true)
 	require.NoError(t, err)

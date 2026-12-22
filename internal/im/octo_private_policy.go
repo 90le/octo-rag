@@ -185,12 +185,13 @@ func (p OctoPrivatePolicy) Decision(uid, owner string, checkFriend func() (bool,
 
 // OctoPrivatePreview reports the same policy the next message would encounter.
 type OctoPrivatePreview struct {
-	Token    string              `json:"token,omitempty"`
-	OwnerUID string              `json:"creator_uid,omitempty"`
-	Decision string              `json:"decision,omitempty"`
-	Problem  string              `json:"problem,omitempty"`
-	Policy   OctoPrivatePolicy   `json:"policy"`
-	Previous *OctoPrivateSummary `json:"previous,omitempty"`
+	EffectiveOpenIDs []string            `json:"effective_open_knowledge_ids,omitempty"`
+	Token            string              `json:"token,omitempty"`
+	OwnerUID         string              `json:"creator_uid,omitempty"`
+	Decision         string              `json:"decision,omitempty"`
+	Problem          string              `json:"problem,omitempty"`
+	Policy           OctoPrivatePolicy   `json:"policy"`
+	Previous         *OctoPrivateSummary `json:"previous,omitempty"`
 }
 
 // OctoPrivateSummary avoids putting native UIDs in the channel overview.
@@ -263,6 +264,14 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, err
 	}
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
+	open, err := octointegration.NewStore(s.db).ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
+	if err != nil {
+		return out, err
+	}
+	if open != nil {
+		p.KnowledgeIDs = open.KnowledgeIDs
+		out.EffectiveOpenIDs = open.KnowledgeIDs
+	}
 	switch {
 	case p.needsVerifiedCreator() && out.OwnerUID == "":
 		out.Problem = "creator_unverified"
@@ -288,6 +297,9 @@ func (s *Service) previewOctoPrivatePolicy(
 			return checkFriend(ctx, conn, uid)
 		})
 	}
+	if open != nil && uid != "" && !slices.Contains(open.Channel.EmployeeUIDs, uid) {
+		out.Decision = "not_allowed"
+	}
 	if out.Problem != "" {
 		if out.Decision == "allowed" || out.Decision == "friend_unavailable" {
 			out.Decision = out.Problem
@@ -295,7 +307,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, nil
 	}
 	// Only the digest leaves the server; neither credentials nor ciphertext do.
-	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, p}
+	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, p, conn.OpenKnowledgeRevision}
 	if current != nil {
 		stamp = append(stamp, current.ID, current.UpdatedAt, current.Credentials)
 	}
