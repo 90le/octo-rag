@@ -2,6 +2,7 @@ package collaboration
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -41,11 +42,44 @@ func TestDeadlineCancelsActiveExecutionAndRejectsLateSuccess(t *testing.T) {
 	require.Equal(t, "timed_out", g.Events[0].Kind)
 	require.NotContains(t, g.Events[0].Content, "late answer")
 	require.Equal(t, 1, g.StatusViewForAdmin().Tasks[0].Usage.TotalTokens)
-	require.Contains(t, g.StatusView().Tasks[0].Actions, "retry")
-	require.NoError(t, r.Control(ctx, scope, id, current(g.Members[0]).ID, "retry", ""))
+	require.NotContains(t, g.StatusView().Tasks[0].Actions, "retry")
+	require.ErrorIs(t, r.Control(ctx, scope, id, current(g.Members[0]).ID, "retry", ""), ErrConflict)
 	g = read(t, s, scope)
-	require.Nil(t, current(g.Members[0]).Deadline)
-	require.Len(t, g.Members[0].Runs, 2)
+	require.Equal(t, "expired", g.Members[0].Clock.Terminal)
+	require.Len(t, g.Members[0].Runs, 1, "an expired logical task cannot gain a new attempt")
+}
+
+func TestSafeFailureRetryBeforeDeadlineReusesOriginalClock(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, func(context.Context, Work) (Result, error) {
+		return Result{}, errors.New("provider unavailable before side effect")
+	})
+	parent, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, parent.ParentOwner,
+		&types.CollaborationConfig{MaxConcurrency: 1, TimeoutSeconds: 300}))
+	id, err := r.Spawn(ctx, scope, "key", "worker", "", "", "assignment")
+	require.NoError(t, err)
+	r.Tick(ctx)
+	r.workers.Wait()
+
+	before := read(t, s, scope)
+	member := before.Members[0]
+	original := *member.Clock
+	require.Equal(t, "failed", member.Clock.Terminal)
+	require.Contains(t, before.StatusView().Tasks[0].Actions, "retry")
+	require.True(t, original.Deadline.After(time.Now()))
+
+	require.NoError(t, r.Control(ctx, scope, id, current(member).ID, "retry", ""))
+	after := read(t, s, scope)
+	member = after.Members[0]
+	require.Len(t, member.Runs, 2)
+	require.Equal(t, original.StartedAt, member.Clock.StartedAt)
+	require.Equal(t, original.Deadline, member.Clock.Deadline)
+	require.Equal(t, original.TimeoutSeconds, member.Clock.TimeoutSeconds)
+	require.Empty(t, member.Clock.Terminal)
+	require.Equal(t, original.Deadline, *current(member).Deadline)
 }
 
 func TestDeadlineFencesApprovalContinuationAndWaitsForBrokerCleanup(t *testing.T) {
