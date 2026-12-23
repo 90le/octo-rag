@@ -122,7 +122,7 @@ func (r directEvidenceRepo) ListChunksByID(_ context.Context, tenant uint64, ids
 	return []*types.Chunk{r.chunk}, nil
 }
 
-func TestSharedEvidenceDirectDocumentAndLiveRelay(t *testing.T) {
+func TestSharedEvidenceDirectDocumentStaysOutOfIndependentSibling(t *testing.T) {
 	base, h, _ := historyEvidenceFixture()
 	base = types.WithIMOriginals(types.WithIMKnowledgeScope(base, []string{"kb"}), "")
 	base = withChildSearchScope(base, h.targets)
@@ -191,6 +191,26 @@ func TestSharedEvidenceDirectDocumentAndLiveRelay(t *testing.T) {
 	require.Empty(t, reviewer.Child.Run.InputRuns, "reader is still running")
 	refs, err := reviewer.EvidenceSources(ctx)
 	require.NoError(t, err)
+	require.Empty(t, refs, "a live sibling progress message is not an input")
+	group, err := r.Store.Read(ctx, parent.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 2)
+	readerRun := group.Members[0].Runs[0].ID
+	reviewerRun := group.Members[1].Runs[0].ID
+	require.NoError(t, r.Store.Change(ctx, parent.Scope, func(g *collaboration.Group) error {
+		for _, m := range g.Members {
+			if m.ID == group.Members[1].ID {
+				v := m.Runs[0]
+				if v.ID != reviewerRun {
+					return collaboration.ErrScope
+				}
+				v.InputRuns = []string{readerRun}
+			}
+		}
+		return nil
+	}))
+	refs, err = reviewer.EvidenceSources(ctx)
+	require.NoError(t, err)
 	require.Len(t, refs, 1)
 	require.Equal(t, row.ID, refs[0].Chunk)
 	require.True(t, h.currentShared(ctx, refs))
@@ -198,6 +218,8 @@ func TestSharedEvidenceDirectDocumentAndLiveRelay(t *testing.T) {
 	require.False(t, h.currentShared(ctx, refs))
 	parentRefs, err := parent.EvidenceSources(ctx)
 	require.NoError(t, err)
+	require.Len(t, parentRefs, 1)
+	require.Equal(t, row.ID, parentRefs[0].Chunk)
 	require.False(t, h.currentShared(ctx, parentRefs))
 }
 

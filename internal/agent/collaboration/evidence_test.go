@@ -46,3 +46,55 @@ func TestEvidenceDoesNotCarryResultsIntoSuccessor(t *testing.T) {
 	require.Empty(t, v.Query)
 	require.Empty(t, g.SharedEvidence)
 }
+
+func TestEvidenceWorkerIgnoresSiblingProgressAndFollowsRecordedInputs(t *testing.T) {
+	store, scope := testStore(t)
+	ctx := t.Context()
+	r := New(store, nil)
+	root, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	_, err = r.Spawn(ctx, root.Scope, "first", "alpha", "a", "{}", "read secret")
+	require.NoError(t, err)
+	_, err = r.Spawn(ctx, root.Scope, "second", "beta", "b", "{}", "read public")
+	require.NoError(t, err)
+	require.NoError(t, store.Change(ctx, scope, func(g *Group) error {
+		alpha, beta := g.Members[0], g.Members[1]
+		alphaRun, betaRun := current(alpha).ID, current(beta).ID
+		g.Events = append(g.Events, Event{Sequence: g.NextSequence, From: alpha.Name, RunID: alphaRun, Kind: "message", Content: "progress"})
+		g.SharedEvidence = map[string]EvidenceVersion{
+			":parent":            {Library: "kb", Document: "parent", Chunk: "parent-chunk", Version: "v-parent"},
+			alpha.ID + ":secret": {Library: "kb", Document: "secret", Chunk: "secret-chunk", Version: "v-secret", Member: alpha.ID},
+			beta.ID + ":public":  {Library: "kb", Document: "public", Chunk: "public-chunk", Version: "v-public", Member: beta.ID},
+		}
+		if betaRun == "" {
+			return ErrScope
+		}
+		return nil
+	}))
+	g := read(t, store, scope)
+	betaWork := Work{Scope: scope, Member: *g.Members[1], Run: *g.Members[1].Runs[0]}
+	binding := &Binding{Runtime: r, Scope: scope, Child: &betaWork}
+	refs, err := binding.EvidenceSources(ctx)
+	require.NoError(t, err)
+	chunks := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		chunks[ref.Chunk] = true
+	}
+	require.True(t, chunks["parent-chunk"], "parent evidence must propagate to members")
+	require.True(t, chunks["public-chunk"], "member keeps its own evidence")
+	require.False(t, chunks["secret-chunk"], "a sibling progress message is not a worker input")
+	require.NotContains(t, chunks, "secret-chunk")
+
+	alphaRun := g.Members[0].Runs[0].ID
+	require.NoError(t, store.Change(ctx, scope, func(g *Group) error {
+		current(g.Members[1]).InputRuns = []string{alphaRun}
+		return nil
+	}))
+	refs, err = binding.EvidenceSources(ctx)
+	require.NoError(t, err)
+	chunks = make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		chunks[ref.Chunk] = true
+	}
+	require.True(t, chunks["secret-chunk"], "an explicitly recorded input must propagate its evidence")
+}

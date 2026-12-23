@@ -53,9 +53,13 @@ func (b *Binding) EvidenceSources(ctx context.Context) ([]EvidenceVersion, error
 	}
 	owners := map[string]bool{}
 	if b.Child != nil {
-		// Parent text can contain its own retrieval or live member mail.
-		// Follow the current run's inputs from the store, not the stale
-		// copy taken at claim time. A follow-up can add dependencies.
+		// A worker inherits only the parent's own evidence and the evidence of
+		// runs it explicitly depends on. Live progress messages from siblings
+		// are parent mailbox context, not this member's input: inheriting every
+		// message author would leak one restricted source into unrelated
+		// siblings and block them when the parent lacks the same grants. Follow
+		// the current run's recorded inputs from the store, not the stale copy
+		// taken at claim time; a follow-up can add dependencies.
 		owners[""] = true
 		owners[b.Child.Member.ID] = true
 		runs := map[string]*Run{}
@@ -66,11 +70,6 @@ func (b *Binding) EvidenceSources(ctx context.Context) ([]EvidenceVersion, error
 			}
 		}
 		inputs := []string{b.Child.Run.ID}
-		for _, evt := range g.Events {
-			if evt.Kind == "message" && evt.RunID != "" {
-				inputs = append(inputs, evt.RunID)
-			}
-		}
 		seen := map[string]bool{}
 		for len(inputs) > 0 {
 			id := inputs[0]
