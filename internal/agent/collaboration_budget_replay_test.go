@@ -306,7 +306,8 @@ func TestCollaborationBudgetReplayOver500ProviderRequests(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("summary call: %w", err)
 			}
-			for range stream {
+			for chunk := range stream {
+				_ = chunk
 			}
 		}
 		return nil
