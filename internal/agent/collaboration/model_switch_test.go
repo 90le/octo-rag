@@ -39,9 +39,13 @@ func newSwitchFixture(t *testing.T) switchFixture {
 		return nil
 	}))
 	g := read(t, s, scope)
+	w := Work{Scope: scope, Member: *g.Members[0], Run: *current(g.Members[0])}
+	// Mirror the marker Tick stamps on claimed work so the parent lease fence
+	// and commit path behave exactly as for a scheduled worker.
+	w.Run.claimParent = g.ParentOwner
 	return switchFixture{
 		r: r, s: s,
-		w:   Work{Scope: scope, Member: *g.Members[0], Run: *current(g.Members[0])},
+		w:   w,
 		cfg: cfg,
 	}
 }
