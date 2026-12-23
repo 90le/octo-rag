@@ -196,3 +196,89 @@ func TestGoalRevisionFencesLateChildAndOldApproval(t *testing.T) {
 	require.Contains(t, events[0].Content, cmd.Goal)
 	require.NotContains(t, events[0].Content, "stale answer")
 }
+
+func TestGoalRevisionRejectsDependencyCycles(t *testing.T) {
+	ctx := t.Context()
+	r, scope, refs := goalFixture(t, "one", "two")
+	s := r.Store
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		current(g.Members[0]).InputRuns = []string{refs[1].RunID}
+		current(g.Members[1]).InputRuns = []string{refs[0].RunID}
+		return nil
+	}))
+	cmd := GoalRevision{RequestID: uuid.NewString(), Goal: "cycle", Keep: refs}
+	require.ErrorIs(t, r.ReviseGoals(ctx, scope, cmd), ErrConflict)
+	g := read(t, s, scope)
+	require.Zero(t, g.PlanRevision)
+	require.Nil(t, g.Goals)
+
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		current(g.Members[0]).InputRuns = []string{refs[0].RunID}
+		current(g.Members[1]).InputRuns = nil
+		return nil
+	}))
+	cmd.RequestID = uuid.NewString()
+	require.ErrorIs(t, r.ReviseGoals(ctx, scope, cmd), ErrConflict)
+	require.Zero(t, read(t, s, scope).PlanRevision)
+
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		current(g.Members[0]).InputRuns = nil
+		current(g.Members[1]).InputRuns = []string{refs[0].RunID}
+		return nil
+	}))
+	cmd.RequestID = uuid.NewString()
+	require.NoError(t, r.ReviseGoals(ctx, scope, cmd))
+	require.EqualValues(t, 1, read(t, s, scope).PlanRevision)
+}
+
+func TestGoalRevisionKeepsUnrelatedPausedWorkAndClearsRemovedPending(t *testing.T) {
+	ctx := t.Context()
+	r, scope, refs := goalFixture(t, "keep", "drop")
+	s := r.Store
+	now := time.Now()
+	lease := now.Add(time.Minute)
+	deadline := now.Add(time.Hour)
+	started := now.Add(-time.Minute)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		g.Deadline = deadline
+		keep := g.Members[0]
+		kv := current(keep)
+		kv.State, kv.Owner, kv.Lease, kv.Attempt, kv.Paused = "running", "owner-a", lease, 1, true
+		keep.Clock = &TaskClock{TaskID: keep.ID, StartedAt: started, Deadline: deadline, Source: TaskClockSourceGroupDeadline}
+		keep.syncRunClock(kv)
+		drop := g.Members[1]
+		dv := current(drop)
+		dv.State = "waiting"
+		dv.Remote = &ExecutionHandle{
+			MemberID: drop.ID, RunID: dv.ID, Attempt: 1, PlanRevision: g.PlanRevision,
+			RequestID: "remote-request", TurnID: "remote-turn", Deadline: now.Add(time.Minute),
+		}
+		dv.PendingRemote = &remoteEnvelope{Handle: *dv.Remote}
+		return nil
+	}))
+	before := read(t, s, scope)
+	keepClock := *before.Members[0].Clock
+	cmd := GoalRevision{RequestID: uuid.NewString(), Goal: "keep only", Keep: refs[:1]}
+	require.NoError(t, r.ReviseGoals(ctx, scope, cmd))
+
+	g := read(t, s, scope)
+	kept := current(g.Members[0])
+	require.True(t, kept.Paused)
+	require.Equal(t, "running", kept.State)
+	require.Equal(t, "owner-a", kept.Owner)
+	require.True(t, kept.Lease.Equal(lease))
+	require.EqualValues(t, 1, kept.AcceptedPlanRevision)
+	require.Equal(t, before.Members[0].Runs[0].ControlVersion+1, kept.ControlVersion)
+	require.Equal(t, keepClock, *g.Members[0].Clock)
+	require.True(t, g.Deadline.Equal(deadline))
+	require.Contains(t, g.StatusView().Tasks[0].Actions, "resume")
+
+	removed := current(g.Members[1])
+	require.True(t, removed.CancelRequested)
+	require.Equal(t, "interrupted", removed.State)
+	require.Nil(t, removed.PendingRemote)
+	require.False(t, removed.Paused)
+	require.Empty(t, g.Members[1].Mail)
+	require.Equal(t, before.Members[1].Runs[0].ControlVersion+1, removed.ControlVersion)
+	require.Empty(t, g.StatusView().Tasks[1].Actions)
+}
