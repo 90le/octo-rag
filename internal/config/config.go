@@ -44,9 +44,11 @@ type Config struct {
 
 // AgentConfig represents the global agent settings.
 type AgentConfig struct {
-	// Positive server-owned limits, never accepted from a turn request.
+	// Optional positive server-owned Web call ceiling, never accepted from a
+	// turn request. Zero leaves the Web pool unlimited.
 	WebCollaborationModelLimit int `yaml:"web_collaboration_model_limit" json:"web_collaboration_model_limit"`
-	CollaborationEntryReserve  int `yaml:"collaboration_entry_reserve" json:"collaboration_entry_reserve"`
+	// Entry reserve applies only when a finite call ceiling is in effect.
+	CollaborationEntryReserve int `yaml:"collaboration_entry_reserve" json:"collaboration_entry_reserve"`
 	// LLMCallTimeout is the default timeout for a single LLM call in seconds.
 	// Default: 120 (standard agents) or 300 (can be overridden by Env).
 	LLMCallTimeout int `yaml:"llm_call_timeout" json:"llm_call_timeout"`

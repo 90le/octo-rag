@@ -68,7 +68,29 @@ func TestConsultTeamAutomaticBindingDefersCoordinator(t *testing.T) {
 			require.Nil(t, g.FixedTeam)
 			require.Len(t, g.ModelAccount.Attempts, 1)
 			require.True(t, g.ModelAccount.Attempts[0].Finished)
-			require.Equal(t, collaboration.DefaultEntryReserve, g.EntryReserve)
+			require.Zero(t, g.ModelAccount.Limit)
+			require.Zero(t, g.EntryReserve)
 		})
 	}
+}
+
+func TestConsultTeamExplicitIterationKeepsFiniteReservation(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.cfg.MaxIterations = 5
+	f.cfg.Collaboration.Mode = types.CollaborationModeAuto
+	ctx := collaboration.WithFixedTeam(f.ctx, &collaboration.FixedTeamAdmission{})
+	engine := &agent.AgentEngine{}
+	require.NoError(t, f.service.attach(ctx, engine, tools.NewToolRegistry(), f.cfg, "parent", "message"))
+	turn := f.service.channelTurn(f.scope)
+	require.NotNil(t, turn)
+	defer turn.parent.End(false)
+
+	id, err := turn.parent.ModelBudget.ReserveContext(ctx, "entry", true)
+	require.NoError(t, err)
+	turn.parent.ModelBudget.Settle(id, nil)
+	g := f.group(t)
+	require.NotNil(t, g.ModelAccount)
+	require.Equal(t, (collaboration.FixedTeamTaskLimit+2)*5, g.ModelAccount.Limit)
+	require.Equal(t, collaboration.DefaultEntryReserve, g.EntryReserve)
+	require.Len(t, g.ModelAccount.Attempts, 1)
 }

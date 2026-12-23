@@ -12,14 +12,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// MaxTeamModelCalls caps calls for a single team engine.
+// MaxTeamModelCalls is the retired v1.3 per-engine ceiling. It remains as an
+// exported compatibility constant; new work has no implicit call cap and
+// finite limits come from explicit root policy.
 const MaxTeamModelCalls = 16
 
-// DefaultWebModelLimit bounds one entry and all its descendants, including
-// retries and continuations. The administrative ceiling does not add seats.
+// DefaultWebModelLimit is the retired v1.3 implicit Web ceiling. It is kept
+// as an exported compatibility constant and is not applied to new tasks.
 const DefaultWebModelLimit = types.MaxCollaborationConcurrency * MaxTeamModelCalls
 
-// DefaultEntryReserve leaves room for evidence review and final synthesis.
+// DefaultEntryReserve is the minimum final-response slot for an explicitly
+// finite model-call limit when no larger reserve was configured. Unlimited
+// tasks retain no reserve.
 const DefaultEntryReserve = 2
 
 // ModelAccount is the durable Web ledger and the pre-admission ledger for an
@@ -60,13 +64,15 @@ type ModelAttempt struct {
 	Finished       bool
 }
 
-// NewModelBudget creates a shared in-memory limit for an ephemeral turn.
+// NewModelBudget creates a shared in-memory budget for an ephemeral turn. A
+// limit of zero or less allows provider starts without an implicit cap while
+// retaining per-attempt accounting.
 func NewModelBudget(limit int) *ModelBudget {
-	return &ModelBudget{limit: limit, reserved: 1}
+	return &ModelBudget{limit: limit, reserved: entrySlots(limit, 1)}
 }
 
-// Reserve never refunds failed or cancelled requests. Workers must leave
-// reserved slots available for the entry's final response.
+// Reserve never refunds failed or cancelled requests. For a finite budget,
+// workers must leave its reserved slots available for the entry's final response.
 func (b *ModelBudget) Reserve(modelID string, entry bool) (int, error) {
 	return b.ReserveContext(context.Background(), modelID, entry)
 }
@@ -90,6 +96,9 @@ func (b *ModelBudget) DeferTeamRetries() { b.optional = true }
 func (b *ModelBudget) Solo() bool { return b != nil && b.optional && !b.engaged.Load() }
 
 func entrySlots(limit, reserved int) int {
+	if limit <= 0 {
+		return 0
+	}
 	if reserved <= 0 {
 		reserved = DefaultEntryReserve
 	}
@@ -98,13 +107,14 @@ func entrySlots(limit, reserved int) int {
 
 func (r *Runtime) webLimit() int {
 	if r.WebModelLimit <= 0 {
-		return DefaultWebModelLimit
+		return 0
 	}
-	return min(r.WebModelLimit, (types.MaxCollaborationMembers+1)*MaxTeamModelCalls)
+	return r.WebModelLimit
 }
 
 // WebModelBudget is bound separately on every replica. Reservations compete
-// on the group version, never on a process-local counter or client input.
+// on the group version, never on a process-local counter or client input. An
+// unset runtime limit meters calls without imposing a server-wide call cap.
 func (p *Binding) WebModelBudget() *ModelBudget {
 	limit := p.Runtime.webLimit()
 	return &ModelBudget{parent: p, web: true, optional: p.Child == nil, limit: limit, reserved: entrySlots(limit, p.Runtime.EntryReserve)}
@@ -120,18 +130,20 @@ func (g *Group) adoptModelBudget() {
 
 func (g *Group) tightenModelBudget(limit, reserved int) {
 	if g.FixedTeam != nil {
-		if g.FixedTeam.ModelLimit == 0 || limit < g.FixedTeam.ModelLimit {
+		if limit > 0 && (g.FixedTeam.ModelLimit == 0 || limit < g.FixedTeam.ModelLimit) {
 			g.FixedTeam.ModelLimit = limit
 		}
 	} else {
 		if g.ModelAccount == nil {
 			g.ModelAccount = &ModelAccount{}
 		}
-		if g.ModelAccount.Limit == 0 || limit < g.ModelAccount.Limit {
+		if limit > 0 && (g.ModelAccount.Limit == 0 || limit < g.ModelAccount.Limit) {
 			g.ModelAccount.Limit = limit
 		}
 	}
-	g.EntryReserve = max(g.EntryReserve, reserved)
+	if limit > 0 {
+		g.EntryReserve = max(g.EntryReserve, entrySlots(limit, reserved))
+	}
 }
 
 func (g *Group) modelLedger() (int, *[]ModelAttempt) {
@@ -231,7 +243,7 @@ func (b *ModelBudget) ReserveAttempt(ctx context.Context, modelID string, entry 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.calls) >= b.limit || (!entry && len(b.calls) >= b.limit-b.reserved) {
+	if b.limit > 0 && (len(b.calls) >= b.limit || (!entry && len(b.calls) >= b.limit-b.reserved)) {
 		return 0, ErrModelBudget
 	}
 	b.calls = append(b.calls, a)

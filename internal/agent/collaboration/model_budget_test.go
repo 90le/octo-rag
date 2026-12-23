@@ -41,6 +41,171 @@ func TestModelBudgetSharedAdmissionAndSettlement(t *testing.T) {
 	require.Nil(t, b.calls[3].Usage)
 }
 
+func TestDefaultUnlimitedBudgetHasNoRetiredCaps(t *testing.T) {
+	b := NewModelBudget(0)
+	require.Zero(t, b.limit)
+	require.Zero(t, b.reserved)
+	for i := range 500 {
+		id, err := b.ReserveAttempt(
+			t.Context(), "model", true, 0, types.ModelRate{},
+			i%10 == 0, i%5 == 0,
+		)
+		require.NoError(t, err)
+		b.Settle(id, &types.TokenUsage{PromptTokens: 10000, CompletionTokens: 1, TotalTokens: 10001})
+	}
+	require.Len(t, b.calls, 500)
+	var totalTokens int64
+	summary, retries := 0, 0
+	for _, attempt := range b.calls {
+		require.True(t, attempt.Finished)
+		require.NotNil(t, attempt.Usage)
+		totalTokens += int64(attempt.Usage.TotalTokens)
+		if attempt.Purpose == "summary" {
+			summary++
+		}
+		if attempt.Retry {
+			retries++
+		}
+	}
+	require.EqualValues(t, 5_000_500, totalTokens)
+	require.Equal(t, 50, summary)
+	require.Equal(t, 100, retries)
+
+	id, err := b.Reserve("after-legacy-thresholds", true)
+	require.NoError(t, err)
+	require.Equal(t, 501, id)
+	b.Settle(id, nil)
+}
+
+func TestWebBudgetDefaultsUnlimitedAndHonorsExplicitServerValues(t *testing.T) {
+	runtime := New(nil, nil)
+	budget := (&Binding{Runtime: runtime}).WebModelBudget()
+	require.Zero(t, budget.limit)
+	require.Zero(t, budget.reserved)
+
+	runtime.WebModelLimit = 1000
+	runtime.EntryReserve = 7
+	budget = (&Binding{Runtime: runtime}).WebModelBudget()
+	require.Equal(t, 1000, budget.limit)
+	require.Equal(t, 7, budget.reserved)
+
+	runtime.WebModelLimit = 100
+	runtime.EntryReserve = 0
+	budget = (&Binding{Runtime: runtime}).WebModelBudget()
+	require.Equal(t, 100, budget.limit)
+	require.Equal(t, DefaultEntryReserve, budget.reserved)
+
+	require.Zero(t, entrySlots(0, 10))
+	require.Zero(t, (&Binding{}).FixedModelBudgetWithReserve(0, 0).reserved)
+}
+
+func TestLegacyStoredModelLimitsAreNotRelaxedByUnlimitedDefaults(t *testing.T) {
+	account := &Group{ModelAccount: &ModelAccount{Limit: 64}, EntryReserve: 2}
+	account.tightenModelBudget(0, 0)
+	require.Equal(t, 64, account.ModelAccount.Limit)
+	require.Equal(t, 2, account.EntryReserve)
+	account.tightenModelBudget(100, 1)
+	require.Equal(t, 64, account.ModelAccount.Limit)
+	require.Equal(t, 2, account.EntryReserve)
+	account.tightenModelBudget(9, 3)
+	require.Equal(t, 9, account.ModelAccount.Limit)
+	require.Equal(t, 3, account.EntryReserve)
+
+	team := &Group{FixedTeam: &FixedTeamState{ModelLimit: 64}, EntryReserve: 2}
+	team.tightenModelBudget(0, 0)
+	require.Equal(t, 64, team.FixedTeam.ModelLimit)
+	require.Equal(t, 2, team.EntryReserve)
+
+	policy := &Group{
+		ExecutionPolicy: &ExecutionPolicy{
+			Version: 1, ModelCallLimit: 100, TokenLimit: 5_000_000,
+			CostLimitMicros: 500, CostCurrency: "USD",
+		},
+		ModelAccount: &ModelAccount{Limit: 64},
+	}
+	cfg := &types.CollaborationConfig{
+		ModelCallLimit: 200, TokenLimit: 9_000_000,
+		CostLimitMicros: 800, CostCurrency: "USD",
+	}
+	require.NoError(t, policy.applyExecutionPolicy(cfg))
+	require.Equal(t, 100, policy.ExecutionPolicy.ModelCallLimit)
+	require.EqualValues(t, 5_000_000, policy.ExecutionPolicy.TokenLimit)
+	require.EqualValues(t, 500, policy.ExecutionPolicy.CostLimitMicros)
+	require.Equal(t, 100, cfg.ModelCallLimit)
+	require.EqualValues(t, 5_000_000, cfg.TokenLimit)
+	require.EqualValues(t, 500, cfg.CostLimitMicros)
+}
+
+func TestOwnerUsageKeepsFiveMillionTokensAnd500Calls(t *testing.T) {
+	g := &Group{ModelAccount: &ModelAccount{}}
+	for i := range 500 {
+		a := ModelAttempt{
+			Purpose:  "business",
+			Retry:    i%7 == 0,
+			Finished: true,
+			Usage:    &Usage{PromptTokens: 10000, CompletionTokens: 1, TotalTokens: 10001},
+		}
+		if i%10 == 0 {
+			a.Purpose = "summary"
+		}
+		g.foldAttempt(&a)
+		g.ModelSettled.absorb(a)
+	}
+	require.Equal(t, 500, g.ModelSettled.Calls)
+	require.EqualValues(t, 5_000_500, g.ModelSettled.Tokens)
+	require.Zero(t, g.ModelSettled.Unknown)
+	require.False(t, g.ModelSettled.Unbounded)
+	usage := g.OwnerUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 500, usage.Total.Calls)
+	require.EqualValues(t, 5_000_500, usage.Total.TotalTokens)
+	require.EqualValues(t, 450, usage.Business.Calls)
+	require.EqualValues(t, 4_500_450, usage.Business.TotalTokens)
+	require.EqualValues(t, 50, usage.Summary.Calls)
+	require.EqualValues(t, 500_050, usage.Summary.TotalTokens)
+	require.EqualValues(t, 72, usage.Retry.Calls)
+	require.EqualValues(t, 720_072, usage.Retry.TotalTokens)
+	require.Equal(t, usage.Total.TotalTokens, usage.Business.TotalTokens+usage.Summary.TotalTokens)
+}
+
+func TestWebUnlimitedBudgetMetersPastLegacyLimit(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	r.Lease = time.Hour
+	p, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto,
+	}))
+	b := p.WebModelBudget()
+	for i := range 65 {
+		id, err := b.ReserveAttempt(
+			ctx, "model", true, 1000, types.ModelRate{},
+			i%10 == 0, i%7 == 0,
+		)
+		require.NoError(t, err)
+		b.Settle(id, &types.TokenUsage{PromptTokens: 10000, CompletionTokens: 1, TotalTokens: 10001})
+	}
+	g := read(t, s, scope)
+	require.NotNil(t, g.ModelAccount)
+	require.Zero(t, g.ModelAccount.Limit)
+	require.Zero(t, g.EntryReserve)
+	require.Len(t, g.ModelAccount.Attempts, 65)
+	usage := g.OwnerUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 65, usage.Total.Calls)
+	require.EqualValues(t, 650_065, usage.Total.TotalTokens)
+	require.EqualValues(t, 7, usage.Summary.Calls)
+	require.EqualValues(t, 10, usage.Retry.Calls)
+	require.EqualValues(t, 58, usage.Business.Calls)
+	require.Equal(t, usage.Total.TotalTokens, usage.Business.TotalTokens+usage.Summary.TotalTokens)
+
+	reopened := read(t, NewStore(s.db), scope)
+	require.Len(t, reopened.ModelAccount.Attempts, 65)
+	require.EqualValues(t, usage.Total.TotalTokens, reopened.OwnerUsage().Total.TotalTokens)
+}
+
 func TestModelBudgetRecoveredParentCannotResetOrRefund(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := t.Context()
