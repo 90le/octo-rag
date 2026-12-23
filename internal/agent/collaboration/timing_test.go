@@ -200,7 +200,10 @@ func TestIndependentMemberTimeoutDoesNotCancelSiblingsOrRoot(t *testing.T) {
 	require.Empty(t, g.Members[1].Clock.Terminal)
 	require.Len(t, g.Events, 1)
 	require.Equal(t, "timed_out", g.Events[0].Kind)
-	require.Equal(t, g.Members[0].ID, g.Events[0].From)
+	require.Equal(t, g.Members[0].Name, g.Events[0].From,
+		"member events identify the sender by role name")
+	require.Equal(t, current(g.Members[0]).ID, g.Events[0].RunID,
+		"RunID binds the event to the timed-out execution")
 }
 
 func TestLegacyRootDeadlineSurvivesUnlimitedReconfigure(t *testing.T) {
@@ -282,7 +285,7 @@ func TestTightenedPolicyAlsoClosesCompletedLogicalTaskForFollowup(t *testing.T) 
 		&types.CollaborationConfig{MaxConcurrency: 2, TimeoutSeconds: 10}))
 	g := read(t, s, scope)
 	member := g.Members[0]
-	require.Equal(t, started.Add(10*time.Second), member.Clock.Deadline)
+	require.True(t, member.Clock.Deadline.Equal(started.Add(10*time.Second)))
 	require.Equal(t, TaskClockSourcePolicyTightened, member.Clock.Source)
 	require.Equal(t, "succeeded", member.Clock.Terminal,
 		"tightening must not rewrite the already completed execution")

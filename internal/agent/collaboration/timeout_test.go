@@ -235,7 +235,7 @@ func TestRecoveredLimitsCanOnlyShrinkAndKeepOriginalStart(t *testing.T) {
 	m := current(g.Members[0])
 	require.True(t, m.Deadline.Equal(started.Add(10*time.Second)))
 	require.NotNil(t, g.Members[0].Clock, "legacy timer is materialized before tightening")
-	require.Equal(t, started, g.Members[0].Clock.StartedAt, "tightening never refreshes the start")
+	require.True(t, started.Equal(g.Members[0].Clock.StartedAt), "tightening never refreshes the start")
 	require.Equal(t, TaskClockSourcePolicyTightened, g.Members[0].Clock.Source)
 	r.Tick(ctx)
 	g = read(t, s, scope)
