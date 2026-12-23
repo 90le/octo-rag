@@ -53,6 +53,7 @@ func TestOctoSessionRejectsStaleAdapterIdentity(t *testing.T) {
 	_, err = svc.resolveUserSession(context.Background(), msg, 1, "agent", "channel")
 	require.ErrorIs(t, err, ErrScopeDenied)
 	msg.octoIdentity = []byte(`{"account_id":"new","bot_uid":"b"}`)
+	msg.executionScope.AccountID = "new"
 	require.NoError(t, db.Table("im_channels").Select("owner_identity_generation").
 		Where("id = ?", "channel").Scan(&msg.octoIdentityGeneration).Error)
 	next, err := svc.resolveUserSession(context.Background(), msg, 1, "agent", "channel")
@@ -60,6 +61,7 @@ func TestOctoSessionRejectsStaleAdapterIdentity(t *testing.T) {
 	require.NotEqual(t, first.SessionID, next.SessionID)
 	require.NoError(t, db.Exec(`UPDATE im_channels SET credentials='{"account_id":"a","bot_uid":"b"}'`).Error)
 	msg.octoIdentity = []byte(`{"account_id":"a","bot_uid":"b"}`)
+	msg.executionScope.AccountID = "a"
 	msg.octoIdentityGeneration = ""
 	_, err = svc.resolveUserSession(context.Background(), msg, 1, "agent", "channel")
 	require.ErrorIs(t, err, ErrScopeDenied)

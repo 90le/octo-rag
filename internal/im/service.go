@@ -2841,7 +2841,8 @@ func (s *Service) handleCommand(
 		// starts a completely fresh WeKnora session. Conversation history
 		// is keyed by session ID and rebuilt from DB on demand, so no
 		// separate cache invalidation step is needed.
-		if channelSession == nil || channelSession.UserID != msg.UserID || channelSession.ThreadID != "" {
+		if channelSession == nil || channelSession.UserID != msg.UserID ||
+			(!channel.isOcto() && channelSession.ThreadID != "") {
 			result.Content = "无法切换共享会话，请在个人会话中使用该指令。"
 			break
 		}

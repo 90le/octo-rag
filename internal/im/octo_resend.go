@@ -314,6 +314,9 @@ func (b *octoExecutionBinding) findOutput(ctx context.Context, source string) (o
 }
 
 func (b *octoExecutionBinding) findRequestedOutput(ctx context.Context, source string, pick outputSelection) (outputPointer, error) {
+	if !b.identityBindingMatches() {
+		return outputPointer{}, ErrScopeDenied
+	}
 	var mapping ChannelSession
 	if err := b.outputMapping(b.service.db.WithContext(ctx)).First(&mapping).Error; err != nil {
 		return outputPointer{}, err

@@ -31,6 +31,7 @@ type octoStableSessionIdentity struct {
 	Conversation   string `json:"conversation"`
 	ConversationID string `json:"conversation_id"`
 	SubchannelID   string `json:"subchannel_id"`
+	ThreadID       string `json:"thread_id"`
 	ScopeID        string `json:"scope_id"`
 }
 
@@ -59,7 +60,7 @@ func octoStableMappingIdentity(
 	identity := octoStableSessionIdentity{
 		Version: 1, TenantID: tenantID, ConnectionID: channelID, AgentID: agentID,
 		AccountID: owner.AccountID, BotUID: owner.BotUID, BotGeneration: msg.octoIdentityGeneration,
-		UserID: msg.UserID, ChatID: msg.ChatID, ScopeID: msg.executionScope.ScopeID,
+		UserID: msg.UserID, ChatID: msg.ChatID, ThreadID: msg.ThreadID, ScopeID: msg.executionScope.ScopeID,
 	}
 	switch msg.ChatType {
 	case ChatTypeDirect:
