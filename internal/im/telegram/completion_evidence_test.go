@@ -38,7 +38,7 @@ func TestTelegramSendReplyStopsBetweenChunksAfterRevocation(t *testing.T) {
 	t.Cleanup(func() { httpClient = previous })
 	var requests atomic.Int32
 	var revoked atomic.Bool
-	httpClient = &http.Client{Transport: telegramWriteTransport(func(req *http.Request) (*http.Response, error) {
+	httpClient = &http.Client{Transport: telegramWriteTransport(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		revoked.Store(true)
 		return &http.Response{

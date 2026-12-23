@@ -206,6 +206,10 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)
+	liveAuthorize := team.authorizeLive
+	if liveAuthorize == nil {
+		liveAuthorize = team.authorize
+	}
 	complete := func() error {
 		// This is the same original placeholder. Never insert another parent
 		// pair, replace a completed answer, or redeliver a previous receipt.
@@ -223,7 +227,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 			return sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: text, IsFinal: true})
 		},
 		func() error {
-			if ctx.Err() != nil || team.authorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
+			if ctx.Err() != nil || liveAuthorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
 				return ErrScopeDenied
 			}
 			return nil

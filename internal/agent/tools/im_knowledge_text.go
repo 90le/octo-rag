@@ -40,6 +40,8 @@ func DocumentResultSource(k *types.Knowledge, version, digest string) *types.Sea
 	}
 }
 
+// DocumentOnly reports whether the proof is bound to a live document version
+// and approved original digest rather than an indexed chunk.
 func (p ResultPageProof) DocumentOnly() bool {
 	return p.DocumentVersion != "" || p.DocumentDigest != ""
 }
