@@ -147,8 +147,16 @@ func (g *Group) tightenLimits(cfg *types.CollaborationConfig) {
 	g.Config = currentCfg
 	for _, m := range g.Members {
 		v := current(m)
+		if m.Clock != nil {
+			// A completed logical task can still receive a same-task follow-up
+			// or a safe retry. Preserve its terminal record until that control
+			// action, but apply the tighter current policy before deciding
+			// whether the new attempt is still allowed.
+			m.tightenLogicalClock(g)
+			continue
+		}
 		if active(v) && (v.State != "queued" || v.Attempt != 0) &&
-			(m.Clock != nil || v.StartedAt != nil || !taskDeadlineOfRun(v).IsZero()) {
+			(v.StartedAt != nil || !taskDeadlineOfRun(v).IsZero()) {
 			// Lazy materialization keeps pre-upgrade timers subject to a later
 			// tightening while preserving their original start and deadline.
 			m.inheritClock(v)

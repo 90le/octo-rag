@@ -267,3 +267,40 @@ func TestNewParentTurnStartsFreshClockForInheritedChild(t *testing.T) {
 	require.Equal(t, clockBase, m.Clock.StartedAt)
 	require.False(t, m.expired(m.Runs[0], clockBase.Add(time.Minute)))
 }
+
+func TestTightenedPolicyAlsoClosesCompletedLogicalTaskForFollowup(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	parent, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, parent.ParentOwner,
+		&types.CollaborationConfig{MaxConcurrency: 2, TimeoutSeconds: 300}))
+	_, err = r.Spawn(ctx, scope, "member", "worker", "agent", "{}", "one")
+	require.NoError(t, err)
+
+	started := time.Now().Add(-30 * time.Second)
+	deadline := started.Add(300 * time.Second)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		m := g.Members[0]
+		m.Clock = &TaskClock{
+			TaskID: m.ID, StartedAt: started, TimeoutSeconds: 300,
+			Source: TaskClockSourcePolicy, Deadline: deadline, Terminal: "succeeded",
+		}
+		v := current(m)
+		v.State, v.RetrySafe = "succeeded", true
+		v.StartedAt, v.Deadline = &started, &deadline
+		return nil
+	}))
+
+	require.NoError(t, r.Configure(ctx, scope, parent.ParentOwner,
+		&types.CollaborationConfig{MaxConcurrency: 2, TimeoutSeconds: 10}))
+	g := read(t, s, scope)
+	member := g.Members[0]
+	require.Equal(t, started.Add(10*time.Second), member.Clock.Deadline)
+	require.Equal(t, TaskClockSourcePolicyTightened, member.Clock.Source)
+	require.Equal(t, "succeeded", member.Clock.Terminal,
+		"tightening must not rewrite the already completed execution")
+	_, err = r.Send(ctx, scope, "too-late-followup", member.ID, "continue", "", true)
+	require.ErrorIs(t, err, ErrClosed)
+}

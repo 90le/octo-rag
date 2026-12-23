@@ -25,8 +25,8 @@ const (
 )
 
 // TaskClock is the independent timer for one logical member task. The member
-// ID is the logical task ID; retries, followups, recovery, takeover and model
-// changes reuse this record instead of starting a new timer.
+// ID is the logical task ID; retries, followups, recovery and takeover reuse
+// this record instead of starting a new timer.
 type TaskClock struct {
 	TaskID         string    `json:"task_id,omitempty"`
 	StartedAt      time.Time `json:"started_at,omitzero"`
@@ -85,7 +85,7 @@ func cloneTaskClock(c *TaskClock) *TaskClock {
 
 // syncRunClock mirrors the logical task clock onto the current run's legacy
 // fields. Run is the execution attempt; Member.Clock remains the durable
-// authority across retries, followups, recovery and model changes.
+// authority across retries, followups and recovery.
 func (m *Member) syncRunClock(v *Run) {
 	if m == nil || v == nil || m.Clock == nil {
 		return
