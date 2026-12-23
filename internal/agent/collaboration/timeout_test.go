@@ -83,10 +83,12 @@ func TestRecoveredLimitsCanOnlyShrinkAndKeepOriginalStart(t *testing.T) {
 	_, err = r.Spawn(ctx, scope, "one", "worker", "", "", "task")
 	require.NoError(t, err)
 	started := time.Now().Add(-time.Minute)
+	legacyDeadline := started.Add(300 * time.Second)
 	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
 		v := current(g.Members[0])
 		v.Attempt, v.State = 1, "queued"
-		v.startTimeout(g, started)
+		// Pre-upgrade aggregate: only the run's legacy start/deadline exist.
+		v.StartedAt, v.Deadline = &started, &legacyDeadline
 		return nil
 	}))
 	require.NoError(t, r.Configure(ctx, scope, b.ParentOwner,
@@ -95,7 +97,11 @@ func TestRecoveredLimitsCanOnlyShrinkAndKeepOriginalStart(t *testing.T) {
 	g := read(t, s, scope)
 	require.Equal(t, 1, g.Config.MaxConcurrency)
 	require.Equal(t, 10, g.Config.TimeoutSeconds)
-	require.True(t, current(g.Members[0]).Deadline.Equal(started.Add(10*time.Second)))
+	m := current(g.Members[0])
+	require.True(t, m.Deadline.Equal(started.Add(10*time.Second)))
+	require.NotNil(t, g.Members[0].Clock, "legacy timer is materialized before tightening")
+	require.Equal(t, started, g.Members[0].Clock.StartedAt, "tightening never refreshes the start")
+	require.Equal(t, TaskClockSourcePolicyTightened, g.Members[0].Clock.Source)
 	r.Tick(ctx)
 	g = read(t, s, scope)
 	require.Equal(t, "timed_out", current(g.Members[0]).State)

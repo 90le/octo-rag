@@ -128,9 +128,10 @@ type Member struct {
 	Target    MemberRef `json:"target,omitzero"`
 	SessionID string    `json:"session_id"`
 	// ConfigJSON is stored separately from the model-visible projection.
-	ConfigJSON string  `json:"config_snapshot"`
-	Runs       []*Run  `json:"runs"`
-	Mail       []Event `json:"mail,omitempty"`
+	ConfigJSON string     `json:"config_snapshot"`
+	Clock      *TaskClock `json:"clock,omitempty"`
+	Runs       []*Run     `json:"runs"`
+	Mail       []Event    `json:"mail,omitempty"`
 }
 
 // Progress is bounded operational telemetry, not model reasoning or tool payloads.
@@ -169,11 +170,17 @@ type Run struct {
 	UserMessageID     string `json:"user_message_id,omitempty"`
 	// Pausing keeps the lease and the original execution. The version only
 	// changes on user controls, not on progress updates or lease renewals.
-	Paused         bool       `json:"paused,omitempty"`
-	ControlVersion int64      `json:"control_version,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	Deadline       *time.Time `json:"deadline,omitempty"`
-	ToolStarted    bool       `json:"tool_started,omitempty"`
+	Paused         bool  `json:"paused,omitempty"`
+	ControlVersion int64 `json:"control_version,omitempty"`
+	// Model carries an explicitly authorized override for this logical task.
+	// ModelGeneration fences writes that belong to an older model binding.
+	Model              *RunModelBinding    `json:"model,omitempty"`
+	ModelGeneration    int64               `json:"model_generation,omitempty"`
+	PendingModelSwitch *ModelSwitchRequest `json:"pending_model_switch,omitempty"`
+	ModelSwitches      []ModelSwitchRecord `json:"model_switches,omitempty"`
+	StartedAt          *time.Time          `json:"started_at,omitempty"`
+	Deadline           *time.Time          `json:"deadline,omitempty"`
+	ToolStarted        bool                `json:"tool_started,omitempty"`
 	// Revocation is immediate. The old worker still occupies a slot until it
 	// acknowledges cancellation or the old lease expires.
 	DrainingOwner string `json:"draining_owner,omitempty"`
@@ -270,7 +277,7 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 		Execution:     &ExecutionJournal{Version: 1},
 		RootStartedAt: now,
 		Scope:         scope, Status: "active", Members: members,
-		Requests: map[string]string{}, Deadline: now.Add(collaborationHorizon),
+		Requests:   map[string]string{},
 		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
 		OriginDigest: origin,
 	}

@@ -36,7 +36,8 @@ func validRemotePlan(g *Group, v *Run) bool {
 func (h ExecutionHandle) matches(base *ExecutionHandle) bool {
 	return base != nil && h.RequestID == base.RequestID && h.MemberID == base.MemberID && h.RunID == base.RunID &&
 		h.Attempt == base.Attempt && h.PlanRevision == base.PlanRevision && h.Cursor >= base.Cursor &&
-		!h.Deadline.IsZero() && !h.Deadline.After(base.Deadline) && boundedRef(h.TurnID) && boundedRef(h.Receipt) &&
+		(base.Deadline.IsZero() || (!h.Deadline.IsZero() && !h.Deadline.After(base.Deadline))) &&
+		boundedRef(h.TurnID) && boundedRef(h.Receipt) &&
 		(h.Digest == "" || boundedRef(h.Digest)) &&
 		(base.Receipt == "" || (h.TurnID == base.TurnID && h.Receipt == base.Receipt && (base.Digest == "" || base.Digest == h.Digest)))
 }
@@ -58,6 +59,7 @@ func finishRemote(g *Group, m *Member, v *Run, status string, reply Result, reas
 	v.State, v.Owner, v.RetrySafe, v.PendingRemote = status, "", false, nil
 	v.Result = remoteAnswer(reply)
 	v.Result.Error = reason
+	m.closeLogicalClock(status, time.Now())
 	publish(g, m, v)
 	v.Result.Answer = ""
 	settle(g)
@@ -72,8 +74,8 @@ func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now ti
 		finishRemote(g, m, v, status, Result{}, "")
 		return nil
 	}
-	if v.expired(now) {
-		timeoutRun(g, m, v)
+	if m.expired(v, now) {
+		timeoutRun(g, m, v, now)
 		return nil
 	}
 	if result.Uncertain || errors.Is(err, ErrRemoteUnknown) {
@@ -90,11 +92,9 @@ func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now ti
 	}
 	h := *result.Remote
 	v.Remote = &h
-	if v.Deadline == nil || h.Deadline.Before(*v.Deadline) {
-		v.Deadline = &h.Deadline
-	}
-	if v.expired(now) {
-		timeoutRun(g, m, v)
+	m.constrainLogicalClock(v, h.Deadline, TaskClockSourceRemoteWait)
+	if m.expired(v, now) {
+		timeoutRun(g, m, v, now)
 		return nil
 	}
 	v.State, v.Owner, v.Lease = "waiting", "", time.Time{}
@@ -114,9 +114,11 @@ func (r *Runtime) remoteRun(g *Group, h ExecutionHandle) (*Member, *Run, error) 
 		return nil, nil, ErrScope
 	}
 	v := current(m)
+	now := time.Now()
 	if v == nil || v.ID != h.RunID || v.Attempt != h.Attempt || !validRemotePlan(g, v) ||
-		(v.State != "waiting" && v.State != "running") || v.CancelRequested || v.expired(time.Now()) ||
-		!h.matches(v.Remote) || !time.Now().Before(h.Deadline) {
+		(v.State != "waiting" && v.State != "running") || v.CancelRequested || g.DeadlineReached(now) ||
+		m.expired(v, now) || !h.matches(v.Remote) ||
+		(!h.Deadline.IsZero() && !now.Before(h.Deadline)) {
 		return nil, nil, ErrConflict
 	}
 	return m, v, nil
@@ -168,11 +170,12 @@ func (r *Runtime) storeReply(ctx context.Context, s Scope, parent string, plan i
 		}
 		if queued := v.PendingRemote; queued != nil {
 			h, reply = queued.Handle, queued.Result
-			if !h.matches(v.Remote) || !time.Now().Before(h.Deadline) {
+			if !h.matches(v.Remote) || (!h.Deadline.IsZero() && !time.Now().Before(h.Deadline)) {
 				return ErrConflict
 			}
 		}
 		v.Remote = &h
+		m.constrainLogicalClock(v, h.Deadline, TaskClockSourceRemoteWait)
 		if remoteAnswer(reply).Truncated {
 			finishRemote(g, m, v, "failed", Result{}, "incomplete product response")
 		} else {
@@ -189,7 +192,8 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 		return
 	}
 	h := *w.Run.Remote
-	ctx, cancel := context.WithDeadline(ctx, minDeadline(h.Deadline, w.Run.Lease))
+	limit := minDeadline(h.Deadline, w.Run.Lease)
+	ctx, cancel := contextWithOptionalDeadline(ctx, limit)
 	defer cancel()
 	g, err := r.Store.Read(ctx, w.Scope)
 	if err != nil {
@@ -247,9 +251,7 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 		default:
 			if v.PendingRemote == nil {
 				v.Remote = result.Remote
-				if v.Deadline == nil || v.Remote.Deadline.Before(*v.Deadline) {
-					v.Deadline = &v.Remote.Deadline
-				}
+				m.constrainLogicalClock(v, v.Remote.Deadline, TaskClockSourceRemoteWait)
 			}
 		}
 		return nil
@@ -257,10 +259,14 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 }
 
 func minDeadline(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
+	return earlierDeadline(a, b)
+}
+
+func contextWithOptionalDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	if at.IsZero() {
+		return context.WithCancel(ctx)
 	}
-	return b
+	return context.WithDeadline(ctx, at)
 }
 
 func lookupResult(ctx context.Context, ex MemberExecutor, w Work, early *remoteEnvelope) (reply Result, err error) {

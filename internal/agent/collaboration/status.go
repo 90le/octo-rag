@@ -104,7 +104,7 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 		out.FirstIssue = &copyIssue
 	}
 	out.CanCancel = g.canCancelWeb()
-	out.CanReviseGoals = out.CanCancel && time.Now().Before(g.Deadline) &&
+	out.CanReviseGoals = out.CanCancel && !g.DeadlineReached(time.Now()) &&
 		(g.Config == nil || g.Config.Mode != types.CollaborationModeOff) &&
 		(g.Goals == nil || (len(g.Goals.Delivery) == 0 && len(g.Goals.Changes) < 32))
 	out.NoFiles = g.Goals != nil && g.Goals.NoFiles

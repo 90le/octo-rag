@@ -88,7 +88,9 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		return collaboration.Result{}, collaboration.ErrScope
 	}
 	h := *w.Run.Remote
-	if g.deadline.Before(h.Deadline) {
+	// The member may have no logical total-time ceiling. The transport still
+	// needs a bounded external request window so the relay cannot hang open.
+	if h.Deadline.IsZero() || g.deadline.Before(h.Deadline) {
 		h.Deadline = g.deadline
 	}
 	ctx, cancel := context.WithDeadline(ctx, h.Deadline)

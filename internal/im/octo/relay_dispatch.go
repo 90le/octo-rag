@@ -304,7 +304,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		// requested products directly without resolving any internal team.
 		policy.MaxConcurrency = 1
 		if in.AgentPolicy.TimeoutSeconds > 0 {
-			policy.TimeoutSeconds = min(policy.TimeoutSeconds, in.AgentPolicy.TimeoutSeconds)
+			if policy.TimeoutSeconds == 0 || in.AgentPolicy.TimeoutSeconds < policy.TimeoutSeconds {
+				policy.TimeoutSeconds = in.AgentPolicy.TimeoutSeconds
+			}
 		}
 	} else if d.Action == "joint" || d.Action == "clarify" {
 		policy = in.JointPolicy()
@@ -330,7 +332,14 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	budget := policy.TimeoutSeconds
 	if in.AgentPolicy != nil && in.AgentPolicy.TimeoutSeconds > 0 {
-		budget = min(budget, in.AgentPolicy.TimeoutSeconds)
+		if budget == 0 || in.AgentPolicy.TimeoutSeconds < budget {
+			budget = in.AgentPolicy.TimeoutSeconds
+		}
+	}
+	// Keep the existing external request wait window while internal member
+	// policy can be unlimited. T0423 separates this channel timer from the root.
+	if budget <= 0 {
+		budget = legacyRelayWaitSeconds
 	}
 	rootDeadline := receipt.CreatedAt.Add(time.Duration(budget) * time.Second)
 	outer, _ := ctx.Deadline()

@@ -56,10 +56,7 @@ type ExecutionHandle struct {
 }
 
 func newExecutionHandle(g *Group, m *Member, v *Run) *ExecutionHandle {
-	until := g.Deadline
-	if v.Deadline != nil && v.Deadline.Before(until) {
-		until = *v.Deadline
-	}
+	until := earlierDeadline(g.Deadline, taskDeadlineOfMember(m, v))
 	return &ExecutionHandle{
 		RequestID: uuid.NewString(), MemberID: m.ID, RunID: v.ID,
 		Attempt: v.Attempt, PlanRevision: g.PlanRevision, Deadline: until,

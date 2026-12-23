@@ -80,18 +80,20 @@ func TestTeamDefaultsDeadlinesAndControlValidation(t *testing.T) {
 	g.Config.MaxConcurrency = 1
 	require.Equal(t, 1, r.groupLimit(g))
 	v := &Run{ID: "run", State: "queued"}
+	m := &Member{ID: "m", Runs: []*Run{v}}
 	now := time.Now()
-	v.startTimeout(g, now)
-	v.startTimeout(g, now.Add(9*time.Second))
-	require.Equal(t, now.Add(10*time.Second), *v.Deadline)
-	require.False(t, v.expired(now))
-	require.True(t, v.expired(now.Add(10*time.Second)))
+	m.startLogicalClock(g, v, now)
+	m.startLogicalClock(g, v, now.Add(9*time.Second))
+	require.True(t, g.Deadline.IsZero(), "member policy never creates a root deadline")
+	require.Equal(t, now.Add(10*time.Second), m.Clock.Deadline)
+	require.False(t, m.expired(v, now))
+	require.True(t, m.expired(v, now.Add(10*time.Second)))
 	ctx, cancel := executionContext(t.Context(), *v)
 	defer cancel()
 	until, ok := ctx.Deadline()
 	require.True(t, ok)
 	require.Equal(t, *v.Deadline, until)
-	v.startTimeout(g, time.Now())
+	m.startLogicalClock(g, v, time.Now())
 	require.NoError(t, ValidateControl("takeover", "人工结论"))
 	for _, input := range []string{"", "    ", "\xff", "a\x00", strings.Repeat("x", 16001)} {
 		require.ErrorIs(t, ValidateControl("takeover", input), ErrInvalidControl)

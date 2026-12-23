@@ -189,7 +189,7 @@ func TestChannelCollaborationLocalGrantsAndControl(t *testing.T) {
 	group := f.group(t)
 	require.True(t, f.service.Runtime.IsLocal(group))
 	require.Equal(t, 4, group.Config.MaxConcurrency)
-	require.Equal(t, 600, group.Config.TimeoutSeconds)
+	require.Equal(t, 0, group.Config.TimeoutSeconds, "IM default follows unlimited team duration")
 	require.Len(t, group.Members, 2)
 	grant, ok := turn.worker("research", "")
 	require.True(t, ok)
