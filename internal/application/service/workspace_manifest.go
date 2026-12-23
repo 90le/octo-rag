@@ -128,7 +128,7 @@ func WorkspaceVersionID(f WorkspaceFile) string {
 }
 
 func safeWorkspacePath(value string) bool {
-	if !fs.ValidPath(value) || len(value) > 1024 || !norm.NFC.IsNormalString(value) || strings.ContainsAny(value, "\\:*?\"<>|") ||
+	if value == "." || !fs.ValidPath(value) || len(value) > 1024 || !norm.NFC.IsNormalString(value) || strings.ContainsAny(value, "\\:*?\"<>|") ||
 		strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return false
 	}

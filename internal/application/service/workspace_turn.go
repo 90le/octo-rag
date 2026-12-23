@@ -1,0 +1,303 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// WorkspaceTurnRuntime rechecks a pinned execution environment outside DB
+// transactions. Channel adapters must supply the trusted runtime guard.
+type WorkspaceTurnRuntime func(context.Context, WorkspaceScope, *WorkspaceManifest) error
+
+// WorkspaceTurnRequest is server-owned. LeaseID identifies one execution
+// generation. ScratchBytes is free space after tool and input reservations.
+type WorkspaceTurnRequest struct {
+	OperationID, TurnID, LeaseID, BaseRevision, ExpectedRevision string
+	ReservedBytes, ScratchBytes                                  int64
+	ExpiresAt                                                    time.Time
+	LoadIDs                                                      []string
+	Runtime                                                      *WorkspaceRuntime
+}
+
+// WorkspaceTurn holds metadata only. No path in a retained sandbox is trusted
+// between turns. Stopping a channel cancels ctx and calls Abort before release.
+type WorkspaceTurn struct {
+	busy    atomic.Bool
+	landed  int64
+	store   *WorkspaceManifestStore
+	scope   WorkspaceScope
+	request WorkspaceTurnRequest
+	write   workspaceWrite
+	fence   func(context.Context) error
+	runtime WorkspaceTurnRuntime
+	base    *WorkspaceManifest
+	receipt *WorkspaceManifest
+}
+
+type workspaceJournal struct {
+	Digest  string
+	Objects []workspaceStage
+}
+type workspaceStage struct{ Key, Ref string }
+
+func (w workspaceWrite) query(db *gorm.DB) *gorm.DB {
+	return db.Model(&workspaceWrite{}).Where("tenant_id=? AND scope_key=? AND operation_id=?", w.TenantID, w.ScopeKey, w.OperationID)
+}
+
+func (t *WorkspaceTurn) current(ctx context.Context, tx *gorm.DB, h workspaceHead) (workspaceJournal, error) {
+	var w workspaceWrite
+	var j workspaceJournal
+	drv, ok := t.store.files.(workspaceDriver)
+	if !ok || drv.WorkspaceStoreKey(false) != t.write.StoreKey {
+		return j, ErrWorkspaceUnavailable
+	}
+	if h.CurrentID != t.request.ExpectedRevision || t.write.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&w).Error != nil ||
+		w.StoreKey != t.write.StoreKey || w.LandedBytes != t.landed || w.State != "active" || w.LeaseID != t.write.LeaseID || w.RequestHash != t.write.RequestHash || w.ReservedBytes != t.request.ReservedBytes ||
+		json.Unmarshal([]byte(w.StagedJSON), &j) != nil || t.fence(ctx) != nil || ctx.Err() != nil || !time.Now().Before(w.ExpiresAt) {
+		return j, ErrWorkspaceConflict
+	}
+	return j, nil
+}
+
+func (t *WorkspaceTurn) compatible(ctx context.Context, m *WorkspaceManifest) error {
+	if m != nil && m.Runtime != nil && (t.runtime == nil || t.runtime(ctx, t.scope, m) != nil) {
+		return ErrWorkspaceUnavailable
+	}
+	return nil
+}
+
+// BeginTurn reserves the declared change before any bytes leave storage.
+// The live fence must be independent of the database connection in use.
+func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceScope, r WorkspaceTurnRequest, fence func(context.Context) error, guard WorkspaceTurnRuntime) (*WorkspaceTurn, error) {
+	if !workspaceID(r.LeaseID) || !workspaceID(r.OperationID) || !workspaceID(r.TurnID) || r.ReservedBytes < 0 || r.ScratchBytes < 0 || len(r.LoadIDs) > 4096 ||
+		(r.BaseRevision == "") != (r.ExpectedRevision == "") || r.BaseRevision == "" && len(r.LoadIDs) > 0 || fence == nil || fence(ctx) != nil || !r.ExpiresAt.After(time.Now()) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	for _, id := range r.LoadIDs {
+		if !workspaceID(id) {
+			return nil, ErrWorkspaceManifest
+		}
+	}
+	r.LoadIDs = slices.Clone(r.LoadIDs)
+	if r.Runtime != nil {
+		snapshot := *r.Runtime
+		r.Runtime = &snapshot
+	}
+	// A replay after restart may have a new deadline and holder. It may
+	// inspect a committed result, never take over a still-active writer.
+	payload, _ := json.Marshal([]any{r.TurnID, r.BaseRevision, r.ExpectedRevision, r.LoadIDs, r.Runtime})
+	keys := workspaceBuckets(scope)
+	w := workspaceWrite{
+		TenantID: scope.TenantID, SessionKey: keys[2], SubjectKey: keys[1], LeaseID: workspaceDigest([]byte(r.LeaseID)), OperationID: r.OperationID,
+		RequestHash: workspaceDigest(payload), State: "active", ReservedBytes: r.ReservedBytes, ExpiresAt: r.ExpiresAt.UTC(), StagedJSON: "{}",
+	}
+	t := &WorkspaceTurn{store: s, scope: scope, request: r, write: w, fence: fence, runtime: guard}
+	err := s.within(ctx, scope, "reserve", func(tx *gorm.DB, h workspaceHead) error {
+		t.write.ScopeKey = h.ScopeKey
+		var old workspaceWrite
+		err := t.write.query(tx).Take(&old).Error
+		if err == nil {
+			if old.RequestHash != w.RequestHash || old.State != "committed" {
+				return ErrWorkspaceConflict
+			}
+			t.write = old
+			t.receipt, err = t.lookup(ctx, tx, h)
+			return err
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		drv, ok := s.files.(workspaceDriver)
+		if !ok || !drv.SupportsWorkspaceObjects() {
+			return ErrWorkspaceUnavailable
+		}
+		if r.ExpectedRevision != h.CurrentID {
+			return ErrWorkspaceConflict
+		}
+		if r.BaseRevision != "" {
+			action := "read"
+			if r.BaseRevision != h.CurrentID {
+				action = "restore"
+			}
+			t.base, err = s.load(ctx, tx, scope, h, r.BaseRevision, action)
+			if err != nil {
+				return err
+			}
+			if t.base.Runtime != nil {
+				if r.Runtime != nil && *r.Runtime != *t.base.Runtime {
+					return ErrWorkspaceUnavailable
+				}
+				t.request.Runtime = t.base.Runtime
+			}
+		}
+		if err = lockWorkspaceStorage(tx); err != nil {
+			return err
+		}
+		if err = lockWorkspaceUsage(tx, scope.TenantID); err != nil {
+			return err
+		}
+		d, err := s.permit(ctx, tx, scope, "commit", &WorkspaceManifest{WorkspaceCommit: WorkspaceCommit{Runtime: t.request.Runtime, OperationID: r.OperationID, TurnID: r.TurnID, Creator: scope.Subject}})
+		if err != nil || fence(ctx) != nil || !time.Now().Before(r.ExpiresAt) {
+			return ErrWorkspaceUnavailable
+		}
+		if err = workspaceCapacity(tx, scope, d, r.ReservedBytes, nil); err != nil {
+			return err
+		}
+		var previous workspaceWrite
+		seen := tx.Select("store_key").Where("scope_key=?", h.ScopeKey).Limit(1).Find(&previous)
+		if seen.Error != nil {
+			return seen.Error
+		}
+		t.write.StoreKey = drv.WorkspaceStoreKey(seen.RowsAffected == 0)
+		if !workspaceHash.MatchString(t.write.StoreKey) || seen.RowsAffected != 0 && previous.StoreKey != t.write.StoreKey {
+			return ErrWorkspaceUnavailable
+		}
+		return tx.Create(&t.write).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	if t.receipt == nil {
+		check := &WorkspaceManifest{WorkspaceCommit: WorkspaceCommit{Runtime: t.request.Runtime}}
+		if t.base != nil && t.base.Runtime != nil {
+			check = t.base
+		}
+		if err = t.compatible(ctx, check); err != nil {
+			_ = t.Abort(ctx)
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+func (t *WorkspaceTurn) lookup(ctx context.Context, tx *gorm.DB, h workspaceHead) (*WorkspaceManifest, error) {
+	var prior workspaceRevision
+	if err := tx.Where("scope_key=? AND operation_id=?", h.ScopeKey, t.request.OperationID).Take(&prior).Error; err != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	return t.store.load(ctx, tx, t.scope, h, prior.ID, "read")
+}
+
+// Receipt reconciles a lost reply under fresh read authorization. It never
+// publishes an artifact or retries a channel delivery.
+func (t *WorkspaceTurn) Receipt(ctx context.Context) (*WorkspaceManifest, error) {
+	var result *WorkspaceManifest
+	err := t.store.within(ctx, t.scope, "read", func(tx *gorm.DB, h workspaceHead) error {
+		var err error
+		result, err = t.lookup(ctx, tx, h)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (t *WorkspaceTurn) check(ctx context.Context) error {
+	return t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, h workspaceHead) error {
+		if _, err := t.current(ctx, tx, h); err != nil {
+			return err
+		}
+		_, err := t.store.permit(ctx, tx, t.scope, "commit", t.base)
+		return err
+	})
+}
+
+// Restore streams only selected IDs and their pinned dependencies. The sink
+// must be exclusive, private and disposable; publish it only on success.
+func (t *WorkspaceTurn) Restore(ctx context.Context, open func(WorkspaceFile) (io.WriteCloser, error)) (restoreErr error) {
+	if !t.busy.CompareAndSwap(false, true) {
+		return ErrWorkspaceConflict
+	}
+	defer t.busy.Store(false)
+	defer func() {
+		if restoreErr != nil {
+			_ = t.Abort(ctx)
+		}
+	}()
+	if open == nil || t.receipt != nil {
+		return ErrWorkspaceUnavailable
+	}
+	if err := t.check(ctx); err != nil {
+		return err
+	}
+	if len(t.request.LoadIDs) == 0 {
+		return nil
+	}
+	if err := t.compatible(ctx, t.base); err != nil {
+		return err
+	}
+	byID := map[string]WorkspaceFile{}
+	for _, f := range t.base.Files {
+		byID[f.FileID] = f
+	}
+	selected := map[string]bool{}
+	remaining := t.request.ScratchBytes
+	queue := slices.Clone(t.request.LoadIDs)
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if selected[id] {
+			continue
+		}
+		f, ok := byID[id]
+		if !ok || f.Size > remaining {
+			return ErrWorkspaceUnavailable
+		}
+		selected[id] = true
+		remaining -= f.Size
+		for dep := range f.Dependencies {
+			queue = append(queue, dep)
+		}
+	}
+	for _, f := range t.base.Files {
+		if !selected[f.FileID] {
+			continue
+		}
+		if err := t.check(ctx); err != nil {
+			return err
+		}
+		// Do not hand the adapter catalog references or mutable source slices.
+		out, err := open(WorkspaceFile{FileID: f.FileID, VersionID: f.VersionID, Path: f.Path, Kind: f.Kind, Size: f.Size, SHA256: f.SHA256})
+		if err != nil || out == nil {
+			return ErrWorkspaceUnavailable
+		}
+		err = t.store.StageFile(ctx, t.scope, t.base.RevisionID, f.FileID, workspaceSink{ctx, t, out})
+		if closeErr := out.Close(); closeErr != nil || err != nil {
+			return ErrWorkspaceUnavailable
+		}
+	}
+	return t.check(ctx)
+}
+
+type workspaceSink struct {
+	ctx  context.Context
+	turn *WorkspaceTurn
+	out  io.Writer
+}
+
+func (s workspaceSink) Write(p []byte) (int, error) {
+	if s.ctx.Err() != nil || s.turn.fence(s.ctx) != nil || !time.Now().Before(s.turn.write.ExpiresAt) {
+		return 0, ErrWorkspaceUnavailable
+	}
+	return s.out.Write(p)
+}
+
+// WorkspaceDelta describes a sealed server snapshot, never a host filename.
+// Open must return a non-following reader of the declared regular file.
+type WorkspaceDelta struct {
+	FileID, Path, Kind, SHA256 string
+	Size                       int64
+	Open                       func() (io.ReadCloser, error) `json:"-"`
+	DependsOn                  []string
+	Sources                    []types.KnowledgeOriginalRef
+}

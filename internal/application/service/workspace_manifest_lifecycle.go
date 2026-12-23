@@ -95,6 +95,11 @@ func (s *WorkspaceManifestStore) Retire(ctx context.Context, scope WorkspaceScop
 		if _, err := s.permit(ctx, tx, scope, "retire", &WorkspaceManifest{RevisionID: id, Sequence: row.SequenceNo}); err != nil {
 			return err
 		}
+		if s.audit {
+			if err := releaseWorkspaceUsage(tx, scope, h, id); err != nil {
+				return err
+			}
+		}
 		if err := tx.Where("scope_key = ? AND revision_id = ?", h.ScopeKey, id).Delete(&workspaceClaim{}).Error; err != nil {
 			return err
 		}

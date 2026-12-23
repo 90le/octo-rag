@@ -73,6 +73,24 @@ type fakeKBStageStore struct {
 	written map[string][]byte
 }
 
+type withdrawnInputStore struct {
+	fakeKBStageStore
+	revoked bool
+}
+
+func (s *withdrawnInputStore) Revalidate(context.Context) error {
+	s.revoked = true
+	return types.ErrIMSandboxDenied
+}
+func (*withdrawnInputStore) CanShowCandidates() bool { return false }
+func (*withdrawnInputStore) Read(context.Context, *types.Knowledge, int, io.Writer) (types.KnowledgeOriginalRef, error) {
+	panic("withdrawn source must not be read")
+}
+
+func (*withdrawnInputStore) StageOriginalInput(context.Context, string, io.Reader, types.KnowledgeOriginalRef) (string, error) {
+	panic("withdrawn source must not be staged")
+}
+
 type baselineResourceFiles struct {
 	interfaces.FileService
 	path  string
@@ -418,7 +436,30 @@ func TestKBResourceReaderAuthorizationStagingAndQuota(t *testing.T) {
 		result, err := reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleXLSX), false)
 		require.NoError(t, err)
 		require.Equal(t, fSvc.files["local://quote.xlsx"], result.Data)
-		require.Equal(t, 2, calls)
+		require.Equal(t, 3, calls)
+		t.Run("withdrawn before the first stage is registered", func(t *testing.T) {
+			first := &withdrawnInputStore{}
+			stageReader := &kbResourceReader{
+				lookup: lookup, knowledgeService: kSvc, fileService: fSvc, searchTargets: reader.searchTargets,
+				sessionID: "sess-1", sandboxStore: first, inputDir: sandbox.SessionInputRoot,
+			}
+			checks := 0
+			turn := types.WithIMOriginalCheck(open, func(context.Context, string, string, string) (string, error) {
+				checks++
+				if first.revoked {
+					return "", types.ErrIMSandboxDenied
+				}
+				return original, nil
+			})
+			turn = types.WithIMSandboxGrant(turn, types.IMSandboxGrant{TenantID: 10000, SessionID: "sess-1", ConfigID: "office", AllowSkills: true, Revalidate: func(context.Context) error { return nil }})
+			turn = types.WithKnowledgeOriginals(turn, first)
+			value, err := stageReader.ReadKnowledgeResource(turn, types.BuildResourcePath(handleXLSX), true)
+			require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+			require.Nil(t, value)
+			require.True(t, first.revoked)
+			require.Equal(t, 3, checks)
+			require.NoError(t, types.CheckOriginalInputs(turn))
+		})
 		_, err = reader.ReadKnowledgeResource(open, types.BuildResourcePath(handleImg), true)
 		require.Error(t, err, "old extracted image is not an approved original")
 		original = "stale"
