@@ -40,9 +40,10 @@ import (
 
 // HousekeepingService runs background sweeps to recover stuck rows.
 type HousekeepingService struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	cron *cron.Cron
+	workspaceFiles interfaces.FileService
+	db             *gorm.DB
+	cfg            *config.Config
+	cron           *cron.Cron
 
 	// inspector lets the sweep distinguish a genuinely orphaned row from
 	// one whose enrichment subtasks are merely backlogged behind a busy
@@ -200,8 +201,21 @@ func eachStaleKnowledgePage(query *gorm.DB, consume func([]types.Knowledge)) err
 	}
 }
 
+// WithWorkspaceStorage registers the configured private root before startup.
+// The maintenance pass never impersonates the original workspace actor.
+func (h *HousekeepingService) WithWorkspaceStorage(files interfaces.FileService) {
+	if driver, ok := files.(workspaceDriver); ok && driver.SupportsWorkspaceObjects() {
+		h.workspaceFiles = files
+	}
+}
+
 // runSweep can be invoked directly by tests without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
+	if h.workspaceFiles != nil {
+		if err := ReconcileWorkspaceWrites(ctx, h.db, h.workspaceFiles); err != nil {
+			logger.Warnf(ctx, "[Workspace] deferred expired staging cleanup")
+		}
+	}
 	threshold := h.staleThreshold()
 	cutoff := time.Now().UTC().Add(-threshold)
 	// Finalize rows can outlive every document's finalizing state, so they

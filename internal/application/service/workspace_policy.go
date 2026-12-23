@@ -305,6 +305,7 @@ type WorkspacePolicyInput struct {
 
 // WorkspaceDecision describes permitted actions and the remaining capacity for this turn.
 type WorkspaceDecision struct {
+	storageRemaining                                 int64
 	OwnerTenant                                      uint64
 	OwnerRevision, ProviderRevision                  int64
 	CanRead, CanWrite, CanCleanup, CanRestoreHistory bool
@@ -461,6 +462,7 @@ func computeWorkspaceDecision(in WorkspacePolicyInput, owner WorkspacePolicy, pr
 	if !in.HardLimits.allows(in.Channel, true) {
 		return deny("deployment")
 	}
+	d.storageRemaining = in.StorageRemaining
 	d.Remaining = max(int64(0), min(in.StorageRemaining, d.Limits["session_bytes"]-in.SessionUsed, d.Limits["user_bytes"]-in.UserUsed, d.Limits["tenant_bytes"]-in.TenantUsed))
 	switch {
 	case !in.Writable || in.TextOnly:

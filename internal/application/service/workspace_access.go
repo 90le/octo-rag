@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -181,6 +182,11 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 	in, err := a.admit(ctx, tx, scope, action, m)
 	if err != nil || in.Pin != current.pin || !in.Authorized || !in.Isolated || !in.Supported {
 		return deny, ErrWorkspaceUnavailable
+	}
+	// Free storage is measured after the staged writes. Credit only this
+	// turn's synced bytes, never a client's estimate or another user's hold.
+	if credit, ok := ctx.Value(workspaceLandedKey{}).(int64); ok && in.StorageRemaining >= 0 {
+		in.StorageRemaining += min(credit, math.MaxInt64-in.StorageRemaining)
 	}
 	in.Channel, in.SessionTenant = scope.Channel, scope.TenantID
 	in.Writable = in.Writable && current.writable

@@ -2321,10 +2321,11 @@ func startStaleSyncSweeper(sweeper *datasource.StaleSyncSweeper, cleaner interfa
 // "processing" past a configurable threshold (see HousekeepingService for
 // rationale). Best-effort: a startup error is logged but does NOT abort the
 // container — the rest of the system stays usable.
-func startHousekeepingService(svc *service.HousekeepingService, cleaner interfaces.ResourceCleaner) {
+func startHousekeepingService(svc *service.HousekeepingService, cleaner interfaces.ResourceCleaner, files interfaces.FileService) {
 	if svc == nil {
 		return
 	}
+	svc.WithWorkspaceStorage(files)
 	if err := svc.Start(context.Background()); err != nil {
 		logger.Warnf(context.Background(), "[Container] housekeeping start failed: %v", err)
 	}
