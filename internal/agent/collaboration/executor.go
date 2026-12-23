@@ -19,6 +19,15 @@ const (
 	MemberOctoProduct MemberKind = "octo_product"
 )
 
+const (
+	// DefaultRemoteRequestTimeout bounds a single remote transport request
+	// when the runtime was not given a shorter positive timeout.
+	DefaultRemoteRequestTimeout = 10 * time.Minute
+	// MaxRemoteRequestTimeout prevents a malformed runtime override from
+	// turning the fail-closed fallback into an open-ended wait.
+	MaxRemoteRequestTimeout = time.Hour
+)
+
 var (
 	// ErrCancelUnsupported means the adapter cannot retract a remote request.
 	ErrCancelUnsupported = errors.New("remote cancellation is unavailable")
@@ -52,14 +61,23 @@ type ExecutionHandle struct {
 	PlanRevision               int64
 	TurnID, Receipt, Digest    string
 	Cursor                     uint32
-	Deadline                   time.Time
+	// Deadline bounds this one remote request. It is independent of the
+	// member's logical task clock and must always be non-zero.
+	Deadline time.Time
 }
 
-func newExecutionHandle(g *Group, m *Member, v *Run) *ExecutionHandle {
-	until := g.Deadline
-	if v.Deadline != nil && v.Deadline.Before(until) {
-		until = *v.Deadline
+func (r *Runtime) remoteRequestTimeout() time.Duration {
+	limit := r.RemoteRequestTimeout
+	if limit <= 0 {
+		limit = DefaultRemoteRequestTimeout
 	}
+	return min(limit, MaxRemoteRequestTimeout)
+}
+
+func (r *Runtime) newExecutionHandle(g *Group, m *Member, v *Run, now time.Time) *ExecutionHandle {
+	until := now.Add(r.remoteRequestTimeout())
+	until = earlierDeadline(until, g.Deadline)
+	until = earlierDeadline(until, taskDeadlineOfMember(m, v))
 	return &ExecutionHandle{
 		RequestID: uuid.NewString(), MemberID: m.ID, RunID: v.ID,
 		Attempt: v.Attempt, PlanRevision: g.PlanRevision, Deadline: until,

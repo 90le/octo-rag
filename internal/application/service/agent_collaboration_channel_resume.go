@@ -58,7 +58,7 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	}
 	now := time.Now()
 	if g.Scope != scope || g.ParentMessageID != scope.ID || g.OriginDigest == "" || g.LocalOwner == "" || g.Status != "active" ||
-		g.ParentWait == nil || !now.Before(g.ParentWait.Until) || !now.Before(g.Deadline) || g.ParentLease.After(now) {
+		g.ParentWait == nil || !now.Before(g.ParentWait.Until) || g.DeadlineReached(now) || g.ParentLease.After(now) {
 		return ctx, collaboration.ErrConflict
 	}
 	snap, err := agent.DecodeRunSnapshot(g.ParentWait.Snapshot)

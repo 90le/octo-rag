@@ -72,8 +72,11 @@ func (r *Runtime) runnable(ctx context.Context, w Work) (*Member, error) {
 			// Retain just the fences, not a copy of the full group history
 			// for every worker paused on the same revision.
 			seen, validUntil = g.Revision, v.Lease
-			if v.Deadline != nil && v.Deadline.Before(validUntil) {
+			if v.Deadline != nil && !v.Deadline.IsZero() && v.Deadline.Before(validUntil) {
 				validUntil = *v.Deadline
+			}
+			if !g.Deadline.IsZero() && g.Deadline.Before(validUntil) {
+				validUntil = g.Deadline
 			}
 			if g.LocalOwner != "" && g.ParentLease.Before(validUntil) {
 				validUntil = g.ParentLease
@@ -130,13 +133,14 @@ func (r *Runtime) applyRunnable(ctx context.Context, w Work, apply groupMutation
 	})
 }
 
-func timeoutRun(g *Group, m *Member, v *Run) {
+func timeoutRun(g *Group, m *Member, v *Run, now time.Time) {
 	v.PendingRemote = nil
 	v.State, v.Owner, v.Paused, v.CancelRequested = "timed_out", "", false, true
 	v.Result = Result{
 		Error: "child execution reached its time limit", Usage: v.Result.Usage, ModelID: v.Result.ModelID,
 		ConsumedSequence: v.Result.ConsumedSequence, MessageID: v.Result.MessageID,
 	}
+	m.closeLogicalClock("expired", now)
 	if v.DrainingOwner == "" {
 		m.Mail = nil
 	}

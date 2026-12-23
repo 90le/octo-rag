@@ -25,7 +25,9 @@ func octoAgentPolicy(channel *IMChannel, limits ...*types.CollaborationConfig) O
 			policy.MaxConcurrency = min(policy.MaxConcurrency, cfg.MaxConcurrency)
 		}
 		if cfg.TimeoutSeconds > 0 {
-			policy.TimeoutSeconds = min(policy.TimeoutSeconds, cfg.TimeoutSeconds)
+			if policy.TimeoutSeconds == 0 || cfg.TimeoutSeconds < policy.TimeoutSeconds {
+				policy.TimeoutSeconds = cfg.TimeoutSeconds
+			}
 		}
 	}
 	return policy

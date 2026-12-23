@@ -4,7 +4,7 @@
 
 ## v1.4.0 联合路线图
 
-**计划 v2.7.0**　基于 #795（`b3b515c8360a700f94ad546a691e863c3cf85ab0`）及 G23 设计稿。[G21 项目](persistent-workspace.md) 12 项、[G22 协作](continuous-collaboration.md) 24 项、[G23 环境](unified-skills.md) 10 项、[G24 知识库原件](knowledge-originals.md) 10 项。保留既有编号，G22 增加 T0451、T0715。四专项 27/56，全表 191/225，另有 5 项历史未验。软件目标 v1.4.0，按 PRD D01～D12 冻结，开发与验收分别按账本记录。
+**计划 v2.7.0**　基于 #795（`b3b515c8360a700f94ad546a691e863c3cf85ab0`）及 G23 设计稿。[G21 项目](persistent-workspace.md) 12 项、[G22 协作](continuous-collaboration.md) 24 项、[G23 环境](unified-skills.md) 10 项、[G24 知识库原件](knowledge-originals.md) 10 项。保留既有编号，G22 增加 T0451、T0715。四专项 28/56，全表 192/225，另有 5 项历史未验。软件目标 v1.4.0，按 PRD D01～D12 冻结，开发与验收分别按账本记录。
 
 | 里程碑 | 工作与验收锚点 | 放行条件 |
 |---|---|---|

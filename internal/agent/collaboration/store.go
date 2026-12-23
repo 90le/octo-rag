@@ -129,9 +129,10 @@ type Member struct {
 	Target    MemberRef `json:"target,omitzero"`
 	SessionID string    `json:"session_id"`
 	// ConfigJSON is stored separately from the model-visible projection.
-	ConfigJSON string  `json:"config_snapshot"`
-	Runs       []*Run  `json:"runs"`
-	Mail       []Event `json:"mail,omitempty"`
+	ConfigJSON string     `json:"config_snapshot"`
+	Clock      *TaskClock `json:"clock,omitempty"`
+	Runs       []*Run     `json:"runs"`
+	Mail       []Event    `json:"mail,omitempty"`
 }
 
 // Progress is bounded operational telemetry, not model reasoning or tool payloads.
@@ -271,7 +272,7 @@ func (s *Store) insert(ctx context.Context, scope Scope, members []*Member, loca
 		Execution:     &ExecutionJournal{Version: 1},
 		RootStartedAt: now,
 		Scope:         scope, Status: "active", Members: members,
-		Requests: map[string]string{}, Deadline: now.Add(collaborationHorizon),
+		Requests:   map[string]string{},
 		LocalOwner: localOwner, ParentOwner: parentOwner, ParentLease: lease,
 		OriginDigest: origin,
 	}

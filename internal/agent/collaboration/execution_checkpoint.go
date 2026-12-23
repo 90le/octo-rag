@@ -77,7 +77,8 @@ func (b *Binding) updateExecution(ctx context.Context, begin bool, change func(*
 			if err != nil {
 				return err
 			}
-			if begin && current(m).Paused {
+			v := current(m)
+			if begin && v.Paused {
 				return ErrConflict
 			}
 		} else if b.ParentOwner == "" || b.ParentOwner != g.ParentOwner || !time.Now().Before(g.ParentLease) {
@@ -218,11 +219,15 @@ type RunClock struct {
 
 func runClock(m *Member, v *Run) RunClock {
 	c := RunClock{Remote: m.Target.Kind != MemberLocal}
-	if v.StartedAt != nil {
+	if m.Clock != nil {
+		c.StartedAt = m.Clock.StartedAt
+		c.Deadline = m.Clock.Deadline
+	}
+	if c.StartedAt.IsZero() && v.StartedAt != nil {
 		c.StartedAt = *v.StartedAt
 	}
-	if v.Deadline != nil {
-		c.Deadline = *v.Deadline
+	if v.Deadline != nil && !v.Deadline.IsZero() {
+		c.Deadline = earlierDeadline(c.Deadline, *v.Deadline)
 	}
 	if c.Remote {
 		h := v.Remote

@@ -506,7 +506,7 @@ func (s *AgentCollaboration) RecoverAnswered(ctx context.Context, p *types.Agent
 		if err != nil {
 			return false, err
 		}
-		if !time.Now().Before(g.Deadline) {
+		if g.DeadlineReached(time.Now()) {
 			continue
 		}
 		for _, m := range g.Members {
@@ -647,7 +647,7 @@ func (s *AgentCollaboration) finishInterruptedParent(ctx context.Context, b *col
 	reason := "任务执行期间服务中断，当前步骤没有可安全恢复的检查点，已停止本轮及未完成的子任务，避免重复执行。请重新发起任务。"
 	if g.ParentCancelRequested {
 		reason = "已取消整组任务。已发送的消息无法撤回。"
-	} else if !time.Now().Before(g.Deadline) {
+	} else if g.DeadlineReached(time.Now()) {
 		reason = "任务已超过执行时限，已停止本轮及未完成的子任务，避免重复执行。已保存的执行记录和子任务结果仍可查看。"
 	}
 	clearLiveRun := func() error { return s.streams.ClearLiveRun(persistCtx, b.Scope.SessionID, answer.ID) }

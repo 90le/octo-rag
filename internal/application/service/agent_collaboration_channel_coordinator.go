@@ -79,15 +79,20 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	if err != nil {
 		return err
 	}
-	if group.Config == nil || group.Config.TimeoutSeconds <= 0 || strings.TrimSpace(c.query) == "" {
+	if group.Config == nil || strings.TrimSpace(c.query) == "" {
 		return collaboration.ErrScope
 	}
-	// An optional team may be consulted well into the entry turn. Never
-	// restart the original deadline when the coordinator is first invoked.
-	if group.Deadline.IsZero() {
+	// An optional team may be consulted well into the entry turn. A zero
+	// group deadline is an unrestricted root, not an expired timestamp.
+	if group.DeadlineReached(time.Now()) {
 		return collaboration.ErrClosed
 	}
-	ctx, cancel := context.WithDeadline(ctx, group.Deadline)
+	var cancel context.CancelFunc
+	if group.Deadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, group.Deadline)
+	}
 	defer cancel()
 	ctx, stop := b.Start(ctx)
 	defer stop()

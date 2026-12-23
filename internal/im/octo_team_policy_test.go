@@ -12,7 +12,7 @@ import (
 
 func TestOctoTeamPolicyValidation(t *testing.T) {
 	defaults := OctoTeamPolicy{
-		Mode: "auto", MaxConcurrency: 4, TimeoutSeconds: 600,
+		Mode: "auto", MaxConcurrency: 4, TimeoutSeconds: 0,
 		ProgressCard: true, ShowNames: true, ShowTools: true, AllowAdminStop: true,
 	}
 	if got, err := ReadOctoTeamPolicy(nil); err != nil || got != defaults {
@@ -172,7 +172,7 @@ func TestOctoTeamAutoRouting(t *testing.T) {
 				}
 				return
 			}
-			if plan == nil || plan.Mode != "required" || plan.MaxConcurrency != 4 || plan.TimeoutSeconds != 600 ||
+			if plan == nil || plan.Mode != "required" || plan.MaxConcurrency != 4 || plan.TimeoutSeconds != 0 ||
 				len(plan.Members) != tt.count || plan.Members[0].Name != tt.first {
 				t.Fatalf("want %d members, first %q, got %+v", tt.count, tt.first, plan)
 			}

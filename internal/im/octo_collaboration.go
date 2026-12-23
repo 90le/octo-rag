@@ -180,7 +180,7 @@ func (b *octoExecutionBinding) teamAuthorizer(parent context.Context, plan *type
 			}
 			now := OctoTeamPolicyFor(channel)
 			if now.Mode == types.CollaborationModeOff || plan.MaxConcurrency > now.MaxConcurrency ||
-				plan.TimeoutSeconds > now.TimeoutSeconds {
+				(now.TimeoutSeconds > 0 && (plan.TimeoutSeconds == 0 || plan.TimeoutSeconds > now.TimeoutSeconds)) {
 				return nil, ErrScopeDenied
 			}
 			return nil, nil
