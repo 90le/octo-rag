@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -35,11 +36,53 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 
 const completionProofKey = "octo_reply_requires_source_proof"
 
+type replyRetryProofKey struct{}
+
+type replyRetryProof struct {
+	messageID string
+	digest    [sha256.Size]byte
+}
+
+func hasReplyRetryProof(ctx context.Context, messageID, reply string) bool {
+	proof, ok := ctx.Value(replyRetryProofKey{}).(replyRetryProof)
+	return ok && proof.messageID == messageID && proof.digest == sha256.Sum256([]byte(reply))
+}
+
+// AuthorizePendingReplyRetry mints a process-local retry ticket only after a
+// fresh live source proof and the current native execution scope both pass.
+// The serialized completionProofKey can never mint this ticket, so a restarted
+// worker or an old proof cannot replay a stored answer by itself.
+func (a *Adapter) AuthorizePendingReplyRetry(
+	ctx context.Context, in *im.IncomingMessage, reply string,
+) (context.Context, error) {
+	if a == nil || a.db == nil || ctx == nil || in == nil || strings.TrimSpace(reply) == "" ||
+		!event.HasCompletionEvidence(ctx) || event.CheckCompletionEvidence(ctx) != nil {
+		return nil, im.ErrScopeDenied
+	}
+	var saved Inbox
+	if err := a.inboxQuery(ctx, in.MessageID).First(&saved).Error; err != nil ||
+		saved.State != "reply_pending" || saved.Reply != reply {
+		return nil, im.ErrScopeDenied
+	}
+	var source im.IncomingMessage
+	if json.Unmarshal([]byte(saved.Input), &source) != nil ||
+		source.MessageID != in.MessageID || source.Extra[completionProofKey] == "" {
+		return nil, im.ErrScopeDenied
+	}
+	scope, err := a.AuthorizeExecution(ctx, nil, in)
+	if err != nil || !permitsReply(saved.Authority, scope) {
+		return nil, im.ErrScopeDenied
+	}
+	proof := replyRetryProof{messageID: in.MessageID, digest: sha256.Sum256([]byte(reply))}
+	return context.WithValue(ctx, replyRetryProofKey{}, proof), nil
+}
+
 func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int) (bool, error) {
 	required := event.HasCompletionEvidence(ctx)
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return false, im.ErrScopeDenied
 	}
+	reauthorized := hasReplyRetryProof(ctx, in.MessageID, text)
 	originalState, attempts, authority := saved.State, saved.Attempts, saved.Authority
 	for range 4 {
 		if saved.State == "delivered" {
@@ -56,9 +99,10 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 		}
 		if saved.State != "processing" {
 			var source im.IncomingMessage
-			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[completionProofKey] != "" {
+			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[completionProofKey] != "" &&
+				(!reauthorized || saved.Reply != text) {
 				// Verification closures cannot be recovered from durable JSON. A
-				// retry must not authorize stored output from a different execution.
+				// retry needs a fresh live proof bound to this exact reply.
 				_, _ = a.updateInboxSnapshot(ctx, in.MessageID, saved, map[string]any{"state": "failed", "reply": "", "error_code": "source_recheck_required"})
 				return false, im.ErrScopeDenied
 			}

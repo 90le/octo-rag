@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -259,6 +260,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 }
 
 func (t *imArtifactTurn) authorize(ctx context.Context) error {
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return ErrScopeDenied
+	}
 	if err := types.CheckOriginalInputs(ctx); err != nil {
 		return ErrScopeDenied
 	}
@@ -542,7 +546,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	deliver := func(i int, files types.MessageArtifacts, name string, data []byte, contentType string) (string, error) {
 		var display string
 		err := plan.sendFiles(callCtx, originalReceipts(len(textFiles)+i, files), func() error {
-			if plan != nil && (t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil) {
+			if t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
 				return ErrScopeDenied
 			}
 			var err error

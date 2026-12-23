@@ -239,6 +239,7 @@ func (r *pdfEvidenceOriginalReader) Revalidate(context.Context) error {
 	}
 	return nil
 }
+
 func (r *pdfEvidenceOriginalReader) Read(
 	_ context.Context, k *types.Knowledge, _ int, stage io.Writer,
 ) (types.KnowledgeOriginalRef, error) {

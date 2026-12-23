@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -84,7 +85,8 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 			}
 		}
 		validate := func(check context.Context) error {
-			if check.Err() != nil || octobusiness.ValidateFileDeliveryAuthority(check) != nil {
+			if check.Err() != nil || event.CheckCompletionEvidence(check) != nil ||
+				octobusiness.ValidateFileDeliveryAuthority(check) != nil {
 				return ErrScopeDenied
 			}
 			_, err := b.recheck(check)
@@ -129,9 +131,15 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 			return teamFileDeferred{}
 		}
 		if err := validate(ctx); err != nil {
+			if event.CheckCompletionEvidence(ctx) != nil || ctx.Err() != nil {
+				return ErrScopeDenied
+			}
 			stage.uncertain = true
 			reportOutput(ctx, OutputProgress{Uncertain: 1})
 			return err
+		}
+		if event.CheckCompletionEvidence(ctx) != nil || ctx.Err() != nil {
+			return ErrScopeDenied
 		}
 		err = send(ctx, file)
 		if err != nil || validate(ctx) != nil {

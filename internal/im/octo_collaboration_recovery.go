@@ -211,7 +211,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)
-	err = req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: text, IsFinal: true})
+	err = sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: text, IsFinal: true})
 	if err != nil {
 		team.finish(ctx, b, ProcessingFailed, true)
 		return err
