@@ -82,7 +82,8 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	}
 	defer done()
 	rows, err := render(ctx, file, source, numbers)
-	if _, authErr := check(ctx); authErr != nil || ctx.Err() != nil {
+	fresh, authErr := check(ctx)
+	if authErr != nil || ctx.Err() != nil {
 		return pdfReadFailure("document_unavailable")
 	}
 	if err != nil || len(rows) != len(numbers) {
@@ -107,6 +108,11 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
+	}
+	if t.rememberDocument != nil {
+		if err := t.rememberDocument(ctx, fresh); err != nil {
+			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
+		}
 	}
 	return &types.ToolResult{Success: true, Output: string(raw), Data: data}, nil
 }

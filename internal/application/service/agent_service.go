@@ -1495,7 +1495,8 @@ func (s *agentService) registerTools(
 				WithImageResourceMetaLookup(newKBImageResourceMetaLookup(s.db, config.SearchTargets))
 		case tools.ToolReadDocument:
 			history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
-			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx).WithEvidenceRecorder(history.rememberDocument)
+			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx).
+				WithEvidenceRecorder(history.rememberDocument).WithDocumentEvidenceRecorder(history.rememberDocumentVersion)
 		case tools.ToolListDocuments:
 			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolQueryKnowledgeGraph:

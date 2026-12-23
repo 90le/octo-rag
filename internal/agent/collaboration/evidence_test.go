@@ -98,3 +98,29 @@ func TestEvidenceWorkerIgnoresSiblingProgressAndFollowsRecordedInputs(t *testing
 	}
 	require.True(t, chunks["secret-chunk"], "an explicitly recorded input must propagate its evidence")
 }
+
+func TestEvidenceDocumentVersionUsesDocumentKey(t *testing.T) {
+	store, scope := testStore(t)
+	ctx := t.Context()
+	r := New(store, nil)
+	root, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	source := EvidenceVersion{
+		Library: "kb", Document: "pdf", Version: "fingerprint", Digest: digest,
+		Release: "release", Scoped: true,
+	}
+	require.True(t, source.DocumentOnly())
+	require.NoError(t, root.RememberEvidence(ctx, []EvidenceVersion{source}))
+	changed := source
+	changed.Digest = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{changed}), ErrScope)
+	missingDigest := source
+	missingDigest.Digest = ""
+	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{missingDigest}), ErrScope)
+	stored, err := root.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.True(t, stored[0].DocumentOnly())
+	require.Equal(t, digest, stored[0].Digest)
+}

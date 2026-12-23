@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -34,6 +35,12 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	reader := &originalReaderStub{}
 	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
+	var recorded []*types.Knowledge
+	var recordErr error
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge) error {
+		recorded = append(recorded, doc)
+		return recordErr
+	})
 	require.NotContains(t, string(tool.Parameters()), "pdf_pages")
 	require.Contains(t, string(tool.ForOriginals(ctx).Parameters()), "pdf_pages")
 	live := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return k.FileHash, nil })
@@ -79,10 +86,24 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.NotContains(t, got.Output, "stale index")
 	require.Contains(t, got.Output, "missing")
 	require.Equal(t, false, got.Data["complete"])
+	require.Empty(t, got.ResultSources, "physical pages must not impersonate indexed chunks")
+	require.Len(t, recorded, 1)
+	require.Equal(t, k.ID, recorded[0].ID)
+	require.Empty(t, recordErr)
 	revoke = true
 	got, err = tool.Execute(run, request)
 	require.NoError(t, err)
 	require.False(t, got.Success)
 	require.Empty(t, got.Output)
 	require.Equal(t, 2, calls)
+	require.Len(t, recorded, 1, "revoked page reads must not register evidence")
+
+	revoke = false
+	recordErr = errors.New("evidence unavailable")
+	got, err = tool.Execute(run, request)
+	require.ErrorIs(t, err, recordErr)
+	require.False(t, got.Success)
+	require.Empty(t, got.Output)
+	require.Equal(t, 3, calls)
+	require.Len(t, recorded, 2, "a recorder failure still proves success path reached registration")
 }

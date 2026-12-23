@@ -2,7 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -221,6 +225,127 @@ func TestSharedEvidenceDirectDocumentStaysOutOfIndependentSibling(t *testing.T) 
 	require.Len(t, parentRefs, 1)
 	require.Equal(t, row.ID, parentRefs[0].Chunk)
 	require.False(t, h.currentShared(ctx, parentRefs))
+}
+
+type pdfEvidenceOriginalReader struct {
+	digest  string
+	revoked bool
+}
+
+func (r *pdfEvidenceOriginalReader) CanShowCandidates() bool { return true }
+func (r *pdfEvidenceOriginalReader) Revalidate(context.Context) error {
+	if r.revoked {
+		return errors.New("revoked")
+	}
+	return nil
+}
+func (r *pdfEvidenceOriginalReader) Read(
+	_ context.Context, k *types.Knowledge, _ int, stage io.Writer,
+) (types.KnowledgeOriginalRef, error) {
+	data := []byte(k.ID)
+	n, err := stage.Write(data)
+	return types.KnowledgeOriginalRef{
+		TenantID: k.TenantID, KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID,
+		SHA256: r.digest, Size: int64(n), Kind: "original",
+	}, err
+}
+
+func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	row := h.chunks.(*historyEvidenceChunks).chunk
+	row.ChunkType = types.ChunkTypeText
+	row.Content = "indexed text"
+	row.IsEnabled = true
+	h.chunks = sharedEvidenceChunks{repo: directEvidenceRepo{pageEvidenceChunkRepo{chunk: row}}}
+	docs := pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
+	h.documents = docs
+	doc := docs.doc
+	doc.EnableStatus = "enabled"
+	doc.FileType = "pdf"
+	doc.FileName = "deck.pdf"
+	doc.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
+	digest := sha256.Sum256([]byte(doc.ID))
+	originalDigest := hex.EncodeToString(digest[:])
+	doc.FileHash = originalDigest
+	reader := &pdfEvidenceOriginalReader{digest: originalDigest}
+	originalRevoked := false
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+	ctx = types.WithIMOriginals(ctx, "release-1")
+	ctx = types.WithKnowledgeOriginals(ctx, reader)
+	ctx = types.WithIMOriginalCheck(ctx, func(_ context.Context, kb, id, resource string) (string, error) {
+		if originalRevoked || kb != doc.KnowledgeBaseID || id != doc.ID || resource != doc.FilePath {
+			return "", errors.New("original revoked")
+		}
+		return originalDigest, nil
+	})
+	ctx = types.WithPDFRenderer(ctx, func(_ context.Context, _ io.Reader, _ types.KnowledgeOriginalRef, _ []int) ([]types.PDFPage, error) {
+		return []types.PDFPage{{Number: 1, Text: "authorized page", Method: "render"}}, nil
+	})
+	ctx = withChildSearchScope(ctx, h.targets)
+	tool := tools.NewReadDocumentTool(h.documents, h.chunks, h.targets).ForOriginals(ctx).
+		WithDocumentEvidenceRecorder(h.rememberDocumentVersion)
+	coordinator, _, _, _ := collaborationService(t)
+	r := coordinator.Runtime
+	parent, err := r.AcquireParent(ctx, collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "root"})
+	require.NoError(t, err)
+	parentCtx, stop := parent.Start(ctx)
+	defer stop()
+	require.NoError(t, r.Configure(parentCtx, parent.Scope, parent.ParentOwner, nil))
+	result, err := tool.Execute(parentCtx, json.RawMessage(`{"id":"doc","pdf_pages":[1]}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.Empty(t, result.ResultSources, "physical pages are document evidence, not fake chunks")
+
+	// A regular chunk read can coexist with physical document evidence.
+	require.NoError(t, h.rememberDocument(parentCtx, doc, types.References{{
+		ID: row.ID, KnowledgeID: doc.ID, KnowledgeBaseID: doc.KnowledgeBaseID,
+		Content: row.Content, ContentRevision: row.ContentRevision,
+	}}))
+	group, err := r.Store.Read(parentCtx, parent.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.SharedEvidence, 2)
+	refs := make([]collaboration.EvidenceVersion, 0, len(group.SharedEvidence))
+	documentRefs := 0
+	for _, ref := range group.SharedEvidence {
+		refs = append(refs, ref)
+		if ref.DocumentOnly() {
+			documentRefs++
+			require.Equal(t, doc.ID, ref.Document)
+			require.Equal(t, doc.KnowledgeBaseID, ref.Library)
+			require.Equal(t, types.KnowledgeDistributionFingerprint(doc), ref.Version)
+			require.Equal(t, originalDigest, ref.Digest)
+			require.Equal(t, "release-1", ref.Release)
+			require.True(t, ref.Scoped)
+		}
+	}
+	require.Equal(t, 1, documentRefs)
+	require.True(t, h.currentShared(parentCtx, refs))
+
+	// A text-only worker has no raw-original authority but still checks the
+	// live document version, release and shared access.
+	worker := context.WithValue(types.WithIMOriginals(parentCtx, ""), evidenceReleaseKey{}, "release-1")
+	require.True(t, h.currentShared(worker, refs))
+	require.False(t, h.currentShared(types.WithIMOriginals(parentCtx, "release-2"), refs))
+	require.False(t, h.currentShared(types.WithIMKnowledgeScope(parentCtx, []string{"other"}), refs))
+
+	// Original digest, document version, publication and access changes all
+	// fail closed, including the derived answer/file completion boundary.
+	changed := sha256.Sum256([]byte("changed"))
+	originalDigest = hex.EncodeToString(changed[:])
+	require.False(t, h.currentShared(parentCtx, refs))
+	originalDigest = doc.FileHash
+	doc.OctoContentRevision++
+	require.False(t, h.currentShared(parentCtx, refs))
+	doc.OctoContentRevision--
+	doc.EnableStatus = "disabled"
+	require.False(t, h.currentShared(parentCtx, refs))
+	doc.EnableStatus = "enabled"
+	originalRevoked = true
+	require.False(t, h.currentShared(parentCtx, refs))
+	originalRevoked = false
+	replaced := sha256.Sum256([]byte("replaced"))
+	doc.FileHash = hex.EncodeToString(replaced[:])
+	require.False(t, h.currentShared(parentCtx, refs))
 }
 
 func TestSharedEvidencePartitionsReleaseAndInvalidatesSameText(t *testing.T) {

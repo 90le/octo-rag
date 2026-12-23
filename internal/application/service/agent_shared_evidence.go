@@ -93,30 +93,109 @@ func (h *agentHistoryEvidence) rememberDocument(ctx context.Context, k *types.Kn
 	return rememberSharedEvidence(ctx, map[string]*types.Knowledge{k.ID: k}, verified)
 }
 
+// Physical original reads have no index chunk provenance. Bind the accepted
+// page output to the live document version and approved original digest so a
+// replacement, revocation or release change blocks derived answers and files.
+func (h *agentHistoryEvidence) rememberDocumentVersion(ctx context.Context, k *types.Knowledge) error {
+	b, _ := collaboration.EvidenceBinding(ctx)
+	if b == nil || b.Runtime == nil {
+		return nil
+	}
+	tenant, _ := types.TenantIDFromContext(ctx)
+	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	if !ok || k == nil || tenant == 0 || k.TenantID == 0 || tenant != b.Scope.TenantID ||
+		scope.owners[k.KnowledgeBaseID] != k.TenantID || h.documents == nil {
+		return collaboration.ErrScope
+	}
+	rows, err := h.documents.GetKnowledgeBatchWithSharedAccess(ctx, tenant, []string{k.ID})
+	if err != nil {
+		return err
+	}
+	var live *types.Knowledge
+	for _, row := range rows {
+		if row != nil && row.ID == k.ID {
+			live = row
+			break
+		}
+	}
+	if live == nil || !types.IsCurrentReferenceDocument(live) || live.TenantID != k.TenantID ||
+		live.KnowledgeBaseID != k.KnowledgeBaseID || live.FilePath != k.FilePath ||
+		!types.IMKnowledgeScopeAllows(ctx, live.KnowledgeBaseID) {
+		return collaboration.ErrScope
+	}
+	if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(live.KnowledgeBaseID) {
+		return collaboration.ErrScope
+	}
+	if _, err := tools.AuthorizeLoadedKnowledge(ctx, h.targets, live, h.documents); err != nil {
+		return collaboration.ErrScope
+	}
+	digest, err := types.RecheckIMOriginal(ctx, live.KnowledgeBaseID, live.ID, live.FilePath)
+	if err != nil || len(digest) != 64 {
+		return collaboration.ErrScope
+	}
+	fingerprint := types.KnowledgeDistributionFingerprint(live)
+	_, scoped := types.IMOriginalsFromContext(ctx)
+	if fingerprint == "" || !scoped {
+		return collaboration.ErrScope
+	}
+	return b.RememberEvidence(ctx, []collaboration.EvidenceVersion{{
+		Library: live.KnowledgeBaseID, Document: live.ID, Version: fingerprint,
+		Digest: digest, Release: evidenceRelease(ctx), Scoped: scoped,
+	}})
+}
+
 // Only the leader consumes every worker's results. Resolve all documents
 // through live shared-access checks before batching chunks by verified owner.
 func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collaboration.EvidenceVersion) bool {
 	tenant, ok := types.TenantIDFromContext(ctx)
-	if !ok || tenant == 0 || h.documents == nil || h.chunks == nil || len(refs) == 0 {
+	if !ok || tenant == 0 || h.documents == nil || len(refs) == 0 {
 		return false
 	}
-	_, scoped := types.IMOriginalsFromContext(ctx)
+	revision, scoped := types.IMOriginalsFromContext(ctx)
 	release := evidenceRelease(ctx)
 	docIDs := make([]string, 0, len(refs))
-	proof := make(map[string]collaboration.EvidenceVersion, len(refs))
+	documentIDs := make(map[string]bool, len(refs))
+	documents := make(map[string]collaboration.EvidenceVersion, len(refs))
+	chunks := make(map[string]collaboration.EvidenceVersion, len(refs))
 	for _, r := range refs {
-		if r.Scoped != scoped || r.Release != release || !chatpipeline.PermitsHistoryRef(ctx, h.targets, sharedReference(r), nil) {
+		if r.Library == "" || r.Document == "" || r.Version == "" || r.Scoped != scoped || r.Release != release {
 			return false
 		}
 		r.Member = ""
-		if previous, ok := proof[r.Chunk]; ok {
+		if r.DocumentOnly() {
+			if r.Scoped && len(r.Digest) != 64 || !types.IMKnowledgeScopeAllows(ctx, r.Library) {
+				return false
+			}
+			if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(r.Library) {
+				return false
+			}
+			if previous, ok := documents[r.Document]; ok {
+				if previous != r {
+					return false
+				}
+				continue
+			}
+			documents[r.Document] = r
+			if !documentIDs[r.Document] {
+				documentIDs[r.Document] = true
+				docIDs = append(docIDs, r.Document)
+			}
+			continue
+		}
+		if h.chunks == nil || !chatpipeline.PermitsHistoryRef(ctx, h.targets, sharedReference(r), nil) {
+			return false
+		}
+		if previous, ok := chunks[r.Chunk]; ok {
 			if previous != r {
 				return false
 			}
 			continue
 		}
-		docIDs = append(docIDs, r.Document)
-		proof[r.Chunk] = r
+		chunks[r.Chunk] = r
+		if !documentIDs[r.Document] {
+			documentIDs[r.Document] = true
+			docIDs = append(docIDs, r.Document)
+		}
 	}
 	docs, err := h.documents.GetKnowledgeBatchWithSharedAccess(ctx, tenant, docIDs)
 	if err != nil {
@@ -130,12 +209,37 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 	}
 	byOwner := make(map[uint64][]string)
 	owners := h.targets.GetKBTenantMap()
-	for _, r := range proof {
+	for _, r := range documents {
+		d := current[r.Document]
+		if d == nil || d.KnowledgeBaseID != r.Library || d.TenantID != owners[r.Library] {
+			return false
+		}
+		if _, err := tools.AuthorizeLoadedKnowledge(ctx, h.targets, d, h.documents); err != nil {
+			return false
+		}
+		if types.KnowledgeDistributionFingerprint(d) != r.Version {
+			return false
+		}
+		// A live original-bearing context must also match the approved bytes.
+		// A text-only worker has no raw-original authority; it still checks
+		// release, document version and live shared access above, and the
+		// parent rechecks the digest at the final delivery boundary.
+		if r.Scoped && revision != "" {
+			digest, err := types.RecheckIMOriginal(ctx, d.KnowledgeBaseID, d.ID, d.FilePath)
+			if err != nil || digest != r.Digest {
+				return false
+			}
+		}
+	}
+	for _, r := range chunks {
 		d := current[r.Document]
 		if d == nil || d.KnowledgeBaseID != r.Library || d.TenantID != owners[r.Library] {
 			return false
 		}
 		byOwner[d.TenantID] = append(byOwner[d.TenantID], r.Chunk)
+	}
+	if len(chunks) == 0 {
+		return len(documents) > 0 && ctx.Err() == nil
 	}
 	repo := h.chunks.GetRepository()
 	if repo == nil {
@@ -153,7 +257,7 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 		if c == nil {
 			return false
 		}
-		r, ok := proof[c.ID]
+		r, ok := chunks[c.ID]
 		if !ok || !chatpipeline.PermitsHistoryRef(ctx, h.targets, sharedReference(r), c) {
 			return false
 		}
@@ -167,9 +271,9 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 		if hex.EncodeToString(v[:]) != r.Version {
 			return false
 		}
-		delete(proof, c.ID)
+		delete(chunks, c.ID)
 	}
-	return len(proof) == 0 && ctx.Err() == nil
+	return len(chunks) == 0 && ctx.Err() == nil
 }
 
 func sharedReference(r collaboration.EvidenceVersion) *types.SearchResult {

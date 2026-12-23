@@ -36,9 +36,14 @@ func (b *Binding) CheckEvidenceOwner(ctx context.Context) error {
 // EvidenceVersion is private provenance for derived work, never a read grant.
 // It carries no source text, tool output, query or bearer token.
 type EvidenceVersion struct {
-	Library, Document, Chunk, Version, Release, Member string
-	Scoped                                             bool
+	Library, Document, Chunk, Version, Digest, Release, Member string
+	Scoped                                                     bool
 }
+
+// DocumentOnly reports provenance bound to a whole document version rather
+// than an indexed chunk. Physical original reads need this distinction: a
+// rendered page is not evidence for any particular chunk row.
+func (v EvidenceVersion) DocumentOnly() bool { return v.Chunk == "" }
 
 // EvidenceSources resolves a worker's previous and upstream dependencies
 // without reading mailbox text, snapshots or answers. The leader checks all
@@ -116,13 +121,19 @@ func (b *Binding) RememberEvidence(ctx context.Context, sources []EvidenceVersio
 			g.SharedEvidence = make(map[string]EvidenceVersion)
 		}
 		for _, source := range sources {
-			if source.Chunk == "" || source.Document == "" || source.Library == "" || source.Version == "" {
+			if source.Document == "" || source.Library == "" || source.Version == "" {
+				return ErrScope
+			}
+			if source.DocumentOnly() && source.Scoped && len(source.Digest) != 64 {
 				return ErrScope
 			}
 			if b.Child != nil {
 				source.Member = b.Child.Member.ID
 			}
 			key := source.Member + ":" + source.Chunk
+			if source.DocumentOnly() {
+				key = source.Member + ":document:" + source.Document
+			}
 			if previous, ok := g.SharedEvidence[key]; ok && previous != source {
 				return ErrScope
 			}
