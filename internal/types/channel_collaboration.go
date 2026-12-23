@@ -62,9 +62,12 @@ type ChannelCollaborationControl struct {
 	AdminStop func(context.Context) error
 	// Control is bound to the admitted parent. The runtime validates the
 	// task, run, allowed action and version again inside a single update.
-	Control    func(ctx context.Context, taskID, runID, action string, version int64) error
-	Revise     func(ctx context.Context, cmd ChannelGoalRevision) error
-	Supplement func(ctx context.Context, requestID, content string) error
+	Control func(ctx context.Context, taskID, runID, action string, version int64) error
+	// ControlWithRequestID carries the native message or button intent ID so
+	// retrying the same authenticated action returns its executed result.
+	ControlWithRequestID func(ctx context.Context, requestID, taskID, runID, action string, version int64) error
+	Revise               func(ctx context.Context, cmd ChannelGoalRevision) error
+	Supplement           func(ctx context.Context, requestID, content string) error
 }
 
 // ChannelCollaborationStatus is the bounded public projection sent to channel

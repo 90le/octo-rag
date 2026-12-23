@@ -28,6 +28,7 @@ func NewWebCollaborationControls(s *AgentCollaboration, sessions interfaces.Sess
 // CollaborationTaskControl identifies a specific run and the last observed
 // user action. Progress updates can advance group revision independently.
 type CollaborationTaskControl struct {
+	RequestID      string `json:"request_id,omitempty"`
 	RunID          string `json:"run_id"`
 	ControlVersion *int64 `json:"control_version"`
 	Action         string `json:"action"`
@@ -144,14 +145,21 @@ func (w *WebCollaborationControls) ReviseCollaborationGoals(ctx context.Context,
 func (w *WebCollaborationControls) ControlCollaborationTask(
 	ctx context.Context, sessionID, groupID, taskID string, cmd CollaborationTaskControl,
 ) (collaboration.StatusSnapshot, error) {
-	if cmd.ControlVersion == nil || *cmd.ControlVersion < 0 || taskID == "" || cmd.RunID == "" {
+	if cmd.ControlVersion == nil || *cmd.ControlVersion < 0 || taskID == "" || cmd.RunID == "" ||
+		(cmd.RequestID != "" && (len(cmd.RequestID) > 512 || strings.TrimSpace(cmd.RequestID) == "" || strings.ContainsRune(cmd.RequestID, 0))) {
 		return collaboration.StatusSnapshot{}, collaboration.ErrInvalidControl
 	}
 	g, _, err := w.load(ctx, sessionID, groupID)
 	if err != nil {
 		return collaboration.StatusSnapshot{}, err
 	}
-	err = w.service.Runtime.ControlAtVersion(ctx, g.Scope, taskID, cmd.RunID, cmd.Action, cmd.Content, *cmd.ControlVersion)
+	if cmd.RequestID != "" {
+		err = w.service.Runtime.ApplyControl(ctx, g.Scope, collaboration.ControlCommand{
+			RequestID: cmd.RequestID, TaskID: taskID, RunID: cmd.RunID, Action: cmd.Action, Content: cmd.Content, Expected: *cmd.ControlVersion,
+		})
+	} else {
+		err = w.service.Runtime.ControlAtVersion(ctx, g.Scope, taskID, cmd.RunID, cmd.Action, cmd.Content, *cmd.ControlVersion)
+	}
 	if err != nil {
 		return collaboration.StatusSnapshot{}, err
 	}

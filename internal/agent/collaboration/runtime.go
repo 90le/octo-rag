@@ -370,12 +370,18 @@ func (r *Runtime) cancelMessage(ctx context.Context, s Scope, messageID string, 
 			if g.LocalOwner != "" {
 				return ErrScope
 			}
+			if g.CancelExpected != nil && *g.CancelExpected == *expected &&
+				(g.Status == "cancelling" || g.Status == "cancelled") {
+				return nil
+			}
 			if g.Revision != *expected {
 				return ErrConflict
 			}
 			if !g.canCancelWeb() {
 				return ErrClosed
 			}
+			expectedCopy := *expected
+			g.CancelExpected = &expectedCopy
 			// The worker owning a parked parent may already be gone.
 			// Keep its transcript close pending across cancellation and restarts.
 			if r.WakeParent != nil && g.ParentMessageID != "" {

@@ -460,6 +460,11 @@ func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types
 }
 
 func (s *AgentCollaboration) fixedTurnModelBudget(b *collaboration.Binding, maxIterations int) *collaboration.ModelBudget {
-	limit := (collaboration.FixedTeamTaskLimit + 2) * fixedIterationLimit(maxIterations)
+	if maxIterations <= 0 {
+		// No explicit root iteration ceiling: meter the fixed team without a
+		// hidden per-engine cap or final-slot reservation.
+		return b.FixedModelBudgetWithReserve(0, 0)
+	}
+	limit := (collaboration.FixedTeamTaskLimit + 2) * maxIterations
 	return b.FixedModelBudgetWithReserve(limit, s.Runtime.EntryReserve)
 }

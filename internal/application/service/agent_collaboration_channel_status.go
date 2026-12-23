@@ -21,6 +21,24 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 		}
 		return s.releaseChannel(t, true, cause)
 	}
+	control := func(ctx context.Context, requestID, taskID, runID, action string, version int64, idempotent bool) error {
+		if action != "pause" && action != "resume" && action != "retry" {
+			return collaboration.ErrInvalidControl
+		}
+		if idempotent && (strings.TrimSpace(requestID) == "" || len(requestID) > 512 || strings.ContainsRune(requestID, 0)) {
+			return collaboration.ErrInvalidControl
+		}
+		t := s.channelTurn(scope)
+		if err := s.authorizeChannel(ctx, t); err != nil {
+			return err
+		}
+		if idempotent {
+			return s.Runtime.ApplyControl(t.parent.Context(ctx), scope, collaboration.ControlCommand{
+				RequestID: requestID, TaskID: taskID, RunID: runID, Action: action, Expected: version,
+			})
+		}
+		return s.Runtime.ControlAtVersion(t.parent.Context(ctx), scope, taskID, runID, action, "", version)
+	}
 	return types.ChannelCollaborationControl{
 		ReadUsage: func(ctx context.Context) *types.CollaborationUsage {
 			g, err := s.Runtime.Store.Read(ctx, scope)
@@ -30,14 +48,10 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			return g.OwnerUsage()
 		},
 		Control: func(ctx context.Context, taskID, runID, action string, version int64) error {
-			if action != "pause" && action != "resume" && action != "retry" {
-				return collaboration.ErrInvalidControl
-			}
-			t := s.channelTurn(scope)
-			if err := s.authorizeChannel(ctx, t); err != nil {
-				return err
-			}
-			return s.Runtime.ControlAtVersion(t.parent.Context(ctx), scope, taskID, runID, action, "", version)
+			return control(ctx, "", taskID, runID, action, version, false)
+		},
+		ControlWithRequestID: func(ctx context.Context, requestID, taskID, runID, action string, version int64) error {
+			return control(ctx, requestID, taskID, runID, action, version, true)
 		},
 		Stop:      func(ctx context.Context) error { return stop(ctx, nil) },
 		AdminStop: func(ctx context.Context) error { return stop(ctx, collaboration.ErrChannelAdminStop) },
