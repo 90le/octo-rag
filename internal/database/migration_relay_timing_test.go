@@ -156,7 +156,7 @@ func TestPostgresRelayTimingMigrationPreservesLegacyRows(t *testing.T) {
 	require.Zero(t, confirmedAt)
 
 	var indexes int
-	require.NoError(t, tx.QueryRow(`SELECT COUNT(*) FROM pg_indexes WHERE schemaname=? AND indexname IN
+	require.NoError(t, tx.QueryRow(`SELECT COUNT(*) FROM pg_indexes WHERE schemaname = $1 AND indexname IN
 		('octo_relay_claims_confirmed','octo_relay_turns_wait_confirmed')`, schema).Scan(&indexes))
 	require.Equal(t, 2, indexes)
 	exec(`SAVEPOINT invalid_timing`)
