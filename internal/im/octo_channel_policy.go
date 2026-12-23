@@ -43,7 +43,7 @@ func (ch *IMChannel) applyExecutionScope(msg *IncomingMessage, scope *ExecutionS
 }
 
 func (ch *IMChannel) sameRuntimeIdentity(fresh *IMChannel) bool {
-	return (!ch.isOcto() || ch.OwnerIdentityGeneration == fresh.OwnerIdentityGeneration) &&
+	return (!ch.isOcto() || octoOwnerGenerationMatches(ch.OwnerIdentityGeneration, fresh.OwnerIdentityGeneration)) &&
 		equalChannelRuntimeCredentials(ch.Platform, ch.Credentials, fresh.Credentials)
 }
 

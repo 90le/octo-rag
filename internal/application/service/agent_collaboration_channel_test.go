@@ -103,12 +103,16 @@ func newChannelTestTurn(t *testing.T) *channelTestTurn {
 }
 
 func (f *channelTestTurn) attach(t *testing.T) *channelCollaborationTurn {
+	return f.attachWithContext(t, f.ctx)
+}
+
+func (f *channelTestTurn) attachWithContext(t *testing.T, ctx context.Context) *channelCollaborationTurn {
 	t.Helper()
 	registry := tools.NewToolRegistry()
 	registry.RegisterTool(tools.NewTodoWriteTool())
 	registry.RegisterTool(tools.NewReadFileTool(nil))
 	engine := &agent.AgentEngine{}
-	require.NoError(t, f.service.attach(f.ctx, engine, registry, f.cfg, "parent", "message"))
+	require.NoError(t, f.service.attach(ctx, engine, registry, f.cfg, "parent", "message"))
 	require.True(t, engine.HasCollaboration())
 	require.Contains(t, registry.ListTools(), "spawn_agent")
 	turn := f.service.channelTurn(f.scope)

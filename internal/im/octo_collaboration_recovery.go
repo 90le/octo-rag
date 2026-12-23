@@ -110,7 +110,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 			return ErrScopeDenied
 		}
 		current, err := validOctoOwnerIdentity(live.Credentials)
-		if err != nil || current != expected || live.OwnerIdentityGeneration != msg.octoIdentityGeneration {
+		if err != nil || current != expected || !octoOwnerGenerationMatches(live.OwnerIdentityGeneration, msg.octoIdentityGeneration) {
 			return ErrScopeDenied
 		}
 		found, err := findOctoRecoveryMapping(

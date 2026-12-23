@@ -18,21 +18,52 @@ type octoOwnerIdentity struct {
 	BotUID    string `json:"bot_uid"`
 }
 
+const octoLegacyEmptyOwnerGeneration = "legacy-empty-owner-generation-v1"
+
+// Rows migrated before owner_identity_generation existed keep the column's
+// empty default. Treat only that exact value as a controlled legacy
+// generation. Callers still have to prove the current locked channel row and
+// credentials match before using it.
+func octoOwnerGeneration(value string) (token string, legacy bool, ok bool) {
+	if value == "" {
+		return octoLegacyEmptyOwnerGeneration, true, true
+	}
+	if strings.TrimSpace(value) != value {
+		return "", false, false
+	}
+	return value, false, true
+}
+
+func octoOwnerGenerationKey(value string) string {
+	token, _, ok := octoOwnerGeneration(value)
+	if !ok {
+		return ""
+	}
+	return token
+}
+
+func octoOwnerGenerationMatches(left, right string) bool {
+	leftToken, leftLegacy, leftOK := octoOwnerGeneration(left)
+	rightToken, rightLegacy, rightOK := octoOwnerGeneration(right)
+	return leftOK && rightOK && leftToken == rightToken && leftLegacy == rightLegacy
+}
+
 type octoStableSessionIdentity struct {
-	Version        int    `json:"version"`
-	TenantID       uint64 `json:"tenant_id"`
-	ConnectionID   string `json:"connection_id"`
-	AgentID        string `json:"agent_id"`
-	AccountID      string `json:"account_id"`
-	BotUID         string `json:"bot_uid"`
-	BotGeneration  string `json:"bot_generation"`
-	UserID         string `json:"user_id"`
-	ChatID         string `json:"chat_id"`
-	Conversation   string `json:"conversation"`
-	ConversationID string `json:"conversation_id"`
-	SubchannelID   string `json:"subchannel_id"`
-	ThreadID       string `json:"thread_id"`
-	ScopeID        string `json:"scope_id"`
+	Version               int    `json:"version"`
+	TenantID              uint64 `json:"tenant_id"`
+	ConnectionID          string `json:"connection_id"`
+	AgentID               string `json:"agent_id"`
+	AccountID             string `json:"account_id"`
+	BotUID                string `json:"bot_uid"`
+	BotGeneration         string `json:"bot_generation"`
+	LegacyOwnerGeneration bool   `json:"legacy_owner_generation,omitempty"`
+	UserID                string `json:"user_id"`
+	ChatID                string `json:"chat_id"`
+	Conversation          string `json:"conversation"`
+	ConversationID        string `json:"conversation_id"`
+	SubchannelID          string `json:"subchannel_id"`
+	ThreadID              string `json:"thread_id"`
+	ScopeID               string `json:"scope_id"`
 }
 
 func validDigest(value string) bool {
@@ -52,14 +83,18 @@ func octoStableMappingIdentity(
 	if msg == nil || tenantID == 0 || strings.TrimSpace(agentID) == "" ||
 		strings.TrimSpace(channelID) == "" || strings.TrimSpace(msg.UserID) == "" ||
 		strings.TrimSpace(owner.AccountID) == "" || strings.TrimSpace(owner.BotUID) == "" ||
-		strings.TrimSpace(msg.octoIdentityGeneration) == "" || msg.executionScope == nil ||
+		msg.executionScope == nil {
+		return "", ErrScopeDenied
+	}
+	generation, legacyGeneration, generationOK := octoOwnerGeneration(msg.octoIdentityGeneration)
+	if !generationOK ||
 		strings.TrimSpace(msg.executionScope.ScopeID) == "" ||
 		(msg.executionScope.AccountID != "" && msg.executionScope.AccountID != owner.AccountID) {
 		return "", ErrScopeDenied
 	}
 	identity := octoStableSessionIdentity{
 		Version: 1, TenantID: tenantID, ConnectionID: channelID, AgentID: agentID,
-		AccountID: owner.AccountID, BotUID: owner.BotUID, BotGeneration: msg.octoIdentityGeneration,
+		AccountID: owner.AccountID, BotUID: owner.BotUID, BotGeneration: generation, LegacyOwnerGeneration: legacyGeneration,
 		UserID: msg.UserID, ChatID: msg.ChatID, ThreadID: msg.ThreadID, ScopeID: msg.executionScope.ScopeID,
 	}
 	switch msg.ChatType {

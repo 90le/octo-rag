@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,11 +28,28 @@ import (
 // history and final delivery. Only the network and Agent model are simulated.
 type bridgeAdapter struct {
 	Adapter
-	revoked  atomic.Bool
-	mu       sync.Mutex
-	replies  map[string][]string
-	progress *bridgeCard
-	pending  bool
+	revoked          atomic.Bool
+	mu               sync.Mutex
+	kbMu             sync.RWMutex
+	knowledgeBaseIDs []string
+	replies          map[string][]string
+	progress         *bridgeCard
+	pending          bool
+}
+
+func (a *bridgeAdapter) setKnowledgeBaseIDs(ids []string) {
+	a.kbMu.Lock()
+	defer a.kbMu.Unlock()
+	a.knowledgeBaseIDs = slices.Clone(ids)
+}
+
+func (a *bridgeAdapter) currentKnowledgeBaseIDs() []string {
+	a.kbMu.RLock()
+	defer a.kbMu.RUnlock()
+	if len(a.knowledgeBaseIDs) == 0 {
+		return []string{"kb"}
+	}
+	return slices.Clone(a.knowledgeBaseIDs)
 }
 
 func (a *bridgeAdapter) AuthorizeExecution(_ context.Context, _ *IMChannel, m *IncomingMessage) (*ExecutionScope, error) {
@@ -44,7 +62,7 @@ func (a *bridgeAdapter) AuthorizeExecution(_ context.Context, _ *IMChannel, m *I
 	}
 	return &ExecutionScope{
 		Revision: "r1", AccountID: "account", ScopeID: id,
-		KnowledgeBaseIDs: []string{"kb"}, CanManageScope: m.UserID == "manager",
+		KnowledgeBaseIDs: a.currentKnowledgeBaseIDs(), CanManageScope: m.UserID == "manager",
 	}, nil
 }
 
@@ -434,6 +452,41 @@ func TestOctoCollaborationStopAndScopeRevocation(t *testing.T) {
 	require.Empty(t, f.adapter.replies[stop.MessageID])
 	require.Empty(t, f.adapter.replies[invalid.MessageID])
 	require.Empty(t, f.service.qaQueue.queue)
+}
+
+func TestOctoMigratedEmptyGenerationBindsAndRotates(t *testing.T) {
+	f := newBridgeFixture(t)
+	require.NoError(t, f.service.db.Exec(
+		"UPDATE im_channels SET owner_identity_generation='' WHERE id='channel'").Error)
+	f.service.channels["channel"].Channel.OwnerIdentityGeneration = ""
+	msg := f.input(t, "owner", "group", "用三个智能体分别调查报告")
+	call := f.run(t, msg)
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	require.NoError(t, capability.Reauthorize(context.Background()),
+		"a pre-migration empty generation remains usable while the live row is still legacy")
+	require.NoError(t, f.service.db.Exec(
+		"UPDATE im_channels SET owner_identity_generation='rotated' WHERE id='channel'").Error)
+	require.ErrorIs(t, capability.Reauthorize(context.Background()), ErrScopeDenied,
+		"rotating the live row must revoke the old empty generation")
+	close(call.release)
+	call.wait(t)
+}
+
+func TestOctoAdmittedTurnFailsClosedOnLiveScopeChange(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "group", "用三个智能体分别调查报告")
+	call := f.run(t, msg)
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	require.NoError(t, capability.Reauthorize(context.Background()))
+	// The stable conversation mapping survives open-library changes on later
+	// turns, but an already admitted operation keeps its exact authorization
+	// snapshot and fails closed instead of silently widening in place.
+	f.adapter.setKnowledgeBaseIDs([]string{"kb", "added-open-library"})
+	require.ErrorIs(t, capability.Reauthorize(context.Background()), ErrScopeDenied)
+	close(call.release)
+	call.wait(t)
 }
 
 func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {

@@ -68,7 +68,8 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 		return err
 	}
 	ctx = types.WithIMSandboxGrant(ctx, grant)
-	if !binding.msg.hasOctoIdentity() || binding.msg.octoIdentityGeneration == "" || binding.mappingID == "" {
+	generation, _, generationOK := octoOwnerGeneration(binding.msg.octoIdentityGeneration)
+	if !binding.msg.hasOctoIdentity() || !generationOK || binding.mappingID == "" {
 		return ctx
 	}
 	// Generation follows only the stable native ownership facts. Knowledge
@@ -81,7 +82,7 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 	identity := types.IMWorkspaceIdentity{
 		TenantID: binding.tenantID, SessionID: binding.sessionID, AgentID: binding.agentID, Subject: binding.msg.UserID,
 		ConnectionID: binding.channelID, MappingID: binding.mappingID, AccountID: binding.accountID,
-		BotGeneration: binding.msg.octoIdentityGeneration, ScopeID: binding.scopeID,
+		BotGeneration: generation, ScopeID: binding.scopeID,
 		Revision: stableIdentity, StableIdentity: stableIdentity,
 		Delivery: scope.AllowFileDelivery,
 	}

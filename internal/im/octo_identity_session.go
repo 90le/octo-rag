@@ -53,7 +53,7 @@ func (s *Service) resolveOctoIdentitySession(
 			var current octoOwnerIdentity
 			if !validWebOwnerIdentity([]byte(channel.Credentials)) ||
 				json.Unmarshal([]byte(channel.Credentials), &current) != nil ||
-				current != expected || channel.OwnerIdentityGeneration != msg.octoIdentityGeneration {
+				current != expected || !octoOwnerGenerationMatches(channel.OwnerIdentityGeneration, msg.octoIdentityGeneration) {
 				return ErrScopeDenied
 			}
 			lookup := func(thread string) (*ChannelSession, error) {

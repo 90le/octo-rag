@@ -50,6 +50,11 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 		mapping.SessionID != session.ID || session.TenantID != channel.TenantID {
 		return nil
 	}
+	if msg.hasOctoIdentity() &&
+		(!octoOwnerGenerationMatches(msg.octoIdentityGeneration, channel.OwnerIdentityGeneration) ||
+			!equalChannelRuntimeCredentials("octo", msg.octoIdentity, channel.Credentials)) {
+		return nil
+	}
 	raw, err := json.Marshal(agent.Config)
 	if err != nil {
 		return nil
@@ -116,7 +121,7 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 		First(&fresh).Error; err != nil {
 		return nil, ErrScopeDenied
 	}
-	if b.msg.hasOctoIdentity() && (b.msg.octoIdentityGeneration != fresh.OwnerIdentityGeneration ||
+	if b.msg.hasOctoIdentity() && (!octoOwnerGenerationMatches(b.msg.octoIdentityGeneration, fresh.OwnerIdentityGeneration) ||
 		!equalChannelRuntimeCredentials("octo", b.msg.octoIdentity, fresh.Credentials)) {
 		return nil, ErrScopeDenied
 	}
@@ -179,6 +184,9 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
 		return err
 	})
+	// An admitted operation stays pinned to its exact authorization snapshot.
+	// Open-library changes are picked up by the next turn or a recovery
+	// binding rebuilt from current scope; they never widen an in-flight call.
 	if err != nil || current == nil || scopeFingerprint(current) != b.scopeDigest {
 		return nil, ErrScopeDenied
 	}

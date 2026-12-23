@@ -3,7 +3,9 @@ package im
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -179,6 +181,47 @@ func TestOctoIdentitySessionUpgradesMatchingLegacyMapping(t *testing.T) {
 	require.NotEmpty(t, metadata["stable_identity"])
 }
 
+func TestOctoIdentitySessionUpgradesLegacyGroupMapping(t *testing.T) {
+	svc := newResolutionService(t)
+	credentials := Credentials(`{"account_id":"account","bot_uid":"bot"}`)
+	require.NoError(t, svc.db.Exec(
+		`INSERT INTO im_channels(id,tenant_id,agent_id,platform,enabled,mode,session_mode,credentials)
+		 VALUES('channel',7,'agent','octo',true,'websocket','user',?)`,
+		[]byte(credentials),
+	).Error)
+	var generation string
+	require.NoError(t, svc.db.Table("im_channels").Select("owner_identity_generation").
+		Where("id = ?", "channel").Scan(&generation).Error)
+	session := &types.Session{TenantID: 7, OwnerAuthSource: types.AuthSourceIM}
+	require.NoError(t, svc.db.Create(session).Error)
+	scope := &ExecutionScope{
+		AccountID: "account", ScopeID: "scope-id", KnowledgeBaseIDs: []string{"kb"},
+		AllowFileDelivery: true, Revision: "legacy-group-scope",
+	}
+	mapping := ChannelSession{
+		Platform: "octo", UserID: "employee", ChatID: "group____thread",
+		SessionID: session.ID, TenantID: 7, AgentID: "agent", IMChannelID: "channel",
+		Metadata: sessionScopeMetadata(scope),
+	}
+	require.NoError(t, svc.db.Create(&mapping).Error)
+	msg := &IncomingMessage{
+		Platform: "octo", UserID: "employee", ChatID: "group____thread", ChatType: ChatTypeGroup,
+		Extra: map[string]string{
+			"octo_group_id": "group", "octo_subarea_id": "thread", "octo_channel_id": "group____thread",
+		},
+		octoIdentity: []byte(credentials), octoIdentityGeneration: generation, executionScope: scope,
+	}
+	got, err := svc.resolveSession(t.Context(), msg, 7, "agent", "channel", string(SessionModeUser))
+	require.NoError(t, err)
+	require.Equal(t, mapping.ID, got.ID)
+	require.Equal(t, session.ID, got.SessionID)
+	require.Equal(t, "thread", got.ThreadID)
+	var metadata map[string]string
+	require.NoError(t, json.Unmarshal(got.Metadata, &metadata))
+	require.Equal(t, "2", metadata["version"])
+	require.NotEmpty(t, metadata["stable_identity"])
+}
+
 func TestOctoIdentitySessionUpgradesLegacyMappingAcrossScopeChange(t *testing.T) {
 	svc := newResolutionService(t)
 	credentials := Credentials(`{"account_id":"account","bot_uid":"bot"}`)
@@ -304,4 +347,43 @@ func TestOctoStableOwnerIgnoresMutableAuthorizationAndAgentConfig(t *testing.T) 
 	foreign.stableIdentity = strings.Repeat("c", 64)
 	require.NotEqual(t, first.ownerDigest(), foreign.ownerDigest())
 	require.False(t, first.ownerMatches(foreign.ownerDigest()))
+}
+
+func TestOctoConcurrentMetadataWritersPreserveBothFields(t *testing.T) {
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "生成并发送报告文件", "")
+	file := makeTestArtifact("report.pdf", f.data)
+	file.CreatedAt = time.Now()
+	msg := &types.Message{
+		ID: "answer-concurrent", SessionID: req.session.ID, Role: "assistant",
+		IsCompleted: true, CreatedAt: time.Now(), Artifacts: types.MessageArtifacts{file},
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	outputErr := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		<-start
+		outputErr <- req.octoBinding.rememberOutputs(req.ctx, msg, msg.Artifacts, false)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		req.octoBinding.rememberTeam(req.ctx, octoTeamReceipt{
+			ID: "abcdef123456", Owner: req.octoBinding.ownerDigest(), InputID: req.msg.MessageID,
+			Result: ProcessingCompleted, FinishedAt: time.Now().Unix(),
+		}, DefaultOctoTeamPolicy())
+	}()
+	close(start)
+	wg.Wait()
+	require.NoError(t, <-outputErr)
+
+	var row ChannelSession
+	require.NoError(t, f.service.db.Where("id = ?", req.octoBinding.mappingID).First(&row).Error)
+	var metadata map[string]string
+	require.NoError(t, json.Unmarshal(row.Metadata, &metadata))
+	require.Equal(t, req.octoBinding.stableOwnerIdentity(), metadata["stable_identity"])
+	require.NotEmpty(t, metadata[outputPointersKey])
+	require.NotEmpty(t, metadata[teamReceiptKey])
 }

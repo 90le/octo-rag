@@ -45,7 +45,7 @@ type octoTeamRoom struct {
 }
 
 func (b *octoExecutionBinding) room() octoTeamRoom {
-	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration, b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID}
+	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, octoOwnerGenerationKey(b.msg.octoIdentityGeneration), b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID}
 }
 
 func (b *octoExecutionBinding) stableOwnerIdentity() string {
@@ -55,11 +55,15 @@ func (b *octoExecutionBinding) stableOwnerIdentity() string {
 	if validDigest(b.stableIdentity) {
 		return b.stableIdentity
 	}
+	generation, _, ok := octoOwnerGeneration(b.msg.octoIdentityGeneration)
+	if !ok {
+		return ""
+	}
 	// Some service-level tests construct a binding directly. Keep its owner
 	// stable across mutable authorization changes as well; never fall back to
 	// scopeDigest or the Agent configuration digest.
 	raw, _ := json.Marshal([]any{
-		"octo-binding-owner-v1", b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
+		"octo-binding-owner-v1", b.tenantID, b.channelID, b.accountID, generation,
 		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID, b.mappingID, b.sessionID,
 	})
 	sum := sha256.Sum256(raw)
@@ -82,6 +86,8 @@ func (b *octoExecutionBinding) legacyOwnerDigest() string {
 	if !validDigest(scopeDigest) {
 		scopeDigest = b.scopeDigest
 	}
+	// Pre-upgrade pointers used the raw database value, including an empty
+	// legacy generation. Keep that exact input only for matching old owners.
 	raw, _ := json.Marshal([]any{
 		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
 		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID,

@@ -26,6 +26,23 @@ func TestOctoNativeClearWhileLimited(t *testing.T) {
 	}
 }
 
+func TestOctoSubareaNewKeepsSiblingMapping(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.service.cmdRegistry.Register(&NewSessionCommand{})
+	target := f.input(t, "owner", "area-a", "/new")
+	_ = f.input(t, "owner", "area-b", "keep this conversation")
+	f.send(t, target)
+	require.Contains(t, f.reply(t, target), "新会话")
+	var active int64
+	require.NoError(t, f.service.db.Model(&ChannelSession{}).
+		Where("user_id = ? AND chat_id = ? AND deleted_at IS NULL", "owner", "area-a").Count(&active).Error)
+	require.Zero(t, active)
+	var sibling ChannelSession
+	require.NoError(t, f.service.db.
+		Where("user_id = ? AND chat_id = ? AND deleted_at IS NULL", "owner", "area-b").First(&sibling).Error)
+	require.Equal(t, "s-owner-area-b", sibling.SessionID)
+}
+
 func TestOctoSessionCommandFailure(t *testing.T) {
 	f := newBridgeFixture(t)
 	f.service.cmdRegistry.Register(&NewSessionCommand{})

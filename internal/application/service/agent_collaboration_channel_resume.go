@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
@@ -93,13 +94,95 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	}
 	var saved types.ResumableAgentRequest
 	if json.Unmarshal(snap.Request, &saved) != nil || saved.AgentID != req.CustomAgent.ID || saved.AgentTenantID != scope.TenantID || saved.ActingVia != "" || saved.SharedAgentReadOnly ||
-		saved.UserMessageID == "" || saved.UserMessageID != req.UserMessageID || saved.Query != req.Query || !slices.Equal(saved.KnowledgeBaseIDs, req.KnowledgeBaseIDs) {
+		saved.UserMessageID == "" || saved.UserMessageID != req.UserMessageID || saved.Query != req.Query ||
+		!channelResumeSourcesAllowed(ctx, req, saved, snap) {
 		return ctx, collaboration.ErrScope
 	}
 	ref := *checkpoint
 	ref.saved = g.ParentWait.Snapshot
 	req.Resume = &types.AgentResume{Snapshot: slices.Clone(ref.saved)}
 	return context.WithValue(ctx, channelCheckpointKey{}, &ref), nil
+}
+
+// A saved request must still be authorized by the live channel and by every
+// source object it could replay. Open-library membership is dynamic: adding or
+// removing unrelated KBs must not invalidate a wait, while a revoked KB,
+// changed explicit document/tag scope, or a restricted-scope change must.
+func channelResumeSourcesAllowed(
+	ctx context.Context, req *types.QARequest, saved types.ResumableAgentRequest, snap *agent.RunSnapshot,
+) bool {
+	if !sameChannelStringSet(saved.KnowledgeIDs, req.KnowledgeIDs) ||
+		!sameChannelTagScopes(saved.TagScopes, req.TagScopes) {
+		return false
+	}
+	current := make(map[string]bool, len(req.KnowledgeBaseIDs))
+	for _, id := range req.KnowledgeBaseIDs {
+		if id != "" {
+			current[id] = true
+		}
+	}
+	if revision, open := types.IMOriginalsFromContext(ctx); !open || revision == "" {
+		// A fixed/restricted selection is itself the authorized source scope.
+		// Any membership change is a real scope change and fails closed.
+		return sameChannelStringSet(saved.KnowledgeBaseIDs, req.KnowledgeBaseIDs)
+	}
+	savedSet := make(map[string]bool, len(saved.KnowledgeBaseIDs))
+	for _, id := range saved.KnowledgeBaseIDs {
+		if id != "" {
+			savedSet[id] = true
+		}
+	}
+	if len(savedSet) == 0 || len(current) == 0 {
+		return len(savedSet) == 0 && len(current) == 0
+	}
+	overlap := false
+	for id := range savedSet {
+		if current[id] {
+			overlap = true
+			break
+		}
+	}
+	if !overlap {
+		return false
+	}
+	for _, ref := range snap.KnowledgeRefs {
+		if ref == nil || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
+			!savedSet[ref.KnowledgeBaseID] || !current[ref.KnowledgeBaseID] ||
+			!types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
+			return false
+		}
+	}
+	for _, tag := range req.TagScopes {
+		if tag.KnowledgeBaseID == "" || !savedSet[tag.KnowledgeBaseID] || !current[tag.KnowledgeBaseID] ||
+			!types.IMKnowledgeScopeAllows(ctx, tag.KnowledgeBaseID) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameChannelStringSet(left, right []string) bool {
+	return slices.Equal(sortedChannelStrings(left), sortedChannelStrings(right))
+}
+
+func sortedChannelStrings(values []string) []string {
+	out := slices.Clone(values)
+	slices.Sort(out)
+	return out
+}
+
+func sameChannelTagScopes(left, right []types.TagScope) bool {
+	return sameChannelStringSet(channelTagScopeKeys(left), channelTagScopeKeys(right))
+}
+
+func channelTagScopeKeys(scopes []types.TagScope) []string {
+	keys := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		tags := sortedChannelStrings(scope.TagIDs)
+		keys = append(keys, scope.KnowledgeBaseID+"\x00"+strings.Join(tags, "\x00"))
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // Include the current approved skill versions and actual worker tool surface.
