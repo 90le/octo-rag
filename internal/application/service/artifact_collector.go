@@ -653,10 +653,8 @@ func (c *ArtifactCollector) collect(
 	logger.Infof(ctx, "[ArtifactCollector] begin session=%s dir=%s", sessionID, outputDir)
 
 	ctx = sandbox.WithSessionFileOperation(ctx)
-	if authorize != nil {
-		if err := authorize(ctx); err != nil {
-			return nil, err
-		}
+	if err := authorize(ctx); err != nil {
+		return nil, err
 	}
 	entries, err := source.ListSessionFiles(ctx, sessionID, outputDir)
 	if err != nil {
@@ -667,10 +665,8 @@ func (c *ArtifactCollector) collect(
 		}
 		return nil, nil
 	}
-	if authorize != nil {
-		if err := authorize(ctx); err != nil {
-			return nil, err
-		}
+	if err := authorize(ctx); err != nil {
+		return nil, err
 	}
 	if len(entries) == 0 {
 		// The most common cause of "download button never appears" is
@@ -783,16 +779,12 @@ func (c *ArtifactCollector) collect(
 
 	artifacts = make(types.MessageArtifacts, 0, len(uploads))
 	for _, item := range uploads {
-		if authorize != nil {
-			if err := authorize(ctx); err != nil {
-				return nil, err
-			}
+		if err := authorize(ctx); err != nil {
+			return nil, err
 		}
 		art, ok := c.persistBytes(ctx, sessionID, messageID, tenantID, item.entry, item.data, item.hash, authorize)
-		if authorize != nil {
-			if err := authorize(ctx); err != nil {
-				return nil, err
-			}
+		if err := authorize(ctx); err != nil {
+			return nil, err
 		}
 		if !ok {
 			if filter != nil {
