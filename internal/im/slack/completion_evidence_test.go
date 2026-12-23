@@ -82,3 +82,30 @@ func TestSlackEndStreamRevokedDoesNotPatchBufferedContent(t *testing.T) {
 	slackStreamsMu.Unlock()
 	require.False(t, present, "denied end must discard in-memory stream content")
 }
+
+func TestSlackTransportRevalidatesBeforeEveryRoundTrip(t *testing.T) {
+	var requests atomic.Int32
+	transport := platformWriteTransport{next: slackWriteTransport(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		}, nil
+	})}
+	var revoked atomic.Bool
+	ctx := slackEvidenceContext(t, &revoked)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", nil)
+	require.NoError(t, err)
+	resp, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 1, requests.Load())
+
+	revoked.Store(true)
+	req, err = http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", nil)
+	require.NoError(t, err)
+	_, err = transport.RoundTrip(req)
+	require.ErrorIs(t, err, im.ErrScopeDenied)
+	require.EqualValues(t, 1, requests.Load())
+}
