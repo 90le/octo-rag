@@ -31,7 +31,7 @@ func (r *Runtime) AcquireRecoverableParent(ctx context.Context, s Scope, origin 
 func (g *Group) recoverableWait(now time.Time) bool {
 	return g.Status == "active" && g.LocalOwner != "" && validOrigin(g.Scope, g.OriginDigest) &&
 		g.Configured && g.ParentWait != nil && len(g.ParentWait.Snapshot) > 0 &&
-		now.Before(g.Deadline) && now.Before(g.ParentWait.Until)
+		!g.DeadlineReached(now) && now.Before(g.ParentWait.Until)
 }
 
 // ResumeLocalParent replaces the abandoned parent once. Before clearing

@@ -84,7 +84,9 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			if err := reserveInput(g, len(v.Query)); err != nil {
 				return ErrHistoryLimit
 			}
-			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns})
+			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns}
+			m.Runs = append(m.Runs, nextRun)
+			m.inheritClock(nextRun)
 		case "takeover":
 			if err := reserveInput(g, len(content)); err != nil {
 				return ErrHistoryLimit
@@ -93,11 +95,13 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 				// Keep the original terminal run and event immutable.
 				v = &Run{ID: uuid.NewString()}
 				m.Runs = append(m.Runs, v)
+				m.inheritClock(v)
 			} else if v.State == "running" {
 				v.DrainingOwner = v.Owner
 			}
 			v.State, v.Owner, v.Paused = "taken_over", "", false
 			v.Result = Result{Answer: content, Usage: v.Result.Usage, ModelID: v.Result.ModelID}
+			m.closeLogicalClock("taken_over", time.Now())
 			m.Mail = nil
 			publish(g, m, v)
 			v.Result.Answer = ""
@@ -112,7 +116,8 @@ func (g *Group) actions(m *Member, v *Run) []string {
 	now := time.Now()
 	if g.Status != "active" || m.Inherited || v.Inherited || v.PromptID != "" || v.DrainingOwner != "" ||
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) ||
-		localParentExpired(g, now) || (active(v) && (v.CancelRequested || v.expired(now))) ||
+		localParentExpired(g, now) || g.DeadlineReached(now) ||
+		m.expired(v, now) || (active(v) && v.CancelRequested) ||
 		(v.State == "running" && !now.Before(v.Lease)) {
 		return out
 	}

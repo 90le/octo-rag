@@ -126,9 +126,6 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 		stored = &types.CollaborationConfig{}
 	}
 	timeout := stored.TimeoutSeconds
-	if timeout == 0 {
-		timeout = 600
-	}
 	concurrency := stored.MaxConcurrency
 	if concurrency == 0 {
 		concurrency = types.MaxCollaborationConcurrency
@@ -136,7 +133,7 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 	return turn.Members != nil ||
 		(turn.Mode == types.CollaborationModeRequired && stored.Mode != types.CollaborationModeRequired) ||
 		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
-		turn.TimeoutSeconds > timeout || turn.MaxConcurrency > concurrency ||
+		(timeout > 0 && turn.TimeoutSeconds > timeout) || turn.MaxConcurrency > concurrency ||
 		(stored.ModelCallLimit > 0 && turn.ModelCallLimit > stored.ModelCallLimit) ||
 		(stored.TokenLimit > 0 && turn.TokenLimit > stored.TokenLimit) ||
 		(stored.CostLimitMicros > 0 && turn.CostLimitMicros > 0 &&

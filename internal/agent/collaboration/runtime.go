@@ -17,17 +17,10 @@ import (
 
 var taskName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 
-// collaborationHorizon bounds the root independently of executable leases.
-const collaborationHorizon = time.Hour
-
 const (
 	closedBeforeExecutionError = "child prompt closed before the tool ran; followup_task can continue this child"
 	uncertainExecutionError    = "child prompt closed or execution outcome uncertain; not replayed"
 )
-
-func (g *Group) deadlineReached(now time.Time) bool {
-	return !g.Deadline.IsZero() && !now.Before(g.Deadline)
-}
 
 // heartbeatInterval is how often an owner checks for cancellation. Checks read
 // the aggregate; renewals write it only when renewalDue.
@@ -75,6 +68,9 @@ type Runtime struct {
 	EntryReserve  int
 	Poll          time.Duration
 	Lease         time.Duration
+	// RemoteRequestTimeout bounds one remote transport request. It is
+	// independent of the member's logical task clock.
+	RemoteRequestTimeout time.Duration
 	// Concurrency bounds running children per group; MaxRunning bounds the
 	// child executions in this Runtime across groups, excluding provider
 	// cooldowns. Durable run leases still bound group-level concurrency.
@@ -99,7 +95,8 @@ func New(store *Store, run Runner) *Runtime {
 	return &Runtime{
 		Store: store, Run: run, Poll: 250 * time.Millisecond, Lease: 30 * time.Second,
 		Concurrency: types.MaxCollaborationConcurrency, MaxRunning: 32, PruneInterval: 10 * time.Minute,
-		instanceID: uuid.NewString(),
+		RemoteRequestTimeout: DefaultRemoteRequestTimeout,
+		instanceID:           uuid.NewString(),
 	}
 }
 
@@ -272,6 +269,9 @@ func (r *Runtime) Send(
 			}
 		}
 		if followup && !active(run) {
+			if m.expired(run, time.Now()) {
+				return ErrClosed
+			}
 			if m.Inherited && currentTurnMemberCount(g) >= 16 {
 				if g.RootBudget != nil {
 					return ErrBudgetExceeded
@@ -279,7 +279,9 @@ func (r *Runtime) Send(
 				return errors.New("maximum 16 child agents per task")
 			}
 			m.Inherited = false
-			m.Runs = append(m.Runs, &Run{ID: id, State: "queued", Query: query, PreviousRemote: run.Remote})
+			nextRun := &Run{ID: id, State: "queued", Query: query, PreviousRemote: run.Remote}
+			m.Runs = append(m.Runs, nextRun)
+			m.inheritClock(nextRun)
 		} else {
 			g.NextSequence++
 			kind := "message"
@@ -410,6 +412,7 @@ func cancelGroup(g *Group) {
 	for _, m := range g.Members {
 		v := current(m)
 		if active(v) {
+			m.closeLogicalClock("cancelled", time.Now())
 			v.CancelRequested = true
 			v.PendingRemote = nil
 			if v.State == "queued" || v.State == "waiting" {
@@ -526,7 +529,7 @@ func (r *Runtime) finish(ctx context.Context, s Scope, observed int64, reviewed 
 		if !r.canAccess(g) {
 			return ErrScope
 		}
-		if g.Status != "active" || g.Rebinding || g.deadlineReached(time.Now()) || localParentExpired(g, time.Now()) {
+		if g.Status != "active" || g.Rebinding || g.DeadlineReached(time.Now()) || localParentExpired(g, time.Now()) {
 			return ErrClosed
 		}
 		if g.NextSequence != observed {
@@ -741,7 +744,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if (localParentExpired(g, now) || g.Rebinding) && g.recoverableWait(now) {
 					return nil
 				}
-				if localParentExpired(g, now) || g.Rebinding || !now.Before(g.Deadline) {
+				if localParentExpired(g, now) || g.Rebinding || g.DeadlineReached(now) {
 					if g.Status == "active" {
 						g.noteStop(g.expiryReason(now))
 						cancelGroup(g)
@@ -749,7 +752,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				} else if !r.IsLocal(g) {
 					return nil
 				}
-			} else if !now.Before(g.Deadline) && g.Status == "active" {
+			} else if g.DeadlineReached(now) && g.Status == "active" {
 				g.noteStop("deadline")
 				g.Status = "cancelling"
 				g.ParentClosePending = r.WakeParent != nil && g.ParentMessageID != ""
@@ -765,12 +768,28 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 				// Fence even a non-cooperative worker at its deadline. A lease
 				// lost before the deadline remains an uncertain execution.
-				if active(v) && v.expired(now) && !v.CancelRequested && g.Status == "active" &&
-					(v.State != "running" || !v.Lease.Before(*v.Deadline)) {
+				effectiveDeadline := taskDeadlineOfMember(m, v)
+				if active(v) && m.expired(v, now) && !v.CancelRequested && g.Status == "active" &&
+					(v.State != "running" || !v.Lease.Before(effectiveDeadline)) {
 					if v.State == "running" && now.Before(v.Lease) {
 						v.DrainingOwner = v.Owner
 					}
-					timeoutRun(g, m, v)
+					timeoutRun(g, m, v, now)
+				}
+				if (v.State == "running" || v.State == "waiting") && v.Remote != nil &&
+					!v.CancelRequested && g.Status == "active" {
+					switch {
+					case v.Remote.Deadline.IsZero():
+						if v.State == "running" && now.Before(v.Lease) {
+							v.DrainingOwner = v.Owner
+						}
+						stopRemoteRequest(g, m, v, "needs_attention", ErrRemoteUnknown.Error())
+					case !now.Before(v.Remote.Deadline):
+						if v.State == "running" && now.Before(v.Lease) {
+							v.DrainingOwner = v.Owner
+						}
+						expireRemoteRequest(g, m, v)
+					}
 				}
 				if v.DrainingOwner != "" && !now.Before(v.Lease) {
 					v.DrainingOwner = ""
@@ -780,6 +799,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 					v.State = "needs_attention"
 					v.PendingRemote = nil
 					v.Result.Error = "executor lease expired; execution was not replayed"
+					m.closeLogicalClock("needs_attention", now)
 					publish(g, m, v)
 				}
 				if v.State == "running" || v.DrainingOwner != "" {
@@ -822,13 +842,14 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				v.State = "running"
 				v.Owner = uuid.NewString()
 				v.Lease = now.Add(r.Lease)
-				v.startTimeout(g, now)
+				m.startLogicalClock(g, v, now)
 				v.Attempt++
 				if m.Target.Kind != MemberLocal {
-					v.Remote = newExecutionHandle(g, m, v)
+					v.Remote = r.newExecutionHandle(g, m, v, now)
 				}
 				running++
 				copyMember := *m
+				copyMember.Clock = cloneTaskClock(m.Clock)
 				copyMember.Runs = nil
 				copyMember.Mail = nil
 				claimed := *v
@@ -906,7 +927,7 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 						return ErrConflict
 					}
 					now := time.Now()
-					if g.Status != "active" || v.CancelRequested || v.expired(now) || localParentExpired(g, now) || g.deadlineReached(now) {
+					if g.Status != "active" || v.CancelRequested || m.expired(v, now) || localParentExpired(g, now) || g.DeadlineReached(now) {
 						stop = true
 						return nil
 					}
@@ -971,8 +992,15 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 }
 
 func executionContext(ctx context.Context, v Run) (context.Context, context.CancelFunc) {
+	deadline := time.Time{}
 	if v.Deadline != nil {
-		return context.WithDeadline(ctx, *v.Deadline)
+		deadline = *v.Deadline
+	}
+	if v.Remote != nil {
+		deadline = earlierDeadline(deadline, v.Remote.Deadline)
+	}
+	if !deadline.IsZero() {
+		return context.WithDeadline(ctx, deadline)
 	}
 	return context.WithCancel(ctx)
 }
@@ -990,18 +1018,20 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		retrySafe := !result.Uncertain && !v.ToolStarted && v.PromptID == "" && !result.Suspended
 		if v.DrainingOwner != "" && v.DrainingOwner == w.Run.Owner {
-			// The terminal event has already been delivered. Never let a
-			// revoked executor replace it, enqueue more work or post messages.
+			// The terminal event has already been delivered. Keep only
+			// accounting that the same attempt can prove and that cannot
+			// replace the terminal outcome or create delivery.
+			mergeLateAccounting(&v.Result, result)
 			v.DrainingOwner = ""
 			v.RetrySafe = v.State == "timed_out" && retrySafe && len(m.Mail) == 0 &&
-				result.ConsumedSequence == 0 && g.Status == "active"
+				v.Result.ConsumedSequence == 0 && g.Status == "active"
 			m.Mail = nil
 			return nil
 		}
 		if v.Owner != w.Run.Owner || v.State != "running" {
 			return ErrConflict
 		}
-		if (localParentExpired(g, now) || g.deadlineReached(now)) && g.Status == "active" {
+		if (localParentExpired(g, now) || g.DeadlineReached(now)) && g.Status == "active" {
 			if g.recoverableWait(now) {
 				return ErrConflict
 			}
@@ -1017,10 +1047,10 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			result.Usage, result.ModelID = v.Result.Usage, v.Result.ModelID
 		}
 		if g.Status == "active" && !v.CancelRequested {
-			if v.expired(now) {
+			if m.expired(v, now) {
 				v.RetrySafe = retrySafe && len(m.Mail) == 0
 				v.Result = result
-				timeoutRun(g, m, v)
+				timeoutRun(g, m, v, now)
 				return nil
 			}
 			if v.Paused {
@@ -1068,6 +1098,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				v.State = "cancelled"
 			}
 		}
+		m.closeLogicalClock(v.State, now)
 		publish(g, m, v)
 		// The published event is the only reader of the answer; the complete text
 		// also stays in the child conversation. Do not store it twice.
@@ -1081,7 +1112,9 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			}
 		}
 		if len(followups) > 0 && v.State != "needs_attention" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
-			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns})
+			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns}
+			m.Runs = append(m.Runs, nextRun)
+			m.inheritClock(nextRun)
 		}
 		// Plain messages remain available to subsequent turns. Followup messages
 		// have now been converted into work and must not create another turn.
@@ -1105,6 +1138,27 @@ func truncate(s string, n int) string {
 	return s
 }
 
+// mergeLateAccounting accepts only monotonic, provider-reported counters and a
+// concrete model identifier from a known drained attempt. The business answer,
+// evidence, artifacts and message identity belong to the rejected late result
+// and must never replace the already published terminal event.
+func mergeLateAccounting(dst *Result, late Result) {
+	if dst == nil {
+		return
+	}
+	if observed := late.Usage.counts(); observed != nil && observed.TotalTokens > 0 {
+		if prior := dst.Usage.counts(); prior == nil || observed.TotalTokens >= prior.TotalTokens {
+			dst.Usage = observed
+		}
+	}
+	if boundedRef(late.ModelID) {
+		dst.ModelID = late.ModelID
+	}
+	if late.ConsumedSequence > dst.ConsumedSequence {
+		dst.ConsumedSequence = late.ConsumedSequence
+	}
+}
+
 // CheckOwner validates that a child execution still owns its live lease.
 func (r *Runtime) CheckOwner(ctx context.Context, w Work) error {
 	_, err := r.runnable(ctx, w)
@@ -1118,9 +1172,9 @@ func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 	}
 	v := current(m)
 	now := time.Now()
-	if !g.claimCurrent(w, now) || g.Status != "active" || !r.canAccess(g) || g.Rebinding || g.deadlineReached(now) || localParentExpired(g, now) || m.ID != w.Member.ID ||
+	if !g.claimCurrent(w, now) || g.Status != "active" || !r.canAccess(g) || g.Rebinding || g.DeadlineReached(now) || localParentExpired(g, now) || m.ID != w.Member.ID ||
 		v == nil || v.State != "running" || v.Owner == "" ||
-		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || v.expired(now) {
+		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || m.expired(v, now) {
 		return nil, ErrConflict
 	}
 	return m, nil

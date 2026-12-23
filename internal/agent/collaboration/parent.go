@@ -47,7 +47,7 @@ func (r *Runtime) AcquireParent(ctx context.Context, requested Scope) (*Binding,
 		if g.LocalOwner != "" {
 			return ErrScope
 		}
-		if g.Status != "active" || g.deadlineReached(time.Now()) {
+		if g.Status != "active" || g.DeadlineReached(time.Now()) {
 			return ErrClosed
 		}
 		if g.ParentOwner != "" && time.Now().Before(g.ParentLease) {
@@ -111,7 +111,7 @@ func (b *Binding) Start(ctx context.Context) (context.Context, func()) {
 						return nil
 					}
 					closing := b.Closing && g.ParentClosePending && g.Status == "cancelling"
-					if !closing && (g.Status != "active" || g.deadlineReached(time.Now())) {
+					if !closing && (g.Status != "active" || g.DeadlineReached(time.Now())) {
 						return ErrClosed
 					}
 					now := time.Now()
@@ -149,7 +149,7 @@ func (r *Runtime) ReadParent(ctx context.Context, scope Scope, owner string) (*G
 	if err != nil {
 		return nil, err
 	}
-	if g.Status != "active" || g.deadlineReached(time.Now()) || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
+	if g.Status != "active" || g.DeadlineReached(time.Now()) || !r.canAccess(g) || g.ParentOwner != owner || time.Now().After(g.ParentLease) {
 		return nil, ErrConflict
 	}
 	return g, nil
@@ -219,6 +219,13 @@ func (r *Runtime) previousChildren(ctx context.Context, scope *Scope) ([]*Member
 		}
 		m, run := *original, *last
 		m.Inherited, m.Mail = true, nil
+		// A future human turn addresses the same child session, but any
+		// followup it authorizes is a new logical task with a fresh clock.
+		// Clearing the durable clock is not enough on its own: the inherited
+		// run's legacy Start/Deadline fields would otherwise make Send()
+		// treat the new parent turn as an already-expired task.
+		m.Clock = nil
+		run.StartedAt, run.Deadline = nil, nil
 		run.Inherited = true
 		run.Owner, run.Lease, run.PromptID, run.Prompt = "", time.Time{}, "", nil
 		m.Runs = []*Run{&run}

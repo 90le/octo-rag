@@ -176,7 +176,7 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 			return nil, nil, ErrConflict
 		}
 		if active(v) {
-			if v.expired(now) || (v.State == "running" && !now.Before(v.Lease)) || (v.State == "waiting" && v.Remote == nil) {
+			if m.expired(v, now) || (v.State == "running" && !now.Before(v.Lease)) || (v.State == "waiting" && v.Remote == nil) {
 				return nil, nil, ErrConflict
 			}
 		} else {
@@ -232,7 +232,7 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			return err
 		}
 		now := time.Now()
-		if !now.Before(g.Deadline) || g.ParentClosePending {
+		if g.DeadlineReached(now) || g.ParentClosePending {
 			return ErrClosed
 		}
 		if cmd.Expected != g.PlanRevision || len(p.Delivery) > 0 || currentTurnMemberCount(g) == 0 {

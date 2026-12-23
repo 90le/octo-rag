@@ -83,7 +83,7 @@ func (r *Runtime) wakeParent(ctx context.Context, scope Scope) {
 		if (g.Status != "active" && !g.ParentClosePending) || (g.ParentOwner != "" && now.Before(g.ParentLease)) {
 			return nil
 		}
-		if g.ParentClosePending || !now.Before(g.Deadline) || g.ParentWait == nil {
+		if g.ParentClosePending || g.DeadlineReached(now) || g.ParentWait == nil {
 			if g.ParentMessageID == "" || (g.ParentWait == nil && !g.ParentClosePending && g.ParentOwner == "") {
 				return nil
 			}
@@ -206,8 +206,9 @@ func (r *Runtime) ReconcilePrompt(ctx context.Context, w Work, prompt PromptStat
 			settle(g)
 			return nil
 		}
-		if v.expired(time.Now()) {
-			timeoutRun(g, m, v)
+		now := time.Now()
+		if m.expired(v, now) {
+			timeoutRun(g, m, v, now)
 			return nil
 		}
 		v.Prompt = &prompt

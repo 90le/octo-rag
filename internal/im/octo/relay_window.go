@@ -13,6 +13,11 @@ import (
 
 const relayWindowKey = "octo_relay_window_v1"
 
+// legacyRelayWaitSeconds keeps the existing external request window when a
+// team has no member execution limit. It is a transport wait bound, not a
+// root or internal-member total-time policy.
+const legacyRelayWaitSeconds = 600
+
 // The wait belongs to the original inbox item. A claim only identifies its
 // immutable plan. Neither a new worker nor a new child gets a fresh clock.
 type relayWindow struct {
@@ -40,7 +45,11 @@ func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) 
 		}
 	}
 	if !bounded {
-		hard = now.Add(time.Duration(im.DefaultOctoTeamPolicy().TimeoutSeconds) * time.Second)
+		seconds := im.DefaultOctoTeamPolicy().TimeoutSeconds
+		if seconds <= 0 {
+			seconds = legacyRelayWaitSeconds
+		}
+		hard = now.Add(time.Duration(seconds) * time.Second)
 	}
 	until := hard.Add(-max(time.Second, hard.Sub(now)/10))
 	if !now.Before(until) {

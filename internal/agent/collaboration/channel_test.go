@@ -45,7 +45,7 @@ func TestChannelParentCannotBeReplayedOrClaimedByAnotherRuntime(t *testing.T) {
 	require.True(t, r.IsLocal(g))
 	require.False(t, other.IsLocal(g))
 	require.Equal(t, 4, g.Config.MaxConcurrency)
-	require.Equal(t, 600, g.Config.TimeoutSeconds)
+	require.Equal(t, 0, g.Config.TimeoutSeconds, "channel default no longer adds a hidden timeout")
 	require.ErrorIs(t, other.ConfigureLocal(ctx, scope, b.ParentOwner, nil), ErrScope)
 	require.ErrorIs(t, other.CheckParent(ctx, scope, b.ParentOwner), ErrConflict)
 	_, err = r.AcquireParent(ctx, scope)
