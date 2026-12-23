@@ -309,7 +309,7 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 			}
 			return context.DeadlineExceeded
 		}
-		stepCtx := ctx
+		var stepCtx context.Context
 		var cancel context.CancelFunc
 		if deadline.IsZero() || turn.State == "ready" {
 			stepCtx, cancel = context.WithCancel(ctx)

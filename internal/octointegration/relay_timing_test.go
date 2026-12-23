@@ -129,15 +129,15 @@ func TestThirdPartyWaitsExpireIndependently(t *testing.T) {
 	alive, err := s.Turn(ctx, 1, o, other.ID)
 	require.NoError(t, err)
 	require.Equal(t, "waiting", alive.State, "one member's expiry must not cancel its sibling")
-	require.Equal(t, "cancelled", mustTurn(t, s, ctx, o, first.ID).State)
+	require.Equal(t, "cancelled", mustTurn(ctx, t, s, o, first.ID).State)
 
 	page, err := s.PollReplies(ctx, 1, o, other.ID, m)
 	require.NoError(t, err)
 	require.Equal(t, "ready", page.Status)
-	require.Equal(t, "ready", mustTurn(t, s, ctx, o, other.ID).State)
+	require.Equal(t, "ready", mustTurn(ctx, t, s, o, other.ID).State)
 }
 
-func mustTurn(t *testing.T, s *RelayStore, ctx context.Context, o RelayOrigin, id string) RelayTurn {
+func mustTurn(ctx context.Context, t *testing.T, s *RelayStore, o RelayOrigin, id string) RelayTurn {
 	t.Helper()
 	row, err := s.Turn(ctx, 1, o, id)
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestUnconfirmedSendDoesNotStartWaitOrRefreshOnReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "unknown", step.Status)
 	require.NotEmpty(t, step.TurnID)
-	row := mustTurn(t, s, ctx, o, step.TurnID)
+	row := mustTurn(ctx, t, s, o, step.TurnID)
 	require.Equal(t, "unknown", row.State)
 	require.Zero(t, row.ConfirmedAt)
 	require.True(t, row.DeadlineTime().IsZero())
@@ -168,7 +168,7 @@ func TestLegacyClaimWithoutConfirmationTimeKeepsOldDeadline(t *testing.T) {
 	hard := time.Now().Add(time.Minute).Truncate(time.Second)
 	step, err := legacy.StartSingleRelayWithWait(t.Context(), 1, o, "original", hard, 300*time.Second)
 	require.NoError(t, err)
-	row := mustTurn(t, legacy, t.Context(), o, step.TurnID)
+	row := mustTurn(t.Context(), t, legacy, o, step.TurnID)
 	require.Equal(t, hard.Unix(), row.Deadline, "the pre-upgrade absolute cutoff is preserved")
 	require.Zero(t, row.WaitSeconds, "no confirmation timestamp cannot start a new confirmed wait")
 	require.Zero(t, row.ConfirmedAt)
@@ -245,7 +245,7 @@ func TestStaggeredThirdPartyWaitsStayIndependent(t *testing.T) {
 	expired, err := s.PollReplies(ctx, 1, o, turns[0].ID, f)
 	require.NoError(t, err)
 	require.Equal(t, "timeout", expired.Status)
-	require.Equal(t, "cancelled", mustTurn(t, s, ctx, o, turns[0].ID).State)
-	require.Equal(t, "waiting", mustTurn(t, s, ctx, o, turns[1].ID).State)
-	require.Equal(t, "waiting", mustTurn(t, s, ctx, o, turns[2].ID).State)
+	require.Equal(t, "cancelled", mustTurn(ctx, t, s, o, turns[0].ID).State)
+	require.Equal(t, "waiting", mustTurn(ctx, t, s, o, turns[1].ID).State)
+	require.Equal(t, "waiting", mustTurn(ctx, t, s, o, turns[2].ID).State)
 }

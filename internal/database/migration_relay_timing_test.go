@@ -134,6 +134,10 @@ func TestPostgresRelayTimingMigrationPreservesLegacyRows(t *testing.T) {
 	}
 	exec("CREATE SCHEMA " + schema)
 	exec("SET LOCAL search_path = " + schema)
+	// 000119/000120 alter the real Octo scope schema; only the unrelated
+	// knowledge-base parent needed by its foreign key is stubbed.
+	exec("CREATE TABLE knowledge_bases (id VARCHAR(36) PRIMARY KEY)")
+	exec(read("versioned/000119_octo_scopes.up.sql"))
 	exec(read("versioned/000120_octo_connections.up.sql"))
 	exec(read("versioned/000127_octo_verified_identity.up.sql"))
 	exec(read("versioned/000168_octo_relay.up.sql"))
