@@ -1863,8 +1863,14 @@
       }
     },
     "T0432": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对暂停、修订与人工接管。校验控制权限、目标代次和停止屏障，保留未受影响成果。C03"
+      "status": "completed",
+      "pr": 850,
+      "commit": "910b378603f7a3e5d20b13095f026725600956b4",
+      "evidence": {
+        "source": "C03：复用 T0431 的租约、执行代次、逻辑时钟与 Group CAS 实现服务端控制状态机。暂停、继续、安全重试和人工接管校验任务归属、运行、实时作用域与预期控制版本。带请求号的 ApplyControl 以有界哈希回执去重，同号同参重试返回已执行结果且不再改动状态，同号改任务、运行、动作、内容或版本被拒绝，旧 ControlAtVersion 保持严格。暂停与继续不改变截止、逻辑时钟、输入额度或用量。Web 整组停止对同一已观察版本幂等，停止落库后拒绝新的暂停、继续、目标修订、接管与迟到业务交付。目标修订仅保留依赖闭合且无环的执行并清理移除项的待回执，活跃接管递增控制版本并清理 PendingRemote，旧执行不能通过工具鉴权或提交业务结果，迟到结果只补计量。外部等待分支保留暂停与继续且不允许接管，未知外部回执保持待核且不重放。",
+        "automation": "PR #850 最新 head 7afac376c1bb1e85434fb2ea6cfac7834a526204 的 7 项 CI 全绿：Docs check（51436739155 / job 158943427690）、Octo identity guard（51436739139 / job 158943425137）、Go Lint 的 detect lint modules（51436739219 / job 158943425485）与 golangci-lint (.)（51436739219 / job 158943661061）、App 的 Format, vet, test, and build（51436739485 / job 158943426299）、Octo IM adapter 的 adapter（51436739156 / job 158943424633）、Octo scope isolation 的 scopes（51436739471 / job 158943426450）。覆盖请求号幂等与重启回放、同号改参和旧版本冲突、安全重试幂等、目标修订拒绝依赖缺失与自环/环、保留无关暂停运行成果、活跃接管版本推进与旧 worker/迟到提交隔离、暂停/继续/接管/修订与用户停止并发、工具鉴权中停止与迟到结果、同观察版本重复整组停止、Web 与 Channel 撤权后旧请求重放拒绝、外部等待不可接管和未知回执不重放。",
+        "isolated": "Linux CI 的 App 用临时 SQLite WAL 运行协作运行时与并发控制回归，验证暂停/继续/重试/接管与目标修订、停止竞争、失租和迟到写入、跨重启回执持久化及旧聚合兼容。同一 App 的 service 包用临时 SQLite、合成 Web Principal/Session 与合成 ChannelCollaboration capability 验证 Web 服务与渠道控制回调的请求号重放、实时撤权返回 ErrScope、旧接口严格版本校验，并确认撤权后的轮次保持关闭。Octo IM adapter job 通过既有原生适配器竞态套件，不等同于真实 IM 入口。未做真实 Web 页面或 Octo IM UI 入口，未使用真实模型，未触达真实群或私聊，未验证真实渠道收件。P2 未验/边界（不阻断 T0432）：请求号与同卡控制尚未接 Web/Octo IM UI，分别留 T0614 与 T0616；taken_over 结果跨目标修订保留并参与后续组合的语义与流程尚待后续需求确认和覆盖。"
+      }
     },
     "T0433": {
       "status": "pending",
