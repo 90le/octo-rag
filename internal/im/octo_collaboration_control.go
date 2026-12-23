@@ -219,7 +219,7 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	switch c.action {
 	case teamDetails:
 		usage := teamUsageText(b, directTeamUsage(ctx, b, readUsage))
-		if len(status.Tasks) == 0 && c.nativeSlash && !closing {
+		if len(status.Tasks) == 0 && status.StopReason != "no_progress" && c.nativeSlash && !closing {
 			return "主智能体正在执行，尚未分派子任务。" + usage
 		}
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames

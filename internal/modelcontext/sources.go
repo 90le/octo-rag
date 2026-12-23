@@ -557,10 +557,55 @@ func (r *sourceRegistry) CompactKnownText(text string) string {
 	sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i].value) > len(pairs[j].value) })
 	for _, item := range pairs {
 		if item.value != "" {
-			text = strings.ReplaceAll(text, item.value, item.handle)
+			text = replaceKnownIdentifier(text, item.value, item.handle)
 		}
 	}
 	return text
+}
+
+// replaceKnownIdentifier compacts a registered durable identity only when it
+// is a standalone token. Short IDs such as "kb" are common path segments and
+// ordinary substrings; replacing them inside a path, a longer ID or an
+// already-encoded handle corrupts values the model must reproduce verbatim.
+func replaceKnownIdentifier(text, value, replacement string) string {
+	if text == "" || value == "" {
+		return text
+	}
+	var out strings.Builder
+	for start := 0; start < len(text); {
+		offset := strings.Index(text[start:], value)
+		if offset < 0 {
+			out.WriteString(text[start:])
+			break
+		}
+		match := start + offset
+		end := match + len(value)
+		out.WriteString(text[start:match])
+		if identifierBoundary(text, match, end) {
+			out.WriteString(replacement)
+		} else {
+			out.WriteString(value)
+		}
+		start = end
+	}
+	return out.String()
+}
+
+func identifierBoundary(text string, start, end int) bool {
+	if start > 0 && identifierJoinByte(text[start-1]) {
+		return false
+	}
+	if end < len(text) && identifierJoinByte(text[end]) {
+		return false
+	}
+	return true
+}
+
+func identifierJoinByte(b byte) bool {
+	if b == '/' || b == '\\' || b == ':' || b == '_' || b == '-' {
+		return true
+	}
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
 var webPageHeaderRE = regexp.MustCompile(`<page id="(url://[1-9][0-9]*)"[^>]*>`)

@@ -591,6 +591,7 @@ func (e *AgentEngine) withinIterationBudget(round int) bool {
 // making progress. The counters cover empty answers, repeated answers,
 // completion-token cutoffs, and identical failed tool calls.
 type loopGuards struct {
+	progress progressGuard
 	// emptyRetries counts nudges sent after a stop with no content.
 	emptyRetries         int
 	pendingRuntimeNotice string
@@ -807,7 +808,7 @@ func (e *AgentEngine) executeLoop(
 		}
 	}
 
-	guards := &loopGuards{}
+	guards := e.restoreProgressGuard(query, state)
 loop:
 	for e.withinIterationBudget(state.CurrentRound) || e.allowSteerOverrun {
 		e.allowSteerOverrun = false
@@ -977,7 +978,9 @@ func (e *AgentEngine) runReActIteration(
 	// Take the boundary before draining. Budget every injection together, but
 	// only compact the prefix: the next request must see the new input intact.
 	historyLength := len(*messagesPtr)
-	e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID)
+	if e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID) > 0 {
+		guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
+	}
 	if e.collaboration != nil {
 		events, err := e.collaboration.Poll(ctx)
 		if err != nil {
@@ -1403,6 +1406,9 @@ func (e *AgentEngine) runReActIteration(
 					ReasoningMetadata:  response.ReasoningMetadata,
 				})
 				injected := e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID)
+				if injected > 0 {
+					guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
+				}
 				injected += e.injectBackground(ctx, state, messagesPtr, true)
 				if injected > 0 {
 					*messagesPtr = e.appendCollaborationDeliveryBoundary(*messagesPtr, verdict.finalAnswer)
@@ -1446,7 +1452,7 @@ func (e *AgentEngine) runReActIteration(
 					return iterOutcomeBreak, err
 				}
 			}
-			events, err := e.collaboration.BeforeFinish(ctx)
+			events, err := e.collaboration.BeforeReviewedFinish(ctx, guards.progress.reviewed(ctx, e.collaboration.HasRevisedPlan()))
 			inputReady := errors.Is(err, collaboration.ErrInput)
 			if err != nil && !inputReady {
 				return iterOutcomeBreak, err
@@ -1526,7 +1532,11 @@ func (e *AgentEngine) runReActIteration(
 	}
 
 	// 3. Act: Execute tool calls
-	if !buttonsRan && e.runRoundTools(ctx, state, response, &step, sessionID, assistantMessageID) {
+	toolContext := ctx
+	if len(guards.progress.blocked) > 0 {
+		toolContext = context.WithValue(ctx, blockedActionsKey{}, guards.progress.blocked)
+	}
+	if !buttonsRan && e.runRoundTools(toolContext, state, response, &step, sessionID, assistantMessageID) {
 		return iterOutcomeBreak, nil
 	}
 	recordAnswerEvidenceFromStep(ctx, step)
@@ -1547,6 +1557,37 @@ func (e *AgentEngine) runReActIteration(
 	state.RoundSteps = append(state.RoundSteps, historyStep(step))
 	*messagesPtr = e.appendToolResults(*messagesPtr, step)
 	*messagesPtr = e.appendToolImages(ctx, *messagesPtr, step)
+	notice, hold := guards.progress.observe(step.ToolCalls)
+	if hold {
+		if err := ctx.Err(); err != nil {
+			return iterOutcomeBreak, err
+		}
+		if b := e.collaboration; b != nil && b.Child == nil {
+			paused, err := b.HoldForProgress(ctx)
+			if err != nil {
+				return iterOutcomeBreak, err
+			}
+			if !paused {
+				// Independent work can still satisfy the goal. Do not spin the
+				// model against the blocked action or cancel sibling workers.
+				for {
+					ready, waitErr := b.Wait(ctx, b.Seen, time.Second)
+					if errors.Is(waitErr, collaboration.ErrInput) || ready {
+						break
+					}
+					if waitErr != nil {
+						return iterOutcomeBreak, waitErr
+					}
+				}
+				guards.pendingRuntimeNotice = progressBlock
+				return iterOutcomeNext, nil
+			}
+		}
+		return iterOutcomeBreak, types.ErrAgentNoProgress
+	}
+	if notice != "" && (notice == progressBlock || failedToolName == "") {
+		guards.pendingRuntimeNotice = notice
+	}
 	if failedToolName != "" {
 		logger.Warnf(ctx, "[Agent][Round-%d] Repeated failed call to %q (%d attempts); "+
 			"asking the model to change strategy", round, failedToolName, failedToolAttempts)

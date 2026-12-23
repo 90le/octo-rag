@@ -401,6 +401,8 @@ type Cleanable interface {
 
 // ToolResult represents the result of a tool execution
 type ToolResult struct {
+	// RuntimeWait marks a verified in-flight wait. A model-supplied timeout or successful empty poll is insufficient.
+	RuntimeWait bool `json:"-"`
 	// ResultSources and ResultPage are live-only. An expired reference must
 	// never acquire new scope through SSE, history replay or a resumed step.
 	ResultSources References `json:"-"`

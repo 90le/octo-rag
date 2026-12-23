@@ -235,6 +235,8 @@ func teamFailureText(code string) string {
 		return "缺少可信报价或币种不匹配"
 	case "model_cost_budget":
 		return "费用余量不足"
+	case "no_progress":
+		return "连续执行没有进展，已暂停该分支，请调整要求"
 	case "model_token_bound":
 		return "模型声明不足，无法安全预留"
 	case "model_token_budget":
@@ -272,6 +274,9 @@ func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatu
 	v := NewTeamProgressView(snapshot.Tasks, policy)
 	var out strings.Builder
 	fmt.Fprintf(&out, "协作任务 %s", taskID)
+	if len(v.Members) == 0 && snapshot.StopReason == "no_progress" {
+		return out.String() + TeamIncidentSummary(snapshot.FirstIssue, snapshot.StopReason)
+	}
 	if len(v.Members) == 0 {
 		out.WriteString(" · 等待任务进度")
 		return out.String()

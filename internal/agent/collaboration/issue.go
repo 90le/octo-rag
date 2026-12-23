@@ -50,6 +50,8 @@ func (g *Group) expiryReason(now time.Time) string {
 
 func issueCode(err error) string {
 	switch {
+	case errors.Is(err, types.ErrAgentNoProgress):
+		return "no_progress"
 	case errors.Is(err, ErrScope):
 		return "access_changed"
 	case errors.Is(err, ErrRemoteUnknown):

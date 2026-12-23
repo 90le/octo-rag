@@ -220,7 +220,7 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 				return true
 			}
 		}
-		negationText := strings.NewReplacer("分别", "", "区别", "", "特别", "").Replace(clause)
+		negationText := strings.NewReplacer("分别", "", "区别", "", "特别", "", "按类别打包", "打包", "按类别逐件", "逐件").Replace(clause)
 		negative := false
 		for _, word := range []string{"不要", "不用", "不需要", "无需", "禁止", "别", "切勿", "请勿", "do not", "don't", "no need"} {
 			if strings.Contains(negationText, word) {
@@ -268,7 +268,7 @@ func WantsFileSaveOnly(text string) bool {
 			return false
 		}
 	}
-	text = strings.NewReplacer("分别", "", "区别", "", "特别", "").Replace(text)
+	text = strings.NewReplacer("分别", "", "区别", "", "特别", "", "按类别打包", "打包", "按类别逐件", "逐件").Replace(text)
 	for _, neg := range []string{"不", "不要", "不用", "不需要", "无需", "禁止", "别", "切勿", "请勿"} {
 		for _, verb := range []string{"生成", "创建", "输出", "保存", "暂存", "制作", "文件", "附件", "存储", "留存"} {
 			if strings.Contains(text, neg+verb) {

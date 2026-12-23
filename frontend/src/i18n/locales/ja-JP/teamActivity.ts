@@ -26,6 +26,7 @@ export default {
     firstIssue: '最初の問題',
     stopReason: '終了理由',
     failure: {
+      no_progress: '繰り返し実行しても進展がありません。条件を変更するか情報を追加してください。',
       admin_stop: '管理者が停止しました。',
       model_cost_bound: '価格情報がないか、通貨が一致しません。',
       model_cost_budget: '費用上限に達しました。',
@@ -57,6 +58,7 @@ export default {
       taken_over: '引き継ぎ済み'
     },
     phase: {
+      attention: '確認待ち',
       partial: '一部のサブタスクが完了',
       active: '調整中',
       summarizing: '主担当が結果をまとめています',

@@ -16,7 +16,19 @@
       "tasks": "19a732c3ec9a45c36be6990f0ed7032b77be03a263f2e42592946c8efbfb8afa"
     },
     "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
-    "releases": {}
+    "releases": {
+      "M1": {
+        "candidate": "51dcb0b5612fd312aa9e1174d270d05d1f2a64fc",
+        "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
+        "review": "run-51062508018#M1-independent-review",
+        "evidence": {
+          "U01": "run-51062508018#U01",
+          "U02": "run-51062508018#U02",
+          "U03": "run-51062508018#U03",
+          "U10": "run-51062508018#U10"
+        }
+      }
+    }
   },
   "baseline": "v1.0.2",
   "tasks": {
@@ -1807,8 +1819,14 @@
       "next_action": "按 continuous-collaboration.md 核对授权证据复用。按来源版本与可见范围共享引用，失效后清除派生内容。B07、B08"
     },
     "T0429": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对异常与循环保护。验证跨租户公平排队、资源退避、重复、无关新证据、振荡、无心跳和正常慢任务的分级处置。A10、A11"
+      "status": "completed",
+      "pr": 829,
+      "commit": "ac527a36036760a93c26c7af715a325769b6ee5e",
+      "evidence": {
+        "source": "接入无进展纠偏与阻断、有效翻页和真实等待核验、审批恢复、负责人新证据收尾、共享调度槽及供应商退避。IM 保留停滞首因。",
+        "automation": "PR #829 候选 da8fcf061442ea0f52981a8b70299aea61e4cc0b，App 51062998848、IM 51062998865、Frontend 51062999096 等 9 项通过。覆盖 403、冷却、空事件、混合终态、零成员和目标补充。",
+        "isolated": "临时 SQLite 与合成模型回放实际引擎和协作调度，包括 TestChannelWorkerContextYieldsSingleSlot、TestProgressGuardSnapshotKeepsOnlyRuntimeVerifiedWaits、用户补充后重启及新旧证据对照。未验证生产模型、真实 IM；解除默认调用上限、后台接管及长任务联验另计。"
+      }
     },
     "T0430": {
       "status": "completed",
@@ -1915,8 +1933,14 @@
       }
     },
     "T0441": {
-      "status": "pending",
-      "next_action": "按 unified-skills.md 核对历史项目执行兼容。校验技能、模板、运行依赖与素材，验证升级、回退、缺失及撤权后旧项目的处理。E10、E11"
+      "status": "completed",
+      "pr": 834,
+      "commit": "ec5046eed2a738800d76a0f71e68a01c311491c6",
+      "evidence": {
+        "source": "核验历史技能、素材、模板、环境指纹和当前绑定。已授权非默认 IM 候选可重验，换版需明确确认和隔离副本核对，重复请求不再回放。",
+        "automation": "PR #834 候选 13b63b645ab033d76201d3af52b86b48154dca0d，9 项通过，包括 App 51061989251 和作用域 51061989266，覆盖移除候选、运行环境漂移、角色撤权及幂等。",
+        "isolated": "TestWorkspaceRuntimeHistory 在临时 SQLite 与文件对象上实测 im、im-managed、web 三条服务路径。身份和环境观测为测试注入，Web 真实观测接入另验，未启用真实渠道或项目自动编辑。"
+      }
     },
     "T0442": {
       "status": "pending",
@@ -1985,8 +2009,14 @@
       }
     },
     "T0448": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对批量整理和交付。清单快照、去重、分类、按需打包、部分失败逐件核对。K12"
+      "status": "completed",
+      "pr": 832,
+      "commit": "51dcb0b5612fd312aa9e1174d270d05d1f2a64fc",
+      "evidence": {
+        "source": "冻结已核验的来源与目标清单，按内容去重，完整交付只使用单一核验归档，明确允许部分时逐件确认和恢复。撤权后重算仍获准文件名，读取异常不冻结残缺清单。",
+        "automation": "PR #832 候选 0501ea70424fcae999ff514d543e108efb6d5f3b，13 项检查通过，包括 App 51058416265、作用域 51058416158、Sandbox isolation 51058416303。新增同摘要撤权、竞争续发、瞬态错误及双库迁移回归。",
+        "isolated": "TestOpenBatchNativeQuestion 以模拟 IM 和冻结 20 项清单回放，归档 1 个，去重后 19 份，中断与未知回执对账后均累计 19 份，只查和撤权为零。临时 PG17、SQLite 合成库执行 186→187、102→103 和恢复点验证。真实环境未验，M1 单独复验。"
+      }
     },
     "T0449": {
       "status": "pending",

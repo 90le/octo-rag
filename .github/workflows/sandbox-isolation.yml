@@ -17,6 +17,14 @@ on:
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
       - "internal/sandbox/im_skill.py"
+      - "internal/sandbox/im_original_input.py"
+      - "internal/application/service/im_original_input.go"
+      - "internal/application/service/agent_kb_resources.go"
+      - "internal/agent/tools/read_file*.go"
+      - "internal/agent/tools/read_original_input*.go"
+      - "internal/im/octo/open_image*.go"
+      - "scripts/u04_office.py"
+      - "scripts/check_u04.py"
       - "internal/sandbox/office_runtime.py"
       - "internal/sandbox/*pdf*"
       - "internal/agent/tools/*pdf*"
@@ -24,6 +32,10 @@ on:
       - "internal/handler/*pickup*.go"
       - "internal/im/octo/*pickup*.go"
       - "internal/im/octo/open_manual*.go"
+      - "internal/im/octo/open_batch*.go"
+      - "internal/im/octo/original_batch*.go"
+      - "internal/octointegration/original_batch*.go"
+      - "internal/agent/tools/knowledge_original*.go"
       - "internal/im/octo/open_pdf*.go"
       - "internal/im/octo/knowledge*.go"
       - "internal/im/octo_original*.go"
@@ -145,7 +157,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Exercise the approved large files with the isolated renderer and IM pickup
+      - name: Replay IM originals, native questions, batch recovery and offline rendering
         shell: bash
         env:
           WEKNORA_REQUIRE_INTEGRATION: "1"
@@ -178,6 +190,10 @@ jobs:
           PY
           export OCTO_TEST_PDF_INPUT="$PWD/.scratch/v140-fixtures/open/report.pdf"
           export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
+          export OCTO_TEST_BATCH_DIR="$PWD/.scratch/v140-fixtures/batch"
+          export OCTO_TEST_BATCH_EVIDENCE="$RUNNER_TEMP/im-replay"
+          mkdir -p "$OCTO_TEST_BATCH_EVIDENCE"
+          test "$(find "$OCTO_TEST_BATCH_DIR" -type f | wc -l)" -eq 20
           test "$(stat -c %s "$OCTO_TEST_PDF_INPUT")" -gt 104857600
           test "$(stat -c %s "$OCTO_TEST_PPTX_INPUT")" -eq 125829120
           OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
@@ -186,7 +202,7 @@ jobs:
           go test -json -p 2 -count=1 -tags docker_integration -timeout 7m \
             -run '^TestDockerOfficePDFPagesIntegration$' ./internal/sandbox | tee "$results"
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 7m \
-            -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload|OpenManualNativeQuestion)' \
+            -run '^Test(ReadDocumentPDFPages|OriginalPickupNativeFlow|OriginalPickupDownload|OpenManualNativeQuestion|OpenBatchNativeQuestion|OriginalDeliveryFromNativeQuestion|OriginalPrivateRequestWithoutTool|OpenOriginalDeliveryRoundTrip|OpenOriginalPrivateFrames)' \
             ./internal/agent/tools ./internal/im/octo ./internal/handler | tee -a "$results"
           go test -json -p 2 -count=1 -tags 'docker_integration sqlite_fts5' -timeout 7m \
             -run '^TestOpenPDFNativeQuestion$' ./internal/im/octo | tee -a "$results"
@@ -195,3 +211,72 @@ jobs:
           done
           jq -es 'any(.[]; .Action == "pass" and (.Test // "" | startswith("TestReadDocumentPDFPages")))' "$results"
           jq -es 'all(.[]; .Action != "skip")' "$results"
+          # Archive only the synthetic fixture digests and test outcomes, never raw tool output.
+          jq -e 'length > 0' "$OCTO_TEST_BATCH_EVIDENCE/U10-batch.json" >/dev/null
+          for scenario in U01 U02 U03 U10; do
+            case "$scenario" in
+              U01) tests=(TestOpenManualNativeQuestion) ;;
+              U02) tests=(TestOriginalDeliveryFromNativeQuestion TestOriginalPrivateRequestWithoutTool
+                          TestOpenOriginalDeliveryRoundTrip TestOpenOriginalPrivateFrames
+                          TestOriginalPickupNativeFlow TestOriginalPickupDownload) ;;
+              U03) tests=(TestOpenPDFNativeQuestion TestDockerOfficePDFPagesIntegration) ;;
+              U10) tests=(TestOpenBatchNativeQuestion) ;;
+            esac
+            for name in "${tests[@]}"; do
+              jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+            done
+            jq -s --arg sha "$GITHUB_SHA" --arg sample "$manifest" --arg scenario "$scenario" \
+              --arg names "${tests[*]}" '($names | split(" ")) as $cases |
+              {candidate:$sha, sample_sha256:$sample, scenario:$scenario,
+               passed:[.[] | select(.Action == "pass" and .Test != null) |
+                 select((.Test | split("/")[0]) as $test | $cases | index($test)) |
+                 {Package,Test,Elapsed}]}' "$results" | tee "$RUNNER_TEMP/im-replay/$scenario.json"
+          done
+          cp .scratch/v140-fixtures/manifest.json "$RUNNER_TEMP/im-replay/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: im-originals-${{ github.sha }}
+          path: ${{ runner.temp }}/im-replay/
+          if-no-files-found: error
+      - name: Verify authorized office inputs and replay U04 on the native IM entry
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+          DOCKER_INTEGRATION_IMAGE: octo-rag-office:ci
+        run: |
+          set -euo pipefail
+          export OCTO_TEST_IMAGE_INPUT="$PWD/.scratch/v140-fixtures/assets/008.bmp"
+          export OCTO_TEST_WRONG_IMAGE_INPUT="$PWD/.scratch/v140-fixtures/assets/009.bmp"
+          export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
+          export OCTO_TEST_SLIDE_SCRIPT="$PWD/scripts/u04_office.py"
+          export OCTO_TEST_U04_OUTPUT="$RUNNER_TEMP/u04"
+          mkdir -p "$OCTO_TEST_U04_OUTPUT"
+          OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
+          export OCTO_IM_SANDBOX_CLEAN_IMAGE_ID
+          results="$RUNNER_TEMP/office-input-results.jsonl"
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
+            -run '^Test(ReadFileOriginalInput|ReadFileOriginalInputPreviewLabel|ReadFileOriginalInputAndPagedResultsStaySeparate|IMApprovedSkillToolStagesAndExecutesOnlySelected)$' \
+            ./internal/agent/tools ./internal/application/service | tee "$results"
+          go test -json -p 1 -count=1 -tags 'docker_integration sqlite_fts5' -timeout 7m \
+            -run '^Test(DockerIMOfficeInputIntegration|OpenImageNativeQuestion)$' \
+            ./internal/sandbox ./internal/im/octo | tee -a "$results"
+          for name in TestReadFileOriginalInput TestReadFileOriginalInputPreviewLabel TestReadFileOriginalInputAndPagedResultsStaySeparate TestIMApprovedSkillToolStagesAndExecutesOnlySelected TestDockerIMOfficeInputIntegration TestOpenImageNativeQuestion; do
+            jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es 'all(.[]; .Action != "skip")' "$results"
+          python scripts/check_u04.py
+          test -s "$OCTO_TEST_U04_OUTPUT/slide.png"
+          test -s "$OCTO_TEST_U04_OUTPUT/source.json"
+          jq -s --arg sha "$GITHUB_SHA" --arg sample "$(sha256sum .scratch/v140-fixtures/manifest.json | cut -d' ' -f1)" \
+            '{candidate:$sha, sample_sha256:$sample, scenario:"U04",
+              passed:[.[] | select(.Action == "pass" and .Test != null) | {Package,Test,Elapsed}]}' \
+            "$results" > "$OCTO_TEST_U04_OUTPUT/U04.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-u04
+          path: |
+            ${{ runner.temp }}/u04/slide.png
+            ${{ runner.temp }}/u04/source.json
+            ${{ runner.temp }}/u04/U04.json
+          if-no-files-found: error
+          retention-days: 14

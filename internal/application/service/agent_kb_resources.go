@@ -330,9 +330,14 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		return nil, errors.New("resource is not within the current authorized knowledge scope")
 	}
 
+	var approvedDigest string
 	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
-		if _, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID); err != nil {
+		approvedDigest, err = types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID)
+		if err != nil {
 			return nil, err
+		}
+		if approvedDigest == "" {
+			return nil, types.ErrIMSandboxDenied
 		}
 	}
 	mimeType := strings.ToLower(strings.TrimSpace(res.MimeType))
@@ -363,9 +368,24 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		LimitBytes:    limitBytes,
 	}
 
+	// Check this exact source even when selection or staging failed before
+	// the catalog registered the first input. Do not expose stale bytes,
+	// preview data or size metadata after a permission or digest change.
+	finish := func() (*tools.KnowledgeResourceReadResult, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if approvedDigest != "" {
+			current, err := types.RecheckIMOriginal(ctx, authorizedKnowledge.KnowledgeBaseID, authorizedKnowledge.ID, res.ID)
+			if err != nil || current != approvedDigest || types.CheckOriginalInputs(ctx) != nil || ctx.Err() != nil {
+				return nil, types.ErrIMSandboxDenied
+			}
+		}
+		return out, nil
+	}
 	if res.Size > limitBytes {
 		out.TooLarge = true
-		return out, nil
+		return finish()
 	}
 
 	reader, err := r.fileService.GetFile(ownerCtx, res.PhysicalPath)
@@ -383,7 +403,7 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	if int64(len(data)) > limitBytes {
 		out.Size = int64(len(data))
 		out.TooLarge = true
-		return out, nil
+		return finish()
 	}
 
 	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
@@ -392,16 +412,19 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			return nil, err
 		}
 		sum := sha256.Sum256(data)
-		if hash != hex.EncodeToString(sum[:]) {
+		if hash != approvedDigest || hash != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("published source digest mismatch")
 		}
+		out.SourceSHA256 = hash
 	}
+	originalBytes := data
 	if mimeType == "" && len(data) > 0 {
 		mimeType = strings.ToLower(http.DetectContentType(data))
 	}
 	// Convert TIFF images to PNG so both VLM and headless Chromium/PowerPoint consume them natively.
 	if isTIFFImage(mimeType, origName) {
 		if converted, convErr := transcodeTIFFToPNG(data); convErr == nil {
+			out.TranscodedPreview = true
 			data = converted
 			mimeType = "image/png"
 			if origName != "" {
@@ -428,6 +451,16 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	}
 
 	if stage && r.sandboxStore != nil && strings.TrimSpace(r.sessionID) != "" && strings.TrimSpace(r.inputDir) != "" {
+		if out.SourceSHA256 != "" {
+			out.StagedPath, err = r.stageOpenedSource(ctx, authorizedKnowledge, originalBytes, out.SourceSHA256)
+			if err != nil {
+				if types.CheckOriginalInputs(ctx) != nil {
+					return nil, types.ErrIMSandboxDenied
+				}
+				out.StageError = "exact source unavailable; use an authorized original:// selection"
+			}
+			return finish()
+		}
 		stagedPath, stageErr := r.stageIntoSandbox(ctx, handle, origName, mimeType, isImage, data)
 		if stageErr != nil {
 			out.StageError = stageErr.Error()
@@ -435,7 +468,7 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			out.StagedPath = stagedPath
 		}
 	}
-	return out, nil
+	return finish()
 }
 
 func (r *kbResourceReader) authorizeKBStage(ctx context.Context) error {
@@ -639,7 +672,7 @@ func (s *agentService) registerKnowledgeResourceReader(
 	config *types.AgentConfig,
 	sessionID string,
 ) {
-	if s == nil || s.db == nil || s.knowledgeService == nil || s.fileService == nil ||
+	if s == nil || s.db == nil || s.knowledgeService == nil || (s.fileService == nil && types.OriginalCatalog(ctx) == nil) ||
 		config == nil || config.SkillInstallMode() || !agentHasKnowledgeScope(config) {
 		return
 	}
@@ -676,6 +709,14 @@ func (s *agentService) registerKnowledgeResourceReader(
 		}
 	}
 
+	if types.OriginalCatalog(ctx) != nil {
+		if writer, ok := store.(*imGuardedSandbox); ok {
+			reader.WithOriginalInput(sessionID, writer)
+		}
+	}
+	if s.fileService == nil {
+		return
+	}
 	reader.WithKnowledgeResources(&kbResourceReader{
 		lookup:           &gormKBResourceLookup{db: s.db},
 		knowledgeService: s.knowledgeService,

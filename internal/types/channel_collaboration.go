@@ -1,6 +1,12 @@
 package types
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrAgentNoProgress marks a guarded branch requiring fresh input, not a successful result.
+var ErrAgentNoProgress = errors.New("no progress on the current goal; review completed work before changing strategy")
 
 // ChannelCollaboration is a turn-local capability. Only a channel that has
 // authenticated the sender and resolved the real conversation may supply it.
@@ -115,7 +121,7 @@ func (t ChannelCollaborationTask) Public(label func(string) string) ChannelColla
 // PublicTeamIssue never returns raw provider diagnostics to a channel.
 func PublicTeamIssue(code string) string {
 	switch code {
-	case "model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget", "user_stop", "admin_stop", "deadline", "lease_lost", "access_changed", "interrupted",
+	case "no_progress", "model_token_bound", "model_token_budget", "model_cost_bound", "model_cost_budget", "user_stop", "admin_stop", "deadline", "lease_lost", "access_changed", "interrupted",
 		"task_budget", "budget_exhausted", "output_limit", "uncertain", "failed", "timed_out", "history_limit":
 		return code
 	}

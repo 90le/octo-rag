@@ -49,6 +49,9 @@ func (g *loopGuards) observeChildResults(b *collaboration.Binding, events []coll
 		return
 	}
 	for _, evt := range events {
+		if evt.Kind == "supplement" && evt.From == "user" && evt.Sequence > 0 && evt.Sequence <= b.Seen {
+			g.progress.steer(evt.Content)
+		}
 		if evt.Sequence <= 0 || evt.Sequence > b.Seen || evt.RunID == "" ||
 			!isCollaborationResult(evt.Kind) || g.deliveredChildRuns[evt.RunID] {
 			continue
@@ -57,6 +60,17 @@ func (g *loopGuards) observeChildResults(b *collaboration.Binding, events []coll
 			g.deliveredChildRuns = make(map[string]bool)
 		}
 		g.deliveredChildRuns[evt.RunID] = true
+		if evt.Kind == "succeeded" || evt.Kind == "taken_over" {
+			var envelope struct {
+				Result collaboration.Result `json:"result"`
+			}
+			if json.Unmarshal([]byte(evt.Content), &envelope) == nil {
+				r := envelope.Result
+				// The member's name and run ID are not evidence. Only an
+				// actual distinct contribution to this goal resets the streak.
+				g.progress.contribution(r.Answer + " " + r.Evidence)
+			}
+		}
 		// Empty output, truncation and failed tool loops keep their limits.
 		if strings.TrimSpace(g.lastResponseContent) != "" {
 			g.resetPlainRounds()

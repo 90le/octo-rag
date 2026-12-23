@@ -25,6 +25,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -302,6 +303,10 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 }
 
 type teamScenario struct {
+	officeResolver                sandbox.TenantSandboxResolver
+	officePolicy                  app.WorkspaceSandboxPolicy
+	officeStorage                 interfaces.StorageBackendResolver
+	batch                         bool
 	pdf                           bool
 	originals                     bool
 	files                         interfaces.FileService
@@ -819,9 +824,10 @@ func previewBindingChange() <-chan types.StreamResponse {
 }
 
 type teamAgents struct {
-	pdf       bool
-	originals bool
-	roster    *types.CollaborationConfig
+	officeSkill bool
+	pdf         bool
+	originals   bool
+	roster      *types.CollaborationConfig
 	interfaces.CustomAgentService
 	approval, search bool
 }
@@ -848,6 +854,11 @@ func (a teamAgents) GetAgentByID(context.Context, string) (*types.CustomAgent, e
 			AgentMode: types.AgentModeSmartReasoning, ModelID: "local-model", Collaboration: a.roster.Clone(),
 			RerankModelID: rerankID, AllowedTools: allowed, KBSelectionMode: "selected", KnowledgeBases: []string{"other"},
 		},
+	}
+	if a.officeSkill {
+		agent.Config.SandboxConfigID = "office"
+		agent.Config.SkillsSelectionMode = "selected"
+		agent.Config.SelectedSkills = []string{"u04"}
 	}
 	if a.pdf {
 		agent.Config.IMManagedSandbox = &types.ManagedSandboxSelection{Profile: "office", CandidateIDs: []string{"office"}}
@@ -899,6 +910,10 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.pdf {
 		settings["im_sandbox_candidate_ids"] = []string{"office"}
 	}
+	if tc.officeResolver != nil {
+		settings["allow_sandbox_shell"] = false
+		settings["allow_sandbox_skills"] = true
+	}
 	if tc.files != nil && !tc.originals {
 		settings["allow_file_delivery"] = true
 	}
@@ -948,7 +963,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	if tc.repeatDrafts {
 		b.model.nextChild = make(chan struct{}, 1)
 	}
-	agents, tenants := teamAgents{pdf: tc.pdf, approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
+	agents, tenants := teamAgents{officeSkill: tc.officeResolver != nil, pdf: tc.pdf, approval: tc.approval, search: tc.index != nil, roster: tc.roster, originals: tc.originals}, teamTenants{}
 	var docs interfaces.KnowledgeService = teamDocuments{KnowledgeService: tc.documents}
 	if tc.originals {
 		docs = tc.documents
@@ -966,9 +981,17 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	messageRepo := repository.NewMessageRepository(db)
 	messages := app.NewMessageService(messageRepo, sessionRepo, tenants, kbs, docs, b.model, nil, nil)
 	teams := app.NewAgentCollaboration(db, agents, messages, nil, nil, tenants)
+	var pinner *app.SessionSandboxPinner
+	var sandboxConfigs repository.TenantSandboxConfigRepository
+	var skillRepo repository.TenantSkillRepository
+	if tc.officeResolver != nil {
+		pinner = app.NewSessionSandboxPinner(db)
+		sandboxConfigs = repository.NewTenantSandboxConfigRepository(db)
+		skillRepo = repository.NewTenantSkillRepository(db)
+	}
 	agentService := app.NewAgentService(
 		cfg, b.model, kbs, docs, nil, tc.chunks, nil, nil, event.NewEventBus(), db,
-		nil, nil, nil, tenants, messages, nil, nil, nil, nil, nil, nil, nil, app.HostSandboxManager{},
+		nil, nil, nil, tenants, messages, nil, tc.officeStorage, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
 		nil, nil, nil, nil, nil, nil, agents, teams,
 	)
 	// Use the same product decorator as the production container. The
@@ -979,8 +1002,8 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	require.NoError(t, err)
 	sessions := app.NewSessionService(
 		cfg, sessionRepo, messageRepo, kbs, docs, tc.chunks, b.model, tenants, nil, agentService,
-		nil, repository.NewWebSearchProviderRepository(db), nil, nil, nil, nil, nil, nil, app.HostSandboxManager{},
-		nil, nil, nil, app.NewSessionBusyGate(), nil,
+		nil, repository.NewWebSearchProviderRepository(db), nil, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
+		nil, sandboxConfigs, skillRepo, app.NewSessionBusyGate(), nil,
 	)
 	streams := stream.NewMemoryStreamManager()
 	teams.Bind(sessions)
@@ -1001,7 +1024,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 		return b.adapter, nil, nil
 	})
 	timeout := 15 * time.Second
-	if tc.pdf {
+	if tc.pdf || tc.batch || tc.officeResolver != nil {
 		timeout = 4 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

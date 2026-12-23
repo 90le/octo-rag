@@ -42,7 +42,8 @@ export function teamSummary(snapshot: CollaborationStatus, parentDone: boolean) 
     if (parentDone) phase = 'completed'
     else if (total > 0 && finished + failed === total) phase = 'summarizing'
   }
-  if (phase === 'completed' && finished && failed) phase = 'partial'
+  if (phase === 'completed' && finished && (failed || states.includes('needs_attention'))) phase = 'partial'
+  if (snapshot.stop_reason === 'no_progress') phase = 'attention'
   return { total, finished, failed, pending, phase }
 }
 
@@ -90,7 +91,7 @@ export function usageTotals(values: Array<CollaborationUsage | undefined>) {
 
 const publicReasons = new Set<CollaborationError>([
   'failed', 'timed_out', 'output_limit', 'uncertain', 'cancelled', 'budget_exhausted',
-  'admin_stop', 'model_cost_bound', 'model_cost_budget',
+  'no_progress', 'admin_stop', 'model_cost_bound', 'model_cost_budget',
   'model_token_bound', 'model_token_budget', 'deadline', 'lease_lost', 'user_stop', 'access_changed', 'task_budget', 'history_limit', 'interrupted',
 ])
 

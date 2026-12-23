@@ -183,6 +183,9 @@ func imOutboundContext(ctx context.Context) context.Context {
 
 // imQAFailureReply maps a QA error onto the user-visible IM fallback text.
 func imQAFailureReply(err error) string {
+	if errors.Is(err, types.ErrAgentNoProgress) {
+		return "连续尝试没有推进当前目标，已暂停。请补充资料或调整要求后继续。"
+	}
 	if err == nil {
 		return imNoAnswerFallback
 	}

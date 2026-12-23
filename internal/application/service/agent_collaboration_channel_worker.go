@@ -31,6 +31,7 @@ func (t *channelCollaborationTurn) workerContext(
 		worker, cancel = context.WithCancel(t.live)
 	}
 	stop := context.AfterFunc(ctx, cancel)
+	worker = b.WithWorkerSlot(worker, ctx)
 	worker = types.WithPrincipal(worker, t.principal)
 	worker = types.WithPrincipalAuthSource(worker, types.AuthSourceIM)
 	worker = context.WithValue(worker, types.TenantIDContextKey, b.Scope.TenantID)

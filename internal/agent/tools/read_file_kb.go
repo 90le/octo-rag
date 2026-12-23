@@ -23,24 +23,26 @@ const (
 // KnowledgeResourceReadResult describes one authorized knowledge-base resource
 // (an extracted image or stored source file) resolved via resource://<handle>.
 type KnowledgeResourceReadResult struct {
-	Handle        string
-	ResourceRef   string
-	Kind          string
-	Relation      string
-	MimeType      string
-	OriginalName  string
-	DocumentTitle string
-	KnowledgeID   string
-	Size          int64
-	Width         int
-	Height        int
-	Caption       string
-	OCRText       string
-	Data          []byte
-	TooLarge      bool
-	LimitBytes    int64
-	StagedPath    string
-	StageError    string
+	Handle            string
+	ResourceRef       string
+	Kind              string
+	Relation          string
+	MimeType          string
+	OriginalName      string
+	DocumentTitle     string
+	KnowledgeID       string
+	Size              int64
+	Width             int
+	Height            int
+	Caption           string
+	OCRText           string
+	Data              []byte
+	TooLarge          bool
+	LimitBytes        int64
+	StagedPath        string
+	StageError        string
+	SourceSHA256      string
+	TranscodedPreview bool
 }
 
 // KnowledgeResourceReader resolves and authorizes knowledge-base resources
@@ -91,6 +93,10 @@ func (t *ReadFileTool) readKnowledgeResource(ctx context.Context, input ReadFile
 	if res.StagedPath != "" {
 		dataMap["sandbox_path"] = res.StagedPath
 		dataMap["path"] = res.StagedPath
+	}
+	if res.SourceSHA256 != "" {
+		dataMap["source_sha256"] = res.SourceSHA256
+		dataMap["transcoded_preview"] = res.TranscodedPreview
 	}
 
 	if res.TooLarge {
@@ -151,6 +157,9 @@ func (t *ReadFileTool) formatKBImageResult(
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== Knowledge Base Image: %s ===\n", ref)
+	if res.SourceSHA256 != "" {
+		fmt.Fprintf(&b, "Visual preview only (transcoded=%t). For exact bytes use the staged original or an original:// reference. Source SHA-256: %s\n", res.TranscodedPreview, res.SourceSHA256)
+	}
 	if res.DocumentTitle != "" {
 		fmt.Fprintf(&b, "source_document=%q", res.DocumentTitle)
 		if res.OriginalName != "" {

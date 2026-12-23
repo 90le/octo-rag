@@ -26,6 +26,7 @@ export default {
     firstIssue: '첫 문제',
     stopReason: '종료 사유',
     failure: {
+      no_progress: '반복 시도에도 진전이 없습니다. 요청을 수정하거나 자료를 추가하세요.',
       admin_stop: '관리자가 중지했습니다.',
       model_cost_bound: '요금 정보가 없거나 통화가 다릅니다.',
       model_cost_budget: '남은 예산이 부족합니다.',
@@ -57,6 +58,7 @@ export default {
       taken_over: '직접 처리됨'
     },
     phase: {
+      attention: '검토 대기',
       partial: '일부 하위 작업 완료',
       active: '조율 중',
       summarizing: '주 에이전트가 결과를 종합하고 있습니다',

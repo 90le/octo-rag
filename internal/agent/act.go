@@ -680,7 +680,9 @@ func (e *AgentEngine) runToolCallAnswered(
 
 	var result *types.ToolResult
 	var err error
-	if len(tc.UnresolvedHandles) > 0 && !webFetchValidatesReferences(tc) {
+	if deniedPath(ctx, tc.Function.Name, args) {
+		result = &types.ToolResult{Success: false, Error: progressDenied}
+	} else if len(tc.UnresolvedHandles) > 0 && !webFetchValidatesReferences(tc) {
 		// A temporary handle is not an application identity. Fail before tool
 		// execution so a hallucinated/stale kb://, doc://, chunk://, url://, iN or res:// token can
 		// never reach persistence, an external service, or a routing decision.

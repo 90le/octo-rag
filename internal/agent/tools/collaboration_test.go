@@ -227,6 +227,23 @@ func TestWaitOnlyReturnsNotificationAndRuntimeStillDeliversBody(t *testing.T) {
 	require.Equal(t, "interrupted", events[0].Kind)
 }
 
+func TestWaitAgentRequiresOutstandingWork(t *testing.T) {
+	registry, b, ctx := collaborationTools(t)
+	wait := func() bool {
+		result, err := registry.ExecuteTool(ctx, "wait_agent", json.RawMessage(`{"timeout_ms":1000}`))
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		return result.RuntimeWait
+	}
+	require.False(t, wait(), "empty poll")
+	_, err := b.Runtime.Spawn(ctx, b.Scope, "spawn", "worker", "", "", "task")
+	require.NoError(t, err)
+	require.True(t, wait(), "queued worker")
+	require.NoError(t, b.Runtime.Interrupt(ctx, b.Scope, "worker", ""))
+	require.False(t, wait(), "terminal event")
+	require.False(t, wait(), "same terminal state")
+}
+
 func TestWaitReportsSteerAsInterruptionNotTimeout(t *testing.T) {
 	registry, b, ctx := collaborationTools(t)
 	b.HasInput = func(context.Context) (bool, error) { return true, nil }

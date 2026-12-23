@@ -397,6 +397,9 @@ type imGuardedSandbox struct {
 }
 
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {
+	if err := types.CheckOriginalInputs(ctx); err != nil {
+		return err
+	}
 	pin, err := validateIMSandboxPin(ctx, m.pinner, sessionID, false)
 	if err != nil {
 		return err
