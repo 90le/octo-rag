@@ -26,6 +26,13 @@ type fixedPlannerModel struct {
 	input string
 }
 
+func TestFixedIterationLimitKeepsOnlyExplicitBounds(t *testing.T) {
+	require.Equal(t, types.UnlimitedMaxIterations, fixedIterationLimit())
+	require.Equal(t, types.UnlimitedMaxIterations, fixedIterationLimit(0, -1))
+	require.Equal(t, 5, fixedIterationLimit(0, -1, 9, 5))
+	require.Equal(t, 3, fixedIterationLimit(3))
+}
+
 func (m *fixedPlannerModel) ChatStream(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (<-chan types.StreamResponse, error) {
 	for _, msg := range msgs {
 		m.input += msg.Content

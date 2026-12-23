@@ -8,8 +8,9 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// T0420 characterizes the pre-v1.4 persisted policy, not the desired defaults
-// for new turns. Keep these legacy inputs when adding policy provenance.
+// Keep the four T0420 policy-provenance baseline inputs while checking the
+// unlimited new-turn defaults and explicit tightening. Stored positive limits
+// are characterized separately in the model budget regression tests.
 func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -44,8 +45,9 @@ func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
 				require.Nil(t, initial.ModelAccount)
 			} else {
 				require.Equal(t, 3, r.groupLimit(initial))
-				require.Equal(t, 64, initial.ModelAccount.Limit)
-				require.Equal(t, 2, initial.EntryReserve)
+				require.NotNil(t, initial.ModelAccount)
+				require.Zero(t, initial.ModelAccount.Limit)
+				require.Zero(t, initial.EntryReserve)
 			}
 
 			cfg.TimeoutSeconds = 90
