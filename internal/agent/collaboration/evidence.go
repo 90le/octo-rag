@@ -58,14 +58,13 @@ func (b *Binding) EvidenceSources(ctx context.Context) ([]EvidenceVersion, error
 	}
 	owners := map[string]bool{}
 	if b.Child != nil {
-		// A worker inherits only the parent's own evidence and the evidence of
-		// runs it explicitly depends on. Live progress messages from siblings
-		// are parent mailbox context, not this member's input: inheriting every
-		// message author would leak one restricted source into unrelated
-		// siblings and block them when the parent lacks the same grants. Follow
-		// the current run's recorded inputs from the store, not the stale copy
-		// taken at claim time; a follow-up can add dependencies.
-		owners[""] = true
+		// A worker inherits its own evidence and the evidence of runs it
+		// explicitly depends on. Parent evidence stays with the parent's
+		// aggregation boundary: a child with narrower targets must not see or
+		// be blocked by a source the parent read under different grants. Live
+		// progress messages from siblings are likewise not this member's input.
+		// Follow the current run's recorded inputs from the store, not the stale
+		// copy taken at claim time; a follow-up can add dependencies.
 		owners[b.Child.Member.ID] = true
 		runs := map[string]*Run{}
 		members := map[string]string{}

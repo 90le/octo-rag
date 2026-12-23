@@ -80,10 +80,13 @@ func TestEvidenceWorkerIgnoresSiblingProgressAndFollowsRecordedInputs(t *testing
 	for _, ref := range refs {
 		chunks[ref.Chunk] = true
 	}
-	require.True(t, chunks["parent-chunk"], "parent evidence must propagate to members")
+	require.False(t, chunks["parent-chunk"], "parent's own evidence stays at the parent aggregation boundary")
 	require.True(t, chunks["public-chunk"], "member keeps its own evidence")
 	require.False(t, chunks["secret-chunk"], "a sibling progress message is not a worker input")
 	require.NotContains(t, chunks, "secret-chunk")
+	parentRefs, err := root.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, parentRefs, 3, "parent aggregation still sees its own and each member's evidence")
 
 	alphaRun := g.Members[0].Runs[0].ID
 	require.NoError(t, store.Change(ctx, scope, func(g *Group) error {
@@ -97,6 +100,7 @@ func TestEvidenceWorkerIgnoresSiblingProgressAndFollowsRecordedInputs(t *testing
 		chunks[ref.Chunk] = true
 	}
 	require.True(t, chunks["secret-chunk"], "an explicitly recorded input must propagate its evidence")
+	require.False(t, chunks["parent-chunk"], "explicit dependencies do not broaden to parent evidence")
 }
 
 func TestEvidenceDocumentVersionUsesDocumentKey(t *testing.T) {

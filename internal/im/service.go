@@ -2416,6 +2416,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	ctx = event.WithCompletionEvidence(ctx)
 	ctx, _ = ensureIMCompletionState(ctx)
+	if req.octoBinding != nil {
+		ctx = withTurnAssistantBinding(ctx, req.octoBinding)
+	}
 	ctx = s.businessContext(ctx, req, req.scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
@@ -3702,6 +3705,9 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return fmt.Errorf("create assistant message: %w", err)
 	}
 	bindTextOutput(ctx, assistantMsg)
+	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
+		return s.failIMReply(qaCtx, assistantMsg, err)
+	}
 
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
@@ -3901,14 +3907,18 @@ loop:
 	endErr := writes.EndStream(writeCtx, msg, streamID)
 	if endErr != nil {
 		logger.Warnf(ctx, "[IM] EndStream failed: %v", endErr)
-		if errors.Is(endErr, ErrScopeDenied) || errors.Is(endErr, context.Canceled) ||
-			errors.Is(endErr, context.DeadlineExceeded) || event.CheckCompletionEvidence(outCtx) != nil {
-			if errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
-				(derivedFinal && ctx.Err() != nil) {
-				finalMsg.WithholdDerivedOutput()
-			}
+		evidenced := errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil
+		if evidenced {
+			finalMsg.WithholdDerivedOutput()
 			return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 		}
+		if finalizeErr != nil && derivedFinal && ctx.Err() != nil &&
+			(errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded)) {
+			finalMsg.WithholdDerivedOutput()
+			return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+		}
+		// FinalizeStream already delivered the final content. A later
+		// EndStream timeout or stop signal must not erase that history.
 	}
 
 	// Match full-output delivery: a failed card replacement must not strand the
@@ -4089,6 +4099,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		return "", fmt.Errorf("create assistant message: %w", err)
 	}
 	bindTextOutput(ctx, assistantMsg)
+	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
+		return "", s.failIMReply(ctx, assistantMsg, err)
+	}
 
 	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)

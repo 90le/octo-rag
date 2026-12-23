@@ -321,6 +321,14 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		var saved Inbox
 		savedErr := a.inboxQuery(ctx, in.MessageID).First(&saved).Error
 		if scopeErr != nil || savedErr != nil || (receiptScope == nil && !permitsReply(saved.Authority, scope)) {
+			if savedErr == nil && saved.State != "delivered" {
+				var source im.IncomingMessage
+				if json.Unmarshal([]byte(saved.Input), &source) == nil {
+					if _, withholdErr := a.withholdInterruptedAssistant(ctx, &source); withholdErr != nil {
+						return withholdErr
+					}
+				}
+			}
 			_ = a.inboxQuery(ctx, in.MessageID).Where("state <> ?", "delivered").Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed"}).Error
 			return im.ErrScopeDenied
 		}
@@ -343,6 +351,16 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return err
 		}
 	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
+		return err
+	}
+	if err := im.CommitPlatformDelivery(ctx); err != nil {
+		if a.db != nil {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = a.inboxQuery(stop, in.MessageID).Where("state = ?", "reply_pending").Updates(map[string]any{
+				"state": "failed", "error_code": "local_commit_failed", "reply": "", "updated_at": time.Now(),
+			}).Error
+		}
 		return err
 	}
 	if a.db != nil {

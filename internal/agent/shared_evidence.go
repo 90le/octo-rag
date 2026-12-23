@@ -32,11 +32,15 @@ func (e *AgentEngine) checkSharedEvidence(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(errSharedEvidence, err)
 	}
-	if len(refs) > 0 {
-		e.sharedEvidenceActive.Store(true)
-		if !e.sharedEvidenceGuard(ctx, refs) {
+	if len(refs) == 0 {
+		if e.sharedEvidenceActive.Load() {
 			return errSharedEvidence
 		}
+		return ctx.Err()
+	}
+	e.sharedEvidenceActive.Store(true)
+	if !e.sharedEvidenceGuard(ctx, refs) {
+		return errSharedEvidence
 	}
 	return ctx.Err()
 }

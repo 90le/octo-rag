@@ -349,7 +349,8 @@ func TestIMCompletionEvidenceRevokedAfterPersistenceWithholdsAnswer(t *testing.T
 		event.WithCompletionEvidence(t.Context()),
 		&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"},
 		&types.Session{ID: "late-revocation"},
-		nil, nil, nil, nil, adapter, adapter, "user", nil,
+		&types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}},
+		nil, nil, nil, adapter, adapter, "user", nil,
 	)
 	require.ErrorIs(t, err, ErrScopeDenied)
 	require.GreaterOrEqual(t, checks.Load(), int32(6))
@@ -402,6 +403,67 @@ func TestIMStreamRechecksEvidenceAfterMessageUpdate(t *testing.T) {
 	require.NotContains(t, stored.Content, "private-stream-answer")
 	require.Empty(t, stored.Artifacts)
 	require.Empty(t, stored.KnowledgeReferences)
+}
+
+type endTimeoutAfterFinalAdapter struct {
+	*fullOutputAdapter
+}
+
+func (a *endTimeoutAfterFinalAdapter) EndStream(context.Context, *IncomingMessage, string) error {
+	return context.DeadlineExceeded
+}
+
+type recordingAssistantBinderAdapter struct {
+	Adapter
+	sessionID, assistantID string
+}
+
+func (a *recordingAssistantBinderAdapter) BindTurnAssistant(
+	_ context.Context, _ *IncomingMessage, sessionID, assistantID string,
+) error {
+	a.sessionID, a.assistantID = sessionID, assistantID
+	return nil
+}
+
+func TestIMRunQABindsAssistantBeforeCompletion(t *testing.T) {
+	binder := &recordingAssistantBinderAdapter{}
+	ctx := withTurnAssistantBinding(t.Context(), &octoExecutionBinding{
+		adapter: binder, msg: IncomingMessage{MessageID: "native-message-1"},
+	})
+	service := &Service{
+		sessionService: &exitSessionService{
+			run: completionEvidenceRun("bound-answer", func(context.Context) error { return nil }),
+		},
+		messageService: &fullOutputMessageService{},
+		streamManager:  &fullOutputStreamManager{},
+	}
+	answer, err := service.runQA(
+		ctx, &types.Session{ID: "session-bound"}, "question",
+		&types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}},
+		nil, nil, nil, "user", nil,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "bound-answer", answer)
+	require.Equal(t, "session-bound", binder.sessionID)
+	require.Equal(t, "assistant-message", binder.assistantID)
+}
+
+func TestIMStreamEndTimeoutAfterFinalizeKeepsDeliveredHistory(t *testing.T) {
+	service, inner, _, _ := newFullOutputHarness("survives-end-timeout")
+	adapter := &endTimeoutAfterFinalAdapter{fullOutputAdapter: inner}
+	err := service.handleMessageStream(
+		t.Context(),
+		&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"},
+		&types.Session{ID: "end-timeout-after-finalize"},
+		nil, nil, nil, nil, adapter, adapter, "user", nil,
+	)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, "survives-end-timeout", adapter.finalContent)
+	stored := service.messageService.(*fullOutputMessageService).latestUpdate()
+	require.NotNil(t, stored)
+	require.True(t, stored.IsCompleted)
+	require.False(t, stored.IsFallback)
+	require.Equal(t, "survives-end-timeout", stored.Content)
 }
 
 func TestIMArtifactTurnRejectsRevokedCompletionEvidence(t *testing.T) {

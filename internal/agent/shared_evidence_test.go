@@ -122,3 +122,71 @@ func TestSharedEvidenceRevokedDuringModelResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedEvidenceWorkersKeepTheirOwnTargetsAndActiveSourcesFailClosed(t *testing.T) {
+	r, base := engineCollaboration(t)
+	root, err := r.AcquireParent(t.Context(), base.Scope)
+	require.NoError(t, err)
+	ctx, stop := root.Start(t.Context())
+	defer stop()
+	require.NoError(t, r.Configure(ctx, root.Scope, root.ParentOwner, nil))
+	_, err = r.Spawn(ctx, root.Scope, "secret", "alpha", "a", "{}", "read secret")
+	require.NoError(t, err)
+	_, err = r.Spawn(ctx, root.Scope, "public", "beta", "b", "{}", "read public")
+	require.NoError(t, err)
+	group, err := r.Store.Read(ctx, root.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 2)
+	alpha, beta := group.Members[0], group.Members[1]
+	require.NotEmpty(t, alpha.Runs)
+	require.NotEmpty(t, beta.Runs)
+	alphaRun, betaRun := alpha.Runs[0].ID, beta.Runs[0].ID
+	require.NoError(t, r.Store.Change(ctx, root.Scope, func(g *collaboration.Group) error {
+		g.SharedEvidence = map[string]collaboration.EvidenceVersion{
+			"parent:secret":      {Library: "secret", Document: "parent-doc", Chunk: "parent-chunk", Version: "v0"},
+			alpha.ID + ":secret": {Library: "secret", Document: "secret-doc", Chunk: "secret-chunk", Version: "v1", Member: alpha.ID},
+			beta.ID + ":public":  {Library: "public", Document: "public-doc", Chunk: "public-chunk", Version: "v2", Member: beta.ID},
+		}
+		return nil
+	}))
+	group, err = r.Store.Read(ctx, root.Scope)
+	require.NoError(t, err)
+	betaWork := collaboration.Work{Scope: root.Scope, Member: *group.Members[1], Run: *group.Members[1].Runs[0]}
+	betaBinding := &collaboration.Binding{Runtime: r, Scope: root.Scope, Child: &betaWork}
+	var betaSeen []collaboration.EvidenceVersion
+	betaEngine := newTestEngine(t, nil)
+	betaEngine.SetSharedEvidenceGuard(betaBinding, func(_ context.Context, refs []collaboration.EvidenceVersion) bool {
+		betaSeen = append([]collaboration.EvidenceVersion(nil), refs...)
+		return len(refs) == 1 && refs[0].Library == "public" && refs[0].Chunk == "public-chunk"
+	})
+	require.NoError(t, betaEngine.checkSharedEvidence(ctx), "parent secret evidence must not pollute a public-only worker")
+	require.Len(t, betaSeen, 1)
+	require.True(t, betaEngine.sharedEvidenceActive.Load())
+
+	alphaWork := collaboration.Work{Scope: root.Scope, Member: *group.Members[0], Run: *group.Members[0].Runs[0]}
+	alphaBinding := &collaboration.Binding{Runtime: r, Scope: root.Scope, Child: &alphaWork}
+	alphaEngine := newTestEngine(t, nil)
+	alphaEngine.SetSharedEvidenceGuard(alphaBinding, func(_ context.Context, refs []collaboration.EvidenceVersion) bool {
+		return len(refs) == 1 && refs[0].Library == "secret" && refs[0].Chunk == "secret-chunk"
+	})
+	require.NoError(t, alphaEngine.checkSharedEvidence(ctx))
+
+	require.NoError(t, r.Store.Change(ctx, root.Scope, func(g *collaboration.Group) error {
+		for i := range g.Members {
+			if g.Members[i].ID == beta.ID && len(g.Members[i].Runs) > 0 &&
+				g.Members[i].Runs[len(g.Members[i].Runs)-1].ID == betaRun {
+				g.Members[i].Runs[len(g.Members[i].Runs)-1].InputRuns = []string{alphaRun}
+			}
+		}
+		return nil
+	}))
+	require.ErrorIs(t, betaEngine.checkSharedEvidence(ctx), errSharedEvidence,
+		"explicitly inherited secret evidence must be checked against the receiving worker's guard")
+
+	require.NoError(t, r.Store.Change(ctx, root.Scope, func(g *collaboration.Group) error {
+		g.SharedEvidence = nil
+		return nil
+	}))
+	require.ErrorIs(t, alphaEngine.checkSharedEvidence(ctx), errSharedEvidence,
+		"an engine that previously relied on evidence must fail closed when its source set disappears")
+}

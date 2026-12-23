@@ -206,14 +206,18 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)
+	octobusiness.RecordQualityTurn(ctx, refs, false)
 	liveAuthorize := team.authorizeLive
 	if liveAuthorize == nil {
 		liveAuthorize = team.authorize
 	}
-	complete := func() error {
+	complete := func(check context.Context) error {
+		if check == nil || check.Err() != nil || liveAuthorize(check) != nil || event.CheckCompletionEvidence(check) != nil {
+			return ErrScopeDenied
+		}
 		// This is the same original placeholder. Never insert another parent
 		// pair, replace a completed answer, or redeliver a previous receipt.
-		write := s.db.WithContext(ctx).Model(&types.Message{}).
+		write := s.db.WithContext(check).Model(&types.Message{}).
 			Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = ''",
 				answer.ID, answer.SessionID, answer.RequestID, "assistant", false).
 			Select("content", "is_completed", "knowledge_references", "agent_steps", "agent_duration_ms", "usage").Updates(answer)
@@ -223,47 +227,51 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return nil
 	}
 	err = deliverRecoveredTeamAnswer(
-		func() error {
-			return sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: text, IsFinal: true})
-		},
-		func() error {
-			if ctx.Err() != nil || liveAuthorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
-				return ErrScopeDenied
-			}
-			return nil
-		},
 		complete,
+		func(commit func(context.Context) error) error {
+			return sendIMFinalReply(withFinalDeliveryCommit(ctx, commit), req.adapter, req.msg,
+				&ReplyMessage{Content: text, IsFinal: true})
+		},
 		func() { s.withholdRecoveredTeamAnswer(ctx, answer) },
 	)
 	if err != nil {
 		team.finish(ctx, b, ProcessingFailed, true)
 		return err
 	}
-	octobusiness.RecordQualityTurn(ctx, refs, false)
 	team.finish(ctx, b, ProcessingCompleted, false)
 	return nil
 }
 
-// deliverRecoveredTeamAnswer confirms the native send before marking the
-// assistant row complete. It also rechecks the live authorization window
-// between platform delivery and persistence. If any step fails, withhold
-// removes the local derived answer instead of leaving an unconfirmed turn in
-// history.
-func deliverRecoveredTeamAnswer(send, confirm, complete func() error, withhold func()) error {
-	if send == nil || confirm == nil || complete == nil || withhold == nil {
+// deliverRecoveredTeamAnswer invokes a transport that acknowledges the native
+// send by running commit before publishing its delivered receipt. A transport
+// that returns without running commit is treated as an unconfirmed local
+// completion. If any step fails, withhold removes the local derived answer.
+func deliverRecoveredTeamAnswer(
+	commit func(context.Context) error,
+	send func(func(context.Context) error) error,
+	withhold func(),
+) error {
+	if commit == nil || send == nil || withhold == nil {
 		return ErrScopeDenied
 	}
-	if err := send(); err != nil {
+	committed := false
+	hook := func(ctx context.Context) error {
+		if committed {
+			return ErrScopeDenied
+		}
+		if err := commit(ctx); err != nil {
+			return err
+		}
+		committed = true
+		return nil
+	}
+	if err := send(hook); err != nil {
 		withhold()
 		return err
 	}
-	if err := confirm(); err != nil {
+	if !committed {
 		withhold()
 		return ErrScopeDenied
-	}
-	if err := complete(); err != nil {
-		withhold()
-		return err
 	}
 	return nil
 }
@@ -271,6 +279,12 @@ func deliverRecoveredTeamAnswer(send, confirm, complete func() error, withhold f
 func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types.Message) {
 	if answer == nil {
 		return
+	}
+	var deliveredText []types.MessageArtifact
+	for _, artifact := range answer.Artifacts {
+		if artifact.URL != "" && strings.TrimSpace(artifact.SourcePath) == "" {
+			deliveredText = append(deliveredText, artifact)
+		}
 	}
 	answer.WithholdDerivedOutput()
 	answer.Content = "本次回答未能确认送达，已从历史中清除；请查看任务状态后重试。"
@@ -280,6 +294,10 @@ func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types
 	if s.messageService != nil {
 		if err := s.messageService.UpdateMessage(outCtx, answer); err != nil {
 			logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
+			return
+		}
+		if len(deliveredText) > 0 {
+			s.cleanupIMDeliveredText(outCtx, answer, deliveredText)
 		}
 		return
 	}

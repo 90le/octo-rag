@@ -12,6 +12,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -107,6 +109,9 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 				(!reauthorized || saved.Reply != text) {
 				// Verification closures cannot be recovered from durable JSON. A
 				// retry needs a fresh live proof bound to this exact reply.
+				if _, err := a.withholdInterruptedAssistant(ctx, &source); err != nil {
+					return false, errors.Join(im.ErrScopeDenied, err)
+				}
 				_, _ = a.updateInboxSnapshot(ctx, in.MessageID, saved, map[string]any{"state": "failed", "reply": "", "error_code": "source_recheck_required"})
 				return false, im.ErrScopeDenied
 			}
@@ -179,5 +184,99 @@ func (a *Adapter) DeliveredTeamReply(ctx context.Context, inputID string, caller
 	if err != nil || !permitsReply(row.Authority, scope) {
 		return "", im.ErrScopeDenied
 	}
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return "", im.ErrScopeDenied
+	}
+	if source.Extra[completionProofKey] != "" {
+		if err := a.verifyDeliveredTeamEvidence(ctx, &source, scope); err != nil {
+			return "", im.ErrScopeDenied
+		}
+	}
 	return row.Reply, nil
+}
+
+func (a *Adapter) verifyDeliveredTeamEvidence(
+	ctx context.Context, source *im.IncomingMessage, scope *im.ExecutionScope,
+) error {
+	if a == nil || a.db == nil || source == nil || scope == nil {
+		return im.ErrScopeDenied
+	}
+	sessionID, assistantID := source.Extra[turnSessionKey], source.Extra[turnAssistantKey]
+	if sessionID == "" || assistantID == "" || uuid.Validate(assistantID) != nil {
+		return im.ErrScopeDenied
+	}
+	var session types.Session
+	if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", sessionID, a.tenantID).First(&session).Error; err != nil {
+		return im.ErrScopeDenied
+	}
+	var message types.Message
+	if err := a.db.WithContext(ctx).
+		Where("id = ? AND session_id = ? AND role = ?", assistantID, sessionID, "assistant").
+		First(&message).Error; err != nil || !message.IsCompleted || message.IsFallback ||
+		message.RunState != "" || strings.TrimSpace(message.Content) == "" {
+		return im.ErrScopeDenied
+	}
+	allowed := map[string]bool{}
+	for _, id := range append(append([]string(nil), scope.KnowledgeBaseIDs...), scope.ManageKnowledgeBaseIDs...) {
+		if id != "" {
+			allowed[id] = true
+		}
+	}
+	verified := 0
+	for _, ref := range message.KnowledgeReferences {
+		if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
+			strings.HasPrefix(ref.ID, "document:") || !allowed[ref.KnowledgeBaseID] {
+			return im.ErrScopeDenied
+		}
+		var doc types.Knowledge
+		if err := a.db.WithContext(ctx).Where("id = ?", ref.KnowledgeID).First(&doc).Error; err != nil ||
+			!types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.KnowledgeBaseID {
+			return im.ErrScopeDenied
+		}
+		var chunk types.Chunk
+		if err := a.db.WithContext(ctx).Where("id = ?", ref.ID).First(&chunk).Error; err != nil ||
+			!types.MatchesReferenceChunk(&doc, &chunk, ref) {
+			return im.ErrScopeDenied
+		}
+		verified++
+	}
+	var quality octobusiness.QualityTurn
+	if raw := source.Extra[octobusiness.QualityTurnKey]; raw != "" {
+		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Status == "failed" {
+			return im.ErrScopeDenied
+		}
+		for _, ref := range quality.Sources {
+			if !allowed[ref.Library] {
+				return im.ErrScopeDenied
+			}
+			switch {
+			case ref.ChunkID != "":
+				var chunk types.Chunk
+				if err := a.db.WithContext(ctx).Where("id = ?", ref.ChunkID).First(&chunk).Error; err != nil ||
+					chunk.KnowledgeBaseID != ref.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
+					(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") {
+					return im.ErrScopeDenied
+				}
+				var doc types.Knowledge
+				if err := a.db.WithContext(ctx).Where("id = ?", chunk.KnowledgeID).First(&doc).Error; err != nil ||
+					!types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.Library {
+					return im.ErrScopeDenied
+				}
+			case ref.WikiSlug != "":
+				var page types.WikiPage
+				if err := a.db.WithContext(ctx).
+					Where("knowledge_base_id = ? AND slug = ? AND status = ?", ref.Library, ref.WikiSlug, types.WikiPageStatusPublished).
+					First(&page).Error; err != nil || page.KnowledgeBaseID != ref.Library {
+					return im.ErrScopeDenied
+				}
+			default:
+				return im.ErrScopeDenied
+			}
+			verified++
+		}
+	}
+	if verified == 0 {
+		return im.ErrScopeDenied
+	}
+	return nil
 }

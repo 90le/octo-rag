@@ -73,6 +73,34 @@ func sendIMFinalReply(
 
 type imCompletionStateKey struct{}
 
+type finalDeliveryCommitKey struct{}
+
+// withFinalDeliveryCommit installs a server-only persistence step that owns
+// the local completion transition after the platform acknowledges a reply.
+func withFinalDeliveryCommit(ctx context.Context, commit func(context.Context) error) context.Context {
+	if ctx == nil || commit == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, finalDeliveryCommitKey{}, commit)
+}
+
+// CommitPlatformDelivery runs the server-installed post-acknowledgement
+// persistence step before an adapter publishes a durable delivered receipt.
+// It is intentionally not exposed through any request or model message field.
+func CommitPlatformDelivery(ctx context.Context) error {
+	if ctx == nil {
+		return ErrScopeDenied
+	}
+	commit, _ := ctx.Value(finalDeliveryCommitKey{}).(func(context.Context) error)
+	if commit == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return commit(ctx)
+}
+
 // imCompletionState remembers the latest final assistant write made by runQA.
 // A later transport-boundary denial can therefore clear the persisted derived
 // answer and its text artifacts instead of leaving them readable in history.

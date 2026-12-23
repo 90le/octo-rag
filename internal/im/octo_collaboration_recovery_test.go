@@ -42,13 +42,15 @@ func TestRecoveredTeamAnswerConfirmsSendBeforeCompletion(t *testing.T) {
 		sendErr      error
 		confirmErr   error
 		completeErr  error
+		skipCommit   bool
 		wantOrder    []string
 		wantComplete bool
 	}{
-		{name: "success", wantOrder: []string{"send", "confirm", "complete"}, wantComplete: true},
+		{name: "success", wantOrder: []string{"send", "commit"}, wantComplete: true},
 		{name: "send failed", sendErr: errors.New("send rejected"), wantOrder: []string{"send", "withhold"}},
-		{name: "authorization changed before persistence", confirmErr: ErrScopeDenied, wantOrder: []string{"send", "confirm", "withhold"}},
-		{name: "completion write failed", completeErr: errors.New("db unavailable"), wantOrder: []string{"send", "confirm", "complete", "withhold"}},
+		{name: "authorization changed before persistence", confirmErr: ErrScopeDenied, wantOrder: []string{"send", "commit", "withhold"}},
+		{name: "completion write failed", completeErr: errors.New("db unavailable"), wantOrder: []string{"send", "commit", "withhold"}},
+		{name: "adapter returned without commit", skipCommit: true, wantOrder: []string{"send", "withhold"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			messages := &recoveryAnswerMessages{}
@@ -62,20 +64,22 @@ func TestRecoveredTeamAnswerConfirmsSendBeforeCompletion(t *testing.T) {
 			}
 			var order []string
 			err := deliverRecoveredTeamAnswer(
-				func() error {
-					order = append(order, "send")
-					return tc.sendErr
-				},
-				func() error {
-					order = append(order, "confirm")
-					return tc.confirmErr
-				},
-				func() error {
-					order = append(order, "complete")
+				func(context.Context) error {
+					order = append(order, "commit")
 					if tc.completeErr != nil {
 						return tc.completeErr
 					}
+					if tc.confirmErr != nil {
+						return tc.confirmErr
+					}
 					return messages.UpdateMessage(context.Background(), answer)
+				},
+				func(commit func(context.Context) error) error {
+					order = append(order, "send")
+					if tc.sendErr != nil || tc.skipCommit {
+						return tc.sendErr
+					}
+					return commit(context.Background())
 				},
 				func() {
 					order = append(order, "withhold")
@@ -88,6 +92,8 @@ func TestRecoveredTeamAnswerConfirmsSendBeforeCompletion(t *testing.T) {
 				require.ErrorIs(t, err, tc.confirmErr)
 			} else if tc.completeErr != nil {
 				require.ErrorIs(t, err, tc.completeErr)
+			} else if tc.skipCommit {
+				require.ErrorIs(t, err, ErrScopeDenied)
 			} else {
 				require.NoError(t, err)
 			}

@@ -60,7 +60,7 @@ func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
 		bound := &collaboration.Binding{Runtime: runtime, Scope: w.Scope, Child: &w}
 		worker := collaboration.WithBinding(call, bound)
 		inherited, checkErr := bound.EvidenceSources(worker)
-		if checkErr != nil || len(inherited) != 1 || inherited[0].Member != "" || inherited[0].Chunk != "chunk" {
+		if checkErr != nil || len(inherited) != 0 {
 			return collaboration.Result{}, collaboration.ErrScope
 		}
 		hits, err := svc.HybridSearch(worker, "kb", params)
@@ -68,6 +68,10 @@ func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
 			return collaboration.Result{}, err
 		}
 		if len(hits) != 1 || hits[0].Content != "current answer" {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
+		own, checkErr := bound.EvidenceSources(worker)
+		if checkErr != nil || len(own) != 1 || own[0].Member != w.Member.ID || own[0].Chunk != "chunk" {
 			return collaboration.Result{}, collaboration.ErrScope
 		}
 		return collaboration.Result{Answer: "reviewed"}, nil

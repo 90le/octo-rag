@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,6 +135,71 @@ func TestOctoCompletionEvidenceDurableRetryRequiresFreshReauthorization(t *testi
 		require.Empty(t, row.Reply)
 	})
 
+	t.Run("missing fresh proof withholds bound assistant", func(t *testing.T) {
+		a, msg, scope, calls := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		assistant := &types.Message{
+			SessionID: session.ID, Role: "assistant", Content: "unconfirmed private answer", IsCompleted: true,
+			KnowledgeReferences: types.References{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb"}},
+		}
+		require.NoError(t, a.db.Create(assistant).Error)
+		require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+			ID: "artifact-pending-retry", SessionID: session.ID, MessageID: assistant.ID,
+			URL: "local://private", FileName: "private.xlsx",
+		}).Error)
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[turnSessionKey], msg.Extra[turnAssistantKey] = session.ID, assistant.ID
+		completionInboxRow(t, a, msg, scope, "reply_pending", "stored answer", true)
+
+		a.retryStoredReply(t.Context(), msg, "stored answer")
+		require.Zero(t, calls.Load())
+		row := inboxRow(t, a, msg.MessageID)
+		require.Equal(t, "failed", row.State)
+		require.Equal(t, "source_recheck_required", row.ErrorCode)
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+		require.False(t, stored.IsCompleted)
+		require.True(t, stored.IsFallback)
+		require.NotContains(t, stored.Content, "unconfirmed")
+		require.Empty(t, stored.KnowledgeReferences)
+		var artifacts int64
+		require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
+			Where("message_id = ? AND session_id = ?", assistant.ID, session.ID).Count(&artifacts).Error)
+		require.Zero(t, artifacts)
+	})
+
+	t.Run("revocation before retry withholds bound assistant", func(t *testing.T) {
+		a, msg, scope, calls := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		assistant := &types.Message{SessionID: session.ID, Role: "assistant", Content: "revoked private answer", IsCompleted: true}
+		require.NoError(t, a.db.Create(assistant).Error)
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[turnSessionKey], msg.Extra[turnAssistantKey] = session.ID, assistant.ID
+		completionInboxRow(t, a, msg, scope, "reply_pending", "stored answer", false)
+		a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+			return nil, im.ErrScopeDenied
+		}
+
+		a.retryStoredReply(t.Context(), msg, "stored answer")
+		require.Zero(t, calls.Load())
+		row := inboxRow(t, a, msg.MessageID)
+		require.Equal(t, "ignored", row.State)
+		require.Equal(t, "authorization_changed", row.ErrorCode)
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+		require.False(t, stored.IsCompleted)
+		require.True(t, stored.IsFallback)
+		require.NotContains(t, stored.Content, "revoked")
+	})
+
 	t.Run("fresh proof bound to exact reply succeeds once", func(t *testing.T) {
 		a, msg, scope, calls := completionInboxAdapter(t, nil)
 		completionInboxRow(t, a, msg, scope, "reply_pending", "stored answer", true)
@@ -193,4 +259,129 @@ func TestOctoReplyFailureClassification(t *testing.T) {
 	require.Equal(t, replySendRejected, replyFailureCode(&apiStatusError{Status: http.StatusForbidden}))
 	require.Equal(t, "send_failed", replyFailureCode(&apiStatusError{Status: http.StatusBadGateway}))
 	require.Equal(t, "send_failed", replyFailureCode(errors.New("connection reset after write")))
+}
+
+func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
+	a, msg, scope, _ := completionInboxAdapter(t, nil)
+	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+	completionInboxRow(t, a, msg, scope, "processing", "", false)
+	session := &types.Session{TenantID: a.tenantID}
+	require.NoError(t, a.db.Create(session).Error)
+	assistant := &types.Message{SessionID: session.ID, Role: "assistant"}
+	require.NoError(t, a.db.Create(assistant).Error)
+	sessionID, assistantID := session.ID, assistant.ID
+	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, sessionID, assistantID))
+	// Reopen as the same channel after the process died between persisting
+	// the answer and sending it. The current source authority is now revoked.
+	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+		return nil, im.ErrScopeDenied
+	}
+	require.NoError(t, a.db.Model(&types.Message{}).Where("id = ? AND session_id = ?", assistantID, sessionID).
+		UpdateColumns(map[string]any{
+			"is_completed": true, "content": "private completed answer",
+			"knowledge_references": types.References{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb"}},
+			"agent_steps":          types.AgentSteps{{Thought: "private step"}},
+		}).Error)
+	require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+		ID: "artifact-recovery", SessionID: sessionID, MessageID: assistantID,
+		URL: "local://private", FileName: "private.txt",
+	}).Error)
+
+	var reruns atomic.Int32
+	a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+		reruns.Add(1)
+		return nil
+	})
+	require.Zero(t, reruns.Load(), "a completed interrupted answer must not be rerun or resent")
+	row := inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "failed", row.State)
+	require.Equal(t, "recovery_assistant_withheld", row.ErrorCode)
+	var stored types.Message
+	require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistantID, sessionID).First(&stored).Error)
+	require.False(t, stored.IsCompleted)
+	require.True(t, stored.IsFallback)
+	require.Equal(t, types.MessageRunStateFailed, stored.RunState)
+	require.NotContains(t, stored.Content, "private")
+	require.Empty(t, stored.KnowledgeReferences)
+	require.Empty(t, stored.AgentSteps)
+	var artifacts int64
+	require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
+		Where("message_id = ? AND session_id = ?", assistantID, sessionID).Count(&artifacts).Error)
+	require.Zero(t, artifacts)
+}
+
+func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
+	setup := func(t *testing.T, withRefs bool) (*Adapter, *im.IncomingMessage, string, string) {
+		t.Helper()
+		a, msg, scope, _ := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(
+			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &types.Knowledge{}, &types.Chunk{},
+		))
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[teamClaimKey] = "012345abcdef"
+		completionInboxRow(t, a, msg, scope, "processing", "", false)
+		ctx := t.Context()
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		sessionID := session.ID
+		require.NoError(t, a.db.Create(&types.Knowledge{
+			ID: "doc", KnowledgeBaseID: "kb", TenantID: a.tenantID, EnableStatus: "enabled",
+		}).Error)
+		require.NoError(t, a.db.Create(&types.Chunk{
+			ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: a.tenantID,
+			Content: "current evidence", ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
+		}).Error)
+		refs := types.References(nil)
+		if withRefs {
+			refs = types.References{{
+				ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb",
+				Content: "current evidence", ChunkType: string(types.ChunkTypeText),
+			}}
+		}
+		assistant := &types.Message{
+			SessionID: sessionID, Role: "assistant", IsCompleted: true,
+			Content: "delivered answer", KnowledgeReferences: refs,
+		}
+		require.NoError(t, a.db.Create(assistant).Error)
+		assistantID := assistant.ID
+		require.NoError(t, a.BindTurnAssistant(ctx, msg, sessionID, assistantID))
+		proofCtx := event.WithCompletionEvidence(ctx)
+		event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+			RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+		})
+		ok, err := a.preparePendingReply(proofCtx, msg, inboxRow(t, a, msg.MessageID), "delivered answer", "")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, a.inboxQuery(ctx, msg.MessageID).UpdateColumn("state", "delivered").Error)
+		return a, msg, sessionID, assistantID
+	}
+
+	t.Run("current evidence succeeds", func(t *testing.T) {
+		a, msg, _, _ := setup(t, true)
+		text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.Equal(t, "delivered answer", text)
+	})
+	t.Run("withheld assistant is rejected", func(t *testing.T) {
+		a, msg, sessionID, assistantID := setup(t, true)
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistantID, sessionID).First(&stored).Error)
+		stored.WithholdDerivedOutput()
+		require.NoError(t, a.db.Save(&stored).Error)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	t.Run("revoked source is rejected", func(t *testing.T) {
+		a, msg, _, _ := setup(t, true)
+		require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").Update("is_enabled", false).Error)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	t.Run("evidence without verifiable source fails closed", func(t *testing.T) {
+		a, msg, _, _ := setup(t, false)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
 }

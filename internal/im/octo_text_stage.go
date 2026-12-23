@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -13,6 +14,45 @@ import (
 )
 
 type textOutputKey struct{}
+
+type turnAssistantBindingKey struct{}
+
+type turnAssistantBinder interface {
+	BindTurnAssistant(ctx context.Context, msg *IncomingMessage, sessionID, assistantID string) error
+}
+
+func withTurnAssistantBinding(ctx context.Context, binding *octoExecutionBinding) context.Context {
+	if ctx == nil || binding == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnAssistantBindingKey{}, binding)
+}
+
+// persistTurnAssistant binds a created assistant row to the durable channel
+// receipt before the run can write a completed answer. Recovery can then
+// locate and withhold an unconfirmed completed answer after a crash.
+func persistTurnAssistant(ctx context.Context, msg *types.Message) error {
+	if msg == nil || msg.Role != "assistant" || msg.ID == "" || msg.SessionID == "" {
+		return nil
+	}
+	binding, _ := ctx.Value(turnAssistantBindingKey{}).(*octoExecutionBinding)
+	if binding == nil {
+		if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil {
+			binding = team.binding
+		}
+	}
+	if binding == nil || binding.adapter == nil {
+		return nil
+	}
+	binder, ok := binding.adapter.(turnAssistantBinder)
+	if !ok {
+		return nil
+	}
+	if err := binder.BindTurnAssistant(ctx, &binding.msg, msg.SessionID, msg.ID); err != nil {
+		return fmt.Errorf("bind IM assistant recovery: %w", err)
+	}
+	return nil
+}
 
 // Each execution owns a private append cursor, never reconstructed from a
 // persisted pointer. A second execution cannot extend an interrupted turn.
