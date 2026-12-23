@@ -27,6 +27,14 @@
           "U03": "run-51062508018#U03",
           "U10": "run-51062508018#U10"
         }
+      },
+      "M2": {
+        "candidate": "2186beec2ddcc58042bcad7c1cb206ef239e77bf",
+        "sample_sha256": "4c7f754468cf77104850d1d410deca28eefb0dfd8fc9b0ea2daed577f0a4415d",
+        "review": "run-51309407871#M2-independent-review",
+        "evidence": {
+          "U04": "run-51309407871#U04"
+        }
       }
     }
   },
@@ -1709,8 +1717,14 @@
       }
     },
     "T0594": {
-      "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对跨轮装载与原子提交。实现按需恢复、稳定工作副本、配额预留、持有者与预期版本校验、多文件原子提交和失败对账，停止或失租无迟到覆盖，测量增量开销。W04、W07、W09、W10、W13、W16、W17"
+      "status": "completed",
+      "pr": 836,
+      "commit": "26dd8faf66212b8716420d80f5ea46e62751eb6a",
+      "evidence": {
+        "source": "在现有项目清单、文件与资源服务上实现按需恢复、稳定工作副本、配额预留、持有者与基版/期望修订校验、多文件原子提交和失败对账。对象先按恢复键登记再独占写入，提交与清理受租约、执行代次和实时停止屏障约束，失败、过期与失租不产生迟到覆盖。",
+        "automation": "PR #836 候选 26dd8faf66212b8716420d80f5ea46e62751eb6a，13 项检查通过，包括 App 51066055092、Go Lint 51066055543、Octo scope isolation 51066054982、Sandbox isolation 51066055828。PostgreSQL 188/SQLite 104 成对迁移通过重复升级、非法约束、既有数据保留和隔离事务回滚；混合版本写入与恢复前提已写入 runbook。",
+        "isolated": "Sandbox isolation 51066055828 真实执行 TestWorkspaceTurnIncrementalCost、RestoreAndReconcile、FencesAndCleanup、QuotaAndStaleWriter、SharedStorage、DetachedMaintenance 六项且无 skip，使用真实本地文件驱动与 SQLite 验证恢复、重放、配额竞态、共享存储、卷标替换、脱离会话清理和冻结样本成本报告。限服务层；真实 Web/IM 装载、真实生产挂载、断电级持久性和外部对象存储未验，归 T0595/T0596 或另行授权。"
+      }
     },
     "T0595": {
       "status": "pending",
@@ -2019,8 +2033,14 @@
       }
     },
     "T0449": {
-      "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对原始素材与办公技能联用。在 IM 读取原图和大文件供技能使用，验证来源、临时资源回收与受限降级。K13"
+      "status": "completed",
+      "pr": 837,
+      "commit": "1d70717ae0743db5e28a79432a109bcd6c2c31a3",
+      "evidence": {
+        "source": "企业开放范围内的当前发布原件可由获准办公技能按需装入绑定会话的只读隔离输入，只接受当前来源原件，拒绝旧母版、抽取图、缩略图和转码预览。读取、暂存、技能执行和投递前重新校验租户、会话、授权、版本及摘要，撤权后立即停止并回收临时输入。",
+        "automation": "PR #837 候选 1d70717ae0743db5e28a79432a109bcd6c2c31a3，10 项检查通过，包括 App 51300051901、Go Lint 51300051903、Octo scope isolation 51300051949、Sandbox isolation 51300052014。修复短来源 ID 压缩破坏真实暂存路径的问题，保留原图、来源摘验、撤权、审批、禁止通用 Shell 与无上传反例。",
+        "isolated": "Sandbox isolation 51300052014 的真实 Docker 无网容器验证 120 MiB PPTX、原图暂存、摘要与只读属性、获准脚本、撤权和容器停止；TestOpenImageNativeQuestion 从原生模拟 IM 经注册工具和获准技能生成 HTML，独立脚本解码像素并核对错图与缺字体拒绝。残余证据项：120 MiB 原生 IM 单链路与旧母版原生端到端反例在 T0715 前补强；真实 IM 未验。"
+      }
     },
     "T0450": {
       "status": "pending",
