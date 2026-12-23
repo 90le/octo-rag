@@ -208,6 +208,9 @@ func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, r
 		options = append(options, slack.MsgOptionTS(incoming.MessageID))
 	}
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	_, _, err := a.api.PostMessageContext(ctx, channelID, options...)
 	if err != nil {
 		return fmt.Errorf("slack post message: %w", err)
@@ -240,6 +243,9 @@ func (a *Adapter) StartStream(ctx context.Context, incoming *im.IncomingMessage)
 	}
 
 	// Send initial "Thinking..." message
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	_, ts, err := a.api.PostMessageContext(ctx, channelID, options...)
 	if err != nil {
 		return "", fmt.Errorf("slack start stream: %w", err)
@@ -262,6 +268,9 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	if fullContent == "" {
 		return nil
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 
 	slackStreamsMu.Lock()
 	state, ok := slackStreams[streamID]
@@ -277,8 +286,14 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	ts := state.ts
 	state.mu.Unlock()
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	_, _, _, err := a.api.UpdateMessageContext(ctx, channel, ts, slack.MsgOptionText(fullContent, false))
 	if err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Slack] Failed to update stream content: %v", err)
 	}
 	return nil
@@ -306,8 +321,14 @@ func (a *Adapter) EndStream(ctx context.Context, incoming *im.IncomingMessage, s
 	fullContent := state.content.String()
 	state.mu.Unlock()
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	_, _, _, err := a.api.UpdateMessageContext(ctx, state.channel, state.ts, slack.MsgOptionText(fullContent, false))
 	if err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Slack] Failed to end stream: %v", err)
 	}
 

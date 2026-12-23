@@ -81,6 +81,9 @@ func (c *Client) CreatePost(ctx context.Context, channelID, rootID, message stri
 	}
 	c.authHeader(req)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -178,6 +181,9 @@ func (c *Client) PatchPostMessage(ctx context.Context, postID, message string) e
 	}
 	c.authHeader(req)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err

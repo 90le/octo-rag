@@ -157,6 +157,9 @@ func (c *Client) doJSON(ctx context.Context, method, url string, body any, out a
 		req.Header.Set("Authorization", "QQBot "+token)
 	}
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err

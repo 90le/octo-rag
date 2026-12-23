@@ -304,6 +304,9 @@ func (a *Adapter) sendMessage(ctx context.Context, chatID, threadID, text string
 	}
 	err := a.callAPI(ctx, "sendMessage", body)
 	if err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Telegram] Markdown send failed, retrying plain: %v", err)
 		delete(body, "parse_mode")
 		err = a.callAPI(ctx, "sendMessage", body)
@@ -349,6 +352,9 @@ func (a *Adapter) callAPIWithResult(ctx context.Context, method string, body int
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("do request: %w", err)
@@ -469,6 +475,9 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	if fullContent == "" {
 		return nil
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 
 	streamsMu.Lock()
 	state, ok := streams[streamID]
@@ -492,12 +501,18 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	state.mu.Unlock()
 
 	if err := a.editMessage(ctx, chatID, msgID, fullContent, ""); err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Telegram] Failed to update stream content: %v", err)
 	}
 	return nil
 }
 
 func (a *Adapter) FinalizeStream(ctx context.Context, incoming *im.IncomingMessage, streamID string, finalContent string) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	streamsMu.Lock()
 	state, ok := streams[streamID]
 	streamsMu.Unlock()
@@ -516,8 +531,14 @@ func (a *Adapter) FinalizeStream(ctx context.Context, incoming *im.IncomingMessa
 	// limit; the rest follows as new messages.
 	parts := splitMessageText(finalContent)
 	if err := a.editMessage(ctx, chatID, msgID, parts[0], "Markdown"); err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Telegram] Markdown finalize failed, retrying plain: %v", err)
 		if retryErr := a.editMessage(ctx, chatID, msgID, parts[0], ""); retryErr != nil {
+			if im.IsPlatformWriteBlocked(retryErr) {
+				return retryErr
+			}
 			logger.Warnf(ctx, "[Telegram] Failed to finalize stream: %v", retryErr)
 		}
 	}
