@@ -76,7 +76,8 @@ func (m *imageModel) ChatStream(ctx context.Context, msgs []chat.Message, opts *
 			// Only a verified input can be passed to the pinned skill. No script
 			// content or general shell command is supplied by the model.
 			path := "/workspace/input/kb/" + m.digest + ".bmp"
-			if strings.Contains(body, path) && strings.Contains(body, `"knowledge_id":"deck"`) && strings.Contains(body, `"sha256":"`+m.digest+`"`) {
+			if strings.Contains(body, path) && strings.Contains(body, `"knowledge_id":"doc://1"`) &&
+				strings.Contains(body, `"knowledge_base_id":"kb://1"`) && strings.Contains(body, `"sha256":"`+m.digest+`"`) {
 				payload, err := json.Marshal(map[string]any{"skill_name": "u04", "script": "run.py", "args": []string{path, m.digest}})
 				if err != nil {
 					return nil, err
