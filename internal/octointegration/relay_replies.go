@@ -81,14 +81,27 @@ func (s *RelayStore) PollReplies(ctx context.Context, tenant uint64, origin Rela
 	if !target.Enabled || target.Revision != thread.TargetRevision || target.GroupID != thread.GroupID {
 		return RelayReplyResult{}, ErrRelayDenied
 	}
-	deadline := time.Unix(row.Deadline, 0)
-	if !time.Now().Before(deadline) {
+	deadline := row.DeadlineTime()
+	if row.State == "waiting" && !deadline.IsZero() && !time.Now().Before(deadline) {
 		if err := s.Advance(ctx, tenant, origin, id, "cancelled", "", 0); err != nil {
 			return RelayReplyResult{}, err
 		}
 		return RelayReplyResult{Status: "timeout", CursorSeq: row.CursorSeq}, nil
 	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	if row.State == "ready" {
+		if row.WaitSeconds > 0 && row.ConfirmedAt <= 0 {
+			return RelayReplyResult{}, ErrRelayDenied
+		}
+		// A verified answer committed before the request deadline remains
+		// deliverable. Expiry blocks new results, not replaying committed ones.
+		deadline = time.Time{}
+	}
+	var cancel context.CancelFunc
+	if deadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	}
 	defer cancel()
 	if err := s.authorize(ctx, thread); err != nil {
 		return RelayReplyResult{}, err

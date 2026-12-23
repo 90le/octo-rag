@@ -216,7 +216,16 @@ func (b *RelayBatch) deliver(ctx, parent context.Context) (string, error) {
 func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[string]string) (string, error) {
 	var err error
 	tenant := b.input.Parent.TenantID
-	ctx, cancel := context.WithDeadline(ctx, time.Unix(b.jobs[0].turn.Deadline, 0))
+	deliveryDeadline := b.hard
+	if deliveryDeadline.IsZero() && b.wait == 0 {
+		deliveryDeadline = b.jobs[0].turn.DeadlineTime()
+	}
+	var cancel context.CancelFunc
+	if deliveryDeadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, deliveryDeadline)
+	}
 	defer cancel()
 	lines := []string{"【本地知识】\n\n未取得可核实内容"}
 	sources := []relayComparisonSource{{label: "本地知识"}}

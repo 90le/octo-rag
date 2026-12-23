@@ -63,7 +63,7 @@ func (r *relayBatchRecord) claim(ctx context.Context, db *gorm.DB) (bool, error)
 		}
 		return false, nil
 	}
-	if old.Deadline <= now {
+	if old.Deadline > 0 && old.Deadline <= now {
 		r.State = "timeout"
 		return false, nil
 	}
@@ -86,7 +86,7 @@ func (r *relayBatchRecord) claim(ctx context.Context, db *gorm.DB) (bool, error)
 func (r *relayBatchRecord) live(ctx context.Context, db *gorm.DB) *gorm.DB {
 	now := time.Now().Unix()
 	return db.WithContext(ctx).Model(&relayBatchRecord{}).
-		Where("tenant_id = ? AND request_key = ? AND owner = ? AND state = 'running' AND lease > ? AND deadline > ?", r.TenantID, r.RequestKey, r.Owner, now, now)
+		Where("tenant_id = ? AND request_key = ? AND owner = ? AND state = 'running' AND lease > ? AND (deadline = 0 OR deadline > ?)", r.TenantID, r.RequestKey, r.Owner, now, now)
 }
 
 func (r *relayBatchRecord) watch(ctx context.Context, db *gorm.DB, cancel context.CancelFunc) {
@@ -105,7 +105,11 @@ func (r *relayBatchRecord) watch(ctx context.Context, db *gorm.DB, cancel contex
 	}
 }
 
-func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, recovering bool) error {
+func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, wait time.Duration, recovering bool) error {
+	waitSeconds, err := relayWaitSeconds(wait)
+	if err != nil {
+		return ErrRelayDenied
+	}
 	for i := range b.jobs {
 		j := &b.jobs[i]
 		t := j.target
@@ -115,9 +119,17 @@ func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, recoveri
 			err := b.store.db.WithContext(ctx).Where("tenant_id = ? AND request_key = ?", t.TenantID, key).Take(&old).Error
 			if err == nil {
 				turn, thread, err := b.store.lookup(ctx, t.TenantID, b.origin, old.ID)
-				if err != nil || turn.OriginalID != b.original || turn.Deadline != deadline.Unix() || thread.TargetID != t.ID ||
+				legacyTiming := waitSeconds > 0 && turn.WaitSeconds == 0
+				if err != nil || turn.OriginalID != b.original ||
+					(!legacyTiming && turn.Deadline != unixOrZero(deadline)) ||
+					(waitSeconds > 0 && turn.WaitSeconds != 0 && turn.WaitSeconds != waitSeconds) || thread.TargetID != t.ID ||
 					thread.TargetRevision != t.Revision || b.store.authorize(ctx, thread) != nil {
 					return ErrRelayDenied
+				}
+				if legacyTiming {
+					if oldDeadline := turn.DeadlineTime(); !oldDeadline.IsZero() && (b.hard.IsZero() || oldDeadline.Before(b.hard)) {
+						b.hard = oldDeadline
+					}
 				}
 				switch turn.State {
 				case "pending", "waiting", "ready", "asking", "unknown":
@@ -133,7 +145,13 @@ func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, recoveri
 				return err
 			}
 		}
-		turn, child, err := b.store.OpenRelayTurn(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
+		var turn RelayTurn
+		var child string
+		if waitSeconds > 0 {
+			turn, child, err = b.store.OpenRelayTurnWithWait(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline, wait)
+		} else {
+			turn, child, err = b.store.OpenRelayTurn(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
+		}
 		if err != nil {
 			return err
 		}
@@ -147,6 +165,13 @@ func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, recoveri
 type relayBatchAttempt struct {
 	MultiRelayAdapter
 	parent, local collaboration.Scope
+}
+
+func (a *relayBatchAttempt) RelayConfirmationTime(ctx context.Context, t RelayTarget, questionID string) (time.Time, bool, error) {
+	if clock, ok := a.MultiRelayAdapter.(RelayConfirmationClock); ok {
+		return clock.RelayConfirmationTime(ctx, t, questionID)
+	}
+	return time.Time{}, false, nil
 }
 
 func (a *relayBatchAttempt) LoadRelayBatch(ctx context.Context, tenant uint64, o RelayOrigin, original string) (RelayBatchInput, error) {
@@ -172,17 +197,26 @@ type RelayBatchWait func(context.Context, uint32, int, bool) (uint32, bool, erro
 
 // RunRelayBatchWithWait supports native controls on a live entry-owned batch.
 func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, original string, deadline time.Time, wait RelayBatchWait) (state string, err error) {
+	return s.RunRelayBatchWithWaitPolicy(ctx, o, original, deadline, 0, wait)
+}
+
+// RunRelayBatchWithWaitPolicy assigns each product request its own wait clock.
+// hardDeadline may be zero: no root or batch duration is inferred from it.
+func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOrigin, original string, hardDeadline time.Time, waitDuration time.Duration, wait RelayBatchWait) (state string, err error) {
 	channel := types.ChannelCollaborationFromContext(ctx)
 	adapter, ok := s.auth.(MultiRelayAdapter)
 	cfg := types.CollaborationConfigFromContext(ctx)
+	waitSeconds, waitErr := relayWaitSeconds(waitDuration)
 	if !ok || channel == nil || channel.TenantID == 0 || channel.Platform != "octo" || channel.Reauthorize == nil ||
 		channel.ChannelID != o.ChannelID || channel.ScopeID != o.ScopeID || channel.SessionID != o.SessionID || channel.SenderID != o.UserID ||
 		collaboration.FromContext(ctx) != nil || !validID(original) || (cfg != nil && (cfg.Mode == types.CollaborationModeOff || len(cfg.Members) > 0)) ||
 		!validID(o.ChannelID) || !validID(o.ScopeID) || !validID(o.UserID) || !validID(o.SessionID) || o.Generation < 1 ||
-		deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)) ||
+		waitErr != nil || (hardDeadline.IsZero() && waitSeconds == 0) ||
+		(!hardDeadline.IsZero() && (hardDeadline.Unix() <= time.Now().Unix() || hardDeadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)))) ||
 		ctx.Err() != nil || channel.Reauthorize(ctx) != nil {
 		return "", ErrRelayDenied
 	}
+	deadline := hardDeadline
 	tenant := channel.TenantID
 	parent := RelayBatchParent(tenant, o, original)
 	local := parent
@@ -195,7 +229,12 @@ func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, o
 	collection, stopCollection := context.WithCancel(ctx)
 	defer stopCollection()
 	rt := collaboration.New(collaboration.NewStore(s.db), func(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
-		ctx, cancel := context.WithDeadline(ctx, workDeadline)
+		var cancel context.CancelFunc
+		if workDeadline.IsZero() {
+			ctx, cancel = context.WithCancel(ctx)
+		} else {
+			ctx, cancel = context.WithDeadline(ctx, workDeadline)
+		}
 		defer cancel()
 		if collection.Err() != nil {
 			return collaboration.Result{}, collection.Err()
@@ -209,16 +248,24 @@ func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, o
 		return "", err
 	}
 	defer binding.End(false)
-	if err = rt.ConfigureLocal(ctx, local, binding.ParentOwner, cfg); err != nil {
+	runCfg := cfg
+	if waitDuration > 0 && cfg != nil {
+		copyCfg := *cfg
+		// The per-request external wait is not the internal team's execution
+		// timeout. Internal members follow the root policy independently.
+		copyCfg.TimeoutSeconds = 0
+		runCfg = &copyCfg
+	}
+	if err = rt.ConfigureLocal(ctx, local, binding.ParentOwner, runCfg); err != nil {
 		return "", err
 	}
 	ctx, stop := binding.Start(collaboration.WithBinding(ctx, binding))
 	defer stop()
-	batch, err = scoped.planRelayBatch(ctx, o, original, deadline)
+	batch, err = scoped.planRelayBatch(ctx, o, original, hardDeadline, waitDuration)
 	if err != nil {
 		return "", err
 	}
-	record := relayBatchRecord{TenantID: tenant, RequestKey: singleRelayKey("batch", tenant, o, original), PlanDigest: batch.planDigest(), Deadline: deadline.Unix(), State: "running", Owner: local.ID}
+	record := relayBatchRecord{TenantID: tenant, RequestKey: singleRelayKey("batch", tenant, o, original), PlanDigest: batch.planDigest(), Deadline: unixOrZero(hardDeadline), State: "running", Owner: local.ID}
 	recovering, err := record.claim(ctx, s.db)
 	if err != nil {
 		return "", err
@@ -226,14 +273,26 @@ func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, o
 	if record.State != "running" {
 		return record.State, nil
 	}
-	deadline = time.Unix(record.Deadline, 0)
+	if record.Deadline > 0 {
+		deadline = time.Unix(record.Deadline, 0)
+		batch.hard = deadline
+	} else {
+		deadline = time.Time{}
+	}
 	// Reserve time to reread native evidence, reauthorize and deliver a partial
 	// answer even when the local retriever or a product misses its deadline.
-	workDeadline = deadline.Add(-max(time.Second, time.Until(deadline)/10))
+	if !deadline.IsZero() {
+		workDeadline = deadline.Add(-max(time.Second, time.Until(deadline)/10))
+	}
 	// Stop cancels both the collection phase and any in-progress Lead delivery.
 	deliveryParent, stopParent := context.WithCancel(ctx)
 	defer stopParent()
-	ctx, cancel := context.WithDeadline(deliveryParent, deadline)
+	var cancel context.CancelFunc
+	if deadline.IsZero() {
+		ctx, cancel = context.WithCancel(deliveryParent)
+	} else {
+		ctx, cancel = context.WithDeadline(deliveryParent, deadline)
+	}
 	defer cancel()
 	if channel.Bind != nil {
 		channel.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stopParent(); return nil }})
@@ -275,7 +334,7 @@ func (s *RelayStore) RunRelayBatchWithWait(ctx context.Context, o RelayOrigin, o
 			progress(v)
 		}
 	}
-	if err = batch.openTurns(ctx, deadline, recovering); err != nil {
+	if err = batch.openTurns(ctx, deadline, waitDuration, recovering); err != nil {
 		return "", err
 	}
 	if err = batch.Spawn(ctx); err != nil {

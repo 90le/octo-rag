@@ -61,7 +61,9 @@ func (f *relayChannel) readMemberTurns(ctx context.Context) (map[string]observed
 	}
 	turns := map[string]observedMember{}
 	for _, r := range rows {
-		if _, dup := turns[r.TargetID]; dup || r.AnswerRef == "" || r.ReceiptID != "" || r.CursorSeq == 0 || r.QuestionID == "" || r.Deadline <= time.Now().Unix() || (r.State != "ready" && r.State != "cancelled") {
+		if _, dup := turns[r.TargetID]; dup || r.AnswerRef == "" || r.ReceiptID != "" || r.CursorSeq == 0 || r.QuestionID == "" ||
+			(r.WaitSeconds > 0 && r.ConfirmedAt <= 0 && r.State == "ready") ||
+			(r.State != "ready" && r.Expired(time.Now())) || (r.State != "ready" && r.State != "cancelled") {
 			return nil, errMemberReconcile
 		}
 		turns[r.TargetID] = r
@@ -178,7 +180,8 @@ func (f *relayChannel) recoveredSelection(ctx context.Context, plan relayClaim, 
 	if owner == "" {
 		owner = "unbound:" + relayKey(f.origin.SessionID, f.original)
 	}
-	if !ok || w.Owner != owner || w.Plan != plan.Child || !time.Now().Before(w.HardBy) || !w.Closed || w.Choice == "stop" || w.Choice == "answer" {
+	if !ok || w.Owner != owner || w.Plan != plan.Child || (!w.PerRequest && !time.Now().Before(w.HardBy)) ||
+		!w.Closed || w.Choice == "stop" || w.Choice == "answer" {
 		return "", errMemberReconcile
 	}
 	if batch {
@@ -192,11 +195,32 @@ func (f *relayChannel) recoveredSelection(ctx context.Context, plan relayClaim, 
 }
 
 func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayClaim, original string) error {
-	end, total, member, err := pinnedExternalBudget(snapshot.Receipt)
-	if err != nil || int(snapshot.Seq) > total || f.in.Model == nil || !time.Now().Before(time.Unix(0, end)) || f.in.Recheck(ctx) != nil {
+	var (
+		hard          time.Time
+		total, member int
+		err           error
+	)
+	if strings.HasPrefix(snapshot.Receipt, "v2/") {
+		f.wait, hard, total, member, err = pinnedRequestBudget(snapshot.Receipt)
+	} else {
+		var end int64
+		f.wait = 0
+		end, total, member, err = pinnedExternalBudget(snapshot.Receipt)
+		if err == nil {
+			hard = time.Unix(0, end)
+		}
+	}
+	f.hard = hard
+	if err != nil || int(snapshot.Seq) > total || f.in.Model == nil ||
+		(!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(ctx) != nil {
 		return errMemberReconcile
 	}
-	ctx, stop := context.WithDeadline(ctx, time.Unix(0, end))
+	var stop context.CancelFunc
+	if hard.IsZero() {
+		ctx, stop = context.WithCancel(ctx)
+	} else {
+		ctx, stop = context.WithDeadline(ctx, hard)
+	}
 	defer stop()
 	o := f.origin
 	key := relayKey("answer", strconv.FormatUint(plan.TenantID, 10), o.ChannelID, o.ScopeID, o.UserID, f.original)

@@ -27,7 +27,7 @@ func (a *relayCheck) CheckRelay(_ context.Context, t RelayTarget, source *RelayO
 func setupRelay(t *testing.T) (*RelayStore, *relayCheck, RelayTarget, RelayOrigin) {
 	t.Helper()
 	store := testStore(t)
-	for _, name := range []string{"000051_octo_file_deliveries", "000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies", "000095_octo_relay_target_revisions"} {
+	for _, name := range []string{"000051_octo_file_deliveries", "000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies", "000095_octo_relay_target_revisions", "000105_octo_relay_request_timing"} {
 		sql, err := os.ReadFile("../../migrations/sqlite/" + name + ".up.sql")
 		require.NoError(t, err)
 		require.NoError(t, store.db.Exec(string(sql)).Error)

@@ -59,6 +59,25 @@ func TestMembersStartIndependentLogicalClocks(t *testing.T) {
 	require.True(t, c.expired(c.Runs[0], clockBase.Add(540*time.Second)))
 }
 
+func TestThirdPartyRelayUsesConfirmedErrorNotMemberPolicyClock(t *testing.T) {
+	external := &Member{
+		ID:     "product",
+		Target: MemberRef{Kind: MemberOctoProduct, Ref: "vendor", Version: 1},
+		Runs:   []*Run{{ID: "external-run", State: "running"}},
+	}
+	g := &Group{Config: &types.CollaborationConfig{TimeoutSeconds: 300}}
+	external.startLogicalClock(g, external.Runs[0], clockBase.Add(300*time.Second))
+	require.True(t, external.Clock.Deadline.IsZero(), "third-party wait starts at trusted confirmation, not member policy start")
+	require.Equal(t, TaskClockSourceUnlimited, external.Clock.Source)
+
+	// A real explicit root deadline still propagates downward.
+	rootEnd := clockBase.Add(time.Hour)
+	g.Deadline = rootEnd
+	external.startLogicalClock(g, external.Runs[0], clockBase.Add(360*time.Second))
+	require.Equal(t, rootEnd, external.Clock.Deadline)
+	require.Equal(t, TaskClockSourceGroupDeadline, external.Clock.Source)
+}
+
 func TestContinuationNeverRefreshesLogicalClock(t *testing.T) {
 	m := &Member{ID: "m"}
 	run := &Run{ID: "r0"}

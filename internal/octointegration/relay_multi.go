@@ -92,6 +92,8 @@ type RelayBatch struct {
 	jobs     []relayJob
 	mu       sync.Mutex
 	local    string
+	hard     time.Time
+	wait     time.Duration
 }
 
 func (b *RelayBatch) verify(ctx context.Context) error {
@@ -144,11 +146,17 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 // PrepareRelayBatch must run before registering this parent's runner and
 // enqueueing. Caller owns the binding and calls Close even on stop or failure.
 func (s *RelayStore) PrepareRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
-	b, err := s.planRelayBatch(ctx, o, original, deadline)
+	return s.PrepareRelayBatchWithWait(ctx, o, original, deadline, 0)
+}
+
+// PrepareRelayBatchWithWait stores a per-request external wait. The supplied
+// time is only an explicit hard deadline; zero does not invent a root limit.
+func (s *RelayStore) PrepareRelayBatchWithWait(ctx context.Context, o RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (*RelayBatch, error) {
+	b, err := s.planRelayBatch(ctx, o, original, hardDeadline, wait)
 	if err != nil {
 		return nil, err
 	}
-	if err = b.openTurns(ctx, deadline, false); err != nil {
+	if err = b.openTurns(ctx, hardDeadline, wait, false); err != nil {
 		b.Close(ctx)
 		return nil, err
 	}
@@ -156,13 +164,16 @@ func (s *RelayStore) PrepareRelayBatch(ctx context.Context, o RelayOrigin, origi
 }
 
 // Resolve and authorize the entire roster before reserving a durable plan.
-func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
+func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original string, deadline time.Time, wait time.Duration) (*RelayBatch, error) {
 	p := collaboration.FromContext(ctx)
 	c := types.ChannelCollaborationFromContext(ctx)
 	a, ok := s.auth.(MultiRelayAdapter)
+	waitSeconds, waitErr := relayWaitSeconds(wait)
 	if !ok || p == nil || p.Runtime == nil || p.Child != nil || p.Closing || c == nil || c.Reauthorize == nil ||
 		c.Platform != "octo" || c.ChannelID != o.ChannelID || c.ScopeID != o.ScopeID || c.SessionID != o.SessionID || c.SenderID != o.UserID ||
-		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)) {
+		c.TenantID != p.Scope.TenantID || p.Scope.SessionID != o.SessionID || !validID(original) || waitErr != nil ||
+		(deadline.IsZero() && waitSeconds == 0) ||
+		(!deadline.IsZero() && (deadline.Unix() <= time.Now().Unix() || deadline.After(time.Now().Add(types.MaxCollaborationTimeoutSeconds*time.Second)))) {
 		return nil, ErrRelayDenied
 	}
 	g, err := p.Runtime.Store.Read(ctx, p.Scope)
@@ -178,7 +189,7 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 		return nil, ErrRelayDenied
 	}
 	in.Products = slices.Clone(in.Products)
-	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID}
+	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID, hard: deadline, wait: wait}
 	b.compare = relayWantsComparison(source.Question)
 	if err = b.verify(ctx); err != nil {
 		return nil, err
@@ -264,7 +275,10 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 			b.mu.Lock()
 			b.local = text
 			b.mu.Unlock()
-		} else if b.execute(ctx, i-1) != nil {
+		} else if err := b.execute(ctx, i-1); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return empty, err
+			}
 			return empty, ErrRelayDenied
 		}
 		return collaboration.Result{Answer: "ready"}, nil
@@ -275,9 +289,6 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 func (b *RelayBatch) execute(ctx context.Context, i int) error {
 	j := b.jobs[i]
 	tenant := b.input.Parent.TenantID
-	// Reserve time for a verified partial parent response before the total limit.
-	ctx, cancel := context.WithDeadline(ctx, time.Unix(j.turn.Deadline, 0).Add(-time.Second))
-	defer cancel()
 	delay := 250 * time.Millisecond
 	for {
 		if err := b.current(ctx, i); err != nil {
@@ -287,36 +298,74 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		if err != nil {
 			return err
 		}
+		deadline := turn.DeadlineTime()
+		if turn.State != "ready" && !deadline.IsZero() && !time.Now().Before(deadline) {
+			// Only this external request expires. The batch and sibling
+			// requests keep their own confirmed clocks.
+			if turn.State != "asking" && turn.State != "unknown" && turn.State != "delivering" {
+				stop, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = b.store.Advance(stop, tenant, b.origin, turn.ID, "cancelled", "", 0)
+				cancelStop()
+			}
+			return context.DeadlineExceeded
+		}
+		stepCtx := ctx
+		var cancel context.CancelFunc
+		if deadline.IsZero() || turn.State == "ready" {
+			stepCtx, cancel = context.WithCancel(ctx)
+		} else {
+			stepCtx, cancel = context.WithDeadline(ctx, deadline)
+		}
 		switch turn.State {
 		case "pending":
-			err = b.store.Advance(ctx, tenant, b.origin, turn.ID, "asking", "", 0)
+			err = b.store.Advance(stepCtx, tenant, b.origin, turn.ID, "asking", "", 0)
 			if errors.Is(err, ErrRelayCapacity) {
+				cancel()
 				break
 			}
 			if err != nil {
+				cancel()
 				return err
 			}
-			ack, sendErr := b.adapter.AskRelayProduct(ctx, j.target, j.child, turn.RequestKey, j.question)
-			state, err := b.store.singleReceipt(ctx, tenant, b.origin, turn.ID, "waiting", ack, sendErr)
+			ack, sendErr := b.adapter.AskRelayProduct(stepCtx, j.target, j.child, turn.RequestKey, j.question)
+			state, err := b.store.singleReceipt(stepCtx, tenant, b.origin, turn.ID, "waiting", ack, sendErr)
+			cancel()
 			if err != nil || state.Status != "waiting" {
 				return ErrRelayDenied
 			}
 			continue
 		case "waiting", "ready":
-			result, err := b.store.PollReplies(ctx, tenant, b.origin, turn.ID, b.adapter)
+			result, err := b.store.PollReplies(stepCtx, tenant, b.origin, turn.ID, b.adapter)
+			cancel()
 			if err != nil {
 				return err
 			}
 			if result.Status == "ready" || result.Status == "clarification" {
 				return nil
 			}
+			if result.Status == "timeout" {
+				return context.DeadlineExceeded
+			}
 		default:
+			cancel()
 			return ErrRelayDenied
 		}
+		waitCtx := ctx
+		var stopWait context.CancelFunc
+		if !deadline.IsZero() {
+			waitCtx, stopWait = context.WithDeadline(ctx, deadline)
+		} else {
+			waitCtx, stopWait = context.WithCancel(ctx)
+		}
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
+			stopWait()
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				return context.DeadlineExceeded
+			}
 			return ctx.Err()
 		case <-time.After(delay):
+			stopWait()
 		}
 		delay = min(delay*2, 4*time.Second)
 	}

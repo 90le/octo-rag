@@ -8,12 +8,23 @@ import (
 // PlanFixedProducts validates the entire split before any seat is dispatched.
 // The fixed parent owns scheduling. No child or question is opened here.
 func (s *RelayStore) PlanFixedProducts(ctx context.Context, origin RelayOrigin, original string, deadline time.Time) (*RelayBatch, error) {
-	return s.planRelayBatch(ctx, origin, original, deadline)
+	return s.planRelayBatch(ctx, origin, original, deadline, 0)
+}
+
+// PlanFixedProductsWithWait validates the roster without assigning a shared
+// root deadline. Each selected product receives its own confirmed send clock.
+func (s *RelayStore) PlanFixedProductsWithWait(ctx context.Context, origin RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (*RelayBatch, error) {
+	return s.planRelayBatch(ctx, origin, original, hardDeadline, wait)
 }
 
 // StartFixedProduct opens only the seat chosen by the coordinator. The exact
 // question comes from the independently revalidated, pinned route.
 func (b *RelayBatch) StartFixedProduct(ctx context.Context, t RelayTarget, deadline time.Time, owner MultiRelayAdapter) (RelayMemberReceipt, error) {
+	return b.StartFixedProductWithWait(ctx, t, deadline, 0, owner)
+}
+
+// StartFixedProductWithWait applies a per-request wait to the selected seat.
+func (b *RelayBatch) StartFixedProductWithWait(ctx context.Context, t RelayTarget, hardDeadline time.Time, wait time.Duration, owner MultiRelayAdapter) (RelayMemberReceipt, error) {
 	ref := RelayMemberReceipt{Target: t, Original: b.original}
 	for i, j := range b.jobs {
 		if j.target.ID != t.ID || j.target.Revision != t.Revision || t.TenantID != b.input.Parent.TenantID {
@@ -22,7 +33,14 @@ func (b *RelayBatch) StartFixedProduct(ctx context.Context, t RelayTarget, deadl
 		if b.current(ctx, i) != nil || owner.CheckRelayOrigin(ctx, t, b.origin) != nil {
 			break
 		}
-		turn, child, err := b.store.OpenRelayTurn(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
+		var turn RelayTurn
+		var child string
+		var err error
+		if wait > 0 {
+			turn, child, err = b.store.OpenRelayTurnWithWait(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, hardDeadline, wait)
+		} else {
+			turn, child, err = b.store.OpenRelayTurn(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, hardDeadline)
+		}
 		if err != nil {
 			return ref, err
 		}

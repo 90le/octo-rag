@@ -111,7 +111,10 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		question.Content != imQuestionText(msg) || len(question.Attachments) > 0 || len(question.Images) > 0 {
 		return ErrScopeDenied
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	// Recovery runs under the inbox receiver's observer context. The admitted
+	// task keeps its identity and authorization values, while receiver
+	// reconnects or disconnects cannot cancel the durable execution.
+	ctx, cancel := imTaskContext(ctx)
 	defer cancel()
 	ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
 	if scope.OpenOriginals != "" {

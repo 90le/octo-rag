@@ -51,7 +51,7 @@ func (e *ProductBotExecutor) grant(w collaboration.Work) (*productGrant, error) 
 		return nil, collaboration.ErrScope
 	}
 	g := raw.(*productGrant)
-	if w.Member.ConfigJSON != g.digest || !time.Now().Before(g.deadline) {
+	if w.Member.ConfigJSON != g.digest || (!g.deadline.IsZero() && !time.Now().Before(g.deadline)) {
 		return nil, collaboration.ErrScope
 	}
 	if previous := w.Run.PreviousRemote; previous != nil {
@@ -88,12 +88,14 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		return collaboration.Result{}, collaboration.ErrScope
 	}
 	h := *w.Run.Remote
-	// The member may have no logical total-time ceiling. The transport still
-	// needs a bounded external request window so the relay cannot hang open.
-	if h.Deadline.IsZero() || g.deadline.Before(h.Deadline) {
-		h.Deadline = g.deadline
+	// h.Deadline bounds only this transport invocation. The reply wait is
+	// persisted per request and starts at the trusted send confirmation.
+	var cancel context.CancelFunc
+	if !h.Deadline.IsZero() {
+		ctx, cancel = context.WithDeadline(ctx, h.Deadline)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
 	}
-	ctx, cancel := context.WithDeadline(ctx, h.Deadline)
 	defer cancel()
 	f := *g.f
 	// Every native operation rechecks the current lease, not only the
@@ -106,12 +108,25 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		return e.rt.CheckOwner(ctx, w)
 	}
 	var ref oi.RelayMemberReceipt
-	if g.batch != nil {
-		ref, err = g.batch.StartFixedProduct(ctx, f.selected[0], h.Deadline, &f)
+	hard := g.f.hard
+	if !g.parent.Deadline.IsZero() && (hard.IsZero() || g.parent.Deadline.Before(hard)) {
+		hard = g.parent.Deadline
+	}
+	if hard.IsZero() && g.f.wait == 0 {
+		hard = g.deadline
+	}
+	if g.f.wait > 0 && g.batch != nil {
+		ref, err = g.batch.StartFixedProductWithWait(ctx, f.selected[0], hard, g.f.wait, &f)
+	} else if g.f.wait > 0 && g.fixed != nil {
+		ref, err = f.store.Relay(&f).StartAdditionalRelayMemberWithWait(ctx, f.selected[0], f.origin, f.original, hard, g.f.wait)
+	} else if g.f.wait > 0 {
+		ref, err = f.store.Relay(&f).StartRelayMemberWithWait(ctx, f.selected[0], f.origin, f.original, hard, g.f.wait)
+	} else if g.batch != nil {
+		ref, err = g.batch.StartFixedProduct(ctx, f.selected[0], hard, &f)
 	} else if g.fixed != nil {
-		ref, err = f.store.Relay(&f).StartAdditionalRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
+		ref, err = f.store.Relay(&f).StartAdditionalRelayMember(ctx, f.selected[0], f.origin, f.original, hard)
 	} else {
-		ref, err = f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, h.Deadline)
+		ref, err = f.store.Relay(&f).StartRelayMember(ctx, f.selected[0], f.origin, f.original, hard)
 	}
 	if errors.Is(err, oi.ErrRelayInFlight) || errors.Is(err, ErrRelayWriteUnknown) {
 		return collaboration.Result{}, collaboration.ErrRemoteUnknown
@@ -120,6 +135,20 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		return collaboration.Result{}, err
 	}
 	h.TurnID, h.Receipt = ref.TurnID, ref.QuestionID
+	lookupCtx, stopLookup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	requestDeadline, turnErr := f.store.Relay(&f).LookupTiming(lookupCtx, f.in.TenantID, f.origin, ref.TurnID)
+	stopLookup()
+	if g.f.wait > 0 && (turnErr != nil || requestDeadline.IsZero()) {
+		// The question is already confirmed; do not replay it with a weaker
+		// or invented fallback deadline if its durable clock cannot be read.
+		return collaboration.Result{}, collaboration.ErrRemoteUnknown
+	}
+	if turnErr == nil && !requestDeadline.IsZero() {
+		if !h.Deadline.IsZero() && requestDeadline.After(h.Deadline) {
+			requestDeadline = h.Deadline
+		}
+		h.Deadline = requestDeadline
+	}
 	return collaboration.Result{Remote: &h}, nil
 }
 
@@ -214,7 +243,7 @@ func (e *ProductBotExecutor) awaitLease(ctx context.Context, slot productSlot, d
 	if run.Owner != "" && run.Lease.After(lease) {
 		lease = run.Lease
 	}
-	if !lease.Before(deadline) || !lease.Before(group.ParentWait.Until) {
+	if (!deadline.IsZero() && !lease.Before(deadline)) || !lease.Before(group.ParentWait.Until) {
 		return collaboration.ErrConflict
 	}
 	if delay := time.Until(lease); delay > 0 {
@@ -228,7 +257,7 @@ func (e *ProductBotExecutor) awaitLease(ctx context.Context, slot productSlot, d
 }
 
 func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, deadline time.Time) error {
-	if e.rt == nil || !time.Now().Before(deadline) {
+	if e.rt == nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
 		return collaboration.ErrScope
 	}
 	slot, digest, err := f.memberSource(ctx)
@@ -257,15 +286,28 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	if err != nil {
 		return err
 	}
-	if b.Recovered && b.WaitUntil.Before(deadline) {
-		deadline = b.WaitUntil
+	runDeadline := deadline
+	if b.Recovered && (runDeadline.IsZero() || b.WaitUntil.Before(runDeadline)) {
+		runDeadline = b.WaitUntil
 	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	var cancel context.CancelFunc
+	if runDeadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, runDeadline)
+	}
 	defer cancel()
 	ctx, stop := b.Start(ctx)
 	defer stop()
 	defer b.End(false)
-	window, err := f.openRelayWindow(ctx, deadline)
+	windowLimit := f.uiDeadline
+	if windowLimit.IsZero() {
+		windowLimit = deadline
+	}
+	if windowLimit.IsZero() {
+		windowLimit = time.Now().Add(f.wait)
+	}
+	window, err := f.openRelayWindow(ctx, windowLimit)
 	if err != nil {
 		return err
 	}
@@ -300,17 +342,16 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 			return nil
 		})
 	} else {
-		// Use the admitted remaining budget. The precise outer deadline
-		// still dominates the scheduler's integer-second granularity.
-		remaining := int((time.Until(window.HardBy) + time.Second - 1) / time.Second)
-		cfg := &types.CollaborationConfig{
-			Mode:           types.CollaborationModeAuto,
-			TimeoutSeconds: min(types.MaxCollaborationTimeoutSeconds, max(types.MinCollaborationTimeoutSeconds, remaining)),
-		}
+		// The external wait never becomes an internal member execution limit.
+		cfg := &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
 		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg); err != nil {
 			return err
 		}
-		if err = b.SaveWait(ctx, []byte(digest), deadline); err != nil {
+		waitUntil := deadline
+		if waitUntil.IsZero() {
+			waitUntil = time.Now().Add(24 * time.Hour)
+		}
+		if err = b.SaveWait(ctx, []byte(digest), waitUntil); err != nil {
 			return err
 		}
 		_, err = e.rt.SpawnBatch(b.Context(ctx), b.Scope, []collaboration.SpawnRequest{

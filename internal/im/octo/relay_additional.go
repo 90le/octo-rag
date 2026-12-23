@@ -68,18 +68,30 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 	snapshot.Kind = "lead_members"
 	snapshot.Seq = uint32(len(f.in.Assignments))
 	snapshot.Child = f.snapshotDigest(plan, f.in.Assignments)
-	snapshot.Receipt = strconv.FormatInt(end.UnixNano(), 10)
 	total, _ := im.ExternalTurnBudget(f.in.MaxIterations)
 	if len(f.in.Assignments) > total {
 		return oi.ErrRelayDenied
 	}
-	// Pin the effective cap including the reserved final iteration.
-	snapshot.Receipt += "/" + strconv.Itoa(total+1)
-	if len(collection) > 0 {
-		if !collection[0].Before(end) || collection[0].IsZero() {
-			return oi.ErrRelayDenied
+	if f.wait > 0 {
+		// New tasks pin the per-request wait at admission. The card window
+		// remains an observer hint and is deliberately not persisted as a
+		// task or root deadline.
+		hardNanos := int64(0)
+		if !f.hard.IsZero() {
+			hardNanos = f.hard.UnixNano()
 		}
-		snapshot.Receipt += ":" + strconv.FormatInt(collection[0].UnixNano(), 10)
+		snapshot.Receipt = "v2/" + strconv.FormatInt(f.wait.Nanoseconds(), 10) + "/" +
+			strconv.FormatInt(hardNanos, 10) + "/" + strconv.Itoa(total+1)
+	} else {
+		snapshot.Receipt = strconv.FormatInt(end.UnixNano(), 10)
+		// Pin the effective cap including the reserved final iteration.
+		snapshot.Receipt += "/" + strconv.Itoa(total+1)
+		if len(collection) > 0 {
+			if !collection[0].Before(end) || collection[0].IsZero() {
+				return oi.ErrRelayDenied
+			}
+			snapshot.Receipt += ":" + strconv.FormatInt(collection[0].UnixNano(), 10)
+		}
 	}
 	input, err := f.load(ctx)
 	if err != nil {
@@ -103,6 +115,33 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 		}
 		return nil
 	})
+}
+
+// pinnedRequestBudget decodes the versioned request policy written by
+// pinLeadMembers for T0423. Old receipts keep using pinnedExternalBudget.
+func pinnedRequestBudget(receipt string) (time.Duration, time.Time, int, int, error) {
+	fields := strings.Split(receipt, "/")
+	if len(fields) != 4 || fields[0] != "v2" {
+		return 0, time.Time{}, 0, 0, oi.ErrRelayDenied
+	}
+	waitNanos, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || waitNanos <= 0 {
+		return 0, time.Time{}, 0, 0, oi.ErrRelayDenied
+	}
+	hardNanos, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || hardNanos < 0 {
+		return 0, time.Time{}, 0, 0, oi.ErrRelayDenied
+	}
+	iterations, err := strconv.Atoi(fields[3])
+	if err != nil || iterations <= 1 {
+		return 0, time.Time{}, 0, 0, oi.ErrRelayDenied
+	}
+	total, member := im.ExternalTurnBudget(iterations)
+	var hard time.Time
+	if hardNanos > 0 {
+		hard = time.Unix(0, hardNanos)
+	}
+	return time.Duration(waitNanos), hard, total, member, nil
 }
 
 func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) error {
@@ -153,25 +192,45 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		current.Seq != uint32(len(prior)) || current.Child != f.snapshotDigest(plan, prior) {
 		return oi.ErrRelayDenied
 	}
-	nanos, total, member, err := pinnedExternalBudget(current.Receipt)
+	var (
+		hard          time.Time
+		requestWait   time.Duration
+		total, member int
+	)
+	if strings.HasPrefix(current.Receipt, "v2/") {
+		requestWait, hard, total, member, err = pinnedRequestBudget(current.Receipt)
+	} else {
+		var nanos int64
+		nanos, total, member, err = pinnedExternalBudget(current.Receipt)
+		if err == nil {
+			// Old claims carry only the original cutoff. New claims also pin
+			// the collection reserve, which no follow-up can spend on another send.
+			if _, text, ok := strings.Cut(current.Receipt, ":"); ok {
+				cutoff, e := strconv.ParseInt(text, 10, 64)
+				if e != nil || cutoff <= 0 || cutoff >= nanos {
+					return oi.ErrRelayDenied
+				}
+				nanos = cutoff
+			}
+			hard = time.Unix(0, nanos)
+		}
+	}
 	liveTotal, liveMember := im.ExternalTurnBudget(f.in.MaxIterations)
 	if err != nil || len(all) > min(total, liveTotal) || turns >= min(member, liveMember) {
 		return oi.ErrRelayDenied
 	}
-	// Old claims carry only the original cutoff. New claims also pin the
-	// collection reserve, which no follow-up can spend on another send.
-	if _, text, ok := strings.Cut(current.Receipt, ":"); ok {
-		cutoff, e := strconv.ParseInt(text, 10, 64)
-		if e != nil || cutoff <= 0 || cutoff >= nanos {
-			return oi.ErrRelayDenied
-		}
-		nanos = cutoff
-	}
-	deadline := time.Unix(0, nanos)
-	if !deadline.After(time.Now()) {
+	if !hard.IsZero() && !hard.After(time.Now()) {
 		return context.DeadlineExceeded
 	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	if deadline, ok := ctx.Deadline(); ok && (hard.IsZero() || deadline.Before(hard)) {
+		hard = deadline
+	}
+	var cancel context.CancelFunc
+	if hard.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, hard)
+	}
 	defer cancel()
 	check := func() error {
 		if f.in.Recheck(ctx) != nil {
@@ -202,14 +261,19 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	f.selected = []oi.RelayTarget{task.Target}
 	if previous >= 0 {
-		result, e := f.askPriorMember(ctx, plan, previous, task)
+		result, e := f.askPriorMember(ctx, plan, previous, task, requestWait, hard)
 		if e != nil {
 			return e
 		}
 		return f.collectResult(ctx, task, result, check)
 	}
 	store := f.store.Relay(f)
-	ref, err := store.StartAdditionalRelayMember(ctx, task.Target, f.origin, f.original, deadline)
+	var ref oi.RelayMemberReceipt
+	if requestWait > 0 {
+		ref, err = store.StartAdditionalRelayMemberWithWait(ctx, task.Target, f.origin, f.original, hard, requestWait)
+	} else {
+		ref, err = store.StartAdditionalRelayMember(ctx, task.Target, f.origin, f.original, hard)
+	}
 	if err != nil {
 		return err
 	}
@@ -255,7 +319,7 @@ func (f *relayChannel) collectResult(ctx context.Context, task im.ProductAssignm
 // A follow-up uses the verified first member's subarea. The first turn may
 // still own the employee reply, so a follow-up receives its own native claim
 // rather than creating a second in-flight turn for that thread.
-func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, index int, task im.ProductAssignment) (oi.RelayReplyResult, error) {
+func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, index int, task im.ProductAssignment, requestWait time.Duration, hard time.Time) (oi.RelayReplyResult, error) {
 	var empty oi.RelayReplyResult
 	t := task.Target
 	db := f.source.db.WithContext(ctx)
@@ -271,7 +335,8 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 		return empty, oi.ErrRelayDenied
 	}
 	row := history[0]
-	if row.AnswerRef == "" || row.QuestionID == "" || row.CursorSeq == 0 || (row.State != "ready" && row.State != "cancelled") || time.Now().Unix() >= row.Deadline {
+	if row.AnswerRef == "" || row.QuestionID == "" || row.CursorSeq == 0 || (row.State != "ready" && row.State != "cancelled") ||
+		(row.WaitSeconds > 0 && row.ConfirmedAt <= 0) || (requestWait == 0 && row.Expired(time.Now())) {
 		return empty, oi.ErrRelayDenied
 	}
 	n, err := f.native(ctx, t)
@@ -316,6 +381,22 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	id, err := n.AskRelayProduct(ctx, t, child, relayKey("lead_follow", key), task.Question)
 	if err != nil {
 		return empty, err
+	}
+	var stopPoll context.CancelFunc
+	if requestWait > 0 {
+		confirmed, confirmErr := f.claims.ConfirmationTime(ctx, t, id)
+		if confirmErr != nil || confirmed.IsZero() {
+			return empty, oi.ErrRelayDenied
+		}
+		end := confirmed.Add(requestWait)
+		if !hard.IsZero() && hard.Before(end) {
+			end = hard
+		}
+		if !time.Now().Before(end) {
+			return empty, context.DeadlineExceeded
+		}
+		ctx, stopPoll = context.WithDeadline(ctx, end)
+		defer stopPoll()
 	}
 	if after, e := n.startSeq(ctx, t, child, id); e != nil || after != cursor+1 {
 		return empty, oi.ErrRelayDenied

@@ -33,9 +33,22 @@ type relayChannel struct {
 	localGap           bool
 	strategy           string
 	planner            oi.RelayPlanner
+	// New tasks use a per-request confirmed wait. Zero wait preserves legacy
+	// absolute deadlines; hard is only an explicit root/channel hard cutoff.
+	wait       time.Duration
+	hard       time.Time
+	uiDeadline time.Time
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
+
+// RelayConfirmationTime returns the timestamp persisted atomically with a
+// trusted native receipt. Zero means the claim predates request-timing columns
+// and must keep its legacy absolute deadline.
+func (f *relayChannel) RelayConfirmationTime(ctx context.Context, t oi.RelayTarget, questionID string) (time.Time, bool, error) {
+	at, err := f.claims.ConfirmationTime(ctx, t, questionID)
+	return at, true, err
+}
 
 func (f *relayChannel) valid(tenant uint64, o oi.RelayOrigin, original string) bool {
 	return tenant == f.in.TenantID && o == f.origin && original == f.original

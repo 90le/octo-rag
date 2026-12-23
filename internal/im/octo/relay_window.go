@@ -25,8 +25,11 @@ type relayWindow struct {
 	Owner, Plan                string
 	Choice                     string
 	Closed                     bool
-	Ready                      uint32 `json:",omitempty"`
-	BatchSize                  int    `json:",omitempty"`
+	// PerRequest marks windows created by the confirmed-send timing model.
+	// Omitted on legacy windows so upgrades retain their original cutoffs.
+	PerRequest bool   `json:",omitempty"`
+	Ready      uint32 `json:",omitempty"`
+	BatchSize  int    `json:",omitempty"`
 }
 
 func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
@@ -90,14 +93,38 @@ func (w relayWindow) phase(now time.Time) string {
 	return ""
 }
 
+// phasePerRequest is the observer projection for a task whose actual external
+// clocks are persisted per request. The card's soft/hard window never turns
+// into an automatic summary or cancellation.
+func (w relayWindow) phasePerRequest(now time.Time) string {
+	switch {
+	case w.Choice == "stop":
+		return "stop"
+	case w.Closed || w.Choice == "answer":
+		return "summarize"
+	case w.Choice == "continue":
+		return "continue"
+	case now.Sub(w.Started) >= 60*time.Second:
+		return "choose"
+	case now.Sub(w.Started) >= 30*time.Second:
+		return "remind"
+	}
+	return ""
+}
+
 func (w *relayWindow) choose(at time.Time, choice string) bool {
-	if w.Closed || !at.Before(w.CollectBy) || at.Before(w.Started) || w.Choice == "answer" || w.Choice == "stop" {
+	if w.Closed || at.Before(w.Started) || w.Choice == "stop" {
+		return false
+	}
+	if !w.PerRequest && !at.Before(w.CollectBy) {
 		return false
 	}
 	switch choice {
 	case "stop":
+		// Stop wins over a previously selected continue/answer until the
+		// observer window closes and collection actually begins.
 	case "continue", "answer":
-		if at.Sub(w.Started) < 60*time.Second {
+		if w.Choice == "answer" || at.Sub(w.Started) < 60*time.Second {
 			return false
 		}
 	default:
@@ -186,6 +213,7 @@ func (f *relayChannel) openRelayWindow(ctx context.Context, deadline time.Time) 
 			if err != nil {
 				return err
 			}
+			initial.PerRequest = f.wait > 0
 			*w = initial
 			return nil
 		}
@@ -194,6 +222,19 @@ func (f *relayChannel) openRelayWindow(ctx context.Context, deadline time.Time) 
 		}
 		if w.Choice == "stop" {
 			return context.Canceled
+		}
+		if w.PerRequest && !now.Before(w.HardBy) && (w.Choice == "" || w.Choice == "continue") {
+			// The previous observer card window expired while the durable
+			// per-request clocks continued. Rebase only the presentation
+			// window for this observer; task timers are never refreshed here.
+			initial, err := relayWindowLimits(now, deadline, limit)
+			if err != nil {
+				return err
+			}
+			initial.PerRequest = true
+			initial.Choice, initial.Ready, initial.BatchSize = w.Choice, w.Ready, w.BatchSize
+			*w = initial
+			return nil
 		}
 		bounds, err := relayWindowLimits(w.Started, w.HardBy, deadline, limit)
 		if err != nil || !now.Before(bounds.HardBy) {
@@ -229,11 +270,22 @@ func (f *relayChannel) relayWaitState(ctx context.Context, initial relayWindow, 
 			return oi.ErrRelayDenied
 		}
 		now := time.Now()
-		if !now.Before(current.HardBy) {
+		if !current.PerRequest && !now.Before(current.HardBy) {
 			return context.DeadlineExceeded
 		}
-		phase = current.phase(now)
-		early = phase == "summarize"
+		if current.PerRequest {
+			phase = current.phasePerRequest(now)
+		} else {
+			phase = current.phase(now)
+		}
+		// The card window is an observer preference. Its soft cutoff must not
+		// cancel an internal task or an external request. Only an explicit
+		// answer/stop choice or an explicit close ends collection early.
+		if current.PerRequest {
+			early = phase == "summarize" && (current.Choice == "answer" || current.Closed)
+		} else {
+			early = phase == "summarize"
+		}
 		if closeWait && phase != "stop" {
 			current.Closed = true
 			phase = "summarize"
@@ -295,14 +347,18 @@ func (f *relayChannel) batchWait(initial relayWindow) oi.RelayBatchWait {
 				return oi.ErrRelayDenied
 			}
 			now := time.Now()
-			if !now.Before(current.HardBy) {
+			if !current.PerRequest && !now.Before(current.HardBy) {
 				return context.DeadlineExceeded
 			}
 			if current.BatchSize != 0 && current.BatchSize != total {
 				return oi.ErrRelayDenied
 			}
 			current.BatchSize = total
-			phase = current.phase(now)
+			if current.PerRequest {
+				phase = current.phasePerRequest(now)
+			} else {
+				phase = current.phase(now)
+			}
 			if phase == "stop" {
 				return nil
 			}
@@ -342,7 +398,12 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 		return nil
 	}
 	w, ok := readRelayWindow(raw)
-	if !ok || w.Choice == "answer" || w.Choice == "stop" || !time.Now().Before(w.CollectBy) || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+	if !ok || w.Choice == "answer" || w.Choice == "stop" || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+		return oi.ErrRelayDenied
+	}
+	// Legacy receipts retain the old soft cutoff. Confirmed-send tasks keep
+	// running past the observer window and can still receive follow-up work.
+	if !w.PerRequest && !time.Now().Before(w.CollectBy) {
 		return oi.ErrRelayDenied
 	}
 	return nil

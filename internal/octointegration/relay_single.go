@@ -132,10 +132,16 @@ func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter
 // and local-first checks remain with the caller. No external request is
 // attempted for a replay, even if the route has changed since first use.
 func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time) (SingleRelayStep, error) {
-	return s.startSingleRelay(ctx, tenant, o, original, deadline, nil, false)
+	return s.startSingleRelay(ctx, tenant, o, original, deadline, 0, nil, false)
 }
 
-func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, pinned *RelayTarget, additional bool) (SingleRelayStep, error) {
+// StartSingleRelayWithWait starts the request wait only after the trusted send
+// confirmation. hardDeadline zero does not invent a root or batch deadline.
+func (s *RelayStore) StartSingleRelayWithWait(ctx context.Context, tenant uint64, o RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (SingleRelayStep, error) {
+	return s.startSingleRelay(ctx, tenant, o, original, hardDeadline, wait, nil, false)
+}
+
+func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, wait time.Duration, pinned *RelayTarget, additional bool) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok || !validID(original) || tenant == 0 {
 		return SingleRelayStep{}, ErrRelayDenied
@@ -170,7 +176,7 @@ func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o Rela
 		adapter.CheckRelayText(ctx, target, o, original, "question", text) != nil {
 		return SingleRelayStep{}, ErrRelayDenied
 	}
-	turn, subarea, err := s.OpenRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline)
+	turn, subarea, err := s.openRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline, wait)
 	if err != nil {
 		return SingleRelayStep{}, err
 	}
@@ -202,6 +208,9 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if member != nil && (!member.matches(turn, thread) || turn.State == "pending") {
 		return step, ErrRelayDenied
 	}
+	if turn.WaitSeconds > 0 && turn.ConfirmedAt <= 0 && turn.State == "ready" {
+		return step, ErrRelayDenied
+	}
 	switch turn.State {
 	case "cancelled", "delivered", "unknown":
 		if err := s.authorize(ctx, thread); err != nil {
@@ -218,13 +227,23 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	default:
 		return step, ErrRelayDenied
 	}
-	deadline := time.Unix(turn.Deadline, 0)
-	if !time.Now().Before(deadline) {
+	deadline := turn.DeadlineTime()
+	if (turn.State == "pending" || turn.State == "asking" || turn.State == "waiting") &&
+		!deadline.IsZero() && !time.Now().Before(deadline) {
 		step.Status = "timeout"
 		return step, s.Advance(ctx, tenant, o, id, "cancelled", "", 0)
 	}
+	if turn.State == "ready" {
+		// Preserve a reply committed before the external request deadline.
+		deadline = time.Time{}
+	}
 	parent := ctx
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	var cancel context.CancelFunc
+	if deadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	}
 	defer cancel()
 	target, err := s.Target(ctx, tenant, thread.TargetID)
 	if err != nil {
@@ -292,7 +311,9 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	// require an early delivery claim.
 	owner, liveLead := adapter.(interface{ LeadBatchReviewer() RelayAnswerReviewer })
 	root, bounded := parent.Deadline()
-	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded && root.Unix() > turn.Deadline
+	requestDeadline := turn.DeadlineTime()
+	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded &&
+		(requestDeadline.IsZero() || root.Unix() > requestDeadline.Unix())
 	attempted := false
 	if sealed {
 		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {

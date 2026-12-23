@@ -30,16 +30,20 @@ func TestRelayJointPolicyAndEvidence(t *testing.T) {
 	_, _ = f.run(t, refuse)
 	require.Empty(t, observe())
 
-	expired := f.question(t, "44", "alice", question)
-	expired.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 1, TimeoutSeconds: 10}
-	require.NoError(t, f.a.inboxQuery(t.Context(), expired.Message.MessageID).Model(&Inbox{}).Update("created_at", time.Now().Add(-12*time.Second)).Error)
-	handled, err = f.run(t, expired)
+	delayed := newRelayFlow(t)
+	delayed.activate(t, "Example", "expert_bot")
+	delayed.activate(t, "Sample", "second_bot")
+	delayedObserve := observeExpert(t, delayed, false)
+	lateIn := delayed.question(t, "42", "alice", question)
+	lateIn.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 1, TimeoutSeconds: 10}
+	require.NoError(t, delayed.a.inboxQuery(t.Context(), lateIn.Message.MessageID).Model(&Inbox{}).Update("created_at", time.Now().Add(-12*time.Second)).Error)
+	handled, err = delayed.run(t, lateIn)
 	require.True(t, handled)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Empty(t, observe())
+	require.NoError(t, err)
+	require.NotEmpty(t, delayedObserve(), "the per-request wait starts after confirmation, not from receipt age")
 
 	in := f.question(t, "42", "alice", question)
-	in.AgentPolicy = expired.AgentPolicy
+	in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 1, TimeoutSeconds: 10}
 	require.Equal(t, 1, in.JointPolicy().MaxConcurrency)
 	in.Local = func(context.Context) (string, error) { return "本地参考：仅适用于旧版本", nil }
 	handled, err = f.run(t, in)

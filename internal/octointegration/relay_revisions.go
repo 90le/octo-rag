@@ -261,11 +261,29 @@ func (s *RelayStore) pauseRelay(ctx context.Context, tenant uint64, id string, r
 // longer claim a write, while a pause always takes effect immediately.
 func relayNeedsReconciliation(db *gorm.DB, t RelayTarget) (bool, error) {
 	var n int64
+	var rows []RelayTurn
 	err := targetTurns(db, t.TenantID, t.ID).
-		Where("r.state IN ('unknown','asking','delivering') OR (r.state IN ('pending','waiting','ready') AND r.deadline > ?)", time.Now().Unix()).
-		Count(&n).Error
-	if err != nil || n != 0 {
-		return n != 0, err
+		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id").
+		Where("r.state IN ('unknown','asking','delivering','pending','waiting','ready')").Find(&rows).Error
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	for _, row := range rows {
+		switch row.State {
+		case "unknown", "asking", "delivering":
+			return true, nil
+		case "pending":
+			// A new, never-sent row is not an uncertain side effect.
+			if row.WaitSeconds == 0 && (row.Deadline == 0 || now.Unix() < row.Deadline) {
+				return true, nil
+			}
+		case "waiting", "ready":
+			deadline := row.DeadlineTime()
+			if deadline.IsZero() || now.Before(deadline) {
+				return true, nil
+			}
+		}
 	}
 	err = targetTurns(db, t.TenantID, t.ID).
 		Joins("JOIN octo_file_deliveries d ON d.tenant_id=r.tenant_id AND d.channel_id=t.channel_id AND d.source_message_id=r.original_id").

@@ -87,6 +87,8 @@ var versionedSQLiteColumns = map[string][]string{
 	"model_catalog_configs": {"version", "overlay", "history", "updated_by", "updated_at"}, // 000031
 	"octo_scopes":           {"allow_public_web", "member_questions_enabled"},
 	"octo_relay_targets":    {"rule_json"},
+	"octo_relay_claims":     {"confirmed_at"},
+	"octo_relay_turns":      {"wait_seconds", "confirmed_at"},
 	"octo_expert_policies":  {"external_revision"},
 	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                 // 000045
 	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},      // 000098
@@ -127,7 +129,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 104
+const expectedSQLiteMigrationVersion = 105
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

@@ -2235,7 +2235,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 
 	// 5. Enqueue the QA request into the bounded worker pool.
 	// The worker pool controls LLM concurrency and provides backpressure.
-	qaCtx, qaCancel := context.WithCancel(sessionCtx)
+	// The task lifecycle is independent from the channel connection, HTTP
+	// callback or progress-card observer. Values (identity, scope, approval
+	// bindings) stay with the task; explicit /stop, a real deadline, lease loss
+	// and outstanding authorization checks still cancel it.
+	qaCtx, qaCancel := imTaskContext(sessionCtx)
 	userKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 
 	req := &qaRequest{
@@ -3285,6 +3289,13 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, imQuickQATimeout)
+}
+
+// imTaskContext separates one admitted task from the channel connection that
+// delivered it. Values keep the authenticated identity, scope and execution
+// bindings; only explicit cancellation can stop the task.
+func imTaskContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(ctx))
 }
 
 func authorizeIMSources(ctx context.Context) error {
