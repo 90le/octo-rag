@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -65,6 +66,10 @@ func TestWebGroupCancelFencesSnapshotAndStopsAllMembers(t *testing.T) {
 		require.Equal(t, "cancelled", task.Status)
 		require.Empty(t, task.Actions)
 	}
+	repeated, err := w.CancelCollaborationGroup(ctx, scope.SessionID, scope.ID, current.Revision)
+	require.NoError(t, err)
+	require.Equal(t, result.Revision, repeated.Revision)
+	require.Equal(t, "cancelled", repeated.Status)
 }
 
 func TestCollaborationControlsFenceCommandsAndPublishCommittedState(t *testing.T) {
@@ -121,6 +126,46 @@ func TestCollaborationControlsFenceCommandsAndPublishCommittedState(t *testing.T
 	data, err := json.Marshal(streams.events)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "PRIVATE_")
+}
+
+func TestCollaborationControlsRequestIDReplaysAndRechecksPermission(t *testing.T) {
+	w, ctx, scope, task := webCollaborationFixture(t)
+	streams := &statusStreams{}
+	w.service.BindRecovery(nil, nil, streams)
+	cmd := webTaskAction(task, "pause")
+	cmd.RequestID = uuid.NewString()
+	first, err := w.ControlCollaborationTask(ctx, scope.SessionID, scope.ID, task.ID, cmd)
+	require.NoError(t, err)
+	require.Equal(t, "paused", first.Tasks[0].Status)
+	require.Len(t, streams.events, 1)
+
+	second, err := w.ControlCollaborationTask(ctx, scope.SessionID, scope.ID, task.ID, cmd)
+	require.NoError(t, err)
+	require.Equal(t, first.Revision, second.Revision)
+	require.Equal(t, first.Tasks[0].ControlVersion, second.Tasks[0].ControlVersion)
+	require.Len(t, streams.events, 1)
+
+	changed := cmd
+	changed.Action = "resume"
+	_, err = w.ControlCollaborationTask(ctx, scope.SessionID, scope.ID, task.ID, changed)
+	require.ErrorIs(t, err, collaboration.ErrConflict)
+
+	for _, requestID := range []string{" ", strings.Repeat("x", 513), "a\x00b"} {
+		bad := webTaskAction(first.Tasks[0], "resume")
+		bad.RequestID = requestID
+		_, err = w.ControlCollaborationTask(ctx, scope.SessionID, scope.ID, task.ID, bad)
+		require.ErrorIs(t, err, collaboration.ErrInvalidControl)
+	}
+
+	w.service.members = &collaborationMembers{active: false}
+	_, err = w.ControlCollaborationTask(ctx, scope.SessionID, scope.ID, task.ID, cmd)
+	require.ErrorIs(t, err, collaboration.ErrScope)
+	_, err = w.ReviseCollaborationGoals(ctx, scope.SessionID, scope.ID, collaboration.GoalRevision{
+		RequestID: uuid.NewString(), Expected: first.PlanRevision, Goal: "narrow",
+		Keep: []collaboration.RunRef{{TaskID: task.ID, RunID: task.RunID}}, NoFiles: true,
+	})
+	require.ErrorIs(t, err, collaboration.ErrScope)
+	w.service.members = &collaborationMembers{active: true}
 }
 
 func TestCollaborationControlsRejectForeignAndRevokedScopes(t *testing.T) {

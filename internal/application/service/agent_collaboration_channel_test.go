@@ -702,6 +702,39 @@ func TestChannelCollaborationControlAtVersion(t *testing.T) {
 	require.ErrorIs(t, apply("pause", current.ControlVersion), collaboration.ErrScope)
 }
 
+func TestChannelCollaborationControlWithRequestID(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.attach(t)
+	before := f.group(t).StatusView().Tasks[0]
+	requestID := "native-command-1"
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "pause", before.ControlVersion))
+	paused := f.group(t).StatusView().Tasks[0]
+	require.Equal(t, "paused", paused.Status)
+	require.Equal(t, before.ControlVersion+1, paused.ControlVersion)
+	revision := f.group(t).Revision
+
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "pause", before.ControlVersion))
+	require.Equal(t, revision, f.group(t).Revision)
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "resume", paused.ControlVersion), collaboration.ErrConflict)
+
+	resumeID := "native-command-2"
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion))
+	resumed := f.group(t).StatusView().Tasks[0]
+	require.Equal(t, paused.ControlVersion+1, resumed.ControlVersion)
+	revision = f.group(t).Revision
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion))
+	require.Equal(t, revision, f.group(t).Revision)
+
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, "", before.ID, before.RunID, "pause", resumed.ControlVersion), collaboration.ErrInvalidControl)
+	f.revoked.Store(true)
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion), collaboration.ErrScope)
+	require.ErrorIs(t, f.control.Control(f.ctx, before.ID, before.RunID, "pause", resumed.ControlVersion), collaboration.ErrScope)
+
+	f.revoked.Store(false)
+	require.NoError(t, f.control.Control(f.ctx, before.ID, before.RunID, "pause", resumed.ControlVersion))
+	require.Error(t, f.control.Control(f.ctx, before.ID, before.RunID, "pause", resumed.ControlVersion))
+}
+
 func TestSameLocalMemberAcrossWebAndIM(t *testing.T) {
 	f := newChannelTestTurn(t)
 	s := f.service
