@@ -33,6 +33,7 @@ func TestOctoSessionRejectsStaleAdapterIdentity(t *testing.T) {
 	migration, err := os.ReadFile("../../migrations/sqlite/000052_im_channel_web_owners.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(migration)).Error)
+	require.NoError(t, db.Exec(`UPDATE im_channels SET owner_identity_generation = 'legacy-insert-generation' WHERE id = 'channel'`).Error)
 	svc := &Service{db: db, sessionService: &octoSessionService{}}
 	msg := &IncomingMessage{
 		Platform: "octo", UserID: "user", ChatType: ChatTypeDirect,

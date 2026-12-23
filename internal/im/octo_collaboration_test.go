@@ -171,7 +171,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 	t.Cleanup(func() { _ = conn.Close() })
 	for _, sql := range []string{
 		"CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TEXT, enabled BOOLEAN, mode TEXT, session_mode TEXT, credentials BLOB, owner_identity_generation TEXT, deleted_at DATETIME)",
-		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, thread_id TEXT NOT NULL DEFAULT '', session_id TEXT, status TEXT, metadata BLOB, deleted_at DATETIME)",
+		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, thread_id TEXT NOT NULL DEFAULT '', session_id TEXT, status TEXT, metadata BLOB, updated_at DATETIME, deleted_at DATETIME)",
 		"CREATE TABLE sessions (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)",
 	} {
 		require.NoError(t, db.Exec(sql).Error)
