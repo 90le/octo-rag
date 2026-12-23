@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // Use the real admission, skill catalog, grants, resource store, project and
@@ -122,23 +122,19 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	files := filesvc.NewResourceCatalogFileService(fs, resources)
 	store, scope, err := OpenWorkspaceProject(ctx, db, files, "project", nil, admit)
 	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "7", "workspace"), 0o700))
-	makeFile := func(name, body string) WorkspaceFile {
-		require.NoError(t, os.WriteFile(filepath.Join(root, "7", "workspace", name), []byte(body), 0o600))
-		digest := workspaceDigest([]byte(body))
-		ref, err := resources.Register(ctx, 7, "local://7/workspace/"+name, interfaces.ResourceRegistration{OriginalName: name, Size: int64(len(body)), ContentHash: digest})
-		require.NoError(t, err)
-		f := WorkspaceFile{FileID: name, Path: name, Kind: "document", Resource: ref, SHA256: digest, Size: int64(len(body))}
-		f.VersionID = WorkspaceVersionID(f)
-		return f
-	}
-	data := makeFile("facts.csv", "count\n12")
-	doc := makeFile("office.md", "Total 12")
-	doc.Dependencies = map[string]string{data.FileID: data.VersionID}
-	doc.VersionID = WorkspaceVersionID(doc)
 	runtime := NewWorkspaceRuntime(installed.ID, catalog.BundleSHA256, template, env)
-	first, err := store.Commit(ctx, scope, WorkspaceCommit{OperationID: "v1", TurnID: "turn1", Creator: scope.Subject, Runtime: &runtime, Files: []WorkspaceFile{data, doc}})
+	req := workspaceRequest("", 16)
+	req.OperationID, req.TurnID, req.Runtime = "v1", "turn1", &runtime
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, skills.GuardWorkspaceRuntime)
 	require.NoError(t, err)
+	facts := workspaceEdit("facts.csv", "count\n12")
+	report := workspaceEdit("office.md", "Total 12", facts.FileID)
+	facts.Path, report.Path = facts.FileID, report.FileID
+	first, err := turn.Save(ctx, []WorkspaceDelta{facts, report})
+	require.NoError(t, err)
+	require.Len(t, first.Files, 2)
+	data, doc := first.Files[0], first.Files[1]
+	require.Equal(t, data.VersionID, doc.Dependencies[data.FileID])
 	assess := func(id string) WorkspaceCompatibility {
 		result, err := store.AssessRuntime(ctx, scope, id, skills)
 		require.NoError(t, err)
@@ -190,6 +186,16 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	require.Equal(t, "replay_required", upgrade.Reason)
 	require.Equal(t, env.Fingerprint(), upgrade.Candidate)
 	require.ErrorIs(t, skills.GuardWorkspaceRuntime(ctx, scope, first), ErrWorkspaceUnavailable)
+	// An ordinary metadata commit cannot bypass the confirmed migration.
+	forged := first.WorkspaceCommit
+	forged.OperationID, forged.BaseRevision, forged.ExpectedRevision = "forged", first.RevisionID, first.RevisionID
+	rewritten := runtime
+	rewritten.EnvironmentFingerprint = upgrade.Candidate
+	forged.Runtime = &rewritten
+	_, err = store.Commit(ctx, scope, forged)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	_, err = store.BeginTurn(ctx, scope, workspaceRequest(first.RevisionID, 8, doc.FileID), workingFence, skills.GuardWorkspaceRuntime)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	verify := func(ctx context.Context, scope WorkspaceScope, id, fp string) (map[string]string, error) {
 		require.Equal(t, upgrade.Candidate, fp)
 		result := map[string]string{}
@@ -246,10 +252,38 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	_, err = store.RebindRuntime(ctx, scope, skills, first.RevisionID, runtime.EnvironmentFingerprint, "v2", "turn2", true, noReplay)
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
 	require.True(t, assess("").Editable)
+	// Rebind reuses the exact files. A subsequent edit uses the confirmed
+	// environment, restores the dependency and charges only the new document.
+	used, err := store.Usage(ctx, scope)
+	require.NoError(t, err)
+	require.EqualValues(t, 16, used)
+	editing, err := store.BeginTurn(ctx, scope, workspaceRequest(second.RevisionID, 8, doc.FileID), workingFence, skills.GuardWorkspaceRuntime)
+	require.NoError(t, err)
+	copies := map[string]*workspaceOutput{}
+	require.NoError(t, editing.Restore(ctx, func(f WorkspaceFile) (io.WriteCloser, error) {
+		copies[f.FileID] = &workspaceOutput{}
+		return copies[f.FileID], nil
+	}))
+	require.Len(t, copies, 2)
+	require.Equal(t, "count\n12", copies[data.FileID].String())
+	require.Equal(t, "Total 12", copies[doc.FileID].String())
+	revised := workspaceEdit(doc.FileID, "Total:12", data.FileID)
+	revised.Path = doc.Path
+	third, err := editing.Save(ctx, []WorkspaceDelta{revised})
+	require.NoError(t, err)
+	require.Equal(t, second.Runtime, third.Runtime)
+	require.Equal(t, second.Files[0], third.Files[0])
+	require.NotEqual(t, second.Files[1].VersionID, third.Files[1].VersionID)
+	used, err = store.Usage(ctx, scope)
+	require.NoError(t, err)
+	require.EqualValues(t, 24, used)
 	env.Capabilities["command/python3"] = "v3.11.0"
 	require.True(t, assess(first.RevisionID).Editable)
 	require.False(t, assess(second.RevisionID).Editable)
-	file := filepath.Join(root, "7", "workspace", data.Path)
+	original, err := resources.Resolve(ctx, data.Resource)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(original.PhysicalPath, "local://7/workspace/"))
+	file := filepath.Join(root, "7", "workspace", filepath.Base(original.PhysicalPath))
 	require.NoError(t, os.Remove(file))
 	_, err = store.AssessRuntime(ctx, scope, first.RevisionID, skills)
 	require.Error(t, err)
