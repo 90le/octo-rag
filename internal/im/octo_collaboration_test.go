@@ -171,7 +171,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 	t.Cleanup(func() { _ = conn.Close() })
 	for _, sql := range []string{
 		"CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TEXT, enabled BOOLEAN, mode TEXT, session_mode TEXT, credentials BLOB, owner_identity_generation TEXT, deleted_at DATETIME)",
-		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, session_id TEXT, status TEXT, metadata BLOB, deleted_at DATETIME)",
+		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, thread_id TEXT NOT NULL DEFAULT '', session_id TEXT, status TEXT, metadata BLOB, deleted_at DATETIME)",
 		"CREATE TABLE sessions (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)",
 	} {
 		require.NoError(t, db.Exec(sql).Error)
@@ -221,7 +221,7 @@ func (f *bridgeFixture) input(t *testing.T, user, chat, text string) *IncomingMe
 	require.NoError(t, err)
 	id := "s-" + user + "-" + chat
 	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO sessions (id, tenant_id, deleted_at) VALUES (?,7,null)", id).Error)
-	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO im_channel_sessions VALUES (?,'channel',7,'agent','octo',?,?,?,'active',?,null)",
+	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO im_channel_sessions (id,im_channel_id,tenant_id,agent_id,platform,user_id,chat_id,session_id,status,metadata,deleted_at) VALUES (?,'channel',7,'agent','octo',?,?,?,'active',?,null)",
 		"m-"+id, user, chat, id, []byte(sessionScopeMetadata(scope))).Error)
 	return msg
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // No ordinary message handler, model input or saved Web principal can request
@@ -50,9 +51,16 @@ func withTeamCheckpoint(ctx context.Context, b *octoExecutionBinding) context.Co
 	// the full original native question.
 	data, _ := json.Marshal([]string{b.ownerDigest(), b.msg.MessageID, q})
 	sum := sha256.Sum256(data)
-	return app.WithChannelCheckpoint(ctx, hex.EncodeToString(sum[:]), func(check context.Context, id string) error {
+	origin := hex.EncodeToString(sum[:])
+	ctx = app.WithChannelCheckpoint(ctx, origin, func(check context.Context, id string) error {
 		return receiver.PinTeamCheckpoint(check, &b.msg, b.teamID(), id)
 	})
+	legacyData, _ := json.Marshal([]string{b.legacyOwnerDigest(), b.msg.MessageID, q})
+	legacySum := sha256.Sum256(legacyData)
+	if legacyOrigin := hex.EncodeToString(legacySum[:]); legacyOrigin != origin {
+		ctx = app.WithLegacyChannelCheckpointOrigins(ctx, legacyOrigin)
+	}
+	return ctx
 }
 
 func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID string, msg *IncomingMessage, assistantID string) error {
@@ -76,10 +84,56 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	// Read an existing mapping only. resolveSession could retire it and create
 	// an unrelated conversation, which is never appropriate during recovery.
+	expected, err := validOctoOwnerIdentity(msg.octoIdentity)
+	if err != nil {
+		return ErrScopeDenied
+	}
+	stableIdentity, err := octoStableMappingIdentity(msg, channel.TenantID, channel.AgentID, channel.ID, expected)
+	if err != nil {
+		return ErrScopeDenied
+	}
+	threadID := ""
+	if msg.ChatType == ChatTypeGroup {
+		threadID = msg.Extra["octo_subarea_id"]
+	}
 	var mapping ChannelSession
 	db := s.db.WithContext(ctx)
-	if db.Where("im_channel_id = ? AND tenant_id = ? AND agent_id = ? AND platform = ? AND user_id = ? AND chat_id = ? AND status = ?",
-		channel.ID, channel.TenantID, channel.AgentID, "octo", msg.UserID, msg.ChatID, "active").First(&mapping).Error != nil || !sessionScopeMatches(&mapping, scope) {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var live struct {
+			Credentials             Credentials
+			OwnerIdentityGeneration string
+		}
+		if tx.Table("im_channels").Select("credentials, owner_identity_generation").
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND platform = ? AND deleted_at IS NULL", channel.ID, channel.TenantID, "octo").
+			Take(&live).Error != nil {
+			return ErrScopeDenied
+		}
+		current, err := validOctoOwnerIdentity(live.Credentials)
+		if err != nil || current != expected || live.OwnerIdentityGeneration != msg.octoIdentityGeneration {
+			return ErrScopeDenied
+		}
+		if tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("im_channel_id = ? AND tenant_id = ? AND agent_id = ? AND platform = ? AND user_id = ? AND chat_id = ? AND status = ? AND deleted_at IS NULL",
+				channel.ID, channel.TenantID, channel.AgentID, "octo", msg.UserID, msg.ChatID, "active").
+			First(&mapping).Error != nil {
+			return ErrScopeDenied
+		}
+		metadata, matched := matchOctoSessionMetadata(&mapping, stableIdentity, scope)
+		if !matched {
+			return ErrScopeDenied
+		}
+		if !jsonEqual(mapping.Metadata, metadata) || mapping.ThreadID != threadID {
+			update := tx.Model(&ChannelSession{}).
+				Where("id = ? AND tenant_id = ? AND im_channel_id = ? AND deleted_at IS NULL", mapping.ID, channel.TenantID, channel.ID).
+				Updates(map[string]any{"metadata": metadata, "thread_id": threadID})
+			if update.Error != nil || update.RowsAffected != 1 {
+				return ErrScopeDenied
+			}
+			mapping.Metadata, mapping.ThreadID = metadata, threadID
+		}
+		return nil
+	}); err != nil {
 		return ErrScopeDenied
 	}
 	ctx = types.WithSessionID(ctx, mapping.SessionID)

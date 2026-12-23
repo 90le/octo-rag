@@ -22,7 +22,7 @@ type octoExecutionBinding struct {
 	tenantID                                 uint64
 	channelID, agentID, mappingID, sessionID string
 	accountID, scopeID, scopeDigest          string
-	stableIdentity                           string
+	stableIdentity, legacyScopeDigest        string
 	agentDigest                              [sha256.Size]byte
 }
 
@@ -58,7 +58,13 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	if err != nil {
 		return nil
 	}
-	stableIdentity, err := octoStableMappingIdentity(msg, channel.TenantID, agent.ID, channel.ID, owner)
+	identityMsg := msg
+	if identityMsg.executionScope == nil {
+		copy := *identityMsg
+		copy.executionScope = scope
+		identityMsg = &copy
+	}
+	stableIdentity, err := octoStableMappingIdentity(identityMsg, channel.TenantID, agent.ID, channel.ID, owner)
 	if err != nil {
 		return nil
 	}
@@ -74,6 +80,13 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 			Type: types.PrincipalIMUser,
 			ID:   fmt.Sprintf("%d:%s:%s:%s", channel.TenantID, channel.ID, msg.Platform, msg.UserID),
 		},
+	}
+	b.legacyScopeDigest = octoMetadataCheckpointScope(mapping.Metadata)
+	if !validDigest(b.legacyScopeDigest) {
+		b.legacyScopeDigest = octoMetadataExecutionScope(mapping.Metadata)
+	}
+	if !validDigest(b.legacyScopeDigest) {
+		b.legacyScopeDigest = b.scopeDigest
 	}
 	p, ok := types.PrincipalFromContext(ctx)
 	if !ok || p != b.principal {

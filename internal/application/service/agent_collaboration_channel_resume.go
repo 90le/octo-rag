@@ -18,10 +18,11 @@ import (
 type (
 	channelCheckpointKey struct{}
 	channelCheckpoint    struct {
-		origin    string
-		pin       func(context.Context, string) error
-		saved     []byte
-		recovered *collaboration.Binding
+		origin        string
+		legacyOrigins []string
+		pin           func(context.Context, string) error
+		saved         []byte
+		recovered     *collaboration.Binding
 	}
 )
 
@@ -32,6 +33,28 @@ func WithChannelCheckpoint(ctx context.Context, origin string, pin func(context.
 		return ctx
 	}
 	return context.WithValue(ctx, channelCheckpointKey{}, &channelCheckpoint{origin: origin, pin: pin})
+}
+
+// WithLegacyChannelCheckpointOrigins adds read-only lookup hints for a
+// checkpoint created before ownership stopped depending on authorization.
+// Each candidate still has to pass ResumeLocalParent's exact origin, lease,
+// fresh reauthorization and snapshot checks before it can be adopted.
+func WithLegacyChannelCheckpointOrigins(ctx context.Context, origins ...string) context.Context {
+	current := channelCheckpointFrom(ctx)
+	if current == nil {
+		return ctx
+	}
+	next := *current
+	next.legacyOrigins = slices.Clone(current.legacyOrigins)
+	seen := map[string]bool{current.origin: true}
+	for _, origin := range origins {
+		if origin == "" || seen[origin] {
+			continue
+		}
+		seen[origin] = true
+		next.legacyOrigins = append(next.legacyOrigins, origin)
+	}
+	return context.WithValue(ctx, channelCheckpointKey{}, &next)
 }
 
 func channelCheckpointFrom(ctx context.Context) *channelCheckpoint {
@@ -101,36 +124,53 @@ func (s *AgentCollaboration) acquireChannelParent(ctx context.Context, scope col
 	if cp == nil {
 		return s.Runtime.AcquireLocalParent(ctx, scope)
 	}
-	base := cp.origin
-	// Dynamic and anonymous turns both have an empty configured roster.
-	// Never let a directory removal turn a restricted resume into an open one.
-	if c.ExpertRoster != nil {
-		base = "directory:" + base
-	}
-	origin, err := checkpointDigest(base, scope, cfg, workers)
-	if err != nil {
-		return nil, err
-	}
 	if len(cp.saved) == 0 {
+		base := cp.origin
+		if c.ExpertRoster != nil {
+			base = "directory:" + base
+		}
+		origin, err := checkpointDigest(base, scope, cfg, workers)
+		if err != nil {
+			return nil, err
+		}
 		if err = cp.pin(ctx, scope.ID); err != nil {
 			return nil, err
 		}
 		return s.Runtime.AcquireRecoverableParent(ctx, scope, origin)
 	}
-	binding, err := s.Runtime.ResumeLocalParent(ctx, scope, origin, func(check context.Context) error {
-		if err := c.Reauthorize(check); err != nil {
-			return err
+	// Dynamic and anonymous turns both have an empty configured roster. Never
+	// let a directory removal turn a restricted resume into an open one.
+	bases := append([]string{cp.origin}, cp.legacyOrigins...)
+	var lastErr error
+	for _, base := range bases {
+		if c.ExpertRoster != nil {
+			base = "directory:" + base
 		}
-		g, err := s.Runtime.Store.Read(check, scope)
-		if err != nil || g.ParentWait == nil || !bytes.Equal(g.ParentWait.Snapshot, cp.saved) || !compatibleRoster(g.Config, cfg) {
-			return collaboration.ErrScope
+		origin, err := checkpointDigest(base, scope, cfg, workers)
+		if err != nil {
+			lastErr = err
+			continue
 		}
-		return nil
-	})
-	if err == nil {
-		cp.recovered = binding
+		binding, err := s.Runtime.ResumeLocalParent(ctx, scope, origin, func(check context.Context) error {
+			if err := c.Reauthorize(check); err != nil {
+				return err
+			}
+			g, err := s.Runtime.Store.Read(check, scope)
+			if err != nil || g.ParentWait == nil || !bytes.Equal(g.ParentWait.Snapshot, cp.saved) || !compatibleRoster(g.Config, cfg) {
+				return collaboration.ErrScope
+			}
+			return nil
+		})
+		if err == nil {
+			cp.recovered = binding
+			return binding, nil
+		}
+		lastErr = err
 	}
-	return binding, err
+	if lastErr == nil {
+		lastErr = collaboration.ErrScope
+	}
+	return nil, lastErr
 }
 
 // ChannelWaitCompleted ties the final transcript and native reply to this

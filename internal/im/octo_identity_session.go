@@ -58,7 +58,7 @@ func (s *Service) resolveOctoIdentitySession(
 			}
 			lookup := func(thread string) (*ChannelSession, error) {
 				var mapping ChannelSession
-				err := tx.Where(
+				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 					"platform = ? AND user_id = ? AND chat_id = ? AND tenant_id = ? AND agent_id = ? "+
 						"AND im_channel_id = ? AND thread_id = ? AND deleted_at IS NULL",
 					"octo", msg.UserID, msg.ChatID, tenantID, agentID, channelID, thread,

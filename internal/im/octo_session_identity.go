@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -111,14 +112,48 @@ func octoStableOwnerDigest(stableIdentity, mappingID, sessionID string) string {
 
 func octoMetadataStableIdentity(raw []byte) string {
 	var metadata struct {
-		Version        int    `json:"version"`
-		StableIdentity string `json:"stable_identity"`
+		Version        json.RawMessage `json:"version"`
+		StableIdentity string          `json:"stable_identity"`
 	}
-	if json.Unmarshal(raw, &metadata) != nil || metadata.Version != octoSessionMetadataVersion ||
+	if json.Unmarshal(raw, &metadata) != nil || !octoMetadataVersionIsCurrent(metadata.Version) ||
 		!validDigest(metadata.StableIdentity) {
 		return ""
 	}
 	return metadata.StableIdentity
+}
+
+func octoMetadataExecutionScope(raw []byte) string {
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(raw, &metadata) != nil {
+		return ""
+	}
+	var scope string
+	if value, ok := metadata["execution_scope"]; ok && json.Unmarshal(value, &scope) == nil && validDigest(scope) {
+		return scope
+	}
+	return ""
+}
+
+func octoMetadataCheckpointScope(raw []byte) string {
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(raw, &metadata) != nil {
+		return ""
+	}
+	var scope string
+	if value, ok := metadata["legacy_checkpoint_scope"]; ok &&
+		json.Unmarshal(value, &scope) == nil && validDigest(scope) {
+		return scope
+	}
+	return ""
+}
+
+func octoMetadataVersionIsCurrent(raw json.RawMessage) bool {
+	var number int
+	if json.Unmarshal(raw, &number) == nil {
+		return number == octoSessionMetadataVersion
+	}
+	var text string
+	return json.Unmarshal(raw, &text) == nil && text == strconv.Itoa(octoSessionMetadataVersion)
 }
 
 // matchOctoSessionMetadata reuses a mapping only after confirming the same
@@ -138,14 +173,20 @@ func matchOctoSessionMetadata(mapping *ChannelSession, stableIdentity string, sc
 	}
 	stableOwner := octoStableOwnerDigest(stableIdentity, mapping.ID, mapping.SessionID)
 	migrateOctoMetadataOwners(raw, stableOwner)
-
-	var recordedScope string
-	if value, ok := raw["execution_scope"]; !ok || json.Unmarshal(value, &recordedScope) != nil || !validDigest(recordedScope) {
-		return nil, false
+	// Preserve the last pre-upgrade authorization stamp as a compatibility
+	// hint only for locating checkpoints created by older releases. It is
+	// never used as an authorization decision.
+	if _, hasHint := raw["legacy_checkpoint_scope"]; !hasHint {
+		if value, ok := raw["execution_scope"]; ok {
+			var prior string
+			if json.Unmarshal(value, &prior) == nil && validDigest(prior) {
+				raw["legacy_checkpoint_scope"], _ = json.Marshal(prior)
+			}
+		}
 	}
+
 	if version, ok := raw["version"]; ok {
-		var number int
-		if json.Unmarshal(version, &number) != nil || number != octoSessionMetadataVersion {
+		if !octoMetadataVersionIsCurrent(version) {
 			return nil, false
 		}
 		var recordedIdentity string
@@ -154,9 +195,11 @@ func matchOctoSessionMetadata(mapping *ChannelSession, stableIdentity string, sc
 		}
 		return octoSessionMetadataJSON(raw, stableIdentity, current)
 	}
-	// Legacy mappings did not record a stable identity. Upgrade only when the
-	// exact authorization still matches; otherwise a new mapping is required.
-	if _, hasIdentity := raw["stable_identity"]; hasIdentity || recordedScope != current {
+	// A v1 mapping had no stable identity, so authorization changes previously
+	// forced a new session. The caller has already revalidated the live native
+	// owner under the channel lock; upgrade this exact mapping once instead of
+	// deleting it merely because its old authorization stamp changed.
+	if _, hasIdentity := raw["stable_identity"]; hasIdentity {
 		return nil, false
 	}
 	return octoSessionMetadataJSON(raw, stableIdentity, current)
@@ -172,7 +215,11 @@ func octoSessionMetadataJSON(
 		}
 		raw[key] = encoded
 	}
-	put("version", octoSessionMetadataVersion)
+	// Existing authorization checks decode metadata as map[string]string.
+	// Keep every top-level value a string so the v2 marker cannot make an
+	// otherwise unchanged scope appear invalid. Readers also accept the
+	// numeric form used briefly by unreleased candidates.
+	put("version", strconv.Itoa(octoSessionMetadataVersion))
 	put("stable_identity", stableIdentity)
 	put("execution_scope", current)
 	// The old proof name was only an authorization digest. History evidence

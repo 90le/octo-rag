@@ -149,8 +149,50 @@ func TestOctoIdentitySessionUpgradesMatchingLegacyMapping(t *testing.T) {
 	require.Equal(t, session.ID, got.SessionID)
 	var metadata map[string]any
 	require.NoError(t, json.Unmarshal(got.Metadata, &metadata))
-	require.Equal(t, float64(2), metadata["version"])
+	require.Equal(t, "2", metadata["version"])
 	require.NotEmpty(t, metadata["stable_identity"])
+}
+
+func TestOctoIdentitySessionUpgradesLegacyMappingAcrossScopeChange(t *testing.T) {
+	svc := newResolutionService(t)
+	credentials := Credentials(`{"account_id":"account","bot_uid":"bot"}`)
+	require.NoError(t, svc.db.Exec(
+		`INSERT INTO im_channels(id,tenant_id,agent_id,platform,enabled,mode,session_mode,credentials)
+		 VALUES('channel',7,'agent','octo',true,'websocket','user',?)`,
+		[]byte(credentials),
+	).Error)
+	var generation string
+	require.NoError(t, svc.db.Table("im_channels").Select("owner_identity_generation").
+		Where("id = ?", "channel").Scan(&generation).Error)
+	session := &types.Session{TenantID: 7, OwnerAuthSource: types.AuthSourceIM}
+	require.NoError(t, svc.db.Create(session).Error)
+	oldScope := &ExecutionScope{
+		AccountID: "account", ScopeID: "dm:employee", KnowledgeBaseIDs: []string{"kb-old"},
+		AllowFileDelivery: true, Revision: "legacy-membership",
+	}
+	currentScope := &ExecutionScope{
+		AccountID: "account", ScopeID: "dm:employee", KnowledgeBaseIDs: []string{"kb-old", "kb-new"},
+		AllowFileDelivery: true, AllowSandboxShell: true, OpenOriginals: "release-2", Revision: "legacy-membership:open:release-2",
+	}
+	mapping := ChannelSession{
+		Platform: "octo", UserID: "employee", SessionID: session.ID,
+		TenantID: 7, AgentID: "agent", IMChannelID: "channel",
+	}
+	mapping.Metadata = sessionScopeMetadata(oldScope)
+	require.NoError(t, svc.db.Create(&mapping).Error)
+	msg := &IncomingMessage{
+		Platform: "octo", UserID: "employee", ChatType: ChatTypeDirect,
+		octoIdentity: []byte(credentials), octoIdentityGeneration: generation, executionScope: currentScope,
+	}
+	got, err := svc.resolveSession(t.Context(), msg, 7, "agent", "channel", string(SessionModeUser))
+	require.NoError(t, err)
+	require.Equal(t, mapping.ID, got.ID, "a v1 mapping is upgraded in place after live native ownership is verified")
+	require.Equal(t, session.ID, got.SessionID)
+	var metadata map[string]string
+	require.NoError(t, json.Unmarshal(got.Metadata, &metadata))
+	require.Equal(t, "2", metadata["version"])
+	require.Equal(t, scopeFingerprint(currentScope), metadata["execution_scope"])
+	require.Equal(t, scopeFingerprint(oldScope), metadata["legacy_checkpoint_scope"])
 }
 
 func TestOctoSessionMetadataPreservesOutputsAcrossAuthorizationChange(t *testing.T) {

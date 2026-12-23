@@ -78,10 +78,14 @@ func (b *octoExecutionBinding) legacyOwnerDigest() string {
 	if b == nil {
 		return ""
 	}
+	scopeDigest := b.legacyScopeDigest
+	if !validDigest(scopeDigest) {
+		scopeDigest = b.scopeDigest
+	}
 	raw, _ := json.Marshal([]any{
 		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
 		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID,
-		b.mappingID, b.sessionID, b.scopeDigest, b.agentDigest,
+		b.mappingID, b.sessionID, scopeDigest, b.agentDigest,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
