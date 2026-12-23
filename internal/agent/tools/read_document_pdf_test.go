@@ -99,6 +99,7 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Len(t, recorded, 1, "revoked page reads must not register evidence")
 
 	revoke = false
+	reader.revoked = false
 	recordErr = errors.New("evidence unavailable")
 	got, err = tool.Execute(run, request)
 	require.ErrorIs(t, err, recordErr)
