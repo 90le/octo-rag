@@ -159,7 +159,9 @@ func octoMetadataVersionIsCurrent(raw json.RawMessage) bool {
 // matchOctoSessionMetadata reuses a mapping only after confirming the same
 // stable native identity. The current authorization is recorded separately;
 // changing it must not discard output pointers, receipts or other metadata.
-func matchOctoSessionMetadata(mapping *ChannelSession, stableIdentity string, scope *ExecutionScope) (types.JSON, bool) {
+func matchOctoSessionMetadata(
+	mapping *ChannelSession, stableIdentity string, scope *ExecutionScope, legacyOwnershipProven bool,
+) (types.JSON, bool) {
 	if mapping == nil || scope == nil || !validDigest(stableIdentity) {
 		return nil, false
 	}
@@ -195,11 +197,20 @@ func matchOctoSessionMetadata(mapping *ChannelSession, stableIdentity string, sc
 		}
 		return octoSessionMetadataJSON(raw, stableIdentity, current)
 	}
-	// A v1 mapping had no stable identity, so authorization changes previously
-	// forced a new session. The caller has already revalidated the live native
-	// owner under the channel lock; upgrade this exact mapping once instead of
-	// deleting it merely because its old authorization stamp changed.
+	// A v1 mapping had no stable identity. If its authorization stamp still
+	// matches, it can upgrade directly. If only unrelated authorization fields
+	// changed, the caller must prove that the native channel, user, Agent and
+	// ScopeID still describe the same original scope before upgrading in place.
 	if _, hasIdentity := raw["stable_identity"]; hasIdentity {
+		return nil, false
+	}
+	var recorded string
+	exact := false
+	if value, ok := raw["execution_scope"]; ok &&
+		json.Unmarshal(value, &recorded) == nil && recorded == current {
+		exact = true
+	}
+	if !exact && !legacyOwnershipProven {
 		return nil, false
 	}
 	return octoSessionMetadataJSON(raw, stableIdentity, current)

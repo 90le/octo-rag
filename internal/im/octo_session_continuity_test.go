@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestOctoIdentitySessionKeepsMappingAcrossMutableAuthorization(t *testing.T) {
@@ -114,6 +115,31 @@ func TestOctoIdentitySessionDoesNotReuseAcrossRealConversationChange(t *testing.
 	require.NoError(t, svc.db.Model(&ChannelSession{}).
 		Where("id IN ?", []string{first.ID, second.ID, main.ID, direct.ID}).Count(&live).Error)
 	require.Equal(t, int64(4), live)
+
+	recoveredA, err := findOctoRecoveryMapping(svc.db, "channel", 7, "agent", "employee", "group____thread-a", "thread-a")
+	require.NoError(t, err)
+	recoveredB, err := findOctoRecoveryMapping(svc.db, "channel", 7, "agent", "employee", "group____thread-b", "thread-b")
+	require.NoError(t, err)
+	require.Equal(t, first.ID, recoveredA.ID)
+	require.Equal(t, second.ID, recoveredB.ID)
+	require.NotEqual(t, recoveredA.ID, recoveredB.ID)
+	_, err = findOctoRecoveryMapping(svc.db, "channel", 7, "agent", "employee", "group____thread-a", "thread-b")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "a sibling subarea must never be selected as recovery fallback")
+}
+
+func TestOctoRecoveryMappingAllowsOnlyEmptyThreadLegacyFallback(t *testing.T) {
+	svc := newResolutionService(t)
+	session := &types.Session{TenantID: 7, OwnerAuthSource: types.AuthSourceIM}
+	require.NoError(t, svc.db.Create(session).Error)
+	legacy := ChannelSession{
+		Platform: "octo", UserID: "employee", ChatID: "group____legacy",
+		SessionID: session.ID, TenantID: 7, AgentID: "agent", IMChannelID: "channel",
+	}
+	require.NoError(t, svc.db.Create(&legacy).Error)
+	got, err := findOctoRecoveryMapping(svc.db, "channel", 7, "agent", "employee", "group____legacy", "legacy")
+	require.NoError(t, err)
+	require.Equal(t, legacy.ID, got.ID)
+	require.Equal(t, session.ID, got.SessionID)
 }
 
 func TestOctoIdentitySessionUpgradesMatchingLegacyMapping(t *testing.T) {
@@ -220,10 +246,10 @@ func TestOctoSessionMetadataPreservesOutputsAcrossAuthorizationChange(t *testing
 	_, _, err = outputPointers(*mapping, stableIdentity, scopeFingerprint(secondScope))
 	require.ErrorIs(t, err, ErrScopeDenied)
 
-	first, ok := matchOctoSessionMetadata(mapping, stableIdentity, firstScope)
+	first, ok := matchOctoSessionMetadata(mapping, stableIdentity, firstScope, false)
 	require.True(t, ok)
 	mapping.Metadata = first
-	second, ok := matchOctoSessionMetadata(mapping, stableIdentity, secondScope)
+	second, ok := matchOctoSessionMetadata(mapping, stableIdentity, secondScope, false)
 	require.True(t, ok)
 	mapping.Metadata = second
 

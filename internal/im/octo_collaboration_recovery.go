@@ -113,13 +113,17 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		if err != nil || current != expected || live.OwnerIdentityGeneration != msg.octoIdentityGeneration {
 			return ErrScopeDenied
 		}
-		if tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("im_channel_id = ? AND tenant_id = ? AND agent_id = ? AND platform = ? AND user_id = ? AND chat_id = ? AND status = ? AND deleted_at IS NULL",
-				channel.ID, channel.TenantID, channel.AgentID, "octo", msg.UserID, msg.ChatID, "active").
-			First(&mapping).Error != nil {
+		found, err := findOctoRecoveryMapping(
+			tx, channel.ID, channel.TenantID, channel.AgentID, msg.UserID, msg.ChatID, threadID,
+		)
+		if err != nil {
 			return ErrScopeDenied
 		}
-		metadata, matched := matchOctoSessionMetadata(&mapping, stableIdentity, scope)
+		mapping = *found
+		proven := octoLegacyNativeOwnershipProven(
+			tx, &mapping, msg, channel.TenantID, channel.AgentID, channel.ID, expected, threadID,
+		)
+		metadata, matched := matchOctoSessionMetadata(&mapping, stableIdentity, scope, proven)
 		if !matched {
 			return ErrScopeDenied
 		}
@@ -225,6 +229,28 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		}
 		return s.resumeTeamAnswer(locked, req, &question, &answer)
 	})
+}
+
+// A subarea has an exact thread_id once written by the current release. Older
+// mappings did not set the dedicated column, so a missing exact row may fall
+// back only to an empty-thread row for the same native ChatID. A non-empty
+// sibling thread is never returned as a fallback.
+func findOctoRecoveryMapping(
+	tx *gorm.DB, channelID string, tenantID uint64, agentID, userID, chatID, threadID string,
+) (*ChannelSession, error) {
+	lookup := func(thread string) (*ChannelSession, error) {
+		var mapping ChannelSession
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("im_channel_id = ? AND tenant_id = ? AND agent_id = ? AND platform = ? AND user_id = ? AND chat_id = ? AND thread_id = ? AND status = ? AND deleted_at IS NULL",
+				channelID, tenantID, agentID, "octo", userID, chatID, thread, "active").
+			First(&mapping).Error
+		return &mapping, err
+	}
+	mapping, err := lookup(threadID)
+	if errors.Is(err, gorm.ErrRecordNotFound) && threadID != "" {
+		return lookup("")
+	}
+	return mapping, err
 }
 
 func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question, answer *types.Message) error {

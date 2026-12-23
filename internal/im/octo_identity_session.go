@@ -75,7 +75,10 @@ func (s *Service) resolveOctoIdentitySession(
 			}
 			if err == nil {
 				upgradingLegacy := octoMetadataStableIdentity(mapping.Metadata) == ""
-				if metadata, matched := matchOctoSessionMetadata(mapping, stableIdentity, msg.executionScope); matched {
+				legacyProven := octoLegacyNativeOwnershipProven(
+					tx, mapping, msg, tenantID, agentID, channelID, expected, threadID,
+				)
+				if metadata, matched := matchOctoSessionMetadata(mapping, stableIdentity, msg.executionScope, legacyProven); matched {
 					if !jsonEqual(mapping.Metadata, metadata) || mapping.ThreadID != threadID {
 						update := tx.Model(&ChannelSession{}).Where(
 							"id = ? AND tenant_id = ? AND im_channel_id = ? AND deleted_at IS NULL",
@@ -153,4 +156,40 @@ func (s *Service) resolveOctoIdentitySession(
 
 func jsonEqual(left, right []byte) bool {
 	return bytes.Equal(left, right)
+}
+
+// Octo v1 mappings did not carry a stable identity. They may still be upgraded
+// after an unrelated authorization change only when the active channel lock,
+// mapping tuple and current native Scope describe the same original owner.
+func octoLegacyNativeOwnershipProven(
+	tx *gorm.DB, mapping *ChannelSession, msg *IncomingMessage, tenantID uint64,
+	agentID, channelID string, owner octoOwnerIdentity, threadID string,
+) bool {
+	if tx == nil || mapping == nil || msg == nil || mapping.TenantID != tenantID ||
+		mapping.Platform != platformOcto || mapping.UserID != msg.UserID ||
+		mapping.AgentID != agentID || mapping.IMChannelID != channelID || mapping.Status != "active" ||
+		msg.executionScope == nil || msg.executionScope.AccountID != owner.AccountID {
+		return false
+	}
+	if msg.ChatType == ChatTypeDirect {
+		return msg.ChatID == "" && mapping.ChatID == "" && mapping.ThreadID == "" &&
+			msg.Extra["octo_group_id"] == "" && msg.Extra["octo_subarea_id"] == "" &&
+			msg.executionScope.ScopeID == "dm:"+msg.UserID
+	}
+	if msg.ChatType != ChatTypeGroup {
+		return false
+	}
+	group := msg.Extra["octo_group_id"]
+	subarea := msg.Extra["octo_subarea_id"]
+	if group == "" || msg.ChatID == "" || mapping.ChatID != msg.ChatID ||
+		threadID != subarea || (mapping.ThreadID != "" && mapping.ThreadID != subarea) ||
+		msg.executionScope.ScopeID == "" || mapping.CreatedAt.IsZero() {
+		return false
+	}
+	var count int64
+	err := tx.Table("octo_scopes").
+		Where("tenant_id = ? AND id = ? AND account_id = ? AND group_id = ? AND subarea_id = ? AND created_at IS NOT NULL AND created_at <= ?",
+			tenantID, msg.executionScope.ScopeID, owner.AccountID, group, subarea, mapping.CreatedAt).
+		Count(&count).Error
+	return err == nil && count == 1
 }
