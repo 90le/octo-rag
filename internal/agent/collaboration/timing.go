@@ -75,8 +75,8 @@ func cloneTaskClock(c *TaskClock) *TaskClock {
 	if c == nil {
 		return nil
 	}
-	copy := *c
-	return &copy
+	cloned := *c
+	return &cloned
 }
 
 // syncRunClock mirrors the logical task clock onto the current run's legacy

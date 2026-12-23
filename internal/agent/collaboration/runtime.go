@@ -778,13 +778,16 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 				if (v.State == "running" || v.State == "waiting") && v.Remote != nil &&
 					!v.CancelRequested && g.Status == "active" {
-					if v.State == "running" && now.Before(v.Lease) {
-						v.DrainingOwner = v.Owner
-					}
 					switch {
 					case v.Remote.Deadline.IsZero():
+						if v.State == "running" && now.Before(v.Lease) {
+							v.DrainingOwner = v.Owner
+						}
 						stopRemoteRequest(g, m, v, "needs_attention", ErrRemoteUnknown.Error())
 					case !now.Before(v.Remote.Deadline):
+						if v.State == "running" && now.Before(v.Lease) {
+							v.DrainingOwner = v.Owner
+						}
 						expireRemoteRequest(g, m, v)
 					}
 				}

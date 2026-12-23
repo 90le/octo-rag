@@ -178,6 +178,42 @@ func TestRemoteRequestDeadlineIsIndependentAndAlwaysBounded(t *testing.T) {
 	require.False(t, v.Remote.Deadline.After(before.Add(2*time.Minute+time.Second)))
 }
 
+func TestRemoteRunningRequestSurvivesTickBeforeDeadline(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	p := &testProduct{send: func(_ context.Context, w Work) (Result, error) {
+		close(entered)
+		<-release
+		return testReceipt(w), nil
+	}}
+	r, b := productParent(t, p)
+	r.RemoteRequestTimeout = time.Minute
+	r.TickLocal(t.Context(), b.Scope)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("remote executor did not start")
+	}
+
+	// A scheduler tick while the adapter is still submitting must not treat the
+	// in-flight worker as superseded before its independent deadline arrives.
+	r.TickLocal(t.Context(), b.Scope)
+	running := read(t, r.Store, b.Scope)
+	require.Equal(t, "running", current(running.Members[0]).State)
+	require.Empty(t, current(running.Members[0]).DrainingOwner)
+
+	unblock()
+	r.workers.Wait()
+	waiting := read(t, r.Store, b.Scope)
+	v := current(waiting.Members[0])
+	require.Equal(t, "waiting", v.State)
+	require.NotNil(t, v.Remote)
+	require.Equal(t, "private-receipt", v.Remote.Receipt)
+	require.False(t, v.Remote.Deadline.IsZero())
+}
+
 func TestRemoteMissingDeadlineFailsClosed(t *testing.T) {
 	p := &testProduct{send: func(_ context.Context, w Work) (Result, error) {
 		h := *w.Run.Remote

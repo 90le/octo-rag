@@ -127,12 +127,13 @@ func checkOctoTeamChannelEditor(t *testing.T, router *gin.Engine, svc *im.Servic
 		require.Equal(t, initial.OwnerIdentityGeneration, ch.OwnerIdentityGeneration)
 		return im.OctoTeamPolicyFor(ch)
 	}
-	off := im.OctoTeamPolicy{Mode: "off", MaxConcurrency: 4, TimeoutSeconds: 600}
+	off := im.OctoTeamPolicy{Mode: "off", MaxConcurrency: 4, TimeoutSeconds: 0}
 	require.Equal(t, off, read())
 	// An editor predating team settings must not opt the channel back in.
 	update(`{"credentials":{"account_id":"local","bot_uid":"local-bot"}}`, http.StatusOK)
 	require.Equal(t, off, read())
-	update(`{"credentials":{"collaboration":{"timeout_seconds":0}}}`, http.StatusBadRequest)
+	update(`{"credentials":{"collaboration":{"timeout_seconds":0}}}`, http.StatusOK)
+	require.Equal(t, off, read(), "explicit unlimited timeout must preserve the disabled policy")
 	update(`{"credentials":{"collaboration":{"mode":"untrusted","members":[{"name":"outside"}]}}}`, http.StatusBadRequest)
 	update(`{"credentials":{"collaboration":null}}`, http.StatusBadRequest)
 	require.Equal(t, off, read())
