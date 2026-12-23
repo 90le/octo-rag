@@ -1771,8 +1771,14 @@
       }
     },
     "T0421": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对解除隐式调用上限。移除内部引擎和共享池固定截断，核验长任务与显式额度并发预留。A03～A05"
+      "status": "completed",
+      "pr": 849,
+      "commit": "25916057b255003580ab10cb082f59c5770308ef",
+      "evidence": {
+        "source": "解除隐式调用上限：移除内部引擎 16 次、Web 共享 64 次、默认终稿预留 2 次及 272 次上限等隐式截断，新协作任务默认不限制累计模型请求、Token、工具调用、推理迭代和费用；保留模型上下文、单次请求、并发与席位、权限、提供方限流、异常与无进展/死循环保护、用户停止和显式正数设置。显式有限模型调用、Token、费用额度继续由根任务原子预留、全队共享结算，成员不能加码；旧任务的正数额度不被零值默认放宽，T0431 的独立成员时钟与根任务无总截止保持不变。",
+        "automation": "PR #851 最新 head 1f5867661e81fa0118d3b81988b96aa3d3426896（合入 482580b7430a2b3dd9d5ad1538a14f4b9a5f5762）7 项 CI 全绿：App 的 Format, vet, test, and build（51444055955 / job 158968761405）、Go Lint 的 detect lint modules（51444055754 / job 158968568485）与 golangci-lint (.)（51444055754 / job 158968792593）、Octo IM adapter 的 adapter（51444055732 / job 158968728178）、Octo scope isolation 的 scopes（51444056005 / job 158968568006）、Docs check（51444055828 / job 158968567432）、Octo identity guard（51444055794 / job 158968567913）。新增/强化 7 个测试函数（9 个场景）：A04 根入口 durable 回放、500 次预留载荷/延迟探测、无进展/403/取消保护，A05 调用/Token/费用并发末槽、未知用量与幂等结算，旧 64 次正数额度升级不放宽。",
+        "isolated": "使用模拟模型、真实临时 SQLite WAL 与完整 AgentEngine/collaboration.Runtime 隔离回放。A04 的 503 次模型请求（103 次业务含 1 次 429 原始失败、随后重试成功进入 101 次工具执行及 1 次最终答复；另有 400 次经生产 summaryModel() 预算包装路径，未冒称真实压缩器触发）累计 5,020,502 Token，是根入口单智能体长回放；ModelAccount 503 条与 OwnerUsage 业务/摘要/重试/未知分类经重开 Store 核对。第 500 次请求时已持久化 500 条预留且末条 pending，观测载荷为 hot 747B + runtime 72,666B + cold 46B = 73,459B，500 条记录的精确 durable 预留延迟观测约 1.0～15.5ms（race 约 10.5ms，载荷 69,415B）。A05 调用上限由 Runtime.Spawn/Tick 多成员并发争抢末槽验证；Token/费用上限另在并发预算用例验证分别实际触发、无超发、未知用量保留与重复结算幂等，并非同一次多成员 503 请求运行。500 次载荷与延迟仅作观测，不是生产阈值；本地 CGO 下相关包常规与 -race 通过，Linux CI 临时库与竞态测试通过。未验真实供应商、真实计费与生产 IM，不使用真实业务数据。"
+      }
     },
     "T0422": {
       "status": "completed",
