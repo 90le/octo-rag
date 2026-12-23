@@ -60,9 +60,9 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	}
 	identityMsg := msg
 	if identityMsg.executionScope == nil {
-		copy := *identityMsg
-		copy.executionScope = scope
-		identityMsg = &copy
+		msgCopy := *identityMsg
+		msgCopy.executionScope = scope
+		identityMsg = &msgCopy
 	}
 	stableIdentity, err := octoStableMappingIdentity(identityMsg, channel.TenantID, agent.ID, channel.ID, owner)
 	if err != nil {
