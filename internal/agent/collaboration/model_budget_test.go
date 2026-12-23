@@ -136,6 +136,47 @@ func TestLegacyStoredModelLimitsAreNotRelaxedByUnlimitedDefaults(t *testing.T) {
 	require.EqualValues(t, 500, cfg.CostLimitMicros)
 }
 
+func TestUpgradeDoesNotRelaxStoredPositiveModelBudget(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	r.Lease = time.Hour
+	r.WebModelLimit = 64
+	p, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, ModelCallLimit: 64,
+	}))
+	initial := read(t, s, scope)
+	require.Equal(t, 64, initial.ModelAccount.Limit)
+	require.Equal(t, 2, initial.EntryReserve)
+	require.Equal(t, 64, initial.ExecutionPolicy.ModelCallLimit)
+
+	// A new runtime with the unlimited default must keep the stored finite
+	// Web pool and root policy when it takes over the same task lease.
+	upgraded := New(NewStore(s.db), nil)
+	upgraded.Lease = time.Hour
+	require.Zero(t, upgraded.webLimit())
+	require.NoError(t, upgraded.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto,
+	}))
+	next := &Binding{Runtime: upgraded, Scope: scope, ParentOwner: p.ParentOwner}
+	budget := next.WebModelBudget()
+	for range 64 {
+		id, err := budget.ReserveBound(ctx, "seed", true, 1)
+		require.NoError(t, err)
+		budget.Settle(id, nil)
+	}
+	_, err = budget.ReserveBound(ctx, "over", true, 1)
+	require.Equal(t, ErrModelBudget, err)
+
+	g := read(t, NewStore(s.db), scope)
+	require.Equal(t, 64, g.ModelAccount.Limit)
+	require.Equal(t, 2, g.EntryReserve)
+	require.Equal(t, 64, g.ExecutionPolicy.ModelCallLimit)
+	require.Len(t, g.ModelAccount.Attempts, 64)
+}
+
 func TestOwnerUsageKeepsFiveMillionTokensAnd500Calls(t *testing.T) {
 	g := &Group{ModelAccount: &ModelAccount{}}
 	for i := range 500 {
