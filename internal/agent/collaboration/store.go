@@ -170,17 +170,11 @@ type Run struct {
 	UserMessageID     string `json:"user_message_id,omitempty"`
 	// Pausing keeps the lease and the original execution. The version only
 	// changes on user controls, not on progress updates or lease renewals.
-	Paused         bool  `json:"paused,omitempty"`
-	ControlVersion int64 `json:"control_version,omitempty"`
-	// Model carries an explicitly authorized override for this logical task.
-	// ModelGeneration fences writes that belong to an older model binding.
-	Model              *RunModelBinding    `json:"model,omitempty"`
-	ModelGeneration    int64               `json:"model_generation,omitempty"`
-	PendingModelSwitch *ModelSwitchRequest `json:"pending_model_switch,omitempty"`
-	ModelSwitches      []ModelSwitchRecord `json:"model_switches,omitempty"`
-	StartedAt          *time.Time          `json:"started_at,omitempty"`
-	Deadline           *time.Time          `json:"deadline,omitempty"`
-	ToolStarted        bool                `json:"tool_started,omitempty"`
+	Paused         bool       `json:"paused,omitempty"`
+	ControlVersion int64      `json:"control_version,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	ToolStarted    bool       `json:"tool_started,omitempty"`
 	// Revocation is immediate. The old worker still occupies a slot until it
 	// acknowledges cancellation or the old lease expires.
 	DrainingOwner string `json:"draining_owner,omitempty"`

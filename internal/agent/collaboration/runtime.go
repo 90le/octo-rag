@@ -912,12 +912,6 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 						stop = true
 						return nil
 					}
-					// A superseded model generation may only renew its lease
-					// while paused; after resume it must adopt its new binding
-					// at the safe boundary before any further write.
-					if v.ModelGeneration != w.Run.ModelGeneration && !v.Paused {
-						return ErrConflict
-					}
 					if r.renewalDue(v.Lease, now) {
 						v.Lease = now.Add(r.Lease)
 					}
@@ -1007,14 +1001,6 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			return nil
 		}
 		if v.Owner != w.Run.Owner || v.State != "running" {
-			return ErrConflict
-		}
-		if v.ModelGeneration != w.Run.ModelGeneration {
-			// While paused the worker keeps waiting for resume; once resumed,
-			// the superseded generation cannot publish its answer or mail.
-			if v.Paused {
-				return errPaused
-			}
 			return ErrConflict
 		}
 		if (localParentExpired(g, now) || g.DeadlineReached(now)) && g.Status == "active" {

@@ -78,9 +78,6 @@ func (b *Binding) updateExecution(ctx context.Context, begin bool, change func(*
 				return err
 			}
 			v := current(m)
-			if v.ModelGeneration != b.Child.Run.ModelGeneration {
-				return ErrConflict
-			}
 			if begin && v.Paused {
 				return ErrConflict
 			}

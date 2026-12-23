@@ -67,9 +67,9 @@ func TestContinuationNeverRefreshesLogicalClock(t *testing.T) {
 	m.startLogicalClock(g, run, clockBase)
 	first := *m.Clock
 
-	// retry, followup, recovery and a model switch all reuse the same logical
-	// task clock. Re-claiming at a much later time cannot move the start.
-	for _, next := range []*Run{{ID: "retry"}, {ID: "followup"}, {ID: "recovery"}, {ID: "model-switch"}} {
+	// Retry, followup and recovery all reuse the same logical task clock.
+	// Re-claiming at a much later time cannot move the start.
+	for _, next := range []*Run{{ID: "retry"}, {ID: "followup"}, {ID: "recovery"}} {
 		m.Runs = append(m.Runs, next)
 		m.inheritClock(next)
 		m.startLogicalClock(g, next, clockBase.Add(30*time.Minute))
@@ -168,12 +168,7 @@ func TestMemberClockPersistsAndLegacyAggregateStillDecodes(t *testing.T) {
 			TaskID: "m", StartedAt: clockBase, TimeoutSeconds: 300, Source: TaskClockSourcePolicy,
 			Deadline: clockBase.Add(300 * time.Second),
 		},
-		Runs: []*Run{{
-			ID: "r", State: "running", Query: "task",
-			Model:              &RunModelBinding{ModelID: "model-b", Source: ModelSwitchSourceExplicit, Generation: 1},
-			ModelGeneration:    1,
-			PendingModelSwitch: &ModelSwitchRequest{RequestID: "req", ModelID: "model-c", Source: ModelSwitchSourceMainSnapshot, Operator: "op"},
-		}},
+		Runs: []*Run{{ID: "r", State: "running", Query: "task"}},
 	}
 	raw, err := json.Marshal(m)
 	require.NoError(t, err)
@@ -181,15 +176,9 @@ func TestMemberClockPersistsAndLegacyAggregateStillDecodes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	require.NotNil(t, decoded.Clock)
 	require.Equal(t, *m.Clock, *decoded.Clock)
-	require.Equal(t, int64(1), decoded.Runs[0].ModelGeneration)
-	require.Equal(t, "model-b", decoded.Runs[0].Model.ModelID)
-	require.NotNil(t, decoded.Runs[0].PendingModelSwitch)
-
 	var legacy Member
 	require.NoError(t, json.Unmarshal([]byte(`{"member_id":"old","task_name":"legacy","runs":[{"run_id":"r","status":"queued","query":"q"}]}`), &legacy))
 	require.Nil(t, legacy.Clock)
-	require.Zero(t, legacy.Runs[0].ModelGeneration)
-	require.Nil(t, legacy.Runs[0].Model)
 }
 
 func TestIndependentMemberTimeoutDoesNotCancelSiblingsOrRoot(t *testing.T) {

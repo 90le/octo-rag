@@ -36,9 +36,6 @@ func (r *Runtime) GuardTool(ctx context.Context, w Work, authorize func(context.
 			if v.Paused || v.ControlVersion != version {
 				return errPaused
 			}
-			if v.ModelGeneration != w.Run.ModelGeneration {
-				return ErrConflict
-			}
 			v.ToolStarted = true
 			return nil
 		})
@@ -131,9 +128,6 @@ func (r *Runtime) applyRunnable(ctx context.Context, w Work, apply groupMutation
 		v := current(m)
 		if v.Paused {
 			return errPaused
-		}
-		if v.ModelGeneration != w.Run.ModelGeneration {
-			return ErrConflict
 		}
 		return change(g, m, v)
 	})
