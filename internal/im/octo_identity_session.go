@@ -166,7 +166,7 @@ func octoLegacyNativeOwnershipProven(
 	agentID, channelID string, owner octoOwnerIdentity, threadID string,
 ) bool {
 	if tx == nil || mapping == nil || msg == nil || mapping.TenantID != tenantID ||
-		mapping.Platform != platformOcto || mapping.UserID != msg.UserID ||
+		mapping.Platform != string(platformOcto) || mapping.UserID != msg.UserID ||
 		mapping.AgentID != agentID || mapping.IMChannelID != channelID || mapping.Status != "active" ||
 		msg.executionScope == nil || msg.executionScope.AccountID != owner.AccountID {
 		return false
