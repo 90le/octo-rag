@@ -160,6 +160,10 @@ func TestOctoSessionMetadataPreservesOutputsAcrossAuthorizationChange(t *testing
 		AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb-a"},
 		AllowFileDelivery: true, Revision: "v1",
 	}
+	secondScope := &ExecutionScope{
+		AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb-a", "kb-new"},
+		AllowFileDelivery: true, AllowSandboxShell: true, OpenOriginals: "release-2", Revision: "v1:open:release-2",
+	}
 	raw, err := json.Marshal(map[string]string{
 		"execution_scope":         scopeFingerprint(firstScope),
 		"octo_output_pointers_v1": `[{"Owner":"authorization-bound-old-owner","Input":"input-1","Message":"answer-1","Expires":9999999999}]`,
@@ -177,10 +181,6 @@ func TestOctoSessionMetadataPreservesOutputsAcrossAuthorizationChange(t *testing
 	first, ok := matchOctoSessionMetadata(mapping, stableIdentity, firstScope)
 	require.True(t, ok)
 	mapping.Metadata = first
-	secondScope := &ExecutionScope{
-		AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb-a", "kb-new"},
-		AllowFileDelivery: true, AllowSandboxShell: true, OpenOriginals: "release-2", Revision: "v1:open:release-2",
-	}
 	second, ok := matchOctoSessionMetadata(mapping, stableIdentity, secondScope)
 	require.True(t, ok)
 	mapping.Metadata = second
