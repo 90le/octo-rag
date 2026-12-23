@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path"
 	"strconv"
 	"strings"
@@ -404,7 +405,7 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 	}
 	if err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{"channel_id": target, "channel_type": kind, "client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+suffix)).String(), "payload": payload}, &result); err != nil {
 		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+			a.recordReplyFailure(ctx, in.MessageID, replyFailureCode(err))
 		}
 		return "", err
 	}
@@ -416,6 +417,21 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 		return "", errors.New("missing Octo delivery acknowledgement")
 	}
 	return receipt, nil
+}
+
+// replyFailureCode separates a definite non-delivery response from an
+// ambiguous transport outcome. Only a definitely rejected write may later be
+// freshly reauthorized; an unknown receipt must never mint a retry ticket.
+func replyFailureCode(err error) string {
+	var status *apiStatusError
+	if errors.As(err, &status) {
+		switch status.Status {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+			http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+			return replySendRejected
+		}
+	}
+	return "send_failed"
 }
 
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {

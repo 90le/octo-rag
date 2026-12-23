@@ -109,10 +109,17 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	if err != nil {
 		return nil, err
 	}
+	documentSource := DocumentResultSource(fresh, fingerprint, digest)
+	if documentSource == nil {
+		return pdfReadFailure("document_unavailable")
+	}
 	if t.rememberDocument != nil {
-		if err := t.rememberDocument(ctx, fresh); err != nil {
+		if err := t.rememberDocument(ctx, fresh, fingerprint, digest); err != nil {
 			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
 		}
 	}
-	return &types.ToolResult{Success: true, Output: string(raw), Data: data}, nil
+	return &types.ToolResult{
+		Success: true, Output: string(raw), Data: data,
+		ResultSources: types.References{documentSource},
+	}, nil
 }

@@ -64,7 +64,7 @@ func completionInboxRow(
 	}
 	if state == "reply_pending" {
 		row.Attempts = 1
-		row.ErrorCode = "send_failed"
+		row.ErrorCode = replySendRejected
 	}
 	require.NoError(t, a.db.Create(&row).Error)
 }
@@ -175,6 +175,8 @@ func TestOctoCompletionEvidenceUnknownReceiptDoesNotReplay(t *testing.T) {
 	row := inboxRow(t, a, msg.MessageID)
 	require.Equal(t, "reply_pending", row.State)
 	require.Equal(t, "delivery_not_acknowledged", row.ErrorCode)
+	_, err = a.AuthorizePendingReplyRetry(ctx, msg, row.Reply)
+	require.ErrorIs(t, err, im.ErrScopeDenied, "an unknown receipt must not mint a retry even with fresh proof")
 
 	// The durable worker has no live proof and must not turn an unknown native
 	// acknowledgement into a second platform send.
@@ -184,4 +186,11 @@ func TestOctoCompletionEvidenceUnknownReceiptDoesNotReplay(t *testing.T) {
 	require.Equal(t, "failed", final.State)
 	require.Equal(t, "source_recheck_required", final.ErrorCode)
 	require.Empty(t, final.Reply)
+}
+
+func TestOctoReplyFailureClassification(t *testing.T) {
+	require.Equal(t, replySendRejected, replyFailureCode(&apiStatusError{Status: http.StatusBadRequest}))
+	require.Equal(t, replySendRejected, replyFailureCode(&apiStatusError{Status: http.StatusForbidden}))
+	require.Equal(t, "send_failed", replyFailureCode(&apiStatusError{Status: http.StatusBadGateway}))
+	require.Equal(t, "send_failed", replyFailureCode(errors.New("connection reset after write")))
 }

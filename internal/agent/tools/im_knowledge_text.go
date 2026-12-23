@@ -15,11 +15,48 @@ type ResultPageProof struct {
 	ID, KnowledgeID, KnowledgeBaseID string
 	ContentRevision                  int
 	Digest                           [sha256.Size]byte
+	DocumentVersion                  string
+	DocumentDigest                   string
+}
+
+// DocumentResultSourceID is a document-addressed live reference key. It is
+// deliberately distinct from any chunk ID and is never serialized as a chunk.
+func DocumentResultSourceID(knowledgeID string) string {
+	return "document:" + knowledgeID
+}
+
+// DocumentResultSource binds a physical document read to its live version and
+// approved original digest without inventing an indexed chunk.
+func DocumentResultSource(k *types.Knowledge, version, digest string) *types.SearchResult {
+	if k == nil || k.ID == "" || k.KnowledgeBaseID == "" || version == "" || len(digest) != 64 {
+		return nil
+	}
+	return &types.SearchResult{
+		ID:                    DocumentResultSourceID(k.ID),
+		KnowledgeID:           k.ID,
+		KnowledgeBaseID:       k.KnowledgeBaseID,
+		ResultDocumentVersion: version,
+		ResultDocumentDigest:  digest,
+	}
+}
+
+func (p ResultPageProof) DocumentOnly() bool {
+	return p.DocumentVersion != "" || p.DocumentDigest != ""
 }
 
 // Current checks raw identity, revision and state before reapplying the IM
 // text-only projection. Never feed projected bytes to the history verifier.
 func (p ResultPageProof) Current(ctx context.Context, k *types.Knowledge, c *types.Chunk) bool {
+	if p.DocumentOnly() {
+		if c != nil || p.ID != DocumentResultSourceID(p.KnowledgeID) || p.DocumentVersion == "" || len(p.DocumentDigest) != 64 ||
+			k == nil || k.ID != p.KnowledgeID || k.KnowledgeBaseID != p.KnowledgeBaseID || !currentIMDocument(ctx, k) ||
+			!types.IMKnowledgeScopeAllows(ctx, k.KnowledgeBaseID) ||
+			types.KnowledgeDistributionFingerprint(k) != p.DocumentVersion {
+			return false
+		}
+		digest, err := types.RecheckIMOriginal(ctx, k.KnowledgeBaseID, k.ID, k.FilePath)
+		return err == nil && digest == p.DocumentDigest
+	}
 	if c == nil || !types.IsCurrentReferenceDocument(k) {
 		return false
 	}

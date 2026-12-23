@@ -54,12 +54,30 @@ func (h *agentHistoryEvidence) currentPages(ctx context.Context, proofs []tools.
 
 func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.References, agentTurn bool, proofs []tools.ResultPageProof) (types.References, bool) {
 	tenant, ok := types.TenantIDFromContext(ctx)
-	if !ok || tenant == 0 || h.documents == nil || h.chunks == nil || len(refs) == 0 {
+	if !ok || tenant == 0 || h.documents == nil || len(refs) == 0 {
+		return nil, false
+	}
+	if proofs != nil && len(proofs) != len(refs) {
+		return nil, false
+	}
+	chunksRequired := proofs == nil
+	for _, proof := range proofs {
+		if !proof.DocumentOnly() {
+			chunksRequired = true
+			break
+		}
+	}
+	if chunksRequired && h.chunks == nil {
 		return nil, false
 	}
 	ids := make([]string, 0, len(refs))
-	for _, r := range refs {
+	for i, r := range refs {
 		if r == nil || r.ID == "" || r.KnowledgeID == "" || r.KnowledgeBaseID == "" || !types.IMKnowledgeScopeAllows(ctx, r.KnowledgeBaseID) {
+			return nil, false
+		}
+		if proofs != nil && proofs[i].DocumentOnly() &&
+			(r.ID != tools.DocumentResultSourceID(r.KnowledgeID) || proofs[i].ID != r.ID ||
+				proofs[i].KnowledgeID != r.KnowledgeID || proofs[i].KnowledgeBaseID != r.KnowledgeBaseID) {
 			return nil, false
 		}
 		if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(r.KnowledgeBaseID) {
@@ -86,12 +104,21 @@ func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.
 		if k == nil || k.KnowledgeBaseID != r.KnowledgeBaseID {
 			return nil, false
 		}
+		if proofs != nil && proofs[i].DocumentOnly() {
+			if _, err := tools.AuthorizeLoadedKnowledge(ctx, h.targets, k, h.documents); err != nil {
+				return nil, false
+			}
+			if !proofs[i].Current(ctx, k, nil) {
+				return nil, false
+			}
+			continue
+		}
 		c, err := h.chunks.GetChunkByIDOnly(ctx, r.ID)
 		if err != nil || c == nil || (agentTurn && !chatpipeline.PermitsHistoryRef(ctx, h.targets, r, c)) {
 			return nil, false
 		}
 		if proofs != nil {
-			if len(proofs) != len(refs) || !proofs[i].Current(ctx, k, c) {
+			if !proofs[i].Current(ctx, k, c) {
 				return nil, false
 			}
 			continue

@@ -96,7 +96,9 @@ func (h *agentHistoryEvidence) rememberDocument(ctx context.Context, k *types.Kn
 // Physical original reads have no index chunk provenance. Bind the accepted
 // page output to the live document version and approved original digest so a
 // replacement, revocation or release change blocks derived answers and files.
-func (h *agentHistoryEvidence) rememberDocumentVersion(ctx context.Context, k *types.Knowledge) error {
+func (h *agentHistoryEvidence) rememberDocumentVersion(
+	ctx context.Context, k *types.Knowledge, expectedVersion, expectedDigest string,
+) error {
 	b, _ := collaboration.EvidenceBinding(ctx)
 	if b == nil || b.Runtime == nil {
 		return nil
@@ -104,7 +106,9 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(ctx context.Context, k *t
 	tenant, _ := types.TenantIDFromContext(ctx)
 	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
 	if !ok || k == nil || tenant == 0 || k.TenantID == 0 || tenant != b.Scope.TenantID ||
-		scope.owners[k.KnowledgeBaseID] != k.TenantID || h.documents == nil {
+		scope.owners[k.KnowledgeBaseID] != k.TenantID || h.documents == nil ||
+		expectedVersion == "" || len(expectedDigest) != 64 ||
+		types.KnowledgeDistributionFingerprint(k) != expectedVersion {
 		return collaboration.ErrScope
 	}
 	rows, err := h.documents.GetKnowledgeBatchWithSharedAccess(ctx, tenant, []string{k.ID})
@@ -120,6 +124,7 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(ctx context.Context, k *t
 	}
 	if live == nil || !types.IsCurrentReferenceDocument(live) || live.TenantID != k.TenantID ||
 		live.KnowledgeBaseID != k.KnowledgeBaseID || live.FilePath != k.FilePath ||
+		live.FileHash != k.FileHash || types.KnowledgeDistributionFingerprint(live) != expectedVersion ||
 		!types.IMKnowledgeScopeAllows(ctx, live.KnowledgeBaseID) {
 		return collaboration.ErrScope
 	}
@@ -130,16 +135,15 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(ctx context.Context, k *t
 		return collaboration.ErrScope
 	}
 	digest, err := types.RecheckIMOriginal(ctx, live.KnowledgeBaseID, live.ID, live.FilePath)
-	if err != nil || len(digest) != 64 {
+	if err != nil || len(digest) != 64 || digest != expectedDigest {
 		return collaboration.ErrScope
 	}
-	fingerprint := types.KnowledgeDistributionFingerprint(live)
 	_, scoped := types.IMOriginalsFromContext(ctx)
-	if fingerprint == "" || !scoped {
+	if !scoped {
 		return collaboration.ErrScope
 	}
 	return b.RememberEvidence(ctx, []collaboration.EvidenceVersion{{
-		Library: live.KnowledgeBaseID, Document: live.ID, Version: fingerprint,
+		Library: live.KnowledgeBaseID, Document: live.ID, Version: expectedVersion,
 		Digest: digest, Release: evidenceRelease(ctx), Scoped: scoped,
 	}})
 }

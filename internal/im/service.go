@@ -2694,7 +2694,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	var sendErr error
 	if lead != nil && lead.pending.Load() {
-		if event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil {
+		if ctx.Err() != nil || authorizeIMPlatformWrite(outCtx) != nil {
 			s.withholdIMCompletion(outCtx)
 			return
 		}
@@ -2704,7 +2704,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			return
 		}
 		sendErr = lead.complete(reply.Content)
-		if sendErr != nil && (event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
+		if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
 			s.withholdIMCompletion(outCtx)
 		}
 	} else {
@@ -3945,6 +3945,11 @@ loop:
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
+		if event.CheckCompletionEvidence(outCtx) != nil {
+			failErr := s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+			s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+			return failErr
+		}
 		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 

@@ -295,7 +295,18 @@ func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
 	result, err := tool.Execute(parentCtx, json.RawMessage(`{"id":"doc","pdf_pages":[1]}`))
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
-	require.Empty(t, result.ResultSources, "physical pages are document evidence, not fake chunks")
+	require.Len(t, result.ResultSources, 1)
+	pageSource := result.ResultSources[0]
+	require.Equal(t, tools.DocumentResultSourceID(doc.ID), pageSource.ID)
+	require.Equal(t, doc.ID, pageSource.KnowledgeID)
+	require.Equal(t, doc.KnowledgeBaseID, pageSource.KnowledgeBaseID)
+	require.Equal(t, types.KnowledgeDistributionFingerprint(doc), pageSource.ResultDocumentVersion)
+	require.Equal(t, originalDigest, pageSource.ResultDocumentDigest)
+	require.Empty(t, pageSource.Content, "physical pages are document evidence, not fake chunks")
+	require.NotEqual(t, row.ID, pageSource.ID)
+	observed := *doc
+	expectedVersion := types.KnowledgeDistributionFingerprint(&observed)
+	expectedDigest := originalDigest
 
 	// A regular chunk read can coexist with physical document evidence.
 	require.NoError(t, h.rememberDocument(parentCtx, doc, types.References{{
@@ -344,6 +355,20 @@ func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
 	originalRevoked = true
 	require.False(t, h.currentShared(parentCtx, refs))
 	originalRevoked = false
+
+	// The recorder must bind the exact version and approved bytes checked
+	// before rendering, not whatever another request publishes in between.
+	doc.OctoContentRevision++
+	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest), collaboration.ErrScope)
+	doc.OctoContentRevision--
+	changedBetween := sha256.Sum256([]byte("changed between render and record"))
+	originalDigest = hex.EncodeToString(changedBetween[:])
+	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest), collaboration.ErrScope)
+	originalDigest = doc.FileHash
+	group, err = r.Store.Read(parentCtx, parent.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.SharedEvidence, 2, "a failed version check must not register evidence")
+
 	replaced := sha256.Sum256([]byte("replaced"))
 	doc.FileHash = hex.EncodeToString(replaced[:])
 	require.False(t, h.currentShared(parentCtx, refs))

@@ -36,9 +36,12 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
 	var recorded []*types.Knowledge
+	var recordedVersions, recordedDigests []string
 	var recordErr error
-	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge) error {
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge, version, digest string) error {
 		recorded = append(recorded, doc)
+		recordedVersions = append(recordedVersions, version)
+		recordedDigests = append(recordedDigests, digest)
 		return recordErr
 	})
 	require.NotContains(t, string(tool.Parameters()), "pdf_pages")
@@ -86,9 +89,21 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.NotContains(t, got.Output, "stale index")
 	require.Contains(t, got.Output, "missing")
 	require.Equal(t, false, got.Data["complete"])
-	require.Empty(t, got.ResultSources, "physical pages must not impersonate indexed chunks")
+	require.Len(t, got.ResultSources, 1)
+	source := got.ResultSources[0]
+	require.Equal(t, DocumentResultSourceID(k.ID), source.ID)
+	require.Equal(t, k.ID, source.KnowledgeID)
+	require.Equal(t, k.KnowledgeBaseID, source.KnowledgeBaseID)
+	require.Equal(t, types.KnowledgeDistributionFingerprint(k), source.ResultDocumentVersion)
+	require.Equal(t, k.FileHash, source.ResultDocumentDigest)
+	require.Empty(t, source.Content)
+	for _, chunk := range repo.ordered {
+		require.NotEqual(t, chunk.ID, source.ID, "physical pages must not impersonate indexed chunks")
+	}
 	require.Len(t, recorded, 1)
 	require.Equal(t, k.ID, recorded[0].ID)
+	require.Equal(t, source.ResultDocumentVersion, recordedVersions[0])
+	require.Equal(t, source.ResultDocumentDigest, recordedDigests[0])
 	require.Empty(t, recordErr)
 	revoke = true
 	got, err = tool.Execute(run, request)
@@ -107,4 +122,6 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Empty(t, got.Output)
 	require.Equal(t, 3, calls)
 	require.Len(t, recorded, 2, "a recorder failure still proves success path reached registration")
+	require.Equal(t, source.ResultDocumentVersion, recordedVersions[1])
+	require.Equal(t, source.ResultDocumentDigest, recordedDigests[1])
 }

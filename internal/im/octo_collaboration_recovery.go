@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	app "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
@@ -195,27 +196,109 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 	}
 	applyIMCompleteDataToMessage(answer, result)
 	answer.Content = sanitizeOctoGitHubLineLinks(ctx, octoGuardStoredAnswer(ctx, result.FinalAnswer, answer))
-	// This is the same original placeholder. Never insert another parent pair,
-	// replace a completed answer, or redeliver a previous pending receipt.
-	write := s.db.WithContext(ctx).Model(&types.Message{}).
-		Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = ''", answer.ID, answer.SessionID, answer.RequestID, "assistant", false).
-		Select("content", "is_completed", "knowledge_references", "agent_steps", "agent_duration_ms", "usage").Updates(answer)
-	if write.Error != nil || write.RowsAffected != 1 || team.authorize(ctx) != nil {
+	if team.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}
 	refs := []*types.SearchResult(answer.KnowledgeReferences)
-	octobusiness.RecordQualityTurn(ctx, refs, false)
 	text := s.appendOctoSources(ctx, answer.Content, refs)
 	text = formatIMOutboundAnswerOrFallback(ctx, text, s.newOutboundFileServiceResolver(req.tenant, req.agent, ids))
 	if team.authorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)
-	err = sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: text, IsFinal: true})
+	complete := func() error {
+		// This is the same original placeholder. Never insert another parent
+		// pair, replace a completed answer, or redeliver a previous receipt.
+		write := s.db.WithContext(ctx).Model(&types.Message{}).
+			Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = ''",
+				answer.ID, answer.SessionID, answer.RequestID, "assistant", false).
+			Select("content", "is_completed", "knowledge_references", "agent_steps", "agent_duration_ms", "usage").Updates(answer)
+		if write.Error != nil || write.RowsAffected != 1 {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	err = deliverRecoveredTeamAnswer(
+		func() error {
+			return sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: text, IsFinal: true})
+		},
+		func() error {
+			if ctx.Err() != nil || team.authorize(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
+				return ErrScopeDenied
+			}
+			return nil
+		},
+		complete,
+		func() { s.withholdRecoveredTeamAnswer(ctx, answer) },
+	)
 	if err != nil {
 		team.finish(ctx, b, ProcessingFailed, true)
 		return err
 	}
+	octobusiness.RecordQualityTurn(ctx, refs, false)
 	team.finish(ctx, b, ProcessingCompleted, false)
 	return nil
+}
+
+// deliverRecoveredTeamAnswer confirms the native send before marking the
+// assistant row complete. It also rechecks the live authorization window
+// between platform delivery and persistence. If any step fails, withhold
+// removes the local derived answer instead of leaving an unconfirmed turn in
+// history.
+func deliverRecoveredTeamAnswer(send, confirm, complete func() error, withhold func()) error {
+	if send == nil || confirm == nil || complete == nil || withhold == nil {
+		return ErrScopeDenied
+	}
+	if err := send(); err != nil {
+		withhold()
+		return err
+	}
+	if err := confirm(); err != nil {
+		withhold()
+		return ErrScopeDenied
+	}
+	if err := complete(); err != nil {
+		withhold()
+		return err
+	}
+	return nil
+}
+
+func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types.Message) {
+	if answer == nil {
+		return
+	}
+	answer.WithholdDerivedOutput()
+	answer.Content = "本次回答未能确认送达，已从历史中清除；请查看任务状态后重试。"
+	answer.IsFallback = true
+	answer.RunState = types.MessageRunStateFailed
+	outCtx := imOutboundContext(ctx)
+	if s.messageService != nil {
+		if err := s.messageService.UpdateMessage(outCtx, answer); err != nil {
+			logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
+		}
+		return
+	}
+	if s.db == nil {
+		return
+	}
+	if err := s.db.WithContext(outCtx).Model(&types.Message{}).
+		Where("id = ? AND session_id = ? AND role = ?", answer.ID, answer.SessionID, "assistant").
+		Updates(map[string]any{
+			"content":              answer.Content,
+			"is_completed":         false,
+			"is_fallback":          true,
+			"run_state":            answer.RunState,
+			"knowledge_references": types.References{},
+			"agent_steps":          types.AgentSteps{},
+			"sandbox_checkpoint":   nil,
+			"context_checkpoint":   nil,
+		}).Error; err != nil {
+		logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
+		return
+	}
+	if err := s.db.WithContext(outCtx).Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
+		Delete(&types.MessageArtifactRecord{}).Error; err != nil {
+		logger.Warnf(ctx, "[IM] Failed to clear unconfirmed recovered team artifacts: %v", err)
+	}
 }

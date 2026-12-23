@@ -34,7 +34,10 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 	return a.preparePlannedReply(ctx, in, saved, text, evidence, 0)
 }
 
-const completionProofKey = "octo_reply_requires_source_proof"
+const (
+	completionProofKey = "octo_reply_requires_source_proof"
+	replySendRejected  = "send_rejected"
+)
 
 type replyRetryProofKey struct{}
 
@@ -49,9 +52,10 @@ func hasReplyRetryProof(ctx context.Context, messageID, reply string) bool {
 }
 
 // AuthorizePendingReplyRetry mints a process-local retry ticket only after a
-// fresh live source proof and the current native execution scope both pass.
-// The serialized completionProofKey can never mint this ticket, so a restarted
-// worker or an old proof cannot replay a stored answer by itself.
+// fresh live source proof and the current native execution scope both pass,
+// and the stored pending row records a definite rejected write. Unknown or
+// ambiguous receipts never mint this ticket, so a restarted worker or an old
+// proof cannot replay a possibly delivered answer.
 func (a *Adapter) AuthorizePendingReplyRetry(
 	ctx context.Context, in *im.IncomingMessage, reply string,
 ) (context.Context, error) {
@@ -61,7 +65,7 @@ func (a *Adapter) AuthorizePendingReplyRetry(
 	}
 	var saved Inbox
 	if err := a.inboxQuery(ctx, in.MessageID).First(&saved).Error; err != nil ||
-		saved.State != "reply_pending" || saved.Reply != reply {
+		saved.State != "reply_pending" || saved.ErrorCode != replySendRejected || saved.Reply != reply {
 		return nil, im.ErrScopeDenied
 	}
 	var source im.IncomingMessage

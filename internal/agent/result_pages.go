@@ -90,7 +90,25 @@ func (s *turnResults) store(tool, body string, refs types.References) string {
 	size := len(body)
 	frozen := make([]agenttools.ResultPageProof, 0, len(refs))
 	for _, ref := range refs {
-		if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" || ref.Content == "" || len(ref.MatchedImages) > 0 || len(ref.SubChunkID) > 0 || len(ref.EvidenceHandles) > 0 {
+		if ref == nil || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" || len(ref.MatchedImages) > 0 || len(ref.SubChunkID) > 0 || len(ref.EvidenceHandles) > 0 {
+			return ""
+		}
+		if ref.ResultDocumentVersion != "" || ref.ResultDocumentDigest != "" {
+			if ref.ID != agenttools.DocumentResultSourceID(ref.KnowledgeID) || ref.Content != "" || ref.ContentRevision != 0 ||
+				ref.ResultDocumentVersion == "" || len(ref.ResultDocumentDigest) != 64 {
+				return ""
+			}
+			size += len(ref.KnowledgeID) + len(ref.ID) + len(ref.KnowledgeBaseID) + len(ref.ResultDocumentVersion) + len(ref.ResultDocumentDigest)
+			if size > resultStoreBytes {
+				return ""
+			}
+			frozen = append(frozen, agenttools.ResultPageProof{
+				ID: ref.ID, KnowledgeID: ref.KnowledgeID, KnowledgeBaseID: ref.KnowledgeBaseID,
+				DocumentVersion: ref.ResultDocumentVersion, DocumentDigest: ref.ResultDocumentDigest,
+			})
+			continue
+		}
+		if ref.ID == "" || ref.Content == "" {
 			return ""
 		}
 		size += sha256.Size + len(ref.KnowledgeID) + len(ref.ID) + len(ref.KnowledgeBaseID)

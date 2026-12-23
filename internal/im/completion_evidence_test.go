@@ -363,6 +363,47 @@ func TestIMCompletionEvidenceRevokedAfterPersistenceWithholdsAnswer(t *testing.T
 	require.Empty(t, stored.KnowledgeReferences)
 }
 
+type completionUpdateMessages struct {
+	*fullOutputMessageService
+	revoked *atomic.Bool
+}
+
+func (m *completionUpdateMessages) UpdateMessage(ctx context.Context, msg *types.Message) error {
+	m.revoked.Store(true)
+	return m.fullOutputMessageService.UpdateMessage(ctx, msg)
+}
+
+func TestIMStreamRechecksEvidenceAfterMessageUpdate(t *testing.T) {
+	var revoked atomic.Bool
+	service, adapter, _, _ := newFullOutputHarness("")
+	service.messageService = &completionUpdateMessages{
+		fullOutputMessageService: service.messageService.(*fullOutputMessageService),
+		revoked:                  &revoked,
+	}
+	service.sessionService = &exitSessionService{
+		run: completionEvidenceRun("private-stream-answer", func(context.Context) error {
+			if revoked.Load() {
+				return errors.New("revoked during message update")
+			}
+			return nil
+		}),
+	}
+	err := service.handleMessageStream(
+		event.WithCompletionEvidence(t.Context()),
+		&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"},
+		&types.Session{ID: "post-update-revocation"},
+		nil, nil, nil, nil, adapter, adapter, "user", nil,
+	)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	stored := service.messageService.(*completionUpdateMessages).latestUpdate()
+	require.NotNil(t, stored)
+	require.False(t, stored.IsCompleted)
+	require.True(t, stored.DerivedOutputWithheld())
+	require.NotContains(t, stored.Content, "private-stream-answer")
+	require.Empty(t, stored.Artifacts)
+	require.Empty(t, stored.KnowledgeReferences)
+}
+
 func TestIMArtifactTurnRejectsRevokedCompletionEvidence(t *testing.T) {
 	scope := &ExecutionScope{
 		KnowledgeBaseIDs:  []string{"kb"},

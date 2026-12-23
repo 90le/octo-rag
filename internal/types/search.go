@@ -286,6 +286,12 @@ type SearchResult struct {
 	// there. Keep the gorm column explicit so direct row scans populate it.
 	ContentRevision int `gorm:"column:content_revision" json:"-"`
 
+	// ResultDocumentVersion and ResultDocumentDigest are live-only provenance
+	// for a physical document read that has no chunk row. They are consumed by
+	// temporary result pages and never serialized or exposed as a chunk.
+	ResultDocumentVersion string `json:"-" gorm:"-"`
+	ResultDocumentDigest  string `json:"-" gorm:"-"`
+
 	// ContentRewritten reports that the merge pipeline replaced Content
 	// (parent or neighbor expansion) after retrieval, so StartAt/EndAt no
 	// longer describe the body. Internal only: used by the merge pipeline,
