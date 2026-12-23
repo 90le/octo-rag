@@ -103,10 +103,10 @@ func newChannelTestTurn(t *testing.T) *channelTestTurn {
 }
 
 func (f *channelTestTurn) attach(t *testing.T) *channelCollaborationTurn {
-	return f.attachWithContext(t, f.ctx)
+	return f.attachWithContext(f.ctx, t)
 }
 
-func (f *channelTestTurn) attachWithContext(t *testing.T, ctx context.Context) *channelCollaborationTurn {
+func (f *channelTestTurn) attachWithContext(ctx context.Context, t *testing.T) *channelCollaborationTurn {
 	t.Helper()
 	registry := tools.NewToolRegistry()
 	registry.RegisterTool(tools.NewTodoWriteTool())

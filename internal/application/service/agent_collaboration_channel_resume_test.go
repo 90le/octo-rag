@@ -169,8 +169,12 @@ func TestChannelWaitResumeRechecksSourcesAcrossOpenLibraryChanges(t *testing.T) 
 
 func TestChannelLegacyOriginCheckpointResumesWithCurrentAuthorization(t *testing.T) {
 	f := newChannelTestTurn(t)
+	// A fresh process rebuilds AgentConfig from the saved Agent, so recovery
+	// must hash the pre-default collaboration policy, not the copy normalized
+	// and mutated by the first attachment.
+	restartConfig := f.cfg.Collaboration.Clone()
 	legacyCtx := WithChannelCheckpoint(f.ctx, "legacy-origin-hint", func(context.Context, string) error { return nil })
-	first := f.attachWithContext(t, legacyCtx)
+	first := f.attachWithContext(legacyCtx, t)
 	snapshot := []byte(`{"version":1,"legacy_origin":true}`)
 	require.NoError(t, f.service.Runtime.Store.Change(legacyCtx, f.scope, func(g *collaboration.Group) error {
 		if g.RootQuery == "" {
@@ -188,7 +192,8 @@ func TestChannelLegacyOriginCheckpointResumesWithCurrentAuthorization(t *testing
 	recoverCtx := WithChannelCheckpoint(f.ctx, "current-origin-hint", func(context.Context, string) error { return nil })
 	recoverCtx = WithLegacyChannelCheckpointOrigins(recoverCtx, "legacy-origin-hint")
 	channelCheckpointFrom(recoverCtx).saved = snapshot
-	recovered := f.attachWithContext(t, recoverCtx)
+	f.cfg.Collaboration = restartConfig
+	recovered := f.attachWithContext(recoverCtx, t)
 	require.True(t, recovered.recovered)
 	group, err := f.service.Runtime.Store.Read(recoverCtx, f.scope)
 	require.NoError(t, err)
